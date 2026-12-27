@@ -1,4 +1,5 @@
 import { generateHeapSnapshotForDebugging } from "bun:jsc"
+import { collectGarbage } from "./collect-garbage.ts"
 
 declare module "bun:jsc" {
   /** JSC's `GCDebugging` heap snapshot, which records each root's reason; bun-types omits it. */
@@ -31,6 +32,8 @@ const INTERNAL_EDGE_TYPE = "Internal"
  */
 const WEAK_REF_CLASS = "WeakRef"
 const STRUCTURE_CLASS = "Structure"
+/** A program that waits in one of its calls. JSC scans its saved stack like the thread's, and the snapshot doesn't say what it found there. */
+const SUSPENDED_CLASS = "PinballCompletion"
 
 interface GcDebuggingSnapshot {
   readonly version: number
@@ -48,6 +51,13 @@ interface Step {
   readonly from: number
   readonly name: string
 }
+/** Who holds whom in one snapshot. */
+interface Graph {
+  readonly classOf: ReadonlyMap<number, string>
+  readonly incoming: ReadonlyMap<number, readonly Step[]>
+  /** Why each precise root is one. */
+  readonly roots: ReadonlyMap<number, string>
+}
 
 /**
  * Finds what keeps one object alive, from a heap snapshot, without holding the object.
@@ -57,8 +67,7 @@ interface Step {
  * precise roots: strong handles such as timers, wrappers with pending activity such as open
  * ports and `BroadcastChannel` listeners, `Atomics.waitAsync` waiters, compiler plans not yet
  * installed (`JITWorkList`), and protected values such as the global object. Stack words are not
- * among them. A live target with no path from a root in one snapshot points at the stack scan,
- * but that is no proof: the snapshot shows one shortest path, not every holder.
+ * among them, neither the thread's nor those of a suspended program.
  */
 export class RetentionProbe {
   /** A property key no other object carries: the snapshot edge it names finds the target. */
@@ -76,15 +85,17 @@ export class RetentionProbe {
   }
 
   /**
-   * A shortest path from a precise root to the target, as text, or `undefined` when this
-   * snapshot has none: the target was collected, or no precise root reaches it, as when only
-   * the conservative stack scan holds it. Throws on a snapshot format it cannot read.
+   * What holds the target, as text: a shortest path from a precise root to it, or one to a program
+   * that is suspended, whose stack may hold it. `undefined` when this snapshot has neither. Then
+   * the target was collected, or only a word on this thread's own stack points to it. That is no
+   * leak: the snapshot runs in a task of its own, so no call that made the target is still there.
+   * Throws on a snapshot format it cannot read.
    *
-   * The snapshot runs in a later task, while the caller is suspended in this call. The pending
-   * call sits on the global object meanwhile, so everything the caller still holds, its locals
-   * and temporaries included, counts as precisely held rather than as stack words.
+   * The caller is suspended in this call. The pending call sits on the global object meanwhile, so
+   * everything the caller still holds, its locals and temporaries included, counts as precisely
+   * held rather than as stack words.
    */
-  async preciseRetainerPath(): Promise<string | undefined> {
+  async holder(): Promise<string | undefined> {
     const holder = globalThis as Record<string, unknown>
     const heldKey = `${this.key}-caller`
     const pending = Promise.withResolvers<GcDebuggingSnapshot>()
@@ -101,8 +112,29 @@ export class RetentionProbe {
     const snapshot = await pending.promise
     const target = namedEdgeSource(snapshot, this.key)
     if (target === undefined) return undefined
-    return describePath(snapshot, nodeClasses(snapshot), target)
+    const graph = graphOf(snapshot)
+    return describePath(graph, target) ?? describeSuspended(graph)
   }
+}
+
+/**
+ * What still holds one of these objects, which nobody should hold any more, or `undefined`.
+ *
+ * That an object stays through every collection is no proof that somebody holds it: a word on this
+ * thread's stack can do that too, for as long as its frame lasts. So for those that stay a
+ * snapshot decides.
+ */
+export async function holderAmong(
+  probes: readonly RetentionProbe[],
+  limitMs?: number,
+): Promise<string | undefined> {
+  if (await collectGarbage(() => probes.every((probe) => probe.collected()), limitMs))
+    return undefined
+  for (const probe of probes) {
+    const holder = await probe.holder()
+    if (holder !== undefined) return holder
+  }
+  return undefined
 }
 
 /** `snapshot`, refused unless its format is the one this parser reads. */
@@ -133,6 +165,11 @@ function namedEdgeSource(snapshot: GcDebuggingSnapshot, name: string): number | 
     }
   }
   return undefined
+}
+
+function graphOf(snapshot: GcDebuggingSnapshot): Graph {
+  const classOf = nodeClasses(snapshot)
+  return { classOf, incoming: incomingEdges(snapshot, classOf), roots: rootReasons(snapshot) }
 }
 
 function nodeClasses(snapshot: GcDebuggingSnapshot): Map<number, string> {
@@ -187,20 +224,24 @@ function rootReasons(snapshot: GcDebuggingSnapshot): Map<number, string> {
   return reasons
 }
 
+/** A path to a program that is suspended and that something holds. Its stack may hold more. */
+function describeSuspended(graph: Graph): string | undefined {
+  for (const [id, className] of graph.classOf) {
+    if (className !== SUSPENDED_CLASS) continue
+    const path = describePath(graph, id, "a suspended program, whose stack may hold it")
+    if (path !== undefined) return path
+  }
+  return undefined
+}
+
 /** Walk retainers back from `target` to the nearest precise root, breadth first. */
-function describePath(
-  snapshot: GcDebuggingSnapshot,
-  classOf: ReadonlyMap<number, string>,
-  target: number,
-): string | undefined {
-  const incoming = incomingEdges(snapshot, classOf)
-  const roots = rootReasons(snapshot)
+function describePath(graph: Graph, target: number, name = "target"): string | undefined {
+  const { incoming, roots } = graph
   const toward = new Map<number, Step | undefined>([[target, undefined]])
   const queue = [target]
   for (let head = 0; head < queue.length; head++) {
     const id = queue[head]!
-    const reason = roots.get(id)
-    if (reason !== undefined) return formatPath(classOf, toward, id, reason)
+    if (roots.has(id)) return formatPath(graph, toward, id, name)
     for (const step of incoming.get(id) ?? []) {
       if (toward.has(step.from)) continue
       toward.set(step.from, { from: id, name: step.name })
@@ -211,14 +252,14 @@ function describePath(
 }
 
 function formatPath(
-  classOf: ReadonlyMap<number, string>,
+  { classOf, roots }: Graph,
   toward: ReadonlyMap<number, Step | undefined>,
   root: number,
-  reason: string,
+  name: string,
 ): string {
-  const parts = [`root (${reason})`]
+  const parts = [`root (${roots.get(root)})`]
   for (let id = root, step = toward.get(id); step; id = step.from, step = toward.get(id)) {
     parts.push(`${classOf.get(id)} -${step.name}->`)
   }
-  return parts.concat("target").join(" ")
+  return parts.concat(name).join(" ")
 }

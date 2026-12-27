@@ -4,7 +4,9 @@
  * "have I got the file?", and the browser answers it. Messages between tabs only carry the view.
  */
 import { createModuleWorker } from "../../browser/worker/source.ts"
+import { SavesLost } from "../page/disk-errors.ts"
 import type { DiskSetup } from "../page/disk-messages.ts"
+import { tell } from "../page/own/callbacks.ts"
 import { sourcesOf } from "../page/sources.ts"
 import { System, type SystemOptions } from "../page/system.ts"
 import { doubtFile, fileState, letGo, takeBack } from "../../store/disk/disk-hold.ts"
@@ -163,7 +165,10 @@ export class Tab<S extends TabSystem = System> {
     this.record = record
     this.root = root
     this.losses = new Losses(browser.notes, volume)
-    this.view = new View(volume, this.id)
+    const { onError = console.error } = options
+    this.view = new View(volume, this.id, ({ since, isInDoubt }) =>
+      tell(onError, new SavesLost(since, isInDoubt)),
+    )
   }
   static open(volume: string, options: TabOptions): Promise<Tab> {
     return Tab.openIn(browserOfPage(options), volume, options)
@@ -229,6 +234,7 @@ export class Tab<S extends TabSystem = System> {
     else if (news.news === DiskNews.FAILED) this.lostDisk(news.error)
     else if (news.news === DiskNews.UNSAVED) this.hearUnsaved(news.refusal)
     else if (news.news === DiskNews.SAVES) this.hearUnsaved(undefined)
+    else if (news.news === DiskNews.IN_DOUBT) this.view.hasFound(news.lost)
   }
   /** What becomes of the file while a system runs, the disk Worker says through one word of the store. */
   private async watchFile(system: S): Promise<void> {
@@ -296,10 +302,11 @@ export class Tab<S extends TabSystem = System> {
     }
   }
   private async mount(disk: DiskLink, setup: DiskSetup): Promise<Worker> {
-    const { worker, mountMs } = await disk.mount(setup)
+    const { worker, mountMs, lost } = await disk.mount(setup)
     this.times.mounted = Date.now()
     this.times.mountMs = mountMs
     this.losses.mounted()
+    this.view.hasFound(lost)
     return worker
   }
   private resume(): void {

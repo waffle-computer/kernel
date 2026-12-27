@@ -370,7 +370,7 @@ test("pages that the Worker is just taking over still count, for `df` and for wh
   const { pages } = fill("/a", SMALL_LIMIT - 10)
   const other = store.open("/b", MAKE, 0o644)
   const waits = new Error("it waits for the Worker")
-  const { onLoad } = store
+  const { onLoad, onSync } = store
   const seen: unknown[] = []
   meanwhile = () => {
     const { free, available } = room("/")
@@ -378,11 +378,13 @@ test("pages that the Worker is just taking over still count, for `df` and for wh
     const wait = (): never => {
       throw waits
     }
-    store.onLoad = wait
+    // The core in Rust waits for a save here, and the one in TypeScript for room.
+    store.onLoad = store.onSync = wait
     expect(() => {
       for (let at = 0; at < SMALL_LIMIT; at++) store.write(other, new Uint8Array(PAGE), at * PAGE)
     }).toThrow(waits)
     store.onLoad = onLoad
+    store.onSync = onSync
     seen.push(room("/").free)
   }
   keeper().commit()
@@ -552,10 +554,34 @@ test("a small limit needs the Worker as soon as it is reached, because something
   const waitForEver = (): never => {
     throw waits
   }
-  store.onLoad = waitForEver
+  store.onLoad = store.onSync = waitForEver
   const starting = needed(w, at)
   expect(() => fill("/a")).toThrow(waits)
   await starting
+})
+
+test("a call that waits for a save needs the Worker too", async () => {
+  const { w, at, store } = world()
+  const starting = needed(w, at)
+  store.askSync()
+  await starting
+})
+
+test("while no Worker can begin, a call that waits for a save hears that there is no room", async () => {
+  const { w, at, store } = world()
+  const ending = new AbortController()
+  const woken = Promise.withResolvers<void>()
+  const starting = startWhenNeeded(w, at, ending.signal, {
+    start: () => Promise.resolve(undefined),
+    isPossible: () => false,
+    wake: async () => woken.resolve(),
+  })
+  const ticket = store.askSync()
+  await woken.promise
+  expect(w[Head.SYNC_DONE]).toBe(ticket)
+  expect(store.waitSync(ticket)).toBe(-Errno.NOSPC)
+  ending.abort("the end")
+  expect(await starting.catch(String)).toBe("the end")
 })
 
 test("a page that ends stops the wait for a need, and the Worker", async () => {

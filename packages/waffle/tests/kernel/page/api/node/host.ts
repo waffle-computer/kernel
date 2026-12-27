@@ -32,6 +32,7 @@ import { mountedCases } from "./folder/mount-cases.ts"
 import { programCases } from "./folder/program-cases.ts"
 import { startCases } from "./folder/start-cases.ts"
 import { swapCases } from "./folder/swap-cases.ts"
+import { writeCases } from "./folder/write-cases.ts"
 import { walkCases } from "./folder/walk-cases.ts"
 import { largeCases } from "./large-cases.ts"
 import { running } from "./running.ts"
@@ -87,7 +88,14 @@ const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   commands: commandCases,
   copies: copiesCases,
   files: filesCases,
-  folder: walkCases.concat(swapCases, programCases, startCases, mountedCases, endingCases),
+  folder: walkCases.concat(
+    swapCases,
+    programCases,
+    writeCases,
+    startCases,
+    mountedCases,
+    endingCases,
+  ),
   host: hostCases,
   large: largeCases(programs),
   "late-files": lateFileCases,

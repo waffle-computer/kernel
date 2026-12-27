@@ -1,5 +1,6 @@
 /** How a run begins: with what a program or the page can do, made by the core that the run is about, while nobody else has a turn. */
-import { Disposition, Job, Kernel, MaskChange, NONE, P } from "../../kernel/core.ts"
+import { FdFlag } from "../../../kernel/abi/wire.ts"
+import { Disposition, F, Job, Kernel, KernelRows, MaskChange, NONE, P } from "../../kernel/core.ts"
 import { AT } from "../lock/tables.ts"
 import { SceneInRust } from "../rust/scene.ts"
 import type { WasmAlone } from "../threads.ts"
@@ -14,10 +15,12 @@ export interface Scene {
   pidOf(slot: number): number
   /** This Worker is ready for programs. */
   begin(): void
-  /** The second thread of a process begins in this Worker, which is ready and has the program with this number. */
-  beginThread(slot: number, program: number): void
+  /** The second thread of a process begins in this Worker, which is ready and has the program with this number. Answers its row. */
+  beginThread(slot: number, program: number): number
   /** Its ends have the two lowest descriptors that are free. */
   pipe(slot: number): void
+  /** Nobody who has the open file behind this descriptor waits at it, as `fcntl` says it. */
+  neverWaits(slot: number, fd: number): void
   /** The copy has the lowest descriptor that is free. */
   copy(slot: number, fd: number): void
   close(slot: number, fd: number): void
@@ -55,17 +58,23 @@ export class SceneInTypeScript implements Scene {
   begin(): void {
     this.kernel.begin()
   }
-  beginThread(slot: number, program: number): void {
+  beginThread(slot: number, program: number): number {
     const { kernel } = this
     kernel.addModule(program, Job.Exec)
     this.works(kernel.spawnThread(slot, program, 0))
     const thread = kernel.nextJob()
     if (thread === NONE) throw new Error("nobody begins the second thread")
     kernel.finishJob(thread)
+    return thread
   }
   pipe(slot: number): void {
     const made = this.kernel.pipe(slot, false)
     if (typeof made === "number") this.works(made)
+  }
+  neverWaits(slot: number, fd: number): void {
+    const { kernel } = this
+    const word = KernelRows.FILE_BASE + kernel.file(slot, fd) * F.WORDS + F.Flags
+    kernel.update(() => kernel.set(word, kernel.words[word]! | FdFlag.NONBLOCK))
   }
   copy(slot: number, fd: number): void {
     this.works(this.kernel.dup(slot, fd, 0, false, false))

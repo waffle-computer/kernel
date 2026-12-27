@@ -51,7 +51,7 @@ const gaps = (walked: Walked, ...paths: readonly string[]): readonly boolean[] =
     const walk = walked.walk()
     try {
       walk.to(path, false)
-      return walk.isLast()
+      return walk.gap !== undefined
     } finally {
       walk.close()
     }

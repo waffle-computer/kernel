@@ -3,6 +3,7 @@
  * process, and that user's files belong to the mount's owner. For any other user of the program's system nobody on the computer can
  * decide, nor when this process is the computer's root. Then the bits in the files' modes do.
  */
+import { EACCES, EPERM } from "../../abi/wire.ts"
 import { type Seen, Type, typeOf } from "./computer.ts"
 
 /** Whoever makes a call, by the numbers of the program's system. */
@@ -18,6 +19,8 @@ const NOBODY = 65534
 const OWNER_SHIFT = 6
 const GROUP_SHIFT = 3
 const RUN_BY_ANYBODY = 0o111
+/** In such a directory, as `/tmp` is one, a file's name can only be taken away by who owns the file or the directory. */
+const ONLY_BY_OWNER = 0o1000
 
 export class Rights {
   private readonly uid = process.getuid!()
@@ -43,6 +46,21 @@ export class Rights {
     }
     if (this.areComputers(caller)) return true
     return ((mode >> this.shiftFor(seen, caller)) & wanted) === wanted
+  }
+  /** Whether the caller may change what only a file's owner may: its mode, its dates, and its name in a directory that asks for that. */
+  owns(seen: Seen, caller: Caller): boolean {
+    return caller.uid === ROOT || this.areComputers(caller) || this.uidOf(seen) === caller.uid
+  }
+  /** 0 when this caller may give a file a name in the directory `over`. */
+  refusesNew(over: Seen, caller: Caller): number {
+    return this.may(over, caller, May.WRITE | May.SEARCH) ? 0 : -EACCES
+  }
+  /** 0 when this caller may take away the name that `seen` has in the directory `over`, or give it to another file. */
+  refusesRemoval(over: Seen, seen: Seen, caller: Caller): number {
+    const errno = this.refusesNew(over, caller)
+    if (errno !== 0) return errno
+    const isTheirs = (Number(over.mode) & ONLY_BY_OWNER) !== 0
+    return isTheirs && ![over, seen].some((file) => this.owns(file, caller)) ? -EPERM : 0
   }
   private shiftFor(seen: Seen, { uid, gid }: Caller): number {
     if (this.uidOf(seen) === uid) return OWNER_SHIFT

@@ -1,6 +1,7 @@
 import { ThreadProperty } from "../../engine.ts"
 import { fault } from "../../lock/changes.ts"
 import { Source } from "../changes.ts"
+import { PartProperty } from "../rules.ts"
 import { MaskProperty } from "./rules.ts"
 
 const { FAST, KERNEL, TABLES } = Source
@@ -56,6 +57,14 @@ export const faults = [
     FAST,
     "      publish(row + P.Blocked, next)\n      const holdsMore = (next & ~blocked) !== 0\n      if ((holdsMore && isSending(row, process))",
     "      const holdsMore = (next & ~blocked) !== 0\n      const isSent = isSending(row, process)\n      publish(row + P.Blocked, next)\n      if ((holdsMore && isSent)",
+  ),
+  // Only a thread that is over may have such a mask.
+  fault(
+    "holds-back-what-nobody-can",
+    PartProperty.TABLES,
+    KERNEL,
+    "    this.set(row + P.Blocked, next & ~UNCATCHABLE)\n    this.settle(row)\n",
+    "    this.set(row + P.Blocked, next | UNCATCHABLE)\n    this.settle(row)\n",
   ),
   fault(
     "called-before-the-word-changes",

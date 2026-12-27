@@ -126,6 +126,8 @@ export {
   RoomKind,
 } from "./core-ts/files/src/shared/disk-state.ts"
 export {
+  DentryField,
+  DentryFlag,
   DiskHold,
   DiskState,
   Durable,
@@ -145,6 +147,7 @@ export {
   MEMORY_SHARE,
   MountField,
   MountState,
+  NAME_LENGTH,
   NO_CUT,
   PAGE,
   PAGE_WORDS,

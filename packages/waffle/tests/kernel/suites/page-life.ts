@@ -2,6 +2,7 @@
 import { join } from "node:path"
 import { TABLES_VERSION } from "../../../kernel/tables-version.ts"
 import type { LifeOfPage, Step } from "../page/api/life/in-page.ts"
+import type { LosingPage, Times, Told } from "../page/api/life/losing.ts"
 import type { Over } from "../page/api/life/over.ts"
 import type { ClearedEnd } from "../../page/page-life/cleared-end.ts"
 import { Engine, When } from "../runner/names.ts"
@@ -44,6 +45,7 @@ const NEEDS_RELOAD =
 type Answer = () => Response | Promise<Response | undefined>
 interface InPage {
   readonly life: LifeOfPage
+  readonly losing: LosingPage
   readonly clearedEnd: ClearedEnd
   kept?: string
 }
@@ -143,6 +145,12 @@ const lateFileBesideOther = ([path, options]: readonly [
   Parameters<LifeOfPage["begin"]>[0],
 ]): ReturnType<LifeOfPage["lateFileBesideOther"]> =>
   (globalThis as unknown as InPage).life.lateFileBesideOther(path, options)
+const change = (volume: string): Promise<Times> =>
+  (globalThis as unknown as InPage).losing.change(volume, "hanging")
+const changeInWindow = (volume: string): Promise<Times> =>
+  (globalThis as unknown as InPage).losing.changeInWindow(volume)
+const told = ([volume, times]: readonly [string, Times]): Promise<Told> =>
+  (globalThis as unknown as InPage).losing.told(volume, times)
 const clearedEnd = (path: string): ReturnType<ClearedEnd> =>
   (globalThis as unknown as InPage).clearedEnd(path)
 
@@ -530,6 +538,26 @@ async function lateFileOfOldPage({ run, tab }: Bench): Promise<string | undefine
     return unlike([started, ended, again], [undefined, "OWNER_LOST", undefined])
   return unlike([started, ended, again, found], [undefined, undefined, undefined, "new\n"])
 }
+/** The page's last change isn't on the disk when it goes. */
+const lossIsTold =
+  (volume: string, go: (tab: TestPage) => Promise<Times>) =>
+  async ({ tab }: Bench): Promise<string | undefined> => {
+    const times = await go(tab)
+    const all = [
+      await tab.evaluate(told, [volume, times]),
+      await tab.evaluate(told, [volume, times]),
+    ]
+    const found = "saved\n"
+    return unlike(all, [
+      { heard: [`lost the last change of ${volume}`], found },
+      { heard: [], found },
+    ])
+  }
+async function changeAndLoadAgain(tab: TestPage): Promise<Times> {
+  const times = await tab.evaluate(change, "loaded-again")
+  await tab.reload()
+  return times
+}
 /** Chromium gives the Workers of this page other Web Locks after a clear, so the page could not tell when such a program is gone. */
 async function portsAfterClear({ run, tab }: Bench): Promise<string | undefined> {
   const { before, last, heard } = await tab.evaluate(connectAfterClear, `/${CLEAR}`)
@@ -742,6 +770,15 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
     {
       name: "a page from before a clear uses its old folder beside a new one",
       work: lateFileOfOldPage,
+    },
+    {
+      name: "a page that is loaded again before its last change was saved says that it is lost",
+      work: lossIsTold("loaded-again", changeAndLoadAgain),
+    },
+    {
+      // WebKit gives a window that is closed like this no `localStorage` at its end, unless it has asked before.
+      name: "a window that a script closes before its last change was saved leaves word of it",
+      work: lossIsTold("window", (tab) => tab.evaluate(changeInWindow, "window")),
     },
     {
       name: "a program with a port to the page starts after a clear only when the page can tell its end",

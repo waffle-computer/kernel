@@ -10,7 +10,7 @@
 use crate::calls::{Caller, begin, is_stored};
 use crate::held::{Step, opened};
 use crate::waits::{wait_in, wake_waiters};
-use abi::layout::{Errno, LockKind, LockMode, ProcessState, Whence};
+use abi::layout::{Errno, FileKind, LockKind, LockMode, ProcessState, Whence};
 use abi::locks::LockAsk;
 use abi::{Answer, Numbered, Refusal, Reply, Stop};
 use ground::Cut;
@@ -206,8 +206,13 @@ pub extern "C" fn unlock_ranges(caller: u32, node: i32) -> Answer {
 #[inline(always)]
 fn file_of(me: Caller, fd: i32, step: Step) -> Result<FileId, Refusal> {
     let file = opened(me, fd, step)?;
-    if file.row().flags().get().is_path_only() {
+    let row = file.row();
+    if row.flags().get().is_path_only() {
         return Err(Errno::EBADF.into());
+    }
+    // Which file that is on the computer is not in the tables.
+    if row.kind().is(FileKind::Folder) {
+        return Err(Refusal::NotHere);
     }
     Ok(file)
 }

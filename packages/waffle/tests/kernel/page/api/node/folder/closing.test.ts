@@ -9,7 +9,7 @@ import { Said, Word } from "../../../../../../kernel/node/folder/turn.ts"
 import { chooseForFile } from "../../../../scene.ts"
 import { sleep } from "../../case.ts"
 import { foldersWith, orderOf } from "./in-world.ts"
-import { openIn, Tree } from "./tree.ts"
+import { lookedAt, openIn, Tree } from "./tree.ts"
 
 await chooseForFile(afterAll)
 const THREAD = 1
@@ -34,7 +34,7 @@ test("a folder is unmounted once its threads have closed the files of the progra
   const { table } = threads
   const row = table.take(THREAD)
   const file = openSync(tree.at("file"), "r")
-  table.set(row, file, false)
+  table.set(row, { file, seen: lookedAt(computer, file), isShut: false })
   let isClosed = false
   const closed = folders.close().then(() => (isClosed = true))
   await sleep(SOON_MS)
@@ -56,7 +56,7 @@ test("the page closes the folder itself, also when a thread leaves it later", as
   table.enter(table.ticketOf(TOP))
   const closed = folders.close()
   // Whoever is the last one out gets the descriptor to close.
-  expect(table.leave(TOP)).toBe(-1)
+  expect(table.leave(TOP)).toEqual([])
   await closed
   expect(openIn(tree)).toEqual([])
 })

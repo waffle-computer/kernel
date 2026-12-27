@@ -1,6 +1,17 @@
 /** Rows in the kernel's tables for files that programs have open in the folder. All of this happens inside of a change. */
-import { ENFILE, ENOENT } from "../../abi/wire.ts"
-import { type CombinedCalls, F, FILE_BASE, Kind, OpenFlag } from "../../core.ts"
+import { Access, ENFILE, ENOENT, FdFlag, FT_DIR } from "../../abi/wire.ts"
+import {
+  type CombinedCalls,
+  F,
+  FILE_ACCESS,
+  FILE_BASE,
+  FILE_PATH_ONLY,
+  type Kernel,
+  Kind,
+  OpenFlag,
+  P,
+} from "../../core.ts"
+import type { Caller } from "./rights.ts"
 
 export const KIND: number = Kind.FOLDER
 
@@ -29,3 +40,21 @@ export function note(
   kernel.set(row + F.Own, type)
   kernel.set(row + F.Kind, KIND)
 }
+
+export const callerOf = (kernel: Kernel, slot: number): Caller => ({
+  uid: kernel.proc(slot, P.Uid),
+  gid: kernel.proc(slot, P.Gid),
+})
+
+// How a program has such a file open
+
+const hasFlag = (kernel: Kernel, file: number, flag: number): boolean =>
+  (kernel.fileWord(file, F.Flags) & flag) !== 0
+export const isDirectory = (kernel: Kernel, file: number): boolean =>
+  kernel.fileWord(file, F.Own) === FT_DIR
+export const isPathOnly = (kernel: Kernel, file: number): boolean =>
+  hasFlag(kernel, file, FILE_PATH_ONLY)
+export const isAppending = (kernel: Kernel, file: number): boolean =>
+  hasFlag(kernel, file, FdFlag.APPEND)
+export const isWritten = (kernel: Kernel, file: number): boolean =>
+  hasFlag(kernel, file, Access.WRITE << FILE_ACCESS)

@@ -26,7 +26,7 @@ export enum RoomKind { DISK = 0, MEMORY = 1, COMPUTED = 2, PIPES = 3, SOCKETS = 
  * In blocks of a page: how many there are, how many nothing uses, and how many programs can still fill. `files` and `freeFiles`
  * are the same for files, or 0 where their number has no limit of its own.
  */
-export interface Room { kind: RoomKind; blocks: number; free: number; available: number; files: number; freeFiles: number }
+export interface Room { kind: RoomKind; blocks: number; free: number; available: number; files: number; freeFiles: number; /** What the mount forbids, in the bits of `statvfs`. */ flags?: number }
 /** The room that a volume has. What programs have changed and nobody has saved yet takes its room already. */
 export function roomOf(w: Int32Array, at: Layout, volume: number, out: Room): void {
   out.files = out.freeFiles = 0

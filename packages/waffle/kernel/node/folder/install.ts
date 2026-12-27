@@ -4,10 +4,12 @@ import { type Kernel, Kind } from "../../core.ts"
 import { addChanges } from "./changes.ts"
 import type { Computer } from "./computer.ts"
 import { addFiles, kindFor } from "./files.ts"
+import { LastNames } from "./last-names.ts"
 import { addNames } from "./names.ts"
 import { OpenFiles, type Shared } from "./open-files.ts"
 import { addOpening } from "./opening.ts"
 import { Paths } from "./paths.ts"
+import { addWriting } from "./written.ts"
 
 const known = new WeakMap<Kernel, OpenFiles>()
 /** The folder as the page or this thread has it. */
@@ -37,9 +39,11 @@ export const folderInThread = (find: () => Shared, computer?: Computer): Feature
   calls(calls) {
     const open = folderOf(calls.kernel)
     const paths = new Paths(calls, open)
+    const names = new LastNames(calls, paths)
     addNames(calls, paths, open)
     addOpening(calls, paths, open)
     addFiles(calls, paths, open)
-    addChanges(calls, paths)
+    addWriting(calls, paths, open)
+    addChanges(calls, paths, names, open)
   },
 })

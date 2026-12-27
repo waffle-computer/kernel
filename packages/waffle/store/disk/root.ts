@@ -60,6 +60,9 @@ export const R = {
 
 const VOLUME_WORDS = 4
 const OWNER_WORDS = 2
+/** The volume's own number, as a text. */
+export const volumeId = (root: Int32Array): string =>
+  root.subarray(R.VOLUME, R.VOLUME + VOLUME_WORDS).join()
 const random = (words: Int32Array, at: number, count: number): void =>
   void crypto.getRandomValues(words.subarray(at, at + count))
 
@@ -226,6 +229,8 @@ export class Root {
   private flushes = 0
   /** From how many flushes on each place can be left as the only one. */
   private readonly safeFrom = [NEVER, NEVER]
+  /** The commit of `mustConfirm`, or 0. */
+  private unproven = 0
   /**
    * `words` is what the next record will say, and belongs to this from now on. `newest` is the newest one in the file, and
    * `older` the other one, if that leads to the same state.
@@ -255,6 +260,32 @@ export class Root {
       this.safeFrom[placeOf(older[R.GENERATION]!)] = older[R.GENERATION] === 1 ? isThereFrom(0) : 0
   }
 
+  /**
+   * Nobody can prove that the disk has ever had all of this commit, the last one that the mount has found. A later mount that finds
+   * a part of it wrong goes back to the commit before, however many flushes have returned, unless a record says that this one is
+   * saved. So from now on a record that does not say it is not good enough to be left as the only one. The device may not give the
+   * newest one again either, so in the end both have to say it, see `isConfirmed`.
+   */
+  mustConfirm(group: number): void {
+    this.unproven = group
+  }
+  get isConfirming(): boolean {
+    return this.unproven > 0
+  }
+  private confirms(place: number): boolean {
+    if (!this.isConfirming) return true
+    const words = this.there[place]
+    return (
+      words !== undefined && judge(words) === Slot.WHOLE && words[R.LOG_SAVED]! >= this.unproven
+    )
+  }
+  /** Both records say it, and a flush has returned for them. Or nobody needs that. */
+  get isConfirmed(): boolean {
+    if (!this.isConfirming) return true
+    if (this.isWritten || this.attempt) return false
+    return PLACES.every((_, place) => this.confirms(place))
+  }
+
   /** Written, and no flush has returned since. */
   get isOnItsWay(): boolean {
     return this.isWritten
@@ -268,10 +299,10 @@ export class Root {
   }
   /**
    * Both records lead to what this goes by, or there has only ever been one. So whatever a power cut takes back, a mount finds the
-   * same, and flushes with the records as they are bring them to the disk for good.
+   * same, and flushes with the records as they are bring them to the disk for good. Both confirm the last commit, if that is needed.
    */
   get isAgreed(): boolean {
-    if (this.left > 0 || this.attempt || !this.isNewestInUse) return false
+    if (this.left > 0 || this.attempt || !this.isNewestInUse || !this.isConfirmed) return false
     return this.isOtherBlank || this.safeFrom[otherThan(this.place)] !== NEVER
   }
   /** That is done, so the next record can go to either place. */
@@ -295,6 +326,13 @@ export class Root {
   }
   private isSafe(place: number): boolean {
     return this.flushes >= this.safeFrom[place]!
+  }
+  /**
+   * From now on something may go where a state before this one has its contents. The newest record is safe, and when only a record
+   * keeps the last commit, so is the other one: the device may not give one of the two again.
+   */
+  get isLasting(): boolean {
+    return this.isConfirming ? this.isSettled : this.isNewestSafe
   }
   /** Where the newest record is. */
   private get place(): number {
@@ -331,7 +369,7 @@ export class Root {
     this.attempt = next
     // A write that throws may have torn what was in its place. The next one goes there again, never over the other one.
     const place = placeOf(next[R.GENERATION]!)
-    const safeFrom = this.safeFrom[place]!
+    const safeFrom = this.confirms(place) ? this.safeFrom[place]! : NEVER
     this.safeFrom[place] = NEVER
     this.put(next)
     this.safeFrom[place] = safeFrom

@@ -99,7 +99,7 @@ async function page(disk: Played, then: Then = {}): Promise<Ending> {
   const own = await startMounted({}, quiet)
   const eyes = new Eyes()
   const parking = new Parking(eyes, Park.Auto)
-  parking.opened(w)
+  parking.opened({ files: words })
   const close = async (limitMs: number): Promise<boolean> => {
     parking.end(false)
     const answer = await Promise.race([own.close(words, limitMs), failed])

@@ -6,7 +6,7 @@ import { PartProperty } from "../parts/rules.ts"
 import { Crate } from "./crates.ts"
 
 const { CALLS, ENDS, LOCK, PIPES, READS, WRITES } = Crate
-const { ANSWERS, BLOCKS, END, LEFT, ORDER, ROOM, UNREAD, WAITS, WHOLE } = PipeProperty
+const { ANSWERS, BLOCKS, END, LEFT, ORDER, ROOM, TRIES, UNREAD, WAITS, WHOLE } = PipeProperty
 
 export const pipeFaults = [
   fault(
@@ -162,6 +162,50 @@ export const pipeFaults = [
     }
     row.wake().add_one();
 `,
+  ),
+  // The next six are about calls that do not want to wait.
+  fault(
+    "reader-that-tries-sleeps",
+    TRIES,
+    PIPES,
+    "wait_if_it_may(locked, me, file, row.read_wait())?",
+    "crate::waits::wait_in(locked, me, file, row.read_wait())",
+  ),
+  fault(
+    "writer-that-tries-sleeps",
+    TRIES,
+    PIPES,
+    "wait_if_it_may(locked, me, file, row.write_wait())?",
+    "crate::waits::wait_in(locked, me, file, row.write_wait())",
+  ),
+  fault(
+    "long-write-turned-away-where-a-part-fits",
+    TRIES,
+    PIPES,
+    "if whole { bytes } else { 1 }",
+    "bytes.min(PIPE_BUF)",
+  ),
+  // In TypeScript this is so, and the rule lets it pass there.
+  fault(
+    "last-piece-of-a-long-write-goes-in-as-a-whole",
+    TRIES,
+    PIPES,
+    "room < least",
+    "room < least || (bytes <= PIPE_BUF && room < bytes)",
+  ),
+  fault(
+    "reader-that-tries-never-hears-of-the-end",
+    TRIES,
+    PIPES,
+    "row.writers().is(0) || step.is_later()",
+    "(row.writers().is(0) && !flags.is_nonblocking()) || step.is_later()",
+  ),
+  fault(
+    "small-write-that-tries-goes-in-where-it-fits",
+    WHOLE,
+    PIPES,
+    "step.is_whole()",
+    "step.is_whole() && !flags.is_nonblocking()",
   ),
   // Only the page reads so, and only with this core.
   fault(

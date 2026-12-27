@@ -2,7 +2,7 @@
 import { EACCES, EBADF, ETXTBSY, FT_FILE } from "../../abi/wire.ts"
 import type { CombinedCalls } from "../../core.ts"
 import type { Contents, ProgramsElsewhere } from "../../worker/program-file.ts"
-import { type Seen, Type, typeOf } from "./computer.ts"
+import { For, type Seen, Type, typeOf } from "./computer.ts"
 import { folderOf } from "./install.ts"
 import { mayUse } from "./names.ts"
 import type { OpenFiles } from "./open-files.ts"
@@ -69,8 +69,8 @@ class ProgramOfFolder implements Contents {
   keep(slot: number): number {
     const { calls, directory, mark, open } = this
     calls.letGoOfKept(slot)
-    const from = (): number => this.withFile((file) => open.computer.openData(file))
-    return open.open(from, false, (ticket) => {
+    const from = (): number => this.withFile((file) => open.computer.openData(file, For.READING))
+    return open.open(from, this.seen, (ticket) => {
       open.using(ticket, (row) => open.mark(row, mark))
       const { files, kernel } = calls
       files.begin()
@@ -101,7 +101,7 @@ export function programsIn(calls: CombinedCalls): ProgramsElsewhere {
     if (typeOf(end.seen) !== Type.FILE || mounted.as.noexec) return -EACCES
     const errno = mayUse(computer, found, May.RUN)
     if (errno !== 0) return errno
-    const ticket = open.openOwn(() => computer.openData(end.file))
+    const ticket = open.openOwn(() => computer.openData(end.file, For.READING), end.seen)
     if (ticket < 0) return ticket
     const contents = contentsOf(ticket, directory)
     if (typeof contents === "number") open.close(ticket)

@@ -51,7 +51,7 @@ const ops = {
   },
   /** Before a start: the disk Worker is one whose disk `holdDisk` can stop, and not the one that the package ships. */
   async playDisk(): Promise<void> {
-    holdDisk = playDisk("/held-disk-worker.js")
+    holdDisk = playDisk({ script: "/held-disk-worker.js" })
   },
   /** From here on nothing gets to the disk any more. */
   async holdDisk(): Promise<void> {

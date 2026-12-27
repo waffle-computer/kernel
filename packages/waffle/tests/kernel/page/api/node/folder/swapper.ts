@@ -34,10 +34,20 @@ function swap(scratch: string, seed: number): void {
   }
   const one = <T>(some: readonly T[]): T => some[Math.floor(random() * some.length)]!
   let made = 0
-  /** Nobody else changes anything, so a step that fails is a mistake in here. */
+  /** Others only add names of their own, so a step that fails is a mistake in here. */
   const move = (from: string, to: string): void => {
     fs.renameSync(from, to)
     made++
+  }
+  /** Somebody may put something into the directory while it is emptied, or make another one. */
+  const clear = (place: string): void => {
+    while (fs.lstatSync(place, { throwIfNoEntry: false })) {
+      try {
+        fs.rmSync(place, { recursive: true, force: true })
+      } catch (error) {
+        if ((error as { readonly code?: string }).code !== "ENOTEMPTY") throw error
+      }
+    }
   }
   /** Something else is in this place for a moment. */
   const replace = (): void => {
@@ -48,7 +58,7 @@ function swap(scratch: string, seed: number): void {
     else fs.symlinkSync(one(TEXTS), place)
     if (random() < HELD) for (let i = 0; i < 1000; i++) random()
     // A directory has to go first. A link may be replaced at once, unless a directory comes.
-    fs.rmSync(place, { recursive: true, force: true })
+    clear(place)
     move(aside, place)
   }
   /** A directory is somewhere else for a moment, in the folder or beside it. */

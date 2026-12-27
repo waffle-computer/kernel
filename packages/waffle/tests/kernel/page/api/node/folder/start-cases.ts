@@ -144,11 +144,13 @@ const CASES: readonly FolderCase[] = [
   },
   {
     name: "with noexec nothing in the folder starts",
-    right: ["access: Permission denied\naccess: 0\naccess: 0\n", 126],
+    right: ["access: Permission denied\naccess: 0\naccess: 0\nroom: right, forbids 9\n", 126],
     options: { noexec: true },
     prepare: (tree) => fs.writeFileSync(tree.at("tool"), printing("one\n"), RUNS),
     async got({ sh, place }) {
-      const said = await sh("asks access /host/tool x access /host/tool r access /host/a x")
+      const said = await sh(
+        "asks access /host/tool x access /host/tool r access /host/a x room /host",
+      )
       const { exit } = await place.sh("/host/tool")
       return [said, (exit as { readonly status: number }).status]
     },

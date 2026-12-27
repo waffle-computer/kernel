@@ -29,7 +29,7 @@ pages here still describe the release. Install it from npm to use what they show
 
 | Works now                                                                                                                                    | Not built yet                                                                            |
 | -------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `createRuntime()` on a page, in Node and in Bun, `dispose()` and `probeRuntimeSupport()`                                                     | Writing in a folder of the computer in Node and Bun                                      |
+| `createRuntime()` on a page, in Node and in Bun, `dispose()` and `probeRuntimeSupport()`                                                     | Calls of `runtime.filesystem` for a folder of the computer in Node and Bun               |
 | Options for the start, the volume, the Workers and the runtime's files, `runtimeAvailability()`, `filesystem.ready()` and `onOwnershipLost`  | `workers.media` and `workers.audioWorklet`                                               |
 | `run()` and commands with input, output and error streams                                                                                    |                                                                                          |
 | `openTerminal()` and a command's `terminal` option                                                                                           |                                                                                          |
@@ -56,7 +56,7 @@ These package entries are gone: `./adapter/*`, `./workers/fs`, `./workers/previe
 `./testing/filesystem` works in Bun and Node.
 
 In Node and Bun, `createRuntime()` needs no option, and starts without any program.
-[Run Waffle on Node or Bun](guides/node-host.md) says what differs from a page. On Linux, programs can [read a folder of the computer](guides/node-host.md#read-a-linux-directory), but not write in it yet.
+[Run Waffle on Node or Bun](guides/node-host.md) says what differs from a page. On Linux, programs can [read and change a folder of the computer](guides/node-host.md#use-a-linux-directory), but the calls of `runtime.filesystem` can't yet.
 
 ### Booted systems
 

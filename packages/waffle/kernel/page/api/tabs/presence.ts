@@ -163,9 +163,11 @@ export class Presence implements WorkspacePresence {
   /**
    * The word may be old: a page that was busy answers before it hears that its disk Worker has ended. Or it is from a tab that was
    * open when the site's data was cleared, and whose lock means nothing here. The leader that this tab follows can only repeat
-   * itself, so its word needs no look at the lock.
+   * itself, so its word needs no look at the lock. A tab that leads or has parked has no use for the word, and must not ask: at that
+   * question Chromium ends every page of the site that it keeps for going back and that has a lock.
    */
   private async hearLeader(here: Here): Promise<void> {
+    if (!this.mayFollow) return
     const { words, around } = this
     const { leaderId, life } = here
     words.set(leaderId, here)
@@ -173,7 +175,7 @@ export class Presence implements WorkspacePresence {
     // A later word of the same tab says more.
     if (words.get(leaderId) !== here) return
     words.delete(leaderId)
-    if (!isTrue || !(this.isSeeking || this.current.role === Role.Follower)) return
+    if (!isTrue || !this.mayFollow) return
     this.stopAsking()
     this.endTurn(ANOTHER_LEADER)
     this.follow(here)
@@ -181,6 +183,9 @@ export class Presence implements WorkspacePresence {
   private isFollowing(id: string): boolean {
     const { role, leaderId } = this.current
     return role === Role.Follower && leaderId === id
+  }
+  private get mayFollow(): boolean {
+    return this.isSeeking || this.current.role === Role.Follower
   }
   /** It joins or starts, and has no volume. */
   private get isSeeking(): boolean {

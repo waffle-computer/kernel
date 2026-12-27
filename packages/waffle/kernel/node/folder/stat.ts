@@ -19,6 +19,8 @@ export const shownType = (seen: Seen): number => SHOWN.get(typeOf(seen)) ?? FT_U
 
 /** Without the bits that give a program the rights of the file's owner: no file of the folder does that here. */
 const PERMISSIONS = 0o1777
+/** What is made in a directory with this bit belongs to the group of the directory. That gives nobody any rights. */
+const OF_DIRECTORY = PERMISSIONS | 0o2000
 /** Devices of the computer beside that of the folder itself. The numbers of the kernel's own file systems are far below. */
 const OTHER_DEVICES = 2 ** 32
 /** So many bits of a number arrive whole in a program. */
@@ -38,7 +40,7 @@ export function describe(seen: Seen, { rights, device, shownDevice }: Place, out
   out.ino = inodeOf(seen)
   out.type = shownType(seen)
   out.fifo = typeOf(seen) === Type.FIFO
-  out.mode = Number(seen.mode) & PERMISSIONS
+  out.mode = Number(seen.mode) & (out.type === FT_DIR ? OF_DIRECTORY : PERMISSIONS)
   out.nlink = Number(seen.nlink)
   out.uid = rights.uidOf(seen)
   out.gid = rights.gidOf(seen)

@@ -24,6 +24,8 @@ const writesOf = (dice: Dice): number[] =>
 
 function* smaller(plan: PipePlan): Generator<PipePlan> {
   const { writes, reads, free, borrows, leavesAfter, ends, pageReads } = plan
+  if (plan.writersTry) yield { ...plan, writersTry: false }
+  if (plan.readersTry) yield { ...plan, readersTry: false }
   if (pageReads) yield { ...plan, pageReads: false }
   if (ends !== undefined) yield { ...plan, ends: undefined }
   if (leavesAfter !== undefined) yield { ...plan, leavesAfter: undefined }
@@ -46,7 +48,7 @@ function planOf(dice: Dice): PipePlan {
   const writes = list(dice.between(1, MOST_WRITERS), () => writesOf(dice))
   const reads = list(dice.between(1, MOST_READERS), () => dice.pick(READS))
   const ends = dice.chance(0.3) ? dice.below(writes.length + reads.length) : undefined
-  return {
+  const plan: PipePlan = {
     isChecked: dice.chance(0.5),
     writes,
     reads,
@@ -56,6 +58,9 @@ function planOf(dice: Dice): PipePlan {
     ends,
     pageReads: ends === undefined && dice.chance(0.3),
   }
+  const writersTry = dice.chance(0.25)
+  // The page comes back after a while in any case.
+  return { ...plan, writersTry, readersTry: !plan.pageReads && dice.chance(0.25) }
 }
 
 export const pipe: ThreadSuite<PipePlan> = {

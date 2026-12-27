@@ -3,9 +3,10 @@
  * From there this goes on in the folder. A link or `..` can lead out again, and then the kernel gets the rest.
  */
 import { ELOOP, ENOENT, ENOTSUP } from "../../abi/wire.ts"
-import { type CombinedCalls, F, FROM_ELSEWHERE, Kind, OUTSIDE, P } from "../../core.ts"
+import { type CombinedCalls, F, FROM_ELSEWHERE, Kind, OUTSIDE } from "../../core.ts"
 import type { Mounted, OpenFiles } from "./open-files.ts"
 import { type Caller, May } from "./rights.ts"
+import { callerOf } from "./rows.ts"
 import { type Entry, MOST_LINKS, Walk } from "./walk.ts"
 
 /** What a path has led to. It is open only as long as the call that asked for it runs. */
@@ -18,13 +19,20 @@ export interface Found {
   /** The kernel's directory that stands for the folder. */
   readonly directory: number
 }
+/** A place in the folder where nothing is, by the last name of a path. The rest of it exists. */
+export interface Gap extends Pick<Found, "mounted" | "caller" | "directory"> {
+  readonly over: Entry
+  readonly name: string
+  /** Whether the path says that a directory is meant. */
+  readonly hasSlash: boolean
+}
 /** How a call goes on in the folder. */
 export interface Inside<Result> {
   /** Whether a link at the end of the path is followed. */
   readonly follow: boolean
   readonly found: (found: Found) => Result
-  /** What to answer when there is nothing. `isLast` says that only the last name of the path is missing. */
-  readonly missing?: (errno: number, isLast: () => boolean) => number
+  /** What to do when only the last name of the path is missing. Usually that is `ENOENT` like all else that isn't there. */
+  readonly absent?: (gap: Gap) => Result | number
 }
 /** The path goes on in the kernel's files. */
 class Onward {
@@ -81,7 +89,7 @@ export class Paths {
     const { kernel, files } = this.calls
     // What follows may look up other paths.
     const { directory, from, rest } = { ...files.paths.outside }
-    const caller = { uid: kernel.proc(slot, P.Uid), gid: kernel.proc(slot, P.Gid) }
+    const caller = callerOf(kernel, slot)
     const walk = (start: Entry): Result | Onward | number =>
       this.walk({ mounted, caller, directory }, start, rest, inside)
     if (from !== FROM_ELSEWHERE)
@@ -105,7 +113,7 @@ export class Paths {
     where: Pick<Found, "mounted" | "caller" | "directory">,
     start: Entry,
     rest: string,
-    { follow, found, missing = (errno) => errno }: Inside<Result>,
+    { follow, found, absent }: Inside<Result>,
   ): Result | Onward | number {
     const { computer } = this.open
     const { mounted, caller, directory } = where
@@ -114,7 +122,11 @@ export class Paths {
     )
     try {
       const end = walk.to(rest, follow)
-      if (typeof end === "number") return missing(end, () => walk.isLast())
+      if (typeof end === "number") {
+        const over = absent && end === -ENOENT ? walk.gap : undefined
+        const { name, hasSlash } = walk
+        return absent && over ? absent({ ...where, over, name, hasSlash }) : end
+      }
       if ("out" in end) return this.goOut(directory, end.out, walk.links)
       if (end.file !== mounted.folder.top) return found({ ...where, end, walk })
       const seen = computer.look(end.file)

@@ -2,7 +2,7 @@
 import { constants, openSync, writeSync } from "node:fs"
 import { extname } from "node:path"
 import { EACCES } from "../../../../../../kernel/abi/wire.ts"
-import { computer } from "../../../../../../kernel/node/folder/computer.ts"
+import { computer, type Seen } from "../../../../../../kernel/node/folder/computer.ts"
 import { ForThreads } from "../../../../../../kernel/node/folder/for-threads.ts"
 import { OpenFiles } from "../../../../../../kernel/node/folder/open-files.ts"
 import { Table, TABLE_BYTES } from "../../../../../../kernel/node/folder/table.ts"
@@ -29,6 +29,7 @@ const threadWith = (path: string, work: string): string => `
   import { receiveFrom } from ${partOf("for-threads")}
   const open = new OpenFiles(() => receiveFrom(workerData.folder))
   const from = () => openSync(${JSON.stringify(path)}, "r")
+  const seen = { dev: 0n, ino: 0n }
   ${work}`
 
 /** What the two threads of a case tell each other, as the mark of their file. */
@@ -48,6 +49,8 @@ function computeFor(ms: number): void {
   while (performance.now() < end) continue
 }
 
+/** Only locks ask which file it is, and nobody locks it here. */
+const NOBODY = { dev: 0n, ino: 0n } as Seen
 const newTable = (): Table => new Table(new SharedArrayBuffer(TABLE_BYTES))
 
 /** The page ends a thread that is still in a call after this. */
@@ -111,7 +114,7 @@ function readWhileClosed(tree: Tree, how: string): readonly unknown[] {
   const open = filesOf(table)
   const closer = filesOf(table, THREAD)
   const from = (): number => openSync(tree.at("file"), "r")
-  const ticket = open.open(from, false, (own) => own)
+  const ticket = open.open(from, NOBODY, (own) => own)
   const bytes = new Uint8Array(INSIDE.length)
   const isStillOpen = open.using(ticket, (row) => {
     closer.closeLater(ticket)
@@ -124,8 +127,8 @@ function readWhileClosed(tree: Tree, how: string): readonly unknown[] {
 }
 /** Code for a thread that says it when it is at the position of this file, and does something there. */
 const moveIn = (ticket: number, work = ""): string => `
-  open.move(${ticket}, (file, position) => {
-    open.using(${ticket}, (row) => open.mark(row, ${Step.IS_IN}))
+  open.move(${ticket}, (row, position) => {
+    open.mark(row, ${Step.IS_IN})
     ${work}
     return position
   })`
@@ -135,8 +138,8 @@ async function endedInSlowCall(tree: Tree): Promise<readonly unknown[]> {
   const table = newTable()
   const open = filesOf(table)
   // Open for writing too, so that a reader waits for bytes and not for a writer.
-  const ticket = open.openOwn(() => openSync(path, constants.O_RDWR))
-  const read = `postMessage(0); ${moveIn(ticket, "readSync(file, new Uint8Array(1))")}`
+  const ticket = open.openOwn(() => openSync(path, constants.O_RDWR), NOBODY)
+  const read = `postMessage(0); ${moveIn(ticket, "readSync(open.fileOf(row), new Uint8Array(1))")}`
   const slow = new Scene(threadWith(path, read), table)
   const step = (): unknown => open.using(ticket, (row) => open.markOf(row))
   const isIn = await until(() => step() === Step.IS_IN)
@@ -161,7 +164,7 @@ export const endingCases: readonly PageCase[] = [
     name: "ending: a file stays open for the other threads when the one ends that has opened it",
     right: [INSIDE, true, true, []],
     got: withThread(
-      "postMessage(open.open(from, false, (ticket) => ticket))",
+      "postMessage(open.open(from, seen, (ticket) => ticket))",
       async (scene, tree) => {
         const ticket = (await scene.over()) as number
         const { others } = scene
@@ -181,8 +184,8 @@ export const endingCases: readonly PageCase[] = [
       inTree(async (tree) => {
         const open = filesOf(newTable())
         let said = 0
-        for (let i = 0; i < MANY; i++) said = open.openOwn(() => -EACCES)
-        const ticket = open.openOwn(() => openSync(tree.at("file"), "r"))
+        for (let i = 0; i < MANY; i++) said = open.openOwn(() => -EACCES, NOBODY)
+        const ticket = open.openOwn(() => openSync(tree.at("file"), "r"), NOBODY)
         open.close(ticket)
         return [said, ticket >= 0]
       }),
@@ -190,16 +193,19 @@ export const endingCases: readonly PageCase[] = [
   {
     name: "ending: what no other thread knows of is closed with the thread",
     right: [0, []],
-    got: withThread("open.openOwn(from); postMessage(open.openOwn(from))", async (scene, tree) => {
-      await scene.over()
-      return [scene.table.left().length, openIn(tree)]
-    }),
+    got: withThread(
+      "open.openOwn(from, seen); postMessage(open.openOwn(from, seen))",
+      async (scene, tree) => {
+        await scene.over()
+        return [scene.table.left().length, openIn(tree)]
+      },
+    ),
   },
   {
     name: "ending: what a thread was about to close is closed with the thread",
     right: [0, []],
     got: withThread(
-      "open.closeLater(open.open(from, false, (ticket) => ticket)); postMessage(0)",
+      "open.closeLater(open.open(from, seen, (ticket) => ticket)); postMessage(0)",
       async (scene, tree) => {
         await scene.over()
         return [scene.table.left().length, openIn(tree)]
@@ -215,6 +221,27 @@ export const endingCases: readonly PageCase[] = [
     got: () => inTree((tree) => ["dropped", "closed"].map((how) => readWhileClosed(tree, how))),
   },
   {
+    name: "ending: a file that another thread closes before it is open is closed with that thread",
+    right: [1, []],
+    got: () =>
+      inTree((tree) => {
+        const table = newTable()
+        const closer = filesOf(table, THREAD)
+        let own = -1
+        filesOf(table).openFor({
+          give: (ticket) => (own = ticket),
+          open() {
+            closer.closeLater(own)
+            return { file: openSync(tree.at("file"), "r"), seen: NOBODY }
+          },
+          takeBack: () => {},
+        })
+        const before = openIn(tree).length
+        new ForThreads(table, computer).ended(THREAD)
+        return [before, openIn(tree)]
+      }),
+  },
+  {
     name: "ending: a thread that is ended in a slow call at the position leaves it to the next one",
     right: [true, true, "has moved", []],
     got: () => inTree(endedInSlowCall),
@@ -227,7 +254,7 @@ export const endingCases: readonly PageCase[] = [
         const path = tree.at("file")
         const table = newTable()
         const open = filesOf(table)
-        const ticket = open.openOwn(() => openSync(path, "r"))
+        const ticket = open.openOwn(() => openSync(path, "r"), NOBODY)
         const work = `postMessage((${moveSecond})(open, ${ticket}, ${JSON.stringify(Step)}))`
         const scene = new Scene(threadWith(path, work), table)
         const step = (): unknown => open.using(ticket, (row) => open.markOf(row))
@@ -248,7 +275,7 @@ export const endingCases: readonly PageCase[] = [
     right: [],
     got: () =>
       inTree(async (tree) => {
-        const busy = "postMessage(0); for (;;) open.close(open.openOwn(from))"
+        const busy = "postMessage(0); for (;;) open.close(open.openOwn(from, seen))"
         const left: string[] = []
         for (let round = 0; round < ROUNDS; round++) {
           await new Scene(threadWith(tree.at("file"), busy)).over(round % 3)

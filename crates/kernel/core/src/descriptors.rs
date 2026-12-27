@@ -150,8 +150,13 @@ pub extern "C" fn set_flags(caller: u32, fd: i32, flags: i32) -> Answer {
 }
 #[inline(always)]
 fn set_flags_of(me: Locked, file: &File, flags: i32) -> Result<(), Refusal> {
+    let behind = Behind::of(file.kind().get());
+    // The computer has to know them too.
+    if matches!(behind, Behind::Folder) {
+        return Err(Refusal::NotHere);
+    }
     // The store looks there when it writes.
-    if matches!(Behind::of(file.kind().get()), Behind::Store) {
+    if matches!(behind, Behind::Store) {
         let handle = file.handle().get().ok_or(Refusal::NotHere)?.row();
         let others = handle.flags().get() & !open_flag::APPEND;
         let appends = flags & fd_flag::APPEND != 0;

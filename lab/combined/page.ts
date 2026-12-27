@@ -7,6 +7,7 @@ import type { SlotCounts } from "../../packages/waffle/kernel/worker/instances/s
 import { GUEST_NAMES } from "../../packages/waffle/tests/kernel/guest-names.ts"
 import { type BehindLanes, putBehindLanes } from "../../packages/waffle/tests/kernel/hosts/lanes.ts"
 import { pageCore } from "../../packages/waffle/tests/kernel/hosts/page-core.ts"
+import { whereabouts } from "../../packages/waffle/tests/kernel/who-waits.ts"
 import { type StormPlan, storm } from "./storm.ts"
 import { SuspendableLocks } from "./suspendable-locks.ts"
 
@@ -72,7 +73,7 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   },
   /** Where every Worker is, for one that does not answer. */
   async whereabouts() {
-    return system!.whereabouts()
+    return whereabouts(system!)
   },
   async sharedMemories() {
     return system!.sharedMemories()

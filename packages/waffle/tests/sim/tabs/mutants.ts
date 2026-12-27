@@ -155,8 +155,8 @@ export const mutants: readonly SuiteMutant[] = [
     // Not in the last save, which would be excused.
     name: "parks-with-the-volume",
     file: PARKING,
-    find: "    this.isAway = true\n    letGo(this.w)\n",
-    replace: "    this.isAway = true\n",
+    find: "    letGo(this.w)\n    if (!this.isEnding)",
+    replace: "    if (!this.isEnding)",
     caughtBy: Rule.STOPS_WITHOUT,
   },
   {

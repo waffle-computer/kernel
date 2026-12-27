@@ -80,22 +80,39 @@ BUN_JSC_numberOfGCMarkers=1 bun main.ts
 
 Each collection of a large heap then takes longer. Node and browsers don't have this bug.
 
-## Read a Linux directory
+## Use a Linux directory
 
 Release 0.0.212 can do what the rest of this page shows. In
-[this checkout](../status.md#this-checkout-is-between-two-kernels), only programs can read the
-directory, with `readOnly: true`. They can also run what is in it, unless you set `noexec`.
-Without `readOnly`, `mounts.mount()` fails with `ENOTSUP`, and so do calls of `runtime.filesystem`
-for a path in the directory. To use the same files in your own code, read them with `node:fs`.
-Programs can't lock files there yet: `flock` and `fcntl` answer `EINVAL`. Making a FIFO or a Unix
-socket there, or connecting to one, answers `ENOTSUP`.
+[this checkout](../status.md#this-checkout-is-between-two-kernels), only programs can use the
+directory. They can read and change it, and run what is in it. Calls of `runtime.filesystem` for a
+path in it fail with `ENOTSUP`. To use the same files in your own code, use `node:fs`.
+
+What a program changes is changed on the computer at once:
+
+- New files belong to the user who runs your process and have the mode that the program asked for.
+  A default ACL of their directory still counts, unless it takes away exactly what the umask of your
+  process would. A file system without modes gives them its own. No program can set the setuid or
+  setgid bit of a file there.
+- A program can't rename or link a file from the directory to another one of its system, or back.
+  That fails with `EXDEV`, as between two disks on Linux, and `mv` then copies the file.
+- `linkat` ignores `AT_SYMLINK_FOLLOW` there: the link itself gets another name, not the file that
+  it leads to.
+- `flock` and `fcntl` lock files between the programs of one runtime. Other processes on the
+  computer don't see those locks.
+- Dates are exact to a microsecond. When a program sets only one date of a file, the other one is
+  written again, and can move by less than that.
+- `fcntl` can turn `O_APPEND` on or off only while the mode of the file lets the user who runs your
+  process open it again. Otherwise it fails with `EACCES`.
 
 A path never leads a program out of the directory. A link in it names a path of the programs'
 system, not of the computer. Know this before you choose one:
 
-- A file that is also linked from the directory can be read, wherever its other names are.
+- A file that is also linked from the directory can be read and changed, wherever its other names
+  are.
+- A program can leave links there that name paths of the computer, such as `/etc/passwd`. Programs
+  don't get there through them, but your own code does when it opens them with `node:fs`.
 - When another process moves a directory away while a program has it open, the program can still
-  read it, and what is put into it later.
+  use it, and what is put into it later.
 - Programs see the inode and device numbers of the computer, and how large and how full its disk is.
 - Without `crossMounts`, other file systems that are mounted in the directory look empty. `stat`
   and `statvfs` still tell the owner, mode, dates, size, inode and number of links of their top

@@ -1,4 +1,5 @@
 /** How a run on the kernel's core in Rust begins. The module here has no planted fault that counts, and its accesses are no steps. */
+import { FdFlag } from "../../../kernel/abi/wire.ts"
 import type { Around, RustCore } from "../../../kernel/core/core.ts"
 import { answerOf, valueOf } from "../../../kernel/core/reply.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
@@ -70,7 +71,7 @@ export class SceneInRust implements Scene {
   begin(): void {
     this.core.beReady()
   }
-  beginThread(slot: number, program: number): void {
+  beginThread(slot: number, program: number): number {
     const { core } = this
     core.addProgram(program, Job.Exec)
     this.works(core.spawnThread(slot, program, 0, NO_VERSION))
@@ -78,9 +79,13 @@ export class SceneInRust implements Scene {
     const thread = core.nextJob(true)
     if (thread === NONE) throw new Error("nobody begins the second thread")
     core.finishJob(thread)
+    return thread
   }
   pipe(slot: number): void {
     this.works(this.calls.pipe(this.core.caller(slot), 0))
+  }
+  neverWaits(slot: number, fd: number): void {
+    this.works(this.calls.set_flags(this.core.caller(slot), fd, FdFlag.NONBLOCK))
   }
   copy(slot: number, fd: number): void {
     this.works(this.core.dup(slot, fd, 0, false, false))

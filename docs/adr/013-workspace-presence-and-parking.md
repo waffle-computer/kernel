@@ -113,7 +113,9 @@ browser refuses one. These rules replace those below about the liveness lock, th
 - `here` tells a page whom it follows. It names the leader's runtime, and `navigator.locks.query()` says
   whether that one's disk Worker has the workspace lock. So a late message from the last leader, or one
   from a page whose locks a clear split off, starts nothing, stops nothing and brings no follower back.
-  Only the leader that a page follows already is believed without that look.
+  Only the leader that a page follows already is believed without that look. A page that leads or has parked
+  leaves such a message aside and doesn't look, because the look costs other pages their place in Chromium's
+  back/forward cache, as described below.
 - Only disk Workers wait for the workspace lock. A browser also grants a lock to a page that is busy or
   frozen, and as long as that page doesn't answer, nobody else could have the workspace. So a disk Worker
   holds two more locks while it has the workspace: `owner:` and the workspace's name, and `turn:` and a new
