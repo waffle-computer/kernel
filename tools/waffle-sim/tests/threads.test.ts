@@ -137,17 +137,18 @@ test("a check that fails only the first time is no pass, and the seed is named",
   }
 })
 
-test("a failure stays the same one when its error has other lines after the first, also in a replay", async () => {
+test("a failure stays the same one when its error has a deeper stack, also in a replay", async () => {
   const runner = await ThreadRunner.open(gateWithAStack)
   const saysAfter = (runs: number) => ({
     property: ThreadProperty.NO_ERROR,
     cause: "Error: no memory",
     // All of what this run says.
-    detail: "Error: no memory" + "\n    at the check".repeat(runs),
+    detail: "Error: no memory\n3 pages" + "\n    at the check".repeat(runs),
   })
   try {
     const { violation, lines, hash } = runner.runCase(0n, caseOf(gateWithAStack, 0n))
     expect(violation).toEqual(saysAfter(2))
+    expect(violationOf(formatTrace(lines))).toEqual(saysAfter(0))
     const again = await runner.replay(parseTrace(formatTrace(lines)))
     expect(again.violation).toEqual(saysAfter(3))
     expect(again.hash).toBe(hash)

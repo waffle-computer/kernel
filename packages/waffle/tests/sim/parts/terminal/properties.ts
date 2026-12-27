@@ -70,6 +70,8 @@ export const HIDDEN_WHEN_SHUT = "terminal.echo-dropped-when-shut"
 export const LINE_IN_READ = "terminal.line-during-a-read"
 /** The time of a `read` was over, and it had got fewer keys than it had asked for. */
 export const OUT_OF_TIME = "terminal.read-out-of-time"
+/** A reader has taken keys, and before it has given the lock back it sees another one that has just come. */
+export const SEEN_AFTER_TAKING = "terminal.key-seen-after-a-read-has-taken-some"
 /** More keys came for a `read` that waited and had some already, and it heard of them. */
 export const TOLD_OF_KEYS = "terminal.reader-told-of-more-keys"
 /** There were keys for a `read`, whoever had to wake it had ended, and it waited until the page had buried that one. */

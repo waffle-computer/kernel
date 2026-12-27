@@ -10,6 +10,7 @@ import {
   TICKS_PER_MS,
   type World,
 } from "../../engine.ts"
+import { type TimeOf, TIMES_MS } from "../times.ts"
 import { SiteDatabases } from "./databases.ts"
 import { storageOf } from "./files.ts"
 import { PageWindow } from "./window.ts"
@@ -26,11 +27,6 @@ export const Engine = {
 } as const
 export type Engine = (typeof Engine)[keyof typeof Engine]
 
-/** How long, in ms, the browser may take to end a Worker, and then to free its files. */
-const STOP_MS = [0, 5, 300, 2000] as const
-const UNLOCK_MS = [0, 5, 90] as const
-/** The files are gone so long after the sign of a clear. */
-const CLEAR_MS = [0, 5, 300, 300] as const
 /** So often a page that stands still looks whether it can go on. */
 const STAND_LOOK_MS = 1
 
@@ -125,7 +121,8 @@ export class Browser {
   private setUpLocks(): void {
     this.origin.locks.looksAfterWithdrawal = this.engine !== Engine.Chromium
   }
-  private pause(name: string, values: readonly number[]): number {
+  private pause(name: TimeOf): number {
+    const values = TIMES_MS[name]
     return values[this.world.pick(name, values.length)]! * TICKS_PER_MS
   }
   /** Only answers of the same kind, `why`, come in their order. */
@@ -290,7 +287,7 @@ export class Browser {
     if (worker.isEnding) return
     worker.isEnding = true
     worker.endingAt = this.world.now / TICKS_PER_MS
-    this.later("worker ends", worker, this.pause("stop", STOP_MS), () => this.killWorker(worker))
+    this.later("worker ends", worker, this.pause("stop"), () => this.killWorker(worker))
   }
   /** The browser ends it at once, as when it needs its memory. */
   killWorker(worker: Worker): void {
@@ -306,7 +303,7 @@ export class Browser {
     this.world.kill(actor)
     locks.exit(actor.name)
     for (const { free } of files.stop())
-      this.later(OriginTaskKind.Unlock, client, this.pause("unlock", UNLOCK_MS), free)
+      this.later(OriginTaskKind.Unlock, client, this.pause("unlock"), free)
   }
   killPage(page: Page): void {
     if (!page.actor.alive) return
@@ -359,7 +356,7 @@ export class Browser {
   clear(onGone: () => void): void {
     if (this.databases.isClearing) return
     this.databases.beginClear()
-    this.world.schedule("clear", this.pause("clear", CLEAR_MS), () => {
+    this.world.schedule("clear", this.pause("clear"), () => {
       this.clearFiles()
       onGone()
       this.databases.endClear()

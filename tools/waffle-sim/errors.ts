@@ -6,4 +6,4 @@ export function errorCause(error: unknown): string {
 /** What an error is about, without the specifics that may follow. */
 export const firstLineOf = (message: string): string => message.split("\n", 1)[0]!
 /** A stack in a text names the program by an address that is new in each process. What comes before it is the same in each. */
-export const withoutStack = (text: string): string => text.replace(/\n\s+at [^]*$/, "")
+export const withoutStack = (text: string): string => text.replace(/\n[ \t]+at [^]*$/, "")
