@@ -9,13 +9,15 @@ import {
   type TabsCase,
   unlike,
 } from "./page-tabs-bench.ts"
-import { enter, twoTabs } from "./page-tabs-terminals.ts"
+import { enter, secondTab, twoTabs } from "./page-tabs-terminals.ts"
 
 /** Says after each save how many there were. */
 const SAVES = 'i=0; while :; do echo tick >>/work/ticks; sync; i=$((i+1)); echo "saved=$i"; done'
 const SAVED = /saved=(\d+)\r\n/g
 const COUNT = "wc -l </work/ticks"
 const STOPS = 6
+/** So long lies between two writes of a save. Half of it after the tab was told of one save, the next one has begun and isn't done. */
+const REST_MS = 300
 type State = "frozen" | "active"
 
 /** Chromium does this to a tab in the background. It hides the page for it, and nothing shows it again. */
@@ -60,14 +62,19 @@ export const STOPPED_CASES: readonly TabsCase[] = [
     },
   },
   {
-    name: "after a stopped tab is closed, the other one leads and has all that it was told of",
+    name: "after a tab is stopped in the middle of a save and closed, the other one leads and has all that it was told of",
     only: Engine.Chromium,
     isPlain: true,
     async work(bench) {
-      const [a, b] = await twoTabs(bench)
+      const a = await bench.bare("a")
+      await a.call("savesSlowly", REST_MS)
+      await a.call("join", bench.volume, false)
+      await a.until("leader")
+      const b = await secondTab(bench, a)
       const live = await lifeOf(bench, a)
       await enter(b, SAVES)
       await toldMore(b, 1)
+      await Bun.sleep(REST_MS / 2)
       await live("frozen")
       await Bun.sleep(NOTHING_MS)
       const count = await told(b)

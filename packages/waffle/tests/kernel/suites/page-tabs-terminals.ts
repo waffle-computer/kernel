@@ -43,10 +43,14 @@ async function command(tab: Tab, line: string): Promise<string> {
 /** Two tabs and a shell of the first one, shown in both. */
 export async function twoTabs(bench: Bench, isPhone = false): Promise<readonly [Tab, Tab]> {
   const a = await bench.leader("a")
+  return [a, await secondTab(bench, a, isPhone)]
+}
+/** The same for a first tab that leads already. */
+export async function secondTab(bench: Bench, a: Tab, isPhone = false): Promise<Tab> {
   await a.call("openShell")
   const b = await viewer(bench, "b", isPhone)
   await b.call("sees", PROMPT)
-  return [a, b]
+  return b
 }
 async function viewer(bench: Bench, name: string, isPhone = false): Promise<Tab> {
   const tab = await bench.open(name, isPhone)

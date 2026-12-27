@@ -172,7 +172,15 @@ export const slowDisk = (): Worker =>
       }
       return write.call(this, from, options)
     }`)
-/** The same, but in its own time that costs nothing: its clock stands still until it closes the file. */
+/** Rests for so long after each write, so every save takes long although no write does. */
+export const restingDisk = (restMs: number): Worker =>
+  changedDisk(`
+    prototype.write = function (from, options) {
+      const count = write.call(this, from, options)
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${restMs})
+      return count
+    }`)
+/** The same as `slowDisk`, but in its own time that costs nothing: its clock stands still until it closes the file. */
 export const timelessDisk = (): Worker =>
   changedDisk(`
     const { now } = performance
