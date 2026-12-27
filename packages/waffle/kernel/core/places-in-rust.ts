@@ -30,6 +30,11 @@ export class PlacesInRust {
   /** `path` begins at the root. */
   stat(_from: number, path: string, isFollowed: boolean, into: Stat): number {
     const facts = this.own.look(path, { isFollowed })
+    // Computed files have no store row. Rust can still stat them, and none belongs to the image.
+    if (facts === -Errno.XDEV) {
+      this.seen = undefined
+      return this.core.sure(this.own.stat(path, isFollowed, into))
+    }
     if (facts === undefined || typeof facts === "number") return this.core.sure(facts)
     const { stat } = facts
     if (!stat) return -Errno.NOENT
