@@ -316,6 +316,10 @@ pub enum Call {
     OfHost = 111,
     NameOfHost = 112,
     ChildrenTime = 113,
+    MemfdCreate = 114,
+    GetSeals = 115,
+    AddSeals = 116,
+    Allocate = 117,
 }
 // Say whether a call needed JavaScript. Only in the build for tests.
 // SAFETY: a test offers this function with this type. It takes numbers, and looks at the address itself.

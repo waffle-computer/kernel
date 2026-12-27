@@ -115,6 +115,8 @@ const MOVES: ReadonlySet<string> = new Set(["fd_read", "fd_write", "fd_pread", "
 /** These wait nearly always, or do a part before they wait. */
 const WAITS: ReadonlySet<string> = new Set([
   "fd_datasync",
+  "fd_allocate",
+  "memfd_create",
   "fd_filestat_set_size",
   "fd_sync",
   "path_truncate",

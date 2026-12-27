@@ -227,6 +227,8 @@ impl<T: Small> From<Result<T, Refusal>> for Answer {
         result.map_or_else(Answer::from, |value| Answer(value.small() as i32))
     }
 }
+/// Linux leaves six bytes of a name for the memfd prefix.
+pub const MEMFD_NAME_MAX: u32 = 249;
 /// `mknod` finds this in the mode when it is to make a FIFO and not a directory. No permission has this bit.
 pub const MAKE_FIFO: u32 = 1 << 16;
 
