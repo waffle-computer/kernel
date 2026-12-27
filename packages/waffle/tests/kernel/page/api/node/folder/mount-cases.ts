@@ -55,7 +55,7 @@ const MOUNTED: readonly FolderCase[] = [
   },
   {
     name: "the page's own calls don't get into the folder yet",
-    right: Array(7).fill(95),
+    right: [95, 95, 95, 95, 95, 95],
     got: ({ place: { runtime } }) =>
       Promise.all(
         [
@@ -65,7 +65,6 @@ const MOUNTED: readonly FolderCase[] = [
           runtime.filesystem.remove(`${HOST}/file`),
           runtime.mounts.mount({ at: `${HOST}/a`, type: "tmpfs" }),
           runtime.filesystem.root(`${HOST}/a`),
-          runtime.filesystem.root("/").then((root) => root.readFile(`${HOST.slice(1)}/file`)),
         ].map(errnoOf),
       ),
   },

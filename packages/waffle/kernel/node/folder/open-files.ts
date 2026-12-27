@@ -131,7 +131,7 @@ export class OpenFiles {
     this.closeFiles(table.leave(row))
   }
   private closeFiles(files: readonly number[]): void {
-    for (const file of files) this.computer.close(file)
+    this.shared.turn.closes(files, (file) => this.computer.close(file))
   }
   private lookAtMount(): Mounted | number {
     const { table } = this.shared
