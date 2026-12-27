@@ -207,7 +207,6 @@ pub extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
         list,
         total,
         EndsWith::Less,
-        Some(fd),
         |done, wanted, how| {
             if let Some(taken) = taken {
                 return taken.read(fd, done, how);
@@ -219,11 +218,33 @@ pub extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
             reply
         },
     );
+    if moved.needs_datagram() {
+        drop(tries);
+        return read_datagram(fd, pieces, count, out);
+    }
     let Some(taken) = taken else {
         return settle(Call::Read, fd, out_there, tries, moved, make);
     };
     settle_taken(Call::Read, fd, out_there, tries, moved, taken, |at| {
         slow::fd_pread(fd, pieces, count, at, out)
+    })
+}
+/// A socket for datagrams says at the first try that it is one. All of this is apart, because every other read would pay for it.
+/// Each time a handler replaces the socket during the wait, [`fd_read`] runs once more inside this, on the program's own stack.
+#[cold]
+#[inline(never)]
+fn read_datagram(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
+    let (out_there, list, total) = match begin(pieces, count, out) {
+        Ok(begun) => begun,
+        Err(errno) => return finish(Call::Read, 0, errno as i32),
+    };
+    let Some(moved) = messages::read_one(fd, list, total) else {
+        // A handler put something else in the place of the socket before a datagram came.
+        return fd_read(fd, pieces, count, out);
+    };
+    let tries = tries_for(total > READ_AT_ONCE);
+    settle(Call::Read, fd, out_there, tries, moved, || {
+        slow::fd_read(fd, pieces, count, out)
     })
 }
 /// As [`settle`]. The import that goes on is told where.
@@ -317,7 +338,6 @@ pub extern "C" fn fd_pread(fd: i32, pieces: u32, count: u32, position: i64, out:
         list,
         total,
         EndsWith::Less,
-        None,
         |done, wanted, how| kernel::read_at(caller(), fd, from + done as f64, wanted, how),
     );
     settle(Call::ReadAt, fd, out_there, tries, moved, make)
@@ -352,7 +372,6 @@ pub fn read_pieces(
     mut pieces: Pieces,
     total: u32,
     ends_with: EndsWith,
-    datagrams: Option<i32>,
     mut read: impl FnMut(u32, u32, u32) -> Reply,
 ) -> Moved {
     let mut done = tries.paid();
@@ -362,17 +381,7 @@ pub fn read_pieces(
         let came = match tries.after(read(done, wanted, tries.how())) {
             Tried::Done(came) => came,
             Tried::Again => continue,
-            Tried::Failed(failure) => {
-                // Only a call that has moved nothing yet hears this. Later steps stay in the file of the first one.
-                let Some(fd) = datagrams.filter(|_| failure.is(Errno::EPROTOTYPE)) else {
-                    break Some(Err(failure));
-                };
-                let Some(read) = messages::read_one(fd, pieces, total) else {
-                    // A handler put something else in the place of the socket before a datagram came.
-                    continue;
-                };
-                return read;
-            }
+            Tried::Failed(failure) => break Some(Err(failure)),
             Tried::NotHere => break None,
         };
         let needs_more = came & moved::NEEDS_MORE != 0;
