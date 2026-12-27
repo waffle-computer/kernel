@@ -219,8 +219,13 @@ export const WANTED_NAME = {
   SOURCE: 7,
   WORDS: 7 + SOURCE_WORDS,
 } as const
+/**
+ * The open file of a folder of the computer that this Worker closed last and has not told the host yet, or 0. The row of each such file
+ * says which one comes after it.
+ */
+const CLOSED = WANTED + WANTED_NAME.WORDS * 4
 /** The second text of a call that has two, while the first path is followed. */
-const ASIDE = Math.ceil((WANTED + WANTED_NAME.WORDS * 4) / ALIGNED) * ALIGNED
+const ASIDE = Math.ceil((CLOSED + 4) / ALIGNED) * ALIGNED
 /** Hints: under which name a directory was found the last time. */
 const NAMED = ASIDE + PATH_ROOM
 const NAMES_KEPT = 256
@@ -270,6 +275,7 @@ export const AREA = {
   EPOLLS_WITH_NEWS,
   ASKER,
   WANTED,
+  CLOSED,
   ASIDE,
   NAMED,
   NAMES_KEPT,

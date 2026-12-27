@@ -463,11 +463,12 @@ fn way_into(me: Caller, who: Who, inode: InodeId, wanted: Wanted) -> Result<Way,
         Some(FileType::Unknown) | None => Err(Errno::EINVAL.into()),
     }
 }
-/// Its contents are in the system image, or still with the page. The page itself waits in TypeScript for them.
+/// Its contents are in the system image, or still with the page. The page opens it at once: it looks what there is and brings it itself,
+/// and no read or write goes to contents that are elsewhere.
 #[inline(always)]
 fn way_to_contents(me: Caller, inode: InodeId, wanted: Wanted) -> Result<Way, Refusal> {
     if me.worker == Owner::PAGE {
-        return Err(Refusal::NotHere);
+        return Ok(Way::Whole);
     }
     let what = if wanted.writes() {
         Wants::ToChange

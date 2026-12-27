@@ -130,6 +130,8 @@ interface Table {
   readonly isFree?: (table: Int32Array, row: number) => boolean
   /** Whether a field means nothing because of what else its row says. */
   readonly isUnused?: (table: Int32Array, row: number, field: number) => boolean
+  /** Whether only one of the cores uses a field so, as the row says in one of the two systems. */
+  readonly isOwn?: (table: Int32Array, row: number, field: number) => boolean
   /** Fields that hold a time of day, or a note that says nothing about the system. */
   readonly times?: readonly number[]
 }
@@ -354,6 +356,14 @@ const isBehindName = (table: Int32Array, row: number, field: number): boolean =>
 const WITH_OWN: readonly number[] = [FileKind.PipeRead, FileKind.PipeWrite, Kind.SOCKET, Kind.FIFO]
 const isLeftByAnother = (table: Int32Array, row: number, field: number): boolean =>
   field === F.Own && !WITH_OWN.includes(table[row + F.Kind]!)
+/**
+ * Rust has a closed file of a folder of the computer on a list until the host has heard of it, and its row still says so once it is
+ * free. TypeScript tells the host while it closes the file.
+ */
+const wasOnList = (table: Int32Array, row: number, field: number): boolean =>
+  (field === F.Target || field === F.Own) &&
+  table[row + F.Kind] === FileKind.Free &&
+  table[row + F.Own]! < 0
 /** Of the head: when the lock was used and who lost it, for the message when it was misused. Only TypeScript notes that. */
 const LOCK_NOTES = [Head.WORK_AT, Head.STOP_AT, Head.LOST_BY, Head.LOST_TO, Head.LOST_AT]
 /** Of the head: how often something changed on names, and where. It only has to be even while nothing changes. */
@@ -421,7 +431,7 @@ function watchRows({ kernel, watches }: Tables): Int32Array {
 /**
  * Every word that differs, by table, row and place. `undone`: one of them is what an undo left. Then words that nobody
  * looks at may differ, because a change need not note those: fields of free rows, where to look for one, how often
- * the disk was told, and a time that was taken and not used.
+ * the disk was told, a time that was taken and not used, and who was about to read from a pipe.
  */
 export function differences(left: Tables, right: Tables, undone = false): string[] {
   // Of the bytes behind the end of a file some may be cleared by now.
@@ -459,6 +469,7 @@ export function differences(left: Tables, right: Tables, undone = false): string
       idle: [F.Refs, F.Flags, F.Target, F.Aux, F.Own],
       isFree: (table, row) => table[row + F.Kind] === FileKind.Free,
       isUnused: isLeftByAnother,
+      isOwn: wasOnList,
     },
     {
       name: "pipe",
@@ -467,6 +478,8 @@ export function differences(left: Tables, right: Tables, undone = false): string
       rows: at.pipes,
       words: Pipe.WORDS,
       idle: upTo(Pipe.WORDS),
+      // Who copies its bytes right now. It takes nothing out before it asks again.
+      busy: [Pipe.Shown],
       isFree: (table, row) => table[row + Pipe.State] === 0,
     },
     {
@@ -637,7 +650,8 @@ export function differences(left: Tables, right: Tables, undone = false): string
     },
   ]
   const bad: string[] = []
-  for (const { name, of, from, rows, words, idle, busy, isFree, isUnused, times } of tables) {
+  for (const table of tables) {
+    const { name, of, from, rows, words, idle, busy, isFree, isUnused, isOwn, times } = table
     const [one, two] = of === "watches" ? [watchesA, watchesB] : [a[of], b[of]]
     const end = from + rows * words
     const next = (word: number): number => nextDifference(one, two, word, end)
@@ -646,6 +660,7 @@ export function differences(left: Tables, right: Tables, undone = false): string
       const field = (word - from) % words
       const row = word - field
       if (times?.includes(field)) continue
+      if (isOwn?.(one, row, field) || isOwn?.(two, row, field)) continue
       if (
         undone &&
         isFree &&

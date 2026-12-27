@@ -452,8 +452,10 @@ export class Side {
     first.root.put(LONGER.path, LONGER.bytes, LONGER.mode)
     makeFifo(first)
     const { volume } = habits
-    if (volume)
-      first.make([{ kind: Making.MOUNT, path: volume.at, mode: 0o755, pages: volume.pages ?? 0 }])
+    if (volume) {
+      const { at: path, pages = 0, mode = 0o755 } = volume
+      first.make([{ kind: Making.MOUNT, path, mode, pages }])
+    }
     inOneMoment(first)
     this.tables = tablesOf(first)
     const { kernel } = first
@@ -972,8 +974,8 @@ export interface Habits {
    * answers have to be the same.
    */
   readonly namesAreAway?: boolean
-  /** Another volume, and how many pages it may have. */
-  readonly volume?: { readonly at: string; readonly pages?: number }
+  /** Another volume, how many pages it may have, and who may make files there. Without a word only the first user. */
+  readonly volume?: { readonly at: string; readonly pages?: number; readonly mode?: number }
 }
 /** Chooses what the process `slot` does next. */
 export type Choose = (dice: Dice, side: Side, slot: number, index: number) => Step
