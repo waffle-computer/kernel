@@ -71,7 +71,14 @@ function begin(given: Given = {}, Allowance = SharedAllowance) {
   const program = { name: "threads", shared: true, first, tables: TABLES } as Program
   const place = { guest: { all: { length: PAGES * PAGE } } }
   const imageOn = (has: number): Image =>
-    ({ program, place, number: has, size: { value: PAGES }, lenders: [] }) as unknown as Image
+    ({
+      program,
+      place,
+      number: has,
+      memory: images.get(has).memory,
+      size: { value: PAGES },
+      lenders: [],
+    }) as unknown as Image
   const instances = {
     budget,
     shared: images,
