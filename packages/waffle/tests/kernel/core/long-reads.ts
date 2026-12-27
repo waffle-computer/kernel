@@ -13,7 +13,7 @@ import { stopClock } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, runCases } from "./findings.ts"
-import { BUFFER, type Piece, Program } from "./program.ts"
+import { BUFFER, OUT, type Piece, Program } from "./program.ts"
 import { secondThread } from "./relatives.ts"
 import {
   Kind,

@@ -2,7 +2,7 @@
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { RustCore } from "../../../kernel/core/core.ts"
-import { newWorker, OTHER } from "../world.ts"
+import { newWorker, OTHER, type World } from "../world.ts"
 import type { Findings } from "./findings.ts"
 import { BUFFER, OUT, type Piece, Program } from "./program.ts"
 import { childOf } from "./relatives.ts"
@@ -87,6 +87,8 @@ export class Pair {
   readonly two: Program
   readonly from: number
   readonly to: number
+  /** The Worker of the child. */
+  readonly there: World
   /** So many bytes went in and came out so far. */
   sent = 0
   came = 0
@@ -99,7 +101,8 @@ export class Pair {
     const { kernel, at, tasks } = world
     this.one = new Program(h, MEMORY)
     ;[this.from, this.to] = newEnds(this.one, kind)
-    this.two = new Program(h.with(newWorker(kernel.memory, at, OTHER, tasks)), MEMORY)
+    this.there = newWorker(kernel.memory, at, OTHER, tasks)
+    this.two = new Program(h.with(this.there), MEMORY)
     h.with(world)
     this.two.by = childOf(h, h.task, OTHER)
   }

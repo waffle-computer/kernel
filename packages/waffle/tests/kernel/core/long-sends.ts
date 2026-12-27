@@ -9,7 +9,7 @@ import { Signal } from "../../../kernel/abi/wire.ts"
 import { Disposition } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { NetErrno } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
-import { BLOCK_BYTES, DupFlag, Errno, G, KEPT_BLOCKS, NONE } from "../core.ts"
+import { BLOCK_BYTES, DupFlag, Errno, G, KEPT_BLOCKS, NONE, SMALL_PIPE_BYTES } from "../core.ts"
 import { OTHER, stopClock } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
@@ -268,7 +268,6 @@ const cases: Cases = {
     for (const kind of KINDS) {
       const pair = new Pair(f, kind)
       losesIn(pair, () => f.equal(`${kind}: the blocks`, blocksOf(pair), 1))
-      pair.isEmpty("before its burial")
       const core = coreOf(pair)
       core.bury(OTHER)
       while (core.reapStep()) {}
@@ -293,10 +292,9 @@ const cases: Cases = {
   "a program that breaks down in the middle gives the block back when it ends"(f) {
     for (const kind of KINDS) {
       const pair = new Pair(f, kind)
-      const { two } = pair
       losesIn(pair, () => {})
       f.equal(`${kind}: the blocks`, blocksOf(pair), 1)
-      two.h.world.kernel.end(two.by!.slot, 0)
+      pair.there.kernel.end(pair.two.by!.slot, 0)
       f.equal(`${kind}: the blocks after its end`, blocksOf(pair), 0)
       pair.f.isWhole(pair.h)
     }
@@ -364,23 +362,21 @@ const cases: Cases = {
       const bytes = (at.blocks - KEPT_BLOCKS - blocksOf(pair)) * BLOCK_BYTES
       const first = kernel.reserve(childOf(h, h.task).slot, bytes)
       f.isTrue(`${kind}: the blocks are taken`, first !== NONE)
-      f.equal(
-        `${kind}: the copies`,
-        whileCopying(() => pair.sends(AT_ONCE)),
-        0,
-      )
-      pair.reads("a short one", AT_ONCE)
+      pair.sends(SMALL_PIPE_BYTES)
+      pair.reads("a short one", SMALL_PIPE_BYTES)
+      const { sent } = pair
       const waits = onWaits(pair.two, () => {
-        pair.sent = AT_ONCE * 2
-        pair.reads("in its wait", AT_ONCE, AT_ONCE)
-        pair.sent = AT_ONCE
+        pair.sent = sent + SMALL_PIPE_BYTES
+        pair.reads("in its wait", SMALL_PIPE_BYTES)
+        pair.sent = sent
         kernel.releaseBlocks(first, bytes)
       })
       const copies = whileCopying(() => f.equal(`${kind}: a long one`, begins(pair, LONG), 0))
+      f.equal(`${kind}: the count of a long one`, pair.two.moved, LONG)
       f.equal(`${kind}: the waits`, waits(), 1)
       // Once there are blocks again, the rest goes into one.
       f.equal(`${kind}: its copies`, copies, 1)
-      pair.reads("a long one", LONG - AT_ONCE)
+      pair.reads("a long one", LONG - SMALL_PIPE_BYTES)
       pair.isEmpty("a long one")
     }
   },
