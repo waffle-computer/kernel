@@ -45,7 +45,7 @@ export interface SignBook {
 export type OpenBook = () => Promise<SignBook | undefined>
 
 /** A database of its own. */
-export const SITE_SIGN = "site-sign"
+export const SITE_SIGN = "waffle-site-sign"
 /** Makes it where there is none. */
 export function openSign(databases: Databases): Promise<IDBDatabase> {
   const opening = databases.open(SITE_SIGN)
