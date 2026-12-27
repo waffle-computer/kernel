@@ -104,3 +104,11 @@ test("looks at the same time all answer with what is there", async () => {
   ])
   expect(all).toEqual([wanted, wanted])
 })
+
+test("a prefix that leads to a file has no place", async () => {
+  const { files, filesystem, beside } = await start()
+  await filesystem.writeFile("/work/file", "x")
+  beside.root.symlink("/work/file", "/link")
+  const places = new Places(files, () => ["/work/file", "/link", "/work"])
+  expect(await places.look()).toEqual(new Map([["/work", { directory: "/work" }]]))
+})

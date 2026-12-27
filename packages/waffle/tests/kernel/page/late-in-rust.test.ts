@@ -2,7 +2,7 @@
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import type { PendingFile } from "../../../kernel/page/types/pending.ts"
 import type { RootedFilesystem } from "../../../kernel/page/types/rooted.ts"
-import { ActsAs, KernelRows, OpenFlag, Questions } from "../core.ts"
+import { ActsAs, KernelRows, OpenFlag, Questions, type StoreStat } from "../core.ts"
 import { isInRust } from "../core/files.ts"
 import { chooseForFile } from "../scene.ts"
 import {
@@ -89,4 +89,31 @@ testInRust("a program hears that the page has too many files open to bring one m
   expect(await program("cat", "/lib/late")).toBe(`errno ${KernelRows.Errno.MFILE}`)
   for (const each of held) expect(pageFiles.close(each)).toBe(0)
   expect(await program("cat", "/lib/late")).toBe(TEXT)
+})
+
+testInRust("a directory in the place of the one that was seen is not marked", async () => {
+  const { filesystem, pageFiles } = await start()
+  const rust = pageFiles.inRust!
+  const PLACE = "/lib/deep"
+  const seen = async (): Promise<StoreStat> => {
+    let stat: StoreStat | undefined
+    await pageFiles.patient(() => {
+      const facts = rust.look(PLACE)
+      if (typeof facts !== "object") return rust.sure(facts)
+      stat = facts.stat
+      return 0
+    })
+    return stat!
+  }
+  const mark = (stat: StoreStat): Promise<number> =>
+    pageFiles.patient(() => rust.awaitNames(PLACE, stat))
+  const isMarked = (): unknown => rust.look(`${PLACE}/name`)
+  await filesystem.mkdirp(PLACE)
+  const first = await seen()
+  await filesystem.remove(PLACE)
+  await filesystem.mkdirp(PLACE)
+  expect(await mark(first)).toBeLessThan(0)
+  expect(isMarked()).toMatchObject({ canComeLater: false })
+  expect(await mark(await seen())).toBe(0)
+  expect(isMarked()).toMatchObject({ canComeLater: true })
 })
