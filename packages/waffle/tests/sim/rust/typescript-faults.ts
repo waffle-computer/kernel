@@ -29,6 +29,21 @@ export const InTypeScript = {
     "(wasm ? freeDeleted(kernel, LAST_LOCK_MS) : files.reapLater())",
     "files.lock.whenTaken(() => files.end())",
   ),
+  DISMISS: fault(
+    "page-dismisses-workers-in-typescript",
+    NO_ERROR,
+    join(PARTS, "host.ts"),
+    "    this.core.dismissAll()\n",
+    `    const { kernel } = this
+    const { pageCore } = kernel
+    kernel.pageCore = undefined
+    try {
+      kernel.dismissAll()
+    } finally {
+      kernel.pageCore = pageCore
+    }
+`,
+  ),
   TERMINAL: fault(
     "page-looks-with-the-lock-in-typescript",
     NO_ERROR,

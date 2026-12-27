@@ -19,13 +19,11 @@ export interface Host {
   dup(slot: number, fd: number, target: number, exact: boolean, closesWithExec: boolean): number
   /** The program is over, or only this thread of it. */
   end(slot: number, status: number): void
-  /** The call of this thread is over, and so is its use of open files. */
-  releaseFiles(slot: number): void
   /** The first of so many blocks as this needs, or `NONE`. */
   reserve(slot: number, bytes: number): number
   releaseBlocks(first: number, bytes: number): void
   killGroup(group: number, signal: number): number
-  /** Collects a child. `out` gets its number and status, or zeros. 0, an errno below 0, or `WOULD_BLOCK`. */
+  /** Read the child's number and status in `out` only on success (0). Otherwise returns a negative errno or `WOULD_BLOCK`. */
   wait(slot: number, which: WaitFor, id: number, waits: boolean, out: Int32Array): number
 }
 
@@ -57,9 +55,6 @@ class InRust implements Host {
   end(slot: number, status: number): void {
     const needsWorker = this.core.end(slot, status)
     if (needsWorker) throw new Error("a process goes on with a program, and nobody here starts any")
-  }
-  releaseFiles(slot: number): void {
-    this.core.releaseFiles(slot)
   }
   reserve(slot: number, bytes: number): number {
     return this.core.reserve(slot, bytes)

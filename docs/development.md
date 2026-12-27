@@ -308,10 +308,13 @@ and makes the copy in two halves, so that others may find it half done. The plan
 its start which one counts.
 
 In a system the core in Rust may leave any call to the one in TypeScript, and no program notices, because both
-keep the same rules. Here that fails the run, whichever call it is, and so does a change that TypeScript makes
-with the lock by itself. So these suites can't pass by looking at the other core. A Worker that was told to
-stop is the exception: its program may be gone with all its open files, so its call only says that it has to
-stop. `tests/sim/rust/core.ts` lists the calls for which the same number means something else.
+keep the same rules. Here that fails the run. A Worker that was told to stop is the exception. Its program
+may be gone with all its open files, so its call only says that it has to stop. `tests/sim/rust/core.ts` lists
+the calls for which the same number means something else.
+
+On a page or Worker using Rust, the guard also fails the run if TypeScript calls `kernel.lock` outside
+`awaitLock`, even for a read. It refuses `kernel.set` too, since `condemn` takes the lock another way.
+Direct writes to shared memory bypass these checks.
 
 A run that finds nothing says less there than the words "the core passes" would:
 
@@ -347,7 +350,8 @@ A run that finds nothing says less there than the words "the core passes" would:
 - Some of it is still TypeScript: the changes of the disk Worker, and what the page repairs when that one is
   lost, waiting for the lock, and writers that step aside. Whoever waits for the lock and finds that a broken
   call of its own still has it puts that right there. The page also takes the lock from a Worker that it has
-  told to stop.
+  told to stop. When `awaitLock` gives the lock back, the page looks after terminal notes at once, but a
+  Worker leaves them for the next try in Rust where the real host would handle them in TypeScript.
 
 ### Simulate a volume with the core in Rust
 

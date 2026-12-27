@@ -96,10 +96,22 @@ function newCore(kernel: Kernel, wasm: WasmContext): RustCore {
   return new OnlyRust(modulesWith(module, wasm), kernel, imports, () => kernel.heed())
 }
 /**
- * TypeScript only waits for the lock here. What it changes with that goes through these, and Rust was never asked for it. Nobody would
- * notice that either, so it fails the run.
+ * Only `awaitLock` may call `kernel.lock`, even for a read. Also refuse `set` because `condemn` takes the lock another way.
+ * Direct writes to shared memory do not go through these checks.
  */
 function onlyWaits(kernel: Kernel): void {
+  const awaitLock = kernel.awaitLock.bind(kernel)
+  const lock = kernel.lock.bind(kernel)
+  let waits = false
+  kernel.awaitLock = () => {
+    waits = true
+    try {
+      awaitLock()
+    } finally {
+      waits = false
+    }
+  }
+  kernel.lock = () => (waits ? lock() : leave("a lock outside awaitLock"))
   kernel.set = () => leave("a change of the tables")
   // The page also comes here when it has given up its system during a call in Rust, and nobody uses the tables after that.
   const refusing = async (_change: unknown, _limitMs?: number, isPointless?: () => boolean) =>
@@ -115,13 +127,15 @@ export function coreAlone(around: Around, { memory, modules }: WasmAlone): RustC
   const at = told({ memory, numbers: NO_FAULT }, around)
   return new OnlyRust(modulesWith(modules.core!, { memory }), around, { at }, () => {})
 }
-/** As a Worker for programs has it. A call that Rust leaves to TypeScript fails the run, and so does a change made there. */
+/** As a Worker for programs has it. A call that Rust leaves to TypeScript fails the run. */
 export function useRust(kernel: Kernel, wasm: WasmContext): void {
   kernel.core = newCore(kernel, wasm)
 }
 /** As `PageCore` offers it. No suite calls it with the lock held. */
 export function useRustInPage(kernel: Kernel, wasm: WasmContext): void {
   const core = newCore(kernel, wasm)
+  // The page looks after terminal notes as soon as it gives the lock back, even in `awaitLock`.
+  kernel.mutex.onDropped = () => core.lookAfter()
   kernel.pageCore = {
     get ready() {
       return kernel.mutex.held() ? leave("a call of the page, which has the lock,") : core

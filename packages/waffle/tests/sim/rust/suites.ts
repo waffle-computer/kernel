@@ -46,7 +46,10 @@ export const lockLivesInRust = {
 /** Writers have the core in TypeScript, because only that one steps aside. Those who wait for them have the one in Rust. */
 export const lockTurnsInRust = inRust(lockTurns, RustFaults.TURNS)
 const maskInRust = inRust(mask, RustFaults.MASK)
-const fastCallsInRust = inRust(fastCalls, RustFaults.FAST.concat(InTypeScript.FAST))
+const fastCallsInRust = inRust(
+  fastCalls,
+  RustFaults.FAST.concat(InTypeScript.FAST, InTypeScript.DISMISS),
+)
 const pipeInRust: typeof pipe = {
   ...inRust(pipe, RustFaults.PIPE.concat(InTypeScript.PIPE)),
   sometimes: pipe.sometimes.concat(BEGAN_ANEW),
