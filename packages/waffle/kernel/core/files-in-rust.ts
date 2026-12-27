@@ -4,7 +4,7 @@ import { Access, rightsOfAccess } from "../abi/wire.ts"
 import { FileSystem } from "../core-ts/combined/devices.ts"
 import { FOLLOW, STAT_BYTES, StatHas } from "../core-ts/combined/core/five.ts"
 import { Errno, USER } from "../core-ts/combined/kernel/layout.ts"
-import { FileType, OpenFlag, type Stat } from "../core-ts/files/src/store.ts"
+import { FileType, OpenFlag, ROOT_INO, type Stat } from "../core-ts/files/src/store.ts"
 import type { Filling } from "../core-ts/combined/unfinished.ts"
 import { AREA } from "./area.ts"
 import type { Contents } from "./host-calls.ts"
@@ -41,6 +41,8 @@ const LIST_AT = 16
 /** An entry of a directory as `fd_readdir` gives it, in bytes: where the next one is found, then these. */
 const Entry = { INO: 8, LENGTH: 16, TYPE: 20, NAME: 24 } as const
 const AS_ITSELF: Beside = { acts: ActsAs.Itself }
+/** A look has to say also of a whole path where it begins. */
+const FROM_TOP: Beside = { acts: ActsAs.Itself, from: ROOT_INO }
 const whileAs = (seen: Stat | undefined): Beside =>
   seen ? { acts: ActsAs.Itself, expected: seen, unchanged: seen } : AS_ITSELF
 
@@ -82,7 +84,7 @@ export class FilesInRust {
   }
   /** What is at a path, and for whom the page may act there, see `PageCore.look`. A link that has the last name is not followed. */
   look(path: string): Facts | number | undefined {
-    return this.core.look(this.slot, path, AS_ITSELF)
+    return this.core.look(this.slot, path, FROM_TOP)
   }
   /** All that a file of `/proc` says, or a negative errno. `handle` is what the page has open there, with a look at its rights. */
   textOf(handle: number): Uint8Array<ArrayBuffer> | number | undefined {

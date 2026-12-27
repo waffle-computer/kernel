@@ -163,9 +163,16 @@ test("a start goes on when others have the lock at each of its steps, and leaves
   first.close()
   const { files, tree, close } = pageOn(volume)
   const others = new LockKeeper(files, KEEPER)
+  let isKept = false
   const disturb = (): void => {
+    // Some steps only look, and don't wait for the lock.
+    if (isKept) return
     others.take()
-    setTimeout(() => others.drop())
+    isKept = true
+    setTimeout(() => {
+      others.drop()
+      isKept = false
+    })
   }
   const [patient, readdir] = [files.patient.bind(files), files.readdir.bind(files)]
   files.patient = (work) => {
