@@ -84,7 +84,7 @@ export function check(
   const processes = usedRows(words, K.PROC_BASE, AT.processes, P.WORDS, P.State)
   const files = usedRows(words, K.FILE_BASE, K.MAX_FILES, K.F.WORDS, K.F.Kind)
   const blocks = usedRows(words, K.BLOCK_BASE, AT.blocks, 1, 0)
-  const free = plan.codes.every((_, i) => kernel.isFreeMemory(i))
+  const free = plan.codes.every((_, i) => kernel.memoryAt(i).state === K.MemoryState.Free)
   // Only the page stays.
   rules.always(
     Rule.LEFT,

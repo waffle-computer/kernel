@@ -41,5 +41,17 @@ const cases: readonly Case[] = [
     script: "high-forks",
     out: lines("a child with 1 GiB: 1", "a child with more, or none: 1", "it goes on"),
   },
+  {
+    // Not a large one. It takes all shared memories of its system, so it has to have that alone too.
+    name: "a program with threads forks until there is no memory for one more child that waits",
+    script: "many-children",
+    out: lines(
+      "many have begun: 1",
+      "all of them, or there was no memory: 1",
+      "each has ended well: 1",
+      "there is room for the next one: 1",
+      "it goes on",
+    ),
+  },
 ]
 export default cases.map((each) => ({ ...each, isLarge: true, limitMs: 120_000 }))

@@ -1,10 +1,7 @@
 /** Git has threads and forks. Its parent hears from the kernel when there is no memory in which it could go on beside its child. */
 import { expect } from "bun:test"
 import { sh } from "../../../kernel/worker/driver.ts"
-import {
-  makeAllowance,
-  SharedAllowance,
-} from "../../../kernel/worker/instances/shared-allowance.ts"
+import type { Task } from "../../../kernel/core.ts"
 import { reservedFor } from "../../../kernel/worker/settled.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { PROGRAM_MAX_MEMORY_PAGES as USUAL } from "../../../memory/shared-memory-limits.ts"
@@ -14,30 +11,32 @@ import { testReleased } from "../program-tests.ts"
 
 const ONE = reservedFor(USUAL)
 const GIT = "git -c alias.child='!echo child' child"
-/** Another Worker takes the room between the answer to the program and the fork itself. */
-class TooLate extends SharedAllowance {
-  override keep(): boolean {
-    return false
+/** Whoever forks hears that it can, and from then on the page lets programs have no other shared memory than those that are there. */
+class Shrinking extends SuspendHost {
+  override forkReserve(p: Task): number {
+    if (!p.image!.program.shared) return super.forkReserve(p)
+    this.kernel.limitMemories(2 * ONE)
+    const errno = super.forkReserve(p)
+    this.kernel.limitMemories(0)
+    return errno
   }
 }
 /** What a child of git says, three times, on a page with so much `room` for shared memories. */
-async function forks(room: number, Allowance = SharedAllowance) {
-  const allowance = new Allowance(makeAllowance())
-  allowance.allow(room)
-  const host = await bootReleased({ diagnostic: () => {}, allowance })
+async function forks(room: number, Host = SuspendHost) {
+  const host = await bootReleased({ diagnostic: () => {}, Host })
+  host.kernel.limitMemories(room)
   const { out, err } = await sh(host, `${GIT}; echo $?; ${GIT}; echo $?; ${GIT}; echo $?`)
   expect(host.kernel.audit()).toEqual([])
-  expect(allowance.kept).toBe(0)
+  expect(host.kernel.sharedHeld()).toBe(host.kernel.sharedMade())
   expect(host.shared.counts.memories).toBeLessThanOrEqual(Math.floor(room / ONE))
   return { out, err }
 }
 testReleased(
   "its child leaves before the next program is compiled, also when there is room for one memory only",
   async () => {
-    const allowance = new SharedAllowance(makeAllowance())
-    allowance.allow(2 * ONE)
     const calm = { spread: Spread.NONE, sliceMs: Infinity }
-    const host = await bootReleased({ diagnostic: () => {}, allowance, ...calm })
+    const host = await bootReleased({ diagnostic: () => {}, ...calm })
+    host.kernel.limitMemories(2 * ONE)
     const { out, err } = await sh(host, "echo a | git -c alias.child='!cat' child")
     expect({ out, err }).toEqual({ out: "a\n", err: "" })
     // Git has never needed a second one.
@@ -54,20 +53,19 @@ class Counting extends SuspendHost {
   }
 }
 testReleased(
-  "in a crowded Worker its child leaves only when there is room for one more than both need",
+  "in a crowded Worker its child leaves with the memory that is kept, and hears it when there is none",
   async () => {
-    for (const [memories, sent] of [
-      [2, 0],
-      [3, 1],
-    ] as const) {
-      const allowance = new SharedAllowance(makeAllowance())
-      allowance.allow(memories * ONE)
+    for (const { memories, said, sent } of [
+      { memories: 1, said: "", sent: 0 },
+      { memories: 2, said: "child\n", sent: 1 },
+    ]) {
       const crowded = { Host: Counting, spread: Spread.CROWDED }
-      const host = (await bootReleased({ diagnostic: () => {}, allowance, ...crowded })) as Counting
+      const host = (await bootReleased({ diagnostic: () => {}, ...crowded })) as Counting
+      host.kernel.limitMemories(memories * ONE)
       // Without it nobody waits in the queue.
       host.kernel.room = 1
       const { out } = await sh(host, `while :; do :; done & ${GIT}; kill $!; wait`)
-      expect({ out, sent: host.sent }).toEqual({ out: "child\n", sent })
+      expect({ out, sent: host.sent }).toEqual({ out: said, sent })
     }
   },
 )
@@ -82,8 +80,7 @@ testReleased("without that it hears that it can't, and says so", async () => {
   expect(out).toBe(REFUSED)
   expect(err).toContain("fork")
 })
-testReleased("so it does when somebody else was faster", async () => {
-  const { out, err } = await forks(2 * ONE, TooLate)
-  expect(out).toBe(REFUSED)
-  expect(err).toContain("fork")
+testReleased("after a yes it doesn't matter what others take", async () => {
+  const { out, err } = await forks(2 * ONE, Shrinking)
+  expect({ out, err }).toEqual({ out: "child\n0\nchild\n0\nchild\n0\n", err: "" })
 })

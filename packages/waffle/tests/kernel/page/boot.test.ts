@@ -6,7 +6,6 @@ import { makeAdapted } from "../../../kernel/late/adapted.ts"
 import { makeVouched } from "../../../kernel/late/vouched.ts"
 import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
-import { makeAllowance } from "../../../kernel/worker/instances/shared-allowance.ts"
 import { bytes, declareSharedMemoryPlatform } from "../../../memory/platform.ts"
 import { SharedMemoryAdmissionError, SharedMemoryLedger } from "../../../memory/reservations.ts"
 import { lifeLock } from "../../../store/disk/disk-watch.ts"
@@ -140,13 +139,7 @@ const until = async (isTrue: () => boolean): Promise<void> => {
 }
 /** Memory for the tables, and `more` bytes for the programs. */
 function memoryFor(more: number) {
-  const shared = [
-    memoryOf(kernelLayout()).memory,
-    makeVouched(),
-    makeAdapted(),
-    makeBell(),
-    makeAllowance(),
-  ]
+  const shared = [memoryOf(kernelLayout()).memory, makeVouched(), makeAdapted(), makeBell()]
   const tables = shared.reduce((sum, { byteLength }) => sum + byteLength, 0)
   const platform = declareSharedMemoryPlatform({
     kind: "bounded",

@@ -440,7 +440,7 @@ export class System {
           (adapted?.byteLength ?? 0) +
           bell.words.byteLength,
       )
-      const allowance = new PageAllowance(counted)
+      const allowance = new PageAllowance(counted, page.kernel)
       await unlessAborted(pageLock.held, signal)
       const { own, brought } = await openFiles(memory, at, image, options, pageLock, bell)
       const host = inRust ? { ...options.host, core: inRust.modules } : options.host
@@ -676,7 +676,6 @@ export class System {
       known: this.compiled,
       knownFiles: this.compiledFiles.all(),
       memories: this.memories,
-      allowance: this.allowance.words,
       bell: this.bell,
     }
     let isReady = false
@@ -824,7 +823,6 @@ export class System {
     const target = { worker, number, gone: whenReleased(this.locks, lockName) }
     const burial = await (mark ? this.undertaker.condemn(target) : this.undertaker.find(target))
     // Not when something failed: then nobody knows what the Worker still does, and its number stays out of use.
-    this.allowance.lose(number)
     this.burying.delete(number)
     this.lockNames.delete(lockName)
     this.startMissing()

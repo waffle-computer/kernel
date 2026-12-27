@@ -17,7 +17,7 @@ export class NoRoom extends RangeError {
 }
 /** Another Worker has left a shared memory that will do, but this one can't use it before the page has told it of that. */
 export class NotHeardYet extends NoRoom {
-  constructor(why: string) {
+  constructor(why?: string) {
     super(false, why)
   }
 }

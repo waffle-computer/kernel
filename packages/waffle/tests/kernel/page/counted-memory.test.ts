@@ -1,11 +1,8 @@
 /** The new kernel's shared memory in the page's ledger. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
 import { PageAllowance } from "../../../kernel/page/memory/page-allowance.ts"
-import {
-  makeAllowance,
-  SharedAllowance,
-} from "../../../kernel/worker/instances/shared-allowance.ts"
+import { ALL_ROOM, needs } from "../given-memory.ts"
 import {
   bytes,
   declareSharedMemoryPlatform,
@@ -14,6 +11,10 @@ import {
 } from "../../../memory/platform.ts"
 import { SharedMemoryAdmissionError, SharedMemoryLedger } from "../../../memory/reservations.ts"
 import { kernelLayout, newMemory } from "../core.ts"
+import { chooseForFile } from "../scene.ts"
+import { makeWorld } from "../world.ts"
+
+await chooseForFile(afterAll)
 
 const MIB = 2 ** 20
 function countedOn(platform: SharedMemoryPlatform = defaultSharedMemoryPlatform) {
@@ -57,79 +58,72 @@ test("a runtime that never began leaves nothing, and a second end changes nothin
   expect(reserved(ledger)).toBe(0)
 })
 
-/** What Workers may still take, in pages. */
-function leftOf(allowance: SharedAllowance): number {
-  let left = 0
-  for (let step = 2 ** 30; step >= 1; step /= 2) if (allowance.has(left + step)) left += step
-  return left
-}
 const PAGE = 65536
-/** What the allowance itself takes, which is less than a page. */
-const OWN = makeAllowance().byteLength
+/** What stands for the kernel, and for the Workers that make memories. */
+function workers() {
+  const { kernel, tasks } = makeWorld()
+  const slots = tasks.map(({ slot }) => slot).values()
+  return {
+    kernel,
+    left: (): number => kernel.memoryLeft(0),
+    /** A Worker makes a memory that may become so large. Whether it may, and how to give that up again. */
+    makes(most: number): (() => void) | undefined {
+      const slot = slots.next().value!
+      const isKept = kernel.keepMemory(slot, needs({ most }), ALL_ROOM)
+      return isKept ? () => kernel.giveUpMemory(slot) : undefined
+    },
+  }
+}
 test("Workers may take what is left of the page's limit, and it counts once", () => {
-  const { ledger, counted } = countedOn(atMost(100 * PAGE + OWN))
-  const page = new PageAllowance(counted)
-  const worker = new SharedAllowance(page.words)
-  expect(leftOf(worker)).toBe(100)
-  expect(worker.take(30)).toBe(true)
-  expect(worker.take(71)).toBe(false)
-  expect(leftOf(worker)).toBe(70)
+  const { ledger, counted } = countedOn(atMost(100 * PAGE))
+  const { kernel, left, makes } = workers()
+  const page = new PageAllowance(counted, kernel)
+  expect(left()).toBe(100)
+  expect(makes(30)).toBeDefined()
+  expect(makes(71)).toBeUndefined()
+  expect(left()).toBe(70)
   // The page has heard of the first memory, and the second one is still on its way.
-  expect(worker.take(20)).toBe(true)
+  expect(makes(20)).toBeDefined()
   page.count(30)
-  expect(leftOf(worker)).toBe(50)
-  expect(reserved(ledger)).toBe(30 * PAGE + OWN)
+  expect(left()).toBe(50)
+  expect(reserved(ledger)).toBe(30 * PAGE)
   // Something else is made and goes again.
   const back = counted.add(10 * PAGE + 1)
-  expect(leftOf(worker)).toBe(39)
+  expect(left()).toBe(39)
   back()
   page.count(20)
-  expect(leftOf(worker)).toBe(50)
+  expect(left()).toBe(50)
   // The engine had none.
-  expect(worker.take(50)).toBe(true)
-  worker.giveBack(50)
-  expect(leftOf(worker)).toBe(50)
+  makes(50)!()
+  expect(left()).toBe(50)
   counted.add(50 * PAGE)
-  expect(leftOf(worker)).toBe(0)
+  expect(left()).toBe(0)
 })
 test("once a runtime is over its limit follows nothing any more, and the next one has all of it", () => {
-  const platform = atMost(100 * PAGE + OWN)
+  const platform = atMost(100 * PAGE)
   const { ledger, counted } = countedOn(platform)
-  const before = new PageAllowance(counted)
-  const worker = new SharedAllowance(before.words)
-  expect(worker.take(60)).toBe(true)
-  before.count(60)
+  const before = workers()
+  const page = new PageAllowance(counted, before.kernel)
+  expect(before.makes(60)).toBeDefined()
+  page.count(60)
   counted.end()
   expect(reserved(ledger)).toBe(0)
-  const said = before.words.slice()
+  const said = before.left()
   const next = new CountedMemory(ledger.openRuntime(platform))
-  const after = new PageAllowance(next)
-  expect(leftOf(new SharedAllowance(after.words))).toBe(100)
+  const after = workers()
+  new PageAllowance(next, after.kernel)
+  expect(after.left()).toBe(100)
   next.add(30 * PAGE)
-  expect(before.words.slice()).toEqual(said)
-  expect(() => before.count(1)).toThrow("given back")
-})
-test("what a Worker kept for forks comes back once it is lost", () => {
-  const page = new PageAllowance(countedOn(atMost(100 * PAGE + OWN)).counted)
-  const worker = new SharedAllowance(page.words)
-  expect(worker.keep(3, 40, 10)).toBe(true)
-  expect(worker.keep(3, 20, 5)).toBe(true)
-  expect(worker.keep(4, 30, 7)).toBe(true)
-  expect(worker.keep(4, 11, 1)).toBe(false)
-  expect([worker.kept, leftOf(worker)]).toEqual([22, 10])
-  worker.keepNoMore(3, 20, 5)
-  expect([worker.kept, leftOf(worker)]).toEqual([17, 30])
-  page.lose(3)
-  expect([worker.kept, leftOf(worker)]).toEqual([7, 70])
-  page.lose(3)
-  expect([worker.kept, leftOf(worker)]).toEqual([7, 70])
+  expect(after.left()).toBe(70)
+  expect(before.left()).toBe(said)
+  expect(() => page.count(1)).toThrow("given back")
 })
 test("a page without a limit gives all that they ask for", () => {
   for (const counted of [undefined, countedOn().counted]) {
-    const page = new PageAllowance(counted)
-    const worker = new SharedAllowance(page.words)
-    for (let i = 0; i < 100; i++) expect(worker.take(65536)).toBe(true)
+    const { kernel, makes } = workers()
+    const page = new PageAllowance(counted, kernel)
+    expect(makes(65536)).toBeDefined()
     page.count(65536)
-    expect(worker.take(65536)).toBe(true)
+    expect(makes(2 ** 30)).toBeDefined()
   }
 })

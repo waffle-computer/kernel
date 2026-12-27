@@ -1,6 +1,12 @@
 /** The calls of the module that a Worker makes by itself, and not for a call of a program. */
 import type { AlarmSetting } from "../core-ts/combined/kernel/alarms.ts"
-import type { ChildStart, JobRequest, Kernel } from "../core-ts/combined/kernel/kernel.ts"
+import type {
+  ChildStart,
+  JobRequest,
+  Kernel,
+  MemoryNeeds,
+  MemoryRoom,
+} from "../core-ts/combined/kernel/kernel.ts"
 import { WaitResult } from "../core-ts/combined/kernel/kernel.ts"
 import { Errno, FIRST_UMASK, HOME, type Job, NONE } from "../core-ts/combined/kernel/layout.ts"
 import { sharedNow } from "../../store/clock.ts"
@@ -165,8 +171,23 @@ export interface KernelExports {
   replace(caller: number, only: number, ...more: [...JobWords, number, number]): number
   runs(caller: number, pathBytes: number, argumentBytes: number): number
   release_memory(caller: number): number
-  take_memory(caller: number, preferred: number): number
-  add_memory(caller: number, maximum: number): number
+  keep_memory(
+    caller: number,
+    useful: number,
+    preferred: number,
+    pages: number,
+    most: number,
+    spare: number,
+    tables: number,
+    shared: number,
+    all: number,
+  ): number
+  made_memory(caller: number, pages: number): number
+  use_memory(caller: number): number
+  give_up_memory(caller: number): number
+  pass_kept(caller: number, to: number): number
+  size_memory(caller: number, memory: number, pages: number, shared: number, all: number): number
+  shrink_memory(caller: number, memory: number, counted: number, pages: number): number
   learn_memory(caller: number, memory: number): number
   pass_memory(caller: number, to: number): number
   create_host(caller: number, uid: number, gid: number, mask: number, now: number): number
@@ -1193,13 +1214,31 @@ export abstract class HostCalls {
   releaseMemory(slot: number): true {
     return this.do("release_memory", this.caller(slot))
   }
-  /** A free memory of those that this Worker has, if possible one with its bit in `preferred`, or -1. */
-  takeMemory(slot: number, preferred: number): number {
-    return this.ask("take_memory", this.caller(slot), preferred) - 1
+  /** Whether there was room for what the process needs. */
+  keepMemory(slot: number, needs: MemoryNeeds, { shared, all }: MemoryRoom): boolean {
+    const { useful, preferred, pages, most, spare, tables } = needs
+    const caller = this.caller(slot)
+    const given = [caller, useful, preferred, pages, most, spare, tables, shared, all] as const
+    return this.ask("keep_memory", ...given) !== 0
   }
-  /** The number of a memory that this Worker has made for the process, or -1 when there are too many. */
-  addMemory(slot: number, maximum: number): number {
-    return this.ask("add_memory", this.caller(slot), maximum) - 1
+  madeMemory(slot: number, pages: number): true {
+    return this.do("made_memory", this.caller(slot), pages)
+  }
+  useMemory(slot: number): true {
+    return this.do("use_memory", this.caller(slot))
+  }
+  giveUpMemory(slot: number): true {
+    return this.do("give_up_memory", this.caller(slot))
+  }
+  passKept(from: number, to: number): true {
+    return this.do("pass_kept", this.caller(from), to)
+  }
+  /** Whether there was room for it. */
+  sizeMemory(memory: number, pages: number, { shared, all }: MemoryRoom): boolean {
+    return this.ask("size_memory", this.caller(0), memory, pages, shared, all) !== 0
+  }
+  shrinkMemory(memory: number, counted: number, pages: number): true {
+    return this.do("shrink_memory", this.caller(0), memory, counted, pages)
   }
   learnMemory(memory: number): true {
     return this.do("learn_memory", this.caller(0), memory)

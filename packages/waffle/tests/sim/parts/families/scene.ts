@@ -1,4 +1,5 @@
-import { BLOCK_BYTES, Signal } from "../../../kernel/core.ts"
+import { BLOCK_BYTES, NONE, Signal } from "../../../kernel/core.ts"
+import { beginInMemory } from "../../../kernel/given-memory.ts"
 import { SceneInRust } from "../../rust/scene.ts"
 import type { WasmAlone } from "../../threads.ts"
 import { maskOf } from "../mask/calls.ts"
@@ -32,7 +33,7 @@ class InRust extends SceneInRust implements Household {
     this.works(this.calls.setpgid(this.core.caller(slot), 0, group))
   }
   memoryFor(slot: number): void {
-    this.works(this.core.addMemory(slot, 1))
+    this.works(beginInMemory(this.core, slot, 1) ? 0 : NONE)
   }
 }
 class InTypeScript extends SceneInTypeScript implements Household {
@@ -43,7 +44,7 @@ class InTypeScript extends SceneInTypeScript implements Household {
     this.works(this.kernel.setpgid(slot, slot, group))
   }
   memoryFor(slot: number): void {
-    this.works(this.kernel.addMemory(slot, 1))
+    this.works(beginInMemory(this.kernel, slot, 1) ? 0 : NONE)
   }
 }
 

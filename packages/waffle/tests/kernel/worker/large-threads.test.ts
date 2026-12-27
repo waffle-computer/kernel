@@ -1,4 +1,5 @@
 /** A program with threads that begins with more than 256 MiB may have what it declares. All others share the usual memories. */
+import { giveMemory } from "../given-memory.ts"
 import { afterEach, expect, spyOn } from "bun:test"
 import { Op } from "../../../kernel/worker/wasm-code.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
@@ -6,17 +7,13 @@ import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { packedIn, versionProblem } from "../../../kernel/worker/packed.ts"
 import { PAGE } from "../../../kernel/worker/program.ts"
 import { reservedFor } from "../../../kernel/worker/settled.ts"
-import {
-  makeAllowance,
-  SharedAllowance,
-} from "../../../kernel/worker/instances/shared-allowance.ts"
 import { makeMemory } from "../../../kernel/worker/shared-images.ts"
 import {
   PROGRAM_MAX_MEMORY_PAGES as USUAL,
   SHARED_MEMORY_MAX_PAGES,
 } from "../../../memory/shared-memory-limits.ts"
 import { bootReleased } from "../check.ts"
-import { brokenRules } from "../core.ts"
+import { brokenRules, MemoryState } from "../core.ts"
 import { packed } from "../packed.ts"
 import { testReleased } from "../program-tests.ts"
 import { sceneOf } from "../scene.ts"
@@ -63,7 +60,7 @@ async function hostWith(programs: Programs, more: Parameters<typeof bootReleased
 /** What programs may have in each shared memory that there is. */
 const mosts = ({ shared, kernel }: SuspendHost): number[] =>
   Array.from({ length: shared.counts.memories }, (_, number) => {
-    expect(kernel.isFreeMemory(number)).toBe(true)
+    expect(kernel.memoryAt(number).state).toBe(MemoryState.Free)
     return shared.get(number).most
   })
 /** From now on the engine makes no shared memory that may have more than `most` pages. */
@@ -181,10 +178,10 @@ testReleased("when there is not even room for that, it does not start, and other
 
 /** A host on a page that has room for so many pages of shared memory. */
 async function limitedTo(pages: number, programs: Programs) {
-  const words = makeAllowance()
-  const allowance = new SharedAllowance(words)
-  allowance.allow(pages)
-  return { ...(await hostWith(programs, { allowance })), allowance }
+  const all = await hostWith(programs)
+  const { kernel } = all.host
+  kernel.limitMemories(pages)
+  return { ...all, left: () => kernel.memoryLeft(reservedFor(0)) }
 }
 testReleased("no memory is made that the page has no room for", async () => {
   const room = reservedFor(FIRST) + reservedFor(USUAL)
@@ -195,7 +192,7 @@ testReleased("no memory is made that the page has no room for", async () => {
   const little = await limitedTo(room - 1, programs)
   expect(await little.run("large")).toBe(0)
   expect(mosts(little.host)).toEqual([FIRST])
-  expect(little.allowance.has(reservedFor(USUAL) - 1)).toBe(true)
+  expect(little.left()).toBe(reservedFor(USUAL) - 1)
   // One page is missing. Nobody else has to give up something for that.
   expect(await little.run("small")).toBe(NOT_STARTED)
   expect(little.host.counters.starved).toBe(0)
@@ -210,23 +207,23 @@ testReleased("no memory is made that the page has no room for", async () => {
   expect(mosts(none.host)).toEqual([USUAL])
 })
 testReleased("what the browser refuses does not count for the page", async () => {
-  const { host, run, allowance } = await limitedTo(reservedFor(MOST), {
+  const { host, run, left } = await limitedTo(reservedFor(MOST), {
     large: growsShared(STEP, LARGE),
   })
   refuseAbove(MOST - 1)
   expect(await run("large")).toBe(0)
   expect(mosts(host)).toEqual([FIRST])
-  expect(allowance.has(reservedFor(MOST) - reservedFor(FIRST))).toBe(true)
-  expect(allowance.has(reservedFor(MOST) - reservedFor(FIRST) + 1)).toBe(false)
+  expect(left()).toBe(reservedFor(MOST) - reservedFor(FIRST))
 })
 testReleased("a memory that another Worker has left is worth a short wait", async () => {
-  const { host, run } = await limitedTo(0, { small: growsShared(STEP) })
+  const { host, run } = await hostWith({ small: growsShared(STEP) })
   const {
     kernel: other,
     tasks: [root],
   } = await sceneOf(host)
-  const number = other.addMemory(root!.slot, USUAL)
+  const number = giveMemory(other, root!.slot, USUAL)
   other.releaseMemory(root!.slot)
+  host.kernel.limitMemories(0)
   // Nobody tells of it, so the start fails in the end.
   expect(await run("small")).toBe(NOT_STARTED)
   const started = run("small")

@@ -3,263 +3,270 @@
  * It can hear that there is none only before, so what it needs is kept until then.
  */
 import { afterAll, expect, test } from "bun:test"
+import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { ENOMEM } from "../../../kernel/abi/wire.ts"
-import { NONE, type Task } from "../../../kernel/core.ts"
-import type { Instances } from "../../../kernel/worker/instances/instances.ts"
-import { MemoryBudget } from "../../../kernel/worker/instances/memory-budget.ts"
-import { Room } from "../../../kernel/worker/instances/room.ts"
-import {
-  makeAllowance,
-  SharedAllowance,
-} from "../../../kernel/worker/instances/shared-allowance.ts"
-import { type Image, PAGE, type Program, type Snapshot } from "../../../kernel/worker/program.ts"
+import { MAX_MEMORIES, MemoryState, NONE, type Task } from "../../../kernel/core.ts"
+import type { Program } from "../../../kernel/worker/program.ts"
 import { reservedFor } from "../../../kernel/worker/settled.ts"
-import { makeMemory, SharedImages } from "../../../kernel/worker/shared-images.ts"
 import { PROGRAM_MAX_MEMORY_PAGES as USUAL } from "../../../memory/shared-memory-limits.ts"
 import { chooseForFile } from "../scene.ts"
-import { makeWorld } from "../world.ts"
+import { begin, type Given, LARGE, ONE, PAGES, Refuses, TABLES } from "./fork-scene.ts"
 
 await chooseForFile(afterAll)
 
-const [PAGES, TABLES] = [10, 1]
-/** Of a program that begins with more than others. */
-const MOST = 50
-const ONE = reservedFor(USUAL)
+type Scene = ReturnType<typeof begin>
 const AT = { rounds: undefined }
-
-interface Given {
-  /** So many pages of shared memory the page has room for beside those that are there. */
-  readonly room?: number
-  /** All shared memories may have so many pages together, and all programs. */
-  readonly shared?: number
-  readonly all?: number
-  readonly isLarge?: boolean
-  /** Another program has left a shared memory with so many pages. */
-  readonly left?: number
-}
-/** Another Worker takes at once whatever somebody gives back. */
-class Greedy extends SharedAllowance {
-  override giveBack(pages: number): void {
-    super.giveBack(pages)
-    this.take(pages)
-  }
-}
-/** A program that has a shared memory with `PAGES`, and what its Worker knows. */
-function begin(given: Given = {}, Allowance = SharedAllowance) {
-  const { room: rest = 2 ** 30, shared = Infinity, all = 2 ** 30, left, isLarge = false } = given
-  const { kernel, tasks } = makeWorld()
-  const [parent, child, other] = tasks as [Task, Task, Task]
-  const most = isLarge ? MOST : USUAL
-  const allowance = new Allowance(makeAllowance())
-  allowance.allow(rest)
-  const limits = { pages: all, spare: 0, small: 0, shared }
-  const budget: MemoryBudget = new MemoryBudget(
-    kernel,
-    () => images.held,
-    () => {},
-    limits,
-  )
-  const images = new SharedImages(kernel, budget, {}, allowance)
-  const number = kernel.addMemory(parent.home, most)
-  images.learn({ number, memory: makeMemory(PAGES, most), most })
-  if (left !== undefined) {
-    const free = kernel.addMemory(other.home, most)
-    images.learn({ number: free, memory: makeMemory(left, most), most })
-    kernel.releaseMemory(other.slot)
-  }
-  const first = { pages: 1, ...(isLarge && { most }) }
-  const program = { name: "threads", shared: true, first, tables: TABLES } as Program
-  const place = { guest: { all: { length: PAGES * PAGE } } }
-  const imageOn = (has: number): Image =>
-    ({
-      program,
-      place,
-      number: has,
-      memory: images.get(has).memory,
-      size: { value: PAGES },
-      lenders: [],
-    }) as unknown as Image
-  const instances = {
-    budget,
-    shared: images,
-    mayRefuse: () => false,
-    get: (wanted: Program, { home }: Task, pages: number) =>
-      imageOn(images.memoryFor(wanted, home, Math.max(pages, wanted.first.pages)).memory.number),
-    give: () => {},
-  } as unknown as Instances
-  const room = new Room(kernel, instances, undefined)
-  const image = imageOn(number)
-  const savedOf = (proc: Task, isShared = false): Snapshot =>
-    ({ proc, pages: PAGES, shared: isShared }) as Snapshot
-  const lend = (from: Task, to: Task, isShared = false): boolean => {
-    const saved = savedOf(from, isShared)
-    if (!room.lendMemory(saved, to, image)) return false
-    from.image = undefined
-    to.image = image
-    image.lenders.push(saved)
-    return true
-  }
-  parent.image = image
-  const memories = (): number[] => [parent, child, other].map(({ slot }) => kernel.memoryOf(slot))
-  return { kernel, allowance, budget, room, image, number, parent, child, other, lend, memories }
-}
+const LOOK_MS = 5
+/** What a memory counts for a program that is not in it yet. */
+const KEPT = PAGES + TABLES
 const FORKED = 0
 const BOTH = [FORKED, FORKED]
 const NEITHER = [-ENOMEM, -ENOMEM]
-/** What a fork answers when nobody has other threads, and when somebody has. */
-const answers = (given: Given): number[] =>
-  [false, true].map((isApart) => {
-    const { room, parent, image } = begin(given)
-    return room.toFork(parent, image, isApart)
-  })
+/** What a fork answers in the end. While others may still give something up, it waits. */
+async function forkOf({ room, parent, image }: Scene, isApart = false): Promise<number> {
+  for (;;) {
+    const answer = room.toFork(parent, image, isApart)
+    if (answer !== BLOCK) return answer
+    await Bun.sleep(LOOK_MS)
+  }
+}
+/** That when nobody has other threads, and when somebody has. */
+async function answers(given: Given): Promise<number[]> {
+  const all: number[] = []
+  for (const isApart of [false, true]) {
+    const scene = begin(given)
+    const { kernel, parent } = scene
+    const answer = await forkOf(scene, isApart)
+    expect(kernel.keptFor(parent.slot) !== NONE).toBe(answer === FORKED)
+    expect(kernel.audit()).toEqual([])
+    all.push(answer)
+  }
+  return all
+}
 
-test("it hears that the page has no room for a second memory", () => {
-  expect(answers({ room: ONE - 1 })).toEqual(NEITHER)
-  expect(answers({ room: ONE })).toEqual(BOTH)
-  expect(answers({ room: 0, left: 1 })).toEqual(BOTH)
+test("it hears that the page has no room for a second memory", async () => {
+  expect(await answers({ room: ONE - 1 })).toEqual(NEITHER)
+  expect(await answers({ room: ONE })).toEqual(BOTH)
+  expect(await answers({ room: 0, left: 1 })).toEqual(BOTH)
 })
-test("a large one goes on with what it has now when there is no room for its most", () => {
-  expect(answers({ isLarge: true, room: reservedFor(PAGES) - 1 })).toEqual(NEITHER)
-  expect(answers({ isLarge: true, room: reservedFor(PAGES) })).toEqual(BOTH)
+test("a large one goes on with what it has now when there is no room for its most", async () => {
+  expect(await answers({ isLarge: true, room: reservedFor(LARGE.pages) - 1 })).toEqual(NEITHER)
+  expect(await answers({ isLarge: true, room: reservedFor(LARGE.pages) })).toEqual(BOTH)
 })
-test("it hears that all shared memories together have too much, also when one has to grow", () => {
-  expect(answers({ shared: 2 * PAGES - 1 })).toEqual(NEITHER)
-  expect(answers({ shared: 2 * PAGES })).toEqual(BOTH)
-  expect(answers({ shared: 2 * PAGES - 1, left: 4 })).toEqual(NEITHER)
-  expect(answers({ shared: 2 * PAGES, left: 4 })).toEqual(BOTH)
+test("it hears that all shared memories together have too much, also when one has to grow", async () => {
+  expect(await answers({ shared: PAGES + KEPT - 1 })).toEqual(NEITHER)
+  expect(await answers({ shared: PAGES + KEPT })).toEqual(BOTH)
+  expect(await answers({ shared: PAGES + KEPT - 1, left: 4 })).toEqual(NEITHER)
+  expect(await answers({ shared: PAGES + KEPT, left: 4 })).toEqual(BOTH)
 })
-test("what is saved of the parent until then has to fit too", () => {
-  const all = 3 * PAGES + TABLES
-  expect(answers({ all })).toEqual(BOTH)
+test("it hears that there are too many programs with threads", async () => {
+  expect(await answers({ rows: 0 })).toEqual(NEITHER)
+  expect(await answers({ rows: 1 })).toEqual(BOTH)
+  expect(await answers({ rows: 0, left: 4 })).toEqual(BOTH)
+})
+test("what is saved of the parent until then has to fit too", async () => {
+  const all = 2 * PAGES + KEPT
+  expect(await answers({ all })).toEqual(BOTH)
   // Without the saved parent, one that has other threads needs less.
-  expect(answers({ all: all - 1 })).toEqual([-ENOMEM, FORKED])
+  expect(await answers({ all: all - 1 })).toEqual([-ENOMEM, FORKED])
+})
+test("one after the other can fork until there are no more memories, and nobody loses what is kept", () => {
+  const { kernel, parent, room, image, lend, others } = begin()
+  // As if each child waited, and its parent had gone on in the memory that was kept.
+  let forks = 0
+  for (const child of others) {
+    if (room.toFork(parent, image, false) !== FORKED) break
+    expect(lend(parent, child)).toBe(true)
+    image.lenders.pop()
+    expect(room.toGoOn(parent, image.program, { ...AT }, PAGES)).toBe(0)
+    parent.image = room.take(parent, image.program, PAGES)
+    forks++
+  }
+  expect(forks).toBe(MAX_MEMORIES - 1)
+  expect(kernel.memoryOf(parent.slot)).toBe(MAX_MEMORIES - 1)
+  expect(kernel.audit()).toEqual([])
 })
 
 test("what its parent needs is kept while the child has the memory, each time", () => {
-  const { room, allowance, parent, child, image, number, lend, memories } = begin({ room: ONE })
+  const { room, left, kept, parent, child, image, number, lend, memories } = begin({ room: ONE })
   for (let fork = 0; fork < 100; fork++) {
     expect(room.toFork(parent, image, false)).toBe(FORKED)
     expect(lend(parent, child)).toBe(true)
     expect(memories()).toEqual([NONE, number, NONE])
-    expect(allowance.has(1)).toBe(false)
+    expect([left(), kept()]).toEqual([0, KEPT])
     room.passMemory(child, image.lenders.pop()!.proc)
     expect(memories()).toEqual([number, NONE, NONE])
-    expect(allowance.has(ONE)).toBe(true)
+    expect([left(), kept()]).toEqual([ONE, 0])
   }
-  expect(allowance.kept).toBe(0)
 })
 test("a memory that nobody has is kept as well, and a new one isn't made for that", () => {
   const { kernel, room, parent, child, number, lend, memories } = begin({ room: 0, left: 4 })
   const free = number + 1
-  expect(kernel.isFreeMemory(free)).toBe(true)
   expect(lend(parent, child)).toBe(true)
-  expect(memories()).toEqual([free, number, NONE])
+  expect(memories()).toEqual([NONE, number, NONE])
+  expect(kernel.keptFor(parent.slot)).toBe(free)
+  expect(kernel.memoryAt(free)).toMatchObject({ state: MemoryState.Kept, size: 4, counts: KEPT })
   room.passMemory(child, parent)
   expect(memories()).toEqual([number, NONE, NONE])
-  expect(kernel.isFreeMemory(free)).toBe(true)
+  expect(kernel.memoryAt(free)).toMatchObject({ state: MemoryState.Free, size: 4, counts: 4 })
 })
-test.each<Given>([
+
+test("a memory that another program leaves meanwhile is used, and none is made", () => {
+  const scene = begin({ rows: 2 })
+  const { kernel, parent, child, number, lend, leaves } = scene
+  expect(lend(parent, child)).toBe(true)
+  const kept = kernel.keptFor(parent.slot)
+  leaves(4)
+  goesOn(scene, parent)
+  expect(kernel.memoryAt(kept).state).toBe(MemoryState.None)
+  expect([number, kept]).not.toContain(kernel.memoryOf(parent.slot))
+})
+
+/** There is just enough for one fork. */
+const SCARCE: readonly Given[] = [
   { room: ONE },
   { room: 0, left: 4 },
-  { shared: 2 * PAGES },
-  { shared: 2 * PAGES, left: 4 },
-  { room: ONE, shared: 2 * PAGES },
-  { isLarge: true, room: reservedFor(MOST) },
-  { isLarge: true, room: reservedFor(PAGES) },
-])("its parent goes on in what was kept, and nobody else gets that: %j", (given) => {
-  for (const Allowance of [SharedAllowance, Greedy]) {
-    const { room, allowance, parent, child, other, image, number, lend } = begin(given, Allowance)
-    expect(lend(parent, child)).toBe(true)
-    const { program } = image
-    const hungry = given.isLarge ? { ...program, first: { pages: MOST, most: MOST } } : program
-    expect(room.toBecomeElsewhere(other, hungry as Program, other, { ...AT })).not.toBe(0)
-    expect(room.toGoOn(parent, program, { ...AT }, PAGES)).toBe(0)
-    expect(room.take(parent, program, PAGES)?.number).toBe(number + 1)
-    expect(allowance.kept).toBe(0)
-    expect(allowance.has(1)).toBe(given.room === undefined)
+  { rows: 1 },
+  { rows: 0, left: 4 },
+  { shared: PAGES + KEPT },
+  { shared: PAGES + KEPT, left: 4 },
+  { all: 2 * PAGES + KEPT },
+  { all: 2 * PAGES + KEPT, left: 4 },
+  { isLarge: true, room: reservedFor(LARGE.most) },
+  { isLarge: true, room: reservedFor(LARGE.pages) },
+]
+/** Nobody can tell `proc` any more that there is no memory for it. */
+function goesOn({ kernel, room, program, pages }: Scene, proc: Task): void {
+  expect(room.toGoOn(proc, program, { ...AT }, pages)).toBe(0)
+  const number = room.take(proc, program, pages)?.number
+  expect(number).toBeDefined()
+  expect(kernel.memoryOf(proc.slot)).toBe(number!)
+  expect(kernel.audit()).toEqual([])
+}
+/** It has heard that it can fork, and from now on another Worker takes all that anybody gives back, between any two calls. */
+function forkBeside(given: Given): Scene {
+  const scene = begin(given)
+  const { room, parent, image, greedy } = scene
+  expect(room.toFork(parent, image, false)).toBe(FORKED)
+  greedy.isAwake = true
+  greedy.takeAll()
+  return scene
+}
+test.each(SCARCE)("its parent goes on in what was kept, and nobody else gets that: %j", (given) => {
+  const scene = forkBeside(given)
+  expect(scene.lend(scene.parent, scene.child)).toBe(true)
+  goesOn(scene, scene.parent)
+})
+test.each(SCARCE)(
+  "so does a child that another Worker gets, or its parent when it stays: %j",
+  (given) => {
+    for (const isSent of [true, false]) {
+      const scene = forkBeside(given)
+      const { kernel, room, parent, child, lend } = scene
+      const kept = kernel.keptFor(parent.slot)
+      const seen: number[] = []
+      const send = (): boolean => {
+        seen.push(kernel.keptFor(parent.slot), kernel.keptFor(child.slot))
+        return isSent
+      }
+      expect(room.sends(parent, child, send)).toBe(isSent)
+      expect(seen).toEqual([NONE, kept])
+      if (!isSent) expect(lend(parent, child)).toBe(true)
+      goesOn(scene, isSent ? child : parent)
+    }
+  },
+)
+test.each(SCARCE)("it goes on although its child could not start another program: %j", (given) => {
+  for (const refuses of [Refuses.Memory, Refuses.Instance]) {
+    const scene = forkBeside(given)
+    const { room, engine, parent, child, program, lend, number, memories } = scene
+    lend(parent, child)
+    engine.refuses = refuses
+    expect(room.toBecome(child, { ...program } as Program, child, { ...AT })).not.toBe(0)
+    engine.refuses = Refuses.Nothing
+    // The child goes on where it was, and then it waits.
+    expect(memories()).toEqual([NONE, number, NONE])
+    goesOn(scene, parent)
   }
 })
-test("a parent hears it when somebody else was faster, and has all that it had", () => {
-  const all = 2 * PAGES + TABLES
-  const { allowance, budget, parent, child, lend, memories } = begin({ room: ONE, all })
-  const before = memories()
-  expect(allowance.take(1)).toBe(true)
-  expect(lend(parent, child)).toBe(false)
-  allowance.giveBack(1)
-  budget.count(1)
-  expect(lend(parent, child)).toBe(false)
-  budget.count(-1)
-  expect(memories()).toEqual(before)
-  expect(allowance.kept).toBe(0)
+test("one that can't fork has all that it had, and nobody loses a memory", () => {
+  for (const given of [{ room: ONE }, { room: 0, left: 4 }, { rows: 1 }]) {
+    const { kernel, greedy, parent, child, lend, memories, kept } = begin(given)
+    const before = memories()
+    greedy.isAwake = true
+    greedy.takeAll()
+    const taken = [kept(), kernel.sharedHeld()]
+    greedy.isAwake = false
+    expect(lend(parent, child)).toBe(false)
+    expect(memories()).toEqual(before)
+    expect([kept(), kernel.sharedHeld()]).toEqual(taken)
+    expect(kernel.keptFor(parent.slot)).toBe(NONE)
+    expect(kernel.audit()).toEqual([])
+  }
+})
+test("a page that lets them have less by now takes nothing back that is kept", () => {
+  const scene = begin({ room: ONE })
+  const { kernel, parent, child, lend } = scene
   expect(lend(parent, child)).toBe(true)
+  kernel.limitMemories(0)
+  goesOn(scene, parent)
+  expect(lend(parent, child)).toBe(false)
+  expect(kernel.memoryOf(parent.slot)).not.toBe(NONE)
 })
 test("a parent that ends meanwhile needs nothing any more, but one that waits in a vfork behind it does", () => {
-  const { room, allowance, parent, child, other, number, lend, memories } = begin({ room: ONE })
+  const { room, left, kept, parent, child, other, number, lend, memories } = begin({ room: ONE })
   expect(lend(parent, child, true)).toBe(true)
-  expect(allowance.kept).toBe(0)
+  expect(kept()).toBe(0)
   expect(lend(child, other)).toBe(true)
   room.inherit(child, parent)
   room.drop(child)
-  expect(allowance.kept).toBe(PAGES)
+  expect(kept()).toBe(KEPT)
   room.drop(parent)
-  expect(allowance.has(ONE)).toBe(true)
+  expect(left()).toBe(ONE)
   expect(memories()).toEqual([NONE, NONE, number])
 })
 test("of two that wait behind each other each has its own", () => {
-  const { room, allowance, parent, child, other, number, lend, memories } = begin({ room: 2 * ONE })
+  const { room, left, kept, parent, child, other, number, lend, memories } = begin({
+    room: 2 * ONE,
+  })
   expect(lend(parent, child)).toBe(true)
   expect(lend(child, other)).toBe(true)
-  expect(allowance.has(1)).toBe(false)
+  expect(left()).toBe(0)
   room.inherit(child, parent)
-  expect(allowance.kept).toBe(PAGES)
+  expect(kept()).toBe(2 * KEPT)
+  room.drop(child)
+  expect([left(), kept()]).toEqual([ONE, KEPT])
   room.passMemory(other, parent)
-  expect(allowance.kept).toBe(0)
+  expect(kept()).toBe(0)
   expect(memories()).toEqual([number, NONE, NONE])
 })
 test("a child that starts another program with threads gets what was kept, and its parent has its memory again", () => {
-  const { room, allowance, parent, child, image, number, lend, memories } = begin({ room: ONE })
+  const { room, kept, parent, child, program, number, lend, memories } = begin({ room: ONE })
   lend(parent, child)
-  const first = { ...image.program.first, pages: 2 * USUAL, most: 2 * USUAL }
-  const tooLarge = { ...image.program, first } as Program
+  const first = { ...program.first, pages: 2 * USUAL, most: 2 * USUAL }
+  const tooLarge = { ...program, first } as Program
   expect(room.toBecome(child, tooLarge, child, { ...AT })).not.toBe(0)
   expect(memories()).toEqual([NONE, number, NONE])
-  expect(allowance.kept).toBe(PAGES)
-  expect(room.toBecome(child, image.program, child, { ...AT })).toBe(0)
+  expect(kept()).toBe(KEPT)
+  expect(room.toBecome(child, program, child, { ...AT })).toBe(0)
+  room.passMemory(child, parent)
+  expect(room.take(child, program)?.number).toBe(number + 1)
   expect(memories()).toEqual([number, number + 1, NONE])
-  expect(allowance.kept).toBe(0)
+  expect(kept()).toBe(0)
 })
 test("a program that goes on as one of another kind or size needs another memory", () => {
   const isStarted = (room: number, pages: number, most?: number): boolean => {
-    const { parent, image, room: its } = begin({ isLarge: true, room })
-    const first = { ...image.program.first, pages, most }
-    const program = { ...image.program, first } as Program
-    return its.toBecome(parent, program, parent, { ...AT }) === 0
+    const { parent, program, room: its } = begin({ isLarge: true, room })
+    const next = { ...program, first: { ...program.first, pages, most } } as Program
+    return its.toBecome(parent, next, parent, { ...AT }) === 0
   }
-  // It has one that may have `MOST`.
-  expect(isStarted(0, MOST, MOST)).toBe(true)
+  const { most: had } = LARGE
+  expect(isStarted(0, had, had)).toBe(true)
   for (const { needed, pages, most } of [
     { needed: ONE, pages: 1 },
-    { needed: reservedFor(MOST + 1), pages: MOST + 1, most: MOST + 1 },
+    { needed: reservedFor(had + 1), pages: had + 1, most: had + 1 },
   ]) {
     expect(isStarted(needed, pages, most)).toBe(true)
     expect(isStarted(needed - 1, pages, most)).toBe(false)
-  }
-})
-test("a parent leaves for another Worker only when there is room for one more, and takes nothing along", () => {
-  for (const [rest, isSent] of [
-    [ONE, false],
-    [2 * ONE, true],
-    [2 * ONE, false],
-  ] as const) {
-    const { room, allowance, parent, child, image, lend } = begin({ room: rest })
-    lend(parent, child)
-    const kept: number[] = []
-    const send = (): boolean => {
-      kept.push(allowance.kept)
-      return isSent
-    }
-    expect(room.sends(image.lenders[0]!, image, send)).toBe(isSent)
-    expect(kept).toEqual(rest > ONE ? [0] : [])
-    expect(allowance.kept).toBe(isSent ? 0 : PAGES)
   }
 })

@@ -61,8 +61,7 @@ export const STOPS: Readonly<Record<string, Stop>> = {
   "begin a memory group": {
     prepare(play) {
       play.start(ONE)
-      const [calls, caller] = play.workers.by(ONE)
-      calls.add_memory(caller, MEMORY_PAGES)
+      play.workers.giveMemory(ONE, MEMORY_PAGES)
     },
     call: (calls, caller) => calls.open_group(caller),
   },

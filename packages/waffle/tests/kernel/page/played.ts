@@ -53,8 +53,6 @@ export class PlayedClock {
 /** Says nothing, unless a test speaks for it. It has its Web Lock from when it hears its name until it ends. */
 export class PlayedWorker extends EventTarget {
   isEnded = false
-  /** How much shared memory programs may have, as the page has told it. */
-  allowance: Int32Array | undefined
   /** What the page has asked it. */
   readonly asked: { readonly id: number; readonly op: string }[] = []
   private readonly life = Promise.withResolvers<void>()
@@ -62,11 +60,10 @@ export class PlayedWorker extends EventTarget {
   onerror: ((event: Pick<ErrorEvent, "message">) => void) | null = null
   postMessage(message?: unknown): void {
     const { setup, id, op } = (message ?? {}) as {
-      setup?: Pick<WorkerSetup, "lockName" | "allowance">
+      setup?: Pick<WorkerSetup, "lockName">
       id?: number
       op?: string
     }
-    if (setup) this.allowance = setup.allowance
     if (setup) void PlayedLocks.ofPage?.request(setup.lockName, {}, () => this.life.promise)
     if (id !== undefined && op !== undefined) this.asked.push({ id, op })
   }

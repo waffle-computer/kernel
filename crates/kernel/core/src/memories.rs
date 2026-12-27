@@ -9,7 +9,7 @@ use ground::free::Fresh;
 use ground::ids::{MemoryId, Slot, WorkerId};
 use ground::lock::{self, Locked};
 use ground::tables::global;
-use ground::tables::processes::{Memory, Process};
+use ground::tables::processes::Process;
 use ground::word::{OrZero, Word};
 
 /// This Worker has so many pages more, or fewer. Answers how many it has then. Only it writes the word, so it needs no lock. It is there until the Worker has
@@ -27,16 +27,23 @@ pub extern "C" fn count_memories(caller: u32, change: i32) -> i32 {
         .without_lock()
         .count(change)
 }
-/// Counts so many pages more, unless all Workers together would then have more than `most`. Two that ask at once may both hear no.
+/// Counts so many pages more, unless all programs would then have more than `most` with the memories that threads share. Two that ask
+/// at once may both hear no.
 #[unsafe(no_mangle)]
 pub extern "C" fn reserve_memory(caller: u32, pages: i32, most: u32) -> bool {
     count_memory(caller, pages);
+    // The Workers come first: what somebody is counting for a shared memory leaves this number once it is in the other one.
     let held = WorkerId::first(WorkerId::MOST).map(|worker| worker.row().pages().load());
-    let has_room = held.fold(0, u32::wrapping_add) <= most;
+    let has_room = held.fold(0, u32::wrapping_add).wrapping_add(shared_held()) <= most;
     if !has_room {
         count_memory(caller, pages.wrapping_neg());
     }
     has_room
+}
+/// How many pages all shared memories have, with what is kept for some.
+fn shared_held() -> u32 {
+    let counts = MemoryId::first(MemoryId::MOST).map(|memory| memory.row().counts().load());
+    counts.fold(0, u32::wrapping_add)
 }
 /// How much of a memory its program has. A program with one thread says so itself.
 #[unsafe(no_mangle)]
@@ -130,9 +137,27 @@ pub fn free_memory(me: Locked, home: Slot) {
         me.set(own, None);
     }
 }
-/// The Worker may still write into the memory of this thread, so no other program gets it yet.
+/// The only place where what was kept for a process goes back. The row of a memory that nobody has made is free again.
+pub fn free_kept(me: Locked, home: Slot) {
+    let own = home.row().kept_memory();
+    let Some(memory) = own.get() else {
+        return;
+    };
+    let row = memory.row();
+    let size = row.size().get();
+    let state = if size == 0 {
+        MemoryState::None
+    } else {
+        MemoryState::Free
+    };
+    me.set(row.state(), state);
+    me.set(row.counts(), size);
+    me.set(own, None);
+}
+/// The Worker may still write into the memory of this thread, and into the one that is kept for it, so no other program gets them yet.
 pub fn lose_memory(me: Locked, thread: &Process, gone: WorkerId) {
-    if let Some(memory) = memory_of(thread).get() {
+    let kept = thread.home().get().row().kept_memory();
+    for memory in [memory_of(thread), kept].into_iter().filter_map(Word::get) {
         put_bit(me, memory.row().lost(), gone.index(), true);
     }
 }
@@ -157,56 +182,232 @@ pub extern "C" fn release_memory(caller: u32) -> Answer {
     })
     .into()
 }
-/// Gives the process a free memory that this Worker has, if there is one of those in `preferred`, where each has a bit. What was in
-/// it is still there. Its number and one more, or 0 for none.
-#[unsafe(no_mangle)]
-pub extern "C" fn take_memory(caller: u32, preferred: u32) -> Answer {
-    let (me, mut outside) = begin(caller);
-    let worker = me.worker.as_worker();
-    lock::with(&mut outside, me.worker, |locked| {
-        let is_free = |memory: &MemoryId| {
-            let row = memory.row();
-            row.state().is(MemoryState::Free)
-                && !is_lost(*memory)
-                && has_memory(worker, Some(*memory))
-        };
-        let is_preferred = |memory: &MemoryId| preferred & 1u32.wrapping_shl(memory.index()) != 0;
-        let mut free = MemoryId::first(MemoryId::MOST).filter(is_free);
-        let first = free.next();
-        let found = first
-            .filter(is_preferred)
-            .or_else(|| free.find(is_preferred))
-            .or(first);
-        if let Some(memory) = found {
-            locked.set(memory.row().state(), MemoryState::Used);
-            locked.set(memory_of(me.thread), Some(memory));
+/// What a program needs to run in a memory of its own, in pages. `useful` and `preferred` have a bit for each memory that will do.
+#[derive(Clone, Copy)]
+struct Needs {
+    useful: u32,
+    preferred: u32,
+    /// What it has there at first, and what it may have when the memory is new. The engine may add so many more to each.
+    pages: u32,
+    most: u32,
+    spare: u32,
+}
+/// So many pages all shared memories may have together, and so many all programs.
+#[derive(Clone, Copy)]
+struct Room {
+    shared: u32,
+    all: u32,
+}
+/// The best of the memories that nobody has. One that is too small has to grow.
+fn best_free(worker: WorkerId, needs: Needs) -> Option<MemoryId> {
+    let points = |memory: MemoryId| {
+        let size = memory.row().size().get();
+        if size < needs.pages {
+            size
+        } else {
+            needs.pages + has_number(needs.preferred, memory) as u32
         }
-        Ok::<_, Refusal>(found)
+    };
+    MemoryId::first(MemoryId::MOST)
+        .rev()
+        .filter(|&memory| memory.row().state().is(MemoryState::Free) && !is_lost(memory))
+        .filter(|&memory| has_number(needs.useful, memory) && has_memory(worker, Some(memory)))
+        .max_by_key(|&memory| points(memory))
+}
+fn has_number(set: u32, memory: MemoryId) -> bool {
+    set & 1u32.wrapping_shl(memory.index()) != 0
+}
+/// Whether the page lets shared memories become `more` pages larger, of which each may get so many to `spare`.
+fn may_become(more: u32, spare: u32) -> bool {
+    let Some(limit) = global::memory_limit().load().checked_sub(1) else {
+        return true;
+    };
+    let made = MemoryId::first(MemoryId::MOST)
+        .map(MemoryId::row)
+        .filter(|row| !row.state().is(MemoryState::None))
+        .map(|row| row.maximum().get().wrapping_add(spare));
+    made.fold(more, u32::saturating_add) <= limit
+}
+/// Does `take`, which makes `more` pages count for shared memories, if there is `room` for them. Until that is over they count for this
+/// Worker: whoever takes memory without the lock finds them there or in the table.
+fn take_room(me: Caller, more: u32, room: Room, take: impl FnOnce()) -> bool {
+    if more == 0 {
+        take();
+        return true;
+    }
+    let pages = more as i32;
+    let fits = shared_held().saturating_add(more) <= room.shared;
+    if !fits || !reserve_memory(me.number(), pages, room.all) {
+        return false;
+    }
+    take();
+    count_memory(me.number(), pages.wrapping_neg());
+    true
+}
+/// Keeps for the process a memory in which it can have what it needs: one that nobody has, or a row for a new one. What was kept for
+/// it before is changed instead. Whether there was room for that. If not, nothing is changed.
+#[unsafe(no_mangle)]
+#[expect(clippy::too_many_arguments, reason = "each of them is one register")]
+pub extern "C" fn keep_memory(
+    caller: u32,
+    useful: u32,
+    preferred: u32,
+    pages: u32,
+    most: u32,
+    spare: u32,
+    tables: u32,
+    shared: u32,
+    all: u32,
+) -> Answer {
+    let (me, mut outside) = begin(caller);
+    let needs = Needs {
+        useful,
+        preferred,
+        pages,
+        most,
+        spare,
+    };
+    lock::with(&mut outside, me.worker, |locked| {
+        Ok::<_, Refusal>(keep(locked, me, needs, tables, Room { shared, all }))
     })
     .into()
 }
-/// A number for a memory that this Worker has made for the process: one more than that, or 0 when there are too many.
+fn keep(locked: Locked, me: Caller, needs: Needs, tables: u32, room: Room) -> bool {
+    let kept = me.process.kept_memory();
+    let before = kept.get();
+    let unused = || {
+        MemoryId::first(MemoryId::MOST).find(|memory| memory.row().state().is(MemoryState::None))
+    };
+    // A memory that is there is better than one that has to be made.
+    let made = before.filter(|memory| memory.row().size().get() != 0);
+    let found = made.or_else(|| best_free(me.worker.as_worker(), needs));
+    let Some(memory) = found.or(before).or_else(unused) else {
+        return false;
+    };
+    let another = before.filter(|&before| before != memory);
+    let row = memory.row();
+    let is_unused = row.state().is(MemoryState::None);
+    let (size, had) = if is_unused {
+        (0, 0)
+    } else {
+        (row.size().get(), row.maximum().get().wrapping_add(needs.spare))
+    };
+    let maximum = if size == 0 {
+        needs.most
+    } else {
+        row.maximum().get()
+    };
+    let more = maximum.wrapping_add(needs.spare).saturating_sub(had);
+    if more > 0 && !may_become(more, needs.spare) {
+        return false;
+    }
+    let counts = size.max(needs.pages).saturating_add(tables);
+    let had = another.map_or(0, |another| another.row().counts().get());
+    let had = row.counts().get().saturating_add(had);
+    take_room(me, counts.saturating_sub(had), room, || {
+        if let Some(new) = Fresh::of(locked.quiet(), memory) {
+            new.clear(locked.quiet());
+        }
+        locked.set(row.state(), MemoryState::Kept);
+        locked.set(row.maximum(), maximum);
+        locked.set(row.counts(), counts);
+        if another.is_some() {
+            free_kept(locked, me.thread.home().get());
+        }
+        locked.set(kept, Some(memory));
+    })
+}
+/// This Worker has made the memory that is kept for the process, with so many pages.
 #[unsafe(no_mangle)]
-pub extern "C" fn add_memory(caller: u32, maximum: u32) -> Answer {
+pub extern "C" fn made_memory(caller: u32, pages: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
-        let found =
-            MemoryId::first(MemoryId::MOST).find_map(|memory| Fresh::of(locked.quiet(), memory));
-        let Some(new) = found else {
-            return Ok::<_, Refusal>(None);
-        };
-        let memory = new.id();
-        new.clear(locked.quiet());
-        locked.fill(new.field(Memory::maximum), maximum);
-        put_bit(
-            locked,
-            memory.row().known(),
-            me.worker.as_worker().index(),
-            true,
-        );
-        locked.set(memory.row().state(), MemoryState::Used);
-        locked.set(memory_of(me.thread), Some(memory));
-        Ok(Some(memory))
+        if let Some(memory) = me.process.kept_memory().get() {
+            let row = memory.row();
+            locked.set(row.size(), pages);
+            put_bit(locked, row.known(), me.worker.as_worker().index(), true);
+        }
+        Ok::<_, Refusal>(())
+    })
+    .into()
+}
+/// The process begins or goes on in the memory that was kept for it.
+#[unsafe(no_mangle)]
+pub extern "C" fn use_memory(caller: u32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |locked| {
+        let kept = me.process.kept_memory();
+        if let Some(memory) = kept.get() {
+            let row = memory.row();
+            locked.set(me.process.memory(), Some(memory));
+            locked.set(kept, None);
+            locked.set(row.state(), MemoryState::Used);
+            locked.set(row.counts(), row.size().get());
+        }
+        Ok::<_, Refusal>(())
+    })
+    .into()
+}
+/// The process needs no longer what was kept for it.
+#[unsafe(no_mangle)]
+pub extern "C" fn give_up_memory(caller: u32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |locked| {
+        free_kept(locked, me.thread.home().get());
+        Ok::<_, Refusal>(())
+    })
+    .into()
+}
+/// What is kept for the process is for another one from now on, which has nothing yet.
+#[unsafe(no_mangle)]
+pub extern "C" fn pass_kept(caller: u32, to: u32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |locked| {
+        let own = me.process.kept_memory();
+        locked.set(Slot::at(to).row().kept_memory(), own.get());
+        locked.set(own, None);
+        Ok::<_, Refusal>(())
+    })
+    .into()
+}
+/// Counts `pages` for a memory before somebody makes it that large. Whether something is kept for that, or there was room.
+#[unsafe(no_mangle)]
+pub extern "C" fn size_memory(
+    caller: u32,
+    memory: u32,
+    pages: u32,
+    shared: u32,
+    all: u32,
+) -> Answer {
+    let (me, mut outside) = begin(caller);
+    let row = MemoryId::at(memory).row();
+    lock::with(&mut outside, me.worker, |locked| {
+        if pages <= row.size().get() {
+            return Ok::<_, Refusal>(true);
+        }
+        let had = row.counts().get();
+        let counts = had.max(pages);
+        let has_room = take_room(me, counts - had, Room { shared, all }, || {
+            locked.set(row.size(), pages);
+            locked.set(row.counts(), counts);
+        });
+        Ok(has_room)
+    })
+    .into()
+}
+/// The engine did not make it as large as `counted`, so it still has `pages`. Nothing changes when somebody else wants more by now.
+#[unsafe(no_mangle)]
+pub extern "C" fn shrink_memory(caller: u32, memory: u32, counted: u32, pages: u32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    let row = MemoryId::at(memory).row();
+    lock::with(&mut outside, me.worker, |locked| {
+        if row.size().is(counted) && pages < counted {
+            locked.set(row.size(), pages);
+            if !row.state().is(MemoryState::Kept) {
+                locked.set(row.counts(), pages);
+            }
+        }
+        Ok::<_, Refusal>(())
     })
     .into()
 }
@@ -221,7 +422,8 @@ pub extern "C" fn learn_memory(caller: u32, memory: u32) -> Answer {
     })
     .into()
 }
-/// A child borrows the memory of its parent, which gets another one when it goes on, or a parent gets its own back.
+/// A child borrows the memory of its parent, which gets another one when it goes on, or a parent gets its own back. Whoever gets it
+/// needs no longer what was kept for it.
 #[unsafe(no_mangle)]
 pub extern "C" fn pass_memory(caller: u32, to: u32) -> Answer {
     let (me, mut outside) = begin(caller);
@@ -229,6 +431,7 @@ pub extern "C" fn pass_memory(caller: u32, to: u32) -> Answer {
         let own = memory_of(me.thread);
         locked.set(memory_of(Slot::at(to).row()), own.get());
         locked.set(own, None);
+        free_kept(locked, Slot::at(to));
         Ok::<_, Refusal>(())
     })
     .into()

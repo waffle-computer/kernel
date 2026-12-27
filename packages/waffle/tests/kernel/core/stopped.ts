@@ -3,6 +3,7 @@
  * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core, and
  * of a Worker that goes on after such a call, as when a stack is full.
  */
+import { ALL_ROOM, giveMemory, needs } from "../given-memory.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
 import {
   EINTR,
@@ -369,6 +370,10 @@ function aChild(h: Hand): void {
   const { slot, pid } = child(h)
   LAST.at = slot
   LAST.pid = pid
+}
+/** Room for a memory that nobody has made. */
+function keepsOne({ world: { kernel }, task }: Hand): void {
+  kernel.keepMemory(task.slot, needs({ pages: 7, most: 100, tables: 2 }), ALL_ROOM)
 }
 /** What is made in one step. */
 const single: Readonly<Record<string, Stop>> = {
@@ -1591,31 +1596,62 @@ const single: Readonly<Record<string, Stop>> = {
     wakes: true,
   },
   "forget a child": { prepare: aChild, call: (h) => h.world.kernel.forgetChild(LAST.at) },
-  "a memory that this Worker has made": {
-    several: true,
-    call: (h) => h.world.kernel.addMemory(h.task.slot, 100),
+  "keep room for a memory": {
+    call: ({ world: { kernel }, task }) =>
+      kernel.keepMemory(task.slot, needs({ pages: 7, tables: 2 }), ALL_ROOM),
   },
-  "give a memory back": {
-    prepare: (h) => void h.world.kernel.addMemory(h.task.slot, 100),
-    call: (h) => h.world.kernel.releaseMemory(h.task.slot),
-  },
-  "take a free memory": {
+  "keep a free memory": {
     prepare: (h) => {
-      h.world.kernel.addMemory(h.task.slot, 100)
+      giveMemory(h.world.kernel, h.task.slot, 100)
       h.world.kernel.releaseMemory(h.task.slot)
     },
-    call: (h) => h.world.kernel.takeMemory(h.task.slot, 0),
+    call: ({ world: { kernel }, task }) =>
+      kernel.keepMemory(task.slot, needs({ useful: 1, pages: 7 }), ALL_ROOM),
+  },
+  "a memory that this Worker has made": {
+    prepare: keepsOne,
+    call: (h) => h.world.kernel.madeMemory(h.task.slot, 7),
+  },
+  "begin in the memory that was kept": {
+    prepare: (h) => {
+      keepsOne(h)
+      h.world.kernel.madeMemory(h.task.slot, 7)
+    },
+    call: (h) => h.world.kernel.useMemory(h.task.slot),
+  },
+  "give up what was kept": {
+    prepare: keepsOne,
+    call: (h) => h.world.kernel.giveUpMemory(h.task.slot),
+  },
+  "hand on what was kept": {
+    prepare: (h) => {
+      aChild(h)
+      keepsOne(h)
+    },
+    call: (h) => h.world.kernel.passKept(h.task.slot, LAST.at),
+  },
+  "count a memory before it grows": {
+    prepare: (h) => void giveMemory(h.world.kernel, h.task.slot, 100),
+    call: (h) => h.world.kernel.sizeMemory(0, 7, ALL_ROOM),
+  },
+  "a memory did not grow": {
+    prepare: (h) => void giveMemory(h.world.kernel, h.task.slot, 100, 7),
+    call: (h) => h.world.kernel.shrinkMemory(0, 7, 5),
+  },
+  "give a memory back": {
+    prepare: (h) => void giveMemory(h.world.kernel, h.task.slot, 100),
+    call: (h) => h.world.kernel.releaseMemory(h.task.slot),
   },
   "learn a memory": {
     prepare: ({ task, world: { at, kernel, tasks } }) => {
-      newWorker(kernel.memory, at, OTHER, tasks).kernel.addMemory(task.slot, 100)
+      giveMemory(newWorker(kernel.memory, at, OTHER, tasks).kernel, task.slot, 100)
     },
     call: (h) => h.world.kernel.learnMemory(0),
   },
   "lend a memory to a child": {
     prepare: (h) => {
       aChild(h)
-      h.world.kernel.addMemory(h.task.slot, 100)
+      giveMemory(h.world.kernel, h.task.slot, 100)
     },
     call: (h) => h.world.kernel.passMemory(h.task.slot, LAST.at),
   },
@@ -1690,7 +1726,7 @@ function hasAnother(h: Hand): void {
       h.world.five.dup(2, 9, 0)
       hasDeleted(h, "/home/u/file")
       thread(h, true)
-      kernel.addMemory(lost.slot, 100)
+      giveMemory(kernel, lost.slot, 100)
       child(h)
     },
     lost,
@@ -1959,7 +1995,7 @@ const ends: Readonly<Record<string, End>> = {
     prepare: (h) => {
       const { kernel } = h.world
       const { slot } = h.task
-      kernel.addMemory(slot, 100)
+      giveMemory(kernel, slot, 100)
       if (kernel.reserve(slot, 3 * BLOCK_BYTES) === NONE) throw new Error("no blocks")
       const program = kernel.file(slot, h.open("/etc/passwd"))
       kernel.setProc(slot, P.Program, program + 1)

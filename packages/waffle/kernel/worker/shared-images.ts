@@ -6,13 +6,19 @@
  * time that the same program, or another thread of it, runs there.
  */
 import { PROGRAM_MAX_MEMORY_PAGES } from "../../memory/shared-memory-limits.ts"
-import { type Kernel, MAX_MEMORIES, NONE } from "../core.ts"
+import {
+  type Kernel,
+  MAX_MEMORIES,
+  type MemoryNeeds,
+  type MemoryRow,
+  MemoryState,
+  NONE,
+} from "../core.ts"
 import type { MemoryBudget } from "./instances/memory-budget.ts"
 import { hasNoMemory, NoRoom, NotHeardYet } from "./instances/refusal.ts"
 import type { HostOptions } from "./options.ts"
-import { type Image, PAGE, type Program, type SharedMemory } from "./program.ts"
+import { dropLarge, type Image, PAGE, type Program, type SharedMemory } from "./program.ts"
 import { onSharedMemory, reservedFor } from "./settled.ts"
-import { type SharedAllowance, unlimited } from "./instances/shared-allowance.ts"
 
 /** A shared memory as one Worker sends it to the others. */
 export type KnownMemory = Pick<SharedMemory, "number" | "memory" | "most">
@@ -27,23 +33,20 @@ const isLarge = ({ first }: Program): boolean => first.most !== undefined
 export const suits = ({ most }: Pick<SharedMemory, "most">, program: Program): boolean =>
   isLarge(program) ? most >= program.first.pages : most === PROGRAM_MAX_MEMORY_PAGES
 const KEPT_IMAGES = 12
-/** What somebody asks about before it needs it. */
+/** What a program needs there: so many pages at first, and so many that it may have when the memory is new. */
 export interface Wanted {
   readonly program: Program
-  /** So many pages it has there from the beginning. */
   readonly pages: number
-  /** So many processes need a memory each. */
-  readonly count: number
-}
-/** What becomes free for that when whoever asks leaves its program. */
-export interface Leaving {
-  /** The number of a memory, or `NONE`. */
-  readonly number: number
-  /** What was kept for a new one: so many pages that it may have, and so many that it has at first. */
   readonly most: number
-  readonly pages: number
 }
-export const NOTHING: Leaving = { number: NONE, most: 0, pages: 0 }
+/** That of `program` when it begins, or goes on with `pages` after a fork. A large one may have to do with those. */
+export const wantedBy = (program: Program, pages = program.first.pages): Wanted => ({
+  program,
+  pages,
+  most: isLarge(program) ? pages : mostOf(program),
+})
+/** So many pages more than a program may have there the engine may add to each memory. */
+const SPARE = reservedFor(0)
 /** What a process gets. In a memory that is not new, what was there before still is. */
 interface Given {
   readonly memory: SharedMemory
@@ -60,33 +63,16 @@ export class SharedImages {
   /** The one used last is at the end. */
   private readonly idle: Image[] = []
   readonly counts = { made: 0, reused: 0, memories: 0 }
-  /** What was kept for the process that gets a memory right now. */
-  private using = NOTHING
-
+  /** Somebody else may need what is kept now, so it has to stay enough for that too. */
+  private alsoFor: Wanted | undefined
   /** Large programs of which the page knows already that they got less than they may have. */
   private readonly told = new WeakSet<Program>()
 
   constructor(
     private readonly kernel: Kernel,
-    private readonly budget: Pick<
-      MemoryBudget,
-      "share" | "refusalToShare" | "madeOnShared" | "count"
-    >,
+    private readonly budget: Pick<MemoryBudget, "roomFor" | "madeOnShared" | "count">,
     private readonly tell: Pick<HostOptions, "shareMemory" | "diagnostic">,
-    private readonly allowance: SharedAllowance = unlimited(),
   ) {}
-
-  /** What all of them take, in pages, also those that no program has now. */
-  get held(): number {
-    let pages = 0
-    for (const { memory } of this.memories.values()) pages += pagesIn(memory)
-    return pages
-  }
-
-  /** Whether the page's limit has room for the memory of a program of which nobody knows yet whether it has threads. */
-  isAmpleAfter(leaving: Leaving): boolean {
-    return this.allowance.has(reservedFor(PROGRAM_MAX_MEMORY_PAGES) - leaving.most)
-  }
 
   /** Another Worker, or the page, has made this memory. */
   learn(shared: KnownMemory): void {
@@ -96,7 +82,7 @@ export class SharedImages {
   private add({ number, memory, most }: KnownMemory): SharedMemory {
     const { kernel } = this
     let had = 0
-    const reserve = (pages: number): void => void (had = this.grow(memory, pages))
+    const reserve = (pages: number): void => void (had = this.grow(number, pages))
     const known: SharedMemory = {
       number,
       memory,
@@ -123,155 +109,132 @@ export class SharedImages {
   get(number: number): SharedMemory {
     return this.memories.get(number)!
   }
-  /**
-   * How many pages lack for what is `wanted`, when that may take memories that nobody has or the one that is `leaving`. Another
-   * Worker may know more of them.
-   */
-  missingFor(wanted: Wanted, leaving: Leaving): number {
-    const free = this.freeFor(wanted, leaving)
-    let missing = 0
-    for (let i = 0; i < wanted.count; i++) missing += Math.max(0, wanted.pages - (free[i] ?? 0))
-    return missing
+  /** The memories that `program` can use when nobody has them, the largest first. `leaving` is one that somebody gives up for that. */
+  private usefulFor({ program, pages, most }: Wanted, leaving = NONE): SharedMemory[] {
+    const least = Math.max(pages, most)
+    return Array.from(this.memories.values())
+      .filter((known) => suits(known, program) && known.most >= least)
+      .filter(({ number }) => number === leaving || this.isFree(number))
+      .toSorted((one, other) => pagesIn(other.memory) - pagesIn(one.memory))
   }
-  /** Why there is no room for what is `wanted`, by the page's limit and by that of all shared memories. */
-  refusalFor(wanted: Wanted, leaving: Leaving): NoRoom | undefined {
-    const { program, pages, count } = wanted
-    const made = count - this.freeFor(wanted, leaving).length
-    const least = made * reservedFor(isLarge(program) ? pages : mostOf(program)) - leaving.most
-    if (made > 0 && !this.allowance.has(least)) return this.overLimit(least)
-    return this.refusalToShare(this.missingFor(wanted, leaving) - leaving.pages)
+  private isFree(number: number): boolean {
+    return this.kernel.memoryAt(number).state === MemoryState.Free
   }
-  /** What is kept for forks counts too. It may come back. */
-  private refusalToShare(missing: number): NoRoom | undefined {
-    const kept = this.allowance.kept - this.using.pages
-    const why = this.budget.refusalToShare(missing + kept)
-    return why && kept > 0 ? new NoRoom(false) : why
+  /** How many pages lack for what is `wanted` in the largest of them. Another Worker may know more of them. */
+  missingFor(wanted: Wanted, leaving: number): number {
+    const [largest] = this.usefulFor(wanted, leaving)
+    return Math.max(0, wanted.pages - (largest ? pagesIn(largest.memory) : 0))
   }
   /**
-   * Keeps for the process `home` what it needs to go on with `pages` in another memory: one that nobody has, or room for a new one.
-   * A new one is not made yet, because no engine gives it back, and a child that never waits needs none.
+   * Why nobody can keep what is `wanted`, by a look at the tables. `leaving` is a memory that somebody gives up for that, or one that
+   * is kept and that nobody needs then, or `NONE`.
    */
-  keepRoom(program: Program, home: number, pages: number): Leaving | NoRoom {
-    const why = this.refusalFor({ program, pages, count: 1 }, NOTHING)
+  refusalFor(wanted: Wanted, leaving: number): NoRoom | undefined {
+    const isMade = this.usefulFor(wanted, leaving).length === 0
+    const why = isMade ? this.refusalOfNew(wanted.most, leaving) : undefined
     if (why) return why
-    const most = isLarge(program) ? pages : mostOf(program)
-    const known = this.takeKept(program, home, pages, most)
-    const missing = Math.max(0, pages - (known ? pagesIn(known.memory) : 0))
-    const kept = { number: known?.number ?? NONE, most: known ? 0 : reservedFor(most) }
-    const isKept = this.allowance.keep(this.kernel.worker, kept.most, missing)
-    return isKept ? { ...kept, pages: missing } : this.overLimit(kept.most)
+    const { shared } = this.budget.roomFor(wanted.pages)
+    const missing = this.missingFor(wanted, leaving) + wanted.program.tables
+    const has = this.kernel.sharedHeld() - this.keptIn(leaving)
+    return has + missing > shared ? this.refused() : undefined
   }
-  giveUpRoom(home: number, { number, most, pages }: Leaving): void {
-    this.allowance.keepNoMore(this.kernel.worker, most, pages)
-    if (number !== NONE) this.kernel.releaseMemory(home)
+  /** Why there can't be one memory more in which a program may have `most` pages, by the page's limit and by how many there may be. */
+  refusalOfNew(most: number, leaving: number): NoRoom | undefined {
+    const row = leaving === NONE ? undefined : this.kernel.memoryAt(leaving)
+    const isBack = row?.state === MemoryState.Kept && row.size === 0
+    const left = this.kernel.memoryLeft(SPARE) + (isBack ? row.most + SPARE : 0)
+    if (left < reservedFor(most))
+      return this.refused(`the page's limit has no room for ${most} pages of shared memory`)
+    const hasRow = isBack || this.rows.some(({ state }) => state === MemoryState.None)
+    return hasRow ? undefined : this.refused("too many programs with threads")
+  }
+  /** So many pages count no more once nobody needs what is kept in `memory`. */
+  keptIn(memory: number): number {
+    if (memory === NONE) return 0
+    const { size, counts } = this.kernel.memoryAt(memory)
+    return counts - size
+  }
+  private get rows(): MemoryRow[] {
+    return Array.from({ length: MAX_MEMORIES }, (_, number) => this.kernel.memoryAt(number))
+  }
+  /** What is kept for some may come back, and a memory that this Worker has not heard of can be free. */
+  private refused(why?: string): NoRoom {
+    const { rows } = this
+    const isUnheard = ({ state }: MemoryRow, number: number): boolean =>
+      state === MemoryState.Free && !this.memories.has(number)
+    if (rows.some(isUnheard)) return new NotHeardYet(why)
+    return new NoRoom(!rows.some(({ state }) => state === MemoryState.Kept), why)
   }
   /**
-   * `make` something for a process with what was `kept` for it, which nobody else gets meanwhile. Afterwards nothing is kept for it any
-   * more, but a memory that was free before is its own.
+   * Keeps for the process of `slot` a memory with what is `wanted`: one that nobody has, or a row for a new one. That is not made yet,
+   * because no engine gives it back, and a child that never waits needs none. Answers why there is no room, and then nothing is
+   * changed.
    */
-  useRoom<Made>(kept: Leaving, make: () => Made): Made {
-    this.using = kept
+  keep(slot: number, wanted: Wanted): NoRoom | undefined {
+    const { program } = wanted
+    const { kernel, alsoFor = wanted } = this
+    const pages = Math.max(wanted.pages, alsoFor.pages)
+    const most = Math.max(wanted.most, alsoFor.most)
+    const tables = Math.max(program.tables, alsoFor.program.tables)
+    if (!this.canChange(kernel.keptFor(slot), wanted)) kernel.giveUpMemory(slot)
+    const useful = bitsOf(this.usefulFor({ program, pages, most }))
+    const preferred = bitsOf(this.idle.filter((image) => image.program === program))
+    const needs: MemoryNeeds = { useful, preferred, pages, most, spare: SPARE, tables }
+    const room = this.budget.roomFor(pages)
+    const isKept = (): boolean => kernel.keepMemory(slot, needs, room)
+    // What this Worker only keeps for its next fork goes first.
+    if (isKept() || (dropLarge() && isKept())) return undefined
+    return this.refusalFor(wanted, NONE) ?? new NoRoom(false)
+  }
+  /** What `run` keeps stays enough for what somebody else has `wanted` before. */
+  beside<Result>(wanted: Wanted, run: () => Result): Result {
+    this.alsoFor = wanted
     try {
-      return make()
+      return run()
     } finally {
-      this.allowance.keepNoMore(this.kernel.worker, this.using.most, kept.pages)
-      this.using = NOTHING
+      this.alsoFor = undefined
     }
   }
-  /** How large the memories are that will do, the largest first. */
-  private freeFor({ program, pages }: Wanted, leaving: Leaving): number[] {
-    return Array.from(this.memories.values())
-      .filter((known) => suits(known, program) && known.most >= pages)
-      .filter(({ number }) => number === leaving.number || this.kernel.isFreeMemory(number))
-      .map(({ memory }) => pagesIn(memory))
-      .toSorted((one, other) => other - one)
+  /** Whether what is kept in the memory `number` can become what is `wanted`. */
+  canChange(number: number, { program, pages, most }: Wanted): boolean {
+    if (number === NONE) return true
+    const row = this.kernel.memoryAt(number)
+    if (row.size === 0) return isLarge(program) === row.most > PROGRAM_MAX_MEMORY_PAGES
+    return suits(row, program) && row.most >= Math.max(pages, isLarge(program) ? 0 : most)
   }
   /**
-   * The memory of the process `home`, which gets one if it has none. `program` begins with `pages` there. When the browser or the
-   * page doesn't have the most that a large program may have, that one gets what it begins with, and can't grow.
+   * The memory of the process of `slot`, which is kept for it until `Kernel.useMemory`. `program` begins with `pages` there. When the
+   * browser or the page doesn't have the most that a large program may have, that one gets what it begins with, and can't grow.
    */
-  memoryFor(program: Program, home: number, pages: number): Given {
-    const own = this.kernel.memoryOf(home)
-    if (own !== NONE) return { memory: this.get(own), isNew: false }
+  memoryFor(program: Program, slot: number, pages: number): Given {
     const most = mostOf(program)
     try {
-      return this.takeOrMake(program, home, pages, most)
+      return this.keptOrMade(slot, { program, pages, most })
     } catch (error) {
       if (most === pages || !isLarge(program) || !hasNoMemory(error)) throw error
-      const given = this.takeOrMake(program, home, pages, pages)
+      const given = this.keptOrMade(slot, { program, pages, most: pages })
       this.tellOfLess(program, given.memory, error)
       return given
     }
   }
-  private takeOrMake(program: Program, home: number, pages: number, most: number): Given {
-    const kept = this.takeKept(program, home, pages, most)
-    if (kept) return { memory: kept, isNew: false }
-    return { memory: this.makeNew(home, pages, most), isNew: true }
+  private keptOrMade(slot: number, wanted: Wanted): Given {
+    const why = this.keep(slot, wanted)
+    if (why) throw why
+    const number = this.kernel.keptFor(slot)
+    const { size, most } = this.kernel.memoryAt(number)
+    if (size === 0) return { memory: this.make(slot, number, wanted.pages, most), isNew: true }
+    const memory = this.memories.get(number)
+    // Another Worker had kept it, before the process came here.
+    if (!memory) throw new NotHeardYet(`nobody has sent a memory for ${most} pages`)
+    return { memory, isNew: false }
   }
-  /**
-   * A memory that nobody has and that may have `most` pages, if possible one with `pages` and one on which `program` has an instance
-   * here. When none has so many, the largest one has to grow least.
-   */
-  private takeKept(
-    program: Program,
-    home: number,
-    pages: number,
-    most: number,
-  ): SharedMemory | undefined {
-    const { kernel } = this
-    const isUseful = (known: SharedMemory): boolean => suits(known, program) && known.most >= most
-    const all = Array.from(this.memories.values())
-      .filter((known) => isUseful(known) && kernel.isFreeMemory(known.number))
-      .toSorted((one, other) => pagesIn(other.memory) - pagesIn(one.memory))
-    if (all.length === 0) return undefined
-    const large = all.filter(({ memory }) => pagesIn(memory) >= pages)
-    const useful = bitsOf(large.length > 0 ? large : all.slice(0, 1))
-    const kept = bitsOf(this.idle.filter((image) => image.program === program))
-    const number = kernel.takeMemory(home, kept & useful || useful)
-    if (number === NONE) return undefined
-    const memory = this.get(number)
-    if (isUseful(memory)) return memory
-    // Another Worker was faster, and the kernel gave one of those that were left.
-    kernel.releaseMemory(home)
-    return undefined
-  }
-  private makeNew(home: number, pages: number, most: number): SharedMemory {
-    const make = (): WebAssembly.Memory => this.allowed(most, () => makeMemory(pages, most))
-    const memory = this.share(pages, pages, make)
-    const number = this.kernel.addMemory(home, most)
-    if (number === NONE) throw new Error("too many programs with threads")
+  private make(slot: number, number: number, pages: number, most: number): SharedMemory {
+    const memory = makeMemory(pages, most)
+    this.kernel.madeMemory(slot, pages)
     this.counts.memories++
     const known = { number, memory, most }
     this.tell.shareMemory?.(known)
     return this.add(known)
-  }
-  private share<Made>(missing: number, pages: number, make: () => Made): Made {
-    const why = this.refusalToShare(missing)
-    if (why) throw why
-    return this.budget.share(missing, pages, make)
-  }
-  /** `make` a memory for `most` pages. Before that they count for the page's limit. */
-  private allowed(most: number, make: () => WebAssembly.Memory): WebAssembly.Memory {
-    const { allowance, using } = this
-    const pages = reservedFor(most)
-    const missing = pages - using.most
-    if (!allowance.take(missing)) throw this.overLimit(pages)
-    try {
-      const memory = make()
-      allowance.spend(this.kernel.worker, using.most)
-      this.using = { ...using, most: 0 }
-      return memory
-    } catch (error) {
-      allowance.giveBack(missing)
-      throw error
-    }
-  }
-  private overLimit(pages: number): NoRoom {
-    const isUnheard = (number: number): boolean =>
-      !this.memories.has(number) && this.kernel.isFreeMemory(number)
-    const comes = Array.from({ length: MAX_MEMORIES }, (_, number) => number).some(isUnheard)
-    const why = `the page's limit has no room for ${pages} pages of shared memory`
-    return comes ? new NotHeardYet(why) : new NoRoom(this.allowance.kept === 0, why)
   }
   private tellOfLess(program: Program, { most }: SharedMemory, why: unknown): void {
     if (this.told.has(program)) return
@@ -291,9 +254,10 @@ export class SharedImages {
     this.counts.reused++
     return image
   }
-  make(program: Program, { makeOn }: SharedMemory, make: () => Image): Image {
+  /** With `isKept` its tables count already. */
+  makeOn(program: Program, { makeOn }: SharedMemory, isKept: boolean, make: () => Image): Image {
     this.counts.made++
-    return this.budget.madeOnShared(program, () => makeOn(make))
+    return this.budget.madeOnShared(program, isKept, () => makeOn(make))
   }
   give(image: Image): void {
     if (image.spoiled || !image.program.again) return this.drop(image)
@@ -314,13 +278,26 @@ export class SharedImages {
    * Makes room for `pages`, and answers how many there were. Only those that it adds are sure to be zero. Throws a
    * `RangeError` when the engine has none, or the programs may have no more.
    */
-  grow(memory: WebAssembly.Memory, pages: number): number {
+  grow(number: number, pages: number): number {
+    const { memory } = this.get(number)
     if (pagesIn(memory) >= pages) return pagesIn(memory)
     // Another Worker may have done it, and this one has not been told yet.
     memory.grow(0)
     const had = pagesIn(memory)
-    if (had < pages) this.share(pages - had, pages, () => enlarge(memory, pages))
+    if (had < pages) this.enlarge(number, memory, pages)
     return had
+  }
+  private enlarge(number: number, memory: WebAssembly.Memory, pages: number): void {
+    const { kernel } = this
+    const room = this.budget.roomFor(pages)
+    const isCounted = (): boolean => kernel.sizeMemory(number, pages, room)
+    if (!isCounted() && !(dropLarge() && isCounted())) throw this.refused()
+    try {
+      enlarge(memory, pages)
+    } catch (error) {
+      kernel.shrinkMemory(number, pages, pagesIn(memory))
+      throw error
+    }
   }
 }
 

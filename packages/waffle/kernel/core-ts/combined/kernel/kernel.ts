@@ -112,6 +112,8 @@ function knowledgeFor(kind: Job): Knows {
   if (kind === Job.Resume) return Knows.Forks
   return kind === Job.ResumeWhole ? Knows.AllForks : Knows.Start
 }
+/** More than all shared memories can have, so it is no limit. */
+const MOST_LIMIT = 0x7ffffffe
 /** The word with the bit of `module`, which is the number of a program in the image. */
 const knownAt = (worker: number, module: number, kind: Job): number => KNOWN_BASE + worker * KNOWN_WORDS + knowledgeFor(kind) * PROGRAM_WORDS + (module >>> 5)
 /** A process in the queue goes to a busy Worker after this time when no other Worker is on its way. The page may be too busy to start one. */
@@ -128,6 +130,7 @@ const rowOf = (slot: number) => PROC_BASE + slot * P.WORDS
 const byteOf = (slot: number, which: LongTime): number => (rowOf(slot) + P.LongTimes) * WORD_BYTES + which
 
 const bitOf = (signal: number) => 1 << signal
+const hasBit = (mask: number, number: number): boolean => (mask & (1 << number)) !== 0
 /** Milliseconds for all agents of the page. Only differences mean something, and it wraps around. */
 const clock = (): number => sharedNow() | 0
 const UNCATCHABLE = bitOf(Signal.KILL) | bitOf(Signal.STOP)
@@ -234,6 +237,30 @@ export interface DescriptorLocks {
   closed(file: number, inode: number): void
   /** The thread waits for no lock any more. */
   stopWaiting(slot: number): void
+}
+/** What a program with threads needs to run in a memory of its own, in pages of 64 KiB. */
+export interface MemoryNeeds {
+  /** Memories that will do when nobody has them, and those that are best, a bit each. */
+  readonly useful: number
+  readonly preferred: number
+  /** What it has there at first, and what it may have when the memory is new. */
+  readonly pages: number
+  readonly most: number
+  /** So many more the engine may add to each, see `reservedFor`. */
+  readonly spare: number
+  readonly tables: number
+}
+/** So many pages all shared memories may have together, and so many all programs. */
+export interface MemoryRoom {
+  readonly shared: number
+  readonly all: number
+}
+export interface MemoryRow {
+  readonly state: MemoryState
+  /** What a program may have in it, what it has itself, and that with what is kept for whoever gets it. */
+  readonly most: number
+  readonly size: number
+  readonly counts: number
 }
 export interface JobRequest {
   readonly kind: Job
@@ -647,11 +674,15 @@ export class Kernel {
     for (let worker = 0; worker < MAX_WORKERS; worker++) all += Atomics.load(this.words, WORKER_BASE + worker * W.WORDS + word)
     return all
   }
-  /** Count `pages` more, unless all Workers together would then have more than `most`. Two that ask at once may both hear no. */
+  /**
+   * Count `pages` more, unless all programs would then have more than `most` with the memories that threads share. Two that ask at
+   * once may both hear no.
+   */
   reserveMemory(pages: number, most: number): boolean {
     if (this.core) return this.core.reserveMemory(pages, most)
     this.countMemory(pages)
-    if (this.memoryHeld() <= most) return true
+    // In this order: what somebody is counting for a shared memory leaves the first number once it is in the second.
+    if (this.memoryHeld() + this.sharedHeld() <= most) return true
     this.countMemory(-pages)
     return false
   }
@@ -789,8 +820,7 @@ export class Kernel {
       if (words[row + P.State] !== ProcState.Running || words[row + P.Worker] !== worker) continue
       if (blockTag !== 0) this.set(row + P.HeldBy, worker + 1)
       this.retag(slot + 1, blockTag, this.nextJobBlocks(row))
-      const memory = words[rowOf(words[row + P.Home]!) + P.Memory]! - 1
-      if (memory >= 0 && blockTag !== 0) this.mark(MEMORY_BASE + memory * M.WORDS + M.Lost, worker, true)
+      if (blockTag !== 0) for (const memory of [this.memoryOf(slot), this.keptFor(slot)]) if (memory !== NONE) this.mark(MEMORY_BASE + memory * M.WORDS + M.Lost, worker, true)
       this.savepoint()
       this.leaveLocked(slot, signaled(Signal.KILL))
       this.savepoint()
@@ -1537,6 +1567,7 @@ export class Kernel {
     this.savepoint()
     this.set(row + P.Job, Job.None)
     this.freeMemoryOf(slot)
+    this.freeKeptOf(slot)
     // Blocks for a job, or reserved for one that was never handed over.
     this.retag(slot + 1, 0)
     this.savepoint()
@@ -2510,6 +2541,17 @@ export class Kernel {
     this.set(MEMORY_BASE + memory * M.WORDS + M.State, MemoryState.Free)
     this.set(at, 0)
   }
+  /** The only place where what was kept goes back. The row of a memory that nobody has made is free again. */
+  private freeKeptOf(slot: number): void {
+    const at = rowOf(slot) + P.KeptMemory
+    const memory = this.words[at]! - 1
+    if (memory === NONE) return
+    const row = MEMORY_BASE + memory * M.WORDS
+    const size = this.words[row + M.Size]!
+    this.set(row + M.State, size === 0 ? MemoryState.None : MemoryState.Free)
+    this.set(row + M.Counts, size)
+    this.set(at, 0)
+  }
   /** The process of `slot` no longer runs a program in its memory. */
   releaseMemory(slot: number): void {
     if (!this.core?.releaseMemory(slot)) this.change(this, this.releaseMemoryLocked, slot)
@@ -2517,43 +2559,176 @@ export class Kernel {
   private releaseMemoryLocked(slot: number): void {
     this.freeMemoryOf(this.words[rowOf(slot) + P.Home]!)
   }
-  /** A free memory that this Worker has, if possible one with its bit in `preferred`. NONE when there is none. What was in it is still there. */
-  takeMemory(slot: number, preferred: number): number {
-    return this.core?.takeMemory(slot, preferred) ?? this.change(this, this.takeMemoryLocked, slot, preferred)
+  /**
+   * Keeps for the process `slot` a memory in which it can have what it `needs`: one that nobody has, or a row for a new one. What was
+   * kept for it before is changed instead. False when there is no `room` for that, and then nothing is changed.
+   */
+  keepMemory(slot: number, needs: MemoryNeeds, room: MemoryRoom): boolean {
+    return this.core?.keepMemory(slot, needs, room) ?? this.change(this, this.keepMemoryLocked, slot, needs, room)
   }
-  private takeMemoryLocked(slot: number, preferred: number): number {
+  private keepMemoryLocked(slot: number, needs: MemoryNeeds, room: MemoryRoom): boolean {
     const { words } = this
-    const prefers = (memory: number): boolean => (preferred & (1 << memory)) !== 0
-    let found = NONE
-    for (let memory = 0; memory < MAX_MEMORIES; memory++) {
-      const row = MEMORY_BASE + memory * M.WORDS
-      if (words[row + M.State] !== MemoryState.Free || words[row + M.Lost] !== 0 || words[row + M.Lost + 1] !== 0 || !this.hasMemory(this.worker, memory)) continue
-      if (found === NONE || prefers(memory)) found = memory
-      if (prefers(memory)) break
-    }
-    if (found === NONE) return NONE
-    this.set(MEMORY_BASE + found * M.WORDS + M.State, MemoryState.Used)
-    this.set(rowOf(this.words[rowOf(slot) + P.Home]!) + P.Memory, found + 1)
-    return found
+    const homeSlot = words[rowOf(slot) + P.Home]!
+    const home = rowOf(homeSlot)
+    const before = words[home + P.KeptMemory]! - 1
+    const memory = this.rowFor(needs, before)
+    if (memory === NONE) return false
+    const row = MEMORY_BASE + memory * M.WORDS
+    const size = words[row + M.Size]!
+    const maximum = size === 0 ? needs.most : words[row + M.Maximum]!
+    const counts = Math.max(needs.pages, size) + needs.tables
+    const isAnother = before !== NONE && before !== memory
+    const had = words[row + M.Counts]! + (isAnother ? words[MEMORY_BASE + before * M.WORDS + M.Counts]! : 0)
+    if (!this.mayBecome(memory, maximum, needs.spare)) return false
+    return this.takeRoom(counts - had, room, () => {
+      if (words[row + M.State] === MemoryState.None) for (let word = row + 1; word < row + M.WORDS; word++) this.set(word, 0)
+      this.set(row + M.State, MemoryState.Kept)
+      this.set(row + M.Maximum, maximum)
+      this.set(row + M.Counts, counts)
+      if (isAnother) this.freeKeptOf(homeSlot)
+      this.set(home + P.KeptMemory, memory + 1)
+    })
   }
-  /** A number for a memory that this Worker has made for the process `slot`, or for later with NONE. NONE when there are too many. */
-  addMemory(slot: number, maximum: number): number {
-    return this.core?.addMemory(slot, maximum) ?? this.change(this, this.addMemoryLocked, slot, maximum)
-  }
-  private addMemoryLocked(slot: number, maximum: number): number {
+  /**
+   * A memory that is there is better than one that has to be made. So this is the one that was kept `before` if somebody has made that,
+   * or the best of those that nobody has. One that is too small has to grow. Without any, the row from before or the first free one.
+   */
+  private rowFor({ useful, preferred, pages }: MemoryNeeds, before: number): number {
     const { words } = this
-    for (let memory = 0; memory < MAX_MEMORIES; memory++) {
+    if (before !== NONE && words[MEMORY_BASE + before * M.WORDS + M.Size] !== 0) return before
+    let best = NONE
+    let mostPoints = NONE
+    let unused = NONE
+    for (let memory = MAX_MEMORIES - 1; memory >= 0; memory--) {
       const row = MEMORY_BASE + memory * M.WORDS
-      if (words[row + M.State] !== MemoryState.None) continue
-      words.fill(0, row + 1, row + M.WORDS)
-      words[row + M.Maximum] = maximum
-      // The page has no bit: it runs no program, and its number would be that of the first Worker in `Lost`.
-      if (this.worker < MAX_WORKERS) this.mark(row + M.Known, this.worker, true)
-      this.set(row + M.State, slot === NONE ? MemoryState.Free : MemoryState.Used)
-      if (slot !== NONE) this.set(rowOf(slot) + P.Memory, memory + 1)
-      return memory
+      if (words[row + M.State] === MemoryState.None) unused = memory
+      const isLost = words[row + M.Lost] !== 0 || words[row + M.Lost + 1] !== 0
+      const isFree = words[row + M.State] === MemoryState.Free && !isLost && this.hasMemory(this.worker, memory)
+      if (!isFree || !hasBit(useful, memory)) continue
+      const size = words[row + M.Size]!
+      const points = size < pages ? size : pages + (hasBit(preferred, memory) ? 1 : 0)
+      if (points < mostPoints) continue
+      best = memory
+      mostPoints = points
     }
-    return NONE
+    if (best !== NONE) return best
+    return before === NONE ? unused : before
+  }
+  /** Whether the page lets a memory become so large, beside what the others may become. */
+  private mayBecome(memory: number, maximum: number, spare: number): boolean {
+    const row = MEMORY_BASE + memory * M.WORDS
+    const had = this.words[row + M.State] === MemoryState.None ? 0 : this.words[row + M.Maximum]! + spare
+    const more = maximum + spare - had
+    return more <= 0 || more <= this.memoryLeft(spare)
+  }
+  /**
+   * `take`, which makes `more` pages count for shared memories, if there is `room` for them. Until that is over they count for this
+   * Worker: whoever takes memory without the lock finds them there or in the table.
+   */
+  private takeRoom(more: number, room: MemoryRoom, take: () => void): boolean {
+    if (more > 0 && this.sharedHeld() + more > room.shared) return false
+    if (more > 0 && !this.reserveMemory(more, room.all)) return false
+    take()
+    if (more > 0) this.countMemory(-more)
+    return true
+  }
+  /** This Worker has made the memory that is kept for the process `slot`, with so many pages. */
+  madeMemory(slot: number, pages: number): void {
+    if (!this.core?.madeMemory(slot, pages)) this.change(this, this.madeMemoryLocked, slot, pages)
+  }
+  private madeMemoryLocked(slot: number, pages: number): void {
+    const memory = this.words[rowOf(this.words[rowOf(slot) + P.Home]!) + P.KeptMemory]! - 1
+    if (memory === NONE) return
+    const row = MEMORY_BASE + memory * M.WORDS
+    this.set(row + M.Size, pages)
+    this.mark(row + M.Known, this.worker, true)
+  }
+  /** The process `slot` begins or goes on in the memory that was kept for it. */
+  useMemory(slot: number): void {
+    if (!this.core?.useMemory(slot)) this.change(this, this.useMemoryLocked, slot)
+  }
+  private useMemoryLocked(slot: number): void {
+    const home = rowOf(this.words[rowOf(slot) + P.Home]!)
+    const memory = this.words[home + P.KeptMemory]! - 1
+    if (memory === NONE) return
+    const row = MEMORY_BASE + memory * M.WORDS
+    this.set(home + P.Memory, memory + 1)
+    this.set(home + P.KeptMemory, 0)
+    this.set(row + M.State, MemoryState.Used)
+    this.set(row + M.Counts, this.words[row + M.Size]!)
+  }
+  /** The process `slot` needs no longer what was kept for it. */
+  giveUpMemory(slot: number): void {
+    if (this.keptFor(slot) === NONE) return
+    if (!this.core?.giveUpMemory(slot)) this.change(this, this.giveUpMemoryLocked, slot)
+  }
+  private giveUpMemoryLocked(slot: number): void {
+    this.freeKeptOf(this.words[rowOf(slot) + P.Home]!)
+  }
+  /** What is kept for one process is for another one from now on, unless that has something already. */
+  passKept(from: number, to: number): void {
+    if (this.keptFor(from) === NONE || this.keptFor(to) !== NONE) return
+    if (!this.core?.passKept(from, to)) this.change(this, this.passKeptLocked, from, to)
+  }
+  private passKeptLocked(from: number, to: number): void {
+    this.set(rowOf(to) + P.KeptMemory, this.words[rowOf(from) + P.KeptMemory]!)
+    this.set(rowOf(from) + P.KeptMemory, 0)
+  }
+  /** The memory that is kept for the process of `slot`, or NONE. */
+  keptFor(slot: number): number {
+    return this.proc(this.proc(slot, P.Home), P.KeptMemory) - 1
+  }
+  /** Counts `pages` for a memory before somebody makes it that large. False when nothing is kept for that, and there is no `room`. */
+  sizeMemory(memory: number, pages: number, room: MemoryRoom): boolean {
+    return this.core?.sizeMemory(memory, pages, room) ?? this.change(this, this.sizeMemoryLocked, memory, pages, room)
+  }
+  private sizeMemoryLocked(memory: number, pages: number, room: MemoryRoom): boolean {
+    const row = MEMORY_BASE + memory * M.WORDS
+    if (pages <= this.words[row + M.Size]!) return true
+    const counts = Math.max(pages, this.words[row + M.Counts]!)
+    return this.takeRoom(counts - this.words[row + M.Counts]!, room, () => {
+      this.set(row + M.Size, pages)
+      this.set(row + M.Counts, counts)
+    })
+  }
+  /** The engine did not make a memory as large as `counted`, so it still has `pages`. Nothing changes when somebody else wants more by now. */
+  shrinkMemory(memory: number, counted: number, pages: number): void {
+    if (!this.core?.shrinkMemory(memory, counted, pages)) this.change(this, this.shrinkMemoryLocked, memory, counted, pages)
+  }
+  private shrinkMemoryLocked(memory: number, counted: number, pages: number): void {
+    const row = MEMORY_BASE + memory * M.WORDS
+    if (this.words[row + M.Size] !== counted || pages >= counted) return
+    this.set(row + M.Size, pages)
+    if (this.words[row + M.State] !== MemoryState.Kept) this.set(row + M.Counts, pages)
+  }
+  /** How many pages all shared memories have, with what is kept for some. */
+  sharedHeld(): number {
+    let all = 0
+    for (let at = MEMORY_BASE + M.Counts; at < QUEUE_BASE; at += M.WORDS) all += Atomics.load(this.words, at)
+    return all
+  }
+  /** The same without what is kept. Nobody can give that up. */
+  sharedMade(): number {
+    let all = 0
+    for (let at = MEMORY_BASE + M.Size; at < QUEUE_BASE; at += M.WORDS) all += Atomics.load(this.words, at)
+    return all
+  }
+  /** How many pages the page lets shared memories become beside those that are there, of which each may get so many to `spare`. */
+  memoryLeft(spare: number): number {
+    const limit = Atomics.load(this.words, G.MemoryLimit) - 1
+    if (limit === NONE) return Infinity
+    let left = limit
+    for (let row = MEMORY_BASE; row < QUEUE_BASE; row += M.WORDS) if (Atomics.load(this.words, row + M.State) !== MemoryState.None) left -= Atomics.load(this.words, row + M.Maximum) + spare
+    return left
+  }
+  /** For the page: they may become so large together. */
+  limitMemories(pages: number): void {
+    Atomics.store(this.words, G.MemoryLimit, Math.max(0, Math.min(pages, MOST_LIMIT)) + 1)
+  }
+  /** What the table says of a memory. Another Worker may change it meanwhile. */
+  memoryAt(memory: number): MemoryRow {
+    const word = (at: M): number => Atomics.load(this.words, MEMORY_BASE + memory * M.WORDS + at)
+    return { state: word(M.State), most: word(M.Maximum), size: word(M.Size), counts: word(M.Counts) }
   }
   /** This Worker has received that memory. */
   learnMemory(memory: number): void {
@@ -2562,7 +2737,10 @@ export class Kernel {
   private learnMemoryLocked(memory: number): void {
     this.mark(MEMORY_BASE + memory * M.WORDS + M.Known, this.worker, true)
   }
-  /** A child borrows the memory of its parent, which gets another one when it goes on. */
+  /**
+   * A child borrows the memory of its parent, which gets another one when it goes on, or gives it back. Whoever gets it needs no longer
+   * what was kept for it.
+   */
   passMemory(from: number, to: number): void {
     if (this.proc(from, P.Memory) === 0) return
     if (!this.core?.passMemory(from, to)) this.change(this, this.passMemoryLocked, from, to)
@@ -2570,13 +2748,10 @@ export class Kernel {
   private passMemoryLocked(from: number, to: number): void {
     this.set(rowOf(to) + P.Memory, this.words[rowOf(from) + P.Memory]!)
     this.set(rowOf(from) + P.Memory, 0)
+    this.freeKeptOf(to)
   }
   memoryOf(slot: number): number {
     return this.proc(this.proc(slot, P.Home), P.Memory) - 1
-  }
-  /** Whether no process has that memory. */
-  isFreeMemory(memory: number): boolean {
-    return this.words[MEMORY_BASE + memory * M.WORDS + M.State] === MemoryState.Free
   }
   /** Where the size of the program in a memory is written. */
   memorySizeAt(memory: number): { readonly words: Int32Array; readonly at: number } {
@@ -3375,6 +3550,7 @@ export class Kernel {
       if (home !== slot) threads[home]!++
       if (words[row + P.Futex] === Futex.Waiting) waiters[home]!++
       if (words[row + P.Memory]) users[words[row + P.Memory]! - 1]!++
+      if (words[row + P.KeptMemory]) users[words[row + P.KeptMemory]! - 1]!++
     }
     for (let slot = 0; slot < this.at.processes; slot++) {
       const row = rowOf(slot)
@@ -3389,8 +3565,11 @@ export class Kernel {
       if (words[row + P.Waiters] !== waiters[slot]) wrong.push(`process ${slot}: ${words[row + P.Waiters]} waiters noted, ${waiters[slot]} there`)
     }
     for (let memory = 0; memory < MAX_MEMORIES; memory++) {
-      const used = words[MEMORY_BASE + memory * M.WORDS + M.State] === MemoryState.Used ? 1 : 0
+      const { state, size, counts } = this.memoryAt(memory)
+      const used = state === MemoryState.Used || state === MemoryState.Kept ? 1 : 0
       if (used !== users[memory]) wrong.push(`memory ${memory}: used ${used}, ${users[memory]} processes have it`)
+      if (counts < size || (counts > size && state !== MemoryState.Kept)) wrong.push(`memory ${memory}: ${counts} pages count, and it has ${size}`)
+      if (size !== 0 && state === MemoryState.None) wrong.push(`memory ${memory}: ${size} pages, and nobody has made it`)
     }
   }
 

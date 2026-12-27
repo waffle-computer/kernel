@@ -104,6 +104,8 @@ row! {
         /// The thread that waits until no other one runs.
         still: Word<OrZero<Slot>> = STILL;
         memory: Word<OrZero<MemoryId>> = MEMORY;
+        /// The one in which it goes on or begins its next program. That one is `Kept` until then.
+        kept_memory: Word<OrZero<MemoryId>> = KEPT_MEMORY;
         pages: Word<u32> = PAGES;
         /// Whether it waits for a word of its memory, for which, and in which turn it came.
         futex: Word<Futex> = FUTEX;
@@ -562,6 +564,9 @@ row! {
         known: Workers = KNOWN;
         /// Workers that were told to stop and may still write into it.
         lost: Workers = LOST;
+        /// How many pages the memory itself has, or 0 until a Worker has made it, and how many count for it.
+        size: Word<u32> = SIZE;
+        counts: Word<u32> = COUNTS;
     }
 }
 pub type Workers = [Word<u32>; (kernel::MAX_WORKERS as u32 / u32::BITS) as usize];

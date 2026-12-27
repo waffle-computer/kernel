@@ -653,7 +653,7 @@ export abstract class Host implements Lifecycle {
   }
   protected forgetTask(p: Task): void {
     this.endStarts(p)
-    this.room.drop(p)
+    this.room.leave(p)
     this.tasks.delete(p.slot)
     this.kernel.setLoad(this.tasks.size)
   }
@@ -852,23 +852,20 @@ export abstract class Host implements Lifecycle {
     const { program } = image
     const child = this.child(parent, slot)
     parent.forkResult = child.pid
-    // A parent that has reserved an instance here goes on in that. There may be none for its child elsewhere, and nobody could
-    // tell it. So it leaves only when there is room for one more than it needs, which somebody else may take before it is there.
-    if (
-      !saved.shared &&
-      !this.room.has(parent) &&
-      this.mayQueue(parent, program, resumeJob(program)) &&
-      this.room.hasRoomFor(image, 2) &&
-      this.sendCaptured(program, { ...saved, proc: child }, true)
-    ) {
-      this.room.drop(parent)
-      return rewind(image, saved.arena, parent.entry, this.entrance)
-    }
-    if (!this.room.lendMemory(saved, child, image)) {
+    if (!this.room.isKeptFor(saved, image)) {
       this.undo(child)
       this.release(saved)
       return this.forkFailed(image, parent, -ENOMEM)
     }
+    // A parent that has reserved an instance here goes on in that, and there may be none for its child elsewhere.
+    const mayLeave =
+      !saved.shared && !this.room.has(parent) && this.mayQueue(parent, program, resumeJob(program))
+    const send = (): boolean => this.sendCaptured(program, { ...saved, proc: child }, true)
+    if (mayLeave && this.room.sends(parent, child, send)) {
+      this.room.drop(parent)
+      return rewind(image, saved.arena, parent.entry, this.entrance)
+    }
+    this.room.passMemory(parent, child)
     parent.image = undefined
     parent.lentIn = this.counters.turns
     parent.waitsBelow = 0
@@ -907,7 +904,8 @@ export abstract class Host implements Lifecycle {
     const child = this.child(parent, slot)
     const pages = pagesOf(image)
     const { program } = image
-    const copy = this.room.take(parent, program, pages) ?? this.room.toCopy(child, program, pages)
+    const copy =
+      this.room.take(parent, program, pages) ?? this.room.toCopy(parent, child, program, pages)
     if (!copy) {
       this.undo(child)
       return undefined
@@ -1068,8 +1066,7 @@ export abstract class Host implements Lifecycle {
     p.threaded = false
     // Another thread may have left it the alarm since it last looked, and with one thread nobody looks again.
     p.alarm = alarmOf(this.kernel, p.slot)
-    // With a shared memory for its next program it has returned the one before already.
-    if (p.image && !this.room.hasShared(p)) this.returnMemory(p.image, p)
+    if (p.image) this.returnMemory(p.image, p)
     const stays = this.room.has(p)
     if (!stays && program.module) this.room.makeWay(p, program)
     if (stays || program.id === NONE || !this.goesAway(p) || !this.send(p, program))
@@ -1203,8 +1200,8 @@ export abstract class Host implements Lifecycle {
   /** Let another Worker go on with a captured process. False when none is idle and it may not `queue`. */
   protected sendCaptured(program: Program, snapshot: Snapshot, queue: boolean): boolean {
     const { proc: p, bytes, ranges, arena, pages } = snapshot
-    // Nobody could tell it that there is no room.
-    if (this.budget.refusal(pages + program.tables)) return false
+    // Nobody could tell it that there is no room. A shared memory is kept for it.
+    if (!program.shared && this.budget.refusal(pages + program.tables)) return false
     const { from, end } = ranges[0]!
     if (
       !this.handOver(

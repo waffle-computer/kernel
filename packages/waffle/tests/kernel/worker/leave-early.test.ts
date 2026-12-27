@@ -2,10 +2,6 @@
 import { expect } from "bun:test"
 import { compile } from "../../../kernel/worker/compile.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
-import {
-  makeAllowance,
-  SharedAllowance,
-} from "../../../kernel/worker/instances/shared-allowance.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
 import type { Compiled } from "../../../kernel/worker/program.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
@@ -56,7 +52,6 @@ async function run(script: string, { prepare, instead, hasRoomThen, isFull }: Gi
   const admission = { admitter: () => Promise.reject(new Error("no program comes from outside")) }
   const host = await bootReleased({
     diagnostic: () => {},
-    ...(isFull && { allowance: new SharedAllowance(makeAllowance()) }),
     // The shell gets an instance of its own when a turn ends, and on a busy computer that can be before `cat` is compiled.
     ...(hasRoomThen
       ? { Host: RoomyHost, spread: Spread.BUSY }
@@ -66,6 +61,7 @@ async function run(script: string, { prepare, instead, hasRoomThen, isFull }: Gi
         ? instead(signal)
         : compile(id, source, admission, checked, signal),
   })
+  if (isFull) host.kernel.limitMemories(0)
   prepare?.(host)
   const { out, status } = await sh(host, script)
   expect(host.kernel.audit()).toEqual([])
