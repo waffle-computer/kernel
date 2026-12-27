@@ -452,13 +452,15 @@ export class Model {
 
   // ---- What the page has heard may be missing ----
 
-  /** A mount has found these pages there. */
-  foundIn(places: readonly Place[]): void {
-    for (const { path, page, block } of places) {
+  /** A mount has found these pages there. Returns the blocks in which no mount before has found the same page. */
+  foundIn(places: readonly Place[]): readonly number[] {
+    return places.flatMap(({ path, page, block }) => {
       const number = this.numberOf(path)
       const node = this.nodes.get(number)!
+      if (node.blocks?.get(page) === block) return []
       this.nodes.set(number, { ...node, blocks: new Map(node.blocks).set(page, block) })
-    }
+      return [block]
+    })
   }
   private blocksOf(path: string, isLeft: (page: number) => boolean): Node["blocks"] {
     const { blocks } = this.nodes.get(this.numberOf(path))!
@@ -487,13 +489,15 @@ export class Model {
       if (hasGone(doubtsOf(node, disk))) this.nodes.set(number, { ...node, isHurt: true })
   }
 
+  /** Whether all these pages of a file are gone with what the page has heard of. */
+  mayLack(path: string, pages: readonly number[], disk: Disk): boolean {
+    const blocks = this.nodes.get(this.names.get(path) ?? 0)?.blocks
+    return pages.length > 0 && pages.every((page) => disk.doubtOf(blocks?.get(page) ?? 0)?.isGone)
+  }
   /** What a mount shows that lacks this, or nothing when some of it has to be there. */
   pictureWithout(lacking: Lacking, disk: Disk): string | undefined {
-    const mayLack = Array.from(lacking).every(([path, pages]) => {
-      const blocks = this.nodes.get(this.numberOf(path))?.blocks
-      return pages.length > 0 && pages.every((page) => disk.doubtOf(blocks?.get(page) ?? 0)?.isGone)
-    })
-    return mayLack ? this.picture(lacking) : undefined
+    const mayBe = Array.from(lacking).every(([path, pages]) => this.mayLack(path, pages, disk))
+    return mayBe ? this.picture(lacking) : undefined
   }
 
   /** Everything a program can see, in one text. */

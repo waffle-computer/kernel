@@ -6,12 +6,15 @@ import type { Lacking } from "./model.ts"
 import { canonicalEntry, EntryType, pictureOf } from "./picture.ts"
 import { plainFile } from "./plain-file.ts"
 import { type World } from "../engine.ts"
+import { dateOf, isTimeOf } from "./states.ts"
 import type { Clock, FoundEntry, MountOptions, Place } from "./volume-program.ts"
 
 export interface AuditOptions {
   readonly past: Past
   readonly pages: number
   readonly clock: Clock
+  /** The latest date before this turn, in ms since 1970. */
+  readonly newest: number
 }
 
 const CAUSES: Readonly<Record<Outcome, string>> = {
@@ -40,7 +43,7 @@ export function audit(
   medium: Medium,
   options: AuditOptions,
 ): Shown | undefined {
-  const { past, pages, clock } = options
+  const { past, pages, clock, newest } = options
   const file = plainFile(medium.copy())
   const mounted = everything(program, { pages, checkpointAt: Infinity, file, clock }, medium.unsure)
   if (typeof mounted === "string") {
@@ -56,23 +59,42 @@ export function audit(
     lacking.size === 0 ? undefined : ({ state }) => state.pictureWithout(lacking, medium),
   )
   const isAllowed = outcome === Outcome.ALLOWED
+  // A volume tells of one gap only, the newest. When the page has heard of a doubt with the time of an older gap, a mount that finds
+  // the doubtful commit without its contents can say that commit's own time.
+  const isOwnTime = (ms: number): boolean => {
+    const states = past.upTo(past.latest).map(({ state }) => state)
+    const latest = Math.max(newest, dateOf(clock))
+    return isTimeOf(ms, states, (state) => state === states[version], latest)
+  }
+  const isSaid = (told: number | undefined, ms: number): boolean =>
+    told === ms || (told === past.lostSince && isOwnTime(ms))
   // Every flush that returned has reached this disk. So only what the page has heard of before can be missing.
   const doubts = version < 0 ? [] : past.stateAt(version).doubts(medium)
   const isKnown =
     lostSince === undefined ||
     lostSince === past.lostSince ||
-    doubts.some(({ told, isGone }) => isGone && told === lostSince)
+    doubts.some(({ told, isGone }) => isGone && isSaid(told, lostSince))
   const which = found.filter(({ errno }) => errno !== 0)
-  const unread = which.map(({ path, errno }) => `${path}: errno ${errno}`).join(", ")
-  const why = isKnown ? "" : `it says that changes since ${lostSince} are missing\n${unread}`
+  const why = isKnown
+    ? ""
+    : `it says that changes since ${lostSince} are missing\n${namesOf(which)}`
   world.always(DiskCheck.OPENS, isKnown, "a volume does not open", why)
   if (!isKnown) return undefined
-  const isRead = isAllowed || lacking.size === 0
-  world.always(DiskCheck.STATE, isRead, "contents are gone", isRead ? "" : unread)
-  if (!isRead) return undefined
+  const gone = isAllowed ? [] : which.filter((entry) => !isExcused(entry, past, medium))
+  world.always(DiskCheck.STATE, gone.length === 0, "contents are gone", namesOf(gone))
+  if (gone.length > 0) return undefined
   world.always(DiskCheck.STATE, isAllowed, CAUSES[outcome], detail)
   return isAllowed ? { version, lostSince, places } : undefined
 }
+
+const namesOf = (unread: readonly FoundEntry[]): string =>
+  unread.map(({ path, errno }) => `${path}: errno ${errno}`).join(", ")
+/** Whether a file lacks no more than the page has heard of. */
+const isExcused = ({ path, lacks = [] }: FoundEntry, past: Past, medium: Medium): boolean =>
+  past
+    .upTo(past.latest)
+    .slice(past.confirmed)
+    .some(({ state }) => state.mayLack(path, lacks, medium))
 
 const lackingIn = (found: readonly FoundEntry[]): Lacking =>
   new Map(found.flatMap(({ path, lacks }) => (lacks ? [[path, lacks] as const] : [])))

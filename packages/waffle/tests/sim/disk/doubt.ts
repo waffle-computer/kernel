@@ -22,8 +22,9 @@ const has = (bytesOf: BytesOf, { block, bytes }: Loss): boolean =>
   Buffer.compare(bytesOf(block), bytes) === 0
 
 /**
- * One record for each of these blocks. It ends when the disk has the block for certain after all, and when something else is
- * written there, because then nobody needs it any more. Whoever loses it after that has no excuse.
+ * One record for each of these blocks. It ends when the disk has the block for certain after all, when something else is written
+ * there, and when a mount finds the block in another file or page than before, because then nobody needs any more what it had.
+ * Whoever loses it after that has no excuse.
  */
 export class Losses {
   private readonly records: Map<number, Loss>
@@ -59,6 +60,10 @@ export class Losses {
       const loss = this.records.get(block)
       if (loss && !has(shown, loss)) this.records.delete(block)
     }
+  }
+  /** A mount finds something new there, maybe with the same bytes. Nobody has heard anything of that. */
+  renewed(blocks: Iterable<number>, shown: BytesOf): void {
+    for (const block of blocks) if (this.records.delete(block)) this.add(block, shown)
   }
   /** The disk has got something for certain. */
   saved(there: BytesOf): void {

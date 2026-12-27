@@ -175,7 +175,7 @@ async function take(
   const state = past.stateAt(shown)
   if (medium.isSaved) state.keepNumbers(state)
   state.mayBe(past.oldestLike(shown))
-  state.foundIn(places)
+  medium.renew(state.foundIn(places))
   state.giveUp(medium)
   open.tab = new Tab(session, program, turn)
   // A program that is started again mostly goes on where it was cut off.

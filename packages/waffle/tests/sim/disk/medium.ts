@@ -102,6 +102,7 @@ export class Medium {
   /** The blocks of them that the disk doesn't have, also after they were written again, until a flush has saved that. */
   private losses = new Losses()
   private readonly shown = (block: number): Uint8Array => blockIn(this.cached, block)
+  private readonly certain = (block: number): Uint8Array => blockIn(this.settled, block)
   /** So many flushes have returned. */
   flushes = 0
   /** What each of the last flushes brought, oldest first, and what the disk surely had before the first of them. */
@@ -138,6 +139,11 @@ export class Medium {
   /** The device does not give this lost block any more, and the page hears that changes since then may be missing. */
   tell(block: number, since: number): void {
     this.losses.tell(block, since)
+  }
+  /** A mount finds something in these blocks that was not there before. */
+  renew(blocks: Iterable<number>): void {
+    this.losses.renewed(blocks, this.shown)
+    this.losses.saved(this.certain)
   }
   /** Blocks that the disk may not have, or not for certain. */
   get unsure(): ReadonlySet<number> {
@@ -254,7 +260,7 @@ export class Medium {
   }
   private settle(events: readonly Unsaved[]): void {
     this.settledSize = bring(events, events.length, this.settled, this.settledSize)
-    this.losses.saved((block) => blockIn(this.settled, block))
+    this.losses.saved(this.certain)
     this.noteRoot()
   }
   private noteRoot(): void {

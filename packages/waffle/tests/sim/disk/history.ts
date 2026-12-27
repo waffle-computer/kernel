@@ -112,7 +112,8 @@ export class History<State> {
     }
     if (version >= this.confirmedAt)
       return { outcome: Outcome.DIFFERENT, version, detail: misses(this.versions[version]!.state)! }
-    const expected = this.versions[this.confirmedAt]!.picture
+    const saved = this.versions[this.confirmedAt]!
+    const expected = looksOf(saved) ?? saved.picture
     const outcome = version < 0 ? Outcome.UNKNOWN : Outcome.LOST
     const reached = version < 0 ? "no state it ever had" : `state ${version}`
     const detail = `fsync covered state ${this.confirmedAt} of ${this.latest}, the mount shows ${reached}\n${difference(expected, picture)}`

@@ -391,13 +391,14 @@ export class Tab {
   }
   /** A program hears that all is saved. */
   private answersZero(): void {
-    const { world, medium, pages, clock, loose } = this.session
+    const { session, past } = this
+    const { world, medium, loose } = session
     if (loose > 0 || medium.lost.every(({ told }) => told !== undefined)) return
     // A power cut right here may take no more than what the page knows. Later somebody could have written the block again.
     const copy = medium.copy()
     copy.cutPower(NOTHING_SURVIVES, this.pick)
     this.isProbing = true
-    audit(world, this.program, copy, { past: this.past, pages, clock })
+    audit(world, this.program, copy, { ...session, past })
     this.isProbing = false
   }
 
@@ -583,7 +584,8 @@ export class Tab {
       this.probeLoosely()
       return
     }
-    const { world, medium, past, pages, clock } = this.session
+    const { session } = this
+    const { world, medium } = session
     for (let left = this.turn.probes; left > 0 && !medium.isSaved; left--) {
       const survivors = {
         kind: PROBED[this.pick("probe", PROBED.length)]!,
@@ -593,7 +595,7 @@ export class Tab {
       const copy = medium.copy()
       copy.cutPower(survivors, this.pick)
       this.isProbing = true
-      const shown = audit(world, this.program, copy, { past, pages, clock })
+      const shown = audit(world, this.program, copy, session)
       this.isProbing = false
       if (shown !== undefined) continue
       world.note(`a power cut here, ${describeSurvivors(survivors)}`)
@@ -602,13 +604,14 @@ export class Tab {
   }
   /** The same with a disk that does not keep the order of flushes. */
   private probeLoosely(): void {
-    const { world, medium, past, pages, clock } = this.session
+    const { session } = this
+    const { world, medium, past } = session
     // Nobody can tell what such a disk loses beside that.
     if (past.stateAt(past.latest).doubts(medium).length > 0) return
     this.isProbing = true
     try {
       for (let left = this.turn.probes; left > 0; left--) {
-        liveOn(world, this.program, medium.copy(), { past, pages, clock }, this.pick)
+        liveOn(world, this.program, medium.copy(), session, this.pick)
       }
     } catch (error) {
       // Else the disk Worker that is at work here would take it for an answer of its file.
