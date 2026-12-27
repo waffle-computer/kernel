@@ -24,7 +24,8 @@ await chooseForFile(afterAll)
 const MIB = 2 ** 20
 const PAGE_BYTES = 65536
 /** What the kernel makes for every program with threads: what the program may use, and in WebKit, whose engine Bun has, a page for each Worker. */
-const THREADS_MEMORY = 256 * MIB + MAX_WORKERS * PAGE_BYTES
+const reservedFor = (size: number): number => size + MAX_WORKERS * PAGE_BYTES
+const THREADS_MEMORY = reservedFor(256 * MIB)
 const ALL_KINDS: CountedKinds = { fixedBuffer: true, sharedMemory: true, privateMemory: true }
 
 const ends: (() => Promise<void> | void)[] = []
@@ -49,8 +50,12 @@ function boundedTo(more: number) {
   ends.push(() => memory.end())
   return { runtime, memory, sharedMemory: runtime.sharedMemory, budget }
 }
-/** A program whose memory may have so many bytes. */
-const planOf = (kind: "shared" | "private", size: number): ProcessPlan => ({
+/** A program whose memory may have so many bytes, and begins with `first` of them. */
+const planOf = (
+  kind: "shared" | "private",
+  size: number,
+  first: number = PAGE_BYTES,
+): ProcessPlan => ({
   pid: 1,
   executable: "/bin/x",
   guest: {
@@ -58,7 +63,7 @@ const planOf = (kind: "shared" | "private", size: number): ProcessPlan => ({
     memories: [
       {
         kind,
-        initialPages: pages(1),
+        initialPages: pages(first / PAGE_BYTES),
         maximumPages: pages(size / PAGE_BYTES),
         origin: kind === "shared" ? "imported" : "defined",
       },
@@ -102,6 +107,20 @@ test("a program with threads fits when the memory does that the kernel makes for
     requested: THREADS_MEMORY,
     available: THREADS_MEMORY - 1,
     budget: exact.budget,
+  })
+})
+test.each([
+  [256, 1024, 256],
+  [512, 1024, 1024],
+  [1024, 4096, 3840],
+])("one that begins with %d MiB and declares %d counts with %d", (first, declared, counts) => {
+  const { memory, sharedMemory } = boundedTo(reservedFor(counts * MIB))
+  const plan = planOf("shared", declared * MIB, first * MIB)
+  expect(sharedMemory.check(plan)).toEqual({ kind: "admitted" })
+  memory.add(1)
+  expect(sharedMemory.check(plan)).toMatchObject({
+    kind: "refused",
+    error: { refusal: { requested: reservedFor(counts * MIB) } },
   })
 })
 test("a program with a memory of its own fits when that does, and nothing else is asked for", () => {
