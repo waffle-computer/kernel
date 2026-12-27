@@ -4,8 +4,13 @@
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/needs.ts [CASE...]`.
  */
 import { BLOCK, type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
+import { HEAD_BYTES } from "../../../kernel/abi/exec-request.ts"
 import { TypeFlag } from "../../../kernel/abi/socket-wire.ts"
 import { Open, Whence } from "../../../kernel/abi/wire.ts"
+import { NO_ADAPTER } from "../../../kernel/late/adapted.ts"
+import { MemoryBudget } from "../../../kernel/worker/instances/memory-budget.ts"
+import { ProgramFile, StoredContents } from "../../../kernel/worker/program-file.ts"
+import { ending } from "../apps/one-file/programs.ts"
 import { HostCalls } from "../../../kernel/core/host-calls.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
@@ -468,11 +473,19 @@ const markOf = (page: number): number => 1 + (page % 250)
  * A program with a file of which only the disk has the pages, each in a place of its own. The rest of memory is full of what a full
  * disk doesn't take, but for `left` pages. In memory the file is in a volume that is never saved.
  */
-function crowded(f: Findings, count: number, left: number, isInMemory = false) {
+function crowded(
+  f: Findings,
+  count: number,
+  left: number,
+  isInMemory = false,
+  source?: Uint8Array,
+) {
   const cold = new Cold(f, { pages: SMALL })
   const { h, near, words } = cold
   if (isInMemory) h.world.root.mount("/open/d", SMALL)
-  const fd = cold.try(() => make(h, "/open/d/pieces"))
+  const path = "/open/d/pieces"
+  const fd = cold.try(() => make(h, path))
+  if (source) cold.gives("allow execution", () => chmod(h, path, 0o755), 0)
   const other = cold.try(() => make(h, "/open/other"))
   const program = new Program(h, Math.ceil((BUFFER + (count + 1) * PAGE_BYTES) / WASM_PAGE))
   const waits = { count: 0 }
@@ -481,8 +494,11 @@ function crowded(f: Findings, count: number, left: number, isInMemory = false) {
     cold.serve()
   }
   const writes = (to: number, page: number): number | undefined => {
-    program.bytes.fill(markOf(page), BUFFER, BUFFER + PAGE_BYTES)
-    program.list([BUFFER, PAGE_BYTES])
+    const at = page * PAGE_BYTES
+    const part = to === fd ? source?.subarray(at, at + PAGE_BYTES) : undefined
+    if (part) program.bytes.set(part, BUFFER)
+    else program.bytes.fill(markOf(page), BUFFER, BUFFER + PAGE_BYTES)
+    program.list([BUFFER, part?.length ?? PAGE_BYTES])
     return program.writeAt(to, page * PAGE_BYTES)
   }
   // From the end to the start, so that no page lies behind the one before it.
@@ -494,7 +510,7 @@ function crowded(f: Findings, count: number, left: number, isInMemory = false) {
   cold.file.isDiskFull = true
   for (let page = 0; words[Head.PAGES_LEFT]! > left && writes(other, page) === 0; page++);
   waits.count = 0
-  return { cold, program, fd, waits }
+  return { cold, program, fd, waits, path }
 }
 
 /** What a read finds of a file with a few pages. */
@@ -1485,6 +1501,40 @@ const cases: Cases = {
       thrownBy(() => host.wait(0, 0, 0, 0)),
       `Error: wait_into ${why}`,
     )
+  },
+  "a fragmented program loads with a full disk and hardly any free pages"(f) {
+    const source = ending(37, 11 * PAGE_BYTES)
+    const pages = Math.ceil(source.length / PAGE_BYTES)
+    const { cold, path } = crowded(f, pages, FEW_LEFT, false, source)
+    const { h } = cold
+    const { task, world } = h
+    const files = new ProgramFiles(world.calls)
+    const by = new Unfinished(task.slot)
+    const open = () => files.open(task, path, by)
+    const budget = new MemoryBudget(
+      world.kernel,
+      () => 0,
+      () => {},
+    )
+    const load = (): number => {
+      const facts = untilDone(f, h, open)
+      if (typeof facts === "number") return facts
+      const contents = new StoredContents(files, task.slot, facts, by)
+      const file = new ProgramFile(contents, NO_ADAPTER, budget)
+      try {
+        const head = untilDone(f, h, () => file.read(HEAD_BYTES, task))
+        if (typeof head === "number") return head
+        const bytes = untilDone(f, h, () => file.readAll(task))
+        if (typeof bytes === "number") return bytes
+        f.equal("the whole module", Buffer.compare(bytes, source), 0)
+        return bytes.length
+      } finally {
+        file.close()
+      }
+    }
+    cold.gives("the program after its header", load, source.length)
+    f.isTrue("the pages came separately", cold.parks > 1)
+    f.isWhole(h)
   },
   "a start waits for the names on the way to its program, and for all that is in it"(f) {
     const cold = new Cold(f)
