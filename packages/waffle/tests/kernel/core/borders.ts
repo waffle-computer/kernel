@@ -91,7 +91,7 @@ import { eventsOf } from "./eventful.ts"
 import { type Case, ColdFile, fileRow, type Findings, runCases } from "./findings.ts"
 import { Image, programOf } from "./image.ts"
 import { LAST_CLOSE_CASES } from "./last-close.ts"
-import { TOLD_CASES } from "./told.ts"
+import { IS_FREE_MEANWHILE, TOLD_CASES } from "./told.ts"
 import { childOf, NEXT, START, thread } from "./relatives.ts"
 import { Asleep, BUFFER, isLeft, JUMP, type Piece, Program, threadsMemory } from "./program.ts"
 import {
@@ -1879,5 +1879,6 @@ stopClock()
 await chooseCore(chosen, coreFile)
 const isLeftOut = (name: string): boolean =>
   (!isRust && (NOT_IN_TYPESCRIPT.has(name) || NEEDS_RUST.has(name))) ||
-  (NEEDS_STEPS.has(name) && !answering.isStepped)
+  (NEEDS_STEPS.has(name) && !answering.isStepped) ||
+  (name === IS_FREE_MEANWHILE && chosen !== Core.LOADS)
 await runCases(cases, isLeftOut)

@@ -10,6 +10,7 @@ import type { HostCalls } from "../../../kernel/core/host-calls.ts"
 import {
   F,
   FD_CLOEXEC,
+  FILE_BASE,
   type Kernel,
   Kind,
   MAX_FILES,
@@ -20,12 +21,13 @@ import {
   WORKER_BASE,
   WorkerState,
 } from "../core.ts"
-import { GONE, newWorker, OTHER } from "../world.ts"
+import { GONE, newWorker, OTHER, type World, WORKER } from "../world.ts"
 import type { Case, Findings } from "./findings.ts"
 import { addKind, mountOutside, openInFolder, told, withKind } from "./outside.ts"
 import { chdir } from "./programs.ts"
 import { childOf, thread } from "./relatives.ts"
 import { as } from "./stopped-sockets.ts"
+import { watch } from "./version.ts"
 
 /** By what the host knows the files: the two that the caller has open, and the directory in which it works. */
 const [FIRST, SECOND, PLACE] = [11, 22, 33] as const
@@ -66,6 +68,10 @@ function bury(core: HostCalls, gone: number): void {
   core.bury(gone)
   while (core.reapStep()) {}
 }
+
+/** A case for `rust-loads` only. */
+export const IS_FREE_MEANWHILE =
+  "whoever buries a Worker leaves a row alone that a living one makes free meanwhile"
 
 /** What closes the last use of a file. */
 interface Way {
@@ -150,6 +156,74 @@ function tellsHalfWay({ kernel }: Hand["world"], call: (core: HostCalls) => void
  */
 const closesBoth = (world: Hand["world"], slot: number): void =>
   tellsHalfWay(world, (core) => core.prepareExec(slot))
+/** One Worker has closed the first file, and another one the second. The host has heard of neither. */
+interface Both {
+  readonly h: Hand
+  readonly living: World
+  /** The row of the first one, which the living Worker makes free. */
+  readonly row: number
+}
+function bothClosed(): Both {
+  const h = new Hand(false)
+  const { kernel, at, tasks } = h.world
+  const { slot } = h.task
+  isInFolder(h)
+  const row = kernel.file(slot, 0)
+  const living = newWorker(kernel.memory, at, OTHER, tasks)
+  tellsHalfWay(living, (core) => core.close(slot, 0))
+  tellsHalfWay(newWorker(kernel.memory, at, GONE, tasks), (core) => core.close(slot, 1))
+  return { h, living, row }
+}
+/** Before a Worker loads a word of the row for the `nth` time, `act` is done. Only `rust-loads` waits for that. */
+function beforeLoad(row: number, nth: number, act: () => void): typeof watch.stores {
+  const first = FILE_BASE + row * F.WORDS
+  let loads = 0
+  return () => (_, address) => {
+    const word = (address >> 2) - first
+    if (word >= 0 && word < F.WORDS && loads++ === nth) act()
+  }
+}
+/**
+ * Buries a Worker, and before the `nth` load of that row the living one is through with telling the host. Answers false when it is never
+ * loaded so often.
+ */
+function buriesBeside(f: Findings, nth: number): boolean {
+  const { h, living, row } = bothClosed()
+  const { kernel, at, tasks } = h.world
+  const heard: number[] = []
+  const hear = (ticket: number): void => void heard.push(ticket)
+  addKind(living.kernel, hear)
+  let isThrough = false
+  watch.stores = beforeLoad(row, nth, () => {
+    isThrough = true
+    living.kernel.core!.abandon()
+  })
+  const buries = newWorker(kernel.memory, at, WORKER, tasks)
+  watch.stores = undefined
+  addKind(buries.kernel, hear)
+  bury(buries.kernel.core!, GONE)
+  if (!isThrough) return false
+  const what = `after a burial, with the row free before load ${nth}`
+  f.equal(`what the host hears ${what}`, inOrder(heard), inOrder([FIRST, SECOND]))
+  f.equal(`files that nobody has ${what}`, rowsOf(kernel).untold, 0)
+  isRight(f, what, kernel)
+  return true
+}
+/** The same for a look at the tables from TypeScript, after the `nth` time that it loads what kind of file the row has. */
+function looksBeside(nth: number, look: (kernel: Kernel) => string): string | undefined {
+  const { h, living, row } = bothClosed()
+  const { kernel } = h.world
+  addKind(living.kernel, () => {})
+  const load = kernel.fileWord.bind(kernel)
+  let loads = 0
+  kernel.fileWord = (file, word) => {
+    const said = load(file, word)
+    if (file === row && word === F.Kind && loads++ === nth) living.kernel.core!.abandon()
+    return said
+  }
+  const seen = look(kernel)
+  return loads > nth ? seen : undefined
+}
 /** For `borders.ts`. */
 export const TOLD_CASES: Readonly<Record<string, Case>> = {
   "whatever closes the last use of a file in a folder of the computer, the host hears of it once and without the lock"(
@@ -245,6 +319,26 @@ export const TOLD_CASES: Readonly<Record<string, Case>> = {
     f.equal("what the host hears", inOrder(heard), inOrder([FIRST, SECOND]))
     f.equal("files that nobody has", rowsOf(kernel).untold, 0)
     f.isWhole(h)
+  },
+  [IS_FREE_MEANWHILE](f) {
+    let loads = 0
+    while (buriesBeside(f, loads)) loads++
+    f.isTrue("a burial looks at the row", loads > 0)
+  },
+  "a look at the tables finds nothing wrong when the row of a closed file is free in the middle of it"(
+    f,
+  ) {
+    const looks: Readonly<Record<string, (kernel: Kernel) => string>> = {
+      audit: (kernel) => kernel.audit().join("; "),
+      counts: (kernel) => String(kernel.counts().files),
+    }
+    for (const [name, look] of Object.entries(looks)) {
+      const right = look(bothClosed().h.world.kernel)
+      let nth = 0
+      for (let seen = looksBeside(nth, look); seen !== undefined; seen = looksBeside(++nth, look))
+        f.equal(`${name}, with the row free after load ${nth}`, seen, right)
+      f.isTrue(`${name} looks at the row`, nth > 0)
+    }
   },
 }
 
