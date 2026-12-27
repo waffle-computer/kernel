@@ -12,6 +12,7 @@ use crate::calls::{Caller, begin};
 use crate::held::{Step, keep, opened};
 use crate::inodes::{Times, has_disk_worker, is_kept, lacks_room, no_room, touch_file};
 use crate::loads::{ends_before, stop_of};
+use crate::needs::Need;
 use crate::notices::tell_open;
 use crate::pages::{
     Halt, MAPS_OF_A_STEP, Spared, after_a_save, count_pages, is_memory_spent, kept_pages,
@@ -61,7 +62,8 @@ fn take(
     give_back(outside, me.worker)?;
     let taken = edit(outside, me.worker, |edit| {
         let file = opened(me, fd, step)?;
-        let Target { handle, inode, .. } = target_of(me, fd, step)?;
+        let target = target_of(me, fd, step)?;
+        let Target { handle, inode, .. } = target;
         let volume = inode.row().volume().get();
         if lacks_room(volume) {
             return Err(no_room(edit, volume, 0));
@@ -73,9 +75,7 @@ fn take(
         let bytes = if wanted <= most { wanted } else { most - from };
         // Others may move the place before the pages go into the file. Bytes are only moved towards the start, each time by less
         // than a page, so there is one page in front for each time.
-        let is_shared = me.has_threads() || !file.row().refs().is(1);
-        let can_move = is_appending(handle.row()) || spot.is_position() && is_shared;
-        let spare = if can_move { MOVES } else { 0 };
+        let spare = if target.may_move(me, spot) { MOVES } else { 0 };
         let count = (from + bytes).div_ceil(PAGE_BYTES) + spare;
         // Without a page for the map of the file the bytes would be copied in vain, so the first try asks for those pages too. The map may
         // be whole already, so the next one does without them. There is no next one when the disk can make no room: the call ends with
@@ -205,8 +205,17 @@ fn write(
                 ms,
             };
             let Target { handle, inode, .. } = target;
-            let written = write.into_file(edit, me, handle, inode, first)?;
-            Ok(written.beside(target.to_save()))
+            let written = write.into_file(edit, me, handle, inode, first);
+            // The retry could borrow map space for moving the copy. Only once a
+            // map actually needs it must the disk make room for both at once.
+            if let Err(Stopped::Halt(Halt::Refused(Refusal::Needs))) = written
+                && me.area().need_first().is(store::LOAD_ROOM)
+                && target.may_move(me, spot)
+            {
+                let room = pages_of_step(inode.row().volume().get()) + MOVES;
+                return Err(Need::Room(room).note(me.area()).into());
+            }
+            Ok(written?.beside(target.to_save()))
         });
         match written {
             Ok(Written::All(count)) => return Ok(count),
