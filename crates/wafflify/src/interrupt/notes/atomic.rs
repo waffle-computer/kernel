@@ -223,14 +223,14 @@ fn dispatch(
     f.instruction(&I32Const(i32::from(opcode)))
         .instruction(&LocalGet(0));
     for i in 0..2 {
-        if let Some(ty) = operands.get(i) {
-            f.instruction(&LocalGet(i as u32 + 1));
-            if *ty == I32 {
-                f.instruction(&I64ExtendI32U);
-            }
+        let Some(ty) = operands.get(i) else {
+            f.instruction(&I64Const(0));
             continue;
+        };
+        f.instruction(&LocalGet(i as u32 + 1));
+        if *ty == I32 {
+            f.instruction(&I64ExtendI32U);
         }
-        f.instruction(&I64Const(0));
     }
     f.instruction(&Call(host));
     match result {

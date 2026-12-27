@@ -125,22 +125,26 @@ fn atomics(wat: &mut String) {
             ("i64", "16"),
             ("i64", "32"),
         ] {
-            let suffix = if width.is_empty() { "" } else { "_u" };
-            let (op, args, result) = match family {
-                "load" => (format!("load{width}{suffix}"), 0, format!("(result {ty})")),
-                "store" => (format!("store{width}"), 1, String::new()),
-                _ => (
-                    format!("rmw{width}.{family}{suffix}"),
-                    if family == "cmpxchg" { 2 } else { 1 },
-                    format!("(result {ty})"),
-                ),
-            };
-            let params = format!(" {ty}").repeat(args);
-            let operands = ["", "local.get 1", "local.get 1 local.get 2"][args];
-            writeln!(wat, r#"(func (export "op{code}") (param i32{params}) {result} local.get 0 {operands} {ty}.atomic.{op} offset=19)"#).unwrap();
+            atomic_case(wat, code, family, ty, width);
             code += 1;
         }
     }
+}
+
+fn atomic_case(wat: &mut String, code: u32, family: &str, ty: &str, width: &str) {
+    let suffix = if width.is_empty() { "" } else { "_u" };
+    let (op, args, result) = match family {
+        "load" => (format!("load{width}{suffix}"), 0, format!("(result {ty})")),
+        "store" => (format!("store{width}"), 1, String::new()),
+        _ => (
+            format!("rmw{width}.{family}{suffix}"),
+            if family == "cmpxchg" { 2 } else { 1 },
+            format!("(result {ty})"),
+        ),
+    };
+    let params = format!(" {ty}").repeat(args);
+    let operands = ["", "local.get 1", "local.get 1 local.get 2"][args];
+    writeln!(wat, r#"(func (export "op{code}") (param i32{params}) {result} local.get 0 {operands} {ty}.atomic.{op} offset=19)"#).unwrap();
 }
 
 fn guest() -> Vec<u8> {
