@@ -129,6 +129,7 @@ const startMachine: StartMachine = async (_options, onError, life) => {
     serveGraphics: () => {},
     dropGraphics: () => {},
     compileAhead: (path) => system.compileAhead(path),
+    remember: (program) => system.remembered?.note([program]),
     openLanes: () => system.openLanes(),
     packedProblem,
     stop: () => system.stop(),
