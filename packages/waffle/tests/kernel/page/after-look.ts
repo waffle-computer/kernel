@@ -44,14 +44,19 @@ export function aroundSteps(files: PageFiles, around: (step: () => number) => nu
   const patient = files.patient.bind(files)
   files.patient = (step) => patient(() => around(step))
 }
+/** With the core in Rust, around each look. The changes come between two of them. */
+export function aroundLooks(files: PageFiles, around: Around): void {
+  const inRust = files.inRust!
+  const look = inRust.look.bind(inRust)
+  inRust.look = (...given) => around(() => look(...given))
+}
 /** With the core in Rust, around each call with which the page removes something. */
 export function aroundRemoval(files: PageFiles, around: Around): void {
   const inRust = files.inRust!
-  const look = inRust.look.bind(inRust)
   const open = inRust.open.bind(inRust)
   const rmdir = inRust.rmdir.bind(inRust)
   const unlink = inRust.unlink.bind(inRust)
-  inRust.look = (...given) => around(() => look(...given))
+  aroundLooks(files, around)
   inRust.open = (...given) => around(() => open(...given))
   inRust.rmdir = (...given) => around(() => rmdir(...given))
   inRust.unlink = (...given) => around(() => unlink(...given))

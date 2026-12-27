@@ -4,7 +4,7 @@ import { Errno } from "../../../vfs/errno.ts"
 import { StoreErrno } from "../core.ts"
 import { isInRust } from "../core/files.ts"
 import { chooseForFile } from "../scene.ts"
-import { afterLook, type Around, aroundRemoval, aroundSteps } from "./after-look.ts"
+import { afterLook, type Around, aroundLooks, aroundRemoval, aroundSteps } from "./after-look.ts"
 import { errnoOf, type FileRuntime } from "./api/files/file-runtime.ts"
 import { bytesOf, endAll, start } from "./api/rooted/product.ts"
 
@@ -111,17 +111,27 @@ interface Rival {
   /** Names that change one after the other. Backwards all is as before. */
   readonly moves: readonly (readonly [from: string, to: string])[]
 }
-const RIVALS: readonly Rival[] = [
-  { what: "is elsewhere", moves: [[HERE, THERE]] },
-  {
-    what: "is another one without a volume",
-    moves: [
-      [HERE, THIRD],
-      [OTHER, HERE],
-      [THIRD, OTHER],
-    ],
-  },
-]
+const ANOTHER: Rival = {
+  what: "is another one without a volume",
+  moves: [
+    [HERE, THIRD],
+    [OTHER, HERE],
+    [THIRD, OTHER],
+  ],
+}
+const RIVALS: readonly Rival[] = [{ what: "is elsewhere", moves: [[HERE, THERE]] }, ANOTHER]
+/** Makes a call while the names are as the rival wants them. */
+function during({ beside: { system } }: FileRuntime, { moves }: Rival): Around {
+  const move = (from: string, to: string): void => expect(system.rename(from, to)).toBe(0)
+  return (call) => {
+    for (const [from, to] of moves) move(from, to)
+    try {
+      return call()
+    } finally {
+      for (const [from, to] of moves.toReversed()) move(to, from)
+    }
+  }
+}
 const GAPS = [
   { gap: "a step", between: aroundSteps, isThere: true },
   { gap: "a call of Rust", between: aroundRemoval, isThere: isInRust() },
@@ -144,27 +154,17 @@ function plant({ beside: { system } }: FileRuntime): void {
   expect(system.write(`${OTHER}/folder/tree/file`, bytesOf("gone"))).toBe(4)
 }
 for (const [way, remove] of Object.entries(WAYS))
-  for (const { what, moves } of RIVALS)
+  for (const rival of RIVALS)
     for (const { gap, between, isThere } of GAPS)
       test.skipIf(!isThere)(
-        `${way} keeps a tree with a volume when the directory above ${what} during ${gap}`,
+        `${way} keeps a tree with a volume when the directory above ${rival.what} during ${gap}`,
         async () => {
           const { all } = await withVolume()
-          const { system } = all.beside
-          const move = (from: string, to: string): void => expect(system.rename(from, to)).toBe(0)
+          const away = during(all, rival)
           let calls = 0
           /** The one call during which it is the wrong directory. */
           let wrong = 0
-          const around: Around = (call) => {
-            if (calls++ !== wrong) return call()
-            for (const [from, to] of moves) move(from, to)
-            try {
-              return call()
-            } finally {
-              for (const [from, to] of moves.toReversed()) move(to, from)
-            }
-          }
-          between(all.files, around)
+          between(all.files, (call) => (calls++ === wrong ? away(call) : call()))
           for (; wrong < MOST_CALLS; wrong++) {
             plant(all)
             calls = 0
@@ -180,13 +180,48 @@ for (const [way, remove] of Object.entries(WAYS))
 
 /** More than five tries need when a name comes at each step. After so many no more come, so a removal that waits for that ends too. */
 const MOST_NAMES = 1000
+/** A tree with a file and a directory in which a volume can be mounted. */
+async function withPlace(): Promise<FileRuntime> {
+  const all = await start()
+  const { system } = all.beside
+  makeTree(system, HERE)
+  expect(system.write(`${TREE}/file`, bytesOf("kept"))).toBe(4)
+  expect(system.mkdir(`${TREE}/late`)).toBe(0)
+  return all
+}
 for (const [way, remove] of Object.entries(WAYS)) {
-  test(`${way} sees a volume that comes when the directory was found not to be empty`, async () => {
-    const all = await start()
+  testInRust(`${way} changes no other directory than the one of its look`, async () => {
+    const { all } = await withVolume()
+    plant(all)
+    // Each look finds the tree without a volume, and each change comes to the one that has one.
+    aroundLooks(all.files, during(all, ANOTHER))
+    expect(await errnoOf(remove(all))).toBe(Errno.EAGAIN)
+    expect(sizeOf(all)).toBe(4)
+  })
+  testInRust(`${way} sees a volume in a directory that was gone for a moment`, async () => {
+    const all = await withPlace()
     const { root, system } = all.beside
-    makeTree(system, HERE)
-    expect(system.write(`${TREE}/file`, bytesOf("kept"))).toBe(4)
-    expect(system.mkdir(`${TREE}/late`)).toBe(0)
+    let [isFull, hasCome] = [false, false]
+    aroundSteps(all.files, (step) => {
+      const answer = step()
+      isFull ||= answer === -StoreErrno.NOTEMPTY
+      return answer
+    })
+    aroundLooks(all.files, (look) => {
+      if (!isFull || hasCome) return look()
+      hasCome = true
+      expect(system.rename(HERE, THERE)).toBe(0)
+      const facts = look()
+      root.mount(`${THERE}/folder/tree/late`)
+      expect(system.rename(THERE, HERE)).toBe(0)
+      return facts
+    })
+    expect(await errnoOf(remove(all))).not.toBeInstanceOf(Error)
+    expect([hasCome, sizeOf(all)]).toEqual([true, 4])
+  })
+  test(`${way} sees a volume that comes when the directory was found not to be empty`, async () => {
+    const all = await withPlace()
+    const { root } = all.beside
     let hasCome = false
     aroundSteps(all.files, (step) => {
       const answer = step()
