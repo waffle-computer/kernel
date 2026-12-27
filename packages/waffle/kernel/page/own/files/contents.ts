@@ -83,8 +83,7 @@ export class Contents {
       const before = await this.steps.statOpen(handle, name)
       if (before.type === FileType.DIR) throw failure(StoreErrno.ISDIR, name)
       if (before.type !== FileType.FILE) return new Uint8Array(0)
-      const isComputed = this.files.paths.isComputed(before.row)
-      const bytes = isComputed ? await this.readComputed(handle, name) : undefined
+      const bytes = this.isComputed(handle) ? await this.readComputed(handle, name) : undefined
       const size = bytes?.length ?? before.size
       if (size > most) throw new FileSizeLimitError(fromStore(name), size, most)
       if (bytes) return bytes
@@ -111,6 +110,10 @@ export class Contents {
       at += count
     }
     return bytes
+  }
+  private isComputed(handle: number): boolean {
+    const { files } = this
+    return files.paths.isComputed(files.inoOf(handle))
   }
   /** A file of `/proc` is made when somebody reads it, and says before that its size is 0. */
   private async readComputed(handle: number, name: string): Promise<Uint8Array<ArrayBuffer>> {
@@ -324,7 +327,7 @@ export class Contents {
   ): Promise<StoreStat | undefined> {
     const seen = await this.steps.statOpen(handle, name)
     const canBe = seen.type === FileType.FILE && seen.aux === 0 && seen.size === expected.length
-    if (!canBe || this.files.paths.isComputed(seen.row)) return undefined
+    if (!canBe || this.isComputed(handle)) return undefined
     return areEqual(await this.readAll(handle, name, seen.size), expected) ? seen : undefined
   }
   /** `ENOTSUP` for an open file that would be lost with the page. A link can lead there. */

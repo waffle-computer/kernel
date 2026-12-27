@@ -1,6 +1,7 @@
 /** Who runs a program. An uninstalled one may still be running, and what it needs has to stay as long. */
-import { type Files, type Kernel, newStat, P, ProcState, ROOT_INO } from "../../../core.ts"
+import { type Kernel, P, ProcState } from "../../../core.ts"
 import { lookLater } from "../../../events/page-waits.ts"
+import type { Steps } from "../../own/files/steps.ts"
 
 /** An installed program: the files that it runs from, and the program that runs it in the end if it is a script. */
 export interface Used {
@@ -12,7 +13,7 @@ export interface UserTables {
   readonly kernel: Pick<Kernel, "procHigh" | "proc"> & {
     readonly commands: Pick<Kernel["commands"], "of">
   }
-  readonly files: Pick<Files, "actFor" | "identityOf" | "patient" | "stat">
+  readonly steps: Pick<Steps, "look">
 }
 interface Running {
   readonly path: string
@@ -74,13 +75,8 @@ export class Users {
     return all
   }
   /** What stands for the file that this path leads to. */
-  private async fileAt(path: string): Promise<number | undefined> {
-    const { files } = this.started
-    const stat = newStat()
-    const errno = await files.patient(() => {
-      files.actFor(0, 0)
-      return files.stat(ROOT_INO, path, true, stat)
-    })
-    return errno < 0 ? undefined : files.identityOf(stat.row)
+  private async fileAt(path: string): Promise<string | undefined> {
+    const stat = await this.started.steps.look(path, true).catch(() => undefined)
+    return stat && `${stat.volume}:${stat.ino}`
   }
 }
