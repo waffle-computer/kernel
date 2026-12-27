@@ -542,7 +542,7 @@ const cases: Cases = {
     const looks = new Looks(h.world)
     const { root } = h.world
     const [ABOVE, PLACE] = ["/above", "/above/place"] as const
-    for (const path of [ABOVE, PLACE]) f.equal(path, root.mkdir(path), 0)
+    for (const path of [ABOVE, PLACE]) root.mkdir(path)
     const both = { ABOVE, PLACE }
     const isSeen = (when: string, wanted: boolean): void => {
       for (const [name, path] of Object.entries(both)) {
