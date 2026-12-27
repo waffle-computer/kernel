@@ -8,6 +8,7 @@ import { TurnProperty } from "../lock/turns/properties.ts"
 import { Crate } from "./crates.ts"
 import { diskFaults } from "./disk-faults.ts"
 import { epollFaults } from "./epoll-faults.ts"
+import { familyFaults } from "./family-faults.ts"
 import { fastFaults } from "./fast-faults.ts"
 import { fileLockFaults } from "./file-lock-faults.ts"
 import { keptFileFaults } from "./kept-file-faults.ts"
@@ -46,9 +47,9 @@ const freesTheLockAndTellsNobody = fault(
 )
 /**
  * `find` is a `let`, or other whole statements, or an expression that can stand in parentheses, and `replace` is what stands
- * there instead. One module has all of them, and is told with its start which one counts. Only `faultsInTypeScript` are not in it.
- * The same fault in the TypeScript core has the same name. There are more of those, and each of the others has its reason. None is
- * missing because nothing found it.
+ * there instead. One module has all of them, and is told with its start which one counts. Only `faultsInTypeScript` are not in
+ * it, and `terminalFaultsInCalls`. The same fault in the TypeScript core has the same name. There are more of those, and each of
+ * the others has its reason. None is missing because nothing found it.
  *
  * With both cores the same code in TypeScript waits for the lock, steps aside, asks whether a Worker has to stop, gives up a system,
  * and sees to what the disk Worker has left. That is most of `lock/turns/faults.ts`, and in `lock/lives/faults.ts`:
@@ -321,6 +322,7 @@ export const RustFaults = {
   FILE_LOCKS: fileLockFaults,
   TERMINAL: terminalFaults,
   MASK: maskFaults,
+  FAMILIES: familyFaults,
   FAST: fastFaults.concat(takesTheLockWithItsMark, freesTheLockAndTellsNobody),
   DISK: diskFaults,
 } as const

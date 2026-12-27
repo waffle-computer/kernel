@@ -34,6 +34,7 @@ import {
   MORE_ROOM,
   MUTED,
   OUT_OF_TIME,
+  PASSED_OVER,
   SEEN_AFTER_TAKING,
   SEEN_FIRST,
   SHOWN_LATE,
@@ -406,6 +407,14 @@ const [ENDS_FIRST_MS, IN_BURIAL_MS] = [10, 12] as const
 const [WRITER_STANDS_MS, PAGE_STANDS_MS] = [5, 10] as const
 /** So late the writer begins, and so long it has the lock then. The second key comes meanwhile. */
 const [LATE_MS, SECOND_KEY_MS] = [20, 20] as const
+/** Another key comes just before the time is over, and soon after that the shell throws it away. */
+const GONE_AGAIN: TerminalPlan = {
+  ...ROBBED,
+  types: [FEW].concat(LATER[1]!),
+  asks: [{ afterMs: 110, what: Asks.DROP, value: Flush.INPUT }],
+}
+/** So long the page has the lock for that key, and so long the reader stands still once it has got the lock. */
+const [PAGE_HAS_IT_MS, READER_STANDS_MS] = [8, 20] as const
 class OutOfTime extends LockOrders<TerminalPlan> {
   *all(): Generator<Case<TerminalPlan>> {
     for (const plan of [SLOW, NOT_FOR_IT, ONE_BY_ONE, WOKEN_SLOWLY])
@@ -415,7 +424,6 @@ class OutOfTime extends LockOrders<TerminalPlan> {
     yield* this.endsBeforeItWakes(ONE_BY_ONE)
     yield* this.buriedOneByOne(TWO_END)
     yield* this.heldBack()
-    yield* this.seesOneMore(SLOW)
   }
   private *wokenSlowly(): Generator<Case<TerminalPlan>> {
     const plan = WOKEN_SLOWLY
@@ -517,7 +525,7 @@ class OutOfTime extends LockOrders<TerminalPlan> {
    * taken them, that key is for its next call. The core in Rust takes the first keys at once, and the one in TypeScript when the time
    * is over.
    */
-  private *seesOneMore(plan: TerminalPlan): Generator<Case<TerminalPlan>> {
+  *seesOneMore(plan: TerminalPlan): Generator<Case<TerminalPlan>> {
     this.look([], { plan })
     const { at, step } = this.noted(READER, N.GOT)!
     const { step: from } = this.lastTake(READER, step)
@@ -528,6 +536,22 @@ class OutOfTime extends LockOrders<TerminalPlan> {
     for (const { own, step: next } of this.accessesOf(READER, from))
       if (next <= to)
         yield this.caseWith([], { plan: { ...plan, types }, pauses: [[READER, own, HELD_MS]] })
+  }
+  /**
+   * The page has the lock when the time is over, so the reader waits for that. Then the reader stands still before each of its accesses
+   * until it has had the lock twice, and the keys go meanwhile. The core in Rust has the lock the first time only to try again.
+   */
+  *waitsForTheLock(plan: TerminalPlan): Generator<Case<TerminalPlan>> {
+    this.look([], { plan })
+    const { step: first } = this.noted(PAGE, Saw.TYPED)!
+    const { step: typed } = this.noted(PAGE, Saw.TYPED, first)!
+    const held: Pause = [PAGE, this.takes(PAGE, typed)!.own + 1, PAGE_HAS_IT_MS]
+    this.look([], { plan, pauses: [held] })
+    const [once, twice] = this.allTakes(READER, typed)
+    const { step: to } = this.givesBack(READER, twice!.step)!
+    for (const { own, step } of this.accessesOf(READER, once!.step - 1))
+      if (step <= to)
+        yield this.caseWith([], { plan, pauses: [held, [READER, own, READER_STANDS_MS]] })
   }
 }
 /** While the reader waits for more keys than there are, or for the first one, the shell asks for whole lines. Then a short one comes. */
@@ -719,8 +743,16 @@ export function terminalSearchesOf(suite: ThreadSuite<TerminalPlan>) {
     ),
     "a-read-out-of-time": searchOf(
       suite,
-      [OUT_OF_TIME, SEEN_AFTER_TAKING, TOLD_OF_KEYS, BEING_TOLD, WAKER_ENDED, ANOTHER_BURIED],
+      [OUT_OF_TIME, TOLD_OF_KEYS, BEING_TOLD, WAKER_ENDED, ANOTHER_BURIED],
       (runner) => new OutOfTime(runner, suite, SLOW, PAGE).all(),
+    ),
+    "a-key-just-after-a-read-has-taken-some": searchOf(suite, [SEEN_AFTER_TAKING], (runner) =>
+      new OutOfTime(runner, suite, SLOW, PAGE).seesOneMore(SLOW),
+    ),
+    "a-read-out-of-time-that-waits-for-the-lock": searchOf(
+      suite,
+      suite.wasm ? [PASSED_OVER] : [DROPPED_IN_READ],
+      (runner) => new OutOfTime(runner, suite, GONE_AGAIN, PAGE).waitsForTheLock(GONE_AGAIN),
     ),
     "every-end-of-a-shell": everyEndOf(suite, {
       plans: [STOPPED],

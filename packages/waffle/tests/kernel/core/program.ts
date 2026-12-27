@@ -52,6 +52,8 @@ const WANTED: readonly (readonly [module: string, name: string])[] = [
   [WASI, "fd_datasync"],
   [FS, "sync"],
   [FS, "path_filestat_ext"],
+  [FS, "path_statfs"],
+  [FS, "fd_statfs"],
   [FS, "fd_filestat_ext"],
   [FS, "path_open_mode"],
   [FS, "path_access"],
@@ -109,6 +111,7 @@ const INFO_BYTES = 24
 const LOCK = 352
 const LOCK_BYTES = 24
 export const PATH = 512
+const STATFS_BYTES = 88
 const STAT = 1024
 /** Where the size, the user and the group are in what `stat` tells. */
 const STAT_SIZE = STAT + 32
@@ -304,6 +307,10 @@ export class Program {
   }
   fstat(fd: number): number | undefined {
     return this.call(FS, "fd_filestat_ext", fd, STAT, STAT_BYTES)
+  }
+  statfs(path: string | number, follow = FOLLOW): number | undefined {
+    if (typeof path === "number") return this.call(FS, "fd_statfs", path, BUFFER, STATFS_BYTES)
+    return this.call(FS, "path_statfs", this.from, follow, ...this.path(path), BUFFER, STATFS_BYTES)
   }
   chmod(path: string, mode: number): number | undefined {
     const [at, bytes] = this.path(path)

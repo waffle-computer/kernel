@@ -8,19 +8,25 @@
  * And it may not sleep. A call that would have to is over at once, and the page makes it again later. When the call has done a
  * part by then, it answers that part instead, as a `write` does on Linux when a signal comes.
  *
- * While the page itself has the lock, it is TypeScript that makes every call. Rust would find the lock taken, and give it away to
+ * While the page itself has the lock, it must defer changes in Rust. Rust would find the lock taken, and give it away to
  * take it anew. Then somebody else could come between what the page has seen and what it does about that.
  */
 import { ofShared, ofWall } from "../../store/clock.ts"
 import { BLOCK } from "../abi/calls.ts"
 import { type Broken, newBroken } from "../abi/gate.ts"
 import { causeOf, ENDLESS } from "../abi/placement.ts"
+import { LockTaken } from "../core-ts/files/src/shared/lock.ts"
 import type { Kernel } from "../core-ts/combined/kernel/kernel.ts"
-import { Errno, P, PAGE_OWNER, PROC_BASE } from "../core-ts/combined/kernel/layout.ts"
+import { Errno, PAGE_OWNER, ROOT_UID } from "../core-ts/combined/kernel/layout.ts"
+import { KernelError } from "../page/own/kernel-error.ts"
 import { type Stat, Time } from "../core-ts/files/src/store.ts"
 import { AREA, ASKED, ROOM } from "./area.ts"
+import { OUTSIDE } from "../core-ts/files/src/shared/lookup.ts"
 import type { Filling } from "../core-ts/combined/unfinished.ts"
+import { Errno as VfsErrno, VfsErrnoError } from "../../vfs/errno.ts"
 import { type CoreModules, type Imports, offeredBy, RustCore } from "./core.ts"
+import { type Facts, factsAt } from "./facts-in-rust.ts"
+import type { FactsText } from "./facts.ts"
 import type { Contents } from "./host-calls.ts"
 import { answerOf } from "./reply.ts"
 import { ActsAs, Answer, NEEDS_MORE, Step } from "./shared-numbers.ts"
@@ -30,6 +36,7 @@ import type { Waits } from "./waits.ts"
 const WORD_BYTES = 4
 /** In the place of a process: the page itself, as root. That process is made with the first call that asks for it. */
 export const PAGE_ITSELF = -1
+const NO_MASK = 0
 /** The directory for a path that starts at the root anyway. */
 export const FROM_ROOT = -2
 /** What one call of a program can move for the page, because `data` has no more room. */
@@ -210,7 +217,7 @@ export interface Beside extends AskedPath {
   /** The second path of a call that has two. */
   readonly other?: AskedPath | undefined
 }
-const AS_ITSELF: Beside = { acts: ActsAs.Itself }
+export const AS_ITSELF: Beside = { acts: ActsAs.Itself }
 /** Where each of these is, in words from the first one. */
 const Said = {
   ACTS_AS: 0,
@@ -222,6 +229,11 @@ const NOTHING_SAID: AskedPath = {}
 const SAID_WORDS = Said.HAS_MADE + 1
 /** What is behind a call that is not in Rust, or not for this case. */
 const notHere = (() => Answer.NOT_HERE) as WebAssembly.ImportValue
+/** Browsers say with a `RangeError` that they have no memory for it. */
+function noCore(cause: unknown): VfsErrnoError {
+  const errno = cause instanceof RangeError ? VfsErrno.ENOMEM : VfsErrno.EIO
+  return new VfsErrnoError(errno, `The kernel's core can't start: ${String(cause)}`, { cause })
+}
 /** The call would have to wait. */
 class WouldWait extends Error {}
 const never = ((): never => {
@@ -258,6 +270,8 @@ export class PageCore {
   /** The process of `PAGE_ITSELF`. */
   private itself: number | undefined
   private notBefore = 0
+  /** Why there was none the last time. */
+  private trouble: unknown
   private pauseMs = FIRST_PAUSE_MS
   /** Whose call it is now. */
   private slot = 0
@@ -266,9 +280,9 @@ export class PageCore {
   /** Processes with a call that would have waited, in a step of the page that is not over. */
   private readonly waiting = new Set<number>()
 
-  /** `onError` hears why there is no instance. The calls go to TypeScript then. `now` is the clock of the pauses. */
+  /** `onError` hears why there is no instance. Each caller handles that failure. `now` is the clock of the pauses. */
   constructor(
-    private readonly kernel: Kernel,
+    readonly kernel: Kernel,
     private readonly modules: CoreModules,
     private readonly onError: (error: unknown) => void,
     private readonly makeCore: () => RustCore = () => new RustCore(modules, kernel),
@@ -307,6 +321,7 @@ export class PageCore {
       this.instance = this.begin()
     } catch (error) {
       this.pause()
+      this.trouble = error
       this.onError(error)
     }
     return this.instance
@@ -319,14 +334,12 @@ export class PageCore {
   private ownProcess(): number | undefined {
     if (this.itself !== undefined) return this.itself
     if (this.now() < this.notBefore) return undefined
-    const { kernel } = this
-    const slot = kernel.createHost(kernel.worker)
+    // The page chooses the exact mode of a file, so this process starts with no mask.
+    const slot = this.instance!.core.createHost(ROOT_UID, ROOT_UID, NO_MASK)
     if (slot < 0) {
       this.pause()
       return undefined
     }
-    // A file of the page has the mode that the page says.
-    kernel.words[PROC_BASE + slot * P.WORDS + P.Umask] = 0
     this.itself = slot
     return slot
   }
@@ -439,6 +452,78 @@ export class PageCore {
   get ready(): RustCore | undefined {
     return this.current()?.core
   }
+  /** For what only Rust can do. Throws why it can't be done. */
+  get needed(): RustCore {
+    const { ready } = this
+    if (!ready) throw this.missing()
+    return ready
+  }
+  private missing(): Error {
+    // No call from outside comes here with the lock, so then the page itself is wrong.
+    return this.kernel.mutex.held()
+      ? new Error("the page has the lock already")
+      : noCore(this.trouble)
+  }
+  /**
+   * The answer of a call that nothing else can make. Without one it is why there is none: no core, no room for the page's process, or
+   * the path is in a folder of the computer.
+   */
+  sure(answer: number | undefined): number {
+    if (answer !== undefined) return answer
+    if (!this.ready) throw this.missing()
+    return this.itself === undefined ? -Errno.AGAIN : OUTSIDE
+  }
+  /** The page's own process, for calls that name one. Otherwise as `sure`: it throws, or it is below 0 for a moment. */
+  private get self(): number {
+    const process = this.current() && this.ownProcess()
+    return process ?? this.sure(undefined)
+  }
+  /**
+   * Asks the disk Worker for what the last call has needed, directly after that. `BLOCK` until it is there, and then the page makes the
+   * call again. Otherwise why it can't be.
+   */
+  private askFor(process: number): number {
+    return this.asDisk(process, this.instance!.core.askOnce(process))
+  }
+  /** A call that can need the disk and that nothing else can make. `call` answers with a number of `Answer` or an errno. */
+  needing(beside: Beside, call: (core: RustCore) => number): number {
+    // Before it, because the note of what it needs is gone with the next call.
+    const { self } = this
+    if (self < 0) return self
+    this.say(beside)
+    const answer = call(this.needed)
+    if (answer === Answer.NEEDS) return this.askFor(self)
+    return this.sure(answer === Answer.NOT_HERE ? undefined : answer)
+  }
+  private asDisk(process: number, answer: number): number {
+    if (answer !== Answer.NEEDS) return answer
+    this.waiting.add(process)
+    return BLOCK
+  }
+  /**
+   * What is at a path, all at one moment, see `facts.ts`. `BLOCK` while the disk has to bring names, and `undefined` when nothing can
+   * tell it, for `sure`. An errno is below 0.
+   */
+  look(slot: number, path: string, beside: Beside, wants?: FactsText): Facts | number | undefined {
+    const process = this.prepared(slot, beside)
+    if (process === undefined) return undefined
+    const { core } = this.instance!
+    const facts = factsAt(core, core.caller(process), path, wants)
+    if (facts === Answer.NEEDS) return this.askFor(process)
+    return facts === Answer.NOT_HERE ? undefined : facts
+  }
+  /** Whether a call as the page itself has been able to get its row. */
+  get hasProcess(): boolean {
+    return this.itself !== undefined
+  }
+  /** A change has committed. Without an instance, the next holder or the next screen look with one serves the note. */
+  afterDrop(): void {
+    this.instance?.core.lookAfter()
+  }
+  /** Terminal rings and notes need no lock. They can be used even while the page has it. */
+  get forNotes(): RustCore | undefined {
+    return (this.instance ?? this.start())?.core
+  }
   /** Makes what the first call would have to wait for. That uses nothing of the store, so there need not be one yet. */
   makeReady(): void {
     try {
@@ -548,10 +633,7 @@ export class PageCore {
   fill(slot: number, filling: Filling, contents: Contents): number | undefined {
     const process = this.prepared(slot, AS_ITSELF)
     if (process === undefined) return undefined
-    const next = this.instance!.core.bringStep(process, filling, contents)
-    if (next !== Answer.NEEDS) return next
-    this.waiting.add(process)
-    return BLOCK
+    return this.asDisk(process, this.instance!.core.bringStep(process, filling, contents))
   }
   private elsewhere(): number | undefined {
     if (this.moved === 0) return undefined
@@ -567,4 +649,22 @@ export class PageCore {
     for (let i = 0; i < length; i++) this.bytes[at + i] = path.charCodeAt(i)
     return length
   }
+}
+
+/** The lock and the call that can undo an interrupted change without taking that lock again. */
+export interface PageChange {
+  readonly kernel: Kernel
+  readonly forNotes: Pick<RustCore, "abandon"> | undefined
+}
+
+/** A live page change ends before the next microtask. If it still owns the lock then, its undo was cut short too. */
+export function retryIfHeld(page: PageChange, what: string): void {
+  const { mutex } = page.kernel
+  if (!mutex.held()) return
+  const rust = page.forNotes
+  if (!rust) throw new KernelError(Errno.NOMEM, `no instance to ${what}`)
+  queueMicrotask(() => {
+    if (mutex.held()) rust.abandon()
+  })
+  throw new LockTaken(what)
 }

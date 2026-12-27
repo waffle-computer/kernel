@@ -60,8 +60,9 @@ export class PageWatches {
     const mask = WANTED | Bit.MASK_ADD | (options.recursive ? Bit.RECURSIVE : 0)
     const add = (): number => this.add(path, mask)
     const number = await this.files.patient(() => {
-      const given =
-        this.addInRust(path, mask) ?? this.files.withNames(() => this.kernel.update(add))
+      const given = this.inRust
+        ? this.addInRust(this.inRust, path, mask)
+        : this.files.withNames(() => this.kernel.update(add))
       if (given > 0) this.enter(given, watcher)
       return given
     })
@@ -95,13 +96,10 @@ export class PageWatches {
     this.inotify = inotify
     return watchPath(files, watches, inotify, ROOT_INO, path, mask)
   }
-  /** Nothing when TypeScript has to do it. */
-  private addInRust(path: string, mask: number): number | undefined {
-    const { inRust } = this
-    if (!inRust) return undefined
+  private addInRust(inRust: WatchesInRust, path: string, mask: number): number {
     if (this.inotify === undefined) {
       const inotify = inRust.open()
-      if (inotify === undefined || inotify < 0) return inotify
+      if (inotify < 0) return inotify
       this.inotify = inotify
     }
     return inRust.add(path, mask)
@@ -114,7 +112,7 @@ export class PageWatches {
     await this.files.patient(() => {
       // Somebody may have begun to watch the same file meanwhile.
       if (this.watchers.has(number)) return 0
-      return this.inRust?.remove(number) ?? this.kernel.update(remove)
+      return this.inRust ? this.inRust.remove(number) : this.kernel.update(remove)
     })
   }
   /** With nobody left the page no longer looks. The next watch begins that again. */
@@ -156,9 +154,9 @@ export class PageWatches {
   }
   /** Notes as many events as the buffer holds. Answers how many bytes that were, or nothing when somebody else has the lock. */
   private takeSome(): number | undefined {
-    const taken = this.inRust?.take(this.buffer)
-    if (taken !== undefined) {
-      this.noteAll(taken)
+    if (this.inRust) {
+      const taken = this.inRust.take(this.buffer)
+      if (taken !== undefined) this.noteAll(taken)
       return taken
     }
     let count = 0

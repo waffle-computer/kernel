@@ -10,7 +10,7 @@ export interface VolumeRecord {
   /** `Date.now()` when it was made, see `youthLeft`. */
   readonly madeAt: number
 }
-const DATABASE = "volumes"
+const DATABASE = "waffle-volumes"
 const STORE = "volumes"
 
 /** What a tab and its disk Worker need of the records. */

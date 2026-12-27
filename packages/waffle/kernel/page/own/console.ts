@@ -10,6 +10,8 @@ const PATH = "/dev/console"
  */
 export async function makeConsole(root: AsRoot): Promise<void> {
   const { files } = root
+  const { inRust } = files
+  if (inRust) return root.made(inRust.system.device(files, PATH, CONSOLE))
   await root.act(PATH, () => files.device(PATH, CONSOLE))
   await root.act(PATH, () => files.chown(ROOT_INO, PATH, USER, USER))
 }
