@@ -219,5 +219,7 @@ fn mounted(directory: i32) -> Result<InodeId, Errno> {
 /// nobody has the file any more.
 #[inline(always)]
 fn is_same(file: &File, ticket: i32) -> bool {
-    file.kind().is(FileKind::Folder) && file.ticket().is(ticket) && !file.is_untold()
+    file.kind().is(FileKind::Folder)
+        && file.ticket().is(ticket)
+        && !file.in_folder().get().is_untold()
 }
