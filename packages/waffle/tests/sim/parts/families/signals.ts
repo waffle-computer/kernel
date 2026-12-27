@@ -1,6 +1,18 @@
 import { Signal } from "../../../kernel/core.ts"
 import type { Note, Rules } from "../../threads.ts"
-import { CAUGHT, CHILD, extra, type Family, How, INIT, N, News, PARENT, Saw } from "./plan.ts"
+import {
+  CAUGHT,
+  CHILD,
+  extra,
+  type Family,
+  How,
+  INIT,
+  N,
+  News,
+  PARENT,
+  Saw,
+  separateReports,
+} from "./plan.ts"
 import { FamilyProperty as Rule, Moment, Order } from "./properties.ts"
 
 export class Signals {
@@ -21,6 +33,14 @@ export class Signals {
     const { actor, kind, a, b } = note
     const helper = extra(this.plan)
     switch (kind) {
+      case N.SEND:
+        if (a === Signal.CONT && separateReports(this.plan))
+          this.checkReport("expected one SIGCHLD for the stop")
+        break
+      case N.ENDS:
+        if (actor === CHILD && separateReports(this.plan))
+          this.checkReport("expected one SIGCHLD for the continue")
+        break
       case N.SENT:
         this.rules.always(Rule.SIGNAL, b === 0, "a signal could not be sent", String(b))
         if (a === CAUGHT) this.sent++
@@ -59,6 +79,10 @@ export class Signals {
         this.rules.sometimes(Moment.RESUMED)
         break
     }
+  }
+  private checkReport(message: string): void {
+    this.rules.always(Rule.NEWS, this.reports === 1, message)
+    this.reports = 0
   }
   private handle({ actor, a }: Note): void {
     if (actor === PARENT) {
