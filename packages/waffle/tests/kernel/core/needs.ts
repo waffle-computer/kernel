@@ -17,6 +17,7 @@ import {
   Change,
   DISK_OWNER,
   Disposition,
+  END,
   Errno,
   HandleField,
   Head,
@@ -68,6 +69,8 @@ import {
   rename,
   resize,
   rmdir,
+  save,
+  saveAll,
   seek,
   setTimes,
   startsAt,
@@ -548,6 +551,15 @@ function readBeforeLostPages(f: Findings, isShared: boolean): void {
     for (const each of reads) readsWhatIsThere(f, { ...each, isShared, isGone })
 }
 
+/** A call that asks the disk for something. */
+interface Asking {
+  readonly what: string
+  readonly call: () => number
+  /** So many pages of the file are in memory when it begins. */
+  readonly there?: number
+  /** So many pages it reads. */
+  readonly brings?: number
+}
 /** What another thread does while a call waits. */
 interface Away {
   /** At which wait of the call another thread changes both ways to the directory, or 0. */
@@ -1015,6 +1027,58 @@ const cases: Cases = {
       f.isTrue("it asked for its own", cold.parks > 1)
     }
     f.isWhole(cold.h)
+  },
+  "a thread gets no answer that was for the one that had its number before"(f) {
+    const PAGES = 4
+    const cold = new Cold(f)
+    const { h, near, question, words } = cold
+    const fd = cold.try(() => make(h, "/open/long"))
+    f.equal("write", fill(h, fd, PAGES * PAGE_BYTES), 0)
+    const readsAll = (): number => readAt(h, fd, 0, PAGES * PAGE_BYTES)
+    const calls: readonly Asking[] = [
+      { what: "stat", call: () => stat(h, "/home/u/pub") },
+      { what: "mkdir", call: () => mkdir(h, "/home/u/pub/new") },
+      { what: "a write into a page", call: () => fillAt(h, fd, 100, 50) },
+      { what: "a read", call: readsAll, brings: PAGES },
+      { what: "a read with a page in memory", call: readsAll, there: 1, brings: PAGES },
+    ]
+    for (const { what, call, there = 0, brings } of calls) {
+      const begins = (): void => {
+        near.forget()
+        if (there > 0) cold.gives("what is there", () => readAt(h, fd, 0, there * PAGE_BYTES), 0)
+      }
+      begins()
+      let left = new Int32Array()
+      cold.gives(`${what}, of the first thread`, call, there > 0 ? 0 : Errno.IO, () => {
+        cold.answer(-Errno.IO)
+        left = words.slice(question, question + LoadField.WORDS)
+      })
+      begins()
+      // The first one is ended while it waits, and so it doesn't take the answer away.
+      words.set(left, question)
+      cold.gives(what, call, 0)
+      f.isTrue(`${what}: it asked the disk nothing`, cold.parks > 0)
+      if (brings !== undefined) f.equal(`${what}: bytes`, moved(h), brings * PAGE_BYTES)
+    }
+    f.isWhole(h)
+  },
+  "a save is waited for whose number would say that there is nothing to save"(f) {
+    const cold = new Cold(f)
+    const { h, words } = cold
+    const fd = cold.try(() => make(h, "/open/long"))
+    for (const [what, call] of Object.entries({
+      fsync: () => save(h, fd),
+      sync: () => saveAll(h),
+    })) {
+      f.equal(`${what}: write`, fill(h, fd, FEW_BYTES), 0)
+      // So many saves have been asked for, and all of them are done.
+      words[Head.SYNC_WANT] = -1
+      words[Head.SYNC_DONE] = -1
+      cold.gives(what, call, 0)
+      f.equal(`${what}: waits`, cold.parks, 1)
+      f.equal(`${what}: pages that are not saved`, words[Head.DIRTY_PAGES], END)
+    }
+    f.isWhole(h)
   },
   "more files than there are rows, and more unsaved pages than there is room for"(f) {
     const ROWS = 256
@@ -1599,6 +1663,9 @@ const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "a read of a shared open file gets what comes before a page that the disk cannot bring",
   "after any number of renames on a full disk, a file in a directory that has left memory can be deleted",
   "a write that finds no room does not wait for what it has changed itself",
+  // TypeScript takes an error of the disk for its own, and the number for nothing.
+  "a thread gets no answer that was for the one that had its number before",
+  "a save is waited for whose number would say that there is nothing to save",
 ])
 /** The build that a page gets doesn't tell its steps. */
 const isLeftOut = (name: string): boolean =>
