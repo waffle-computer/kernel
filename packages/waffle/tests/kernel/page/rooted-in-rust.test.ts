@@ -57,6 +57,8 @@ const CALLS = [
 /** As many as a process can have, and some more. */
 const [MOST, TOO_MANY] = [1024, 1100] as const
 const WHOLE: LockRequest = { style: "flock", type: "exclusive" }
+/** A folder in which only root makes names. So the page is root there, also behind its own links. */
+const OURS = "/ours"
 const RANGE: LockRequest = { style: "posix", type: "exclusive", start: 0n, length: 4n }
 
 const ends: (() => void)[] = []
@@ -130,8 +132,9 @@ async function replace(root: RootedFilesystem): Promise<void> {
 testInRust("nothing that the page does below a folder is made in TypeScript", async () => {
   const all = await start({ disk: Disk.CALM })
   const { root: system } = all.beside
+  system.mkdir(OURS)
   const inTypeScript = watched(all.files)
-  const root = await all.filesystem.root("/tmp", { binding: "entry" })
+  const root = await all.filesystem.root(OURS, { binding: "entry" })
   await useNames(root)
   await useOpenFiles(root)
   await replace(root)
@@ -141,21 +144,22 @@ testInRust("nothing that the page does below a folder is made in TypeScript", as
   expect(await root.unlink("a", { recursive: true })).toBe(true)
   await root.close()
   expect(inTypeScript()).toEqual([])
-  expect(system.names("/tmp").map(({ name }) => name)).toEqual(["to-a", "to-nothing"])
+  expect(system.names(OURS).map(({ name }) => name)).toEqual(["to-a", "to-nothing"])
 })
 testInRust("behind a program's link, what the page makes for later is the user's", async () => {
   const all = await start()
   const { user, system } = all.beside
+  expect(system.mkdir(OURS)).toBe(0)
   expect(user.mkdir("/tmp/theirs")).toBe(0)
   expect(user.symlink("theirs", "/tmp/link")).toBe(0)
-  expect(user.symlink("/etc", "/tmp/to-etc")).toBe(0)
+  expect(user.symlink(OURS, "/tmp/to-ours")).toBe(0)
   const root = await all.filesystem.root("/")
   const pending = { mode: 0o640, size: 3n, sha256: "2".repeat(64) }
   await root.createPending("tmp/link/late", pending)
-  await root.createPending("etc/late", pending)
+  await root.createPending("ours/late", pending)
   expect(system.stat("/tmp/theirs/late")).toMatchObject({ uid: USER, gid: USER })
-  expect(system.stat("/etc/late")).toMatchObject({ uid: 0, gid: 0 })
-  expect(await errnoOf(root.createPending("tmp/to-etc/other", pending))).toBe(Errno.EACCES)
+  expect(system.stat(`${OURS}/late`)).toMatchObject({ uid: 0, gid: 0 })
+  expect(await errnoOf(root.createPending("tmp/to-ours/other", pending))).toBe(Errno.EACCES)
   await root.replaceFile("tmp/link/file", bytesOf("x"), visible("1"))
   expect(system.stat("/tmp/theirs/file")).toMatchObject({ uid: USER, gid: USER })
   expect(waiting(all)).toEqual([])
