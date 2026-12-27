@@ -5,7 +5,7 @@
  */
 import "../core-install.ts"
 import type { FirstLook } from "../../store/disk/disk-file.ts"
-import { lostSince } from "../../store/disk/disk-hold.ts"
+import { isStopped, lostSince } from "../../store/disk/disk-hold.ts"
 import { runDisk } from "../../store/disk/disk-loop.ts"
 import { holdLife } from "../../store/disk/disk-watch.ts"
 import { FileInMemory } from "../../store/disk/memory-file.ts"
@@ -67,6 +67,7 @@ async function serveVolume(
   const { file: opened, giveBack } = await openOwn(look)(name, patience, tellStage)
   await going.promise
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
+  opened.isStopped = () => isStopped(w)
   const tellMoved = progressTeller(w, () => post({ moved: true }))
   const file = new ToldFile(opened, tellMoved)
   const started = performance.now()
