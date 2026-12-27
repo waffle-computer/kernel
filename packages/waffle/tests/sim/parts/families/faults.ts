@@ -70,5 +70,25 @@ export const faults = [
     "",
   ),
   fault("continued-child-reported-as-exited", Rule.RESUME, KERNEL, " : CONTINUED\n", " : 0\n"),
+  // A child that ends between the answer and this look wakes nobody.
+  fault(
+    "looks-at-its-wake-word-after-the-answer",
+    ThreadProperty.PROGRESS,
+    KERNEL,
+    "    if (!waited) return this.change(this, this.waitLocked, slot, which, id, hang, out, keep, events)\n",
+    `    if (!waited) {
+      const answer = this.change(this, this.waitLocked, slot, which, id, hang, out, keep, events)
+      return answer === WOULD_BLOCK ? this.block(slot) : answer
+    }
+`,
+  ),
+  // When the Worker ends in the same change, all but this is undone, and nobody tells the parent.
+  fault(
+    "over-without-a-note",
+    Rule.NEWS,
+    KERNEL,
+    "      this.set(row + P.State, ProcState.Zombie)\n",
+    "      words[row + P.State] = ProcState.Zombie\n",
+  ),
   fault("exit-keeps-its-memory", Rule.LEFT, KERNEL, "    this.freeMemoryOf(slot)\n", ""),
 ]

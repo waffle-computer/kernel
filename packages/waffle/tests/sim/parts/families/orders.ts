@@ -20,7 +20,7 @@ const one: Family = {
   before: 0,
   delay: 0,
 }
-const lost = { ...one, how: How.LOST, orphan: true }
+const lost = { ...one, how: How.LOST, orphan: true, news: News.HANDLE }
 const stopped = { ...one, how: How.STOP }
 const threads = { ...one, how: How.THREAD }
 const putsOff = { ...threads, putsOff: true }

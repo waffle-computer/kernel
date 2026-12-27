@@ -46,5 +46,22 @@ export const familyFaults = [
     "Some(status_of(news, signal))",
     "Some(if event == wait_event::CONTINUED { Status::NONE } else { status_of(news, signal) })",
   ),
+  fault(
+    "looks-at-its-wake-word-after-the-answer",
+    ThreadProperty.PROGRESS,
+    ENDS,
+    "    reply.at(1).put(value as i32);\n",
+    `    let is_over = answer.number() != abi::layout::answer::NOT_YET;
+    let seen = if is_over { value as i32 } else { me.slot.row().wake().load() as i32 };
+    reply.at(1).put(seen);
+`,
+  ),
+  fault(
+    "over-without-a-note",
+    Rule.NEWS,
+    ENDS,
+    "        me.set(row.state(), ProcessState::Zombie);\n",
+    "        row.state().without_lock().put(ProcessState::Zombie);\n",
+  ),
   fault("exit-keeps-its-memory", Rule.LEFT, ENDS, "    free_memory(me, slot);\n", ""),
 ]

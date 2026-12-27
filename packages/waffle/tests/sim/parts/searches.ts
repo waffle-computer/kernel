@@ -73,12 +73,11 @@ export const ALSO_IN_ORDERS = {
 } as const
 export const ONLY_IN_ORDERS = {
   "last-thread-blocks-an-earlier-signal": "families-last-thread",
-  "ignored-child-still-waitable": "families-after-exit",
-  "parent-never-woken": "families-at-wait",
-  "blocked-process-signal-dropped": "families-last-thread",
   "signal-stays-with-a-thread-that-leaves": "families-signal-wait",
   "continued-child-reported-as-exited": "families-at-wait",
   "wait-ignores-the-pid": "families-after-exit",
+  "looks-at-its-wake-word-after-the-answer": "families-before-sleep",
+  "over-without-a-note": "families-every-end-of-exit",
   "only-the-first-thread-looks-at-a-signal-for-all": "every-turn-of-a-mask-change",
   "let-in-without-a-look-for-signals": "every-turn-of-a-mask-change",
   "called-before-the-word-changes": "every-turn-of-a-mask-change",
