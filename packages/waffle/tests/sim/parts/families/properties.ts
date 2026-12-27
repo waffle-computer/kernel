@@ -22,6 +22,7 @@ export const Moment = {
 } as const
 
 export const Order = {
+  INHERITED: "families.asleep-when-it-inherits-an-ended-child",
   BETWEEN: "families.ended-between-check-and-sleep",
   MASK: "families.mask-during-send",
   LEAVING: "families.sent-during-thread-exit",
