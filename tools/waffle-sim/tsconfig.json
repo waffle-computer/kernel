@@ -6,9 +6,5 @@
     "noImplicitOverride": true,
     "typeRoots": ["../../packages/waffle/node_modules/@types"]
   },
-  "include": [
-    "**/*.ts",
-    "../../packages/waffle/tests/sim/**/*.ts",
-    "../../packages/waffle/tests/webassembly-module.ts"
-  ]
+  "include": ["**/*.ts", "../../packages/waffle/tests/sim/**/*.ts"]
 }

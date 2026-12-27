@@ -7,6 +7,17 @@ import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
 import { loadModules, modulesFrom } from "../../../kernel/core/load.ts"
 import type { Areas } from "../../../kernel/core/tables.ts"
 
+/**
+ * For the libraries a compiled module has no members, so the bytes of a file could stand in its place. This is in every engine, and
+ * bytes have another text there. Only types: nothing of it runs, and an app that uses the package doesn't get it.
+ */
+declare global {
+  namespace WebAssembly {
+    interface Module {
+      readonly [Symbol.toStringTag]: "WebAssembly.Module"
+    }
+  }
+}
 export const Core = {
   TYPESCRIPT: "typescript",
   RUST: "rust",
