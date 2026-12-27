@@ -19,6 +19,7 @@ import type { Kernel } from "../core-ts/combined/kernel/kernel.ts"
 import { Errno, P, PAGE_OWNER, PROC_BASE } from "../core-ts/combined/kernel/layout.ts"
 import { type Stat, Time } from "../core-ts/files/src/store.ts"
 import { AREA, ASKED, ROOM } from "./area.ts"
+import { OUTSIDE } from "../core-ts/files/src/shared/lookup.ts"
 import type { Filling } from "../core-ts/combined/unfinished.ts"
 import { Errno as VfsErrno, VfsErrnoError } from "../../vfs/errno.ts"
 import { type CoreModules, type Imports, offeredBy, RustCore } from "./core.ts"
@@ -462,11 +463,14 @@ export class PageCore {
       ? new Error("the page has the lock already")
       : noCore(this.trouble)
   }
-  /** The answer of a call that nothing else can make. Without one it is why there is none: no core, or no room for the page's process. */
+  /**
+   * The answer of a call that nothing else can make. Without one it is why there is none: no core, no room for the page's process, or
+   * the path is in a folder of the computer.
+   */
   sure(answer: number | undefined): number {
     if (answer !== undefined) return answer
     if (!this.ready) throw this.missing()
-    return -Errno.AGAIN
+    return this.itself === undefined ? -Errno.AGAIN : OUTSIDE
   }
   /** The page's own process, for calls that name one. Otherwise as `sure`: it throws, or it is below 0 for a moment. */
   private get self(): number {
@@ -487,7 +491,8 @@ export class PageCore {
     if (self < 0) return self
     this.say(beside)
     const answer = call(this.needed)
-    return answer === Answer.NEEDS ? this.askFor(self) : answer
+    if (answer === Answer.NEEDS) return this.askFor(self)
+    return this.sure(answer === Answer.NOT_HERE ? undefined : answer)
   }
   private asDisk(process: number, answer: number): number {
     if (answer !== Answer.NEEDS) return answer
@@ -495,15 +500,16 @@ export class PageCore {
     return BLOCK
   }
   /**
-   * What is at a path, all at one moment, see `facts.ts`. `BLOCK` while the disk has to bring names, and `undefined` when there is no
-   * core or no process. An errno is below 0.
+   * What is at a path, all at one moment, see `facts.ts`. `BLOCK` while the disk has to bring names, and `undefined` when nothing can
+   * tell it, for `sure`. An errno is below 0.
    */
   look(slot: number, path: string, beside: Beside, wants?: FactsText): Facts | number | undefined {
     const process = this.prepared(slot, beside)
     if (process === undefined) return undefined
     const { core } = this.instance!
     const facts = factsAt(core, core.caller(process), path, wants)
-    return facts === Answer.NEEDS ? this.askFor(process) : facts
+    if (facts === Answer.NEEDS) return this.askFor(process)
+    return facts === Answer.NOT_HERE ? undefined : facts
   }
   private current(): Instance | undefined {
     if (this.kernel.mutex.held()) return undefined

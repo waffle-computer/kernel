@@ -6,7 +6,7 @@ import { type FilesInRust, orAgain } from "./files-in-rust.ts"
 import { FactsText } from "./facts.ts"
 import type { Patient, Refused } from "./lists-in-rust.ts"
 import type { Beside, PageCore } from "./page.ts"
-import { ActsAs, Answer, PathHow } from "./shared-numbers.ts"
+import { ActsAs, PathHow } from "./shared-numbers.ts"
 
 /** A mounted volume, and the row of the directory that its place shows. It keeps that row for as long as it is mounted. */
 export interface Root {
@@ -75,7 +75,7 @@ export class MountsInRust {
       place = facts.text
       const asSeen: Beside = { acts: ActsAs.Itself, expected: stat }
       const all = mode | flagsOf(wanted)
-      return orAgain(this.changed(asSeen, (core) => core.tryMount(place, all, limit)))
+      return orAgain(this.core.needing(asSeen, (core) => core.tryMount(place, all, limit)))
     })
     return volume < 0 ? { path: name, errno: volume } : { place, volume }
   }
@@ -88,17 +88,12 @@ export class MountsInRust {
       if (facts === undefined || typeof facts === "number") return this.core.sure(facts)
       place = facts.text
       const asSeen: Beside = { acts: ActsAs.Itself, from: row, expected: facts.stat }
-      return orAgain(this.changed(asSeen, (core) => core.tryUnmount(HERE)))
+      return orAgain(this.core.needing(asSeen, (core) => core.tryUnmount(HERE)))
     })
     return { place, errno }
   }
   /** Frees the files of volumes that are gone. When the lock is taken, the next try goes on where this one was. */
   async free(files: Patient): Promise<void> {
     await files.patient(() => this.core.needed.sweep() ?? 0)
-  }
-  /** A place where only the computer's own folders are is for no volume. */
-  private changed(beside: Beside, call: Parameters<PageCore["needing"]>[1]): number {
-    const answer = this.core.needing(beside, call)
-    return answer === Answer.NOT_HERE ? -Errno.NOTSUP : answer
   }
 }
