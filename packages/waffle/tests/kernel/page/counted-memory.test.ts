@@ -2,7 +2,10 @@
 import { expect, test } from "bun:test"
 import { CountedMemory } from "../../../kernel/page/counted-memory.ts"
 import { PageAllowance } from "../../../kernel/page/page-allowance.ts"
-import { SharedAllowance } from "../../../kernel/worker/instances/shared-allowance.ts"
+import {
+  makeAllowance,
+  SharedAllowance,
+} from "../../../kernel/worker/instances/shared-allowance.ts"
 import {
   bytes,
   declareSharedMemoryPlatform,
@@ -61,9 +64,10 @@ function leftOf(allowance: SharedAllowance): number {
   return left
 }
 const PAGE = 65536
+/** What the allowance itself takes, which is less than a page. */
+const OWN = makeAllowance().byteLength
 test("Workers may take what is left of the page's limit, and it counts once", () => {
-  // The words themselves take less than a page.
-  const { ledger, counted } = countedOn(atMost(100 * PAGE + 8))
+  const { ledger, counted } = countedOn(atMost(100 * PAGE + OWN))
   const page = new PageAllowance(counted)
   const worker = new SharedAllowance(page.words)
   expect(leftOf(worker)).toBe(100)
@@ -74,7 +78,7 @@ test("Workers may take what is left of the page's limit, and it counts once", ()
   expect(worker.take(20)).toBe(true)
   page.count(30)
   expect(leftOf(worker)).toBe(50)
-  expect(reserved(ledger)).toBe(30 * PAGE + 8)
+  expect(reserved(ledger)).toBe(30 * PAGE + OWN)
   // Something else is made and goes again.
   const back = counted.add(10 * PAGE + 1)
   expect(leftOf(worker)).toBe(39)
@@ -89,7 +93,7 @@ test("Workers may take what is left of the page's limit, and it counts once", ()
   expect(leftOf(worker)).toBe(0)
 })
 test("once a runtime is over its limit follows nothing any more, and the next one has all of it", () => {
-  const platform = atMost(100 * PAGE + 8)
+  const platform = atMost(100 * PAGE + OWN)
   const { ledger, counted } = countedOn(platform)
   const before = new PageAllowance(counted)
   const worker = new SharedAllowance(before.words)
@@ -104,6 +108,21 @@ test("once a runtime is over its limit follows nothing any more, and the next on
   next.add(30 * PAGE)
   expect(before.words.slice()).toEqual(said)
   expect(() => before.count(1)).toThrow("given back")
+})
+test("what a Worker kept for forks comes back once it is lost", () => {
+  const page = new PageAllowance(countedOn(atMost(100 * PAGE + OWN)).counted)
+  const worker = new SharedAllowance(page.words)
+  expect(worker.keep(3, 40, 10)).toBe(true)
+  expect(worker.keep(3, 20, 5)).toBe(true)
+  expect(worker.keep(4, 30, 7)).toBe(true)
+  expect(worker.keep(4, 11, 1)).toBe(false)
+  expect([worker.kept, leftOf(worker)]).toEqual([22, 10])
+  worker.keepNoMore(3, 20, 5)
+  expect([worker.kept, leftOf(worker)]).toEqual([17, 30])
+  page.lose(3)
+  expect([worker.kept, leftOf(worker)]).toEqual([7, 70])
+  page.lose(3)
+  expect([worker.kept, leftOf(worker)]).toEqual([7, 70])
 })
 test("a page without a limit gives all that they ask for", () => {
   for (const counted of [undefined, countedOn().counted]) {

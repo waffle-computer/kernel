@@ -15,7 +15,7 @@ import {
   SharedMemoryAdmissionError,
 } from "../../../../../memory/reservations.ts"
 import { prepared } from "../catalog/cases.ts"
-import { type PageCase, Place, sleep } from "../case.ts"
+import { ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
 
 const LOOKS = 500
 const LOOK_MS = 10
@@ -79,6 +79,21 @@ async function fillsRoom(empty: number, room: number): Promise<readonly unknown[
   try {
     await own.runtime.filesystem.ready()
     return [await runThreads(own, "large-threads"), await reaches(own, empty + room)]
+  } finally {
+    await own.runtime.dispose()
+    await reaches(own, 0)
+  }
+}
+/** How `forking-threads` ends and what it says on a page with room for so many memories of programs with threads. */
+async function forks(place: Place, memories: number, args: readonly string[]) {
+  const limit = (await emptySystem(place)) + memories * THREADS_BYTES
+  const own = new Place({ sharedMemory: atMost(limit) })
+  try {
+    await own.runtime.filesystem.ready()
+    await installPrograms(own.runtime, [await prepared("forking-threads")])
+    const run = await own.runtime.run("/usr/bin/forking-threads", args, { env: ENV })
+    const lines = textOf(run.stdout.bytes).trim().split("\n")
+    return [run.exit?.status, ...lines]
   } finally {
     await own.runtime.dispose()
     await reaches(own, 0)
@@ -149,6 +164,23 @@ export const observeCases: readonly PageCase[] = [
         first: await fillsRoom(empty, LARGE_FIRST_BYTES),
       }
     },
+  },
+  {
+    name: "a program with threads hears that there is no memory for a fork, and can start others all the same",
+    right: [
+      0,
+      "waits: 0, then ENOMEM",
+      "starts: 0, then ENOMEM",
+      "spawns: 3",
+      "borrows: 3",
+      "it goes on",
+    ],
+    got: (place) => forks(place, 1, ["3", "waits", "starts", "spawns", "borrows"]),
+  },
+  {
+    name: "with room for one more it forks again and again",
+    right: [0, "starts: 50", "waits: 50", "starts: 50", "it goes on"],
+    got: (place) => forks(place, 2, ["50", "starts", "waits", "starts"]),
   },
   {
     name: "a system that is too large for the limit doesn't start, and says why",

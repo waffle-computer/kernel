@@ -48,6 +48,8 @@ const ONLY_IN_PAGE: readonly string[] = [
   "observe: a page with a limit hears what still fits",
   "observe: a program that begins with more than the limit has room for is refused, and others run",
   "observe: a program that begins with more than others counts with all that it may have, or with less",
+  "observe: a program with threads hears that there is no memory for a fork, and can start others all the same",
+  "observe: with room for one more it forks again and again",
   "mounts: what is saved comes back, and files in memory do not",
   "mounts: /tmp is on the saved disk, and empty at each start",
   "mounts: a tab that takes a volume over finds an empty /tmp",

@@ -975,7 +975,8 @@ export class SuspendHost extends Host {
     // The child keeps computing: the parent does not have to share a Worker with it. One that has reserved an instance here stays,
     // because there may be none for it elsewhere.
     const mayLeave = childGoesOn && lenders.length === 0 && !this.room.has(lender.proc)
-    if (mayLeave && this.sendCaptured(image.program, lender, false)) return
+    const send = (): boolean => this.sendCaptured(image.program, lender, false)
+    if (mayLeave && this.room.sends(lender, image, send)) return
     queueMicrotask(() => this.moveIn(image.program, lenders.concat(lender)))
   }
   /** The last of `lenders` that lives gets an instance, and the others wait behind it. One for which there is none ends. */

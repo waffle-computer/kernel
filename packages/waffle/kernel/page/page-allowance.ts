@@ -9,16 +9,17 @@ import type { CountedMemory } from "./counted-memory.ts"
 
 export class PageAllowance {
   readonly words = makeAllowance()
+  private readonly shared = new SharedAllowance(this.words)
   /** What Workers have told of, in pages. */
   private told = 0
 
   /** Throws when not even the words of it fit. */
   constructor(private readonly counted: CountedMemory | undefined) {
     counted?.add(this.words.byteLength)
-    this.follow(new SharedAllowance(this.words))
+    this.follow()
   }
-  private follow(shared: SharedAllowance): void {
-    const { counted } = this
+  private follow(): void {
+    const { counted, shared } = this
     const limit = counted ? runtimeBudgetBytes(counted.ledger) : null
     if (!counted || limit === null) return shared.allow(UNLIMITED)
     const listen = reservationUpdates(counted.ledger)
@@ -28,5 +29,9 @@ export class PageAllowance {
   count(pages: number): void {
     this.told += pages
     this.counted?.add(pages * PAGE_BYTES)
+  }
+  /** `worker` is gone, and with it all processes for which it kept some. */
+  lose(worker: number): void {
+    this.shared.lose(worker)
   }
 }

@@ -4,6 +4,7 @@ import { Making } from "../../../kernel/core/making.ts"
 import { makeLane } from "../../../kernel/lane/layout.ts"
 import { OtherBuild, OtherLocks } from "../../../kernel/page/needs-reload.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
+import { SharedAllowance } from "../../../kernel/worker/instances/shared-allowance.ts"
 import type { Locks } from "../../../store/disk/web-locks.ts"
 import { HOME, LANES, P, ProcState } from "../core.ts"
 import { holderOf, LockKeeper } from "../lock-keeper.ts"
@@ -110,6 +111,15 @@ test("a Worker that ends with the kernel's lock in its hand gives it back, and i
   expect(system.kernel.proc(slot, P.State)).not.toBe(ProcState.Running)
   expect(await system.audit()).toEqual([])
   expect(failures).toEqual([lost(SECOND)])
+})
+test("what it kept for forks of programs with threads is free again", async () => {
+  await boot()
+  const allowance = new SharedAllowance(workers[SECOND]!.allowance!)
+  expect(allowance.keep(HOME, 30, 7)).toBe(true)
+  expect(allowance.keep(SECOND, 40, 10)).toBe(true)
+  workers[SECOND]!.vanish()
+  await until(() => allowance.kept !== 17)
+  expect(allowance.kept).toBe(7)
 })
 test("the Worker that answers lanes is started again when the browser ends it", async () => {
   await boot({ withLanes: true })

@@ -565,7 +565,7 @@ export abstract class Host implements Lifecycle {
   private returnMemory(image: Image, p: Task): void {
     if (image.number === NONE) return
     const lender = image.lenders.at(-1)
-    if (lender) this.kernel.passMemory(p.home, lender.proc.home)
+    if (lender) this.room.passMemory(p, lender.proc)
     else this.kernel.releaseMemory(p.slot)
   }
 
@@ -662,7 +662,7 @@ export abstract class Host implements Lifecycle {
   /** It was killed while its child had its instance. What it had goes to the nearest of `lenders`, which wait behind it. */
   protected bury(lender: Snapshot, lenders: Snapshot[]): void {
     const next = lenders.at(-1)
-    if (next) this.kernel.passMemory(lender.proc.home, next.proc.home)
+    if (next) this.room.inherit(lender.proc, next.proc)
     // Of a `vfork` parent only the stack is saved. The rest of its memory is what was saved of this child.
     if (next?.shared && !lender.shared) lenders[lenders.length - 1] = this.inherited(lender, next)
     else this.release(lender)
@@ -843,23 +843,35 @@ export abstract class Host implements Lifecycle {
     const { program } = image
     const child = this.child(parent, slot)
     parent.forkResult = child.pid
-    // A parent that has reserved an instance here goes on in that. There may be none for its child elsewhere.
+    // A parent that has reserved an instance here goes on in that. There may be none for its child elsewhere, and nobody could
+    // tell it. So it leaves only when there is room for one more than it needs, which somebody else may take before it is there.
     if (
       !saved.shared &&
       !this.room.has(parent) &&
       this.mayQueue(parent, program, resumeJob(program)) &&
+      this.room.hasRoomFor(image, 2) &&
       this.sendCaptured(program, { ...saved, proc: child }, true)
     ) {
       this.room.drop(parent)
       return rewind(image, saved.arena, parent.entry, this.entrance)
     }
-    if (image.number !== NONE) this.kernel.passMemory(parent.home, slot)
+    if (!this.room.lendMemory(saved, child, image)) {
+      this.undo(child)
+      this.release(saved)
+      return this.forkFailed(image, parent, -ENOMEM)
+    }
     parent.image = undefined
     parent.lentIn = this.counters.turns
     parent.waitsBelow = 0
     image.lenders.push(saved)
     this.occupy(image, child)
     rewind(image, saved.arena, child.entry, this.entrance)
+  }
+  /** There is no room for the fork that has made `child`, and its parent hears that instead. */
+  private undo(child: Task): void {
+    child.over = signaled(Signal.KILL)
+    this.kernel.forgetChild(child.slot)
+    this.finish(child)
   }
   private forkFailed(image: Image, parent: Task, result: number): void {
     this.room.drop(parent)
@@ -888,9 +900,7 @@ export abstract class Host implements Lifecycle {
     const { program } = image
     const copy = this.room.take(parent, program, pages) ?? this.room.toCopy(child, program, pages)
     if (!copy) {
-      child.over = signaled(Signal.KILL)
-      this.kernel.forgetChild(slot)
-      this.finish(child)
+      this.undo(child)
       return undefined
     }
     copyMemory(image, copy, pages)
@@ -1066,7 +1076,7 @@ export abstract class Host implements Lifecycle {
     const isInImage = program.id !== NONE && program.id < this.image.entries.length
     if (program.module || program.failure || !isInImage) return false
     // How much memory it needs is known only then, and nobody could tell it that there is none.
-    if (!this.room.isAmple) return false
+    if (!this.room.isAmpleFor(p)) return false
     if (this.kernel.hasThreads(p.slot) || !p.image || p.image.lenders.length === 0) return false
     return this.compilesLater(this.image.bytesOf(program.id))
   }

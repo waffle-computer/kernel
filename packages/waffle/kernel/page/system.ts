@@ -747,6 +747,7 @@ export class System {
     const target = { worker, number, gone: whenReleased(this.locks, lockName) }
     const burial = await (mark ? this.undertaker.condemn(target) : this.undertaker.find(target))
     // Not when something failed: then nobody knows what the Worker still does, and its number stays out of use.
+    this.allowance.lose(number)
     this.burying.delete(number)
     this.lockNames.delete(lockName)
     this.startMissing()

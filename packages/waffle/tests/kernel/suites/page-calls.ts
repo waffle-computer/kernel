@@ -23,6 +23,7 @@ const BROUGHT: readonly Guest[] = [
   { ...tool, isUnprepared: true },
   { ...tool, name: "prepared" },
   guestOf(join(API, "catalog/forks.c")),
+  guestOf(join(API, "catalog/forking-threads.c")),
   threads,
   { ...threads, name: "strange-threads", isUnprepared: true },
   // It begins with 512 MiB and may have 1 GiB.
