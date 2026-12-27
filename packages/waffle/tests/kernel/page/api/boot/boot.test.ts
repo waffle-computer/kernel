@@ -91,3 +91,16 @@ test("wrong options are refused, and the runtime can still boot", async () => {
   expect(await (await runtime.boot(INIT)).result).toMatchObject({ kind: "init-exited" })
   await runtime.dispose()
 })
+test("a foreign graphics session leaves process number 1 free for a later boot", async () => {
+  const { runtime, started } = makeRuntime({ [INIT]: async () => 0 })
+  try {
+    const graphics = { revoke() {} }
+    expect(await messageOf(runtime.boot(INIT, { graphics }))).toBe("Foreign graphics session")
+    expect(started).toEqual([])
+    const system = await runtime.boot(INIT)
+    expect(await system.result).toMatchObject({ kind: "init-exited", exit: { code: 0 } })
+    expect(started).toEqual([INIT])
+  } finally {
+    await runtime.dispose()
+  }
+})
