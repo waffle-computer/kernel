@@ -19,18 +19,18 @@
 use crate::asks::{identity, is_same, source_of};
 use crate::calls::{Caller, begin};
 use crate::files::open_row;
-use crate::inodes::{dirty_inode, lacks_room, no_room};
+use crate::inodes::{dirty_inode, is_kept, lacks_room, no_room};
 use crate::long_writes::{
-    Hanging, Part, Stopped, free_all, give_back, most_pages, pages_to_leave, take_empty,
+    Hanging, Part, free_all, give_back, most_pages, pages_to_leave, take_empty,
 };
 use crate::needs::Need;
-use crate::pages::{Halt, Spared, one_step, pages_of, pages_of_step, place_of};
-use crate::writes::forget_source;
+use crate::pages::{Halt, MAPS_OF_A_STEP, Spared, pages_of, pages_of_step, place_of, small_step};
+use crate::writes::{Stopped, forget_source};
 use abi::layout::Errno;
 use abi::{Answer, Refusal, Small};
 use ground::bytes::Bytes;
 use ground::edit::{Edit, edit};
-use ground::held_pages::{Unused, first_held};
+use ground::held_pages::{Unused, Wanted, first_held};
 use ground::host;
 use ground::ids::{InodeId, Owner, ProgramId};
 use ground::lock::Outside;
@@ -122,16 +122,7 @@ pub extern "C" fn take_to_fill(
 fn take(outside: &mut Outside, me: Caller, filling: Filling) -> Result<Count, Refusal> {
     // Those of an earlier step that has waited for something.
     give_back(outside, me.worker)?;
-    let mut most = most_pages();
-    let bytes = loop {
-        match take_pages(outside, me.worker, filling, most) {
-            // There may be enough for a shorter step, and the next one finds more.
-            Err(Refusal::Needs | Refusal::Errno(Errno::ENOSPC)) if most > one_step() => {
-                most = one_step();
-            }
-            taken => break taken?,
-        }
-    };
+    let bytes = take_pages(outside, me.worker, filling)?;
     if bytes == 0 {
         return Ok(OVER);
     }
@@ -143,14 +134,9 @@ fn take(outside: &mut Outside, me: Caller, filling: Filling) -> Result<Count, Re
     wanted.program().put(None);
     Ok(Count(bytes))
 }
-/// Up to `most` pages. Answers how many bytes go there.
+/// As many pages as there are for one step. Answers how many bytes go there.
 #[inline(always)]
-fn take_pages(
-    outside: &mut Outside,
-    worker: Owner,
-    filling: Filling,
-    most: u32,
-) -> Result<u32, Refusal> {
+fn take_pages(outside: &mut Outside, worker: Owner, filling: Filling) -> Result<u32, Refusal> {
     edit(outside, worker, |edit| {
         let Some((inode, _)) = filling.waiting() else {
             return Ok(0);
@@ -158,7 +144,9 @@ fn take_pages(
         filling.check_prefix(inode)?;
         let row = inode.row();
         let (size, volume) = (row.size().get(), row.volume().get());
-        let count = pages_of(size).saturating_sub(filling.first).min(most);
+        let count = pages_of(size)
+            .saturating_sub(filling.first)
+            .min(most_pages());
         if count == 0 {
             // It is as long as before the first step, unless it waits for something else by now.
             if size == 0.0 {
@@ -169,7 +157,16 @@ fn take_pages(
         if lacks_room(volume) {
             return Err(no_room(edit, volume, 0));
         }
-        let first = take_empty(edit, volume, count, pages_to_leave(edit, volume, count))
+        let wanted = Wanted {
+            count,
+            // Nobody can use a part of the contents, so also without a disk it doesn't take the last pages for one.
+            least: count.min(small_step()),
+            may_be_on_list: is_kept(volume),
+            left: pages_to_leave(edit, volume, count),
+            // The map may be whole already. Unlike a long write this can't tell that it has asked for room before.
+            may_take: MAPS_OF_A_STEP,
+        };
+        let (first, count) = take_empty(edit, volume, wanted)
             .ok_or_else(|| no_room(edit, volume, pages_of_step(volume)))?;
         first.begin_copy(worker.area(), 0);
         let from = filling.first as f64 * PAGE_BYTES as f64;

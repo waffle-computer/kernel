@@ -6,7 +6,7 @@ import { type CoreModules, type Imports, type RustCore } from "../../../kernel/c
 import type { BytesOf } from "../../../kernel/core/source.ts"
 import { makePart } from "../../../kernel/core/making-in-rust.ts"
 import { type Order, partsOf } from "../../../kernel/core/making.ts"
-import { compileCore } from "../../../kernel/core/load.ts"
+import { compileCore, modulesFrom } from "../../../kernel/core/load.ts"
 import { newTables, type Tables } from "../../../kernel/core/tables.ts"
 import type { Waits } from "../../../kernel/core/waits.ts"
 import {
@@ -23,7 +23,7 @@ import {
 import { answering, SteppedFiles } from "../world.ts"
 import { AREAS, buildOf, Core, coreNamed } from "./builds.ts"
 import { CheckedCore, type Tally, TimedCore } from "./checked.ts"
-import { type Sim, transparent } from "./sim.ts"
+import { move, type Sim, transparent } from "./sim.ts"
 
 /** The imports that a program would have, by the names of the contract. */
 const IMPORTS = {
@@ -58,7 +58,7 @@ export const COUNTS = [G.LocksRecovered, G.UpdatesUndone, G.WordsUndone] as cons
 export async function chooseCore(chosen: string | undefined, bytesOf: BytesOf): Promise<void> {
   const core = coreNamed(chosen)
   if (core === Core.TYPESCRIPT) return void Object.assign(answering, unchosen, { isChosen: true })
-  const modules = await compileCore(buildOf(core, bytesOf))
+  const modules = await compileCore(modulesFrom(buildOf(core, bytesOf)))
   const isStepped = core !== Core.RUST
   answering.isStepped = isStepped
   answering.isRepaired = true
@@ -139,23 +139,29 @@ function stoppable(all: CoreModules, calls: CombinedCalls, step: () => void): Si
     if (address >> 2 === lock && words[lock] === 0 && files instanceof SteppedFiles)
       files.beforeLock()
   }
-  /** A Worker may also end when a part of the bytes is there. The module then moves all of them, those too. */
   const bytes = new Uint8Array(tables.buffer)
+  /** A Worker may also end when a part of the bytes is there. */
   const copy = (site: number, to: number, from: number, length: number): void => {
     look?.(site, to)
     step()
     const half = length >>> 1
-    // Where the two places overlap, the module would find bytes that have moved already.
-    const before = Math.abs(to - from) < length ? bytes.slice(to, to + half) : undefined
-    bytes.copyWithin(to, from, from + half)
+    const first = (): void => move(bytes, to, from, half)
+    const second = (): void => move(bytes, to + half, from + half, length - half)
+    // Where it goes up and overlaps, the first half would overwrite what the second one still has to move.
+    const isUpwards = to > from && to < from + length
+    const [one, other] = isUpwards ? [second, first] : [first, second]
+    one()
     step()
-    if (before) bytes.set(before, to)
+    other()
   }
   const fill = (site: number, to: number, value: number, length: number): void => {
     look?.(site, to)
     step()
-    bytes.fill(value, to, to + (length >>> 1))
+    const half = length >>> 1
+    const target = new Uint8Array(tables.buffer, to, length)
+    target.fill(value, 0, half)
     step()
+    target.fill(value, half)
   }
   return { ...transparent(tables, step), pause, copy, fill }
 }

@@ -439,6 +439,14 @@ export class PageCore {
   get ready(): RustCore | undefined {
     return this.current()?.core
   }
+  /** Makes what the first call would have to wait for. That uses nothing of the store, so there need not be one yet. */
+  makeReady(): void {
+    try {
+      this.instance ??= this.begin()
+    } catch {
+      // Nobody needs it yet, and a start that ends before never does. The first call tries again, and says why it fails.
+    }
+  }
   private current(): Instance | undefined {
     if (this.kernel.mutex.held()) return undefined
     return this.instance ?? this.start()
@@ -481,7 +489,7 @@ export class PageCore {
   }
   /**
    * Writes as many bytes at `place` as one change can, and answers how many. Nobody has the lock while the page copies them.
-   * `undefined` also when there are too few free pages, or when the disk has to make room first. Smaller writes ask it to.
+   * `undefined` also when the disk has to make room first. Smaller writes ask it to.
    */
   writeLong(
     slot: number,

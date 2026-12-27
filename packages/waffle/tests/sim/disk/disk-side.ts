@@ -16,13 +16,14 @@ import {
 } from "../../kernel/core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { HandleLost } from "../../../store/disk/disk-file.ts"
-import { fileState, letGo, lostSince, takeBack } from "../../../store/disk/disk-hold.ts"
+import { fileState, forgetLoss, letGo, lostSince, takeBack } from "../../../store/disk/disk-hold.ts"
 import { runDisk, type DiskSleep, type OpenFile } from "../../../store/disk/disk-loop.ts"
 import type { Emptied } from "../../../store/disk/emptied.ts"
 import { readInode } from "../../../store/disk/index.ts"
 import { rescueLater, rescueVolume } from "../../../store/disk/rescue.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import type { Answering, Tables } from "./calls.ts"
+import { dateOf } from "./states.ts"
 
 /** The number by which the lock knows the disk Worker. */
 const DISK = DISK_OWNER + 1
@@ -33,7 +34,6 @@ export interface Clock {
   /** How far the date is from where it was when the volume was made, beyond the time that has passed. */
   ahead: number
 }
-const FIRST_DATE = Date.UTC(2026, 0, 1)
 /** Time that has passed in timers. The clock of the programs does not know it. */
 const waited = performance.now.bind(performance)
 
@@ -94,6 +94,10 @@ function open({ memory, at }: Tables, { file, isRescue, isLater }: MountOptions)
 
 export class DiskSide implements Answering {
   readonly saysAllIsThere: boolean
+  /** Since when saved changes are missing or may be, as the page has heard with the mount or later. */
+  lostSince: number | undefined
+  /** It hears that later. */
+  onDoubt = (): void => {}
   /** True while the disk Worker is at work, so that a call cannot wait for it. */
   private isBusy = false
   protected readonly disk: SharedDisk
@@ -108,12 +112,17 @@ export class DiskSide implements Answering {
     const { file, checkpointAt, clock } = options
     this.file = file
     performance.now = () => clock.now + waited()
-    Date.now = () => Math.floor(FIRST_DATE + clock.now + clock.ahead)
+    Date.now = () => dateOf(clock)
     const { disk, saysAllIsThere } = open(tables, options)
     this.disk = disk
     this.saysAllIsThere = saysAllIsThere
     this.w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
     disk.checkpointAt = checkpointAt
+    this.lostSince = lostSince(this.w)
+    disk.onDoubt = () => {
+      this.lostSince = lostSince(this.w)
+      this.onDoubt()
+    }
   }
 
   /** Closed for another tab. */
@@ -125,6 +134,9 @@ export class DiskSide implements Answering {
   }
   takeBack(): void {
     takeBack(this.w)
+  }
+  forgetLoss(): void {
+    forgetLoss(this.w)
   }
   /** Asked for again, asleep, and still said to be closed. */
   get isStuck(): boolean {
@@ -150,10 +162,6 @@ export class DiskSide implements Answering {
     return this.disk.checkpoints
   }
 
-  /** The page hears that saved changes are missing, and since when. */
-  get lostSince(): number | undefined {
-    return lostSince(this.w)
-  }
   /** Commits after a gap that can still be read, by their numbers. */
   get later(): readonly number[] {
     return this.disk.loss?.later.groups.map(({ number }) => number) ?? []

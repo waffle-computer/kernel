@@ -1,6 +1,7 @@
 /**
  * The page tells a Worker to stop, and that one still wins the lock once more, while somebody else waits for the lock. What goes
- * wrong there needs each of the three before one certain access, and hardly any seed brings that about.
+ * wrong there needs each of the three before one certain access, and hardly any seed brings that about. In `LeavesForGood` at the end
+ * the Worker is alone.
  */
 import { type Case, Op } from "../../engine.ts"
 import { Happened } from "../../threads.ts"

@@ -124,7 +124,8 @@ file:
 
 When one record is whole, the start goes on with it. Whatever the device can't read, a record or anything
 else, may be there the next time, so it never counts as damage. The start goes on without it when the rest
-leads to a whole volume, and otherwise fails with `EIO`.
+leads to a whole volume, and otherwise fails with `EIO`. When only contents of the last save are wrong, it
+goes on too: reading them fails with `EIO`, and the page is told that changes may be missing.
 
 After a power cut, only a later save or the newer record can tell that a save is missing. When the device
 can't read a place where that could be, the start looks a few more times. Then it goes on, and tells the
@@ -334,7 +335,9 @@ bring the file back. When programs need these blocks, they wait for the flushes.
 than are free, the runtime makes those flushes as soon as no program is waiting for the disk.
 
 A flush that fails is different. Nobody can tell then what reached the disk, so the runtime does not
-try again. Every later write and sync on the volume fails until it is mounted again.
+try again. Every later write and sync on the volume fails until it is mounted again. The next page that
+opens the volume sees what is there. When the last changes are missing, it
+[says so](#when-a-page-is-closed-before-everything-is-saved).
 
 In Firefox before 163, a site can't open its files for writing any more once its page was left while the
 whole device was full ([bug 2076609](https://bugzilla.mozilla.org/show_bug.cgi?id=2076609)). The files are
@@ -454,6 +457,22 @@ what a program changes once the last of these saves has begun. It is saved when 
 back. It is lost when another owner has written to the workspace by then, or when the page ends first.
 `dispose()` and `presence.leave()` say so. After a page that is simply closed or loaded again,
 [the next page is told](#when-a-page-is-closed-before-everything-is-saved).
+
+A page that is left waits up to 250 ms for its last save. Chromium may then freeze the page to keep it for a
+person who goes back, and it stops the page's Workers in the middle of whatever they do. If the save isn't
+done by then, the page gives the rest of it up: the disk Worker closes the file before its next write, and
+the workspace stays as it was before that save. The page still has the changes in its memory and saves them when
+somebody goes back to it, unless another owner has written to the workspace meanwhile. Before it is frozen, the
+page waits up to 50 ms until its lock is free, because a frozen page would keep it from a tab that waits for the
+workspace.
+
+Chromium can also freeze a tab that is only in the background. Such a tab keeps its storage and its lock. A
+save that is under way ends in the same way, and no `sync` is answered while the tab is frozen. When the
+browser lets the tab go on, the disk Worker opens the file again and saves the changes. If the tab is closed
+instead, the next owner finds the workspace as it was before that save.
+
+Without this, Chromium up to version 160 can end the whole process of a page that was frozen during a save, and with
+it the page that was opened next. One late write could also reach the file after another owner has it.
 
 A page that becomes visible while the park still saves keeps its storage. One that hides again before
 it has its storage back stops asking for it, so another tab can have it.

@@ -61,7 +61,11 @@ The suites in `packages/waffle/tests/sim/disk/` have the file store's volume, wh
 - `disk` runs programs in one or more tabs while the disk loses, tears and refuses writes. It compares
   every mount with a model. `cases.ts` has the histories that somebody wrote down. Most of them name what a
   fault or the end of a tab is to hit, such as the flush of a new tree's root record. `aims.ts` tells that
-  from the bytes, so a new kind of block has to be added there.
+  from the bytes, so a new kind of block has to be added there. What an `fsync` has called saved has to be
+  there after a power cut. `doubt.ts` has the one exception: a block that a failed flush has lost, and that the
+  device does not give any more. It may be missing when the page had heard of the doubt before that answer,
+  and until it is written again or another file has it. For a block that the same mount has written, the `fsync` has to fail instead.
+  `heard.ts` lists what programs and the page hear in those cases.
 - `disk-order` has a disk that says a flush is done and still loses it. `disk-torn` and
   `disk-torn-order` tear root records.
 - `disk-late` and its variants have one volume on such a disk, with a second power cut, an ended Worker
@@ -77,7 +81,9 @@ kernel's own presence, start, parking and end, and each disk Worker its own lock
 and the programs are missing, and what is saved is one record. The rules in `rules.ts` ask the browser's lock
 who has the volume, and never the page. Two things that Chromium before 161 does aren't there: it deletes new
 files when a page from before a clear closes its old ones, and it refuses all files when somebody asks for the
-site's folder while such an old file is still open.
+site's folder while such an old file is still open. `cases.ts` has short histories of what was wrong once and
+of planted faults. Where something has to happen within a few milliseconds, `written.ts` says how long
+everything takes and moves one step or one message, so that no history depends on a certain seed.
 
 `disk/known.ts` lists what is wrong in the volume and not repaired yet. A test fails as soon as one of those
 is gone, so that the repair takes it off the list.
@@ -183,10 +189,11 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
   rest, or the shell throws away what is there. The page looks by itself only every two seconds here, so the
   rules notice when nobody tells it of the room, apart from the known fault below. Another list lets the time
   of a `read` run out, also while keys come one by one, or are not for it yet, or when it finds them only as
-  it goes on. There somebody also stands still while they wake the reader for another reason, so whoever has
-  the next key finds nobody waiting. Or they end before they have woken it, and the page has to do that, in
-  some orders just after it has buried another Worker. In the last one the page shuts the terminal while the
-  shell has the lock and is about to throw something away, also when the last key stops the output.
+  it goes on, or just after it has taken others. There somebody also stands still while they wake the reader
+  for another reason, so whoever has the next key finds nobody waiting. Or they end before they have woken it,
+  and the page has to do that, in some orders just after it has buried another Worker. In the last one the
+  page shuts the terminal while the shell has the lock and is about to throw something away, also when the
+  last key stops the output.
 
 Some things do not happen in these suites yet:
 
@@ -291,8 +298,10 @@ stop. When the Worker says so later, it may only have a lock with which one of i
 same orders they have to find a Worker that keeps the lock, and one that takes it once more.
 
 `crates/kernel/pauses` puts a call before each access in the finished module, and `threads/wasm.ts` in the
-simulator makes a step of it. The planted faults are in `tests/sim/rust/`, in `planted.ts` and the files that
-it imports. One build has all of them, and is told with its start which one counts.
+simulator makes a step of it. For `memory.copy` and `memory.fill` the call comes instead of the instruction,
+and makes the copy in two halves, so that others may find it half done. The planted faults are in
+`tests/sim/rust/`, in `planted.ts` and the files that it imports. One build has all of them, and is told with
+its start which one counts.
 
 In a system the core in Rust may leave any call to the one in TypeScript, and no program notices, because
 both keep the same rules. Here that fails the run, whichever call it is, so these suites can't pass by
@@ -302,8 +311,8 @@ the same number means something else.
 
 A run that finds nothing says less there than the words "the core passes" would:
 
-- Nobody comes in between in the middle of `memory.copy` or `memory.fill`, and whoever ends there has done
-  all of it or nothing.
+- A copy or a fill has one place where others come in between, however long it is, and nobody ends there, as
+  with a copy in TypeScript.
 - In the suites of the lock a Worker changes two words. In `lock-lives-in-rust` some of these changes also
   close files. Most of the others come right after the same change was refused once. Functions that are there
   for tests make them. Besides that Workers open, write, empty and free files, and the page tells Workers to
@@ -534,7 +543,8 @@ Packing fails when:
   found: the packer reads only this repository's reviewed source;
 - a shipped module does more with the global `Object` than read or call `Object.name`, writes a
   member called `freeze`, or spells `Object` or `freeze` in a string. A frozen table is constant
-  only while `Object.freeze` is the built-in one.
+  only while `Object.freeze` is the built-in one. Chromium has an event called `freeze`, so
+  `target.addEventListener("freeze", …)` is fine.
 
 `prepare.ts` then builds the Node output from the rewritten files.
 

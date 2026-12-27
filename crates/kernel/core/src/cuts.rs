@@ -16,7 +16,6 @@ use ground::edit::{Edit, edit};
 use ground::host;
 use ground::ids::{InodeId, Node};
 use ground::lock::Quiet;
-use ground::tables::store::Mode;
 use ground::word::Named;
 
 /// Of a long file it takes only a part away, and answers with the number of a [`Begun`]. The same call goes on with that, until the
@@ -92,9 +91,8 @@ impl Begun {
     fn at_its_row(self) -> Option<InodeId> {
         let number = (self.0 >> Begun::FILE_BITS) as i32 & ((1 << Begun::ROW_BITS) - 1);
         let inode = InodeId::from_word(number)?;
-        // A free row still has the number of its last file.
-        let is_free = inode.row().mode().is(Mode::FREE);
-        (!is_free && Begun::of(inode) == self).then_some(inode)
+        // A free row still has the number of its last file, but nothing to cut.
+        (Begun::of(inode) == self).then_some(inode)
     }
 }
 

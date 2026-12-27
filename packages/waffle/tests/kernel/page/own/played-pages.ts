@@ -5,12 +5,17 @@
 import { expect } from "bun:test"
 import { FakeLocks } from "../../../../../../tools/waffle-sim/origin/locks.ts"
 import { EMPTIED, foundIn } from "../../../../kernel/page/disk-mount.ts"
-import { LostChanges, type NoteStorage } from "../../../../kernel/page/own/lost-changes.ts"
+import {
+  LostChanges,
+  type LostChangesOptions,
+  type NoteStorage,
+} from "../../../../kernel/page/own/lost-changes.ts"
 import { letGo, setFileState, takeBack } from "../../../../store/disk/disk-hold.ts"
 import { lifeLock } from "../../../../store/disk/disk-watch.ts"
-import { FileState, OpenFlag, ROOT_INO } from "../../core.ts"
+import { FileState, isDirty, newStat, OpenFlag, PAGE, ROOT_INO } from "../../core.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { mounted, type Sizes } from "../../../store/mounted.ts"
+import { put } from "../../../store/one-value.ts"
 
 const SIZES: Sizes = { inodes: 256, pages: 256 }
 export const NAME = "my notes"
@@ -72,6 +77,10 @@ export class Site {
     return page
   }
 }
+/** Whether somebody who opens the volume now finds that file. */
+export const isInVolume = (file: MemoryFile, path: string): boolean =>
+  mounted(new MemoryFile(file), SIZES, EMPTIED).store.open(path, OpenFlag.READ, 0) >= 0
+
 export class Page {
   readonly told: unknown[] = []
   readonly changes: LostChanges
@@ -107,6 +116,9 @@ export class Page {
       },
     })
   }
+  get files(): LostChangesOptions["files"] {
+    return this.tab.store
+  }
   get w(): Int32Array {
     return this.tab.store.w
   }
@@ -122,6 +134,17 @@ export class Page {
     expect(file).toBeGreaterThanOrEqual(0)
     store.close(file)
   }
+  /** A file with contents. */
+  fill(path: string): void {
+    expect(put(this.tab.store, path, 1)).toBe(PAGE)
+  }
+  /** Where those are on the disk. */
+  blockOf(path: string): number {
+    const { store, disk } = this.tab
+    const stat = newStat()
+    expect(store.stat(path, true, stat)).toBe(0)
+    return disk.index.blockOf(stat.ino, 0)
+  }
   remove(path: string): void {
     expect(this.tab.store.unlink(path)).toBe(0)
   }
@@ -131,6 +154,18 @@ export class Page {
   save(): void {
     expect(this.tab.store.sync()).toBe(0)
   }
+  /** False when the disk fails in it. */
+  trySave(): boolean {
+    return this.tab.store.sync() === 0
+  }
+  /** Its disk Worker writes what has changed. No commit names that yet, unless it is the first that this page writes. */
+  writeAhead(): void {
+    this.tab.disk.putDown()
+  }
+  /** Something has changed that is in no commit. */
+  get hasUncommitted(): boolean {
+    return isDirty(this.w) || this.tab.disk.isGathering
+  }
   /** Others can have the volume now. */
   giveAway(state = FileState.CLOSED): void {
     letGo(this.w)
@@ -139,6 +174,10 @@ export class Page {
   takeBack(): void {
     takeBack(this.w)
     setFileState(this.w, FileState.OPEN)
+  }
+  /** What its disk Worker asks once the file is open again. */
+  isStillMine(): boolean {
+    return this.tab.disk.isStillMine()
   }
   /** The disk Worker lives a little longer than the page. */
   async end(): Promise<void> {

@@ -10,6 +10,7 @@ import { Open, Resource, Signal, SignalMode, WaitId, WaitOption } from "../../..
 import { FROM_THREAD } from "../../../kernel/core-ts/combined/calls.ts"
 import { MAX_FDS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { MaskChange, WaitFor } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import { PAGE } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Change } from "../../../kernel/core-ts/files/src/shared/witness.ts"
 import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import { SIGNAL_RECORD } from "../../../kernel/core-ts/terminals/kernel/events.ts"
@@ -151,6 +152,44 @@ class Named {
     const { files } = this.h.world
     const said = files.pathOfOpen(files.inoOf(handle), handle)
     this.f.equal(what, said === -StoreErrno.NOENT ? REMOVED : said, name)
+  }
+}
+/** A file in a volume in memory that has room for `pages` pages. */
+class Small {
+  readonly h = new Hand(false)
+  private readonly program = new Program(this.h)
+  private readonly fd: number
+  constructor(
+    private readonly f: Findings,
+    pages: number,
+  ) {
+    this.h.world.root.mount("/open", pages, 0o777)
+    this.fd = this.h.open("/open/new", { flags: Open.CREAT, write: true })
+  }
+  /** Writes so many bytes of this kind, of which `count` fit. */
+  write(byte: number, place: number, length: number, count = length): void {
+    const { f, program } = this
+    program.fill(byte, length)
+    program.list([BUFFER, length])
+    const what = `${length} bytes at ${place}`
+    f.equal(what, program.writeAt(this.fd, place)!, count === 0 ? Errno.NOSPC : 0)
+    if (count > 0) f.equal(`${what}: the count`, program.moved!, count)
+  }
+  /** Each page of the file has only bytes of one kind. */
+  has(...pages: readonly number[]): void {
+    const { f, h, program } = this
+    program.list([BUFFER, (pages.length + 1) * PAGE])
+    f.equal("the read", program.readAt(this.fd, 0)!, 0)
+    f.equal("the size", program.moved!, pages.length * PAGE)
+    for (const [at, byte] of pages.entries()) {
+      const page = program.bytes.subarray(BUFFER + at * PAGE, BUFFER + (at + 1) * PAGE)
+      f.equal(
+        `page ${at}: another byte`,
+        page.findIndex((one) => one !== byte),
+        -1,
+      )
+    }
+    f.isWhole(h)
   }
 }
 const waitsFor = (h: Hand, { slot }: Task): number => {
@@ -805,6 +844,24 @@ const cases: Cases = {
       says("the first still", first, FIRST_NAME)
       f.isWhole(h)
     }
+  },
+  "a short write puts the part that fits into a full volume"(f) {
+    const small = new Small(f, 4)
+    small.write(1, 0, 3 * PAGE)
+    small.write(2, 3 * PAGE, 2 * PAGE, PAGE)
+    small.has(1, 1, 1, 2)
+    small.write(3, 4 * PAGE, 1, 0)
+    small.has(1, 1, 1, 2)
+  },
+  "a write that has room only because it replaces some of its pages goes through"(f) {
+    const short = new Small(f, 4)
+    short.write(1, 0, 3 * PAGE)
+    short.write(2, 2 * PAGE, 2 * PAGE)
+    short.has(1, 1, 2, 2)
+    const long = new Small(f, 6)
+    long.write(1, 0, 4 * PAGE)
+    long.write(2, 2 * PAGE, 4 * PAGE)
+    long.has(1, 1, 2, 2, 2, 2)
   },
 }
 

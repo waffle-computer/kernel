@@ -195,6 +195,15 @@ async function isKnownRoot(
 export class VolumeFile implements DiskFile {
   /** Its handle has ended, and `reopen` has to come before the next call. */
   isLost = false
+  /** See `OpenFile.wasStopped`. */
+  wasStopped = false
+  /**
+   * Whether the page is stopped. Then the file closes instead of being changed. It is asked right before each change, with no other call
+   * between: Chromium stops a Worker's script only where a function or the next round of a loop begins. If the page ends then, the
+   * script still goes on for a while. Up to version 160 its next write ends the whole process, after it has reached a file that another
+   * tab may have by then.
+   */
+  isStopped: () => boolean = () => false
   private readonly openedAt = Date.now()
   /** The folder was the same once the sign was old. Then the sign goes with this file, as one does that was old when it was opened. */
   private isCompared = false
@@ -264,7 +273,10 @@ export class VolumeFile implements DiskFile {
     })
   }
   write(from: Uint8Array, options: { at: number }): number {
-    return this.call(() => this.handle.write(from, options))
+    return this.call(() => {
+      if (this.isStopped()) this.closeStopped()
+      return this.handle.write(from, options)
+    })
   }
   flush(): void {
     this.call(() => this.handle.flush())
@@ -273,10 +285,19 @@ export class VolumeFile implements DiskFile {
     return this.call(() => this.handle.getSize())
   }
   truncate(size: number): void {
-    this.call(() => this.handle.truncate(size))
+    this.call(() => {
+      if (this.isStopped()) this.closeStopped()
+      this.handle.truncate(size)
+    })
   }
+  private closeStopped(): never {
+    this.close()
+    this.isLost = this.wasStopped = true
+    throw new HandleLost("the browser stops the page")
+  }
+  /** Nothing is left to close of one whose handle has ended. */
   close(): void {
-    this.handle.close()
+    if (!this.isLost) this.handle.close()
   }
 
   /** See `OpenFile.looking`. */
@@ -391,7 +412,7 @@ export class VolumeFile implements DiskFile {
     const root = await this.storage.getDirectory()
     this.handle = await openHandle(await root.getFileHandle(this.path), how)
     this.root = root
-    this.isLost = false
+    this.isLost = this.wasStopped = false
   }
 }
 
