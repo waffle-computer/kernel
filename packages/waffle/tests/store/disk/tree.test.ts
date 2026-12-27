@@ -264,7 +264,8 @@ test.each([
       const last = leaf.count - 1
       const lost = leaves[i + beside]
       // Before the files of the first one is the list of those without a name.
-      if (i < 2 || !lost || leaf.kindAt(0) !== Kind.INODE || leaf.kindAt(last) !== lastKind) continue
+      if (i < 2 || !lost || leaf.kindAt(0) !== Kind.INODE || leaf.kindAt(last) !== lastKind)
+        continue
       const [from, to] = [leaf.fileAt(0), leaf.fileAt(last)]
       let pages = 0
       for (let file = from; file <= to; file++) pages += pagesOf(file)
@@ -278,7 +279,9 @@ test.each([
 test("a file that had something in the next node goes when the disk no longer has that one", () => {
   const { tree, blocks } = writtenFiles()
   const { leaves } = write(tree, blocks)
-  const shared = leaves.filter((leaf) => leaf.kindAt(0) === Kind.BLOCKS).map((leaf) => leaf.fileAt(0))
+  const shared = leaves
+    .filter((leaf) => leaf.kindAt(0) === Kind.BLOCKS)
+    .map((leaf) => leaf.fileAt(0))
   expect(shared.length).toBeGreaterThan(0)
   for (const file of shared) expect(tree.remove(file, Kind.BLOCKS, 0)).toBe(true)
   const { root, leaves: now } = write(tree, blocks)
