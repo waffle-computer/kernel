@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all that the page, its Workers and the core have to agree about. Each of them has to say the same one.
-pub const VERSION: i32 = -2024611795;
+pub const VERSION: i32 = 240370780;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -1770,6 +1770,10 @@ pub mod path_how {
     pub const IS_NEW: u32 = 128;
     pub const TAKES_NAME: u32 = 256;
 }
+pub mod folder_file {
+    pub const TYPE: u32 = 15;
+    pub const NUMBER_SHIFT: u32 = 4;
+}
 crate::numbered! { Making
     Directory = 1,
     Attributes = 2,
@@ -1790,6 +1794,7 @@ pub mod making_how {
     pub const OF_IMAGE: u32 = 128;
     pub const REPLACES: u32 = 256;
     pub const OWN_ROOM: u32 = 512;
+    pub const AS_SEEN: u32 = 1024;
 }
 pub mod order {
     pub const KIND: u32 = 0;
@@ -1837,18 +1842,19 @@ pub mod area {
     pub const ASKED_SAVE: u32 = 91088;
     pub const ACTS_AS: u32 = 91092;
     pub const ASKED: u32 = 91096;
-    pub const ASKED_BYTES: u32 = 56;
+    pub const ASKED_BYTES: u32 = 320;
     pub const ASKED_ROOM: u32 = 2;
-    pub const HAS_MADE: u32 = 91208;
-    pub const FIRST_WOKEN: u32 = 91212;
-    pub const LOOK_AT: u32 = 91216;
-    pub const LIMIT: u32 = 91224;
-    pub const EPOLLS_ASKED: u32 = 91232;
-    pub const EPOLLS_WITH_NEWS: u32 = 91240;
-    pub const ASKER: u32 = 91248;
-    pub const WANTED: u32 = 91252;
-    pub const ASIDE: u32 = 91328;
-    pub const NAMED: u32 = 95488;
+    pub const HAS_MADE: u32 = 91736;
+    pub const FIRST_WOKEN: u32 = 91740;
+    pub const LOOK_AT: u32 = 91744;
+    pub const LIMIT: u32 = 91752;
+    pub const EPOLLS_ASKED: u32 = 91760;
+    pub const EPOLLS_WITH_NEWS: u32 = 91768;
+    pub const ASKER: u32 = 91776;
+    pub const WANTED: u32 = 91780;
+    pub const CLOSED: u32 = 91840;
+    pub const ASIDE: u32 = 91904;
+    pub const NAMED: u32 = 96064;
     pub const NAMES_KEPT: u32 = 256;
     pub const PATH_BYTES: u32 = 4096;
     pub const LONGEST_PATH: u32 = 4095;
@@ -1860,7 +1866,7 @@ pub mod area {
     pub const KEPT: u32 = 8384;
     pub const KEPT_BITS: u32 = 9;
     pub const KEPT_BYTES: u32 = 160;
-    pub const BYTES: u32 = 96512;
+    pub const BYTES: u32 = 97088;
 }
 pub mod lane {
     pub const WINDOW_BYTES: u32 = 131072;
@@ -1906,7 +1912,9 @@ pub mod asked {
     pub const SINCE: u32 = 32;
     pub const CHANGED: u32 = 40;
     pub const LED: u32 = 48;
-    pub const WORDS: u32 = 56;
+    pub const NAME_BYTES: u32 = 56;
+    pub const NAME: u32 = 64;
+    pub const WORDS: u32 = 320;
 }
 pub mod program {
     pub const CONTENTS: u32 = 0;
@@ -1949,6 +1957,7 @@ pub mod facts_have {
 crate::numbered! { FactsText
     Link = 0,
     Path = 1,
+    Place = 2,
 }
 pub mod taken_part {
     pub const RECORDS: u32 = 0;

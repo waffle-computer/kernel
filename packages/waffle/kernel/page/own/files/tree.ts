@@ -3,17 +3,18 @@ import { Errno } from "../../../../vfs/errno.ts"
 import { BLOCK } from "../../../abi/calls.ts"
 import { ModeBit } from "../../../abi/wire.ts"
 import {
-  type Files,
   FileType,
   MountField,
   mountRow,
   newStat,
   OpenFlag,
+  type FilesInRust,
   ROOT_INO,
   StoreErrno,
   USER,
   volumesOf,
 } from "../../../core.ts"
+import type { PageFiles } from "../../page-files.ts"
 import { above, bare, fromStore, lastOf, toStore, within } from "./paths.ts"
 import { ROOT } from "./rights.ts"
 import {
@@ -50,7 +51,7 @@ export interface Resolved extends Found {
 
 export class Tree {
   constructor(
-    private readonly files: Files,
+    private readonly files: PageFiles,
     private readonly steps: Steps,
     private readonly ways: Ways,
   ) {}
@@ -108,7 +109,7 @@ export class Tree {
     }
     const inRust: InRust = (rust) => {
       all = []
-      return rust.readdir(handle, add)
+      return rust.readdir(handle, 0, add)
     }
     await this.steps.step(name, inTypeScript, ROOT, inRust)
     return all
@@ -156,7 +157,12 @@ export class Tree {
     })
   }
   private async nameOfDirectory(name: string): Promise<string | undefined> {
-    const { files } = this
+    const { files, steps } = this
+    const { inRust } = files
+    if (inRust) {
+      const look = (handle: number): Promise<string> => this.pathOfOpen(inRust, handle, name)
+      return orMissing(steps.usingDirectory(ROOT_INO, name, look, true))
+    }
     const stat = newStat()
     let own = ""
     const work = (): number => {
@@ -166,8 +172,18 @@ export class Tree {
       own = path
       return 0
     }
-    const errno = await orMissing(this.steps.step(name, work))
+    const errno = await orMissing(steps.step(name, work))
     return errno === undefined ? undefined : own
+  }
+  private async pathOfOpen(inRust: FilesInRust, handle: number, name: string): Promise<string> {
+    let own = ""
+    await this.steps.step(name, () => {
+      const path = inRust.pathOf(handle)
+      if (typeof path === "number") return path
+      own = path
+      return 0
+    })
+    return own
   }
 
   chmod(path: string, mode: number): Promise<void> {
@@ -224,8 +240,18 @@ export class Tree {
     const act: Act = (work, inRust) => steps.changeNames([name], work, inRust)
     // It fails with these names. That has to be known before the first file in it goes away.
     if (lastOf(name) === "." || lastOf(name) === "..")
-      must(await act(() => files.rmdir(ROOT_INO, name)), name)
-    const isInUse = await steps.attempt(() => this.hasMounts(name))
+      must(
+        await act(
+          () => files.rmdir(ROOT_INO, name),
+          (rust, acts) => rust.rmdir(name, { acts }),
+        ),
+        name,
+      )
+    const isInUse = await steps.attempt(
+      () => this.hasMounts(name),
+      ROOT,
+      (rust) => rust.mounts.areBelow(name, this.roots()),
+    )
     if (name === TOP || isInUse !== 0) throw failure(StoreErrno.BUSY, name)
     await this.removeAll(ROOT_INO, name, act)
   }
@@ -237,8 +263,12 @@ export class Tree {
     if (errno === BLOCK) return BLOCK
     const path = errno < 0 ? errno : files.pathOf(own.row)
     if (typeof path === "number") return 0
-    const roots = volumesOf(files.w).map((volume) => files.w[mountRow(volume) + MountField.ROOT]!)
-    return Number(roots.some((root) => `${files.pathOf(root)}/`.startsWith(`${path}/`)))
+    return Number(this.roots().some((root) => `${files.pathOf(root)}/`.startsWith(`${path}/`)))
+  }
+  /** The rows of the directories that are the top of a volume, but not of the first one. */
+  private roots(): readonly number[] {
+    const { w } = this.files
+    return volumesOf(w).map((volume) => w[mountRow(volume) + MountField.ROOT]!)
   }
   /** `act` says for whom the names in `from` are changed. All that is in the directory goes for the same one. */
   private async removeAll(from: number, name: string, act: Act): Promise<void> {

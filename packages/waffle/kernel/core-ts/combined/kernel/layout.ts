@@ -334,13 +334,19 @@ export enum F {
   Kind = 0,
   Refs = 1,
   Flags = 2,
-  /** What it is open on: a pipe, a terminal, or a handle of the file store. */
+  /**
+   * What it is open on: a pipe, a terminal, or a handle of the file store. For a file in a folder of the computer that nobody has any
+   * more, the next one of which its Worker has not told the host yet, plus one.
+   */
   Target = 3,
   /** A device number, or the number of a program in the system image plus one. */
   Aux = 4,
   /** How many lasting watches there are on it. */
   Watches = 5,
-  /** For the module that looks after this kind of file. */
+  /**
+   * For the module that looks after this kind of file. A file in a folder of the computer has what `FolderFile` says, and once nobody
+   * has it any more, `~` of the Worker that has to tell the host so. Its row is free after that.
+   */
   Own = 6,
   /** A number that no other open file had or will have, for one that had to be told from the others, and otherwise 0. */
   Mark = 7,

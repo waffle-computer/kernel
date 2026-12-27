@@ -9,12 +9,15 @@ import { childOf, type Cases, close, CREATE, CWD, dup2, neverWaits, open, stat }
 import type { Answer, Program } from "./program.ts"
 
 const ROOM = 100
+/** By which locks know the file that is open. */
+const NUMBER = 7
 /** The next free descriptor after 0, and 16 bytes of `struct epoll_event`. */
 const EPOLL = 1
 const EVENT = new Uint8Array(16)
-/** `LOCK_EX`, and a lock of a process that `fd_lock` takes at once. */
-const EXCLUSIVE = 2
-const TAKE = 1
+/** What `flock` can do. */
+const Flock = { EXCLUSIVE: 2, UNLOCK: 8 } as const
+/** What `fd_lock` can do: ask who has a lock, and take one at once for the process or for the open file. */
+const Lock = { ASK: 0, TAKE: 1, TAKE_FOR_FILE: 4 } as const
 /** What `fd_statfs` tells. */
 const ROOM_BYTES = 88
 /** More than one call moves at once. */
@@ -30,11 +33,12 @@ function amongThem({ world }: Program): void {
   mountProc(world.root)
   const folder = mountOutside(world.files)
   openInFolder(world, folder)
-  openInFolder(world, folder, 0)
+  openInFolder(world, folder, { fd: 0, number: NUMBER })
 }
 /** What is open as 0 is there, to read and write. */
 function writable({ world }: Program): void {
-  openInFolder(world, mountOutside(world.files), 0, Access.Read | Access.Write)
+  const access = Access.Read | Access.Write
+  openInFolder(world, mountOutside(world.files), { fd: 0, access, number: NUMBER })
 }
 /** An `epoll` is open as well. */
 function watching(p: Program): void {
@@ -122,13 +126,9 @@ const CALLS: Cases = {
     prepare: amongThem,
     call: (p) => neverWaits(p, 0),
   },
-  "lock a file that is elsewhere": {
-    prepare: writable,
-    call: (p) => p.call("fd_flock", 0, EXCLUSIVE),
-  },
-  "lock a part of a file that is elsewhere": {
+  "lock a part of a file that is elsewhere, from its end": {
     prepare: amongThem,
-    call: (p) => p.call("fd_lock", 0, TAKE, LockMode.READ, Whence.SET, 0, 1),
+    call: (p) => p.call("fd_lock", 0, Lock.TAKE, LockMode.READ, Whence.END, 0, 1),
   },
   "make an open file that is elsewhere longer": {
     prepare: writable,
@@ -233,13 +233,44 @@ const IN_TABLES: Cases = {
     prepare: amongThem,
     call: (p) => childOf(p).pid,
   },
-  "leave a directory that is elsewhere": {
+}
+/** The tables say by which number locks know the file. */
+const LOCKS: Cases = {
+  "lock a file that is elsewhere": {
+    prepare: writable,
+    call: (p) => p.call("fd_flock", 0, Flock.EXCLUSIVE),
+  },
+  "lock a part of a file that is elsewhere": {
     prepare: amongThem,
-    call: (p) => p.call("chdir", "/"),
+    call: (p) => p.call("fd_lock", 0, Lock.TAKE, LockMode.READ, Whence.SET, 0, 1),
+  },
+  "lock a part of a file that is elsewhere for the open file": {
+    prepare: writable,
+    call: (p) => p.call("fd_lock", 0, Lock.TAKE_FOR_FILE, LockMode.WRITE, Whence.SET, 0, 0),
+  },
+  "ask who has a lock on a file that is elsewhere": {
+    prepare(p) {
+      amongThem(p)
+      p.call("fd_lock", 0, Lock.TAKE_FOR_FILE, LockMode.READ, Whence.SET, 3, 0)
+    },
+    call: (p) => p.call("fd_lock", 0, Lock.ASK, LockMode.WRITE, Whence.SET, 0, 0),
+  },
+  "give up the lock on a file that is elsewhere": {
+    prepare(p) {
+      writable(p)
+      p.call("fd_flock", 0, Flock.EXCLUSIVE)
+    },
+    call: (p) => p.call("fd_flock", 0, Flock.UNLOCK),
   },
 }
 /** What stands for them in the tables goes without anybody who knows the files. */
 const ENDS: Cases = {
+  // Rust tells whoever knows the file after the change, and the row is free only then. `core/told.ts` has every stop in between.
+  "leave a directory that is elsewhere": {
+    isInPieces: true,
+    prepare: amongThem,
+    call: (p) => p.call("chdir", "/"),
+  },
   // Rust empties the descriptor first, and the row of the process says that the rest is still to be done.
   "close a file that is elsewhere": {
     isInPieces: true,
@@ -265,5 +296,6 @@ export const ELSEWHERE_CASES: Cases = {
     Object.entries(CALLS).map(([name, each]) => [name, { ...each, notInRust: true }]),
   ),
   ...IN_TABLES,
+  ...LOCKS,
   ...ENDS,
 }

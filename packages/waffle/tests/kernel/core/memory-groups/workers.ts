@@ -155,6 +155,7 @@ export class Workers {
         ring: nothing,
         notes: nothing,
         spend: nothing,
+        closed: nothing,
         measure: nothing,
         ask: nothing,
         ask_contents: nothing,
