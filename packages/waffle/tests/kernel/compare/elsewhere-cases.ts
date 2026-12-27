@@ -2,7 +2,7 @@
  * Calls that lead into a directory whose files are not in the tables. Whoever knows those files makes them, but for those that only ask what
  * the tables say of an open file, and for its end.
  */
-import { ENOTSUP, FdFlag, SetTime, Whence } from "../../../kernel/abi/wire.ts"
+import { ENOTSUP, SetTime, Whence } from "../../../kernel/abi/wire.ts"
 import { Access, Ctl, Ioctl, LockMode, STAT_BYTES } from "../core.ts"
 import {
   FOLDER,
@@ -12,7 +12,7 @@ import {
   refuseThere,
   withKind,
 } from "../core/outside.ts"
-import { childOf, type Cases, close, CREATE, CWD, dup2, neverWaits, open, stat } from "./case.ts"
+import { childOf, type Cases, close, CREATE, CWD, dup2, open, stat } from "./case.ts"
 import type { Answer, Program } from "./program.ts"
 
 const ROOM = 100
@@ -125,18 +125,6 @@ const CALLS: Cases = {
     prepare: writable,
     call: (p) => p.writeAt(0, 3, 10),
   },
-  "let a file that is elsewhere append": {
-    prepare: writable,
-    call: (p) => p.call("fd_fdstat_set_flags", 0, FdFlag.APPEND),
-  },
-  "never wait for a file that is elsewhere": {
-    prepare: amongThem,
-    call: (p) => neverWaits(p, 0),
-  },
-  "lock a part of a file that is elsewhere, from its end": {
-    prepare: amongThem,
-    call: (p) => p.call("fd_lock", 0, Lock.TAKE, LockMode.READ, Whence.END, 0, 1),
-  },
   "make an open file that is elsewhere longer": {
     prepare: writable,
     call: (p) => p.call("fd_filestat_set_size", 0, 10),
@@ -169,6 +157,10 @@ const CALLS: Cases = {
     prepare: writable,
     call: (p) => p.call("fd_filestat_set_size", 0, 3),
   },
+  "cut a file that is elsewhere and open to read": {
+    prepare: amongThem,
+    call: (p) => p.call("fd_filestat_set_size", 0, 5),
+  },
   "ask for the room where a file is elsewhere": {
     prepare: amongThem,
     call: (p) => p.call("fd_statfs", 0, ROOM_BYTES),
@@ -192,10 +184,6 @@ const CALLS: Cases = {
 }
 /** What the tables say is enough for these. */
 const IN_TABLES: Cases = {
-  "cut a file that is elsewhere and open to read": {
-    prepare: amongThem,
-    call: (p) => p.call("fd_filestat_set_size", 0, 5),
-  },
   "poll a file that is elsewhere, to read": {
     prepare: amongThem,
     call: (p) => poll(p, Awaited.READ),

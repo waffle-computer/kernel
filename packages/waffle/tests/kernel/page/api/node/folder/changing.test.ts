@@ -287,8 +287,10 @@ test("both paths of a call can lead out of the folder, and in again", () => {
   const [inside, outside, missing] = [`${back}/file`, `${around}/one`, `${around}/none`]
   for (const call of [move, link]) {
     expect([call(inside, outside), call(outside, inside)]).toEqual([-EXDEV, -EXDEV])
-    expect([call(missing, inside), call(missing, outside)]).toEqual([-ENOENT, -ENOENT])
+    expect(call(missing, outside)).toBe(-ENOENT)
   }
+  // As on Linux, `rename` compares the disks of both directories before it looks for the names.
+  expect([move(missing, inside), link(missing, inside)]).toEqual([-EXDEV, -ENOENT])
 })
 test("two paths that go in and out for ever end as one that does", () => {
   const { by, seat } = world
