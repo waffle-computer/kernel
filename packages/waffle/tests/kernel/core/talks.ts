@@ -12,7 +12,7 @@ import {
   TIMEVAL_BYTES,
   TypeFlag,
 } from "../../../kernel/abi/socket-wire.ts"
-import { Clock, ENXIO, FT_SOCKET, FT_SYMLINK, Open } from "../../../kernel/abi/wire.ts"
+import { Clock, ENOTSUP, ENXIO, FT_SOCKET, FT_SYMLINK, Open } from "../../../kernel/abi/wire.ts"
 import { FileSystem } from "../../../kernel/core-ts/combined/devices.ts"
 import { Socket } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import {
@@ -298,7 +298,7 @@ const cases: Readonly<Record<string, Case>> = {
     const talker = new Talker(f, h)
     const name = putAddress(talker.program.place.memory!, unix(`${FOLDER}/name`))
     for (const call of ["bind", "connect"] as const)
-      f.equal(call, talker.net(call, talker.socket(Domain.UNIX), ...name), Errno.NOTSUP)
+      f.equal(call, talker.net(call, talker.socket(Domain.UNIX), ...name), ENOTSUP)
     f.isWhole(h)
     isInRust(f, h, "bind", "connect")
   },

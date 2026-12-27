@@ -13,7 +13,7 @@ import {
   STEP_LOOKS,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Change } from "../../../kernel/core-ts/files/src/shared/witness.ts"
-import { FdFlag, Open, SetTime } from "../../../kernel/abi/wire.ts"
+import { ENOTSUP, FdFlag, Open, SetTime } from "../../../kernel/abi/wire.ts"
 import { ROOT_INO } from "../../../kernel/core-ts/files/src/store.ts"
 import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import {
@@ -170,7 +170,7 @@ const cases: Readonly<Record<string, Case>> = {
     mountOutside(h.world.files)
     const fd = program.inotify(Flag.NONBLOCK)!
     for (const path of [FOLDER, `${FOLDER}/a`])
-      f.equal(path, program.observe(fd, path, ALL_CHANGES), -Errno.NOTSUP)
+      f.equal(path, program.observe(fd, path, ALL_CHANGES), -ENOTSUP)
     f.equal("the directory in which it is", program.observe(fd, "/open", ALL_CHANGES), 1)
     isGood(f, h, "inotify_add_watch")
   },
