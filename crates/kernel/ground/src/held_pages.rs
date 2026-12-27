@@ -91,6 +91,35 @@ pub fn hold_none(locked: Locked, worker: Owner) {
     locked.set(first_of(worker), None);
 }
 
+/// Pages of files in memory while the disk Worker copies their bytes. They follow each other in its place as those that it holds, but
+/// each still has its file, and is frozen. So whoever ends a lost one finds them too.
+#[derive(Clone, Copy)]
+pub struct Aside(Option<PageId>);
+impl Aside {
+    pub const NONE: Aside = Aside(None);
+    /// It comes behind all others.
+    #[inline(always)]
+    pub fn add(&mut self, locked: Locked, page: PageId) {
+        let last = self.0;
+        locked.set(page.row().state(), page_state::FROZEN);
+        locked.set(page.row().again(), None);
+        let before = last.map_or(first_of(Owner::DISK), |last| last.row().again());
+        locked.set(before, Some(page));
+        self.0 = Some(page);
+    }
+}
+/// The first page of these, which is none of them from then on.
+#[inline(always)]
+pub fn next_aside(locked: Locked) -> Option<PageId> {
+    let first = first_of(Owner::DISK);
+    let page = first.get()?;
+    if page.row().state().get() & page_state::FROZEN == 0 {
+        return None;
+    }
+    locked.set(first, page.row().again().get());
+    Some(page)
+}
+
 /// Which pages to take.
 #[derive(Clone, Copy)]
 pub struct Wanted {

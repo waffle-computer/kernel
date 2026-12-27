@@ -184,6 +184,8 @@ export const done = {
   saves: 0,
   "calls in a save": 0,
   "pages let go": 0,
+  "pages put aside": 0,
+  "pages back from aside": 0,
   "directories let go": 0,
   "times full": 0,
 }
@@ -219,7 +221,17 @@ class Disk implements Neighbour {
     this.disk.onAnswered = answered
     this.disk.lock.onDropped = kernel.mutex.onDropped
   }
-  readonly serve = (): void => void this.disk.serveLoads()
+  readonly serve = (): void => {
+    this.bringing(() => this.disk.serveLoads())
+  }
+  /** Counts the pages that come back out of this Worker's own memory while this runs. */
+  private bringing<T>(work: () => T): T {
+    const { places } = this.disk.memory
+    const { used } = places
+    const answer = work()
+    done["pages back from aside"] += used - places.used
+    return answer
+  }
   /** Somebody waits for a save. */
   private get isAsked(): boolean {
     const { store } = this.side.tables
@@ -285,6 +297,8 @@ class Disk implements Neighbour {
   letGo(which: number): number {
     const { store } = this.side.tables
     const before = this.disk.evicted
+    const { memory } = this.disk
+    const { used } = memory.places
     forgetUses(store, this.at)
     // The first time takes away the second chance.
     for (let time = 0; time < 2; time++)
@@ -292,6 +306,9 @@ class Disk implements Neighbour {
         if (which === 0 || (page * 7 + which) % 3 !== 0) this.letPageGo(this.disk, page)
     const count = this.disk.evicted - before
     done["pages let go"] += count
+    done["pages put aside"] += memory.places.used - used
+    // It also finds the places that no file names any more, when there are enough of them.
+    memory.step()
     return this.side.habits.namesAreAway ? 0 : count
   }
   /** Names that are saved leave memory, with their files. They come back in the next step, or when a program asks. */
@@ -331,14 +348,22 @@ class Disk implements Neighbour {
   get isFull(): boolean {
     return this.file.isDiskFull
   }
+  /** Without what is in a volume in memory, and without the directory that it covers. */
+  private savedOnes(lines: readonly string[]): readonly string[] {
+    const { volume } = this.side.habits
+    if (!volume) return lines
+    return lines.filter(
+      (line) => !line.startsWith(`${volume.at} `) && !line.startsWith(`${volume.at}/`),
+    )
+  }
   private compareSaved(): void {
     const { files } = this.side.workers[0]!
     const { loader } = files
     // Nobody waits here.
     files.loader = this.disk.loader
-    const live = linesOf(files, this.disk)
+    const live = this.savedOnes(this.bringing(() => linesOf(files, this.disk)))
     files.loader = loader
-    const saved = foundIn(this.file.crashed(() => false))
+    const saved = this.savedOnes(foundIn(this.file.crashed(() => false)))
     const without = (lines: readonly string[], others: readonly string[]): string[] => {
       const known = new Set(others)
       return lines.filter((line) => !known.has(line)).slice(0, MOST_TOLD)
@@ -382,7 +407,6 @@ function between(dice: Dice, side: Side, free: readonly number[], index: number)
 }
 
 export const BESIDE_DISK: Subject = {
-  // What is in another volume in memory isn't saved.
   habitsOf: (seed) => ({
     hasThreads: seed % 2 === 1,
     hasHandlers: false,
@@ -390,6 +414,8 @@ export const BESIDE_DISK: Subject = {
     talks: false,
     isDurable: true,
     namesAreAway: seed % 4 > 1,
+    // The pages of its files leave the cache too, and only the disk Worker has their bytes then.
+    ...(seed % 3 === 0 ? { volume: { at: "/open/d", pages: MEMORY_PAGES, mode: 0o777 } } : {}),
   }),
   choose: FILES.choose,
   move: (side, memory, at) => {
