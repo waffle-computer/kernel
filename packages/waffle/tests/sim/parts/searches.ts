@@ -5,10 +5,13 @@ import { epoll } from "./epoll/suite.ts"
 import { fastSearchesOf } from "./fast/orders.ts"
 import { fastCalls } from "./fast/suite.ts"
 import { fileLockSearches } from "./file-locks/orders.ts"
+import { keptFileSearchesOf } from "./kept-files/orders.ts"
+import { keptFiles } from "./kept-files/suite.ts"
 import { maskSearchesOf } from "./mask/orders.ts"
 import { mask } from "./mask/suite.ts"
 import { pipeSearches } from "./pipe/orders.ts"
 import { terminalSearchesOf } from "./terminal/orders.ts"
+import { TerminalProperty } from "./terminal/properties.ts"
 import { terminal } from "./terminal/suite.ts"
 
 export const partSearches = {
@@ -17,6 +20,7 @@ export const partSearches = {
   ...pipeSearches,
   ...epollSearchesOf(epoll),
   ...fileLockSearches,
+  ...keptFileSearchesOf(keptFiles),
   ...terminalSearchesOf(terminal),
 } satisfies Readonly<Record<string, Search>>
 type Name = keyof typeof partSearches
@@ -29,12 +33,14 @@ export const SHORT_LISTS: readonly Name[] = [
   "every-end-of-a-fast-call",
   "every-turn-of-a-pipe",
   "every-turn-of-the-last-reader",
+  "every-turn-of-a-write-that-tries",
   "every-end-of-a-write",
   "a-pipe-that-grows",
   "every-end-of-one-epoll-change",
   "every-end-of-a-dropped-watch",
   "every-end-of-a-wait-for-news",
   "every-turn-of-two-file-locks",
+  "every-turn-of-a-kept-file",
   "a-writer-that-sees-to-the-page",
   "every-stop-of-a-writer-without-room",
   "every-stop-of-the-page-in-its-first-look",
@@ -48,6 +54,15 @@ export const SHORT_LISTS: readonly Name[] = [
   "a-read-out-of-time",
   "every-end-of-a-shell",
 ]
+/**
+ * Seeds find this one with the check for the input. This list finds it with the check that lets a key pass which should have stopped the
+ * output and was left out. So it says when that check lets too much pass.
+ */
+export const ALSO_IN_ORDERS = {
+  mutant: "keys-before-an-interrupt-always-left-out",
+  search: "keys-after-the-output-is-stopped",
+  property: TerminalProperty.STOPS,
+} as const
 export const ONLY_IN_ORDERS = {
   "only-the-first-thread-looks-at-a-signal-for-all": "every-turn-of-a-mask-change",
   "let-in-without-a-look-for-signals": "every-turn-of-a-mask-change",
@@ -58,6 +73,7 @@ export const ONLY_IN_ORDERS = {
   "goes-on-after-its-mark": "taken-over-in-a-fast-call",
   "counts-one-more-before-it-is-noted": "every-end-of-a-fast-call",
   "moved-to-a-block-only-up-to-the-end-of-the-ring": "a-pipe-that-grows",
+  "block-taken-without-a-note": "every-end-of-a-write",
   "more-room-without-a-note": "every-end-of-a-write",
   "added-watch-counted-without-a-note": "every-end-of-one-epoll-change",
   "one-shot-used-up-without-a-note": "every-end-of-a-wait-for-news",

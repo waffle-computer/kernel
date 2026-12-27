@@ -60,6 +60,16 @@ export interface GoAhead {
   readonly goAhead: true
 }
 
+/** The volume as it was when the disk Worker opened it. */
+export interface FoundVolume {
+  /** The random number that it got when it was made. */
+  readonly id: string
+  /** The time of its latest change, as `LastChange.time`. 0 when it has none. */
+  readonly latest: bigint
+  /** There was none. This one is on the disk only after its first save. */
+  readonly isNew: boolean
+}
+
 /** Why there is no volume, or why it is gone. An error's class would not arrive. */
 /** `errno`: the disk failed, and there is nothing more to say of it. */
 export type DiskTrouble = { readonly message: string } & (
@@ -77,12 +87,13 @@ export type FromDisk =
   | { readonly stage: RuntimeStartupStage; readonly detail?: StorageErrorDetail | undefined }
   /**
    * `lostSince`: commits that were saved after this time are missing, in ms since 1970. `isInDoubt`: they may be, but the device cannot
-   * read the place that would tell.
+   * read the place that would tell. Files in memory have no `found`.
    */
   | {
       readonly ready: number
       readonly lostSince: number | undefined
       readonly isInDoubt?: boolean
+      readonly found?: FoundVolume
     }
   /** As `lostSince` with a doubt, when that shows only after the volume is ready. */
   | { readonly inDoubtSince: number }
