@@ -9,7 +9,7 @@ import { LostChanges, type NoteStorage } from "../../../../kernel/page/own/lost-
 import { letGo, setFileState, takeBack } from "../../../../store/disk/disk-hold.ts"
 import { lifeLock } from "../../../../store/disk/disk-watch.ts"
 import type { StoreWords } from "../../../../store/disk/unsaved.ts"
-import { FileState, Head, OpenFlag, ROOT_INO } from "../../core.ts"
+import { FileState, OpenFlag, ROOT_INO } from "../../core.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { mounted, type Sizes } from "../../../store/mounted.ts"
 
@@ -139,12 +139,9 @@ export class Page {
   save(): void {
     expect(this.tab.store.sync()).toBe(0)
   }
-  /** The disk may fail in it. */
-  trySave(): void {
-    this.tab.store.sync()
-  }
-  get hasFailed(): boolean {
-    return this.w[Head.FAILED] !== 0
+  /** False when the disk fails in it. */
+  trySave(): boolean {
+    return this.tab.store.sync() === 0
   }
   /** Others can have the volume now. */
   giveAway(state = FileState.CLOSED): void {

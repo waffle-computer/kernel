@@ -163,11 +163,11 @@ class Story {
     const last = `/${this.changes}`
     this.change(open)
     this.file.failSoon(Object.values(Unflushed)[this.random(2)]!, this.random(FLUSHES))
-    page.trySave()
+    const isSaved = page.trySave()
     this.file.works()
     open.isUnsaved = !isInVolume(this.file, last)
     // What comes after such a save is lost in any case. Nothing can be added any more.
-    if (this.random(4) === 0 && page.hasFailed) {
+    if (!isSaved && this.random(4) === 0) {
       page.remove(last)
       open.isUnsaved = true
     }
