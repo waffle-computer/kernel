@@ -146,6 +146,7 @@ export interface KernelExports {
   let_go(caller: number): number
   unlock_ranges(caller: number, inode: number): number
   close(caller: number, fd: number): number
+  close_with_exec(caller: number, fd: number, closes: number): number
   dup(caller: number, fd: number, target: number, exact: number, closesWithExec: number): number
   pipes(caller: number, count: number): number
   open_staged(caller: number, flags: number, how: number, mode: number, bytes: number): number
@@ -756,6 +757,9 @@ export abstract class HostCalls {
     const bytes = Math.min(path.length, AREA.PATH_BYTES)
     for (let i = 0; i < bytes; i++) this.stage[i] = path.charCodeAt(i)
     return path.length
+  }
+  clearCloseOnExec(slot: number, fd: number): number {
+    return this.ask("close_with_exec", this.caller(slot), fd, Number(false))
   }
   /** The new descriptor or a negative errno, or `undefined` when TypeScript has to do it. */
   dup(...[slot, fd, target, exact, closesWithExec]: Parameters<Kernel["dup"]>): number | undefined {

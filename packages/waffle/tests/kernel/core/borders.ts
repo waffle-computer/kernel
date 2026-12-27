@@ -83,7 +83,7 @@ import {
   WORKER,
 } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
-import { TimedCore } from "./checked.ts"
+import { CheckedCore, TimedCore } from "./checked.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { eventsOf } from "./eventful.ts"
@@ -1382,6 +1382,23 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("keep part of the image file", truncate(h, short, PAGE), 0)
     f.equal("size after cutting", h.look(short).size, PAGE)
     f.isTrue("it never brought the image", image.shown > 0)
+    f.isWhole(h)
+  },
+  "dup2 of the same descriptor in a spawn clears only the child flag"(f) {
+    const h = new Hand(false)
+    const { calls, kernel } = h.world
+    const fd = h.open("/open/a", { flags: Open.CLOEXEC })
+    const child = childOf(h, h.task)
+    const same = (fd: number): number =>
+      calls.act(child, { kind: FileActionKind.DUP2, source: fd, fd }, new Unfinished(h.task.slot))
+    const file = kernel.file(h.task.slot, fd)
+    f.equal("same number", same(fd), 0)
+    f.equal("same file", kernel.file(child.slot, fd), file)
+    f.equal("child", calls.cloexec(child, fd, 2), 0)
+    f.equal("parent", calls.cloexec(h.task, fd, 2), 1)
+    f.equal("closed", same(fd + 1), -Errno.BADF)
+    if (kernel.core instanceof CheckedCore)
+      f.equal("both actions in Rust", kernel.core.tally.calls.close_with_exec?.taken, 2)
     f.isWhole(h)
   },
   // Not in the comparison: TypeScript keeps the file by a second handle meanwhile, so the rows have other numbers after it.
