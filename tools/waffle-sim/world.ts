@@ -3,7 +3,7 @@ import { Actor, ActorKilledError, type ActorWorld } from "./actor.ts"
 import { digestOf } from "./canonical.ts"
 import { TransferablePort, type ClonedMessage } from "./clone.ts"
 import type { Decisions, RecordedPick } from "./decisions.ts"
-import { errorCause } from "./errors.ts"
+import { errorCause, firstLineOf } from "./errors.ts"
 import { EventQueue, TICKS_PER_MS, type SimEvent, type Tick } from "./events.ts"
 import { globalsFor, type BrowserGlobals } from "./globals.ts"
 import type { ActorWork } from "./host.ts"
@@ -288,11 +288,13 @@ export class World implements ActorWorld {
 
   failed(actor: Actor, error: unknown): void {
     if (error instanceof HostEscapeError || !actor.alive) return
+    const message = errorCause(error)
+    const cause = firstLineOf(message)
     this.properties.always(
       WorldProperty.NO_UNHANDLED_ERROR,
       false,
-      `${actor.id}: ${errorCause(error)}`,
-      `during event ${this.turn?.event.id ?? "none"}`,
+      `${actor.id}: ${cause}`,
+      `during event ${this.turn?.event.id ?? "none"}${message.slice(cause.length)}`,
     )
   }
 

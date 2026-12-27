@@ -6,6 +6,7 @@ import {
   ReplayDivergence,
   type RecordedPick,
 } from "../decisions.ts"
+import { forTrace } from "../properties.ts"
 import type { World } from "../world.ts"
 import type * as asyncProgram from "./programs/async.ts"
 import { failureOf, simulate, testProgram } from "./simulate.ts"
@@ -72,6 +73,15 @@ test("a replay refuses a run that does something else with the same decisions", 
   }
   const failure = await failureOf(replay(renamed, picksOf(recorded.lines)))
   expect(String(failure)).toMatch(/^ReplayDivergence: Line 1 was/)
+})
+
+test("the trace of several threads leaves out only the stack of a failure", () => {
+  const detail = "files are missing\n/a\n  2 more"
+  const violation = { property: "files", cause: "contents are gone", detail }
+  expect(forTrace(violation)).toEqual(violation)
+  expect(forTrace({ ...violation, detail: `${detail}\n    at check (blob:1)\n/b` })).toEqual(
+    violation,
+  )
 })
 
 test("a replay refuses to leave decisions unused", async () => {

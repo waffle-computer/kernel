@@ -1,4 +1,7 @@
-/** Stands in for the address of a program, which is another one in each process, and for `import.meta.url`, which has paths of this machine. */
+/**
+ * Stands in for the address of a program, which is another one in each process, and for `import.meta.url`, which has paths of this
+ * machine.
+ */
 export const PROGRAM_URL = "https://program.invalid/main.js"
 /** A program is loaded from memory. */
 const FROM_MEMORY = "blob:"

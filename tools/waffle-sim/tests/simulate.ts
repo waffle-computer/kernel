@@ -30,7 +30,8 @@ export function testProgram<Exports>(name: string): Promise<Program<Exports>> {
 
 /** A scenario that throws, such as from an `expect`, fails its test instead of only its run. */
 function rethrowScenario(violation: Violation | undefined): void {
-  if (violation?.cause.startsWith("scenario: ")) throw new Error(violation.cause)
+  if (!violation?.cause.startsWith("scenario: ")) return
+  throw new Error(`${violation.cause}\n${violation.detail}`)
 }
 
 /** What `run` failed with. Unlike `expect().rejects`, this lets the engine's event loop turn. */
