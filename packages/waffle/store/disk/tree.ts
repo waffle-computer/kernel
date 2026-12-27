@@ -1,5 +1,5 @@
 import { Damaged } from "./damage.ts"
-import { isMissing } from "./disk-file.ts"
+import { isMissing, type Unreadable } from "./disk-file.ts"
 import { NODE_WORDS, SLOT_WORDS, TreeNode, VALUE_WORDS } from "./node.ts"
 
 /** Words of a child's value: its block, and the checksum of what was written there. */
@@ -42,6 +42,8 @@ export class Tree {
   /** Nodes in memory, how many of them have no home on disk yet, and nodes in all. */
   loaded = 0
   dirty = 0
+  /** Why a change went on without a node beside it, see `neighbour`. Of several, `Damaged` counts. */
+  missing: Damaged | Unreadable | undefined
   /** Set by `find`, `seek` and `put`: the value of the item. */
   words: Int32Array = new Int32Array(0)
   at = 0
@@ -326,8 +328,9 @@ export class Tree {
     try {
       return this.kid(node, i)
     } catch (error) {
-      if (isMissing(error)) return undefined
-      throw error
+      if (!isMissing(error)) throw error
+      if (!(this.missing instanceof Damaged)) this.missing = error
+      return undefined
     }
   }
 

@@ -198,7 +198,9 @@ function create(file: DiskFile, space = new Space(file)): Found {
  * Blocks of the older tree can be in use again while the flushes with the second record may still be missing. That is safe
  * only because a mount applies the whole log since that tree. This log changes each node that the newer tree has replaced,
  * so all of them are read here, and one that was written over is a gap. Whoever puts that off, or leaves nodes out, loses
- * files without noticing.
+ * files without noticing. Only a change that joins two nodes goes on without the other one, and the tree says so. The newer
+ * tree may have that node's items in another place. So then the newer record goes first, and the older one counts when that
+ * has a gap.
  *
  * What the device cannot read may be whole, and readable the next time. So as long as there is such a thing, this goes on
  * only with a record that has every commit. It neither leaves out commits nor calls the volume damaged.
@@ -210,12 +212,12 @@ export function open(file: DiskFile, { whole: [newest, older], unread }: Roots):
   if (!older || leadsToSame(newest!, older))
     return bestOf(file, [attempt(() => mount(file, newest!, newest!, older))], unread)
   const before = attempt(() => mount(file, older, newest!, older))
-  if (isComplete(before)) return before
-  // Nothing else is left to go back to. So where this tree is not whole, only what needs that place fails.
-  if (before instanceof VolumeError) return mount(file, newest!, newest!)
+  const missing = isFound(before) ? before.index.tree.missing : before
+  if (isComplete(before) && !missing) return before
   const now = attempt(() => {
     const found = mount(file, newest!, newest!)
-    found.index.tree.scan(0, 0, 0, () => true)
+    // Else the older tree is not whole for sure. So where this one is not either, only what needs that place fails.
+    if (!(missing instanceof VolumeError)) found.index.tree.scan(0, 0, 0, () => true)
     return found
   })
   return bestOf(file, [now, before], unread)
