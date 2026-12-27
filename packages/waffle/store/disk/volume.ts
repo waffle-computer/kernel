@@ -25,6 +25,7 @@ import {
   type DiskFile,
   HandleLost,
   isMissing,
+  LOOKS_MOST,
   pause,
   readAt,
   SiteCleared,
@@ -54,8 +55,7 @@ import { type MapPlace, readMap } from "./space-map.ts"
 import { type Missing, Tree } from "./tree.ts"
 import { nsAt } from "../time.ts"
 
-/** A device can hesitate and give a block a moment later. So a start looks so often before it goes on without one, or not at all. */
-const LOOKS_MOST = 3
+/** Between two looks of a start. */
 const LOOK_AGAIN_MS = 100
 /** The largest number that a word of the tables can have. A larger budget says only that there shall be no limit. */
 const MOST_PAGES = 0x7fffffff
@@ -241,6 +241,10 @@ function create(file: DiskFile, space = new Space(file)): Found {
  *
  * When a commit is missing, perhaps only the newest record or a later commit tells of that. If the device cannot read a place
  * that could be the one, nobody knows, and then `doubt` tells.
+ *
+ * When the device cannot read one of the records, nobody knows where that one leads. The start goes by the other one only when this
+ * way has all commits and nodes, and tells of a `doubt`. Otherwise it looks again, see `inDoubt`. The first save asks for that record
+ * once more before it goes over it, see `Root.mustBeNewest`.
  */
 export function open(
   file: DiskFile,
@@ -340,9 +344,13 @@ function attempt(work: () => Found): Try {
  */
 const hasEveryCommit = (file: DiskFile, one: Try): one is Found =>
   isFound(one) && one.isOnlyHurt === true && !hasNewLog(file, idOf(one.root.words), one.highest)
-/** The only way there is, when the device cannot read the other root record. */
+/**
+ * The only way there is, when the device cannot read the other root record. The first save goes over that one, so this way has to lack
+ * nothing that the other one may lead to: no commit, and no node.
+ */
 function inDoubt(file: DiskFile, only: Try, unread: Unreadable): Found {
   if (!isComplete(only) && !hasEveryCommit(file, only)) throw unread
+  if (!only.index.tree.isWhole(() => false)) throw unread
   return { ...only, doubt: only.index.latest.slice() }
 }
 function orThrow(only: Try): Found {

@@ -3,6 +3,7 @@ import { newStat, OpenFlag, PAGE, StoreErrno as Errno } from "../../kernel/core.
 import { HandleLost } from "../../../store/disk/disk-file.ts"
 import { lostSince } from "../../../store/disk/disk-hold.ts"
 import { NO_ERROR } from "../../../store/disk/head-values.ts"
+import { R, readRoots } from "../../../store/disk/root.ts"
 import { msAt } from "../../../store/time.ts"
 import { BadFile } from "../bad-file.ts"
 import { type Mounted, mounted, type Sizes } from "../mounted.ts"
@@ -145,7 +146,11 @@ test("nobody hears of a doubt when the file ends before that flush returns, and 
 })
 
 test("a page that has heard of a doubt when the volume opened does not hear of a second one", () => {
-  const { file, store, blocks, doubts } = afterFailedFlush(PAGES, (file) => (file.bad = 0))
+  // The older root record. With the newest one, which the device gives again later, the first save would end this mount.
+  const { file, store, blocks, doubts } = afterFailedFlush(PAGES, (file) => {
+    const [, older] = readRoots(file)
+    file.bad = older![R.GENERATION]! & 1
+  })
   const told = lostSince(store.w)
   expect(told).toBeDefined()
   file.bad = blocks[MIDDLE]!

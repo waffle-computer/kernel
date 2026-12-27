@@ -1,6 +1,6 @@
 import { checksum, PAGE } from "../../kernel/core.ts"
-import { Damaged, Trouble, VolumeError } from "./damage.ts"
-import { type DiskFile, readAt, Unreadable } from "./disk-file.ts"
+import { Damaged, Outdated, Trouble, VolumeError } from "./damage.ts"
+import { type DiskFile, LOOKS_MOST, readAt, Unreadable } from "./disk-file.ts"
 import { APART, isRecordThereFrom, isThereFrom } from "./flushes.ts"
 import { hasGroupAbove } from "./segment-log.ts"
 import { SEGMENT, writeAll } from "./space.ts"
@@ -117,12 +117,13 @@ interface Place {
 }
 /** The same for a file in which the device cannot read one of them, or both. */
 const placesOf = (file: DiskFile): Place[] => PLACES.map((at) => placeAt(file, at))
-function placeAt(file: DiskFile, at: number): Place {
+function placeAt(file: DiskFile, at: number, looks = 1): Place {
   try {
     const words = wordsAt(file, at)
     return { words, state: judge(words) }
   } catch (error) {
     if (!(error instanceof Unreadable)) throw error
+    if (looks > 1) return placeAt(file, at, looks - 1)
     return { words: new Int32Array(ROOT_WORDS), state: Slot.UNREAD, unread: error }
   }
 }
@@ -408,6 +409,23 @@ export class Root {
     }
     if (this.left > 0 || !this.isSafe(place)) return
     for (const then of this.settled.splice(0)) then()
+  }
+
+  /**
+   * Before anything goes over a record that the mount could not read: the device is asked for it as often as for any other block. When
+   * it is newer than all that the mount knew, nobody has looked at what it leads to. Then it stays, and this throws.
+   */
+  mustBeNewest(): void {
+    const newest = this.record?.[R.GENERATION] ?? 0
+    for (const [place, known] of this.there.entries()) {
+      // The device can have given it when the mount had already gone by the other one.
+      const { words, state } = known
+        ? { words: known, state: judge(known) }
+        : placeAt(this.file, place * PAGE, LOOKS_MOST)
+      const isNewer = state === Slot.WHOLE && words[R.GENERATION]! > newest
+      if (isNewer || state === Slot.NEWER)
+        throw new Outdated("a root record that could not be read is newer than this mount")
+    }
   }
 
   /**

@@ -635,6 +635,7 @@ export class SharedDisk {
     const mustStay = volume.hasGap && root.isNewestInUse
     if (!this.flushUntil(() => (mustStay ? root.isNewestSafe : root.isReady))) return false
     const isSettled = this.canSettle && root.isSettled
+    this.root.mustBeNewest()
     // Every owner who writes comes by here, and the first time nothing of theirs has taken any room yet.
     this.aside.look()
     this.root.claim(this.savedGroup)

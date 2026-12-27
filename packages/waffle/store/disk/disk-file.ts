@@ -42,6 +42,8 @@ export class Unreadable extends Error {
     super(`the volume's file cannot be read at byte ${at}: ${String(cause)}`, { cause })
   }
 }
+/** A device can hesitate and give a block a moment later. So it is asked so often before anybody goes on without that block. */
+export const LOOKS_MOST = 3
 /** The disk does not have what was written there, or does not give it. Whoever can do without that goes on. */
 export const isMissing = (error: unknown): error is Damaged | Unreadable =>
   error instanceof Damaged || error instanceof Unreadable

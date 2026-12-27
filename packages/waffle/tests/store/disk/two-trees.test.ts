@@ -5,20 +5,20 @@ import { VolumeError } from "../../../store/disk/damage.ts"
 import { Unreadable } from "../../../store/disk/disk-file.ts"
 import type { Emptied } from "../../../store/disk/emptied.ts"
 import { R, readRoots } from "../../../store/disk/root.ts"
-import { SEGMENT } from "../../../store/disk/space.ts"
 import {
   FOURTH,
   isAgreed,
   join,
   leavesOf,
+  lostOne,
   save,
   SECOND,
   settle,
   SIZES,
   toldByNewest,
   type Volume,
-  withRoomIn,
   within,
+  withRoomIn,
   writeTree,
   writtenOver,
 } from "../leaves.ts"
@@ -56,6 +56,8 @@ class PartlyRead extends MemoryFile {
  * and one with "new". One node is the same in both trees.
  */
 type Place =
+  | "older record"
+  | "newest record"
   | "older top"
   | "older map"
   | "newest top"
@@ -90,6 +92,8 @@ function placesIn({ volume, second, fourth, before, file }: Room, now: Volume): 
   const [first] = leaves
   const joined = leaves.find(({ files }) => files.includes(file))!
   const at = {
+    "older record": older[R.GENERATION]! & 1,
+    "newest record": newest[R.GENERATION]! & 1,
     "older top": older[R.TREE]!,
     "older map": older[R.MAP]!,
     "newest top": newest[R.TREE]!,
@@ -114,20 +118,11 @@ function withJoined(after: (volume: Volume) => MemoryFile = ({ file }) => file):
   expect(isAgreed(now)).toBe(false)
   return { file: now.file, at: placesIn(room, now), hasGap: false }
 }
-/** The disk without the next commit, but with the one after it. */
-function withoutNext({ disk, file, store }: Volume): MemoryFile {
-  const { segment, at } = disk.log.place
-  save(store)
-  save(store)
-  const left = new MemoryFile(file)
-  left.data[segment * SEGMENT + at + 40]! ^= 1
-  return left
-}
 /** Both ways lead to the same gap. */
-const withGap = (): Made => ({ ...withJoined(withoutNext), hasGap: true })
+const withGap = (): Made => ({ ...withJoined(lostOne), hasGap: true })
 /** The next commit is lost. After that a new log was begun, with a new tree, and only the newest record leads there. */
 function goOnAfterGap(volume: Volume): Volume {
-  const file = withoutNext(volume)
+  const file = lostOne(volume)
   const next = { ...volume, file, ...mounted(file, SIZES) }
   expect(next.disk.loss).toBeDefined()
   save(next.store)
@@ -266,13 +261,34 @@ const ROWS: Record<string, readonly Row[]> = {
     { state: GAP, damaged: ["new"], unread: ["given up"], way: AGAIN },
     { state: PAST, damaged: ["new"], unread: ["new 2"], way: AGAIN },
   ],
+  "one record can't be read, and the other way lacks nothing": [
+    { state: JOINED, unread: ["newest record"], way: OLDER },
+    { state: JOINED, unread: ["older record"], way: NEWEST },
+    { state: PAST, unread: ["older record"], way: NEWEST },
+    { state: TOLD, unread: ["newest record"], way: OLDER },
+  ],
+  "one record can't be read, and the other way lacks something": [
+    { state: JOINED, unread: ["newest record"], damaged: ["given up"], way: AGAIN },
+    { state: JOINED, unread: ["newest record", "given up"], way: AGAIN },
+    { state: JOINED, unread: ["newest record"], damaged: ["older top"], way: AGAIN },
+    { state: JOINED, unread: ["older record"], damaged: ["new"], way: AGAIN },
+    { state: JOINED, unread: ["older record"], damaged: ["shared"], way: AGAIN },
+    { state: JOINED, unread: ["older record", "new"], way: AGAIN },
+    { state: PAST, unread: ["newest record"], way: AGAIN },
+    { state: PAST, unread: ["older record"], damaged: ["new"], way: AGAIN },
+    { state: GAP, unread: ["newest record"], way: AGAIN },
+    { state: TOLD, unread: ["older record"], way: AGAIN },
+  ],
 }
 
 function wayOf(file: MemoryFile, hasGap: boolean, emptied?: Emptied): Way {
-  const [newest, older] = readRoots(file) as [Int32Array, Int32Array]
+  // A copy gives every block.
+  const [newest, older] = readRoots(new MemoryFile(file)) as [Int32Array, Int32Array]
   try {
     const { disk } = mounted(file, SIZES, emptied)
-    expect(disk.loss !== undefined).toBe(hasGap)
+    // When a record can't be read, the page hears that something may be missing.
+    if (readRoots(file).length === 1) expect(disk.volume.doubt).toBeDefined()
+    else expect(disk.loss !== undefined).toBe(hasGap)
     const tree = disk.volume.root.words[R.TREE]
     expect([newest[R.TREE], older[R.TREE]]).toContain(tree)
     return tree === newest[R.TREE] ? NEWEST : OLDER

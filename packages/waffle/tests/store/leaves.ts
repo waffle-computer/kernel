@@ -13,7 +13,8 @@ import { put, valueOf } from "./one-value.ts"
 
 export const SIZES = { inodes: 1024, pages: 512 }
 const FILES = 300
-const NEVER = 1 << 30
+/** For `checkpointAt`: no tree by itself. */
+export const NEVER = 1 << 30
 
 /** Gives a node something that nobody has written there. */
 export function writtenOver(file: MemoryFile, block: number): MemoryFile {
@@ -121,6 +122,20 @@ export function toldByNewest(volume: Volume): MemoryFile {
   expect(saysSo).toEqual([true, false])
   return file
 }
+/** The disk without the commit that `work` begins with. */
+export function withoutNext({ disk, file }: Volume, work: () => void): MemoryFile {
+  const { segment, at } = disk.log.place
+  work()
+  const left = new MemoryFile(file)
+  left.data[segment * SEGMENT + at + 40]! ^= 1
+  return left
+}
+/** The disk without the next commit, but with the one after it. */
+export const lostOne = (volume: Volume): MemoryFile =>
+  withoutNext(volume, () => {
+    save(volume.store)
+    save(volume.store)
+  })
 /** From now on both records lead to the tree as it is. */
 export function settle(volume: Volume): void {
   writeTree(volume)
@@ -168,12 +183,16 @@ export function join(volume: Volume, block: number): void {
   expect(volume.store.sync()).toBe(0)
   expect(leavesOf(volume.disk).some((leaf) => leaf.block === block)).toBe(false)
 }
-/** The files that a mount of `file` does not have as they were saved. It can save more. */
-export function wrongIn({ paths }: Volume, file: MemoryFile): string[] {
-  const { store, disk } = mounted(file, SIZES)
-  expect(disk.loss).toBeUndefined()
+/** The files that a mount does not have as they were saved. It can save more. */
+export function wrongWith({ paths }: Volume, { store }: Mounted): string[] {
   save(store)
   return Array.from(paths.values()).filter((path) => valueOf(store, path) !== VALUE)
+}
+/** The same for a new mount of `file`, which tells of no loss. */
+export function wrongIn(volume: Volume, file: MemoryFile): string[] {
+  const mount = mounted(file, SIZES)
+  expect(mount.disk.loss).toBeUndefined()
+  return wrongWith(volume, mount)
 }
 
 export const [FIRST, SECOND, THIRD, FOURTH] = [0, 1, 2, 3]
