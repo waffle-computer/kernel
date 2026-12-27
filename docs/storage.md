@@ -466,6 +466,11 @@ somebody goes back to it, unless another owner has written to the workspace mean
 page waits up to 50 ms until its lock is free, because a frozen page would keep it from a tab that waits for the
 workspace.
 
+One write that takes longer than that can't be cut off, so the page is frozen while it still has its lock. A
+[tab that waits for the workspace](#workspace-presence) asks for the lock again every 3 seconds as long as
+somebody looks at it, and Chromium then ends the frozen page. What that page had not saved is lost, and the
+`onError` of the tab that leads next [says so](#when-a-page-is-closed-before-everything-is-saved).
+
 Chromium can also freeze a tab that is only in the background. Such a tab keeps its storage and its lock. A
 save that is under way ends in the same way, and no `sync` is answered while the tab is frozen. When the
 browser lets the tab go on, the disk Worker opens the file again and saves the changes. If the tab is closed

@@ -12,7 +12,15 @@ import type {
 } from "../../../../../kernel/page/types/tabs.ts"
 import type { Runtime } from "../../../../../runtime.ts"
 import { codeOf, sh } from "../life/in-page.ts"
-import { inVolume, leftBy, restingDisk, until } from "../life/tools.ts"
+import {
+  hangingDisk,
+  inVolume,
+  leftBy,
+  MARK,
+  restingDisk,
+  until,
+  whenDiskHangs,
+} from "../life/tools.ts"
 import { terminalsIn } from "./terminals/in-page.ts"
 
 /** This page, and somebody who looks away from it when a test says so. No script can really hide a page. */
@@ -45,6 +53,8 @@ export interface Seen {
   readonly starts: number
   /** All it has been told since it joined. */
   readonly story: readonly string[]
+  /** The names of the errors that no call could answer with. */
+  readonly heard: readonly string[]
   readonly published: JsonValue | undefined
 }
 const wordOf = ({ role, wait }: WorkspacePresence["state"]): string =>
@@ -59,6 +69,7 @@ let presence: WorkspacePresence | undefined
 let runtime: Runtime | undefined
 let starts = 0
 let story: string[] = []
+let heard: string[] = []
 
 const startIn =
   (volume: string, view: PageView | undefined): JoinWorkspaceOptions["start"] =>
@@ -69,6 +80,10 @@ const startIn =
       workspaceOwnership: { onBusy: "wait", signal },
       onStartupStage,
       workers: { disk },
+      onError: (error) => {
+        console.error(error)
+        heard.push((error as Error).name)
+      },
     })
     const made = view ? createRuntime(options, undefined, view) : createRuntime(options)
     // An app may do so as soon as it hears of a loss. This tab has to follow the next leader all the same, or say that it can't.
@@ -117,6 +132,18 @@ const inPage = {
   savesSlowly(restMs: number): void {
     disk = () => restingDisk(restMs)
   },
+  /** Before it joins: when it leads, its disk Worker never comes back from what `changeAndHang` has it write. */
+  hangsLater(): void {
+    disk = () => hangingDisk()
+  },
+  /** Saves one file, and is in the middle of saving another one when this is over. */
+  async changeAndHang(): Promise<void> {
+    const running = await live()
+    await sh(running, "echo saved >/work/first; sync")
+    const hangs = whenDiskHangs()
+    void sh(running, `echo ${MARK} >/work/second; sync`).catch(() => {})
+    await hangs
+  },
   /** `isPhone`: the test can hide it, and it then gives its volume to others. */
   join(volume: string, isPhone: boolean): void {
     look = isPhone ? new Look() : undefined
@@ -126,6 +153,7 @@ const inPage = {
       : joinWorkspace(volume, { start })
     starts = 0
     story = []
+    heard = []
     presence.onChange = (state) => void story.push(wordOf(state))
   },
   seen(): Seen {
@@ -136,6 +164,7 @@ const inPage = {
       error: error && (error.code ?? error.message),
       starts,
       story,
+      heard,
       published: view?.state,
     }
   },

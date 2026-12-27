@@ -145,6 +145,8 @@ export const isVolumeWith = (
   life: string,
   locks: Pick<LockManager, "query"> = navigator.locks,
 ): Promise<boolean> => insist(() => haveSameHolder(locks, volumeLock(volume), lifeLock(life)))
+/** A page in line asks for the turn before it once more after so long, see `VolumeLine.askAgain`. */
+const ASK_AGAIN_MS = 3000
 /** Where a page waits until a disk Worker doesn't have the volume any more. */
 export class VolumeLine {
   /** What the Worker with this `life` had beside the volume. Nobody else ever has a lock with that name, so an old one misleads nobody. */
@@ -152,12 +154,21 @@ export class VolumeLine {
   constructor(
     private readonly volume: string,
     private readonly locks: AllLocks = navigator.locks,
+    private readonly askAgainMs = ASK_AGAIN_MS,
   ) {}
+  async whenLeft(life: string, signal: AbortSignal): Promise<void> {
+    const asking = setInterval(() => this.askAgain(), this.askAgainMs)
+    try {
+      await this.whenNotWith(life, signal)
+    } finally {
+      clearInterval(asking)
+    }
+  }
   /**
    * That Worker can have the volume once more by the time a busy page hears that its turn is over, and then the page waits on. It asks
    * who has the volume only when it has to, see `hasVolumeOwner`.
    */
-  async whenLeft(life: string, signal: AbortSignal): Promise<void> {
+  private async whenNotWith(life: string, signal: AbortSignal): Promise<void> {
     const { volume, locks } = this
     for (;;) {
       if (this.turn?.life === life) {
@@ -172,6 +183,14 @@ export class VolumeLine {
       if (name === undefined) await pause()
       signal.throwIfAborted()
     }
+  }
+  /**
+   * Chromium keeps a page that was left, for a person who goes back. When it stops that page in the middle of a long write, the page still
+   * has the volume. The browser ends it as soon as somebody asks for a lock that it has, but does nothing for those who asked before. So a
+   * page in line asks again and again. A page that lives notices nothing of that, and one that has given its volume away is kept.
+   */
+  private askAgain(): void {
+    if (this.turn) void isTaken(this.locks, this.turn.name).catch(() => undefined)
   }
 }
 

@@ -29,6 +29,8 @@ const settled = (): Promise<void> => Bun.sleep(5)
 const LOOKED_MS = 700
 /** A page behind a disk Worker waits for that one's turn and for its life. */
 const WAITS = 2
+/** Far less than in a browser. */
+const ASK_AGAIN_MS = 20
 
 /** The browser goes on while the page "busy" has no time, and that one hears everything afterwards. */
 class BusyPage implements OriginTasks {
@@ -445,6 +447,45 @@ test("a page that waits again behind the same disk Worker doesn't ask who has wh
   await giveBack()
   await waiting
   expect([locks.queries, locks.entries("page")]).toEqual([1, 0])
+})
+/** Chromium ends a page that it keeps for going back once somebody asks for a lock that it has. Who asked before gets nothing. */
+function keepForGoingBack(locks: FakeLocks, client: string): void {
+  const { request } = locks
+  locks.request = (name, options, use) => {
+    const isAsked = locks.holder(name) === client
+    const answer = request.call(locks, name, options, use)
+    if (isAsked) locks.exit(client)
+    return answer
+  }
+}
+test("a page in line gets the volume of a leader that the browser keeps for going back, and asks nobody any more after that", async () => {
+  const locks = await siteWithDisk()
+  await holdVolume(VOLUME, undefined, locks.manager("disk"))
+  const line = new VolumeLine(VOLUME, locks.manager("page"), ASK_AGAIN_MS)
+  const waiting = line.whenLeft(LIFE, new AbortController().signal)
+  await settled()
+  // One that lives keeps its volume, however often it is asked for.
+  await Bun.sleep(3 * ASK_AGAIN_MS)
+  expect([locks.holder(LOCK), locks.entries("page")]).toEqual(["disk", WAITS])
+  keepForGoingBack(locks, "disk")
+  await waiting
+  expect([locks.held(LOCK), locks.entries("page")]).toEqual([false, 0])
+  const asked = locks.requested.length
+  await Bun.sleep(3 * ASK_AGAIN_MS)
+  expect(locks.requested.length).toBe(asked)
+})
+test("a page that gives up its place in line asks nobody any more", async () => {
+  const locks = await siteWithDisk()
+  await holdVolume(VOLUME, undefined, locks.manager("disk"))
+  const line = new VolumeLine(VOLUME, locks.manager("page"), ASK_AGAIN_MS)
+  const over = new AbortController()
+  const waiting = line.whenLeft(LIFE, over.signal)
+  await Bun.sleep(3 * ASK_AGAIN_MS)
+  over.abort(new Error("nobody looks at the page"))
+  await expect(waiting).rejects.toThrow("nobody looks at the page")
+  const asked = locks.requested.length
+  await Bun.sleep(3 * ASK_AGAIN_MS)
+  expect(locks.requested.length).toBe(asked)
 })
 test("the wait for a leader isn't a wait for the one before it", async () => {
   const locks = await siteWithDisk()

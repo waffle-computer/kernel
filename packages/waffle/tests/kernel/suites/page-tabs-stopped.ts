@@ -1,4 +1,5 @@
-/** The browser stops the first tab while it saves for the other one: what that one hears meanwhile, and what is there afterwards. */
+/** The browser stops the first tab while it saves: what the other one hears meanwhile, and what is there afterwards. */
+import { navigateTestPage } from "../../../testing/browser-navigation.ts"
 import { untilObserved } from "../../../testing/page-wait.ts"
 import { Engine } from "../runner/names.ts"
 import {
@@ -30,6 +31,16 @@ async function told(tab: Tab): Promise<number> {
   const { text } = await tab.call("shown")
   return Number(Array.from(text.matchAll(SAVED), ([, count]) => count).at(-1) ?? 0)
 }
+/** The browser kept a page, and ended it when somebody asked for a lock that it had. */
+const ASKED_FOR_ITS_LOCK = "weblocks-contention"
+/** Why somebody who went back to this page did not find it as it was left. */
+const whyNotKept = ({ page }: Tab): Promise<string[]> =>
+  page.evaluate(() => {
+    const [entry] = performance.getEntriesByType("navigation") as (PerformanceNavigationTiming & {
+      readonly notRestoredReasons?: { readonly reasons: readonly { readonly reason: string }[] }
+    })[]
+    return entry?.notRestoredReasons?.reasons.map(({ reason }) => reason) ?? ["it was kept"]
+  })
 const toldMore = (tab: Tab, than: number): Promise<void> =>
   untilObserved(async () => (await told(tab)) > than, `a save after ${than}`, STATE_MS)
 
@@ -83,6 +94,31 @@ export const STOPPED_CASES: readonly TabsCase[] = [
       const found = Number(await b.sh(COUNT))
       // It may have saved more that nobody was told of any more.
       return found >= count ? undefined : `${count} saves, and only ${found} are there`
+    },
+  },
+  {
+    name: "a tab that is left in the middle of a long write is kept for going back, and the other one leads all the same and says what is lost",
+    only: Engine.Chromium,
+    isPlain: true,
+    async work(bench) {
+      const a = await bench.bare("a")
+      await a.call("hangsLater")
+      await a.call("join", bench.volume, false)
+      await a.until("leader")
+      const b = await bench.open("b")
+      await b.until("follower")
+      await a.call("changeAndHang")
+      await navigateTestPage(a.page, `${bench.site.url}?elsewhere`)
+      await b.until("leader")
+      const found = await b.sh("cat /work/first /work/second 2>/dev/null")
+      const hears = async (): Promise<boolean> => (await b.seen()).heard.length > 0
+      await untilObserved(hears, "what is lost", STATE_MS)
+      const { heard } = await b.seen()
+      await a.page.goBack()
+      return unlike(
+        [found, heard, await whyNotKept(a)],
+        ["saved\n", ["ChangesLostError"], [ASKED_FOR_ITS_LOCK]],
+      )
     },
   },
 ]
