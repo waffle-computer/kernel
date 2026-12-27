@@ -77,6 +77,8 @@ export interface Volume {
    * latest change that is left. No record says so: the first save goes over that place.
    */
   readonly doubt: Int32Array | undefined
+  /** The time of the latest change before the last commit, or 0 when there is none. */
+  readonly beforeLast: Int32Array
   readonly kept: Kept
   /** What the last commits gave up. */
   readonly held: Held
@@ -197,7 +199,7 @@ export class SharedDisk {
   /** The device does not give a part of the last commit that the mount has found, and that may never have got to the disk. */
   private tellDoubt(): void {
     if (this.loss || this.doubt) return
-    this.doubt = this.index.latest.slice()
+    this.doubt = this.volume.beforeLast
     this.tellLoss()
     this.onDoubt()
   }

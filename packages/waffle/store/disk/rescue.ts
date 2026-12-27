@@ -183,6 +183,7 @@ function show(
     latest: nsAt(index.latest, 0),
     loss: undefined,
     doubt: undefined,
+    beforeLast: index.latest,
     kept: new Kept(space, undefined, []),
     held: new Held(space),
     hasGap: false,

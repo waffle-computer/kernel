@@ -187,7 +187,7 @@ async function untilKept<T>(file: OpenFile, work: () => T): Promise<T> {
 }
 
 interface Found extends Omit<Volume, "latest" | "leftovers" | "nameless"> {
-  /** See `Reader`. */
+  /** Only contents of the last commit are missing, as far as the log tells. */
   readonly isOnlyHurt?: boolean
   /** As `Index.latest` was before the start changed anything. */
   readonly latest: Int32Array
@@ -236,6 +236,7 @@ function create(file: DiskFile, space = new Space(file)): Found {
     isNew: true,
     loss,
     doubt: undefined,
+    beforeLast: new Int32Array(TIME_WORDS),
     highest: 0,
     hasGap: false,
     kept,
@@ -456,12 +457,16 @@ function mountFrom(
   const id = idOf(words)
   const isWhole = (group: Int32Array): boolean =>
     contentsLeft([group]).every((run) => contentsAt(file, run) !== undefined)
+  let beforeLast = index.latest.slice()
   const found = SegmentLog.read(
     file,
     id,
     place,
     told,
-    (group) => follow(group, index, space, held),
+    (group) => {
+      beforeLast = index.latest.slice()
+      follow(group, index, space, held)
+    },
     isWhole,
   )
   held.takenByLog(found.segments)
@@ -469,7 +474,8 @@ function mountFrom(
   const log = new SegmentLog(space, id, place, found)
   const known = lossIn(file, id, newest)
   const highest = Math.max(told.saved, found.later.seen, found.here.group, told.seen)
-  const loss = lossOf(found, highest, index, known)
+  const since = found.isHurt ? beforeLast : index.latest.slice()
+  const loss = lossOf(found, highest, since, known)
   if (found.hasGap)
     index.skipTo(numberAfterGap(index, found.later.groups.concat(loss?.later.groups ?? [])))
   if (loss) held.takenByLog(loss.later.segments)
@@ -496,9 +502,10 @@ function mountFrom(
     isNew: false,
     loss,
     doubt,
+    beforeLast,
     highest,
     hasGap,
-    isOnlyHurt: found.isOnlyHurt,
+    isOnlyHurt: found.isHurt && !found.isCut,
     kept,
     held,
     repeat: again,
@@ -531,11 +538,11 @@ function numberAfterGap(index: Index, groups: readonly Group[]): number {
 function lossOf(
   { hasGap, later, here }: Reader,
   seen: number,
-  index: Index,
+  since: Int32Array,
   known: Loss | undefined,
 ): Loss | undefined {
   if (!hasGap || (known && later.groups.length === 0)) return known
-  return { place: here, seen, since: index.latest.slice(), later }
+  return { place: here, seen, since, later }
 }
 
 function repeat(
