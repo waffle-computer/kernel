@@ -14,6 +14,7 @@ import { TabsRule as Rule, TabsWitness as Witness } from "./names.ts"
 import type { DiskSetup, PageSetup } from "./protocol.ts"
 import { LOOK_MS, Rules } from "./rules.ts"
 import { type PageProgram, Tab, type TabKind } from "./tab.ts"
+import { type TimeOf, TIMES_MS } from "./times.ts"
 
 export type DiskProgram = typeof diskProgram
 export interface Programs {
@@ -23,11 +24,6 @@ export interface Programs {
   readonly disk: Program<DiskProgram>
 }
 
-/** How long the device takes for one piece of work, and a runtime for its first programs. */
-const WORK_MS = [1, 5, 120, 400, 400] as const
-const INSTALL_MS = [0, 30, 700] as const
-/** So long the browser takes to stop a page that nobody looks at. */
-const STOP_MS = [100, 500, 3000] as const
 /** Leaving can wait for a disk Worker that was ended, for its lock and for one more look, and first for a page that is busy for 7 s. */
 const LEAVE_MS = 22_000
 /** What a page that has left still does: it waits for the locks of its last Worker, to count its memory. */
@@ -87,7 +83,8 @@ export class Site {
   get now(): number {
     return this.world.now / TICKS_PER_MS
   }
-  private one(name: string, values: readonly number[]): number {
+  private msOf(name: TimeOf): number {
+    const values = TIMES_MS[name]
     return values[this.world.pick(name, values.length)]!
   }
   private look(): void {
@@ -147,7 +144,7 @@ export class Site {
     return {
       parks: tab.kind.parks,
       databases: tab.page.databases,
-      installMs: this.one("install", INSTALL_MS),
+      installMs: this.msOf("install"),
       startDisk: () => this.startDisk(tab),
       hears: {
         changed: (state) => this.changed(tab, state),
@@ -177,7 +174,7 @@ export class Site {
     const worker = browser.startWorker(tab.page, `${tab.kind.name}-disk`, programs.disk)
     const [near, far] = world.channels.connect(tab.page.actor, worker.actor)
     const device: DiskSetup = {
-      workMs: () => this.one("work", WORK_MS),
+      workMs: () => this.msOf("work"),
       saving: (isSaving) => tab.saves(isSaving, this.now),
       spoken: () => void (tab.hasDiskSpoken = true),
       sleeps: (isAsleep) => browser.sleeps(worker, isAsleep),
@@ -268,7 +265,7 @@ export class Site {
   }
   /** Unless it has been seen more than `timesShown` times by then. */
   private async stopLater(tab: Tab, timesShown: number): Promise<void> {
-    await this.pause(this.one("stop", STOP_MS))
+    await this.pause(this.msOf("suspend"))
     // Only between two tasks, so that the page has heard that it is hidden.
     if (tab.isOpen && tab.page.isBusy) return this.stopLater(tab, timesShown)
     if (!tab.isSeen && tab.timesShown === timesShown) this.stop(tab)

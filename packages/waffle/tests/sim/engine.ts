@@ -9,7 +9,7 @@ export { OpfsClient } from "../../../../tools/waffle-sim/origin/opfs-handles.ts"
 export type { FakeOpfsDirectory } from "../../../../tools/waffle-sim/origin/opfs.ts"
 export { Origin } from "../../../../tools/waffle-sim/origin/origin.ts"
 export { OriginTaskKind } from "../../../../tools/waffle-sim/origin/tasks.ts"
-export { SeededDecisions } from "../../../../tools/waffle-sim/decisions.ts"
+export { type Decisions, SeededDecisions } from "../../../../tools/waffle-sim/decisions.ts"
 export { buildProgram, type Mutant, type Program } from "../../../../tools/waffle-sim/program.ts"
 export { formatSeed, parseSeed, type Seed } from "../../../../tools/waffle-sim/random.ts"
 export {

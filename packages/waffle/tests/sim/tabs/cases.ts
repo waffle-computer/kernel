@@ -255,7 +255,7 @@ const STOPPED_AS_IT_ASKS: TabsInput = {
     step(Act.SHOW, 0, REST_MS),
   ],
 }
-/** No fault, but some draw of each comes to an exception. Without that one it would be a fault in the eyes of a rule. */
+/** No fault, but some run of each comes to an exception. Without that one it would be a fault in the eyes of a rule. */
 export const excusedCases = {
   // The disk takes longer for one save than the page may stand still, and the clear gives its Worker something to ask after that.
   "a tab that is stopped when its disk Worker is just done with a save": {
@@ -303,7 +303,7 @@ export const excusedCases = {
 export const faultsBesideAnException: Readonly<Record<string, TabsInput>> = {
   "opens-a-file-long-after-it-was-found": STOPPED_AS_IT_ASKS,
 }
-/** What some draw has to show of a planted fault, where the rule alone would not tell which check has found it. */
+/** What some run has to show of a planted fault, where the rule alone would not tell which check has found it. */
 export const FAULT_CAUSE: Readonly<Record<string, string>> = {
   "opens-a-file-long-after-it-was-found": LATE_QUESTION,
 }
@@ -326,8 +326,12 @@ export const faultsAfterAClear: Readonly<Record<string, TabsInput>> = {
 
 /** Planted faults right beside an exception, or that take a rare history, each with a history that has to find it. */
 export const faultCases: Readonly<Record<string, TabsInput>> = {
-  "looks-at-the-volume-by-asking-for-it":
-    repairedCases["a hidden tab that is stopped while it looks whether the volume is free"]!,
+  // The first tab is opened in the background, and its page is busy while it looks. The browser stops it as soon as it is not busy any more.
+  "looks-at-the-volume-by-asking-for-it": {
+    engine: Engine.Chromium,
+    tabs: [{ ...PHONE, startsHidden: true }, PHONE],
+    steps: [step(Act.PUBLISH, 1, 22), step(Act.SUSPEND, 0), step(Act.STALL, 0, 2 * REST_MS, 1)],
+  },
   "waits-for-a-page-that-looks":
     repairedCases["a page that is stopped while it looks keeps nobody out"]!,
   "looks-at-all-locks-when-it-joins":
@@ -472,6 +476,12 @@ export const faultCases: Readonly<Record<string, TabsInput>> = {
     steps: [step(Act.PUBLISH, 0, REST_MS), step(Act.CLEAR, 0, REST_MS)],
   },
   "ends-a-start-with-the-browsers-error": repairedCases["a clear while a tab opens its volume"]!,
+  // The first tab's disk Worker has just compared its folder, and hears that late. The second tab has only asked for the new one by then.
+  "lists-the-folder-without-one-more-look": {
+    engine: Engine.Chromium,
+    tabs: [DESKTOP],
+    steps: [step(Act.PUBLISH, 0, 24), step(Act.OPEN, 0, 0, 1), step(Act.CLEAR, 0, REST_MS)],
+  },
   // The clear comes while the second tab waits and the first one opens its file.
   "tries-on-after-a-clear": {
     engine: Engine.WebKit,
@@ -498,16 +508,4 @@ export const faultCases: Readonly<Record<string, TabsInput>> = {
     repairedCases["a tab that is hidden again and stopped with the lock and without its file"]!,
   "reports-a-loss-that-is-none":
     repairedCases["a tab that is refused its volume and leaves just then"]!,
-}
-/** Hardly any draw of these comes to what the test is about, so it begins with the one that does. All others begin with the first. */
-export const FIRST_DRAW: Readonly<Record<string, number>> = {
-  "goes-by-an-old-look": 38,
-  "ends-a-start-with-the-browsers-error": 56,
-  "leaves-the-volume-with-a-stopped-page": 58,
-  "does-not-notice-that-its-volume-was-taken": 292,
-  "tries-on-after-a-clear": 806,
-  "a clear just before a disk Worker lists the folder that it has compared": 54,
-  "a tab that is stopped when its disk Worker is just done with a save": 366,
-  "a second clear before a tab can say that the first one has broken the files": 9009105,
-  "a question from before a clear that is answered only after a new tab has made its file": 6000958,
 }

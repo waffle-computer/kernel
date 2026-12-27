@@ -14,6 +14,7 @@ export const ONLY_IN_ORDERS = {
   "freed-for-a-stopped-one-and-nobody-told": "last-win",
   "told-to-stop-and-tidies-up-under-the-lock": "tidies-after-last-win",
   "told-to-stop-and-wins-the-lock-again": "last-win",
+  "told-to-stop-and-takes-the-lock-at-its-end": "last-win",
   "told-to-stop-and-keeps-what-it-had-left": "tidies-after-last-win",
   "told-to-stop-and-takes-the-lock-to-free-files": "seeks-after-stop",
 } satisfies Readonly<Record<string, keyof typeof lockSearches>>

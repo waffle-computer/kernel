@@ -20,7 +20,7 @@ import { terminalSearchesOf } from "../parts/terminal/orders.ts"
 import { terminal } from "../parts/terminal/suite.ts"
 import { kernelInRust } from "./build.ts"
 import { diskSuitesInRust } from "./disk-suites.ts"
-import { faultsInTheWait, RUST_CHANGES, RustFaults } from "./planted.ts"
+import { faultsInTypeScript, RUST_CHANGES, RustFaults } from "./planted.ts"
 import { SUFFIX } from "./suffix.ts"
 
 /** With the same rules and program. Only the core is another one, and the faults are planted there. */
@@ -36,7 +36,7 @@ const inRust = <Plan>(
 })
 
 export const lockLivesInRust = {
-  ...inRust(lockLives, RustFaults.LIVES.concat(faultsInTheWait)),
+  ...inRust(lockLives, RustFaults.LIVES.concat(faultsInTypeScript)),
   plan: planInRust,
 } satisfies typeof lockLives
 /** Writers have the core in TypeScript, because only that one steps aside. Those who wait for them have the one in Rust. */

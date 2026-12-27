@@ -25,6 +25,18 @@ export const winsTheLockAgain = fault(
     }
 `,
 )
+/** Beside the exception for a system that was given up: there only a lock with which a call was cut off may stay taken. */
+export const takesTheLockAtItsEnd = fault(
+  "told-to-stop-and-takes-the-lock-at-its-end",
+  FREE,
+  LIVES,
+  "    tables.kernel.chaos = undefined\n    tidied(tables, context)\n",
+  `    tables.kernel.chaos = undefined
+    tidied(tables, context)
+    const { mutex } = tables.kernel
+    if (isTold) Atomics.compareExchange(mutex.words, Head.LOCK, 0, mutex.mine)
+`,
+)
 
 export const faults = [
   // As the lock was before the change "Never let two Workers have the kernel's lock when one of them is ended".
@@ -159,6 +171,7 @@ export const faults = [
     "    this.onRetired()\n",
   ),
   winsTheLockAgain,
+  takesTheLockAtItsEnd,
   fault(
     "told-to-stop-and-keeps-what-it-had-left",
     ALONE,

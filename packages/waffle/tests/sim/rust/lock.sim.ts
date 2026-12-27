@@ -5,12 +5,15 @@ import { lockLivesInRust, lockSearchesInRust, lockTurnsInRust } from "./suites.t
 /** As for the core in TypeScript. */
 const [TURNS, LIVES, FAULT_SEEDS] = [1_000, 500, 5_000] as const
 const suites = [lockTurnsInRust, lockLivesInRust]
-/** The first two need the same lists there. Seeds find the others too, but in their list a Worker may also leave its lock to the page. */
+/**
+ * The first two need the same lists there. Seeds find the others too, but in their lists a Worker may also leave its lock to the page.
+ */
 const ONLY_IN_ORDERS = {
   "looked-at-then-taken-over": "last-win-in-rust",
   "told-to-stop-and-tidies-up-under-the-lock": "tidies-after-last-win-in-rust",
   "told-to-stop-and-keeps-the-lock-it-waited-for": "ends-after-stop-in-rust",
   "told-to-stop-and-wins-the-lock-again": "ends-after-stop-in-rust",
+  "told-to-stop-and-takes-the-lock-at-its-end": "last-win-in-rust",
 } as const
 
 /** One seed in about two thousand finds this one, and here is the first. */
