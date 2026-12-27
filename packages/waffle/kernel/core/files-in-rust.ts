@@ -1,6 +1,6 @@
 /** The page's calls to the file store in Rust, as root unless they are for another process of the page. */
 import { BLOCK } from "../abi/calls.ts"
-import { Access, FdFlag, rightsOfAccess, SetTime } from "../abi/wire.ts"
+import { Access, FdFlag, rightsOfAccess, SetTime, Whence } from "../abi/wire.ts"
 import { FileSystem } from "../core-ts/combined/devices.ts"
 import { FOLLOW, STAT_BYTES, StatHas } from "../core-ts/combined/core/five.ts"
 import { Errno, USER } from "../core-ts/combined/kernel/layout.ts"
@@ -280,9 +280,17 @@ export class FilesInRust {
     const own = this.opened.get(handle)
     return own && this.core.read(own.slot, own.fd, into, place)
   }
-  /** The same from the position on, which moves with it. */
+  /**
+   * The same from the position on, which moves with it. Only the page has this open file, so nobody else moves it meanwhile. Rust's own
+   * call would move it at once over all that is wanted, also what later steps have to bring.
+   */
   readNext(handle: number, into: Uint8Array): number | undefined {
-    return this.read(handle, into, AT_POSITION)
+    const from = this.seek(handle, 0, Whence.CUR)
+    if (from === undefined || from < 0) return from
+    const count = this.read(handle, into, from)
+    if (count === undefined || count <= 0) return count
+    const errno = this.seek(handle, from + count, Whence.SET)
+    return errno === undefined || errno < 0 ? errno : count
   }
   /**
    * As `Files.write`, for a handle of `open` here. What it answers for has become part of the file in one change. That is all, up
