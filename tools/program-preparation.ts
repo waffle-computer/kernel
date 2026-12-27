@@ -42,6 +42,7 @@ export type ProcessProgram = (
 
 /** The derivation operation that records a `wafflify process` run. */
 export const wafflifyProcessOperation = "wafflify-process"
+const ATOMIC_IMPORT = "__waffle_atomic"
 
 /** The generated module beside each prepared program, which its package index imports. */
 export const preparedModuleSuffix = "-prepared.ts"
@@ -51,6 +52,8 @@ export interface WafflifyProcessOperation {
   readonly operation: typeof wafflifyProcessOperation
   readonly revision: number
   readonly interruptRevision: number
+  /** The build added the store helpers and the mapped atomic import. */
+  readonly storeNotes?: true
   readonly input: ProgramIdentity
   readonly output: ProgramIdentity
   readonly receipt: PreparedReceipt
@@ -138,21 +141,26 @@ function preparationValidation(preparingRuntime: () => PreparationRuntime) {
       programProfile(finalBytes),
       "Prepared receipt profile differs from the bytes",
     )
-    assertInstrumentation(finalBytes, receipt.profile)
+    assertInstrumentation(finalBytes, receipt.profile, operation.storeNotes === true)
     return receipt
   }
 
-  /** The `runtime_proc` imports `wafflify process` adds for a profile: the fatal checkpoint always,
-   * and the wait pair exactly when the profile is supervised. Tests that pin a staged program's
-   * exact imports add these to what the program itself imports. */
-  function preparedInstrumentationImports(profile: InterruptRewriteProfile): string[] {
+  /** Include the mapped atomic only when the recipe selected store notes. */
+  function preparedInstrumentationImports(
+    profile: InterruptRewriteProfile,
+    noted = false,
+  ): string[] {
     const { format, profiles } = preparingRuntime()
     const waits: string[] =
       profile === profiles.InterruptProfile.Supervised ? Object.values(format.WasmWaitImport) : []
-    return [format.WASM_FATAL_IMPORT].concat(waits)
+    return [format.WASM_FATAL_IMPORT].concat(waits, noted ? [ATOMIC_IMPORT] : [])
   }
 
-  function assertInstrumentation(bytes: Uint8Array, profile: InterruptRewriteProfile): void {
+  function assertInstrumentation(
+    bytes: Uint8Array,
+    profile: InterruptRewriteProfile,
+    noted: boolean,
+  ): void {
     const { format } = preparingRuntime()
     const imported = new Set(
       wasmFunctionImports(bytes, format, WAFFLIFY_MODULE)
@@ -163,6 +171,7 @@ function preparationValidation(preparingRuntime: () => PreparationRuntime) {
       imported.has(format.WASM_FATAL_IMPORT),
       "Prepared program lacks the interrupt instrumentation imports",
     )
+    assert.equal(imported.has(ATOMIC_IMPORT), noted, "Store notes and atomic import disagree")
     const expected = preparedInstrumentationImports(profile)
     for (const name of Object.values(format.WasmWaitImport))
       assert.equal(
@@ -188,6 +197,7 @@ export function validatePreparation(
     preparationValidation(preparingRuntime)
   const transformer = transformationProvenance()
   let receipt: PreparedReceipt | undefined
+  let noted = false
   validateDerivation(
     derivation,
     finalBytes,
@@ -197,13 +207,14 @@ export function validatePreparation(
       kind: wafflifyProcessOperation,
       validate(operation, bytes) {
         receipt = validateWafflifyProcess(operation, bytes)
+        noted = operation.storeNotes === true
         return definitionLayout(receipt)
       },
     },
     expectedCommit === undefined ? transformer : { ...transformer, commit: expectedCommit },
   )
   assert.ok(receipt, "Missing prepared program receipt")
-  return { receipt, imports: preparedInstrumentationImports(receipt.profile) }
+  return { receipt, imports: preparedInstrumentationImports(receipt.profile, noted) }
 }
 
 export function preparationContract(
@@ -219,12 +230,17 @@ export function preparationContract(
   } {
     const profile = programProfile(stripped)
     const { bytes, receipt } = process(stripped, profile)
-    verifyCommandTables(bytes, new WebAssembly.Module(bytes))
-    const { prepared, rewriter } = preparingRuntime()
+    const module = new WebAssembly.Module(bytes)
+    verifyCommandTables(bytes, module)
+    const { format, prepared, rewriter } = preparingRuntime()
+    const noted = WebAssembly.Module.imports(module).some(
+      (entry) => entry.module === format.WasmImportModule.RuntimeProc && entry.name === ATOMIC_IMPORT,
+    )
     return {
       bytes,
       operation: {
         operation: wafflifyProcessOperation,
+        ...(noted && { storeNotes: true }),
         revision: prepared.WAFFLIFY_REVISION,
         interruptRevision: rewriter.INTERRUPT_REWRITER_REVISION,
         input: programBytesIdentity(stripped),

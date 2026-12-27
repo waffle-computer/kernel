@@ -283,6 +283,34 @@ A symbol sidecar binds to a module whose diagnostics carry its source hash, thro
 map. That holds for both paths: a module rewritten at load time maps its definitions past the
 imports the rewriter added.
 
+#### Store notes for shared mappings
+
+A recipe can pass `{ storeNotes: address }` to `loadWafflifyPreparation` or use
+`wafflify process --profile supervised-thread --store-notes ADDRESS`. This requires
+a shared imported `env.memory` and a host that implements the mapped atomic import.
+Ordinary preparation keeps its existing output and revision.
+
+Reserve a zeroed, 16-byte-aligned region of 2,129,936 bytes at a positive byte
+address in initial memory. Keep it outside the stack, static data and heap. For
+example, a link with a 1 MiB stack and `--global-base=4194304` can use 1048576.
+The compiler checks alignment and fit. The recipe owns the linker layout.
+
+The first two u32 words hold the lowest and highest mapped byte addresses,
+inclusive. A zero high word means no mappings. The immutable i32 export
+`store_notes` points 16 bytes into the reservation, to one u32 per 16 KiB
+of the wasm32 address space. Then come 33 work areas of 32 KiB each. The
+host sets the mutable i32 export `note_turn` on every thread entry. A store
+records that turn before writing. A crossing store marks its first piece and
+the exchange checks the next 16 bytes. Bulk operations mark every destination
+piece, including after an interrupt splits a long copy or fill.
+
+The extra import is `runtime_proc.__waffle_atomic(i32, i32, i64, i64) -> i64`.
+The arguments are the WebAssembly threads subopcode, effective byte address
+and up to two operands. The compiler extends i32 operands with zeros and supplies
+zeros for absent arguments. A fence uses subopcode 3 with all other arguments
+zero and still runs the local fence. Stores and fences return zero. The host
+checks the mapping and permissions independently of the guest's bounds and notes.
+
 ### Continuation fork
 
 The built-in Preview 1 launcher enables `fork()` for interruptible commands with a checked
