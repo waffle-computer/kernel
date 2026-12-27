@@ -1,5 +1,6 @@
 /** Seals of memory files. */
 import { type Case, lines } from "../case.ts"
+import { notYet } from "./not-yet.ts"
 
 const cases: readonly Case[] = [
   {
@@ -74,7 +75,7 @@ const cases: readonly Case[] = [
   },
   {
     name: "seals: files that take none",
-    fails: { typescript: "memfd_create is missing" },
+    fails: { typescript: "/dev/shm is missing" },
     script: "seals elsewhere; echo status $?",
     out: lines(
       "a file in /dev/shm: 1, EPERM",
@@ -140,4 +141,4 @@ const cases: readonly Case[] = [
     ),
   },
 ]
-export default cases.map((one) => one.fails ? one : { ...one, fails: { new: "shared mappings are missing" } })
+export default cases.map((one) => (one.fails ? one : notYet(one)))

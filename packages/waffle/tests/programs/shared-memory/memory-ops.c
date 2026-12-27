@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/uio.h>
 #include "other.h"
@@ -64,6 +65,25 @@ static void limits(void) {
   puts("write and size seals");
 }
 
+static void reusable(void) {
+  static char data[256 * 1024];
+  for (int i = 0; i < 1100; i++) {
+    int fd = memfd_create("reused", MFD_ALLOW_SEALING);
+    MUST(fd >= 0 && fcntl(fd, F_GET_SEALS) == 0);
+    MUST(write(fd, "x", 1) == 1);
+    MUST(fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK) == 0);
+    MUST(close(fd) == 0);
+  }
+  int fd = memfd_create("large", MFD_ALLOW_SEALING);
+  MUST(fd >= 0 && write(fd, data, sizeof data) == sizeof data);
+  MUST(fcntl(fd, F_ADD_SEALS, F_SEAL_GROW) == 0);
+  MUST(pwrite(fd, data, sizeof data, 1) == -1 && errno == EPERM);
+  MUST(fcntl(fd, F_ADD_SEALS, F_SEAL_WRITE) == 0);
+  MUST(pwrite(fd, data, sizeof data, 0) == -1 && errno == EPERM);
+  MUST(close(fd) == 0);
+  puts("fresh rows and sealed long writes");
+}
+
 static void executable(void) {
   int fd = memfd_create("exec", MFD_EXEC | MFD_ALLOW_SEALING);
   MUST(fd >= 0 && fcntl(fd, F_ADD_SEALS, F_SEAL_EXEC) == 0);
@@ -80,6 +100,7 @@ static void executable(void) {
 
 int main(int argc, char **argv) {
   const struct scene scenes[] = {{"allocate", allocate}, {"limits", limits},
-                                 {"executable", executable}, {"concurrent", concurrent}};
+                                 {"executable", executable}, {"concurrent", concurrent},
+                                 {"reuse", reusable}};
   return play(scenes, sizeof scenes / sizeof *scenes, argc, argv);
 }

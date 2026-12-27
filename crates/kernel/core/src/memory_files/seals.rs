@@ -20,11 +20,12 @@ const CONTENTS: u32 = SHRINK | GROW | WRITE | FUTURE_WRITE;
 const ALL: u32 = SEAL | CONTENTS | EXEC;
 const EXECUTE: u32 = 0o111;
 
-struct Seals(u32);
+/// The six bits fit in a byte, so a result and its error tag fit one register.
+struct Seals(u8);
 impl Small for Seals {
     #[inline(always)]
     fn small(self) -> u32 {
-        self.0
+        u32::from(self.0)
     }
 }
 
@@ -40,7 +41,7 @@ pub extern "C" fn add_seals(caller: u32, fd: i32, bits: u32) -> Answer {
 #[inline(always)]
 fn seals(caller: u32, fd: i32, add: Option<u32>) -> Answer {
     let (me, mut outside) = begin(caller);
-    lock::with(&mut outside, me.worker, |locked| {
+    lock::with(&mut outside, me.worker, move |locked| {
         let file = me.file(fd)?;
         if !file.kind().is(FileKind::Regular) {
             return Err(Errno::EINVAL.into());
@@ -59,12 +60,15 @@ fn seals(caller: u32, fd: i32, add: Option<u32>) -> Answer {
             if inode.row().volume().is(store::FIRST_VOLUME) {
                 return Err(Errno::EINVAL.into());
             }
-            return add.map_or(Ok(Seals(SEAL)), |_| Err(Refusal::from(Errno::EPERM)));
+            if add.is_some() {
+                return Err(Refusal::from(Errno::EPERM));
+            }
+            return Ok(Seals(SEAL as u8));
         };
         if let Some(bits) = add {
             add_to(locked, row, inode.row().mode().get(), bits)?;
         }
-        Ok(Seals(row.seals().get()))
+        Ok(Seals(row.seals().get() as u8))
     })
     .into()
 }
@@ -129,7 +133,7 @@ pub extern "C" fn finish_memfd(caller: u32, fd: i32) -> Answer {
     use ground::tables::files::FileFlags;
 
     let (me, mut outside) = begin(caller);
-    lock::with(&mut outside, me.worker, |locked| {
+    lock::with(&mut outside, me.worker, move |locked| {
         if me.worker != Owner::PAGE {
             return Err(Refusal::from(Errno::EPERM));
         }

@@ -34,9 +34,19 @@ pub fn object(_: Quiet, inode: InodeId) -> Option<&'static MemoryObject> {
     if !mode.has(mode_flag::MEMORY_OBJECT) || !mode.is(FileType::File) {
         return None;
     }
-    MemoryObjectId::first(MemoryObjectId::MOST)
-        .map(Table::row)
-        .find(|row| row.kind().is(MemoryObjectKind::File) && row.file().is(Some(inode)))
+    find_object(inode)
+}
+
+/// Only marked files pay for this search.
+#[inline(never)]
+fn find_object(inode: InodeId) -> Option<&'static MemoryObject> {
+    for id in MemoryObjectId::first(MemoryObjectId::MOST) {
+        let row = id.row();
+        if row.kind().is(MemoryObjectKind::File) && row.file().is(Some(inode)) {
+            return Some(row);
+        }
+    }
+    None
 }
 
 #[unsafe(no_mangle)]
