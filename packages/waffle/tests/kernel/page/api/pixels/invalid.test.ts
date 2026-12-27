@@ -33,8 +33,9 @@ test("rejects invalid cells, extents, strides and rectangles before reading", as
     { rects: [{ ...rect, y: 2, height: 2 }] },
     { rects: Array.from({ length: 1025 }, () => rect) },
   ]
+  const invalid = { errno: Errno.EINVAL }
   for (const fields of bad)
-    await expect(pixels.readRects({ ...request, ...fields })).rejects.toMatchObject({ errno: Errno.EINVAL })
+    await expect(pixels.readRects({ ...request, ...fields })).rejects.toMatchObject(invalid)
   expect(file.visits).toBe(0)
   await end()
 })

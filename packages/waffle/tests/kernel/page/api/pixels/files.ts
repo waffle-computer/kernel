@@ -50,5 +50,6 @@ export const image = {
   bytesPerPixel: 2,
   rects: [{ x: 1, y: 0, width: 2, height: 3 }],
 }
-export const pattern = (): Uint8Array => Uint8Array.from({ length: 23 }, (_, i) => i)
+export const pattern = (): Uint8Array<ArrayBuffer> =>
+  Uint8Array.from({ length: 23 }, (_, i) => i)
 export const wanted = Uint8Array.of(3, 4, 5, 6, 11, 12, 13, 14, 19, 20, 21, 22)

@@ -14,7 +14,8 @@ test("every split through a pixel, a row or padding gives the same packed rectan
     ])
     const data = await pixels.readRects({ ...image, handle, rects })
     await end()
-    expect(new Uint8Array(data)).toEqual(Uint8Array.from(Array.from(wanted).concat([9, 10, 11, 12, 3, 4])))
+    const expected = Array.from(wanted).concat([9, 10, 11, 12, 3, 4])
+    expect(new Uint8Array(data)).toEqual(Uint8Array.from(expected))
   }
 })
 
@@ -38,14 +39,15 @@ test("opaque cell sizes need no channel conversion or alignment", async () => {
   const handle = await pixels.openReadFileHandle("/image")
   for (const bytesPerPixel of [1, 2, 3, 4, 8]) {
     const rects = [{ x: 0, y: 0, width: 1, height: 2 }]
-    const request = { handle, width: 1, height: 2, offset: 1, stride: bytesPerPixel, bytesPerPixel, rects }
+    const cell = { width: 1, height: 2, offset: 1, stride: bytesPerPixel, bytesPerPixel }
+    const request = { ...cell, handle, rects }
     const data = await pixels.readRects(request)
     expect(new Uint8Array(data)).toEqual(file.bytes.slice(1, 1 + 2 * bytesPerPixel))
   }
   await end()
 })
 
-test("request fields are fixed before the first wait, while later visits see new pixels", async () => {
+test("a wait preserves the layout while later visits see new pixels", async () => {
   const file = new FileParts(pattern(), 8)
   file.afterVisit = () => file.bytes.fill(99)
   const { pixels, end } = pageWith(file)
@@ -69,12 +71,13 @@ test("a file cut short during the copy loses the whole answer, even outside dama
     file.bytes = file.bytes.subarray(0, 12)
   }
   const request = { ...image, handle }
-  await expect(pixels.readRects(request)).rejects.toMatchObject({ errno: Errno.EINVAL })
+  const short = { errno: Errno.EINVAL }
+  await expect(pixels.readRects(request)).rejects.toMatchObject(short)
   expect(file.visits).toBeGreaterThan(1)
   file.bytes = pattern()
   const rects = [{ x: 0, y: 0, width: 1, height: 1 }]
-  await expect(pixels.readRects({ ...request, rects })).rejects.toMatchObject({ errno: Errno.EINVAL })
-  await expect(pixels.readRects({ ...request, rects: [] })).rejects.toMatchObject({ errno: Errno.EINVAL })
+  await expect(pixels.readRects({ ...request, rects })).rejects.toMatchObject(short)
+  await expect(pixels.readRects({ ...request, rects: [] })).rejects.toMatchObject(short)
   file.bytes = pattern()
   file.afterVisit = () => {}
   expect(new Uint8Array(await pixels.readRects(request))).toEqual(wanted)

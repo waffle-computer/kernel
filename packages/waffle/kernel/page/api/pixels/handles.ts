@@ -89,7 +89,10 @@ export class PixelReads implements PixelsApi {
   private async end(): Promise<void> {
     const closing = Array.from(this.closing)
     for (const handle of this.held.keys()) closing.push(this.closeReadFileHandle(handle))
-    const [results] = await Promise.all([Promise.allSettled(closing), Promise.allSettled(this.opening)])
+    const [results] = await Promise.all([
+      Promise.allSettled(closing),
+      Promise.allSettled(this.opening),
+    ])
     const failed = results.find((result) => result.status === "rejected")
     if (failed) throw failed.reason
   }
