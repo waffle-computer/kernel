@@ -2,7 +2,7 @@
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import type { PendingFile } from "../../../kernel/page/types/pending.ts"
 import type { RootedFilesystem } from "../../../kernel/page/types/rooted.ts"
-import { ActsAs, OpenFlag, Questions } from "../core.ts"
+import { ActsAs, KernelRows, OpenFlag, Questions } from "../core.ts"
 import { isInRust } from "../core/files.ts"
 import { chooseForFile } from "../scene.ts"
 import {
@@ -20,6 +20,8 @@ await chooseForFile(afterAll)
 
 const testInRust = test.skipIf(!isInRust())
 const TEXT = "the contents"
+/** A mode with which programs may write to a file of the page's. */
+const FOR_ALL = 0o666
 const inTypeScript = new InTypeScript()
 afterEach(async () => {
   inTypeScript.end()
@@ -39,7 +41,7 @@ testInRust(
   "nothing that the page does for late files and names is made in TypeScript",
   async () => {
     const { filesystem, program, pageFiles, root } = await withLate()
-    await root.createPending("emptied", await optionsFor(TEXT))
+    await root.createPending("emptied", await optionsFor(TEXT, FOR_ALL))
     const answers = spyOn(Questions.prototype, "answer")
     inTypeScript.watch(pageFiles)
     const asked: string[] = []
@@ -84,7 +86,7 @@ testInRust("a program hears that the page has too many files open to bring one m
     })
   let handle = await open()
   for (; handle > 0; handle = await open()) held.push(handle)
-  expect(await program("cat", "/lib/late")).toBe("MFILE")
+  expect(await program("cat", "/lib/late")).toBe(`errno ${KernelRows.Errno.MFILE}`)
   for (const each of held) expect(pageFiles.close(each)).toBe(0)
   expect(await program("cat", "/lib/late")).toBe(TEXT)
 })

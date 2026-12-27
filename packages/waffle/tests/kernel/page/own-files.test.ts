@@ -3,12 +3,12 @@ import { afterAll, afterEach, expect, test } from "bun:test"
 import { Making, type Order } from "../../../kernel/core/making.ts"
 import { Directories } from "../../../kernel/page/own/directories.ts"
 import { PageStore } from "../../../kernel/page/own/store.ts"
-import type { PageFiles } from "../../../kernel/page/page-files.ts"
 import { Errno, isVfsErrnoError } from "../../../vfs/errno.ts"
 import { SOURCE_WORDS, USER } from "../core.ts"
 import { isInRust } from "../core/files.ts"
 import { chooseForFile } from "../scene.ts"
-import { machineOf } from "./api/life/machine.ts"
+import { machineOf, type TestMachine } from "./api/life/machine.ts"
+import { InTypeScript } from "./in-typescript.ts"
 
 await chooseForFile(afterAll)
 
@@ -19,41 +19,18 @@ const [OLD, NEW] = [text.encode("old"), text.encode("newer")]
 const LONG = new Uint8Array(3 * 256 * 1024 + 1).fill(7)
 /** As many as a process can have, and some more. */
 const TOO_MANY = 1100
-/** What of the page's files is not a call of the store. `close` goes to whoever has opened the file. */
-const ALLOWED: ReadonlySet<string> = new Set([
-  "close",
-  "inRust",
-  "inoOf",
-  "isDurable",
-  "isLost",
-  "lastCalls",
-  "paths",
-  "patient",
-  "w",
-])
 
+const inTypeScript = new InTypeScript()
 const ends: (() => Promise<void>)[] = []
 afterEach(async () => {
+  inTypeScript.end()
   for (const end of ends.splice(0)) await end()
 })
-/** The same files, and the names of all that somebody has used of them. A file that TypeScript has to close is there too. */
-function watched(files: PageFiles): { files: PageFiles; used: Set<string> } {
-  const used = new Set<string>()
-  const inRust = files.inRust!
-  const close = inRust.close.bind(inRust)
-  inRust.close = (handle) => {
-    const answer = close(handle)
-    if (answer === undefined) used.add("closed in TypeScript")
-    return answer
-  }
-  const seen = new Proxy(files, {
-    get(target, key) {
-      used.add(String(key))
-      const value: unknown = Reflect.get(target, key)
-      return typeof value === "function" ? value.bind(target) : value
-    },
-  })
-  return { files: seen, used }
+/** A system in which programs can make names in `/tmp`, as in every real one. */
+function withTmp(): TestMachine {
+  const machine = machineOf()
+  machine.beside.make([{ kind: Making.ATTRIBUTES, path: "/tmp", mode: 0o1777 }])
+  return machine
 }
 const errnoOf = (work: Promise<unknown>): Promise<unknown> =>
   work.then(
@@ -62,12 +39,12 @@ const errnoOf = (work: Promise<unknown>): Promise<unknown> =>
   )
 
 testInRust("nothing that the page does with files is made in TypeScript", async () => {
-  const { files: real, beside } = machineOf()
+  const { files, beside } = withTmp()
   beside.make([
     { kind: Making.DIRECTORY, path: "/proc" },
     { kind: Making.MOUNT, path: "/proc", mode: 0o755, pages: 0, isComputed: true },
   ])
-  const { files, used } = watched(real)
+  inTypeScript.watch(files)
   const { contents, tree, ways } = new PageStore(files)
   const directories = new Directories(files)
   ends.push(() => directories.end())
@@ -102,12 +79,12 @@ testInRust("nothing that the page does with files is made in TypeScript", async 
   await directories.release(held)
   expect(beside.system.stat("/tmp/c/file")).toMatchObject({ uid: USER, mode: 0o600 })
 
-  expect(Array.from(used).filter((name) => !ALLOWED.has(name))).toEqual([])
+  expect(inTypeScript.made()).toEqual([])
 })
 testInRust(
   "the page opens a file whose contents are elsewhere, and can write it anew",
   async () => {
-    const { files: real, beside } = machineOf()
+    const { files, beside } = machineOf()
     const source = new Int32Array(SOURCE_WORDS).fill(7)
     const names = ["/tmp/read", "/tmp/written", "/tmp/emptied"]
     const late = (path: string, isOfImage: boolean): Order => ({
@@ -119,7 +96,7 @@ testInRust(
       isOfImage,
     })
     beside.make(names.map((path) => late(path, false)).concat(late("/bin/tool", true)))
-    const { files, used } = watched(real)
+    inTypeScript.watch(files)
     const { contents } = new PageStore(files)
 
     for (const path of ["/tmp/read", "/bin/tool"]) {
@@ -132,7 +109,7 @@ testInRust(
     await contents.write("/tmp/emptied", new Uint8Array(0))
     expect(await contents.read("/tmp/emptied")).toEqual(new Uint8Array(0))
 
-    expect(Array.from(used).filter((name) => !ALLOWED.has(name))).toEqual([])
+    expect(inTypeScript.made()).toEqual([])
   },
 )
 testInRust("a new file is the user's, wherever the page makes it", async () => {
@@ -144,7 +121,7 @@ testInRust("a new file is the user's, wherever the page makes it", async () => {
     expect(beside.system.stat(path)).toMatchObject({ uid: USER, gid: USER })
 })
 testInRust("a link that is another file by the second look is found as that", async () => {
-  const { files, beside } = machineOf()
+  const { files, beside } = withTmp()
   const { tree } = new PageStore(files)
   expect(beside.user.symlink("none", "/tmp/name")).toBe(0)
   const inRust = files.inRust!
