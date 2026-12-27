@@ -14,7 +14,7 @@ import { NOTHING_SURVIVES, Survival, type Medium, type Pick, type Survivors } fr
 import type { Model, Op } from "./model.ts"
 import { liveOn } from "./order.ts"
 import { Reach } from "./reach.ts"
-import { isTimeOf } from "./states.ts"
+import { isTimeBefore, isTimeOf } from "./states.ts"
 import type { TurnNote } from "./trace.ts"
 import { type World } from "../engine.ts"
 import type * as volumeProgram from "./volume-program.ts"
@@ -344,10 +344,11 @@ export class Tab {
 
   private listen(volume: Volume): void {
     volume.onDoubt = () => this.hearsOfDoubt(volume)
-    if (volume.lostSince !== undefined) this.hearsOfLoss(volume)
+    if (volume.lostSince !== undefined)
+      this.hearsOfLoss(volume, this.session.medium.gone.length > 0)
   }
-  /** The page hears that saved changes are missing, or may be. */
-  private hearsOfLoss({ lostSince }: Volume): void {
+  /** The page hears that saved changes are missing, or may be. `isHurt`: they are some of the last commit, not whole commits. */
+  private hearsOfLoss({ lostSince, group }: Volume, isHurt: boolean): void {
     const { past, session, found, foundBy } = this
     const since = `since ${lostSince}`
     session.world.note(`the page hears that changes ${since} may be missing`)
@@ -357,8 +358,10 @@ export class Tab {
       .upTo(found)
       .map(({ picture, state }) => ({ picture, changedAt: state.changedAt }))
     const { picture } = row.at(-1)!
-    const isTime = isTimeOf(lostSince, row, (known) => known.picture === picture, foundBy)
-    const cause = "the page hears of another time than that of the last change that is left"
+    const isTime = isHurt
+      ? isTimeBefore(lostSince, row, past.savedBefore(group))
+      : isTimeOf(lostSince, row, (known) => known.picture === picture, foundBy)
+    const cause = "the page hears of another time than that until which all changes are there"
     session.world.always(DiskCheck.REPLIES, isTime, cause, since)
   }
   /**
@@ -368,7 +371,7 @@ export class Tab {
   private hearsOfDoubt(volume: Volume): void {
     const { world } = this.session
     const { flushed, unread } = this.device
-    this.hearsOfLoss(volume)
+    this.hearsOfLoss(volume, true)
     const isFirst = flushed === 1
     const late = "the page hears of a loss, and only this mount can have written that"
     world.always(DiskCheck.REPLIES, isFirst, late, `${flushed} flushes`)

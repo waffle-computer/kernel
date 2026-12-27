@@ -484,16 +484,15 @@ function recordsOf(file: OpenFile, root: Int32Array, group: number): Int32Array 
   return words.slice(CHUNK.HEAD, CHUNK.HEAD + words[CHUNK.BYTES]! / 4)
 }
 /**
- * The files, by their numbers, that lack a page which this commit has written for them. None when a root record leads to a
- * tree with the commit in it, because no mount has to look at its pages then. A commit in several pieces is not looked at
- * either, so nothing is claimed or excused for it.
+ * The files, by their numbers, that lack a page which this commit has written for them. Undefined when nobody can say: a root record
+ * leads to a tree with the commit in it, so not every mount looks at its pages, or the commit has several pieces.
  */
-export function filesHurtIn(file: OpenFile, group: number): ReadonlySet<number> {
+export function filesHurtIn(file: OpenFile, group: number): ReadonlySet<number> | undefined {
   const hurt = new Set<number>()
   const roots = readRoots(file)
-  if (roots.length === 0 || roots.some((root) => root[R.LOG_GROUP]! >= group)) return hurt
+  if (roots.length === 0 || roots.some((root) => root[R.LOG_GROUP]! >= group)) return undefined
   const records = recordsOf(file, roots[0]!, group)
-  if (!records) return hurt
+  if (!records) return undefined
   const index = new Index(Tree.inMemory())
   index.apply(records, { placed: () => {}, freed: () => {} })
   const words = wordsOf(file)
