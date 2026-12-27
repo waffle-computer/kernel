@@ -299,10 +299,12 @@ The first two u32 words hold the lowest and highest mapped byte addresses,
 inclusive. A zero high word means no mappings. The immutable i32 export
 `store_notes` points 16 bytes into the reservation, to one u32 per 16 KiB
 of the wasm32 address space. Then come 33 work areas of 32 KiB each. The
-host sets the mutable i32 export `note_turn` on every thread entry. A store
-records that turn before writing. A crossing store marks its first piece and
-the exchange checks the next 16 bytes. Bulk operations mark every destination
-piece, including after an interrupt splits a long copy or fill.
+host sets the mutable i32 export `note_turn` to the thread's current turn at
+every thread entry and also whenever a call into the host returns, because the
+turn can move during the call. A store records that turn before writing. A
+crossing store marks its first piece and the exchange checks the next 16 bytes.
+Bulk operations mark every destination piece, including after an interrupt
+splits a long copy or fill.
 
 The extra import is `runtime_proc.__waffle_atomic(i32, i32, i64, i64) -> i64`.
 The arguments are the WebAssembly threads subopcode, effective byte address

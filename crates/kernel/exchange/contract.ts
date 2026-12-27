@@ -14,7 +14,9 @@ export const StoreNotes = {
 } as const
 
 /** Recipe address + header = store_notes. Room i starts at store_notes + bytes + i * room.
- * Bounds are inclusive. A zero high means no mappings. Set note_turn before each entry.
+ * Bounds are inclusive. A zero high means no mappings. Set note_turn to the thread's
+ * current turn at each entry and also whenever a call returns to the program, because
+ * the turn can move during the call. A store noted with an older turn can be missed.
  * Before the kernel itself writes into the guest, mark every destination piece with
  * that turn, including the last piece of a crossing write. Skip empty ranges. */
 export interface NotedProgram {
