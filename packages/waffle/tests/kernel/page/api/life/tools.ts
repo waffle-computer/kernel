@@ -5,6 +5,7 @@ import type { PageView, Sight } from "../../../../../kernel/page/api/life/parkin
 import type { StartMachine } from "../../../../../kernel/page/api/page.ts"
 import { createRuntime, runtimeAvailability } from "../../../../../kernel/page/api/start.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
+import { Head } from "../../../core.ts"
 import { sleep } from "../case.ts"
 import { Connections } from "./connections.ts"
 import { heldLocks, sh, volumeLock } from "./in-page.ts"
@@ -179,6 +180,48 @@ export const restingDisk = (restMs: number): Worker =>
       const count = write.call(this, from, options)
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${restMs})
       return count
+    }`)
+export interface CutOff {
+  /** So much is written before it, and no flush has covered that. */
+  readonly bytes: number
+  readonly times: number
+  /** How long the disk rests after each write once that is over. */
+  readonly laterMs: number
+}
+/**
+ * It says `HANGS` after so many bytes, and that write ends only when the browser has begun to stop the page. So the file is closed in the
+ * middle of a save, before its next write. Each write is taken whole: a disk that takes less of one is full.
+ */
+export const cutOffDisk = ({ bytes, times, laterMs }: CutOff): Worker =>
+  changedDisk(`
+    const { flush, close } = prototype
+    let [left, uncovered, words] = [${times}, 0]
+    addEventListener("message", ({ data: { memory, at } }) => {
+      if (memory) words = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
+    })
+    const isStopped = () => Atomics.load(words, ${Head.PAGE_STOPPED}) !== 0
+    const whenStopped = () => {
+      const end = performance.now() + ${SETTLE_MS}
+      while (!isStopped() && performance.now() < end) Atomics.wait(words, ${Head.PAGE_STOPPED}, 0, ${LOOK_MS})
+    }
+    prototype.write = function (from, options) {
+      const count = write.call(this, from, options)
+      uncovered += count
+      if (left === 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${laterMs})
+      else if (uncovered >= ${bytes}) {
+        left--
+        postMessage(${JSON.stringify(HANGS)})
+        whenStopped()
+      }
+      return count
+    }
+    prototype.flush = function () {
+      flush.call(this)
+      uncovered = 0
+    }
+    prototype.close = function () {
+      uncovered = 0
+      return close.call(this)
     }`)
 /** The same as `slowDisk`, but in its own time that costs nothing: its clock stands still until it closes the file. */
 export const timelessDisk = (): Worker =>
