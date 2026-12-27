@@ -16,6 +16,7 @@ const WORDS = [
   "DISK_WAKE",
   "SYNC_WANT",
   "SYNC_DONE",
+  "COMMITTING",
   "PAGE_STOPPED",
 ] as const
 let last: Told | undefined

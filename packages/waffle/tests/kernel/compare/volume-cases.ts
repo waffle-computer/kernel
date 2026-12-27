@@ -75,7 +75,6 @@ const NAMES: Cases = {
   },
   // Its name leads to an open file that no path has.
   "the room of a pipe by its name in /proc": {
-    notInRust: true,
     prepare: (p) => {
       mountProc(p)
       pipe(p)

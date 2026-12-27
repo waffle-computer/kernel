@@ -37,11 +37,13 @@ export async function furnished(
     const process = await unlessAborted(opening, signal)
     const { rootMode } = plan.mounts
     // The page's process has the root open by now, so it may be one that nobody can list.
-    if (rootMode !== undefined)
-      await unlessAborted(
-        steps.step(ROOT, () => files.chmod(ROOT_INO, ROOT, rootMode)),
-        signal,
-      )
+    if (rootMode !== undefined) {
+      const { inRust } = files
+      const making = inRust
+        ? steps.made(inRust.system.giveMode(steps, ROOT, rootMode))
+        : steps.step(ROOT, () => files.chmod(ROOT_INO, ROOT, rootMode))
+      await unlessAborted<unknown>(making, signal)
+    }
     let opened: PageWatches | undefined
     const openWatches = (): PageWatches =>
       (opened ??= new PageWatches(kernel, files, watches()!, core?.watches))

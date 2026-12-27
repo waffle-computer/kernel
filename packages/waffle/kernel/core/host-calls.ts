@@ -2,7 +2,7 @@
 import type { AlarmSetting } from "../core-ts/combined/kernel/alarms.ts"
 import type { ChildStart, JobRequest, Kernel } from "../core-ts/combined/kernel/kernel.ts"
 import { WaitResult } from "../core-ts/combined/kernel/kernel.ts"
-import { Errno, FIRST_UMASK, HOME, type Job } from "../core-ts/combined/kernel/layout.ts"
+import { Errno, FIRST_UMASK, HOME, type Job, NONE } from "../core-ts/combined/kernel/layout.ts"
 import { sharedNow } from "../../store/clock.ts"
 import { nsAt } from "../../store/time.ts"
 import { NAME_BYTES, type Runs } from "../core-ts/late/commands.ts"
@@ -146,6 +146,7 @@ export interface KernelExports {
   let_go(caller: number): number
   unlock_ranges(caller: number, inode: number): number
   close(caller: number, fd: number): number
+  close_with_exec(caller: number, fd: number, closes: number): number
   dup(caller: number, fd: number, target: number, exact: number, closesWithExec: number): number
   pipes(caller: number, count: number): number
   open_staged(caller: number, flags: number, how: number, mode: number, bytes: number): number
@@ -181,6 +182,13 @@ export interface KernelExports {
   end_suspend(caller: number): number
   set_suspended(caller: number, isSuspended: number, saved: number): number
   claim_signal(caller: number): number
+  signal_process(
+    caller: number,
+    pid: number,
+    signal: number,
+    slot: number,
+    stopFirst: number,
+  ): number
   signal_group(caller: number, group: number, signal: number): number
   exchange_alarm(caller: number, changes: number, left: number, every: number): number
   ring_alarm(caller: number): number
@@ -271,6 +279,9 @@ export const isOutOfStack = (error: unknown): boolean =>
 const isForTypescript = (answer: number): boolean =>
   answer === Answer.NOT_HERE || answer === Answer.FROM_PAGE
 
+const orThere = (answer: number): number | undefined =>
+  isForTypescript(answer) || answer === Answer.NEEDS ? undefined : answer
+
 /** All of them take the lock by themselves, so nobody calls one who has it already. */
 export abstract class HostCalls {
   abstract readonly kernel: WebAssembly.Exports
@@ -342,8 +353,7 @@ export abstract class HostCalls {
     name: Name,
     ...given: Parameters<KernelExports[Name]>
   ): number | undefined {
-    const answer = this.locked(name, ...given)
-    return isForTypescript(answer) || answer === Answer.NEEDS ? undefined : answer
+    return orThere(this.locked(name, ...given))
   }
   /**
    * Makes a call for which the disk Worker or the page may have to bring something first. `BLOCK` when `by.waiter` has to wait for that.
@@ -767,6 +777,9 @@ export abstract class HostCalls {
     for (let i = 0; i < bytes; i++) this.stage[i] = path.charCodeAt(i)
     return path.length
   }
+  clearCloseOnExec(slot: number, fd: number): number {
+    return this.ask("close_with_exec", this.caller(slot), fd, Number(false))
+  }
   /** The new descriptor or a negative errno, or `undefined` when TypeScript has to do it. */
   dup(...[slot, fd, target, exact, closesWithExec]: Parameters<Kernel["dup"]>): number | undefined {
     const how = [Number(exact), Number(closesWithExec)] as const
@@ -894,6 +907,12 @@ export abstract class HostCalls {
 
   // Signals
 
+  /** The system sends it. Only a page port can end a whole system through its first process. */
+  signalProcess(pid: number, signal: number, slot = NONE, stopFirst = false): number {
+    const answer = this.ask("signal_process", this.caller(0), pid, signal, slot, Number(stopFirst))
+    this.reap()
+    return answer
+  }
   /** The process of `slot` sends it, see `Calls.kill`. `undefined` when TypeScript has to do it. */
   kill(slot: number, pid: number, signal: number): number | undefined {
     return this.freeing("kill", this.caller(slot), pid, signal)
@@ -1011,12 +1030,19 @@ export abstract class HostCalls {
    * is how many its files may fill. With `hasOwnRoom` these don't count for what all files in memory may have together.
    */
   mount(path: string, mode: number, pages: number, hasOwnRoom = false): number | undefined {
+    return orThere(this.tryMount(path, mode, pages, hasOwnRoom))
+  }
+  /** The same with every answer, for whoever asks the disk itself. An empty path is the directory that the page says beside the call. */
+  tryMount(path: string, mode: number, pages: number, hasOwnRoom = false): number {
     const bytes = this.stagePath(path)
-    return this.orThere("mount", this.caller(HOME), mode, pages, hasOwnRoom ? 1 : 0, bytes)
+    return this.locked("mount", this.caller(HOME), mode, pages, hasOwnRoom ? 1 : 0, bytes)
   }
   /** Takes the volume away that is mounted there: 0 or a negative errno. */
   unmount(path: string): number | undefined {
-    return this.orThere("unmount", this.caller(HOME), this.stagePath(path))
+    return orThere(this.tryUnmount(path))
+  }
+  tryUnmount(path: string): number {
+    return this.locked("unmount", this.caller(HOME), this.stagePath(path))
   }
   /** Frees what was in volumes that are gone, one name after the other. */
   sweep(): number | undefined {
