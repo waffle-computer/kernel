@@ -1,12 +1,14 @@
 import { expect, test } from "bun:test"
 import { join } from "node:path"
+import type { Actor } from "../actor.ts"
 import { UnlistedGlobalError } from "../allowlist.ts"
 import { TICKS_PER_MS } from "../events.ts"
+import { PlaceInRunError } from "../places.ts"
 import { buildProgram } from "../program.ts"
 import { WorldProperty } from "../properties.ts"
 import { Verdict } from "../trace.ts"
 import type { World } from "../world.ts"
-import { simulate, testProgram } from "./simulate.ts"
+import { failureOf, simulate, testProgram } from "./simulate.ts"
 import type * as counterProgram from "./programs/counter.ts"
 import type * as importMethod from "./programs/import-method.ts"
 import type * as refusalsProgram from "./programs/refusals.ts"
@@ -157,7 +159,11 @@ test("an error of the simulated browser never says where it was made", async () 
       { name: "AbortError", ...places },
       { name: "AbortError", ...places },
       { name: "AbortError", ...places },
+      { name: "AbortError", ...places },
     ])
+    expect(await world.call(page, "nothing", ({ decodeNothing }) => decodeNothing())).toBe(
+      "TypeError",
+    )
   })
 })
 
@@ -172,7 +178,31 @@ test("an error that the program itself throws while something is cloned comes th
       { name: "RangeError", stack },
       { name: "RangeError", stack },
     ])
+    const kept = await world.call(page, "written", ({ keepsWritten }) => keepsWritten(channel))
+    expect(kept).toEqual([true, true])
   })
+})
+
+test("an address or a path of this machine ends the run, also when the program catches the error", async () => {
+  const program = await testProgram<typeof refusalsProgram>("refusals")
+  type Act = (world: World, page: Actor<typeof refusalsProgram>) => unknown
+  const failure = (act: Act) =>
+    failureOf(simulate(async (world) => void (await act(world, world.spawn("page", program)))))
+  const acts: readonly Act[] = [
+    (world, page) => world.call(page, "text", ({ sendAddress }) => sendAddress("text")),
+    (world, page) => world.call(page, "bytes", ({ sendAddress }) => sendAddress("bytes")),
+    async (world, page) => world.note(await world.call(page, "note", (own) => own.address())),
+    (world) => world.note(`at ${import.meta.path}`),
+  ]
+  for (const act of acts) expect(await failure(act)).toBeInstanceOf(PlaceInRunError)
+})
+
+test("a run leaves the engine's aborts as they were", async () => {
+  const { abort, timeout } = AbortSignal
+  const { abort: abortController } = AbortController.prototype
+  await simulate(() => Promise.resolve())
+  expect([AbortSignal.abort, AbortSignal.timeout]).toEqual([abort, timeout])
+  expect(AbortController.prototype.abort).toBe(abortController)
 })
 
 test("a run starts with the usual length of a stack and gives back the one from before", async () => {

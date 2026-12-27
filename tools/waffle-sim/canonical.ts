@@ -1,3 +1,5 @@
+import { assertWithoutPlace } from "./places.ts"
+
 /**
  * One spelling for each value, so equal states give equal bytes. Object keys are sorted, and a
  * missing field reads like an undefined one. Maps and sets keep their order, which a program can observe. Bytes appear as
@@ -24,9 +26,14 @@ export function sha256(data: string | Uint8Array): string {
   return new Bun.CryptoHasher("sha256").update(data).digest("hex")
 }
 
+/** Of the text or the bytes in a message a trace has only this. */
 function shortDigest(data: string | Uint8Array): string {
+  assertWithoutPlace(typeof data === "string" ? data : latin1Of(data))
   return sha256(data).slice(0, DIGEST_CHARS)
 }
+
+const latin1Of = ({ buffer, byteOffset, byteLength }: Uint8Array): string =>
+  Buffer.from(buffer, byteOffset, byteLength).toString("latin1")
 
 function bytesOf(value: object): Uint8Array | undefined {
   if (ArrayBuffer.isView(value)) {

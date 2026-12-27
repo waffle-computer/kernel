@@ -1,4 +1,3 @@
-import { abortedSignal } from "./engine-errors.ts"
 import { TICKS_PER_MS, type SimEvent, type Tick } from "./events.ts"
 import type { ActorHost } from "./host.ts"
 
@@ -72,7 +71,7 @@ export class Timers {
     this.armed.delete(id!)
   }
 
-  /** `AbortSignal` with a virtual `timeout`, and with a reason that the engine did not make. Everything else is the engine's. */
+  /** `AbortSignal` with a virtual `timeout`. Everything else is the engine's. */
   abortSignal(): typeof AbortSignal {
     const timeout = (ms: number): AbortSignal => {
       this.actor.enter("AbortSignal.timeout")
@@ -82,9 +81,8 @@ export class Timers {
       })
       return controller.signal
     }
-    const own: Partial<Record<PropertyKey, unknown>> = { timeout, abort: abortedSignal }
     return new Proxy(AbortSignal, {
-      get: (target, key) => own[key] ?? (Reflect.get(target, key) as unknown),
+      get: (target, key) => (key === "timeout" ? timeout : (Reflect.get(target, key) as unknown)),
     })
   }
 

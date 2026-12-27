@@ -3,6 +3,7 @@ import { Actor, ActorKilledError, type ActorWorld } from "./actor.ts"
 import { digestOf } from "./canonical.ts"
 import { TransferablePort, type ClonedMessage } from "./clone.ts"
 import type { Decisions, RecordedPick } from "./decisions.ts"
+import { withPlainAborts } from "./engine-errors.ts"
 import { errorCause, firstLineOf } from "./errors.ts"
 import { EventQueue, TICKS_PER_MS, type SimEvent, type Tick } from "./events.ts"
 import { globalsFor, type BrowserGlobals } from "./globals.ts"
@@ -311,7 +312,7 @@ export class World implements ActorWorld {
       },
     })
     try {
-      const verdict = await withStacksOfPrograms(() => this.runEvents())
+      const verdict = await withStacksOfPrograms(() => withPlainAborts(() => this.runEvents()))
       const { violation } = this.properties
       this.options.trace.end({
         end: verdict,
@@ -445,8 +446,17 @@ export class World implements ActorWorld {
 
   private describeMessage({ value }: ClonedMessage): unknown {
     const type = (value as { type?: unknown } | null)?.type
-    const digest = digestOf(value, (item) => this.nameOf(item))
+    const digest = this.digestOf(value)
     return typeof type === "string" || typeof type === "number" ? { type, digest } : { digest }
+  }
+  /** The program that sends it could catch the error and go on. */
+  private digestOf(value: unknown): string {
+    try {
+      return digestOf(value, (item) => this.nameOf(item))
+    } catch (error) {
+      this.fault ??= { error }
+      throw error
+    }
   }
 
   private nameOf(value: object): string | undefined {

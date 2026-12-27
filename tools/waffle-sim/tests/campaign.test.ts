@@ -40,6 +40,7 @@ test("errors that a program writes down or sends are the same in each process", 
   const once = () => campaign({ suite: refusals as Suite, seeds: [1n] })
   const [first, second] = await Promise.all([once(), once()])
   expect(first.problems).toEqual([])
+  expect(second.problems).toEqual([])
   expect(second.runs).toEqual(first.runs)
 })
 
