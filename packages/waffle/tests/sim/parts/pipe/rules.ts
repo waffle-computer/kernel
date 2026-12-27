@@ -9,6 +9,7 @@ import { PartRules } from "../rules.ts"
 import { joined, Queue, type Run, textOf } from "../runs.ts"
 import { Beginnings } from "./beginnings.ts"
 import {
+  hasBegun,
   isTrying,
   N,
   ONE_STEP,
@@ -229,7 +230,7 @@ class Story {
   private isOvertaken({ actor, a, b }: Note): boolean {
     const { plan, stream } = this
     const most = plan.reads[actor - readerOf(plan, 0)]
-    if (most === undefined || b - a !== ONE_STEP) return false
+    if (most === undefined || b - a !== ONE_STEP || !hasBegun(plan, actor)) return false
     return Math.min(most - (this.moved.get(actor) ?? 0), stream.held) > ONE_STEP
   }
   private answers({ actor, a, step }: Note, isAnswer: boolean): void {

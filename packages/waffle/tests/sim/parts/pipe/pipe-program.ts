@@ -31,6 +31,7 @@ import {
 } from "../tables.ts"
 import { pageReadFor, PIPE, type PipeCalls, pipeCallsFor, READ_FD, WRITE_FD } from "./calls.ts"
 import {
+  hasBegun,
   isTrying,
   letterOf,
   N,
@@ -230,7 +231,7 @@ export const subject: Subject<PipePlan> = {
       const isPage = plan.pageReads && actor === pageOf(plan)
       const slot = scene.fork(shell)
       setWorkerOf(memory!, slot, isPage ? PAGES_WORKER : actor)
-      beginsProgram(memory!, slot)
+      if (hasBegun(plan, actor)) beginsProgram(memory!, slot)
     }
     scene.close(shell, READ_FD)
     scene.close(shell, WRITE_FD)

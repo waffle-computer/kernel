@@ -11,11 +11,11 @@ import { Signal } from "../../../kernel/abi/wire.ts"
 import { Disposition } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { RustCore } from "../../../kernel/core/core.ts"
-import { BLOCK_BYTES, DupFlag, G, KEPT_BLOCKS, NONE, P, type Task } from "../core.ts"
+import { BLOCK_BYTES, DupFlag, G, KEPT_BLOCKS, KernelRows, NONE, P, type Task } from "../core.ts"
 import { GONE, newWorker, OTHER, stopClock } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
-import { type Cases, type Findings, runCases } from "./findings.ts"
+import { type Cases, type Findings, onWaits, runCases } from "./findings.ts"
 import { BUFFER, OUT, type Piece, Program } from "./program.ts"
 import { childOf, secondThread } from "./relatives.ts"
 import { socketsOf } from "./sockets.ts"
@@ -156,6 +156,23 @@ class Pair {
     f.equal(`${kind}, ${what}: the count`, program.moved, bytes)
     this.holds(what, program, program.moved ?? 0, [[BUFFER, most]])
   }
+  /** It hears where the bytes are, and is lost while it copies them. */
+  looks(program: Program): void {
+    let isLost = false
+    program.list([BUFFER, MUCH])
+    try {
+      whileCopying(
+        () => program.read(this.from),
+        () => {
+          throw new Lost()
+        },
+      )
+    } catch (error) {
+      isLost = error instanceof Lost
+      if (!isLost) throw error
+    }
+    this.f.isTrue(`${this.kind}: it is lost`, isLost)
+  }
   /** Nothing is left to read. */
   isEmpty(what: string): void {
     this.one.list([BUFFER, 1])
@@ -211,10 +228,11 @@ class TwoFiles {
   }
 }
 const ALONE = "one that is alone"
+const alone: Onlooker = (h) => h.task
 /** Who may look into the memory of a program that reads, the first process. Each makes that so, and answers who reads there. */
 type Onlooker = (h: Hand) => Task
 const ONLOOKERS: Readonly<Record<string, Onlooker>> = {
-  [ALONE]: (h) => h.task,
+  [ALONE]: alone,
   "one with a second thread": (h) => {
     secondThread(h)
     return h.task
@@ -237,6 +255,16 @@ function takeBlocks(h: Hand): void {
   const bytes = (at.blocks - KEPT_BLOCKS - words[G.Blocks]!) * BLOCK_BYTES
   if (kernel.reserve(childOf(h, h.task).slot, bytes) === NONE) throw new Error("no blocks")
 }
+/** The empty pipe at one place of its stream is at another one now, as if others had used it for long. */
+function goesOn({ world: { words, at } }: Hand, from: number, to: number): void {
+  const { I, PIPE_BASE } = KernelRows
+  for (let row = PIPE_BASE; row < PIPE_BASE + at.pipes * I.WORDS; row += I.WORDS) {
+    if (words[row + I.Head] !== from || words[row + I.Tail] !== from) continue
+    words[row + I.Head] = words[row + I.Tail] = to
+    return
+  }
+  throw new Error(`no empty pipe is at ${from}`)
+}
 /** What the read says, or nothing when its program leaves behind it. */
 function readOf(reader: Program, from: number): number | undefined {
   try {
@@ -257,57 +285,97 @@ interface Watched {
  * its block is to be had, and then that one fills a second pipe with bytes of its own, which gets it. Whoever sees the memory of the
  * program looks for those after each copy.
  */
-function watchedRead(
-  f: Findings,
-  kind: Kind,
-  onlooker: Onlooker,
-  pieces: readonly Piece[] = [[BUFFER, MUCH]],
-  list = LIST,
-): Watched {
-  const h = newHand()
-  const { world } = h
-  const { kernel, at, tasks } = world
-  const maker = new Program(h, MEMORY)
-  const [from, to] = newEnds(maker, kind)
-  const [, away] = newEnds(maker, Kind.PIPE)
-  const others = new Program(h.with(newWorker(kernel.memory, at, OTHER, tasks)), MEMORY)
-  h.with(world)
-  others.by = childOf(h, h.task, OTHER)
-  const writes = (fd: number, bytes: Uint8Array): void => {
-    others.bytes.set(bytes, BUFFER)
-    others.list([BUFFER, LONG])
-    f.equal(`${kind}: a write into ${fd}`, others.write(fd), 0)
+class Overtaken {
+  readonly h = newHand()
+  readonly from: number
+  readonly to: number
+  /** The second pipe, and one that has a block too, for whoever needs one later. */
+  private readonly away: number
+  private readonly spare: Ends
+  private readonly others: Program
+  private readonly reader: Program
+  /** The first pipe begins with `before` bytes, and all but the last of them are gone. */
+  constructor(
+    private readonly f: Findings,
+    private readonly kind: Kind,
+    onlooker: Onlooker,
+    private readonly before = 0,
+  ) {
+    const { h } = this
+    const { world } = h
+    const maker = new Program(h, MEMORY)
+    ;[this.from, this.to] = newEnds(maker, kind)
+    this.away = newEnds(maker, Kind.PIPE)[1]
+    this.spare = newEnds(maker, Kind.PIPE)
+    const worker = newWorker(world.kernel.memory, world.at, OTHER, world.tasks)
+    this.others = new Program(h.with(worker), MEMORY)
+    h.with(world)
+    this.others.by = childOf(h, h.task, OTHER)
+    if (before > 0) {
+      this.writes(stream(0, before))
+      this.reads(before - 1)
+    }
+    this.writes(stream(before, LONG))
+    this.writes(stream(0, LONG), this.spare[1])
+    takeBlocks(h)
+    this.reader = new Program(h, MEMORY)
+    this.reader.by = onlooker(h)
   }
-  writes(to, stream(0, LONG))
-  takeBlocks(h)
-  const reader = new Program(h, MEMORY)
-  reader.by = onlooker(h)
-  reader.listAt = list
-  reader.list(...pieces)
-  others.list([BUFFER, MUCH])
-  let strange = 0
-  const copies = whileCopying(() =>
-    duringCopies(
-      reader,
-      () => void readOf(reader, from),
-      (copy) => {
-        if (copy > 1) return
-        f.equal(`${kind}: the others read`, others.read(from), 0)
-        writes(away, new Uint8Array(LONG).fill(STRANGE))
-      },
-      () => {
-        strange += reader.bytes.filter((byte) => byte === STRANGE).length
-      },
-    ),
-  )
-  const { moved } = reader
-  f.isTrue(`${kind}: a byte of others stays`, !reader.bytes.includes(STRANGE))
-  // The count is before `BUFFER`, and comes last.
-  const [start] = pieces[0]!
-  const got = reader.bytes.subarray(BUFFER, start + (moved ?? 0))
-  f.equal(`${kind}: the bytes`, Buffer.compare(got, stream(BUFFER - start, got.length)), 0)
-  f.isWhole(h)
-  return { strange, copies, moved }
+  writes(bytes: Uint8Array, to = this.to): void {
+    const { others } = this
+    others.bytes.set(bytes, BUFFER)
+    others.list([BUFFER, bytes.length])
+    const errno = others.write(to)
+    if (errno !== 0 || others.moved !== bytes.length) throw new Error(`a write: ${errno}`)
+  }
+  /** Up to so many bytes. */
+  reads(bytes: number, from = this.from): void {
+    this.others.list([BUFFER, bytes])
+    const errno = this.others.read(from)
+    if (errno !== 0) throw new Error(`a read: ${errno}`)
+  }
+  /** After this, the first pipe can have a block again. */
+  givesABlock(): void {
+    this.reads(LONG, this.spare[0])
+  }
+  /** `then` comes when the second pipe has the block. */
+  read(
+    pieces: readonly Piece[] = [[BUFFER, MUCH]],
+    list = LIST,
+    then: () => void = () => {},
+  ): Watched {
+    const { reader, h, f, kind } = this
+    reader.listAt = list
+    reader.list(...pieces)
+    let strange = 0
+    const copies = whileCopying(() =>
+      duringCopies(
+        reader,
+        () => void readOf(reader, this.from),
+        (copy) => {
+          if (copy > 1) return
+          this.reads(MUCH)
+          this.writes(new Uint8Array(LONG).fill(STRANGE), this.away)
+          then()
+        },
+        () => {
+          strange += reader.bytes.filter((byte) => byte === STRANGE).length
+        },
+      ),
+    )
+    const { moved } = reader
+    f.isTrue(`${kind}: a byte of others stays`, !reader.bytes.includes(STRANGE))
+    // The count is before `BUFFER`, and comes last.
+    const [start] = pieces[0]!
+    const got = reader.bytes.subarray(BUFFER, start + (moved ?? 0))
+    f.equal(`${kind}: the bytes`, Buffer.compare(got, stream(BUFFER - start, got.length)), 0)
+    f.isWhole(h)
+    return { strange, copies, moved }
+  }
+  /** The first pipe is empty, and writes of a whole stage bring it to where it began in so many rings. */
+  isBeforeTheStart(rings: number): void {
+    goesOn(this.h, LONG, 1 - rings * ROOM)
+  }
 }
 /** Pieces of these lengths, with a hole between two of them. */
 function piecesOf(lengths: readonly number[]): readonly Piece[] {
@@ -382,6 +450,13 @@ const cases: Cases = {
   },
   "what somebody else reads in the middle is not ours, and nothing of theirs stays"(f) {
     const THEIRS = "in the middle, the other"
+    const PART = 5000
+    /** All of that without a look, and without a write of a whole stage, which would bring the pipe to the next ring. */
+    const comesBack = (pair: Pair): void => {
+      for (let bytes = 0; bytes < LONG; bytes += PART) pair.reads(THEIRS, PART, PART, pair.two)
+      goesOn(pair.h, LONG, 0)
+      for (let bytes = 0; bytes < LONG; bytes += PART) pair.sends(PART)
+    }
     for (const kind of KINDS) {
       // How many bytes are left for us then, and how many copies both make. After the first one, ours come over the stage.
       type Act = readonly [act: (pair: Pair) => void, ours: number, copies: number]
@@ -398,6 +473,15 @@ const cases: Cases = {
             pair.sends(LITTLE)
           },
           LITTLE,
+          2,
+        ],
+        "all, and as many come to the same place": [comesBack, LONG, 1],
+        "all, and somebody looks at those that come to the same place": [
+          (pair) => {
+            comesBack(pair)
+            pair.looks(pair.two)
+          },
+          LONG,
           2,
         ],
         "all, and as many come": [
@@ -446,23 +530,9 @@ const cases: Cases = {
   "a Worker that is lost in the middle has taken nothing"(f) {
     for (const kind of KINDS) {
       const pair = new Pair(f, kind)
-      const { one, two, from } = pair
       pair.sends(LONG)
-      one.list([BUFFER, MUCH])
-      let isLost = false
-      try {
-        whileCopying(
-          () => one.read(from),
-          () => {
-            throw new Lost()
-          },
-        )
-      } catch (error) {
-        isLost = error instanceof Lost
-        if (!isLost) throw error
-      }
-      f.isTrue(`${kind}: it is lost`, isLost)
-      pair.reads("the other one", LONG, MUCH, two)
+      pair.looks(pair.one)
+      pair.reads("the other one", LONG, MUCH, pair.two)
       pair.isEmpty("after that")
     }
   },
@@ -489,7 +559,7 @@ const cases: Cases = {
   "only a program that is alone in its memory may have a byte of others for a moment"(f) {
     for (const kind of KINDS)
       for (const [name, onlooker] of Object.entries(ONLOOKERS)) {
-        const { strange, copies, moved } = watchedRead(f, kind, onlooker)
+        const { strange, copies, moved } = new Overtaken(f, kind, onlooker).read()
         const isAlone = name === ALONE
         f.equal(`${kind}, ${name}: it is shown`, copies > 0, isAlone)
         // Or nobody has shown here that the block really goes to others.
@@ -519,10 +589,56 @@ const cases: Cases = {
     }
     for (const kind of KINDS)
       for (const [name, [list, pieces, isShown]] of Object.entries(ways)) {
-        const { copies, moved } = watchedRead(f, kind, ONLOOKERS[ALONE]!, pieces, list)
+        const { copies, moved } = new Overtaken(f, kind, alone).read(pieces, list)
         f.equal(`${kind}, ${name}: it is shown`, copies > 0, isShown)
         f.equal(`${kind}, ${name}: the count`, moved, isShown ? undefined : AT_ONCE)
       }
+  },
+  "nothing of others stays in any of several pieces, also around the end of the pipe"(f) {
+    const pieces = piecesOf([10_000, 10_000, 30_000])
+    for (const kind of KINDS) {
+      const { copies, moved } = new Overtaken(f, kind, alone, 50_000).read(pieces)
+      // The end of the pipe is in the second piece.
+      f.equal(`${kind}: the copies`, copies, pieces.length + 1)
+      f.equal(`${kind}: the count`, moved, undefined)
+    }
+  },
+  "bytes of others are no answer when the pipe comes back to the same place in its stream"(f) {
+    // An empty pipe goes on by a whole ring with each write of a whole stage.
+    const ALL = 2 ** 32 / ROOM
+    const comesBack = (kind: Kind, rings: number): void => {
+      const scene = new Overtaken(f, kind, alone)
+      const step = stream(0, AT_ONCE)
+      const { copies, moved } = scene.read(undefined, LIST, () => {
+        scene.givesABlock()
+        if (rings < ALL) scene.isBeforeTheStart(rings)
+        for (let ring = 1; ring < rings; ring++) {
+          scene.writes(step)
+          scene.reads(AT_ONCE)
+        }
+        scene.writes(stream(0, LONG))
+      })
+      f.equal(`${kind}, ${rings} rings: the copies`, copies, 1)
+      f.equal(`${kind}, ${rings} rings: the count`, moved, LONG)
+    }
+    for (const kind of KINDS) for (const rings of [1, 2]) comesBack(kind, rings)
+    comesBack(Kind.PIPE, ALL)
+  },
+  "when a second one looks at the bytes too, the first one takes the stage, and no byte is lost"(
+    f,
+  ) {
+    for (const kind of KINDS) {
+      const pair = new Pair(f, kind)
+      pair.sends(LONG)
+      const copies = whileCopying(
+        () => pair.reads("the first one", LONG),
+        (copy) => {
+          if (copy === 1) pair.looks(pair.two)
+        },
+      )
+      f.equal(`${kind}: the copies of both`, copies, 2)
+      pair.isEmpty("after that")
+    }
   },
   "with two threads the bytes of a read are from one file, whatever the other one does with the descriptor"(
     f,
@@ -582,6 +698,21 @@ const cases: Cases = {
     f.equal("copies of a recv", copies, 1)
     f.equal("the count", one.moved, LONG)
     pair.holds("recv", one, LONG, [[BUFFER, MUCH]])
+    pair.isEmpty("recv")
+  },
+  "recv with MSG_WAITALL goes on behind what was shown"(f) {
+    const pair = new Pair(f, Kind.SOCKET)
+    const { one, from } = pair
+    const ALL = 2 * LONG
+    pair.sends(LONG)
+    const waits = onWaits(one, () => pair.sends(LONG))
+    const copies = whileCopying(() =>
+      f.equal("a recv", one.net("recv", from, BUFFER, ALL, Message.WAITALL, OUT), 0),
+    )
+    f.equal("the waits", waits(), 1)
+    f.equal("the count", one.moved, ALL)
+    f.isTrue("it is shown", copies > 0)
+    pair.holds("recv", one, ALL, [[BUFFER, ALL]])
     pair.isEmpty("recv")
   },
 }
