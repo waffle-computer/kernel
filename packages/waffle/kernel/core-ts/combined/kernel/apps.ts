@@ -9,7 +9,7 @@ import { App, APP_BASE, MAX_APPS } from "../../terminals/kernel/rows.ts"
 import type { Kernel } from "./kernel.ts"
 import { BLOCK_BYTES, Errno, FD_CLOEXEC, FD_FILE, FD_PREOPEN, Job, MAX_SIGNAL, NONE, P, PROC_BASE, ProcState } from "./layout.ts"
 
-/** What a request of `startFor` begins with, in words. All behind it is for the Worker that starts the program. */
+/** What a request of `startLocked` begins with, in words. All behind it is for the Worker that starts the program. */
 export enum Start {
   Uid = 0,
   Gid = 1,
@@ -36,69 +36,6 @@ function rowFor(kernel: Kernel, slot: number): number {
 
 // Each is one update of its own
 
-/**
- * The page's process `page` starts a program: all that it finds when it begins, in one step. Answers the number of the
- * process, which is that of its app too, or why there is no room for it. Why the program itself could not begin is in its
- * status, see `startErrnoOf`.
- */
-export function startFor(kernel: Kernel, page: number, request: Uint8Array): number {
-  return new Starting(kernel, page, request).begin()
-}
-/**
- * A program that `startFor` starts. In Rust all that it finds goes into blocks of the page's process first, and to the program from
- * there. In between somebody else can have the lock, and the page may not wait for that. `begin` throws then, and goes on from
- * there when it is called again. Whoever doesn't do that calls `giveUp`.
- */
-export class Starting {
-  private block = NONE
-  constructor(
-    private readonly kernel: Kernel,
-    private readonly page: number,
-    private readonly request: Uint8Array,
-    /** Only for process number 1 of a system: how TypeScript starts that. */
-    private readonly startFirst?: typeof startLocked,
-  ) {}
-
-  begin(): number {
-    const { kernel, page, request, startFirst = startLocked } = this
-    return this.beginInRust() ?? kernel.update(() => startFirst(kernel, page, request))
-  }
-  private beginInRust(): number | undefined {
-    const { kernel, page, request, bytes } = this
-    if (!kernel.core || bytes <= 0) return undefined
-    const [uid, gid, terminal, gateway, ...descriptors] = new Int32Array(request.slice(0, START_BYTES).buffer) as unknown as StartWords
-    if (!this.reserve()) return bytes > kernel.at.blocks * BLOCK_BYTES ? -Errno.NOMEM : -Errno.AGAIN
-    const pid = kernel.core?.startFor(page, this.block, bytes, { uid, gid, terminal, gateway, descriptors, isFirst: this.startFirst !== undefined })
-    if (pid === undefined || pid < 0) {
-      this.giveUp()
-      return pid
-    }
-    this.block = NONE
-    if (kernel.proc(kernel.find(pid), P.State) === ProcState.Ready) kernel.demandWorker()
-    return pid
-  }
-  private reserve(): boolean {
-    const { kernel, page, request, bytes } = this
-    if (this.block !== NONE) return true
-    this.block = kernel.reserve(page, bytes)
-    if (this.block === NONE) return false
-    kernel.data(this.block, bytes).set(request.subarray(START_BYTES))
-    return true
-  }
-  private get bytes(): number {
-    return this.request.length - START_BYTES
-  }
-  /** Whether it has blocks that it needs only to begin. */
-  get isHalfDone(): boolean {
-    return this.block !== NONE
-  }
-  giveUp(): void {
-    if (this.block === NONE) return
-    this.kernel.releaseBlocks(this.block, this.bytes)
-    this.block = NONE
-  }
-}
-type StartWords = readonly [uid: number, gid: number, terminal: number, gateway: number, input: number, output: number, errors: number]
 /** Sends a signal to all processes of an app, or none to see whether there are any. */
 export function endApp(kernel: Kernel, app: number, signal: number): number {
   return kernel.core?.endApp(app, signal) ?? kernel.update(() => signalApp(kernel, app, signal))

@@ -2,6 +2,7 @@
 import { EventsInRust } from "./events-in-rust.ts"
 import { PageCore } from "./page.ts"
 import { PageFilesInRust } from "./page-files-in-rust.ts"
+import { ProcessInRust } from "./process-in-rust.ts"
 import { PipesInRust } from "./pipes-in-rust.ts"
 import { QuestionsInRust } from "./questions-in-rust.ts"
 import { SocketsInRust } from "./sockets-in-rust.ts"
@@ -23,6 +24,9 @@ export class PageInRust extends PageCore {
   /** Of the process that has the descriptors. */
   socketsOf(slot: number): SocketsInRust {
     return new SocketsInRust(this, slot)
+  }
+  openProcess(): ProcessInRust | number {
+    return ProcessInRust.open(this)
   }
   readonly terminals = new TerminalsInRust(this)
 }

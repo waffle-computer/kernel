@@ -93,15 +93,15 @@ class Looks extends OwnPage {
   private readonly upTo = new Walk(this.files)
   private readonly rights = new Rights(this.files)
 
-  inRust({ start, path, end, wants }: Asking, more: Partial<AskedPath> = {}): Told {
+  inRust({ start, path, end, wants }: Asking, more: Pick<AskedPath, "rooted"> = {}): Told {
     const moved = this.files.w[Head.MOVED]!
     const takes = end === End.NAME ? PathHow.TAKES_NAME : 0
     const how = howOf(start, end) | takes | (start.keepsName ? PathHow.KEEPS_NAME : 0)
     const asked = { from: start.row, rooted: { how, moved }, ...more }
     return this.look(PAGE_ITSELF, asked, (core, caller) => factsAt(core, caller, path, wants))
   }
-  open(slot: number, fd: number, wants: FactsText, asked: AskedPath = {}): Told {
-    return this.look(slot, asked, (core, caller) => factsOfOpen(core, caller, fd, wants))
+  open(slot: number, fd: number, wants: FactsText): Told {
+    return this.look(slot, {}, (core, caller) => factsOfOpen(core, caller, fd, wants))
   }
   private look(
     slot: number,
@@ -421,7 +421,7 @@ const cases: Cases = {
       const node = looks.inTypeScript(asking)
       if (typeof node === "number" || !node.stat) return f.equal(path, node, "a file")
       const stat = { ...node.stat, ...OF_TERMINALS, uid }
-      const told = looks.inRust(asking, { expected: stat, unchanged: stat })
+      const told = looks.inRust(asking)
       f.equal(path, unlike(told, { ...node, stat }), "")
     }
     const [found, held] = [looks.inRust(second), looks.open(slot, name, FactsText.LINK)]
@@ -570,11 +570,6 @@ const cases: Cases = {
       const isDirectory = stat.type === FileType.DIR
       const withPath = isDirectory ? { ...want, text: path } : -Errno.NOTDIR
       f.equal(`the path of ${path}`, lineOf(looks.open(slot, fd, FactsText.PATH)), lineOf(withPath))
-      const unchanged = { expected: stat, unchanged: stat, changed: stat }
-      f.equal(`${path} as before`, typeof looks.open(slot, fd, FactsText.LINK, unchanged), "object")
-      const other = { ...unchanged, unchanged: { ...stat, size: stat.size + 1, times: stat.times } }
-      const since = stat.type === FileType.DIR ? "object" : "number"
-      f.equal(`${path} as never`, typeof looks.open(slot, fd, FactsText.LINK, other), since)
       by.close(h.task, fd)
     }
     f.equal("nothing open", looks.open(slot, 99, FactsText.LINK), -Errno.BADF)
@@ -595,18 +590,6 @@ const cases: Cases = {
     }
     by.pipe(h.task, 0)
     f.equal("a pipe", looks.open(slot, 0, FactsText.LINK), -StoreErrno.XDEV)
-    f.isWhole(h)
-  },
-  "nothing is told of an earlier path when an open file is another one"(f) {
-    const h = new Hand(false)
-    const looks = new Looks(h.world)
-    const { slot } = h.task
-    const fd = h.open("/etc/passwd")
-    const stat = looks.stat("/etc/passwd")
-    const asked = { expected: { ...stat, ino: stat.ino + 1 } }
-    const missed = looks.inRust(looks.everywhere("/none/such"))
-    f.isTrue("an earlier name is missing", typeof missed === "object" && missed.isShort)
-    f.equal("the open file", looks.open(slot, fd, FactsText.LINK, asked), -Errno.AGAIN)
     f.isWhole(h)
   },
   "no path leads into /proc, and a removed directory has none"(f) {
@@ -644,7 +627,7 @@ const cases: Cases = {
     h.world.by.close(h.task, fd)
     f.isWhole(h)
   },
-  "the page hears when it is another file, or somewhere else"(f) {
+  "the page has to look again when a name has moved"(f) {
     const h = new Hand(false)
     const looks = new Looks(h.world)
     const { root, store } = h.world
@@ -652,15 +635,10 @@ const cases: Cases = {
     root.put(`${TOP}/file`, TEXT, MODE)
     const start = { ...startAt(looks.stat(TOP)), keepsName: true }
     const asking = { start, path: "file", end: End.FILE, wants: FactsText.LINK }
-    const seen = looks.stat(`${TOP}/file`)
     const how = howOf(start, End.FILE) | PathHow.KEEPS_NAME
     const moved = store[Head.MOVED]!
-    const asked = { expected: seen, unchanged: seen, rooted: { how, moved } }
+    const asked = { rooted: { how, moved } }
     f.equal("as before", typeof looks.inRust(asking, asked), "object")
-    const other = { ...asked, expected: { ...seen, ino: seen.ino + 1 } }
-    f.equal("another file", looks.inRust(asking, other), -Errno.AGAIN)
-    const gone = { ...asking, path: "gone" }
-    f.equal("no file", looks.inRust(gone, { expected: seen }), -Errno.NOENT)
     root.rename("/elsewhere", "/there")
     f.equal("something has moved", looks.inRust(asking, asked), -Errno.AGAIN)
     f.equal("since a new look", typeof looks.inRust(asking), "object")

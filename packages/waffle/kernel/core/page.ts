@@ -17,7 +17,7 @@ import { type Broken, newBroken } from "../abi/gate.ts"
 import { causeOf, ENDLESS } from "../abi/placement.ts"
 import { LockTaken } from "../core-ts/files/src/shared/lock.ts"
 import type { Kernel } from "../core-ts/combined/kernel/kernel.ts"
-import { Errno, P, PAGE_OWNER, PROC_BASE } from "../core-ts/combined/kernel/layout.ts"
+import { Errno, PAGE_OWNER, ROOT_UID } from "../core-ts/combined/kernel/layout.ts"
 import { KernelError } from "../page/own/kernel-error.ts"
 import { type Stat, Time } from "../core-ts/files/src/store.ts"
 import { AREA, ASKED, ROOM } from "./area.ts"
@@ -36,6 +36,7 @@ import type { Waits } from "./waits.ts"
 const WORD_BYTES = 4
 /** In the place of a process: the page itself, as root. That process is made with the first call that asks for it. */
 export const PAGE_ITSELF = -1
+const NO_MASK = 0
 /** The directory for a path that starts at the root anyway. */
 export const FROM_ROOT = -2
 /** What one call of a program can move for the page, because `data` has no more room. */
@@ -359,10 +360,7 @@ export class PageCore {
   }
   /** Or a negative errno. A file that it makes has the mode that the page says. */
   newProcess(): number {
-    const { kernel } = this
-    const slot = kernel.createHost(kernel.worker)
-    if (slot >= 0) kernel.words[PROC_BASE + slot * P.WORDS + P.Umask] = 0
-    return slot
+    return this.needed.createHost(ROOT_UID, ROOT_UID, NO_MASK)
   }
   private waits(core: RustCore): Waits {
     const wait = ((): never => {

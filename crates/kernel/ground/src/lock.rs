@@ -179,6 +179,22 @@ impl Held {
             None
         }
     }
+    /// The lock that this Worker has kept with [`Held::keep`], or else as [`Held::take_rarely`]. A call that was cut off leaves it
+    /// behind too, and then the change of that is still on the list.
+    #[inline(always)]
+    pub(crate) fn take_kept(outside: &mut Outside, worker: Owner) -> Option<Held> {
+        if is_owned_as(owner_word(worker, life(worker))) && head().undo().is(0) {
+            Some(Held { worker })
+        } else {
+            Held::take_rarely(outside, worker)
+        }
+    }
+    /// The lock stays with this Worker when its call is over. The tables are whole here.
+    #[inline(always)]
+    pub(crate) fn keep(self) {
+        self.savepoint();
+        let _ = ManuallyDrop::new(self);
+    }
     /// Gives the lock back, with the changes or without them.
     #[inline(always)]
     pub(crate) fn end_rarely(self, takes_back: bool) {
