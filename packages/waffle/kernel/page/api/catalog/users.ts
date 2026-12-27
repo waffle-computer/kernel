@@ -1,4 +1,5 @@
 /** Who runs a program. An uninstalled one may still be running, and what it needs has to stay as long. */
+import { isVfsErrnoError } from "../../../../vfs/errno.ts"
 import { type Kernel, P, ProcState } from "../../../core.ts"
 import { lookLater } from "../../../events/page-waits.ts"
 import type { Steps } from "../../own/files/steps.ts"
@@ -76,7 +77,11 @@ export class Users {
   }
   /** What stands for the file that this path leads to. */
   private async fileAt(path: string): Promise<string | undefined> {
-    const stat = await this.started.steps.look(path, true).catch(() => undefined)
+    const stat = await this.started.steps.look(path, true).catch(orNothing)
     return stat && `${stat.volume}:${stat.ino}`
   }
+}
+/** A path that leads nowhere is nobody's. That the page can't ask at all is an error. */
+function orNothing(error: unknown): undefined {
+  if (!isVfsErrnoError(error)) throw error
 }

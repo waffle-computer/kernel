@@ -1134,7 +1134,7 @@ const cases: Readonly<Record<string, Case>> = {
   "the page has no process of its own for mounts through /proc/self"(f) {
     const h = new Hand(false)
     h.addProc()
-    const volumes = new Volumes(h.world.files, pageOf(h.world, pageProcess(h.world)).files.volumes)
+    const volumes = new Volumes(h.world.files, pageOf(h.world, pageProcess(h.world)).volumes)
     const path = "/proc/self/cwd/d"
     f.equal("mount", volumes.mount(path), -Errno.NOENT)
     f.isTrue("mount by name", volumes.mount(PLACE) > 0)
