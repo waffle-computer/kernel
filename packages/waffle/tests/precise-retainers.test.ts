@@ -93,14 +93,20 @@ test("nobody holds what only a word on the thread's stack points to", async () =
   expect(seen).toEqual([undefined, false])
 })
 
+/** Copies of arrays that nobody has any more. */
+function keepCopies(kept: Uint8Array[], length: number): void {
+  for (let at = 0; at < 40; at++) kept.push(new Uint8Array(new Uint8Array(length).fill(at)))
+}
+
 test("arrays are counted by their length, copies too, and not after they are gone", async () => {
   const length = 7001
-  let kept = Array.from({ length: 40 }, (_, at) => new Uint8Array(new Uint8Array(length).fill(at)))
-  kept.push(new Uint8Array(length + 1))
+  const kept: Uint8Array[] = []
+  keepCopies(kept, length)
+  keepCopies(kept, length + 1)
   await Bun.sleep(0)
   // A word on the stack may keep a few that are gone.
   expect(arraysOf(length)).toBeWithin(40, 50)
-  kept = []
+  kept.length = 0
   await Bun.sleep(0)
   expect(arraysOf(length)).toBeLessThan(10)
 })
