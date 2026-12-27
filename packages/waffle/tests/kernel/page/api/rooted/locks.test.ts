@@ -3,12 +3,23 @@ import { afterAll, afterEach, expect, test } from "bun:test"
 import { Whence } from "../../../../../kernel/abi/wire.ts"
 import type { LockRequest, OpenFile } from "../../../../../kernel/page/types/rooted.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
-import { Access, LockErrno, LockMode, NO_END, PAGE_OWNER } from "../../../core.ts"
+import { Access, LockErrno, LockMode, NO_END, PAGE_OWNER, type Task } from "../../../core.ts"
+import { isInRust } from "../../../core/files.ts"
 import { LockKeeper } from "../../../lock-keeper.ts"
-import { isWaiting, Someone } from "../../beside.ts"
+import { type Beside, isWaiting, Someone } from "../../beside.ts"
 import { Command, Flock, ProgramCalls } from "../../program-calls.ts"
 import { errnoOf, type FileRuntime } from "../files/file-runtime.ts"
-import { abortable, endAll, names, processes, read, start, write } from "./product.ts"
+import {
+  abortable,
+  bytesOf,
+  closing,
+  endAll,
+  names,
+  processes,
+  read,
+  start,
+  write,
+} from "./product.ts"
 import { chooseForFile } from "../../../scene.ts"
 
 await chooseForFile(afterAll)
@@ -81,6 +92,15 @@ class Program {
     const length = end === NO_END ? 0 : end - from + 1
     return this.calls.call("fd_lock", this.fd, command, mode, Whence.SET, from, length)
   }
+}
+/** Starts processes until there is no room for one more. Answers the last one. */
+function fill(beside: Beside): Task {
+  const all: Task[] = []
+  const more = (): void => {
+    for (;;) all.push(beside.newProcess())
+  }
+  expect(more).toThrow("no process")
+  return all.at(-1)!
 }
 /** Whether a call still waits after others had their turn. */
 async function waits(call: Promise<unknown>): Promise<boolean> {
@@ -197,6 +217,33 @@ test("closing any file of the page drops its ranges on that file, and no other l
   expect(program.hinders([0, 50])).toBeUndefined()
   expect(program.isKeptOut()).toBe(true)
   expect(program.hinders()).toEqual([100, 100])
+})
+test("closing one of two duplicates drops the ranges of the page on that file too", async () => {
+  const all = await start()
+  const [file] = (await files(all, 1)) as [OpenFile]
+  const program = new Program(all, "/data")
+  const twin = await file.duplicate()
+  await file.lock(WHOLE)
+  await file.lock(bytes("exclusive", 0n, 4n))
+  expect(program.hinders()).toEqual([0, 3])
+  await twin.close()
+  expect(program.hinders()).toBeUndefined()
+  expect(program.isKeptOut()).toBe(true)
+})
+test("a lock needs one more process, and the page can ask again when there was no room", async () => {
+  const all = await start()
+  const { beside } = all
+  beside.root.put("/data", bytesOf("0123456789"))
+  const root = await all.filesystem.root("/")
+  const ask = async (): Promise<void> => {
+    const file = await root.open("data", { access: "readwrite" })
+    await closing(file, file.lock(WHOLE))
+  }
+  const last = fill(beside)
+  // With Rust a file belongs to that process from the start, so opening it is what fails.
+  expect(await errnoOf(ask())).toBe(isInRust() ? Errno.EAGAIN : Errno.ENOLCK)
+  beside.world.kernel.end(last.slot, 0)
+  expect(await errnoOf(ask())).toEqual(DONE)
 })
 test("a file that the page only reads or lists for a moment drops no range", async () => {
   const all = await start()
