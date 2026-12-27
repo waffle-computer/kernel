@@ -121,6 +121,9 @@ export interface Opened extends Entry {
 }
 const at = (row: number, word: number): number => row * Row.WORDS + word
 const known = (number: number, word: number): number => KNOWN + number * Known.WORDS + word
+/** Whether programs have the file of this ticket in a row with this state. */
+const isKeptIn = (state: number, ticket: number): boolean =>
+  state >>> State.USE_SHIFT === ticket >>> ROW_BITS && (state & State.KEPT) !== 0
 /** The list in which a file is, by what the computer knows it by. */
 function listOf(file: ArrayLike<number>): number {
   const mixed = MIX.reduce((sum, odd, word) => Math.imul(sum ^ file[word]!, odd), 0)
@@ -195,22 +198,23 @@ export class Table {
     return isKept && (before & State.USERS) === 0 ? this.free(row) : NOTHING
   }
   /**
-   * The same for a thread that can't close a descriptor at once. It is counted in until it has done that, and when it ends before,
-   * whoever ends it does. Answers the row, or -1 when somebody else has been told before.
+   * Notes that the thread with this turn is going to call `drop`, because it can't close a descriptor at once. When it ends before that,
+   * whoever ends it does so. Nothing else changes here: after a second step the thread could be ended between the two. False when
+   * programs don't have the file any more.
    */
-  dropFor(ticket: number, turn: number): number {
-    const row = ticket & ROW_MASK
-    if (!this.change(ticket, (state) => (state + State.USER) & ~State.KEPT)) return NONE
-    this.words[at(row, Row.THREAD)] = turn + 1
-    return row
+  dropLater(ticket: number, turn: number): boolean {
+    if (ticket === NONE) return false
+    const { words } = this
+    const thread = at(ticket & ROW_MASK, Row.THREAD)
+    for (;;) {
+      const before = Atomics.load(words, thread)
+      if (!this.isKept(ticket)) return false
+      if (Atomics.compareExchange(words, thread, before, turn + 1) === before) return true
+    }
   }
-  /**
-   * Counts out whoever has the row from `dropFor`. Others can still be in a call with it, for longer than this thread lives. So the row
-   * is not this thread's any more before that.
-   */
-  leaveDropped(row: number): readonly number[] {
-    this.words[at(row, Row.THREAD)] = NO_THREAD
-    return this.leave(row)
+  /** Nobody gets into the folder any more. The caller is counted in, so he is the one who closes it. */
+  shut(): void {
+    this.change(this.ticketOf(TOP), (state) => (state + State.USER) & ~State.KEPT)
   }
   /**
    * Changes the state of a row that programs still have, if it is the same use of the row. Nobody has one without a ticket: another
@@ -219,14 +223,15 @@ export class Table {
   private change(ticket: number, to: (state: number) => number): boolean {
     if (ticket === NONE) return false
     const { words } = this
-    const row = ticket & ROW_MASK
-    const state = at(row, Row.STATE)
+    const state = at(ticket & ROW_MASK, Row.STATE)
     for (;;) {
       const now = Atomics.load(words, state)
-      const isSame = now >>> State.USE_SHIFT === ticket >>> ROW_BITS
-      if (!isSame || (now & State.KEPT) === 0) return false
+      if (!isKeptIn(now, ticket)) return false
       if (Atomics.compareExchange(words, state, now, to(now)) === now) return true
     }
+  }
+  private isKept(ticket: number): boolean {
+    return isKeptIn(Atomics.load(this.words, at(ticket & ROW_MASK, Row.STATE)), ticket)
   }
   /** Nobody else can get in any more. */
   private free(row: number): readonly number[] {
@@ -253,15 +258,11 @@ export class Table {
     for (const row of taken) this.giveTurnOf(at(row, Row.TURN), turn)
     this.giveTurnOf(NUMBERING + Numbering.TURN, turn)
     const files = counted.flatMap((row) => this.leave(row))
-    const own = taken.filter((row) => words[at(row, Row.THREAD)] === turn + 1)
-    return files.concat(
-      own.flatMap((row) =>
-        this.isKept(row) ? this.drop(this.ticketOf(row)) : this.leaveDropped(row),
-      ),
-    )
-  }
-  private isKept(row: number): boolean {
-    return (Atomics.load(this.words, at(row, Row.STATE)) & State.KEPT) !== 0
+    // The ticket first. The row can be given back at any moment, and then another thread has it for another file.
+    const own = taken
+      .map((row) => this.ticketOf(row))
+      .filter((ticket) => Atomics.load(words, at(ticket & ROW_MASK, Row.THREAD)) === turn + 1)
+    return files.concat(own.flatMap((ticket) => this.drop(ticket)))
   }
   /**
    * All descriptors that are still open. Only for when no thread runs any more. One that was stopped by force can be in a call of the

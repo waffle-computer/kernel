@@ -84,9 +84,9 @@ export class Folders implements HostFolders {
     const { table } = shared
     // Nobody gets in from now on. But the page stays until all others are out, and closes itself what it has opened itself: when it
     // is a Worker of Node, that closes at its end each descriptor that it has opened and not closed, by its number.
-    table.dropFor(table.ticketOf(TOP), PAGE_TURN)
+    table.shut()
     await shared.whenClosed()
-    for (const top of table.leaveDropped(TOP)) this.computer.close(top)
+    for (const top of table.leave(TOP)) this.computer.close(top)
   }
   /** All threads have ended, and nobody uses anything any more. */
   end(): void {
