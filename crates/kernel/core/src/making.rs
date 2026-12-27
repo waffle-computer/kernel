@@ -168,11 +168,8 @@ impl Order {
         match self.kind {
             Making::Link => can_be_path(bytes).is_ok(),
             Making::Text => bytes <= PAGE_BYTES,
-            // Without it the file has to be empty.
-            Making::Later => {
-                bytes == Order::SOURCE_BYTES && self.size() > 0.0
-                    || bytes == 0 && self.size() == 0.0 && !self.has(making_how::OF_IMAGE)
-            }
+            Making::Later if self.size() == 0.0 && !self.has(making_how::OF_IMAGE) => bytes == 0,
+            Making::Later => bytes == Order::SOURCE_BYTES && self.size() >= 0.0,
             Making::Directory | Making::Attributes | Making::Device | Making::Mount => bytes == 0,
         }
     }
@@ -236,7 +233,15 @@ impl Rule for Finding {
         missing_here(area, directory, name)
     }
 }
-/// Where a path from the root leads that is laid out. A link as its last name is followed only with `follow`.
+/// The page looks from the root without borrowing a process identity. The path is already
+/// on the stage, where the first path of a walk begins.
+#[inline(always)]
+pub fn find_for_page(quiet: Quiet, me: Caller, bytes: u32, follow: bool) -> Result<Node, Refusal> {
+    let area = me.area();
+    Missed::forget(area);
+    count_links_anew(area);
+    find(quiet, area, me.thread.home().get(), bytes, follow).unpack()
+}
 #[inline(never)]
 fn find(
     quiet: Quiet,
@@ -283,11 +288,7 @@ impl Work<'_> {
     }
     #[inline(always)]
     fn walk_to(self, bytes: u32, follow: bool) -> Result<Node, Refusal> {
-        let area = self.me.area();
-        Missed::forget(area);
-        count_links_anew(area);
-        let looks = self.me.thread.home().get();
-        find(self.edit.quiet(), area, looks, bytes, follow).unpack()
+        find_for_page(self.edit.quiet(), self.me, bytes, follow)
     }
     /// The file with this name in a directory, if there is one.
     #[inline(always)]

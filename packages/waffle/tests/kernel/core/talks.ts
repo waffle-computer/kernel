@@ -677,12 +677,15 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "read and write move datagrams too"(f) {
     const h = new Hand(false)
+    // The thread has to keep the socket from the type check through the transfer.
+    secondThread(h)
     const talker = new Talker(f, h)
     const { program } = talker
     const fd = talker.socket(Domain.INET6, SocketType.DGRAM)
     talker.bind(fd, inet6(PORT))
     program.list([BUFFER, LITTLE])
     f.equal("write to nobody", program.write(fd), NetErrno.DESTADDRREQ)
+    f.equal("no file kept after the error", kept(h) + keptToo(h), 0)
     f.equal("connect", talker.connect(fd, inet6(PORT)), 0)
     for (const bytes of [LITTLE, 3 * STAGE_BYTES]) {
       program.bytes.fill(ONE, BUFFER, BUFFER + bytes)
@@ -691,10 +694,12 @@ const cases: Readonly<Record<string, Case>> = {
       program.list([BUFFER, first], [BUFFER, bytes - first])
       f.equal(`write of ${bytes}`, program.write(fd), 0)
       f.equal(`write of ${bytes}, how many`, program.moved, bytes)
+      f.equal("no file kept after the write", kept(h) + keptToo(h), 0)
       program.fill(0)
       program.list([BUFFER + bytes, bytes], [BUFFER, LITTLE])
       f.equal(`read of ${bytes}`, program.read(fd), 0)
       f.equal(`read of ${bytes}, how many`, program.moved, bytes)
+      f.equal("no file kept after the read", kept(h) + keptToo(h), 0)
       const there = program.bytes.subarray(BUFFER + bytes, BUFFER + 2 * bytes)
       f.equal("how many are right", there.filter((it) => it === ONE).length, bytes)
     }

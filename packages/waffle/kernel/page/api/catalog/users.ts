@@ -2,21 +2,27 @@
 import { type Files, type Kernel, newStat, P, ProcState, ROOT_INO } from "../../../core.ts"
 import { lookLater } from "../../../events/page-waits.ts"
 
-/** An installed program: the files that it runs from, and the program that runs it in the end if it is a script. */
+/** An installed program: every path of the files that it runs from, and if it is a script, every path of the program that runs it in the end. See `namesOf`. */
 export interface Used {
   readonly paths: readonly string[]
-  readonly interpreter: string | undefined
+  readonly interpreters: readonly string[] | undefined
 }
 /** What this needs of the tables. */
 export interface UserTables {
   readonly kernel: Pick<Kernel, "procHigh" | "proc"> & {
     readonly commands: Pick<Kernel["commands"], "of">
   }
-  readonly files: Pick<Files, "actFor" | "identityOf" | "patient" | "stat">
+  readonly files: Pick<Files, "actFor" | "identityOf" | "pathNow" | "patient" | "stat">
 }
 interface Running {
   readonly path: string
   readonly args: readonly string[]
+}
+/** The file to which a path leads. */
+interface Goal {
+  readonly identity: number
+  /** One of its own names, not that of a link. */
+  readonly path: string | undefined
 }
 const FIRST_LOOK_MS = 4
 const LAST_LOOK_MS = 250
@@ -31,13 +37,21 @@ export class Users {
 
   constructor(private readonly started: UserTables) {}
 
-  /** More paths that programs were started by and that lead to one of `paths` through links. Asked while the files are still there. */
-  async otherPaths(paths: readonly string[]): Promise<readonly string[]> {
-    const own = new Set(await Promise.all(paths.map((path) => this.fileAt(path))))
-    own.delete(undefined)
-    const names = Array.from(new Set(this.running().map(({ path }) => path)))
-    const files = await Promise.all(names.map((path) => this.fileAt(path)))
-    return names.filter((_, at) => files[at] !== undefined && own.has(files[at]))
+  /**
+   * Every path by which the tables may know a program that was started by one of `paths`. The core in Rust notes where a path leads
+   * and the one in TypeScript what was asked for, which can be any link to it. Asked while the files are still there.
+   */
+  async namesOf(paths: readonly string[]): Promise<readonly string[]> {
+    const goals = (await this.goalsAt(paths)).filter((goal) => goal !== undefined)
+    const own = new Set(goals.map(({ identity }) => identity))
+    const straight = goals.map(({ path }) => path).filter((path) => path !== undefined)
+    const started = Array.from(new Set(this.running().map(({ path }) => path)))
+    const found = await this.goalsAt(started)
+    const linked = started.filter((_, at) => {
+      const goal = found[at]
+      return goal !== undefined && own.has(goal.identity)
+    })
+    return Array.from(new Set(paths.concat(straight, linked)))
   }
   /** Settles when nobody runs it. */
   async areGone(used: Used): Promise<void> {
@@ -55,10 +69,10 @@ export class Users {
     this.isOver = true
   }
 
-  private isUsed({ paths, interpreter }: Used): boolean {
+  private isUsed({ paths, interpreters }: Used): boolean {
     return this.running().some(({ path, args }) => {
-      if (interpreter === undefined) return paths.includes(path)
-      if (path !== interpreter) return false
+      if (!interpreters) return paths.includes(path)
+      if (!interpreters.includes(path)) return false
       return args.slice(1, FIRST_ARGUMENTS).some((argument) => paths.includes(argument))
     })
   }
@@ -73,14 +87,29 @@ export class Users {
     }
     return all
   }
-  /** What stands for the file that this path leads to. */
-  private async fileAt(path: string): Promise<number | undefined> {
+  /**
+   * The files to which these paths lead. All about one is found out in a single go of `patient`: a moment later its row can belong
+   * to another file, and only there the page waits for a Worker that is changing names.
+   */
+  private goalsAt(paths: readonly string[]): Promise<readonly (Goal | undefined)[]> {
     const { files } = this.started
-    const stat = newStat()
-    const errno = await files.patient(() => {
-      files.actFor(0, 0)
-      return files.stat(ROOT_INO, path, true, stat)
-    })
-    return errno < 0 ? undefined : files.identityOf(stat.row)
+    const goalAt = async (path: string): Promise<Goal | undefined> => {
+      const stat = newStat()
+      let goal: Goal | undefined
+      await files.patient(() => {
+        goal = undefined
+        files.actFor(0, 0)
+        const errno = files.stat(ROOT_INO, path, true, stat)
+        if (errno < 0) return errno
+        const name = files.pathNow(stat.row)
+        goal = {
+          identity: files.identityOf(stat.row),
+          path: typeof name === "string" ? name : undefined,
+        }
+        return errno
+      })
+      return goal
+    }
+    return Promise.all(paths.map(goalAt))
   }
 }

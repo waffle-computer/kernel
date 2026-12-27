@@ -49,7 +49,7 @@ export class Page {
     }
     this.undertaker = new Undertaker(kernel, files)
     this.notices = new Notices(kernel.words)
-    this.screens = new Screens(wasm ? terminalsOfPage(kernel, terminals) : terminals, this.notices)
+    this.screens = new Screens(wasm ? terminalsOfPage(kernel) : terminals, this.notices)
     this.screen = this.screens.attach(TERMINAL, this.keys, true)
     this.shown = this.later(this.show())
     for (let number = 0; number < workersOf(context.plan); number++) this.settle(number)

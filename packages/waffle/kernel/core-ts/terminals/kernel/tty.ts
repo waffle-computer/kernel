@@ -137,7 +137,7 @@ export class Terminals implements FileType {
   constructor(readonly kernel: Kernel) {
     kernel.types[Kind.TERMINAL] = this
     kernel.types[Kind.MASTER] = new Masters(this)
-    kernel.mutex.onDropped = () => this.serveNotes()
+    kernel.mutex.onDropped = () => kernel.pageCore ? kernel.pageCore.afterDrop?.() : this.serveNotes()
     kernel.onRecovered = () => this.noteAll()
     kernel.onLeaderEnd = (slot) => this.leaderEnds(slot)
     kernel.refusesTerminal = (terminal) => {
