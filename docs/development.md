@@ -191,11 +191,11 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
   lets the time of a `read` run out, also while keys come one by one, or are not for it yet, or when it
   finds them only as it goes on. There somebody also stands still while they wake the reader for another
   reason, so whoever has the next key finds nobody waiting. Or they end before they have woken it, and the
-  page has to do that, in some orders just after it has buried another Worker. Two short lists are about
-  that moment too. In one of them another key comes just after the `read` has taken some. In the other the
-  `read` has to wait for the lock, and the shell throws the last key away before it tries again. In the last
-  one the page shuts the terminal while the shell has the lock and is about to throw something away, also
-  when the last key stops the output.
+  page has to do that, in some orders just after it has buried another Worker. Two more lists are short. In
+  one of them another key comes just after the `read` has taken some. In the other the time of a `read` is
+  over while it waits for the lock, and the shell throws the last key away before it tries again. In the
+  last one the page shuts the terminal while the shell has the lock and is about to throw something away,
+  also when the last key stops the output.
 
 Some things do not happen in these suites yet:
 

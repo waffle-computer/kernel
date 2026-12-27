@@ -73,8 +73,8 @@ export const OUT_OF_TIME = "terminal.read-out-of-time"
 /** A reader has taken keys, and before it has given the lock back it sees another one that has just come. */
 export const SEEN_AFTER_TAKING = "terminal.key-seen-after-a-read-has-taken-some"
 /**
- * A reader has waited for the lock when its time was over, and there were new keys when it had it. But it gave the lock back only to try
- * again, and then they were gone. So its time was over all the same. Only the core in Rust does that.
+ * A reader has waited for the lock, and there were new keys when it had it. But it gave the lock back only to try again, and then they
+ * were gone. Its time was over in the end all the same. Only the core in Rust does that.
  */
 export const PASSED_OVER = "terminal.keys-gone-before-a-read-tries-again"
 /** More keys came for a `read` that waited and had some already, and it heard of them. */

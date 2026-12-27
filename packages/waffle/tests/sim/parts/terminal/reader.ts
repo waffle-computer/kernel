@@ -175,9 +175,11 @@ export class Reader {
       return
     }
     this.call = undefined
-    const { mayEnd, runsFrom, kept, hasLine, hasPassedOver } = call
+    const { mayEnd, runsFrom, kept, hasLine, hasPassedOver, couldTake } = call
     const isShort = isTimed(call) && kept < LEAST_KEYS && !mayEnd && !isShut
-    const isOver = at - runsFrom >= NEARLY
+    // When the keys that it has passed over were still there, its time has begun again with them, and it must not leave them.
+    const hasLeftKeys = hasPassedOver && couldTake
+    const isOver = !hasLeftKeys && at - runsFrom >= NEARLY
     if (isShort && isOver) this.rules.sometimes(OUT_OF_TIME)
     if (isShort && isOver && hasPassedOver) this.rules.sometimes(PASSED_OVER)
     if (isShort && !isOver && hasLine) this.rules.sometimes(TerminalKnown.LINE_ENDS_A_READ)
