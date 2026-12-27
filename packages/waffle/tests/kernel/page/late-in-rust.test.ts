@@ -120,6 +120,25 @@ testInRust("a failed directory scan retries after a descriptor is freed", async 
   expect(failure).toBe(Errno.EMFILE)
 })
 
+testInRust("a waiting program hears EMFILE when its lazy prefix needs a new scan", async () => {
+  const reader = await start()
+  const { filesystem, program } = reader
+  reader.lookNoMore()
+  await filesystem.mkdirp("/lib")
+  const asked: string[] = []
+  filesystem.registerLazyPaths({ prefixes: ["/lib"] }, async (path) => {
+    asked.push(path)
+    await filesystem.writeFile(path, TEXT)
+  })
+  await program("stat", "/lib")
+  await filesystem.mkdirp("/lib/sub")
+  const result = await withFullTable(reader, () => program("cat", "/lib/x"))
+  expect(result).toBe(`errno ${KernelRows.Errno.MFILE}`)
+  expect(asked).toEqual([])
+  expect(await program("cat", "/lib/x")).toBe(TEXT)
+  expect(asked).toEqual(["/lib/x"])
+})
+
 testInRust("a program hears a directory path error after the page has waited", async () => {
   const { filesystem, program, pageFiles } = await start()
   await filesystem.mkdirp("/lib")
