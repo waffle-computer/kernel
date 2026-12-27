@@ -97,7 +97,8 @@ function shortSleep(flags: number, ns: number): void {
   const pause = (_caller: number, how: number): bigint =>
     (how & Step.LATE) !== 0 ? BigInt(Answer.DONE) << 32n : (BigInt(NOT_YET) << 32n) | BigInt(SEEN)
   const wait = (_seen: number, until: number): number => {
-    if (ns === 0 || until <= at || !Number.isFinite(until)) throw new Error(`bad wait until ${until}`)
+    if (ns === 0 || until <= at || !Number.isFinite(until))
+      throw new Error(`bad wait until ${until}`)
     at = until
     return 0
   }
