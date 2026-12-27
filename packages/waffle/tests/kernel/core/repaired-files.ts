@@ -3,7 +3,8 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { ENXIO, Open } from "../../../kernel/abi/wire.ts"
 import { Errno } from "../core.ts"
 import { Program } from "./program.ts"
-import { type Cases, ColdFile } from "./findings.ts"
+import { ColdFile } from "./cold-file.ts"
+import { type Cases } from "./findings.ts"
 import { access, blocksOf, close, fillAt, fstat, open, resize, stat } from "./programs.ts"
 
 const [PAGE, MEGABYTE] = [4096, 1024 * 1024]
