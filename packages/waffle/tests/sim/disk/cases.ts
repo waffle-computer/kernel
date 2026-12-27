@@ -243,6 +243,7 @@ const symlink = op(OpKind.SYMLINK, { path: "/l", length: 100 })
 const mkdirInside = op(OpKind.MKDIR, { path: "/d/a" })
 const threeBlocks = op(OpKind.WRITE, { path: "/b", length: 3 * BLOCK })
 const fourth = op(OpKind.WRITE, { path: "/d", length: BLOCK })
+const keep = op(OpKind.KEEP)
 const keepOther = op(OpKind.KEEP, { path: "/b" })
 const writeKept = op(OpKind.WRITE, { path: KEPT, length: 2 * BLOCK })
 const readKept = op(OpKind.READ, { path: KEPT })
@@ -625,6 +626,12 @@ export const cases = {
     FIREFOX,
     turn([write, sync, other, write, sync], { faults: [flushFails(Aim.LOG, 1)] }),
     turn([sync, mkdir, sync], { ...powerCut(), faults: [notGivenAgain(SECOND_CONTENTS)] }),
+  ),
+  /** The block is one of a file that was deleted while a program had it open. No tab can reach that one, but the commit names it. */
+  "block-of-a-deleted-file-stays-unreadable": scenario(
+    FIREFOX,
+    turn([write, sync, keep, writeKept, unlink, sync], { faults: [flushFails(Aim.LOG, 1)] }),
+    turn([sync], { ...powerCut(), faults: [notGivenAgain(NEXT_CONTENTS)] }),
   ),
   /** The page has heard of a block, which another file gets after that. Of the new contents it has heard nothing. */
   "block-in-doubt-is-used-again": packed(

@@ -28,6 +28,7 @@ export const heard: Partial<Record<CaseName, readonly Heard[]>> = {
   "commit-written-again-stays-unreadable": [SAVED, FAILED, DOUBT, SAVED, SAVED, SAVED],
   "one-of-three-stays-unreadable": [SAVED, FAILED, DOUBT, SAVED, SAVED, SAVED],
   "first-of-two-files-stays-unreadable": [SAVED, FAILED, DOUBT, SAVED, SAVED, SAVED],
+  "block-of-a-deleted-file-stays-unreadable": [SAVED, FAILED, DOUBT, SAVED, DOUBT, SAVED, DOUBT],
   "one-of-two-alike-comes-back": [SAVED, FAILED, DOUBT, SAVED, DOUBT, SAVED, DOUBT, SAVED, DOUBT],
   "saved-block-stays-unreadable": [SAVED, SAVED, SAVED, SAVED],
   "own-block-stays-unreadable": [SAVED, FAILED, FAILED, SAVED, SAVED],

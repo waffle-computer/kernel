@@ -73,7 +73,9 @@ export function audit(
   const isKnown =
     lostSince === undefined ||
     lostSince === past.lostSince ||
-    doubts.some(({ told, isGone }) => isGone && isSaid(told, lostSince))
+    doubts.some(({ told, isGone }) => isGone && isSaid(told, lostSince)) ||
+    // The last commit also names the blocks of a deleted file that was still open.
+    (medium.gone.some(({ told }) => told === lostSince) && isOwnTime(lostSince))
   const which = found.filter(({ errno }) => errno !== 0)
   const why = isKnown
     ? ""

@@ -129,9 +129,8 @@ test("a page that a program writes is somewhere else from then on", () => {
   const { medium, state } = life
   medium.tell(LOST, SINCE)
   cutPower(life)
-  expect([LOST, KEPT].map((block) => state.isIn(block))).toEqual([true, true])
+  expect(mayLack(life, "/a", 0)).toBe(true)
   state.wrote("/a", FIRST, 0)
-  expect([LOST, KEPT].map((block) => state.isIn(block))).toEqual([false, true])
   expect(mayLack(life, "/a", 0)).toBe(false)
   expect(state.doubts(medium)).toEqual([])
 })

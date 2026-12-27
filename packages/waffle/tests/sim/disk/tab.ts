@@ -379,12 +379,11 @@ export class Tab {
   }
   /** What the device has not given by now of the commit that the mount has found may be missing from here on, and nothing else. */
   private settle(since: number): void {
-    const { past, found, session, device } = this
+    const { session, device } = this
     const { world, medium } = session
-    const state = past.stateAt(found)
     for (const { block } of medium.lost) {
       const looks = device.unread.get(block) ?? 0
-      if (looks < LOOKS_LEAST || !state.isIn(block)) continue
+      if (looks < LOOKS_LEAST) continue
       world.note(`block ${block} may be missing, and the page knows`)
       medium.tell(block, since)
     }

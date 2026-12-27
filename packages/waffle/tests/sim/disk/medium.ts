@@ -131,6 +131,10 @@ export class Medium {
   get lost(): readonly Loss[] {
     return this.losses.all.filter(({ isGone }) => !isGone)
   }
+  /** Those that a power cut has taken after the page had heard of them. */
+  get gone(): readonly Loss[] {
+    return this.losses.all.filter(({ isGone }) => isGone)
+  }
   /** What the page has heard of this block, as long as it may be missing. */
   doubtOf(block: number): Loss | undefined {
     const loss = this.losses.of(block)

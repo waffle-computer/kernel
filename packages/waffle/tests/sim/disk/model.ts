@@ -469,13 +469,6 @@ export class Model {
     const { blocks } = this.nodes.get(this.numberOf(path))!
     return blocks && new Map(Array.from(blocks).filter(([page]) => isLeft(page)))
   }
-  /** Whether a mount has found something in this block that some program can still get at. */
-  isIn(block: number): boolean {
-    return this.reachable().some(([, { blocks }]) =>
-      Array.from(blocks?.values() ?? []).includes(block),
-    )
-  }
-
   /** What some program can still get at. */
   private reachable(): readonly (readonly [number, Node])[] {
     const numbers = new Set(this.names.values())
