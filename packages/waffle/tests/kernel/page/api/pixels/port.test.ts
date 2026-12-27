@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { drawingPort } from "../../../../../kernel/page/api/pixels/port.ts"
+import { untilObserved } from "../../../../../testing/page-wait.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { VfsReadRectsClient } from "../../../../../vfs/worker/read-rects-port.ts"
 import { FileParts, image, pageWith, pattern, wanted } from "./files.ts"
@@ -72,21 +73,46 @@ test("only valid envelopes reach the reader and malformed requests get an error"
   }
 })
 
-test("page shutdown cancels a pending visit and tells the client to stop waiting", async () => {
-  const file = new FileParts(pattern())
-  const entered = Promise.withResolvers<void>()
+function blockedVisit(file: FileParts): Promise<AbortSignal> {
+  const entered = Promise.withResolvers<AbortSignal>()
   file.beforeVisit = (signal) => {
-    entered.resolve()
     const canceled = Promise.withResolvers<void>()
     signal.addEventListener("abort", () => canceled.resolve(), { once: true })
+    entered.resolve(signal)
     return canceled.promise
   }
+  return entered.promise
+}
+
+test("closing only the peer aborts its blocked visit and leaves the handle open", async () => {
+  const file = new FileParts(pattern())
+  const entered = blockedVisit(file)
+  const { pixels, end } = pageWith(file)
+  const port = await pixels.createReadRectsPort()
+  try {
+    const handle = await pixels.openReadFileHandle("/image")
+    port.postMessage({ type: "readRects", id: 1, request: { ...image, handle } })
+    const signal = await entered
+    port.close()
+    await untilObserved(async () => signal.aborted, "abort after peer close", 10_000)
+    expect(file.closes).toBe(0)
+    await pixels.closeReadFileHandle(handle)
+    expect(file.closes).toBe(1)
+  } finally {
+    port.close()
+    await end()
+  }
+})
+
+test("page shutdown cancels a pending visit and tells the client to stop waiting", async () => {
+  const file = new FileParts(pattern())
+  const entered = blockedVisit(file)
   const { pixels, end } = pageWith(file)
   const client = new VfsReadRectsClient(await pixels.createReadRectsPort())
   try {
     const handle = await pixels.openReadFileHandle("/image")
     const pending = client.readRects({ ...image, handle }).catch((error: unknown) => error)
-    await entered.promise
+    await entered
     await end()
     expect(await pending).toMatchObject({ errno: Errno.EBADF })
     expect(file.closes).toBe(1)

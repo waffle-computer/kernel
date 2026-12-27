@@ -4,6 +4,7 @@ import { PixelReads } from "../../../../../kernel/page/api/pixels/handles.ts"
 import { Ending } from "../../../../../kernel/page/own/ending.ts"
 
 export class FileParts implements PixelFile {
+  sizeCalls = 0
   visits = 0
   closes = 0
   beforeVisit?: (signal: AbortSignal) => Promise<void>
@@ -15,6 +16,7 @@ export class FileParts implements PixelFile {
   ) {}
 
   async size(): Promise<number> {
+    this.sizeCalls++
     return this.bytes.length
   }
   async visit(
@@ -39,7 +41,7 @@ export function pageWith(file: PixelFile) {
   const ending = new Ending()
   const pixels = new PixelReads(ending, async () => file)
   const done = (): void => {}
-  const end = (): Promise<void> => ending.end({ kill: done, save: done, leave: done })
+  const end = (save = done): Promise<void> => ending.end({ kill: done, save, leave: done })
   return { pixels, end }
 }
 

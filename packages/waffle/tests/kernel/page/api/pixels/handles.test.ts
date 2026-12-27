@@ -53,6 +53,24 @@ test("the page drains a late retain without publishing its number", async () => 
   await expect(pixels.readRects({ ...image, handle })).rejects.toThrow()
 })
 
+test("save waits for the release of a file acquired after shutdown began", async () => {
+  class Late extends FileParts {
+    override async close(): Promise<void> {
+      // Let every ready shutdown step run before the release finishes.
+      await Bun.sleep(0)
+      await super.close()
+    }
+  }
+  const file = new Late(pattern())
+  const { pixels, end } = pageWith(file)
+  const atSave: number[] = []
+  const opening = pixels.openReadFileHandle("/image")
+  const stopped = end(() => atSave.push(file.closes))
+  await expect(opening).rejects.toMatchObject({ errno: Errno.ECANCELED })
+  await stopped
+  expect(atSave).toEqual([1])
+})
+
 test("shutdown attempts every release and reports a file that failed to close", async () => {
   class Broken extends FileParts {
     override async close(): Promise<void> {
