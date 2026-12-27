@@ -85,11 +85,10 @@ test("page shutdown cancels a pending visit and tells the client to stop waiting
   const client = new VfsReadRectsClient(await pixels.createReadRectsPort())
   try {
     const handle = await pixels.openReadFileHandle("/image")
-    const pending = client.readRects({ ...image, handle })
+    const pending = client.readRects({ ...image, handle }).catch((error: unknown) => error)
     await entered.promise
-    const rejected = expect(pending).rejects.toMatchObject({ errno: Errno.EBADF })
     await end()
-    await rejected
+    expect(await pending).toMatchObject({ errno: Errno.EBADF })
     expect(file.closes).toBe(1)
   } finally {
     client.close()
