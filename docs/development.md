@@ -293,8 +293,10 @@ stop. When the Worker says so later, it may only have a lock with which one of i
 same orders they have to find a Worker that keeps the lock, and one that takes it once more.
 
 `crates/kernel/pauses` puts a call before each access in the finished module, and `threads/wasm.ts` in the
-simulator makes a step of it. The planted faults are in `tests/sim/rust/`, in `planted.ts` and the files that
-it imports. One build has all of them, and is told with its start which one counts.
+simulator makes a step of it. For `memory.copy` and `memory.fill` the call comes instead of the instruction,
+and makes the copy in two halves, so that others may find it half done. The planted faults are in
+`tests/sim/rust/`, in `planted.ts` and the files that it imports. One build has all of them, and is told with
+its start which one counts.
 
 In a system the core in Rust may leave any call to the one in TypeScript, and no program notices, because
 both keep the same rules. Here that fails the run, whichever call it is, so these suites can't pass by
@@ -304,8 +306,8 @@ the same number means something else.
 
 A run that finds nothing says less there than the words "the core passes" would:
 
-- Nobody comes in between in the middle of `memory.copy` or `memory.fill`, and whoever ends there has done
-  all of it or nothing.
+- A copy or a fill has one place where others come in between, however long it is, and nobody ends there, as
+  with a copy in TypeScript.
 - In the suites of the lock a Worker changes two words. In `lock-lives-in-rust` some of these changes also
   close files. Most of the others come right after the same change was refused once. Functions that are there
   for tests make them. Besides that Workers open, write, empty and free files, and the page tells Workers to

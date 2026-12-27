@@ -1,8 +1,9 @@
 /** Many pages of one site, in random order: each loss is told once, and nothing else is. */
 import { afterAll, afterEach, expect, setSystemTime, test } from "bun:test"
 import type { ChangesLost } from "../../../../kernel/page/disk-errors.ts"
-import { type Page, Site } from "./played-pages.ts"
+import { FailingFile, Unflushed } from "../../../store/failing-file.ts"
 import { chooseForFile } from "../../scene.ts"
+import { isInVolume, type Page, Site } from "./played-pages.ts"
 
 await chooseForFile(afterAll)
 
@@ -11,6 +12,10 @@ const DAY_MS = 86_400_000
 const STEPS = 150
 /** The clock can be set, also back. */
 const TICKS = [0, 1, 40, 5000, DAY_MS, -DAY_MS, -3] as const
+/** A save needs no more flushes than this. */
+const FLUSHES = 3
+/** For `Open.awaySince`: nobody comes back to a page whose disk has failed. */
+const NEVER = -1
 afterEach(() => void setSystemTime())
 
 function randomFrom(seed: number): (end: number) => number {
@@ -30,6 +35,7 @@ interface Open {
 class Story {
   private readonly random: (end: number) => number
   private readonly site = new Site()
+  private readonly file = new FailingFile()
   private readonly pages: Page[] = []
   /** Has the volume's file. */
   private holder: Open | undefined
@@ -77,12 +83,13 @@ class Story {
     const { holder, random } = this
     if (this.away.length > 0 && random(4) === 0) return this.stepOf(this.takeAway())
     if (!holder) return this.open()
-    const what = random(10)
+    const what = random(11)
     if (what < 4) return this.change(holder)
     if (what < 6) return this.save(holder)
     if (what < 7) return this.giveAway(holder)
     if (what < 8) return this.leaveAndReturn(holder)
     if (what < 9) return this.close(holder)
+    if (what < 10) return this.fail(holder)
     return this.crash(holder)
   }
   /** A hidden page is closed, or somebody looks at it again. */
@@ -99,7 +106,7 @@ class Story {
   }
 
   private async open(): Promise<void> {
-    const page = await this.site.begin()
+    const page = await this.site.begin({ file: this.file })
     this.pages.push(page)
     const open: Open = { page, isUnsaved: false, awaySince: 0 }
     this.holder = open
@@ -151,6 +158,44 @@ class Story {
     if (open === this.holder && this.random(3) === 0) this.save(open)
     if (open.isUnsaved) this.losses.push(at)
     await this.end(open)
+  }
+  /** One of a save's flushes fails for good, and the page is closed. Whether the disk has that save shows when somebody opens the volume. */
+  private async fail(open: Open): Promise<void> {
+    const { page } = open
+    const last = `/${this.changes}`
+    this.change(open)
+    this.prepare(page)
+    this.file.failSoon(Object.values(Unflushed)[this.random(2)]!, this.random(FLUSHES))
+    const isSaved = page.trySave()
+    this.file.works()
+    open.isUnsaved = !isInVolume(this.file, last)
+    // What comes after such a save is lost in any case. Nothing can be added any more.
+    if (!isSaved && this.random(4) === 0) {
+      page.remove(last)
+      open.isUnsaved = true
+    }
+    this.saves++
+    // Once somebody else has saved something, nobody can tell any more whether a commit was there. So only a page whose last change is
+    // in none can wait for that.
+    if (page.hasUncommitted && this.random(2) === 0) {
+      this.giveAway(open)
+      open.awaySince = NEVER
+      return
+    }
+    if (this.random(2) === 0) page.giveAway()
+    this.holder = undefined
+    await this.close(open)
+  }
+  /** What has changed may be on no list any more when the flush fails, and in no commit yet. */
+  private prepare(page: Page): void {
+    const how = this.random(4)
+    if (how === 0) page.writeAhead()
+    if (how === 1) {
+      this.file.isDiskFull = true
+      page.trySave()
+      this.file.isDiskFull = false
+    }
+    if (this.random(2) === 0) expect(page.isStillMine()).toBe(true)
   }
   /** No note says what this one had. Those that it has read must not get lost. */
   private crash(open: Open): Promise<void> {
