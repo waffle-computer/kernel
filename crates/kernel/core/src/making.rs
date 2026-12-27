@@ -588,20 +588,23 @@ impl Work<'_> {
         dirty_inode(edit, link);
         Ok(())
     }
-    /// Gives a file the bytes of the order, unless it has them. Behind a link it is the file that this leads to. A directory stays,
-    /// and so does a link that leads nowhere.
+    /// Gives a file the bytes of the order, unless it has them. Behind a link it is the file that this leads to. A directory can't have
+    /// them, nor can a link that leads nowhere. A device stays.
     #[inline(always)]
     fn rewrite(self, there: InodeId, order: Order) -> Result<bool, Refusal> {
         let mut file = there;
         if there.row().mode().get().is(FileType::Link) {
-            file = match self.walk(order.path.len()) {
-                Ok(Node::Stored(file)) => file,
-                Ok(Node::Computed(_)) | Err(Refusal::Errno(_)) => return Ok(true),
-                Err(refusal) => return Err(refusal),
+            file = match self.walk(order.path.len())? {
+                Node::Stored(file) => file,
+                Node::Computed(_) => return Ok(true),
             };
         }
         let row = file.row();
-        if !row.mode().get().is(FileType::File) || self.has_bytes(file, order.text)? {
+        let mode = row.mode().get();
+        if mode.is(FileType::Dir) {
+            return Err(Errno::EISDIR.into());
+        }
+        if !mode.is(FileType::File) || self.has_bytes(file, order.text)? {
             return Ok(true);
         }
         let edit = self.edit;

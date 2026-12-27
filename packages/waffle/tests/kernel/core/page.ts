@@ -19,6 +19,7 @@ import {
   PageCore,
 } from "../../../kernel/core/page.ts"
 import { FilesInRust } from "../../../kernel/core/files-in-rust.ts"
+import { PageFilesInRust } from "../../../kernel/core/page-files-in-rust.ts"
 import { EventsInRust } from "../../../kernel/core/events-in-rust.ts"
 import { areaOf } from "../../../kernel/core/tables.ts"
 import { WatchesInRust } from "../../../kernel/core/watches-in-rust.ts"
@@ -126,7 +127,7 @@ const LIST = 16
 /** The page of a world, with one process. */
 class Page {
   readonly core: PageCore
-  readonly files: FilesInRust
+  readonly files: PageFilesInRust
   readonly sockets: SocketsInRust
   readonly terminals: TerminalsInRust
   readonly locks: LocksInRust
@@ -135,7 +136,7 @@ class Page {
     readonly slot: number,
   ) {
     this.core = coreOf(world)
-    this.files = new FilesInRust(this.core, slot)
+    this.files = new PageFilesInRust(this.core, slot)
     this.sockets = new SocketsInRust(this.core, slot)
     this.terminals = new TerminalsInRust(this.core, terminalsOf(world.kernel))
     this.locks = new LocksInRust(this.core)
