@@ -1,19 +1,18 @@
 /**
- * Calls with a path that has led the core in Rust into the folder. Where the path has come in, the core has written down. When it leaves the
- * folder again, the bridge makes the call once more from there, see `onward.rs`.
+ * Calls with a path that has led the core in Rust into the folder. Before that, the core has refused what no file could make right: a size
+ * below 0, or an address outside the memory. Where the path has come in, it has written down. When the path leaves the folder again, the
+ * bridge makes the call once more from there, see `onward.rs`.
  */
 import { SLOW } from "../../../abi/gate.ts"
-import { STATFS_BYTES, writeRoom } from "../../../abi/room.ts"
+import { writeRoom } from "../../../abi/room.ts"
 import { Stat } from "../../../abi/calls.ts"
 import {
   accessOfRights,
   Access,
   EFAULT,
-  EINVAL,
   EXDEV,
   Open,
   pickTime,
-  saysTimes,
   SetTime,
 } from "../../../abi/wire.ts"
 import { type Room, RoomKind } from "../../../core.ts"
@@ -90,16 +89,12 @@ function looks(program: Called, folder: Folder): Calls {
       ? tell(held.shownName(at.from, at.where))
       : on<string | number>(textOfLink(computer), tell)
   }
-  function roomAt(flags: number, out: number, bytes: number): number {
-    const { guest } = program
-    if (bytes !== STATFS_BYTES) return EINVAL
-    return on(roomOf(computer, follows(flags), room), (result) => {
+  const roomAt = (flags: number, out: number): number =>
+    on(roomOf(computer, follows(flags), room), (result) => {
       if (result < 0) return -result
-      if (!guest.holds(out >>> 0, bytes)) return EFAULT
-      writeRoom(guest, out >>> 0, room)
+      writeRoom(program.guest, out >>> 0, room)
       return 0
     })
-  }
   return {
     "wasi_snapshot_preview1.path_filestat_get": [
       "iiiii",
@@ -123,14 +118,8 @@ function looks(program: Called, folder: Folder): Calls {
     ],
     "runtime_fs.path_statfs": [
       "iiiiii",
-      (
-        _directory: number,
-        flags: number,
-        _path: number,
-        _bytes: number,
-        out: number,
-        size: number,
-      ) => roomAt(flags, out, size),
+      (_directory: number, flags: number, _path: number, _bytes: number, out: number) =>
+        roomAt(flags, out),
     ],
   }
 }
@@ -149,8 +138,6 @@ function opens(program: Called, folder: Folder): Calls {
   ): number {
     const at = core.arrivedAt(program.begin(), SINGLE)
     if (!at) return SLOW
-    // Before anything is made that the program could never learn of.
-    if (!program.guest.holds(out >>> 0, Int32Array.BYTES_PER_ELEMENT)) return EFAULT
     const writes = (oflags & Open.WRITE_INTENT) !== 0 ? Access.WRITE : 0
     const order = { oflags, access: accessOfRights(rights) | writes, fdflags, mode }
     const inside = opening.file(order, follows(follow))
@@ -229,9 +216,7 @@ function changesOf(program: Called, folder: Folder): Calls {
     const atime = pickTime(which, SetTime.ATIME, SetTime.ATIME_NOW, accessed)
     const mtime = pickTime(which, SetTime.MTIME, SetTime.MTIME_NOW, modified)
     const follow = follows(flags)
-    const found: Inside<number>["found"] = (file) =>
-      saysTimes(which) ? changeTimes(computer, file, atime, mtime) : -EINVAL
-    return on({ follow, found }, said)
+    return on({ follow, found: (file) => changeTimes(computer, file, atime, mtime) }, said)
   }
   return {
     "wasi_snapshot_preview1.path_create_directory": [
@@ -275,10 +260,7 @@ function changesOf(program: Called, folder: Folder): Calls {
     "runtime_fs.path_truncate": [
       "iiif",
       (_directory: number, _path: number, _bytes: number, size: number) =>
-        on(
-          { follow: true, found: (file) => (size < 0 ? -EINVAL : cutAt(computer, file, size)) },
-          said,
-        ),
+        on({ follow: true, found: (file) => cutAt(computer, file, size) }, said),
     ],
   }
 }

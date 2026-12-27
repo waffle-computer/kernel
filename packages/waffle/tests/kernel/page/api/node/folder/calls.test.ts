@@ -17,8 +17,11 @@ import {
   SetTime,
   Whence,
 } from "../../../../../../kernel/abi/wire.ts"
+import { AREA } from "../../../../../../kernel/core/area.ts"
+import { areaOf } from "../../../../../../kernel/core/tables.ts"
 import { type Computer, computer } from "../../../../../../kernel/node/folder/computer.ts"
 import { CoreInRust, FIRST, SECOND } from "../../../../../../kernel/node/folder/in-rust/core.ts"
+import { Left } from "../../../../../../kernel/node/folder/paths.ts"
 import { type Given, Program } from "../../../../compare/program.ts"
 import { Core } from "../../../../core/builds.ts"
 import { FOLDER, mountProc } from "../../../../core/outside.ts"
@@ -199,6 +202,19 @@ test("a path is as long as all that is left of it, with what its links say", () 
   // In TypeScript only a path that leaves the folder is measured again.
   expect(long).toEqual([core === Core.TYPESCRIPT ? 0 : -ENAMETOOLONG, -ENAMETOOLONG])
 })
+test.if(core !== Core.TYPESCRIPT)(
+  "a path that is longer than its place in the core's memory is not written there",
+  () => {
+    const { at, modules, worker } = (world.kernel.core as RustCore).around
+    const area = areaOf(modules, at, worker)
+    const before = area.slice()
+    const inFolder = new CoreInRust(world.kernel.core as RustCore)
+    const leave = (bytes: number): number => inFolder.leave(SECOND, new Left("x".repeat(bytes), 0))
+    expect(leave(AREA.LONGEST_PATH + 1)).toBe(-ENAMETOOLONG)
+    expect(Buffer.compare(area, before)).toBe(0)
+    expect(leave(AREA.LONGEST_PATH)).toBe(SECOND.goesOn)
+  },
+)
 test("what one call has found out counts for no other one", () => {
   const { by, root, seat } = world
   const { proc } = seat

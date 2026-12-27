@@ -1,23 +1,20 @@
 /**
- * Calls on files of the folder that a program has open. The core in Rust has looked whether the program may make them, and leaves them to
- * this.
+ * Calls on files of the folder that a program has open. The core in Rust leaves them to this once it has looked whether the program may make
+ * them, and whether what it asks and the addresses that it names can be right.
  */
 import { SLOW } from "../../../abi/gate.ts"
 import { Stat } from "../../../abi/calls.ts"
-import { FILESTAT_EXT_BYTES, MOST_AT_ONCE } from "../../../abi/results.ts"
-import { STATFS_BYTES, writeRoom } from "../../../abi/room.ts"
+import { MOST_AT_ONCE } from "../../../abi/results.ts"
+import { writeRoom } from "../../../abi/room.ts"
 import {
   CHANGEABLE_FLAGS,
   EBADF,
   EFAULT,
-  EINVAL,
   EISDIR,
   ENOTTY,
   ERANGE,
   FT_FILE,
-  MOST_PIECES,
   pickTime,
-  saysTimes,
   SetTime,
   Whence,
   writeByteString,
@@ -32,7 +29,6 @@ import { type Folder, newRoom } from "./path-calls.ts"
 
 /** So many bytes a call writes in several pieces that arrive as one, whatever others write to the end meanwhile. */
 const joined = new Uint8Array(65536)
-const LONG_BYTES = 8
 const DIRENT_BYTES = 24
 /** Where the places of a listing's entry are. */
 const Dirent = { NEXT: 0, INODE: 8, LENGTH: 16, TYPE: 20 } as const
@@ -100,8 +96,6 @@ function moves(program: Called, { held }: Folder, on: On): Calls {
     { list, count, out }: Pieces,
     call: (pieces: Uint32Array, total: number) => number,
   ): number {
-    if (count >>> 0 > MOST_PIECES) return EINVAL
-    if (!guest.holds(out >>> 0, Int32Array.BYTES_PER_ELEMENT)) return EFAULT
     const pieces = guest.pieces(list >>> 0, count)
     if (!pieces) return EFAULT
     let total = 0
@@ -113,13 +107,12 @@ function moves(program: Called, { held }: Folder, on: On): Calls {
   }
   const read = (at: Held, asked: Pieces, step: Step): number =>
     move(asked, (pieces, total) => {
-      // As on Linux, only `read` says of nothing that it is no file to read from.
-      if (total === 0) return asked.count === 1 && isDirectory(at) ? -EISDIR : 0
+      // As on Linux, a list of several pieces with nothing in them asks nothing of a directory.
+      if (total === 0 && asked.count === 1 && isDirectory(at)) return -EISDIR
       return moveAll(pieces, asked.count, step)
     })
   const write = (asked: Pieces, step: Step): number =>
     move(asked, (pieces, total) => {
-      if (total === 0) return 0
       const isShort = asked.count > 1 && total <= joined.length
       return isShort ? writeJoined(pieces, asked.count, step) : moveAll(pieces, asked.count, step)
     })
@@ -173,17 +166,14 @@ function looks(program: Called, { core, held }: Folder, on: On): Calls {
       return errno < 0 ? -errno : tellStat(program, out, stat, isWhole)
     })
   function seek(at: Held, offset: number, whence: number, out: number): number {
-    if (!guest.holds(out >>> 0, LONG_BYTES)) return EFAULT
     const position = held.seek(at, offset, whence)
     if (position < 0) return -position
     writeU64(guest.view, out >>> 0, position)
     return 0
   }
-  function roomOf(at: Held, out: number, bytes: number): number {
-    if (bytes !== STATFS_BYTES) return EINVAL
+  function roomOf(at: Held, out: number): number {
     const errno = held.room(at, room)
     if (errno < 0) return -errno
-    if (!guest.holds(out >>> 0, bytes)) return EFAULT
     writeRoom(guest, out >>> 0, room)
     return 0
   }
@@ -209,11 +199,7 @@ function looks(program: Called, { core, held }: Folder, on: On): Calls {
       "ii",
       (fd: number, out: number) => statOf(fd, out, false),
     ],
-    "runtime_fs.fd_filestat_ext": [
-      "iii",
-      (fd: number, out: number, bytes: number) =>
-        bytes === FILESTAT_EXT_BYTES ? statOf(fd, out, true) : EINVAL,
-    ],
+    "runtime_fs.fd_filestat_ext": ["iii", (fd: number, out: number) => statOf(fd, out, true)],
     "wasi_snapshot_preview1.fd_seek": [
       "ifii",
       (fd: number, offset: number, whence: number, out: number) =>
@@ -225,7 +211,7 @@ function looks(program: Called, { core, held }: Folder, on: On): Calls {
     ],
     "runtime_fs.fd_statfs": [
       "iii",
-      (fd: number, out: number, bytes: number) => on(fd, ({ held: at }) => roomOf(at, out, bytes)),
+      (fd: number, out: number) => on(fd, ({ held: at }) => roomOf(at, out)),
     ],
     "runtime_proc.tty_ioctl": [
       "iii",
@@ -255,7 +241,6 @@ function changes({ core, held }: Folder, on: On): Calls {
     modified: bigint,
     which: number,
   ): number {
-    if (!saysTimes(which)) return -EINVAL
     const atime = pickTime(which, SetTime.ATIME, SetTime.ATIME_NOW, accessed)
     const mtime = pickTime(which, SetTime.MTIME, SetTime.MTIME_NOW, modified)
     return held.setTimes(at, where, atime, mtime)
@@ -268,8 +253,7 @@ function changes({ core, held }: Folder, on: On): Calls {
   return {
     "wasi_snapshot_preview1.fd_filestat_set_size": [
       "if",
-      (fd: number, size: number) =>
-        on(fd, ({ held: at }) => (size < 0 ? EINVAL : said(held.truncate(at, size)))),
+      (fd: number, size: number) => on(fd, ({ held: at }) => said(held.truncate(at, size))),
     ],
     "wasi_snapshot_preview1.fd_filestat_set_times": [
       "iIIi",
@@ -297,8 +281,6 @@ function directories(program: Called, folder: Folder, on: On): Calls {
   const { held } = folder
 
   function list(at: Held, to: number, room: number, cookie: number, out: number): number {
-    if (!guest.holds(to, room) || !guest.holds(out >>> 0, Int32Array.BYTES_PER_ELEMENT))
-      return EFAULT
     const { bytes, view } = guest
     const header = new Uint8Array(DIRENT_BYTES)
     const fields = new DataView(header.buffer)
