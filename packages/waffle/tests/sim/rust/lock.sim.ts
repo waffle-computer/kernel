@@ -6,13 +6,14 @@ import { lockLivesInRust, lockSearchesInRust, lockTurnsInRust } from "./suites.t
 const [TURNS, LIVES, FAULT_SEEDS] = [1_000, 500, 5_000] as const
 const suites = [lockTurnsInRust, lockLivesInRust]
 /**
- * Seeds seldom find the first one, and the next two need the same lists as in TypeScript. Seeds find the last two as well, but in
+ * Seeds seldom find the first one, and the next three need the same lists as in TypeScript. Seeds find the last two as well, but in
  * their list a Worker may also leave its lock to the page.
  */
 const ONLY_IN_ORDERS = {
   "given-back-once": "owner-of-the-lock-dies-in-rust",
   "looked-at-then-taken-over": "last-win-in-rust",
   "told-to-stop-and-tidies-up-under-the-lock": "tidies-after-last-win-in-rust",
+  "told-to-stop-and-takes-the-lock-at-its-end": "last-win-in-rust",
   "told-to-stop-and-keeps-the-lock-it-waited-for": "ends-after-stop-in-rust",
   "told-to-stop-and-wins-the-lock-again": "ends-after-stop-in-rust",
 } as const
