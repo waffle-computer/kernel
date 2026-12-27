@@ -168,11 +168,8 @@ impl Order {
         match self.kind {
             Making::Link => can_be_path(bytes).is_ok(),
             Making::Text => bytes <= PAGE_BYTES,
-            // Without it the file has to be empty.
-            Making::Later => {
-                bytes == Order::SOURCE_BYTES && self.size() > 0.0
-                    || bytes == 0 && self.size() == 0.0 && !self.has(making_how::OF_IMAGE)
-            }
+            Making::Later if self.size() == 0.0 && !self.has(making_how::OF_IMAGE) => bytes == 0,
+            Making::Later => bytes == Order::SOURCE_BYTES && self.size() >= 0.0,
             Making::Directory | Making::Attributes | Making::Device | Making::Mount => bytes == 0,
         }
     }
