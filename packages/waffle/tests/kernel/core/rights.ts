@@ -221,6 +221,15 @@ const cases: Cases = {
     f.equal("removal", rust.rmdir("/keep/old", { acts, expected: made }), 0)
     f.isWhole(h)
   },
+  "changing the owner of a missing name leaves the directory alone"(f) {
+    const h = new Hand(false)
+    const both = new Both(h.world)
+    const before = both.factsOf("/etc")
+    const beside = { acts: ActsAs.Itself, from: before.row }
+    f.equal("no file to change", both.rust.chown("gone", USER, beside), -Errno.NOENT)
+    f.equal("the directory still has its owner", both.factsOf("/etc").uid, before.uid)
+    f.isWhole(h)
+  },
   "what the page makes for its programs in a directory of the system is theirs"(f) {
     const h = new Hand(false)
     const both = new Both(h.world)
