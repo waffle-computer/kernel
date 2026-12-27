@@ -1,10 +1,10 @@
 /** The files of installed programs, for `Places`. In a step that first looks and then changes something, it changes only what it has seen. */
-import { Errno, type Stat } from "../core-ts/files/src/store.ts"
-import type { Facts } from "./facts-in-rust.ts"
-import type { FilesInRust } from "./files-in-rust.ts"
-import type { ListsInRust, Patient } from "./lists-in-rust.ts"
-import { Making } from "./making.ts"
-import type { PageCore } from "./page.ts"
+import { Errno, type Stat } from "../../core-ts/files/src/store.ts"
+import type { Facts } from "../facts-in-rust.ts"
+import type { FilesInRust } from "../files-in-rust.ts"
+import type { ListsInRust, Patient } from "../lists-in-rust.ts"
+import { Making } from "../making.ts"
+import type { PageCore } from "../page.ts"
 
 const PROGRAM_MODE = 0o755
 
