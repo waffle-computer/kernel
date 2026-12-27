@@ -1,7 +1,7 @@
 /** What a program's change of the folder does when the computer refuses it, or when somebody else changes the same thing meanwhile. */
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import * as fs from "node:fs"
-import { EFBIG } from "../../../../../../core/control/errno.ts"
+import { EAGAIN, EFBIG } from "../../../../../../core/control/errno.ts"
 import {
   EACCES,
   EBADF,
@@ -29,7 +29,7 @@ import { type Computer, computer, For } from "../../../../../../kernel/node/fold
 import type { Table } from "../../../../../../kernel/node/folder/table.ts"
 import { Program } from "../../../../compare/program.ts"
 import { FOLDER } from "../../../../core/outside.ts"
-import { Access, F, FILE_BASE, FileKind, MAX_FILES, P } from "../../../../core.ts"
+import { Access, F, FILE_BASE, FileKind, LockMode, MAX_FILES, P } from "../../../../core.ts"
 import { chooseForFile } from "../../../../scene.ts"
 import { AT_CWD, makeWorld, newWorker, OTHER, type World } from "../../../../world.ts"
 import { mountIn } from "./in-world.ts"
@@ -47,6 +47,8 @@ const THREAD = 1
 const PIECES = 32768
 /** Where `fd_fdstat_get` tells the flags, behind the type. */
 const FLAGS_AT = 2
+/** What `fd_lock` can do: take a lock for the process, or for the open file. */
+const SetLock = { OF_PROCESS: 1, OF_FILE: 4 } as const
 /** Nobody whom the mount's owner knows. */
 const STRANGER = 1002
 let tree: Tree
@@ -372,6 +374,28 @@ test("the kernel knows of what type an open file is, and how a program has opene
   ])
   expect(world.by.setFlags(world.seat.proc, file, FdFlag.NONBLOCK)).toBe(0)
   expect(told(file)).toEqual([FT_FILE, FdFlag.NONBLOCK])
+})
+test("a lock from the position or from the end is on the bytes that are meant when it is taken", () => {
+  const { by, seat } = world
+  const program = new Program(world, false)
+  const [first, second] = [openFile("file"), openFile("file")]
+  expect(by.seek(seat.proc, first, SHORT, Whence.SET)).toBe(SHORT)
+  const lock = (whence: Whence, start: number, length: number): unknown =>
+    program.call("fd_lock", first, SetLock.OF_PROCESS, LockMode.WRITE, whence, start, length)
+  expect([lock(Whence.CUR, -1, 1), lock(Whence.END, -1, 0)]).toEqual([0, 0])
+  expect([lock(Whence.CUR, -SHORT - 1, 1), lock(Whence.END, -INSIDE.length - 1, 0)]).toEqual([
+    EINVAL,
+    EINVAL,
+  ])
+  const isTaken = (at: number): boolean =>
+    program.call("fd_lock", second, SetLock.OF_FILE, LockMode.READ, Whence.SET, at, 1) === EAGAIN
+  const bytes = Array.from({ length: INSIDE.length + 2 }, (_, at) => at)
+  expect(bytes.filter(isTaken)).toEqual([
+    SHORT - 1,
+    INSIDE.length - 1,
+    INSIDE.length,
+    INSIDE.length + 1,
+  ])
 })
 test("a file that the computer refuses to make or to open leaves no descriptor", () => {
   const next = openFile("a/file")
