@@ -22,7 +22,6 @@ import {
   MAX_WORKERS,
 } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import {
-  COLD_MAP,
   DiskState,
   IS_RETIRED,
   InodeField,
@@ -49,6 +48,7 @@ import {
 import {
   BLOCK_BYTES,
   Device,
+  DISK_OWNER,
   Disposition,
   F,
   G,
@@ -162,6 +162,7 @@ import {
   SOCKETS_KEEP_FIRST,
   SOCKETS_ONLY_IN_RUST,
 } from "./stopped-sockets.ts"
+import { awaitDisk, DISK_STOPS } from "./stopped-disk.ts"
 import { EDGE, EventProgram, setOf } from "./eventful-program.ts"
 import { GATEWAY_STOPS } from "./stopped-gateways.ts"
 import { Timing } from "./timers.ts"
@@ -326,16 +327,10 @@ function aColdDirectory(h: Hand): void {
   files.w[row + InodeField.ABSENT] = 1
   files.w[row + InodeField.COUNT] = 1
 }
-/** The first process waits for a page of its file that only the disk has, and is woken without it. */
+/** The first process waits for the disk, and is woken without what it needs. */
 function askDisk(h: Hand): void {
-  const { files, kernel, by } = h.world
-  h.open("/open/a", { write: true })
-  // It has no page of before, which nobody would free.
-  for (const size of [0, 2 * PAGE]) by.truncate(h.task, 0, size)
-  const row = files.at.inode + h.look("/open/a").ino * InodeField.WORDS
-  files.w[row + InodeField.DIRECT] = COLD_MAP
-  waits(() => read(h, 0, 100))
-  kernel.wakeDiskWaiters()
+  awaitDisk(h)
+  h.world.kernel.wakeDiskWaiters()
 }
 /** One of its two threads makes the next call, in a directory whose names the page brings. */
 function worksWhereNamesCome(h: Hand): void {
@@ -379,6 +374,7 @@ function aChild(h: Hand): void {
 const single: Readonly<Record<string, Stop>> = {
   ...SOCKET_STOPS,
   ...GATEWAY_STOPS,
+  ...DISK_STOPS,
   ...LAST_CLOSES,
   fork: { call: (h) => h.world.kernel.fork(h.task.slot) },
   "fork with open files": {
@@ -2271,8 +2267,12 @@ const READS_PROC = [
   "read it for the page",
 ]
 const IN_NO_STEP = new Set(READS_PROC.concat("list", SOCKETS_ONLY_IN_RUST))
-/** In TypeScript the page makes several calls for it, or these calls are none of their own. */
+/**
+ * In TypeScript the page makes several calls for it, or these calls are none of their own, and the disk Worker changes the tables in no
+ * steps.
+ */
 const ONLY_IN_RUST = new Set([
+  ...Object.keys(DISK_STOPS),
   "take the name of a process away",
   "keep a file that waits for the page",
   "the page's process begins in the root directory",
@@ -2329,7 +2329,8 @@ export async function stopped(
     const several = stop.several ?? (!isInRust && IN_TWO_CHANGES.has(name))
     const quiet = stop.quiet ?? (!isInRust && IN_NO_STEP.has(name))
     const finish = !isInRust && CLOSES_LATER.has(name) ? finishClosed : undefined
-    for (const durable of [false, true]) {
+    // The disk Worker has nothing to do without a disk.
+    for (const durable of stop.worker === DISK_OWNER ? [true] : [false, true]) {
       const tried = tryAll(name, { ...stop, several, quiet, finish }, durable, fate, (world) =>
         eventsOf(world)
           .epolls.audit()

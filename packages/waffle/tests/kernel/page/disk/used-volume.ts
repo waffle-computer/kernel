@@ -170,6 +170,7 @@ export const chosen = async (
     file,
     undefined,
     emptied ?? undefined,
+    undefined,
     needsOf(programsOf(image), emptied ?? undefined),
   )
 /** The same as `start` without a look at the names before. */

@@ -113,6 +113,7 @@ export function memoryMachine(isOnDisk: boolean, maxBytes: number, lastCalls: La
     bring: () => Promise.resolve(-StoreErrno.IO),
     compileAhead: () => Promise.resolve(),
     placeCopies: () => {},
+    remember: () => {},
     packedProblem: () => undefined,
     openLanes: () => Promise.reject(new Error("no program can start here")),
     stop: () => {

@@ -6,7 +6,10 @@ use super::sessions::{WhenDeaf, in_foreground};
 use crate::calls::Caller;
 use crate::held::{Step, hold, keep};
 use crate::reads::NO_FILE;
-use crate::waits::{look_again_at, wait_alone, wait_if_it_may, wake_waiters};
+use crate::waits::{
+    look_again_at, wait_alone, wait_if_it_may, wait_in, wait_no_more, wait_on_if_it_may,
+    wake_waiters,
+};
 use abi::layout::{Errno, Master, control_character as key, local_flag, moved, ring};
 use abi::times::{Milliseconds, Moment};
 use abi::{Refusal, Stop};
@@ -150,7 +153,7 @@ fn wait_to_read(
     if is_late || begun.is_none() && runs_from_start && until.is_none() {
         return Ok(0);
     }
-    let seen = wait_if_it_may(locked, me, file, row.read_wait())?;
+    let seen = wait_on_if_it_may(locked, me, file, row.read_wait(), begun.is_some())?;
     remember(locked, me, row, begun.unwrap_or(needs_of(settings)), until);
     Err(look_again_at(me, seen, until))
 }
@@ -259,10 +262,10 @@ pub fn write(locked: Locked, me: Caller, file: FileId, bytes: u32) -> Result<u32
     if bytes == 0 {
         return Ok(0);
     }
+    let has_begun = me.thread.at_terminal().is(AtTerminal::Writes);
     let is_mine = row.writer().is(Some(me.slot));
     if !is_free(row.writer(), me) {
-        let seen = wait_if_it_may(locked, me, file, row.room_wait())?;
-        return Err(Stop::NotYet(seen));
+        return Err(wait_for_turn(locked, me, file, has_begun)?);
     }
     let from = me.area().stage().part(0, bytes.min(STAGE_BYTES));
     let mut count = print(locked, row, from);
@@ -281,12 +284,24 @@ pub fn write(locked: Locked, me: Caller, file: FileId, bytes: u32) -> Result<u32
     if count > 0 {
         if count < bytes {
             hold(locked, me, file);
+            wait_no_more(locked, me.slot, row.room_wait());
         }
         show(locked, terminal);
         return Ok(count);
     }
-    let seen = wait_if_it_may(locked, me, file, row.room_wait())?;
+    let seen = wait_on_if_it_may(locked, me, file, row.room_wait(), has_begun)?;
     Err(Stop::NotYet(seen))
+}
+/// Somebody else writes. As on Linux, only a `write` that comes new looks at the flag here, and none that waits for its turn already.
+#[inline(always)]
+fn wait_for_turn(locked: Locked, me: Caller, file: FileId, has_begun: bool) -> Result<Stop, Errno> {
+    let list = file.row().terminal().get().row().room_wait();
+    if has_begun {
+        return Ok(Stop::NotYet(wait_in(locked, me, file, list)));
+    }
+    let seen = wait_if_it_may(locked, me, file, list)?;
+    locked.set(me.thread.at_terminal(), AtTerminal::Writes);
+    Ok(Stop::NotYet(seen))
 }
 /// A signal has stopped the caller's process, and nothing makes the caller leave.
 #[inline(always)]

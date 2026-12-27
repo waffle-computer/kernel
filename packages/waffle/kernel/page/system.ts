@@ -40,6 +40,7 @@ import { EBADF, ENODEV } from "../abi/wire.ts"
 import { Ask, type Desk, type Gone, type GraphicsRequest } from "../graphics/messages.ts"
 import { ForkFiles } from "./fork-files.ts"
 import type { MakeWorker } from "./first-workers.ts"
+import { Remembered, siteBook } from "./own/remembered.ts"
 import { type Sources, sourcesOf } from "./sources.ts"
 import { CompiledFiles } from "./compiled-files.ts"
 import type { CountedMemory } from "./counted-memory.ts"
@@ -307,6 +308,8 @@ export class System {
   lanes: Lanes | undefined
   private opening: Promise<Lanes> | undefined
   readonly forkFiles: ForkFiles
+  /** Only a page with a volume has them, because only a volume has copies from earlier pages. */
+  remembered: Remembered | undefined
   /** What Workers have said that only the page's owner can put right. Each says it by itself. */
   private readonly problems = new Set<string>()
   private readonly waiting = new Map<number, Waiting>()
@@ -477,10 +480,7 @@ export class System {
     if (volume) {
       this.diskGone = this.whenGone(this.own)
       this.diskLost = this.diskGone.then(() => this.tellDiskLost())
-      if (!this.options.startDisk)
-        void this.watchSite().catch((error: unknown) =>
-          console.error("no sign when the site is cleared:", error),
-        )
+      if (!this.options.startDisk) this.openSite()
       tellStage?.(Stage.StorageReady)
     } else {
       this.diskLost = this.keepInMemory()
@@ -490,6 +490,17 @@ export class System {
     await this.startNeeded(HOME)
     for (let number = 1; number < warm; number++) await this.startNeeded(number)
     this.sayRoom()
+  }
+
+  /** The page goes on without the site's databases, whatever is wrong with them. */
+  private openSite(): void {
+    const { onError = console.error } = this.options
+    void this.watchSite().catch((error: unknown) =>
+      console.error("no sign when the site is cleared:", error),
+    )
+    const image = new SystemImage(this.image)
+    this.remembered = new Remembered(siteBook, image, onError, this.ended.signal)
+    this.remembered.note(image.entries)
   }
 
   // Workers

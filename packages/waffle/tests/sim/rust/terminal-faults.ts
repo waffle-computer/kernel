@@ -47,8 +47,8 @@ const ofOutput = [
     "others-write-between-two-parts-of-a-call",
     TURNS,
     SLAVE,
-    "    if !is_free(row.writer(), me) {\n        let seen = wait_if_it_may(locked, me, file, row.room_wait())?;\n        return Err(Stop::NotYet(seen));\n    }\n",
-    "",
+    "!is_free(row.writer(), me)",
+    "!is_free(row.writer(), me) && is_mine",
   ),
   fault(
     "turn-given-up-after-each-part",
@@ -260,8 +260,8 @@ const ofInput = [
     "reader-with-some-keys-not-told-of-more",
     GOES_ON,
     SLAVE,
-    "wait_if_it_may(locked, me, file, row.read_wait())?",
-    "if until.is_some() { wait_alone(me.slot) } else { wait_if_it_may(locked, me, file, row.read_wait())? }",
+    "wait_on_if_it_may(locked, me, file, row.read_wait(), begun.is_some())?",
+    "if until.is_some() { wait_alone(me.slot) } else { wait_on_if_it_may(locked, me, file, row.read_wait(), begun.is_some())? }",
   ),
   fault(
     "reader-off-its-list-and-not-told",
