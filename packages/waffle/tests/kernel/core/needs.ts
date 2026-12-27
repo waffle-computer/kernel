@@ -1663,7 +1663,7 @@ const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "a read of a shared open file gets what comes before a page that the disk cannot bring",
   "after any number of renames on a full disk, a file in a directory that has left memory can be deleted",
   "a write that finds no room does not wait for what it has changed itself",
-  // TypeScript takes an error of the disk for its own, and the number for nothing.
+  // TypeScript drops an old answer when a program begins, which nobody does here. It takes the number 0 for nothing.
   "a thread gets no answer that was for the one that had its number before",
   "a save is waited for whose number would say that there is nothing to save",
 ])
