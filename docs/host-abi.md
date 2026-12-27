@@ -31,7 +31,9 @@ The last eight of `runtime_proc`, from `exec_access` on, are there only for the 
 published program release. `poll` takes one subscription, for a job or for the start of a child, and
 answers anything else with `-ENOSYS`. New programs use `posix_spawn` and `waitid`.
 
-The TypeScript core returns `ENOSYS` for the following imports, negative in `runtime_proc`.
+Both cores return `-ENOSYS` for the following `runtime_proc` imports and `ENOSYS` for the
+`runtime_fs` and `runtime_shm` imports below. The one exception is
+[`runtime_proc.children_cpu_time`](#cpu-time), which the Rust core implements.
 The sections below describe what each call should do.
 
 - Not built yet in `runtime_proc`: `spawn_error`, `fork_begin`, `fork_restore`, `fork_exit`, `sleep_read`, `sleep_ppoll`, `sleep_reserve`, `sleep_resume`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `children_cpu_time`, `sigqueue`, `default_signal`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`
@@ -876,7 +878,8 @@ The pseudoterminal namespace follows a Linux distribution's devpts mount (`gid=5
   (`EPERM`, 63, otherwise); a caller outside the tty group cannot set `S_ISGID`. Terminal
   descriptors carry the mode-setting right for this. Changing the mode of
   `/dev/ptmx`, `/dev/tty` or another terminal fails with `EROFS` (69), by path and by descriptor.
-  `chown` of a terminal succeeds when it keeps the owner, and is `EPERM` otherwise.
+  On a terminal, `chown` succeeds if both IDs are `-1` or if the caller owns the terminal and
+  leaves its owner and group unchanged. Otherwise it fails with `EPERM`.
 
 ### Software output flow control
 
@@ -1350,10 +1353,16 @@ take a record of little-endian 32-bit fields. Its length says which record it is
 | 32     | `process_group`  | The group for `POSIX_SPAWN_SETPGROUP`, or 0 for one of the child's own                                             |
 
 `exec` ends after `envp`. The kernel copies the record, the lists and the strings before the call can
-wait, so another thread cannot change them. A bad pointer is `-EFAULT`. One string of more than 128 KiB,
-or more than 2 MiB of arguments and environment, is `-E2BIG`. The child begins its session or joins its
-group before its file actions run. `spawn` returns the pid once the child's program has started. If it
-cannot start, `spawn` returns the error and leaves no child to wait for.
+wait, so another thread cannot change them. A bad pointer gives `-EFAULT`. A program path over
+4 KiB including its NUL gives `-ENAMETOOLONG`.
+
+Each argument or environment entry can take up to 128 KiB including its NUL. Together, `argv`
+and `envp` can take up to 2 MiB, counting the strings, their NULs and four bytes per string pointer.
+Exceeding either limit gives `-E2BIG`.
+
+The child begins its session or joins its group before its file actions run. `spawn` returns the
+pid once the child's program has started. If it cannot start, `spawn` returns the error and leaves
+no child to wait for.
 
 ## Process image replacement
 
@@ -1660,8 +1669,8 @@ peek. If no matching child exists (including after all matching children auto-re
 or `SA_NOCLDWAIT`), `waitid` returns `-ECHILD` (`-12`). `wait_job` continues to write the 8-byte
 `WaitResult` preserving typed `START_FAILED` (`kind = 2`, positive WASI errno) and returning
 `-EAGAIN` (`-6`) on non-blocking pending waits. Actual program exits 126 and 127 remain
-`{kind: 0, value: 126/127}` in `WaitResult`; `start_status` distinguishes `START_FAILED` from
-real exits 126/127.
+`{kind: 0, value: 126/127}` in `WaitResult`. Only the [older startup protocol](#older-startup-protocol)
+uses `start_status` to distinguish startup failures from real exits 126 and 127.
 
 Host/browser `ProcessExit` keeps a named `error`, Linux-style `code`, and
 `status: null` for startup failures. The shared atomic startup tag remains 3;
@@ -1796,9 +1805,14 @@ runtime_proc.start_status(pid: i32) -> i32
 runtime_proc.release_start_status(pid: i32) -> i32
 ```
 
-This non-consuming query applies to retained direct children, with the same caller
-and child authority as `waitid`. A reserved PID alone does not prove successful startup.
-When a `spawn` request sets `"observeStart": true` (as libc `posix_spawn` does), ProcessOwner
+Libc's `posix_spawn` passes a [36-byte record](#start-records) to `spawn` and gets the PID
+or error directly. Older versions of libc send `"observeStart": true` in JSON. The current
+kernel ignores that field and returns zero for both imports above.
+
+### Older startup protocol
+
+A reserved PID alone does not prove successful startup. When a JSON `spawn` request sets
+`"observeStart": true`, ProcessOwner
 reserves an admission-bounded receipt slot (up to 4,096 concurrent unreleased entries per parent,
 returning `-EAGAIN` when full) that retains the settled `0` or `-ECANCELED` startup receipt even
 if the child exits and auto-reaps under `SIG_IGN` or `SA_NOCLDWAIT` before the caller observes it.
@@ -2740,8 +2754,8 @@ captured native consumers return. A subsequent wait, or a wait with no matching 
 never retains it.
 An exited but uncollected child remains a zombie and retains process capacity unless the parent
 had `SIGCHLD` set to `SIG_IGN` or `SA_NOCLDWAIT` at exit confirmation, in which case the owner
-retires the child directly on confirmation without publishing a zombie (`START_FAILED` children
-never auto-reap so `posix_spawn` can observe and reap them).
+retires the child directly on confirmation without publishing a zombie. If `posix_spawn` fails
+to start the program, it returns the error and leaves no child to reap.
 A zombie keeps only its identity and exit status: its descriptors close at exit, and the
 host drops its spawn's transferred descriptors (and the pipe buffers they pin) once its
 Worker has physically stopped, without waiting for the parent's wait or the end of its job.
@@ -2756,11 +2770,6 @@ or releases capacity. Repeated readiness polls leave exactly one successful `wai
 available. The host-side observation throws ECHILD for a collected or non-child
 PID (guest poll returns `-12`). Host `wait` is consuming too; `waitForExit` remains
 an asynchronous observation, and explicit host `reap` also consumes a child.
-
-`runtime_proc.release_start_status(pid)` releases an admission-reserved startup receipt created
-when a spawn request passed `"observeStart": true`. `start_status(pid)` reads the child's live
-outcome word while present and falls back to the owner-retained receipt after auto-reap or
-collection until the parent calls `release_start_status(pid)`, calls `exec`, or exits.
 
 `wait_job` consumes a completed job and releases its remaining shared process
 slots. Host records are reconciled by subsequent broker receipts, pumping, or host
