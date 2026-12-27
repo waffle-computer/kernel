@@ -7,18 +7,17 @@ import {
   LOAD_ROOM,
   LoadField,
   LoadState,
-  type NameCache,
-  type PageCache,
   type PageLoader,
   ROOM_TRIES,
 } from "../../kernel/core.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
+import type { Helpers } from "./helpers.ts"
 
 /** What bringing something into memory needs of the disk. */
 export interface LoadSource {
   readonly file: DiskFile
-  readonly cache: PageCache
-  readonly names: NameCache
+  readonly cache: Helpers["cache"]
+  readonly names: Helpers["names"]
   /** Some of `count` pages, from the first one that is not in memory on. */
   load(ino: number, first: number, count: number): number
   /** Give the tree everything that was taken from memory. False when the disk lacks what that needs, and this file is among the changes. */

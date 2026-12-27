@@ -282,6 +282,8 @@ interface Runner {
   needless: readonly number[]
   /** How its last call ended. */
   said: string
+  /** Only that its next call fails is compared, and not with which errno. */
+  anyErrno: boolean
   /** A call of its threw, and that ends a program. */
   hasFailed: boolean
   /** Handlers that ran. */
@@ -300,6 +302,21 @@ function takeHalfOpen(words: Int32Array, { task, place, busy, doing, said }: Run
   const row = PROC_BASE + task.slot * P.WORDS
   words[row + P.Uses] = words[row + P.Fds + fd]! & FD_FILE
   words[row + P.Fds + fd] = 0
+}
+
+/** Which argument says where a call puts what is known of a file, and where the three times are in that. */
+const TIMES_AT: Partial<Record<Name, number>> = { stat: 4, fstat: 1 }
+const TIMES = [40, 48, 56] as const
+const NS_PER_MS = 1_000_000n
+/** A call that waits for names takes the time again, and that one is later. So where only one side waits, milliseconds agree. */
+function roundTimes({ place, args }: Runner, name: Name): void {
+  const argument = TIMES_AT[name]
+  if (argument === undefined) return
+  const memory = new DataView(place.memory!.buffer, args[argument])
+  for (const at of TIMES) {
+    const time = memory.getBigInt64(at, true)
+    memory.setBigInt64(at, time - (time % NS_PER_MS), true)
+  }
 }
 
 const SLASH = 0x2f
@@ -481,6 +498,7 @@ export class Side {
       args: [],
       needless: [],
       said: "",
+      anyErrno: false,
       hasFailed: false,
       handled: [],
       settle: Jspi.promising(
@@ -549,6 +567,8 @@ export class Side {
   async call(slot: number, name: Name, args: readonly number[]): Promise<void> {
     const runner = this.runners.get(slot)!
     const { kernel } = runner.worker
+    const { anyErrno } = runner
+    runner.anyErrno = false
     const own = this.habits.talks
       ? argumentsFor(kernel, slot, runner.place.memory!, name, args)
       : args
@@ -565,7 +585,8 @@ export class Side {
     const over = (said: string): void => {
       runner.busy = false
       this.hasSentLate ||= runner.hasWaited && SENDS.has(name)
-      runner.said = said
+      runner.said = anyErrno && Number(said) > 0 ? "an errno" : said
+      if (this.habits.namesAreAway && said === "0") roundTimes(runner, name)
     }
     const isOver = kernel.core !== undefined || !COMES_BACK_AT_ONCE.has(name)
     const call = runner.calls[name](...(given as number[]))
@@ -926,6 +947,11 @@ export interface Habits {
   readonly isDurable: boolean
   /** Open files wait for bytes and processes don't. When both do, Rust finds circles that TypeScript doesn't. */
   readonly filesWait?: boolean
+  /**
+   * In Rust names leave memory, and stay away until a program asks. Then the tables differ, and so does who waits for the disk. The
+   * answers have to be the same.
+   */
+  readonly namesAreAway?: boolean
   /** Another volume, and how many pages it may have. */
   readonly volume?: { readonly at: string; readonly pages?: number }
 }
@@ -1493,15 +1519,18 @@ function compareSteps(
       .filter(Boolean)
       .join(),
   ) as [string, string]
-  if (moved !== movedToo) wrong.push(`woken were ${moved || "none"} and ${movedToo || "none"}`)
+  const areAlike = one.habits.namesAreAway !== true
+  if (areAlike && moved !== movedToo)
+    wrong.push(`woken were ${moved || "none"} and ${movedToo || "none"}`)
   for (const [slot, { place, doing, args }] of one.runners) {
     const other = two.runners.get(slot)?.place
     const differs = other && firstDifference(place, other)
     if (differs) wrong.push(`the memory of ${slot} after ${doing}(${args.join()}), ${differs}`)
   }
   if (!tables) return wrong
+  const isLoose = failsLate || one.habits.talks
   return wrong.concat(
-    differences(one.comparable(), two.comparable(), failsLate || one.habits.talks),
+    areAlike ? differences(one.comparable(), two.comparable(), isLoose) : [],
     sides.flatMap(({ name, workers: [first] }) =>
       broken(first!)
         .concat(eventsOf(first!).epolls.audit(), eventsOf(first!).files.audit())

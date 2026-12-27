@@ -123,19 +123,24 @@ impl Fd {
         }
     }
 }
-/// Whoever can have the lock, and calls this module: a Worker for programs, or the page. Each has an area of its own. A page has no
-/// row among the Workers, because nobody hands it a program or wakes it there. Inside is one more than the number, as above.
+/// Whoever can have the lock, and calls this module: a Worker for programs, the page, or the disk Worker. Each has an area of its
+/// own. The last two have no row among the Workers, because nobody hands them a program or wakes them there. Inside is one more than
+/// the number, as above.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 // Safety invariant: at least 1, and at most `MOST`.
 pub struct Owner(NonZeroU32);
 impl Owner {
-    pub const MOST: u32 = kernel::PAGE_OWNER as u32 + 1;
+    pub const MOST: u32 = kernel::DISK_OWNER as u32 + 1;
     pub const PAGE: Owner = Owner::at(kernel::PAGE_OWNER as u32);
+    pub const DISK: Owner = Owner::at(kernel::DISK_OWNER as u32);
     /// The one with this number. A larger one than there is becomes the page.
     #[inline(always)]
     pub const fn at(number: u32) -> Owner {
-        const { assert!(kernel::PAGE_OWNER as u32 == WorkerId::MOST) };
+        const {
+            assert!(kernel::PAGE_OWNER as u32 == WorkerId::MOST);
+            assert!(kernel::DISK_OWNER == kernel::PAGE_OWNER + 1);
+        };
         let number = if number < Owner::MOST {
             number
         } else {
@@ -157,7 +162,8 @@ impl Owner {
     pub fn word(self) -> i32 {
         self.0.get() as i32
     }
-    /// The Worker, for what only Workers do: starting programs and having their memories. The page has no business there.
+    /// The Worker, for what only those with programs do: starting them and having their memories. The other two have no business
+    /// there.
     #[inline(always)]
     pub fn as_worker(self) -> WorkerId {
         if self.index() >= WorkerId::MOST {

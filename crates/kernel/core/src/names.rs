@@ -689,6 +689,11 @@ fn forget(edit: Edit, inode: InodeId) {
         return dirty_inode(edit, inode);
     }
     count_rows::<InodeId>(edit, volume, -1);
-    edit.set(row.next_free(), head().inode_free().get());
+    free_inode(edit, inode);
+}
+/// Its row can be another file's.
+#[inline(always)]
+pub fn free_inode(edit: Edit, inode: InodeId) {
+    edit.set(inode.row().next_free(), head().inode_free().get());
     edit.set(head().inode_free(), Some(inode));
 }

@@ -1,7 +1,10 @@
 //! What one Worker has to itself in the shared memory: paths and bytes on their way in, results and bytes on their way out, and
 //! the paths it remembers. No other Worker reads or writes it, and no program can reach it. A call uses it from its start to its
 //! end and leaves nothing in it that a later one relies on, but for the paths, which say themselves how old they are.
-use crate::abi::layout::{ActsAs, Errno, Wants, area, asked, facts, kept, kernel, program, wanted};
+use crate::abi::layout::{
+    ActsAs, Errno, Wants, area, asked, facts, free_rows, kept, kernel, pages_expected, pages_gone,
+    program, taken_part, wanted,
+};
 use crate::abi::stored::Stored;
 use crate::abi::times::{Milliseconds, Moment};
 use crate::abi::{Answer, Numbered, REGISTERS, Refusal};
@@ -61,6 +64,11 @@ row! {
         program: Program = STAGE;
         /// What the page has asked about a file.
         facts: Facts = ASIDE;
+        /// What the calls of the disk Worker say, each its own.
+        taken_part: TakenPart = OUT;
+        pages_gone: PagesGone = OUT;
+        pages_expected: PagesExpected = OUT;
+        free_rows: FreeRows = OUT;
         /// How long the text on the stage is.
         text_end: Own<u32> = TEXT_END;
         /// How much text of links this Worker has read that no program has paid for yet.
@@ -120,6 +128,18 @@ impl Area {
     #[inline(always)]
     pub fn staged(&self, offset: u32) -> &Bytes {
         piece(self, area::STAGE + (offset & (STAGE_BYTES - 1)), REGISTERS)
+    }
+    /// Where the calls of the disk Worker find what they are given, and put what they answer. It follows no paths, so this is in
+    /// the place of those that others remember.
+    #[inline(always)]
+    pub fn disk_stage(&self) -> &Bytes {
+        const {
+            assert!(
+                area::DISK_STAGE == area::KEPT
+                    && area::DISK_STAGE + area::DISK_STAGE_BYTES <= area::WAKES
+            )
+        };
+        piece(self, area::DISK_STAGE, area::DISK_STAGE_BYTES)
     }
     /// From a place on the stage or at its end to where this Worker's kept paths begin.
     #[inline(always)]
@@ -246,6 +266,62 @@ impl Facts {
     }
 }
 
+row! {
+    /// What a part of a save has put onto the disk Worker's stage.
+    TakenPart at taken_part, taken_part::WORDS, aligned 4 {
+        /// So many words of records, from the start.
+        records: Own<u32> = RECORDS;
+        /// So many rows for its lists, from the end down.
+        listed: Own<u32> = LISTED;
+        /// The first page that has to be written. The others follow it.
+        frozen: Own<OrZero<PageId>> = FROZEN;
+    }
+}
+row! {
+    /// Which pages have left memory.
+    PagesGone at pages_gone, pages_gone::WORDS, aligned 4 {
+        /// The one at which the call has looked last.
+        hand: Own<u32> = HAND;
+        /// So many of saved files have left.
+        gone: Own<u32> = GONE;
+        /// So many of files in memory could leave. They are on the stage.
+        aside: Own<u32> = ASIDE;
+    }
+}
+row! {
+    /// Which pages the disk Worker has to read.
+    PagesExpected at pages_expected, pages_expected::WORDS, aligned 4 {
+        /// The number of the file.
+        file: Own<u32> = FILE_NUMBER;
+        /// Where the first page is on disk. The others follow it there.
+        block: Own<i32> = BLOCK;
+        /// The page of the file's map that has to be there first, by its number in `layout::map_page`, or 0.
+        map: Own<i32> = MAP;
+    }
+}
+
+row! {
+    /// How many rows are free now, or were made free.
+    FreeRows at free_rows, free_rows::WORDS, aligned 4 {
+        /// For files.
+        inodes: Own<u32> = INODES;
+        /// For names and texts.
+        entries: Own<u32> = ENTRIES;
+    }
+}
+impl FreeRows {
+    #[inline(always)]
+    pub fn none(&self) -> &FreeRows {
+        self.inodes().put(0);
+        self.entries().put(0);
+        self
+    }
+    #[inline(always)]
+    pub fn add(&self, inodes: u32, entries: u32) {
+        self.inodes().put(self.inodes().get() + inodes);
+        self.entries().put(self.entries().get() + entries);
+    }
+}
 mod waiting {
     pub const TEXT: u32 = 0;
     pub const PLACE: u32 = 4;

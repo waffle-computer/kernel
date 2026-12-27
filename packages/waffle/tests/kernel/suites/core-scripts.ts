@@ -38,6 +38,14 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["messages", Core.RUST],
   // Random programs beside a Worker that saves what they change.
   ["hard-tests", Core.CHECKED, "disk"],
+  ["disk-parts", Core.CHECKED],
+  ["disk-parts", Core.RUST],
+  ["disk-pages", Core.CHECKED],
+  ["disk-pages", Core.LOADS],
+  ["disk-pages", Core.RUST],
+  ["disk-names", Core.CHECKED],
+  ["disk-names", Core.LOADS],
+  ["disk-names", Core.RUST],
   // And the Worker of a real page, in threads of their own.
   ["full-disk", Core.RUST],
   ["needs", Core.CHECKED],

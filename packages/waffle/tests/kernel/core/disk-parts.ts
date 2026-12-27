@@ -1,0 +1,201 @@
+/**
+ * A save whose names and files need more than one part of the disk Worker's stage. Programs change files between two parts, also
+ * so fast that the save would never end, and the disk Worker may be lost in each of them.
+ * `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/disk-parts.ts [CASE...]`
+ */
+import type { RustCore } from "../../../kernel/core/core.ts"
+import { DiskCore, type Listed } from "../../../kernel/core/disk.ts"
+import { eachRecord } from "../../../kernel/core-ts/files/src/shared/records.ts"
+import { repair } from "../../../../../lab/combined/core/stops.ts"
+import { Changes, type Copy, DISK_OWNER } from "../core.ts"
+import {
+  clearOldLinks,
+  copyInto,
+  copyOf,
+  differences,
+  restore,
+  type Tables,
+  tablesOf,
+} from "../compared-tables.ts"
+import { broken, newWorker, OTHER, stopClock } from "../world.ts"
+import { clearSaved } from "./beside-disk.ts"
+import { Core, coreNamed } from "./builds.ts"
+import { CREATE, differ, isSaved, lines, PAGE, Volume } from "./disk-volume.ts"
+import { coreFile } from "./files.ts"
+import { type Cases, runCases } from "./findings.ts"
+import { fillAt, mkdir, rmdir, unlink } from "./programs.ts"
+import { chooseCore } from "./version.ts"
+
+/** After so many parts nobody else gets the lock until the last one is done. */
+const PARTS = 10
+/** A cut at each step would take hours. Every one of a part's kinds of steps comes many times. */
+const CUTS = 60
+const OLD_NAMES = 20
+const TURNS = 4
+
+/** Each record as a text, with all of its words. */
+function textsOf(records: readonly Int32Array[]): string[] {
+  const texts: string[] = []
+  const rest = (words: Int32Array, at: number, count: number): string =>
+    words.subarray(at, at + count).join(" ")
+  const say = (...parts: (string | number)[]): void => void texts.push(parts.join(" "))
+  for (const words of records)
+    eachRecord(words, {
+      drop: (file) => say("drop", file),
+      unname: (directory, cookie) => say("unname", directory, cookie),
+      inode: (file, cut, from, at, count) => say("inode", file, cut, rest(from, at, count)),
+      name: (directory, cookie, from, at, count) =>
+        say("name", directory, cookie, rest(from, at, count)),
+      text: (file, from, at, count) => say("text", file, rest(from, at, count)),
+      placed: (file) => say("placed", file),
+    })
+  return texts.toSorted()
+}
+const NO_LISTS: Listed = { list: () => {} }
+const NOBODY = { saved: () => {}, dropped: () => {} }
+function takeAll(core: DiskCore): { records: Int32Array[]; copies: Copy[]; parts: number } {
+  const records: Int32Array[] = []
+  for (;;) {
+    const part = core.takePart(records.length, NO_LISTS)
+    records.push(part.records)
+    if (part.isLast) return { records, copies: core.frozen(), parts: records.length }
+  }
+}
+/** What TypeScript takes from a copy of the tables, and what is left there. */
+function takenInTypeScript({ store, at }: Tables): ReturnType<Changes["take"]> {
+  return new Changes(store, at, (work) => work(), NOBODY).take()
+}
+const cases: Cases = {
+  "all parts together take what TypeScript takes at once"(f) {
+    const volume = new Volume().fill()
+    f.equal("the save before", volume.disk.commit(), 0)
+    volume.changeAll()
+    const before = copyOf(volume.tables)
+    const expected = takenInTypeScript(before)
+    const { records, copies, parts } = takeAll(volume.core)
+    f.isTrue(`more than three parts, and not ${parts}`, parts > 3)
+    const [got, want] = [textsOf(records), textsOf(expected.records)]
+    f.equal("records", got.length, want.length)
+    f.equal("too much", differ(got, want), "")
+    f.equal("missing", differ(want, got), "")
+    f.equal("pages", JSON.stringify(copies), JSON.stringify(expected.copies))
+    const now = copyOf(volume.tables)
+    for (const tables of [now, before]) {
+      clearSaved(tables)
+      clearOldLinks(tables)
+    }
+    f.equal("the tables", lines(differences(now, before)), "")
+  },
+  "what programs change between two parts is in the save too"(f) {
+    const volume = new Volume().fill()
+    const { h, core, disk } = volume
+    mkdir(h, "/links/gone")
+    let made = 0
+    core.between = (parts) => {
+      made++
+      volume.touch(parts)
+      unlink(h, `/many/f${parts}`)
+      if (parts === 2) rmdir(h, "/links/gone")
+      const fd = h.open(`/many/new${parts}`, CREATE)
+      fillAt(h, fd, 0, PAGE)
+      h.world.five.close(fd)
+    }
+    f.equal("the save", disk.commit(), 0)
+    f.isTrue(`programs had ${made} turns`, made > 3)
+    isSaved(f, volume)
+    f.isWhole(h)
+    core.between = undefined
+    f.equal("the next save", disk.commit(), 0)
+    isSaved(f, volume)
+  },
+  "a name goes from its own directory, also when somebody has that one's row by the next part"(f) {
+    const volume = new Volume().fill()
+    const { h, core, disk } = volume
+    const names = Array.from({ length: OLD_NAMES }, (_, i) => `/old/${i}`)
+    mkdir(h, "/old")
+    for (const name of names) h.world.five.close(h.open(name, CREATE))
+    f.equal("the save before", disk.commit(), 0)
+    // The texts of all links need more than one part.
+    for (let time = 0; time < TURNS; time++) volume.touch(time)
+    for (const name of names) unlink(h, name)
+    f.equal("rmdir", rmdir(h, "/old"), 0)
+    core.parts = 0
+    // Enough directories to get every row that is free now. The names in each have the numbers that those in the old one had.
+    core.between = (parts) => {
+      const paths = Array.from({ length: OLD_NAMES + 2 }, (_, i) => `/new${parts}-${i}`)
+      for (const path of paths) mkdir(h, path)
+      for (const path of paths) h.world.five.close(h.open(`${path}/file`, CREATE))
+    }
+    f.equal("the save", disk.commit(), 0)
+    f.isTrue(`it had only ${core.parts} parts`, core.parts > 2)
+    isSaved(f, volume)
+  },
+  "a save ends, however fast programs change files"(f) {
+    const volume = new Volume().fill()
+    const { h, core, disk } = volume
+    core.between = (parts) => {
+      if (parts > 2 * PARTS) throw new Error("a save without an end")
+      volume.touch(parts)
+    }
+    f.equal("the save", disk.commit(), 0)
+    const { kept, parts } = core
+    f.isTrue(`it had only ${parts} parts`, parts > PARTS)
+    f.equal("the first part with the lock kept", kept.indexOf(true), PARTS)
+    f.isTrue("it is kept until the last", kept.slice(PARTS, -1).every(Boolean))
+    f.equal("the lock after the last", kept.at(-1), false)
+    isSaved(f, volume)
+    f.isWhole(h)
+  },
+  "the disk Worker is lost in any part, at any step"(f) {
+    const volume = new Volume().fill()
+    const { h } = volume
+    const { memory } = h.world.kernel
+    const { at, tasks } = h.world
+    for (const part of [0, PARTS]) {
+      const before = copyOf(volume.tables)
+      const steps = stepsOf(volume, part, Infinity)
+      f.isTrue(`part ${part} has steps`, steps > CUTS)
+      const every = Math.ceil(steps / CUTS)
+      for (let step = 0; step < steps; step += every) {
+        restore(volume.tables, before)
+        stepsOf(volume, part, step)
+        const judge = newWorker(memory, at, OTHER, tasks)
+        repair.with(judge, DISK_OWNER)
+        f.equal(`part ${part}, step ${step}: the lock`, judge.files.lock.holder, 0)
+        f.equal(`part ${part}, step ${step}`, lines(broken(judge)), "")
+      }
+      restore(volume.tables, before)
+    }
+  },
+}
+class Lost extends Error {}
+/** Takes this part and the one after it, and is lost after so many steps. Answers how many there were. */
+function stepsOf({ h }: Volume, part: number, most: number): number {
+  const { kernel, at, tasks } = h.world
+  const tables = tablesOf(h.world)
+  let steps = 0
+  /** One that throws may still tidy up, and one that is lost doesn't. */
+  let left: Tables | undefined
+  const step = (): void => {
+    if (steps++ < most) return
+    left ??= copyOf(tables)
+    throw new Lost()
+  }
+  const { core } = newWorker(kernel.memory, at, DISK_OWNER, tasks, step).kernel
+  const disk = new DiskCore(core as RustCore)
+  steps = 0
+  try {
+    for (const each of [part, part + 1]) disk.takePart(each, NO_LISTS)
+  } catch (error) {
+    if (!(error instanceof Lost)) throw error
+    copyInto(tables, left!)
+  }
+  return steps
+}
+
+const chosen = coreNamed(process.env.LAB_CORE)
+/** The build that a page gets doesn't tell its steps. */
+const isLeftOut = (name: string): boolean => name.includes("at any step") && chosen === Core.RUST
+stopClock()
+await chooseCore(chosen, coreFile)
+await runCases(cases, isLeftOut)

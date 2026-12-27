@@ -197,7 +197,7 @@ const FEATURES: readonly Feature[] = [
   },
 ]
 /** What a new file fills in. The other fields are as they have to be in a free inode already. */
-const IDLE_INODE = [
+export const IDLE_INODE = [
   I.UID,
   I.GID,
   I.NLINK,
@@ -228,11 +228,11 @@ const IDLE_HELD = [
 ]
 const isOnlyHeld = (state: number): boolean =>
   (state & PageState.HELD) !== 0 && (state & PageState.DIRTY) === 0
-const IDLE_NAME = Array.from({ length: D.WORDS }, (_, field) => field).filter(
+export const IDLE_NAME = Array.from({ length: D.WORDS }, (_, field) => field).filter(
   (field) => field !== D.PARENT && field !== D.NEXT,
 )
 /** Slots for names that nobody has. Those that hold the rest of a long name have no parent either, so only the list tells. */
-function freeNames({ at, store }: Tables): Set<number> {
+export function freeNames({ at, store }: Tables): Set<number> {
   const free = new Set<number>()
   for (let d = store[Head.DENTRY_FREE]!; d !== 0; d = store[at.dentry + d * D.WORDS + D.NEXT]!)
     free.add(at.dentry + d * D.WORDS)

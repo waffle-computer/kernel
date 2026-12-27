@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all that the page, its Workers and the core have to agree about. Each of them has to say the same one.
-pub const VERSION: i32 = 1288413517;
+pub const VERSION: i32 = 1328078160;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -577,6 +577,9 @@ pub mod head {
     pub const LOST_AT: u32 = 1388;
     pub const PAGE_HIDDEN: u32 = 1392;
     pub const SEEN: u32 = 1396;
+    pub const COMING_FIRST: u32 = 1400;
+    pub const COMING_LAST: u32 = 1404;
+    pub const COMING_IN: u32 = 1360;
     pub const MOUNTS: u32 = 1408;
     pub const HELD: u32 = 1920;
     pub const LOADS: u32 = 2432;
@@ -718,6 +721,36 @@ crate::numbered! { FileType
     Socket = 6,
     Link = 7,
 }
+pub mod log_record {
+    pub const DROP: u32 = 1;
+    pub const UNENTRY: u32 = 2;
+    pub const INODE: u32 = 3;
+    pub const ENTRY: u32 = 4;
+    pub const TEXT: u32 = 5;
+    pub const PLACED: u32 = 6;
+}
+pub mod saved {
+    pub const MODE: u32 = 0;
+    pub const NLINK: u32 = 4;
+    pub const SIZE: u32 = 8;
+    pub const ATIME: u32 = 12;
+    pub const MTIME: u32 = 20;
+    pub const CTIME: u32 = 28;
+    pub const UID: u32 = 36;
+    pub const GID: u32 = 40;
+    pub const PARENT: u32 = 44;
+    pub const COOKIE: u32 = 48;
+    pub const COUNT: u32 = 52;
+    pub const CONTENTS: u32 = 44;
+    pub const SIZE_HIGH: u32 = 52;
+    pub const AUX: u32 = 56;
+    pub const WORDS: u32 = 60;
+}
+pub mod saved_name {
+    pub const CHILD: u32 = 0;
+    pub const LENGTH: u32 = 4;
+    pub const NAME: u32 = 8;
+}
 pub mod open_flag {
     pub const CREAT: i32 = 1;
     pub const DIRECTORY: i32 = 2;
@@ -806,6 +839,7 @@ pub mod store {
     pub const PAGE_BYTES: i32 = 4096;
     pub const MEMORY_PARTS: i32 = 2;
     pub const ROOT_INO: i32 = 1;
+    pub const SOURCE_WORDS: i32 = 8;
     pub const FIRST_PROCESS_LOAD: i32 = 128;
 }
 pub mod terminal {
@@ -1765,6 +1799,8 @@ pub mod order {
 pub mod area {
     pub const STAGE: u32 = 64;
     pub const STAGE_BYTES: u32 = 8192;
+    pub const DISK_STAGE: u32 = 8384;
+    pub const DISK_STAGE_BYTES: u32 = 81920;
     pub const WAKES: u32 = 90304;
     pub const WAKES_BESIDE: u32 = 90432;
     pub const WAKES_WATCHERS: u32 = 90436;
@@ -1906,4 +1942,46 @@ pub mod facts_have {
 crate::numbered! { FactsText
     Link = 0,
     Path = 1,
+}
+pub mod taken_part {
+    pub const RECORDS: u32 = 0;
+    pub const LISTED: u32 = 4;
+    pub const FROZEN: u32 = 8;
+    pub const WORDS: u32 = 16;
+}
+pub mod pages_gone {
+    pub const HAND: u32 = 0;
+    pub const GONE: u32 = 4;
+    pub const ASIDE: u32 = 8;
+    pub const WORDS: u32 = 16;
+}
+pub mod pages_expected {
+    pub const FILE_NUMBER: u32 = 0;
+    pub const BLOCK: u32 = 4;
+    pub const MAP: u32 = 8;
+    pub const WORDS: u32 = 16;
+}
+pub mod free_rows {
+    pub const INODES: u32 = 0;
+    pub const ENTRIES: u32 = 4;
+    pub const WORDS: u32 = 8;
+}
+pub mod given_name {
+    pub const ROW: u32 = 0;
+    pub const FILE: u32 = 4;
+    pub const COOKIE: u32 = 8;
+    pub const LENGTH: u32 = 12;
+    pub const TEXT: u32 = 16;
+    pub const WORDS: u32 = 20;
+}
+pub mod disk_list {
+    pub const NONE: u32 = 0;
+    pub const WHOLE: u32 = 1;
+    pub const SHARED: u32 = 2;
+    pub const LOOSE: u32 = 4;
+}
+crate::numbered! { Leaving
+    Stays = 0,
+    Gone = 1,
+    NotHere = 2,
 }

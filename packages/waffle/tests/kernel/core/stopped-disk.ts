@@ -1,0 +1,392 @@
+/** What the disk Worker does in the tables, for `stopped.ts`, which ends it at each of the steps. Only with the core in Rust. */
+import type { Hand } from "../../../../../lab/combined/core/cases.ts"
+import type { Stop } from "../../../../../lab/combined/core/stops.ts"
+import { Open } from "../../../kernel/abi/wire.ts"
+import { DiskCore, type PagesExpected } from "../../../kernel/core/disk.ts"
+import { putGiven, rowsOf, type SavedEntry } from "../../../kernel/core/disk-names.ts"
+import type { RustCore } from "../../../kernel/core/core.ts"
+import { Leaving } from "../../../kernel/core/shared-numbers.ts"
+import {
+  COLD_MAP,
+  DIRECT_PAGES,
+  fileAt,
+  InodeField,
+  NAME_LENGTH,
+  PAGE,
+  PAGE_WORDS,
+  PageField,
+} from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { eachRecord, Saved, SavedName } from "../../../kernel/core-ts/files/src/shared/records.ts"
+import { type Copy, DISK_OWNER, Head, P } from "../core.ts"
+import { LONG, newWorker, OTHER, type World } from "../world.ts"
+import {
+  fillAt,
+  link,
+  mkdir,
+  read,
+  rename,
+  resize,
+  rmdir,
+  symlink,
+  unlink,
+  waits,
+} from "./programs.ts"
+
+const CREATE = { flags: Open.CREAT, write: true } as const
+/** Longer than what one row of a name holds. */
+const TARGET = `/${LONG}`.repeat(3)
+/** Any place will do, but none has 0. */
+const FIRST_PLACE = 5
+const NO_LISTS = { list: () => {} }
+
+const coreOf = ({ kernel }: World): DiskCore => new DiskCore(kernel.core as RustCore)
+/** Another one with the number of the disk Worker, for what comes before the call. */
+function beside({ world: { kernel, at, tasks } }: Hand): DiskCore {
+  return coreOf(newWorker(kernel.memory, at, DISK_OWNER, tasks))
+}
+/** Takes all that has changed. Answers the pages, and calls `use` with the records. */
+function takeAll(disk: DiskCore, use: (records: Int32Array) => void = () => {}): Copy[] {
+  for (let count = 0; ; count++) {
+    const { records, isLast } = disk.takePart(count, NO_LISTS)
+    use(records)
+    if (isLast) return disk.frozen()
+  }
+}
+const placesFor = (copies: readonly Copy[]): Int32Array =>
+  Int32Array.from(copies, (_, i) => FIRST_PLACE + i)
+/** As right after a save. */
+function saveBefore(h: Hand): void {
+  const disk = beside(h)
+  const copies = takeAll(disk)
+  disk.settle(copies, placesFor(copies))
+  h.world.files.w[Head.COMMITTING] = 0
+}
+/** One of each kind that a save writes down in its own way. */
+function changeSome(h: Hand): void {
+  const long = h.open(`/open/${LONG}2`, CREATE)
+  fillAt(h, long, 0, 3 * PAGE)
+  // The last two pages are still on the list for the disk, and no file has them.
+  resize(h, long, PAGE)
+  symlink(h, TARGET, "/open/far")
+  mkdir(h, "/open/more")
+  rename(h, "/open/a", "/open/more/a")
+  link(h, "/open/b", "/open/b2")
+  // The disk has these, and they are gone.
+  unlink(h, "/home/u/file")
+  rmdir(h, "/open/gone")
+  // The disk has never heard of this one.
+  h.open("/open/short", CREATE)
+  unlink(h, "/open/short")
+}
+function changedSinceSave(h: Hand): void {
+  mkdir(h, "/open/gone")
+  saveBefore(h)
+  changeSome(h)
+}
+
+/** The pages that are being written while the call comes. */
+let copies: readonly Copy[] = []
+/** Some are being written, and the file has no use for one of them any more. */
+function beingWritten(h: Hand): void {
+  saveBefore(h)
+  const fd = h.open("/open/a", { write: true })
+  fillAt(h, fd, 0, 3 * PAGE)
+  copies = takeAll(beside(h))
+  resize(h, fd, PAGE)
+}
+/** A file with three pages behind those that its row names, so a page of its map names them. */
+const MAPPED = "/open/mapped"
+const PAGES = 3
+interface Mapped {
+  readonly fd: number
+  readonly inode: number
+  /** The page of memory that names the others, and these. */
+  readonly map: number
+  readonly pages: readonly number[]
+}
+function savedMapped(h: Hand): Mapped {
+  const { w, at } = h.world.files
+  const fd = h.open(MAPPED, CREATE)
+  fillAt(h, fd, DIRECT_PAGES * PAGE, PAGES * PAGE)
+  saveBefore(h)
+  // Nobody has used a page since the last look.
+  for (let page = 0; page < at.pages; page++)
+    w[at.pageTable + page * PageField.WORDS + PageField.USED] = 0
+  const inode = h.look(MAPPED).ino
+  const map = w[at.inode + inode * InodeField.WORDS + InodeField.INDIRECT]!
+  const names = at.page + map * PAGE_WORDS
+  return { fd, inode, map, pages: Array.from(w.subarray(names, names + PAGES)) }
+}
+/** The page `page`, and up to `most` in all. */
+const letGo = (disk: DiskCore, h: Hand, page: number, most = 1): unknown =>
+  disk.letPagesGo(page - 1, most, h.world.at.pages)
+/** The three pages have left memory. */
+function onDisk(h: Hand): Mapped {
+  const file = savedMapped(h)
+  for (const page of file.pages) letGo(beside(h), h, page)
+  return file
+}
+let mapped: Mapped
+let expected: PagesExpected
+function expects(disk: DiskCore, count: number): PagesExpected {
+  const pages = disk.expectPages(mapped.inode, DIRECT_PAGES, PAGES)
+  if (typeof pages === "number" || pages.pages.length !== count)
+    throw new Error(`not ${count} pages to read`)
+  return pages
+}
+/** Somebody reads the pages, and the file has lost the last one meanwhile. */
+function beingRead(h: Hand): void {
+  mapped = onDisk(h)
+  expected = expects(beside(h), PAGES)
+  resize(h, mapped.fd, (DIRECT_PAGES + PAGES - 1) * PAGE)
+}
+/** The page that names them has left too, and somebody looks into the tree for it. */
+function mapBeingRead(h: Hand): void {
+  mapped = onDisk(h)
+  letGo(beside(h), h, mapped.map)
+  expected = expects(beside(h), 0)
+}
+/** What the tree would say: three places in a row. */
+const entriesOf = (from: number): Int32Array =>
+  Int32Array.from({ length: PAGE_WORDS }, (_, i) => (i < PAGES ? -(from + i) : 0))
+
+/** A directory with one of each kind that comes back in its own way. */
+const COLD = "/open/cold"
+interface Cold {
+  readonly inode: number
+  readonly file: number
+  /** What the tree has of it. */
+  readonly names: readonly SavedEntry[]
+  /** The rows of files that stay in memory, by the file. */
+  readonly here: ReadonlyMap<number, number>
+}
+function fillCold(h: Hand): void {
+  const make = (path: string, from: number, bytes: number): void => {
+    const fd = h.open(path, CREATE)
+    fillAt(h, fd, from, bytes)
+    h.world.five.close(fd)
+  }
+  mkdir(h, COLD)
+  make(`${COLD}/short`, 0, 2 * PAGE)
+  make(`${COLD}/mapped`, DIRECT_PAGES * PAGE, PAGES * PAGE)
+  symlink(h, TARGET, `${COLD}/${LONG}`)
+  mkdir(h, `${COLD}/empty`)
+  // Both names of one file are here, and one of another is elsewhere.
+  make(`${COLD}/one`, 0, PAGE)
+  link(h, `${COLD}/one`, `${COLD}/two`)
+  make(`${COLD}/here`, DIRECT_PAGES * PAGE, PAGE)
+  link(h, `${COLD}/here`, ELSEWHERE)
+}
+/** What a save has written down of the names in a directory, as somebody would read it from the tree. */
+function namesOf(
+  directory: number,
+  records: readonly Int32Array[],
+  copies: readonly Copy[],
+): SavedEntry[] {
+  const inodes = new Map<number, Int32Array>()
+  const texts = new Map<number, Int32Array>()
+  const names: Omit<SavedEntry, "inode" | "places" | "text">[] = []
+  const nothing = (): void => {}
+  for (const part of records)
+    eachRecord(part, {
+      drop: nothing,
+      unname: nothing,
+      placed: nothing,
+      inode(file, _, words, at, length) {
+        const inode = new Int32Array(Saved.WORDS)
+        inode.set(words.subarray(at, at + length))
+        inodes.set(file, inode)
+      },
+      text: (file, words, at, length) => void texts.set(file, words.slice(at, at + length)),
+      name(above, cookie, words, at, length) {
+        if (above !== directory) return
+        names.push({
+          file: words[at + SavedName.CHILD]!,
+          cookie,
+          length: words[at + SavedName.LENGTH]! & NAME_LENGTH,
+          name: words.slice(at + SavedName.NAME, at + length),
+        })
+      },
+    })
+  const placesOf = (file: number): Int32Array => {
+    const places = new Int32Array(DIRECT_PAGES)
+    for (const [i, { file: of, index }] of copies.entries())
+      if (of === file && index < DIRECT_PAGES) places[index] = -(FIRST_PLACE + i)
+    return places
+  }
+  return names
+    .toSorted((one, other) => one.cookie - other.cookie)
+    .map((name) => ({
+      ...name,
+      inode: inodes.get(name.file)!,
+      places: placesOf(name.file),
+      text: texts.get(name.file) ?? new Int32Array(0),
+    }))
+}
+function savedCold(h: Hand): Cold {
+  fillCold(h)
+  const disk = beside(h)
+  const records: Int32Array[] = []
+  const copies = takeAll(disk, (part) => void records.push(part))
+  disk.settle(copies, placesFor(copies))
+  const { w, at } = h.world.files
+  w[Head.COMMITTING] = 0
+  const inode = h.look(COLD).ino
+  const file = fileAt(w, at, inode)
+  const other = h.look(ELSEWHERE).ino
+  const here = new Map([[fileAt(w, at, other), other]])
+  return { inode, file, names: namesOf(file, records, copies), here }
+}
+function expect(what: string, got: unknown, want: unknown): void {
+  if (got !== want) throw new Error(`${what}: ${String(got)} instead of ${String(want)}`)
+}
+const goes = (disk: DiskCore, { inode, file }: Cold, leaving: number): void => {
+  expect("its names", disk.letNamesGo(inode, file, 0).leaving, leaving)
+}
+/** It is only on the disk. */
+function awayCold(h: Hand): Cold {
+  const directory = savedCold(h)
+  goes(beside(h), directory, Leaving.Gone)
+  return directory
+}
+/** A file with a name in that directory, and another one outside. */
+const ELSEWHERE = "/open/elsewhere"
+let shared: Pick<Cold, "inode" | "file">
+/** Only its name outside is in memory. */
+function awayShared(h: Hand): void {
+  cold = awayCold(h)
+  const { w, at } = h.world.files
+  const inode = h.look(ELSEWHERE).ino
+  shared = { inode, file: fileAt(w, at, inode) }
+}
+/** It has lost that one too, and the disk knows. */
+function awayLoose(h: Hand): void {
+  awayShared(h)
+  unlink(h, ELSEWHERE)
+  saveBefore(h)
+}
+/** As `NamesInRust` does it, where all of them have room at once but for a file that comes twice. Answers whether they are there. */
+function comes(disk: DiskCore, { inode, file, names, here }: Cold, asFor = file): boolean {
+  const rows = new Map(here)
+  const room = { inodes: names.length, entries: names.reduce((sum, name) => sum + rowsOf(name), 0) }
+  expect("names to come", disk.expectNames(inode, file, room), 1)
+  for (const name of names) {
+    putGiven(disk.stage, 0, name, rows.get(name.file) ?? 0)
+    expect("room for a name", disk.putNames(inode, 1), 0)
+    rows.set(name.file, disk.stage[0]!)
+  }
+  return disk.namesThere(inode, asFor)
+}
+let cold: Cold
+
+/** The first process waits for a page of its file that only the disk has. */
+export function awaitDisk(h: Hand): void {
+  const { files, by } = h.world
+  h.open("/open/a", { write: true })
+  // It has no page of before, which nobody would free.
+  for (const size of [0, 2 * PAGE]) by.truncate(h.task, 0, size)
+  const row = files.at.inode + h.look("/open/a").ino * InodeField.WORDS
+  files.w[row + InodeField.DIRECT] = COLD_MAP
+  waits(() => read(h, 0, 100))
+}
+
+const worker = DISK_OWNER
+export const DISK_STOPS: Readonly<Record<string, Stop>> = {
+  "take what has changed": {
+    prepare: changedSinceSave,
+    call: (h) => coreOf(h.world).takePart(0, NO_LISTS),
+    several: true,
+    worker,
+  },
+  "pages are where the disk has put them": {
+    prepare: beingWritten,
+    call: (h) => coreOf(h.world).settle(copies, placesFor(copies)),
+    worker,
+  },
+  "pages could not be written": {
+    prepare: beingWritten,
+    call: (h) => coreOf(h.world).settle(copies),
+    worker,
+  },
+  "saved pages leave memory": {
+    prepare: (h) => void (mapped = savedMapped(h)),
+    call: (h) => letGo(coreOf(h.world), h, mapped.pages[0]!, PAGES),
+    several: true,
+    worker,
+  },
+  "a page of a file's map leaves memory": {
+    prepare: (h) => void (mapped = onDisk(h)),
+    call: (h) => letGo(coreOf(h.world), h, mapped.map),
+    worker,
+  },
+  "take pages for those that only the disk has": {
+    prepare: (h) => void (mapped = onDisk(h)),
+    call: (h) => expects(coreOf(h.world), PAGES),
+    // First it holds the pages, and then it says which.
+    several: true,
+    worker,
+  },
+  "pages have come from the disk": {
+    prepare: beingRead,
+    call: (h) => coreOf(h.world).pagesArrived(expected, PAGES),
+    // A page that was taken back still says which place it was for, and that is behind the end of its file.
+    inPlace: true,
+    worker,
+  },
+  "pages could not be read": {
+    prepare: beingRead,
+    call: (h) => coreOf(h.world).pagesArrived(expected, 0),
+    worker,
+  },
+  "a page of a file's map has come from the disk": {
+    prepare: mapBeingRead,
+    call: (h) => coreOf(h.world).putMap(expected, entriesOf(FIRST_PLACE)),
+    several: true,
+    worker,
+  },
+  "saved names leave memory": {
+    prepare: (h) => void (cold = savedCold(h)),
+    call: (h) => goes(coreOf(h.world), cold, Leaving.Gone),
+    several: true,
+    worker,
+  },
+  "names have come from the disk": {
+    prepare: (h) => void (cold = awayCold(h)),
+    call: (h) => expect("they are there", comes(coreOf(h.world), cold), true),
+    several: true,
+    worker,
+  },
+  "nobody needs the names that have come": {
+    prepare: (h) => void (cold = awayCold(h)),
+    call: (h) => expect("they are there", comes(coreOf(h.world), cold, cold.file + 1), false),
+    several: true,
+    worker,
+  },
+  "nobody needs the names that have come, and a file with pages in memory has no other": {
+    prepare: awayLoose,
+    call: (h) => expect("they are there", comes(coreOf(h.world), cold, cold.file + 1), false),
+    several: true,
+    worker,
+  },
+  "a saved file without a name leaves memory": {
+    prepare: awayLoose,
+    call: (h) =>
+      expect("the file", coreOf(h.world).letFileGo(shared.inode, shared.file), Leaving.Gone),
+    several: true,
+    worker,
+  },
+  "the disk has lost a name that nobody saw": {
+    prepare: awayShared,
+    call: (h) => expect("told", coreOf(h.world).loseSavedName(shared.inode, shared.file), true),
+    worker,
+  },
+  "the disk has answered": {
+    prepare: (h) => {
+      awaitDisk(h)
+      h.world.kernel.setProc(h.task.slot, P.Worker, OTHER)
+    },
+    call: (h) => coreOf(h.world).answered(),
+    wakes: true,
+    worker,
+  },
+}

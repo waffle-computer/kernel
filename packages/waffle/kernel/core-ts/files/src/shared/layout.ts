@@ -114,6 +114,11 @@ export enum Head {
   PAGE_HIDDEN = 348,
   /** 1 once somebody has looked at the page of this volume. */
   SEEN = 349,
+  /**
+   * The first and the last of the names that the disk Worker is bringing into memory, where that is in Rust. No path leads to them yet. Then
+   * their directory, from when they are on its list until a lookup finds all of them. Should the disk Worker be lost, others end this.
+   */
+  COMING_FIRST = 350, COMING_LAST = 351, COMING_IN = 340,
   /** A row per volume beside the first one, see `MountField`. A volume's number is that of its row. The first row counts the pages of all others. */
   MOUNTS = 352,
   /**

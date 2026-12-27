@@ -189,11 +189,9 @@ const mayMove = ({ runners }: Side, { slot }: Now, directory: number, path: stri
 /** Of several things that are wrong, Rust tells the one that Linux tells, so this only says that there is one. */
 const withAnyErrno = (step: Step, slot: number): Step => ({
   ...step,
-  async run(at) {
-    const answer = await step.run(at)
-    const runner = at.runners.get(slot)!
-    if (Number(runner.said) > 0) runner.said = "an errno"
-    return answer
+  run(at) {
+    at.runners.get(slot)!.anyErrno = true
+    return step.run(at)
   },
 })
 const LONG_WITH_SLASH = /[^/]{256}\/+$/

@@ -24,6 +24,7 @@ import { type DiskFile, HandleLost, pause, readAt, SiteCleared, Unreadable } fro
 import { LOSSES_MOST, type OpenFile } from "./disk-loop.ts"
 import { type Emptied, giveAway } from "./emptied.ts"
 import { Held } from "./held.ts"
+import type { MakeHelpers } from "./helpers.ts"
 import { contentsLeft, Index, type Run } from "./index.ts"
 import { Item } from "./items.ts"
 import { Kept, type Loss, lossIn, lostAll, writeLoss } from "./loss.ts"
@@ -60,7 +61,8 @@ const inCache = (at: Layout): number => Math.floor(at.pages * MEMORY_SHARE)
  * last one before them, and `loss` tells. Throws a `VolumeError` for a file that is something else, or of a version it
  * does not know, or in which no root record leads to a tree, and `Unreadable` when that may only be because the device
  * failed. All volumes in memory may have `memoryPages` pages together. It keeps those that the cache has no room for, and
- * there the system's own count too. `emptied` is a folder that begins without what was in it.
+ * there the system's own count too. `emptied` is a folder that begins without what was in it. `make` says who works on the
+ * tables.
  */
 export function openVolume(
   memory: SharedArrayBuffer,
@@ -69,6 +71,7 @@ export function openVolume(
   file: DiskFile,
   memoryPages = inCache(at),
   emptied?: Emptied,
+  make?: MakeHelpers,
 ): SharedDisk {
   SharedStore.format(memory, at, false)
   const base = at.base * Int32Array.BYTES_PER_ELEMENT
@@ -88,7 +91,7 @@ export function openVolume(
   const places = Math.max(0, memoryPages + SYSTEM_PAGES - inCache(at))
   const nameless = found.index.orphans()
   const volume = { ...found, latest, leftovers: leftovers.taken(), nameless }
-  return new SharedDisk(memory, at, owner, volume, places)
+  return new SharedDisk(memory, at, owner, volume, places, make)
 }
 
 /**
@@ -102,11 +105,12 @@ export function openInMemory(
   owner: number,
   file: DiskFile,
   places: number,
+  make?: MakeHelpers,
 ): SharedDisk {
   const space = new Space(file, places)
   const found = { ...create(file, space), held: new Held(space, 0) }
   const volume = { ...found, latest: 0n, leftovers: new Int32Array(0), nameless: [] }
-  return new SharedDisk(memory, at, owner, volume, places + SYSTEM_PAGES)
+  return new SharedDisk(memory, at, owner, volume, places + SYSTEM_PAGES, make)
 }
 
 /**

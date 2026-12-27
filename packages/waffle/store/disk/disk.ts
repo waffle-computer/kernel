@@ -1,6 +1,5 @@
 import {
   StoreErrno as Errno,
-  Changes,
   type Copy,
   checksum,
   failForGood,
@@ -11,10 +10,6 @@ import {
   PAGE,
   PAGE_WORDS,
   SharedLock,
-  MemoryPages,
-  MemoryPlaces,
-  NameCache,
-  PageCache,
   PlacedRun,
   Words,
   type PageLoader,
@@ -27,6 +22,7 @@ import { DiskLoads } from "./disk-loads.ts"
 import { APART } from "./flushes.ts"
 import { Flag } from "./head-values.ts"
 import type { Held } from "./held.ts"
+import { type Helpers, inTypeScript } from "./helpers.ts"
 import { type BlockChanges, type Index, isAbout } from "./index.ts"
 import { type Kept, type Loss, writeLoss } from "./loss.ts"
 import { Retries } from "./retries.ts"
@@ -110,11 +106,11 @@ export class SharedDisk {
   private readonly w: Int32Array
   private readonly bytes: Uint8Array
   readonly lock: SharedLock
-  private readonly cache: PageCache
+  private readonly cache: Helpers["cache"]
   /** The pages of volumes in memory that are not in the cache. */
-  readonly memory: MemoryPages
-  readonly names: NameCache
-  private readonly changes: Changes
+  readonly memory: Helpers["memory"]
+  readonly names: Helpers["names"]
+  private readonly changes: Helpers["changes"]
   private readonly sweep: Sweep
   private readonly answers: Answers
   private readonly loads: DiskLoads
@@ -137,6 +133,7 @@ export class SharedDisk {
     owner: number,
     readonly volume: Volume,
     places = 0,
+    make = inTypeScript,
   ) {
     const base = at.base * Int32Array.BYTES_PER_ELEMENT
     this.w = new Int32Array(memory, base)
@@ -154,11 +151,15 @@ export class SharedDisk {
     this.doubt = volume.doubt
     if (volume.hasGap) this.savedGroup = volume.highest
     this.leftovers = volume.leftovers
-    this.names = new NameCache(this.w, at, this.locked, this.index, () => this.isTreeCurrent)
+    const { w, lock, locked, index } = this
+    const { file } = this.space
+    const isTreeCurrent = (): boolean => this.isTreeCurrent
+    const helpers = make({ w, at, lock, locked, index, file, places, isTreeCurrent })
+    this.names = helpers.names
+    this.changes = helpers.changes
+    this.memory = helpers.memory
+    this.cache = helpers.cache
     this.sweep = new Sweep(this.index, Array.from(volume.nameless), this.names)
-    this.changes = new Changes(this.w, at, this.locked, this.names)
-    this.memory = new MemoryPages(this.w, at, this.locked, new MemoryPlaces(places))
-    this.cache = new PageCache(this.w, at, this.locked, this.space.file, this.index, this.memory)
     this.answers = new Answers(this.w)
     this.retries = new Retries(this.w, this.answers)
     this.trees = new Trees(this.w, volume)

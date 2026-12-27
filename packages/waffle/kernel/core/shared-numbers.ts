@@ -56,6 +56,27 @@ export const Step = {
   IN_PLACE: 512,
 } as const
 
+/** The lists of the disk Worker on which a row belongs once its file is saved, see `NameCache`. A bit each. */
+export const DiskList = {
+  /** The file is gone, so it is on none any more. */
+  NONE: 0,
+  /** A directory whose names are in memory. */
+  WHOLE: 1,
+  /** A file with several names, which can be in directories that are not. */
+  SHARED: 2,
+  /** A file of which no name is. */
+  LOOSE: 4,
+} as const
+
+/** What has become of a directory whose names were to leave memory, or of a file. */
+export const Leaving = {
+  /** Something of it is in use, or not saved. */
+  Stays: 0,
+  Gone: 1,
+  /** There is nothing of it that could leave. */
+  NotHere: 2,
+} as const
+
 /** What a read with `IN_PLACE` puts onto the stage when it has more bytes than that holds, in words. */
 export const Shown = {
   /** Where they begin in the stream. It is the same as long as nobody has read them. */

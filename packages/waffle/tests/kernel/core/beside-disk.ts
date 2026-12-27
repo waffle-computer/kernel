@@ -9,6 +9,13 @@ import { openVolume } from "../../../store/disk/volume.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import {
+  DentryField,
+  INLINE_NAME_WORDS,
+  NAME_LENGTH,
+  OVERFLOW_WORDS,
+  OverflowField,
+} from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import {
   DISK_OWNER,
   G,
   Head,
@@ -18,16 +25,19 @@ import {
   layoutOf,
   LoadField,
   LoadState,
+  PAGE_WORDS,
   PageField,
+  PageState,
   SharedStore,
 } from "../core.ts"
-import type { Tables } from "../compared-tables.ts"
+import { freeNames, IDLE_INODE, IDLE_NAME, type Tables, unusedPages } from "../compared-tables.ts"
+import { answering, type DiskSide } from "../world.ts"
 import type { Dice } from "./dice.ts"
 import { FILES } from "./together-files.ts"
 import type { Neighbour, Side, Step, Subject } from "./together.ts"
 
 /** So many pages the files in memory may have together. */
-const MEMORY_PAGES = 64
+export const MEMORY_PAGES = 64
 /** What differs is told, but not all of it. */
 const MOST_TOLD = 3
 /** How long the disk took. */
@@ -41,7 +51,7 @@ const TIMES = [
 ] as const
 
 /** All files with their bytes, one in each line. What is only on the disk comes from there. */
-function linesOf(store: SharedStore, disk: SharedDisk): string[] {
+export function linesOf(store: SharedStore, disk: SharedDisk): string[] {
   store.actFor(0, 0)
   const lines: string[] = []
   const contentOf = (path: string, size: number): string => {
@@ -86,7 +96,7 @@ function linesOf(store: SharedStore, disk: SharedDisk): string[] {
   return lines
 }
 /** What a new page finds in the volume of `file`. */
-function foundIn(file: MemoryFile): string[] {
+export function foundIn(file: MemoryFile): string[] {
   const at = layoutOf({ inodes: 4096, dentries: 8192, handles: 32, pages: 1024 })
   const memory = new SharedArrayBuffer(at.bytes)
   const disk = openVolume(memory, at, DISK_OWNER + 1, file)
@@ -96,12 +106,89 @@ function foundIn(file: MemoryFile): string[] {
   return linesOf(store, disk)
 }
 
+/** Which pages were read says only who may stay longer. */
+function forgetUses(store: Int32Array, { pages, pageTable }: KernelLayout): void {
+  for (let page = 0; page < pages; page++)
+    store[pageTable + page * PageField.WORDS + PageField.USED] = 0
+}
+/** A page of a file that is on no list still says which one followed it on the last, and each core has another list in a save. */
+function forgetChain(tables: Tables): void {
+  const { store, at } = tables
+  const unused = unusedPages(tables)
+  for (let page = 1; page < at.pages; page++) {
+    const row = at.pageTable + page * PageField.WORDS
+    const isListed = (store[row + PageField.STATE]! & (PageState.DIRTY | PageState.HELD)) !== 0
+    if (!isListed && !unused.has(at.page + page * PAGE_WORDS)) store[row + PageField.NEXT] = 0
+  }
+}
+/** What was in the rows of names and files that have left memory. Whoever gets one of these fills the words first. */
+function forgetFree(tables: Tables): void {
+  const { store, at } = tables
+  for (const name of freeNames(tables)) for (const word of IDLE_NAME) store[name + word] = 0
+  for (let row = store[Head.INODE_FREE]!; row !== 0;) {
+    const inode = at.inode + row * InodeField.WORDS
+    for (const word of IDLE_INODE) store[inode + word] = 0
+    row = store[inode + InodeField.DIRTY]!
+  }
+}
+const wordsFor = (bytes: number): number => Math.ceil(bytes / Int32Array.BYTES_PER_ELEMENT)
+/** Behind the end of a name, or of what a link says, a row still has what was in it before. */
+function forgetTails({ store, at }: Tables): void {
+  const cut = (first: number, words: number): void => {
+    let left = words
+    for (let piece = first; piece !== 0; left -= OVERFLOW_WORDS) {
+      const row = at.dentry + piece * DentryField.WORDS
+      const end = row + OverflowField.NAME + Math.min(left, OVERFLOW_WORDS)
+      store.fill(0, end, row + DentryField.WORDS)
+      piece = store[row + OverflowField.NEXT]!
+    }
+  }
+  for (let name = 1; name < store[Head.DENTRY_HIGH]!; name++) {
+    const row = at.dentry + name * DentryField.WORDS
+    if (store[row + DentryField.PARENT] === 0) continue
+    const words = wordsFor(store[row + DentryField.LENGTH]! & NAME_LENGTH)
+    if (words > INLINE_NAME_WORDS) cut(store[row + DentryField.NAME]!, words)
+    const end = row + DentryField.NAME + (words > INLINE_NAME_WORDS ? 1 : words)
+    store.fill(0, end, row + DentryField.WORDS)
+  }
+  const size = new Float64Array(1)
+  for (let inode = 1; inode < store[Head.INODE_HIGH]!; inode++) {
+    const row = at.inode + inode * InodeField.WORDS
+    if (store[row + InodeField.MODE]! >>> 16 !== FileType.LINK) continue
+    const from = row + InodeField.SIZE
+    new Int32Array(size.buffer).set(store.subarray(from, from + 2))
+    cut(store[row + InodeField.DIRECT]!, wordsFor(size[0]!))
+  }
+}
+/** What a disk Worker may leave in the tables in one way or another. */
+export function clearSaved(tables: Tables): void {
+  const { store, at } = tables
+  // TypeScript notes of a directory that is gone that its pages are cut off, and a directory has none.
+  for (let row = 1; row < at.inodes; row++) {
+    const inode = at.inode + row * InodeField.WORDS
+    if (store[inode + InodeField.MODE] === 0) store[inode + InodeField.CUT] = 0
+  }
+  // Rust has read a part when it waits for the rest.
+  forgetUses(store, at)
+  forgetChain(tables)
+  forgetFree(tables)
+  forgetTails(tables)
+}
+
 /** What the disks of both systems have done. A test in which one of these never happens is none. */
-export const done = { saves: 0, "calls in a save": 0, "pages let go": 0, "times full": 0 }
+export const done = {
+  saves: 0,
+  "calls in a save": 0,
+  "pages let go": 0,
+  "directories let go": 0,
+  "times full": 0,
+}
 
 class Disk implements Neighbour {
   private readonly file = new MemoryFile()
   private readonly disk: SharedDisk
+  private readonly letPageGo: DiskSide["letGo"]
+  private readonly namesGo: DiskSide["namesGo"]
   /** Runs before the write to the file with this number. */
   private inTheMiddle: { left: number; readonly act: () => void } | undefined
   constructor(
@@ -119,10 +206,13 @@ class Disk implements Neighbour {
       }
       return write(from, to)
     }
-    this.disk = openVolume(memory, at, DISK_OWNER + 1, file, MEMORY_PAGES)
     const kernel = new Kernel(memory, at, DISK_OWNER)
+    const { make, answered, letGo, namesGo } = answering.disk(kernel)
+    this.letPageGo = letGo
+    this.namesGo = namesGo
+    this.disk = openVolume(memory, at, DISK_OWNER + 1, file, MEMORY_PAGES, undefined, make)
     kernel.onWake = (slot) => void side.woken.add(slot)
-    this.disk.onAnswered = () => kernel.wakeDiskWaiters()
+    this.disk.onAnswered = answered
     this.disk.lock.onDropped = kernel.mutex.onDropped
   }
   readonly serve = (): void => void this.disk.serveLoads()
@@ -141,22 +231,18 @@ class Disk implements Neighbour {
       return waits !== 0 && store[load + LoadField.STATE] !== LoadState.ASKED
     })
   }
-  readonly clear = ({ store, at }: Tables): void => {
+  readonly clear = (tables: Tables): void => {
+    const { store, at } = tables
     for (const word of TIMES) store[word] = 0
+    // The tree has the same in it, but where its nodes are divided depends on the order in which that came. And what it may still
+    // need counts here.
+    store[Head.DISK_AVAILABLE] = 0
     // It is a number of changes too, and only says whether there was one since.
     store[Head.FULL_AT] = Number(store[Head.FULL_AT] === this.side.tables.store[Head.CHANGES])
-    // TypeScript notes of a directory that is gone that its pages are cut off, and a directory has none.
-    for (let row = 1; row < at.inodes; row++) {
-      const inode = at.inode + row * InodeField.WORDS
-      if (store[inode + InodeField.MODE] === 0) store[inode + InodeField.CUT] = 0
-    }
-    // Rust has read a part when it waits for the rest.
-    this.forgetUses(store)
-  }
-  /** Which pages were read says only who may stay longer. */
-  private forgetUses(store: Int32Array): void {
-    for (let page = 0; page < this.at.pages; page++)
-      store[this.at.pageTable + page * PageField.WORDS + PageField.USED] = 0
+    clearSaved(tables)
+    // What the disk has answered was for a call that is over by now.
+    for (let row = Head.LOADS; row < at.undo; row += LoadField.WORDS)
+      if (store[row + LoadField.STATE] === LoadState.DONE) store.fill(0, row, row + LoadField.WORDS)
   }
   save(): number {
     done.saves++
@@ -191,19 +277,46 @@ class Disk implements Neighbour {
   }
   /** Pages leave memory, chosen by a number. */
   letGo(which: number): number {
-    const { cache } = this.disk as unknown as { cache: { evict(page: number): void } }
     const { store } = this.side.tables
     const before = this.disk.evicted
-    this.forgetUses(store)
+    forgetUses(store, this.at)
     // The first time takes away the second chance.
     for (let time = 0; time < 2; time++)
-      this.disk.locked(() => {
-        for (let page = 1; page < store[Head.PAGE_HIGH]!; page++)
-          if (which === 0 || (page * 7 + which) % 3 !== 0) cache.evict(page)
-      })
+      for (let page = 1; page < store[Head.PAGE_HIGH]!; page++)
+        if (which === 0 || (page * 7 + which) % 3 !== 0) this.letPageGo(this.disk, page)
     const count = this.disk.evicted - before
     done["pages let go"] += count
-    return count
+    return this.side.habits.namesAreAway ? 0 : count
+  }
+  /** Names that are saved leave memory, with their files. They come back in the next step, or when a program asks. */
+  letNamesGo(): number {
+    const { namesAreAway } = this.side.habits
+    if (namesAreAway && this.side.name === "TypeScript") return 0
+    const before = this.disk.names.evicted
+    this.namesGo(this.disk)
+    const count = this.disk.names.evicted - before
+    done["directories let go"] += count
+    this.isAway = !namesAreAway && count > 0
+    return namesAreAway ? 0 : count
+  }
+  isAway = false
+  bringNames(): void {
+    this.isAway = false
+    const { store } = this.side.tables
+    const next = (): number | undefined =>
+      this.directories().find(
+        (row) => store[row * InodeField.WORDS + this.at.inode + InodeField.ABSENT] !== 0,
+      )
+    for (let row = next(); row !== undefined; row = next())
+      if (this.disk.loader.names(row) !== 0) return
+  }
+  private directories(): number[] {
+    const { store } = this.side.tables
+    const rows = Array.from({ length: store[Head.INODE_HIGH]! }, (_, row) => row)
+    return rows.filter(
+      (row) =>
+        store[this.at.inode + row * InodeField.WORDS + InodeField.MODE]! >>> 16 === FileType.DIR,
+    )
   }
   turnFull(): void {
     done["times full"]++
@@ -256,6 +369,8 @@ function between(dice: Dice, side: Side, free: readonly number[], index: number)
     const which = dice.below(4)
     return { text: `let pages go, ${which}`, run: (at) => diskOf(at).letGo(which) }
   }
+  if (diskOf(side).isAway) return { text: "bring names back", run: (at) => diskOf(at).bringNames() }
+  if (dice.rarely(60)) return { text: "let names go", run: (at) => diskOf(at).letNamesGo() }
   if (!dice.rarely(diskOf(side).isFull ? 12 : 200)) return undefined
   return { text: "the disk gets full, or has room again", run: (at) => diskOf(at).turnFull() }
 }
@@ -268,6 +383,7 @@ export const BESIDE_DISK: Subject = {
     watches: false,
     talks: false,
     isDurable: true,
+    namesAreAway: seed % 4 > 1,
   }),
   choose: FILES.choose,
   move: (side, memory, at) => {

@@ -12,7 +12,8 @@ import {
   FOLLOW,
   STAT_BYTES,
 } from "../../../packages/waffle/kernel/core-ts/combined/core/five.ts"
-import { P, W } from "../../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
+import { DISK_OWNER, P, W } from "../../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
+import { loseDisk } from "../../../packages/waffle/kernel/core-ts/files/src/shared/disk-state.ts"
 import { Network } from "../../../packages/waffle/kernel/core-ts/terminals/kernel/rows.ts"
 import type { RustCore } from "../../../packages/waffle/kernel/core/core.ts"
 import { Hand } from "./cases.ts"
@@ -268,6 +269,12 @@ interface Tried {
 export const repair = {
   with: (judge: World, gone: number): void => answering.takeOver(judge, gone),
 }
+/** As the page does when the disk Worker is gone. */
+export function endDisk({ files, kernel }: World): void {
+  loseDisk(files.w, files.at, DISK_OWNER + 1)
+  while (files.freeHeld(DISK_OWNER));
+  ;(kernel.core as RustCore | undefined)?.loseDisk()
+}
 /** What the disk Worker has to save. */
 const isListed = (now: Tables, before: Tables): boolean =>
   [Head.DIRTY_INODES, Head.DIRTY_DENTRIES, Head.DIRTY_PAGES].some(
@@ -356,6 +363,8 @@ export function tryAll(
     // The core in Rust makes that change by itself. What TypeScript has noted shows only when it closes something too.
     closeAlone(doomed, handle)
     const wrong = broken(judge, orphansOf(judge, OTHER))
+    // It follows no paths. What its calls are given is where others remember where one led.
+    if (worker === DISK_OWNER) return wrong
     return view(doomed) === view(judge)
       ? wrong
       : wrong.concat("it remembers something that is not so")
@@ -373,7 +382,8 @@ export function tryAll(
     else finish?.(judge)
     closeOrphans(judge, worker)
     const theirs = orphansOf(judge, OTHER)
-    for (const text of broken(judge, theirs).concat(look(judge))) say(text)
+    const isDisk = worker === DISK_OWNER
+    if (!isDisk) for (const text of broken(judge, theirs).concat(look(judge))) say(text)
     // One that goes on wakes whoever its change was going to wake, also when the change is taken back. They look, and sleep again.
     const wakesInVain = goesOn && wakes
     const notOld = differences(live, before, true).filter(
@@ -391,6 +401,11 @@ export function tryAll(
         if (!woken.has(word)) say(`nobody is woken: ${word}`)
     }
     if (view(witness) !== view(judge)) say("another Worker remembers something that is not so")
+    if (isDisk) {
+      endDisk(judge)
+      for (const text of broken(judge, theirs).concat(look(judge)))
+        say(`and the disk lost: ${text}`)
+    }
     if (
       before.store[Head.DISK_IDLE] === DiskState.IDLE &&
       live.store[Head.DISK_IDLE] === DiskState.IDLE &&
@@ -401,6 +416,7 @@ export function tryAll(
   }
   if (
     durable &&
+    worker !== DISK_OWNER &&
     after.store[Head.CHANGES] === before.store[Head.CHANGES] &&
     isListed(after, before)
   )

@@ -7,7 +7,7 @@ import type { MemoryPages } from "./memory-pages.ts"
 import { COLD_MAP, DIRECT_PAGES, fileAt, Head, InodeField as I, type Layout, MapPage, NO_CUT, PAGE, PAGE_WORDS, PageField as P } from "./layout.ts"
 
 /** Consecutive pages that one load brings in, at most. */
-const LOAD_AHEAD = 64
+export const LOAD_AHEAD = 64
 /** Pages that are copied before others get the lock. */
 const STEP_COPIES = 64
 
@@ -257,12 +257,12 @@ function pointerOf(w: Int32Array, at: Layout, r: number, map: number): number {
   return map === MapPage.MAPS ? r + I.DOUBLE : wordOf(w, at, r + I.DOUBLE, MapPage.OTHERS - map)
 }
 /** Which map page names page `index` of a file. Those further on in a file have lower numbers. */
-function mapFor(index: number): number {
+export function mapFor(index: number): number {
   const which = Math.floor((index - DIRECT_PAGES) / PAGE_WORDS)
   return which <= 0 ? MapPage.FIRST : MapPage.OTHERS - which + 1
 }
 /** The first page of a file that entry `entry` of a map page leads to. */
-function firstOf(map: number, entry = 0): number {
+export function firstOf(map: number, entry = 0): number {
   if (map === MapPage.FIRST) return DIRECT_PAGES + entry
   return map === MapPage.MAPS ? DIRECT_PAGES + (entry + 1) * PAGE_WORDS : DIRECT_PAGES + (MapPage.OTHERS - map + 1) * PAGE_WORDS + entry
 }

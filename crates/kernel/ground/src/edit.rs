@@ -5,7 +5,7 @@
 //! where it finds no room, and all of it is taken back then.
 //!
 //! What the end has to do is noted in the Worker's area. So the closure gets one register, and functions may pass it on.
-use crate::abi::Refusal;
+use crate::abi::{Refusal, Small};
 use crate::ids::{InodeId, Owner};
 use crate::layout::DiskState;
 use crate::lock::{Ending, Held, Locked, Outside};
@@ -97,6 +97,45 @@ pub fn edit_hot<T, E: Ending>(
         }
     }
     result
+}
+/// Whether a call has to be made again.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    More,
+    Last,
+}
+impl Small for Part {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        (self == Part::More) as u32
+    }
+}
+/// As [`edit`], for one of the calls that make a change in parts, each of which leaves the tables whole. When this one `keeps` the
+/// lock, it stays with this Worker until the last part is done. JavaScript runs between two calls then, so nobody but the disk Worker
+/// uses this. What it does there is short, and if it fails, `abandon` gives the lock back.
+#[inline(always)]
+pub fn edit_part(
+    outside: &mut Outside,
+    worker: Owner,
+    keeps: bool,
+    work: impl FnOnce(Edit<'_>) -> Part,
+) -> Result<Part, Refusal> {
+    let held = if keeps {
+        Held::take_kept(outside, worker)
+    } else {
+        Held::take_rarely(outside, worker)
+    };
+    let held = held.ok_or(Refusal::Busy)?;
+    let edit = Edit(held.changes());
+    edit.begin();
+    let part = work(edit);
+    if keeps && part == Part::More {
+        edit.savepoint();
+        held.keep();
+    } else {
+        held.end_edit(false);
+    }
+    Ok(part)
 }
 impl Edit<'_> {
     /// Nobody waits yet, and nothing is noted for the end.

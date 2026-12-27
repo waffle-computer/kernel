@@ -10,18 +10,23 @@ import {
   roomOf,
 } from "../../../kernel/core/tables.ts"
 import { WINDOW_BYTES } from "../../../kernel/lane/layout.ts"
-import { kernelLayout, LANES, newMemory, PAGE_OWNER } from "../core.ts"
+import { DISK_OWNER, kernelLayout, LANES, newMemory, PAGE_OWNER } from "../core.ts"
 
 const at = kernelLayout({ pages: 256, processes: 64 })
 const WASM_PAGE = 65_536
 type Place = readonly [first: number, bytes: number]
 
-const SIZES: readonly Areas[] = [{ workers: 1 }, { workers: 3 }, { workers: 8 }]
+const SIZES: readonly Areas[] = [
+  { workers: 1 },
+  { workers: 3 },
+  { workers: 8 },
+  { workers: 3, hasDisk: true },
+]
 test.each(SIZES)("nobody shares a byte, and nothing is left over: %o", (areas) => {
   const made = newTables(at, areas)
-  const { workers } = areas
+  const { workers, hasDisk } = areas
   const own = Array.from({ length: workers }, (_, worker) => worker)
-    .concat(PAGE_OWNER, LANES)
+    .concat(PAGE_OWNER, LANES, hasDisk ? DISK_OWNER : [])
     .map((worker): Place => {
       const { byteOffset, byteLength } = areaOf(made, at, worker)
       return [byteOffset, byteLength]
@@ -43,6 +48,7 @@ test("a Worker for which there is no area gets none", () => {
   const made = newTables(at, { workers: 2 })
   expect(areaOf(made, at, 1).byteLength).toBe(AREA.BYTES)
   expect(() => areaOf(made, at, 2)).toThrow("areas for 2 Workers, and none for number 2")
+  expect(() => areaOf(made, at, DISK_OWNER)).toThrow(`none for number ${DISK_OWNER}`)
 })
 test("a torn number of a row stays in the memory, also with small tables and one Worker", () => {
   const small = kernelLayout({ processes: 32, pipes: 16, blocks: 32, pages: 64, rows: 64 })

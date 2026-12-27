@@ -17,6 +17,7 @@ mod commands;
 mod create;
 mod cuts;
 mod descriptors;
+mod disk;
 mod ends;
 mod entries;
 mod epoll;

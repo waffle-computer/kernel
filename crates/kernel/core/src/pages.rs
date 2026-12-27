@@ -121,7 +121,7 @@ fn within(map: Place, at: u32) -> Place {
 }
 /// The word of the map for a page, where there is one in memory.
 #[inline(always)]
-fn word_of(row: &'static Inode, index: u32) -> Option<&'static Word<Place>> {
+pub fn word_of(row: &'static Inode, index: u32) -> Option<&'static Word<Place>> {
     match Way::to(index) {
         Way::Direct(at) => Some(row.direct().at(at)),
         Way::First(at) => word_within(row.indirect(), at),
@@ -133,6 +133,47 @@ fn word_within(map: &Word<Place>, at: u32) -> Option<&'static Word<Place>> {
     match map.get() {
         Place::In(page) => Some(page.map().at(at)),
         Place::Hole | Place::OnDisk => None,
+    }
+}
+/// The word that leads to a page of the map, where that word is in memory. `map` is its number in `layout::map_page`.
+#[inline(always)]
+pub fn word_of_map(row: &'static Inode, map: i32) -> Option<&'static Word<Place>> {
+    match map {
+        map_page::FIRST => Some(row.indirect()),
+        map_page::MAPS => Some(row.double()),
+        _ => word_within(row.double(), other_map(map)),
+    }
+}
+/// Which one this is of the pages of the map that have a page of their own to name them.
+#[inline(always)]
+fn other_map(map: i32) -> u32 {
+    let at = map_page::OTHERS.wrapping_sub(map) as u32;
+    if at >= PAGE_WORDS {
+        ground::trap();
+    }
+    at
+}
+/// The first page of the file to which an entry of this page of the map leads.
+#[inline(always)]
+pub fn first_behind(map: i32, entry: u32) -> u32 {
+    match map {
+        map_page::FIRST => DIRECT + entry,
+        map_page::MAPS => DIRECT + (entry + 1) * PAGE_WORDS,
+        _ => DIRECT + (other_map(map) + 1) * PAGE_WORDS + entry,
+    }
+}
+/// The page of the map that is on disk and has to come first on the way to the page at `index`.
+#[inline(always)]
+pub fn missing_map(row: &Inode, index: u32) -> Option<i32> {
+    let on_disk = |place: Place, map: i32| (place == Place::OnDisk).then_some(map);
+    match Way::to(index) {
+        Way::Direct(_) => None,
+        Way::First(_) => on_disk(row.indirect().get(), map_page::FIRST),
+        Way::Other(map, _) => {
+            let maps = row.double().get();
+            on_disk(maps, map_page::MAPS)
+                .or_else(|| on_disk(within(maps, map), map_page::OTHERS - map as i32))
+        }
     }
 }
 /// The same for a page that is written now. What is missing of the map is made.
@@ -573,6 +614,12 @@ pub fn give_back(edit: Edit, page: PageId) {
     if state != 0 {
         return;
     }
+    release_page(edit, page);
+}
+/// Anybody can take this page now. Its state is 0.
+#[inline(always)]
+pub fn release_page(edit: Edit, page: PageId) {
+    let row = page.row();
     let mut notes = edit.notes();
     let place = notes.note_hot(row.place());
     let next = notes.note_hot(row.next());
