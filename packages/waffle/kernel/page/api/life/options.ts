@@ -51,7 +51,10 @@ const SHUTDOWN_MS = 10_000
 const LONGEST_MS = 2 ** 31 - 1
 const MACHINE_ID = /^[0-9a-f]{32}$/
 
-export function readLife(options: RuntimeOptions): LifePlan {
+export function readLife(
+  options: RuntimeOptions,
+  machine: Pick<RuntimeOptions, "files" | "workers"> = options,
+): LifePlan {
   const files = options.filesystem ?? {}
   const ownership = options.workspaceOwnership ?? files.workspaceOwnership ?? {}
   const volume = volumeOf(files)
@@ -67,9 +70,9 @@ export function readLife(options: RuntimeOptions): LifePlan {
     machineId: machineIdOf(files.machineId, volume),
     timezone: timezoneOf(options.timezone ?? files.timezone),
     receipts: receiptsOf(options.preparedReceipts),
-    sources: sourcesOf(options.files, options.workers),
-    mounts: readMounts(options, volume !== undefined),
-    programs: { onDemand: onDemand.slice(), preload: preload.slice() },
+    sources: sourcesOf(machine.files, machine.workers),
+    mounts: readMounts(options, volume !== undefined, files),
+    programs: { onDemand: Array.from(onDemand), preload: Array.from(preload) },
     onStateChange: files.onStateChange,
     onStartupStage: options.onStartupStage,
   }
