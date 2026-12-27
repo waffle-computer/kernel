@@ -3,13 +3,13 @@ import { Actor, ActorKilledError, type ActorWorld } from "./actor.ts"
 import { digestOf } from "./canonical.ts"
 import { TransferablePort, type ClonedMessage } from "./clone.ts"
 import type { Decisions, RecordedPick } from "./decisions.ts"
-import { errorCause } from "./errors.ts"
+import { errorCause, firstLineOf, withoutStack } from "./errors.ts"
 import { EventQueue, TICKS_PER_MS, type SimEvent, type Tick } from "./events.ts"
 import { globalsFor, type BrowserGlobals } from "./globals.ts"
 import type { ActorWork } from "./host.ts"
 import { Channels, SimMessagePort } from "./ports.ts"
 import type { Program } from "./program.ts"
-import { PropertyLedger, WorldProperty } from "./properties.ts"
+import { forTrace, PropertyLedger, WorldProperty } from "./properties.ts"
 import { RandomStream, type Seed } from "./random.ts"
 import { timerQueue } from "./time.ts"
 import { Verdict, type TraceWriter } from "./trace.ts"
@@ -261,9 +261,9 @@ export class World implements ActorWorld {
     return this.delays[this.pick("delay", this.delays.length)]!
   }
 
-  /** Put a fact about the simulated state in the trace. */
+  /** Put a fact about the simulated state in the trace. A text may be what an error says, so a stack in it is left out. */
   note(fact: unknown): void {
-    this.assertRunning("note").notes.push(fact)
+    this.assertRunning("note").notes.push(typeof fact === "string" ? withoutStack(fact) : fact)
   }
 
   sometimes(property: string): void {
@@ -287,11 +287,13 @@ export class World implements ActorWorld {
 
   failed(actor: Actor, error: unknown): void {
     if (error instanceof HostEscapeError || !actor.alive) return
+    const message = errorCause(error)
+    const cause = firstLineOf(message)
     this.properties.always(
       WorldProperty.NO_UNHANDLED_ERROR,
       false,
-      `${actor.id}: ${errorCause(error)}`,
-      `during event ${this.turn?.event.id ?? "none"}`,
+      `${actor.id}: ${cause}`,
+      `during event ${this.turn?.event.id ?? "none"}${message.slice(cause.length)}`,
     )
   }
 
@@ -314,7 +316,7 @@ export class World implements ActorWorld {
         end: verdict,
         events: this.events,
         at: this.now,
-        violation,
+        violation: forTrace(violation),
         coverage: this.properties.coverage(),
       })
       return verdict

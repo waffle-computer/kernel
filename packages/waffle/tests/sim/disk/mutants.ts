@@ -203,7 +203,8 @@ export const mutants: readonly DiskDefect[] = [
   {
     name: "failed-flush-counts-as-done",
     file: DISK,
-    find: `      failForGood(this.w)
+    find: `      if (this.unlogged.length === 0) Atomics.store(this.w, Head.FAILED, Failed.IN_DOUBT)
+      failForGood(this.w)
       console.error("flush failed", error)
       return false
 `,
