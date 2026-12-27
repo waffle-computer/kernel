@@ -36,6 +36,11 @@ export const KEPT = {
   WORDS: 40,
 } as const
 const KEPT_BYTES = KEPT.WORDS * 4
+/**
+ * What the calls of the disk Worker are given and answer. It follows no paths, so it remembers none, and this is in their place.
+ */
+const DISK_STAGE = KEPT_AT
+const DISK_STAGE_BYTES = KEPT_BYTES << KEPT_BITS
 /** Processes to wake once the lock is given back, a bit each, and a word for whoever else waits, see `beside` in `ground/src/lock.rs`. */
 const WAKES = Math.ceil((KEPT_AT + (KEPT_BYTES << KEPT_BITS)) / ALIGNED) * ALIGNED
 const WAKES_BESIDE = WAKES + MASK_WORDS * 4
@@ -129,6 +134,58 @@ export const PROGRAM = {
   SOURCE: 10,
   WORDS: 18,
 } as const
+/** What `take_changed` has put onto the disk Worker's stage, from `OUT` on, in words. */
+export const TAKEN_PART = {
+  /** So many words of records, from the start of the stage. */
+  RECORDS: 0,
+  /** So many rows for the lists of the disk Worker, from the end of the stage down. */
+  LISTED: 1,
+  /** The first page that has to be written, or 0. `frozen_pages` tells all of them. */
+  FROZEN: 2,
+  WORDS: 4,
+} as const
+/** What `let_pages_go` says, from `OUT` on, in words. */
+export const PAGES_GONE = {
+  /** The page at which it looked last. */
+  HAND: 0,
+  /** So many pages of saved files have left. */
+  GONE: 1,
+  /** So many of files in memory could leave. They are on the stage. */
+  ASIDE: 2,
+  WORDS: 4,
+} as const
+/** What `expect_pages` says, from `OUT` on, in words. */
+export const PAGES_EXPECTED = {
+  /** The number of the file. */
+  FILE_NUMBER: 0,
+  /** Where the first page is on disk. The others follow it there. */
+  BLOCK: 1,
+  /** Which page of the file's map has to be there first, as `MapPage`, or 0. */
+  MAP: 2,
+  WORDS: 4,
+} as const
+/** How many rows are free, from `OUT` on, in words: what `count_free_rows` has counted, or what `let_names_go` has made free. */
+export const FREE_ROWS = {
+  INODES: 0,
+  /** For names and texts. */
+  ENTRIES: 1,
+  WORDS: 2,
+} as const
+/**
+ * What `put_names` finds on the disk Worker's stage for each name, in words. The name follows, in whole words. For a file that has no
+ * row yet, then come its inode as in `Saved`, the words of its row for the first pages, and its text.
+ */
+export const GIVEN_NAME = {
+  /** Its file, if that is in memory by another name, or 0. */
+  ROW: 0,
+  FILE: 1,
+  COOKIE: 2,
+  /** How long the name is, in bytes. */
+  LENGTH: 3,
+  /** How long the text is, in bytes. Whole words. */
+  TEXT: 4,
+  WORDS: 5,
+} as const
 /** One for each path that a call can have. An open file has the first one. */
 const ASKED_ROOM = 2
 const ASKED_AT = Math.ceil((ACTS_AS + 4) / 8) * 8
@@ -172,6 +229,8 @@ const BYTES = Math.ceil((NAMED + NAMES_KEPT * 4) / ALIGNED) * ALIGNED
 export const AREA = {
   STAGE: PATHS,
   STAGE_BYTES,
+  DISK_STAGE,
+  DISK_STAGE_BYTES,
   WAKES,
   WAKES_BESIDE,
   WAKES_WATCHERS,
