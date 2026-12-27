@@ -89,8 +89,7 @@ export function addOpening(calls: CombinedCalls, paths: Paths, open: OpenFiles):
         const errno = mayUse(computer, found, May.SEARCH)
         if (errno !== 0) return errno
         const from = (): number => computer.openAgain(end.file)
-        const to = (ticket: number, number: number): number => work(slot, directory, ticket, number)
-        return open.open(from, end.seen, to, end.isShut)
+        return open.open(from, end.seen, (ticket) => work(slot, directory, ticket), end.isShut)
       },
     })
 
@@ -165,14 +164,14 @@ export function addOpening(calls: CombinedCalls, paths: Paths, open: OpenFiles):
     if (paths.ticketOf(kernel.file(home, fd)) === ticket) kernel.close(home, fd)
   }
   /** From now on the process works there. */
-  function work(slot: number, directory: number, ticket: number, number: number): number {
+  function work(slot: number, directory: number, ticket: number): number {
     const { files, kernel } = calls
     files.begin()
     const handle = handleFor(calls, slot, directory)
     if (handle < 0) return files.abort(handle)
     const file = kernel.freeFile(slot)
     kernel.workIn(slot, file, handle)
-    note(calls, file, { ticket, type: FT_DIR, number })
+    note(calls, file, { ticket, type: FT_DIR })
     return files.end()
   }
 }

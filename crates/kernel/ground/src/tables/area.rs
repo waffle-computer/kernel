@@ -220,10 +220,10 @@ row! {
         /// The number of the folder's file system for programs.
         device: Own<i32> = DEVICE;
         /// How the open file was opened, and its type as Preview 1 counts them.
-        flags: Own<FileFlags> = FLAGS;
-        kind: Own<i32> = TYPE;
+        flags: Own<FileFlags> = FILE_FLAGS;
+        kind: Own<i32> = FILE_TYPE;
         /// The row of the file that a program has got last.
-        file: Own<u32> = FILE;
+        file: Own<u32> = FILE_ROW;
     }
 }
 

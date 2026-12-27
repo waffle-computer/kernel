@@ -16,8 +16,11 @@ const NO_ROW = -1
 const THREAD = 1
 /** A file that is open all the time. No other one here has this number on the computer. */
 const STAYS = 2n ** 40n
-/** So many rows a thread still looks at before it is stopped. */
+/** So many rows a thread still looks at while it sorts, before it is stopped. */
 const SOME = 100
+/** With so many files, some always get into the same list. */
+const MANY = 2000
+const HALF = 32n
 const NAMES = 1000
 /** So many a program reads at a time. */
 const PIECE = 7
@@ -65,6 +68,14 @@ test("locks know a file by one number, whatever rows it has, and other files by 
   for (const row of [ROW, OTHER_ROW, 1, 2, 3, 4]) end(table, row)
   expect(open(ROW, 5n)).toBe(open(OTHER_ROW, 5n))
 })
+test("files never share a number because half of what the computer calls them is the same", () => {
+  const table = new Table(new SharedArrayBuffer(TABLE_BYTES))
+  const names = Array.from({ length: MANY }, (_, i) => BigInt(i + 1))
+  const numbers = names
+    .concat(names.map((name) => name << HALF))
+    .map((ino) => openAs(table, table.take(THREAD), ino))
+  expect(new Set(numbers).size).toBe(numbers.length)
+})
 /** Opens another file in every row that is free, the first of them as `from`. Answers the rows with their numbers. */
 function fill(table: Table, from: number): ReadonlyMap<number, number> {
   const numbers = new Map<number, number>()
@@ -94,12 +105,19 @@ test("whoever has a row finds a number, also when all numbers have been used", (
 /** A thread that is stopped by force while it finds out which numbers are used. Nothing of it runs after that. */
 class Stopped extends Table {
   looks = Infinity
+  private hasTurn = false
   override numberOf(row: number): number {
-    if (this.looks-- <= 0) throw new Error("stopped by force")
+    if (this.hasTurn && this.looks-- <= 0) throw new Error("stopped by force")
     return super.numberOf(row)
   }
+  protected override takeTurn(turn: number, thread: number): void {
+    super.takeTurn(turn, thread)
+    this.hasTurn = true
+  }
   protected override giveTurn(turn: number): void {
-    if (this.looks > 0) super.giveTurn(turn)
+    if (this.looks < 0) return
+    this.hasTurn = false
+    super.giveTurn(turn)
   }
 }
 test("a thread that is stopped while it sorts the numbers leaves them to the next one", () => {
@@ -118,6 +136,8 @@ test("a thread that is stopped while it sorts the numbers leaves them to the nex
   const next = new Table(table.buffer)
   // Its turn is given back too, or the next one would wait for ever.
   next.leftBy(THREAD, [])
+  // The first thing that anybody asks for is a file that is open already.
+  expect(openAs(next, next.take(THREAD), STAYS)).toBe(stays)
   const numbers = fill(next, used)
   const given = new Set(numbers.values())
   expect([given.size, given.has(stays)]).toEqual([numbers.size, false])

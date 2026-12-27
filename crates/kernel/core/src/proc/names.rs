@@ -2,6 +2,7 @@
 use super::{About, Subject, has_ended, shapes};
 use crate::calls::Behind;
 use crate::commands::{copy_path, steady};
+use crate::outside;
 use crate::path::Who;
 use abi::Refusal;
 use abi::layout::{Errno, FileKind, FileType, ProcEntry, may, open_flag};

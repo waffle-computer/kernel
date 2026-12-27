@@ -198,7 +198,8 @@ export const PathHow = {
 
 /**
  * What `F.Own` says of a file in a folder of the computer: its type, and above that the number by which locks know the file. It is the
- * same for everybody who has that file open, and 0 until the computer has opened it. The host gives it, see `kernel/node/folder/table.ts`.
+ * same for everybody who has that file open. It is 0 until the computer has opened the file, and also when no descriptor leads to it, as
+ * for the directory in which a process works. The host gives it, see `kernel/node/folder/table.ts`.
  */
 export const FolderFile = { TYPE: 0xf, NUMBER_SHIFT: 4 } as const
 /** Where the core names a file in a folder of the computer, and there is none. */

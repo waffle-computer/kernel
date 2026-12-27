@@ -37,6 +37,14 @@ fn tell_who(me: Caller, directory: Option<InodeId>) -> &'static OutsideFacts {
     to.device().put(file_system::FILES + volume);
     to
 }
+/// The host may not take the next call for one in a folder, whatever is left from a path that has led there.
+#[unsafe(no_mangle)]
+pub extern "C" fn outside_over(caller: u32) {
+    let area = Caller::of(caller).area();
+    for side in [Side::First, Side::Second] {
+        left(area, side).directory().put(None);
+    }
+}
 /// Whether the file at `fd` is in a folder of the computer. Then it is what the first record is about.
 #[unsafe(no_mangle)]
 pub extern "C" fn outside_open(caller: u32, fd: i32) -> Answer {
@@ -95,8 +103,7 @@ pub extern "C" fn outside_reserve(
     let (me, mut outside) = begin(caller);
     edit(&mut outside, me.worker, |edit| {
         let fd = free_descriptor(edit.quiet(), me, 0).ok_or(Errno::EMFILE)?;
-        let file = open_in(edit, me, directory, ticket, FileFlags::read(flags))?;
-        edit.set(file.row().in_folder(), InFolder::new(kind, 0));
+        let file = open_in(edit, me, directory, ticket, kind, FileFlags::read(flags))?;
         let high = me.process.fd_high();
         if fd.index() >= high.get() {
             edit.set(high, fd.index() + 1);
@@ -141,17 +148,10 @@ pub extern "C" fn outside_take_back(caller: u32, fd: i32, ticket: i32) -> Answer
 }
 /// The process works in this directory from now on, which the computer has open for it.
 #[unsafe(no_mangle)]
-pub extern "C" fn outside_work_in(
-    caller: u32,
-    directory: i32,
-    ticket: i32,
-    kind: i32,
-    number: u32,
-) -> Answer {
+pub extern "C" fn outside_work_in(caller: u32, directory: i32, ticket: i32, kind: i32) -> Answer {
     let (me, mut outside) = begin(caller);
     edit(&mut outside, me.worker, |edit| {
-        let file = open_in(edit, me, directory, ticket, READABLE)?;
-        edit.set(file.row().in_folder(), InFolder::new(kind, number));
+        let file = open_in(edit, me, directory, ticket, kind, READABLE)?;
         work_at(edit, me, file);
         Ok::<_, Refusal>(())
     })
@@ -159,17 +159,10 @@ pub extern "C" fn outside_work_in(
 }
 /// The thread keeps this file for the program that it starts, as `keep_program` does with one of the store.
 #[unsafe(no_mangle)]
-pub extern "C" fn outside_keep(
-    caller: u32,
-    directory: i32,
-    ticket: i32,
-    kind: i32,
-    number: u32,
-) -> Answer {
+pub extern "C" fn outside_keep(caller: u32, directory: i32, ticket: i32, kind: i32) -> Answer {
     let (me, mut outside) = begin(caller);
     edit(&mut outside, me.worker, |edit| {
-        let file = open_in(edit, me, directory, ticket, FileFlags::TO_RUN)?;
-        edit.set(file.row().in_folder(), InFolder::new(kind, number));
+        let file = open_in(edit, me, directory, ticket, kind, FileFlags::TO_RUN)?;
         edit.set(me.thread.uses(), Some(file));
         Ok::<_, Refusal>(())
     })
@@ -190,6 +183,8 @@ pub extern "C" fn outside_set_flags(caller: u32, fd: i32, ticket: i32, flags: i3
     .into()
 }
 
+/// Locks don't know the file, until `outside_opened` says otherwise.
+const NO_NUMBER: u32 = 0;
 /// An open file in the folder for which this directory stands. As long as it is open, nobody can unmount that.
 #[inline(always)]
 fn open_in(
@@ -197,13 +192,15 @@ fn open_in(
     me: Caller,
     directory: i32,
     ticket: i32,
+    kind: i32,
     flags: FileFlags,
 ) -> Result<FileId, Errno> {
     const ONLY_A_NAME: i32 = open_flag::DIRECTORY | open_flag::PATH;
     let directory = Node::Stored(mounted(directory)?);
-    let (name, kind) = (OpenedBy::UNKNOWN, FileKind::Folder);
-    let file = open_again(edit, me, directory, name, ONLY_A_NAME, kind, flags)?;
+    let (name, folder) = (OpenedBy::UNKNOWN, FileKind::Folder);
+    let file = open_again(edit, me, directory, name, ONLY_A_NAME, folder, flags)?;
     edit.set(file.row().ticket(), ticket);
+    edit.set(file.row().in_folder(), InFolder::new(kind, NO_NUMBER));
     Ok(file)
 }
 /// The directory in this row, when it still stands for a folder. Somebody may have unmounted that since the walk.

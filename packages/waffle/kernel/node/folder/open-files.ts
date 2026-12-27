@@ -151,22 +151,16 @@ export class OpenFiles {
   }
 
   /**
-   * Opens a file with `from` and hands its ticket and its number to `to`, which gives them to the kernel. When either fails, nothing stays
-   * open. Answers what `to` does, or a negative errno.
+   * Opens a file with `from` and hands its ticket to `to`, which gives it to the kernel. When either fails, nothing stays open. Answers
+   * what `to` does, or a negative errno. No descriptor leads to such a file, so nobody can lock it, and it gets no number.
    */
-  open(
-    from: () => number,
-    seen: Seen,
-    to: (ticket: number, number: number) => number,
-    isShut = false,
-  ): number {
+  open(from: () => number, seen: Seen, to: (ticket: number) => number, isShut = false): number {
     return this.begin((ticket, row) => {
       const file = from()
       if (file < 0) return file
       const { table, thread } = this.shared
       table.set(row, { file, seen, isShut })
-      table.giveNumber(row, seen, thread)
-      const result = to(ticket, table.numberOf(row))
+      const result = to(ticket)
       // Not before the kernel has it. Until then only this thread knows of it, and whoever ends the thread gives it back.
       if (result >= 0) table.give(row, thread)
       return result
