@@ -274,11 +274,8 @@ testInRust("with the core in Rust nothing of it is made in TypeScript", async ()
 })
 
 testInRust("what somebody writes to a former program after the look at it stays", async () => {
-  const volume = new MemoryFile()
-  const first = pageOn(volume)
-  await installImage(first.files, FIRST)
-  first.close()
-  const { files, beside, close } = pageOn(volume)
+  const { files, beside, close } = pageOn(new MemoryFile())
+  await installImage(files, FIRST)
   const { system } = beside
   const inRust = files.inRust!
   const look = inRust.look.bind(inRust)
