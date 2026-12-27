@@ -741,9 +741,10 @@ served, so their rings go with them.
 
 ## Unit tests without a browser
 
-`@waffle-os/runtime/testing/filesystem` runs the kernel's tables, its file store and the page's calls
-in the test process, so Bun and Node unit tests get the same rooted filesystems, handles, watches and
-errno codes as a runtime, with no browser or Worker.
+`@waffle-os/runtime/testing/filesystem` runs the kernel's file store in the Bun or Node test process
+without a browser or Worker. It uses the same rooted filesystems, handles and errno codes as a runtime.
+The test filesystem has no `watch()` method. To watch a directory, use
+[`runtime.filesystem.watch()`](#watches) on a full runtime.
 
 ```ts
 import { Errno } from "@waffle-os/runtime"

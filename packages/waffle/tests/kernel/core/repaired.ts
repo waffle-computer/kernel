@@ -317,6 +317,16 @@ const cases: Cases = {
     f.equal("what waits without SIGCHLD", waitsFor(h, task), maskOf(Signal.TERM))
     f.isWhole(h)
   },
+  "a thread cannot change its mask after thread_exit"(f) {
+    const h = new Hand(false)
+    const other = secondThread(h)
+    const program = new Program(h)
+    program.by = other
+    as(h, other, () => f.equal("retire", threadExit(h), 0))
+    f.equal("let signals in", program.mask(MaskChange.Set, 0n), -Errno.SRCH)
+    f.equal("all signals stay blocked", h.world.kernel.proc(other.slot, P.Blocked), -1)
+    f.isWhole(h)
+  },
   "a thread that has made its last call leaves its place to another one"(f) {
     const h = new Hand(false)
     const { task, world } = h

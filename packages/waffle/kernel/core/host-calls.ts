@@ -202,6 +202,7 @@ export interface KernelExports {
   bury(caller: number, gone: number, now: number): number
   revive(caller: number, gone: number): number
   end_disk_waits(caller: number): number
+  lose_disk(caller: number): number
   watch_for_page(caller: number, fd: number): number
   end_resting(caller: number, worker: number, stamp: number): number
   dismiss_all(caller: number): number
@@ -612,6 +613,10 @@ export abstract class HostCalls {
   }
   endDiskWaits(): true | undefined {
     return this.call("end_disk_waits", this.caller(0)) === undefined ? undefined : true
+  }
+  /** After `takeOver` of the disk Worker: what it was bringing into memory is nobody's, or is all there. */
+  loseDisk(): void {
+    this.call("lose_disk", this.caller(0))
   }
   /** Whether the page has ended the Worker `resting`, because it has had nothing to do since `stamp`. */
   endResting(resting: number, stamp: number): boolean {
