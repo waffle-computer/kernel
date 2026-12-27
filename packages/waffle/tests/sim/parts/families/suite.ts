@@ -20,6 +20,8 @@ function planOf(dice: Dice): Family {
     news: dice.pick([News.DEFAULT, News.HANDLE, News.BLOCK, News.IGNORE]),
     which: dice.pick([WaitFor.Any, WaitFor.Pid, WaitFor.Group]),
     poll: dice.chance(HALF),
+    sigwait: how === How.THREAD && dice.chance(HALF),
+    putsOff: how === How.THREAD && dice.chance(HALF),
     orphan: how !== How.THREAD && how !== How.GROUP && dice.chance(HALF),
     before: dice.pick([0, 0, 20, 200]),
     delay: dice.pick([0, 0, 5, 40]),
@@ -29,6 +31,8 @@ function planOf(dice: Dice): Family {
 function* smaller(plan: Family): Generator<Family> {
   if (plan.delay) yield { ...plan, delay: 0 }
   if (plan.before) yield { ...plan, before: 0 }
+  if (plan.sigwait) yield { ...plan, sigwait: false }
+  if (plan.putsOff) yield { ...plan, putsOff: false }
   if (plan.orphan) yield { ...plan, orphan: false }
   if (plan.poll) yield { ...plan, poll: false }
   if (plan.codes.length > 1) yield { ...plan, codes: plan.codes.slice(0, -1) }

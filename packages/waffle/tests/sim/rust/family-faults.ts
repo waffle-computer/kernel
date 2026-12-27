@@ -33,6 +33,13 @@ export const familyFaults = [
     "!me.has_threads() && !waiting.without(mask).is_empty()",
   ),
   fault(
+    "signal-stays-with-a-thread-that-leaves",
+    ThreadProperty.PROGRESS,
+    Crate.SIGNALS,
+    "!home.row().shared().get().within(signals).is_empty()",
+    "false",
+  ),
+  fault(
     "continued-child-reported-as-exited",
     Rule.RESUME,
     ENDS,

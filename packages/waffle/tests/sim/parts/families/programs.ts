@@ -42,6 +42,7 @@ export class Program {
   private readonly kernel: Kernel
   private readonly slot: number
   private readonly pids: Int32Array
+  private hasHandled = false
   constructor(
     private readonly run: Run,
     tables: Tables,
@@ -87,6 +88,7 @@ export class Program {
   }
   private handle(): boolean {
     const signal = this.signals.claim()
+    this.hasHandled ||= signal !== 0
     if (signal) this.run.note(N.HANDLED, signal)
     return false
   }
@@ -154,13 +156,22 @@ export class Program {
     this.end(exited(0))
   }
 
-  /** Only this thread lets the signal in. It blocks it as it leaves. */
+  /** What comes before the C library ends a thread: handlers that are due run, and after that none does. */
+  private putOff(): void {
+    const { kernel, slot } = this
+    if (kernel.wouldHoldBack(slot)) this.handle()
+    kernel.critical(slot, 1)
+  }
+  /** Only this thread lets the signal in. It holds it back as it leaves. */
   private helper(): void {
-    const { note, post } = this.run
+    const { note, post, plan } = this.run
     note(N.BLOCK)
-    this.signals.change(MaskChange.Block, maskOf(CAUGHT), () => this.handle())
+    if (plan.putsOff) this.putOff()
+    else this.signals.change(MaskChange.Block, maskOf(CAUGHT), () => this.handle())
     note(N.BLOCKED)
     this.handle()
+    // The one that waits needs another then.
+    if (plan.sigwait && this.hasHandled) this.send(CAUGHT)
     this.end(THREAD_OVER)
     this.kernel.setIdle(true)
     post(CHILD, null)
@@ -169,12 +180,15 @@ export class Program {
     await joined(this.run)
     const released = joined(this.run)
     this.run.post(PARENT, null)
+    this.run.note(N.LOOKS)
     while (this.kernel.blockWhileStopped(this.slot) !== 0) untilWoken(this.kernel, this.slot)
     this.run.note(N.RESUMED)
     await released
   }
   private async survivor(): Promise<void> {
-    await joined(this.run, 2)
+    const others = joined(this.run, 2)
+    if (this.run.plan.sigwait) this.run.note(N.HANDLED, this.signals.waitFor(CAUGHT))
+    await others
     this.handle()
     this.unblock(CAUGHT)
     this.handle()

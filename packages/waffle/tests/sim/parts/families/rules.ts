@@ -4,7 +4,7 @@ import { Happened, type Note, type Rules } from "../../threads.ts"
 import { Called } from "../calls.ts"
 import { PartRules } from "../rules.ts"
 import { AT, tablesFor, usedRows } from "../tables.ts"
-import { CHILD, extra, type Family, How, N, pageOf, PARENT } from "./plan.ts"
+import { CHILD, extra, type Family, How, INIT, N, pageOf, PARENT, Saw } from "./plan.ts"
 import { FamilyProperty as Rule, Moment, Order } from "./properties.ts"
 import { Signals } from "./signals.ts"
 import { Waits } from "./waits.ts"
@@ -31,6 +31,25 @@ function moments(rules: Rules, plan: Family, notes: readonly Note[]): void {
     if (actor === helper && kind === N.GONE) leaving = false
     if (kind === N.SENT && leaving && plan.how === How.THREAD) rules.sometimes(Order.LEAVING)
     if (kind === Happened.DIED && exiting && held) rules.sometimes(Order.CUT)
+  }
+}
+/** The child stands still, or one of its threads waits for a signal, and what ends that comes at a rare moment. */
+function wakings(rules: Rules, plan: Family, notes: readonly Note[]): void {
+  let looks = false
+  let asleep = false
+  let missed = false
+  for (const { actor, kind, a, b } of notes) {
+    if (actor === CHILD && kind === N.LOOKS) looks = true
+    if (actor === CHILD && kind === Called.SLEEPS) {
+      looks = false
+      asleep = true
+    }
+    if (kind === Saw.WOKE && a === CHILD) asleep = false
+    if (kind === Saw.STOPPED && a === CHILD && !b && looks) rules.sometimes(Order.CONTINUED)
+    // The sender left it asleep and chose the other thread, but this one gets the signal in the end.
+    if (actor === INIT && kind === N.SENT && plan.sigwait && asleep) missed = true
+    if (actor === CHILD && kind === N.HANDLED && missed) rules.sometimes(Order.PASSED)
+    if (actor === extra(plan) && kind === N.HANDLED) missed = false
   }
 }
 
@@ -61,6 +80,7 @@ export function check(
   waits.finish()
   signals.finish()
   moments(rules, plan, notes)
+  wakings(rules, plan, notes)
   const processes = usedRows(words, K.PROC_BASE, AT.processes, P.WORDS, P.State)
   const files = usedRows(words, K.FILE_BASE, K.MAX_FILES, K.F.WORDS, K.F.Kind)
   const blocks = usedRows(words, K.BLOCK_BASE, AT.blocks, 1, 0)

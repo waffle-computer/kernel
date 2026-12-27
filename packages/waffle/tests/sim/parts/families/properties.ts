@@ -18,6 +18,7 @@ export const Moment = {
   BURIED: "families.buried",
   EARLY: "families.handled-before-blocking",
   LATE: "families.handled-by-survivor",
+  WAITED: "families.taken-in-a-signal-wait",
 } as const
 
 export const Order = {
@@ -27,4 +28,6 @@ export const Order = {
   CUT: "families.died-with-lock-in-exit",
   ZOMBIE: "families.only-a-zombie",
   STOPPED: "families.slept-while-stopped",
+  CONTINUED: "families.continued-before-it-slept",
+  PASSED: "families.passed-on-by-a-thread-that-leaves",
 } as const

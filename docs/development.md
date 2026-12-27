@@ -158,8 +158,9 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
   before each access of `exit` and the page buries it. In another family the parent hears of a stop and
   continues the child. In one more a process has two threads. A signal comes as the only thread that lets
   it in blocks it and leaves. If the sender was through before the call began, that thread has to handle
-  it first. Otherwise the other thread can still take it when it lets it in. Between them they must handle
-  it exactly once.
+  it first. Otherwise the other thread can still take it when it lets it in. Or that one sleeps until the
+  signal comes, as in `sigwait`, and has to be woken when the first one leaves without it. Between them they
+  must handle each signal exactly once.
 - `fast-calls` has Workers that copy and close descriptors, while the page ends one of them or gives up all.
   In some runs a call breaks down halfway, and what tidies up after it may break down too.
   `fast/orders.ts` ends that one before each access of a call, or lets it go on after it was told to stop,
@@ -211,7 +212,8 @@ Some things do not happen in these suites yet:
 - `mask`: only one signal comes, so nobody checks in which order two of them are handled.
 - `families`: one thread waits for children. Nobody changes group after the start, replaces a program or
   reuses a process number. The calls go straight to the core. The suite does not run a guest handler or
-  check how the guest restarts a call after one. It lets several reports of SIGCHLD run together.
+  check how the guest restarts a call after one. A thread puts its signals off with the two calls that the
+  kernel's host makes for that, but the host itself does not run here. It lets several reports of SIGCHLD run together.
 - `fast-calls`: a copy never takes the place of an open descriptor, and none is marked to close with the next
   `exec`. Nobody closes the last descriptor of a file.
 - `pipe`: at most one process ends in the middle of a call, and none both reads and writes.

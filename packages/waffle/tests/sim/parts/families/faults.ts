@@ -62,6 +62,13 @@ export const faults = [
     "    const heldBack = next & blocked\n",
     "    const heldBack = slot === home ? next & blocked : next\n",
   ),
+  fault(
+    "signal-stays-with-a-thread-that-leaves",
+    ThreadProperty.PROGRESS,
+    KERNEL,
+    "    if (this.words[rowOf(home) + P.Shared]! & held) this.wakeThreads(home)\n",
+    "",
+  ),
   fault("continued-child-reported-as-exited", Rule.RESUME, KERNEL, " : CONTINUED\n", " : 0\n"),
   fault("exit-keeps-its-memory", Rule.LEFT, KERNEL, "    this.freeMemoryOf(slot)\n", ""),
 ]

@@ -6,7 +6,7 @@ import { FamilyProperty as Rule, Moment, Order } from "./properties.ts"
 export class Signals {
   private readonly handled: number[] = []
   private reports = 0
-  private sent = false
+  private sent = 0
   private blocking = false
   private leaving = false
   private unblocked = false
@@ -23,10 +23,11 @@ export class Signals {
     switch (kind) {
       case N.SENT:
         this.rules.always(Rule.SIGNAL, b === 0, "a signal could not be sent", String(b))
-        if (a === CAUGHT) this.sent = true
+        if (a === CAUGHT) this.sent++
         break
       case N.BLOCK:
-        this.blocking = this.sent
+        // One that sleeps until the signal comes may have taken it by now.
+        this.blocking = this.sent > 0 && !this.plan.sigwait
         break
       case Saw.MASK:
         if (a === helper && holder === INIT && this.plan.how === How.THREAD)
@@ -66,13 +67,17 @@ export class Signals {
       return
     }
     const survivor = actor === CHILD
-    const eligible = survivor ? this.unblocked : !this.leaving
+    const eligible = survivor ? this.unblocked || this.plan.sigwait : !this.leaving
     this.rules.always(Rule.SIGNAL, eligible && a === CAUGHT, "a thread took a signal it held back")
     this.handled.push(actor)
-    this.rules.sometimes(survivor ? Moment.LATE : Moment.EARLY)
+    this.rules.sometimes(this.momentOf(survivor))
+  }
+  private momentOf(survivor: boolean): string {
+    if (!survivor) return Moment.EARLY
+    return this.plan.sigwait ? Moment.WAITED : Moment.LATE
   }
   finish(): void {
-    const { news, how } = this.plan
+    const { news } = this.plan
     const catches = news === News.BLOCK || news === News.HANDLE
     this.rules.always(
       Rule.NEWS,
@@ -82,13 +87,13 @@ export class Signals {
     )
     this.rules.always(
       Rule.SIGNAL,
-      this.handled.length === Number(how === How.THREAD),
+      this.handled.length === this.sent,
       "a signal was lost or taken twice",
       this.handled.join(", "),
     )
     this.rules.always(
       Rule.RESUME,
-      this.resumed === (how === How.STOP),
+      this.resumed === (this.plan.how === How.STOP),
       "a stopped child did not resume",
     )
   }

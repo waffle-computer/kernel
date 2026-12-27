@@ -28,6 +28,10 @@ export interface Family extends Checked {
   readonly which: WaitFor
   readonly poll: boolean
   readonly orphan: boolean
+  /** With two threads: the one that stays sleeps until the signal comes, as in `sigwait`, and does not let it in later. */
+  readonly sigwait: boolean
+  /** The one that leaves puts off all signals, as the C library does, and does not change its mask. */
+  readonly putsOff: boolean
   /** Steps before the parent asks and before process 1 sends its signal. */
   readonly before: number
   readonly delay: number
@@ -53,6 +57,8 @@ export enum N {
   BLOCKED,
   UNBLOCK,
   HANDLED,
+  /** The child is about to look whether it is still stopped. */
+  LOOKS,
   RESUMED,
 }
 export enum Saw {
