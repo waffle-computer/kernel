@@ -394,6 +394,33 @@ const cases: Cases = {
       f.isWhole(h)
     }
   },
+  "nobody else gets the block in the middle, however often all others go from hand to hand"(f) {
+    const ROUNDS = 3
+    for (const kind of KINDS) {
+      const pair = new Pair(f, kind)
+      const { h, one, two } = pair
+      const [from, to] = newEnds(one, Kind.PIPE)
+      const copies = whileCopying(
+        () => pair.sends(LONG),
+        (copy) => {
+          if (copy > 1) return
+          for (let round = 0; round < ROUNDS; round++) {
+            // The other pipe gets the only one that is left, and gives it back when somebody needs it.
+            const giveBack = takeSpareBlocks(h, 1)
+            one.fill(THEIRS, LONG)
+            one.list([BUFFER, LONG])
+            f.equal(`${kind}: a write of others`, one.write(to), 0)
+            f.equal(`${kind}: a read of others`, one.read(from), 0)
+            giveBack()
+          }
+        },
+      )
+      f.equal(`${kind}: the copies`, copies, 1 + ROUNDS)
+      f.equal(`${kind}: the count`, two.moved, LONG)
+      pair.reads("after that", LONG)
+      pair.isEmpty("after that")
+    }
+  },
   "a program that breaks down in the middle gives the block back when it ends"(f) {
     for (const kind of KINDS) {
       const pair = new Pair(f, kind)

@@ -166,6 +166,16 @@ impl Owner {
         WorkerId::at(self.index())
     }
 }
+impl Named for Owner {
+    #[inline(always)]
+    fn from_word(word: i32) -> Option<Owner> {
+        NonZeroU32::new(word as u32).map(|word| Owner::at(word.get() - 1))
+    }
+    #[inline(always)]
+    fn word(self) -> i32 {
+        self.word()
+    }
+}
 impl From<WorkerId> for Owner {
     #[inline(always)]
     fn from(worker: WorkerId) -> Owner {

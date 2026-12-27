@@ -212,7 +212,7 @@ export const pipeFaults = [
     "long-read-that-does-not-look-again",
     ORDER,
     PIPES,
-    "row.tail().is(tail) && count <= there",
+    "is_untouched && count <= there",
     "count <= there",
   ),
   fault(

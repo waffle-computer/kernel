@@ -164,6 +164,7 @@ pub fn take_out(
 /// So many of the `there` bytes in a pipe are out of it.
 #[inline(always)]
 fn move_on(me: Locked, row: &Pipe, there: u32, count: u32) {
+    overtake(me, row);
     me.add_hot(row.tail(), count as i32);
     let room = row.bytes().get() - there;
     let need = row.need().get();
@@ -171,6 +172,13 @@ fn move_on(me: Locked, row: &Pipe, there: u32, count: u32) {
     if need != 0 && room < need && room + count >= need {
         me.set(row.need(), 0);
         wake_waiters(me, row.write_wait());
+    }
+}
+/// The bytes of this pipe go out, or it has none and goes on at another place. Whoever is copying some hears of it in `finish_read`.
+#[inline(always)]
+fn overtake(me: Locked, row: &Pipe) {
+    if !row.shown().is(None) {
+        me.set(row.shown(), None);
     }
 }
 /// When somebody else empties the pipe while the caller copies, its room may go to others, and the copy has bytes of those. The caller
@@ -182,9 +190,15 @@ fn may_be_shown(caller: Caller) -> bool {
 /// Puts onto the stage where the next `count` bytes of a pipe are, as `layout::shown` says, and answers `count`. They stay in the
 /// pipe until `finish_read`, so the caller copies them without the lock. Nobody writes there before that, because a writer only
 /// takes room behind the bytes that nobody has read, and only an empty pipe loses its block.
+///
+/// The pipe remembers who looks, and forgets it when anybody takes bytes out. The place in the stream alone would not tell: it goes
+/// around, and an empty pipe can move on by a whole ring with each step of a write. When a second one looks, the first counts as
+/// overtaken.
 #[inline(never)]
 fn show(me: Locked, pipe: PipeId, count: u32) -> u32 {
-    let tail = pipe.row().tail().get();
+    let row = pipe.row();
+    me.set(row.shown(), Some(me.worker()));
+    let tail = row.tail().get();
     let (first, rest) = parts(pipe, tail, count);
     let stage = me.worker().area().stage();
     stage.put_word(shown::TAIL, tail);
@@ -206,7 +220,9 @@ pub extern "C" fn finish_read(caller: u32, fd: i32, tail: u32, count: u32) -> An
         };
         let row = pipe.row();
         let there = held(row);
-        let is_theirs = row.tail().is(tail) && count <= there;
+        // What TypeScript reads changes the place alone.
+        let is_untouched = row.shown().is(Some(me.worker)) && row.tail().is(tail);
+        let is_theirs = is_untouched && count <= there;
         if is_theirs {
             move_on(locked, row, there, count);
         }
@@ -279,6 +295,7 @@ pub fn put_in(me: Locked, pipe: PipeId, bytes: u32, whole: bool) -> Option<u32> 
 /// a long read copies it at once.
 #[inline(never)]
 pub fn start_over(me: Locked, row: &Pipe) {
+    overtake(me, row);
     let last = row.bytes().get() - 1;
     let head = row.head().get();
     if head & last == 0 {
@@ -382,6 +399,7 @@ fn take_back(me: Locked) -> bool {
         else {
             continue;
         };
+        overtake(me, row);
         free_block(me, block);
         me.set(row.block(), None);
         me.set(row.bytes(), SMALL_BYTES);

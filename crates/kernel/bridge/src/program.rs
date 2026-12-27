@@ -129,6 +129,13 @@ impl Span {
     pub fn bytes(self) -> u32 {
         self.bytes
     }
+    /// Whether both have a byte in common.
+    #[inline(always)]
+    fn touches(self, other: Span) -> bool {
+        // Neither goes around the end of the memory, so one of them begins in the other one.
+        let is_in = |at: u32, span: Span| at.wrapping_sub(span.at) < span.bytes;
+        !self.is_empty() && !other.is_empty() && (is_in(self.at, other) || is_in(other.at, self))
+    }
     /// The first `bytes` of them, or all if there are fewer.
     #[inline(always)]
     pub fn first(mut self, bytes: u32) -> Span {
@@ -597,6 +604,14 @@ impl Pieces {
     pub fn are_long(&self, total: u32) -> bool {
         let count = (self.list.bytes / PIECE_BYTES).max(1);
         is_for_javascript(total / count)
+    }
+    /// Whether the next `most` bytes go over the list that says where. Then it says something else afterwards.
+    #[inline(always)]
+    pub fn are_over_their_list(mut self, most: u32) -> bool {
+        let list = self.list;
+        let mut is_over = false;
+        self.walk(most, |_, part| is_over |= part.touches(list));
+        is_over
     }
     /// Puts the first `most` bytes that a step has shown where the list says. Answers how many had a place.
     #[inline(always)]

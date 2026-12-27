@@ -6,6 +6,9 @@
 //!
 //! The block belongs to the Worker and not to the program: another thread may end the program in the middle of the copy, and then the
 //! block has to stay where it is until the Worker is through with it. One that is lost has its blocks taken away in `bury`.
+//!
+//! So nobody else frees it or gets it meanwhile, and its number means the same block at both ends of the step, however long the copy
+//! takes. What the pipe was in between makes no difference: when it has nothing in it at the end, it can have these bytes.
 use crate::calls::{Caller, begin};
 use crate::held::{Step, keep, opened};
 use crate::pipes::{PIPE_BUF, ask_for_room, end_to_write, free_block, held, new_block, start_over};

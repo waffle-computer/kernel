@@ -139,6 +139,23 @@ export class Pair {
     f.equal(`${kind}, ${what}: the count`, program.moved, bytes)
     this.holds(what, program, program.moved ?? 0, [[BUFFER, most]])
   }
+  /** It hears where the bytes are, and is lost while it copies them. */
+  looks(program: Program): void {
+    let isLost = false
+    program.list([BUFFER, MUCH])
+    try {
+      whileLifting(
+        () => program.read(this.from),
+        () => {
+          throw new Lost()
+        },
+      )
+    } catch (error) {
+      isLost = error instanceof Lost
+      if (!isLost) throw error
+    }
+    this.f.isTrue(`${this.kind}: it is lost`, isLost)
+  }
   /** Nothing is left to read. */
   isEmpty(what: string): void {
     this.one.list([BUFFER, 1])
