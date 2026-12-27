@@ -9,3 +9,8 @@ publish = false
 
 [dependencies]
 wasm-encoder = { version = "0.264.0", default-features = false }
+
+# Observe the generated compare-exchanges without adding hooks to the shipped module.
+[dev-dependencies]
+wasm-encoder = { version = "0.264.0", default-features = false, features = ["wasmparser"] }
+wasmparser = { version = "0.264.0", default-features = false, features = ["simd"] }

@@ -86,6 +86,10 @@ export interface Exchange {
     alone: 0 | 1,
   ): 0 | 1
   /** Merge a staged 16-byte vector after a file atomic, or a whole aligned stretch of
-   * 16..16384 bytes. Returns whether to publish the staged bytes. No host calls. */
+   * 16..16384 bytes. Returns whether to publish the staged bytes. No host calls.
+   * With twin zero it returns 0 at once and neither reads nor writes memory: the exchange
+   * before the atomic already brought the copy up to date under the same Busy.
+   * A new aligned u16, u32 or u64 appears in one piece, unless another thread of the
+   * program stores into the same number meanwhile. */
   merge(copy: number, twin: number, staged: number, bytes: number, alone: 0 | 1): 0 | 1
 }

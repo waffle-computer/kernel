@@ -163,23 +163,42 @@ function forgedList() {
   assert.equal(state.reads, 1)
 }
 
-// A deliberate overlap puts a second store exactly between the sample and the CAS.
-// The low half of the twin write changes byte eight of the copy. Byte nine still
-// needs the incoming value. No scheduler or timing assumption is involved.
-function collision() {
+// An atomic load on a read-only mapping has already refreshed the copy under Busy.
+function readOnlyAtomic() {
   const { data, own, loops } = machine(fileOf(4))
   const file = room + staged
+  data.fill(0x11, 0, 16)
+  data.fill(0x22, own, own + 16)
+  data.fill(0x33, file, file + 16)
+  const before = data.slice()
   for (const alone of [0, 1] as const) {
-    data.fill(0, own, own + 24)
-    data[file] = 17
-    data[file + 8] = 22
-    data[file + 9] = 23
-    assert.equal(loops.merge(own, own + 8, file, 16, alone), 0)
-    assert.equal(data[own + 8], alone ? 22 : 17)
-    assert.equal(data[own + 9], 23)
+    assert.equal(loops.merge(own, 0, file, 16, alone), 0, "no twin, no publication")
+    assert.deepEqual(data, before, "read-only merge must leave memory alone")
+    assert.equal(loops.merge(-1, 0, -1, 0, alone), 0, "no twin, no access")
   }
 }
 
+// Overlap the twin by one lane. Its low half injects a sibling's byte into the
+// high half of the copy after sampling and before the first compare-exchange.
+function collision() {
+  const { data, own, loops } = machine(fileOf(4))
+  const file = room + staged
+  const incoming = Uint8Array.of(11, 22, 33, 44, 55, 66, 77, 88)
+  for (const alone of [0, 1] as const) {
+    for (const byte of incoming.keys()) {
+      data.fill(0, own, own + 24)
+      data.fill(0, file, file + 8)
+      data[file + byte] = 0xaa
+      data.set(incoming, file + 8)
+      assert.equal(loops.merge(own, own + 8, file, 16, alone), 0)
+      const expected = incoming.slice()
+      if (!alone) expected[byte] = 0xaa
+      assert.deepEqual(data.slice(own + 8, own + 16), expected, "collision at byte " + byte)
+    }
+  }
+}
+
+readOnlyAtomic()
 kernelWrites()
 edges()
 selection()

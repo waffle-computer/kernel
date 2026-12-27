@@ -18,6 +18,7 @@ const BATCH: i32 = 1024;
 const FILE_NOTES: u64 = BATCH as u64 * 4;
 const STAGE: i32 = 16 * 1024;
 const VECTOR: i32 = 16;
+const WORD: i32 = VECTOR / 2;
 const _: () = assert!(FILE_NOTES + BATCH as u64 * 8 <= STAGE as u64);
 
 // Function indices, in link order. Guest code sees neither exports nor imports.
@@ -25,12 +26,13 @@ const READ_HOME: u32 = 0;
 const RAISE: u32 = 1;
 const MARK: u32 = 2;
 const WRITE: u32 = 3;
+/// Four functions, for 1, 2, 4 and 8 bytes. The one for a width is PUT + log2 of it.
 const PUT: u32 = 4;
-const DIFFERS: u32 = 5;
-const MERGE: u32 = 6;
-const PICK: u32 = 7;
-const EXCHANGE: u32 = 8;
-const NOTE: u32 = 9;
+const DIFFERS: u32 = 8;
+const MERGE: u32 = 9;
+const PICK: u32 = 10;
+const EXCHANGE: u32 = 11;
+const NOTE: u32 = 12;
 
 fn at(offset: u64) -> MemArg {
     MemArg {
@@ -70,8 +72,12 @@ fn module() -> Vec<u8> {
     let scan = [I32, I32, I32, I32, I32, I32, I64, I32];
     let mut part = scan.to_vec();
     part.push(I32);
+    let word = &[I32, I64, I64][..];
     for (index, params, result, name, body) in [
-        (PUT, &[I32, I64, I64][..], &[][..], None, merge::put()),
+        (PUT, word, &[][..], None, merge::put(1)),
+        (PUT + 1, word, &[], None, merge::put(2)),
+        (PUT + 2, word, &[], None, merge::put(4)),
+        (PUT + 3, word, &[], None, merge::put(WORD)),
         (DIFFERS, &[I32; 2], &[I32], None, merge::differs()),
         (MERGE, &[I32; 5], &[I32], Some("merge"), merge::bytes()),
         (PICK, &scan, &[I32], Some("pick"), pick::pieces()),
@@ -100,16 +106,5 @@ fn main() -> io::Result<()> {
     io::stdout().write_all(&module())
 }
 
-#[test]
-fn exchange_on_real_shared_memories() {
-    use std::process::{Command, Stdio};
-    let bytes = module();
-    println!("exchange module: {} bytes", bytes.len());
-    let mut test = Command::new("bun")
-        .arg("test.ts")
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap();
-    test.stdin.take().unwrap().write_all(&bytes).unwrap();
-    assert!(test.wait().unwrap().success());
-}
+#[cfg(test)]
+mod tests;

@@ -1,10 +1,10 @@
 //! A twin exists only on writable mappings. The first and last comparisons can skip
 //! unchanged ends when the file has no news. Only the merge samples decide what goes out.
-use super::{PIECE, PUT, VECTOR, at};
+use super::{PIECE, PUT, VECTOR, WORD, at};
 use wasm_encoder::{
     BlockType::Empty,
-    Function, InstructionSink,
-    ValType::{I32, I64, V128},
+    Function, InstructionSink, MemArg,
+    ValType::{I32, V128},
 };
 
 const OWN: u32 = 0;
@@ -17,69 +17,81 @@ const STORED: u32 = 6;
 const NOW: u32 = 7;
 const CHANGED: u32 = 8;
 
-/// The common case is one successful word CAS. On contention, try each unchanged
-/// byte once. A thread writing next door cannot keep the exchange spinning.
-pub fn put() -> Function {
+/// The common case is one successful CAS of eight bytes. When a store came between, only
+/// the half that failed is split, down to single bytes, and each part is tried once.
+/// An aligned number that no other thread stored into therefore arrives in one piece,
+/// and a thread writing next door cannot keep the exchange spinning.
+/// Called with a changed value, and with both values cut to `width` bytes.
+pub fn put(width: i32) -> Function {
     const ADDRESS: u32 = 0;
     const SAMPLED: u32 = 1;
     const AFTER: u32 = 2;
-    const THERE: u32 = 3;
-    const LEFT: u32 = 4;
-    let mut f = Function::new([(1, I64), (1, I32)]);
+    let place = MemArg {
+        align: width.trailing_zeros(),
+        ..at(0)
+    };
+    let mut f = Function::new([]);
     let c = &mut f.instructions();
-    c.local_get(ADDRESS)
-        .local_get(SAMPLED)
-        .local_get(AFTER)
-        .i64_atomic_rmw_cmpxchg(wasm_encoder::MemArg { align: 3, ..at(0) })
-        .local_tee(THERE)
-        .local_get(SAMPLED)
-        .i64_eq()
-        .if_(Empty)
-        .return_()
-        .end();
-    c.i32_const(8).local_set(LEFT).loop_(Empty);
-    c.local_get(THERE)
-        .local_get(SAMPLED)
-        .i64_xor()
-        .i32_wrap_i64()
-        .i32_extend8_s()
-        .i32_eqz();
-    c.local_get(SAMPLED)
-        .local_get(AFTER)
-        .i64_xor()
-        .i32_wrap_i64()
-        .i32_extend8_s()
-        .i32_eqz()
-        .i32_eqz();
-    c.i32_and().if_(Empty);
-    c.local_get(ADDRESS)
-        .local_get(SAMPLED)
-        .i32_wrap_i64()
-        .local_get(AFTER)
-        .i32_wrap_i64()
-        .i32_atomic_rmw8_cmpxchg_u(at(0))
-        .drop()
-        .end();
-    for word in [SAMPLED, AFTER, THERE] {
-        c.local_get(word).i64_const(8).i64_shr_u().local_set(word);
+    for word in [ADDRESS, SAMPLED, AFTER] {
+        c.local_get(word);
     }
-    c.local_get(ADDRESS)
-        .i32_const(1)
-        .i32_add()
-        .local_set(ADDRESS);
-    c.local_get(LEFT)
-        .i32_const(1)
-        .i32_sub()
-        .local_tee(LEFT)
-        .br_if(0)
-        .end()
-        .end();
+    match width {
+        8 => c.i64_atomic_rmw_cmpxchg(place),
+        4 => c.i64_atomic_rmw32_cmpxchg_u(place),
+        2 => c.i64_atomic_rmw16_cmpxchg_u(place),
+        _ => c.i64_atomic_rmw8_cmpxchg_u(place),
+    };
+    if width == 1 {
+        c.drop().end();
+        return f;
+    }
+    c.local_get(SAMPLED).i64_eq().if_(Empty).return_().end();
+    let half = width / 2;
+    let bits = i64::from(half) * 8;
+    for from in [0, half] {
+        let part = |c: &mut InstructionSink<'_>, word| {
+            c.local_get(word)
+                .i64_const(i64::from(from) * 8)
+                .i64_shr_u()
+                .i64_const((1 << bits) - 1)
+                .i64_and();
+        };
+        put_changed(c, half, from, [SAMPLED, AFTER], part);
+    }
+    c.end();
     f
+}
+
+/// `part` pushes the `width` bytes at `from` of one local, first what was sampled, then
+/// what comes after. Both callers have the address of the copy as their first argument.
+fn put_changed(
+    c: &mut InstructionSink<'_>,
+    width: i32,
+    from: i32,
+    [sampled, after]: [u32; 2],
+    part: impl Fn(&mut InstructionSink<'_>, u32),
+) {
+    part(c, sampled);
+    part(c, after);
+    c.i64_ne().if_(Empty).local_get(OWN);
+    if from != 0 {
+        c.i32_const(from).i32_add();
+    }
+    part(c, sampled);
+    part(c, after);
+    c.call(PUT + width.trailing_zeros()).end();
 }
 
 pub fn bytes() -> Function {
     let mut f = Function::new([(4, V128)]);
     let c = &mut f.instructions();
+    // A read-only mapping has nothing to send out, and its copy is already current.
+    c.local_get(TWIN)
+        .i32_eqz()
+        .if_(Empty)
+        .i32_const(0)
+        .return_()
+        .end();
     c.local_get(SIZE)
         .i32_const(1)
         .i32_sub()
@@ -125,7 +137,10 @@ pub fn bytes() -> Function {
         .v128_store(at(0))
         .else_();
     for lane in 0..=1 {
-        put_lane(c, lane);
+        let part = |c: &mut InstructionSink<'_>, vector| {
+            c.local_get(vector).i64x2_extract_lane(lane);
+        };
+        put_changed(c, WORD, i32::from(lane) * WORD, [MINE, NOW], part);
     }
     c.end().end();
     for ptr in [OWN, TWIN, FILE] {
@@ -139,25 +154,6 @@ pub fn bytes() -> Function {
         .end();
     c.local_get(STORED).v128_any_true().end();
     f
-}
-
-fn put_lane(c: &mut InstructionSink<'_>, lane: u8) {
-    c.local_get(MINE)
-        .i64x2_extract_lane(lane)
-        .local_get(NOW)
-        .i64x2_extract_lane(lane)
-        .i64_ne()
-        .if_(Empty);
-    c.local_get(OWN);
-    if lane != 0 {
-        c.i32_const(8).i32_add();
-    }
-    c.local_get(MINE)
-        .i64x2_extract_lane(lane)
-        .local_get(NOW)
-        .i64x2_extract_lane(lane)
-        .call(PUT)
-        .end();
 }
 
 /// Zero for no change. Otherwise two unsigned 16-bit offsets, first and past the last vector.
