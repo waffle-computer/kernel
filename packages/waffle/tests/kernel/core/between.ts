@@ -147,6 +147,7 @@ export function atEachStep(
   user: number,
   act: (other: Hand) => void,
   call: (step: number, position: (fd: number) => number) => void,
+  next?: (other: Hand) => void,
 ): string {
   const {
     kernel: { memory, words },
@@ -167,10 +168,16 @@ export function atEachStep(
     restore(live, before)
     other.with(newWorkerWith(theirs, memory, at, OTHER, tasks)).as(SPARE)
     let left = step
+    let pending: typeof next
     const world = newWorker(memory, at, WORKER, tasks, () => {
+      if (pending && words[lock] === 0) {
+        pending(other)
+        pending = undefined
+      }
       if (left-- !== 0 || words[lock] !== 0) return
       done++
       act(other)
+      pending = next
     })
     hand.with(world).as(user)
     call(step, position)
@@ -576,6 +583,49 @@ function readWhileReplaced(
   })
 }
 
+/** A close and the reuse of its row can straddle the check for a missing handle. */
+function coldWhileReused(how: keyof typeof reads, bad: string[]): string {
+  const h = new Hand(true)
+  const second = "/open/second"
+  const replacement = text(Kind.Foreign, LONG)
+  fill(h, PATH, LONG_TEXT)
+  fill(h, second, replacement)
+  fill(h, THIRD, text(Kind.Old, LONG))
+  h.chmod(THIRD, 0o666)
+  const own = h.open(PATH)
+  const theirs = h.open(second)
+  const original = h.world.kernel.file(h.task.slot, own)
+  const page = new ColdFile(h, PATH, 1)
+  const helper = secondThread(h)
+  let reused = 0
+  const replace = (other: Hand): void => {
+    if (other.world.by.dup(helper, theirs, own, true, false) !== own) throw new Error("dup2")
+  }
+  const reuse = (other: Hand): void => {
+    const fd = other.open(THIRD)
+    if (fd < 0) throw new Error("third open")
+    if (other.world.kernel.file(other.task.slot, fd) === original) reused++
+  }
+  const name = `${how} a cold file while its row is reused`
+  const check = (step: number, position: (fd: number) => number): void => {
+    const program = new Program(h)
+    program.onPark = () => page.answer()
+    program.list([BUFFER, LONG])
+    const errno = reads[how](program, own)
+    const got = program.bytes.subarray(BUFFER, BUFFER + (program.moved ?? 0))
+    const replaced = has(got, replacement)
+    if (errno !== 0 || !(replaced || has(got, LONG_TEXT)))
+      bad.push(`${name}, step ${step}: errno ${errno}, ${got.length} bytes`)
+    if (position(theirs) !== (replaced && how === "read" ? LONG : 0))
+      bad.push(`${name}, step ${step}: wrong position`)
+    if (tallies.at(-1)?.calls[`fd_${how}`]?.missed !== 0)
+      bad.push(`${name}, step ${step}: went to TypeScript`)
+  }
+  const result = atEachStep(name, h, OWN, replace, check, reuse)
+  if (!reused) bad.push(`${name}: no reuse`)
+  return result
+}
+
 /** A replacement can still be a regular file without giving the reader access to its bytes. */
 function preadWhileRestricted(pathOnly: boolean, wanted: number, bad: string[]): string {
   const kind = pathOnly ? "a name" : "a write-only file"
@@ -830,6 +880,7 @@ function seekTogether(bad: string[]): string {
 export function between(): PartResult {
   const bad: string[] = []
   const said = Object.entries(acts).map(([name, act]) => tryAct(name, act, bad))
+  said.push(coldWhileReused("read", bad), coldWhileReused("pread", bad))
   said.push(readWhileAppended(bad), readWhileWritten(bad))
   said.push(talkWhileReplaced("send", bad), talkWhileReplaced("recv", bad))
   for (const swap of swaps)
