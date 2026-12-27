@@ -1,11 +1,13 @@
 /** The files that a system begins with: a start makes the same ones whatever the core is written in, also after another start, or half of one. */
 import { afterAll, expect, test } from "bun:test"
+import { Open } from "../../../kernel/abi/wire.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import { installImage, installNow, SystemImage } from "../../../kernel/late/system-image.ts"
 import { PageFiles } from "../../../kernel/page/page-files.ts"
 import { Errno, isVfsErrnoError } from "../../../vfs/errno.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import {
+  Access,
   Files,
   Head,
   Kernel,
@@ -280,11 +282,16 @@ testInRust("what somebody writes to a former program after the look at it stays"
   const inRust = files.inRust!
   const look = inRust.look.bind(inRust)
   const bytes = text.encode("no program of the system")
+  // Nothing of the program itself, which nobody can bring here.
+  const replace = (path: string): void => {
+    const fd = system.open(path, { how: Open.TRUNC, access: Access.Write })
+    expect(system.writeTo(fd, bytes)).toBe(bytes.length)
+    expect(system.close(fd)).toBe(0)
+  }
   let looks = 0
   inRust.look = (path) => {
     const facts = look(path)
-    if (path === "/usr/bin/cat" && typeof facts === "object" && looks++ === 0)
-      expect(system.write(path, bytes)).toBe(bytes.length)
+    if (path === "/usr/bin/cat" && typeof facts === "object" && looks++ === 0) replace(path)
     return facts
   }
   await installImage(files, NEXT)
