@@ -8,7 +8,7 @@
  * And it may not sleep. A call that would have to is over at once, and the page makes it again later. When the call has done a
  * part by then, it answers that part instead, as a `write` does on Linux when a signal comes.
  *
- * While the page itself has the lock, it is TypeScript that makes every call. Rust would find the lock taken, and give it away to
+ * While the page itself has the lock, it must defer changes in Rust. Rust would find the lock taken, and give it away to
  * take it anew. Then somebody else could come between what the page has seen and what it does about that.
  */
 import { ofShared, ofWall } from "../../store/clock.ts"
@@ -268,7 +268,7 @@ export class PageCore {
 
   /** `onError` hears why there is no instance. The calls go to TypeScript then. `now` is the clock of the pauses. */
   constructor(
-    private readonly kernel: Kernel,
+    readonly kernel: Kernel,
     private readonly modules: CoreModules,
     private readonly onError: (error: unknown) => void,
     private readonly makeCore: () => RustCore = () => new RustCore(modules, kernel),
@@ -438,6 +438,10 @@ export class PageCore {
   /** For the page's `Kernel`, and for a call of many steps. Nobody keeps it for the next call. */
   get ready(): RustCore | undefined {
     return this.current()?.core
+  }
+  /** Terminal rings and notes need no lock. They can be used even while the page has it. */
+  get forNotes(): RustCore | undefined {
+    return (this.instance ?? this.start())?.core
   }
   private current(): Instance | undefined {
     if (this.kernel.mutex.held()) return undefined

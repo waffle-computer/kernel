@@ -59,8 +59,7 @@ function pageOf({ kernel: { memory, at }, core }: SuspendHost): {
   kernel.pageCore = inRust
   const files = new PageFiles(memory, at, new LastCalls(0), inRust?.files)
   watchesFor(kernel, files)
-  const { terminals } = addedTo(kernel)
-  return { files, screens: new Screens(inRust?.terminalsOf(terminals) ?? terminals) }
+  return { files, screens: new Screens(inRust?.terminals ?? addedTo(kernel).terminals) }
 }
 
 export class NewInBun implements Machine {

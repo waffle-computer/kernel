@@ -8,7 +8,9 @@ import { QuestionsInRust } from "./questions-in-rust.ts"
 import { SocketsInRust } from "./sockets-in-rust.ts"
 import { TerminalsInRust } from "./terminals-in-rust.ts"
 import { WatchesInRust } from "./watches-in-rust.ts"
-import type { Terminals } from "../core-ts/terminals/kernel/tty.ts"
+import { G } from "../core-ts/combined/kernel/layout.ts"
+
+const NO_NOTES = 0
 
 export class PageInRust extends PageCore {
   readonly files = new FilesInRust(this)
@@ -27,8 +29,13 @@ export class PageInRust extends PageCore {
   socketsOf(slot: number): SocketsInRust {
     return new SocketsInRust(this, slot)
   }
-  /** `inTypeScript` makes what can't be made here at the moment. */
-  terminalsOf(inTypeScript: Terminals): TerminalsInRust {
-    return new TerminalsInRust(this, inTypeScript)
+  readonly terminals = new TerminalsInRust(this)
+
+  constructor(...given: ConstructorParameters<typeof PageCore>) {
+    super(...given)
+    // A file call can also hold the lock while the page types. Its lock shares this callback.
+    this.kernel.mutex.onDropped = () => {
+      if (Atomics.load(this.kernel.words, G.Notes) !== NO_NOTES) this.terminals.serveNotes()
+    }
   }
 }
