@@ -1,3 +1,5 @@
+import { cloneByEngine } from "./engine-errors.ts"
+
 /** A port as the clone sees it. Only `ports.ts` implements it. */
 export abstract class TransferablePort extends EventTarget {
   /** Whether this object still holds its end of the channel. */
@@ -71,7 +73,7 @@ class Cloner {
     if (value instanceof Map) return this.cloneMap(value)
     if (value instanceof Set) return this.cloneSet(value)
     if (value instanceof TransferablePort) throw cloneError("A port must be in the transfer list")
-    if (this.isLeaf(value)) return this.remember(value, structuredClone(value))
+    if (this.isLeaf(value)) return this.remember(value, cloneByEngine(value))
     return this.cloneFields(value)
   }
 
