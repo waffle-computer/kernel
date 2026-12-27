@@ -1,6 +1,12 @@
 /** The files as a page uses them. Whoever has a page wait for them does it here, and so no longer than the end of its runtime allows. */
 import { BLOCK } from "../abi/calls.ts"
-import { Files, type FilesInRust, type KernelLayout, PAGE_OWNER, type PageFilesInRust } from "../core.ts"
+import {
+  Files,
+  type FilesInRust,
+  type KernelLayout,
+  PAGE_OWNER,
+  type PageFilesInRust,
+} from "../core.ts"
 import type { LastCalls } from "./own/last-calls.ts"
 
 export class PageFiles extends Files {
