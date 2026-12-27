@@ -1,13 +1,28 @@
 /** An open file below a folder: bytes at a position that its duplicates share, as with `dup`. */
 import { Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
 import { Whence } from "../../../abi/wire.ts"
-import { FileType, NO_PROGRAM, OpenFlag, StoreErrno, type StoreStat } from "../../../core.ts"
+import {
+  ActsAs,
+  FileType,
+  NO_PROGRAM,
+  OpenFlag,
+  StoreErrno,
+  type StoreStat,
+} from "../../../core.ts"
 import type { PageFiles } from "../../page-files.ts"
 import type { Saving } from "../files/saving.ts"
 import { failure, type Steps } from "../files/steps.ts"
-import { type Change, type Folder, isDirectory, type Look, UMASK } from "./folder.ts"
+import {
+  type Change,
+  type ChangeInRust,
+  type Folder,
+  isDirectory,
+  type Look,
+  UMASK,
+} from "./folder.ts"
 import type { Entry } from "./versions.ts"
 import { End } from "./walk.ts"
+import type { Walker } from "./walker.ts"
 import { ownBytes } from "../../../../core/own-bytes.ts"
 
 /** So much is read or written in one go, so that others get the lock in between. */
@@ -50,23 +65,36 @@ function admitted(order: OpenOrder): Look {
   }
 }
 
-/** Opens what a path names, or makes a file. Whoever calls closes the handle. */
-export async function openIn(folder: Folder, path: string, order: OpenOrder): Promise<Opening> {
+/** Opens what a path names, or makes a file. Whoever calls closes the handle. With Rust, process `slot` has it, if one is said. */
+export async function openIn(
+  folder: Folder,
+  path: string,
+  order: OpenOrder,
+  slot?: number,
+): Promise<Opening> {
   const { files, steps } = folder
   const { flags, mode = 0, mustBeNew, follow, empty } = order
   const bits = mode & ~UMASK
   let isNew = false
   let entry: Entry = { directoryIno: 0, name: "" }
-  const open: Change = ({ directory, directoryIno, isThere, name, step }) => {
+  /** What it is, and with which flags it opens. */
+  const plan = ({ directoryIno, isThere, name }: Walker): number => {
     isNew = !isThere
     entry = { directoryIno, name }
-    const making = isNew ? OpenFlag.CREAT | OpenFlag.EXCL : 0
-    return files.open(directory, step, flags | making | OpenFlag.NOFOLLOW, bits & Mode.CREATED)
+    return flags | OpenFlag.NOFOLLOW | (isNew ? OpenFlag.CREAT | OpenFlag.EXCL : 0)
   }
+  const open: Change = (walk) =>
+    files.open(walk.directory, walk.step, plan(walk), bits & Mode.CREATED)
+  const inRust: ChangeInRust = (rust, walk) =>
+    walk.again((name, asked) =>
+      rust.open(name, plan(walk), bits, { acts: ActsAs.File, ...asked }, slot),
+    )
   const end = follow && !mustBeNew ? End.FILE : End.ITSELF
-  const handle = await folder.at(path, end, admitted(order), open)
+  const handle = await folder.at(path, end, admitted(order), open, inRust)
+  // Rust gives a new file all of them.
+  const isBare = isNew && has(bits, Mode.REST) && !files.inRust
   try {
-    if (isNew && has(bits, Mode.REST)) await steps.step(path, () => files.chmodOpen(handle, bits))
+    if (isBare) await steps.step(path, () => files.chmodOpen(handle, bits))
     if (!isNew && empty) await steps.step(path, () => files.truncate(handle, 0))
   } catch (error) {
     await steps.attempt(() => files.close(handle))
@@ -219,8 +247,10 @@ export class OpenedFile {
     const source = files.sourceOf(row)
     if (!source) return 0
     const bytes = this.parts.imageBytes(source)
+    const { inRust } = files
+    if (!inRust) return files.fillContents(row, source, bytes)
     const filling = { row, file: files.identityOf(row), program: NO_PROGRAM, first }
-    return files.inRust?.fill(filling, { bytes, source }) ?? files.fillContents(row, source, bytes)
+    return inRust.sure(inRust.fill(filling, { bytes, source }))
   }
 
   seek(offset: bigint, whence: number): Promise<bigint> {
