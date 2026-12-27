@@ -316,6 +316,7 @@ export class SegmentLog {
     const wasFlushed = saved >= group || reader.later.seen > group
     if (!isHurt || wasFlushed) {
       apply(last)
+      reader.isOnlyHurt = isHurt && !reader.hasGap
       reader.hasGap ||= isHurt
       return reader
     }
@@ -348,6 +349,8 @@ export class Reader {
   here: Position
   /** Something is missing that was saved once: groups behind this place, or contents of the last one before it. */
   hasGap = false
+  /** That is so only because of those contents. As far as this log tells, no group is missing. */
+  isOnlyHurt = false
   later: Later = { groups: [], segments: new Set(), seen: 0 }
   /** See `Search`. */
   unsure: readonly number[] = []
@@ -556,15 +559,23 @@ function highestIn(file: DiskFile, id: LogId, segment: number): number {
  */
 export const hasGroupAbove = (file: DiskFile, number: number): boolean =>
   hasChunkAbove(file, number, PAGE) || hasChunkAbove(file, number, SEGMENT)
+/**
+ * Has this volume's log been begun anew after group `number`, see `startOver`? The old log doesn't lead there. Throws `Unreadable`
+ * when nobody can tell.
+ */
+export const hasNewLog = (file: DiskFile, [volume]: LogId, number: number): boolean =>
+  hasChunkAbove(file, number, PAGE, volume)
 
-/** Only the first `bytes` of each segment. */
-function hasChunkAbove(file: DiskFile, number: number, bytes: number): boolean {
+/** Only the first `bytes` of each segment. The first segment has the root records, and never a log. */
+function hasChunkAbove(file: DiskFile, number: number, bytes: number, volume?: number): boolean {
   const words = new Int32Array(bytes / 4)
-  for (let at = 0; at < file.getSize(); at += SEGMENT) {
+  for (let at = SEGMENT; at < file.getSize(); at += SEGMENT) {
     readAt(file, new Uint8Array(words.buffer), at)
-    for (let chunk = 0; chunk < words.length; chunk += PAGE_WORDS)
-      if (words[chunk + Chunk.MAGIC] === CHUNK_MAGIC && words[chunk + Chunk.GROUP]! > number)
-        return true
+    for (let chunk = 0; chunk < words.length; chunk += PAGE_WORDS) {
+      const isAsked = volume === undefined || words[chunk + Chunk.VOLUME] === volume
+      const isOne = words[chunk + Chunk.MAGIC] === CHUNK_MAGIC && isAsked
+      if (isOne && words[chunk + Chunk.GROUP]! > number) return true
+    }
   }
   return false
 }

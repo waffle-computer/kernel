@@ -542,8 +542,8 @@ files and nodes of the tree of names, or a part of the log.
   read. A tab that somebody looks at makes them ahead, once no program has read from the disk for 100 ms. Its
   first save then has one flush, like any other. A tab that opens in the background makes none until somebody
   looks at it. Only the first save itself makes them after a loss, when the two records name different trees, or
-  when this tab is the first to find that a part of the last save can't be read. In that last case it writes a
-  root record first, which says that the last save counts, and nothing else until that record can't be undone.
+  when this tab is the first to find that a part of the last save can't be read. In that last case it writes
+  both root records first, which say that the last save counts, and nothing else until they can't be undone.
 - **A checksum** covers every block, also those of files. A read of a damaged block fails with `EIO`.
 
 Whoever changes a volume writes a random number of its own into the record first. A hidden page that gave
