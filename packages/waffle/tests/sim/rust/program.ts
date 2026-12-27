@@ -105,6 +105,8 @@ export class ProgramInRust {
   private readonly calls: ProgramExports
   /** The thread may still have the open file of its call, or a note that it waits for a lock. */
   private isKept = false
+  /** A step of the write has waited, so the next one goes on with the same call. */
+  private hasWaited = false
   constructor(
     private readonly kernel: Kernel,
     private readonly slot: number,
@@ -158,6 +160,7 @@ export class ProgramInRust {
       untilWoken(this.kernel, this.slot)
       this.woken()
       this.isKept = true
+      this.hasWaited = true
       now |= Step.AGAIN
     }
   }
@@ -216,11 +219,12 @@ export class ProgramInRust {
     // When the stage is full, the core hears of all that is still to come.
     const wanted = left.length === core.stage.length ? bytes.length - sent : left.length
     const how = sent > 0 ? length | Step.LATER : length
+    this.hasWaited = false
     if (wanted > left.length) {
       const gone = this.throughBlock(fd, bytes.subarray(sent), how)
       if (gone !== 0) return gone
     }
-    return this.step(how, (now) => {
+    return this.step(this.hasWaited ? how | Step.AGAIN : how, (now) => {
       core.stage.set(left)
       return calls.write(caller, fd, AT_POSITION, wanted, now)
     })
@@ -234,7 +238,7 @@ export class ProgramInRust {
     new Uint8Array(kernel.words.buffer, place, room).set(bytes.subarray(0, room))
     const gone = this.onceFree(() => calls.finish_write(caller, fd, block, room, Step.AGAIN))
     if (gone > 0) return room
-    if (!this.hasBegun && (how & Step.LATER) === 0) kernel.releaseFiles(this.slot)
+    if (!this.hasWaited && (how & Step.LATER) === 0) kernel.releaseFiles(this.slot)
     return 0
   }
   endWrite(): void {

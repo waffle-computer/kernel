@@ -203,5 +203,11 @@ export const pipeSearchesOfRust = (suite: ThreadSuite<PipePlan>) => ({
     plan: { ...copying, pageReads: false },
   }),
   "every-stop-of-a-write-through-a-block": overtakingOf(suite, IN_VAIN, writeThroughABlock),
+  "every-end-of-a-write-through-a-block": everyEndOf(suite, {
+    plans: [{ ...filling, ends: LONG }],
+    mortal: LONG,
+    first: LONG,
+    reaches: [PipeMoment.UNDONE],
+  }),
 })
 export const pipeSearches = pipeSearchesOf(pipe)
