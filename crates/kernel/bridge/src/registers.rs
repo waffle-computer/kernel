@@ -398,7 +398,12 @@ pub fn wait(kind: i32, id: i32, how: i32) -> (Reply, i32, u32, u64) {
             options(nostack),
         )
     };
-    (Reply::with(Answer::from_number(answer), pid), status, uid, time)
+    (
+        Reply::with(Answer::from_number(answer), pid),
+        status,
+        uid,
+        time,
+    )
 }
 /// What the limit was, the soft one and the hard one. They mean nothing when the answer is an error. `to` is what it becomes, if it
 /// is to change.
