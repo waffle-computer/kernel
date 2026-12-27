@@ -17,9 +17,33 @@ import { loseDisk } from "../../../packages/waffle/kernel/core-ts/files/src/shar
 import { Network } from "../../../packages/waffle/kernel/core-ts/terminals/kernel/rows.ts"
 import type { RustCore } from "../../../packages/waffle/kernel/core/core.ts"
 import { Hand } from "./cases.ts"
-import { copyInto, copyOf, differences, restore, type Tables, tablesOf } from "../../../packages/waffle/tests/kernel/compared-tables.ts"
-import { closeAlone, closeOrphans, openAlone, orphansOf, putDown } from "../../../packages/waffle/tests/kernel/in-typescript.ts"
-import { allWritten, answering, AT_CWD, broken, clock, LONG, newWorker, OTHER, WORKER, type World } from "./world.ts"
+import {
+  copyInto,
+  copyOf,
+  differences,
+  restore,
+  type Tables,
+  tablesOf,
+} from "../../../packages/waffle/tests/kernel/compared-tables.ts"
+import {
+  closeAlone,
+  closeOrphans,
+  openAlone,
+  orphansOf,
+  putDown,
+} from "../../../packages/waffle/tests/kernel/in-typescript.ts"
+import {
+  allWritten,
+  answering,
+  AT_CWD,
+  broken,
+  clock,
+  LONG,
+  newWorker,
+  OTHER,
+  WORKER,
+  type World,
+} from "./world.ts"
 
 class Stopped extends Error {}
 /** What becomes of the Worker whose call is cut off. */
@@ -114,8 +138,7 @@ const stops: Readonly<Record<string, Stop>> = {
   "make a link": { call: (h) => h.world.by.symlink(h.task, LONG, AT_CWD, "/open/link") },
   "remove a link": { call: (h) => h.world.by.unlink(h.task, AT_CWD, "/l1"), several: true },
   "give a file another name": {
-    call: (h) =>
-      h.world.by.link(h.task, AT_CWD, "/home/u/file", false, AT_CWD, `/open/${LONG}2`),
+    call: (h) => h.world.by.link(h.task, AT_CWD, "/home/u/file", false, AT_CWD, `/open/${LONG}2`),
   },
   "remove a file": {
     call: (h) => h.world.by.unlink(h.task, AT_CWD, "/home/u/file"),
@@ -272,8 +295,9 @@ export const repair = {
 /** As the page does when the disk Worker is gone. */
 export function endDisk({ files, kernel }: World): void {
   loseDisk(files.w, files.at, DISK_OWNER + 1)
+  const core = kernel.core as RustCore | undefined
+  if (core) return core.loseDisk()
   while (files.freeHeld(DISK_OWNER));
-  ;(kernel.core as RustCore | undefined)?.loseDisk()
 }
 /** What the disk Worker has to save. */
 const isListed = (now: Tables, before: Tables): boolean =>

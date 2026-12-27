@@ -2,14 +2,13 @@
  * Pages of a file, and those of its map, leave memory and come back from the disk, while programs make the file shorter or write to it.
  * `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/disk-pages.ts [CASE...]`
  */
-import type { PagesInRust } from "../../../kernel/core/disk-pages.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import { NO_CUT } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { DIRECT_PAGES, Head, InodeField, PAGE_WORDS, PageField } from "../core.ts"
-import { cacheOf, stopClock } from "../world.ts"
+import { stopClock } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { atOnce, CREATE, isLeftOutIn, isSaved, PAGE, Volume } from "./disk-volume.ts"
+import { atOnce, CREATE, isLeftOutIn, isSaved, PAGE, pagesOf, Volume } from "./disk-volume.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, runCases } from "./findings.ts"
 import { bytesOf, fillAt, mkdir, parking, readAt, resize } from "./programs.ts"
@@ -121,15 +120,6 @@ class Reads {
   }
 }
 
-/** The pages of a file that are in memory, in their order in the file. Those of its map are not among them. */
-function pagesOf({ h }: Volume, path: string): number[] {
-  const { store, at } = h.world
-  const row = at.inode + h.world.rowOf(path) * InodeField.WORDS
-  const names = at.page + store[row + InodeField.INDIRECT]! * PAGE_WORDS
-  const direct = Array.from({ length: DIRECT_PAGES }, (_, i) => store[row + InodeField.DIRECT + i]!)
-  return direct.concat(Array.from(store.subarray(names, names + PAGES))).filter((page) => page > 0)
-}
-
 const cases: Cases = {
   "a page that is cut off while it is read does not come back"(f) {
     const file = new Mapped(f)
@@ -199,9 +189,9 @@ const cases: Cases = {
     f.equal("the last page", file.read(2), 1 + ((2 * PAGE) % 251))
     file.isSaved()
   },
-  "pages of a file in memory are only named, and leave once somebody has kept their bytes"(f) {
+  "pages of a file in memory are named once each, and only those that can leave"(f) {
     const { volume } = new Mapped(f)
-    const { h, core, disk, at } = volume
+    const { h, core, at } = volume
     const path = "/memory/file"
     const pages = SIZE / PAGE
     mkdir(h, "/memory")
@@ -216,8 +206,12 @@ const cases: Cases = {
     f.equal("pages of the file", its.length, pages)
 
     const last = h.head(Head.PAGE_HIGH) - 1
-    const named = (hand: number, most: number, enough = at.pages): number[] =>
-      Array.from(core.letPagesGo(hand, most, enough).aside)
+    const named = (hand: number, most: number, enough = at.pages): number[] => {
+      const { aside } = core.letPagesGo(hand, most, enough)
+      // Nobody has kept their bytes, so they stay.
+      core.settleAside(new Int32Array(aside.length))
+      return Array.from(aside)
+    }
     const others = its.filter((page) => page !== used)
     f.equal("all but the one that was read", named(0, last).join(), others.join())
     f.equal("that one too, the next time", named(0, last).join(), its.join())
@@ -227,16 +221,6 @@ const cases: Cases = {
     const hand = first.at(-1)!
     f.equal("those behind them", named(hand, last - hand).join(), its.slice(PAGES).join())
     f.equal("free pages", h.head(Head.PAGES_LEFT), free)
-    f.isWhole(h)
-
-    cacheOf<PagesInRust>(disk).letGo(0, last, at.pages)
-    f.equal("pages of the file that have stayed", pagesOf(volume, path).join(), "")
-    f.equal("free pages afterwards", h.head(Head.PAGES_LEFT), free + pages)
-    f.equal("the read", readAt(h, fd, 0, SIZE), 0)
-    const bytes = bytesOf(h)
-    f.equal("how many bytes", bytes.length, SIZE)
-    const wrong = bytes.findIndex((byte, i) => byte !== 1 + (i % 251))
-    f.equal("the first wrong byte", wrong, -1)
     f.isWhole(h)
   },
 }

@@ -6,7 +6,16 @@ import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
-import { DISK_OWNER, Head, Kernel, type KernelLayout, LockTaken } from "../core.ts"
+import {
+  DIRECT_PAGES,
+  DISK_OWNER,
+  Head,
+  InodeField,
+  Kernel,
+  type KernelLayout,
+  LockTaken,
+  PAGE_WORDS,
+} from "../core.ts"
 import { StillWaits } from "../still-waits.ts"
 import { type Tables, tablesOf } from "../compared-tables.ts"
 import { LONG, newProgramMemory, newWorkerWith, OTHER, worldOn } from "../world.ts"
@@ -178,6 +187,19 @@ export class Volume {
       rename(h, to, from)
     }
   }
+}
+
+/** The pages of a file that are in memory, in their order in the file. Those of its map are not among them. */
+export function pagesOf({ h }: Volume, path: string): number[] {
+  const { store, at } = h.world
+  const row = at.inode + h.world.rowOf(path) * InodeField.WORDS
+  const direct = store.subarray(row + InodeField.DIRECT, row + InodeField.DIRECT + DIRECT_PAGES)
+  const map = store[row + InodeField.INDIRECT]!
+  const names = at.page + map * PAGE_WORDS
+  const mapped = map > 0 ? store.subarray(names, names + PAGE_WORDS) : []
+  return Array.from(direct)
+    .concat(Array.from(mapped))
+    .filter((page) => page > 0)
 }
 
 /** The build that a page gets tells no steps, and only one build tells its loads too. */
