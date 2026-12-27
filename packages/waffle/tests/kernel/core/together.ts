@@ -36,6 +36,8 @@ import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import { correctBlocks } from "../blocks.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import {
+  DIRECT_PAGES,
+  Errno,
   F,
   FILE_BASE,
   FileKind,
@@ -50,6 +52,7 @@ import {
   MaskChange,
   NONE,
   P,
+  PAGE as FILE_PAGE,
   PAGE_WORDS,
   PIPE_BUF,
   PROC_BASE,
@@ -308,8 +311,13 @@ function takeHalfOpen(words: Int32Array, { task, place, busy, doing, said }: Run
 const TIMES_AT: Partial<Record<Name, number>> = { stat: 4, fstat: 1 }
 const TIMES = [40, 48, 56] as const
 const NS_PER_MS = 1_000_000n
-/** A call that waits for names takes the time again, and that one is later. So where only one side waits, milliseconds agree. */
-function roundTimes({ place, args }: Runner, name: Name): void {
+/** And where the length and the blocks are. */
+const [LENGTH, BLOCKS] = [32, 80] as const
+/**
+ * Where names are on disk on one side only. A call that waits for them takes the time again, and that one is later, so only the
+ * milliseconds agree. And while the map of a file is on disk, it counts as if it had no holes.
+ */
+function levelStat({ place, args }: Runner, name: Name): void {
   const argument = TIMES_AT[name]
   if (argument === undefined) return
   const memory = new DataView(place.memory!.buffer, args[argument])
@@ -317,6 +325,8 @@ function roundTimes({ place, args }: Runner, name: Name): void {
     const time = memory.getBigInt64(at, true)
     memory.setBigInt64(at, time - (time % NS_PER_MS), true)
   }
+  if (memory.getBigInt64(LENGTH, true) > DIRECT_PAGES * FILE_PAGE)
+    memory.setBigInt64(BLOCKS, 0n, true)
 }
 
 const SLASH = 0x2f
@@ -346,32 +356,42 @@ const PATHS_OF: Readonly<
   readlink: [[1, 0]],
   truncate: [[1, 0]],
 }
-/** The open directories that a call is given and doesn't need, because its path starts at the root. As in the tables, one more than their rows. */
+/**
+ * The open directories that a call is given and doesn't need, because its path starts at the root, and no other path of it starts
+ * there. As in the tables, one more than their rows.
+ */
 function needlessIn(
   { task, place, worker: { kernel } }: Runner,
   name: Name,
   args: readonly number[],
 ): number[] {
   const bytes = new Uint8Array(place.memory!.buffer)
-  return (PATHS_OF[name] ?? [])
-    .filter(([path]) => bytes[args[path]!] === SLASH)
-    .map(([, from]) =>
-      from === undefined || args[from] === AT_CWD
-        ? kernel.proc(task.home, P.Cwd)
-        : kernel.file(task.slot, args[from]!) + 1,
-    )
+  const startOf = (from: number | undefined): number =>
+    from === undefined || args[from] === AT_CWD
+      ? kernel.proc(task.home, P.Cwd)
+      : kernel.file(task.slot, args[from]!) + 1
+  const starts = PATHS_OF[name] ?? []
+  const [needed, needless] = [false, true].map((isWhole) =>
+    starts
+      .filter(([path]) => (bytes[args[path]!] === SLASH) === isWhole)
+      .map(([, from]) => startOf(from)),
+  ) as [number[], number[]]
+  return needless.filter((file) => !needed.includes(file))
 }
-/** A call that waits may keep those too: Rust always does, and TypeScript only for an `open`. Both keep what the call needs. */
+/**
+ * A call that waits may keep those too: Rust always does, and TypeScript only for an `open`. Both keep what the call needs, but Rust
+ * keeps it twice when both paths start there.
+ */
 function dropNeedless(words: Int32Array, { task, needless }: Runner): void {
   const row = PROC_BASE + task.slot * P.WORDS
-  const kept = [words[row + P.Uses]!, words[row + P.UsesToo]!].filter((word) => word !== 0)
-  for (const word of needless) {
-    const at = kept.indexOf(word)
+  const kept: number[] = []
+  for (const word of [words[row + P.Uses]!, words[row + P.UsesToo]!]) {
+    if (word === 0) continue
     const refs = FILE_BASE + (word - 1) * F.WORDS + F.Refs
     // When nobody else has it any more, only one of the two may have closed it, and that shows.
-    if (at < 0 || words[refs]! < 2) continue
-    kept.splice(at, 1)
-    words[refs]!--
+    const isDropped = (needless.includes(word) || kept.includes(word)) && words[refs]! >= 2
+    if (isDropped) words[refs]!--
+    else kept.push(word)
   }
   words[row + P.Uses] = kept[0] ?? 0
   words[row + P.UsesToo] = kept[1] ?? 0
@@ -586,7 +606,7 @@ export class Side {
       runner.busy = false
       this.hasSentLate ||= runner.hasWaited && SENDS.has(name)
       runner.said = anyErrno && Number(said) > 0 ? "an errno" : said
-      if (this.habits.namesAreAway && said === "0") roundTimes(runner, name)
+      if (this.habits.namesAreAway && said === "0") levelStat(runner, name)
     }
     const isOver = kernel.core !== undefined || !COMES_BACK_AT_ONCE.has(name)
     const call = runner.calls[name](...(given as number[]))
@@ -1495,6 +1515,17 @@ function firstDifference(one: Place, two: Place): string | undefined {
   const [left, right] = [a, b].map((words) => words[at]!.toString(16))
   return `at ${at * Int32Array.BYTES_PER_ELEMENT}: ${left} and ${right}`
 }
+/**
+ * On a full disk both wait for a save. When that fails, Rust says why, and TypeScript looks at everything again first, so it may
+ * tell what has changed meanwhile.
+ */
+function levelFull([one, two]: readonly [Side, Side]): void {
+  for (const [slot, { said, hasWaited }] of two.runners) {
+    const other = one.runners.get(slot)
+    const isFull = hasWaited && other?.hasWaited === true && said === String(Errno.NOSPC)
+    if (isFull && Number(other.said) > 0) other.said = said
+  }
+}
 function compareSteps(
   sides: readonly [Side, Side],
   before: readonly (readonly number[])[],
@@ -1503,6 +1534,7 @@ function compareSteps(
 ): string[] {
   const [one, two] = sides
   const wrong = sides.flatMap(({ name, wrong }) => wrong.map((text) => `${name}: ${text}`))
+  if (one.habits.isDurable) levelFull(sides)
   const [a, b] = sides.map((side) =>
     Array.from(
       side.runners,

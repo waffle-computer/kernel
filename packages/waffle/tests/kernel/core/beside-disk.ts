@@ -9,6 +9,7 @@ import { openVolume } from "../../../store/disk/volume.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import {
+  AskField,
   DentryField,
   INLINE_NAME_WORDS,
   NAME_LENGTH,
@@ -243,9 +244,9 @@ class Disk implements Neighbour {
     // It is a number of changes too, and only says whether there was one since.
     store[Head.FULL_AT] = Number(store[Head.FULL_AT] === this.side.tables.store[Head.CHANGES])
     clearSaved(tables)
-    // What the disk has answered was for a call that is over by now.
+    // What the disk has answered was for a call that is over by now, whether that has taken the answer or not.
     for (let row = Head.LOADS; row < at.undo; row += LoadField.WORDS)
-      if (store[row + LoadField.STATE] === LoadState.DONE) store.fill(0, row, row + LoadField.WORDS)
+      if (store[row + LoadField.STATE] !== LoadState.ASKED) store.fill(0, row, row + AskField.STATE)
   }
   save(): number {
     done.saves++
@@ -267,6 +268,8 @@ class Disk implements Neighbour {
         if (side.runners.has(slot)) made.push(Promise.resolve(step.run(side)))
       }
     }
+    // On a full disk a call may wait for the next save, and one that waits for names first would come too late for this one.
+    if (this.isFull && side.habits.namesAreAway) this.bringNames()
     this.inTheMiddle = { left, act }
     let said = 0
     // The disk Worker puts something down only when nobody waits for a save.

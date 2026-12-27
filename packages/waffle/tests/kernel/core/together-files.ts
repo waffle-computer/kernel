@@ -1,12 +1,12 @@
 /** Random programs that work with files and names, for `together.ts`. */
-import { Stat } from "../../../kernel/abi/calls.ts"
+import { BLOCK, Stat } from "../../../kernel/abi/calls.ts"
 import { FdFlag, Open, SetTime, Whence } from "../../../kernel/abi/wire.ts"
 import { type Room, RoomKind, roomOf } from "../../../kernel/core-ts/files/src/shared/disk-state.ts"
 import { FIRST_VOLUME } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { FileType } from "../../../kernel/core-ts/files/src/store.ts"
 import { FILE_PATH_ONLY, isStored } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { F, FOLLOW, P, STAT_BYTES } from "../core.ts"
-import { AT_CWD, LONG } from "../world.ts"
+import { F, FOLLOW, P, STAT_BYTES, type Task } from "../core.ts"
+import { AT_CWD, LONG, type World } from "../world.ts"
 import type { Dice } from "./dice.ts"
 import {
   BUFFER,
@@ -171,18 +171,48 @@ function call(
 /** Of a text that is empty and a descriptor that is not open, Rust tells the first, as Linux does, and TypeScript the second. */
 const directoryFor = ({ directory }: Now, ...texts: readonly string[]): number =>
   texts.includes("") ? AT_CWD : directory
-const isEmpty = ({ runners }: Side, { slot, directory, path }: Now, follows: boolean): boolean => {
+/**
+ * Which of two calls both systems make. What the first of them sees says it for the other one too, because the names that it takes to
+ * see that may be on disk in only one of them. The other one looks as well, because that may bring names.
+ */
+function either(step: Step, other: Step, may: (at: Side) => boolean): Step {
+  let isFirst: boolean | undefined
+  const run = (at: Side): ReturnType<Step["run"]> => {
+    const says = may(at)
+    isFirst ??= says
+    return (isFirst ? step : other).run(at)
+  }
+  return { ...step, run }
+}
+/** Where only one side has names on disk, a look that no program makes doesn't ask for them. It is over with `BLOCK` like one that does. */
+const ASKS_NOTHING = { load: () => BLOCK, names: () => BLOCK, room: () => BLOCK } as const
+function look(
+  { runners, habits }: Side,
+  { slot }: Now,
+  see: (calls: World["calls"], task: Task) => number,
+): number {
   const { worker, task } = runners.get(slot)!
+  const { calls, files } = worker
+  const { loader } = files
+  if (habits.namesAreAway) files.loader = ASKS_NOTHING
+  const said = see(calls, task)
+  files.loader = loader
+  calls.letGo(task, 0)
+  return said
+}
+const isEmpty = (side: Side, now: Now, follows: boolean): boolean => {
+  const { directory, path } = now
   const found = new Stat()
-  const errno = worker.calls.letGo(task, worker.calls.stat(task, directory, path, follows, found))
-  return errno === 0 && found.size === 0
+  const errno = look(side, now, (calls, task) => calls.stat(task, directory, path, follows, found))
+  return errno === BLOCK || (errno === 0 && found.size === 0)
 }
 /** Rust gives a directory another one above it only for somebody who may write to it, as Linux does. TypeScript doesn't ask. */
-const mayMove = ({ runners }: Side, { slot }: Now, directory: number, path: string): boolean => {
-  const { worker, task } = runners.get(slot)!
+const mayMove = (side: Side, now: Now, directory: number, path: string): boolean => {
+  const { worker, task } = side.runners.get(now.slot)!
   const uid = worker.kernel.proc(task.home, P.Uid)
   const found = new Stat()
-  const errno = worker.calls.letGo(task, worker.calls.stat(task, directory, path, false, found))
+  const errno = look(side, now, (calls) => calls.stat(task, directory, path, false, found))
+  if (errno === BLOCK) return false
   const needed = found.uid === uid ? 0o200 : 0o022
   return errno !== 0 || uid === 0 || found.type !== FileType.DIR || (found.mode & needed) === needed
 }
@@ -220,7 +250,7 @@ const open: Make = (now) => {
   if ((flags & Open.TRUNC) === 0) return step
   // Rust gives an empty file new times when a program empties it, as Linux does. TypeScript doesn't.
   const without = openWith(flags & ~Open.TRUNC)
-  return { ...step, run: (at) => (isEmpty(at, now, follows !== 0) ? without : step).run(at) }
+  return either(step, without, (at) => !isEmpty(at, now, follows !== 0))
 }
 const stat: Make = (now) => {
   const { dice, directory, path } = now
@@ -271,10 +301,8 @@ const hasRoom = ({ runners }: Side, { slot, fd }: Now, place = 0): boolean => {
  * that takes the place of another one also counts beside that one until the write is over, so the new pages of the same write find less
  * room. So one byte is written there. `repaired.ts` has both.
  */
-const withRoom = (step: Step, one: Step, now: Now, place?: number): Step => ({
-  ...step,
-  run: (at) => (hasRoom(at, now, place) ? step : one).run(at),
-})
+const withRoom = (step: Step, one: Step, now: Now, place?: number): Step =>
+  either(step, one, (at) => hasRoom(at, now, place))
 const onlyOne =
   (fill: Fill): Fill =>
   (bytes, view) => {
@@ -299,10 +327,8 @@ function moveAt(now: Now, name: "pread" | "pwrite"): Step {
 /** Rust refuses these for a name that is open and for nothing, as Linux does. TypeScript works on the file behind the name. */
 const withFile =
   (make: Make, may = hasFile): Make =>
-  (now) => {
-    const [step, other] = [make(now), stat(now)]
-    return { ...step, run: (at) => (may(at, now) ? step : other).run(at) }
-  }
+  (now) =>
+    either(make(now), stat(now), (at) => may(at, now))
 const hasFile = ({ runners }: Side, { slot, fd }: Now): boolean => {
   const { worker, task } = runners.get(slot)!
   const { kernel } = worker
@@ -320,13 +346,18 @@ const truncate: Make = (now) => {
   const args = [directoryFor(now, path), PATH, path.length, dice.of(PLACES)]
   return call(now, "truncate", args, path, putText(path))
 }
-/** In a directory that is gone Rust lists nothing, as Linux, and TypeScript the directory itself and the one above. `file-rules.ts` has that. */
+/**
+ * In a directory that is gone Rust lists nothing, as Linux, and TypeScript the directory itself and the one above. `file-rules.ts` has
+ * that. The terminal has the same number in Rust as in `stat`, for which `terminal-names.ts` has a case.
+ */
 const mayList = (side: Side, now: Now): boolean => {
-  const { worker, task } = side.runners.get(now.slot)!
+  if (!hasFile(side, now)) return false
   const found = new Stat()
-  const errno = worker.calls.letGo(task, worker.calls.fstat(task, now.fd, found))
-  const isGone = errno === 0 && found.type === FileType.DIR && found.nlink === 0
-  return hasFile(side, now) && !isGone
+  const errno = look(side, now, (calls, task) => calls.fstat(task, now.fd, found))
+  if (errno !== 0 || found.type !== FileType.DIR) return true
+  if (found.nlink === 0) return false
+  const said = look(side, now, (calls, task) => calls.stat(task, now.fd, "tty", false, found))
+  return said !== 0 && said !== BLOCK
 }
 /** From some name on, into some room. */
 const readdir: Make = (now) => {
@@ -406,9 +437,8 @@ const withTwoPaths =
     const args = [[directory], flags, [OTHER, from.length], to].flat()
     const step = call(now, name, args, `${from}, ${path}`, putTexts(path, from))
     if (isLink) return step
-    const other = stat(now)
     const move = withAnyErrno(step, now.slot)
-    return { ...move, run: (at) => (mayMove(at, now, directory, from) ? move : other).run(at) }
+    return either(move, stat(now), (at) => mayMove(at, now, directory, from))
   }
 const chdir: Make = (now) =>
   call(now, "chdir", [PATH, now.path.length], now.path, putText(now.path))
