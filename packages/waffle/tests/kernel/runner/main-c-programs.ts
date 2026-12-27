@@ -70,6 +70,12 @@ const LIBC_MORE: Readonly<Record<string, More>> = {
   "stdio-dup-exit": { match: "before-exit" },
   "stdio-dup-abort": { match: "before-abort", status: ABORTED },
 }
+/**
+ * These tests use the last two Wasm pages as scratch. Reserve them after the stack and static
+ * data because this runner uses a larger stack than the library's test/CMakeLists.txt.
+ */
+const MEMORY_END = new Set(["memchr", "memcmp", "strchrnul", "stpcpy", "strlen", "strrchr"])
+const SCRATCH_PAGES = "-Wl,--initial-heap=131072"
 /** Programs of the Open POSIX Test Suite without threads. */
 const SINGLE = /^posix-sem-(?!unlink-[79]-1)/
 
@@ -115,12 +121,14 @@ async function ofLibc(): Promise<MainProgram[]> {
     .filter((name) => !NOT_OURS.test(name))
     .map((name) => {
       const source = join(tests, `${name}.c`)
+      const flags = [`-I${common}`]
+      if (MEMORY_END.has(name)) flags.push(SCRATCH_PAGES)
       const guest = {
         // One of them is `sleep.c`, and there is a released `sleep`.
         name: `${Group.Libc}.${name}`,
         source,
         support,
-        flags: [`-I${common}`],
+        flags,
         isThreaded: isThreaded(readFileSync(source, "utf8")),
       }
       return program(Group.Libc, guest, { name: `${Group.Libc}/${name}`, ...LIBC_MORE[name] })
