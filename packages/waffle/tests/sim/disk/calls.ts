@@ -24,7 +24,7 @@ export interface Save {
 }
 
 /** Calls for files whose contents are not in the volume. */
-export interface LateCalls {
+interface LateCalls {
   /** A program of the system image. `hash` stands for its contents. */
   install(path: string, hash: Int32Array, size: number): number
   /** A new file whose contents come later. */
