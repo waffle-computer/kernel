@@ -30,9 +30,9 @@ export function screens(): Screens {
     system.kernel,
     system.files,
     watchesFor(system.kernel, system.files),
+    system.core?.watches,
   )
-  const { terminals } = addedTo(system.kernel)
-  known = new Screens(system.core?.terminalsOf(terminals) ?? terminals)
+  known = new Screens(system.core?.terminals ?? addedTo(system.kernel).terminals)
   named.set(known, addNameFiles(new AsRoot(system.files)))
   screensOf.set(system, known)
   return known

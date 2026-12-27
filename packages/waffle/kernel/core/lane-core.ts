@@ -48,7 +48,7 @@ import { type Imports, offeredBy, type RustCore } from "./core.ts"
 import { handles } from "./handling.ts"
 import { Answer } from "./shared-numbers.ts"
 import { laneRoomOf } from "./tables.ts"
-import { seeToAlarm } from "./waits.ts"
+import { handlerCheck, seeToAlarm } from "./waits.ts"
 
 /** An import of a program, called for its lane. */
 export type LaneImport = (...args: Args) => number
@@ -216,12 +216,7 @@ export class LaneCore {
     const lane: Lane = {
       seat,
       window: bytesOf(window, 0),
-      called: {
-        arity: 0,
-        restart: Restart.NOINTR,
-        interrupted,
-        call: () => (calls.gone(seat.proc) ? GONE : 0),
-      },
+      called: handlerCheck(seat, calls),
     }
     seat.notes.push({
       // As for other programs: the calls of a handler use files of their own.
@@ -364,6 +359,12 @@ export class LaneCore {
       wait_once: wait(Restart.NOHAND),
       wait_on: wait(Restart.NOINTR),
       may_sleep: as(() => (this.now.mayWait ? 1 : 0)),
+      before_mask: returning(
+        "",
+        as(() => this.beforeMask()),
+        suspend,
+        this.goOn,
+      ),
       called: as(() => {
         this.now.isCalled = true
         return 0
@@ -408,6 +409,15 @@ export class LaneCore {
 
   // Waiting
 
+  /** A handler can make calls of its own. Refill the shared room on the original stack in goOn. */
+  private beforeMask(): number {
+    const call = this.now
+    this.handed = async () => {
+      call.errno = await this.runCalled(call.lane)
+      return call
+    }
+    return SLOW
+  }
   private beginWait(seldom: SeldomWaits, seen: number, until: number, isForChild: boolean): number {
     const { now } = this
     if (!now.mayWait) {

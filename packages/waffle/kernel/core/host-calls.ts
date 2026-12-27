@@ -2,7 +2,7 @@
 import type { AlarmSetting } from "../core-ts/combined/kernel/alarms.ts"
 import type { ChildStart, JobRequest, Kernel } from "../core-ts/combined/kernel/kernel.ts"
 import { WaitResult } from "../core-ts/combined/kernel/kernel.ts"
-import { Errno, HOME, type Job } from "../core-ts/combined/kernel/layout.ts"
+import { Errno, HOME, type Job, NONE } from "../core-ts/combined/kernel/layout.ts"
 import { sharedNow } from "../../store/clock.ts"
 import { nsAt } from "../../store/time.ts"
 import { NAME_BYTES, type Runs } from "../core-ts/late/commands.ts"
@@ -146,6 +146,7 @@ export interface KernelExports {
   let_go(caller: number): number
   unlock_ranges(caller: number, inode: number): number
   close(caller: number, fd: number): number
+  close_with_exec(caller: number, fd: number, closes: number): number
   dup(caller: number, fd: number, target: number, exact: number, closesWithExec: number): number
   pipes(caller: number, count: number): number
   open_staged(caller: number, flags: number, how: number, mode: number, bytes: number): number
@@ -181,6 +182,13 @@ export interface KernelExports {
   end_suspend(caller: number): number
   set_suspended(caller: number, isSuspended: number, saved: number): number
   claim_signal(caller: number): number
+  signal_process(
+    caller: number,
+    pid: number,
+    signal: number,
+    slot: number,
+    stopFirst: number,
+  ): number
   signal_group(caller: number, group: number, signal: number): number
   exchange_alarm(caller: number, changes: number, left: number, every: number): number
   ring_alarm(caller: number): number
@@ -202,6 +210,7 @@ export interface KernelExports {
   bury(caller: number, gone: number, now: number): number
   revive(caller: number, gone: number): number
   end_disk_waits(caller: number): number
+  lose_disk(caller: number): number
   watch_for_page(caller: number, fd: number): number
   end_resting(caller: number, worker: number, stamp: number): number
   dismiss_all(caller: number): number
@@ -613,6 +622,10 @@ export abstract class HostCalls {
   endDiskWaits(): true | undefined {
     return this.call("end_disk_waits", this.caller(0)) === undefined ? undefined : true
   }
+  /** After `takeOver` of the disk Worker: what it was bringing into memory is nobody's, or is all there. */
+  loseDisk(): void {
+    this.call("lose_disk", this.caller(0))
+  }
   /** Whether the page has ended the Worker `resting`, because it has had nothing to do since `stamp`. */
   endResting(resting: number, stamp: number): boolean {
     return this.ask("end_resting", this.caller(0), resting, stamp) !== 0
@@ -757,6 +770,9 @@ export abstract class HostCalls {
     for (let i = 0; i < bytes; i++) this.stage[i] = path.charCodeAt(i)
     return path.length
   }
+  clearCloseOnExec(slot: number, fd: number): number {
+    return this.ask("close_with_exec", this.caller(slot), fd, Number(false))
+  }
   /** The new descriptor or a negative errno, or `undefined` when TypeScript has to do it. */
   dup(...[slot, fd, target, exact, closesWithExec]: Parameters<Kernel["dup"]>): number | undefined {
     const how = [Number(exact), Number(closesWithExec)] as const
@@ -884,6 +900,12 @@ export abstract class HostCalls {
 
   // Signals
 
+  /** The system sends it. Only a page port can end a whole system through its first process. */
+  signalProcess(pid: number, signal: number, slot = NONE, stopFirst = false): number {
+    const answer = this.ask("signal_process", this.caller(0), pid, signal, slot, Number(stopFirst))
+    this.reap()
+    return answer
+  }
   /** The process of `slot` sends it, see `Calls.kill`. `undefined` when TypeScript has to do it. */
   kill(slot: number, pid: number, signal: number): number | undefined {
     return this.freeing("kill", this.caller(slot), pid, signal)

@@ -27,7 +27,7 @@ export enum Restart {
 /** What `__waffle_signal_dispatch` returns. */
 const RAN = 1
 const SA_RESTART = 2
-const NO_RESTART = 4
+export const NO_RESTART = 4
 /** In place of that, for a program without a dispatcher. Its calls end for a signal, which stays until the program asks for it. */
 const NOBODY = 8
 /** The kernel adds this when the handler had no SA_RESTART and its signal asked the program to end. */
@@ -133,8 +133,14 @@ export interface BlockingImport {
   /** The result when a handler ended the wait. */
   readonly interrupted: SystemCall
   readonly restart: Restart
-  /** The result once the handlers that were due after the call have run. `restarts`: they let an interrupted call be made again. */
-  readonly settled?: (result: number, restarts: boolean, a: number, b: number) => number
+  /** A handler can decline a restart without cancelling the thread. Only cancellation prevents the next wait. */
+  readonly settled?: (
+    result: number,
+    restarts: boolean,
+    a: number,
+    b: number,
+    cancelled: boolean,
+  ) => number
   /** With this first argument no handler runs before the call has returned, also when one is due and the call waits. */
   readonly isQuiet?: (a: number) => boolean
   /** How many i32 arguments the import has. */
@@ -459,7 +465,9 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
         if (!(flags & RAN)) break
         ran = join(ran, flags)
       }
-      return spec.settled ? spec.settled(result, repeats(Restart.SYS, ran), a, b) : result
+      return spec.settled
+        ? spec.settled(result, repeats(Restart.SYS, ran), a, b, (ran & NO_RESTART) !== 0)
+        : result
     } catch (error) {
       return endThrown(seat, error)
     }
@@ -724,7 +732,13 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
       rest(seat.proc)
       const ran = isDue(calls, seat, spec, a) ? handlers(seat) : 0
       return spec.settled
-        ? spec.settled(result, !(ran & RAN) || repeats(Restart.SYS, ran), a, b)
+        ? spec.settled(
+            result,
+            !(ran & RAN) || repeats(Restart.SYS, ran),
+            a,
+            b,
+            (ran & NO_RESTART) !== 0,
+          )
         : result
     } catch (error) {
       return endThrown(seat, error)

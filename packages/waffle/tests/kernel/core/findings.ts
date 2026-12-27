@@ -6,6 +6,7 @@ import {
   LoadField,
   LoadState,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { HeldPages } from "../../../kernel/core/tables.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Head, newStat, P, ROOT_INO } from "../core.ts"
 import { broken } from "../world.ts"
@@ -154,6 +155,20 @@ export function holdsTime(act: (time: { at: number }) => void): void {
     act(time)
   } finally {
     performance.now = now
+  }
+}
+
+/** Does `work`, and `onCopy` each time when more bytes are in pages that no file has yet. */
+export function whileCopying(work: () => void, onCopy: () => void): void {
+  const { add } = HeldPages.prototype
+  HeldPages.prototype.add = function (this: HeldPages, bytes: Uint8Array) {
+    add.call(this, bytes)
+    onCopy()
+  }
+  try {
+    work()
+  } finally {
+    HeldPages.prototype.add = add
   }
 }
 
