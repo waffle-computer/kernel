@@ -7,6 +7,9 @@ import type { SocketLook } from "../core/host-calls.ts"
 import type { Ctl, Domain, Shut, SocketType } from "../core.ts"
 import type { Listening } from "./listening.ts"
 
+/** One page datagram fits in the 8,192-byte stage. The page's DNS server needs at most 4,096 bytes. */
+export { STAGE_BYTES as PAGE_DATAGRAM_BYTES } from "../core/area.ts"
+
 /** So much news is told at once. */
 export const MOST_NEWS = 64
 /** Where a call goes on this computer, or comes from. */
@@ -17,8 +20,8 @@ export interface Here {
 /** A datagram, and who has sent it. */
 export interface Arrived extends Here {
   readonly bytes: Uint8Array<ArrayBuffer>
-  /** False when more was sent than there was room for. */
-  readonly isWhole: boolean
+  /** Original datagram size, even when only a prefix fits in bytes. */
+  readonly length: number
   /** The number of the gateway that the connections of its sender go through, or 0. */
   readonly gateway: number
 }
@@ -58,8 +61,9 @@ export interface PageSockets {
   read(fd: number, most: number): Uint8Array<ArrayBuffer> | number
   /** How many of these bytes found room. */
   write(fd: number, from: Uint8Array): number
-  /** The next datagram, with at most so many bytes. */
+  /** The next datagram, limited by both the requested size and PAGE_DATAGRAM_BYTES. */
   receive(fd: number, most: number): Arrived | number
+  /** Returns -EMSGSIZE above PAGE_DATAGRAM_BYTES without sending a prefix. */
   send(fd: number, from: Uint8Array, to: Here): number
   /** Whether a socket for datagrams has this port. */
   isSending(port: number): boolean

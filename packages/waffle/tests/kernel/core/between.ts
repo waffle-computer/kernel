@@ -27,6 +27,7 @@ import { makeFifo } from "./added.ts"
 import { CheckedCore } from "./checked.ts"
 import { telling } from "./eventful.ts"
 import { EventProgram } from "./eventful-program.ts"
+import { ColdFile } from "./findings.ts"
 import { Image, programOf } from "./image.ts"
 import { hasDeleted } from "./last-close.ts"
 import { BUFFER, OUT, Program } from "./program.ts"
@@ -146,6 +147,7 @@ export function atEachStep(
   user: number,
   act: (other: Hand) => void,
   call: (step: number, position: (fd: number) => number) => void,
+  next?: (other: Hand) => void,
 ): string {
   const {
     kernel: { memory, words },
@@ -166,10 +168,16 @@ export function atEachStep(
     restore(live, before)
     other.with(newWorkerWith(theirs, memory, at, OTHER, tasks)).as(SPARE)
     let left = step
+    let pending: typeof next
     const world = newWorker(memory, at, WORKER, tasks, () => {
+      if (pending && words[lock] === 0) {
+        pending(other)
+        pending = undefined
+      }
       if (left-- !== 0 || words[lock] !== 0) return
       done++
       act(other)
+      pending = next
     })
     hand.with(world).as(user)
     call(step, position)
@@ -489,12 +497,15 @@ enum After {
 }
 /** What another thread puts in the place of the first one, and what happens right after that. */
 interface Swap {
+  readonly cold?: boolean
   readonly first: SourceName
   readonly second: SourceName
   readonly after?: After
   readonly wanted?: number
 }
 const swaps: readonly Swap[] = [
+  { first: "a file", second: "zeros", cold: true },
+  { first: "a file", second: PROGRAM, cold: true },
   { first: "zeros", second: "a file" },
   { first: "random bytes", second: "a file" },
   { first: "zeros", second: "nothing" },
@@ -519,12 +530,12 @@ const reads = {
 /** From some step on the number of a device or a file stands for something else. The read is all of one of the two. */
 function readWhileReplaced(
   how: keyof typeof reads,
-  { first, second, after, wanted = LONG }: Swap,
+  { first, second, after, cold, wanted = LONG }: Swap,
   bad: string[],
 ): string {
   const what = `${how} ${wanted} bytes of ${first} while another thread puts ${second} there`
   const name = after ? `${what} ${after}` : what
-  const h = new Hand(false)
+  const h = new Hand(cold ?? false)
   fill(h, PATH, LONG_TEXT)
   h.chmod(PATH, 0o666)
   const image = new Image([LONG_PROGRAM])
@@ -541,16 +552,23 @@ function readWhileReplaced(
   const own = opens("/open/first", sources[first])
   const theirs = opens("/open/second", sources[second])
   h.world.root.device(THIRD, Device.URANDOM)
+  const page = cold ? new ColdFile(h, PATH, 1) : undefined
   const helper = secondThread(h)
   const act = (other: Hand): void => {
     if (other.world.by.dup(helper, theirs, own, true, false) !== own) throw new Error("it stays")
     if (after === After.Ends) other.world.kernel.end(helper.slot, THREAD_OVER)
     if (after === After.Reused && other.open(THIRD) < 0) throw new Error("nobody opens it")
   }
-  return atEachStep(name, h, OWN, act, (step, position) => {
+  const label = cold ? `${name} with a cold page` : name
+  return atEachStep(label, h, OWN, act, (step, position) => {
     const wrong = (what: string): void => void bad.push(`${name}, at step ${step}: ${what}`)
     image.giveTo(h.world)
     const program = new Program(h, SOCKET_PAGES)
+    if (page)
+      program.onPark = () => {
+        if (!page.isAsked) throw new Error("the wrong page")
+        page.answer()
+      }
     program.list([BUFFER, wanted])
     const errno = reads[how](program, own)
     const got = program.bytes.slice(BUFFER, BUFFER + (program.moved ?? 0))
@@ -558,10 +576,54 @@ function readWhileReplaced(
     if (errno !== 0 || !(isOfSecond || sources[first].isAll(got, wanted)))
       wrong(`errno ${errno}, ${got.length} bytes that are not all of one`)
     if (tallies.at(-1)?.calls[`fd_${how}`]?.missed !== 0) wrong("it goes on to TypeScript")
+    if (h.world.kernel.proc(h.task.slot, P.Uses) !== 0) wrong("it keeps a file")
     if ("device" in sources[second]) return
     const at = position(theirs)
     if (at !== (isOfSecond && how === "read" ? wanted : 0)) wrong(`the second one is at ${at}`)
   })
+}
+
+/** A close and the reuse of its row can straddle the check for a missing handle. */
+function coldWhileReused(how: keyof typeof reads, bad: string[]): string {
+  const h = new Hand(true)
+  const second = "/open/second"
+  const replacement = text(Kind.Foreign, LONG)
+  fill(h, PATH, LONG_TEXT)
+  fill(h, second, replacement)
+  fill(h, THIRD, text(Kind.Old, LONG))
+  h.chmod(THIRD, 0o666)
+  const own = h.open(PATH)
+  const theirs = h.open(second)
+  const original = h.world.kernel.file(h.task.slot, own)
+  const page = new ColdFile(h, PATH, 1)
+  const helper = secondThread(h)
+  let reused = 0
+  const replace = (other: Hand): void => {
+    if (other.world.by.dup(helper, theirs, own, true, false) !== own) throw new Error("dup2")
+  }
+  const reuse = (other: Hand): void => {
+    const fd = other.open(THIRD)
+    if (fd < 0) throw new Error("third open")
+    if (other.world.kernel.file(other.task.slot, fd) === original) reused++
+  }
+  const name = `${how} a cold file while its row is reused`
+  const check = (step: number, position: (fd: number) => number): void => {
+    const program = new Program(h)
+    program.onPark = () => page.answer()
+    program.list([BUFFER, LONG])
+    const errno = reads[how](program, own)
+    const got = program.bytes.subarray(BUFFER, BUFFER + (program.moved ?? 0))
+    const replaced = has(got, replacement)
+    if (errno !== 0 || !(replaced || has(got, LONG_TEXT)))
+      bad.push(`${name}, step ${step}: errno ${errno}, ${got.length} bytes`)
+    if (position(theirs) !== (replaced && how === "read" ? LONG : 0))
+      bad.push(`${name}, step ${step}: wrong position`)
+    if (tallies.at(-1)?.calls[`fd_${how}`]?.missed !== 0)
+      bad.push(`${name}, step ${step}: went to TypeScript`)
+  }
+  const result = atEachStep(name, h, OWN, replace, check, reuse)
+  if (!reused) bad.push(`${name}: no reuse`)
+  return result
 }
 
 /** A replacement can still be a regular file without giving the reader access to its bytes. */
@@ -818,6 +880,7 @@ function seekTogether(bad: string[]): string {
 export function between(): PartResult {
   const bad: string[] = []
   const said = Object.entries(acts).map(([name, act]) => tryAct(name, act, bad))
+  said.push(coldWhileReused("read", bad), coldWhileReused("pread", bad))
   said.push(readWhileAppended(bad), readWhileWritten(bad))
   said.push(talkWhileReplaced("send", bad), talkWhileReplaced("recv", bad))
   for (const swap of swaps)

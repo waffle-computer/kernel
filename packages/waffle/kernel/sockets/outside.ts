@@ -139,6 +139,8 @@ export class Connection {
 /** A message, and the program that sent it. */
 export interface Datagram extends Sender {
   readonly bytes: Uint8Array
+  /** The size of the original datagram before truncation. */
+  readonly length: number
   /** Where a program's own connections leave, if it has a way out. */
   readonly way: NetworkEgress | undefined
   /** False when more was sent than there was room for. */
@@ -464,8 +466,9 @@ export class Outside {
     for (;;) {
       const came = await this.on<Arrived | number>(socket, (calls, fd) => calls.receive(fd, most))
       if (typeof came !== "number") {
-        const { domain, port, bytes, isWhole, gateway } = came
-        return { domain, port, bytes, isWhole, way: this.ways.get(gateway)?.way }
+        const { domain, port, bytes, length, gateway } = came
+        const isWhole = length === bytes.length
+        return { domain, port, bytes, length, isWhole, way: this.ways.get(gateway)?.way }
       }
       if (came !== -Errno.AGAIN) throw new SocketError(-came)
       await socket.news()
@@ -478,9 +481,9 @@ export class Outside {
     }
     return true
   }
-  /** Nobody hears of it when the message is lost. */
+  /** A local send error is reported even though delivery is never guaranteed. */
   async send(socket: Connection, bytes: Uint8Array, { domain, port }: Sender): Promise<void> {
-    await this.on(socket, (calls, fd) => calls.send(fd, bytes, { domain, port }))
+    await this.must(socket, (calls, fd) => calls.send(fd, bytes, { domain, port }))
   }
 
   /** Whether a connection can reach it. Without the lock the answer is only true for the moment. */

@@ -27,3 +27,12 @@ export function beforeRename(files: PageFiles, meanwhile: () => void): void {
     return rename(...given)
   }
 }
+/** `meanwhile` comes each time right before the page has Rust take a name away. By then it has looked at the file. */
+export function beforeUnlink(files: PageFiles, meanwhile: () => void): void {
+  const inRust = files.inRust!
+  const unlink = inRust.unlink.bind(inRust)
+  inRust.unlink = (...given) => {
+    meanwhile()
+    return unlink(...given)
+  }
+}

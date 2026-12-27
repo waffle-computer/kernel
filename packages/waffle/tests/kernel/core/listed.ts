@@ -385,6 +385,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   open_program: ["open the file of a program"],
   keep_program: ["keep the open file of a program"],
   forget_program: ["close the open file of a program"],
+  signal_process: ["the page signals one process"],
   signal_group: ["the page signals a group"],
   start_for: [
     "start a program of the page",

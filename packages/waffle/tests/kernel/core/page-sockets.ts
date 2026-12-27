@@ -301,7 +301,7 @@ export const PAGE_SOCKET_CASES: Cases = {
       const came = meeting.received(fd, most)
       const bytes = Math.min(100, most)
       f.isTrue(`datagram ${byte}`, isSame(came.bytes, new Uint8Array(bytes).fill(byte)))
-      f.equal(`whether ${byte} is whole`, came.isWhole, bytes === 100)
+      f.equal(`original length of ${byte}`, came.length, 100)
       f.equal(`the gateway of ${byte}`, came.gateway, GATEWAY)
       f.equal(`the answer to ${byte}`, page.send(fd, pattern(50), came), 50)
       f.isTrue(`what the program gets for ${byte}`, isSame(meeting.takes(own, 100), pattern(50)))
@@ -327,7 +327,7 @@ export const PAGE_SOCKET_CASES: Cases = {
     f.equal("send one extra byte", program.sendTo(own, inet(PORT), byte, size), 0)
     const came = meeting.received(fd, size)
     f.isTrue("the part that fits", isSame(came.bytes, new Uint8Array(BYTES_AT_ONCE).fill(byte)))
-    f.equal("the datagram was cut", came.isWhole, false)
+    f.equal("the original length", came.length, size)
     f.equal("the rest was discarded", page.receive(fd, size), -Errno.AGAIN)
     f.isWhole(h)
   },
@@ -435,6 +435,11 @@ export const PAGE_SOCKET_CASES: Cases = {
     const ofUser = { name: "theirs", uid: USER, gid: USER }
     const kept = files.bindSocket({ slot, fd: other }, h.world.rowOf("/open/e"), ofUser)
     f.equal("one of somebody who may make none there", kept.answer, -Errno.ACCES)
+    // Programs ask the page for a name that is missing there. The page doesn't ask itself for one that it is about to make.
+    h.world.root.awaitNames("/open")
+    const late = bind(meeting.open(LOCAL, true), { ...SERVICE, name: "late" })
+    f.equal("one where names come later", late.answer, 0)
+    f.isTrue("the number of its file", late.inode !== 0 && late.inode !== inode)
     const internet = bind(meeting.open(STREAM, true), { ...SERVICE, name: "internet" })
     f.equal("one of the internet", internet.answer, -NetErrno.AFNOSUPPORT)
     f.isWhole(h)

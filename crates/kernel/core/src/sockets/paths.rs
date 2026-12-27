@@ -3,8 +3,10 @@ use super::names::{NAME, set_name, staged};
 use super::{AT_ONCE, socket_of};
 use crate::attributes::may_use;
 use crate::calls::{Caller, Given};
-use crate::create::make_named;
+use crate::create::{Maker, NewFile, make_named};
 use crate::files::find_node;
+use crate::making::Finding;
+use crate::names::new_name_by;
 use crate::path::Who;
 use crate::stat::{Head64, Question};
 use abi::Refusal;
@@ -12,7 +14,7 @@ use abi::layout::{Domain, Errno, FileType, may, store};
 use ground::bytes::Bytes;
 use ground::edit::{Edit, edit};
 use ground::host;
-use ground::ids::{Node, SocketId};
+use ground::ids::{InodeId, Node, SocketId};
 use ground::lock::{Outside, Quiet};
 use ground::packed::Packed;
 use ground::tables::area::Side;
@@ -106,12 +108,23 @@ pub fn bind_to_path(
         let socket = local_at(me, fd)?;
         let name = put_aside(me, bytes);
         let question = path_of(me, start, name).by(edit.quiet(), me)?;
-        let mode = EVERYTHING & !me.process.umask().get();
-        make_file(edit, me, socket, name, question, mode, ms).map(|_| ())
+        let made = make_named(
+            edit,
+            me.number(),
+            question.who,
+            question.start,
+            question.bytes,
+            FileType::Socket,
+            EVERYTHING & !me.process.umask().get(),
+            socket.word() as u32,
+            ms,
+        );
+        give_name(edit, socket, name, made.unpack()).map(|_| ())
     })
 }
 /// The same for a service of the page: the name on the stage is one in the directory that the page says beside the call. The file is
-/// `owner`'s, who must be allowed to make it. Answers its number.
+/// `owner`'s, who must be allowed to make it. Answers its number. The page brings the names that programs still miss, so it doesn't ask
+/// for this one.
 #[inline(always)]
 pub fn bind_for(
     outside: &mut Outside,
@@ -133,7 +146,17 @@ pub fn bind_for(
             who: owner,
             ..question
         };
-        make_file(edit, me, socket, name, question, ITS_OWNER, ms)
+        let maker = Maker {
+            kind: FileType::Socket,
+            who: owner,
+            permissions: ITS_OWNER,
+            aux: socket.word(),
+            ms,
+        };
+        let made = new_name_by(Finding, edit, question, false)
+            .and_then(|(parent, name)| NewFile::plan(edit, owner, parent, name, 0))
+            .map(|new| new.make(edit, maker).id());
+        give_name(edit, socket, name, made)
     })
 }
 #[inline(always)]
@@ -145,30 +168,16 @@ fn local_at(me: Caller, fd: i32) -> Result<SocketId, Refusal> {
         Err(Errno::EAFNOSUPPORT.into())
     }
 }
+/// Gives a socket the name of the file that was just made for it. Answers the number that both have then.
 #[inline(always)]
-fn make_file(
+fn give_name(
     edit: Edit,
-    me: Caller,
     socket: SocketId,
     name: &Bytes,
-    question: Question,
-    mode: u32,
-    ms: f64,
+    made: Result<InodeId, Refusal>,
 ) -> Result<i32, Refusal> {
     let row = socket.row();
-    let file = make_named(
-        edit,
-        me.number(),
-        question.who,
-        question.start,
-        question.bytes,
-        FileType::Socket,
-        mode,
-        socket.word() as u32,
-        ms,
-    )
-    .unpack()
-    .map_err(is_taken)?;
+    let file = made.map_err(is_taken)?;
     if !row.name_length().is(0) {
         return Err(Errno::EINVAL.into());
     }

@@ -217,7 +217,8 @@ export class Pending {
     if (isAnother()) return 0
     const above = await this.placeOf(dir)
     if (isAnother()) return 0
-    if (typeof above === "number" || !supplier.name) return -Errno.NOENT
+    if (typeof above === "number") return above
+    if (!supplier.name) return -Errno.NOENT
     const path = `${above === "/" ? "" : above}/${name}`
     await supplier.name(path, signal)
     return files.patient(() => {

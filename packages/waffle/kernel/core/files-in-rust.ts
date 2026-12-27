@@ -160,8 +160,8 @@ export class FilesInRust {
     return facts.stat ? 0 : -Errno.NOENT
   }
   /** Takes a name away when it is still the one of this file, and nobody has changed that. Otherwise `BLOCK`, so that the page looks again. */
-  unlinkSeen(path: string, stat: Stat, from?: number): number {
-    const asSeen = { acts: ActsAs.Itself, from, expected: stat, unchanged: stat, changed: stat }
+  unlinkSeen(path: string, stat: Stat): number {
+    const asSeen = { acts: ActsAs.Itself, expected: stat, unchanged: stat, changed: stat }
     return orAgain(this.core.sure(this.unlink(path, asSeen)))
   }
   /** All that a file of `/proc` says, or a negative errno. `handle` is what the page has open there, with a look at its rights. */
