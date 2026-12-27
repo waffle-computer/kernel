@@ -339,6 +339,34 @@ test.each(oftenStopped)(
     expect(foundIn(scene.data)).toBe(Value.NEW)
   },
 )
+test("a file that ends at every change is given up, also after its page was stopped and went on", async () => {
+  const scene = await Scene.open()
+  const { w, storage } = scene
+  const most = LOSSES_MOST + 1
+  let ends = 0
+  const endFile = (): void => {
+    // That is one too many already. The file stays from then on, so that the save gets through and the test comes to its end.
+    if (ends > most) return
+    ends++
+    storage.run++
+  }
+  const stopOnce = (at: Scene): void => {
+    at.askSync()
+    storage.onChange = () => tellStopped(w, true)
+    storage.onClose = () => {
+      storage.onClose = () => {}
+      storage.onChange = endFile
+      tellStopped(w, false)
+    }
+  }
+  const how = await scene.play(Infinity, stopOnce, (at) => at.untilSaved())
+  const state = fileState(w)
+  expect<unknown>({ how, state, ends }).toEqual({
+    how: "the volume's file ends again and again",
+    state: FileState.BROKEN,
+    ends: most,
+  })
+})
 test("the file of a page that is stopped closes once, in place of a change, and gives what is in it before that", async () => {
   const { storage, data, file } = await openFile()
   let closed = 0
