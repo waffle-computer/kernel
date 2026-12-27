@@ -1107,6 +1107,17 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("no file", page.files.textOf(0), undefined)
     f.isWhole(h)
   },
+  "the page has no process of its own for mounts through /proc/self"(f) {
+    const h = new Hand(false)
+    h.addProc()
+    const volumes = new Volumes(h.world.files, pageOf(h.world, pageProcess(h.world)).files.volumes)
+    const path = "/proc/self/cwd/d"
+    f.equal("mount", volumes.mount(path), -Errno.NOENT)
+    f.isTrue("mount by name", volumes.mount(PLACE) > 0)
+    f.equal("unmount", volumes.unmount(path), -Errno.NOENT)
+    f.equal("unmount by name", volumes.unmount(PLACE), 0)
+    f.isWhole(h)
+  },
   "programs see what the page mounts, and no more when it takes that away"(f) {
     const h = new Hand(false)
     const volumes = new Volumes(h.world.files, pageOf(h.world, pageProcess(h.world)).files.volumes)

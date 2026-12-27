@@ -233,7 +233,15 @@ impl Rule for Finding {
         missing_here(area, directory, name)
     }
 }
-/// Where a path from the root leads that is laid out. A link as its last name is followed only with `follow`.
+/// The page looks from the root without borrowing a process identity. The path is already
+/// on the stage, where the first path of a walk begins.
+#[inline(always)]
+pub fn find_for_page(quiet: Quiet, me: Caller, bytes: u32, follow: bool) -> Result<Node, Refusal> {
+    let area = me.area();
+    Missed::forget(area);
+    count_links_anew(area);
+    find(quiet, area, me.thread.home().get(), bytes, follow).unpack()
+}
 #[inline(never)]
 fn find(
     quiet: Quiet,
@@ -280,11 +288,7 @@ impl Work<'_> {
     }
     #[inline(always)]
     fn walk_to(self, bytes: u32, follow: bool) -> Result<Node, Refusal> {
-        let area = self.me.area();
-        Missed::forget(area);
-        count_links_anew(area);
-        let looks = self.me.thread.home().get();
-        find(self.edit.quiet(), area, looks, bytes, follow).unpack()
+        find_for_page(self.edit.quiet(), self.me, bytes, follow)
     }
     /// The file with this name in a directory, if there is one.
     #[inline(always)]
