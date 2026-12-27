@@ -105,18 +105,39 @@ fn ask_to_read(
     is_list: bool,
     step: Step,
 ) -> Result<u32, Stop> {
-    let is_alone = me.is_alone();
-    let file = opened(me, fd, step)?;
-    let look = Look { file, is_alone };
-    if !may_read(file) {
-        return look.refuse(outside, me, fd, step, Errno::EBADF);
-    }
-    match file.row().kind().get() {
+    // As `open_to_write`: when another thread may close the file, a look without the lock can be at somebody else's.
+    let kind = if me.is_alone() {
+        kind_to_read(me, fd, step)?
+    } else {
+        kind_to_read_locked(outside, me.number(), fd, step).unpack()?
+    };
+    match kind {
         _ if is_list => Ok(0),
         Some(FileKind::Inotify) => notices::read(outside, me.number(), fd, 0, step).unpack(),
-        Some(FileKind::Directory) => look.refuse(outside, me, fd, step, Errno::EISDIR),
+        Some(FileKind::Directory) => Err(Errno::EISDIR.into()),
         _ => Ok(0),
     }
+}
+#[inline(never)]
+fn kind_to_read_locked(
+    outside: &mut Outside,
+    caller: u32,
+    fd: i32,
+    step: Step,
+) -> Packed<Result<Option<FileKind>, Refusal>> {
+    let me = Caller::of(caller);
+    Packed::new(lock::with(outside, me.worker, |_| {
+        kind_to_read(me, fd, step)
+    }))
+}
+/// What kind of file is open there, if a program may read it.
+#[inline(always)]
+fn kind_to_read(me: Caller, fd: i32, step: Step) -> Result<Option<FileKind>, Refusal> {
+    let file = opened(me, fd, step)?;
+    if !may_read(file) {
+        return Err(Errno::EBADF.into());
+    }
+    Ok(file.row().kind().get())
 }
 /// What a call found at its descriptor without the lock.
 #[derive(Clone, Copy)]
@@ -204,7 +225,7 @@ fn read_a_device(
     if !may_read(look.file) {
         return look.refuse(outside, me, fd, step, Errno::EBADF);
     }
-    step_of_device(outside, me, look.file, fd, bytes, step)
+    step_of_device(outside, me, look, fd, bytes, step)
 }
 /// A directory has only entries.
 #[inline(always)]
@@ -428,30 +449,28 @@ fn copy_from_image(
     Err(ANOTHER_BY_NOW.into())
 }
 /// A device doesn't change, so nobody needs the lock to read it. But another thread may put something else at the descriptor
-/// meanwhile, and then the read begins anew. The first of several steps keeps the device for the others.
+/// meanwhile, and then the number may have been that of somebody else's device. So with other threads the bytes count only once a look
+/// with the lock has found this device there.
 #[inline(always)]
 fn step_of_device(
     outside: &mut Outside,
     me: Caller,
-    file: FileId,
+    look: Look,
     fd: i32,
     bytes: u32,
     step: Step,
 ) -> Result<u32, Stop> {
-    let number = file.row().aux().get();
+    let number = look.file.row().aux().get();
     let count = read_device(outside, me, number, bytes);
-    // Without other threads too: the one that has put something else there may have ended since.
-    if count > 0 && step.has_more() && me.thread.uses().is(None) {
-        return keep_device(outside, me.number(), fd, step, number, count).unpack();
+    if look.is_alone {
+        return Ok(count);
     }
-    if !is_device(opened(me, fd, step)?, number) {
-        return Err(ANOTHER_BY_NOW.into());
-    }
-    Ok(count)
+    confirm_device(outside, me.number(), fd, step, number, count).unpack()
 }
-/// A function of its own: inside of `read` it would need a stack in memory. Answers `count`, what the step has brought.
+/// A function of its own: inside of `read` it would need a stack in memory. Answers `count`, what the step has brought. The first of
+/// several steps keeps the device for the others.
 #[inline(never)]
-fn keep_device(
+fn confirm_device(
     outside: &mut Outside,
     caller: u32,
     fd: i32,
@@ -465,7 +484,9 @@ fn keep_device(
         if !is_device(file, number) {
             return Err(ANOTHER_BY_NOW.into());
         }
-        keep(locked, me, file, step);
+        if count > 0 {
+            keep(locked, me, file, step);
+        }
         Ok(count)
     }))
 }

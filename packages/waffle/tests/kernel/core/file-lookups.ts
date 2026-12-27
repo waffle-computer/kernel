@@ -41,8 +41,6 @@ interface Use {
   /** What the program has open, unless it is `OWN`. */
   open?(h: Hand): number
   readonly before: string
-  /** So the other thread may also come when the call has its bytes already, and then they are those of the file before. */
-  readonly takesNoLock?: true
   call(h: Hand, fd: number, position: (fd: number) => number): string
 }
 const failed = (errno: number): string => `errno ${errno}`
@@ -68,11 +66,7 @@ const reading = (name: string, end: number, call: (h: Hand, fd: number) => numbe
 })
 const fromPosition = reading("read", WANTED, (h, fd) => read(h, fd, WANTED))
 const fromPlace = reading("pread", 0, (h, fd) => readAt(h, fd, 0, WANTED))
-const zeros = {
-  open: (h: Hand) => h.open(ZEROS),
-  before: bytesOfOne(0, 0),
-  takesNoLock: true,
-} as const
+const zeros = { open: (h: Hand) => h.open(ZEROS), before: bytesOfOne(0, 0) } as const
 const zerosFromPosition: Use = { ...fromPosition, ...zeros, name: "read of a device" }
 const zerosFromPlace: Use = { ...fromPlace, ...zeros, name: "pread of a device" }
 const ofFolder: Use = {
@@ -106,15 +100,17 @@ const ofEpoll: Use = {
 }
 /** Bytes that are written somewhere else, or nowhere, leave the position where it is. */
 const written = (at: number): string => `${WANTED} bytes, and it is at ${at}`
-const writing: Use = {
-  name: "write",
+const writingBy = (name: string, end: number, call: (h: Hand, fd: number) => number): Use => ({
+  name,
   open: (h) => openFor(h, OWN.path, Access.Write),
-  before: written(WANTED),
+  before: written(end),
   call(h, fd, position) {
-    const errno = write(h, fd, WANTED)
+    const errno = call(h, fd)
     return errno === 0 ? `${moved(h)} bytes, and it is at ${position(fd)}` : failed(errno)
   },
-}
+})
+const writing = writingBy("write", WANTED, (h, fd) => write(h, fd, WANTED))
+const writingAtPlace = writingBy("pwrite", 0, (h, fd) => writeAt(h, fd, 0, WANTED))
 const writingOfDevice: Use = {
   ...writing,
   name: "write of a device",
@@ -201,6 +197,7 @@ const ANOTHER = { next: "another file", after: bytesOfOne(2, WANTED) } as const
 const ANOTHER_AT_PLACE = { next: "another file", after: bytesOfOne(2, 0) } as const
 const WRITTEN = { foreigner: "a file that is written" } as const
 const TO_ANOTHER = { next: "a file that it may only write", after: written(WANTED) } as const
+const AT_PLACE_TO_ANOTHER = { next: "a file that it may only write", after: written(0) } as const
 const NOTHING_TO_ANOTHER = { next: "a file that it may only write", after: failed(0) } as const
 const races: readonly Race[] = [
   { use: toEnd, after: BADF },
@@ -225,15 +222,20 @@ const races: readonly Race[] = [
   { use: zerosFromPlace, ...ANOTHER_AT_PLACE, ...WRITTEN, stays: true },
   { use: ofFolder, ...ANOTHER, ...WRITTEN, stays: true },
   { use: ofPipe, ...ANOTHER_AT_PLACE, ...WRITTEN, stays: true },
+  { use: nothing, next: "another file", after: failed(0), ...WRITTEN },
   { use: nothing, next: "another file", after: failed(0), ...WRITTEN, stays: true },
   { use: nothing, next: "another file", after: failed(0), foreigner: "a directory", stays: true },
   { use: nothingOfWritten, next: "another file", after: failed(0), stays: true },
+  { use: nothingOfWritten, next: "a file that it may only write", after: BADF, stays: true },
   { use: fromPosition, ...ANOTHER, foreigner: "an epoll", stays: true },
   { use: ofEpoll, ...ANOTHER, stays: true },
   { use: writing, ...TO_ANOTHER, foreigner: "/dev/null, which is written" },
   { use: writing, ...TO_ANOTHER, foreigner: "/dev/null, which is written", stays: true },
   { use: writing, ...TO_ANOTHER, foreigner: "/dev/null, which is read", stays: true },
   { use: writing, ...TO_ANOTHER, foreigner: "/dev/full, which is written", stays: true },
+  { use: writing, ...TO_ANOTHER, foreigner: "an epoll", stays: true },
+  { use: writingAtPlace, ...AT_PLACE_TO_ANOTHER, foreigner: "a pipe", stays: true },
+  { use: writingAtPlace, ...AT_PLACE_TO_ANOTHER, foreigner: "an epoll", stays: true },
   { use: writingOfDevice, ...TO_ANOTHER },
   { use: writingOfDevice, ...TO_ANOTHER, stays: true },
   { use: writingOfDeviceToRead, ...TO_ANOTHER, stays: true },
@@ -295,8 +297,7 @@ function tryRace(eachStep: typeof atEachStep, race: Race, bad: string[]): string
     foreignHandle = undefined
     const heard = use.call(h, fd, position)
     const wanted = isReplaced ? after : use.before
-    const isRight = heard === wanted || (use.takesNoLock && heard === use.before)
-    if (!isRight) bad.push(`${name}, at step ${step}: ${heard} instead of ${wanted}`)
+    if (heard !== wanted) bad.push(`${name}, at step ${step}: ${heard} instead of ${wanted}`)
     const theirPosition = foreignHandle === undefined ? 0 : files.position(foreignHandle)
     if (theirPosition !== 0)
       bad.push(`${name}, at step ${step}: the other process is at ${theirPosition}`)

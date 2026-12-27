@@ -52,7 +52,7 @@ pub extern "C" fn write(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) 
     if is_terminal && spot.is_position() {
         return terminals::write(caller, fd, bytes, step);
     }
-    write_elsewhere(&mut outside, me, file, fd, spot, bytes, step).into()
+    write_elsewhere(&mut outside, me, kind, fd, spot, bytes, step).into()
 }
 /// Where a write goes. It stays one number until somebody needs to know: with an `Option` from the start, the compiler makes two
 /// copies of all that follows, and what the change under the lock needs goes over a stack.
@@ -81,14 +81,12 @@ impl Spot {
 fn write_elsewhere(
     outside: &mut Outside,
     me: Caller,
-    file: FileId,
+    kind: Option<FileKind>,
     fd: i32,
     spot: Spot,
     bytes: u32,
     step: Step,
 ) -> Result<u32, Stop> {
-    let row = file.row();
-    let kind = row.kind().get();
     // All that the call has left goes at once. After a step of its own, the rest could go to what another thread puts here.
     if kind == Some(FileKind::Device) {
         return Ok(write_device(outside, me, fd, bytes, step)?);
@@ -97,7 +95,8 @@ fn write_elsewhere(
         return Err(Refusal::NotHere.into());
     }
     if !spot.is_position() {
-        return Err(without_places(row).into());
+        expect_still(outside, me.number(), fd, spot, step, kind).unpack()?;
+        return Err(Refusal::NotHere.into());
     }
     let staged = bytes.min(STAGE_BYTES);
     match Behind::of(kind) {
@@ -105,6 +104,7 @@ fn write_elsewhere(
         // This one has to know all that is left: a datagram goes as a whole, and what nobody reads any more is lost at once.
         Behind::Socket => sockets::write(outside, me.number(), fd, bytes, step).unpack(),
         Behind::Timer | Behind::Signals | Behind::Epoll | Behind::Process => {
+            expect_still(outside, me.number(), fd, spot, step, kind).unpack()?;
             Err(Errno::EINVAL.into())
         }
         _ => pipes::write(outside, me, fd, staged, step),
@@ -195,14 +195,23 @@ fn kind_to_write(me: Caller, fd: i32, spot: Spot, step: Step) -> Result<Option<F
     }
     Ok(kind)
 }
-/// What `pwrite` hears of something that has no positions.
-#[inline(always)]
-fn without_places(row: &File) -> Refusal {
-    if !row.flags().get().may_write() {
-        return Errno::EBADF.into();
-    }
-    let is_stored = Behind::of(row.kind().get()).stored_or(Errno::ESPIPE);
-    is_stored.err().unwrap_or(Refusal::NotHere)
+/// Before `write` refuses what is of this `kind`, a look as that of [`open_to_write`]. It has a refusal of its own for what may not be
+/// written, or has no places for `pwrite`. When something of another kind is there by now, the call begins anew.
+#[inline(never)]
+fn expect_still(
+    outside: &mut Outside,
+    caller: u32,
+    fd: i32,
+    spot: Spot,
+    step: Step,
+    kind: Option<FileKind>,
+) -> Packed<Result<(), Refusal>> {
+    let now = open_to_write(outside, Caller::of(caller), fd, spot, step);
+    Packed::new(match now {
+        Ok(now) if now == kind => Ok(()),
+        Ok(_) => Err(ANOTHER_BY_NOW),
+        Err(refusal) => Err(refusal),
+    })
 }
 /// Bytes for a device are gone. So this looks again, as [`open_to_write`] does: those for a file that another thread has put there would
 /// be lost.
