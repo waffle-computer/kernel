@@ -1,14 +1,4 @@
-import {
-  fileAt,
-  FileType,
-  HandleField,
-  Head,
-  InodeField,
-  ModeFlag,
-  type StoreStat as Stat,
-  Time,
-  TYPE_SHIFT,
-} from "../../kernel/core.ts"
+import { HandleField, InodeField, ModeFlag } from "../../kernel/core.ts"
 import type { Tables } from "./calls.ts"
 
 const WORD_BYTES = 4
@@ -40,30 +30,5 @@ export class FileRows {
   /** A bit when the file is one of the system image, else 0. */
   imageBitOf(row: number): number {
     return this.get(row, InodeField.MODE) & ModeFlag.OF_IMAGE
-  }
-
-  /** Add to what a program learns about a file where the tables have it, and when its contents changed. */
-  complete(found: Stat): void {
-    const row = this.rowOf(found)
-    const isFile = found.type === FileType.FILE
-    if (isFile && this.get(row, InodeField.AUX) !== 0)
-      throw new Error("a file has its contents elsewhere, and no call on this core makes one")
-    found.row = row
-    found.aux = 0
-    const hasContents = found.type !== FileType.DIR
-    for (const word of [0, 1])
-      found.times[Time.CONTENTS + word] = hasContents
-        ? this.words[this.wordOf(row, InodeField.CONTENTS) + word]!
-        : 0
-  }
-  private rowOf({ ino, volume }: Stat): number {
-    const { at } = this.tables
-    const end = this.words[Head.INODE_HIGH]!
-    for (let row = 0; row < end; row++) {
-      if (this.get(row, InodeField.MODE) >>> TYPE_SHIFT === 0) continue
-      if (this.get(row, InodeField.VOLUME) !== volume) continue
-      if (fileAt(this.words, at, row) === ino) return row
-    }
-    throw new Error(`no row has the file ${ino} that a call has just found`)
   }
 }

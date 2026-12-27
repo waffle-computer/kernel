@@ -1,9 +1,7 @@
 /** The disk suites whose programs have the kernel's core in Rust. The disk Worker's part is in TypeScript, as in a page. */
 import { join } from "node:path"
-import { type CaseName, caseNames, cases } from "../disk/cases.ts"
-import { makesLate } from "../disk/model.ts"
+import type { CaseName } from "../disk/cases.ts"
 import type { DiskDefect } from "../disk/mutants.ts"
-import type { DiskInput } from "../disk/scenario.ts"
 import { coreFile, tableFile } from "../disk/sources.ts"
 import {
   buildVariants,
@@ -28,12 +26,7 @@ const CALLS: ReadonlySet<string> = new Set([
   tableFile("shared-store.ts"),
   coreFile("combined", "files.ts"),
 ])
-const needsLate = ({ turns }: DiskInput): boolean =>
-  turns.flatMap(({ ops, beside, hidden }) => ops.flat().concat(beside, hidden)).some(makesLate)
-/** Cases with files whose contents come later wait until Rust makes such files. */
-export const casesInRust: readonly CaseName[] = caseNames.filter((name) => !needsLate(cases[name]))
-
-const isForRust = (mutant: SuiteMutant): boolean => !CALLS.has(mutant.file)
+export const isForRust = (mutant: SuiteMutant): boolean => !CALLS.has(mutant.file)
 const inRust = (suite: DiskSuite): DiskSuite => ({
   ...suite,
   name: suite.name + SUFFIX,
@@ -76,4 +69,3 @@ export const defectsInRust = (
     .flatMap((defect) =>
       [defect.foundIn].concat(defect.alsoIn ?? []).map((found) => [found, defect] as const),
     )
-    .filter(([found]) => casesInRust.includes(found))

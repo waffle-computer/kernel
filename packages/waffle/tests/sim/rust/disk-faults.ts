@@ -7,6 +7,61 @@ import { Crate } from "./crates.ts"
  * In the calls of programs. The disk Worker's part is still in TypeScript, and so are the faults in `disk/mutants.ts` that break it.
  */
 export const diskFaults: readonly DiskDefect[] = [
+  // Of files whose contents are elsewhere. Each of these is in TypeScript too, by the same name.
+  {
+    // The next write tries to bring the old contents first, and they do not fit the empty file.
+    name: "emptied-file-keeps-its-hash",
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "file-with-other-contents-is-emptied",
+    file: Crate.WRITES,
+    find: "    if source_of(inode).is_some() {\n        forget_source(edit, inode);\n    }\n",
+    replace: "",
+  },
+  {
+    // In between, the size is not that of the contents any more. One step takes at most 256 pages away. This comes after the one
+    // before, because its text is a part of that one.
+    name: "hash-stays-until-the-file-is-empty",
+    caughtBy: DiskCheck.STATE,
+    foundIn: "emptying-ends-between-two-steps",
+    file: Crate.WRITES,
+    find: "source_of(inode).is_some()",
+    replace: "source_of(inode).is_some() && pages_of(inode.row().size().get()) <= 256",
+  },
+  {
+    name: "mark-goes-with-a-new-mode",
+    caughtBy: DiskCheck.STATE,
+    foundIn: "file-says-what-its-contents-are",
+    file: Crate.ATTRIBUTES,
+    find: "    let new = Rights::of(row).permitting(who, permissions)?;\n",
+    replace:
+      "    let new = Rights::of(row).permitting(who, permissions)?.without(abi::layout::mode_flag::OF_IMAGE);\n",
+  },
+  {
+    // The new contents then have the old ones behind them.
+    name: "update-keeps-old-pages",
+    caughtBy: DiskCheck.GIVES,
+    foundIn: "old-contents-had-begun-to-arrive",
+    file: Crate.MAKING,
+    find: "        let left = clear_pages(edit, file, self.ms, None);\n",
+    replace: "        let left = 0;\n",
+  },
+  {
+    // As if what somebody has said about a file of their own were the system image's.
+    name: "update-takes-any-file",
+    caughtBy: DiskCheck.STATE,
+    foundIn: "programs-take-no-names-from-others",
+    file: Crate.MAKING,
+    find: "mode.is(FileType::File) && mode.has(mode_flag::OF_IMAGE)",
+    replace: "mode.is(FileType::File) && row.source().get().is_some()",
+  },
+  {
+    name: "first-step-counts-as-all",
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "contents-arrive-in-steps",
+    file: Crate.FILLS,
+    find: "next >= pages_of(size)",
+    replace: "next > 0",
+  },
   {
     // An `fsync` after that has nothing to wait for, and a mount shows the old mode.
     name: "new-mode-is-not-for-the-disk",

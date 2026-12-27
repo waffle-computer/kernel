@@ -64,6 +64,11 @@ export class CallWatch {
   get isAsked(): boolean {
     return Atomics.load(this.words, this.question + LoadField.STATE) === LoadState.ASKED
   }
+  /** Whether the save that a call has asked for last is over, however it ended. */
+  get isSaveOver(): boolean {
+    const { words, ticket } = this
+    return ticket === undefined || Atomics.load(words, Head.SYNC_DONE) - ticket >= 0
+  }
   /** Makes a call. An error is noted here, because the disk Worker can take it for one of its file, which a fault of the disk excuses. */
   made<T>(name: string, call: () => T): T {
     const before = this.look()
@@ -74,9 +79,7 @@ export class CallWatch {
   }
   /** It waits until the disk Worker has saved everything. */
   waitsForSave(name: string): void {
-    const { words, ticket } = this
-    const isComing = ticket !== undefined && Atomics.load(words, Head.SYNC_DONE) - ticket < 0
-    this.check(RustCheck.WAKES, isComing, "a call waits for a save that nobody makes", name)
+    this.check(RustCheck.WAKES, !this.isSaveOver, "a call waits for a save that nobody makes", name)
   }
   /** The core has not made a long write. It says the same without a reason as when there is no room for one. */
   leftLongWrite(): void {
