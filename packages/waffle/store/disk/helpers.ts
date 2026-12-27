@@ -33,7 +33,7 @@ export interface Helpers {
   /** Pages that are saved can leave memory, and come back when a program needs them. */
   readonly cache: Readonly<Pick<PageCache, "makeRoom" | "hasRoom" | "load" | "evicted" | "loaded">>
   /** The pages of volumes in memory that are not in the cache. */
-  readonly memory: MemoryPages
+  readonly memory: Readonly<Pick<MemoryPages, "step" | "places">>
 }
 export type MakeHelpers = (given: Given) => Helpers
 

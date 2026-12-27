@@ -150,6 +150,7 @@ import {
   write,
 } from "./programs.ts"
 import { dropNotedEnds, withOwnEnd } from "../how-it-ends.ts"
+import { TOLD_ENDS, TOLD_STOPS } from "./told.ts"
 import { eventStops, followed, watchAll } from "./event-stops.ts"
 import { Image, programOf, standsFor } from "./image.ts"
 import { MASTER, terminal, TERMINAL_ENDS, TERMINAL_STOPS } from "./terminals.ts"
@@ -376,6 +377,7 @@ const single: Readonly<Record<string, Stop>> = {
   ...GATEWAY_STOPS,
   ...DISK_STOPS,
   ...LAST_CLOSES,
+  ...TOLD_STOPS,
   fork: { call: (h) => h.world.kernel.fork(h.task.slot) },
   "fork with open files": {
     prepare: (h) => {
@@ -1722,6 +1724,7 @@ function hearsOfSignals(h: Hand): readonly string[] {
 const ends: Readonly<Record<string, End>> = {
   ...SOCKET_ENDS,
   ...WATCH_ENDS,
+  ...TOLD_ENDS,
   exit: {},
   "tell another Worker to stop, and be lost": {
     prepare: hasAnother,

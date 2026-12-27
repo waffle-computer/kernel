@@ -10,11 +10,13 @@ use crate::abi::times::{Milliseconds, Moment};
 use crate::abi::{Answer, Numbered, REGISTERS, Refusal};
 use crate::at;
 use crate::bytes::Bytes;
-use crate::ids::{EntryId, HandleId, InodeId, InotifyId, Node, Owner, PageId, ProgramId, Slot};
+use crate::ids::{
+    EntryId, FileId, HandleId, InodeId, InotifyId, Node, Owner, PageId, ProgramId, Slot,
+};
 use crate::rows::{piece, row, row_at};
 use crate::tables::processes::{Gid, Uid};
 use crate::tables::store::OpenedBy;
-use crate::word::{Named, OrZero, Own};
+use crate::word::{Named, OrZero, Own, Word};
 
 pub const LONGEST_PATH: u32 = area::LONGEST_PATH;
 /// So many bytes there are for each of the two paths, with what may be read and written behind them.
@@ -95,6 +97,9 @@ row! {
         asker: Own<OrZero<Slot>> = ASKER;
         /// What comes with the answer `FROM_PAGE`.
         wanted: Wanted = WANTED;
+        /// The file in a folder of the computer that this Worker closed last and has not told the host. The other ones hang on it.
+        /// Changes write it down as they do a word of the tables, so one that is taken back leaves nothing to tell.
+        closed: Word<OrZero<FileId>> = CLOSED;
         /// A bit for each process that has to be woken once the lock is given back, and whether there are any.
         wakes: [Own<u32>; kernel::MASK_WORDS as usize] = WAKES;
         /// Who else has to be, in the bits of `lock::beside`, and which watchers of the page.
