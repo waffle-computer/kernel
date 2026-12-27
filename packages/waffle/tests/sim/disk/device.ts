@@ -1,7 +1,15 @@
 import { type Directory, type DiskFile, type SiteStorage } from "../../../store/disk/disk-file.ts"
-import { type Aim, AimCounts, type Aims, type Bytes, type Target, touches } from "./aims.ts"
+import {
+  type Aim,
+  AimCounts,
+  type Aims,
+  areContents,
+  type Bytes,
+  type Target,
+  touches,
+} from "./aims.ts"
 import { DiskWitness } from "./checks.ts"
-import { AfterFailure, type Medium, type Pick, SECTOR, type Survivors } from "./medium.ts"
+import { AfterFailure, BLOCK, type Medium, type Pick, SECTOR, type Survivors } from "./medium.ts"
 import type { TurnNote } from "./trace.ts"
 import { recordIn, ROOT_BYTES } from "./whole-roots.ts"
 
@@ -183,6 +191,8 @@ export interface DeviceReport {
   /** The disk Worker is in a write or a flush, and others go on. */
   during(): void
   beforeFlush(): void
+  /** A flush has returned. */
+  flushed(): void
   hidden(): void
   /** It has opened its file over and over, and has not slept in between. */
   restless(): void
@@ -190,7 +200,6 @@ export interface DeviceReport {
   unknown(what: string): void
 }
 
-const BLOCK = 4096
 /** So often a Worker may open its file again before it sleeps. */
 const RESTLESS = 40
 /** The volume's file, as the site's storage lists it. */
@@ -201,6 +210,11 @@ export function describeSurvivors({ kind, at, lengthsLost, what }: Survivors): s
   return `survivors ${kind} ${at}${which}, ${lengthsLost} lengths lost`
 }
 
+function blocksIn(at: number, length: number): readonly number[] {
+  const first = Math.floor(at / BLOCK)
+  const count = Math.ceil((at + length) / BLOCK) - first
+  return Array.from({ length: count }, (_, index) => first + index)
+}
 function place(at: number, length: number): string {
   const inBlock = at % BLOCK
   const start = `block ${Math.floor(at / BLOCK)}${inBlock === 0 ? "" : `+${inBlock}`}`
@@ -244,6 +258,14 @@ export class Device {
   refusedWrites = 0
   /** A flush has failed, or a read. After that a volume may have to stop writing for good. */
   isHurt = false
+  /** So many flushes have returned, and whoever asked knows it. */
+  flushed = 0
+  /** Blocks that the tab has written after the first of them, and that none has covered since. */
+  readonly uncovered = new Set<number>()
+  /** So many of the faults were reads of nothing but contents. */
+  missedContents = 0
+  /** Of each block that the last read did not bring: so many looks at just this block have failed in a row. */
+  readonly unread = new Map<number, number>()
   /** So often has an open file ended. */
   endings = 0
   /** The tab was hidden and has the file again. */
@@ -307,6 +329,7 @@ export class Device {
   /** The volume is there. Calls are counted from here on. */
   mounted(): void {
     this.isMounting = false
+    this.unread.clear()
     this.countAnew()
   }
   private countAnew(): void {
@@ -425,8 +448,21 @@ export class Device {
     const kinds = this.aims?.ofRead(into.length, at) ?? []
     const fault = this.fateOf(IoCall.READ, { at, length: into.length, kinds })
     if (fault && ENDINGS.includes(fault)) this.end()
-    if (fault) return this.refuse(IoCall.READ, fault)
+    if (fault) {
+      this.missed(into.length, at)
+      return this.refuse(IoCall.READ, fault)
+    }
+    if (this.unread.size > 0)
+      for (const block of blocksIn(at, into.length)) this.unread.delete(block)
     return this.medium.read(into, at)
+  }
+  private missed(length: number, at: number): void {
+    const there = new Uint8Array(length)
+    this.medium.read(there, at)
+    if (areContents(there)) this.missedContents += 1
+    const blocks = blocksIn(at, length)
+    const looks = blocks.length === 1 ? 1 : 0
+    for (const block of blocks) this.unread.set(block, (this.unread.get(block) ?? 0) + looks)
   }
 
   private write(from: Uint8Array, at: number): number {
@@ -471,6 +507,7 @@ export class Device {
   private put(bytes: Uint8Array, at: number, kinds: readonly Aim[]): void {
     const before = this.rootAt(at)
     this.medium.write(bytes, at, kinds)
+    if (this.flushed > 0) for (const block of blocksIn(at, bytes.length)) this.uncovered.add(block)
     this.aimed.wrote(kinds)
     const now = this.rootAt(at)
     if (now === before) return
@@ -513,6 +550,9 @@ export class Device {
       this.medium.flush()
       this.report.note("flush")
       if (fault) this.end()
+      this.flushed += 1
+      this.uncovered.clear()
+      this.report.flushed()
       return
     }
     const { survivors, after } = this.fault!
