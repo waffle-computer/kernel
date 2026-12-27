@@ -49,10 +49,10 @@ const ELSE = 2
 /** Another process that is there. */
 const child = { slot: 0, pid: 0 }
 const childIsInFolder =
-  (worker: number) =>
+  (worker: number, fdFlags = 0) =>
   (h: Hand): void => {
     const task = childOf(h, h.task, worker)
-    as(h, task, () => isInFolder(h))
+    as(h, task, () => isInFolder(h, fdFlags))
     Object.assign(child, { slot: task.slot, pid: task.pid })
   }
 /** A signal ends it right where somebody sends it: its first thread has left, and the other one has not begun. */
@@ -144,6 +144,12 @@ function tellsHalfWay({ kernel }: Hand["world"], call: (core: HostCalls) => void
   }
   if (!isCut) throw new Error("the host has heard of everything")
 }
+/**
+ * Both open files are closed in one call, and that is cut short. A second call of the same Worker would be cut short before it closes
+ * anything, because it tells of the first file as soon as it gives the lock back.
+ */
+const closesBoth = (world: Hand["world"], slot: number): void =>
+  tellsHalfWay(world, (core) => core.prepareExec(slot))
 /** For `borders.ts`. */
 export const TOLD_CASES: Readonly<Record<string, Case>> = {
   "whatever closes the last use of a file in a folder of the computer, the host hears of it once and without the lock"(
@@ -225,11 +231,11 @@ export const TOLD_CASES: Readonly<Record<string, Case>> = {
   "whoever buries a Worker that was burying another one tells of what that one has taken over"(f) {
     const h = new Hand(false)
     const { kernel, at, tasks } = h.world
-    const { slot } = h.task
-    isInFolder(h)
+    isInFolder(h, FD_CLOEXEC)
     const gone = newWorker(kernel.memory, at, GONE, tasks)
     const buries = newWorker(kernel.memory, at, OTHER, tasks)
-    for (const fd of [0, 1]) tellsHalfWay(gone, (core) => core.close(slot, fd))
+    closesBoth(gone, h.task.slot)
+    f.equal("files that are closed and not told of", rowsOf(kernel).untold, 2)
     tellsHalfWay(buries, (core) => core.bury(GONE))
     // Nobody looks after the first one any more.
     isRight(f, "when the one that buries is about to tell", kernel)
@@ -287,11 +293,11 @@ const heardAnew =
   }
 /** That Worker has closed two of the files, and the host has not heard of them. In TypeScript it hears so in the same change. */
 function childHasClosed(h: Hand): void {
-  childIsInFolder(GONE)(h)
+  childIsInFolder(GONE, FD_CLOEXEC)(h)
   const { kernel, at, tasks } = h.world
   if (!kernel.core) return
-  const gone = newWorker(kernel.memory, at, GONE, tasks)
-  for (const fd of [0, 1]) tellsHalfWay(gone, (core) => core.close(child.slot, fd))
+  closesBoth(newWorker(kernel.memory, at, GONE, tasks), child.slot)
+  if (rowsOf(kernel).untold !== 2) throw new Error("the files aren't closed")
 }
 /** The same for a Worker that is buried after it was stopped in that call. */
 export const TOLD_ENDS = {
