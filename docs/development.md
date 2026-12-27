@@ -136,14 +136,16 @@ Neither suite checks when a call of the page gives up that has a time limit.
 
 Some mistakes need several threads at one certain step each, and hardly any seed brings that about. For those,
 `orders.ts` beside each suite writes the orders down. In `lock/turns/` somebody ends or stands still in the
-middle of a long write, at one step after the other. In `lock/lives/` a Worker wins the lock once more after it
-was told to stop, while another one waits. Or it is the only one, and leaves the lock taken for good in a
-system that the page has given up. That list is short, and `test:sim` goes through it to the end. In three more
-lists such a Worker still tidies up or frees files, and the page or another Worker goes on in the middle of
-that. In another list a Worker ends before each access of its change, and the page stands still before each
+middle of a long write, at one step after the other. In `lock/lives/` a Worker wins the lock once more after
+it was told to stop, while another one waits. Or it is the only one, and leaves the lock taken for good in a
+system that the page has given up. That list is short, and `test:sim` goes through it to the end. In three
+more lists such a Worker still tidies up or frees files, and the page or another Worker goes on in the middle
+of that. In another list a Worker ends before each access of its change, and the page stands still before each
 access until it has the lock, while another Worker asks for it. That list is short too, and `test:sim:rust`
-goes through it, because seeds hardly ever find one of the faults planted in Rust. The long lists take minutes.
-`test:sim` uses some of them to find planted faults, and `sim:long` goes through all of them to the end.
+goes through it, because seeds hardly ever find one of the faults planted in Rust. In one more the end of that
+Worker is an error that its code catches, so it tidies up by itself. Both commands go through that list,
+because few seeds come to it. The long lists take minutes. `test:sim` uses some of them to find planted
+faults, and `sim:long` goes through all of them to the end.
 
 The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel each, on its real tables:
 
@@ -268,12 +270,12 @@ to reach shared memory go past the scheduler unnoticed. These are known, and the
 
 Each of these suites is there once more, with the same rules: `lock-lives-in-rust`, `lock-turns-in-rust`,
 `mask-in-rust`, `fast-calls-in-rust`, `pipe-in-rust`, `epoll-in-rust`, `file-locks-in-rust`,
-`kept-files-in-rust` and `terminal-in-rust`. All but the first have the same plans too. There the Workers make
-their changes with the [core in Rust](adr/014-rust-for-the-kernel-core.md), and so does the page as long as it
-does not have the lock itself. In `lock-turns-in-rust` only those Workers do that wait for the lock. The ones
-that take it again and again step aside after each change, and that is TypeScript, as is all that the page
-does there. The lists of orders are there too, with `-in-rust` behind their names. All of them need the
-compiler from `rust-toolchain.toml`, so they run by name only:
+`kept-files-in-rust` and `terminal-in-rust`. All but the first have the same plans too. There the Workers and
+the page make their changes with the [core in Rust](adr/014-rust-for-the-kernel-core.md). In
+`lock-turns-in-rust` only those Workers do that wait for the lock. The ones that take it again and again step
+aside after each change, and that is TypeScript, as is all that the page does there. The lists of orders are
+there too, with `-in-rust` behind their names. All of them need the compiler from `rust-toolchain.toml`, so
+they run by name only:
 
 ```sh
 bun run sim --suite lock-lives-in-rust --seed 0x40
@@ -303,11 +305,11 @@ and makes the copy in two halves, so that others may find it half done. The plan
 `tests/sim/rust/`, in `planted.ts` and the files that it imports. One build has all of them, and is told with
 its start which one counts.
 
-In a system the core in Rust may leave any call to the one in TypeScript, and no program notices, because
-both keep the same rules. Here that fails the run, whichever call it is, so these suites can't pass by
-looking at the other core. A Worker that was told to stop is the exception: its program may be gone with all
-its open files, so its call only says that it has to stop. `tests/sim/rust/core.ts` lists the calls for which
-the same number means something else.
+In a system the core in Rust may leave any call to the one in TypeScript, and no program notices, because both
+keep the same rules. Here that fails the run, whichever call it is, and so does a change that TypeScript makes
+with the lock by itself. So these suites can't pass by looking at the other core. A Worker that was told to
+stop is the exception: its program may be gone with all its open files, so its call only says that it has to
+stop. `tests/sim/rust/core.ts` lists the calls for which the same number means something else.
 
 A run that finds nothing says less there than the words "the core passes" would:
 
@@ -341,8 +343,9 @@ A run that finds nothing says less there than the words "the core passes" would:
   terminal, no handler cuts another call short, all bytes come from one place, and the range of a lock counts
   from the start of the file. A fault in the real part would not show.
 - Some of it is still TypeScript: the changes of the disk Worker, and what the page repairs when that one is
-  lost, waiting for the lock, and writers that step aside. The page also takes the lock from a Worker that it
-  has told to stop, and once it gives up the system it may still make a Worker's number free.
+  lost, waiting for the lock, and writers that step aside. Whoever waits for the lock and finds that a broken
+  call of its own still has it puts that right there. The page also takes the lock from a Worker that it has
+  told to stop.
 
 ### Simulate a volume with the core in Rust
 

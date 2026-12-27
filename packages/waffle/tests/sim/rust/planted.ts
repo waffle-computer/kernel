@@ -46,7 +46,8 @@ const freesTheLockAndTellsNobody = fault(
 )
 /**
  * `find` is a `let`, or other whole statements, or an expression that can stand in parentheses, and `replace` is what stands
- * there instead. One module has all of them, and is told with its start which one counts. Only `faultsInTypeScript` are not in it.
+ * there instead. One module has all of them, and is told with its start which one counts. Only `faultsInTypeScript` are not in it, and
+ * those in `typescript-faults.ts`.
  * The same fault in the TypeScript core has the same name. There are more of those, and each of the others has its reason. None is
  * missing because nothing found it.
  *
@@ -105,7 +106,7 @@ const lives = [
     "    let settled = settle();\n",
     "    let settled = 0;\n",
   ),
-  // The core in TypeScript gives it back right after that, so only a look between the two finds it.
+  // The next call of this Worker puts it right, so there is a look at the lock before that one.
   fault(
     "broken-call-keeps-the-lock",
     FREE,
@@ -204,7 +205,7 @@ const lives = [
     "    if is_owned_as(mine) {\n        return false;\n    }\n",
     "    if is_owned_as(mine) {\n        return true;\n    }\n",
   ),
-  // The core in TypeScript would do the same, so only the look at each answer finds these.
+  // In the system TypeScript would do the same then, so only the look at each answer finds these.
   fault(
     "stop-left-to-typescript",
     NO_ERROR,

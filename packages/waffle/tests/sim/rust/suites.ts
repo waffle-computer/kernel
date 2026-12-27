@@ -24,6 +24,7 @@ import { kernelInRust } from "./build.ts"
 import { diskSuitesInRust } from "./disk-suites.ts"
 import { faultsInTypeScript, RUST_CHANGES, RustFaults } from "./planted.ts"
 import { SUFFIX } from "./suffix.ts"
+import { InTypeScript } from "./typescript-faults.ts"
 
 /** With the same rules and program. Only the core is another one, and the faults are planted there. */
 const inRust = <Plan>(
@@ -44,15 +45,15 @@ export const lockLivesInRust = {
 /** Writers have the core in TypeScript, because only that one steps aside. Those who wait for them have the one in Rust. */
 export const lockTurnsInRust = inRust(lockTurns, RustFaults.TURNS)
 const maskInRust = inRust(mask, RustFaults.MASK)
-const fastCallsInRust = inRust(fastCalls, RustFaults.FAST)
+const fastCallsInRust = inRust(fastCalls, RustFaults.FAST.concat(InTypeScript.FAST))
 const pipeInRust: typeof pipe = {
-  ...inRust(pipe, RustFaults.PIPE),
+  ...inRust(pipe, RustFaults.PIPE.concat(InTypeScript.PIPE)),
   sometimes: pipe.sometimes.concat(BEGAN_ANEW),
 }
 const epollInRust = inRust(epoll, RustFaults.EPOLL)
 const fileLocksInRust = inRust(fileLocks, RustFaults.FILE_LOCKS)
 const keptFilesInRust = inRust(keptFiles, RustFaults.KEPT_FILES)
-export const terminalInRust = inRust(terminal, RustFaults.TERMINAL)
+export const terminalInRust = inRust(terminal, RustFaults.TERMINAL.concat(InTypeScript.TERMINAL))
 export const partSuitesInRust: readonly AnySuite[] = [
   maskInRust,
   fastCallsInRust,

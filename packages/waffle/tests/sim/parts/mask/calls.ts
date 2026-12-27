@@ -1,7 +1,7 @@
 /** What a program does with its signals, whichever core the kernel has. */
 import { type Kernel, type MaskChange, P } from "../../../kernel/core.ts"
 import { ProgramInRust } from "../../rust/program.ts"
-import { fastCallsOf, processWord, type Tables, untilWoken } from "../tables.ts"
+import { fastCallsOf, processWord, type Tables, untilWoken, type WithFiles } from "../tables.ts"
 
 /** A program has signal 1 at bit 0 of its mask, and the tables have it at bit 1. */
 const SET_AT = 8
@@ -29,7 +29,7 @@ class InTypeScript implements SignalCalls {
   /** Where the program has its mask. */
   private readonly view = new DataView(new ArrayBuffer(MEMORY_BYTES))
   constructor(
-    tables: Tables,
+    tables: WithFiles,
     private readonly slot: number,
     /** The row of its process. */
     private readonly home: number,
@@ -64,13 +64,11 @@ class InTypeScript implements SignalCalls {
   }
 }
 class InRust implements SignalCalls {
-  private readonly kernel: Kernel
   private readonly program: ProgramInRust
   constructor(
-    { kernel }: Tables,
+    private readonly kernel: Kernel,
     private readonly slot: number,
   ) {
-    this.kernel = kernel
     this.program = new ProgramInRust(kernel, slot)
   }
   /** Once the tables say so, the core has to say it too. A real program learns it from there and nowhere else. */
@@ -95,8 +93,8 @@ class InRust implements SignalCalls {
   }
 }
 export const signalCallsFor = (
-  tables: Tables,
+  { kernel, files }: Tables,
   slot: number,
   home: number,
-  isInRust: boolean,
-): SignalCalls => new (isInRust ? InRust : InTypeScript)(tables, slot, home)
+): SignalCalls =>
+  files ? new InTypeScript({ kernel, files }, slot, home) : new InRust(kernel, slot)

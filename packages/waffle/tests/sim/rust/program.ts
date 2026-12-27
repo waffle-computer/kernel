@@ -17,6 +17,7 @@ import {
   PIPE_BUF,
 } from "../../kernel/core.ts"
 import { untilWoken } from "../parts/tables.ts"
+import { onceFree } from "./core.ts"
 
 /** What `bridge` calls for a program. The answer has two numbers in it, see `answerOf`. */
 export interface ProgramExports {
@@ -113,11 +114,7 @@ export class ProgramInRust {
   }
   /** Makes a call that waits for nothing but the lock. */
   private onceFree(make: () => number): number {
-    for (;;) {
-      const answer = make()
-      if (answer !== Answer.BUSY) return answer
-      this.kernel.awaitLock()
-    }
+    return onceFree(this.kernel, make)
   }
   /**
    * The Worker opens a file for itself, to start it. By which handle, or a negative errno. `HostCalls` also reads how long the file
@@ -157,7 +154,7 @@ export class ProgramInRust {
   }
   /** Every call ends with this. */
   private over(answer: number): number {
-    if (this.isKept) this.kernel.releaseFiles(this.slot)
+    if (this.isKept) this.core.releaseFiles(this.slot)
     this.isKept = false
     return answer
   }

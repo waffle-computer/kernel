@@ -3,31 +3,25 @@
  * calls the kernel's tables as the imports of a program do.
  */
 import { Undertaker } from "../../../../kernel/page/burial.ts"
-import {
-  BLOCK_BYTES,
-  Errno,
-  type Kernel,
-  KernelRows as K,
-  NONE,
-  PAGE_OWNER,
-  WOULD_BLOCK,
-} from "../../../kernel/core.ts"
+import { BLOCK_BYTES, Errno, KernelRows as K, NONE, WOULD_BLOCK } from "../../../kernel/core.ts"
 import { rest } from "../../lock/rest.ts"
 import { Seen } from "../../lock/watch.ts"
-import { useRust, useRustInPage } from "../../rust/core.ts"
 import type { Context, Subject } from "../../threads.ts"
 import { Called, CallWatch } from "../calls.ts"
+import { type Host, hostOf } from "../host.ts"
 import { nameOf } from "../names.ts"
 import { LETTERS } from "../runs.ts"
 import { setWorkerOf, sceneOf } from "../scene.ts"
 import {
   AT,
+  blockIn,
   formatTables,
   PAGES_WORKER,
   TABLES_BYTES,
   tablesFor,
   tablesForPage,
   usedRows,
+  wordsOf,
 } from "../tables.ts"
 import { pageReadFor, PIPE, type PipeCalls, pipeCallsFor, READ_FD, WRITE_FD } from "./calls.ts"
 import {
@@ -54,13 +48,13 @@ const LOOK_MS = 0.5
 /** Longer than any process takes. */
 const LONG_MS = 1000
 
-function stopReading({ me, note }: Context<PipePlan>, kernel: Kernel): void {
+function stopReading({ me, note }: Context<PipePlan>, host: Host): void {
   note(N.LEAVES)
-  kernel.close(slotOf(me), READ_FD)
+  host.close(slotOf(me), READ_FD)
   note(N.LEFT)
 }
-function write(context: Context<PipePlan>, kernel: Kernel, calls: PipeCalls): void {
-  stopReading(context, kernel)
+function write(context: Context<PipePlan>, host: Host, calls: PipeCalls): void {
+  stopReading(context, host)
   writeAll(context, calls)
   context.note(N.CLOSES)
 }
@@ -107,11 +101,11 @@ function tell({ note }: Context<PipePlan>, bytes: Uint8Array): boolean {
   }
   return runs < MOST_RUNS
 }
-function read(context: Context<PipePlan>, kernel: Kernel, calls: PipeCalls): void {
+function read(context: Context<PipePlan>, host: Host, calls: PipeCalls): void {
   const { me, plan, note } = context
   const slot = slotOf(me)
   note(N.CLOSES)
-  kernel.close(slot, WRITE_FD)
+  host.close(slot, WRITE_FD)
   const into = new Uint8Array(plan.reads[me - readerOf(plan, 0)]!)
   for (let time = 0; time !== plan.leavesAfter;) {
     const count = calls.read(into)
@@ -124,48 +118,48 @@ function read(context: Context<PipePlan>, kernel: Kernel, calls: PipeCalls): voi
     if (!tell(context, into.subarray(0, count))) break
     time++
   }
-  stopReading(context, kernel)
+  stopReading(context, host)
 }
-function borrow(context: Context<PipePlan>, kernel: Kernel): void {
-  const { me, plan, note, pause } = context
+function borrow(context: Context<PipePlan>, host: Host): void {
+  const { me, memories, plan, note, pause } = context
   const slot = slotOf(me)
   const found = new Uint8Array(BLOCK_BYTES)
-  stopReading(context, kernel)
+  stopReading(context, host)
   note(N.CLOSES)
-  kernel.close(slot, WRITE_FD)
+  host.close(slot, WRITE_FD)
   // There is only enough once the pipe has given back its own.
   const bytes = Math.max(1, plan.free) * BLOCK_BYTES
   for (let time = 0; time < plan.borrows; time++) {
     note(N.ASKS)
-    const first = kernel.reserve(slot, bytes)
+    const first = host.reserve(slot, bytes)
     if (first === NONE) {
       note(N.REFUSED)
       continue
     }
     // A pipe that had one of them had the first.
-    const own = kernel.data(first, BLOCK_BYTES).fill(MINE)
+    const own = blockIn(memories[0]!, first).fill(MINE)
     pause()
     found.set(own)
     note(N.BORROWED, found.filter((byte) => byte !== MINE).length)
-    kernel.releaseBlocks(first, bytes)
+    host.releaseBlocks(first, bytes)
   }
 }
 
 /** The page may not sleep. So it comes back after a while when the lock is taken or the pipe is empty, whether it was called or not. */
 async function readInPage(context: Context<PipePlan>): Promise<void> {
-  const { me, plan, note, memories, beMainThread, wasm } = context
+  const { me, plan, note, beMainThread, wasm } = context
   beMainThread()
-  const { kernel } = tablesForPage(memories[0]!)
-  if (wasm) useRustInPage(kernel, wasm)
+  const { kernel } = tablesForPage(context)
+  const host = hostOf(kernel)
   const slot = slotOf(me)
   note(N.CLOSES)
-  await kernel.whenFree(() => kernel.close(slot, WRITE_FD))
+  await kernel.whenFree(() => host.close(slot, WRITE_FD))
   const take = pageReadFor(kernel, slot, wasm)
   await takeAll(context, () => kernel.whenFree(() => take(plan.reads.at(-1)!)))
   note(N.LEAVES)
-  await kernel.whenFree(() => kernel.close(slot, READ_FD))
+  await kernel.whenFree(() => host.close(slot, READ_FD))
   note(N.LEFT)
-  await kernel.whenFree(() => kernel.end(slot, 0))
+  await kernel.whenFree(() => host.end(slot, 0))
 }
 async function takeAll(
   context: Context<PipePlan>,
@@ -185,10 +179,9 @@ async function takeAll(
 }
 
 async function bury(context: Context<PipePlan>, victim: number): Promise<void> {
-  const { memories, note, terminate, gone, isGone, beMainThread, wasm } = context
+  const { note, terminate, gone, isGone, beMainThread } = context
   beMainThread()
-  const { kernel, files } = tablesForPage(memories[0]!)
-  if (wasm) useRustInPage(kernel, wasm)
+  const { kernel, files } = tablesForPage(context)
   const proof = gone(victim)
   await Promise.race([proof, new Promise((resolve) => void setTimeout(resolve, LONG_MS))])
   if (!isGone(victim)) terminate(victim)
@@ -234,23 +227,21 @@ export const subject: Subject<PipePlan> = {
     scene.close(shell, WRITE_FD)
   },
   act(context) {
-    const { me, plan, memories, wasm, note } = context
+    const { me, plan, wasm, note } = context
     if (me === undertakerOf(plan)) return bury(context, plan.ends!)
     if (plan.pageReads && me === pageOf(plan)) return readInPage(context)
-    const { kernel } = tablesFor(memories[0]!, me)
-    if (wasm) {
-      useRust(kernel, wasm)
-      note(N.IN_RUST)
-    }
-    const calls = pipeCallsFor(kernel, slotOf(me), wasm !== undefined, isTrying(plan, me))
-    if (me < readerOf(plan, 0)) write(context, kernel, calls)
-    else if (me < readerOf(plan, plan.reads.length)) read(context, kernel, calls)
-    else borrow(context, kernel)
-    kernel.end(slotOf(me), 0)
+    const { kernel } = tablesFor(context)
+    const host = hostOf(kernel)
+    if (wasm) note(N.IN_RUST)
+    const calls = pipeCallsFor(kernel, slotOf(me), isTrying(plan, me))
+    if (me < readerOf(plan, 0)) write(context, host, calls)
+    else if (me < readerOf(plan, plan.reads.length)) read(context, host, calls)
+    else borrow(context, host)
+    host.end(slotOf(me), 0)
   },
   watch: (watching) => new PipeWatch(watching),
   check(rules, { plan, memories: [memory], notes }) {
-    const { words } = tablesFor(memory!, PAGE_OWNER).kernel
+    const { words } = wordsOf(memory!)
     const left = {
       pipes: usedRows(words, K.PIPE_BASE, AT.pipes, K.I.WORDS, K.I.State),
       files: usedRows(words, K.FILE_BASE, K.MAX_FILES, K.F.WORDS, K.F.Kind),
