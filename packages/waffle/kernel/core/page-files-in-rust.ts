@@ -1,5 +1,6 @@
 /** The page's own calls to the file store, and what it makes in there for the system. */
 import { Errno } from "../core-ts/combined/kernel/layout.ts"
+import { ROOT_INO } from "../core-ts/files/src/store.ts"
 import { type Descriptor, FilesInRust } from "./files-in-rust.ts"
 import type { Bound, SocketName } from "./host-calls.ts"
 import { ImageInRust } from "./image-in-rust.ts"
@@ -40,7 +41,7 @@ export class PageFilesInRust extends FilesInRust {
   }
   /** From now on, programs ask the page for what is missing in this directory, if it still is the one that the page has seen. */
   awaitNames(path: string, seen: Beside["expected"]): number {
-    const beside = { acts: ActsAs.Itself, expected: seen }
+    const beside = { acts: ActsAs.Itself, from: ROOT_INO, expected: seen }
     return this.asSeen({ kind: Making.ATTRIBUTES, path, namesCome: true, asSeen: true }, beside)
   }
   /** Gives a file that the page has looked at to somebody else. */
