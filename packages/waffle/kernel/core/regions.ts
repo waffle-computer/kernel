@@ -34,3 +34,50 @@ export const PORT_BASE = PROCESS_TIMER_BASE + MAX_PROCESS_TIMERS * PROCESS_TIMER
 export const UNUSED_BASE = PORT_BASE + MAX_PORTS * PORT_WORDS
 if (UNUSED_BASE > MODULE_BASE + MODULE_WORDS)
   throw new RangeError("the tables of features are too small")
+
+/** The first word distinguishes files from the parts that programs map. */
+export enum MemoryObjectKind {
+  Free = 0,
+  File = 1,
+  Part = 2,
+}
+export enum MemoryObject {
+  Kind = 0,
+  File = 1,
+  Seals = 2,
+  Name = 3,
+  Parts = 4,
+  Writers = 5,
+  Waiters = 6,
+  Turns = 7,
+  WORDS = MEMORY_OBJECT_WORDS,
+}
+/** A part uses the same row. Known has three words, Brings and Saved two each. */
+export enum MemoryPart {
+  Kind = MemoryObject.Kind,
+  OfFile = 1,
+  From = 2,
+  Pieces = 3,
+  NextOfFile = 4,
+  Maps = 5,
+  State = 6,
+  Known = 7,
+  Filled = 10,
+  Busy = 11,
+  Brings = 12,
+  Saved = 14,
+  WORDS = MEMORY_OBJECT_WORDS,
+}
+export enum MemoryMap {
+  Part = 0,
+  Memory = 1,
+  Address = 2,
+  Twin = 3,
+  NextOfPart = 4,
+  NextOfMemory = 5,
+  Count = 6,
+  Flags = 7,
+  Seen = 8,
+  Brought = 10,
+  WORDS = MEMORY_MAP_WORDS,
+}
