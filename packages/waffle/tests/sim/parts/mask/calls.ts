@@ -1,7 +1,7 @@
 /** What a program does with its signals, whichever core the kernel has. */
-import { type Kernel, type MaskChange, P } from "../../../kernel/core.ts"
+import { type Kernel, type MaskChange, P, takeSignal } from "../../../kernel/core.ts"
 import { ProgramInRust } from "../../rust/program.ts"
-import { fastCallsOf, processWord, type Tables, untilWoken } from "../tables.ts"
+import { fastCallsOf, processWord, type Tables, untilAnswered, untilWoken } from "../tables.ts"
 
 /** A program has signal 1 at bit 0 of its mask, and the tables have it at bit 1. */
 const SET_AT = 8
@@ -20,6 +20,8 @@ export interface SignalCalls {
   claim(): number
   /** Sleeps until somebody calls the thread. */
   sleep(): void
+  /** Takes this signal although the thread holds it back, or sleeps until it comes, as `sigwait` does. Answers the signal. */
+  waitFor(signal: number): number
   /** 0, or a negative errno. */
   kill(pid: number, signal: number): number
 }
@@ -59,6 +61,10 @@ class InTypeScript implements SignalCalls {
     kernel.blockUntil(slot)
     if (!kernel.deliverable(slot)) untilWoken(kernel, slot)
   }
+  waitFor(signal: number): number {
+    const { kernel, slot } = this
+    return untilAnswered(kernel, slot, () => takeSignal(kernel, slot, maskOf(signal), false))
+  }
   kill(pid: number, signal: number): number {
     return this.kernel.kill(pid, signal, this.slot)
   }
@@ -89,6 +95,9 @@ class InRust implements SignalCalls {
   }
   sleep(): void {
     this.program.untilCalled()
+  }
+  waitFor(signal: number): number {
+    return this.program.waitFor(maskOf(signal))
   }
   kill(pid: number, signal: number): number {
     return this.program.kill(pid, signal)
