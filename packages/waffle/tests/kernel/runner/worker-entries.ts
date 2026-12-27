@@ -21,7 +21,7 @@ export function checkWorkerEntries(scripts: ReadonlyMap<string, string>): void {
     const name = ENTRY.exec(posix.basename(file))?.[1]
     if (name) entries.set(file, name)
   }
-  deepStrictEqual(Array.from(entries.values()).sort(), EXPECTED)
+  deepStrictEqual(Array.from(entries.values()).toSorted(), EXPECTED)
   const scanner = new Bun.Transpiler({ loader: "js" })
   for (const [file, source] of scripts) {
     const { imports, exports } = scanner.scan(source)
