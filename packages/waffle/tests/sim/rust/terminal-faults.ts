@@ -5,6 +5,7 @@
  * `group-in-front-changed-without-the-lock` is too: a change in Rust can't give the lock back and take it again. In its place the page
  * changes that word, which has no lock.
  */
+import { join } from "node:path"
 import { ThreadProperty } from "../engine.ts"
 import { fault } from "../lock/changes.ts"
 import { PartProperty } from "../parts/rules.ts"
@@ -411,6 +412,20 @@ const ofTheRow = [
     SESSIONS,
     "    if !leads(process) {\n        return;\n    }\n",
     "    return;\n",
+  ),
+]
+
+/**
+ * This one is in no module, but in the calls that a program makes here. It has waited for the lock until its time was over, and doesn't
+ * look any more whether there are keys by now.
+ */
+export const terminalFaultsInCalls = [
+  fault(
+    "read-gives-up-after-its-wait-for-the-lock",
+    LINES,
+    join(import.meta.dir, "at-terminal.ts"),
+    "        again()\n        continue\n",
+    "        again()\n        if (performance.now() >= this.until) return 0\n        continue\n",
   ),
 ]
 
