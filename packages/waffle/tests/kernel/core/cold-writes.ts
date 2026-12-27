@@ -5,7 +5,7 @@ import { PAGE } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Access, Head } from "../core.ts"
 import { AT_CWD } from "../world.ts"
 import type { atEachStep } from "./between.ts"
-import { ColdFile } from "./findings.ts"
+import { ColdFile } from "./cold-file.ts"
 import { BUFFER, Program } from "./program.ts"
 import { onWaits, secondThread } from "./talker.ts"
 

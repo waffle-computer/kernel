@@ -73,13 +73,15 @@ test("a runtime ends while locks and files with locks wait for the kernel's lock
   await Bun.sleep(LIMIT_MS)
   keepLock(all)
   abort()
+  // In Rust nobody needs the kernel's lock to stop waiting.
+  const { inRust } = all.files
+  if (inRust) expect(await errnoOf(unwanted)).toBe(Errno.EINTR)
   const calls = [
     ranges.close(),
     unlocks.lock({ ...WHOLE, type: "unlock" }),
-    unwanted,
     isNew.lock(RANGE),
     closes.close(),
-  ]
+  ].concat(inRust ? [] : [unwanted])
   expect(await atEnd(all, calls)).toEqual(calls.map(() => Errno.ECANCELED))
 })
 test("a runtime ends while a folder waits for a disk that never answers", async () => {

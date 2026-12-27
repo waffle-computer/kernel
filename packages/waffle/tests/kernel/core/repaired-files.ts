@@ -8,7 +8,8 @@ import { ProgramFile, StoredContents } from "../../../kernel/worker/program-file
 import { Starting } from "../../../kernel/worker/starting.ts"
 import { Errno, ProgramFiles, Unfinished } from "../core.ts"
 import { Program } from "./program.ts"
-import { type Cases, ColdFile } from "./findings.ts"
+import { ColdFile } from "./cold-file.ts"
+import { type Cases } from "./findings.ts"
 import { access, blocksOf, close, fillAt, fstat, open, resize, stat } from "./programs.ts"
 
 const [PAGE, MEGABYTE] = [4096, 1024 * 1024]

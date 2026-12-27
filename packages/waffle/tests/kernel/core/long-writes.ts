@@ -24,10 +24,10 @@ import { AT_CWD, keepInMemory, makeWorld, newWorker, OTHER, stopClock, WORKER } 
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { CheckedCore } from "./checked.ts"
+import { ColdFile } from "./cold-file.ts"
 import {
   answerAll,
   type Cases,
-  ColdFile,
   type Findings,
   hearOf,
   isInRust,
