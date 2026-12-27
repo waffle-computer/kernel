@@ -188,6 +188,23 @@ const cases: Readonly<Record<string, Case>> = {
     isInRust(f, h, OPEN)
     f.isWhole(h)
   },
+  "statfs follows an open descriptor in proc even when only the child has it"(f) {
+    const { h, program, reads } = new Itself(f)
+    const child = childOf(h, h.task)
+    const path = nameOf(reads, child.pid)
+    const kind = (): number => program.view.getUint32(BUFFER, true)
+    f.equal("pipe", program.statfs(reads), 0)
+    const pipe = kind()
+    f.equal("close", program.close(reads), 0)
+    f.equal("link", program.statfs(path, 0), 0)
+    f.equal("procfs", kind(), 0x9fa0)
+    f.equal("follow", program.statfs(path), 0)
+    f.equal("pipefs", kind(), pipe)
+    h.world.kernel.end(child.slot, 0)
+    f.equal("gone", program.statfs(path), Errno.NOENT)
+    isInRust(f, h, "path_statfs", "fd_statfs")
+    f.isWhole(h)
+  },
   "a pipe of another process opens like an own one"(f) {
     const all = new Itself(f)
     const { h, program } = all
