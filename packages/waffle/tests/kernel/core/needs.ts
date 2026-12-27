@@ -25,6 +25,7 @@ import {
   Errno,
   HandleField,
   Head,
+  InodeField as Inode,
   leftInMemory,
   LibcOpen,
   LoadField,
@@ -569,6 +570,58 @@ interface Away {
   /** At which wait of the call another thread changes both ways to the directory, or 0. */
   readonly at: number
   readonly goes: () => void
+}
+
+/** At this cache size a short step spans eight pages, including the partial first page. */
+const SHORT_STEP = SMALL / 16
+const WriteAt = {
+  PLACE: "pwrite",
+  POSITION: "write",
+  SHARED: "shared write",
+} as const
+type WriteAt = (typeof WriteAt)[keyof typeof WriteAt]
+
+function overwrite(f: Findings, pages: number, left: number, at: WriteAt): void {
+  const bytes = pages * PAGE_BYTES
+  const { cold, program, fd, waits, path } = crowded(f, pages + 1, left, true)
+  const { h, words } = cold
+  const what = `${at} of ${pages} pages with ${left} free`
+  if (at === WriteAt.SHARED) f.equal("dup", program.dup(fd, NUMBER), NUMBER)
+  f.equal("seek", program.seek(fd, FEW_BYTES, Whence.SET), 0)
+  const row = h.world.at.inode + h.world.rowOf(path) * Inode.WORDS
+  const version = row + Inode.CONTENTS
+  const contents = () => words.subarray(version, version + 2).join()
+  const before = contents()
+  const serve = program.onPark
+  program.onPark = () => {
+    if (pages + 1 <= SHORT_STEP) {
+      f.equal(`${what}: position while waiting`, positionOf(h, fd), FEW_BYTES)
+      f.equal(`${what}: contents while waiting`, contents(), before)
+    }
+    serve()
+  }
+  program.bytes.fill(255, BUFFER, BUFFER + bytes)
+  program.list([BUFFER, bytes])
+  const placed = at === WriteAt.PLACE
+  const errno = placed ? program.writeAt(fd, FEW_BYTES) : program.write(fd)
+  f.equal(what, errno, 0)
+  if (errno !== 0) return
+  f.equal(`${what}: written`, program.moved, bytes)
+  const end = FEW_BYTES + bytes
+  f.equal(`${what}: position`, positionOf(h, fd), placed ? FEW_BYTES : end)
+  f.isTrue(`${what}: waited for pages`, waits.count > 0)
+  program.onPark = serve
+  const size = (pages + 1) * PAGE_BYTES
+  program.bytes.fill(0, BUFFER, BUFFER + size)
+  program.list([BUFFER, size])
+  f.equal(`${what}: read back`, program.readAt(fd, 0), 0)
+  f.equal(`${what}: read count`, program.moved, size)
+  const wrong = program.bytes.subarray(BUFFER, BUFFER + size).findIndex((byte, i) => {
+    if (i >= FEW_BYTES && i < end) return byte !== 255
+    return byte !== markOf(Math.floor(i / PAGE_BYTES))
+  })
+  f.equal(`${what}: first wrong byte`, wrong, -1)
+  f.isWhole(h)
 }
 
 const cases: Cases = {
@@ -1181,23 +1234,12 @@ const cases: Cases = {
         }
   },
   "a write to a crowded memory volume leaves its position alone until both ends are here"(f) {
-    for (let pages = 1; pages < SMALL / 16; pages++) {
-      const bytes = pages * PAGE_BYTES
-      const { cold, program, fd, waits } = crowded(f, pages + 1, FEW_LEFT, true)
-      f.equal("seek", program.seek(fd, FEW_BYTES, Whence.SET), 0)
-      const serve = program.onPark
-      program.onPark = () => {
-        f.equal(`${bytes} bytes: position while waiting`, positionOf(cold.h, fd), FEW_BYTES)
-        serve()
-      }
-      program.bytes.fill(255, BUFFER, BUFFER + bytes)
-      program.list([BUFFER, bytes])
-      f.equal("write", program.write(fd), 0)
-      f.equal("written", program.moved, bytes)
-      f.equal("position", positionOf(cold.h, fd), FEW_BYTES + bytes)
-      f.isTrue("waited for pages", waits.count > 0)
-      f.isWhole(cold.h)
-    }
+    for (let pages = 1; pages < SHORT_STEP - 2; pages++)
+      overwrite(f, pages, FEW_LEFT, WriteAt.POSITION)
+    // Starting inside a page makes each write touch one more page than its length.
+    for (let left = FEW_LEFT; left <= 36; left += 2)
+      for (let pages = SHORT_STEP - 2; pages <= SHORT_STEP + 1; pages++)
+        for (const at of Object.values(WriteAt)) overwrite(f, pages, left, at)
   },
   "a write to pages that are only on the disk is one change when there is room"(f) {
     const PAGES = 18

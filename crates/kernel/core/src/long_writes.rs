@@ -11,7 +11,7 @@
 use crate::calls::{Caller, begin};
 use crate::held::{Step, keep, opened};
 use crate::inodes::{Times, has_disk_worker, is_kept, lacks_room, no_room, touch_file};
-use crate::loads::stop_of;
+use crate::loads::{ends_before, stop_of};
 use crate::notices::tell_open;
 use crate::pages::{
     Halt, MAPS_OF_A_STEP, Spared, after_a_save, count_pages, is_memory_spent, kept_pages,
@@ -83,7 +83,8 @@ fn take(
         let may_ask = has_disk_worker() && !step.is_again() && me.worker != Owner::PAGE;
         let mut wanted = Wanted {
             count,
-            least: count.min(least_pages().max(spare + 1)),
+            // The pages for moving the copy cannot hold any of the promised step.
+            least: count.min(least_pages() + spare),
             may_be_on_list: is_kept(volume),
             left: pages_to_leave(edit, volume, count),
             may_take: if may_ask { 0 } else { MAPS_OF_A_STEP },
@@ -198,7 +199,7 @@ fn write(
             let write = Write {
                 spot,
                 wanted,
-                is_later: step.is_later(),
+                step,
                 has_moved,
                 most,
                 ms,
@@ -229,7 +230,7 @@ fn write(
 struct Write {
     spot: Spot,
     wanted: u32,
-    is_later: bool,
+    step: Step,
     has_moved: bool,
     /// It writes no more bytes than that.
     most: u32,
@@ -275,7 +276,7 @@ impl Write {
         let start = start_of(handle, inode, self.spot);
         // An earlier step has made it longer than that, so somebody has cut it since. As one piece all of the write would have come
         // before that, and nothing would be left of these bytes.
-        let is_cut = self.is_later && !self.spot.is_position() && start > size;
+        let is_cut = self.step.is_later() && !self.spot.is_position() && start > size;
         let mut unused = Unused::NONE;
         if bytes == 0 || is_cut {
             free_all(*edit, edit.worker(), Some(first), unused);
@@ -313,7 +314,17 @@ impl Write {
             from,
             until: from + count,
         };
-        part.hang(edit, spared, &mut hanging)?;
+        let hung = part.hang(edit, spared, &mut hanging);
+        // If the two ends keep displacing each other, retry the part before the
+        // missing page. Only a prefix of at least one short step can stand alone.
+        if let Err(Stopped::Halt(Halt::Cold(page))) = hung
+            && page >= part.first + small_step()
+            && ends_before(me, self.step, inode, part.first, page)
+            && me.worker != Owner::PAGE
+        {
+            return Err(part.up_to(page));
+        }
+        hung?;
         hanging.end(edit, volume, first, spare);
         let end = start + count as f64;
         if self.spot.is_position() {
