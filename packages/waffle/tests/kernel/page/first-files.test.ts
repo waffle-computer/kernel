@@ -244,18 +244,33 @@ test("the next start makes what one that ended half way has left out", async () 
   close()
 })
 
-test("a start says which path it can't make", async () => {
+test.each(["/tmp", "/work"])("a start says that it can't make %s", async (path) => {
   const volume = new MemoryFile()
   const first = pageOn(volume)
   await installImage(first.files, FIRST)
   const { system } = first.beside
-  expect(system.rmdir("/work")).toBe(0)
-  expect(system.write("/work", text.encode("a file"))).toBe(6)
+  expect(system.rmdir(path)).toBe(0)
+  expect(system.write(path, text.encode("a file"))).toBe(6)
   first.close()
   const { files, close } = pageOn(volume)
-  const tool = { ...FIRST.entries[0]!, paths: ["/work/tool"] }
-  const image = new SystemImage({ entries: [tool], bytes: new SharedArrayBuffer(1) })
-  await expect(installImage(files, image)).rejects.toThrow(/^\/work/)
+  await expect(installImage(files, FIRST)).rejects.toThrow(`${path}: ${-StoreErrno.NOTDIR}`)
+  close()
+})
+
+test("a start makes the directory that a link names, and puts the programs there", async () => {
+  const volume = new MemoryFile()
+  const first = pageOn(volume)
+  await installImage(first.files, FIRST)
+  expect(first.beside.system.symlink("/moved/tools", "/opt")).toBe(0)
+  first.close()
+  const { files, beside, close } = pageOn(volume)
+  const [entry] = FIRST.entries
+  const image = new SystemImage({
+    entries: [{ ...entry!, paths: ["/opt/tool"] }],
+    bytes: new SharedArrayBuffer(1),
+  })
+  await installImage(files, image)
+  expect(beside.system.stat("/moved/tools/tool")).toMatchObject({ size: entry!.size })
   close()
 })
 
