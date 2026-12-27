@@ -68,6 +68,10 @@ function wake(w: Int32Array): void {
   Atomics.notify(w, Head.DISK_WAKE)
 }
 
+/** In `Head.DISK_GONE`: the disk Worker lives. */
+const HERE = 0
+export const isDiskGone = (w: Int32Array): boolean => Atomics.load(w, Head.DISK_GONE) !== HERE
+
 /**
  * After `CLEARED` it stays as it is. The page says that too, and ends the disk Worker. Chromium lets an ended Worker go on for up to two
  * seconds, and one that was only slow would say next how its last save went.

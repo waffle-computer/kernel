@@ -22,8 +22,15 @@ export const ThreadProperty = {
   PROGRESS: "threads.progress",
 } as const
 
-/** Two runs of one case may have other numbers in their errors, and after the first line a stack that is not as deep. */
-const causeOf = (message: string): string => message.split("\n", 1)[0]!.replaceAll(/\d+/g, "#")
+/** After it there may be a stack. That is not as deep in each run, and names the program by an address that is new in each process. */
+const firstLineOf = (message: string): string => message.split("\n", 1)[0]!
+/** Two runs seldom have the same numbers in their errors. */
+const causeOf = (message: string): string => firstLineOf(message).replaceAll(/\d+/g, "#")
+/** What a trace says of an error has to be the same when it is replayed. The report has the whole message. */
+function forTrace(violation: Violation | undefined): Violation | undefined {
+  if (violation?.property !== ThreadProperty.NO_ERROR) return violation
+  return { ...violation, detail: firstLineOf(violation.detail) }
+}
 /** The code under test may also fail when the checks ask it something. Then the run has failed, and its seed repeats that. */
 function check<Plan>(
   { subject, alone }: Lab<Plan>,
@@ -164,7 +171,8 @@ export class ThreadRunner<Plan> implements Runner {
     const { steps, clock, hash: accesses } = outcome
     const verdict = violation ? Verdict.FAILED : Verdict.PASSED
     const subject = { suite: suite.name, seed: formatSeed(seed), mutant, input: one, build }
-    const end = { end: verdict, events: steps, at: clock, accesses, violation, coverage }
+    const said = forTrace(violation)
+    const end = { end: verdict, events: steps, at: clock, accesses, violation: said, coverage }
     const trace = new TraceWriter(expected)
     trace.begin(subject)
     for (const event of events) trace.event(event)

@@ -60,6 +60,9 @@ export const R = {
 
 const VOLUME_WORDS = 4
 const OWNER_WORDS = 2
+/** The volume's own number, as a text. */
+export const volumeId = (root: Int32Array): string =>
+  root.subarray(R.VOLUME, R.VOLUME + VOLUME_WORDS).join()
 const random = (words: Int32Array, at: number, count: number): void =>
   void crypto.getRandomValues(words.subarray(at, at + count))
 

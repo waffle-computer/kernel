@@ -8,8 +8,18 @@ import { Called } from "../calls.ts"
 import { PartRules } from "../rules.ts"
 import { joined, Queue, type Run, textOf } from "../runs.ts"
 import { Beginnings } from "./beginnings.ts"
-import { N, ONE_STEP, pageOf, type PipePlan, processesOf, Saw, undertakerOf } from "./plan.ts"
+import {
+  isTrying,
+  N,
+  ONE_STEP,
+  pageOf,
+  type PipePlan,
+  processesOf,
+  Saw,
+  undertakerOf,
+} from "./plan.ts"
 import { Room } from "./room.ts"
+import { Tries, TRIES, TriesMoment } from "./tries.ts"
 import { EARLY, Waits, WAITS } from "./waits.ts"
 
 export const PipeProperty = {
@@ -29,6 +39,8 @@ export const PipeProperty = {
   BLOCKS: "pipe.blocks",
   /** Whoever sleeps is called as soon as there is something for it. */
   WAITS,
+  /** A call that does not want to wait never sleeps, and is only turned away when it has to be. */
+  TRIES,
   /** In the end nothing is taken by a pipe that nobody has. */
   LEFT: "pipe.left",
 } as const
@@ -44,6 +56,7 @@ export const PipeMoment = {
   DROPPED: "pipe.dropped-with-bytes",
   /** The page took back what a process had begun to write or to read. */
   UNDONE: "pipe.undone",
+  ...TriesMoment,
 } as const
 /** The pipe got a block while a writer slept for room. Only a list of orders has to come to it. */
 export const GROWN = "pipe.grown-while-one-waits"
@@ -63,6 +76,7 @@ class Story {
   private readonly waits: Waits
   private readonly beginnings: Beginnings
   private readonly room: Room
+  private readonly tries: Tries
   /** What stands in the pipe, in the order in which it went in. */
   readonly stream = new Queue<Run>()
   /** Bytes that each writer has put in. */
@@ -91,6 +105,7 @@ class Story {
   ) {
     this.parts = new PartRules(rules, pageOf(plan))
     this.waits = new Waits(rules, plan)
+    this.tries = new Tries(rules, plan, this.waits)
     this.beginnings = new Beginnings(rules, PipeProperty.ORDER)
     this.room = new Room(rules, PipeProperty.ROOM)
     this.undertaker = undertakerOf(plan)
@@ -102,6 +117,7 @@ class Story {
     this.waits.hear(note)
     this.hear(note)
     this.waits.look(note, this.stream.held)
+    this.tries.look(note, this.stream.held)
   }
   private hear(note: Note): void {
     if (note.actor === this.undertaker) return this.hearPage(note)
@@ -217,22 +233,24 @@ class Story {
   private answers({ actor, a, step }: Note, isAnswer: boolean): void {
     const moved = this.moved.get(actor) ?? 0
     this.moved.delete(actor)
+    const isTurnedAway = a === -Errno.AGAIN && isTrying(this.plan, actor)
     this.rules.always(
       PipeProperty.ANSWERS,
-      isAnswer && a === moved,
+      isTurnedAway ? moved === 0 : isAnswer && a === moved,
       "a call did not say how many bytes it has moved",
       `actor ${actor} was told ${a} at step ${step}, and it was ${moved}`,
     )
   }
   private wrote(note: Note): void {
     const { actor, a, step } = note
+    if (a === -Errno.AGAIN) this.tries.hasNoRoom(note, this.whole.get(actor)!)
     const isBroken = a === -Errno.PIPE
     this.rules.always(
       PipeProperty.UNREAD,
       isBroken ? this.leaving.size === processesOf(this.plan) : !this.tooLate.has(actor),
       isBroken
         ? "a writer was told that nobody reads, and somebody still can"
-        : "a write went in although nobody could read any more",
+        : "a writer was not told that nobody can read any more",
       `actor ${actor} was told ${a} at step ${step}`,
     )
     if (!isBroken) return this.answers(note, a > 0)
@@ -256,7 +274,10 @@ class Story {
   }
   private gets(note: Note): void {
     const { actor, a } = note
+    const isOver = this.closed.size === processesOf(this.plan)
+    if (a === -Errno.AGAIN) this.tries.hasNothing(note, isOver)
     this.answers(note, a >= 0)
+    if (a < 0) return
     if (a > 0) return void this.got.set(actor, [])
     const [open, { held }] = [processesOf(this.plan) - this.closed.size, this.stream]
     this.rules.always(
