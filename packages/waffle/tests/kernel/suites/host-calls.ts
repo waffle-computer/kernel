@@ -1,14 +1,17 @@
 /**
  * The runtime without a page: in Bun from the sources, and in Node from the files that the package gives to Node. Both run the
- * cases of the page's calls that need neither a browser's disk nor its server, and cases of their own.
+ * cases of the page's calls that need neither a browser's disk nor its server, and cases of their own. With `LAB_CORE=rust` both
+ * have the sources in a bundle that has the core in Rust.
  */
 import { existsSync } from "node:fs"
 import { dirname, join, relative } from "node:path"
 import type { BunPlugin, Subprocess } from "bun"
 import type { apps } from "../page/api/node/apps.ts"
 import type { Answer, HostSetup, Named, Question } from "../page/api/node/host.ts"
+import { modulesForPages } from "../core/files.ts"
 import { MANIFEST, RECEIPTS } from "../hosts/programs.ts"
 import { type Guest, guestOf } from "../runner/guests.ts"
+import { buildHost } from "../runner/host-in-rust.ts"
 import { guestsApart, kernelGuests } from "../runner/kernel-guests.ts"
 import { Engine, Kernel, When } from "../runner/names.ts"
 import { PACKAGE } from "../runner/places.ts"
@@ -151,7 +154,7 @@ const canMount = (): boolean =>
 const TEST_CODE = /^(tests|testing|\.\.\/\.\.\/lab)\//
 /** It hands on all of the core. Bun's bundler can't do that for a file that it leaves outside. */
 const CORE_FOR_TESTS = "tests/kernel/core.ts"
-const nodeScript = (folder: string, script: Script): string => join(folder, "host", `${script}.js`)
+const builtScript = (folder: string, script: Script): string => join(folder, "host", `${script}.js`)
 
 /** The cases, as Node can read them. They get the runtime from the files that the package gives to Node. */
 const shipped: BunPlugin = {
@@ -173,11 +176,15 @@ async function build(folder: string): Promise<void> {
     join(import.meta.dir, "../runner/shell-package.ts"),
     planned.programs(folder, Kernel.New),
   ])
+  const entrypoints = Object.values(Script).map(sourceOf)
+  const outdir = dirname(builtScript(folder, Script.Host))
+  const inRust = modulesForPages()
+  if (inRust !== undefined) return buildHost(entrypoints, outdir, inRust)
   const built = await Bun.build({
-    entrypoints: Object.values(Script).map(sourceOf),
+    entrypoints,
     target: "node",
     format: "esm",
-    outdir: dirname(nodeScript(folder, Script.Host)),
+    outdir,
     plugins: [shipped],
   })
   if (!built.success) throw new AggregateError(built.logs, "cannot build the scripts for Node")
@@ -281,10 +288,12 @@ async function runApp(
 async function hostCalls(run: TestRun): Promise<void> {
   const { part, folder } = run.plan
   const setup = await setupOf(run)
-  const commandFor = (script: Script): string[] =>
-    part === Host.Node
-      ? ["node", nodeScript(folder, script), setup]
-      : [process.execPath, sourceOf(script), setup]
+  const areBuilt = part === Host.Node || modulesForPages() !== undefined
+  const commandFor = (script: Script): string[] => [
+    part === Host.Node ? "node" : process.execPath,
+    areBuilt ? builtScript(folder, script) : sourceOf(script),
+    setup,
+  ]
   const command = commandFor(Script.Host)
   let host = new HostProcess(run, command)
   run.closers.push(async () => host.end())

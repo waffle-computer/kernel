@@ -106,7 +106,8 @@ const LATER: Partial<Record<Site, readonly string[]>> = {
 
 /** `lock.ts` then looks whether the lock is used rightly. Builds for timings leave it out, as what ships does. */
 const CHECKED = { LOCK_CHECKS: "true" }
-const MODULES = "core"
+/** Beside the page, with all builds. */
+export const MODULES = "core"
 /** `hosts/core-place.ts` has it. */
 export const CORE_PLACE = `/${MODULES}/${FOLDER_FOR_PAGES}`
 export const WITH_RUST = { CORE_PLACE: JSON.stringify(CORE_PLACE) }
@@ -171,21 +172,21 @@ const filesAtRoot: BunPlugin = {
   },
 }
 const COMMON: readonly BunPlugin[] = [receipts, testsInPage, filesAtRoot]
-/** What asks for the core in Rust, in the place of what asks for none. */
-export const coreOfSite: BunPlugin = {
-  name: "the core of the site",
+/** What asks for the core in Rust, in the place of what asks for none. `system` is the file for whoever starts it as in a product. */
+export const coreInRust = (system: string): BunPlugin => ({
+  name: "the core in Rust",
   setup(build) {
-    // Where a page starts the system as in a product.
-    const system = { path: join(HOSTS, "system.ts") }
+    const started = { path: join(HOSTS, system) }
     build.onResolve({ filter: /^\.\.\/system\.ts$/ }, ({ importer }) =>
-      importer === MACHINE ? system : undefined,
+      importer === MACHINE ? started : undefined,
     )
     const page = { path: join(HOSTS, "page-core-in-rust.ts") }
     build.onResolve({ filter: /\/page-core\.ts$/ }, () => page)
     const worker = { path: join(HOSTS, "core-from-in-rust.ts") }
     build.onResolve({ filter: /\/core-from\.ts$/ }, () => worker)
   },
-}
+})
+export const coreOfSite = coreInRust("system.ts")
 interface Bundling {
   readonly define: Readonly<Record<string, string>>
   readonly plugins: readonly BunPlugin[]
