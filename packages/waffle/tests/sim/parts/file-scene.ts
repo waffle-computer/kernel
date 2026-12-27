@@ -12,7 +12,7 @@ import {
   ROOT_INO,
 } from "../../kernel/core.ts"
 import { AT } from "../lock/tables.ts"
-import { AT_POSITION } from "../rust/program.ts"
+import { AT_POSITION, stagePath } from "../rust/program.ts"
 import { SceneInRust } from "../rust/scene.ts"
 import type { WasmAlone } from "../threads.ts"
 import { type Scene, SceneInTypeScript } from "./scene.ts"
@@ -58,9 +58,9 @@ class InTypeScript extends SceneInTypeScript implements FileScene {
 class InRust extends SceneInRust implements FileScene {
   open(slot: number, path: string): number {
     const { calls, core } = this
-    for (let i = 0; i < path.length; i++) core.stage[i] = path.charCodeAt(i)
+    const bytes = stagePath(core, path)
     const how = BOTH_WAYS | OpenHow.FOLLOW
-    return this.works(calls.open_staged(core.caller(slot), Open.CREAT, how, MODE, path.length))
+    return this.works(calls.open_staged(core.caller(slot), Open.CREAT, how, MODE, bytes))
   }
   write(slot: number, fd: number, bytes: Uint8Array): void {
     const { calls, core } = this
