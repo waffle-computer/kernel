@@ -2,7 +2,7 @@
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import type { PendingFile } from "../../../kernel/page/types/pending.ts"
 import type { RootedFilesystem } from "../../../kernel/page/types/rooted.ts"
-import { OpenFlag, Questions, ROOT_INO } from "../core.ts"
+import { ActsAs, OpenFlag, Questions } from "../core.ts"
 import { isInRust } from "../core/files.ts"
 import { chooseForFile } from "../scene.ts"
 import {
@@ -78,7 +78,10 @@ testInRust("a program hears that the page has too many files open to bring one m
   await filesystem.writeFile("/tmp/file", TEXT)
   const held: number[] = []
   const open = (): Promise<number> =>
-    pageFiles.patient(() => pageFiles.open(ROOT_INO, "/tmp/file", OpenFlag.READ, 0))
+    pageFiles.patient(() => {
+      const beside = { acts: ActsAs.Itself }
+      return pageFiles.inRust!.sure(pageFiles.inRust!.open("/tmp/file", OpenFlag.READ, 0, beside))
+    })
   let handle = await open()
   for (; handle > 0; handle = await open()) held.push(handle)
   expect(await program("cat", "/lib/late")).toBe("MFILE")

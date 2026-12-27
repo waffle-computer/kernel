@@ -1,5 +1,5 @@
 /** Which calls of the page's files TypeScript makes, for tests where Rust has to make all of them. */
-import { type Mock, spyOn } from "bun:test"
+import { spyOn } from "bun:test"
 import type { PageFiles } from "../../../kernel/page/page-files.ts"
 import { Files } from "../core.ts"
 
@@ -36,7 +36,10 @@ const CALLS = [
 
 interface Watched {
   readonly name: string
-  readonly spy: Pick<Mock<() => unknown>, "mock" | "mockRestore">
+  readonly spy: {
+    readonly mock: { readonly contexts: readonly unknown[] }
+    mockRestore(): void
+  }
 }
 /** A file of tests has one of these, and calls `end` after each test. */
 export class InTypeScript {
