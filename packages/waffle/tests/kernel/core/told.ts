@@ -1,0 +1,280 @@
+/**
+ * What becomes of a file in a folder of the computer that nobody has any more. The host has a descriptor of it, and has to hear so: after
+ * the lock is given back, however the file is closed, and also when the Worker that closes it ends at any step. Until then its row is not
+ * free, and nobody takes that for a mistake.
+ */
+import { Hand } from "../../../../../lab/combined/core/cases.ts"
+import type { Stop } from "../../../../../lab/combined/core/stops.ts"
+import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
+import type { HostCalls } from "../../../kernel/core/host-calls.ts"
+import {
+  F,
+  FD_CLOEXEC,
+  type Kernel,
+  Kind,
+  MAX_FILES,
+  Signal,
+  Task,
+  THREAD_OVER,
+  W,
+  WORKER_BASE,
+  WorkerState,
+} from "../core.ts"
+import { GONE, newWorker, OTHER } from "../world.ts"
+import type { Case, Findings } from "./findings.ts"
+import { addKind, mountOutside, openInFolder, told, withKind } from "./outside.ts"
+import { chdir } from "./programs.ts"
+import { childOf, thread } from "./relatives.ts"
+import { as } from "./stopped-sockets.ts"
+
+/** By what the host knows the files: the two that the caller has open, and the directory in which it works. */
+const [FIRST, SECOND, PLACE] = [11, 22, 33] as const
+const ALL: readonly number[] = [FIRST, SECOND, PLACE]
+withKind()
+
+/** The first two descriptors of the caller are in the folder, and so is its directory. */
+function isInFolder(h: Hand, fdFlags = 0): void {
+  const { world } = h
+  const folder = mountOutside(world.files)
+  openInFolder(world, folder, { ticket: PLACE })
+  openInFolder(world, folder, { fd: 0, ticket: FIRST, fdFlags })
+  openInFolder(world, folder, { fd: 1, ticket: SECOND, fdFlags })
+}
+/** The same with something else as the next descriptor. */
+function hasAnother(h: Hand): void {
+  isInFolder(h)
+  h.open("/etc")
+}
+const ELSE = 2
+/** Another process that is there. */
+const child = { slot: 0, pid: 0 }
+const childIsInFolder =
+  (worker: number) =>
+  (h: Hand): void => {
+    const task = childOf(h, h.task, worker)
+    as(h, task, () => isInFolder(h))
+    Object.assign(child, { slot: task.slot, pid: task.pid })
+  }
+/** A signal ends it right where somebody sends it: its first thread has left, and the other one has not begun. */
+function childIsDoomed(h: Hand): void {
+  childIsInFolder(OTHER)(h)
+  thread(h, new Task(child.slot, child.pid), false)
+  h.world.kernel.end(child.slot, THREAD_OVER)
+}
+/** `Kernel.recover` makes these steps, and between them somebody else may have the lock. */
+function bury(core: HostCalls, gone: number): void {
+  core.bury(gone)
+  while (core.reapStep()) {}
+}
+
+/** What closes the last use of a file. */
+interface Way {
+  prepare(h: Hand): void
+  close(h: Hand, core: HostCalls): unknown
+  /** Of these files the host hears. */
+  readonly hears: readonly number[]
+}
+const WAYS: Readonly<Record<string, Way>> = {
+  close: { prepare: isInFolder, close: (h, core) => core.close(h.task.slot, 0), hears: [FIRST] },
+  dup2: {
+    prepare: hasAnother,
+    close: (h, core) => core.dup(h.task.slot, ELSE, 0, true, false),
+    hears: [FIRST],
+  },
+  chdir: { prepare: isInFolder, close: (h) => chdir(h, "/home"), hears: [PLACE] },
+  exec: {
+    prepare: (h) => isInFolder(h, FD_CLOEXEC),
+    close: (h, core) => core.prepareExec(h.task.slot),
+    hears: [FIRST, SECOND],
+  },
+  exit: {
+    prepare: childIsInFolder(OTHER),
+    close: (_, core) => core.end(child.slot, 0),
+    hears: ALL,
+  },
+  "a signal": {
+    prepare: childIsDoomed,
+    close: (h, core) => core.kill(h.task.slot, child.pid, Signal.INT),
+    hears: ALL,
+  },
+  "the end of everybody": {
+    prepare: childIsDoomed,
+    close: (_, core) => core.endEverybody(),
+    hears: ALL,
+  },
+  "the burial of a Worker": {
+    prepare: childIsInFolder(GONE),
+    close: (_, core) => bury(core, GONE),
+    hears: ALL,
+  },
+}
+
+/** The rows of files in the folder, those that somebody has and those of which the host has not heard yet. */
+function rowsOf(kernel: Kernel): { readonly open: number; readonly untold: number } {
+  let [open, untold] = [0, 0]
+  for (let file = 0; file < MAX_FILES; file++) {
+    if (kernel.fileWord(file, F.Kind) !== Kind.FOLDER) continue
+    if (kernel.fileWord(file, F.Refs) === 0) untold++
+    else open++
+  }
+  return { open, untold }
+}
+const inOrder = (tickets: readonly number[]): string => tickets.toSorted((a, b) => a - b).join()
+/** Everything that is right while the host hears of a file. */
+function isRight(f: Findings, what: string, kernel: Kernel): void {
+  f.equal(`who has the lock ${what}`, kernel.mutex.holder, 0)
+  f.equal(`the tables ${what}`, kernel.audit().join("; "), "")
+}
+const halfWay = (): never => {
+  throw new Error("cut short while the host hears of a file")
+}
+/** Closes a file in a Worker in which JavaScript is cut short when the host hears of it. */
+function closeHalfWay(f: Findings, { kernel }: Hand["world"], slot: number, fd: number): void {
+  addKind(kernel, halfWay)
+  let isCut = false
+  try {
+    kernel.core!.close(slot, fd)
+  } catch {
+    isCut = true
+  }
+  f.isTrue(`the close of ${fd} is cut short`, isCut)
+}
+/** For `borders.ts`. */
+export const TOLD_CASES: Readonly<Record<string, Case>> = {
+  "whatever closes the last use of a file in a folder of the computer, the host hears of it once and without the lock"(
+    f,
+  ) {
+    for (const [name, { prepare, close, hears }] of Object.entries(WAYS)) {
+      const h = new Hand(false)
+      const { kernel } = h.world
+      prepare(h)
+      const before = kernel.counts().files
+      const heard: number[] = []
+      addKind(kernel, (ticket) => {
+        heard.push(ticket)
+        const what = `when the host hears of ${ticket}, after ${name}`
+        isRight(f, what, kernel)
+        f.isTrue(`its row is not free ${what}`, rowsOf(kernel).untold > 0)
+        f.equal(`open files ${what}`, kernel.counts().files, before - hears.length)
+      })
+      close(h, kernel.core!)
+      f.equal(`what the host hears after ${name}`, inOrder(heard), inOrder(hears))
+      const { open, untold } = rowsOf(kernel)
+      f.equal(`files that are left after ${name}`, open, ALL.length - hears.length)
+      f.equal(`files that nobody has after ${name}`, untold, 0)
+      f.isWhole(h)
+    }
+  },
+  "a call that is cut short while the host hears of its files tells of them again"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    isInFolder(h, FD_CLOEXEC)
+    let left = 1
+    const heard: number[] = []
+    addKind(kernel, (ticket) => {
+      heard.push(ticket)
+      if (left-- > 0) halfWay()
+    })
+    try {
+      kernel.core!.prepareExec(h.task.slot)
+    } catch {
+      isRight(f, "after it was cut short", kernel)
+      f.equal("files that nobody has then", rowsOf(kernel).untold, 2)
+    }
+    kernel.abandon()
+    f.equal("times that the host hears", heard.length, 3)
+    f.equal("the files of which it hears", inOrder(Array.from(new Set(heard))), "11,22")
+    f.equal("files that nobody has", rowsOf(kernel).untold, 0)
+    f.isWhole(h)
+  },
+  "whoever buries a Worker tells of what that one has closed, and not of what a living one is about to tell"(
+    f,
+  ) {
+    const h = new Hand(false)
+    const { kernel, at, tasks } = h.world
+    const { slot } = h.task
+    isInFolder(h)
+    const living = newWorker(kernel.memory, at, OTHER, tasks)
+    const gone = newWorker(kernel.memory, at, GONE, tasks)
+    closeHalfWay(f, living, slot, 0)
+    closeHalfWay(f, gone, slot, 1)
+    isRight(f, "when both are about to tell", kernel)
+    const heard: number[] = []
+    const hear = (ticket: number): void => void heard.push(ticket)
+    addKind(kernel, hear)
+    bury(kernel.core!, GONE)
+    f.equal("what the host hears from the burial", heard.join(), String(SECOND))
+    isRight(f, "after the burial", kernel)
+    f.equal("files that the living one has still to tell of", rowsOf(kernel).untold, 1)
+    const state = WORKER_BASE + OTHER * W.WORDS + W.State
+    const before = kernel.words[state]!
+    kernel.words[state] = WorkerState.Dead
+    f.isTrue("nobody would tell of it if that one were gone", kernel.audit().length > 0)
+    kernel.words[state] = before
+    addKind(living.kernel, hear)
+    living.kernel.abandon()
+    f.equal("what the host hears in all", heard.join(), [SECOND, FIRST].join())
+    f.equal("files that nobody has", rowsOf(kernel).untold, 0)
+    f.isWhole(h)
+  },
+}
+
+/** What `stopped.ts` tries in a call that closes the last use of such files. */
+export const TOLD_STOPS: Readonly<Record<string, Stop>> = {
+  "close the last of a file in a folder of the computer": {
+    prepare: isInFolder,
+    call: (h) => h.world.five.close(0),
+    several: true,
+  },
+  "dup onto the last of a file in a folder of the computer": {
+    prepare: hasAnother,
+    call: (h) => h.world.five.dup(ELSE, 0, DupFlag.EXACT),
+    several: true,
+  },
+  "chdir out of a folder of the computer": {
+    prepare: isInFolder,
+    call: (h) => chdir(h, "/home"),
+    several: true,
+  },
+  "begin a program that files in a folder of the computer are closed for": {
+    prepare: (h) => isInFolder(h, FD_CLOEXEC),
+    call: (h) => h.world.kernel.prepareExec(h.task.slot),
+    several: true,
+  },
+}
+
+const STATUS = 7 << 8
+/** Once the Worker is buried, nobody has any of the files any more, and the host has heard of each. */
+function allTold({ world: { kernel } }: Hand): readonly string[] {
+  const unheard = ALL.filter((ticket) => !told.includes(ticket))
+  const { open, untold } = rowsOf(kernel)
+  const wrong = unheard.map((ticket) => `the host doesn't hear of the file ${ticket}`)
+  return open + untold === 0 ? wrong : wrong.concat(`${open + untold} files are left`)
+}
+/** What the host has heard before is about another try. */
+const heardAnew =
+  (call: (h: Hand) => unknown) =>
+  (h: Hand): unknown => {
+    told.length = 0
+    return call(h)
+  }
+/** The same for a Worker that is buried after it was stopped in that call. */
+export const TOLD_ENDS = {
+  "exit with files in a folder of the computer": {
+    prepare: isInFolder,
+    call: heardAnew((h) => h.world.kernel.end(h.task.slot, STATUS)),
+    status: STATUS,
+    afterwards: allTold,
+  },
+  "close a file in a folder of the computer, and be lost": {
+    prepare: isInFolder,
+    call: heardAnew((h) => h.world.five.close(0)),
+    afterwards: allTold,
+  },
+  "bury a Worker with files in a folder of the computer, and be lost": {
+    prepare: childIsInFolder(GONE),
+    call: heardAnew((h) => h.world.kernel.recover(GONE)),
+    gone: GONE,
+    afterwards: allTold,
+  },
+} as const

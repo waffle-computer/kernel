@@ -166,6 +166,20 @@ impl Owner {
         WorkerId::at(self.index())
     }
 }
+impl Named for Owner {
+    #[inline(always)]
+    fn from_word(word: i32) -> Option<Owner> {
+        if word == 0 {
+            None
+        } else {
+            Some(Owner::at((word as u32).wrapping_sub(1)))
+        }
+    }
+    #[inline(always)]
+    fn word(self) -> i32 {
+        self.0.get() as i32
+    }
+}
 impl From<WorkerId> for Owner {
     #[inline(always)]
     fn from(worker: WorkerId) -> Owner {

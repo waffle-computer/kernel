@@ -53,6 +53,7 @@ import {
   MASK_WORDS,
   MAX_FDS,
   MAX_FILES,
+  PAGE_OWNER,
   MAX_MEMORIES,
   MOST_PIPES,
   MOST_PROCS,
@@ -225,6 +226,8 @@ export interface FileType {
   handleOf?(file: number): number
   /** For kinds whose files are not in the store, but can have locks: a number that all who have this file open get, and nobody else. */
   inodeOf?(file: number): number
+  /** Nobody has this file any more, but its row is not free: a Worker is about to tell the host, see `tell_later` in `ground/src/lock.rs`. */
+  isUntold?(file: number): boolean
 }
 /** Locks on files, for a kernel that has them. It hears about closing only while there are any. The lock is held. */
 export interface DescriptorLocks {
@@ -278,6 +281,8 @@ export class Kernel {
   /** Something happened that lasting watches on this list are for, and a file with such watches is closed. The lock is held. */
   onWatched: ((list: number) => void) | undefined
   onWatchedClosed: ((file: number) => void) | undefined
+  /** The core in Rust has closed the last use of a file in a folder of the computer. Without the lock. */
+  onClosedInFolder: ((ticket: number) => void) | undefined
   /** An open file has other lists than when the watches were made, such as a socket that has just connected. */
   onMoved: ((file: number) => void) | undefined
   /** The earliest moment at which one of the files that were asked for is ready by itself, as `sharedNow` counts. */
@@ -3317,7 +3322,8 @@ export class Kernel {
     for (let file = 0; file < MAX_FILES; file++) {
       const kind = this.fileWord(file, F.Kind)
       const expected = kind === FileKind.Free ? 0 : this.fileWord(file, F.Refs)
-      if (kind !== FileKind.Free && expected === 0) wrong.push(`file ${file}: open, and nobody has it`)
+      if (this.isUntold(file)) this.auditUntold(file, wrong)
+      else if (kind !== FileKind.Free && expected === 0) wrong.push(`file ${file}: open, and nobody has it`)
       if (refs[file] !== expected) wrong.push(`file ${file}: ${expected} refs noted, ${refs[file]} held`)
       if (kind === FileKind.PipeRead) readers[this.fileWord(file, F.Target)]!++
       if (kind === FileKind.PipeWrite) writers[this.fileWord(file, F.Target)]!++
@@ -3394,8 +3400,20 @@ export class Kernel {
     }
   }
 
+  private isUntold(file: number): boolean {
+    return this.types[this.fileWord(file, F.Kind)]?.isUntold?.(file) ?? false
+  }
+  /** Whoever is to tell the host lives. When a Worker ends, the one who buries it takes that over. */
+  private auditUntold(file: number, wrong: string[]): void {
+    const teller = this.fileWord(file, F.Own) - 1
+    const state: WorkerState = teller < MAX_WORKERS ? this.words[WORKER_BASE + teller * W.WORDS + W.State]! : WorkerState.Busy
+    if (teller < 0 || teller > PAGE_OWNER || state === WorkerState.Dead) wrong.push(`file ${file}: closed, and nobody tells the host`)
+  }
+  /** What is in use. An open file that nobody has any more is not, also when its row isn't free yet. */
   counts(): { processes: number; files: number; pipes: number; blocks: number } {
     const { words } = this
+    let untold = 0
+    for (let file = 0; file < MAX_FILES; file++) if (this.isUntold(file)) untold++
     const count = (base: number, stride: number, total: number) => {
       let used = 0
       for (let i = 0; i < total; i++) if (words[base + i * stride]) used++
@@ -3403,7 +3421,7 @@ export class Kernel {
     }
     return {
       processes: count(PROC_BASE + P.State, P.WORDS, this.at.processes),
-      files: count(FILE_BASE + F.Kind, F.WORDS, MAX_FILES),
+      files: count(FILE_BASE + F.Kind, F.WORDS, MAX_FILES) - untold,
       pipes: count(PIPE_BASE + I.State, I.WORDS, this.at.pipes),
       blocks: count(BLOCK_BASE, 1, this.at.blocks),
     }

@@ -22,14 +22,14 @@ import {
 } from "../../../../../../kernel/abi/wire.ts"
 import { type Computer, computer, For } from "../../../../../../kernel/node/folder/computer.ts"
 import { Program } from "../../../../compare/program.ts"
-import { FOLDER, saysWhenClosed } from "../../../../core/outside.ts"
+import { FOLDER } from "../../../../core/outside.ts"
 import { Access, P } from "../../../../core.ts"
 import { chooseForFile } from "../../../../scene.ts"
 import { AT_CWD, makeWorld, newWorker, OTHER, type World } from "../../../../world.ts"
 import { mountIn } from "./in-world.ts"
 import { INSIDE, openIn, SECRET, Tree } from "./tree.ts"
 
-const testClosing = saysWhenClosed(await chooseForFile(afterAll)) ? test : test.failing
+await chooseForFile(afterAll)
 const BOTH = Access.Read | Access.Write
 const NEW = Open.CREAT | Open.EXCL
 /** Everything is taken away from what the user of this process makes. */
@@ -330,7 +330,7 @@ test("a descriptor that a program guesses is of no use before its file is open",
   expect(write(next, "x")).toBe(-EBADF)
   expect(textAt("new")).toBe("")
 })
-testClosing("what a program has closed is closed on the computer, also before it was open", () => {
+test("what a program has closed is closed on the computer, also before it was open", () => {
   const next = openFile("file")
   expect(close(next)).toBe(0)
   expect(openIn(tree)).toEqual(opened)
