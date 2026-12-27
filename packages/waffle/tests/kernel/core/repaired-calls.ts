@@ -113,6 +113,28 @@ export const smallCases: Cases = {
     }
     f.isWhole(h)
   },
+  "`setitimer` preserves a single microsecond and saturates at the Linux time limit"(f) {
+    const h = new Hand(false)
+    const program = new Program(h.world, false)
+    const maxSeconds = 2n ** 63n - 1n
+    const next = setting([maxSeconds, 0n], [1n, 1n])
+    f.equal("arm it", program.call("itimer_set", REAL, next), 0)
+    f.equal("read it", program.call("itimer_get", REAL), 0)
+    const view = new DataView(program.memory.buffer)
+    const part = (index: number): bigint =>
+      view.getBigInt64(program.out + index * BigInt64Array.BYTES_PER_ELEMENT, true)
+    f.equal("interval seconds", part(0), 1n)
+    f.equal("interval microseconds", part(1), 1n)
+    const limit = maxSeconds / 1000n
+    const remaining = part(2) * 1_000_000n + part(3)
+    f.isTrue("the remaining time fits", remaining > 0n && remaining <= limit)
+    f.isTrue("microseconds are normalized", part(3) >= 0n && part(3) < 1_000_000n)
+    const longest = setting([LONG, 0n], [maxSeconds, 0n])
+    f.equal("set the longest interval", program.call("itimer_set", REAL, longest), 0)
+    f.equal("read the old interval", program.call("itimer_set", REAL, null), 0)
+    f.equal("longest interval", part(0) * 1_000_000n + part(1), limit)
+    f.isWhole(h)
+  },
   "`setitimer` without a new time stops the alarm"(f) {
     const h = new Hand(false)
     const program = new Program(h.world, false)
