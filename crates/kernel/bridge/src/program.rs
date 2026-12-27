@@ -98,7 +98,7 @@ pub fn bad_address<T>() -> Here<T> {
     Some(Err(Errno::EFAULT.into()))
 }
 impl Span {
-    const NONE: Span = Span { at: 0, bytes: 0 };
+    pub const NONE: Span = Span { at: 0, bytes: 0 };
     /// Nothing when they are not all in the memory.
     #[inline(always)]
     pub fn of(at: u32, bytes: u32) -> Option<Span> {
@@ -497,8 +497,6 @@ pub const LONGEST_CALL: u32 = 0x7fff_f000;
 pub struct Pieces {
     list: Span,
     current: Span,
-    /// From the first to the last byte in memory that the call has come over so far.
-    passed: Span,
 }
 impl Pieces {
     /// The list, and how many bytes all pieces have together, cut to what one call moves. As on Linux, nothing is moved when any
@@ -525,7 +523,6 @@ impl Pieces {
             Pieces {
                 list,
                 current: Span::NONE,
-                passed: Span::NONE,
             },
             total,
         ))
@@ -536,7 +533,6 @@ impl Pieces {
         Pieces {
             list: Span::NONE,
             current: bytes,
-            passed: Span::NONE,
         }
     }
     /// The next bytes that are together, `most` of them or fewer, and none at the end. A piece that another thread has put outside
@@ -566,7 +562,6 @@ impl Pieces {
             }
             each(done, part);
             done += part.bytes;
-            self.passed = self.passed.up_to(part);
         }
         done
     }
@@ -598,6 +593,14 @@ impl Pieces {
     pub fn scatter(&mut self, most: u32) -> u32 {
         self.walk(most, take)
     }
+    /// The same, and `brought` reaches over them too.
+    #[inline(always)]
+    pub fn scatter_beside(&mut self, brought: &mut Span, most: u32) -> u32 {
+        self.walk(most, |at, part| {
+            take(at, part);
+            *brought = brought.up_to(part);
+        })
+    }
     /// Whether they are so long, one with another, that JavaScript copies each of them faster than registers do. All of them have
     /// `total` bytes.
     #[inline(always)]
@@ -605,14 +608,14 @@ impl Pieces {
         let count = (self.list.bytes / PIECE_BYTES).max(1);
         is_for_javascript(total / count)
     }
-    /// Whether the next `most` bytes go over the list that says where, which says something else afterwards, or over those before
-    /// them. For pieces that go up and down in memory it may also say so when they only lie between those.
+    /// Whether the next `most` bytes go over the list that says where, which says something else afterwards, or over `brought`. That
+    /// reaches from the first to the last byte, so this also says yes for a piece that lies between two others.
     #[inline(always)]
-    pub fn are_over_what_counts(mut self, most: u32) -> bool {
-        let Pieces { list, passed, .. } = self;
+    pub fn are_over_what_counts(mut self, brought: Span, most: u32) -> bool {
+        let list = self.list;
         let mut is_over = false;
         self.walk(most, |_, part| {
-            is_over |= part.touches(list) || part.touches(passed)
+            is_over |= part.touches(list) || part.touches(brought)
         });
         is_over
     }

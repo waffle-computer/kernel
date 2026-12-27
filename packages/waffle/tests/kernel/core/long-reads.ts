@@ -187,11 +187,12 @@ class Pair {
     f.equal(`${kind}, ${what}: the count`, program.moved, bytes)
     this.holds(what, program, program.moved ?? 0, [[BUFFER, most]])
   }
-  /** The child reads the next so many bytes with the core in TypeScript, which changes the place and leaves the mark. */
+  /** The core in TypeScript reads the next so many bytes, as `worker/driver.ts` does. It changes the place and leaves the mark. */
   readsInTypeScript(bytes: number): void {
-    const { h, two, f, kind } = this
+    const { h, f, kind } = this
     const into = new Uint8Array(bytes)
-    const count = h.other.by.read(two.by!, this.from, into)
+    const pipe = pipeAt(h, this.came, this.sent)
+    const count = h.other.kernel.readPipe(h.task.slot, pipe, true, into)
     f.equal(`${kind}: a read of ${bytes} in TypeScript`, count, bytes)
     const isRight = Buffer.compare(into, stream(this.came, bytes)) === 0
     f.isTrue(`${kind}: TypeScript has the bytes from ${this.came} on`, isRight)
@@ -291,15 +292,21 @@ function takeBlocks(h: Hand): void {
   const bytes = (at.blocks - KEPT_BLOCKS - words[G.Blocks]!) * BLOCK_BYTES
   if (kernel.reserve(childOf(h, h.task).slot, bytes) === NONE) throw new Error("no blocks")
 }
-/** The empty pipe at one place of its stream is at another one now, as if others had used it for long. */
-function goesOn({ world: { words, at } }: Hand, from: number, to: number): void {
+/** The pipe whose bytes are from `tail` to `head` in its stream. */
+function pipeAt({ world: { words, at } }: Hand, tail: number, head: number): number {
   const { I, PIPE_BASE } = KernelRows
-  for (let row = PIPE_BASE; row < PIPE_BASE + at.pipes * I.WORDS; row += I.WORDS) {
-    if (words[row + I.Head] !== from || words[row + I.Tail] !== from) continue
-    words[row + I.Head] = words[row + I.Tail] = to
-    return
+  for (let pipe = 0; pipe < at.pipes; pipe++) {
+    const row = PIPE_BASE + pipe * I.WORDS
+    if (words[row + I.Tail] === tail && words[row + I.Head] === head) return pipe
   }
-  throw new Error(`no empty pipe is at ${from}`)
+  throw new Error(`no pipe has the bytes from ${tail} to ${head}`)
+}
+/** The empty pipe at one place of its stream is at another one now, as if others had used it for long. */
+function goesOn(h: Hand, from: number, to: number): void {
+  const { I, PIPE_BASE } = KernelRows
+  const { words } = h.world
+  const row = PIPE_BASE + pipeAt(h, from, from) * I.WORDS
+  words[row + I.Head] = words[row + I.Tail] = to
 }
 /** What the read says, or nothing when its program leaves behind it. */
 function readOf(reader: Program, from: number): number | undefined {
@@ -585,8 +592,11 @@ const cases: Cases = {
       const pair = new Pair(f, kind)
       pair.sends(LONG)
       pair.looks(pair.one)
-      const copies = whileCopying(() => pair.reads("the other one", LONG, MUCH, pair.two))
-      f.equal(`${kind}: the copies of the other one`, copies, 1)
+      // One copy brings everything. If the mark of the lost one stayed, that would be in vain, and the bytes would come over the stage.
+      let copies = 0
+      const read = (): void => pair.reads("the other one", LONG, MUCH, pair.two)
+      duringCopies(pair.two, read, () => copies++)
+      f.equal(`${kind}: all copies of the other one`, copies, 1)
       pair.isEmpty("after that")
     }
   },
