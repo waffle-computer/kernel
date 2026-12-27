@@ -123,3 +123,65 @@ test.each(unreadable)("a throwing option leaves no start behind", (options) => {
   expect(() => createRuntime(options, start)).toThrow("unreadable")
   expect([starts, runtimeAvailability().state]).toEqual([0, "free"])
 })
+
+/** A caller's slice can hand the runtime an object that still calls the caller. */
+class Programs extends Array<never> {
+  override slice(): never[] {
+    return new Proxy([], {
+      get() {
+        throw new Error("read after startup")
+      },
+    })
+  }
+}
+test("startup never reads a caller's slice of either program list", async () => {
+  const programs = { onDemand: new Programs(), preload: new Programs() }
+  const stopped = new Error("stopped")
+  const runtime = createRuntime({ programs }, () => Promise.reject(stopped))
+  try {
+    await expect(runtime.filesystem.ready()).rejects.toBe(stopped)
+  } finally {
+    await runtime.dispose()
+  }
+})
+
+test("the host and mount plan use the first reading of the page's options", async () => {
+  const reads = { workers: 0, files: 0, filesystem: 0, root: 0, folder: 0 }
+  const runtime = createRuntime({
+    get workers() {
+      reads.workers++
+      return {}
+    },
+    get files() {
+      reads.files++
+      return undefined
+    },
+    get filesystem() {
+      reads.filesystem++
+      return {}
+    },
+    mounts: [
+      {
+        at: "/",
+        get type() {
+          reads.root++
+          return "tmpfs" as const
+        },
+      },
+      {
+        at: "/dir",
+        hostPath: "/dir",
+        get type() {
+          reads.folder++
+          return "host" as const
+        },
+      },
+    ],
+  })
+  try {
+    await expect(runtime.filesystem.ready()).rejects.toThrow("option workers")
+    expect(reads).toEqual({ workers: 1, files: 1, filesystem: 1, root: 1, folder: 1 })
+  } finally {
+    await runtime.dispose()
+  }
+})
