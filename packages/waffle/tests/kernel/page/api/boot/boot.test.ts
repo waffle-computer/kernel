@@ -1,6 +1,7 @@
 /** The start and the end of a booted system on real tables, whose programs are functions here. */
 import { afterAll, expect, test } from "bun:test"
 import type { Runtime } from "../../../../../runtime.ts"
+import { mockDomEnvironment } from "../../../../fixtures/display/mock-display.ts"
 import { Errno, G, P, PROC_BASE } from "../../../core.ts"
 import { makeRuntime } from "../fake-worker.ts"
 import { startLater } from "../start-later.ts"
@@ -90,4 +91,26 @@ test("wrong options are refused, and the runtime can still boot", async () => {
   await expect(runtime.boot(INIT, { cwd: "tmp" })).rejects.toThrow(TypeError)
   expect(await (await runtime.boot(INIT)).result).toMatchObject({ kind: "init-exited" })
   await runtime.dispose()
+})
+test("foreign and revoked graphics sessions leave process number 1 free for a later boot", async () => {
+  const { runtime, started } = makeRuntime({ [INIT]: async () => 0 })
+  const cleanups: (() => unknown)[] = []
+  mockDomEnvironment(cleanups)
+  try {
+    const foreign = { revoke() {} }
+    const refused = await messageOf(runtime.boot(INIT, { graphics: foreign }))
+    expect(refused).toBe("Foreign graphics session")
+    const display = await runtime.display()
+    const graphics = display.createGraphicsSession(() => {})
+    graphics.revoke()
+    await expect(runtime.boot(INIT, { graphics })).rejects.toThrow("Revoked graphics session")
+    expect(started).toEqual([])
+    const session = display.createGraphicsSession(() => {})
+    const system = await runtime.boot(INIT, { graphics: session })
+    expect(await system.result).toMatchObject({ kind: "init-exited", exit: { code: 0 } })
+    expect(started).toEqual([INIT])
+  } finally {
+    await runtime.dispose()
+    for (const clean of cleanups.reverse()) clean()
+  }
 })
