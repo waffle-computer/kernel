@@ -141,6 +141,17 @@ testInRust(
     expect(Array.from(used).filter((name) => !ALLOWED.has(name))).toEqual([])
   },
 )
+test("a directory can go beside a volume whose place begins with the same letters", async () => {
+  const { files, beside } = machineOf()
+  const { tree, ways } = new PageStore(files)
+  await ways.makeDirs("/tmp/data")
+  beside.make([
+    { kind: Making.DIRECTORY, path: "/tmp/data-of-others" },
+    { kind: Making.MOUNT, path: "/tmp/data-of-others", mode: 0o755, pages: 1 },
+  ])
+  expect(await tree.remove("/tmp/data")).toBe(true)
+  expect(await errnoOf(tree.remove("/tmp/data-of-others"))).toBe(Errno.EBUSY)
+})
 testInRust("a new file is the user's, wherever the page makes it", async () => {
   const { files, beside } = machineOf()
   const { contents, ways } = new PageStore(files)
