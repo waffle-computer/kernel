@@ -37,6 +37,7 @@ import {
 import {
   areAlike,
   clearFreeHandles,
+  clearListHints,
   clearOpenedNames,
   clearTerminalModes,
   clearOldLinks,
@@ -78,7 +79,7 @@ export interface Way {
   readonly isDurable: boolean
   readonly isShared: boolean
 }
-const WAYS: readonly Way[] = [
+export const WAYS: readonly Way[] = [
   { name: "", isDurable: false, isShared: false },
   { name: "with threads", isDurable: false, isShared: true },
   { name: "with a disk", isDurable: true, isShared: false },
@@ -174,12 +175,6 @@ function clearNotAsked({ store, at }: Tables): void {
     if (store[row + LoadField.STATE] === LoadState.NONE)
       store.fill(0, row + LoadField.INODE, row + LoadField.ERRNO)
 }
-/** What was asked of the disk, for a case that says that the versions ask for different things. */
-function clearQuestions({ store, at }: Tables): void {
-  store[Head.SYNC_WANT] = store[Head.SYNC_DONE]!
-  for (let row = Head.LOADS; row < at.undo; row += LoadField.WORDS)
-    store.fill(0, row, row + LoadField.ERRNO)
-}
 /**
  * Open files that note a name which is neither theirs nor gone. `clearOpenedNames` takes the names away before the versions are
  * compared, so this looks at them after each step. TypeScript opens some files for Rust, and notes 0.
@@ -228,6 +223,30 @@ function countAlike({ store }: World): void {
 export interface Kept {
   readonly tables: Tables
   readonly blocks: readonly { readonly live: Uint8Array; readonly was: Uint8Array }[]
+}
+/** Everything by which systems are compared, `compare` two of them and `written` one with its written answer. */
+export interface Seen {
+  /** They are `comparable`. */
+  readonly tables: Tables
+  /** Of the program, whole pages. */
+  readonly memory: Int32Array
+  /** What is in the pipes, and in the blocks of programs that begin. */
+  readonly blocks: Int32Array
+  /** The rows of the threads that may go on since the preparations. */
+  readonly woken: readonly number[]
+  /** Whether there is something new for the disk since then. */
+  readonly hasChanged: boolean
+}
+/** The same for what a stop has left, once somebody else has looked after it. No undo puts back what was in the blocks. */
+export interface Left {
+  readonly tables: Tables
+  /** How much is typed or printed and not yet taken, and the bytes. */
+  readonly onTerminals: Int32Array
+}
+/** After a stop nobody knows where the next name of an open directory is. */
+export function leftIn(tables: Tables, onTerminals: Int32Array): Left {
+  clearListHints(tables)
+  return { tables, onTerminals }
 }
 const wordsIn = ({ buffer, byteOffset, byteLength }: Uint8Array): Int32Array =>
   new Int32Array(buffer, byteOffset, byteLength / WORD_BYTES)
@@ -339,11 +358,21 @@ export class Side {
     const { kernel, at } = this.program.world
     return Array.from({ length: at.processes }, (_, slot) => kernel.proc(slot, P.Wake))
   }
-  /** Who may go on since the preparations. */
-  woken(): string {
-    return this.wokenSlots().join() || "nobody"
+  /** What is there now. Nothing else of a system is compared. */
+  seen(): Seen {
+    return {
+      tables: comparable(this.live),
+      memory: new Int32Array(this.program.memory.buffer.slice(0)),
+      blocks: this.blocks(),
+      woken: this.woken(),
+      hasChanged: this.hasChanged(),
+    }
   }
-  wokenSlots(): readonly number[] {
+  /** The tables go to `room`, if there is some. */
+  left(room?: Tables): Left {
+    return leftIn(comparable(this.live, room), this.onTerminals())
+  }
+  private woken(): readonly number[] {
     return this.wakeWords().flatMap((word, slot) => (word === this.slept[slot] ? [] : [slot]))
   }
   /** Everything as it is now. It takes the place of `into`, if there is one, because to make tables takes longer than to fill them. */
@@ -368,7 +397,7 @@ export class Side {
     restore(this.live, tables)
     for (const { live, was } of blocks) live.set(was)
   }
-  /** How much is typed or printed and not yet taken, and the bytes. The tables only say where it is, and no undo brings back what was there before. */
+  /** The tables only say where it is, and no undo brings back what was there before. */
   onTerminals(): Int32Array {
     const { words, kernel } = this.program.world
     const rows = Array.from({ length: MAX_TERMINALS }, (_, i) => TERMINAL_BASE + i * T.WORDS)
@@ -385,18 +414,11 @@ export class Side {
     const bytes = parts.flatMap((part) => Array.from(part))
     return Int32Array.from([bytes.length].concat(bytes))
   }
-  /** Its tables without what the versions need not have in common, in `into` when there is some room for them. */
-  tables(into?: Tables): Tables {
-    const tables = comparable(this.live, into)
-    if (this.tried.waitsForSave) clearQuestions(tables)
-    return tables
-  }
-  /** Whether there is something new for the disk since the preparations. */
-  hasChanged(): boolean {
+  private hasChanged(): boolean {
     return this.live.store[Head.CHANGES] !== this.changes
   }
-  /** What is in the pipes, and in the blocks of programs that begin. Nobody reads what is left in a free block. */
-  blocks(): Int32Array {
+  /** Nobody reads what is left in a free block. */
+  private blocks(): Int32Array {
     const { at, words, kernel } = this.program.world
     const from = at.ringBytes / WORD_BYTES
     const blocks = words.slice(from, at.base)
@@ -407,27 +429,16 @@ export class Side {
     }
     return blocks
   }
-  /** The same words where they are, and to whom one of them belongs. Each pipe has a small ring in front of the blocks. */
-  liveBlocks(): {
-    words: Int32Array
-    at: (word: number) => { readonly table: string; readonly row: number; readonly place: number }
-  } {
-    const { at, words } = this.program.world
-    const [rings, ring] = [
-      (at.blockBytes - at.ringBytes) / WORD_BYTES,
-      SMALL_PIPE_BYTES / WORD_BYTES,
-    ]
-    const block = BLOCK_BYTES / WORD_BYTES
-    return {
-      words: words.subarray(at.ringBytes / WORD_BYTES, at.base),
-      at: (word) =>
-        word < rings
-          ? { table: "ring", row: Math.floor(word / ring), place: word % ring }
-          : {
-              table: "block",
-              row: Math.floor((word - rings) / block),
-              place: (word - rings) % block,
-            },
-    }
-  }
+}
+/** To whom a word of `Seen.blocks` belongs. Each pipe has a small ring in front of the blocks. */
+export function placeInBlocks(
+  { ringBytes, blockBytes }: Tables["at"],
+  word: number,
+): { readonly table: string; readonly row: number; readonly place: number } {
+  const [rings, ring, block] = [blockBytes - ringBytes, SMALL_PIPE_BYTES, BLOCK_BYTES].map(
+    (bytes) => bytes / WORD_BYTES,
+  ) as [number, number, number]
+  if (word < rings) return { table: "ring", row: Math.floor(word / ring), place: word % ring }
+  const inBlocks = word - rings
+  return { table: "block", row: Math.floor(inBlocks / block), place: inBlocks % block }
 }

@@ -86,11 +86,15 @@ function file(p: Program, bytes: number, how: { fdflags?: number } = {}): void {
   // Of more bytes at once the versions take the pages in another order.
   for (let left = bytes; left > 0; left -= PAGE) p.write(0, Math.min(left, PAGE))
 }
-/** For a list that goes on from a place, in a directory with these names. */
-const goesOnFrom = (names: readonly string[]): Pick<Case, "unlikeLinux" | "linuxVaries"> => ({
+/** For a list that goes on from a place, in a directory with these entries, as an answer tells them. */
+const goesOnFrom = (entries: readonly string[]): Pick<Case, "unlikeLinux" | "linuxVaries"> => ({
   unlikeLinux: "it goes on from a place, and each file system gives places of its own",
-  linuxVaries: { names },
+  linuxVaries: { entries },
 })
+const OF_OPEN = [". = /open (3)", ".. = / (3)", `${LONG} (4)`, "a (4)", "d (3)", "e (3)"].concat(
+  ["new", "self", "slash"].map((link) => `${link} (7)`),
+)
+const OF_HOME = [". = /home/u (3)", ".. = /home (3)", "file (4)", "group (4)", "pub (3)", "ro (4)"]
 /** Of an entry in a list, without its name. */
 const ENTRY = 24
 /** An empty directory gets directories whose names have so many bytes, each of them another one. */
@@ -508,7 +512,7 @@ export const ATTRIBUTE_CASES: Cases = {
   "list a directory in pieces": {
     prepare: (p) => open(p, "/home/u"),
     call: (p) => [list(p, 100), list(p, 100, 1), list(p, 100, 3), list(p, 4096, 5)],
-    ...goesOnFrom([".", "..", "file", "group", "pub", "ro"]),
+    ...goesOnFrom(OF_HOME),
   },
   "list a directory where a name goes": {
     prepare: (p) => {
@@ -517,7 +521,7 @@ export const ATTRIBUTE_CASES: Cases = {
       unlink(p, "/open/b")
     },
     call: (p) => [list(p, 4096, 4), list(p, 4096, 5)],
-    ...goesOnFrom([".", "..", "a", LONG, "d", "e", "new", "self", "slash"]),
+    ...goesOnFrom(OF_OPEN),
   },
   "list a directory where the last name that came goes, and the one behind it": {
     prepare: (p) => {
@@ -527,7 +531,7 @@ export const ATTRIBUTE_CASES: Cases = {
       for (const bytes of [2, 3]) p.call("path_remove_directory", CWD, nameOf(bytes))
     },
     call: (p) => list(p, 4096, 4),
-    ...goesOnFrom([".", "..", "a", "abcd"]),
+    ...goesOnFrom([". = /open/e (3)", ".. = /open (3)", "a (3)", "abcd (3)"]),
   },
   // A row has room for 28 bytes. Longer ones are in pieces.
   "list names of every length": {
@@ -564,7 +568,7 @@ export const ATTRIBUTE_CASES: Cases = {
   "list a directory from behind its end": {
     prepare: (p) => open(p, "/home/u"),
     call: (p) => [list(p, 4096, 1000), list(p, 4096, 2 ** 40)],
-    ...goesOnFrom([".", "..", "file", "group", "pub", "ro"]),
+    ...goesOnFrom(OF_HOME),
   },
   "list a file": { prepare: (p) => open(p, "/open/a"), call: (p) => list(p, 4096) },
   "list what is not open": { call: (p) => list(p, 4096, 0, ANY_FD) },

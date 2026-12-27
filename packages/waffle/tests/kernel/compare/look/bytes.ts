@@ -10,7 +10,7 @@ function sumOf(bytes: Iterable<number>): number {
 }
 export const digest = (bytes: Iterable<number>): string => lettersOf(sumOf(bytes))
 export const sumOfText = (text: string): number => sumOf(new TextEncoder().encode(text))
-const lettersOf = (sum: number): string => (sum >>> 0).toString(16).padStart(8, "0")
+export const lettersOf = (sum: number): string => (sum >>> 0).toString(16).padStart(8, "0")
 /** Odd numbers whose bits are well spread. */
 const [ONE_FACTOR, OTHER_FACTOR] = [0x9e3779b1, 0x85ebca6b] as const
 /** For whole words. FNV-1a carries no bit of them downwards, so two that differ in high bits could make up for each other. */

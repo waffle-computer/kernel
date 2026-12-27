@@ -368,22 +368,20 @@ const isLeftByAnother = (table: Int32Array, row: number, field: number): boolean
   field === F.Own && !WITH_OWN.includes(table[row + F.Kind]!)
 /** Of the head: when the lock was used and who lost it, for the message when it was misused. Only TypeScript notes that. */
 const LOCK_NOTES = [Head.WORK_AT, Head.STOP_AT, Head.LOST_BY, Head.LOST_TO, Head.LOST_AT]
-export function clearLockNotes({ store }: Tables): void {
-  for (const word of LOCK_NOTES) store[word] = 0
-}
 /** Of the head: how often something changed on names, and where. It only has to be even while nothing changes. */
 function isVersion(at: Layout, word: number): boolean {
   if (word === Head.NAMES || word === Head.MOVED) return true
   return word >= at.inode && word < at.dentry && (word - at.inode) % I.WORDS === I.SEQ
 }
-/** Each try begins with other numbers there, see `restore`. */
-export function clearVersions({ kernel, store, at }: Tables): void {
-  const inStore = [Head.NAMES as number, Head.MOVED].concat(
+const versionsIn = (at: Layout): readonly number[] =>
+  [Head.NAMES as number, Head.MOVED].concat(
     Array.from({ length: at.inodes }, (_, ino) => at.inode + ino * I.WORDS + I.SEQ),
   )
+/** Each try begins with other numbers there, see `restore`. */
+export function clearVersions({ kernel, store, at }: Tables): void {
   // The first word of what `/proc` tells about a process.
   const commands = upTo(at.processes).map((slot) => COMMAND_BASE + slot * COMMAND_WORDS)
-  clearEven(store, inStore)
+  clearEven(store, versionsIn(at))
   clearEven(kernel, commands)
 }
 function clearEven(table: Int32Array, words: readonly number[]): void {
@@ -454,44 +452,15 @@ export const watchAt = (
   watches[Math.floor(word / BLOCK_WORDS)],
   word % BLOCK_WORDS,
 ]
-/** A word that differs. `word` is counted from the first one of `of`. */
-export interface Difference {
-  readonly of: "kernel" | "store" | "watches"
-  readonly word: number
-  readonly one: number
-  readonly two: number
-  /** By table, row and place. */
-  readonly text: string
-}
-/**
- * Every word that differs. `undone`: one of them is what an undo left. Then words that nobody looks at may differ, because a
- * change need not note those: fields of free rows, where to look for one, how often the disk was told, and a time that was taken
- * and not used.
- */
-export const differences = (left: Tables, right: Tables, undone = false): string[] =>
-  differentWords(left, right, undone).map(({ text }) => text)
-export const isAlike = (one: Int32Array, two: Int32Array): boolean =>
-  one.length === two.length && nextDifference(one, two, 0, one.length) === one.length
-/** Word for word, which is soon found out. */
-export const areAlike = (left: Tables, right: Tables): boolean =>
-  isAlike(left.kernel, right.kernel) &&
-  isAlike(left.store, right.store) &&
-  isAlike(watchRows(left), watchRows(right))
-export function differentWords(
-  left: Tables,
-  right: Tables,
-  undone = false,
-  most = MOST,
-): Difference[] {
-  if (areAlike(left, right)) return []
-  // Of the bytes behind the end of a file some may be cleared by now.
-  const [a, b] = undone ? [withoutTails(left), withoutTails(right)] : [left, right]
-  const { at } = a
-  const used = Math.max(watchWords(a.kernel), watchWords(b.kernel))
-  const [watchesA, watchesB] = [watchRows(a, used), watchRows(b, used)]
-  const [freeA, freeB] = [once(() => freeNames(a)), once(() => freeNames(b))]
-  const [unusedA, unusedB] = [once(() => unusedPages(a)), once(() => unusedPages(b))]
-  const tables: readonly Table[] = [
+/** What is in the tables of a system, and which words mean nothing in them. `used` and `pages`: so many words of watches and pages are looked at. */
+function rulesFor(
+  tables: Tables,
+  used = watchWords(tables.kernel),
+  pages = tables.store[Head.PAGE_HIGH]!,
+): readonly Table[] {
+  const { at } = tables
+  const [free, unused] = [once(() => freeNames(tables)), once(() => unusedPages(tables))]
+  return [
     {
       name: "globals",
       of: "kernel",
@@ -665,7 +634,7 @@ export function differentWords(
       rows: at.dentries,
       words: D.WORDS,
       idle: IDLE_NAME,
-      isFree: (table, row) => (table === a.store ? freeA : freeB)().has(row),
+      isFree: (_store, row) => free().has(row),
     },
     {
       name: "handle",
@@ -691,14 +660,53 @@ export function differentWords(
       name: "page",
       of: "store",
       from: at.page,
-      rows: Math.max(a.store[Head.PAGE_HIGH]!, b.store[Head.PAGE_HIGH]!),
+      rows: pages,
       words: PAGE_WORDS,
       idle: PAGE_FIELDS,
-      isFree: (table, row) => (table === a.store ? unusedA : unusedB)().has(row),
+      isFree: (_store, row) => unused().has(row),
     },
   ]
+}
+/** A word that differs. `word` is counted from the first one of `of`. */
+export interface Difference {
+  readonly of: "kernel" | "store" | "watches"
+  readonly word: number
+  readonly one: number
+  readonly two: number
+  /** By table, row and place. */
+  readonly text: string
+}
+/**
+ * Every word that differs. `undone`: one of them is what an undo left. Then words that nobody looks at may differ, because a
+ * change need not note those: fields of free rows, where to look for one, how often the disk was told, and a time that was taken
+ * and not used.
+ */
+export const differences = (left: Tables, right: Tables, undone = false): string[] =>
+  differentWords(left, right, undone).map(({ text }) => text)
+export const isAlike = (one: Int32Array, two: Int32Array): boolean =>
+  one.length === two.length && nextDifference(one, two, 0, one.length) === one.length
+/** Word for word, which is soon found out. */
+export const areAlike = (left: Tables, right: Tables): boolean =>
+  isAlike(left.kernel, right.kernel) &&
+  isAlike(left.store, right.store) &&
+  isAlike(watchRows(left), watchRows(right))
+export function differentWords(
+  left: Tables,
+  right: Tables,
+  undone = false,
+  most = MOST,
+): Difference[] {
+  if (areAlike(left, right)) return []
+  // Of the bytes behind the end of a file some may be cleared by now.
+  const [a, b] = undone ? [withoutTails(left), withoutTails(right)] : [left, right]
+  const { at } = a
+  const used = Math.max(watchWords(a.kernel), watchWords(b.kernel))
+  const [watchesA, watchesB] = [watchRows(a, used), watchRows(b, used)]
+  const pages = Math.max(a.store[Head.PAGE_HIGH]!, b.store[Head.PAGE_HIGH]!)
+  const [rulesA, rulesB] = [rulesFor(a, used, pages), rulesFor(b, used, pages)]
   const bad: Difference[] = []
-  for (const { name, of, from, rows, words, idle, busy, isFree, isUnused, times } of tables) {
+  for (const [i, rule] of rulesA.entries()) {
+    const { name, of, from, rows, words, times } = rule
     const [one, two] = of === "watches" ? [watchesA, watchesB] : [a[of], b[of]]
     const end = from + rows * words
     const next = (word: number): number => nextDifference(one, two, word, end)
@@ -707,17 +715,57 @@ export function differentWords(
       const field = (word - from) % words
       const row = word - field
       if (times?.includes(field)) continue
-      if (
-        undone &&
-        isFree &&
-        isFree(one, row) === isFree(two, row) &&
-        (isFree(one, row) ? idle : busy)?.includes(field)
-      )
-        continue
-      if (undone && isUnused?.(one, row, field) && isUnused(two, row, field)) continue
+      if (undone && isLeftInBoth([rule, one], [rulesB[i]!, two], row, field)) continue
       const text = `${name} ${(row - from) / words}, word ${field}: ${one[word]} and ${two[word]}`
       bad.push({ of, word, one: one[word]!, two: two[word]!, text })
     }
   }
   return bad
+}
+/** The fields in which an undo may leave something, because they mean nothing in a row that is free, or in one that isn't. */
+function idleIn({ idle, busy, isFree }: Table, table: Int32Array, row: number): readonly number[] {
+  if (!isFree) return []
+  return (isFree(table, row) ? idle : busy) ?? []
+}
+function isLeftInBoth(
+  [rule, one]: readonly [Table, Int32Array],
+  [other, two]: readonly [Table, Int32Array],
+  row: number,
+  field: number,
+): boolean {
+  if (rule.isUnused?.(one, row, field) && other.isUnused?.(two, row, field)) return true
+  if (rule.isFree?.(one, row) !== other.isFree?.(two, row)) return false
+  return idleIn(rule, one, row).includes(field)
+}
+/**
+ * The words at which `differentWords` looks, and zeros for all others. It finds something in two systems just when these aren't the
+ * same, so one system alone can be compared with what is written down of it.
+ */
+export function comparedWords(tables: Tables, undone = false): Tables {
+  const { at, kernel, store, watches } = undone ? withoutTails(tables) : tables
+  const from = { kernel, store, watches: watchRows({ at, kernel, store, watches }) }
+  const into = {
+    kernel: new Int32Array(kernel.length),
+    store: new Int32Array(store.length),
+    watches: new Int32Array(watches.length * BLOCK_WORDS),
+  }
+  for (const rule of rulesFor({ at, kernel, store, watches }))
+    keepWords(rule, from[rule.of], into[rule.of], undone)
+  clearEven(into.store, versionsIn(at))
+  const blocks = watches.map((_, i) =>
+    into.watches.subarray(i * BLOCK_WORDS, (i + 1) * BLOCK_WORDS),
+  )
+  return { at, kernel: into.kernel, store: into.store, watches: blocks }
+}
+function keepWords(rule: Table, table: Int32Array, into: Int32Array, undone: boolean): void {
+  const { from, rows, words, times = [], isUnused } = rule
+  const end = from + rows * words
+  into.set(table.subarray(from, end), from)
+  if (!undone && times.length === 0) return
+  const fields = undone && isUnused ? upTo(words) : []
+  for (let row = from; row < end; row += words) {
+    for (const field of times) into[row + field] = 0
+    if (undone) for (const field of idleIn(rule, table, row)) into[row + field] = 0
+    for (const field of fields) if (isUnused!(table, row, field)) into[row + field] = 0
+  }
 }

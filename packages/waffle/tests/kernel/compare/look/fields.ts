@@ -45,8 +45,6 @@ import {
   WORD_BYTES,
   WORKER_BASE,
 } from "../../core.ts"
-import type { Tables } from "../../compared-tables.ts"
-import { digestOfWords, mixed, sumOfText } from "./bytes.ts"
 
 type Numbers = Readonly<Record<string, number | string>>
 /** A table, or a stretch of words that all mean the same. */
@@ -326,75 +324,22 @@ export class Fields {
   constructor(at: Layout) {
     this.tables = { kernel: KERNEL, store: storeTables(at), watches: WATCHES }
   }
-  /** `words` are all of that part, or one block of watches. */
-  at(part: Part, words: Int32Array, word: number): Named {
+  /** `words` are all of that part, or of watches only the block with this number. */
+  at(part: Part, words: Int32Array, word: number, block = 0): Named {
     const table = this.tables[part].find((one) => word >= one.first && word < endOf(one))
     if (!table) {
       const all = words.subarray(word, word + 1)
-      return { table: part, row: 0, field: NOBODY, place: word, all }
+      return { table: part, row: block, field: NOBODY, place: word, all }
     }
     const row = Math.floor((word - table.first) / table.words)
     const from = table.first + row * table.words
     const field = table.fields.findLast(({ at }) => at <= word - from)
     return {
       table: table.nameIn?.(words, from) ?? table.name,
-      row,
+      row: block * table.count + row,
       field: field?.name ?? NOBODY,
       place: word - from - (field?.at ?? 0),
       all: words.subarray(from, from + table.words),
     }
   }
-}
-/** The words that no table has. */
-function gapsIn(tables: readonly Table[], length: number): Table[] {
-  const gaps: Table[] = []
-  let first = 0
-  const add = (end: number): void => {
-    if (end > first) gaps.push({ name: NOBODY, first, words: end - first, count: 1, fields: [] })
-  }
-  for (const table of tables.toSorted((a, b) => a.first - b.first)) {
-    add(table.first)
-    first = Math.max(first, endOf(table))
-  }
-  add(length)
-  return gaps
-}
-/** For each word of a row a number that belongs to its name. */
-function namesIn({ name, words, fields }: Table): Int32Array {
-  const names = new Int32Array(words)
-  for (const [i, field] of oneField(NOBODY).concat(fields).entries()) {
-    const sum = sumOfText(`${name} ${field.name}`)
-    const end = fields[i]?.at ?? words
-    for (let at = field.at; at < end; at++) names[at] = mixed(sum, at - field.at)
-  }
-  return names
-}
-/** The first row of the table is called `first`. */
-function sumIn(table: Table, words: Int32Array, first = 0): number {
-  const names = namesIn(table)
-  // A system has only as many rows for processes as it was made with.
-  const count = Math.min(table.count, Math.floor((words.length - table.first) / table.words))
-  let sum = 0
-  for (let row = 0; row < count; row++) {
-    const from = table.first + row * table.words
-    for (let at = 0; at < table.words; at++) {
-      const word = words[from + at]!
-      if (word !== 0) sum += mixed(mixed(names[at]!, first + row), word)
-    }
-    sum |= 0
-  }
-  return sum
-}
-const withGaps = (tables: readonly Table[], { length }: Int32Array): readonly Table[] =>
-  tables.concat(gapsIn(tables, length))
-/** Of every word that isn't 0, by its name. A new field or another place of a table doesn't change it, so it is a sum. */
-export function digestOfTables({ at, kernel, store, watches }: Tables): string {
-  const [watch] = WATCHES
-  const sums = withGaps(KERNEL, kernel)
-    .map((table) => sumIn(table, kernel))
-    .concat(
-      withGaps(storeTables(at), store).map((table) => sumIn(table, store)),
-      watches.map((block, i) => sumIn(watch, block, i * watch.count)),
-    )
-  return digestOfWords(Int32Array.of(sums.reduce((all, one) => all + one, 0)))
 }

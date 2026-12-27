@@ -57,7 +57,7 @@ export interface Fields {
 }
 /**
  * All fields of `fields` are told as numbers, but those that `told` has words for and those in `notHere`. Those are told in another
- * way, such as a list by the names of who is on it. When a call changes one that isn't, `../untold.ts` tells the word as it is.
+ * way, such as a list by the names of who is on it, or not at all. `../digests.ts` has every word.
  */
 export function fieldsOf<E extends Numbers>(
   fields: E,

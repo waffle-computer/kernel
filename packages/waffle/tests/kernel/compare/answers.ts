@@ -1,9 +1,9 @@
 /**
  * The written answers of the cases, a file for each group in `answers/`. The name of a case is a line of its own, and what it shows
  * is below that, two letters further in. What is known about Linux comes last. No test writes here. `write-answers.ts` does, and
- * whoever calls that reads the diff. What the preparations leave is in `prepared.txt`, a digest for each way in which a case runs.
+ * whoever calls that reads the diff.
  */
-import { GROUPS } from "./cases.ts"
+import { CASES, GROUPS } from "./cases.ts"
 import { isAboutLinux } from "./linux/about.ts"
 
 export interface Written {
@@ -12,8 +12,8 @@ export interface Written {
   readonly linux: readonly string[]
 }
 export type Answers = ReadonlyMap<string, Written>
-/** By the name of the case. */
-export type Prepared = ReadonlyMap<string, string>
+/** The lines of `digests.ts`, by the name of the case. */
+export type Digests = ReadonlyMap<string, readonly string[]>
 const INDENT = "  "
 const HEAD =
   "# Written by `bun tests/kernel/compare/write-answers.ts`. Read each line that it has changed: is it what the case should show?"
@@ -45,13 +45,18 @@ function partsOf(all: readonly string[]): Written {
 }
 /** In the order of the cases. */
 export function formatAnswers(group: string, answers: Answers): string {
-  const blocks = Object.keys(GROUPS[group]!)
-    .filter((name) => answers.has(name))
-    .map((name) => {
-      const { lines, linux } = answers.get(name)!
-      return [name].concat(lines.concat(linux).map((line) => INDENT + line)).join("\n")
-    })
-  return `${[HEAD].concat(blocks).join("\n\n")}\n`
+  const lines = Array.from(answers, ([name, one]) => [name, one.lines.concat(one.linux)] as const)
+  return textOf(HEAD, Object.keys(GROUPS[group]!), new Map(lines))
+}
+function textOf(
+  head: string,
+  names: readonly string[],
+  all: ReadonlyMap<string, readonly string[]>,
+): string {
+  const blocks = names
+    .filter((name) => all.has(name))
+    .map((name) => [name].concat(all.get(name)!.map((line) => INDENT + line)).join("\n"))
+  return `${[head].concat(blocks).join("\n\n")}\n`
 }
 export async function readAnswers(): Promise<Answers> {
   const files = Object.keys(GROUPS).map((group) => Bun.file(answersFile(group)))
@@ -60,26 +65,18 @@ export async function readAnswers(): Promise<Answers> {
   )
   return withNames(texts.flatMap((text) => Array.from(parseAnswers(text))))
 }
-export const PREPARED_FILE = new URL("answers/prepared.txt", import.meta.url)
-const ABOUT_PREPARED =
-  "# What there is before each call: a digest for a run as it is, with threads and with a disk. Written like the answers."
-export async function readPrepared(): Promise<Prepared> {
-  const file = Bun.file(PREPARED_FILE)
-  const lines = (await file.exists()) ? (await file.text()).split("\n") : []
-  const parts = lines.map((line) => /^(.+): (#[#\w ]+)$/.exec(line))
-  return withNames(parts.filter((part) => part !== null).map(([, name, all]) => [name!, all!]))
+/** The name of the first ones there. All others are those of the cases. */
+export const BEGINNING = "every case begins with"
+export const DIGESTS_FILE = new URL("answers/digests.txt", import.meta.url)
+const ABOUT_DIGESTS =
+  "# Everything that no line says, see `digests.ts`. Written like the answers. The command names each case that has another one."
+export async function readDigests(): Promise<Digests> {
+  const file = Bun.file(DIGESTS_FILE)
+  const all = parseAnswers((await file.exists()) ? await file.text() : "")
+  return new Map(Array.from(all, ([name, { lines }]) => [name, lines]))
 }
-/** In the order of the cases. */
-export function formatPrepared(prepared: Prepared): string {
-  const names = Object.values(GROUPS).flatMap((cases) => Object.keys(cases))
-  const lines = names
-    .filter((name) => prepared.has(name))
-    .map((name) => `${name}: ${prepared.get(name)}`)
-  return `${[ABOUT_PREPARED].concat(lines).join("\n")}\n`
-}
-/** When another state was there before the call than when the answer was written. */
-export const notAsPrepared = (written: string | undefined, now: string): string[] =>
-  written === now ? [] : [`before the call it isn't as it was: ${now}, and written is ${written}`]
+export const formatDigests = (digests: Digests): string =>
+  textOf(ABOUT_DIGESTS, [BEGINNING].concat(Array.from(CASES.keys())), digests)
 /** What is not as it was written. */
 export function notAsWritten(
   written: readonly string[] | undefined,

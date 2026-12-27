@@ -16,25 +16,29 @@ import { MANY_MEMORIES } from "../runner/suite.ts"
 import {
   answersFile,
   type Answers,
+  BEGINNING,
+  DIGESTS_FILE,
   formatAnswers,
-  formatPrepared,
+  formatDigests,
   notAsWritten,
-  PREPARED_FILE,
   readAnswers,
-  readPrepared,
+  readDigests,
   type Written,
 } from "./answers.ts"
 import { CASES, GROUPS } from "./cases.ts"
+import { linesOfBeginnings, linesOfWays, notAsDigested } from "./digests.ts"
 import { aboutLinux } from "./linux/about.ts"
 import { type OnLinux, runOnLinux } from "./linux/check.ts"
 import { buildCaller, callerIn } from "./linux/sandbox.ts"
+import type { Told } from "./written.ts"
 
 const SHARE = "--share"
 const SIDE_BY_SIDE = "--side-by-side"
 
 interface Tried extends Written {
   readonly name: string
-  readonly prepared: string
+  readonly ways: Told["ways"]
+  readonly beginnings: Told["beginnings"]
   readonly bad: readonly string[]
 }
 
@@ -46,16 +50,17 @@ async function tryCase(name: string, there: OnLinux): Promise<Tried> {
   const wrong = (bad: readonly string[]): Tried => ({
     name,
     lines: [],
-    prepared: "",
+    ways: [],
+    beginnings: [],
     linux: [],
     bad,
   })
   const { bad: unequal } = await compareBoth(name, coreFile)
   if (unequal.length > 0) return wrong(unequal)
-  const { lines, prepared, bad: broken } = await tellInRust(name, coreFile)
+  const { lines, ways, beginnings, bad: broken } = await tellInRust(name, coreFile)
   if (broken.length > 0) return wrong(broken)
   const { lines: linux, bad } = aboutLinux(CASES.get(name)!, lines, there)
-  return { name, lines, prepared, linux, bad }
+  return { name, lines, ways, beginnings, linux, bad }
 }
 /** Prints a line for each case of a share. */
 async function runShare([which, of, folder, ...words]: readonly string[]): Promise<void> {
@@ -97,17 +102,24 @@ async function inShares(count: number, words: readonly string[]): Promise<Tried[
 }
 const report = (name: string, lines: readonly string[]): void =>
   console.log(`${name}:\n  ${lines.join("\n  ")}`)
-/** Whoever has changed no preparation wants to know when one is another now. */
-async function writePrepared(right: readonly Tried[]): Promise<void> {
-  const before = await readPrepared()
-  const others = right.filter(({ name, prepared }) => before.get(name) !== prepared)
-  const kept = Array.from(before).filter(([name]) => CASES.has(name))
-  const now = right.map(({ name, prepared }) => [name, prepared] as const)
-  await Bun.write(PREPARED_FILE, formatPrepared(new Map(kept.concat(now as [string, string][]))))
-  const some = others.slice(0, MOST_NAMES).map(({ name }) => `\n  ${name}`)
-  console.log(`${others.length} begin with something new or else, such as:${some.join("")}`)
+/** The names of the cases that show the same as before and do something else are for whoever reads the diff. */
+async function writeDigests(right: readonly Tried[], told: ReadonlySet<string>): Promise<void> {
+  const before = await readDigests()
+  const others = right.flatMap(({ name, ways }) => {
+    const unlike = notAsDigested(before.get(name), ways)
+    return unlike.length === 0 ? [] : [{ name, unlike }]
+  })
+  const now = new Map(Array.from(before).filter(([name]) => CASES.has(name) || name === BEGINNING))
+  const [first] = right
+  if (first) now.set(BEGINNING, linesOfBeginnings(first.beginnings))
+  for (const { name, ways } of right) now.set(name, linesOfWays(ways))
+  await Bun.write(DIGESTS_FILE, formatDigests(now))
+  const silent = others.filter(({ name }) => !told.has(name))
+  console.log(`${others.length} have other digests, and ${silent.length} of them the same lines:`)
+  for (const { name, unlike } of silent) report(name, unlike.slice(0, MOST_LINES))
 }
-const MOST_NAMES = 10
+/** Of one case. */
+const MOST_LINES = 12
 async function writeAll(args: readonly string[]): Promise<void> {
   const isMany = args[0] === SIDE_BY_SIDE
   const [count, words] = isMany ? [Number(args[1]), args.slice(2)] : [1, args]
@@ -129,7 +141,7 @@ async function writeAll(args: readonly string[]): Promise<void> {
   for (const group of Object.keys(GROUPS))
     await Bun.write(answersFile(group), formatAnswers(group, answers))
   console.log(`${changed.length} of ${right.length} answers are new or have changed.`)
-  await writePrepared(right)
+  await writeDigests(right, new Set(changed.map(({ name }) => name)))
   const wrong = tried.filter(({ bad }) => bad.length > 0)
   if (wrong.length === 0) return
   console.log(`${wrong.length} are wrong and stay as they were:`)

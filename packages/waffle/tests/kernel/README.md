@@ -131,12 +131,28 @@ rename a file onto another
 
 - `then` is when the case was prepared, and `now` is when its call came. Changes of one call follow each other by a nanosecond, so `now + 2 ns` is the third one.
 - A call in `prepare` that answers a mistake stops the case. Only room may run out there, for files as for bytes, and a call may have to wait.
-- `compare/answers/prepared.txt` has a digest of everything that is there before the call, for each way in which the case runs. So a preparation that does something else is found too, also when the call then shows the same.
 - `changes nothing` is written too, so a result that got lost is no answer.
 - `wakes` says who may go on. After a Worker was lost that is everybody, also the rows of the table that nobody has.
 - Only what differs is told of a run with threads or with a disk, with `-` and `+`.
 - The Worker also ends at each step of the call. Everything is then as before the call or as after it. A line `may stop with` tells what else can be left, and `or also` what comes to that at a later step.
 - After the call and after each stop the rules of the tables hold.
+
+**An answer has a second half, which leaves nothing out.** The lines are a choice, and a wrong byte can stand where no line looks. So `compare/answers/digests.txt` has every word by which `compare` compares two systems, taken from the same functions, `Side.seen` and `Side.left`. A digest stands for one part of the system in which a moment isn't like the one before:
+
+```
+rename a file onto another
+  before: files #0d1c22a7
+  after: calls #5e0f3b91, memory #91b2c0de, files #77aa0113, names #c40d9e52, woken #1f6e2b08
+  stopped between 1: files #b7d3014c
+  with a disk, after: files #2aa9c1f0
+```
+
+- `before` is what the preparation has made of the world with which each case begins. `every case begins with` comes first in the file and has that world.
+- `after` is what the call has changed. `calls` are all calls in their order, with what each answered and all of the program's memory behind it, so the length of each result counts too.
+- `stopped before` and `stopped after` are there only when whoever looks after a Worker that has ended leaves something else than what was there before the call or after it. Each state between has its own line.
+- Another way has a line only where it isn't like the first.
+
+A failure names the way, the moment and the part, and says some of the words that this part has now, such as `process 5 SavedMask 0: 0 → 63`. What neither suite compares has its reason in `comparable` of `compare/side.ts` and in `compared-tables.ts`. `written.test.ts` changes a word of every kind of row in turn, and fails unless the digest is another one just when `compare` finds that word.
 
 **No test writes an answer.** For a new case, or when a call does something else on purpose:
 
@@ -146,11 +162,9 @@ LAB_CORE_MODULES=/tmp/core bun tests/kernel/compare/write-answers.ts --side-by-s
 bun tests/kernel/run.ts on-linux linux                                                # what Linux says to them
 ```
 
-The command says for each case what it has changed. Read that, or the diff: is each line what the case should show? It also asks Linux, so it needs what `on-linux` needs. It doesn't write a case for which the two cores differ, or for which Linux does something else and the case doesn't say why, and names those at the end.
+The command says for each case what it has changed. Read that, or the diff: is each line what the case should show? It also names the cases that show the same lines and have other digests, and says which words those are. It also asks Linux, so it needs what `on-linux` needs. It doesn't write a case for which the two cores differ, or for which Linux does something else and the case doesn't say why, and names those at the end.
 
-**Linux is the measure.** The suite `on-linux` makes the same calls on the Linux of your computer, as programs in a place where they have only the files of the test, and compares every answer, file, process and descriptor that both can tell. It needs a C compiler, `setpriv`, `unshare` and `newuidmap`, which some systems have in a package called `uidmap`. It needs no core. More than half of the cases run there. The others need what Linux doesn't have or the sandbox can't do, such as a lost Worker, a thread or `fd_statfs`. A case for which Linux does something else says why, with `unlikeLinux: "…"`, and its answer says it too. The suite fails when that reason is missing, and when it is no longer needed. Where Linux doesn't do the same each time, `linuxVaries` names what may differ: how many bytes a terminal takes at most, or which names of a directory come after a place in it. Nothing else may. What only one of the two can tell is in `compare/linux/in-common.ts`, each with its reason, and a part of an answer that is not listed there counts as a difference.
-
-**Does an answer see as much as `compare`?** After the call `written` goes through each word of the tables, the pipes and the blocks that has changed. It takes back each bit that is different, one at a time, and then tries the number above and the one below. Each time it looks whether the answer would say something else, or whether the tables would break a rule. When neither is so, the answer gets the word as it is: `in the tables: process 5 SavedMask 0 → 63`. The same happens for what a stop leaves. So no list says which words are left out, and nobody has to think of a new field. Of words side by side the first two and the last one are tried, and of long text each byte. What only a rule tells is in which row of a table something is, and how many rows are in use. Such numbers hang together, so a wrong one never comes alone. What neither of the suites looks at has its reason in `comparable` of `compare/side.ts` and in `compared-tables.ts`. `written.test.ts` puts a wrong number into every field, and fails when `compare` would see it and an answer wouldn't.
+**Linux is the measure.** The suite `on-linux` makes the same calls on the Linux of your computer, as programs in a place where they have only the files of the test, and compares every answer, file, process and descriptor that both can tell. It needs a C compiler, `setpriv`, `unshare` and `newuidmap`, which some systems have in a package called `uidmap`. It needs no core. More than half of the cases run there. The others need what Linux doesn't have or the sandbox can't do, such as a lost Worker, a thread or `fd_statfs`. A case for which Linux does something else says why, with `unlikeLinux: "…"`, and its answer says it too. The suite fails when that reason is missing, and when it is no longer needed. Where Linux doesn't do the same each time, `linuxVaries` names what may differ: how many bytes a terminal takes at most, or which entries of a directory come after a place in it. Linux has to make the same calls for that, and nothing else may differ. What only one of the two can tell is in `compare/linux/in-common.ts`, each with its reason, and a part of an answer that is not listed there counts as a difference.
 
 ## Safari
 

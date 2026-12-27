@@ -1,27 +1,44 @@
 /** The written answers are complete, and a case that does something else than what is written is found. The faults are in the case. */
 import { afterAll, describe, expect, test } from "bun:test"
-import { G, Head, P, WORD_BYTES } from "../core.ts"
+import {
+  BLOCK_BYTES,
+  G,
+  Head,
+  LineWord,
+  ModuleRows,
+  P,
+  T,
+  TERMINAL_BASE,
+  WORD_BYTES,
+} from "../core.ts"
 import { chooseForFile, testSteps } from "../scene.ts"
 import { answering, stopClock } from "../world.ts"
 import { differences, type Tables } from "../compared-tables.ts"
 import {
+  BEGINNING,
   formatAnswers,
-  notAsPrepared,
   notAsWritten,
   parseAnswers,
   readAnswers,
-  readPrepared,
+  readDigests,
 } from "./answers.ts"
-import { type Case, joined, open } from "./case.ts"
+import { type Case, joined, open, OWNER, stat } from "./case.ts"
 import { CASES, GROUPS } from "./cases.ts"
+import {
+  linesOfBeginnings,
+  linesOfWays,
+  notAsBegun,
+  notAsDigested,
+  type State,
+  stateLeft,
+  stateOf,
+  unlikeIn,
+} from "./digests.ts"
 import { Fields } from "./look/fields.ts"
-import { callIn } from "./look/results.ts"
-import { see } from "./look/see.ts"
 import { type Program, UNTOUCHED } from "./program.ts"
-import { comparable, NOW, Side, THEN, type Version, type Way, waysOf } from "./side.ts"
+import { comparable, Side, type Version, WAYS } from "./side.ts"
 import { aboutLinux, ON_LINUX } from "./linux/about.ts"
-import { beforeOf } from "./untold.ts"
-import { Scene, tell } from "./written.ts"
+import { tell } from "./written.ts"
 
 await chooseForFile(afterAll)
 const HANG_MS = 120_000
@@ -34,7 +51,9 @@ describe("the files", () => {
     const answers = await readAnswers()
     expect(Array.from(CASES.keys()).filter((name) => !answers.has(name))).toEqual([])
     expect(Array.from(answers.keys()).filter((name) => !CASES.has(name))).toEqual([])
-    expect(Array.from((await readPrepared()).keys())).toEqual(Array.from(CASES.keys()))
+    expect(Array.from((await readDigests()).keys())).toEqual(
+      [BEGINNING].concat(Array.from(CASES.keys())),
+    )
   })
   test("have no name twice, and neither have the cases", () => {
     expect(() => parseAnswers("a case\n  → EIO\n\na case\n  → 0\n")).toThrow(/a case.*twice/)
@@ -65,36 +84,66 @@ describe("the files", () => {
 
 describe("a case that varies on Linux", () => {
   const varies = { unlikeLinux: "for a reason", linuxVaries: { takesOf: 100 } }
+  const OURS = "fd_write → 0, 50"
   const badFor = (...lines: readonly string[]): readonly string[] =>
-    aboutLinux(varies, ["fd_write → 0, 50"], { lines }).bad
+    aboutLinux(varies, [OURS], { lines }).bad
   test("may take another part of the bytes, or none", () => {
     for (const answer of ["0, 50", "0, 99", "0, 100", "EAGAIN"])
       expect(badFor(`fd_write → ${answer}`)).toEqual([])
   })
   test("may do nothing else", () => {
     for (const answer of ["EIO", "0, 0", "0, 101", "waits"])
-      expect(badFor(`fd_write → ${answer}`)).toEqual([`Linux: fd_write → ${answer}`])
+      expect(badFor(`fd_write → ${answer}`)).toEqual([
+        `here:  ${OURS}`,
+        `Linux: fd_write → ${answer}`,
+      ])
     const more = "root: umask 022 → 077"
     expect(badFor("fd_write → 0, 60", more)).toEqual([`Linux: ${more}`])
+    expect(badFor("fd_pwrite → 0, 60")).toHaveLength(2)
   })
-  test("may have other names of a directory behind a place", () => {
-    const names = { unlikeLinux: "for a reason", linuxVaries: { names: ["a", "bc"] } }
+  test("makes each call there too, and no other", () => {
+    expect(badFor()).toEqual([`here:  ${OURS}`])
+    expect(badFor("fd_write → 0, 60", "fd_write → EAGAIN")).toEqual(["Linux: fd_write → EAGAIN"])
+    expect(badFor("fd_write → 0, 60 (2 times)")).toEqual(["Linux: fd_write → 0, 60"])
+  })
+  test("may have other entries of a directory behind a place", () => {
+    const some = { unlikeLinux: "for a reason", linuxVaries: { entries: ["a (4)", "bc (3)"] } }
     const listed = (answer: string): readonly string[] =>
-      aboutLinux(names, ["fd_readdir → 0, 5 a (4), 25"], { lines: [`fd_readdir → ${answer}`] }).bad
+      aboutLinux(some, ["fd_readdir → 0, 5 a (4), 25"], { lines: [`fd_readdir → ${answer}`] }).bad
     for (const answer of ["0, 0", "0, 1 bc (3), 26", "0, 7 a (4), 9 bc (3), 51"])
       expect(listed(answer)).toEqual([])
-    for (const answer of ["0, 1 d (4), 25", "0, 1 bc (3), 25", "EBADF"])
-      expect(listed(answer)).toHaveLength(1)
+    const [OTHER_NAME, OTHER_TYPE, OTHER_LENGTH, TWICE] = [
+      "0, 1 d (4), 25",
+      "0, 1 bc (4), 26",
+      "0, 1 bc (3), 25",
+      "0, 5 a (4), 7 a (4), 50",
+    ]
+    for (const answer of [OTHER_NAME, OTHER_TYPE, OTHER_LENGTH, TWICE, "EBADF"])
+      expect(listed(answer)).toHaveLength(2)
+  })
+  test("is wrong without any answer of Linux", async () => {
+    const answers = await readAnswers()
+    const varying = Array.from(CASES).filter(([, { linuxVaries }]) => linuxVaries)
+    expect(varying).not.toEqual([])
+    for (const [name, tried] of varying)
+      expect(aboutLinux(tried, answers.get(name)!.lines, { lines: [] }).bad).not.toEqual([])
   })
 })
 
 const umask = (p: Program, mask: number): void => p.kernel.setProc(p.task.slot, P.Umask, mask)
-/** What the case shows with `call` in place of its own, against what it shows as it is. */
-async function found(name: string, call: Case["call"]): Promise<string> {
+/** What `written` says of the case with `call` in place of its own, in each of its halves. */
+async function found(
+  name: string,
+  call: Case["call"],
+  faulty = version,
+): Promise<{ lines: string; digests: string }> {
   const tried = CASES.get(name)!
-  const { lines } = await tell(tried, version)
-  const { lines: others, bad } = await tell({ ...tried, call }, version)
-  return bad.concat(notAsWritten(lines, others)).join("\n")
+  const right = await tell(tried, version)
+  const { lines, ways, bad } = await tell({ ...tried, call }, faulty)
+  return {
+    lines: notAsWritten(right.lines, lines).join("\n"),
+    digests: bad.concat(notAsDigested(linesOfWays(right.ways), ways)).join("\n"),
+  }
 }
 const pipe = CASES.get("make a pipe")!
 const callOf = (name: string): Case["call"] => CASES.get(name)!.call
@@ -106,16 +155,16 @@ const withMask: Case["call"] = (p) => {
   umask(p, mask)
   return answer
 }
-/** The case with one byte that is 0 in the result of its first call. */
-const without =
-  (name: string, at: number): Case["call"] =>
+/** The case, and its first call writes something else. `at` is where the result of that is. */
+const rewriting =
+  (name: string, rewrite: (p: Program, at: number) => void): Case["call"] =>
   (p) => {
     const { around } = p
     let isFirst = true
     p.around = (called, make) =>
       around(called, () => {
         const answer = make()
-        if (isFirst) p.bytes[p.rooms[0]!.at + at] = 0
+        if (isFirst) rewrite(p, p.rooms[0]!.at)
         isFirst = false
         return answer
       })
@@ -125,17 +174,43 @@ const without =
       p.around = around
     }
   }
+/** With one byte that is 0 in that result. */
+const without = (name: string, byte: number): Case["call"] =>
+  rewriting(name, ({ bytes }, at) => void (bytes[at + byte] = 0))
 /** Where the number of a file is in what `stat` answers, and in the entry of a directory that is cut off after 100 bytes. */
 const [OF_STAT, OF_ENTRY] = [8, 100 - 22 + 8] as const
 /** A word of the first ring, in which nothing is. */
 const UNREAD = 5
-type Fault = readonly [name: string, call: Case["call"], RegExp]
+/** Behind the entries of the directory itself and of the one above, which have names of one and two bytes. */
+const FIRST_ENTRY = 24 + 1 + 24 + 2
+/** In the block of an inotify, behind the name in its first record. Nothing should be there. */
+const BEHIND_NAME = 32
+const OTHER_GROUP = 77
+/** A Worker that looks after another one also gives another group to whoever has something open as 0. */
+const mendsWrongly: Version = {
+  ...version,
+  core: {
+    ...version.core,
+    maker: (world) => {
+      const { kernel, files } = world
+      const right = files.orphansOf.bind(files)
+      files.orphansOf = (worker) => {
+        for (let slot = 0; slot < kernel.at.processes; slot++)
+          if (kernel.file(slot, 0) >= 0) kernel.setProc(slot, P.Gid, OTHER_GROUP)
+        return right(worker)
+      }
+      return version.core.maker(world)
+    },
+  },
+}
+/** The text is what the digests alone say of it. Without `m` nothing else is said before that. */
+type Fault = readonly [name: string, call: Case["call"], RegExp, faulty?: Version]
 const FAULTS: Readonly<Record<string, Fault>> = {
   "nothing, when nothing is wrong": ["make a pipe", pipe.call, /^$/],
   "another answer": [
     "make a pipe",
     (p) => p.call("pipe2", { at: p.bytes.length }, 0),
-    /^now: +pipe2 → EFAULT/m,
+    /^after, calls: .*\n {2}pipe2 -21, /,
   ],
   "another word in the tables": [
     "make a pipe",
@@ -143,27 +218,27 @@ const FAULTS: Readonly<Record<string, Fault>> = {
       umask(p, OTHER_MASK)
       return pipe.call(p)
     },
-    /^now: +root: umask 022 → 077$/m,
+    /^after, processes: (.*\n)+ {2}process \d+ Umask 0: 18 → 63$/m,
   ],
   "somebody who was not woken": [
     "send a signal",
     (p) => {
-      const answer = CASES.get("send a signal")!.call(p)
+      const answer = callOf("send a signal")(p)
       const [child] = p.children
       p.kernel.setProc(child!.slot, P.Wake, p.kernel.proc(child!.slot, P.Wake) - 1)
       return answer
     },
-    /^written: wakes child 1 and Worker 2$/m,
+    /^after, woken: nothing new, /,
   ],
   "a change that a stop does not take back": [
     "make a pipe",
     withMask,
-    /^now: +may stop with: root: umask 022 → 077/m,
+    /^stopped between 1, processes: \w+, and written is nothing new\n {2}process \d+ Umask 0: 18 → 63$/m,
   ],
   "the same only with threads": [
     "make a pipe",
     (p) => (p.isShared ? withMask : pipe.call)(p),
-    /^now: +with threads:\nnow: +\+ may stop with: root: umask 022 → 077/m,
+    /^with threads, stopped between 1, processes: /,
   ],
   "a number that no process gets": [
     "spawn a child that is as its parent",
@@ -172,17 +247,17 @@ const FAULTS: Readonly<Record<string, Fault>> = {
       p.world.words[G.NextPid]!++
       return answer
     },
-    /^now: +the system: next pid \d+ → \d+/m,
+    /^after, rest: (.*\n)+ {2}system 0 NextPid 0: /,
   ],
   "the number of a file that has no name": [
     "look at an open file that has no name any more",
     without("look at an open file that has no name any more", OF_STAT),
-    /^now: .*of file 0 without a name/m,
+    /^after, calls: .*\n.*\n.*\nafter, memory: /,
   ],
   "a number in an entry that is cut off": [
     "list a directory in pieces",
     without("list a directory in pieces", OF_ENTRY),
-    /^now: .*22 bytes more: place 4 file 0 /m,
+    /^after, calls: /,
   ],
   "a change that the disk doesn't hear of": [
     "make a directory",
@@ -193,7 +268,7 @@ const FAULTS: Readonly<Record<string, Fault>> = {
       store[Head.CHANGES] = changes
       return answer
     },
-    /^now: +\+ does not tell the disk that something has changed/m,
+    /^with a disk, after, woken: nothing new, /m,
   ],
   "a word that means nothing now": [
     "make a pipe",
@@ -201,7 +276,7 @@ const FAULTS: Readonly<Record<string, Fault>> = {
       p.kernel.setProc(p.task.slot, P.SavedMask, OTHER_MASK)
       return pipe.call(p)
     },
-    /^now: +in the tables: process \d+ SavedMask 0 → 63\b/m,
+    /^after, processes: (.*\n)+ {2}process \d+ SavedMask 0: 0 → 63$/m,
   ],
   "a byte that nobody reads": [
     "make a pipe",
@@ -210,7 +285,55 @@ const FAULTS: Readonly<Record<string, Fault>> = {
       words[at.ringBytes / WORD_BYTES + UNREAD] = OTHER_MASK
       return pipe.call(p)
     },
-    /^now: +in the tables: ring 0 Bytes 5 0 → 63$/m,
+    /^after, pipes: (.*\n)+ {2}ring 0 word 5: 0 → 63$/m,
+  ],
+  "half of a number": [
+    "tell the place",
+    rewriting("tell the place", ({ bytes }, at) => void bytes.fill(UNTOUCHED, at + 4, at + 8)),
+    /^after, calls: (.*\n)+after, memory: /,
+  ],
+  "the number of a file with the same name in another directory": [
+    "list names of every length",
+    rewriting("list names of every length", (p, at) => {
+      const number = BigInt(p.world.rowOf("/open/a"))
+      new DataView(p.bytes.buffer).setBigUint64(at + FIRST_ENTRY + 8, number, true)
+    }),
+    /^after, calls: (.*\n)+after, memory: /,
+  ],
+  "a byte behind the name in a notice": [
+    "rename a file that somebody watches onto another",
+    (p) => {
+      const answer = callOf("rename a file that somebody watches onto another")(p)
+      const block = p.world.words[ModuleRows.INOTIFY_BASE + ModuleRows.Inotify.First]! - 1
+      if (block >= 0) p.kernel.data(block, BLOCK_BYTES)[BEHIND_NAME] = 1
+      return answer
+    },
+    /^after, pipes: /,
+  ],
+  "a flag that is neither 0 nor 1": [
+    "turn to raw mode right behind a quote",
+    (p) => {
+      const answer = callOf("turn to raw mode right behind a quote")(p)
+      p.world.words[TERMINAL_BASE + T.Rules + LineWord.Literal] = 2
+      return answer
+    },
+    /^after, terminals: /,
+  ],
+  "two results in another order, only with threads": [
+    "work in a directory",
+    (p) => {
+      p.as(OWNER)
+      const names = ["file", ".."]
+      if (p.isShared) names.reverse()
+      return [p.call("chdir", "/home/u")].concat(names.map((name) => stat(p, name))).join()
+    },
+    /^with threads, after, calls: /,
+  ],
+  "what goes wrong after each Worker that ended": [
+    "make a pipe",
+    pipe.call,
+    /^stopped after, processes: .*\n {2}process \d+ Gid 0: 0 → 77\nwith threads, stopped after, processes: /,
+    mendsWrongly,
   ],
   "tables that break a rule": [
     "make a pipe",
@@ -226,114 +349,92 @@ describe("a preparation", () => {
     const changed: Case = { ...pipe, prepare: (p) => umask(p, OTHER_MASK) }
     const [as, other] = [await tell(pipe, version), await tell(changed, version)]
     expect(notAsWritten(as.lines, other.lines)).toEqual([])
-    expect(notAsPrepared(as.prepared, as.prepared)).toEqual([])
-    expect(notAsPrepared(as.prepared, other.prepared)).toHaveLength(1)
-    const WAYS = 3
-    expect(other.prepared.split(" ")).toHaveLength(WAYS)
+    const [first] = notAsDigested(linesOfWays(as.ways), other.ways)
+    expect(first).toStartWith("before, processes: ")
+  })
+  testSteps("begins with a world that is written down too", async () => {
+    const { beginnings } = await tell(pipe, version)
+    const written = linesOfBeginnings(beginnings)
+    expect(notAsBegun(written, beginnings)).toEqual([])
+    expect(notAsBegun(written.slice(1), beginnings)).not.toEqual([])
+    expect(written).toHaveLength(WAYS.length)
   })
 })
-/** Each kind of result that is told in words of its own, and one of numbers. */
-const RESULTS = [
-  "look at a file, as Preview 1 has it",
-  "look at an open file, as Preview 1 has it",
-  "look at an open device",
-  "list a directory in pieces",
-  "the room of a file",
-  "make a pipe",
-] as const
-/** The bytes of the results of a case that could have another value, and the line would be the same. */
-async function untoldBytes(name: string): Promise<string[]> {
-  const [side, untold] = [new Side(version, CASES.get(name)!, false), [] as string[]]
-  const { program } = side
-  const { files } = see(program.world, WHEN, () => undefined)
-  program.around = (called, make) => {
-    const before = program.bytes.slice()
-    const answer = make()
-    const text = (): string => callIn(called, answer, program, before, files)
-    const right = text()
-    for (const { at, length } of program.rooms)
-      for (let byte = at; byte < at + length; byte++) {
-        const now = program.bytes[byte]!
-        // Nobody has written these.
-        if (now === UNTOUCHED) continue
-        program.bytes[byte] = now ^ 1
-        if (text() === right) untold.push(`${called}: byte ${byte - at}`)
-        program.bytes[byte] = now
-      }
-    return answer
-  }
-  await side.call()
-  return untold
-}
-const WHEN = { prepared: THEN, called: NOW, nextFile: 0, nextInMemory: 0 }
-describe("a result", () => {
-  for (const name of RESULTS)
-    test(`has no byte that nobody tells: ${name}`, async () =>
-      expect(await untoldBytes(name)).toEqual([]))
+describe("the lines for a reader", () => {
+  testSteps("say what a call has changed, and that it was not to", async () => {
+    const other: Case["call"] = (p) => {
+      umask(p, OTHER_MASK)
+      return pipe.call(p)
+    }
+    const { lines } = await found("make a pipe", other)
+    expect(lines).toMatch(/^now: +root: umask 022 → 077$/m)
+  })
+  testSteps("say what a stop leaves, and in which way", async () => {
+    const other: Case["call"] = (p) => (p.isShared ? withMask : pipe.call)(p)
+    const { lines } = await found("make a pipe", other)
+    expect(lines).toMatch(/^now: +with threads:\nnow: +\+ may stop with: root: umask 022 → 077/m)
+  })
 })
-/** A word of the tables, and what it is called. */
+/** A word of a system, and what it is called. */
 interface Word {
   readonly name: string
   readonly words: Int32Array
   readonly at: number
 }
-/** Whoever looks takes this lock, and would wait for whoever has it now. */
-const OF_THE_LOCK = ["store LOCK", "store AT_WORK"]
-/** Two words of each field, one in a row where something is and one in a row where nothing is. */
-function twoOfEach({ kernel, store, at }: Tables): readonly Word[] {
+/** Of a long text or a page the first words and the last one. */
+const MOST_PLACES = 64
+/** Each word of each kind of row: of one in which something is, and of one in which nothing is. */
+function wordsOfEachKind({ kernel, store, watches, at }: Tables): readonly Word[] {
   const [fields, found] = [new Fields(at), new Map<string, Word>()]
-  for (const [part, words] of [["kernel", kernel] as const, ["store", store] as const])
+  const parts: (readonly [part: "kernel" | "store" | "watches", words: Int32Array])[] = [
+    ["kernel", kernel],
+    ["store", store],
+  ]
+  for (const block of watches) parts.push(["watches", block])
+  for (const [part, words] of parts)
     for (let word = 0; word < words.length; word++) {
-      const { table, field, all } = fields.at(part, words, word)
-      const name = `${table} ${field}`
+      const { table, field, place, all } = fields.at(part, words, word)
+      const name = `${table} ${field} ${Math.min(place, MOST_PLACES)}`
       const key = `${name}, ${all.some((some) => some !== 0) ? "used" : "clear"}`
-      if (!found.has(key) && !OF_THE_LOCK.includes(name)) found.set(key, { name, words, at: word })
+      if (!found.has(key)) found.set(key, { name, words, at: word })
     }
   return Array.from(found.values())
 }
-const FEWEST_WORDS = 500
-describe("a wrong word", () => {
-  const [plain] = waysOf(pipe) as [Way]
-  const scene = new Scene(version, pipe, plain)
-  const { side } = scene
-  const [before, { look }] = [beforeOf(side), scene.look()]
-  /** What an answer says now, or `undefined` when a rule is broken. A list that has no end ends the case too. */
-  const answer = (): string | undefined => {
-    if (side.broken().length > 0) return undefined
-    try {
-      return scene.changesSince(before, look).join("\n")
-    } catch {
-      return undefined
-    }
-  }
-  /** What `compare` and an answer see of a call that leaves this there. */
-  const seen = ({ words, at }: Word, value: number): { tables: Tables; text?: string } => {
-    const was = words[at]!
-    words[at] = value
-    try {
-      return { tables: comparable(side.live), text: answer() }
-    } finally {
-      words[at] = was
-    }
-  }
-  const isSilent = (word: Word): boolean => {
-    const now = word.words[word.at]!
-    const [right, one, two] = [seen(word, now), seen(word, now + 1), seen(word, now + 2)]
-    const pairs = [
-      [right, one],
-      [right, two],
-      [one, two],
-    ] as const
-    return pairs.some(
-      ([a, b]) =>
-        a.text !== undefined && a.text === b.text && differences(a.tables, b.tables).length > 0,
+const FEWEST_WORDS = 2000
+describe("another word in the tables", () => {
+  const { live } = new Side(
+    version,
+    CASES.get("rename a file that somebody watches onto another")!,
+    false,
+  )
+  const onTerminals = new Int32Array(0)
+  const asItIs = (tables: Tables): State =>
+    stateOf({ tables, memory: onTerminals, blocks: onTerminals, woken: [], hasChanged: false })
+  const afterStop = (tables: Tables): State => stateLeft({ tables, onTerminals })
+  for (const [what, state, undone] of [
+    ["", asItIs, false],
+    [", also after a stop", afterStop, true],
+  ] as const)
+    test(
+      `has another digest just when somebody who compares finds it${what}`,
+      () => {
+        const [right, other] = [comparable(live), comparable(live)]
+        const before = state(right)
+        const isWrong = ({ words, at }: Word): boolean => {
+          words[at]!++
+          const [isFound, isOther] = [
+            differences(right, other, undone).length > 0,
+            unlikeIn(before, state(other)).length > 0,
+          ]
+          words[at]!--
+          return isFound !== isOther
+        }
+        const words = wordsOfEachKind(other)
+        expect(words.length).toBeGreaterThan(FEWEST_WORDS)
+        expect(words.filter(isWrong).map(({ name }) => name)).toEqual([])
+      },
+      HANG_MS,
     )
-  }
-  test("in any field is told if `compare` sees it, and another one in another way", () => {
-    const words = twoOfEach(side.live)
-    expect(words.length).toBeGreaterThan(FEWEST_WORDS)
-    expect(words.filter(isSilent).map(({ name }) => name)).toEqual([])
-  })
 })
 describe("a call", () => {
   test("that changes nothing says so", async () => {
@@ -347,8 +448,12 @@ describe("a call", () => {
 })
 describe("finds", () => {
   // Each case is stopped at its steps too, and without them it would say that it can't be.
-  for (const [what, [name, call, text]] of Object.entries(FAULTS))
-    testSteps(what, async () => expect(await found(name, call)).toMatch(text), HANG_MS)
+  for (const [what, [name, call, text, faulty]] of Object.entries(FAULTS))
+    testSteps(
+      what,
+      async () => expect((await found(name, call, faulty)).digests).toMatch(text),
+      HANG_MS,
+    )
   test("a preparation that fails", async () => {
     const prepare: Case["prepare"] = (p) => open(p, "/open/nothing")
     const told = tell({ ...pipe, prepare }, version)

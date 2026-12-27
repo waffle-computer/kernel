@@ -1,6 +1,7 @@
 /** The cases of `compare/` on the core in Rust, with written answers. */
-import { notAsPrepared, notAsWritten, readAnswers, readPrepared } from "../compare/answers.ts"
+import { BEGINNING, notAsWritten, readAnswers, readDigests } from "../compare/answers.ts"
 import { CASES } from "../compare/cases.ts"
+import { notAsBegun, notAsDigested } from "../compare/digests.ts"
 import { Core } from "../core/builds.ts"
 import { coreFile } from "../core/files.ts"
 import { checkStores, saveReached, strayStores } from "../core/store-check.ts"
@@ -22,19 +23,20 @@ async function written(run: TestRun): Promise<void> {
   const all = Array.from(CASES.keys(), (name) => ({ name }))
   const chosen = run.choose(shareOf(run, all))
   if (chosen.length === 0) return
-  const [answers, before] = await Promise.all([readAnswers(), readPrepared()])
+  const [answers, digests] = await Promise.all([readAnswers(), readDigests()])
   const inPage = run.plan.engine === Engine.Bun ? undefined : await openCorePage(run)
   if (!inPage) await checkStores(Core.CHECKED)
   for (const { name } of chosen)
     await run.test(name, async () => {
-      const { text, bad, lines, prepared } = await (inPage
+      const { text, bad, lines, ways, beginnings } = await (inPage
         ? inPage({ told: name })
         : tellHere(name))
       run.log(`${name}: ${text}`)
       if (bad.length > 0) return bad.join("\n")
-      if (!lines || !prepared) return "it has told nothing"
-      return notAsPrepared(before.get(name), prepared)
-        .concat(notAsWritten(answers.get(name)?.lines, lines))
+      if (!lines || !ways || !beginnings) return "it has told nothing"
+      return notAsWritten(answers.get(name)?.lines, lines)
+        .concat(notAsBegun(digests.get(BEGINNING), beginnings))
+        .concat(notAsDigested(digests.get(name), ways))
         .join("\n")
     })
   if (!inPage) await saveReached()

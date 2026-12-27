@@ -71,7 +71,6 @@ const LINES_NOT_COMPARED: Reasons = {
   volume: "Linux counts pages in its own way",
   "the system": "these are the tables of Waffle",
   "the blocks": "these are the tables of Waffle",
-  "in the tables": "these are the tables of Waffle",
   "changes nothing": "then there is nothing to compare",
 }
 /** The other ways to run a case, and where it can be stopped. Linux has only the first way. */
@@ -190,11 +189,32 @@ export function inCommon(lines: readonly string[]): string[] {
   const over = parts.filter((part) => part.includes(`: ${ENDS}`)).map((part) => part.split(":")[0]!)
   return parts.filter((part) => !over.some((name) => part.startsWith(`${name} fd `)))
 }
-/** What only one of them says. */
-export function unlike(written: readonly string[], onLinux: readonly string[]): string[] {
+const REPEATED = / \((\d+) times\)$/
+/** Each call by itself, in the order in which they were made. */
+function callsOf(parts: readonly string[]): readonly string[] {
+  return parts
+    .filter((part) => CALL.test(part))
+    .flatMap((part) => {
+      const count = Number(REPEATED.exec(part)?.[1] ?? 1)
+      return Array.from({ length: count }, () => part.replace(REPEATED, ""))
+    })
+}
+/** What only one of them says, or neither. Of two calls that stand in the same place, both are here when they aren't the same. */
+export interface Unlike {
+  readonly calls: readonly (readonly [here: string | undefined, onLinux: string | undefined])[]
+  readonly here: readonly string[]
+  readonly onLinux: readonly string[]
+}
+export function unlike(written: readonly string[], onLinux: readonly string[]): Unlike {
   const [here, there] = [inCommon(written), inCommon(onLinux)]
-  return here
-    .filter((part) => !there.includes(part))
-    .map((part) => `here:  ${part}`)
-    .concat(there.filter((part) => !here.includes(part)).map((part) => `Linux: ${part}`))
+  const [own, others] = [callsOf(here), callsOf(there)]
+  const count = Math.max(own.length, others.length)
+  const isChange = (part: string): boolean => !CALL.test(part)
+  return {
+    calls: Array.from({ length: count }, (_, i) => [own[i], others[i]] as const).filter(
+      ([one, other]) => one !== other,
+    ),
+    here: here.filter((part) => isChange(part) && !there.includes(part)),
+    onLinux: there.filter((part) => isChange(part) && !here.includes(part)),
+  }
 }

@@ -2,6 +2,7 @@
 /** Tries the kernel's core in a Worker of a page, because a page itself may not wait for a lock. */
 // Install the comparison clock before the store captures performance.now.
 import "../core/still-clock.ts"
+import type { Told } from "../compare/written.ts"
 import type { BytesOf } from "../core.ts"
 import type { Core } from "../core/builds.ts"
 import { timesOf } from "../core/costs.ts"
@@ -21,7 +22,8 @@ export interface CoreAnswer {
   readonly bad: readonly string[]
   /** For a case with a written answer. */
   readonly lines?: readonly string[]
-  readonly prepared?: string
+  readonly ways?: Told["ways"]
+  readonly beginnings?: Told["beginnings"]
 }
 
 const fromServer: BytesOf = async (path) => (await fetch(`/core/${path}`)).arrayBuffer()

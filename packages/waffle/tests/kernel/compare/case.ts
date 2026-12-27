@@ -61,10 +61,10 @@ export interface Case {
   readonly unlikeLinux?: string
   /**
    * Linux doesn't do the same each time here, so only the reason is written, and not what it does. Nothing else may differ than this:
-   * `takesOf`: a terminal takes some of so many bytes, or none. `names`: a list goes on from a place, and which of these names are
+   * `takesOf`: a terminal takes some of so many bytes, or none. `entries`: a list goes on from a place, and which of these entries are
    * behind that is up to the file system.
    */
-  readonly linuxVaries?: { readonly takesOf: number } | { readonly names: readonly string[] }
+  readonly linuxVaries?: { readonly takesOf: number } | { readonly entries: readonly string[] }
   /**
    * Why the TypeScript core does something else, which keeps its faults until it goes. The comparison then wants a difference, and
    * the written answer has what Rust does. For several calls in a row see `core/repaired.ts`.

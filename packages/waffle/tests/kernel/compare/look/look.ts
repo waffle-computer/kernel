@@ -29,19 +29,6 @@ function changedPart(part: string, before: string | undefined, after: string | u
   if (before === "") return `no longer ${part}`
   return `${part} ${before ?? NOTHING} → ${after ?? NOTHING}`
 }
-const isAlike = (one: Said, two: Said): boolean => {
-  const parts = Object.keys(one)
-  return parts.length === Object.keys(two).length && parts.every((part) => one[part] === two[part])
-}
-/** Whether there would be no line at all, which is found out sooner than the lines. */
-export function isSameLook(one: Look, two: Look): boolean {
-  if (one.size !== two.size) return false
-  for (const [name, said] of one) {
-    const other = two.get(name)
-    if (!other || !isAlike(said, other)) return false
-  }
-  return true
-}
 /** A line for each thing that is new, gone or different. */
 export function changesOf(before: Look, after: Look): string[] {
   const lines: string[] = []

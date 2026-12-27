@@ -132,10 +132,12 @@ function partIn(bytes: Uint8Array, files: Files): string {
   const parts = whole.map(([, tell]) => tell()).concat(rest.length === 0 ? [] : bytesIn(rest))
   return `${length} bytes more: ${parts.join(" ")}`
 }
+const folderOf = (path: string): string => path.slice(0, path.lastIndexOf("/"))
 /** The whole entries, and what there is of one that was cut off. */
 function entriesIn(bytes: Uint8Array, files: Files): string {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length)
   const parts: string[] = []
+  let folder: string | undefined
   let at = 0
   while (at + ENTRY.BYTES <= bytes.length) {
     const name = at + ENTRY.BYTES
@@ -144,7 +146,8 @@ function entriesIn(bytes: Uint8Array, files: Files): string {
     const path = fileOf(files, Number(view.getBigUint64(at + ENTRY.INO, true)))
     const text = String.fromCharCode(...bytes.subarray(name, end))
     const [place, type] = [view.getBigUint64(at, true), view.getUint32(at + ENTRY.TYPE, true)]
-    const isUsual = path.endsWith(`/${text}`)
+    // All of them are in one directory, so one from elsewhere is told as a whole.
+    const isUsual = path.endsWith(`/${text}`) && (folder ??= folderOf(path)) === folderOf(path)
     parts.push(`${place} ${text}${isUsual ? "" : ` = ${path}`} (${type})`)
     at = end
   }
@@ -197,7 +200,10 @@ function resultIn(
   if (written.length === 0) return undefined
   const decoder = index === 0 ? DECODERS[name] : undefined
   if (decoder && written.length >= (LEAST[name] ?? 0)) return decoder(written, files)
-  return numbersIn(written) ?? bytesIn(written)
+  const numbers = numbersIn(written)
+  if (numbers === undefined) return bytesIn(written)
+  const isAll = written.length === bytes.length
+  return isAll ? numbers : `${numbers} (${written.length} of ${bytes.length} bytes)`
 }
 /** What a call read into the pieces of its list. */
 const READS: readonly string[] = ["fd_read", "fd_pread"]

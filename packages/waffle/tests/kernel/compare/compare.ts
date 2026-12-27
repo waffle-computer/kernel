@@ -2,10 +2,11 @@
  * Runs the same calls on two versions of the kernel's core, and compares what a program, the page and other Workers can see
  * of them. The first version is the measure, so nobody writes down what is right.
  */
-import { clearListHints, differences, nextDifference, type Tables } from "../compared-tables.ts"
+import { differences, nextDifference, type Tables } from "../compared-tables.ts"
+import { Head, LoadField } from "../core.ts"
 import type { Case } from "./case.ts"
 import { withOwnEnd } from "../how-it-ends.ts"
-import { Side, type Version, waysOf } from "./side.ts"
+import { type Left, type Seen, Side, type Version, waysOf } from "./side.ts"
 import { finder, stopEverywhere } from "./stops.ts"
 
 /** So much is said about one difference. */
@@ -16,15 +17,20 @@ function firstDifference(a: Int32Array, b: Int32Array): string | undefined {
   const at = nextDifference(a, b, 0, a.length)
   return at === a.length ? undefined : `at word ${at}: ${a[at]} and ${b[at]}`
 }
-/** Of a program's memory, which is whole pages. */
-const wordsOf = ({ program }: Side): Int32Array => new Int32Array(program.bytes.buffer)
-function differencesNow(sides: readonly [Side, Side]): string[] {
-  const [one, two] = sides
-  const inMemory = firstDifference(wordsOf(one), wordsOf(two))
-  const inPipes = firstDifference(one.blocks(), two.blocks())
-  const [woken, wokenToo] = [one.woken(), two.woken()]
-  const [changed, changedToo] = [one.hasChanged(), two.hasChanged()]
-  return differences(one.tables(), two.tables()).concat(
+/** What was asked of the disk, for a case that says that the versions ask for different things. */
+function clearQuestions({ store, at }: Tables): void {
+  store[Head.SYNC_WANT] = store[Head.SYNC_DONE]!
+  for (let row = Head.LOADS; row < at.undo; row += LoadField.WORDS)
+    store.fill(0, row, row + LoadField.ERRNO)
+}
+function differencesNow(sides: readonly [Side, Side], { waitsForSave }: Case): string[] {
+  const [one, two] = sides.map((side) => side.seen()) as [Seen, Seen]
+  if (waitsForSave) for (const { tables } of [one, two]) clearQuestions(tables)
+  const inMemory = firstDifference(one.memory, two.memory)
+  const inPipes = firstDifference(one.blocks, two.blocks)
+  const [woken, wokenToo] = [one, two].map((seen) => seen.woken.join() || "nobody")
+  const [changed, changedToo] = [one.hasChanged, two.hasChanged]
+  return differences(one.tables, two.tables).concat(
     inMemory ? [`the program's memory ${inMemory}`] : [],
     inPipes ? [`what is in the pipes ${inPipes}`] : [],
     woken === wokenToo ? [] : [`woken were ${woken} and ${wokenToo}`],
@@ -35,14 +41,14 @@ const brokenNow = (sides: readonly [Side, Side]): string[] =>
   sides.flatMap((side) => side.broken().map((text) => `${side.version.name}: ${text}`))
 /** The call as it is, on both. */
 async function compareWhole(sides: readonly [Side, Side], tried: Case): Promise<string[]> {
-  const before = differencesNow(sides).concat(brokenNow(sides))
+  const before = differencesNow(sides, tried).concat(brokenNow(sides))
   if (before.length > 0) return ["the preparations differ already"].concat(before)
   const expected = String(await sides[0].call())
   const { answer: told, bad } = await sides[1].callItself()
   const answer = String(told)
   const isSame = answer === expected
   const unequal = (isSame ? [] : [`the answers are ${expected} and ${answer}`]).concat(
-    differencesNow(sides),
+    differencesNow(sides, tried),
   )
   if (tried.unlikeTypeScript === undefined) return bad.concat(unequal, brokenNow(sides))
   const isNeeded = unequal.length > 0
@@ -52,16 +58,11 @@ async function compareWhole(sides: readonly [Side, Side], tried: Case): Promise<
   )
 }
 
-/** What a stop has left, once somebody else has looked after it. */
-interface Left {
-  readonly tables: Tables
-  readonly onTerminals: Int32Array
-}
 /** The tables go to `room`, if there is some. */
-function leftBy(side: Side, room?: Tables): Left {
-  const tables = side.tables(room)
-  clearListHints(tables)
-  return { tables, onTerminals: side.onTerminals() }
+function leftBy(side: Side, { waitsForSave }: Case, room?: Tables): Left {
+  const left = side.left(room)
+  if (waitsForSave) clearQuestions(left.tables)
+  return left
 }
 function differencesAfter(a: Left, b: Left): string[] {
   const inTerminals = firstDifference(a.onTerminals, b.onTerminals)
@@ -78,10 +79,8 @@ function brokenAt(side: Side, step: number): string[] {
  * Both are stopped at each of their steps. Whatever the second one leaves must be something that the first one can leave
  * too: the tables before the call, those after it, or one of a few between when the call is several changes.
  */
-async function compareStops(
-  sides: readonly [Side, Side],
-  { isInPieces, ends }: Case,
-): Promise<Compared> {
+async function compareStops(sides: readonly [Side, Side], tried: Case): Promise<Compared> {
+  const { isInPieces, ends } = tried
   const [one, two] = sides
   const { pid } = two.program.task
   const [name, other] = sides.map(({ version }) => version.name)
@@ -91,7 +90,7 @@ async function compareStops(
   let room: Tables | undefined
   const steps = await stopEverywhere(one, (step) => {
     bad.push(...brokenAt(one, step))
-    const left = leftBy(one, room)
+    const left = leftBy(one, tried, room)
     const isNew = find(left, known) === undefined
     if (isNew) known.push(left)
     room = isNew ? undefined : left.tables
@@ -110,7 +109,7 @@ async function compareStops(
   const findAllowed = finder(isSame)
   const others = await stopEverywhere(two, (step) => {
     bad.push(...brokenAt(two, step))
-    const left = leftBy(two, room)
+    const left = leftBy(two, tried, room)
     room = left.tables
     if (isInPieces || findAllowed(left, allowed)) return bad.length === 0
     const all = allowed.map((state) => differencesAfter(left, state))
