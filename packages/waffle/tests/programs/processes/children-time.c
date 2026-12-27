@@ -1,4 +1,4 @@
-/* The import behind `getrusage(RUSAGE_CHILDREN)` and `times`, which the C library of these programs does not ask yet. */
+/* The import behind `getrusage(RUSAGE_CHILDREN)` and `times`, called directly to check its error for a bad address. */
 #include "common.h"
 #include <stdint.h>
 

@@ -634,6 +634,7 @@ function startedBoth(path: string): readonly string[] {
 
 /** The ways in which a program can ask for its own time. */
 const TIME_CALLS = ["clock_gettime", "clock_getcpuclockid", "clock", "getrusage", "times"] as const
+const NO_USAGE = "the TypeScript core returns zero for child CPU time in waitid"
 const spent: readonly Case[] = [
   scene(
     "a program that sleeps uses no time of its own",
@@ -645,16 +646,19 @@ const spent: readonly Case[] = [
     "own-time at-work",
     ...TIME_CALLS.map((call) => `${call} counts work: yes`),
   ),
-  scene(
-    "getrusage and times tell the time of children",
-    "own-time children",
-    "before: 0",
-    "the child has none: 0",
-    "exited with 0",
-    "getrusage tells it: 1",
-    "times tells the same: 1",
-    "not as its own: 1",
-  ),
+  {
+    name: "getrusage and times tell the time of children",
+    script: "own-time children",
+    out: lines(
+      "before: 0",
+      "the child has none: 0",
+      "exited with 0",
+      "getrusage tells it: 1",
+      "times tells the same: 1",
+      "not as its own: 1",
+    ),
+    fails: { typescript: "children_cpu_time returns ENOSYS, so libc reports zero" },
+  },
   scene(
     "times goes on in the ticks of sysconf",
     "own-time result",
@@ -672,11 +676,13 @@ const spent: readonly Case[] = [
     name: "wait4 tells the time of a child and of its own children",
     script: "spent told",
     out: lines("exited with 3, the time of the child and of its child: right"),
+    fails: { typescript: NO_USAGE },
   },
   {
     name: "wait4 tells the time so far of a stopped child",
     script: "spent told-stopped",
     out: lines("stopped by 19, its time so far: right", OK),
+    fails: { typescript: NO_USAGE },
   },
   {
     name: "a program can ask for the time of all children that it has waited for",

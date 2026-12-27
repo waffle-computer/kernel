@@ -31,8 +31,8 @@ The last eight of `runtime_proc`, from `exec_access` on, are there only for the 
 published program release. `poll` takes one subscription, for a job or for the start of a child, and
 answers anything else with `-ENOSYS`. New programs use `posix_spawn` and `waitid`.
 
-The TypeScript core does not have these imports yet. A call of one answers `ENOSYS`, negative in `runtime_proc`,
-and the sections below that describe them say how they will behave.
+The TypeScript core returns `ENOSYS` for the following imports, negative in `runtime_proc`.
+The sections below describe what each call should do.
 
 - Not built yet in `runtime_proc`: `spawn_error`, `fork_begin`, `fork_restore`, `fork_exit`, `sleep_read`, `sleep_ppoll`, `sleep_reserve`, `sleep_resume`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `children_cpu_time`, `sigqueue`, `default_signal`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`
 - Not built yet in `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `memfd_create`, `mmap_shared_attach`, `mmap_shared_detach`, `sem_attach`, `sem_detach`, `sem_wait`, `sem_post`, `sem_getvalue`, `path_realpath`, `path_probe`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`
@@ -451,8 +451,8 @@ counts that work. Clocks 2 and 3 never go backwards.
 `runtime_proc.children_cpu_time(out: i32) -> i32` writes the nanoseconds (u64) used by the
 children this process waited for, and by those they waited for. It returns zero or a positive
 WASI errno. The Rust core implements this call and reports one child's share through
-`waitid` with `WUSAGE`. The TypeScript core returns `ENOSYS` for the call and zero for that share. A child that was never waited for,
-or that an ignored `SIGCHLD` reaped, adds nothing.
+`waitid` with `WUSAGE`. The TypeScript core returns `-ENOSYS` for the call and zero for that share.
+A child that was never waited for, or that an ignored `SIGCHLD` reaped, adds nothing.
 
 Some limits follow from running in a browser:
 
