@@ -5,10 +5,13 @@
 import { expect } from "bun:test"
 import { FakeLocks } from "../../../../../../tools/waffle-sim/origin/locks.ts"
 import { EMPTIED, foundIn } from "../../../../kernel/page/disk-mount.ts"
-import { LostChanges, type NoteStorage } from "../../../../kernel/page/own/lost-changes.ts"
+import {
+  LostChanges,
+  type LostChangesOptions,
+  type NoteStorage,
+} from "../../../../kernel/page/own/lost-changes.ts"
 import { letGo, setFileState, takeBack } from "../../../../store/disk/disk-hold.ts"
 import { lifeLock } from "../../../../store/disk/disk-watch.ts"
-import type { StoreWords } from "../../../../store/disk/unsaved.ts"
 import { FileState, OpenFlag, ROOT_INO } from "../../core.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { mounted, type Sizes } from "../../../store/mounted.ts"
@@ -112,7 +115,7 @@ export class Page {
       },
     })
   }
-  get files(): StoreWords {
+  get files(): LostChangesOptions["files"] {
     return this.tab.store
   }
   get w(): Int32Array {
