@@ -18,9 +18,10 @@ const THREAD = 1
 const STAYS = 2n ** 40n
 /** So many rows a thread still looks at while it sorts, before it is stopped. */
 const SOME = 100
-/** With so many files, some always get into the same list. */
-const MANY = 2000
-const HALF = 32n
+/** More than there are lists of numbers, so some always get into the same one. */
+const MANY = 4200
+/** Where the two halves of the number begin that the computer gives a file. */
+const HALVES = [0n, 32n]
 const NAMES = 1000
 /** So many a program reads at a time. */
 const PIECE = 7
@@ -68,14 +69,16 @@ test("locks know a file by one number, whatever rows it has, and other files by 
   for (const row of [ROW, OTHER_ROW, 1, 2, 3, 4]) end(table, row)
   expect(open(ROW, 5n)).toBe(open(OTHER_ROW, 5n))
 })
-test("files never share a number because half of what the computer calls them is the same", () => {
-  const table = new Table(new SharedArrayBuffer(TABLE_BYTES))
-  const names = Array.from({ length: MANY }, (_, i) => BigInt(i + 1))
-  const numbers = names
-    .concat(names.map((name) => name << HALF))
-    .map((ino) => openAs(table, table.take(THREAD), ino))
-  expect(new Set(numbers).size).toBe(numbers.length)
-})
+test.each(HALVES)(
+  "files that differ from bit %d of what the computer calls them never share a number",
+  (half) => {
+    const table = new Table(new SharedArrayBuffer(TABLE_BYTES))
+    const numbers = Array.from({ length: MANY }, (_, i) =>
+      openAs(table, table.take(THREAD), BigInt(i + 1) << half),
+    )
+    expect(new Set(numbers).size).toBe(MANY)
+  },
+)
 /** Opens another file in every row that is free, the first of them as `from`. Answers the rows with their numbers. */
 function fill(table: Table, from: number): ReadonlyMap<number, number> {
   const numbers = new Map<number, number>()

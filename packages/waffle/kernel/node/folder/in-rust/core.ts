@@ -88,13 +88,13 @@ export class CoreInRust implements Core {
   get wantsName(): boolean {
     return this.records[AT.FIRST]![LEFT.WANTS_NAME] !== 0
   }
-  /** A path has left the folder. Says to the core how it goes on, and answers what the bridge has to hear, or why it can't. */
+  /** A path has left the folder. Says to the core how it goes on, and answers what the bridge has to hear, or a negative errno. */
   leave({ record, onward, goesOn }: Side, { rest, links }: Left): number {
     const to = this.records[record]!
     // To leave the folder counts as much as a link. Otherwise a path could go in and out for ever.
     const passed = to[LEFT.PASSED]! + links + 1
-    if (passed > MOST_LINKS) return ELOOP
-    if (rest.length > AREA.LONGEST_PATH) return ENAMETOOLONG
+    if (passed > MOST_LINKS) return -ELOOP
+    if (rest.length > AREA.LONGEST_PATH) return -ENAMETOOLONG
     writeByteString(rest, this.area, onward)
     to[LEFT.UNREAD] = rest.length
     to[LEFT.PASSED] = passed
