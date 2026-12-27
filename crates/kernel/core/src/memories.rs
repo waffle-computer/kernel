@@ -1,6 +1,6 @@
 //! The shared memories of programs with threads. An engine may never give one back, so they are used again by programs that come
 //! later. A Worker can use only those that somebody has sent it.
-use crate::calls::{begin, worker_of};
+use crate::calls::{Caller, begin, worker_of};
 use crate::memory_groups::{group_of, leave_group};
 use abi::layout::MemoryState;
 use abi::{Answer, Refusal};
@@ -94,6 +94,30 @@ pub fn has_memory(worker: WorkerId, memory: Option<MemoryId>) -> bool {
 pub fn memory_of(thread: &Process) -> &'static Word<OrZero<MemoryId>> {
     thread.home().get().row().memory()
 }
+/// Whether nobody else can look into the memory of a program while it is in this call. The answer stays so until the call is over:
+/// only the thread that is in it could begin another one, or a group.
+///
+/// - A child that has begun no program of its own may be in the memory of its parent, which goes on with what is there when the child
+///   breaks down in the middle of a call.
+/// - A thread whose Worker was told to stop doesn't count any more, but may still run in the memory until that Worker has stopped for
+///   good.
+#[inline(always)]
+pub fn has_memory_alone(me: Caller) -> bool {
+    me.is_alone() && !is_open_to_others(me.process)
+}
+/// The same for others than its own threads that count.
+#[inline(never)]
+fn is_open_to_others(process: &Process) -> bool {
+    process.executed().is(0)
+        || process.memory().get().is_some_and(is_lost)
+        || group_of(process).is_some()
+}
+/// Whether a Worker that was told to stop may still run in it.
+#[inline(always)]
+fn is_lost(memory: MemoryId) -> bool {
+    let lost = memory.row().lost();
+    !lost.at(0).is(0) || !lost.at(1).is(0)
+}
 /// The program of a process no longer runs in its memory. One that it shares is free when all others have left it too.
 pub fn free_memory(me: Locked, home: Slot) {
     let process = home.row();
@@ -142,9 +166,9 @@ pub extern "C" fn take_memory(caller: u32, preferred: u32) -> Answer {
     lock::with(&mut outside, me.worker, |locked| {
         let is_free = |memory: &MemoryId| {
             let row = memory.row();
-            // A Worker that was told to stop may still write into one that it has lost.
-            let is_lost = !row.lost().at(0).is(0) || !row.lost().at(1).is(0);
-            row.state().is(MemoryState::Free) && !is_lost && has_memory(worker, Some(*memory))
+            row.state().is(MemoryState::Free)
+                && !is_lost(*memory)
+                && has_memory(worker, Some(*memory))
         };
         let is_preferred = |memory: &MemoryId| preferred & 1u32.wrapping_shl(memory.index()) != 0;
         let mut free = MemoryId::first(MemoryId::MOST).filter(is_free);

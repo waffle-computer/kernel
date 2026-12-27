@@ -63,6 +63,9 @@ type ProcessCalls = Pick<
 /** What the module offers for groups, and what else these tests need. */
 export interface GroupCalls extends ProcessCalls {
   kill(caller: number, pid: number, signal: number): number
+  pipe(caller: number, flags: number): number
+  read(caller: number, fd: number, bytes: number, how: number): bigint
+  write(caller: number, fd: number, place: number, bytes: number, how: number): bigint
   be_ready(caller: number): void
   open_group(caller: number): number
   new_runner(caller: number): bigint

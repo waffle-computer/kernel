@@ -4,7 +4,7 @@ use crate::abi::stored::Stored;
 use crate::at;
 use crate::bytes::Bytes;
 use crate::ids::{
-    BlockId, EpollId, EventId, FifoId, FileId, HandleId, InotifyId, PipeId, ProcessFileId,
+    BlockId, EpollId, EventId, FifoId, FileId, HandleId, InotifyId, Owner, PipeId, ProcessFileId,
     SignalFileId, Slot, SocketId, TerminalId, TimerId, WatchId, WorkerId,
 };
 use crate::rows::{Field, piece, row, row_at};
@@ -235,6 +235,8 @@ row! {
         bytes: Word<u32> = BYTES;
         /// The least room that a waiting writer needs, or 0 when none waits.
         need: Word<u32> = NEED;
+        /// Who has seen last where the bytes are and is copying them now, if nobody has taken any out since. See `pipes::show`.
+        shown: Word<OrZero<Owner>> = SHOWN;
         read_wait: WaitList = READ_WAIT;
         write_wait: WaitList = WRITE_WAIT;
     }

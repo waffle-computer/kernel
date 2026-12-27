@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all that the page, its Workers and the core have to agree about. Each of them has to say the same one.
-pub const VERSION: i32 = -2033528086;
+pub const VERSION: i32 = 2024332884;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -160,9 +160,10 @@ pub mod pipe {
     pub const BLOCK: u32 = 20;
     pub const BYTES: u32 = 24;
     pub const NEED: u32 = 28;
-    pub const READ_WAIT: u32 = 32;
-    pub const WRITE_WAIT: u32 = 164;
-    pub const WORDS: u32 = 296;
+    pub const SHOWN: u32 = 32;
+    pub const READ_WAIT: u32 = 36;
+    pub const WRITE_WAIT: u32 = 168;
+    pub const WORDS: u32 = 300;
 }
 pub mod worker {
     pub const STATE: u32 = 0;
@@ -389,9 +390,9 @@ pub mod kept_rows {
     pub const TERMINALS: i32 = 4;
 }
 pub mod kernel {
-    pub const BLOCK_BASE: i32 = 111534;
+    pub const BLOCK_BASE: i32 = 112558;
     pub const BLOCK_BYTES: i32 = 65536;
-    pub const COMMAND_BASE: i32 = 125744;
+    pub const COMMAND_BASE: i32 = 126768;
     pub const COMMAND_WORDS: i32 = 64;
     pub const DISK_OWNER: i32 = 65;
     pub const FD_CLOEXEC: i32 = 65536;
@@ -406,7 +407,7 @@ pub mod kernel {
     pub const FIRST_UMASK: i32 = 18;
     pub const HOME: i32 = 0;
     pub const KEPT_BLOCKS: i32 = 24;
-    pub const KNOWN_BASE: i32 = 119598;
+    pub const KNOWN_BASE: i32 = 120622;
     pub const KNOWN_WORDS: i32 = 96;
     pub const LANES: i32 = 63;
     pub const LAST_PID: i32 = 524287;
@@ -424,8 +425,8 @@ pub mod kernel {
     pub const MAX_TERMINALS: i32 = 32;
     pub const MAX_THREADS: i32 = 32;
     pub const MAX_WORKERS: i32 = 64;
-    pub const MEMORY_BASE: i32 = 118318;
-    pub const MODULE_BASE: i32 = 191280;
+    pub const MEMORY_BASE: i32 = 119342;
+    pub const MODULE_BASE: i32 = 192304;
     pub const MODULE_WORDS: i32 = 212992;
     pub const MOST_BLOCKS: i32 = 1024;
     pub const MOST_PIPES: i32 = 1024;
@@ -436,12 +437,12 @@ pub mod kernel {
     pub const PIPE_BASE: i32 = 32878;
     pub const PIPE_BUF: i32 = 4096;
     pub const PIPE_BYTES: i32 = 65536;
-    pub const PROC_BASE: i32 = 404272;
+    pub const PROC_BASE: i32 = 405296;
     pub const PROGRAM_WORDS: i32 = 32;
-    pub const QUEUE_BASE: i32 = 118574;
+    pub const QUEUE_BASE: i32 = 119598;
     pub const ROOT_UID: i32 = 0;
     pub const SMALL_PIPE_BYTES: i32 = 4096;
-    pub const TERMINAL_BASE: i32 = 112558;
+    pub const TERMINAL_BASE: i32 = 113582;
     pub const TERMIOS_WORDS: i32 = 15;
     pub const TEXT_OVER: i32 = -1;
     pub const TEXT_TAG: i32 = 65536;
@@ -449,7 +450,7 @@ pub mod kernel {
     pub const USER: i32 = 1000;
     pub const WANT_END: i32 = 4;
     pub const WORD_BYTES: i32 = 4;
-    pub const WORKER_BASE: i32 = 108654;
+    pub const WORKER_BASE: i32 = 109678;
     pub const WOULD_BLOCK: i32 = -65536;
     pub const EVERYBODY: i32 = -1;
     pub const INIT_PID: i32 = 1;
@@ -1307,19 +1308,19 @@ crate::numbered! { Life
     Gone = 3,
 }
 pub mod feature {
-    pub const APP_BASE: i32 = 343376;
+    pub const APP_BASE: i32 = 344400;
     pub const DATAGRAM_PID_BIT: i32 = 4;
     pub const DATAGRAM_PORT_BIT: i32 = 16;
-    pub const EPOLL_BASE: i32 = 205040;
-    pub const EVENT_BASE: i32 = 191280;
-    pub const FIFO_BASE: i32 = 329592;
+    pub const EPOLL_BASE: i32 = 206064;
+    pub const EVENT_BASE: i32 = 192304;
+    pub const FIFO_BASE: i32 = 330616;
     pub const FIRST_FREE_PORT: i32 = 32768;
-    pub const INOTIFY_BASE: i32 = 331832;
+    pub const INOTIFY_BASE: i32 = 332856;
     pub const LAST_PORT: i32 = 65535;
     pub const LINKS: i32 = 2;
-    pub const LOCK_BASE: i32 = 323184;
+    pub const LOCK_BASE: i32 = 324208;
     pub const LOCK_LISTS: i32 = 8;
-    pub const LOCK_WAIT_BASE: i32 = 327280;
+    pub const LOCK_WAIT_BASE: i32 = 328304;
     pub const LONGEST_DATAGRAM: i32 = 65507;
     pub const LONGEST_DATAGRAM6: i32 = 65527;
     pub const MAX_APPS: i32 = 256;
@@ -1335,16 +1336,16 @@ pub mod feature {
     pub const MAX_WATCHES: i32 = 2048;
     pub const MAX_WATCH_BLOCKS: i32 = 8;
     pub const MOST_TICKS: i32 = 1073741823;
-    pub const NETWORK_BASE: i32 = 343364;
-    pub const PROCESS_FILES_OPEN: i32 = 349712;
-    pub const PROCESS_FILE_BASE: i32 = 347472;
-    pub const SIGNAL_BASE: i32 = 202800;
-    pub const SOCKET_BASE: i32 = 238192;
-    pub const TIMER_BASE: i32 = 200240;
-    pub const WATCHING_BASE: i32 = 343096;
-    pub const WATCH_BASE: i32 = 207472;
+    pub const NETWORK_BASE: i32 = 344388;
+    pub const PROCESS_FILES_OPEN: i32 = 350736;
+    pub const PROCESS_FILE_BASE: i32 = 348496;
+    pub const SIGNAL_BASE: i32 = 203824;
+    pub const SOCKET_BASE: i32 = 239216;
+    pub const TIMER_BASE: i32 = 201264;
+    pub const WATCHING_BASE: i32 = 344120;
+    pub const WATCH_BASE: i32 = 208496;
     pub const WATCH_LISTS: i32 = 256;
-    pub const WATCH_LIST_BASE: i32 = 343108;
+    pub const WATCH_LIST_BASE: i32 = 344132;
 }
 pub mod region {
     pub const MAX_MEMORY_MAPS: i32 = 1024;
@@ -1353,19 +1354,19 @@ pub mod region {
     pub const MAX_PROCESS_TIMERS: i32 = 128;
     pub const MAX_QUEUED_SIGNALS: i32 = 512;
     pub const MAX_SEMAPHORES: i32 = 256;
-    pub const MEMORY_MAP_BASE: i32 = 378400;
+    pub const MEMORY_MAP_BASE: i32 = 379424;
     pub const MEMORY_MAP_WORDS: i32 = 16;
-    pub const MEMORY_OBJECT_BASE: i32 = 362016;
+    pub const MEMORY_OBJECT_BASE: i32 = 363040;
     pub const MEMORY_OBJECT_WORDS: i32 = 16;
-    pub const PORT_BASE: i32 = 400928;
+    pub const PORT_BASE: i32 = 401952;
     pub const PORT_WORDS: i32 = 8;
-    pub const PROCESS_TIMER_BASE: i32 = 398880;
+    pub const PROCESS_TIMER_BASE: i32 = 399904;
     pub const PROCESS_TIMER_WORDS: i32 = 16;
-    pub const QUEUED_SIGNAL_BASE: i32 = 394784;
+    pub const QUEUED_SIGNAL_BASE: i32 = 395808;
     pub const QUEUED_SIGNAL_WORDS: i32 = 8;
-    pub const SEMAPHORE_BASE: i32 = 349728;
+    pub const SEMAPHORE_BASE: i32 = 350752;
     pub const SEMAPHORE_WORDS: i32 = 48;
-    pub const UNUSED_BASE: i32 = 402976;
+    pub const UNUSED_BASE: i32 = 404000;
 }
 crate::numbered! { Device
     Null = 259,
