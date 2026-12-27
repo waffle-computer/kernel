@@ -431,7 +431,7 @@ function watchRows({ kernel, watches }: Tables): Int32Array {
 /**
  * Every word that differs, by table, row and place. `undone`: one of them is what an undo left. Then words that nobody
  * looks at may differ, because a change need not note those: fields of free rows, where to look for one, how often
- * the disk was told, and a time that was taken and not used.
+ * the disk was told, a time that was taken and not used, and who was about to read from a pipe.
  */
 export function differences(left: Tables, right: Tables, undone = false): string[] {
   // Of the bytes behind the end of a file some may be cleared by now.
@@ -478,6 +478,8 @@ export function differences(left: Tables, right: Tables, undone = false): string
       rows: at.pipes,
       words: Pipe.WORDS,
       idle: upTo(Pipe.WORDS),
+      // Who copies its bytes right now. It takes nothing out before it asks again.
+      busy: [Pipe.Shown],
       isFree: (table, row) => table[row + Pipe.State] === 0,
     },
     {
