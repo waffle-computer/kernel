@@ -416,11 +416,16 @@ export abstract class HostCalls {
    * 0 after the last one, `Answer.NEEDS` while the disk makes room, or an errno.
    */
   bringStep(slot: number, filling: Filling, contents: Contents): number {
-    const by = new Unfinished(slot)
-    const next = this.handing(contents, () => this.fillStep(by, filling))
-    if (next !== Answer.NEEDS) return next
-    this.askDisk(by)
-    return by.what! < 0n ? Number(by.what) : next
+    const next = this.handing(contents, () => this.fillStep(new Unfinished(slot), filling))
+    return next === Answer.NEEDS ? this.askOnce(slot) : next
+  }
+  /**
+   * Asks the disk Worker for what the last call has needed, for one of the page that may not wait. `Answer.NEEDS` until that is there,
+   * or why it can't be.
+   */
+  askOnce(slot: number): number {
+    const what = this.steps.ask_disk(this.caller(slot), 0)
+    return what < 0n ? Number(what) : Answer.NEEDS
   }
   /** Copies come from there meanwhile, when they are of no program. */
   private handing<T>(contents: Contents, work: () => T): T {
