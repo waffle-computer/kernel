@@ -25,6 +25,7 @@ import { copyOf, restore, tablesOf } from "../compared-tables.ts"
 import { newProgramMemory, newWorker, newWorkerWith, OTHER, WORKER } from "../world.ts"
 import { makeFifo } from "./added.ts"
 import { CheckedCore } from "./checked.ts"
+import { coldWrites } from "./cold-writes.ts"
 import { telling } from "./eventful.ts"
 import { EventProgram } from "./eventful-program.ts"
 import { fileLookups } from "./file-lookups.ts"
@@ -891,6 +892,7 @@ export function between(): PartResult {
   const bad: string[] = []
   const said = Object.entries(acts).map(([name, act]) => tryAct(name, act, bad))
   said.push(...fileLookups(atEachStep, bad))
+  said.push(...coldWrites(atEachStep, bad))
   said.push(coldWhileReused("read", bad), coldWhileReused("pread", bad))
   said.push(readWhileAppended(bad), readWhileWritten(bad))
   said.push(talkWhileReplaced("send", bad), talkWhileReplaced("recv", bad))
