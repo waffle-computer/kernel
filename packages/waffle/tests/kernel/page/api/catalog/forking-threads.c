@@ -5,39 +5,17 @@
 #include <errno.h>
 #include <pthread.h>
 #include <spawn.h>
-#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "../../../../programs/kernel-vfork.h"
 
 enum { ENDS = 7, LOST = 77 };
 extern char **environ;
 static volatile int number;
 static char *const NEXT[] = {"/usr/bin/dash", "-c", ":", NULL};
-
-/* `vfork` of the C library is a `fork` when a program has threads. The kernel has another one, and this is how a program asks for it. */
-enum { ENTER_VFORK = 6 | 0x400, LEAVE = 8 };
-#define CALL(module, name) __attribute__((import_module(module), import_name(name)))
-CALL("runtime_proc", "signal") extern int32_t proc_signal(int32_t signal, int32_t mode);
-CALL("runtime_proc", "fork_reserve") extern int32_t proc_fork_reserve(void);
-CALL("runtime_proc", "fork_resume") extern int32_t proc_fork_resume(void);
-/* Both have their names from the library, whose `fork` uses them too. A program may have this import only once. */
-CALL("wafflify", "suspend") extern int32_t __wafflify_suspend(int32_t arena, int32_t length);
-extern unsigned char __waffle_fork_arena[1 << 16];
-
-static pid_t borrow(void) {
-  proc_signal(0, ENTER_VFORK);
-  int32_t result = proc_fork_reserve();
-  if (result >= 0) {
-    __wafflify_suspend((int32_t)(uintptr_t)__waffle_fork_arena, sizeof __waffle_fork_arena);
-    result = proc_fork_resume();
-  }
-  proc_signal(0, LEAVE);
-  errno = result < 0 ? -result : 0;
-  return result < 0 ? -1 : result;
-}
 
 static void *nothing(void *unused) { return unused; }
 static int status_of(pid_t child) {
@@ -77,7 +55,7 @@ static int spawns(void) {
 }
 static int borrows(void) {
   number = 1;
-  pid_t child = borrow();
+  pid_t child = kernel_vfork();
   if (child == 0) {
     number = 2;
     _exit(0);

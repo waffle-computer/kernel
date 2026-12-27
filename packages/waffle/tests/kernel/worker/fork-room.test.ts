@@ -237,12 +237,12 @@ test("a program that goes on as one of another kind or size needs another memory
   }
   // It has one that may have `MOST`.
   expect(isStarted(0, MOST, MOST)).toBe(true)
-  for (const [needed, ...next] of [
-    [ONE, 1],
-    [reservedFor(MOST + 1), MOST + 1, MOST + 1],
-  ] as const) {
-    expect(isStarted(needed, ...next)).toBe(true)
-    expect(isStarted(needed - 1, ...next)).toBe(false)
+  for (const { needed, pages, most } of [
+    { needed: ONE, pages: 1 },
+    { needed: reservedFor(MOST + 1), pages: MOST + 1, most: MOST + 1 },
+  ]) {
+    expect(isStarted(needed, pages, most)).toBe(true)
+    expect(isStarted(needed - 1, pages, most)).toBe(false)
   }
 })
 test("a parent leaves for another Worker only when there is room for one more, and takes nothing along", () => {
