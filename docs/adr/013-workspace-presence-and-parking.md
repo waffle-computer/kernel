@@ -154,8 +154,8 @@ browser refuses one. These rules replace those below about the liveness lock, th
   3 seconds, with `ifAvailable` and in exclusive mode. Asking for the workspace's own locks instead could end a page
   during its last save, because Chromium counts a page as kept a moment before that page hears that it is left.
 - When Chromium ends a page for such a question, it gives the lock in question to nobody who waited before, until
-  somebody leaves the line. So a disk Worker that finds the workspace taken gets in line once more and leaves
-  again. Otherwise those who wait longer would get nothing after a new one has come.
+  somebody leaves the line. The page's other locks go to the next in line as usual. So nobody waits for `stopped:`,
+  and a disk Worker asks for `owner:` before it gets in line for the workspace.
 - A page no longer listens for 1 second before the first start, nor waits for a page from before a
   clear. Each volume made after a clear has a new file name, which an old page doesn't know, and a
   leader ends its disk Worker as soon as it notices the clear. The leader and that Worker keep a small

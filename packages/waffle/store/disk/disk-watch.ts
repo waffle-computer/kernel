@@ -13,7 +13,6 @@ import {
   isTaken,
   type Locks,
   locksBeside,
-  moveLine,
   pause,
   whenOneReleased,
   whenReleased,
@@ -48,9 +47,6 @@ const STOPPED_MS = 500
 type AllLocks = Pick<LockManager, "query" | "request">
 const eitherOf = (own: AbortSignal, given: AbortSignal | undefined): AbortSignal =>
   given ? AbortSignal.any([own, given]) : own
-/** For a disk Worker that has just got in line for a volume, see `moveLine`. */
-export const moveVolumeLine = (volume: string, locks: Locks): Promise<void> =>
-  moveLine(locks, volumeLock(volume))
 /**
  * Whoever has a volume's file open holds this. It keeps a second owner out. Only disk Workers may wait for it. The browser gives a
  * lock also to a page that has no time for a while, and then nobody else could have the volume.
@@ -85,6 +81,8 @@ async function holdUnlessTaken(
   late = new AbortController().signal,
 ): Promise<GiveBack | undefined> {
   // Asked for first, so they are there before anybody sees who has the volume. The turn goes last, because pages look when it is over.
+  // The first request may end a page that Chromium keeps for going back. Whoever has waited longer gets that page's other locks then, but
+  // not the one in question. So that one must not be the volume's.
   const over = new AbortController()
   const beside = [ownerLock(volume), TURN + crypto.randomUUID()].map((name) =>
     holdLock(locks, name, over.signal).catch(() => undefined),

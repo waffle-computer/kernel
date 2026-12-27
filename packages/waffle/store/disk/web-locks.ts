@@ -106,19 +106,6 @@ export function isTaken(locks: Locks, name: string): Promise<boolean> {
     locks.request(name, { ifAvailable: true, mode: "shared" }, (lock) => lock === null),
   )
 }
-/**
- * Has the browser look who is first in line for a lock. Chromium ends a page that it keeps for going back as soon as somebody asks for a
- * lock that the page has. It gives that lock to nobody then, if others have waited before, and does so only once somebody leaves the line.
- * So this joins the line at its end and leaves it again. Resolves when the browser has answered everything that this agent asked before.
- */
-export async function moveLine(locks: Locks, name: string): Promise<void> {
-  const over = new AbortController()
-  const { signal } = over
-  locks.request(name, { mode: "shared", signal }, () => undefined).catch(() => undefined)
-  // The browser answers in order, so by then the request before this one is in line.
-  await answered(locks)
-  over.abort()
-}
 
 /**
  * Everything that the page or Worker with this lock has now. Nothing if nobody has it. Shared ones don't count: a page that waited for
