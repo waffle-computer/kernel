@@ -127,10 +127,14 @@ fn change(how: i32, set: u32, old: u32) -> Here<u32> {
         }
     };
     let mut changed = kernel::mask(caller(), change, bits).result();
-    if changed.is_err() {
+    if matches!(changed, Err(StopOf::Refused(RefusalOf::Busy))) {
         changed = change_locked(how & wire::NO_DISPATCH == 0, change, set).result();
     }
-    let before = changed.ok()?;
+    let before = match changed {
+        Ok(before) => before,
+        Err(StopOf::Refused(RefusalOf::Errno(failure))) => return Some(Err(failure)),
+        Err(_) => return None,
+    };
     if old != 0 {
         out.put_long::<0>(for_program(before));
     }
@@ -154,10 +158,8 @@ fn change_locked(may_handle: bool, change: i32, set: u32) -> Reply {
         return not_here();
     };
     let before = kernel::mask(caller(), READ_ONLY, 0);
-    match once_free(|| kernel::set_mask(caller(), change, bits)) {
-        Some(Ok(_)) => before,
-        _ => not_here(),
-    }
+    let changed = once_free(|| kernel::set_mask(caller(), change, bits));
+    crate::replied(changed.map(|result| result.map(|_| before)))
 }
 #[inline(always)]
 fn not_here() -> Reply {

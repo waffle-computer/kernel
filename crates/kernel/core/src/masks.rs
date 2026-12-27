@@ -2,7 +2,7 @@
 use crate::calls::{Caller, begin, due, uncovers};
 use crate::held::Step;
 use crate::signals::{UNCATCHABLE, drop, pass_on, settle};
-use crate::threads::has_to_end;
+use crate::threads::{NO_THREAD, has_to_end};
 use crate::waits::wait_alone;
 use abi::layout::{Errno, Job, MaskChange, claimed};
 use abi::{Answer, Numbered, Refusal, Reply, Small, Stop};
@@ -23,6 +23,14 @@ fn mask_after(change: MaskChange, old: SignalSet, signals: SignalSet) -> SignalS
     }
     .without(UNCATCHABLE)
 }
+/// A retired thread keeps its row until the Worker stops. Its mask must block every signal.
+#[inline(always)]
+fn still_here(me: Caller) -> Result<(), Errno> {
+    if me.thread.thread().is(NO_THREAD) {
+        return Err(Errno::ESRCH);
+    }
+    Ok(())
+}
 /// The mask as it was comes with the answer. `Busy` when something waits that has to be handled around this, or when somebody who
 /// has the lock may be looking at the mask, and then [`set_mask`] does it. Without a change this only tells the mask.
 #[unsafe(no_mangle)]
@@ -38,6 +46,7 @@ fn change_mask(
     change: Option<MaskChange>,
     signals: SignalSet,
 ) -> Result<SignalSet, Refusal> {
+    still_here(me)?;
     let mask = me.thread.blocked();
     let old = mask.get();
     let Some(change) = change else {
@@ -70,6 +79,7 @@ fn change_mask(
 pub extern "C" fn set_mask(caller: u32, change: i32, bits: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
+        still_here(me)?;
         let change = MaskChange::from_number(change).ok_or(Errno::EINVAL)?;
         let old = me.thread.blocked().get();
         let signals = SignalSet::from_bits(bits);
