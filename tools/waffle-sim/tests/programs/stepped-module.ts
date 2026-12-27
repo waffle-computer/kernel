@@ -107,25 +107,13 @@ const offered: readonly Offered[] = [
     name: "copy",
     from: 3,
     to: 0,
-    body: [
-      call(Call.COPY, number(At.COPY), get(0), get(1), get(2)),
-      get(0),
-      get(1),
-      get(2),
-      [0xfc, 0x0a, 0, 0],
-    ],
+    body: [call(Call.COPY, number(At.COPY), get(0), get(1), get(2))],
   },
   {
     name: "fill",
     from: 3,
     to: 0,
-    body: [
-      call(Call.FILL, number(At.FILL), get(0), get(1), get(2)),
-      get(0),
-      get(1),
-      get(2),
-      [0xfc, 0x0b, 0],
-    ],
+    body: [call(Call.FILL, number(At.FILL), get(0), get(1), get(2))],
   },
   {
     name: "wake",
