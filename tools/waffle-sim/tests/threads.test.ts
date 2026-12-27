@@ -12,7 +12,7 @@ import type { Case, Lab } from "../threads/lab.ts"
 import { openLab, ThreadProperty, ThreadRunner } from "../threads/runner.ts"
 import { Happened } from "../threads/subject.ts"
 import type { ThreadSuite } from "../threads/suite.ts"
-import { parseTrace, type TraceEnd } from "../trace.ts"
+import { formatTrace, parseTrace, type TraceEnd } from "../trace.ts"
 import { Op } from "../threads/realm.ts"
 import { runInWorker } from "../worker-process.ts"
 import type { GatePlan } from "./programs/gate.ts"
@@ -137,15 +137,20 @@ test("a check that fails only the first time is no pass, and the seed is named",
   }
 })
 
-test("a failure stays the same one when its error has other lines after the first", async () => {
+test("a failure stays the same one when its error has other lines after the first, also in a replay", async () => {
   const runner = await ThreadRunner.open(gateWithAStack)
+  const saysAfter = (runs: number) => ({
+    property: ThreadProperty.NO_ERROR,
+    cause: "Error: no memory",
+    // All of what this run says.
+    detail: "Error: no memory" + "\n    at the check".repeat(runs),
+  })
   try {
-    expect(runner.runCase(0n, caseOf(gateWithAStack, 0n)).violation).toEqual({
-      property: ThreadProperty.NO_ERROR,
-      cause: "Error: no memory",
-      // What the second run says, and all of it.
-      detail: "Error: no memory\n    at the check\n    at the check",
-    })
+    const { violation, lines, hash } = runner.runCase(0n, caseOf(gateWithAStack, 0n))
+    expect(violation).toEqual(saysAfter(2))
+    const again = await runner.replay(parseTrace(formatTrace(lines)))
+    expect(again.violation).toEqual(saysAfter(3))
+    expect(again.hash).toBe(hash)
   } finally {
     runner.close()
   }

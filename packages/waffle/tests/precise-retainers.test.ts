@@ -1,5 +1,11 @@
 import { expect, test } from "bun:test"
-import { RetentionProbe } from "./precise-retainers.ts"
+import { Jspi } from "../kernel/abi/placement.ts"
+import { build, call, EXTERNREF } from "./kernel/worker/module.ts"
+import { holderAmong, RetentionProbe } from "./precise-retainers.ts"
+
+const LOCAL_GET = 0x20
+/** The objects here stay on purpose, so it is of no use to collect for long. */
+const SHORT_MS = 100
 
 class Target {
   readonly value = 1
@@ -16,7 +22,7 @@ function timerHeld(): { readonly probe: RetentionProbe; readonly clear: () => vo
 test("the probe names a timer that holds its target", async () => {
   const { probe, clear } = timerHeld()
   try {
-    expect(await probe.preciseRetainerPath()).toContain("Timeout -callback->")
+    expect(await probe.holder()).toContain("Timeout -callback->")
   } finally {
     clear()
   }
@@ -35,6 +41,54 @@ function probed(): [RetentionProbe, Target] {
 test("the probe follows a WeakRef's ordinary properties", async () => {
   const [probe, target] = probed()
   const holder = weakRefHolding(target)
-  expect(await probe.preciseRetainerPath()).toContain("WeakRef -held-> target")
+  expect(await probe.holder()).toContain("WeakRef -held-> target")
   expect(holder.held.value).toBe(1)
+})
+
+/** A program that has its argument only on its stack while it waits. */
+const WAITS = new WebAssembly.Module(
+  build({
+    imports: [{ module: "test", name: "wait", params: [], results: [] }],
+    functions: [
+      {
+        params: [EXTERNREF],
+        results: [EXTERNREF],
+        code: call(0).concat(LOCAL_GET, 0),
+        export: "run",
+      },
+    ],
+  }),
+)
+test("a program that waits may hold what is on its stack", async () => {
+  const { promise, resolve } = Promise.withResolvers<void>()
+  const wait = new Jspi.Suspending(() => promise)
+  const { exports } = new WebAssembly.Instance(WAITS, { test: { wait } })
+  const start = (): [RetentionProbe, Promise<unknown>] => {
+    const [probe, target] = probed()
+    const run = Jspi.promising(exports.run) as unknown as (held: Target) => Promise<unknown>
+    return [probe, run(target).then(() => {})]
+  }
+  const [probe, ended] = start()
+  expect(await holderAmong([probe], SHORT_MS)).toContain("a suspended program")
+  resolve()
+  await ended
+  expect(await holderAmong([probe])).toBeUndefined()
+})
+
+// Such a word can keep an object through every collection, and that is no leak.
+test("nobody holds what only a word on the thread's stack points to", async () => {
+  const seen: unknown[] = []
+  const look = async (probe: RetentionProbe): Promise<void> => {
+    // From here on nothing but the frame that waits below has the target.
+    await Bun.sleep(1)
+    seen.push(await holderAmong([probe], SHORT_MS), probe.collected())
+  }
+  const holdOnStack = (): number => {
+    const [probe, target] = probed()
+    // Bun lets everything else run within this call until the promise is settled.
+    void expect(look(probe)).resolves.toBeUndefined()
+    return target.value
+  }
+  expect(holdOnStack()).toBe(1)
+  expect(seen).toEqual([undefined, false])
 })
