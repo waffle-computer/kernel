@@ -155,7 +155,7 @@ test("a folder of the computer goes again, and nothing can be mounted on it", as
   })
   expect(inShort(mounts.list()).at(-1)).toBe("/work/host host")
   const second = { ...at, type: MountKind.Memory, mode: 0o755, maxBytes: undefined }
-  expect(await errnoOf(mounts.mount(second))).toBe(Errno.EBUSY)
+  expect(await errnoOf(mounts.mount(second))).toBe(isInRust() ? Errno.EBUSY : Errno.ENOTSUP)
   await mounts.unmount(id, false)
   expect(calls).toEqual(["open /there", "close"])
   expect(mounts.list()).toEqual(before)
