@@ -595,13 +595,22 @@ const cases: Cases = {
     const h = new Hand(false)
     h.addProc()
     const looks = new Looks(h.world)
-    for (const path of ["/proc/uptime", "/proc/self/exe", "/proc/", "/proc/.", "/proc/.."])
+    const own: ReadonlySet<string> = new Set(["/proc", "/proc/", "/proc/."])
+    for (const path of [...own, "/proc/uptime", "/proc/self/exe", "/proc/.."])
       for (const end of [End.FILE, End.ITSELF])
         f.equal(
           `${path}, ${end}`,
-          typeof looks.inRust(looks.everywhere(path, end)) === "number",
-          !path.endsWith("/"),
+          typeof looks.inRust(looks.everywhere(path, end)) === "object",
+          own.has(path),
         )
+    const here = {
+      start: startAt(looks.stat("/proc")),
+      path: ".",
+      end: End.FILE,
+      wants: FactsText.PATH,
+    }
+    const place = looks.inRust(here)
+    f.equal("where /proc itself is", typeof place === "object" && place.text, "/proc")
     f.equal("a file in it", looks.inRust(looks.everywhere("/proc/uptime")), -StoreErrno.XDEV)
     const { root } = h.world
     root.mkdir("/gone")

@@ -9,7 +9,7 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Fate, tryAll } from "../../../../../lab/combined/core/stops.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
-import { listOf } from "../../../kernel/core/image-in-rust.ts"
+import { listOf } from "../../../kernel/core/install/image-in-rust.ts"
 import { type Made, makePart } from "../../../kernel/core/making-in-rust.ts"
 import { Making, ORDER, type Order, partsOf } from "../../../kernel/core/making.ts"
 import {
