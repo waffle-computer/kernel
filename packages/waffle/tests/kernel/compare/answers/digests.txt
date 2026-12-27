@@ -742,9 +742,9 @@ bury a Worker that was closing files
 
 bury a Worker that had files and pages for itself
   stopped between: not compared
-  before: memory #63cdeae1, files #34451722, names #ffd1025b
-  after: calls #93ce8466, files #a161827d, processes #bf070012, woken #e8e84046, rest #ee88acc5
-  stopped before: files #1a7b562a, processes #bf070012, rest #ee88acc5
+  before: memory #63cdeae1, files #3a073fa7, names #ffd1025b
+  after: calls #93ce8466, files #30dc5263, processes #bf070012, woken #e8e84046, rest #ee88acc5
+  stopped before: files #71f8b10d, processes #bf070012, rest #ee88acc5
   stopped after: files #1ac8658a, rest #3ccf8c13
   with a disk, before: memory #63cdeae1, files #c9cd17f2, names #94300c85
   with a disk, after: calls #93ce8466, files #eec8bbf7, processes #bf070012, woken #f52c8641, rest #ee88acc5
