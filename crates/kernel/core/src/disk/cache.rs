@@ -8,7 +8,7 @@ use abi::layout::{Errno, FileType, store};
 use abi::{Answer, Refusal};
 use ground::Cut;
 use ground::edit::{Edit, edit};
-use ground::held_pages::{Unused, Wanted, first_held, has_held, hold, hold_none};
+use ground::held_pages::{Aside, Unused, Wanted, first_held, has_held, hold, hold_none};
 use ground::ids::{InodeId, PageId};
 use ground::tables::store::{Inode, Mode, PAGE_BYTES, PAGE_WORDS, Place, head};
 use ground::word::{Named, Word};
@@ -16,15 +16,20 @@ use ground::word::{Named, Word};
 /// So many pages of files in memory are named in one call. Somebody has to copy each.
 const ASIDE_AT_ONCE: u32 = 64;
 /// So many pages can come at once.
-const MOST_EXPECTED: u32 = 64;
+pub const MOST_EXPECTED: u32 = 64;
 
 /// Looks at the pages behind `hand`, but at no more than `most` and only until `enough` are free. What is saved leaves memory, if
-/// nobody has used it since the last look. Answers at how many it has looked. The rest is in `PagesGone`.
+/// nobody has used it since the last look. A page of a file in memory is frozen, and [`settle_aside`](super::aside) says what becomes
+/// of it. Answers at how many it has looked. The rest is in `PagesGone`.
 #[unsafe(no_mangle)]
 pub extern "C" fn let_pages_go(caller: u32, hand: u32, most: u32, enough: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     let area = me.area();
+    if has_held(me) {
+        ground::trap();
+    }
     edit(&mut outside, me, |edit| {
+        let mut frozen = Aside::NONE;
         let (mut hand, mut seen, mut gone, mut aside) = (hand, 0, 0, 0);
         while seen < most
             && aside < ASIDE_AT_ONCE
@@ -41,6 +46,7 @@ pub extern "C" fn let_pages_go(caller: u32, hand: u32, most: u32, enough: u32) -
             match let_go(edit, page) {
                 Fate::Stays => continue,
                 Fate::CouldLeave => {
+                    frozen.add(*edit, page);
                     area.disk_stage().put_word(aside * WORD, hand);
                     aside += 1;
                 }
@@ -231,9 +237,9 @@ pub fn is_still(inode: InodeId, file: u32) -> bool {
     let is_saved = row.volume().is(store::FIRST_VOLUME) && !row.mode().is(Mode::FREE);
     is_saved && number_of(inode) == file
 }
-/// Where a page is on disk, or nothing.
+/// Where a page is on disk, or nothing. Of a file in memory it is the place where the disk Worker keeps it.
 #[inline(always)]
-fn block_of(row: &'static Inode, index: u32) -> Option<i32> {
+pub fn block_of(row: &'static Inode, index: u32) -> Option<i32> {
     let place = word_of(row, index)?.raw().get();
     (place < 0).then_some(place.wrapping_neg())
 }
@@ -254,6 +260,8 @@ pub extern "C" fn expect_pages(caller: u32, inode: i32, first: u32, most: u32) -
         let row = inode.row();
         said.map().put(0);
         said.file().put(number_of(inode));
+        // The disk Worker has looked whose row it is without the lock. A file in memory can have got it since, and its map names other
+        // places.
         if !row.volume().is(store::FIRST_VOLUME) {
             return Ok(Done(0));
         }
