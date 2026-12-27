@@ -109,6 +109,10 @@ const RECORD_FIRST = " || !this.isConfirmed) return false\n"
 const LAST_IS_SAVED = "    const isLastSaved = this.log.group <= this.savedGroup\n"
 const OWN_BLOCK_FAILS =
   '    if (isInDoubt && this.flushes > 0) throw new NotWritten(Errno.IO, "a block cannot be read")\n'
+/** Since when changes are missing, in the two words of a time. */
+const GAP_TIME = "since: index.latest.slice(), later }"
+const gapTold = (words: string): string =>
+  `since: index.latest.map((word, i) => (${words})), later }`
 /** What an owner writes again before its first commit. */
 const [UNLOGGED_AGAIN, LAST_AGAIN] = [
   "writeAgain(file, contentsLeft(unlogged))",
@@ -303,7 +307,7 @@ export const mutants: readonly DiskDefect[] = [
     file: DISK,
     find: FLUSHES,
     replace: writesOver(2, "this.doubt !== undefined"),
-    caughtBy: DiskCheck.STATE,
+    caughtBy: DiskCheck.OPENS,
     foundIn: "block-in-doubt-has-a-twin",
   },
   {
@@ -419,8 +423,21 @@ export const mutants: readonly DiskDefect[] = [
     file: DISK,
     find: "    return this.claim() && this.flush() && this.flushUntil(() => this.root.isConfirmed)\n",
     replace: "    return this.claim() && this.flush()\n",
-    caughtBy: DiskCheck.REPLIES,
+    caughtBy: DiskCheck.STATE,
     foundIn: "newest-record-unread-after-a-doubt",
+    alsoIn: [
+      "doubt-in-two-tabs-and-a-torn-record",
+      "doubt-in-two-tabs-and-a-torn-record-of-a-seen-loss",
+    ],
+  },
+  {
+    // The kernel answers a second program by itself while the first one still waits for the other record.
+    name: "kernel-answers-with-one-record-that-confirms",
+    file: DISK,
+    find: "    if (this.isOurs && this.root.isConfirmed) Atomics.store",
+    replace: "    if (this.isOurs) Atomics.store",
+    caughtBy: DiskCheck.STATE,
+    foundIn: "newest-record-unread-after-two-programs-ask",
   },
   {
     // The first save writes over what the commit before has, and only one record that confirms the last commit is safe.
@@ -428,18 +445,54 @@ export const mutants: readonly DiskDefect[] = [
     file: ROOT,
     find: "    return this.isConfirming ? this.isSettled : this.isNewestSafe\n",
     replace: "    return this.isNewestSafe\n",
-    caughtBy: DiskCheck.REPLIES,
+    caughtBy: DiskCheck.OPENS,
     foundIn: "newest-record-unread-after-a-doubt-and-a-save",
   },
   {
     // The page hears that only what is newer than the changes that are missing may be missing.
     name: "newest-gap-tells-a-later-time",
     file: VOLUME,
-    find: "since: index.latest.slice(), later }",
-    replace: "since: index.latest.map((word, i) => (i === 1 ? word + 100_000 : word)), later }",
+    find: GAP_TIME,
+    replace: gapTold("i === 1 ? word + 100_000 : word"),
     caughtBy: DiskCheck.OPENS,
     foundIn: "log-arrives-alone-after-a-doubt-in-a-volume-with-a-loss",
     alsoIn: ["own-commit-stays-unreadable"],
+  },
+  {
+    // Nothing was changed after what is missing, so no later change says that the time is wrong.
+    name: "gap-after-another-tells-a-later-time",
+    file: VOLUME,
+    find: GAP_TIME,
+    replace: gapTold("known && i === 1 ? word + 100_000 : word"),
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "log-arrives-alone-after-a-doubt-with-nothing-to-see",
+  },
+  {
+    // The page has heard of this commit already, so only the time that it heard is right.
+    name: "newest-gap-tells-a-moment-later",
+    file: VOLUME,
+    find: GAP_TIME,
+    replace: gapTold("i === 0 ? word + 2_000_000 : word"),
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "log-arrives-alone-after-a-doubt",
+  },
+  {
+    // A mount that can't read the newest record goes back to an older commit, whose changes are all there.
+    name: "older-commit-told-with-a-later-time",
+    file: DISK,
+    find: "    this.doubt = volume.doubt\n",
+    replace: "    this.doubt = volume.doubt?.map((word, i) => (i === 1 ? word + 1 : word))\n",
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "newest-record-unread-when-only-that-one-confirms",
+  },
+  {
+    // As long as the page knows of an older loss, nobody writes the last commit again, and it never hears that this one is not there.
+    name: "last-commit-not-written-again-after-a-loss",
+    file: DISK,
+    find: "const isInDoubt = !isBlank && ",
+    replace: "const isInDoubt = !isBlank && this.loss === undefined && ",
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "log-arrives-alone-after-a-doubt-about-a-deleted-file",
   },
   {
     // A sync fails although a flush has covered all that it asks for.
@@ -449,6 +502,7 @@ export const mutants: readonly DiskDefect[] = [
     replace: "    const isLastSaved = false\n",
     caughtBy: DiskCheck.REPLIES,
     foundIn: "saved-block-stays-unreadable",
+    alsoIn: ["saved-block-stays-unreadable-after-a-full-disk"],
   },
   {
     // The page hears of changes that may be missing, and the program that made them hears that they are saved.
@@ -467,7 +521,11 @@ export const mutants: readonly DiskDefect[] = [
     replace: "    if (isInDoubt && this.flushes > 0) return (this.isProven = this.flush())\n",
     caughtBy: DiskCheck.STATE,
     foundIn: "own-block-stays-unreadable",
-    alsoIn: ["own-commit-stays-unreadable", "own-block-like-one-in-doubt"],
+    alsoIn: [
+      "block-in-doubt-is-used-again-by-its-own-tab",
+      "own-commit-stays-unreadable",
+      "own-block-like-one-in-doubt",
+    ],
   },
   {
     // Those of a commit that was cut short, when the file is opened again.
@@ -730,7 +788,7 @@ export const mutants: readonly DiskDefect[] = [
     file: ROOT,
     find: "state: Slot.UNREAD, unread: error }",
     replace: "state: Slot.BLANK }",
-    caughtBy: DiskCheck.REPLIES,
+    caughtBy: DiskCheck.STATE,
     foundIn: "no-root-record-can-be-read",
   },
   {
@@ -741,7 +799,7 @@ export const mutants: readonly DiskDefect[] = [
     replace: `  const unread = places.find((place) => place.unread)?.unread
   if (unread) return { whole: [] }
 `,
-    caughtBy: DiskCheck.REPLIES,
+    caughtBy: DiskCheck.STATE,
     foundIn: "newest-root-record-cannot-be-read",
     alsoIn: ["older-root-record-cannot-be-read"],
   },
@@ -766,7 +824,7 @@ export const mutants: readonly DiskDefect[] = [
     find: "    return readRun(file, run)\n  } catch (error) {\n",
     replace:
       "    return readRun(file, run)\n  } catch (error) {\n    if (error instanceof Unreadable) return undefined\n",
-    caughtBy: DiskCheck.GIVES,
+    caughtBy: DiskCheck.STATE,
     foundIn: "last-contents-cannot-be-read",
   },
   {

@@ -113,6 +113,13 @@ export class States {
   }
 }
 
+/** The states until this one, as `isTimeOf` takes them. */
+export const timesUntil = (
+  past: Past,
+  version: number,
+): readonly (Pick<State, "changedAt"> & { readonly picture: string })[] =>
+  past.upTo(version).map(({ picture, state }) => ({ picture, changedAt: state.changedAt }))
+
 /**
  * Whether `ms` is when the last change was made of all that is left. Several states can look like that, and not every change
  * says its time, so it may be any until the next one that does, or until `latest`.

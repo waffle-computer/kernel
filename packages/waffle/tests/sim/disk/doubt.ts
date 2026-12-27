@@ -12,6 +12,8 @@ export interface Loss {
   readonly bytes: Uint8Array
   /** The device did not give it any more, and the page has heard that changes may be missing. Since when, in ms since 1970. */
   readonly told?: number
+  /** What the mount showed that the page heard it from. */
+  readonly shown?: string
   /** The power went, and took it. */
   readonly isGone: boolean
 }
@@ -50,8 +52,8 @@ export class Losses {
       this.records.set(block, { block, bytes: shown(block), isGone: false })
   }
   /** The page hears of it. */
-  tell(block: number, told: number): void {
-    this.records.set(block, { ...this.records.get(block)!, told })
+  tell(block: number, told: number, shown: string): void {
+    this.records.set(block, { ...this.records.get(block)!, told, shown })
   }
 
   /** Something was written there. The same bytes can be lost once more. */

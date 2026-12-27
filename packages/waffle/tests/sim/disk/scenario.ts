@@ -4,12 +4,13 @@ import { audit } from "./audit.ts"
 import { DiskCheck, DiskWitness } from "./checks.ts"
 import { harmEach } from "./harm.ts"
 import type { Engine, FaultKind } from "./device.ts"
-import { BLOCK, Medium, NOTHING_SURVIVES } from "./medium.ts"
+import { Medium, NOTHING_SURVIVES } from "./medium.ts"
 import { Model, OpKind, type Op } from "./model.ts"
 import { plainFile } from "./plain-file.ts"
 import { type World } from "../engine.ts"
 import { dateOf } from "./states.ts"
 import { End, Tab, type Session, type Turn, type VolumeProgram } from "./tab.ts"
+import { BLOCK } from "./whole-roots.ts"
 
 export interface DiskInput {
   /** Size of the page cache. */
@@ -161,7 +162,7 @@ async function take(
   program.emptyOld(session.old)
   const found = audit(world, program, medium, session)
   if (found === undefined) return
-  const { version: shown, lostSince, places } = found
+  const { version: shown } = found
   world.note(`shows state ${shown}, fsync covers ${past.confirmed}, latest was ${past.latest}`)
   if (open.tab) {
     await open.tab.comeBack(turn, past.pictureAt(shown))
@@ -169,15 +170,7 @@ async function take(
   }
   if (shown < past.latest) world.sometimes(DiskWitness.ROLLED_BACK)
   if (shown > past.confirmed && !medium.isSaved) world.sometimes(DiskWitness.ADOPTED)
-  session.past = past.fork()
-  session.past.goBackTo(shown)
-  session.past.lostSince = lostSince
-  const state = past.stateAt(shown)
-  if (medium.isSaved) state.keepNumbers(state)
-  state.mayBe(past.oldestLike(shown))
-  medium.renew(state.foundIn(places))
-  state.giveUp(medium)
-  open.tab = new Tab(session, program, turn)
+  open.tab = new Tab(session, program, turn, found)
   // A program that is started again mostly goes on where it was cut off.
   const again = turn.repeats === null ? [] : unsaved.slice(turn.repeats)
   await open.tab.open(again.concat(turn.ops.flat()))

@@ -1,12 +1,13 @@
 import { DiskCheck } from "./checks.ts"
 import { Outcome } from "./history.ts"
 import type { Past, VolumeProgram } from "./tab.ts"
+import type { Loss } from "./doubt.ts"
 import type { Medium } from "./medium.ts"
 import type { Lacking } from "./model.ts"
 import { canonicalEntry, EntryType, pictureOf } from "./picture.ts"
 import { plainFile } from "./plain-file.ts"
 import { type World } from "../engine.ts"
-import { dateOf, isTimeOf } from "./states.ts"
+import { dateOf, isTimeOf, timesUntil } from "./states.ts"
 import type { Clock, FoundEntry, MountOptions, Place } from "./volume-program.ts"
 
 export interface AuditOptions {
@@ -15,6 +16,8 @@ export interface AuditOptions {
   readonly clock: Clock
   /** The latest date before this turn, in ms since 1970. */
   readonly newest: number
+  /** For a mount to which the device does not give all: which of its reads bring something. */
+  readonly reads?: readonly boolean[]
 }
 
 const CAUSES: Readonly<Record<Outcome, string>> = {
@@ -43,8 +46,8 @@ export function audit(
   medium: Medium,
   options: AuditOptions,
 ): Shown | undefined {
-  const { past, pages, clock, newest } = options
-  const file = plainFile(medium.copy())
+  const { past, pages, clock, newest, reads } = options
+  const file = plainFile(medium.copy(), reads)
   const mounted = everything(program, { pages, checkpointAt: Infinity, file, clock }, medium.unsure)
   if (typeof mounted === "string") {
     world.always(DiskCheck.OPENS, false, "a volume does not open", mounted)
@@ -60,22 +63,24 @@ export function audit(
   )
   const isAllowed = outcome === Outcome.ALLOWED
   // A volume tells of one gap only, the newest. When the page has heard of a doubt with the time of an older gap, a mount that finds
-  // the doubtful commit without its contents can say that commit's own time.
+  // the same doubtful commit without its contents can say that commit's own time.
+  const shown = past.upTo(version).at(-1)?.picture
   const isOwnTime = (ms: number): boolean => {
-    const states = past.upTo(past.latest).map(({ state }) => state)
     const latest = Math.max(newest, dateOf(clock))
-    return isTimeOf(ms, states, (state) => state === states[version], latest)
+    return isTimeOf(ms, timesUntil(past, past.latest), ({ picture }) => picture === shown, latest)
   }
-  const isSaid = (told: number | undefined, ms: number): boolean =>
-    told === ms || (told === past.lostSince && isOwnTime(ms))
+  const isSaid = (loss: Loss, ms: number): boolean =>
+    loss.told === ms || (loss.told === past.lostSince && loss.shown === shown && isOwnTime(ms))
   // Every flush that returned has reached this disk. So only what the page has heard of before can be missing.
   const doubts = version < 0 ? [] : past.stateAt(version).doubts(medium)
   const isKnown =
     lostSince === undefined ||
     lostSince === past.lostSince ||
-    doubts.some(({ told, isGone }) => isGone && isSaid(told, lostSince)) ||
+    // Without its newest root record a volume may go back to an older commit, and says so.
+    (reads !== undefined && isOwnTime(lostSince)) ||
+    doubts.some((loss) => loss.isGone && isSaid(loss, lostSince)) ||
     // The last commit also names the blocks of a deleted file that was still open.
-    (medium.gone.some(({ told }) => isSaid(told, lostSince)) && isOwnTime(lostSince))
+    (medium.gone.some((loss) => isSaid(loss, lostSince)) && isOwnTime(lostSince))
   const which = found.filter(({ errno }) => errno !== 0)
   const why = isKnown
     ? ""

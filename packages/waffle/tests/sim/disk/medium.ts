@@ -1,12 +1,11 @@
 import type { Aim } from "./aims.ts"
 import { type Loss, Losses } from "./doubt.ts"
-import { recordIn, ROOT_BYTES, WholeRoots } from "./whole-roots.ts"
+import { BLOCK, recordIn, ROOT_BYTES, WholeRoots } from "./whole-roots.ts"
 
 /** What a disk writes whole or not at all. */
 export const SECTOR = 512
 /** The operating system keeps, writes and forgets whole pages of a file. */
-const PAGE_SECTORS = 8
-export const BLOCK = PAGE_SECTORS * SECTOR
+const PAGE_SECTORS = BLOCK / SECTOR
 /** Where the two root records begin. */
 const ROOT_SECTORS = [0, PAGE_SECTORS] as const
 
@@ -140,9 +139,9 @@ export class Medium {
     const loss = this.losses.of(block)
     return loss?.told === undefined ? undefined : loss
   }
-  /** The device does not give this lost block any more, and the page hears that changes since then may be missing. */
-  tell(block: number, since: number): void {
-    this.losses.tell(block, since)
+  /** The device does not give this lost block any more. The page of a mount that shows this hears since when changes may be missing. */
+  tell(block: number, since: number, shown: string): void {
+    this.losses.tell(block, since, shown)
   }
   /** A mount finds something in these blocks that was not there before. */
   renew(blocks: Iterable<number>): void {

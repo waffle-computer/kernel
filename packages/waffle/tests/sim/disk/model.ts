@@ -1,5 +1,5 @@
 import type { Loss } from "./doubt.ts"
-import { BLOCK } from "./medium.ts"
+import { BLOCK } from "./whole-roots.ts"
 import { canonicalEntry, EntryType, pictureOf, type Entry } from "./picture.ts"
 import type { Facts, Place } from "./volume-program.ts"
 

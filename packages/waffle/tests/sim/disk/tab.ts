@@ -1,5 +1,5 @@
 import type { Aims, Target } from "./aims.ts"
-import { audit } from "./audit.ts"
+import { audit, type Shown } from "./audit.ts"
 import { DiskCheck, DiskWitness, OrderCheck, TornWitness } from "./checks.ts"
 import {
   describeSurvivors,
@@ -14,7 +14,7 @@ import { NOTHING_SURVIVES, Survival, type Medium, type Pick, type Survivors } fr
 import type { Model, Op } from "./model.ts"
 import { liveOn } from "./order.ts"
 import { Reach } from "./reach.ts"
-import { isTimeOf } from "./states.ts"
+import { isTimeOf, timesUntil } from "./states.ts"
 import type { TurnNote } from "./trace.ts"
 import { type World } from "../engine.ts"
 import type * as volumeProgram from "./volume-program.ts"
@@ -91,6 +91,19 @@ export interface Session {
   readonly aims?: Aims
 }
 
+/** Everybody goes on with what a mount shows, and later states are gone. */
+function goOnFrom({ version, lostSince, places }: Shown, session: Session): void {
+  const { past, medium } = session
+  session.past = past.fork()
+  session.past.goBackTo(version)
+  session.past.lostSince = lostSince
+  const state = past.stateAt(version)
+  if (medium.isSaved) state.keepNumbers(state)
+  state.mayBe(past.oldestLike(version))
+  medium.renew(state.foundIn(places))
+  state.giveUp(medium)
+}
+
 /** Sleeps with nothing to do before a turn counts as over. Retries of a full disk need some. */
 const IDLE_SLEEPS = 4
 /** So often a disk Worker may let others go on in one turn before it counts as never coming to rest. */
@@ -105,9 +118,9 @@ const PROBE_DEPTH = 8
 export class Tab {
   private readonly device: Device
   private readonly reach: Reach
-  private readonly past: Past
-  /** The state that its mount has found, and the latest time that a change in it can have. */
-  private readonly found: number
+  private past: Past
+  /** What its mount has found, and the latest time that a change in it can have. */
+  private found: Shown
   private readonly foundBy: number
   private readonly pick: Pick
   private turn: Turn
@@ -138,11 +151,13 @@ export class Tab {
     private readonly session: Session,
     private readonly program: VolumeProgram,
     turn: Turn,
+    /** What a mount finds that can read everything. */
+    whole: Shown,
   ) {
     const { world, medium, engine, past } = session
     this.turn = turn
     this.past = past
-    this.found = past.latest
+    this.found = whole
     this.foundBy = session.newest
     this.pick = (stream, options) => world.pick(stream, options)
     this.device = new Device(
@@ -224,6 +239,7 @@ export class Tab {
     try {
       const file = await program.openFile(device.storage)
       this.volume = program.mount({ pages, checkpointAt: turn.checkpointAt, file, clock })
+      this.adopt(device.mountReads)
       device.mounted()
       world.note("mounted")
       if (this.volume.goesOnFreeing) world.sometimes(DiskWitness.FREED_SOME)
@@ -244,6 +260,25 @@ export class Tab {
     this.finish()
   }
 
+  /** The mount is there. When the device has not given all to it, it may have gone back to an older commit. */
+  private adopt(reads: readonly boolean[]): void {
+    const { session, program } = this
+    const isWhole = reads.every((isThere) => isThere)
+    const shown = isWhole
+      ? this.found
+      : audit(session.world, program, session.medium, { ...session, reads })
+    if (shown === undefined) {
+      this.device.isOver = true
+      throw new Stopped()
+    }
+    if (shown.version < this.found.version) {
+      session.world.note(`shows state ${shown.version} without what cannot be read`)
+      this.found = shown
+    }
+    goOnFrom(this.found, session)
+    this.past = session.past
+  }
+
   private finish(): void {
     const { device, volume } = this
     const { world, medium } = this.session
@@ -251,6 +286,7 @@ export class Tab {
     const hasMissed = end === End.POWER && !medium.has(survivors)
     device.isOver = true
     this.isGone = true
+    if (!volume) goOnFrom(this.found, this.session)
     if (volume && volume.trees > 0) world.sometimes(DiskWitness.NEW_TREE)
     for (const check of [
       DiskCheck.REPLIES,
@@ -353,9 +389,7 @@ export class Tab {
     session.world.note(`the page hears that changes ${since} may be missing`)
     if (lostSince === undefined || lostSince === past.lostSince) return
     this.expectFault("the page hears of a loss that no fault explains", since, 0)
-    const row = past
-      .upTo(found)
-      .map(({ picture, state }) => ({ picture, changedAt: state.changedAt }))
+    const row = timesUntil(past, found.version)
     const { picture } = row.at(-1)!
     const isTime = isTimeOf(lostSince, row, (known) => known.picture === picture, foundBy)
     const cause = "the page hears of another time than that of the last change that is left"
@@ -368,10 +402,10 @@ export class Tab {
   private hearsOfDoubt(volume: Volume): void {
     const { world } = this.session
     const { flushed, unread } = this.device
-    this.hearsOfLoss(volume)
     const isFirst = flushed === 1
     const late = "the page hears of a loss, and only this mount can have written that"
     world.always(DiskCheck.REPLIES, isFirst, late, `${flushed} flushes`)
+    this.hearsOfLoss(volume)
     const hasLooked = Array.from(unread.values()).some((looks) => looks >= LOOKS_LEAST)
     const early = "the page hears of a loss, and nobody has looked at the block again"
     world.always(DiskCheck.REPLIES, hasLooked, early, `blocks ${Array.from(unread.keys()).join()}`)
@@ -379,20 +413,20 @@ export class Tab {
   }
   /** What the device has not given by now of the commit that the mount has found may be missing from here on, and nothing else. */
   private settle(since: number): void {
-    const { session, device } = this
+    const { session, device, past, found } = this
     const { world, medium } = session
     for (const { block } of medium.lost) {
       const looks = device.unread.get(block) ?? 0
       if (looks < LOOKS_LEAST) continue
       world.note(`block ${block} may be missing, and the page knows`)
-      medium.tell(block, since)
+      medium.tell(block, since, past.pictureAt(found.version))
     }
   }
   /** A program hears that all is saved. */
   private answersZero(): void {
     const { session, past } = this
     const { world, medium, loose } = session
-    if (loose > 0 || medium.lost.every(({ told }) => told !== undefined)) return
+    if (loose > 0 || medium.isSaved) return
     // A power cut right here may take no more than what the page knows. Later somebody could have written the block again.
     const copy = medium.copy()
     copy.cutPower(NOTHING_SURVIVES, this.pick)
@@ -404,11 +438,10 @@ export class Tab {
   /** A program hears that something is not saved, because of the disk. */
   private answersError(volume: Volume): void {
     const { device, session, reach, turn } = this
-    const { unread, uncovered, faults, missedContents } = device
-    const isExcused = faults > missedContents || turn.refusals > 0 || reach.hasLostFile(volume)
-    if (unread.size === 0 || isExcused) return
-    // Whoever reads there gets an error. The next save has only to do with what this mount has written, and no flush has covered.
-    const isRight = Array.from(unread.keys()).some((block) => uncovered.has(block))
+    const { unread, unnamed } = device
+    if (unread.size === 0 || turn.refusals > 0 || reach.hasOtherReason(volume)) return
+    // Whoever reads there gets an error. The next save has only to do with what this mount has written, and no saved commit has.
+    const isRight = Array.from(unread.keys()).some((block) => unnamed.has(block))
     const cause = "an fsync fails, and the device gives all that has to be written"
     const which = `blocks ${Array.from(unread.keys()).join()}`
     session.world.always(DiskCheck.REPLIES, isRight, cause, which)

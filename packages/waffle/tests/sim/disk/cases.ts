@@ -5,8 +5,8 @@ import { AfterFailure, NOTHING_SURVIVES, Survival, type Survivors } from "./medi
 import { KEPT, OpKind, type Op } from "./model.ts"
 import { FILLED, op, turn, type DiskInput } from "./scenario.ts"
 import { End, type Turn } from "./tab.ts"
+import { BLOCK } from "./whole-roots.ts"
 
-const BLOCK = 4096
 /** The names go into a new tree whenever there is time. */
 const NEW_TREES: Partial<Turn> = { checkpointAt: 1 }
 /** Two commits make a tree, and one more does not. */
@@ -120,6 +120,12 @@ const onlyContentsArrive = (block: number): Partial<Turn> => ({
   stop: at(IoCall.FLUSH, Aim.LOG),
   faults: [notGivenAgain(block)],
 })
+/** The same when only the log of the next one arrives. */
+const onlyLogArrives = (block: number): Partial<Turn> => ({
+  ...bringing(Aim.LOG),
+  stop: at(IoCall.FLUSH, Aim.LOG),
+  faults: [notGivenAgain(block)],
+})
 /** The device does not give this block of the last commit. From the next new record on each write stops in the middle, and then the power goes. */
 const recordIsTorn = (block: number, what: Aim): Partial<Turn> => ({
   ...powerCut({ kind: Survival.ALL, at: 0, lengthsLost: 0 }),
@@ -188,6 +194,8 @@ const meanwhile = (request: Op): Op => ({ ...request, busy: true })
 /** The disk Worker lets others go on so often before that. */
 const later = (request: Op, skip: number): Op => ({ ...meanwhile(request), skip })
 const other = op(OpKind.WRITE, { path: "/b", length: BLOCK })
+/** Once the disk Worker has let others go on so often, one root record says that a doubtful commit counts, and the other does not yet. */
+const UNTIL_ONE_CONFIRMS = 10
 /** Too long for the gaps between other blocks. */
 const large = op(OpKind.WRITE, { path: "/b", length: 4 * BLOCK })
 const sixteenBlocks = op(OpKind.WRITE, { path: "/b", length: 16 * BLOCK })
@@ -244,6 +252,8 @@ const symlink = op(OpKind.SYMLINK, { path: "/l", length: 100 })
 const mkdirInside = op(OpKind.MKDIR, { path: "/d/a" })
 const threeBlocks = op(OpKind.WRITE, { path: "/b", length: 3 * BLOCK })
 const fourth = op(OpKind.WRITE, { path: "/d", length: BLOCK })
+const unlinkFourth = op(OpKind.UNLINK, { path: "/d" })
+const keepFourth = op(OpKind.KEEP, { path: "/d" })
 const keep = op(OpKind.KEEP)
 const keepOther = op(OpKind.KEEP, { path: "/b" })
 const writeKept = op(OpKind.WRITE, { path: KEPT, length: 2 * BLOCK })
@@ -667,6 +677,22 @@ export const cases = {
       faults: [notGivenAgain(NEXT_CONTENTS)],
     }),
   ),
+  /**
+   * The tab that has told of the block writes the same bytes there for another file, and its file ends before a flush covers them. No
+   * `fsync` may say that they are saved, although the page has heard of what was there before.
+   */
+  "block-in-doubt-is-used-again-by-its-own-tab": packed(
+    WEBKIT,
+    losesItsBlock(),
+    turn([sync, unlink, sync, ...chmodAndSync(APART + 1, chmodOther), alike("/c"), sync], {
+      faults: [
+        notGivenAgain(NEXT_CONTENTS),
+        faultAt(at(IoCall.WRITE, Aim.LOG, 2 + APART), { kind: FaultKind.ENDED_FORGETTING }),
+        notGivenAgain(NEXT_CONTENTS),
+      ],
+    }),
+    turn([sync, chmodOther, sync], powerCut()),
+  ),
   /** The power has taken the block before that. So the page hears of the new contents too, with a time of their own. */
   "block-that-is-gone-is-used-again": packed(
     FIREFOX,
@@ -717,8 +743,8 @@ export const cases = {
     turn([third, sync], onlyContentsArrive(SECOND_CONTENTS)),
   ),
   /**
-   * Two tabs in a row have to leave out the same block. Only the root record of the first one says that the commit counts, whose other
-   * file an `fsync` has covered. The next record stops in the middle, and the power goes.
+   * Two tabs in a row have to leave out the same block. An `fsync` of the first one covers the other file of that commit, and nothing but
+   * the root records says so. The next record stops in the middle, and the power goes.
    */
   "doubt-in-two-tabs-and-a-torn-record": scenario(
     FIREFOX,
@@ -752,6 +778,12 @@ export const cases = {
     ...doubtBehindALoss,
     turn([fourth, sync], onlyContentsArrive(BEHIND_THE_LOSS)),
   ),
+  /** Only the log arrives of the commit after a doubt. The gap behind the doubtful commit has the time that the page has heard. */
+  "log-arrives-alone-after-a-doubt": scenario(
+    FIREFOX,
+    turn([write, sync, write, other, sync], { faults: [flushFails(Aim.LOG, 1)] }),
+    turn([third, sync], onlyLogArrives(NEXT_CONTENTS)),
+  ),
   /**
    * The volume tells of an older loss already when a block of the last commit has to be left out. Of the commit after that only the log
    * arrives, so the next mount finds a gap behind the doubtful commit. It tells of the newest gap only, with that commit's own time.
@@ -759,15 +791,20 @@ export const cases = {
   "log-arrives-alone-after-a-doubt-in-a-volume-with-a-loss": packed(
     FIREFOX,
     ...doubtBehindALoss,
-    turn([fourth, sync], {
-      ...bringing(Aim.LOG),
-      stop: at(IoCall.FLUSH, Aim.LOG),
-      faults: [notGivenAgain(BEHIND_THE_LOSS)],
-    }),
+    turn([fourth, sync], onlyLogArrives(BEHIND_THE_LOSS)),
   ),
   /**
-   * The same, and only a file that was deleted while a program had it open has blocks that may be missing. The file of the older loss
-   * is gone by then, so no file with a name lacks anything.
+   * The same, and nothing of the last commit can be seen: its file was deleted while a program wrote to it. So no later change says that
+   * the time is wrong, and several states look like the one that is left.
+   */
+  "log-arrives-alone-after-a-doubt-with-nothing-to-see": packed(
+    FIREFOX,
+    ...doubtBehindALoss,
+    turn([fourth, keepFourth, writeKept, unlinkFourth, sync], onlyLogArrives(BEHIND_THE_LOSS)),
+  ),
+  /**
+   * The volume tells of an older loss here too, but the file of that one is gone by now. Only a file that was deleted while a program had
+   * it open has blocks that may be missing, so no file with a name lacks anything.
    */
   "log-arrives-alone-after-a-doubt-about-a-deleted-file": packed(
     FIREFOX,
@@ -812,6 +849,34 @@ export const cases = {
     turn([third, sync], onlyContentsArrive(SECOND_CONTENTS)),
     turn([], cannotRead(Aim.NEWEST_RECORD)),
   ),
+  /**
+   * The power goes before both root records say that the doubtful commit counts, and so before any `fsync` has answered 0. The next
+   * mount can't read the one that does. It goes back to the commit before, and the page has to hear since when changes are missing.
+   */
+  "newest-record-unread-when-only-that-one-confirms": scenario(
+    FIREFOX,
+    turn([write, sync, write, other, sync], { faults: [flushFails(Aim.LOG, 1)] }),
+    turn([sync], {
+      ...powerCut(),
+      stop: at(IoCall.WRITE, Aim.PLAIN_RECORD),
+      faults: [notGivenAgain(NEXT_CONTENTS)],
+    }),
+    turn([sync, mkdir, sync], cannotRead(Aim.NEWEST_RECORD)),
+  ),
+  /**
+   * The same, and a second program asks for an `fsync` while the first one waits for the other record. Nobody has changed anything, so
+   * the kernel could answer it by itself.
+   */
+  "newest-record-unread-after-two-programs-ask": scenario(
+    FIREFOX,
+    turn([write, sync, write, other, sync], { faults: [flushFails(Aim.LOG, 1)] }),
+    turn([rest, sync, later(sync, UNTIL_ONE_CONFIRMS)], {
+      ...powerCut(),
+      stop: at(IoCall.WRITE, Aim.PLAIN_RECORD),
+      faults: [notGivenAgain(NEXT_CONTENTS)],
+    }),
+    turn([], cannotRead(Aim.NEWEST_RECORD)),
+  ),
   /** The device does not give a saved block, and later the file ends so often that the mount is over. Then an `fsync` fails for that. */
   "unread-block-before-the-file-ends-for-good": scenario(
     FIREFOX,
@@ -830,6 +895,18 @@ export const cases = {
       ...powerCut(),
       faults: [
         faultAt(at(IoCall.WRITE, Aim.LOG, 1), { kind: FaultKind.ENDED }),
+        givesNoMore(at(IoCall.READ, Aim.CONTENTS), FIRST_CONTENTS),
+      ],
+    }),
+  ),
+  /** The same when the disk had no room before that. Later saves have made up for it, so it excuses nothing any more. */
+  "saved-block-stays-unreadable-after-a-full-disk": scenario(
+    FIREFOX,
+    turn([write, sync, sync, chmod, sync, mkdir, sync, chmod, sync], {
+      ...powerCut(),
+      faults: [
+        refusesLog(0, 2),
+        faultAt(at(IoCall.WRITE, Aim.LOG, 3), { kind: FaultKind.ENDED }),
         givesNoMore(at(IoCall.READ, Aim.CONTENTS), FIRST_CONTENTS),
       ],
     }),

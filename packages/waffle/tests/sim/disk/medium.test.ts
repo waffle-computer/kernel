@@ -1,9 +1,8 @@
 import { expect, test } from "bun:test"
 import { Aim } from "./aims.ts"
 import { AfterFailure, Medium, SECTOR, Survival, type Survivors } from "./medium.ts"
-import { ROOT_BYTES } from "./whole-roots.ts"
+import { BLOCK, ROOT_BYTES } from "./whole-roots.ts"
 
-const BLOCK = 4096
 const plain = (): number => 0
 const survive = (kind: Survival, at = 0, lengthsLost = 0): Survivors => ({ kind, at, lengthsLost })
 

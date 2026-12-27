@@ -14,13 +14,13 @@ import { isTimeOf, type Match, type State, States } from "./states.ts"
 import { type World } from "../engine.ts"
 import type { Volume, VolumeProgram } from "./tab.ts"
 import type { Facts, FoundEntry, MountOptions } from "./volume-program.ts"
+import { BLOCK } from "./whole-roots.ts"
 
 /**
  * A disk that says a flush is done and keeps no order: after a power cut each of the last flushes is there, or not, or in
  * part. The volume then has to open with one of its older states, whole but for contents that are gone, and say so.
  */
 
-const BLOCK = 4096
 /** So often the power is cut, each time on what the life before has left. */
 const LIVES = 3
 /** Commits in each life. The first one after a gap makes a new tree, and the others use blocks again that are free. */

@@ -4,14 +4,15 @@ import {
   AimCounts,
   type Aims,
   areContents,
+  isLog,
   type Bytes,
   type Target,
   touches,
 } from "./aims.ts"
 import { DiskWitness } from "./checks.ts"
-import { AfterFailure, BLOCK, type Medium, type Pick, SECTOR, type Survivors } from "./medium.ts"
+import { AfterFailure, type Medium, type Pick, SECTOR, type Survivors } from "./medium.ts"
 import type { TurnNote } from "./trace.ts"
-import { recordIn, ROOT_BYTES } from "./whole-roots.ts"
+import { BLOCK, recordIn, ROOT_BYTES } from "./whole-roots.ts"
 
 /** What the storage code asks of its file. */
 export const IoCall = { READ: "read", WRITE: "write", RESIZE: "resize", FLUSH: "flush" } as const
@@ -260,12 +261,19 @@ export class Device {
   isHurt = false
   /** So many flushes have returned, and whoever asked knows it. */
   flushed = 0
-  /** Blocks that the tab has written after the first of them, and that none has covered since. */
-  readonly uncovered = new Set<number>()
+  /** Blocks that the tab has written after the first of them, before any log that a flush has covered since. */
+  readonly unnamed = new Set<number>()
+  private hasLogged = false
   /** So many of the faults were reads of nothing but contents. */
-  missedContents = 0
+  private missedContents = 0
+  /** All the others. */
+  get otherFaults(): number {
+    return this.faults - this.missedContents
+  }
   /** Of each block that the last read did not bring: so many looks at just this block have failed in a row. */
   readonly unread = new Map<number, number>()
+  /** Which reads of the mount have brought something. */
+  readonly mountReads: boolean[] = []
   /** So often has an open file ended. */
   endings = 0
   /** The tab was hidden and has the file again. */
@@ -430,6 +438,7 @@ export class Device {
 
   private end(): never {
     this.open = 0
+    this.hasLogged = false
     if (this.fault?.kind === FaultKind.ENDED_FORGETTING) {
       this.medium.failFlush(this.fault.survivors, AfterFailure.FORGOTTEN, this.pick)
     }
@@ -447,6 +456,7 @@ export class Device {
   private read(into: Uint8Array, at: number): number {
     const kinds = this.aims?.ofRead(into.length, at) ?? []
     const fault = this.fateOf(IoCall.READ, { at, length: into.length, kinds })
+    if (this.isMounting) this.mountReads.push(!fault)
     if (fault && ENDINGS.includes(fault)) this.end()
     if (fault) {
       this.missed(into.length, at)
@@ -507,7 +517,8 @@ export class Device {
   private put(bytes: Uint8Array, at: number, kinds: readonly Aim[]): void {
     const before = this.rootAt(at)
     this.medium.write(bytes, at, kinds)
-    if (this.flushed > 0) for (const block of blocksIn(at, bytes.length)) this.uncovered.add(block)
+    if (this.flushed > 0) for (const block of blocksIn(at, bytes.length)) this.unnamed.add(block)
+    this.hasLogged ||= isLog(bytes)
     this.aimed.wrote(kinds)
     const now = this.rootAt(at)
     if (now === before) return
@@ -551,7 +562,8 @@ export class Device {
       this.report.note("flush")
       if (fault) this.end()
       this.flushed += 1
-      this.uncovered.clear()
+      if (this.hasLogged) this.unnamed.clear()
+      this.hasLogged = false
       this.report.flushed()
       return
     }
