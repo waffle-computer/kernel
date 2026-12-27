@@ -40,7 +40,7 @@ export const MakingHow = {
   IS_OURS: 64,
   /** The file is a program of the system. An older one becomes this one, as long as nobody else has written to it. */
   OF_IMAGE: 128,
-  /** A file that is there gets these bytes when it has others. */
+  /** A file that is there gets these bytes when it has others. Nothing else than a file or a device may be there. */
   REPLACES: 256,
   /** The pages of this volume don't count for what all of them may have. */
   OWN_ROOM: 512,

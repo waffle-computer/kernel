@@ -177,7 +177,11 @@ export class InTypeScript {
   private text({ path, mode, bytes, replaces }: Of<typeof Making.TEXT>): number {
     const errno = this.look(path, false)
     if (errno !== 0 && errno !== -Errno.NOENT) return errno
-    if (errno === 0 && !(replaces && this.needs(path, bytes))) return 0
+    if (errno === 0 && !replaces) return 0
+    const behind = errno === 0 ? this.look(path, true) : 0
+    if (behind !== 0) return behind
+    if (errno === 0 && this.found.type === FileType.DIR) return -Errno.ISDIR
+    if (errno === 0 && !this.needs(path, bytes)) return 0
     const flags = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.TRUNC
     const owner = this.ownerAbove(path)
     const handle = this.root.open(ROOT_INO, path, flags, mode)
@@ -187,9 +191,9 @@ export class InTypeScript {
     if (errno !== 0) this.giveNew(path, owner)
     return 0
   }
-  /** Whether it is a file with other bytes. A link that leads nowhere stays. */
+  /** Whether the last look has found a file with other bytes. */
   private needs(path: string, wanted: Uint8Array): boolean {
-    if (this.look(path, true) < 0 || this.found.type !== FileType.FILE) return false
+    if (this.found.type !== FileType.FILE) return false
     if (this.found.aux !== 0 || this.found.size !== wanted.length) return true
     const handle = this.root.open(ROOT_INO, path, OpenFlag.READ, 0)
     const bytes = new Uint8Array(wanted.length)

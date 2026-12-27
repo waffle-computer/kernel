@@ -43,6 +43,35 @@ pub fn wait_if_it_may(
     }
     Ok(wait_in(locked, me, file, list))
 }
+/// The same for a call that may have begun to wait on this list already. As on Linux, a flag that somebody sets meanwhile only
+/// counts once the list has woken the call, and that takes the thread off it. The thread may also be woken for nothing, as everybody
+/// is when the page ends a Worker that rests, and then the call goes on waiting. An earlier call may have left the thread on the
+/// list, so whoever says `has_begun` knows that this one has put it there.
+#[inline(always)]
+pub fn wait_on_if_it_may(
+    locked: Locked,
+    me: Caller,
+    file: FileId,
+    list: &WaitList,
+    has_begun: bool,
+) -> Result<Seen, Errno> {
+    if has_begun && is_on(list, me.slot) {
+        return Ok(wait_in(locked, me, file, list));
+    }
+    wait_if_it_may(locked, me, file, list)
+}
+#[inline(always)]
+fn is_on(list: &WaitList, slot: Slot) -> bool {
+    list.waiting.at(slot.index() / u32::BITS).get() & bit_of(slot) != 0
+}
+/// The call has got something, so its next wait is a new one.
+#[inline(always)]
+pub fn wait_no_more(locked: Locked, slot: Slot, list: &WaitList) {
+    if is_on(list, slot) {
+        let word = list.waiting.at(slot.index() / u32::BITS);
+        locked.set_hot(word, word.get() & !bit_of(slot));
+    }
+}
 /// Puts a thread on a list, and answers its wake word as it is now. Whoever wakes it from here on changes that.
 #[inline(always)]
 pub fn wait_on(locked: Locked, slot: Slot, list: &WaitList) -> Seen {

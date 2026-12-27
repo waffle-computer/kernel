@@ -171,7 +171,9 @@ function inspect(store: Tables): string[] {
     }
     if (w[r + I.ABSENT] !== 0) {
       absent++
-      if (count > 0 || w[r + I.COUNT] === 0)
+      // When the disk is gone, some names may have been about to leave, and nobody brings back the others.
+      const most = w[Head.DISK_GONE] === 0 ? 0 : w[r + I.COUNT]!
+      if (count > most || w[r + I.COUNT] === 0)
         say(`directory ${dir} is absent, counts ${w[r + I.COUNT]}, has ${count}`)
       continue
     }
@@ -274,8 +276,9 @@ function inspect(store: Tables): string[] {
     const wanted = !isDirectory ? named : reached.has(ino) ? 2 + (children.get(ino) ?? 0) : 0
     if (isPartly ? w[r + I.NLINK]! < wanted : w[r + I.NLINK] !== wanted)
       say(`inode ${ino} nlink ${w[r + I.NLINK]}, want ${wanted}`)
-    // Its names are in directories that are only on disk. The next commit sees it, and then it goes.
-    const isLoose = isPartly && !isDirectory && w[r + I.NLINK]! > 0 && w[r + I.DIRTY] !== 0
+    // Its names are in directories that are only on disk. The next commit sees it, and then it goes. Without the disk it stays.
+    const isKnown = w[r + I.DIRTY] !== 0 || w[Head.DISK_GONE] !== 0
+    const isLoose = isPartly && !isDirectory && w[r + I.NLINK]! > 0 && isKnown
     if (
       !isLoose &&
       !isStaying(w, at, ino) &&
