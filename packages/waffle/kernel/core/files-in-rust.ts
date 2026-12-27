@@ -9,6 +9,8 @@ import type { Filling } from "../core-ts/combined/unfinished.ts"
 import { AREA } from "./area.ts"
 import type { Contents } from "./host-calls.ts"
 import { type Beside, FROM_ROOT, PAGE_ITSELF, type PageCalls, type PageCore } from "./page.ts"
+import type { Facts } from "./facts-in-rust.ts"
+import { ImageInRust } from "./image-in-rust.ts"
 import { ActsAs, PageErrno } from "./shared-numbers.ts"
 import { VolumesInRust } from "./volumes-in-rust.ts"
 
@@ -45,6 +47,8 @@ const whileAs = (seen: Stat | undefined): Beside =>
 export class FilesInRust {
   /** For `Volumes`. */
   readonly volumes: VolumesInRust
+  /** For `installImage`. */
+  readonly image: ImageInRust
   /** For whom the last change was made: root or the programs' user. */
   uid = 0
   /** The descriptors of the files that are open through this, by their handles. */
@@ -55,6 +59,7 @@ export class FilesInRust {
     private readonly slot: number = PAGE_ITSELF,
   ) {
     this.volumes = new VolumesInRust(core)
+    this.image = new ImageInRust(core, this)
   }
 
   /**
@@ -74,6 +79,10 @@ export class FilesInRust {
     if (errno === undefined || errno === BLOCK) return errno
     if (errno === 0) this.tell(into)
     return -errno
+  }
+  /** What is at a path, and for whom the page may act there, see `PageCore.look`. A link that has the last name is not followed. */
+  look(path: string): Facts | number | undefined {
+    return this.core.look(this.slot, path, AS_ITSELF)
   }
   /** All that a file of `/proc` says, or a negative errno. `handle` is what the page has open there, with a look at its rights. */
   textOf(handle: number): Uint8Array<ArrayBuffer> | number | undefined {
