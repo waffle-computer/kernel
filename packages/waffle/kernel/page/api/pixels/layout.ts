@@ -57,7 +57,7 @@ export function layoutOf(request: unknown): Layout {
   const end = offset + (height - 1) * stride + width * cell
   if (!Number.isSafeInteger(end) || !Array.isArray(rects)) invalid()
   const count = rects.length
-  if (count > MAX_RECTS) invalid()
+  if (!Number.isSafeInteger(count) || count < 0 || count > MAX_RECTS) invalid()
 
   const rows: Rows[] = []
   let length = 0

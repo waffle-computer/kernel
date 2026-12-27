@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { FileParts, image, pageWith, pattern, wanted } from "./files.ts"
 
-test("every split through a pixel, a row or padding gives the same packed rectangles", async () => {
+test("splits inside pixels, rows and padding preserve the packed rectangles", async () => {
   for (let size = 1; size <= pattern().length; size++) {
     const file = new FileParts(pattern(), size)
     const { pixels, end } = pageWith(file)
@@ -82,4 +82,39 @@ test("a file cut short during the copy loses the whole answer, even outside dama
   file.afterVisit = () => {}
   expect(new Uint8Array(await pixels.readRects(request))).toEqual(wanted)
   await end()
+})
+
+test("the tail of a row can come from ordinary pages after the last mapping", async () => {
+  const memory = new Uint8Array(new SharedArrayBuffer(5))
+  memory.set(pattern().subarray(0, memory.length))
+  const disk = new FileParts(pattern())
+  disk.bytes.fill(0, 0, memory.length)
+  const { pixels, end } = pageWith({
+    size: () => disk.size(),
+    async visit(offset, length, signal, copy) {
+      if (offset >= memory.length) return disk.visit(offset, length, signal, copy)
+      copy(memory.subarray(offset, offset + length))
+    },
+    close: () => disk.close(),
+  })
+  const handle = await pixels.openReadFileHandle("/part")
+  const data = await pixels.readRects({ ...image, handle })
+  await end()
+  expect(new Uint8Array(data)).toEqual(wanted)
+  expect(disk.visits).toBe(1)
+})
+
+test("a full image takes bounded visits with no read per row", async () => {
+  const width = 1024
+  const height = 1024
+  const bytes = Uint8Array.from({ length: width * height }, (_, i) => i % 251)
+  const file = new FileParts(bytes)
+  const { pixels, end } = pageWith(file)
+  const handle = await pixels.openReadFileHandle("/full")
+  const rects = [{ x: 0, y: 0, width, height }]
+  const request = { handle, offset: 0, width, height, bytesPerPixel: 1, stride: width, rects }
+  const data = await pixels.readRects(request)
+  await end()
+  expect(new Uint8Array(data)).toEqual(bytes)
+  expect(file.visits).toBe(4)
 })

@@ -7,7 +7,8 @@ import { FileParts, image, pageWith, pattern, wanted } from "./files.ts"
 test("the shipped client reads retained files and closing the port leaves them open", async () => {
   const file = new FileParts(pattern())
   const { pixels, end } = pageWith(file)
-  const client = new VfsReadRectsClient(await pixels.createReadRectsPort())
+  const port = await pixels.createReadRectsPort()
+  const client = new VfsReadRectsClient(structuredClone(port, { transfer: [port] }))
   try {
     const handle = await pixels.retain(async () => file)
     const request = { ...image, handle }
@@ -73,9 +74,9 @@ test("page shutdown cancels a pending visit and tells the client to stop waiting
   const entered = Promise.withResolvers<void>()
   file.beforeVisit = (signal) => {
     entered.resolve()
-    return new Promise<void>((resolve) => {
-      signal.addEventListener("abort", () => resolve(), { once: true })
-    })
+    const canceled = Promise.withResolvers<void>()
+    signal.addEventListener("abort", () => canceled.resolve(), { once: true })
+    return canceled.promise
   }
   const { pixels, end } = pageWith(file)
   const client = new VfsReadRectsClient(await pixels.createReadRectsPort())
