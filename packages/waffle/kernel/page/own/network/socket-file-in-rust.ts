@@ -4,6 +4,7 @@ import {
   FIRST_VOLUME,
   OpenFlag,
   type PageFilesInRust,
+  StoreErrno,
   type StoreStat,
 } from "../../../core.ts"
 import type { Connection, Outside } from "../../../sockets/outside.ts"
@@ -72,8 +73,14 @@ export class SocketFileInRust implements SocketFile {
     const { stat } = facts
     // Somebody has removed it, or has put something else in its place.
     if (!stat || numberOf(stat) !== inode) return 0
-    return inRust.unlinkSeen(place.name, stat, row)
+    // It only has to be the same file. Whoever changes its mode again and again could hold up the page otherwise.
+    const asSeen = { acts: ActsAs.Itself, from: row, expected: stat }
+    const errno = inRust.sure(inRust.unlink(place.name, asSeen))
+    return hasLostName(errno) ? 0 : errno
   }
 }
+/** Another file has the name since the look, or none has. */
+const hasLostName = (errno: number): boolean =>
+  errno === -StoreErrno.AGAIN || errno === -StoreErrno.NOENT
 /** Files in memory have numbers of their own, and those are below 0. */
 const numberOf = ({ volume, ino }: StoreStat): number => (volume === FIRST_VOLUME ? ino : -ino)
