@@ -10,13 +10,14 @@ use crate::names::{let_die, lose_name, reap_apart};
 use crate::path::Who;
 use crate::rights::expect;
 use crate::rooted::keeps_name;
+use crate::signals::rows_in_use;
 use crate::whole_path::name_in;
 use abi::layout::{Errno, FileType, MountState, mode_flag};
 use abi::{Answer, Refusal, Small};
 use ground::Cut;
 use ground::edit::{Edit, Names, edit};
 use ground::host;
-use ground::ids::{EntryId, InodeId, Node, VolumeId};
+use ground::ids::{EntryId, InodeId, Node, Slot, VolumeId};
 use ground::lock::{Outside, Quiet};
 use ground::tables::store::{Mode, head};
 use ground::word::Named;
@@ -186,7 +187,7 @@ fn lead(edit: Edit, name: EntryId, to: InodeId) {
     edit.open_names(Names::Move, to, to);
     edit.set(name.row().child(), Some(to));
 }
-/// Something in it is open or somebody's directory, or another volume is mounted in it.
+/// Something in it is open or somebody's directory, a `truncate` hasn't come to its end there, or another volume is mounted in it.
 #[inline(always)]
 fn is_busy(quiet: Quiet, volume: VolumeId) -> bool {
     let is_computed = VolumeId::computed().is_some_and(|(computed, _)| computed == volume);
@@ -194,7 +195,14 @@ fn is_busy(quiet: Quiet, volume: VolumeId) -> bool {
         Node::Stored(inode) => is_in(inode, volume),
         Node::Computed(_) => is_computed,
     });
+    let is_cut = |slot: Slot| {
+        slot.row()
+            .cuts()
+            .get()
+            .is_some_and(|inode| is_in(inode, volume))
+    };
     is_open
+        || rows_in_use(quiet).any(is_cut)
         || VolumeId::used().any(|other| {
             let name = other.row().name().get();
             let directory = name.and_then(|name| name.row().parent().get());

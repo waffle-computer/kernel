@@ -1334,24 +1334,28 @@ const cases: Readonly<Record<string, Case>> = {
   "another file gets the name of the one that open empties in several steps"(f) {
     for (let when = 1; when <= 4; when++) renamedMeanwhile(f, when, 0, emptied)
   },
-  "a file goes while it is cut in several steps, and another one gets its row"(f) {
+  // The thread keeps it, as on Linux. So nobody else gets its row before the call is over.
+  "a file that is deleted while it is cut in several steps goes after the last one"(f) {
     const own = "/open/own"
-    for (const other of ["/open/other", own]) {
+    const meanwhile = {
+      "nobody takes its name": (h: Hand) => makeOutside(h, "/open/other", LONG),
+      "another file takes its name": (h: Hand) => makeOutside(h, own, LONG),
+      "its program ends": ({ world, task }: Hand) => void world.kernel.end(task.slot, 0),
+    }
+    for (const [what, act] of Object.entries(meanwhile)) {
       const h = new Hand(false)
-      const { five, kernel } = h.world
+      const { five, kernel, files, at } = h.world
       five.close(longFile(f, h, own))
-      const row = fileRow(h, own)
-      const { ino, size } = h.look(own)
+      const row = at.inode + fileRow(h, own) * InodeField.WORDS
       if (!(kernel.core instanceof TimedCore)) throw new Error("no clock for the cut")
       kernel.core.afterFirstStep(() => {
         h.unlink(own)
-        makeOutside(h, other, size)
+        f.isTrue(`${what}: it goes too early`, files.w[row + InodeField.MODE] !== 0)
+        act(h)
       })
-      f.equal("cut", truncate(h, own, 1), 0)
-      f.equal("the row of the other one", fileRow(h, other), row)
-      const there = h.look(other)
-      f.isTrue("the file was never replaced", there.ino !== ino)
-      f.equal("its size", there.size, size)
+      f.equal(`${what}: cut`, truncate(h, own, 1), 0)
+      f.equal(`${what}: what its row has then`, files.w[row + InodeField.MODE], 0)
+      f.equal(`${what}: what the thread keeps`, kernel.proc(h.task.slot, P.Cuts), 0)
       f.isWhole(h)
     }
   },
@@ -1854,7 +1858,7 @@ const NEEDS_STEPS: ReadonlySet<string> = new Set([
 const NEEDS_RUST: ReadonlySet<string> = new Set([
   "a file is cut by its name when no more files can be open",
   "a file cut shorter between steps stays short",
-  "a file goes while it is cut in several steps, and another one gets its row",
+  "a file that is deleted while it is cut in several steps goes after the last one",
   "the disk answers before a read is on the list of those who wait",
   "somebody may be sending a signal while a program blocks it",
   "another thread changes a word when a thread waits for it, but hasn't looked yet",

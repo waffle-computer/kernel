@@ -45,7 +45,7 @@ global_asm!(
     ".functype statfs (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
     ".import_module statfs, kernel",
     ".import_name statfs, statfs",
-    ".functype truncate_at (i32, i32, i64, i64, i32, v128, v128, v128, v128) -> (i64)",
+    ".functype truncate_at (i32, i32, i64, i32, i32, v128, v128, v128, v128) -> (i32)",
     ".import_module truncate_at, kernel",
     ".import_name truncate_at, truncate_at",
     ".functype set_times_at (i32, i32, i32, i32, v128, v128, v128, v128, i32, i64, i64) -> (i32)",
@@ -308,25 +308,25 @@ with_path! {
     /// Neither number means anything.
     chdir;
 }
-/// `begun` is 0, or what the step before this one has answered.
+/// `is_later` says that a step before this one has left something to cut.
 #[inline(always)]
-pub fn truncate_at(directory: i32, size: i64, begun: u64, path: Path) -> LongAnswer {
-    let answer: i64;
+pub fn truncate_at(directory: i32, size: i64, is_later: bool, path: Path) -> Answer {
+    let answer: i32;
     // SAFETY: as in `stat`.
     unsafe {
         asm!(
-            "local.get {caller}", "local.get {directory}", "local.get {size}", "local.get {begun}",
+            "local.get {caller}", "local.get {directory}", "local.get {size}", "local.get {is_later}",
             "local.get {bytes}",
             head_of!("path"),
             "call truncate_at",
             "local.set {answer}",
             caller = in(local) caller(), directory = in(local) directory, size = in(local) size,
-            begun = in(local) begun, bytes = in(local) path.bytes(), path = in(local) path.start(),
+            is_later = in(local) is_later as i32, bytes = in(local) path.bytes(), path = in(local) path.start(),
             answer = out(local) answer,
             options(nostack),
         )
     };
-    LongAnswer::from_number(answer)
+    Answer::from_number(answer)
 }
 /// `which` has bits of `layout::set_time`.
 #[inline(always)]

@@ -1,7 +1,10 @@
 //! `truncate`, which finds its file by a path. It opens nothing for that, so it also works when there is no room for one more open file.
+//! A long file takes several steps. The thread keeps the file from the first to the last one, as on Linux. So they all cut the same
+//! file, also when somebody gives it another name meanwhile, and it stays in memory.
 use crate::asks;
 use crate::calls::{Caller, Given, begin};
 use crate::files::find_node;
+use crate::names::use_less;
 use crate::needs::Need;
 use crate::notices::{By, tell, tell_found};
 use crate::pages::Halt;
@@ -9,96 +12,65 @@ use crate::path::charge_links;
 use crate::proc;
 use crate::stat::Head64;
 use crate::writes::{is_size, resize, size_of_file};
-use abi::layout::{Errno, FileType, Wants, may, open_flag, store, told};
-use abi::{LongAnswer, Refusal};
+use abi::layout::{Errno, FileType, Wants, may, open_flag, told};
+use abi::{Answer, Refusal};
 use core::arch::wasm32::v128;
 use ground::edit::{Edit, edit};
 use ground::host;
 use ground::ids::{InodeId, Node};
-use ground::lock::Quiet;
+use ground::lock::Locked;
+use ground::tables::processes::Process;
 use ground::word::Named;
 
-/// Of a long file it takes only a part away, and answers with the number of a [`Begun`]. The same call goes on with that, until the
-/// answer is 0.
+/// Of a long file it takes only a part away, and answers 1. The same call goes on with `is_later`, until the answer is 0.
 #[unsafe(no_mangle)]
 pub extern "C" fn truncate_at(
     caller: u32,
     directory: i32,
     size: i64,
-    begun: u64,
+    is_later: bool,
     bytes: u32,
     a: v128,
     b: v128,
     c: v128,
     d: v128,
-) -> LongAnswer {
+) -> Answer {
     let (me, mut outside) = begin(caller);
     let given = Given::new(directory, true, bytes, Head64(a, b, c, d));
     let ms = host::now(&outside);
     let left = edit(&mut outside, me.worker, |edit| {
         // Whether there is such a file counts only after this.
         is_size(size)?;
-        if begun == OVER {
-            begin_cut(edit, me, given, size, ms)
+        let found = if is_later {
+            me.thread.cuts().get()
         } else {
-            cut_on(edit, me, given, Begun(begun), size, ms)
+            begin_cut(edit, me, given, size)?
+        };
+        let Some(inode) = found else {
+            return Ok(false);
+        };
+        let size = size_of_file(size)?;
+        // Others may have changed the file since the first step. All of this call comes before that, so it only takes more away, and it
+        // is over when there is nothing to take.
+        let row = inode.row();
+        let is_over = is_later && (!row.aux().is(0) || row.size().get() <= size);
+        let is_more_left = !is_over && cut(edit, me, inode, size, ms)?;
+        if !is_more_left {
+            tell_cut(edit, me, given, inode);
+            end_cut(*edit, me.thread);
+        } else if !is_later {
+            edit.set(me.thread.cuts(), Some(inode));
+            edit.add(row.opens(), 1);
         }
+        Ok::<_, Refusal>(is_more_left)
     });
     charge_links(&outside, me.area());
     left.into()
 }
-const OVER: u64 = 0;
 
-/// Which file a call has begun to cut: its volume, its row and its number, from the top. The path may lead to another one by the next
-/// step, and the row may be another one's.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Begun(u64);
-impl Begun {
-    const FILE_BITS: u32 = store::ON_DISK.trailing_zeros();
-    /// Memory has no room for so many rows.
-    const ROW_BITS: u32 = 28;
-    const VOLUME: u32 = Begun::FILE_BITS + Begun::ROW_BITS;
-    #[inline(always)]
-    fn of(inode: InodeId) -> Begun {
-        const { assert!((store::MAX_VOLUMES as u64) << Begun::VOLUME <= 1 << 63) };
-        let row = inode.row();
-        let file = row.file().get() & !store::ON_DISK;
-        let volume = row.volume().get() as u64;
-        Begun(volume << Begun::VOLUME | (inode.number() as u64) << Begun::FILE_BITS | file as u64)
-    }
-    #[inline(always)]
-    fn is_same_file(self, other: Begun) -> bool {
-        const ROW: u64 = ((1 << Begun::ROW_BITS) - 1) << Begun::FILE_BITS;
-        (self.0 ^ other.0) & !ROW == 0
-    }
-    /// The file, if it is still there.
-    #[inline(always)]
-    fn find(self, quiet: Quiet, me: Caller, given: Given) -> Result<Option<InodeId>, Refusal> {
-        if let Some(inode) = self.at_its_row() {
-            return Ok(Some(inode));
-        }
-        // One that was saved can have left memory. The path brings it back, on whatever row is free.
-        let found = given
-            .by(quiet, me)
-            .and_then(|question| find_node(quiet, question));
-        match found {
-            Ok(Node::Stored(inode)) if self.is_same_file(Begun::of(inode)) => Ok(Some(inode)),
-            Err(waits @ (Refusal::Busy | Refusal::Needs | Refusal::FromPage)) => Err(waits),
-            _ => Ok(None),
-        }
-    }
-    #[inline(always)]
-    fn at_its_row(self) -> Option<InodeId> {
-        let number = (self.0 >> Begun::FILE_BITS) as i32 & ((1 << Begun::ROW_BITS) - 1);
-        let inode = InodeId::from_word(number)?;
-        // A free row still has the number of its last file, but nothing to cut.
-        (Begun::of(inode) == self).then_some(inode)
-    }
-}
-
-/// The first step, which looks at what the caller may do.
+/// Which file it is, after a look at what the caller may do. None for one that is computed, and has nothing to cut.
 #[inline(always)]
-fn begin_cut(edit: Edit, me: Caller, given: Given, size: i64, ms: f64) -> Result<u64, Refusal> {
+fn begin_cut(edit: Edit, me: Caller, given: Given, size: i64) -> Result<Option<InodeId>, Refusal> {
     let question = given.by(edit.quiet(), me)?;
     let inode = match find_node(edit.quiet(), question)? {
         Node::Stored(inode) => inode,
@@ -107,7 +79,7 @@ fn begin_cut(edit: Edit, me: Caller, given: Given, size: i64, ms: f64) -> Result
         Node::Computed(file) => {
             proc::may_open(edit.quiet(), question.who.uid, file, open_flag::WRITE)?;
             size_of_file(size)?;
-            return Ok(OVER);
+            return Ok(None);
         }
     };
     let row = inode.row();
@@ -122,55 +94,29 @@ fn begin_cut(edit: Edit, me: Caller, given: Given, size: i64, ms: f64) -> Result
     if !question.who.may(row, mode, may::WRITE) {
         return Err(Errno::EACCES.into());
     }
-    let size = size_of_file(size)?;
-    if size > 0.0 && !row.aux().is(0) {
+    if size_of_file(size)? > 0.0 && !row.aux().is(0) {
         asks::contents(me.area(), inode, Wants::ToChange).unpack()?;
     }
-    cut(edit, me, given, inode, size, ms)
+    Ok(Some(inode))
 }
-/// A later step. Others may have changed the file since. All of this call comes before that, so it only takes more away, and it is
-/// over when there is nothing to take.
+/// Whether there is more to take away after this step.
 #[inline(always)]
-fn cut_on(
-    edit: Edit,
-    me: Caller,
-    given: Given,
-    begun: Begun,
-    size: i64,
-    ms: f64,
-) -> Result<u64, Refusal> {
-    let Some(inode) = begun.find(edit.quiet(), me, given)? else {
-        return Ok(OVER);
-    };
-    let row = inode.row();
-    let size = size_of_file(size)?;
-    if row.aux().is(0) && row.size().get() > size {
-        return cut(edit, me, given, inode, size, ms);
-    }
-    tell_cut(edit, me, given, inode);
-    Ok(OVER)
-}
-#[inline(always)]
-fn cut(
-    edit: Edit,
-    me: Caller,
-    given: Given,
-    inode: InodeId,
-    size: f64,
-    ms: f64,
-) -> Result<u64, Refusal> {
-    let resized = resize(edit, me.process, inode, size, ms);
-    let is_more_left = resized.map_err(|halt| match halt {
+fn cut(edit: Edit, me: Caller, inode: InodeId, size: f64, ms: f64) -> Result<bool, Refusal> {
+    resize(edit, me.process, inode, size, ms).map_err(|halt| match halt {
         Halt::Refused(refusal) => refusal,
         Halt::Cold(page) => Need::Page(inode, page).note(me.area()),
         // Nobody changes a file while this has the lock.
         Halt::Torn => ground::trap(),
-    })?;
-    if is_more_left {
-        return Ok(Begun::of(inode).0);
+    })
+}
+/// The thread keeps no file for its `truncate` any more. That call is over, or the thread has left in the middle of it. What is cut
+/// stays cut.
+#[inline(always)]
+pub fn end_cut(me: Locked, thread: &Process) {
+    if let Some(inode) = thread.cuts().get() {
+        me.set(thread.cuts(), None);
+        use_less(me, inode);
     }
-    tell_cut(edit, me, given, inode);
-    Ok(OVER)
 }
 /// Once for the whole call.
 #[inline(always)]

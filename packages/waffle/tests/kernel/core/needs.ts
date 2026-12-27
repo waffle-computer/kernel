@@ -620,22 +620,34 @@ const cases: Cases = {
       f.isWhole(h)
     }
   },
-  // Its path brings it back, and it can have another row by then.
-  "a file that leaves memory while it is cut by its name is cut to its end"(f) {
-    const [SIZE, own] = [3, "/open/own"]
-    const cold = new Cold(f)
-    const { h } = cold
-    const { core } = h.world.kernel
-    if (!(core instanceof TimedCore)) throw new Error("no clock for the cut")
-    makeFarApart(h, own)
-    const before = fileRow(h, own)
-    core.afterFirstStep(() => cold.near.forget())
-    cold.gives("cut", () => truncate(h, own, SIZE), 0)
-    f.isTrue("the disk was never asked to bring the file back", cold.parks > 0)
-    f.equal("its size", cold.look(own).size, SIZE)
-    f.isTrue(`it has row ${before} again`, fileRow(h, own) !== before)
-    cold.near.end()
-    f.isWhole(h)
+  // The thread keeps the file, although nobody has it open and the disk has all of it.
+  "a file that leaves its folder's names while it is cut by its name is cut to its end"(f) {
+    const [SIZE, own, moved] = [3, "/open/own", "/open/moved"]
+    for (const isRenamed of [false, true]) {
+      const cold = new Cold(f)
+      const { h, near } = cold
+      const { core } = h.world.kernel
+      if (!(core instanceof TimedCore)) throw new Error("no clock for the cut")
+      makeFarApart(h, own)
+      const row = fileRow(h, own)
+      const other = new Program(h)
+      other.by = childOf(h, h.task)
+      let loads = 0
+      core.afterFirstStep(() => {
+        near.forget()
+        if (!isRenamed) return
+        parking.park = () => void (loads += Number(near.disk.serveLoads()))
+        f.equal("rename", other.rename(AT_CWD, own, AT_CWD, moved), 0)
+        f.isTrue("the names of the folder never left memory", loads > 0)
+        near.forget()
+      })
+      cold.gives("cut", () => truncate(h, own, SIZE), 0)
+      const path = isRenamed ? moved : own
+      f.equal(`the size of ${path}`, cold.look(path).size, SIZE)
+      f.equal(`the row of ${path}`, fileRow(h, path), row)
+      near.end()
+      f.isWhole(h)
+    }
   },
   "another thread puts another file in the place of the one that a call waits for"(f) {
     const [first, second] = ["/open/first", "/open/second"] as const
@@ -1588,7 +1600,7 @@ const cases: Cases = {
 /** What TypeScript gets wrong. That core is a copy that goes when the last call is in Rust, so it stays as it is. */
 const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   // TypeScript holds an open handle, so the file cannot leave memory.
-  "a file that leaves memory while it is cut by its name is cut to its end",
+  "a file that leaves its folder's names while it is cut by its name is cut to its end",
   // The one in TypeScript ends with a part after so many waits.
   "one write and one read of more than memory holds go on until all is done",
   "a long read asks the disk no more often than it has to",

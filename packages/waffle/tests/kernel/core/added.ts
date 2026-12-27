@@ -35,10 +35,17 @@ modules.imports.push((seat, guest, calls) => {
   const { fifos, locks } = addedTo(calls.kernel)
   return { ...fifoImports(seat, guest, calls, fifos), ...lockImports(seat, guest, calls, locks) }
 })
-/** What is wrong with the tables of both, and with the mark up to which a signal looks for a `signalfd`. */
+/** What is wrong with the tables of both, with the mark up to which a signal looks for a `signalfd`, and what a thread keeps after its call. */
 export function auditAdded(kernel: World["kernel"]): readonly string[] {
   const { fifos, locks } = addedTo(kernel)
-  return fifos.audit().concat(locks.audit(), auditSignalFiles(kernel.words))
+  return fifos.audit().concat(locks.audit(), auditSignalFiles(kernel.words), auditCuts(kernel))
+}
+function auditCuts({ words, at }: World["kernel"]): readonly string[] {
+  const wrong: string[] = []
+  for (let slot = 0; slot < at.processes; slot++)
+    if (words[PROC_BASE + slot * P.WORDS + P.Cuts] !== 0)
+      wrong.push(`process ${slot} keeps a file that no call cuts`)
+  return wrong
 }
 function auditSignalFiles(words: Int32Array): readonly string[] {
   const wrong: string[] = []
