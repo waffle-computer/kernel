@@ -1,11 +1,11 @@
 /** The page's own file calls with the core in Rust. TypeScript makes none of them, and what can't be is an error that says so. */
 import { afterAll, afterEach, expect, test } from "bun:test"
-import { Making } from "../../../kernel/core/making.ts"
+import { Making, type Order } from "../../../kernel/core/making.ts"
 import { Directories } from "../../../kernel/page/own/directories.ts"
 import { PageStore } from "../../../kernel/page/own/store.ts"
 import type { PageFiles } from "../../../kernel/page/page-files.ts"
 import { Errno, isVfsErrnoError } from "../../../vfs/errno.ts"
-import { USER } from "../core.ts"
+import { SOURCE_WORDS, USER } from "../core.ts"
 import { isInRust } from "../core/files.ts"
 import { chooseForFile } from "../scene.ts"
 import { machineOf } from "./api/life/machine.ts"
@@ -104,6 +104,37 @@ testInRust("nothing that the page does with files is made in TypeScript", async 
 
   expect(Array.from(used).filter((name) => !ALLOWED.has(name))).toEqual([])
 })
+testInRust(
+  "the page opens a file whose contents are elsewhere, and can write it anew",
+  async () => {
+    const { files: real, beside } = machineOf()
+    const source = new Int32Array(SOURCE_WORDS).fill(7)
+    const names = ["/tmp/read", "/tmp/written", "/tmp/emptied"]
+    const late = (path: string, isOfImage: boolean): Order => ({
+      kind: Making.LATER,
+      path,
+      mode: 0o644,
+      size: LONG.length,
+      source,
+      isOfImage,
+    })
+    beside.make(names.map((path) => late(path, false)).concat(late("/bin/tool", true)))
+    const { files, used } = watched(real)
+    const { contents } = new PageStore(files)
+
+    for (const path of ["/tmp/read", "/bin/tool"]) {
+      const row = beside.world.rowOf(path)
+      expect(await contents.read(path)).toMatchObject({ row, source, size: LONG.length })
+    }
+    expect(await errnoOf(contents.writeIf("/tmp/read", OLD, NEW))).toBe(Errno.EAGAIN)
+    await contents.write("/tmp/written", OLD)
+    expect(await contents.read("/tmp/written")).toEqual(OLD)
+    await contents.write("/tmp/emptied", new Uint8Array(0))
+    expect(await contents.read("/tmp/emptied")).toEqual(new Uint8Array(0))
+
+    expect(Array.from(used).filter((name) => !ALLOWED.has(name))).toEqual([])
+  },
+)
 testInRust("a new file is the user's, wherever the page makes it", async () => {
   const { files, beside } = machineOf()
   const { contents, ways } = new PageStore(files)
