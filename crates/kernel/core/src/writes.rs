@@ -290,7 +290,7 @@ impl Target {
 pub fn target_of(me: Caller, fd: i32, step: Step) -> Result<Target, Refusal> {
     let row = opened(me, fd, step)?.row();
     if !row.kind().is(FileKind::Regular) {
-        return Err(Refusal::NotHere);
+        return Err(ANOTHER_BY_NOW);
     }
     if !row.flags().get().may_write() {
         return Err(Errno::EBADF.into());
