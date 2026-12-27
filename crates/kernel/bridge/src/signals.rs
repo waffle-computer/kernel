@@ -109,16 +109,25 @@ const READ_ONLY: i32 = -1;
 /// a signal where it is, as the C library does while it has a lock of its own.
 const LOOKS: u32 = 3;
 
-/// A plain lane call starts again on a stack that can wait for the handler. No mask has changed yet.
+enum MaskUse {
+    Change,
+    Wait,
+}
+
+/// A plain lane call starts again on a stack that can wait for the handler. Cancellation
+/// prevents a new wait, but the program's own mask change must still take effect.
 #[inline(always)]
-fn before_mask() -> Result<(), Errno> {
+fn before_mask(purpose: MaskUse) -> Result<(), Errno> {
     if again::hands_on(0) {
         return Err(Errno::EINTR);
     }
     #[cfg(feature = "lane")]
-    host::before_mask();
+    let result = host::before_mask();
     #[cfg(not(feature = "lane"))]
-    host::run_handlers();
+    let result = host::run_handlers();
+    if matches!(purpose, MaskUse::Wait) && result != wire::SUCCESS {
+        return Err(Errno::EINTR);
+    }
     Ok(())
 }
 
@@ -158,7 +167,7 @@ fn change(how: i32, set: u32, old: u32) -> Here<u32> {
 fn change_locked(may_handle: bool, change: i32, set: u32) -> Reply {
     let mut left = if may_handle { LOOKS } else { 0 };
     while left > 0 && has_come() {
-        if let Err(errno) = before_mask() {
+        if let Err(errno) = before_mask(MaskUse::Change) {
             return Err::<u32, Errno>(errno).into();
         }
         left -= 1;
@@ -200,7 +209,7 @@ impl Masked {
             if left == 0 || !kernel::holds_back(caller(), mask) {
                 return Some(Ok(Masked::with(Some(mask))));
             }
-            if let Err(errno) = before_mask() {
+            if let Err(errno) = before_mask(MaskUse::Wait) {
                 return Some(Err(errno.into()));
             }
             left -= 1;

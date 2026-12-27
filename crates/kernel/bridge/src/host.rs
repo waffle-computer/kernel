@@ -87,9 +87,8 @@ fn errno_of_wait(
 /// does not. `returns` in `turns.rs` calls it at the end of every call, and besides that only `signals.rs` before a call that would
 /// hold signals back.
 #[inline(always)]
-pub fn run_handlers() {
-    // It never waits for anything that a handler could cut short, so there is no errno.
-    run_due_handlers();
+pub fn run_handlers() -> i32 {
+    run_due_handlers()
 }
 /// Nobody can read what the caller writes. The errno, once its handler has run.
 #[inline(always)]

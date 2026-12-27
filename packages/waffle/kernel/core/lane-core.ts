@@ -48,7 +48,7 @@ import { type Imports, offeredBy, type RustCore } from "./core.ts"
 import { handles } from "./handling.ts"
 import { Answer } from "./shared-numbers.ts"
 import { laneRoomOf } from "./tables.ts"
-import { seeToAlarm } from "./waits.ts"
+import { handlerCheck, seeToAlarm } from "./waits.ts"
 
 /** An import of a program, called for its lane. */
 export type LaneImport = (...args: Args) => number
@@ -216,12 +216,7 @@ export class LaneCore {
     const lane: Lane = {
       seat,
       window: bytesOf(window, 0),
-      called: {
-        arity: 0,
-        restart: Restart.NOINTR,
-        interrupted,
-        call: () => (calls.gone(seat.proc) ? GONE : 0),
-      },
+      called: handlerCheck(seat, calls),
     }
     seat.notes.push({
       // As for other programs: the calls of a handler use files of their own.
@@ -418,7 +413,7 @@ export class LaneCore {
   private beforeMask(): number {
     const call = this.now
     this.handed = async () => {
-      await this.runCalled(call.lane)
+      call.errno = await this.runCalled(call.lane)
       return call
     }
     return SLOW

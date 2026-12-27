@@ -5,7 +5,7 @@
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { BLOCK, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { newBroken } from "../../../kernel/abi/gate.ts"
-import { causeOf } from "../../../kernel/abi/placement.ts"
+import { causeOf, NO_RESTART } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import {
   Access,
@@ -1191,6 +1191,23 @@ const cases: Readonly<Record<string, Case>> = {
     kernel.core = core
     f.equal("what waits for the thread", kernel.proc(task.slot, P.Pending), 0)
     f.equal("what waits for the process", kernel.proc(task.slot, P.Shared), 1 << Signal.INT)
+    f.isWhole(h)
+  },
+  "cancellation before a masked wait ends it but a mask change still runs"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const handled = handles(h, program, RAN | NO_RESTART)
+    const mask = bitOf(Signal.INT)
+    send(h)
+    f.equal("cancelled wait", program.suspend(mask), -Errno.INTR)
+    f.equal("mask unchanged", maskOf(h), 0n)
+    send(h)
+    f.equal("change", program.mask(MaskChange.Block, mask), 0)
+    f.equal("mask before the change", program.oldMask, 0n)
+    f.equal("new mask", maskOf(h), mask)
+    f.equal("one handler per call", handled(), 2)
+    isInRust(f, h, "sigsuspend")
+    isInRust(f, h, "signal_mask")
     f.isWhole(h)
   },
   // Elsewhere it would have interrupted the program before the call. The wait would hold it back as long as it lasts.

@@ -6,7 +6,7 @@
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/lane-calls.ts [CASE...]`
  */
 import { GONE } from "../../../kernel/abi/calls.ts"
-import { endLeft } from "../../../kernel/abi/placement.ts"
+import { endLeft, NO_RESTART } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import {
   EAGAIN,
@@ -70,6 +70,7 @@ import {
   hearOf,
   runCases,
 } from "./findings.ts"
+import { putQuestions, toRead } from "./polling.ts"
 import { Program } from "./program.ts"
 import { makeFarApart, moved, socketPair } from "./programs.ts"
 import { secondThread } from "./relatives.ts"
@@ -737,6 +738,32 @@ const cases: Cases = {
         first.view.getBigUint64(OUT, true),
         name === "signal_mask" ? bit(Signal.HUP) : 0n,
       )
+    }
+  },
+  async "cancellation before a masked lane wait ends it but a mask change still runs"(f) {
+    for (const name of ["sigsuspend", "ppoll", "epoll_pwait", "signal_mask"] as const) {
+      const { lanes, first, second, reads } = two()
+      const epoll = first.now(PROC, "epoll_create1", 0)
+      let ran = 0
+      first.handle(Signal.HUP, () => void ran++, RAN | NO_RESTART)
+      first.view.setBigUint64(MASK, bit(Signal.HUP), true)
+      putQuestions(first.view, LIST, [toRead(reads)])
+      const args = {
+        sigsuspend: [MASK, 8],
+        ppoll: [LIST, BUFFER, 1, OUT, MASK],
+        epoll_pwait: [epoll, BUFFER, 1, -1n, MASK, OUT],
+        signal_mask: [MaskChange.Set, MASK, OUT],
+      } satisfies Record<string, Args>
+      await second.kill(first.pid, Signal.HUP)
+      const result = first.call(PROC, name, ...args[name])
+      await lanes.settle()
+      const changes = name === "signal_mask"
+      f.equal(name, await Promise.race([result, "parked"]), changes ? 0 : -EINTR)
+      f.equal("handler count", ran, 1)
+      if (changes) f.equal("mask before the change", first.view.getBigUint64(OUT, true), 0n)
+      f.equal("calls in TypeScript", lanes.missed.join(), "")
+      const blocked = lanes.h.world.kernel.proc(first.seat.proc.slot, P.Blocked)
+      f.equal("mask after cancellation", blocked, changes ? 1 << Signal.HUP : 0)
     }
   },
   async "sigsuspend lets a signal in and puts the mask back"(f) {
