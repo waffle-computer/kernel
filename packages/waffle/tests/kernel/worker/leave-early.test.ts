@@ -83,7 +83,7 @@ testReleased("the shell goes on when that program can't be compiled", async () =
   })
   expect({ out, status }).toEqual({ out: "137\n2\n", status: 0 })
 })
-testReleased("it stays when its program might need memory that the page has no room for", async () => {
+testReleased("it stays when its program may need more than the page has", async () => {
   const { out } = await run("cat </dev/null; echo $?", {
     instead: () => Promise.reject(new RangeError("no memory")),
     isFull: true,
