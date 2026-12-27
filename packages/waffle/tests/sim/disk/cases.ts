@@ -193,6 +193,7 @@ const large = op(OpKind.WRITE, { path: "/b", length: 4 * BLOCK })
 const sixteenBlocks = op(OpKind.WRITE, { path: "/b", length: 16 * BLOCK })
 const unlink = op(OpKind.UNLINK)
 const third = op(OpKind.WRITE, { path: "/c", length: BLOCK })
+const chmodThird = op(OpKind.CHMOD, { path: "/c" })
 /** More than the file itself has places for. */
 const MAPPED_BLOCKS = 20
 const writeMapped = op(OpKind.WRITE, { length: MAPPED_BLOCKS * BLOCK })
@@ -762,6 +763,30 @@ export const cases = {
       ...bringing(Aim.LOG),
       stop: at(IoCall.FLUSH, Aim.LOG),
       faults: [notGivenAgain(BEHIND_THE_LOSS)],
+    }),
+  ),
+  /**
+   * The same, and only a file that was deleted while a program had it open has blocks that may be missing. The file of the older loss
+   * is gone by then, so no file with a name lacks anything.
+   */
+  "log-arrives-alone-after-a-doubt-about-a-deleted-file": packed(
+    FIREFOX,
+    turn([other, sync, write, sync], { faults: [flushFails(Aim.LOG, 1)] }),
+    turn([sync], { ...powerCut(), faults: [notGivenAgain(NEXT_CONTENTS)] }),
+    turn(
+      [sync, unlink, third, sync].concat(
+        chmodAndSync(APART + 1, chmodThird),
+        keepOther,
+        writeKept,
+        unlinkOther,
+        sync,
+      ),
+      { faults: [flushFails(Aim.LOG, 2 + APART)] },
+    ),
+    turn([fourth, sync], {
+      ...bringing(Aim.LOG),
+      stop: at(IoCall.FLUSH, Aim.LOG),
+      faults: [faultAt(whenWrittenAgain(IoCall.READ, Aim.CONTENTS), { times: FOREVER })],
     }),
   ),
   /**
