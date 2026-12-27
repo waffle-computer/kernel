@@ -3,6 +3,7 @@ import { newStat, OpenFlag, PAGE, StoreErrno as Errno } from "../../kernel/core.
 import { HandleLost } from "../../../store/disk/disk-file.ts"
 import { lostSince } from "../../../store/disk/disk-hold.ts"
 import { NO_ERROR } from "../../../store/disk/head-values.ts"
+import { SEGMENT } from "../../../store/disk/space.ts"
 import { msAt } from "../../../store/time.ts"
 import { BadFile } from "../bad-file.ts"
 import { type Mounted, mounted, type Sizes } from "../mounted.ts"
@@ -21,11 +22,21 @@ const [PAGES, MIDDLE] = [3, 1]
 const [OLD, NEW] = [1, 2]
 const LOOKS_MOST = 3
 
+interface Piece {
+  readonly block: number
+  readonly bytes: number
+}
 class Hesitating extends BadFile {
   /** So often the device does not give the block `bad`, and then it does. */
   misses = Infinity
   /** What the next flush throws. The system forgets the bytes then. */
   failure: Error | undefined
+  /** Since this was last emptied. */
+  readonly pieces: Piece[] = []
+  override write(from: Uint8Array, options: { at: number }): number {
+    this.pieces.push({ block: options.at / PAGE, bytes: from.length })
+    return super.write(from, options)
+  }
   override read(into: Uint8Array, options: { at: number }): number {
     try {
       return super.read(into, options)
@@ -213,5 +224,45 @@ test.each(Object.entries(OWN))(
     put(store, "/b", 9)
     expect(store.sync()).toBe(0)
     expect(pagesOf(afterPowerCut(next).store)).toEqual(filled(7))
+  },
+)
+
+/** More than two of the longest writes that a save makes. */
+const [MANY, LONGEST] = [600, SEGMENT]
+const ROOMY: Sizes = { inodes: 64, pages: 2 * MANY }
+/** Turns the order of the pages round, so that each lies on the disk before the one that comes before it in the file. */
+function putFromEnd(store: Programs, path: string, value: number): void {
+  const h = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+  for (let page = MANY - 1; page >= 0; page--)
+    expect(store.write(h, new Uint8Array(PAGE).fill(value), page * PAGE)).toBe(PAGE)
+  store.close(h)
+}
+test.each(Object.entries(OWN))(
+  "pages that a program wrote from the last to the first go to the disk again in its order, in no more pieces than at first, and in none longer than those of a save: %s",
+  (_, write) => {
+    const file = new Hesitating()
+    const next = { file, ...mounted(file, ROOMY), blocks: [], doubts: [] }
+    const { store, disk } = next
+    saveOften(store)
+    putFromEnd(store, "/a", 7)
+    file.pieces.length = 0
+    write(next)
+    const first = file.pieces.splice(0)
+    expect(disk.isStillMine()).toBe(true)
+    expect(store.sync()).toBe(0)
+    const isOfFile = new Set(blocksOf(next, MANY))
+    const contents = (pieces: readonly Piece[]): Piece[] =>
+      pieces.filter(({ block }) => isOfFile.has(block))
+    const again = contents(file.pieces)
+    const [lengths, places] = [again.map(({ bytes }) => bytes), again.map(({ block }) => block)]
+    expect(lengths.reduce((sum, bytes) => sum + bytes)).toBe(MANY * PAGE)
+    expect(again.length).toBeLessThanOrEqual(contents(first).length)
+    expect(Math.max(...lengths)).toBeLessThanOrEqual(LONGEST)
+    expect(places).toEqual(places.toSorted((a, b) => a - b))
+    const after = mounted(
+      file.crashed(() => false),
+      ROOMY,
+    )
+    expect(pagesOf(after.store, MANY)).toEqual(filled(7, MANY))
   },
 )

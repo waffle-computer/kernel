@@ -375,12 +375,16 @@ const runtime = createRuntime({
 Both times are in milliseconds since 1970. One page is told, once. In a [joined workspace](#workspace-presence)
 that is the leader. A page that has the workspace already hears it too: a hidden tab with a full disk can
 [give its storage up](#park-a-hidden-page) with changes that are only in its memory, and be closed later.
-While somebody can still go back to the old page, it has its changes, and nobody is told.
+Nobody is told before the old page is gone. Chromium may keep it for a person who goes back, together with
+its unsaved changes. When the next page with the same workspace finds that some of them are missing on the
+disk, it asks for a lock that the old page has. Chromium can end the kept page because of that. The changes
+are lost then, and the next page is told.
 
 A closed page with unsaved changes leaves a note in `localStorage`, under a key that begins with
 `waffle-unsaved:`. The next one compares it with what is on the disk, so a save that ends after the page
-was closed is no loss. Neither is what was only in `/tmp`, which every start empties. The next page looks for
-notes about a second after its start, so that nothing else waits for `localStorage`. Nobody is told:
+was closed is no loss. Neither is what was only in `/tmp`, which every start empties. The next page usually
+looks for notes about a second after its start, so that nothing else waits for `localStorage`. It looks earlier
+when it gives its storage up, is left or ends before that. Nobody is told:
 
 - of what a program still changes after its page was left, because the note is written before
 - when the page crashes, or the browser ends it while it is hidden, because it can't leave a note then
@@ -461,10 +465,15 @@ back. It is lost when another owner has written to the workspace by then, or whe
 A page that is left waits up to 250 ms for its last save. Chromium may then freeze the page to keep it for a
 person who goes back, and it stops the page's Workers in the middle of whatever they do. If the save isn't
 done by then, the page gives the rest of it up: the disk Worker closes the file before its next write, and
-the workspace stays as it was before that save. The page still has the changes in its memory and saves them when
-somebody goes back to it, unless another owner has written to the workspace meanwhile. Before it is frozen, the
-page waits up to 50 ms until its lock is free, because a frozen page would keep it from a tab that waits for the
-workspace.
+the workspace stays as it was before that save. Before it is frozen, the page waits up to 50 ms until its lock is
+free, because a frozen page would keep it from a tab that waits for the workspace.
+
+What was saved before the page was left stays. The page has the rest in its memory, and saves it when somebody
+goes back. Nothing says how long that is possible. A next page with the same workspace checks whether changes of
+the old one are missing on the disk. If they are, Chromium can end the old page, and
+[the next page is told](#when-a-page-is-closed-before-everything-is-saved) what is lost. If the old page is still
+there, but another owner has written to the workspace meanwhile, it can't save its changes any more, and its
+calls reject with `OWNER_LOST`.
 
 Chromium can also freeze a tab that is only in the background. Such a tab keeps its storage and its lock. A
 save that is under way ends in the same way, and no `sync` is answered while the tab is frozen. When the
