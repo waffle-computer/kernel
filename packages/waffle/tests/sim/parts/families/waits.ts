@@ -22,6 +22,7 @@ import {
   inGroup,
   N,
   News,
+  Orphan,
   pageOf,
   PARENT,
   Saw,
@@ -80,7 +81,7 @@ export class Waits {
     }
     add(PARENT, INIT)
     for (const actor of children(plan)) add(actor, PARENT)
-    if (plan.orphan) add(extra(plan), CHILD)
+    if (plan.orphan !== Orphan.NONE) add(extra(plan), CHILD)
   }
   add(note: Note): void {
     this.sleeps.add(note)
@@ -123,7 +124,8 @@ export class Waits {
     if (!child || child.ended) return
     child.ended = true
     if (child.parent === PARENT && this.plan.news === News.IGNORE) this.left.delete(actor)
-    if (actor === CHILD && this.plan.orphan) this.left.get(extra(this.plan))!.parent = INIT
+    if (actor === CHILD && this.plan.orphan !== Orphan.NONE)
+      this.left.get(extra(this.plan))!.parent = INIT
   }
   private look(ask: Note): Try {
     const { actor, a: which, b: id, d } = ask
