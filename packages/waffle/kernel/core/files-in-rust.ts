@@ -4,7 +4,14 @@ import { Access, rightsOfAccess } from "../abi/wire.ts"
 import { FileSystem } from "../core-ts/combined/devices.ts"
 import { FOLLOW, STAT_BYTES, StatHas } from "../core-ts/combined/core/five.ts"
 import { Errno, USER } from "../core-ts/combined/kernel/layout.ts"
-import { FileType, OpenFlag, ROOT_INO, type Stat } from "../core-ts/files/src/store.ts"
+import {
+  Errno as StoreErrno,
+  FileType,
+  newStat,
+  OpenFlag,
+  ROOT_INO,
+  type Stat,
+} from "../core-ts/files/src/store.ts"
 import type { Filling } from "../core-ts/combined/unfinished.ts"
 import { AREA } from "./area.ts"
 import type { Contents } from "./host-calls.ts"
@@ -17,7 +24,7 @@ import {
   type PageCore,
 } from "./page.ts"
 import type { Facts } from "./facts-in-rust.ts"
-import type { FactsText } from "./facts.ts"
+import { FactsText } from "./facts.ts"
 import { ActsAs, PageErrno, PathHow } from "./shared-numbers.ts"
 
 /** What a program learns about a file. It gets three times, and not the one of the contents. */
@@ -58,6 +65,18 @@ interface Look {
   readonly how?: number
   readonly wants?: FactsText
 }
+/** A file, and the text of a link. */
+export interface Seen {
+  readonly stat: Stat
+  readonly text: string
+}
+interface HowToFind {
+  /** As in `stat`. */
+  readonly from: number
+  readonly isFollowed: boolean
+  /** Also what stands for contents that are elsewhere. That takes one more look. */
+  readonly isWhole: boolean
+}
 const whileAs = (seen: Stat | undefined): Beside =>
   seen ? { acts: ActsAs.Itself, expected: seen, unchanged: seen } : AS_ITSELF
 
@@ -90,6 +109,27 @@ export class FilesInRust {
     if (errno === 0) this.tell(into)
     return -errno
   }
+  /** The answer of a call here that nothing else can make, see `PageCore.sure`. */
+  sure(answer: number | undefined): number {
+    return this.core.sure(answer)
+  }
+  /** What `stat` finds, and what a link says in the same moment. */
+  find(path: string, { from, isFollowed, isWhole }: HowToFind): Seen | number | undefined {
+    const stat = newStat()
+    const errno = this.stat(path, isFollowed, stat, from)
+    if (errno !== 0) return errno
+    const hasMore = stat.type === FileType.LINK || (isWhole && stat.type === FileType.FILE)
+    if (!hasMore) return { stat, text: "" }
+    const facts = this.look(path, { from, isFollowed })
+    // The rows of `/proc` are none that it could tell of.
+    if (facts === undefined || facts === -StoreErrno.XDEV) return this.computed(path, stat, from)
+    if (typeof facts === "number") return facts
+    return facts.stat ? { stat: facts.stat, text: facts.text } : -Errno.NOENT
+  }
+  private computed(path: string, stat: Stat, from: number): Seen | number | undefined {
+    const text = stat.type === FileType.LINK ? this.readlink(path, from) : ""
+    return typeof text === "string" ? { stat, text } : text
+  }
   /** What is at a path, and for whom the page may act there, see `PageCore.look`. */
   look(
     path: string,
@@ -109,8 +149,8 @@ export class FilesInRust {
   }
 
   /**
-   * As `Files.open`, and the handle is one as there. It goes back with `close` here. `hasMade` says whether the file is new. When
-   * the page has as many files open as a process can have, TypeScript opens more.
+   * As `Files.open`, and the handle is one as there. It goes back with `close` here. `hasMade` says whether the file is new. The page
+   * can have as many files open as any process.
    */
   open(path: string, flags: number, mode: number, beside: Beside): number | undefined {
     const { core } = this
@@ -129,7 +169,7 @@ export class FilesInRust {
     const errno = this.change(beside, ({ runtime_fs }) =>
       runtime_fs.path_open_mode(FROM_ROOT, follow, core.path, bytes, ...how),
     )
-    if (errno !== 0) return errno === -Errno.MFILE ? undefined : errno
+    if (errno !== 0) return errno
     return this.handleOf(core.view.getUint32(core.answer, true))
   }
   private handleOf(fd: number): number {
@@ -137,7 +177,7 @@ export class FilesInRust {
     this.opened.set(handle, fd)
     return handle
   }
-  /** As `Files.hold`, for `close` here. TypeScript keeps more than a process can have, as with `open`. */
+  /** As `Files.hold`, for `close` here. TypeScript keeps more than a process can have. */
   hold(row: number, source: Int32Array): number | undefined {
     const kept = this.core.keep(this.slot, row, source)
     if (kept === -Errno.MFILE) return undefined
@@ -162,12 +202,38 @@ export class FilesInRust {
     const { core, slot, opened } = this
     const fd = opened.get(handle)
     if (fd === undefined) return undefined
-    const errno =
-      core.make(slot, ({ wasi_snapshot_preview1: wasi }) => wasi.fd_close(fd)) ??
-      core.closeInTypeScript(slot, fd)
+    const errno = core.sure(
+      core.make(slot, ({ wasi_snapshot_preview1: wasi }) => wasi.fd_close(fd)),
+    )
     if (errno === BLOCK) return BLOCK
     opened.delete(handle)
     return errno === 0 ? 0 : -Math.abs(errno)
+  }
+
+  /** What an open file is. `undefined` for one that TypeScript has opened. */
+  statOpen(handle: number): Stat | number | undefined {
+    const { core, slot } = this
+    const fd = this.opened.get(handle)
+    if (fd === undefined) return undefined
+    const facts = core.lookAtOpen(slot, fd)
+    if (typeof facts === "object") return facts.stat ?? -Errno.NOENT
+    // Only a program's call tells of a file in `/proc`.
+    if (facts !== -StoreErrno.XDEV) return core.sure(facts)
+    const stat = newStat()
+    const errno = this.ended(AS_ITSELF, ({ runtime_fs }) =>
+      runtime_fs.fd_filestat_ext(fd, core.answer, STAT_BYTES),
+    )
+    if (errno !== 0) return core.sure(errno)
+    this.tell(stat)
+    return stat
+  }
+  /** Where an open directory is now, also one of `/proc`. */
+  pathOf(handle: number): string | number {
+    const { core, slot } = this
+    const fd = this.opened.get(handle)
+    if (fd === undefined) return -Errno.BADF
+    const facts = core.lookAtOpen(slot, fd, FactsText.PATH)
+    return typeof facts === "object" ? facts.text : core.sure(facts)
   }
 
   /** As `Files.read`, for a handle of `open` here. It may bring less than there is, but not nothing. */

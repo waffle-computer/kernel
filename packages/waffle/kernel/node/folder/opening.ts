@@ -19,15 +19,16 @@ import {
   FILE_ACCESS,
   FILE_FLAGS,
   FILE_PATH_ONLY,
+  NONE,
   P,
 } from "../../core.ts"
 import { makeExact } from "./attributes.ts"
 import { For, Type, typeOf } from "./computer.ts"
 import { mayUse } from "./names.ts"
-import type { OpenFiles } from "./open-files.ts"
+import type { Giving, OpenFiles } from "./open-files.ts"
 import type { Found, Gap, Paths } from "./paths.ts"
 import { May } from "./rights.ts"
-import { handleFor, KIND, note } from "./rows.ts"
+import { handleFor, KIND, note, noteNumber } from "./rows.ts"
 import { shownType } from "./stat.ts"
 import type { Opened } from "./table.ts"
 import type { Entry } from "./walk.ts"
@@ -101,8 +102,7 @@ export function addOpening(calls: CombinedCalls, paths: Paths, open: OpenFiles):
     const isEmptied = has(oflags, Open.TRUNC)
     const isNameOnly = end.isShut === true || (access === 0 && !isEmptied)
     return open.openFor({
-      give: (ticket) => give(home, directory, ticket, shownType(end.seen), order),
-      takeBack: (fd, ticket) => takeBack(home, fd, ticket),
+      ...given(home, directory, shownType(end.seen), order),
       open() {
         const file = isNameOnly
           ? computer.openAgain(end.file)
@@ -130,36 +130,38 @@ export function addOpening(calls: CombinedCalls, paths: Paths, open: OpenFiles):
       makeExact(computer, file, seen, mode)
       return { file, seen, isShut: false, isAppending: isAppending(fdflags) }
     }
-    return open.openFor({
-      give: (ticket) => give(home, directory, ticket, FT_FILE, order),
+    return open.openFor({ ...given(home, directory, FT_FILE, order), open: create })
+  }
+  /** How the process gets a descriptor for a file that is about to be opened. */
+  function given(
+    home: number,
+    directory: number,
+    type: number,
+    order: Order,
+  ): Omit<Giving, "open"> {
+    const { files, kernel } = calls
+    let file = NONE
+    return {
+      give(ticket) {
+        files.begin()
+        const handle = handleFor(calls, home, directory)
+        if (handle < 0) return files.abort(handle)
+        file = kernel.newFile(KIND, handle, fileFlagsOf(order), home)
+        note(calls, file, { ticket, type })
+        const fdBits = order.fdBits | (has(order.oflags, Open.CLOEXEC) ? FD_CLOEXEC : 0)
+        const fd = kernel.bind(home, 0, file, fdBits)
+        if (fd < 0) return files.abort(fd)
+        files.end()
+        return fd
+      },
+      isOpen: (ticket, number) => noteNumber(calls, file, ticket, number),
       takeBack: (fd, ticket) => takeBack(home, fd, ticket),
-      open: create,
-    })
+    }
   }
   /** The file was not opened after all. Another thread can have closed the descriptor already, and have something else there. */
   function takeBack(home: number, fd: number, ticket: number): void {
     const { kernel } = calls
     if (paths.ticketOf(kernel.file(home, fd)) === ticket) kernel.close(home, fd)
-  }
-  /** The process gets a descriptor for it. */
-  function give(
-    home: number,
-    directory: number,
-    ticket: number,
-    type: number,
-    order: Order,
-  ): number {
-    const { files, kernel } = calls
-    files.begin()
-    const handle = handleFor(calls, home, directory)
-    if (handle < 0) return files.abort(handle)
-    const file = kernel.newFile(KIND, handle, fileFlagsOf(order), home)
-    note(calls, file, { ticket, type })
-    const fdBits = order.fdBits | (has(order.oflags, Open.CLOEXEC) ? FD_CLOEXEC : 0)
-    const fd = kernel.bind(home, 0, file, fdBits)
-    if (fd < 0) return files.abort(fd)
-    files.end()
-    return fd
   }
   /** From now on the process works there. */
   function work(slot: number, directory: number, ticket: number): number {

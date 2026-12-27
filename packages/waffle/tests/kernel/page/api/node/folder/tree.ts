@@ -118,12 +118,15 @@ export async function inTree<Result>(
     tree.remove()
   }
 }
-/** What this process has open in the scratch folder. */
-export const openIn = ({ scratch }: Tree): readonly string[] =>
+/** The descriptors that this process has open in the scratch folder. */
+export const filesIn = ({ scratch }: Tree): readonly number[] =>
   fs
     .readdirSync("/proc/self/fd")
-    .map((file) => nameOf(file))
-    .filter((name) => name.startsWith(scratch))
+    .filter((file) => nameOf(file).startsWith(scratch))
+    .map(Number)
+/** The same by their names. */
+export const openIn = (tree: Tree): readonly string[] =>
+  filesIn(tree).map((file) => nameOf(String(file)))
 function nameOf(file: string): string {
   try {
     return fs.readlinkSync(`/proc/self/fd/${file}`)
