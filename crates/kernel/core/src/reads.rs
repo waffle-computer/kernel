@@ -234,6 +234,9 @@ pub fn read_behind(
     bytes: u32,
 ) -> Result<u32, Refusal> {
     let reader = Reader::behind(handle)?;
+    if !reader.is_file() {
+        return Err(Errno::EBADF.into());
+    }
     let mut tries = 0;
     loop {
         let copied = if tries < TRIES {
@@ -530,13 +533,15 @@ pub struct Reader {
 impl Reader {
     #[inline(always)]
     pub fn of(file: FileId) -> Result<Reader, Refusal> {
-        Reader::behind(file.row().handle().get().ok_or(Refusal::NotHere)?)
+        // Dispatch saw a stored file. A concurrent close may already have reused its row.
+        let handle = file.row().handle().get().ok_or(ANOTHER_BY_NOW)?;
+        Reader::behind(handle).map_err(|_| ANOTHER_BY_NOW)
     }
     #[inline(always)]
     fn behind(id: HandleId) -> Result<Reader, Refusal> {
         let handle = id.row();
         let Some(Node::Stored(inode)) = handle.node().get() else {
-            return Err(Refusal::NotHere);
+            return Err(Errno::EBADF.into());
         };
         Ok(Reader {
             handle: id,
@@ -582,7 +587,7 @@ impl Reader {
         if self.is_file() {
             self.copy(stage, from, bytes)
         } else {
-            Err(Halt::Refused(Refusal::NotHere))
+            Err(Halt::Refused(ANOTHER_BY_NOW))
         }
     }
     /// Copies what one step brings from `from` on to `stage`, unless a page of it is only on disk. Marks the pages as used.
@@ -661,7 +666,7 @@ fn step_shared(
         }
         let reader = Reader::of(file)?;
         if !reader.is_file() {
-            return Err(Halt::Refused(Refusal::NotHere));
+            return Err(Halt::Refused(ANOTHER_BY_NOW));
         }
         let from = reader.position.get();
         let count = reader.copy(me.area().stage(), from, bytes)?;

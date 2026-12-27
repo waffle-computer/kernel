@@ -27,6 +27,7 @@ import { makeFifo } from "./added.ts"
 import { CheckedCore } from "./checked.ts"
 import { telling } from "./eventful.ts"
 import { EventProgram } from "./eventful-program.ts"
+import { ColdFile } from "./findings.ts"
 import { Image, programOf } from "./image.ts"
 import { hasDeleted } from "./last-close.ts"
 import { BUFFER, OUT, Program } from "./program.ts"
@@ -489,12 +490,15 @@ enum After {
 }
 /** What another thread puts in the place of the first one, and what happens right after that. */
 interface Swap {
+  readonly cold?: boolean
   readonly first: SourceName
   readonly second: SourceName
   readonly after?: After
   readonly wanted?: number
 }
 const swaps: readonly Swap[] = [
+  { first: "a file", second: "zeros", cold: true },
+  { first: "a file", second: PROGRAM, cold: true },
   { first: "zeros", second: "a file" },
   { first: "random bytes", second: "a file" },
   { first: "zeros", second: "nothing" },
@@ -519,12 +523,12 @@ const reads = {
 /** From some step on the number of a device or a file stands for something else. The read is all of one of the two. */
 function readWhileReplaced(
   how: keyof typeof reads,
-  { first, second, after, wanted = LONG }: Swap,
+  { first, second, after, cold, wanted = LONG }: Swap,
   bad: string[],
 ): string {
   const what = `${how} ${wanted} bytes of ${first} while another thread puts ${second} there`
   const name = after ? `${what} ${after}` : what
-  const h = new Hand(false)
+  const h = new Hand(cold ?? false)
   fill(h, PATH, LONG_TEXT)
   h.chmod(PATH, 0o666)
   const image = new Image([LONG_PROGRAM])
@@ -541,16 +545,23 @@ function readWhileReplaced(
   const own = opens("/open/first", sources[first])
   const theirs = opens("/open/second", sources[second])
   h.world.root.device(THIRD, Device.URANDOM)
+  const page = cold ? new ColdFile(h, PATH, 1) : undefined
   const helper = secondThread(h)
   const act = (other: Hand): void => {
     if (other.world.by.dup(helper, theirs, own, true, false) !== own) throw new Error("it stays")
     if (after === After.Ends) other.world.kernel.end(helper.slot, THREAD_OVER)
     if (after === After.Reused && other.open(THIRD) < 0) throw new Error("nobody opens it")
   }
-  return atEachStep(name, h, OWN, act, (step, position) => {
+  const label = cold ? `${name} with a cold page` : name
+  return atEachStep(label, h, OWN, act, (step, position) => {
     const wrong = (what: string): void => void bad.push(`${name}, at step ${step}: ${what}`)
     image.giveTo(h.world)
     const program = new Program(h, SOCKET_PAGES)
+    if (page)
+      program.onPark = () => {
+        if (!page.isAsked) throw new Error("the wrong page")
+        page.answer()
+      }
     program.list([BUFFER, wanted])
     const errno = reads[how](program, own)
     const got = program.bytes.slice(BUFFER, BUFFER + (program.moved ?? 0))
@@ -558,6 +569,7 @@ function readWhileReplaced(
     if (errno !== 0 || !(isOfSecond || sources[first].isAll(got, wanted)))
       wrong(`errno ${errno}, ${got.length} bytes that are not all of one`)
     if (tallies.at(-1)?.calls[`fd_${how}`]?.missed !== 0) wrong("it goes on to TypeScript")
+    if (h.world.kernel.proc(h.task.slot, P.Uses) !== 0) wrong("it keeps a file")
     if ("device" in sources[second]) return
     const at = position(theirs)
     if (at !== (isOfSecond && how === "read" ? wanted : 0)) wrong(`the second one is at ${at}`)

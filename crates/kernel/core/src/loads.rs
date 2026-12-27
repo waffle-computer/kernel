@@ -1,6 +1,6 @@
 //! Pages that are only on disk. A call asks for them as TypeScript does it, in the row that each thread has for that. The disk
 //! Worker answers and wakes whoever waits. Then the call is made again, and looks at the file anew.
-use crate::calls::Caller;
+use crate::calls::{ANOTHER_BY_NOW, Caller};
 use crate::held::{Step, hold, opened};
 use crate::needs::why;
 use crate::pages::Halt;
@@ -86,9 +86,13 @@ fn ask(
     count: u32,
 ) -> Result<Seen, Refusal> {
     let file = opened(me, fd, step)?;
+    // Before the hold, a different kind may have taken the descriptor. It may have no handle at all.
+    if !file.row().kind().is(FileKind::Regular) {
+        return Err(ANOTHER_BY_NOW);
+    }
     let reader = Reader::of(file)?;
-    if !file.row().kind().is(FileKind::Regular) || !reader.is_file() {
-        return Err(Refusal::NotHere);
+    if !reader.is_file() {
+        return Err(Errno::EBADF.into());
     }
     let row = me.slot.load();
     let state = row.state().load();
