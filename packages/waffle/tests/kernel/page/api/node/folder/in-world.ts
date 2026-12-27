@@ -84,15 +84,15 @@ export function joins(
 }
 function add({ kernel, calls }: Pick<World, "kernel" | "calls">, feature: Feature): void {
   feature.tables!(kernel)
+  // A runtime adds all tables before the first calls, and those give the file store what the kernel does after its lock.
+  calls.files.lock.onDropped = kernel.mutex.onDropped
   feature.calls!(calls)
 }
 /** Lets a Worker of a test start the programs in the tree. Several Workers can have it together. `mountOutside` mounts it for all. */
 export function programsOf(tree: Tree): NonNullable<HostOptions["elsewhere"]> {
   const { inThread } = folderOf(tree)
   return (own) => {
-    const { tables, calls } = inThread(own.kernel)
-    tables!(own.kernel)
-    calls!(own)
+    add({ kernel: own.kernel, calls: own }, inThread(own.kernel))
     return programsIn(own)
   }
 }

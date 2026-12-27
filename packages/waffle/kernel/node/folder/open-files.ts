@@ -166,8 +166,10 @@ export class OpenFiles {
       const { table, thread } = this.shared
       table.set(row, { file, seen, isShut })
       table.giveNumber(row, seen, thread)
-      table.give(row, thread)
-      return to(ticket, table.numberOf(row))
+      const result = to(ticket, table.numberOf(row))
+      // Not before the kernel has it. Until then only this thread knows of it, and whoever ends the thread gives it back.
+      if (result >= 0) table.give(row, thread)
+      return result
     })
   }
   /** The same for a file that no program gets. It is open until `close`, or until this thread ends. Answers its ticket. */

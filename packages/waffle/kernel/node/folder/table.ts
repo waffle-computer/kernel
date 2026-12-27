@@ -69,7 +69,9 @@ const Turn = { FREE: 0, WAITED_FOR: 1, THREAD_SHIFT: 1 } as const
 /** How the folder is mounted, behind the rows. */
 const Mount = { NUMBER: 0, FLAGS: 1, UID: 2, GID: 3, WORDS: 4 } as const
 /** The numbers of files, behind the turns: who has the turn there, whether the lists are whole, and the first number that is free. */
-const Numbering = { TURN: 0, IS_WHOLE: 1, FREE: 2, WORDS: 4 } as const
+const Numbering = { TURN: 0, LISTS: 1, FREE: 2, WORDS: 4 } as const
+/** What the lists of numbers are. In a new table there are none yet. */
+const Lists = { IN_PARTS: 0, WHOLE: 1 } as const
 const Flag = { READ_ONLY: 1, NOEXEC: 2, CROSS_MOUNTS: 4 } as const
 
 /** The row of the folder itself. */
@@ -345,7 +347,7 @@ export class Table {
 
   private findNumber(file: readonly number[]): number {
     const { words } = this
-    if (words[NUMBERING + Numbering.IS_WHOLE] === 0) this.sortNumbers()
+    if (words[NUMBERING + Numbering.LISTS] !== Lists.WHOLE) this.sortNumbers()
     let number = words[listOf(file)]!
     while (number !== NO_NUMBER && !this.isFile(number, file))
       number = words[known(number, Known.NEXT)]!
@@ -368,7 +370,7 @@ export class Table {
   /** Finds out which numbers no row has any more, and makes all lists anew. A row that is given back meanwhile counts as one. */
   private sortNumbers(): void {
     const { words } = this
-    Atomics.store(words, NUMBERING + Numbering.IS_WHOLE, 0)
+    Atomics.store(words, NUMBERING + Numbering.LISTS, Lists.IN_PARTS)
     words.fill(NO_NUMBER, LISTS, LISTS + 2 ** LIST_BITS)
     words[NUMBERING + Numbering.FREE] = NO_NUMBER
     const used = new Set(Array.from({ length: ROWS }, (_, row) => this.numberOf(row)))
@@ -376,7 +378,7 @@ export class Table {
       const file = words.subarray(known(number, Known.DEVICE), known(number, Known.WORDS))
       this.putFirst(used.has(number) ? listOf(file) : NUMBERING + Numbering.FREE, number)
     }
-    Atomics.store(words, NUMBERING + Numbering.IS_WHOLE, 1)
+    Atomics.store(words, NUMBERING + Numbering.LISTS, Lists.WHOLE)
   }
   private putFirst(list: number, number: number): void {
     const { words } = this

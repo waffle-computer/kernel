@@ -73,6 +73,8 @@ interface Way {
   close(h: Hand, core: HostCalls): unknown
   /** Of these files the host hears. */
   readonly hears: readonly number[]
+  /** So many others are open after that. */
+  readonly opens?: number
 }
 const WAYS: Readonly<Record<string, Way>> = {
   close: { prepare: isInFolder, close: (h, core) => core.close(h.task.slot, 0), hears: [FIRST] },
@@ -81,7 +83,7 @@ const WAYS: Readonly<Record<string, Way>> = {
     close: (h, core) => core.dup(h.task.slot, ELSE, 0, true, false),
     hears: [FIRST],
   },
-  chdir: { prepare: isInFolder, close: (h) => chdir(h, "/home"), hears: [PLACE] },
+  chdir: { prepare: isInFolder, close: (h) => chdir(h, "/home"), hears: [PLACE], opens: 1 },
   exec: {
     prepare: (h) => isInFolder(h, FD_CLOEXEC),
     close: (h, core) => core.prepareExec(h.task.slot),
@@ -128,7 +130,7 @@ function isRight(f: Findings, what: string, kernel: Kernel): void {
 const halfWay = (): never => {
   throw new Error("cut short while the host hears of a file")
 }
-/** Closes a file in a Worker in which JavaScript is cut short when the host hears of it. */
+/** Closes a file in a Worker in which JavaScript is cut short each time that the host hears of it, also when the call is tidied up. */
 function closeHalfWay(f: Findings, { kernel }: Hand["world"], slot: number, fd: number): void {
   addKind(kernel, halfWay)
   let isCut = false
@@ -144,18 +146,18 @@ export const TOLD_CASES: Readonly<Record<string, Case>> = {
   "whatever closes the last use of a file in a folder of the computer, the host hears of it once and without the lock"(
     f,
   ) {
-    for (const [name, { prepare, close, hears }] of Object.entries(WAYS)) {
+    for (const [name, { prepare, close, hears, opens = 0 }] of Object.entries(WAYS)) {
       const h = new Hand(false)
       const { kernel } = h.world
       prepare(h)
-      const before = kernel.counts().files
+      const after = kernel.counts().files - hears.length + opens
       const heard: number[] = []
       addKind(kernel, (ticket) => {
         heard.push(ticket)
         const what = `when the host hears of ${ticket}, after ${name}`
         isRight(f, what, kernel)
         f.isTrue(`its row is not free ${what}`, rowsOf(kernel).untold > 0)
-        f.equal(`open files ${what}`, kernel.counts().files, before - hears.length)
+        f.equal(`open files ${what}`, kernel.counts().files, after)
       })
       close(h, kernel.core!)
       f.equal(`what the host hears after ${name}`, inOrder(heard), inOrder(hears))
@@ -169,19 +171,19 @@ export const TOLD_CASES: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     const { kernel } = h.world
     isInFolder(h, FD_CLOEXEC)
-    let left = 1
     const heard: number[] = []
     addKind(kernel, (ticket) => {
       heard.push(ticket)
-      if (left-- > 0) halfWay()
+      isRight(f, `when the host hears for the ${heard.length}. time`, kernel)
+      if (heard.length === 1) halfWay()
     })
+    let isCut = false
     try {
       kernel.core!.prepareExec(h.task.slot)
     } catch {
-      isRight(f, "after it was cut short", kernel)
-      f.equal("files that nobody has then", rowsOf(kernel).untold, 2)
+      isCut = true
     }
-    kernel.abandon()
+    f.isTrue("the call is cut short", isCut)
     f.equal("times that the host hears", heard.length, 3)
     f.equal("the files of which it hears", inOrder(Array.from(new Set(heard))), "11,22")
     f.equal("files that nobody has", rowsOf(kernel).untold, 0)
@@ -212,7 +214,7 @@ export const TOLD_CASES: Readonly<Record<string, Case>> = {
     f.isTrue("nobody would tell of it if that one were gone", kernel.audit().length > 0)
     kernel.words[state] = before
     addKind(living.kernel, hear)
-    living.kernel.abandon()
+    living.kernel.core!.abandon()
     f.equal("what the host hears in all", heard.join(), [SECOND, FIRST].join())
     f.equal("files that nobody has", rowsOf(kernel).untold, 0)
     f.isWhole(h)

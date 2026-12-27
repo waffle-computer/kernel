@@ -5,7 +5,8 @@ import { afterAll, afterEach, beforeEach, expect } from "bun:test"
 import { Open } from "../../../../../../kernel/abi/wire.ts"
 import { computer } from "../../../../../../kernel/node/folder/computer.ts"
 import { ForThreads } from "../../../../../../kernel/node/folder/for-threads.ts"
-import { type Table, TOP } from "../../../../../../kernel/node/folder/table.ts"
+import { Table, TOP } from "../../../../../../kernel/node/folder/table.ts"
+import { isOut } from "../../../../../../kernel/node/folder/turn.ts"
 import { copyInto, copyOf, type Tables, tablesOf } from "../../../../compared-tables.ts"
 import { Ended, Program } from "../../../../compare/program.ts"
 import { FOLDER } from "../../../../core/outside.ts"
@@ -13,7 +14,7 @@ import { Access, P, type Task } from "../../../../core.ts"
 import { chooseForFile, testSteps } from "../../../../scene.ts"
 import { AT_CWD, broken, GONE, makeWorld, newWorker, OTHER, type World } from "../../../../world.ts"
 import { joins, mountIn } from "./in-world.ts"
-import { openIn, Tree } from "./tree.ts"
+import { computerWith, filesIn, openIn, Tree } from "./tree.ts"
 
 await chooseForFile(afterAll)
 const THREAD = 1
@@ -43,7 +44,15 @@ const CALLS: Readonly<Record<string, Call>> = {
 /** What somebody has left who was stopped by force: of him nothing runs after that, not even what tidies up. */
 interface Relic {
   readonly tables: Tables
-  readonly table: Uint8Array
+  readonly table: SharedArrayBuffer
+}
+/** The descriptors that a table names, with the folder itself and those that it gives back once this thread is gone. */
+function namedIn(buffer: SharedArrayBuffer): readonly number[] {
+  const table = new Table(buffer.slice(0))
+  const files: number[] = []
+  const threads = new ForThreads(table, computerWith({ close: (file) => void files.push(file) }))
+  threads.ended(THREAD)
+  return files.concat(table.left(), table.fileOf(TOP))
 }
 /** A system in which one Worker is going to be stopped. */
 class Scene {
@@ -56,6 +65,11 @@ class Scene {
   private readonly fd: number
   private left = Infinity
   private relic: Relic | undefined
+  /**
+   * What only the stopped thread knew of. The page waits until it is out of its calls to the computer, but not for ever, and nobody can
+   * close these when it was in one for too long.
+   */
+  private lost: readonly number[] = []
   constructor() {
     const { world } = this
     const { kernel, at, tasks } = world
@@ -85,7 +99,7 @@ class Scene {
     if (this.left-- > 0) return
     this.relic ??= {
       tables: copyOf(this.live),
-      table: new Uint8Array(this.table.buffer).slice(),
+      table: this.table.buffer.slice(0),
     }
     throw new Stopped()
   }
@@ -100,7 +114,10 @@ class Scene {
     } catch (error) {
       if (!(error instanceof Stopped) || !this.relic) throw error
       copyInto(this.live, this.relic.tables)
-      new Uint8Array(this.table.buffer).set(this.relic.table)
+      new Uint8Array(this.table.buffer).set(new Uint8Array(this.relic.table))
+      if (isOut(this.table.turnAt(THREAD))) return true
+      const named = new Set(namedIn(this.relic.table))
+      this.lost = filesIn(tree).filter((file) => !named.has(file))
       return true
     } finally {
       this.left = Infinity
@@ -117,6 +134,7 @@ class Scene {
   wrong(): readonly string[] {
     const { other, table, waiter, waitersFd } = this
     const { by, kernel, seat } = other
+    for (const file of this.lost) computer.close(file)
     const said = broken(other).slice()
     const isOpen = openIn(tree).toSorted().join()
     if (isOpen !== [tree.top, tree.at("file")].join()) said.push(`open: ${isOpen}`)

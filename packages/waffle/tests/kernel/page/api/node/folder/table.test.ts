@@ -93,13 +93,13 @@ test("whoever has a row finds a number, also when all numbers have been used", (
 })
 /** A thread that is stopped by force while it finds out which numbers are used. Nothing of it runs after that. */
 class Stopped extends Table {
-  left = Infinity
+  looks = Infinity
   override numberOf(row: number): number {
-    if (this.left-- <= 0) throw new Error("stopped by force")
+    if (this.looks-- <= 0) throw new Error("stopped by force")
     return super.numberOf(row)
   }
   protected override giveTurn(turn: number): void {
-    if (this.left > 0) super.giveTurn(turn)
+    if (this.looks > 0) super.giveTurn(turn)
   }
 }
 test("a thread that is stopped while it sorts the numbers leaves them to the next one", () => {
@@ -113,7 +113,7 @@ test("a thread that is stopped while it sorts the numbers leaves them to the nex
     for (const row of numbers.keys()) end(table, row)
     if (used + numbers.size > NUMBERS) break
   }
-  table.left = SOME
+  table.looks = SOME
   expect(() => fill(table, used)).toThrow("stopped by force")
   const next = new Table(table.buffer)
   // Its turn is given back too, or the next one would wait for ever.
