@@ -180,6 +180,13 @@ test("a start without memory for its programs gives back what it had for the tab
   }
   fetches.mockRestore()
 })
+test("a start without room for what tells the Workers how much they may have gives all back", async () => {
+  const { counted, reserved } = memoryFor(-1)
+  const booting = System.boot({ ...chosenCore, locks: new PlayedLocks(), counted: counted() })
+  const refused = await booting.catch((error: unknown) => error)
+  expect(refused).toBeInstanceOf(SharedMemoryAdmissionError)
+  await until(() => reserved() === 0)
+})
 test("a start that ends before the browser gave the page its lock leaves none", async () => {
   const slowMs = 5
   const locks = new PlayedLocks(slowMs)

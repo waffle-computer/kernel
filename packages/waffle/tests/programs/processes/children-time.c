@@ -1,16 +1,32 @@
-/* The import behind `getrusage(RUSAGE_CHILDREN)` and `times`, which the C library of these programs does not ask yet. */
+/* What `getrusage(RUSAGE_CHILDREN)` says. The C library of these programs does not ask the kernel's import for it yet. */
 #include "common.h"
 #include <stdint.h>
-
-__attribute__((import_module("runtime_proc"), import_name("children_cpu_time"))) int32_t raw_children_time(uint32_t nanoseconds);
+#ifndef __wasm__
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#endif
 
 enum { WORK_MS = 150, SOME_MS = 100, TICK_MS = 10, SLACK_MS = 2 * TICK_MS };
+/* Its last bytes are behind the end of all memory. */
+#define WRONG_ADDRESS ((void *)(uintptr_t)(UINT32_MAX - 3))
 
+#ifdef __wasm__
+__attribute__((import_module("runtime_proc"), import_name("children_cpu_time"))) int32_t raw_children_time(void *nanoseconds);
 static long children_ms(void) {
   uint64_t nanoseconds = UINT64_MAX;
-  int error = raw_children_time((uint32_t)(uintptr_t)&nanoseconds);
+  int error = raw_children_time(&nanoseconds);
   return error ? -error : (long)(nanoseconds / MS_NS);
 }
+static int error_of_wrong_address(void) { return raw_children_time(WRONG_ADDRESS); }
+#else
+static long ms_of(struct timeval time) { return time.tv_sec * 1000L + time.tv_usec / 1000; }
+static long children_ms(void) {
+  struct rusage used;
+  return getrusage(RUSAGE_CHILDREN, &used) == 0 ? ms_of(used.ru_utime) + ms_of(used.ru_stime) : -errno;
+}
+/* Without the C library, which may look at the address itself. */
+static int error_of_wrong_address(void) { return syscall(SYS_getrusage, RUSAGE_CHILDREN, WRONG_ADDRESS) == 0 ? 0 : errno; }
+#endif
 /* By its own time and not by the clock, because a process that waits for its turn uses none. */
 static long own_ms(void) {
   static char text[TEXT];
@@ -60,7 +76,7 @@ int main(int count, char **args) {
     _exit(0);
   }
   puts(end_of(child));
-  printf("a wrong address is EFAULT: %d\n", raw_children_time(UINT32_MAX - 3) == EFAULT);
+  printf("a wrong address is EFAULT: %d\n", error_of_wrong_address() == EFAULT);
   static char told[24];
   snprintf(told, sizeof told, "%ld", children_ms());
   char *command[] = {"children-time", told, NULL};
