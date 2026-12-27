@@ -4,6 +4,7 @@
  */
 import { expect, test } from "bun:test"
 import { FileState, Head, layoutOf, PAGE, ROOT_INO, SharedStore } from "../../kernel/core.ts"
+import { ToldFile } from "../../../kernel/page/disk-progress.ts"
 import { type DiskFile, HandleLost, VolumeFile } from "../../../store/disk/disk-file.ts"
 import {
   fileState,
@@ -13,7 +14,7 @@ import {
   takeBack,
   tellStopped,
 } from "../../../store/disk/disk-hold.ts"
-import { runDisk } from "../../../store/disk/disk-loop.ts"
+import { LOSSES_MOST, runDisk } from "../../../store/disk/disk-loop.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { FakeStorage } from "../fake-storage.ts"
 import { mounted, put, valueOf } from "../in-typescript.ts"
@@ -89,14 +90,16 @@ class Scene {
     private readonly run: (program: Generator<void>, locks: string[]) => Promise<string>,
   ) {}
   static async open(): Promise<Scene> {
-    const { storage, data, file } = await openFile()
+    const { storage, data, file: opened } = await openFile()
+    // As the disk Worker has it.
+    const file = new ToldFile(opened, () => {})
     const at = layoutOf(SIZES)
     const memory = new SharedArrayBuffer(at.bytes)
     const disk = openVolume(memory, at, DISK, file)
     disk.loader.names(ROOT_INO)
     const store = new SharedStore(memory, at, PROGRAM)
     const { w } = store
-    file.isStopped = () => isStopped(w)
+    opened.isStopped = () => isStopped(w)
     const run = (program: Generator<void>, locks: string[]): Promise<string> => {
       const sleep = (): void => {
         if (program.next().done) throw new Error(FINISHED)
@@ -290,6 +293,45 @@ test("a page that comes back while its file is being closed keeps the lock, and 
   expect({ how, locks: scene.locks }).toEqual({ how: FINISHED, locks: [] })
   expect(foundIn(scene.data)).toBe(Value.NEW)
 })
+/** What the page does before each stop, and once it goes on after it. */
+const STOPPED_OFTEN = [
+  { who: "a tab that keeps its volume", before: () => {}, after: () => {} },
+  { who: "a page that is left and gone back to", before: letGo, after: takeBack },
+]
+const oftenStopped = STOPPED_OFTEN.flatMap((page) => [
+  { ...page, when: "at once", afterMs: 0 },
+  { ...page, when: "a while later", afterMs: 20 },
+])
+test.each(oftenStopped)(
+  "$who, is stopped in the middle of many saves in a row and goes on $when, saves everything in the end",
+  async ({ before, after, afterMs }) => {
+    const scene = await Scene.open()
+    const { w, storage } = scene
+    const most = 2 * LOSSES_MOST
+    let stops = 0
+    const stop = (): void => {
+      if (stops === most || isStopped(w)) return
+      before(w)
+      tellStopped(w, true)
+    }
+    const goOn = (): void => {
+      tellStopped(w, false)
+      after(w)
+    }
+    const stopEachSave = (at: Scene): void => {
+      at.askSync()
+      storage.onChange = stop
+      storage.onClose = () => {
+        stops++
+        if (afterMs === 0) goOn()
+        else setTimeout(goOn, afterMs)
+      }
+    }
+    const how = await scene.play(Infinity, stopEachSave, (at) => at.untilSaved())
+    expect({ how, stops }).toEqual({ how: FINISHED, stops: most })
+    expect(foundIn(scene.data)).toBe(Value.NEW)
+  },
+)
 test("the file of a page that is stopped closes once, in place of a change, and gives what is in it before that", async () => {
   const { storage, data, file } = await openFile()
   let closed = 0

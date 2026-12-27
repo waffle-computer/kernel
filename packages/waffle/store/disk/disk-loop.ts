@@ -62,6 +62,8 @@ export type DiskSleep = (wake: number, limitMs: number) => void
 /** What the loop needs of a volume's file beyond its bytes. */
 export interface OpenFile extends DiskFile {
   readonly isLost: boolean
+  /** It was closed only because the browser stops the page. That says nothing about the device. */
+  readonly wasStopped?: boolean
   /**
    * There while the browser may still have something to say about a clear of the site's data: until it has first told how to know one, or
    * never will, and for a while after a question about the file that it didn't answer. Then it is settled, and gone.
@@ -172,6 +174,8 @@ class DiskLoop {
       // The next turn opens the file again. Whoever waits goes on waiting.
       if (!(error instanceof HandleLost)) throw error
     }
+    // The browser may stop a page in the middle of as many saves as it likes. The page can also go on already.
+    if (file.isLost && file.wasStopped) return
     this.losses = file.isLost ? this.losses + 1 : 0
     if (this.losses > LOSSES_MOST)
       throw new MountOver(FileState.BROKEN, "the volume's file ends again and again")

@@ -195,6 +195,8 @@ async function isKnownRoot(
 export class VolumeFile implements DiskFile {
   /** Its handle has ended, and `reopen` has to come before the next call. */
   isLost = false
+  /** See `OpenFile.wasStopped`. */
+  wasStopped = false
   /**
    * Whether the page is stopped. Then the file closes instead of being changed. It is asked right before each change, with no other call
    * between: Chromium stops a Worker's script only where a function or the next round of a loop begins. If the page ends then, the
@@ -290,7 +292,7 @@ export class VolumeFile implements DiskFile {
   }
   private closeStopped(): never {
     this.close()
-    this.isLost = true
+    this.isLost = this.wasStopped = true
     throw new HandleLost("the browser stops the page")
   }
   /** Nothing is left to close of one whose handle has ended. */
@@ -410,7 +412,7 @@ export class VolumeFile implements DiskFile {
     const root = await this.storage.getDirectory()
     this.handle = await openHandle(await root.getFileHandle(this.path), how)
     this.root = root
-    this.isLost = false
+    this.isLost = this.wasStopped = false
   }
 }
 
