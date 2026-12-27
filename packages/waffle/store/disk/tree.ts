@@ -1,5 +1,5 @@
 import { Damaged } from "./damage.ts"
-import { isMissing } from "./disk-file.ts"
+import { isMissing, Unreadable } from "./disk-file.ts"
 import { NODE_WORDS, SLOT_WORDS, TreeNode, VALUE_WORDS } from "./node.ts"
 
 /** Words of a child's value: its block, and the checksum of what was written there. */
@@ -28,7 +28,7 @@ const isBefore = (node: TreeNode, file: number, kind: number, arg: number): bool
 /** A node, or nothing when the disk doesn't give it. Then `onMissing` hears why. */
 function ifThere(
   get: () => TreeNode,
-  onMissing: (why: unknown) => void = () => {},
+  onMissing: (why: Damaged | Unreadable) => void = () => {},
 ): TreeNode | undefined {
   try {
     return get()
@@ -39,11 +39,14 @@ function ifThere(
   }
 }
 
-/** The nodes that the disk doesn't give, with all those below them. */
+/** The nodes that the disk doesn't give, by their blocks. */
 export interface Missing {
+  /** With all those below them. */
   readonly count: number
-  /** The blocks of those that are damaged. What only can't be read may be there the next time. */
+  /** These are gone. */
   readonly damaged: readonly number[]
+  /** These may be there the next time, or damaged, and why nobody knows. */
+  readonly unread: ReadonlyMap<number, Unreadable>
 }
 
 /** The state at one moment, which later changes leave alone. */
@@ -351,7 +354,7 @@ export class Tree {
 
   /**
    * Whether the disk gives every node. Where `isSure` says that a block is still what it was, neither that node nor any below it
-   * is read. Keeps none in memory.
+   * is read. False says only that one isn't there now, see `missing`. Keeps none in memory.
    */
   isWhole(isSure: (block: number) => boolean): boolean {
     const isWholeFrom = (node: TreeNode): boolean => {
@@ -370,18 +373,23 @@ export class Tree {
   /** This reads every node that is there, and keeps none in memory. */
   missing(): Missing {
     const damaged: number[] = []
+    const unread = new Map<number, Unreadable>()
+    const note = (block: number, why: Damaged | Unreadable): void => {
+      if (why instanceof Unreadable) unread.set(block, why)
+      else damaged.push(block)
+    }
     const countIn = (node: TreeNode): number => {
       let count = 1
       for (let i = 0; node.level > 0 && i < node.count; i++) {
         const kid = ifThere(
           () => node.kids![i] ?? this.readKid(node, i),
-          (why) => void (why instanceof Damaged && damaged.push(node.words[node.valueAt(i)]!)),
+          (why) => note(node.words[node.valueAt(i)]!, why),
         )
         if (kid) count += countIn(kid)
       }
       return count
     }
-    return { count: this.nodes - countIn(this.root), damaged }
+    return { count: this.nodes - countIn(this.root), damaged, unread }
   }
 
   /** This node of the newest snapshot is not needed any more. It has no home on disk. */

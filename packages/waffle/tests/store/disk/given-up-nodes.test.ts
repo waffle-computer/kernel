@@ -80,11 +80,11 @@ test.each(CASES)(
 )
 test.each(CASES)(
   "no file is lost for good when the device doesn't give the newest tree's %s for longer, and the node %s an emptied one was written over",
-  (part, _side, node) => {
+  (part, side, node) => {
     const { volume, file } = withBad(part, node)
     const wrong = look(volume, file)
-    // Without one leaf the rest can be used. Without the others nobody knows what the newest tree has.
-    if (part === Part.LEAF) expect(wrong!.length).toBeGreaterThan(0)
+    // Without this leaf the rest can be used. The one behind is joined with the first node, and nothing opens without that.
+    if (part === Part.LEAF && side === "before") expect(wrong!.length).toBeGreaterThan(0)
     else expect(wrong).toBeUndefined()
     file.times = 0
     expect(wrongIn(volume, file)).toEqual([])

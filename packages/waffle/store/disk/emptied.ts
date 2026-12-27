@@ -121,7 +121,8 @@ interface Named {
   readonly length: number
   readonly words: Int32Array
 }
-function findName(index: Index, name: string): Named | undefined {
+/** The name in the top folder. Fails when the disk doesn't give the names before it. */
+export function findName(index: Index, name: string): Named | undefined {
   const bytes = new TextEncoder().encode(name)
   const padded = new Uint8Array(Math.ceil(bytes.length / 4) * 4)
   padded.set(bytes)

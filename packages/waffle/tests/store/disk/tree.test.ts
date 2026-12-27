@@ -308,9 +308,12 @@ test("a node that the disk does not have counts with all nodes below it, and non
     [leaves[0]!, 1],
   ] as const) {
     const again = without(node, root, tree, blocks)
-    expect([again.missing(), again.loaded]).toEqual([{ count, damaged: [node.block] }, 1])
+    expect([again.missing(), again.loaded]).toEqual([
+      { count, damaged: [node.block], unread: new Map() },
+      1,
+    ])
   }
-  expect(tree.missing()).toEqual({ count: 0, damaged: [] })
+  expect(tree.missing()).toEqual({ count: 0, damaged: [], unread: new Map() })
 })
 
 test("only nodes that nobody is sure of are read, with those below them", () => {
