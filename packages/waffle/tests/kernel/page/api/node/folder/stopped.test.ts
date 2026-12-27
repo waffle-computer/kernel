@@ -10,7 +10,7 @@ import { isOut } from "../../../../../../kernel/node/folder/turn.ts"
 import { copyInto, copyOf, type Tables, tablesOf } from "../../../../compared-tables.ts"
 import { Ended, Program } from "../../../../compare/program.ts"
 import { FOLDER } from "../../../../core/outside.ts"
-import { Access, P, type Task } from "../../../../core.ts"
+import { Access, MAX_FILES, P, type Task } from "../../../../core.ts"
 import { chooseForFile, testSteps } from "../../../../scene.ts"
 import { AT_CWD, broken, GONE, makeWorld, newWorker, OTHER, type World } from "../../../../world.ts"
 import { joins, mountIn } from "./in-world.ts"
@@ -111,16 +111,31 @@ class Scene {
     }
     throw new Stopped()
   }
-  /** Is stopped while the computer closes its file, right after another program has opened one. Answers the descriptor of that program. */
+  /**
+   * Is stopped while the computer closes its file, right after another program has opened one. That one gets the row of the closed file if
+   * anybody can have it by then. Answers its descriptor.
+   */
   stopsWhileClosing(path: string): number {
-    const { other } = this
+    const { world, fd } = this
+    const closed = world.kernel.file(world.seat.proc.slot, fd)
     let opened = -1
     this.whileClosing = () => {
-      opened = openFile(other, other.seat.proc, path)
+      opened = this.opensInRow(closed, path)
       this.stop()
     }
     expect(this.stops(CALLS["closes a file"]!)).toBe(true)
     return opened
+  }
+  /** Each file that is opened takes the next free row. After all of them it is any row. */
+  private opensInRow(row: number, path: string): number {
+    const { other } = this
+    const { proc } = other.seat
+    let fd = openFile(other, proc, path)
+    for (let i = 0; i < MAX_FILES && other.kernel.file(proc.slot, fd) !== row; i++) {
+      this.closeOther(fd)
+      fd = openFile(other, proc, path)
+    }
+    return fd
   }
   /** False when the call was over before that step. */
   stops(call: Call, at = Infinity): boolean {
@@ -195,20 +210,24 @@ async function stoppedAt(
     scene.end()
   }
 }
-test("whoever is stopped while the computer closes a file never closes what others have opened since", async () => {
-  for (const isPageFirst of [true, false]) {
-    const scene = new Scene()
-    try {
-      const fd = scene.stopsWhileClosing("a/file")
-      await scene.lookAfter(isPageFirst)
-      expect(openIn(tree)).toContain(tree.at("a/file"))
-      scene.closeOther(fd)
-      expect(scene.wrong()).toEqual([])
-    } finally {
-      scene.end()
+test(
+  "whoever is stopped while the computer closes a file never closes what others have opened since",
+  async () => {
+    for (const isPageFirst of [true, false]) {
+      const scene = new Scene()
+      try {
+        const fd = scene.stopsWhileClosing("a/file")
+        await scene.lookAfter(isPageFirst)
+        expect(openIn(tree)).toContain(tree.at("a/file"))
+        scene.closeOther(fd)
+        expect(scene.wrong()).toEqual([])
+      } finally {
+        scene.end()
+      }
     }
-  }
-})
+  },
+  HANG_MS,
+)
 for (const [what, call] of Object.entries(CALLS))
   testSteps(
     `whoever is stopped while a program ${what} leaves no file, and nobody waits for its lock`,

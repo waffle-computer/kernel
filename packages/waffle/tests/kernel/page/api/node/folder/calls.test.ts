@@ -1,0 +1,240 @@
+/** Calls about the folder with what hardly any C library passes on: wrong addresses, many pieces, long paths, and too much at once. */
+import "../../../../../../kernel/core-install.ts"
+import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
+import * as fs from "node:fs"
+import { type FileAction, FileActionKind } from "../../../../../../kernel/abi/calls.ts"
+import {
+  EFAULT,
+  EINVAL,
+  EIO,
+  EISDIR,
+  ENAMETOOLONG,
+  ENOTTY,
+  ERANGE,
+  Open,
+  SetTime,
+  Whence,
+} from "../../../../../../kernel/abi/wire.ts"
+import { type Computer, computer } from "../../../../../../kernel/node/folder/computer.ts"
+import { type Given, Program } from "../../../../compare/program.ts"
+import { Core } from "../../../../core/builds.ts"
+import { FOLDER, mountProc } from "../../../../core/outside.ts"
+import { Access, LibcOpen, Unfinished } from "../../../../core.ts"
+import { chooseForFile } from "../../../../scene.ts"
+import { AT_CWD, makeWorld, type World } from "../../../../world.ts"
+import { mountIn } from "./in-world.ts"
+import { Tree } from "./tree.ts"
+
+const core = await chooseForFile(afterAll)
+const TEXT = "0123456789"
+const FOLLOW = 1
+/** Behind the program's memory, however large that is. */
+const NOWHERE = { at: 0xffff_fff0 }
+/** Where a program has what it reads. */
+const BUFFER = 32768
+/** More bytes than are put together before they are written. */
+const LONG = 40_000
+/** More than the host moves at once, and memory for that. */
+const VERY_LONG = 3 * 2 ** 19
+const PAGES = 40
+/** What `readv` takes at most. */
+const MOST_PIECES = 1024
+const PATH_MAX = 4096
+/** Of 40 links that one path may have. */
+const MANY_LINKS = 25
+/** A descriptor that nobody has yet. */
+const CHILDS = 9
+const FIONREAD = 0x541b
+const TCGETS = 0x5401
+
+let tree: Tree
+let world: World
+let program: Program
+/** What the computer does instead. */
+let own: Partial<Computer>
+beforeEach(() => {
+  tree = new Tree()
+  fs.writeFileSync(tree.at("file"), TEXT)
+  world = makeWorld()
+  own = {}
+  mountIn([world], tree, {
+    read: (...given) => (own.read ?? computer.read)(...given),
+    look: (...given) => (own.look ?? computer.look)(...given),
+    create: (...given) => (own.create ?? computer.create)(...given),
+  })
+  program = new Program(world, false, new WebAssembly.Memory({ initial: PAGES }))
+})
+afterEach(() => tree.remove())
+
+const openFile = (path: string, access = Access.Read | Access.Write, oflags = 0): number =>
+  world.by.open(world.seat.proc, AT_CWD, `${FOLDER}/${path}`, true, oflags, access, 0, 0o644)
+const placeOf = (fd: number): number => world.by.seek(world.seat.proc, fd, 0, Whence.CUR)
+const moved = (): string => new TextDecoder().decode(program.moved())
+const textAt = (path: string): string => fs.readFileSync(tree.at(path), "utf8")
+/** What the last `getcwd` has told: how long the path is, and the path. */
+const lengthTold = (): number =>
+  new DataView(program.memory.buffer).getUint32(program.outs[1]!, true)
+const cwd = (): string =>
+  Buffer.from(program.bytes.subarray(program.out, program.out + lengthTold())).toString()
+const listOf = (...numbers: readonly number[]): Uint8Array =>
+  new Uint8Array(Uint32Array.from(numbers).buffer)
+
+test("each piece goes on where the one before has ended", () => {
+  const fd = openFile("file")
+  expect([program.readAt(fd, 2, 3, 4), moved()]).toEqual([0, "2345678"])
+  expect([program.read(fd, 1, 2), moved(), placeOf(fd)]).toEqual([0, "012", 3])
+  expect([program.writeAt(fd, 1, LONG, LONG), program.word()]).toEqual([0, 2 * LONG])
+  expect(fs.readFileSync(tree.at("file")).subarray(1)).toEqual(Buffer.from(program.moved()))
+  expect(textAt("file")[0]).toBe("0")
+})
+test("a piece may be longer than what the host moves at once", () => {
+  const fd = openFile("file")
+  expect([program.writeAt(fd, 1, VERY_LONG), program.word()]).toEqual([0, VERY_LONG])
+  const written = Buffer.from(program.moved())
+  expect(fs.readFileSync(tree.at("file")).subarray(1)).toEqual(written)
+  program.bytes.fill(0, BUFFER)
+  expect([program.readAt(fd, 1, VERY_LONG), program.word()]).toEqual([0, VERY_LONG])
+  expect(Buffer.from(program.moved())).toEqual(written)
+})
+test("a read that comes to the end is over, whatever somebody else writes behind it meanwhile", () => {
+  const fd = openFile("file")
+  own.read = (...given) => {
+    const count = computer.read(...given)
+    fs.appendFileSync(tree.at("file"), "more")
+    return count
+  }
+  expect([program.read(fd, TEXT.length + 1, 4), moved()]).toEqual([0, TEXT])
+})
+test("what was read before something goes wrong counts", () => {
+  const fd = openFile("file")
+  const read = (...pieces: readonly number[]): unknown =>
+    program.call("fd_read", fd, listOf(...pieces))
+  expect([read(BUFFER, 4, NOWHERE.at, 8), moved(), placeOf(fd)]).toEqual([0, "0123", 4])
+  expect([read(NOWHERE.at, 8, BUFFER, 4), placeOf(fd)]).toEqual([EFAULT, 4])
+  let reads = 0
+  own.read = (...given) => (reads++ === 0 ? computer.read(...given) : -EIO)
+  expect([program.read(fd, 2, 2), moved(), placeOf(fd)]).toEqual([0, "45", 6])
+  expect([program.read(fd, 2, 2), placeOf(fd)]).toEqual([EIO, 6])
+})
+test("nothing moves when the program could not hear of it", () => {
+  const fd = openFile("file")
+  const piece = listOf(BUFFER, 4)
+  expect([program.call("fd_read", fd, piece, NOWHERE), placeOf(fd)]).toEqual([EFAULT, 0])
+  expect(program.call("fd_write", fd, piece, NOWHERE)).toBe(EFAULT)
+  expect(program.call("fd_seek", fd, 4, Whence.SET, NOWHERE)).toBe(EFAULT)
+  expect([textAt("file"), placeOf(fd)]).toEqual([TEXT, 0])
+  const rights = 1n << 6n
+  const path = `${FOLDER}/new`
+  const opens = program.call("path_open", AT_CWD, 0, path, Open.CREAT, rights, 0n, 0, NOWHERE)
+  expect([opens, fs.existsSync(tree.at("new"))]).toEqual([EFAULT, false])
+})
+test("a call takes as many pieces as Linux does", () => {
+  const fd = openFile("file")
+  const ones = (count: number): readonly number[] => Array.from({ length: count }, () => 1)
+  expect([program.read(fd, ...ones(MOST_PIECES)), moved()]).toEqual([0, TEXT])
+  expect([program.readAt(fd, 0, ...ones(MOST_PIECES + 1))]).toEqual([EINVAL])
+})
+test("a directory has nothing to read, also for who wants no bytes, and a list without bytes reads none", () => {
+  const fd = openFile("a", Access.Read)
+  expect([program.read(fd, 4), program.read(fd, 0), program.read(fd, 0, 0)]).toEqual([
+    EISDIR,
+    EISDIR,
+    0,
+  ])
+  expect(program.read(openFile("file"), 0)).toBe(0)
+})
+test.if(core !== Core.TYPESCRIPT)(
+  "a file says how much of it is left to read, and is no terminal",
+  () => {
+    const fd = openFile("file")
+    const ask = (asked: number): unknown => program.call("tty_ioctl", fd, asked)
+    expect([ask(FIONREAD), program.word()]).toEqual([0, TEXT.length])
+    expect(program.read(fd, 4)).toBe(0)
+    expect([ask(FIONREAD), program.word()]).toEqual([0, TEXT.length - 4])
+    expect(ask(TCGETS)).toBe(ENOTTY)
+  },
+)
+test("times that make no sense and sizes below 0 change nothing", () => {
+  const fd = openFile("file")
+  const path = `${FOLDER}/file`
+  fs.utimesSync(tree.at("file"), 1, 1)
+  const both = SetTime.MTIME | SetTime.MTIME_NOW
+  const calls: readonly (readonly [string, ...Given[]])[] = [
+    ["fd_filestat_set_times", fd, 0n, 0n, both],
+    ["path_filestat_set_times", AT_CWD, FOLLOW, path, 0n, 0n, both],
+    ["fd_filestat_set_size", fd, -1n],
+    ["path_truncate", AT_CWD, path, -1n],
+  ]
+  for (const [name, ...given] of calls)
+    expect([name, program.call(name, ...given)]).toEqual([name, EINVAL])
+  expect([fs.statSync(tree.at("file")).mtimeMs, textAt("file")]).toEqual([1000, TEXT])
+})
+test("a program hears how long the path of its directory is, also when it has no room for that", () => {
+  const { by, seat } = world
+  const path = `${FOLDER}/a/b`
+  expect(by.chdir(seat.proc, path)).toBe(0)
+  expect([program.call("getcwd", path.length - 1), lengthTold()]).toEqual([ERANGE, path.length])
+  expect([program.call("getcwd", path.length), lengthTold()]).toEqual([0, path.length])
+  expect(cwd()).toBe(path)
+  expect(program.call("getcwd", { at: BUFFER, length: path.length }, NOWHERE)).toBe(EFAULT)
+})
+test("a path is as long as all that is left of it, with what its links say", () => {
+  const { by, seat } = world
+  const { proc } = seat
+  const [half, whole] = ["./".repeat(PATH_MAX / 4), "./".repeat(PATH_MAX / 2 - 100)]
+  // Into the folder, and out of it.
+  expect(by.symlink(proc, `${FOLDER}/${whole}`, AT_CWD, "/open/in")).toBe(0)
+  tree.link(`/open/${whole}`, "out")
+  const enter = (path: string): number => by.chdir(proc, path)
+  expect([enter("/open/in/a"), enter(`${FOLDER}/out/d`)]).toEqual([0, 0])
+  const long = [enter(`/open/in/${half}a`), enter(`${FOLDER}/out/${half}d`)]
+  expect(long).toEqual([-ENAMETOOLONG, -ENAMETOOLONG])
+})
+test("what one call has found out counts for no other one", () => {
+  const { by, root, seat } = world
+  const { proc } = seat
+  mountProc(root)
+  tree.link("file", "link")
+  tree.link(`/open/link${MANY_LINKS - 1}`, "out")
+  // The first one asks what an open file is called, and the second one what a link says.
+  const names = [`/proc/self/fd/${openFile("file")}`, `${FOLDER}/link`]
+  expect(names.map((path) => by.readlink(proc, AT_CWD, path))).toEqual([`${FOLDER}/file`, "file"])
+  for (let i = 0; i < MANY_LINKS; i++)
+    expect(by.symlink(proc, i === 0 ? "/open" : `link${i - 1}`, AT_CWD, `/open/link${i}`)).toBe(0)
+  const directory = openFile(".", Access.Read)
+  const enter = (from: number, path: string): number =>
+    by.open(proc, from, path, true, 0, Access.Read, 0, 0)
+  expect(enter(AT_CWD, `/open/link${MANY_LINKS - 1}/d`)).toBeGreaterThan(directory)
+  expect(enter(directory, "out/d")).toBeGreaterThan(directory)
+})
+test("a child that runs no program yet opens files of the folder and works there", () => {
+  const { by, calls, seat } = world
+  const { proc } = seat
+  const act = (action: FileAction): number => calls.act(proc, action, new Unfinished(proc.slot))
+  let isMade = false
+  // Somebody else makes the file at the same moment. The child has not said that it has to be new.
+  own.create = (...given) => {
+    if (!isMade) fs.writeFileSync(tree.at("new"), "theirs")
+    isMade = true
+    return computer.create(...given)
+  }
+  const oflags = LibcOpen.WRITE | (Open.CREAT << LibcOpen.OFLAGS_SHIFT)
+  const opens = { kind: FileActionKind.OPEN, path: `${FOLDER}/new`, oflags, mode: 0o600 } as const
+  expect(act({ ...opens, fd: CHILDS })).toBe(CHILDS)
+  expect(by.write(proc, CHILDS, Buffer.from("own"))).toBe(3)
+  expect([isMade, textAt("new")]).toEqual([true, "ownirs"])
+  const directory = openFile("a/b", Access.Read)
+  expect(act({ kind: FileActionKind.FCHDIR, fd: directory })).toBe(0)
+  expect([program.call("getcwd", PATH_MAX), cwd()]).toEqual([0, `${FOLDER}/a/b`])
+  expect(act({ kind: FileActionKind.CHDIR, path: "../.." })).toBe(0)
+  expect([program.call("getcwd", PATH_MAX), cwd()]).toEqual([0, FOLDER])
+})
+test("what goes wrong in the host itself reaches whoever runs the program", () => {
+  const fd = openFile("file")
+  own.look = () => {
+    throw new Error("the host is wrong")
+  }
+  expect(() => program.call("fd_filestat_get", fd)).toThrow("the host is wrong")
+  own = {}
+  expect(program.call("fd_filestat_get", fd)).toBe(0)
+})
