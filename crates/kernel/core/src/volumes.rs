@@ -11,7 +11,7 @@ use abi::layout::{Durable, Errno, store};
 use abi::{Answer, Refusal};
 use core::arch::wasm32::v128;
 use ground::bytes::Bytes;
-use ground::ids::{EntryId, InodeId, Node, VolumeId};
+use ground::ids::{EntryId, FileId, InodeId, Node, VolumeId};
 use ground::lock::{self, Quiet};
 use ground::tables::store::{PAGE_BYTES, head, page_count};
 
@@ -169,12 +169,16 @@ pub extern "C" fn statfs(
     let given = Given::new(directory, follow != 0, bytes, Head64(a, b, c, d));
     with_paths(caller, |outside, me| {
         lock::with(outside, me.worker, |locked| {
-            let node = find_node(locked.quiet(), given.by(locked.quiet(), me)?)?;
-            if matches!(node, Node::Computed(file) if given.follow && proc::is_link(file)) {
-                // The link of an open file without a name, which leads to that itself.
-                return Err(Refusal::NotHere);
-            }
-            tell(me, Room::of_node(node));
+            let quiet = locked.quiet();
+            let node = find_node(quiet, given.by(quiet, me)?)?;
+            let room = match node {
+                Node::Computed(link) if given.follow && proc::is_link(link) => {
+                    let file = proc::open_file(quiet, link).ok_or(Errno::ENOENT)?;
+                    room_of(quiet, file)?
+                }
+                _ => Room::of_node(node),
+            };
+            tell(me, room);
             Ok(())
         })
     })
@@ -184,14 +188,15 @@ pub extern "C" fn statfs(
 pub extern "C" fn fstatfs(caller: u32, fd: i32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
-        tell(me, room_at(locked.quiet(), me, fd)?);
+        let file = me.descriptor(fd).ok_or(Errno::EBADF)?.file();
+        tell(me, room_of(locked.quiet(), file)?);
         Ok::<_, Refusal>(())
     })
     .into()
 }
 #[inline(always)]
-fn room_at(_: Quiet, me: Caller, fd: i32) -> Result<Room, Refusal> {
-    let file = me.descriptor(fd).ok_or(Errno::EBADF)?.file().row();
+fn room_of(_: Quiet, file: FileId) -> Result<Room, Refusal> {
+    let file = file.row();
     Ok(match Behind::of(file.kind().get()) {
         Behind::Store => Room::of_node(node_on(file.handle())?),
         // Where its name is.

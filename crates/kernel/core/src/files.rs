@@ -430,7 +430,7 @@ pub fn fill_handle(
     marked.fill(new.field(Handle::opened_by), name);
     marked.fill(new.field(Handle::position), 0.0);
 }
-/// How a file opens, if that can be as asked. `NotHere` when TypeScript has to do it.
+/// How a file opens, if that can be as asked.
 #[inline(always)]
 fn way_into(me: Caller, who: Who, inode: InodeId, wanted: Wanted) -> Result<Way, Refusal> {
     let row = inode.row();
@@ -455,16 +455,16 @@ fn way_into(me: Caller, who: Who, inode: InodeId, wanted: Wanted) -> Result<Way,
     if kind == Some(FileType::Socket) && !only_name {
         return Err(Errno::ENXIO.into());
     }
-    let way = match kind {
-        Some(FileType::Dir) => Some(Way::Whole),
-        Some(FileType::Char) => way_to_device(who, row, wanted)?,
-        Some(FileType::File) if row.aux().is(0) => Some(Way::Whole),
-        Some(FileType::File) if only_name || wanted.has(flag::TRUNC) => Some(Way::Whole),
-        Some(FileType::File) => Some(way_to_contents(me, inode, wanted)?),
-        Some(FileType::Fifo) => Some(if only_name { Way::Whole } else { Way::Half }),
-        Some(FileType::Link | FileType::Socket | FileType::Unknown) | None => None,
-    };
-    way.ok_or(Refusal::NotHere)
+    match kind {
+        // A link or socket can only have reached here with O_PATH.
+        Some(FileType::Dir | FileType::Link | FileType::Socket) => Ok(Way::Whole),
+        Some(FileType::Char) => way_to_device(who, row, wanted),
+        Some(FileType::File) if row.aux().is(0) => Ok(Way::Whole),
+        Some(FileType::File) if only_name || wanted.has(flag::TRUNC) => Ok(Way::Whole),
+        Some(FileType::File) => way_to_contents(me, inode, wanted),
+        Some(FileType::Fifo) => Ok(if only_name { Way::Whole } else { Way::Half }),
+        Some(FileType::Unknown) | None => Err(Errno::EINVAL.into()),
+    }
 }
 /// Its contents are in the system image, or still with the page. The page itself waits in TypeScript for them.
 #[inline(always)]
@@ -483,23 +483,21 @@ fn way_to_contents(me: Caller, inode: InodeId, wanted: Wanted) -> Result<Way, Re
 }
 /// Most devices are nothing but their number.
 #[inline(always)]
-fn way_to_device(who: Who, row: &Inode, wanted: Wanted) -> Result<Option<Way>, Refusal> {
+fn way_to_device(who: Who, row: &Inode, wanted: Wanted) -> Result<Way, Refusal> {
+    // A name needs no driver, but a terminal still has to be there.
+    if wanted.has(flag::PATH) {
+        terminals::may_use(who, row, 0).unpack()?;
+        return Ok(Way::Whole);
+    }
     let number = row.aux().get();
     if let Some(Device::Null | Device::Zero | Device::Full | Device::Random | Device::Urandom) =
         abi::Numbered::from_number(number)
     {
-        return Ok(Some(Way::Whole));
+        return Ok(Way::Whole);
     }
-    let Some(name) = TerminalName::of(number) else {
-        return Ok(None);
-    };
-    // Its node lets everybody in. Whoever only wants the name needs no right to it, but it has to be there.
-    if wanted.has(flag::PATH) {
-        terminals::may_use(who, row, 0).unpack()?;
-        return Ok(Some(Way::Whole));
-    }
+    let name = TerminalName::of(number).ok_or(Errno::ENXIO)?;
     terminals::may_use(who, row, wanted.permission()).unpack()?;
-    Ok(Some(Way::Terminal(name)))
+    Ok(Way::Terminal(name))
 }
 #[inline(always)]
 fn kind_of(kind: Option<FileType>) -> FileKind {

@@ -12,7 +12,7 @@ import {
   TIMEVAL_BYTES,
   TypeFlag,
 } from "../../../kernel/abi/socket-wire.ts"
-import { Clock, FT_SOCKET } from "../../../kernel/abi/wire.ts"
+import { Clock, ENXIO, FT_SOCKET, FT_SYMLINK, Open } from "../../../kernel/abi/wire.ts"
 import { FileSystem } from "../../../kernel/core-ts/combined/devices.ts"
 import { Socket } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import {
@@ -28,7 +28,7 @@ import { CheckedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
 import { type Case, isInRust as isFileCallInRust, runCases } from "./findings.ts"
 import { reachesOthersBy, settle, socketWord } from "./gateways.ts"
-import { fstat, modeOf, ownerOf } from "./programs.ts"
+import { fstat, modeOf, ownerOf, symlink } from "./programs.ts"
 import { childOf, secondThread, thread } from "./relatives.ts"
 import { type Asked, forErrors, inTime, toRead, toWrite } from "./polling.ts"
 import { Asleep, BUFFER, OUT } from "./program.ts"
@@ -203,6 +203,30 @@ const cases: Readonly<Record<string, Case>> = {
     f.isTrue("it did not wait", waits > 0)
     f.isWhole(h)
     isInRust(f, h, "accept4", "setsockopt")
+  },
+  "O_PATH names a socket and a final link without opening either"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const { program } = talker
+    const socket = "/open/socket"
+    const link = "/open/alias"
+    talker.listener(unix(socket))
+    symlink(h, socket, link)
+    // TypeScript opens the socket as a regular file. Linux refuses it.
+    f.equal("ordinary open", program.open(socket), isInTypeScript ? 0 : ENXIO)
+    if (isInTypeScript) program.close(program.opened!)
+    for (const [path, type] of [
+      [socket, FT_SOCKET],
+      [link, FT_SYMLINK],
+    ] as const) {
+      f.equal(path, program.open(path, 0, 0, Open.PATH, 0), 0)
+      const fd = program.opened!
+      f.equal("stat", program.fstat(fd), 0)
+      f.equal("type", program.facts.type, type)
+      f.equal("close", program.close(fd), 0)
+    }
+    isFileCallInRust(f, h, "path_open_mode")
+    f.isWhole(h)
   },
   "the name of a socket can be a file"(f) {
     const h = new Hand(false)
