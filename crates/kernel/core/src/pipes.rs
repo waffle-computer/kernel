@@ -264,7 +264,7 @@ pub fn put_in(me: Locked, pipe: PipeId, bytes: u32, whole: bool) -> Option<u32> 
 /// A pipe with nothing in it goes on where its ring begins, for a write that is long. So all of that can be there in one piece, and
 /// a long read copies it at once.
 #[inline(never)]
-fn start_over(me: Locked, row: &Pipe) {
+pub fn start_over(me: Locked, row: &Pipe) {
     let last = row.bytes().get() - 1;
     let head = row.head().get();
     if head & last == 0 {
@@ -273,21 +273,6 @@ fn start_over(me: Locked, row: &Pipe) {
     let start = head.wrapping_add(last) & !last;
     me.set(row.tail(), start);
     me.set(row.head(), start);
-}
-/// A pipe with nothing in it gets this block in place of its own, with `count` bytes in it.
-#[inline(always)]
-pub fn change_block(me: Locked, pipe: PipeId, block: BlockId, count: u32) {
-    let row = pipe.row();
-    if let Some(old) = row.block().get() {
-        free_block(me, old);
-    } else {
-        me.set(row.bytes(), BlockId::BYTES);
-    }
-    me.set(block.owner(), Some(pipe.into()));
-    me.set(row.block(), Some(block));
-    start_over(me, row);
-    me.add_hot(row.head(), count as i32);
-    wake_waiters(me, row.read_wait());
 }
 /// Readers wake the writers once there is so much room.
 #[inline(always)]

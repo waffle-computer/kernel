@@ -8,7 +8,7 @@ import { everyEndOf } from "../every-end.ts"
 import { everyTurnOf, everyTwoTurnsOf } from "../every-turn.ts"
 import { BEGAN_ANEW, TAKEN_BACK } from "./beginnings.ts"
 import { borrowerOf, N, ONE_STEP, type PipePlan, readerOf } from "./plan.ts"
-import { GROWN, OVERTAKEN, PipeMoment } from "./rules.ts"
+import { GROWN, IN_VAIN, OVERTAKEN, PipeMoment } from "./rules.ts"
 import { pipe } from "./suite.ts"
 import { LAST_PIECE, TriesMoment } from "./tries.ts"
 
@@ -100,19 +100,36 @@ const copying: PipePlan = {
   leavesAfter: 2,
   pageReads: true,
 }
-const [OTHER, COPIES] = [readerOf(copying, 0), readerOf(copying, 1)] as const
-const OTHER_MS = 3
-/** The second one stands still before one access of its first read after the other, and somebody else reads there meanwhile. */
+/** Somebody writes a little while a long write into the empty pipe is under way. */
+const filling: PipePlan = { ...planFor([]), writes: [[20_000], [1000]], reads: [1000] }
+/** Whose call it is, who comes in between, and what the first one notes when its call is over. */
+interface Overtaken {
+  readonly plan: PipePlan
+  readonly slow: number
+  readonly quick: number
+  readonly ends: N
+}
+const readInPlace: Overtaken = {
+  plan: copying,
+  slow: readerOf(copying, 1),
+  quick: readerOf(copying, 0),
+  ends: N.GOT,
+}
+const writeThroughABlock: Overtaken = { plan: filling, slow: LONG, quick: SHORT, ends: N.WROTE }
+const QUICK_MS = 3
+/** The slow one stands still before one access of its first call after the other, and the quick one is at the pipe meanwhile. */
 class Overtaking extends LockOrders<PipePlan> {
-  *all(): Generator<Case<PipePlan>> {
+  *all({ slow, quick, ends }: Overtaken): Generator<Case<PipePlan>> {
     this.look([])
-    const isLate: Pause = [OTHER, this.accessesOf(OTHER)[0]!.own, OTHER_MS]
+    const isLate: Pause = [quick, this.accessesOf(quick)[0]!.own, QUICK_MS]
     this.look([], { pauses: [isLate] })
-    const read = this.noted(COPIES, N.GOT)!
-    for (const { own, step } of this.accessesOf(COPIES))
-      if (step <= read.step) yield this.caseWith([], { pauses: [isLate, [COPIES, own, READER_MS]] })
+    const over = this.noted(slow, ends)!
+    for (const { own, step } of this.accessesOf(slow))
+      if (step <= over.step) yield this.caseWith([], { pauses: [isLate, [slow, own, READER_MS]] })
   }
 }
+const overtakingOf = (suite: ThreadSuite<PipePlan>, reaches: string, call: Overtaken) =>
+  searchOf(suite, [reaches], (runner) => new Overtaking(runner, suite, call.plan, LONG).all(call))
 
 /** Whichever core the suite has. */
 export const pipeSearchesOf = (suite: ThreadSuite<PipePlan>) => ({
@@ -163,11 +180,11 @@ export const pipeSearchesOfRust = (suite: ThreadSuite<PipePlan>) => ({
     lateMs: READER_MS,
     reaches: [BEGAN_ANEW, TAKEN_BACK],
   }),
-  "every-stop-of-a-read-in-place": searchOf(suite, [OVERTAKEN], (runner) =>
-    new Overtaking(runner, suite, copying, LONG).all(),
-  ),
-  "every-stop-of-a-long-read-of-a-program": searchOf(suite, [OVERTAKEN], (runner) =>
-    new Overtaking(runner, suite, { ...copying, pageReads: false }, LONG).all(),
-  ),
+  "every-stop-of-a-read-in-place": overtakingOf(suite, OVERTAKEN, readInPlace),
+  "every-stop-of-a-long-read-of-a-program": overtakingOf(suite, OVERTAKEN, {
+    ...readInPlace,
+    plan: { ...copying, pageReads: false },
+  }),
+  "every-stop-of-a-write-through-a-block": overtakingOf(suite, IN_VAIN, writeThroughABlock),
 })
 export const pipeSearches = pipeSearchesOf(pipe)

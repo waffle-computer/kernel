@@ -8,11 +8,9 @@
 //! block has to stay where it is until the Worker is through with it. One that is lost has its blocks taken away in `bury`.
 use crate::calls::{Caller, begin};
 use crate::held::{Step, keep, opened};
-use crate::pipes::{
-    PIPE_BUF, ask_for_room, change_block, end_to_write, free_block, held, new_block,
-};
+use crate::pipes::{PIPE_BUF, ask_for_room, end_to_write, free_block, held, new_block, start_over};
 use crate::sockets::{wait_for_room, way_out};
-use crate::waits::wait_if_it_may;
+use crate::waits::{wait_if_it_may, wake_waiters};
 use abi::layout::{FileKind, shown};
 use abi::{Answer, Refusal, Reply, Stop};
 use ground::ids::{BlockId, FileId, Owner, PipeId};
@@ -129,9 +127,25 @@ fn finish(
             return Ok(0);
         };
         let count = bytes.min(BlockId::BYTES);
-        change_block(locked, pipe, block, count);
+        give(locked, pipe, block, count);
         Ok(count)
     })
+}
+
+/// The pipe has nothing in it, and gets this block in place of its own, with `count` bytes.
+#[inline(always)]
+fn give(me: Locked, pipe: PipeId, block: BlockId, count: u32) {
+    let row = pipe.row();
+    if let Some(old) = row.block().get() {
+        free_block(me, old);
+    } else {
+        me.set(row.bytes(), BlockId::BYTES);
+    }
+    me.set(block.owner(), Some(pipe.into()));
+    me.set(row.block(), Some(block));
+    start_over(me, row);
+    me.add_hot(row.head(), count as i32);
+    wake_waiters(me, row.read_wait());
 }
 
 /// An exception, such as a full stack, has ended a write of this Worker in the middle. The program ends, and then nobody copies into its

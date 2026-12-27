@@ -14,6 +14,7 @@ export const Crate = {
   EPOLL: join(CRATES, "core/src/epoll.rs"),
   FILES: join(CRATES, "core/src/files.rs"),
   HELD: join(CRATES, "core/src/held.rs"),
+  LENT: join(CRATES, "core/src/lent.rs"),
   LOADS: join(CRATES, "core/src/loads.rs"),
   LONG_WRITES: join(CRATES, "core/src/long_writes.rs"),
   MASKS: join(CRATES, "core/src/masks.rs"),

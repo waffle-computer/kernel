@@ -5,7 +5,7 @@ import { PipeProperty } from "../parts/pipe/rules.ts"
 import { PartProperty } from "../parts/rules.ts"
 import { Crate } from "./crates.ts"
 
-const { CALLS, ENDS, LOCK, PIPES, READS, WRITES } = Crate
+const { CALLS, ENDS, LENT, LOCK, PIPES, READS, WRITES } = Crate
 const { ANSWERS, BLOCKS, END, LEFT, ORDER, ROOM, TRIES, UNREAD, WAITS, WHOLE } = PipeProperty
 
 export const pipeFaults = [
@@ -221,6 +221,43 @@ export const pipeFaults = [
     PIPES,
     "    stage.put_word(shown::REST, rest.place());\n",
     "    stage.put_word(shown::REST, first.place());\n",
+  ),
+  // Only this core lends a block to a long write.
+  fault(
+    "block-given-without-a-second-look",
+    ORDER,
+    LENT,
+    "bytes > 0 && held(pipe.row()) == 0",
+    "bytes > 0",
+  ),
+  fault(
+    "block-kept-after-a-write-in-vain",
+    LEFT,
+    LENT,
+    "            free_block(locked, block);\n",
+    "",
+  ),
+  fault("block-given-and-the-old-one-kept", LEFT, LENT, "        free_block(me, old);\n", ""),
+  fault(
+    "block-given-without-a-note",
+    PartProperty.TABLES,
+    LENT,
+    "    me.set(row.block(), Some(block));\n",
+    "    row.block().without_lock().put(Some(block));\n",
+  ),
+  fault(
+    "block-given-and-no-reader-called",
+    WAITS,
+    LENT,
+    "    wake_waiters(me, row.read_wait());\n",
+    "",
+  ),
+  fault(
+    "waits-for-an-empty-pipe-and-asks-for-no-room",
+    WAITS,
+    LENT,
+    "            ask_for_room(locked, pipe.row(), PIPE_BUF);\n",
+    "",
   ),
   // Only this core moves an empty pipe on to where its ring begins.
   fault(

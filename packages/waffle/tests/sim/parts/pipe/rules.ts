@@ -63,6 +63,8 @@ export const PipeMoment = {
 export const GROWN = "pipe.grown-while-one-waits"
 /** While somebody copied a long piece in place, another one has read from there. Only the core in Rust and a list come to it. */
 export const OVERTAKEN = "pipe.read-while-somebody-copies"
+/** The same when somebody has written into an empty pipe before a long write has put in the first of its bytes. */
+export const IN_VAIN = "pipe.written-while-somebody-fills-a-block"
 
 export interface Left {
   readonly pipes: number
@@ -86,6 +88,8 @@ class Story {
   private readonly whole = new Map<number, number>()
   /** What the call that an actor is in has moved so far. */
   private readonly moved = new Map<number, number>()
+  /** Who found the pipe empty when its write began, and has put in nothing yet. */
+  private readonly foundEmpty = new Set<number>()
   /** What a reader should have got with its last call, and what it says of it. */
   private readonly due = new Map<number, readonly Run[]>()
   private readonly got = new Map<number, Run[]>()
@@ -187,6 +191,7 @@ class Story {
   }
   private begins({ actor, b }: Note): void {
     this.whole.set(actor, b)
+    if (this.stream.held === 0) this.foundEmpty.add(actor)
     if (this.waits.isUnread) this.tooLate.add(actor)
   }
   private sleeps(actor: number): void {
@@ -208,6 +213,8 @@ class Story {
     if (this.beginnings.isFollowing(note)) return
     const { actor, a, b, step } = note
     const [bytes, wanted] = [b - a, this.whole.get(actor)!]
+    const isInVain = this.foundEmpty.delete(actor) && this.stream.held > 0 && wanted > ONE_STEP
+    if (isInVain) this.rules.sometimes(IN_VAIN)
     this.stream.put([{ writer: actor, first: this.sent[actor]!, length: bytes }])
     this.sent[actor]! += bytes
     this.move(actor, bytes)
