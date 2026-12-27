@@ -137,11 +137,12 @@ testInRust("a mount says where a link has led", async () => {
   expect(mounted).toMatchObject({ place: "/real" })
 })
 
-testInRust("a folder for programs is refused when a file has its place", async () => {
+testInRust("a folder for programs is made where a link leads", async () => {
   const { files, beside } = machineOf()
-  expect(beside.system.write("/shared", text.encode("x"))).toBe(1)
-  const refused = await files.inRust!.system.openDirectory(files, "/shared")
-  expect(refused).toMatchObject({ path: "/shared" })
+  const { system } = beside
+  expect(system.symlink("/gone/shared", "/shared")).toBe(0)
+  expect(await files.inRust!.system.openDirectory(files, "/shared")).toBeUndefined()
+  expect(system.stat("/gone/shared")).toMatchObject({ type: FileType.DIR, uid: USER })
 })
 
 testInRust("a mount goes also when a directory above it gets another name meanwhile", async () => {
