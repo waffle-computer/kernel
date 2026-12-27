@@ -118,9 +118,9 @@ export class Contents {
   /** A file of `/proc` is made when somebody reads it, and says before that its size is 0. */
   private async readComputed(handle: number, name: string): Promise<Uint8Array<ArrayBuffer>> {
     const { computed } = this.files
-    if (!(computed instanceof Proc)) throw failure(StoreErrno.NOSYS, name)
     let parts: Uint8Array[] = []
     const inTypeScript = (): number => {
+      if (!(computed instanceof Proc)) return -StoreErrno.NOSYS
       parts = []
       for (let all = 0; ;) {
         const part = new Uint8Array(STEP)

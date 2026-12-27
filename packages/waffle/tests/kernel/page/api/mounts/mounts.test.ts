@@ -7,6 +7,7 @@ import { Errno } from "../../../../../vfs/errno.ts"
 import { OwnerLossReason, VfsError, VfsErrorCode } from "../../../../../vfs/runtime-error.ts"
 import { MemoryFile } from "../../../../store/memory-file.ts"
 import {
+  Access,
   type Files,
   FIRST_VOLUME,
   LockTaken,
@@ -14,6 +15,7 @@ import {
   mountRow,
   StoreErrno,
 } from "../../../core.ts"
+import { isInRust } from "../../../core/files.ts"
 import { patiently } from "../../beside.ts"
 import { Disk, errnoOf } from "../files/file-runtime.ts"
 import { machineOf } from "../life/machine.ts"
@@ -209,7 +211,7 @@ test("a mount says where it is also when others have the lock just then", async 
   expect(mounts.list().map(placeOf)).toContain("/real")
 })
 test("the system's own come back as they were", async () => {
-  const { runtime, filesystem } = await start()
+  const { runtime, filesystem, beside } = await start()
   const { mounts } = runtime
   const idOf = (place: string): string => mounts.list().find((each) => placeOf(each) === place)!.id
   for (const place of ["/dev/shm", "/proc", "/dev"]) await mounts.unmount(idOf(place))
@@ -219,6 +221,11 @@ test("the system's own come back as they were", async () => {
   await mounts.mount({ at: "/proc", type: "procfs" })
   expect(await filesystem.stat("/dev/null")).toBeDefined()
   expect(await filesystem.stat("/dev/ptmx")).toBeDefined()
+  // With the core in Rust the page finds what a program does: the name of a terminal goes with its master.
+  expect((await filesystem.stat("/dev/pts/0")) === undefined).toBe(isInRust())
+  expect(
+    beside.user.open("/dev/ptmx", { access: Access.Read | Access.Write }),
+  ).toBeGreaterThanOrEqual(0)
   expect(await filesystem.stat("/dev/pts/0")).toBeDefined()
   expect((await filesystem.stat("/dev/fd", { follow: false }))?.target).toBe("/proc/self/fd")
   expect((await filesystem.readText("/proc/uptime"))?.length).toBeGreaterThan(0)

@@ -8,7 +8,7 @@ import { Errno, isVfsErrnoError } from "../../../vfs/errno.ts"
 import { SOURCE_WORDS, USER } from "../core.ts"
 import { isInRust } from "../core/files.ts"
 import { chooseForFile } from "../scene.ts"
-import { machineOf } from "./api/life/machine.ts"
+import { machineOf, type TestMachine } from "./api/life/machine.ts"
 
 await chooseForFile(afterAll)
 
@@ -36,6 +36,12 @@ const ends: (() => Promise<void>)[] = []
 afterEach(async () => {
   for (const end of ends.splice(0)) await end()
 })
+/** A system in which programs can make names in `/tmp`, as in every real one. */
+function withTmp(): TestMachine {
+  const machine = machineOf()
+  machine.beside.make([{ kind: Making.ATTRIBUTES, path: "/tmp", mode: 0o1777 }])
+  return machine
+}
 /** The same files, and the names of all that somebody has used of them. A file that TypeScript has to close is there too. */
 function watched(files: PageFiles): { files: PageFiles; used: Set<string> } {
   const used = new Set<string>()
@@ -62,7 +68,7 @@ const errnoOf = (work: Promise<unknown>): Promise<unknown> =>
   )
 
 testInRust("nothing that the page does with files is made in TypeScript", async () => {
-  const { files: real, beside } = machineOf()
+  const { files: real, beside } = withTmp()
   beside.make([
     { kind: Making.DIRECTORY, path: "/proc" },
     { kind: Making.MOUNT, path: "/proc", mode: 0o755, pages: 0, isComputed: true },
@@ -144,7 +150,7 @@ testInRust("a new file is the user's, wherever the page makes it", async () => {
     expect(beside.system.stat(path)).toMatchObject({ uid: USER, gid: USER })
 })
 testInRust("a link that is another file by the second look is found as that", async () => {
-  const { files, beside } = machineOf()
+  const { files, beside } = withTmp()
   const { tree } = new PageStore(files)
   expect(beside.user.symlink("none", "/tmp/name")).toBe(0)
   const inRust = files.inRust!
