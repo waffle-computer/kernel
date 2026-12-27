@@ -8,7 +8,6 @@ import { QuestionsInRust } from "./questions-in-rust.ts"
 import { SocketsInRust } from "./sockets-in-rust.ts"
 import { TerminalsInRust } from "./terminals-in-rust.ts"
 import { WatchesInRust } from "./watches-in-rust.ts"
-import type { Terminals } from "../core-ts/terminals/kernel/tty.ts"
 
 export class PageInRust extends PageCore {
   readonly files = new PageFilesInRust(this)
@@ -27,8 +26,5 @@ export class PageInRust extends PageCore {
   socketsOf(slot: number): SocketsInRust {
     return new SocketsInRust(this, slot)
   }
-  /** `inTypeScript` makes what can't be made here at the moment. */
-  terminalsOf(inTypeScript: Terminals): TerminalsInRust {
-    return new TerminalsInRust(this, inTypeScript)
-  }
+  readonly terminals = new TerminalsInRust(this)
 }

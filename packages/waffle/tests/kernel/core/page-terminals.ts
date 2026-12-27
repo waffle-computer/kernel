@@ -26,7 +26,7 @@ function inRust(kernel: Kernel): InRust | undefined {
     throw error
   }
   const page = new PageCore(kernel, core.modules, fail, () => core)
-  const made = { core, terminals: new TerminalsInRust(page, terminalsOf(kernel)) }
+  const made = { core, terminals: new TerminalsInRust(page) }
   known.set(kernel, made)
   return made
 }

@@ -33,7 +33,13 @@ pub extern "C" fn watch_file(
         let inotify = inotify_of(me, fd, mask)?;
         let quiet = locked.quiet();
         let asked = given.by(quiet, me)?;
-        let node = find_node(quiet, asked)?;
+        let node = match find_node(quiet, asked) {
+            // A page watch only observes names already present. Programs can ask the page to bring a missing name.
+            Err(Refusal::FromPage) if inotify.row().state().is(InotifyState::Page) => {
+                return Err(Errno::ENOENT.into());
+            }
+            result => result?,
+        };
         let is_directory = match node {
             Node::Stored(inode) => is_directory(inode),
             Node::Computed(file) => proc::is_directory(file),
