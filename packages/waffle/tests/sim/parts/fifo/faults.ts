@@ -1,0 +1,71 @@
+import { fault } from "../../lock/changes.ts"
+import { Source } from "../changes.ts"
+import { FifoProperty as Property } from "./properties.ts"
+
+const { FIFOS, KERNEL } = Source
+
+export const faults = [
+  fault(
+    "fifo-writer-tells-nobody",
+    Property.WAITS,
+    FIFOS,
+    "      if (access & Access.Write) kernel.wakeWaiters(row + Fifo.WantWriter)\n",
+    "",
+  ),
+  fault(
+    "fifo-writer-not-counted",
+    Property.WAITS,
+    FIFOS,
+    "    this.put(fifo, opens, (this.get(fifo, opens) + 1) | 0)\n",
+    "    if (opens !== Fifo.WriterOpens) this.put(fifo, opens, (this.get(fifo, opens) + 1) | 0)\n",
+  ),
+  fault(
+    "fifo-open-without-a-peer",
+    Property.EARLY,
+    FIFOS,
+    "|| this.hasMet(file)) return 0",
+    "|| true) return 0",
+  ),
+  fault(
+    "fifo-writer-gets-the-wrong-error",
+    Property.TRY,
+    FIFOS,
+    "return -ENXIO",
+    "return -Errno.INVAL",
+  ),
+  fault(
+    "fifo-with-the-old-name",
+    Property.NAME,
+    FIFOS,
+    "this.get(fifo, Fifo.Inode) === inode",
+    "Boolean(this.get(fifo, Fifo.Inode)) === Boolean(inode)",
+  ),
+  fault(
+    "fifo-signal-not-claimed",
+    Property.SIGNAL,
+    KERNEL,
+    "    const due = own || words[home + P.Shared]! & open\n",
+    "    const due = 0\n",
+  ),
+  fault(
+    "fifo-read-again-after-the-end",
+    Property.READ,
+    KERNEL,
+    "      if (words[row + I.Writers] === 0) return 0\n",
+    "      if (words[row + I.Writers] === 0) return -Errno.AGAIN\n",
+  ),
+  fault(
+    "fifo-write-lost-after-last-reader",
+    Property.WRITE,
+    KERNEL,
+    "    if (words[row + I.Readers] === 0) return -Errno.PIPE\n",
+    "    if (words[row + I.Readers] === 0) return length\n",
+  ),
+  fault(
+    "fifo-row-left-behind",
+    Property.LEFT,
+    FIFOS,
+    "    if (this.kernel.words[pipeRow(pipe) + I.State] === 0) this.put(fifo, Fifo.Inode, 0)\n",
+    "",
+  ),
+]

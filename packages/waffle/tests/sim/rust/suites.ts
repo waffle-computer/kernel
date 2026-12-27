@@ -9,6 +9,8 @@ import { epollSearchesOf } from "../parts/epoll/orders.ts"
 import { epoll } from "../parts/epoll/suite.ts"
 import { fastSearchesOf } from "../parts/fast/orders.ts"
 import { fastCalls } from "../parts/fast/suite.ts"
+import { fifoSearchesOf } from "../parts/fifo/orders.ts"
+import { fifo } from "../parts/fifo/suite.ts"
 import { fileLockSearchesOf } from "../parts/file-locks/orders.ts"
 import { fileLocks } from "../parts/file-locks/suite.ts"
 import { keptFileSearchesOf } from "../parts/kept-files/orders.ts"
@@ -50,6 +52,7 @@ const pipeInRust: typeof pipe = {
   sometimes: pipe.sometimes.concat(BEGAN_ANEW),
 }
 const epollInRust = inRust(epoll, RustFaults.EPOLL)
+const fifoInRust = inRust(fifo, RustFaults.FIFO)
 const fileLocksInRust = inRust(fileLocks, RustFaults.FILE_LOCKS)
 const keptFilesInRust = inRust(keptFiles, RustFaults.KEPT_FILES)
 export const terminalInRust = inRust(terminal, RustFaults.TERMINAL)
@@ -58,6 +61,7 @@ export const partSuitesInRust: readonly AnySuite[] = [
   fastCallsInRust,
   pipeInRust,
   epollInRust,
+  fifoInRust,
   fileLocksInRust,
   keptFilesInRust,
   terminalInRust,
@@ -82,6 +86,7 @@ export const partSearchesInRust = named({
   ...pipeSearchesOf(pipeInRust),
   ...pipeSearchesOfRust(pipeInRust),
   ...epollSearchesOf(epollInRust),
+  ...fifoSearchesOf(fifoInRust),
   ...fileLockSearchesOf(fileLocksInRust),
   ...keptFileSearchesOf(keptFilesInRust),
   ...terminalSearchesOf(terminalInRust),

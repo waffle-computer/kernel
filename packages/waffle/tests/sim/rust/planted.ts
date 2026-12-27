@@ -9,6 +9,7 @@ import { Crate } from "./crates.ts"
 import { diskFaults } from "./disk-faults.ts"
 import { epollFaults } from "./epoll-faults.ts"
 import { fastFaults } from "./fast-faults.ts"
+import { fifoFaults } from "./fifo-faults.ts"
 import { fileLockFaults } from "./file-lock-faults.ts"
 import { keptFileFaults } from "./kept-file-faults.ts"
 import { maskFaults } from "./mask-faults.ts"
@@ -318,6 +319,7 @@ export const RustFaults = {
   PIPE: pipeFaults,
   EPOLL: epollFaults,
   KEPT_FILES: keptFileFaults,
+  FIFO: fifoFaults,
   FILE_LOCKS: fileLockFaults,
   TERMINAL: terminalFaults,
   MASK: maskFaults,

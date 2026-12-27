@@ -1,6 +1,7 @@
 import type { AnySuite } from "../engine.ts"
 import { epoll } from "./epoll/suite.ts"
 import { fastCalls } from "./fast/suite.ts"
+import { fifo } from "./fifo/suite.ts"
 import { fileLocks } from "./file-locks/suite.ts"
 import { keptFiles } from "./kept-files/suite.ts"
 import { mask } from "./mask/suite.ts"
@@ -12,6 +13,7 @@ export const partSuites: readonly AnySuite[] = [
   fastCalls,
   pipe,
   epoll,
+  fifo,
   fileLocks,
   keptFiles,
   terminal,
