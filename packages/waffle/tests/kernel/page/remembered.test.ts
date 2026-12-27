@@ -10,7 +10,7 @@ import {
   Remembered,
   type Row,
   surplus,
-} from "../../../kernel/page/remembered.ts"
+} from "../../../kernel/page/own/remembered.ts"
 import { PACK_VERSION } from "../../../kernel/worker/packed.ts"
 import { NONE, SOURCE_WORDS } from "../core.ts"
 

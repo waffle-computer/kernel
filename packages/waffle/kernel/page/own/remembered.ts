@@ -5,12 +5,12 @@
  * Only the page writes this, for its own programs and for those of its receipts. Nothing that comes out of the volume leads
  * to a row, and no program reaches the browser's databases.
  */
-import { WAFFLIFY_REVISION } from "../../core/wasi/prepared-receipt.ts"
-import { answerOf, finished } from "../../store/database.ts"
-import { NONE } from "../core.ts"
-import { hexOf, wordsOf } from "../late/source.ts"
-import type { ImageEntry, SystemImage } from "../late/system-image.ts"
-import { PACK_VERSION } from "../worker/packed.ts"
+import { WAFFLIFY_REVISION } from "../../../core/wasi/prepared-receipt.ts"
+import { answerOf, finished } from "../../../store/database.ts"
+import { NONE } from "../../core.ts"
+import { hexOf, wordsOf } from "../../late/source.ts"
+import type { ImageEntry, SystemImage } from "../../late/system-image.ts"
+import { PACK_VERSION } from "../../worker/packed.ts"
 
 /** The database, and the only store in it. The site has databases of its own beside it. */
 export const PROGRAMS = "waffle-programs"

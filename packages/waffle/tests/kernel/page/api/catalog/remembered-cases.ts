@@ -1,6 +1,11 @@
 /** Copies of a program on a saved volume, on later pages that have neither the program nor a receipt for it. */
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
-import { MOST_ROWS, PROGRAMS, type Row, siteBook } from "../../../../../kernel/page/remembered.ts"
+import {
+  MOST_ROWS,
+  PROGRAMS,
+  type Row,
+  siteBook,
+} from "../../../../../kernel/page/own/remembered.ts"
 import { answerOf } from "../../../../../store/database.ts"
 import { SITE_SIGN } from "../../../../../store/disk/site-sign.ts"
 import { type PageCase, type Place, sleep } from "../case.ts"

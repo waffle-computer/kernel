@@ -65,7 +65,7 @@ never goes by the path, because programs can write to the file. What the build h
 version and what its preparation has replaced, counts only for bytes that somebody vouches for.
 
 A later page can have another build of the program, and no receipt for the one that was copied. So a page
-with a saved workspace writes the hashes down in the site's IndexedDB (`kernel/page/remembered.ts`), and the
+with a saved workspace writes the hashes down in the site's IndexedDB (`kernel/page/own/remembered.ts`), and the
 next one puts them into its table. Only programs of the system image and of receipts get there, never what is
 in a file, and programs can't reach the browser's databases. A row counts only for the revision of
 Wafflify and the format that the page itself runs. There are at most 512, and the one that no page has
