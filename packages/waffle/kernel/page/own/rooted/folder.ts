@@ -26,7 +26,7 @@ import { ROOT } from "../files/rights.ts"
 import { failure, must, type Steps } from "../files/steps.ts"
 import { type Entry, entryVersion, isSameVersion } from "./versions.ts"
 import { End, type Links, type Start } from "./walk.ts"
-import { type Walker, walkerOf } from "./walker.ts"
+import { placeWalkerOf, type Walker, walkerOf } from "./walker.ts"
 
 /** Somebody who takes directories away all the time cannot keep the page busy forever. */
 const TRIES = 5
@@ -100,7 +100,7 @@ export class Folder {
   static async open(steps: Steps, path: string, how: HowToOpen): Promise<Folder> {
     const { files } = steps
     const { links, keepsName } = how
-    const walk = walkerOf(files)
+    const walk = placeWalkerOf(files)
     let own: string | undefined
     const look = (): number => {
       const user = walk.to({ row: ROOT_INO, ino: 0, links, user: ROOT }, path, End.FILE)

@@ -1,5 +1,5 @@
 /** A path on which the page works in a folder, in the core that the system has. What it may do there says `walk.ts`. */
-import type { AskedPath, StoreStat } from "../../../core.ts"
+import { type AskedPath, FactsText, type StoreStat } from "../../../core.ts"
 import type { PageFiles } from "../../page-files.ts"
 import { type End, type Start, Walk } from "./walk.ts"
 import { WalkInRust } from "./walk-in-rust.ts"
@@ -37,11 +37,10 @@ export interface Walker {
   mayChangeNames(): number
   /** What the link says that was found. */
   target(): string | number
-  /** Where the directory is that was found, from the root of everything on. */
-  place(): string | number
   /**
    * Has Rust follow the path once more and change what has the name, in one call. That does nothing and answers `EAGAIN` when it
-   * finds something else than this did, and with `isUnchanged` also when anything about the file has changed.
+   * finds something else than this did: another file, directory or name, or nothing. With `isUnchanged` also when anything about the
+   * file has changed.
    */
   again(
     call: (path: string, asked: AskedPath) => number | undefined,
@@ -49,5 +48,13 @@ export interface Walker {
   ): number | undefined
 }
 
+/** One that also tells where a directory is. Rust has to be asked for that with the look itself. */
+export interface PlaceWalker extends Walker {
+  /** Where the directory is that was found, from the root of everything on. */
+  place(): string | number
+}
+
 export const walkerOf = (files: PageFiles): Walker =>
   files.inRust ? new WalkInRust(files.inRust) : new Walk(files)
+export const placeWalkerOf = (files: PageFiles): PlaceWalker =>
+  files.inRust ? new WalkInRust(files.inRust, FactsText.PLACE) : new Walk(files)

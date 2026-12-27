@@ -14,3 +14,16 @@ export function afterLook(files: PageFiles, path: string, meanwhile: () => void)
     return facts
   }
 }
+/** `meanwhile` comes once, right before the page has Rust give a file its new name. By then it has looked at all of it. */
+export function beforeRename(files: PageFiles, meanwhile: () => void): void {
+  const inRust = files.inRust!
+  const rename = inRust.rename.bind(inRust)
+  let isOver = false
+  inRust.rename = (...given) => {
+    if (!isOver) {
+      isOver = true
+      meanwhile()
+    }
+    return rename(...given)
+  }
+}

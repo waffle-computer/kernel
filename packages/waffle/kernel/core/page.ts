@@ -206,14 +206,17 @@ const COUNT_BITS = 31
 export interface Rooted {
   /** Bits of `PathHow`. */
   readonly how: number
-  /** The number of the directory that the page has seen the last name in. In another one, the call answers `EAGAIN`. */
-  readonly parent: number
-  /** What `Head.MOVED` was then, for `PathHow.KEEPS_NAME`. */
+  /** What `Head.MOVED` was when the page has looked, for `PathHow.KEEPS_NAME`. */
   readonly moved: number
+  /**
+   * Where the page has seen that the path ends: the number of the directory, and the name in there. When it leads anywhere else by
+   * now, or nowhere, the call answers `EAGAIN`, so that the page looks again.
+   */
+  readonly end?: { readonly directory: number; readonly name: string } | undefined
 }
 /** What the page says of a path beside its text. */
 export interface AskedPath {
-  /** The file that the last name has to be. Otherwise the call answers that there is none, or `EAGAIN` for a rooted path. */
+  /** The file that the last name has to be. With another one there the call answers `EAGAIN`, and with none that there is none. */
   readonly expected?: { readonly volume: number; readonly ino: number } | undefined
   /** Only when that file still has the contents that it had then. Otherwise the call answers `EAGAIN`. */
   readonly unchanged?: Pick<Stat, "size" | "times"> | undefined
@@ -420,7 +423,9 @@ export class PageCore {
     said[at + ASKED.HOW] = rooted?.how ?? 0
     said[at + ASKED.INO] = expected?.ino ?? 0
     said[at + ASKED.VOLUME] = expected?.volume ?? 0
-    said[at + ASKED.PARENT] = rooted?.parent ?? 0
+    said[at + ASKED.PARENT] = rooted?.end?.directory ?? 0
+    const name = said.byteOffset + (at + ASKED.NAME) * WORD_BYTES
+    said[at + ASKED.NAME_BYTES] = this.putPath(rooted?.end?.name ?? "", name)
     said[at + ASKED.MOVED] = rooted?.moved ?? 0
     view.setFloat64(said.byteOffset + (at + ASKED.LENGTH) * WORD_BYTES, unchanged?.size ?? 0, true)
     said[at + ASKED.SINCE] = unchanged?.times[Time.CONTENTS] ?? 0

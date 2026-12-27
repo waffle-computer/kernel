@@ -1,11 +1,12 @@
 /**
  * An in-process filesystem for consumer unit tests in Bun or Node: no browser, no Worker. It has the tables, the file store
- * and the page's calls of a real runtime, so roots, handles, watches, disposal and errno codes behave as on
+ * and the page's calls of a real runtime, so roots, handles, disposal and errno codes behave as on
  * `runtime.filesystem`. Nothing in the runtime imports this module.
  */
 import { filesOf } from "../kernel/page/api/files.ts"
 import { readLife } from "../kernel/page/api/life/options.ts"
 import { live } from "../kernel/page/api/life/run.ts"
+import { report } from "../kernel/page/own/callbacks.ts"
 import type { RuntimeFilesystem } from "../kernel/page/types/files.ts"
 import { rootedOf } from "../kernel/page/api/rooted.ts"
 import { Errno, VfsErrnoError } from "../vfs/errno.ts"
@@ -47,7 +48,7 @@ async function start({ storage, maxBytes }: TestFilesystemOptions): Promise<Live
   const { page, api } = live({}, readLife(NOTHING_ELSE), {
     start: async (_options, _onError, { lastCalls }) => memoryMachine(isOnDisk, most, lastCalls),
     view: undefined,
-    onError: reportError,
+    onError: report,
     leavePage: () => {},
   })
   const { sync } = filesOf(page)
