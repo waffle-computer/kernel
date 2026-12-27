@@ -8,7 +8,7 @@ use crate::calls::{AT_CWD, Caller, Given, begin, staged_path};
 use crate::ends::release_handle;
 use crate::files::{fill_handle, find_goal};
 use crate::folder::open_again;
-use crate::path::{Who, charge_links};
+use crate::path::{Ending, Who, charge_links};
 use crate::reads::read_behind;
 use abi::layout::{Errno, FileKind, FileType, Wants, may, open_flag, store};
 use abi::{Answer, Refusal, Small};
@@ -52,14 +52,14 @@ pub extern "C" fn open_program(caller: u32, bytes: u32) -> Loaded {
 fn runnable(quiet: Quiet, me: Caller, given: Given) -> Result<(InodeId, OpenedBy), Refusal> {
     const ANYBODY: u32 = 0o111;
     let goal = find_goal(quiet, given.by(quiet, me)?)?;
-    let Node::Stored(inode) = goal.node() else {
+    let Ending::File(Node::Stored(inode)) = goal.ending() else {
         // Nothing in `/proc` is a program, and neither is what has no name.
         return Err(Errno::EACCES.into());
     };
     let (row, mode) = (inode.row(), inode.row().mode().get());
     let is_program = mode.is(FileType::File) && mode.bits() & ANYBODY != 0;
     if is_program && Who::of(me.process).may(row, mode, may::SEARCH) {
-        Ok((inode, goal.name))
+        Ok((inode, goal.name()))
     } else {
         Err(Errno::EACCES.into())
     }

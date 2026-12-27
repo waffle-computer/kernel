@@ -4,11 +4,11 @@ use crate::attributes::owns;
 use crate::calls::{Caller, Given, begin, can_be_path, with_paths};
 use crate::create::{make_named, runs_as_group};
 use crate::entries::{NewEntry, free_pieces, may_add, may_change, rows_of, take_away};
-use crate::files::{find_node, is_leaving};
+use crate::files::{find_goal, is_leaving};
 use crate::inodes::{Times, dirty_inode, hand_back, is_kept, lacks_room, no_room, touch_directory};
 use crate::leaf::{Last, Leaf, entry_of};
 use crate::notices::{By, keep_last_name, tell, tell_gone};
-use crate::path::{Name, Who, count_links_anew};
+use crate::path::{Ending, Name, Who, count_links_anew};
 use crate::shares::count_rows;
 use crate::stat::{Head64, Question};
 use crate::writes::empty;
@@ -270,13 +270,13 @@ fn add_name(outside: &mut Outside, me: Caller, given: Given, other: Aside) -> Re
     let ms = host::now(outside);
     edit(outside, me.worker, |edit| {
         let quiet = edit.quiet();
-        let found = find_node(quiet, given.by(quiet, me)?)?;
+        let found = find_goal(quiet, given.by(quiet, me)?)?;
         // What is wrong with the first path is told before anything about the second, as on Linux.
         let second = other.by(quiet, me)?;
         other.lay_out(second);
         let (parent, name) = new_name(edit, second, false)?;
-        let inode = match found {
-            Node::Stored(inode) if is_same_volume(inode, parent) => inode,
+        let inode = match found.ending() {
+            Ending::File(Node::Stored(inode)) if is_same_volume(inode, parent) => inode,
             _ => return Err(Errno::EXDEV.into()),
         };
         if !may_name_again(second.who, inode) {

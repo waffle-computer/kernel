@@ -119,6 +119,11 @@ const bytesOfStat = (answer: string): string => {
   const [, text = '""'] = /^\d+ ("(?:[^"\\]|\\.)*")/.exec(answer) ?? []
   return JSON.parse(text) as string
 }
+/** What the mode lets anybody do. */
+function permissionsIn(answer: string): number {
+  const mode = Uint8Array.from(bytesOfStat(answer).slice(...MODE!), (byte) => byte.charCodeAt(0))
+  return mode.length < 4 ? -1 : new DataView(mode.buffer).getUint32(0, true)
+}
 /** Which file of `/proc` that is. */
 function entryOf(answer: string): number {
   const inode = Uint8Array.from(bytesOfStat(answer).slice(8, 12), (byte) => byte.charCodeAt(0))
@@ -177,7 +182,7 @@ function namesIn(answer: string): string[] {
 /** Whether a path is that of a link to an open file. */
 const IS_OPEN_FILE = /\/fd\/\d+$|\/std\w+$/
 /** Whether a path is that of a link to a file, a program or a directory. */
-const LEADS_ON = /\/fd\/\d+$|\/dev\/(?:fd|std\w+)$|\/(?:exe|cwd|root)$/
+const LEADS_ON = /\/fd\/\d+$|\/dev\/(?:fd|std\w+)$|\/(?:exe|cwd|root|self)$/
 const SETS_TIMES: ReadonlySet<Name> = new Set<Name>([
   "path_filestat_set_times",
   "fd_filestat_set_times",
@@ -226,8 +231,8 @@ const REPAIRED: Readonly<Record<string, (attempt: Attempt, answers: Answers) => 
   // TypeScript only looks whether somebody could run it.
   "who may read or write a file": ({ name }, { got, want }) =>
     name === "path_access" && errnoOf(got) === Errno.ACCES && errnoOf(want) === 0,
-  // It looks at the link itself, which nobody can run.
-  "who may use what a link leads to": ({ name, paths = [] }, { got, want }) =>
+  // It looks at the link itself, and says that nobody can run one. That is wrong also when the link is meant.
+  "who may use a link, or what it leads to": ({ name, paths = [] }, { got, want }) =>
     name === "path_access" &&
     LEADS_ON.test(paths[0]!) &&
     errnoOf(got) === 0 &&
@@ -274,8 +279,24 @@ const REPAIRED: Readonly<Record<string, (attempt: Attempt, answers: Answers) => 
     (errnoOf(got) === FileErrno.XDEV || errnoOf(got) === FileErrno.NOENT),
   "a link that nobody follows is no directory": ({ name }, { got, want }) =>
     name === "path_open_mode" && errnoOf(got) === Errno.NOTDIR && errnoOf(want) === Errno.LOOP,
-  "the mode of a link itself": ({ name, args }, { got }) =>
-    name === "path_filestat_set_mode" && args[3] === 0 && errnoOf(got) === FileErrno.NOTSUP,
+  // The name of a descriptor that is open on a link leads to that one.
+  "the mode of a link itself": ({ name, paths = [], args }, { got }) =>
+    name === "path_filestat_set_mode" &&
+    (args[3] === 0 || IS_OPEN_FILE.test(paths[0]!)) &&
+    errnoOf(got) === FileErrno.NOTSUP,
+  // Nothing keeps them, as on Linux. TypeScript says that nobody can change anything in `/proc`.
+  "the times of a link itself": ({ name, paths = [], args }, { got, want }) =>
+    name === "path_filestat_set_times" &&
+    LEADS_ON.test(paths[0]!) &&
+    (args[1] === 0 || IS_OPEN_FILE.test(paths[0]!)) &&
+    [0, Errno.ACCES].includes(errnoOf(got)) &&
+    errnoOf(want) === Errno.PERM,
+  // The link of such a descriptor lets nobody do anything.
+  "the link of a descriptor that has only a name": ({ name }, answers) =>
+    STATS.has(name) &&
+    entryOf(answers.want) >= Entry.FD &&
+    permissionsIn(answers.got) === 0 &&
+    tellsSame(answers, MODE!),
   // Whoever may write a file can only give it the time that it is.
   "a time that somebody else gives": ({ name, args }, { got, want }) =>
     name === "path_filestat_set_times" &&

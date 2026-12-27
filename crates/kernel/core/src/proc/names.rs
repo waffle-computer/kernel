@@ -112,15 +112,38 @@ fn allowed(bits: u32, is_owner: bool) -> i32 {
     const OWNER: u32 = 6;
     (if is_owner { bits >> OWNER } else { bits }) as i32
 }
-/// `access`, with bits as `layout::may` has them. Not even root can run what is here.
+/// `access`, with bits as `layout::may` has them. Not even root can run a file that is here. For a link its mode says that.
 #[inline(always)]
 pub fn may_use(quiet: Quiet, uid: Uid, file: ProcId, wanted: i32) -> Result<(), Errno> {
     const ANY: i32 = may::READ | may::WRITE | may::SEARCH;
-    let runs = wanted & may::SEARCH != 0 && !is_directory(file);
+    let has_text = !matches!(kind(file), Some(FileType::Dir | FileType::Link));
+    let runs = wanted & may::SEARCH != 0 && has_text;
     if runs || !may(quiet, uid, file, wanted & ANY) {
         return Err(Errno::EACCES);
     }
     Ok(())
+}
+/// `utimensat`. Of all files here only a link takes other times. They are computed, so it keeps none, but its owner hears no error.
+/// Whoever may write it can give it the present time, as with any other file.
+#[inline(always)]
+pub fn may_give_times(quiet: Quiet, uid: Uid, file: ProcId, are_now: bool) -> Result<(), Errno> {
+    if !is_link(file) {
+        return Err(Errno::EPERM);
+    }
+    let home = Subject::of(file).and_then(|subject| subject.home(quiet));
+    // As `stat` tells it, the link of nobody belongs to whoever looks.
+    let is_owner = home.is_none_or(|home| home.row().uid().is(uid));
+    if uid == Uid::ROOT || is_owner {
+        return Ok(());
+    }
+    if !are_now {
+        return Err(Errno::EPERM);
+    }
+    if may(quiet, uid, file, may::WRITE) {
+        Ok(())
+    } else {
+        Err(Errno::EACCES)
+    }
 }
 /// Whether a file can be opened with these flags, which are of the bits in `layout::open_flag`.
 #[inline(never)]
@@ -182,12 +205,14 @@ pub fn mode_of(subject: Subject, home: Option<Slot>) -> Mode {
     let About::Open(fd) = subject.about else {
         return shapes::mode_of(subject.entry());
     };
-    let file = home.and_then(|home| open_as(home, fd));
-    let flags = file.map(|file| file.row().flags().get());
+    let Some(file) = home.and_then(|home| open_as(home, fd)) else {
+        // Linux still tells the mode that it had. Nobody has noted that here.
+        return Mode::new(FileType::Link, 0o100);
+    };
+    let flags = file.row().flags().get();
     let only_if = |is_so: bool, bits: u32| if is_so { bits } else { 0 };
-    let bits = 0o100
-        | only_if(flags.is_some_and(|flags| flags.may_read()), 0o400)
-        | only_if(flags.is_some_and(|flags| flags.may_write()), 0o200);
+    // Nothing of these is left for one of `O_PATH`.
+    let bits = only_if(flags.may_read(), 0o500) | only_if(flags.may_write(), 0o300);
     Mode::new(FileType::Link, bits)
 }
 
@@ -196,8 +221,10 @@ pub fn mode_of(subject: Subject, home: Option<Slot>) -> Mode {
 /// Where a link leads.
 #[derive(Clone, Copy)]
 pub enum Lead {
-    /// To the link itself when it is that of a pipe or of anything else that is no file of the store.
+    /// To this file. It can be another link, when the descriptor is open on that link itself.
     To(Node),
+    /// To what is open and has no name, such as a pipe.
+    Open(FileId),
     /// To what the path says that `copy_exe` copies.
     Path,
 }
@@ -245,7 +272,7 @@ fn find_lead(
         About::Entry(_) => None,
         About::Open(fd) => {
             let file = open_as(home, fd).ok_or(Errno::ENOENT)?;
-            node_of(file)?.or(Some(Node::Computed(link)))
+            return Ok(node_of(file)?.map_or(Lead::Open(file), Lead::To));
         }
     };
     Ok(Lead::To(node.ok_or(Errno::ENOENT)?))
@@ -282,7 +309,7 @@ pub fn opened_by(quiet: Quiet, link: ProcId) -> OpenedBy {
 }
 /// The open file that a link is about.
 #[inline(always)]
-pub fn open_file(quiet: Quiet, link: ProcId) -> Option<FileId> {
+fn open_file(quiet: Quiet, link: ProcId) -> Option<FileId> {
     let subject = Subject::of(link)?;
     match subject.about {
         About::Open(fd) => open_as(subject.home(quiet)?, fd),
