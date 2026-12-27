@@ -85,9 +85,6 @@ class PageAlone extends PageCore {
   ) {
     super(...of)
   }
-  override closeInTypeScript(): never {
-    return leave("close")
-  }
   /** Without an answer it becomes a short one. */
   override writeLong(...of: Parameters<PageCore["writeLong"]>): number | undefined {
     const count = super.writeLong(...of)
