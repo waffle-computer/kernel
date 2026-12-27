@@ -6,8 +6,9 @@ import { createRuntime } from "../../../kernel/page/api/start.ts"
 import type { Runtime } from "../../../runtime.ts"
 import { describeLastDisk } from "../../kernel/page/api/last-disk.ts"
 import { sh } from "../../kernel/page/api/life/in-page.ts"
-import { cutOffDisk, inVolume, whenDiskHangs } from "../../kernel/page/api/life/tools.ts"
-import { CUT_OFF_BYTES, Next, PAGE_BYTES, PAGES, type Plan } from "./kept-plan.ts"
+import { inVolume, MARK, whenDiskHangs } from "../../kernel/page/api/life/tools.ts"
+import { cutOffDisk, type WrittenAgain } from "./cut-off-disk.ts"
+import { CUT_OFF_BYTES, IN_ROWS, Next, PAGE_BYTES, PAGES, type Plan } from "./kept-plan.ts"
 
 const NOTES = "kept-page"
 /** The page that somebody goes on to, and back from. */
@@ -17,7 +18,9 @@ const STOPPED = "freeze"
 const LOOK_MS = 20
 /** Whoever writes one file after the other again needs a write for each page. */
 const PAGE = `printf '%0${PAGE_BYTES - 1}d\\n' $i`
-const WRITES = `i=0; while [ $i -lt ${PAGES} ]; do i=$((i+1)); ${PAGE} >&3; ${PAGE} >&4; done 3>/work/one 4>/work/other`
+const WRITES = `echo ${MARK} >/work/mark; i=0; while [ $i -lt ${PAGES} ]; do i=$((i+1)); ${PAGE} >&3; ${PAGE} >&4; done 3>/work/one 4>/work/other`
+/** Pages in a write, on average with those for the log. The program's pages lie in a row, but for a gap here and there. */
+const ROW_PAGES = 16
 /** The disk Worker closes the file within milliseconds, on a busy computer later. */
 const CLOSE_MS = 5000
 
@@ -35,6 +38,10 @@ function cutOff(): string {
     if (performance.now() > end) return disk
   }
 }
+const inWords = ({ writes, bytes }: WrittenAgain): string =>
+  bytes >= CUT_OFF_BYTES && bytes / writes >= ROW_PAGES * PAGE_BYTES
+    ? IN_ROWS
+    : `written again: ${bytes} bytes in ${writes} writes`
 
 class Kept {
   private returns = 0
@@ -44,15 +51,16 @@ class Kept {
     private readonly runtime: Runtime,
     private readonly plan: Plan,
     private readonly program: Promise<string>,
+    private readonly again: Promise<WrittenAgain>,
   ) {}
   static async open(plan: Plan): Promise<void> {
     const times = plan.next === Next.IsLeftAgain ? 2 : 1
-    const cut = { bytes: CUT_OFF_BYTES, times, laterMs: plan.restMs }
-    const disk = (): Worker => cutOffDisk(cut)
+    const again = Promise.withResolvers<WrittenAgain>()
+    const disk = (): Worker => cutOffDisk({ times, laterMs: plan.restMs }, again.resolve)
     const runtime = createRuntime(inVolume(plan.volume, { workers: { disk } }))
     await runtime.filesystem.ready()
     await sh(runtime, "echo first >/work/first; sync")
-    const page = new Kept(runtime, plan, sh(runtime, WRITES))
+    const page = new Kept(runtime, plan, sh(runtime, WRITES), again.promise)
     // After the runtime's own listeners.
     document.addEventListener("freeze", () => note(`${STOPPED} ${cutOff()}`))
     globalThis.addEventListener("pageshow", (event) => {
@@ -60,10 +68,12 @@ class Kept {
     })
     await page.leave()
   }
-  /** In the middle of a save. */
+  /** While the disk hangs. */
   private async leave(): Promise<void> {
     await this.isDue
     this.isDue = whenDiskHangs()
+    // The program may have ended, and everything of it may be saved. The last save must have something to write.
+    await this.runtime.filesystem.writeFile("/work/left", "left")
     note(LEAVES)
     location.assign(ELSEWHERE)
   }
@@ -83,11 +93,13 @@ class Kept {
       // Nobody waits for the program that is ended with it.
       this.program.catch(() => undefined)
       await this.runtime.dispose()
+      note(inWords(await this.again))
       return note("over")
     }
     const said = await this.program
     if (said !== "") note(`the program says ${said}`)
     await this.save()
+    note(inWords(await this.again))
     const heard = await sh(this.runtime, "echo later >/work/later")
     if (heard !== "") note(`the later change says ${heard}`)
     await this.save()

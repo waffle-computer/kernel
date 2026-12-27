@@ -6,6 +6,7 @@ import { untilObserved } from "../../../testing/page-wait.ts"
 import type { KeptPage } from "../../page/page-life/kept.ts"
 import {
   CUT_OFF_BYTES,
+  IN_ROWS,
   Next,
   PAGE_BYTES,
   PAGES,
@@ -24,7 +25,7 @@ const LIMIT_MS = 60_000
 /** With such a disk a write for each page would take more than that. */
 const SLOW_MS = 100
 const CUT = "freeze in the middle of a save"
-const SAVED = ["back", "saved", "saved", "over"]
+const SAVED = ["back", "saved", IN_ROWS, "saved", "over"]
 
 /** These run in the page. */
 const begin = (plan: Plan): void => (globalThis as unknown as InPage).kept.begin(plan)
@@ -82,6 +83,6 @@ export const KEPT_CASES = [
   },
   {
     name: "a runtime that ends right after its page came back saves what was cut off",
-    work: comesBack(Next.Ends, SLOW_MS, ["leaves", CUT, "back", "over"]),
+    work: comesBack(Next.Ends, SLOW_MS, ["leaves", CUT, "back", IN_ROWS, "over"]),
   },
 ].map((one) => ({ ...one, onlyIn: Engine.Chromium, isPlain: true }))

@@ -14,8 +14,10 @@ export interface Plan {
   /** How long the disk rests after each write once the page is back for good. */
   readonly restMs: number
 }
-/** So much has been written when the save is cut off. */
+/** At least so much has to be written again after a save that was cut off. */
 export const CUT_OFF_BYTES = 4 * 1024 * 1024
-/** So many pages the program writes to each of two files, in turns. That is more. */
+/** So many pages the program writes to each of two files, in turns. That is enough for a small save and a large one, see `cutOffDisk`. */
 export const PAGES = 1400
 export const PAGE_BYTES = 4096
+/** What the page notes when that went to the disk in long rows. */
+export const IN_ROWS = "written again in rows"
