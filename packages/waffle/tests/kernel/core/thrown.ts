@@ -35,20 +35,20 @@ const [OWN, THIRD] = [0x41, 0x7a]
 const chosen = coreNamed(process.env.LAB_CORE)
 
 const { set } = Uint8Array.prototype
-/** Calls `act` before the second copy of much from now on. A call in Rust makes it between two of its steps, without the lock. */
-function atSecondCopy(act: () => void): void {
+/** Calls `act` before this copy of much from now on. A call in Rust makes the second one between two of its steps, without the lock. */
+function atCopy(which: number, act: () => void): void {
   const MUCH = 256
   let copies = 0
   Uint8Array.prototype.set = function (this: Uint8Array, ...args: Parameters<typeof set>) {
-    if (args[0].length < MUCH || ++copies < 2) return set.apply(this, args)
+    if (args[0].length < MUCH || ++copies < which) return set.apply(this, args)
     Uint8Array.prototype.set = set
     act()
     return set.apply(this, args)
   }
 }
 /** That copy throws, as it does when the stack is full. */
-const cutCopy = (): void =>
-  atSecondCopy(() => {
+const cutCopy = (which = 2): void =>
+  atCopy(which, () => {
     throw new RangeError("Maximum call stack size exceeded.")
   })
 /** Whether `act` ended with that exception. */
@@ -141,7 +141,7 @@ function jumpOut(
 const endsSoon =
   ({ world: { kernel } }: Hand, other: number) =>
   (): void =>
-    atSecondCopy(() => kernel.end(other, THREAD_OVER))
+    atCopy(2, () => kernel.end(other, THREAD_OVER))
 /** The same write, whose process loses its other thread before it waits. The handler comes back, and the write says what it has moved. */
 function waitsAlone(
   f: Findings,
@@ -213,10 +213,11 @@ interface Broken {
   readonly call: (h: Hand, program: Program) => void
 }
 const BROKEN: Readonly<Record<string, Broken>> = {
+  // Its bytes come straight out of the pipe, all with one copy.
   "a long read": {
     needsRust: true,
     call: (_, program) => {
-      cutCopy()
+      cutCopy(1)
       program.read(0)
     },
   },
@@ -382,7 +383,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.isTrue(
       "it broke down",
       isThrown(() => {
-        atSecondCopy(() => {
+        atCopy(2, () => {
           f.equal("the close of the other thread", kernel.core?.close(other.slot, fd), 0)
           throw new RangeError("Maximum call stack size exceeded.")
         })
