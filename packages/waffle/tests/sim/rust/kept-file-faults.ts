@@ -49,8 +49,8 @@ export const keptFileFaults = [
     "reader-told-of-the-end-too-early",
     ANSWERS,
     PIPES,
-    "take_out(locked, pipe, there, bytes, step)",
-    "if row.writers().is(0) { 0 } else { take_out(locked, pipe, there, bytes, step) }",
+    "take_out(locked, me, pipe, there, bytes, step)",
+    "if row.writers().is(0) { 0 } else { take_out(locked, me, pipe, there, bytes, step) }",
   ),
   // Only this core looks a descriptor up again when it makes a step again.
   fault("file-not-kept", ONE_FILE, HELD, "me.has_threads() && me.thread.uses().is(None)", "false"),
