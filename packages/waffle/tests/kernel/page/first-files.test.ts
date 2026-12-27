@@ -163,29 +163,32 @@ test("a start goes on when others have the lock at each of its steps, and leaves
   first.close()
   const { files, tree, close } = pageOn(volume)
   const others = new LockKeeper(files, KEEPER)
-  let isKept = false
-  const disturb = (): void => {
-    // Some steps only look, and don't wait for the lock.
-    if (isKept) return
+  // Only for as long as `work` takes, because the disk is in this thread too, and waits for the lock without an end.
+  const whileKept = <T>(work: () => T): T => {
     others.take()
-    isKept = true
-    setTimeout(() => {
+    try {
+      return work()
+    } finally {
       others.drop()
-      isKept = false
-    })
+    }
   }
   const [patient, readdir] = [files.patient.bind(files), files.readdir.bind(files)]
+  let refused = 0
   files.patient = (work) => {
-    disturb()
-    return patient(work)
+    let tries = 0
+    return patient(() => {
+      if (tries++ > 0) return work()
+      refused++
+      return whileKept(work)
+    })
   }
   // In TypeScript the directory was opened in the same step.
   files.readdir = (...given) => {
     files.readdir = readdir
-    disturb()
-    return readdir(...given)
+    return whileKept(() => readdir(...given))
   }
   await installImage(files, NEXT)
+  expect(refused).toBeGreaterThan(1)
   expect(files.handles()).toEqual([])
   expectSame(tree(), wantedOf(FIRST, NEXT))
   close()
