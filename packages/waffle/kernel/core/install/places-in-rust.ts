@@ -1,5 +1,5 @@
 /** The files of installed programs, for `Places`. In a step that first looks and then changes something, it changes only what it has seen. */
-import { Errno, type Stat } from "../../core-ts/files/src/store.ts"
+import { StoreErrno as Errno, type StoreStat as Stat } from "../../core.ts"
 import type { Facts } from "../facts-in-rust.ts"
 import type { FilesInRust } from "../files-in-rust.ts"
 import type { ListsInRust, Patient } from "../lists-in-rust.ts"

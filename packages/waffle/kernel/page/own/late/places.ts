@@ -20,7 +20,7 @@ import { nsAt } from "../../../../store/time.ts"
 import type { PageFiles } from "../../page-files.ts"
 import { within } from "../files/paths.ts"
 import { ROOT } from "../files/rights.ts"
-import { Steps } from "../files/steps.ts"
+import { must, Steps } from "../files/steps.ts"
 import { End, Links, type Start, Walk } from "../rooted/walk.ts"
 
 /** The page does other things after so many directories. */
@@ -153,10 +153,15 @@ export class Places {
       )
     if (!known && (await mark()) < 0) return []
     const below = await this.directoriesIn(path)
+    if (!below) {
+      this.marked.delete(key)
+      return []
+    }
     this.marked.set(key, { changed, below })
     return below
   }
-  private async directoriesIn(path: string): Promise<readonly string[]> {
+  /** A directory lost between the look and the open has no children to visit now, but no listing to cache. */
+  private async directoriesIn(path: string): Promise<readonly string[] | undefined> {
     const { files, steps } = this
     const flags = OpenFlag.DIRECTORY | OpenFlag.READ | OpenFlag.NOFOLLOW
     const handle = await steps.attempt(
@@ -164,8 +169,9 @@ export class Places {
       ROOT,
       (rust, acts) => rust.open(path, flags, 0, { acts }),
     )
-    if (handle < 0) return []
-    return steps.using(handle, path, async () => {
+    if (handle === -StoreErrno.NOENT || handle === -StoreErrno.NOTDIR || handle === -StoreErrno.LOOP)
+      return undefined
+    return steps.using(must(handle, path), path, async () => {
       let names: string[] = []
       await steps.step(path, () => {
         names = []
