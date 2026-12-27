@@ -4,9 +4,20 @@
  */
 import type { CoreModules, BytesOf, KernelLayout } from "../core.ts"
 import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
-import { loadModules } from "../../../kernel/core/load.ts"
+import { loadModules, modulesFrom } from "../../../kernel/core/load.ts"
 import type { Areas } from "../../../kernel/core/tables.ts"
 
+/**
+ * For the libraries a compiled module has no members, so the bytes of a file could stand in its place. This is in every engine, and
+ * bytes have another text there. Only types: nothing of it runs, and an app that uses the package doesn't get it.
+ */
+declare global {
+  namespace WebAssembly {
+    interface Module {
+      readonly [Symbol.toStringTag]: "WebAssembly.Module"
+    }
+  }
+}
 export const Core = {
   TYPESCRIPT: "typescript",
   RUST: "rust",
@@ -46,5 +57,7 @@ export async function modulesFor(
   bytesOf: BytesOf,
   at: KernelLayout,
 ): Promise<CoreModules | undefined> {
-  return core === Core.TYPESCRIPT ? undefined : loadModules(buildOf(core, bytesOf), at, AREAS)
+  return core === Core.TYPESCRIPT
+    ? undefined
+    : loadModules(modulesFrom(buildOf(core, bytesOf)), at, AREAS)
 }

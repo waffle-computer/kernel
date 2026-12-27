@@ -94,6 +94,11 @@ impl Moved {
     fn has_begun(&self) -> bool {
         self.bytes > 0 || self.end.is_some()
     }
+    /// A stream step found a datagram socket before moving anything.
+    #[inline(always)]
+    fn needs_datagram(&self) -> bool {
+        self.bytes == 0 && matches!(self.end, Some(Err(failure)) if failure.is(Errno::EPROTOTYPE))
+    }
     /// Nobody can read what the call writes.
     #[inline(always)]
     pub fn is_broken(&self) -> bool {
@@ -230,11 +235,10 @@ pub extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
         },
     );
     // A socket for datagrams says at the first try that it is one.
-    let moved = if moved.has_begun() || tries.has_begun() {
-        moved
+    let moved = if moved.needs_datagram() {
+        messages::read_one(fd, list, total)
     } else {
-        tries.let_go();
-        messages::moved(messages::read_one(fd, pieces, count))
+        moved
     };
     let Some(taken) = taken else {
         return settle(Call::Read, fd, out_there, tries, moved, make);
@@ -495,9 +499,8 @@ pub extern "C" fn fd_write(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
         write_nothing(&mut tries, fd, AT_POSITION, count)
     };
     // A socket for datagrams says at the first try that it is one.
-    if !moved.has_begun() && !tries.has_begun() {
-        tries.let_go();
-        moved = messages::moved(messages::write_one(fd, pieces, count));
+    if moved.needs_datagram() {
+        moved = messages::write_one(fd, list, total);
     }
     if moved.is_broken() {
         // The handler makes calls of its own, and it may jump away.
