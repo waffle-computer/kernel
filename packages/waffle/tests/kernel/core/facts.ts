@@ -534,6 +534,15 @@ const cases: Cases = {
     same(f, looks, "without it", { ...asking, wants: FactsText.LINK })
     f.isWhole(h)
   },
+  "an open link reports its own text without following it"(f) {
+    const h = new Hand(false)
+    const looks = new Looks(h.world)
+    const fd = h.open("/l2", { nofollow: true, flags: Open.PATH })
+    const told = looks.open(h.task.slot, fd, FactsText.LINK)
+    f.equal("the relative target", typeof told === "object" ? told.text : told, "l1")
+    f.equal("close the link", h.world.by.close(h.task, fd), 0)
+    f.isWhole(h)
+  },
   "an open file is told of without a name"(f) {
     const h = new Hand(false)
     h.addProc()
