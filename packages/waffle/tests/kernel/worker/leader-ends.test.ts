@@ -130,14 +130,18 @@ async function atAnyStep<T>(
   expect(step).toBeGreaterThan(5)
   return Array.from(seen)
 }
-testSteps("a Worker is ended at any step of that", async () => {
-  for (const order of LAST)
-    for (const gone of order) {
-      const seen = await atAnyStep(leader, endOf, order, gone, true)
-      // The Worker of the thread that ends the process may be gone before that is written down.
-      expect(seen).toEqual(gone === order[0] ? [KILL, STATUS] : [STATUS])
-    }
-}, ALL_STEPS_HANG_MS)
+testSteps(
+  "a Worker is ended at any step of that",
+  async () => {
+    for (const order of LAST)
+      for (const gone of order) {
+        const seen = await atAnyStep(leader, endOf, order, gone, true)
+        // The Worker of the thread that ends the process may be gone before that is written down.
+        expect(seen).toEqual(gone === order[0] ? [KILL, STATUS] : [STATUS])
+      }
+  },
+  ALL_STEPS_HANG_MS,
+)
 test("a Worker is told to stop, and is gone only when all others have left", async () => {
   for (const order of ORDERS)
     for (const stopped of order.slice(1)) {
