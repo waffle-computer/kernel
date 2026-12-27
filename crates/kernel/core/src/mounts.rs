@@ -37,9 +37,9 @@ pub struct Room {
     pub pages: u32,
     pub own_room: u32,
 }
-/// Mounts a new, empty volume on a directory. The answer is its number. `mode` can have `NAMES_COMPUTED`, for `/proc`, or `OUTSIDE`, for a
-/// folder of the computer, and `pages` is how many its files may fill. When `own_room` is 1, these don't count for what all files in memory may have together. The path is
-/// on the stage, and begins at the root.
+/// Mounts a new, empty volume on a directory. The answer is its number. `mode` can have `NAMES_COMPUTED`, for `/proc`, or `OUTSIDE`, for
+/// a folder of the computer, and `pages` is how many its files may fill. When `own_room` is 1, these don't count for what all files in
+/// memory may have together. The path is on the stage, and begins at the root.
 #[unsafe(no_mangle)]
 pub extern "C" fn mount(caller: u32, mode: u32, pages: u32, own_room: u32, bytes: u32) -> Answer {
     let (me, mut outside) = begin(caller);
