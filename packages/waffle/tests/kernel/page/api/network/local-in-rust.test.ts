@@ -3,8 +3,9 @@ import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { Errno as Code } from "../../../../../kernel/core.ts"
 import { LocalListeners } from "../../../../../kernel/page/api/network/local.ts"
 import { Directories } from "../../../../../kernel/page/own/directories.ts"
+import { SocketFileInRust } from "../../../../../kernel/page/own/network/socket-file-in-rust.ts"
 import type { RuntimeLocalListener } from "../../../../../kernel/page/types/network.ts"
-import { Outside } from "../../../../../kernel/sockets/outside.ts"
+import { type Connection, Outside } from "../../../../../kernel/sockets/outside.ts"
 import { NetErrno, USER } from "../../../core.ts"
 import { isInRust } from "../../../core/files.ts"
 import { chooseForFile } from "../../../scene.ts"
@@ -40,7 +41,9 @@ async function world() {
     local.listen({ directory, name: "service", credentials })
   /** What TypeScript has done for the page since. */
   const made = (): readonly unknown[] => inTypeScript.made().concat(changes.mock.calls.map(String))
-  return { directories, listen, made, outside, system }
+  const place = { directory, name: "service", uid: 0, gid: 0 }
+  const file = () => SocketFileInRust.at(files, files.inRust!, directories, place)
+  return { directories, file, listen, made, outside, system }
 }
 
 testInRust("a service comes and goes, and TypeScript changes nothing", async () => {
@@ -68,4 +71,24 @@ testInRust("what somebody has put in the place of the file stays", async () => {
   expect(system.write(PATH, Uint8Array.of(1))).toBe(1)
   await listener.close()
   expect(system.stat(PATH)).toMatchObject({ size: 1 })
+})
+
+testInRust("a socket that was closed gives its name to no other", async () => {
+  const { file, outside, system } = await world()
+  const own = await file()
+  let said: unknown
+  /** The next socket has the descriptor of the closed one. */
+  const besideClosed = async (closed: Connection): Promise<void> => {
+    await closed.close()
+    const naming = async (next: Connection): Promise<void> => {
+      expect(next.fd).toBe(closed.fd)
+      said = await own.give(outside, closed).catch(String)
+    }
+    // It has no name then, so it can't listen.
+    await outside.listenAt(1, naming).catch(() => {})
+  }
+  await outside.listenAt(1, besideClosed).catch(() => {})
+  expect(said).toBe(`Error: errno ${Code.BADF}`)
+  expect(system.stat(PATH)).toBeLessThan(0)
+  await own.remove()
 })
