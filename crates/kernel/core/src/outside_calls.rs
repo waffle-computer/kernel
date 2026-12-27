@@ -52,6 +52,11 @@ pub extern "C" fn outside_open(caller: u32, fd: i32) -> Answer {
         Ok(me.descriptor(fd).ok_or(Errno::EBADF)?.file())
     })
 }
+/// The same for the open file in this row.
+#[unsafe(no_mangle)]
+pub extern "C" fn outside_row(caller: u32, file: u32) -> Answer {
+    tell_open(caller, |_| Ok(FileId::at(file)))
+}
 /// The same for the directory that the process works in.
 #[unsafe(no_mangle)]
 pub extern "C" fn outside_cwd(caller: u32) -> Answer {

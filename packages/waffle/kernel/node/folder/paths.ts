@@ -2,25 +2,23 @@
  * Paths of programs that lead into the folder. The kernel follows each path first, in its own files, and says where it can't go on.
  * From there this goes on in the folder. A link or `..` can lead out again, and then the kernel gets the rest.
  */
-import { ELOOP, ENOENT, ENOTSUP } from "../../abi/wire.ts"
-import { type CombinedCalls, F, FROM_ELSEWHERE, Kind, OUTSIDE } from "../../core.ts"
+import { ELOOP, ENOENT } from "../../abi/wire.ts"
+import { NO_TICKET } from "../../core/shared-numbers.ts"
+import { Arrived, type Core, type Where } from "./core.ts"
 import type { Mounted, OpenFiles } from "./open-files.ts"
 import { type Caller, May } from "./rights.ts"
-import { callerOf } from "./rows.ts"
 import { type Entry, MOST_LINKS, Walk } from "./walk.ts"
 
 /** What a path has led to. It is open only as long as the call that asked for it runs. */
-export interface Found {
+export interface Found extends Where {
   readonly end: Entry
   /** It knows the directory of the last name. */
   readonly walk: Walk
   readonly mounted: Mounted
-  readonly caller: Caller
-  /** The kernel's directory that stands for the folder. */
-  readonly directory: number
 }
 /** A place in the folder where nothing is, by the last name of a path. The rest of it exists. */
-export interface Gap extends Pick<Found, "mounted" | "caller" | "directory"> {
+export interface Gap extends Where {
+  readonly mounted: Mounted
   readonly over: Entry
   readonly name: string
   /** Whether the path says that a directory is meant. */
@@ -35,23 +33,25 @@ export interface Inside<Result> {
   readonly absent?: (gap: Gap) => Result | number
 }
 /** The path goes on in the kernel's files. */
-class Onward {
+export class Left {
   constructor(
-    readonly path: string,
+    /** At the root, or without a slash in front at the directory above the folder. */
+    readonly rest: string,
+    /** So many links have led it here since it came into the folder. */
     readonly links: number,
   ) {}
 }
-export const NO_TICKET = -1
+const SLASH = "/"
 
 export class Paths {
   constructor(
-    private readonly calls: CombinedCalls,
-    private readonly open: OpenFiles,
+    readonly open: OpenFiles,
+    readonly core: Core,
   ) {}
 
   /**
-   * Makes a call with a path. `ask` lets the kernel try, first with the path as the program has given it. When that comes out of the
-   * folder again, the kernel gets an absolute one. `slot` is the process that makes the call.
+   * Makes a call with a path that `ask` lets the kernel follow, first as the program has given it. When that comes out of the folder
+   * again, the kernel gets an absolute one.
    */
   through<Result>(
     slot: number,
@@ -62,46 +62,37 @@ export class Paths {
     let next = path
     let links = 0
     for (;;) {
-      const result = this.leading(() => ask(next))
-      if (result !== OUTSIDE) return result
-      const went = this.open.inFolder((mounted) => this.goOn(mounted, slot, inside))
+      const at = this.core.follow(slot, () => ask(next))
+      if (!(at instanceof Arrived)) return at
+      const went = this.goOn(at, inside)
       // It was unmounted in this moment, so the kernel has something else there now.
       if (went === undefined) continue
-      if (!(went instanceof Onward)) return went
-      next = went.path
+      if (!(went instanceof Left)) return went
+      const onward = this.pathAfter(at.where, went)
+      if (typeof onward === "number") return onward
+      next = onward
       // To leave the folder counts as much as a link. Otherwise a path could go in and out for ever.
       links += went.links + 1
       if (links > MOST_LINKS) return -ELOOP
     }
   }
-  /** What the kernel answers, and always `OUTSIDE` when a path leads into the folder. Whole calls hide that from programs. */
-  leading<Result>(ask: () => Result | number): Result | number {
-    const { outside } = this.calls.files.paths
-    outside.directory = 0
-    const result = ask()
-    return outside.directory !== 0 && result === -ENOTSUP ? OUTSIDE : result
+  private pathAfter(where: Where, { rest }: Left): string | number {
+    if (rest.startsWith(SLASH)) return rest
+    const mount = this.core.pathOf(where)
+    if (typeof mount === "number") return mount
+    return mount.slice(0, mount.lastIndexOf(SLASH) + 1) + rest
   }
-  private goOn<Result>(
-    mounted: Mounted,
-    slot: number,
-    inside: Inside<Result>,
-  ): Result | Onward | number {
-    const { kernel, files } = this.calls
-    // What follows may look up other paths.
-    const { directory, from, rest } = { ...files.paths.outside }
-    const caller = callerOf(kernel, slot)
-    const walk = (start: Entry): Result | Onward | number =>
-      this.walk({ mounted, caller, directory }, start, rest, inside)
-    if (from !== FROM_ELSEWHERE)
-      return this.open.withFile(this.ticketOf(from), (file) => walk(file)) ?? -ENOENT
-    const top = this.topOf(mounted, caller)
-    return typeof top === "number" ? top : walk(top)
-  }
-  /** What the kernel has noted for a file of the folder. For all others, and for the errno of a call that wanted one, it is -1. */
-  ticketOf(file: number): number {
-    const { kernel } = this.calls
-    if (file < 0 || kernel.fileWord(file, F.Kind) !== (Kind.FOLDER as number)) return NO_TICKET
-    return kernel.fileWord(file, F.Aux)
+
+  /** Goes on with a path where it has come into the folder. Undefined when that isn't mounted any more. */
+  goOn<Result>(at: Arrived, inside: Inside<Result>): Result | Left | number | undefined {
+    return this.open.inFolder((mounted) => {
+      const { where, from, rest } = at
+      const walk = (start: Entry): Result | Left | number =>
+        this.walk(where, mounted, start, rest, inside)
+      if (from !== NO_TICKET) return this.open.withFile(from, walk) ?? -ENOENT
+      const top = this.topOf(mounted, where.caller)
+      return typeof top === "number" ? top : walk(top)
+    })
   }
   /** The mode of the folder itself may have changed since it was mounted, and matters only when nobody but us looks at it. */
   private topOf({ folder, rights }: Mounted, caller: Caller): Entry | number {
@@ -110,36 +101,31 @@ export class Paths {
     return typeof seen === "number" ? seen : { file: top, seen, isShut: false }
   }
   private walk<Result>(
-    where: Pick<Found, "mounted" | "caller" | "directory">,
+    where: Where,
+    mounted: Mounted,
     start: Entry,
     rest: string,
     { follow, found, absent }: Inside<Result>,
-  ): Result | Onward | number {
+  ): Result | Left | number {
     const { computer } = this.open
-    const { mounted, caller, directory } = where
     const walk = new Walk(computer, mounted.folder, start, (seen) =>
-      mounted.rights.may(seen, caller, May.SEARCH),
+      mounted.rights.may(seen, where.caller, May.SEARCH),
     )
     try {
       const end = walk.to(rest, follow)
       if (typeof end === "number") {
         const over = absent && end === -ENOENT ? walk.gap : undefined
         const { name, hasSlash } = walk
-        return absent && over ? absent({ ...where, over, name, hasSlash }) : end
+        return absent && over ? absent({ ...where, mounted, over, name, hasSlash }) : end
       }
-      if ("out" in end) return this.goOut(directory, end.out, walk.links)
-      if (end.file !== mounted.folder.top) return found({ ...where, end, walk })
+      if ("out" in end) return new Left(end.out, walk.links)
+      if (end.file !== mounted.folder.top) return found({ ...where, mounted, end, walk })
       const seen = computer.look(end.file)
-      return typeof seen === "number" ? seen : found({ ...where, end: { ...end, seen }, walk })
+      return typeof seen === "number"
+        ? seen
+        : found({ ...where, mounted, end: { ...end, seen }, walk })
     } finally {
       walk.close()
     }
-  }
-  /** The rest of a path that has left the folder begins at the root, or at the directory above the mount. */
-  private goOut(directory: number, rest: string, links: number): Onward | number {
-    if (rest.startsWith("/")) return new Onward(rest, links)
-    const { files } = this.calls
-    const above = files.pathOf(files.paths.above(directory))
-    return typeof above === "number" ? above : new Onward(`${above}/${rest}`, links)
   }
 }

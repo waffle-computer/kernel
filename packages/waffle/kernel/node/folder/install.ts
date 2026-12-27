@@ -1,15 +1,15 @@
 /** Adds the folder to the kernel. The page and each thread have the same tables, and only threads make calls for programs. */
+import type { CombinedCalls, Kernel } from "../../core.ts"
 import type { Feature } from "../../feature.ts"
-import { type Kernel, Kind } from "../../core.ts"
-import { addChanges } from "./changes.ts"
+import type { ProgramsElsewhere } from "../../worker/program-file.ts"
 import type { Computer } from "./computer.ts"
-import { addFiles, kindFor } from "./files.ts"
-import { LastNames } from "./last-names.ts"
-import { addNames } from "./names.ts"
+import { CoreInRust } from "./in-rust/core.ts"
+import { addCalls as addCallsInRust } from "./in-rust/install.ts"
+import { CoreInTypeScript } from "./in-typescript/core.ts"
+import { addCalls, addTables } from "./in-typescript/install.ts"
 import { OpenFiles, type Shared } from "./open-files.ts"
-import { addOpening } from "./opening.ts"
 import { Paths } from "./paths.ts"
-import { addWriting } from "./written.ts"
+import { programsBy } from "./programs.ts"
 
 const known = new WeakMap<Kernel, OpenFiles>()
 /** The folder as the page or this thread has it. */
@@ -22,13 +22,7 @@ const tablesWith =
     known.set(kernel, open)
     // The core in Rust says it after the lock, and the one in TypeScript under it.
     kernel.onClosedInFolder = (ticket) => open.close(ticket)
-    kernel.types[Kind.FOLDER] = kindFor(kernel, open)
-    const { mutex } = kernel
-    const before = mutex.onDropped
-    mutex.onDropped = () => {
-      before?.()
-      open.closeNow()
-    }
+    addTables(kernel, open)
   }
 const notYet = (): never => {
   throw new Error("no folder of the computer was mounted")
@@ -39,13 +33,15 @@ export const folderOnPage: Feature = { tables: tablesWith(notYet) }
 export const folderInThread = (find: () => Shared, computer?: Computer): Feature => ({
   tables: tablesWith(find, computer),
   calls(calls) {
+    const { core } = calls.kernel
     const open = folderOf(calls.kernel)
-    const paths = new Paths(calls, open)
-    const names = new LastNames(calls, paths)
-    addNames(calls, paths, open)
-    addOpening(calls, paths, open)
-    addFiles(calls, paths, open)
-    addWriting(calls, paths, open)
-    addChanges(calls, paths, names, open)
+    if (core) addCallsInRust(core, open)
+    addCalls(calls, open)
   },
 })
+/** Programs in the folder, for whoever starts them. */
+export function programsIn(calls: CombinedCalls): ProgramsElsewhere {
+  const { core } = calls.kernel
+  const asked = core ? new CoreInRust(core) : new CoreInTypeScript(calls)
+  return programsBy(new Paths(folderOf(calls.kernel), asked))
+}

@@ -4,7 +4,13 @@
  */
 import { FT_DIR } from "../../../kernel/abi/wire.ts"
 import { Making } from "../../../kernel/core/making.ts"
-import { handleOf, isUntold, KIND, lockOf, note } from "../../../kernel/node/folder/rows.ts"
+import {
+  handleOf,
+  isUntold,
+  KIND,
+  lockOf,
+  note,
+} from "../../../kernel/node/folder/in-typescript/rows.ts"
 import {
   Access,
   F,
@@ -87,7 +93,7 @@ export const PARENTS: readonly PathCase[] = [
 /** The files of the computer that a test has told of being closed, by their tickets. Whoever looks at it empties it before. */
 export const told: number[] = []
 /**
- * The kind of open files that whoever knows the folder adds, as `kindFor` in `kernel/node/folder/files.ts` does. Its handle is one of the
+ * The kind of open files that whoever knows the folder adds, as `kindFor` in `kernel/node/folder/in-typescript/file-calls.ts` does. Its handle is one of the
  * folder itself, so nobody can unmount it. `closed` hears of each file that nobody has any more.
  */
 export function addKind(

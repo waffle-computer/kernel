@@ -192,7 +192,7 @@ export {
   Time,
   newStat,
 } from "./core-ts/files/src/store.ts"
-export type { Around, Beside, CoreModules, RustCore } from "./core/core.ts"
+export type { Around, Beside, CoreModules, Joined, RustCore } from "./core/core.ts"
 export { coreFrom, LaneCore } from "./core/core-from.ts"
 export { type BytesOf, type CoreSource, wordsOf } from "./core/source.ts"
 export type { PageInRust } from "./core/page-in-rust.ts"

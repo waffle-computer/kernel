@@ -4,7 +4,7 @@ import type { Computer } from "../../../../../../kernel/node/folder/computer.ts"
 import { Folders } from "../../../../../../kernel/node/folder/folders.ts"
 import type { ForThreads } from "../../../../../../kernel/node/folder/for-threads.ts"
 import { folderInThread, folderOnPage } from "../../../../../../kernel/node/folder/install.ts"
-import { programsIn } from "../../../../../../kernel/node/folder/programs.ts"
+import { programsIn } from "../../../../../../kernel/node/folder/install.ts"
 import {
   type MountedAs,
   Table,

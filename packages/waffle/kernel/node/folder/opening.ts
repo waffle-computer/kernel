@@ -9,38 +9,28 @@ import {
   EROFS,
   ENOENT,
   FdFlag,
-  FT_DIR,
   FT_FILE,
   Open,
 } from "../../abi/wire.ts"
-import {
-  type CombinedCalls,
-  FD_CLOEXEC,
-  FILE_ACCESS,
-  FILE_FLAGS,
-  FILE_PATH_ONLY,
-  NONE,
-  P,
-} from "../../core.ts"
+import { FILE_ACCESS, FILE_FLAGS, FILE_PATH_ONLY, NONE } from "../../core.ts"
 import { makeExact } from "./attributes.ts"
-import { For, Type, typeOf } from "./computer.ts"
+import { type Computer, For, Type, typeOf } from "./computer.ts"
+import type { Core, Wanted, Where } from "./core.ts"
 import { mayUse } from "./names.ts"
 import type { Giving, OpenFiles } from "./open-files.ts"
-import type { Found, Gap, Paths } from "./paths.ts"
+import type { Found, Gap, Inside } from "./paths.ts"
 import { May } from "./rights.ts"
-import { handleFor, KIND, note, noteNumber } from "./rows.ts"
 import { shownType } from "./stat.ts"
 import type { Opened } from "./table.ts"
 import type { Entry } from "./walk.ts"
 import { flagsFor } from "./written.ts"
 
 /** What a program has asked for. */
-interface Order {
+export interface Order {
   readonly oflags: number
   readonly access: number
   readonly fdflags: number
-  readonly fdBits: number
-  /** Of a new file. */
+  /** Of a new file, before the process's mask takes anything from it. */
   readonly mode: number
 }
 /** With `O_PATH`, only these of the other flags mean anything. */
@@ -52,57 +42,51 @@ const OF_NEW = 0o777
 const TRIES = 100
 const has = (flags: number, some: number): boolean => (flags & some) !== 0
 
-export function addOpening(calls: CombinedCalls, paths: Paths, open: OpenFiles): void {
-  const { computer } = open
-  const openIn = calls.openIn.bind(calls)
-  calls.openIn = (p, dir, path, follow, oflags, access, fdflags, mode, fdBits = 0) => {
-    const isNew = has(oflags, Open.CREAT) && !has(oflags, Open.PATH)
-    const order = (): Order => {
-      const exact = mode & ~calls.kernel.proc(p.home, P.Umask) & OF_NEW
-      return orderOf({ oflags, access, fdflags, fdBits, mode: exact })
-    }
-    const once = (): number =>
-      paths.through(
-        p.home,
-        path,
-        (next) => openIn(p, dir, next, follow, oflags, access, fdflags, mode, fdBits),
-        {
-          // Nobody can make a file through a link that somebody else has put there.
-          follow: follow && (oflags & NEW) !== NEW,
-          found: (found) => opened(found, order(), p.home),
-          absent: (gap) => (isNew ? made(gap, order(), p.home) : -ENOENT),
-        },
-      )
-    if (!isNew || has(oflags, Open.EXCL)) return once()
-    // There was nothing, and when the file should be made there was. So it is looked for again.
-    let result = once()
-    for (let tries = 1; result === -EEXIST && tries < TRIES; tries++) result = once()
-    return result
+/** How paths go on for calls that open what they lead to. */
+export class Opening {
+  constructor(
+    private readonly open: OpenFiles,
+    private readonly core: Core,
+  ) {}
+  private get computer(): Computer {
+    return this.open.computer
   }
-  const enter = calls.enter.bind(calls)
-  calls.enter = (slot, dir, path) =>
-    paths.through(slot, path, (next) => enter(slot, dir, next), {
-      follow: true,
-      found: (found) => {
-        const { end, directory } = found
-        if (typeOf(end.seen) !== Type.DIRECTORY) return -ENOTDIR
-        const errno = mayUse(computer, found, May.SEARCH)
-        if (errno !== 0) return errno
-        const from = (): number => computer.openAgain(end.file)
-        return open.open(from, end.seen, (ticket) => work(slot, directory, ticket), end.isShut)
-      },
-    })
 
-  function opened({ end, mounted, caller, directory }: Found, order: Order, home: number): number {
-    const errno =
-      refusal(end, mounted.as.readOnly, order) ||
-      mayUse(computer, { end, mounted, caller }, bitsOf(order))
+  /** For `open`. */
+  file(asked: Order, follow: boolean): Inside<number> {
+    const order = orderOf(asked)
+    const { oflags } = order
+    return {
+      // Nobody can make a file through a link that somebody else has put there.
+      follow: follow && (oflags & NEW) !== NEW,
+      found: (found) => this.opened(found, order),
+      absent: (gap) => (has(oflags, Open.CREAT) ? this.made(gap, order) : -ENOENT),
+    }
+  }
+  /** For `chdir`. */
+  readonly directory: Inside<number> = {
+    follow: true,
+    found: (found) => {
+      if (typeOf(found.end.seen) !== Type.DIRECTORY) return -ENOTDIR
+      return mayUse(this.computer, found, May.SEARCH) || this.workIn(found, found.end)
+    },
+  }
+  /** The process of this call works in `end` from now on. */
+  workIn(where: Where, { file, seen, isShut }: Entry): number {
+    const from = (): number => this.computer.openAgain(file)
+    return this.open.open(from, seen, (ticket) => this.core.workIn(where, ticket), isShut)
+  }
+
+  private opened(found: Found, order: Order): number {
+    const { computer } = this
+    const { end, mounted } = found
+    const errno = refusal(end, mounted.as.readOnly, order) || mayUse(computer, found, bitsOf(order))
     if (errno !== 0) return errno
     const { access, fdflags, oflags } = order
     const isEmptied = has(oflags, Open.TRUNC)
     const isNameOnly = end.isShut === true || (access === 0 && !isEmptied)
-    return open.openFor({
-      ...given(home, directory, shownType(end.seen), order),
+    return this.open.openFor({
+      ...this.given(found, shownType(end.seen), order),
       open() {
         const file = isNameOnly
           ? computer.openAgain(end.file)
@@ -112,13 +96,15 @@ export function addOpening(calls: CombinedCalls, paths: Paths, open: OpenFiles):
     })
   }
   /** Makes a file that is not there, and opens it. The one who makes it may use it as he has asked, whatever its mode says. */
-  function made(gap: Gap, order: Order, home: number): number {
-    const { over, name, hasSlash, mounted, caller, directory } = gap
+  private made(gap: Gap, order: Order): number {
+    const { computer } = this
+    const { over, name, hasSlash, mounted, caller, umask } = gap
     if (hasSlash) return -EISDIR
     if (mounted.as.readOnly) return -EROFS
     const errno = mounted.rights.refusesNew(over.seen, caller)
     if (errno !== 0) return errno
-    const { access, fdflags, mode } = order
+    const { access, fdflags } = order
+    const mode = order.mode & ~umask & OF_NEW
     function create(): Opened | number {
       const file = computer.create(over.file, name, flagsFor(access, fdflags), mode)
       if (file < 0) return file
@@ -130,50 +116,39 @@ export function addOpening(calls: CombinedCalls, paths: Paths, open: OpenFiles):
       makeExact(computer, file, seen, mode)
       return { file, seen, isShut: false, isAppending: isAppending(fdflags) }
     }
-    return open.openFor({ ...given(home, directory, FT_FILE, order), open: create })
+    return this.open.openFor({ ...this.given(gap, FT_FILE, order), open: create })
   }
   /** How the process gets a descriptor for a file that is about to be opened. */
-  function given(
-    home: number,
-    directory: number,
-    type: number,
-    order: Order,
-  ): Omit<Giving, "open"> {
-    const { files, kernel } = calls
+  private given(where: Where, type: number, order: Order): Omit<Giving, "open"> {
+    const { core } = this
+    const { slot } = where
+    const closesWithExec = has(order.oflags, Open.CLOEXEC)
+    const wanted: Wanted = { type, flags: fileFlagsOf(order), closesWithExec }
     let file = NONE
     return {
       give(ticket) {
-        files.begin()
-        const handle = handleFor(calls, home, directory)
-        if (handle < 0) return files.abort(handle)
-        file = kernel.newFile(KIND, handle, fileFlagsOf(order), home)
-        note(calls, file, { ticket, type })
-        const fdBits = order.fdBits | (has(order.oflags, Open.CLOEXEC) ? FD_CLOEXEC : 0)
-        const fd = kernel.bind(home, 0, file, fdBits)
-        if (fd < 0) return files.abort(fd)
-        files.end()
-        return fd
+        const reserved = core.reserve(where, ticket, wanted)
+        if (typeof reserved === "number") return reserved
+        file = reserved.file
+        return reserved.fd
       },
-      isOpen: (ticket, number) => noteNumber(calls, file, ticket, number),
-      takeBack: (fd, ticket) => takeBack(home, fd, ticket),
+      isOpen: (ticket, number) => core.opened(slot, file, ticket, number),
+      takeBack: (fd, ticket) => core.takeBack(slot, fd, ticket),
     }
   }
-  /** The file was not opened after all. Another thread can have closed the descriptor already, and have something else there. */
-  function takeBack(home: number, fd: number, ticket: number): void {
-    const { kernel } = calls
-    if (paths.ticketOf(kernel.file(home, fd)) === ticket) kernel.close(home, fd)
-  }
-  /** From now on the process works there. */
-  function work(slot: number, directory: number, ticket: number): number {
-    const { files, kernel } = calls
-    files.begin()
-    const handle = handleFor(calls, slot, directory)
-    if (handle < 0) return files.abort(handle)
-    const file = kernel.freeFile(slot)
-    kernel.workIn(slot, file, handle)
-    note(calls, file, { ticket, type: FT_DIR })
-    return files.end()
-  }
+}
+/**
+ * Opens a file with `once`, which says `EEXIST` when there was none and somebody has made it before this call could. Then it is looked
+ * for again, unless the program wants to hear that.
+ */
+export function openOften<Result>(
+  { oflags }: Pick<Order, "oflags">,
+  once: () => Result | number,
+): Result | number {
+  let result = once()
+  if (has(oflags, Open.EXCL)) return result
+  for (let tries = 1; result === -EEXIST && tries < TRIES; tries++) result = once()
+  return result
 }
 const isAppending = (fdflags: number): boolean => has(fdflags, FdFlag.APPEND)
 
