@@ -1,79 +1,56 @@
-import { ThreadProperty } from "../../engine.ts"
 import { fault } from "../../lock/changes.ts"
 import { Source } from "../changes.ts"
-import { FamilyProperty as Rule } from "./properties.ts"
+import { Fault } from "./mistakes.ts"
 
 const { KERNEL, FAST } = Source
 export const faults = [
+  fault(...Fault.REPEAT, KERNEL, "    if (!keep) this.set(row + P.News, ChildNews.NONE)\n", ""),
+  fault(...Fault.NEWS, Source.JOBS, "  kernel.sendLocked(parent, Signal.CHLD)\n", ""),
   fault(
-    "parent-never-woken",
-    ThreadProperty.PROGRESS,
+    ...Fault.ADOPT,
     KERNEL,
-    "    this.wakeThreads(parent)\n",
+    "      if (words[at + P.State] === ProcState.Zombie) this.tellParentOfEnd(other)\n",
     "",
   ),
+  fault(...Fault.RESUME, Source.JOBS, "  kernel.wakeThreads(slot)\n", ""),
+  fault(...Fault.WAKE, KERNEL, "    this.wakeThreads(parent)\n", ""),
+  fault(...Fault.STATUS, KERNEL, "      out[1] = words[row + P.Status]!\n", "      out[1] = 0\n"),
+  fault(...Fault.COLLECT, KERNEL, "      if (keep) return 0\n", "      return 0\n"),
   fault(
-    "wrong-child-status",
-    Rule.STATUS,
-    KERNEL,
-    "      out[1] = words[row + P.Status]!\n",
-    "      out[1] = 0\n",
-  ),
-  fault(
-    "wait-keeps-a-collected-child",
-    Rule.WAIT,
-    KERNEL,
-    "      if (keep) return 0\n",
-    "      return 0\n",
-  ),
-  fault(
-    "wait-ignores-the-pid",
-    Rule.WAIT,
+    ...Fault.PID,
     KERNEL,
     "      if (which === WaitFor.Pid && words[row + P.Pid] !== id) continue\n",
     "",
   ),
-  // Like the known empty answer, but even a child whose exit was discarded still counts.
   fault(
-    "ignored-child-still-waitable",
-    Rule.WAIT,
+    ...Fault.IGNORE,
     KERNEL,
-    "    if (children === 0) return -Errno.CHILD\n",
-    "    if (children === 0) return !hang && events === WaitEvent.Stopped ? 0 : -Errno.CHILD\n",
+    "(words[parentRow + P.Ignored]! & bitOf(Signal.CHLD)) !== 0",
+    "false",
   ),
   fault(
-    "blocked-process-signal-dropped",
-    Rule.SIGNAL,
+    ...Fault.BLOCKED,
     KERNEL,
     "    if (dropped && !blocked) return\n",
     "    if (dropped || blocked) return\n",
   ),
+  fault(...Fault.EXIT, KERNEL, "    this.sendLocked(parent, Signal.CHLD)\n", ""),
   fault(
-    "exit-without-sigchld",
-    Rule.NEWS,
-    KERNEL,
-    "    this.sendLocked(parent, Signal.CHLD)\n",
-    "",
-  ),
-  fault(
-    "last-thread-blocks-an-earlier-signal",
-    Rule.FIRST,
+    ...Fault.FIRST,
     FAST,
     "    const heldBack = next & blocked\n",
     "    const heldBack = slot === home ? next & blocked : next\n",
   ),
   fault(
-    "signal-stays-with-a-thread-that-leaves",
-    ThreadProperty.PROGRESS,
+    ...Fault.LEAVE,
     KERNEL,
     "    if (this.words[rowOf(home) + P.Shared]! & held) this.wakeThreads(home)\n",
     "",
   ),
-  fault("continued-child-reported-as-exited", Rule.RESUME, KERNEL, " : CONTINUED\n", " : 0\n"),
+  fault(...Fault.CONTINUE, KERNEL, " : CONTINUED\n", " : 0\n"),
   // A child that ends between the answer and this look wakes nobody.
   fault(
-    "looks-at-its-wake-word-after-the-answer",
-    ThreadProperty.PROGRESS,
+    ...Fault.SLEEP,
     KERNEL,
     "    if (!waited) return this.change(this, this.waitLocked, slot, which, id, hang, out, keep, events)\n",
     `    if (!waited) {
@@ -84,11 +61,10 @@ export const faults = [
   ),
   // When the Worker ends in the same change, all but this is undone, and nobody tells the parent.
   fault(
-    "over-without-a-note",
-    Rule.NEWS,
+    ...Fault.NOTE,
     KERNEL,
     "      this.set(row + P.State, ProcState.Zombie)\n",
     "      words[row + P.State] = ProcState.Zombie\n",
   ),
-  fault("exit-keeps-its-memory", Rule.LEFT, KERNEL, "    this.freeMemoryOf(slot)\n", ""),
+  fault(...Fault.MEMORY, KERNEL, "    this.freeMemoryOf(slot)\n", ""),
 ]

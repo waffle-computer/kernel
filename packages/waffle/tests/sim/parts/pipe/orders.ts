@@ -93,24 +93,24 @@ class Growing extends LockOrders<PipePlan> {
   }
 }
 
-/** Both readers read twice, and the second one is the page. All that is written fits into a block. */
+/** Both readers read twice, and the second one is the page or a program. All that is written fits into a block. */
 const copying: PipePlan = {
   ...planFor([65_536]),
   reads: [1000, 20_000],
   leavesAfter: 2,
   pageReads: true,
 }
-const [OTHER, PAGE] = [readerOf(copying, 0), readerOf(copying, 1)] as const
+const [OTHER, COPIES] = [readerOf(copying, 0), readerOf(copying, 1)] as const
 const OTHER_MS = 3
-/** The page stands still before one access of its first read after the other, and somebody else reads there meanwhile. */
+/** The second one stands still before one access of its first read after the other, and somebody else reads there meanwhile. */
 class Overtaking extends LockOrders<PipePlan> {
   *all(): Generator<Case<PipePlan>> {
     this.look([])
     const isLate: Pause = [OTHER, this.accessesOf(OTHER)[0]!.own, OTHER_MS]
     this.look([], { pauses: [isLate] })
-    const read = this.noted(PAGE, N.GOT)!
-    for (const { own, step } of this.accessesOf(PAGE))
-      if (step <= read.step) yield this.caseWith([], { pauses: [isLate, [PAGE, own, READER_MS]] })
+    const read = this.noted(COPIES, N.GOT)!
+    for (const { own, step } of this.accessesOf(COPIES))
+      if (step <= read.step) yield this.caseWith([], { pauses: [isLate, [COPIES, own, READER_MS]] })
   }
 }
 
@@ -153,7 +153,7 @@ export const pipeSearchesOf = (suite: ThreadSuite<PipePlan>) => ({
     new Growing(runner, suite, lending, BORROWER).all(),
   ),
 })
-/** Only for the core in Rust: an empty pipe begins anew there, and the page copies long pieces without the lock. */
+/** Only for the core in Rust: an empty pipe begins anew there, and long pieces are copied without the lock. */
 export const pipeSearchesOfRust = (suite: ThreadSuite<PipePlan>) => ({
   // The writer comes when somebody has read the byte before its bytes.
   "every-end-of-a-new-beginning": everyEndOf(suite, {
@@ -165,6 +165,9 @@ export const pipeSearchesOfRust = (suite: ThreadSuite<PipePlan>) => ({
   }),
   "every-stop-of-a-read-in-place": searchOf(suite, [OVERTAKEN], (runner) =>
     new Overtaking(runner, suite, copying, LONG).all(),
+  ),
+  "every-stop-of-a-long-read-of-a-program": searchOf(suite, [OVERTAKEN], (runner) =>
+    new Overtaking(runner, suite, { ...copying, pageReads: false }, LONG).all(),
   ),
 })
 export const pipeSearches = pipeSearchesOf(pipe)

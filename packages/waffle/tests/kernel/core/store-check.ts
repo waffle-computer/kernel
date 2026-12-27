@@ -134,6 +134,7 @@ const FILLS: Reasons = {
   "pages::take_page": "a hint for the disk Worker, on a page that no file names yet",
   "disk::cache::let_go": "the same hint",
   "disk::cache::pages_arrived": "the same",
+  "disk::aside::aside_arrived": "the same",
   "inodes::take": "a time that nobody may get again, even if the change is undone",
   "held_pages::add": "the row of a page that no file has",
   "held_pages::take_again": "which file had a page that no file has now",
