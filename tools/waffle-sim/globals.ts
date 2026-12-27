@@ -7,6 +7,7 @@ import {
   type GlobalName,
   type SimulatedName,
 } from "./allowlist.ts"
+import { decodeBase64, SimAbortController } from "./engine-errors.ts"
 import type { ActorHost } from "./host.ts"
 import { SimMessageEvent, SimMessagePort, structuredCloneFor, type Channels } from "./ports.ts"
 import type { ProgramGlobals } from "./program.ts"
@@ -151,6 +152,7 @@ export function globalsFor(
 ): ProgramGlobals {
   const timers = new Timers(actor)
   const simulated: Omit<Record<SimulatedName, unknown>, "globalThis"> = {
+    AbortController: SimAbortController,
     AbortSignal: timers.abortSignal(),
     Atomics: shared.waiters.atomicsFor(actor),
     Date: dateFor(actor),
@@ -168,6 +170,7 @@ export function globalsFor(
     URL: urlConstructor(),
     WeakRef: StrongRef,
     WebAssembly: webAssembly(),
+    atob: decodeBase64,
     clearInterval: timers.clear,
     clearTimeout: timers.clear,
     console: consoleFor(actor),

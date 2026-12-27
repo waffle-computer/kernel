@@ -59,10 +59,6 @@ export function engineError(): unknown {
   return (undefined as unknown as { readonly field: unknown }).field
 }
 
-export function refusedClone(): unknown {
-  return structuredClone(Promise.resolve())
-}
-
 export function logError(): void {
   console.error("Not sent:", new TypeError("no name"))
 }

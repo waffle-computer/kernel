@@ -11,6 +11,7 @@ import type { Suite } from "../suite.ts"
 import { parseTrace } from "../trace.ts"
 import { runInWorker } from "../worker-process.ts"
 import type { World } from "../world.ts"
+import { refusals } from "./suites/refusals.ts"
 import { tally } from "./suites/tally.ts"
 
 const MAIN = join(import.meta.dir, "suites", "main.ts")
@@ -33,6 +34,13 @@ test("three fresh processes and any number of shares give the same bytes", async
   expect(again.runs).toEqual(once.runs)
   expect(shared.runs).toEqual(once.runs)
   expect(new Set([once.hash, again.hash, shared.hash]).size).toBe(1)
+})
+
+test("errors that a program writes down or sends are the same in each process", async () => {
+  const once = () => campaign({ suite: refusals as Suite, seeds: [1n] })
+  const [first, second] = await Promise.all([once(), once()])
+  expect(first.problems).toEqual([])
+  expect(second.runs).toEqual(first.runs)
 })
 
 test("a seed's trace does not depend on the seeds before it", async () => {

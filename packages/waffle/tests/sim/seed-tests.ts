@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { isKnown } from "./known.ts"
@@ -35,19 +36,28 @@ async function withRunner(
 
 /** The hash of each run in another process, where a command has started them and not a test. */
 async function hashesElsewhere(suite: AnySuite, count: number): Promise<readonly string[]> {
-  const { runs, problem } = await runInWorker(MAIN, {
-    kind: JobKind.SEEDS,
-    suite: suite.name,
-    mutant: undefined,
-    seeds: Array.from({ length: count }, (_, seed) => String(seed)),
-    out: join(tmpdir(), "waffle-sim"),
-    maxShrinkRuns: 0,
-  })
-  expect(problem).toBeUndefined()
-  return runs.map(({ hash }) => hash)
+  // A run that fails there, and did not here, leaves its trace.
+  const out = await mkdtemp(join(tmpdir(), "waffle-sim-"))
+  try {
+    const { runs, problem } = await runInWorker(MAIN, {
+      kind: JobKind.SEEDS,
+      suite: suite.name,
+      mutant: undefined,
+      seeds: Array.from({ length: count }, (_, seed) => String(seed)),
+      out,
+      maxShrinkRuns: 0,
+    })
+    expect(problem).toBeUndefined()
+    return runs.map(({ hash }) => hash)
+  } finally {
+    await rm(out, { recursive: true, force: true })
+  }
 }
 
-/** The first `count` seeds find nothing. Together they make every check and reach every rare state. Another process does the same. */
+/**
+ * The first `count` seeds find nothing. Together they make every check and reach every rare state.
+ * Another process gets the same from the first of them.
+ */
 export function testSeeds(suite: AnySuite, count: number): void {
   test(
     `${count} seeds of ${suite.name} find nothing`,

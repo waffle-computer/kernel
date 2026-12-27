@@ -19,7 +19,6 @@ const { NATIVE, SIMULATED, BROWSER, ABSENT } = GlobalSource
  * replay before listing it: one that reads a clock, entropy or a device has to be simulated.
  */
 export const GLOBALS = {
-  AbortController: NATIVE,
   AggregateError: NATIVE,
   Array: NATIVE,
   ArrayBuffer: NATIVE,
@@ -60,12 +59,12 @@ export const GLOBALS = {
   Uint8Array: NATIVE,
   WeakMap: NATIVE,
   WeakSet: NATIVE,
-  atob: NATIVE,
   decodeURIComponent: NATIVE,
   encodeURIComponent: NATIVE,
   queueMicrotask: NATIVE,
   undefined: NATIVE,
 
+  AbortController: SIMULATED,
   AbortSignal: SIMULATED,
   Atomics: SIMULATED,
   Date: SIMULATED,
@@ -78,6 +77,7 @@ export const GLOBALS = {
   URL: SIMULATED,
   WeakRef: SIMULATED,
   WebAssembly: SIMULATED,
+  atob: SIMULATED,
   clearInterval: SIMULATED,
   clearTimeout: SIMULATED,
   console: SIMULATED,

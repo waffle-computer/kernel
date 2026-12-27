@@ -5,9 +5,12 @@ import { TICKS_PER_MS } from "../events.ts"
 import { buildProgram } from "../program.ts"
 import { WorldProperty } from "../properties.ts"
 import { Verdict } from "../trace.ts"
+import type { World } from "../world.ts"
 import { simulate, testProgram } from "./simulate.ts"
 import type * as counterProgram from "./programs/counter.ts"
 import type * as importMethod from "./programs/import-method.ts"
+import type * as refusalsProgram from "./programs/refusals.ts"
+import { heardChannel } from "./suites/refusals.ts"
 
 const counter = await testProgram<typeof counterProgram>("counter")
 
@@ -124,10 +127,9 @@ test("the stack of an error shows only the program, under a name that is the sam
       stacks.push(await world.call(page, "stack", use))
     await add((program) => program.stackAfter(program.ownError))
     await add((program) => program.stackAfter(program.engineError))
-    await add((program) => program.stackAfter(program.refusedClone))
     await add((program) => program.stackAfter(failInSimulator))
   })
-  const [own, engine, clone, host] = stacks
+  const [own, engine, host] = stacks
   const at = String.raw`https://program\.invalid/main\.js:\d+:\d+`
   const inProgram = (name: string) =>
     new RegExp(String.raw`\n    at ${name} \(${at}\)\n    at stackAfter \(${at}\)$`)
@@ -135,11 +137,55 @@ test("the stack of an error shows only the program, under a name that is the sam
   expect(own).toMatch(inProgram("ownError"))
   expect(engine).toStartWith("TypeError: ")
   expect(engine).toMatch(inProgram("engineError"))
-  expect(clone).toBeUndefined()
   expect(host).toMatch(
     new RegExp(String.raw`^Error: of the simulator\n    at stackAfter \(${at}\)$`),
   )
   expect(Error.prepareStackTrace).toBe(before)
+})
+
+test("an error of the simulated browser never says where it was made", async () => {
+  const program = await testProgram<typeof refusalsProgram>("refusals")
+  await simulate(async (world) => {
+    const page = world.spawn("page", program)
+    const channel = heardChannel()
+    const refused = await world.call(page, "refusals", ({ refusals }) => refusals(channel))
+    const places = { stack: undefined, sourceURL: undefined }
+    expect(refused).toEqual([
+      { name: "DataCloneError", ...places },
+      { name: "DataCloneError", ...places },
+      { name: "InvalidCharacterError", ...places },
+      { name: "AbortError", ...places },
+      { name: "AbortError", ...places },
+      { name: "AbortError", ...places },
+    ])
+  })
+})
+
+test("an error that the program itself throws while something is cloned comes through", async () => {
+  const program = await testProgram<typeof refusalsProgram>("refusals")
+  await simulate(async (world) => {
+    const page = world.spawn("page", program)
+    const channel = heardChannel()
+    const thrown = await world.call(page, "getter", ({ failInClone }) => failInClone(channel))
+    const stack = expect.stringMatching(/^RangeError: from the getter\n.*program\.invalid/)
+    expect(thrown).toMatchObject([
+      { name: "RangeError", stack },
+      { name: "RangeError", stack },
+    ])
+  })
+})
+
+test("a run starts with the usual length of a stack and gives back the one from before", async () => {
+  const before = Error.stackTraceLimit
+  const limits: number[] = []
+  const setTo = (limit: number) => async (world: World) => {
+    limits.push(Error.stackTraceLimit)
+    await world.call(world.spawn("page", counter), "limit", () => (Error.stackTraceLimit = limit))
+  }
+  await simulate(setTo(1))
+  expect(Error.stackTraceLimit).toBe(before)
+  await simulate(setTo(2))
+  expect(limits).toEqual([10, 10])
 })
 
 test("a program that names an unlisted global fails to build", async () => {

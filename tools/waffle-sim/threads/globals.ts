@@ -1,5 +1,6 @@
 /** The names that a program for several threads finds. */
 import { type GlobalName, GLOBALS, GlobalSource } from "../allowlist.ts"
+import { decodeBase64, SimAbortController } from "../engine-errors.ts"
 import { functionConstructor, globalObject, LOGICAL_CORES, webAssembly } from "../globals.ts"
 import type { ProgramGlobals } from "../program.ts"
 import { below, C } from "./control.ts"
@@ -57,6 +58,8 @@ const simulated: ProgramGlobals = {
   Atomics: atomics,
   Function: functionConstructor(),
   WebAssembly: webAssembly(),
+  AbortController: SimAbortController,
+  atob: decodeBase64,
   performance: { now: () => realm.baton.clock, timeOrigin: EPOCH_MS },
   Date: dateWith(() => realm.baton.clock),
   Math: mathWith(fraction),
