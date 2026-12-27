@@ -863,19 +863,17 @@ export function createWafflifyPreparation(
 }
 
 /** Load the packaged Wasm compiler only when requested. */
-export async function loadWafflifyPreparation(
-  options: { readonly storeNotes?: number } = {},
-) {
+export async function loadWafflifyPreparation(options: { readonly storeNotes?: number } = {}) {
   const { storeNotes } = options
   if (storeNotes !== undefined)
     assert.ok(
       Number.isInteger(storeNotes) && storeNotes > 0 && storeNotes <= 0xffff_ffff,
       "storeNotes must name a reservation in wasm32 memory",
     )
-  const { loadWafflify }: { loadWafflify(url?: URL, notes?: number): Promise<ProcessProgram> } = runtimeRequire()(
-    "./interrupt/wafflify-prepare.js",
-  )
-  return preparationContract(preparingRuntime, await loadWafflify(undefined, storeNotes)).wafflifyPreparation
+  const { loadWafflify }: { loadWafflify(url?: URL, notes?: number): Promise<ProcessProgram> } =
+    runtimeRequire()("./interrupt/wafflify-prepare.js")
+  return preparationContract(preparingRuntime, await loadWafflify(undefined, storeNotes))
+    .wafflifyPreparation
 }
 
 /** Loads what a program's preparation is wrapped with, so that `stageProgram` also does what a page

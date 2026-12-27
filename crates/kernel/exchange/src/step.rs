@@ -1,8 +1,8 @@
 //! Exchange a whole part in bounded batches. Only the host imports touch the file.
 //! The list is guest memory. Load each number once and check it before computing offsets.
 use super::{
-    BATCH, DIFFERS, FILE_NOTES, MARK, MERGE, PICK, PIECE, PIECE_SHIFT, RAISE, READ, STAGE, WRITE,
-    at, pick::*,
+    BATCH, DIFFERS, FILE_NOTES, MARK, MERGE, PICK, PIECE, PIECE_SHIFT, RAISE, READ_HOME, STAGE,
+    WRITE, at, pick::*,
 };
 use wasm_encoder::{BlockType::Empty, Function, InstructionSink, ValType::I32};
 
@@ -54,7 +54,7 @@ pub fn part() -> Function {
         .local_get(LENGTH)
         .i32_const(3)
         .i32_shl()
-        .call(READ)
+        .call(READ_HOME)
         .end();
     scan(c);
     c.local_get(FOUND).if_(Empty).loop_(Empty);
@@ -89,7 +89,7 @@ pub fn part() -> Function {
         .local_get(FROM)
         .i32_add()
         .local_get(SIZE)
-        .call(READ)
+        .call(READ_HOME)
         .end();
     c.local_get(FOUND).br_if(0).end().end();
     c.local_get(FIRST)
@@ -154,7 +154,7 @@ fn writable(c: &mut InstructionSink<'_>) {
         .local_set(FROM)
         .end();
     c.local_get(SIZE).if_(Empty);
-    transfer(c, READ);
+    transfer(c, READ_HOME);
     pair(c);
     c.local_get(ROOM)
         .i32_const(STAGE)

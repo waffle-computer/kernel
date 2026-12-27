@@ -21,30 +21,30 @@ const CHANGED: u32 = 8;
 /// byte once. A thread writing next door cannot keep the exchange spinning.
 pub fn put() -> Function {
     const ADDRESS: u32 = 0;
-    const BEFORE: u32 = 1;
+    const SAMPLED: u32 = 1;
     const AFTER: u32 = 2;
     const THERE: u32 = 3;
     const LEFT: u32 = 4;
     let mut f = Function::new([(1, I64), (1, I32)]);
     let c = &mut f.instructions();
     c.local_get(ADDRESS)
-        .local_get(BEFORE)
+        .local_get(SAMPLED)
         .local_get(AFTER)
         .i64_atomic_rmw_cmpxchg(wasm_encoder::MemArg { align: 3, ..at(0) })
         .local_tee(THERE)
-        .local_get(BEFORE)
+        .local_get(SAMPLED)
         .i64_eq()
         .if_(Empty)
         .return_()
         .end();
     c.i32_const(8).local_set(LEFT).loop_(Empty);
     c.local_get(THERE)
-        .local_get(BEFORE)
+        .local_get(SAMPLED)
         .i64_xor()
         .i32_wrap_i64()
         .i32_extend8_s()
         .i32_eqz();
-    c.local_get(BEFORE)
+    c.local_get(SAMPLED)
         .local_get(AFTER)
         .i64_xor()
         .i32_wrap_i64()
@@ -53,14 +53,14 @@ pub fn put() -> Function {
         .i32_eqz();
     c.i32_and().if_(Empty);
     c.local_get(ADDRESS)
-        .local_get(BEFORE)
+        .local_get(SAMPLED)
         .i32_wrap_i64()
         .local_get(AFTER)
         .i32_wrap_i64()
         .i32_atomic_rmw8_cmpxchg_u(at(0))
         .drop()
         .end();
-    for word in [BEFORE, AFTER, THERE] {
+    for word in [SAMPLED, AFTER, THERE] {
         c.local_get(word).i64_const(8).i64_shr_u().local_set(word);
     }
     c.local_get(ADDRESS)

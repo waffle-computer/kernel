@@ -21,7 +21,7 @@ const VECTOR: i32 = 16;
 const _: () = assert!(FILE_NOTES + BATCH as u64 * 8 <= STAGE as u64);
 
 // Function indices, in link order. Guest code sees neither exports nor imports.
-const READ: u32 = 0;
+const READ_HOME: u32 = 0;
 const RAISE: u32 = 1;
 const MARK: u32 = 2;
 const WRITE: u32 = 3;
@@ -55,7 +55,7 @@ fn module() -> Vec<u8> {
         },
     );
     for (index, name, args) in [
-        (READ, "read", 3),
+        (READ_HOME, "read", 3),
         (RAISE, "raise", 0),
         (MARK, "mark", 1),
         (WRITE, "write", 3),
@@ -96,4 +96,18 @@ fn module() -> Vec<u8> {
 
 fn main() -> io::Result<()> {
     io::stdout().write_all(&module())
+}
+
+#[test]
+fn exchange_on_real_shared_memories() {
+    use std::process::{Command, Stdio};
+    let bytes = module();
+    println!("exchange module: {} bytes", bytes.len());
+    let mut test = Command::new("bun")
+        .arg("test.ts")
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    test.stdin.take().unwrap().write_all(&bytes).unwrap();
+    assert!(test.wait().unwrap().success());
 }

@@ -58,7 +58,11 @@ function clear() {
 function compare(name: string, at: number, length: number, ...args: (number | bigint)[]) {
   for (const guest of [original, noted]) guest.bytes.fill(0x37, at - 1, at + length + 1)
   assert.equal(noted.run(name, ...args), original.run(name, ...args), name)
-  assert.deepEqual(noted.bytes.slice(at - 1, at + length + 1), original.bytes.slice(at - 1, at + length + 1), name)
+  assert.deepEqual(
+    noted.bytes.slice(at - 1, at + length + 1),
+    original.bytes.slice(at - 1, at + length + 1),
+    name,
+  )
 }
 function scalar(name: string, at: number) {
   clear()
@@ -129,7 +133,6 @@ bounds.fill(0)
 noted.run("fence")
 assert.equal(dispatched.length, 0)
 console.log("14 scalar and vector stores, 3 bulk operations, 66 address atomics and fence")
-
 
 // All instances borrow one memory. Keep every slot live while the others write.
 const shared = new WebAssembly.Memory({ initial: 64, maximum: 65536, shared: true })

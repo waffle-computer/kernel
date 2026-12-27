@@ -20,7 +20,7 @@ const GROUP: u32 = 8;
 const CARRY: u32 = 9;
 const MASK: u32 = 10;
 const CHECK: u32 = 11;
-const INDEX: u32 = 12;
+const PIECE_INDEX: u32 = 12;
 const FOUND: u32 = 13;
 const SINCE: u32 = 14;
 const AFTER: u32 = 15;
@@ -163,7 +163,7 @@ fn crossings(c: &mut InstructionSink<'_>) {
     index(c, CHECK);
     for ptr in [OWN, TWIN] {
         c.local_get(ptr)
-            .local_get(INDEX)
+            .local_get(PIECE_INDEX)
             .i32_const(PIECE_SHIFT)
             .i32_shl()
             .i32_add()
@@ -188,7 +188,7 @@ fn append(c: &mut InstructionSink<'_>) {
         .i32_const(2)
         .i32_shl()
         .i32_add()
-        .local_get(INDEX)
+        .local_get(PIECE_INDEX)
         .i32_store(at(0));
     c.local_get(FOUND).i32_const(1).i32_add().local_set(FOUND);
     next_bit(c, MASK);
@@ -199,7 +199,7 @@ fn index(c: &mut InstructionSink<'_>, bits: u32) {
         .local_get(bits)
         .i32_ctz()
         .i32_add()
-        .local_set(INDEX);
+        .local_set(PIECE_INDEX);
 }
 
 fn next_bit(c: &mut InstructionSink<'_>, bits: u32) {
