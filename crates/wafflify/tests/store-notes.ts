@@ -1,10 +1,9 @@
 // Run by store_notes.rs. Each memory is sparse, with one test region above the signed boundary.
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
+import { modulePair } from "./module-pair.ts"
 import { StoreNotes } from "../../kernel/exchange/contract.ts"
 
-const input = readFileSync(0)
-const split = input.readUInt32LE() + 4
+const [plain, program] = modulePair()
 const area = 65536
 const piece = 16384
 const high = 2 ** 31
@@ -13,7 +12,7 @@ const turn = 42
 const result = 0x123456789abcdef0n
 const dispatched: [number, number, bigint, bigint][] = []
 let checks = 0
-function instance(code: Uint8Array) {
+function instance(code: WebAssembly.Module) {
   const memory = new WebAssembly.Memory({ initial: 32768 + 128, maximum: 65536, shared: true })
   const runtime_proc = {
     __waffle_fatal() {
@@ -28,7 +27,7 @@ function instance(code: Uint8Array) {
       return result
     },
   }
-  const { exports } = new WebAssembly.Instance(new WebAssembly.Module(code), {
+  const { exports } = new WebAssembly.Instance(code, {
     env: { memory },
     runtime_proc,
   })
@@ -39,8 +38,8 @@ function instance(code: Uint8Array) {
   }
   return { exports, run, bytes: new Uint8Array(memory.buffer) }
 }
-const original = instance(input.subarray(4, split))
-const noted = instance(input.subarray(split))
+const original = instance(plain)
+const noted = instance(program)
 const current = noted.exports.note_turn
 assert(current instanceof WebAssembly.Global)
 assert.equal(current.value, 2)
@@ -104,6 +103,19 @@ for (const name of ["fill", "copy", "init"]) {
   for (const length of [0, 1, 2, 3, 8]) bulk(name, length)
 }
 bulk("short", 4)
+// n + 1 forces the short path inside the bulk helper. The direct constant
+// and local-length cases above take different paths through instrumentation.
+for (const name of ["computedFill", "computedCopy"]) {
+  clear()
+  compare(name, edge - 2, 4, edge - 2, 3)
+  assert.equal(notes[(edge >>> 14) - 1], turn, name)
+  assert.equal(notes[edge >>> 14], turn, name)
+}
+clear()
+compare("largeInit", edge - 2, 2048, edge - 2, 2048)
+assert(checks > 0, "memory.init must cross a checkpoint")
+assert.equal(notes[(edge >>> 14) - 1], current.value, "first piece after checkpoint")
+assert.equal(notes[edge >>> 14], current.value, "last piece after checkpoint")
 for (const name of ["fill", "copy"]) bulk(name, 2 * 1024 * 1024 + 1)
 // memmove from the end. A check can change the turn between the two writes.
 clear()
@@ -152,6 +164,11 @@ function atomic(op: number) {
 }
 for (const op of [0, 1, 2]) atomic(op)
 for (let op = 0x10; op <= 0x4e; op++) atomic(op)
+// i32.atomic.load8_u on the last byte must still use the mapping.
+const byteLoad = 0x12
+const last = edge + 7
+noted.run("op" + byteLoad, last - offset)
+assert.deepEqual(dispatched.pop(), [byteLoad, last, 0n, 0n], "inclusive upper bound")
 noted.run("fence")
 assert.deepEqual(dispatched.pop(), [3, 0, 0n, 0n])
 assert.throws(() => noted.run("op16", edge - offset + 1), WebAssembly.RuntimeError)
@@ -165,7 +182,6 @@ console.log("14 scalar and vector stores, 3 bulk operations, 66 address atomics 
 
 // All instances borrow one memory. Keep every slot live while the others write.
 const shared = new WebAssembly.Memory({ initial: 64, maximum: 65536, shared: true })
-const program = new WebAssembly.Module(input.subarray(split))
 const threads = Array.from({ length: StoreNotes.threads }, (_, i) => {
   const { exports } = new WebAssembly.Instance(program, {
     env: { memory: shared },

@@ -59,8 +59,10 @@ fn rewind_copies_reuse_the_programs_store_and_atomic_helpers() {
     let source = include_str!("fixtures/threaded.wat")
         .replace("memory 2 16", "memory 64 128")
         .replace(
-            "(func $main (result i32)",
-            "(func $main (result i32) (i32.store (i32.const 8) (call $fork))",
+            "(func $main (result i32)\n    call $fork)",
+            // The offset puts the destination in the next piece. The address is on
+            // the suspended stack while the fork computes the value to store.
+            "(func $main (result i32) (i32.store offset=4 (i32.const 3145724) (call $fork)) (i32.const 0))",
         );
     let mut opts = options();
     opts.interrupt.store_notes = Some(2 * AREA);
@@ -75,6 +77,7 @@ fn rewind_copies_reuse_the_programs_store_and_atomic_helpers() {
     wasmparser::Validator::new()
         .validate_all(&copy.bytes)
         .unwrap();
+    run_bun("tests/rewind-store.ts", &program.bytes, &copy.bytes);
 }
 
 fn stores(wat: &mut String) {
@@ -151,6 +154,12 @@ fn guest() -> Vec<u8> {
     let mut wat = String::from(
         r#"(module (import "env" "memory" (memory 64 65536 shared))
         (data $d "abcdefgh")
+        (data $large "LARGE_SEGMENT")
+        (func (export "largeInit") (param i32 i32) local.get 0 i32.const 0 local.get 1 memory.init $large)
+        (func (export "computedFill") (param i32 i32)
+          local.get 0 i32.const 123 local.get 1 i32.const 1 i32.add memory.fill)
+        (func (export "computedCopy") (param i32 i32)
+          local.get 0 i32.const 0 local.get 1 i32.const 1 i32.add memory.copy)
         (func (export "init") (param i32 i32) local.get 0 i32.const 0 local.get 1 memory.init $d)
         (func (export "copy") (param i32 i32 i32) local.get 0 local.get 1 local.get 2 memory.copy)
         (func (export "fill") (param i32 i32 i32) local.get 0 local.get 1 local.get 2 memory.fill)
@@ -164,7 +173,7 @@ fn guest() -> Vec<u8> {
     stores(&mut wat);
     atomics(&mut wat);
     wat.push(')');
-    common::module(&wat)
+    common::module(&wat.replace("LARGE_SEGMENT", &"x".repeat(2048)))
 }
 
 #[test]
@@ -193,17 +202,21 @@ fn store_and_atomic_results_match_the_original_above_two_gib() {
         fences, 1,
         "the mapped callback cannot replace a thread fence"
     );
+    run_bun("tests/store-notes.ts", &original, &noted.bytes);
+}
+
+fn run_bun(script: &str, first: &[u8], second: &[u8]) {
     let mut child = Command::new(std::env::var_os("WAFFLIFY_BUN").unwrap_or_else(|| "bun".into()))
-        .arg("tests/store-notes.ts")
+        .arg(script)
         .stdin(Stdio::piped())
         .spawn()
         .unwrap();
     let mut input = child.stdin.take().unwrap();
     input
-        .write_all(&(original.len() as u32).to_le_bytes())
+        .write_all(&(first.len() as u32).to_le_bytes())
         .unwrap();
-    input.write_all(&original).unwrap();
-    input.write_all(&noted.bytes).unwrap();
+    input.write_all(first).unwrap();
+    input.write_all(second).unwrap();
     drop(input);
     assert!(child.wait().unwrap().success());
 }
