@@ -26,7 +26,7 @@ const SIZE = "term size 0"
 const NEXT_SIZE = "term size 1"
 
 /** As a person does: Enter comes when the rest is on the screen. By then the terminal has the size of whoever types. */
-async function enter(tab: Tab, line: string): Promise<void> {
+export async function enter(tab: Tab, line: string): Promise<void> {
   await tab.call("typeText", line)
   await tab.call("sees", line)
   await tab.call("typeText", "\n")
@@ -41,12 +41,16 @@ async function command(tab: Tab, line: string): Promise<string> {
   return seen.slice(0, -mark.length).trim()
 }
 /** Two tabs and a shell of the first one, shown in both. */
-async function twoTabs(bench: Bench, isPhone = false): Promise<readonly [Tab, Tab]> {
+export async function twoTabs(bench: Bench, isPhone = false): Promise<readonly [Tab, Tab]> {
   const a = await bench.leader("a")
+  return [a, await secondTab(bench, a, isPhone)]
+}
+/** The same for a first tab that leads already. */
+export async function secondTab(bench: Bench, a: Tab, isPhone = false): Promise<Tab> {
   await a.call("openShell")
   const b = await viewer(bench, "b", isPhone)
   await b.call("sees", PROMPT)
-  return [a, b]
+  return b
 }
 async function viewer(bench: Bench, name: string, isPhone = false): Promise<Tab> {
   const tab = await bench.open(name, isPhone)
@@ -144,6 +148,7 @@ export const TERMINAL_CASES: readonly TabsCase[] = [
   {
     name: "a tab that crashes gives the size back too",
     only: Engine.Chromium,
+    crashes: true,
     async work(bench) {
       const [a, b] = await twoTabs(bench)
       await b.call("resize", 100, 30)

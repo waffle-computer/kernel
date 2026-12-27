@@ -1,17 +1,12 @@
 /** A tab that is hidden while the disk has no room for what its programs wrote. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { FileState, StoreErrno as Errno } from "../kernel/core.ts"
+import { chooseForFile } from "../kernel/scene.ts"
 import { fileState, letGo, takeBack } from "../../store/disk/disk-hold.ts"
-import {
-  afterPowerCut,
-  type Day,
-  liveDay,
-  LockNews,
-  LoopFile,
-  put,
-  synced,
-  valueOf,
-} from "./disk-day.ts"
+import { afterPowerCut, type Day, liveDay, LockNews, LoopFile, synced } from "./disk-day.ts"
+import { put, valueOf } from "./one-value.ts"
+
+await chooseForFile(afterAll)
 
 const SECOND_MS = 1000
 /** Longer than the longest pause between two tries. */

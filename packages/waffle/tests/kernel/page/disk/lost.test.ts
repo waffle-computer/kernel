@@ -1,11 +1,15 @@
 /** A page whose disk Worker says that it is over, in a browser that keeps the Worker's Web Lock for ever. */
-import { afterEach, beforeEach, expect, test } from "bun:test"
+import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import type { DiskSetup, FromDisk } from "../../../../kernel/page/disk-messages.ts"
 import type { OwnerLoss } from "../../../../vfs/runtime-error.ts"
 import { System } from "../../../../kernel/page/system.ts"
 import { lifeLock } from "../../../../store/disk/disk-watch.ts"
 import { Head, PAGE, SharedStore } from "../../core.ts"
 import { PlayedLocks, PlayedWorker, playNoPrograms } from "../played.ts"
+import { besideOf, chosenCore } from "../systems.ts"
+import { chooseForFile } from "../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const HANG_MS = 30_000
 /** Of the files. One that has half of them needs a disk Worker, also without a volume. */
@@ -47,13 +51,15 @@ test(
   async () => {
     const locks = new PlayedLocks()
     const [disks, programs] = [new Maker(), new Maker()]
-    const lost = Promise.withResolvers<{ loss: OwnerLoss; isEnded: boolean }>()
+    const lost = Promise.withResolvers<{ loss: OwnerLoss; isEnded: boolean; mark: number }>()
     const booting = System.boot({
+      ...chosenCore,
       volume: "one",
       locks,
       sources: { program: programs.make, disk: disks.make },
       saveLimitMs: 20,
-      onLost: (loss) => lost.resolve({ loss, isEnded: disk.isEnded }),
+      onLost: (loss) =>
+        lost.resolve({ loss, isEnded: disk.isEnded, mark: system.files.w[Head.DISK_GONE]! }),
     })
     const disk = await disks.made
     const { memory, at, life } = await setupOf(disk)
@@ -66,11 +72,12 @@ test(
     expect(system.files.w[Head.DISK_GONE]).toBe(0)
 
     disk.says({ trouble: { code: "OWNER_LOST", message: "the site was cleared" } })
-    const { loss, isEnded } = await lost.promise
+    const { loss, isEnded, mark } = await lost.promise
     expect(loss.message).toBe("the site was cleared")
     expect(isEnded).toBe(true)
+    // What the page calls in the same moment finds the volume gone.
+    expect(mark).toBe(1)
     await system.diskLost
-    expect(system.files.w[Head.DISK_GONE]).toBe(1)
     await system.stop()
   },
   HANG_MS,
@@ -83,6 +90,7 @@ test(
     const [disks, programs] = [new Maker(), new Maker()]
     const told: unknown[] = []
     const booting = System.boot({
+      ...chosenCore,
       locks,
       pages: PAGES,
       sources: { program: programs.make, disk: disks.make },
@@ -90,7 +98,7 @@ test(
     })
     ;(await programs.made).says({ ready: true })
     const system = await booting
-    system.files.putNow("/large", new Uint8Array((PAGES / 2) * PAGE))
+    besideOf(system).root.put("/large", new Uint8Array((PAGES / 2) * PAGE))
     const disk = await disks.made
     const { life } = await setupOf(disk)
     void locks.request(lifeLock(life), {}, () => new Promise(() => {}))

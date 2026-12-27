@@ -3,6 +3,8 @@ import { spyOn } from "bun:test"
 import type { WorkerSetup } from "../../../kernel/worker/join.ts"
 import type { Locks } from "../../../store/disk/web-locks.ts"
 import { FakeLocks } from "../../../../../tools/waffle-sim/origin/locks.ts"
+import { buildOf, Core } from "../core/builds.ts"
+import { coreFile } from "../core/files.ts"
 
 /** The model of a browser's locks that all tests share, and what a test sees of them. */
 export class PlayedLocks implements Locks {
@@ -75,10 +77,38 @@ export class PlayedWorker extends EventTarget {
   }
 }
 
-/** The site has no programs. Answers how to end that. */
-export function playNoPrograms(): () => void {
+/** What a page gets, and no test build. */
+const fileOfCore = buildOf(Core.RUST, coreFile)
+
+/** The site has the files of the core, and `answer` is what comes for everything else. Answers how to end that. */
+export function playSite(answer: () => Promise<Response>): () => void {
+  const played = async (address: unknown): Promise<Response> => {
+    const file = String(address).split("/").at(-1)!
+    return file.endsWith(".wasm") ? new Response(await fileOfCore(file)) : answer()
+  }
   const fetches = spyOn(globalThis, "fetch").mockImplementation(
-    Object.assign(async () => Response.json({ programs: [] }), { preconnect: () => {} }),
+    Object.assign(played, { preconnect: () => {} }),
   )
   return () => fetches.mockRestore()
+}
+/** The site has no programs. Answers how to end that. */
+export const playNoPrograms = (): (() => void) =>
+  playSite(async () => Response.json({ programs: [] }))
+
+/** Longer than the test's hang cap. The test delivers the deadline when the command has reached the step it needs. */
+export const DEADLINE_MS = 98_765
+
+export function playDeadline<T>(spawn: () => T) {
+  const timers = spyOn(globalThis, "setTimeout")
+  try {
+    const command = spawn()
+    const timeout = timers.mock.calls.find(([, ms]) => ms === DEADLINE_MS)?.[0]
+    const expire = (): void => {
+      if (typeof timeout !== "function") throw new Error("the command has no deadline")
+      timeout()
+    }
+    return { command, expire }
+  } finally {
+    timers.mockRestore()
+  }
 }

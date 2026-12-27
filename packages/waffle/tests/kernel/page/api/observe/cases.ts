@@ -21,7 +21,7 @@ const LOOKS = 500
 const LOOK_MS = 10
 const PAGE_BYTES = 65536
 /** Of every program with threads. In WebKit there is a page more for each Worker. */
-const THREADS_BYTES = reservedFor(MOST_PAGES) * PAGE_BYTES
+export const THREADS_BYTES = reservedFor(MOST_PAGES) * PAGE_BYTES
 const THREADS: ProcessPlan = {
   pid: 1,
   executable: "/usr/bin/counting-threads",
@@ -35,11 +35,11 @@ const THREADS: ProcessPlan = {
   connection: true,
   controls: true,
 }
-/** Whether the memory in which the kernel keeps its state and its files is counted. */
+/** Whether the memory in which the kernel keeps its state and its files is counted. A core in Rust has something of its own behind them. */
 function countsTables({ runtime }: Place): boolean {
   const { base, bytes: more } = kernelLayout()
   const size = base * Int32Array.BYTES_PER_ELEMENT + more
-  return runtime.sharedMemory.snapshot().holders.some(({ declaredBytes }) => declaredBytes === size)
+  return runtime.sharedMemory.snapshot().holders.some(({ declaredBytes }) => declaredBytes >= size)
 }
 const reserved = ({ runtime }: Place): number => runtime.sharedMemory.snapshot().reservedBytes
 /** The page hears of a new memory by a message, which can come after the end of the program. */

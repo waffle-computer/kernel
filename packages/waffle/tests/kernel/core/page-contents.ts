@@ -1,0 +1,494 @@
+/**
+ * What the page does with an open file in Rust: it copies the bytes itself, straight from the stage or into the pages of a long
+ * write. In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/page-contents.ts [CASE...]`, with `SEED`
+ * for other sizes and places.
+ */
+import { Hand } from "../../../../../lab/combined/core/cases.ts"
+import { BLOCK } from "../../../kernel/abi/calls.ts"
+import { Access, Open, Whence } from "../../../kernel/abi/wire.ts"
+import { ActsAs } from "../../../kernel/core/shared-numbers.ts"
+import { DIRECT_PAGES, Errno, Head, OpenFlag, ROOT_INO, type StoreStat } from "../core.ts"
+import { answering, AT_CWD, makeWorld, newWorker, OTHER, type World } from "../world.ts"
+import { coreFile } from "./files.ts"
+import { answerAll, type Cases, ColdFile, type Findings, runCases } from "./findings.ts"
+import { OwnPage } from "./own-page.ts"
+import { Dice } from "./dice.ts"
+import { chooseCore } from "./version.ts"
+
+const PAGE = 4096
+/** Its place among `USERS`. */
+const ROOT = 0
+const NAME = "/open/contents"
+/** Around the ends of a page and of the stage, and as much as the page writes at once. */
+const SIZES = [0, 1, 100, PAGE - 1, PAGE, PAGE + 1, 8191, 8192, 8193, 20_000, 65_536, 262_144]
+const [ROUNDS, MOST_AT] = [600, 300_000] as const
+/** With so many pages one change can take 256 KiB. */
+const PAGES = 2048
+/** As many bytes as one change takes at most: with so few pages it is a sixteenth of them. */
+const LONGEST = (PAGES / 16) * PAGE
+/** Enough for what the page writes from the stage, and too few for a write of 20,000 bytes at once. */
+const FEW = 3
+const [OLD, NEW, THEIRS] = [0x4f, 0x4e, 0x54] as const
+/** Where somebody else writes a byte. */
+const PLACE = 5
+const RW = OpenFlag.CREAT | OpenFlag.READ | OpenFlag.WRITE
+const ENTRIES = 300
+
+/** Between two steps of a call something happens, which only the build for tests lets us do. */
+const NEEDS_STEPS = new Set([
+  "what somebody else writes comes before all of a write or after it",
+  "a call that finds the lock taken is made again, and leaves nothing behind",
+])
+
+const bytesOf = (byte: number, length: number): Uint8Array => new Uint8Array(length).fill(byte)
+const isSame = (one: Uint8Array, other: Uint8Array): boolean => Buffer.compare(one, other) === 0
+const isDone = (count: number | undefined): count is number => count !== undefined && count >= 0
+
+/** The page with an open file. */
+class OpenFile {
+  readonly page: OwnPage
+  readonly handle: number
+  /** For a look that nobody comes between. */
+  private readonly looks: OwnPage
+  constructor(
+    private readonly f: Findings,
+    private readonly world: World,
+    step?: () => void,
+    private readonly name = NAME,
+  ) {
+    this.page = new OwnPage(world, step)
+    this.looks = step ? new OwnPage(world) : this.page
+    this.handle = this.page.rust.open(name, RW, 0o644, { acts: ActsAs.Itself })!
+    f.isTrue(`it is open: ${this.handle}`, this.handle > 0)
+  }
+  /** All bytes go in, however many calls that takes. Answers how many. */
+  write(from: Uint8Array, at: number): number {
+    let calls = 0
+    for (let done = 0; done < from.length || calls === 0; calls++) {
+      const count = this.page.rust.write(this.handle, from.subarray(done), at + done)
+      if (!isDone(count) || (count === 0 && from.length > 0)) {
+        this.f.equal(`a write of ${from.length} bytes at ${at}, after ${done}`, count, "a count")
+        return calls
+      }
+      done += count
+    }
+    return calls
+  }
+  /** What is there, as one read says it. */
+  read(at: number, length: number): Uint8Array {
+    const into = new Uint8Array(length)
+    const count = this.page.rust.read(this.handle, into, at)
+    this.f.isTrue(`a read of ${length} bytes at ${at}: ${count}`, isDone(count))
+    return into.subarray(0, count)
+  }
+  /** All of it, as a program finds it. */
+  contents(): Uint8Array {
+    return this.world.root.read(this.name)
+  }
+  look(): StoreStat {
+    return this.looks.factsOf(this.name)
+  }
+  get size(): number {
+    return this.look().size
+  }
+}
+const worldWith = (pages = PAGES): Hand => new Hand(false).with(makeWorld(false, pages))
+/** Another Worker on the same tables. */
+const otherOn = ({ world: { kernel, at, tasks } }: Hand): World =>
+  newWorker(kernel.memory, at, OTHER, tasks)
+
+/** Another file, which takes the pages that are free. */
+class Filler {
+  private readonly fd: number
+  private bytes = 0
+  constructor(
+    private readonly f: Findings,
+    private readonly h: Hand,
+  ) {
+    this.fd = h.open("/open/filler", { flags: Open.CREAT, write: true })
+  }
+  fill(): void {
+    const { task, world } = this.h.as(ROOT)
+    while (world.by.write(task, this.fd, bytesOf(1, PAGE)) === PAGE) this.bytes += PAGE
+  }
+  /** Takes all but so many. */
+  leaves(pages: number): void {
+    this.fill()
+    const { task, world } = this.h.as(ROOT)
+    const cut = world.by.truncate(task, this.fd, this.bytes - pages * PAGE)
+    this.f.equal("a few pages come free", cut, 0)
+  }
+}
+
+/** A program writes one byte there. */
+function writesOne(f: Findings, { by, tasks }: World, byte: number, place: number): void {
+  const [root] = tasks
+  const fd = by.open(root!, AT_CWD, NAME, true, 0, Access.WRITE, 0, 0)
+  f.equal("the place", by.seek(root!, fd, place, Whence.SET), place)
+  f.equal("another write", by.write(root!, fd, Uint8Array.of(byte)), 1)
+  f.equal("its close", by.close(root!, fd), 0)
+}
+
+/** What came of a call. Without an answer the lock was taken. */
+interface Outcome {
+  readonly h: Hand
+  readonly file: OpenFile
+  readonly answer: number | undefined
+  readonly other: World
+  /** Whether somebody else did something in the middle of it. */
+  readonly isDisturbed: boolean
+}
+interface Try {
+  readonly before: (file: OpenFile) => void
+  readonly disturb: (other: World) => void
+  readonly call: (file: OpenFile) => number | undefined
+  readonly check: (outcome: Outcome) => void
+}
+/** Makes a call with somebody else in front of one step after the other, as long as there is one. Answers how many there are. */
+function atEachStep(f: Findings, { before, disturb, call, check }: Try): number {
+  for (let steps = 0; ; steps++) {
+    const h = worldWith()
+    const other = otherOn(h)
+    let left = Infinity
+    const file = new OpenFile(f, h.world, () => {
+      // Whoever has the lock lets nobody in.
+      if (h.world.lockHolder !== 0 || left-- > 0) return
+      left = Infinity
+      disturb(other)
+    })
+    before(file)
+    left = steps
+    const answer = untilTaken(f, () => call(file))
+    const isDisturbed = left === Infinity
+    left = Infinity
+    check({ h, file, answer, other, isDisturbed })
+    f.isWhole(h)
+    if (!isDisturbed) return steps
+  }
+}
+function untilTaken(f: Findings, call: () => number | undefined): number | undefined {
+  try {
+    return call()
+  } catch (error) {
+    f.equal("what it throws", (error as Error).constructor.name, "LockTaken")
+    return undefined
+  }
+}
+
+const cases: Cases = {
+  "writes, reads and cuts by chance are as with a plain array"(f) {
+    const dice = new Dice(Number(process.env.SEED ?? 1))
+    const h = worldWith()
+    const file = new OpenFile(f, h.world)
+    let want = new Uint8Array(0)
+    const grownTo = (size: number): Uint8Array<ArrayBuffer> => {
+      const bytes = new Uint8Array(size)
+      bytes.set(want.subarray(0, size))
+      return bytes
+    }
+    for (let round = 0; round < ROUNDS && f.wrong.length === 0; round++) {
+      const [size, at] = [dice.of(SIZES), dice.of([0, dice.of(SIZES), dice.below(MOST_AT)])]
+      const kind = dice.below(4)
+      if (kind < 2 && size > 0) {
+        const bytes = new Uint8Array(size).map(() => dice.below(256))
+        f.equal(`calls for ${size} bytes`, file.write(bytes, at), 1)
+        want = grownTo(Math.max(want.length, at + size))
+        want.set(bytes, at)
+      } else if (kind === 2) {
+        f.equal(`a cut to ${at}`, file.page.rust.truncate(file.handle, at), 0)
+        want = grownTo(at)
+      }
+      const part = want.subarray(at, at + size)
+      f.isTrue(`round ${round}: ${size} bytes at ${at}`, isSame(file.read(at, size), part))
+      f.isTrue(`round ${round}: what a program finds`, isSame(file.contents(), want))
+    }
+    f.equal("close", file.page.rust.close(file.handle), 0)
+    f.isWhole(h)
+  },
+  "what somebody else writes comes before all of a write or after it"(f) {
+    for (const size of [100, 8193, 262_144]) {
+      const said = { before: 0, after: 0 }
+      const steps = atEachStep(f, {
+        before: (file) => void file.write(bytesOf(OLD, size), 0),
+        disturb: (other) => writesOne(f, other, THEIRS, PLACE),
+        call: (file) => file.page.rust.write(file.handle, bytesOf(NEW, size), 0, file.look()),
+        check({ file, answer, isDisturbed }) {
+          const isBefore = answer === -Errno.AGAIN
+          if (!isBefore) f.equal("the write", answer, size)
+          said[isBefore ? "before" : "after"]++
+          const want = bytesOf(isBefore ? OLD : NEW, size)
+          if (isDisturbed) want[PLACE] = THEIRS
+          f.isTrue(`a mix of ${size} bytes`, isSame(file.contents(), want))
+        },
+      })
+      console.log(
+        `   ${size} bytes: ${steps} steps, ${said.before} before the write and ${said.after} after it`,
+      )
+      f.isTrue(`${size} bytes: nobody came before the write`, said.before > 0)
+    }
+  },
+  "a cut is made only while the file is still as the page saw it"(f) {
+    const h = worldWith()
+    const file = new OpenFile(f, h.world)
+    const { rust } = file.page
+    file.write(bytesOf(OLD, 100), 0)
+    const seen = file.look()
+    writesOne(f, otherOn(h), THEIRS, PLACE)
+    f.equal("as it was before", rust.truncate(file.handle, 1, seen), -Errno.AGAIN)
+    f.equal("its size", file.size, 100)
+    f.equal("as it is now", rust.truncate(file.handle, 1, file.look()), 0)
+    f.equal("its new size", file.size, 1)
+    f.isWhole(h)
+  },
+  "a write of more than one change can take puts in what fits"(f) {
+    const h = worldWith()
+    const file = new OpenFile(f, h.world)
+    const more = new OpenFile(f, h.world, undefined, "/open/more")
+    more.write(bytesOf(OLD, 2 * PAGE), 0)
+    const from = new Uint8Array(LONGEST + 2 * PAGE).map((_, at) => at % 251)
+    f.equal("how much", file.page.rust.write(file.handle, from, 0), LONGEST)
+    f.isTrue("its bytes", isSame(file.contents(), from.subarray(0, LONGEST)))
+    f.isTrue("the other file", isSame(more.contents(), bytesOf(OLD, 2 * PAGE)))
+    f.isWhole(h)
+  },
+  "a call that finds the lock taken is made again, and leaves nothing behind"(f) {
+    const size = 262_144
+    const cut = bytesOf(OLD, 1)
+    const written = bytesOf(OLD, 3 * size).fill(NEW, 0, size)
+    const calls = [
+      {
+        name: "a write",
+        call: ({ page, handle }: OpenFile) => page.rust.write(handle, bytesOf(NEW, size), 0),
+        done: size,
+        want: written,
+      },
+      {
+        name: "a cut",
+        call: ({ page, handle }: OpenFile) => page.rust.truncate(handle, 1),
+        done: 0,
+        want: cut,
+      },
+    ]
+    for (const { name, call, done, want } of calls) {
+      let taken = 0
+      const steps = atEachStep(f, {
+        before: (file) => void file.write(bytesOf(OLD, 3 * size), 0),
+        disturb: ({ kernel }) => kernel.mutex.take(),
+        call,
+        check({ h, file, answer, other, isDisturbed }) {
+          if (answer === undefined) taken++
+          if (isDisturbed) other.kernel.mutex.drop()
+          f.equal(name, answer ?? call(file), done)
+          f.isTrue(`${name}: other bytes`, isSame(file.contents(), want))
+          const left = h.head(Head.PAGES_LEFT)
+          file.write(want, 0)
+          f.equal(`${name}: pages that are gone`, left - h.head(Head.PAGES_LEFT), 0)
+        },
+      })
+      console.log(`   ${name}: ${steps} steps, ${taken} times the lock was taken`)
+      f.isTrue(`${name}: nobody had the lock`, taken > 0)
+    }
+  },
+  "with few pages left a write goes in parts, and says when nothing is left"(f) {
+    const h = worldWith(256)
+    const file = new OpenFile(f, h.world)
+    file.write(bytesOf(OLD, 20_000), 0)
+    const filler = new Filler(f, h)
+    filler.leaves(FEW)
+    // A part leaves some for the map of the file, but one page goes in any case.
+    const first = file.page.rust.write(file.handle, bytesOf(NEW, 20_000), 0)
+    f.equal("the first part", first, PAGE)
+    file.write(bytesOf(NEW, 20_000), 0)
+    f.isTrue("the new bytes", isSame(file.contents(), bytesOf(NEW, 20_000)))
+    filler.fill()
+    const more = file.page.rust.write(file.handle, bytesOf(NEW, 20_000), 100_000)
+    f.equal("a write that needs more", more, -Errno.NOSPC)
+    f.equal("the size after it", file.size, 20_000)
+    f.isWhole(h)
+  },
+  "the last free pages go to the map of a file too"(f) {
+    const h = worldWith(256)
+    const file = new OpenFile(f, h.world)
+    file.write(bytesOf(OLD, DIRECT_PAGES * PAGE), 0)
+    const { rust } = file.page
+    new Filler(f, h).leaves(FEW)
+    const free = h.head(Head.PAGES_LEFT)
+    const bytes = bytesOf(NEW, 20_000)
+    let done = 0
+    const next = (): number | undefined =>
+      rust.write(file.handle, bytes.subarray(done), DIRECT_PAGES * PAGE + done)
+    let count = next()
+    for (; isDone(count) && count > 0; count = next()) done += count
+    f.equal("the end of it", count, -Errno.NOSPC)
+    f.equal("all but the page of the map", done, (free - 1) * PAGE)
+    f.equal("the size", file.size, DIRECT_PAGES * PAGE + done)
+    f.equal("pages that are still free", h.head(Head.PAGES_LEFT), 0)
+    f.isWhole(h)
+  },
+  // It puts new contents in place of old ones with one write, so what was there has to stay when that fails.
+  "a write of the page that doesn't fit leaves the file as it was"(f) {
+    for (const [pages, length] of [
+      [1, 2 * PAGE],
+      [2, 20_000],
+    ] as const) {
+      const h = worldWith()
+      const limit = pages + 1
+      h.world.root.mount("/open", limit)
+      const file = new OpenFile(f, h.world)
+      const old = bytesOf(OLD, pages * PAGE)
+      file.write(old, 0)
+      const what = `${length} bytes over ${pages} pages`
+      f.equal(what, file.page.rust.write(file.handle, bytesOf(NEW, length), 100), -Errno.NOSPC)
+      f.isTrue(`${what}: the old contents`, isSame(file.contents(), old))
+      file.write(bytesOf(NEW, limit * PAGE), 0)
+      f.isTrue(`${what}: what fits`, isSame(file.contents(), bytesOf(NEW, limit * PAGE)))
+      f.isWhole(h)
+    }
+  },
+  "a read stops before a page that only the disk has, and goes on when it is there"(f) {
+    const h = worldWith()
+    const file = new OpenFile(f, h.world)
+    const bytes = new Uint8Array(10 * PAGE).map((_, at) => at % 251)
+    file.write(bytes, 0)
+    const cold = new ColdFile(h, NAME, 4)
+    const { rust } = file.page
+    const into = new Uint8Array(bytes.length)
+    f.equal("the first read", rust.read(file.handle, into, 0), 4 * PAGE)
+    f.equal("the next one", rust.read(file.handle, into.subarray(4 * PAGE), 4 * PAGE), BLOCK)
+    answerAll(h)
+    cold.answer()
+    f.equal("once it is there", rust.read(file.handle, into.subarray(4 * PAGE), 4 * PAGE), 6 * PAGE)
+    f.isTrue("the bytes", isSame(into, bytes))
+    f.isWhole(h)
+  },
+  // Two pages that push each other out of memory. The page makes its call from the start again each time.
+  "a read takes the page that has left before it waits for the next one again"(f) {
+    const h = worldWith()
+    const file = new OpenFile(f, h.world)
+    const bytes = new Uint8Array(2 * PAGE).map((_, at) => at % 251)
+    file.write(bytes, 0)
+    const [first, second] = [new ColdFile(h, NAME, 0), new ColdFile(h, NAME, 1)]
+    const { rust } = file.page
+    const into = new Uint8Array(bytes.length)
+    f.equal("the first read", rust.read(file.handle, into, 0), BLOCK)
+    answerAll(h)
+    first.comeBack()
+    f.equal("the second one is only on disk", rust.read(file.handle, into, 0), BLOCK)
+    answerAll(h)
+    first.leave()
+    second.comeBack()
+    f.equal("the first one has left", rust.read(file.handle, into, 0), BLOCK)
+    answerAll(h)
+    second.leave()
+    first.comeBack()
+    f.equal("once that is there again", rust.read(file.handle, into, 0), PAGE)
+    f.equal("the next one", rust.read(file.handle, into.subarray(PAGE), PAGE), BLOCK)
+    answerAll(h)
+    first.leave()
+    second.comeBack()
+    f.equal("once that is there too", rust.read(file.handle, into.subarray(PAGE), PAGE), PAGE)
+    rust.over()
+    first.comeBack()
+    f.isTrue("the bytes", isSame(into, bytes))
+    f.isWhole(h)
+  },
+  "what the disk could not bring is asked for again by the next read"(f) {
+    const h = worldWith()
+    const file = new OpenFile(f, h.world)
+    file.write(bytesOf(OLD, PAGE), 0)
+    const cold = new ColdFile(h, NAME)
+    const { rust } = file.page
+    /** One that need not wait is a step of the page, which is over then. */
+    const read = (): number | undefined => {
+      const count = rust.read(file.handle, new Uint8Array(PAGE), 0)
+      if (count !== BLOCK) rust.over()
+      return count
+    }
+    f.equal("the first read", read(), BLOCK)
+    answerAll(h, -Errno.IO)
+    f.equal("the disk could not", read(), -Errno.IO)
+    f.equal("another read", read(), BLOCK)
+    answerAll(h)
+    cold.answer()
+    f.equal("once it is there", read(), PAGE)
+    f.isWhole(h)
+  },
+  "the names in a directory are those that a program finds"(f) {
+    const h = worldWith()
+    const { by, root } = h.world
+    const { task } = h.as(ROOT)
+    const dice = new Dice(Number(process.env.SEED ?? 1))
+    root.mkdir("/open/list")
+    root.mkfifo("/open/list/pipe", 0o644)
+    for (let i = 0; i < ENTRIES; i++) {
+      const name = `/open/list/${i}${String.fromCharCode(48 + dice.below(208)).repeat(dice.of([0, 1, 40, 200]))}`
+      if (i % 3 === 0) by.symlink(task, "x", AT_CWD, name)
+      else by.mkdir(task, AT_CWD, name, 0o755)
+    }
+    const { page } = new OpenFile(f, h.world)
+    for (const name of ["/open/list", "/open", "/"]) {
+      const flags = OpenFlag.READ | OpenFlag.DIRECTORY
+      const handle = page.rust.open(name, flags, 0, { acts: ActsAs.Itself })!
+      const got: string[] = []
+      const errno = page.rust.readdir(handle, (...entry) => void got.push(entry.join()))
+      f.equal(`${name}: the list`, errno, 0)
+      const fd = h.open(name)
+      const listed = by.list(task, fd)
+      by.close(task, fd)
+      const want =
+        typeof listed === "number"
+          ? []
+          : listed.map((each) => [each.name, each.ino, each.type].join())
+      const at = want.findIndex((entry, index) => entry !== got[index])
+      f.equal(`${name}: entry ${at}`, got[at], want[at])
+      f.equal(`${name}: how many`, got.length, want.length)
+      f.equal(`${name}: close`, page.rust.close(handle), 0)
+    }
+    f.isWhole(h)
+  },
+  "what a link says, also from a directory that is open"(f) {
+    const h = worldWith()
+    const { by, root } = h.world
+    const { task } = h.as(ROOT)
+    root.mkdir("/open/links")
+    const texts = ["a", "/open/a", "é\u00ff", "x".repeat(255), "y/".repeat(2000)]
+    texts.forEach((text, i) => by.symlink(task, text, AT_CWD, `/open/links/${i}`))
+    const { page } = new OpenFile(f, h.world)
+    const from = h.world.rowOf("/open/links")
+    const wanted: readonly (readonly [string, string | number])[] = texts
+      // The page has one character for each byte.
+      .map((text, i): readonly [string, string | number] => [
+        `${i}`,
+        Buffer.from(text).toString("latin1"),
+      ])
+      .concat([
+        ["none", -Errno.NOENT],
+        [".", -Errno.INVAL],
+      ])
+    for (const [name, want] of wanted) {
+      f.equal(`from there, ${name}`, page.rust.readlink(name, from), want)
+      f.equal(`from the root, ${name}`, page.rust.readlink(`/open/links/${name}`), want)
+    }
+    f.isWhole(h)
+  },
+  "a handle of TypeScript is for TypeScript"(f) {
+    const h = worldWith()
+    const { rust, files } = new OwnPage(h.world)
+    files.actFor(0, 0)
+    const handle = files.open(ROOT_INO, NAME, RW, 0o644)
+    f.equal("a write", rust.write(handle, bytesOf(1, 9000), 0), undefined)
+    f.equal("a read", rust.read(handle, bytesOf(1, 10), 0), undefined)
+    f.equal("a cut", rust.truncate(handle, 0), undefined)
+    f.equal(
+      "a list",
+      rust.readdir(handle, () => {}),
+      undefined,
+    )
+    f.equal("a close", rust.close(handle), undefined)
+    f.equal("close", files.close(handle), 0)
+    f.isWhole(h)
+  },
+}
+
+await chooseCore(process.env.LAB_CORE, coreFile)
+await runCases(cases, (name) => NEEDS_STEPS.has(name) && !answering.isStepped)

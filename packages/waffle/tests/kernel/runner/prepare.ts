@@ -8,8 +8,16 @@ import { Engine, isBrowser, Kernel } from "./names.ts"
 import { newLibrary, PACKAGE } from "./places.ts"
 import { planned } from "./plan.ts"
 import { buildPrograms, eachOnce, type GuestsOfSuites } from "./programs.ts"
-import { buildSite } from "./sites.ts"
+import { buildSite, type Site } from "./sites.ts"
 import { SUITES } from "./suites.ts"
+
+/** A run has one module selection. Each site has its own folder, shared by all parts and browsers. */
+export function sitesOf(jobs: readonly Job[]): ReadonlySet<Site> {
+  const inBrowsers = jobs.filter(({ engine }) => isBrowser(engine))
+  return new Set(
+    inBrowsers.flatMap(({ suite, kernel, part }) => SUITES[suite]!.site?.(kernel, part) ?? []),
+  )
+}
 
 export async function prepare(
   jobs: readonly Job[],
@@ -19,10 +27,7 @@ export async function prepare(
   // The ones that are there may be from another commit. The C programs are built with a tool among them, so not beside this.
   if (jobs.some(({ suite }) => SUITES[suite]!.usesPackage))
     await Bun.$`bun prepare.ts`.cwd(PACKAGE).quiet()
-  const inBrowsers = jobs.filter(({ engine }) => isBrowser(engine))
-  const sites = new Set(
-    inBrowsers.flatMap(({ suite, kernel }) => SUITES[suite]!.site?.(kernel) ?? []),
-  )
+  const sites = sitesOf(jobs)
   const guests = await guestsOf(jobs, wanted)
   const onLinux = jobs.filter(({ engine }) => engine === Engine.Linux)
   const onKernels = Object.values(Kernel).map((kernel) => ({

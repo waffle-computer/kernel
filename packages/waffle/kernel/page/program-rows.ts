@@ -2,14 +2,17 @@
 import type { ProgramRow } from "../late/start-names.ts"
 import { fetchJson, type Load } from "./runtime-files.ts"
 
-const MANIFEST = "/programs/manifest.json"
-
-/** The addresses in them are absolute. */
-export async function programRows(load: Load): Promise<readonly ProgramRow[]> {
-  const { programs } = (await load(fetchJson, MANIFEST)) as { programs: readonly ProgramRow[] }
-  return programs.map(({ copies, ...row }) => (copies ? { ...row, copies: resolved(copies) } : row))
+/** The addresses in them are absolute. Without a list there are none. */
+export async function programRows(
+  load: Load,
+  manifest: string | undefined,
+): Promise<readonly ProgramRow[]> {
+  if (manifest === undefined) return []
+  const { programs } = (await load(fetchJson, manifest)) as { programs: readonly ProgramRow[] }
+  return programs.map(({ copies, ...row }) =>
+    copies ? { ...row, copies: copies.map((address) => besides(manifest, address)) } : row,
+  )
 }
-function resolved(copies: readonly string[]): readonly string[] {
-  const manifest = new URL(MANIFEST, location.href)
-  return copies.map((address) => new URL(address, manifest).href)
-}
+/** Where a file is that the manifest names. */
+export const besides = (manifest: string, address: string): string =>
+  new URL(address, manifest).href

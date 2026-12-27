@@ -29,3 +29,15 @@ export async function patiently<T>(
     await new Promise((resolve) => setTimeout(resolve, pause))
   }
 }
+/** Nothing if it fails, or if the browser gives no answer at all. */
+export async function within<T>(limitMs: number, work: Promise<T>): Promise<T | undefined> {
+  const late = Promise.withResolvers<undefined>()
+  const timer = setTimeout(late.resolve, limitMs)
+  try {
+    return await Promise.race([work, late.promise])
+  } catch {
+    return undefined
+  } finally {
+    clearTimeout(timer)
+  }
+}

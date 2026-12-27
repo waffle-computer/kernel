@@ -23,23 +23,28 @@ import {
 } from "../../../core.ts"
 import { DEVICE_PAGES, devices } from "../../../late/system-image.ts"
 import {
+  type FolderOrder,
+  type MemoryOrder,
   MountKind,
   type MountOrder,
   SYSTEM_PLACES,
   type SystemKind,
+  type SystemOrder,
 } from "../../api/mounts/options.ts"
 import { NotBuiltYet } from "../../api/not-built.ts"
+import type { HostFolders } from "../../api/page.ts"
 import type { PageFiles } from "../../page-files.ts"
 import type { MountInfo, MountType } from "../../types/mounts.ts"
 import { fromStore } from "../files/paths.ts"
 import { ROOT } from "../files/rights.ts"
 import { failure, must, type Steps } from "../files/steps.ts"
-import { Tree } from "../files/tree.ts"
+import { Ways } from "../files/ways.ts"
 import { End, Links, Walk } from "../rooted/walk.ts"
 
 interface Mounted {
   readonly id: string
   readonly type: MountType
+  readonly readOnly?: boolean
   readonly volume: number
   /** The row of its root. */
   readonly root: number
@@ -51,7 +56,7 @@ const TOP = "/"
 export class Mounts {
   private readonly all: Mounted[] = []
   private readonly files: PageFiles
-  private readonly tree: Tree
+  private readonly ways: Ways
   private readonly volumes: Volumes
   private lastId = 0
   /** The change that runs. Each looks at what the one before it has left. */
@@ -59,12 +64,11 @@ export class Mounts {
 
   constructor(
     private readonly steps: Steps,
-    /** What the files of one file system in memory may take at the most. */
-    private readonly budgetBytes = Infinity,
+    private readonly folders?: HostFolders,
   ) {
     const { files } = steps
     this.files = files
-    this.tree = new Tree(files, steps)
+    this.ways = new Ways(files, steps)
     this.volumes = new Volumes(files)
     const type = files.isDurable ? MountKind.Saved : MountKind.Memory
     this.enter({ type, volume: FIRST_VOLUME, root: ROOT_INO, place: TOP })
@@ -118,9 +122,9 @@ export class Mounts {
     return entry
   }
   private infoOf(mounted: Mounted): MountInfo {
-    const { id, type, volume } = mounted
+    const { id, type, volume, readOnly = false } = mounted
     const at = Uint8Array.from(this.placeOf(mounted), (char) => char.charCodeAt(0))
-    return { id, at, type, readOnly: false, volume: String(volume) }
+    return { id, at, type, readOnly, volume: String(volume) }
   }
   private placeOf(mounted: Mounted): string {
     try {
@@ -144,9 +148,10 @@ export class Mounts {
   }
 
   private async add(order: MountOrder): Promise<Mounted> {
-    const { files, steps, tree } = this
+    const { files, steps, ways } = this
     const { type } = order
-    if (order.isMade) await tree.makeDirs(fromStore(order.place))
+    if (order.type === MountKind.Host) return this.addFolder(order)
+    if (order.isMade) await ways.makeDirs(fromStore(order.place))
     const { place, volume } = await this.mountAt(order.place, this.optionsOf(order))
     const root = files.w[mountRow(volume) + MountField.ROOT]!
     const mounted = { type, volume, root, place }
@@ -160,12 +165,27 @@ export class Mounts {
     }
     return this.enter(mounted)
   }
-  private optionsOf(order: MountOrder): MountOptions {
+  private async addFolder(order: FolderOrder): Promise<Mounted> {
+    const { files, folders, ways } = this
+    if (!folders)
+      throw new VfsErrnoError(Errno.ENOTSUP, "A page cannot mount a directory of the computer")
+    folders.open(order)
+    try {
+      if (order.isMade) await ways.makeDirs(fromStore(order.place))
+      const { place, volume } = await this.mountAt(order.place, { outside: true })
+      const root = files.w[mountRow(volume) + MountField.ROOT]!
+      return this.enter({ type: order.type, readOnly: order.readOnly, volume, root, place })
+    } catch (error) {
+      await folders.close()
+      throw error
+    }
+  }
+  private optionsOf(order: MemoryOrder | SystemOrder): MountOptions {
     if (order.type !== MountKind.Memory)
       return order.type === MountKind.Processes ? { computed: true } : { pages: DEVICE_PAGES }
     const { mode, maxBytes = Infinity } = order
     // A page that is begun counts as a whole one.
-    const pages = Math.min(Math.ceil(maxBytes / PAGE), Math.floor(this.budgetBytes / PAGE))
+    const pages = Math.ceil(maxBytes / PAGE)
     // The row of the first one says what all of them may have together.
     const all = this.files.w[mountRow(FIRST_VOLUME) + MountField.LIMIT]!
     return { mode, pages: Math.min(pages, all) }
@@ -217,6 +237,7 @@ export class Mounts {
       throw new NotBuiltYet("mounts.unmount with detach, of a mount in use,")
     if (isThere) must(errno, path)
     this.all.splice(this.all.indexOf(mounted), 1)
+    if (mounted.type === MountKind.Host) await this.folders!.close()
     await this.freeEnded()
   }
   /**

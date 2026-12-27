@@ -1,5 +1,5 @@
 /** What no call of a product shows, because the page would find it a little later by itself. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { Whence } from "../../../../../kernel/abi/wire.ts"
 import { Folder } from "../../../../../kernel/page/own/rooted/folder.ts"
 import { FileLocks, type LockOrder } from "../../../../../kernel/page/own/rooted/locks.ts"
@@ -10,6 +10,9 @@ import { Errno } from "../../../../../vfs/errno.ts"
 import { Kernel, LockKind, LockMode, OpenFlag, PAGE_OWNER } from "../../../core.ts"
 import { errnoOf } from "../files/file-runtime.ts"
 import { abortable, endAll, processes, start } from "./product.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endAll)
 
@@ -47,7 +50,7 @@ test("whoever waits for a lock hears at once that nobody wants it, and the locks
     const how = { flags: FLAGS, mustBeNew: false, follow: true, empty: false }
     const { handle } = await openIn(folder, "data", how)
     return new OpenedFile(
-      { steps, saving, imageBytes: () => new Uint8Array(), bringLate: () => Promise.resolve() },
+      { steps, saving, imageBytes: () => new Uint8Array(), bringContents: async () => false },
       handle,
       "data",
       FLAGS,

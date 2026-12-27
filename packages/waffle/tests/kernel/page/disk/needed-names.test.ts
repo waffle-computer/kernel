@@ -1,6 +1,9 @@
 /** A start asks a volume only for the names that it can't do without, and an erase asks for the same ones. */
-import { expect, test } from "bun:test"
-import { ROOT_INO, StoreErrno, type Files } from "../../core.ts"
+import { afterAll, expect, test } from "bun:test"
+import { Making } from "../../../../kernel/core/making.ts"
+import type { Programs } from "../../../store/programs.ts"
+import { newStat, StoreErrno, USER } from "../../core.ts"
+import type { MemoryFile } from "../../../store/memory-file.ts"
 import {
   blocksInUse,
   contentsOf,
@@ -8,12 +11,19 @@ import {
   damagedAt,
   DONE,
   imageOf,
+  namesIn,
+  programsOn,
+  put,
+  read,
   said,
   Site,
   start,
   startUnchecked,
   usedVolume,
 } from "./used-volume.ts"
+import { chooseForFile } from "../../scene.ts"
+
+await chooseForFile(afterAll)
 
 /** Their names take several blocks, which have nothing else in them. */
 const NAMES = 300
@@ -28,36 +38,34 @@ interface Volume {
   /** Path and target. */
   readonly link?: readonly [string, string]
 }
-function volumeOf({ folder, programs = SHELLS, link }: Volume) {
-  const image = imageOf(programs)
-  const whole = usedVolume(image, (files) => {
-    for (const path of MINE) files.putNow(path, contentsOf(path))
-    for (let i = 0; i < NAMES; i++) files.putNow(`${folder}/name-that-takes-room-${i}`, NOTHING)
-    if (link) replace(files, ...link)
+async function volumeOf({ folder, programs: paths = SHELLS, link }: Volume) {
+  const image = imageOf(paths)
+  const whole = await usedVolume(image, (programs) => {
+    for (const path of MINE) put(programs, path)
+    for (let i = 0; i < NAMES; i++) put(programs, `${folder}/name-that-takes-room-${i}`, NOTHING)
+    if (link) replace(programs, ...link)
   })
   return { image, whole }
 }
-function replace(files: Files, path: string, target: string): void {
-  files.makeDirs(target)
-  const inside = files.namesIn(path)
-  if (typeof inside === "number") files.unlink(ROOT_INO, path)
-  else for (const name of inside) files.unlink(ROOT_INO, `${path}/${name}`)
-  files.rmdir(ROOT_INO, path)
-  files.actFor(0, 0)
-  expect(files.symlink(target, ROOT_INO, path)).toBe(0)
+const makeDirectory = (programs: Programs, path: string): void =>
+  expect(programs.make({ kind: Making.DIRECTORY, path })).toBe(0)
+function replace(programs: Programs, path: string, target: string): void {
+  makeDirectory(programs, target)
+  const inside = namesIn(programs, path)
+  if (typeof inside === "number") programs.unlink(path)
+  else for (const name of inside) programs.unlink(`${path}/${name}`)
+  programs.rmdir(path)
+  expect(programs.symlink(target, path)).toBe(0)
 }
-async function hasMine(files: Files): Promise<boolean> {
-  for (const path of MINE) {
-    const right = contentsOf(path)
-    const read = await files.get(path, right.length + 1)
-    if (Buffer.compare(read, right) !== 0) return false
-  }
-  return true
-}
+const hasMine = (programs: Programs): boolean =>
+  MINE.every((path) => {
+    const seen = read(programs, path)
+    return typeof seen !== "number" && Buffer.compare(seen, contentsOf(path)) === 0
+  })
 
 /** Damages every block in turn. Answers what became of the volume where that hit the folder. */
 async function damageEach(volume: Volume): Promise<string[]> {
-  const { image, whole } = volumeOf(volume)
+  const { image, whole } = await volumeOf(volume)
   const outcomes = new Set<string>()
   for (const at of blocksInUse(whole)) {
     const damaged = damagedAt(whole, at)
@@ -70,8 +78,8 @@ async function damageEach(volume: Volume): Promise<string[]> {
     expect({ at, started, erased: await site.erase(image) }).toEqual(right)
     expect(site.files.size).toBe(unchecked ? 1 : 0)
     if (!unchecked) outcomes.add("fails")
-    else if (unchecked.namesIn(volume.folder) === -StoreErrno.IO)
-      outcomes.add(`starts, own files right: ${await hasMine(await start(damaged, image))}`)
+    else if (namesIn(unchecked, volume.folder) === -StoreErrno.IO)
+      outcomes.add(`starts, own files right: ${hasMine(await start(damaged, image))}`)
   }
   return Array.from(outcomes).toSorted()
 }
@@ -84,6 +92,7 @@ const SPARED: Readonly<Record<string, Volume>> = {
     link: ["/bin/sh", "/home/user/tools/sh"],
   },
   "/bin, where the page puts nothing": { folder: "/bin", programs: ["/usr/bin/sh"] },
+  "a folder into which /tmp leads": { folder: "/srv", link: ["/tmp", "/srv/tmp"] },
   "/usr/bin, for a page without programs": { folder: "/usr/bin", programs: [] },
 }
 test.each(Object.entries(SPARED))(
@@ -101,12 +110,78 @@ const NEEDED: Readonly<Record<string, Volume>> = {
     link: ["/bin", "/home/user/tools"],
   },
   "/home": { folder: "/home" },
-  "a folder on the way to /tmp": { folder: "/srv", link: ["/tmp", "/srv/tmp"] },
   "a folder on the way to /work": { folder: "/srv", link: ["/work", "/srv/work"] },
 }
 test.each(Object.entries(NEEDED))(
   "a volume with damage in %s is damaged for a start, and can be erased",
   async (_, volume) => {
     expect(await damageEach(volume)).toEqual(["fails"])
+  },
+)
+
+test("a volume with damage in /tmp starts, with nothing in it, and has its files", async () => {
+  const { image, whole } = await volumeOf({ folder: "/tmp" })
+  let hits = 0
+  for (const at of blocksInUse(whole)) {
+    const damaged = damagedAt(whole, at)
+    if (inspect(damaged) !== -StoreErrno.IO) continue
+    hits++
+    const programs = await start(damaged, image)
+    expect(namesIn(programs, "/tmp")).toEqual([".", ".."])
+    expect(hasMine(programs)).toBe(true)
+  }
+  expect(hits).toBeGreaterThan(0)
+})
+/** What is in the old `/tmp`, or an errno. A volume that can't be opened at all says nothing about that. */
+function inspect(file: MemoryFile): string[] | number | undefined {
+  try {
+    return namesIn(programsOn(file), "/tmp")
+  } catch {
+    return undefined
+  }
+}
+
+test("a volume begins with an empty /tmp for everybody, and with what the page has put there since", async () => {
+  const image = imageOf(["/tmp/tool"])
+  const whole = await usedVolume(image, (programs) => put(programs, "/tmp/old/file"))
+  for (let i = 0; i < 2; i++) {
+    const programs = await start(whole, image)
+    expect(namesIn(programs, "/tmp")).toEqual([".", "..", "tool"])
+    const stat = newStat()
+    expect(programs.stat("/tmp", false, stat)).toBe(0)
+    expect(stat).toMatchObject({ mode: 0o1777, uid: USER, gid: USER })
+  }
+})
+
+const INTO_TMP: readonly (readonly [string, string])[] = [
+  ["/work", "/tmp/deep/work"],
+  ["/home/user", "../tmp/home"],
+  ["/home/user", "old/home"],
+  ["/home", "/tmp/home"],
+  ["/usr/bin", "/tmp/programs"],
+  ["/bin", "/srv/bin"],
+]
+test.each(INTO_TMP)(
+  "a volume whose %s is a link to %s starts each time, and has its other files",
+  async (path, target) => {
+    const image = imageOf(SHELLS)
+    const kept = "/srv/kept"
+    const whole = await usedVolume(image, (programs) => {
+      put(programs, kept)
+      if (path === "/home") programs.rmdir("/home/user")
+      if (target === "old/home") expect(programs.symlink("/tmp", "/home/old")).toBe(0)
+      replace(programs, path, target)
+      // A second link on the way, which leads into the old folder too.
+      makeDirectory(programs, "/tmp/bin")
+      if (target === "/srv/bin") replace(programs, target, "/tmp/bin")
+    })
+    for (let i = 0; i < 2; i++) {
+      const programs = await start(whole, image)
+      const right = contentsOf(kept)
+      expect(read(programs, kept)).toEqual(right)
+      expect(programs.readlink(path)).toBe(target)
+      put(programs, `${path}/new`, right)
+      expect(namesIn(programs, path)).toContain("new")
+    }
   },
 )

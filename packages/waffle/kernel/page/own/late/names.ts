@@ -84,3 +84,6 @@ export class LateNames implements Names {
     if (this.registrations.size > 0) void this.places.look().catch(() => {})
   }
 }
+
+// Its files are there already when this one is loaded, see `machine.ts`.
+export { startMachine } from "../machine.ts"

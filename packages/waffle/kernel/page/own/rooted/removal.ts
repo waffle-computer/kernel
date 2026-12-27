@@ -3,7 +3,9 @@
  * found from the open directory that it is in, so it does not matter where somebody moves that meanwhile, as with `rm -rf`.
  */
 import {
+  ActsAs,
   type Files,
+  type FilesInRust,
   FileType,
   MountField,
   mountRow,
@@ -60,7 +62,12 @@ export class Removal {
   async run(): Promise<boolean> {
     const { files, path, steps, walk } = this
     const look = (): number => this.look()
-    const remove = (): Promise<number> => steps.inOneHold(look, () => this.removeNow())
+    const remove = (): Promise<number> =>
+      steps.lookAndChange(
+        look,
+        () => this.removeNow(),
+        (rust) => this.removeInRust(rust),
+      )
     const open = (): Promise<number> =>
       steps.inOneHold(look, () => files.open(walk.directory, walk.name, DIRECTORY, 0))
     const errno = await remove()
@@ -88,6 +95,14 @@ export class Removal {
     return isDirectory(walk) ? files.rmdir(directory, name) : files.unlink(directory, name)
   }
 
+  private removeInRust(rust: FilesInRust): number | undefined {
+    const { walk } = this
+    return walk.again((path, asked) => {
+      const beside = { acts: ActsAs.Name, ...asked }
+      return isDirectory(walk) ? rust.rmdir(path, beside) : rust.unlink(path, beside)
+    })
+  }
+
   private async removeAll({ name, user, open, remove }: Doomed): Promise<void> {
     for (let tries = 0; tries < TRIES; tries++) {
       const handle = await open()
@@ -111,10 +126,20 @@ export class Removal {
   }
   private async removeChild(from: number, { name, type }: Listed, user: number): Promise<void> {
     const { files, steps } = this
-    const remove = (): Promise<number> => steps.attempt(() => files.rmdir(from, name), user)
+    const remove = (): Promise<number> =>
+      steps.attempt(
+        () => files.rmdir(from, name),
+        user,
+        (rust, acts) => rust.rmdir(name, { acts, from }),
+      )
     const open = (): Promise<number> =>
       steps.attempt(() => files.open(from, name, DIRECTORY, 0), user)
-    const unlink = (): Promise<number> => steps.attempt(() => files.unlink(from, name), user)
+    const unlink = (): Promise<number> =>
+      steps.attempt(
+        () => files.unlink(from, name),
+        user,
+        (rust, acts) => rust.unlink(name, { acts, from }),
+      )
     const errno = await (type === FileType.DIR ? remove() : unlink())
     if (errno === 0 || errno === -StoreErrno.NOENT) return
     if (errno === -StoreErrno.NOTEMPTY) return this.removeAll({ name, user, open, remove })

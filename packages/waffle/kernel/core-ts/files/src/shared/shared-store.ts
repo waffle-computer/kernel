@@ -5,12 +5,12 @@ import type { ComputedFiles } from "./computed.ts"
 import {
   BUCKET_NAMES, COLD_MAP, COMPUTED, DentryField as D, DentryFlag, DIRECT_PAGES, DiskState, Durable, END, FIRST_VOLUME, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, Layout,
   fileAt, FIRST_COOKIE, HAS_SOURCE, LAST_COOKIE, LAST_FILE, LONG_COPY, LONGEST_PATH, MapPage, MEMORY_SHARE, ModeFlag, MOST_LINK_TEXT, MountField, NAME_LENGTH, OVERFLOW_WORDS,
-  OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, PERMISSIONS, PLACES_LOST_LEAST, ROOM_TRIES, SiteState, STEP_LOOKS, STEP_PAGES, UNDO_PAIRS, WRITE_PAGES,
+  OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, PERMISSIONS, PLACES_LOST_LEAST, ROOM_TRIES, STEP_LOOKS, STEP_PAGES, UNDO_PAIRS, WRITE_PAGES,
 } from "./layout.ts"
-import { isDirty, isSaved, leftInMemory, type Room, roomOf } from "./disk-state.ts"
+import { isDirty, isInDoubt, isSaved, leftInMemory, type Room, roomOf } from "./disk-state.ts"
 import { SharedLock, type UnderLock } from "./lock.ts"
 import { Last, type Lookup, makeLookup, May, NAMELESS, TEXT_LIMIT, Who } from "./lookup.ts"
-import { type MemoryCount, mostInMemory, mountRow } from "./mounts.ts"
+import { hasOwnRoom, type MemoryCount, mostInMemory, mountRow } from "./mounts.ts"
 import { sleep } from "./sleep.ts"
 import { settle, undoAll } from "./undo.ts"
 
@@ -38,6 +38,10 @@ const COLD_TRIES = 8
 /** Links that lead one to the next, on the way to a file that is made. */
 const LOOP_MAX = 40
 const SEARCH_BITS = 0o111
+/** Whoever runs such a file does it as its owner. */
+const SET_USER = 0o4000
+/** The same for its group, when the group may run it: both bits together. */
+const RUNS_AS_GROUP = 0o2010
 /** Bytes of a file. Its page map has no place for more. */
 export const SIZE_MOST = (DIRECT_PAGES + PAGE_WORDS + PAGE_WORDS * PAGE_WORDS) * PAGE
 /** What of `from` still fits into a file at `start`. */
@@ -229,6 +233,7 @@ export class SharedStore implements Store {
   protected repair(): number {
     this.repairs++
     const undone = settle(this.all, this.at)
+    this.fresh()
     this.mayReap = true
     // The change may have been over, and only the disk not told yet.
     if (this.durable) this.tellDisk()
@@ -243,7 +248,8 @@ export class SharedStore implements Store {
     this.isShortOfPages = false
     this.fresh()
   }
-  private fresh(): void {
+  /** What is noted here about a change goes, because that is over or taken back. */
+  protected fresh(): void {
     this.oddCount = 0
     this.released = 0
     this.spared = 0
@@ -718,7 +724,7 @@ export class SharedStore implements Store {
   /** A page for contents, or for a map when `index` is one of `MapPage`. `replaced` is what stood in its place in the file's map. */
   private newPage(ino: number, index: number, replaced = 0): number {
     const volume = this.volumeOf(ino)
-    if (replaced === 0 && ((volume !== FIRST_VOLUME && this.isFull(volume, index < 0)) || this.isMemorySpent())) return 0
+    if (replaced === 0 && ((volume !== FIRST_VOLUME && this.isFull(volume, index < 0)) || this.isMemorySpent(volume))) return 0
     // One to take again is on the list for the disk.
     const page = (index < 0 || volume !== FIRST_VOLUME ? 0 : this.pageAgain()) || this.freshPage(volume)
     if (page === 0) return 0
@@ -748,7 +754,7 @@ export class SharedStore implements Store {
   private isFull(volume: number, isMap: boolean): boolean {
     const { w, at } = this
     this.isVolumeFull =
-      [volume, FIRST_VOLUME].some((each) => w[mountRow(each) + MountField.PAGES]! >= w[mountRow(each) + MountField.LIMIT]!) ||
+      this.countedIn(volume).some((each) => w[mountRow(each) + MountField.PAGES]! >= w[mountRow(each) + MountField.LIMIT]!) ||
       (isMap && w[ALL_MAPS]! >= Math.floor(at.pages * MEMORY_SHARE))
     return this.isVolumeFull
   }
@@ -756,9 +762,9 @@ export class SharedStore implements Store {
    * Whether all files in memory have as much as they may have together, where those of the first volume are among them. What was
    * changed there may have made room, which only the next commit can tell. So until then the call waits for one.
    */
-  private isMemorySpent(): boolean {
+  private isMemorySpent(volume: number): boolean {
     const { w } = this
-    if (load(w, Head.DURABLE) !== Durable.WORKER || leftInMemory(w) > 0) return false
+    if (load(w, Head.DURABLE) !== Durable.WORKER || hasOwnRoom(w, volume) || leftInMemory(w) > 0) return false
     this.isVolumeFull = !isDirty(w) && w[Head.DYING] === 0 && load(w, Head.COMMITTING) === 0
     return true
   }
@@ -777,8 +783,12 @@ export class SharedStore implements Store {
     this.set(Head.PLACES_LOST, lost)
     if (lost >= PLACES_LOST_LEAST) this.isForRoom = true
   }
+  /** The volumes whose rows count a page of this one in memory. The first row has what all of them take from the budget. */
+  private countedIn(volume: number): readonly number[] {
+    return hasOwnRoom(this.w, volume) ? [volume] : [volume, FIRST_VOLUME]
+  }
   private countPages(volume: number, change: number): void {
-    for (const each of [volume, FIRST_VOLUME]) {
+    for (const each of this.countedIn(volume)) {
       const at = mountRow(each) + MountField.PAGES
       this.set(at, this.w[at]! + change)
     }
@@ -844,6 +854,24 @@ export class SharedStore implements Store {
     this.set(r + P.NEXT, w[Head.PAGE_FREE]!)
     this.set(Head.PAGE_FREE, page)
     this.set(Head.PAGES_LEFT, w[Head.PAGES_LEFT]! + 1)
+  }
+
+  /** Pages that a Worker which is gone had taken for a long write. True while there are more. */
+  freeHeld(worker: number): boolean {
+    const first = Head.HELD + worker
+    this.begin()
+    for (let freed = 0; freed < STEP_PAGES && this.w[first] !== 0; freed++) {
+      const page = this.w[first]!
+      const r = this.at.pageTable + page * P.WORDS
+      this.set(first, this.w[r + P.AGAIN]!)
+      this.set(r + P.STATE, this.w[r + P.STATE]! & ~PageState.HELD)
+      // A write that was taken back may have left the name of its file, which never counted this page.
+      this.set(r + P.INODE, 0)
+      this.freePage(page)
+    }
+    const hasMore = this.w[first] !== 0
+    this.end()
+    return hasMore
   }
 
   // ---- A file's page map ----
@@ -1982,21 +2010,25 @@ export class SharedStore implements Store {
     return this.volumeOf(one) !== this.volumeOf(other)
   }
 
-  link(fromDir: number, from: string, toDir: number, to: string): number {
-    return this.withRoom(0, this.linkStep, fromDir, from, toDir, to)
+  /** With `follow`, a link gives the file that it leads to another name. */
+  link(fromDir: number, from: string, toDir: number, to: string, follow = false): number {
+    return this.withRoom(0, () => this.linkStep(fromDir, from, toDir, to, follow), 0)
   }
-  private linkStep(fromDir: number, from: string, toDir: number, to: string): number {
+  private linkStep(fromDir: number, from: string, toDir: number, to: string, follow: boolean): number {
     this.begin()
-    const ino = this.find(fromDir, from, false)
+    const ino = this.find(fromDir, from, follow)
     if (ino < 0) return this.abort(ino)
     const parent = this.placeForOther(toDir, to)
     if (parent < 0) return this.abort(parent)
     if (ino >= COMPUTED || this.volumeOf(ino) !== this.volumeOf(parent)) return this.abort(-Errno.XDEV)
+    if (!this.mayNameAgain(ino)) return this.abort(-Errno.PERM)
     const refused = this.refuseNew(parent)
     if (refused !== 0) return this.abort(refused)
     if (this.isDirectory(ino)) return this.abort(-Errno.PERM)
-    if (this.lacksRoom(parent)) return this.abort(-Errno.NOSPC)
     const r = this.inode(ino)
+    // An open file whose last name is gone gets no new one, as on Linux.
+    if (this.w[r + I.NLINK] === 0) return this.abort(-Errno.NOENT)
+    if (this.lacksRoom(parent)) return this.abort(-Errno.NOSPC)
     this.openNames()
     const d = this.attach(parent, ino)
     if (d === 0) return this.abort(-Errno.NOSPC)
@@ -2009,6 +2041,15 @@ export class SharedStore implements Store {
     this.tell(Change.ATTRIBUTES, ino, ALONE)
     this.tell(Change.CREATED, ino, d)
     return this.end()
+  }
+
+  /** Only the owner of a file may give it another name, or whoever can read and write it anyway, as on Linux. `names.rs` has the same. */
+  private mayNameAgain(ino: number): boolean {
+    const r = this.inode(ino)
+    if (this.owns(r)) return true
+    const mode = this.w[r + I.MODE]!
+    const runsAsOwner = (mode & SET_USER) !== 0 || (mode & RUNS_AS_GROUP) === RUNS_AS_GROUP
+    return mode >>> 16 === FileType.FILE && !runsAsOwner && this.may(ino, May.READ | May.WRITE)
   }
 
   symlink(target: string, dir: number, path: string): number {
@@ -2251,8 +2292,7 @@ export class SharedStore implements Store {
   isClean(): boolean {
     this.enter()
     const { w } = this
-    const clean =
-      isSaved(w) && load(w, Head.MARKED) !== 0 && load(w, Head.SITE) === SiteState.KEPT
+    const clean = isSaved(w) && load(w, Head.MARKED) !== 0 && !isInDoubt(w)
     this.lock.drop()
     return clean
   }
@@ -2296,7 +2336,8 @@ export class SharedStore implements Store {
    * catches the throw calls it. No program can: it ends by such a call, and then `Kernel.abandon` does this.
    */
   rollback(): number {
-    if (!this.lock.held()) return 0
+    // A Worker that was told to stop hears of it in `take` and changes nothing.
+    if (!this.lock.held() || !this.lock.take()) return 0
     const undone = this.repair()
     this.leave()
     return undone

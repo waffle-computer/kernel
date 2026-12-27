@@ -86,6 +86,21 @@ export class NameCache {
     this.shared.delete(file)
   }
 
+  /**
+   * A name goes away that no program can see, of a file with `saved` names in the tree. When its inode is in memory, that is told too.
+   * `undefined` when it is not there, and false when the name has to stay until a commit has told the tree of other names.
+   */
+  loseName(file: number, saved: number): boolean | undefined {
+    const row = this.shared.get(file)
+    if (row === undefined) return undefined
+    return this.locked(() => {
+      const nlink = this.inode(row) + I.NLINK
+      if (saved < 2 || this.w[nlink]! < 2) return false
+      this.w[nlink]!--
+      return true
+    })
+  }
+
   // ---- From disk ----
 
   /** Before anybody else sees the memory: put the top directory there, without its names. */

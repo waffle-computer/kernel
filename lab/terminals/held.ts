@@ -1,6 +1,6 @@
 /** Main's relay client, as it is, on this side of the connections. The page and a Worker can hold them alike. */
 import { createRelayConnect } from "../../packages/waffle-relay/src/tcp-client.ts"
-import type { Kernel } from "../../packages/waffle/kernel/core-ts/combined/kernel/kernel.ts"
+import type { Kernel } from "../../packages/waffle/kernel/core.ts"
 import { byName } from "./far.ts"
 import { Outside } from "./outside.ts"
 

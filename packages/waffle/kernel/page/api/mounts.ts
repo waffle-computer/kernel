@@ -1,6 +1,5 @@
 /** File systems beside the root, and directories that a caller holds open. */
 import type { Runtime } from "../../../runtime.ts"
-import { OPFS_VFS, VfsError, VfsErrorCode } from "../../../vfs/runtime-error.ts"
 import type { RuntimeFilesystem } from "../types/files.ts"
 import { mountOrder } from "./mounts/options.ts"
 import { notBuiltLater } from "./not-built.ts"
@@ -8,8 +7,6 @@ import type { Page, Started } from "./page.ts"
 
 export type MountsApi = Pick<Runtime, "mounts">
 export type FoldersApi = Pick<RuntimeFilesystem, "directoryHandle">
-
-const LOST = "The runtime does not have its files any more"
 
 export function mountsOf({ ending, started, life }: Page): MountsApi {
   /** What `list` can answer with at once. */
@@ -34,7 +31,7 @@ export function mountsOf({ ending, started, life }: Page): MountsApi {
     mounts: {
       list: () => {
         ending.mustHaveFiles()
-        if (life.ownership.isLost) throw new VfsError(VfsErrorCode.OwnerLost, OPFS_VFS, LOST)
+        life.ownership.mustHave()
         return now()?.mounts.list() ?? []
       },
       mount: async (spec) => {

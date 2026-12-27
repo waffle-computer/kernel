@@ -4,10 +4,13 @@
  */
 // Without it the calls for sockets, events, terminals and named pipes would not be there, unless another test had loaded it.
 import "../../../kernel/core-install.ts"
+import type { Root } from "../callers.ts"
 import { bootReleased } from "../check.ts"
 import { type Result, sh } from "../../../kernel/worker/driver.ts"
-import { type Kernel, P, ProcState, ROOT_UID, brokenRulesLocked } from "../core.ts"
+import { type Kernel, P, ProcState, ROOT_UID, Signal, brokenRulesLocked } from "../core.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
+import { sceneOf } from "../scene.ts"
+import type { World } from "../world.ts"
 
 const FILES = 6
 const FILE_BYTES = 9000
@@ -25,6 +28,7 @@ const SCRIPT = `s=not; x=$(seq -s "\${s}yours" 1 3000); exec 3</neighbour/f0; { 
 export class Neighbourhood {
   private constructor(
     readonly host: SuspendHost,
+    readonly scene: World,
     private readonly expected: string,
     private readonly patterns: readonly Uint8Array[],
   ) {}
@@ -34,29 +38,34 @@ export class Neighbourhood {
     const patterns = Array.from({ length: FILES }, (_, i) =>
       new Uint8Array(FILE_BYTES + i).fill(i + 1),
     )
-    for (const [i, bytes] of patterns.entries()) await host.files.put(`/neighbour/f${i}`, bytes)
-    await host.files.put("/neighbour/gate", new Uint8Array(1))
-    await host.files.put(GO, new Uint8Array(1))
-    for (const path of ["/work", "/tmp", "/home/user"]) {
-      host.files.makeDirs(path)
-      host.files.chown(1, path, STRANGER, STRANGER)
-    }
+    const scene = await sceneOf(host)
+    const { root } = scene
+    root.mkdir("/neighbour")
+    for (const [i, bytes] of patterns.entries()) root.put(`/neighbour/f${i}`, bytes)
+    root.put("/neighbour/gate", new Uint8Array(1))
+    root.put(GO, new Uint8Array(1))
+    for (const path of ["/work", "/tmp", "/home/user"])
+      root.mkdir(path, undefined, { uid: STRANGER, gid: STRANGER })
     const { out } = await sh(host, SCRIPT, OWNER)
-    close(host)
-    return new Neighbourhood(host, out, patterns)
+    root.unlink(GO)
+    return new Neighbourhood(host, scene, out, patterns)
+  }
+  get root(): Root {
+    return this.scene.root
   }
 
   /** Run `script` beside the neighbour. Answers what went wrong for anybody but the program itself. */
   async beside(
     script: string,
     limitMs = 1500,
+    run: typeof sh = sh,
   ): Promise<{ readonly result: Result | undefined; readonly wrong: string[] }> {
     const { host } = this
     const wrong: string[] = []
     const neighbour = sh(host, SCRIPT, OWNER)
     await pause(QUIET_MS)
     const asked = this.live()
-    const ran = sh(host, script)
+    const ran = run(host, script)
     makeStranger(host.kernel, asked)
     const result = await within(ran, limitMs)
     if (result === NOT_DONE) {
@@ -66,9 +75,9 @@ export class Neighbourhood {
         await pause(QUIET_MS)
       if (this.strangers().length > 0) wrong.push("a program that was killed goes on")
     }
-    await host.files.put(GO, new Uint8Array(1))
+    this.root.put(GO, new Uint8Array(1))
     const told = await within(neighbour, HANG_MS)
-    close(host)
+    this.root.unlink(GO)
     if (told === NOT_DONE) wrong.push("the neighbour does not end")
     else if (told.out !== this.expected)
       wrong.push(
@@ -94,14 +103,9 @@ export class Neighbourhood {
     } = this
     kernel.mutex.take()
     const wrong = brokenRulesLocked(kernel, files)
-    for (const [i, bytes] of patterns.entries()) {
-      const handle = files.open(1, `/neighbour/f${i}`, 1024, 0)
-      const into = new Uint8Array(bytes.length + 10)
-      const n = handle < 0 ? handle : files.read(handle, into, 0)
-      if (handle > 0) files.close(handle)
-      if (n !== bytes.length || bytes.some((byte, at) => into[at] !== byte))
-        wrong.push(`the neighbour's file f${i} has changed: ${n}`)
-    }
+    for (const [i, bytes] of patterns.entries())
+      if (!Buffer.from(this.root.read(`/neighbour/f${i}`)).equals(bytes))
+        wrong.push(`the neighbour's file f${i} has changed`)
     return wrong
   }
   private live(): number[] {
@@ -112,11 +116,14 @@ export class Neighbourhood {
     return this.live().filter((slot) => this.host.kernel.proc(slot, P.Uid) === STRANGER)
   }
   private stop(): void {
-    const { kernel } = this.host
-    for (const slot of this.strangers()) kernel.kill(kernel.proc(slot, P.Pid), 9)
+    for (const slot of this.strangers()) kill(this.scene, slot)
   }
 }
 
+/** Root ends the program in this row. */
+export function kill({ kernel, by, tasks: [root] }: World, slot: number): void {
+  by.call(root!, "kill", kernel.proc(slot, P.Pid), Signal.KILL)
+}
 export const liveIn = (kernel: Kernel): number[] =>
   Array.from({ length: kernel.procHigh }, (_, slot) => slot).filter((slot) =>
     [ProcState.Running, ProcState.Ready].includes(kernel.proc(slot, P.State)),
@@ -130,11 +137,6 @@ export function makeStranger(kernel: Kernel, others: readonly number[]): void {
   }
 }
 
-/** Whoever called last decides for whom the store looks, so say that it is the system. */
-function close({ files }: SuspendHost): void {
-  files.actFor(0, 0)
-  files.unlink(1, GO)
-}
 export const pause = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms))
 export async function within<T>(work: Promise<T>, ms: number): Promise<T | typeof NOT_DONE> {

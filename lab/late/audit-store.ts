@@ -1,4 +1,4 @@
-import type { Files } from "../../packages/waffle/kernel/core-ts/combined/files.ts"
+import type { Files } from "../../packages/waffle/kernel/core.ts"
 import { check } from "../files/src/shared/check.ts"
 
 const LOCK_MS = 5000

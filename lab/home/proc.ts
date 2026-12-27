@@ -1,5 +1,5 @@
-import type { StringBlock } from "../../packages/waffle/kernel/core-ts/abi/calls.ts"
-import { Access, FdFlag, Signal } from "../../packages/waffle/kernel/core-ts/abi/wire.ts"
+import type { StringBlock } from "../../packages/waffle/kernel/abi/calls.ts"
+import { Access, FdFlag, Signal } from "../../packages/waffle/kernel/abi/wire.ts"
 import type { Inode } from "./tree.ts"
 import type { Image, Program } from "./program.ts"
 

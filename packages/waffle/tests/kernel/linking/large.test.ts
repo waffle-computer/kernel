@@ -1,13 +1,11 @@
 /** V8 takes far fewer arguments in one call than there may be parts in a file, so this runs in Node. */
-import { expect, setDefaultTimeout, test } from "bun:test"
+import { expect, test } from "bun:test"
 import { execFileSync } from "node:child_process"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { CHILD_LIMIT_MS, SUBPROCESS_TEST_MS } from "../../subprocess-caps.ts"
+import { CHILD_LIMIT_MS } from "../../subprocess-caps.ts"
 import { compiled, coreText, library, libraryText, many } from "./texts.ts"
-
-setDefaultTimeout(SUBPROCESS_TEST_MS)
 
 const MANY = 90_000
 const JOIN = `

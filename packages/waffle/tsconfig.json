@@ -16,6 +16,7 @@
     "runtime.ts",
     "runtime",
     "workspaces.ts",
+    "adapter.ts",
     "support.ts",
     "vite.ts",
     "build.ts",

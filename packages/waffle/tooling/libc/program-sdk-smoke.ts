@@ -55,7 +55,10 @@ function assertIsolated(directory: string) {
 
 async function install(scratch: string, cwd: string) {
   const archive = join(scratch, "runtime.tgz")
-  copyFileSync(positionals[0] ?? (await runtimeArchive(join(scratch, "archive"), signal)), archive)
+  copyFileSync(
+    positionals[0] ?? (await runtimeArchive(join(scratch, "archive"), { signal })),
+    archive,
+  )
   writeFileSync(
     join(cwd, "package.json"),
     JSON.stringify({

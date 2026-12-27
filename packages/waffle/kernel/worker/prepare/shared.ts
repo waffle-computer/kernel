@@ -27,12 +27,23 @@ import {
   START,
 } from "../first-memory.ts"
 import { rewriteCode, shares } from "./rewrite-code.ts"
-import { body, Cursor, fail, FUNCREF, get, Kind, name, Op, Section, u32 } from "../wasm-code.ts"
+import {
+  body,
+  Cursor,
+  fail,
+  FUNCREF,
+  get,
+  HAS_MAXIMUM,
+  Kind,
+  name,
+  Op,
+  Section,
+  u32,
+} from "../wasm-code.ts"
 import {
   changeable,
   exportedFunction,
   firstMemory,
-  HAS_MAXIMUM,
   type Imported,
   importedMemory,
   Module,
@@ -124,6 +135,7 @@ export function prepareShared(
   return {
     pieces: module.pieces,
     first: { pages, from: 0, bytes: new Uint8Array(0), length },
+    outside: undefined,
     // Bytes that the engine itself puts into the memory would be missing in the next run.
     again: !functions.lasting && length === 0,
     shared: true,

@@ -4,8 +4,7 @@
  * instances would write over each other's. The compiler decides whether there is any and not the source, so each build is
  * looked at. What this does not know, it refuses.
  */
-import { guarded } from "../kernel/abi/gate.ts"
-import { CUT_OFF, THROWN } from "../kernel/core/core.ts"
+import { CUT_OFF, guarded, LIMITS_BYTES, THROWN } from "../kernel/abi/module-shape.ts"
 import {
   WASM_FUNC_TYPE,
   WasmAtomic,
@@ -48,11 +47,15 @@ const REFUSED = "refused"
 const STACK = "__stack_pointer"
 
 class Reader {
-  constructor(
-    readonly bytes: Uint8Array,
-    public at: number,
-    readonly end: number,
-  ) {}
+  readonly bytes: Uint8Array
+  readonly end: number
+  at: number
+  // CI runs this with Node, which knows no fields in the place of parameters.
+  constructor(bytes: Uint8Array, at: number, end: number) {
+    this.bytes = bytes
+    this.at = at
+    this.end = end
+  }
   get isOver(): boolean {
     return this.at >= this.end
   }
@@ -126,6 +129,22 @@ const listOf = <T>(section: Section | undefined, one: (from: Reader) => T): T[] 
   if (!section) return []
   const { body } = section
   return Array.from({ length: body.number() }, () => one(body))
+}
+
+/** Puts in front of a module where it says what kind of memory it imports, in two bytes. A page makes another kind of it there. */
+export function withMemoryPlace(module: Uint8Array): Uint8Array {
+  const { body } = sectionsOf(module).find(({ id }) => id === WasmSection.Import)!
+  for (let left = body.number(); left > 0; left--) {
+    const start = body.at
+    if (importOf(body).kind !== WasmImportKind.Memory) continue
+    const from = new Reader(module, start, body.at)
+    from.name()
+    from.name()
+    from.byte()
+    if (body.at - from.at !== LIMITS_BYTES) break
+    return Buffer.concat([Uint8Array.of(from.at & 0xff, from.at >> 8), module])
+  }
+  throw new Error("the module does not import a memory as it should")
 }
 
 const NAMES = "name"
@@ -347,7 +366,7 @@ function skipLocals(body: Reader): number {
 }
 /**
  * Puts a net under each function that a program calls: an exception of JavaScript that comes out of it goes to `CUT_OFF`, which
- * traps, see `guarded` in `kernel/abi/gate.ts`. The compiler cannot be asked for this. It is done after everything was looked at,
+ * traps, see `guarded` in `kernel/abi/module-shape.ts`. The compiler cannot be asked for this. It is done after everything was looked at,
  * so the module itself still catches nothing.
  */
 export function withNet(module: Uint8Array): Uint8Array {

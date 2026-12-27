@@ -2,9 +2,22 @@
  * The versions of the core that a test can choose, and where `scripts/build-kernel.ts` puts those in Rust. Nothing here reads a
  * variable or a file, because pages load it too.
  */
-import { type CoreModules, type BytesOf, type KernelLayout, loadCore } from "../core.ts"
-import { CORE_FILE } from "../../../kernel/core/core.ts"
+import type { CoreModules, BytesOf, KernelLayout } from "../core.ts"
+import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
+import { loadModules, modulesFrom } from "../../../kernel/core/load.ts"
+import type { Areas } from "../../../kernel/core/tables.ts"
 
+/**
+ * For the libraries a compiled module has no members, so the bytes of a file could stand in its place. This is in every engine, and
+ * bytes have another text there. Only types: nothing of it runs, and an app that uses the package doesn't get it.
+ */
+declare global {
+  namespace WebAssembly {
+    interface Module {
+      readonly [Symbol.toStringTag]: "WebAssembly.Module"
+    }
+  }
+}
 export const Core = {
   TYPESCRIPT: "typescript",
   RUST: "rust",
@@ -33,14 +46,18 @@ export const buildOf =
     bytesOf(`${FOLDERS[core]}/${file}`)
 /** What a page loads, below the folder with all builds. */
 export const FOLDER_FOR_PAGES = FOLDERS[Core.RUST]
-export const FILES: readonly string[] = Object.values(FOLDERS).map(
-  (folder) => `${folder}/${CORE_FILE}`,
+export const FILES: readonly string[] = Object.values(FOLDERS).flatMap((folder) =>
+  [CORE_FILE, LANES_FILE].map((file) => `${folder}/${file}`),
 )
+/** No test has a Worker for programs with a higher number than 7. */
+export const AREAS: Areas = { workers: 8 }
 /** Undefined for TypeScript, which needs nothing. */
 export async function modulesFor(
   core: Core,
   bytesOf: BytesOf,
   at: KernelLayout,
 ): Promise<CoreModules | undefined> {
-  return core === Core.TYPESCRIPT ? undefined : loadCore(buildOf(core, bytesOf), at)
+  return core === Core.TYPESCRIPT
+    ? undefined
+    : loadModules(modulesFrom(buildOf(core, bytesOf)), at, AREAS)
 }

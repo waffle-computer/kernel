@@ -2,31 +2,33 @@
  * The leader of a session that alone has both ends of its terminal. When it ends, the last end that types goes, and that sends
  * SIGHUP to the leader: the process that is just ending. As on Linux, it ends once and with its own status.
  */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import {
   Access,
-  Disposition,
   F,
-  FD_CLOEXEC,
-  FILE_ACCESS,
   Ioctl,
-  type Kernel,
   P,
+  PTY_MAJOR,
   ProcState,
+  PtyFlag,
   Signal,
   THREAD_OVER,
-  Terminals,
   exited,
 } from "../core.ts"
+import { SignalMode } from "../../../kernel/abi/wire.ts"
+import { chooseForFile, testSteps } from "../scene.ts"
+import { AT_CWD } from "../world.ts"
 import {
   LAST,
   ORDERS,
   PROGRAM,
   type Prepare,
   type Scene,
+  type Thread,
   WORKERS,
   Who,
   bits,
+  callAs,
   dispose,
   ended,
   endedAt,
@@ -34,45 +36,41 @@ import {
   leave,
   mask,
   outcome,
+  placeOf,
   runs,
   scene,
+  sendFromPage,
 } from "./exec-scene.ts"
 
+await chooseForFile(afterAll)
+
 const { HUP, KILL } = Signal
-const READ_WRITE = (Access.Read | Access.Write) << FILE_ACCESS
 const STATUS = exited(7)
 const EVERYBODY = Object.values(Who)
 
-/** Who has the end that types. */
-interface Typist {
-  readonly slot: number
-  readonly kernel: Kernel
-}
-/** The process leads a session with a terminal. Answers the descriptor of the end that types, which has `fdFlags`. */
-function giveTerminal(all: Scene, typist: Typist, fdFlags = 0): number {
-  const { page, first, slot } = all
-  const typing = new Terminals(typist.kernel)
-  const fd = typing.openMaster(typist.slot, READ_WRITE, fdFlags)
-  const master = typist.kernel.file(typist.slot, fd)
-  const unlocked = new DataView(new ArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
-  expect(typing.ioctl(typist.slot, master, Ioctl.TIOCSPTLCK, 0, unlocked)).toBe(0)
-  const terminal = page.fileWord(master, F.Target)
-  const terminals = new Terminals(first.kernel)
-  first.kernel.setsid(slot)
-  first.kernel.update(() => terminals.open(slot, terminal, READ_WRITE, 0, true))
+const TERMINAL = "/terminal"
+const UNLOCKED = new Uint8Array(Int32Array.BYTES_PER_ELEMENT)
+/** The process leads a session with a terminal. Answers the descriptor of the end that types, which `typist` has, with these flags. */
+function giveTerminal(all: Scene, typist: Thread, flags = 0): number {
+  const { page, first, slot, pid } = all
+  expect(callAs(all, typist, "tty_openpt", flags)).toBe(0)
+  const fd = page.fdHigh(typist.slot) - 1
+  expect(callAs(all, typist, "tty_ioctl", fd, Ioctl.TIOCSPTLCK, UNLOCKED)).toBe(0)
+  const terminal = page.fileWord(page.file(typist.slot, fd), F.Target)
+  expect(callAs(all, first, "setsid")).toBe(pid)
+  const place = placeOf(all, first)
+  place.root.device(TERMINAL, PTY_MAJOR + terminal)
+  const [me] = place.tasks
+  expect(
+    place.by.open(me!, AT_CWD, TERMINAL, true, 0, Access.Read | Access.Write, 0, 0),
+  ).toBeGreaterThanOrEqual(0)
   expect(page.proc(slot, P.Terminal)).toBe(terminal + 1)
   return fd
 }
-function withTerminals(): Scene {
+/** It has both ends. `flags` are those of the end that types. */
+function leader(flags = 0): Scene {
   const all = scene()
-  const { page, starter, next, second, third } = all
-  for (const kernel of [page, starter, next, second.kernel, third.kernel]) new Terminals(kernel)
-  return all
-}
-/** It has both ends. `fdFlags` are those of the end that types. */
-function leader(fdFlags = 0): Scene {
-  const all = withTerminals()
-  giveTerminal(all, all.first, fdFlags)
+  giveTerminal(all, all.first, flags)
   return all
 }
 /** How the process ended. Nobody has the lock then. */
@@ -132,7 +130,7 @@ async function atAnyStep<T>(
   expect(step).toBeGreaterThan(5)
   return Array.from(seen)
 }
-test("a Worker is ended at any step of that", async () => {
+testSteps("a Worker is ended at any step of that", async () => {
   for (const order of LAST)
     for (const gone of order) {
       const seen = await atAnyStep(leader, endOf, order, gone, true)
@@ -160,14 +158,14 @@ const EXECS: Readonly<Record<string, { readonly prepare: Prepare; readonly expec
     expected: runs(bits(HUP), bits(HUP)),
   },
   "it ignores SIGHUP": {
-    prepare: (all) => dispose(all, HUP, Disposition.Ignore),
+    prepare: (all) => dispose(all, HUP, SignalMode.IGNORE),
     expected: runs(),
   },
 }
 for (const [name, { prepare, expected }] of Object.entries(EXECS)) {
   /** `by` has called exec. */
   const begun = (by: Who): Scene => {
-    const all = leader(FD_CLOEXEC)
+    const all = leader(PtyFlag.CLOEXEC)
     prepare(all, all[by], [])
     exec(all[by])
     return all
@@ -180,7 +178,7 @@ for (const [name, { prepare, expected }] of Object.entries(EXECS)) {
         expect(outcome(all)).toBe(expected)
       }
   })
-  test(`a Worker is ended at any step of leaving for the next program: ${name}`, async () => {
+  testSteps(`a Worker is ended at any step of leaving for the next program: ${name}`, async () => {
     for (const order of LAST)
       for (const gone of order)
         expect(await atAnyStep(() => begun(Who.Second), outcome, order, gone)).toEqual([expected])
@@ -203,7 +201,7 @@ const LEFT_ALONE: Readonly<Record<string, (all: Scene) => void>> = {
 }
 for (const [what, leaveAlone] of Object.entries(LEFT_ALONE))
   test(`another process hangs up, and that ends the leader at once, which has ${what}`, async () => {
-    const all = withTerminals()
+    const all = scene()
     const { page, starter, parent, slot } = all
     const fd = giveTerminal(all, { slot: parent, kernel: starter })
     leaveAlone(all)
@@ -219,17 +217,18 @@ test("a thread that has left can't leave again, and that doesn't keep the lock",
   const all = scene()
   const { page, first, second } = all
   second.kernel.end(second.slot, THREAD_OVER)
-  // Without an answer it would look for the thread for ever.
+  // Without an answer the core in TypeScript would look for the thread for ever.
   const { nextThread } = second.kernel
   let looks = 0
   second.kernel.nextThread = (slot) => {
     if (++looks > page.at.processes) throw new Error("it looks for ever")
     return nextThread.call(second.kernel, slot)
   }
-  expect(() => second.kernel.end(second.slot, THREAD_OVER)).toThrow("is not in the list")
+  expect(() => second.kernel.end(second.slot, THREAD_OVER)).toThrow()
+  expect(looks).toBeLessThanOrEqual(page.at.processes)
   expect(page.mutex.holder).toBe(0)
   expect(page.audit()).toEqual([])
-  page.kill(all.pid, KILL)
+  sendFromPage(all, KILL)
   for (const thread of [first, all.third]) leave(thread)
   expect(page.proc(all.slot, P.State)).toBe(ProcState.Zombie)
 })

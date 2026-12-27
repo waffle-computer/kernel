@@ -2,7 +2,7 @@
 import { coreFile } from "../core/files.ts"
 import { withStoresChecked } from "../core/store-check.ts"
 import { ALL_PARTS, type Part, seesAllStores, tryPart } from "../hosts/contract.ts"
-import { buildCorePage, openCorePage } from "../runner/core-page.ts"
+import { openCorePage } from "../runner/core-page.ts"
 import { Engine, When } from "../runner/names.ts"
 import { Site } from "../runner/sites.ts"
 import { MINUTE_MS, ONLY_NEW, PAGES, shareOf, shares, type Suite } from "../runner/suite.ts"
@@ -27,11 +27,12 @@ const suite: Suite = {
     "The calls on the kernel's tables in both versions of the core, and Workers that end in them",
   engines: [Engine.Bun, ...PAGES],
   kernels: ONLY_NEW,
-  parts: shares(6),
-  limitMs: 5 * MINUTE_MS,
+  parts: shares(15),
+  /** Far more than a part takes, also on a busy machine. */
+  limitMs: 15 * MINUTE_MS,
+  makesManyMemories: true,
   when: When.Night,
   site: () => Site.Core,
-  build: buildCorePage,
   run: contract,
 }
 export default suite

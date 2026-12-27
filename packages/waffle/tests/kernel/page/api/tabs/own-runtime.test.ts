@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, type Mock, spyOn, test } from 
 import { Fate, type VolumeNews } from "../../../../../kernel/page/api/life/volume-news.ts"
 import type { PresenceState } from "../../../../../kernel/page/types/tabs.ts"
 import { OwnerLossReason } from "../../../../../vfs/runtime-error.ts"
-import { LOCK, type PlayedRuntime, PlayedSite, quiet, until } from "./played-site.ts"
+import { IMPATIENT, LOCK, type PlayedRuntime, PlayedSite, quiet, until } from "./played-site.ts"
 
 const sites: PlayedSite[] = []
 function site(): PlayedSite {
@@ -53,7 +53,7 @@ test("a parked leader that is back before another tab has started leads again, a
   const a = all.open("a", { parks: true })
   await a.leads()
   a.hide()
-  const b = all.open("b")
+  const b = all.open("b", IMPATIENT)
   const { promise, resolve } = Promise.withResolvers<void>()
   b.before = () => promise
   await until(() => b.starts === 1, "the other tab's start")
@@ -67,12 +67,12 @@ test("a parked leader that is back before another tab has started leads again, a
 })
 test("a tab whose volume another one has written to starts anew when that one is gone", async () => {
   const all = site()
-  const a = all.open("a", { parks: true })
+  const a = all.open("a", { ...IMPATIENT, parks: true })
   await a.leads()
   const { promise, resolve } = Promise.withResolvers<void>()
   a.runtimes[0]!.slowEnd = promise
   a.hide()
-  const b = all.open("b")
+  const b = all.open("b", IMPATIENT)
   await b.leads()
   b.close()
   a.show()
@@ -87,7 +87,7 @@ test("a start that its page gives up because it is hidden is made again when it 
   const all = site()
   const holder = all.locks.as("someone", () => all.locks.request(LOCK, () => new Promise(() => {})))
   holder.catch(() => {})
-  const a = all.open("a", { parks: true, silenceMs: 1e6 })
+  const a = all.open("a", { ...IMPATIENT, parks: true, silenceMs: 1e6 })
   await until(() => a.runtimes.length === 1, "the start")
   a.hide()
   await until(() => a.runtimes[0]!.isGone, "it was given up")
@@ -99,7 +99,7 @@ test("a start that its page gives up because it is hidden is made again when it 
   expect(a.starts).toBe(2)
 })
 test("a start whose page was hidden before it had made its runtime is made again too", async () => {
-  const a = site().open("a", { parks: true })
+  const a = site().open("a", { ...IMPATIENT, parks: true })
   const { promise, resolve } = Promise.withResolvers<void>()
   a.before = () => promise
   await until(() => a.starts === 1, "the start")
@@ -117,7 +117,7 @@ test("a start that gets in line while its page is hidden leaves it until the pag
   const holder = all.open("holder")
   await holder.leads()
   holder.freeze()
-  const a = all.open("a")
+  const a = all.open("a", IMPATIENT)
   const { promise, resolve } = Promise.withResolvers<void>()
   a.before = () => promise
   await until(() => a.starts === 1, "the start")
@@ -295,7 +295,7 @@ test("a tab that loses its volume to another one while the app still starts join
   a.after = () => going.promise
   await a.leads()
   a.hide()
-  const b = all.open("b")
+  const b = all.open("b", IMPATIENT)
   await b.leads()
   a.show()
   await a.follows(b)
@@ -310,7 +310,7 @@ test("an app that ends its runtime itself ends the membership without an error",
   await a.runtimes[0]!.dispose()
   await a.ends()
   expect(a.presence.state).toEqual({ role: "ended" })
-  await all.open("b").leads()
+  await all.open("b", IMPATIENT).leads()
 })
 test("an app that tells no stages leads once its start has answered", async () => {
   const a = site().open("a")

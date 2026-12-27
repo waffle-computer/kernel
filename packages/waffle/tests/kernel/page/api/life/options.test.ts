@@ -2,6 +2,7 @@
 import { expect, test } from "bun:test"
 import { readLife } from "../../../../../kernel/page/api/life/options.ts"
 import { createRuntime, runtimeAvailability } from "../../../../../kernel/page/api/start.ts"
+import { sourcesOf } from "../../../../../kernel/page/sources.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { Errno, VfsErrnoError } from "../../../../../vfs/errno.ts"
 
@@ -11,7 +12,7 @@ const saved = (filesystem: RuntimeOptions["filesystem"] = {}): RuntimeOptions =>
 })
 
 test("without options the files are in memory, and nobody waits for anything for long", () => {
-  const { machineId, timezone, ...plan } = readLife({})
+  const { machineId, timezone, sources, ...plan } = readLife({})
   expect(plan).toEqual({
     volume: undefined,
     onBusy: "error",
@@ -26,6 +27,7 @@ test("without options the files are in memory, and nobody waits for anything for
   expect(machineId).toMatch(/^[0-9a-f]{32}$/)
   expect(readLife({}).machineId).not.toBe(machineId)
   expect(timezone.length).toBeGreaterThan(0)
+  expect(sources).toEqual(sourcesOf())
 })
 test("a volume has the name that it was given, and keeps the machine id that it has", () => {
   expect(readLife(saved())).toMatchObject({ volume: "waffle-workspace", machineId: undefined })

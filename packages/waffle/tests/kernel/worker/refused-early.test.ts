@@ -6,6 +6,7 @@ import { bootWith } from "../check.ts"
 import { SOURCE_WORDS } from "../core.ts"
 import { RELEASE } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
+import { sceneOf } from "../scene.ts"
 
 testReleased("a Worker looks again at what it refused once the page vouches for more", async () => {
   const said: string[] = []
@@ -15,9 +16,10 @@ testReleased("a Worker looks again at what it refused once the page vouches for 
     undefined,
     { diagnostic: (text) => void said.push(text) },
   )
-  const { files, image } = host
+  const { image } = host
+  const { root } = await sceneOf(host)
   const bytes = await Bun.file(`${RELEASE}/grep.wasm`).bytes()
-  await files.put("/tmp/copy", bytes, 0o755)
+  root.put("/tmp/copy", bytes, 0o755)
   const search = async (): Promise<string> =>
     (await sh(host, "echo alpha | /tmp/copy a 2>/dev/null")).out
   expect([await search(), await search()]).toEqual(["", ""])

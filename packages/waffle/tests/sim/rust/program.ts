@@ -1,0 +1,285 @@
+/**
+ * The calls of a program on the kernel's core in Rust. No program runs here, so these do what the part beside one does, in
+ * `crates/kernel/bridge`: they put its bytes on the stage or take them from there, wait, and make a step again until it is over.
+ */
+import type { HostCalls } from "../../../kernel/core/host-calls.ts"
+import { Whence } from "../../../kernel/abi/wire.ts"
+import { PROGRAM } from "../../../kernel/core/area.ts"
+import { answerOf, valueOf } from "../../../kernel/core/reply.ts"
+import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
+import {
+  type Ctl,
+  EPOLL_EVENT_BYTES,
+  type Kernel,
+  type LockKind,
+  type LockMode,
+  type MaskChange,
+  PIPE_BUF,
+} from "../../kernel/core.ts"
+import { untilWoken } from "../parts/tables.ts"
+
+/** What `bridge` calls for a program. The answer has two numbers in it, see `answerOf`. */
+export interface ProgramExports {
+  read(caller: number, fd: number, bytes: number, how: number): bigint
+  write(caller: number, fd: number, place: number, bytes: number, how: number): bigint
+  /** How a long write into a file begins. */
+  take_pages(caller: number, fd: number, place: number, bytes: number, how: number): bigint
+  /** For the Worker itself. Both answer where in memory they have written what they know, or a negative errno. */
+  open_program(caller: number, pathBytes: number): number
+  opened_program(caller: number, handle: number): number
+  /** The second number says whether there is more to do. */
+  truncate(caller: number, fd: number, size: bigint, how: number): bigint
+  /** How many bytes are left for the next steps of a long read, which says to each of them where in a file it is. */
+  rest(caller: number): bigint
+  lock(
+    caller: number,
+    fd: number,
+    kind: LockKind,
+    ask: Ask,
+    mode: LockMode,
+    whence: number,
+    start: bigint,
+    length: bigint,
+    how: number,
+  ): bigint
+  /** One number, because it never waits. */
+  epoll_control(
+    caller: number,
+    epoll: number,
+    how: Ctl,
+    fd: number,
+    events: number,
+    data: bigint,
+  ): number
+  epoll_wait(caller: number, epoll: number, most: number, how: number): bigint
+  dup(caller: number, fd: number, target: number, exact: number, closesWithExec: number): number
+  close(caller: number, fd: number): number
+  /** Without the lock. It says `BUSY` when that is not enough, and then `set_mask` does it. */
+  mask(caller: number, how: MaskChange, signals: number): bigint
+  /** Answers 0 or 1. */
+  is_called(caller: number): number
+  pause(caller: number, how: number): bigint
+  kill(caller: number, pid: number, signal: number): number
+}
+const UPPER_HALF = 32n
+/** The 64 bits that a program gives a watch as its number. */
+export const wholeOf = (number: number, upper: number): bigint =>
+  (BigInt(upper) << UPPER_HALF) | BigInt(number)
+/** Puts a path where calls look for it, and answers how long it is. */
+export function stagePath({ stage }: HostCalls, path: string): number {
+  for (let i = 0; i < path.length; i++) stage[i] = path.charCodeAt(i)
+  return path.length
+}
+/** An event as a program gets it: what there is to tell, and the two halves of the number that it gave the watch. */
+type Told = readonly [events: number, number: number, upper: number]
+/** So many of them from the stage. Behind the events there is a word that says nothing. */
+export function eventsOn(stage: Uint8Array, count: number): readonly Told[] {
+  const words = new Uint32Array(stage.slice(0, count * EPOLL_EVENT_BYTES).buffer)
+  const size = EPOLL_EVENT_BYTES / words.BYTES_PER_ELEMENT
+  return Array.from({ length: count }, (_, i): Told => {
+    const [events, , number, upper] = words.subarray(i * size)
+    return [events!, number!, upper!]
+  })
+}
+/** Where in a file the bytes go. A pipe has no such places. */
+export const AT_POSITION = -1
+/** `LockAsk` in `crates/kernel/abi`. */
+export enum Ask {
+  SET = 1,
+  SET_WAIT = 2,
+}
+
+/** Both are only for files. The part beside a program asks them at a pipe too, and goes on in the usual way then. */
+function isNoFile(answer: number): void {
+  if (answer !== Answer.NOT_HERE) throw new Error("the core in Rust takes a pipe for a file")
+}
+
+export class ProgramInRust {
+  private readonly core: HostCalls
+  private readonly calls: ProgramExports
+  /** The thread may still have the open file of its call, or a note that it waits for a lock. */
+  private isKept = false
+  constructor(
+    private readonly kernel: Kernel,
+    private readonly slot: number,
+    /** Somebody has called the thread. It may be told to leave, and then this throws. */
+    private readonly woken: () => void = () => {},
+  ) {
+    this.core = kernel.core!
+    this.calls = this.core.kernel as unknown as ProgramExports
+  }
+  private get caller(): number {
+    return this.core.caller(this.slot)
+  }
+  /** Makes a call that waits for nothing but the lock. */
+  private onceFree(make: () => number): number {
+    for (;;) {
+      const answer = make()
+      if (answer !== Answer.BUSY) return answer
+      this.kernel.awaitLock()
+    }
+  }
+  /**
+   * The Worker opens a file for itself, to start it. By which handle, or a negative errno. `HostCalls` also reads how long the file
+   * is, in a way that the simulator doesn't have for shared memory.
+   */
+  openProgram(path: string): number {
+    const { calls, caller, core } = this
+    return this.handleAt(this.onceFree(() => calls.open_program(caller, stagePath(core, path))))
+  }
+  /** Looks at it again. */
+  openedProgram(handle: number): number {
+    const { calls, caller } = this
+    return this.handleAt(this.onceFree(() => calls.opened_program(caller, handle)))
+  }
+  private handleAt(address: number): number {
+    if (address < 0) return address
+    return this.kernel.words[address / Int32Array.BYTES_PER_ELEMENT + PROGRAM.HANDLE]!
+  }
+  /** Makes one step of a call until it is over. Its answer, or an errno below 0. */
+  private step(how: number, make: (how: number) => bigint): number {
+    this.isKept ||= (how & Step.MORE) !== 0
+    for (let now = how; ;) {
+      const reply = make(now)
+      const answer = answerOf(reply)
+      if (answer === Answer.DONE) return valueOf(reply)
+      if (answer === Answer.BUSY) {
+        this.kernel.awaitLock()
+        continue
+      }
+      if (answer !== Answer.NOT_YET) return answer
+      this.kernel.parkedAt = valueOf(reply) | 0
+      untilWoken(this.kernel, this.slot)
+      this.woken()
+      this.isKept = true
+      now |= Step.AGAIN
+    }
+  }
+  /** Every call ends with this. */
+  private over(answer: number): number {
+    if (this.isKept) this.kernel.releaseFiles(this.slot)
+    this.isKept = false
+    return answer
+  }
+
+  /** A long one takes several steps, and only the first of them waits. */
+  read(fd: number, into: Uint8Array): number {
+    const { core, calls, caller } = this
+    const length = into.length > core.stage.length ? Step.MORE : Step.WHOLE
+    let done = 0
+    for (;;) {
+      const wanted = into.length - done
+      const how = done > 0 ? length | Step.LATER : length
+      const came = this.step(how, (now) => calls.read(caller, fd, wanted, now))
+      if (came < 0) return this.over(done > 0 ? done : came)
+      into.set(core.stage.subarray(0, came), done)
+      const isLong = came === core.stage.length && wanted > came
+      if (done === 0 && isLong) isNoFile(Number(calls.rest(caller)))
+      done += came
+      if (came < Math.min(wanted, core.stage.length) || done === into.length) return this.over(done)
+    }
+  }
+  /** One step of a write that has put `sent` of its bytes in already. Whoever makes it says with `endWrite` that it is over. */
+  write(fd: number, bytes: Uint8Array, sent: number): number {
+    const { core, calls, caller } = this
+    const length = bytes.length > PIPE_BUF ? Step.MORE : Step.WHOLE
+    const left = bytes.subarray(sent, sent + core.stage.length)
+    if (sent === 0 && bytes.length > left.length)
+      isNoFile(answerOf(calls.take_pages(caller, fd, AT_POSITION, bytes.length, length)))
+    // When the stage is full, the core hears of all that is still to come.
+    const wanted = left.length === core.stage.length ? bytes.length - sent : left.length
+    return this.step(sent > 0 ? length | Step.LATER : length, (now) => {
+      core.stage.set(left)
+      return calls.write(caller, fd, AT_POSITION, wanted, now)
+    })
+  }
+  endWrite(): void {
+    this.over(0)
+  }
+  /** Takes everything out of a file, in as many steps as that needs. 0 or a negative errno. */
+  empty(fd: number): number {
+    const { calls, caller } = this
+    let left = this.step(Step.MORE, (now) => calls.truncate(caller, fd, 0n, now))
+    while (left > 0)
+      left = this.step(Step.MORE | Step.LATER, (now) => calls.truncate(caller, fd, 0n, now))
+    return this.over(left)
+  }
+  /** With a length of 0 it has no end. */
+  lock(
+    fd: number,
+    kind: LockKind,
+    ask: Ask,
+    mode: LockMode,
+    start: number,
+    length: number,
+  ): number {
+    const { calls, caller } = this
+    const [from, bytes] = [BigInt(start), BigInt(length)]
+    const answer = this.step(0, (now) =>
+      calls.lock(caller, fd, kind, ask, mode, Whence.SET, from, bytes, now),
+    )
+    return this.over(answer)
+  }
+  /** Begins, changes or ends a watch of `fd`, which tells the program this number of 64 bits. */
+  control(
+    epoll: number,
+    how: Ctl,
+    fd: number,
+    events: number,
+    number: number,
+    upper: number,
+  ): number {
+    const { calls, caller } = this
+    const data = wholeOf(number, upper)
+    return this.onceFree(() => calls.epoll_control(caller, epoll, how, fd, events, data))
+  }
+  /** Sleeps until a watch has news. `tell` hears of at most so many. */
+  wait(
+    epoll: number,
+    most: number,
+    tell: (number: number, upper: number, events: number) => void,
+  ): number {
+    const { core, calls, caller } = this
+    const told = this.step(0, (now) => calls.epoll_wait(caller, epoll, most, now))
+    for (const [events, number, upper] of eventsOn(core.stage, Math.max(0, told)))
+      tell(number, upper, events)
+    return this.over(told)
+  }
+
+  /** The copy has the first free number from `target` on. */
+  dup(fd: number, target: number): number {
+    return this.onceFree(() => this.calls.dup(this.caller, fd, target, 0, 0))
+  }
+  close(fd: number): number {
+    return this.onceFree(() => this.calls.close(this.caller, fd))
+  }
+
+  /**
+   * The handlers that are due come before `set_mask`. `isDone` runs them. When it ends the program, nothing changes and this is true.
+   */
+  changeMask(how: MaskChange, signals: number, isDone: () => boolean): boolean {
+    const { core, calls, caller, slot } = this
+    const answer = answerOf(calls.mask(caller, how, signals))
+    if (answer === Answer.DONE) return false
+    if (answer !== Answer.BUSY) throw new Error(`the core in Rust answers ${answer} to a mask`)
+    if (isDone()) return true
+    core.changeMask(slot, how, signals)
+    return false
+  }
+  /** Every call of a program asks this at its end. When it is so, the program runs a handler, stops or leaves. */
+  isCalled(): boolean {
+    return this.calls.is_called(this.caller) !== 0
+  }
+  /** The signal whose handler begins now, or 0. */
+  claimSignal(): number {
+    return this.core.claimSignal(this.slot)?.signal ?? 0
+  }
+  /** As `pause` and `nanosleep` wait: only a signal ends it. */
+  untilCalled(): void {
+    this.kernel.parkedAt = valueOf(this.calls.pause(this.caller, 0)) | 0
+    if (!this.isCalled()) untilWoken(this.kernel, this.slot)
+  }
+  kill(pid: number, signal: number): number {
+    return this.onceFree(() => this.calls.kill(this.caller, pid, signal))
+  }
+}

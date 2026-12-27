@@ -102,8 +102,8 @@ testReleased(
     const reserve = host.forkReserve.bind(host)
     host.forkReserve = (p) => {
       const answer = reserve(p)
-      const { id, module, first, again, shared, long, tables, fork } = p.image!.program
-      const known = { id, module: module!, first, again, shared, long, tables, fork }
+      const { id, module, first, outside, again, shared, long, tables, fork } = p.image!.program
+      const known = { id, module: module!, first, outside, again, shared, long, tables, fork }
       if (answer === 0) host.learn({ ...known, companions: all })
       return answer
     }
@@ -161,9 +161,9 @@ testReleased("copies made in the page are all that a program needs", async () =>
 testReleased("a Worker with the first file takes all copies from one that made them", async () => {
   const { host, asked, run } = await start(split, { foresees: false })
   await run("(echo a); :")
-  const { module, first, again, shared, long, tables, fork } = host.programs.of(0)
+  const { module, first, outside, again, shared, long, tables, fork } = host.programs.of(0)
   const all = await WebAssembly.compile(await allCopies())
-  const known = { id: 0, module: module!, first, again, shared, long, tables }
+  const known = { id: 0, module: module!, first, outside, again, shared, long, tables }
   host.learn({ ...known, fork: { ...fork!, files: 1 }, companions: [all] })
   expect(host.programs.of(0).companions).toHaveLength(2)
   expect(host.programs.of(0).isWhole).toBe(true)

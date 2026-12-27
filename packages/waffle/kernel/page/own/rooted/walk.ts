@@ -10,8 +10,23 @@
  * Linux looks without a lock and begins again when a name was moved meanwhile. The page has the lock for one change anyway,
  * so it looks and changes in the same hold, and nobody can put a link where a folder was. All of this is for the first half
  * of `Steps.inOneHold`. Answers below zero are errnos, or `BLOCK` when names have to come from the disk.
+ *
+ * Rust follows the same rule in the call that makes a change, see `core/src/rooted.rs`. Such a call gets what was found here, and
+ * does nothing when it finds something else.
  */
-import { type Files, FileType, newStat, StoreErrno, type StoreStat, USER } from "../../../core.ts"
+import {
+  type AskedPath,
+  type Files,
+  FileType,
+  Head,
+  LONGEST_PATH,
+  newStat,
+  PathHow,
+  StoreErrno,
+  type StoreStat,
+  USER,
+} from "../../../core.ts"
+import { ModeBit } from "../../../abi/wire.ts"
 import { ROOT } from "../files/rights.ts"
 
 /** As in the kernel's lookup: how many links one path may have, and how much text in all of them. */
@@ -59,6 +74,8 @@ export interface Start {
   readonly user: number
   /** The one that no path may leave. Without it, paths lead from one volume into the next. */
   readonly volume?: number
+  /** Only as long as the folder is where it was when the path began. */
+  readonly keepsName?: boolean
 }
 interface Level {
   readonly row: number
@@ -67,7 +84,30 @@ interface Level {
   readonly isSafe: boolean
 }
 
+const HOW_LINKS: Readonly<Record<Links, number>> = {
+  [Links.FOLLOWED]: 0,
+  [Links.RELATIVE]: PathHow.LINKS_RELATIVE,
+  [Links.NONE]: PathHow.LINKS_NONE,
+}
+/** The rule for Rust, in bits of `PathHow`. */
+function howOf({ links, user, volume, keepsName }: Start, end: End): number {
+  const bits = [
+    PathHow.IS_ROOTED,
+    HOW_LINKS[links],
+    end === End.FILE ? PathHow.FOLLOWED : 0,
+    user === ROOT ? 0 : PathHow.AS_USER,
+    volume === undefined ? 0 : PathHow.ONE_VOLUME,
+    keepsName ? PathHow.KEEPS_NAME : 0,
+  ]
+  return bits.reduce((all, bit) => all | bit)
+}
+
 export class Walk {
+  /** What was asked, and what `Head.MOVED` was then. */
+  private from: Start | undefined
+  private path = ""
+  private how = 0
+  private moved = 0
   private levels: Level[] = []
   /** The names that are still to come, the next one last. */
   private rest: string[] = []
@@ -98,6 +138,7 @@ export class Walk {
    * which.
    */
   to(from: Start, path: string, end: End): number {
+    this.how = howOf(from, end)
     const errno = this.begin(from, path)
     if (errno < 0) return errno
     for (;;) {
@@ -125,7 +166,11 @@ export class Walk {
     this.levels.push(levelOf(found, this.level))
     return undefined
   }
-  private begin({ row, user }: Start, path: string): number {
+  private begin(from: Start, path: string): number {
+    const { row, user } = from
+    this.from = from
+    this.path = path
+    this.moved = Atomics.load(this.files.w, Head.MOVED)
     this.rest = stepsOf(path)
     this.links = 0
     this.text = 0
@@ -189,6 +234,32 @@ export class Walk {
     return errno < 0 ? errno : this.endAt("", true)
   }
 
+  /**
+   * Has Rust follow the path once more and change what has the name, in one call. That does nothing and answers `EAGAIN` when it
+   * finds something else than this walk did, and with `isUnchanged` also when anything about the file has changed. `undefined`
+   * when the path is not for a call.
+   */
+  again(
+    call: (path: string, asked: AskedPath) => number | undefined,
+    isUnchanged = false,
+  ): number | undefined {
+    const { directoryIno, from, isOwnName, isThere, moved } = this
+    const path = this.upToName()
+    if (!from || path.length > LONGEST_PATH || (this.rest.length > 0 && !isOwnName))
+      return undefined
+    const expected = isThere ? { ...this.found } : undefined
+    const seen = isUnchanged ? expected : undefined
+    const how = this.how | (isThere ? 0 : PathHow.IS_NEW)
+    const rooted = { how, parent: directoryIno, moved }
+    return call(path, { from: from.row, expected, unchanged: seen, changed: seen, rooted })
+  }
+  /** The path as far as the walk has come. */
+  private upToName(): string {
+    const { path, rest } = this
+    if (rest.length === 0) return path || HERE
+    return stepsOf(path).slice(rest.length).toReversed().join("/")
+  }
+
   /** Whether the path goes up again after the name that is missing. */
   get goesUp(): boolean {
     return this.rest.includes(UP)
@@ -218,7 +289,11 @@ export class Walk {
     const errno = files.stat(this.directory, HERE, false, parent)
     if (errno < 0) return errno
     const { CHANGE } = Mode
-    return ((parent.mode >> shiftFor(user, parent)) & CHANGE) === CHANGE ? 0 : -StoreErrno.ACCES
+    if (((parent.mode >> shiftFor(user, parent)) & CHANGE) !== CHANGE) return -StoreErrno.ACCES
+    // As in `/tmp`, where everybody can make names, and only who owns the file or the directory takes one away.
+    const isKept = this.isThere && (parent.mode & ModeBit.STICKY) !== 0
+    const isOwners = user === parent.uid || user === this.found.uid
+    return isKept && !isOwners ? -StoreErrno.PERM : 0
   }
 }
 

@@ -2,8 +2,7 @@
 import { expect, test } from "bun:test"
 import { Jspi, jspiEntrance } from "../../../kernel/abi/placement.ts"
 import { I32, Op } from "../../../kernel/worker/wasm-code.ts"
-import { collectGarbage } from "../../collect-garbage.ts"
-import { RetentionProbe } from "../../precise-retainers.ts"
+import { holderAmong, RetentionProbe } from "../../precise-retainers.ts"
 import { build, call, DROP } from "../worker/module.ts"
 
 type Work = () => unknown
@@ -48,10 +47,6 @@ function load(work: Work, module = PROGRAM) {
   const { exports } = new WebAssembly.Instance(module, { test: { work: suspending } })
   return { exports, probe: new RetentionProbe(exports.memory as WebAssembly.Memory) }
 }
-async function expectGone(probe: RetentionProbe): Promise<void> {
-  if (await collectGarbage(() => probe.collected())) return
-  throw new Error(`the memory is still there: ${await probe.preciseRetainerPath()}`)
-}
 
 for (const [way, enter] of Object.entries(WAYS))
   for (const [how, work] of Object.entries(WORK))
@@ -61,7 +56,7 @@ for (const [way, enter] of Object.entries(WAYS))
         await enter(exports)()
         return probe
       }
-      await expectGone(await once())
+      expect(await holderAmong([await once()])).toBeUndefined()
       // It is of use for others.
       await enter(load(work).exports)()
     })
@@ -77,7 +72,7 @@ test("a program that breaks down at once is not kept", async () => {
     expect(await ended).toContain("RuntimeError")
     return probe
   }
-  await expectGone(await once())
+  expect(await holderAmong([await once()])).toBeUndefined()
 })
 test("a program is not kept when another one was entered on its stack, nor is that one", async () => {
   const order: string[] = []
@@ -94,6 +89,6 @@ test("a program is not kept when another one was entered on its stack, nor is th
     await within
     return [outer.probe, inner.probe]
   }
-  for (const probe of await once()) await expectGone(probe)
+  expect(await holderAmong(await once())).toBeUndefined()
   expect(order).toEqual(["outer", "inner", "outer again"])
 })

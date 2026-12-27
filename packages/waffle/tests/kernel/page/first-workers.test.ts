@@ -1,5 +1,5 @@
 /** The Workers that begin before the page can speak to them. The tables are real, and all Workers, locks and answers of the server are played. */
-import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test"
+import { afterAll, afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test"
 import { addedTo } from "../../../kernel/core-install.ts"
 import { SystemImage } from "../../../kernel/late/system-image.ts"
 import { type PageView, Sight } from "../../../kernel/page/api/life/parking.ts"
@@ -7,6 +7,7 @@ import type { StartMachine } from "../../../kernel/page/api/page.ts"
 import { createRuntime, startWith } from "../../../kernel/page/api/start.ts"
 import type { DiskSetup } from "../../../kernel/page/disk-messages.ts"
 import { FirstWorkers } from "../../../kernel/page/first-workers.ts"
+import { sourcesOf } from "../../../kernel/page/sources.ts"
 import { System } from "../../../kernel/page/system.ts"
 import { packedProblem } from "../../../kernel/worker/packed.ts"
 import type { RuntimeOptions } from "../../../runtime.ts"
@@ -14,10 +15,16 @@ import { lifeLock } from "../../../store/disk/disk-watch.ts"
 import { VfsErrorCode } from "../../../vfs/shared/error-code.ts"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-worker.ts"
 import { SharedStore } from "../core.ts"
-import { PlayedLocks, PlayedWorker } from "./played.ts"
+import { PlayedLocks, PlayedWorker, playNoPrograms, playSite } from "./played.ts"
+import { chosenCore } from "./systems.ts"
+import { chooseForFile } from "../scene.ts"
 
-const PROGRAM = "/worker.js"
-const DISK = "/disk-worker.js"
+await chooseForFile(afterAll)
+
+const FILES = "/"
+const { program, disk: diskSource } = sourcesOf(FILES)
+const PROGRAM = String(program)
+const DISK = String(diskSource)
 const SHORT_MS = 20
 const SAVED: RuntimeOptions = {
   filesystem: { storage: "opfs", name: "one", shutdownTimeoutMs: SHORT_MS },
@@ -76,7 +83,7 @@ async function told(source: string, count = 1): Promise<StartedWorker> {
 }
 
 let locks: PlayedLocks
-let fetches: Mock<typeof fetch>
+let endSite = (): void => {}
 let errors: Mock<typeof console.error>
 const ends: (() => Promise<void>)[] = []
 useGlobalWorkerRestore(afterEach)
@@ -84,26 +91,22 @@ beforeEach(() => {
   workers.length = 0
   locks = new PlayedLocks()
   swapGlobalWorker(StartedWorker)
-  serve(async () => Response.json({ programs: [] }))
+  endSite = playNoPrograms()
   // There is no database here that would tell when the site is cleared.
   errors = spyOn(console, "error").mockImplementation(() => {})
 })
 afterEach(async () => {
   for (const end of ends.splice(0)) await end().catch(() => {})
-  fetches.mockRestore()
+  endSite()
   errors.mockRestore()
 })
-function serve(answer: () => Promise<Response>): void {
-  fetches = spyOn(globalThis, "fetch").mockImplementation(
-    Object.assign(answer, { preconnect: () => {} }),
-  )
-}
 
 /** As `own/machine.ts`, but with played locks. */
-const startMachine: StartMachine = async ({ workers: sources }, onError, life) => {
+const startMachine: StartMachine = async (_options, onError, life) => {
   const { plan, signal, tellStage, memory, lastCalls, makeWorker } = life
   const system = await System.boot({
-    sources,
+    ...chosenCore,
+    sources: plan.sources,
     makeWorker,
     volume: plan.volume,
     patience: plan,
@@ -123,7 +126,11 @@ const startMachine: StartMachine = async ({ workers: sources }, onError, life) =
     watches: () => addedTo(kernel).watches,
     bring: (...file) => system.pending.bringContents(...file),
     placeCopies: (...given) => system.forkFiles.place(...given),
+    serveGraphics: () => {},
+    dropGraphics: () => {},
     compileAhead: (path) => system.compileAhead(path),
+    remember: (program) => system.remembered?.note([program]),
+    openLanes: () => system.openLanes(),
     packedProblem,
     stop: () => system.stop(),
   }
@@ -136,7 +143,7 @@ const late: StartMachine = (options, onError, life, supplies) =>
   startMachine(options, onError, life, supplies)
 
 function begin(options: RuntimeOptions = SAVED, start: StartMachine = early, view?: PageView) {
-  const runtime = createRuntime(options, start, view)
+  const runtime = createRuntime({ files: FILES, ...options }, start, view)
   ends.push(() => runtime.dispose())
   const word = runtime.filesystem.ready().then(
     () => "ready",
@@ -193,7 +200,8 @@ test.each(STEPS.map(([name], at) => [name, at] as const))(
   async (_, last) => {
     const loading = Promise.withResolvers<Loaded>()
     const sending = Promise.withResolvers<Response>()
-    serve(() => sending.promise)
+    endSite()
+    endSite = playSite(() => sending.promise)
     const { runtime, word } = begin(
       SAVED,
       startWith(() => loading.promise),

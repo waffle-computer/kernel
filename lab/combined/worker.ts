@@ -3,6 +3,7 @@
 import { type Result, sh } from "../../packages/waffle/kernel/worker/driver.ts"
 import { ops, running, type ToWorker } from "../../packages/waffle/kernel/worker/worker.ts"
 import { CASES } from "../../packages/waffle/tests/kernel/cases/shell-cases.ts"
+import { shInBytes } from "../../packages/waffle/tests/kernel/foreign/in-bytes.ts"
 import { delayOps } from "../isolation/delay-ops.ts"
 import { abuse, grow, interrupt, neighbour } from "./abuse-ops.ts"
 import { arm, disarm } from "./core/checked.ts"
@@ -57,6 +58,7 @@ Object.assign(ops, {
     }
     return { batches: times }
   },
+  shInBytes: (script: string) => shInBytes(running().host, script),
   idleShells: (count: number) => idleShells(running().host, count),
   prompts: (line: string, count: number, restMs: number) => prompts(running().host, line, count, restMs),
   firstLine: (line: string, ahead: Ahead) => firstLine(running().host, line, ahead),

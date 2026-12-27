@@ -41,10 +41,10 @@ const KINDS: readonly Survival[] = [
 const DEPTH = 6
 
 /** For a case that somebody writes: what happens to each flush, one after the other and then from the start again. All the rest goes the plain way. */
-export function fates(...flushes: readonly (readonly [Survival, number])[]): {
+export function fates(...flushes: readonly (readonly [Survival, number, lengthsLost?: number])[]): {
   readonly pick: Pick
 } {
-  const answers = flushes.flatMap(([kind, at]) => [KINDS.indexOf(kind), at, 0])
+  const answers = flushes.flatMap(([kind, at, lost = 0]) => [KINDS.indexOf(kind), at, lost])
   let asked = 0
   return { pick: (stream) => (stream === "fate" ? answers[asked++ % answers.length]! : 0) }
 }
@@ -93,6 +93,8 @@ class LooseVolume {
   private later: readonly number[] = []
   /** What was written here. Commits after a gap can have it. */
   private readonly written: Commit[] = []
+  /** The numbers of commits that only took names out of the old folder. */
+  private readonly withoutFile = new Set<number>()
   /** What programs before that have called the files of commits that are missing now. */
   private readonly taken = new Set<number>()
   /** Contents that could not be read once. */
@@ -110,6 +112,12 @@ class LooseVolume {
     private readonly pick: Pick,
   ) {
     this.states = new States(options.past, medium.certainFlushes)
+    // Of the contents that were on the disk for certain, only what the page has heard of before may be missing.
+    for (const { state } of options.past.upTo(options.past.latest))
+      for (const [path, told] of state.toldOf(medium)) {
+        this.unreadable.add(state.contents().get(path))
+        this.heardSince = told
+      }
   }
 
   /** False when something is wrong, or nothing more can be said. */
@@ -166,8 +174,9 @@ class LooseVolume {
         world.sometimes(Known.FIRST_FLUSHES_LOST)
         return undefined
       }
+      // The error comes last, because a trace leaves out a stack and all that follows it.
       const why = (): string =>
-        `${String(error)}\nstates ${states.all.length}, saved ${states.confirmed}\n${this.cut}\n${rootsOf(medium)}`
+        `states ${states.all.length}, saved ${states.confirmed}\n${this.cut}\n${rootsOf(medium)}\n${String(error)}`
       this.expect(OrderCheck.OPENS, false, "a volume does not open after flushes out of order", why)
       return undefined
     }
@@ -176,7 +185,9 @@ class LooseVolume {
     const shown = { lines: new Set(this.linesOf(found)), unread }
     const traces = program.traces(plainFile(medium.copy()))
     const isLike = ({ lines }: State): boolean =>
-      wrongAgainst(lines, shown.lines, unread) === undefined
+      wrongAgainst(lines, shown.lines, unread) === undefined &&
+      // A file that cannot be read has its name all the same.
+      unread.every((path) => lines.some((line) => line.startsWith(`${path} `)))
     return { volume, found, shown, traces, isLike }
   }
 
@@ -284,7 +295,7 @@ class LooseVolume {
     const wasFlushed = traces.saved >= volume.group || traces.highest > volume.group
     const known = !isMissing && wasFlushed ? knownReasons(this.lacks(look)) : []
     for (const reason of known) world.sometimes(reason)
-    const isTime = since === heardSince || isTimeOf(since, match, isLike)
+    const isTime = since === heardSince || isTimeOf(since, match.row, isLike)
     const isRight =
       this.expect(
         TELLS,
@@ -309,10 +320,11 @@ class LooseVolume {
     world.sometimes(OrderWitness.RESCUED)
     for (const number of row.slice(index + 1).flatMap((state) => state.numbers())) taken.add(number)
     const rescued = program.mount({ ...this.copy, isLater: true }).survey()
-    const lines = written.map(({ line }) => line)
+    const old = linesOf(program, program.oldEntries())
+    const lines = written.map(({ line }) => line).concat(old)
     const wrong =
       wrongInRescue(program, rescued, this.options, lines) ??
-      leftOutOfRescue(program, rescued, later, written)
+      leftOutOfRescue(program, rescued, later, written, this.withoutFile)
     const commits = written.map(({ group, path, number }) => `${group}: ${path} is ${number}`)
     const why = (): string =>
       `${wrong}\nshows ${rescued.map(({ path, errno, facts }) => `${path} is ${facts.number}, errno ${errno}`).join("; ")}\ncommits ${later.join(" ")} of ${commits.join("; ")}\n${this.trail.join("\n")}`
@@ -372,6 +384,7 @@ class LooseVolume {
     if (!this.expect(OrderCheck.GIVES, isFree, "a new file is called like a missing one", why))
       return false
     volume.rest()
+    for (let number = group + 1; number <= volume.group; number++) this.withoutFile.add(number)
     const file = { path, type: program.FileType.FILE, mode: FILE_MODE, links: 1, errno: 0 }
     const [line] = linesOf(program, [{ ...file, bytes, target: "", facts }])
     written.push({ group, path, line: line!, number })

@@ -4,6 +4,8 @@ import { FileState } from "../core.ts"
 
 /** A page must not hold up the next one when the disk is slow. What is lost then is what a crash would lose. */
 const LAST_SAVE_MS = 250
+/** The disk Worker closes the file between two writes. After one that takes longer it finds out by itself. */
+const CLOSE_MS = 50
 
 /**
  * The disk Worker sleeps where no message reaches it. Chromium ends such a Worker only two seconds after its page is left,
@@ -19,6 +21,24 @@ export function leaveVolume(w: Int32Array, limitMs = LAST_SAVE_MS): void {
   // A page's own thread may not wait in any other way.
   while (mayKeepVolume(w) && performance.now() < limit);
 }
+/**
+ * The same page is about to be stopped, and its disk Worker with it. If the last save still isn't done, that Worker gives the rest of it
+ * up: the volume stays as it was before that save, and a page that comes back saves the changes then.
+ *
+ * Here the page waits until the lock is free. One that is stopped with it keeps it, and a tab that is in line hears nothing. Only Chromium
+ * says that it is about to stop a page, and its Workers need no page to close a file.
+ */
+export function waitForStop(w: Int32Array, limitMs = CLOSE_MS): void {
+  const limit = performance.now() + limitMs
+  while (HAS_LOCK.has(fileState(w)) && performance.now() < limit);
+}
+/** The disk Worker has the volume's lock, or may still get it. */
+const HAS_LOCK: ReadonlySet<FileState> = new Set([
+  FileState.OPEN,
+  FileState.CLOSING,
+  FileState.RETURNING,
+  FileState.LEAVING,
+])
 /** The disk Worker has not saved yet, or is still in line for the volume. A browser that stops it then may give it the lock later. */
 const mayKeepVolume = (w: Int32Array): boolean =>
   fileState(w) === FileState.OPEN || fileState(w) === FileState.RETURNING

@@ -14,11 +14,14 @@ import {
   LockErrno,
   LockKind,
   LockMode,
+  type LocksInRust,
+  LockTaken,
   NO_END,
   NONE,
   OpenFlag,
   P,
   PROC_BASE,
+  type RangeRequest,
   type UnderLock,
   WOULD_BLOCK,
 } from "../../../core.ts"
@@ -80,6 +83,8 @@ function mustBeOpenFor({ kind, mode }: LockOrder, flags: number): void {
 interface Tables {
   readonly kernel: Kernel
   readonly files: PageFiles
+  /** Nothing in a system whose core is in TypeScript. */
+  readonly inRust: LocksInRust | undefined
 }
 /**
  * Makes one change of the kernel's tables as soon as nobody else has their lock. A Worker may keep that for good, so a runtime
@@ -101,6 +106,28 @@ async function changeTables<T>(tables: Tables, work: UnderLock<T>): Promise<T> {
   const done = await whenTaken(tables, work)
   if (!done) throw canceled()
   return done.answer
+}
+
+/**
+ * Makes a change in Rust, which takes the lock of the tables by itself. Nothing when TypeScript has to make it, and also when
+ * somebody has kept the lock for too long: then TypeScript finds out the same.
+ */
+async function madeInRust<T>(
+  { files, inRust, kernel }: Tables,
+  make: (locks: LocksInRust) => T | undefined,
+): Promise<T | undefined> {
+  if (!inRust) return undefined
+  const isTooLate = files.lastCalls.waiting(files.w)
+  const attempt = (): { readonly made: T | undefined } | undefined => {
+    try {
+      return { made: make(inRust) }
+    } catch (error) {
+      if (!(error instanceof LockTaken)) throw error
+    }
+    return isTooLate(false) ? { made: undefined } : undefined
+  }
+  const { made } = attempt() ?? (await kernel.mutex.again(attempt))
+  return made
 }
 
 /** The process that has the files. */
@@ -147,28 +174,46 @@ class Holder {
   }
   async close(fd: number): Promise<void> {
     const { slot, tables } = this
-    await changeTables(tables, () => tables.kernel.close(slot, fd))
+    const errno = await madeInRust(tables, (inRust) => inRust.close(slot, fd))
+    if (errno === undefined) await changeTables(tables, () => tables.kernel.close(slot, fd))
   }
   /** As when a process closes a descriptor of a file: that ends its locks on ranges of it. */
   async dropRanges(inode: number): Promise<void> {
     const { slot, tables } = this
+    if (await madeInRust(tables, (inRust) => inRust.unlockRanges(slot, inode))) return
     const { kernel } = tables
     const { locks } = addedTo(kernel)
     await changeTables(tables, () => kernel.update(() => locks.descriptorClosed(slot, NONE, inode)))
   }
 
-  /** What `work` answers once it no longer has to wait. `mayWait` throws when it should not. */
-  async until(fd: number, work: HolderWork, mayWait: () => void): Promise<number> {
-    const { slot, tables, wakeAt } = this
-    const { kernel } = tables
+  /** Takes, changes or drops a lock, once it no longer has to wait for that. `may` says whether to go on. */
+  async change(fd: number, request: Wanted, may: May): Promise<number> {
+    const { kernel } = this.tables
+    const { wakeAt } = this
     for (;;) {
       const seen = Atomics.load(kernel.words, wakeAt)
-      const result = await changeTables(tables, () => work(slot, kernel.file(slot, fd)))
+      const result = await this.tryToChange(fd, request, may)
       if (result !== WOULD_BLOCK) return result
-      mayWait()
+      may.wait()
       if (Atomics.load(kernel.words, wakeAt) === seen)
         await new Promise<void>((resolve) => this.waiting.push(resolve))
     }
+  }
+  private async tryToChange(
+    fd: number,
+    { mayWait, ...request }: Wanted,
+    may: May,
+  ): Promise<number> {
+    const { slot, tables } = this
+    const { kernel } = tables
+    const made = await madeInRust(tables, (inRust) =>
+      may.isWanted() ? inRust.change(slot, fd, request, mayWait) : undefined,
+    )
+    if (made !== undefined) return made
+    return changeTables(tables, () => {
+      may.lock()
+      return addedTo(kernel).locks.change(slot, kernel.file(slot, fd), request, mayWait)
+    })
   }
   /** Everybody who waits looks again. */
   goOn(): void {
@@ -177,11 +222,21 @@ class Holder {
   /** The page is in nobody's way as one who waits. Those of its calls that still do say so again when they look the next time. */
   async giveUp(): Promise<void> {
     const { slot, tables } = this
+    if (await madeInRust(tables, (inRust) => inRust.giveUp(slot))) return
     const { locks } = addedTo(tables.kernel)
     await whenTaken(tables, () => locks.giveUp(slot))
   }
 }
-type HolderWork = (slot: number, file: number) => number
+interface Wanted extends RangeRequest {
+  readonly inode: number
+  readonly mayWait: boolean
+}
+interface May {
+  readonly isWanted: () => boolean
+  /** These throw when the caller should not do that any more. */
+  readonly lock: () => void
+  readonly wait: () => void
+}
 
 function failure(errno: number): VfsErrnoError {
   const [code, why] = FAILURES.get(errno) ?? [Errno.EIO, `Unknown error ${errno} of the kernel`]
@@ -202,6 +257,7 @@ export class FileLocks {
     private readonly kernel: Kernel,
     private readonly files: PageFiles,
     private readonly notices: Watching,
+    private readonly inRust?: LocksInRust,
   ) {}
   /** Nobody waits any longer, and no later call does. Locks stay until their files are closed. */
   interrupt(): void {
@@ -235,8 +291,11 @@ export class FileLocks {
     const { closed, kind, mayWait, mode, signal, whence } = order
     const { handle } = file
     const { files } = this
-    const { locks } = addedTo(this.kernel)
+    // As on Linux, it stays the same while the call waits, whatever happens to the position and the end of the file.
+    const [start, end] =
+      kind === LockKind.FLOCK ? EVERYTHING : rangeOf(files.seekBase(handle, whence), order)
     if (kind === LockKind.PROCESS) this.hasRanges = true
+    const isWanted = (): boolean => !closed.aborted && !signal?.aborted
     const mustBeWanted = (): void => {
       if (closed.aborted) throw bad(Errno.EBADF, "The file is closed")
       if (signal?.aborted) throw bad(Errno.EINTR, "Nobody wants the lock any more")
@@ -246,15 +305,10 @@ export class FileLocks {
       if (this.isOver) throw bad(Errno.EINTR, "The runtime ends")
     }
     const fd = await this.descriptorOf(file, holder)
-    const change: HolderWork = (slot, row) => {
-      mustBeWanted()
-      const [start, end] =
-        kind === LockKind.FLOCK ? EVERYTHING : rangeOf(files.seekBase(handle, whence), order)
-      const request = { kind, inode: files.inoOf(handle), mode, start, end }
-      return locks.change(slot, row, request, mayWait)
-    }
+    const wanted = { kind, inode: files.inoOf(handle), mode, start, end, mayWait }
     try {
-      const errno = await holder.until(fd, change, mustGoOn)
+      const may = { isWanted, lock: mustBeWanted, wait: mustGoOn }
+      const errno = await holder.change(fd, wanted, may)
       if (errno < 0) throw failure(-errno)
     } catch (error) {
       await holder.giveUp()
@@ -269,8 +323,8 @@ export class FileLocks {
   }
 
   private start(): Promise<Holder> {
-    const { files, kernel, notices } = this
-    const start = (this.holder ??= Holder.start({ files, kernel }, notices))
+    const { files, inRust, kernel, notices } = this
+    const start = (this.holder ??= Holder.start({ files, inRust, kernel }, notices))
     // The next lock may find room.
     start.catch(() => (this.holder = undefined))
     return start

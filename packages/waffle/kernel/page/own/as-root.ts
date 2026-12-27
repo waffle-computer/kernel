@@ -8,8 +8,8 @@ import {
 } from "../../core.ts"
 import { KernelError } from "./kernel-error.ts"
 
-export class AsRoot {
-  constructor(readonly files: Files) {}
+export class AsRoot<Those extends Files = Files> {
+  constructor(readonly files: Those) {}
 
   /** `step` is done again until it need not wait, so it must do nothing before that. Its errno is thrown, with `what` in the text. */
   async act(what: string, step: () => number): Promise<number> {

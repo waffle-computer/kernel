@@ -205,7 +205,7 @@ async function noAdmission(tool: ToolPage): Promise<string> {
   const without = await run()
   tool.missing = undefined
   const said = await page.call<string>("diagnostics")
-  const reason = `cannot load ${ADMISSION}. The app has to serve it.`
+  const reason = `cannot load ${new URL(ADMISSION, page.tab.url).href}. The app has to serve it.`
   const again = await run()
   return differences([
     ["without it", without.out, ""],

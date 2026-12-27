@@ -17,15 +17,15 @@ const KILLED = [COMMAND, EXECS, SPAWNS_SCRIPT].flatMap(([start, path]) =>
 test.each(KILLED)(
   "%s that starts %s is killed at any step, and leaves nothing open or counted",
   async (...[, , path, options]) => {
-    const { host, kernel, run, isClean } = await world(options)
+    const { other, kernel, run, isClean } = await world(options)
     for (let step = 0, end = 0; end !== NONE; step++) {
       const dir = `/work/${step}`
-      await put(host.files, dir)
+      await put(other, dir)
       end = await run(dir, path, (pid) => endApp(kernel, pid, Signal.KILL), step)
       // At its last steps it can still end by itself first, or hear that it gets no child.
       expect([Signal.KILL, LOOKED_AT, Errno.AGAIN, NONE]).toContain(end)
       expect(await run(dir, `${dir}/one`, NOTHING, 0)).toBe(LOOKED_AT)
-      await clear(host.files, dir)
+      await clear(other, dir)
       await isClean()
     }
   },

@@ -2,10 +2,10 @@ import { parseArgs } from "node:util"
 import { prepareSubject, type RunReport } from "../engine.ts"
 import { caseNames, cases, type CaseName } from "./cases.ts"
 import { chosenDefects } from "./defects.ts"
-import type { DiskInput } from "./scenario.ts"
+import { turnsBefore, type DiskInput } from "./scenario.ts"
 import { diskSuite, diskSuiteWith } from "./suite.ts"
 import { pointOf, sweptTurns, type SweptTurn } from "./sweep-points.ts"
-import { notesOf, runInput, showTrace } from "./trace.ts"
+import { runInput, showTrace, turnsOf, type TurnNote } from "./trace.ts"
 
 /**
  * Take each directed case, and let one more thing happen at every single step of it: a crash, a failure, a change of
@@ -49,16 +49,9 @@ function inputOf(name: string): DiskInput {
   return { ...input, isPacked: values.packed || input.isPacked, isForgetful, harms }
 }
 
-interface Steps {
-  readonly steps: number
-  readonly pauses: number
-}
-const isSteps = (note: unknown): note is Steps =>
-  typeof note === "object" && note !== null && "steps" in note
-
 /** How many steps a turn has when nothing disturbs it. */
-async function stepsOf({ whole, index }: SweptTurn): Promise<Steps> {
-  const steps = notesOf(await runInput(healthy, whole)).filter(isSteps)[index]
+async function stepsOf({ whole, index }: SweptTurn): Promise<TurnNote> {
+  const steps = turnsOf(await runInput(healthy, whole))[turnsBefore(whole) + index]
   if (!steps) throw new Error(`Turn ${index} never ended`)
   return steps
 }

@@ -3,7 +3,7 @@ import type { Engine } from "../../kernel/runner/names.ts"
 import type { Tabs } from "../../kernel/runner/tabs.ts"
 import type { StoreOps } from "./page.ts"
 
-export const FILE = "/tmp/kept"
+export const FILE = "/work/kept"
 /** So long the lock of a Worker that was ended may stay, and how often a case looks. */
 const FREE_MS = 10_000
 const LOOK_MS = 20

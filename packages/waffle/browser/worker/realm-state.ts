@@ -10,4 +10,3 @@ export const realmState = {
   observeWorkerParks,
   observeWorkerWrites,
 } as const
-export type RealmState = typeof realmState

@@ -1,15 +1,18 @@
 /** What a page does with its volume while nobody looks at it. A person's eyes and the disk Worker are played here. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import type { Life, Machine } from "../../../../../kernel/page/api/page.ts"
 import { type PageView, Sight } from "../../../../../kernel/page/api/life/parking.ts"
 import { Fate, hearOfVolume } from "../../../../../kernel/page/api/life/volume-news.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
-import { fileState, setFileState } from "../../../../../store/disk/disk-hold.ts"
+import { fileState, isHidden, setFileState } from "../../../../../store/disk/disk-hold.ts"
 import { OwnerLossReason } from "../../../../../vfs/runtime-error.ts"
 import { DiskHold, FileState, Head } from "../../../core.ts"
 import { quiet, until } from "../tabs/played-site.ts"
-import { machineOf } from "./machine.ts"
+import { machineOf, type TestMachine } from "./machine.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 /** Only a page that hears nothing from its disk waits so long. */
 const PATIENT_MS = 20_000
@@ -25,6 +28,7 @@ class Eyes implements PageView {
     private isOn = true,
     private readonly isPhone = false,
     readonly lastSaveMs?: number,
+    readonly lockMs?: number,
   ) {}
   get listening(): number {
     return this.listeners.size
@@ -49,8 +53,7 @@ const saved = (park?: Park): RuntimeOptions => ({
   filesystem: { storage: "opfs" },
   workspaceOwnership: { park },
 })
-async function running(eyes: Eyes, options: RuntimeOptions) {
-  const machine = machineOf()
+async function running(eyes: Eyes, options: RuntimeOptions, machine = machineOf()) {
   const runtime = createRuntime(options, () => Promise.resolve(machine), eyes)
   ends.push(() => runtime.dispose())
   await runtime.filesystem.ready()
@@ -73,6 +76,21 @@ test.each([
   expect(isAway()).toBe(parks)
   eyes.see(Sight.Visible)
   expect(isAway()).toBe(false)
+})
+test("the disk Worker hears whether anybody can see the page, also when that keeps its volume", async () => {
+  const eyes = new Eyes()
+  const { w } = await running(eyes, saved("never"))
+  expect(isHidden(w)).toBe(false)
+  eyes.see(Sight.Hidden)
+  expect(isHidden(w)).toBe(true)
+  const wake = Atomics.load(w, Head.DISK_WAKE)
+  eyes.see(Sight.Visible)
+  expect(isHidden(w)).toBe(false)
+  expect(Atomics.load(w, Head.DISK_WAKE)).not.toBe(wake)
+})
+test("the disk Worker of a page that is hidden from its start hears that too", async () => {
+  const { w } = await running(new Eyes(false), saved("never"))
+  expect(isHidden(w)).toBe(true)
 })
 test("a page that is left hurries its disk Worker, whatever it was told, and has its files again when somebody goes back", async () => {
   const eyes = new Eyes()
@@ -116,12 +134,143 @@ test("a page that is left waits for its last save as long as it may", async () =
   eyes.see(Sight.Left)
   expect(fileState(w)).toBe(FileState.CLOSING)
 })
+test.each([FileState.OPEN, FileState.CLOSING, FileState.RETURNING, FileState.LEAVING])(
+  "a page that is left and then stopped waits until its disk Worker has given the lock back, from state %p on",
+  async (state) => {
+    // No time for the last save, so that only the stop waits.
+    const eyes = new Eyes(true, false, 0, PATIENT_MS)
+    const { w } = await running(eyes, saved("hidden"))
+    setFileState(w, state)
+    // Another thread, because the page keeps this one busy.
+    const worker = new Worker(new URL("line-worker.ts", import.meta.url).href)
+    ends.push(async () => worker.terminate())
+    await new Promise((resolve) => {
+      worker.onmessage = resolve
+      worker.postMessage(w)
+    })
+    eyes.see(Sight.Left)
+    eyes.see(Sight.Stopped)
+    expect(fileState(w)).toBe(FileState.CLOSED)
+  },
+)
+test("a page tells its disk Worker when the browser stops it and lets it go on, and that alone gives no volume away and takes none back", async () => {
+  const eyes = new Eyes()
+  const { w } = await running(eyes, saved("never"))
+  const told = (): readonly number[] => [
+    Atomics.load(w, Head.PAGE_STOPPED),
+    Atomics.load(w, Head.DISK_HOLD),
+  ]
+  eyes.see(Sight.Hidden)
+  eyes.see(Sight.Stopped)
+  expect(told()).toEqual([1, DiskHold.KEEP])
+  eyes.see(Sight.Resumed)
+  expect(told()).toEqual([0, DiskHold.KEEP])
+  eyes.see(Sight.Left)
+  // No disk Worker answers here, and the page doesn't wait for good.
+  eyes.see(Sight.Stopped)
+  expect(told()).toEqual([1, DiskHold.LET_GO])
+  eyes.see(Sight.Resumed)
+  expect(told()).toEqual([0, DiskHold.LET_GO])
+  eyes.see(Sight.Restored)
+  expect(told()).toEqual([0, DiskHold.KEEP])
+})
+test("the disk Worker of a page whose runtime ends hears of both too", async () => {
+  const eyes = new Eyes()
+  const { runtime, w } = await running(eyes, saved("never"))
+  const ending = runtime.dispose()
+  eyes.see(Sight.Stopped)
+  expect(Atomics.load(w, Head.PAGE_STOPPED)).toBe(1)
+  eyes.see(Sight.Resumed)
+  expect(Atomics.load(w, Head.PAGE_STOPPED)).toBe(0)
+  await ending
+})
 test("a window that is used again looks whether its site was cleared", async () => {
   const eyes = new Eyes()
   const { w } = await running(eyes, saved())
   const before = Atomics.load(w, Head.FILE_DOUBTS)
   eyes.see(Sight.Focused)
   expect(Atomics.load(w, Head.FILE_DOUBTS)).toBe(before + 1)
+})
+test("the disk Worker hears that somebody looks at the page", async () => {
+  const { w } = await running(new Eyes(), saved("never"))
+  expect(Atomics.load(w, Head.SEEN)).toBe(1)
+})
+test("the disk Worker of a page that opened hidden hears when somebody first looks, and then each change once", async () => {
+  const eyes = new Eyes(false)
+  const { w } = await running(eyes, saved("never"))
+  const heard = (): number[] => [Head.SEEN, Head.PAGE_HIDDEN].map((word) => Atomics.load(w, word))
+  expect(heard()).toEqual([0, 1])
+  const before = Atomics.load(w, Head.DISK_WAKE)
+  eyes.see(Sight.Visible)
+  const first = Atomics.load(w, Head.DISK_WAKE)
+  expect(first).toBeGreaterThan(before)
+  expect(heard()).toEqual([1, 0])
+  eyes.see(Sight.Hidden)
+  expect(heard()).toEqual([1, 1])
+  eyes.see(Sight.Visible)
+  expect(heard()).toEqual([1, 0])
+  expect(Atomics.load(w, Head.DISK_WAKE)).toBe(first + 2)
+})
+/** Writes down what it is called for, and whether the page has let go of its file by then. */
+function withNotes(): { readonly machine: TestMachine; readonly calls: string[] } {
+  const machine = machineOf()
+  const calls: string[] = []
+  const note = (what: string) => (): void => {
+    const isAway = Atomics.load(machine.files.w, Head.DISK_HOLD) === DiskHold.LET_GO
+    calls.push(isAway ? `${what}, without its file` : what)
+  }
+  const lostChanges = {
+    started: note("started"),
+    look: note("look"),
+    left: note("left"),
+    back: note("back"),
+    reopened: note("reopened"),
+  }
+  return { machine: { ...machine, lostChanges }, calls }
+}
+test("a page that is left notes what it has not saved after it has waited for that, and takes the note back when somebody goes back", async () => {
+  const eyes = new Eyes()
+  const { machine, calls } = withNotes()
+  await running(eyes, saved(), machine)
+  expect(calls).toEqual(["started"])
+  setFileState(machine.files.w, FileState.CLOSING)
+  eyes.see(Sight.Left)
+  eyes.see(Sight.Restored)
+  expect(calls).toEqual(["started", "left, without its file", "back, without its file"])
+})
+test("a hidden page notes nothing, because it is still there, and notes it when it is closed. It has looked for the notes of others while it had its file", async () => {
+  const eyes = new Eyes()
+  const { machine, calls } = withNotes()
+  await running(eyes, saved("hidden"), machine)
+  setFileState(machine.files.w, FileState.CLOSING)
+  eyes.see(Sight.Hidden)
+  expect(calls).toEqual(["started", "look"])
+  eyes.see(Sight.Left)
+  expect(calls).toEqual(["started", "look", "left, without its file"])
+})
+test("a page looks for the notes of others again once its file is open again, and not before", async () => {
+  const story = news()
+  const eyes = new Eyes()
+  const { machine, calls } = withNotes()
+  await running(eyes, saved("hidden"), machine)
+  eyes.see(Sight.Hidden)
+  setFileState(machine.files.w, FileState.CLOSED)
+  eyes.see(Sight.Visible)
+  await quiet()
+  expect(calls).toEqual(["started", "look", "back, without its file"])
+  setFileState(machine.files.w, FileState.OPEN)
+  await until(() => story.includes(Fate.Back), "the volume is back")
+  expect(calls).toEqual(["started", "look", "back, without its file", "reopened"])
+})
+test("a page that is left while its runtime ends notes what is not saved", async () => {
+  const eyes = new Eyes()
+  const { machine, calls } = withNotes()
+  const { runtime } = await running(eyes, saved(), machine)
+  setFileState(machine.files.w, FileState.CLOSING)
+  const ending = runtime.dispose()
+  eyes.see(Sight.Left)
+  await ending
+  expect(calls).toEqual(["started", "left, without its file"])
 })
 test("files in memory are nothing to give away, so nobody listens", async () => {
   const eyes = new Eyes()
@@ -202,17 +351,24 @@ test("a runtime that ends does not take its volume back, and nobody listens afte
   await ending
   expect(eyes.listening).toBe(0)
 })
-test("while a runtime ends, only a page that is left hurries its disk Worker", async () => {
-  const eyes = new Eyes()
-  const { runtime, w, isAway } = await running(eyes, saved("hidden"))
-  setFileState(w, FileState.CLOSING)
-  const ending = runtime.dispose()
-  eyes.see(Sight.Hidden)
-  expect(isAway()).toBe(false)
-  eyes.see(Sight.Left)
-  expect(isAway()).toBe(true)
-  await ending
-})
+test.each([
+  { sight: Sight.Hidden, park: "hidden", gives: true },
+  { sight: Sight.Hidden, park: "never", gives: false },
+  { sight: Sight.Left, park: "never", gives: true },
+] as const)(
+  "while a runtime with %p ends, a page gives its volume to others as before, and doesn't take it back",
+  async ({ sight, park, gives }) => {
+    const eyes = new Eyes()
+    const { runtime, w, isAway } = await running(eyes, saved(park))
+    setFileState(w, FileState.CLOSING)
+    const ending = runtime.dispose()
+    eyes.see(sight)
+    expect(isAway()).toBe(gives)
+    eyes.see(Sight.Visible)
+    expect(isAway()).toBe(gives)
+    await ending
+  },
+)
 
 function news(): string[] {
   const story: string[] = []

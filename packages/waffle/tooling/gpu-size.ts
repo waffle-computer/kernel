@@ -19,7 +19,7 @@ export async function gpuSize(root = resolve(import.meta.dir, "..")) {
   const [display, displayServiceGraph, guest, service] = await Promise.all([
     measure(resolve(root, "browser/display/owner.ts")),
     splitGraph(["browser/display/service-worker.ts"], root),
-    measure(resolve(root, "browser/gpu/guest.ts")),
+    measure(resolve(root, "kernel/graphics/calls.ts")),
     measure(resolve(root, "browser/display/service-worker.ts")),
   ])
   const displayService = displayServiceGraph.gzip(

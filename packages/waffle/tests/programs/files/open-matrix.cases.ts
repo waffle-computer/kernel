@@ -208,7 +208,7 @@ const cases: readonly ScriptCase[] = [
       "nofollow /dev/fd/4 DIRECTORY ENOTDIR",
       "nofollow /proc/self/fd/3 DIRECTORY ENOTDIR",
     ),
-    fails: { new: "it is ELOOP and not ENOTDIR" },
+    fails: { typescript: "it is ELOOP and not ENOTDIR" },
   },
 ]
 export default cases

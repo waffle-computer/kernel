@@ -1,24 +1,40 @@
 /** A start whose server or Workers stay silent. The tables are real, and all Workers, locks and answers of the server are played. */
-import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test"
-import { CORE_FILE } from "../../../kernel/core/core.ts"
+import { afterAll, afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test"
+import { CORE_FILE } from "../../../kernel/core/source.ts"
 import type { DiskSetup } from "../../../kernel/page/disk-messages.ts"
 import { CountedMemory } from "../../../kernel/page/counted-memory.ts"
 import { Saving } from "../../../kernel/page/own/files/saving.ts"
+import { STORE_OWNER } from "../../../kernel/page/disk-sleep.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import type { WorkerSetup } from "../../../kernel/worker/join.ts"
 import { defaultSharedMemoryPlatform } from "../../../memory/platform.ts"
 import { SharedMemoryLedger } from "../../../memory/reservations.ts"
 import { Errno, type VfsErrnoError } from "../../../vfs/errno.ts"
+import { OwnerLossReason } from "../../../vfs/runtime-error.ts"
 import { lifeLock } from "../../../store/disk/disk-watch.ts"
-import { Head, HOME, Kernel, PAGE, SharedStore } from "../core.ts"
+import {
+  DISK_OWNER,
+  Durable,
+  Head,
+  HOME,
+  LOCK_OWNER,
+  loseDisk,
+  PAGE,
+  SharedStore,
+} from "../core.ts"
+import { sourceOf } from "../core/source.ts"
 import { PlayedLocks, PlayedWorker } from "./played.ts"
+import { besideOf, chosenCore, workerOf } from "./systems.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 /** The first Worker has so long, and the one after it twice. */
 const LIMIT_MS = 40
 /** So long nothing happens by itself. */
 const QUIET_MS = 20
-/** Longer than a system waits for a lock that nobody gives back. */
-const PATIENT_MS = 15_000
+/** Much longer than the ten seconds that a system waits for a lock that nobody gives back. */
+const PATIENT_MS = 60_000
 const STUCK = 99
 /** Of the files. One that has them all needs a disk Worker. */
 const PAGES = 512
@@ -73,6 +89,7 @@ afterEach(() => {
 
 const boot = (options: SystemOptions = {}): Promise<System> =>
   System.boot({
+    ...chosenCore,
     locks,
     startLimit: { limitMs: LIMIT_MS },
     // Nobody saves anything here.
@@ -102,9 +119,8 @@ test("a Worker that was ended because it was silent may not begin later", async 
   next.says(READY)
   const system = await booting
   expect(setups.map(({ number }) => number)).toEqual([HOME, HOME])
-  const { memory, at } = system
   const isAllowed = ({ number, birth }: WorkerSetup): boolean =>
-    new Kernel(memory, at, number).isAllowed(birth)
+    workerOf(system, number).isAllowed(birth)
   expect(setups.map(isAllowed)).toEqual([false, true])
   await system.stop()
 })
@@ -156,7 +172,7 @@ test("a later Worker that stays silent is ended, and the next one that programs 
   first.says(READY)
   const system = await booting
   const clocks = spyOn(globalThis, "setInterval")
-  const asking = new Kernel(system.memory, system.at, HOME)
+  const asking = workerOf(system, HOME)
   asking.needsSpare = true
   asking.demandWorker()
   const next = await started(workers, 4)
@@ -206,7 +222,7 @@ test("a core that never comes ends the start too, and leaves no memory behind", 
   const platform = defaultSharedMemoryPlatform
   const ledger = new SharedMemoryLedger(platform)
   const counted = new CountedMemory(ledger.openRuntime(platform))
-  const error = await boot({ counted, core: () => new Promise(() => {}) }).catch(
+  const error = await boot({ counted, core: sourceOf(() => new Promise(() => {})) }).catch(
     (reason: unknown) => reason,
   )
   expect(error).toMatchObject({
@@ -248,7 +264,7 @@ async function needingDisk(options: SystemOptions = {}): Promise<System> {
   ;(await started(workers, 1)).says(READY)
   const system = await booting
   expect(disks).toEqual([])
-  system.files.putNow("/large", new Uint8Array((PAGES / 2) * PAGE))
+  besideOf(system).root.put("/large", new Uint8Array((PAGES / 2) * PAGE))
   return system
 }
 test("a silent Worker for files in memory is replaced too, and never hears that it may touch the store", async () => {
@@ -264,6 +280,84 @@ test("a silent Worker for files in memory is replaced too, and never hears that 
   // It was ready in the same moment.
   await system.diskLost
   expect(endedOf(disks)).toEqual([true, true])
+})
+test.each([
+  ["still starts", undefined],
+  ["is ready in the same moment", { ready: 0, lostSince: undefined }],
+])(
+  "a Worker for files in memory that %s keeps running at the end until it has given the lock back",
+  async (_, answer) => {
+    const system = await needingDisk()
+    const disk = await started(disks, 1)
+    const { end } = lives(disk)
+    while (disk.told.length < 2) await Bun.sleep(1)
+    const { w } = system.files
+    Atomics.store(w, Head.LOCK, STORE_OWNER)
+    if (answer) disk.says(answer)
+    const stopping = system.stop()
+    await Bun.sleep(QUIET_MS)
+    expect(disk.isEnded).toBe(false)
+    Atomics.store(w, Head.LOCK, 0)
+    expect(await stopping).toBe(true)
+    expect([system.isCutShort, disk.isEnded, disks.length]).toEqual([false, true, 1])
+    end()
+    await system.diskLost
+  },
+)
+test.each([
+  ["still starts", undefined],
+  ["keeps the files", { ready: 0, lostSince: undefined }],
+])(
+  "the browser ends a Worker for files in memory that %s and has the lock, while the system ends: the page takes the lock back",
+  async (_, answer) => {
+    const told: unknown[] = []
+    const system = await needingDisk({ onError: (error) => told.push(error) })
+    const disk = await started(disks, 1)
+    const { end } = lives(disk)
+    while (disk.told.length < 2) await Bun.sleep(1)
+    if (answer) disk.says(answer)
+    await Bun.sleep(1)
+    const { w } = system.files
+    Atomics.store(w, Head.LOCK, STORE_OWNER)
+    const stopping = system.stop()
+    end()
+    expect(await stopping).toBe(true)
+    await system.diskLost
+    expect([system.isCutShort, Atomics.load(w, Head.LOCK), told]).toEqual([false, 0, []])
+  },
+)
+test("nobody hears of a Worker for files in memory that can't start once the system ends", async () => {
+  const told: unknown[] = []
+  const system = await needingDisk({ onError: (error) => told.push(error) })
+  const disk = await started(disks, 1)
+  const { w } = system.files
+  Atomics.store(w, Head.LOCK, STUCK)
+  const stopping = system.stop()
+  disk.onerror!({ message: "its script did not load" })
+  // The end still waits for the lock.
+  await Bun.sleep(QUIET_MS)
+  Atomics.store(w, Head.LOCK, 0)
+  await stopping
+  await system.diskLost
+  expect([told, disks.length]).toEqual([[], 1])
+})
+test("a Worker that is being ended has the lock when its system ends: the page gets it once that Worker is gone", async () => {
+  const booting = boot()
+  const worker = await started(workers, 1)
+  const { setup } = worker.told[0] as { setup: WorkerSetup }
+  const gone = Promise.withResolvers<void>()
+  void locks.request(setup.lockName, {}, () => gone.promise)
+  worker.says(READY)
+  const system = await booting
+  const { w } = system.files
+  Atomics.store(w, Head.LOCK, HOME + 1)
+  const ending = system.kill(HOME)
+  const stopping = system.stop()
+  while (!worker.isEnded) await Bun.sleep(1)
+  expect(Atomics.load(w, Head.LOCK) & LOCK_OWNER).toBe(HOME + 1)
+  gone.resolve()
+  await Promise.all([ending, stopping])
+  expect(system.isCutShort).toBe(false)
 })
 const SAID = "it could not go on"
 test.each([
@@ -281,34 +375,76 @@ test.each([
   await system.diskLost
   expect(told.map(String).join()).toContain(message)
   expect(system.files.isLost).toBe(true)
-  const saving = new Saving(system.files, { admit: (work) => work() })
+  const saving = new Saving(system.files, { admitSaving: (work) => work() })
   expect(await saving.all().catch((error: VfsErrnoError) => error.errno)).toBe(Errno.EIO)
   await system.stop()
   expect([told.length, disks.length]).toEqual([1, 1])
 })
-test("a disk Worker that ends while it waits for the volume ends the start", async () => {
-  const word = wordOf(boot({ volume: "one" }))
+test("a disk Worker that ends while it waits for the volume ends the start, as a failure of the storage", async () => {
+  const booting = boot({ volume: "one" })
+  booting.catch(() => {})
   const disk = await started(disks, 1)
   const { end } = lives(disk)
   await Bun.sleep(QUIET_MS)
   end()
-  expect(await word).toBe("the disk Worker has ended")
+  await expect(booting).rejects.toMatchObject({
+    name: "VfsErrnoError",
+    errno: Errno.EIO,
+    message: "the disk Worker has ended",
+  })
   expect(endedOf(disks)).toEqual([true])
+})
+test("a disk Worker that ends after it has mounted the volume ends the start, and nobody waits for its last save", async () => {
+  const word = wordOf(boot({ volume: "one", saveLimitMs: 4 * PATIENT_MS }))
+  const disk = await started(disks, 1)
+  const { setup, end } = lives(disk)
+  SharedStore.format(setup.memory, setup.at, false)
+  disk.says({ ready: 1, lostSince: undefined })
+  await started(workers, 1)
+  end()
+  expect(await word).toBe("the disk Worker has ended")
+  expect([endedOf(disks), endedOf(workers)]).toEqual([[true], [true]])
 })
 /** A volume that somebody else has mounted. `stick`: somebody takes the store's lock, and never gives it back. */
 function mounted(isStuck = false) {
   const { promise, resolve } = Promise.withResolvers<void>()
   let words = new Int32Array(new SharedArrayBuffer(0))
   const stick = (): void => void Atomics.store(words, Head.LOCK, STUCK)
+  // As the disk Worker marks its end. Its Web Lock goes later.
+  let lose = (): void => {}
   const startDisk = async ({ memory, at, life }: DiskSetup): Promise<Worker> => {
     void locks.request(lifeLock(life), {}, () => promise)
     SharedStore.format(memory, at, false)
     words = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
     if (isStuck) stick()
+    lose = () => {
+      words[Head.DURABLE] = Durable.DISK
+      loseDisk(words, at, DISK_OWNER + 1)
+    }
     return new ToldWorker() as unknown as Worker
   }
-  return { startDisk, stick, end: resolve }
+  return { startDisk, stick, end: resolve, lose: () => lose() }
 }
+test.each([
+  ["and its Worker is silent", false, "nothing came from Worker 0 for 0.08 s"],
+  ["and nobody gives the lock back", true, NO_END],
+])(
+  "a start that fails after its disk Worker has marked its end %s tells of the loss",
+  async (_, isStuck, word) => {
+    const told: unknown[] = []
+    const { startDisk, lose, stick, end } = mounted()
+    const booting = boot({ volume: "one", startDisk, onLost: (loss) => told.push(loss) })
+    await started(workers, 1)
+    lose()
+    if (isStuck) stick()
+    expect(await wordOf(booting)).toBe(word)
+    // The browser says so too.
+    end()
+    await untilQuiet()
+    expect(told).toMatchObject([{ reason: OwnerLossReason.Fault }])
+  },
+  PATIENT_MS,
+)
 /** Whoever asks for the lock again and again needs a timer for each time. */
 async function untilQuiet(): Promise<void> {
   const timers = spyOn(globalThis, "setTimeout")
@@ -362,3 +498,13 @@ test(
   },
   PATIENT_MS,
 )
+test("a system with a volume that ends while somebody keeps the lock says that not everything is saved", async () => {
+  const { startDisk, stick, end } = mounted()
+  const booting = boot({ volume: "one", startDisk })
+  ;(await started(workers, 1)).says(READY)
+  const system = await booting
+  stick()
+  expect(await system.stop()).toBe(false)
+  expect(system.isCutShort).toBe(true)
+  end()
+})

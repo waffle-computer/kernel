@@ -1,5 +1,5 @@
 /** Installed scripts: their text, the programs that run them, and the modes of their files. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import type { ProgramPackage } from "../../../kernel/page/types/programs.ts"
 import {
   endWorlds,
@@ -10,6 +10,9 @@ import {
   WASM,
   World,
 } from "../../kernel/page/api/catalog/world.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endWorlds)
 

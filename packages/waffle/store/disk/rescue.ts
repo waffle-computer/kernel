@@ -21,11 +21,12 @@ import { firstPageOf, Index } from "./index.ts"
 import { eachPlace, Item } from "./items.ts"
 import { N, NODE_WORDS, TreeNode } from "./node.ts"
 import { Kept } from "./loss.ts"
-import { R, readRoot, readRoots, Root } from "./root.ts"
+import { findRoots, R, readRoot, Root } from "./root.ts"
 import { type Group, type LogPlace, SegmentLog } from "./segment-log.ts"
 import { Space } from "./space.ts"
 import { Tree } from "./tree.ts"
 import { idOf, logPlace, open, startIndex, toldBy } from "./volume.ts"
+import { nsAt } from "../time.ts"
 
 /** What a rescued volume does not have any more. */
 export interface Missing {
@@ -109,8 +110,8 @@ export function rescueLater(
   file: DiskFile,
 ): Rescued | undefined {
   const fixed = fixedFile(file)
-  const roots = readRoots(fixed)
-  const groups = roots.length > 0 ? (open(fixed, roots).loss?.later.groups ?? []) : []
+  const roots = findRoots(fixed)
+  const groups = roots.whole.length > 0 ? (open(fixed, roots).loss?.later.groups ?? []) : []
   if (groups.length === 0) return undefined
   const index = new Index(Tree.inMemory())
   for (const [i, { number, words }] of groups.entries()) {
@@ -118,7 +119,7 @@ export function rescueLater(
     index.apply(words, NOBODY)
   }
   markLost(index.tree, [{ from: START, to: END }], Infinity)
-  return show(memory, at, owner, fixed, roots[0]!, index, {
+  return show(memory, at, owner, fixed, roots.whole[0]!, index, {
     nodes: 0,
     isLogCut: true,
     namesWithoutFile: 0,
@@ -178,8 +179,11 @@ function show(
     root: new Root(file, root, root),
     mapBlocks: [],
     leftovers: new Int32Array(0),
+    nameless: [],
     isNew: false,
+    latest: nsAt(index.latest, 0),
     loss: undefined,
+    doubt: undefined,
     kept: new Kept(space, undefined, []),
     held: new Held(space),
     hasGap: false,
@@ -321,7 +325,8 @@ function mend(index: Index, missing: Missing): void {
     named.set(child, directory)
     count(directory, Saved.COUNT)
     if (!isDirectory(child)) return count(child, Saved.NLINK)
-    count(directory, Saved.NLINK)
+    // One without a name was being emptied. It has none for its folders either.
+    if (inodes.get(directory)![Saved.NLINK] !== 0) count(directory, Saved.NLINK)
     inodes.get(child)![Saved.PARENT] = directory
   }
   for (const { directory, cookie, child } of names) {

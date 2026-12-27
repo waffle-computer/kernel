@@ -30,32 +30,7 @@ enum { MOMENT = 200000 };
 #else
 enum { MOMENT = 0 };
 #endif
-/*
- * A stop comes from another thread while this one computes, and its next call has to find it. A program looks for signals in
- * its loops too, so here is none.
- */
-#define TEN(x) x x x x x x x x x x
-static volatile uint64_t number = 3;
-static void work(void) {
-  uint64_t value = number, divisor = number;
-  TEN(TEN(TEN(TEN(value = (value ^ 0x9e3779b97f4a7c15u) / divisor + 1;))))
-  number = value | 1;
-}
 static atomic_int is_ready, is_sent, runs;
-/* A stop comes for the process after each signal, or before it. */
-enum { STOPS = 30, MOST_STOPS = 300, STOPPED_US = 5000 };
-static int is_stopped, is_stopped_first;
-/*
- * On a busy computer the stop may come when the thread has made its call already. Then the thread comes back before the stop,
- * and the first one long after it. Such a round shows nothing, so it doesn't count.
- */
-static int64_t came_back;
-static int was_held;
-static int64_t now_us(void) {
-  struct timespec now;
-  clock_gettime(CLOCK_MONOTONIC, &now);
-  return (int64_t)now.tv_sec * 1000000 + now.tv_nsec / 1000;
-}
 static void on_signal(int signal) {
   (void)signal;
   runs++;
@@ -131,9 +106,7 @@ static void *take(void *hold) {
   is_ready = 1;
   while (!is_sent) continue;
   spin(MOMENT);
-  if (is_stopped) { TEN(work();) }
   ((void (*)(void))(intptr_t)hold)();
-  if (is_stopped) came_back = now_us();
   return NULL;
 }
 static int is_late(void (*hold)(void), int is_wait) {
@@ -142,36 +115,20 @@ static int is_late(void (*hold)(void), int is_wait) {
   signal(SIGUSR1, on_signal);
   pthread_create(&thread, NULL, take, (void *)(intptr_t)hold);
   while (!is_ready) sched_yield();
-  if (!is_stopped_first) kill(getpid(), SIGUSR1);
+  kill(getpid(), SIGUSR1);
   is_sent = 1;
-  if (is_stopped) kill(getpid(), SIGSTOP);
-  int64_t went_on = is_stopped ? now_us() : 0;
   int in_time = !is_wait || becomes(&runs, 1);
   if (is_wait) pthread_kill(thread, SIGUSR2);
   pthread_join(thread, NULL);
-  was_held = went_on - came_back < STOPPED_US / 2;
   int late = !in_time || !runs;
   change(SIG_UNBLOCK);
   change(SIG_BLOCK);
   return late;
 }
-static int hold_when_stopped(void (*hold)(void)) {
-  int late = 0, held = 0;
-  for (int round = 0; round < MOST_STOPS && held < STOPS; round++) {
-    int is_too_late = is_late(hold, 0);
-    if (!was_held) continue;
-    held++;
-    late += is_too_late;
-  }
-  if (held < STOPS) printf("held only %d times\n", held);
-  printf("late %d\n", late);
-  return 0;
-}
 static int hold(const char *name) {
   size_t at = 0;
   while (at < sizeof ways / sizeof *ways && strcmp(ways[at].name, name) != 0) at++;
   if (at == sizeof ways / sizeof *ways) return 2;
-  if (is_stopped) return hold_when_stopped(ways[at].hold);
   int late = 0;
   for (int round = 0; round < ROUNDS && !(late && ways[at].is_wait); round++) late += is_late(ways[at].hold, ways[at].is_wait);
   printf("late %d\n", late);
@@ -226,18 +183,99 @@ static int events_inside(void) {
   return 0;
 }
 
-/* `blocks` in another process, which stops itself in each round. This one lets it go on when the thread has long come to its call. */
-static int goes_on(char *name, char *way) {
-  extern char **environ;
-  char *words[] = {name, way, NULL};
-  pid_t child;
-  int status;
-  if (posix_spawnp(&child, name, NULL, NULL, words, environ) != 0) return 3;
-  while (waitpid(child, &status, WUNTRACED) == child && WIFSTOPPED(status)) {
-    usleep(STOPPED_US);
-    if (strcmp(way, "stopped-first") == 0) kill(child, SIGUSR1);
-    kill(child, SIGCONT);
+/*
+ * `blocks` once more, with a stop for the process while the thread computes. The thread's next call has to find the stop. A
+ * program looks for signals in its loops too, so here is none.
+ */
+#define TEN(x) x x x x x x x x x x
+static volatile uint64_t number = 3;
+static __attribute__((noinline)) void work(void) {
+  uint64_t value = number, divisor = number;
+  TEN(TEN(TEN(value = (value ^ 0x9e3779b97f4a7c15u) / divisor + 1;)))
+  number = value | 1;
+}
+/*
+ * On a busy computer the stop may come when the thread has made its call already. Nobody can see that afterwards: the call may
+ * be over, and the thread stopped on its way out. So a round counts only when the stop was there before the call began. The
+ * thread notes when it begins to compute. It makes `STEPS` divisions, each with the result of the one before, and no
+ * processor needs less than a nanosecond for one. Its parent notes when it has sent everything.
+ */
+enum { WORKS = 3000, STEPS = WORKS * 1000, LEAST_US = STEPS / 1000, STOPS = 30, MOST_STOPS = 1000 };
+enum { FROM_PARENT = 10, TO_PARENT = 11 };
+struct sent {
+  int64_t from, to;
+};
+static int64_t began;
+static int64_t now_us(void) {
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  return (int64_t)now.tv_sec * 1000000 + now.tv_nsec / 1000;
+}
+static void *computes(void *unused) {
+  (void)unused;
+  change(SIG_UNBLOCK);
+  write(TO_PARENT, "a", 1);
+  began = now_us();
+  TEN(TEN(TEN(work(); work(); work();)))
+  change(SIG_BLOCK);
+  return NULL;
+}
+static int is_stopped(void) {
+  int late = 0, counted = 0, round = 0;
+  signal(SIGUSR1, on_signal);
+  for (; round < MOST_STOPS && counted < STOPS; round++) {
+    pthread_t thread;
+    struct sent sent;
+    runs = 0;
+    pthread_create(&thread, NULL, computes, NULL);
+    pthread_join(thread, NULL);
+    if (read(FROM_PARENT, &sent, sizeof sent) != sizeof sent) return 3;
+    int is_late = !runs;
+    change(SIG_UNBLOCK);
+    change(SIG_BLOCK);
+    if (sent.from < began || sent.to > began + LEAST_US) continue;
+    counted++;
+    late += is_late;
   }
+  if (counted < STOPS) printf("only %d of %d rounds count\n", counted, round);
+  printf("late %d\n", late);
+  return 0;
+}
+/*
+ * Looks again and again and never waits. In a browser a new thread may get the Worker of a program that waits, and this one
+ * could send nothing while the thread computes there.
+ */
+static int has_begun(int from_child) {
+  struct pollfd child = {.fd = from_child, .events = POLLIN};
+  char byte;
+  while (poll(&child, 1, 0) == 0) continue;
+  return read(from_child, &byte, 1) == 1;
+}
+/* Sends a signal and a stop in each round, one before the other, and lets the other process go on once all of it stands still. */
+static int stops(char *name, int is_stop_first) {
+  extern char **environ;
+  char *words[] = {name, "is-stopped", NULL};
+  int to_child[2], from_child[2], status;
+  pid_t child;
+  pipe(to_child);
+  pipe(from_child);
+  dup2(to_child[0], FROM_PARENT);
+  dup2(from_child[1], TO_PARENT);
+  if (posix_spawnp(&child, name, NULL, NULL, words, environ) != 0) return 3;
+  close(FROM_PARENT);
+  close(TO_PARENT);
+  close(from_child[1]);
+  while (has_begun(from_child[0])) {
+    struct sent sent = {.from = now_us()};
+    if (!is_stop_first) kill(child, SIGUSR1);
+    kill(child, SIGSTOP);
+    sent.to = now_us();
+    waitpid(child, &status, WUNTRACED);
+    if (is_stop_first) kill(child, SIGUSR1);
+    kill(child, SIGCONT);
+    write(to_child[1], &sent, sizeof sent);
+  }
+  waitpid(child, &status, 0);
   return WEXITSTATUS(status);
 }
 
@@ -247,9 +285,9 @@ static void *looks(void *unused) {
   while (!is_ready) continue;
   kill(getpid(), SIGUSR1);
   is_sent = 1;
-  usleep(20000);
-  printf("late %d\n", !runs);
-  exit(0);
+  int is_late = !becomes(&runs, 1);
+  printf("late %d\n", is_late);
+  exit(is_late);
 }
 static int first_ends(void) {
   pthread_t thread;
@@ -332,8 +370,8 @@ int main(int count, char **words) {
   if (strcmp(words[1], "first-ends") == 0) return first_ends();
   if (strcmp(words[1], "passes-on-at-end") == 0) return passes_on(0);
   if (strcmp(words[1], "passes-on") == 0) return passes_on(1);
-  if (strcmp(words[1], "stops") == 0) return goes_on(words[0], "stopped");
-  if (strcmp(words[1], "stops-first") == 0) return goes_on(words[0], "stopped-first");
+  if (strcmp(words[1], "stops") == 0) return stops(words[0], 0);
+  if (strcmp(words[1], "stops-first") == 0) return stops(words[0], 1);
   signal(SIGUSR2, on_end);
   sigset_t set = set_of(SIGUSR1);
   sigaddset(&set, SIGUSR2);
@@ -341,7 +379,6 @@ int main(int count, char **words) {
   if (strcmp(words[1], "events-inside") == 0) return events_inside();
   if (strcmp(words[1], "exits") == 0 || strcmp(words[1], "returns") == 0 || strcmp(words[1], "becomes-another") == 0)
     return last(words[0], words[1]);
-  is_stopped_first = strcmp(words[1], "stopped-first") == 0;
-  is_stopped = is_stopped_first || strcmp(words[1], "stopped") == 0;
-  return hold(is_stopped ? "blocks" : words[1]);
+  if (strcmp(words[1], "is-stopped") == 0) return is_stopped();
+  return hold(words[1]);
 }

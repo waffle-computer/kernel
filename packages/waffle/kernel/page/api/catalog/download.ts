@@ -1,6 +1,5 @@
 /** Loads a program from a URL, up to a limit. */
 const MOST_BYTES = 256 * 1024 * 1024
-const FIRST_BYTES = 64 * 1024
 /** A program beside a script that Node or Bun runs. A page can't read these. */
 const FILE = "file:"
 
@@ -31,8 +30,9 @@ async function download(href: string, limit: number, signal: AbortSignal): Promi
     const isTooMuch = (bytes: number): boolean => bytes > limit
     const tooMuch = (): RangeError =>
       new RangeError(`Program download exceeds ${limit} bytes: ${href}`)
-    if (isTooMuch(Number(response.headers.get("Content-Length")))) throw tooMuch()
-    const room = new Room(limit)
+    const said = Number(response.headers.get("Content-Length"))
+    if (isTooMuch(said)) throw tooMuch()
+    const room = new Room(Number.isSafeInteger(said) && said > 0 ? said : 0)
     for (;;) {
       const { done, value } = (await body?.read()) ?? { done: true, value: undefined }
       signal.throwIfAborted()
@@ -57,24 +57,34 @@ async function quietly(body: ReadableStreamDefaultReader<Uint8Array> | undefined
   await body?.cancel().catch(() => {})
 }
 
-/** Bytes whose number nobody knows ahead. */
+/**
+ * What has come. With the right size said ahead, it is copied once and needs no second buffer. That size can be wrong, for example
+ * because it is that of a compressed file. Then the rest is kept in the pieces that came, and all is put together at the end.
+ */
 class Room {
-  private all = new Uint8Array(0)
+  private readonly first: Uint8Array
+  private firstSize = 0
+  private readonly rest: Uint8Array[] = []
   size = 0
-  constructor(private readonly limit: number) {}
+  constructor(said: number) {
+    this.first = new Uint8Array(said)
+  }
   add(bytes: Uint8Array): void {
-    const size = this.size + bytes.length
-    if (size > this.all.length) this.grow(size)
-    this.all.set(bytes, this.size)
-    this.size = size
+    this.size += bytes.length
+    if (this.rest.length > 0 || this.firstSize + bytes.length > this.first.length)
+      return void this.rest.push(bytes)
+    this.first.set(bytes, this.firstSize)
+    this.firstSize += bytes.length
   }
-  private grow(size: number): void {
-    const room = Math.max(size, this.all.length * 2, FIRST_BYTES)
-    const grown = new Uint8Array(Math.min(this.limit, room))
-    grown.set(this.all.subarray(0, this.size))
-    this.all = grown
-  }
+  /** In a buffer of just this size, because a message takes all of a buffer along. */
   get bytes(): Uint8Array {
-    return this.all.subarray(0, this.size)
+    if (this.size === this.first.length) return this.first
+    const all = new Uint8Array(this.size)
+    let at = 0
+    for (const part of [this.first.subarray(0, this.firstSize)].concat(this.rest)) {
+      all.set(part, at)
+      at += part.length
+    }
+    return all
   }
 }

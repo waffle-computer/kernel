@@ -1,4 +1,4 @@
-import { expect, setDefaultTimeout, test } from "bun:test"
+import { expect, test } from "bun:test"
 import {
   copyFileSync,
   cpSync,
@@ -22,9 +22,8 @@ import { buildWafflify } from "../scripts/build-wafflify.js"
 import { prepareWafflify, WAFFLIFY_ASSETS } from "../tooling/program-tools-package.js"
 import { interruptWorkloadFixture } from "./fixtures/interrupt-browser-workload.js"
 import { MemoryAdmittedStore, tickWasm } from "./interrupt-admitted-fixture.js"
-import { CHILD_LIMIT_MS, SUBPROCESS_TEST_MS, testCap } from "./subprocess-caps.js"
+import { CHILD_LIMIT_MS, testCap } from "./subprocess-caps.js"
 
-setDefaultTimeout(SUBPROCESS_TEST_MS)
 const root = resolve(import.meta.dir, "..")
 const modules = [WAFFLIFY_ASSETS.companion, WAFFLIFY_ASSETS.prepare]
 const asset = join(root, "interrupt", WAFFLIFY_ASSETS.prepare)
@@ -184,6 +183,7 @@ const producerInputs = [
   "crates/Cargo.toml",
   "crates/Cargo.lock",
   artifactScript,
+  "packages/waffle/tooling/built-wasm.ts",
   "packages/waffle/tooling/program-tools-package.ts",
   pageSource,
   "packages/waffle/memory/wafflify-limits.ts",

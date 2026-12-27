@@ -118,6 +118,7 @@ static void grown(void) {
     if (round == 0) printf("grown: %d\n", __builtin_wasm_memory_grow(0, 1) != (size_t)-1);
   }
 }
+static void leaves(void) { printf("grown: %d\n", __builtin_wasm_memory_grow(0, 16) != (size_t)-1); }
 #else
 static void only_wasm(void) { puts("these are imports of WebAssembly"); }
 #define results only_wasm
@@ -126,6 +127,7 @@ static void only_wasm(void) { puts("these are imports of WebAssembly"); }
 #define outputs only_wasm
 #define reads only_wasm
 #define grown only_wasm
+#define leaves only_wasm
 #endif
 
-SCENES({"results", results}, {"paths", paths}, {"targets", targets}, {"outputs", outputs}, {"reads", reads}, {"grown", grown})
+SCENES({"results", results}, {"paths", paths}, {"targets", targets}, {"outputs", outputs}, {"reads", reads}, {"grown", grown}, {"leaves", leaves})

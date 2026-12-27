@@ -1,5 +1,6 @@
 /** Input and output of a command: pipes between the page's process and the program. */
-import type { PageProcess, PipePair } from "../own/process.ts"
+import type { PipePair } from "../../core.ts"
+import type { PageProcess } from "../own/process.ts"
 import { TurnShare } from "../own/turns.ts"
 import type { CommandOptions, CommandOutput } from "../types/commands.ts"
 import { Capture } from "./streams/capture.ts"

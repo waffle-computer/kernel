@@ -35,7 +35,8 @@ static inline const char *error_name(int error) {
   } known[] = {
       {0, "ok"},           {EACCES, "EACCES"},   {EAGAIN, "EAGAIN"},   {EBADF, "EBADF"},     {ECHILD, "ECHILD"},
       {EEXIST, "EEXIST"},  {EFAULT, "EFAULT"},   {EINTR, "EINTR"},     {EINVAL, "EINVAL"},   {EIO, "EIO"},
-      {EISDIR, "EISDIR"},  {ELOOP, "ELOOP"},     {ENOENT, "ENOENT"},   {ENOEXEC, "ENOEXEC"}, {ENOSYS, "ENOSYS"},
+      {EISDIR, "EISDIR"},  {ELOOP, "ELOOP"},     {ENOENT, "ENOENT"},   {ENOEXEC, "ENOEXEC"}, {ENOMEM, "ENOMEM"},
+      {ENOSYS, "ENOSYS"},
       {ENOTDIR, "ENOTDIR"}, {ENXIO, "ENXIO"},    {EPERM, "EPERM"},     {EPIPE, "EPIPE"},     {EROFS, "EROFS"},
       {ESRCH, "ESRCH"},    {ENAMETOOLONG, "ENAMETOOLONG"},
   };

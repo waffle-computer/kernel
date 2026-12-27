@@ -48,6 +48,7 @@ export enum Lflag {
   NOFLSH = 0o200,
   TOSTOP = 0o400,
   ECHOCTL = 0o1000,
+  ECHOKE = 0o4000,
   IEXTEN = 0o100000,
 }
 /** Words of `struct termios`. The control characters follow the byte `c_line`. */
@@ -92,6 +93,13 @@ export enum Flush {
   OUTPUT = 1,
   BOTH = 2,
 }
+/** What `tcflow` does: it stops and starts the output here, or sends the key for that to the other side. */
+export enum FlowCall {
+  STOP = 0,
+  START = 1,
+  SEND_STOP = 2,
+  SEND_START = 3,
+}
 
 const DEFAULT_KEYS: readonly (readonly [Cc, number])[] = [
   [Cc.INTR, 0x03], [Cc.QUIT, 0x1c], [Cc.ERASE, 0x7f], [Cc.KILL, 0x15], [Cc.EOF, 0x04], [Cc.MIN, 1], [Cc.START, 0x11],
@@ -105,9 +113,17 @@ export function defaultTermios(): Int32Array {
   words[TermiosWord.IFLAG] = Iflag.ICRNL | Iflag.IMAXBEL | Iflag.IUTF8
   words[TermiosWord.OFLAG] = Oflag.OPOST | Oflag.ONLCR
   words[TermiosWord.CFLAG] = Cflag.B38400 | Cflag.CS8 | Cflag.CREAD
-  words[TermiosWord.LFLAG] = Lflag.ISIG | Lflag.ICANON | Lflag.ECHO | Lflag.ECHOE | Lflag.ECHOK | Lflag.ECHOCTL | Lflag.IEXTEN
+  words[TermiosWord.LFLAG] = Lflag.ISIG | Lflag.ICANON | Lflag.ECHO | Lflag.ECHOE | Lflag.ECHOK | Lflag.ECHOCTL | Lflag.ECHOKE | Lflag.IEXTEN
   words[TermiosWord.ISPEED] = words[TermiosWord.OSPEED] = DEFAULT_SPEED
   const bytes = new Uint8Array(words.buffer)
   for (const [key, value] of DEFAULT_KEYS) bytes[CC_BYTE + key] = value
   return words
+}
+/** Flags of `tty_openpt` and `tty_open_peer`. With neither of the last two a side is open to read and to write. */
+export enum PtyFlag {
+  CLOEXEC = 1,
+  NONBLOCK = 2,
+  NOCTTY = 4,
+  RDONLY = 8,
+  WRONLY = 16,
 }

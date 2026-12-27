@@ -1,4 +1,4 @@
-/** The scripts of `../core/`, side by side, each in a process of its own and with one build of the Rust core. */
+/** The scripts of `../core/`, side by side, each in a process of its own and with one build of the core. */
 import { join } from "node:path"
 import { Core } from "../core/builds.ts"
 import { Engine, When } from "../runner/names.ts"
@@ -6,24 +6,142 @@ import { MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 
 /** Those that take longest come first, so that none of them is left at the end. */
-const SCRIPTS: readonly (readonly [script: string, core: Core])[] = [
+const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[]])[] = [
   ["second-module", Core.CHECKED],
   // It builds the core with faults in it, and asks for none of the builds.
   ["refused", Core.CHECKED],
+  // It builds the part for lanes, with and without its limit.
+  ["lane-room", Core.RUST],
+  ["lane-calls", Core.RUST],
+  ["lane-sockets", Core.RUST],
   ["borders", Core.CHECKED],
   ["borders", Core.RUST],
+  ["making", Core.CHECKED],
+  ["making", Core.RUST],
+  ["meeting", Core.CHECKED],
+  ["waiting", Core.CHECKED],
+  ["waiting", Core.RUST],
+  ["waiting", Core.TYPESCRIPT],
+  ["memory-groups", Core.CHECKED],
+  ["memory-groups", Core.RUST],
+  ["page", Core.CHECKED],
+  ["page", Core.RUST],
+  ["talks", Core.CHECKED],
+  ["talks", Core.RUST],
+  ["talks", Core.TYPESCRIPT],
+  ["like-linux", Core.CHECKED],
+  ["like-linux", Core.RUST],
+  // This one says how many checks have to fail here.
+  ["like-linux", Core.TYPESCRIPT],
+  ["polls", Core.CHECKED],
+  ["polls", Core.RUST],
+  ["messages", Core.RUST],
+  // Random programs beside a Worker that saves what they change.
+  ["hard-tests", Core.CHECKED, "disk"],
+  ["disk-parts", Core.CHECKED],
+  ["disk-parts", Core.RUST],
+  ["disk-pages", Core.CHECKED],
+  ["disk-pages", Core.LOADS],
+  ["disk-pages", Core.RUST],
+  ["disk-names", Core.CHECKED],
+  ["disk-names", Core.LOADS],
+  ["disk-names", Core.RUST],
+  // And the Worker of a real page, in threads of their own.
+  ["full-disk", Core.RUST],
+  ["needs", Core.CHECKED],
+  ["needs", Core.RUST],
+  ["long-writes", Core.CHECKED],
+  ["long-writes", Core.RUST],
+  ["little-room", Core.CHECKED],
+  ["little-room", Core.RUST],
+  ["little-fills", Core.CHECKED],
+  ["little-fills", Core.RUST],
+  ["rooted", Core.CHECKED],
+  ["rooted", Core.RUST],
+  ["facts", Core.CHECKED],
+  ["facts", Core.RUST],
+  ["page-contents", Core.CHECKED],
+  ["page-contents", Core.RUST],
+  ["rights", Core.CHECKED],
+  ["rights", Core.RUST],
+  ["volumes", Core.CHECKED],
+  ["proc-names", Core.CHECKED],
+  ["proc-files", Core.CHECKED],
+  ["file-rules", Core.CHECKED],
+  ["file-rules", Core.RUST],
+  ["wrong-calls", Core.CHECKED],
+  ["wrong-calls", Core.RUST],
+  ["wrong-calls", Core.TYPESCRIPT],
+  ["ioctls", Core.CHECKED],
+  ["ioctls", Core.RUST],
+  ["second-names", Core.CHECKED],
+  ["second-names", Core.RUST],
+  ["second-names", Core.TYPESCRIPT],
+  ["shares", Core.CHECKED],
+  ["shares", Core.RUST],
+  ["shares", Core.TYPESCRIPT],
+  ["repaired", Core.CHECKED],
+  ["repaired", Core.RUST],
+  // Here each case has to fail, which shows that it sees its fault.
+  ["repaired", Core.TYPESCRIPT],
+  ["epolls", Core.CHECKED],
+  ["epolls", Core.RUST],
+  ["nested-epolls", Core.CHECKED],
+  ["nested-epolls", Core.RUST],
+  ["nested-epolls", Core.TYPESCRIPT],
+  ["only-changes", Core.CHECKED],
+  ["only-changes", Core.RUST],
+  ["watched", Core.CHECKED],
+  ["watched", Core.RUST],
+  ["many-watches", Core.CHECKED],
+  ["many-watches", Core.RUST],
+  ["many-watches", Core.TYPESCRIPT],
+  ["masked", Core.CHECKED],
+  ["masked", Core.RUST],
+  ["events", Core.CHECKED],
+  ["events", Core.RUST],
+  ["events", Core.TYPESCRIPT],
+  ["process-files", Core.CHECKED],
+  ["process-files", Core.RUST],
+  ["terminal-waits", Core.CHECKED],
+  ["terminal-waits", Core.RUST],
+  ["terminal-names", Core.CHECKED],
+  ["terminal-names", Core.RUST],
+  ["times", Core.RUST],
   ["readers", Core.CHECKED],
+  ["mid-look", Core.LOADS],
+  ["unsettled", Core.CHECKED],
+  // Only this build stops at each store.
+  ["typed-over", Core.CHECKED],
   ["thrown", Core.CHECKED],
   ["thrown", Core.RUST],
+  ["proc-linux", Core.CHECKED],
+  ["proc-linux", Core.RUST],
+  ["proc-later", Core.CHECKED],
+  ["proc-later", Core.RUST],
+  ["proc-itself", Core.CHECKED],
+  ["proc-itself", Core.RUST],
+  ["page-bytes", Core.CHECKED],
+  ["page-bytes", Core.RUST],
+  ["page-brings", Core.CHECKED],
+  ["page-brings", Core.RUST],
+  ["page-names", Core.CHECKED],
+  ["page-names", Core.RUST],
 ]
-const PARTS = new Map(SCRIPTS.map((row) => [`${row[0]} with ${row[1]}`, row]))
+const PARTS = new Map(
+  SCRIPTS.map((row) => {
+    const [script, core, ...given] = row
+    return [`${[script].concat(given).join(" ")} with ${core}`, row]
+  }),
+)
 
 async function runScript(run: TestRun): Promise<void> {
   const name = run.plan.part
   if (run.choose([{ name }]).length === 0) return
-  const [script, core] = PARTS.get(name)!
+  const [script, core, ...given] = PARTS.get(name)!
   await run.test(name, async () => {
-    const child = Bun.spawn([process.execPath, join(import.meta.dir, "../core", `${script}.ts`)], {
+    const path = join(import.meta.dir, "../core", `${script}.ts`)
+    const child = Bun.spawn([process.execPath, path].concat(given), {
       env: { ...process.env, LAB_CORE: core },
       stdout: "pipe",
       stderr: "pipe",
@@ -39,11 +157,12 @@ async function runScript(run: TestRun): Promise<void> {
 }
 const suite: Suite = {
   about:
-    "Borders of the Rust core, calls that are cut off, a second module, and what its build refuses",
+    "Borders of the Rust core, calls that wait or are cut off, `poll`, `epoll`, sockets, watched files, those of the page, rules and long writes of files, `/proc`, volumes, names that the disk has, a second module, and what its build refuses",
   engines: [Engine.Bun],
   kernels: ONLY_NEW,
   parts: Array.from(PARTS.keys()),
   limitMs: 5 * MINUTE_MS,
+  makesManyMemories: true,
   when: When.Night,
   run: runScript,
 }

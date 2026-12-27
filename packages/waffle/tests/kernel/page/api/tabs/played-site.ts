@@ -9,6 +9,11 @@ import {
   type ChannelPeer,
 } from "../../../../../../../tools/waffle-sim/origin/channels.ts"
 import {
+  type OriginTaskKind,
+  type OriginTasks,
+  realmTasks,
+} from "../../../../../../../tools/waffle-sim/origin/tasks.ts"
+import {
   type RuntimeAvailability,
   RuntimeAvailabilityState,
 } from "../../../../../core/control/page-owner.ts"
@@ -23,22 +28,19 @@ import {
 } from "../../../../../kernel/page/api/tabs/messages.ts"
 import { Presence } from "../../../../../kernel/page/api/tabs/presence.ts"
 import {
+  type Channel,
   holdUntil,
   type Surroundings,
   type ViewLinks,
+  volumeLockOf,
 } from "../../../../../kernel/page/api/tabs/surroundings.ts"
 import type {
   LeaderRuntime,
   PresenceStartup,
   PresenceState,
 } from "../../../../../kernel/page/types/tabs.ts"
-import { lifeLock } from "../../../../../store/disk/disk-watch.ts"
-import {
-  haveSameHolder,
-  isTaken,
-  type Locks,
-  whenReleased,
-} from "../../../../../store/disk/web-locks.ts"
+import { holdVolume, lifeLock } from "../../../../../store/disk/disk-watch.ts"
+import { type GiveBack, type Locks, whenReleased } from "../../../../../store/disk/web-locks.ts"
 import { type OwnerLoss, OwnerLossReason } from "../../../../../vfs/runtime-error.ts"
 import { RuntimeStartupStage as Stage } from "../../../../../vfs/shared/startup-stage.ts"
 
@@ -46,9 +48,15 @@ const VOLUME = "shared"
 export const LOCK = `volume:${VOLUME}`
 /** Long enough for every step here that waits for nothing. */
 const HANG_MS = 5000
-const ANSWER_MS = 30
 const SILENCE_MS = 60
-/** So long a runtime that comes back waits for its volume. */
+/**
+ * A tab waits for a leader's answer however late it comes, because on a busy machine it does come late. A tab that did not would start
+ * once more, which is right, but not what the test is about.
+ */
+const PATIENT_MS = 1e6
+/** For a tab that no leader answers: that one is silent, or it is just giving the volume back. */
+export const IMPATIENT = { answerMs: 30 } as const
+/** So often a runtime that comes back looks whether somebody else has its volume. */
 const RETURN_MS = 10
 
 /** Until it is so. Nothing here takes long, so a test that waits for this for long is wrong. */
@@ -60,7 +68,7 @@ export async function until(isSo: () => boolean, what: string): Promise<void> {
   }
 }
 /** Everything that was about to happen by itself has happened, also what waits for an answer. */
-export const quiet = (): Promise<void> => Bun.sleep(ANSWER_MS + SILENCE_MS + 20)
+export const quiet = (): Promise<void> => Bun.sleep(IMPATIENT.answerMs + SILENCE_MS + 20)
 
 export interface TabOptions {
   readonly isHidden?: boolean
@@ -71,10 +79,28 @@ export interface TabOptions {
   readonly answerMs?: number
   readonly silenceMs?: number
 }
+/** The browser gives a page its locks also while that is busy, and the page hears of it afterwards. */
+class PageTasks implements OriginTasks {
+  private readonly waiting = new Map<string, (() => void)[]>()
+  post(client: string, task: () => void, why: OriginTaskKind): void {
+    const later = this.waiting.get(client)
+    if (later) later.push(task)
+    else realmTasks.post(client, task, why)
+  }
+  hold(client: string): void {
+    this.waiting.set(client, [])
+  }
+  release(client: string): void {
+    const later = this.waiting.get(client) ?? []
+    this.waiting.delete(client)
+    for (const task of later) task()
+  }
+}
 export class PlayedSite {
   readonly channels = new ChannelHub()
+  readonly tasks = new PageTasks()
   /** Chromium gives the pages that come after a clear other ones. */
-  locks = new FakeLocks()
+  locks = new FakeLocks(this.tasks)
   /** Whose changes were the last. */
   writer: PlayedRuntime | undefined
   readonly tabs: PlayedTab[] = []
@@ -85,7 +111,7 @@ export class PlayedSite {
     return tab
   }
   clear(): void {
-    this.locks = new FakeLocks()
+    this.locks = new FakeLocks(this.tasks)
     this.writer = undefined
   }
   async end(): Promise<void> {
@@ -133,8 +159,11 @@ export class PlayedTab implements ChannelPeer {
   held: Promise<void> | undefined
   /** The browser says nothing about its locks before that. */
   slowLocks: Promise<void> | undefined
+  private hearLocks = (): void => {}
   /** How often it has asked its leader for terminals. */
   views = 0
+  /** The kind of each message that has reached it. */
+  readonly heard: string[] = []
   private readonly hearers = new Set<(news: VolumeNews) => void>()
 
   constructor(
@@ -150,30 +179,37 @@ export class PlayedTab implements ChannelPeer {
   private links(): ViewLinks {
     const locks = this.locks.manager(this.name) as Locks
     return {
-      open: (viewer, hear) => this.site.channels.open(this, viewName(VOLUME, viewer), hear),
+      open: (viewer, hear) => this.openChannel(viewName(VOLUME, viewer), hear),
       hold: (viewer, signal) => holdUntil(locks, viewName(VOLUME, viewer), signal),
       whenGone: (viewer, signal) => whenReleased(locks, viewName(VOLUME, viewer), signal),
     }
   }
+  private openChannel<Said>(name: string, hear: (data: unknown) => void): Channel<Said> {
+    return this.site.channels.open(this, name, (data) => {
+      this.heard.push((data as { readonly kind: string }).kind)
+      hear(data)
+    })
+  }
   private around(): Surroundings {
-    const { name, site, locks, view, options } = this
-    const manager = locks.manager(name)
-    const mine = manager as Locks
+    const { name, locks, view, options } = this
+    const lock = volumeLockOf(VOLUME, locks.manager(name))
     return {
       lock: {
         isTaken: async () => {
+          const isTaken = await lock.isTaken()
           await this.slowLocks
-          return isTaken(mine, LOCK)
+          return isTaken
         },
         isWith: async (life) => {
+          const isWith = await lock.isWith(life)
           await this.slowLocks
-          return haveSameHolder(manager, LOCK, lifeLock(life))
+          return isWith
         },
-        whenFree: (signal) => whenReleased(mine, LOCK, signal),
+        whenLeft: (life, signal) => lock.whenLeft(life, signal),
       },
       links: this.links(),
       view,
-      openChannel: (hear) => site.channels.open(this, channelName(VOLUME), hear),
+      openChannel: (hear) => this.openChannel(channelName(VOLUME), hear),
       runtimeAvailability: () => this.owner(),
       hearOfVolume: (listener) => {
         this.hearers.add(listener)
@@ -182,7 +218,7 @@ export class PlayedTab implements ChannelPeer {
       newId: () => `${name}-${++this.views}`,
       id: name,
       revision: options.revision ?? REVISION,
-      answerMs: options.answerMs ?? ANSWER_MS,
+      answerMs: options.answerMs ?? PATIENT_MS,
       silenceMs: options.silenceMs ?? SILENCE_MS,
     }
   }
@@ -272,6 +308,42 @@ export class PlayedTab implements ChannelPeer {
     this.view.see(Sight.Visible)
     for (const runtime of this.runtimes) void runtime.show()
   }
+  /** It has no time for anything until `isFree` is called. */
+  isBusy(): void {
+    const { promise, resolve } = Promise.withResolvers<void>()
+    this.slowLocks = promise
+    this.hearLocks = resolve
+    this.site.channels.hold(this)
+    this.site.tasks.hold(this.name)
+  }
+  /** It hears what came meanwhile: `first` of its locks, or what the others have said. */
+  async isFree(first: "locks" | "words"): Promise<void> {
+    const { channels, tasks } = this.site
+    const hearLocks = (): void => {
+      this.hearLocks()
+      tasks.release(this.name)
+    }
+    if (first === "locks") hearLocks()
+    channels.release(this)
+    if (first === "locks") return
+    // The words come one after the other.
+    await quiet()
+    hearLocks()
+  }
+  /** For the end of how many leaders it waits. */
+  async places(): Promise<number> {
+    const { pending } = await this.locks.query()
+    const isMine = ({ clientId, name }: { clientId: string; name: string }): boolean =>
+      clientId === this.name && name.startsWith("turn:")
+    return pending.filter(isMine).length
+  }
+  async standsInLine(): Promise<void> {
+    let places = 0
+    await until(() => {
+      void this.places().then((count) => (places = count))
+      return places === 1
+    }, `${this.name} stands in line`)
+  }
   /** Its browser stops it. What the others say is told to it when it goes on. */
   freeze(): void {
     this.hide()
@@ -295,7 +367,7 @@ export class PlayedRuntime implements LeaderRuntime {
   private readonly givenUp = Promise.withResolvers<never>()
   private isOpen = false
   private isEnding = false
-  private giveBack: (() => void) | undefined
+  private giveBack: GiveBack | undefined
 
   constructor(private readonly tab: PlayedTab) {
     this.locks = tab.site.locks
@@ -322,20 +394,17 @@ export class PlayedRuntime implements LeaderRuntime {
     this.isOpen = true
     onStartupStage(Stage.Ready)
   }
-  private take(signal?: AbortSignal): Promise<void> {
-    const { promise, resolve, reject } = Promise.withResolvers<void>()
-    const keep = (): Promise<void> => {
-      if (this.isEnding) return Promise.resolve()
-      return new Promise((end) => {
-        this.giveBack = end
-        resolve()
-      })
-    }
-    this.asDisk(() => this.locks.request(LOCK, { signal }, keep)).catch(reject)
-    return promise
+  private async take(signal?: AbortSignal): Promise<void> {
+    const giveBack = await holdVolume(VOLUME, signal, this.locks.manager(`${this.tab.name}/disk`))
+    this.giveBack = giveBack
+    if (this.isEnding) this.letGo()
+  }
+  private get hasSuccessor(): boolean {
+    const all = this.tab.site.tabs.flatMap(({ runtimes }) => runtimes)
+    return all.some((other) => other !== this && other.hasVolume)
   }
   private letGo(): void {
-    this.giveBack?.()
+    void this.giveBack?.()
     this.giveBack = undefined
   }
 
@@ -352,12 +421,12 @@ export class PlayedRuntime implements LeaderRuntime {
   async show(): Promise<void> {
     if (!this.isOpen || this.hasVolume || this.isEnding) return
     const late = new AbortController()
-    const timer = setTimeout(() => late.abort(), RETURN_MS)
+    const timer = setInterval(() => void (this.hasSuccessor && late.abort()), RETURN_MS)
     const isBack = await this.take(late.signal).then(
       () => this.tab.site.writer === this,
       () => false,
     )
-    clearTimeout(timer)
+    clearInterval(timer)
     if (isBack) this.tab.tell({ fate: Fate.Back })
     else this.lose(OwnerLossReason.Superseded)
   }

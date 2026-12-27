@@ -1,7 +1,7 @@
 /** Tabs that are left, hidden or ended in the middle of something. None keeps the files from the others, and what is lost is told. */
 import { waitForPageCondition } from "../../../testing/page-wait.ts"
 import { isSilenced, silenceFirst } from "../runner/silent-worker.ts"
-import type { Left, State, Tab, Tabs } from "../runner/tabs.ts"
+import type { Left, LeftOnDevice, State, Tab, Tabs } from "../runner/tabs.ts"
 
 /** The disk Worker asks the browser about its file once a second. */
 const BUSY_MS = 1300
@@ -10,6 +10,9 @@ const QUIET_MS = 300
 /** Much longer than a page that is left may wait for its last commit. */
 const LEFT_MS = 1000
 const DISK_WORKER = "/disk-worker.js"
+/** How a `SavesLost` begins. */
+const HAS_LOST = "the disk has lost"
+const MAY_HAVE_LOST = "the disk may have lost"
 const PROGRAM_WORKER = "/worker.js"
 
 async function loadAgain(t: Tabs, tab: Tab, volume: string): Promise<State> {
@@ -26,19 +29,19 @@ export const TAB_LOSS_CASES: Readonly<Record<string, (t: Tabs, volume: string) =
   {
     /**
      * In WebKit a Worker gets no answer from the browser while its page is busy. By then it may have asked whether the file is
-     * still there. Only a slow disk is a reason to give up: then the programs end, and what a sync has confirmed is there.
+     * still there. Only a slow device is a reason to give up: then the programs end, and what a sync has confirmed is there. It can be
+     * slow for a moment only, so it is watched all the time.
      */
     async "left while the page is busy"(t, volume) {
       const tab = await t.open(volume)
       await t.record(tab)
-      const isSlow = await t.hasSlowDisk(tab)
       const before = await t.said(tab)
-      const left = await t.inTime("leave", tab.call<Left>("leaveBusy", BUSY_MS))
+      const left = await t.inTime("leave", tab.call<LeftOnDevice>("leaveBusyOnDevice", BUSY_MS))
       await t.until(tab, "away")
       await tab.call("hidden", false)
       await t.until(tab, "leading")
       const { story } = await t.state(tab)
-      const hasEnded = isSlow && t.gaveUp(left, story)
+      const hasEnded = t.wasSlow(left) && t.gaveUp(left, story)
       const after = hasEnded ? await t.verify(tab) : await t.more(tab, before)
       const isRight = hasEnded ? after >= before : after > before && story.length === 0
       // While the program goes on, `isSaved` can be either.
@@ -46,7 +49,7 @@ export const TAB_LOSS_CASES: Readonly<Record<string, (t: Tabs, volume: string) =
       t.check(
         "a page that is left does not wait for a Worker that waits for the page",
         isRight && isGone,
-        { ...left, isSlow, before, after, story, isGone },
+        { ...left, before, after, story, isGone },
       )
       await tab.page.close()
     },
@@ -268,5 +271,50 @@ export const TAB_LOSS_CASES: Readonly<Record<string, (t: Tabs, volume: string) =
         { ...left, out, story },
       )
       await first.page.close()
+    },
+    /** The volume has less than was saved. Every tab says so once, also one that comes later. */
+    async "saved changes that are missing"(t, volume) {
+      const before = await t.open(volume)
+      for (const name of ["one", "two", "three"]) await t.sh(before, `echo ${name} >${name}; sync`)
+      await t.close(before)
+      const bare = await t.bare()
+      await t.inTime("lose a commit", bare.call("loseCommit", volume))
+      const first = await t.open(volume)
+      const second = await t.open(volume)
+      const third = await t.open(volume)
+      const tabs = [first, second, third]
+      const heard = await Promise.all(tabs.map(({ call }) => call<string[]>("errors")))
+      const isTold = heard.every((errors) => errors.length === 1 && errors[0]!.includes(HAS_LOST))
+      t.check("each tab hears once that saved changes are missing", isTold, heard)
+      await t.close(first)
+      await t.until(second, "leading")
+      const errors = await second.call<string[]>("errors")
+      t.check("the next one that leads doesn't tell it again", errors.length === 1, errors)
+    },
+    /**
+     * Nobody knows whether the last save before ever got to the disk, so the first tab that saves something writes it again. The
+     * device doesn't give a page of it then, and the tab that follows hears that too.
+     */
+    async "saved changes that may be missing"(t, volume) {
+      const before = await t.open(volume)
+      await t.sh(before, "printf %08192d 0 >zeros; sync")
+      await t.close(before)
+      const first = await t.bare()
+      await t.inTime("spoil a page", first.call("spoilPage", volume, "0".charCodeAt(0)))
+      await t.inTime("open", first.call("open", volume))
+      const second = await t.open(volume)
+      await t.sh(first, "echo more >more; sync")
+      const tabs = [first, second]
+      const heard = await t.inTime(
+        "each tab hears of it",
+        Promise.all(tabs.map(({ call }) => call<string[]>("firstErrors"))),
+      )
+      const isTold = heard.every(
+        (errors) => errors.length === 1 && errors[0]!.includes(MAY_HAVE_LOST),
+      )
+      const third = await t.open(volume)
+      const later = await third.call<string[]>("errors")
+      t.check("each tab hears once that saved changes may be missing", isTold, heard)
+      t.check("a tab that comes later hears it too", later.length === 1, later)
     },
   }

@@ -1,4 +1,4 @@
-import { expectTypeOf, setDefaultTimeout, test } from "bun:test"
+import { expectTypeOf, test } from "bun:test"
 import type { PreparedReceipt } from "#prepared-receipt"
 import type { PreparedReceipt as PublicReceipt } from "@waffle-os/runtime/programs"
 import type { WafflifyProcessOperation } from "../../../tools/program-preparation.ts"
@@ -25,9 +25,7 @@ import {
   programToolSources,
   waylandSdkSources,
 } from "../tooling/program-tools-package"
-import { SUBPROCESS_TEST_MS, testCap } from "./subprocess-caps.ts"
-
-setDefaultTimeout(SUBPROCESS_TEST_MS)
+import { testCap } from "./subprocess-caps.ts"
 
 const packageRoot = resolve(import.meta.dir, "..")
 const repository = resolve(packageRoot, "../..")

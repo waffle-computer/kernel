@@ -1,9 +1,12 @@
 /** More commands at once than the tables have room for. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { Kernel, PAGE_OWNER } from "../../../core.ts"
 import { makeRuntime } from "../fake-worker.ts"
 import { openStreams } from "../../../../../kernel/page/api/streams.ts"
 import { openPage } from "./page-process.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const COMMANDS = 300
 

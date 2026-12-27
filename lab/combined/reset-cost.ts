@@ -43,7 +43,7 @@ export async function resetCost(host: Host, name: string, batches: number): Prom
     if (batch % 2 === 0) await new Promise((resolve) => setTimeout(resolve, 50))
     const images: Image[] = []
     const made = performance.now()
-    for (let i = 0; i < (first.pages > 100 ? 4 : BATCH); i++) images.push(host.untracked(program))
+    for (let i = 0; i < (first.pages > 100 ? 4 : BATCH); i++) images.push(host.instances.untracked(program))
     for (const image of images) dirty(image)
     cost.fresh.push(((performance.now() - made) * 1000) / images.length)
     for (let again = 0; again < 5; again++) {

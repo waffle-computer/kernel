@@ -5,19 +5,20 @@ import type { CombinedCalls } from "./calls.ts"
 import { F, FILE_ACCESS, FILE_PATH_ONLY, FileKind, isStored, P } from "./kernel/layout.ts"
 import type { Task } from "./task.ts"
 
-/** The row of an open file of the store that can be used with `access`, or a negative errno. */
-function stored(calls: CombinedCalls, p: Task, fd: number, access: number): number {
-  const { kernel } = calls
+/** The row of an open file that can be used with `access`, or `EBADF`. */
+function openFor(calls: CombinedCalls, p: Task, fd: number, access: number): number {
   const file = calls.fileOf(p, fd)
   if (file < 0) return -EBADF
-  const flags = kernel.fileWord(file, F.Flags)
-  if (flags & FILE_PATH_ONLY || ((flags >> FILE_ACCESS) & access) !== access) return -EBADF
-  return isStored(kernel.fileWord(file, F.Kind)) ? file : -ESPIPE
+  const flags = calls.kernel.fileWord(file, F.Flags)
+  return flags & FILE_PATH_ONLY || ((flags >> FILE_ACCESS) & access) !== access ? -EBADF : file
 }
 /** Read at `position` and leave the descriptor where it is. */
 export function pread(calls: CombinedCalls, p: Task, fd: number, into: Uint8Array, position: number): number {
-  const file = stored(calls, p, fd, Access.READ)
-  return file < 0 ? file : readAt(calls, p, fd, file, into, position)
+  const file = openFor(calls, p, fd, Access.READ)
+  if (file < 0) return file
+  const kind = calls.kernel.fileWord(file, F.Kind)
+  if (!isStored(kind)) return calls.added[kind]?.readAt?.(p, file, into, position) ?? -ESPIPE
+  return readAt(calls, p, fd, file, into, position)
 }
 function readAt(calls: CombinedCalls, p: Task, fd: number, file: number, into: Uint8Array, position: number): number {
   const { kernel, files, image } = calls
@@ -39,8 +40,11 @@ function readAt(calls: CombinedCalls, p: Task, fd: number, file: number, into: U
   return files.waited(p.isWatched ? files.readAtWatched(object, into, position) : files.readAt(object, into, position))
 }
 export function pwrite(calls: CombinedCalls, p: Task, fd: number, from: Uint8Array, position: number): number {
-  const file = stored(calls, p, fd, Access.WRITE)
-  return file < 0 ? file : writeAt(calls, p, fd, file, from, position)
+  const file = openFor(calls, p, fd, Access.WRITE)
+  if (file < 0) return file
+  const kind = calls.kernel.fileWord(file, F.Kind)
+  if (!isStored(kind)) return calls.added[kind]?.writeAt?.(p, file, from, position) ?? -ESPIPE
+  return writeAt(calls, p, fd, file, from, position)
 }
 function writeAt(calls: CombinedCalls, p: Task, fd: number, file: number, from: Uint8Array, position: number): number {
   const { kernel, files } = calls
@@ -88,9 +92,11 @@ export function truncatePath(calls: CombinedCalls, p: Task, dirfd: number, path:
 }
 /** Also when the file has no name any more. */
 export function chmodOpen(calls: CombinedCalls, p: Task, fd: number, mode: number): number {
-  const file = stored(calls, p, fd, 0)
+  const file = openFor(calls, p, fd, 0)
+  if (file < 0) return file
+  if (!isStored(calls.kernel.fileWord(file, F.Kind))) return -ESPIPE
   calls.actFor(p.home)
-  return file < 0 ? file : calls.files.chmodOpen(calls.kernel.fileWord(file, F.Target), mode & 0o7777)
+  return calls.files.chmodOpen(calls.kernel.fileWord(file, F.Target), mode & 0o7777)
 }
 /** The signals that wait for this thread or for any of its process, in the guest's numbering of bits. */
 export function pendingSignals({ kernel }: CombinedCalls, p: Task): number {

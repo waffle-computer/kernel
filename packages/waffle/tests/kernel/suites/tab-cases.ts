@@ -274,6 +274,28 @@ export const TAB_CASES: Readonly<Record<string, (t: Tabs, volume: string) => Pro
     await fresh.page.close()
     await page.close()
   },
+  /** Its page is busy when the site is cleared, and its programs go on saving. So only the disk Worker can find out in time. */
+  async "cleared while a program saves and its page stands still"(t, volume) {
+    const first = await t.open(volume)
+    await t.record(first)
+    const goOn = await t.standStill(first)
+    const page = await t.visit(CLEAR)
+    // Twice as long as a disk Worker goes without asking whether the file is still there.
+    await Bun.sleep(2000)
+    await goOn()
+    await t.until(first, "cleared")
+    const { story } = await t.state(first)
+    await first.page.close()
+    const fresh = await t.open(volume)
+    const { out, err } = await t.sh(fresh, "echo new >/work/new; sync; ls /work")
+    t.check(
+      "a clear that a busy page doesn't hear of leaves the site's files usable",
+      out === "new\n" && story.length === 1,
+      { out, err, story },
+    )
+    await fresh.page.close()
+    await page.close()
+  },
   async "a disk Worker from the app's own address"(t, volume) {
     const disk = "/disk-worker.js?mine"
     const tab = await t.open(volume, { sources: { disk } })
@@ -319,6 +341,18 @@ export const TAB_CASES: Readonly<Record<string, (t: Tabs, volume: string) => Pro
     )
     await fresh.page.close()
     await page.close()
+  },
+  /** Chromium 159 opened the workspace's records for nobody after that, if the disk Worker had just opened them once more. */
+  async "loaded again right after a clear"(t, volume) {
+    const tab = await t.open(volume)
+    await t.sh(tab, "echo old >old; sync")
+    await tab.page.evaluate((path) => fetch(path).then(() => {}), `/${CLEAR}`)
+    await tab.page.reload()
+    await t.ready(tab.page)
+    await t.inTime("open again", tab.call("open", volume))
+    const { out } = await t.sh(tab, "echo new >new; sync; ls")
+    t.check("the tab starts anew", out === "new\n", { out })
+    await tab.page.close()
   },
   /** Its disk Worker sleeps without a file then. Firefox doesn't finish the clear before that one has answered it. */
   async "cleared while a tab is hidden that had the files"(t, volume) {

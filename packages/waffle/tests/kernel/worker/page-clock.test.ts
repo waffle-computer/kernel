@@ -3,6 +3,7 @@ import { afterEach, expect, test } from "bun:test"
 import { sharedNow } from "../../../store/clock.ts"
 import { newTables } from "../../../kernel/core/tables.ts"
 import { tellClock } from "../../../kernel/worker/page-clock.ts"
+import { AREAS } from "../core/builds.ts"
 import { beganIn, kernelLayout, newMemory } from "../core.ts"
 import { SKEW_MS } from "./skew.ts"
 
@@ -44,7 +45,7 @@ test(
 
 const MEMORIES = {
   TypeScript: newMemory,
-  Rust: (at) => newTables(at).buffer as unknown as SharedArrayBuffer,
+  Rust: (at) => newTables(at, AREAS).tables.buffer as unknown as SharedArrayBuffer,
 } satisfies Record<string, typeof newMemory>
 test.each(Object.entries(MEMORIES))(
   "the memory for the core in %s says when its system began",

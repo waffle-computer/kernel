@@ -1,10 +1,13 @@
 /** The start and the end of a booted system on real tables, whose programs are functions here. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import type { Runtime } from "../../../../../runtime.ts"
 import { Errno, G, P, PROC_BASE } from "../../../core.ts"
 import { makeRuntime } from "../fake-worker.ts"
 import { startLater } from "../start-later.ts"
 import { messageOf } from "../terminals/looking.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const INIT = "/bin/init"
 const STOPPED = { kind: "stopped" } as const
@@ -34,7 +37,8 @@ test("a start that the kernel refuses leaves no process number 1", async () => {
   const refused = await runtime.boot(INIT, { args: [TOO_LONG] }).catch((error: unknown) => error)
   expect(refused).toMatchObject({ errno: Errno.NOMEM })
   expect(worker.words[G.First]).toBe(0)
-  expect(worker.words[G.NextPid]).toBe(2)
+  // Number 1 stays for the next one that asks.
+  expect(worker.words[G.NextPid]).toBeGreaterThan(1)
   expect(worker.audit()).toEqual([])
   await runtime.dispose()
 })

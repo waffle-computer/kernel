@@ -3,13 +3,12 @@ import { attemptAll, Way } from "../foreign/in-pages.ts"
 import { kernelGuests, USUAL } from "../runner/kernel-guests.ts"
 import { When } from "../runner/names.ts"
 import { Site } from "../runner/sites.ts"
-import { MINUTE_MS, ONLY_NEW, PAGES, type Suite } from "../runner/suite.ts"
+import { LARGE, MINUTE_MS, ONLY_NEW, PAGES, partOf, shares, type Suite } from "../runner/suite.ts"
 
-const SHARES = 3
-/** What each part does, by its name. */
-const PARTS: ReadonlyMap<string, { readonly way: Way; readonly share: number }> = new Map(
+/** Which way each part goes, by its name. */
+const PARTS: ReadonlyMap<string, Way> = new Map(
   Object.values(Way).flatMap((way) =>
-    Array.from({ length: SHARES }, (_, at) => [`${way} ${at + 1}`, { way, share: at + 1 }]),
+    [LARGE].concat(shares(3)).map((which) => [`${which} ${way}`, way] as const),
   ),
 )
 
@@ -23,9 +22,9 @@ const suite: Suite = {
   when: When.Night,
   site: () => Site.New,
   guests: () => kernelGuests(...USUAL),
-  async run(run) {
-    const { way, share } = PARTS.get(run.plan.part)!
-    await attemptAll(run, way, [share, SHARES])
-  },
+  run: (run) =>
+    attemptAll(run, PARTS.get(run.plan.part)!, (all) =>
+      partOf(run, all, ({ attempt }) => attempt.isLarge),
+    ),
 }
 export default suite

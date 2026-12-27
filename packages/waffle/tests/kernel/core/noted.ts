@@ -34,6 +34,7 @@ const CALLS: Readonly<Record<string, readonly [prepare: Prepare, call: (h: Hand)
     },
     (h) => read(h, 0, 100),
   ],
+  "write into a file": [(h) => void h.open("/open/a", { write: true }), (h) => write(h, 0, 5000)],
   "read at the end": [
     (h) => {
       pipe(h)
@@ -107,6 +108,8 @@ export function noted(): PartResult {
     }
     kernel.words[G.Notes] = 1
     call(h)
+    // Rust looks after most notes itself. It takes the lock for that, so it must have been free.
+    if (served.length === 0 && kernel.words[G.Notes] === 0) continue
     if (served.join() !== "free")
       bad.push(
         `${name}: the note was served ${served.length} times, and the lock was ${served.join() || "-"}`,

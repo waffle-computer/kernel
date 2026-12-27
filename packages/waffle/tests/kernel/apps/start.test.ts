@@ -15,17 +15,9 @@ import {
   VOID,
 } from "../../../kernel/worker/wasm-code.ts"
 import { bootWith } from "../check.ts"
-import {
-  appCount,
-  endApp,
-  Errno,
-  exited,
-  OpenFlag,
-  ROOT_INO,
-  Signal,
-  startErrnoOf,
-} from "../core.ts"
+import { appCount, endApp, Errno, exited, Signal, startErrnoOf } from "../core.ts"
 import { SCRATCH } from "../places.ts"
+import { resize, sceneOf } from "../scene.ts"
 import { type Page, pageOn } from "./page.ts"
 import { build, call, constant, DROP, type Import } from "../worker/module.ts"
 
@@ -88,10 +80,11 @@ async function open(options: Parameters<typeof bootWith>[3] = {}): Promise<Page>
     undefined,
     { diagnostic: () => {}, ...options },
   )
-  const { files } = host
-  files.makeDirs("/work/deep")
+  const scene = await sceneOf(host)
+  const { root } = scene
+  root.mkdir("/work/deep")
   const put = (path: string, bytes: Uint8Array, mode = RUNNABLE): void =>
-    files.putNow(path, bytes, mode)
+    root.put(path, bytes, mode)
   put("/work/seven", SEVEN)
   put("/work/endless", ENDLESS)
   put("/work/lacking", lacking())
@@ -103,10 +96,8 @@ async function open(options: Parameters<typeof bootWith>[3] = {}): Promise<Page>
   put("/work/round", text("#!/work/round\n"))
   put("/work/nobody", text("#!/work/missing\n"))
   put("/work/huge", SEVEN)
-  const huge = files.open(ROOT_INO, "/work/huge", OpenFlag.WRITE, 0)
-  files.truncate(huge, MORE_THAN_AN_ARRAY)
-  files.close(huge)
-  files.symlink("loop", ROOT_INO, "/work/loop")
+  resize(scene, "/work/huge", MORE_THAN_AN_ARRAY)
+  root.symlink("loop", "/work/loop")
   return pageOn(host)
 }
 

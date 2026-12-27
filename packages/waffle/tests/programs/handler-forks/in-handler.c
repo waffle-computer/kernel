@@ -3,7 +3,8 @@
 #include <setjmp.h>
 #include <sys/time.h>
 
-enum { TIMES = 3, DEEP = 40, STATUS = 7, MIB = 1 << 20, KEPT = 6 * MIB / sizeof(unsigned) };
+/* The stack of `DEEPEST` calls needs more memory than a program has for it at first. */
+enum { TIMES = 3, DEEP = 40, DEEPEST = 3000, STATUS = 7, MIB = 1 << 20, KEPT = 6 * MIB / sizeof(unsigned) };
 static const char *what;
 static volatile sig_atomic_t handled, inner, is_child;
 static pid_t children[TIMES];
@@ -27,9 +28,9 @@ static int is_kept(void) {
 __attribute__((noinline)) static double fork_below(int depth, long long whole, double part) {
   volatile char room[100];
   memset((void *)room, depth, sizeof room);
-  double below = depth == 0 ? fork() : fork_below(depth - 1, whole + depth, part / 2);
+  double below = depth == 0 ? fork() : fork_below(depth - 1, whole + depth, part / 2 + 1);
   for (size_t at = 0; at < sizeof room; at++)
-    if (room[at] != depth) return -1;
+    if (room[at] != (char)depth) return -1;
   return whole > 0 && part > 0 ? below : -1;
 }
 
@@ -74,7 +75,9 @@ static void forks(int signal) {
   if (is(what, "vfork")) {
     child = vfork();
     if (child == 0) _exit(6);
-  } else child = is(what, "deep") ? (pid_t)fork_below(DEEP, 1, 1) : fork();
+  } else if (is(what, "deep")) child = (pid_t)fork_below(DEEP, 1, 1);
+  else if (is(what, "deepest")) child = (pid_t)fork_below(DEEPEST, 1, 1);
+  else child = fork();
   if (child == 0 && (is(what, "return") || is(what, "leave"))) {
     is_child = 1;
     handled = TIMES;

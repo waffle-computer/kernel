@@ -12,7 +12,7 @@ int main(int argc, char **argv) {
   const char *how = argv[1];
   int flag = strncmp(how, "O_SYNC", 6) == 0 ? O_SYNC : is(how, "O_DSYNC") ? O_DSYNC : 0;
   int makes = is(how, "only fsync") ? 0 : O_CREAT | O_TRUNC;
-  int fd = open("/tmp/written", O_WRONLY | makes | flag, 0644);
+  int fd = open("/work/written", O_WRONLY | makes | flag, 0644);
   if (fd < 0) return 1;
   if (is(how, "O_SYNC after F_SETFL") && fcntl(fd, F_SETFL, O_APPEND) != 0) return 1;
   ssize_t length = strlen(argv[2]);

@@ -1,7 +1,8 @@
 /** What holds for the lock whoever uses it, from what the simulator saw. */
 import { LOCK_WAITERS } from "../../kernel/core.ts"
 import { Happened, type Note, type Rules } from "../threads.ts"
-import { Owners } from "./owners.ts"
+import { AtWork } from "./at-work.ts"
+import { NOBODY, Owners } from "./owners.ts"
 import { LockProperty } from "./properties.ts"
 import { Sleepers } from "./sleepers.ts"
 import { For, MICROSECONDS, Seen } from "./watch.ts"
@@ -14,16 +15,19 @@ export const ASIDE_FOR_PAGE = 10 * MICROSECONDS
 export class LockRules {
   readonly owners: Owners
   readonly sleepers = new Sleepers()
+  private readonly atWork: AtWork
   constructor(
     private readonly rules: Rules,
     page: number,
   ) {
     this.owners = new Owners(rules, page)
+    this.atWork = new AtWork(rules, this.owners)
   }
 
   add(note: Note): void {
     const { kind } = note
     this.owners.add(note)
+    this.atWork.add(note)
     // Its time limit was over, and before that the scheduler had looked whether the word had changed.
     if (this.sleepers.hasSleptLong(note)) this.rules.always(LockProperty.WOKEN, true, "")
     if (kind === Seen.SLEEPS) this.sleeps(note)
@@ -63,11 +67,12 @@ export class LockRules {
 
   /**
    * Whether somebody still has the lock when everybody is done. In a system that was given up, it may stay with one that is gone
-   * and was told to stop before it won: whoever wants the lock takes it from there.
+   * and was told to stop before it won: whoever wants the lock takes it from there. The same is true of `cutWithLock`, whose call
+   * was cut off with this lock.
    */
-  end(isGivenUp = false): void {
+  end(isGivenUp = false, cutWithLock = NOBODY): void {
     const { holder, word, isStopped } = this.owners
-    const isLeft = isGivenUp && isStopped && this.owners.isGone(holder)
+    const isLeft = isGivenUp && isStopped && (this.owners.isGone(holder) || holder === cutWithLock)
     this.rules.always(
       LockProperty.FREE,
       word === 0 || isLeft,

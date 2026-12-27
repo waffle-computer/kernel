@@ -1,7 +1,8 @@
 /**
  * One tab's part in a workspace that several tabs have open. The tab whose runtime has the volume leads, and the browser decides
- * which one that is: it has one lock for each volume. The others start nothing. They wait for that lock as long as somebody looks
- * at them, and whoever finds it free starts its own runtime.
+ * which one that is: it has one lock for each volume. The others start nothing. They wait until the leader has it no more, as long as
+ * somebody looks at them, and whoever finds it free starts its own runtime. No page ever waits for that lock itself: a page can be busy
+ * when it gets one, and then nobody else could have the volume.
  *
  * What tabs say to each other only tells who leads. A word can be old, so a tab follows somebody new only when the browser says that
  * this one has the lock.
@@ -32,6 +33,8 @@ const HIDDEN = "The page hid before its runtime could start"
 const LEFT = "This page left the workspace's presence"
 const ANOTHER_LEADER = "Another page leads the workspace"
 const PARKED = "The leader parked its storage"
+/** Nobody has begun or stopped to look at the page then. */
+const SAYS_NOTHING: ReadonlySet<Sight> = new Set([Sight.Focused, Sight.Stopped, Sight.Resumed])
 const STORAGE_ENDED = "The leader's runtime no longer holds the workspace's storage"
 const CLEARED =
   "The site's data was cleared while this page was open. Reload the page to open the workspace again."
@@ -39,6 +42,12 @@ const CLEARED =
 /** The question who leads, until there is an answer or it is clear that none comes. */
 interface Question {
   patience: ReturnType<typeof setTimeout> | undefined
+}
+
+/** A tab's place in line behind the runtime with this `life`. */
+interface Place {
+  readonly life: string
+  readonly over: AbortController
 }
 
 export class Presence implements WorkspacePresence {
@@ -52,8 +61,10 @@ export class Presence implements WorkspacePresence {
   private question: Question | undefined
   /** The last word of each tab that says it leads, until the browser has said whether that is so. */
   private readonly words = new Map<string, Here>()
-  /** This tab's place in line behind the leader. */
-  private place: AbortController | undefined
+  /** Only while somebody looks at this tab. */
+  private place: Place | undefined
+  /** Whom this tab follows, or followed last. */
+  private leaderLife = ""
   private leader: LeaderView | undefined
   private turn: Turn | undefined
   /** One start after the other. Settled when the last one is ready, or everything that it made has ended. */
@@ -154,9 +165,11 @@ export class Presence implements WorkspacePresence {
   /**
    * The word may be old: a page that was busy answers before it hears that its disk Worker has ended. Or it is from a tab that was
    * open when the site's data was cleared, and whose lock means nothing here. The leader that this tab follows can only repeat
-   * itself, so its word needs no look at the lock.
+   * itself, so its word needs no look at the lock. A tab that leads or has parked has no use for the word, and must not ask: at that
+   * question Chromium ends every page of the site that it keeps for going back and that has a lock.
    */
   private async hearLeader(here: Here): Promise<void> {
+    if (!this.mayFollow) return
     const { words, around } = this
     const { leaderId, life } = here
     words.set(leaderId, here)
@@ -164,7 +177,7 @@ export class Presence implements WorkspacePresence {
     // A later word of the same tab says more.
     if (words.get(leaderId) !== here) return
     words.delete(leaderId)
-    if (!isTrue || !(this.isSeeking || this.current.role === Role.Follower)) return
+    if (!isTrue || !this.mayFollow) return
     this.stopAsking()
     this.endTurn(ANOTHER_LEADER)
     this.follow(here)
@@ -172,6 +185,9 @@ export class Presence implements WorkspacePresence {
   private isFollowing(id: string): boolean {
     const { role, leaderId } = this.current
     return role === Role.Follower && leaderId === id
+  }
+  private get mayFollow(): boolean {
+    return this.isSeeking || this.current.role === Role.Follower
   }
   /** It joins or starts, and has no volume. */
   private get isSeeking(): boolean {
@@ -184,8 +200,9 @@ export class Presence implements WorkspacePresence {
   private follow(here: Here): void {
     // Whoever hears that its start is over may have left.
     if (this.ending) return
-    const { leaderId, rev } = here
+    const { leaderId, life, rev } = here
     const isSame = rev === this.around.revision
+    this.leaderLife = life
     // First, because the app may leave when it hears the rest. Nobody would take this tab out of the line afterwards.
     this.standInLine()
     if (this.leader?.leaderId !== leaderId) this.forgetLeader()
@@ -206,15 +223,15 @@ export class Presence implements WorkspacePresence {
     this.leader = undefined
     leader?.disconnect()
   }
-  /**
-   * Only while somebody looks at the tab. A browser may stop one that is hidden, and would still give it the lock when its turn comes.
-   * Then nobody else could have the volume.
-   */
+  /** Only while somebody looks at the tab. A hidden one starts nothing, and has nothing to look for. */
   private standInLine(): void {
-    if (this.place || !this.isSeen) return
-    const place = (this.place = new AbortController())
-    const { signal } = place
-    this.around.lock.whenFree(signal).then(
+    const { isSeen, leaderLife: life } = this
+    if (!isSeen || this.place?.life === life) return
+    this.leaveLine()
+    const place: Place = { life, over: new AbortController() }
+    const { signal } = place.over
+    this.place = place
+    this.around.lock.whenLeft(life, signal).then(
       () => {
         if (this.place !== place) return
         this.place = undefined
@@ -226,14 +243,14 @@ export class Presence implements WorkspacePresence {
     )
   }
   private leaveLine(): void {
-    this.place?.abort()
+    this.place?.over.abort()
     this.place = undefined
   }
 
   // Whether somebody looks
 
   private see(sight: Sight): void {
-    if (sight === Sight.Focused) return
+    if (SAYS_NOTHING.has(sight)) return
     this.isSeen = sight !== Sight.Hidden && sight !== Sight.Left && !this.around.view?.isHidden()
     this.leader?.see(this.isSeen)
     if (this.isSeen) this.isShown()

@@ -16,13 +16,25 @@ import {
 } from "../../../kernel/worker/long-work.ts"
 import { RELEASE } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
+import { resize, sceneOf } from "../scene.ts"
 import { prepare } from "../../../kernel/worker/prepare/prepare.ts"
 import { sharesMemory } from "../../../kernel/worker/prepare/shared.ts"
 import type { Exports } from "../../../kernel/worker/program.ts"
 import { type SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { get, I32, Misc, Op } from "../../../kernel/worker/wasm-code.ts"
-import { OpenFlag } from "../core.ts"
-import { build, call, constant, type Func, I64, type Import, type Shape, wide } from "./module.ts"
+import { Errno } from "../core.ts"
+import { Core, coreNamed } from "../core/builds.ts"
+import {
+  build,
+  call,
+  constant,
+  type Func,
+  I64,
+  type Import,
+  type Shape,
+  wide,
+  withMemory,
+} from "./module.ts"
 import { threaded } from "./threaded.ts"
 
 const PAGE = 65536
@@ -61,14 +73,13 @@ function asked(call: (bytes: number) => number): WebAssembly.ExportValue {
 const call0 = (): number[] => call(0)
 function pair(): { readonly plain: Moves; readonly stepped: Moves; readonly pauses: number[] } {
   const pauses: number[] = []
-  const load = (bytes: Uint8Array<ArrayBuffer>): Moves =>
-    new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports as unknown as Moves
-  const stepped = load(prepare(MOVES).bytes)
+  const plain = new WebAssembly.Instance(new WebAssembly.Module(MOVES))
+  const stepped = withMemory(prepare(MOVES)).exports as unknown as Moves
   stepped.__waffle_ask!.set(
     Ask.PAUSE,
     asked((bytes) => pauses.push(bytes)),
   )
-  return { plain: load(MOVES), stepped, pauses }
+  return { plain: plain.exports as unknown as Moves, stepped, pauses }
 }
 function trapOf(work: () => void): string {
   try {
@@ -177,8 +188,7 @@ test("the entries of a table count, and there is a limit to them", () => {
     fill,
     grow0: grow,
     __waffle_ask,
-  } = new WebAssembly.Instance(new WebAssembly.Module(prepare(withTable(1000)).bytes))
-    .exports as unknown as Tables
+  } = withMemory(prepare(withTable(1000))).exports as unknown as Tables
   let pauses = 0
   __waffle_ask.set(
     Ask.PAUSE,
@@ -195,9 +205,8 @@ test("the entries of a table count, and there is a limit to them", () => {
   expect(() => prepare(withTable(MOST_ENTRIES + 1))).toThrow("too large")
 })
 test("tables that a program makes larger share what is left, and no other one gets a part", () => {
-  const { grow0, grow1, __waffle_ask } = new WebAssembly.Instance(
-    new WebAssembly.Module(prepare(withTable(1000, [500, 0])).bytes),
-  ).exports as unknown as Tables
+  const { grow0, grow1, __waffle_ask } = withMemory(prepare(withTable(1000, [500, 0])))
+    .exports as unknown as Tables
   __waffle_ask.set(
     Ask.PAUSE,
     asked(() => 0),
@@ -215,19 +224,17 @@ test("tables that a program makes larger share what is left, and no other one ge
 
 // Counted here and not in the kernel by turns: an engine may leave out a call that does nothing, and the time with it.
 test("each call of a function with many locals counts them", () => {
-  const { few, many, __waffle_ask } = new WebAssembly.Instance(
-    new WebAssembly.Module(
-      prepare(
-        build({
-          functions: [
-            { ...withLocals(MANY_LOCALS - 1), export: "few" },
-            { ...withLocals(MOST_LOCALS), export: "many" },
-            { code: [], export: "_start" },
-          ],
-        }),
-        false,
-        true,
-      ).bytes,
+  const { few, many, __waffle_ask } = withMemory(
+    prepare(
+      build({
+        functions: [
+          { ...withLocals(MANY_LOCALS - 1), export: "few" },
+          { ...withLocals(MOST_LOCALS), export: "many" },
+          { code: [], export: "_start" },
+        ],
+      }),
+      false,
+      true,
     ),
   ).exports as unknown as Record<"few" | "many", () => void> & {
     readonly __waffle_ask: WebAssembly.Table
@@ -293,17 +300,9 @@ const LOAD = [0x28, 2, 0]
 /** The list with one piece is at 0, or two from 0 on, and the count comes to 16. */
 const [LIST, COUNT, DATA] = [0, 16, MIB]
 const expected = (bytes: number): number[] =>
-  DROP_ERRNO.concat(
-    constant(COUNT),
-    LOAD,
-    constant(bytes),
-    NE,
-    Op.IF,
-    0x40,
-    constant(3),
-    call(1),
-    Op.END,
-  )
+  DROP_ERRNO.concat(constant(COUNT), LOAD, leaveUnless(bytes))
+const leaveUnless = (value: number): number[] =>
+  constant(value).concat(NE, Op.IF, 0x40, constant(3), call(1), Op.END)
 /** Leave with the errno, if there is one. */
 const DROP_ERRNO = [Op.LOCAL_TEE, 0, Op.IF, 0x40, Op.LOCAL_GET, 0, Op.CALL, 1, Op.END]
 interface Long {
@@ -486,48 +485,49 @@ const theKernel = (): Promise<SuspendHost> => (started ??= bootReleased())
 // A memory of 1 GiB is gone only once it is collected.
 afterEach(() => Bun.gc(true))
 for (const { name, shape, script = "/work/h" } of LONG)
-  testReleased(
-    `${name} is whole, and others have their turns`,
-    async () => {
-      const host = await theKernel()
-      host.files.makeDirs("/work")
-      await host.files.put(
-        "/work/h",
-        new Uint8Array(build({ functions: [{ code: [], export: "_start" }] })),
-        0o755,
-      )
-      const holes = host.files.open(1, "/work/holes", OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
-      host.files.truncate(holes, HUGE)
-      host.files.close(holes)
-      // What a run without the long call takes, at best: a busy machine adds turns to each of them.
-      const idle: number[] = []
-      for (let i = 0; i < 5; i++) idle.push((await turnsDuring(sh(host, script))).turns)
-      await host.files.put("/work/i", build(shape), 0o755)
-      const { turns, result } = await turnsDuring(sh(host, script.replace("/work/h", "/work/i")))
-      expect(result).toMatchObject({ status: 0, err: "" })
-      expect(turns - Math.min(...idle)).toBeGreaterThan(8)
-    },
-    30_000,
-  )
+  testReleased(`${name} is whole, and others have their turns`, async () => {
+    const host = await theKernel()
+    const scene = await sceneOf(host)
+    const { root } = scene
+    root.mkdir("/work")
+    root.put(
+      "/work/h",
+      new Uint8Array(build({ functions: [{ code: [], export: "_start" }] })),
+      0o755,
+    )
+    root.put("/work/holes", new Uint8Array(0))
+    resize(scene, "/work/holes", HUGE)
+    // What a run without the long call takes, at best: a busy machine adds turns to each of them.
+    const idle: number[] = []
+    for (let i = 0; i < 5; i++) idle.push((await turnsDuring(sh(host, script))).turns)
+    root.put("/work/i", build(shape), 0o755)
+    const { turns, result } = await turnsDuring(sh(host, script.replace("/work/h", "/work/i")))
+    expect(result).toMatchObject({ status: 0, err: "" })
+    expect(turns - Math.min(...idle)).toBeGreaterThan(8)
+  })
 
 testReleased(
-  "a write whose second piece is outside the memory says what it wrote, and the next one is whole",
+  "a write whose second piece is outside the memory says what it did, and the next one is whole",
   async () => {
     const host = await theKernel()
-    host.files.makeDirs("/work")
+    const { root } = await sceneOf(host)
+    root.mkdir("/work")
     const write = (at: number, count: number): number[] =>
       constant(1).concat(constant(at), constant(count), constant(COUNT), call(0))
+    // As `writev` in Linux, the core in Rust writes all pieces or none when an address is outside.
+    const isInRust = coreNamed(process.env.LAB_CORE) !== Core.TYPESCRIPT
+    const first = isInRust ? leaveUnless(Errno.FAULT) : expected(3)
     const shape = run(
       { name: "fd_write", ...list },
-      write(0, 2).concat(expected(3), write(32, 1), expected(5)),
+      write(0, 2).concat(first, write(32, 1), expected(5)),
       MIB,
       [48, 3, 0x7fff_0000, 9, 0, 0, 0, 0, 48, 5, 0, 0, 0x6463_6261, 0x65],
     )
-    await host.files.put("/work/h", build(shape), 0o755)
+    root.put("/work/h", build(shape), 0o755)
     expect(await sh(host, "/work/h >/work/out; echo $?; cat /work/out")).toMatchObject({
-      out: "0\nabcabcde",
+      out: isInRust ? "0\nabcde" : "0\nabcabcde",
     })
-    // A pipe gets all pieces or none, as from `writev` in Linux when an address is outside.
-    expect(await sh(host, "/work/h | cat")).toMatchObject({ out: "" })
+    // The one in TypeScript does so for a pipe, and the program leaves with the errno.
+    expect(await sh(host, "/work/h | cat")).toMatchObject({ out: isInRust ? "abcde" : "" })
   },
 )

@@ -5,7 +5,7 @@
 export { ENXIO } from "./core-ts/abi/wire.ts"
 export { movesAtPlace } from "./core-ts/combined/at-place.ts"
 export { auditFiles } from "./core-ts/combined/audit.ts"
-export { CombinedCalls, type Lifecycle } from "./core-ts/combined/calls.ts"
+export { CombinedCalls, type FileCalls, type Lifecycle } from "./core-ts/combined/calls.ts"
 export { SIGNATURES, fiveCalls } from "./core-ts/combined/core/five.ts"
 export { Device, FileSystem } from "./core-ts/combined/devices.ts"
 export { Files } from "./core-ts/combined/files.ts"
@@ -18,11 +18,14 @@ export {
 } from "./core-ts/combined/kernel/alarms.ts"
 export {
   Start,
+  Starting,
   appCount,
+  appOf,
   endApp,
   hasBegun,
   isBeginning,
   startFor,
+  startLocked,
 } from "./core-ts/combined/kernel/apps.ts"
 export {
   codeOf,
@@ -30,10 +33,11 @@ export {
   startErrnoOf,
   valueOf,
 } from "./core-ts/combined/kernel/child-status.ts"
-export { Over, endEverybody, forceStop, programsLeft } from "./core-ts/combined/kernel/first.ts"
+export { Over, programsLeft } from "./core-ts/combined/kernel/first.ts"
 export {
   type BellOf,
   Condemned,
+  type FileType as KernelFileType,
   type JobRequest,
   Kernel,
   MaskChange,
@@ -50,6 +54,9 @@ export {
   FD_CLOEXEC,
   FD_PREOPEN,
   FILE_ACCESS,
+  FILE_BASE,
+  FILE_FLAGS,
+  FILE_PATH_ONLY,
   FileKind,
   G,
   HOME,
@@ -77,7 +84,6 @@ export {
   exited,
   signaled,
   wasSignaled,
-  TIME_UNITS,
 } from "./core-ts/combined/kernel/layout.ts"
 export {
   type KernelLayout,
@@ -94,22 +100,39 @@ export {
   setPathTimes,
   truncatePath,
 } from "./core-ts/combined/more-calls.ts"
-export { type Preparing, Task, type ThreadEntry } from "./core-ts/combined/task.ts"
+export {
+  ForRoom,
+  type Preparing,
+  type Rounds,
+  Task,
+  type ThreadEntry,
+} from "./core-ts/combined/task.ts"
+export {
+  keyOf,
+  type ProgramFacts,
+  ProgramFiles,
+  versionOf,
+} from "./core-ts/combined/program-files.ts"
+export { NO_PROGRAM, NO_THREAD, Unfinished } from "./core-ts/combined/unfinished.ts"
 export { Changes, type Copy } from "./core-ts/files/src/shared/changes.ts"
 export { checksum } from "./core-ts/files/src/shared/checksum.ts"
 export {
   failForGood,
   isDirty,
+  isInDoubt,
   isSaved,
   loseDisk,
   type Room,
   RoomKind,
 } from "./core-ts/files/src/shared/disk-state.ts"
 export {
+  DentryField,
+  DentryFlag,
   DiskHold,
   DiskState,
-  END,
   Durable,
+  END,
+  FIRST_COOKIE,
   FIRST_VOLUME,
   FileState,
   Head,
@@ -120,15 +143,17 @@ export {
   LoadField,
   LoadState,
   LossState,
-  MEMORY_PLACES,
+  MEMORY_PAGES,
   MEMORY_SHARE,
   MountField,
   MountState,
+  NAME_LENGTH,
   NO_CUT,
   PAGE,
   PAGE_WORDS,
   ROOM_TRIES,
-  SiteState,
+  SYSTEM_PAGES,
+  fileAt,
 } from "./core-ts/files/src/shared/layout.ts"
 export {
   LockTaken,
@@ -136,6 +161,7 @@ export {
   SharedLock,
   type UnderLock,
 } from "./core-ts/files/src/shared/lock.ts"
+export { FROM_ELSEWHERE, type Outside, OUTSIDE } from "./core-ts/files/src/shared/lookup.ts"
 export { MemoryPages } from "./core-ts/files/src/shared/memory-pages.ts"
 export { MemoryPlaces } from "./core-ts/files/src/shared/memory-places.ts"
 export { mountRow, volumesOf } from "./core-ts/files/src/shared/mounts.ts"
@@ -166,10 +192,23 @@ export {
   Time,
   newStat,
 } from "./core-ts/files/src/store.ts"
-export { type Around, type Beside, type CoreModules, RustCore } from "./core/core.ts"
-export { type BytesOf, loadCore, wordsOf } from "./core/load.ts"
-export { type Limits, memoryOutside } from "./core/memory-outside.ts"
-export { waitsOf } from "./core/waits.ts"
+export type { Around, Beside, CoreModules, RustCore } from "./core/core.ts"
+export { coreFrom, LaneCore } from "./core/core-from.ts"
+export { type BytesOf, type CoreSource, wordsOf } from "./core/source.ts"
+export type { PageInRust } from "./core/page-in-rust.ts"
+export type { LaneCore as LanesInRust } from "./core/lane-core.ts"
+export type { FileFacts, FilesInRust } from "./core/files-in-rust.ts"
+export type { WatchesInRust } from "./core/watches-in-rust.ts"
+export type { EventsInRust } from "./core/events-in-rust.ts"
+export type { QuestionsInRust } from "./core/questions-in-rust.ts"
+export { ActsAs, PathHow } from "./core/shared-numbers.ts"
+export type { AskedPath, Beside as SaidBeside } from "./core/page.ts"
+export { LONGEST_PATH } from "./core/area.ts"
+export { TIME_UNITS } from "./core/long-times.ts"
+export type { PipesInRust } from "./core/pipes-in-rust.ts"
+export type { PipePair } from "./core/host-calls.ts"
+export type { LocksInRust, RangeRequest } from "./core/locks-in-rust.ts"
+export type { TerminalsInRust } from "./core/terminals-in-rust.ts"
 export { Waiter } from "./core-ts/late/askings.ts"
 export { Proc } from "./core-ts/late/proc.ts"
 export { processors } from "./core-ts/late/processors.ts"
@@ -199,7 +238,6 @@ export {
   newAddress,
   newReceived,
 } from "./core-ts/terminals/kernel/sockets.ts"
-export { Lflag, Oflag, TermiosWord } from "./core-ts/terminals/kernel/termios.ts"
 export {
   Master,
   PTY_MAJOR,

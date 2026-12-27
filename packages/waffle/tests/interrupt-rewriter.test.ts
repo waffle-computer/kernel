@@ -1,9 +1,7 @@
-import { expect, setDefaultTimeout, test } from "bun:test"
+import { expect, test } from "bun:test"
 import { spawnSync } from "node:child_process"
 import { rewriteInterrupts } from "../interrupt/rewriter.ts"
-import { CHILD_LIMIT_MS, SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
-
-setDefaultTimeout(SUBPROCESS_TEST_MS)
+import { CHILD_LIMIT_MS } from "./subprocess-caps.ts"
 
 // Small binary fixtures keep the decoder tests independent of a WAT compiler.
 const header = [0, 97, 115, 109, 1, 0, 0, 0]

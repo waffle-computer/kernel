@@ -60,10 +60,13 @@ export class Index implements Changes {
 
   drop(file: number): void {
     const { tree } = this
-    while (tree.seek(file, 0, 0) && tree.file === file) {
+    // The inode goes last. Without it a search for the rest would begin in the node before this one, and the disk may not have that
+    // any more. Nothing of this file is there, so that must not stop the volume.
+    while (tree.seek(file, Item.INODE, 1) && tree.file === file) {
       if (tree.kind === Item.BLOCKS) this.freeStretch(0)
       tree.remove(file, tree.kind, tree.arg)
     }
+    tree.remove(file, Item.INODE, 0)
     tree.remove(NO_FILE, Item.ORPHAN, file)
   }
 
@@ -258,7 +261,7 @@ export class Index implements Changes {
     const bad: string[] = []
     const inodes = new Map<number, Int32Array>()
     const names = new Map<number, number>()
-    const wanted = new Map<number, string>()
+    const wanted = new Map<number, string[]>()
     const texts = new Map<number, number>()
     this.tree.scan(NO_FILE, 0, 0, (file, kind, arg, words, at, length) => {
       if (file === NO_FILE) return true
@@ -267,16 +270,21 @@ export class Index implements Changes {
       else if (!inodes.has(file)) bad.push(`item ${kind} ${arg} of ${file}, which has no inode`)
       if (kind !== Item.NAME) return true
       names.set(file, (names.get(file) ?? 0) + 1)
-      wanted.set(words[at + SavedName.CHILD]!, `name ${arg} in ${file}`)
+      const child = words[at + SavedName.CHILD]!
+      wanted.set(child, (wanted.get(child) ?? []).concat(`name ${arg} in ${file}`))
       return true
     })
     for (const [child, what] of wanted)
-      if (!inodes.has(child)) bad.push(`${what} leads to ${child}, which has no inode`)
+      if (!inodes.has(child)) bad.push(`${what.join(", ")} leads to ${child}, which has no inode`)
     const orphans = new Set(this.orphans())
     for (const [file, inode] of inodes) {
       if (((inode[Saved.NLINK] ?? 0) === 0) !== orphans.has(file))
         bad.push(`file ${file} is ${orphans.has(file) ? "" : "not "}listed as one without a name`)
       const type = inode[Saved.MODE]! >>> TYPE_SHIFT
+      const [nlink, led] = [inode[Saved.NLINK] ?? 0, wanted.get(file)?.length ?? 0]
+      const isReached =
+        type === FileType.DIR ? file === ROOT_INO || nlink === 0 || led === 1 : nlink === led
+      if (!isReached) bad.push(`${led} names lead to file ${file}, which counts ${nlink}`)
       const source = (inode[Saved.AUX] ?? 0) === 0 ? 0 : SOURCE_WORDS
       if (type === FileType.FILE && (texts.get(file) ?? 0) !== source)
         bad.push(`file ${file} has ${texts.get(file) ?? 0} words of text, wants ${source}`)
@@ -288,7 +296,7 @@ export class Index implements Changes {
     return bad
   }
 
-  /** Files that were open without a name when this was saved, and are garbage after a mount. */
+  /** Files without a name: those that were open when this was saved, and folders that are being emptied. After a mount all of them can go. */
   orphans(): number[] {
     const found: number[] = []
     this.tree.scan(NO_FILE, Item.ORPHAN, 0, (file, kind, arg) => {
@@ -300,7 +308,26 @@ export class Index implements Changes {
   }
 }
 
+/** All words of an inode, or `undefined` when there is no such file. */
+export function readInode(tree: Tree, file: number): Int32Array | undefined {
+  if (!tree.find(file, Item.INODE, 0)) return undefined
+  const inode = new Int32Array(Saved.WORDS)
+  inode.set(tree.words.subarray(tree.at, tree.at + tree.length))
+  return inode
+}
+
 export const firstPageOf = (stretch: number): number => stretch * STRETCH
+
+/** One of these records changes this file, or a name in this folder. */
+export function isAbout(file: number, groups: readonly Int32Array[]): boolean {
+  let isFound = false
+  const look = (changed: number): void => {
+    isFound ||= changed === file
+  }
+  const all = { drop: look, unname: look, inode: look, name: look, text: look, placed: look }
+  for (const words of groups) eachRecord(words, all)
+  return isFound
+}
 
 /** Contents in blocks that follow each other, with the checksum of each. */
 export interface Run {

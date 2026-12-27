@@ -4,8 +4,10 @@ import type { Burial } from "./burial.ts"
 import { Mishap, stuckAt } from "./core/mishap.ts"
 import type { Result } from "./driver.ts"
 import type { Script } from "./file-cases.ts"
-import { Doing, HOME } from "../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
+import { W, WORKER_BASE } from "../../packages/waffle/tests/kernel/core.ts"
+import { Doing, HOME, P, ProcState } from "../../packages/waffle/kernel/core.ts"
 import type { System } from "./page.ts"
+import { whoWaits } from "../../packages/waffle/tests/kernel/who-waits.ts"
 
 export interface StormPlan {
   readonly seconds: number
@@ -18,6 +20,8 @@ export interface StormPlan {
   readonly inside?: number
   /** What the shells do instead of the usual commands. */
   readonly work?: readonly Script[]
+  /** A shell ends with this status when it could not even begin its script. No script does. */
+  readonly notBegun?: number
 }
 const ARRIVE_MS = 400
 /** Whether Worker `number` came to a stop inside a call. An idle one does not. */
@@ -29,6 +33,20 @@ async function isStuck(system: System, number: number, steps: number): Promise<b
     await sleep(1)
   }
   return false
+}
+/** In one line. Reads without the lock, so a process that just begins or ends may look odd. */
+function stateOf({ kernel, remotes }: System): string {
+  const { words } = kernel
+  const workers = Array.from(remotes.keys(), (number) => {
+    const row = WORKER_BASE + number * W.WORDS
+    return `${number} ${Doing[words[row + W.Doing]!]} with ${words[row + W.Active]} active`
+  })
+  const processes: string[] = []
+  for (let slot = 0; slot < kernel.procHigh; slot++) {
+    const state = kernel.proc(slot, P.State)
+    if (state !== ProcState.Free) processes.push(`${kernel.proc(slot, P.Pid)} ${ProcState[state]} in ${kernel.proc(slot, P.Worker)}`)
+  }
+  return `lock ${kernel.mutex.holder}; Workers ${workers.join(", ")}; processes ${processes.join(", ")}`
 }
 const COPIES = 40
 const HANG_MS = 15_000
@@ -42,7 +60,7 @@ const WORK: readonly Script[] = [
 ]
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
-export async function storm(system: System, { seconds, mark, restMs, side, inside = 0, work = WORK }: StormPlan) {
+export async function storm(system: System, { seconds, mark, restMs, side, inside = 0, work = WORK, notBegun }: StormPlan) {
   const failures: string[] = []
   const counts = { inside: 0, scripts: 0, right: 0, hit: 0, kills: 0, marked: 0, held: 0, undone: 0, finished: 0 }
   const overMs: number[] = []
@@ -69,7 +87,11 @@ export async function storm(system: System, { seconds, mark, restMs, side, insid
     const marked = inside === 0 && Math.random() < mark
     counts.kills++
     counts.marked += Number(marked)
+    // If the page stands still from here on, nobody can ask it any more. The test shows the last of these lines.
+    console.log(`kill ${counts.kills}, Worker ${number}${marked ? " after it was told" : ""}: ${stateOf(system)}`)
+    const began = performance.now()
     note(await system.kill(number, marked))
+    console.log(`kill ${counts.kills} took ${(performance.now() - began).toFixed(1)} ms`)
     for (const wrong of await system.kernel.auditLive()) failures.push(`after kill ${counts.kills}: ${wrong}`)
     // The page may have started one for somebody who needed it.
     if (!system.remotes.has(number)) await system.start(number)
@@ -82,11 +104,12 @@ export async function storm(system: System, { seconds, mark, restMs, side, insid
   })()
   const shell = async (first: number): Promise<void> => {
     for (let i = first; performance.now() < end && failures.length === 0; i++) {
-      const [script, out] = work[i % work.length]!
+      const [script, out, status = 0] = work[i % work.length]!
       const got = await Promise.race([system.call<Result>("sh", [script]), sleep(HANG_MS)])
-      if (!got) return void failures.push(`hang in ${script}`, String(await Promise.race([system.call("describe", []), sleep(1000)])))
+      if (!got) return void failures.push(`hang in ${script}`, [await Promise.race([system.call("describe", []), sleep(1000)])].concat(whoWaits(system.kernel)).join("\n"))
       counts.scripts++
-      if (got.out === out && got.status === 0) counts.right++
+      if (got.status === notBegun) return void failures.push(`did not begin ${script}: ${got.err}`)
+      if (got.out === out && got.status === status) counts.right++
       else counts.hit++
     }
   }

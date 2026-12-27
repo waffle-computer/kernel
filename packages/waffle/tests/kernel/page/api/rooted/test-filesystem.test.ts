@@ -1,9 +1,12 @@
 /** Folders of the filesystem for unit tests of products. They are the same ones as in a page. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { createTestFilesystem } from "../../../../../testing/filesystem.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { errnoOf } from "../files/file-runtime.ts"
 import { bytesOf, durable, names, read, stageOf, visible, write } from "./product.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const STORAGES = ["memory", "disk"] as const
 
@@ -57,6 +60,10 @@ test("a disk gives receipts for what it has saved, and memory saves nothing", as
   await unsaved.replaceFile("file", bytesOf("x"), visible("1"))
   expect(await errnoOf(unsaved.replaceFile("file", bytesOf("y"), durable("2")))).toBe(Errno.ENOTSUP)
   expect(await read(unsaved, "file")).toBe("x")
+  expect(await memory.reconcile(unsaved.volume, "1")).toEqual({
+    status: "unknown",
+    reason: "unavailable",
+  })
   await Promise.all([memory.dispose(), disk.dispose()])
 })
 test.each(STORAGES)("the end takes back all that storage %s gave out", async (storage) => {

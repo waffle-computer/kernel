@@ -3,7 +3,15 @@
  * each access of theirs that others can notice, and after that somebody else goes on at each such access of anybody.
  */
 import { Head } from "../../../kernel/core.ts"
-import { type Case, Op, Policy, type Switch, type ThreadRunner } from "../../engine.ts"
+import {
+  type Case,
+  Op,
+  Policy,
+  type Switch,
+  type ThreadRunner,
+  type ThreadSuite,
+} from "../../engine.ts"
+import { namePair } from "../pair.ts"
 import { type Reaches, Scripted, type Search, searchOf } from "../scripted.ts"
 import { AT } from "../tables.ts"
 import { For, Seen } from "../watch.ts"
@@ -94,8 +102,6 @@ interface Point {
 }
 const PLAIN: ReadonlySet<number> = new Set([Op.READ, Op.WRITE])
 const SHARED: ReadonlySet<number> = new Set([Head.LOCK, Head.TURNS])
-/** The memory with the two words that change together. */
-const PAIR = 1
 const isMark = (word: number): boolean => word >= Head.RETIRED && word < Head.DISK_HOLD
 /** After its first `drop`, the steps in which `who` looks whether somebody had a turn. The first look belongs to the `drop`. */
 const LOOKS = [2, 8, 14, 19] as const
@@ -117,9 +123,10 @@ class Orders extends Scripted<TurnsPlan> {
   private begins = 0
   constructor(
     runner: ThreadRunner<TurnsPlan>,
+    suite: ThreadSuite<TurnsPlan>,
     private readonly search: Asked,
   ) {
-    super(runner, lockTurns, search.plan, WRITER)
+    super(runner, suite, search.plan, WRITER)
     this.page = pageOf(search.plan)
     this.actors = Array.from({ length: this.page + 1 }, (_, actor) => actor)
   }
@@ -129,7 +136,8 @@ class Orders extends Scripted<TurnsPlan> {
     const last = new Map<number, string>()
     for (const { actor, op, memory, address, value, step, own } of this.accesses()) {
       const word = address - AT.base
-      const isSeen = memory === PAIR || isMark(word) || (SHARED.has(word) && !PLAIN.has(op))
+      const isSeen =
+        namePair(address) !== undefined || isMark(word) || (SHARED.has(word) && !PLAIN.has(op))
       if (!isSeen) continue
       const what = `${op} ${memory} ${address} ${value}`
       const isNew = last.get(actor) !== what
@@ -247,9 +255,12 @@ function* numbered(cases: Iterable<Turns>): Generator<Turns> {
   let seed = 0
   for (const one of cases) yield { ...one, seed: ++seed }
 }
-export const turnSearches: Readonly<Record<string, Search>> = Object.fromEntries(
-  Object.entries<Asked>(asked).map(([name, one]) => [
-    name,
-    searchOf(lockTurns, one.reaches, (runner) => numbered(new Orders(runner, one).all())),
-  ]),
-)
+/** Whichever core the suite has. */
+export const turnSearchesOf = (suite: ThreadSuite<TurnsPlan>) =>
+  Object.fromEntries(
+    Object.entries<Asked>(asked).map(([name, one]) => [
+      name,
+      searchOf(suite, one.reaches, (runner) => numbered(new Orders(runner, suite, one).all())),
+    ]),
+  ) as Readonly<Record<keyof typeof asked, Search>>
+export const turnSearches = turnSearchesOf(lockTurns)

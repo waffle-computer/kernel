@@ -1,11 +1,17 @@
 /** A Worker that the browser has ended without a word. The tables are real, and the Workers and the browser's locks are played. */
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
+import { Making } from "../../../kernel/core/making.ts"
 import { makeLane } from "../../../kernel/lane/layout.ts"
-import { NeedsReload } from "../../../kernel/page/needs-reload.ts"
+import { OtherBuild, OtherLocks } from "../../../kernel/page/needs-reload.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import type { Locks } from "../../../store/disk/web-locks.ts"
-import { HOME, Kernel, LANES, newStat, P, ProcState, ROOT_INO } from "../core.ts"
+import { HOME, LANES, P, ProcState } from "../core.ts"
+import { holderOf, LockKeeper } from "../lock-keeper.ts"
 import { PlayedClock, PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
+import { besideOf, chosenCore, workerOf } from "./systems.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 const SECOND = 1
 /** So long nothing happens by itself. */
@@ -35,14 +41,23 @@ async function ready(count: number): Promise<void> {
   await until(() => workers.length >= count)
   workers[count - 1]!.onmessage!(READY)
 }
+interface Start extends SystemOptions {
+  /** The last Worker is the one that answers lanes. */
+  readonly withLanes?: boolean
+}
 /** With two Workers for programs, or as many as `warm` says. */
-async function boot({ locks = new PlayedLocks(), ...options }: SystemOptions = {}): Promise<void> {
+async function boot({
+  locks = new PlayedLocks(),
+  withLanes = false,
+  ...options
+}: Start = {}): Promise<void> {
   const program = (): Worker => {
     const worker = new PlayedWorker()
     workers.push(worker)
     return worker as unknown as Worker
   }
   const booting = System.boot({
+    ...chosenCore,
     warm: 2,
     workers: 2,
     locks,
@@ -50,9 +65,13 @@ async function boot({ locks = new PlayedLocks(), ...options }: SystemOptions = {
     onError: (error) => failures.push(String(error)),
     ...options,
   })
-  const count = (options.warm ?? 2) + Number(options.host?.lanes !== undefined)
-  for (let worker = 1; worker <= count; worker++) await ready(worker)
+  const { warm = 2 } = options
+  for (let worker = 1; worker <= warm; worker++) await ready(worker)
   system = await booting
+  if (!withLanes) return
+  const opening = system.openLanes()
+  await ready(warm + 1)
+  await opening
 }
 const numbers = (): number[] => Array.from(system.remotes.keys()).toSorted((a, b) => a - b)
 const lost = (number: number): string =>
@@ -82,20 +101,19 @@ test("a call to the first Worker fails when the browser ends it, and the next on
 })
 test("a Worker that ends with the kernel's lock in its hand gives it back, and its programs end", async () => {
   await boot()
-  const inside = new Kernel(system.memory, system.at, SECOND)
+  const inside = workerOf(system, SECOND)
   inside.begin()
   const slot = inside.createHost(SECOND)
-  inside.lock()
+  new LockKeeper(system, SECOND).take()
   workers[SECOND]!.vanish()
-  await until(() => !system.remotes.has(SECOND) && system.kernel.mutex.holder === 0)
+  await until(() => !system.remotes.has(SECOND) && holderOf(system) === 0)
   expect(system.kernel.proc(slot, P.State)).not.toBe(ProcState.Running)
   expect(await system.audit()).toEqual([])
   expect(failures).toEqual([lost(SECOND)])
 })
 test("the Worker that answers lanes is started again when the browser ends it", async () => {
-  await boot({ host: { lanes: ["none"] } })
-  // It comes after the first one for programs.
-  workers[1]!.vanish()
+  await boot({ withLanes: true })
+  workers[2]!.vanish()
   await ready(4)
   await until(() => system.remotes.get(LANES)?.works === true)
   expect({ failures, numbers: numbers() }).toEqual({
@@ -103,32 +121,57 @@ test("the Worker that answers lanes is started again when the browser ends it", 
     numbers: [HOME, SECOND, LANES],
   })
 })
-test("a program's Worker with other locks than the page asks for a reload once, and then the page makes none", async () => {
-  const reloads: string[] = []
-  await boot({
-    host: { lanes: ["none"] },
-    onNeedsReload: ({ message }) => reloads.push(message),
-  })
-  const others = workers.length
-  const want = (wanted: number): void => {
-    const init = {
-      lane: makeLane(system.bell!.words.buffer as SharedArrayBuffer),
-      port: new MessageChannel().port2,
+test.each([
+  ["with other locks than the page", { otherLocks: true }, new OtherLocks()],
+  ["of another build", { otherBuild: true }, new OtherBuild("the Worker for one program")],
+])(
+  "a program's Worker %s asks for a reload once, and then the page makes none",
+  async (_what, said, news) => {
+    const reloads: string[] = []
+    await boot({
+      withLanes: true,
+      onNeedsReload: ({ message }) => reloads.push(message),
+    })
+    const others = workers.length
+    const want = (wanted: number): void => {
+      const init = {
+        lane: makeLane(system.bell!.words.buffer as SharedArrayBuffer),
+        port: new MessageChannel().port2,
+      }
+      workers[2]!.onmessage!({ data: { wanted, init } })
     }
-    workers[1]!.onmessage!({ data: { wanted, init } })
-  }
-  for (const wanted of [0, 1]) want(wanted)
-  for (const runner of workers.slice(others)) runner.onmessage!({ data: { otherLocks: true } })
+    for (const wanted of [0, 1]) want(wanted)
+    for (const runner of workers.slice(others)) runner.onmessage!({ data: said })
+    await until(() => reloads.length > 0)
+    want(2)
+    await Bun.sleep(QUIET_MS)
+    expect(reloads).toEqual([news.message])
+    expect(workers.slice(others).map(({ isEnded }) => isEnded)).toEqual([true, true])
+    expect(failures).toEqual([])
+  },
+)
+test("a Worker of another build asks for a reload, and then the page starts none", async () => {
+  const reloads: string[] = []
+  await boot({ onNeedsReload: ({ message }) => reloads.push(message) })
+  workers[SECOND]!.vanish()
+  await until(() => !system.remotes.has(SECOND))
+  workers[HOME]!.vanish()
+  await until(() => workers.length === 3)
+  workers[2]!.onmessage!({ data: { otherBuild: true } })
   await until(() => reloads.length > 0)
-  want(2)
   await Bun.sleep(QUIET_MS)
-  expect(reloads).toEqual([new NeedsReload().message])
-  expect(workers.slice(others).map(({ isEnded }) => isEnded)).toEqual([true, true])
-  expect(failures).toEqual([])
+  const why = new OtherBuild("Worker 0").message
+  expect(reloads).toEqual([why])
+  await expect(system.openLanes()).rejects.toThrow(why)
+  expect({ count: workers.length, isEnded: workers[2]!.isEnded }).toEqual({
+    count: 3,
+    isEnded: true,
+  })
+  expect(failures).toEqual([lost(SECOND)])
 })
 test("a program's Worker that ends before it says a word is given up, and the next one may take longer", async () => {
-  await boot({ host: { lanes: ["none"] }, startLimit: { limitMs: SILENT_MS } })
-  const [lanes, others] = [workers[1]!, workers.length]
+  await boot({ withLanes: true, startLimit: { limitMs: SILENT_MS } })
+  const [lanes, others] = [workers[2]!, workers.length]
   const answers = spyOn(lanes, "postMessage")
   const lane = makeLane(system.bell!.words.buffer as SharedArrayBuffer)
   const tookMs: number[] = []
@@ -194,9 +237,9 @@ test("an error in a Worker that goes on is reported", async () => {
 
 /** Only the first Worker for programs, and beside it perhaps the one that answers lanes. */
 const FEWEST: SystemOptions = { warm: 1, workers: 1 }
-const KINDS: readonly [string, number, SystemOptions][] = [
+const KINDS: readonly [string, number, Start][] = [
   ["only Worker for programs", HOME, FEWEST],
-  ["Worker that answers lanes", LANES, { ...FEWEST, host: { lanes: ["none"] } }],
+  ["Worker that answers lanes", LANES, { ...FEWEST, withLanes: true }],
 ]
 const SHORT_MS = 250
 const LONGEST_MS = 10_000
@@ -329,12 +372,10 @@ const LATE = { bytes: new Uint8Array([1]), source: new Int32Array(8).fill(1) }
 const WITH_LATE: SystemOptions = { supplier: { contents: async () => LATE.bytes } }
 /** Somebody wants a file whose contents have just come. */
 async function bringLate(signal = new AbortController().signal): Promise<number> {
-  const { files, pending } = system
   const { bytes, source } = LATE
-  expect(await files.patient(() => files.imageFile("/late", source, bytes.length))).toBe(0)
-  const stat = newStat()
-  files.stat(ROOT_INO, "/late", true, stat)
-  return pending.bringContents(stat.row, source, signal)
+  const beside = besideOf(system)
+  beside.make([{ kind: Making.LATER, path: "/late", mode: 0o644, size: bytes.length, source }])
+  return system.pending.bringContents(beside.world.rowOf("/late"), source, signal)
 }
 /** The Worker is asked to write them, and has. */
 async function fill(worker: PlayedWorker): Promise<void> {

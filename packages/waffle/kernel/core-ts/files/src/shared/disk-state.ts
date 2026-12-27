@@ -1,7 +1,7 @@
 import { Errno, ROOT_INO } from "../store.ts"
 import { Durable, END, FIRST_VOLUME, Head, InodeField as I, type Layout, LoadField, LoadState, LOCK_NUMBER, ModeFlag, MountField } from "./layout.ts"
 import { freeFor } from "./lock.ts"
-import { type MemoryCount, mostInMemory, mountRow } from "./mounts.ts"
+import { hasOwnRoom, type MemoryCount, mostInMemory, mountRow } from "./mounts.ts"
 import { settle } from "./undo.ts"
 
 /** Programs have changed something since the last commit. */
@@ -15,6 +15,10 @@ export function isDirty(w: Int32Array): boolean {
 export function isSaved(w: Int32Array): boolean {
   return Atomics.load(w, Head.SYNC_ERRNO) === 0 && Atomics.load(w, Head.COMMITTING) === 0 && !isDirty(w)
 }
+/** Something has happened after which the file may not be the site's any more, and the disk Worker hasn't looked yet. */
+export function isInDoubt(w: Int32Array): boolean {
+  return Atomics.load(w, Head.DOUBTS_SETTLED) !== Atomics.load(w, Head.FILE_DOUBTS)
+}
 
 /** Where a file is. The last four hold no files with names, and have no room. */
 export enum RoomKind { DISK = 0, MEMORY = 1, COMPUTED = 2, PIPES = 3, SOCKETS = 4, TERMINALS = 5, OTHER = 6 }
@@ -22,7 +26,7 @@ export enum RoomKind { DISK = 0, MEMORY = 1, COMPUTED = 2, PIPES = 3, SOCKETS = 
  * In blocks of a page: how many there are, how many nothing uses, and how many programs can still fill. `files` and `freeFiles`
  * are the same for files, or 0 where their number has no limit of its own.
  */
-export interface Room { kind: RoomKind; blocks: number; free: number; available: number; files: number; freeFiles: number }
+export interface Room { kind: RoomKind; blocks: number; free: number; available: number; files: number; freeFiles: number; /** What the mount forbids, in the bits of `statvfs`. */ flags?: number }
 /** The room that a volume has. What programs have changed and nobody has saved yet takes its room already. */
 export function roomOf(w: Int32Array, at: Layout, volume: number, out: Room): void {
   out.files = out.freeFiles = 0
@@ -32,7 +36,8 @@ export function roomOf(w: Int32Array, at: Layout, volume: number, out: Room): vo
     out.kind = isComputed ? RoomKind.COMPUTED : RoomKind.MEMORY
     out.blocks = out.free = out.available = 0
     if (isComputed) return
-    const left = Math.min(w[row + MountField.LIMIT]! - w[row + MountField.PAGES]!, leftInMemory(w))
+    const own = w[row + MountField.LIMIT]! - w[row + MountField.PAGES]!
+    const left = hasOwnRoom(w, volume) ? own : Math.min(own, leftInMemory(w))
     out.blocks = w[row + MountField.LIMIT]!
     out.free = out.available = Math.max(0, left)
     if (Atomics.load(w, Head.DURABLE) !== 0) countFiles(w, at, out)
@@ -72,9 +77,9 @@ function countFiles(w: Int32Array, at: Layout, out: Room): void {
   out.freeFiles = Math.max(0, Math.min(leftOf(Head.MEMORY_INODES), leftOf(Head.MEMORY_SLOTS)))
 }
 
-/** Nothing will be saved any more. As today, that is final: nobody can say what reached the disk. */
+/** Nothing will be saved any more. As today, that is final: nobody can say what reached the disk. What `FAILED` says already stays. */
 export function failForGood(w: Int32Array): void {
-  Atomics.store(w, Head.FAILED, 1)
+  Atomics.compareExchange(w, Head.FAILED, 0, 1)
   Atomics.store(w, Head.SYNC_ERRNO, Errno.IO)
   Atomics.store(w, Head.FULL, Errno.IO)
 }

@@ -17,25 +17,17 @@ function withoutDomWorker(body: string): string {
 }
 
 test("a host with a DOM Worker falls back to one shared default per service", () => {
-  const display = serviceWorkerSource(RuntimeService.Display, undefined)
-  expect(serviceWorkerSource(RuntimeService.Display, undefined)).toBe(display)
   const media = serviceWorkerSource(RuntimeService.Media, undefined)
   expect(serviceWorkerSource(RuntimeService.Media, undefined)).toBe(media)
-  expect(media).not.toBe(display)
   const given = () => new Worker("data:text/javascript,")
-  expect(serviceWorkerSource(RuntimeService.Display, given)).toBe(given)
+  expect(serviceWorkerSource(RuntimeService.Media, given)).toBe(given)
 })
 
 test("without a DOM Worker, a missing source names the key and the remedy that supplies it", () => {
-  const lines = withoutDomWorker(`
-    console.log(message(() => serviceWorkerSource(RuntimeService.Display, undefined)));
+  const said = withoutDomWorker(`
     console.log(message(() => serviceWorkerSource(RuntimeService.Media, undefined)));
-  `).split("\n")
-  expect(lines[0]).toBe(
-    "TypeError: This host has no DOM Worker to start the display service: the display service is " +
-      "browser-only, so pass workers.display as a Worker factory",
-  )
-  expect(lines[1]).toBe(
+  `)
+  expect(said.trim()).toBe(
     "TypeError: This host has no DOM Worker to start the media service: the media service is " +
       "browser-only, so pass workers.media as a Worker factory",
   )

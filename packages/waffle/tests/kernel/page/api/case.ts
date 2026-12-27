@@ -15,10 +15,14 @@ const LOOK_MS = 10
 const decoder = new TextDecoder()
 
 type Counts = ReturnType<Kernel["counts"]>
+/** With a line for each process and Worker, because what stays behind may do so only once in a thousand times. */
+type Left = Counts & { readonly tables: readonly string[] }
 export interface PageCase {
   readonly name: string
   /** It is right when both are equal. */
   readonly right: unknown
+  /** It fills a GiB of memory, see `isLarge` in `tests/programs/case.ts`. */
+  readonly isLarge?: boolean
   /** Why the kernel fails it, for now. The suite fails as soon as it is right. */
   readonly fails?: string
   got(place: Place): Promise<unknown>
@@ -29,9 +33,9 @@ export class Place {
   static start: StartMachine = startWith(async () => ({ startMachine }))
   private machine: Machine | undefined
   readonly runtime: Runtime
-  constructor(options: RuntimeOptions = {}) {
+  constructor(options: RuntimeOptions = {}, start = Place.start) {
     this.runtime = createRuntime(options, async (...given) => {
-      this.machine = await Place.start(...given)
+      this.machine = await start(...given)
       return this.machine
     })
   }
@@ -43,23 +47,42 @@ export class Place {
     })
     return { out: textOf(stdout.bytes), err: textOf(stderr.bytes), exit }
   }
+  /** What a program can do with files and the page's calls can't. There has to be a system already. */
+  async inFiles(work: (files: Machine["files"]) => number): Promise<void> {
+    const { files } = this
+    const errno = await files.patient(() => {
+      files.actFor(0, 0)
+      return work(files)
+    })
+    if (errno < 0) throw new Error(`errno ${-errno}`)
+  }
   /** Processes, open files, pipes and blocks in use. */
   counts(): Counts {
     return this.machine!.kernel.counts()
+  }
+  /** One line per process and Worker. */
+  describe(): readonly string[] {
+    return this.machine?.kernel.describe() ?? ["it has not started"]
+  }
+  /** Whether the core in Rust answers its programs, once the runtime has started. */
+  get isInRust(): boolean {
+    return this.machine!.core !== undefined
   }
   /** Without the page's own calls, once the runtime has started. */
   get files(): Machine["files"] {
     return this.machine!.files
   }
   /** What is still there of what `work` has used, after a moment. Nothing is right. */
-  async left(work: () => Promise<unknown>): Promise<Partial<Counts>> {
-    // The first command makes some things that stay.
+  async left(work: () => Promise<unknown>): Promise<Partial<Left>> {
+    // The first command makes some things that stay, and so do the page's first look at a file and the first one it opens.
     await this.sh("true")
+    await this.runtime.filesystem.stat("/")
+    await this.runtime.filesystem.readText("/none")
     const before = await this.steady()
     await work()
     for (let i = 0; i < SETTLE_LOOKS && isMore(this.counts(), before); i++) await sleep(LOOK_MS)
     const after = this.counts()
-    return isMore(after, before) ? after : {}
+    return isMore(after, before) ? { ...after, tables: this.describe() } : {}
   }
   private async steady(): Promise<Counts> {
     let last = this.counts()

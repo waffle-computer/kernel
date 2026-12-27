@@ -65,7 +65,7 @@ export async function firstLine(host: Host & Runner, line: string, { compile, in
       last = now
     }, BEAT_MS)
     for (const name of compile) await host.preload(name)
-    for (const name of instance) host.slots.give(host.untracked(await host.programFor(name)))
+    for (const name of instance) host.slots.give(host.instances.untracked(await host.programFor(name)))
     aheadMs = performance.now() - from
     clearInterval(beat)
     await new Promise((resolve) => setTimeout(resolve, 0))

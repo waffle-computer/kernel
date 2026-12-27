@@ -4,12 +4,11 @@ import {
   failForGood,
   FileState,
   Head,
-  SiteState,
+  isInDoubt,
   StoreErrno,
 } from "../../../kernel/core.ts"
 import { DiskNews } from "../../../kernel/tabs/news.ts"
 import { TabState } from "../../../kernel/tabs/tab.ts"
-import { siteState } from "../../../store/disk/disk-hold.ts"
 import { PlayedBrowser, settle } from "./played-browser.ts"
 
 let browser: PlayedBrowser
@@ -410,6 +409,14 @@ test("a clear is heard also when it comes before there is a tab", async () => {
   expect(browser.disk.isEnded).toBe(true)
 })
 
+test("a tab that lost its records in a clear makes no new ones", async () => {
+  const tab = await browser.lead()
+  browser.record = undefined
+  browser.loseRecords()
+  await tab.until(TabState.CLEARED)
+  expect(browser.opens).toBe(1)
+})
+
 test("a disk Worker that ends before it has mounted is replaced", async () => {
   const tab = await browser.open()
   const { disk } = browser
@@ -781,69 +788,39 @@ test("records that come only after the tab was closed are closed too", async () 
   expect(browser.connections).toBe(0)
 })
 
-test("after a sign of a clear the disk Worker waits until the tab has found its record again", async () => {
-  await browser.lead()
+test("the disk Worker hears of each sign of a clear at once, before the tab knows what it meant", async () => {
+  const tab = await browser.lead()
   const { w } = browser.system
-  expect(siteState(w)).toBe(SiteState.KEPT)
-  browser.failures = 1
+  const before = w[Head.FILE_DOUBTS]!
+  browser.failures = Infinity
   browser.loseRecords()
+  expect(w[Head.FILE_DOUBTS]).toBe(before + 1)
+  browser.failures = 0
+  while (browser.connections === 0) await settle()
   await settle()
-  browser.findFailures = 1
-  const seen = new Set<SiteState>()
-  for (const { opens } = browser; browser.opens < opens + 2; await settle()) seen.add(siteState(w))
-  expect(Array.from(seen)).toEqual([SiteState.UNSURE])
-  while (siteState(w) === SiteState.UNSURE) await settle()
-  expect(siteState(w)).toBe(SiteState.KEPT)
+  expect(tab.state).toBe(TabState.LEADING)
+  browser.loseRecords()
+  expect(w[Head.FILE_DOUBTS]).toBe(before + 2)
 })
 
-test("a system that starts while the tab looks into a sign of a clear waits too", async () => {
-  const booted = Promise.withResolvers<void>()
-  browser.afterMount = booted.promise
+test("every system's disk Worker looks once at its start, because nobody has told it what happened before", async () => {
   await browser.lead()
-  const found = Promise.withResolvers<void>()
-  const { openRecords } = browser
-  browser.openRecords = async (onLost) => {
-    await found.promise
-    return openRecords.call(browser, onLost)
-  }
-  browser.loseRecords()
-  booted.resolve()
-  await settle()
-  const { w } = browser.system
-  expect(siteState(w)).toBe(SiteState.UNSURE)
-  found.resolve()
-  while (siteState(w) === SiteState.UNSURE) await settle()
-  expect(siteState(w)).toBe(SiteState.KEPT)
+  expect(isInDoubt(browser.system.w)).toBe(true)
 })
 
-/** The browser finds the records only when the test says so, each time that a tab opens them. */
-function findsLater(): PromiseWithResolvers<void>[] {
-  const looks: PromiseWithResolvers<void>[] = []
-  const { openRecords } = browser
-  browser.openRecords = async (onLost) => {
-    const records = await openRecords.call(browser, onLost)
-    const look = Promise.withResolvers<void>()
-    looks.push(look)
-    return { ...records, find: (volume) => look.promise.then(() => records.find(volume)) }
-  }
-  return looks
-}
-
-test("a tab that hears of a second sign while it looks into the first one is sure only after both looks", async () => {
-  await browser.lead()
-  const { w } = browser.system
-  const looks = findsLater()
-  browser.loseRecords()
+test("a closed tab leaves no look for a new record behind", async () => {
+  const LEFT_MS = 500
+  browser.record = { file: "volume-1", madeAt: Date.now() + LEFT_MS - 20_000 }
+  const tab = await browser.lead()
+  const { system } = browser
+  void system.is(FileState.CLOSED)
+  await tab.close()
+  // It looks once more, and finds that this is not its system any more.
+  await system.is(FileState.CHANGED)
   await settle()
-  browser.loseRecords()
-  await settle()
-  expect(looks).toHaveLength(2)
-  looks[0]!.resolve()
-  await settle()
-  expect(siteState(w)).toBe(SiteState.UNSURE)
-  looks[1]!.resolve()
-  await settle()
-  expect(siteState(w)).toBe(SiteState.KEPT)
+  const doubts = system.w[Head.FILE_DOUBTS]
+  await Bun.sleep(LEFT_MS + 100)
+  expect(system.w[Head.FILE_DOUBTS]).toBe(doubts)
 })
 
 /** A tab looks for its file this often. */
@@ -853,14 +830,15 @@ test("a tab does not look for its file while it looks into a sign of a clear", a
   await browser.lead()
   const [checkFile] = clocks.mock.calls.find(([, ms]) => ms === FILE_CHECK_MS)!
   clocks.mockRestore()
-  const looks = findsLater()
   const root = spyOn(browser, "root")
+  browser.failures = Infinity
   browser.loseRecords()
-  await settle()
   checkFile()
+  await settle()
   expect(root).not.toHaveBeenCalled()
-  looks[0]!.resolve()
-  await settle()
+  browser.failures = 0
+  while (browser.connections === 0) await settle()
   checkFile()
+  await settle()
   expect(root).toHaveBeenCalledTimes(1)
 })

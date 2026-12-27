@@ -89,7 +89,7 @@ function breakerInPage(): Breaker {
 }
 /** `../node/host.ts` has another one, without a page. */
 export const breaking = { begin: breakerInPage }
-async function withBreakable<T>(
+export async function withBreakable<T>(
   use: (runtime: Runtime, breakable: Breakable) => Promise<T>,
   more: RuntimeOptions = {},
 ): Promise<T> {
@@ -130,7 +130,7 @@ async function inTime<T>(work: Promise<T>): Promise<T | "runs"> {
     clearTimeout(timer)
   }
 }
-const endOf = (result: Promise<CommandResult>): Promise<unknown> =>
+export const endOf = (result: Promise<CommandResult>): Promise<unknown> =>
   inTime(result.then(({ exit }) => exit?.status))
 /**
  * Runs this until each of these Workers has one of them. A Worker can take several before another one has woken up. Answers once it

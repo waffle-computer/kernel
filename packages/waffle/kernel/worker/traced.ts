@@ -7,7 +7,7 @@ function brief(value: unknown): string {
   return typeof value === "object" ? "{}" : `${value as number | bigint | boolean | undefined}`
 }
 
-const QUIET = new Set(["gone", "deliverable", "spent"])
+const QUIET = new Set(["gone", "deliverable", "spent", "isStopped", "stops"])
 export function traced(
   calls: CombinedCalls,
   worker: number,

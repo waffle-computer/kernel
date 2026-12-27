@@ -185,12 +185,21 @@ export class Area {
   }
   async createLink(target: string): Promise<string> {
     const name = Kind.FILE + anyName()
-    await this.steps.step(target, () => this.steps.files.symlink(target, this.row, name))
+    await this.steps.step(
+      target,
+      () => this.steps.files.symlink(target, this.row, name),
+      ROOT,
+      (rust, acts) => rust.symlink(target, name, { acts, from: this.row }),
+    )
     return name
   }
   /** Nothing happens when it is not here any more. */
   async remove(name: string): Promise<void> {
-    const errno = await this.steps.attempt(() => this.steps.files.unlink(this.row, name))
+    const errno = await this.steps.attempt(
+      () => this.steps.files.unlink(this.row, name),
+      ROOT,
+      (rust, acts) => rust.unlink(name, { acts, from: this.row }),
+    )
     if (errno !== -StoreErrno.NOENT) must(errno, name)
   }
 

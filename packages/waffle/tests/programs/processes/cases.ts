@@ -585,7 +585,7 @@ const starts: readonly Case[] = [
     ),
     limitMs: HANG_MS,
     fails: {
-      new: "a spawn doesn't wait for the other side, and then the other side waits for ever",
+      typescript: "a spawn doesn't wait for the other side, and then the other side waits for ever",
     },
   })),
   ...[25, 340].map((count) =>
@@ -678,6 +678,24 @@ const spent: readonly Case[] = [
     script: "spent told-stopped",
     out: lines("stopped by 19, its time so far: right", OK),
   },
+  {
+    name: "a program can ask for the time of all children that it has waited for",
+    script: "children-time",
+    out: lines(
+      "without children: 0",
+      "before the wait: 0",
+      "exited with 3",
+      "the time of the child and of its child: 1",
+      "a forked child: 0",
+      OK,
+      "a wrong address is EFAULT: 1",
+      "the next program: 1",
+    ),
+    fails: {
+      typescript: "it doesn't know this call",
+      linux: "this is an import of WebAssembly",
+    },
+  },
   scene(
     "a child that nobody waits for gives its time to nobody",
     "spent uncollected",
@@ -741,6 +759,22 @@ const proc: readonly Case[] = [
     ),
   },
   {
+    name: "/proc says which file a program is, however it was started",
+    script: "program-path",
+    out: lines(
+      ...[
+        "by its name",
+        "by a link",
+        "by /proc/self/exe",
+        "by a descriptor that closes with exec",
+      ].flatMap((way) => [way, "  itself: /work/program", "  others: /work/program"]),
+      "by the descriptor of a file without a name",
+      "  itself: deleted",
+      "  others: deleted",
+    ),
+    fails: { typescript: "it keeps the path by which the program was started" },
+  },
+  {
     name: "a program's name can't add a line to its status",
     script: `name=$(printf 'a\\nUid:\\t0\\\\b'); nodes link /tests/processes/self "$name"; "./$name" | tail -n 4`,
     out: lines("comm: a", "Uid:\t0\\b", "status: a\\nUid:\t0\\\\b", "Uid lines: 1"),
@@ -795,7 +829,7 @@ const proc: readonly Case[] = [
     name: "a process that has ended has an empty cmdline",
     script: "zombies cmdline",
     out: lines("ok, 0 bytes"),
-    fails: { new: "the file is gone, although one that was open before is empty" },
+    fails: { typescript: "the file is gone, although one that was open before is empty" },
   },
   scene(
     "a process that has ended goes when its parent ends without collecting it",
@@ -849,7 +883,7 @@ const proc: readonly Case[] = [
     name: "a text of /proc that somebody has begun to read outlives its process",
     script: "proc-files begun",
     out: lines(KILLED, ALONE("proc-files", SLEEPS)),
-    fails: { new: "it ends there" },
+    fails: { typescript: "it ends there" },
   },
   {
     name: "the end of a file of /proc about a process is where Linux has it",
@@ -859,7 +893,7 @@ const proc: readonly Case[] = [
       "cmdline: 3 after the end is ok 3",
       KILLED,
     ),
-    fails: { new: NO_SEQUENCES },
+    fails: { typescript: NO_SEQUENCES },
   },
   scene(
     "a held link of /proc leads nowhere once its process has ended",
@@ -895,7 +929,7 @@ const proc: readonly Case[] = [
     name: "/proc says that a process computes",
     script: "proc-files computes",
     out: lines("it computes: R", "stopped by 19: T", "ended: Z", KILLED),
-    fails: { new: "it counts as asleep while it only waits for its turn" },
+    fails: { typescript: "it counts as asleep while it only waits for its turn" },
   },
   scene(
     "the files of /proc about the machine have no size, and nobody may write them",
@@ -906,7 +940,7 @@ const proc: readonly Case[] = [
     name: "the end of a file of /proc about the machine is where Linux has it",
     script: "machine ends",
     out: lines(...MACHINE.map((name) => `${name}: ${name.startsWith("sys/") ? "ok" : "EINVAL"}`)),
-    fails: { new: NO_SEQUENCES },
+    fails: { typescript: NO_SEQUENCES },
   },
   scene("uname and /proc say the same release", "machine release", "one release: 1"),
   {
@@ -917,23 +951,28 @@ const proc: readonly Case[] = [
       "sys/kernel: folder 1, mode 555, links 1",
       "sys/kernel/pid_max: folder 0, mode 644, links 1",
     ),
-    fails: { new: "it counts two links, and nobody may write pid_max" },
+    fails: { typescript: "it counts two links, and nobody may write pid_max" },
   },
+  scene(
+    "/proc still counts a process that has been collected",
+    "machine counts",
+    "the newest process is the child: 1",
+    "and still when it is collected: 1, fewer began: 0",
+  ),
   {
-    name: "/proc still counts a process that has been collected",
-    script: "machine counts",
-    out: lines(
-      "the newest process is the child: 1",
-      "and still when it is collected: 1, fewer began: 0",
-    ),
-    fails: { new: "it says the highest number that is alive" },
+    name: "/proc has no process without a name",
+    script: `for each in /proc/[0-9]*/comm; do
+  if read -r name <"$each" && [ -z "$name" ]; then echo "none in $each"; fi
+done 2>/dev/null
+echo looked`,
+    out: lines("looked"),
   },
   {
     name: "the load in /proc rises while a program computes",
     script: "machine load",
     out: lines("somebody computes, and the load is above 0: 1"),
     limitMs: HANG_MS,
-    fails: { new: "it is always 0.00" },
+    fails: { typescript: "it is always 0.00" },
   },
   scene(
     "the memory in /proc has the form of Linux",
@@ -1005,7 +1044,7 @@ const threads: readonly Case[] = [
       "mine: the folder of its threads 1, a thread's file 1",
       "links: 5, and without one thread 4",
     ),
-    fails: { new: "it always has two" },
+    fails: { typescript: "it always has two" },
   },
   {
     name: "/proc has a thread under its own number too, without a list",
@@ -1019,7 +1058,7 @@ const threads: readonly Case[] = [
       "listed: 0",
       KILLED,
     ),
-    fails: { new: "it has a thread only below its process" },
+    fails: { typescript: "it has a thread only below its process" },
   },
 ]
 

@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 /** Takes from a Worker what a browser may refuse it. It has to run before the Worker's own code. */
-import { type Gate, LAST_WORDS, Trouble } from "./trouble.ts"
+import { type Gate, LARGE_WORDS, LAST_WORDS, Trouble } from "./trouble.ts"
 
 const PAGE = 4096
 const DENIED = "SecurityError"
@@ -28,6 +28,9 @@ function hasPage(bytes: Uint8Array, words: Uint8Array): boolean {
   return false
 }
 const { promise: gate, resolve: setGate } = Promise.withResolvers<Gate>()
+/** The same for whoever cannot wait for it. */
+let given: Gate | undefined
+void gate.then((all) => (given = all))
 /** Only the first call waits. */
 let hasPaused = false
 async function pause(): Promise<void> {
@@ -48,28 +51,78 @@ function pauseAt<Name extends string>(owner: Record<Name, Later>, method: Name):
     return usual.apply(this, args)
   }
 }
-/** The names of the files come one by one, and the first one waits. */
-function pauseAtNames(): void {
+/** What the browser says of the first file that it refuses comes late. */
+function pauseAtRefusal(): void {
+  const { prototype } = FileSystemFileHandle
+  const { createSyncAccessHandle } = prototype
+  prototype.createSyncAccessHandle = async function () {
+    try {
+      return await createSyncAccessHandle.call(this)
+    } catch (error) {
+      await pause()
+      throw error
+    }
+  }
+}
+/** The names of the files come one by one. The test waits before it asks for the first one, or once it has that. */
+function pauseAtNames(isAsked: boolean): void {
   const { prototype } = FileSystemDirectoryHandle as unknown as {
     prototype: { keys(): AsyncIterableIterator<string> }
   }
   const { keys } = prototype
   prototype.keys = async function* () {
-    await pause()
-    yield* keys.call(this)
+    if (!isAsked) await pause()
+    for await (const name of keys.call(this)) {
+      await pause()
+      yield name
+    }
   }
 }
+/** How often a Worker that stands still looks whether it may go on. */
+const STILL_MS = 10
+/** Only once, and only when the page has a gate for it. */
+function standStill(): void {
+  if (hasPaused || !given) return
+  hasPaused = true
+  given.gate.postMessage(undefined)
+  while (Atomics.load(given.room, 0) === 0) Atomics.wait(given.room, 0, 0, STILL_MS)
+}
+function pauseInRead(): void {
+  const { read } = FileSystemSyncAccessHandle.prototype
+  FileSystemSyncAccessHandle.prototype.read = function (into, options) {
+    standStill()
+    return read.call(this, into, options)
+  }
+}
+function pauseInSave(): void {
+  const { write, flush } = FileSystemSyncAccessHandle.prototype
+  const words = new TextEncoder().encode(LAST_WORDS)
+  let areWritten = false
+  FileSystemSyncAccessHandle.prototype.write = function (from, options) {
+    areWritten ||= hasPage(from as Uint8Array, words)
+    return write.call(this, from, options)
+  }
+  FileSystemSyncAccessHandle.prototype.flush = function () {
+    flush.call(this)
+    if (areWritten) standStill()
+  }
+}
+function pauseInClose(): void {
+  const { close } = FileSystemSyncAccessHandle.prototype
+  FileSystemSyncAccessHandle.prototype.close = function () {
+    standStill()
+    close.call(this)
+  }
+}
+const full = (): Error => new DOMException("the test's disk is full", "QuotaExceededError")
 /** From the last words on nothing is written, until there is room. */
 function fillDisk(): void {
   const { write, flush, truncate, getSize } = FileSystemSyncAccessHandle.prototype
   const words = new TextEncoder().encode(LAST_WORDS)
   let isFull = false
   let areWritten = false
-  let given: Gate | undefined
-  void gate.then((all) => (given = all))
   const refuseIf = (needsRoom: boolean): void => {
-    if (isFull && needsRoom && given && Atomics.load(given.room, 0) === 0)
-      throw new DOMException("the test's disk is full", "QuotaExceededError")
+    if (isFull && needsRoom && given && Atomics.load(given.room, 0) === 0) throw full()
   }
   FileSystemSyncAccessHandle.prototype.write = function (from, options) {
     const areHere = hasPage(from as Uint8Array, words)
@@ -85,6 +138,34 @@ function fillDisk(): void {
   FileSystemSyncAccessHandle.prototype.flush = function () {
     flush.call(this)
     if (areWritten) given?.gate.postMessage(undefined)
+  }
+}
+function refuseGrowth(): void {
+  const { truncate, getSize } = FileSystemSyncAccessHandle.prototype
+  FileSystemSyncAccessHandle.prototype.truncate = function (size) {
+    if (size > getSize.call(this)) throw full()
+    truncate.call(this, size)
+  }
+}
+/** The programs of a case, which also wait for reads, are done long before a deletion that needs dozens of them. */
+const READ_MS = 150
+function slowReads(): void {
+  const { read } = FileSystemSyncAccessHandle.prototype
+  const never = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
+  FileSystemSyncAccessHandle.prototype.read = function (into, options) {
+    // Not at all once `room` is 1.
+    Atomics.wait(given?.room ?? never, 0, 0, READ_MS)
+    if (given) Atomics.add(given.reads, 0, 1)
+    return read.call(this, into, options)
+  }
+}
+function countReads(): void {
+  const { read } = FileSystemSyncAccessHandle.prototype
+  const words = new TextEncoder().encode(LARGE_WORDS)
+  FileSystemSyncAccessHandle.prototype.read = function (into, options) {
+    const length = read.call(this, into, options)
+    if (given && hasPage(into as Uint8Array, words)) Atomics.add(given.reads, 0, 1)
+    return length
   }
 }
 const directories = FileSystemDirectoryHandle.prototype
@@ -117,12 +198,20 @@ const troubles: Readonly<Record<Trouble, () => void>> = {
     }
   },
   [Trouble.FULL]: fillDisk,
+  [Trouble.NO_GROWTH]: refuseGrowth,
+  [Trouble.SLOW]: slowReads,
+  [Trouble.COUNTED]: countReads,
   [Trouble.PAUSE_ROOT]: () => pauseAt(StorageManager.prototype, "getDirectory"),
   [Trouble.PAUSE_LOCK]: () => guardLocks("volume:", pause),
   [Trouble.PAUSE_COMPARE]: () => pauseAt(FileSystemHandle.prototype, "isSameEntry"),
-  [Trouble.PAUSE_NAMES]: pauseAtNames,
+  [Trouble.PAUSE_NAMES]: () => pauseAtNames(false),
+  [Trouble.PAUSE_NAMED]: () => pauseAtNames(true),
   [Trouble.PAUSE_FILE]: () => pauseAt(directories, "getFileHandle"),
   [Trouble.PAUSE_OPEN]: () => pauseAt(FileSystemFileHandle.prototype, "createSyncAccessHandle"),
+  [Trouble.PAUSE_HELD]: pauseAtRefusal,
+  [Trouble.PAUSE_READ]: pauseInRead,
+  [Trouble.PAUSE_SAVE]: pauseInSave,
+  [Trouble.PAUSE_CLOSE]: pauseInClose,
 }
 // Before the Worker's own listener, which takes every message for its setup.
 addEventListener("message", (event: MessageEvent<Partial<Gate>>) => {

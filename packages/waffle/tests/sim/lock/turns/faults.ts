@@ -195,6 +195,14 @@ export const faults = [
     "      if (left <= 0) return false\n",
     `      if (left <= 0) return false\n      if (limitMs === ASIDE_MS) Atomics.and(this.words, Head.TURNS, ~PAGE_WAITS)\n`,
   ),
+  // The same writer, which has seen the new mark in time.
+  fault(
+    "one-millisecond-for-a-new-mark",
+    PAGE,
+    LOCK,
+    "forPage ? ASIDE_FOR_PAGE_MS : ASIDE_MS",
+    "forPage && !(this.hasWoken && (this.turns & PAGE_WAITS) === 0) ? ASIDE_FOR_PAGE_MS : ASIDE_MS",
+  ),
   // A page that asks
   fault(
     "page-takes-its-mark-back-and-waits-on",

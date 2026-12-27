@@ -6,23 +6,37 @@ import { AREA } from "../../../kernel/core/area.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { Answer, Caller } from "../../../kernel/core/shared-numbers.ts"
 import { addressesOf, areaOf } from "../../../kernel/core/tables.ts"
+import { sharedNow } from "../../../store/clock.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Fate, repair, stopEverywhere, STOPS } from "../../../../../lab/combined/core/stops.ts"
+import { DiskState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { Errno } from "../../../kernel/core-ts/files/src/store.ts"
 import { G, Head, IS_RETIRED, LOCK_WAITERS, ownerWord, P } from "../core.ts"
 import { broken, newWorker, OTHER, stopClock, WORKER, type World } from "../world.ts"
 import { coreFile } from "./files.ts"
 import { transparent } from "./sim.ts"
-import { checkStores, saveReached, strayStores } from "./store-check.ts"
-import { chooseCore, memories } from "./version.ts"
+import { checkStores, forgetsReaders, readSites, saveReached, strayStores } from "./store-check.ts"
+import { chooseCore, COUNTS, memories } from "./version.ts"
 
 interface Checks {
   /** Repairs what the Worker `gone` left, and gives its lock back. How many words it put back, minus the number of a finished change, or `NOT_THEIRS`. */
   take_over(worker: number, gone: number): number
   /** Changes `G.Demand`, and stops with the lock. */
   stop_half_way(worker: number, value: number): number
+  /** Gives the uppermost directory the rights `first` and then `second`, in two steps of one change. The second ends as `Ending` says. */
+  two_steps(worker: number, first: number, second: number, how: Ending): number
+  /** The first step alone, ended with the wrong savepoint, and then the change is refused. */
+  step_while_open(worker: number, first: number): number
   processes(caller: number): bigint
   /** A text with parts of these lengths. How long it is then. */
   endless_text(worker: number, first: number, second: number): number
+}
+/** The numbers of `ending` in the module. */
+enum Ending {
+  WHOLE = 0,
+  REFUSED = 1,
+  /** The Worker ends with the lock. */
+  GONE = 2,
 }
 const ANSWER_SHIFT = 32n
 /** The lock is somebody else's by now. */
@@ -40,24 +54,41 @@ const nothing = (): void => {}
 function instanceOf(
   { kernel: { memory }, at }: World,
   code: WebAssembly.Module,
+  worker: number,
   before = nothing,
+  look = (_site: number, _address: number): void => {},
 ): Checks {
   const tables = memories.get(memory)!
   const { exports } = new WebAssembly.Instance(code, {
-    kernel: { memory: tables },
-    at: addressesOf(tables, at),
-    host: { now: () => Date.now(), woken: nothing, ring: nothing, notes: nothing },
-    sim: { ...transparent(tables, before) },
+    kernel: { memory: tables.tables },
+    at: addressesOf(tables, at, worker),
+    host: {
+      now: () => Date.now(),
+      moment: sharedNow,
+      of_wall: (ms: number) => ms,
+      woken: nothing,
+      ring: nothing,
+      notes: nothing,
+      spend: nothing,
+    },
+    sim: {
+      ...transparent(tables.tables, before),
+      pause: (site: number, address: number) => {
+        look(site, address)
+        before()
+      },
+    },
   })
   return exports as unknown as Checks
 }
-const known = new WeakMap<SharedArrayBuffer, Checks>()
-function checksOf(world: World): Checks {
+/** The instances of each Worker on the same tables, by its number. */
+const known = new WeakMap<SharedArrayBuffer, Map<number, Checks>>()
+function checksOf(world: World, worker = WORKER): Checks {
   const { memory } = world.kernel
-  const made = known.get(memory)
-  if (made) return made
-  const checks = instanceOf(world, module)
-  known.set(memory, checks)
+  const all = known.get(memory) ?? new Map<number, Checks>()
+  known.set(memory, all)
+  const checks = all.get(worker) ?? instanceOf(world, module, worker)
+  all.set(worker, checks)
   return checks
 }
 
@@ -68,14 +99,20 @@ const equal = (what: string, got: unknown, want: unknown): void => {
 
 /** Wherever a Worker stops in the middle of a call, this module repairs the tables, and nobody else had to. */
 let [undone, finished] = [0, 0]
-repair.with = (judge) => {
-  const count = checksOf(judge).take_over(OTHER, WORKER)
+repair.with = (judge, gone) => {
+  const { words } = judge
+  const before = COUNTS.map((count) => words[count]!)
+  const count = checksOf(judge, OTHER).take_over(OTHER, gone)
+  const settled = Math.max(0, count)
+  const counted = COUNTS.map((each, i) => words[each]! - before[i]!)
+  equal("what it counts", counted.join(), [1, Math.min(1, settled), settled].join())
+  // They are for the reports, and no part of what the call has left.
+  for (const [i, each] of COUNTS.entries()) words[each] = before[i]!
   equal("somebody else has the lock", count === NOT_THEIRS, false)
   if (count > 0) undone++
   if (count < 0) finished++
-  judge.files.lock.take()
-  equal("words that are left to undo", judge.files.mend(), 0)
-  judge.files.lock.drop()
+  // Only a look: a repair in TypeScript would hide what this module has left out.
+  equal("words that are left to undo", judge.files.w[Head.UNDO], 0)
 }
 const { steps, bad } = stopEverywhere(STOPS)
 wrong.push(...bad)
@@ -89,7 +126,7 @@ if (undone === 0 || finished === 0)
   const before = words[G.Demand]
   let hasTrapped = false
   try {
-    checksOf(h.world).stop_half_way(OTHER, 77)
+    checksOf(h.world, OTHER).stop_half_way(OTHER, 77)
   } catch (error) {
     hasTrapped = error instanceof WebAssembly.RuntimeError
   }
@@ -171,7 +208,7 @@ function meetEverywhere(name: string, { leave, meet, after }: Meeting): number {
     leave(h)
     let left = at
     let hasMet = false
-    const { take_over } = instanceOf(h.world, paused, () => {
+    const { take_over } = instanceOf(h.world, paused, TAKER, () => {
       if (left-- !== 0 || mutex.holder !== WORKER + 1) return
       meet(h)
       hasMet = true
@@ -209,7 +246,7 @@ for (const times of met) equal("they were in time", times, 2)
     isOver = !throws(() => (doomed.kernel.core as RustCore).abandon())
     const what = `it ends at step ${steps} of tidying up`
     if (isOver) equal(`${what}: the lock before anybody else came`, kernel.mutex.holder, 0)
-    checksOf(h.world).take_over(TAKER, WORKER)
+    checksOf(h.world, TAKER).take_over(TAKER, WORKER)
     equal(`${what}: the lock`, kernel.mutex.holder, 0)
     equal(`${what}: the word`, demandOf(h), before)
     const judge = newWorker(kernel.memory, at, OTHER, tasks)
@@ -242,13 +279,70 @@ wrong.push(
     Atomics.compareExchange(words, lock, seen, OTHER + 1) === seen,
     false,
   )
-  equal("words put back", checksOf(h.world).take_over(TAKER, WORKER), 1)
+  equal("words put back", checksOf(h.world, TAKER).take_over(TAKER, WORKER), 1)
   equal("the word", demandOf(h), before)
   equal("the lock", words[lock], 0)
   words[retired] = life | IS_RETIRED
   checksOf(h.world).stop_half_way(WORKER, CHANGED)
   equal("a change of one that was told to stop", demandOf(h), before)
   equal("the lock that it has won once more", words[lock], 0)
+}
+/** What a change of files leaves that ends in its second step: the first one, and nobody who waits. */
+{
+  const [FIRST, SECOND] = [0o755, 0o711]
+  const ends = [
+    [Ending.WHOLE, SECOND],
+    [Ending.REFUSED, FIRST],
+    [Ending.GONE, FIRST],
+  ] as const
+  for (const [how, mode] of ends) {
+    const h = new Hand(false)
+    const { words, at } = h.world
+    const say = (what: string): string => `two steps, ${Ending[how]}: ${what}`
+    const head = (word: Head): number => words[at.base + word]!
+    const [names, moved, changes] = [head(Head.NAMES), head(Head.MOVED), head(Head.CHANGES)]
+    words[at.base + Head.DISK_IDLE] = DiskState.IDLE
+    let hasTrapped = false
+    try {
+      const answer = checksOf(h.world).two_steps(WORKER, FIRST, SECOND, how)
+      equal(say("the answer"), answer, how === Ending.WHOLE ? Answer.DONE : -Errno.XDEV)
+    } catch (error) {
+      hasTrapped = error instanceof WebAssembly.RuntimeError
+    }
+    equal(say("it stopped"), hasTrapped, how === Ending.GONE)
+    if (hasTrapped)
+      equal(say("it left something"), checksOf(h.world, TAKER).take_over(TAKER, WORKER) > 0, true)
+    equal(say("the lock is with"), head(Head.LOCK), 0)
+    // Two for the first step, and two more for the second, however it ended.
+    equal(say("the names"), head(Head.NAMES), names + 4)
+    equal(say("the names that moved"), head(Head.MOVED), moved + 4)
+    equal(say("changes for the disk"), head(Head.CHANGES) - changes, how === Ending.WHOLE ? 2 : 1)
+    equal(say("the disk Worker"), head(Head.DISK_IDLE), DiskState.AWAKE)
+    equal(say("the rights"), h.look("/").mode, mode)
+    equal(say("the tables"), broken(h.world).join(), "")
+  }
+}
+/** The savepoint for changes that nobody reads meanwhile, in one of files: `store-check.ts` has to find it, because no other test would. */
+{
+  const h = new Hand(false)
+  const { kernel, words, at } = h.world
+  const sites = await readSites("checks")
+  const list = addressesOf(memories.get(kernel.memory)!, at, WORKER).undo! >> 2
+  let found = 0
+  const { two_steps, step_while_open } = instanceOf(
+    h.world,
+    paused,
+    WORKER,
+    nothing,
+    (index, address) => {
+      const isCount = address >> 2 === at.base + Head.UNDO
+      if (isCount && forgetsReaders(words, at, list, sites[index]!)) found++
+    },
+  )
+  two_steps(WORKER, 0o755, 0o711, Ending.WHOLE)
+  equal("steps that let the readers in", found, 0)
+  step_while_open(WORKER, 0o755)
+  equal("a step that forgets its readers", found, 1)
 }
 /** All processes as lines, from one moment. */
 {

@@ -1,4 +1,4 @@
-import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
+import { afterEach, expect, spyOn, test } from "bun:test"
 import { execFileSync } from "node:child_process"
 import { relative, resolve } from "node:path"
 import { sha256Hex } from "../interrupt/admitted-store.js"
@@ -14,10 +14,7 @@ import {
   type WasmSymbolSidecar,
 } from "../interrupt/symbols.js"
 import { MemoryAdmittedStore, ordinarySource, emptyWasm } from "./interrupt-admitted-fixture.js"
-import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 import { hostileErrorField } from "./fixtures/hostile-error.ts"
-
-setDefaultTimeout(SUBPROCESS_TEST_MS)
 
 const textEncoder = new TextEncoder()
 const textDecoder = new TextDecoder("utf-8", { fatal: true })

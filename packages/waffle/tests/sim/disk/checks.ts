@@ -16,6 +16,11 @@ export const DiskCheck = {
   GOES_ON: "disk.goes-on",
   /** A saved block that is harmed later gives an error, never wrong contents or a name less. */
   HARM: "disk.harm",
+  /**
+   * The simulator has a name for all that is written, in an input that names what it wants to hit. This says nothing of the
+   * volume: with another format somebody has to look at those inputs again.
+   */
+  NAMED: "disk.named",
 } as const
 
 /** What it promises on a disk that does not keep the order of the last flushes. */
@@ -59,6 +64,8 @@ export const DiskWitness = {
   DISPLACED: "disk.displaced",
   /** The names went into a new tree on the disk. */
   NEW_TREE: "disk.new-tree",
+  /** A mount went on freeing a folder that an earlier one had given away. */
+  FREED_SOME: "disk.freed-some",
 } as const
 
 export const TornWitness = {

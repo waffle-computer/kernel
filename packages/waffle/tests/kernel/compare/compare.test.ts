@@ -1,5 +1,5 @@
 /** The comparison finds a version that does something else. Here both are in TypeScript, and the second one has a fault. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { type CombinedCalls, P } from "../core.ts"
 import { answering, stopClock } from "../world.ts"
 import { CASES } from "./cases.ts"
@@ -22,7 +22,7 @@ const planted = (plant: (calls: CombinedCalls) => void): Version => ({
 })
 const compared = async (name: string, version: Version): Promise<string> =>
   (await compareCase(CASES.get(name)!, [measure, version])).bad.join("\n")
-stopClock()
+afterAll(stopClock())
 
 test(
   "two equal versions",

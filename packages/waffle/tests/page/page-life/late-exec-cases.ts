@@ -32,6 +32,8 @@ const DONE = "tool done\n"
 const STAYS = "stays\n"
 const STAYING = new TextEncoder().encode(`#!/usr/bin/dash\necho ${STAYS}/usr/bin/sleep 1000\n`)
 const word = (signal: Signal): string => (signal === SIGINT ? INTERRUPTED : HANDLED)
+/** What the child of a handler says in its own program, where no SIGTERM ends it. */
+const CHILD_RUNS = "child runs\n"
 /** What the handler gives to `_exit`. */
 const EXITED = 5
 const nameOf = (signal: Signal): string =>
@@ -224,16 +226,14 @@ export const lateExecCases: readonly PageCase[] = endingCases.concat(otherCases,
   },
   {
     name: "a child that a handler starts doesn't keep the outer download",
-    right: [HANDLED, false, [Fate.ABORTED]],
+    right: [HANDLED + CHILD_RUNS, false, [Fate.ABORTED]],
     async got(place) {
       const { downloads, waiter } = await waiting(place, {
         signals: [SIGUSR1],
         act: Act.STARTS_CHILD,
       })
       await waiter.send(SIGUSR1)
-      await waiter.whenSaid(HANDLED)
-      // The child runs its own program by then.
-      await sleep(SETTLE_MS)
+      await waiter.whenSaid(CHILD_RUNS)
       await waiter.send(SIGTERM)
       await downloads.whenAborted(TOOL)
       await sleep(SETTLE_MS)

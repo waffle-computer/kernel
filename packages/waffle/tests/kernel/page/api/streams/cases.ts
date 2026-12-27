@@ -198,11 +198,15 @@ export const streamCases: readonly PageCase[] = [
         cancels++
         told.resolve()
       }
+      const said = Promise.withResolvers<void>()
       const command = runtime.spawn(DASH, ["-c", "exec <&-; echo on; exec sleep 1000"], {
         env: ENV,
         stdin: new ReadableStream<Uint8Array>({ cancel }),
+        stdout: { onChunk: (): undefined => void said.resolve() },
       })
       const isTold = await comes(told.promise, HANG_MS)
+      // The page may hear of its input before the program has said anything.
+      await comes(said.promise, HANG_MS)
       const { stdout, exit } = await command.kill()
       return [isTold, textOf(stdout.bytes), exit, cancels]
     },

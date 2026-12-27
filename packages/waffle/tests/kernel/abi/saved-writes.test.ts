@@ -1,6 +1,6 @@
 /** A write to a file that was opened with `O_SYNC` or the like is over when the disk has answered. */
 import "../../../kernel/core-install.ts"
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { wrapped } from "../../../kernel/abi/gate.ts"
 import { type BlockingImport, type Placement, Restart } from "../../../kernel/abi/placement.ts"
@@ -8,6 +8,11 @@ import { Access, EINTR, FdFlag, Open, Whence } from "../../../kernel/abi/wire.ts
 import { makeGuestImports } from "../../../kernel/calls/imports.ts"
 import { Head, StoreErrno, type Task } from "../core.ts"
 import { AT_CWD, makeWorld, type World } from "../world.ts"
+import { Core } from "../core/builds.ts"
+import { chooseForFile } from "../scene.ts"
+
+// This tries objects and calls that only the core in TypeScript has. The file goes with that one.
+await chooseForFile(afterAll, Core.TYPESCRIPT)
 
 const WASI = "wasi_snapshot_preview1"
 const WRITE = "fd_write"

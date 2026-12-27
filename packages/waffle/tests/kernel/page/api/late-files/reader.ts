@@ -1,30 +1,25 @@
 /** A runtime with a program that reads files. As a real one, it asks the page for what comes later, and waits. */
 import { expect, spyOn } from "bun:test"
-import { BLOCK } from "../../../../../kernel/abi/calls.ts"
+import { Open } from "../../../../../kernel/abi/wire.ts"
+import { Making, type Order } from "../../../../../kernel/core/making.ts"
 import { sourceOf, hexOf } from "../../../../../kernel/late/source.ts"
 import { Places } from "../../../../../kernel/page/own/late/places.ts"
 import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import type { PendingIdentity, PendingOptions } from "../../../../../kernel/page/types/pending.ts"
 import type { FileStage, RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
 import type { Runtime } from "../../../../../runtime.ts"
-import {
-  type Files,
-  newStat,
-  OpenFlag,
-  PAGE_OWNER,
-  type Question,
-  ROOT_INO,
-  type StoreStat,
-  StoreErrno,
-  USER,
-} from "../../../core.ts"
-import { newWorker } from "../../../world.ts"
+import { Access, PAGE_OWNER, type Question, StoreErrno } from "../../../core.ts"
+import type { Seen } from "../../../callers.ts"
+import { Beside, isWaiting, type Someone } from "../../beside.ts"
 import { type FakeProgram, type Made, makeRuntime } from "../fake-worker.ts"
 
-/** The page and the Worker of `makeRuntime` have the numbers before it. */
-const PROGRAM_OWNER = 5
 const PROGRAM = "/bin/files"
 const PATIENCE_MS = 10_000
+/** By the descriptor of a file that has lost its name a program finds that file there. */
+const PROCESSES: readonly Order[] = [
+  { kind: Making.DIRECTORY, path: "/proc" },
+  { kind: Making.MOUNT, path: "/proc", mode: 0o555, pages: 0, isComputed: true },
+]
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 
@@ -42,8 +37,8 @@ export interface Reader extends Pick<Made, "pending" | "worker"> {
   readonly open: () => number
   readonly runtime: Runtime
   readonly filesystem: Runtime["filesystem"]
-  /** As programs have them. */
-  readonly files: Files
+  /** Other programs, and root. */
+  readonly beside: Beside
   readonly pageFiles: PageFiles
   /** What the program prints, or the name of its errno. A signal kills it. */
   readonly program: (what: What, path: string, signal?: AbortSignal) => Promise<string>
@@ -64,22 +59,28 @@ export async function endAll(): Promise<void> {
 }
 
 export async function start(): Promise<Reader> {
-  const own = Promise.withResolvers<Files>()
+  const own = Promise.withResolvers<Beside>()
   const work = async (program: FakeProgram): Promise<number> => {
     const [, what, path] = program.argv
-    const answer = await play({ files: await own.promise, program, asked }, what as What, path!)
+    const beside = await own.promise
+    const { questions } = beside.world.files
+    const isOpen = (question: Question): boolean => questions.isOpen(question)
+    const caller = beside.programIn(program.slot)
+    const player = { caller, program, asked, isOpen }
+    const answer = await play(player, what as What, path!)
     if (typeof answer === "number") return -answer
     await program.write(1, answer)
     return 0
   }
   const asked: Question[] = []
   const all = makeRuntime({ [PROGRAM]: work }, {}, async (memory, at) => {
-    const { files } = newWorker(memory, at, PROGRAM_OWNER, [])
-    files.questions.tell = (question) => {
+    const beside = new Beside(memory, at)
+    beside.make(PROCESSES)
+    beside.onQuestion = (question) => {
       asked.push(question)
       queueMicrotask(() => all.pending.ask(question))
     }
-    own.resolve(files)
+    own.resolve(beside)
   })
   const { runtime, pending, worker } = all
   // As the system does now and then.
@@ -102,7 +103,7 @@ export async function start(): Promise<Reader> {
     worker,
     open,
     lookNoMore,
-    files: await own.promise,
+    beside: await own.promise,
     pageFiles: all.files,
     program,
     questions: () => asked.length,
@@ -115,65 +116,68 @@ const nameOf = (errno: number): string =>
   Object.entries(StoreErrno).find(([, number]) => number === errno)?.[0] ?? `errno ${errno}`
 
 interface Player {
-  readonly files: Files
+  readonly caller: Someone
   readonly program: FakeProgram
   readonly asked: readonly Question[]
+  /** Whether the page has still to answer it. */
+  readonly isOpen: (question: Question) => boolean
 }
-/** Does it again after each answer of the page, and sleeps until then, as a program's call does. */
-async function until({ files, program, asked }: Player, work: () => number): Promise<number> {
-  const { slot } = program
+/** Makes a call again after each answer of the page, and sleeps until then, as a program does. */
+async function until<T>(player: Player, call: (caller: Someone) => T): Promise<T> {
+  const { caller, program, asked, isOpen } = player
   for (;;) {
     program.mustGoOn()
-    files.waiter = slot
-    files.actFor(USER, USER)
-    const result = files.waited(work())
-    if (result !== BLOCK) return result
-    const question = asked.findLast((each) => each.slot === slot)
-    while (question && files.questions.isOpen(question)) {
+    try {
+      return call(caller)
+    } catch (error) {
+      if (!isWaiting(error)) throw error
+    }
+    const question = asked.findLast((each) => each.slot === program.slot)
+    do {
       await Bun.sleep(1)
       program.mustGoOn()
-    }
+    } while (question && isOpen(question))
   }
 }
 async function play(player: Player, what: What, path: string): Promise<string | number> {
-  const { files } = player
   if (what === What.EMPTY)
-    return until(player, () => close(files, files.open(ROOT_INO, path, EMPTYING, 0)))
+    return closed(player, await until(player, (caller) => caller.open(path, EMPTYING)))
   if (what === What.HOLD) return hold(player, path)
-  const stat = newStat()
-  const look = (): number => files.stat(ROOT_INO, path, true, stat)
-  if (what === What.STAT) return (await until(player, look)) || `${stat.size}`
-  const errno = await until(player, () => look() || contentsOf(player, stat))
-  return errno || textIn(files, path, stat)
+  if (what === What.STAT) {
+    const seen = await until(player, (caller) => caller.stat(path))
+    return typeof seen === "number" ? seen : `${seen.size}`
+  }
+  return textIn(player, path)
 }
-/** 0 when the file has them. */
-const contentsOf = ({ files, program }: Player, { aux, row, source }: StoreStat): number =>
-  aux === 0 ? 0 : files.askContents(program.slot, row, source.slice())
+const EMPTYING = { how: Open.TRUNC, access: Access.Write }
+const closed = ({ caller }: Player, fd: number): number => (fd < 0 ? fd : caller.close(fd))
+const isNamed = (seen: Seen | number): boolean => typeof seen !== "number" && seen.nlink > 0
 async function hold(player: Player, path: string): Promise<string | number> {
-  const { files, program } = player
-  const stat = newStat()
-  const handle = await until(player, () => files.open(ROOT_INO, path, OpenFlag.PATH, 0))
-  if (handle < 0) return handle
+  const { caller, program } = player
+  const fd = caller.open(path, { how: Open.PATH })
+  if (fd < 0) return fd
   try {
-    while (files.fstat(handle, stat) === 0 && stat.nlink > 0) {
+    while (isNamed(caller.fstat(fd))) {
       program.mustGoOn()
       await Bun.sleep(1)
     }
-    const errno = await until(player, () => files.fstat(handle, stat) || contentsOf(player, stat))
-    return errno || "read"
+    const text = await textIn(player, `/proc/self/fd/${fd}`)
+    return typeof text === "number" ? text : "read"
   } finally {
-    files.close(handle)
+    closed(player, fd)
   }
 }
-const EMPTYING = OpenFlag.WRITE | OpenFlag.TRUNC
-const close = (files: Files, handle: number): number => (handle < 0 ? handle : files.close(handle))
-function textIn(files: Files, path: string, { size }: StoreStat): string | number {
-  const handle = files.open(ROOT_INO, path, OpenFlag.READ, 0)
-  if (handle < 0) return handle
-  const bytes = new Uint8Array(size)
-  files.read(handle, bytes, 0)
-  files.close(handle)
-  return decoder.decode(bytes)
+async function textIn(player: Player, path: string): Promise<string | number> {
+  const fd = await until(player, (caller) => caller.open(path))
+  if (fd < 0) return fd
+  try {
+    const seen = await until(player, (caller) => caller.fstat(fd))
+    const bytes = new Uint8Array(typeof seen === "number" ? 0 : seen.size)
+    const count = await until(player, (caller) => caller.readFrom(fd, bytes))
+    return count < 0 ? count : decoder.decode(bytes)
+  } finally {
+    closed(player, fd)
+  }
 }
 
 export const bytesOf = (text: string): Uint8Array<ArrayBuffer> => encoder.encode(text)

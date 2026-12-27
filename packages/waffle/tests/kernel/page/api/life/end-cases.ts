@@ -4,6 +4,7 @@ import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import type { Runtime } from "../../../../../runtime.ts"
 import { VfsErrorCode } from "../../../../../vfs/shared/error-code.ts"
 import { DASH, ENV, type PageCase, sleep } from "../case.ts"
+import { failStarts, reasons } from "./failing-starts.ts"
 import { codeOf, sh } from "./in-page.ts"
 import {
   encoder,
@@ -24,8 +25,8 @@ import {
 
 const OLD = "/work/old"
 const IMPATIENT_MS = 300
-/** On a busy computer one write to the disk can take most of a second. */
-const DISK_MS = 2_000
+/** As long as a disk has by itself. On a busy computer Firefox took almost nine seconds only to close the file. */
+const DISK_MS = 10_000
 const withOldFile = (name: string): Promise<unknown> =>
   withRuntime(inVolume(name), (runtime) => sh(runtime, `echo old >${OLD}`))
 /** Its page is hidden, and has given its volume away before anybody has read a file. */
@@ -116,6 +117,24 @@ export const endCases: readonly PageCase[] = [
     },
   },
   {
+    name: "a start that fails once it has the volume gives it back, so the next one on this page has it at once",
+    right: [reasons, ["old\n", "old\n", "old\n"], {}],
+    async got(place) {
+      await place.runtime.dispose()
+      const volume = "end-failed-start"
+      await withOldFile(volume)
+      const options = inVolume(volume, {
+        workspaceOwnership: { onBusy: "error", reloadGraceMs: 0 },
+      })
+      const read: string[] = []
+      const readNext = (): Promise<void> =>
+        withRuntime(options, async (runtime) => void read.push(await sh(runtime, `cat ${OLD}`)))
+      let said: unknown[] = []
+      const left = await leftBy(async () => void (said = await failStarts(volume, readNext)))
+      return [said, read, left]
+    },
+  },
+  {
     name: "a call that waits for such a volume is answered when the runtime ends",
     right: ["ECANCELED", {}],
     async got(place) {
@@ -186,7 +205,10 @@ export const endCases: readonly PageCase[] = [
         const name = `end-full-${isHidden}`
         const eyes = new Eyes()
         const runtime = createRuntime(
-          inVolume(name, { workers: { disk: fullDisk } }),
+          inVolume(name, {
+            workers: { disk: fullDisk },
+            filesystem: { shutdownTimeoutMs: IMPATIENT_MS },
+          }),
           undefined,
           eyes,
         )

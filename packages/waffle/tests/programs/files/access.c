@@ -1,6 +1,8 @@
 /* `access` and `open`: the answers for each mode, kind and place. */
 #define _GNU_SOURCE 1
 #include "files.h"
+#include <sys/eventfd.h>
+#include <sys/socket.h>
 
 static void arguments(void) {
   MUST(mkdir("dir", 0755) == 0);
@@ -84,6 +86,40 @@ static void links_themselves(void) {
   TRY(faccessat(AT_FDCWD, "dangling", F_OK, AT_SYMLINK_NOFOLLOW));
 }
 
+static void rights_of(const char *what, const char *path) {
+  char found[] = "---";
+  if (access(path, R_OK) == 0) found[0] = 'r';
+  if (access(path, W_OK) == 0) found[1] = 'w';
+  if (access(path, X_OK) == 0) found[2] = 'x';
+  printf("%s: %s\n", what, found);
+}
+static void rights_of_open(const char *what, int fd) {
+  char path[32];
+  MUST(fd >= 0);
+  snprintf(path, sizeof path, "/proc/self/fd/%d", fd);
+  rights_of(what, path);
+}
+/* What is made when somebody asks for it has a mode too. */
+static void computed(void) {
+  static const char *const paths[] = {"/proc", "/proc/uptime", "/proc/self", "/proc/self/stat", "/proc/self/comm",
+                                      "/dev/null", "/dev/zero", "/dev/full"};
+  for (int at = 0; at < 8; at++) rights_of(paths[at], paths[at]);
+}
+/* A file by the name of its descriptor has the rights of the file, and not those with which it is open. */
+static void open_files(void) {
+  int pipes[2], sockets[2];
+  put("locked", "x");
+  MUST(chmod("locked", 0400) == 0 && pipe(pipes) == 0);
+  MUST(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
+  rights_of_open("a file only to read", open("locked", O_RDONLY));
+  put("plain", "x");
+  rights_of_open("a file that is open only to read", open("plain", O_RDONLY));
+  rights_of_open("the end of a pipe to read", pipes[0]);
+  rights_of_open("the end of a pipe to write", pipes[1]);
+  rights_of_open("a socket", sockets[0]);
+  rights_of_open("an event", eventfd(0, 0));
+}
+
 /* Opening for writing, and emptying, with a mode that says no. */
 static void opening(void) {
   put("locked", "content");
@@ -152,5 +188,5 @@ static void made_as_folder(void) {
   stats("missing");
 }
 
-SCENES({"arguments", arguments}, {"modes", modes}, {"search", search}, {"links", links}, {"links-themselves", links_themselves}, {"opening", opening},
+SCENES({"arguments", arguments}, {"modes", modes}, {"search", search}, {"links", links}, {"links-themselves", links_themselves}, {"computed", computed}, {"open-files", open_files}, {"opening", opening},
        {"folders", folders}, {"made-as-folder", made_as_folder})

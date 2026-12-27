@@ -224,6 +224,8 @@ const [IDLE_MIB, IDLE_PAGES] = [12, 64] as const
 const [STAY, EARLY] = [2, 4] as const
 /** New ones go to the first room that is free, which belonged to the files behind those that stay. */
 const NEW_FILES = 3
+/** Less than the disk Worker waits before it sets room aside. That flushes too, until nothing waits any more. */
+const IDLE_MS = 500
 
 /**
  * Most files of a nearly full volume are deleted at once. Older commits still name their blocks, so the disk Worker makes
@@ -247,7 +249,7 @@ export async function idleFlushes(): Promise<void> {
     for (let i = made - EARLY; i > STAY; i--) told.remove(store, old(i))
     yield* saveAll()
     if (held.count <= disk.space.unused) throw new Error("enough blocks are free")
-    yield SECOND_MS
+    yield IDLE_MS
     if (held.count > disk.space.unused)
       fails(FixedCheck.SOON, "deleted blocks wait for a program", `${held.count} blocks`)
     for (let i = 1; i <= NEW_FILES; i++) {

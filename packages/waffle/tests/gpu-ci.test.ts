@@ -283,7 +283,7 @@ test("a report guard that never completes fails instead of passing as a rejectio
   } finally {
     await probe.removeScratch(root)
   }
-}, 30_000)
+})
 
 /** Package-relative paths of the relative imports reachable from `entry`, `entry` included. */
 function importClosure(entry: string): Set<string> {

@@ -19,7 +19,7 @@ export class Session {
   constructor(readonly files: PageFiles) {
     this.steps = new Steps(files)
     // Every save is part of a call that was let in, so one that runs when the runtime ends can still save what it has done.
-    this.saving = new Saving(files, { admit: (work) => work() })
+    this.saving = new Saving(files, { admitSaving: (work) => work() })
   }
 
   /** A call of the page. The end of the runtime waits for it. */

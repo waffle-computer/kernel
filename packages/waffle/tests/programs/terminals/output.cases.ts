@@ -1,8 +1,6 @@
 /** Writing to a terminal: room, the stop key, and calls that wait until output is written. The programs beside this say what they do, and what they print is what Linux prints. */
 import { type Case, lines } from "../case.ts"
 
-const DRAINS = "TCSADRAIN and TCSAFLUSH don't wait for a write that has begun"
-
 const cases: readonly Case[] = [
   {
     name: "an interrupted write returns exactly what came out",
@@ -93,7 +91,6 @@ const cases: readonly Case[] = [
       "another number: EINVAL",
       "status 0",
     ),
-    fails: { new: "tcflow does nothing" },
   },
   {
     name: "draining doesn't wait for whoever should read",
@@ -115,7 +112,6 @@ const cases: readonly Case[] = [
       "the writer all, each line with the old ones: 1, then it says ok, still the old ones: 0, input nothing",
       "status 0",
     ),
-    fails: { new: DRAINS },
   },
   {
     name: "TCSANOW doesn't wait for a write that has begun",
@@ -135,7 +131,6 @@ const cases: readonly Case[] = [
       "it says nothing, after signal 9 ok",
       "status 0",
     ),
-    fails: { new: DRAINS },
   },
   {
     name: "TCSADRAIN and TCSAFLUSH by the master wait for a write that has begun",
@@ -147,7 +142,6 @@ const cases: readonly Case[] = [
       "the writer all, each line with the old ones: 1, then it says ok, still the old ones: 0, input nothing",
       "status 0",
     ),
-    fails: { new: DRAINS },
   },
   {
     name: "two processes that wait with TCSADRAIN both go on",
@@ -205,6 +199,22 @@ const cases: readonly Case[] = [
       "opened again: echo 1, lines 0",
       "status 0",
     ),
+  },
+  {
+    name: "a key that sends a signal, when nobody reads what is printed",
+    script: "signal-key full; echo status $?",
+    out: lines(
+      'alone: ended by 2, the last bytes "^C"',
+      'behind a letter: ended by 2, the last bytes "^C"',
+      'behind a line: ended by 2, the last bytes "^C"',
+      'behind a quoted one: ended by 2, the last bytes "^C"',
+      "status 0",
+    ),
+  },
+  {
+    name: "the same with settings that throw nothing away",
+    script: "signal-key keeps; echo status $?",
+    out: lines("ended by 2", "status 0"),
   },
 ]
 export default cases

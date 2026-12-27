@@ -1,11 +1,16 @@
 /** Opens a volume for a system that is about to start. */
 import { Damaged, VolumeError } from "../../store/disk/damage.ts"
 import type { SharedDisk } from "../../store/disk/disk.ts"
+import { volumeId } from "../../store/disk/root.ts"
 import { openWithRetries } from "../../store/disk/volume.ts"
-import { type KernelLayout, newStat, ROOT_INO, SharedStore, StoreErrno } from "../core.ts"
-import { OPEN_DIRS } from "../late/start-names.ts"
+import { type KernelLayout, newStat, ROOT_INO, SharedStore, StoreErrno, USER } from "../core.ts"
+import { OPEN_DIRS, TEMPORARY } from "../late/start-names.ts"
+import type { FoundVolume } from "./disk-messages.ts"
 import type { ToldFile } from "./disk-progress.ts"
 import { STORE_OWNER } from "./disk-sleep.ts"
+
+/** What a start gives away of a saved volume. */
+export const EMPTIED = { name: TEMPORARY.path.slice(1), mode: TEMPORARY.mode, owner: USER }
 
 /**
  * Rejects with a `VolumeError` when the volume is damaged where a start of this page needs it, and with the device's own error when that
@@ -16,15 +21,21 @@ export async function mountVolume(
   at: KernelLayout,
   file: ToldFile,
   programs: readonly string[],
-  places = 0,
+  memoryPages?: number,
 ): Promise<SharedDisk> {
   const check = (disk: SharedDisk): void => lookAtNames(memory, at, disk, programs)
   try {
-    return await openWithRetries(memory, at, STORE_OWNER, file, places, check)
+    return await openWithRetries(memory, at, STORE_OWNER, file, memoryPages, check, EMPTIED)
   } catch (error) {
     throw error instanceof VolumeError && file.unread ? file.unread.error : error
   }
 }
+/** What the file had, without what the mount has changed. */
+export const foundIn = ({ volume }: SharedDisk): FoundVolume => ({
+  id: volumeId(volume.root.words),
+  latest: volume.latest,
+  isNew: volume.isNew,
+})
 /**
  * Looks for what a start looks for, in the same way, and for nothing else: it follows a link to a folder that is open to all, and
  * none that has a program's name. One name brings all others of its folder.

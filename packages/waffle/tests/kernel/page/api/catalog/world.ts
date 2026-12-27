@@ -1,14 +1,16 @@
 /** What the tests of installed programs share: a runtime with nothing in it, and packages whose loads they can count and hold. */
-import { FileType, newStat, ROOT_INO, type Files } from "../../../core.ts"
+import { FileType, Head, SharedLock } from "../../../core.ts"
 import { InterruptProfile } from "../../../../../core/interrupt-profile.ts"
 import {
   type PreparedReceipt,
   WAFFLIFY_REVISION,
 } from "../../../../../core/wasi/prepared-receipt.ts"
 import type { SystemImage } from "../../../../../kernel/late/system-image.ts"
+import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import type { ProgramPackage } from "../../../../../kernel/page/types/programs.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
-import { type Behaviour, makeRuntime } from "../fake-worker.ts"
+import type { Beside } from "../../beside.ts"
+import { type Behaviour, type FakeLanes, makeRuntime } from "../fake-worker.ts"
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
@@ -34,21 +36,29 @@ export async function receiptFor(bytes: Uint8Array): Promise<PreparedReceipt> {
 
 export class World {
   readonly runtime: Runtime
-  readonly files: Files
+  readonly files: PageFiles
+  readonly beside: Beside
   readonly image: SystemImage
   readonly placed: readonly (readonly [number, readonly string[]])[]
+  readonly remembered: readonly string[]
   readonly started: readonly string[]
+  readonly lanes: FakeLanes
   readonly compiled: readonly string[]
+  readonly sent: readonly number[]
   readonly loseWorkspace: () => void
   constructor(later: Readonly<Record<string, Behaviour>> = {}, options: RuntimeOptions = {}) {
     const made = makeRuntime({}, options, undefined, later)
-    const { runtime, files, image, placed, started, compiled } = made
+    const { runtime, files, beside, image, placed, started, compiled, sent, lanes } = made
     this.runtime = runtime
     this.files = files
+    this.beside = beside
     this.image = image
     this.placed = placed
+    this.remembered = made.remembered
     this.started = started
+    this.lanes = lanes
     this.compiled = compiled
+    this.sent = sent
     this.loseWorkspace = made.loseWorkspace
     worlds.push(this)
   }
@@ -60,12 +70,8 @@ export class World {
   /** Whether somebody could run this file. Nothing when there is none. */
   async mode(path: string): Promise<number | undefined> {
     await this.runtime.programs.ready
-    const stat = newStat()
-    const errno = await this.files.patient(() => {
-      this.files.actFor(0, 0)
-      return this.files.stat(ROOT_INO, path, false, stat)
-    })
-    return errno < 0 || stat.type !== FileType.FILE ? undefined : stat.mode & 0o7777
+    const seen = this.beside.root.stat(path, false)
+    return typeof seen === "number" || seen.type !== FileType.FILE ? undefined : seen.mode
   }
   async isRunnable(path: string): Promise<boolean> {
     return (((await this.mode(path)) ?? 0) & EXEC) !== 0
@@ -80,6 +86,30 @@ const worlds: World[] = []
 /** For the end of each test. */
 export async function endWorlds(): Promise<void> {
   for (const { runtime } of worlds.splice(0)) await runtime.dispose().catch(() => {})
+}
+
+/** Runs `then` right after the next look at the files that the page makes with patience. */
+export function afterNextLook(files: PageFiles, then: () => unknown): void {
+  const { patient } = files
+  files.patient = async (work) => {
+    files.patient = patient
+    const result = await patient.call(files, work)
+    await then()
+    return result
+  }
+}
+/** No Worker of the tests has this number. */
+const RIVAL = 7
+const CHANGE_MS = 20
+/** For a moment another Worker is in the middle of a change of names, as one that the system puts aside there. */
+export function changeNames({ w }: PageFiles): void {
+  const rival = new SharedLock(w, RIVAL)
+  if (!rival.tryTake()) throw new Error("the lock is taken")
+  Atomics.add(w, Head.NAMES, 1)
+  setTimeout(() => {
+    Atomics.add(w, Head.NAMES, 1)
+    rival.drop()
+  }, CHANGE_MS)
 }
 
 export const failureOf = (work: Promise<unknown>): Promise<unknown> =>
@@ -98,13 +128,14 @@ interface Behaving {
   readonly failures?: number
   readonly gate?: Promise<unknown>
   readonly bytes?: Uint8Array
+  readonly prepared?: PreparedReceipt
 }
 /** A package with one program, `tool`, that has two paths. */
 export class Tool {
   loads = 0
   disposals = 0
   readonly pkg: ProgramPackage
-  constructor({ failures = 0, gate, bytes = WASM }: Behaving = {}) {
+  constructor({ failures = 0, gate, bytes = WASM, prepared }: Behaving = {}) {
     const source = async (): Promise<Uint8Array> => {
       this.loads++
       if (this.loads <= failures) throw new Error("the source is not available")
@@ -112,7 +143,7 @@ export class Tool {
       return bytes
     }
     const dispose = async (): Promise<void> => void this.disposals++
-    const program = { path: "/usr/bin/tool", aliases: ["/bin/tool"], source }
+    const program = { path: "/usr/bin/tool", aliases: ["/bin/tool"], source, prepared }
     this.pkg = { name: "tool", programs: [program], dispose }
   }
 }

@@ -12,7 +12,7 @@ bun add @waffle-os/runtime
 
 ## Quick start (Vite)
 
-Enable the Waffle Vite plugin in `vite.config.ts` for automatic COOP/COEP/CORP headers and single-file WebKit-safe workers:
+Enable the Waffle Vite plugin in `vite.config.ts` for automatic COOP/COEP/CORP headers and Workers that need no copying:
 
 ```ts
 import { defineConfig } from "vite";
@@ -47,6 +47,8 @@ try {
 ```
 
 Keep the `prepared` receipt: without it, Waffle rejects the released file with `ENOEXEC`.
+
+Without Vite, [build the runtime's Workers into a folder](https://github.com/waffle-computer/kernel/blob/main/docs/guides/bundlers.md#without-vite) and name it with `createRuntime({ files: "./runtime/" })`.
 
 ## Entry points
 

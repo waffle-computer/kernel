@@ -1,13 +1,11 @@
 import { fileURLToPath } from "node:url"
 import { YAML } from "bun"
-import { expect, setDefaultTimeout, test } from "bun:test"
+import { expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { spawnSync } from "node:child_process"
-import { CHILD_LIMIT_MS, SUBPROCESS_TEST_MS, testCap } from "./subprocess-caps.ts"
-
-setDefaultTimeout(SUBPROCESS_TEST_MS)
+import { CHILD_LIMIT_MS, testCap } from "./subprocess-caps.ts"
 
 const workflow = readFileSync(new URL("../../../.github/workflows/ci.yml", import.meta.url), "utf8")
 const archiveAction = "./.github/actions/ubuntu-main-archive"

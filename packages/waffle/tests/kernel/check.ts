@@ -5,7 +5,10 @@ import { pathToFileURL } from "node:url"
 import { programCopySuffixes } from "../../../../tools/program-pack.ts"
 import { loadWafflifyCompanion } from "../../interrupt/wafflify.ts"
 import {
+  type Around,
   type BellOf,
+  type CoreModules,
+  RustCore,
   SharedStore,
   auditFiles,
   Files,
@@ -13,6 +16,8 @@ import {
   type KernelLayout,
   kernelLayout,
   newMemory,
+  newStat,
+  ROOT_INO,
   wordsOf,
 } from "./core.ts"
 import { coreNamed, Core, modulesFor } from "./core/builds.ts"
@@ -41,18 +46,24 @@ import { VFORK_CASES } from "./cases/vfork-cases.ts"
 /** A disk may be slow, and that is no hang. */
 const HANG_MS = 60_000
 type Options = Partial<
-  HostOptions &
+  Omit<HostOptions, "core"> &
     Pick<Admission, "away"> & {
       readonly bell: BellOf
       /** How many pages of 4 KiB the files may take. */
       readonly pages: number
       /** How many files there may be, because none can leave the memory without a disk. */
       readonly fileRows: number
+      /** These programs have an adapter, so this Worker gives them to the one of `bell`. */
+      readonly lanes: readonly string[]
       /** With the disk of `LAB_DISK`, whatever that says. */
       readonly disk: boolean
+      /** Its number. The first Worker has 0. */
+      readonly worker: number
       /** A Worker that differs from the real one, or its files. */
       readonly Host: typeof SuspendHost
       readonly Files: typeof Files
+      /** A core that differs from the real one. */
+      readonly coreOf: (modules: CoreModules, around: Around) => RustCore
       /** A file of copies for `fork` of a program that the build has packed. */
       readonly copiesOf: (module: WebAssembly.Module, file: number) => Promise<Buffer>
     }
@@ -93,6 +104,13 @@ const chosen = (name: string): number | undefined =>
 async function openInMemory(memory: SharedArrayBuffer, at: KernelLayout): Promise<void> {
   SharedStore.format(memory, at, false)
 }
+/** From now on the program at `path` has the adapter with this number. */
+export function adapt(files: Files, { adapted }: SystemImage, path: string, adapter = 1): void {
+  const stat = newStat()
+  files.actFor(0, 0)
+  if (files.stat(ROOT_INO, path, true, stat) < 0 || !adapted.add(stat, adapter))
+    throw new Error(path)
+}
 /** The same with these programs only. `fileOf` names the file of each, or is what would be in it. Its copies for `fork` are beside the file. With `LAB_DISK` there is a disk, which forgets as much as it can all the time. */
 export async function bootWith(
   rows: readonly ProgramRow[],
@@ -112,6 +130,11 @@ export async function bootWith(
   }
   return bootImage(new SystemImage(await loadImage(rows, load)), trace, { copiesOf, ...more })
 }
+/** A core of the build that `LAB_CORE` names. */
+export const usualCore = (modules: CoreModules, around: Around): RustCore => {
+  const isChecked = coreNamed(process.env.LAB_CORE) === Core.CHECKED
+  return new (isChecked ? CheckedCore : RustCore)(modules, around)
+}
 const noCopies = (): Promise<Buffer> => Promise.reject(new Error("the copies have no place"))
 export async function bootImage(
   image: SystemImage,
@@ -121,10 +144,13 @@ export async function bootImage(
     bell,
     pages,
     fileRows,
+    lanes = [],
     disk = Boolean(process.env.LAB_DISK),
+    worker = 0,
     Host = SuspendHost,
     Files: OwnFiles = Files,
     copiesOf = noCopies,
+    coreOf = usualCore,
     ...more
   }: Options = {},
 ): Promise<SuspendHost> {
@@ -138,21 +164,20 @@ export async function bootImage(
   const core = await modulesFor(version, coreFile, at)
   const memory = core ? wordsOf(core) : newMemory(at)
   await openStore(memory, at)
-  const files = new OwnFiles(memory, at, 1)
+  const files = new OwnFiles(memory, at, worker + 1)
   await installImage(files, image)
+  for (const { name, paths } of image.entries)
+    if (lanes.includes(name)) for (const path of paths) adapt(files, image, path)
   const synthesize = await loadWafflifyCompanion(pathToFileURL(WAFFLIFY))
   const admitter = async (): Promise<Admit> => admit
   addFeatures()
-  const host = new Host(new Kernel(memory, at, 0, bell), files, image, {
+  const host = new Host(new Kernel(memory, at, worker, bell), files, image, {
     spread: Spread.NONE,
     trace,
     askTurn: (turn) => void setImmediate(turn),
-    core,
-    ...(version === Core.CHECKED && {
-      coreOf: (modules, around) => new CheckedCore(modules, around),
-    }),
+    core: core && ((around) => coreOf(core, around)),
     compile: (id, source, checked, signal) =>
-      compile(id, source, { admitter, away, outside: core !== undefined }, checked, signal),
+      compile(id, source, { admitter, away }, checked, signal),
     companion: async ({ module, bytes }, file) => {
       const built = isPackedModule(module) && (forkInside(module) ?? (await copiesOf(module, file)))
       const copies = built || companionOf(bytes(), (from) => synthesize(from).bytes)

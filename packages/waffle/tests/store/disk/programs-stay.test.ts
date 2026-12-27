@@ -1,94 +1,85 @@
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import {
-  Files,
-  kernelLayout,
   loseDisk,
-  newMemory,
   newStat,
   OpenFlag,
-  ROOT_INO,
   SOURCE_WORDS,
   StoreErrno as Errno,
 } from "../../kernel/core.ts"
-import { installNow, SystemImage } from "../../../kernel/late/system-image.ts"
-import type { SharedDisk } from "../../../store/disk/disk.ts"
-import { openVolume } from "../../../store/disk/volume.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+import { Making } from "../../../kernel/core/making.ts"
+import { imageFile } from "../elsewhere.ts"
 import { MemoryFile } from "../memory-file.ts"
+import { beside, type Mounted, mounted, type Sizes } from "../mounted.ts"
+import type { Programs } from "../programs.ts"
+
+await chooseForFile(afterAll)
 
 /** Commands start also when the disk is gone: the names of the system's programs don't leave memory with those of other files. */
 
-const DISK = 9
-/** The page's tables have 4,096 rows. Names begin to leave when fewer than 512 are free. */
-const AT = kernelLayout()
+/** As many rows as a page has. Names begin to leave when fewer than 512 are free. */
+const SIZES: Sizes = { inodes: 4096, pages: 256 }
 const FOLDERS = 40
 const IN_EACH = 100
 const PROGRAMS = Array.from({ length: 120 }, (_, i) => `/usr/bin/program${i}`)
-const IMAGE = new SystemImage({
-  entries: PROGRAMS.map((path, i) => ({
-    name: `program${i}`,
-    source: new Int32Array(SOURCE_WORDS).fill(i + 1),
-    paths: i === 0 ? [path, "/bin/sh"] : [path],
-    at: i,
-    size: 1,
-  })),
-  bytes: new SharedArrayBuffer(PROGRAMS.length),
-})
+const SHELL = "/bin/sh"
 
-interface Tab {
-  readonly files: Files
-  readonly disk: SharedDisk
+const sourceNumber = (i: number): Int32Array => new Int32Array(SOURCE_WORDS).fill(i + 1)
+
+/** The volume as a new page has it, with its programs. */
+function opened(file: MemoryFile): Mounted {
+  const tab = mounted(file, SIZES)
+  const folders = ["/bin", "/usr/bin"].map((path) => ({ kind: Making.DIRECTORY, path }) as const)
+  expect(tab.store.make(...folders)).toBe(0)
+  for (const [i, path] of PROGRAMS.entries())
+    expect(imageFile(tab.store, path, sourceNumber(i), 1)).toBe(0)
+  // Another name of the first one is a file of its own.
+  expect(imageFile(tab.store, SHELL, sourceNumber(0), 1)).toBe(0)
+  return tab
 }
-/** The volume as a new page has it, with the disk Worker's part in the same thread. */
-function opened(file: MemoryFile): Tab {
-  const memory = newMemory(AT)
-  const disk = openVolume(memory, AT, DISK, file)
-  const files = new Files(memory, AT, 1)
-  files.loader = disk.loader
-  files.onSync = () => disk.commit()
-  installNow(files, IMAGE)
-  return { files, disk }
-}
-function put(files: Files, path: string): void {
-  const h = files.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+function put(store: Programs, path: string): void {
+  const h = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
   expect([path, h > 0]).toEqual([path, true])
-  files.close(h)
+  store.close(h)
 }
 /** More files than the tables have rows, saved a folder at a time. */
-function putMany(files: Files, name: string): void {
+function putMany(store: Programs, name: string): void {
   for (let d = 0; d < FOLDERS; d++) {
-    expect(files.makeDirs(`/work/${name}${d}`)).toBe(0)
-    for (let i = 0; i < IN_EACH; i++) put(files, `/work/${name}${d}/${i}`)
-    expect(files.sync()).toBe(0)
+    expect(store.mkdir(`/work/${name}${d}`, 0o755)).toBe(0)
+    for (let i = 0; i < IN_EACH; i++) put(store, `/work/${name}${d}/${i}`)
+    expect(store.sync()).toBe(0)
   }
 }
-const lookFor = (files: Files, path: string): number => files.stat(ROOT_INO, path, true, newStat())
+const lookFor = (store: Programs, path: string): number => store.stat(path, true, newStat())
 /** What another Worker finds once the disk Worker is gone. */
-function afterLoss({ files }: Tab): Files {
-  loseDisk(files.w, AT, DISK)
-  return new Files(files.w.buffer as SharedArrayBuffer, AT, 2)
+function afterLoss({ store, disk }: Mounted): Programs {
+  loseDisk(store.w, store.at, disk.lock.owner)
+  return beside(store)
 }
 
 test("commands are found when the disk is gone, however many other names there were", () => {
   const file = new MemoryFile()
   for (const name of ["first", "second"]) {
     const tab = opened(file)
-    putMany(tab.files, name)
+    tab.store.mkdir("/work", 0o755)
+    putMany(tab.store, name)
     expect(tab.disk.names.evicted).toBeGreaterThan(0)
-    const files = afterLoss(tab)
-    const missing = PROGRAMS.concat("/bin/sh").filter((path) => lookFor(files, path) !== 0)
+    const other = afterLoss(tab)
+    const missing = PROGRAMS.concat(SHELL).filter((path) => lookFor(other, path) !== 0)
     expect(missing).toEqual([])
     // Only the disk had these.
-    expect(lookFor(files, `/work/${name}0/1`)).toBe(-Errno.IO)
+    expect(lookFor(other, `/work/${name}0/1`)).toBe(-Errno.IO)
   }
 })
 
 test("a folder with programs and very many other files leaves room for all the others", () => {
-  const { files, disk } = opened(new MemoryFile())
-  for (let i = 0; i < 1500; i++) put(files, `/usr/bin/other${i}`)
-  putMany(files, "folder")
+  const { store, disk } = opened(new MemoryFile())
+  expect(store.mkdir("/work", 0o755)).toBe(0)
+  for (let i = 0; i < 1500; i++) put(store, `/usr/bin/other${i}`)
+  putMany(store, "folder")
   expect(disk.names.evicted).toBeGreaterThan(0)
-  for (let i = 0; i < 2500; i++) put(files, `/work/${i}`)
-  expect(files.sync()).toBe(0)
+  for (let i = 0; i < 2500; i++) put(store, `/work/${i}`)
+  expect(store.sync()).toBe(0)
   for (const path of ["/usr/bin/other1499", "/work/2499", "/work/folder0/0"].concat(PROGRAMS))
-    expect([path, lookFor(files, path)]).toEqual([path, 0])
+    expect([path, lookFor(store, path)]).toEqual([path, 0])
 })

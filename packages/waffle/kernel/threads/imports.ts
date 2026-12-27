@@ -25,7 +25,6 @@ import { type CombinedCalls, type Room, RoomKind, WaitResult, type Task } from "
 /** The program stops with a trap, as the engine's own instruction would. */
 const TRAP = -1
 const STATFS_BYTES = 88
-const U64_BYTES = 8
 const FOLLOW = 1
 /** `struct statfs`. */
 enum Statfs {
@@ -109,13 +108,14 @@ export function threadImports(
     )
     return 0
   }
-  const room: Room = {
+  const room: Required<Room> = {
     kind: RoomKind.MEMORY,
     blocks: 0,
     free: 0,
     available: 0,
     files: 0,
     freeFiles: 0,
+    flags: 0,
   }
   function statfs(
     dir: number,
@@ -129,6 +129,7 @@ export function threadImports(
     out >>>= 0
     const path = guest.path(ptr, len)
     if (path === undefined || !guest.holds(out, bytes)) return EFAULT
+    room.flags = 0
     const missing = calls.room(seat.proc, dir, path, (flags & FOLLOW) !== 0, room)
     if (missing === BLOCK) return BLOCK
     return missing < 0 ? -missing : writeRoom(out)
@@ -137,6 +138,7 @@ export function threadImports(
     if (bytes !== STATFS_BYTES) return EINVAL
     out >>>= 0
     if (!guest.holds(out, bytes)) return EFAULT
+    room.flags = 0
     const missing = calls.roomOf(seat.proc, fd, room)
     return missing < 0 ? -missing : writeRoom(out)
   }
@@ -152,7 +154,7 @@ export function threadImports(
     writeU64(view, out + Statfs.FREE_FILES, room.freeFiles)
     view.setUint32(out + Statfs.NAME_LENGTH, 255, true)
     view.setUint32(out + Statfs.FRAGMENT, BLOCK_SIZE, true)
-    view.setUint32(out + Statfs.FLAGS, STATFS_VALID, true)
+    view.setUint32(out + Statfs.FLAGS, STATFS_VALID | room.flags, true)
     return 0
   }
   const signalling: BlockingImport = {
@@ -173,11 +175,6 @@ export function threadImports(
     ),
     "runtime_proc.thread_kill": () => placement.blocking(seat, signalling),
     "runtime_proc.setsid": plain(() => calls.setsid(seat.proc)),
-    "runtime_proc.children_cpu_time": plain((out: number) => {
-      if (!guest.holds(out >>> 0, U64_BYTES)) return EFAULT
-      writeNs(guest.view, out >>> 0, calls.childrenTime(seat.proc))
-      return 0
-    }),
     "wasi_snapshot_preview1.clock_time_get": plain(clock, "iIi"),
     "runtime_fs.path_statfs": plain(statfs, "iiiiii", GOES_ON),
     "runtime_fs.fd_statfs": plain(fstatfs),

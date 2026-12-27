@@ -17,9 +17,9 @@ const LAST = [
   { way: "becomes-another", about: "runs another program" },
 ] as const
 const TIMES = 20
-/** By its path, because a program that looks for the next one in `PATH` makes calls before the one that counts. */
+/** By its path, because a program that looks for the next one in `PATH` makes calls before the one that counts. One that fails is the last. */
 const often = (way: string): string =>
-  `late=$(command -v late); for i in $(seq ${TIMES}); do $late ${way}; done | sort | uniq -c | tr -s ' '`
+  `late=$(command -v late); for i in $(seq ${TIMES}); do $late ${way} || break; done | sort | uniq -c | tr -s ' '`
 
 const cases: readonly Case[] = WAYS.map(({ way, about }): Case => ({
   name: `a signal has come for a thread that ${about}`,

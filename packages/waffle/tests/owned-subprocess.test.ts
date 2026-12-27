@@ -78,35 +78,30 @@ test.skipIf(!linux)(
     expect(running(stalled)).toEqual([])
     expect(Date.now() - started).toBeLessThan(OWNED_CLEANUP_MS + 1500)
   },
-  30_000,
 )
 
-test.skipIf(!linux)(
-  "a hung formatter stops at the generator's deadline",
-  async () => {
-    const fake = mkdtempSync(join(tmpdir(), "owned-formatter-"))
-    const hung = marker()
-    writeFileSync(join(fake, "bun"), `#!/bin/sh\nexec sleep ${hung}\n`)
-    chmodSync(join(fake, "bun"), 0o755)
-    // Long enough for the schema work before the first formatter launch, even on a loaded host.
-    const budget = probeBudget("hung formatter", 4000)
-    try {
-      const started = Date.now()
-      const generated = budget.operation(4000, (signal) =>
-        generate(packageRoot, true, {
-          signal,
-          env: { ...process.env, PATH: `${fake}:${process.env.PATH}` },
-        }),
-      )
-      await expect(generated).rejects.toThrow("oxfmt stopped")
-      expect(running(hung)).toEqual([])
-      expect(Date.now() - started).toBeLessThan(OWNED_CLEANUP_MS + 4000)
-    } finally {
-      await budget.removeScratch(fake)
-    }
-  },
-  30_000,
-)
+test.skipIf(!linux)("a hung formatter stops at the generator's deadline", async () => {
+  const fake = mkdtempSync(join(tmpdir(), "owned-formatter-"))
+  const hung = marker()
+  writeFileSync(join(fake, "bun"), `#!/bin/sh\nexec sleep ${hung}\n`)
+  chmodSync(join(fake, "bun"), 0o755)
+  // Long enough for the schema work before the first formatter launch, even on a loaded host.
+  const budget = probeBudget("hung formatter", 4000)
+  try {
+    const started = Date.now()
+    const generated = budget.operation(4000, (signal) =>
+      generate(packageRoot, true, {
+        signal,
+        env: { ...process.env, PATH: `${fake}:${process.env.PATH}` },
+      }),
+    )
+    await expect(generated).rejects.toThrow("oxfmt stopped")
+    expect(running(hung)).toEqual([])
+    expect(Date.now() - started).toBeLessThan(OWNED_CLEANUP_MS + 4000)
+  } finally {
+    await budget.removeScratch(fake)
+  }
+})
 
 test.skipIf(!linux)(
   "a compiler's hung linker child is retired, even in its own session",
@@ -122,7 +117,6 @@ test.skipIf(!linux)(
     expect(running(linker)).toEqual([])
     expect(running(escaped)).toEqual([])
   },
-  30_000,
 )
 
 test.skipIf(!linux)(
@@ -153,32 +147,27 @@ test.skipIf(!linux)(
       await budget.removeScratch(scratch)
     }
   },
-  30_000,
 )
 
-test.skipIf(!linux)(
-  "serial hangs cost one limit, not one per case",
-  async () => {
-    const file = new SubprocessBudget("serial discovery", 12_000)
-    const started = Date.now()
-    const outcomes: string[] = []
-    for (const location of ["plain", "space", "percent", "unicode"]) {
-      const hung = marker()
-      try {
-        await file.child(location, OWNED_CLEANUP_MS + 2000).run(["sleep", hung], { limitMs: 1500 })
-        outcomes.push("finished")
-      } catch (error) {
-        const message = (error as Error).message
-        if (message.includes("did not complete")) outcomes.push("timed out")
-        else outcomes.push(message.includes("budget spent") ? "skipped" : "failed")
-      }
-      expect(running(hung)).toEqual([])
+test.skipIf(!linux)("serial hangs cost one limit, not one per case", async () => {
+  const file = new SubprocessBudget("serial discovery", 12_000)
+  const started = Date.now()
+  const outcomes: string[] = []
+  for (const location of ["plain", "space", "percent", "unicode"]) {
+    const hung = marker()
+    try {
+      await file.child(location, OWNED_CLEANUP_MS + 2000).run(["sleep", hung], { limitMs: 1500 })
+      outcomes.push("finished")
+    } catch (error) {
+      const message = (error as Error).message
+      if (message.includes("did not complete")) outcomes.push("timed out")
+      else outcomes.push(message.includes("budget spent") ? "skipped" : "failed")
     }
-    expect(outcomes).toEqual(["timed out", "skipped", "skipped", "skipped"])
-    expect(Date.now() - started).toBeLessThan(1500 + OWNED_CLEANUP_MS)
-  },
-  30_000,
-)
+    expect(running(hung)).toEqual([])
+  }
+  expect(outcomes).toEqual(["timed out", "skipped", "skipped", "skipped"])
+  expect(Date.now() - started).toBeLessThan(1500 + OWNED_CLEANUP_MS)
+})
 
 test("a stopped command's leader receives one TERM, not one per way it is reached", async () => {
   const scratch = mkdtempSync(join(tmpdir(), "owned-one-term-"))
@@ -265,7 +254,6 @@ test.skipIf(!linux)(
     expect(running(hung)).toEqual([])
     rmSync(scratch, { recursive: true })
   },
-  30_000,
 )
 
 /** pid → [ppid, pgid] for every process, from `/proc/<pid>/stat`. */
@@ -370,7 +358,7 @@ test("a finished operation never spends the budget; an overrunning one does", as
   )
   await expect(overrun).rejects.toThrow("operation did not complete")
   expect(() => budget.start(["true"], { limitMs: 10_000 })).toThrow("budget spent")
-}, 30_000)
+})
 
 test("a finished command leaves no timer behind", async () => {
   // Count every timer and sleep the helper arms that has neither fired nor been cleared.
@@ -450,7 +438,6 @@ test.skipIf(!linux)(
       await budget.removeScratch(ready)
     }
   },
-  30_000,
 )
 
 test("a failed output read rejects the result without an unhandled rejection", async () => {
