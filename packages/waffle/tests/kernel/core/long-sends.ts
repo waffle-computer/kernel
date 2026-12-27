@@ -90,7 +90,9 @@ function losesIn(pair: Pair, act: () => void): void {
   try {
     whileCopying(
       () => begins(pair, LONG),
-      () => {
+      (copy) => {
+        // Somebody else may write long meanwhile.
+        if (copy > 1) return
         act()
         throw new Lost()
       },
