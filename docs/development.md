@@ -183,10 +183,11 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
   rest, or the shell throws away what is there. The page looks by itself only every two seconds here, so the
   rules notice when nobody tells it of the room, apart from the known fault below. Another list lets the time
   of a `read` run out, also while keys come one by one, or are not for it yet, or when it finds them only as
-  it goes on. There somebody also stands still while they wake the reader for another reason, so whoever has
-  the next key finds nobody waiting. Or they end before they have woken it, and the page has to do that, in
-  some orders just after it has buried another Worker. In the last one the page shuts the terminal while the
-  shell has the lock and is about to throw something away, also when the last key stops the output.
+  it goes on, or just after it has taken others. There somebody also stands still while they wake the reader
+  for another reason, so whoever has the next key finds nobody waiting. Or they end before they have woken it,
+  and the page has to do that, in some orders just after it has buried another Worker. In the last one the
+  page shuts the terminal while the shell has the lock and is about to throw something away, also when the
+  last key stops the output.
 
 Some things do not happen in these suites yet:
 
