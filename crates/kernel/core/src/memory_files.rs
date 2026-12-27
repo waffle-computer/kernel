@@ -8,6 +8,7 @@ use crate::inodes::{Times, no_room};
 use crate::path::Who;
 use crate::shares::{count_rows, may_have};
 use abi::layout::{Errno, FileType, MemoryObjectKind, access, mode_flag, open_flag, store};
+use abi::layout::{memfd::*, region};
 use abi::{Answer, Refusal};
 use ground::bytes::Bytes;
 use ground::edit::{Edit, edit};
@@ -25,11 +26,6 @@ pub mod seals;
 
 /// No mount point or per-mount limit. Pages count against the shared tmpfs limit.
 pub const ANONYMOUS: i32 = store::MAX_VOLUMES;
-const CLOEXEC: u32 = 1;
-const ALLOW_SEALING: u32 = 2;
-const HUGETLB: u32 = 4;
-const NOEXEC_SEAL: u32 = 8;
-const EXEC: u32 = 16;
 const KNOWN: u32 = CLOEXEC | ALLOW_SEALING | HUGETLB | NOEXEC_SEAL | EXEC;
 
 #[inline(always)]
@@ -49,7 +45,7 @@ pub extern "C" fn memfd_create(caller: u32, bytes: u32, flags: u32) -> Answer {
     let ms = host::now(&outside);
     if flags & !KNOWN != 0
         || flags & (EXEC | NOEXEC_SEAL) == EXEC | NOEXEC_SEAL
-        || bytes > abi::MEMFD_NAME_MAX
+        || bytes > region::MEMFD_NAME_MAX as u32
     {
         return Refusal::from(Errno::EINVAL).into();
     }
@@ -140,7 +136,7 @@ pub fn say_name(quiet: Quiet, inode: InodeId, text: Text) -> bool {
     };
     ground::say!(text, "/memfd:");
     let mut next = Some(first);
-    for _ in 0..pieces(abi::MEMFD_NAME_MAX + 1) {
+    for _ in 0..pieces(region::MEMFD_NAME_MAX as u32 + 1) {
         let Some(id) = next else { break };
         let piece = id.piece();
         let bytes = piece.bytes();

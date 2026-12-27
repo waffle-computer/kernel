@@ -1,10 +1,10 @@
 /** Memory with a name (`shm_open`), which is a file in `/dev/shm`. */
 import { type Case, lines } from "../case.ts"
-import { notYet } from "./not-yet.ts"
 
 const cases: readonly Case[] = [
   {
     name: "shm_open: its flags",
+    fails: { typescript: "/dev/shm is missing" },
     script: "named flags; echo status $?",
     out: lines(
       "one that is not there: ENOENT",
@@ -19,6 +19,7 @@ const cases: readonly Case[] = [
   },
   {
     name: "shm_open: names",
+    fails: { typescript: "/dev/shm is missing" },
     script: "named names; echo status $?",
     out: lines(
       "256 bytes: ENAMETOOLONG",
@@ -31,6 +32,7 @@ const cases: readonly Case[] = [
   },
   {
     name: "shm_open: a new one with the name of one that is still mapped",
+    fails: { new: "shared mappings are missing" },
     script: "named removed; echo status $?",
     out: lines(
       "the name is gone: ENOENT",
@@ -41,6 +43,7 @@ const cases: readonly Case[] = [
   },
   {
     name: "shm_open: permissions",
+    fails: { typescript: "/dev/shm is missing" },
     script: "named may; echo status $?",
     out: lines(
       "mode 644, mine: 1",
@@ -50,4 +53,4 @@ const cases: readonly Case[] = [
     ),
   },
 ]
-export default cases.map(notYet)
+export default cases

@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all that the page, its Workers and the core have to agree about. Each of them has to say the same one.
-pub const VERSION: i32 = -1300643323;
+pub const VERSION: i32 = 61296687;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -199,6 +199,13 @@ crate::numbered! { MemoryObjectKind
     Free = 0,
     File = 1,
     Part = 2,
+}
+pub mod memfd {
+    pub const CLOEXEC: u32 = 1;
+    pub const ALLOW_SEALING: u32 = 2;
+    pub const HUGETLB: u32 = 4;
+    pub const NOEXEC_SEAL: u32 = 8;
+    pub const EXEC: u32 = 16;
 }
 pub mod memory_object {
     pub const KIND: u32 = 0;
@@ -1405,6 +1412,7 @@ pub mod region {
     pub const MAX_PROCESS_TIMERS: i32 = 128;
     pub const MAX_QUEUED_SIGNALS: i32 = 512;
     pub const MAX_SEMAPHORES: i32 = 256;
+    pub const MEMFD_NAME_MAX: i32 = 249;
     pub const MEMORY_MAP_BASE: i32 = 378656;
     pub const MEMORY_MAP_WORDS: i32 = 16;
     pub const MEMORY_OBJECT_BASE: i32 = 362272;

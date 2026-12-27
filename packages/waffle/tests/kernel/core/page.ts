@@ -924,6 +924,24 @@ async function emptyWhileSomebodySwaps(
 const cases: Readonly<Record<string, Case>> = {
   ...PAGE_SOCKET_CASES,
   ...PAGE_PIPE_CASES,
+  async "a page memfd starts at zero and only permits reads"(f) {
+    const { world } = new Hand(false)
+    const page = pageOf(world, PAGE_ITSELF)
+    const { core, files } = page
+    const step = async (work: () => number): Promise<number> => work()
+    const bytes = new Uint8Array(BYTES_AT_ONCE + 3).fill(7)
+    const name = new TextEncoder().encode("transfer")
+    const fd = await files.createMemfd(bytes, name, step)
+    f.isTrue("created", fd >= 0)
+    f.equal("read from zero", page.read(fd), BYTES_AT_ONCE)
+    f.equal("first byte", core.bytes[core.data], bytes[0])
+    f.equal("tail", page.read(fd), 3)
+    f.equal("write", page.write(fd, 1), -Errno.BADF)
+    const errno = core.make(PAGE_ITSELF, ({ runtime_fs }) => runtime_fs.fd_get_seals(fd, core.answer))
+    f.equal("get seals", errno, 0)
+    f.equal("seal, shrink, grow and write", core.view.getUint32(core.answer, true), 15)
+    f.equal("close", page.close(fd), 0)
+  },
   "stat says the same to the page as to a program"(f) {
     const { world } = new Hand(false)
     world.root.mkfifo(NAMED_PIPE, 0o644)

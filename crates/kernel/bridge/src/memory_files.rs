@@ -3,8 +3,9 @@ use crate::program::Span;
 use crate::turns::{Call, Done, caller, finish, turns};
 use crate::waits::{Handled, Tried, Tries};
 use crate::{errno_of, once_free};
+use abi::Failure;
+use abi::layout::region;
 use abi::layout::{Errno, step};
-use abi::{Failure, MEMFD_NAME_MAX};
 
 mod kernel {
     use abi::{Answer, Reply};
@@ -36,7 +37,7 @@ fn tell(out: u32, call: impl FnMut() -> abi::Answer) -> Result<(), Failure> {
 #[unsafe(export_name = "runtime_fs.memfd_create")]
 pub extern "C" fn memfd_create(name: u32, bytes: u32, flags: u32, out: u32) -> Done {
     turns(bytes);
-    let result = if bytes > MEMFD_NAME_MAX {
+    let result = if bytes > region::MEMFD_NAME_MAX as u32 {
         Err(Errno::EINVAL.into())
     } else if let Some(name) = Span::of(name, bytes) {
         tell(out, || {

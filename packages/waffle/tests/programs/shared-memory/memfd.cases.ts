@@ -1,10 +1,10 @@
 /** Files in memory without a name (`memfd_create`). */
 import { type Case, lines } from "../case.ts"
-import { notYet } from "./not-yet.ts"
 
 const cases: readonly Case[] = [
   {
     name: "memfd: names, short and long, and how they look in /proc",
+    fails: { typescript: "memfd_create is missing" },
     script: "memfd name; echo status $?",
     out: lines(
       "250 bytes: EINVAL",
@@ -19,6 +19,7 @@ const cases: readonly Case[] = [
   },
   {
     name: "memfd: its flags",
+    fails: { typescript: "memfd_create is missing" },
     script: "memfd flags; echo status $?",
     out: lines(
       "without a flag it stays after exec: 1",
@@ -30,6 +31,7 @@ const cases: readonly Case[] = [
   },
   {
     name: "memfd: a new one is empty, and has no name",
+    fails: { typescript: "memfd_create is missing" },
     script: "memfd fresh; echo status $?",
     out: lines(
       "a regular file: 1, bytes: 0, names: 0",
@@ -42,6 +44,7 @@ const cases: readonly Case[] = [
   },
   {
     name: "memfd: opened once more through /proc",
+    fails: { typescript: "memfd_create is missing" },
     script: "memfd again; echo status $?",
     out: lines(
       "a position of its own: 0",
@@ -54,6 +57,7 @@ const cases: readonly Case[] = [
   },
   {
     name: "memfd: a child has the same one",
+    fails: { typescript: "memfd_create is missing" },
     script: "memfd inherited; echo status $?",
     out: lines(
       "one position for both: 12",
@@ -64,13 +68,15 @@ const cases: readonly Case[] = [
   },
   {
     name: "memfd: the next program has it, unless MFD_CLOEXEC",
+    fails: { typescript: "memfd_create is missing" },
     script: "memfd executed; echo status $?",
     out: lines("the one that stays: here", "the one with MFD_CLOEXEC: EBADF", "status 0"),
   },
   {
     name: "memfd: three hundred at once",
+    fails: { typescript: "memfd_create is missing" },
     script: "memfd many; echo status $?",
     out: lines("300 at the same time, 0 of them wrong", "status 0"),
   },
 ]
-export default cases.map(notYet)
+export default cases

@@ -81,3 +81,13 @@ export enum MemoryMap {
   Brought = 10,
   WORDS = MEMORY_MAP_WORDS,
 }
+
+/** Linux leaves six bytes of the name for the memfd prefix. */
+export const MEMFD_NAME_MAX = 249
+export const Memfd = {
+  CLOEXEC: 1,
+  ALLOW_SEALING: 2,
+  HUGETLB: 4,
+  NOEXEC_SEAL: 8,
+  EXEC: 16,
+} as const

@@ -269,6 +269,7 @@ const processes: readonly Numbers[] = [
   fields("worker", kernel.W),
   fields("memory", kernel.M),
   states("MemoryObjectKind", regions.MemoryObjectKind),
+  unsigned("memfd", regions.Memfd),
   fields("memory_object", regions.MemoryObject),
   fields("memory_part", regions.MemoryPart),
   fields("memory_map", regions.MemoryMap),

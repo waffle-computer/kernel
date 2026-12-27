@@ -9,6 +9,7 @@ import type { Filling } from "../core-ts/combined/unfinished.ts"
 import { AREA } from "./area.ts"
 import type { Contents } from "./host-calls.ts"
 import { type Beside, FROM_ROOT, PAGE_ITSELF, type PageCalls, type PageCore } from "./page.ts"
+import { Memfd, MEMFD_NAME_MAX } from "./regions.ts"
 import { ActsAs, PageErrno } from "./shared-numbers.ts"
 import { VolumesInRust } from "./volumes-in-rust.ts"
 
@@ -109,6 +110,44 @@ export class FilesInRust {
     this.opened.set(handle, fd)
     return handle
   }
+  /**
+   * Gives the page a sealed read-only descriptor at offset zero. The caller owns the
+   * bytes until this finishes and supplies the same retry loop as PageFiles.patient.
+   * Each step can be repeated without opening another descriptor or moving the offset.
+   */
+  async createMemfd(
+    bytes: Uint8Array,
+    name: Uint8Array,
+    step: (work: () => number) => Promise<number>,
+  ): Promise<number> {
+    const { core, slot } = this
+    if (name.length > MEMFD_NAME_MAX) return -Errno.INVAL
+    const fd = await step(() => {
+      core.bytes.set(name, core.path)
+      return this.counted(AS_ITSELF, ({ runtime_fs }) =>
+        runtime_fs.memfd_create(core.path, name.length, Memfd.ALLOW_SEALING, core.answer),
+      ) ?? -Errno.NOSYS
+    })
+    if (fd < 0) return fd
+    let finished = false
+    try {
+      let offset = 0
+      while (offset < bytes.length) {
+        const count = await step(() => this.populate(fd, bytes.subarray(offset), offset) ?? -Errno.NOSYS)
+        if (count <= 0) return count || -Errno.IO
+        offset += count
+      }
+      const result = await step(() =>
+        core.make(slot, (_, host, process) => host.finishMemfd(process, fd) ?? -Errno.NOSYS) ?? -Errno.NOSYS,
+      )
+      if (result < 0) return result
+      finished = true
+      return fd
+    } finally {
+      if (!finished) await step(() => core.make(slot, (calls) => calls.wasi_snapshot_preview1.fd_close(fd)) ?? -Errno.NOSYS)
+    }
+  }
+
   /** As `Files.hold`, for `close` here. TypeScript keeps more than a process can have, as with `open`. */
   hold(row: number, source: Int32Array): number | undefined {
     const kept = this.core.keep(this.slot, row, source)
@@ -152,9 +191,12 @@ export class FilesInRust {
    * to 4 MiB, unless few pages are left. With `seen` only while the file is still as it was then.
    */
   write(handle: number, from: Uint8Array, place: number, seen?: Stat): number | undefined {
-    const { core, slot } = this
     const fd = this.opened.get(handle)
     if (fd === undefined) return undefined
+    return this.populate(fd, from, place, seen)
+  }
+  private populate(fd: number, from: Uint8Array, place: number, seen?: Stat): number | undefined {
+    const { core, slot } = this
     const beside = whileAs(seen)
     if (from.length > AREA.STAGE_BYTES) {
       const count = core.writeLong(slot, fd, from, place, beside)
