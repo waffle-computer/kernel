@@ -89,6 +89,63 @@ const EMPTY = [Op.LOOP, VOID].concat(
   [Op.BR_IF, 0, Op.END],
 )
 const FILL = constant(0).concat(constant(0x55), SIZE, Op.MISC, Misc.MEMORY_FILL, 0)
+// The warm sort grows from 21 pages to 72. Bound the memory so growth ahead cannot
+// turn that request into a larger allocation, or hide a failed grow.
+const INITIAL = 21
+const SORT_GROWTH = 51
+const TOO_LARGE = 65
+function growing(pages: number): Uint8Array<ArrayBuffer> {
+  const code = constant(pages).concat(
+    Op.MEMORY_GROW,
+    0,
+    constant(INITIAL),
+    Op.I32_NE,
+    [Op.IF, VOID, Op.UNREACHABLE, Op.END],
+    EMPTY,
+    FILL,
+  )
+  return build({
+    pages: INITIAL,
+    most: INITIAL + TOO_LARGE,
+    functions: [{ locals: [I32], export: "_start", code }],
+  })
+}
+async function growingHost(): Promise<Host> {
+  const rows = ["grow", "other", "large"].map((id) => ({ id, path: `/usr/bin/${id}`, aliases: [] }))
+  return bootWith(rows, (id) => growing(id === "large" ? TOO_LARGE : SORT_GROWTH))
+}
+async function runGrowing(host: Host, id: string): Promise<void> {
+  expect(await sh(host, "", { argv: [`/usr/bin/${id}`] })).toMatchObject({ status: 0, err: "" })
+}
+
+test("a grown instance starts clean on reuse, but a larger one is dropped", async () => {
+  const host = await growingHost()
+  try {
+    await runGrowing(host, "grow")
+    await runGrowing(host, "grow")
+    expect(host.slots.counts).toMatchObject({ made: 1, reused: 1, dropped: 0 })
+    await runGrowing(host, "large")
+    expect(host.slots.counts).toMatchObject({ made: 2, dropped: 1 })
+  } finally {
+    host.stop()
+  }
+})
+
+testInRust("a grown memory is empty when another program takes it", async () => {
+  const host = await growingHost()
+  // Other Workers already hold enough memories to make this Worker pass one on.
+  const others = 7
+  host.kernel.countMemories(others)
+  try {
+    await runGrowing(host, "grow")
+    await runGrowing(host, "other")
+    expect(host.slots.counts).toMatchObject({ made: 2, passedOn: 1, dropped: 0 })
+  } finally {
+    host.kernel.countMemories(-others)
+    host.stop()
+  }
+})
+
 /** Grows, looks for what somebody else has left, and leaves a full memory. Every other one has data, where the next one has none. */
 function untidy(number: number): Uint8Array<ArrayBuffer> {
   const data = number % 2 === 0 ? [] : [{ at: 0, bytes: new Uint8Array(1024).fill(9) }]
