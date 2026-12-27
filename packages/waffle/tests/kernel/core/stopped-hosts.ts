@@ -101,11 +101,10 @@ const openProgram = (h: Hand): ProgramFacts | number =>
   programFiles(h).open(h.task, PROGRAM, new Unfinished(h.task.slot))
 /** The handle by which a Worker has it open. */
 let opened = 0
-/** Another Worker, because whatever the lost one had open for itself is closed. */
-function hasOpen(h: Hand): void {
+function hasOpen(h: Hand, worker: number): void {
   putProgram(h)
   const { world } = h
-  h.with(newWorker(world.kernel.memory, world.at, OTHER, world.tasks))
+  if (worker !== WORKER) h.with(newWorker(world.kernel.memory, world.at, worker, world.tasks))
   const facts = openProgram(h)
   h.with(world)
   if (typeof facts === "number") throw new Error(`no program: ${facts}`)
@@ -115,11 +114,12 @@ function hasOpen(h: Hand): void {
 const SEARCHES: Readonly<Record<string, Stop>> = {
   "open the file of a program": { prepare: putProgram, call: openProgram },
   "keep the open file of a program": {
-    prepare: hasOpen,
+    // Another Worker keeps the original handle even when the caller is lost.
+    prepare: (h) => hasOpen(h, OTHER),
     call: (h) => programFiles(h).keep(h.task.slot, opened),
   },
   "close the open file of a program": {
-    prepare: hasOpen,
+    prepare: (h) => hasOpen(h, WORKER),
     call: (h) => programFiles(h).close(h.task.slot, opened),
   },
 }

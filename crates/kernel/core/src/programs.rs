@@ -181,6 +181,12 @@ pub extern "C" fn keep_program(caller: u32, handle: i32) -> Answer {
 pub extern "C" fn forget_program(caller: u32, handle: i32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
+        // A close can commit and then throw while waking a waiter. By the retry even a
+        // computed file may have this number, so check the owner before dispatching.
+        let id = HandleId::from_word(handle).ok_or(Errno::EBADF)?;
+        if !id.row().owner().is(HandleOwner::Worker(me.worker)) {
+            return Err(Refusal::from(Errno::EBADF));
+        }
         let (handle, _) = opened(handle)?;
         release_handle(locked, Some(handle));
         Ok(())
