@@ -136,6 +136,21 @@ impl Span {
         let is_in = |at: u32, span: Span| at.wrapping_sub(span.at) < span.bytes;
         !self.is_empty() && !other.is_empty() && (is_in(self.at, other) || is_in(other.at, self))
     }
+    /// From the first byte of both to the last one, with all that is between them. An empty one adds nothing.
+    #[inline(always)]
+    fn up_to(self, other: Span) -> Span {
+        if self.is_empty() {
+            return other;
+        }
+        if other.is_empty() {
+            return self;
+        }
+        let at = self.at.min(other.at);
+        let last = (self.at + (self.bytes - 1)).max(other.at + (other.bytes - 1));
+        // All 4 GiB would be one more than fits.
+        let bytes = (last - at).saturating_add(1);
+        Span { at, bytes }
+    }
     /// The first `bytes` of them, or all if there are fewer.
     #[inline(always)]
     pub fn first(mut self, bytes: u32) -> Span {
@@ -482,6 +497,8 @@ pub const LONGEST_CALL: u32 = 0x7fff_f000;
 pub struct Pieces {
     list: Span,
     current: Span,
+    /// From the first to the last byte in memory that the call has come over so far.
+    passed: Span,
 }
 impl Pieces {
     /// The list, and how many bytes all pieces have together, cut to what one call moves. As on Linux, nothing is moved when any
@@ -508,6 +525,7 @@ impl Pieces {
             Pieces {
                 list,
                 current: Span::NONE,
+                passed: Span::NONE,
             },
             total,
         ))
@@ -518,6 +536,7 @@ impl Pieces {
         Pieces {
             list: Span::NONE,
             current: bytes,
+            passed: Span::NONE,
         }
     }
     /// The next bytes that are together, `most` of them or fewer, and none at the end. A piece that another thread has put outside
@@ -547,6 +566,7 @@ impl Pieces {
             }
             each(done, part);
             done += part.bytes;
+            self.passed = self.passed.up_to(part);
         }
         done
     }
@@ -585,12 +605,15 @@ impl Pieces {
         let count = (self.list.bytes / PIECE_BYTES).max(1);
         is_for_javascript(total / count)
     }
-    /// Whether the next `most` bytes go over the list that says where. Then it says something else afterwards.
+    /// Whether the next `most` bytes go over the list that says where, which says something else afterwards, or over those before
+    /// them. For pieces that go up and down in memory it may also say so when they only lie between those.
     #[inline(always)]
-    pub fn are_over_their_list(mut self, most: u32) -> bool {
-        let list = self.list;
+    pub fn are_over_what_counts(mut self, most: u32) -> bool {
+        let Pieces { list, passed, .. } = self;
         let mut is_over = false;
-        self.walk(most, |_, part| is_over |= part.touches(list));
+        self.walk(most, |_, part| {
+            is_over |= part.touches(list) || part.touches(passed)
+        });
         is_over
     }
     /// Puts the first `most` bytes that a step has shown where the list says. Answers how many had a place.

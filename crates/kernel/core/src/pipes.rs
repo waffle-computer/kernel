@@ -24,9 +24,9 @@ use ground::undo::Notes;
 
 pub const PIPE_BUF: u32 = kernel::PIPE_BUF as u32;
 const SMALL_BYTES: u32 = kernel::SMALL_PIPE_BYTES as u32;
-// A write may give back the blocks of all empty pipes, which writes down four words for each. With what it changes itself that
+// A write may give back the blocks of all empty pipes, which writes down five words for each. With what it changes itself that
 // has to fit beside the wakes.
-const _: () = assert!(MOST_BESIDE_WAKES >= 4 * kernel::MOST_PIPES + 1024);
+const _: () = assert!(MOST_BESIDE_WAKES >= 5 * kernel::MOST_PIPES + 1024);
 const _: () = assert!(STAGE_BYTES >= PIPE_BUF);
 
 /// How many bytes are in it.
@@ -203,14 +203,14 @@ fn show(me: Locked, pipe: PipeId, count: u32) -> u32 {
     stage.put_word(shown::REST, rest.place());
     count
 }
-/// The caller has copied `count` bytes that a read has shown to it, from `tail` on, and they go out of the pipe. Answers 0 when
-/// somebody else has read from there meanwhile, or when the descriptor stands for something else by now. What the caller has can be
-/// anything then, and it may not use it.
+/// The caller has copied `count` bytes that a read has shown to it, from `tail` on, and they go out of the pipe. `how` is what that
+/// read said about itself, so this is the same file. Answers 0 when somebody else has read from there meanwhile. What the caller
+/// has can be anything then, and it may not use it.
 #[unsafe(no_mangle)]
-pub extern "C" fn finish_read(caller: u32, fd: i32, tail: u32, count: u32) -> Answer {
+pub extern "C" fn finish_read(caller: u32, fd: i32, tail: u32, count: u32, how: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
-        let file = opened(me, fd, Step(0))?;
+        let file = opened(me, fd, Step(how))?;
         let Some(pipe) = pipe_to_read(file) else {
             return Ok(false);
         };

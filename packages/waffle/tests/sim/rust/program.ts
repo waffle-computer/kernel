@@ -22,7 +22,7 @@ import { untilWoken } from "../parts/tables.ts"
 export interface ProgramExports {
   read(caller: number, fd: number, bytes: number, how: number): bigint
   /** Takes out what a long read has shown, and answers 1, or 0 when somebody else has read it meanwhile. */
-  finish_read(caller: number, fd: number, tail: number, bytes: number): number
+  finish_read(caller: number, fd: number, tail: number, bytes: number, how: number): number
   write(caller: number, fd: number, place: number, bytes: number, how: number): bigint
   /** How a long write into a file begins. */
   take_pages(caller: number, fd: number, place: number, bytes: number, how: number): bigint
@@ -173,11 +173,14 @@ export class ProgramInRust {
     let done = 0
     for (;;) {
       const wanted = into.length - done
-      const how = done > 0 ? length | Step.LATER : length
-      const came = this.step(how, (now) => calls.read(caller, fd, wanted, now))
+      let how = done > 0 ? length | Step.LATER : length
+      const came = this.step(how, (now) => {
+        how = now
+        return calls.read(caller, fd, wanted, now)
+      })
       if (came < 0) return this.over(done > 0 ? done : came)
       const isShown = came > core.stage.length
-      if (isShown && !this.takeShown(fd, into.subarray(done), came)) {
+      if (isShown && !this.takeShown(fd, into.subarray(done), came, how)) {
         length = Step.MORE
         continue
       }
@@ -190,13 +193,13 @@ export class ProgramInRust {
     }
   }
   /** Copies what a step has shown without the lock, and takes it out. False when somebody else has read there meanwhile. */
-  private takeShown(fd: number, into: Uint8Array, bytes: number): boolean {
+  private takeShown(fd: number, into: Uint8Array, bytes: number, how: number): boolean {
     const { calls, caller, kernel } = this
     const { buffer } = kernel.words
     const [tail, first, firstBytes, rest] = this.shown()
     into.set(new Uint8Array(buffer, first, firstBytes))
     into.set(new Uint8Array(buffer, rest, bytes - firstBytes), firstBytes)
-    return this.onceFree(() => calls.finish_read(caller, fd, tail, bytes)) > 0
+    return this.onceFree(() => calls.finish_read(caller, fd, tail, bytes, how)) > 0
   }
   private shown(): readonly [tail: number, first: number, firstBytes: number, rest: number] {
     const { words } = this.kernel

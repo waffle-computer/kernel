@@ -19,7 +19,7 @@ mod kernel {
     #[link(wasm_import_module = "kernel")]
     unsafe extern "C" {
         pub safe fn read(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply;
-        pub safe fn finish_read(caller: u32, fd: i32, tail: u32, bytes: u32) -> Answer;
+        pub safe fn finish_read(caller: u32, fd: i32, tail: u32, bytes: u32, how: u32) -> Answer;
         pub safe fn read_nothing(caller: u32, fd: i32, is_list: bool, how: u32) -> Reply;
         pub safe fn write_nothing(
             caller: u32,
@@ -405,7 +405,7 @@ pub fn read_pieces(
         };
         let needs_more = came & moved::NEEDS_MORE != 0;
         let came = came & !moved::NEEDS_MORE;
-        let Some(placed) = put_down(stream, &mut pieces, came) else {
+        let Some(placed) = put_down(stream, &mut pieces, came, tries.how()) else {
             tries.over_the_stage();
             continue;
         };
@@ -444,31 +444,34 @@ pub fn read_pieces(
 /// Puts what a step has brought where the list says. Answers how many bytes had a place, or nothing when they have to come over the
 /// stage.
 #[inline(always)]
-fn put_down(stream: Option<i32>, pieces: &mut Pieces, came: u32) -> Option<u32> {
+fn put_down(stream: Option<i32>, pieces: &mut Pieces, came: u32, how: u32) -> Option<u32> {
     match stream {
-        Some(fd) if COPIES_IN_PLACE && came > area::STAGE_BYTES => take_shown(fd, pieces, came),
+        Some(fd) if COPIES_IN_PLACE && came > area::STAGE_BYTES => {
+            take_shown(fd, pieces, came, how)
+        }
         _ => Some(pieces.scatter(came)),
     }
 }
 /// The kernel has shown more bytes than the stage holds, and they are still in their pipe. JavaScript copies them from there while
-/// nobody has the lock, and then they go out of the pipe. It is still the same pipe, because the kernel shows them only to a program
-/// whose only thread is in this call.
+/// nobody has the lock, and then they go out of the pipe. `how` is what the step has said about itself. With that the kernel finds the
+/// same pipe again, also when the call began to wait beside other threads and one of them has put another file at the descriptor.
 ///
 /// When somebody else has read them in the middle of the copy, the pipe may have given its room to others, and the copy may have
 /// bytes of those. So nothing of it stays in the program, and what is behind the bytes that the call then brings is 0. Linux leaves that
 /// alone, and promises nothing about it.
 ///
-/// Clearing needs the list once more, so no copy may go over the list. A handler can change it while the call waits, so it is looked
-/// at here and not when the call begins.
+/// Clearing needs the list once more, so no copy may go over the list. And none may go over what the call has brought before, which is
+/// its answer if nothing more comes. A handler can change the list while the call waits, so it is looked at here and not when the
+/// call begins.
 #[inline(always)]
-fn take_shown(fd: i32, pieces: &mut Pieces, came: u32) -> Option<u32> {
-    if pieces.are_over_their_list(came) {
+fn take_shown(fd: i32, pieces: &mut Pieces, came: u32, how: u32) -> Option<u32> {
+    if pieces.are_over_what_counts(came) {
         return None;
     }
     let to = *pieces;
     let shown = Shown::last();
     let placed = pieces.lift(shown, came);
-    let finish = || kernel::finish_read(caller(), fd, shown.tail, placed);
+    let finish = || kernel::finish_read(caller(), fd, shown.tail, placed, how);
     if matches!(once_free(finish), Some(Ok(1))) {
         return Some(placed);
     }

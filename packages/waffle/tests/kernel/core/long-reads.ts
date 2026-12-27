@@ -81,6 +81,22 @@ function duringCopies(
     Uint8Array.prototype.set = set
   }
 }
+/** A read that is lost while it copies. */
+function isLostIn(program: Program, from: number): boolean {
+  program.list([BUFFER, MUCH])
+  try {
+    whileCopying(
+      () => program.read(from),
+      () => {
+        throw new Lost()
+      },
+    )
+  } catch (error) {
+    if (error instanceof Lost) return true
+    throw error
+  }
+  return false
+}
 const Kind = { PIPE: "a pipe", SOCKET: "a socket" } as const
 type Kind = (typeof Kind)[keyof typeof Kind]
 const KINDS = Object.values(Kind)
@@ -104,6 +120,16 @@ function newHand(): Hand {
   hasBegun(h, h.task)
   return h
 }
+/** The child of the first program, in a Worker and a memory of its own. */
+function newChild(h: Hand): Program {
+  const { world } = h
+  const { kernel, at, tasks } = world
+  const child = new Program(h.with(newWorker(kernel.memory, at, OTHER, tasks)), MEMORY)
+  h.with(world)
+  child.by = childOf(h, h.task, OTHER)
+  hasBegun(h, child.by)
+  return child
+}
 /** A program that reads, and its child in another Worker, which writes and may read too. */
 class Pair {
   readonly h = newHand()
@@ -119,14 +145,9 @@ class Pair {
     readonly kind: Kind,
   ) {
     const { h } = this
-    const { world } = h
-    const { kernel, at, tasks } = world
     this.one = new Program(h, MEMORY)
     ;[this.from, this.to] = newEnds(this.one, kind)
-    this.two = new Program(h.with(newWorker(kernel.memory, at, OTHER, tasks)), MEMORY)
-    h.with(world)
-    this.two.by = childOf(h, h.task, OTHER)
-    hasBegun(h, this.two.by)
+    this.two = newChild(h)
   }
   /** The child writes the next bytes of the stream, and they find room. */
   sends(bytes: number): void {
@@ -156,22 +177,19 @@ class Pair {
     f.equal(`${kind}, ${what}: the count`, program.moved, bytes)
     this.holds(what, program, program.moved ?? 0, [[BUFFER, most]])
   }
+  /** The child reads the next so many bytes with the core in TypeScript, which changes the place and leaves the mark. */
+  readsInTypeScript(bytes: number): void {
+    const { h, two, f, kind } = this
+    const into = new Uint8Array(bytes)
+    const count = h.other.by.read(two.by!, this.from, into)
+    f.equal(`${kind}: a read of ${bytes} in TypeScript`, count, bytes)
+    const isRight = Buffer.compare(into, stream(this.came, bytes)) === 0
+    f.isTrue(`${kind}: TypeScript has the bytes from ${this.came} on`, isRight)
+    this.came += bytes
+  }
   /** It hears where the bytes are, and is lost while it copies them. */
   looks(program: Program): void {
-    let isLost = false
-    program.list([BUFFER, MUCH])
-    try {
-      whileCopying(
-        () => program.read(this.from),
-        () => {
-          throw new Lost()
-        },
-      )
-    } catch (error) {
-      isLost = error instanceof Lost
-      if (!isLost) throw error
-    }
-    this.f.isTrue(`${this.kind}: it is lost`, isLost)
+    this.f.isTrue(`${this.kind}: it is lost`, isLostIn(program, this.from))
   }
   /** Nothing is left to read. */
   isEmpty(what: string): void {
@@ -182,32 +200,40 @@ class Pair {
 }
 /**
  * Two threads of a program, and two pipes with as many bytes at the same place, so only the file tells them apart. The first one has
- * the bytes from 0 on and is at `KEPT` too, and the second one has those from `LONG` on.
+ * the bytes from 0 on and is at `KEPT` too, and the second one has those from `LONG` on. Or with `isEarly` the first one gets its
+ * bytes later, and somebody in the same Worker was lost while it copied those of the second one.
  */
 class TwoFiles {
-  private readonly h = newHand()
+  readonly h = newHand()
   readonly one = new Program(this.h, MEMORY)
   readonly other = new Program(this.h, MEMORY)
   readonly mine: number
   readonly theirs: number
+  private readonly to: number
   constructor(
     private readonly f: Findings,
     private readonly kind: Kind,
+    isEarly = false,
   ) {
     const { h, one, other } = this
-    other.by = secondThread(h)
     const [mine, theirs] = [newEnds(one, kind), newEnds(one, kind)]
-    this.fill(mine[1], 0)
-    this.fill(theirs[1], LONG)
-    f.equal("the first one, kept", one.dup(mine[0], KEPT, DupFlag.EXACT), KEPT)
     this.mine = mine[0]
+    this.to = mine[1]
     this.theirs = theirs[0]
+    if (!isEarly) this.fillMine(one)
+    this.fill(one, theirs[1], LONG)
+    if (isEarly) f.isTrue(`${kind}: somebody is lost`, isLostIn(one, theirs[0]))
+    f.equal("the first one, kept", one.dup(mine[0], KEPT, DupFlag.EXACT), KEPT)
+    other.by = secondThread(h)
   }
-  private fill(to: number, start: number): void {
-    const { one, f, kind } = this
-    one.bytes.set(stream(start, LONG), BUFFER)
-    one.list([BUFFER, LONG])
-    f.equal(`${kind}: a write into ${to}`, one.write(to), 0)
+  fillMine(by: Program): void {
+    this.fill(by, this.to, 0)
+  }
+  private fill(by: Program, to: number, start: number): void {
+    const { f, kind } = this
+    by.bytes.set(stream(start, LONG), BUFFER)
+    by.list([BUFFER, LONG])
+    f.equal(`${kind}: a write into ${to}`, by.write(to), 0)
   }
   /** A read of `from` brings the `bytes` of the stream from `start` on. */
   comes(what: string, from: number, bytes: number, start: number): void {
@@ -388,6 +414,15 @@ function piecesOf(lengths: readonly number[]): readonly Piece[] {
   })
 }
 
+/** Which byte is where when the first `count` bytes of a stream are in these pieces. A later one is over an earlier one. */
+function placesOf(pieces: readonly Piece[], count: number): readonly (readonly [number, number])[] {
+  const places = pieces.flatMap(([start, length]) =>
+    Array.from({ length }, (_, index) => start + index),
+  )
+  const bytes = stream(0, count)
+  return Array.from(new Map(places.slice(0, count).map((at, index) => [at, bytes[index]!])))
+}
+
 const cases: Cases = {
   "a long read brings all that is there, wherever it is in the pipe, in one copy or two"(f) {
     for (const kind of KINDS)
@@ -475,6 +510,14 @@ const cases: Cases = {
           LITTLE,
           2,
         ],
+        "a few in TypeScript, and as many come": [
+          (pair) => {
+            pair.readsInTypeScript(LITTLE)
+            pair.sends(LITTLE)
+          },
+          LONG,
+          1,
+        ],
         "all, and as many come to the same place": [comesBack, LONG, 1],
         "all, and somebody looks at those that come to the same place": [
           (pair) => {
@@ -532,7 +575,8 @@ const cases: Cases = {
       const pair = new Pair(f, kind)
       pair.sends(LONG)
       pair.looks(pair.one)
-      pair.reads("the other one", LONG, MUCH, pair.two)
+      const copies = whileCopying(() => pair.reads("the other one", LONG, MUCH, pair.two))
+      f.equal(`${kind}: the copies of the other one`, copies, 1)
       pair.isEmpty("after that")
     }
   },
@@ -657,6 +701,83 @@ const cases: Cases = {
         })
         pairs.comes(`${what}: the other one`, pairs.theirs, LONG, LONG)
         pairs.isOver()
+      }
+  },
+  "a read that has waited ends in its own file, also when it is alone by then and another file is at its descriptor"(
+    f,
+  ) {
+    for (const kind of KINDS)
+      for (const isOvertaken of [false, true]) {
+        const pairs = new TwoFiles(f, kind, true)
+        const { h, one, other, mine, theirs } = pairs
+        const child = newChild(h)
+        const waits = onWaits(
+          one,
+          () => {
+            f.equal(`${kind}: a dup`, other.dup(theirs, mine, DupFlag.EXACT), mine)
+            pairs.fillMine(other)
+            f.equal(`${kind}: the end of the other thread`, other.endThread(), 0)
+          },
+          () => pairs.fillMine(child),
+        )
+        const what = isOvertaken ? "somebody else is first" : "nobody else is there"
+        const copies = whileCopying(() =>
+          duringCopies(
+            one,
+            () => pairs.comes(what, mine, LONG, 0),
+            (copy) => {
+              if (copy > 1 || !isOvertaken) return
+              child.list([BUFFER, MUCH])
+              f.equal(`${kind}: the other read`, child.read(KEPT), 0)
+            },
+          ),
+        )
+        f.equal(`${kind}, ${what}: the waits`, waits(), isOvertaken ? 2 : 1)
+        f.equal(`${kind}, ${what}: the copies`, copies, 1)
+        pairs.comes(`${what}, the other one`, theirs, LONG, LONG)
+        pairs.isOver()
+      }
+  },
+  "what a read has brought already stays, wherever its next bytes go and whoever takes those"(f) {
+    const HIGH = BUFFER + LONG
+    type Way = readonly [isShown: boolean, ...pieces: readonly Piece[]]
+    const ways: Readonly<Record<string, Way>> = {
+      "on in the same piece": [true, [BUFFER, MUCH]],
+      "right behind it": [true, [BUFFER, AT_ONCE], [BUFFER + AT_ONCE, LONG]],
+      "right before it": [true, [HIGH, AT_ONCE], [BUFFER, LONG]],
+      "over its last byte": [false, [BUFFER, AT_ONCE], [BUFFER + AT_ONCE - 1, LONG]],
+      "over its first byte": [false, [HIGH, AT_ONCE], [BUFFER + 1, LONG]],
+      "over all of it": [false, [BUFFER, AT_ONCE], [BUFFER, LONG]],
+      "over the first of its pieces": [
+        false,
+        [BUFFER, LITTLE],
+        [HIGH, AT_ONCE - LITTLE],
+        [BUFFER, LONG],
+      ],
+    }
+    for (const kind of KINDS)
+      for (const [name, [isShown, ...pieces]] of Object.entries(ways)) {
+        const pair = new Pair(f, kind)
+        const { one, two, from } = pair
+        pair.sends(AT_ONCE)
+        one.list(...pieces)
+        const read = (): void => f.equal(`${kind}, ${name}: the read`, one.read(from), 0)
+        const copies = whileCopying(
+          () =>
+            duringCopies(one, read, (copy) => {
+              if (copy === 1) pair.sends(LONG)
+            }),
+          () => {
+            two.list([BUFFER, LONG])
+            f.equal(`${kind}, ${name}: the other read`, two.read(from), 0)
+          },
+        )
+        const count = isShown ? AT_ONCE : AT_ONCE + LONG
+        f.equal(`${kind}, ${name}: the copies`, copies, isShown ? 1 : 0)
+        f.equal(`${kind}, ${name}: the count`, one.moved, count)
+        const wrong = placesOf(pieces, count).find(([at, byte]) => one.bytes[at] !== byte)
+        f.equal(`${kind}, ${name}: a wrong byte`, wrong, undefined)
+        pair.isEmpty(name)
       }
   },
   "what has no place any more stays in the pipe"(f) {
