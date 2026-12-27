@@ -19,6 +19,7 @@ interface Opening {
 
 class Story {
   readonly parts: PartRules
+  readonly unburied = new Set<number>()
   private readonly ends: Ends
   private readonly opening = new Map<number, Opening>()
   private readonly done = new Set<number>()
@@ -93,8 +94,10 @@ class Story {
       case Happened.DIED:
       case N.GONE:
         this.done.add(actor)
+        if (kind === Happened.DIED) this.unburied.add(actor)
         return
       case N.BURIED:
+        this.unburied.delete(a)
         if (!this.finishing && this.opening.has(a)) this.rules.sometimes(Moment.DIED)
         return this.parts.buried(a)
       case N.FINISH:
@@ -220,6 +223,12 @@ export function check(
 ): void {
   const story = new Story(rules, plan)
   for (const note of notes) story.add(note)
+  rules.always(
+    Property.LEFT,
+    story.unburied.size === 0,
+    "the page finished before it buried every dead Worker",
+    `still waiting for Workers ${Array.from(story.unburied).join(", ")}`,
+  )
   const words = new Int32Array(memory)
   const { Fifo, FIFO_BASE, MAX_FIFOS } = ModuleRows
   const { PIPE_BASE, I, FILE_BASE, MAX_FILES, F, BLOCK_BASE } = KernelRows

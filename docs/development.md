@@ -354,11 +354,12 @@ A run that finds nothing says less there than the words "the core passes" would:
   stop, clears away what they leave, and gives up the system. How the undo log keeps readers of files out isn't
   tested.
 - A call that breaks down may leave a turn that is still to be counted. Nothing checks what becomes of it.
-- Of all that programs can ask for, the other suites have only `read` and `write` at a pipe, FIFO calls,
-  `epoll_ctl` and `epoll_pwait` for one end of a pipe, file locks, `dup`, `close`, the end of a thread or of its
-  process, and one signal that is sent with `kill`, held back and handled. At a terminal they have `read`,
-  `write`, `poll` for room, and the `ioctl` calls that put a group in front, change the settings and throw input
-  or output away. They also take blocks and give them back, and the page clears away one program or gives up the system.
+- The other suites cover `read` and `write` at a pipe, FIFO calls, `epoll_ctl` and `epoll_pwait` for one end
+  of a pipe, file locks, `dup`, `close`, and the end of a thread or process. In `families-in-rust` a parent
+  waits for one child, any child or a group, also with `WNOHANG`. Programs send signals, hold them back,
+  handle them and wait for them. At a terminal they have `read`, `write`, `poll` for room, and the `ioctl`
+  calls that put a group in front, change the settings and throw input or output away. They also take blocks
+  and give them back, and the page clears away one program or gives up the system.
   The files of a volume have suites of their own, see below. The rest of the kernel has no suite on this core.
 - What is there when a run begins, such as processes, pipes, files, an epoll or a terminal, is made by calls of
   the same core. Nobody else has a turn then, no planted fault counts, and the rules only look at what
@@ -367,8 +368,9 @@ A run that finds nothing says less there than the words "the core passes" would:
   `tests/sim/rust/scenes.sim.ts` compares the memory with which 40 runs of each suite begin on both, and
   names the words that may differ.
 - No program has the other side of a terminal, and none makes a session or a group while others run.
-- At a terminal only a `write` never waits. A program has one thread, except that in some runs of
-  `mask-in-rust` there is a second one, which holds all signals back, and in `kept-files-in-rust`.
+- At a terminal only a `write` never waits. A program has one thread except in `kept-files-in-rust` and
+  some runs of `mask-in-rust` and `families-in-rust`. In the mask suite a second thread holds all signals
+  back. In the family suite one thread leaves while the other waits for a signal or lets it in.
 - Nobody has a program, so the part of the core that stands beside programs is not there. `rust/program.ts`
   does for these calls what that part does: it moves the bytes, waits, makes a call again, and asks after a
   change of the mask whether a handler has to run. `rust/at-terminal.ts` does it for a terminal, where a program

@@ -96,6 +96,7 @@ async function page({
   wasm,
   beMainThread,
   gone,
+  isGone,
   terminate,
   note,
 }: Run): Promise<void> {
@@ -124,6 +125,8 @@ async function page({
     return burial
   })
   await Promise.all(burials)
+  // Recovery can end the process before it frees the Worker number. A normal exit needs no burial.
+  if (ends !== undefined && isGone(ends)) await dying
 }
 
 export const subject: Subject<FifoPlan> = {

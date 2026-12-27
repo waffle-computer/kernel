@@ -1,10 +1,21 @@
-import { fault } from "../../lock/changes.ts"
+import { ThreadProperty } from "../../engine.ts"
+import { fault, Source as LockSource } from "../../lock/changes.ts"
 import { Source } from "../changes.ts"
 import { FifoProperty as Property } from "./properties.ts"
 
 const { FIFOS, KERNEL } = Source
 
+/** The page uses the same Undertaker on both cores. The process is gone, but its Worker number stays taken. */
+export const stuckBurial = fault(
+  "fifo-recovery-never-finishes",
+  ThreadProperty.PROGRESS,
+  LockSource.BURIAL,
+  "    await kernel.revive(number, this.isPointless)\n",
+  "    await new Promise(() => {})\n",
+)
+
 export const faults = [
+  stuckBurial,
   fault(
     "fifo-asleep-after-a-visit",
     Property.WAITS,

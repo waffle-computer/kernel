@@ -101,6 +101,7 @@ export const ONLY_IN_ORDERS = {
   "one-shot-used-up-without-a-note": "every-end-of-a-wait-for-news",
   "fifo-asleep-after-a-visit": "every-turn-of-a-fifo-open",
   "fifo-open-counted-without-a-note": "every-end-of-a-fifo-open",
+  "fifo-recovery-never-finishes": "every-end-of-a-fifo-open",
   "wait-remembered-after-it-is-over": "every-turn-of-two-file-locks",
   "nobody-looks-again-after-a-death": "every-end-of-a-lock-change",
   "row-used-again-without-a-note": "every-end-of-a-lock-change",

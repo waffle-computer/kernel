@@ -11,6 +11,7 @@ import { familySearchesOf } from "../parts/families/orders.ts"
 import { families } from "../parts/families/suite.ts"
 import { fastSearchesOf } from "../parts/fast/orders.ts"
 import { fastCalls } from "../parts/fast/suite.ts"
+import { stuckBurial } from "../parts/fifo/faults.ts"
 import { fifoSearchesOf } from "../parts/fifo/orders.ts"
 import { fifo } from "../parts/fifo/suite.ts"
 import { fileLockSearchesOf } from "../parts/file-locks/orders.ts"
@@ -56,7 +57,7 @@ const pipeInRust: typeof pipe = {
   sometimes: pipe.sometimes.concat(BEGAN_ANEW),
 }
 const epollInRust = inRust(epoll, RustFaults.EPOLL)
-const fifoInRust = inRust(fifo, RustFaults.FIFO)
+const fifoInRust = inRust(fifo, RustFaults.FIFO.concat(stuckBurial))
 const fileLocksInRust = inRust(fileLocks, RustFaults.FILE_LOCKS)
 const keptFilesInRust = inRust(keptFiles, RustFaults.KEPT_FILES)
 export const terminalInRust = inRust(terminal, RustFaults.TERMINAL.concat(terminalFaultsInCalls))

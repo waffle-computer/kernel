@@ -22,6 +22,7 @@ const ONLY_IN_ORDERS = {
   "moved-to-a-block-only-up-to-the-end-of-the-ring": "a-pipe-that-grows-in-rust",
   "fifo-asleep-after-a-visit": "every-turn-of-a-fifo-open-in-rust",
   "fifo-open-counted-without-a-note": "every-end-of-a-fifo-open-in-rust",
+  "fifo-recovery-never-finishes": "every-end-of-a-fifo-open-in-rust",
   "wait-remembered-after-it-is-over": "every-turn-of-two-file-locks-in-rust",
   "nobody-looks-again-after-a-death": "every-end-of-a-lock-change-in-rust",
   "added-watch-counted-without-a-note": "every-end-of-one-epoll-change-in-rust",
