@@ -93,7 +93,9 @@ testInRust("nothing of the page's own files is made in TypeScript", async () => 
   const root = new AsRoot(files)
   const zones = new Zones(TOKYO, new Supplies())
   await zones.open(root)
+  expect(real.inRust!.look(`${ZONES}/Asia`)).toMatchObject({ canComeLater: true })
   await zones.name(`${ZONES}/Asia`)
+  expect(real.inRust!.look(`${ZONES}/${TOKYO}`)).toMatchObject({ canComeLater: true })
   await zones.name(`${ZONES}/${TOKYO}`)
   await nameMachine(root, ID)
   await addNameFiles(root)
@@ -101,8 +103,9 @@ testInRust("nothing of the page's own files is made in TypeScript", async () => 
   const places = new Places(files.inRust!.placesOf(files), NO_PROGRAMS)
   expect(await places.take(PATH, FIRST)).toBe(true)
   expect(await places.change(PATH, FIRST, SECOND)).toBeDefined()
-  await places.leave(PATH)
   const { system } = beside
+  expect(system.stat(PATH)).toMatchObject({ mode: 0o755, uid: 0 })
+  await places.leave(PATH)
   for (const path of [`${ZONES}/${TOKYO}`, "/etc/machine-id", "/etc/hosts", "/dev/console"])
     expect(system.stat(path)).toMatchObject({ uid: path === "/dev/console" ? USER : 0 })
   expect(system.stat(PATH)).toBeLessThan(0)
@@ -123,6 +126,22 @@ testInRust("a mount covers no other directory than the one that was seen", async
   expect(await errnoOf(mounts.mount(orderAt("/home/theirs")))).toBe(Errno.EACCES)
   expect(inodeOf(beside, "/etc")).toBe(etc)
   expect(mounts.list()).toHaveLength(1)
+})
+
+testInRust("a mount says where a link has led", async () => {
+  const { files, beside } = machineOf()
+  const { system } = beside
+  expect(system.mkdir("/real")).toBe(0)
+  expect(system.symlink("/real", "/link")).toBe(0)
+  const mounted = await files.inRust!.mounts.mount(files, "/link", { pages: 1 })
+  expect(mounted).toMatchObject({ place: "/real" })
+})
+
+testInRust("a folder for programs is refused when a file has its place", async () => {
+  const { files, beside } = machineOf()
+  expect(beside.system.write("/shared", text.encode("x"))).toBe(1)
+  const refused = await files.inRust!.system.openDirectory(files, "/shared")
+  expect(refused).toMatchObject({ path: "/shared" })
 })
 
 testInRust("a mount goes also when a directory above it gets another name meanwhile", async () => {
