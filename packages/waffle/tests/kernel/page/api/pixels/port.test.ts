@@ -14,8 +14,11 @@ test("the shipped client reads retained files and closing the port leaves them o
     const request = { ...image, handle }
     const bad = client.readRects({ ...request, stride: 1 })
     const good = client.readRects(request)
+    const missing = { ...request, handle: handle + 1 }
+    const stale = client.readRects(missing).catch((error: unknown) => error)
     await expect(bad).rejects.toMatchObject({ errno: Errno.EINVAL })
     expect(new Uint8Array(await good)).toEqual(wanted)
+    expect(await stale).toMatchObject({ errno: Errno.EBADF })
     client.close()
     expect(new Uint8Array(await pixels.readRects(request))).toEqual(wanted)
     expect(file.closes).toBe(0)

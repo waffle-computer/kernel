@@ -45,7 +45,8 @@ function offsetOf(value: unknown): number {
 export function layoutOf(request: unknown): Layout {
   if (!record(request)) invalid()
   const { handle, rects } = request
-  if (typeof handle !== "number" || !Number.isSafeInteger(handle) || handle <= 0)
+  if (typeof handle !== "number") invalid()
+  if (!Number.isSafeInteger(handle) || handle <= 0)
     throw new VfsErrnoError(Errno.EBADF, "Invalid read file handle")
   const offset = offsetOf(request.offset)
   const width = dimension(request.width, 1)
