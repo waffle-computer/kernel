@@ -363,7 +363,7 @@ const loadedCases: readonly PageCase[] = [
     right: [false, "/work/hello\n", true],
     async got({ runtime }) {
       const path = "/work/hello"
-      const exists = async (): Promise<boolean> => !!(await runtime.filesystem.stat(path))
+      const exists = async (): Promise<boolean> => Boolean(await runtime.filesystem.stat(path))
       const before = await exists()
       const source = async () => new Uint8Array(await (await fetch(TOOL_URL)).arrayBuffer())
       const release = runtime.registerProgram(path, { source })
