@@ -415,6 +415,7 @@ cut a file in several steps
   with a disk, stopped between 1: nothing
 
 cut a file by its name in several steps
+  stopped between: not compared
   before: memory #b5002141, files #ddbec79d, names #6eaf774b
   after: calls #5a4c9015, memory #19314031, files #c3146860
   with a disk, before: memory #b4585610, files #09e70096, names #e5632966, rest #93e4ba3c
@@ -479,6 +480,7 @@ cut a program by its name
   with a disk, after: calls #84799f35, memory #993b87f8, files #0a4e3e1d, names #bb3c85f4, woken #d9ffbd6d
 
 cut a program by its name, but not its start
+  stopped between: not compared
   after: calls #84799f35, memory #993b87f8, files #53560981, names #bb3c85f4
   with a disk, after: calls #84799f35, memory #993b87f8, files #ffd5e207, names #bb3c85f4, woken #d9ffbd6d
 
@@ -676,60 +678,70 @@ close after a list
   after: calls #d72cecbf, files #3f6866c7, processes #91f38351, rest #6b53871d
 
 tell a Worker to stop that has a program
+  stopped between: not compared
   before: memory #637081f6, files #e2558e17, processes #165b8709, pipes #08b9f0f3, rest #232a2459
   after: calls #74df5a58, files #622f18ff, processes #e5abdacc, pipes #33464ec9, woken #e8e84046, rest #9335136b
   stopped before: files #0f137a7d, processes #716deaa6, pipes #ae76935e, rest #7084e31c
   stopped after: files #9d568f80, processes #298d4737, pipes #f6efe27b, rest #a70211a4
 
 bury a Worker that nobody has told to stop
+  stopped between: not compared
   before: memory #637081f6, files #e2558e17, processes #165b8709, pipes #08b9f0f3, rest #232a2459
   after: calls #ae7335aa, files #61013690, processes #7e236d58, pipes #ae76935e, woken #e8e84046, rest #5777372c
   stopped before: files #0f137a7d, processes #716deaa6, pipes #ae76935e, rest #7084e31c
   stopped after: rest #3ccf8c13
 
 bury a Worker that was told to stop
+  stopped between: not compared
   before: memory #637081f6, files #cf2f76c1, processes #8ed4698d, pipes #33131f1e, rest #19a3f50c
   after: calls #ae7335aa, files #ef444b93, processes #900cd56e, pipes #f6efe27b, woken #e8e84046, rest #c44223c1
   stopped before: files #9d568f80, processes #298d4737, pipes #f6efe27b, rest #a70211a4
   stopped after: rest #3ccf8c13
 
 tell a Worker to stop whose program goes on with another
+  stopped between: not compared
   before: memory #3ec5c95d, files #f77df3b9, processes #8c537037, pipes #c35c010f, rest #bdf8a8f3
   after: calls #74df5a58, files #f0722e02, processes #11e52873, pipes #b2c1bab3, woken #e8e84046
   stopped before: processes #d1f34794, pipes #d6d8d740, rest #41c0d99e
   stopped after: processes #eb7611ed, pipes #c364596f, rest #41c0d99e
 
 bury a Worker whose program goes on with another
+  stopped between: not compared
   before: memory #3ec5c95d, files #f77df3b9, processes #8c537037, pipes #c35c010f, rest #bdf8a8f3
   after: calls #ae7335aa, processes #d1f34794, pipes #d6d8d740, woken #e8e84046, rest #41c0d99e
   stopped before: processes #d1f34794, pipes #d6d8d740, rest #41c0d99e
   stopped after: rest #3ccf8c13
 
 tell a Worker to stop whose program is in a call with two files
+  stopped between: not compared
   before: memory #0e6ed813, files #6e8f3d40, processes #571d84e5, rest #6fe3f5a7
   after: calls #74df5a58, files #2f00a88d, processes #6ef4a48c, woken #e8e84046
   stopped before: files #2c2fa4a6, processes #9d878fc9, rest #ee88acc5
   stopped after: files #eda12a1b, processes #7b29d908, rest #ee88acc5
 
 bury a Worker whose program was in a call with two files
+  stopped between: not compared
   before: memory #0e6ed813, files #be02b511, processes #1dd2f13c, rest #6fe3f5a7
   after: calls #ae7335aa, files #62916043, processes #7b29d908, woken #e8e84046, rest #7ce291e8
   stopped before: files #eda12a1b, processes #7b29d908, rest #ee88acc5
   stopped after: rest #3ccf8c13
 
 bury the Worker of a first thread, while another thread runs on
+  stopped between: not compared
   before: memory #57a4802d, files #fa291562, processes #88b90677, pipes #c1e037bb, rest #425c930e
   after: calls #ae7335aa, processes #34df19a2, woken #e8e84046, rest #ee88acc5
   stopped before: processes #34df19a2, rest #ee88acc5
   stopped after: rest #3ccf8c13
 
 bury a Worker that was closing files
+  stopped between: not compared
   before: memory #57a4802d, files #68b8312f, processes #9dbecd5e, pipes #c1e037bb, rest #356f706b
   after: calls #ae7335aa, files #1e0ebf42, processes #135e6315, pipes #954d3d82, woken #e8e84046, rest #c76a9a04
   stopped before: processes #bf070012, rest #ee88acc5
   stopped after: rest #3ccf8c13
 
 bury a Worker that had files and pages for itself
+  stopped between: not compared
   before: memory #63cdeae1, files #34451722, names #ffd1025b
   after: calls #93ce8466, files #a161827d, processes #bf070012, woken #e8e84046, rest #ee88acc5
   stopped before: files #1a7b562a, processes #bf070012, rest #ee88acc5
@@ -739,6 +751,7 @@ bury a Worker that had files and pages for itself
   with a disk, stopped before: files #2fe51aa1, processes #bf070012, rest #ee88acc5
 
 give the number of a Worker to a new one
+  stopped between: not compared
   before: memory #637081f6, files #e2558e17, processes #165b8709, pipes #08b9f0f3, rest #232a2459
   after: calls #74df5a58, files #a0889887, processes #c8294881, pipes #ae76935e, woken #e8e84046, rest #5777372c
   stopped before: files #0f137a7d, processes #716deaa6, pipes #ae76935e, rest #7084e31c
@@ -783,6 +796,7 @@ flags of a file that is only read
   after: calls #2753c375, memory #012c954c
 
 flags of a file in a program with threads
+  runs only: with threads
   before: memory #3e1d7e96, files #d6f310c3, processes #376c39cf, rest #97e2ac7c
   after: calls #2753c375, memory #012c954c
 
@@ -837,14 +851,17 @@ set flags of one that is not open
   after: calls #1e502f3d
 
 move one to the number of another
+  stopped between: not compared
   before: memory #9983ebef, files #861b0dcf, processes #c801812a, rest #ebaeb23e
   after: calls #f9c5c9cd, files #a23bf341, processes #b49c0ab8, rest #8e59e523
 
 move one to another of the same file
+  stopped between: not compared
   before: memory #a543dd94, files #fadc7dd5, processes #ca9d7e7a, rest #13ad6913
   after: calls #03416052, files #833393ed, processes #91f38351
 
 move one to where the last of an unlinked file is
+  stopped between: not compared
   before: memory #303cd9e0, files #d761b9c1, names #e7f8c225, processes #f7f42de5, rest #ebaeb23e
   after: calls #2354020e, files #8f5e6ece, processes #2f995229, rest #8e59e523
   with a disk, before: memory #303cd9e0, files #2429f345, names #6bf0f9aa, processes #f7f42de5, rest #ebaeb23e
@@ -867,44 +884,55 @@ let go of the two files of a call
   after: calls #74df5a58, files #bcfa1597, processes #78c2dea4, pipes #efce1d3a, woken #f6ebc2e1, rest #345f6040
 
 close the end of a pipe that somebody waits for
+  stopped between: not compared
   before: memory #7764583b, files #495c673f, processes #e8366d9f, pipes #d3d7e115, rest #b5f4ac46
   after: calls #1a2634f4, files #57f05176, processes #483bbf46, pipes #efce1d3a, woken #f6ebc2e1, rest #8e59e523
 
 close the last of a file whose name is only on the disk
+  stopped between: not compared
   before: memory #277cac31, files #33620be8, names #ef7b8535, processes #245e5d18, rest #13ad6913
   after: calls #c0cbe171, files #274e1e7e, processes #91f38351, rest #6b53871d
   with a disk, before: memory #277cac31, files #cb21c639, names #e0321801, processes #245e5d18, rest #13ad6913
   with a disk, after: calls #c0cbe171, files #372a172b, processes #91f38351, woken #d9ffbd6d, rest #6b53871d
 
 copy a file onto the end of a pipe that somebody waits for
+  stopped between: not compared
   before: memory #8bb9418b, files #d207898d, processes #8e010d18, pipes #d3d7e115, rest #558e993f
   after: calls #cefd2d39, files #85a464ff, processes #1b02f000, pipes #efce1d3a, woken #f6ebc2e1, rest #bc4d29a6
 
 copy a file onto the end of a pipe, for this program only
+  stopped between: not compared
   before: memory #ec4d0ecd, files #2c9b49f1, processes #9dbecd5e, pipes #c1e037bb, rest #d15955d6
   after: calls #bcc66240, files #85a464ff, processes #283d47a7, pipes #954d3d82, rest #bc4d29a6
 
 copy one end of a pipe onto the other
+  stopped between: not compared
   before: memory #135c095b, files #a3f027a3, processes #f7f42de5, pipes #0c827d7b, rest #1510e1ce
   after: calls #c8cfc140, files #850c48fd, processes #ad5ad7dc, pipes #c840e46a, rest #0f003b8d
 
 move a file to the last end of a pipe
+  stopped between: not compared
   before: memory #8bb9418b, files #d207898d, processes #8e010d18, pipes #d3d7e115, rest #558e993f
   after: calls #469d8ac6, files #57f05176, processes #271e93bd, pipes #efce1d3a, woken #f6ebc2e1, rest #bc4d29a6
 
 begin a program that a pipe is closed for
+  stopped between: not compared
   before: memory #7764583b, files #495c673f, processes #e10bc6f2, pipes #d3d7e115, rest #b5f4ac46
   after: calls #74df5a58, files #57f05176, processes #df3e3fd9, pipes #efce1d3a, woken #f6ebc2e1, rest #8e59e523
 
 close a file while somebody has a lock
+  stopped between: not compared
   before: memory #4f611851, files #4deb5117, processes #dc5e8b06, rest #7fe851cf
   after: calls #ae234975, files #a23bf341, processes #40814df8, rest #8e59e523
 
 copy a file onto another while somebody has a lock
+  stopped between: not compared
   before: memory #316a4290, files #5a8a10d9, processes #9b6a7dcf, rest #1f823ec8
   after: calls #13e8a7b9, files #de1b225c, processes #d56dc084, rest #345f6040
 
 read a file in a thread while somebody has a lock
+  runs only: with threads
+  stopped between: not compared
   before: memory #d69381a9, files #59d1c549, names #86c309d7, processes #dcd10c25, rest #6cb64b9e
   after: calls #87f5ad26, memory #e58324bd, files #4948015d
 
@@ -1194,11 +1222,13 @@ leave a directory that is elsewhere
   with a disk, before: files #cef247fa, names #6a7db3a7, processes #38487d2a, rest #1dac638d
 
 close a file that is elsewhere
+  stopped between: not compared
   before: files #50a06897, names #f3ca018c, processes #38487d2a, rest #1dac638d
   after: calls #1a6e6fd4, files #d0fbf1f6, processes #88ed735a, rest #56f76100
   with a disk, before: files #cef247fa, names #6a7db3a7, processes #38487d2a, rest #1dac638d
 
 put a copy of a file that is elsewhere in its place
+  stopped between: not compared
   before: files #f19f1ec8, names #f3ca018c, processes #1d96b1c4, rest #1dac638d
   after: calls #729c36e7
   with a disk, before: files #6ff0fe2b, names #6a7db3a7, processes #1d96b1c4, rest #1dac638d
@@ -1249,6 +1279,7 @@ open a program of the image
   after: calls #c75995cf, memory #993b87f8, files #1257dffb, processes #245e5d18, rest #13ad6913
 
 open a program of the image to change it
+  stopped between: not compared
   after: calls #c75995cf, memory #993b87f8, files #22c8890e, names #bb3c85f4, processes #245e5d18, rest #13ad6913
   with a disk, after: calls #c75995cf, memory #993b87f8, files #639a8dfa, names #bb3c85f4, processes #245e5d18, woken #d9ffbd6d, rest #13ad6913
 
@@ -1352,6 +1383,7 @@ dup onto one that is open elsewhere
   after: calls #489341a0, files #ece68286, processes #9da5ced8
 
 dup onto the last of an unlinked file
+  stopped between: not compared
   before: memory #9983ebef, files #ec94d479, names #c407462f, processes #f7f42de5, rest #ebaeb23e
   after: calls #489341a0, files #fe4fa73a, processes #9da5ced8, rest #8e59e523
   with a disk, before: memory #9983ebef, files #e711b929, names #29c54ef0, processes #f7f42de5, rest #ebaeb23e
@@ -1366,6 +1398,7 @@ close the last
   after: calls #ae234975, files #e374b91e, processes #91f38351, rest #6b53871d
 
 close the last of an unlinked file
+  stopped between: not compared
   before: memory #e92c9bcf, files #3b7e93c5, names #c7703b93, processes #245e5d18, rest #13ad6913
   after: calls #6775effb, files #ff3e3d5c, processes #91f38351, rest #6b53871d
   with a disk, before: memory #e92c9bcf, files #a1cd5141, names #aca473c8, processes #245e5d18, rest #13ad6913
@@ -1381,14 +1414,17 @@ make a file where somebody watches
   with a disk, after: calls #c5d00e99, memory #c26c2bbb, files #5e338bfd, names #81d92e5c, processes #d395d0cd, pipes #46318dcb, notices #a0d97159, woken #d9ffbd6d, rest #795ee6ca
 
 close the last of a file that somebody watches
+  stopped between: not compared
   before: memory #4f611851, files #85c27af9, processes #f7f42de5, pipes #291e58ed, notices #9660a590, rest #cf002b2f
   after: calls #ae234975, files #e374b91e, processes #91f38351, pipes #ce2705a8, notices #192aec49, rest #87e0276f
 
 copy a file onto the last of another that somebody watches
+  stopped between: not compared
   before: memory #316a4290, files #d419f7f5, processes #9dbecd5e, pipes #291e58ed, notices #9660a590, rest #6e9a1828
   after: calls #d076855d, files #26e82cb8, processes #ad5ad7dc, pipes #ce2705a8, notices #192aec49, rest #85906cd3
 
 close the end of a pipe
+  stopped between: not compared
   before: memory #3ec5c95d, files #a3f027a3, processes #f7f42de5, pipes #c1e037bb, rest #31bf68dd
   after: calls #872d8c13, files #57f05176, processes #483bbf46, pipes #954d3d82, rest #8e59e523
 
@@ -1801,6 +1837,7 @@ forget a child
   after: calls #74df5a58, processes #04538831
 
 begin a program
+  stopped between: not compared
   before: memory #ee8595d2, files #c4482318, processes #6ac35781, pipes #c1e037bb, rest #bf68471b
   after: calls #74df5a58, files #70ec287a, processes #b2b4cf17, pipes #c840e46a, rest #055f4c23
 
@@ -1813,19 +1850,24 @@ begin a program with a signal that waited for a handler
   after: calls #74df5a58, processes #a7408be3
 
 begin a program in a system that has file locks
+  stopped between: not compared
   before: memory #4f611851, files #4deb5117, processes #6a9c0eeb, rest #7fe851cf
   after: calls #74df5a58, files #a23bf341, processes #ca4506a3, rest #8e59e523
 
 say what runs
+  stopped between: not compared
   after: calls #74df5a58, processes #493d92d2
 
 say what runs with a long name and many arguments
+  stopped between: not compared
   after: calls #74df5a58, processes #c6478330
 
 say what runs with a path that is too long
+  stopped between: not compared
   after: calls #74df5a58, processes #426f6217
 
 begin a program as one of several threads
+  stopped between: not compared
   before: memory #2703dbe2, processes #f1e93912, rest #83c4ba47
   after: calls #74df5a58, processes #ca4178e0, woken #60f3fdb3, rest #a3ed2530
 
@@ -1834,30 +1876,37 @@ begin a program in a thread that has to end
   after: calls #74df5a58
 
 the last thread leaves for the next program
+  stopped between: not compared
   before: memory #ee8595d2, files #c4482318, processes #e8079f67, pipes #c1e037bb, rest #fa216e0f
   after: calls #74df5a58, files #70ec287a, processes #3db16006, pipes #c840e46a, woken #faebc92d, rest #1820c932
 
 the last thread leaves for a program that somebody can start
+  stopped between: not compared
   before: memory #ee8595d2, files #c4482318, processes #bc482506, pipes #c1e037bb, rest #fa216e0f
   after: calls #74df5a58, files #70ec287a, processes #e6883e0c, pipes #c840e46a, woken #faebc92d, rest #055f4c23
 
 the last thread leaves for a program that one Worker can start
+  stopped between: not compared
   before: memory #ee8595d2, files #c4482318, processes #b8f72be7, pipes #c1e037bb, rest #fa216e0f
   after: calls #74df5a58, files #70ec287a, processes #e669d96c, pipes #c840e46a, woken #faebc92d, rest #055f4c23
 
 the last thread leaves a program that was a file
+  stopped between: not compared
   before: memory #ee8595d2, files #3692e1fc, processes #66bf617b, pipes #c1e037bb, rest #80c9dd93
   after: calls #74df5a58, files #cda0452e, processes #94a6fe0a, pipes #c840e46a, woken #faebc92d, rest #9e0a1c46
 
 begin a program in one of two threads of a program that was a file
+  stopped between: not compared
   before: files #69025cee, processes #24a1fdaf, rest #97e2ac7c
   after: calls #74df5a58, files #857bd88a, processes #e2f0cf37, woken #60f3fdb3, rest #6b53871d
 
 the last thread leaves for a program that gets signals
+  stopped between: not compared
   before: memory #2703dbe2, files #c4482318, processes #e1510a65, pipes #c1e037bb, rest #fa216e0f
   after: calls #74df5a58, files #faf246d8, processes #acad0ada, pipes #901e7e3a, rest #8ad6738a
 
 the last thread leaves for a program that was ended before
+  stopped between: not compared
   before: memory #ee8595d2, files #c4482318, processes #70461c3f, pipes #c1e037bb, rest #fa216e0f
   after: calls #74df5a58, files #faf246d8, processes #b0d2cf18, pipes #901e7e3a, rest #8ad6738a
 
@@ -1875,47 +1924,59 @@ one of several threads leaves for the next program
   after: calls #74df5a58, processes #635e22b9, rest #944907d8
 
 count what the programs of a Worker have
+  stopped between: not compared
   before: processes #4dcdb025
   after: calls #9e4a1226, processes #6f5427ca
 
 count how many memories they are
+  stopped between: not compared
   before: processes #b568148e
   after: calls #3836a761, processes #7c4ba0fb
 
 reserve pages until there are none left
+  stopped between: not compared
   before: processes #4dcdb025
   after: calls #70288c86, processes #d21c8f7e
 
 make a memory larger, up to its end
+  stopped between: not compared
   before: processes #4411d1fa
   after: calls #aa0a209b, processes #3b58e5a7
 
 make a memory larger that another thread makes larger too
+  stopped between: not compared
   before: processes #4411d1fa
   after: calls #451f227f, processes #e4622ecc
 
 what a Worker says about itself
+  stopped between: not compared
   before: processes #c56c2872
   after: calls #c3a596c3, processes #1a3e09f0
 
 how long a program has run, and how much memory it has
+  stopped between: not compared
   before: processes #0dfb5626
   after: calls #a1f4bbfb, processes #3ebe22fc
 
 a thread falls asleep, is woken and goes on
+  stopped between: not compared
   after: calls #b1cf8110, woken #faebc92d
 
 a Worker that has nothing to do, and has
+  stopped between: not compared
   after: calls #3227b9bc, processes #b9fac3d0, rest #53a0de5f
 
 a Worker that was told to stop is ready for nothing
+  stopped between: not compared
   before: processes #fa5c63c6
   after: calls #74df5a58, processes #09c3796d, rest #c0220b2d
 
 what the page says about its Workers
+  stopped between: not compared
   after: calls #2c16ed8b, processes #bbeb08b8, rest #9bc9557a
 
 ask all Workers for a memory
+  stopped between: not compared
   before: processes #c56c2872
   after: calls #2f27d3ab, woken #e8e84046, rest #740aa40c
 
@@ -2415,6 +2476,7 @@ remove a directory in memory
   after: calls #59ad7f95, files #5226d9cc, names #d072a036
 
 make a file where a directory was before
+  stopped between: not compared
   before: memory #278c6ae4, files #da06f5ae, names #a9395c0d
   after: calls #0708f953, memory #c9d389b8, files #e7be57e5, names #b201762b, processes #245e5d18, rest #13ad6913
   with a disk, before: memory #278c6ae4, files #8bdb6409, names #f34fdd0c
@@ -2695,10 +2757,12 @@ send a signal to a program with threads
   after: calls #c40c3fcf, processes #986733e2, woken #5df3f8fa, rest #fc4b0543
 
 end a program whose last thread has not begun
+  stopped between: not compared
   before: memory #4f611851, files #0742aea7, processes #6ed9c42f, rest #9772235a
   after: calls #a16ec67a, files #220333a9, processes #75362f30, woken #97592247, rest #0f40ac4d
 
 end a program whose last thread has not begun, with a file of /proc
+  stopped between: not compared
   before: memory #577ebc0b, files #1102118e, names #7fd25f1e, processes #6ed9c42f, rest #9772235a
   after: calls #c02d7dbb, files #a0d5c748, processes #75362f30, woken #97592247, rest #0f40ac4d
   with a disk, before: memory #577ebc0b, files #8f53f0f1, names #f6861139, processes #6ed9c42f, rest #9772235a
@@ -2741,10 +2805,12 @@ send everybody that one may a signal
   stopped between 1: processes #91c68e7c
 
 send a group a signal
+  stopped between: not compared
   before: files #f8001a16, processes #47706c1c, rest #2e211333
   after: calls #5ae4f0fb, processes #56c805ab, woken #97592247
 
 stop a group
+  stopped between: not compared
   before: files #f8001a16, processes #47706c1c, rest #2e211333
   after: calls #5ae4f0fb, processes #4b4257bd, woken #192afa69, rest #13be8dd0
 
@@ -2764,6 +2830,7 @@ send a signal to a group without members
   after: calls #16ae0593
 
 send a group a signal, and one may only some
+  stopped between: not compared
   before: files #f8001a16, processes #d9e3e6c0, rest #2e211333
   after: calls #b53c6477, processes #c30a2c9f, woken #5df3f8fa
 
@@ -2868,34 +2935,44 @@ the last call of a thread, made by the first
   after: calls #72aeafd4
 
 wait for a word
+  runs only: with threads
   after: calls #df9deec7, processes #bcfdb631
 
 wait for a word for no time
+  runs only: with threads
+  stopped between: not compared
   after: calls #4a9c9aab, processes #e9cbce43
 
 wait for a word where there is none
+  runs only: with threads
   after: calls #226531d5
 
 wake nobody
+  runs only: with threads
   after: calls #2f16f244
 
 wake none of several
+  runs only: with threads
   before: processes #c9f8e3b9, rest #71033d38
   after: calls #2f16f244
 
 wake the one that has waited longest
+  runs only: with threads
   before: processes #348a5208, rest #2e211333
   after: calls #3016f3d7, processes #da7682c7, woken #f4ebbfbb
 
 wake all
+  runs only: with threads
   before: processes #348a5208, rest #2e211333
   after: calls #3216f6fd, processes #26fac4d3, woken #97592247
 
 wake those who wait for another word
+  runs only: with threads
   before: processes #94729b48, rest #84354369
   after: calls #2f16f244
 
 wake somebody in another process
+  runs only: with threads
   before: files #a0feb631, processes #ba8b91d3, rest #84354369
   after: calls #2f16f244
 
@@ -3146,6 +3223,7 @@ write a system's file when all others have the pages that they may
   with a disk, before: memory #dbadc3bc, files #34f92c54, names #77b542fd, processes #245e5d18, rest #13ad6913
 
 write several pages of a system's file when all others may have one more
+  stopped between: not compared
   before: memory #dbadc3bc, files #18a9b6f6, names #812f9a9e, processes #245e5d18, rest #13ad6913
   after: calls #751db53a, memory #34a24e16, files #9eef7a92
   with a disk, before: memory #dbadc3bc, files #7b1a1f3f, names #77b542fd, processes #245e5d18, rest #13ad6913
@@ -3186,6 +3264,7 @@ write over pages of a system's file that only the disk has
   with a disk, before: memory #dbadc3bc, files #db5abecf, names #77b542fd, processes #245e5d18, rest #13ad6913
 
 read system's files and let them go beside a budget that is nearly full
+  stopped between: not compared
   before: memory #b37c97ba, files #ce784a0c, names #a3ed0c05, processes #f7f42de5, rest #ebaeb23e
   after: calls #7b642609, memory #07cb4201, files #57cce484, processes #b8f87806, rest #a0009b17
   with a disk, before: memory #b37c97ba, files #30e8b255, names #9a72b464, processes #f7f42de5, rest #ebaeb23e
@@ -3460,6 +3539,7 @@ a signal to handle that was sent to the thread
   after: calls #64e7ad1e, processes #e4b77e22
 
 several signals to handle
+  stopped between: not compared
   before: processes #9d77571a, rest #84354369
   after: calls #1ad16d1c, processes #6e38fdfa
 
@@ -3495,10 +3575,12 @@ a handler doesn't begin any more
   after: calls #8fa48b6f, processes #a8875aa6
 
 a thread does not wait any more
+  runs only: with threads
   before: processes #94729b48, rest #84354369
   after: calls #8fa48b6f, processes #d0e1a842
 
 a thread does not wait any more, and was woken
+  runs only: with threads
   before: processes #95121640, rest #84354369
   after: calls #feb0be5c, processes #f1389ed9
 
@@ -3635,6 +3717,7 @@ open a file for a child in the place of another one
   stopped between 1: files #dc5b9fb0, processes #91f38351
 
 open a file for a child in the place of the last end of a pipe
+  stopped between: not compared
   before: memory #3ec5c95d, files #a3f027a3, processes #f7f42de5, pipes #c1e037bb, rest #31bf68dd
   after: calls #3016f3d7, files #019faae1, pipes #954d3d82
 
@@ -3791,6 +3874,7 @@ a process of the page when all rows are taken
   after: calls #152baf0f
 
 the page signals a group
+  stopped between: not compared
   before: files #f8001a16, processes #e49fc3c4, rest #2e211333
   after: calls #2f16f244, processes #8fefa69d, woken #5df3f8fa
 
@@ -3802,6 +3886,7 @@ the page signals nobody
   after: calls #0dc1d037
 
 the page stops a group
+  stopped between: not compared
   before: files #f8001a16, processes #e49fc3c4, rest #2e211333
   after: calls #2f16f244, processes #bf2b429c, woken #97592247, rest #49eb97ac
 
@@ -3917,57 +4002,71 @@ end all programs
   stopped between 4: processes #f68288a2
 
 start a program
+  stopped between: not compared
   before: memory #c5095a18, files #465189d2, processes #184b53eb, pipes #c1e037bb, rest #bf68471b
   after: calls #2d16ef1e, files #8594c746, processes #10fc0df2, pipes #27bffbdd, rest #7a483969
 
 start a program in a Worker that has nothing to do
+  stopped between: not compared
   before: memory #c5095a18, files #465189d2, processes #ec8bd98a, pipes #c1e037bb, rest #bf68471b
   after: calls #2d16ef1e, files #8594c746, processes #aa7aeb57, pipes #27bffbdd, woken #f6ebc2e1, rest #6786bc5a
 
 start process number 1
+  stopped between: not compared
   before: memory #c5095a18, files #465189d2, processes #184b53eb, pipes #c1e037bb, rest #bf68471b
   after: calls #3016f3d7, files #8594c746, processes #985145a6, pipes #27bffbdd, rest #9de86a91
 
 start process number 1 when there is one
+  stopped between: not compared
   before: memory #c5095a18, files #1aae917f, processes #b09c9991, pipes #e9a03398, rest #5d50b1ac
   after: calls #fabaf689
 
 start process number 1 with a descriptor that is not there
+  stopped between: not compared
   before: memory #c5095a18, files #465189d2, processes #184b53eb, pipes #c1e037bb, rest #bf68471b
   after: calls #1b2bb881
 
 start a program after process number 1
+  stopped between: not compared
   before: memory #c5095a18, files #1aae917f, processes #b09c9991, pipes #e9a03398, rest #5d50b1ac
   after: calls #2d16ef1e, files #7e4b5c75, processes #9d9c94eb, pipes #6fd98770, rest #43b41993
 
 start a program with another gateway than the page's
+  stopped between: not compared
   before: memory #c5095a18, files #465189d2, processes #e75f2080, pipes #c1e037bb, rest #bf68471b
   after: calls #2d16ef1e, files #8594c746, processes #ddae2976, pipes #27bffbdd, rest #7a483969
 
 start a program with nothing
+  stopped between: not compared
   after: calls #2d16ef1e, files #a0feb631, processes #2bf47c15, pipes #27bffbdd, rest #7a483969
 
 start a program with one pipe twice
+  stopped between: not compared
   before: memory #c5095a18, files #465189d2, processes #184b53eb, pipes #c1e037bb, rest #bf68471b
   after: calls #2d16ef1e, files #01835cb2, processes #733ca0b9, pipes #27bffbdd, rest #7a483969
 
 start a program with a descriptor that is not there
+  stopped between: not compared
   before: memory #c5095a18, files #465189d2, processes #184b53eb, pipes #c1e037bb, rest #bf68471b
   after: calls #1b2bb881
 
 start a program with a long request
+  stopped between: not compared
   before: memory #c5095a18, files #465189d2, processes #184b53eb, pipes #c1e037bb, rest #bf68471b
   after: calls #2d16ef1e, files #8594c746, processes #bdd58695, pipes #78ba3a30, rest #7a483969
 
 start a program when all rows are taken
+  stopped between: not compared
   before: memory #c5095a18, files #465189d2, processes #79485a53, pipes #c1e037bb, rest #f3cbd09c
   after: calls #152baf0f
 
 start a program when there are too many
+  stopped between: not compared
   before: memory #c5095a18, files #5fdee55e, processes #886ccd6d, pipes #e456b6da, rest #6c7fb847
   after: calls #152baf0f
 
 start a program after the system
+  stopped between: not compared
   before: memory #c5095a18, files #465189d2, processes #184b53eb, pipes #c1e037bb, rest #a492fc64
   after: calls #152baf0f
 
@@ -4006,18 +4105,22 @@ the program of an app has begun
   after: calls #74df5a58, processes #3da7cd53
 
 start a program with a terminal
+  stopped between: not compared
   before: memory #c5095a18, files #465189d2, processes #184b53eb, pipes #57441d8a, terminals #60284e3d, rest #a2b9c00c
   after: calls #2d16ef1e, files #8594c746, processes #487988f5, pipes #b8fdd720, terminals #504159be, rest #0fd6ac5a
 
 start a program with a terminal that another one has
+  stopped between: not compared
   before: memory #c5095a18, files #1aae917f, processes #60c4dce0, pipes #1041f4aa, terminals #b069a7fb, rest #b3ec958e
   after: calls #8fc4db74
 
 start a program with a terminal that is not there
+  stopped between: not compared
   before: memory #c5095a18, files #465189d2, processes #184b53eb, pipes #57441d8a, terminals #60284e3d, rest #a2b9c00c
   after: calls #81c70401
 
 start a program with a terminal that there can't be
+  stopped between: not compared
   before: memory #c5095a18, files #465189d2, processes #184b53eb, pipes #57441d8a, terminals #60284e3d, rest #a2b9c00c
   after: calls #81c70401
 
@@ -4104,30 +4207,37 @@ open /dev/tty without a terminal
   after: calls #076c2134, memory #28c071fc
 
 close the other side
+  stopped between: not compared
   before: memory #651c98a8, files #1314e244, processes #f7f42de5, pipes #9563e5cf, terminals #4d513ef6, rest #cf002b2f
   after: calls #2b68c0f6, files #2fadf4ad, processes #483bbf46, terminals #e29a339d, rest #8e59e523
 
 close the other side while somebody reads the master
+  stopped between: not compared
   before: memory #09b461df, files #b88121e0, processes #e8366d9f, pipes #9563e5cf, terminals #b511e7ec, rest #53356e98
   after: calls #75ab810d, files #2fadf4ad, processes #483bbf46, terminals #8c152797, woken #f6ebc2e1, rest #8e59e523
 
 close the master
+  stopped between: not compared
   before: memory #651c98a8, files #1314e244, processes #f7f42de5, pipes #9563e5cf, terminals #4d513ef6, rest #cf002b2f
   after: calls #2b68c0f6, files #34503c56, processes #91f38351, terminals #9aad105d, rest #0f003b8d
 
 close the master while the output is stopped and half a line is typed
+  stopped between: not compared
   before: memory #9b9d4750, files #1314e244, processes #f7f42de5, pipes #db2a7754, terminals #ee07a62b, rest #cf002b2f
   after: calls #56d24c55, files #34503c56, processes #91f38351, terminals #53709e2b, rest #0f003b8d
 
 close the master after the other side
+  stopped between: not compared
   before: memory #22a2e0fd, files #1fcf7226, processes #4f6157f3, pipes #e3de1377, terminals #fc6cb1f0, rest #f6fee204
   after: calls #4d7cabc8, files #34503c56, processes #91f38351, pipes #2e5d7d25, terminals #85e036db, rest #c27fe375
 
 close the master of its own terminal
+  stopped between: not compared
   before: memory #651c98a8, files #1314e244, processes #76ced561, pipes #9563e5cf, terminals #a7c7f317, rest #cf002b2f
   after: calls #2b68c0f6, files #34503c56, processes #e49a986a, terminals #bbc1c8b7, woken #faebc92d, rest #0f003b8d
 
 close the master while others read and write
+  stopped between: not compared
   before: memory #24e0cdae, files #5bca932f, processes #52ea0cd4, pipes #1c48a2ea, terminals #cfea3667, rest #40036867
   after: calls #5cce21ce, files #34503c56, processes #9b0a288a, terminals #f62e951b, woken #5df3f8fa, rest #0f003b8d
 
@@ -4838,30 +4948,35 @@ read what the page has typed just now
   stopped between 1: terminals #1f03797e, rest #d5e3c932
 
 tell a Worker to stop that has the last master
+  stopped between: not compared
   before: memory #651c98a8, files #623524ef, processes #387d75c6, pipes #9563e5cf, terminals #a7c7f317, rest #53356e98
   after: calls #74df5a58, files #16260c39, processes #4eb62661, terminals #bbc1c8b7, woken #e8e84046, rest #0f003b8d
   stopped before: files #7a331034, processes #36fe5238, terminals #bbc1c8b7, rest #ee88acc5
   stopped after: processes #34df19a2, rest #ee88acc5
 
 bury a Worker that has the last master
+  stopped between: not compared
   before: memory #651c98a8, files #623524ef, processes #387d75c6, pipes #9563e5cf, terminals #a7c7f317, rest #53356e98
   after: calls #ae7335aa, files #25b3de37, processes #36fe5238, terminals #bbc1c8b7, woken #e8e84046, rest #fd88e852
   stopped before: files #7a331034, processes #36fe5238, terminals #bbc1c8b7, rest #ee88acc5
   stopped after: rest #3ccf8c13
 
 tell a Worker to stop that has the leader, who prints
+  stopped between: not compared
   before: memory #5acb979d, files #e6adf62b, processes #e1e66b7c, pipes #1c48a2ea, terminals #2b0f5b1a, rest #40036867
   after: calls #74df5a58, files #afb59912, processes #66b3b889, terminals #1292599b, woken #e8e84046
   stopped before: files #bf436b10, processes #4efbe460, terminals #1292599b, rest #ee88acc5
   stopped after: processes #34df19a2, rest #ee88acc5
 
 bury a Worker that has the leader, who prints
+  stopped between: not compared
   before: memory #5acb979d, files #e6adf62b, processes #e1e66b7c, pipes #1c48a2ea, terminals #2b0f5b1a, rest #40036867
   after: calls #ae7335aa, files #bf436b10, processes #4efbe460, terminals #1292599b, woken #e8e84046, rest #ee88acc5
   stopped before: files #bf436b10, processes #4efbe460, terminals #1292599b, rest #ee88acc5
   stopped after: rest #3ccf8c13
 
 bury a Worker that was looking after a terminal, and its note is gone
+  stopped between: not compared
   before: files #5d6a0723, processes #a3390494, pipes #1ee00331, terminals #efb895c4, rest #f6fee204
   after: calls #ae7335aa, processes #11ae152b, pipes #3c65c252, terminals #b2c8e210, woken #e8e84046, rest #eca8b4c9
   stopped before: processes #11ae152b, terminals #64f89742, rest #eca8b4c9
@@ -4894,16 +5009,19 @@ end of the last master, which ends a leader that waits for its next program
   stopped between 1: processes #d28d960d
 
 type what ends the only one who has the other side
+  stopped between: not compared
   before: memory #651c98a8, files #b4139875, processes #b2e61c48, pipes #9563e5cf, terminals #9d9298b4, rest #52c4e576
   after: calls #43788a36, memory #b5097024, files #6e3c6f38, processes #4e76db1b, pipes #0a6f7902, terminals #96255a45, woken #97592247, rest #32470a53
 
 type what ends somebody with the last use of a deleted file
+  stopped between: not compared
   before: memory #4f611851, files #df5568ab, names #c407462f, processes #4aa2884f, pipes #9563e5cf, terminals #9d9298b4, rest #f25ed26f
   after: calls #43788a36, memory #a3b6e340, files #565d35cd, processes #ec7728e4, pipes #0a6f7902, terminals #96255a45, woken #97592247, rest #603a4ed6
   with a disk, before: memory #4f611851, files #d9d24d5b, names #29c54ef0, processes #4aa2884f, pipes #9563e5cf, terminals #9d9298b4, rest #f25ed26f
   with a disk, after: calls #43788a36, memory #a3b6e340, files #860939f9, processes #ec7728e4, pipes #0a6f7902, terminals #96255a45, woken #d208f54f, rest #603a4ed6
 
 keys of the page that end somebody with the last use of a deleted file
+  stopped between: not compared
   before: memory #88e89cfb, files #c901121d, names #c407462f, processes #f7aed28a, pipes #2d4b0937, terminals #3dd7f2ee, rest #2ead0366
   after: calls #61f785ad, memory #2c178446, files #1427374a, processes #ef63d68a, pipes #89149efc, terminals #8084474e, woken #97592247, rest #08fff75e
   stopped before: files #aa49551b, processes #635f34ec, terminals #1a68b8c0, rest #bf3b67b2
@@ -4912,12 +5030,14 @@ keys of the page that end somebody with the last use of a deleted file
   with a disk, stopped before: files #d9f55947, processes #635f34ec, terminals #1a68b8c0, rest #bf3b67b2
 
 give up the terminal, which ends somebody with the last use of a deleted file
+  stopped between: not compared
   before: memory #57a4802d, files #91e47e90, names #c407462f, processes #e5a3bee6, pipes #9563e5cf, terminals #a7c7f317, rest #f25ed26f
   after: calls #6ecc2f92, files #5cb7fc63, processes #fb6fd2c6, terminals #2114b85a, woken #97592247, rest #d84c8570
   with a disk, before: memory #57a4802d, files #8c616340, names #29c54ef0, processes #e5a3bee6, pipes #9563e5cf, terminals #a7c7f317, rest #f25ed26f
   with a disk, after: calls #6ecc2f92, files #8c64008f, processes #fb6fd2c6, terminals #2114b85a, woken #d208f54f, rest #d84c8570
 
 hang-up of the page that ends the leader at once
+  stopped between: not compared
   before: memory #3ec5c95d, files #7874af0e, processes #134a84be, pipes #57441d8a, terminals #a664b9a0, rest #409e1221
   after: calls #61f785ad, memory #763a57e4, files #2a0ed002, processes #76c1c6ca, pipes #24d8c9d1, terminals #28a83114, woken #97592247, rest #24f83cf7
   stopped before: files #7e8e01ff, processes #eabd252c, pipes #d02cb82a, terminals #28a83114, rest #1847bc06
