@@ -2,11 +2,12 @@
 import { createModuleWorker, type WorkerSource } from "../../browser/worker/source.ts"
 import {
   fileState,
-  isAway,
   isClosed,
   isComingBack,
+  isVolumeFree,
   letGo,
   letGoOnceSaved,
+  setFileState,
 } from "../../store/disk/disk-hold.ts"
 import { NO_ERROR } from "../../store/disk/head-values.ts"
 import { hasUnsaved, isAllKept, type StoreWords } from "../../store/disk/unsaved.ts"
@@ -19,6 +20,7 @@ import type { MakeWorker } from "./first-workers.ts"
 import {
   type DiskTrouble,
   type EraseSetup,
+  type FoundVolume,
   type FromDisk,
   type GoAhead,
   type MemorySetup,
@@ -26,6 +28,8 @@ import {
   TELL_EVERY_MS,
   type TellStage,
 } from "./disk-messages.ts"
+import { siteCleared } from "./site-cleared.ts"
+import { OtherBuild } from "./needs-reload.ts"
 import { type StartLimit, within } from "./start-limit.ts"
 import { answerOr, NEVER_STUCK, type StuckVolume, stuckVolume } from "./stuck-volume.ts"
 
@@ -59,12 +63,14 @@ export const OTHER_LOCKS = Symbol("other locks")
 export class OwnDisk {
   /** What the Worker has said about its end. */
   trouble: DiskTrouble | undefined
+  /** The volume as it was before this page has changed anything. Undefined until it is open, and for files in memory. */
+  found: FoundVolume | undefined
   /** When the device has last finished something. */
   private movedAt = -Infinity
-  /** It has given its file and its lock back, and won't take them again. */
-  private hasLetGo = false
   /** The browser has ended it, and nothing else says so. */
   private isGone = false
+  /** It has given the volume to others, and the page doesn't want it back any more. */
+  private hasLetGo = false
   private ending: Promise<void> | undefined
   private readonly here = Promise.withResolvers<void>()
   private readonly opened = Promise.withResolvers<void>()
@@ -121,13 +127,16 @@ export class OwnDisk {
     if ("here" in data) this.here.resolve()
     else if ("stage" in data) this.hooks.tellStage(data.stage, data.detail)
     else if ("moved" in data) this.movedAt = performance.now()
+    else if ("otherBuild" in data) this.opened.reject(new OtherBuild("the disk Worker"))
     else if ("otherLocks" in data) this.opened.reject(OTHER_LOCKS)
     else if ("trouble" in data) this.fail(data.trouble)
     else if ("erased" in data) this.opened.resolve()
-    else this.open(data.lostSince)
+    else if ("inDoubtSince" in data) this.hooks.onError(new SavesLost(data.inDoubtSince, true))
+    else this.open(data)
   }
-  private open(lostSince: number | undefined): void {
-    if (lostSince !== undefined) this.hooks.onError(new SavesLost(lostSince))
+  private open({ lostSince, isInDoubt, found }: Extract<FromDisk, { ready: number }>): void {
+    this.found = found
+    if (lostSince !== undefined) this.hooks.onError(new SavesLost(lostSince, isInDoubt))
     this.opened.resolve()
   }
   /**
@@ -143,12 +152,23 @@ export class OwnDisk {
     this.opened.reject(errorOf(trouble))
     void this.end().then(this.lost.resolve)
   }
+  /**
+   * The site's data was cleared, and that long ago the Worker would have said so. Chromium can keep it for good inside the call that
+   * closes a file from before a clear. By itself the Worker would end the mount too. Whatever it still does, the page has said last what
+   * became of the file, see `setFileState`.
+   */
+  endCleared(w: Int32Array): void {
+    if (this.trouble || this.ending) return
+    this.fail(siteCleared())
+    setFileState(w, FileState.CLEARED)
+  }
   /** Ends the Worker at once. Resolves when others can have the volume, and never rejects. */
   end(): Promise<void> {
     return (this.ending ??= this.leave())
   }
   private async leave(): Promise<void> {
     this.worker.terminate()
+    // It sleeps when it has let go, and Chromium needs two seconds to end one that sleeps.
     if (!this.hasLetGo) await this.stuck.free()
   }
 
@@ -161,8 +181,7 @@ export class OwnDisk {
   async close(store: StoreWords, limitMs: number, gone?: Promise<void>): Promise<boolean> {
     void gone?.then(() => (this.isGone = true))
     const isKept = await this.saveLast(store, limitMs)
-    // The Worker calls its file closed as soon as it leaves the line for the volume, and may have just got the lock or get it yet.
-    this.hasLetGo = isAway(store.w) && !(await this.stuck.isHeld())
+    this.hasLetGo = isVolumeFree(store.w)
     return isKept
   }
   private async saveLast(store: StoreWords, limitMs: number): Promise<boolean> {

@@ -31,7 +31,16 @@ export const [LIST, OUT, STAT, PATH, SECOND, MASK, TIME, INFO, EVENT, BUFFER] = 
 export const PIECE_BYTES = 8
 export const PAGE = 4096
 /** The calls of the kernel that tell when the module makes them. */
-const WATCHED = ["truncate", "write", "write_pages", "send", "receive"]
+const WATCHED = [
+  "read",
+  "read_at",
+  "receive",
+  "send",
+  "take_pages",
+  "truncate",
+  "write",
+  "write_pages",
+]
 /** What a dispatcher answers after a handler, and after one with `SA_RESTART`. */
 export const [RAN, RAN_AND_RESTARTS] = [1, 1 | 2]
 const HANG_MS = 10_000
@@ -68,7 +77,7 @@ export class Lanes {
     }
     this.room = new Uint8Array(
       core.modules.tables.buffer,
-      laneRoomOf(core.around.at),
+      laneRoomOf(core.around.at, core.modules.workers),
       WINDOW_BYTES,
     ).fill(SECRET)
     const watched = Object.create(core, { kernel: { value: this.watch(core.kernel) } }) as RustCore
@@ -264,6 +273,12 @@ export function two(lanes = new Lanes()): {
 }
 /** Each step of this call finds that somebody else has the lock, and is made again when that is over. */
 export function busyAt(lanes: Lanes, call: string): void {
+  const disturb = busyEveryOtherTry(lanes)
+  lanes.onCall = (name) => {
+    if (name === call) disturb()
+  }
+}
+export function busyEveryOtherTry(lanes: Lanes): () => void {
   const { kernel, words, at } = lanes.h.world
   const lock = at.base + Head.LOCK
   const update = kernel.update.bind(kernel)
@@ -273,8 +288,8 @@ export function busyAt(lanes: Lanes, call: string): void {
     return update(change)
   }
   let tries = 0
-  lanes.onCall = (name) => {
-    if (name === call && tries++ % 2 === 0) words[lock] = OTHER + 1
+  return () => {
+    if (tries++ % 2 === 0) words[lock] = OTHER + 1
   }
 }
 export const areOf = (bytes: Uint8Array, byte: number): boolean =>

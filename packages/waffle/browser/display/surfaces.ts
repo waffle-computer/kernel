@@ -40,6 +40,8 @@ export interface VisibleSurface {
   readonly frameListeners: Set<DisplayFrameListener>
   readonly cleanupHooks: Set<() => void>
   retained: boolean
+  /** The connection to the graphics card whose picture is on screen. */
+  painter: object | undefined
   visibleBytes: number
   width: number
   height: number
@@ -242,6 +244,7 @@ export class DisplaySurfaces {
         frameListeners: new Set(),
         cleanupHooks: new Set(),
         retained: false,
+        painter: undefined,
         visibleBytes: 0,
         width: 0,
         height: 0,
@@ -258,8 +261,9 @@ export class DisplaySurfaces {
     return Object.freeze({
       isLive: (id: number) => this.get(id) !== undefined,
       visibleBytes: (id: number) => this.get(id)?.visibleBytes ?? 0,
-      stage: (id: number, bitmap: ImageBitmap, width: number, height: number) =>
-        this.#stageGpuBitmap(id, bitmap, width, height),
+      stage: (id: number, bitmap: ImageBitmap, width: number, height: number, painter: object) =>
+        this.#stageGpuBitmap(id, bitmap, width, height, painter),
+      wipe: (id: number, painter: object) => this.#wipe(id, painter),
       registerFrameListener: (id: number, listener: DisplayFrameListener) =>
         this.#registerFrameListener(id, listener),
       registerCleanupHook: (id: number, cleanup: () => void) =>
@@ -285,7 +289,26 @@ export class DisplaySurfaces {
     }
   }
 
-  #stageGpuBitmap(id: number, bitmap: ImageBitmap, width: number, height: number): StagedGpuBitmap {
+  #wipe(id: number, painter: object): void {
+    const visible = this.get(id)
+    if (visible?.painter !== painter) return
+    clearContextQuietly(visible.context)
+    this.#wasCleared(visible)
+  }
+
+  #wasCleared(visible: VisibleSurface): void {
+    visible.painter = undefined
+    this.#clearedVisible = true
+    this.#zeroRetained(visible)
+  }
+
+  #stageGpuBitmap(
+    id: number,
+    bitmap: ImageBitmap,
+    width: number,
+    height: number,
+    painter: object,
+  ): StagedGpuBitmap {
     const bytes = width * height * BYTES_PER_PIXEL
     try {
       this.#reserveMemory(bytes, id)
@@ -301,7 +324,7 @@ export class DisplaySurfaces {
     return {
       publish: () => {
         release()
-        this.presentBitmap(id, bitmap, width, height)
+        this.presentBitmap(id, bitmap, width, height, painter)
       },
       discard: () => {
         release()
@@ -310,7 +333,13 @@ export class DisplaySurfaces {
     }
   }
 
-  presentBitmap(id: number, bitmap: ImageBitmap, width: number, height: number): void {
+  presentBitmap(
+    id: number,
+    bitmap: ImageBitmap,
+    width: number,
+    height: number,
+    painter?: object,
+  ): void {
     const visible = this.get(id)
     if (!visible) {
       bitmap.close()
@@ -321,6 +350,7 @@ export class DisplaySurfaces {
       return
     }
     this.#installBitmap(visible, bitmap, width, height)
+    visible.painter = painter
     visible.shmTextureVersion = 0
     this.#presenter.releaseSurface(id)
   }
@@ -691,8 +721,7 @@ export class DisplaySurfaces {
     for (const listener of visible.frameListeners) listener.cancel()
     this.#presenter.releaseSurface(id)
     visible.context.transferFromImageBitmap(null)
-    this.#clearedVisible = true
-    this.#zeroRetained(visible)
+    this.#wasCleared(visible)
     return canceled
   }
 
@@ -858,6 +887,7 @@ export class DisplaySurfaces {
     visible.width = width
     visible.height = height
     visible.retained = true
+    visible.painter = undefined
   }
 
   #releaseVisibleBytes(visible: VisibleSurface): void {

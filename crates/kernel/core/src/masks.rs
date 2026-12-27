@@ -23,8 +23,8 @@ fn mask_after(change: MaskChange, old: SignalSet, signals: SignalSet) -> SignalS
     }
     .without(UNCATCHABLE)
 }
-/// The mask as it was comes with the answer. `NotHere` when something waits that has to be handled around this, and then
-/// [`set_mask`] does it. Without a change this only tells the mask.
+/// The mask as it was comes with the answer. `Busy` when something waits that has to be handled around this, or when somebody who
+/// has the lock may be looking at the mask, and then [`set_mask`] does it. Without a change this only tells the mask.
 #[unsafe(no_mangle)]
 pub extern "C" fn mask(caller: u32, change: i32, bits: u32) -> Reply {
     let change = MaskChange::from_number(change);
@@ -40,11 +40,14 @@ fn change_mask(
 ) -> Result<SignalSet, Refusal> {
     let mask = me.thread.blocked();
     let old = mask.get();
-    let next = change.map_or(old, |change| mask_after(change, old, signals));
+    let Some(change) = change else {
+        return Ok(old);
+    };
+    let next = mask_after(change, old, signals);
     // A signal that this thread let through before is not held back now: its handler runs first.
     let held = old.within(next);
     if uncovers(me, held) {
-        return Err(Refusal::NotHere);
+        return Err(Refusal::Busy);
     }
     if next == old {
         return Ok(old);
@@ -57,7 +60,7 @@ fn change_mask(
     let holds_more = !next.without(old).is_empty();
     if holds_more && lock::is_taken() || uncovers(me, held) {
         mask.without_lock().store(old);
-        return Err(Refusal::NotHere);
+        return Err(Refusal::Busy);
     }
     Ok(old)
 }
@@ -67,11 +70,11 @@ fn change_mask(
 pub extern "C" fn set_mask(caller: u32, change: i32, bits: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
-        let change = MaskChange::from_number(change).ok_or(Refusal::NotHere)?;
+        let change = MaskChange::from_number(change).ok_or(Errno::EINVAL)?;
         let old = me.thread.blocked().get();
         let signals = SignalSet::from_bits(bits);
         put_mask(locked, me, mask_after(change, old, signals));
-        Ok(())
+        Ok::<_, Refusal>(())
     })
     .into()
 }

@@ -19,18 +19,23 @@ export class CountedMemory {
   makeTables({ base, bytes: more }: KernelLayout): SharedArrayBuffer {
     return this.make(base * Int32Array.BYTES_PER_ELEMENT + more)
   }
-  private make(length: number): SharedArrayBuffer {
+  /** Throws when the page may not have so many bytes more. */
+  make(length: number): SharedArrayBuffer {
     this.mustGoOn()
     const buffer = this.ledger.buffer(LABEL, { kind: "fixed-buffer", length: bytes(length) })
     this.made.push(buffer)
     this.isUsed = true
     return buffer
   }
-  /** For memory that somebody else makes. A memory that can grow counts with the most that it may have, because Safari takes all of it at once. */
-  add(length: number): void {
+  /**
+   * For memory that somebody else makes. A memory that can grow counts with the most that it may have, because Safari takes all of
+   * it at once. Answers how to give it back before the end, when no Worker uses it any more.
+   */
+  add(length: number): () => void {
     this.mustGoOn()
-    this.ledger.reserveBuffers([{ kind: "fixed-buffer", length: bytes(length) }])
+    const kept = this.ledger.reserveBuffers([{ kind: "fixed-buffer", length: bytes(length) }])
     this.isUsed = true
+    return () => kept.release()
   }
   /** What came later would count for good. */
   private mustGoOn(): void {

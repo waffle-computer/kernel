@@ -257,6 +257,39 @@ test("teardown drops a committed frame even if native validation completes later
   expect(f.visible.transfers).toHaveLength(0)
 })
 
+/** Its connection has shown one picture. */
+async function shown(f: ReturnType<typeof fixture>): Promise<void> {
+  void f.commit(f.submit())
+  await settle()
+  f.display.tick()
+  expect(f.visible.currentBitmap()).toBe(f.bitmaps[0] as unknown as ImageBitmap)
+}
+
+test("the end of a connection takes its picture down, also after its window was unbound", async () => {
+  for (const isUnbound of [false, true]) {
+    const f = fixture()
+    await shown(f)
+    if (isUnbound) f.call({ ...key, type: ServiceMessageType.gpuUnbind })
+    // The next size of a window comes later, and until then the old picture is better than none.
+    expect(f.visible.currentBitmap()).not.toBeNull()
+    f.connection.close()
+    f.surfaces.dispose()
+    expect(f.visible.currentBitmap()).toBeNull()
+    expect(f.display.snapshot().visiblePixelBytes).toBe(0)
+    while (cleanups.length) cleanups.pop()!()
+  }
+})
+
+test("the end of a connection leaves a picture that somebody else has shown since", async () => {
+  const f = fixture()
+  await shown(f)
+  const newer = new Bitmap() as unknown as ImageBitmap
+  f.display.presentBitmap(1, newer, 16, 8)
+  f.connection.close()
+  f.surfaces.dispose()
+  expect(f.visible.currentBitmap()).toBe(newer)
+})
+
 function computeAndMap() {
   return joinRecords(
     command("device.create_command_encoder", {

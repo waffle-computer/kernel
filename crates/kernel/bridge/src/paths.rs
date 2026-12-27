@@ -1,7 +1,7 @@
 //! Calls with a path: `path_open`, `path_open_mode` and `path_filestat_ext`.
 use crate::attributes::told;
 use crate::fifos;
-use crate::program::{Path, Span};
+use crate::program::{Path, Span, bad_address};
 use crate::registers::{self, Found};
 use crate::starts::Starts;
 use crate::turns::{Call, Done, elsewhere, finish, turns};
@@ -62,16 +62,15 @@ pub extern "C" fn path_filestat_ext(
     size: u32,
 ) -> Done {
     turns(bytes);
-    let told = if size == STAT_BYTES {
-        Path::of(path, bytes).and_then(|path| {
-            told::<STAT_BYTES>(directory, out, |directory| {
-                path.send();
-                registers::stat(directory, flags & wire::FOLLOW, path)
-            })
+    if size != STAT_BYTES {
+        return finish(Call::Stat, bytes, Errno::EINVAL as i32);
+    }
+    let told = Path::of(path, bytes).map_or_else(bad_address, |path| {
+        told::<STAT_BYTES>(directory, out, |directory| {
+            path.send();
+            registers::stat(directory, flags & wire::FOLLOW, path)
         })
-    } else {
-        None
-    };
+    });
     match told {
         Some(told) => finish(Call::Stat, bytes, errno_of(told)),
         None => elsewhere(Call::Stat, path, bytes, || {
@@ -90,7 +89,15 @@ pub fn tell<const BYTES: u32>(out: Span, found: &Found) {
     // The file system, the type and the permissions, from the top.
     let mode = (found.ids >> u32::BITS) as u32;
     let kind = mode >> 16 & 0xff;
-    let device = found.links >> u32::BITS;
+    let device_or_pages = found.links >> u32::BITS;
+    let only_of = |wanted: FileType| {
+        if kind == wanted as u32 {
+            device_or_pages
+        } else {
+            0
+        }
+    };
+    let device = only_of(FileType::Char);
     // Preview 1 has no number for a FIFO, so one has a flag instead.
     let is_fifo = kind == FileType::Fifo as u32;
     let shown = if is_fifo {
@@ -111,12 +118,7 @@ pub fn tell<const BYTES: u32>(out: Span, found: &Found) {
     if BYTES < STAT_BYTES {
         return;
     }
-    // A file takes whole pages. Neither a FIFO nor a pipe takes any.
-    let blocks = if is_fifo {
-        0
-    } else {
-        found.size.div_ceil(PAGE) * (PAGE / BLOCK_BYTES)
-    };
+    let blocks = only_of(FileType::File) * (PAGE / BLOCK_BYTES);
     out.put_word::<64>((HAS | of_fifo | of_device) as u32);
     out.put_word::<68>(mode & 0xffff);
     out.put_long::<72>(found.owner);
@@ -157,10 +159,15 @@ impl Wanted {
     #[inline(always)]
     fn open(&self) -> Here<()> {
         turns(self.bytes);
-        let out = Span::of(self.out, size_of::<u32>() as u32)?;
+        let Some(out) = Span::of(self.out, size_of::<u32>() as u32) else {
+            return bad_address();
+        };
         let Some(path) = Path::of(self.path, self.bytes) else {
             // Linux looks at the flags before it looks for the path.
-            return makes_directory(self.flags).then_some(Err(Errno::EINVAL.into()));
+            if makes_directory(self.flags) {
+                return Some(Err(Errno::EINVAL.into()));
+            }
+            return bad_address();
         };
         let how = self.how();
         let mut starts = Starts::at(self.directory);

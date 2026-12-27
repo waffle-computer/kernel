@@ -2,6 +2,7 @@
 import { type Around, type CoreModules, type Imports, RustCore } from "../../../kernel/core/core.ts"
 import type { KernelExports, WithoutLock } from "../../../kernel/core/host-calls.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
+import type { Question } from "../../../kernel/core-ts/late/questions.ts"
 import { stepped } from "../../../kernel/worker/stepped.ts"
 import { ownWork } from "../../../../../lab/combined/core/mishap.ts"
 import { type Sim, transparent } from "./sim.ts"
@@ -112,6 +113,16 @@ export const CALLS = [
   "getcwd",
   "tty_ioctl",
   "tty_openpt",
+  "path_statfs",
+  "fd_statfs",
+  "itimer_get",
+  "itimer_set",
+  "sysinfo",
+  "reboot",
+  "fd_advise",
+  "fd_prestat_get",
+  "fd_prestat_dir_name",
+  "children_cpu_time",
 ] as const
 export interface Counted {
   /** Answered without JavaScript. */
@@ -167,8 +178,28 @@ export class Tally {
   }
 }
 
-export class CheckedCore extends RustCore {
+/** A change that needs a timestamp reads it just before taking the lock, even in the plain build. */
+export class TimedCore extends RustCore {
+  beforeTime: (() => void) | undefined
+  /** Run once before the second step of a change. */
+  afterFirstStep(act: () => void): void {
+    this.beforeTime = () => {
+      this.beforeTime = () => {
+        this.beforeTime = undefined
+        act()
+      }
+    }
+  }
+  protected override now(): number {
+    this.beforeTime?.()
+    return super.now()
+  }
+}
+
+export class CheckedCore extends TimedCore {
   readonly tally = new Tally()
+  /** JavaScript itself has taken the lock, and makes a call that needs none. */
+  private isOurs = false
   /** What the module hears when it asks for the time. A test may let something happen meanwhile. */
   readMoment: () => number = () => super.moment()
   /** `before` runs before every store and every atomic access. It may throw, and nothing in the module can catch that. */
@@ -187,11 +218,13 @@ export class CheckedCore extends RustCore {
     }
     return { test: { tell } }
   }
+  private get hasLock(): boolean {
+    return this.around.mutex.holder === this.worker + 1
+  }
   /** No JavaScript runs while the module has the lock, unless a call before trapped with it. */
   private mustBeFree(what: string): void {
-    if (ownWork.traps > 0) return
-    if (this.around.mutex.holder === this.worker + 1)
-      throw new Error(`${what} calls JavaScript with the lock held`)
+    if (ownWork.traps > 0 || this.isOurs) return
+    if (this.hasLock) throw new Error(`${what} calls JavaScript with the lock held`)
   }
   protected override now(): number {
     this.mustBeFree("now")
@@ -222,10 +255,10 @@ export class CheckedCore extends RustCore {
     ino: number,
     what: number,
     hash: number,
-    name: string,
+    more: Pick<Question, "name" | "source">,
   ): number {
     this.mustBeFree("request")
-    return super.request(slot, ino, what, hash, name)
+    return super.request(slot, ino, what, hash, more)
   }
   /** For what the host asks for by itself. No call that a program makes in Wasm comes here. */
   private byHost<T>(work: () => T): T {
@@ -252,8 +285,14 @@ export class CheckedCore extends RustCore {
     name: Name,
     ...given: Parameters<WithoutLock[Name]>
   ): number | undefined {
-    const answer = this.byHost(() => super.withoutLock(name, ...given))
-    this.tally.count(name, true)
-    return answer
+    const before = this.isOurs
+    this.isOurs = this.hasLock
+    try {
+      const answer = this.byHost(() => super.withoutLock(name, ...given))
+      this.tally.count(name, true)
+      return answer
+    } finally {
+      this.isOurs = before
+    }
   }
 }

@@ -3,11 +3,14 @@
  * keeps its faults. With `LAB_CORE=typescript` each case has to fail, and that shows that it sees the fault.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/repaired.ts [CASE...]`.
  */
+// First, because it takes the place of the browser's clock.
+import "./still-clock.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open, Resource, Signal, SignalMode, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { FROM_THREAD } from "../../../kernel/core-ts/combined/calls.ts"
 import { MAX_FDS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { MaskChange, WaitFor } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import { PAGE } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Change } from "../../../kernel/core-ts/files/src/shared/witness.ts"
 import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import { SIGNAL_RECORD } from "../../../kernel/core-ts/terminals/kernel/events.ts"
@@ -19,7 +22,6 @@ import {
   TermiosWord,
 } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { ALL_CHANGES, Bit } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
-import { ROOT_INO } from "../../../kernel/core-ts/files/src/store.ts"
 import {
   Disposition,
   Errno,
@@ -33,7 +35,7 @@ import {
   THREAD_OVER,
   Unfinished,
 } from "../core.ts"
-import { LONG, stopClock, USERS, WORKER } from "../world.ts"
+import { AT_CWD, LONG, stopClock, USERS, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
 import { EventProgram, setOf } from "./eventful-program.ts"
@@ -50,6 +52,7 @@ import {
   mkdir,
   pipe,
   rename,
+  Rights,
   rmdir,
   setLimits,
   setpgid,
@@ -61,6 +64,8 @@ import {
 } from "./programs.ts"
 import { Asleep, BUFFER, OUT, Program } from "./program.ts"
 import { childOf, NEXT, secondThread, START, thread } from "./relatives.ts"
+import { smallCases } from "./repaired-calls.ts"
+import { fileCases } from "./repaired-files.ts"
 import { socketCases } from "./repaired-sockets.ts"
 import "./timers.ts"
 import "./with-terminals.ts"
@@ -149,6 +154,44 @@ class Named {
     this.f.equal(what, said === -StoreErrno.NOENT ? REMOVED : said, name)
   }
 }
+/** A file in a volume in memory that has room for `pages` pages. */
+class Small {
+  readonly h = new Hand(false)
+  private readonly program = new Program(this.h)
+  private readonly fd: number
+  constructor(
+    private readonly f: Findings,
+    pages: number,
+  ) {
+    this.h.world.root.mount("/open", pages, 0o777)
+    this.fd = this.h.open("/open/new", { flags: Open.CREAT, write: true })
+  }
+  /** Writes so many bytes of this kind, of which `count` fit. */
+  write(byte: number, place: number, length: number, count = length): void {
+    const { f, program } = this
+    program.fill(byte, length)
+    program.list([BUFFER, length])
+    const what = `${length} bytes at ${place}`
+    f.equal(what, program.writeAt(this.fd, place)!, count === 0 ? Errno.NOSPC : 0)
+    if (count > 0) f.equal(`${what}: the count`, program.moved!, count)
+  }
+  /** Each page of the file has only bytes of one kind. */
+  has(...pages: readonly number[]): void {
+    const { f, h, program } = this
+    program.list([BUFFER, (pages.length + 1) * PAGE])
+    f.equal("the read", program.readAt(this.fd, 0)!, 0)
+    f.equal("the size", program.moved!, pages.length * PAGE)
+    for (const [at, byte] of pages.entries()) {
+      const page = program.bytes.subarray(BUFFER + at * PAGE, BUFFER + (at + 1) * PAGE)
+      f.equal(
+        `page ${at}: another byte`,
+        page.findIndex((one) => one !== byte),
+        -1,
+      )
+    }
+    f.isWhole(h)
+  }
+}
 const waitsFor = (h: Hand, { slot }: Task): number => {
   const { kernel } = h.world
   return kernel.proc(slot, P.Pending) | kernel.proc(slot, P.Shared)
@@ -158,6 +201,7 @@ const waitsFor = (h: Hand, { slot }: Task): number => {
 const FROM_BACKGROUND = {
   read: [Rare.TTIN, (program: Program, fd: number) => program.readText(fd)],
   write: [Signal.TTOU, (program: Program, fd: number) => program.writeText(fd, "x")],
+  "write nothing": [Signal.TTOU, (program: Program, fd: number) => program.writeText(fd, "")],
   change: [
     Signal.TTOU,
     (program: Program, fd: number) => program.ioctl(fd, Ioctl.TCSETS, toStop()),
@@ -292,8 +336,8 @@ const cases: Cases = {
     const child = childOf(h, h.task)
     setpgid(h, child.pid, child.pid)
     const second = thread(h, child, true)
-    kernel.setTime(child.slot, 300)
-    kernel.setTime(second, 20)
+    kernel.ran(child.slot, 300)
+    kernel.ran(second, 20)
     kernel.setProc(child.slot, P.CpuChildren, 1)
     const tells = (what: string, event: WaitOption): void => {
       const options = event | WaitOption.NOHANG | WaitOption.WUSAGE
@@ -318,11 +362,11 @@ const cases: Cases = {
     const { task, world } = h
     const { kernel } = world
     const second = thread(h, task, true)
-    kernel.setTime(task.slot, 600)
-    kernel.setTime(second, 100)
+    kernel.ran(task.slot, 600)
+    kernel.ran(second, 100)
     kernel.replace(second, START, NEXT)
     // What follows until it has left is no longer its program's.
-    kernel.setTime(second, 101)
+    kernel.ran(second, 101)
     for (const slot of [task.slot, second]) kernel.end(slot, kernel.exitOf(slot))
     f.equal("the time of the next program's thread", kernel.timeOf(task.slot, false), 100)
     f.equal("the time of the process", kernel.timeOf(task.slot, true), 701)
@@ -334,13 +378,13 @@ const cases: Cases = {
     const program = new Program(h)
     const child = childOf(h, h.task)
     const below = childOf(h, child)
-    kernel.setTime(below.slot, 50 * HOUR + 1)
+    kernel.ran(below.slot, 50 * HOUR + 1)
     kernel.end(below.slot, 0)
     f.equal("its own child", kernel.wait(child.slot, WaitFor.Any, 0, false, new Int32Array(2)), 0)
     f.equal("the time of that one", kernel.childrenTime(child.slot), 50 * HOUR + 1)
     const second = thread(h, child, true)
-    kernel.setTime(child.slot, 20 * HOUR + 2)
-    kernel.setTime(second, 30 * HOUR + 3)
+    kernel.ran(child.slot, 20 * HOUR + 2)
+    kernel.ran(second, 30 * HOUR + 3)
     kernel.replace(second, START, NEXT)
     for (const slot of [child.slot, second]) kernel.end(slot, kernel.exitOf(slot))
     f.equal("the thread that goes on", kernel.timeOf(child.slot, false), 30 * HOUR + 3)
@@ -406,11 +450,11 @@ const cases: Cases = {
       program.observe(fd, "/open/a", Bit.ONLYDIR),
       -Errno.NOTDIR,
     )
-    const { files } = h.world
-    f.equal("a new directory", files.mkdir(ROOT_INO, "/open/new-one", 0o755), 0)
+    const { root } = h.world
+    f.equal("a new directory", h.world.by.mkdir(h.task, AT_CWD, "/open/new-one", 0o755), 0)
     f.equal("a change that nobody asked for", program.news(fd), Errno.AGAIN)
     f.equal("a watch of it", program.observe(fd, "/open/new-one", Bit.ONLYDIR), 2)
-    f.equal("it goes", files.rmdir(ROOT_INO, "/open/new-one"), 0)
+    f.equal("it goes", root.rmdir("/open/new-one"), 0)
     f.equal("the watch goes with it", program.news(fd), `2:${Bit.IGNORED.toString(16)}`)
     f.isWhole(h)
   },
@@ -445,8 +489,7 @@ const cases: Cases = {
     f.equal("nobody watches a itself", program.forget(there, 2), 0)
     program.news(there)
     f.equal("close", program.close(a), 0)
-    // On Linux `all` hears "1:8 a". Here TypeScript closes a file that has no name, and it knows no last names.
-    told("closed", nothing, nothing)
+    told("closed", "1:8 a", nothing)
     f.equal("the tree", program.observe(all, "/", ALL_CHANGES | Bit.RECURSIVE), 2)
     f.equal("only the tree", program.forget(all, 1), 0)
     program.news(all)
@@ -490,7 +533,7 @@ const cases: Cases = {
       f.equal(what, program.read(fd), want)
     }
     reads("nothing is there", Errno.AGAIN, [BUFFER, 0])
-    f.equal("a new directory", h.world.files.mkdir(ROOT_INO, "/open/new-one", 0o755), 0)
+    f.equal("a new directory", h.world.by.mkdir(h.task, AT_CWD, "/open/new-one", 0o755), 0)
     reads("something is there", Errno.INVAL, [BUFFER, 0])
     reads("two empty pieces", 0, [BUFFER, 0], [BUFFER, 0])
     reads("no piece", 0)
@@ -714,6 +757,16 @@ const cases: Cases = {
     n.has("a copy", dupTo(h, two, 20, 0), SECOND_NAME)
     f.isWhole(h)
   },
+  // TypeScript goes on with the program, so an updated file would never show its new bytes to somebody who has it open.
+  "an open program of the image reads what somebody has written to its file since"(f) {
+    const program = new Program(new Hand(false))
+    f.equal("open", program.open("/bin/tool"), 0)
+    const reader = program.opened!
+    f.equal("open to write", program.open("/bin/tool", Rights.BOTH), 0)
+    f.equal("write", program.writeText(program.opened!, "new"), 0)
+    f.equal("read", program.readText(reader, 3), "new")
+    f.isWhole(program.h)
+  },
   "the program that a start keeps has the name that it was found by, also after a move"(f) {
     const n = new Named(f, false)
     const { h } = n
@@ -792,12 +845,30 @@ const cases: Cases = {
       f.isWhole(h)
     }
   },
+  "a short write puts the part that fits into a full volume"(f) {
+    const small = new Small(f, 4)
+    small.write(1, 0, 3 * PAGE)
+    small.write(2, 3 * PAGE, 2 * PAGE, PAGE)
+    small.has(1, 1, 1, 2)
+    small.write(3, 4 * PAGE, 1, 0)
+    small.has(1, 1, 1, 2)
+  },
+  "a write that has room only because it replaces some of its pages goes through"(f) {
+    const short = new Small(f, 4)
+    short.write(1, 0, 3 * PAGE)
+    short.write(2, 2 * PAGE, 2 * PAGE)
+    short.has(1, 1, 2, 2)
+    const long = new Small(f, 6)
+    long.write(1, 0, 4 * PAGE)
+    long.write(2, 2 * PAGE, 4 * PAGE)
+    long.has(1, 1, 2, 2, 2, 2)
+  },
 }
 
 const chosen = coreNamed(process.env.LAB_CORE)
 stopClock()
 await chooseCore(chosen, coreFile)
-const all = { ...cases, ...socketCases }
+const all = { ...cases, ...smallCases, ...fileCases, ...socketCases }
 await runCases(chosen === Core.TYPESCRIPT ? turned(all) : all, () => false)
 
 /** The same cases, each of which has to fail. */

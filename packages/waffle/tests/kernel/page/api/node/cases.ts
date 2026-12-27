@@ -36,7 +36,7 @@ function enlarged(program: Uint8Array): Uint8Array {
   large.set(header, program.length)
   return large
 }
-const fileOf = (name: string): string => outside.all!.files[name]!
+export const fileOf = (name: string): string => outside.all!.files[name]!
 /** The program and the receipt of its build. */
 async function prepared(name: string): Promise<{ wasm: URL; prepared: PreparedReceipt }> {
   const file = fileOf(name)
@@ -90,15 +90,40 @@ async function shortestWay({ runtime }: Place): Promise<number> {
 export interface Second {
   /** The suite's file, as the first thread has it. */
   readonly setup: string
+  /** A folder of this computer that the first runtime has too. */
+  readonly folder?: string
 }
-/** Reads and writes the same file as the case below, in a runtime of its own. `host.ts` calls it in a second thread. */
-export async function second(): Promise<unknown> {
+/**
+ * What `host.ts` does in a second thread, with a runtime of its own: it reads and writes the same file as the case below, or it
+ * reads a file in that folder.
+ */
+export async function second({ folder: hostPath }: Second): Promise<unknown> {
   const { runtime } = new Place()
+  if (hostPath !== undefined) {
+    const mount = { type: "host", at: "/host", hostPath, readOnly: true } as const
+    await runtime.mounts.mount({ ...mount, createMountPoint: true })
+    const said = await runs({ runtime }, DASH, "-c", "cat /host/a/file")
+    await runtime.dispose()
+    return said
+  }
   const before = await runtime.filesystem.readText("/tmp/whose")
   await runtime.filesystem.writeFile("/tmp/whose", "second")
   const [said] = (await runs({ runtime }, DASH, "-c", "cat /tmp/whose")) as [string]
   await runtime.dispose()
   return [before ?? "nothing", said]
+}
+export async function inSecondThread(asked: Omit<Second, "setup"> = {}): Promise<unknown> {
+  const thread = new Thread(process.argv[1]!, {
+    workerData: { setup: process.argv[2]!, ...asked } satisfies Second,
+  })
+  const answer = Promise.withResolvers<unknown>()
+  thread.once("message", answer.resolve)
+  thread.once("error", answer.reject)
+  try {
+    return await answer.promise
+  } finally {
+    await thread.terminate()
+  }
 }
 
 export const hostCases: readonly PageCase[] = [
@@ -160,6 +185,26 @@ export const hostCases: readonly PageCase[] = [
     ],
   },
   {
+    name: "there is no display, and a program finds no graphics card",
+    right: ["TypeError: Only a page has a display", ["open -43\n", 0]],
+    got: async (place) => [
+      await place.runtime.display().then(() => "a display", String),
+      await runs(place, "/usr/bin/card", "open"),
+    ],
+  },
+  {
+    name: "an adapter is refused at once, because its programs need a page",
+    right: "Error: Programs with JavaScript of their own need a page. Node and Bun can't run them",
+    async got({ runtime }) {
+      try {
+        runtime.registerAdapter("scripts", "https://example.com/scripts.js")
+      } catch (error) {
+        return String(error)
+      }
+      return "registered"
+    },
+  },
+  {
     name: "a runtime ends while its programs compute, and while they wait",
     right: ["ended", "disposed"],
     async got({ runtime }) {
@@ -213,15 +258,10 @@ export const hostCases: readonly PageCase[] = [
     right: { second: ["nothing", "second"], first: ["first", 0] },
     async got(place) {
       await place.runtime.filesystem.writeFile("/tmp/whose", "first")
-      const thread = new Thread(process.argv[1]!, {
-        workerData: { setup: process.argv[2]! } satisfies Second,
-      })
-      const answer = Promise.withResolvers<unknown>()
-      thread.once("message", answer.resolve)
-      thread.once("error", answer.reject)
-      const got = await answer.promise
-      await thread.terminate()
-      return { second: got, first: await runs(place, DASH, "-c", "cat /tmp/whose") }
+      return {
+        second: await inSecondThread(),
+        first: await runs(place, DASH, "-c", "cat /tmp/whose"),
+      }
     },
   },
   {

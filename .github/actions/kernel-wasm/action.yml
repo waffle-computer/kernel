@@ -1,0 +1,13 @@
+name: Install the kernel's core
+description: Verify the shared producer's modules before installation and forbid local recompilation
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@v4
+      with:
+        name: waffle-kernel-wasm
+        path: packages/waffle/kernel/core
+    - shell: bash
+      run: |
+        node packages/waffle/scripts/build-kernel-files.ts --verify
+        echo 'WAFFLE_KERNEL_PREBUILT=1' >> "$GITHUB_ENV"

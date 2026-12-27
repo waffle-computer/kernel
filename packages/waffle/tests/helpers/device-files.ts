@@ -2,7 +2,7 @@ import { join, resolve } from "node:path"
 
 const PACKAGE_ROOT = resolve(import.meta.dir, "../..")
 
-export const DEVICES = ["gpu", "audio", "media"] as const
+export const DEVICES = ["audio", "media"] as const
 export type Device = (typeof DEVICES)[number]
 
 /** One device's half in a program Worker as a file of its own, with its own copy of all it imports. */
@@ -19,6 +19,6 @@ async function buildDeviceFile(device: Device): Promise<string> {
 }
 
 export async function buildDeviceFiles(): Promise<Record<Device, string>> {
-  const [gpu, audio, media] = await Promise.all(DEVICES.map(buildDeviceFile))
-  return { gpu: gpu!, audio: audio!, media: media! }
+  const [audio, media] = await Promise.all(DEVICES.map(buildDeviceFile))
+  return { audio: audio!, media: media! }
 }

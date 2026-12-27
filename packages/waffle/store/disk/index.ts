@@ -60,10 +60,13 @@ export class Index implements Changes {
 
   drop(file: number): void {
     const { tree } = this
-    while (tree.seek(file, 0, 0) && tree.file === file) {
+    // The inode goes last. Without it a search for the rest would begin in the node before this one, and the disk may not have that
+    // any more. Nothing of this file is there, so that must not stop the volume.
+    while (tree.seek(file, Item.INODE, 1) && tree.file === file) {
       if (tree.kind === Item.BLOCKS) this.freeStretch(0)
       tree.remove(file, tree.kind, tree.arg)
     }
+    tree.remove(file, Item.INODE, 0)
     tree.remove(NO_FILE, Item.ORPHAN, file)
   }
 
@@ -314,6 +317,17 @@ export function readInode(tree: Tree, file: number): Int32Array | undefined {
 }
 
 export const firstPageOf = (stretch: number): number => stretch * STRETCH
+
+/** One of these records changes this file, or a name in this folder. */
+export function isAbout(file: number, groups: readonly Int32Array[]): boolean {
+  let isFound = false
+  const look = (changed: number): void => {
+    isFound ||= changed === file
+  }
+  const all = { drop: look, unname: look, inode: look, name: look, text: look, placed: look }
+  for (const words of groups) eachRecord(words, all)
+  return isFound
+}
 
 /** Contents in blocks that follow each other, with the checksum of each. */
 export interface Run {

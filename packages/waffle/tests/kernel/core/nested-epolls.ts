@@ -16,8 +16,11 @@ import { type Case, type Findings, isInRust, onWaits, runCases } from "./finding
 import { toRead } from "./polling.ts"
 import { BUFFER } from "./program.ts"
 import { secondThread } from "./relatives.ts"
+import { inet } from "./socket-steps.ts"
+import { Talker } from "./talker.ts"
 import { chooseCore } from "./version.ts"
 
+const PORT = 5000
 const PIPE_BYTES = 65536
 const PAGE_BYTES = 4096
 /** So often an epoll can itself be watched. How many files it watches is not limited by this. */
@@ -26,6 +29,8 @@ const MOST_ON_ONE = 32
 const HANG_MS = 10_000
 /** So many files one poll may ask for. */
 const MOST_ASKED = 1024
+/** With so many watches of one file, and so many changes of it, a wake that went every way up would take minutes. */
+const [MANY, MORE] = [800, 50]
 
 function programOf(): readonly [h: Hand, program: EventProgram] {
   const h = new Hand(false)
@@ -127,7 +132,31 @@ const again: Readonly<Record<string, Case>> = Object.fromEntries(
   ]),
 )
 
+/** Each of these epolls watches the one before it as often as it can. */
+function chain(f: Findings, program: EventProgram, count: number): readonly number[] {
+  const epolls = Array.from({ length: count }, () => program.epoll()!)
+  for (const [at, outer] of epolls.slice(1).entries())
+    for (let copy = 0; copy < MOST_ON_ONE; copy++)
+      f.equal("watch", program.watch(outer, program.dup(epolls[at]!, 0)!), 0)
+  return epolls
+}
+/** An outer epoll that wants to hear only of changes. */
+function onlyChanges(
+  f: Findings,
+): readonly [h: Hand, program: EventProgram, inner: number, outer: number] {
+  const [h, program] = programOf()
+  const [inner, outer] = [program.epoll()!, program.epoll()!] as const
+  f.equal("an epoll in another", program.watch(outer, inner, Ready.In | EDGE), 0)
+  return [h, program, inner, outer]
+}
+
 const LIMITED = "an epoll that many watch"
+const NEWS_ON_NEWS = "an epoll hears of more news of one that has some"
+const ASKED = "asking an epoll is no news for one around it"
+const CHANGED = "a watch that is changed is no news when it had some, and keeps its place"
+const CONNECTS = "an epoll hears that a socket connects that could be written to before"
+const MOST_WAYS = "epolls that watch each other as often as they can"
+const MANY_WAYS = "more news go up once, however many ways there are"
 const cases: Readonly<Record<string, Case>> = {
   ...again,
   "a poll of an epoll in which only some have news left"(f) {
@@ -215,17 +244,86 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("without the one that ended", program.moved, MOST_ON_ONE)
     isGood(f, h)
   },
-  "epolls that watch each other as often as they can"(f) {
+  [NEWS_ON_NEWS](f) {
+    const [h, program, inner, outer] = onlyChanges(f)
+    const [event, other] = [program.eventfd(0)!, program.eventfd(0)!]
+    for (const fd of [event, other]) f.equal("watch", program.watch(inner, fd), 0)
+    const hears = (what: string, news: () => void): void => {
+      news()
+      tells(f, program, outer, what, `${inner} in`)
+      tells(f, program, outer, `${what}, and only once`, "")
+      isGood(f, h)
+    }
+    hears("the first", () => program.add(event, 1n))
+    hears("more of the same file", () => program.add(event, 1n))
+    hears("another file", () => program.add(other, 1n))
+    f.equal("take", program.take(other), 1n)
+    hears("the file whose news were taken", () => program.add(other, 1n))
+    const waits = onWaits(program, () => program.add(event, 1n))
+    f.equal("the wait", program.wait(outer, -1), 0)
+    f.equal("times that it slept", waits(), 1)
+    f.equal("what it hears", program.told, `${inner} in`)
+    isGood(f, h)
+  },
+  [ASKED](f) {
+    const [h, program, inner, outer] = onlyChanges(f)
+    const event = program.eventfd(1)!
+    f.equal("watch", program.watch(inner, event), 0)
+    tells(f, program, outer, "the first news", `${inner} in`)
+    for (let round = 0; round < 2; round++) {
+      tells(f, program, inner, "the inner one", `${event} in`)
+      tells(f, program, outer, "nothing new", "")
+    }
+    isGood(f, h)
+  },
+  [CHANGED](f) {
+    const [h, program, inner, outer] = onlyChanges(f)
+    const events = [program.eventfd(1)!, program.eventfd(1)!] as const
+    const [first, second] = events
+    for (const fd of events) f.equal("watch", program.watch(inner, fd), 0)
+    tells(f, program, outer, "the first news", `${inner} in`)
+    f.equal("change", program.control(inner, Ctl.MOD, first, Ready.In | ONCE), 0)
+    tells(f, program, outer, "nothing new", "")
+    tells(f, program, inner, "in this order", `${first} in, ${second} in`)
+    f.equal("change it again", program.control(inner, Ctl.MOD, first, Ready.In), 0)
+    tells(f, program, outer, "it had told all", `${inner} in`)
+    tells(f, program, inner, "in that order", `${second} in, ${first} in`)
+    isGood(f, h)
+  },
+  [CONNECTS](f) {
+    const [h, program, inner, outer] = onlyChanges(f)
+    const talker = new Talker(f, h)
+    talker.listener(inet(PORT))
+    const client = talker.socket()
+    f.equal("watch", program.watch(inner, client, Ready.Out), 0)
+    tells(f, program, outer, "a new socket", `${inner} in`)
+    f.equal("connect", talker.connect(client, inet(PORT)), 0)
+    tells(f, program, outer, "one that is connected", `${inner} in`)
+    tells(f, program, outer, "nothing new", "")
+    isGood(f, h)
+  },
+  [MANY_WAYS](f) {
+    const [h, program] = programOf()
+    const event = program.eventfd(1)!
+    const begin = performance.now()
+    const epolls = chain(f, program, 5)
+    for (let copy = 0; copy < MANY; copy++)
+      f.equal("watch", program.watch(epolls[0]!, program.dup(event, 0)!), 0)
+    for (let more = 0; more < MORE; more++) f.equal("add", program.add(event, 1n), 0)
+    f.equal("the outermost", program.wait(epolls.at(-1)!, 0, 1), 0)
+    f.equal("events", program.moved, 1)
+    const ms = performance.now() - begin
+    f.isTrue(`it took ${ms} ms`, ms < HANG_MS)
+    isGood(f, h)
+  },
+  [MOST_WAYS](f) {
     const [h, program] = programOf()
     const event = program.eventfd(0)!
-    const epolls = Array.from({ length: 5 }, () => program.epoll()!)
+    const begin = performance.now()
+    const epolls = chain(f, program, 5)
     const outermost = epolls.at(-1)!
     f.equal("watch the number", program.watch(epolls[0]!, event), 0)
     const asked = Array.from({ length: MOST_ASKED }, () => toRead(outermost))
-    const begin = performance.now()
-    for (const [at, outer] of epolls.slice(1).entries())
-      for (let copy = 0; copy < MOST_ON_ONE; copy++)
-        f.equal("watch", program.watch(outer, program.dup(epolls[at]!, 0)!), 0)
     f.equal("one more around them", program.watch(program.epoll()!, outermost), -Errno.LOOP)
     f.equal("a circle", program.watch(epolls[0]!, outermost), -Errno.LOOP)
     const waits = onWaits(program, () => program.add(event, 1n))
@@ -240,11 +338,18 @@ const cases: Readonly<Record<string, Case>> = {
     isGood(f, h)
   },
 }
-/** Only the core in Rust has a limit. In TypeScript the last case would take hours. */
-const isOnlyInRust = (name: string): boolean =>
-  name === LIMITED || name === "epolls that watch each other as often as they can"
+/** In TypeScript the outer epoll hears of other things than on Linux, and the ways have no limit, so that two cases would take hours. */
+const ONLY_IN_RUST: ReadonlySet<string> = new Set([
+  LIMITED,
+  NEWS_ON_NEWS,
+  ASKED,
+  CHANGED,
+  CONNECTS,
+  MANY_WAYS,
+  MOST_WAYS,
+])
 
 stopClock()
 const core = coreNamed(process.env.LAB_CORE)
 await chooseCore(core, coreFile)
-await runCases(cases, (name) => core === Core.TYPESCRIPT && isOnlyInRust(name))
+await runCases(cases, (name) => core === Core.TYPESCRIPT && ONLY_IN_RUST.has(name))

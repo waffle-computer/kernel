@@ -1,6 +1,7 @@
 //! `stat` without the lock, and the paths that this Worker remembers.
 use crate::attributes::tell_linked;
 use crate::calls::{Caller, Given};
+use crate::filled::{counted, pages_or_later};
 use crate::path::{Everywhere, Goal, Miss, Walk, Who, charge_links, count_links_anew, walk_all};
 use crate::proc;
 use crate::terminals::{self, TerminalName};
@@ -177,7 +178,7 @@ pub fn stat(outside: &mut Outside, me: Caller, given: Given) -> Result<&'static 
     if let Some(question) = given.alone(me)
         && let Some(found) = without_lock(outside, question?)
     {
-        return found;
+        return found.map(|found| counted(me.area(), found));
     }
     // The path goes through `/proc`, another thread could change where it starts, or names keep changing. Under the lock nothing does.
     let found = lock::with(outside, me.worker, |locked| {
@@ -192,7 +193,7 @@ pub fn stat(outside: &mut Outside, me: Caller, given: Given) -> Result<&'static 
         })
     });
     charge_links(outside, me.area());
-    found
+    found.map(|found| counted(me.area(), found))
 }
 /// Nothing when names kept changing.
 #[inline(always)]
@@ -378,7 +379,7 @@ pub fn shown(mode: Mode, volume: i32) -> u32 {
     const SHOWN: u32 = 0xff << 16 | store::PERMISSIONS as u32;
     mode.bits() & SHOWN | ((file_system::FILES + volume) as u32) << VOLUME
 }
-/// Copies what an inode says, as programs want it. False if it was changing.
+/// Copies what an inode says, as programs want it, but for what `counted` does. False if it was changing.
 #[inline(always)]
 pub fn read_row(area: &Area, to: &Found, inode: InodeId, before: i32) -> bool {
     let row = inode.row();
@@ -386,17 +387,17 @@ pub fn read_row(area: &Area, to: &Found, inode: InodeId, before: i32) -> bool {
     if before & 1 != 0 || kind.bits() == 0 {
         return false;
     }
-    let device = if kind.is(FileType::Char) {
-        row.aux().get() as u32
-    } else {
-        0
+    let device_or_pages = match kind.kind() {
+        Some(FileType::Char) => row.aux().get() as u32,
+        Some(FileType::File) => pages_or_later(inode),
+        _ => 0,
     };
     to.file().put(row.file().get() & !store::ON_DISK);
     to.mode().put(shown(kind, row.volume().get()));
     to.uid().put(row.uid().get());
     to.gid().put(row.gid().get());
     to.links().put(row.links().get());
-    to.device().put(device);
+    to.device_or_pages().put(device_or_pages);
     // Never a trap: torn halves may be anything, and then the answer is thrown away.
     to.size().put(row.size().get() as i64);
     to.accessed().put(row.accessed().get());

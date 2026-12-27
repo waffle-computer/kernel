@@ -12,6 +12,7 @@ const HELD_MOST_MS = 10_000
 const LOOK_MS = 20
 let held: FileSystemSyncAccessHandle | undefined
 let stale: FileSystemDirectoryHandle | undefined
+let unlock: (() => void) | undefined
 
 async function namesOf(volume: string): Promise<string[]> {
   const names: string[] = []
@@ -50,6 +51,14 @@ async function using<T>(
     file.close()
   }
 }
+const lock = (volume: string): Promise<void> =>
+  new Promise((locked, failed) => {
+    const hold = (): Promise<void> => {
+      locked()
+      return new Promise((resolve) => (unlock = resolve))
+    }
+    navigator.locks.request(`volume:${volume}`, hold).catch(failed)
+  })
 /** Changes both root records. */
 const changeRoots = (volume: string, change: (words: Int32Array) => void): Promise<void> =>
   using(volume, (file) => {
@@ -78,6 +87,8 @@ const deeds: Readonly<Record<Deed, (volume: string) => Promise<unknown>>> = {
     }),
   [Deed.HOLD]: async (volume) => void (held = await open(volume)),
   [Deed.RELEASE]: async () => void held?.close(),
+  [Deed.LOCK]: lock,
+  [Deed.UNLOCK]: async () => unlock?.(),
   [Deed.DELETE]: async (volume) => {
     const root = await navigator.storage.getDirectory()
     for (const name of await namesOf(volume)) await root.removeEntry(name)

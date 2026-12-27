@@ -45,8 +45,10 @@ import {
 } from "../lane/room.ts"
 import { SHAPES } from "../lane/shapes.ts"
 import { type Imports, offeredBy, type RustCore } from "./core.ts"
+import { handles } from "./handling.ts"
 import { Answer } from "./shared-numbers.ts"
 import { laneRoomOf } from "./tables.ts"
+import { seeToAlarm } from "./waits.ts"
 
 /** An import of a program, called for its lane. */
 export type LaneImport = (...args: Args) => number
@@ -171,8 +173,8 @@ export class LaneCore {
     private readonly waits: Waits<Task>,
     private readonly later: Later,
   ) {
-    const { tables } = core.modules
-    const start = laneRoomOf(core.around.at)
+    const { tables, workers } = core.modules
+    const start = laneRoomOf(core.around.at, workers)
     this.room = bytesOf(tables.buffer, start)
     this.room.bytes.fill(0)
     this.view = new DataView(tables.buffer, start, WINDOW_BYTES)
@@ -332,7 +334,7 @@ export class LaneCore {
 
   /** The module has looked that these addresses are in the window. */
   private stage(): Imports[string] {
-    const { stage, held } = this.core
+    const { stage, staged, held } = this.core
     const windowOf = (from: number, bytes: number): Uint8Array =>
       this.now.lane.window.bytes.subarray(from >>> 0, (from >>> 0) + bytes)
     return {
@@ -340,7 +342,7 @@ export class LaneCore {
         stage.set(windowOf(from, bytes), offset),
       ),
       empty: as((offset: number, to: number, bytes: number) =>
-        windowOf(to, bytes).set(stage.subarray(offset, offset + bytes)),
+        this.now.lane.window.bytes.set(staged.of(offset, bytes), to >>> 0),
       ),
       pour: as((from: number, bytes: number) => held.add(windowOf(from, bytes))),
     }
@@ -384,7 +386,8 @@ export class LaneCore {
       of_wall: as(ofWall),
       wait_for_lock: as(() => core.around.awaitLock()),
       let_go: as(() => kernel.releaseFiles(slotOf())),
-      handles: as((signal: number) => calls.handles(this.now.lane.seat.proc, signal)),
+      alarm_is_set: as(() => seeToAlarm(calls, this.now.lane.seat.proc)),
+      handles: as((signal: number) => handles(this.now.lane.seat.proc, signal)),
       // The signal waits by then, so `called` runs its handler.
       broken_pipe: as(() => {
         const result = calls.brokenPipe(this.now.lane.seat.proc)

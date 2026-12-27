@@ -5,7 +5,8 @@ import { joinWorkspace } from "../../../../../kernel/page/api/tabs.ts"
 import type { RuntimeStartupStage } from "../../../../../vfs/shared/startup-stage.ts"
 import type { Runtime } from "../../../../../runtime.ts"
 import type { PageCase } from "../case.ts"
-import { codeOf, ownVolume, sh, volumeLock } from "./in-page.ts"
+import { describeLastDisk } from "../last-disk.ts"
+import { codeOf, openBeside, ownVolume, sh, volumeLock } from "./in-page.ts"
 import {
   encoder,
   Eyes,
@@ -18,6 +19,7 @@ import {
   MARK,
   printed,
   slowDisk,
+  timelessDisk,
   until,
   whenDiskHangs,
   withRuntime,
@@ -140,6 +142,88 @@ export const leftCases: readonly PageCase[] = [
         eyes,
       )
       return said.concat(await until(() => hasOther))
+    },
+  },
+  {
+    name: "a page that is stopped during its last save gives its volume away without it, and saves the rest once it is back",
+    right: [true, "lost\n", MARK],
+    async got(place) {
+      await place.runtime.dispose()
+      const volume = "life-stopped"
+      const eyes = new Eyes(0)
+      return withRuntime(
+        inVolume(volume, { workers: { disk: slowDisk } }),
+        async (runtime) => {
+          await sh(runtime, "sync")
+          const saving = whenDiskHangs()
+          await runtime.filesystem.writeFile("/work/marked", encoder.encode(MARK))
+          await saving
+          eyes.see(Sight.Left)
+          eyes.see(Sight.Stopped)
+          const isFree = await until(() => isVolumeFree(volume))
+          const other = await openBeside()
+          await other.life.begin(inVolume(volume))
+          const found = await other.life.sh("cat /work/marked 2>/dev/null || echo lost")
+          await other.life.end()
+          other.close()
+          eyes.see(Sight.Resumed)
+          eyes.see(Sight.Restored)
+          return [isFree, found, await sh(runtime, "sync; cat /work/marked")]
+        },
+        undefined,
+        eyes,
+      )
+    },
+  },
+  {
+    name: "what is written while a hidden page saves for the last time is saved too, before others get its volume",
+    right: [true, undefined, MARK, "late"],
+    async got(place) {
+      await place.runtime.dispose()
+      const volume = "life-saved-once-more"
+      const eyes = new Eyes()
+      const runtime = createRuntime(
+        inVolume(volume, { workers: { disk: timelessDisk } }),
+        undefined,
+        eyes,
+      )
+      const { filesystem } = runtime
+      await filesystem.ready()
+      const saving = whenDiskHangs()
+      await filesystem.writeFile("/work/marked", encoder.encode(MARK))
+      eyes.see(Sight.Hidden)
+      await saving
+      await filesystem.writeFile("/work/late", encoder.encode("late"))
+      const isFree = await until(() => isVolumeFree(volume))
+      // It would say so if something was lost.
+      const why = await codeOf(runtime.dispose())
+      const found = [
+        await printed(volume, "cat /work/marked"),
+        await printed(volume, "cat /work/late || echo lost"),
+      ]
+      return [isFree, why, ...found]
+    },
+  },
+  {
+    name: "what the runner hears of a case that hangs names the volume of its own runtime, and what its disk Worker does",
+    right: ["volume life-described: file CLOSED, hold HEARD, DISK_GONE 0", true],
+    async got(place) {
+      await place.runtime.dispose()
+      const volume = "life-described"
+      const eyes = new Eyes()
+      return withRuntime(
+        inVolume(volume),
+        async ({ filesystem }) => {
+          await filesystem.ready()
+          eyes.see(Sight.Hidden)
+          const ofVolume = (): string => describeLastDisk()[0]!
+          await until(() => ofVolume().includes("CLOSED"))
+          const ofDisk = describeLastDisk().at(-1)!
+          return [ofVolume().split(", ", 3).join(", "), ofDisk.startsWith("disk Worker: doing ")]
+        },
+        undefined,
+        eyes,
+      )
     },
   },
   {

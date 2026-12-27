@@ -5,7 +5,7 @@
 export { ENXIO } from "./core-ts/abi/wire.ts"
 export { movesAtPlace } from "./core-ts/combined/at-place.ts"
 export { auditFiles } from "./core-ts/combined/audit.ts"
-export { CombinedCalls, type Lifecycle } from "./core-ts/combined/calls.ts"
+export { CombinedCalls, type FileCalls, type Lifecycle } from "./core-ts/combined/calls.ts"
 export { SIGNATURES, fiveCalls } from "./core-ts/combined/core/five.ts"
 export { Device, FileSystem } from "./core-ts/combined/devices.ts"
 export { Files } from "./core-ts/combined/files.ts"
@@ -20,6 +20,7 @@ export {
   Start,
   Starting,
   appCount,
+  appOf,
   endApp,
   hasBegun,
   isBeginning,
@@ -36,6 +37,7 @@ export { Over, programsLeft } from "./core-ts/combined/kernel/first.ts"
 export {
   type BellOf,
   Condemned,
+  type FileType as KernelFileType,
   type JobRequest,
   Kernel,
   MaskChange,
@@ -52,6 +54,9 @@ export {
   FD_CLOEXEC,
   FD_PREOPEN,
   FILE_ACCESS,
+  FILE_BASE,
+  FILE_FLAGS,
+  FILE_PATH_ONLY,
   FileKind,
   G,
   HOME,
@@ -108,7 +113,7 @@ export {
   ProgramFiles,
   versionOf,
 } from "./core-ts/combined/program-files.ts"
-export { Unfinished } from "./core-ts/combined/unfinished.ts"
+export { NO_PROGRAM, NO_THREAD, Unfinished } from "./core-ts/combined/unfinished.ts"
 export { Changes, type Copy } from "./core-ts/files/src/shared/changes.ts"
 export { checksum } from "./core-ts/files/src/shared/checksum.ts"
 export {
@@ -121,6 +126,8 @@ export {
   RoomKind,
 } from "./core-ts/files/src/shared/disk-state.ts"
 export {
+  DentryField,
+  DentryFlag,
   DiskHold,
   DiskState,
   Durable,
@@ -136,14 +143,17 @@ export {
   LoadField,
   LoadState,
   LossState,
-  MEMORY_PLACES,
+  MEMORY_PAGES,
   MEMORY_SHARE,
   MountField,
   MountState,
+  NAME_LENGTH,
   NO_CUT,
   PAGE,
   PAGE_WORDS,
   ROOM_TRIES,
+  SYSTEM_PAGES,
+  fileAt,
 } from "./core-ts/files/src/shared/layout.ts"
 export {
   LockTaken,
@@ -151,6 +161,7 @@ export {
   SharedLock,
   type UnderLock,
 } from "./core-ts/files/src/shared/lock.ts"
+export { FROM_ELSEWHERE, type Outside, OUTSIDE } from "./core-ts/files/src/shared/lookup.ts"
 export { MemoryPages } from "./core-ts/files/src/shared/memory-pages.ts"
 export { MemoryPlaces } from "./core-ts/files/src/shared/memory-places.ts"
 export { mountRow, volumesOf } from "./core-ts/files/src/shared/mounts.ts"
@@ -193,6 +204,7 @@ export type { QuestionsInRust } from "./core/questions-in-rust.ts"
 export { ActsAs, PathHow } from "./core/shared-numbers.ts"
 export type { AskedPath, Beside as SaidBeside } from "./core/page.ts"
 export { LONGEST_PATH } from "./core/area.ts"
+export { TIME_UNITS } from "./core/long-times.ts"
 export type { PipesInRust } from "./core/pipes-in-rust.ts"
 export type { PipePair } from "./core/host-calls.ts"
 export type { LocksInRust, RangeRequest } from "./core/locks-in-rust.ts"

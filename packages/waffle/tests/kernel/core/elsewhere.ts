@@ -3,7 +3,6 @@
  * free then. The path may start in the old directory or in the new one, and nowhere else. It takes `rust-loads`, as `between.ts` does.
  */
 import { Open } from "../../../kernel/abi/wire.ts"
-import { ROOT_INO } from "../../../kernel/core-ts/files/src/store.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import { Errno, P, Task } from "../core.ts"
@@ -52,14 +51,14 @@ interface Way {
 const ways: Readonly<Record<string, Way>> = {
   "the working directory": {
     dir: AT_CWD,
-    begin: ({ world: { calls }, task }) => calls.chdir(task, OLD),
-    go: ({ world: { calls } }, task) => calls.chdir(task, NEXT),
+    begin: ({ world: { by }, task }) => by.chdir(task, OLD),
+    go: ({ world: { by } }, task) => by.chdir(task, NEXT),
     file: ({ world: { kernel } }, task) => kernel.proc(task.home, P.Cwd),
   },
   "a descriptor": {
     dir: FROM,
     begin: (h) => Math.min(h.open(OLD) - FROM, h.open(NEXT) - TO),
-    go: ({ world: { calls } }, task) => calls.dup(task, TO, FROM, true, false),
+    go: ({ world: { by } }, task) => by.dup(task, TO, FROM, true, false),
     file: ({ world: { kernel } }, task) => kernel.file(task.home, FROM) + 1,
   },
 }
@@ -74,21 +73,20 @@ function takeRow(other: Hand, row: number): void {
   throw new Error("somebody still has the row")
 }
 /** A directory with a file as long as its name in `SIZE` says. */
-function furnish({ world: { files } }: Hand, path: keyof typeof SIZE): void {
-  files.makeDirs(path)
-  files.chmod(ROOT_INO, path, 0o777)
-  files.putNow(`${path}/${FILE}`, new Uint8Array(SIZE[path]), 0o666)
+function furnish({ world: { root } }: Hand, path: keyof typeof SIZE): void {
+  root.mkdir(path, 0o777)
+  root.put(`${path}/${FILE}`, new Uint8Array(SIZE[path]), 0o666)
 }
 /** The old directory goes, and one of somebody else gets the row of its inode. */
-function replace(other: Hand, ino: number): void {
+function replace(other: Hand, row: number): void {
   const {
     task,
-    world: { files, calls },
+    world: { by },
   } = other
-  if (calls.unlink(task, AT_CWD, `${OLD}/${FILE}`) !== 0) throw new Error("unlink")
-  if (calls.rmdir(task, AT_CWD, OLD) !== 0) throw new Error("rmdir")
+  if (by.unlink(task, AT_CWD, `${OLD}/${FILE}`) !== 0) throw new Error("unlink")
+  if (by.rmdir(task, AT_CWD, OLD) !== 0) throw new Error("rmdir")
   furnish(other, FOREIGN)
-  if (files.find(ROOT_INO, FOREIGN, true) !== ino) throw new Error("another row")
+  if (other.world.rowOf(FOREIGN) !== row) throw new Error("another row")
 }
 function tryWay(call: string, name: string, isGone: boolean, bad: string[]): string {
   const h = new Hand(false)
@@ -97,14 +95,14 @@ function tryWay(call: string, name: string, isGone: boolean, bad: string[]): str
   if (begin(h) !== 0) throw new Error("no directory to begin in")
   const helper = new Task(thread(h, h.task, true), h.task.pid, h.task.slot)
   h.task.threaded = true
-  const ino = h.world.files.find(ROOT_INO, OLD, true)
+  const old = h.world.rowOf(OLD)
   const title = `${call} while another thread changes ${name}${isGone ? ", which goes" : ""}`
   const act = (other: Hand): void => {
     // The call has made its file and is about to return, and a directory with a file in it can't go.
     if (isGone && other.stat(`${OLD}/${MADE}`) === 0) return
     const row = file(other, helper)
     if (go(other, helper) !== 0) throw new Error("it stays")
-    if (isGone) replace(other, ino)
+    if (isGone) replace(other, old)
     takeRow(other, row)
   }
   const allowed: readonly number[] = isGone ? [1, 2, NONE] : [1, 2]

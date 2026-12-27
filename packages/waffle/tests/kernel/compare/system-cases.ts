@@ -11,7 +11,6 @@ import {
   hasBegun,
   Job,
   MaskChange,
-  Master,
   MAX_TERMINALS,
   NONE,
   P,
@@ -24,7 +23,7 @@ import {
   WORKER_BASE,
   WorkerState,
 } from "../core.ts"
-import { terminalsOf } from "../core/with-terminals.ts"
+import { makeTerminal } from "../core/page-terminals.ts"
 import { newWorker, OTHER, WORKER } from "../world.ts"
 import { as, type Cases, childOf, mask, open, pipe } from "./case.ts"
 import type { Answer, Program } from "./program.ts"
@@ -153,6 +152,24 @@ const SYSTEMS: Cases = {
     prepare: system,
     call: (p) => p.kernel.reboot(0),
   },
+  "a program restarts the system": {
+    prepare: system,
+    call: (p) => p.call("reboot", RebootCommand.AUTOBOOT),
+  },
+  "another program turns the system off": {
+    prepare: (p) => {
+      system(p)
+      p.as(p.children[0]!)
+    },
+    call: (p) => p.call("reboot", RebootCommand.POWER_OFF),
+  },
+  "a program does what is none of the commands": {
+    prepare: system,
+    call: (p) => [p.call("reboot", 0), p.call("reboot", -1)].join(),
+  },
+  "a program turns off what is no system": {
+    call: (p) => p.call("reboot", RebootCommand.POWER_OFF),
+  },
   "stop a system": { prepare: system, call: stop },
   "stop programs without a system": { prepare: childOf, call: stop },
   "stop a system that is over": {
@@ -175,7 +192,7 @@ function page(p: Program): void {
 /** The page has a terminal too, which belongs to no session yet. */
 function withTerminal(p: Program): void {
   page(p)
-  p.kernel.update(() => terminalsOf(p.kernel).create(Master.PAGE, 24, 80))
+  makeTerminal(p.kernel)
 }
 const REQUEST: StartRequest = {
   path: "bin/é",
@@ -339,4 +356,18 @@ const APPS: Cases = {
   },
 }
 
-export const SYSTEM_CASES: Cases = { ...HOSTS, ...GROUPS, ...SYSTEMS, ...APPS }
+/** `struct sysinfo`. What it says is in `core/repaired.ts`, because TypeScript leaves some of it out. */
+const INFO_BYTES = 64
+const OUTSIDE = { at: -8, length: INFO_BYTES } as const
+const INFO: Cases = {
+  "ask about the system with a wrong record": {
+    call: (p) =>
+      [
+        p.call("sysinfo", INFO_BYTES - 1),
+        p.call("sysinfo", INFO_BYTES + 1),
+        p.call("sysinfo", OUTSIDE),
+      ].join(),
+  },
+}
+
+export const SYSTEM_CASES: Cases = { ...INFO, ...HOSTS, ...GROUPS, ...SYSTEMS, ...APPS }

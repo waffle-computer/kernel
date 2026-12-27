@@ -1,5 +1,5 @@
 /** A call that needs more memory than there is waits while all Workers give up what they only keep, for as long as that helps. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, spyOn, test } from "bun:test"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { EIO, ENOEXEC, ENOMEM } from "../../../kernel/abi/wire.ts"
 import {
@@ -10,7 +10,11 @@ import {
 import { NoRoom } from "../../../kernel/worker/instances/refusal.ts"
 import { PAGE } from "../../../kernel/worker/program.ts"
 import { Slots } from "../../../kernel/worker/instances/slots.ts"
-import { ForRoom, Kernel, kernelLayout, newMemory, Task } from "../core.ts"
+import { ForRoom, type Kernel, type Task } from "../core.ts"
+import { chooseForFile } from "../scene.ts"
+import { makeWorld, newWorker, OTHER } from "../world.ts"
+
+await chooseForFile(afterAll)
 
 /** There is room for two that are large, but not beside what somebody keeps or for a third one. */
 const [ALL, LARGE, KEPT] = [150, 60, 40]
@@ -34,19 +38,16 @@ function worker(kernel: Kernel): Worker {
 }
 /** Two Workers. In the first one a large program wants to fork. The memories of programs with threads have `shared` pages. */
 function scene(shared = 0) {
-  const at = kernelLayout({})
-  const memory = newMemory(at)
-  const [mine, other] = [0, 1].map((number) => worker(new Kernel(memory, at, number))) as [
-    Worker,
-    Worker,
-  ]
+  const { kernel, at, tasks } = makeWorld()
+  const mine = worker(kernel)
+  const other = worker(newWorker(kernel.memory, at, OTHER, []).kernel)
   const budget = new MemoryBudget(
     mine.kernel,
     () => shared,
     () => mine.kernel.onStarving?.(false),
     { pages: ALL, spare: 0, small: 0, shared: SHARED },
   )
-  const p = new Task(0, 1)
+  const p = tasks[0]!
   mine.kernel.countMemory(LARGE)
   const fork = (): number => {
     p.deadline = Infinity
@@ -141,6 +142,26 @@ test("what is larger than all together may have is refused at once", () => {
   expect(budget.hold(p, at, (ALL + 1) * PAGE)).toBe(-ENOMEM)
   expect(mine.asked).toBe(0)
 })
+test("what doesn't fit is never counted, not even for a moment, so others get what is there", () => {
+  const { mine, budget, p } = scene()
+  const counts = spyOn(mine.kernel, "reserveMemory")
+  const hold = (pages: number): unknown => budget.hold(p, { rounds: undefined }, pages * PAGE)
+  expect([hold(ALL + 1), hold(ALL - LARGE + 1)]).toEqual([-ENOMEM, BLOCK])
+  expect(budget.holdNow((ALL - LARGE + 1) * PAGE)).toBeUndefined()
+  expect(counts).not.toHaveBeenCalled()
+  expect(hold(ALL - LARGE)).toBeObject()
+  expect(counts).toHaveBeenCalledTimes(1)
+})
+test("an empty memory for later without room is never counted either", () => {
+  const { mine, other, budget } = scene()
+  other.kernel.countMemory(ALL - LARGE)
+  const counts = spyOn(mine.kernel, "reserveMemory")
+  expect(budget.empty(undefined, 1)).toBeUndefined()
+  expect(counts).not.toHaveBeenCalled()
+  other.kernel.countMemory(-1)
+  expect(budget.empty(undefined, 1)).toBeInstanceOf(WebAssembly.Memory)
+  expect(mine.kernel.memoryHeld()).toBe(ALL)
+})
 test("the bytes of a program wait for room like a fork, and count once there is some", async () => {
   const { mine, other, budget, p } = scene()
   const at = { rounds: undefined }
@@ -212,10 +233,12 @@ test("one of them may go in later when a program is in the way", () => {
   expect(share()).toBe(NONE)
 })
 
+/** For a Worker that keeps nothing itself. */
+const NO_BUDGET = { count: () => {}, empty: () => undefined, gone: () => {}, memories: 0 }
 test("the engine collects once what a Worker has let go, however often somebody asks for room", () => {
   let [gone, attempts, hasMemory] = [1, 0, true]
   const others = (): number => gone
-  const slots = new Slots(undefined, undefined, undefined, others, () => {
+  const slots = new Slots(NO_BUDGET, undefined, undefined, others, () => {
     attempts++
     return hasMemory
   })

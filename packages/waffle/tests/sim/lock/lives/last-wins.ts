@@ -1,6 +1,7 @@
 /**
  * The page tells a Worker to stop, and that one still wins the lock once more, while somebody else waits for the lock. What goes
- * wrong there needs each of the three before one certain access, and hardly any seed brings that about.
+ * wrong there needs each of the three before one certain access, and hardly any seed brings that about. In `LeavesForGood` at the end
+ * the Worker is alone.
  */
 import { type Case, Op } from "../../engine.ts"
 import { Happened } from "../../threads.ts"
@@ -122,5 +123,40 @@ export class LastWins extends LockOrders<LivesPlan> {
       for (const script of this.victimGoesOn(asks))
         for (const one of this.besideVictim(script)) yield this.caseWith(one)
     yield* this.afterVictim(late)
+  }
+}
+
+/** Longer than the page needs to close the volume. */
+const RESTS_MS = 20
+/**
+ * The page gives up the system and closes the volume while the only Worker rests. Then that one wins the lock once more, and its call
+ * is cut off with it. It asks whether it was told to stop, so it leaves the lock to the page, which needs it no more. The Worker comes
+ * to its own end, and the lock stays taken for good.
+ */
+export class LeavesForGood extends LastWins {
+  /** Its last call breaks down as many accesses after it was begun, or not at all. */
+  private withCut(steps?: number): LivesPlan {
+    const cut = steps === undefined ? undefined : { change: 1, steps }
+    const life: Life = { ...victim, end: End.NEVER, restMs: RESTS_MS, cut }
+    return { ...plan, asks: true, lives: [[life]], stopMs: PAGE_AFTER_MS }
+  }
+  /** The browser must not stop the Worker before that one is done. */
+  private chooseSeedFor(more: Partial<Case<LivesPlan>>): void {
+    for (this.seed = 1; this.seed <= SEEDS_MOST; this.seed++) {
+      this.look([], more)
+      if (!this.noted(VICTIM, Happened.DIED)) return
+    }
+    throw new Error("The Worker never comes to its own end")
+  }
+  override *all(): Generator<Case<LivesPlan>> {
+    const uncut = { plan: this.withCut() }
+    this.chooseSeedFor(uncut)
+    const goesOn = this.noted(PAGE, N.TERMINATED)!.step
+    const steps = this.accessesOf(VICTIM, goesOn).length
+    for (let cut = 1; cut <= steps; cut++) {
+      const more = { plan: this.withCut(cut) }
+      this.chooseSeedFor(more)
+      yield this.caseWith([], more)
+    }
   }
 }

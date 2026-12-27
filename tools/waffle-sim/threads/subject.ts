@@ -38,6 +38,11 @@ export interface WasmContext {
   >
   readonly numbers: Readonly<Record<string, number>>
 }
+/** The same code without steps. It is for the setup, before anybody starts, and for the checks, after the last one has ended. */
+export interface WasmAlone {
+  readonly memory: WebAssembly.Memory
+  readonly modules: Readonly<Record<string, WebAssembly.Module>>
+}
 export interface Context<Plan> {
   readonly me: number
   readonly plan: Plan
@@ -87,10 +92,10 @@ export interface Finished<Plan> {
 export interface Subject<Plan> {
   /** Sizes in bytes of the memories under test. They are empty when a run begins. */
   readonly sizes: readonly number[]
-  /** Before anybody starts. */
-  setUp?(memories: readonly SharedArrayBuffer[], plan: Plan): void
+  /** Before anybody starts. `alone` is there in a suite that has code in WebAssembly. */
+  setUp?(memories: readonly SharedArrayBuffer[], plan: Plan, alone?: WasmAlone): void
   act(context: Context<Plan>): void | Promise<void>
-  check(rules: Rules, finished: Finished<Plan>): void
+  check(rules: Rules, finished: Finished<Plan>, alone?: WasmAlone): void
   /**
    * Whether plain accesses to this word are no steps: nobody comes in between, no actor ends there, and no trace has them. For
    * words of which the suite tests nothing, when there are so many of them that hardly any step would be one that matters.

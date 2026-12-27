@@ -17,6 +17,8 @@ export const DiskNews = {
   /** It has the lock and the file. No other tab leads. */
   MINE: "mine",
   MOUNTED: "mounted",
+  /** Only now it shows that saved changes may be missing: the first save has to read some that the device doesn't give. */
+  IN_DOUBT: "in-doubt",
   /** Something that programs changed is not saved, and nothing is under way that would save it. `refusal` says why. */
   UNSAVED: "unsaved",
   /** That is over. */
@@ -27,6 +29,13 @@ export const DiskNews = {
   FAILED: "failed",
 } as const
 export type DiskNews = (typeof DiskNews)[keyof typeof DiskNews]
+/** Saved changes that are missing. */
+export interface Lost {
+  /** All that was saved until then is there, in ms since 1970. 0 when nothing at all is left. */
+  readonly since: number
+  /** They may be there, but the device can't read the place that would tell. */
+  readonly isInDoubt: boolean
+}
 export interface FromDisk {
   readonly news: DiskNews
   readonly error?: string
@@ -37,4 +46,6 @@ export interface FromDisk {
   readonly openAt?: number
   /** How long the mount itself took. */
   readonly mountMs?: number
+  /** What is missing in the volume, or may be. */
+  readonly lost?: Lost | undefined
 }

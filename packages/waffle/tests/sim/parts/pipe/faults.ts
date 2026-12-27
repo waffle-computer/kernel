@@ -5,7 +5,7 @@ import { PartProperty } from "../rules.ts"
 import { PipeProperty } from "./rules.ts"
 
 const { KERNEL } = Source
-const { ANSWERS, BLOCKS, END, LEFT, ORDER, WHOLE } = PipeProperty
+const { ANSWERS, BLOCKS, END, LEFT, ORDER, ROOM, TRIES, UNREAD, WAITS, WHOLE } = PipeProperty
 
 export const faults = [
   fault(
@@ -21,6 +21,20 @@ export const faults = [
     KERNEL,
     "      at = (at + count) | 0\n    }\n    this.set(row + I.Block, block)\n",
     "      at = head\n    }\n    this.set(row + I.Block, block)\n",
+  ),
+  fault(
+    "block-taken-without-a-note",
+    ROOM,
+    KERNEL,
+    "    this.set(row + I.Block, block)\n    this.set(row + I.Bytes, BLOCK_BYTES)\n",
+    "    words[row + I.Block] = block\n    this.set(row + I.Bytes, BLOCK_BYTES)\n",
+  ),
+  fault(
+    "more-room-without-a-note",
+    ROOM,
+    KERNEL,
+    "    this.set(row + I.Bytes, BLOCK_BYTES)\n",
+    "    words[row + I.Bytes] = BLOCK_BYTES\n",
   ),
   fault(
     "block-given-back-and-still-used",
@@ -46,21 +60,21 @@ export const faults = [
   // The next three are only late: somebody else comes sooner or later and calls the one that sleeps, or ends the pipe.
   fault(
     "reader-called-only-when-there-is-much",
-    PipeProperty.WAITS,
+    WAITS,
     KERNEL,
     "    this.set(row + I.Head, (head + count) | 0)\n    this.wakeWaiters(row + I.ReadWait)\n",
     "    this.set(row + I.Head, (head + count) | 0)\n    if (held + count >= PIPE_BUF || room - count < PIPE_BUF) this.wakeWaiters(row + I.ReadWait)\n",
   ),
   fault(
     "writer-called-only-when-all-is-read",
-    PipeProperty.WAITS,
+    WAITS,
     KERNEL,
     "    if (need !== 0 && size - held < need && size - held + count >= need) {\n",
     "    if (need !== 0 && held === count) {\n",
   ),
   fault(
     "writers-called-only-when-the-largest-fits",
-    PipeProperty.WAITS,
+    WAITS,
     KERNEL,
     "if (need === 0 || bytes < need)",
     "if (need === 0 || bytes > need)",
@@ -81,6 +95,27 @@ export const faults = [
     "    this.wakeWaiters(row + I.ReadWait)\n    return length\n",
   ),
   fault(
+    "written-although-nobody-reads",
+    UNREAD,
+    KERNEL,
+    "    if (words[row + I.Readers] === 0) return -Errno.PIPE\n",
+    "",
+  ),
+  fault(
+    "nobody-reads-told-while-one-does",
+    UNREAD,
+    KERNEL,
+    "    if (words[row + I.Readers] === 0) return -Errno.PIPE\n",
+    "    if (words[row + I.Readers]! <= 1 && words[row + I.Head]! > 0) return -Errno.PIPE\n",
+  ),
+  fault(
+    "writers-not-called-by-the-last-reader",
+    WAITS,
+    KERNEL,
+    "    this.wakeWaiters(row + (kind === FileKind.PipeRead ? I.WriteWait : I.ReadWait))\n",
+    "    if (kind !== FileKind.PipeRead) this.wakeWaiters(row + I.ReadWait)\n",
+  ),
+  fault(
     "end-told-while-bytes-are-left",
     END,
     KERNEL,
@@ -93,6 +128,42 @@ export const faults = [
     KERNEL,
     "    if (held === 0) {\n      if (words[row + I.Writers] === 0) return 0\n",
     "    if (held === 0) {\n      if (words[row + I.Writers] === 0 || tail > 0) return 0\n",
+  ),
+  // The next five are about calls that do not want to wait.
+  fault(
+    "reader-that-tries-sleeps",
+    TRIES,
+    KERNEL,
+    "nonblocking ? -Errno.AGAIN : this.waitOn(slot, row + I.ReadWait)",
+    "this.waitOn(slot, row + I.ReadWait)",
+  ),
+  fault(
+    "writer-that-tries-sleeps",
+    TRIES,
+    KERNEL,
+    "nonblocking ? -Errno.AGAIN : this.waitForRoom(",
+    "this.waitForRoom(",
+  ),
+  fault(
+    "long-write-turned-away-where-a-part-fits",
+    TRIES,
+    KERNEL,
+    "    if (room === 0 || (length <= PIPE_BUF && room < length))\n",
+    "    if (room < Math.min(length, PIPE_BUF))\n",
+  ),
+  fault(
+    "reader-that-tries-never-hears-of-the-end",
+    TRIES,
+    KERNEL,
+    "      if (words[row + I.Writers] === 0) return 0\n      return nonblocking",
+    "      if (words[row + I.Writers] === 0 && !nonblocking) return 0\n      return nonblocking",
+  ),
+  fault(
+    "small-write-that-tries-goes-in-where-it-fits",
+    WHOLE,
+    KERNEL,
+    "(length <= PIPE_BUF && room < length)",
+    "(length <= PIPE_BUF && !nonblocking && room < length)",
   ),
   fault(
     "closed-with-its-block",

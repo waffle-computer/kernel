@@ -10,7 +10,7 @@
 use crate::calls::{Caller, begin, is_stored};
 use crate::held::{Step, opened};
 use crate::waits::{wait_in, wake_waiters};
-use abi::layout::{Errno, LockKind, LockMode, ProcessState, Whence};
+use abi::layout::{Errno, FileKind, LockKind, LockMode, ProcessState, Whence};
 use abi::locks::LockAsk;
 use abi::{Answer, Numbered, Refusal, Reply, Stop};
 use ground::Cut;
@@ -202,13 +202,17 @@ pub extern "C" fn unlock_ranges(caller: u32, node: i32) -> Answer {
     })
     .into()
 }
-/// As `opened`, but this has nothing that TypeScript must do for a descriptor that is not open. So no lock that has waited goes on in
-/// TypeScript, where its descriptor may mean another file by now. A mere name can't be locked.
+/// As `opened`, but a mere name can't be locked.
 #[inline(always)]
 fn file_of(me: Caller, fd: i32, step: Step) -> Result<FileId, Refusal> {
-    let file = opened(me, fd, step).or(Err(Errno::EBADF))?;
-    if file.row().flags().get().is_path_only() {
+    let file = opened(me, fd, step)?;
+    let row = file.row();
+    if row.flags().get().is_path_only() {
         return Err(Errno::EBADF.into());
+    }
+    // Which file that is on the computer is not in the tables.
+    if row.kind().is(FileKind::Folder) {
+        return Err(Refusal::NotHere);
     }
     Ok(file)
 }

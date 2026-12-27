@@ -72,8 +72,7 @@ const PROC_READ_MS = 3000
 
 /** The browser's process listing, or a note saying why there is none. It never blocks the kill. */
 async function processListing(
-  processes: BrowserProcessTree,
-  pids: readonly number[],
+  describe: () => Promise<string>,
   signal?: AbortSignal,
 ): Promise<string> {
   const cancelled = "process listing skipped: teardown was cancelled"
@@ -89,7 +88,7 @@ async function processListing(
     signal?.addEventListener("abort", aborted, { once: true })
   })
   const listing = Promise.resolve()
-    .then(() => processes.describe(pids))
+    .then(describe)
     .catch((error: unknown) => `process listing failed: ${String(error)}`)
   try {
     return await Promise.race([listing, late])
@@ -173,7 +172,7 @@ async function outlivedKill(
   left: readonly number[],
   { outcome, unsettled, signal }: { outcome: string; unsettled: Error; signal?: AbortSignal },
 ): Promise<never> {
-  const listing = await processListing(processes, left, signal)
+  const listing = await processListing(() => processes.describe(left), signal)
   throw new Error(`Process browser processes ${outcome}: ${left.join(", ")}\n${listing}`, {
     cause: unsettled,
   })
@@ -424,7 +423,7 @@ async function orphansFailed(
   const ended = signal?.aborted
     ? `Process browser orphan wait was cancelled before its ${phase} ended`
     : timedOut
-  const listing = await processListing(processes, running, signal)
+  const listing = await processListing(() => processes.describe(running), signal)
   throw new Error(
     `${ended}: ${unproven.message}; still running: ${running.join(", ") || "none"}\n${listing}`,
     { cause: unsettled },
@@ -452,7 +451,8 @@ async function killUnsettledBrowser(
     console.error(`${unsettled.message}; its processes had already exited, so none was signalled`)
     return
   }
-  console.error(`${unsettled.message}; its processes:\n${await processListing(processes, members)}`)
+  const listing = await processListing(() => processes.describe(members, { threads: true }))
+  console.error(`${unsettled.message}; its processes:\n${listing}`)
   const first = await killBrowser(processes, unsettled)
   if (first instanceof UnprovenGroupError) return awaitOrphans(processes, first, unsettled, wait)
   const killed = await confirmKilled(processes, first, unsettled, wait)

@@ -50,7 +50,7 @@ test(
 test(
   "a program that writes into the bell all the time keeps nobody waiting",
   async () => {
-    const { begin, ended, kernel } = await open()
+    const { begin, ended, kill } = await open()
     const [one, other] = [await begin(0), await begin(1)]
     writer = new Worker(new URL("./bell-writer.ts", import.meta.url))
     const mark = Bell.WORDS - 1
@@ -62,7 +62,7 @@ test(
       await Bun.sleep(1)
     }
     expect(await (await begin(2)).call(SIGNAL, 0, 0)).toBe(Reply.Done)
-    kernel.kill(other.pid, Signal.KILL)
+    kill(other.pid)
     expect(await ended()).toEqual([other.pid, signaled(Signal.KILL)])
   },
   HANG_MS,

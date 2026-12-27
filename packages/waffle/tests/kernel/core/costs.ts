@@ -4,9 +4,10 @@
  * any engine, and `two-builds.ts` two builds of the one in Rust.
  */
 import type { Calls } from "../../../kernel/abi/calls.ts"
-import { Jspi, parkPlacement } from "../../../kernel/abi/placement.ts"
+import { Jspi, newSeat, parkPlacement } from "../../../kernel/abi/placement.ts"
 import {
   Clock,
+  Guest,
   Open,
   Signal,
   SignalMode,
@@ -16,13 +17,14 @@ import {
 } from "../../../kernel/abi/wire.ts"
 import { RustCore } from "../../../kernel/core/core.ts"
 import { type BytesOf, wordsOf } from "../../../kernel/core/source.ts"
-import { loadModules } from "../../../kernel/core/load.ts"
+import { loadModules, modulesFrom } from "../../../kernel/core/load.ts"
 import { SystemImage } from "../../../kernel/late/system-image.ts"
 import { Ioctl, PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { makePlace } from "../../../kernel/worker/program.ts"
 import {
   CombinedCalls,
   Files,
+  fiveCalls,
   Job,
   Kernel,
   kernelLayout,
@@ -31,17 +33,21 @@ import {
   SharedStore,
   Task,
   THREAD_OVER,
+  W,
+  WORKER_BASE,
 } from "../core.ts"
 import { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
-import { AT_CWD, idle, newTask, USERS, WORKER } from "../world.ts"
+import { AT_CWD, idle, newTask, USERS, WORKER, World } from "../world.ts"
+import { makerInTypeScript } from "../in-typescript.ts"
 import { Command, Flock } from "./added.ts"
-import { buildOf, Core } from "./builds.ts"
+import { AREAS, buildOf, Core } from "./builds.ts"
 import { callerOf, type Made, type Turns } from "./caller.ts"
 import "./with-terminals.ts"
 import { type Name as SocketName, socketCosts, WANTED as FOR_SOCKETS } from "./costs-sockets.ts"
 import { EVENT_CALLS, eventCosts } from "./event-costs.ts"
 import { eventsOf } from "./eventful.ts"
 import { Rounds } from "./rounds.ts"
+import { madeInRust } from "./version.ts"
 // For `sigtimedwait` in TypeScript.
 import "./timers.ts"
 
@@ -99,7 +105,9 @@ const DEEP = "/open/one/two/three/four"
 async function newKernel(core: Core, bytesOf: BytesOf): Promise<CombinedCalls> {
   const at = kernelLayout({ pages: PAGES, processes: PROCESSES })
   const modules =
-    core === Core.TYPESCRIPT ? undefined : await loadModules(buildOf(core, bytesOf), at)
+    core === Core.TYPESCRIPT
+      ? undefined
+      : await loadModules(modulesFrom(buildOf(core, bytesOf)), at, AREAS)
   const memory = modules ? wordsOf(modules) : newMemory(at)
   SharedStore.format(memory, at, false)
   const kernel = new Kernel(memory, at, WORKER)
@@ -109,6 +117,8 @@ async function newKernel(core: Core, bytesOf: BytesOf): Promise<CombinedCalls> {
 }
 
 const PROGRAM_PAGES = 8
+/** Far from the 6 hours after which a time needs another word. */
+const LEAST_TIME = 0xffff
 /** The memory of a program with threads. */
 const sharedMemory = (): WebAssembly.Memory =>
   new WebAssembly.Memory({ initial: PROGRAM_PAGES, maximum: PROGRAM_PAGES, shared: true })
@@ -208,8 +218,9 @@ const MODE = 0o666
 const [NAMES, LIST_BYTES] = [100, 8 * KIB] as const
 /** Everything that is timed, by its name. */
 function costsOf(calls: CombinedCalls): readonly Costs[] {
-  const { files, kernel } = calls
-  const task = newTaskIn(calls)
+  const { kernel } = calls
+  const { root, tasks } = worldOf(calls)
+  const task = tasks[0]!
   // Before a file is open, because one that a child has too is read in another way.
   const [first, second] = childWithThreads(calls, task)
   const threaded = new Program(calls, first, () => {})
@@ -249,9 +260,9 @@ function costsOf(calls: CombinedCalls): readonly Costs[] {
     after: [by.call("fd_seek", fd, 0n, Whence.SET, by === program ? out : by.room(8))],
   })
 
-  files.putNow("/open/file", new Uint8Array(FILE_BYTES).fill(7), MODE)
-  files.makeDirs(DEEP)
-  files.putNow(`${DEEP}/file`, new Uint8Array(1), MODE)
+  root.put("/open/file", new Uint8Array(FILE_BYTES).fill(7), MODE)
+  root.mkdir(DEEP)
+  root.put(`${DEEP}/file`, new Uint8Array(1), MODE)
   const file = opened("/open/file")
   const fileOfThreads = opened("/open/file", 0, READ, threaded)
   const written = opened("/open/written", Open.CREAT, READ_WRITE)
@@ -284,7 +295,8 @@ function costsOf(calls: CombinedCalls): readonly Costs[] {
   const signals = signalsOf(new Program(calls, childOf(calls, task), () => {}))
   const link = program.text("/open/link")
   program.once(program.call("path_symlink", ...here, AT_CWD, ...link))
-  for (let i = 0; i < NAMES; i++) files.putNow(`/open/many/name-${i}`, new Uint8Array(1), MODE)
+  root.mkdir("/open/many")
+  for (let i = 0; i < NAMES; i++) root.put(`/open/many/name-${i}`, new Uint8Array(1), MODE)
   const many = opened("/open/many", Open.DIRECTORY)
   const list = program.room(LIST_BYTES)
   // Others go on from the position of a file, and rely on its size.
@@ -386,7 +398,10 @@ function costsOf(calls: CombinedCalls): readonly Costs[] {
     },
   }
   return [
-    { memory: program.memory, costs },
+    {
+      memory: program.memory,
+      costs: { ...costs, ...costsOfRunning(kernel, childOf(calls, task)) },
+    },
     signals,
     terminal,
     wordsOfThreads(calls, first, second),
@@ -396,6 +411,33 @@ function costsOf(calls: CombinedCalls): readonly Costs[] {
 interface Costs {
   readonly memory: WebAssembly.Memory
   readonly costs: Readonly<Record<string, Turns>>
+}
+/** What a Worker does whenever a program begins, waits and goes on. No program calls these, so each is a function around them. */
+function costsOfRunning(kernel: Kernel, { slot }: Task): Record<string, Turns> {
+  const by = (work: () => void): Turns => {
+    const call = (): number => (work(), 0)
+    return { calls: [{ call: call as WebAssembly.ImportValue, args: [] }] }
+  }
+  const [woken, mark] = [WORKER_BASE + kernel.worker * W.WORDS + W.Woken, 1 << slot]
+  let units = 0
+  const nobody = (): void => {}
+  return {
+    "a Worker's own: nothing": by(nobody),
+    "a Worker's own: a clock stops and starts": by(() => {
+      kernel.ran(slot, units++ & LEAST_TIME, 0.01, PROGRAM_PAGES)
+      kernel.wakesUp(slot)
+    }),
+    "a Worker's own: a thread falls asleep": by(() => kernel.fallsAsleep(slot, units++)),
+    "a Worker's own: a program that was woken": by(() => {
+      Atomics.or(kernel.words, woken, mark)
+      kernel.takeWoken(nobody)
+    }),
+    "a Worker's own: a thread runs, and stands still": by(() => {
+      kernel.setRunning(slot, true)
+      kernel.setRunning(slot, false)
+      kernel.stoodStill(slot)
+    }),
+  }
 }
 /** Signals that a program sends to itself. */
 function signalsOf(program: Program): Costs {
@@ -410,8 +452,17 @@ function signalsOf(program: Program): Costs {
   })
   new DataView(program.memory.buffer).setBigUint64(set, 1n << BigInt(Signal.TERM - 1), true)
   program.once(program.call("signal_mask", BLOCK, set, 0))
+  const handled = program.room(8)
+  new DataView(program.memory.buffer).setBigUint64(handled, 1n << BigInt(Signal.INT - 1), true)
   const costs: Record<string, Turns> = {
     "signal, sent and handled": { calls: [signal(Signal.INT, SignalMode.RAISE)] },
+    "signal, held back and let in": {
+      calls: [
+        program.call("signal_mask", BLOCK, handled, 0),
+        signal(Signal.INT, SignalMode.RAISE),
+        program.call("signal_mask", UNBLOCK, handled, 0),
+      ],
+    },
     "signal, sent and waited for": {
       calls: [
         signal(Signal.TERM, SignalMode.RAISE),
@@ -489,11 +540,11 @@ function threadAndEnd(kernel: Kernel, home: number): () => number {
   }
 }
 
-const BLOCK = 0
+const [BLOCK, UNBLOCK] = [0, 1] as const
 /** The same for the calls that wait for several files. Their pipe is another one, because each write to it tells an `epoll`. */
 function eventCostsOf(calls: CombinedCalls): Costs {
   eventsOf({ kernel: calls.kernel, calls })
-  const task = newTaskIn(calls)
+  const task = worldOf(calls).tasks[0]!
   let wake = (): void => {}
   const program = new Program(calls, task, () => wake())
   const waker = new Program(calls, task, () => {})
@@ -543,9 +594,28 @@ function childWithThreads(
   first.threaded = true
   return [first, new Task(slot, first.pid, first.slot, kernel.proc(slot, P.Thread))]
 }
-function newTaskIn(calls: CombinedCalls): Task {
-  calls.files.makeDirs("/open")
-  return newTask(calls, USERS[0]!)
+/** The same system with a process of root, which works in `/open`. */
+function worldOf(calls: CombinedCalls): World {
+  const { files, kernel } = calls
+  const tasks: Task[] = []
+  const seat = newSeat(undefined as unknown as Task)
+  const guest = new Guest()
+  const core = kernel.core as RustCore | undefined
+  const world = new World({
+    seat,
+    guest,
+    calls,
+    kernel,
+    files,
+    tasks,
+    five: fiveCalls(calls, seat, guest),
+    isForOneCall: false,
+    stops: { meanwhile: undefined },
+    maker: core ? (order) => madeInRust(core, order) : makerInTypeScript({ files }),
+  })
+  world.root.mkdir("/open")
+  tasks.push(newTask(world, USERS[0]!))
+  return world
 }
 
 const ROUNDS = 15

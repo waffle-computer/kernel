@@ -30,24 +30,26 @@ import {
   WORKER_BASE,
 } from "../core.ts"
 import {
-  type Answering,
-  answering,
-  broken,
-  clearFreeFiles,
   clearFreeHandles,
   clearOpenedNames,
   clearTerminalModes,
   clearOldLinks,
-  clock,
   copyInto,
   copyOf,
   joinWaiting,
-  makeWorld,
-  newWorker,
-  OTHER,
   restore,
   type Tables,
   tablesOf,
+} from "../compared-tables.ts"
+import {
+  type Answering,
+  answering,
+  broken,
+  clock,
+  inOneMoment,
+  makeWorld,
+  newWorker,
+  OTHER,
   WORKER,
   type World,
 } from "../world.ts"
@@ -80,7 +82,7 @@ const OF_A_THREAD = [P.Wake, P.TtyUntil, P.TtyUntil + 1, P.TtyCall]
  * frees a file in a change of its own, after the one that takes its last name. They go to `into`, when somebody has room for them: to
  * make some takes five times as long.
  */
-export function comparable(live: Tables, into?: Tables): Tables {
+function comparable(live: Tables, into?: Tables): Tables {
   const tables = into ?? copyOf(live)
   if (into) copyInto(into, live)
   const { kernel: words, at } = tables
@@ -108,7 +110,6 @@ export function comparable(live: Tables, into?: Tables): Tables {
   words.fill(0, QUEUE_BASE, QUEUE_BASE + at.processes)
   for (const word of COUNTERS) words[word] = 0
   clearNotAsked(tables)
-  clearFreeFiles(tables)
   clearFreeHandles(tables)
   clearOpenedNames(tables)
   clearTerminalModes(words)
@@ -145,6 +146,12 @@ function clearNotAsked({ store, at }: Tables): void {
     if (store[row + LoadField.STATE] === LoadState.NONE)
       store.fill(0, row + LoadField.INODE, row + LoadField.ERRNO)
 }
+/** What was asked of the disk, for a case that says that the versions ask for different things. */
+function clearQuestions({ store, at }: Tables): void {
+  store[Head.SYNC_WANT] = store[Head.SYNC_DONE]!
+  for (let row = Head.LOADS; row < at.undo; row += LoadField.WORDS)
+    store.fill(0, row, row + LoadField.ERRNO)
+}
 /**
  * Open files that note a name which is neither theirs nor gone. `clearOpenedNames` takes the names away before the versions are
  * compared, so this looks at them after each step. TypeScript opens some files for Rust, and notes 0.
@@ -168,6 +175,15 @@ function wrongNames({ store, at }: Tables): string[] {
   }
   return wrong
 }
+/** More than any system has counted when it begins. An odd number says that somebody is in the middle of a change. */
+const COUNTED = 1000
+/**
+ * How many changes the first files take is up to the core that makes them. A program can read one of these numbers, in what it hears
+ * of a move, and the other one is what a full disk was full at.
+ */
+function countAlike({ store }: World): void {
+  store[Head.MOVED] = store[Head.CHANGES] = COUNTED
+}
 /** A system in which a case has made its preparations. */
 export class Side {
   readonly program: Program
@@ -185,10 +201,12 @@ export class Side {
     clock.now = THEN
     Object.assign(answering, version.core)
     const world = makeWorld(isDurable, PAGES, PROCESSES)
+    countAlike(world)
     this.program = new Program(world, isShared)
     if (tried.isLost) this.leaveAlone()
     tried.prepare?.(this.program)
     this.program.goOn()
+    inOneMoment(world)
     this.live = tablesOf(world)
     this.judge = this.newWorker(OTHER)
     this.slept = this.wakeWords()
@@ -242,8 +260,10 @@ export class Side {
     const { words } = this.program.world
     const notes = words[G.Notes]!
     words[G.Notes] = 0
-    // A start has the file of its program open for its Worker.
-    const wrong = broken(this.judge, this.judge.files.orphansOf(WORKER))
+    // A start has the file of its program open for its Worker, and so may one that is lost.
+    const { files } = this.judge
+    const own = [WORKER, this.tried.buries ?? WORKER].flatMap((worker) => files.orphansOf(worker))
+    const wrong = broken(this.judge, own)
     words[G.Notes] = notes
     const isAllInRust = this.version.answered && !this.tried.notInRust
     return isAllInRust ? wrong.concat(wrongNames(this.live)) : wrong
@@ -288,6 +308,12 @@ export class Side {
       })
     const bytes = parts.flatMap((part) => Array.from(part))
     return Int32Array.from([bytes.length].concat(bytes))
+  }
+  /** Its tables without what the versions need not have in common, in `into` when there is some room for them. */
+  tables(into?: Tables): Tables {
+    const tables = comparable(this.live, into)
+    if (this.tried.waitsForSave) clearQuestions(tables)
+    return tables
   }
   /** Whether there is something new for the disk since the preparations. */
   hasChanged(): boolean {

@@ -1,26 +1,35 @@
 //! The memory of the program. Every look into it is in this file or in `registers`: other threads may write it at any moment, so
 //! what is read once is used once, and only a [`Span`] leads there.
+use crate::Here;
 use crate::registers::{put_whole, take_into};
 use crate::turns::caller;
-use abi::layout::{area, wire};
+use abi::layout::{Errno, area, wire};
 use abi::{ON_STAGE, REGISTERS};
 use core::arch::asm;
 use memory::{holds, start};
 
-/// All of the memory that this module sees is the program's.
+/// All of the memory that this module sees is the program's, as far as the program counts it.
 #[cfg(not(feature = "lane"))]
 mod memory {
-    use core::arch::{asm, global_asm, wasm32::memory_size};
+    use core::arch::{asm, global_asm};
 
-    // How large the memory was when that last mattered. It only ever grows.
-    global_asm!(".globaltype known, i64", "known:");
+    // How large the program was when that last mattered, in bytes. It only ever grows, until the host lets another process or
+    // program into the memory and makes this 0.
+    global_asm!(".globaltype known, i64", ".globl known", "known:");
+    // SAFETY: JavaScript offers this function with this type.
+    #[link(wasm_import_module = "program")]
+    unsafe extern "C" {
+        /// How many pages the program counts as its memory, which has at least as many. It can have more, because it was made
+        /// larger ahead or was that of a larger program before. An address there is as wrong as one outside.
+        safe fn pages() -> u32;
+    }
 
     /// Where the program's address 0 is.
     #[inline(always)]
     pub fn start() -> u32 {
         0
     }
-    /// Whether so many bytes from `at` on are in the memory. It never says yes for bytes that go around its end.
+    /// Whether so many bytes from `at` on are in the memory of the program. It never says yes for bytes that go around its end.
     #[inline(always)]
     pub fn holds(at: u32, bytes: u32) -> bool {
         let end = at as u64 + bytes as u64;
@@ -31,11 +40,11 @@ mod memory {
         };
         end <= known || has_grown(end)
     }
-    /// Asking for the size leaves Wasm in Firefox, so it is not done for every call.
+    /// Asking for the size leaves Wasm, so it is not done for every call.
     #[inline(never)]
     fn has_grown(end: u64) -> bool {
         const PAGE_BITS: u32 = 16;
-        let size = (memory_size(0) as u64) << PAGE_BITS;
+        let size = (pages() as u64) << PAGE_BITS;
         // SAFETY: as in `holds`, and it can be changed.
         unsafe { asm!("local.get {}", "global.set known", in(local) size, options(nostack)) };
         end <= size
@@ -82,6 +91,11 @@ mod memory {
 pub struct Span {
     at: u32,
     bytes: u32,
+}
+/// What a call answers that names bytes outside the memory.
+#[inline(always)]
+pub fn bad_address<T>() -> Here<T> {
+    Some(Err(Errno::EFAULT.into()))
 }
 impl Span {
     const NONE: Span = Span { at: 0, bytes: 0 };
@@ -273,6 +287,11 @@ impl Span {
         take(offset, self);
     }
 }
+/// A number that a call has left on the stage for this module.
+#[inline(always)]
+pub fn take_long(offset: u32) -> u64 {
+    kernel::take_long(caller(), offset)
+}
 /// Bytes of the program onto the stage.
 #[inline(never)]
 pub fn put(mut offset: u32, mut from: Span) {
@@ -337,18 +356,15 @@ pub struct Path {
     bytes: u32,
 }
 impl Path {
-    /// Nothing for one that is too long, or that is not in the memory. JavaScript tells the program so.
+    /// Nothing for one that is not in the memory.
     #[inline(always)]
     pub fn of(at: u32, bytes: u32) -> Option<Path> {
-        if bytes > area::LONGEST_PATH {
-            return None;
-        }
-        let whole = if bytes <= REGISTERS {
-            REGISTERS
-        } else {
-            bytes.next_multiple_of(REGISTERS)
+        let whole = match bytes {
+            0..=REGISTERS => Some(REGISTERS),
+            _ if bytes <= area::LONGEST_PATH => Some(bytes.next_multiple_of(REGISTERS)),
+            _ => None,
         };
-        match Span::of(at, whole) {
+        match whole.and_then(|whole| Span::of(at, whole)) {
             Some(text) => Some(Path {
                 registers: Span {
                     at,
@@ -357,16 +373,23 @@ impl Path {
                 text,
                 bytes,
             }),
-            None => Path::at_the_end(at, bytes),
+            None => Path::in_no_pieces(at, bytes),
         }
     }
-    /// One so close to the end of the memory that a whole piece cannot be read.
+    /// One so close to the end of the memory that a whole piece cannot be read, or one that is too long. The kernel refuses that by
+    /// its length, between its other checks, so nobody reads its text.
     #[inline(always)]
-    fn at_the_end(at: u32, bytes: u32) -> Option<Path> {
+    fn in_no_pieces(at: u32, bytes: u32) -> Option<Path> {
+        let whole = Span::of(at, bytes)?;
+        let (text, bytes) = match bytes {
+            0 => (Span::NONE, 0),
+            1..=area::LONGEST_PATH => (whole, bytes | ON_STAGE),
+            _ => (Span::NONE, area::LONGEST_PATH + 1),
+        };
         Some(Path {
             registers: Span::of(0, REGISTERS)?,
-            text: Span::of(at, bytes)?,
-            bytes: if bytes == 0 { 0 } else { bytes | ON_STAGE },
+            text,
+            bytes,
         })
     }
     /// How many, and whether they all are on the stage.
@@ -426,22 +449,27 @@ pub struct Pieces {
     current: Span,
 }
 impl Pieces {
-    /// The list, and how many bytes all pieces have together, cut to what one call moves. Nothing when the list or a piece is not
-    /// in the memory.
+    /// The list, and how many bytes all pieces have together, cut to what one call moves. As on Linux, nothing is moved when any
+    /// piece is outside the memory, also when those before it are right, and a list of no pieces may have any address.
     #[inline(always)]
-    pub fn of(at: u32, count: u32) -> Option<(Pieces, u32)> {
+    pub fn of(at: u32, count: u32) -> Result<(Pieces, u32), Errno> {
         if count > wire::MOST_PIECES as u32 {
-            return None;
+            return Err(Errno::EINVAL);
         }
-        let list = Span::of(at, count * PIECE_BYTES)?;
+        let list = match count {
+            0 => Span::NONE,
+            _ => Span::of(at, count * PIECE_BYTES).ok_or(Errno::EFAULT)?,
+        };
         let mut left = list;
         let mut total = 0;
         while !left.is_empty() {
-            let bytes = piece(left.split_off(PIECE_BYTES))?.bytes;
+            let bytes = piece(left.split_off(PIECE_BYTES))
+                .ok_or(Errno::EFAULT)?
+                .bytes;
             // Neither is over 4 GiB, so the sum of two is right in 64 bits.
             total = (total as u64 + bytes as u64).min(LONGEST_CALL as u64) as u32;
         }
-        Some((
+        Ok((
             Pieces {
                 list,
                 current: Span::NONE,
@@ -487,15 +515,22 @@ impl Pieces {
         }
         done
     }
-    /// Whether the next so many bytes are together.
-    #[inline(always)]
-    pub fn begin_with(mut self, bytes: u32) -> bool {
-        self.next(bytes).bytes == bytes
-    }
     /// Puts the next `most` bytes onto the stage. Answers how many there were.
     #[inline(always)]
     pub fn gather(&mut self, most: u32) -> u32 {
         self.walk(most, put)
+    }
+    /// The same, and how many of them are in the first piece.
+    #[inline(always)]
+    pub fn gather_from_first(&mut self, most: u32) -> (u32, u32) {
+        let mut first = 0;
+        let staged = self.walk(most, |at, part| {
+            if at == 0 {
+                first = part.bytes;
+            }
+            put(at, part);
+        });
+        (staged, first)
     }
     /// Puts the next `most` bytes into the pages that the kernel has taken for this Worker, behind those that are there already.
     /// Answers how many there were.

@@ -2,11 +2,11 @@
 //! and put another file there. So the thread keeps the file for the time of the call, as `fdget` does on Linux. TypeScript has
 //! the same two words for it, and the end of a thread lets go of both.
 use crate::calls::{AT_CWD, Caller, begin};
-use crate::ends::{can_drop, drop_use};
+use crate::ends::drop_use;
 use crate::locks;
 use crate::terminals;
 use abi::layout::kernel::NONE;
-use abi::layout::step;
+use abi::layout::{Errno, step};
 use abi::{Answer, Refusal};
 use ground::ids::FileId;
 use ground::lock::{self, Locked};
@@ -26,6 +26,11 @@ impl Step {
     pub fn goes_on(self) -> bool {
         self.0 & (step::LATER | step::AGAIN) != 0
     }
+    /// The call has waited before this step.
+    #[inline(always)]
+    pub fn is_again(self) -> bool {
+        self.0 & step::AGAIN != 0
+    }
     #[inline(always)]
     pub fn has_more(self) -> bool {
         self.0 & step::MORE != 0
@@ -40,10 +45,10 @@ impl Step {
     pub fn handles(self) -> bool {
         self.0 & step::HANDLES != 0
     }
-    /// Its eight bytes are in several pieces of the program.
+    /// The first piece of what it writes is as long as a number.
     #[inline(always)]
-    pub fn is_split(self) -> bool {
-        self.0 & step::SPLIT != 0
+    pub fn has_number(self) -> bool {
+        self.0 & step::SPLIT == 0
     }
     /// What it reads stays there for the next call.
     #[inline(always)]
@@ -68,7 +73,7 @@ impl Step {
 }
 
 /// What `fd` stands for, or for a call that goes on what it stood for when that began. A handler that ran meanwhile has let go of
-/// the file, and then the descriptor counts again.
+/// the file, and then the descriptor counts again. `EBADF` when nothing is open there.
 ///
 /// A call that begins has none yet. Each lets go of its file before it comes back, also when a handler jumps out of it, and a
 /// program whose call broke down in any other way ends.
@@ -80,7 +85,7 @@ pub fn opened(me: Caller, fd: i32, step: Step) -> Result<FileId, Refusal> {
         None
     };
     kept.or_else(|| me.descriptor(fd).map(Descriptor::file))
-        .ok_or(Refusal::NotHere)
+        .ok_or(Errno::EBADF.into())
 }
 /// A step that may not be the last keeps the file.
 #[inline(always)]
@@ -137,8 +142,7 @@ pub fn make_way(locked: Locked, me: Caller) {
     }
 }
 
-/// The call is over, or a handler runs in the middle of it. It keeps up to two files. `NOT_HERE` when nobody else has one of them any
-/// more and its end is for TypeScript.
+/// The call is over, or a handler runs in the middle of it. It keeps up to two files.
 #[unsafe(no_mangle)]
 pub extern "C" fn let_go(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
@@ -152,11 +156,6 @@ pub extern "C" fn let_go(caller: u32) -> Answer {
         terminals::end_call(locked, me.slot);
         if has_note {
             locks::stop_waiting(locked, me.slot);
-        }
-        // This stays, whoever has to do the rest.
-        locked.savepoint();
-        if !kept.iter().all(|word| can_drop(locked.quiet(), word.get())) {
-            return Err(Refusal::NotHere);
         }
         for word in kept {
             drop_use(locked, me.thread, word);

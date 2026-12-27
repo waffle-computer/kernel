@@ -1,20 +1,23 @@
 /** The page's own process is over in the middle of its start, while somebody else keeps the lock. */
-import { expect, spyOn, test } from "bun:test"
+import { afterAll, expect, spyOn, test } from "bun:test"
 import { Notices } from "../../../../../kernel/page/own/notices.ts"
 import { PageProcess } from "../../../../../kernel/page/own/process.ts"
-import { Kernel } from "../../../core.ts"
+import { LockKeeper } from "../../../lock-keeper.ts"
 import { machineOf } from "./machine.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const HOLDER = 7
 const OVER = "the page's process is over"
 
 test("a page's process that is given up in its start waits no more for the lock", async () => {
   const { core, kernel, files, image } = machineOf()
-  const holder = new Kernel(kernel.memory, kernel.at, HOLDER)
+  const holder = new LockKeeper(kernel, HOLDER)
   const create = kernel.createHost.bind(kernel)
   const creating = spyOn(kernel, "createHost").mockImplementation((...given) => {
     // As soon as the page has given it back.
-    queueMicrotask(() => holder.mutex.take())
+    queueMicrotask(() => holder.take())
     return create(...given)
   })
   const start = new AbortController()

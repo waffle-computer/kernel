@@ -4,6 +4,8 @@ import { type SuiteMutant } from "../engine.ts"
 import { coreFile, diskFile, tableFile } from "./sources.ts"
 
 const DISK = diskFile("disk.ts")
+const ASIDE = diskFile("aside.ts")
+const LOG = diskFile("segment-log.ts")
 const TREES = diskFile("trees.ts")
 const FILES = coreFile("combined", "files.ts")
 const VOLUME = diskFile("volume.ts")
@@ -23,6 +25,14 @@ export const cutNameRefused: SuiteMutant = {
   find: "  return isCut && record.subarray(1).every((word) => word === 0)\n",
   replace: "  return isCut && false\n",
   caughtBy: DiskCheck.OPENS,
+}
+/** The disk has lost its length with its records, so it ends with a write that did arrive. */
+export const shortVolumeRefused: SuiteMutant = {
+  name: "new-volume-without-its-length-refused",
+  file: ROOT,
+  find: "file.getSize() % Int32Array.BYTES_PER_ELEMENT === 0\n",
+  replace: "file.getSize() % SEGMENT === 0\n",
+  caughtBy: OrderCheck.OPENS,
 }
 const LAST_IS_WHOLE =
   "    contentsLeft([group]).every((run) => contentsAt(file, run) !== undefined)\n"
@@ -83,10 +93,27 @@ export const lastCommitMutants: readonly SuiteMutant[] = [
     caughtBy: OrderCheck.TELLS,
   },
 ]
-const RECORD_WRITTEN =
-  "this.file, new Uint8Array(record.buffer), placeOf(record[R.GENERATION]!) * PAGE"
+const RECORD_WRITTEN = "this.file, bytes, place * PAGE"
+const FLUSHES = "      this.space.file.flush()\n"
+/** Some flushes after a tab has found a volume, a saved block of a file is written over. */
+const writesOver = (block: number, isMeant: string): string =>
+  `      if (this.flushes === 5 && !this.volume.isNew && ${isMeant})
+        this.space.file.write(new Uint8Array(PAGE).fill(7), { at: ${block} * PAGE })
+${FLUSHES}`
+const HAS_ALL = "    hasAll &&= sizeOf(pieces) === run.sums.length * PAGE\n"
+const LOOKS_AGAIN = "contentsAt(file, run, LOOKS_MOST)"
+const TELLS_DOUBT = "    this.tellDoubt()\n    return true\n"
+const NEEDS_RECORD = "    this.root.mustConfirm(this.log.group)\n"
+/** Both records can be left as they are only when they confirm the last commit. */
+const RECORD_FIRST = " || !this.isConfirmed) return false\n"
+const LAST_IS_SAVED = "    const isLastSaved = this.log.group <= this.savedGroup\n"
+const OWN_BLOCK_FAILS =
+  '    if (isInDoubt && this.flushes > 0) throw new NotWritten(Errno.IO, "a block cannot be read")\n'
 /** What an owner writes again before its first commit. */
-const REPEATED = "contentsLeft(unlogged).concat(last ? contentsLeft([last]) : [])"
+const [UNLOGGED_AGAIN, LAST_AGAIN] = [
+  "writeAgain(file, contentsLeft(unlogged))",
+  "writeAgain(file, last ? contentsLeft([last]) : [])",
+]
 
 /** The mark of a new owner got there, although its write threw. */
 export const OWN_RECORD_STRANGE: SuiteMutant = {
@@ -113,9 +140,17 @@ export const FOLDER_FIRST: DiskDefect = {
   caughtBy: DiskCheck.STATE,
   foundIn: "an-old-folder-is-freed-between-power-cuts",
 }
+/** After a save that was cut off, the tree still has the old places of what the save has written. */
+export const OLD_TREE_READ: SuiteMutant = {
+  name: "reads-from-a-tree-that-lacks-changes",
+  file: diskFile("disk-loads.ts"),
+  find: "    if (!source.updateTree(ino)) return -Errno.IO\n",
+  replace: "",
+  caughtBy: DiskCheck.CONTENTS,
+}
 const GAP_NOT_TOLD: SuiteMutant = {
   name: "gap-not-told",
-  file: diskFile("segment-log.ts"),
+  file: LOG,
   find: "    reader.hasGap = saved > group || reader.later.seen > group + 1\n",
   replace: "    reader.hasGap = saved > group\n",
   caughtBy: OrderCheck.TELLS,
@@ -132,7 +167,7 @@ export interface DiskDefect extends SuiteMutant {
 export const mutants: readonly DiskDefect[] = [
   {
     name: "last-commit-unchecked",
-    file: diskFile("segment-log.ts"),
+    file: LOG,
     find: "    const isHurt = !isWhole(last)\n",
     replace: "    const isHurt = !isWhole(last) && false\n",
     caughtBy: DiskCheck.STATE,
@@ -168,7 +203,8 @@ export const mutants: readonly DiskDefect[] = [
   {
     name: "failed-flush-counts-as-done",
     file: DISK,
-    find: `      failForGood(this.w)
+    find: `      if (this.unlogged.length === 0) Atomics.store(this.w, Head.FAILED, Failed.IN_DOUBT)
+      failForGood(this.w)
       console.error("flush failed", error)
       return false
 `,
@@ -196,17 +232,249 @@ export const mutants: readonly DiskDefect[] = [
   {
     name: "last-commit-not-written-again",
     file: VOLUME,
-    find: REPEATED,
-    replace: "contentsLeft(unlogged)",
+    find: LAST_AGAIN,
+    replace: "true",
     caughtBy: DiskCheck.OPENS,
     foundIn: "sync-after-failed-flush",
+  },
+  {
+    // A block that the device does not give at the first look is left out, and the page hears of a loss that is none.
+    name: "last-commit-read-only-once",
+    file: VOLUME,
+    find: LOOKS_AGAIN,
+    replace: "contentsAt(file, run)",
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "commit-written-again-reads-twice",
+  },
+  {
+    name: "last-commit-read-only-twice",
+    file: VOLUME,
+    find: LOOKS_AGAIN,
+    replace: "contentsAt(file, run, 2)",
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "commit-written-again-stays-unreadable",
+  },
+  {
+    // For one block that the device does not give, the store gives up those beside it.
+    name: "whole-run-given-up",
+    file: VOLUME,
+    find: `    const pieces = ${LOOKS_AGAIN}\n`,
+    replace: `    let pieces: readonly Piece[] | undefined = []
+    for (let looks = 0; looks < LOOKS_MOST; looks++) {
+      try {
+        pieces = readRun(file, run)
+        break
+      } catch (error) {
+        if (!(error instanceof Unreadable)) throw error
+      }
+    }
+`,
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "one-of-three-stays-unreadable",
+  },
+  {
+    // What comes behind the first file with such a block is not written again.
+    name: "files-behind-an-unreadable-block-given-up",
+    file: VOLUME,
+    find: HAS_ALL,
+    replace: `${HAS_ALL}    if (!hasAll) break\n`,
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "first-of-two-files-stays-unreadable",
+  },
+  {
+    name: "only-the-last-file-can-be-in-doubt",
+    file: VOLUME,
+    find: HAS_ALL,
+    replace: HAS_ALL.replace("&&=", "="),
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "first-of-two-files-stays-unreadable",
+  },
+  {
+    // Once the page has heard of a block, it can be lost for any other reason.
+    name: "block-lost-after-it-was-written-again",
+    file: DISK,
+    find: FLUSHES,
+    replace: writesOver(3, "this.doubt === undefined"),
+    caughtBy: DiskCheck.STATE,
+    foundIn: "block-in-doubt-is-written-again",
+  },
+  {
+    name: "twin-of-a-block-in-doubt-lost",
+    file: DISK,
+    find: FLUSHES,
+    replace: writesOver(2, "this.doubt !== undefined"),
+    caughtBy: DiskCheck.STATE,
+    foundIn: "block-in-doubt-has-a-twin",
+  },
+  {
+    name: "unreadable-block-left-out-in-silence",
+    file: DISK,
+    find: TELLS_DOUBT,
+    replace: "    return true\n",
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "commit-written-again-stays-unreadable",
+    alsoIn: ["own-commit-stays-unreadable"],
+  },
+  {
+    // Whatever block it is, the page has heard of it long ago when another file has it by then.
+    name: "doubt-told-only-in-a-young-volume",
+    file: DISK,
+    find: TELLS_DOUBT,
+    replace: "    if (this.log.group < 4) this.tellDoubt()\n    return true\n",
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "block-in-doubt-is-used-again",
+    alsoIn: ["block-in-doubt-is-used-again-unasked", "block-that-is-gone-is-used-again"],
+  },
+  {
+    // The next flush could be one for changes of this mount.
+    name: "doubt-told-before-the-first-flush",
+    file: DISK,
+    find: "    this.isProven = this.flush()\n    if (!this.isProven || !isInDoubt)",
+    replace: "    this.isProven = isInDoubt || this.flush()\n    if (!this.isProven || !isInDoubt)",
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "commit-written-again-stays-unreadable",
+  },
+  {
+    name: "doubt-told-after-the-answer",
+    file: DISK,
+    find: TELLS_DOUBT,
+    // Just before the second answer.
+    replace: `    const { answer } = this
+    let answers = 0
+    this.answer = (want) => {
+      if (++answers === 2) this.tellDoubt()
+      return answer.call(this, want)
+    }
+    return true
+`,
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "commit-written-again-stays-unreadable",
+  },
+  {
+    name: "doubt-told-of-an-older-commit",
+    file: DISK,
+    find: "    this.doubt = this.index.latest.slice()\n",
+    replace: "    this.doubt = new Int32Array(this.index.latest.length)\n",
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "commit-written-again-stays-unreadable",
+  },
+  {
+    // Changes since then are all there.
+    name: "doubt-told-with-a-later-time",
+    file: DISK,
+    find: "    this.doubt = this.index.latest.slice()\n",
+    replace: "    this.doubt = this.index.latest.map((word, i) => (i === 1 ? word + 1 : word))\n",
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "commit-written-again-stays-unreadable",
+  },
+  {
+    // The commit that the mount has found may be missing, and the page doesn't hear that: every sync fails instead.
+    name: "found-commit-fails-for-good",
+    file: DISK,
+    find: OWN_BLOCK_FAILS,
+    replace: OWN_BLOCK_FAILS.replace(" && this.flushes > 0", ""),
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "commit-written-again-stays-unreadable",
+    alsoIn: ["own-commit-stays-unreadable"],
+  },
+  {
+    name: "last-commit-counts-as-saved",
+    file: DISK,
+    find: LAST_IS_SAVED,
+    replace: "    const isLastSaved = true\n",
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "commit-written-again-stays-unreadable",
+  },
+  {
+    // The record that keeps a commit without one of its blocks goes to the disk beside the first new contents.
+    name: "doubtful-commit-counts-as-settled",
+    file: ROOT,
+    find: RECORD_FIRST,
+    replace: ") return false\n",
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "first-contents-after-a-doubt-arrive-alone",
+    alsoIn: ["first-contents-after-a-doubt-that-was-seen"],
+  },
+  {
+    // It waits for its record only as long as the page has something to say.
+    name: "record-comes-first-only-until-the-doubt-was-seen",
+    file: DISK,
+    find: "    this.doubt = undefined\n    if (this.loss) {\n",
+    replace: "    this.doubt = undefined\n    this.root.mustConfirm(0)\n    if (this.loss) {\n",
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "first-contents-after-a-doubt-that-was-seen",
+  },
+  {
+    // The page has heard of an older loss, so the store has nothing to tell it.
+    name: "record-comes-first-only-when-the-doubt-is-told",
+    file: DISK,
+    find: NEEDS_RECORD,
+    replace: "    if (!this.loss) this.root.mustConfirm(this.log.group)\n",
+    caughtBy: DiskCheck.STATE,
+    foundIn: "first-contents-after-a-doubt-in-a-volume-with-a-loss",
+  },
+  {
+    // An `fsync` answers 0 as soon as one record confirms the last commit, and the device may not give that one again.
+    name: "sync-answers-with-one-record-that-confirms",
+    file: DISK,
+    find: "    return this.claim() && this.flush() && this.flushUntil(() => this.root.isConfirmed)\n",
+    replace: "    return this.claim() && this.flush()\n",
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "newest-record-unread-after-a-doubt",
+  },
+  {
+    // The first save writes over what the commit before has, and only one record that confirms the last commit is safe.
+    name: "one-record-that-confirms-is-enough-for-a-save",
+    file: ROOT,
+    find: "    return this.isConfirming ? this.isSettled : this.isNewestSafe\n",
+    replace: "    return this.isNewestSafe\n",
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "newest-record-unread-after-a-doubt-and-a-save",
+  },
+  {
+    // The page hears that only what is newer than the changes that are missing may be missing.
+    name: "newest-gap-tells-a-later-time",
+    file: VOLUME,
+    find: "since: index.latest.slice(), later }",
+    replace: "since: index.latest.map((word, i) => (i === 1 ? word + 100_000 : word)), later }",
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "log-arrives-alone-after-a-doubt-in-a-volume-with-a-loss",
+    alsoIn: ["own-commit-stays-unreadable"],
+  },
+  {
+    // A sync fails although a flush has covered all that it asks for.
+    name: "saved-commit-counts-as-unsaved",
+    file: DISK,
+    find: LAST_IS_SAVED,
+    replace: "    const isLastSaved = false\n",
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "saved-block-stays-unreadable",
+  },
+  {
+    // The page hears of changes that may be missing, and the program that made them hears that they are saved.
+    name: "own-block-only-told",
+    file: DISK,
+    find: OWN_BLOCK_FAILS,
+    replace: "",
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "own-block-stays-unreadable",
+    alsoIn: ["own-commit-stays-unreadable"],
+  },
+  {
+    name: "own-block-left-out-in-silence",
+    file: DISK,
+    find: OWN_BLOCK_FAILS,
+    replace: "    if (isInDoubt && this.flushes > 0) return (this.isProven = this.flush())\n",
+    caughtBy: DiskCheck.STATE,
+    foundIn: "own-block-stays-unreadable",
+    alsoIn: ["own-commit-stays-unreadable", "own-block-like-one-in-doubt"],
   },
   {
     // Those of a commit that was cut short, when the file is opened again.
     name: "contents-not-written-again",
     file: VOLUME,
-    find: REPEATED,
-    replace: "(last ? contentsLeft([last]) : [])",
+    find: UNLOGGED_AGAIN,
+    replace: "true",
     caughtBy: DiskCheck.STATE,
     foundIn: "ends-between-contents-and-log",
   },
@@ -220,6 +488,7 @@ export const mutants: readonly DiskDefect[] = [
 `,
     caughtBy: DiskCheck.OPENS,
     foundIn: "last-commit-names-a-block-in-use-again",
+    alsoIn: ["tree-in-a-block-of-the-last-commit"],
   },
   {
     name: "tree-kept-after-opening",
@@ -236,6 +505,14 @@ export const mutants: readonly DiskDefect[] = [
     replace: "",
     caughtBy: DiskCheck.STATE,
     foundIn: "owner-returns-to-an-old-mark",
+  },
+  {
+    name: "unread-record-counts-as-blank",
+    file: ROOT,
+    find: "(unread ? recordAt(place) : words)",
+    replace: "words",
+    caughtBy: DiskCheck.GOES_ON,
+    foundIn: "root-record-cannot-be-read-again",
   },
   {
     name: "contents-before-the-mark",
@@ -318,7 +595,7 @@ export const mutants: readonly DiskDefect[] = [
   },
   {
     name: "harmed-commit-ends-the-log",
-    file: diskFile("segment-log.ts"),
+    file: LOG,
     find: "    reader.hasGap = saved > group || reader.later.seen > group + 1\n",
     replace: "    reader.hasGap = saved > group\n",
     caughtBy: DiskCheck.HARM,
@@ -451,24 +728,72 @@ export const mutants: readonly DiskDefect[] = [
     // Without a record, a file of whole segments counts as a volume that has lost its first commits.
     name: "record-that-cannot-be-read-counts-as-none",
     file: ROOT,
-    find: "    file.read(new Uint8Array(words.buffer), { at })\n    return words\n",
-    replace: `    try {
-      file.read(new Uint8Array(words.buffer), { at })
-    } catch {
-      words.fill(0)
-    }
-    return words
-`,
-    caughtBy: DiskCheck.GIVES,
+    find: "state: Slot.UNREAD, unread: error }",
+    replace: "state: Slot.BLANK }",
+    caughtBy: DiskCheck.REPLIES,
     foundIn: "no-root-record-can-be-read",
+  },
+  {
+    // As if nothing had ever been saved here. The next save then begins a new volume in the same file.
+    name: "root-that-cannot-be-read-counts-as-a-new-volume",
+    file: ROOT,
+    find: "  const unread = places.find((place) => place.unread)?.unread\n",
+    replace: `  const unread = places.find((place) => place.unread)?.unread
+  if (unread) return { whole: [] }
+`,
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "newest-root-record-cannot-be-read",
+    alsoIn: ["older-root-record-cannot-be-read"],
+  },
+  {
+    // The tab goes on as if that place were still one that nobody could read.
+    name: "record-written-as-a-block-is-forgotten",
+    file: ROOT,
+    find: "    this.put(next)\n    this.safeFrom[place] = safeFrom\n    this.landed(next)\n",
+    replace: `    const wasUnread = this.unread.has(place)
+    this.put(next)
+    this.safeFrom[place] = safeFrom
+    this.landed(next)
+    if (wasUnread) this.there[place] = new Int32Array(ROOT_WORDS)
+`,
+    caughtBy: DiskCheck.GOES_ON,
+    foundIn: "root-record-is-written-as-a-block",
+  },
+  {
+    // The last commit then counts as one that never arrived, and its place in the log is written over.
+    name: "contents-that-cannot-be-read-count-as-lost",
+    file: VOLUME,
+    find: "    return readRun(file, run)\n  } catch (error) {\n",
+    replace:
+      "    return readRun(file, run)\n  } catch (error) {\n    if (error instanceof Unreadable) return undefined\n",
+    caughtBy: DiskCheck.GIVES,
+    foundIn: "last-contents-cannot-be-read",
+  },
+  {
+    // Nothing is wrong with the volume. But a case that aims at a node would never notice that it hits none any more.
+    name: "nodes-begin-in-another-way",
+    file: diskFile("node.ts"),
+    find: "const NODE_MAGIC = 0x4544_4f4e\n",
+    replace: "const NODE_MAGIC = 0x4544_4f4f\n",
+    caughtBy: DiskCheck.NAMED,
+    foundIn: "ends-while-a-tree-is-written",
+  },
+  {
+    // Then only the clock says how late it is.
+    name: "tree-does-not-say-how-late-it-was",
+    file: VOLUME,
+    find: "  index.startFrom(root[R.NEXT_FILE]!, root.subarray(R.LATEST, R.LATEST + TIME_WORDS))\n",
+    replace: "  index.startFrom(root[R.NEXT_FILE]!, new Int32Array(TIME_WORDS))\n",
+    caughtBy: DiskCheck.GIVES,
+    foundIn: "clock-is-put-back",
   },
   {
     // An old piece in one of the two places is nobody's sign.
     name: "old-piece-counts-as-a-strange-record",
     file: ROOT,
-    find: "    if (!now.every((words, place) => isSame(words, known[place]!))) return false\n",
+    find: "    if (!now.every((words, place) => this.isExpected(words, known[place]))) return false\n",
     replace: `    if (now.some((words) => judge(words) === Slot.TORN)) return false
-    if (!now.every((words, place) => isSame(words, known[place]!))) return false
+    if (!now.every((words, place) => this.isExpected(words, known[place]))) return false
 `,
     caughtBy: DiskCheck.GOES_ON,
     foundIn: "old-piece-of-a-root-record",
@@ -519,8 +844,71 @@ export const mutants: readonly DiskDefect[] = [
     caughtBy: DiskCheck.REPLIES,
     foundIn: "refused-commit-leaves-one-file",
   },
+  // What is set aside for a full device goes over blocks that something still needs.
+  {
+    name: "zeros-over-the-last-commit",
+    file: ASIDE,
+    find: "    let to = from\n",
+    replace: "    from = Math.max(first, from - 1)\n    let to = from + 1\n",
+    caughtBy: DiskCheck.STATE,
+    foundIn: "first-record-alone",
+  },
+  {
+    name: "zeros-in-all-of-the-log",
+    file: LOG,
+    find: "    return next === 0 ? [segment] : [segment, next]\n",
+    replace: "    return next === 0 ? [segment] : [segment, next].concat(this.segments)\n",
+    caughtBy: DiskCheck.STATE,
+    foundIn: "log-goes-on-before-room-is-set-aside",
+  },
+  {
+    // What is known of room decides nothing here, so a mistake in that alone does no harm.
+    name: "zeros-from-the-start-of-the-log",
+    file: ASIDE,
+    find: "    let from = first + this.savedIn(segment)\n    while (space.written.has(from)) from++\n    let to = from\n    while (to < Math.min(from + PIECE, first + SEGMENT_BLOCKS) && !space.written.has(to)) to++\n",
+    replace: "    const from = first\n    const to = first + SEGMENT_BLOCKS\n",
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "old-tree-is-still-named",
+  },
+  {
+    name: "mark-in-contents",
+    file: ASIDE,
+    find: "      if (!this.isEmpty(segment) || space.marked.has(segment)) continue\n",
+    replace:
+      "      if (space.useOf(segment) === SegmentUse.LOG || space.marked.has(segment)) continue\n",
+    caughtBy: DiskCheck.OPENS,
+    // One that names its target stops at these zeros over the root records already.
+    foundIn: "log-goes-on-before-room-is-set-aside",
+  },
 ]
 
+/** On a disk that does not keep the order of flushes, the record that keeps a commit without one of its blocks goes there beside the first new contents. */
+export const doubtfulCommitSettles: SuiteMutant = {
+  name: "doubtful-commit-counts-as-settled-on-a-loose-disk",
+  file: ROOT,
+  find: RECORD_FIRST,
+  replace: ") return false\n",
+  caughtBy: OrderCheck.STATE,
+}
+/** The commit before the last one has contents at the end of the file, and a mount can still go back to it. */
+export const shorterBeforeRecord: SuiteMutant = {
+  name: "file-gets-shorter-before-the-record",
+  file: DISK,
+  find: "    const isAllOurs = this.isOurs && !this.root.isConfirming\n",
+  replace: "    const isAllOurs = this.isOurs\n",
+  caughtBy: OrderCheck.STATE,
+}
+/**
+ * The record that keeps a commit without one of its blocks can still be missing when the first new contents are there. With fewer
+ * flushes than this, no block of an older commit is free again.
+ */
+export const savesTooEarly: SuiteMutant = {
+  name: "first-save-comes-before-the-record-lasts",
+  file: ROOT,
+  find: "    return this.isConfirming ? this.isSettled : this.isNewestSafe\n",
+  replace: "    return this.isConfirming ? this.flushes > APART : this.isNewestSafe\n",
+  caughtBy: OrderCheck.STATE,
+}
 /** The same for a disk that does not keep the order of its last flushes. Many seeds show each of them. */
 export const orderMutants: readonly SuiteMutant[] = [
   GAP_NOT_TOLD,
@@ -544,8 +932,8 @@ export const orderMutants: readonly SuiteMutant[] = [
   {
     name: "newest-tree-taken-for-whole",
     file: VOLUME,
-    find: "  if (!older || leadsToSame(newest!, older)) return",
-    replace: "  if (newest) return",
+    find: "  if (!older || leadsToSame(newest!, older))\n    return",
+    replace: "  if (newest)\n    return",
     caughtBy: OrderCheck.OPENS,
   },
   {
@@ -574,7 +962,7 @@ export const orderMutants: readonly SuiteMutant[] = [
   {
     // It was on the disk for certain, and nothing is wrong with it.
     name: "last-commit-before-a-gap-left-out",
-    file: diskFile("segment-log.ts"),
+    file: LOG,
     find: "    const wasFlushed = saved >= group || reader.later.seen > group\n",
     replace: `    const wasFlushed = saved >= group || reader.later.seen > group
     if (reader.hasGap && before) {
@@ -587,7 +975,7 @@ export const orderMutants: readonly SuiteMutant[] = [
   {
     // Its flush has never returned, so nobody misses it.
     name: "commit-on-its-way-counts-as-a-gap",
-    file: diskFile("segment-log.ts"),
+    file: LOG,
     find: "    reader.stepBack()\n    if (!before || isWhole(before)) return reader\n",
     replace:
       "    reader.stepBack()\n    reader.hasGap = true\n    if (!before || isWhole(before)) return reader\n",
@@ -608,14 +996,6 @@ export const orderMutants: readonly SuiteMutant[] = [
     find: "  const loss = hasRemains(file) ? lostAll(place) : undefined\n",
     replace: "  const loss = lostAll(place)\n",
     caughtBy: DiskCheck.OPENS,
-  },
-  {
-    // The disk has lost its length with its records, so it ends with a write that did arrive.
-    name: "new-volume-without-its-length-refused",
-    file: ROOT,
-    find: "file.getSize() % Int32Array.BYTES_PER_ELEMENT === 0\n",
-    replace: "file.getSize() % SEGMENT === 0\n",
-    caughtBy: OrderCheck.OPENS,
   },
   {
     name: "loss-of-both-records-not-told",
@@ -658,16 +1038,17 @@ export const tornMutants: readonly SuiteMutant[] = [
   {
     name: "goes-on-with-a-torn-record",
     file: ROOT,
-    find: "if (!now.every((words, place) => isSame(words, known[place]!))) return false\n",
+    find: "if (!now.every((words, place) => this.isExpected(words, known[place]))) return false\n",
     replace:
-      "if (!now.every((words, place) => judge(words) !== Slot.WHOLE || isSame(words, known[place]!))) return false\n",
+      "if (!now.every((words, place) => judge(words) !== Slot.WHOLE || this.isExpected(words, known[place]))) return false\n",
     caughtBy: DiskCheck.OPENS,
   },
   {
     name: "strange-record-in-the-older-place-unnoticed",
     file: ROOT,
-    find: "if (!now.every((words, place) => isSame(words, known[place]!))) return false\n",
-    replace: "if (!hasLanded && !isSame(now[this.place]!, known[this.place]!)) return false\n",
+    find: "if (!now.every((words, place) => this.isExpected(words, known[place]))) return false\n",
+    replace:
+      "if (!hasLanded && !this.isExpected(now[this.place]!, known[this.place])) return false\n",
     caughtBy: DiskCheck.STATE,
   },
   {

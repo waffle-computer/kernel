@@ -2,6 +2,7 @@
 use crate::signals::in_tables;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::{Here, once_free, or_negative};
+use abi::layout::Errno;
 
 mod kernel {
     use abi::Answer;
@@ -31,10 +32,10 @@ mod slow {
     }
 }
 
-/// What a program can call a thread. Everything else is for the import that was there before, which refuses it.
+/// Whether a program can call a thread that.
 #[inline(always)]
-fn known(thread: i32) -> Option<i32> {
-    (thread >= 1).then_some(thread)
+fn is_name(thread: i32) -> bool {
+    thread >= 1
 }
 #[inline(always)]
 fn id(thread: i32) -> Here<u32> {
@@ -52,7 +53,10 @@ pub extern "C" fn thread_id() -> Done {
 #[unsafe(export_name = "runtime_proc.thread_id_of")]
 pub extern "C" fn thread_id_of(thread: i32) -> Done {
     turns(0);
-    match known(thread).and_then(id) {
+    if !is_name(thread) {
+        return finish(Call::ThreadIdOf, 0, -(Errno::EINVAL as i32));
+    }
+    match id(thread) {
         Some(id) => finish(Call::ThreadIdOf, 0, or_negative(id)),
         None => elsewhere(Call::ThreadIdOf, 0, 0, || slow::thread_id_of(thread)),
     }
@@ -68,11 +72,13 @@ pub extern "C" fn thread_kill(thread: i32, signal: i32) -> Done {
 fn send(thread: i32, signal: i32) -> Here<u32> {
     const NO_SIGNAL: i32 = 0;
     turns(0);
-    let thread = known(thread)?;
     let signal = if signal == NO_SIGNAL {
-        NO_SIGNAL
+        Some(NO_SIGNAL)
     } else {
-        in_tables(signal)?
+        in_tables(signal)
+    };
+    let Some(signal) = signal.filter(|_| is_name(thread)) else {
+        return Some(Err(Errno::EINVAL.into()));
     };
     once_free(|| kernel::thread_kill(caller(), thread, signal))
 }

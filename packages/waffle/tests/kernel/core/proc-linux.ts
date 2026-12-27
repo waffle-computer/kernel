@@ -25,7 +25,6 @@ import {
 } from "../core.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { C } from "../../../kernel/core-ts/late/commands.ts"
-import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { LONGEST_PATH } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { answering, AT_CWD, clock, newWorker, OTHER, stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
@@ -63,6 +62,12 @@ const SOMEBODY = 1000
 const BITS = 0o7777
 /** Which number of `stat` counts the threads, behind the name of the program. */
 const THREADS_IN_STAT = 17
+/** And which ones how long it has run, and its children. */
+const [RAN_IN_STAT, CHILDREN_IN_STAT] = [11, 13]
+/** An hour in the units of 0.01 ms in which the kernel counts, and in ticks. A word of 32 bits has room for 12 of the first ones. */
+const [HOUR, HOUR_OF_TICKS] = [360_000_000, 360_000]
+const DAY_MS = 86_400_000
+const MS_PER_TICK = 10
 /** A look at a name is over after fewer steps, when nobody writes. */
 const STEPS_OF_LOOK = 40
 /** What a call wants to do with a file. */
@@ -198,12 +203,12 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "whoever works in a directory still knows its path when something is mounted on it"(f) {
     const look = new Look(f)
-    const { files, calls } = look.h.world
-    files.makeDirs("/open/covered/deep")
+    const { by, root } = look.h.world
+    root.mkdir("/open/covered/deep")
     const child = look.child()
-    f.equal("chdir", calls.chdir(look.h.task, "/open/covered"), 0)
-    f.equal("chdir deeper", calls.chdir(child, "/open/covered/deep"), 0)
-    f.isTrue("mount", new Volumes(files).mount("/open/covered") > 0)
+    f.equal("chdir", by.chdir(look.h.task, "/open/covered"), 0)
+    f.equal("chdir deeper", by.chdir(child, "/open/covered/deep"), 0)
+    root.mount("/open/covered")
     f.equal("its path", look.program.readlink("/proc/self/cwd"), "/open/covered")
     const deep = look.program.readlink(`/proc/${child.pid}/cwd`)
     f.equal("the path deeper", deep, "/open/covered/deep")
@@ -337,14 +342,14 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "a path has an end, however deep the directory is"(f) {
     const look = new Look(f)
-    const { calls } = look.h.world
+    const { by } = look.h.world
     const { task } = look.h
     const name = "n".repeat(200)
     let path = "/open"
-    f.equal("the first", calls.chdir(task, path), 0)
+    f.equal("the first", by.chdir(task, path), 0)
     for (let bytes = path.length; bytes < 2 * STAGE_BYTES; bytes += name.length + 1) {
-      f.equal("mkdir", calls.mkdir(task, AT_CWD, name, 0o755), 0)
-      f.equal("chdir", calls.chdir(task, name), 0)
+      f.equal("mkdir", by.mkdir(task, AT_CWD, name, 0o755), 0)
+      f.equal("chdir", by.chdir(task, name), 0)
       path += `/${name}`
       if (path.length > LONGEST_PATH && path.length < STAGE_BYTES) continue
       const told = look.program.readlink("/proc/self/cwd")
@@ -592,7 +597,7 @@ const cases: Readonly<Record<string, Case>> = {
     // Another thread puts another file there between the parts of the write.
     beforeEachPart(h, () => {
       if (++parts !== 2) return
-      f.equal("dup2", h.other.dup(new Task(slot, pid), another, fd, true, false), fd)
+      f.equal("dup2", h.other.by.dup(new Task(slot, pid), another, fd, true, false), fd)
     })
     program.fill("a".charCodeAt(0), STAGE_BYTES)
     program.bytes.fill("b".charCodeAt(0), BUFFER + STAGE_BYTES, BUFFER + LONG)
@@ -681,6 +686,50 @@ const cases: Readonly<Record<string, Case>> = {
     f.isTrue(`its status: ${status}`, status.includes("\nState:\tR (running)\n"))
     look.h.world.kernel.kill(child.pid, Signal.STOP)
     f.equal("they are stopped", states(), "TT")
+  },
+  "the time that programs have run goes on after 12 hours"(f) {
+    const look = new Look(f)
+    const { kernel } = look.h.world
+    const child = look.child()
+    const row = thread(look.h, child, true)
+    const other = thread(look.h, child, true)
+    /** Its own ticks, and those of its children. */
+    const ran = (path: string): string => {
+      const [, fields = ""] = look.text(`/proc/${path}`).split(") ")
+      const columns = fields.split(" ")
+      return [columns[RAN_IN_STAT], columns[CHILDREN_IN_STAT]].join()
+    }
+    kernel.ran(child.slot, 20 * HOUR)
+    kernel.ran(row, 30 * HOUR)
+    kernel.ran(other, 13 * HOUR)
+    f.equal("a process", ran(`${child.pid}/stat`), `${63 * HOUR_OF_TICKS},0`)
+    const task = `${child.pid}/task/${kernel.proc(row, P.Pid)}/stat`
+    f.equal("a thread", ran(task), `${30 * HOUR_OF_TICKS},0`)
+    kernel.end(other, THREAD_OVER)
+    f.equal("after a thread has ended", ran(`${child.pid}/stat`), `${63 * HOUR_OF_TICKS},0`)
+    kernel.end(row, THREAD_OVER)
+    look.end(child)
+    look.collect(child)
+    f.equal("a child that is over", ran("self/stat"), `0,${63 * HOUR_OF_TICKS}`)
+    f.isWhole(look.h)
+  },
+  "the processors and the load go on after 49 days of all Workers together"(f) {
+    const look = new Look(f)
+    const { words } = look.h.world
+    const rans = [0, OTHER].map((worker) => WORKER_BASE + worker * W.WORDS + W.Ran)
+    const load = (): number => Number(look.text("/proc/loadavg").split(" ")[0])
+    const busy = (): number => Number(/^cpu {2}(\d+)/.exec(look.text("/proc/stat"))![1])
+    for (const ran of rans) words[ran] = 24 * DAY_MS
+    clock.now += 100 * DAY_MS
+    load()
+    for (const days of [49, 50, 51]) {
+      for (const ran of rans) words[ran]! += DAY_MS / 2
+      clock.now += DAY_MS / 2
+      const now = load()
+      f.isTrue(`a load of ${now} instead of about 2 after ${days} days`, Math.abs(now - 2) <= 0.02)
+      f.equal(`all processors after ${days} days`, busy(), (days * DAY_MS) / MS_PER_TICK)
+    }
+    f.isWhole(look.h)
   },
   "the load is that of Linux"(f) {
     const look = new Look(f)

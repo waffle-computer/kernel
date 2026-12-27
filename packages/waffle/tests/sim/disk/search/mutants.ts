@@ -108,10 +108,11 @@ export const turnMutants: readonly SuiteMutant[] = [
     // The first record is whole, and fewer bytes than a name has are in the other place.
     name: "torn-name-hides-the-first-record",
     file: ROOT,
-    find: "  if (whole.length > 0) return whole.toSorted(",
+    find: "  if (whole.length > 0)\n    return {",
     replace: `  if (has(Slot.FOREIGN) && whole[0]?.[R.GENERATION] === 1)
     throw new VolumeError(Trouble.FOREIGN, "this file is not a volume")
-  if (whole.length > 0) return whole.toSorted(`,
+  if (whole.length > 0)
+    return {`,
     caughtBy: TurnCheck.OPENS,
   },
   { ...OWN_RECORD_STRANGE, caughtBy: TurnCheck.OWN },
@@ -146,7 +147,7 @@ const LEFT_OUT_RECORD_STAYS: SuiteMutant = {
   // It leads to commits that the mount leaves out, and the next tree goes to the same blocks.
   name: "left-out-root-record-stays",
   file: DISK,
-  find: "    if (!this.flushUntil(() => this.root.isNewestSafe)) return false\n",
+  find: "    if (!this.flushUntil(() => this.root.isLasting)) return false\n",
   replace: "",
   caughtBy: LeftOutCheck.KEEPS,
 }
@@ -193,8 +194,8 @@ export const fixedMutants: readonly FixedMutant[] = [
     // Commits go to a segment while the only one that leads there can still be missing.
     name: "next-segment-is-used-at-once",
     file: DISK,
-    find: "    if (hasChanges && !this.flushUntil(() => this.log.isReady(this.flushes))) return\n",
-    replace: "",
+    find: "    return !isCommit || this.flushUntil(() => this.log.isReady(this.flushes))\n",
+    replace: "    return true\n",
     caughtBy: FixedCheck.TOLD,
     foundIn: FixedSearch.BIG_COMMIT,
   },
@@ -459,7 +460,7 @@ export const fixedMutants: readonly FixedMutant[] = [
     // Whoever comes back finds its contents cut off, and all that it hasn't saved is lost.
     name: "file-gets-shorter-without-the-mark",
     file: DISK,
-    find: "    if (hasRoom && (this.isOurs || this.hasTakenOver)) this.space",
+    find: "    if (hasRoom && (isAllOurs || this.hasTakenOver)) this.space",
     replace: "    if (hasRoom) this.space",
     caughtBy: FixedCheck.LOOKS,
     foundIn: FixedSearch.AHEAD_WITHOUT_MARK,

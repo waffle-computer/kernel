@@ -241,6 +241,15 @@ impl Edit<'_> {
         }
     }
 }
+impl Locked<'_> {
+    /// The same as [`Edit::is_for_disk`] for a change that no reader waits for, after it has marked what is to be saved. The disk
+    /// Worker may wake before the change is over. Then it waits for the lock.
+    #[inline(always)]
+    pub fn tell_disk(self) {
+        count_change();
+        tell_disk();
+    }
+}
 #[inline(always)]
 fn is_even(word: &Word<i32>) -> bool {
     word.get() & 1 == 0

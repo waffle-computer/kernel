@@ -1,5 +1,5 @@
 /** What a call says that waits for something else than the disk when the workspace is lost, and a start that fails because of the loss. */
-import { expect, onTestFinished, spyOn, test } from "bun:test"
+import { afterAll, expect, onTestFinished, spyOn, test } from "bun:test"
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import type { MountSpec } from "../../../../../kernel/page/types/mounts.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
@@ -9,6 +9,9 @@ import { Tool } from "../catalog/world.ts"
 import { machineOf } from "../life/machine.ts"
 import { startLater } from "../start-later.ts"
 import { Disk, errnoOf, type FileRuntime, fileRuntime } from "./file-runtime.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const SAVED: RuntimeOptions = { filesystem: { storage: "opfs", name: "project" } }
 const LOSS = { reason: OwnerLossReason.Superseded, message: "somebody took it" }

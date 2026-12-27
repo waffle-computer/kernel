@@ -3,7 +3,7 @@
  * before it closes the first file. In TypeScript it is as one that was killed.
  */
 import { Job, P, PROC_BASE, Signal } from "./core.ts"
-import { copyOf, type Tables } from "./world.ts"
+import { copyOf, type Tables } from "./compared-tables.ts"
 
 /** Of a process with one thread and no next program only Rust notes it. */
 export function dropNotedEnds(words: Int32Array, processes: number): void {

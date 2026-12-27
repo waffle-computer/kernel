@@ -34,16 +34,21 @@ export function unpackState(data: Uint8Array, p: Task): Uint8Array {
     p.limits.set(Number(rows[at]!), [rows[at + 1]!, rows[at + 2]!])
   return data.subarray(length)
 }
-/** Argument and environment strings for another Worker: two counts, two lengths, then the bytes. */
-export function pack(argv: StringBlock, environ: StringBlock): Uint8Array {
+/**
+ * Argument and environment strings for another Worker: two counts, two lengths, then the bytes. Behind them is the path that the
+ * program was started by, for a Worker that tells others of it.
+ */
+export function pack(argv: StringBlock, environ: StringBlock, path = ""): Uint8Array {
   const head = new Int32Array([argv.count, argv.bytes.length, environ.count, environ.bytes.length])
-  const record = new Uint8Array(head.byteLength + argv.bytes.length + environ.bytes.length)
+  const pathAt = head.byteLength + argv.bytes.length + environ.bytes.length
+  const record = new Uint8Array(pathAt + path.length)
   record.set(new Uint8Array(head.buffer))
   record.set(argv.bytes, head.byteLength)
   record.set(environ.bytes, head.byteLength + argv.bytes.length)
+  for (let i = 0; i < path.length; i++) record[pathAt + i] = path.charCodeAt(i)
   return record
 }
-export function unpack(data: Uint8Array): [StringBlock, StringBlock] {
+export function unpack(data: Uint8Array): [StringBlock, StringBlock, Uint8Array] {
   const bytes = data.slice()
   const [argc, argBytes, envc, envBytes] = new Int32Array(bytes.buffer, 0, 4) as unknown as [
     number,
@@ -55,5 +60,6 @@ export function unpack(data: Uint8Array): [StringBlock, StringBlock] {
   return [
     { count: argc, bytes: bytes.subarray(from, from + argBytes) },
     { count: envc, bytes: bytes.subarray(from + argBytes, from + argBytes + envBytes) },
+    bytes.subarray(from + argBytes + envBytes),
   ]
 }

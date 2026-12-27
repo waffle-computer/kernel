@@ -19,7 +19,7 @@ export const Answer = {
   LIMITED: -0x1_0003,
   /** And this one ends with `EINTR` after every signal handler. */
   LIMITED_ONCE: -0x1_0004,
-  /** A name is missing that the page may bring, see `ask` in `asks.rs` of the core. The call has changed nothing. */
+  /** A name or the contents of a file are missing, and the page may bring them, see `asks.rs` of the core. The call has changed nothing. */
   FROM_PAGE: -0x1_0005,
   /** This Worker could not get the lock at once, or something of an earlier call has to be repaired first. */
   BUSY: -(2 ** 31) + 1,
@@ -50,7 +50,7 @@ export const Step = {
   PEEK: 64,
   /** The call waits until it has everything, also when it has moved some already. */
   ALL: 128,
-  /** The eight bytes that a program writes are in several pieces. An `eventfd` takes each piece alone. */
+  /** The first piece that a program writes isn't eight bytes long, so it is no number for an `eventfd`, which takes each piece alone. */
   SPLIT: 256,
   /** Of a long read it hears where the bytes are, as `Shown` says, and copies them itself. They are read once `finish_read` says so. No program can say this. */
   IN_PLACE: 512,
@@ -68,12 +68,20 @@ export const Shown = {
 /** A bit beside the count of a step that has read some bytes, when the call still waits for more of them. */
 export const NEEDS_MORE = 1 << 30
 
+/** What a call needs that only the page or the system image has. */
+export const Wants = {
+  /** A name in a directory. */
+  NAME: 0,
+  /** The contents of a file, to read them. Those of a program stay where they are. */
+  TO_READ: 1,
+  /** The same, and the store has to have them, because somebody changes them. */
+  TO_CHANGE: 2,
+} as const
+
 /** How `open` takes a path. The lowest bits are those of its access, and from `FD_FLAGS_SHIFT` on are the flags of the descriptor. */
 export const OpenHow = {
   ACCESS: 3,
   FOLLOW: 4,
-  /** The thread keeps the file for the time of a call, and the program gets no descriptor. */
-  FOR_CALL: 8,
   FD_FLAGS_SHIFT: 8,
 } as const
 
@@ -179,6 +187,8 @@ export const PathHow = {
   KEEPS_NAME: 64,
   /** Nothing may have the last name. */
   IS_NEW: 128,
+  /** The name is given to something else or goes away. One where another volume begins is busy. */
+  TAKES_NAME: 256,
 } as const
 
 /** What it hears when it isn't root there. Nothing has changed, and it can do the same as the programs' user. */

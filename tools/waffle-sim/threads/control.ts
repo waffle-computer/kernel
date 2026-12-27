@@ -68,6 +68,10 @@ export enum A {
   DYING = 7,
   /** So many accesses its code may make once it was cut off by its end. With 0 it is gone at once. */
   GOES_ON = 8,
+  /** Set in the middle of a call of the browser itself, where it does not end. */
+  INSIDE = 9,
+  /** 1 once its thread has ended, so that this actor needs another one. */
+  LOST = 10,
   WORDS = 16,
 }
 /** What stands in `A.TURN`. */
@@ -153,7 +157,7 @@ export const NOTE_WORDS = 7
 export const MAX_NOTES = 1 << 15
 export const TRACE_WORDS = 5
 /** The last ones of a run, because it ends with what is wrong. */
-export const MAX_TRACED = 1 << 18
+export const MAX_TRACED = 1 << 19
 
 export const ACTORS_AT = C.WORDS
 export const WAITERS_AT = ACTORS_AT + MAX_ACTORS * A.WORDS

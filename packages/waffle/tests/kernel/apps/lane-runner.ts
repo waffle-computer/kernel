@@ -3,7 +3,7 @@ import { newBroken, wrapped } from "../../../kernel/abi/gate.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { Guest } from "../../../kernel/abi/wire.ts"
 import { Caller } from "../../../kernel/lane/caller.ts"
-import type { RunnerStart } from "../../../kernel/lane/lane-host.ts"
+import type { RunnerStart, ToWaiting } from "../../../kernel/lane/lane-host.ts"
 import type { RunnerInit } from "../../../kernel/lane/messages.ts"
 import { ALWAYS } from "../../../kernel/lane/shapes.ts"
 import { Ask } from "../../../kernel/worker/first-memory.ts"
@@ -29,6 +29,7 @@ function run(caller: Caller, guest: Guest, { module, outside, argv, environ }: R
     Ask.PAUSE,
     wrapped("i", () => 0, newBroken()),
   )
+  caller.begins()
   _start()
   caller.end(0, 0)
 }
@@ -36,7 +37,9 @@ onmessage = ({ data: { lane, port, spins } }: MessageEvent<RunnerInit>) => {
   takePageClock((question) => postMessage(question))
   const guest = new Guest()
   const caller = new Caller(lane, guest, { spins })
-  port.onmessage = ({ data }: MessageEvent<RunnerStart>) => {
+  port.onmessage = ({ data }: MessageEvent<ToWaiting>) => {
+    // Its programs have no code in JavaScript.
+    if ("ahead" in data) return
     try {
       run(caller, guest, data)
     } catch (error) {

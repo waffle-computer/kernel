@@ -1,12 +1,13 @@
 /** What the file system does with the name of a socket that a service of the page listens on. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { EADDRINUSE, ECONNREFUSED, ENOENT } from "../../../core/control/errno.ts"
-import { toStore } from "../../../kernel/page/own/files/paths.ts"
 import type { RuntimeLocalListener } from "../../../kernel/page/types/network.ts"
-import { ROOT_INO } from "../../kernel/core.ts"
 import type { FileRuntime } from "../../kernel/page/api/files/file-runtime.ts"
 import { Program } from "../../kernel/page/api/network/program.ts"
 import { endAll, start } from "../../kernel/page/api/rooted/product.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endAll)
 
@@ -44,8 +45,8 @@ test("a socket's file that gets another name leads to its listener, until that o
 
 test("a name that is a link is taken, also when the link leads nowhere, and nothing is made there", async () => {
   const all = await world()
-  const { filesystem, files } = all
-  expect(files.symlink("nowhere", ROOT_INO, toStore(`${FOLDER}/link`))).toBe(0)
+  const { filesystem, beside } = all
+  beside.root.symlink("nowhere", `${FOLDER}/link`)
   await expect(listen(all, "link")).rejects.toMatchObject({ errno: EADDRINUSE })
   expect(await filesystem.stat(`${FOLDER}/nowhere`)).toBeUndefined()
   await (await listen(all, "nowhere")).close()

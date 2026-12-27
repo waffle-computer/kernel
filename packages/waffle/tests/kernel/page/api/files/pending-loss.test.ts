@@ -1,5 +1,5 @@
 /** What a page's call answers that is under way when the workspace is lost, what a start tells that has lost it, and what goes on. */
-import { expect, onTestFinished, test } from "bun:test"
+import { afterAll, expect, onTestFinished, test } from "bun:test"
 import { Steps } from "../../../../../kernel/page/own/files/steps.ts"
 import { PageStore } from "../../../../../kernel/page/own/store.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
@@ -9,6 +9,9 @@ import { DISK_OWNER, loseDisk } from "../../../core.ts"
 import { machineOf } from "../life/machine.ts"
 import { startLater } from "../start-later.ts"
 import { Disk, errnoOf, type FileRuntime, fileRuntime } from "./file-runtime.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const SAVED: RuntimeOptions = { filesystem: { storage: "opfs", name: "project" } }
 const LOSS = { reason: OwnerLossReason.Superseded, message: "somebody took it" }

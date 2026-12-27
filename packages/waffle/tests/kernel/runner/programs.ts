@@ -4,6 +4,7 @@ import { mkdir } from "node:fs/promises"
 import { join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import type { ProgramRow } from "../hosts/machine.ts"
+import type { PreparedReceipt } from "../../../core/wasi/prepared-receipt.ts"
 import { MANIFEST, programsFrom, RECEIPTS } from "../hosts/programs.ts"
 import { type Built, buildForKernels, type Guest, pathOf } from "./guests.ts"
 import { Kernel } from "./names.ts"
@@ -93,4 +94,16 @@ export async function programFile(
   if (name === MANIFEST || name === RECEIPTS || existsSync(own)) return own
   const made = join(planned.programs(folder, kernel), name)
   return existsSync(made) ? made : join(await releasedFor(kernel), name)
+}
+/** What the build says about the program `name`, for an app that brings it along. */
+export async function receiptOf(
+  name: string,
+  plan: Parameters<typeof programFile>[0],
+): Promise<PreparedReceipt | undefined> {
+  const [bytes, receipts] = await Promise.all([
+    programFile(plan, `${name}.wasm`).then((path) => Bun.file(path).bytes()),
+    programFile(plan, RECEIPTS).then((path) => Bun.file(path).json()),
+  ])
+  const sha256 = new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
+  return (receipts as PreparedReceipt[]).find(({ output }) => output.sha256 === sha256)
 }

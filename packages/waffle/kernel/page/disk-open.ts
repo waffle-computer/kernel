@@ -6,11 +6,12 @@ import {
   type SiteStorage,
   VolumeFile,
   openUnlessCleared,
+  stopIfCleared,
 } from "../../store/disk/disk-file.ts"
 import { MountOver } from "../../store/disk/disk-loop.ts"
 import { holdVolume, isVolumeTaken } from "../../store/disk/disk-watch.ts"
 import { SiteSign } from "../../store/disk/site-sign.ts"
-import { type GiveBack, isTaken } from "../../store/disk/web-locks.ts"
+import { answered, type GiveBack } from "../../store/disk/web-locks.ts"
 import { patiently } from "../../store/patience.ts"
 import { VfsErrorCode as Code } from "../../vfs/shared/error-code.ts"
 import { RuntimeStartupStage as Stage } from "../../vfs/shared/startup-stage.ts"
@@ -36,18 +37,24 @@ const RESTART_MS = 1000
 
 /** How to ask for the volume's lock. A test plays the browser. */
 export interface VolumeLock {
-  /** Until this Worker has it. The signal ends the wait. */
-  take(signal: AbortSignal): Promise<GiveBack>
+  /** Until this Worker has it. `late` ends the wait for somebody else who has it, and `unwanted` every wait. */
+  take(late: AbortSignal, unwanted?: AbortSignal): Promise<GiveBack>
   /** Whether anybody has it. */
   isTaken(): Promise<boolean>
   /** Something that the browser answers after it has given out what was free. */
   answered(): Promise<unknown>
 }
-/** The browser answers questions about locks in their order. So nobody else has the lock, or this comes first. */
-export const lockOf = (name: string): VolumeLock => ({
-  take: (signal) => holdVolume(name, signal),
-  isTaken: () => isVolumeTaken(name),
-  answered: () => isTaken(navigator.locks, `asked-${crypto.randomUUID()}`),
+/**
+ * The browser answers questions about locks in their order. So nobody else has the lock, or this comes first. It asks twice because
+ * whoever has got the lock asks once more, see `holdVolume`.
+ */
+export const lockOf = (
+  name: string,
+  locks: Pick<LockManager, "query" | "request"> = navigator.locks,
+): VolumeLock => ({
+  take: (late, unwanted) => holdVolume(name, unwanted, locks, late),
+  isTaken: () => isVolumeTaken(name, locks),
+  answered: () => answered(locks).then(() => answered(locks)),
 })
 
 /** Waits for the volume as long as `patience` says, or until nobody wants it any more. */
@@ -59,7 +66,7 @@ export async function takeVolume(
 ): Promise<GiveBack> {
   const { onBusy, reloadGraceMs } = patience
   const late = new AbortController()
-  const taking = lock.take(unwanted ? AbortSignal.any([late.signal, unwanted]) : late.signal)
+  const taking = lock.take(late.signal, unwanted)
   // It counts once it is waited for.
   taking.catch(() => {})
   const isFree = await Promise.race([taking.then(() => true), lock.answered().then(() => false)])
@@ -121,6 +128,7 @@ export class HandoffStorage implements SiteStorage {
     private readonly storage: SiteStorage,
     private readonly limitMs: number,
     private readonly tellStage: TellStage,
+    private readonly sign?: SiteSign,
   ) {
     this.refused = new Promise((_, reject) => (this.refuse = reject))
     this.refused.catch(() => {})
@@ -154,6 +162,7 @@ export class HandoffStorage implements SiteStorage {
         if (!isNew) this.tellOnce(error, file)
       }
       await new Promise((resolve) => setTimeout(resolve, HANDOFF_LOOK_MS))
+      await stopIfCleared(this.sign)
     }
   }
   private tellOnce(error: unknown, file: string): void {
@@ -227,38 +236,47 @@ export async function lookFirst(site = siteStorage()): Promise<FirstLook> {
   await look.root.catch(() => {})
   return look
 }
+type OpenFile<File> = (
+  name: string,
+  root: Directory,
+  storage: SiteStorage,
+  sign?: SiteSign,
+) => Promise<File>
 /**
  * The volume's lock and its open file. Rejects with a `DiskRefusal` that says who or what is in the way, or with `SiteCleared`.
  * The file is opened only once the sign was found, or a clear in between would never be noticed.
  */
-export const openOwn =
-  ({ root, sign }: Partial<FirstLook> = {}): OpenVolume<VolumeFile> =>
-  (name, patience, tellStage, lock, site) => {
-    const open: OpenFile<VolumeFile> = async (volume, inside, storage) =>
-      VolumeFile.open(volume, inside, storage, await sign)
-    const work = () => openWith(open, root, name, patience, tellStage, lock, site)
-    return openUnlessCleared(work, { root, sign }, site)
-  }
-/** The same without a sign, and it never makes a file. */
-export const openThere: OpenVolume<VolumeFile | undefined> = (...given) =>
-  openWith(VolumeFile.find, undefined, ...given)
+const opens =
+  <File>(open: OpenFile<File>) =>
+  (look: Partial<FirstLook> = {}): OpenVolume<File> =>
+  (name, patience, tellStage, lock, site) =>
+    openUnlessCleared(() => openWith(open, look, name, patience, tellStage, lock, site), look, site)
+export const openOwn = opens(VolumeFile.open)
+/** The same, but it never makes a file. */
+export const openThere = opens<VolumeFile | undefined>(VolumeFile.find)
 
-type OpenFile<File> = (name: string, root: Directory, storage: SiteStorage) => Promise<File>
 async function openWith<File>(
   open: OpenFile<File>,
-  looked: Promise<Directory> | undefined,
+  look: Partial<FirstLook>,
   name: string,
   patience: Patience,
   tellStage: TellStage,
   lock = lockOf(name),
   site = siteStorage(),
 ): Promise<OwnVolume<File>> {
-  const storage = new HandoffStorage(site, patience.handoffTimeoutMs, tellStage)
   // The root from before the wait for the lock: a clear meanwhile has made it another one.
-  const root = storage.within(await (looked ?? rootOf(site)))
-  const giveBack = await takeVolume(lock, patience, tellStage)
+  const before = await (look.root ?? rootOf(site))
+  let hasWaited = false
+  const giveBack = await takeVolume(lock, patience, (stage, detail) => {
+    hasWaited ||= stage === Stage.LockWaiting
+    tellStage(stage, detail)
+  })
   tellStage(Stage.LockAcquired)
-  const opening = open(name, root, storage)
+  const sign = await look.sign
+  // The one before may still have the file open. A wait that nobody is told of, as in an erasure, is over in a moment.
+  if (hasWaited) await stopIfCleared(sign)
+  const storage = new HandoffStorage(site, patience.handoffTimeoutMs, tellStage, sign)
+  const opening = open(name, storage.within(before), storage, sign)
   const file = await Promise.race([opening, storage.refused]).catch((error: unknown) => {
     throw explained(error, name)
   })

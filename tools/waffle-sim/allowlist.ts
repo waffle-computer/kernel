@@ -51,6 +51,7 @@ export const GLOBALS = {
   SharedArrayBuffer: NATIVE,
   String: NATIVE,
   Symbol: NATIVE,
+  SyntaxError: NATIVE,
   TextDecoder: NATIVE,
   TextEncoder: NATIVE,
   TypeError: NATIVE,
@@ -60,6 +61,8 @@ export const GLOBALS = {
   WeakMap: NATIVE,
   WeakSet: NATIVE,
   atob: NATIVE,
+  decodeURIComponent: NATIVE,
+  encodeURIComponent: NATIVE,
   queueMicrotask: NATIVE,
   undefined: NATIVE,
 
@@ -91,16 +94,20 @@ export const GLOBALS = {
   PageTransitionEvent: BROWSER,
   addEventListener: BROWSER,
   document: BROWSER,
+  indexedDB: BROWSER,
   localStorage: BROWSER,
 
   Bun: ABSENT,
   CSS: ABSENT,
   // It would answer with this machine's time zone.
   Intl: ABSENT,
+  PerformanceObserver: ABSENT,
   Worker: ABSENT,
-  indexedDB: ABSENT,
+  // Whoever needs a file from a server fails.
+  fetch: ABSENT,
   location: ABSENT,
   matchMedia: ABSENT,
+  origin: ABSENT,
   process: ABSENT,
   setImmediate: ABSENT,
 } as const satisfies Record<string, GlobalSource>

@@ -1,11 +1,14 @@
 /** The streams of a command on real pipes. The test is the program at their other ends. */
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import type { StreamOptions, Streams } from "../../../../../kernel/page/api/streams.ts"
 import { openStreams } from "../../../../../kernel/page/api/streams.ts"
 import type { PageProcess } from "../../../../../kernel/page/own/process.ts"
 import { Kernel, nextTurn } from "../../../core.ts"
 import { EventsInRust } from "../../../../../kernel/core/events-in-rust.ts"
 import { type OwnPage, openPage } from "./page-process.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const PIPE_BYTES = 65_536
 /** So many small pieces fill a turn. A turn of the test can meet two, and the stream has one more ready. */

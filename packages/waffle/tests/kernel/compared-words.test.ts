@@ -1,6 +1,6 @@
 /** The search for the next word that differs, on which every comparison of tables relies. */
 import { expect, test } from "bun:test"
-import { nextDifference } from "./world.ts"
+import { nextDifference } from "./compared-tables.ts"
 
 /** Longer than what is compared in one go, and with a rest. */
 const WORDS = 200_003

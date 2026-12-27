@@ -7,7 +7,6 @@ use super::open::{How, LOWEST, new_terminal, open_slave};
 use super::sessions::hang_up;
 use super::slave::{end_call, let_nobody_print};
 use crate::calls::{Caller, begin};
-use crate::ends::can_all_end;
 use abi::layout::{Errno, Master, local_flag, output_flag, ring, terminal_number};
 use abi::{Answer, Refusal, Small};
 use ground::ids::{Fd, TerminalId};
@@ -23,8 +22,9 @@ pub extern "C" fn type_keys(caller: u32, terminal: u32, bytes: u32) -> u32 {
     let row = terminal.row();
     let raw_head = row.ends().raw_head();
     let head = raw_head.load();
-    // A Worker that ends while it takes keys can leave more than there is room for.
-    let room = ring::RAW.saturating_sub(head.wrapping_sub(row.line().raw_tail().load()));
+    // Whoever takes keys right now may end, and then they are back.
+    let taken = row.ends().taken().load();
+    let room = ring::RAW.saturating_sub(head.wrapping_sub(taken));
     let count = bytes.min(STAGE_BYTES).min(room);
     if count == 0 {
         return 0;
@@ -155,10 +155,6 @@ pub extern "C" fn take_rest(caller: u32, terminal: u32) -> Answer {
     let terminal = TerminalId::at(terminal);
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
-        // Whoever hears of the hang-up may end here.
-        if !can_all_end(locked.quiet()) {
-            return Err(Refusal::NotHere);
-        }
         let count = show_to(locked, me, terminal.row(), STAGE_BYTES);
         if count == STAGE_BYTES {
             let_nobody_print(locked, me, terminal.row());

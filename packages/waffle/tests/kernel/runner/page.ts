@@ -9,11 +9,12 @@ import { THREADS } from "../hosts/in-page.ts"
 import { processesOf } from "./folder.ts"
 import { Engine, isPlaywright, type Kernel, type PlaywrightEngine } from "./names.ts"
 import { ANSWER, type PageAnswer, safariPlace, SafariSession } from "./safari.ts"
+import { openPlainChromium } from "./plain-chromium.ts"
 import { type Plan, planned } from "./plan.ts"
 import { programFile } from "./programs.ts"
 import type { Site } from "./sites.ts"
 import { answerOf, type TestRun } from "./test-run.ts"
-import { describeThreads } from "./threads.ts"
+import { describeThreads, isCrashed } from "./threads.ts"
 
 const ISOLATED = {
   "Cross-Origin-Opener-Policy": "same-origin",
@@ -61,6 +62,8 @@ export interface PageOptions {
   readonly folder?: string
   /** Takes the browser and the tab of this one, so that only one of the two is open at a time. */
   readonly beside?: TestPage | undefined
+  /** Its tabs are hidden and stopped as a person's are, see `openPlainChromium`. */
+  readonly isPlain?: boolean
 }
 
 /** The processes that run pages. */
@@ -83,7 +86,7 @@ export class TestPage {
     private readonly engine: Engine,
     /** With a slash at its end. */
     readonly url: string,
-    readonly profile: string,
+    public profile: string,
     private readonly options: PageOptions,
   ) {}
 
@@ -101,7 +104,7 @@ export class TestPage {
       options,
     )
     await opened.launch()
-    if (isPlaywright(engine) && !options.beside) run.browsers.push(() => opened.threads())
+    if (isPlaywright(engine) && !options.beside) run.browsers.push(opened)
     run.version = opened.context.browser()?.version() ?? ""
     return opened
   }
@@ -127,6 +130,11 @@ export class TestPage {
       return this.safari.asContext()
     }
     if (!isPlaywright(engine)) throw new Error(`${engine} has no page`)
+    if (this.options.isPlain) {
+      const { context, profile } = await openPlainChromium(run)
+      this.profile = profile
+      return context
+    }
     // OPFS needs a profile on disk in WebKit.
     return run.lifecycle.persistent(
       engine,
@@ -186,6 +194,14 @@ export class TestPage {
     const pages = await this.pageProcesses()
     const threads = await describeThreads(pages.concat(await this.networkProcesses()))
     return pages.length > 0 ? threads : `No process of a page is left.\n${threads}`
+  }
+  /** WebKit also ends the process of a page that was left so, when it doesn't end by itself. Then the open pages still answer. */
+  async hasCrashed(): Promise<boolean> {
+    const crashed = await Promise.all((await this.pageProcesses()).map((pid) => isCrashed(pid)))
+    if (!crashed.includes(true)) return false
+    const pages = this.context.pages()
+    const answers = await Promise.all(pages.map((page) => answerOf(page.evaluate(() => true))))
+    return answers.includes(undefined)
   }
   pageProcesses = async (): Promise<number[]> =>
     isPlaywright(this.engine) ? this.processes(PAGE_PROCESS[this.engine]) : []

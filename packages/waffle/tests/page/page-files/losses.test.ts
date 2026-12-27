@@ -1,5 +1,5 @@
 /** What a page is told when its disk is lost or refuses the last save, in the words of `docs/storage.md`. */
-import { afterEach, beforeEach, expect, onTestFinished, spyOn, test } from "bun:test"
+import { afterAll, afterEach, beforeEach, expect, onTestFinished, spyOn, test } from "bun:test"
 import type { FromDisk, OwnDiskSetup } from "../../../kernel/page/disk-messages.ts"
 import { createRuntime } from "../../../kernel/page/api/start.ts"
 import { startMachine } from "../../../kernel/page/own/machine.ts"
@@ -10,6 +10,9 @@ import { Errno } from "../../../vfs/errno.ts"
 import { machineOf } from "../../kernel/page/api/life/machine.ts"
 import { startLater } from "../../kernel/page/api/start-later.ts"
 import { PlayedLocks, PlayedWorker, playNoPrograms } from "../../kernel/page/played.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+
+await chooseForFile(afterAll)
 
 const SAVED = { storage: "opfs", name: "project" } as const
 

@@ -9,12 +9,12 @@ use crate::loads::{is_disk_gone, put_question, refused};
 use crate::saves::{ask_for_save, is_done, outcome};
 use crate::waits::wait_on;
 use abi::layout::{Errno, LoadState, store};
-use abi::{LongAnswer, Numbered, Refusal, Reply, Stop};
+use abi::{Answer, LongAnswer, Numbered, Refusal, Reply, Stop};
 use ground::ids::{InodeId, Owner};
 use ground::lock::{self, Outside};
 use ground::tables::area::Area;
 use ground::tables::global;
-use ground::tables::store::head;
+use ground::tables::store::{Load, head};
 
 /// What a call needs.
 #[derive(Clone, Copy)]
@@ -60,10 +60,17 @@ const SAVED: u64 = 1 << u32::BITS;
 /// Asks for what the last call needed. `asked` is how often this one has done so. The answer is for [`is_brought`].
 #[unsafe(no_mangle)]
 pub extern "C" fn ask_disk(caller: u32, asked: u32) -> LongAnswer {
-    ask(Caller::of(caller), asked).into()
+    let me = Caller::of(caller);
+    ask(me, me.slot.load(), asked).into()
+}
+/// The same for what a Worker does for no process, as when it copies what the page has brought. It has a row of its own for that.
+#[unsafe(no_mangle)]
+pub extern "C" fn ask_disk_alone(caller: u32, asked: u32) -> LongAnswer {
+    let me = Caller::of(caller);
+    ask(me, me.worker.load(), asked).into()
 }
 #[inline(always)]
-fn ask(me: Caller, asked: u32) -> Result<u64, Refusal> {
+fn ask(me: Caller, row: &Load, asked: u32) -> Result<u64, Refusal> {
     /// Each directory of a path may have to be brought. More means that they push each other out of memory.
     const MOST_NAMES: u32 = 4096;
     let area = me.area();
@@ -73,7 +80,7 @@ fn ask(me: Caller, asked: u32) -> Result<u64, Refusal> {
         return Err(Errno::EIO.into());
     }
     let first = area.need_first().get();
-    if let Some(what) = unanswered(me, area, first)? {
+    if let Some(what) = unanswered(me, row, area, first)? {
         return Ok(what);
     }
     let asked = if me.worker == Owner::PAGE {
@@ -97,7 +104,6 @@ fn ask(me: Caller, asked: u32) -> Result<u64, Refusal> {
         area.asked_save().put(ticket);
         return Ok(saved(ticket));
     }
-    let row = me.slot.load();
     let (of, first, count) = (area.need_of().get(), first as u32, area.need_count().get());
     // The page doesn't wait here for the answer. It goes away, and makes its call from the start again.
     refused(row, of, first)?;
@@ -116,9 +122,9 @@ fn saved(ticket: i32) -> u64 {
 /// What has been asked before, and has no answer yet. The page looks again and again until there is one, and none of that is a new
 /// question. When a save that it asked for could not be made, the call says why.
 #[inline(always)]
-fn unanswered(me: Caller, area: &Area, first: i32) -> Result<Option<u64>, Refusal> {
+fn unanswered(me: Caller, row: &Load, area: &Area, first: i32) -> Result<Option<u64>, Refusal> {
     if first != SAVE {
-        let is_asked = me.slot.load().state().load() == Some(LoadState::Asked);
+        let is_asked = row.state().load() == Some(LoadState::Asked);
         return Ok(is_asked.then_some(LEFT_OVER));
     }
     let ticket = area.asked_save().get();
@@ -151,29 +157,41 @@ pub extern "C" fn is_brought(caller: u32, what: u64) -> Reply {
     let (me, mut outside) = begin(caller);
     wait_for(&mut outside, me, what).into()
 }
+/// Whether what [`ask_disk_alone`] has asked for is there, or why it can't be. Nobody is woken for that, so the Worker looks now and then.
+#[unsafe(no_mangle)]
+pub extern "C" fn is_brought_alone(caller: u32, what: u64) -> Answer {
+    let row = Caller::of(caller).worker.load();
+    let answered = is_answered(row, what).then(|| outcome_of(row, what));
+    answered.transpose().map(|there| there.is_some()).into()
+}
 #[inline(always)]
 fn wait_for(outside: &mut Outside, me: Caller, what: u64) -> Result<u32, Stop> {
-    if !is_answered(me, what) {
+    let row = me.slot.load();
+    if !is_answered(row, what) {
         let seen = lock::with(outside, me.worker, |locked| {
             Ok::<_, Refusal>(wait_on(locked, me.slot, global::disk_wait()))
         })?;
         // It may have been before anybody could see who waits, and then nobody is woken.
-        if !is_answered(me, what) {
+        if !is_answered(row, what) {
             return Err(Stop::NotYet(seen));
         }
     }
+    outcome_of(row, what)?;
+    Ok(0)
+}
+/// What the answer says to who has asked. It is for nobody else.
+#[inline(always)]
+fn outcome_of(row: &Load, what: u64) -> Result<(), Refusal> {
     if what & SAVED != 0 {
-        outcome()?;
-        return Ok(0);
+        return outcome();
     }
-    let row = me.slot.load();
     let is_mine = what == OWN && row.state().load() == Some(LoadState::Done);
     row.state()
         .without_lock()
         .replace(LoadState::Done, LoadState::None);
     match row.errno().get() {
         number @ ..0 if is_mine => Err(why(-number).into()),
-        _ => Ok(0),
+        _ => Ok(()),
     }
 }
 /// What a call says when the disk Worker has answered with this errno. When the rows are full of changes that the disk doesn't
@@ -186,9 +204,9 @@ pub fn why(number: i32) -> Errno {
     Errno::from_number(number).unwrap_or(Errno::EIO)
 }
 #[inline(always)]
-fn is_answered(me: Caller, what: u64) -> bool {
+fn is_answered(row: &Load, what: u64) -> bool {
     if what & SAVED != 0 {
         return is_done(what as u32 as i32);
     }
-    me.slot.load().state().load() != Some(LoadState::Asked)
+    row.state().load() != Some(LoadState::Asked)
 }

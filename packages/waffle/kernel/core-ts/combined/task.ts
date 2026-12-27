@@ -10,9 +10,9 @@ export const NO_STRINGS: StringBlock = { bytes: new Uint8Array(0), count: 0 }
 /** A child that `posix_spawn` has made, while its program is not running yet. */
 export interface Preparing {
   readonly request: SpawnRequest
-  /** Of the child. */
-  readonly slot: number
-  readonly pid: number
+  /** The row of the child, or `NONE` until the call that makes it has answered. */
+  slot: number
+  pid: number
   /** How many of the file actions are done. */
   done: number
   /** What the call of the next one remembers while the parent waits. */
@@ -93,7 +93,7 @@ export class Task {
   forChild = false
   /** Signal handlers that are running on stacks of their own. */
   handlers = 0
-  /** The signal of the handler that runs, or 0 before it is taken, see `CombinedCalls.handling`. */
+  /** The signal of the handler that runs, or 0 before it is taken, see `handling` in `kernel/core/handling.ts`. */
   handled = 0
   /** The process of the code around the kernel, which runs no program. */
   outside = false

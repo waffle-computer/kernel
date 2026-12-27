@@ -3,8 +3,9 @@
  * `runner/sites.ts` puts this in the place of `kernel/page/system.ts` there.
  */
 import { System as Shipped, type SystemOptions } from "../../../kernel/page/system.ts"
-import { pageCore } from "./page-core.ts"
+import { coreBeside } from "./page-core-in-rust.ts"
 
 export const System = {
-  boot: (options: SystemOptions): Promise<Shipped> => Shipped.boot({ ...pageCore, ...options }),
+  boot: (options: SystemOptions): Promise<Shipped> =>
+    Shipped.boot({ core: coreBeside(options.sources?.forkTool), ...options }),
 }

@@ -1,7 +1,7 @@
 /** Programs that fault, overflow, grow and never stop, and what others notice of it. */
 import { HEADER_BYTES, I32, Section, sections, u32 } from "../../../kernel/worker/wasm-code.ts"
 import { kernelGuests, USUAL } from "../runner/kernel-guests.ts"
-import { type BootOptions, KernelPage } from "../runner/kernel-page.ts"
+import { type BootOptions, type Ended, KernelPage } from "../runner/kernel-page.ts"
 import { When } from "../runner/names.ts"
 import { Site } from "../runner/sites.ts"
 import { PAGES, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
@@ -30,15 +30,18 @@ const INTERRUPTED = 130
 /** What runs beside a shell that starts one short command after the other. */
 const NEIGHBOURS = ["none", "spin", "calls", "stats", "reads"]
 const RUNS = 30
+/** Whoever has grown by so many pages keeps no instance for the next one, so each needs new memory. */
+const NEVER_KEPT = 40
 /** Room for one program of so many pages, but not for two, and some for small ones. */
 const LITTLE = { pages: 4096, spare: 512, small: 256 }
 const HALF = 2000
+/** Whoever is refused has waited for 25 ms before. When its Worker stops for that, everybody else in there stands still too. */
+const STANDSTILL_MS = 20
 /**
- * So many short rests of another program end at some time before one that asks in a loop is refused once more, and before one
- * that also starts programs or forks is. In a Worker that stops while it waits they are up to 2 and up to 6.
+ * So many short rests of another program end while a parent waits for three seconds. In a Worker that stops for that they are up
+ * to 6.
  */
-const RESTS = 5
-const MORE_RESTS = 10
+const RESTS = 10
 /**
  * Whoever grows by this holds half as much again. There is room for that and for one saved copy of this size beside some shells,
  * but not for two copies.
@@ -56,8 +59,6 @@ interface Insisting {
   /** What asks for more than there is room for, until somebody ends it, and what it says on each refusal. */
   readonly script: string
   readonly says: string
-  /** So many of another program end meanwhile, see `RESTS`. */
-  readonly rests: number
 }
 const MIB = [64, 1024]
 
@@ -87,6 +88,14 @@ async function bootLittle(page: KernelPage, way: string): Promise<void> {
   const { host, ...options } = WAYS[way]!
   await page.boot({ ...options, host: { ...host, memory: LITTLE } })
 }
+/** Waits until the file `said` has a line like `says`, and tells whether another program goes on before a further one. */
+async function goesOn(page: KernelPage, says: string): Promise<string> {
+  const length = says.length + 1
+  const { out } = await page.sh(
+    `until [ -s said ]; do clear; done >/dev/null; memory goes-on said ${length} ${STANDSTILL_MS}`,
+  )
+  return out.trim()
+}
 /** How many short rests of another program end, at most, between two lines that `file` gets. It stops at `enough`. */
 async function restsBetween(page: KernelPage, file: string, enough: number): Promise<number> {
   const { out } = await page.sh(
@@ -114,33 +123,43 @@ async function outlasts(
 async function insists(
   page: KernelPage,
   way: string,
-  { script, says, rests }: Insisting,
+  { script, says }: Insisting,
 ): Promise<string | undefined> {
   await bootLittle(page, way)
   await page.sh(`${NEW}; ${LONG}; ${print(ends(MOST))} >x`)
   const asking = page.sh(`echo $$ >pid; ${script}`)
-  const rested = await restsBetween(page, "said", rests)
+  const neighbour = await goesOn(page, says)
   const { out, err } = await page.sh("kill -9 $(cat pid); head -n 1 said")
   const { status } = await asking
   const wrong = await page.call<readonly string[]>("pageAudit")
   await page.boot(WAYS[way])
-  const isRight = out === `${says}\n` && status === KILLED && rested >= rests
+  const isRight = out === `${says}\n` && status === KILLED && neighbour === "goes on"
   if (isRight && wrong.length === 0) return undefined
-  return JSON.stringify({ out, err, status, rested, wrong })
+  return JSON.stringify({ out, err, status, neighbour, wrong })
 }
-/** Asks again and again for a program that is larger than any may be. Small commands of others go on beside it, and a kill ends it. */
+/**
+ * Asks again and again for a program that is larger than any may be. Small commands of others go on beside it, and a kill ends it.
+ * It asks without a rest, so the page may not hear of each refusal.
+ */
 async function repeats(page: KernelPage, way: string, how: string): Promise<string | undefined> {
   await bootLittle(page, way)
   await page.sh(TOO_LARGE)
   const asking = page.sh(`echo $$ >pid; exec memory repeat 1 ./x ${how} >said`)
-  const { out } = await page.sh("until [ -s said ]; do clear; done >/dev/null; cat said")
-  for (let run = 0; run < RUNS; run++) await page.sh("clear >/dev/null")
-  await page.sh("kill -9 $(cat pid)")
+  const { out, err } = await page.sh("until [ -s said ]; do clear; done >/dev/null; cat said")
+  const failed: Ended[] = []
+  for (let run = 0; run < RUNS; run++) {
+    const ended = await page.sh(`echo $(memory grow ${NEVER_KEPT})`)
+    if (ended.out !== "zeros\n") failed.push(ended)
+  }
+  // Without a program that has to begin, so that the loop ends also when others get no memory.
+  await page.sh("read pid <pid; kill -9 $pid")
   const { status } = await asking
+  const told = (await page.call<string>("diagnostics")).match(/no instance of/g)?.length
   const wrong = await page.call<readonly string[]>("pageAudit")
   await page.boot(WAYS[way])
-  if (out === "Out of memory\n" && status === KILLED && wrong.length === 0) return undefined
-  return JSON.stringify({ out, status, wrong })
+  const isRight = out === "Out of memory\n" && status === KILLED && told === 1
+  if (isRight && failed.length === 0 && wrong.length === 0) return undefined
+  return JSON.stringify({ out, err, status, told, failed, wrong })
 }
 /** Jobs in the background begin in Workers of their own, also right after somebody was refused. */
 async function spreads(page: KernelPage, way: string): Promise<string | undefined> {
@@ -185,12 +204,12 @@ async function forksInHandler(page: KernelPage, way: string): Promise<string | u
 async function follows(page: KernelPage, way: string): Promise<string | undefined> {
   await bootLittle(page, way)
   const chain = page.sh(`memory chain ${THIRD} 2>/dev/null | cat >forks; tail -n 1 forks`)
-  const rested = await restsBetween(page, "forks", MORE_RESTS)
+  const rested = await restsBetween(page, "forks", RESTS)
   await page.sh(">stop")
   const { out } = await chain
   const wrong = await page.call<readonly string[]>("pageAudit")
   await page.boot(WAYS[way])
-  if (out === "the last one\n" && rested >= MORE_RESTS && wrong.length === 0) return undefined
+  if (out === "the last one\n" && rested >= RESTS && wrong.length === 0) return undefined
   return JSON.stringify({ out, rested, wrong })
 }
 const OTHER_WORKER = 1
@@ -229,22 +248,18 @@ const INSISTS: Readonly<Record<string, Insisting>> = {
   "a fork": {
     script: `exec memory insist ${HALF} >said`,
     says: "Out of memory",
-    rests: RESTS,
   },
   "a fork in a signal handler": {
     script: `exec memory handle ${HALF} >said`,
     says: "Out of memory",
-    rests: RESTS,
   },
   "an exec": {
     script: `exec memory insist ${HALF} ./long >said`,
     says: "Out of memory",
-    rests: RESTS,
   },
   "a program that is too large": {
     script: "while :; do ./x; done 2>said",
     says: "/usr/bin/dash: 1: ./x: Out of memory",
-    rests: MORE_RESTS,
   },
 }
 /** There is room for a parent, its child and one more of so many pages, but not for a child of the child. */

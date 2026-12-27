@@ -10,14 +10,15 @@ import { Message } from "../../../kernel/abi/socket-wire.ts"
 import { FdFlag } from "../../../kernel/abi/wire.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
+import { truncatePath } from "../../../kernel/core-ts/combined/more-calls.ts"
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
-import { Disposition, Errno, Master, P, ProcState, Signal, THREAD_OVER } from "../core.ts"
+import { Disposition, Errno, Head, Master, P, ProcState, Signal, THREAD_OVER } from "../core.ts"
 import { answering, AT_CWD, keepProgram, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, runCases } from "./findings.ts"
 import { BUFFER, isLeft, JUMP, Program } from "./program.ts"
-import { childOf, thread } from "./relatives.ts"
+import { childOf, secondThread, thread } from "./relatives.ts"
 import { inet } from "./socket-steps.ts"
 import { kept, keptToo, Talker } from "./talker.ts"
 import { chooseCore } from "./version.ts"
@@ -30,8 +31,6 @@ const ROOM = 9000
 /** Fits into one step of the module, but goes out in parts when the pipe has only `LITTLE` room. */
 const PARTED = 6000
 const LITTLE = 3000
-/** No program has as much memory. */
-const NOWHERE = 0xffff_fff0
 const [OWN, THIRD] = [0x41, 0x7a]
 const chosen = coreNamed(process.env.LAB_CORE)
 
@@ -199,7 +198,7 @@ function writesOn(
   writer.list([BUFFER, LONG])
   f.equal("the next write", writer.write(fd), 0)
   f.equal("its count", writer.moved, LONG)
-  h.world.calls.setFlags(reader.by!, from, FdFlag.NONBLOCK)
+  h.world.by.setFlags(reader.by!, from, FdFlag.NONBLOCK)
   reader.fill(0)
   reader.list([BUFFER, PIPE_BYTES])
   f.equal("bytes that came through the pipe", reader.read(from) === 0 ? reader.moved : 0, LONG)
@@ -211,7 +210,7 @@ function writesOn(
 /** In which call a program breaks down, and how. Only Rust copies in such a way that `cutCopy` ends it. */
 interface Broken {
   readonly needsRust: boolean
-  readonly call: (h: Hand, program: Program, file: number) => void
+  readonly call: (h: Hand, program: Program) => void
 }
 const BROKEN: Readonly<Record<string, Broken>> = {
   "a long read": {
@@ -230,15 +229,16 @@ const BROKEN: Readonly<Record<string, Broken>> = {
   },
   "a call of TypeScript": {
     needsRust: false,
-    // When there is no place for the answer, Rust asks TypeScript.
-    call: ({ world: { calls } }, program, fd) => {
-      const { fdstat } = calls
-      calls.fdstat = (...asked) => {
-        calls.fdstat = fdstat
-        fdstat.apply(calls, asked)
+    // Rust answers this one to programs, so it is called itself. The file is cut and closed again when it breaks down.
+    call: ({ world: { calls, files } }, { by }) => {
+      const { waited } = files
+      files.waited = (...asked) => {
+        files.waited = waited
+        const errno = waited.apply(files, asked)
+        if (errno !== 0) return errno
         throw new RangeError("Maximum call stack size exceeded.")
       }
-      program.flagsTo(fd, NOWHERE)
+      truncatePath(calls, by!, AT_CWD, "/open/b", 0)
     },
   },
 }
@@ -267,7 +267,7 @@ function breakDown(f: Findings, call: Broken["call"]): void {
   doomed.list([BUFFER, LONG])
   f.isTrue(
     "it broke down",
-    isThrown(() => call(h, doomed, file)),
+    isThrown(() => call(h, doomed)),
   )
   bury(f, h, victim.slot, other)
   next.fill(0)
@@ -280,12 +280,13 @@ function breakDown(f: Findings, call: Broken["call"]): void {
 
 /** Calls that change the files. Each is cut off before every one of its steps. */
 const CUT: Readonly<Record<string, (h: Hand) => unknown>> = {
-  "makes a directory": ({ task, world: { calls } }) =>
-    calls.mkdir(task, AT_CWD, "/open/more", 0o755),
-  "removes a file": ({ task, world: { calls } }) => calls.unlink(task, AT_CWD, "/open/b"),
-  "moves a directory": ({ task, world: { calls } }) =>
-    calls.rename(task, AT_CWD, "/open/d", AT_CWD, "/home/u/d"),
+  "makes a directory": ({ task, world: { by } }) => by.mkdir(task, AT_CWD, "/open/more", 0o755),
+  "removes a file": ({ task, world: { by } }) => by.unlink(task, AT_CWD, "/open/b"),
+  "moves a directory": ({ task, world: { by } }) =>
+    by.rename(task, AT_CWD, "/open/d", AT_CWD, "/home/u/d"),
 }
+const cutOff = (name: string): string =>
+  `a call that ${name} is cut off, and somebody has typed Ctrl-C meanwhile`
 /** Each of them has more steps than this. */
 const FEWEST_STEPS = 40
 const LEADER = 2
@@ -326,7 +327,7 @@ function cutWhileTyping(f: Findings, call: (h: Hand) => unknown, step: number): 
   f.isTrue(`step ${step}: the signal has ended the other process`, isGone)
   h.with(other)
   f.isWhole(h)
-  f.equal("another Worker's change", other.calls.mkdir(h.task, AT_CWD, "/open/another", 0o755), 0)
+  f.equal("another Worker's change", other.by.mkdir(h.task, AT_CWD, "/open/another", 0o755), 0)
   f.isWhole(h)
   return true
 }
@@ -335,6 +336,7 @@ function cutWhileTyping(f: Findings, call: (h: Hand) => unknown, step: number): 
 const ALONE = "the other thread ends in the middle of a long write"
 const LEFT_WAIT = "a read was left while it slept, and the next one sleeps as soon as it has looked"
 const SEND = "a send of a long datagram broke down, and another program sends one"
+const LAST_USE = "a long read broke down after another thread had closed its file, which is deleted"
 
 const cases: Readonly<Record<string, Case>> = {
   ...Object.fromEntries(
@@ -365,9 +367,37 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("files that the thread still keeps", kept(h) + keptToo(h), 0)
     f.isWhole(h)
   },
+  // Only the call has the file then. Nobody else lets go of it, so the end of its thread has to.
+  [LAST_USE](f) {
+    const h = new Hand(false)
+    const { files, kernel } = h.world
+    const doomed = new Program(h)
+    const before = files.handles().length
+    const fd = fileOf(h, doomed, OWN)
+    h.unlink("/open/a")
+    const victim = childOf(h, h.task, WORKER)
+    f.equal("the close of the first process", h.world.five.close(fd), 0)
+    const other = secondThread(h, victim)
+    doomed.by = victim
+    f.isTrue(
+      "it broke down",
+      isThrown(() => {
+        atSecondCopy(() => {
+          f.equal("the close of the other thread", kernel.core?.close(other.slot, fd), 0)
+          throw new RangeError("Maximum call stack size exceeded.")
+        })
+        doomed.read(fd)
+      }),
+    )
+    f.isTrue("the call has kept its file", kernel.proc(victim.slot, P.Uses) !== 0)
+    f.equal("open files before the end", files.handles().length, before + 1)
+    bury(f, h, victim.slot, other.slot)
+    f.equal("open files after it", files.handles().length, before)
+    f.equal("files that wait to be freed", files.w[Head.DYING]!, 0)
+  },
   ...Object.fromEntries(
     Object.entries(CUT).map(([name, call]): [string, Case] => [
-      `a call that ${name} is cut off, and somebody has typed Ctrl-C meanwhile`,
+      cutOff(name),
       (f) => {
         let step = 0
         while (f.wrong.length === 0 && cutWhileTyping(f, call, step)) step++
@@ -436,7 +466,7 @@ const cases: Readonly<Record<string, Case>> = {
     writer.pipe()
     jumpOut(f, h, writer, reader)
     const drain = (fd: number): number => {
-      h.world.calls.setFlags(h.task, fd, FdFlag.NONBLOCK)
+      h.world.by.setFlags(h.task, fd, FdFlag.NONBLOCK)
       reader.list([BUFFER, PIPE_BYTES])
       return reader.read(fd) === 0 ? reader.moved! : 0
     }
@@ -557,14 +587,17 @@ const NEEDS_RUST: ReadonlySet<string> = new Set(
     (name) =>
       name === ROW_IS_TAKEN ||
       name === SEND ||
+      name === LAST_USE ||
       name.startsWith(ALONE) ||
       Object.entries(BROKEN).some(([call, { needsRust }]) => needsRust && name.startsWith(call)),
   ),
 )
+/** Only the build for tests can be cut off at any step. */
+const NEEDS_STEPS: ReadonlySet<string> = new Set([LEFT_WAIT].concat(Object.keys(CUT).map(cutOff)))
 stopClock()
 await chooseCore(chosen, coreFile)
 const isRust = chosen === Core.RUST || chosen === Core.CHECKED
 await runCases(
   cases,
-  (name) => (!isRust && NEEDS_RUST.has(name)) || (name === LEFT_WAIT && !answering.isStepped),
+  (name) => (!isRust && NEEDS_RUST.has(name)) || (!answering.isStepped && NEEDS_STEPS.has(name)),
 )

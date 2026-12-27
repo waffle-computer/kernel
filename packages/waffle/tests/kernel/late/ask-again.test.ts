@@ -1,4 +1,6 @@
-import { expect, onTestFinished, test } from "bun:test"
+/** What the core in TypeScript itself does while a call waits for the disk. */
+import { afterAll, expect, onTestFinished, test } from "bun:test"
+import { Core } from "../core/builds.ts"
 import {
   Files,
   type KernelLayout,
@@ -8,7 +10,10 @@ import {
   PAGE_OWNER,
   ROOT_INO,
 } from "../core.ts"
+import { chooseForFile } from "../scene.ts"
 import { NearDisk } from "./near-disk.ts"
+
+await chooseForFile(afterAll, Core.TYPESCRIPT)
 
 /** Its disk answers before the call that asks has even looked. */
 class Prompt extends Files {

@@ -1,5 +1,6 @@
 /**
- * How the kernel wakes. Every Worker sleeps for a word of its own, which counts how often somebody has called it. Whoever calls changes the word first and then wakes whoever sleeps for it.
+ * How the kernel wakes. Every Worker sleeps for a word of its own, which counts how often somebody has called it, and the page has
+ * such words too. Whoever calls changes the word first and then wakes whoever sleeps for it.
  */
 import { AT } from "../lock/tables.ts"
 import { LockWatch, wordOf } from "../lock/watch.ts"
@@ -15,9 +16,11 @@ export enum Called {
 }
 export const FIRST_OF_PART = 300
 
+const PAGE_WORDS: ReadonlySet<number> = new Set([K.G.ScreenWake, K.G.OverWake])
 const isField = (address: number, base: number, words: number, rows: number, field: number) =>
   address >= base && address < base + rows * words && (address - base) % words === field
 const isCall = (address: number): boolean =>
+  PAGE_WORDS.has(address) ||
   isField(address, K.WORKER_BASE, K.W.WORDS, K.MAX_WORKERS, K.W.Wake) ||
   isField(address, K.PROC_BASE, K.P.WORDS, AT.processes, K.P.Wake)
 
@@ -64,8 +67,12 @@ export class Calls {
       `actor ${actor} at step ${step}, and ${this.callers.get(word)} has called it at the word ${word}`,
     )
   }
-  /** The page has called every process and every Worker, in case this actor did not come to it. */
+  /**
+   * The page has called every process and every Worker, in case this actor did not come to it. It looks at its own words again after a
+   * while.
+   */
   buried(actor: number): void {
-    for (const [word, by] of this.cutShort) if (by === actor) this.cutShort.delete(word)
+    for (const [word, by] of this.cutShort)
+      if (by === actor && !PAGE_WORDS.has(word)) this.cutShort.delete(word)
   }
 }

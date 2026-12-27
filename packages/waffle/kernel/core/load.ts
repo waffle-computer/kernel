@@ -1,15 +1,12 @@
 /** Gets the modules of the core ready for a kernel of a certain size. */
 import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
-import { BRIDGE_SECTION, type CoreModules } from "./core.ts"
-import { type BytesOf, CORE_FILE, LANES_FILE } from "./source.ts"
-import { newTables } from "./tables.ts"
+import type { CoreModules } from "./core.ts"
+import { ALONE, BRIDGE_SECTION } from "../abi/module-shape.ts"
+import { type BytesOf, CORE_FILE, LANES_FILE, type ModuleOf } from "./source.ts"
+import { type Areas, newTables, tableBytes, type Tables } from "./tables.ts"
 
-type Compiled = Omit<CoreModules, "tables">
+type Compiled = Omit<CoreModules, keyof Tables>
 
-/** A memory of one page or more that no thread shares, as a module says it. The page is written as long as `LIMITS_BYTES` needs. */
-const ALONE = Uint8Array.of(0x00, 0x81, 0x80, 0x80, 0x00)
-/** What says that a memory is shared, and has one page to 65,536. `scripts/kernel-module.ts` looks that it is that long. */
-export const LIMITS_BYTES = ALONE.length
 const PLACE_BYTES = 2
 /**
  * The two kinds of the small module beside programs. A module has to say whether threads share the memory that it imports, and
@@ -23,22 +20,33 @@ function bridgesIn(kernel: WebAssembly.Module): Promise<WebAssembly.Module[]> {
   alone.set(ALONE, new DataView(section).getUint16(0, true))
   return Promise.all([alone, shared].map((bytes) => WebAssembly.compile(bytes)))
 }
-const compileFile = async (bytesOf: BytesOf, file: string): Promise<WebAssembly.Module> =>
-  WebAssembly.compile(await bytesOf(file))
-export async function compileCore(bytesOf: BytesOf): Promise<Compiled> {
-  const kernel = await compileFile(bytesOf, CORE_FILE)
+export const modulesFrom =
+  (bytesOf: BytesOf): ModuleOf =>
+  async (file) =>
+    WebAssembly.compile(await bytesOf(file))
+/** What the start of a page says about the making of its core. */
+export interface Gates {
+  /** Resolves once the page has asked its server for all that the start needs. What comes after the module would hold that up. */
+  readonly asked?: Promise<unknown>
+  /** Counts the tables before they are made. Throws when the page may not have so much, or when nobody wants them any more. */
+  readonly admit?: (bytes: number) => void
+}
+export async function compileCore(moduleOf: ModuleOf, asked?: Promise<unknown>): Promise<Compiled> {
+  const kernel = await moduleOf(CORE_FILE)
+  await asked
   const [bridge, sharedBridge] = await bridgesIn(kernel)
   return { kernel, bridge: bridge!, sharedBridge: sharedBridge! }
 }
-/** Without lanes nothing of what they need is loaded or has room. */
 export async function loadModules(
-  bytesOf: BytesOf,
+  moduleOf: ModuleOf,
   at: KernelLayout,
-  hasLanes = false,
+  areas: Areas,
+  { asked, admit }: Gates = {},
 ): Promise<CoreModules> {
-  const [compiled, lanes] = await Promise.all([
-    compileCore(bytesOf),
-    hasLanes ? compileFile(bytesOf, LANES_FILE) : undefined,
-  ])
-  return { ...compiled, lanes, tables: newTables(at, hasLanes) }
+  const compiled = await compileCore(moduleOf, asked)
+  admit?.(tableBytes(at, areas))
+  return { ...compiled, ...newTables(at, areas) }
 }
+/** The small module for the calls of programs behind lanes. No start loads it: a page needs it with its first such program. */
+export const compileForLanes = (moduleOf: ModuleOf): Promise<WebAssembly.Module> =>
+  moduleOf(LANES_FILE)

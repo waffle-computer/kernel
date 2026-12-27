@@ -27,10 +27,10 @@ async function begin(
   spins?: number,
 ): Promise<{ program: Program; send: (signal: number) => void }> {
   lanes = await openPrograms(spins)
-  const { kernel } = lanes
+  const { kill } = lanes
   const program = await lanes.begin(0)
   expect(await program.call(SIGNAL, 0, 0)).toBe(Reply.Done)
-  return { program, send: (signal) => void kernel.kill(program.pid, signal) }
+  return { program, send: (signal) => kill(program.pid, signal) }
 }
 
 function callsAtOnce(program: Program): void {

@@ -1,5 +1,5 @@
 /** What a page is told about its shared memory, and whether a program would still fit in. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import {
   bytes,
   type CountedKinds,
@@ -17,6 +17,9 @@ import type { Runtime } from "../../../../../runtime.ts"
 import { MAX_WORKERS } from "../../../../../kernel/core.ts"
 import { makeRuntime } from "../fake-worker.ts"
 import { startLater } from "../start-later.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const MIB = 2 ** 20
 const PAGE_BYTES = 65536

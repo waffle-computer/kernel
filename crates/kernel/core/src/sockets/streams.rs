@@ -1,9 +1,9 @@
 //! The bytes of a connection. They go through its pipes, and this knows what else there is to say: an error of the connection, a
 //! side that has shut down, and the time limits of a socket.
-use crate::calls::{Caller, begin};
+use crate::calls::{ANOTHER_BY_NOW, Caller, begin};
 use crate::held::{Step, keep, opened};
 use crate::pipes::{PIPE_BUF, ask_for_room, held, parts, put_in, take_out};
-use crate::sockets::{told, wait};
+use crate::sockets::{socket_of, told, wait};
 use crate::waits::wake_waiters;
 use abi::layout::{Domain, Errno, FileKind, SocketState, SocketType};
 use abi::{Refusal, Reply, Stop};
@@ -101,10 +101,36 @@ fn look_at(me: Locked, pipe: PipeId, there: u32, bytes: u32, from: u32) -> u32 {
     count
 }
 
-/// The same for `recv`, which may leave everything where it is.
+/// `recv` and `send` are only for sockets, and another thread may have put a file at the descriptor since the caller looked. When one
+/// comes after this, `read` and `write` begin the call anew.
+#[inline(always)]
+fn must_be_socket(outside: &mut Outside, me: Caller, fd: i32, step: Step) -> Result<(), Refusal> {
+    if socket_of(me, fd, step).is_ok() {
+        return Ok(());
+    }
+    look_with_lock(outside, me.number(), fd, step).unpack()
+}
+/// The program hears an error. Another thread may have closed the file during the first look, and put another socket there, so this
+/// looks again when nobody can.
+#[inline(never)]
+fn look_with_lock(
+    outside: &mut Outside,
+    caller: u32,
+    fd: i32,
+    step: Step,
+) -> Packed<Result<(), Refusal>> {
+    let me = Caller::of(caller);
+    Packed::new(lock::with(outside, me.worker, |_| {
+        socket_of(me, fd, step).map(|_| ())
+    }))
+}
+/// `read` for `recv`, which may leave everything where it is.
 #[unsafe(no_mangle)]
 pub extern "C" fn peek(caller: u32, fd: i32, bytes: u32, how: u32, from: u32) -> Reply {
-    let (_, mut outside) = begin(caller);
+    let (me, mut outside) = begin(caller);
+    if let Err(refusal) = must_be_socket(&mut outside, me, fd, Step(how)) {
+        return Err::<u32, Refusal>(refusal).into();
+    }
     read(&mut outside, caller, fd, bytes, Step(how), from)
         .unpack()
         .into()
@@ -124,6 +150,17 @@ pub fn write(
     Packed::new(lock::with_hot(outside, me.worker, |locked| {
         write_within(locked, me, fd, bytes, step)
     }))
+}
+/// `write` for `send`.
+#[unsafe(no_mangle)]
+pub extern "C" fn push(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
+    let (me, mut outside) = begin(caller);
+    if let Err(refusal) = must_be_socket(&mut outside, me, fd, Step(how)) {
+        return Err::<u32, Refusal>(refusal).into();
+    }
+    write(&mut outside, caller, fd, bytes, Step(how))
+        .unpack()
+        .into()
 }
 #[inline(always)]
 fn write_within(locked: Locked, me: Caller, fd: i32, bytes: u32, step: Step) -> Result<u32, Stop> {
@@ -198,12 +235,12 @@ fn lose(me: Locked, socket: &Socket, bytes: u32) {
     }
 }
 
-/// The socket behind an open file, if it has a connection or could get one.
+/// The socket behind an open file, if it has a connection or could get one. Whoever comes here has seen a socket at the descriptor.
 #[inline(always)]
 fn stream(file: FileId) -> Result<&'static Socket, Refusal> {
     let row = file.row();
     if !row.kind().is(FileKind::Socket) {
-        return Err(Refusal::NotHere);
+        return Err(ANOTHER_BY_NOW);
     }
     let socket = row.socket().get().row();
     if socket.kind().is(SocketType::Stream) {

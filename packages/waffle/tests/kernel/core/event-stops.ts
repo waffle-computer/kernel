@@ -8,12 +8,11 @@ import { Flag, TimerFlag } from "../../../kernel/core-ts/terminals/event-calls.t
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
-import { Timer, TIMER_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
-import { F, P, Signal } from "../core.ts"
+import { P, Signal } from "../core.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { eventsOf } from "./eventful.ts"
-import { EDGE, EventProgram, inMs, ONCE, setOf } from "./eventful-program.ts"
+import { comesDue, EDGE, EventProgram, inMs, ONCE, setOf } from "./eventful-program.ts"
 import { toRead } from "./polling.ts"
 import { BUFFER } from "./program.ts"
 import { locksAll, net, netWith, openAs, Rights, socketPair } from "./programs.ts"
@@ -59,11 +58,6 @@ function move(program: EventProgram, how: "read" | "write", fd: number, bytes: n
 }
 function setDue(program: EventProgram, timer: number): void {
   works(program.setTime(timer, DUE, TimerFlag.ABSTIME))
-}
-/** Its time comes while others wait for it, and nobody has looked since. */
-function comesDue({ world: { kernel }, task }: Hand, timer: number): void {
-  const row = TIMER_BASE + kernel.fileWord(kernel.file(task.home, timer), F.Target) * Timer.WORDS
-  new Float64Array(kernel.memory)[(row + Timer.Due) / 2] = PAST_MS
 }
 /** Each kind of file that an `epoll` can watch, and one that watches them all. Only the `eventfd` has something, its `count`. */
 export function watchAll(h: Hand, count: number): EventProgram {

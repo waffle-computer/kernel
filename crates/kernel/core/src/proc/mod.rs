@@ -23,11 +23,12 @@ use ground::text::Text;
 pub use links::{read_link, say_path, say_program};
 pub use listing::{list, listed};
 pub use names::{
-    Lead, above, child, copy_exe, is_directory, is_link, kind, lead, may_open, may_search, may_use,
-    open_file, opened_by,
+    Lead, above, child, copy_exe, is_directory, is_link, is_own, kind, lead, may_open, may_search,
+    may_use, open_file, opened_by,
 };
 pub use reads::{AT_POSITION, has_end, read, write};
 pub use stats::stat;
+pub use text::count_load;
 
 /// What a file of `/proc` is about a process, or about the machine.
 #[derive(Clone, Copy, PartialEq, Eq)]

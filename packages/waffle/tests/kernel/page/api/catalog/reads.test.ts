@@ -1,5 +1,5 @@
 /** The page reads the files of installed programs, also those that nobody has run yet. */
-import { afterEach, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { FileSizeLimitError } from "../../../../../kernel/page/types/files.ts"
 import type { ProgramPackage } from "../../../../../kernel/page/types/programs.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
@@ -14,6 +14,9 @@ import {
   wasmOf,
   World,
 } from "./world.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endWorlds)
 

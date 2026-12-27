@@ -31,17 +31,22 @@ const EVENTFUL = [
 ] as const
 const WATCHING = ["inotify_init1", "inotify_add_watch", "inotify_rm_watch"] as const
 const [WAIT32, WAIT64] = ["__waffle_wait32", "__waffle_wait64"] as const
-/** Without `fd_pread` and `fd_pwrite`, which `makePlace` has to give to a program that reads and writes. */
+/** Without those of `AT_PLACE`, which `makePlace` has to give to a program that reads and writes, when the core is Rust. */
 const WANTED: readonly (readonly [module: string, name: string])[] = [
   [WASI, "fd_read"],
   [WASI, "fd_write"],
   [WASI, "fd_seek"],
+  [WASI, "fd_tell"],
   [WASI, "fd_fdstat_get"],
+  [WASI, "fd_filestat_get"],
+  [WASI, "path_filestat_get"],
   [WASI, "fd_filestat_set_size"],
   [WASI, "path_rename"],
+  [WASI, "path_unlink_file"],
   [WASI, "path_create_directory"],
   [WASI, "path_readlink"],
   [FS, "path_truncate"],
+  [FS, "umask"],
   [WASI, "fd_close"],
   [WASI, "fd_sync"],
   [WASI, "fd_datasync"],
@@ -63,6 +68,10 @@ const WANTED: readonly (readonly [module: string, name: string])[] = [
   [PROC, "sigtimedwait"],
   [PROC, "pipe2"],
   [PROC, "waitid"],
+  [PROC, "prlimit"],
+  [PROC, "signal"],
+  [PROC, "thread_id_of"],
+  [PROC, "thread_kill"],
   [PROC, "thread_exit"],
   [WASI, "fd_readdir"],
   [PROC, "clock_nanosleep"],
@@ -78,6 +87,10 @@ const WANTED: readonly (readonly [module: string, name: string])[] = [
   ...EVENTFUL.map((name) => [PROC, name] as const),
   ...WATCHING.map((name) => [FS, name] as const),
   ...Object.values(SOCKET_IMPORTS).map(([module, name]) => [module, name] as const),
+]
+const AT_PLACE: typeof WANTED = [
+  [WASI, "fd_pread"],
+  [WASI, "fd_pwrite"],
 ]
 const PAGE = 65536
 /** Where a program has its list of pieces, the answers of the kernel, and its bytes. */
@@ -152,6 +165,8 @@ export class Program {
     shared?: WebAssembly.Memory,
     /** Promises bring the answers of its calls, as for most programs. They go through `promised`. */
     isPromised = false,
+    /** To so many pages its memory can grow. */
+    most = pages,
   ) {
     const { world } = h
     const calls = world.calls as Calls<Task>
@@ -159,9 +174,10 @@ export class Program {
       ? jspiPlacement(calls, async () => this.onPark())
       : parkPlacement(calls, () => this.onPark())
     this.budget = placement.budget
-    const wanted = WANTED.map(([module, name]) => ({ module, name }))
-    const outside = { initial: pages, maximum: pages }
     const core = world.kernel.core as RustCore | undefined
+    const names = core ? WANTED : WANTED.concat(AT_PLACE)
+    const wanted = names.map(([module, name]) => ({ module, name }))
+    const outside = { initial: pages, maximum: most }
     this.place = makePlace({ wanted, outside }, world.calls, placement, core, shared)
     this.place.guest.bind(this.place.memory!)
   }
@@ -370,10 +386,17 @@ export class Program {
     const size = this.view.getBigInt64(STAT_SIZE, true)
     return size === -1n ? undefined : Number(size)
   }
-  /** Changes the mask, for the signals whose bits `set` has. */
+  /** Changes the mask, for the signals whose bits `set` has. The one before that is in `oldMask` then. */
   mask(how: number, set: bigint): number | undefined {
+    this.maskToCome = set
+    return this.call(PROC, "signal_mask", how, MASK, PENDING)
+  }
+  /** What the call finds where it takes the mask from. */
+  set maskToCome(set: bigint) {
     this.view.setBigUint64(MASK, set, true)
-    return this.call(PROC, "signal_mask", how, MASK, 0)
+  }
+  get oldMask(): bigint {
+    return this.view.getBigUint64(PENDING, true)
   }
   /** Waits for a signal with this mask, or with its own one. */
   suspend(set?: bigint, bytes = set === undefined ? 0 : MASK_BYTES): number | undefined {
@@ -435,8 +458,6 @@ export class Program {
   /** Sets the position of a file. A function of its own, for loops that are timed. */
   readonly seekTo = (fd: number, position: number): number | undefined =>
     this.call(WASI, "fd_seek", fd, BigInt(position), Whence.SET, SEEK_OUT)
-  readonly flagsTo = (fd: number, out: number): number | undefined =>
-    this.call(WASI, "fd_fdstat_get", fd, out)
   /** The paths are below open directories. */
   rename(fromDir: number, from: string, toDir: number, to: string): number | undefined {
     const text = new TextEncoder()

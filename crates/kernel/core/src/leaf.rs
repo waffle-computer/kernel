@@ -121,22 +121,40 @@ pub fn entry_of(edit: Edit, parent: InodeId, name: Name) -> Result<Option<EntryI
 /// What this name leads to there.
 #[inline(always)]
 pub fn child_with(area: &Area, parent: InodeId, name: Name) -> Result<Option<InodeId>, Refusal> {
-    match entry_with(area, parent, name)? {
+    child_by(Everywhere, area, parent, name)
+}
+/// The same for a walk with this rule, which says what it means that there is no such name.
+#[inline(always)]
+pub fn child_by(
+    rule: impl Rule,
+    area: &Area,
+    parent: InodeId,
+    name: Name,
+) -> Result<Option<InodeId>, Refusal> {
+    match entry_by(rule, area, parent, name)? {
         Some(entry) => entry.row().child().get().ok_or(Refusal::NotHere).map(Some),
         None => Ok(None),
     }
 }
 #[inline(always)]
 pub fn entry_with(area: &Area, parent: InodeId, name: Name) -> Result<Option<EntryId>, Refusal> {
+    entry_by(Everywhere, area, parent, name)
+}
+#[inline(always)]
+fn entry_by(
+    rule: impl Rule,
+    area: &Area,
+    parent: InodeId,
+    name: Name,
+) -> Result<Option<EntryId>, Refusal> {
     if name.text.len() > LONGEST_NAME {
         return Err(Errno::ENAMETOOLONG.into());
     }
-    // Nobody changes anything now, so a chain without an end means that the tables are wrong. TypeScript says what it finds.
-    let entry = name.find(parent).map_err(|_| Refusal::NotHere)?;
+    let entry = name.find(parent).map_err(Miss::when_quiet)?;
     if entry.is_some() {
         return Ok(entry);
     }
-    match missing(area, parent, name) {
+    match rule.missing(area, parent, name) {
         Refusal::Errno(Errno::ENOENT) => Ok(None),
         elsewhere => Err(elsewhere),
     }

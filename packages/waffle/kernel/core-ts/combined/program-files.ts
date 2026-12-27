@@ -1,6 +1,6 @@
 /**
  * The files of programs, as a Worker looks for them, opens and reads them. The core in Rust does that where it can. It leaves to
- * TypeScript what is computed, as in `/proc`, and files whose contents are elsewhere.
+ * TypeScript what is computed, as in `/proc`.
  */
 import { EACCES } from "../../abi/wire.ts"
 import { nsAt } from "../../../store/time.ts"
@@ -10,6 +10,7 @@ import type { Task } from "./task.ts"
 import type { Unfinished } from "./unfinished.ts"
 
 const SLASH = 47
+const NOTHING = new Uint8Array(0)
 
 /** Which file, and which contents of it. */
 export interface Contents {
@@ -63,6 +64,10 @@ export class ProgramFiles {
   /** Bytes from `at` on, and how many: it may be fewer than there are, but none only at the end. `BLOCK` while the disk brings them. */
   read(slot: number, handle: number, into: Uint8Array, at: number, by: Unfinished): number {
     return this.calls.kernel.core?.readProgram(slot, handle, into, at, by) ?? this.readHere(handle, into, at, by)
+  }
+  /** 0 when the contents of the file are in the store. `BLOCK` while they come, or why they can't. `undefined` when TypeScript has to do it. */
+  bring(handle: number, by: Unfinished): number | undefined {
+    return this.calls.kernel.core?.readProgram(by.waiter, handle, NOTHING, 0, by)
   }
   /** The thread `slot` has this very file open too, so that another Worker can read it, see `Kernel.keepProgram`. */
   keep(slot: number, handle: number): number {

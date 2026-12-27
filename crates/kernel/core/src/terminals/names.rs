@@ -57,7 +57,7 @@ impl TerminalName {
     }
     /// By which name a program has opened this side of a terminal. What it opened without one has the usual name.
     #[inline(always)]
-    fn of_open(file: &File) -> TerminalName {
+    pub fn of_open(file: &File) -> TerminalName {
         if file.kind().is(FileKind::Master) {
             return TerminalName::New;
         }
@@ -214,10 +214,15 @@ pub fn set_open_mode(
 /// What `stat` tells about a name of a terminal, where `out` has what its node says.
 #[inline(never)]
 pub fn tell_named(out: &Found, name: TerminalName) {
+    tell_rights(out, name);
+    put_number(out, name);
+}
+/// Only who may use it, where the terminal says that and not the node.
+#[inline(always)]
+pub fn tell_rights(out: &Found, name: TerminalName) {
     if let Some(rights) = name.rights() {
         put_rights(out, rights);
     }
-    put_number(out, name);
 }
 /// What `fstat` tells about a side that is open. Of all that it doesn't say here `out` has the usual.
 #[inline(never)]
@@ -233,7 +238,7 @@ pub fn tell_open(out: &Found, file: &File) {
     };
     put_rights(out, rights);
     put_number(out, name);
-    out.device().put(name.device() as u32);
+    out.device_or_pages().put(name.device() as u32);
 }
 const FILE_SYSTEM: u32 = 24;
 const KIND_AND_PERMISSIONS: u32 = (1 << FILE_SYSTEM) - 1;

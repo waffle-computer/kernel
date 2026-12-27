@@ -18,6 +18,15 @@ use ground::word::{OrZero, Word};
 pub extern "C" fn count_memory(caller: u32, pages: i32) -> i32 {
     worker_of(caller).row().pages().without_lock().count(pages)
 }
+/// The same for how many memories those pages are in.
+#[unsafe(no_mangle)]
+pub extern "C" fn count_memories(caller: u32, change: i32) -> i32 {
+    worker_of(caller)
+        .row()
+        .memories()
+        .without_lock()
+        .count(change)
+}
 /// Counts so many pages more, unless all Workers together would then have more than `most`. Two that ask at once may both hear no.
 #[unsafe(no_mangle)]
 pub extern "C" fn reserve_memory(caller: u32, pages: i32, most: u32) -> bool {

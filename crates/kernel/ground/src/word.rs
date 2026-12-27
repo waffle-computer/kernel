@@ -108,6 +108,10 @@ impl Word<u32> {
     pub(crate) fn take_bits(&self) -> u32 {
         self.atomic().swap(0, SeqCst) as u32
     }
+    #[inline(always)]
+    pub(crate) fn clear_bits(&self, bits: u32) {
+        self.atomic().fetch_and(!bits as i32, SeqCst);
+    }
 }
 impl Word<i32> {
     #[inline(always)]
@@ -192,6 +196,13 @@ impl<T: Stored<Bits = i32>> WithoutLock<'_, T> {
     #[inline(always)]
     pub fn replace(self, from: T::Written, to: T::Written) -> bool {
         self.0.exchange(from, to)
+    }
+}
+impl WithoutLock<'_, u32> {
+    /// Takes these bits away, and leaves those alone that others set at the same moment.
+    #[inline(always)]
+    pub fn clear(self, bits: u32) {
+        self.0.clear_bits(bits);
     }
 }
 impl<T: Count> WithoutLock<'_, T> {

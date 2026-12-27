@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import {
   check,
   checkDisk,
@@ -6,37 +6,29 @@ import {
   Head,
   LoadField,
   LoadState,
-  layoutOf,
   PAGE,
   PAGE_WORDS,
-  type StoreSizes as Sizes,
-  SharedStore,
   StoreErrno as Errno,
   newStat,
   OpenFlag,
-  ROOT_INO,
 } from "../../kernel/core.ts"
-import type { SharedDisk } from "../../../store/disk/disk.ts"
-import { openVolume } from "../../../store/disk/volume.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
 import { MemoryFile } from "../memory-file.ts"
+import { inMemory, type Mounted, mounted, type Sizes } from "../mounted.ts"
+import type { Programs } from "../programs.ts"
 
-const SIZES: Sizes = { inodes: 512, dentries: 1024, handles: 16, pages: 256 }
+await chooseForFile(afterAll)
+
+const SIZES: Sizes = { inodes: 512, pages: 256 }
 const OLD = OpenFlag.WRITE | OpenFlag.READ
 const NEW = OpenFlag.CREAT | OLD
-interface Volume {
-  store: SharedStore
-  disk: SharedDisk
-  file: MemoryFile
+interface Volume extends Mounted {
+  readonly file: MemoryFile
 }
-function volume(file = new MemoryFile(), sizes = SIZES): Volume {
-  const at = layoutOf(sizes)
-  const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, 9, file)
-  const store = new SharedStore(memory, at, 1)
-  store.onSync = () => disk.commit()
-  store.loader = disk.loader
-  return { store, disk, file }
-}
+const volume = (file = new MemoryFile(), sizes = SIZES): Volume => ({
+  file,
+  ...mounted(file, sizes),
+})
 const again = ({ file }: Volume, sizes = SIZES): Volume =>
   volume(
     file.crashed(() => false),
@@ -60,7 +52,7 @@ test("more files with maps than there are pages in memory can be made, mounted a
   const first = volume()
   const value = (i: number): Uint8Array => new Uint8Array(pages * PAGE).fill(i % 251)
   for (let i = 0; i < files; i++) {
-    const h = first.store.open(ROOT_INO, `/f${i}`, NEW, 0o644)
+    const h = first.store.open(`/f${i}`, NEW, 0o644)
     expect(first.store.write(h, value(i), 0)).toBe(pages * PAGE)
     first.store.close(h)
   }
@@ -69,7 +61,7 @@ test("more files with maps than there are pages in memory can be made, mounted a
   for (const opened of [first, again(first)]) {
     const into = new Uint8Array(pages * PAGE)
     for (let i = 0; i < files; i++) {
-      const h = opened.store.open(ROOT_INO, `/f${i}`, OLD, 0)
+      const h = opened.store.open(`/f${i}`, OLD, 0)
       expect(opened.store.read(h, into, 0)).toBe(into.length)
       expect(Buffer.compare(into, value(i))).toBe(0)
       opened.store.close(h)
@@ -95,7 +87,7 @@ class Model {
     this.size = size
   }
 }
-function same(store: SharedStore, h: number, model: Model, at: number, length: number): void {
+function same(store: Programs, h: number, model: Model, at: number, length: number): void {
   const into = new Uint8Array(length)
   const n = store.read(h, into, at)
   expect(n).toBe(Math.max(0, Math.min(length, model.size - at)))
@@ -107,7 +99,7 @@ test.each([1, 2, 3, 4, 5, 6])(
   (seed) => {
     const r = random(seed)
     let now = volume()
-    let h = now.store.open(ROOT_INO, "/large", NEW, 0o644)
+    let h = now.store.open("/large", NEW, 0o644)
     let model = new Model()
     now.disk.checkpointAt = 1 << 15
     for (let step = 0; step < 250; step++) {
@@ -132,7 +124,7 @@ test.each([1, 2, 3, 4, 5, 6])(
         now = again(now)
         now.disk.checkpointAt = 1 << 15
         model = new Model(model)
-        h = now.store.open(ROOT_INO, "/large", OLD, 0)
+        h = now.store.open("/large", OLD, 0)
       }
       if (step % 25 === 0) expect(check(now.store)).toEqual([])
     }
@@ -146,14 +138,14 @@ test.each([1, 2, 3, 4, 5, 6])(
 test("a map that is needed in the middle of a commit does not bring back what was cut off", () => {
   const first = volume()
   const pages = 600
-  let h = first.store.open(ROOT_INO, "/cut", NEW, 0o644)
+  let h = first.store.open("/cut", NEW, 0o644)
   expect(first.store.write(h, new Uint8Array(pages * PAGE).fill(7), 0)).toBe(pages * PAGE)
   expect(first.store.sync()).toBe(0)
   const { store } = again(first)
-  h = store.open(ROOT_INO, "/cut", OLD, 0)
+  h = store.open("/cut", OLD, 0)
   expect(store.truncate(h, (DIRECT_PAGES + 3) * PAGE)).toBe(0)
   expect(store.truncate(h, pages * PAGE)).toBe(0)
-  const other = store.open(ROOT_INO, "/other", NEW, 0o644)
+  const other = store.open("/other", NEW, 0o644)
   expect(store.write(other, new Uint8Array(5 * PAGE).fill(1), 0)).toBe(5 * PAGE)
   // Another Worker waits for a page of it, and gets it between two pieces of the commit.
   const asked = newStat()
@@ -170,34 +162,29 @@ test("a map that is needed in the middle of a commit does not bring back what wa
 })
 
 test("symbolic links take no page, whatever they say", () => {
-  const sizes: Sizes = { ...SIZES, dentries: 4096, pages: 64 }
+  const sizes: Sizes = { ...SIZES, inodes: 2048, pages: 64 }
   const first = volume(new MemoryFile(), sizes)
   const texts = Array.from(
     { length: 300 },
     (_, i) => `${"../".repeat(i % 9)}node_modules/.store/p${i}/${"x".repeat(i)}`,
   ).concat("a", "b".repeat(PAGE - 1))
-  for (const [i, text] of texts.entries())
-    expect(first.store.symlink(text, ROOT_INO, `/l${i}`)).toBe(0)
-  expect(first.store.symlink("c".repeat(PAGE), ROOT_INO, "/long")).toBe(-Errno.NAMETOOLONG)
+  for (const [i, text] of texts.entries()) expect(first.store.symlink(text, `/l${i}`)).toBe(0)
+  expect(first.store.symlink("c".repeat(PAGE), "/long")).toBe(-Errno.NAMETOOLONG)
   expect(first.store.sync()).toBe(0)
   for (const opened of [first, again(first, sizes)]) {
-    for (const [i, text] of texts.entries())
-      expect(opened.store.readlink(ROOT_INO, `/l${i}`)).toBe(text)
+    for (const [i, text] of texts.entries()) expect(opened.store.readlink(`/l${i}`)).toBe(text)
     whole(opened)
     expect(opened.store.w[Head.PAGES_LEFT]).toBe(sizes.pages - 1)
-    for (const i of texts.keys()) expect(opened.store.unlink(ROOT_INO, `/l${i}`)).toBe(0)
+    for (const i of texts.keys()) expect(opened.store.unlink(`/l${i}`)).toBe(0)
     expect(opened.store.sync()).toBe(0)
     whole(opened)
   }
 })
 
 test("a symbolic link that finds no room for its text leaves nothing behind", () => {
-  const at = layoutOf({ inodes: 64, dentries: 32, handles: 16, pages: 64 })
-  const memory = new SharedArrayBuffer(at.bytes)
-  SharedStore.format(memory, at, false)
-  const store = new SharedStore(memory, at, 1)
-  expect(store.symlink("d".repeat(PAGE - 1), ROOT_INO, "/large")).toBe(-Errno.NOSPC)
-  expect(store.symlink("d".repeat(100), ROOT_INO, "/small")).toBe(0)
-  expect(store.readlink(ROOT_INO, "/small")).toBe("d".repeat(100))
+  const store = inMemory({ inodes: 16, pages: 64 })
+  expect(store.symlink("d".repeat(PAGE - 1), "/large")).toBe(-Errno.NOSPC)
+  expect(store.symlink("d".repeat(100), "/small")).toBe(0)
+  expect(store.readlink("/small")).toBe("d".repeat(100))
   expect(check(store)).toEqual([])
 })

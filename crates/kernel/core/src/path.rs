@@ -34,6 +34,17 @@ pub enum Miss {
     /// It goes through `/proc`, where only somebody with the lock looks.
     UnderLock,
 }
+impl Miss {
+    /// Of somebody who has the lock and looks everywhere. Nobody changes anything meanwhile, so another reason would mean that
+    /// the tables are wrong.
+    #[inline(always)]
+    pub fn when_quiet(self) -> Refusal {
+        match self {
+            Miss::Refused(refusal) => refusal,
+            Miss::Torn | Miss::UnderLock => ground::trap(),
+        }
+    }
+}
 impl From<Refusal> for Miss {
     #[inline(always)]
     fn from(refusal: Refusal) -> Miss {
@@ -197,14 +208,14 @@ impl<'path> Name<'path> {
         if bytes <= Entry::NAME_BYTES {
             same(row.name().part(0, bytes), self.text)
         } else {
-            is_long_name(row, self.text)
+            is_in_pieces(row.pieces().get(), self.text)
         }
     }
 }
-/// Whether a name of over 28 bytes, which is in rows of its own, has these bytes.
+/// Whether a text that is in rows of its own, from `first` on, begins with these bytes. A name of over 28 bytes is such a one.
 #[inline(never)]
-fn is_long_name(row: &Entry, text: &Bytes) -> bool {
-    let mut next = row.pieces().get();
+pub fn is_in_pieces(first: Option<EntryId>, text: &Bytes) -> bool {
+    let mut next = first;
     let mut done = 0;
     while done < text.len() {
         let Some(piece) = next.map(EntryId::piece) else {
@@ -226,7 +237,7 @@ fn mix(x: u32) -> u32 {
 }
 /// Whether two pieces of the same length have the same bytes.
 #[inline(always)]
-fn same(a: &Bytes, b: &Bytes) -> bool {
+pub fn same(a: &Bytes, b: &Bytes) -> bool {
     let bytes = a.len();
     if bytes < WORD {
         return a.last_word(0) == b.last_word(0);
@@ -269,6 +280,16 @@ pub trait Rule: Copy {
     fn enter(self, child: InodeId) -> Result<(), Errno>;
     /// Who goes on behind a link in the directory `from`.
     fn behind(self, who: Who, from: InodeId, link: InodeId) -> Result<Who, Errno>;
+    /// Whether the walk may go through this link of `/proc`.
+    #[inline(always)]
+    fn through(self, _: ProcId) -> Result<(), Errno> {
+        Ok(())
+    }
+    /// Why this name is missing in `directory`.
+    #[inline(always)]
+    fn missing(self, area: &Area, directory: InodeId, name: Name) -> Refusal {
+        missing(area, directory, name)
+    }
 }
 /// That of programs.
 #[derive(Clone, Copy)]
@@ -442,6 +463,10 @@ impl<'held, R: Rule> Walk<'held, R> {
         loop {
             let row = at.row();
             let mode = row.mode().get();
+            // From here on the path is about files that are not in the tables. TypeScript asks whoever has them.
+            if mode.has(mode_flag::OUTSIDE) {
+                return Err(Refusal::NotHere.into());
+            }
             let is_directory = mode.is(FileType::Dir);
             let from = skip_slashes(path, place, end);
             if from == end && (from == place || is_directory) {
@@ -472,7 +497,7 @@ impl<'held, R: Rule> Walk<'held, R> {
             let name = Name::new(name);
             let Some(entry) = name.find(at)? else {
                 if !mode.has(mode_flag::NAMES_COMPUTED) {
-                    return Err(missing(self.area, at, name).into());
+                    return Err(self.rule.missing(self.area, at, name).into());
                 }
                 return Ok(Reached::At {
                     at: Node::Computed(ProcId::TOP),
@@ -542,6 +567,7 @@ impl<'held, R: Rule> Walk<'held, R> {
             }
             Node::Computed(link) => {
                 let Looks { quiet, process } = self.looks.ok_or(Miss::UnderLock)?;
+                self.rule.through(link)?;
                 let lead = proc::lead(quiet, self.area, self.who, process, link);
                 if let Lead::To(node) = lead.unpack()? {
                     self.name = proc::opened_by(quiet, link);
@@ -603,18 +629,32 @@ pub fn walk_all(
     bytes: u32,
     follow: bool,
 ) -> Packed<Result<Goal, Refusal>> {
-    let mut walk = Walk::new(area, Who { uid, gid }, Everywhere);
+    let who = Who { uid, gid };
+    Packed::new(walk_by(
+        Everywhere, quiet, area, looks, who, start, bytes, follow,
+    ))
+}
+/// The same by another rule.
+#[inline(always)]
+#[expect(clippy::too_many_arguments, reason = "as those of `walk_all`")]
+pub fn walk_by<R: Rule>(
+    rule: R,
+    quiet: Quiet,
+    area: &'static Area,
+    looks: Slot,
+    who: Who,
+    start: Node,
+    bytes: u32,
+    follow: bool,
+) -> Result<Goal, Refusal> {
+    let mut walk = Walk::new(area, who, rule);
     walk.looks = Some(Looks {
         quiet,
         process: looks,
     });
     let walked = walk.follow(start, bytes, follow);
     let goal = walked.map(|node| Goal::new(node, walk.name));
-    Packed::new(goal.map_err(|miss| match miss {
-        Miss::Refused(refusal) => refusal,
-        // Nobody changes anything now, so the tables are wrong. TypeScript says what it finds.
-        Miss::Torn | Miss::UnderLock => Refusal::NotHere,
-    }))
+    goal.map_err(Miss::when_quiet)
 }
 /// Another path begins, which may have as many links as the one before.
 #[inline(always)]

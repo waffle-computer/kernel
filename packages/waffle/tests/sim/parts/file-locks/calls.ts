@@ -1,7 +1,7 @@
 /** How the programs ask for locks, whichever core the kernel has. */
 import { F, LockKind, type LockRequest, Locks, NO_END } from "../../../kernel/core.ts"
 import { Ask, ProgramInRust } from "../../rust/program.ts"
-import { type Tables, untilAnswered } from "../tables.ts"
+import { fileWord, type Tables, untilAnswered } from "../tables.ts"
 import { LAST_BYTE, type Request } from "./plan.ts"
 
 export interface LockCalls {
@@ -9,7 +9,7 @@ export interface LockCalls {
   change(request: Request, mayWait: boolean): number
 }
 export const inodeBehind = ({ kernel, files }: Tables, file: number): number =>
-  files.inoOf(kernel.fileWord(file, F.Target))
+  files.inoOf(fileWord(kernel, file, F.Target))
 
 class InTypeScript implements LockCalls {
   private readonly locks: Locks

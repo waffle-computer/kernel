@@ -20,9 +20,17 @@ export const BUNDLED: Sources = {
   disk: ownScript(
     () => new Worker(new URL("./disk-worker.ts", import.meta.url), { type: "module" }),
   ),
+  display: ownScript(
+    () =>
+      new Worker(new URL("../../browser/display/service-worker.ts", import.meta.url), {
+        type: "module",
+      }),
+  ),
   // A Worker for programs starts it, and has the address itself.
   admission: undefined,
   forkTool: () => new URL("../../interrupt/wafflify.wasm", import.meta.url).href,
+  // The core is in TypeScript.
+  core: undefined,
   // An app installs its programs.
   manifest: undefined,
 }

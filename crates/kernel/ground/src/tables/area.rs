@@ -1,13 +1,13 @@
 //! What one Worker has to itself in the shared memory: paths and bytes on their way in, results and bytes on their way out, and
 //! the paths it remembers. No other Worker reads or writes it, and no program can reach it. A call uses it from its start to its
 //! end and leaves nothing in it that a later one relies on, but for the paths, which say themselves how old they are.
-use crate::abi::layout::{ActsAs, Errno, area, asked, kept, kernel, program, wanted};
+use crate::abi::layout::{ActsAs, Errno, Wants, area, asked, facts, kept, kernel, program, wanted};
 use crate::abi::stored::Stored;
 use crate::abi::times::{Milliseconds, Moment};
 use crate::abi::{Answer, Numbered, REGISTERS, Refusal};
 use crate::at;
 use crate::bytes::Bytes;
-use crate::ids::{EntryId, HandleId, InodeId, InotifyId, Node, Owner, PageId, Slot};
+use crate::ids::{EntryId, HandleId, InodeId, InotifyId, Node, Owner, PageId, ProgramId, Slot};
 use crate::rows::{piece, row, row_at};
 use crate::tables::processes::{Gid, Uid};
 use crate::tables::store::OpenedBy;
@@ -22,7 +22,7 @@ pub const TRAIL: u32 = area::TRAIL_ROOM;
 pub const MOST_OPENED: u32 = area::OPENED_ROOM;
 /// So many bytes go in or out in one step.
 pub const STAGE_BYTES: u32 = area::STAGE_BYTES;
-const _: () = assert!(STAGE_BYTES.is_power_of_two() && area::COUNT == Owner::MOST);
+const _: () = assert!(STAGE_BYTES.is_power_of_two());
 // A whole step of the registers may begin at the last byte of the stage. What it writes over then is nobody's.
 const _: () = assert!(area::STAGE + STAGE_BYTES + REGISTERS <= area::KEPT);
 
@@ -34,7 +34,6 @@ row! {
         /// Behind the words of a reply: how long a child has run, in hundredths of a millisecond.
         child_time: Own<u64> = CHILD_TIME;
         pair: [Own<u64>; 2] = OUT;
-        times: [Own<Milliseconds>; 2] = OUT;
         /// See `settle_loads`.
         fence: Own<i32> = FENCE;
         /// Where the rest begins that the first step of a long `read` leaves to the others, and how many bytes that has. It is
@@ -60,6 +59,8 @@ row! {
         has_made: Own<bool> = HAS_MADE;
         /// What a start has asked about the file of a program.
         program: Program = STAGE;
+        /// What the page has asked about a file.
+        facts: Facts = ASIDE;
         /// How long the text on the stage is.
         text_end: Own<u32> = TEXT_END;
         /// How much text of links this Worker has read that no program has paid for yet.
@@ -101,10 +102,11 @@ row! {
     }
 }
 impl Owner {
+    /// What this instance of the module has to itself. An instance is made for one owner, and nobody else calls it.
     #[inline(always)]
     pub fn area(self) -> &'static Area {
-        // SAFETY: a page tells where it has put `COUNT` of these, and the number of an owner is below that.
-        unsafe { row_at(at::areas(), self.index()) }
+        // SAFETY: whoever makes the instance has put a whole area there.
+        unsafe { row_at(at::area(), 0) }
     }
 }
 impl Area {
@@ -212,6 +214,38 @@ impl From<Result<&'static Program, Refusal>> for Loaded {
     }
 }
 
+row! {
+    /// What the page learns about a file in one look. See `kernel/core/facts.ts` for what each of these says.
+    Facts at facts, facts::WORDS, aligned 8 {
+        found: Found = FOUND;
+        contents: Own<i64> = CONTENTS;
+        volume: Own<i32> = VOLUME;
+        inode: Own<OrZero<InodeId>> = ROW;
+        have: Own<u32> = HAVE;
+        directory: Own<OrZero<InodeId>> = DIRECTORY;
+        parent: Own<i32> = PARENT;
+        user: Own<Uid> = USER;
+        owner: Own<Uid> = OWNER;
+        kept_by: Own<i32> = KEPT_BY;
+        moved: Own<i32> = MOVED;
+        name_bytes: Own<u32> = NAME_BYTES;
+        name_at: Own<u32> = NAME_AT;
+        text_bytes: Own<u32> = TEXT_BYTES;
+    }
+}
+const _: () = assert!(facts::FOUND + found::BYTES <= facts::CONTENTS && facts::WORDS <= PATH_ROOM);
+impl Facts {
+    /// What stands for the bytes while they are elsewhere.
+    #[inline(always)]
+    pub fn source(&self) -> &Bytes {
+        piece(self, facts::SOURCE, facts::NAME - facts::SOURCE)
+    }
+    #[inline(always)]
+    pub fn name(&self) -> &Bytes {
+        piece(self, facts::NAME, facts::WORDS - facts::NAME)
+    }
+}
+
 mod waiting {
     pub const TEXT: u32 = 0;
     pub const PLACE: u32 = 4;
@@ -227,15 +261,27 @@ row! {
 }
 
 row! {
-    /// A name that is missing where the page may bring it.
+    /// What a call needs that only the page or the system image has: a name that is missing in a directory, or the contents of a file.
     Wanted at wanted, wanted::WORDS, aligned 4 {
-        directory: Own<OrZero<InodeId>> = DIRECTORY;
-        /// The number of that file, which no other one ever has.
+        what: Own<Wants> = WHAT;
+        /// The directory, or the file whose contents they are.
+        of: Own<OrZero<InodeId>> = DIRECTORY;
+        /// The number of that one, which no other ever has.
         file: Own<i32> = FILE;
+        /// Of the name, or the first word of what stands for the contents.
         hash: Own<u32> = HASH;
-        /// Where its bytes are in the memory. They stay there until the next call of this Worker.
+        /// Where the bytes of the name are in the memory. They stay there until the next call of this Worker.
         text: Own<u32> = TEXT;
         length: Own<u32> = LENGTH;
+        /// The program that has these contents, once somebody has looked for it.
+        program: Own<OrZero<ProgramId>> = PROGRAM;
+    }
+}
+impl Wanted {
+    /// All that stands for the contents.
+    #[inline(always)]
+    pub fn source(&self) -> &Bytes {
+        piece(self, wanted::SOURCE, wanted::WORDS - wanted::SOURCE)
     }
 }
 
@@ -297,7 +343,7 @@ mod found {
     pub const UID: u32 = 8;
     pub const GID: u32 = 12;
     pub const LINKS: u32 = 16;
-    pub const DEVICE: u32 = 20;
+    pub const DEVICE_OR_PAGES: u32 = 20;
     pub const SIZE: u32 = 24;
     pub const ACCESSED: u32 = 32;
     pub const MODIFIED: u32 = 40;
@@ -313,7 +359,8 @@ row! {
         uid: Own<Uid> = UID;
         gid: Own<Gid> = GID;
         links: Own<u32> = LINKS;
-        device: Own<u32> = DEVICE;
+        /// The number of a device. Of a file how many pages of it there are, because the others are holes.
+        device_or_pages: Own<u32> = DEVICE_OR_PAGES;
         size: Own<i64> = SIZE;
         accessed: Own<i64> = ACCESSED;
         modified: Own<i64> = MODIFIED;

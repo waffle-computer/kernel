@@ -2,11 +2,15 @@
  * When a Worker that computes takes another program from the queue, and when it leaves that one to a Worker that is only starting.
  * Real tables, and Workers that the test speaks for.
  */
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { System } from "../../../kernel/page/system.ts"
 import { packStart } from "../../../kernel/worker/start-request.ts"
-import { HOME, Kernel, NONE, PAGE_OWNER, startFor } from "../core.ts"
+import { HOME, type Kernel, NONE, PAGE_OWNER, startFor } from "../core.ts"
 import { PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
+import { chosenCore, workerOf } from "./systems.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 const WORKERS = 3
 /** The page may just not have come to it. */
@@ -45,20 +49,20 @@ beforeEach(async () => {
     workers.push(worker)
     return worker as unknown as Worker
   }
-  // The Worker for lanes is there too, and takes no programs.
   const booting = System.boot({
+    ...chosenCore,
     workers: WORKERS,
     locks: new PlayedLocks(),
     sources: { program, lanes: program },
-    host: { lanes: ["none"] },
     onError: (error) => failures.push(error),
   })
-  for (let count = 1; count <= 2; count++) {
-    await arrival(count)
-    workers[count - 1]!.onmessage!({ data: { ready: true } })
-  }
+  await begins(1)
   system = await booting
-  first = new Kernel(system.memory, system.at, HOME)
+  // The Worker for lanes is there too, and takes no programs.
+  const opening = system.openLanes()
+  await begins(2)
+  await opening
+  first = workerOf(system, HOME)
   first.begin()
   self = system.kernel.createHost(PAGE_OWNER)
   queue(1)
@@ -72,6 +76,11 @@ afterEach(async () => {
 })
 async function arrival(count: number): Promise<void> {
   while (workers.length < count) await Bun.sleep(1)
+}
+/** The one that comes as number `count` says that it is ready. */
+async function begins(count: number): Promise<void> {
+  await arrival(count)
+  workers[count - 1]!.onmessage!({ data: { ready: true } })
 }
 /** The page starts so many programs at once. */
 const queue = (count: number): number[] =>

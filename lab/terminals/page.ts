@@ -1,10 +1,9 @@
 /** The page of the prototype, with terminals. */
-import { terminalsOf, watchesFor } from "../../packages/waffle/kernel/core-ts/terminals/install.ts"
+import { addedTo, watchesFor } from "../../packages/waffle/kernel/core-install.ts"
 import { current, ops, type System } from "../combined/page.ts"
 import type { ExitStatus } from "../combined/driver.ts"
-import { W, WORKER_BASE } from "../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
-import type { Stat } from "../../packages/waffle/kernel/core-ts/files/src/store.ts"
-import { newStat, ROOT_INO, Time } from "../../packages/waffle/kernel/core.ts"
+import { newStat, ROOT_INO, type StoreStat as Stat, Time } from "../../packages/waffle/kernel/core.ts"
+import { W, WORKER_BASE } from "../../packages/waffle/tests/kernel/core.ts"
 import { pageCore } from "../../packages/waffle/tests/kernel/hosts/page-core.ts"
 import { type Place, runCases, type Verdict } from "./cases.ts"
 import { AsRoot } from "../../packages/waffle/kernel/page/own/as-root.ts"
@@ -32,7 +31,8 @@ export function screens(): Screens {
     system.files,
     watchesFor(system.kernel, system.files),
   )
-  known = new Screens(terminalsOf(system.kernel))
+  const { terminals } = addedTo(system.kernel)
+  known = new Screens(system.core?.terminalsOf(terminals) ?? terminals)
   named.set(known, addNameFiles(new AsRoot(system.files)))
   screensOf.set(system, known)
   return known

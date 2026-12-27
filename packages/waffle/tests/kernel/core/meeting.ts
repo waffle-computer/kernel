@@ -10,16 +10,8 @@ import { FdFlag } from "../../../kernel/abi/wire.ts"
 import { Kind } from "../../../kernel/core-ts/terminals/kernel/kinds.ts"
 import { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { Disposition, Head, P, Signal, type Task, W, WORKER_BASE } from "../core.ts"
-import {
-  broken,
-  copyOf,
-  makeWorld,
-  newWorker,
-  restore,
-  stopClock,
-  tablesOf,
-  type World,
-} from "../world.ts"
+import { copyOf, restore, tablesOf } from "../compared-tables.ts"
+import { broken, makeWorld, newWorker, stopClock, type World } from "../world.ts"
 import { auditAdded, Command, FIFO, Flock, makeFifo } from "./added.ts"
 import { coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"

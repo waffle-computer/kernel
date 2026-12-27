@@ -24,7 +24,7 @@ pub fn stat(quiet: Quiet, file: ProcId, looks: Slot, to: &Found) -> Result<(), E
     to.uid().put(uid);
     to.gid().put(gid);
     to.links().put(links_of(quiet, subject, home, is_directory));
-    to.device().put(0);
+    to.device_or_pages().put(0);
     to.size().put(size as i64);
     to.accessed().put(made);
     to.modified().put(made);

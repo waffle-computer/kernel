@@ -21,7 +21,7 @@ const LOOKS = 500
 const LOOK_MS = 10
 const PAGE_BYTES = 65536
 /** Of every program with threads. In WebKit there is a page more for each Worker. */
-const THREADS_BYTES = reservedFor(MOST_PAGES) * PAGE_BYTES
+export const THREADS_BYTES = reservedFor(MOST_PAGES) * PAGE_BYTES
 const THREADS: ProcessPlan = {
   pid: 1,
   executable: "/usr/bin/counting-threads",

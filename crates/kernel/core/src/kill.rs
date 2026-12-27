@@ -1,6 +1,5 @@
 //! `kill`: a program sends a signal to a process, to a group, or to everybody.
 use crate::calls::{Caller, begin};
-use crate::ends::can_signal;
 use crate::groups::{INIT, OWN, find, missing, processes};
 use crate::signals::send;
 use abi::layout::{Errno, kernel};
@@ -87,9 +86,6 @@ fn kill_one(outside: &mut Outside, me: Caller, pid: Pid, what: Sent) -> Result<(
         let Sent::Signal(signal) = what else {
             return Ok(());
         };
-        if !can_signal(locked.quiet(), core::iter::once(home)) {
-            return Err(Refusal::NotHere);
-        }
         if signal == Signal::CHLD {
             locked.set(row.child_pid(), me.process.pid().get());
             locked.set(row.child_status(), Status::SENT);
@@ -123,9 +119,6 @@ fn kill_each(
 ) -> Result<(), Refusal> {
     lock::with(outside, me.worker, |locked| {
         let meant = || processes(locked.quiet()).filter(|&slot| is_meant(slot));
-        if !can_signal(locked.quiet(), meant()) {
-            return Err(Refusal::NotHere);
-        }
         let mut answer = Err(Errno::ESRCH);
         for home in meant() {
             if from.is_some_and(|from| !what.may_go(from, home.row())) {
