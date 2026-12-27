@@ -2,7 +2,7 @@
  * Calls that lead into a directory whose files are not in the tables. Whoever knows those files makes them, but for those that only ask what
  * the tables say of an open file, and for its end.
  */
-import { ENOTSUP, SetTime, Whence } from "../../../kernel/abi/wire.ts"
+import { ENOTSUP, FT_FILE, SetTime, Whence } from "../../../kernel/abi/wire.ts"
 import { Access, Ctl, Ioctl, LockMode, STAT_BYTES } from "../core.ts"
 import {
   FOLDER,
@@ -201,7 +201,8 @@ const IN_TABLES: Cases = {
     call: (p) => p.call("epoll_ctl", EPOLL, Ctl.DEL, 0, EVENT),
   },
   "read nothing from a file that is elsewhere": {
-    prepare: amongThem,
+    prepare: ({ world }) =>
+      openInFolder(world, mountOutside(world.files), { fd: 0, type: FT_FILE, number: NUMBER }),
     call: (p) => p.read(0, 0),
   },
   "write a file that is elsewhere and open to read": {
