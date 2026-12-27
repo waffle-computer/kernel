@@ -1,13 +1,28 @@
 /** Whether a directory can't go because of a volume, with the core in TypeScript. Rust tells it with its look, see `FactsHave.VOLUMES`. */
-import { type Files, MountField, mountRow, volumesOf } from "../../../core.ts"
+import {
+  type Files,
+  InodeField,
+  MountField,
+  mountRow,
+  MountState,
+  ROOT_INO,
+  volumesOf,
+} from "../../../core.ts"
 
-/** Whether the directory in this row is the top of a mounted volume, or has one below it. Not when it has no path any more. */
-export function hasVolumes(files: Files, row: number): boolean {
-  const { w } = files
-  const path = files.pathOf(row)
-  if (typeof path === "number") return false
-  const above = path === "/" ? path : `${path}/`
-  const isIn = (volume: number): boolean =>
-    `${files.pathOf(w[mountRow(volume) + MountField.ROOT]!)}/`.startsWith(above)
-  return volumesOf(w).some(isIn)
+/**
+ * Whether the directory in this row is the top of a mounted volume, or has one below it. By the rows and not by the paths, because a
+ * volume can hide a directory that has the same path as one of its own. For whoever has the lock.
+ */
+export function hasVolumes({ at, w }: Files, row: number): boolean {
+  const parentOf = (directory: number): number =>
+    w[at.inode + directory * InodeField.WORDS + InodeField.PARENT]!
+  const isIn = (volume: number): boolean => {
+    let directory = w[mountRow(volume) + MountField.ROOT]!
+    while (directory !== row && directory !== ROOT_INO) directory = parentOf(directory)
+    return directory === row
+  }
+  // The top of one that is ending still says where it was, but no name leads there.
+  const isMounted = (volume: number): boolean =>
+    w[mountRow(volume) + MountField.STATE] === MountState.MOUNTED
+  return volumesOf(w).filter(isMounted).some(isIn)
 }

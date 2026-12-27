@@ -101,13 +101,21 @@ export class Removal {
     }
     throw failure(StoreErrno.NOTEMPTY, name)
   }
+  /**
+   * Removes the names that are there now. New ones come behind the last one, so whoever lists and removes in turns may never come to the
+   * end. Here they are for the next try.
+   */
   private async empty(handle: number, user: number): Promise<void> {
     const row = this.files.inoOf(handle)
+    for (const child of await this.childrenOf(handle)) await this.removeChild(row, child, user)
+  }
+  private async childrenOf(handle: number): Promise<Listed[]> {
     const listing = new Listing(this.steps, handle, ".")
+    const all: Listed[] = []
     for (;;) {
-      const children = await listing.next(MOST_AT_ONCE)
-      if (children.length === 0) return
-      for (const child of children) await this.removeChild(row, child, user)
+      const some = await listing.next(MOST_AT_ONCE)
+      for (const child of some) all.push(child)
+      if (some.length < MOST_AT_ONCE) return all
     }
   }
   private async removeChild(from: number, { name, type }: Listed, user: number): Promise<void> {

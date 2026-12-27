@@ -1,14 +1,18 @@
 /** Directories and names: listing, removing and moving them. `ways.ts` makes them. */
 import { Errno } from "../../../../vfs/errno.ts"
-import { BLOCK } from "../../../abi/calls.ts"
 import { ModeBit } from "../../../abi/wire.ts"
 import {
+  ActsAs,
+  FactsText,
   FileType,
   newStat,
   OpenFlag,
   type FilesInRust,
+  type PageFilesInRust,
   ROOT_INO,
+  type SaidBeside,
   StoreErrno,
+  type StoreStat,
   USER,
 } from "../../../core.ts"
 import type { PageFiles } from "../../page-files.ts"
@@ -36,8 +40,11 @@ interface Listed {
   readonly ino: number
   readonly type: number
 }
-/** Makes a change, and answers what it answers. */
-type Act = (work: () => number, inRust?: InRust) => Promise<number>
+/** Makes a change to a name, and answers what it answers. With the core in Rust it is told what goes beside the call. */
+type Act = (
+  work: () => number,
+  inRust: (rust: PageFilesInRust, beside: SaidBeside) => number | undefined,
+) => Promise<number>
 export interface Looked extends Found {
   /** Only of a directory. */
   readonly children?: ReadonlyMap<string, Found>
@@ -235,31 +242,46 @@ export class Tree {
   }
   private async removeDirectory(name: string): Promise<void> {
     const { files, steps } = this
-    const act: Act = (work, inRust) => steps.changeNames([name], work, inRust)
     // It fails with these names. That has to be known before the first file in it goes away.
     if (lastOf(name) === "." || lastOf(name) === "..")
       must(
-        await act(
+        await steps.changeNames(
+          [name],
           () => files.rmdir(ROOT_INO, name),
           (rust, acts) => rust.rmdir(name, { acts }),
         ),
         name,
       )
-    const isInUse = await steps.attempt(
-      () => this.hasMounts(name),
-      ROOT,
-      (rust) => rust.mounts.areIn(name),
-    )
-    if (name === TOP || isInUse !== 0) throw failure(StoreErrno.BUSY, name)
+    if (name === TOP) throw failure(StoreErrno.BUSY, name)
+    // The path can lead to another directory each time. So each change is to the one that this look has just found without a volume.
+    const expected = newStat()
+    const act: Act = (work, inRust) =>
+      steps.lookAndChange(
+        () => this.lookForVolumes(name, expected),
+        work,
+        (rust) => inRust(rust, { acts: ActsAs.Name, expected }),
+      )
     await this.removeAll(ROOT_INO, name, act)
   }
-  /** 1 when another volume begins in a directory or below it. Of one that is gone meanwhile the removal says so. */
-  private hasMounts(name: string): number {
-    const { files } = this
-    const own = newStat()
-    const errno = files.stat(ROOT_INO, name, false, own)
-    if (errno === BLOCK) return BLOCK
-    return Number(errno === 0 && hasVolumes(files, own.row))
+  /** Who may change this name, or why nobody may: `BUSY` when a volume is mounted in the directory. `into` is what has the name. */
+  private lookForVolumes(name: string, into: StoreStat): number {
+    const { files, steps } = this
+    const { inRust } = files
+    if (inRust) return this.lookInRust(inRust, name, into)
+    const user = steps.rights.at([name])
+    const errno = user < 0 ? user : files.stat(ROOT_INO, name, false, into)
+    if (errno < 0) return errno
+    return hasVolumes(files, into.row) ? -StoreErrno.BUSY : user
+  }
+  /** The same. The call that makes the change finds out itself who may. */
+  private lookInRust(rust: PageFilesInRust, name: string, into: StoreStat): number {
+    const facts = rust.look(name, { wants: FactsText.VOLUMES })
+    // It is a directory of `/proc`, and nobody removes one.
+    if (facts === -StoreErrno.XDEV) return -StoreErrno.PERM
+    if (typeof facts !== "object") return rust.sure(facts)
+    if (!facts.stat) return -StoreErrno.NOENT
+    Object.assign(into, facts.stat)
+    return facts.hasVolumes ? -StoreErrno.BUSY : ROOT
   }
   /** `act` says for whom the names in `from` are changed. All that is in the directory goes for the same one. */
   private async removeAll(from: number, name: string, act: Act): Promise<void> {
@@ -267,7 +289,7 @@ export class Tree {
     for (let tries = 0; ; tries++) {
       const errno = await act(
         () => files.rmdir(from, name),
-        (rust, acts) => rust.rmdir(name, { acts, from }),
+        (rust, beside) => rust.rmdir(name, beside),
       )
       if (errno === 0 || errno === -StoreErrno.NOENT) return
       // Somebody can have put something into it since it was emptied.
@@ -278,7 +300,7 @@ export class Tree {
   private removeFile(from: number, name: string, act: Act): Promise<number> {
     return act(
       () => this.files.unlink(from, name),
-      (rust, acts) => rust.unlink(name, { acts, from }),
+      (rust, beside) => rust.unlink(name, beside),
     )
   }
   private async empty(from: number, name: string, act: Act): Promise<void> {
@@ -290,8 +312,8 @@ export class Tree {
         user = files.uid
         return files.open(from, name, flags, 0)
       },
-      (rust, acts) => {
-        const opened = rust.open(name, flags, 0, { acts, from })
+      (rust, beside) => {
+        const opened = rust.open(name, flags, 0, beside)
         user = rust.uid
         return opened
       },
@@ -301,8 +323,9 @@ export class Tree {
   }
   private async removeIn(handle: number, name: string, user: number): Promise<void> {
     const { files, steps } = this
-    const act: Act = (work, inRust) => steps.attempt(work, user, inRust)
     const row = files.inoOf(handle)
+    const act: Act = (work, inRust) =>
+      steps.attempt(work, user, (rust, acts) => inRust(rust, { acts, from: row }))
     for (const { name: child, type } of await this.listOpen(handle, name)) {
       const isDirectory = type === FileType.DIR
       const errno = isDirectory ? 0 : await this.removeFile(row, child, act)

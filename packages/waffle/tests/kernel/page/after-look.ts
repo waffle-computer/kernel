@@ -36,3 +36,23 @@ export function beforeUnlink(files: PageFiles, meanwhile: () => void): void {
     return unlink(...given)
   }
 }
+/** Comes in place of a step of the page or of one of its calls, and makes that itself. */
+export type Around = <T>(call: () => T) => T
+
+/** Around each step of the page. With the core in TypeScript nobody can come between two calls of one step. */
+export function aroundSteps(files: PageFiles, around: (step: () => number) => number): void {
+  const patient = files.patient.bind(files)
+  files.patient = (step) => patient(() => around(step))
+}
+/** With the core in Rust, around each call with which the page removes something. */
+export function aroundRemoval(files: PageFiles, around: Around): void {
+  const inRust = files.inRust!
+  const look = inRust.look.bind(inRust)
+  const open = inRust.open.bind(inRust)
+  const rmdir = inRust.rmdir.bind(inRust)
+  const unlink = inRust.unlink.bind(inRust)
+  inRust.look = (...given) => around(() => look(...given))
+  inRust.open = (...given) => around(() => open(...given))
+  inRust.rmdir = (...given) => around(() => rmdir(...given))
+  inRust.unlink = (...given) => around(() => unlink(...given))
+}

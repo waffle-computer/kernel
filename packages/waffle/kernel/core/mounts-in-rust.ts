@@ -3,7 +3,6 @@
  * the directory itself and not its path, because no path may lead there: another volume can hide it, and where a folder of the
  * computer is mounted, every path is for the computer.
  */
-import { BLOCK } from "../abi/calls.ts"
 import { ModeFlag } from "../core-ts/files/src/shared/layout.ts"
 import { Errno, FileType } from "../core-ts/files/src/store.ts"
 import type { MountOptions } from "../core-ts/late/volumes.ts"
@@ -57,12 +56,6 @@ export class MountsInRust {
       return 0
     })
     return errno < 0 ? errno : found
-  }
-  /** 1 when this directory is the top of a volume or has one below it, or `BLOCK`. Otherwise 0, also when there is no such directory. */
-  areIn(name: string): number {
-    const facts = this.own.look(name, { wants: FactsText.VOLUMES })
-    if (typeof facts === "object") return Number(facts.hasVolumes)
-    return this.core.sure(facts) === BLOCK ? BLOCK : 0
   }
   /** Where a volume is now. `undefined` when it can't be said at once. */
   pathOf(row: number): string | undefined {
