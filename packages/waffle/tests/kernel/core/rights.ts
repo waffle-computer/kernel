@@ -326,26 +326,26 @@ const cases: Cases = {
     const both = new Both(h.world)
     const { core } = both
     const { root } = h.world
-    const [PLACE, OTHER_PLACE] = ["/above/place", "/other"] as const
+    const [PLACE, NEW_PLACE, OTHER_PLACE] = ["/above/place", "/new/place", "/other"] as const
     root.mkdir("/above")
     root.mkdir(PLACE)
     root.mkdir(OTHER_PLACE)
     const [below, other] = [both.factsOf(PLACE), both.factsOf(OTHER_PLACE)]
     const mount = (path: string, beside: AskedPath): number =>
       core.needing({ acts: ActsAs.Itself, ...beside }, (rust) => rust.tryMount(path, 0o755, 10))
-    const unmount = (beside: AskedPath): number =>
-      core.needing({ acts: ActsAs.Itself, ...beside }, (rust) => rust.tryUnmount("."))
+    const unmount = (path: string, expected: StoreStat): number =>
+      core.needing({ acts: ActsAs.Itself, expected }, (rust) => rust.tryUnmount(path))
     f.equal("over another one", mount(PLACE, { expected: other }), -Errno.NOENT)
     f.equal("the directory", both.factsOf(PLACE).ino, below.ino)
     f.isTrue("over this one", mount(PLACE, { expected: below }) > 0)
     const top = both.factsOf(PLACE)
     f.isTrue("it is hidden", top.volume !== below.volume)
-    const [from, wrong] = [top.row, other.row]
-    f.equal("from another directory", unmount({ from: wrong, expected: top }), -Errno.NOENT)
-    f.equal("where no volume is", unmount({ from: wrong, expected: other }), -Errno.INVAL)
+    f.equal("from another directory", unmount(OTHER_PLACE, top), -Errno.NOENT)
+    f.equal("where no volume is", unmount(OTHER_PLACE, other), -Errno.INVAL)
     f.equal("another name above it", root.rename("/above", "/new"), 0)
-    f.equal("from its own directory", unmount({ from, expected: top }), 0)
-    f.equal("the directory again", both.factsOf("/new/place").ino, below.ino)
+    f.equal("where it was", unmount(PLACE, top), -Errno.NOENT)
+    f.equal("where it is", unmount(NEW_PLACE, top), 0)
+    f.equal("the directory again", both.factsOf(NEW_PLACE).ino, below.ino)
     f.isTrue("without a word about it", mount(OTHER_PLACE, {}) > 0)
     f.isWhole(h)
   },

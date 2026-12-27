@@ -104,9 +104,10 @@ export class MountsInRust {
       if (!isThere()) return 0
       const facts = this.own.look(HERE, { from: row, wants: FactsText.PATH })
       if (facts === undefined || typeof facts === "number") return this.core.sure(facts)
-      place = facts.text
-      const asSeen: Beside = { acts: ActsAs.Itself, from: row, expected: facts.stat }
-      return orAgain(this.core.needing(asSeen, (core) => core.tryUnmount(HERE)))
+      const now = facts.text
+      place = now
+      const asSeen: Beside = { acts: ActsAs.Itself, expected: facts.stat }
+      return orAgain(this.core.needing(asSeen, (core) => core.tryUnmount(now)))
     })
     return { place, errno }
   }

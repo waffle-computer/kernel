@@ -63,12 +63,11 @@ pub extern "C" fn unmount(caller: u32, bytes: u32) -> Answer {
     })
     .into()
 }
-/// The directory at the path on the stage. Only the page mounts, and it may go everywhere. It can say beside the call where the path
-/// begins, and which directory it has seen there. Then no other one will do.
+/// The directory at the path on the stage. Only the page mounts, and it may go everywhere. It can say beside the call which directory
+/// it has seen there. Then no other one will do.
 #[inline(always)]
 fn directory_at(quiet: Quiet, me: Caller, bytes: u32) -> Result<InodeId, Refusal> {
     can_be_path(bytes)?;
-    let asked = me.area().asked().at(0);
     let who = Who {
         uid: Uid::ROOT,
         gid: Gid::ROOT,
@@ -77,13 +76,13 @@ fn directory_at(quiet: Quiet, me: Caller, bytes: u32) -> Result<InodeId, Refusal
         area: me.area(),
         who,
         thread: me.thread,
-        start: asked.from().get().unwrap_or(Node::ROOT),
+        start: Node::ROOT,
         bytes,
         follow: true,
         path: Head64::at(me.area().staged(0)).cut(bytes),
     };
     let directory = as_directory(find_node(quiet, question)?)?;
-    expect(asked, Some(directory))?;
+    expect(me.area().asked().at(0), Some(directory))?;
     Ok(directory)
 }
 

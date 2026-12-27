@@ -287,10 +287,14 @@ impl Path {
                     Err(Miss::UnderLock) => return Err(Errno::EXDEV.into()),
                 };
             }
-            let Node::Stored(directory) = searched(parent, who)? else {
-                return Err(Errno::EXDEV.into());
-            };
             let name = path.part(from, end - from);
+            let last = Last::of(name);
+            let directory = match searched(parent, who)? {
+                Node::Stored(directory) => directory,
+                // The root of `/proc` has a row like every directory. What is in it has none.
+                Node::Computed(_) if matches!(last, Last::Nothing | Last::Here) => parent,
+                Node::Computed(_) => return Err(Errno::EXDEV.into()),
+            };
             let there = End {
                 directory,
                 found: None,
@@ -306,7 +310,7 @@ impl Path {
                 name: path.part(0, 0),
                 ..there
             };
-            let found = match Last::of(name) {
+            let found = match last {
                 Last::Nothing | Last::Here => return Ok(itself(directory)),
                 Last::Above => {
                     let above = rule.above(directory).map_err(Miss::when_quiet)?;
