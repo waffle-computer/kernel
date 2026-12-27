@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from "bun:test"
-import { StoreErrno as Errno } from "../../kernel/core.ts"
+import { PAGE, StoreErrno as Errno } from "../../kernel/core.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
-import { Unreadable } from "../../../store/disk/disk-file.ts"
+import { HandleLost, Unreadable } from "../../../store/disk/disk-file.ts"
 import { R, readRoots } from "../../../store/disk/root.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
 import { badAt } from "../bad-file.ts"
@@ -238,3 +238,38 @@ test.each(WAYS)(
     expect(wrongIn(next)).toEqual(pathsIn(volume, foldersIn(volume, block)))
   },
 )
+
+/** The next change of a root record gets only half way, and then the tab has ended. */
+function endInRecord(file: MemoryFile, work: () => void): void {
+  let isCut = false
+  file.write = (bytes, options) => {
+    const old = file.bytesAt(options.at, bytes.length)
+    const isNew = options.at < 2 * PAGE && bytes.some((byte, i) => byte !== old[i])
+    if (isCut || !isNew) return MemoryFile.prototype.write.call(file, bytes, options)
+    isCut = true
+    MemoryFile.prototype.write.call(file, bytes.subarray(0, bytes.length / 2), options)
+    throw new HandleLost("the tab has ended")
+  }
+  work()
+  file.write = MemoryFile.prototype.write
+  expect(isCut).toBe(true)
+}
+test("when only the newest record tells of a loss, and its tree is new, a first save that ends in the middle doesn't hide that", () => {
+  const volume = changed()
+  const from = volume.disk.log.place
+  writeTree(volume, () => save(volume.store))
+  const to = volume.disk.log.place
+  const [newest, older] = readRoots(volume.file) as [Int32Array, Int32Array]
+  expect(newest[R.LOG_SAVED]).toBeGreaterThan(newest[R.LOG_GROUP]!)
+  expect(older[R.LOG_SAVED]).toBeLessThanOrEqual(newest[R.LOG_GROUP]!)
+  const file = new MemoryFile(volume.file)
+  // All commits since that tree are missing, and nothing after them is left.
+  expect(to.segment).toBe(from.segment)
+  file.data.fill(0, from.segment * SEGMENT + from.at, to.segment * SEGMENT + to.at)
+  const { store } = again(volume, file)
+  endInRecord(file, () => {
+    put(store, newPath(0), VALUE)
+    store.sync()
+  })
+  again(volume, file)
+})

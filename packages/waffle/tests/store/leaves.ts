@@ -91,11 +91,16 @@ export const isAgreed = ({ file }: Volume): boolean => {
   const [newest, older] = readRoots(file)
   return leadsToSame(newest!, older!)
 }
-/** Write a tree, and stop as soon as the newest root record leads there. The older one follows some flushes later. */
-export function writeTree(volume: Volume): void {
+/**
+ * Write a tree, and stop as soon as the newest root record leads there. The older one follows some flushes later. `meanwhile`: when a
+ * part of it is written.
+ */
+export function writeTree(volume: Volume, meanwhile: () => void = () => {}): void {
   const { store, disk } = volume
   const { checkpoints } = disk
   disk.checkpointAt = 0
+  disk.step()
+  meanwhile()
   while (disk.checkpoints === checkpoints) if (!disk.step()) save(store)
   disk.checkpointAt = NEVER
   if (isAgreed(volume)) save(store)
