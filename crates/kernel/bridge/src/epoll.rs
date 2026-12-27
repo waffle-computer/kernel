@@ -3,7 +3,7 @@ use crate::events::make;
 use crate::program::{Span, bad_address};
 use crate::signals::Masked;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
-use crate::waits::{Handled, Tried, Tries};
+use crate::waits::{Handled, Tried, Tries, deadline};
 use crate::{Here, host, once_free, or_negative};
 use abi::layout::{EpollControl, Errno, FileKind, record, step};
 use abi::{Numbered, Reply};
@@ -144,6 +144,6 @@ fn wait_up_to(time: f64, mut make: impl FnMut(u32) -> Reply) -> Here<u32> {
             return Some(Ok(found));
         }
         may_wait = true;
-        tries = Tries::new(Handled::Ends).until(host::now() + time);
+        tries = Tries::new(Handled::Ends).until(deadline(host::now() + time, time));
     }
 }
