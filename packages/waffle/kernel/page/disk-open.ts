@@ -9,7 +9,7 @@ import {
   stopIfCleared,
 } from "../../store/disk/disk-file.ts"
 import { MountOver } from "../../store/disk/disk-loop.ts"
-import { holdVolume, isVolumeTaken } from "../../store/disk/disk-watch.ts"
+import { holdVolume, isVolumeTaken, moveVolumeLine } from "../../store/disk/disk-watch.ts"
 import { SiteSign } from "../../store/disk/site-sign.ts"
 import { answered, type GiveBack } from "../../store/disk/web-locks.ts"
 import { patiently } from "../../store/patience.ts"
@@ -46,7 +46,7 @@ export interface VolumeLock {
 }
 /**
  * The browser answers questions about locks in their order. So nobody else has the lock, or this comes first. It asks twice because
- * whoever has got the lock asks once more, see `holdVolume`.
+ * whoever has got the lock asks once more, see `holdVolume`. The second time also helps those who have waited longer.
  */
 export const lockOf = (
   name: string,
@@ -54,7 +54,7 @@ export const lockOf = (
 ): VolumeLock => ({
   take: (late, unwanted) => holdVolume(name, unwanted, locks, late),
   isTaken: () => isVolumeTaken(name, locks),
-  answered: () => answered(locks).then(() => answered(locks)),
+  answered: () => answered(locks).then(() => moveVolumeLine(name, locks)),
 })
 
 /** Waits for the volume as long as `patience` says, or until nobody wants it any more. */

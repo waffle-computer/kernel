@@ -9,6 +9,7 @@ import {
 import {
   freeVolume,
   hasVolumeOwner,
+  holdStopped,
   holdVolume,
   isVolumeTaken,
   lifeLock,
@@ -16,6 +17,7 @@ import {
 } from "../../../store/disk/disk-watch.ts"
 import { holdLock, whenReleased } from "../../../store/disk/web-locks.ts"
 import { HeldTasks } from "../../fixtures/held-tasks.ts"
+import { keepForGoingBack } from "../../fixtures/kept-pages.ts"
 
 const VOLUME = "one"
 const LOCK = `volume:${VOLUME}`
@@ -448,98 +450,64 @@ test("a page that waits again behind the same disk Worker doesn't ask who has wh
   await waiting
   expect([locks.queries, locks.entries("page")]).toEqual([1, 0])
 })
-/**
- * Chromium ends a page that it keeps for going back once somebody asks for a lock that it has. Nobody has that lock then. But if somebody
- * waits for it already, the line stands still until one in it gives up.
- */
-function keepForGoingBack(locks: FakeLocks, client: string): void {
-  const { request } = locks
-  let moveOn = (): void => {}
-  const standStill = (name: string): void => {
-    const { promise, resolve } = Promise.withResolvers<void>()
-    moveOn = resolve
-    void locks.as("nobody", () => request.call(locks, name, { steal: true }, () => promise))
-  }
-  locks.request = (name, options, use) => {
-    if (locks.holder(name) === client) {
-      if (locks.queued(name).length > 0) standStill(name)
-      locks.exit(client)
-    }
-    const answer = request.call(locks, name, options, use)
-    if (typeof options !== "function")
-      options.signal?.addEventListener("abort", () => moveOn(), { once: true })
-    return answer
-  }
+type Wait = (locks: FakeLocks, signal?: AbortSignal) => Promise<unknown>
+const WAITERS: readonly { readonly who: string; readonly wait: Wait }[] = [
+  {
+    who: "a page in line",
+    wait: (locks, signal = new AbortController().signal) =>
+      new VolumeLine(VOLUME, locks.manager("next"), ASK_AGAIN_MS).whenLeft(LIFE, signal),
+  },
+  {
+    who: "a disk Worker in line",
+    wait: (locks, signal) =>
+      holdVolume(VOLUME, signal, locks.manager("next"), undefined, ASK_AGAIN_MS),
+  },
+]
+/** The volume's owner is a page with the disk Worker "disk". */
+async function siteWithOwner(): Promise<FakeLocks> {
+  const locks = await siteWithDisk()
+  await holdVolume(VOLUME, undefined, locks.manager("disk"))
+  return locks
 }
-test("a page in line gets the volume of a leader that the browser keeps for going back, and asks nobody any more after that", async () => {
-  const locks = await siteWithDisk()
-  await holdVolume(VOLUME, undefined, locks.manager("disk"))
-  const line = new VolumeLine(VOLUME, locks.manager("page"), ASK_AGAIN_MS)
-  const waiting = line.whenLeft(LIFE, new AbortController().signal)
-  await settled()
-  // One that lives keeps its volume, however often it is asked for.
-  await Bun.sleep(3 * ASK_AGAIN_MS)
-  expect([locks.holder(LOCK), locks.entries("page")]).toEqual(["disk", WAITS])
-  keepForGoingBack(locks, "disk")
-  await waiting
-  expect([locks.held(LOCK), locks.entries("page")]).toEqual([false, 0])
+const asksNoMore = async (locks: FakeLocks): Promise<void> => {
   const asked = locks.requested.length
   await Bun.sleep(3 * ASK_AGAIN_MS)
   expect(locks.requested.length).toBe(asked)
-})
-test("a disk Worker in line gets the volume of an owner that the browser keeps for going back, and asks nobody any more after that", async () => {
-  const locks = await siteWithDisk()
-  await holdVolume(VOLUME, undefined, locks.manager("disk"))
-  const next = holdVolume(VOLUME, undefined, locks.manager("next"), undefined, ASK_AGAIN_MS)
-  await locks.whenQueued(LOCK)
-  // One that lives keeps its volume, however often it is asked for.
-  await Bun.sleep(3 * ASK_AGAIN_MS)
-  expect([locks.holder(LOCK), locks.queued(LOCK).length]).toEqual(["disk", 1])
-  keepForGoingBack(locks, "disk")
-  const giveBack = await next
-  expect(locks.holder(LOCK)).toBe("next")
-  const asked = locks.requested.length
-  await Bun.sleep(3 * ASK_AGAIN_MS)
-  expect(locks.requested.length).toBe(asked)
-  await giveBack()
-  expect(locks.heldNames()).toEqual([])
-})
-test("a disk Worker in line gets the volume also when somebody else's look has ended the kept page", async () => {
-  const locks = await siteWithDisk()
-  await holdVolume(VOLUME, undefined, locks.manager("disk"))
-  const next = holdVolume(VOLUME, undefined, locks.manager("next"), undefined, ASK_AGAIN_MS)
-  await locks.whenQueued(LOCK)
-  keepForGoingBack(locks, "disk")
-  expect(await isVolumeTaken(VOLUME, locks.manager("other"))).toBe(true)
-  expect([locks.entries("disk"), locks.holder(LOCK)]).toEqual([0, "nobody"])
-  await next
-  expect(locks.holder(LOCK)).toBe("next")
-})
-test("a disk Worker that gives up its place in line asks nobody any more", async () => {
-  const locks = await siteWithDisk()
-  await holdVolume(VOLUME, undefined, locks.manager("disk"))
+}
+test.each(WAITERS)(
+  "$who ends no kept page that is still saving, gets the volume of one that was stopped with it, and asks no more after that",
+  async ({ wait }) => {
+    const locks = await siteWithOwner()
+    const waiting = wait(locks)
+    await settled()
+    keepForGoingBack(locks, ["owner", "disk"])
+    await Bun.sleep(3 * ASK_AGAIN_MS)
+    expect(locks.holder(LOCK)).toBe("disk")
+    holdStopped(VOLUME, locks.manager("owner"))
+    await waiting
+    expect([locks.entries("owner"), locks.entries("disk")]).toEqual([0, 0])
+    await asksNoMore(locks)
+  },
+)
+test.each(WAITERS)("$who asks no more once it gives up", async ({ wait }) => {
+  const locks = await siteWithOwner()
   const over = new AbortController()
-  const next = holdVolume(VOLUME, over.signal, locks.manager("next"), undefined, ASK_AGAIN_MS)
-  await locks.whenQueued(LOCK)
+  const waiting = wait(locks, over.signal)
   await Bun.sleep(3 * ASK_AGAIN_MS)
   over.abort(new Error("no longer wanted"))
-  await expect(next).rejects.toThrow("no longer wanted")
-  const asked = locks.requested.length
-  await Bun.sleep(3 * ASK_AGAIN_MS)
-  expect([locks.requested.length, locks.entries("next")]).toEqual([asked, 0])
+  await expect(waiting).rejects.toThrow("no longer wanted")
+  await asksNoMore(locks)
+  expect(locks.entries("next")).toBe(0)
 })
-test("a page that gives up its place in line asks nobody any more", async () => {
-  const locks = await siteWithDisk()
-  await holdVolume(VOLUME, undefined, locks.manager("disk"))
-  const line = new VolumeLine(VOLUME, locks.manager("page"), ASK_AGAIN_MS)
-  const over = new AbortController()
-  const waiting = line.whenLeft(LIFE, over.signal)
-  await Bun.sleep(3 * ASK_AGAIN_MS)
-  over.abort(new Error("nobody looks at the page"))
-  await expect(waiting).rejects.toThrow("nobody looks at the page")
-  const asked = locks.requested.length
-  await Bun.sleep(3 * ASK_AGAIN_MS)
-  expect(locks.requested.length).toBe(asked)
+test("a page that goes on says no more that it was stopped, also when the browser's answer comes only then", async () => {
+  const tasks = new HeldTasks()
+  const locks = new FakeLocks(tasks)
+  const goOn = holdStopped(VOLUME, locks.manager("owner"))
+  expect([locks.heldNames(), tasks.clients]).toEqual([[`stopped:${VOLUME}`], ["owner"]])
+  goOn()
+  tasks.run("owner")
+  await settled()
+  expect(locks.heldNames()).toEqual([])
 })
 test("the wait for a leader isn't a wait for the one before it", async () => {
   const locks = await siteWithDisk()

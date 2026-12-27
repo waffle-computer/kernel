@@ -19,6 +19,10 @@ const COUNT = "wc -l </work/ticks"
 const STOPS = 6
 /** So long lies between two writes of a save. Half of it after the tab was told of one save, the next one has begun and isn't done. */
 const REST_MS = 300
+/** After each write of a last save, which then takes a few times as long. */
+const LEAVING_REST_MS = 60
+/** Another tab asks so often whether the leader was stopped, so it does that many times during such a save. */
+const ASKING_MS = 3
 type State = "frozen" | "active"
 
 /** Chromium does this to a tab in the background. It hides the page for it, and nothing shows it again. */
@@ -134,5 +138,27 @@ export const STOPPED_CASES: readonly TabsCase[] = [
     only: Engine.Chromium,
     isPlain: true,
     work: leftWhileItWrites(true),
+  },
+  {
+    name: "a tab that is left for another site does its last save, although others ask all the time whether it was stopped",
+    only: Engine.Chromium,
+    isPlain: true,
+    async work(bench) {
+      const a = await bench.bare("a")
+      await a.call("leavesSlowly", LEAVING_REST_MS, STATE_MS)
+      await a.call("join", bench.volume, true)
+      await a.until("leader")
+      await a.sh("echo first >/work/file; sync")
+      const b = await bench.open("b")
+      await b.until("follower")
+      await b.call("keepsAsking", bench.volume, ASKING_MS)
+      await a.sh("echo last >>/work/file")
+      // For another site, Chromium already counts the page as kept when that one hears that it is left.
+      const elsewhere = new URL(bench.site.url)
+      elsewhere.hostname = "localhost"
+      await navigateTestPage(a.page, elsewhere.href)
+      await b.until("leader")
+      return unlike([await b.sh("cat /work/file"), (await b.seen()).heard], ["first\nlast\n", []])
+    },
   },
 ]

@@ -5,7 +5,6 @@ import { doubtFile } from "./disk-hold.ts"
 import { openSign, readSign, type Sign, SITE_SIGN, youthLeft } from "./site-sign.ts"
 import {
   answered,
-  askAgain,
   type GiveBack,
   haveSameHolder,
   holdLock,
@@ -13,6 +12,7 @@ import {
   isTaken,
   type Locks,
   locksBeside,
+  moveLine,
   pause,
   whenOneReleased,
   whenReleased,
@@ -44,11 +44,36 @@ const LOOK_COUNTS_MS = 500
 const TAKING_MS = 1000
 /** A page gives back within milliseconds what it has taken, unless the browser has stopped it. */
 const STOPPED_MS = 500
-/** Whoever waits for a volume asks for its lock once more after so long, see `askAgain`. */
-const ASK_AGAIN_MS = 3000
 type AllLocks = Pick<LockManager, "query" | "request">
 const eitherOf = (own: AbortSignal, given: AbortSignal | undefined): AbortSignal =>
   given ? AbortSignal.any([own, given]) : own
+/**
+ * A page has this while the browser has stopped it, and its disk Worker in the middle of something, so that the volume can't be given back.
+ */
+const stoppedLock = (volume: string): string => `stopped:${volume}`
+/** So often somebody who waits for a volume asks for that lock. */
+const ASK_AGAIN_MS = 3000
+/**
+ * For a page that is about to be stopped with its volume. Chromium keeps such a page for a person who goes back, and nobody else gets the
+ * volume meanwhile. But it ends the page as soon as somebody asks for a lock that it has. Whoever waits asks for this one, and so a page
+ * that hasn't done its last save yet is safe from that. Gives back what the page calls when it goes on.
+ */
+export function holdStopped(volume: string, locks: Locks): () => void {
+  const { promise, resolve } = Promise.withResolvers<void>()
+  // Shared, because Chromium forgets those who wait for a lock when it ends the page that has it, see `moveLine`.
+  locks.request(stoppedLock(volume), { mode: "shared" }, () => promise).catch(() => undefined)
+  return resolve
+}
+/** Gives back what ends the asking. When the browser refuses a request, the next one comes soon enough. */
+function askForStopped(volume: string, locks: Locks, ms: number): () => void {
+  const ask = (): Promise<void> =>
+    locks.request(stoppedLock(volume), { ifAvailable: true }, () => undefined)
+  const asking = setInterval(() => void ask().catch(() => undefined), ms)
+  return () => clearInterval(asking)
+}
+/** For a disk Worker that has just got in line for a volume, see `moveLine`. */
+export const moveVolumeLine = (volume: string, locks: Locks): Promise<void> =>
+  moveLine(locks, volumeLock(volume))
 /**
  * Whoever has a volume's file open holds this. It keeps a second owner out. Only disk Workers may wait for it. The browser gives a
  * lock also to a page that has no time for a while, and then nobody else could have the volume.
@@ -65,7 +90,7 @@ export async function holdVolume(
   late?: AbortSignal,
   askAgainMs = ASK_AGAIN_MS,
 ): Promise<GiveBack> {
-  const stopAsking = askAgain(locks, () => volumeLock(volume), askAgainMs)
+  const stopAsking = askForStopped(volume, locks, askAgainMs)
   try {
     for (;;) {
       const giveBack = await holdUnlessTaken(volume, unwanted, locks, late)
@@ -164,7 +189,7 @@ export class VolumeLine {
     private readonly askAgainMs = ASK_AGAIN_MS,
   ) {}
   async whenLeft(life: string, signal: AbortSignal): Promise<void> {
-    const stopAsking = askAgain(this.locks, () => this.turn?.name, this.askAgainMs)
+    const stopAsking = askForStopped(this.volume, this.locks, this.askAgainMs)
     try {
       await this.whenNotWith(life, signal)
     } finally {

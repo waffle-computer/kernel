@@ -11,6 +11,7 @@ import type {
   WorkspacePresence,
 } from "../../../../../kernel/page/types/tabs.ts"
 import type { Runtime } from "../../../../../runtime.ts"
+import { VolumeLine } from "../../../../../store/disk/disk-watch.ts"
 import { codeOf, sh } from "../life/in-page.ts"
 import {
   hangingDisk,
@@ -28,6 +29,8 @@ class Look implements PageView {
   private isAway = false
   private readonly page = pageView()!
   private readonly listeners = new Set<(sight: Sight) => void>()
+  readonly locks = navigator.locks
+  readonly lastSaveMs = lastSaveMs
 
   isHidden = (): boolean => this.isAway || this.page.isHidden()
   isStoppedWhenHidden = (): boolean => true
@@ -64,6 +67,7 @@ const wordOf = ({ role, wait }: WorkspacePresence["state"]): string =>
 const START_MS = 45_000
 
 let look: Look | undefined
+let lastSaveMs: number | undefined
 let disk: (() => Worker) | undefined
 let presence: WorkspacePresence | undefined
 let runtime: Runtime | undefined
@@ -131,6 +135,16 @@ const inPage = {
   /** Before it joins: when it leads, its disk Worker rests for so long after each write. */
   savesSlowly(restMs: number): void {
     disk = () => restingDisk(restMs)
+  },
+  /** The same, and when it is left it waits up to `limitMs` for its last save. Only for a tab that joins as a phone. */
+  leavesSlowly(restMs: number, limitMs: number): void {
+    disk = () => restingDisk(restMs)
+    lastSaveMs = limitMs
+  },
+  /** Beside its own wait, this tab waits once more for the leader, and asks after each `ms` whether that one was stopped. */
+  async keepsAsking(volume: string, ms: number): Promise<void> {
+    const { life } = (await inPage.whoLeads(volume)) as { readonly life: string }
+    void new VolumeLine(volume, navigator.locks, ms).whenLeft(life, new AbortController().signal)
   },
   /** Before it joins: when it leads, its disk Worker never comes back from what `changeAndHang` has it write. */
   hangsLater(): void {
