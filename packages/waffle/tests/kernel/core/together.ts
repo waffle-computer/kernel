@@ -424,6 +424,8 @@ export interface Neighbour {
 export class Side {
   readonly workers: readonly World[]
   readonly runners = new Map<number, Runner>()
+  /** A child can be collected after its runner is gone, even by a different parent. */
+  private readonly users = new Map<number, number>()
   /** Programs that wait, and what lets them go on. */
   readonly waiting = new Map<number, () => void>()
   readonly woken = new Set<number>()
@@ -549,6 +551,7 @@ export class Side {
       runner.handled.push(signal)
       return signal % 2 === 1 ? 1 | 2 : 1
     }
+    if (!kernel.core) this.users.set(task.pid, kernel.proc(task.home, P.Uid))
     this.runners.set(task.slot, runner)
     return runner
   }
@@ -583,6 +586,15 @@ export class Side {
       .map(({ task }) => task.slot)
       .toSorted((a, b) => a - b)
   }
+  /** TypeScript always writes zero for si_uid. Compare Rust with the user recorded when the child started. */
+  private correctWait(memory: WebAssembly.Memory, out: number): void {
+    const info = new DataView(memory.buffer, out)
+    const pid = info.getInt32(0, true)
+    if (pid === 0) return
+    const uid = this.users.get(pid)
+    if (uid === undefined) return void this.wrong.push(`wait reported unknown child ${pid}`)
+    info.setInt32(12, uid, true)
+  }
   /** Make a call, up to where it waits. */
   async call(slot: number, name: Name, args: readonly number[]): Promise<void> {
     const runner = this.runners.get(slot)!
@@ -616,6 +628,7 @@ export class Side {
         const { files } = runner.worker
         const { memory } = runner.place
         if (!kernel.core) correctBlocks(files, memory!, IMPORTS[name][1], own, result)
+        if (!kernel.core && name === "wait" && result === 0) this.correctWait(memory!, own[3]!)
         over(String(result))
       },
       (error) => {

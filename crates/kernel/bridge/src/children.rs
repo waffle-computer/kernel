@@ -79,9 +79,6 @@ fn wait(kind: i32, id: i32, options: i32, out: u32) -> Here<u32> {
     const INFO_BYTES: u32 = 20;
     const LONG_INFO_BYTES: u32 = 32;
     turns(0);
-    let Some(how) = asked(options) else {
-        return Some(Err(Errno::EINVAL.into()));
-    };
     let has_usage = options & wait_option::WUSAGE != 0;
     let info_bytes = if has_usage {
         LONG_INFO_BYTES
@@ -90,6 +87,9 @@ fn wait(kind: i32, id: i32, options: i32, out: u32) -> Here<u32> {
     };
     let Some(out) = Span::of(out, info_bytes) else {
         return bad_address();
+    };
+    let Some(how) = asked(options) else {
+        return Some(Err(Errno::EINVAL.into()));
     };
     let tries = Tries::new(Handled::Restarts).for_child();
     let (mut status, mut uid, mut time) = (0, 0, 0);
