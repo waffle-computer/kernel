@@ -470,11 +470,20 @@ class DiskLoop {
     for (;;) {
       const wake = Atomics.load(w, Head.DISK_WAKE)
       if (!this.isGivenUp) return
+      this.answerForGood()
       this.listenForChange()
       // Firefox finishes a clear only when each Worker that has used the site's folder has answered it, with or without an open file.
       if (isInDoubt(w)) await this.askSign()
       else await this.restInReach(wake, Infinity)
     }
+  }
+  /** A store that has failed saves nothing any more. Who asks hears that now, and not only when somebody looks at the page again. */
+  private answerForGood(): void {
+    const { w, disk } = this.job
+    const want = Atomics.load(w, Head.SYNC_WANT)
+    if (Atomics.load(w, Head.FAILED) === Flag.DOWN || want === Atomics.load(w, Head.SYNC_DONE))
+      return
+    disk.answer(want)
   }
   /** The first change from here on wakes this Worker, because somebody has to hear of it. No later one does. */
   private listenForChange(): void {
