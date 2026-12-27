@@ -46,10 +46,9 @@ const freesTheLockAndTellsNobody = fault(
 )
 /**
  * `find` is a `let`, or other whole statements, or an expression that can stand in parentheses, and `replace` is what stands
- * there instead. One module has all of them, and is told with its start which one counts. Only `faultsInTypeScript` are not in it, and
- * those in `typescript-faults.ts`.
- * The same fault in the TypeScript core has the same name. There are more of those, and each of the others has its reason. None is
- * missing because nothing found it.
+ * there instead. One module has all of them, and is told with its start which one counts. Not in it are `faultsInTypeScript`,
+ * `terminalFaultsInCalls` and those in `typescript-faults.ts`. The same fault in the TypeScript core has the same name. There are more
+ * of those, and each of the others has its reason. None is missing because nothing found it.
  *
  * With both cores the same code in TypeScript waits for the lock, steps aside, asks whether a Worker has to stop, gives up a system,
  * and sees to what the disk Worker has left. That is most of `lock/turns/faults.ts`, and in `lock/lives/faults.ts`:

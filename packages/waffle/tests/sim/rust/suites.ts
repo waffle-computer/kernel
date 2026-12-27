@@ -24,6 +24,7 @@ import { kernelInRust } from "./build.ts"
 import { diskSuitesInRust } from "./disk-suites.ts"
 import { faultsInTypeScript, RUST_CHANGES, RustFaults } from "./planted.ts"
 import { SUFFIX } from "./suffix.ts"
+import { terminalFaultsInCalls } from "./terminal-faults.ts"
 import { InTypeScript } from "./typescript-faults.ts"
 
 /** With the same rules and program. Only the core is another one, and the faults are planted there. */
@@ -53,7 +54,10 @@ const pipeInRust: typeof pipe = {
 const epollInRust = inRust(epoll, RustFaults.EPOLL)
 const fileLocksInRust = inRust(fileLocks, RustFaults.FILE_LOCKS)
 const keptFilesInRust = inRust(keptFiles, RustFaults.KEPT_FILES)
-export const terminalInRust = inRust(terminal, RustFaults.TERMINAL.concat(InTypeScript.TERMINAL))
+export const terminalInRust = inRust(
+  terminal,
+  RustFaults.TERMINAL.concat(InTypeScript.TERMINAL, terminalFaultsInCalls),
+)
 export const partSuitesInRust: readonly AnySuite[] = [
   maskInRust,
   fastCallsInRust,
