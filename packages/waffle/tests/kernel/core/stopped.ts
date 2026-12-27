@@ -466,6 +466,25 @@ const single: Readonly<Record<string, Stop>> = {
     },
     call: (h) => waits(() => write(h, 1, 100)),
   },
+  "long write in a thread that waits for room": {
+    prepare: (h) => {
+      pipe(h)
+      write(h, 1, BLOCK_BYTES)
+      thread(h, true)
+    },
+    call: (h) => waits(() => write(h, 1, 20_000)),
+  },
+  "long write into a pipe with a block, for somebody who waits": {
+    prepare: (h) => {
+      pipe(h)
+      write(h, 1, BLOCK_BYTES)
+      read(h, 0, BLOCK_BYTES)
+      going(h, () => waits(() => read(h, 0, 100)), child(h))
+    },
+    call: (h) => write(h, 1, 20_000),
+    several: true,
+    wakes: true,
+  },
   "read in a thread that has to wait": {
     prepare: (h) => {
       pipe(h)
@@ -2201,6 +2220,7 @@ async function tryEnd(
 /** TypeScript keeps the open file of a thread's call in a change of its own, before the one that moves it or puts the thread on the list. */
 const KEEPS_FIRST = [
   "write in a thread that has to wait",
+  "long write in a thread that waits for room",
   "read in a thread that has to wait",
   "read in a thread that waits for the disk",
   "read of a timer that has to wait",

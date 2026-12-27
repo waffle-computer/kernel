@@ -77,6 +77,11 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "say that a connection is made, for somebody who waits",
     "say that a connection can't be made, for somebody who waits",
   ],
+  take_block: ["write of several steps in a thread", "long write in a thread that waits for room"],
+  finish_write: [
+    "write of several steps in a thread",
+    "long write into a pipe with a block, for somebody who waits",
+  ],
   finish_read: [
     "a long read of the page, for somebody who waits for room",
     "read of several steps in a thread",
@@ -218,6 +223,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   let_go: [
     "read of several steps in a thread",
     "write of several steps in a thread",
+    "long write in a thread that waits for room",
     "a handler ends a wait for bytes",
     "a handler ends an open of a FIFO that waits",
     "let go of the two files of a call",
