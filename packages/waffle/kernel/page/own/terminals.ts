@@ -42,14 +42,15 @@ const PIECE_BYTES = 32_768
 const NO_KEYS: Input = { isEmpty: true, pour: () => false }
 
 export class PageTerminals {
-  private readonly terminals: Terminals
+  private get terminals(): Terminals {
+    return addedTo(this.owner.kernel).terminals
+  }
   private readonly inRust: TerminalsInRust | undefined
   private readonly screens: Screens
 
   constructor(private readonly owner: Owner) {
-    const { core, kernel, notices } = owner
-    this.terminals = addedTo(kernel).terminals
-    this.inRust = core?.terminalsOf(this.terminals)
+    const { core, notices } = owner
+    this.inRust = core?.terminals
     this.screens = new Screens(this.inRust ?? this.terminals, notices)
   }
   /** One for a person, who types `input`. */
@@ -65,7 +66,7 @@ export class PageTerminals {
   }
   private makeOne({ rows, cols }: Size, isUnseen: boolean): Promise<number> {
     return this.make(
-      () => this.inRust?.make(rows, cols, USER, isUnseen),
+      (rust) => rust.make(rows, cols, USER, isUnseen),
       () => this.terminals.createForPage(rows, cols, USER, isUnseen),
     )
   }
@@ -76,11 +77,9 @@ export class PageTerminals {
   programSide({ terminal }: Screen, mustGoOn = (): void => {}): Promise<number> {
     const { slot } = this.owner
     return this.make(
-      () => {
-        mustGoOn()
-        return this.inRust?.open(slot, terminal)
-      },
+      (rust) => rust.open(slot, terminal),
       () => this.terminals.open(slot, terminal, READ_AND_WRITE, FD_CLOEXEC, false),
+      mustGoOn,
     )
   }
   /**
@@ -107,12 +106,12 @@ export class PageTerminals {
   }
   /** Calls `leave` once the first piece is taken, in the same step. */
   private takeRest(terminal: number, pieces: Uint8Array<ArrayBuffer>[], leave: () => void): void {
-    const { inRust, owner, terminals } = this
-    if (inRust?.drain(owner.slot, terminal, pieces, leave)) return
+    const { inRust, owner } = this
+    if (inRust) return inRust.drain(owner.slot, terminal, pieces, leave)
     owner.kernel.update(() => {
       leave()
       pieces.push(...this.rest(terminal))
-      terminals.hangUp(terminal)
+      this.terminals.hangUp(terminal)
     })
   }
   private rest(terminal: number): Uint8Array<ArrayBuffer>[] {
@@ -123,13 +122,16 @@ export class PageTerminals {
       pieces.push(piece.slice(0, count))
     return pieces
   }
-  /** `inRust` answers nothing when it is for TypeScript. */
   private async make(
-    inRust: () => number | undefined,
+    inRust: (rust: TerminalsInRust) => number,
     inTypeScript: () => number,
+    mustGoOn?: () => void,
   ): Promise<number> {
     const { call, kernel } = this.owner
-    const made = await call(() => inRust() ?? kernel.update(inTypeScript))
+    const made = await call(() => {
+      mustGoOn?.()
+      return this.inRust ? inRust(this.inRust) : kernel.update(inTypeScript)
+    })
     if (made < 0) throw new KernelError(-made, "no terminal")
     return made
   }
