@@ -43,8 +43,6 @@ mod slow {
         pub safe fn sigsuspend(mask: u32, bytes: u32) -> i32;
         #[link_name = "runtime_proc.sigtimedwait"]
         pub safe fn sigtimedwait(set: u32, signal: u32, info: u32, time: u32) -> i32;
-        #[link_name = "runtime_proc.claim_signal"]
-        pub safe fn claim_signal(info: u32) -> i32;
         #[link_name = "runtime_proc.signal"]
         pub safe fn signal(signal: i32, mode: i32) -> i32;
     }
@@ -300,32 +298,29 @@ fn take(set: u32, signal: u32, info: u32, time: u32) -> Here<u32> {
 /// before it returns.
 #[unsafe(export_name = "runtime_proc.claim_signal")]
 pub extern "C" fn claim_signal(info: u32) -> Done {
-    let claimed = claim(info);
-    if claimed.is_some() {
-        taken(Call::ClaimSignal);
-    } else {
-        missed(Call::ClaimSignal, 0, 0);
-    }
-    returns_quietly(claimed.unwrap_or_else(|| slow::claim_signal(info)))
-}
-#[inline(always)]
-fn claim(info: u32) -> Option<i32> {
     mask_turns();
-    let info = Span::of(info, INFO_BYTES)?;
+    taken(Call::ClaimSignal);
+    let Some(info) = Span::of(info, INFO_BYTES) else {
+        return returns_quietly(-(Errno::EFAULT as i32));
+    };
     loop {
         let (reply, pid, status) = registers::take_signal(0, step::HANDLES);
         match reply.result() {
             // None is due.
-            Ok(0) => return Some(0),
+            Ok(0) => return returns_quietly(0),
             Ok(taken) => {
                 let taken = taken - 1;
                 tell(info, taken, (pid, status));
                 let signal = taken & claimed::SIGNAL;
                 host::handles(signal as i32);
-                return Some(from_tables(signal));
+                return returns_quietly(from_tables(signal));
             }
             Err(StopOf::Refused(RefusalOf::Busy)) => host::wait_for_lock(),
-            Err(_) => return None,
+            Err(StopOf::Refused(RefusalOf::Errno(failure))) => {
+                return returns_quietly(-failure.number());
+            }
+            // HANDLES never parks or asks the host for data, even when no signal is due.
+            Err(_) => core::arch::wasm32::unreachable(),
         }
     }
 }

@@ -1389,6 +1389,8 @@ const cases: Readonly<Record<string, Case>> = {
     kernel.end(child.slot, EXITED_WITH_3)
     kill(h, task.pid, Signal.INT)
     for (const signal of [Signal.INT, LIBC_CANCEL]) threadKill(h, 1, signal)
+    const partial = program.bytes.length - 1
+    f.equal("a partial record leaves the signal pending", program.claimSignal(partial), -Errno.FAULT)
     const own = [FROM_THREAD, task.pid, 0]
     takes("the thread's own cancel", [LIBC_CANCEL, ...own])
     const isAsked = world.calls.handling(task)
@@ -1403,8 +1405,8 @@ const cases: Readonly<Record<string, Case>> = {
     takes("nothing any more", nothing)
     f.equal("what it has taken at last", kernel.proc(task.slot, P.Taken), 0)
     f.isWhole(h)
-    isInRust(f, h, CLAIM)
     f.equal("a bad address", program.claimSignal(program.bytes.length), -Errno.FAULT)
+    isInRust(f, h, CLAIM)
   },
   "a handler for another signal ends a wait for one"(f) {
     const h = new Hand(false)
