@@ -5,9 +5,16 @@ import type { RustCore } from "../../../core.ts"
 import { AREA, LEFT, OUTSIDE_FACTS } from "../../../core/area.ts"
 import { Answer, GoesOn } from "../../../core/shared-numbers.ts"
 import { areaOf } from "../../../core/tables.ts"
-import { Arrived, type Core, type Held, type Reserved, type Wanted, type Where } from "../core.ts"
+import {
+  Arrived,
+  type Core,
+  type Held,
+  MOST_LINKS,
+  type Reserved,
+  type Wanted,
+  type Where,
+} from "../core.ts"
 import type { Left } from "../paths.ts"
-import { MOST_LINKS } from "../walk.ts"
 
 type Place = Pick<Where, "slot" | "directory">
 

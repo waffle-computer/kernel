@@ -4,10 +4,10 @@
  */
 import { ELOOP, ENOENT } from "../../abi/wire.ts"
 import { NO_TICKET } from "../../core/shared-numbers.ts"
-import { Arrived, type Core, type Where } from "./core.ts"
+import { Arrived, type Core, MOST_LINKS, type Where } from "./core.ts"
 import type { Mounted, OpenFiles } from "./open-files.ts"
 import { type Caller, May } from "./rights.ts"
-import { type Entry, MOST_LINKS, Walk } from "./walk.ts"
+import { type Entry, Walk } from "./walk.ts"
 
 /** What a path has led to. It is open only as long as the call that asked for it runs. */
 export interface Found extends Where {

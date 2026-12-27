@@ -6,6 +6,9 @@ import { FdFlag, Access, FT_DIR } from "../../abi/wire.ts"
 import { FILE_ACCESS, FILE_PATH_ONLY } from "../../core.ts"
 import type { Caller } from "./rights.ts"
 
+/** So many links of one path are followed, whether they are in the folder or in the kernel's own files. */
+export const MOST_LINKS = 40
+
 /** Who makes a call in the folder, and what the kernel has in its place. */
 export interface Where {
   /** The process or thread that makes the call. */
