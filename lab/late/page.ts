@@ -2,6 +2,7 @@
 import { auditStore } from "./audit-store.ts"
 import type { Result } from "../combined/driver.ts"
 import { pageCore } from "../../packages/waffle/tests/kernel/hosts/page-core.ts"
+import { whereabouts } from "../../packages/waffle/tests/kernel/who-waits.ts"
 import { GUEST_NAMES } from "../combined/guest-names.ts"
 import { System, type SystemOptions } from "../combined/page.ts"
 import { SystemImage } from "../../packages/waffle/kernel/late/system-image.ts"
@@ -40,7 +41,7 @@ function tellWhoWaits(pending: Pending): void {
 }
 async function whereItHangs(running: System): Promise<string[]> {
   const told = await Promise.race([running.call<string>("describe", []), new Promise<string>((resolve) => setTimeout(() => resolve("the Worker does not answer"), 1000))])
-  return [`hangs: ${told}`, running.whereabouts()]
+  return [`hangs: ${told}`, whereabouts(running)]
 }
 
 /** The names of the cases that went wrong, and how. */

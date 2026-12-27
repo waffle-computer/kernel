@@ -12,7 +12,7 @@ import type {
 } from "../../../../../kernel/page/types/tabs.ts"
 import type { Runtime } from "../../../../../runtime.ts"
 import { codeOf, sh } from "../life/in-page.ts"
-import { inVolume, leftBy, until } from "../life/tools.ts"
+import { inVolume, leftBy, restingDisk, until } from "../life/tools.ts"
 import { terminalsIn } from "./terminals/in-page.ts"
 
 /** This page, and somebody who looks away from it when a test says so. No script can really hide a page. */
@@ -54,6 +54,7 @@ const wordOf = ({ role, wait }: WorkspacePresence["state"]): string =>
 const START_MS = 45_000
 
 let look: Look | undefined
+let disk: (() => Worker) | undefined
 let presence: WorkspacePresence | undefined
 let runtime: Runtime | undefined
 let starts = 0
@@ -67,6 +68,7 @@ const startIn =
     const options = inVolume(volume, {
       workspaceOwnership: { onBusy: "wait", signal },
       onStartupStage,
+      workers: { disk },
     })
     const made = view ? createRuntime(options, undefined, view) : createRuntime(options)
     // An app may do so as soon as it hears of a loss. This tab has to follow the next leader all the same, or say that it can't.
@@ -111,6 +113,10 @@ function standStill(volume: string, limitMs: number): boolean {
 
 const inPage = {
   ...terminalsIn(joined, live),
+  /** Before it joins: when it leads, its disk Worker rests for so long after each write. */
+  savesSlowly(restMs: number): void {
+    disk = () => restingDisk(restMs)
+  },
   /** `isPhone`: the test can hide it, and it then gives its volume to others. */
   join(volume: string, isPhone: boolean): void {
     look = isPhone ? new Look() : undefined

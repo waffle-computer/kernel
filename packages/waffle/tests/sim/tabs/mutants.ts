@@ -420,6 +420,14 @@ export const mutants: readonly SuiteMutant[] = [
     caughtBy: Rule.SAVES_ALL,
   },
   {
+    // A clear came after it had compared the folder. Listed then, the old one breaks the site's files for everybody.
+    name: "lists-the-folder-without-one-more-look",
+    file: storeFile("disk-file.ts"),
+    find: "  await stopIfCleared(found)\n  const path",
+    replace: "  const path",
+    caughtBy: Rule.TELLS_WHY,
+  },
+  {
     name: "tries-on-after-a-clear",
     file: storeFile("disk-file.ts"),
     find: "    await stopIfCleared(sign)\n  }\n}\n",

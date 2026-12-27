@@ -52,7 +52,7 @@ export enum Head {
   DISK_GONE = 42,
   /** The longest the disk Worker has held the lock, in microseconds. */
   LOCK_MAX_US = 43,
-  /** 1 once a flush has failed, or the disk Worker is gone: nothing will be saved any more. */
+  /** Not 0 once a flush has failed, or the disk Worker is gone: nothing will be saved any more. See `Failed` in `store/disk/`. */
   FAILED = 44,
   /** The longest flush, in microseconds. */
   FLUSH_MAX_US = 45,
@@ -82,6 +82,8 @@ export enum Head {
   FILE_DOUBTS = 322,
   /** Directories whose names have come from disk, and have left memory. */
   NAMES_IN = 323, NAMES_OUT = 324,
+  /** 1 from when the browser is about to stop the page and its Workers until it lets them go on. Nothing is written to the volume then. */
+  PAGE_STOPPED = 325,
   /** The time of the last change, two words. The next one is later, even when the clock was put back. Under the lock. */
   LATEST = 326,
   /** The number of the last question that a process asked the page, see `AskField`. */

@@ -321,7 +321,8 @@ test("after a flush that failed on a full volume, nothing more is written, and p
       store.unlink(ROOT_INO, `/f${i}`)
       store.sync()
     }
-    expect([store.w[Head.FAILED], flushes, put(store, "/new", 1)]).toEqual([1, which, -Errno.IO])
+    const hasFailed = store.w[Head.FAILED] !== 0
+    expect([hasFailed, flushes, put(store, "/new", 1)]).toEqual([true, which, -Errno.IO])
   }
 })
 
@@ -680,7 +681,7 @@ test("after a gap, a flush that fails while blocks are held back is the last thi
   }
   put(next.store, "/d", 5)
   expect(next.store.sync()).toBe(-Errno.IO)
-  expect([next.store.w[Head.FAILED], late]).toEqual([1, []])
+  expect([next.store.w[Head.FAILED] !== 0, late]).toEqual([true, []])
 })
 
 /** Full, and the log of one of the last commits is missing. The commits around it gave blocks up. */
