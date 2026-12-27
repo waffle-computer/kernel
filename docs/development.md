@@ -53,7 +53,9 @@ a regression test and remove the replay options.
 `tools/waffle-sim/` runs shipped TypeScript inside one Bun process on a virtual clock. Every page
 and Worker gets its own module state and only the browser globals on `allowlist.ts`. A 64-bit seed
 decides the workload, the order of events, the delays and the faults, so one seed always gives the
-same run.
+same run. A test that calls `testSeeds` plays the first of its seeds once more in another process and
+compares the hashes. When they differ, something of the machine or of the process got into the run,
+such as a path or an address.
 
 The suites in `packages/waffle/tests/sim/disk/` have the file store's volume, which is one file on disk
 (`packages/waffle/store/disk/`):
@@ -155,9 +157,13 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
   The checks know the family from the start and follow the order in which calls give back the lock. They
   check each answer, including each decision to sleep. Every wait has to finish.
   In `families/orders.ts` a child ends between the parent's last look and its sleep, or a Worker ends
-  before each access of `exit` and the page buries it. In another family the parent hears of a stop and
-  continues the child. In one more a process has two threads. A signal comes as the only thread that lets
-  it in blocks it and leaves. If the sender was through before the call began, that thread has to handle
+  before each access of `exit` and the page buries it. In one order a grandchild ends first. Process 1
+  sleeps in a wait for any child and must wake when it inherits the dead grandchild.
+  In another family the parent waits for a stop, sends SIGCONT and waits for the child to continue.
+  After each wait it asks again with `WNOHANG`. It must get an empty answer. With one child and a
+  handler, it also checks for SIGCHLD after each change, before the next can happen.
+  In a process with two threads, a signal comes as the only thread that lets it in blocks it and leaves.
+  If the sender was through before the call began, that thread has to handle
   it first. Otherwise the other thread can still take it when it lets it in. Or that one sleeps until the
   signal comes, as in `sigwait`, and has to be woken when the first one leaves without it. Between them they
   must handle each signal exactly once.
@@ -215,7 +221,8 @@ Some things do not happen in these suites yet:
 - `families`: one thread waits for children. Nobody changes group after the start, replaces a program or
   reuses a process number. The calls go straight to the core. The suite does not run a guest handler or
   check how the guest restarts a call after one. A thread puts its signals off with the two calls that the
-  kernel's host makes for that, but the host itself does not run here. It lets several reports of SIGCHLD run together.
+  kernel's host makes for that, but the host itself does not run here. When several children exit or
+  the parent blocks SIGCHLD, the suite lets several reports become one.
 - `fast-calls`: a copy never takes the place of an open descriptor, and none is marked to close with the next
   `exec`. Nobody closes the last descriptor of a file.
 - `pipe`: at most one process ends in the middle of a call, and none both reads and writes.

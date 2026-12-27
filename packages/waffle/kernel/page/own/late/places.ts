@@ -169,7 +169,11 @@ export class Places {
       ROOT,
       (rust, acts) => rust.open(path, flags, 0, { acts }),
     )
-    if (handle === -StoreErrno.NOENT || handle === -StoreErrno.NOTDIR || handle === -StoreErrno.LOOP)
+    if (
+      handle === -StoreErrno.NOENT ||
+      handle === -StoreErrno.NOTDIR ||
+      handle === -StoreErrno.LOOP
+    )
       return undefined
     return steps.using(must(handle, path), path, async () => {
       let names: string[] = []

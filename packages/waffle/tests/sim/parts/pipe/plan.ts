@@ -41,6 +41,9 @@ export const isTrying = (plan: PipePlan, actor: number): boolean =>
   (actor < readerOf(plan, 0) ? plan.writersTry : plan.readersTry) ?? false
 export const pageOf = (plan: PipePlan): number =>
   plan.pageReads ? borrowerOf(plan) - 1 : undertakerOf(plan)
+/** With several readers, the first one has begun no program. So nobody shows it bytes, and its long reads take several steps. */
+export const hasBegun = (plan: PipePlan, actor: number): boolean =>
+  plan.reads.length === 1 || actor !== readerOf(plan, 0)
 export const actorsOf = (plan: PipePlan): number =>
   processesOf(plan) + Number(plan.ends !== undefined)
 

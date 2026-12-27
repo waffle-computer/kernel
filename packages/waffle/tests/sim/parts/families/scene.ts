@@ -14,6 +14,7 @@ import {
   inGroup,
   INIT,
   News,
+  Orphan,
   PARENT,
   slotOf,
 } from "./plan.ts"
@@ -76,7 +77,7 @@ export function furnish(
     scene.pipe(slot)
     scene.reserve(slot, BLOCK_BYTES)
   }
-  if (plan.orphan) make(extra(plan), slotOf(CHILD))
+  if (plan.orphan !== Orphan.NONE) make(extra(plan), slotOf(CHILD))
   if (plan.news === News.IGNORE) scene.ignores(parent, Signal.CHLD)
   if (plan.news === News.HANDLE || plan.news === News.BLOCK) scene.handles(parent, Signal.CHLD)
   if (plan.news === News.BLOCK) scene.holdsBack(parent, maskOf(Signal.CHLD))
