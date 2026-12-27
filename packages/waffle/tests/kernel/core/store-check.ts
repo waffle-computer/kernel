@@ -4,7 +4,11 @@
  * before it makes a world, and asks for `strayStores` at its end. `saveReached` says which lines it came to, so that `listed.ts`
  * can name those that no test has come to.
  */
-import { MAX_MEMORY_OBJECTS, MEMORY_OBJECT_BASE, MemoryObject } from "../../../kernel/core/regions.ts"
+import {
+  MAX_MEMORY_OBJECTS,
+  MEMORY_OBJECT_BASE,
+  MemoryObject,
+} from "../../../kernel/core/regions.ts"
 import {
   F,
   FILE_BASE,

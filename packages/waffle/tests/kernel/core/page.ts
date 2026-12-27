@@ -939,15 +939,23 @@ const memoryStops: Readonly<Record<string, Stop>> = {
   "create a memfd": { prepare: makeSlot, call: onPage((page) => works(page.makeMemfd())) },
   "add a seal": {
     prepare: withMemfd,
-    call: onPage(({ core, slot }) => core.make(slot, (calls) => (calls as Calls).runtime_fs.fd_add_seals(0, 2))),
+    call: onPage(({ core, slot }) =>
+      core.make(slot, (calls) => (calls as Calls).runtime_fs.fd_add_seals(0, 2)),
+    ),
   },
   "allocate pages of a memfd": {
     prepare: withMemfd,
-    call: onPage(({ core, slot }) => core.make(slot, (calls) => (calls as Calls).wasi_snapshot_preview1.fd_allocate(0, 0n, 32769n))),
+    call: onPage(({ core, slot }) =>
+      core.make(slot, (calls) =>
+        (calls as Calls).wasi_snapshot_preview1.fd_allocate(0, 0n, 32769n),
+      ),
+    ),
   },
   "seal a page descriptor": {
     prepare: withMemfd,
-    call: onPage(({ core, slot }) => core.make(slot, (_, host, process) => host.finishMemfd(process, 0)!)),
+    call: onPage(({ core, slot }) =>
+      core.make(slot, (_, host, process) => host.finishMemfd(process, 0)!),
+    ),
   },
   "close the last memfd": {
     prepare: withMemfd,

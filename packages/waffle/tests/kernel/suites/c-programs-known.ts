@@ -76,7 +76,9 @@ export function knownFor({ engine, kernel }: Plan, name: string): string | undef
   const known = KNOWN[kernel][name]
   if (known !== undefined || kernel === Kernel.Today) return known
   if (name === "linux/libc-memfd-seals")
-    return isInRust() ? "transferring a sealed descriptor needs SCM_RIGHTS" : "`memfd_create` is missing"
+    return isInRust()
+      ? "transferring a sealed descriptor needs SCM_RIGHTS"
+      : "`memfd_create` is missing"
   const inTypeScript = isInRust() ? undefined : IN_TYPESCRIPT[name]
   return inTypeScript ?? (engine === Engine.Bun ? IN_BUN[name] : undefined)
 }

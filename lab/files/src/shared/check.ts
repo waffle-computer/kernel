@@ -12,6 +12,7 @@ import {
   INLINE_NAME_WORDS,
   InodeField as I,
   type Layout,
+  MAX_VOLUMES,
   MountField,
   MountState,
   NAME_LENGTH,
@@ -22,6 +23,7 @@ import {
   PageField as P,
   PageState,
 } from "../../../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
+import { memoryFileNames } from "./memory-file-names.ts"
 import type { SharedDisk } from "./disk.ts"
 import {
   hasOwnRoom,
@@ -218,6 +220,7 @@ function inspect(store: Tables): string[] {
     if (Math.ceil(f[(r + I.SIZE) >> 1]! / (OVERFLOW_WORDS * 4)) * OVERFLOW_WORDS * 4 !== room)
       say(`link ${ino} has room for ${room} bytes`)
   }
+  const memoryNames = memoryFileNames(store, slots, say)
   for (let d = 1; d < w[Head.DENTRY_HIGH]!; d++)
     if (slots.has(d) === freeDentries.has(d))
       say(`dentry slot ${d} ${freeDentries.has(d) ? "used and free" : "lost"}`)
@@ -301,7 +304,7 @@ function inspect(store: Tables): string[] {
     map(w[r + I.INDIRECT]!, (page) => own(page, ino))
     map(w[r + I.DOUBLE]!, (middle) => map(middle, (page) => own(page, ino)))
   }
-  const { inodes, slots: slotsUsed } = countOfMemory(store)
+  const { inodes, slots: slotsUsed } = countOfMemory(store, memoryNames)
   if (w[Head.MEMORY_INODES] !== inodes)
     say(`${w[Head.MEMORY_INODES]} inodes of files in memory counted, there are ${inodes}`)
   if (w[Head.MEMORY_SLOTS] !== slotsUsed)
@@ -311,7 +314,8 @@ function inspect(store: Tables): string[] {
       `${w[mountRow(FIRST_VOLUME) + MountField.MAPS]} maps of files in memory counted, there are ${maps}`,
     )
   // The first row counts the pages of all others, except of those that have their own room.
-  const common = volumesOf(w).filter((volume) => !hasOwnRoom(w, volume))
+  // The anonymous tmpfs has no mount row and contributes only to the common budget.
+  const common = volumesOf(w).filter((volume) => !hasOwnRoom(w, volume)).concat(MAX_VOLUMES)
   used.set(
     FIRST_VOLUME,
     common.reduce((sum, volume) => sum + (used.get(volume) ?? 0), 0),
@@ -380,7 +384,7 @@ function heldPages(w: Int32Array, at: Layout, say: (what: string) => void): Read
 }
 
 /** The inodes of all volumes in memory, and the slots that their names, links and sources take. */
-function countOfMemory({ w, at }: Tables): { inodes: number; slots: number } {
+function countOfMemory({ w, at }: Tables, memoryNames: number): { inodes: number; slots: number } {
   const isInMemory = (ino: number): boolean => volumeIn(w, at, ino) !== FIRST_VOLUME
   const chainFrom = (first: number): number => {
     let count = 0
@@ -389,7 +393,7 @@ function countOfMemory({ w, at }: Tables): { inodes: number; slots: number } {
     return count
   }
   let inodes = 0
-  let slots = 0
+  let slots = memoryNames
   for (let ino = 1; ino < w[Head.INODE_HIGH]!; ino++) {
     const r = at.inode + ino * I.WORDS
     const type = w[r + I.MODE]! >>> 16

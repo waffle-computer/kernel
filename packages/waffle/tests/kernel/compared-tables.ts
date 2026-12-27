@@ -1,5 +1,5 @@
 /** Compares the tables of two systems, or of one before and after a call. Only numbers: nothing here belongs to a core. */
-import { MAX_MEMORY_OBJECTS, MEMORY_OBJECT_BASE, MemoryObject } from "../../kernel/core/regions.ts"
+import { MAX_MEMORY_OBJECTS, MEMORY_MAP_BASE, MEMORY_OBJECT_BASE, MemoryObject } from "../../kernel/core/regions.ts"
 import {
   COMPUTED,
   DentryField as D,
@@ -574,7 +574,14 @@ export function differences(left: Tables, right: Tables, undone = false): string
       of: "kernel",
       from: features.PROCESS_FILES_OPEN,
       rows: 1,
-      words: PROC_BASE - features.PROCESS_FILES_OPEN,
+      words: MEMORY_OBJECT_BASE - features.PROCESS_FILES_OPEN,
+    },
+    {
+      name: "after the memory objects",
+      of: "kernel",
+      from: MEMORY_MAP_BASE,
+      rows: 1,
+      words: PROC_BASE - MEMORY_MAP_BASE,
     },
     {
       name: "watch on a file",
