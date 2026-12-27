@@ -144,3 +144,21 @@ export {
   TermiosWord,
 } from "../../kernel/core-ts/terminals/kernel/termios.ts"
 export { MAX_SOCKETS, SOCKET_BASE } from "../../kernel/core-ts/terminals/kernel/rows.ts"
+
+/** The small kernels of the tests start synchronously. A real page keeps the start until the lock is free again. */
+import { type Kernel, startLocked } from "../../kernel/core.ts"
+import { StartingInRust } from "../../kernel/core/starting-in-rust.ts"
+
+export function startFor(
+  kernel: Kernel,
+  slot: number,
+  request: Uint8Array,
+  start = startLocked,
+): number {
+  if (!kernel.core) return kernel.update(() => start(kernel, slot, request))
+  const page = { kernel, forNotes: kernel.core }
+  const starting = new StartingInRust(page, slot, request, start !== startLocked)
+  const pid = starting.begin()
+  if (starting.isHalfDone) starting.giveUp()
+  return pid
+}

@@ -17,7 +17,6 @@ import {
   PROC_BASE,
   Signal as KernelSignal,
   startFor,
-  Starting,
   Task,
   W,
   WORKER_BASE,
@@ -206,7 +205,7 @@ const REQUEST: StartRequest = {
 const start = (p: Program, more: Partial<StartRequest> = {}): number =>
   startFor(p.kernel, p.task.slot, packStart({ ...REQUEST, ...more }))
 const startFirstWith = (p: Program, more: Partial<StartRequest> = {}): number =>
-  new Starting(p.kernel, p.task.slot, packStart({ ...REQUEST, ...more }), startFirst).begin()
+  startFor(p.kernel, p.task.slot, packStart({ ...REQUEST, ...more }), startFirst)
 const startsFirst = (p: Program): number => startFirstWith(p)
 /** An app of three processes. Answers its number. */
 function app(p: Program): number {

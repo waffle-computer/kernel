@@ -14,8 +14,9 @@ const OVER = "the page's process is over"
 test("a page's process that is given up in its start waits no more for the lock", async () => {
   const { core, kernel, files, image } = machineOf()
   const holder = new LockKeeper(kernel, HOLDER)
-  const create = kernel.createHost.bind(kernel)
-  const creating = spyOn(kernel, "createHost").mockImplementation((...given) => {
+  const host: Pick<typeof kernel, "createHost"> = core?.ready ?? kernel
+  const create = host.createHost.bind(host)
+  const creating = spyOn(host, "createHost").mockImplementation((...given) => {
     // As soon as the page has given it back.
     queueMicrotask(() => holder.take())
     return create(...given)
