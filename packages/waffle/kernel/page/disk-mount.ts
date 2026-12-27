@@ -1,9 +1,11 @@
 /** Opens a volume for a system that is about to start. */
 import { Damaged, VolumeError } from "../../store/disk/damage.ts"
 import type { SharedDisk } from "../../store/disk/disk.ts"
+import { volumeId } from "../../store/disk/root.ts"
 import { openWithRetries } from "../../store/disk/volume.ts"
 import { type KernelLayout, newStat, ROOT_INO, SharedStore, StoreErrno, USER } from "../core.ts"
 import { OPEN_DIRS, TEMPORARY } from "../late/start-names.ts"
+import type { FoundVolume } from "./disk-messages.ts"
 import type { ToldFile } from "./disk-progress.ts"
 import { STORE_OWNER } from "./disk-sleep.ts"
 
@@ -28,6 +30,12 @@ export async function mountVolume(
     throw error instanceof VolumeError && file.unread ? file.unread.error : error
   }
 }
+/** What the file had, without what the mount has changed. */
+export const foundIn = ({ volume }: SharedDisk): FoundVolume => ({
+  id: volumeId(volume.root.words),
+  latest: volume.latest,
+  isNew: volume.isNew,
+})
 /**
  * Looks for what a start looks for, in the same way, and for nothing else: it follows a link to a folder that is open to all, and
  * none that has a program's name. One name brings all others of its folder.

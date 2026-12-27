@@ -76,7 +76,7 @@ class Tab {
     // No program here waits for them.
     this.disk.loader.names(ROOT_INO)
     const parking = new Parking(this.eyes, "auto")
-    parking.opened(this.w)
+    parking.opened({ files: this })
     ends.push(
       () => parking.stop(),
       hearOfVolume(({ fate }) => this.story.push(fate)),
