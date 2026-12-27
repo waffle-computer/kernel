@@ -1,1 +1,3 @@
-export * from "../../packages/waffle/kernel/page/disk-worker.ts"
+import { receiveDisk } from "../../packages/waffle/kernel/page/receive-disk.ts"
+
+addEventListener("message", receiveDisk)

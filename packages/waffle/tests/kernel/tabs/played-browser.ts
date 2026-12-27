@@ -11,7 +11,7 @@ import {
   SharedStore,
   type StoreSizes,
 } from "../core.ts"
-import type { DiskSetup } from "../../../kernel/page/disk-worker.ts"
+import type { DiskSetup } from "../../../kernel/page/disk-messages.ts"
 import type { SystemOptions } from "../../../kernel/page/system.ts"
 import { DiskNews, type FromDisk, type Lost, type ToDisk } from "../../../kernel/tabs/news.ts"
 import type { RecordBook, VolumeRecord } from "../../../kernel/tabs/record.ts"

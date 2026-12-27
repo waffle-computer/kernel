@@ -1,2 +1,4 @@
 import "./deny.ts"
-import "../../../kernel/page/disk-worker.ts"
+import { receiveDisk } from "../../../kernel/page/receive-disk.ts"
+
+addEventListener("message", receiveDisk)
