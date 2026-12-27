@@ -3,10 +3,11 @@ import { bytesIn, digest, shortened } from "../look/bytes.ts"
 import type { Look, Said } from "../look/look.ts"
 import { ending, octal, signalsIn } from "../look/words.ts"
 import { LIBC_CANCEL, MAX_SIGNAL, PAGE, type Task } from "../../core.ts"
+import { endOf } from "./calls.ts"
 import { namesIn, timeIn } from "./results.ts"
 import { At, O, Seek, Stat, Sys } from "./numbers.ts"
 import { MOST, type Observer } from "./observer.ts"
-import type { Sandbox } from "./sandbox.ts"
+import { OBSERVER, type Sandbox } from "./sandbox.ts"
 import { callerOf, type LinuxSystem } from "./system.ts"
 
 const Type = {
@@ -141,8 +142,6 @@ const SIGNAL_LINES = [
   ["ignored", "SigIgn"],
   ["caught", "SigCgt"],
 ] as const
-/** Places in `/proc/PID/stat`, counted behind the name. */
-const Place = { EXIT: 49 } as const
 /** The words of the tables have 31 signals, a bit each from the second one on, and the first bit for the one that ends a thread. */
 const FEW = (1n << BigInt(MAX_SIGNAL)) - 1n
 const bitsOf = (mask: bigint): number =>
@@ -174,12 +173,10 @@ class LinuxProcesses {
   }
   private about(task: Task): Said {
     const { pid } = callerOf(task)
-    const stat = this.sandbox.proc(pid, "stat")
-    const parts = stat.slice(stat.lastIndexOf(")") + 2).split(" ")
     const status = linesOf(this.sandbox.proc(pid, "status"))
     const isOver = this.sandbox.isOver(pid)
     const said: Record<string, string> = {
-      state: isOver ? `over with ${ending(Number(parts[Place.EXIT]))}` : "runs",
+      state: isOver ? `over with ${ending(this.endOf(pid, Number(status.PPid)))}` : "runs",
       group: insideOf(status.NSpgid!),
       session: insideOf(status.NSsid!),
     }
@@ -195,6 +192,18 @@ class LinuxProcesses {
     }
     said["works in"] = this.placeOf(pid, "cwd")
     return said
+  }
+  /** Only its parent knows for sure. In `/proc` some versions of Linux tell the test 0 for a process that has changed its user. */
+  private endOf(pid: number, parent: number): number {
+    const callers = [OBSERVER].concat(
+      Array.from(this.names.keys())
+        .filter((task) => this.isThere(task))
+        .map(callerOf),
+    )
+    const found = callers.find((one) => this.sandbox.outsideOf(one.pid) === parent)
+    if (!found || !this.sandbox.isFree(found))
+      throw new Error(`the parent of process ${pid} can't say now how that one has ended`)
+    return endOf(this.sandbox, found, pid)
   }
   /** What a link in the folder of a process leads to. */
   private placeOf(pid: number, link: string): string {

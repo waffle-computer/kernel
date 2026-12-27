@@ -232,6 +232,10 @@ export class Sandbox {
   handledBy(process: number): number {
     return new DataView(this.get(process, HANDLED_AT, 4).buffer).getInt32(0, true)
   }
+  /** Whether it can make a call now: it is neither in one nor stopped. */
+  isFree({ process, pid }: Caller): boolean {
+    return !this.waiting.has(process) && !/^State:\tT/m.test(this.proc(pid, "status"))
+  }
   /** Also when nobody has asked yet how it ended. */
   isOver(pid: number): boolean {
     return this.stateOf(pid, Sys.READ) === "over"

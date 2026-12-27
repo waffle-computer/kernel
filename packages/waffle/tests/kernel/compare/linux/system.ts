@@ -6,7 +6,7 @@ import { type Case, prepareWith } from "../case.ts"
 import { type Answer, Program } from "../program.ts"
 import { Call, errnoOf, NotOnLinux } from "./call.ts"
 import { makeOnLinux } from "./calls.ts"
-import { At, NOFILE, Sys } from "./numbers.ts"
+import { At, EXIT_CODE_AT, NOFILE, Sys } from "./numbers.ts"
 import { Observer } from "./observer.ts"
 import { type Caller, LEFT, nap, Sandbox, TOO_MANY } from "./sandbox.ts"
 
@@ -15,8 +15,6 @@ const STEP_MS = 12
 const NS_PER_MS = 1_000_000n
 const [FILE_MODE, DIRECTORY_MODE] = [0o644, 0o755] as const
 const FIFO = 0o010000
-/** Where a status has what a program has left with. */
-const CODE = 8
 const ROOT: Owner = { uid: 0, gid: 0 }
 /** They are there already, from the real system. */
 const DEVICES = "/dev/"
@@ -121,8 +119,8 @@ class LinuxKernel {
   }
   /** The program leaves with this status, as `waitpid` tells it. */
   readonly end = (slot: number, status: number): void => {
-    const code = status >>> CODE
-    if (code << CODE !== status) throw new NotOnLinux("an end of a thread")
+    const code = status >>> EXIT_CODE_AT
+    if (code << EXIT_CODE_AT !== status) throw new NotOnLinux("an end of a thread")
     const answer = this.sandbox.call(callerOf(this.taskIn(slot)), Sys.EXIT_GROUP, code)
     if (answer !== LEFT) throw new Error(`the program is still there: ${String(answer)}`)
   }

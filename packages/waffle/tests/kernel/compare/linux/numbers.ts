@@ -79,6 +79,8 @@ export const At = {
   EACCESS: 0x200,
   FOLLOW: 0x400,
 } as const
+/** Where a status has what a program has left with. */
+export const EXIT_CODE_AT = 8
 /** The limit of open files. */
 export const NOFILE = 7
 export const Seek = { DATA: 3 } as const

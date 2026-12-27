@@ -1,21 +1,23 @@
 /** How the imports of a program are made on Linux: for each one its system call, and its answer in the form that programs of Waffle get. */
 import {
+  ChildCode,
   FdFlag,
   Open,
   RIGHT_READ,
   RIGHT_WRITE,
   SetTime,
   SignalMode,
+  WaitId,
   WaitOption,
   Whence,
 } from "../../../../kernel/abi/wire.ts"
 import { failureOf } from "../../../../kernel/lane/shapes.ts"
 import { DupFlag, FOLLOW, Ioctl } from "../../core.ts"
 import { type Answer, importOf } from "../program.ts"
-import { type Call, Failed, NotOnLinux, Unanswered } from "./call.ts"
-import { At, Fcntl, O, Stat, Sys, Utime } from "./numbers.ts"
+import { Call, Failed, NotOnLinux, Unanswered } from "./call.ts"
+import { At, EXIT_CODE_AT, Fcntl, O, Stat, Sys, Utime } from "./numbers.ts"
 import { readdir, writeStat } from "./results.ts"
-import { nap, Own } from "./sandbox.ts"
+import { type Caller, nap, Own, type Sandbox } from "./sandbox.ts"
 import { ioctl, openMaster, ptyFlags } from "./terminals.ts"
 
 const OWN_CWD = -2
@@ -117,6 +119,17 @@ function waitid(call: Call, args: Args): number {
     ),
   )
   return 0
+}
+/** How a child is over, as `waitpid` tells it to this parent. Somebody can still wait for it. */
+export function endOf(sandbox: Sandbox, parent: Caller, child: number): number {
+  const call = new Call(sandbox, parent, new Uint8Array(0))
+  const options = WaitOption.EXITED | WaitOption.NOWAIT
+  const bytes = call.told(INFO.BYTES, (at) =>
+    call.sys(Sys.WAITID, WaitId.PID, child, at, options, 0),
+  )
+  const info = new DataView(bytes.buffer)
+  const status = info.getInt32(INFO.STATUS, true)
+  return info.getInt32(INFO.CODE, true) === ChildCode.EXITED ? status << EXIT_CODE_AT : status
 }
 const [SIGACTION_BYTES, MASK_BYTES] = [32, 8] as const
 function signal(call: Call, args: Args): number {
