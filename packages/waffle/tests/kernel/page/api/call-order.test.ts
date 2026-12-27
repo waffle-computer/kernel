@@ -12,6 +12,7 @@ import { rootedOf } from "../../../../kernel/page/api/rooted.ts"
 import { openStreams } from "../../../../kernel/page/api/streams.ts"
 import { terminalsOf } from "../../../../kernel/page/api/terminals.ts"
 import { windowsOf } from "../../../../kernel/page/api/windows.ts"
+import { openDisplay } from "../../../../kernel/page/api/windows/open.ts"
 import type { CommandOptions } from "../../../../kernel/page/types/commands.ts"
 import { ProgramConflictError } from "../../../../kernel/page/types/programs.ts"
 import { endWorlds, failureOf, one, WASM, World } from "./catalog/world.ts"
@@ -156,4 +157,13 @@ test("a command doesn't wait for what the app itself still has to do for a file"
   await installPrograms(runtime, [one("tool", { source })])
   await runtime.filesystem.readFile("/bin/tool")
   expect(ran).toBe(1)
+})
+test("boot checks a revoked session before claiming the runtime", async () => {
+  const { page } = begin(atOnce)
+  const windows = openDisplay(page)
+  const graphics = windows.display.createGraphicsSession(() => {})
+  graphics.revoke()
+  const { boot } = bootOf(page, windows)
+  await expect(boot(TOOL, { graphics })).rejects.toThrow("Revoked graphics session")
+  expect(page.use.hasBegun).toBe(false)
 })
