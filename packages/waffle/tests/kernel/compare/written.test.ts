@@ -230,6 +230,11 @@ describe("a list on Linux", () => {
     "another number of bytes": [`${HOME}, 53`, `${HOME}, 54`],
     "another part of the last one": [HOME + PART, HOME + PART.replace("name of 4", "name of 5")],
     "a list more": [`${HOME}, 53`, `${HOME}, 53 (2 times)`],
+    "a list more that is cut off": [HOME + PART, `${HOME}${PART} (2 times)`],
+    "another number of bytes with an entry that is cut off": [
+      HOME + PART,
+      HOME + PART.replace("], 75", "], 76"),
+    ],
     "one of many entries less": [
       `${LONG_LIST.join(", ")}, 6090`,
       `${LONG_LIST.slice(1).join(", ")}, 6090`,
