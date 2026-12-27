@@ -4,6 +4,7 @@
  * volume closed, is one of the kinds below, and nobody has to list the cases.
  */
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
+import { EMPTIED, needsOf } from "../../../../kernel/page/disk-mount.ts"
 import { VolumeError } from "../../../../store/disk/damage.ts"
 import { Unreadable } from "../../../../store/disk/disk-file.ts"
 import { R, readRoots } from "../../../../store/disk/root.ts"
@@ -21,7 +22,7 @@ import {
 } from "../../../store/two-ways.ts"
 import { chooseForFile } from "../../scene.ts"
 import { only } from "./apart.ts"
-import { chosen, imageOf } from "./used-volume.ts"
+import { chosen, imageOf, programsOf } from "./used-volume.ts"
 
 await chooseForFile(afterAll)
 
@@ -58,6 +59,8 @@ async function look(file: MemoryFile): Promise<Look> {
   const [newest] = readRoots(file) as [Int32Array]
   try {
     const { index, volume, loss } = await chosen(file, IMAGE)
+    // The look after the choice. Whatever is missing now, no start goes back to the other tree.
+    needsOf(programsOf(IMAGE), EMPTIED)(index)
     const { count, damaged } = index.tree.missing()
     const way = volume.root.words[R.TREE] === newest[R.TREE] ? Way.NEWEST : Way.OLDER
     return { way, lacks: count, damaged, isTold: loss !== undefined }

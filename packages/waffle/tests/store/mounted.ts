@@ -1,6 +1,7 @@
 /** Small volumes and the programs that use them. A test file chooses its core first, see `chooseForFile` in `../kernel/scene.ts`. */
 import {
   DISK_OWNER,
+  Kernel,
   type KernelLayout,
   kernelLayout,
   SharedStore,
@@ -11,7 +12,7 @@ import type { DiskFile } from "../../store/disk/disk-file.ts"
 import type { Emptied } from "../../store/disk/emptied.ts"
 import { type Rescued, rescueVolume } from "../../store/disk/rescue.ts"
 import { type Needs, openVolume } from "../../store/disk/volume.ts"
-import { newWorker, OTHER, tablesFor, WORKER } from "../kernel/world.ts"
+import { answering, newWorker, OTHER, tablesFor, WORKER } from "../kernel/world.ts"
 import { Programs } from "./programs.ts"
 
 /** The lock knows each Worker by a number that is one more than its own. */
@@ -33,6 +34,17 @@ export function mounted(file: DiskFile, sizes: Sizes, emptied?: Emptied, needs?:
   const at = layoutFor(sizes)
   const memory = tablesFor(at)
   const disk = openVolume(memory, at, DISK, file, undefined, emptied, undefined, needs)
+  return { store: new Programs(newWorker(memory, at, WORKER, []), disk), disk }
+}
+/** The same, and what the disk Worker does in the tables is done by the core that the file has chosen. */
+export function mountedByCore(file: DiskFile, sizes: Sizes): Mounted {
+  const at = layoutFor(sizes)
+  const memory = tablesFor(at)
+  const kernel = new Kernel(memory, at, DISK_OWNER)
+  const { make, answered } = answering.disk(kernel)
+  const disk = openVolume(memory, at, DISK, file, undefined, undefined, make)
+  disk.onAnswered = answered
+  disk.lock.onDropped = kernel.mutex.onDropped
   return { store: new Programs(newWorker(memory, at, WORKER, []), disk), disk }
 }
 /** What can still be read of a damaged volume. */
