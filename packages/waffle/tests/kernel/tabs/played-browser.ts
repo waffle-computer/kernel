@@ -13,7 +13,7 @@ import {
 } from "../core.ts"
 import type { DiskSetup } from "../../../kernel/page/disk-worker.ts"
 import type { SystemOptions } from "../../../kernel/page/system.ts"
-import { DiskNews, type FromDisk, type ToDisk } from "../../../kernel/tabs/news.ts"
+import { DiskNews, type FromDisk, type Lost, type ToDisk } from "../../../kernel/tabs/news.ts"
 import type { RecordBook, VolumeRecord } from "../../../kernel/tabs/record.ts"
 import { Tab, type TabBrowser, type TabOptions, type TabSystem } from "../../../kernel/tabs/tab.ts"
 
@@ -33,9 +33,11 @@ export class PlayedDisk {
   /** The mount is answered at once, unless a test wants to do it. */
   mountsItself = true
   readonly heard: ToDisk[] = []
+  /** `lost`: what its next mount doesn't find. */
+  constructor(public lost?: Lost) {}
   postMessage(message: ToDisk): void {
     this.heard.push(message)
-    if ("mount" in message && this.mountsItself) this.says(DiskNews.MOUNTED)
+    if ("mount" in message && this.mountsItself) this.says(DiskNews.MOUNTED, { lost: this.lost })
   }
   terminate(): void {
     this.isEnded = true
@@ -112,6 +114,8 @@ export class PlayedBrowser implements TabBrowser<PlayedSystem> {
   startLimitMs: number | undefined
   /** Those that the starts were given. */
   readonly limits: SystemOptions["startLimit"][] = []
+  /** What the next disk Workers don't find in the volume any more. */
+  lost: Lost | undefined
   /** A real store for the next system. */
   store: StoreWords | undefined
   /** A start waits for this before it asks for its disk Worker, as a real one waits for the programs. */
@@ -181,7 +185,7 @@ export class PlayedBrowser implements TabBrowser<PlayedSystem> {
     return {} as FileSystemDirectoryHandle
   }
   startDisk(): Worker {
-    this.disks.push(new PlayedDisk())
+    this.disks.push(new PlayedDisk(this.lost))
     return this.disk as unknown as Worker
   }
   whenGone(life: string): Promise<void> {
