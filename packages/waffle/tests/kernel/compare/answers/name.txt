@@ -1,0 +1,669 @@
+# Written by `bun tests/kernel/compare/write-answers.ts`. Read each line that it has changed: is it what the case should show?
+
+make a directory
+  path_create_directory_mode → 0
+  /home/u: names 3 → 4, entries 4 → 5, next place 7 → 8, written then → now, changed then → now
+  /home/u/more is new: directory, mode 01755, owner 1000:100, names 2, entries 0, next place 3, read now, written now, changed now, a new number, place 7
+  with a disk:
+    + to save: /home/u/more none → itself and its name
+
+make a directory for nobody else
+  path_create_directory → 0
+  /open: names 4 → 5, entries 8 → 9, next place 11 → 12, written then → now, changed then → now
+  /open/more is new: directory, mode 0700, owner 0:0, names 2, entries 0, next place 3, read now, written now, changed now, a new number, place 11
+  with a disk:
+    + to save: /open/more none → itself and its name
+
+make a directory with slashes behind its name
+  path_create_directory_mode → 0
+  /open: names 4 → 5, entries 8 → 9, next place 11 → 12, written then → now, changed then → now
+  /open/more is new: directory, mode 0755, owner 0:0, names 2, entries 0, next place 3, read now, written now, changed now, a new number, place 11
+  with a disk:
+    + to save: /open/more none → itself and its name
+
+make a directory below another that is open
+  path_create_directory_mode → 0
+  /home/u: names 3 → 4, entries 4 → 5, next place 7 → 8, written then → now, changed then → now
+  /home/u/more is new: directory, mode 0755, owner 0:0, names 2, entries 0, next place 3, read now, written now, changed now, a new number, place 7
+  with a disk:
+    + to save: /home/u/more none → itself and its name
+
+make a directory with the longest name
+  path_create_directory_mode → 0
+  /open: names 4 → 5, entries 8 → 9, next place 11 → 12, written then → now, changed then → now
+  /open/nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn is new: directory, mode 0755, owner 0:0, names 2, entries 0, next place 3, read now, written now, changed now, a new number, place 11
+  with a disk:
+    + to save: /open/nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn none → itself and its name
+
+make a directory with a name that is too long
+  path_create_directory_mode → ENAMETOOLONG
+
+make a directory with a zero in its name
+  path_create_directory_mode → EINVAL
+  no Linux has checked this: a zero in a text
+
+make a directory that is there
+  path_create_directory_mode → EEXIST
+
+make a directory where a link leads nowhere
+  path_create_directory_mode → EEXIST
+
+make a directory that is called a dot
+  path_create_directory_mode → EEXIST
+
+make the root
+  path_create_directory_mode → EEXIST
+
+make a directory without a name
+  path_create_directory_mode → ENOENT
+
+make a directory below a file
+  path_create_directory_mode → ENOTDIR
+
+make a directory below nothing
+  path_create_directory_mode → ENOENT
+
+make a directory where only its owner may
+  path_create_directory_mode → EACCES
+
+make a directory where nobody may look
+  path_create_directory_mode → EACCES
+
+make a directory in a removed one
+  path_create_directory_mode → ENOENT
+
+make a directory with a long name in memory
+  path_create_directory_mode → 0
+  /open/d: names 2 → 3, entries 0 → 1, next place 3 → 4, written then → now, changed then → now
+  /open/d/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot----- is new: directory, mode 0755, owner 0:0, names 2, entries 0, next place 3, read now, written now, changed now, volume 1, a new number, place 3
+
+make a directory in memory
+  path_create_directory_mode → 0
+  /open/d: names 2 → 3, entries 0 → 1, next place 3 → 4, written then → now, changed then → now
+  /open/d/more is new: directory, mode 0755, owner 0:0, names 2, entries 0, next place 3, read now, written now, changed now, volume 1, a new number, place 3
+
+make a directory outside of the memory
+  path_create_directory_mode → EFAULT
+
+make a directory that somebody watches
+  path_create_directory_mode → 0
+  /open: names 4 → 5, entries 9 → 10, next place 12 → 13, written then → now, changed then → now
+  the system: blocks 1 → 2
+  inotify 0: read at none → 8, write at none → 40, blocks none → 1, newest none → 8, unread none → 1 010000000400 "more"
+  the blocks: of inotify 0 none → 1
+  /open/more is new: directory, mode 0755, owner 0:0, names 2, entries 0, next place 3, read now, written now, changed now, a new number, place 12
+  with a disk:
+    + to save: /open/more none → itself and its name
+  no Linux has checked this: `world.by`
+
+make a link
+  path_symlink → 0
+  /open: entries 8 → 9, next place 11 → 12, written then → now, changed then → now
+  /open/link is new: link, mode 0777, owner 1000:100, names 1, to "../a", contents changed now, read now, written now, changed now, a new number, place 11
+  with a disk:
+    + to save: /open/link none → itself and its name
+
+make a link with a long text
+  path_symlink → 0
+  /open: entries 8 → 9, next place 11 → 12, written then → now, changed then → now
+  /open/link is new: link, mode 0777, owner 0:0, names 1, to "a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----x", contents changed now, read now, written now, changed now, a new number, place 11
+  with a disk:
+    + to save: /open/link none → itself and its name
+
+make a link with the longest text
+  path_symlink → 0
+  /open: entries 8 → 9, next place 11 → 12, written then → now, changed then → now
+  /open/link is new: link, mode 0777, owner 0:0, names 1, to "ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt… (4097 letters #fdb3bda3), contents changed now, read now, written now, changed now, a new number, place 11
+  with a disk:
+    + to save: /open/link none → itself and its name
+
+make a link with a text that is too long
+  path_symlink → ENAMETOOLONG
+
+make a link with a text outside the memory
+  path_symlink → EFAULT
+
+make a link without a text
+  path_symlink → ENOENT
+
+make a link where a file is
+  path_symlink → EEXIST
+
+make a link with a slash behind its name
+  path_symlink → ENOENT
+
+make a link with a slash where a file is
+  path_symlink → EEXIST
+
+make a link where one leads nowhere
+  path_symlink → EEXIST
+
+make a link where only root may
+  path_symlink → EACCES
+
+make a link behind a link with a long text
+  path_symlink → 0
+  /open/d: entries 0 → 1, next place 3 → 4, written then → now, changed then → now
+  /open/d/link is new: link, mode 0777, owner 0:0, names 1, to "/home/././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././u", contents changed now, read now, written now, changed now, a new number, place 3
+  with a disk:
+    + to save: /open/d/link none → itself and its name
+
+give a file another name
+  path_link → 0
+  /home/u/file: names 1 → 2, changed then → now
+  /open: entries 8 → 9, next place 11 → 12, written then → now, changed then → now
+  /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----2 is new: file, mode 0644, owner 1000:100, names 2, size 9000, holds 9000 × 40, contents changed then, read then, written then, changed now, place 11
+  with a disk:
+    + to save: /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----2 none → its name
+
+give a file another name that somebody may only read
+  path_link → EPERM
+
+give a file that somebody watches another name
+  path_link → 0
+  /open/d: entries 0 → 1, next place 3 → 4, written then → now, changed then → now
+  /open/a: names 2 → 3, changed then → now
+  /open/other: names 2 → 3, changed then → now
+  the system: blocks 1 → 2
+  inotify 1: read at none → 8, write at none → 24, blocks none → 1, newest none → 8, unread none → 1 04
+  the blocks: of inotify 1 none → 1
+  /open/d/a is new: file, mode 0666, owner 0:0, names 3, size 4096, holds 4096 × 0, contents changed then, read then, written then, changed now, place 3
+  with a disk:
+    + to save: /open/d/a none → its name
+  no Linux has checked this: `world.by`
+
+give a link another name
+  path_link → 0
+  /open: entries 8 → 9, next place 11 → 12, written then → now, changed then → now
+  /l1: names 1 → 2, changed then → now
+  /open/l1 is new: link, mode 0777, owner 0:0, names 2, to "/etc/passwd", contents changed then, read then, written then, changed now, place 11
+  with a disk:
+    + to save: /open/l1 none → its name
+
+give a device another name
+  path_link → 0
+  /dev: entries 2 → 3, next place 5 → 6, written then → now, changed then → now
+  /dev/null: names 1 → 2, changed then → now
+  /dev/zero is new: device, mode 0666, owner 0:0, names 2, number 259, contents changed then, read then, written then, changed now, place 5
+  with a disk:
+    + to save: /dev/zero none → its name
+  otherwise on Linux: each device is a mount in the check
+    here:  path_link → 0
+    Linux: path_link → EXDEV
+
+give a file another name in an empty directory
+  path_link → 0
+  /open/e: entries 0 → 1, next place 3 → 4, written then → now, changed then → now
+  /open/a: names 1 → 2, changed then → now
+  /open/e/a is new: file, mode 0666, owner 0:0, names 2, size 4096, holds 4096 × 0, contents changed then, read then, written then, changed now, place 3
+  with a disk:
+    + to save: /open/e/a none → its name
+
+give a directory another name
+  path_link → EPERM
+
+give nothing another name
+  path_link → ENOENT
+
+give a file a name that is taken
+  path_link → EEXIST
+
+give a file a name on another volume
+  path_link → EXDEV
+
+give a file a name with a slash behind it
+  path_link → ENOENT
+
+give a file a taken name with a slash
+  path_link → EEXIST
+
+give a file a name where only root may
+  path_link → EACCES
+
+give a file a name in a removed directory
+  path_link → ENOENT
+
+give a file another name, with long paths
+  path_link → 0
+  /home/u/file: names 1 → 2, changed then → now
+  /open: entries 8 → 9, next place 11 → 12, written then → now, changed then → now
+  /open/c is new: file, mode 0644, owner 1000:100, names 2, size 9000, holds 9000 × 40, contents changed then, read then, written then, changed now, place 11
+  with a disk:
+    + to save: /open/c none → its name
+
+give a file another name, both behind links with long texts
+  path_link → 0
+  /home/u/file: names 1 → 2, changed then → now
+  /open/d: entries 0 → 1, next place 3 → 4, written then → now, changed then → now
+  /open/d/c is new: file, mode 0644, owner 1000:100, names 2, size 9000, holds 9000 × 40, contents changed then, read then, written then, changed now, place 3
+  with a disk:
+    + to save: /open/d/c none → its name
+
+give a file another name, both without a path
+  path_link → ENOENT
+
+rename a file
+  path_rename → 0
+  /home/u: entries 4 → 3, written then → now, changed then → now
+  /home/u/file is gone
+  /open: entries 8 → 9, next place 11 → 12, written then → now, changed then → now
+  /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----2 is new: file, mode 0644, owner 1000:100, names 1, size 9000, holds 9000 × 40, contents changed then, read then, written then, changed now, place 11
+  with a disk:
+    + to save: /home/u/file itself, cut at page 0, and its name and pages 0 1 2 → none, /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----2 none → itself, cut at page 0, and its name and pages 0 1 2, names that are gone none → one
+
+rename a file onto another
+  path_rename → 0
+  /open: entries 8 → 7, next place 11 → 12, written then → now, changed then → now
+  /open/a is gone
+  /open/b: size 1 → 4096, holds 1 × 1 → 4096 × 0, changed then → now, place 6 → 11
+  with a disk:
+    + to save: /open/a itself, cut at page 0, and its name and pages 0 → none, what has no name none → itself, names that are gone none → one and one, pages that no file has any more none → 1
+
+rename a file onto one that somebody has open
+  path_rename → 0
+  /open: entries 8 → 7, next place 11 → 12, written then → now, changed then → now
+  /open/a is gone
+  /open/b: size 1 → 4096, holds 1 × 1 → 4096 × 0, changed then → now, place 6 → 11
+  root fd 0: file /open/b → one without a name ({file:,mode:0666,owner:0:0,names:0,size:1,holds:1 × 1,contents changed:then,read:then,written:then,changed:now}), opened as /open/b → a name that is gone
+  with a disk:
+    + to save: /open/a itself, cut at page 0, and its name and pages 0 → none, what has no name none → itself, cut at page 0, and pages 0, names that are gone none → one and one
+
+rename a file that somebody watches onto another
+  path_rename → 0
+  /open: entries 9 → 8, next place 12 → 13, written then → now, changed then → now
+  /open/a is gone
+  /open/b: names 1 → 2, size 1 → 4096, holds 1 × 1 → 4096 × 0, changed then → now, place 6 → 12
+  /open/other: changed then → now
+  the system: blocks 1 → 3
+  inotify 1 on /open/a is gone
+  inotify 0: read at none → 8, write at none → 72, blocks none → 1, newest none → 40, unread none → 1 0100 as 1001 "a"; 1 0200 as 1001 "b"
+  inotify 1: read at none → 8, write at none → 24, blocks none → 1, newest none → 8, unread none → 1 04000
+  the blocks: of inotify 0 none → 1, of inotify 1 none → 1
+  inotify 1 on /open/b is new: number 1, mask 07777
+  with a disk:
+    + to save: /open/a itself, cut at page 0, and its name and pages 0 → none, what has no name none → itself, names that are gone none → one and one, pages that no file has any more none → 1
+  no Linux has checked this: `world.by`
+
+rename a file onto itself
+  path_rename → 0
+
+rename a file onto its other name
+  path_rename → 0
+
+rename a link
+  path_rename → 0
+  /: entries 59 → 58, written then → now, changed then → now
+  /open: next place 11 → 12, written then → now, changed then → now
+  /open/new: to "made-through-a-link" → "/etc/passwd", changed then → now, place 8 → 11
+  /l1 is gone
+  with a disk:
+    + to save: /l1 itself and its name → none, what has no name none → itself, names that are gone none → one and one
+
+rename a directory in its directory
+  path_rename → 0
+  /open: next place 11 → 12, written then → now, changed then → now
+  /open/d is gone
+  /open/dd is new: directory, mode 0777, owner 0:0, names 2, entries 0, next place 3, read then, written then, changed now, place 11
+  with a disk:
+    + to save: /open/d itself and its name → none, /open/dd none → itself and its name, names that are gone none → one
+
+rename a directory into another
+  path_rename → 0
+  /home: names 4 → 3, entries 2 → 1, written then → now, changed then → now
+  /home/v is gone
+  /home/v/secret is gone
+  /open/d: names 2 → 3, entries 0 → 1, next place 3 → 4, written then → now, changed then → now
+  /open/d/v is new: directory, mode 0700, owner 1001:100, names 2, entries 1, next place 4, read then, written then, changed now, place 3
+  /open/d/v/secret is new: file, mode 0644, owner 1001:100, names 1, size 5, holds 5 × 5, contents changed then, read then, written then, changed then, place 3
+  with a disk:
+    + to save: /home/v/secret itself, cut at page 0, and its name and pages 0 → none, /home/v itself and its name → none, /open/d/v/secret none → itself, cut at page 0, and its name and pages 0, /open/d/v none → itself and its name, names that are gone none → one
+
+rename a directory onto an empty one
+  path_rename → 0
+  /: names 9 → 8, entries 59 → 58, written then → now, changed then → now
+  /home is gone
+  /home/u is gone
+  /home/u/pub is gone
+  /home/u/pub/deep is gone
+  /home/u/pub/deep/er is gone
+  /home/u/ro is gone
+  /home/u/group is gone
+  /home/u/file is gone
+  /home/v is gone
+  /home/v/secret is gone
+  /open: next place 11 → 12, written then → now, changed then → now
+  /open/d: mode 0777 → 0755, names 2 → 4, entries 0 → 2, next place 3 → 5, changed then → now, place 3 → 11
+  /open/d/u is new: directory, mode 0750, owner 1000:100, names 3, entries 4, next place 7, read then, written then, changed then, place 3
+  /open/d/u/pub is new: directory, mode 0755, owner 1000:100, names 3, entries 1, next place 4, read then, written then, changed then, place 3
+  /open/d/u/pub/deep is new: directory, mode 0755, owner 1000:100, names 3, entries 1, next place 4, read then, written then, changed then, place 3
+  /open/d/u/pub/deep/er is new: directory, mode 0755, owner 0:0, names 2, entries 0, next place 3, read then, written then, changed then, place 3
+  /open/d/u/ro is new: file, mode 0444, owner 1000:100, names 1, size 20, holds 20 × 20, contents changed then, read then, written then, changed then, place 4
+  /open/d/u/group is new: file, mode 0640, owner 1000:100, names 1, size 30, holds 30 × 30, contents changed then, read then, written then, changed then, place 5
+  /open/d/u/file is new: file, mode 0644, owner 1000:100, names 1, size 9000, holds 9000 × 40, contents changed then, read then, written then, changed then, place 6
+  /open/d/v is new: directory, mode 0700, owner 1001:100, names 2, entries 1, next place 4, read then, written then, changed then, place 4
+  /open/d/v/secret is new: file, mode 0644, owner 1001:100, names 1, size 5, holds 5 × 5, contents changed then, read then, written then, changed then, place 3
+  with a disk:
+    + to save: /home/u/file itself, cut at page 0, and its name and pages 0 1 2 → none, /home/v/secret itself, cut at page 0, and its name and pages 0 → none, /home/u/group itself, cut at page 0, and its name and pages 0 → none, /home/u/ro itself, cut at page 0, and its name and pages 0 → none, /home/v itself and its name → none, /home/u/pub/deep/er itself and its name → none, /home/u/pub/deep itself and its name → none, /home/u/pub itself and its name → none, /home/u itself and its name → none, /home itself and its name → none, /open/d/u/file none → itself, cut at page 0, and its name and pages 0 1 2, /open/d/v/secret none → itself, cut at page 0, and its name and pages 0, /open/d/u/group none → itself, cut at page 0, and its name and pages 0, /open/d/u/ro none → itself, cut at page 0, and its name and pages 0, what has no name none → itself, /open/d/v none → itself and its name, /open/d/u/pub/deep/er none → itself and its name, /open/d/u/pub/deep none → itself and its name, /open/d/u/pub none → itself and its name, /open/d/u none → itself and its name, names that are gone none → one and one
+
+rename a directory onto a full one
+  path_rename → ENOTEMPTY
+
+rename a directory onto a file
+  path_rename → ENOTDIR
+
+rename a file onto a directory
+  path_rename → EISDIR
+
+rename a directory into itself
+  path_rename → EINVAL
+
+rename a directory to what is in it
+  path_rename → EINVAL
+
+rename nothing
+  path_rename → ENOENT
+
+rename dots
+  path_rename → EBUSY
+
+rename a file to dots
+  path_rename → EBUSY
+
+rename what isn't there to dots
+  path_rename → EBUSY
+
+rename to a name that is too long
+  path_rename → ENAMETOOLONG
+
+rename to a name with a zero
+  path_rename → EINVAL
+  no Linux has checked this: a zero in a text
+
+rename where only the owner may
+  path_rename → EACCES
+
+rename to where only root may
+  path_rename → EACCES
+
+rename into a removed directory
+  path_rename → ENOENT
+
+rename to another volume
+  path_rename → EXDEV
+
+rename where a volume is
+  path_rename → EBUSY
+
+rename onto a volume
+  path_rename → EBUSY
+
+rename within a volume in memory
+  path_rename → 0
+  /open/d: entries 2 → 1, next place 5 → 6, written then → now, changed then → now
+  /open/d/file: size 12288 → 100, holds 12288 bytes #f0227bc5 → 100 bytes #a4de8911, changed then → now, place 3 → 5, now a new number
+  /open/d/other is gone
+  volume 0: pages 4 → 1
+  volume 1: pages 4 → 1
+
+rename to a longer name in memory
+  path_rename → 0
+  /open/d: next place 6 → 7, written then → now, changed then → now
+  /open/d/file is gone
+  /open/d/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----: changed then → now
+  /open/d/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----2 is new: file, mode 0644, owner 0:0, names 2, size 12288, holds 12288 bytes #f0227bc5, contents changed then, read then, written then, changed now, volume 1, place 6
+
+rename onto a longer name in memory
+  path_rename → 0
+  /open/d: entries 2 → 1, next place 6 → 7, written then → now, changed then → now
+  /open/d/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----: no longer file, mode 0644 → 0777, size 12288 → none, holds 12288 bytes #f0227bc5 → none, changed then → now, place 4 → 6, now link, to none → "/open/././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././a", now a new number
+  /open/d/link is gone
+  volume 0: pages 3 → 0
+  volume 1: pages 3 → 0
+
+link, link with a text and remove both in memory
+  path_link → 0
+  path_symlink → 0
+  path_unlink_file → 0 (2 times)
+  answers 0,0,0,0
+  /open/d: next place 6 → 8, written then → now, changed then → now
+  /open/d/file: changed then → now
+  /open/d/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----: changed then → now
+  /open/d/link is gone
+  /open/d/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----3 is new: link, mode 0777, owner 0:0, names 1, to "/open/././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././b", contents changed now, read now, written now, changed now, volume 1, a new number, place 7
+  may stop with: /open/d: entries 3 → 4, next place 6 → 7, written then → now, changed then → now; /open/d/file: names 2 → 3, changed then → now; /open/d/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----: names 2 → 3, changed then → now; /open/d/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----2 is new: file, mode 0644, owner 0:0, names 3, size 12288, holds 12288 bytes #f0227bc5, contents changed then, read then, written then, changed now, volume 1, place 6
+  may stop with: /open/d: entries 3 → 5, next place 6 → 8, written then → now, changed then → now; /open/d/file: names 2 → 3, changed then → now; /open/d/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----: names 2 → 3, changed then → now; /open/d/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----2 is new: file, mode 0644, owner 0:0, names 3, size 12288, holds 12288 bytes #f0227bc5, contents changed then, read then, written then, changed now, volume 1, place 6; /open/d/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----3 is new: link, mode 0777, owner 0:0, names 1, to "/open/././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././b", contents changed now, read now, written now, changed now, volume 1, a new number, place 7
+  may stop with: /open/d: entries 3 → 4, next place 6 → 8, written then → now, changed then → now; /open/d/file: changed then → now; /open/d/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----: changed then → now; /open/d/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----3 is new: link, mode 0777, owner 0:0, names 1, to "/open/././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././b", contents changed now, read now, written now, changed now, volume 1, a new number, place 7
+
+rename with long paths
+  path_rename → 0
+  /home/u: entries 4 → 5, next place 7 → 8, written then → now, changed then → now
+  /open: entries 8 → 7, written then → now, changed then → now
+  /open/a is gone
+  /home/u/a is new: file, mode 0666, owner 0:0, names 1, size 4096, holds 4096 × 0, contents changed then, read then, written then, changed now, place 7
+  with a disk:
+    + to save: /open/a itself, cut at page 0, and its name and pages 0 → none, /home/u/a none → itself, cut at page 0, and its name and pages 0, names that are gone none → one
+
+rename below two directories that are open
+  path_rename → 0
+  /home/u/pub: entries 1 → 2, next place 4 → 5, written then → now, changed then → now
+  /open: entries 8 → 7, written then → now, changed then → now
+  /open/a is gone
+  /home/u/pub/a is new: file, mode 0666, owner 0:0, names 1, size 4096, holds 4096 × 0, contents changed then, read then, written then, changed now, place 4
+  with a disk:
+    + to save: /open/a itself, cut at page 0, and its name and pages 0 → none, /home/u/pub/a none → itself, cut at page 0, and its name and pages 0, names that are gone none → one
+
+rename the first, the last and one between
+  path_rename → 0 (3 times)
+  answers 0,0,0
+  /open: names 4 → 3, entries 8 → 5, written then → now, changed then → now
+  /open/d is gone
+  /open/e: names 2 → 3, entries 0 → 3, next place 3 → 6, written then → now, changed then → now
+  /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot----- is gone
+  /open/self is gone
+  /open/e/0 is new: file, mode 0666, owner 0:0, names 1, size 3, holds 3 × 3, contents changed then, read then, written then, changed now, place 3
+  /open/e/1 is new: directory, mode 0777, owner 0:0, names 2, entries 0, next place 3, read then, written then, changed now, place 4
+  /open/e/2 is new: link, mode 0777, owner 0:0, names 1, to "self/x", contents changed then, read then, written then, changed now, place 5
+  may stop with: /open: entries 8 → 7, written then → now, changed then → now; /open/e: entries 0 → 1, next place 3 → 4, written then → now, changed then → now; /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot----- is gone; /open/e/0 is new: file, mode 0666, owner 0:0, names 1, size 3, holds 3 × 3, contents changed then, read then, written then, changed now, place 3
+  may stop with: /open: names 4 → 3, entries 8 → 6, written then → now, changed then → now; /open/d is gone; /open/e: names 2 → 3, entries 0 → 2, next place 3 → 5, written then → now, changed then → now; /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot----- is gone; /open/e/0 is new: file, mode 0666, owner 0:0, names 1, size 3, holds 3 × 3, contents changed then, read then, written then, changed now, place 3; /open/e/1 is new: directory, mode 0777, owner 0:0, names 2, entries 0, next place 3, read then, written then, changed now, place 4
+  with a disk:
+    - may stop with: /open: entries 8 → 7, written then → now, changed then → now; /open/e: entries 0 → 1, next place 3 → 4, written then → now, changed then → now; /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot----- is gone; /open/e/0 is new: file, mode 0666, owner 0:0, names 1, size 3, holds 3 × 3, contents changed then, read then, written then, changed now, place 3
+    - may stop with: /open: names 4 → 3, entries 8 → 6, written then → now, changed then → now; /open/d is gone; /open/e: names 2 → 3, entries 0 → 2, next place 3 → 5, written then → now, changed then → now; /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot----- is gone; /open/e/0 is new: file, mode 0666, owner 0:0, names 1, size 3, holds 3 × 3, contents changed then, read then, written then, changed now, place 3; /open/e/1 is new: directory, mode 0777, owner 0:0, names 2, entries 0, next place 3, read then, written then, changed now, place 4
+    + to save: /open/self itself and its name → none, /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot----- itself, cut at page 0, and its name and pages 0 → none, /open/d itself and its name → none, /open/e/2 none → itself and its name, /open/e/0 none → itself, cut at page 0, and its name and pages 0, /open/e/1 none → itself and its name, names that are gone none → one and one and one
+    + may stop with: /open: entries 8 → 7, written then → now, changed then → now; /open/e: entries 0 → 1, next place 3 → 4, written then → now, changed then → now; /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot----- is gone; to save: /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot----- itself, cut at page 0, and its name and pages 0 → none, /open/e/0 none → itself, cut at page 0, and its name and pages 0, names that are gone none → one; /open/e/0 is new: file, mode 0666, owner 0:0, names 1, size 3, holds 3 × 3, contents changed then, read then, written then, changed now, place 3
+    + may stop with: /open: names 4 → 3, entries 8 → 6, written then → now, changed then → now; /open/d is gone; /open/e: names 2 → 3, entries 0 → 2, next place 3 → 5, written then → now, changed then → now; /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot----- is gone; to save: /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot----- itself, cut at page 0, and its name and pages 0 → none, /open/d itself and its name → none, /open/e/0 none → itself, cut at page 0, and its name and pages 0, /open/e/1 none → itself and its name, names that are gone none → one and one; /open/e/0 is new: file, mode 0666, owner 0:0, names 1, size 3, holds 3 × 3, contents changed then, read then, written then, changed now, place 3; /open/e/1 is new: directory, mode 0777, owner 0:0, names 2, entries 0, next place 3, read then, written then, changed now, place 4
+
+remove a file
+  path_unlink_file → 0
+  /home/u: entries 4 → 3, written then → now, changed then → now
+  /home/u/file is gone
+  with a disk:
+    + to save: /home/u/file itself, cut at page 0, and its name and pages 0 1 2 → none, what has no name none → itself, names that are gone none → one, pages that no file has any more none → 3
+
+remove a link
+  path_unlink_file → 0
+  /: entries 59 → 58, written then → now, changed then → now
+  /homel is gone
+  with a disk:
+    + to save: /homel itself and its name → none, what has no name none → itself, names that are gone none → one
+
+remove a link with a long text
+  path_unlink_file → 0
+  /open: entries 9 → 8, written then → now, changed then → now
+  /open/link is gone
+  with a disk:
+    + to save: /open/link itself and its name → none, what has no name none → itself, names that are gone none → one
+
+remove a device
+  path_unlink_file → 0
+  /dev: entries 2 → 1, written then → now, changed then → now
+  /dev/null is gone
+  with a disk:
+    + to save: /dev/null itself and its name → none, what has no name none → itself, names that are gone none → one
+  otherwise on Linux: each device is a mount in the check
+    here:  path_unlink_file → 0
+    Linux: path_unlink_file → EBUSY
+
+remove a program of the image
+  path_unlink_file → 0
+  /bin: entries 1 → 0, written then → now, changed then → now
+  /bin/tool is gone
+  with a disk:
+    + to save: /bin/tool itself, cut at page 0, and its name → none, what has no name none → itself, names that are gone none → one
+
+remove one of two names
+  path_unlink_file → 0
+  /open: entries 9 → 8, written then → now, changed then → now
+  /open/a is gone
+  /open/c: names 2 → 1, changed then → now
+  with a disk:
+    + to save: /open/a itself, cut at page 0, and its name and pages 0 → none, /open/c its name → itself, cut at page 0, and its name and pages 0, names that are gone none → one
+
+remove a file that is open
+  path_unlink_file → 0
+  /open: entries 8 → 7, written then → now, changed then → now
+  /open/a is gone
+  root fd 0: file /open/a → one without a name ({file:,mode:0666,owner:0:0,names:0,size:4096,holds:4096 × 0,contents changed:then,read:then,written:then,changed:now}), opened as /open/a → a name that is gone
+  with a disk:
+    + to save: /open/a itself, cut at page 0, and its name and pages 0 → none, what has no name none → itself, cut at page 0, and pages 0, names that are gone none → one
+
+remove a file that the disk Worker is at
+  path_unlink_file → 0
+  /open: entries 8 → 7, written then → now, changed then → now
+  /open/a is gone
+  with a disk:
+    + to save: /open/a itself, cut at page 0, and its name → none, what has no name none → itself, names that are gone none → one
+  no Linux has checked this: `world.at`
+
+remove a file with changed pages
+  path_unlink_file → 0
+  /open: entries 8 → 7, written then → now, changed then → now
+  /open/a is gone
+  with a disk:
+    + to save: /open/a itself, cut at page 0, and its name and pages 0 1 → none, pages that no file has any more 1 → 3, what has no name none → itself, names that are gone none → one
+
+remove a file in several steps
+  path_unlink_file → 0
+  /open: entries 9 → 8, written then → now, changed then → now
+  /open/file is gone
+  may stop with: /open: entries 9 → 8, written then → now, changed then → now; /open/file is gone; only in the tables: store 0 INODE_FREE 85 → 0, store 0 PAGE_FREE 15 → 17, store 0 PAGES_LEFT 50 → 47, store 0 DYING 0 → 85, inode 85 MODE 0 → 262564, inode 85 SIZE 1 0 → 1095762944, inode 85 MTIME -620772798 → -620772799, inode 85 CTIME -620772798 → -620772799, inode 85 FIRST -620772798 → -620772799, inode 85 DIRECT 0 → 14, inode 85 INDIRECT 0 → 15, page 14 NEXT 16 → 0
+  with a disk:
+    - may stop with: /open: entries 9 → 8, written then → now, changed then → now; /open/file is gone; only in the tables: store 0 INODE_FREE 85 → 0, store 0 PAGE_FREE 15 → 17, store 0 PAGES_LEFT 50 → 47, store 0 DYING 0 → 85, inode 85 MODE 0 → 262564, inode 85 SIZE 1 0 → 1095762944, inode 85 MTIME -620772798 → -620772799, inode 85 CTIME -620772798 → -620772799, inode 85 FIRST -620772798 → -620772799, inode 85 DIRECT 0 → 14, inode 85 INDIRECT 0 → 15, page 14 NEXT 16 → 0
+    + to save: /open/file itself, cut at page 0, and its name and pages 0 1024 2048 3072 4096 5120 6144 7168 8192 9216 10240 11264 12288 13312 14336 15360 16384 → none, what has no name none → itself, names that are gone none → one, pages that no file has any more none → 17
+    + may stop with: /open: entries 9 → 8, written then → now, changed then → now; /open/file is gone; to save: /open/file itself, cut at page 0, and its name and pages 0 1024 2048 3072 4096 5120 6144 7168 8192 9216 10240 11264 12288 13312 14336 15360 16384 → none, what has no name none → itself, cut at page 0, and pages 0, names that are gone none → one, pages that no file has any more none → 16
+
+remove a file in memory
+  path_unlink_file → 0
+  /open/d: entries 1 → 0, written then → now, changed then → now
+  /open/d/file is gone
+  volume 0: pages 3 → 0
+  volume 1: pages 3 → 0
+
+remove a directory as if it were a file
+  path_unlink_file → EISDIR
+
+remove a dot as if it were a file
+  path_unlink_file → EISDIR
+
+remove nothing
+  path_unlink_file → ENOENT
+
+remove a file where only its owner may
+  path_unlink_file → EACCES
+
+remove a file where nobody may look
+  path_unlink_file → EACCES
+
+remove a file with a long path
+  path_unlink_file → 0
+  /open: entries 8 → 7, written then → now, changed then → now
+  /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot----- is gone
+  with a disk:
+    + to save: /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot----- itself, cut at page 0, and its name and pages 0 → none, what has no name none → itself, names that are gone none → one, pages that no file has any more none → 1
+
+remove a file that somebody watches
+  path_unlink_file → 0
+  /open: entries 9 → 8, written then → now, changed then → now
+  /open/a is gone
+  /open/other: names 2 → 1, changed then → now
+  the system: blocks 1 → 3
+  inotify 1 on /open/a is gone
+  inotify 0: read at none → 8, write at none → 40, blocks none → 1, newest none → 8, unread none → 1 01000 "a"
+  inotify 1: read at none → 8, write at none → 24, blocks none → 1, newest none → 8, unread none → 1 04
+  the blocks: of inotify 0 none → 1, of inotify 1 none → 1
+  inotify 1 on /open/other is new: number 1, mask 07777
+  with a disk:
+    + to save: /open/a itself, cut at page 0, and its name and pages 0 → none, /open/other its name → itself, cut at page 0, and its name and pages 0, names that are gone none → one
+  no Linux has checked this: `world.by`
+
+remove the only name of a file that somebody watches
+  path_unlink_file → 0
+  /open: entries 8 → 7, written then → now, changed then → now
+  /open/a is gone
+  inotify 0 on /open/a is gone
+  inotify 0: read at none → 8, write at none → 56, blocks none → 1, newest none → 40, unread none → 1 04; 1 02000; 1 0100000
+  the blocks: of all watches on files 1 → none, of inotify 0 none → 1
+  with a disk:
+    + to save: /open/a itself, cut at page 0, and its name and pages 0 → none, what has no name none → itself, names that are gone none → one, pages that no file has any more none → 1
+  no Linux has checked this: `world.by`
+
+remove a file and make it again
+  path_open_mode → 0, 0
+  /open: entries 7 → 8, next place 11 → 12, written then → now, changed then → now
+  /open/a is new: file, mode 0644, owner 0:0, names 1, size 0, holds nothing, contents changed now, read now, written now, changed now, a new number, place 11
+  root fd 0 is new: file /open/a, opened as /open/a, for reading and writing
+  with a disk:
+    + to save: /open/a none → itself, cut at page 0, and its name
+
+remove a directory
+  path_remove_directory → 0
+  /home/u: names 4 → 3, entries 5 → 4, written then → now, changed then → now
+  /home/u/more is gone
+  with a disk:
+    + to save: /home/u/more itself and its name → none, what has no name none → itself, names that are gone none → one
+
+remove a directory that is open
+  path_remove_directory → 0
+  /open: names 5 → 4, entries 9 → 8, written then → now, changed then → now
+  /open/more is gone
+  root fd 0: file /open/more → one without a name ({directory:,mode:0755,owner:0:0,names:0,entries:0,next place:3,was in:/open,read:then,written:then,changed:now})
+  with a disk:
+    + to save: /open/more itself and its name → none, what has no name none → itself, names that are gone none → one
+
+remove a full directory
+  path_remove_directory → ENOTEMPTY
+
+remove a file as if it were a directory
+  path_remove_directory → ENOTDIR
+
+remove a link as if it were a directory
+  path_remove_directory → ENOTDIR
+
+remove a dot
+  path_remove_directory → EINVAL
+
+remove two dots
+  path_remove_directory → ENOTEMPTY
+
+remove the root
+  path_remove_directory → EBUSY
+
+remove a directory where only root may
+  path_remove_directory → EACCES
+
+remove where a volume is
+  path_remove_directory → EBUSY
+
+remove a directory in memory
+  path_remove_directory → 0
+  /open/d: names 3 → 2, entries 1 → 0, written then → now, changed then → now
+  /open/d/more is gone
+
+make a file where a directory was before
+  path_open_mode → 0, 0
+  fd_write → 0, 20480
+  answers 0
+  /open: entries 8 → 9, next place 12 → 13, written then → now, changed then → now
+  /open/file is new: file, mode 0644, owner 0:0, names 1, size 20480, holds 20480 bytes #23a0ddc5, contents changed now, read now, written now, changed now, a new number, place 12
+  root fd 0 is new: file /open/file, at 20480, opened as /open/file, for reading and writing
+  with a disk:
+    + to save: /open/file none → itself, cut at page 0, and its name and pages 0 1 2 3 4

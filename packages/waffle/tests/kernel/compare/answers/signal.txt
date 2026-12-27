@@ -1,0 +1,335 @@
+# Written by `bun tests/kernel/compare/write-answers.ts`. Read each line that it has changed: is it what the case should show?
+
+hold a signal back with the lock
+  root: blocked none → INT
+  no Linux has checked this: `world.kernel.changeMask`
+
+hold back what nobody can
+  root: blocked none → INT
+  no Linux has checked this: `world.kernel.changeMask`
+
+hold back a signal that has come
+  root: blocked none → INT
+  no Linux has checked this: `world.kernel.changeMask`
+
+hold back a signal that another thread can take
+  wakes root and root's thread
+  root: blocked none → INT
+  no Linux has checked this: `world.kernel.addModule`
+
+let in a signal that is handled
+  root: blocked INT → none
+  no Linux has checked this: `world.kernel.changeMask`
+
+let in a signal that ends the program
+  root: state runs → is killed by INT, blocked INT → none, shared INT → none
+  no Linux has checked this: `world.kernel.changeMask`
+
+let in a signal that stops the program
+  root: blocked TSTP → none, shared TSTP → none
+  no Linux has checked this: `world.kernel.changeMask`
+
+leave a signal of the process to another thread
+  wakes root and root's thread
+  root: blocked none → INT
+  no Linux has checked this: `world.kernel.addModule`
+
+wait with another mask
+  root: blocked none → INT, puts back none → no signals
+  no Linux has checked this: `world.kernel.suspend`
+
+wait with the own mask
+  root: puts back none → INT
+  no Linux has checked this: `world.kernel.suspend`
+
+wait with a mask that lets a signal in
+  root: blocked INT → none, puts back none → INT
+  no Linux has checked this: `world.kernel.suspend`
+
+wait with a mask that lets in what ends the program
+  root: state runs → is killed by INT, blocked INT → none, shared INT → none, puts back none → INT
+  no Linux has checked this: `world.kernel.suspend`
+
+wait with a mask, and ask again
+  no Linux has checked this: `world.kernel.suspend`
+
+take the own mask back
+  root: blocked INT → TERM, puts back TERM → none
+  no Linux has checked this: `world.kernel.suspend`
+
+take the own mask back, and let a signal in
+  root: state runs → is killed by INT, blocked INT → none, shared INT → none, puts back no signals → none
+  no Linux has checked this: `world.kernel.suspend`
+
+take the own mask back without a wait
+  no Linux has checked this: `world.kernel.endSuspend`
+
+put a wait aside for a handler
+  root: puts back no signals → none
+  no Linux has checked this: `world.kernel.suspend`
+
+go on with a wait after a handler
+  root: puts back none → TERM
+  no Linux has checked this: `world.kernel.setSuspended`
+
+begin a part that no signal cuts short
+  answers true
+  root: critical none → 1
+  no Linux has checked this: `world.kernel.critical`
+
+end a part that no signal cuts short
+  answers true
+  root: critical 1 → none
+  no Linux has checked this: `world.kernel.critical`
+
+end a part that has not begun
+  answers true
+  no Linux has checked this: `world.kernel.critical`
+
+end a part while the program has to end
+  answers false
+  root: state runs → is killed by TERM, critical 1 → none, shared TERM → none
+  no Linux has checked this: `world.kernel.critical`
+
+end a part within another
+  answers true
+  root: critical 2 → 1
+  no Linux has checked this: `world.kernel.critical`
+
+no signal to handle
+  answers none
+  no Linux has checked this: `world.kernel.claimSignal`
+
+a signal to handle
+  answers 2
+  root: shared INT → none, taken none → INT
+  no Linux has checked this: `world.kernel.claimSignal`
+
+a signal to handle that is held back
+  answers none
+  no Linux has checked this: `world.kernel.claimSignal`
+
+a signal to handle that was sent to the thread
+  answers 15 true
+  root: pending TERM → none
+  no Linux has checked this: `world.kernel.addModule`
+
+several signals to handle
+  answers 32 from a thread,15 from a thread,1,17
+  root: pending TERM CANCEL → none, shared HUP CHLD → none
+  no Linux has checked this: `world.kernel.addModule`
+
+a signal to handle that the next program gets
+  answers none
+  no Linux has checked this: `world.kernel.addModule`
+
+leave with a signal whose handler has not begun
+  wakes root
+  root: state has to leave → is killed by INT, worker 1 → -1, caught INT → none, last thread 2 → none, exit status 0 → none, after exec → none, taken INT → none, job none → exec, executed none → 1
+  the system: queued none → 1
+  may stop with: root: taken INT → none, shared none → INT
+  no Linux has checked this: `world.kernel.dispose`
+
+the same when the next program holds that signal back
+  wakes root
+  root: state has to leave → is ready, worker 1 → -1, caught INT → none, last thread 2 → none, exit status 0 → none, after exec → none, taken INT → none, job none → exec, shared none → INT, executed none → 1
+  the system: queued none → 1
+  may stop with: root: taken INT → none, shared none → INT
+  no Linux has checked this: `world.kernel.dispose`
+
+the same with the end of a thread that was to be handled
+  wakes root
+  root: state has to leave → is ready, worker 1 → -1, caught CANCEL → none, last thread 2 → none, exit status 0 → none, after exec → none, taken CANCEL → none, job none → exec, executed none → 1
+  the system: queued none → 1
+  may stop with: root: taken CANCEL → none, shared none → CANCEL
+  no Linux has checked this: `world.kernel.dispose`
+
+the same when no program comes
+  root: worker 1 → -1, thread 1 → none, taken INT → none, blocked none → all but none, now first left
+  no Linux has checked this: `world.kernel.dispose`
+
+a handler begins
+  answers true
+  root: critical 1 → none, taken INT → none
+  no Linux has checked this: `world.kernel.critical`
+
+a handler doesn't begin any more
+  answers false
+  root: critical 1 → none
+  no Linux has checked this: `world.kernel.critical`
+
+a thread does not wait any more
+  answers false
+  root: waiters 1 → none
+  thread 2 of root: futex waiting → none, waits since turn 1 → none
+  no Linux has checked this: threads
+
+a thread does not wait any more, and was woken
+  answers true
+  thread 2 of root: futex woken → none
+  no Linux has checked this: threads
+
+say again that a thread was woken
+  root: futex none → woken
+  no Linux has checked this: `world.kernel.wakeAgain`
+
+the last thread of a stopped program stands still
+  root: news stopping → stopped, news signal none → STOP
+  thread 2 of root: active 1 → none
+  may stop with: thread 2 of root: active 1 → none
+  no Linux has checked this: `world.kernel.addModule`
+
+one of two threads of a stopped program stands still
+  thread 2 of root: active 1 → none
+  no Linux has checked this: `world.kernel.addModule`
+
+the last thread stands still, and its parent hears of it
+  wakes root
+  root: shared none → CHLD, last child none → 6 was stopped by STOP
+  child 1: active 1 → none, news stopping → stopped, news signal none → STOP
+  may stop with: child 1: active 1 → none
+  no Linux has checked this: `world.kernel.setRunning`
+
+a thread stands still for one that wants to copy their memory
+  answers false,true,true
+  wakes root
+  thread 2 of root: active 1 → none
+  no Linux has checked this: `world.kernel.addModule`
+
+the end of a thread that no signal may cut short
+  root: threads 1 → none, its threads 2 → none
+  thread 2 of root is gone
+  no Linux has checked this: `world.kernel.critical`
+
+set an alarm
+  answers 0 0
+  root: alarm none → at Infinity and every 250 ms
+  no Linux has checked this: `world.kernel.core`
+
+set it anew
+  answers Infinity 250
+  root: alarm at Infinity and every 250 ms → at Infinity
+  no Linux has checked this: `world.kernel.core`
+
+set it anew in another thread
+  answers Infinity 250
+  root: alarm at Infinity and every 250 ms → at Infinity and every 100 ms, alarm seen to by none → thread 2 of root
+  no Linux has checked this: `world.kernel.addModule`
+
+stop the alarm of another thread
+  answers Infinity 0
+  root: alarm at Infinity → none, alarm seen to by thread 2 of root → none
+  no Linux has checked this: `world.kernel.addModule`
+
+read an alarm
+  answers Infinity 250
+  no Linux has checked this: `world.kernel.core`
+
+read an alarm that is late
+  answers 0.001 0
+  no Linux has checked this: `world.kernel.core`
+
+read an alarm that isn't set
+  answers 0 0
+  no Linux has checked this: `world.kernel.core`
+
+a program sets its alarm
+  itimer_set → 0, [0 0 250000 0 1409065407 2 999000 0]
+  itimer_set → 0
+  answers 0,0
+  root: alarm at 11700000000000 and every 250 ms → at 9.223372038555776e+21 and every 1000.001 ms
+  may stop with: root: alarm at 11700000000000 and every 250 ms → at 1701000001001.001 and every 1000.001 ms
+  no Linux has checked this: `itimer_set`
+
+a program sets its alarm in another thread
+  itimer_set → 0, [0 0 0 0 1409065407 2 999000 0]
+  root: alarm at 11700000000000 → at 1701000001001.001, alarm seen to by thread 2 of root → none
+  no Linux has checked this: `world.kernel.addModule`
+
+a program stops its alarm
+  itimer_set → 0, [0 0 250000 0 1409065407 2 999000 0]
+  itimer_get → 0, [0 0 0 0 0 0 0 0]
+  answers 0,0
+  root: alarm at 11700000000000 and every 250 ms → none
+  no Linux has checked this: `itimer_set`
+
+a program reads its alarm
+  itimer_get → 0, [0 0 250000 0 1409065407 2 999000 0]
+  no Linux has checked this: `itimer_set`
+
+a program reads its alarm that is late
+  itimer_get → 0, [1410065408 2 0 0 0 0 1 0]
+  no Linux has checked this: `world.kernel.core`
+
+a program asks for clocks that are not there
+  itimer_get → ENOTSUP
+  itimer_set → ENOTSUP
+  itimer_get → ENOTSUP
+  itimer_set → ENOTSUP
+  itimer_get → EINVAL
+  itimer_set → EINVAL
+  itimer_get → EINVAL
+  itimer_set → EINVAL
+  answers -58,-58,-58,-58,-28,-28,-28,-28
+  no Linux has checked this: `itimer_get`
+
+a program sets its alarm to a time before 0
+  itimer_set → EINVAL (2 times)
+  answers -28,-28
+  no Linux has checked this: `itimer_set`
+
+a program sets its alarm with a wrong pointer
+  itimer_get → EFAULT
+  itimer_set → EFAULT (2 times)
+  answers -21,-21,-21
+  no Linux has checked this: `itimer_set`
+
+the alarm rings
+  answers Infinity
+  wakes root
+  root: alarm at 0 → none, shared none → ALRM
+  no Linux has checked this: `world.kernel.core`
+
+the alarm rings, and nobody handles it
+  answers Infinity
+  wakes root
+  root: state runs → is killed by ALRM, alarm at 0 → none
+  no Linux has checked this: `world.kernel.core`
+
+the alarm rings, and will again
+  answers true
+  wakes root
+  root: alarm at 0 and every 10000000000000 ms → at 10000000000000 and every 10000000000000 ms, shared none → ALRM
+  no Linux has checked this: `world.kernel.core`
+
+the alarm of another thread doesn't ring here
+  answers Infinity
+  no Linux has checked this: `world.kernel.addModule`
+
+the alarm rings in a thread when the first one has left
+  answers Infinity
+  wakes root and root's thread
+  root: state runs → is killed by ALRM, alarm at 0 → none, alarm seen to by thread 2 of root → none, exit none → signal ALRM
+  thread 2 of root: state runs → is killed by ALRM
+  no Linux has checked this: `world.kernel.addModule`
+
+an alarm that isn't due doesn't ring
+  answers Infinity
+  no Linux has checked this: `world.kernel.core`
+
+the thread leaves that sees to the alarm
+  wakes root
+  root: threads 1 → none, its threads 2 → none, alarm seen to by thread 2 of root → none
+  thread 2 of root is gone
+  no Linux has checked this: `world.kernel.addModule`
+
+the first thread leaves, and sees to the alarm
+  wakes root's thread
+  root: worker 1 → -1, thread 1 → none, blocked none → all but none, now first left, alarm seen to by none → thread 2 of root
+  no Linux has checked this: `world.kernel.addModule`
+
+the alarm goes to the next program
+  wakes root
+  root: state has to leave → is ready, worker 1 → -1, last thread 2 → none, exit status 0 → none, after exec → none, job none → exec, executed none → 1
+  the system: queued none → 1
+  no Linux has checked this: `world.kernel.core`

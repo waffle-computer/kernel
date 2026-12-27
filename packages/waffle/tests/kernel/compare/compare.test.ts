@@ -123,3 +123,26 @@ test(
   },
   HANG_MS,
 )
+
+test(
+  "a difference that a case gives a reason for is wanted, and only that",
+  async () => {
+    const tried = { ...CASES.get("make a pipe")!, unlikeTypeScript: "for a reason" }
+    const compare = async (plant: (calls: CombinedCalls) => void): Promise<string> =>
+      (await compareCase(tried, [measure, planted(plant)])).bad.join("\n")
+    expect(await compare(() => {})).toBe("both cores do the same, so `unlikeTypeScript` can go")
+    const [another] = FAULTS["another answer"]!
+    expect(await compare(another)).toBe("")
+    const breaks = (calls: CombinedCalls): void => {
+      const pipe = calls.pipe.bind(calls)
+      calls.pipe = (p, flags) => {
+        const answer = pipe(p, flags)
+        // Now each descriptor is above the highest one.
+        calls.kernel.setProc(p.slot, P.FdHigh, 0)
+        return answer
+      }
+    }
+    expect(await compare(breaks)).toMatch(/^planted: /)
+  },
+  HANG_MS,
+)

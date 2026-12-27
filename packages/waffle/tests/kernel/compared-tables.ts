@@ -232,11 +232,20 @@ const IDLE_NAME = Array.from({ length: D.WORDS }, (_, field) => field).filter(
   (field) => field !== D.PARENT && field !== D.NEXT,
 )
 /** Slots for names that nobody has. Those that hold the rest of a long name have no parent either, so only the list tells. */
-function freeNames({ at, store }: Tables): Set<number> {
+export function freeNames({ at, store }: Tables): Set<number> {
   const free = new Set<number>()
   for (let d = store[Head.DENTRY_FREE]!; d !== 0; d = store[at.dentry + d * D.WORDS + D.NEXT]!)
     free.add(at.dentry + d * D.WORDS)
   for (let d = store[Head.DENTRY_HIGH]!; d < at.dentries; d++) free.add(at.dentry + d * D.WORDS)
+  return free
+}
+/** The rows of the pages that anybody can take. */
+export function freePages({ at, store }: Tables): Set<number> {
+  const rowOf = (page: number): number => at.pageTable + page * PageField.WORDS
+  const free = new Set<number>()
+  for (let page = store[Head.PAGE_FREE]!; page !== 0; page = store[rowOf(page) + PageField.NEXT]!)
+    free.add(rowOf(page))
+  for (let page = store[Head.PAGE_HIGH]!; page < at.pages; page++) free.add(rowOf(page))
   return free
 }
 /** Where the pages begin that no file has. A change that was taken back may have left bytes in them, and those mean nothing. */
@@ -252,12 +261,24 @@ export function unusedPages({ at, store }: Tables): Set<number> {
     if (wordOf(page, PageField.STATE) & PageState.DROPPED) add(page)
   return unused
 }
-/** A page says which one follows it on the list of those to take again, also when it isn't on that list any more. */
+/**
+ * A page says which one follows it on a list, also when it isn't on that list any more. One that no file has any more, and that the
+ * disk still waits for, says of which it was.
+ */
 export function clearOldLinks({ at, store }: Tables): void {
-  const linkOf = (page: number): number => at.pageTable + page * PageField.WORDS + PageField.AGAIN
-  const listed = new Set<number>()
-  for (let page = store[Head.PAGE_AGAIN]!; page !== 0; page = store[linkOf(page)]!) listed.add(page)
-  for (let page = 1; page < at.pages; page++) if (!listed.has(page)) store[linkOf(page)] = 0
+  const wordOf = (page: number, field: PageField): number =>
+    at.pageTable + page * PageField.WORDS + field
+  const clearBeside = (heads: readonly Head[], link: PageField): void => {
+    const listed = new Set<number>()
+    for (const head of heads)
+      for (let page = store[head]!; page > 0; page = store[wordOf(page, link)]!) listed.add(page)
+    for (let page = 1; page < at.pages; page++) if (!listed.has(page)) store[wordOf(page, link)] = 0
+  }
+  clearBeside([Head.PAGE_AGAIN], PageField.AGAIN)
+  clearBeside([Head.PAGE_FREE, Head.DIRTY_PAGES], PageField.NEXT)
+  for (let page = 1; page < at.pages; page++)
+    if (store[wordOf(page, PageField.STATE)]! & PageState.DROPPED)
+      store[wordOf(page, PageField.INODE)] = store[wordOf(page, PageField.INDEX)] = 0
 }
 /**
  * Free handles say what they were when they were in use, and only TypeScript takes one for a call that works on a file by its name. When
@@ -361,6 +382,19 @@ function isVersion(at: Layout, word: number): boolean {
   if (word === Head.NAMES || word === Head.MOVED) return true
   return word >= at.inode && word < at.dentry && (word - at.inode) % I.WORDS === I.SEQ
 }
+/** Each try begins with other numbers there, see `restore`. */
+export function clearVersions({ kernel, store, at }: Tables): void {
+  const inStore = [Head.NAMES as number, Head.MOVED].concat(
+    Array.from({ length: at.inodes }, (_, ino) => at.inode + ino * I.WORDS + I.SEQ),
+  )
+  // The first word of what `/proc` tells about a process.
+  const commands = upTo(at.processes).map((slot) => COMMAND_BASE + slot * COMMAND_WORDS)
+  clearEven(store, inStore)
+  clearEven(kernel, commands)
+}
+function clearEven(table: Int32Array, words: readonly number[]): void {
+  for (const word of words) if ((table[word]! & 1) === 0) table[word] = 0
+}
 
 /**
  * Takes what waits for the first thread alone for what waits for its process. In Rust that is told apart, as on Linux, and in
@@ -418,12 +452,31 @@ function watchRows({ kernel, watches }: Tables): Int32Array {
   }
   return rows
 }
+/** A word that differs. `word` is counted from the first one of `of`. */
+export interface Difference {
+  readonly of: "kernel" | "store" | "watches"
+  readonly word: number
+  readonly one: number
+  readonly two: number
+  /** By table, row and place. */
+  readonly text: string
+}
 /**
- * Every word that differs, by table, row and place. `undone`: one of them is what an undo left. Then words that nobody
- * looks at may differ, because a change need not note those: fields of free rows, where to look for one, how often
- * the disk was told, and a time that was taken and not used.
+ * Every word that differs. `undone`: one of them is what an undo left. Then words that nobody looks at may differ, because a
+ * change need not note those: fields of free rows, where to look for one, how often the disk was told, and a time that was taken
+ * and not used.
  */
-export function differences(left: Tables, right: Tables, undone = false): string[] {
+export const differences = (left: Tables, right: Tables, undone = false): string[] =>
+  differentWords(left, right, undone).map(({ text }) => text)
+const isAlike = (one: Int32Array, two: Int32Array): boolean =>
+  one.length === two.length && nextDifference(one, two, 0, one.length) === one.length
+/** Word for word, which is soon found out. */
+const areAlike = (left: Tables, right: Tables): boolean =>
+  isAlike(left.kernel, right.kernel) &&
+  isAlike(left.store, right.store) &&
+  isAlike(watchRows(left), watchRows(right))
+export function differentWords(left: Tables, right: Tables, undone = false): Difference[] {
+  if (areAlike(left, right)) return []
   // Of the bytes behind the end of a file some may be cleared by now.
   const [a, b] = undone ? [withoutTails(left), withoutTails(right)] : [left, right]
   const { at } = a
@@ -636,7 +689,7 @@ export function differences(left: Tables, right: Tables, undone = false): string
       isFree: (table, row) => (table === a.store ? unusedA : unusedB)().has(row),
     },
   ]
-  const bad: string[] = []
+  const bad: Difference[] = []
   for (const { name, of, from, rows, words, idle, busy, isFree, isUnused, times } of tables) {
     const [one, two] = of === "watches" ? [watchesA, watchesB] : [a[of], b[of]]
     const end = from + rows * words
@@ -654,7 +707,8 @@ export function differences(left: Tables, right: Tables, undone = false): string
       )
         continue
       if (undone && isUnused?.(one, row, field) && isUnused(two, row, field)) continue
-      bad.push(`${name} ${(row - from) / words}, word ${field}: ${one[word]} and ${two[word]}`)
+      const text = `${name} ${(row - from) / words}, word ${field}: ${one[word]} and ${two[word]}`
+      bad.push({ of, word, one: one[word]!, two: two[word]!, text })
     }
   }
   return bad

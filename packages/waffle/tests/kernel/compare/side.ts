@@ -17,11 +17,15 @@ import {
   LoadField,
   LoadState,
   MAX_WORKERS,
+  ModuleRows,
   NAME_REMOVED,
   P,
   PROC_BASE,
+  ProcState,
   QUEUE_BASE,
   RINGS,
+  stayBit,
+  stayWord,
   T,
   TERMINAL_BASE,
   TerminalRow,
@@ -34,6 +38,7 @@ import {
   clearOpenedNames,
   clearTerminalModes,
   clearOldLinks,
+  clearVersions,
   copyInto,
   copyOf,
   joinWaiting,
@@ -41,6 +46,7 @@ import {
   type Tables,
   tablesOf,
 } from "../compared-tables.ts"
+import { addedTo } from "../../../kernel/core-install.ts"
 import {
   type Answering,
   answering,
@@ -53,7 +59,7 @@ import {
   WORKER,
   type World,
 } from "../world.ts"
-import type { Case } from "./case.ts"
+import { type Case, prepareWith } from "./case.ts"
 import { dropNotedEnds } from "../how-it-ends.ts"
 import { Program } from "./program.ts"
 
@@ -64,8 +70,8 @@ export interface Version {
   readonly answered?: () => number
 }
 /** When the tables are made, and when the call comes. Far enough apart for both words of a time to differ. */
-const THEN = 1_700_000_000_000
-const NOW = THEN + 1_000_000_001
+export const THEN = 1_700_000_000_000
+export const NOW = THEN + 1_000_000_001
 /** No more than the cases need, because all tables are compared after each step. */
 const PAGES = 64
 const PROCESSES = 48
@@ -77,12 +83,13 @@ const OF_A_THREAD = [P.Wake, P.TtyUntil, P.TtyUntil + 1, P.TtyCall]
 
 /**
  * The tables without what the versions need not have in common: how often somebody was woken, the time of day, where a thread has waited
- * for a word that doesn't any more, what is left of a step that is over, what free files and handles say, by which name a file was
+ * for a word that doesn't any more, why somebody had to end who has ended, where the bytes for a start are that brings none, what is
+ * left of a step that is over, what free files and handles say, by which name a file was
  * opened, the modes of terminals, a question for the disk that nobody has asked yet, and how many changes the call was. TypeScript
  * frees a file in a change of its own, after the one that takes its last name. They go to `into`, when somebody has room for them: to
  * make some takes five times as long.
  */
-function comparable(live: Tables, into?: Tables): Tables {
+export function comparable(live: Tables, into?: Tables): Tables {
   const tables = into ?? copyOf(live)
   if (into) copyInto(into, live)
   const { kernel: words, at } = tables
@@ -91,6 +98,8 @@ function comparable(live: Tables, into?: Tables): Tables {
     for (const word of OF_A_THREAD) words[row + word] = 0
     if (words[row + P.Futex] !== Futex.Waiting)
       words[row + P.FutexAt] = words[row + P.FutexTurn] = 0
+    if (words[row + P.State] === ProcState.Zombie) words[row + P.Kill] = 0
+    if (words[row + P.JobBytes] === 0) words[row + P.JobBlock] = 0
   }
   dropNotedEnds(words, at.processes)
   for (let worker = 0; worker < MAX_WORKERS; worker++) {
@@ -115,6 +124,7 @@ function comparable(live: Tables, into?: Tables): Tables {
   clearTerminalModes(words)
   clearOldLinks(tables)
   tables.store[Head.CHANGES] = 0
+  clearVersions(tables)
   joinWaiting(tables)
   return tables
 }
@@ -175,6 +185,18 @@ function wrongNames({ store, at }: Tables): string[] {
   }
   return wrong
 }
+/** Files whose rows have to stay although nobody watches them any more. No row would ever leave memory again. */
+function wrongStays({ store, at, watches }: Tables): string[] {
+  const { FileWatch } = ModuleRows
+  const watched = new Set<number>()
+  for (const block of watches)
+    for (let row = 0; row < block.length; row += FileWatch.WORDS)
+      if (block[row + FileWatch.Owner] !== 0) watched.add(block[row + FileWatch.Inode]!)
+  const rows = Array.from({ length: at.inodes }, (_, ino) => ino)
+  return rows
+    .filter((ino) => (store[stayWord(at, ino)]! & stayBit(ino)) !== 0 && !watched.has(ino))
+    .map((ino) => `file ${ino} has to stay, and nobody watches it`)
+}
 /** More than any system has counted when it begins. An odd number says that somebody is in the middle of a change. */
 const COUNTED = 1000
 /**
@@ -183,6 +205,11 @@ const COUNTED = 1000
  */
 function countAlike({ store }: World): void {
   store[Head.MOVED] = store[Head.CHANGES] = COUNTED
+}
+/** A system at one moment: its tables, and what is in the blocks that are taken. */
+export interface Kept {
+  readonly tables: Tables
+  readonly blocks: readonly { readonly live: Uint8Array; readonly was: Uint8Array }[]
 }
 /** A system in which a case has made its preparations. */
 export class Side {
@@ -195,7 +222,7 @@ export class Side {
   constructor(
     readonly version: Version,
     private readonly tried: Case,
-    isDurable: boolean,
+    readonly isDurable: boolean,
     isShared = false,
   ) {
     clock.now = THEN
@@ -204,8 +231,7 @@ export class Side {
     countAlike(world)
     this.program = new Program(world, isShared)
     if (tried.isLost) this.leaveAlone()
-    tried.prepare?.(this.program)
-    this.program.goOn()
+    prepareWith(this.program, tried)
     inOneMoment(world)
     this.live = tablesOf(world)
     this.judge = this.newWorker(OTHER)
@@ -263,10 +289,17 @@ export class Side {
     // A start has the file of its program open for its Worker, and so may one that is lost.
     const { files } = this.judge
     const own = [WORKER, this.tried.buries ?? WORKER].flatMap((worker) => files.orphansOf(worker))
-    const wrong = broken(this.judge, own)
+    const wrong = broken(this.judge, own).concat(this.brokenBeside())
     words[G.Notes] = notes
     const isAllInRust = this.version.answered && !this.tried.notInRust
     return isAllInRust ? wrong.concat(wrongNames(this.live)) : wrong
+  }
+  /** The rules for the tables of the modules beside the kernel. */
+  private brokenBeside(): readonly string[] {
+    const { terminals, epolls, locks, fifos, watches } = addedTo(this.judge.kernel)
+    return [terminals, epolls, locks, fifos, watches]
+      .flatMap((module) => module?.audit() ?? [])
+      .concat(wrongStays(this.live))
   }
   private wakeWords(): readonly number[] {
     const { kernel, at } = this.program.world
@@ -274,23 +307,25 @@ export class Side {
   }
   /** Who may go on since the preparations. */
   woken(): string {
-    const moved = this.wakeWords().flatMap((word, slot) =>
-      word === this.slept[slot] ? [] : [slot],
-    )
-    return moved.join() || "nobody"
+    return this.wokenSlots().join() || "nobody"
   }
-  /** Answers what puts everything back as it is now: the tables, and what is in the blocks that are taken. */
-  keep(): () => void {
+  wokenSlots(): readonly number[] {
+    return this.wakeWords().flatMap((word, slot) => (word === this.slept[slot] ? [] : [slot]))
+  }
+  /** Everything as it is now. It takes the place of `into`, if there is one, because to make tables takes longer than to fill them. */
+  keep(into?: Kept): Kept {
     const { at, words, kernel } = this.program.world
-    const tables = copyOf(this.live)
-    const taken = Array.from({ length: at.blocks }, (_, block) => block)
+    const tables = into?.tables ?? copyOf(this.live)
+    if (into) copyInto(tables, this.live)
+    const blocks = Array.from({ length: at.blocks }, (_, block) => block)
       .filter((block) => words[BLOCK_BASE + block] !== 0)
       .map((block) => kernel.data(block, BLOCK_BYTES))
       .map((live) => ({ live, was: live.slice() }))
-    return () => {
-      restore(this.live, tables)
-      for (const { live, was } of taken) live.set(was)
-    }
+    return { tables, blocks }
+  }
+  putBack({ tables, blocks }: Kept): void {
+    restore(this.live, tables)
+    for (const { live, was } of blocks) live.set(was)
   }
   /** How much is typed or printed and not yet taken, and the bytes. The tables only say where it is, and no undo brings back what was there before. */
   onTerminals(): Int32Array {

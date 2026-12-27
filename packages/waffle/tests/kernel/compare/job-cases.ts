@@ -4,7 +4,6 @@ import { FOREIGN } from "../../../kernel/late/vouched.ts"
 import {
   asleepAt,
   BLOCK_BYTES,
-  G,
   Job,
   type JobRequest,
   Kernel,
@@ -23,7 +22,18 @@ import {
   WorkerState,
 } from "../core.ts"
 import { keepProgram, newWorker, OTHER, runsFile, WORKER, type World } from "../world.ts"
-import { as, type Cases, childOf, isOwn, mask, neverWaits, open, pipe, thread } from "./case.ts"
+import {
+  as,
+  type Cases,
+  childOf,
+  isOwn,
+  mask,
+  neverWaits,
+  open,
+  pipe,
+  somebodyLocks,
+  thread,
+} from "./case.ts"
 import type { Program } from "./program.ts"
 
 const NEXT = { path: "/bin/next", args: new TextEncoder().encode("next\0now\0"), name: "next" }
@@ -56,6 +66,10 @@ function comes(p: Program, ...kinds: readonly Job[]): World {
   other.kernel.begin()
   for (const kind of kinds) other.kernel.addModule(PROGRAM, kind)
   return other
+}
+/** Its next program is a file, and is open for it already. */
+function keepsProgram(p: Program): void {
+  if (keepProgram(p.world, p.task.slot) !== 0) throw new Error("no program")
 }
 /** This Worker has begun, and can do such jobs. */
 function begins(p: Program, ...kinds: readonly Job[]): void {
@@ -116,9 +130,7 @@ const JOBS: Cases = {
   "give away a process whose program is a file": {
     prepare: (p) => {
       comes(p)
-      open(p, "/etc/passwd")
-      p.kernel.setProc(p.task.slot, P.Uses, p.kernel.file(p.task.slot, 0) + 1)
-      p.kernel.setProc(p.task.slot, P.Fds, 0)
+      keepsProgram(p)
     },
     call: (p) => send(p, job(Job.Exec, { module: NONE })),
   },
@@ -132,7 +144,7 @@ const JOBS: Cases = {
   "give away a process whose program was a file, for the next one that is a file too": {
     prepare: (p) => {
       runsFile(p.world, p.task.slot)
-      if (keepProgram(p.world, p.task.slot) !== 0) throw new Error("no program")
+      keepsProgram(p)
     },
     call: (p) => send(p, job(Job.Exec, { module: NONE })),
   },
@@ -384,9 +396,9 @@ const EXEC: Cases = {
   "begin a program in a system that has file locks": {
     isInPieces: true,
     prepare: (p) => {
+      somebodyLocks(p)
       open(p, "/open/a")
       p.call("fd_cloexec", 0, 1)
-      p.world.words[G.Locks] = 1
     },
     call: (p) => p.kernel.prepareExec(p.task.slot),
   },

@@ -26,6 +26,9 @@ import {
 } from "./case.ts"
 import type { Answer, Program } from "./program.ts"
 
+/** Why Linux answers otherwise. */
+const LARGER = "a file can be larger there"
+
 const FAR = 0xffff_fff0
 const EIO = 29
 const PATH_ONLY = { flags: Open.PATH } as const
@@ -138,6 +141,7 @@ export const ATTRIBUTE_CASES: Cases = {
   },
   // What the call before has told must not shine through.
   "look at an open pipe after a file": {
+    unlikeLinux: "a pipe has a type and times there",
     prepare: (p) => {
       open(p, "/home/u/file")
       pipe(p)
@@ -223,7 +227,11 @@ export const ATTRIBUTE_CASES: Cases = {
     prepare: (p) => open(p, "/open/a", PATH_ONLY),
     call: (p) => fchmod(p, 0, 0o600),
   },
-  "change the mode of a pipe": { prepare: (p) => pipe(p), call: (p) => fchmod(p, 0, 0o600) },
+  "change the mode of a pipe": {
+    unlikeLinux: "a pipe has a mode there",
+    prepare: (p) => pipe(p),
+    call: (p) => fchmod(p, 0, 0o600),
+  },
   "change the mode of what is not open": { call: (p) => fchmod(p, NONE, 0o600) },
 
   // ---- Times ----
@@ -269,7 +277,11 @@ export const ATTRIBUTE_CASES: Cases = {
   "set the times of nothing to what is given and to now": {
     call: (p) => [times(p, "/open/none", EITHER_READ), ftimes(p, ANY_FD, EITHER_READ)],
   },
-  "set the times of a pipe": { prepare: (p) => pipe(p), call: (p) => ftimes(p, 0, BOTH) },
+  "set the times of a pipe": {
+    unlikeLinux: "a pipe has times there",
+    prepare: (p) => pipe(p),
+    call: (p) => ftimes(p, 0, BOTH),
+  },
   "set the times of what is not open": { call: (p) => ftimes(p, ANY_FD, BOTH) },
 
   // ---- access ----
@@ -306,6 +318,7 @@ export const ATTRIBUTE_CASES: Cases = {
     call: (p) => seek(p, -1, Whence.SET),
   },
   "go further than any file": {
+    unlikeLinux: LARGER,
     prepare: (p) => open(p, "/home/u/file"),
     call: (p) => seek(p, 2 ** 52, Whence.SET),
   },
@@ -442,7 +455,11 @@ export const ATTRIBUTE_CASES: Cases = {
     prepare: (p) => fillFarApart(p, "/open/file"),
     call: (p) => truncate(p, "/open/file", 1),
   },
-  "make a file too long": { prepare: (p) => file(p, 10), call: (p) => resize(p, 2 ** 52) },
+  "make a file too long": {
+    unlikeLinux: LARGER,
+    prepare: (p) => file(p, 10),
+    call: (p) => resize(p, 2 ** 52),
+  },
   "give a file less than nothing": { prepare: (p) => file(p, 10), call: (p) => resize(p, -1) },
   "cut a file that is open to be read": {
     prepare: (p) => open(p, "/open/a"),
@@ -510,7 +527,8 @@ export const ATTRIBUTE_CASES: Cases = {
   },
   "list a directory with a FIFO": {
     prepare: (p) => {
-      p.world.root.mkfifo("/open/fifo", 0o666)
+      const errno = p.world.root.mkfifo("/open/fifo", 0o666)
+      if (errno !== 0) throw new Error(`no FIFO: ${errno}`)
       open(p, "/open")
     },
     call: (p) => list(p, 4096),
@@ -550,6 +568,10 @@ export const ATTRIBUTE_CASES: Cases = {
     call: (p) => readlink(p, "/open/link"),
   },
   "read the start of a link": { call: (p) => readlink(p, "/l1", 5) },
+  "read nothing of a link": {
+    unlikeTypeScript: "it answers that nothing was read",
+    call: (p) => readlink(p, "/l1", 0),
+  },
   "read a file as a link": { call: (p) => readlink(p, "/open/a") },
   "read no link": { call: (p) => readlink(p, "/open/none") },
   // ---- Saving ----
