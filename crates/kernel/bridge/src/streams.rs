@@ -421,8 +421,8 @@ pub fn read_pieces(
         has_to_save: false,
     }
 }
-/// Puts what a step has brought where the list says. Answers how many bytes had a place, or nothing when somebody else has read them
-/// meanwhile.
+/// Puts what a step has brought where the list says. Answers how many bytes had a place, or nothing when they have to come over the
+/// stage.
 #[inline(always)]
 fn put_down(stream: Option<i32>, pieces: &mut Pieces, came: u32) -> Option<u32> {
     match stream {
@@ -435,9 +435,13 @@ fn put_down(stream: Option<i32>, pieces: &mut Pieces, came: u32) -> Option<u32> 
 /// whose only thread is in this call.
 ///
 /// When somebody else has read them in the middle of the copy, the pipe may have given its room to others, and the copy may have
-/// bytes of those. So nothing of it stays in the program.
+/// bytes of those. So nothing of it stays in the program. That needs the list once more, so no copy may go over the list. A handler can
+/// change it while the call waits, so it is looked at here and not when the call begins.
 #[inline(always)]
 fn take_shown(fd: i32, pieces: &mut Pieces, came: u32) -> Option<u32> {
+    if pieces.are_over_their_list(came) {
+        return None;
+    }
     let to = *pieces;
     let shown = Shown::last();
     let placed = pieces.lift(shown, came);

@@ -26,8 +26,9 @@ const MEMORY = 4
 /** The stage of a Worker holds so many, and a pipe so many. */
 const [AT_ONCE, ROOM] = [8192, 65536]
 const [LITTLE, LONG, MUCH] = [100, 40_000, 3 * 65536 - BUFFER]
-/** Where another thread has its list. */
+/** Where a program has its list, and how long a piece is in it. */
 const LIST = 0
+const PIECE_BYTES = 8
 /** A descriptor that nobody else has. */
 const KEPT = 40
 const UNTOUCHED = 0xee
@@ -256,7 +257,13 @@ interface Watched {
  * its block is to be had, and then that one fills a second pipe with bytes of its own, which gets it. Whoever sees the memory of the
  * program looks for those after each copy.
  */
-function watchedRead(f: Findings, kind: Kind, onlooker: Onlooker): Watched {
+function watchedRead(
+  f: Findings,
+  kind: Kind,
+  onlooker: Onlooker,
+  pieces: readonly Piece[] = [[BUFFER, MUCH]],
+  list = LIST,
+): Watched {
   const h = newHand()
   const { world } = h
   const { kernel, at, tasks } = world
@@ -275,7 +282,8 @@ function watchedRead(f: Findings, kind: Kind, onlooker: Onlooker): Watched {
   takeBlocks(h)
   const reader = new Program(h, MEMORY)
   reader.by = onlooker(h)
-  reader.list([BUFFER, MUCH])
+  reader.listAt = list
+  reader.list(...pieces)
   others.list([BUFFER, MUCH])
   let strange = 0
   const copies = whileCopying(() =>
@@ -294,8 +302,10 @@ function watchedRead(f: Findings, kind: Kind, onlooker: Onlooker): Watched {
   )
   const { moved } = reader
   f.isTrue(`${kind}: a byte of others stays`, !reader.bytes.includes(STRANGE))
-  const got = reader.bytes.subarray(BUFFER, BUFFER + (moved ?? 0))
-  f.equal(`${kind}: the bytes`, Buffer.compare(got, stream(0, got.length)), 0)
+  // The count is before `BUFFER`, and comes last.
+  const [start] = pieces[0]!
+  const got = reader.bytes.subarray(BUFFER, start + (moved ?? 0))
+  f.equal(`${kind}: the bytes`, Buffer.compare(got, stream(BUFFER - start, got.length)), 0)
   f.isWhole(h)
   return { strange, copies, moved }
 }
@@ -487,6 +497,33 @@ const cases: Cases = {
         f.equal(`${kind}, ${name}: the count`, moved, isAlone ? undefined : AT_ONCE)
       }
   },
+  "a read that goes over its own list comes over the stage, and nothing of others stays"(f) {
+    const PART = 20_000
+    type Way = readonly [list: number, pieces: readonly Piece[], isShown: boolean]
+    const ways: Readonly<Record<string, Way>> = {
+      "from behind the list on": [BUFFER - PIECE_BYTES, [[BUFFER, MUCH]], true],
+      "from the last byte of the list on": [LIST, [[LIST + PIECE_BYTES - 1, MUCH]], false],
+      "from the list on": [LIST, [[LIST, MUCH]], false],
+      "around the list": [BUFFER + PART, [[BUFFER, MUCH]], false],
+      "up to the first byte of the list": [BUFFER + PART, [[BUFFER, PART + 1]], false],
+      "up to the list": [BUFFER + PART, [[BUFFER, PART]], true],
+      "with the list in the second piece": [
+        LIST,
+        [
+          [BUFFER, PART],
+          [LIST, BUFFER],
+          [BUFFER + PART, PART],
+        ],
+        false,
+      ],
+    }
+    for (const kind of KINDS)
+      for (const [name, [list, pieces, isShown]] of Object.entries(ways)) {
+        const { copies, moved } = watchedRead(f, kind, ONLOOKERS[ALONE]!, pieces, list)
+        f.equal(`${kind}, ${name}: it is shown`, copies > 0, isShown)
+        f.equal(`${kind}, ${name}: the count`, moved, isShown ? undefined : AT_ONCE)
+      }
+  },
   "with two threads the bytes of a read are from one file, whatever the other one does with the descriptor"(
     f,
   ) {
@@ -518,8 +555,8 @@ const cases: Cases = {
       whileCopying(
         () => f.equal(`${kind}: the read`, one.read(from), 0),
         (copy) => {
-          // As when the first bytes went over it. Nobody has looked at the second piece yet.
-          if (copy === 1) one.view.setUint32(LIST + 8, NOWHERE, true)
+          // A handler can do that while the call waits. Nobody has looked at the second piece yet.
+          if (copy === 1) one.view.setUint32(LIST + PIECE_BYTES, NOWHERE, true)
         },
       )
       f.equal(`${kind}: the count`, one.moved, FIRST)
