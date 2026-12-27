@@ -80,6 +80,7 @@ export function transparent(memory: WebAssembly.Memory, before: () => void): Sim
 export function stoppable(
   tables: WebAssembly.Memory,
   step: () => void,
+  // `look` records copies and fills. The caller reports other accesses in its own `pause`.
   look?: (site: number, address: number) => void,
 ): Sim {
   const bytes = new Uint8Array(tables.buffer)

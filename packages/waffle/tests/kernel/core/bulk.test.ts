@@ -6,7 +6,7 @@ const PAGE = 65536
 const END = 2 * PAGE
 const HIGH = 2 ** 31
 const VALUE = 0x1ab
-const SITE = 0
+const SITE = 17
 const instructions = new WebAssembly.Module(
   await compileWat(
     "bulk.wat",
@@ -42,12 +42,19 @@ function compare(op: Op, args: Args, part?: Args, run = small): void {
     bytes.set(seed)
     let pauses = 0
     const stop = new Error("stopped")
-    const sim = make(memory, () => {
-      if (part && ++pauses === 2) throw stop
-    })
+    const seen: number[][] = []
+    const look = (site: number, address: number) => seen.push([site, address, pauses])
+    const step = () => {
+      pauses++
+      if (pauses === 1) expect(bytes.every((byte, i) => byte === seed[i])).toBe(true)
+      if (part && pauses === 2) throw stop
+    }
+    const sim = make(memory, step, look)
     const call = () => sim[op](SITE, to | 0, operand | 0, length)
     if (part) expect(call).toThrow(stop)
     else call()
+    expect(pauses).toBe(make === transparent ? 1 : 2)
+    if (make === stoppable) expect(seen).toEqual([[SITE, to | 0, 0]])
     expect(
       bytes.every((byte, i) => byte === expected[i]),
       make.name,
@@ -65,6 +72,10 @@ test.each([0, 1, 3, 4, 5, PAGE - 1, PAGE, PAGE + 1])(
     compare("fill", [END - length, VALUE, length])
   },
 )
+
+test("a zero-length copy may start at the end of memory", () => {
+  compare("copy", [0, END, 0])
+})
 
 test("shared copy and fill across the sign bit of an i32", () => {
   // Touch only the two pages around 2 GiB.
@@ -92,6 +103,7 @@ const invalid: [Op, ...Args][] = [
   ["fill", END - 3, VALUE, 4],
   ["fill", END + 1, VALUE, 0],
   ["fill", 0, VALUE, -1],
+  ["fill", -1, VALUE, 1],
 ]
 test.each(invalid)("%s(%i, %i, %i) traps without writing", (op, to, operand, length) => {
   const { memory, wasm, bytes, seed } = small
