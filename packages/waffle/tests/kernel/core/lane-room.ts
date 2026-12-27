@@ -477,6 +477,7 @@ class Room {
           "let_go",
           "handles",
           "hands_on",
+          "before_mask",
           "go_on_from",
           "alarm_is_set",
         ].map((name) => [name, () => 0]),

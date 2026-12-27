@@ -364,6 +364,12 @@ export class LaneCore {
       wait_once: wait(Restart.NOHAND),
       wait_on: wait(Restart.NOINTR),
       may_sleep: as(() => (this.now.mayWait ? 1 : 0)),
+      before_mask: returning(
+        "",
+        as(() => this.beforeMask()),
+        suspend,
+        this.goOn,
+      ),
       called: as(() => {
         this.now.isCalled = true
         return 0
@@ -408,6 +414,15 @@ export class LaneCore {
 
   // Waiting
 
+  /** A handler can make calls of its own. Refill the shared room on the original stack in goOn. */
+  private beforeMask(): number {
+    const call = this.now
+    this.handed = async () => {
+      await this.runCalled(call.lane)
+      return call
+    }
+    return SLOW
+  }
   private beginWait(seldom: SeldomWaits, seen: number, until: number, isForChild: boolean): number {
     const { now } = this
     if (!now.mayWait) {

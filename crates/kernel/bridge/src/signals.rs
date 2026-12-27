@@ -7,7 +7,7 @@ use crate::turns::{
     turns,
 };
 use crate::waits::{Handled, Tries};
-use crate::{Here, host, once_free, or_negative, registers};
+use crate::{Here, again, host, once_free, or_negative, registers};
 use abi::Numbered;
 use abi::child::became;
 use abi::layout::{
@@ -109,6 +109,19 @@ const READ_ONLY: i32 = -1;
 /// a signal where it is, as the C library does while it has a lock of its own.
 const LOOKS: u32 = 3;
 
+/// A plain lane call starts again on a stack that can wait for the handler. No mask has changed yet.
+#[inline(always)]
+fn before_mask() -> Result<(), Errno> {
+    if again::hands_on(0) {
+        return Err(Errno::EINTR);
+    }
+    #[cfg(feature = "lane")]
+    host::before_mask();
+    #[cfg(not(feature = "lane"))]
+    host::run_handlers();
+    Ok(())
+}
+
 /// `set` and `old` are 0 when the program has none.
 #[inline(always)]
 fn change(how: i32, set: u32, old: u32) -> Here<u32> {
@@ -145,11 +158,9 @@ fn change(how: i32, set: u32, old: u32) -> Here<u32> {
 fn change_locked(may_handle: bool, change: i32, set: u32) -> Reply {
     let mut left = if may_handle { LOOKS } else { 0 };
     while left > 0 && has_come() {
-        // A lane runs handlers only when a call is over.
-        if cfg!(feature = "lane") {
-            return not_here();
+        if let Err(errno) = before_mask() {
+            return Err::<u32, Errno>(errno).into();
         }
-        host::run_handlers();
         left -= 1;
     }
     let Some(bits) = mask_at(set) else {
@@ -189,11 +200,9 @@ impl Masked {
             if left == 0 || !kernel::holds_back(caller(), mask) {
                 return Some(Ok(Masked::with(Some(mask))));
             }
-            // A lane runs handlers only when a call is over.
-            if cfg!(feature = "lane") {
-                return None;
+            if let Err(errno) = before_mask() {
+                return Some(Err(errno.into()));
             }
-            host::run_handlers();
             left -= 1;
         }
     }

@@ -704,6 +704,41 @@ const cases: Cases = {
     f.isTrue("what there is to know", areOf(first.bytes.subarray(INFO, INFO + 24), 0))
     f.equal("calls in TypeScript", lanes.missed.join(), "")
   },
+  async "a lane runs a pending handler before a mask change or a masked wait"(f) {
+    for (const name of ["signal_mask", "ppoll", "epoll_pwait", "sigsuspend"] as const) {
+      const { lanes, first, second, disturb } = two()
+      const epoll = first.now(PROC, "epoll_create1", 0)
+      let ran = 0
+      first.handle(Signal.HUP, () => {
+        ran++
+        disturb()
+        if (name === "sigsuspend") first.handle(Signal.INT, () => void ran++)
+      })
+      first.view.setBigUint64(MASK, bit(Signal.HUP), true)
+      first.bytes.fill(0, LIST, LIST + 48)
+      const args = {
+        signal_mask: [MaskChange.Set, MASK, OUT],
+        ppoll: [LIST, BUFFER, 1, OUT, MASK],
+        epoll_pwait: [epoll, BUFFER, 1, 0n, MASK, OUT],
+        sigsuspend: [MASK, 8],
+      } satisfies Record<string, Args>
+      await second.kill(first.pid, Signal.HUP)
+      const waiting = first.call(PROC, name, ...args[name])
+      if (name === "sigsuspend") {
+        await lanes.settle()
+        await second.kill(first.pid, Signal.INT)
+      }
+      f.equal(name, await lanes.through(waiting), name === "sigsuspend" ? -EINTR : 0)
+      f.equal("handlers", ran, name === "sigsuspend" ? 2 : 1)
+      f.equal("calls in TypeScript", lanes.missed.join(), "")
+      await first.mask(MaskChange.Block, 0n, OUT)
+      f.equal(
+        "mask afterwards",
+        first.view.getBigUint64(OUT, true),
+        name === "signal_mask" ? bit(Signal.HUP) : 0n,
+      )
+    }
+  },
   async "sigsuspend lets a signal in and puts the mask back"(f) {
     const { lanes, first, second, disturb } = two()
     let ran = 0
