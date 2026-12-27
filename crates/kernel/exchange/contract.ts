@@ -5,7 +5,7 @@ export const StoreNotes = {
   low: -16,
   high: -12,
   bytes: 1 << 20,
-  threads: 32,
+  threads: 33,
   room: 32 << 10,
   piece: 1 << 14,
   batch: 1024,
@@ -14,7 +14,9 @@ export const StoreNotes = {
 } as const
 
 /** Recipe address + header = store_notes. Room i starts at store_notes + bytes + i * room.
- * Bounds are inclusive. A zero high means no mappings. Set note_turn before each entry. */
+ * Bounds are inclusive. A zero high means no mappings. Set note_turn before each entry.
+ * Before the kernel itself writes into the guest, mark every destination piece with
+ * that turn, including the last piece of a crossing write. Skip empty ranges. */
 export interface NotedProgram {
   readonly store_notes: WebAssembly.Global<"i32">
   readonly note_turn: WebAssembly.Global<"i32">
@@ -23,7 +25,10 @@ export interface NotedProgram {
 /** runtime_proc import. Use the 0xfe subopcode, effective address and original operands
  * (i32 zero-extended, absent operands zero). The host checks the actual mapping under
  * its lock, including holes between bounds. Fence has opcode 3 and three zero inputs.
- * A store or fence returns 0n. Errors trap. */
+ * For __waffle_atomic, exchange all parts before and after, including for a barrier.
+ * Under Busy exchange its part again, then perform the file atomic and merge its
+ * 16-byte vector. Mark before a possible write, even a failed compare-exchange.
+ * The original atomic.fence still runs. A store or fence returns 0n. Errors trap. */
 export interface AtomicImport {
   __waffle_atomic(op: number, at: number, first: bigint, second: bigint): bigint
 }
@@ -61,7 +66,9 @@ export interface Exchange {
     news: 0 | 1,
   ): number
   /** Complete part. Set news when Brings differs from Seen. Decide alone after locking.
-   * Returns whether Brings rose. Commit Seen and Brought only on successful return. */
+   * Use around calls, barriers and mapped atomics, at turn checks, and before signal
+   * delivery. On return commit Seen. Only a before-call since() advances Brought,
+   * one turn behind for threaded programs. Returns whether Brings rose. */
   exchange(
     copy: number,
     twin: number,

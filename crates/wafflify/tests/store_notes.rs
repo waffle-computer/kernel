@@ -30,6 +30,31 @@ fn rejects_missing_or_misaligned_room_and_private_memory() {
 }
 
 #[test]
+fn reservation_fits_the_initial_thread_and_every_sibling_exactly() {
+    // This workspace is also distributed without kernel sources. Compare the two
+    // sides here, without adding a production dependency on the kernel.
+    let layout = include_str!("../../kernel/abi/src/layout.rs");
+    let limit = layout
+        .lines()
+        .find_map(|line| {
+            line.trim()
+                .strip_prefix("pub const MAX_THREADS: i32 = ")?
+                .strip_suffix(';')?
+                .parse::<u32>()
+                .ok()
+        })
+        .unwrap();
+    let required = 16 + (1 << 20) + (1 + limit) * (32 << 10);
+    let guest = common::module(r#"(module (import "env" "memory" (memory 64 64 shared)))"#);
+    let mut opts = options();
+    let exact = 64 * AREA - required;
+    opts.interrupt.store_notes = Some(exact);
+    process(&guest, &opts).unwrap();
+    opts.interrupt.store_notes = Some(exact + 16);
+    assert!(process(&guest, &opts).is_err());
+}
+
+#[test]
 fn rewind_copies_reuse_the_programs_store_and_atomic_helpers() {
     let source = include_str!("fixtures/threaded.wat")
         .replace("memory 2 16", "memory 64 128")

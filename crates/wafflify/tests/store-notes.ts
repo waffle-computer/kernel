@@ -1,6 +1,7 @@
 // Run by store_notes.rs. Each memory is sparse, with one test region above the signed boundary.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
+import { StoreNotes } from "../../kernel/exchange/contract.ts"
 
 const input = readFileSync(0)
 const split = input.readUInt32LE() + 4
@@ -128,3 +129,33 @@ bounds.fill(0)
 noted.run("fence")
 assert.equal(dispatched.length, 0)
 console.log("14 scalar and vector stores, 3 bulk operations, 66 address atomics and fence")
+
+
+// All instances borrow one memory. Keep every slot live while the others write.
+const shared = new WebAssembly.Memory({ initial: 64, maximum: 65536, shared: true })
+const program = new WebAssembly.Module(input.subarray(split))
+const threads = Array.from({ length: StoreNotes.threads }, (_, i) => {
+  const { exports } = new WebAssembly.Instance(program, {
+    env: { memory: shared },
+    runtime_proc: {
+      __waffle_fatal: () => 0,
+      __waffle_wait32: () => 1,
+      __waffle_wait64: () => 1,
+      __waffle_atomic: () => 0n,
+    },
+  })
+  assert(exports.note_turn instanceof WebAssembly.Global)
+  exports.note_turn.value = i + turn
+  const address = base.value + StoreNotes.bytes + i * StoreNotes.room
+  const room = new Uint8Array(shared.buffer, address, StoreNotes.room)
+  room.fill(i + 1)
+  return { exports, room }
+})
+for (const [i, thread] of threads.entries()) {
+  const store = thread.exports["i32.store8"]
+  assert(typeof store === "function")
+  store(3 * 1024 * 1024 + i * piece - offset)
+  assert(thread.room.every((byte) => byte === i + 1))
+  const words = new Uint32Array(shared.buffer, base.value, StoreNotes.bytes / 4)
+  assert.equal(words[(3 * 1024 * 1024) / piece + i], i + turn)
+}

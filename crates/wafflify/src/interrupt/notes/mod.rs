@@ -24,7 +24,10 @@ const WORD_SHIFT: i32 = 2;
 const PAGE: u64 = 65536;
 const HEADER: u32 = 16;
 const NOTE_BYTES: u32 = 1 << (u32::BITS - PIECE_SHIFT as u32 + WORD_SHIFT as u32);
-const THREADS: u32 = 32;
+// Wafflify ships separately from the kernel. The ABI test checks this reservation
+// against the kernel's MAX_THREADS, which counts only threads beside the first.
+const OTHER_THREADS: u32 = 32;
+const THREADS: u32 = 1 + OTHER_THREADS;
 const ROOM: u32 = 32 * 1024;
 const VALUES: [ValType; 5] = [I32, I64, F32, F64, V128];
 pub(super) const MAX_HELPERS: u32 = VALUES.len() as u32 + range::HELPERS + atomic::SLOTS as u32;
