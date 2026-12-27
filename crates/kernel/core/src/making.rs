@@ -169,11 +169,8 @@ impl Order {
         match self.kind {
             Making::Link => can_be_path(bytes).is_ok(),
             Making::Text => bytes <= PAGE_BYTES,
-            // Without it the file has to be empty.
-            Making::Later => {
-                bytes == Order::SOURCE_BYTES && self.size() > 0.0
-                    || bytes == 0 && self.size() == 0.0 && !self.has(making_how::OF_IMAGE)
-            }
+            Making::Later if self.size() == 0.0 && !self.has(making_how::OF_IMAGE) => bytes == 0,
+            Making::Later => bytes == Order::SOURCE_BYTES && self.size() >= 0.0,
             Making::Directory | Making::Attributes | Making::Device | Making::Mount => bytes == 0,
         }
     }
@@ -237,7 +234,15 @@ impl Rule for Finding {
         missing_here(area, directory, name)
     }
 }
-/// Where a path from the root leads that is laid out. A link as its last name is followed only with `follow`.
+/// The page looks from the root without borrowing a process identity. The path is already
+/// on the stage, where the first path of a walk begins.
+#[inline(always)]
+pub fn find_for_page(quiet: Quiet, me: Caller, bytes: u32, follow: bool) -> Result<Node, Refusal> {
+    let area = me.area();
+    Missed::forget(area);
+    count_links_anew(area);
+    find(quiet, area, me.thread.home().get(), bytes, follow).unpack()
+}
 #[inline(never)]
 fn find(
     quiet: Quiet,
@@ -284,11 +289,7 @@ impl Work<'_> {
     }
     #[inline(always)]
     fn walk_to(self, bytes: u32, follow: bool) -> Result<Node, Refusal> {
-        let area = self.me.area();
-        Missed::forget(area);
-        count_links_anew(area);
-        let looks = self.me.thread.home().get();
-        find(self.edit.quiet(), area, looks, bytes, follow).unpack()
+        find_for_page(self.edit.quiet(), self.me, bytes, follow)
     }
     /// The file with this name in a directory, if there is one.
     #[inline(always)]
@@ -475,47 +476,53 @@ impl Work<'_> {
     #[inline(always)]
     fn make_file(self, order: Order) -> Result<bool, Refusal> {
         let path = self.lay_out(order.path);
-        if order.has(making_how::AS_SEEN) {
-            let (directory, last, Question { who, .. }) = self.seen(order)?;
-            return match last {
-                Last::Name(name) if self.child(directory, name)?.is_none() => self
-                    .make_new(directory, name, order, who, who)
-                    .map(|()| true),
-                _ => Err(Errno::EEXIST.into()),
-            };
-        }
-        let end = without_slashes(path, order.path.len());
-        // A slash at the end asks for a directory, and this makes none. One that is there stays.
-        if end < order.path.len() {
-            return self.walk(order.path.len()).map(|_| true);
-        }
-        let from = last_name(path, end);
-        let above = if from > 1 {
-            self.walk(from - 1)?
+        let is_seen = order.has(making_how::AS_SEEN);
+        let (directory, last, by) = if is_seen {
+            let (directory, last, question) = self.seen(order)?;
+            (directory, last, question.who)
         } else {
-            Node::ROOT
-        };
-        let above = match above {
-            Node::Stored(directory) => searched(directory, Who::ROOT)?,
-            Node::Computed(_) => above,
-        };
-        // In `/proc` nobody can make anything. What is there stays as everywhere.
-        let Node::Stored(directory) = above else {
-            return self.walk_to(end, false).map(|_| true);
+            let end = without_slashes(path, order.path.len());
+            // A slash at the end asks for a directory, and this makes none. One that is there stays.
+            if end < order.path.len() {
+                return self.walk(order.path.len()).map(|_| true);
+            }
+            let from = last_name(path, end);
+            let above = if from > 1 {
+                self.walk(from - 1)?
+            } else {
+                Node::ROOT
+            };
+            let above = match above {
+                Node::Stored(directory) => searched(directory, Who::ROOT)?,
+                Node::Computed(_) => above,
+            };
+            // In `/proc` nobody can make anything. What is there stays as everywhere.
+            let Node::Stored(directory) = above else {
+                return self.walk_to(end, false).map(|_| true);
+            };
+            (directory, Last::of(path.part(from, end - from)), Who::ROOT)
         };
         // `/`, `.` and `..` are there, and no directory takes a text.
-        let Last::Name(name) = Last::of(path.part(from, end - from)) else {
-            return if order.has(making_how::REPLACES) {
-                Err(Errno::EISDIR.into())
-            } else {
-                Ok(true)
-            };
+        let Last::Name(name) = last else {
+            if is_seen {
+                return Err(Errno::EEXIST.into());
+            }
+            if order.has(making_how::REPLACES) {
+                return Err(Errno::EISDIR.into());
+            }
+            return Ok(true);
         };
+        // Both ways end in the same call, as with two of them this function would need a stack.
         match self.child(directory, name)? {
+            Some(_) if is_seen => Err(Errno::EEXIST.into()),
             Some(there) => self.keep(there, order),
             None => {
-                let owner = order.owner().unwrap_or(owner_of(directory));
-                self.make_new(directory, name, order, Who::ROOT, owner)
+                let owner = if is_seen {
+                    by
+                } else {
+                    order.owner().unwrap_or(owner_of(directory))
+                };
+                self.make_new(directory, name, order, by, owner)
                     .map(|()| true)
             }
         }
