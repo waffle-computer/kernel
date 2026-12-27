@@ -28,6 +28,13 @@ async function read(root: RootedFilesystem, path: string): Promise<string> {
   return new TextDecoder().decode((await root.readFile(path)).bytes)
 }
 
+test("a file has the mode that was said, with every bit of it", async () => {
+  const root = await start()
+  for (const mode of [0o666, 0o6777]) {
+    await root.replaceFile("tool", new Uint8Array(1), { ...visible(`${mode}`), mode })
+    expect(await root.stat("tool")).toMatchObject({ mode })
+  }
+})
 test("a product installs a new version of its system in one step", async () => {
   const root = await start()
   const stage = await root.stageFile({ mode: 0o755 })

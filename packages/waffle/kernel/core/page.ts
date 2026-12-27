@@ -139,6 +139,7 @@ export interface PageCalls {
     fd_write(fd: number, pieces: number, count: number, out: number): number
     fd_pwrite(fd: number, pieces: number, count: number, place: bigint, out: number): number
     fd_filestat_set_size(fd: number, bytes: bigint): number
+    fd_seek(fd: number, offset: bigint, whence: number, out: number): number
     fd_readdir(fd: number, to: number, room: number, cookie: bigint, out: number): number
     path_readlink(
       directory: number,
@@ -147,6 +148,15 @@ export interface PageCalls {
       to: number,
       room: number,
       out: number,
+    ): number
+    path_filestat_set_times(
+      directory: number,
+      follow: number,
+      path: number,
+      pathBytes: number,
+      accessed: bigint,
+      modified: bigint,
+      which: number,
     ): number
     path_unlink_file(directory: number, path: number, pathBytes: number): number
     path_remove_directory(directory: number, path: number, pathBytes: number): number
@@ -188,20 +198,25 @@ interface ByteCalls {
   take_pages(caller: number, fd: number, place: number, bytes: number, how: number): bigint
   write_pages(caller: number, fd: number, place: number, bytes: number, how: number): bigint
 }
+/** In the place of a place: where the open file is. That moves on with what is written. */
+export const AT_POSITION = -1
 /** Above them is `TO_SAVE`, which is for a file that was opened with `O_SYNC`. The page saves by itself. */
 const COUNT_BITS = 31
 /** A path that does not leave the directory where it begins, see `core/src/rooted.rs`. */
 export interface Rooted {
   /** Bits of `PathHow`. */
   readonly how: number
-  /** The number of the directory that the page has seen the last name in. In another one, the call answers `EAGAIN`. */
-  readonly parent: number
-  /** What `Head.MOVED` was then, for `PathHow.KEEPS_NAME`. */
+  /** What `Head.MOVED` was when the page has looked, for `PathHow.KEEPS_NAME`. */
   readonly moved: number
+  /**
+   * Where the page has seen that the path ends: the number of the directory, and the name in there. When it leads anywhere else by
+   * now, or nowhere, the call answers `EAGAIN`, so that the page looks again.
+   */
+  readonly end?: { readonly directory: number; readonly name: string } | undefined
 }
 /** What the page says of a path beside its text. */
 export interface AskedPath {
-  /** The file that the last name has to be. Otherwise the call answers that there is none, or `EAGAIN` for a rooted path. */
+  /** The file that the last name has to be. With another one there the call answers `EAGAIN`, and with none that there is none. */
   readonly expected?: { readonly volume: number; readonly ino: number } | undefined
   /** Only when that file still has the contents that it had then. Otherwise the call answers `EAGAIN`. */
   readonly unchanged?: Pick<Stat, "size" | "times"> | undefined
@@ -335,14 +350,17 @@ export class PageCore {
   private ownProcess(): number | undefined {
     if (this.itself !== undefined) return this.itself
     if (this.now() < this.notBefore) return undefined
-    // The page chooses the exact mode of a file, so this process starts with no mask.
-    const slot = this.instance!.core.createHost(ROOT_UID, ROOT_UID, NO_MASK)
+    const slot = this.newProcess()
     if (slot < 0) {
       this.pause()
       return undefined
     }
     this.itself = slot
     return slot
+  }
+  /** Or a negative errno. A file that it makes has the mode that the page says. */
+  newProcess(): number {
+    return this.needed.createHost(ROOT_UID, ROOT_UID, NO_MASK)
   }
   private waits(core: RustCore): Waits {
     const wait = ((): never => {
@@ -405,7 +423,9 @@ export class PageCore {
     said[at + ASKED.HOW] = rooted?.how ?? 0
     said[at + ASKED.INO] = expected?.ino ?? 0
     said[at + ASKED.VOLUME] = expected?.volume ?? 0
-    said[at + ASKED.PARENT] = rooted?.parent ?? 0
+    said[at + ASKED.PARENT] = rooted?.end?.directory ?? 0
+    const name = said.byteOffset + (at + ASKED.NAME) * WORD_BYTES
+    said[at + ASKED.NAME_BYTES] = this.putPath(rooted?.end?.name ?? "", name)
     said[at + ASKED.MOVED] = rooted?.moved ?? 0
     view.setFloat64(said.byteOffset + (at + ASKED.LENGTH) * WORD_BYTES, unchanged?.size ?? 0, true)
     said[at + ASKED.SINCE] = unchanged?.times[Time.CONTENTS] ?? 0

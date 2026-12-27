@@ -99,7 +99,8 @@ class Both extends OwnPage {
     if (!beside.expected) return userOf(USER)
     // The page asks again as the user, and then hears whether it is still that file.
     const again = core.make(PAGE_ITSELF, look, { ...beside, acts: ActsAs.User })
-    return again === Errno.NOENT ? userOf(-again) : userOf(USER)
+    const isGone = again === Errno.NOENT || again === Errno.AGAIN
+    return isGone ? userOf(-again) : userOf(USER)
   }
 }
 /** The path ends in a directory itself. */
@@ -211,14 +212,23 @@ const cases: Cases = {
     f.equal(
       "removal of another one",
       rust.rmdir("/keep/old", { acts, expected: { volume: made.volume, ino: made.ino + 1 } }),
-      -Errno.NOENT,
+      -Errno.AGAIN,
     )
     f.equal(
       "removal of one with that number in another volume",
       rust.rmdir("/keep/old", { acts, expected: { volume: made.volume + 1, ino: made.ino } }),
-      -Errno.NOENT,
+      -Errno.AGAIN,
     )
     f.equal("removal", rust.rmdir("/keep/old", { acts, expected: made }), 0)
+    f.isWhole(h)
+  },
+  "changing the owner of a missing name leaves the directory alone"(f) {
+    const h = new Hand(false)
+    const both = new Both(h.world)
+    const before = both.factsOf("/etc")
+    const beside = { acts: ActsAs.Itself, from: before.row }
+    f.equal("no file to change", both.rust.chown("gone", USER, beside), -Errno.NOENT)
+    f.equal("the directory still has its owner", both.factsOf("/etc").uid, before.uid)
     f.isWhole(h)
   },
   "what the page makes for its programs in a directory of the system is theirs"(f) {
@@ -336,12 +346,12 @@ const cases: Cases = {
       core.needing({ acts: ActsAs.Itself, ...beside }, (rust) => rust.tryMount(path, 0o755, 10))
     const unmount = (path: string, expected: StoreStat): number =>
       core.needing({ acts: ActsAs.Itself, expected }, (rust) => rust.tryUnmount(path))
-    f.equal("over another one", mount(PLACE, { expected: other }), -Errno.NOENT)
+    f.equal("over another one", mount(PLACE, { expected: other }), -Errno.AGAIN)
     f.equal("the directory", both.factsOf(PLACE).ino, below.ino)
     f.isTrue("over this one", mount(PLACE, { expected: below }) > 0)
     const top = both.factsOf(PLACE)
     f.isTrue("it is hidden", top.volume !== below.volume)
-    f.equal("from another directory", unmount(OTHER_PLACE, top), -Errno.NOENT)
+    f.equal("from another directory", unmount(OTHER_PLACE, top), -Errno.AGAIN)
     f.equal("where no volume is", unmount(OTHER_PLACE, other), -Errno.INVAL)
     f.equal("another name above it", root.rename("/above", "/new"), 0)
     f.equal("where it was", unmount(PLACE, top), -Errno.NOENT)
@@ -360,7 +370,7 @@ const cases: Cases = {
     const NO_PATH = ""
     const now = (): number => both.files.w[Head.MOVED]!
     const mount = (expected: StoreStat, moved = now(), mode = 0o755): number => {
-      const rooted = { how: PathHow.KEEPS_NAME, parent: 0, moved }
+      const rooted = { how: PathHow.KEEPS_NAME, moved }
       const beside = { acts: ActsAs.Itself, from: expected.row, expected, rooted }
       return core.needing(beside, (rust) => rust.tryMount(NO_PATH, mode, 10))
     }
@@ -392,7 +402,7 @@ const cases: Cases = {
     f.equal(
       "the file in the place of the directory",
       mount({ ...other, row: file.row }),
-      -Errno.NOENT,
+      -Errno.AGAIN,
     )
     f.isTrue("a folder of the computer", mount(below, now(), 0o755 | ModeFlag.OUTSIDE) > 0)
     const folder = both.factsOf(PLACE)
