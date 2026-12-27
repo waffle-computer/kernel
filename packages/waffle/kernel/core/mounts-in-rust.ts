@@ -1,4 +1,8 @@
-/** What the page mounts for its caller, and takes away again. Each step looks, and then changes only what it has seen. */
+/**
+ * What the page mounts for its caller, and takes away again. Each step looks, and then changes only what it has seen. The change gets
+ * the directory itself and not its path, because no path may lead there: another volume can hide it, and where a folder of the
+ * computer is mounted, every path is for the computer.
+ */
 import { ModeFlag } from "../core-ts/files/src/shared/layout.ts"
 import { Errno, FileType } from "../core-ts/files/src/store.ts"
 import type { MountOptions } from "../core-ts/late/volumes.ts"
@@ -30,6 +34,8 @@ interface Wanted extends Omit<MountOptions, "pages"> {
 const DIRECTORY_MODE = 0o755
 const ROOT = 0
 const HERE = "."
+/** For a call that has the directory itself from the page, beside its path. */
+const NO_PATH = ""
 const flagsOf = ({ computed, outside }: MountOptions): number =>
   (computed ? ModeFlag.NAMES_COMPUTED : 0) | (outside ? ModeFlag.OUTSIDE : 0)
 
@@ -70,27 +76,27 @@ export class MountsInRust {
       // Nothing that the kernel makes up in `/proc` can be covered.
       if (facts === -Errno.XDEV) return -Errno.ACCES
       if (facts === undefined || typeof facts === "number") return this.core.sure(facts)
-      const { stat, user } = facts
+      const { stat, user, moved } = facts
       if (!stat) return -Errno.NOENT
       if (stat.type !== FileType.DIR) return -Errno.NOTDIR
       if (user !== ROOT) return -Errno.ACCES
       place = facts.text
-      const asSeen: Beside = { acts: ActsAs.Itself, expected: stat }
+      const rooted = { how: PathHow.KEEPS_NAME, parent: 0, moved }
+      const asSeen: Beside = { acts: ActsAs.Itself, from: stat.row, expected: stat, rooted }
       const all = mode | flagsOf(wanted)
-      return orAgain(this.core.needing(asSeen, (core) => core.tryMount(place, all, limit)))
+      return orAgain(this.core.needing(asSeen, (core) => core.tryMount(NO_PATH, all, limit)))
     })
     return volume < 0 ? { path: name, errno: volume } : { place, volume }
   }
-  /** `row` is the one of its root. The files go with `free`. */
+  /** `row` is the one of its root. It goes also while another volume hides it. The files go with `free`. */
   async unmount(files: Patient, row: number): Promise<Unmounted> {
     let place: string | undefined
     const errno = await files.patient(() => {
       const facts = this.own.look(HERE, { from: row, wants: FactsText.PATH })
       if (facts === undefined || typeof facts === "number") return this.core.sure(facts)
-      const now = facts.text
-      place = now
-      const asSeen: Beside = { acts: ActsAs.Itself, expected: facts.stat }
-      return orAgain(this.core.needing(asSeen, (core) => core.tryUnmount(now)))
+      place = facts.text
+      const asSeen: Beside = { acts: ActsAs.Itself, from: row, expected: facts.stat }
+      return orAgain(this.core.needing(asSeen, (core) => core.tryUnmount(NO_PATH)))
     })
     return { place, errno }
   }

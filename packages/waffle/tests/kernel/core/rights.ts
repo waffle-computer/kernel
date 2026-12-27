@@ -14,7 +14,8 @@ import {
   PAGE_ITSELF,
   type PageCalls,
 } from "../../../kernel/core/page.ts"
-import { ActsAs, PageErrno } from "../../../kernel/core/shared-numbers.ts"
+import { ActsAs, PageErrno, PathHow } from "../../../kernel/core/shared-numbers.ts"
+import { ModeFlag } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { areaOf } from "../../../kernel/core/tables.ts"
 import { bare } from "../../../kernel/page/own/files/paths.ts"
 import { Rights } from "../../../kernel/page/own/files/rights.ts"
@@ -347,6 +348,55 @@ const cases: Cases = {
     f.equal("where it is", unmount(NEW_PLACE, top), 0)
     f.equal("the directory again", both.factsOf(NEW_PLACE).ino, below.ino)
     f.isTrue("without a word about it", mount(OTHER_PLACE, {}) > 0)
+    f.isWhole(h)
+  },
+  "a volume comes and goes at a directory to which no path leads"(f) {
+    const h = new Hand(false)
+    const both = new Both(h.world)
+    const { core } = both
+    const { root } = h.world
+    const [ABOVE, PLACE, OTHER_PLACE] = ["/above", "/above/place", "/other"] as const
+    for (const path of [ABOVE, PLACE, OTHER_PLACE]) root.mkdir(path)
+    const NO_PATH = ""
+    const now = (): number => both.files.w[Head.MOVED]!
+    const mount = (expected: StoreStat, moved = now(), mode = 0o755): number => {
+      const rooted = { how: PathHow.KEEPS_NAME, parent: 0, moved }
+      const beside = { acts: ActsAs.Itself, from: expected.row, expected, rooted }
+      return core.needing(beside, (rust) => rust.tryMount(NO_PATH, mode, 10))
+    }
+    const unmount = (expected: StoreStat): number =>
+      core.needing({ acts: ActsAs.Itself, from: expected.row, expected }, (rust) =>
+        rust.tryUnmount(NO_PATH),
+      )
+    const below = both.factsOf(PLACE)
+    const before = now()
+    f.equal("another name above it", root.rename(ABOVE, "/new"), 0)
+    f.equal("where it was", mount(below, before), -Errno.AGAIN)
+    f.equal("back again", root.rename("/new", ABOVE), 0)
+    f.isTrue("where it is", mount(below) > 0)
+    const top = both.factsOf(PLACE)
+    f.equal("on top of another one", mount(top), -Errno.BUSY)
+    f.isTrue("above it", mount(both.factsOf(ABOVE)) > 0)
+    f.equal("no volume", unmount(below), -Errno.INVAL)
+    f.equal("a hidden one", unmount(top), 0)
+    f.equal("once more", unmount(top), -Errno.INVAL)
+    f.equal("the one above it", unmount(both.factsOf(ABOVE)), 0)
+    f.equal("the directory again", both.factsOf(PLACE).ino, below.ino)
+    const other = both.factsOf(OTHER_PLACE)
+    f.equal("a directory that goes", root.rmdir(OTHER_PLACE), 0)
+    f.equal("nothing there", mount(other), -Errno.NOENT)
+    root.put(OTHER_PLACE, Uint8Array.of(1))
+    const file = both.factsOf(OTHER_PLACE)
+    f.equal("a file", mount(file), -Errno.NOTDIR)
+    f.equal(
+      "the file in the place of the directory",
+      mount({ ...other, row: file.row }),
+      -Errno.NOENT,
+    )
+    f.isTrue("a folder of the computer", mount(below, now(), 0o755 | ModeFlag.OUTSIDE) > 0)
+    const folder = both.factsOf(PLACE)
+    f.equal("on top of that", mount(folder), -Errno.BUSY)
+    f.equal("and away", unmount(folder), 0)
     f.isWhole(h)
   },
   "both paths of a move count, however long they are"(f) {
