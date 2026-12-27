@@ -163,8 +163,12 @@ test("a connection has the family of its server, and leads to no other server on
     const connection = await outside.dial(server)
     const socket = outside.sockets.socketOf(page.file(outside.slot, connection.fd))
     expect(outside.sockets.get(socket, Socket.Domain)).toBe(domain)
-    await expect(outside.dial({ ...server, number: server.number + 1 })).rejects.toThrow("errno 14")
+    const another = { ...server, number: server.number + 1 }
+    expect(outside.isListening(server)).toBe(true)
+    expect(outside.isListening(another)).toBe(false)
+    await expect(outside.dial(another)).rejects.toThrow("errno 14")
     line.close()
+    expect(outside.isListening(server)).toBe(false)
     await expect(outside.dial(server)).rejects.toThrow("errno 14")
   }
   await outside.stop()

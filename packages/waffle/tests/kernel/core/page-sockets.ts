@@ -316,6 +316,21 @@ export const PAGE_SOCKET_CASES: Cases = {
     f.equal("whether somebody has the next one", page.isSending(PORT + 1), false)
     f.isWhole(h)
   },
+  "the page truncates a datagram to its buffer even when asked for more"(f) {
+    const meeting = new Meeting(f)
+    const { h, page, program } = meeting
+    const fd = meeting.open(DATAGRAMS, true)
+    f.equal("the page's bind", page.bind(fd, PORT), 0)
+    const own = program.socket(Domain.INET4, SocketType.DGRAM)
+    const size = BYTES_AT_ONCE + 1
+    const byte = 7
+    f.equal("send one extra byte", program.sendTo(own, inet(PORT), byte, size), 0)
+    const came = meeting.received(fd, size)
+    f.isTrue("the part that fits", isSame(came.bytes, new Uint8Array(BYTES_AT_ONCE).fill(byte)))
+    f.equal("the datagram was cut", came.isWhole, false)
+    f.equal("the rest was discarded", page.receive(fd, size), -Errno.AGAIN)
+    f.isWhole(h)
+  },
   "a datagram that comes after the look has its sender too"(f) {
     let arrive = (): void => {}
     class Later extends SocketsInRust {
