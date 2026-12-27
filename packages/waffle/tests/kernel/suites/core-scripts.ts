@@ -121,6 +121,8 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["proc-later", Core.RUST],
   ["proc-itself", Core.CHECKED],
   ["proc-itself", Core.RUST],
+  ["proc-links", Core.CHECKED],
+  ["proc-links", Core.RUST],
   ["page-bytes", Core.CHECKED],
   ["page-bytes", Core.RUST],
   ["page-brings", Core.CHECKED],
