@@ -3,7 +3,7 @@
 use crate::Here;
 use crate::registers::{put_whole, take_into};
 use crate::turns::caller;
-use abi::layout::{Errno, area, wire};
+use abi::layout::{Errno, area, shown, wire};
 use abi::{ON_STAGE, REGISTERS};
 use core::arch::asm;
 use memory::{holds, start};
@@ -260,6 +260,9 @@ mod stage {
         pub safe fn fill(from: u32, offset: u32, bytes: u32);
         pub safe fn empty(offset: u32, to: u32, bytes: u32);
         pub safe fn pour(from: u32, bytes: u32);
+        /// From a place in the memory of the kernel, which a step has shown.
+        pub safe fn lift(from: u32, to: u32, bytes: u32);
+        pub safe fn clear(to: u32, bytes: u32);
     }
 }
 mod kernel {
@@ -291,6 +294,31 @@ impl Span {
 #[inline(always)]
 pub fn take_long(offset: u32) -> u64 {
     kernel::take_long(caller(), offset)
+}
+/// Where the bytes of a long read are in the memory of the kernel, as `pipes::show` has left it on the stage.
+#[derive(Clone, Copy)]
+pub struct Shown {
+    /// The place of the first one in its stream.
+    pub tail: u32,
+    first: u32,
+    first_bytes: u32,
+    /// What goes around the end of the ring.
+    rest: u32,
+}
+impl Shown {
+    /// What the last step has shown.
+    #[inline(always)]
+    pub fn last() -> Shown {
+        const { assert!(shown::FIRST == shown::TAIL + 4 && shown::REST == shown::FIRST_BYTES + 4) };
+        let start = take_long(shown::TAIL);
+        let sizes = take_long(shown::FIRST_BYTES);
+        Shown {
+            tail: start as u32,
+            first: (start >> u32::BITS) as u32,
+            first_bytes: sizes as u32,
+            rest: (sizes >> u32::BITS) as u32,
+        }
+    }
 }
 /// Bytes of the program onto the stage.
 #[inline(never)]
@@ -542,6 +570,33 @@ impl Pieces {
     #[inline(always)]
     pub fn scatter(&mut self, most: u32) -> u32 {
         self.walk(most, take)
+    }
+    /// Whether they are so long, one with another, that JavaScript copies each of them faster than registers do. All of them have
+    /// `total` bytes.
+    #[inline(always)]
+    pub fn are_long(&self, total: u32) -> bool {
+        let count = (self.list.bytes / PIECE_BYTES).max(1);
+        is_for_javascript(total / count)
+    }
+    /// Puts the first `most` bytes that a step has shown where the list says. Answers how many had a place.
+    #[inline(always)]
+    pub fn lift(&mut self, shown: Shown, most: u32) -> u32 {
+        self.walk(most, |done, mut part| {
+            let before_end = shown.first_bytes.saturating_sub(done).min(part.bytes);
+            if before_end > 0 {
+                stage::lift(shown.first + done, part.at, before_end);
+                part.split_off(before_end);
+            }
+            if !part.is_empty() {
+                let from = done + before_end - shown.first_bytes;
+                stage::lift(shown.rest + from, part.at, part.bytes);
+            }
+        })
+    }
+    /// The next `most` bytes are 0.
+    #[inline(always)]
+    pub fn clear(mut self, most: u32) {
+        self.walk(most, |_, part| stage::clear(part.at, part.bytes));
     }
     /// Goes on by so many bytes and moves none.
     #[inline(always)]

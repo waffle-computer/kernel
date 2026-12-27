@@ -48,24 +48,24 @@ pub struct Tries {
 /// What there is to know about a call between two tries. In one register, because [`go_on`] takes it and gives it back.
 mod state {
     /// The bits of `layout::step`.
-    pub const HOW: u32 = 0x1ff;
+    pub const HOW: u32 = 0x3ff;
     /// What there is to do when the call is over: let go of the open file that its thread keeps for it, and of its question to
     /// the disk.
-    pub const FILE: u32 = 1 << 9;
-    pub const QUESTION: u32 = 1 << 10;
+    pub const FILE: u32 = 1 << 10;
+    pub const QUESTION: u32 = 1 << 11;
     pub const LEFT: u32 = FILE | QUESTION;
     /// Every handler ends it, and not only one without `SA_RESTART`.
-    pub const ENDS: u32 = 1 << 11;
-    pub const IS_FOR_CHILD: u32 = 1 << 12;
+    pub const ENDS: u32 = 1 << 12;
+    pub const IS_FOR_CHILD: u32 = 1 << 13;
     /// The call has begun to wait. Its limit counts as it was then, and is in `until` since.
-    pub const HAS_WAITED: u32 = 1 << 13;
+    pub const HAS_WAITED: u32 = 1 << 14;
     /// No handler ends it, unless it says [`ENDS`] later.
-    pub const GOES_ON: u32 = 1 << 14;
+    pub const GOES_ON: u32 = 1 << 15;
     /// From here on is how often it has needed names or room from the disk since it has moved something.
     pub const ONE_NEED: u32 = 1 << 16;
 }
-// The highest bit of `layout::step` that a program's call has. The one above it is for the page, which makes its calls without this.
-const _: () = assert!(step::SPLIT <= state::HOW);
+// The highest bit of `layout::step`.
+const _: () = assert!(step::IN_PLACE <= state::HOW);
 impl Drop for Tries {
     #[inline(always)]
     fn drop(&mut self) {
@@ -113,6 +113,12 @@ impl Tries {
             self.state |= state::FILE;
         }
         self
+    }
+    /// Somebody else reads the same bytes. From now on each step takes what it brings at once, over the stage, so the call gets
+    /// somewhere however often that one comes first.
+    #[inline(always)]
+    pub fn over_the_stage(&mut self) {
+        self.state &= !step::IN_PLACE;
     }
     /// The call has moved so many bytes by now and goes on, and they are its answer when a handler has run. A read also ends with
     /// them where it would wait. A write waits until everything is out. What the call has begun with them is over with it. When it

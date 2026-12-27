@@ -127,6 +127,8 @@ export class RustCore extends HostCalls {
   readonly stage: Uint8Array
   /** What a call takes from there. */
   readonly staged: Part
+  /** What a long read takes from its pipe. */
+  private readonly shown: Part
   protected readonly words: Int32Array
   /** Where the bytes of a long write go. */
   readonly held: HeldPages
@@ -153,6 +155,7 @@ export class RustCore extends HostCalls {
     const area = areaOf(modules, at, worker).fill(0)
     this.stage = area.subarray(AREA.STAGE, AREA.STAGE + AREA.STAGE_BYTES)
     this.staged = new Part(this.stage)
+    this.shown = new Part(new Uint8Array(modules.tables.buffer))
     this.held = new HeldPages(area, at)
     this.wanted = new Int32Array(area.buffer, area.byteOffset + AREA.WANTED, WANTED_NAME.WORDS)
     const host = {
@@ -295,9 +298,13 @@ export class RustCore extends HostCalls {
   fileOver(slot: number): void {
     this.atOnce.file_over(this.caller(slot))
   }
+  /** Copies bytes that a read has shown, from this place in the tables. They are still in their pipe, and nobody has the lock. */
+  lift(from: number, program: Uint8Array, to: number, bytes: number): void {
+    program.set(this.shown.of(from, bytes), to)
+  }
   /**
-   * Copies between the stage and a program's memory, for calls that move much, and from there into the pages that a long write
-   * has taken. Nobody has the lock then. The part beside the program has looked that the bytes are in the memory, and the stage
+   * Copies between the stage and a program's memory, for calls that move much, from there into the pages that a long write has
+   * taken, and from a pipe to the program for a long read. Nobody has the lock then. The part beside the program has looked that the bytes are in the memory, and the stage
    * ends where it ends.
    */
   private copies(memory: WebAssembly.Memory): Imports[string] {
@@ -323,10 +330,22 @@ export class RustCore extends HostCalls {
       program.set(staged.of(offset, bytes), from)
     }
     const pour = (from: number, bytes: number): void => held.add(partAt(from, bytes))
+    const lift = (from: number, to: number, bytes: number): void => {
+      const at = to >>> 0
+      reach(at + bytes)
+      this.lift(from >>> 0, program, at, bytes)
+    }
+    const clear = (to: number, bytes: number): void => {
+      const from = to >>> 0
+      reach(from + bytes)
+      program.fill(0, from, from + bytes)
+    }
     return {
       fill: fill as WebAssembly.ImportValue,
       empty: empty as WebAssembly.ImportValue,
       pour: pour as WebAssembly.ImportValue,
+      lift: lift as WebAssembly.ImportValue,
+      clear: clear as WebAssembly.ImportValue,
     }
   }
   /** How a program that sleeps in its calls waits, for `beside`. */

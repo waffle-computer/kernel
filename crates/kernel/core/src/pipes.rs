@@ -2,7 +2,7 @@
 //! leaves them there. They get from there into the ring and back while the lock is taken, in one step with the count that says
 //! so. So nobody reads a byte that is announced and not there yet, and a write of up to `PIPE_BUF` goes in whole or not at all.
 //!
-//! Only a long read of the page has them from the ring itself, see `show`.
+//! Only a long read has them from the ring itself, see `show`.
 use crate::calls::{ANOTHER_BY_NOW, Caller, begin};
 use crate::fifos;
 use crate::files::{bind, new_file, note_maker};
@@ -176,13 +176,13 @@ fn show(me: Locked, pipe: PipeId, count: u32) -> u32 {
     count
 }
 /// The caller has copied `count` bytes that a read has shown to it, from `tail` on, and they go out of the pipe. Answers 0 when
-/// somebody else has read from there meanwhile, or when the descriptor stands for something else by now. What the caller has can be
-/// anything then, and it may not use it.
+/// somebody else has read from there meanwhile, or when the descriptor stands for something else by now, unless the call has kept its
+/// open file, as `how` says. What the caller has can be anything then, and it may not use it.
 #[unsafe(no_mangle)]
-pub extern "C" fn finish_read(caller: u32, fd: i32, tail: u32, count: u32) -> Answer {
+pub extern "C" fn finish_read(caller: u32, fd: i32, tail: u32, count: u32, how: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
-        let file = opened(me, fd, Step(0))?;
+        let file = opened(me, fd, Step(how))?;
         let Some(pipe) = pipe_to_read(file) else {
             return Ok(false);
         };

@@ -21,7 +21,7 @@ const WORD_BYTES = Int32Array.BYTES_PER_ELEMENT
 interface Moves {
   read(caller: number, fd: number, bytes: number, how: number): bigint
   write(caller: number, fd: number, place: number, bytes: number, how: number): bigint
-  finish_read(caller: number, fd: number, tail: number, bytes: number): number
+  finish_read(caller: number, fd: number, tail: number, bytes: number, how: number): number
 }
 const movesOf = (rust: RustCore): Moves => rust.kernel as unknown as Moves
 
@@ -86,7 +86,7 @@ export class PipesInRust {
   private finish(rust: RustCore, fd: number, tail: number, count: number): boolean {
     const caller = rust.caller(this.slot)
     for (;;) {
-      const answer = movesOf(rust).finish_read(caller, fd, tail, count)
+      const answer = movesOf(rust).finish_read(caller, fd, tail, count, 0)
       if (answer !== Answer.BUSY) return answer > 0
       rust.around.awaitLock()
     }
