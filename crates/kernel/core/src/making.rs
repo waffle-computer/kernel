@@ -503,9 +503,13 @@ impl Work<'_> {
         let Node::Stored(directory) = above else {
             return self.walk_to(end, false).map(|_| true);
         };
-        // `/`, `.` and `..` are there.
+        // `/`, `.` and `..` are there, and no directory takes a text.
         let Last::Name(name) = Last::of(path.part(from, end - from)) else {
-            return Ok(true);
+            return if order.has(making_how::REPLACES) {
+                Err(Errno::EISDIR.into())
+            } else {
+                Ok(true)
+            };
         };
         match self.child(directory, name)? {
             Some(there) => self.keep(there, order),

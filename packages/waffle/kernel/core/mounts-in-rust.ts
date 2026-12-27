@@ -89,6 +89,8 @@ export class MountsInRust {
     const volume = await files.patient(() => {
       const how = PathHow.IS_ROOTED | PathHow.FOLLOWED
       const facts = this.own.look(name, { how, wants: FactsText.PATH })
+      // Nothing that the kernel makes up in `/proc` can be covered.
+      if (facts === -Errno.XDEV) return -Errno.ACCES
       if (facts === undefined || typeof facts === "number") return this.core.sure(facts)
       const { stat, user } = facts
       if (!stat) return -Errno.NOENT
