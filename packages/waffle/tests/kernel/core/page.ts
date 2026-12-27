@@ -964,6 +964,24 @@ const memoryStops: Readonly<Record<string, Stop>> = {
   },
 }
 const cases: Readonly<Record<string, Case>> = {
+  "a page memfd allocation over the tmpfs limit leaves size and space unchanged"(f) {
+    const h = new Hand(false)
+    const { world } = h
+    const page = pageOf(world, pageProcess(world))
+    const path = "/open/reserved"
+    world.root.mount("/open", 70, 0o777)
+    const fd = page.open(path, Open.CREAT, true)
+    f.isTrue("new file", fd >= 0)
+    const before = h.head(Head.PAGES_LEFT)
+    const result = page.core.make(page.slot, (calls) =>
+      (calls as Calls).wasi_snapshot_preview1.fd_allocate(fd, 0n, BigInt(80 * PAGE)),
+    )
+    f.equal("insufficient room", result, Errno.NOSPC)
+    f.equal("no partial length", world.root.look(path).size, 0)
+    f.equal("no pages lost", h.head(Head.PAGES_LEFT), before)
+    f.equal("close", page.close(fd), 0)
+    f.isWhole(h)
+  },
   "a page memfd interrupted at each store"(f) {
     for (const [name, stop] of Object.entries(memoryStops)) {
       const tried = tryAll(name, { ...stop, worker: PAGE_OWNER }, false, Fate.ENDS, () => [])

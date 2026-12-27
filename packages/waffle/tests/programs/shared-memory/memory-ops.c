@@ -33,12 +33,15 @@ static void allocate(void) {
   int fd = open("ordinary", O_CREAT | O_RDWR | O_TRUNC, 0600);
   MUST(fd >= 0 && write(fd, "abc", 3) == 3);
   MUST(posix_fallocate(fd, 1, 0) == EINVAL);
-  MUST(posix_fallocate(fd, 1, 131072) == 0);
+  const off_t length = 384 * 1024;
+  MUST(posix_fallocate(fd, 1, length) == 0);
   MUST(posix_fallocate(fd, 8, 2) == 0);
   MUST(lseek(fd, 0, SEEK_CUR) == 3);
-  MUST(lseek(fd, 0, SEEK_END) == 131073);
+  MUST(lseek(fd, 0, SEEK_END) == length + 1);
+  struct stat info;
+  MUST(fstat(fd, &info) == 0 && info.st_blocks * 512LL >= length);
   MUST(!strcmp(bytes_at(fd, 0, 5), "abc.."));
-  MUST(!strcmp(bytes_at(fd, 131070, 3), "..."));
+  MUST(!strcmp(bytes_at(fd, length - 2, 3), "..."));
   int reader = open("ordinary", O_RDONLY);
   MUST(reader >= 0 && posix_fallocate(reader, 0, 1) == EBADF);
   MUST(close(reader) == 0 && posix_fallocate(reader, 0, 1) == EBADF);

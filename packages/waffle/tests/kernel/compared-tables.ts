@@ -1,5 +1,10 @@
 /** Compares the tables of two systems, or of one before and after a call. Only numbers: nothing here belongs to a core. */
-import { MAX_MEMORY_OBJECTS, MEMORY_MAP_BASE, MEMORY_OBJECT_BASE, MemoryObject } from "../../kernel/core/regions.ts"
+import {
+  MAX_MEMORY_OBJECTS,
+  MEMORY_MAP_BASE,
+  MEMORY_OBJECT_BASE,
+  MemoryObject,
+} from "../../kernel/core/regions.ts"
 import {
   COMPUTED,
   DentryField as D,
