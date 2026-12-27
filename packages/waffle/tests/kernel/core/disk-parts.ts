@@ -7,7 +7,7 @@ import type { RustCore } from "../../../kernel/core/core.ts"
 import { DiskCore, type Listed } from "../../../kernel/core/disk.ts"
 import { eachRecord } from "../../../kernel/core-ts/files/src/shared/records.ts"
 import { repair } from "../../../../../lab/combined/core/stops.ts"
-import { Changes, type Copy, DISK_OWNER } from "../core.ts"
+import { Changes, type Copy, DISK_OWNER, END, Head, PageField, PageState } from "../core.ts"
 import {
   clearOldLinks,
   copyInto,
@@ -22,8 +22,8 @@ import { clearSaved } from "./beside-disk.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CREATE, differ, isSaved, lines, PAGE, Volume } from "./disk-volume.ts"
 import { coreFile } from "./files.ts"
-import { type Cases, runCases } from "./findings.ts"
-import { fillAt, mkdir, rmdir, unlink } from "./programs.ts"
+import { type Cases, runCases, whileCopying } from "./findings.ts"
+import { bytesOf, fillAt, mkdir, readAt, rmdir, unlink } from "./programs.ts"
 import { chooseCore } from "./version.ts"
 
 /** After so many parts nobody else gets the lock until the last one is done. */
@@ -32,6 +32,8 @@ const PARTS = 10
 const CUTS = 60
 const OLD_NAMES = 20
 const TURNS = 4
+/** A file, and where a long write begins and ends in it. */
+const [SIZE, FROM, TO] = [15 * PAGE, 100, 12 * PAGE + 5] as const
 
 /** Each record as a text, with all of its words. */
 function textsOf(records: readonly Int32Array[]): string[] {
@@ -64,6 +66,15 @@ function takeAll(core: DiskCore): { records: Int32Array[]; copies: Copy[]; parts
 /** What TypeScript takes from a copy of the tables, and what is left there. */
 function takenInTypeScript({ store, at }: Tables): ReturnType<Changes["take"]> {
   return new Changes(store, at, (work) => work(), NOBODY).take()
+}
+/** The pages that somebody fills for a long write, with what each says about itself. */
+function heldIn({ h }: Volume): Map<number, number> {
+  const { store, at } = h.world
+  const states = Array.from(
+    { length: at.pages },
+    (_, page) => store[at.pageTable + page * PageField.WORDS + PageField.STATE]!,
+  )
+  return new Map(Array.from(states.entries()).filter(([, state]) => (state & PageState.HELD) !== 0))
 }
 const cases: Cases = {
   "all parts together take what TypeScript takes at once"(f) {
@@ -128,6 +139,52 @@ const cases: Cases = {
     }
     f.equal("the save", disk.commit(), 0)
     f.isTrue(`it had only ${core.parts} parts`, core.parts > 2)
+    isSaved(f, volume)
+  },
+  "a page that somebody fills for a long write is in the next save, and not in this one"(f) {
+    const volume = new Volume()
+    const { h, core, disk } = volume
+    const fd = h.open("/long", CREATE)
+    fillAt(h, fd, 0, SIZE)
+    f.equal("the save before", disk.commit(), 0)
+    // The disk still waits for the pages of this one, and the write takes those first.
+    const gone = h.open("/gone", CREATE)
+    fillAt(h, gone, 0, SIZE)
+    h.world.five.close(gone)
+    unlink(h, "/gone")
+
+    const isOnList = (state: number): boolean => (state & PageState.DIRTY) !== 0
+    let saves = 0
+    const save = (): void => {
+      saves++
+      const before = heldIn(volume)
+      const onList = Array.from(before.values()).filter(isOnList).length
+      f.isTrue(`only ${onList} of these pages are on the list for the disk`, onList >= TO / PAGE)
+      f.equal("the save in the middle", disk.commit(), 0)
+      const both = core.written.filter((page) => before.has(page))
+      f.equal("pages in the save that no file has", both.join(), "")
+      f.equal("the list afterwards", h.head(Head.DIRTY_PAGES), END)
+      const after = heldIn(volume)
+      f.equal("held pages", Array.from(after.keys()).join(), Array.from(before.keys()).join())
+      f.isTrue("they are on no list", !Array.from(after.values()).some(isOnList))
+      isSaved(f, volume)
+    }
+    let errno = -1
+    whileCopying(() => (errno = fillAt(h, fd, FROM, TO - FROM)), save)
+    f.equal("the write", errno, 0)
+    f.equal("saves in the middle", saves, 1)
+    f.equal("the read", readAt(h, fd, 0, SIZE), 0)
+    const byteAt = (place: number): number =>
+      1 + ((place >= FROM && place < TO ? place - FROM : place) % 251)
+    const bytes = bytesOf(h)
+    f.equal("how many bytes", bytes.length, SIZE)
+    f.equal(
+      "the first wrong byte",
+      bytes.findIndex((byte, place) => byte !== byteAt(place)),
+      -1,
+    )
+    f.isWhole(h)
+    f.equal("the next save", disk.commit(), 0)
     isSaved(f, volume)
   },
   "a save ends, however fast programs change files"(f) {
