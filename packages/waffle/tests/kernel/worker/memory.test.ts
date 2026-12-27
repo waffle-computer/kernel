@@ -1,6 +1,7 @@
 /** All programs of a page have one amount of memory together. Who takes it all must not keep a shell from starting something. */
-import { expect, spyOn } from "bun:test"
-import { bootReleased, bootWith, releasedPrograms } from "../check.ts"
+import { afterEach, expect, spyOn } from "bun:test"
+import { holderAmong, RetentionProbe } from "../../precise-retainers.ts"
+import { bootReleased as bootIt, bootWith, releasedPrograms } from "../check.ts"
 import { packed } from "../packed.ts"
 import { RELEASE } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
@@ -27,6 +28,20 @@ const FULL = 33
 const REFUSALS = 100
 
 const EXIT = { module: "wasi_snapshot_preview1", name: "proc_exit", params: [I32], results: [] }
+
+const opened: SuspendHost[] = []
+/** The host stops after its test. Until then its timer and its wait for other Workers keep it, with the memories of its programs. */
+async function stopsLater(booting: Promise<SuspendHost>): Promise<SuspendHost> {
+  const host = await booting
+  opened.push(host)
+  return host
+}
+const bootReleased = (more?: Parameters<typeof bootIt>[0]): Promise<SuspendHost> =>
+  stopsLater(bootIt(more))
+const stopHosts = (): void => {
+  for (const host of opened.splice(0)) host.stop()
+}
+afterEach(stopHosts)
 
 /** Until it gets no more. */
 const never = [Op.LOOP, VOID].concat(
@@ -95,6 +110,22 @@ const isRight = ({ kernel, slots, files }: SuspendHost): void => {
   expect(brokenRules(kernel, files)).toEqual([])
   expect(kernel.memoryHeld()).toBe(slots.held)
 }
+
+testReleased(
+  "nothing keeps a host that has stopped, nor the memories of its programs",
+  async () => {
+    const once = async (): Promise<RetentionProbe> => {
+      const host = await withPrograms({})
+      await sh(host, "echo a | cat")
+      return new RetentionProbe(host)
+    }
+    const probe = await once()
+    stopHosts()
+    // The newest host counts the buffer that all hosts of a process share.
+    await withPrograms({})
+    expect(await holderAmong([probe])).toBeUndefined()
+  },
+)
 
 testReleased(
   "what programs had is given back, also after forks, traps and signals",
@@ -416,11 +447,11 @@ testReleased("an instance whose first bytes find no room gives its memory back",
     path: "/usr/bin/seven",
     aliases: [],
   })
-  const host = await bootWith(
-    rows,
-    (id) => (id === "seven" ? bytes : `${RELEASE}/${id}.wasm`),
-    undefined,
-    { memory: LIMITS, diagnostic: () => {} },
+  const host = await stopsLater(
+    bootWith(rows, (id) => (id === "seven" ? bytes : `${RELEASE}/${id}.wasm`), undefined, {
+      memory: LIMITS,
+      diagnostic: () => {},
+    }),
   )
   const { firstBytes } = host.instances
   host.instances.firstBytes = (image) => {
