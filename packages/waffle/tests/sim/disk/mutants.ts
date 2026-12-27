@@ -104,8 +104,8 @@ const HAS_ALL = "    hasAll &&= sizeOf(pieces) === run.sums.length * PAGE\n"
 const LOOKS_AGAIN = "contentsAt(file, run, LOOKS_MOST)"
 const TELLS_DOUBT = "    this.tellDoubt()\n    return true\n"
 const NEEDS_RECORD = "    this.root.mustConfirm(this.log.group)\n"
-/** Both records can be left as they are only when the newest confirms the last commit. */
-const RECORD_FIRST = " || !this.confirms(this.place))\n"
+/** Both records can be left as they are only when they confirm the last commit. */
+const RECORD_FIRST = " || !this.isConfirmed) return false\n"
 const LAST_IS_SAVED = "    const isLastSaved = this.log.group <= this.savedGroup\n"
 const OWN_BLOCK_FAILS =
   '    if (isInDoubt && this.flushes > 0) throw new NotWritten(Errno.IO, "a block cannot be read")\n'
@@ -389,7 +389,7 @@ export const mutants: readonly DiskDefect[] = [
     name: "doubtful-commit-counts-as-settled",
     file: ROOT,
     find: RECORD_FIRST,
-    replace: ")\n",
+    replace: ") return false\n",
     caughtBy: DiskCheck.OPENS,
     foundIn: "first-contents-after-a-doubt-arrive-alone",
     alsoIn: ["first-contents-after-a-doubt-that-was-seen"],
@@ -413,13 +413,22 @@ export const mutants: readonly DiskDefect[] = [
     foundIn: "first-contents-after-a-doubt-in-a-volume-with-a-loss",
   },
   {
-    // A new owner writes over the only record that confirms the last commit, before that one is safe. Two places ask this.
-    name: "only-record-that-confirms-is-written-over",
+    // An `fsync` answers 0 as soon as one record confirms the last commit, and the device may not give that one again.
+    name: "sync-answers-with-one-record-that-confirms",
+    file: DISK,
+    find: "    return this.claim() && this.flush() && this.flushUntil(() => this.root.isConfirmed)\n",
+    replace: "    return this.claim() && this.flush()\n",
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "newest-record-unread-after-a-doubt",
+  },
+  {
+    // The first save writes over what the commit before has, and only one record that confirms the last commit is safe.
+    name: "one-record-that-confirms-is-enough-for-a-save",
     file: ROOT,
-    find: "    return this.confirms(this.place) && !this.confirms(otherThan(this.place))\n",
-    replace: "    return false\n",
-    caughtBy: DiskCheck.STATE,
-    foundIn: "doubt-in-two-tabs-and-a-torn-record-of-a-seen-loss",
+    find: "    return this.isConfirming ? this.isSettled : this.isNewestSafe\n",
+    replace: "    return this.isNewestSafe\n",
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "newest-record-unread-after-a-doubt-and-a-save",
   },
   {
     // The page hears that only what is newer than the changes that are missing may be missing.
@@ -877,7 +886,7 @@ export const doubtfulCommitSettles: SuiteMutant = {
   name: "doubtful-commit-counts-as-settled-on-a-loose-disk",
   file: ROOT,
   find: RECORD_FIRST,
-  replace: ")\n",
+  replace: ") return false\n",
   caughtBy: OrderCheck.STATE,
 }
 /** The commit before the last one has contents at the end of the file, and a mount can still go back to it. */
@@ -888,12 +897,15 @@ export const shorterBeforeRecord: SuiteMutant = {
   replace: "    const isAllOurs = this.isOurs\n",
   caughtBy: OrderCheck.STATE,
 }
-/** The record that keeps a commit without one of its blocks can still be missing when the first new contents are there. */
-export const oneFlushTooFew: SuiteMutant = {
-  name: "one-flush-too-few-for-the-record",
+/**
+ * The record that keeps a commit without one of its blocks can still be missing when the first new contents are there. With fewer
+ * flushes than this, no block of an older commit is free again.
+ */
+export const savesTooEarly: SuiteMutant = {
+  name: "first-save-comes-before-the-record-lasts",
   file: ROOT,
-  find: "this.confirms(place) ? this.safeFrom[place]! : NEVER\n",
-  replace: "this.safeFrom[place]!\n",
+  find: "    return this.isConfirming ? this.isSettled : this.isNewestSafe\n",
+  replace: "    return this.isConfirming ? this.flushes > APART : this.isNewestSafe\n",
   caughtBy: OrderCheck.STATE,
 }
 /** The same for a disk that does not keep the order of its last flushes. Many seeds show each of them. */

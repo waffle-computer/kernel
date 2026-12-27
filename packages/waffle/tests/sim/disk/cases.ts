@@ -764,6 +764,29 @@ export const cases = {
       faults: [notGivenAgain(BEHIND_THE_LOSS)],
     }),
   ),
+  /**
+   * A block of the last commit had to be left out, the page has heard that, and an `fsync` has answered 0. After a power cut the next
+   * mount can't read the newest root record. The other file of that commit is whole, and has to stay.
+   */
+  "newest-record-unread-after-a-doubt": scenario(
+    FIREFOX,
+    turn([write, sync, write, other, sync], { faults: [flushFails(Aim.LOG, 1)] }),
+    turn([sync], {
+      ...powerCut(),
+      faults: [notGivenAgain(NEXT_CONTENTS)],
+    }),
+    turn([], cannotRead(Aim.NEWEST_RECORD)),
+  ),
+  /**
+   * The same when the first save after the doubt is on its way, and only contents of it arrive. They are where the commit before has a
+   * saved file. An older commit has written that one, so no mount looks at it.
+   */
+  "newest-record-unread-after-a-doubt-and-a-save": scenario(
+    FIREFOX,
+    turn([write, sync, chmod, sync, write, other, sync], { faults: [flushFails(Aim.LOG, 2)] }),
+    turn([third, sync], onlyContentsArrive(SECOND_CONTENTS)),
+    turn([], cannotRead(Aim.NEWEST_RECORD)),
+  ),
   /** The device does not give a saved block, and later the file ends so often that the mount is over. Then an `fsync` fails for that. */
   "unread-block-before-the-file-ends-for-good": scenario(
     FIREFOX,

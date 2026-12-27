@@ -3,7 +3,7 @@ import { prepareSubject, runCase, type SuiteMutant } from "../engine.ts"
 import { HANG_MS } from "../seed-tests.ts"
 import { leftOutAtTheEndOnLooseDisk, leftOutOnLooseDisk } from "./cases.ts"
 import { Survival } from "./medium.ts"
-import { doubtfulCommitSettles, oneFlushTooFew, shorterBeforeRecord } from "./mutants.ts"
+import { doubtfulCommitSettles, savesTooEarly, shorterBeforeRecord } from "./mutants.ts"
 import { fates } from "./order.ts"
 import { orderSuite, shortSuite } from "./suite.ts"
 
@@ -25,11 +25,11 @@ const saves: readonly FirstSave[] = [
     fault: doubtfulCommitSettles,
   },
   {
-    name: "new contents arrive without the root record behind them",
+    name: "new contents arrive one flush before the root record is safe",
     suite: orderSuite,
     input: leftOutOnLooseDisk,
-    arrives: [Survival.ONLY, 2],
-    fault: oneFlushTooFew,
+    arrives: [Survival.ONLY, 1],
+    fault: savesTooEarly,
   },
   {
     name: "the file is shorter, and nothing else arrives",
