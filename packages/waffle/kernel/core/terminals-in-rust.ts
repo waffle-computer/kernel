@@ -1,10 +1,9 @@
 /** The page can use the rings and leave notes even while somebody holds the lock. */
 import type { Kernel } from "../core-ts/combined/kernel/kernel.ts"
 import { Errno } from "../core-ts/combined/kernel/layout.ts"
-import { LockTaken } from "../core-ts/files/src/shared/lock.ts"
 import { PtyFlag } from "../core-ts/terminals/kernel/termios.ts"
 import { KernelError } from "../page/own/kernel-error.ts"
-import { BYTES_AT_ONCE, type PageCore } from "./page.ts"
+import { BYTES_AT_ONCE, type PageCore, retryIfHeld } from "./page.ts"
 import type { RustCore } from "./core.ts"
 import { Answer } from "./shared-numbers.ts"
 
@@ -47,7 +46,7 @@ export class TerminalsInRust {
 
   /** A change takes its own lock. The page tries again after the current holder has finished. */
   private change<T>(what: string, work: (rust: RustCore) => T | undefined): T {
-    if (this.kernel.mutex.held()) throw new LockTaken(what)
+    retryIfHeld(this.core, what)
     const answer = work(this.instance(what))
     if (answer === undefined || answer === Answer.NOT_HERE)
       throw new KernelError(Errno.IO, `cannot ${what} terminal`)

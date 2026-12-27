@@ -15,8 +15,10 @@ import { ofShared, ofWall } from "../../store/clock.ts"
 import { BLOCK } from "../abi/calls.ts"
 import { type Broken, newBroken } from "../abi/gate.ts"
 import { causeOf, ENDLESS } from "../abi/placement.ts"
+import { LockTaken } from "../core-ts/files/src/shared/lock.ts"
 import type { Kernel } from "../core-ts/combined/kernel/kernel.ts"
 import { Errno, P, PAGE_OWNER, PROC_BASE } from "../core-ts/combined/kernel/layout.ts"
+import { KernelError } from "../page/own/kernel-error.ts"
 import { type Stat, Time } from "../core-ts/files/src/store.ts"
 import { AREA, ASKED, ROOM } from "./area.ts"
 import type { Filling } from "../core-ts/combined/unfinished.ts"
@@ -266,7 +268,7 @@ export class PageCore {
   /** Processes with a call that would have waited, in a step of the page that is not over. */
   private readonly waiting = new Set<number>()
 
-  /** `onError` hears why there is no instance. The calls go to TypeScript then. `now` is the clock of the pauses. */
+  /** `onError` hears why there is no instance. Each caller handles that failure. `now` is the clock of the pauses. */
   constructor(
     readonly kernel: Kernel,
     private readonly modules: CoreModules,
@@ -439,6 +441,14 @@ export class PageCore {
   get ready(): RustCore | undefined {
     return this.current()?.core
   }
+  /** Whether a call as the page itself has been able to get its row. */
+  get hasProcess(): boolean {
+    return this.itself !== undefined
+  }
+  /** A change has committed. Without an instance, the next holder or the next screen look with one serves the note. */
+  afterDrop(): void {
+    this.instance?.core.lookAfter()
+  }
   /** Terminal rings and notes need no lock. They can be used even while the page has it. */
   get forNotes(): RustCore | undefined {
     return (this.instance ?? this.start())?.core
@@ -563,4 +573,22 @@ export class PageCore {
     for (let i = 0; i < length; i++) this.bytes[at + i] = path.charCodeAt(i)
     return length
   }
+}
+
+/** The lock and the call that can undo an interrupted change without taking that lock again. */
+export interface PageChange {
+  readonly kernel: Kernel
+  readonly forNotes: Pick<RustCore, "abandon"> | undefined
+}
+
+/** A live page change ends before the next microtask. If it still owns the lock then, its undo was cut short too. */
+export function retryIfHeld(page: PageChange, what: string): void {
+  const { mutex } = page.kernel
+  if (!mutex.held()) return
+  const rust = page.forNotes
+  if (!rust) throw new KernelError(Errno.NOMEM, `no instance to ${what}`)
+  queueMicrotask(() => {
+    if (mutex.held()) rust.abandon()
+  })
+  throw new LockTaken(what)
 }

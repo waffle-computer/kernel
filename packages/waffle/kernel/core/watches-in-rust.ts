@@ -3,7 +3,7 @@ import { Errno as Vfs, VfsErrnoError } from "../../vfs/errno.ts"
 import { Errno } from "../core-ts/combined/kernel/layout.ts"
 import { Flag } from "../core-ts/terminals/event-calls.ts"
 import { LockTaken } from "../core-ts/files/src/shared/lock.ts"
-import { BYTES_AT_ONCE, PAGE_ITSELF, type PageCall, type PageCore } from "./page.ts"
+import { BYTES_AT_ONCE, PAGE_ITSELF, type PageCall, type PageCore, retryIfHeld } from "./page.ts"
 
 /** Where the list of a `read` is, behind the count that it answers: one piece, with its place and its length. */
 const [LIST, WORD_BYTES] = [16, 4]
@@ -17,9 +17,12 @@ export class WatchesInRust {
 
   private call(what: string, work: PageCall): number {
     const { core, slot } = this
-    if (core.kernel.mutex.held()) throw new LockTaken(what)
+    retryIfHeld(core, what)
+    if (!core.ready) throw new VfsErrnoError(Vfs.ENOMEM, `no instance to ${what}`)
     const result = core.make(slot, work)
     if (result !== undefined) return result
+    if (slot === PAGE_ITSELF && !core.hasProcess)
+      throw new VfsErrnoError(Vfs.EAGAIN, `no process to ${what}`)
     throw new VfsErrnoError(Vfs.EIO, `Rust could not ${what}`)
   }
   private descriptor(): number {

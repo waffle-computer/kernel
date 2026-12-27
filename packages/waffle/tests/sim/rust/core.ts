@@ -107,6 +107,7 @@ export function useRust(kernel: Kernel, wasm: WasmContext): void {
 export function useRustInPage(kernel: Kernel, wasm: WasmContext): void {
   const core = newCore(kernel, wasm)
   kernel.pageCore = {
+    afterDrop: () => core.lookAfter(),
     get ready() {
       return kernel.mutex.held() ? leave("a call of the page, which has the lock,") : core
     },
