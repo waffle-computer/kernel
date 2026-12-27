@@ -82,6 +82,8 @@ export enum Head {
   FILE_DOUBTS = 322,
   /** Directories whose names have come from disk, and have left memory. */
   NAMES_IN = 323, NAMES_OUT = 324,
+  /** 1 from when the browser is about to stop the page and its Workers until it lets them go on. Nothing is written to the volume then. */
+  PAGE_STOPPED = 325,
   /** The time of the last change, two words. The next one is later, even when the clock was put back. Under the lock. */
   LATEST = 326,
   /** The number of the last question that a process asked the page, see `AskField`. */
