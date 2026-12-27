@@ -134,8 +134,10 @@ middle of a long write, at one step after the other. In `lock/lives/` a Worker w
 was told to stop, while another one waits. Or it is the only one, and leaves the lock taken for good in a
 system that the page has given up. That list is short, and `test:sim` goes through it to the end. In three more
 lists such a Worker still tidies up or frees files, and the page or another Worker goes on in the middle of
-that. All lists but the short one take minutes. `test:sim` uses three of them to find planted faults, and
-`sim:long` goes through all of them to the end.
+that. In another list a Worker ends before each access of its change, and the page stands still before each
+access until it has the lock, while another Worker asks for it. That list is short too, and `test:sim:rust`
+goes through it, because seeds hardly ever find one of the faults planted in Rust. The long lists take minutes.
+`test:sim` uses some of them to find planted faults, and `sim:long` goes through all of them to the end.
 
 The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel each, on its real tables:
 
@@ -148,12 +150,14 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
 - `pipe` has writers, readers, and a process that takes the blocks of empty pipes. Its checks know from the
   scheduler where each call has put its bytes, so they can say what every reader has to get, and whether
   somebody sleeps on although there are bytes or room for it. Whenever somebody gives the lock back, the pipe
-  has to have as much room as it says. In `pipe/orders.ts` one goes on in the middle
-  of the other one's calls: a reader and a writer, or a writer and whoever takes the pipe's block. In one
-  more list the pipe gets a block while a writer waits for room. In some runs all readers leave and writers
-  have to hear of that, or a process ends in the middle of a call and the page takes back what it had begun.
-  In others the page is one of the readers. With the core in Rust it copies long pieces from the ring by
-  itself, without the lock, and then asks whether they were still there.
+  has to have as much room as it says. In `pipe/orders.ts` one goes on in the middle of the other one's
+  calls: a reader and a writer, also one that never waits, or a writer and whoever takes the pipe's block. In
+  one more list the pipe gets a block while a writer waits for room. In some runs all readers leave and
+  writers have to hear of that, or a process ends in the middle of a call and the page takes back what it had
+  begun. In others the page is one of the readers. With the core in Rust it copies long pieces from the ring
+  by itself, without the lock, and then asks whether they were still there. An end of the pipe can also be
+  open with `O_NONBLOCK` from the start. Then a call there may not sleep, and may only be turned away when
+  nothing goes.
 - `epoll` has a program that adds, changes or drops one watch of an epoll, or reads the bytes that all
   watches wait for. Its parent has to hear of what there was before, or of what there is after that. One of
   the two may end in the middle. `epoll/orders.ts` ends the program before each access of every change, and
@@ -163,21 +167,26 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
   runs three or four of them wait for each other in a circle, and one has to be refused. In
   `file-locks/orders.ts` two of them want each other's bytes, or one ends before each access of its calls
   while another one waits.
+- `kept-files` has a process with two threads. One reads from a descriptor or writes to it, and the other one
+  closes that descriptor meanwhile or puts another pipe there. A call has to stay with the pipe that it began
+  with, and that pipe has to stay open for as long as the call needs it, and no longer. In some runs one thread
+  ends the process while the other one sleeps in a call, and that one has to leave then. `kept-files/orders.ts`
+  changes the descriptor at each access of a call.
 - `terminal` has programs that print and one that reads, a shell that changes the settings, somebody who
   types, and signals. Its checks work out from the terminal's row what the page has to show and what the
   reader has to get. `terminal/orders.ts` ends a writer before each access of its calls, also while it does
   the page's work, or ends the shell. In other lists somebody stands still with the lock while the page types,
   so that a key stops the output while it has no room, also with the key that interrupts right behind it, or
-  that one comes just before the shell throws the input away. In one list the shell does that while a program waits for
-  the rest of its keys, and in another it asks for whole lines then, and a short line comes. In one more the
-  page types more than the terminal has room for, and the reader ends while it makes room for the rest, or the
-  shell throws away what is there. The page looks by itself only every two seconds here, so the rules notice
-  when nobody tells it of the room, apart from the known fault below. Another list lets the time of a `read`
-  run out, also while keys come one by one, or are not for it yet, or when it finds them only as it goes on.
-  There somebody also stands still while they wake the reader for another reason, so whoever has the next key
-  finds nobody waiting. Or they end before they have woken it, and the page has to do that. In the last one
-  the page shuts the terminal while the shell has the lock and is about to throw something away, also when the
-  last key stops the output.
+  that one comes just before the shell throws the input away. In one list the shell does that while a program
+  waits for the rest of its keys, and in another it asks for whole lines then, and a short line comes. In one
+  more the page types more than the terminal has room for, and the reader ends while it makes room for the
+  rest, or the shell throws away what is there. The page looks by itself only every two seconds here, so the
+  rules notice when nobody tells it of the room, apart from the known fault below. Another list lets the time
+  of a `read` run out, also while keys come one by one, or are not for it yet, or when it finds them only as
+  it goes on. There somebody also stands still while they wake the reader for another reason, so whoever has
+  the next key finds nobody waiting. Or they end before they have woken it, and the page has to do that, in
+  some orders just after it has buried another Worker. In the last one the page shuts the terminal while the
+  shell has the lock and is about to throw something away, also when the last key stops the output.
 
 Some things do not happen in these suites yet:
 
@@ -188,6 +197,7 @@ Some things do not happen in these suites yet:
 - `epoll`: no watched file is closed or replaced, nobody hears of a hangup, and all watches wait for bytes
   in a pipe. A parent that ends in the middle of its call has asked for only one event.
 - `file-locks`: no program opens a file twice, and none closes its last descriptor of one before it ends.
+- `kept-files`: only one thread makes calls that can sleep, and nobody ends without leaving by itself.
 - `terminal`: one program reads at most, and it always waits for what is typed. Only one list of orders types
   more than the terminal has room for, and no random plan does. No program has a handler for the signal of a
   new size, so nobody checks that it comes. Nobody checks either whether the group in front is told when the
@@ -250,10 +260,10 @@ to reach shared memory go past the scheduler unnoticed. These are known, and the
 ### Simulate threads with the core in Rust
 
 Each of these suites is there once more, with the same rules: `lock-lives-in-rust`, `lock-turns-in-rust`,
-`mask-in-rust`, `fast-calls-in-rust`, `pipe-in-rust`, `epoll-in-rust`, `file-locks-in-rust` and
-`terminal-in-rust`. All but the first have the same plans too. There the Workers make their changes with the
-[core in Rust](adr/014-rust-for-the-kernel-core.md), and so does the page as long as it does not have the lock
-itself. In `lock-turns-in-rust` only those Workers do that wait for the lock. The ones
+`mask-in-rust`, `fast-calls-in-rust`, `pipe-in-rust`, `epoll-in-rust`, `file-locks-in-rust`,
+`kept-files-in-rust` and `terminal-in-rust`. All but the first have the same plans too. There the Workers make
+their changes with the [core in Rust](adr/014-rust-for-the-kernel-core.md), and so does the page as long as it
+does not have the lock itself. In `lock-turns-in-rust` only those Workers do that wait for the lock. The ones
 that take it again and again step aside after each change, and that is TypeScript, as is all that the page
 does there. The lists of orders are there too, with `-in-rust` behind their names. All of them need the
 compiler from `rust-toolchain.toml`, so they run by name only:
@@ -301,11 +311,11 @@ A run that finds nothing says less there than the words "the core passes" would:
   tested.
 - A call that breaks down may leave a turn that is still to be counted. Nothing checks what becomes of it.
 - Of all that programs can ask for, the other suites have only `read` and `write` at a pipe, `epoll_ctl` and
-  `epoll_pwait` for one end of a pipe, file locks, `dup`, `close`, the end of a process, and one signal that is
-  sent with `kill`, held back and handled. At a terminal they have `read`, `write`, `poll` for room, and the
-  `ioctl` calls that put a group in front, change the settings and throw input or output away. They also take
-  blocks and give them back, and the page clears away one program or gives up the system. The files of a
-  volume have suites of their own, see below. The rest of the kernel has no suite on this core.
+  `epoll_pwait` for one end of a pipe, file locks, `dup`, `close`, the end of a thread or of its process, and
+  one signal that is sent with `kill`, held back and handled. At a terminal they have `read`, `write`, `poll`
+  for room, and the `ioctl` calls that put a group in front, change the settings and throw input or output
+  away. They also take blocks and give them back, and the page clears away one program or gives up the system.
+  The files of a volume have suites of their own, see below. The rest of the kernel has no suite on this core.
 - What is there when a run begins, such as processes, pipes, files, an epoll or a terminal, is made by calls of
   the same core. Nobody else has a turn then, no planted fault counts, and the rules only look at what
   follows. TypeScript still writes the empty tables before that and the word that says in which Worker a
@@ -313,8 +323,8 @@ A run that finds nothing says less there than the words "the core passes" would:
   `tests/sim/rust/scenes.sim.ts` compares the memory with which 40 runs of each suite begin on both, and
   names the words that may differ.
 - No program has the other side of a terminal, and none makes a session or a group while others run.
-- At a pipe only the read beside an epoll never waits, and at a terminal only a `write`. A program has one
-  thread, except that in some runs of `mask-in-rust` there is a second one, which holds all signals back.
+- At a terminal only a `write` never waits. A program has one thread, except that in some runs of
+  `mask-in-rust` there is a second one, which holds all signals back, and in `kept-files-in-rust`.
 - Nobody has a program, so the part of the core that stands beside programs is not there. `rust/program.ts`
   does for these calls what that part does: it moves the bytes, waits, makes a call again, and asks after a
   change of the mask whether a handler has to run. `rust/at-terminal.ts` does it for a terminal, where a program

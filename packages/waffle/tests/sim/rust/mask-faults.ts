@@ -5,6 +5,7 @@
 import { ThreadProperty } from "../engine.ts"
 import { fault } from "../lock/changes.ts"
 import { MaskProperty } from "../parts/mask/rules.ts"
+import { PartProperty } from "../parts/rules.ts"
 import { Crate } from "./crates.ts"
 
 const { CALLS, LOCK, MASKS, SIGNALS } = Crate
@@ -64,6 +65,14 @@ export const maskFaults = [
     }
     return Ok(old);
 `,
+  ),
+  // Only a thread that is over may have such a mask.
+  fault(
+    "holds-back-what-nobody-can",
+    PartProperty.TABLES,
+    MASKS,
+    "    let next = mask_after(change, old, signals);\n",
+    "    let next = mask_after(change, old, signals).and(UNCATCHABLE);\n",
   ),
   // Then it goes on for ever if it computes and makes no call that waits.
   fault(

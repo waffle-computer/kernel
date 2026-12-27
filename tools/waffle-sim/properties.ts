@@ -1,3 +1,5 @@
+import { withoutStack } from "./errors.ts"
+
 /** Checks every world makes by itself. */
 export const WorldProperty = {
   /** Nothing ran outside the scheduler's events. */
@@ -15,6 +17,10 @@ export interface Violation {
   /** The specifics of this run. */
   readonly detail: string
 }
+
+/** What a trace says of a failure has to be the same when it is replayed. The report has all of it. */
+export const forTrace = (violation: Violation | undefined): Violation | undefined =>
+  violation && { ...violation, detail: withoutStack(violation.detail) }
 
 export function sameFailure(a: Violation | undefined, b: Violation | undefined): boolean {
   return a !== undefined && a.property === b?.property && a.cause === b.cause

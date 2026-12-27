@@ -11,6 +11,8 @@ import { fastSearchesOf } from "../parts/fast/orders.ts"
 import { fastCalls } from "../parts/fast/suite.ts"
 import { fileLockSearchesOf } from "../parts/file-locks/orders.ts"
 import { fileLocks } from "../parts/file-locks/suite.ts"
+import { keptFileSearchesOf } from "../parts/kept-files/orders.ts"
+import { keptFiles } from "../parts/kept-files/suite.ts"
 import { maskSearchesOf } from "../parts/mask/orders.ts"
 import { mask } from "../parts/mask/suite.ts"
 import { BEGAN_ANEW } from "../parts/pipe/beginnings.ts"
@@ -49,6 +51,7 @@ const pipeInRust: typeof pipe = {
 }
 const epollInRust = inRust(epoll, RustFaults.EPOLL)
 const fileLocksInRust = inRust(fileLocks, RustFaults.FILE_LOCKS)
+const keptFilesInRust = inRust(keptFiles, RustFaults.KEPT_FILES)
 export const terminalInRust = inRust(terminal, RustFaults.TERMINAL)
 export const partSuitesInRust: readonly AnySuite[] = [
   maskInRust,
@@ -56,6 +59,7 @@ export const partSuitesInRust: readonly AnySuite[] = [
   pipeInRust,
   epollInRust,
   fileLocksInRust,
+  keptFilesInRust,
   terminalInRust,
 ]
 const lockSuitesInRust: readonly AnySuite[] = [lockTurnsInRust, lockLivesInRust]
@@ -79,6 +83,7 @@ export const partSearchesInRust = named({
   ...pipeSearchesOfRust(pipeInRust),
   ...epollSearchesOf(epollInRust),
   ...fileLockSearchesOf(fileLocksInRust),
+  ...keptFileSearchesOf(keptFilesInRust),
   ...terminalSearchesOf(terminalInRust),
 })
 export const rustSearches: Readonly<Record<string, Search>> = {

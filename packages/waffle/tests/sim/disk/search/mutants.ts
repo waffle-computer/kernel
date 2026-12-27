@@ -460,7 +460,7 @@ export const fixedMutants: readonly FixedMutant[] = [
     // Whoever comes back finds its contents cut off, and all that it hasn't saved is lost.
     name: "file-gets-shorter-without-the-mark",
     file: DISK,
-    find: "    if (hasRoom && (this.isOurs || this.hasTakenOver)) this.space",
+    find: "    if (hasRoom && (isAllOurs || this.hasTakenOver)) this.space",
     replace: "    if (hasRoom) this.space",
     caughtBy: FixedCheck.LOOKS,
     foundIn: FixedSearch.AHEAD_WITHOUT_MARK,

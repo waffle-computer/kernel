@@ -3,7 +3,7 @@
  * missing field reads like an undefined one. Maps and sets keep their order, which a program can observe. Bytes appear as
  * a length and a digest. Errors leave out their stack, which names files on this machine, also when it is in their message.
  */
-import { firstLineOf } from "./errors.ts"
+import { withoutStack } from "./errors.ts"
 
 const DIGEST_CHARS = 16
 
@@ -69,7 +69,7 @@ class Describer {
     const bytes = bytesOf(value)
     if (bytes) return { [Tag.BYTES]: [bytes.length, shortDigest(bytes)] }
     if (Array.isArray(value)) return Array.from(value, (item) => this.describe(item))
-    if (value instanceof Error) return { [Tag.ERROR]: [value.name, firstLineOf(value.message)] }
+    if (value instanceof Error) return { [Tag.ERROR]: [value.name, withoutStack(value.message)] }
     if (value instanceof Date) return { [Tag.DATE]: value.getTime() }
     if (value instanceof Set) return { [Tag.SET]: Array.from(value, (item) => this.describe(item)) }
     if (value instanceof Map) {

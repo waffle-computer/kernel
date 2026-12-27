@@ -5,7 +5,13 @@ import { Happened, type Note, type Rules } from "../../threads.ts"
 import type { Changed } from "./changed.ts"
 import { idleAt, SOON } from "./idle.ts"
 import { actorFor, N, Saw } from "./plan.ts"
-import { BEING_TOLD, TerminalProperty, TOLD_OF_KEYS, WAKER_ENDED } from "./properties.ts"
+import {
+  ANOTHER_BURIED,
+  BEING_TOLD,
+  TerminalProperty,
+  TOLD_OF_KEYS,
+  WAKER_ENDED,
+} from "./properties.ts"
 import { slotOf } from "./tables.ts"
 
 /** There are keys, and it can't know until the page has buried somebody. */
@@ -24,6 +30,8 @@ export class News {
   private teller = NOBODY
   /** That one has ended, and may have told it nothing. The page wakes everybody when it buries a Worker. */
   private hasEnded = false
+  /** Whose burial it waits for. The teller may be forgotten by then, because what it did was undone. */
+  private awaited = NOBODY
   /** Since when it has to know, as `idleAt` counts. */
   private since: number | undefined
   /** Until then the reader or the teller stands still, counted in the same way. */
@@ -41,7 +49,7 @@ export class News {
     // When that is undone, it is on the list again.
     if (kind === Saw.WAITING && ((a ^ b) & this.bit) !== 0)
       this.tells((b & this.bit) === 0 ? actor : NOBODY)
-    if (kind === N.BURIED && this.hasEnded && actorFor(a) === this.teller) return this.buried(note)
+    if (kind === N.BURIED && this.isToldByNow(actorFor(a))) return this.buried(note)
     const isTeller = actor === this.teller
     if (kind === Happened.HELD && (isTeller || actor === this.reader)) this.holds(idleAt(note) + a)
     if (!isTeller || (kind !== Happened.DIED && kind !== N.TOLD)) return
@@ -49,6 +57,7 @@ export class News {
     if (this.since !== undefined) this.waitsForTheBurial()
   }
   private waitsForTheBurial(): void {
+    this.awaited = this.teller
     this.since = AFTER_THE_BURIAL
     this.rules.sometimes(WAKER_ENDED)
   }
@@ -56,7 +65,15 @@ export class News {
     this.teller = teller
     this.hasEnded = false
   }
-  /** By now the page has woken everybody. */
+  /** When the page buries `ended` it wakes everybody. That may be long before it is through with that burial. */
+  private isToldByNow(ended: number): boolean {
+    if (this.hasEnded && ended === this.teller) return true
+    if (this.since !== AFTER_THE_BURIAL) return false
+    if (ended === this.awaited) return true
+    // Somebody else, and the reader may have been woken for that before there were keys for it.
+    this.rules.sometimes(ANOTHER_BURIED)
+    return false
+  }
   private buried(note: Note): void {
     this.tells(NOBODY)
     if (this.since !== undefined) this.since = Math.max(idleAt(note), this.heldUntil)
