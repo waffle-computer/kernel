@@ -26,7 +26,7 @@ use ground::ids::{FileId, HandleId, InodeId, Node, Owner, PageId, ProgramId};
 use ground::lock::{self, Locked, Outside, Quiet};
 use ground::packed::Packed;
 use ground::tables::area::STAGE_BYTES;
-use ground::tables::store::{Inode, PAGE_BYTES, Place};
+use ground::tables::store::{Inode, PAGE_BYTES, Place, head, page_count};
 use ground::word::{Named, Word};
 
 /// So often a read looks at a file that somebody else is changing. Then it takes the lock, which that one needs too.
@@ -254,6 +254,15 @@ pub fn read_behind(
             Err(Halt::Refused(refusal)) => return Err(refusal),
             Err(Halt::Torn) => tries += 1,
             Err(Halt::Cold(page)) => {
+                // The sequence check (or the lock) covers the prefix already on the stage.
+                // The start keeps it across waits and checks the version after the last byte.
+                if page > page_index(position) {
+                    return Ok((page as f64 * PAGE_BYTES as f64 - position) as u32);
+                }
+                // Under pressure, reading ahead can evict the page we asked for.
+                if head().pages_left().get() < (page_count() >> 2) as i32 {
+                    return Err(Need::Page(reader.inode, page).note(me.area()));
+                }
                 let count = pages_from(page, position, bytes);
                 return Err(Need::Pages(reader.inode, page, count).note(me.area()));
             }

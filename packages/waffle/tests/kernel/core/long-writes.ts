@@ -657,34 +657,40 @@ const cases: Cases = {
     team.compare("afterwards")
     disk.check(PATH)
   },
-  "a long write goes on when its first page and its last one push each other out of memory"(f) {
-    const team = new Team(f, new Hand(true))
-    const { h, one } = team
-    const disk = new Disk(f, h)
-    team.byOne(long(Way.POSITION, 40_000, 0, OLD))
-    disk.take()
-    disk.finish()
-    const [first, last] = [new ColdFile(h, PATH, 0), new ColdFile(h, PATH, 5)]
-    const waits = onWaits(
-      one,
-      () => first.answer(),
-      () => {
-        first.leave()
-        last.answer()
-      },
-      () => {
-        last.leave()
-        first.answer()
-      },
-      () => {
-        f.isTrue("what comes before the last page is written by now", !first.isBack)
-        last.answer()
-      },
-    )
-    team.byOne(long(Way.PLACE, 20_000, 1000))
-    f.equal("waits", waits(), 4)
-    team.compare("afterwards")
-    disk.check(PATH)
+  "a write stays one change when its first and last pages push each other out"(f) {
+    for (const length of [PAGE, 20_000]) {
+      const team = new Team(f, new Hand(true))
+      const { h, one } = team
+      const disk = new Disk(f, h)
+      team.byOne(long(Way.POSITION, 40_000, 0, OLD))
+      disk.take()
+      disk.finish()
+      const from = 1000
+      const first = new ColdFile(h, PATH)
+      const last = new ColdFile(h, PATH, Math.floor((from + length - 1) / PAGE))
+      const before = h.head(Head.CHANGES)
+      const waits = onWaits(
+        one,
+        () => first.answer(),
+        () => {
+          first.leave()
+          last.answer()
+        },
+        () => {
+          last.leave()
+          first.answer()
+        },
+        () => {
+          f.isTrue(`${length} bytes: the first page is unchanged`, first.isBack)
+          last.answer()
+        },
+      )
+      team.byOne(long(Way.PLACE, length, from))
+      f.equal("waits", waits(), 4)
+      f.equal(`${length} bytes: changes`, h.head(Head.CHANGES) - before, 1)
+      team.compare("afterwards")
+      disk.check(PATH)
+    }
   },
   "an exception in the middle leaves the file as it was, and the pages go to the next write or back"(
     f,
