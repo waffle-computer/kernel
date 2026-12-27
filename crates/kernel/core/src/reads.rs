@@ -534,8 +534,24 @@ impl Reader {
     #[inline(always)]
     pub fn of(file: FileId) -> Result<Reader, Refusal> {
         // Dispatch saw a stored file. A concurrent close may already have reused its row.
-        let handle = file.row().handle().get().ok_or(ANOTHER_BY_NOW)?;
-        Reader::behind(handle).map_err(|_| ANOTHER_BY_NOW)
+        let Some(handle) = file.row().handle().get() else {
+            return Err(Self::missing(file));
+        };
+        match Reader::behind(handle) {
+            Ok(reader) => Ok(reader),
+            Err(_) => Err(Self::missing(file)),
+        }
+    }
+    #[inline(never)]
+    fn missing(file: FileId) -> Refusal {
+        let row = file.row();
+        if row.refs().is(0) {
+            return ANOTHER_BY_NOW;
+        }
+        match row.kind().get() {
+            Some(FileKind::Regular | FileKind::Image) => Errno::EBADF.into(),
+            _ => ANOTHER_BY_NOW,
+        }
     }
     #[inline(always)]
     fn behind(id: HandleId) -> Result<Reader, Refusal> {
@@ -585,10 +601,10 @@ impl Reader {
     #[inline(always)]
     fn copy_file(self, stage: &Bytes, from: f64, bytes: u32) -> Result<u32, Halt> {
         if self.is_file() {
-            self.copy(stage, from, bytes)
-        } else {
-            Err(Halt::Refused(ANOTHER_BY_NOW))
+            return self.copy(stage, from, bytes);
         }
+        // An invalid inode mode cannot be repaired by dispatching again.
+        Err(Errno::EBADF.into())
     }
     /// Copies what one step brings from `from` on to `stage`, unless a page of it is only on disk. Marks the pages as used.
     #[inline(always)]
@@ -666,7 +682,7 @@ fn step_shared(
         }
         let reader = Reader::of(file)?;
         if !reader.is_file() {
-            return Err(Halt::Refused(ANOTHER_BY_NOW));
+            return Err(Errno::EBADF.into());
         }
         let from = reader.position.get();
         let count = reader.copy(me.area().stage(), from, bytes)?;

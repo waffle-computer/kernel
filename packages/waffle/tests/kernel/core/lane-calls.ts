@@ -1086,7 +1086,7 @@ const cases: Cases = {
     }
     f.isTrue(`it waited with up to ${waits} pages`, waits > 0 && waits < MOST_LEFT)
   },
-  // JavaScript makes a call from its start, so it can't go on with this one.
+  // A broken inode cannot change kind on retry. A prefix already delivered still counts.
   async "a read that can't go on here ends with its part"(f) {
     const { lanes, first } = two(new Lanes(true))
     const all = longFile(lanes)
@@ -1102,8 +1102,8 @@ const cases: Cases = {
     f.equal("tell", first.now(WASI, "fd_tell", fd, OUT), 0)
     f.equal("the position", first.view.getBigUint64(OUT, true), BigInt(STEP))
     f.equal("calls in TypeScript so far", lanes.missed.join(), "")
-    f.equal("the next read", await lanes.through(first.read(fd, 10)), ENOSYS)
-    f.equal("and that one is in TypeScript", lanes.missed.join(), `${WASI}.fd_read`)
+    f.equal("the next read", await lanes.through(first.read(fd, 10)), Errno.BADF)
+    f.equal("both reads stay in Rust", lanes.missed.join(), "")
     giveBack()
     f.isWhole(lanes.h)
   },
