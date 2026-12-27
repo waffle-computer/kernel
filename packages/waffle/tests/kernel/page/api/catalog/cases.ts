@@ -12,6 +12,7 @@ import {
 import type { FromWorker } from "../../../../../kernel/worker/messages.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
+import { until as eventually } from "../life/tools.ts"
 import { openBeside } from "../life/in-page.ts"
 import { fails, ioError, isCutOff, isRight, startTwice } from "./first-load.ts"
 
@@ -357,6 +358,21 @@ const preparedCases: readonly PageCase[] = [
   },
 ]
 const loadedCases: readonly PageCase[] = [
+  {
+    name: "registration creates an executable and release removes its unchanged file",
+    right: [false, "/work/hello\n", true],
+    async got({ runtime }) {
+      const path = "/work/hello"
+      const exists = async (): Promise<boolean> => !!(await runtime.filesystem.stat(path))
+      const before = await exists()
+      const source = async () => new Uint8Array(await (await fetch(TOOL_URL)).arrayBuffer())
+      const release = runtime.registerProgram(path, { source })
+      const { stdout } = await runtime.run(path)
+      release()
+      const removed = await eventually(async () => !(await exists()))
+      return [before, textOf(stdout.bytes), removed]
+    },
+  },
   {
     name: "a program from the page's options runs, and is loaded once for all of its names",
     right: ["/usr/bin/tool a\n", "/usr/bin/tool b\n/opt/tools/other c\n", 1, "loaded"],

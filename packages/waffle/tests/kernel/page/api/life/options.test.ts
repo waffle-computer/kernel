@@ -99,3 +99,26 @@ test("a volume's file has a name that is possible, and that no other one begins 
   expect(errnoOf(() => fileOf("x".repeat(201)))).toBe(Errno.ENAMETOOLONG)
   expect(errnoOf(() => fileOf(""))).toBe(Errno.EINVAL)
 })
+
+function unreadable(): never {
+  throw new Error("unreadable")
+}
+const programs = {
+  get preload(): never {
+    return unreadable()
+  },
+}
+const filesystem = {
+  get onStateChange(): never {
+    return unreadable()
+  },
+}
+test.each([{ programs }, { filesystem }])("a throwing option leaves no start behind", (options) => {
+  let starts = 0
+  const start = async (): Promise<never> => {
+    starts++
+    throw new Error("unexpected start")
+  }
+  expect(() => createRuntime(options, start)).toThrow("unreadable")
+  expect([starts, runtimeAvailability().state]).toEqual([0, "free"])
+})
