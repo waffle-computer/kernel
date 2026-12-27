@@ -89,25 +89,52 @@ fn behind(quiet: Quiet, caller: u32, fd: i32, wants: u32) -> Packed<Result<(), R
     let me = Caller::of(caller);
     let facts = me.area().facts();
     facts.have().put(0);
-    let told = opened(me, fd).and_then(|inode| {
+    let told = opened(me, fd).and_then(|node| {
         facts.name_bytes().put(0);
         facts.kept_by().put(0);
+        let Node::Stored(inode) = node else {
+            return tell_path_only(quiet, me, node, wants);
+        };
         tell(quiet, me, Some(inode), None, Who::ROOT, Who::ROOT, wants)
     });
     Packed::new(told)
 }
 #[inline(always)]
-fn opened(me: Caller, fd: i32) -> Result<InodeId, Refusal> {
+fn opened(me: Caller, fd: i32) -> Result<Node, Refusal> {
     let file = me.descriptor(fd).ok_or(Errno::EBADF)?.file().row();
-    // Everything else has no row that could be told of, as what is in `/proc`.
+    // Everything else has no row that could be told of.
     let Behind::Store = Behind::of(file.kind().get()) else {
         return Err(Errno::EXDEV.into());
     };
-    let Node::Stored(inode) = node_behind(file)? else {
+    let node = node_behind(file)?;
+    if let Node::Stored(inode) = node {
+        expect_open(me, inode)?;
+    }
+    Ok(node)
+}
+/// What is in `/proc` has no row either, but it has a path.
+#[inline(always)]
+fn tell_path_only(quiet: Quiet, me: Caller, node: Node, wants: u32) -> Result<(), Refusal> {
+    if wants != FactsText::Path as u32 {
         return Err(Errno::EXDEV.into());
-    };
-    expect_open(me, inode)?;
-    Ok(inode)
+    }
+    tell(
+        quiet,
+        me,
+        None,
+        None,
+        Who::ROOT,
+        Who::ROOT,
+        FactsText::Link as u32,
+    )?;
+    tell_path(quiet, me, node)
+}
+#[inline(always)]
+fn tell_path(quiet: Quiet, me: Caller, node: Node) -> Result<(), Refusal> {
+    let text = Text::begin(me.worker);
+    say_path(quiet, text, node)?;
+    me.area().facts().text_bytes().put(TextBytes::of(text)?.0);
+    Ok(())
 }
 
 /// Where the path has ended. The name is copied before the text goes to where the path is.
@@ -161,12 +188,9 @@ fn tell(
     }
     if wants == FactsText::Path as u32 {
         let is_directory = |inode: &InodeId| inode.row().mode().get().is(FileType::Dir);
-        let text = Text::begin(me.worker);
         // What an open file is called now, a link in `/proc/self/fd` says.
         let of = found.filter(is_directory).or(directory);
-        say_path(quiet, text, Node::Stored(of.ok_or(Errno::ENOTDIR)?))?;
-        facts.text_bytes().put(TextBytes::of(text)?.0);
-        return Ok(());
+        return tell_path(quiet, me, Node::Stored(of.ok_or(Errno::ENOTDIR)?));
     }
     let is_link = |inode: &InodeId| inode.row().mode().get().is(FileType::Link);
     if let Some(link) = found.filter(is_link)
