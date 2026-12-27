@@ -80,6 +80,18 @@ pub fn put() -> Function {
 pub fn bytes() -> Function {
     let mut f = Function::new([(4, V128)]);
     let c = &mut f.instructions();
+    c.local_get(SIZE)
+        .i32_const(1)
+        .i32_sub()
+        .i32_const(PIECE)
+        .i32_ge_u()
+        .local_get(SIZE)
+        .i32_const(VECTOR - 1)
+        .i32_and()
+        .i32_or()
+        .if_(Empty)
+        .unreachable()
+        .end();
     c.loop_(Empty);
     c.local_get(OWN)
         .v128_load(at(0))

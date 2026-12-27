@@ -34,7 +34,7 @@ function instance(code: Uint8Array) {
   })
   function run(name: string, ...values: (number | bigint)[]) {
     const fn = exports[name]
-    assert.equal(typeof fn, "function")
+    assert(typeof fn === "function")
     return fn(...values)
   }
   return { exports, run, bytes: new Uint8Array(memory.buffer) }
@@ -75,6 +75,17 @@ assert.equal(stores.length, 14)
 for (const name of stores) {
   for (const at of [edge - 1, edge, edge + 1, 2 * piece - 1, 2 * piece]) scalar(name, at)
 }
+// Target the word that notes itself. Reversing the order leaves the turn
+// there instead of the original store, even with a single thread.
+const self = base.value + (base.value >>> 14) * 4
+for (const name of ["i32.store", "fill", "copy", "init"]) {
+  clear()
+  if (name === "i32.store") compare(name, self, 4, self - offset)
+  if (name === "fill") compare(name, self, 4, self, 0x7f, 4)
+  if (name === "copy") compare(name, self, 4, self, 0, 4)
+  if (name === "init") compare(name, self, 4, self, 4)
+}
+
 function bulk(name: string, size: number) {
   clear()
   const at = edge - 2
@@ -94,6 +105,21 @@ for (const name of ["fill", "copy", "init"]) {
 }
 bulk("short", 4)
 for (const name of ["fill", "copy"]) bulk(name, 2 * 1024 * 1024 + 1)
+// memmove from the end. A check can change the turn between the two writes.
+clear()
+const from = edge - 256
+const length = (1 << 20) + piece
+for (const guest of [original, noted]) {
+  guest.bytes.fill(0x6a, from, from + length)
+  guest.bytes.fill(0x59, from, from + 256)
+  guest.run("copy", edge, from, length)
+}
+assert.deepEqual(noted.bytes.slice(edge, edge + length), original.bytes.slice(edge, edge + length))
+assert(checks >= 2)
+assert.equal(notes[edge >>> 14], current.value)
+assert.equal(notes[(edge + length) >>> 14], 0)
+assert.equal(notes[(edge >>> 14) - 1], 0)
+
 // A trapping init observes a bad source only after marking both destinations.
 clear()
 assert.throws(() => noted.run("init", edge - 2, 9), WebAssembly.RuntimeError)
@@ -112,6 +138,9 @@ function atomic(op: number) {
   if (op === 1 || op === 2) args.push(0n)
   const name = "op" + op
   bounds.set([edge + 8, edge + 15])
+  compare(name, edge, 8, ...args)
+  assert.equal(dispatched.length, 0)
+  bounds.set([edge - 8, edge - 1])
   compare(name, edge, 8, ...args)
   assert.equal(dispatched.length, 0)
   bounds.set([edge, edge + 7])

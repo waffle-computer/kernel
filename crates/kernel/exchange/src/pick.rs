@@ -213,3 +213,58 @@ fn next_bit(c: &mut InstructionSink<'_>, bits: u32) {
         .end()
         .end();
 }
+
+/// Mark bytes the kernel itself is about to write. A valid wasm32 range has at
+/// most 262,144 pieces. Use the inclusive last address so 4 GiB is representable.
+pub fn note() -> Function {
+    const BASE: u32 = 0;
+    const ADDRESS: u32 = 1;
+    const BYTES: u32 = 2;
+    const TURN: u32 = 3;
+    const LAST: u32 = 4;
+    let mut f = Function::new([(1, I32)]);
+    let c = &mut f.instructions();
+    c.local_get(BASE)
+        .i32_eqz()
+        .local_get(BYTES)
+        .i32_eqz()
+        .i32_or()
+        .if_(Empty)
+        .return_()
+        .end();
+    c.local_get(ADDRESS)
+        .local_get(BYTES)
+        .i32_add()
+        .i32_const(1)
+        .i32_sub()
+        .local_tee(LAST)
+        .local_get(ADDRESS)
+        .i32_lt_u()
+        .if_(Empty)
+        .unreachable()
+        .end();
+    for index in [ADDRESS, LAST] {
+        c.local_get(index)
+            .i32_const(PIECE_SHIFT)
+            .i32_shr_u()
+            .local_set(index);
+    }
+    c.loop_(Empty);
+    c.local_get(BASE)
+        .local_get(ADDRESS)
+        .i32_const(2)
+        .i32_shl()
+        .i32_add()
+        .local_get(TURN)
+        .i32_store(at(0));
+    c.local_get(ADDRESS)
+        .i32_const(1)
+        .i32_add()
+        .local_tee(ADDRESS)
+        .local_get(LAST)
+        .i32_le_u()
+        .br_if(0)
+        .end()
+        .end();
+    f
+}

@@ -52,6 +52,9 @@ export interface ExchangeImports {
  * is read-only. Notes zero on a writable mapping selects everything. The room must be
  * exclusive to this thread. The memory can contain anything, including a forged list. */
 export interface Exchange {
+  /** Before a kernel write, after re-entry. Empty ranges and absent notes do nothing.
+   * The Worker verifies the destination against the current guest memory first. */
+  note(notes: number, address: number, bytes: number, turn: number): void
   /** For the pre-lock check, pass news = 0 and use only the count. With news = 1
    * the batch's file notes must already be at room + fileNotes. Pass at most batch
    * pieces, in groups of four. The list in room is untrusted after this call. */

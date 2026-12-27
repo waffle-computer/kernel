@@ -30,6 +30,7 @@ const DIFFERS: u32 = 5;
 const MERGE: u32 = 6;
 const PICK: u32 = 7;
 const EXCHANGE: u32 = 8;
+const NOTE: u32 = 9;
 
 fn at(offset: u64) -> MemArg {
     MemArg {
@@ -75,6 +76,7 @@ fn module() -> Vec<u8> {
         (MERGE, &[I32; 5], &[I32], Some("merge"), merge::bytes()),
         (PICK, &scan, &[I32], Some("pick"), pick::pieces()),
         (EXCHANGE, &part, &[I32], Some("exchange"), step::part()),
+        (NOTE, &[I32; 4], &[], Some("note"), pick::note()),
     ] {
         types
             .ty()

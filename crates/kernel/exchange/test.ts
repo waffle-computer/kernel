@@ -21,7 +21,8 @@ function fileOf(count: number) {
 
 function machine(file: File, own = copy) {
   const twin = own + file.length
-  const pages = Math.ceil((twin + file.length) / page)
+  // An invalid next piece would still lie inside memory. Only the part check can reject it.
+  const pages = Math.ceil((twin + file.length) / page) + 1
   const memory = new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true })
   const data = new Uint8Array(memory.buffer)
   const turns = new Uint32Array(memory.buffer, notes, StoreNotes.bytes / 4)
@@ -53,7 +54,8 @@ function machine(file: File, own = copy) {
     },
   }
   const { exports } = new WebAssembly.Instance(wasm, { env: { memory }, home })
-  for (const name of ["exchange", "pick", "merge"]) assert.equal(typeof exports[name], "function")
+  for (const name of ["exchange", "pick", "merge", "note"])
+    assert.equal(typeof exports[name], "function")
   const loops = exports as unknown as Exchange
   function sync(alone: 0 | 1 = 1, mirror = twin, base = notes) {
     state.raised = false
@@ -74,6 +76,20 @@ function machine(file: File, own = copy) {
     return answer
   }
   return { data, own, twin, turns, list, state, loops, sync }
+}
+
+function kernelWrites() {
+  const { loops, turns } = machine(fileOf(4))
+  loops.note(notes, 2 ** 31 - 1, 2 + piece, turn)
+  const middle = 2 ** 31 / piece
+  assert.deepEqual(Array.from(turns.subarray(middle - 2, middle + 3)), [0, turn, turn, turn, 0])
+  loops.note(notes, -piece, piece, turn)
+  assert.equal(turns.at(-1), turn)
+  assert.equal(turns.at(-2), 0)
+  loops.note(notes, 0, 0, turn)
+  loops.note(0, 0, piece, turn)
+  assert.equal(turns[0], 0)
+  assert.throws(() => loops.note(notes, -piece, piece + 1, turn), WebAssembly.RuntimeError)
 }
 
 function edges() {
@@ -164,6 +180,7 @@ function collision() {
   }
 }
 
+kernelWrites()
 edges()
 selection()
 forgedList()

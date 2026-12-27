@@ -190,7 +190,7 @@ impl Notes {
             .instruction(&Call(host))
             .instruction(&Drop)
             .instruction(&End)
-            .instruction(&AtomicFence);
+            .instruction(&AtomicFence(wasm_encoder::Ordering::SeqCst));
         self.helper(&[], &[], f);
     }
 }

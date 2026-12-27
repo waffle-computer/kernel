@@ -169,6 +169,25 @@ fn store_and_atomic_results_match_the_original_above_two_gib() {
     let mut opts = options();
     opts.interrupt.interval = 1;
     let noted = process(&original, &opts).unwrap();
+    let fences = wasmparser::Parser::new(0)
+        .parse_all(&noted.bytes)
+        .filter_map(|part| {
+            let wasmparser::Payload::CodeSectionEntry(body) = part.unwrap() else {
+                return None;
+            };
+            Some(
+                body.get_operators_reader()
+                    .unwrap()
+                    .into_iter()
+                    .filter(|op| matches!(op, Ok(wasmparser::Operator::AtomicFence { .. })))
+                    .count(),
+            )
+        })
+        .sum::<usize>();
+    assert_eq!(
+        fences, 1,
+        "the mapped callback cannot replace a thread fence"
+    );
     let mut child = Command::new(std::env::var_os("WAFFLIFY_BUN").unwrap_or_else(|| "bun".into()))
         .arg("tests/store-notes.ts")
         .stdin(Stdio::piped())
