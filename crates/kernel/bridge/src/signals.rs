@@ -6,7 +6,7 @@ use crate::turns::{
     Call, Done, caller, elsewhere, finish, mask_turns, missed, returns, returns_quietly, taken,
     turns,
 };
-use crate::waits::{Handled, Tries};
+use crate::waits::{Handled, Tries, deadline};
 use crate::{Here, again, host, once_free, or_negative, registers};
 use abi::Numbered;
 use abi::child::became;
@@ -284,7 +284,7 @@ fn take(set: u32, signal: u32, info: u32, time: u32) -> Here<u32> {
         let Some(time) = milliseconds(time) else {
             return Some(Err(Errno::EINVAL.into()));
         };
-        tries = tries.until(host::now() + time);
+        tries = tries.until(deadline(host::now() + time, time));
     }
     let mut sender = (0, 0);
     let taken = tries.until_over(|how| {
