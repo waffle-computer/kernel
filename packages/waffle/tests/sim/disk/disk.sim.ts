@@ -5,7 +5,7 @@ import { heard, heardIn } from "./heard.ts"
 import { mutants } from "./mutants.ts"
 import { HANG_MS, testSeeds } from "../seed-tests.ts"
 import { diskSuite } from "./suite.ts"
-import { runInput, turnsOf } from "./trace.ts"
+import { runDefect, runInput, turnsOf } from "./trace.ts"
 
 const SEEDS = 100
 
@@ -29,15 +29,17 @@ for (const name of caseNames) {
 
 testSeeds(diskSuite, SEEDS)
 
-const plantedIn = mutants.flatMap(({ name, foundIn, alsoIn = [], caughtBy }) =>
-  [foundIn].concat(alsoIn).map((found) => [found, name, caughtBy] as const),
+const plantedIn = mutants.flatMap((defect) =>
+  [defect.foundIn]
+    .concat(defect.alsoIn ?? [])
+    .map((found) => [found, defect.name, defect] as const),
 )
 test.each(plantedIn)(
   "%s finds %s",
-  async (found, name, caughtBy) => {
+  async (found, name, defect) => {
     const broken = await prepareSubject(diskSuite, name)
-    const { violation } = await runInput(broken, cases[found])
-    expect(violation?.property).toBe(caughtBy)
+    const { violation } = await runDefect(broken, cases[found], defect)
+    expect(violation?.property).toBe(defect.caughtBy)
   },
   HANG_MS,
 )

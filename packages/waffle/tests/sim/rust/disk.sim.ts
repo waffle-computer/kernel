@@ -3,7 +3,7 @@ import { Files, OpenFlag, SharedStore, SOURCE_WORDS } from "../../kernel/core.ts
 import { caseNames, cases } from "../disk/cases.ts"
 import { heard, heardIn } from "../disk/heard.ts"
 import { mutants } from "../disk/mutants.ts"
-import { runInput, turnsOf } from "../disk/trace.ts"
+import { runDefect, runInput, turnsOf } from "../disk/trace.ts"
 import { prepareSubject, Verdict } from "../engine.ts"
 import { HANG_MS, testFaults, testSeeds } from "../seed-tests.ts"
 import { coreOfPage } from "./build.ts"
@@ -60,14 +60,14 @@ testFaults(diskInRust, [
 ])
 
 const planted = defectsInRust(mutants.concat(diskFaults)).map(
-  ([found, { name, caughtBy }]) => [found, name, caughtBy] as const,
+  ([found, defect]) => [found, defect.name, defect] as const,
 )
 test.each(planted)(
   "%s finds %s with the core in Rust",
-  async (found, name, caughtBy) => {
+  async (found, name, defect) => {
     const broken = await prepareSubject(diskInRust, name)
-    const { violation } = await runInput(broken, cases[found])
-    expect(violation?.property).toBe(caughtBy)
+    const { violation } = await runDefect(broken, cases[found], defect)
+    expect(violation?.property).toBe(defect.caughtBy)
   },
   HANG_MS,
 )
