@@ -160,7 +160,7 @@ const budgets = {
 }
 /** A case budget for tests whose body outlasts it on purpose. */
 const expiringCase = { ...budgets, case: 80 }
-/** Leave room for tests that step the clock inside the body. */
+/** Keep the other deadlines far enough away that only the case can expire when the clock steps. */
 const patientCase = {
   ...budgets,
   heartbeat: 10_000,
@@ -168,7 +168,7 @@ const patientCase = {
   group: 10_000,
   run: 10_000,
 }
-/** The run expires first, while the driver holds a command open. */
+/** The run expires before the case. */
 const expiringRun = { ...patientCase, case: 5_000, run: 2_000 }
 function adapter(
   drive: (host: HostCase) => Promise<unknown>,
@@ -1373,7 +1373,14 @@ test("several individually bounded operations can exceed the operation budget in
       driver.beforeSend = (body) => {
         if (body.kind === "task-end") clock.step(operation / 2)
       }
-      for (let index = 0; index < 3; index++) await host.task("await Promise.resolve();")
+      const timers = spyOn(AbortSignal, "timeout")
+      try {
+        for (let index = 0; index < 3; index++) await host.task("await Promise.resolve();")
+        // Stepping the clock leaves real abort timers untouched. Each task needs its own.
+        expect(timers).toHaveBeenCalledTimes(3)
+      } finally {
+        timers.mockRestore()
+      }
       expect(performance.now() - started).toBeGreaterThan(operation)
       clock.release()
       return true
