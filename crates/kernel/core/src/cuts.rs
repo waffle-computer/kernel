@@ -56,11 +56,11 @@ struct Begun(u64);
 impl Begun {
     const FILE_BITS: u32 = store::ON_DISK.trailing_zeros();
     /// Memory has no room for so many rows.
-    const ROW_BITS: u32 = 28;
+    const ROW_BITS: u32 = 27;
     const VOLUME: u32 = Begun::FILE_BITS + Begun::ROW_BITS;
     #[inline(always)]
     fn of(inode: InodeId) -> Begun {
-        const { assert!((store::MAX_VOLUMES as u64) << Begun::VOLUME <= 1 << 63) };
+        const { assert!((crate::memory_files::ANONYMOUS as u64) << Begun::VOLUME < 1 << 63) };
         let row = inode.row();
         let file = row.file().get() & !store::ON_DISK;
         let volume = row.volume().get() as u64;

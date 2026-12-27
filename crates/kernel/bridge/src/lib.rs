@@ -42,6 +42,7 @@ mod kill;
 mod limits;
 mod listing;
 mod locks;
+mod memory_files;
 mod messages;
 mod names;
 mod notices;

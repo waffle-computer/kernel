@@ -3,6 +3,7 @@
 //! A change never writes into a page that a reader could still need as it was: it puts a new one in its place. Only a change
 //! within one page is made where it is.
 use crate::inodes::{has_disk_worker, is_kept, no_room};
+use crate::memory_files::ANONYMOUS;
 use crate::needs::Need;
 use crate::reads::mark_used;
 use crate::saves::had_changes;
@@ -372,7 +373,7 @@ fn first_mount_maps() -> &'static Word<i32> {
 /// may have together.
 #[inline(always)]
 fn has_own_room(volume: i32) -> bool {
-    !mount(volume).own_room().is(0)
+    volume != ANONYMOUS && !mount(volume).own_room().is(0)
 }
 /// Whether a volume in memory has as many pages as it may, or all of them together have. No disk can help then.
 #[inline(always)]
@@ -381,7 +382,7 @@ fn is_volume_full(volume: i32, is_map: bool) -> bool {
         let row = mount(volume);
         row.pages().get() >= row.limit().get()
     };
-    is_over(volume)
+    volume != ANONYMOUS && is_over(volume)
         || !has_own_room(volume) && is_over(store::FIRST_VOLUME)
         || is_map && first_mount_maps().get() >= page_count() as i32 / store::MEMORY_PARTS
 }
@@ -407,7 +408,11 @@ pub fn may_have_more(volume: i32, pages: i32) -> bool {
 }
 #[inline(always)]
 fn left_of(volume: i32) -> i32 {
-    let row = mount(volume);
+    let row = mount(if volume == ANONYMOUS {
+        store::FIRST_VOLUME
+    } else {
+        volume
+    });
     row.limit().get() - row.pages().get()
 }
 /// How many pages all files in memory may still get together. Where nothing is saved, those of the first volume are among them:
@@ -446,7 +451,9 @@ pub fn count_pages(edit: Edit, volume: i32, more: i32) {
     if volume == store::FIRST_VOLUME {
         return;
     }
-    edit.add_hot(mount(volume).pages(), more);
+    if volume != ANONYMOUS {
+        edit.add_hot(mount(volume).pages(), more);
+    }
     if !has_own_room(volume) {
         edit.add_hot(mount(store::FIRST_VOLUME).pages(), more);
     }
