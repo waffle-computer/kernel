@@ -1,10 +1,10 @@
 /** Puts the programs, the devices and the usual directories into the tree with the core in Rust, as `installImage` says. */
-import { Device } from "../core-ts/combined/devices.ts"
-import { MAX_TERMINALS, NONE, USER } from "../core-ts/combined/kernel/layout.ts"
-import { OpenFlag } from "../core-ts/files/src/store.ts"
-import { PTY_MAJOR } from "../core-ts/terminals/kernel/tty.ts"
-import { PTMX } from "../core-ts/terminals/terminal-calls.ts"
-import { directoryOf, OPEN_DIRS, TEMPORARY } from "../late/start-names.ts"
+import { Device } from "../../core-ts/combined/devices.ts"
+import { MAX_TERMINALS, NONE, USER } from "../../core-ts/combined/kernel/layout.ts"
+import { OpenFlag } from "../../core-ts/files/src/store.ts"
+import { PTY_MAJOR } from "../../core-ts/terminals/kernel/tty.ts"
+import { PTMX } from "../../core-ts/terminals/terminal-calls.ts"
+import { directoryOf, OPEN_DIRS, TEMPORARY } from "../../late/start-names.ts"
 import {
   DEVICE_LINKS,
   DEVICE_PAGES,
@@ -13,12 +13,12 @@ import {
   type SystemImage,
   TERMINALS,
   TTY_GROUP,
-} from "../late/system-image.ts"
-import type { FilesInRust } from "./files-in-rust.ts"
-import type { ListsInRust, Patient, Refused } from "./lists-in-rust.ts"
-import { Making, type Order, type Owner } from "./making.ts"
-import type { PageCore } from "./page.ts"
-import { ActsAs } from "./shared-numbers.ts"
+} from "../../late/system-image.ts"
+import type { FilesInRust } from "../files-in-rust.ts"
+import type { ListsInRust, Patient, Refused } from "../lists-in-rust.ts"
+import { Making, type Order, type Owner } from "../making.ts"
+import type { PageCore } from "../page.ts"
+import { ActsAs } from "../shared-numbers.ts"
 
 const OF_USER: Owner = { uid: USER, gid: USER }
 const OF_TERMINALS: Owner = { uid: 0, gid: TTY_GROUP }

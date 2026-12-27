@@ -70,11 +70,11 @@ pub fn make_child(me: Locked, caller: Caller) -> Result<Slot, Errno> {
 }
 /// The agent of the page, or of a Worker in a test, which starts the first program and reads its output. Its row, or `EAGAIN`.
 #[unsafe(no_mangle)]
-pub extern "C" fn create_host(caller: u32, uid: i32, gid: i32, now: f64) -> Answer {
+pub extern "C" fn create_host(caller: u32, uid: i32, gid: i32, mask: u32, now: f64) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
         let new = free_slot(locked.quiet(), true).ok_or(Errno::EAGAIN)?;
-        let slot = begin_leader(locked, new, None);
+        let slot = begin_leader(locked, new, None, mask);
         locked.fill(new.field(Process::worker), Lives::from(me.worker));
         locked.fill(new.field(Process::uid), Uid(uid));
         locked.fill(new.field(Process::gid), Gid(gid));
@@ -86,14 +86,14 @@ pub extern "C" fn create_host(caller: u32, uid: i32, gid: i32, now: f64) -> Answ
 }
 /// A process with a group and a session of its own.
 #[inline(always)]
-pub fn begin_leader(me: Locked, new: Fresh<Slot>, parent: Option<Slot>) -> Slot {
+pub fn begin_leader(me: Locked, new: Fresh<Slot>, parent: Option<Slot>, mask: u32) -> Slot {
     let slot = begin_row(me, new);
     let pid = slot.row().pid();
     me.fill(new.field(Process::parent), parent);
     me.fill_from(new.field(Process::group), pid);
     me.fill_from(new.field(Process::session), pid);
     me.fill(new.field(Process::worker), Lives::Nowhere);
-    me.fill(new.field(Process::umask), kernel::FIRST_UMASK as u32);
+    me.fill(new.field(Process::umask), mask);
     me.fill(new.field(Process::home), slot);
     me.fill(new.field(Process::thread), kernel::MAIN_THREAD);
     slot
