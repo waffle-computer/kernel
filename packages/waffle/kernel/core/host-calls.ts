@@ -1025,7 +1025,7 @@ export abstract class HostCalls {
   mount(path: string, mode: number, pages: number, hasOwnRoom = false): number | undefined {
     return orThere(this.tryMount(path, mode, pages, hasOwnRoom))
   }
-  /** The same with every answer, for whoever asks the disk itself. */
+  /** The same with every answer, for whoever asks the disk itself. An empty path is the directory that the page says beside the call. */
   tryMount(path: string, mode: number, pages: number, hasOwnRoom = false): number {
     const bytes = this.stagePath(path)
     return this.locked("mount", this.caller(HOME), mode, pages, hasOwnRoom ? 1 : 0, bytes)

@@ -9,6 +9,7 @@ use crate::making::find_for_page;
 use crate::names::{let_die, lose_name, reap_apart};
 use crate::path::Who;
 use crate::rights::expect;
+use crate::rooted::keeps_name;
 use crate::whole_path::name_in;
 use abi::layout::{Errno, FileType, MountState, mode_flag};
 use abi::{Answer, Refusal, Small};
@@ -49,7 +50,9 @@ pub extern "C" fn unmount(caller: u32, bytes: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     edit(&mut outside, me.worker, |edit| {
         let root = directory_at(edit.quiet(), me, bytes)?;
-        let volume = mounted_at(root).ok_or(Errno::EINVAL)?;
+        // One that is ending still has its root, but no name leads there any more.
+        let is_mounted = |volume: &VolumeId| volume.row().state().is(MountState::Mounted);
+        let volume = mounted_at(root).filter(is_mounted).ok_or(Errno::EINVAL)?;
         if is_busy(edit.quiet(), volume) {
             return Err(Errno::EBUSY.into());
         }
@@ -129,13 +132,26 @@ pub fn hide(
     Ok(volume)
 }
 /// The directory at the path on the stage. The page can say beside the call which directory it has seen there. Then no other one
-/// will do.
+/// will do. Without a path it is the one that the page says there itself, also when no path leads to it: another volume can hide it,
+/// and a path to a folder of the computer is never for this kernel.
 #[inline(always)]
 fn directory_at(quiet: Quiet, me: Caller, bytes: u32) -> Result<InodeId, Refusal> {
-    can_be_path(bytes)?;
-    let directory = as_directory(find_for_page(quiet, me, bytes, true)?)?;
-    expect(me.area().asked().at(0), Some(directory))?;
-    Ok(directory)
+    let asked = me.area().asked().at(0);
+    let node = match asked.from().get().filter(|_| bytes == 0) {
+        Some(seen) => {
+            keeps_name(asked)?;
+            seen
+        }
+        None => {
+            can_be_path(bytes)?;
+            find_for_page(quiet, me, bytes, true)?
+        }
+    };
+    // Its row may have another file by now, or none.
+    if let Node::Stored(inode) = node {
+        expect(asked, Some(inode))?;
+    }
+    as_directory(node)
 }
 /// What can have a volume mounted on it.
 #[inline(always)]

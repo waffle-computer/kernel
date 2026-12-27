@@ -237,9 +237,7 @@ impl Path {
         let Some(Node::Stored(top)) = asked.from().get() else {
             return Err(Refusal::NotHere);
         };
-        if how.has(path_how::KEEPS_NAME) && !head().moved().is(asked.moved().get()) {
-            return Err(Errno::EAGAIN.into());
-        }
+        keeps_name(asked)?;
         let rule = Rooted { top, how, looks };
         let path = area.path(Side::First);
         let (mut start, mut bytes) = (top, own);
@@ -342,6 +340,14 @@ impl Path {
             };
         }
     }
+}
+/// Whether every directory is still where the page has seen it, when it asks for that.
+#[inline(always)]
+pub fn keeps_name(asked: &Asked) -> Result<(), Errno> {
+    if How(asked.how().get()).has(path_how::KEEPS_NAME) && !head().moved().is(asked.moved().get()) {
+        return Err(Errno::EAGAIN);
+    }
+    Ok(())
 }
 impl End {
     /// For whom the page may change the file. It can have more names than this one.
