@@ -184,7 +184,8 @@ fn refuse_locked(
         let kind = file.row().kind().get();
         let is_so = match errno {
             Errno::EINVAL => matches!(Behind::of(kind), Behind::Epoll | Behind::Process),
-            Errno::EISDIR => kind == Some(FileKind::Directory),
+            // What `O_PATH` opened may not be read, and that comes first.
+            Errno::EISDIR => may_read(file) && kind == Some(FileKind::Directory),
             Errno::ESPIPE => Behind::of(kind).stored_or(errno) == Err(errno.into()),
             _ => !may_read(file),
         };

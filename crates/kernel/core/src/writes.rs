@@ -35,6 +35,7 @@ use ground::word::Named;
 pub extern "C" fn write(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
     let (step, spot) = (Step(how), Spot(place));
+    let is_alone = me.is_alone();
     let file = match opened(me, fd, step) {
         Ok(file) => file,
         Err(refusal) => return Err::<u32, Refusal>(refusal).into(),
@@ -52,7 +53,8 @@ pub extern "C" fn write(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) 
     if is_terminal && spot.is_position() {
         return terminals::write(caller, fd, bytes, step);
     }
-    write_elsewhere(&mut outside, me, kind, fd, spot, bytes, step).into()
+    let look = Look { kind, is_alone };
+    write_elsewhere(&mut outside, me, look, fd, spot, bytes, step).into()
 }
 /// Where a write goes. It stays one number until somebody needs to know: with an `Option` from the start, the compiler makes two
 /// copies of all that follows, and what the change under the lock needs goes over a stack.
@@ -76,26 +78,34 @@ impl Spot {
         }
     }
 }
+/// What `write` found at its descriptor without the lock.
+#[derive(Clone, Copy)]
+struct Look {
+    kind: Option<FileKind>,
+    /// No other thread was there before the look, so this file stays there for the whole call.
+    is_alone: bool,
+}
 /// What is no file of the store.
 #[inline(always)]
 fn write_elsewhere(
     outside: &mut Outside,
     me: Caller,
-    kind: Option<FileKind>,
+    look: Look,
     fd: i32,
     spot: Spot,
     bytes: u32,
     step: Step,
 ) -> Result<u32, Stop> {
+    let Look { kind, is_alone } = look;
     // All that the call has left goes at once. After a step of its own, the rest could go to what another thread puts here.
     if kind == Some(FileKind::Device) {
-        return Ok(write_device(outside, me, fd, bytes, step)?);
+        return Ok(write_device(outside, me, is_alone, fd, bytes, step)?);
     }
     if kind == Some(FileKind::Regular) {
         return Err(Refusal::NotHere.into());
     }
     if !spot.is_position() {
-        expect_still(outside, me.number(), fd, spot, step, kind).unpack()?;
+        expect_still(outside, me.number(), look, fd, spot, step).unpack()?;
         return Err(Refusal::NotHere.into());
     }
     let staged = bytes.min(STAGE_BYTES);
@@ -104,7 +114,7 @@ fn write_elsewhere(
         // This one has to know all that is left: a datagram goes as a whole, and what nobody reads any more is lost at once.
         Behind::Socket => sockets::write(outside, me.number(), fd, bytes, step).unpack(),
         Behind::Timer | Behind::Signals | Behind::Epoll | Behind::Process => {
-            expect_still(outside, me.number(), fd, spot, step, kind).unpack()?;
+            expect_still(outside, me.number(), look, fd, spot, step).unpack()?;
             Err(Errno::EINVAL.into())
         }
         _ => pipes::write(outside, me, fd, staged, step),
@@ -122,7 +132,8 @@ pub extern "C" fn write_nothing(
 ) -> Reply {
     let (me, mut outside) = begin(caller);
     let step = Step(how);
-    let kind = match open_to_write(&mut outside, me, fd, Spot(place), step) {
+    let is_alone = me.is_alone();
+    let kind = match open_to_write(&mut outside, me, is_alone, fd, Spot(place), step) {
         Ok(kind) => kind,
         Err(refusal) => return Err::<u32, Refusal>(refusal).into(),
     };
@@ -133,7 +144,7 @@ pub extern "C" fn write_nothing(
         // The name of a process is empty then.
         Behind::Store if kind == Some(FileKind::Computed) => proc::write(caller, fd, 0, step),
         Behind::Store if kind == Some(FileKind::Device) => {
-            write_device(&mut outside, me, fd, 0, step).into()
+            write_device(&mut outside, me, is_alone, fd, 0, step).into()
         }
         // It may have no other side any more, or this program may not print now.
         Behind::Tty => terminals::write(caller, fd, 0, step),
@@ -156,16 +167,17 @@ pub extern "C" fn write_nothing(
 /// What kind of file is open there, if a program may write it.
 ///
 /// Another thread may close the file at any moment, and then its row is somebody else's. So only a program without one looks without the
-/// lock, and it asks for that before it looks, see [`Caller::is_alone`].
+/// lock. The call has asked for that before its first look, see [`Caller::is_alone`].
 #[inline(always)]
 fn open_to_write(
     outside: &mut Outside,
     me: Caller,
+    is_alone: bool,
     fd: i32,
     spot: Spot,
     step: Step,
 ) -> Result<Option<FileKind>, Refusal> {
-    if me.is_alone() {
+    if is_alone {
         return kind_to_write(me, fd, spot, step);
     }
     kind_to_write_locked(outside, me.number(), fd, spot, step).unpack()
@@ -195,20 +207,20 @@ fn kind_to_write(me: Caller, fd: i32, spot: Spot, step: Step) -> Result<Option<F
     }
     Ok(kind)
 }
-/// Before `write` refuses what is of this `kind`, a look as that of [`open_to_write`]. It has a refusal of its own for what may not be
+/// Before `write` refuses what it found, a look as that of [`open_to_write`]. It has a refusal of its own for what may not be
 /// written, or has no places for `pwrite`. When something of another kind is there by now, the call begins anew.
 #[inline(never)]
 fn expect_still(
     outside: &mut Outside,
     caller: u32,
+    look: Look,
     fd: i32,
     spot: Spot,
     step: Step,
-    kind: Option<FileKind>,
 ) -> Packed<Result<(), Refusal>> {
-    let now = open_to_write(outside, Caller::of(caller), fd, spot, step);
+    let now = open_to_write(outside, Caller::of(caller), look.is_alone, fd, spot, step);
     Packed::new(match now {
-        Ok(now) if now == kind => Ok(()),
+        Ok(kind) if kind == look.kind => Ok(()),
         Ok(_) => Err(ANOTHER_BY_NOW),
         Err(refusal) => Err(refusal),
     })
@@ -219,11 +231,12 @@ fn expect_still(
 fn write_device(
     outside: &mut Outside,
     me: Caller,
+    is_alone: bool,
     fd: i32,
     bytes: u32,
     step: Step,
 ) -> Result<u32, Refusal> {
-    if me.is_alone() {
+    if is_alone {
         return drop_bytes(me, fd, bytes, step);
     }
     drop_bytes_locked(outside, me.number(), fd, bytes, step).unpack()

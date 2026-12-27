@@ -4,7 +4,7 @@
  * file of that process. Its position stays, and its kind, its rights and its volume count for nobody else. `between.ts` runs these.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Whence } from "../../../kernel/abi/wire.ts"
+import { Open, Whence } from "../../../kernel/abi/wire.ts"
 import { Device } from "../../../kernel/core-ts/combined/devices.ts"
 import { Access, Errno, F, Head, THREAD_OVER } from "../core.ts"
 import { AT_CWD } from "../world.ts"
@@ -165,6 +165,8 @@ const nexts = {
   "another file": (h: Hand) => h.open(NEXT.path),
   "a file that it may only write": (h: Hand) => openFor(h, NEXT.path, Access.Write),
   "a pipe": pipeOf,
+  "the same device, which it may only write": (h: Hand) => openFor(h, ZEROS, Access.Write),
+  "a directory that is only a name": (h: Hand) => h.open(FOLDER, { flags: Open.PATH }),
 } as const
 /** What the other process opens, which gets the row. */
 const foreigners = {
@@ -187,8 +189,6 @@ interface Race {
   readonly next?: keyof typeof nexts
   /** What the program hears when that came before the call had the lock. */
   readonly after: string
-  /** The other thread goes on. Otherwise it ends, and then the program looks as if it never had one. */
-  readonly stays?: boolean
   /** Otherwise a file that is read. */
   readonly foreigner?: Foreigner
 }
@@ -196,6 +196,11 @@ const BADF = failed(Errno.BADF)
 const ANOTHER = { next: "another file", after: bytesOfOne(2, WANTED) } as const
 const ANOTHER_AT_PLACE = { next: "another file", after: bytesOfOne(2, 0) } as const
 const WRITTEN = { foreigner: "a file that is written" } as const
+const THE_SAME_DEVICE = {
+  next: "the same device, which it may only write",
+  after: BADF,
+  ...WRITTEN,
+} as const
 const TO_ANOTHER = { next: "a file that it may only write", after: written(WANTED) } as const
 const AT_PLACE_TO_ANOTHER = { next: "a file that it may only write", after: written(0) } as const
 const NOTHING_TO_ANOTHER = { next: "a file that it may only write", after: failed(0) } as const
@@ -207,60 +212,67 @@ const races: readonly Race[] = [
   { use: saving, next: "another file", after: saved(Errno.IO, 1) },
   { use: saving, next: "a pipe", after: saved(Errno.INVAL, 0) },
   { use: fromPosition, after: BADF },
-  { use: fromPosition, ...ANOTHER },
   { use: fromPosition, next: "a file that it may only write", after: BADF },
+  { use: fromPosition, ...ANOTHER },
   { use: fromPosition, ...ANOTHER, ...WRITTEN },
-  { use: fromPosition, ...ANOTHER, ...WRITTEN, stays: true },
-  { use: fromPosition, ...ANOTHER, foreigner: "a directory", stays: true },
+  { use: fromPosition, ...ANOTHER, foreigner: "a directory" },
+  { use: fromPosition, ...ANOTHER, foreigner: "an epoll" },
+  { use: fromPosition, ...ANOTHER, foreigner: "/dev/null, which is read" },
+  {
+    use: fromPosition,
+    next: "a directory that is only a name",
+    after: BADF,
+    foreigner: "a directory",
+  },
   { use: fromPlace, after: BADF },
   { use: fromPlace, next: "a file that it may only write", after: BADF },
   { use: fromPlace, ...ANOTHER_AT_PLACE, ...WRITTEN },
-  { use: fromPlace, ...ANOTHER_AT_PLACE, ...WRITTEN, stays: true },
-  { use: fromPlace, ...ANOTHER_AT_PLACE, foreigner: "a directory", stays: true },
-  { use: fromPlace, ...ANOTHER_AT_PLACE, foreigner: "a pipe", stays: true },
-  { use: zerosFromPosition, ...ANOTHER, ...WRITTEN, stays: true },
-  { use: zerosFromPlace, ...ANOTHER_AT_PLACE, ...WRITTEN, stays: true },
-  { use: ofFolder, ...ANOTHER, ...WRITTEN, stays: true },
-  { use: ofPipe, ...ANOTHER_AT_PLACE, ...WRITTEN, stays: true },
-  { use: nothing, next: "another file", after: failed(0), ...WRITTEN },
-  { use: nothing, next: "another file", after: failed(0), ...WRITTEN, stays: true },
-  { use: nothing, next: "another file", after: failed(0), foreigner: "a directory", stays: true },
-  { use: nothingOfWritten, next: "another file", after: failed(0), stays: true },
-  { use: nothingOfWritten, next: "a file that it may only write", after: BADF, stays: true },
-  { use: fromPosition, ...ANOTHER, foreigner: "an epoll", stays: true },
-  { use: ofEpoll, ...ANOTHER, stays: true },
-  { use: writing, ...TO_ANOTHER, foreigner: "/dev/null, which is written" },
-  { use: writing, ...TO_ANOTHER, foreigner: "/dev/null, which is written", stays: true },
-  { use: writing, ...TO_ANOTHER, foreigner: "/dev/null, which is read", stays: true },
-  { use: writing, ...TO_ANOTHER, foreigner: "/dev/full, which is written", stays: true },
-  { use: writing, ...TO_ANOTHER, foreigner: "an epoll", stays: true },
-  { use: writingAtPlace, ...AT_PLACE_TO_ANOTHER, foreigner: "a pipe", stays: true },
-  { use: writingAtPlace, ...AT_PLACE_TO_ANOTHER, foreigner: "an epoll", stays: true },
-  { use: writingOfDevice, ...TO_ANOTHER },
-  { use: writingOfDevice, ...TO_ANOTHER, stays: true },
-  { use: writingOfDeviceToRead, ...TO_ANOTHER, stays: true },
-  { use: writingNothing, ...NOTHING_TO_ANOTHER },
-  { use: writingNothing, ...NOTHING_TO_ANOTHER, stays: true },
-  { use: writingNothing, ...NOTHING_TO_ANOTHER, foreigner: "an epoll", stays: true },
+  { use: fromPlace, ...ANOTHER_AT_PLACE, foreigner: "a directory" },
+  { use: fromPlace, ...ANOTHER_AT_PLACE, foreigner: "a pipe" },
+  { use: fromPlace, ...ANOTHER_AT_PLACE, foreigner: "/dev/null, which is read" },
   {
-    use: writingNothing,
-    ...NOTHING_TO_ANOTHER,
-    foreigner: "/dev/full, which is written",
-    stays: true,
+    use: fromPlace,
+    next: "a directory that is only a name",
+    after: BADF,
+    foreigner: "a directory",
   },
-  { use: writingNothingAtPlace, ...NOTHING_TO_ANOTHER, foreigner: "an epoll", stays: true },
-  { use: writingNothingToRead, ...NOTHING_TO_ANOTHER, ...WRITTEN, stays: true },
+  { use: zerosFromPosition, ...ANOTHER, ...WRITTEN },
+  { use: zerosFromPosition, ...THE_SAME_DEVICE },
+  { use: zerosFromPlace, ...ANOTHER_AT_PLACE, ...WRITTEN },
+  { use: zerosFromPlace, ...THE_SAME_DEVICE },
+  { use: ofFolder, ...ANOTHER, ...WRITTEN },
+  { use: ofPipe, ...ANOTHER_AT_PLACE, ...WRITTEN },
+  { use: ofEpoll, ...ANOTHER },
+  { use: nothing, next: "another file", after: failed(0), ...WRITTEN },
+  { use: nothing, next: "another file", after: failed(0), foreigner: "a directory" },
+  { use: nothingOfWritten, next: "another file", after: failed(0) },
+  { use: nothingOfWritten, next: "a file that it may only write", after: BADF },
+  { use: writing, ...TO_ANOTHER, foreigner: "/dev/null, which is written" },
+  { use: writing, ...TO_ANOTHER, foreigner: "/dev/null, which is read" },
+  { use: writing, ...TO_ANOTHER, foreigner: "/dev/full, which is written" },
+  { use: writing, ...TO_ANOTHER, foreigner: "an epoll" },
+  { use: writingAtPlace, ...AT_PLACE_TO_ANOTHER, foreigner: "a pipe" },
+  { use: writingAtPlace, ...AT_PLACE_TO_ANOTHER, foreigner: "an epoll" },
+  { use: writingOfDevice, ...TO_ANOTHER },
+  { use: writingOfDeviceToRead, ...TO_ANOTHER },
+  { use: writingNothing, ...NOTHING_TO_ANOTHER },
+  { use: writingNothing, ...NOTHING_TO_ANOTHER, foreigner: "an epoll" },
+  { use: writingNothing, ...NOTHING_TO_ANOTHER, foreigner: "/dev/full, which is written" },
+  { use: writingNothingAtPlace, ...NOTHING_TO_ANOTHER, foreigner: "an epoll" },
+  { use: writingNothingToRead, ...NOTHING_TO_ANOTHER, ...WRITTEN },
 ]
+/** What the other thread does afterwards. When it ends, the program looks as if it never had one. */
+const Then = { Ends: "ends", GoesOn: "goes on" } as const
+type Then = (typeof Then)[keyof typeof Then]
 
 const FILE_THAT_IS_READ = "a file that is read"
-function nameOf({ use, next, stays, foreigner = FILE_THAT_IS_READ }: Race): string {
+function nameOf({ use, next, foreigner = FILE_THAT_IS_READ }: Race, then: Then): string {
   const act = next ? `puts ${next} there` : "closes the file"
-  const end = stays ? "" : " and ends"
-  return `${use.name} while another thread ${act}${end}, and the row goes to ${foreigner}`
+  return `${use.name} while another thread ${act} and ${then}, and the row goes to ${foreigner}`
 }
-function tryRace(eachStep: typeof atEachStep, race: Race, bad: string[]): string {
-  const { use, next, after, stays, foreigner = FILE_THAT_IS_READ } = race
-  const name = nameOf(race)
+function tryRace(eachStep: typeof atEachStep, race: Race, then: Then, bad: string[]): string {
+  const { use, next, after, foreigner = FILE_THAT_IS_READ } = race
+  const name = nameOf(race, then)
   const h = new Hand(true)
   const { root, kernel, files } = h.world
   root.mount(FOLDER)
@@ -284,7 +296,7 @@ function tryRace(eachStep: typeof atEachStep, race: Race, bad: string[]): string
     if (errno !== 0) throw new Error(`${name}: it stays`)
     // Then the program has it open once, as a file that nobody shares.
     if (theirs !== undefined) by.close(helper, theirs)
-    if (!stays) kernel.end(helper.slot, THREAD_OVER)
+    if (then === Then.Ends) kernel.end(helper.slot, THREAD_OVER)
     const foreign = foreigners[foreigner](other)
     if (foreign < 0 || kernel.file(other.task.slot, foreign) !== row)
       throw new Error(`${name}: the row goes to nobody`)
@@ -305,6 +317,9 @@ function tryRace(eachStep: typeof atEachStep, race: Race, bad: string[]): string
   if (times === 0) bad.push(`${name}: it never came to that`)
   return said
 }
-/** `eachStep` is that of `between.ts`, which has these among its own. */
+/**
+ * `eachStep` is that of `between.ts`, which has these among its own. Each race runs with both ends: whether the call takes the lock for
+ * other threads shows when they go on, and whether it asks for them in time shows when they end.
+ */
 export const fileLookups = (eachStep: typeof atEachStep, bad: string[]): string[] =>
-  races.map((race) => tryRace(eachStep, race, bad))
+  races.flatMap((race) => Object.values(Then).map((then) => tryRace(eachStep, race, then, bad)))
