@@ -51,6 +51,11 @@ export class MountsInRust {
     })
     return errno < 0 ? errno : found
   }
+  /** Where a volume is now. `undefined` when it can't be said at once. */
+  pathOf(row: number): string | undefined {
+    const facts = this.own.look(HERE, { from: row, wants: FactsText.PATH })
+    return typeof facts === "object" ? facts.text : undefined
+  }
   /**
    * Follows links, but not one that a program can have made: that could cover what belongs to the system. `place` is the directory
    * where `name` leads.
