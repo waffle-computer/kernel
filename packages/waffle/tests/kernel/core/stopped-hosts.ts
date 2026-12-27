@@ -23,7 +23,6 @@ import {
   setAlarm,
   Signal,
   startFor,
-  Starting,
   W,
   WORKER_BASE,
   WorkerState,
@@ -279,7 +278,7 @@ const PAGES: Readonly<Record<string, Stop>> = {
   },
   "start process number 1 for the page": {
     prepare: (h) => void pipe(h),
-    call: (h) => new Starting(h.world.kernel, h.task.slot, REQUEST, startFirst).begin(),
+    call: (h) => startFor(h.world.kernel, h.task.slot, REQUEST, startFirst),
     several: true,
   },
   "signal an app": {

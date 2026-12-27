@@ -2,7 +2,7 @@
 import type { AlarmSetting } from "../core-ts/combined/kernel/alarms.ts"
 import type { ChildStart, JobRequest, Kernel } from "../core-ts/combined/kernel/kernel.ts"
 import { WaitResult } from "../core-ts/combined/kernel/kernel.ts"
-import { Errno, HOME, type Job } from "../core-ts/combined/kernel/layout.ts"
+import { Errno, FIRST_UMASK, HOME, type Job } from "../core-ts/combined/kernel/layout.ts"
 import { sharedNow } from "../../store/clock.ts"
 import { nsAt } from "../../store/time.ts"
 import { NAME_BYTES, type Runs } from "../core-ts/late/commands.ts"
@@ -168,7 +168,7 @@ export interface KernelExports {
   add_memory(caller: number, maximum: number): number
   learn_memory(caller: number, memory: number): number
   pass_memory(caller: number, to: number): number
-  create_host(caller: number, uid: number, gid: number, now: number): number
+  create_host(caller: number, uid: number, gid: number, mask: number, now: number): number
   wait_into(caller: number, which: number, id: number, how: number): number
   kill(caller: number, pid: number, signal: number): number
   thread_kill(caller: number, thread: number, signal: number): number
@@ -870,8 +870,8 @@ export abstract class HostCalls {
     return [pathBytes, some.length]
   }
   /** The page's own process, or that of a Worker for tests. Answers its row or a negative errno. */
-  createHost(uid = 0, gid = 0): number {
-    return this.ask("create_host", this.caller(0), uid, gid, sharedNow())
+  createHost(uid = 0, gid = 0, mask = FIRST_UMASK): number {
+    return this.ask("create_host", this.caller(0), uid, gid, mask, sharedNow())
   }
   /** Collects a child, see `Kernel.wait`. `undefined` when TypeScript has to do it. */
   wait(slot: number, which: number, id: number, how: number): Waited | undefined {
