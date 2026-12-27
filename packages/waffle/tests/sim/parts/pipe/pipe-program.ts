@@ -11,7 +11,7 @@ import { Called, CallWatch } from "../calls.ts"
 import { type Host, hostOf } from "../host.ts"
 import { nameOf } from "../names.ts"
 import { LETTERS } from "../runs.ts"
-import { setWorkerOf, sceneOf } from "../scene.ts"
+import { beginsProgram, setWorkerOf, sceneOf } from "../scene.ts"
 import {
   AT,
   blockIn,
@@ -25,6 +25,7 @@ import {
 } from "../tables.ts"
 import { pageReadFor, PIPE, type PipeCalls, pipeCallsFor, READ_FD, WRITE_FD } from "./calls.ts"
 import {
+  hasBegun,
   isTrying,
   letterOf,
   N,
@@ -221,7 +222,9 @@ export const subject: Subject<PipePlan> = {
     if (plan.writersTry) scene.neverWaits(shell, WRITE_FD)
     for (let actor = 0; actor < processesOf(plan); actor++) {
       const isPage = plan.pageReads && actor === pageOf(plan)
-      setWorkerOf(memory!, scene.fork(shell), isPage ? PAGES_WORKER : actor)
+      const slot = scene.fork(shell)
+      setWorkerOf(memory!, slot, isPage ? PAGES_WORKER : actor)
+      if (hasBegun(plan, actor)) beginsProgram(memory!, slot)
     }
     scene.close(shell, READ_FD)
     scene.close(shell, WRITE_FD)
