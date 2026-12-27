@@ -114,7 +114,7 @@ export async function storm(system: System, { seconds, mark, restMs, side, insid
     }
   }
   await Promise.all(Array.from({ length: side }, (_, i) => shell(i)).concat(killing))
-  for (let i = 0; i < 200 && system.kernel.counts().processes > 0; i++) await sleep(10)
+  for (let i = 0; i < 200 && system.kernel.counts().processes > before.processes; i++) await sleep(10)
   // What a killed command left behind goes, and with it the last open files.
   const last = await Promise.race([system.call<Result>("sh", ["rm -r /work/*; ls /work; clear >/dev/null; echo ok"]), sleep(HANG_MS)])
   if (!last || last.out !== "ok\n") failures.push(`afterwards: ${JSON.stringify(last)}`)
