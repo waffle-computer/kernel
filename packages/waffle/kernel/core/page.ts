@@ -21,6 +21,7 @@ import { Errno, PAGE_OWNER, ROOT_UID } from "../core-ts/combined/kernel/layout.t
 import { KernelError } from "../page/own/kernel-error.ts"
 import { type Stat, Time } from "../core-ts/files/src/store.ts"
 import { AREA, ASKED, ROOM } from "./area.ts"
+import { OUTSIDE } from "../core-ts/files/src/shared/lookup.ts"
 import type { Filling } from "../core-ts/combined/unfinished.ts"
 import { Errno as VfsErrno, VfsErrnoError } from "../../vfs/errno.ts"
 import { type CoreModules, type Imports, offeredBy, RustCore } from "./core.ts"
@@ -216,7 +217,7 @@ export interface Beside extends AskedPath {
   /** The second path of a call that has two. */
   readonly other?: AskedPath | undefined
 }
-const AS_ITSELF: Beside = { acts: ActsAs.Itself }
+export const AS_ITSELF: Beside = { acts: ActsAs.Itself }
 /** Where each of these is, in words from the first one. */
 const Said = {
   ACTS_AS: 0,
@@ -463,14 +464,17 @@ export class PageCore {
       ? new Error("the page has the lock already")
       : noCore(this.trouble)
   }
-  /** The answer of a call that nothing else can make. Without one it is why there is none: no core, or no room for the page's process. */
+  /**
+   * The answer of a call that nothing else can make. Without one it is why there is none: no core, no room for the page's process, or
+   * the path is in a folder of the computer.
+   */
   sure(answer: number | undefined): number {
     if (answer !== undefined) return answer
     if (!this.ready) throw this.missing()
-    return -Errno.AGAIN
+    return this.itself === undefined ? -Errno.AGAIN : OUTSIDE
   }
   /** The page's own process, for calls that name one. Otherwise as `sure`: it throws, or it is below 0 for a moment. */
-  get self(): number {
+  private get self(): number {
     const process = this.current() && this.ownProcess()
     return process ?? this.sure(undefined)
   }
@@ -478,8 +482,18 @@ export class PageCore {
    * Asks the disk Worker for what the last call has needed, directly after that. `BLOCK` until it is there, and then the page makes the
    * call again. Otherwise why it can't be.
    */
-  askFor(process: number): number {
+  private askFor(process: number): number {
     return this.asDisk(process, this.instance!.core.askOnce(process))
+  }
+  /** A call that can need the disk and that nothing else can make. `call` answers with a number of `Answer` or an errno. */
+  needing(beside: Beside, call: (core: RustCore) => number): number {
+    // Before it, because the note of what it needs is gone with the next call.
+    const { self } = this
+    if (self < 0) return self
+    this.say(beside)
+    const answer = call(this.needed)
+    if (answer === Answer.NEEDS) return this.askFor(self)
+    return this.sure(answer === Answer.NOT_HERE ? undefined : answer)
   }
   private asDisk(process: number, answer: number): number {
     if (answer !== Answer.NEEDS) return answer
@@ -487,15 +501,16 @@ export class PageCore {
     return BLOCK
   }
   /**
-   * What is at a path, all at one moment, see `facts.ts`. `BLOCK` while the disk has to bring names, and `undefined` when there is no
-   * core or no process. An errno is below 0.
+   * What is at a path, all at one moment, see `facts.ts`. `BLOCK` while the disk has to bring names, and `undefined` when nothing can
+   * tell it, for `sure`. An errno is below 0.
    */
   look(slot: number, path: string, beside: Beside, wants?: FactsText): Facts | number | undefined {
     const process = this.prepared(slot, beside)
     if (process === undefined) return undefined
     const { core } = this.instance!
     const facts = factsAt(core, core.caller(process), path, wants)
-    return facts === Answer.NEEDS ? this.askFor(process) : facts
+    if (facts === Answer.NEEDS) return this.askFor(process)
+    return facts === Answer.NOT_HERE ? undefined : facts
   }
   /** Whether a call as the page itself has been able to get its row. */
   get hasProcess(): boolean {
