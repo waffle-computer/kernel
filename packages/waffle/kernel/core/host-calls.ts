@@ -2,7 +2,7 @@
 import type { AlarmSetting } from "../core-ts/combined/kernel/alarms.ts"
 import type { ChildStart, JobRequest, Kernel } from "../core-ts/combined/kernel/kernel.ts"
 import { WaitResult } from "../core-ts/combined/kernel/kernel.ts"
-import { Errno, HOME, type Job } from "../core-ts/combined/kernel/layout.ts"
+import { Errno, FIRST_UMASK, HOME, type Job } from "../core-ts/combined/kernel/layout.ts"
 import { sharedNow } from "../../store/clock.ts"
 import { nsAt } from "../../store/time.ts"
 import { NAME_BYTES, type Runs } from "../core-ts/late/commands.ts"
@@ -168,7 +168,7 @@ export interface KernelExports {
   add_memory(caller: number, maximum: number): number
   learn_memory(caller: number, memory: number): number
   pass_memory(caller: number, to: number): number
-  create_host(caller: number, uid: number, gid: number, now: number): number
+  create_host(caller: number, uid: number, gid: number, mask: number, now: number): number
   wait_into(caller: number, which: number, id: number, how: number): number
   kill(caller: number, pid: number, signal: number): number
   thread_kill(caller: number, thread: number, signal: number): number
@@ -416,11 +416,16 @@ export abstract class HostCalls {
    * 0 after the last one, `Answer.NEEDS` while the disk makes room, or an errno.
    */
   bringStep(slot: number, filling: Filling, contents: Contents): number {
-    const by = new Unfinished(slot)
-    const next = this.handing(contents, () => this.fillStep(by, filling))
-    if (next !== Answer.NEEDS) return next
-    this.askDisk(by)
-    return by.what! < 0n ? Number(by.what) : next
+    const next = this.handing(contents, () => this.fillStep(new Unfinished(slot), filling))
+    return next === Answer.NEEDS ? this.askOnce(slot) : next
+  }
+  /**
+   * Asks the disk Worker for what the last call has needed, for one of the page that may not wait. `Answer.NEEDS` until that is there,
+   * or why it can't be.
+   */
+  askOnce(slot: number): number {
+    const what = this.steps.ask_disk(this.caller(slot), 0)
+    return what < 0n ? Number(what) : Answer.NEEDS
   }
   /** Copies come from there meanwhile, when they are of no program. */
   private handing<T>(contents: Contents, work: () => T): T {
@@ -870,8 +875,8 @@ export abstract class HostCalls {
     return [pathBytes, some.length]
   }
   /** The page's own process, or that of a Worker for tests. Answers its row or a negative errno. */
-  createHost(uid = 0, gid = 0): number {
-    return this.ask("create_host", this.caller(0), uid, gid, sharedNow())
+  createHost(uid = 0, gid = 0, mask = FIRST_UMASK): number {
+    return this.ask("create_host", this.caller(0), uid, gid, mask, sharedNow())
   }
   /** Collects a child, see `Kernel.wait`. `undefined` when TypeScript has to do it. */
   wait(slot: number, which: number, id: number, how: number): Waited | undefined {
