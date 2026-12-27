@@ -41,6 +41,7 @@ interface EndCases {
 }
 interface Storm {
   readonly failures: readonly string[]
+  readonly right: number
   readonly hit: number
 }
 /** `path` leads to the programs, all of which run behind a lane. */
@@ -66,10 +67,16 @@ export async function endWorkers(
       },
       { name: `ends: again and again, ${how}`, work: () => storm(run, page, mark, scripts) },
     ]
-  }).concat({
-    name: "ends: after the site's data was cleared, programs run or the page asks for a reload",
-    work: () => runAfterClear(page),
-  })
+  }).concat(
+    {
+      name: "ends: a script that has not begun counts as a failure, unless something ended it",
+      work: () => neverBegins(page),
+    },
+    {
+      name: "ends: after the site's data was cleared, programs run or the page asks for a reload",
+      work: () => runAfterClear(page),
+    },
+  )
   const chosen = run.choose(all)
   if (chosen.length === 0) return
   page = await KernelPage.open(run)
@@ -179,28 +186,48 @@ async function wrongAfter(page: KernelPage, [script, out]: Script): Promise<stri
   ])
   return tables.concat(added).join("\n") || undefined
 }
+/** A run that has not got its folder ends with this, and none of the scripts does. */
+const NO_FOLDER = 99
+/** What a shell gives for a program that a signal has ended is above this, and this for SIGKILL. */
+const [EXITS_END, KILLED] = [128, 137]
 /**
  * The storm has two shells that may run one script at the same time, and a killed one leaves its files. So each run has a folder of
  * its own. Otherwise one takes away a name that a program of the other waits for.
  */
-const inOwnFolder = ([script, ...right]: Script): Script => [
-  `mkdir run$$ && cd run$$ || exit; ${script}`,
+const inOwnFolder = ([script, ...right]: Script, folder = "run$$"): Script => [
+  `mkdir ${folder} || exit $(($? > ${EXITS_END} ? $? : ${NO_FOLDER})); cd ${folder} || exit ${NO_FOLDER}; ${script}`,
   ...right,
 ]
+const planOf = (mark: number, work: readonly Script[]) => ({
+  seconds: STORM_SECONDS,
+  mark,
+  restMs: STORM_REST_MS,
+  side: 2,
+  inside: 0,
+  work,
+  notBegun: NO_FOLDER,
+})
+/** The storm would call each run ended otherwise, and be right without a single one of its scripts. */
+async function neverBegins(page: KernelPage): Promise<string | undefined> {
+  const script = inOwnFolder(["echo it began", "it began\n"], "taken")
+  const ended = await page.sh(`mkdir() { sh -c 'kill -9 $$'; }; ${script[0]}`)
+  if (ended.status !== KILLED || ended.out !== "")
+    return `with \`mkdir\` killed it ends so: ${JSON.stringify(ended)}`
+  await page.sh("mkdir taken")
+  const { failures, right } = await page.call<Storm>("storm", planOf(1, [script]))
+  const isNoticed = right === 0 && failures.some((text) => text.startsWith("did not begin"))
+  return isNoticed ? undefined : `${right} were right, and ${JSON.stringify(failures)}`
+}
 async function storm(
   run: TestRun,
   page: KernelPage,
   mark: number,
   work: readonly Script[],
 ): Promise<string | undefined> {
-  const plan = {
-    seconds: STORM_SECONDS,
+  const plan = planOf(
     mark,
-    restMs: STORM_REST_MS,
-    side: 2,
-    inside: 0,
-    work: work.map(inOwnFolder),
-  }
+    work.map((script) => inOwnFolder(script)),
+  )
   const result = await page.call<Storm>("storm", plan)
   run.log(JSON.stringify(result))
   if (result.failures.length > 0) return result.failures.join("\n")

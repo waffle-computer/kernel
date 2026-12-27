@@ -2,4 +2,4 @@
 "@waffle-os/runtime": patch
 ---
 
-The report about a system that hangs also says with which status each process ended.
+The report about a system that hangs also has the wait status of each process.

@@ -113,18 +113,14 @@ function slotsOn({ words, at }: Tables, list: number): readonly number[] {
   return slots
 }
 /**
- * Whether anybody has had the other end of a FIFO open since `row` was opened, a file on it, or had it then. Its row counts how often
- * that end was opened, and the file keeps the number up to which nobody has come. Whoever still waits when they differ was not told,
- * which is a fault of the kernel. If they are the same, it is right to wait.
+ * What the `open` of a FIFO goes by. The file has saved a threshold: how often the other end had been opened before, or one less if
+ * somebody had it open then or the file has both ends. The `open` may end once that number is another one.
  */
-function meetingAt(words: Int32Array, row: number): string {
-  const fifo = ModuleRows.FIFO_BASE + words[row + F.Target]! * Fifo.WORDS
-  const reads = words[row + F.Flags]! >> FILE_ACCESS === Access.Read
-  const [before, now] = [
-    words[row + F.Own],
-    words[fifo + (reads ? Fifo.WriterOpens : Fifo.ReaderOpens)],
-  ]
-  return `${before === now ? "nobody" : "somebody"} has had the other end open, its count was ${before} and is ${now}`
+function meetingAt(words: Int32Array, fifo: number, access: number, row: number): string {
+  const opens = access === Access.Read ? Fifo.WriterOpens : Fifo.ReaderOpens
+  const [saved, now] = [words[row + F.Own], words[ModuleRows.FIFO_BASE + fifo * Fifo.WORDS + opens]]
+  const has = saved === now ? "nobody has come to the other end" : "the condition to go on is met"
+  return `saved threshold ${saved}, opens now ${now}, ${has}`
 }
 /** The row of an inode is not the number that programs see. */
 function endsOfFifos({ words }: Tables): readonly string[] {
@@ -132,16 +128,17 @@ function endsOfFifos({ words }: Tables): readonly string[] {
   for (let file = 0; file < MAX_FILES; file++) {
     const row = FILE_BASE + file * F.WORDS
     if (words[row + F.Kind] !== Kind.FIFO) continue
-    const access = Access[words[row + F.Flags]! >> FILE_ACCESS] ?? "Both"
+    const access = words[row + F.Flags]! >> FILE_ACCESS
     const fifo = words[row + F.Target]!
     const inode = words[ModuleRows.FIFO_BASE + fifo * Fifo.WORDS + Fifo.Inode]
-    lines.push(`FIFO ${fifo} of inode row ${inode} is open, ${access}: ${meetingAt(words, row)}`)
+    const which = `FIFO ${fifo} of inode row ${inode} is open, ${Access[access] ?? "Both"}`
+    lines.push(`${which}: ${meetingAt(words, fifo, access, row)}`)
   }
   return lines
 }
 /**
- * A line for each list with somebody on it, by their slots. Whoever is on none waits for a child, a signal or a moment, or runs. One
- * whom something else has woken may still be on the list from before.
+ * A line for each list with somebody on it, by their slots, and one for each open FIFO. This reads without the lock, so numbers that
+ * change meanwhile may not fit together. One whom something else has woken may still be on the list from before.
  */
 export function whoWaits(tables: Tables): readonly string[] {
   const { words } = tables
