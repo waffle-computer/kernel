@@ -29,6 +29,8 @@ export const BUNDLED: Sources = {
   // A Worker for programs starts it, and has the address itself.
   admission: undefined,
   forkTool: () => new URL("../../interrupt/wafflify.wasm", import.meta.url).href,
+  // The core is in TypeScript.
+  core: undefined,
   // An app installs its programs.
   manifest: undefined,
 }
