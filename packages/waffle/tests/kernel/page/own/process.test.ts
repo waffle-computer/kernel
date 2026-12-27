@@ -1,8 +1,8 @@
 /** The page's own process: its programs and pipes, also when somebody else has the lock between two steps of a call. */
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
-import type { StartPlan } from "../../../../kernel/page/own/process.ts"
+import type { Program, StartPlan } from "../../../../kernel/page/own/process.ts"
 import { PipesInRust } from "../../../../kernel/core/pipes-in-rust.ts"
-import { Errno, G, type Kernel, NONE, P, PIPE_BUF, PROC_BASE } from "../../core.ts"
+import { Errno, exited, G, type Kernel, NONE, P, PIPE_BUF, PROC_BASE } from "../../core.ts"
 import { LockKeeper } from "../../lock-keeper.ts"
 import { workerOn } from "../beside.ts"
 import { openPage, type OwnPage } from "../api/streams/page-process.ts"
@@ -201,6 +201,34 @@ test("a start that nobody wants any more between two steps leaves nothing behind
   expect(await starting).toBeUndefined()
   expect(page.counts()).toEqual(before)
 })
+test("one wake reports all twelve programs that ended while the lock was busy", async () => {
+  const before = page.counts()
+  const programs: Program[] = []
+  for (let i = 0; i < 12; i++) programs.push((await page.process.start(PLAN, never))!)
+  const statuses = programs.map((_, i) => exited(i + 1))
+  const heard: number[][] = programs.map(() => [])
+  const reports = programs.map(({ over }, i) => over.then((status) => heard[i]!.push(status)))
+  for (const [i, program] of programs.entries()) endedBy(program.pid, statuses[i]!)
+  lock.take()
+  try {
+    expect(await lock.isAskedFor()).toBe(true)
+    expect(heard.flat()).toEqual([])
+  } finally {
+    lock.drop()
+  }
+
+  // The page collects every status before it checks the first tree. A later timer must not hide a missed child.
+  const trees = programs.map(({ left }) => left)
+  await Promise.race(trees)
+  const first = heard.map((codes) => codes.slice())
+  await Promise.all(trees)
+  await Promise.all(reports)
+  const expected = statuses.map((status) => [status])
+  expect(first).toEqual(expected)
+  expect(heard).toEqual(expected)
+  expect(page.counts()).toEqual(before)
+})
+
 test("process number 1 has that number from the start, and there is one", async () => {
   const { kernel, process } = page
   const other = (await process.start(PLAN, never))!
