@@ -94,7 +94,7 @@ const FILL = constant(0).concat(constant(0x55), SIZE, Op.MISC, Misc.MEMORY_FILL,
 const INITIAL = 21
 const SORT_GROWTH = 51
 const TOO_LARGE = 65
-function growing(pages: number): Uint8Array<ArrayBuffer> {
+function growing(pages: number, after: readonly number[]): Uint8Array<ArrayBuffer> {
   const code = constant(pages).concat(
     Op.MEMORY_GROW,
     0,
@@ -102,7 +102,7 @@ function growing(pages: number): Uint8Array<ArrayBuffer> {
     Op.I32_NE,
     [Op.IF, VOID, Op.UNREACHABLE, Op.END],
     EMPTY,
-    FILL,
+    after,
   )
   return build({
     pages: INITIAL,
@@ -111,8 +111,14 @@ function growing(pages: number): Uint8Array<ArrayBuffer> {
   })
 }
 async function growingHost(): Promise<Host> {
-  const rows = ["grow", "other", "large"].map((id) => ({ id, path: `/usr/bin/${id}`, aliases: [] }))
-  return bootWith(rows, (id) => growing(id === "large" ? TOO_LARGE : SORT_GROWTH))
+  // The second program only checks. Identical binaries would share the first program's instance.
+  const files = new Map([
+    ["grow", growing(SORT_GROWTH, FILL)],
+    ["other", growing(SORT_GROWTH, [])],
+    ["large", growing(TOO_LARGE, FILL)],
+  ])
+  const rows = Array.from(files.keys(), (id) => ({ id, path: `/usr/bin/${id}`, aliases: [] }))
+  return bootWith(rows, (id) => files.get(id)!)
 }
 async function runGrowing(host: Host, id: string): Promise<void> {
   expect(await sh(host, "", { argv: [`/usr/bin/${id}`] })).toMatchObject({ status: 0, err: "" })
