@@ -18,10 +18,11 @@ import type { Arrived } from "../../../kernel/sockets/tables.ts"
 import { Errno, NONE, P, Ready, USER } from "../core.ts"
 import type { Cases, Findings } from "./findings.ts"
 import { socketWord } from "./gateways.ts"
+import { NAME, Page as LatePage, PATH } from "./late-page.ts"
 import { coreOf, pageBeside, pageProcess } from "./page-world.ts"
 import { BUFFER } from "./program.ts"
 import { net, netWith } from "./programs.ts"
-import { inet, RESULT, unix, VALUE } from "./socket-steps.ts"
+import { inet, putAddress, RESULT, unix, VALUE } from "./socket-steps.ts"
 import { socketsOf } from "./sockets.ts"
 import { onWakes, Talker } from "./talker.ts"
 
@@ -149,6 +150,18 @@ export class Meeting {
 }
 
 export const PAGE_SOCKET_CASES: Cases = {
+  "a program binding a socket asks the page before creating the name"(f) {
+    const page = new LatePage()
+    const { program } = page
+    f.equal("socket", program.net("socket", Domain.UNIX, SocketType.STREAM, 0, RESULT), 0)
+    const fd = program.view.getUint32(RESULT, true)
+    page.act = (question) => void page.answer(question, Errno.NOENT)
+    const address = putAddress(program.place.memory!, unix(PATH))
+    f.equal("bind", program.net("bind", fd, ...address), 0)
+    page.hasAsked(f, NAME)
+    f.equal("the name is there", program.stat(PATH), 0)
+    f.equal("close the socket", program.close(fd), 0)
+  },
   "bytes go both ways between the page and a program's server"(f) {
     const meeting = new Meeting(f)
     const { h, page } = meeting
