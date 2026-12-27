@@ -50,6 +50,13 @@ export const SECOND: Side = {
   onward: AREA.ASIDE,
   goesOn: GoesOn.ANEW | GoesOn.SECOND_PATH,
 }
+/** How a path goes on that has left the folder. */
+interface Onward {
+  readonly directory: number
+  readonly passed: number
+  readonly rest: string
+  readonly place: number
+}
 /** An open file of the folder, for a call on it. */
 export interface HeldBy {
   readonly held: Held
@@ -61,6 +68,8 @@ export class CoreInRust implements Core {
   private readonly records: readonly Int32Array[]
   private readonly facts: Int32Array
   private readonly longs: DataView
+  /** By the record of the path. */
+  private readonly onward = new Map<number, Onward>()
 
   constructor(private readonly core: RustCore) {
     const { around, modules, worker } = core
@@ -96,16 +105,23 @@ export class CoreInRust implements Core {
     return this.records[AT.FIRST]![LEFT.WANTS_NAME] !== 0
   }
   /** A path has left the folder. Says to the core how it goes on, and answers what the bridge has to hear, or a negative errno. */
-  leave({ record, onward, goesOn }: Side, { rest, links }: Left): number {
-    const to = this.records[record]!
+  leave({ record, onward: place, goesOn }: Side, { rest, links }: Left): number {
+    const said = this.records[record]!
     // To leave the folder counts as much as a link. Otherwise a path could go in and out for ever.
-    const passed = to[LEFT.PASSED]! + links + 1
+    const passed = said[LEFT.PASSED]! + links + 1
     if (passed > MOST_LINKS) return -ELOOP
     if (rest.length > AREA.LONGEST_PATH) return -ENAMETOOLONG
-    writeByteString(rest, this.area, onward)
+    this.onward.set(record, { directory: said[LEFT.DIRECTORY]!, passed, rest, place })
+    // The last try has written over what was left of the other path, if that has left the folder before. Only the bridge knows whether it
+    // has, in this call.
+    for (const [at, onward] of this.onward) this.sayOnward(this.records[at]!, onward)
+    return goesOn
+  }
+  private sayOnward(to: Int32Array, { directory, passed, rest, place }: Onward): void {
+    writeByteString(rest, this.area, place)
+    to[LEFT.DIRECTORY] = directory
     to[LEFT.UNREAD] = rest.length
     to[LEFT.PASSED] = passed
-    return goesOn
   }
   /** Puts a number of 64 bits where the bridge looks for it. */
   stageLong(at: number, value: bigint): void {

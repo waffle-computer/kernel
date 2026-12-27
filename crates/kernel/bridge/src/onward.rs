@@ -21,6 +21,16 @@ impl Led {
             None
         }
     }
+    /// With those that have left it only now. The other path of the call has left it before and hasn't come back, so it goes on from there
+    /// too. Otherwise two paths could send each other back for ever. After a wait the call begins anew, and then no path goes on.
+    #[inline(always)]
+    fn and(self, now: Led) -> Led {
+        if now.0 == 0 {
+            Led::NOWHERE
+        } else {
+            Led(self.0 | now.0)
+        }
+    }
     /// The path to call the kernel with, whose text is where the kernel looks for it. It goes on from the folder only once: a walk may
     /// have written over what is left of it by the next try. That one begins anew, and comes to the folder again.
     #[inline(always)]
@@ -67,7 +77,7 @@ pub fn through(
         missed(call, path, bytes);
         let result = there();
         match Led::by(result) {
-            Some(onward) => led = onward,
+            Some(now) => led = led.and(now),
             None => return returns(result),
         }
     }

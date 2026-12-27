@@ -10,6 +10,7 @@ import {
   EINVAL,
   EIO,
   EISDIR,
+  ELOOP,
   EMFILE,
   ENFILE,
   ENOENT,
@@ -17,7 +18,10 @@ import {
   ENOTEMPTY,
   ENOTSUP,
   EPERM,
+  EXDEV,
   FdFlag,
+  FT_DIR,
+  FT_FILE,
   Open,
   Whence,
 } from "../../../../../../kernel/abi/wire.ts"
@@ -41,6 +45,8 @@ const SHORT = 3
 const THREAD = 1
 /** Where a program has what it writes. */
 const PIECES = 32768
+/** Where `fd_fdstat_get` tells the flags, behind the type. */
+const FLAGS_AT = 2
 /** Nobody whom the mount's owner knows. */
 const STRANGER = 1002
 let tree: Tree
@@ -263,6 +269,40 @@ test("a slash behind a name counts also when the path leads out of the folder ag
   const answers = ["/open/not-yet/", `${FOLDER}/../not-yet/`, `${FOLDER}/../not-yet`].map(symlink)
   expect(answers).toEqual([-ENOENT, -ENOENT, 0])
 })
+test("both paths of a call can lead out of the folder, and in again", () => {
+  const { by, seat } = world
+  const { proc } = seat
+  const [around, back] = [`${FOLDER}/..`, `${FOLDER}/../d`]
+  const move = (from: string, to: string): number => by.rename(proc, AT_CWD, from, AT_CWD, to)
+  const link = (from: string, to: string): number => by.link(proc, AT_CWD, from, false, AT_CWD, to)
+  close(by.open(proc, AT_CWD, "/open/one", true, NEW, BOTH, 0, 0o666))
+  expect([move(`${around}/one`, `${around}/two`), link(`${around}/two`, `${around}/one`)]).toEqual([
+    0, 0,
+  ])
+  expect([move(`${back}/file`, `${back}/a/new`), link(`${back}/a/new`, `${back}/file`)]).toEqual([
+    0, 0,
+  ])
+  expect(textAt("file")).toBe(INSIDE)
+  // Only one of them ends in the folder, or none leads anywhere.
+  const [inside, outside, missing] = [`${back}/file`, `${around}/one`, `${around}/none`]
+  for (const call of [move, link]) {
+    expect([call(inside, outside), call(outside, inside)]).toEqual([-EXDEV, -EXDEV])
+    expect([call(missing, inside), call(missing, outside)]).toEqual([-ENOENT, -ENOENT])
+  }
+})
+test("two paths that go in and out for ever end as one that does", () => {
+  const { by, seat } = world
+  const { proc } = seat
+  const turns = `${FOLDER}/round/file`
+  tree.link(`${FOLDER}/../d/round`, "round")
+  const answers = [
+    by.rename(proc, AT_CWD, turns, AT_CWD, turns),
+    by.rename(proc, AT_CWD, `${FOLDER}/file`, AT_CWD, turns),
+    by.rename(proc, AT_CWD, turns, AT_CWD, "/open/new"),
+    by.unlink(proc, AT_CWD, turns),
+  ]
+  expect(answers).toEqual([-ELOOP, -ELOOP, -ELOOP, -ELOOP])
+})
 test("a file that is open for neither reading nor writing can't be cut, as in the kernel's files", () => {
   const { by, seat } = world
   const cut = (dir: string): number => {
@@ -314,6 +354,22 @@ test("so it is when no more files can be open in the whole system, or in the fol
   expect(tries()).toEqual([-ENFILE, -ENFILE])
   expect([fs.existsSync(tree.at("new")), textAt("a/file")]).toEqual([false, INSIDE])
   expect(openIn(tree)).toEqual(opened)
+})
+test("the kernel knows of what type an open file is, and how a program has opened it", () => {
+  const program = new Program(world, false)
+  const told = (fd: number): readonly number[] => {
+    expect(program.call("fd_fdstat_get", fd)).toBe(0)
+    const at = new DataView(program.memory.buffer, program.out)
+    return [at.getUint8(0), at.getUint16(FLAGS_AT, true)]
+  }
+  const file = openFile("file", { fdflags: FdFlag.APPEND })
+  const directory = openFile("a", { access: Access.Read, oflags: Open.DIRECTORY })
+  expect([told(file), told(directory)]).toEqual([
+    [FT_FILE, FdFlag.APPEND],
+    [FT_DIR, 0],
+  ])
+  expect(world.by.setFlags(world.seat.proc, file, FdFlag.NONBLOCK)).toBe(0)
+  expect(told(file)).toEqual([FT_FILE, FdFlag.NONBLOCK])
 })
 test("a file that the computer refuses to make or to open leaves no descriptor", () => {
   const next = openFile("a/file")

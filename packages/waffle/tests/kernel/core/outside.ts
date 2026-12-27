@@ -3,6 +3,7 @@
  * folder of the computer in Node: where it left the tables, and what is left of the path. Whoever knows those files goes on there.
  */
 import { ENOTSUP, FT_DIR } from "../../../kernel/abi/wire.ts"
+import { Ready } from "../../../kernel/core.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import type { Arrived } from "../../../kernel/node/folder/core.ts"
 import { CoreInRust, FIRST, SECOND, SINGLE } from "../../../kernel/node/folder/in-rust/core.ts"
@@ -106,7 +107,8 @@ export function addKind(
   // The core in Rust says it after the lock, and the one in TypeScript under it.
   kernel.onClosedInFolder = closed
   kernel.types[Kind.FOLDER] = {
-    readiness: (_, want) => want,
+    readiness: (_, want) =>
+      (want & Access.Read ? Ready.In : 0) | (want & Access.Write ? Ready.Out : 0),
     watch: () => {},
     closed: (file) => closed(kernel.fileWord(file, F.Aux)),
     handleOf: (file) => handleOf(kernel, file),

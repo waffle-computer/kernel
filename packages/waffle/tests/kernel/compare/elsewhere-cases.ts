@@ -2,7 +2,7 @@
  * Calls that lead into a directory whose files are not in the tables. Whoever knows those files makes them, but for those that only ask what
  * the tables say of an open file, and for its end.
  */
-import { FdFlag, SetTime, Whence } from "../../../kernel/abi/wire.ts"
+import { ENOTSUP, FdFlag, SetTime, Whence } from "../../../kernel/abi/wire.ts"
 import { Access, Ctl, Ioctl, LockMode, STAT_BYTES } from "../core.ts"
 import {
   FOLDER,
@@ -62,7 +62,10 @@ function poll(p: Program, awaited: number): Answer {
   return p.call("poll_oneoff", question, 1)
 }
 
-/** Here whoever knows the files refuses, so all of it stays as it was. */
+/**
+ * Rust asks whoever knows the files for these, who refuses here. TypeScript answers whatever it can say without anybody who knows them, so only
+ * the tables are compared: all of them stay as they were.
+ */
 const CALLS: Cases = {
   "look at a directory whose files are elsewhere": {
     prepare: mounted,
@@ -103,10 +106,6 @@ const CALLS: Cases = {
   "look at an open file that is elsewhere": {
     prepare: amongThem,
     call: (p) => p.call("fd_filestat_ext", 0, STAT_BYTES),
-  },
-  "ask for the flags of an open file that is elsewhere": {
-    prepare: amongThem,
-    call: (p) => p.call("fd_fdstat_get", 0),
   },
   "read a file that is elsewhere": { prepare: amongThem, call: (p) => p.read(0, 10) },
   "read at a place in a file that is elsewhere": {
@@ -170,10 +169,6 @@ const CALLS: Cases = {
     prepare: writable,
     call: (p) => p.call("fd_filestat_set_size", 0, 3),
   },
-  "cut a file that is elsewhere and open to read": {
-    prepare: amongThem,
-    call: (p) => p.call("fd_filestat_set_size", 0, 5),
-  },
   "ask for the room where a file is elsewhere": {
     prepare: amongThem,
     call: (p) => p.call("fd_statfs", 0, ROOM_BYTES),
@@ -181,14 +176,6 @@ const CALLS: Cases = {
   "take a file that is elsewhere for a terminal": {
     prepare: amongThem,
     call: (p) => p.call("tty_ioctl", 0, Ioctl.TCGETS),
-  },
-  "poll a file that is elsewhere, to read": {
-    prepare: amongThem,
-    call: (p) => poll(p, Awaited.READ),
-  },
-  "poll a file that is elsewhere, to write": {
-    prepare: amongThem,
-    call: (p) => poll(p, Awaited.WRITE),
   },
   "save a file that is elsewhere": {
     prepare: amongThem,
@@ -202,6 +189,21 @@ const CALLS: Cases = {
     prepare: amongThem,
     call: (p) => p.call("fd_filestat_set_mode", 0, 0o600),
   },
+}
+/** What the tables say is enough for these. */
+const IN_TABLES: Cases = {
+  "cut a file that is elsewhere and open to read": {
+    prepare: amongThem,
+    call: (p) => p.call("fd_filestat_set_size", 0, 5),
+  },
+  "poll a file that is elsewhere, to read": {
+    prepare: amongThem,
+    call: (p) => poll(p, Awaited.READ),
+  },
+  "poll a file that is elsewhere, to write": {
+    prepare: amongThem,
+    call: (p) => poll(p, Awaited.WRITE),
+  },
   "watch a file that is elsewhere": {
     prepare: watching,
     call: (p) => p.call("epoll_ctl", EPOLL, Ctl.ADD, 0, EVENT),
@@ -210,9 +212,6 @@ const CALLS: Cases = {
     prepare: watching,
     call: (p) => p.call("epoll_ctl", EPOLL, Ctl.DEL, 0, EVENT),
   },
-}
-/** What the tables say is enough for these. */
-const IN_TABLES: Cases = {
   "read nothing from a file that is elsewhere": {
     prepare: amongThem,
     call: (p) => p.read(0, 0),
@@ -307,7 +306,10 @@ export const ELSEWHERE_CASES: Cases = {
         ...each,
         call(p: Program): unknown {
           refuseThere(p.world)
-          return each.call(p)
+          const answer = each.call(p)
+          p.bytes.fill(0)
+          const isRefused = answer === ENOTSUP || answer === -ENOTSUP
+          return p.kernel.core && !isRefused ? `it isn't asked: ${String(answer)}` : undefined
         },
       },
     ]),

@@ -6,7 +6,7 @@ import { computer, type Seen } from "../../../../../../kernel/node/folder/comput
 import { programsIn } from "../../../../../../kernel/node/folder/install.ts"
 import type { Contents } from "../../../../../../kernel/worker/program-file.ts"
 import { FOLDER } from "../../../../core/outside.ts"
-import { ROOT_INO } from "../../../../core.ts"
+import { ProgramFiles, Unfinished } from "../../../../../../kernel/core.ts"
 import { chooseForFile } from "../../../../scene.ts"
 import { makeWorld } from "../../../../world.ts"
 import { mountIn } from "./in-world.ts"
@@ -42,9 +42,14 @@ beforeEach(() => {
     },
   })
   const elsewhere = programsIn(world.calls)
-  const { slot } = world.seat.proc
-  const look = (path: string): number => world.files.find(ROOT_INO, path, true)
-  search = () => elsewhere.find(slot, `${FOLDER}/tool`, look)
+  const { proc } = world.seat
+  const files = new ProgramFiles(world.calls)
+  function look(path: string): number {
+    const found = files.find(proc, path, new Unfinished(proc.slot))
+    if (typeof found === "number") return found
+    throw new Error(`${path} is in the store`)
+  }
+  search = () => elsewhere.find(proc.slot, `${FOLDER}/tool`, look)
 })
 afterEach(() => tree.remove())
 
