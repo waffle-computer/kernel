@@ -18,13 +18,11 @@ export {
 } from "./core-ts/combined/kernel/alarms.ts"
 export {
   Start,
-  Starting,
   appCount,
   appOf,
   endApp,
   hasBegun,
   isBeginning,
-  startFor,
   startLocked,
 } from "./core-ts/combined/kernel/apps.ts"
 export {
@@ -196,6 +194,7 @@ export {
 export type { Around, Beside, CoreModules, RustCore } from "./core/core.ts"
 export { coreFrom, LaneCore } from "./core/core-from.ts"
 export { type BytesOf, type CoreSource, wordsOf } from "./core/source.ts"
+export type { ProcessInRust } from "./core/process-in-rust.ts"
 export type { PageInRust } from "./core/page-in-rust.ts"
 export type { LaneCore as LanesInRust } from "./core/lane-core.ts"
 export type { FileFacts, FilesInRust } from "./core/files-in-rust.ts"
