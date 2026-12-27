@@ -1,4 +1,5 @@
 import { readdir, readFile } from "node:fs/promises"
+import { constants } from "node:os"
 
 /**
  * How long a killed process gets to stop running. One still running then fails its owner's
@@ -22,11 +23,14 @@ export const SUPERVISOR_RETIRE_MS = EXITING_MS + EXIT_READ_MS
 
 /**
  * Task flags (include/linux/sched.h) that mark a thread as inside `do_exit`: `PF_POSTCOREDUMP`
- * (Linux 5.16+), set by `synchronize_group_exit()` on entry, before any wait for a core dump, and
+ * (Linux 5.16+), set on entry before any wait for a core dump, and
  * `PF_EXITING`, set later by `exit_signals()`.
  */
 const TaskFlag = { Exiting: 0x4, PostCoreDump: 0x8 } as const
 const LEAVING = TaskFlag.Exiting | TaskFlag.PostCoreDump
+const SIGKILL_BIT = 1 << (constants.signals.SIGKILL - 1)
+/** Fields 9 and 31 of /proc/<pid>/task/<tid>/stat, counting from the state after the command. */
+const Field = { Flags: 6, Pending: 28 } as const
 /** The `/proc/<pid>/status` line set while the process's memory is being dumped. */
 const CORE_DUMPING = /^CoreDumping:\s*1$/m
 /** What reading `/proc` reports for a process or thread that no longer exists, and nothing else. */
@@ -42,21 +46,28 @@ const procReader: ProcReader = {
   directory: (path) => readdir(path),
 }
 
-/** The task's `PF_*` flags from its `stat`, or 0 when the text is not a whole `stat` line. */
-function taskFlags(stat: string): number {
-  // Fields after the parenthesized command: state, ppid, pgrp, ... flags is field 9.
-  return Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[6]) || 0
+/**
+ * A thread asleep in the kernel can have SIGKILL pending before it reaches do_exit.
+ * Its stat includes the low 31 bits of SigPnd, enough for SIGKILL.
+ */
+function leaving(stat: string | undefined): boolean {
+  if (stat === undefined) return true
+  const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ")
+  return (
+    (Number(fields[Field.Flags]) & LEAVING) !== 0 ||
+    (Number(fields[Field.Pending]) & SIGKILL_BIT) !== 0
+  )
 }
 
 /**
- * True when a process is already in exit, from its `status` and the `stat` of each of its threads,
- * where one that is gone is undefined: it is writing a core dump, or every thread left is inside
- * `do_exit`. The thread writing a dump is not in `do_exit` yet, so the dump is read from `status`.
- * A process whose main thread exited while another thread runs is not in exit.
+ * A core dump or a shared pending SIGKILL covers the whole process. Otherwise every
+ * remaining thread must be leaving. SigPnd in the process status covers only the leader.
  */
 export function inExit(status: string, threads: readonly (string | undefined)[]): boolean {
   if (writesDump(status)) return true
-  return threads.every((stat) => stat === undefined || (taskFlags(stat) & LEAVING) !== 0)
+  const shared = /^ShdPnd:\s*([\da-f]{16})$/im.exec(status)?.[1]
+  if (shared && (BigInt(`0x${shared}`) & BigInt(SIGKILL_BIT)) !== 0n) return true
+  return threads.every(leaving)
 }
 
 /** Whether Linux writes down the memory of this process, which has crashed, from its `status`. Nobody hears of its end before that. */
