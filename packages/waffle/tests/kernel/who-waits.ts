@@ -126,6 +126,7 @@ function meetingAt(words: Int32Array, row: number): string {
   ]
   return `${before === now ? "nobody" : "somebody"} has had the other end open, its count was ${before} and is ${now}`
 }
+/** The row of an inode is not the number that programs see. */
 function endsOfFifos({ words }: Tables): readonly string[] {
   const lines: string[] = []
   for (let file = 0; file < MAX_FILES; file++) {
@@ -134,7 +135,7 @@ function endsOfFifos({ words }: Tables): readonly string[] {
     const access = Access[words[row + F.Flags]! >> FILE_ACCESS] ?? "Both"
     const fifo = words[row + F.Target]!
     const inode = words[ModuleRows.FIFO_BASE + fifo * Fifo.WORDS + Fifo.Inode]
-    lines.push(`FIFO ${fifo} of inode ${inode} is open, ${access}: ${meetingAt(words, row)}`)
+    lines.push(`FIFO ${fifo} of inode row ${inode} is open, ${access}: ${meetingAt(words, row)}`)
   }
   return lines
 }

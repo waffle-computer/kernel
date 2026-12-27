@@ -32,7 +32,7 @@ test("an open FIFO says whether anybody has had its other end open", () => {
   expect(world.root.mkfifo(FIFO, 0o666)).toBe(0)
   const open = (access: Access): number =>
     world.by.open(by!, AT_CWD, FIFO, true, 0, access, FdFlag.NONBLOCK, 0)
-  const name = `FIFO 0 of inode ${world.root.look(FIFO).ino}`
+  const name = `FIFO 0 of inode row ${world.root.look(FIFO).ino}`
   expect(open(Access.Read)).toBeGreaterThanOrEqual(0)
   expect(whoWaits(world.kernel)).toEqual([
     `${name} is open, Read: nobody has had the other end open, its count was 0 and is 0`,
