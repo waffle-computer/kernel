@@ -205,7 +205,7 @@ export const pipeFaults = [
     WHOLE,
     PIPES,
     "step.is_whole()",
-    "step.is_whole() && !flags.is_nonblocking()",
+    "step.is_whole() && !file.row().flags().get().is_nonblocking()",
   ),
   // Only this core shows where the bytes are.
   fault(
