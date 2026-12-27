@@ -6,7 +6,7 @@ import { MICROSECONDS } from "../../lock/watch.ts"
 import type { Note, Rules } from "../../threads.ts"
 import { TerminalKnown } from "./known.ts"
 import { Mode } from "./plan.ts"
-import { LINE_IN_READ, OUT_OF_TIME, TerminalProperty } from "./properties.ts"
+import { LINE_IN_READ, OUT_OF_TIME, SEEN_AFTER_TAKING, TerminalProperty } from "./properties.ts"
 import { LEAST_KEYS, TENTHS } from "./tables.ts"
 
 const TENTH_MS = 100
@@ -29,6 +29,8 @@ interface Call {
   runsFrom: number
   /** Keys have come, and it has not found any that it could take since. They may have been waiting for the end of their line. */
   hasNew: boolean
+  /** It has taken what it answers with. Keys that it sees after that are for the next call, or for its next try if it goes on. */
+  hasTaken: boolean
   /** It ends with what it has got, however little that is. */
   mayEnd: boolean
   /** So many bytes it has got already. */
@@ -59,6 +61,7 @@ export class Reader {
       triedAt: at,
       runsFrom: Infinity,
       hasNew: true,
+      hasTaken: false,
       mayEnd: false,
       kept: 0,
       hasSeen: isReady,
@@ -73,13 +76,15 @@ export class Reader {
     if (call === undefined) return
     call.couldTake = isReady
     if (!isReady || !call.hasNew) return
-    call.runsFrom = call.triedAt
     call.hasNew = false
+    if (call.hasTaken) return this.rules.sometimes(SEEN_AFTER_TAKING)
+    call.runsFrom = call.triedAt
   }
   /** What it leaves is for later. With a line the call is over if `endsIt`, whatever it has asked for. */
   takes(isLine: boolean, endsIt: boolean): void {
     const call = this.call!
     call.hasNew = false
+    call.hasTaken = true
     if (!isLine) return
     if (isTimed(call)) this.rules.sometimes(LINE_IN_READ)
     call.hasLine = endsIt
@@ -138,6 +143,7 @@ export class Reader {
     call.kept += count
     if (goesOn !== 0) {
       call.runsFrom = call.triedAt
+      call.hasTaken = false
       return
     }
     this.call = undefined
