@@ -12,6 +12,7 @@ import {
 } from "node:fs"
 import { join, resolve } from "node:path"
 import { after, test } from "node:test"
+import { writeAll } from "./program-wasi-kernel.ts"
 import {
   WASI_THREADS_TARGET,
   wasiBuildConfiguration,
@@ -42,6 +43,7 @@ const GENERATED = 'static const char generated[] = "MAKE DNA\\n";\n'
 const GeneratorStatus = {
   Ok: 0,
   Input: 3,
+  Output: 5,
   Decoy: 23,
   BrokenPipe: 141,
   Terminated: 143,
@@ -97,6 +99,7 @@ const generator = join(scratch, "build/generator.wasm")
 const nested = join(scratch, "build/nested")
 const grant = ["--dir", `/project/files=${scratch}`]
 mkdirSync(nested)
+writeFileSync(join(scratch, "lines"), "one\ntwo\nthree\n")
 symlinkSync("build/nested", join(scratch, "link"))
 symlinkSync("build/decoy.wasm", join(scratch, "generator.wasm"))
 writeFileSync(join(scratch, "src/input.txt"), INPUT)
@@ -136,7 +139,63 @@ function brokenPipe(host: Host, output: "--stdout" | "--stderr") {
   return result
 }
 
+test("a short write resumes at the first unwritten byte", () => {
+  const source = Buffer.from("0123456789abcdef")
+  const output = Buffer.alloc(source.length)
+  let used = 0
+  writeAll(1, source, (_fd, bytes, offset, length) => {
+    const count = Math.min(3, length)
+    output.set(bytes.subarray(offset, offset + count), used)
+    used += count
+    return count
+  })
+  assert.deepEqual(output, source)
+})
+
+function shell(host: Host, script: string) {
+  const command = Array.from<string>(host.command).concat(grant, "--", generator)
+  const result = spawnSync("bash", ["-ec", script, "parent"].concat(command), {
+    cwd: scratch,
+    encoding: "utf8",
+    timeout: COMMAND_CAP_MS,
+  })
+  if (result.error) throw result.error
+  return result
+}
+
 for (const host of hosts) {
+  test(`${host.name}: leaves an unused file and pipe for the caller`, () => {
+    const loop = shell(
+      host,
+      'while read -r n; do "$@" src/input.txt "$n.c" >/dev/null; echo "$n"; done <lines',
+    )
+    assert.equal(loop.status, GeneratorStatus.Ok, loop.stderr)
+    assert.equal(loop.stdout, "one\ntwo\nthree\n")
+    const pipe = shell(host, 'printf REST | { "$@" src/input.txt out.c >/dev/null; cat; }')
+    assert.equal(pipe.status, GeneratorStatus.Ok, pipe.stderr)
+    assert.equal(pipe.stdout, "REST")
+    const unreadable = shell(host, '"$@" src/input.txt out.c 0>/dev/null')
+    assert.equal(unreadable.status, GeneratorStatus.Ok, unreadable.stderr)
+  })
+
+  test(`${host.name}: a generated file must land in the granted directory`, () => {
+    for (const directory of ["/tmp", "/home/user", "/work", "/project"]) {
+      const result = run(host, grant.concat("--", generator, "src/input.txt", directory + "/out.c"))
+      assert.equal(result.status, GeneratorStatus.Output, result.stderr)
+      assert.match(result.stderr, /out\.c/)
+    }
+    const mounted = ["--dir", "/tmp/project=" + scratch, "--", generator]
+    const allowed = run(host, mounted.concat("src/input.txt", "/tmp/project/inside.c"))
+    assert.equal(allowed.status, GeneratorStatus.Ok, allowed.stderr)
+    assert.equal(readFileSync(join(scratch, "inside.c"), "utf8"), GENERATED)
+  })
+
+  test(`${host.name}: a full output device fails the write after startup`, () => {
+    const failed = shell(host, '"$@" --stdout >/dev/full')
+    assert.equal(failed.status, 1, failed.stderr)
+    assert.match(failed.stderr, /cannot write output: .*ENOSPC/)
+  })
+
   test(`${host.name}: follows a directory link before .. in the executable`, () => {
     const options = ["--dir", "/build=.", "--"]
     const top = run(host, options.concat("generator.wasm"))
@@ -179,6 +238,8 @@ for (const host of hosts) {
     const [executable, ...prefix] = host.command
     const args = prefix.concat(grant, "--", generator, "--stdout")
     const expected = Buffer.alloc(4 * 1024 * 1024)
+    for (let offset = 0; offset < expected.length; offset += 4)
+      expected.writeUInt32LE(offset / 4, offset)
     const result = spawnSync(executable, args, {
       cwd: scratch,
       timeout: COMMAND_CAP_MS,

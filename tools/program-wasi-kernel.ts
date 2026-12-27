@@ -1,7 +1,9 @@
 // Map command paths into the guest. Only a shared-memory command loads the runtime.
+import type { Runtime } from "@waffle-os/runtime"
 import { realpathSync, writeSync } from "node:fs"
 import { isAbsolute, posix, relative, sep } from "node:path"
 import { ErrnoName } from "../packages/waffle/core/control/errno-name.ts"
+import { OPEN_DIRS } from "../packages/waffle/kernel/late/start-names.ts"
 import { allocateSharedControl } from "../packages/waffle/memory/allocator.ts"
 import { atomicsWait } from "../packages/waffle/proc/intrinsics/core.ts"
 
@@ -56,6 +58,8 @@ const PIPE_ERROR = "EPIPE"
 const WOULD_BLOCK = "EAGAIN"
 const RETRY_MS = 1
 const IDLE = 0
+const SEARCHABLE = 0o555
+const OUTPUT_ERROR = 1
 
 interface KernelCommand {
   readonly program: string
@@ -68,11 +72,12 @@ interface KernelCommand {
 // A host can set O_NONBLOCK on its standard descriptors. The command callback is
 // synchronous, so wait for room without queuing more chunks or spinning on EAGAIN.
 let pause: Int32Array | undefined
-function writeAll(fd: number, bytes: Uint8Array): void {
+type Write = (fd: number, bytes: Uint8Array, offset: number, length: number) => number
+export function writeAll(fd: number, bytes: Uint8Array, write: Write = writeSync): void {
   let offset = 0
   while (offset < bytes.length) {
     try {
-      const written = writeSync(fd, bytes, offset, bytes.length - offset)
+      const written = write(fd, bytes, offset, bytes.length - offset)
       if (!written) throw new Error("No progress writing command output")
       offset += written
     } catch (error) {
@@ -84,8 +89,17 @@ function writeAll(fd: number, bytes: Uint8Array): void {
 }
 
 // A broken pipe throws inside the callback. The kernel ends the guest before disposal.
+class OutputFailure extends Error {}
+
 function forward(fd: number) {
-  return { limitBytes: 0, onChunk: (bytes: Uint8Array) => void writeAll(fd, bytes) }
+  const onChunk = (bytes: Uint8Array): undefined => {
+    try {
+      writeAll(fd, bytes)
+    } catch (cause) {
+      throw new OutputFailure(String(cause), { cause })
+    }
+  }
+  return { limitBytes: 0, onChunk }
 }
 
 function report(message: string): void {
@@ -99,12 +113,24 @@ function report(message: string): void {
 function hostInput(): ReadableStream<Uint8Array> {
   const chunks: AsyncIterator<Uint8Array> = process.stdin[Symbol.asyncIterator]()
   return new ReadableStream<Uint8Array>({
+    cancel() {
+      process.stdin.destroy()
+    },
     async pull(controller) {
       const chunk = await chunks.next()
       if (chunk.done) controller.close()
       else controller.enqueue(chunk.value)
     },
   })
+}
+
+/** The runtime is fresh and has no mounts of the host yet. Do not let generated files
+ * disappear into its temporary directories or the parents of a nested grant. */
+async function mountGrant(runtime: Runtime, at: string, hostPath: string): Promise<void> {
+  for (const path of OPEN_DIRS) await runtime.filesystem.remove(path)
+  await runtime.mounts.mount({ type: "host", at, hostPath, createMountPoint: true })
+  for (let parent = posix.dirname(at); parent !== ROOT; parent = posix.dirname(parent))
+    await runtime.filesystem.chmod(parent, SEARCHABLE)
 }
 
 /** Execute the mounted file itself. Its guest path is argv[0] and the kernel checks execute permission. */
@@ -124,11 +150,11 @@ async function execute(command: KernelCommand): Promise<number> {
   const { createRuntime } = await import("@waffle-os/runtime")
   const runtime = createRuntime()
   try {
-    await runtime.mounts.mount({ type: "host", at, hostPath, createMountPoint: true })
+    await mountGrant(runtime, at, hostPath)
     const { exit } = await runtime.run(program, args, {
       cwd,
       env,
-      stdin: hostInput(),
+      stdin: hostInput,
       stdout: forward(STDOUT),
       stderr: forward(STDERR),
     })
@@ -137,8 +163,6 @@ async function execute(command: KernelCommand): Promise<number> {
     report(`${program}: cannot start: ${exit.error}`)
     return exit.error === ErrnoName.ENOENT ? NOT_FOUND : CANNOT_EXECUTE
   } finally {
-    // A generator that never read stdin can finish while the parent still has the pipe open.
-    process.stdin.destroy()
     await runtime.dispose()
   }
 }
@@ -148,9 +172,11 @@ export async function runKernelCommand(command: KernelCommand): Promise<number> 
   try {
     return await execute(command)
   } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === PIPE_ERROR) {
-      report(`${command.program}: ${PIPE_ERROR}: broken output pipe`)
-      return BROKEN_PIPE
+    if (error instanceof OutputFailure) {
+      const { cause } = error
+      report(`${command.program}: cannot write output: ${error.message}`)
+      if (cause instanceof Error && "code" in cause && cause.code === PIPE_ERROR) return BROKEN_PIPE
+      return OUTPUT_ERROR
     }
     report(`${command.program}: cannot start: ${String(error)}`)
     return CANNOT_EXECUTE

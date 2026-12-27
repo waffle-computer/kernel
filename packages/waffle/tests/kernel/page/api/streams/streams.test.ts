@@ -103,6 +103,36 @@ test.each([65_536, 65_537, 69_622, 69_632, 69_633, 135_168, 200_000])(
     await carried
   },
 )
+test("a deferred input stays unopened if the program never waits for data", async () => {
+  let opened = 0
+  const stdin = () => {
+    opened++
+    return scripted([], true).stream
+  }
+  const { streams, end, carried } = await play({ stdin })
+  await end()
+  await carried
+  await streams.close()
+  expect(opened).toBe(0)
+})
+
+test("the first wait for input opens one stream for the command", async () => {
+  let opened = 0
+  const stdin = () => {
+    opened++
+    return scripted([encoder.encode("abc")], true).stream
+  }
+  const { streams, end, carried, fds } = await play({ stdin })
+  expect(opened).toBe(0)
+  expect(textOf((await process.take(fds[0], 1))!)).toBe("a")
+  expect(textOf((await process.take(fds[0], 2))!)).toBe("bc")
+  expect(await process.take(fds[0], 1)).toBeUndefined()
+  await end()
+  await carried
+  await streams.close()
+  expect(opened).toBe(1)
+})
+
 test("a stream is read to its end, stays locked and is never cancelled", async () => {
   const { stream, seen } = scripted([encoder.encode("hi")], true)
   const { streams, fds, carried, end } = await play({ stdin: stream })

@@ -97,7 +97,17 @@ Both hosts share the rest of the contract:
 
 After the runner reads the executable and selects the kernel, a missing guest path returns 127.
 A kernel startup failure or refused execution returns 126. If a reader closes an output pipe
-early, the runner stops the command and returns 141, the shell status for SIGPIPE.
+early, the runner stops the command and returns 141, the shell status for SIGPIPE. Other
+output errors return 1.
+
+Put generated files inside the granted directory. The kernel runner leaves the caller's
+input untouched until a command waits for it. Three details differ from the private runner.
+
+- Standard input travels through a pipe. A command cannot seek on stdin, even when
+  the caller redirects a file into it.
+- The runner drains stdout and stderr separately. With `2>&1`, each stream keeps its own order,
+  but their writes can interleave differently.
+- New files use the guest's umask instead of the caller's umask.
 
 CMake runs a cross-compiled generator through the runner when the runner is the emulator. End the
 list with `--`, so arguments that start with a dash reach the guest:

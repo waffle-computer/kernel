@@ -12,11 +12,13 @@ import {
   Errno,
   F,
   FD_PREOPEN,
+  I,
   type Kernel,
   type Lifecycle,
   NONE,
   P,
   type PageInRust,
+  PIPE_BASE,
   type PipePair,
   type ProcessInRust,
   PROC_BASE,
@@ -312,6 +314,24 @@ export class PageProcess {
    */
   async unread(fd: number, isEnough: () => boolean): Promise<void> {
     await this.until(() => (isEnough() ? 0 : this.readersGone(fd, false)))
+  }
+  /** The first read or poll that waits on this pipe. Notices also recheck pending calls on
+   * their periodic look, since joining a wait list does not itself wake a writer. */
+  async whenReading(fd: number, closed: () => boolean): Promise<boolean> {
+    const answer = await this.until(() => this.kernel.update(() => this.inputWanted(fd, closed)))
+    return answer === true
+  }
+
+  private inputWanted(fd: number, closed: () => boolean): boolean | number {
+    if (closed()) return false
+    const pipe = this.pipeOf(fd)
+    if (pipe === NONE) return false
+    const row = PIPE_BASE + pipe * I.WORDS
+    if (this.words[row + I.Readers] === 0) return false
+    for (let part = 0; part < this.kernel.at.maskWords; part++) {
+      if (this.words[row + I.ReadWait + part] !== 0) return true
+    }
+    return WOULD_BLOCK
   }
   /** The same as a question. */
   async isUnread(fd: number): Promise<boolean> {

@@ -5,6 +5,7 @@
 #include <ctype.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -48,8 +49,10 @@ static int write_source(const char *path, const struct job *job) {
 int main(int argc, char **argv) {
   if (argc == 2 && (!strcmp(argv[1], "--stdout") || !strcmp(argv[1], "--stderr"))) {
     FILE *stream = !strcmp(argv[1], "--stdout") ? stdout : stderr;
-    for (int i = 0; i < 1024; i++) {
-      if (fwrite(buffer, 1, sizeof buffer, stream) != sizeof buffer) return STATUS_OUTPUT;
+    uint32_t words[1024];
+    for (uint32_t i = 0; i < 1024; i++) {
+      for (uint32_t j = 0; j < 1024; j++) words[j] = i * 1024 + j;
+      if (fwrite(words, sizeof *words, 1024, stream) != 1024) return STATUS_OUTPUT;
     }
     return STATUS_OK;
   }
