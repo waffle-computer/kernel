@@ -16,6 +16,8 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["lane-sockets", Core.RUST],
   ["borders", Core.CHECKED],
   ["borders", Core.RUST],
+  // Only this build stops before a load. The other cases need no such stop.
+  ["borders", Core.LOADS, "makes free meanwhile"],
   ["making", Core.CHECKED],
   ["making", Core.RUST],
   ["meeting", Core.CHECKED],
@@ -43,6 +45,9 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["disk-pages", Core.CHECKED],
   ["disk-pages", Core.LOADS],
   ["disk-pages", Core.RUST],
+  ["disk-memory", Core.CHECKED],
+  ["disk-memory", Core.LOADS],
+  ["disk-memory", Core.RUST],
   ["disk-names", Core.CHECKED],
   ["disk-names", Core.LOADS],
   ["disk-names", Core.RUST],

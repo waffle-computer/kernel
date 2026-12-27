@@ -100,7 +100,8 @@ function fileRules(kernel: Kernel, say: Say): void {
     const kind: FileKind = at(F.Kind)
     if (kind === FileKind.Free) continue
     if (FileKind[kind] === undefined) say("F1", `file row ${file} is of kind ${kind}`)
-    if (at(F.Refs) < 1) say("F2", `file row ${file} (${FileKind[kind]}) is open and nothing refers to it`)
+    const isUntold = kernel.types[kind]?.isUntold?.(file) ?? false
+    if (at(F.Refs) < 1 && !isUntold) say("F2", `file row ${file} (${FileKind[kind]}) is open and nothing refers to it`)
     const isPipe = kind === FileKind.PipeRead || kind === FileKind.PipeWrite
     if (isPipe && !(within(at(F.Target), sizes.pipes) && words[PIPE_BASE + at(F.Target) * I.WORDS + I.State] === 1)) say("F3", `file row ${file} is an end of pipe ${at(F.Target)}, which is free`)
     if (kind === FileKind.Terminal && !isTerminal(words, at(F.Target))) say("F3", `file row ${file} is terminal ${at(F.Target)}, which is free`)

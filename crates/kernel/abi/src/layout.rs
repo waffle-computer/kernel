@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all that the page, its Workers and the core have to agree about. Each of them has to say the same one.
-pub const VERSION: i32 = 176861004;
+pub const VERSION: i32 = 1451690966;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -1765,6 +1765,10 @@ pub mod path_how {
     pub const IS_NEW: u32 = 128;
     pub const TAKES_NAME: u32 = 256;
 }
+pub mod folder_file {
+    pub const TYPE: u32 = 15;
+    pub const NUMBER_SHIFT: u32 = 4;
+}
 crate::numbered! { Making
     Directory = 1,
     Attributes = 2,
@@ -1843,8 +1847,9 @@ pub mod area {
     pub const EPOLLS_WITH_NEWS: u32 = 91768;
     pub const ASKER: u32 = 91776;
     pub const WANTED: u32 = 91780;
-    pub const ASIDE: u32 = 91840;
-    pub const NAMED: u32 = 96000;
+    pub const CLOSED: u32 = 91840;
+    pub const ASIDE: u32 = 91904;
+    pub const NAMED: u32 = 96064;
     pub const NAMES_KEPT: u32 = 256;
     pub const PATH_BYTES: u32 = 4096;
     pub const LONGEST_PATH: u32 = 4095;
@@ -1856,7 +1861,7 @@ pub mod area {
     pub const KEPT: u32 = 8384;
     pub const KEPT_BITS: u32 = 9;
     pub const KEPT_BYTES: u32 = 160;
-    pub const BYTES: u32 = 97024;
+    pub const BYTES: u32 = 97088;
 }
 pub mod lane {
     pub const WINDOW_BYTES: u32 = 131072;

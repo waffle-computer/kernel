@@ -2,12 +2,13 @@
  * What the walk of the kernel's core has to answer when a path leads into a directory whose files are not in the tables, such as a
  * folder of the computer in Node: where it left the tables, and what is left of the path. Whoever knows those files goes on there.
  */
+import { FT_DIR } from "../../../kernel/abi/wire.ts"
 import { Making } from "../../../kernel/core/making.ts"
+import { handleOf, isUntold, KIND, lockOf, note } from "../../../kernel/node/folder/rows.ts"
 import {
   Access,
   F,
   FILE_ACCESS,
-  FILE_BASE,
   type Files,
   type Kernel,
   Kind,
@@ -18,7 +19,6 @@ import {
 } from "../core.ts"
 import type { Root } from "../callers.ts"
 import type { World } from "../world.ts"
-import { Core } from "./builds.ts"
 
 /** Here the files are elsewhere. */
 export const FOLDER = "/open/d"
@@ -84,22 +84,29 @@ export const PARENTS: readonly PathCase[] = [
   { path: "/proc/self/cwd/new", from: "cwd", rest: "/new" },
 ]
 
-/** The kind of open files that whoever knows the folder adds. Its handle is one of the folder itself, so nobody can unmount it. */
-export function addKind(kernel: Kernel): void {
+/** The files of the computer that a test has told of being closed, by their tickets. Whoever looks at it empties it before. */
+export const told: number[] = []
+/**
+ * The kind of open files that whoever knows the folder adds, as `kindFor` in `kernel/node/folder/files.ts` does. Its handle is one of the
+ * folder itself, so nobody can unmount it. `closed` hears of each file that nobody has any more.
+ */
+export function addKind(
+  kernel: Kernel,
+  closed = (ticket: number): void => void told.push(ticket),
+): void {
+  // The core in Rust says it after the lock, and the one in TypeScript under it.
+  kernel.onClosedInFolder = closed
   kernel.types[Kind.FOLDER] = {
     readiness: (_, want) => want,
     watch: () => {},
-    closed: () => {},
-    handleOf: (file) => kernel.fileWord(file, F.Target),
+    closed: (file) => closed(kernel.fileWord(file, F.Aux)),
+    handleOf: (file) => handleOf(kernel, file),
+    inodeOf: (file) => lockOf(kernel, file),
+    isUntold: (file) => isUntold(kernel, file),
   }
 }
 /** For every kernel that is made from now on. */
-export const withKind = (): void => void modules.kernel.push(addKind)
-/**
- * Whether this core says when it closes a file that is elsewhere for the last time. The one in Rust doesn't yet: the file stays open on
- * the computer until the runtime ends, and its locks stay too.
- */
-export const saysWhenClosed = (core: Core): boolean => core === Core.TYPESCRIPT
+export const withKind = (): void => void modules.kernel.push((kernel) => addKind(kernel))
 /** Its links lead to what a process has open there. */
 export function mountProc(root: Root): void {
   root.mkdir("/proc")
@@ -113,22 +120,31 @@ export function mountOutside(files: Files): number {
   files.find(ROOT_INO, FOLDER, true)
   return files.paths.outside.directory
 }
-/** Opens something in the folder, as `fd` or as the directory of the caller. Answers its row. */
+/** What is open there, and for whom. */
+interface Inside {
+  /** Without one it is the directory of the caller. */
+  readonly fd?: number
+  readonly access?: number
+  /** `FD_CLOEXEC`, or nothing. */
+  readonly fdFlags?: number
+  /** By what the host knows the open file. */
+  readonly ticket?: number
+  /** By what locks know the file. */
+  readonly number?: number
+}
+/** Opens something in the folder. Answers its row. */
 export function openInFolder(
   { kernel, files, seat }: World,
   folder: number,
-  fd?: number,
-  access: number = Access.Read,
+  { fd, access = Access.Read, fdFlags = 0, ticket = 0, number }: Inside = {},
 ): number {
   const { slot } = seat.proc
   files.begin()
   const file = kernel.freeFile(slot)
   const handle = files.newHandle(folder, OpenFlag.PATH, file + 1)
-  const kind: number = Kind.FOLDER
-  if (fd === undefined) {
-    kernel.workIn(slot, file, handle)
-    kernel.set(FILE_BASE + file * F.WORDS + F.Kind, kind)
-  } else kernel.openAs(slot, fd, file, kind, handle, 0, access << FILE_ACCESS, 0)
+  if (fd === undefined) kernel.workIn(slot, file, handle)
+  else kernel.openAs(slot, fd, file, KIND, handle, 0, access << FILE_ACCESS, fdFlags)
+  note({ kernel }, file, { ticket, type: FT_DIR, ...(number !== undefined && { number }) })
   files.end()
   return file
 }

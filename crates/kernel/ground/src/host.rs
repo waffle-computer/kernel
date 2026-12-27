@@ -39,6 +39,8 @@ unsafe extern "C" {
     safe fn host_asked_over(slot: u32);
     #[link_name = "spend"]
     safe fn host_spend(calls: u32);
+    #[link_name = "closed"]
+    safe fn host_closed(ticket: i32);
     #[link_name = "random"]
     safe fn host_random(bytes: u32);
 }
@@ -110,6 +112,10 @@ pub(crate) fn woken(slot: Slot) {
 /// The Worker for programs without the tables sleeps on a bell in another memory, because those programs ring it too.
 pub(crate) fn ring() {
     host_ring();
+}
+/// Nobody has the file in a folder of the computer any more that the host knows by this ticket. To hear so twice does no harm.
+pub(crate) fn closed(ticket: i32) {
+    host_closed(ticket);
 }
 /// The page has left something to do.
 #[inline(never)]
