@@ -21,13 +21,19 @@ export enum News {
   BLOCK,
   IGNORE,
 }
+/** When process 1 inherits the grandchild. */
+export enum Orphan {
+  NONE,
+  LIVE,
+  ENDED,
+}
 export interface Family extends Checked {
   readonly codes: readonly number[]
   readonly how: How
   readonly news: News
   readonly which: WaitFor
   readonly poll: boolean
-  readonly orphan: boolean
+  readonly orphan: Orphan
   /** With two threads: the one that stays sleeps until the signal comes, as in `sigwait`, and does not let it in later. */
   readonly sigwait: boolean
   /** The one that leaves puts off all signals, as the C library does, and does not change its mask. */
@@ -36,9 +42,12 @@ export interface Family extends Checked {
   readonly before: number
   readonly delay: number
 }
+/** With siblings, an exit could supply the SIGCHLD missing from a stop or continue. */
+export const separateReports = (plan: Family): boolean =>
+  plan.how === How.STOP && plan.news === News.HANDLE && plan.codes.length === 1
 export const extra = (plan: Family): number => CHILD + plan.codes.length
 export const pageOf = (plan: Family): number =>
-  extra(plan) + Number(plan.orphan || plan.how === How.THREAD)
+  extra(plan) + Number(plan.orphan !== Orphan.NONE || plan.how === How.THREAD)
 export const actorsOf = (plan: Family): number => pageOf(plan) + Number(plan.how === How.LOST)
 export const children = (plan: Family): number[] => plan.codes.map((_, i) => CHILD + i)
 /** With three children one is outside the group. */
