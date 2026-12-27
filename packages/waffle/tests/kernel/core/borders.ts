@@ -33,7 +33,8 @@ import {
   MAX_WATCHES,
 } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { Bell, makeBell } from "../../../kernel/lane/layout.ts"
-import { LANES } from "../../../kernel/core.ts"
+import { LANES, Over } from "../../../kernel/core.ts"
+import { Processes } from "../../../kernel/lane/processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import {
   Access,
@@ -865,6 +866,24 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the row", next.slot, child.slot)
     f.equal("in a row that had one", alarm(h, next.slot).left, 0)
     f.isTrue("the parent has none any more", alarm(h, slot).left > 0)
+    f.isWhole(h)
+  },
+  "the page ends the system only through the port of its first process"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const { slot } = h.task
+    f.equal("be first", kernel.beFirst(slot), 0)
+    const pid = kernel.proc(slot, P.Pid)
+    const ports = new Processes(kernel, new AbortController().signal)
+    const first = ports.of(pid)
+    if (kernel.core) {
+      const stale = kernel.core.signalProcess(pid, Signal.KILL, slot + 1, true)
+      f.equal("a stale port", stale, -Errno.SRCH)
+    }
+    f.equal("a runner cannot stop the system", kernel.kill(pid, Signal.KILL), 0)
+    f.equal("still running", kernel.words[G.Over], Over.NO)
+    ports.kill(first)
+    f.equal("the page can", kernel.words[G.Over], Over.STOPPED)
     f.isWhole(h)
   },
   "a spawned child that may not have its group is not there"(f) {
