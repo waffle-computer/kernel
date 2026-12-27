@@ -168,8 +168,9 @@ class LooseVolume {
         world.sometimes(Known.FIRST_FLUSHES_LOST)
         return undefined
       }
+      // The error comes last, because a trace leaves out a stack and all that follows it.
       const why = (): string =>
-        `${String(error)}\nstates ${states.all.length}, saved ${states.confirmed}\n${this.cut}\n${rootsOf(medium)}`
+        `states ${states.all.length}, saved ${states.confirmed}\n${this.cut}\n${rootsOf(medium)}\n${String(error)}`
       this.expect(OrderCheck.OPENS, false, "a volume does not open after flushes out of order", why)
       return undefined
     }
