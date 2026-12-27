@@ -1,6 +1,6 @@
 /**
  * An in-process filesystem for consumer unit tests in Bun or Node: no browser, no Worker. It has the tables, the file store
- * and the page's calls of a real runtime, so roots, handles, watches, disposal and errno codes behave as on
+ * and the page's calls of a real runtime, so roots, handles, disposal and errno codes behave as on
  * `runtime.filesystem`. Nothing in the runtime imports this module.
  */
 import { filesOf } from "../kernel/page/api/files.ts"
