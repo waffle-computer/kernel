@@ -195,7 +195,7 @@ export function programsOn(file: MemoryFile): Programs {
 export const programsWith = (memory: SharedArrayBuffer, disk?: SharedDisk): Programs =>
   new Programs(workerOn(memory, AT, WORKER, []), disk)
 /** What the page makes when a system begins, with the disk Worker's part in the same thread. */
-async function installed(
+export async function installed(
   tables: TestMemory,
   disk: SharedDisk,
   image: SystemImage,

@@ -140,7 +140,8 @@ export function openInMemory(
 
 /**
  * The same for a file that the browser can end meanwhile. Nobody uses `memory` before a volume is open, so all of it is done
- * again from the start. `check` sees the volume when its tree is chosen already. So whatever it can refuse has to be in `needs` too.
+ * again from the start. `check` sees the volume when its tree is chosen already. So whatever it can refuse has to be in `needs` too. What
+ * it brings into memory stays there, so it comes after the last look.
  */
 export async function openWithRetries(
   memory: SharedArrayBuffer,
@@ -152,20 +153,33 @@ export async function openWithRetries(
   emptied?: Emptied,
   needs?: Needs,
 ): Promise<SharedDisk> {
-  let [looks, losses] = [0, 0]
-  for (;;) {
-    let isLost = false
+  const look = (): SharedDisk =>
+    openVolume(memory, at, owner, file, memoryPages, emptied, undefined, needs)
+  const disk = await withoutDoubt(() => untilKept(file, look))
+  await untilKept(file, () => check(disk))
+  return disk
+}
+/** Looks again as long as something can't be read that would say more. */
+async function withoutDoubt(look: () => Promise<SharedDisk>): Promise<SharedDisk> {
+  for (let looks = 1; ; looks++) {
     try {
-      const disk = openVolume(memory, at, owner, file, memoryPages, emptied, undefined, needs)
-      check(disk)
-      if (!disk.volume.doubt || ++looks === LOOKS_MOST) return disk
+      const disk = await look()
+      if (!disk.volume.doubt || looks === LOOKS_MOST) return disk
     } catch (error) {
-      isLost = error instanceof HandleLost
-      if (!isLost && !(error instanceof Unreadable)) throw error
-      if (isLost ? ++losses > LOSSES_MOST : ++looks === LOOKS_MOST) throw error
+      if (!(error instanceof Unreadable) || looks === LOOKS_MOST) throw error
     }
-    if (!isLost) await pause(LOOK_AGAIN_MS)
-    else if (!(await file.reopen())) throw new SiteCleared()
+    await pause(LOOK_AGAIN_MS)
+  }
+}
+/** Does `work` again whenever the file has ended meanwhile. */
+async function untilKept<T>(file: OpenFile, work: () => T): Promise<T> {
+  for (let losses = 1; ; losses++) {
+    try {
+      return work()
+    } catch (error) {
+      if (!(error instanceof HandleLost) || losses > LOSSES_MOST) throw error
+    }
+    if (!(await file.reopen())) throw new SiteCleared()
   }
 }
 

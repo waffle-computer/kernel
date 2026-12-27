@@ -1,0 +1,107 @@
+/**
+ * A start looks again when it can't be sure of what it has found, and when the browser ends the file. It has the same tables each time, so
+ * what an earlier try has brought there must not get in its way.
+ */
+import { afterAll, expect, test } from "bun:test"
+import { EMPTIED, needsOf } from "../../../../kernel/page/disk-mount.ts"
+import { STORE_OWNER } from "../../../../kernel/page/disk-sleep.ts"
+import type { SharedDisk } from "../../../../store/disk/disk.ts"
+import { HandleLost } from "../../../../store/disk/disk-file.ts"
+import { openWithRetries } from "../../../../store/disk/volume.ts"
+import { badAt } from "../../../store/bad-file.ts"
+import { LoopFile } from "../../../store/disk-day.ts"
+import type { MemoryFile } from "../../../store/memory-file.ts"
+import type { Programs } from "../../../store/programs.ts"
+import { newStat, ROOT_INO, SharedStore } from "../../core.ts"
+import { memoryFor } from "../api/memory.ts"
+import { chooseForFile } from "../../scene.ts"
+import {
+  AT,
+  contentsOf,
+  imageOf,
+  installed,
+  programsOf,
+  put,
+  read,
+  start,
+  usedVolume,
+} from "./used-volume.ts"
+
+await chooseForFile(afterAll)
+
+const IMAGE = imageOf(["/usr/bin/sh"])
+/** No start needs these folders. Each takes some blocks. */
+const MINE = Array.from({ length: 4 }, (_, i) => `/srv/folder${i}/mine`)
+const NAMES = 300
+
+const volume = (): Promise<MemoryFile> =>
+  usedVolume(IMAGE, (programs) => {
+    for (const path of MINE) {
+      put(programs, path)
+      for (let i = 0; i < NAMES; i++)
+        put(programs, `${path}-and-a-long-name-${i}`, new Uint8Array())
+    }
+  })
+function expectMine(programs: Programs): void {
+  for (const path of MINE) expect(read(programs, path)).toEqual(contentsOf(path))
+}
+
+const ROOTS = [0, 1]
+test.each(ROOTS)("a page starts when the device doesn't give root record %i", async (block) => {
+  const whole = await volume()
+  for (const times of [1, Infinity])
+    expectMine(await start(Object.assign(badAt(whole, block), { times }), IMAGE))
+})
+
+/** The browser ends it at one of the reads. */
+class Ending extends LoopFile {
+  reads = 0
+  endsAt = Infinity
+  override read(into: Uint8Array, options: { at: number }): number {
+    if (++this.reads === this.endsAt) this.isLost = true
+    if (this.isLost) throw new HandleLost("ended")
+    return super.read(into, options)
+  }
+}
+interface Started {
+  readonly programs: Programs
+  /** So many reads were over before it looked for the names, and after that. */
+  readonly before: number
+  readonly after: number
+}
+/** A start that looks for more names than the choice of a tree has read. */
+async function startOn(file: Ending): Promise<Started> {
+  const tables = memoryFor(AT)
+  const { memory } = tables
+  let before = 0
+  const check = (disk: SharedDisk): void => {
+    before = file.reads
+    const files = new SharedStore(memory, AT, STORE_OWNER)
+    files.loader = disk.loader
+    for (const path of MINE) expect(files.stat(ROOT_INO, path, true, newStat())).toBe(0)
+  }
+  const needs = needsOf(programsOf(IMAGE))
+  const disk = await openWithRetries(
+    memory,
+    AT,
+    STORE_OWNER,
+    file,
+    undefined,
+    check,
+    EMPTIED,
+    needs,
+  )
+  const after = file.reads
+  return { programs: await installed(tables, disk, IMAGE), before, after }
+}
+test("a page starts when its file ends at any read, also when it has names in memory already", async () => {
+  const whole = await volume()
+  const { programs, before, after } = await startOn(new Ending(whole))
+  expectMine(programs)
+  expect(after).toBeGreaterThan(before)
+  for (let endsAt = 1; endsAt <= after; endsAt++) {
+    const file = new Ending(whole)
+    file.endsAt = endsAt
+    expectMine((await startOn(file)).programs)
+  }
+})
