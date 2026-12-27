@@ -134,8 +134,10 @@ middle of a long write, at one step after the other. In `lock/lives/` a Worker w
 was told to stop, while another one waits. Or it is the only one, and leaves the lock taken for good in a
 system that the page has given up. That list is short, and `test:sim` goes through it to the end. In three more
 lists such a Worker still tidies up or frees files, and the page or another Worker goes on in the middle of
-that. All lists but the short one take minutes. `test:sim` uses three of them to find planted faults, and
-`sim:long` goes through all of them to the end.
+that. In another list a Worker ends before each access of its change, and the page stands still before each
+access until it has the lock, while another Worker asks for it. That list is short too, and `test:sim:rust`
+goes through it, because seeds hardly ever find one of the faults planted in Rust. The long lists take minutes.
+`test:sim` uses some of them to find planted faults, and `sim:long` goes through all of them to the end.
 
 The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel each, on its real tables:
 
@@ -175,7 +177,8 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
   when nobody tells it of the room, apart from the known fault below. Another list lets the time of a `read`
   run out, also while keys come one by one, or are not for it yet, or when it finds them only as it goes on.
   There somebody also stands still while they wake the reader for another reason, so whoever has the next key
-  finds nobody waiting. Or they end before they have woken it, and the page has to do that. In the last one
+  finds nobody waiting. Or they end before they have woken it, and the page has to do that, in some orders
+  just after it has buried another Worker. In the last one
   the page shuts the terminal while the shell has the lock and is about to throw something away, also when the
   last key stops the output.
 
