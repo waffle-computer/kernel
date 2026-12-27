@@ -1,5 +1,6 @@
 //! `kill`: a program sends a signal to a process, to a group, or to everybody.
 use crate::calls::{Caller, begin};
+use crate::first::stop_from_page;
 use crate::groups::{INIT, OWN, find, missing, processes};
 use crate::signals::send;
 use abi::layout::{Errno, kernel};
@@ -34,6 +35,39 @@ pub extern "C" fn kill_group(caller: u32, group: i32, signal: i32) -> Answer {
     Sent::from_program(signal)
         .and_then(|what| kill_each(&mut outside, me, from, what, is_meant))
         .into()
+}
+/// A host has no sending process. A page port or a lost runner names both the PID and the row it belonged to.
+#[unsafe(no_mangle)]
+pub extern "C" fn signal_process(
+    caller: u32,
+    pid: i32,
+    signal: i32,
+    expected: i32,
+    stop_first: bool,
+) -> Answer {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |locked| {
+        let home = processes(locked.quiet())
+            .find(|slot| slot.row().pid().is(Pid(pid)))
+            .ok_or(Errno::ESRCH)?;
+        if expected != kernel::NONE && home.index() != expected as u32 {
+            return Err(Errno::ESRCH.into());
+        }
+        let Sent::Signal(signal) = Sent::from_program(signal)? else {
+            return Ok(());
+        };
+        if stop_first && signal == Signal::KILL && global::first().is(Some(home)) {
+            stop_from_page(locked);
+            return Ok(());
+        }
+        if signal == Signal::CHLD {
+            locked.set(home.row().child_pid(), Pid(0));
+            locked.set(home.row().child_status(), Status::SENT);
+        }
+        send(locked, home, signal);
+        Ok::<_, Refusal>(())
+    })
+    .into()
 }
 /// The system signals a group: a terminal does, or the page. It may signal everybody.
 #[unsafe(no_mangle)]

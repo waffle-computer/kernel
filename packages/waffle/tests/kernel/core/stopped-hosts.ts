@@ -253,6 +253,11 @@ const PAGES: Readonly<Record<string, Stop>> = {
     },
     call: ({ world: { kernel } }) => kernel.retire(RESTING, kernel.restingSince(RESTING)),
   },
+  "the page signals one process": {
+    prepare: (h) => void childOf(h, h.task, OTHER),
+    call: (h) => h.world.kernel.kill(h.world.kernel.proc(theChild(h), P.Pid), Signal.CHLD),
+    wakes: true,
+  },
   "the page signals a group": {
     prepare: (h) => {
       const { slot, pid } = childOf(h, h.task, OTHER)
