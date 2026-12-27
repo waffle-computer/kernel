@@ -46,13 +46,20 @@ class LeavesOut extends Recorder {
   private readonly failed = new Set<number>()
   /** Gets every disk that a power cut during a flush can leave, and which steps are missing there although their flushes had returned. */
   whenCut: ((cut: string, left: MemoryFile, missing: readonly number[]) => void) | undefined
-  /** The next write of a root record stops in the middle with an error. */
+  /** The next write that changes a root record stops in the middle with an error. */
   tearsRecord = false
 
   private badIn(at: number, length: number): number | undefined {
     return Array.from(this.bad).find(
       (block) => at < (block + 1) * PAGE && at + length > block * PAGE,
     )
+  }
+  /** The same record once more would leave nothing torn. */
+  private changesRecord(bytes: Uint8Array, options: { at: number }): boolean {
+    if (options.at >= ROOT_BLOCKS * PAGE) return false
+    const there = new Uint8Array(bytes.length)
+    super.read(there, options)
+    return there.some((byte, i) => byte !== bytes[i])
   }
   override read(into: Uint8Array, options: { at: number }): number {
     if (this.badIn(options.at, into.length) !== undefined)
@@ -61,7 +68,7 @@ class LeavesOut extends Recorder {
   }
   override write(from: Uint8Array, options: { at: number }): number {
     this.bad.delete(this.badIn(options.at, from.length) ?? -1)
-    if (!this.tearsRecord || options.at >= ROOT_BLOCKS * PAGE) return super.write(from, options)
+    if (!this.tearsRecord || !this.changesRecord(from, options)) return super.write(from, options)
     this.tearsRecord = false
     super.write(from.subarray(0, from.length / 2), options)
     throw new DOMException("the device fails", "UnknownError")
@@ -258,6 +265,7 @@ test("a record that is written only in part does not go over the one that says t
   file.tearsRecord = true
   save(last, "/c", NEXT, -Errno.IO)
   expect(file.tearsRecord).toBe(false)
+  expect(readRoots(file)).toHaveLength(1)
   // The tab is gone, and the device gives `/b` again, as it was before.
   const left = new MemoryFile(file)
   for (const block of file.bad) left.write(new Uint8Array(PAGE), { at: block * PAGE })
@@ -331,6 +339,40 @@ test.each(Array.from({ length: OF_SYNC }, (_, i) => i))(
     file.whenCut = whenCut
     save(next, "/c", NEXT)
     expect(lost).toEqual([])
+  },
+  HANG_MS,
+)
+
+test.each([
+  ["begins with writing the last commit again", 0],
+  ["comes after that", 1],
+])(
+  "no other program hears that all is saved while such a sync still waits, when it %s",
+  (_, steps) => {
+    const next = afterFailedFlush()
+    const { file, store, disk } = next
+    for (let i = 0; i < steps; i++) expect(disk.step()).toBe(true)
+    let isAsked = false
+    store.onSync = () => {
+      isAsked = true
+      return 0
+    }
+    /** The kernel answers this one by itself, without asking the disk Worker, which is busy with the first sync. */
+    const isAnswered = (): boolean => {
+      isAsked = false
+      return store.sync() === 0 && !isAsked
+    }
+    const early: boolean[] = []
+    const flush = file.flush.bind(file)
+    file.flush = () => {
+      early.push(isAnswered())
+      if (early.at(-1)) next.answeredAt = Math.min(next.answeredAt, file.steps.length - 2)
+      flush()
+    }
+    disk.save(true)
+    expect(early).toEqual(Array.from({ length: OF_SYNC - steps }, () => false))
+    expect(isAnswered()).toBe(true)
+    expect(next.lost).toEqual([])
   },
   HANG_MS,
 )

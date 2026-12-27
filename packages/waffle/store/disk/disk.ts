@@ -509,9 +509,8 @@ export class SharedDisk {
    * root record keeps the last commit, both have to say so first: the device may not give one of them again.
    */
   private vouch(): boolean {
-    const { root } = this
-    if (this.w[Head.MARKED] !== 0 && root.isConfirmed) return true
-    return this.claim() && this.flush() && this.flushUntil(() => root.isConfirmed)
+    if (this.w[Head.MARKED] !== 0) return true
+    return this.claim() && this.flush() && this.flushUntil(() => this.root.isConfirmed)
   }
 
   private takeChanges(): readonly Copy[] {
@@ -796,9 +795,10 @@ export class SharedDisk {
       this.w[Head.FLUSH_MAX_US] = Math.max(this.w[Head.FLUSH_MAX_US]!, took * 1000)
     }
     this.flushes++
-    if (this.isOurs) Atomics.store(this.w, Head.MARKED, Flag.UP)
     this.savedGroup = Math.max(this.savedGroup, this.log.group)
     this.root.flushed()
+    // From now on the kernel answers a sync with nothing to save by itself. So `vouch` has nothing left to do then.
+    if (this.isOurs && this.root.isConfirmed) Atomics.store(this.w, Head.MARKED, Flag.UP)
     // With records that are not in the log yet, the last commit itself still names some of these.
     if (this.unlogged.length === 0) this.held.add(this.freed.splice(0))
     const hasRoom = this.held.flushed()
