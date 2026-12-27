@@ -8,12 +8,16 @@ ask about the system with a wrong record
 
 a process of the page
   answers 4
+  the system: next pid 6 → 7
   process 6 is new: state runs, pid 6, group 6, worker 1, umask 022, thread 1, session 6, is page, parent none, user 0:0, began now
+  in the tables: system 0 ProcHigh 4 → 5
   no Linux has checked this: `world.kernel.createHost`
 
 a process of the page for a user
   answers 4
+  the system: next pid 6 → 7
   process 6 is new: state runs, pid 6, group 6, worker 1, umask 022, thread 1, session 6, is page, parent none, user 1000:100, began now
+  in the tables: system 0 ProcHigh 4 → 5
   no Linux has checked this: `world.kernel.createHost`
 
 several pipes of the page
@@ -27,6 +31,11 @@ several pipes of the page
   pipe 0 is new: readers 1, writers 1, holds nothing, room 4096
   pipe 1 is new: readers 1, writers 1, holds nothing, room 4096
   pipe 2 is new: readers 1, writers 1, holds nothing, room 4096
+  in the tables: system 0 FileHint 4 → 10, PipeHint 0 → 3
+  in the tables: process 0 FdHigh 1 → 6
+  in the tables: pipe 0 State 0 → 1
+  in the tables: pipe 1 State 0 → 1
+  in the tables: pipe 2 State 0 → 1
   no Linux has checked this: word IsPage of a process
 
 no pipe of the page
@@ -35,6 +44,12 @@ no pipe of the page
 
 several pipes with room for one
   answers -33
+  in the tables: system 0 FileHint 5 → 1031, PipeHint 0 → 513
+  in the tables: file 5 Flags 512 → 256
+  in the tables: file 1028 Flags 256 → 512, Target 512 → 0
+  in the tables: file 1029 Flags 512 → 256
+  in the tables: file 1030 Flags 0 → 512, Target 0 → 512
+  in the tables: pipe 0 Readers 0 → 1, Writers 0 → 1
   no Linux has checked this: word IsPage of a process
 
 end a Worker that rests
@@ -266,19 +281,21 @@ end all programs
 
 start a program
   answers 6
-  the system: blocks none → 1, queued none → 1
+  the system: next pid 6 → 7, blocks none → 1, queued none → 1
   the blocks: of process 6 none → 1
   process 6 is new: state is ready, pid 6, group 6, worker -1, umask 022, job begin, job module -1, job bytes 53, thread 1, session 6, app 0, parent root, user 1000:100, began now, gets 53 bytes #fd27815e, works in /open
   process 6 fd 0 is new: same as root fd 0
   process 6 fd 2 is new: same as root fd 2
   process 6 fd 3 is new: same as root fd 3, was open at the start
   command 0 is new: first 6, left 1, begins
+  in the tables: system 0 ProcHigh 4 → 5
+  in the tables: process 4 FdHigh 0 → 4
   no Linux has checked this: `world.words`
 
 start a program in a Worker that has nothing to do
   answers 6
   wakes process 6 and Worker 2
-  the system: blocks none → 1
+  the system: next pid 6 → 7, blocks none → 1
   worker 2: state idle → busy
   the blocks: of process 6 none → 1
   process 6 is new: state runs, pid 6, group 6, worker 2, umask 022, job begin, job module -1, job bytes 53, thread 1, session 6, app 0, parent root, user 1000:100, began now, gets 53 bytes #fd27815e, works in /open
@@ -286,17 +303,21 @@ start a program in a Worker that has nothing to do
   process 6 fd 2 is new: same as root fd 2
   process 6 fd 3 is new: same as root fd 3, was open at the start
   command 0 is new: first 6, left 1, begins
+  in the tables: system 0 ProcHigh 4 → 5
+  in the tables: process 4 FdHigh 0 → 4
   no Linux has checked this: `world.words`
 
 start process number 1
   answers 1
-  the system: blocks none → 1, queued none → 1, pids again none → 1, process number 1 none → process 1
+  the system: next pid 6 → 2, blocks none → 1, queued none → 1, pids again none → 1, process number 1 none → process 1
   the blocks: of process 1 none → 1
   process 1 is new: state is ready, pid 1, group 1, worker -1, umask 022, job begin, job module -1, job bytes 53, thread 1, session 1, app 0, parent root, user 1000:100, began now, gets 53 bytes #fd27815e, works in /open
   process 1 fd 0 is new: same as root fd 0
   process 1 fd 2 is new: same as root fd 2
   process 1 fd 3 is new: same as root fd 3, was open at the start
   command 0 is new: first 1, left 1, begins
+  in the tables: system 0 ProcHigh 4 → 5
+  in the tables: process 4 FdHigh 0 → 4
   no Linux has checked this: `world.words`
 
 start process number 1 when there is one
@@ -309,37 +330,42 @@ start process number 1 with a descriptor that is not there
 
 start a program after process number 1
   answers 6
-  the system: blocks 1 → 2, queued 1 → 2
+  the system: next pid 2 → 7, blocks 1 → 2, queued 1 → 2
   the blocks: of process 6 none → 1
   process 6 is new: state is ready, pid 6, group 6, worker -1, umask 022, job begin, job module -1, job bytes 53, thread 1, session 6, app 1, parent root, user 1000:100, began now, gets 53 bytes #fd27815e, works in /open
   process 6 fd 0 is new: same as root fd 0
   process 6 fd 2 is new: same as root fd 2
   process 6 fd 3 is new: same as root fd 3, was open at the start
   command 1 is new: first 6, left 1, begins
+  in the tables: system 0 ProcHigh 5 → 6
+  in the tables: process 5 FdHigh 0 → 4
   no Linux has checked this: `world.words`
 
 start a program with another gateway than the page's
   answers 6
-  the system: blocks none → 1, queued none → 1
+  the system: next pid 6 → 7, blocks none → 1, queued none → 1
   the blocks: of process 6 none → 1
   process 6 is new: state is ready, pid 6, group 6, worker -1, umask 022, job begin, job module -1, job bytes 53, thread 1, session 6, gateway 77, app 0, parent root, user 1000:100, began now, gets 53 bytes #fd27815e, works in /open
   process 6 fd 0 is new: same as root fd 0
   process 6 fd 2 is new: same as root fd 2
   process 6 fd 3 is new: same as root fd 3, was open at the start
   command 0 is new: first 6, left 1, begins
+  in the tables: system 0 ProcHigh 4 → 5
+  in the tables: process 4 FdHigh 0 → 4
   no Linux has checked this: `world.words`
 
 start a program with nothing
   answers 6
-  the system: blocks none → 1, queued none → 1
+  the system: next pid 6 → 7, blocks none → 1, queued none → 1
   the blocks: of process 6 none → 1
   process 6 is new: state is ready, pid 6, group 6, worker -1, umask 022, job begin, job module -1, job bytes 53, thread 1, session 6, app 0, parent root, user 1000:100, began now, gets 53 bytes #fd27815e, works in /open
   command 0 is new: first 6, left 1, begins
+  in the tables: system 0 ProcHigh 4 → 5
   no Linux has checked this: `world.kernel.core`
 
 start a program with one pipe twice
   answers 6
-  the system: blocks none → 1, queued none → 1
+  the system: next pid 6 → 7, blocks none → 1, queued none → 1
   the blocks: of process 6 none → 1
   process 6 is new: state is ready, pid 6, group 6, worker -1, umask 022, job begin, job module -1, job bytes 53, thread 1, session 6, app 0, parent root, user 1000:100, began now, gets 53 bytes #fd27815e, works in /open
   process 6 fd 0 is new: same as root fd 1
@@ -347,6 +373,8 @@ start a program with one pipe twice
   process 6 fd 2 is new: same as root fd 1
   process 6 fd 3 is new: same as root fd 3, was open at the start
   command 0 is new: first 6, left 1, begins
+  in the tables: system 0 ProcHigh 4 → 5
+  in the tables: process 4 FdHigh 0 → 4
   no Linux has checked this: `world.words`
 
 start a program with a descriptor that is not there
@@ -355,13 +383,15 @@ start a program with a descriptor that is not there
 
 start a program with a long request
   answers 6
-  the system: blocks none → 1, queued none → 1
+  the system: next pid 6 → 7, blocks none → 1, queued none → 1
   the blocks: of process 6 none → 1
   process 6 is new: state is ready, pid 6, group 6, worker -1, umask 022, job begin, job module -1, job bytes 20040, thread 1, session 6, app 0, parent root, user 1000:100, began now, gets 20040 bytes #8fe125e4, works in /open
   process 6 fd 0 is new: same as root fd 0
   process 6 fd 2 is new: same as root fd 2
   process 6 fd 3 is new: same as root fd 3, was open at the start
   command 0 is new: first 6, left 1, begins
+  in the tables: system 0 ProcHigh 4 → 5
+  in the tables: process 4 FdHigh 0 → 4
   no Linux has checked this: `world.words`
 
 start a program when all rows are taken
@@ -416,7 +446,7 @@ the program of an app has begun
 
 start a program with a terminal
   answers 6
-  the system: blocks 1 → 2, queued none → 1
+  the system: next pid 6 → 7, blocks 1 → 2, queued none → 1
   terminal 0: foreground none → 6, session none → 6
   the blocks: of process 6 none → 1
   process 6 is new: state is ready, pid 6, group 6, worker -1, umask 022, job begin, job module -1, job bytes 53, terminal 0, thread 1, session 6, app 0, parent root, user 1000:100, began now, gets 53 bytes #fd27815e, works in /open
@@ -424,6 +454,8 @@ start a program with a terminal
   process 6 fd 2 is new: same as root fd 2
   process 6 fd 3 is new: same as root fd 3, was open at the start
   command 0 is new: first 6, left 1, begins
+  in the tables: system 0 ProcHigh 4 → 5
+  in the tables: process 4 FdHigh 0 → 4
   no Linux has checked this: `world.words`
 
 start a program with a terminal that another one has

@@ -3,10 +3,16 @@
 open a file
   path_open_mode → 0, 0
   owner fd 0 is new: file /home/u/file, opened as /home/u/file, for reading
+  in the tables: system 0 FileHint 4 → 5
+  in the tables: process 1 FdHigh 0 → 1
+  in the tables: handle 5 FLAGS 0 → 1024
 
 open a file for writing, through links
   path_open_mode → 0, 0
   owner fd 0 is new: file /home/u/file, opened as /home/u/file, for reading and writing, closes at exec
+  in the tables: system 0 FileHint 4 → 5
+  in the tables: process 1 FdHigh 0 → 1
+  in the tables: handle 5 FLAGS 0 → 1056
 
 open a file that is not for everybody
   path_open_mode → EACCES
@@ -23,6 +29,8 @@ open a link and not its file
 open a directory
   path_open_mode → 0, 0
   root fd 0 is new: file /etc, for reading
+  in the tables: system 0 FileHint 4 → 5
+  in the tables: handle 5 FLAGS 0 → 1026
 
 open a file as a directory
   path_open_mode → ENOTDIR
@@ -30,6 +38,9 @@ open a file as a directory
 open below a directory
   path_open_mode → 0, 1
   root fd 1 is new: file /home/u/file, opened as /home/u/file, for reading
+  in the tables: system 0 FileHint 5 → 6
+  in the tables: process 0 FdHigh 1 → 2
+  in the tables: handle 6 FLAGS 0 → 1024
 
 open below a file
   path_open_mode → ENOTDIR
@@ -37,15 +48,21 @@ open below a file
 open a device
   path_open_mode → 0, 0
   root fd 0 is new: file /dev/null, opened as /dev/null, device 259, for reading and writing
+  in the tables: system 0 FileHint 4 → 5
+  in the tables: handle 5 FLAGS 0 → 1056
 
 open a program of the image
   path_open_mode → 0, 0
   root fd 0 is new: file /bin/tool, opened as /bin/tool, program 1, for reading
+  in the tables: system 0 FileHint 4 → 5
+  in the tables: handle 5 FLAGS 0 → 1024
 
 open a program of the image to change it
   path_open_mode → 0, 0
   /bin/tool: holds 5000 × 0 → 5000 × 7, no longer its bytes are elsewhere
   root fd 0 is new: file /bin/tool, opened as /bin/tool, for reading and writing
+  in the tables: system 0 FileHint 4 → 5
+  in the tables: handle 5 FLAGS 0 → 1056
   with a disk:
     + to save: /bin/tool itself, cut at page 0, and its name → itself, cut at page 0, and its name and pages 0 1
 
@@ -53,6 +70,8 @@ open a program of the image and empty it
   path_open_mode → 0, 0
   /bin/tool: no longer as the image has it, size 5000 → 0, holds 5000 × 0 → nothing, no longer its bytes are elsewhere, contents changed then → now, written then → now, changed then → now
   root fd 0 is new: file /bin/tool, opened as /bin/tool, for reading and writing
+  in the tables: system 0 FileHint 4 → 5
+  in the tables: handle 5 FLAGS 0 → 1064
   with a disk:
     + tells the disk that something has changed
 
@@ -75,6 +94,10 @@ make a file
   /home/u: entries 4 → 5, next place 7 → 8, written then → now, changed then → now
   /home/u/fresh is new: file, mode 0644, owner 1000:100, names 1, size 0, holds nothing, contents changed now, read now, written now, changed now, a new number, place 7
   owner fd 0 is new: file /home/u/fresh, opened as /home/u/fresh, for reading and writing
+  in the tables: system 0 FileHint 4 → 5
+  in the tables: process 1 FdHigh 0 → 1
+  in the tables: store 0 NEXT_FILE 85 → 86
+  in the tables: handle 5 FLAGS 0 → 1057
   with a disk:
     + to save: /home/u/fresh none → itself, cut at page 0, and its name
 
@@ -83,6 +106,10 @@ make a file through a link
   /open: entries 8 → 9, next place 11 → 12, written then → now, changed then → now
   /open/made-through-a-link is new: file, mode 0644, owner 1000:100, names 1, size 0, holds nothing, contents changed now, read now, written now, changed now, a new number, place 11
   owner fd 0 is new: file /open/made-through-a-link, opened as /open/made-through-a-link, for reading and writing
+  in the tables: system 0 FileHint 4 → 5
+  in the tables: process 1 FdHigh 0 → 1
+  in the tables: store 0 NEXT_FILE 85 → 86
+  in the tables: handle 5 FLAGS 0 → 1057
   with a disk:
     + to save: /open/made-through-a-link none → itself, cut at page 0, and its name
 
@@ -97,6 +124,10 @@ make a file with a long name
   /open: entries 8 → 9, next place 11 → 12, written then → now, changed then → now
   /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----2 is new: file, mode 0644, owner 1000:100, names 1, size 0, holds nothing, contents changed now, read now, written now, changed now, a new number, place 11
   owner fd 0 is new: file /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----2, opened as /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----2, for reading and writing
+  in the tables: system 0 FileHint 4 → 5
+  in the tables: process 1 FdHigh 0 → 1
+  in the tables: store 0 NEXT_FILE 85 → 86
+  in the tables: handle 5 FLAGS 0 → 1057
   with a disk:
     + to save: /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----2 none → itself, cut at page 0, and its name
 
@@ -108,6 +139,10 @@ make a file where one was before
   /open: entries 8 → 9, next place 12 → 13, written then → now, changed then → now
   /open/other is new: file, mode 0644, owner 1000:100, names 1, size 0, holds nothing, contents changed now, read now, written now, changed now, a new number, place 12
   owner fd 0 is new: file /open/other, opened as /open/other, for reading and writing, appends
+  in the tables: system 0 FileHint 4 → 5
+  in the tables: process 1 FdHigh 0 → 1
+  in the tables: store 0 NEXT_FILE 86 → 87
+  in the tables: handle 5 FLAGS 0 → 1313
   with a disk:
     + to save: /open/other none → itself, cut at page 0, and its name
 
@@ -115,21 +150,34 @@ empty a file
   path_open_mode → 0, 0
   /home/u/file: size 9000 → 0, holds 9000 × 40 → nothing, contents changed then → now, written then → now, changed then → now
   root fd 0 is new: file /home/u/file, opened as /home/u/file, for reading and writing
+  in the tables: system 0 FileHint 4 → 5
+  in the tables: handle 5 FLAGS 0 → 1064
   with a disk:
     + to save: /home/u/file itself, cut at page 0, and its name and pages 0 1 2 → itself, cut at page 0, and its name, pages that no file has any more none → 3
+    + in the tables: page 11 INODE 84 → 0
+    + in the tables: page 12 INODE 84 → 0, INDEX 1 → 0
+    + in the tables: page 13 INODE 84 → 0, INDEX 2 → 0
 
 empty a file of which the disk has some pages
   path_open_mode → 0, 0
   /home/u/file: size 9000 → 0, holds 9000 × 40 → nothing, contents changed then → now, written then → now, changed then → now
   root fd 0 is new: file /home/u/file, opened as /home/u/file, for reading and writing
+  in the tables: system 0 FileHint 4 → 5
+  in the tables: handle 5 FLAGS 0 → 1064
   with a disk:
     + to save: /home/u/file itself, cut at page 3, and its name and pages 0 1 2 → itself, cut at page 0, and its name, pages that no file has any more none → 3
+    + in the tables: page 11 INODE 84 → 0
+    + in the tables: page 12 INODE 84 → 0, INDEX 1 → 0
+    + in the tables: page 13 INODE 84 → 0, INDEX 2 → 0
   no Linux has checked this: `world.store`
 
 empty a file whose pages only the disk has
   path_open_mode → 0, 1
   /open/file: size 8192 → 0, holds 8192 × 0 and pages 0 1 on the disk → nothing, contents changed then → now, written then → now, changed then → now
   root fd 1 is new: file /open/file, opened as /open/file, for reading and writing
+  in the tables: system 0 FileHint 5 → 6
+  in the tables: process 0 FdHigh 1 → 2
+  in the tables: handle 6 FLAGS 0 → 1064
   with a disk:
     + tells the disk that something has changed
   no Linux has checked this: `world.by`
@@ -139,7 +187,11 @@ empty a file in memory whose pages only the disk has
   /open/d/file: size 8192 → 0, holds 8192 × 0 and pages 0 1 on the disk → nothing, contents changed then → now, written then → now, changed then → now
   volume 0: pages 2 → 0
   volume 1: pages 2 → 0
+  the disk: pages without a place 254 → 256
   root fd 1 is new: file /open/d/file, opened as /open/d/file, for reading and writing
+  in the tables: system 0 FileHint 5 → 6
+  in the tables: process 0 FdHigh 1 → 2
+  in the tables: handle 6 FLAGS 0 → 1064
   no Linux has checked this: `world.by`
 
 empty a file in memory with a page of the map
@@ -148,6 +200,10 @@ empty a file in memory with a page of the map
   volume 0: pages 3 → 0
   volume 1: pages 3 → 0
   root fd 1 is new: file /open/d/file, opened as /open/d/file, for reading and writing
+  in the tables: system 0 FileHint 5 → 6
+  in the tables: process 0 FdHigh 1 → 2
+  in the tables: handle 6 FLAGS 0 → 1064
+  in the tables: bytes of page 15 Bytes 16 → 0
   no Linux has checked this: `world.by`
 
 look at a file
@@ -166,10 +222,12 @@ look with little room
 dup
   dup → 1
   root fd 1 is new: same as root fd 0
+  in the tables: process 0 FdHigh 1 → 2
 
 dup to a number or above
   fd_dup → 5
   root fd 5 is new: same as root fd 0, closes at exec
+  in the tables: process 0 FdHigh 1 → 6
 
 dup what is not open
   dup → EBADF
@@ -185,8 +243,15 @@ dup onto one that is open elsewhere
 dup onto the last of an unlinked file
   fd_dup → 1
   root fd 1: file one without a name ({file:,mode:0666,owner:0:0,names:0,size:4096,holds:4096 × 0,contents changed:then,read:then,written:then,changed:then}) → none, opened as a name that is gone → none, for reading → none, same as none → root fd 0
+  the system: last change none → now
+  in the tables: system 0 FileHint 6 → 5
+  in the tables: file 5 Refs 1 → 0
+  in the tables: store 0 HANDLE_HIGH 7 → 6
+  in the tables: inode 24 SIZE 1 1085276160 → 0, MTIME 908722176 → -620772800, MTIME 1 395812094 → 396044924, CTIME 908722176 → -620772800, CTIME 1 395812094 → 396044924, OPENS 1 → 0, FIRST 908722176 → -620772800, LAST 395812094 → 396044924, DIRECT 6 → 0
+  in the tables: handle 6 FLAGS 1024 → 0, OWNER 6 → 0
   with a disk:
     + to save: what has no name itself, cut at page 0, and pages 0 → itself, pages that no file has any more none → 1
+    + in the tables: page 6 INODE 24 → 0
 
 close one of two
   fd_close → 0
@@ -196,12 +261,25 @@ close one of two
 close the last
   fd_close → 0
   root fd 0 is gone
+  in the tables: system 0 FileHint 5 → 4
+  in the tables: file 4 Refs 1 → 0
+  in the tables: store 0 HANDLE_HIGH 6 → 5
+  in the tables: handle 5 FLAGS 1024 → 0, OWNER 5 → 0
 
 close the last of an unlinked file
   fd_close → 0
   root fd 0 is gone
+  the system: last change none → now
+  in the tables: system 0 FileHint 5 → 4
+  in the tables: file 4 Refs 1 → 0
+  in the tables: store 0 HANDLE_HIGH 6 → 5
+  in the tables: inode 84 SIZE 1 1086428160 → 0, MTIME 908722176 → -620772800, MTIME 1 395812094 → 396044924, CTIME 908722176 → -620772800, CTIME 1 395812094 → 396044924, OPENS 1 → 0, FIRST 908722176 → -620772800, LAST 395812094 → 396044924, DIRECT 11 → 0, ABOVE 12 → 0, COOKIE 13 → 0
+  in the tables: handle 5 FLAGS 1024 → 0, OWNER 5 → 0
   with a disk:
     + to save: what has no name itself, cut at page 0, and pages 0 1 2 → itself, pages that no file has any more none → 3
+    + in the tables: page 11 INODE 84 → 0
+    + in the tables: page 12 INODE 84 → 0, INDEX 1 → 0
+    + in the tables: page 13 INODE 84 → 0, INDEX 2 → 0
 
 open a file that somebody watches
   path_open_mode → 0, 1
@@ -209,6 +287,9 @@ open a file that somebody watches
   inotify 0: read at none → 8, write at none → 40, blocks none → 1, newest none → 8, unread none → 1 040 "a"
   the blocks: of inotify 0 none → 1
   root fd 1 is new: file /open/a, opened as /open/a, for reading
+  in the tables: system 0 FileHint 5 → 6
+  in the tables: process 0 FdHigh 1 → 2
+  in the tables: handle 5 FLAGS 0 → 1024
   no Linux has checked this: `world.by`
 
 make a file where somebody watches
@@ -219,6 +300,10 @@ make a file where somebody watches
   the blocks: of inotify 0 none → 1
   /open/more is new: file, mode 0644, owner 0:0, names 1, size 0, holds nothing, contents changed now, read now, written now, changed now, a new number, place 11
   root fd 1 is new: file /open/more, opened as /open/more, for reading and writing
+  in the tables: system 0 FileHint 5 → 6
+  in the tables: process 0 FdHigh 1 → 2
+  in the tables: store 0 NEXT_FILE 85 → 86
+  in the tables: handle 5 FLAGS 0 → 1057
   with a disk:
     + to save: /open/more none → itself, cut at page 0, and its name
   no Linux has checked this: `world.by`
@@ -229,6 +314,10 @@ close the last of a file that somebody watches
   the system: blocks 1 → 2
   inotify 0: read at none → 8, write at none → 40, blocks none → 1, newest none → 8, unread none → 1 020 "a"
   the blocks: of inotify 0 none → 1
+  in the tables: system 0 FileHint 6 → 4
+  in the tables: file 4 Refs 1 → 0
+  in the tables: store 0 HANDLE_HIGH 6 → 5
+  in the tables: handle 5 FLAGS 1024 → 0, OWNER 5 → 0
   no Linux has checked this: `world.by`
 
 copy a file onto the last of another that somebody watches
@@ -238,12 +327,17 @@ copy a file onto the last of another that somebody watches
   the system: blocks 1 → 2
   inotify 0: read at none → 8, write at none → 40, blocks none → 1, newest none → 8, unread none → 1 020 "a"
   the blocks: of inotify 0 none → 1
+  in the tables: system 0 FileHint 7 → 4
+  in the tables: file 4 Refs 1 → 0
+  in the tables: handle 5 FLAGS 1024 → 0, OWNER 5 → 0
   no Linux has checked this: `world.by`
 
 close the end of a pipe
   fd_close → 0
   root fd 1 is gone
   pipe 0: writers 1 → 0
+  in the tables: system 0 FileHint 6 → 5
+  in the tables: file 5 Refs 1 → 0
 
 close what is not open
   fd_close → EBADF
@@ -251,14 +345,21 @@ close what is not open
 read a file
   fd_read → 0, 100, 100 × 100
   root fd 0: at none → 100
+  with a disk:
+    + in the tables: page 1 USED 0 → 1
 
 read a file into several pieces
   fd_read → 0, 8100, 8100 × 40
   root fd 0: at none → 8100
+  with a disk:
+    + in the tables: page 11 USED 0 → 1
+    + in the tables: page 12 USED 0 → 1
 
 read a file that another process has too
   fd_read → 0, 100, 100 × 100
   root fd 0: at none → 100
+  with a disk:
+    + in the tables: page 1 USED 0 → 1
 
 read a directory
   fd_read → EISDIR
@@ -276,6 +377,7 @@ write a file
   root fd 0: at none → 5000
   with a disk:
     + to save: /open/a itself, cut at page 0, and its name and pages 0 → itself, cut at page 0, and its name and pages 0 1, pages that no file has any more none → 1
+    + in the tables: page 6 INODE 24 → 0
 
 write behind the first pages of a file in memory
   fd_write → 0, 200
@@ -283,6 +385,7 @@ write behind the first pages of a file in memory
   volume 0: pages 0 → 3
   volume 1: pages 0 → 3
   root fd 0: at 28572 → 28772
+  in the tables: inode 86 SIZE 1 0 → 1088166144
   no Linux has checked this: `world.by`
 
 write a file in memory when the cache gets full
@@ -292,10 +395,12 @@ write a file in memory when the cache gets full
   volume 0: pages 0 → 1
   volume 1: pages 0 → 1
   root fd 0: at 28572 → 28672
-  may stop with: /open/d/file: size 0 → 28672, holds nothing → 28672 bytes #7be36641, contents changed then → now, written then → now, changed then → now; volume 0: pages 0 → 1; volume 1: pages 0 → 1; root fd 0: at 28572 → 28672; only in the tables: store 0 DISK_IDLE 0 → 1
+  the disk: its Worker is idle → awake
+  in the tables: store 0 DISK_WAKE 0 → 1
+  may stop with: /open/d/file: size 0 → 28672, holds nothing → 28672 bytes #7be36641, contents changed then → now, written then → now, changed then → now; volume 0: pages 0 → 1; volume 1: pages 0 → 1; root fd 0: at 28572 → 28672
   with a disk:
-    - may stop with: /open/d/file: size 0 → 28672, holds nothing → 28672 bytes #7be36641, contents changed then → now, written then → now, changed then → now; volume 0: pages 0 → 1; volume 1: pages 0 → 1; root fd 0: at 28572 → 28672; only in the tables: store 0 DISK_IDLE 0 → 1
-    + may stop with: only in the tables: store 0 DISK_IDLE 1 → 0
+    - may stop with: /open/d/file: size 0 → 28672, holds nothing → 28672 bytes #7be36641, contents changed then → now, written then → now, changed then → now; volume 0: pages 0 → 1; volume 1: pages 0 → 1; root fd 0: at 28572 → 28672
+    + may stop with: the disk: its Worker is idle → awake
   no Linux has checked this: `world.by`
 
 write a file in memory when the maps of such files take half of the cache
@@ -304,6 +409,7 @@ write a file in memory when the maps of such files take half of the cache
   volume 0: pages 14 → 16
   volume 1: pages 14 → 16
   root fd 16: at 28672 → 28682
+  in the tables: inode 102 SIZE 1 0 → 1088160384
   no Linux has checked this: `world.store`
 
 write a file when it may take no more pages
@@ -325,6 +431,7 @@ write over pages of a file in memory that only the disk has
   fd_write → 0, 8192
   /open/d/file: holds 8192 × 0 and pages 0 1 on the disk → 8192 bytes #dbf549c5, contents changed then → now, written then → now, changed then → now
   root fd 0: at none → 8192
+  the disk: pages without a place 254 → 256
   no Linux has checked this: `world.by`
 
 write a file when nearly all pages are in use, but the disk has just saved everything
@@ -341,6 +448,7 @@ write a file that the page made for a program
   root fd 0: at none → 5000
   with a disk:
     + to save: /open/a itself, cut at page 0, and its name and pages 0 → itself, cut at page 0, and its name and pages 0 1, pages that no file has any more none → 1
+    + in the tables: page 6 INODE 24 → 0
   no Linux has checked this: `world.store`
 
 write into a page that the disk Worker is at
@@ -349,14 +457,20 @@ write into a page that the disk Worker is at
   root fd 0: at none → 100
   with a disk:
     + to save: /open/a itself, cut at page 0, and its name → itself, cut at page 0, and its name and pages 0
+    + in the tables: page 6 INODE 24 → 0
+    + in the tables: page 14 USED 0 → 1
   no Linux has checked this: `world.at`
 
 write far behind the end of a file whose last page the disk Worker is at
   fd_write → 0, 100
   /open/file: size 100 → 4201, holds 100 bytes #a4de8911 → 4201 bytes #8ebe2067, contents changed then → now, written then → now, changed then → now
   root fd 0: at 4101 → 4201
+  in the tables: page 14 USED 0 → 1
   with a disk:
+    - in the tables: page 14 USED 0 → 1
     + to save: /open/file itself, cut at page 0, and its name → itself, cut at page 0, and its name and pages 0 1
+    + in the tables: page 14 INODE 85 → 0
+    + in the tables: page 15 USED 0 → 1
   no Linux has checked this: `world.at`
 
 write a file when the disk is full
@@ -409,7 +523,9 @@ write a new file when all files have their pages and not all is saved
     + wakes the disk Worker
     + the system: waits for the disk none → root
     + to save: now somebody waits for it
-    + may stop with: to save: now somebody waits for it
+    + in the tables: store 0 DISK_WAKE 0 → 1, SYNC_WANT 0 → 1
+    + does not tell the disk that something has changed
+    + may stop with: to save: now somebody waits for it; store 0 SYNC_WANT 0 → 1
   no Linux has checked this: `world.files`
 
 write a new file when all files have their pages and something is being saved
@@ -424,21 +540,28 @@ write a new file when all files have their pages and something is being saved
     + wakes the disk Worker
     + the system: waits for the disk none → root
     + to save: now somebody waits for it
-    + may stop with: to save: now somebody waits for it
+    + in the tables: store 0 DISK_WAKE 0 → 1, SYNC_WANT 0 → 1
+    + does not tell the disk that something has changed
+    + may stop with: to save: now somebody waits for it; store 0 SYNC_WANT 0 → 1
   no Linux has checked this: `world.at`
 
 write over a page when all files have the pages that they may
   fd_write → 0, 200
   /open/file: size 100 → 200, holds 100 bytes #a4de8911 → 200 bytes #25b18d5d, contents changed then → now, written then → now, changed then → now
   root fd 0: at none → 200
+  in the tables: page 14 USED 0 → 1
   with a disk:
+    - in the tables: page 14 USED 0 → 1
     + to save: /open/file none → itself, cut at page 0, and pages 0
+    + in the tables: page 14 INODE 85 → 0
+    + in the tables: page 15 USED 0 → 1
   no Linux has checked this: `world.at`
 
 write a file far behind its end when all files may have one page more
   fd_write → 0, 100
   /open/file: size 0 → 28772, holds nothing → 28772 bytes #04714911, contents changed then → now, written then → now, changed then → now
   root fd 0: at 28672 → 28772
+  in the tables: inode 85 SIZE 1 0 → 1088166144
   with a disk:
     + to save: /open/file none → itself, cut at page 0, and pages 7
   no Linux has checked this: `world.at`
@@ -452,6 +575,7 @@ write a file that somebody watches
   the blocks: of inotify 0 none → 1
   with a disk:
     + to save: /open/a itself, cut at page 0, and its name and pages 0 → itself, cut at page 0, and its name and pages 0 1, pages that no file has any more none → 1
+    + in the tables: page 6 INODE 24 → 0
   no Linux has checked this: `world.by`
 
 write a file that is only read

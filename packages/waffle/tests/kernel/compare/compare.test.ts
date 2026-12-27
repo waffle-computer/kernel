@@ -116,7 +116,7 @@ test(
       return (await compareCase({ ...tried, notInRust }, versions)).bad.join("\n")
     }
     let calls = 0
-    expect(await compare(() => 0)).toBe("measure left the call to the other one")
+    expect(await compare(() => 0)).toBe("measure was not asked")
     expect(await compare(() => 0, true)).toBe("")
     expect(await compare(() => calls++)).toBe("")
     expect(await compare(() => calls++, true)).toMatch(/^measure answers this now/)

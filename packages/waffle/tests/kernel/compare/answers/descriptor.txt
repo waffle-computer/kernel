@@ -74,7 +74,9 @@ write at the end from now on
   answers 0,0
   /home/u/file: size 9000 → 9001, holds 9000 × 40 → 9001 bytes #7329f57f, contents changed then → now, written then → now, changed then → now
   root fd 0: at none → 9001, now appends
-  may stop with: root fd 0: now appends
+  in the tables: handle 5 FLAGS 1056 → 1312
+  in the tables: page 13 USED 0 → 1
+  may stop with: root fd 0: now appends; handle 5 FLAGS 1056 → 1312
   with a disk:
     + tells the disk that something has changed
 
@@ -84,7 +86,9 @@ write where the position is from now on
   answers 0,0
   /home/u/file: holds 9000 × 40 → 9000 bytes #9f14f10d, contents changed then → now, written then → now, changed then → now
   root fd 0: no longer appends, at none → 1, now never waits
-  may stop with: root fd 0: no longer appends, now never waits
+  in the tables: handle 5 FLAGS 1312 → 1056
+  in the tables: page 11 USED 0 → 1
+  may stop with: root fd 0: no longer appends, now never waits; handle 5 FLAGS 1312 → 1056
   or also: /home/u/file: holds 9000 × 40 → 9000 bytes #9f14f10d
   with a disk:
     + tells the disk that something has changed
@@ -112,6 +116,10 @@ move one to the number of another
   fd_renumber → 0
   root fd 0 is gone
   root fd 1: file /open/a → /etc, opened as /open/a → none, now closes at exec
+  in the tables: system 0 FileHint 6 → 5
+  in the tables: file 5 Refs 1 → 0
+  in the tables: store 0 HANDLE_HIGH 7 → 6
+  in the tables: handle 6 FLAGS 1024 → 0, OWNER 6 → 0
 
 move one to another of the same file
   fd_renumber → 0
@@ -122,6 +130,12 @@ move one to where the last of an unlinked file is
   fd_renumber → 0
   root fd 0 is gone
   root fd 1: file one without a name ({file:,mode:0644,owner:0:0,names:0,size:0,holds:nothing,contents changed:then,read:then,written:then,changed:then}) → /etc, opened as a name that is gone → none, for reading and writing → reading
+  the system: last change none → now
+  in the tables: system 0 FileHint 6 → 5
+  in the tables: file 5 Refs 1 → 0
+  in the tables: store 0 HANDLE_HIGH 7 → 6
+  in the tables: inode 85 MTIME 908722176 → -620772800, MTIME 1 395812094 → 396044924, CTIME 908722176 → -620772800, CTIME 1 395812094 → 396044924, OPENS 1 → 0, FIRST 908722176 → -620772800, LAST 395812094 → 396044924
+  in the tables: handle 6 FLAGS 1057 → 0, OWNER 6 → 0
   with a disk:
     + to save: what has no name itself, cut at page 0, → itself
 
@@ -140,6 +154,11 @@ let go of the two files of a call
   wakes child 1 and Worker 2
   root: uses pipe 0 for writing → none, uses too /etc → none
   pipe 0: writers 1 → 0, waits to read child 1 → none
+  in the tables: system 0 FileHint 7 → 6
+  in the tables: file 5 Refs 1 → 0
+  in the tables: file 6 Refs 1 → 0
+  in the tables: store 0 HANDLE_HIGH 6 → 5
+  in the tables: handle 5 FLAGS 1024 → 0, OWNER 7 → 0
   no Linux has checked this: `world.kernel.useFile`
 
 close the end of a pipe that somebody waits for
@@ -147,10 +166,16 @@ close the end of a pipe that somebody waits for
   wakes child 1 and Worker 2
   root fd 1 is gone
   pipe 0: writers 1 → 0, waits to read child 1 → none
+  in the tables: system 0 FileHint 6 → 5
+  in the tables: file 5 Refs 1 → 0
 
 close the last of a file whose name is only on the disk
   fd_close → 0
   root fd 0 is gone
+  in the tables: system 0 FileHint 5 → 4
+  in the tables: file 4 Refs 1 → 0
+  in the tables: store 0 HANDLE_HIGH 6 → 5
+  in the tables: handle 5 FLAGS 1024 → 0, OWNER 5 → 0
   with a disk:
     + to save: what has no name none → itself, cut at page 0,
   no Linux has checked this: `world.files`
@@ -161,18 +186,24 @@ copy a file onto the end of a pipe that somebody waits for
   root fd 1: pipe 0 → none, for writing → reading, file none → /etc
   root fd 2: file /etc → none, for reading → none, same as none → root fd 1
   pipe 0: writers 1 → 0, waits to read child 1 → none
+  in the tables: system 0 FileHint 7 → 5
+  in the tables: file 5 Refs 1 → 0
 
 copy a file onto the end of a pipe, for this program only
   fd_dup → 1
   root fd 1: pipe 0 → none, for writing → reading, file none → /etc, now closes at exec
   root fd 2: file /etc → none, for reading → none, same as none → root fd 1
   pipe 0: writers 1 → 0
+  in the tables: system 0 FileHint 7 → 5
+  in the tables: file 5 Refs 1 → 0
 
 copy one end of a pipe onto the other
   fd_dup → 0
   root fd 0: for reading → writing
   root fd 1: pipe 0 → none, for writing → none, same as none → root fd 0
   pipe 0: readers 1 → 0
+  in the tables: system 0 FileHint 6 → 4
+  in the tables: file 4 Refs 1 → 0
 
 move a file to the last end of a pipe
   fd_renumber → 0
@@ -180,22 +211,34 @@ move a file to the last end of a pipe
   root fd 1: pipe 0 → none, for writing → reading, file none → /etc
   root fd 2 is gone
   pipe 0: writers 1 → 0, waits to read child 1 → none
+  in the tables: system 0 FileHint 7 → 5
+  in the tables: file 5 Refs 1 → 0
 
 begin a program that a pipe is closed for
   wakes child 1 and Worker 2
   root: executed none → 1
   root fd 1 is gone
   pipe 0: writers 1 → 0, waits to read child 1 → none
+  in the tables: system 0 FileHint 6 → 5
+  in the tables: file 5 Refs 1 → 0
   no Linux has checked this: `world.kernel.prepareExec`
 
 close a file while somebody has a lock
   fd_close → 0
   root fd 0 is gone
+  in the tables: system 0 FileHint 6 → 5
+  in the tables: file 5 Refs 1 → 0
+  in the tables: store 0 HANDLE_HIGH 7 → 6
+  in the tables: handle 6 FLAGS 1024 → 0, OWNER 6 → 0
   no Linux has checked this: `world.by`
 
 copy a file onto another while somebody has a lock
   fd_dup → 1
   root fd 1: file /etc → none, for reading → none, same as none → root fd 0
+  in the tables: system 0 FileHint 7 → 6
+  in the tables: file 6 Refs 1 → 0
+  in the tables: store 0 HANDLE_HIGH 8 → 7
+  in the tables: handle 7 FLAGS 1024 → 0, OWNER 7 → 0
   no Linux has checked this: `world.by`
 
 read a file in a thread while somebody has a lock
@@ -226,6 +269,9 @@ another umask
   root: umask 022 → 027
   /open/fresh is new: file, mode 0640, owner 0:0, names 1, size 0, holds nothing, contents changed now, read now, written now, changed now, a new number, place 11
   root fd 0 is new: file /open/fresh, opened as /open/fresh, for reading and writing
+  in the tables: system 0 FileHint 4 → 5
+  in the tables: store 0 NEXT_FILE 85 → 86
+  in the tables: handle 5 FLAGS 0 → 1057
   may stop with: root: umask 022 → 027
   with a disk:
     + to save: /open/fresh none → itself, cut at page 0, and its name

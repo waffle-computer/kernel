@@ -19,6 +19,7 @@ write a system's file behind its first pages when all others have theirs
   /open/d/file: size 0 → 28772, holds nothing → 28772 bytes #ea2d120d, contents changed then → now, written then → now, changed then → now
   volume 1: pages 0 → 3
   root fd 0: at 28572 → 28772
+  in the tables: inode 86 SIZE 1 0 → 1088166144
   no Linux has checked this: `world.root.make`
 
 write a system's file when all others have theirs and not all is saved
@@ -37,6 +38,10 @@ empty a system's file
   /open/d/file: size 28772 → 0, holds 28772 bytes #ea2d120d → nothing, contents changed then → now, written then → now, changed then → now
   volume 1: pages 3 → 0
   root fd 1 is new: file /open/d/file, opened as /open/d/file, for reading and writing
+  in the tables: system 0 FileHint 5 → 6
+  in the tables: process 0 FdHigh 1 → 2
+  in the tables: handle 6 FLAGS 0 → 1064
+  in the tables: bytes of page 15 Bytes 16 → 0
   no Linux has checked this: `world.root.make`
 
 remove a system's file
@@ -44,19 +49,28 @@ remove a system's file
   /open/d: entries 1 → 0, written then → now, changed then → now
   /open/d/file is gone
   volume 1: pages 3 → 0
+  the system: last change none → now + 1 ns
+  in the tables: inode 86 NLINK 1 → 0, SIZE 1 1088166144 → 0, MTIME 908722176 → -620772799, MTIME 1 395812094 → 396044924, CTIME 908722176 → -620772799, CTIME 1 395812094 → 396044924, FIRST 908722176 → -620772799, LAST 395812094 → 396044924, COUNT 1 → 0, COOKIE 4 14 → 0, INDIRECT 15 → 0
+  in the tables: name 142 PARENT 85 → 0
+  in the tables: bytes of page 15 Bytes 16 → 0
   no Linux has checked this: `world.root.make`
 
 empty a system's file whose pages only the disk has
   path_open_mode → 0, 1
   /open/d/file: size 8192 → 0, holds 8192 × 0 and pages 0 1 on the disk → nothing, contents changed then → now, written then → now, changed then → now
   volume 1: pages 2 → 0
+  the disk: pages without a place none → 2
   root fd 1 is new: file /open/d/file, opened as /open/d/file, for reading and writing
+  in the tables: system 0 FileHint 5 → 6
+  in the tables: process 0 FdHigh 1 → 2
+  in the tables: handle 6 FLAGS 0 → 1064
   no Linux has checked this: `world.root.make`
 
 write over pages of a system's file that only the disk has
   fd_write → 0, 8192
   /open/d/file: holds 8192 × 0 and pages 0 1 on the disk → 8192 bytes #dbf549c5, contents changed then → now, written then → now, changed then → now
   root fd 0: at none → 8192
+  the disk: pages without a place none → 2
   no Linux has checked this: `world.root.make`
 
 read system's files and let them go beside a budget that is nearly full
@@ -69,11 +83,17 @@ read system's files and let them go beside a budget that is nearly full
   fd_pwrite → 0, 4196
   fd_pread → 0, 4196, 4196 bytes #c7671711
   answers 0,0,51,0,51,0
-  /open/d/file: size 0 → 4196, holds nothing → 4196 bytes #c7671711, contents changed then → now, written then → now, changed then → now
-  /open/e/file: size 0 → 4096, holds nothing → 4096 bytes #a77ac3c5, contents changed then → now, written then → now, changed then → now
+  /open/d/file: size 0 → 4196, holds nothing → 4196 bytes #c7671711, contents changed then → now + 3 ns, written then → now + 3 ns, changed then → now + 3 ns
+  /open/e/file: size 0 → 4096, holds nothing → 4096 bytes #a77ac3c5, contents changed then → now + 1 ns, written then → now + 1 ns, changed then → now + 1 ns
   volume 0: pages 0 → 1
   volume 1: pages 0 → 2
   volume 2: pages 0 → 1
   root fd 1: at none → 4096
   root fd 2 is new: file /open/d/file, opened as /open/d/file, for reading and writing
+  in the tables: system 0 FileHint 6 → 7
+  in the tables: process 0 FdHigh 2 → 3
+  in the tables: handle 7 FLAGS 0 → 1064
+  with a disk:
+    + in the tables: page 14 USED 0 → 1
+    + in the tables: page 15 USED 0 → 1
   no Linux has checked this: `world.root.make`

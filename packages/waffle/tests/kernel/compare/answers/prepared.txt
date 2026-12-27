@@ -1,0 +1,1190 @@
+# What there is before each call: a digest for a run as it is, with threads and with a disk. Written like the answers.
+look at a file, as Preview 1 has it: #1aa2eba5 #1aa2eba5 #b67bb6e7
+look at a link, as Preview 1 has it: #1aa2eba5 #1aa2eba5 #b67bb6e7
+look at nothing, as Preview 1 has it: #1aa2eba5 #1aa2eba5 #b67bb6e7
+look at an open file: #480ac29e #480ac29e #ddba0157
+look at an open file, as Preview 1 has it: #480ac29e #480ac29e #ddba0157
+look at an open file of one byte and one page: #d6c496ea #d6c496ea #0082e5b3
+look at an open file in a thread: #024ac085 #024ac085 #3dfe6502
+look at an open file that has no name any more: #177a3344 #177a3344 #d3a7535c
+look at an open pipe after a file: #393bbf11 #393bbf11 #8037c157
+look at an open directory: #0e8a23cf #0e8a23cf #991d31e6
+look at an open device: #065d450c #065d450c #6a39682b
+look at an open link: #24e428da #24e428da #f36efef7
+look at an open file in memory: #24890d65 #24890d65 #a3b999dc
+look at a pipe of somebody else: #c9994289 #c9994289 #973b7b62
+look at a file that is not open: #1aa2eba5 #1aa2eba5 #b67bb6e7
+look at an open file with too little room: #6be9996d #6be9996d #2868a8f4
+look at an open file with no room: #6be9996d #6be9996d #2868a8f4
+change a mode: #1aa2eba5 #1aa2eba5 #b67bb6e7
+change a mode, with more bits than there are: #1aa2eba5 #1aa2eba5 #b67bb6e7
+change a mode to what it was: #1aa2eba5 #1aa2eba5 #b67bb6e7
+change the mode of a directory: #1aa2eba5 #1aa2eba5 #b67bb6e7
+change who may write a directory: #1aa2eba5 #1aa2eba5 #b67bb6e7
+change the mode of what a link names: #1aa2eba5 #1aa2eba5 #b67bb6e7
+change the mode of somebody else's file: #1aa2eba5 #1aa2eba5 #b67bb6e7
+change the mode of nothing: #1aa2eba5 #1aa2eba5 #b67bb6e7
+change the mode of a file in memory: #24890d65 #24890d65 #a3b999dc
+change a mode that somebody watches: #94576aa4 #94576aa4 #d7d6cd53
+change the mode of an open file: #5e7b85eb #5e7b85eb #4c1f69d7
+change the mode of an open directory: #fb41bd5d #fb41bd5d #f0ffe6f0
+change the mode of somebody else's open file: #21366c41 #21366c41 #375d3043
+change the mode of a name that is open: #2e11c2e6 #2e11c2e6 #6fe65a1d
+change the mode of a pipe: #5a6cdcdf #5a6cdcdf #b24dcf66
+change the mode of what is not open: #1aa2eba5 #1aa2eba5 #b67bb6e7
+set both times: #1aa2eba5 #1aa2eba5 #b67bb6e7
+set both times to now: #1aa2eba5 #1aa2eba5 #b67bb6e7
+set one time, and the other to now: #1aa2eba5 #1aa2eba5 #b67bb6e7
+set only when it was read: #1aa2eba5 #1aa2eba5 #b67bb6e7
+set only when it was written, to now: #1aa2eba5 #1aa2eba5 #b67bb6e7
+set no time: #1aa2eba5 #1aa2eba5 #b67bb6e7
+set the times of a link: #1aa2eba5 #1aa2eba5 #b67bb6e7
+set the times of what a link names: #1aa2eba5 #1aa2eba5 #b67bb6e7
+set the times of a directory: #1aa2eba5 #1aa2eba5 #b67bb6e7
+set the times of somebody else's file: #1aa2eba5 #1aa2eba5 #b67bb6e7
+set the times of somebody else's file to now: #1aa2eba5 #1aa2eba5 #b67bb6e7
+set the times of a file that the caller may not write: #1aa2eba5 #1aa2eba5 #b67bb6e7
+set the times of nothing: #1aa2eba5 #1aa2eba5 #b67bb6e7
+set the times of a file that somebody watches: #94576aa4 #94576aa4 #d7d6cd53
+set the times of an open file: #480ac29e #480ac29e #ddba0157
+set the times of an open file to now: #06924db6 #06924db6 #796c15f0
+set a read time to what is given and to now: #1aa2eba5 #1aa2eba5 #b67bb6e7
+set a change time to what is given and to now: #1aa2eba5 #1aa2eba5 #b67bb6e7
+set times in a way that nobody knows: #1aa2eba5 #1aa2eba5 #b67bb6e7
+set the times of nothing to what is given and to now: #1aa2eba5 #1aa2eba5 #b67bb6e7
+set the times of a pipe: #5a6cdcdf #5a6cdcdf #b24dcf66
+set the times of what is not open: #1aa2eba5 #1aa2eba5 #b67bb6e7
+ask whether a file is there: #1aa2eba5 #1aa2eba5 #b67bb6e7
+ask whether nothing is there: #1aa2eba5 #1aa2eba5 #b67bb6e7
+ask whether a link is there: #1aa2eba5 #1aa2eba5 #b67bb6e7
+ask to read a file: #1aa2eba5 #1aa2eba5 #b67bb6e7
+ask to run a file: #1aa2eba5 #1aa2eba5 #b67bb6e7
+ask to run a program: #1aa2eba5 #1aa2eba5 #b67bb6e7
+ask to run a program that is somebody else's: #82d9b59d #82d9b59d #4a00f999
+ask to search a directory: #1aa2eba5 #1aa2eba5 #b67bb6e7
+go to a place: #480ac29e #480ac29e #ddba0157
+go on from a place: #3bf8c392 #3bf8c392 #92103fda
+go behind the end: #480ac29e #480ac29e #ddba0157
+go before the start: #480ac29e #480ac29e #ddba0157
+go further than any file: #480ac29e #480ac29e #ddba0157
+go to a place from nowhere: #480ac29e #480ac29e #ddba0157
+go to a place in a file that two descriptors have: #debab5c2 #debab5c2 #c4235bb3
+go to a place in a thread: #024ac085 #024ac085 #3dfe6502
+go to a place in a directory: #0e8a23cf #0e8a23cf #991d31e6
+go to a place in a device: #065d450c #065d450c #6a39682b
+go to a place in a pipe: #5a6cdcdf #5a6cdcdf #b24dcf66
+go to a place in what is not open: #1aa2eba5 #1aa2eba5 #b67bb6e7
+tell the place: #de52d6c4 #de52d6c4 #60de3736
+tell the place in a pipe: #5a6cdcdf #5a6cdcdf #b24dcf66
+read at a place: #d947d350 #d947d350 #d53a950b
+read much at a place: #55cbbe49 #55cbbe49 #ed6e5ef4
+read at a place in a thread: #11a754ff #11a754ff #38c4c65d
+read at a place behind the end: #48953497 #48953497 #52777aa7
+read at a place before the start: #48953497 #48953497 #52777aa7
+read at a place in a directory: #0e8a23cf #0e8a23cf #991d31e6
+read at a place in a device: #065d450c #065d450c #6a39682b
+read at a place in a pipe: #5a6cdcdf #5a6cdcdf #b24dcf66
+read at a place in what is not open for that: #c1f40b25 #c1f40b25 #6223f179
+write at a place: #d947d350 #d947d350 #d53a950b
+write at a place behind the end: #48953497 #48953497 #52777aa7
+write at a place in a file that is written at its end: #60f39ef1 #60f39ef1 #2188e971
+write at a place in a pipe: #5a6cdcdf #5a6cdcdf #b24dcf66
+write at a place in a device: #bb34a738 #bb34a738 #11924b17
+cut a file: #d947d350 #d947d350 #d53a950b
+cut a file to nothing: #d947d350 #d947d350 #d53a950b
+make a file longer: #a159d464 #a159d464 #e041427d
+make a file longer within its last page: #df6da783 #df6da783 #dde888e3
+leave a file as long as it is: #a159d464 #a159d464 #e041427d
+cut a file that is longer than one step: #b5666e0a #b5666e0a #1be1b3d5
+cut a file in several steps: #85188f24 #85188f24 #acf512f0
+cut a file by its name in several steps: #fecf3996 #fecf3996 #5e1c05c1
+make a file too long: #f1152ff3 #f1152ff3 #68c7c37f
+give a file less than nothing: #f1152ff3 #f1152ff3 #68c7c37f
+cut a file that is open to be read: #6be9996d #6be9996d #2868a8f4
+cut a directory: #fb41bd5d #fb41bd5d #f0ffe6f0
+cut a pipe: #5a6cdcdf #5a6cdcdf #b24dcf66
+cut a file in memory: #3056357b #3056357b #bb7ba3fa
+cut a file by its name that somebody watches: #94576aa4 #94576aa4 #d7d6cd53
+cut a file by its name: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a file longer by its name: #1aa2eba5 #1aa2eba5 #b67bb6e7
+cut a file by a name that is a directory: #1aa2eba5 #1aa2eba5 #b67bb6e7
+cut a file by a name that is a device: #1aa2eba5 #1aa2eba5 #b67bb6e7
+cut a file by its name that the caller may not write: #1aa2eba5 #1aa2eba5 #b67bb6e7
+cut nothing by its name: #1aa2eba5 #1aa2eba5 #b67bb6e7
+give a file less than nothing by its name: #1aa2eba5 #1aa2eba5 #b67bb6e7
+cut a program by its name: #1aa2eba5 #1aa2eba5 #b67bb6e7
+cut a program by its name, but not its start: #1aa2eba5 #1aa2eba5 #b67bb6e7
+list a directory: #0e8a23cf #0e8a23cf #991d31e6
+list the root: #79b91e22 #79b91e22 #2a6c08d5
+list an empty directory: #578c746a #578c746a #2ac155e6
+list a directory in pieces: #0e8a23cf #0e8a23cf #991d31e6
+list a directory where a name goes: #e27d069d #e27d069d #4c9fb010
+list a directory where the last name that came goes, and the one behind it: #b0a57b9b #b0a57b9b #cecc6c35
+list names of every length: #e6d3fd1b #e6d3fd1b #07aaa7a1
+list a directory with a FIFO: #ced34f47 #ced34f47 #eb500405
+list files that are saved: #74482282 #74482282 #6796d0d1
+list a directory with no room: #0e8a23cf #0e8a23cf #991d31e6
+list a directory with many names: #06c5ed20 #06c5ed20 #5de2112e
+list a directory with many names into little: #06c5ed20 #06c5ed20 #5de2112e
+list a directory from behind its end: #0e8a23cf #0e8a23cf #991d31e6
+list a file: #6be9996d #6be9996d #2868a8f4
+list what is not open: #1aa2eba5 #1aa2eba5 #b67bb6e7
+read a link: #1aa2eba5 #1aa2eba5 #b67bb6e7
+read a link that is not there into a place outside the memory: #1aa2eba5 #1aa2eba5 #b67bb6e7
+read a long link: #ed551416 #ed551416 #69b0d104
+read the start of a link: #1aa2eba5 #1aa2eba5 #b67bb6e7
+read nothing of a link: #1aa2eba5 #1aa2eba5 #b67bb6e7
+read a file as a link: #1aa2eba5 #1aa2eba5 #b67bb6e7
+read no link: #1aa2eba5 #1aa2eba5 #b67bb6e7
+save a file: #48953497 #48953497 #52777aa7
+save the bytes of a file: #48953497 #48953497 #52777aa7
+save everything: #48953497 #48953497 #52777aa7
+save a directory: #10472d27 #10472d27 #40aa14cf
+save a file on a page without storage: #48953497 #48953497 #16a4bf5b
+save a file on a page without storage when the disk Worker is gone: #4083d295 #4083d295 #8a9813df
+save a file when nothing has changed: #dfdf998e #dfdf998e #28f8d75e
+save a file when another tab may still take back what was saved: #6be9996d #6be9996d #10a83db7
+save a file while nobody knows whether the site was cleared: #881f0a34 #881f0a34 #cbe72db8
+save everything while nobody knows whether the site was cleared: #4118fd7b #4118fd7b #2821e5c2
+save a file when the disk Worker has looked into an earlier doubt only: #d88b469c #d88b469c #66f7c2bb
+save a file when the disk Worker has looked into every doubt: #6926940a #6926940a #1660c00f
+save a file while the disk is at it: #4a437a92 #4a437a92 #6490bb6f
+save a file after that went wrong: #6a7f9a4b #6a7f9a4b #a2769e19
+save a file when the disk is gone: #11c2af7a #11c2af7a #aa2030d9
+save a pipe: #5a6cdcdf #5a6cdcdf #b24dcf66
+save what is not open: #1aa2eba5 #1aa2eba5 #b67bb6e7
+close after a list: #2d695978 #2d695978 #6470f977
+tell a Worker to stop that has a program: #c74dacad #c74dacad #4f0a555e
+bury a Worker that nobody has told to stop: #c74dacad #c74dacad #4f0a555e
+bury a Worker that was told to stop: #5e5c664a #5e5c664a #afe7b653
+tell a Worker to stop whose program goes on with another: #c2feef46 #c2feef46 #3a4337c5
+bury a Worker whose program goes on with another: #c2feef46 #c2feef46 #3a4337c5
+tell a Worker to stop whose program is in a call with two files: #809ab46b #809ab46b #c522b8a5
+bury a Worker whose program was in a call with two files: #771d6f18 #771d6f18 #3b8dc586
+bury the Worker of a first thread, while another thread runs on: #5a087862 #5a087862 #a3a34894
+bury a Worker that was closing files: #58a30ac3 #58a30ac3 #ca291ff8
+bury a Worker that had files and pages for itself: #e3c1519e #e3c1519e #54fd9330
+give the number of a Worker to a new one: #c74dacad #c74dacad #4f0a555e
+say that the disk Worker is gone: #3f622663 #3f622663 #0ca1fd3d
+ask of one that closes at exec: #8c6408b2 #8c6408b2 #fd619d6d
+ask of one that stays open at exec: #45b701d7 #45b701d7 #246c51ce
+ask of one that is not open: #1aa2eba5 #1aa2eba5 #b67bb6e7
+close one at exec: #f1987a47 #f1987a47 #83818e97
+keep one open at exec: #8c6408b2 #8c6408b2 #fd619d6d
+close one at exec that is not open: #1aa2eba5 #1aa2eba5 #b67bb6e7
+close the root of the host at exec: #029ad133 #029ad133 #60b60fda
+flags of a file: #f8180ff5 #f8180ff5 #4e5e1025
+flags of a file that is only read: #4acc50cf #4acc50cf #262f2c02
+flags of a file in a program with threads: #57e4df85
+flags of a directory: #45b701d7 #45b701d7 #246c51ce
+flags of the current directory: #1aa2eba5 #1aa2eba5 #b67bb6e7
+flags of a link that is only a name: #24e428da #24e428da #f36efef7
+flags of both ends of a pipe: #19e75e9b #19e75e9b #bbb757da
+flags of one that is not open: #1aa2eba5 #1aa2eba5 #b67bb6e7
+flags with a wrong pointer: #45b701d7 #45b701d7 #246c51ce
+write at the end from now on: #894dd957 #894dd957 #60ed2f25
+write where the position is from now on: #f8180ff5 #f8180ff5 #4e5e1025
+a pipe that never waits: #5a6cdcdf #5a6cdcdf #b24dcf66
+a file that saves each write still does with other flags: #d8ddaf6d #d8ddaf6d #28dcdb1a
+flags that there are not: #5a6cdcdf #5a6cdcdf #b24dcf66
+set flags of one that is not open: #1aa2eba5 #1aa2eba5 #b67bb6e7
+move one to the number of another: #e66752b0 #e66752b0 #e956255f
+move one to another of the same file: #f1987a47 #f1987a47 #83818e97
+move one to where the last of an unlinked file is: #09e0592c #09e0592c #552f4792
+move one to its own number: #8c6408b2 #8c6408b2 #fd619d6d
+move one to a number that is not open: #45b701d7 #45b701d7 #246c51ce
+move one that is not open: #f3488829 #f3488829 #dfcd1394
+let go of the two files of a call: #9132c1ba #9132c1ba #859e4c3a
+close the end of a pipe that somebody waits for: #86541562 #86541562 #9b9f9743
+close the last of a file whose name is only on the disk: #892f828e #892f828e #cc1d0bd9
+copy a file onto the end of a pipe that somebody waits for: #b1c99064 #b1c99064 #02ba2b6c
+copy a file onto the end of a pipe, for this program only: #c9b5d67a #c9b5d67a #74301ad9
+copy one end of a pipe onto the other: #c3d0acfe #c3d0acfe #e8b33283
+move a file to the last end of a pipe: #b1c99064 #b1c99064 #02ba2b6c
+begin a program that a pipe is closed for: #086170ea #086170ea #cc10ac19
+close a file while somebody has a lock: #0cb601bd #0cb601bd #16747f59
+copy a file onto another while somebody has a lock: #7d48a928 #7d48a928 #1fab7bb7
+read a file in a thread while somebody has a lock: #981163bb
+copy one that is not open: #1aa2eba5 #1aa2eba5 #b67bb6e7
+copy one to where no number is: #45b701d7 #45b701d7 #246c51ce
+copy one onto itself: #45b701d7 #45b701d7 #246c51ce
+copy one when no number is free: #9aa89b37 #9aa89b37 #1059bb13
+another umask: #1aa2eba5 #1aa2eba5 #b67bb6e7
+a umask with other bits: #1aa2eba5 #1aa2eba5 #b67bb6e7
+the umask of a thread: #68465b52 #68465b52 #9e3737aa
+a umask with a wrong pointer: #1aa2eba5 #1aa2eba5 #b67bb6e7
+say how a file will be read: #4acc50cf #4acc50cf #262f2c02
+say how a directory will be read: #45b701d7 #45b701d7 #246c51ce
+say how one will be read that is not open: #1aa2eba5 #1aa2eba5 #b67bb6e7
+what the host has opened: #029ad133 #029ad133 #60b60fda
+the name of what the host has opened: #029ad133 #029ad133 #60b60fda
+what the program itself has opened is not the host's: #52c85c56 #52c85c56 #cc7dc9d5
+what the host has opened, with a wrong pointer: #029ad133 #029ad133 #60b60fda
+look at a directory whose files are elsewhere: #aa72fb4c #aa72fb4c #f82c633e
+open a file that is elsewhere, through a link: #aa72fb4c #aa72fb4c #f82c633e
+make a file elsewhere: #aa72fb4c #aa72fb4c #f82c633e
+open from the working directory, which is elsewhere: #73a28002 #73a28002 #a51b3794
+open from an open directory that is elsewhere: #73a28002 #73a28002 #a51b3794
+look at the directory of a process, which is elsewhere: #73a28002 #73a28002 #a51b3794
+read the link to a directory that is elsewhere: #73a28002 #73a28002 #a51b3794
+open below the link to an open directory that is elsewhere: #73a28002 #73a28002 #a51b3794
+read the link to an open file that is elsewhere: #73a28002 #73a28002 #a51b3794
+look at an open file that is elsewhere: #73a28002 #73a28002 #a51b3794
+ask for the flags of an open file that is elsewhere: #73a28002 #73a28002 #a51b3794
+read a file that is elsewhere: #73a28002 #73a28002 #a51b3794
+read at a place in a file that is elsewhere: #73a28002 #73a28002 #a51b3794
+read a long piece of a file that is elsewhere: #73a28002 #73a28002 #a51b3794
+read a file that is elsewhere into two pieces: #73a28002 #73a28002 #a51b3794
+write a file that is elsewhere: #26b14b0c #26b14b0c #7dbacdf0
+write at a place in a file that is elsewhere: #26b14b0c #26b14b0c #7dbacdf0
+let a file that is elsewhere append: #26b14b0c #26b14b0c #7dbacdf0
+never wait for a file that is elsewhere: #73a28002 #73a28002 #a51b3794
+lock a file that is elsewhere: #26b14b0c #26b14b0c #7dbacdf0
+lock a part of a file that is elsewhere: #73a28002 #73a28002 #a51b3794
+make an open file that is elsewhere longer: #26b14b0c #26b14b0c #7dbacdf0
+make a file that is elsewhere longer: #aa72fb4c #aa72fb4c #f82c633e
+ask a file that is elsewhere how much there is to read: #73a28002 #73a28002 #a51b3794
+move in a file that is elsewhere: #73a28002 #73a28002 #a51b3794
+list a directory that is elsewhere: #73a28002 #73a28002 #a51b3794
+work in an open directory that is elsewhere: #73a28002 #73a28002 #a51b3794
+ask for the working directory, which is elsewhere: #73a28002 #73a28002 #a51b3794
+cut a file that is elsewhere: #26b14b0c #26b14b0c #7dbacdf0
+cut a file that is elsewhere and open to read: #73a28002 #73a28002 #a51b3794
+ask for the room where a file is elsewhere: #73a28002 #73a28002 #a51b3794
+take a file that is elsewhere for a terminal: #73a28002 #73a28002 #a51b3794
+poll a file that is elsewhere, to read: #73a28002 #73a28002 #a51b3794
+poll a file that is elsewhere, to write: #73a28002 #73a28002 #a51b3794
+save a file that is elsewhere: #73a28002 #73a28002 #a51b3794
+give a file that is elsewhere other times: #73a28002 #73a28002 #a51b3794
+give a file that is elsewhere another mode: #73a28002 #73a28002 #a51b3794
+watch a file that is elsewhere: #d27f1426 #d27f1426 #3245da5a
+watch a file that is elsewhere no more: #d27f1426 #d27f1426 #3245da5a
+read nothing from a file that is elsewhere: #73a28002 #73a28002 #a51b3794
+write a file that is elsewhere and open to read: #73a28002 #73a28002 #a51b3794
+write a long piece to a file that is elsewhere and open to read: #73a28002 #73a28002 #a51b3794
+write at a place in a file that is elsewhere and open to read: #73a28002 #73a28002 #a51b3794
+say how a file that is elsewhere will be read: #73a28002 #73a28002 #a51b3794
+have a file that is elsewhere twice: #73a28002 #73a28002 #a51b3794
+fork with a file that is elsewhere: #73a28002 #73a28002 #a51b3794
+leave a directory that is elsewhere: #73a28002 #73a28002 #a51b3794
+close a file that is elsewhere: #73a28002 #73a28002 #a51b3794
+put a copy of a file that is elsewhere in its place: #0b60bc7e #0b60bc7e #03eeaadb
+end in a directory that is elsewhere, with a file open there: #296d35d2 #296d35d2 #8479a74c
+open a file: #1aa2eba5 #1aa2eba5 #b67bb6e7
+open a file for writing, through links: #1aa2eba5 #1aa2eba5 #b67bb6e7
+open a file that is not for everybody: #1aa2eba5 #1aa2eba5 #b67bb6e7
+open what is not there: #1aa2eba5 #1aa2eba5 #b67bb6e7
+open a loop of links: #1aa2eba5 #1aa2eba5 #b67bb6e7
+open a link and not its file: #1aa2eba5 #1aa2eba5 #b67bb6e7
+open a directory: #1aa2eba5 #1aa2eba5 #b67bb6e7
+open a file as a directory: #1aa2eba5 #1aa2eba5 #b67bb6e7
+open below a directory: #0e8a23cf #0e8a23cf #991d31e6
+open below a file: #4acc50cf #4acc50cf #262f2c02
+open a device: #1aa2eba5 #1aa2eba5 #b67bb6e7
+open a program of the image: #1aa2eba5 #1aa2eba5 #b67bb6e7
+open a program of the image to change it: #1aa2eba5 #1aa2eba5 #b67bb6e7
+open a program of the image and empty it: #1aa2eba5 #1aa2eba5 #b67bb6e7
+read a program of the image: #19e30b99 #19e30b99 #d88c3bf8
+read the end of a program of the image at a place: #19e30b99 #19e30b99 #d88c3bf8
+open a path outside of the memory: #1aa2eba5 #1aa2eba5 #b67bb6e7
+open with no room for the descriptor: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a file: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a file through a link: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a file where only its owner may: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a file where nobody may look: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a file with a long name: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a file that is there: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a file where one was before: #031bb03b #031bb03b #eebecd9c
+empty a file: #1aa2eba5 #1aa2eba5 #b67bb6e7
+empty a file of which the disk has some pages: #0200ae52 #0200ae52 #c29764f8
+empty a file whose pages only the disk has: #93c9b780 #93c9b780 #75c14197
+empty a file in memory whose pages only the disk has: #6cc7a0de #6cc7a0de #556b067d
+empty a file in memory with a page of the map: #c1fa8935 #c1fa8935 #bf815442
+look at a file: #1aa2eba5 #1aa2eba5 #b67bb6e7
+look at a file in vain: #1aa2eba5 #1aa2eba5 #b67bb6e7
+look at a link: #1aa2eba5 #1aa2eba5 #b67bb6e7
+look with little room: #1aa2eba5 #1aa2eba5 #b67bb6e7
+dup: #45b701d7 #45b701d7 #246c51ce
+dup to a number or above: #45b701d7 #45b701d7 #246c51ce
+dup what is not open: #1aa2eba5 #1aa2eba5 #b67bb6e7
+dup to a number that is too high: #45b701d7 #45b701d7 #246c51ce
+dup onto one that is open elsewhere: #d71cfd70 #d71cfd70 #65384d55
+dup onto the last of an unlinked file: #138b9872 #138b9872 #ca1e3c77
+close one of two: #f1987a47 #f1987a47 #83818e97
+close the last: #6be9996d #6be9996d #2868a8f4
+close the last of an unlinked file: #a15d54e6 #a15d54e6 #7801ee05
+open a file that somebody watches: #ff03ea30 #ff03ea30 #48e6d9b0
+make a file where somebody watches: #ff03ea30 #ff03ea30 #48e6d9b0
+close the last of a file that somebody watches: #08d2604b #08d2604b #412ee63f
+copy a file onto the last of another that somebody watches: #c6771974 #c6771974 #0ab61f8d
+close the end of a pipe: #5a6cdcdf #5a6cdcdf #b24dcf66
+close what is not open: #1aa2eba5 #1aa2eba5 #b67bb6e7
+read a file: #4acc50cf #4acc50cf #262f2c02
+read a file into several pieces: #480ac29e #480ac29e #ddba0157
+read a file that another process has too: #84f1377c #84f1377c #ff69d4b9
+read a directory: #45b701d7 #45b701d7 #246c51ce
+read into what is not there: #4acc50cf #4acc50cf #262f2c02
+read without a place for the count: #4acc50cf #4acc50cf #262f2c02
+write a file: #8582df70 #8582df70 #22b9838a
+write behind the first pages of a file in memory: #1de1188f #1de1188f #d993343d
+write a file in memory when the cache gets full: #6189e099 #6189e099 #8150de63
+write a file in memory when the maps of such files take half of the cache: #dd752445 #dd752445 #704ade75
+write a file when it may take no more pages: #85f18d57 #85f18d57 #a9e4d5e5
+write over pages that only the disk has: #93c9b780 #93c9b780 #75c14197
+write over pages of a file in memory that only the disk has: #6cc7a0de #6cc7a0de #556b067d
+write a file when nearly all pages are in use, but the disk has just saved everything: #5ba88c69 #5ba88c69 #bf6ac0f0
+write a file that the page made for a program: #fed22738 #fed22738 #97a0805a
+write into a page that the disk Worker is at: #889455fc #889455fc #9bfe390e
+write far behind the end of a file whose last page the disk Worker is at: #e8454853 #e8454853 #e92b8d13
+write a file when the disk is full: #d46b704a #d46b704a #7d26922b
+write a new file when all files have the pages that they may: #88d7ed6c #88d7ed6c #96cb6946
+write a new file in memory when all files have the pages that they may: #e755ff86 #e755ff86 #95086e45
+write the last page that all files may have: #88d7ed6c #88d7ed6c #adb11720
+write a new file when all files have their pages and not all is saved: #69ae74e2 #69ae74e2 #7b8ae5c0
+write a new file when all files have their pages and something is being saved: #82ad717f #82ad717f #fe4b2164
+write over a page when all files have the pages that they may: #7dc8ba57 #7dc8ba57 #04def4f5
+write a file far behind its end when all files may have one page more: #55a26d4d #55a26d4d #bf6300c5
+write a file that somebody watches: #7d68832b #7d68832b #167db178
+write a file that is only read: #6be9996d #6be9996d #2868a8f4
+work in a directory: #1aa2eba5 #1aa2eba5 #b67bb6e7
+work in a directory through a link: #1aa2eba5 #1aa2eba5 #b67bb6e7
+work further down: #c13fb569 #c13fb569 #a0382784
+work further up: #51b23800 #51b23800 #d46cef8d
+work where one works already: #51b23800 #51b23800 #d46cef8d
+work in the root: #51b23800 #51b23800 #d46cef8d
+work with a long path: #1aa2eba5 #1aa2eba5 #b67bb6e7
+work somewhere else than a child: #d172dad5 #d172dad5 #0118d213
+work in a directory, all threads: #68465b52 #68465b52 #9e3737aa
+work in a file: #1aa2eba5 #1aa2eba5 #b67bb6e7
+work in nothing: #1aa2eba5 #1aa2eba5 #b67bb6e7
+work without a name: #1aa2eba5 #1aa2eba5 #b67bb6e7
+work in a loop of links: #1aa2eba5 #1aa2eba5 #b67bb6e7
+work where one may only search: #920a3a51 #920a3a51 #9b897422
+work where one may not search: #73595e32 #73595e32 #ab99dc9f
+work in memory: #cef02fc3 #cef02fc3 #d99bd848
+work no longer where nothing is: #0ac11bd0 #0ac11bd0 #c82e7b2a
+work on where nothing is: #5e6820fb #5e6820fb #51e3440c
+work in an open directory: #52e19022 #52e19022 #1f1a592b
+work in a directory of which only the name is open: #b5bba362 #b5bba362 #566232df
+work in an open directory that one may not search: #a492d4f1 #a492d4f1 #f53e76a9
+work in an open file: #6be9996d #6be9996d #2868a8f4
+work in a pipe: #5a6cdcdf #5a6cdcdf #b24dcf66
+work in what is not open: #1aa2eba5 #1aa2eba5 #b67bb6e7
+give a process to a Worker that has nothing to do: #7aeaa0ac #7aeaa0ac #8dbc5695
+give a process to nobody: #36c41dcb #36c41dcb #0ab2d2ab
+put a process into the queue: #36c41dcb #36c41dcb #0ab2d2ab
+give away a process with data in several blocks: #36c41dcb #36c41dcb #0ab2d2ab
+give away a process that needs a copy of any function: #0d41d601 #0d41d601 #a196a9f8
+give away a process to somebody who has its memory: #3ce8ed9f #3ce8ed9f #c588b2cc
+give away a process whose memory nobody else has: #69850da2 #69850da2 #6945ce54
+give away a process whose program is a file: #49e54f3c #49e54f3c #58a36dfc
+give away a process whose program was a file, for one that is not: #d5b8dbd0 #d5b8dbd0 #6b1f5cdf
+give away a process whose program was a file, for the next one that is a file too: #f2a8052f #f2a8052f #85b1e65c
+give a copy of a process whose program is a file to somebody else: #353e4945 #353e4945 #98d68727
+give a process whose program was a file to a certain Worker: #353e4945 #353e4945 #98d68727
+give a process to a certain Worker: #1aa2eba5 #1aa2eba5 #b67bb6e7
+learn programs: #1aa2eba5 #1aa2eba5 #b67bb6e7
+take a process that was given to this Worker: #907f59ab #907f59ab #7d9b095c
+take the process that has waited longest: #13d94f06 #13d94f06 #f53eed2c
+take the first of two that have waited equally long: #443465e8 #443465e8 #59c67786
+take one that waits since a time to come: #443465e8 #443465e8 #59c67786
+take nothing from the queue: #420a2bc3 #420a2bc3 #5e0ad163
+take nothing that this Worker does not know: #371502ff #371502ff #3ae64185
+take nothing before the Worker has begun: #d5077eb4 #d5077eb4 #ffbd8895
+take one as a Worker that is busy: #ddef511d #ddef511d #00ab69c0
+finish a job: #ee01b0ea #ee01b0ea #2d750fd9
+reserve blocks: #1aa2eba5 #1aa2eba5 #b67bb6e7
+reserve blocks behind each other: #11b24abe #11b24abe #e7d387d0
+reserve blocks that empty pipes have: #734dfebe #734dfebe #47828d3a
+reserve more blocks than there are: #b6d15764 #b6d15764 #8695ae1c
+reserve blocks that are kept for the page: #71d3b888 #71d3b888 #141b6b7d
+reserve blocks for the first program of the page: #cf291eab #cf291eab #96259dbd
+give blocks back: #78130cea #78130cea #5d518c4a
+how long a program has run: #e4774c84 #e4774c84 #413390ac
+another thread: #1aa2eba5 #1aa2eba5 #b67bb6e7
+another thread of a program that is a file: #353e4945 #353e4945 #98d68727
+another thread for a Worker that has nothing to do: #6eb8264d #6eb8264d #609cc35f
+another thread, made by the second: #0ae06341 #0ae06341 #4d9a9bb6
+a thread for a process that holds back a signal: #15ea9fb8 #15ea9fb8 #f3fb11fa
+a thread for a process that has to end: #0488c0b7 #0488c0b7 #4a18c2ef
+one thread too many: #e6503e8f #e6503e8f #10fe8e0a
+a thread when all rows are used: #4c66e7e8 #4c66e7e8 #7428fe7c
+hold the other threads: #68465b52 #68465b52 #9e3737aa
+let the other threads go on: #f1a791e2 #f1a791e2 #f8c57d8a
+forget a child: #c1a01b89 #c1a01b89 #10495228
+begin a program: #cd416532 #cd416532 #1f6bedc8
+begin a third program: #808d2bfe #808d2bfe #a0c9583e
+begin a program with a signal that waited for a handler: #a286cdf1 #a286cdf1 #a2bf2eb5
+begin a program in a system that has file locks: #d240cf70 #d240cf70 #fe8a1cdb
+say what runs: #1aa2eba5 #1aa2eba5 #b67bb6e7
+say what runs with a long name and many arguments: #1aa2eba5 #1aa2eba5 #b67bb6e7
+say what runs with a path that is too long: #1aa2eba5 #1aa2eba5 #b67bb6e7
+begin a program as one of several threads: #886be68d #886be68d #2adc2a44
+begin a program in a thread that has to end: #55fddb74 #55fddb74 #b5714692
+the last thread leaves for the next program: #98da4de1 #98da4de1 #82f69c9d
+the last thread leaves for a program that somebody can start: #acc1b87e #acc1b87e #742af2c0
+the last thread leaves for a program that one Worker can start: #45bf12dd #45bf12dd #29481bb4
+the last thread leaves a program that was a file: #2ea71227 #2ea71227 #671fe52f
+begin a program in one of two threads of a program that was a file: #ba682ac3 #ba682ac3 #453c0488
+the last thread leaves for a program that gets signals: #397802ec #397802ec #64c0b3cb
+the last thread leaves for a program that was ended before: #dc1d2444 #dc1d2444 #b73b0055
+a thread that is not the first leaves last for the next program: #79be6a82 #79be6a82 #79111ea0
+close the program that was read: #353e4945 #353e4945 #98d68727
+one of several threads leaves for the next program: #36191bd1 #36191bd1 #f5c97c52
+count what the programs of a Worker have: #ae273536 #ae273536 #74452b2a
+count how many memories they are: #7538a37a #7538a37a #ff640f1a
+reserve pages until there are none left: #ae273536 #ae273536 #74452b2a
+make a memory larger, up to its end: #4f6409e0 #4f6409e0 #1f835de4
+make a memory larger that another thread makes larger too: #4f6409e0 #4f6409e0 #1f835de4
+what a Worker says about itself: #f0b4b2a7 #f0b4b2a7 #127ab6b0
+how long a program has run, and how much memory it has: #70fc82d2 #70fc82d2 #4ad86eae
+a thread falls asleep, is woken and goes on: #1aa2eba5 #1aa2eba5 #b67bb6e7
+a Worker that has nothing to do, and has: #1aa2eba5 #1aa2eba5 #b67bb6e7
+a Worker that was told to stop is ready for nothing: #a070f473 #a070f473 #0e600432
+what the page says about its Workers: #1aa2eba5 #1aa2eba5 #b67bb6e7
+ask all Workers for a memory: #f0b4b2a7 #f0b4b2a7 #127ab6b0
+a memory that this Worker has made: #1aa2eba5 #1aa2eba5 #b67bb6e7
+one memory too many: #7d69879a #7d69879a #1e79d583
+take the first free memory: #904e1416 #904e1416 #5ab695eb
+take the memory that is best: #dce9940b #dce9940b #b97ae4b6
+take the first memory, because it is best: #dce9940b #dce9940b #b97ae4b6
+take no memory that is lost: #9a368ecd #9a368ecd #139004f1
+take no memory that this Worker has not: #44866027 #44866027 #7a07cf97
+learn a memory: #8b0996c9 #8b0996c9 #fc5770ae
+lend a memory to a child: #e3d53e36 #e3d53e36 #8d767edd
+give a memory back, as a thread: #4ee9a773 #4ee9a773 #0e0cd1fe
+give back a memory that nobody has: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a directory: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a directory for nobody else: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a directory with slashes behind its name: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a directory below another that is open: #0e8a23cf #0e8a23cf #991d31e6
+make a directory with the longest name: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a directory with a name that is too long: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a directory with a zero in its name: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a directory that is there: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a directory where a link leads nowhere: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a directory that is called a dot: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make the root: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a directory without a name: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a directory below a file: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a directory below nothing: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a directory where only its owner may: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a directory where nobody may look: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a directory in a removed one: #61ea588b #61ea588b #a4ad1cab
+make a directory with a long name in memory: #cef02fc3 #cef02fc3 #d99bd848
+make a directory in memory: #cef02fc3 #cef02fc3 #d99bd848
+make a directory outside of the memory: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a directory that somebody watches: #fa704a1e #fa704a1e #e9adf706
+make a link: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a link with a long text: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a link with the longest text: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a link with a text that is too long: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a link with a text outside the memory: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a link without a text: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a link where a file is: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a link with a slash behind its name: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a link with a slash where a file is: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a link where one leads nowhere: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a link where only root may: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a link behind a link with a long text: #c99c5c3b #c99c5c3b #2a3c2ebe
+give a file another name: #1aa2eba5 #1aa2eba5 #b67bb6e7
+give a file another name that somebody may only read: #1aa2eba5 #1aa2eba5 #b67bb6e7
+give a file that somebody watches another name: #fa704a1e #fa704a1e #e9adf706
+give a link another name: #1aa2eba5 #1aa2eba5 #b67bb6e7
+give a device another name: #1aa2eba5 #1aa2eba5 #b67bb6e7
+give a file another name in an empty directory: #1aa2eba5 #1aa2eba5 #b67bb6e7
+give a directory another name: #1aa2eba5 #1aa2eba5 #b67bb6e7
+give nothing another name: #1aa2eba5 #1aa2eba5 #b67bb6e7
+give a file a name that is taken: #1aa2eba5 #1aa2eba5 #b67bb6e7
+give a file a name on another volume: #cef02fc3 #cef02fc3 #d99bd848
+give a file a name with a slash behind it: #1aa2eba5 #1aa2eba5 #b67bb6e7
+give a file a taken name with a slash: #1aa2eba5 #1aa2eba5 #b67bb6e7
+give a file a name where only root may: #1aa2eba5 #1aa2eba5 #b67bb6e7
+give a file a name in a removed directory: #61ea588b #61ea588b #a4ad1cab
+give a file another name, with long paths: #1aa2eba5 #1aa2eba5 #b67bb6e7
+give a file another name, both behind links with long texts: #151d18a4 #151d18a4 #96663d7d
+give a file another name, both without a path: #1aa2eba5 #1aa2eba5 #b67bb6e7
+rename a file: #1aa2eba5 #1aa2eba5 #b67bb6e7
+rename a file onto another: #1aa2eba5 #1aa2eba5 #b67bb6e7
+rename a file onto one that somebody has open: #434d517f #434d517f #4d22ebbd
+rename a file that somebody watches onto another: #fa704a1e #fa704a1e #e9adf706
+rename a file onto itself: #1aa2eba5 #1aa2eba5 #b67bb6e7
+rename a file onto its other name: #8aabc222 #8aabc222 #853aefbd
+rename a link: #1aa2eba5 #1aa2eba5 #b67bb6e7
+rename a directory in its directory: #1aa2eba5 #1aa2eba5 #b67bb6e7
+rename a directory into another: #1aa2eba5 #1aa2eba5 #b67bb6e7
+rename a directory onto an empty one: #1aa2eba5 #1aa2eba5 #b67bb6e7
+rename a directory onto a full one: #1aa2eba5 #1aa2eba5 #b67bb6e7
+rename a directory onto a file: #1aa2eba5 #1aa2eba5 #b67bb6e7
+rename a file onto a directory: #1aa2eba5 #1aa2eba5 #b67bb6e7
+rename a directory into itself: #1aa2eba5 #1aa2eba5 #b67bb6e7
+rename a directory to what is in it: #1aa2eba5 #1aa2eba5 #b67bb6e7
+rename nothing: #1aa2eba5 #1aa2eba5 #b67bb6e7
+rename dots: #1aa2eba5 #1aa2eba5 #b67bb6e7
+rename a file to dots: #1aa2eba5 #1aa2eba5 #b67bb6e7
+rename what isn't there to dots: #1aa2eba5 #1aa2eba5 #b67bb6e7
+rename to a name that is too long: #1aa2eba5 #1aa2eba5 #b67bb6e7
+rename to a name with a zero: #1aa2eba5 #1aa2eba5 #b67bb6e7
+rename where only the owner may: #1aa2eba5 #1aa2eba5 #b67bb6e7
+rename to where only root may: #1aa2eba5 #1aa2eba5 #b67bb6e7
+rename into a removed directory: #61ea588b #61ea588b #a4ad1cab
+rename to another volume: #cef02fc3 #cef02fc3 #d99bd848
+rename where a volume is: #cef02fc3 #cef02fc3 #d99bd848
+rename onto a volume: #cef02fc3 #cef02fc3 #d99bd848
+rename within a volume in memory: #4cf06d1e #4cf06d1e #b301b5a1
+rename to a longer name in memory: #aaeb18c7 #aaeb18c7 #74de4c43
+rename onto a longer name in memory: #131bd26c #131bd26c #cad5e6f9
+link, link with a text and remove both in memory: #aaeb18c7 #aaeb18c7 #74de4c43
+rename with long paths: #1aa2eba5 #1aa2eba5 #b67bb6e7
+rename below two directories that are open: #6236cdc9 #6236cdc9 #3a05cfd8
+rename the first, the last and one between: #1aa2eba5 #1aa2eba5 #b67bb6e7
+remove a file: #1aa2eba5 #1aa2eba5 #b67bb6e7
+remove a link: #1aa2eba5 #1aa2eba5 #b67bb6e7
+remove a link with a long text: #40cfc852 #40cfc852 #79d366fd
+remove a device: #1aa2eba5 #1aa2eba5 #b67bb6e7
+remove a program of the image: #1aa2eba5 #1aa2eba5 #b67bb6e7
+remove one of two names: #8aabc222 #8aabc222 #853aefbd
+remove a file that is open: #6be9996d #6be9996d #2868a8f4
+remove a file that the disk Worker is at: #b25f461e #b25f461e #dcb56235
+remove a file with changed pages: #b25f461e #b25f461e #3a7c8ba1
+remove a file in several steps: #fecf3996 #fecf3996 #5e1c05c1
+remove a file in memory: #28738d52 #28738d52 #d4013741
+remove a directory as if it were a file: #1aa2eba5 #1aa2eba5 #b67bb6e7
+remove a dot as if it were a file: #1aa2eba5 #1aa2eba5 #b67bb6e7
+remove nothing: #1aa2eba5 #1aa2eba5 #b67bb6e7
+remove a file where only its owner may: #1aa2eba5 #1aa2eba5 #b67bb6e7
+remove a file where nobody may look: #1aa2eba5 #1aa2eba5 #b67bb6e7
+remove a file with a long path: #1aa2eba5 #1aa2eba5 #b67bb6e7
+remove a file that somebody watches: #fa704a1e #fa704a1e #e9adf706
+remove the only name of a file that somebody watches: #94576aa4 #94576aa4 #d7d6cd53
+remove a file and make it again: #bd7af5fc #bd7af5fc #ee5ef4f5
+remove a directory: #5ce283fb #5ce283fb #4f975885
+remove a directory that is open: #b9d5a424 #b9d5a424 #abaa1927
+remove a full directory: #1aa2eba5 #1aa2eba5 #b67bb6e7
+remove a file as if it were a directory: #1aa2eba5 #1aa2eba5 #b67bb6e7
+remove a link as if it were a directory: #1aa2eba5 #1aa2eba5 #b67bb6e7
+remove a dot: #1aa2eba5 #1aa2eba5 #b67bb6e7
+remove two dots: #1aa2eba5 #1aa2eba5 #b67bb6e7
+remove the root: #1aa2eba5 #1aa2eba5 #b67bb6e7
+remove a directory where only root may: #1aa2eba5 #1aa2eba5 #b67bb6e7
+remove where a volume is: #cef02fc3 #cef02fc3 #d99bd848
+remove a directory in memory: #68ddedf9 #68ddedf9 #184636be
+make a file where a directory was before: #b67e6706 #b67e6706 #a9d7ea18
+open a file by its second name: #37586d88 #37586d88 #bda16a7c
+open a file by its second name after a look at it: #6b3c2047 #6b3c2047 #8d3e9c7b
+open a file by its second name with O_CREAT: #37586d88 #37586d88 #bda16a7c
+open the second name of a file from its directory: #59b0cc27 #59b0cc27 #1a4c6bff
+rename a file that is open by two names: #bf6e453f #bf6e453f #74f23cdf
+rename a file that is open by two names where a listing stands: #cb999cf7 #cb999cf7 #b240130b
+rename a file that is open by two names onto another: #bf6e453f #bf6e453f #74f23cdf
+rename onto a name by which a file is open: #bf6e453f #bf6e453f #74f23cdf
+remove a name by which a file is open: #bf6e453f #bf6e453f #74f23cdf
+give a file another name after the one it was opened by is gone: #66f1d99d #66f1d99d #90f44749
+spawn a child that is as its parent: #43ea937a #43ea937a #61a8d839
+spawn a child from a part that no signal cuts short: #3f8c9b30 #3f8c9b30 #1c472308
+spawn a child without some handlers: #43ea937a #43ea937a #61a8d839
+spawn a child that hears of its own children: #43ea937a #43ea937a #61a8d839
+spawn a child with another mask: #43ea937a #43ea937a #61a8d839
+spawn a child that holds nothing back: #43ea937a #43ea937a #61a8d839
+spawn a child with a session: #1aa2eba5 #1aa2eba5 #b67bb6e7
+spawn a child with a session, without the terminal of its parent: #be081cc7 #be081cc7 #193c348d
+spawn a child that has the name of its parent: #c0ea94b6 #c0ea94b6 #b94cf660
+spawn a child with a group: #1aa2eba5 #1aa2eba5 #b67bb6e7
+spawn a child in the group of another one: #dd3bcd62 #dd3bcd62 #eb232bd1
+spawn a child of a thread: #9ad0a270 #9ad0a270 #e3b2a559
+spawn a child when all numbers have rows: #4c66e7e8 #4c66e7e8 #7428fe7c
+make a pipe: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a pipe that closes at exec: #45b701d7 #45b701d7 #246c51ce
+write a little: #5a6cdcdf #5a6cdcdf #b24dcf66
+write several pieces: #5a6cdcdf #5a6cdcdf #b24dcf66
+write more than the small ring holds: #8883e01f #8883e01f #f2115971
+write much: #5a6cdcdf #5a6cdcdf #b24dcf66
+write into a full pipe: #33e09f18 #33e09f18 #b8d36ea2
+write into a full pipe without waiting: #cd631b46 #cd631b46 #dcc9dc3f
+write what nobody reads: #dbf2e295 #dbf2e295 #865b515d
+write what somebody waits for: #9f39a432 #9f39a432 #8e0985f1
+read a part: #8883e01f #8883e01f #f2115971
+read everything into several pieces: #8883e01f #8883e01f #f2115971
+read over the end of the ring: #fd4cf9db #fd4cf9db #a347d130
+read what is not there yet: #5a6cdcdf #5a6cdcdf #b24dcf66
+read at the end: #7fb4247f #7fb4247f #bb925967
+block a signal: #1aa2eba5 #1aa2eba5 #b67bb6e7
+block another signal: #6c17b968 #6c17b968 #2ddf3c43
+let one signal in and block another: #6c17b968 #6c17b968 #2ddf3c43
+change the mask in no way that there is: #1aa2eba5 #1aa2eba5 #b67bb6e7
+uncover a signal that is handled: #b969eab1 #b969eab1 #aee4b342
+uncover a signal that is ignored: #6f8e5aca #6f8e5aca #c383281d
+uncover a signal that is deadly: #15ea9fb8 #15ea9fb8 #f3fb11fa
+send a signal: #c1a01b89 #c1a01b89 #10495228
+ask whether a child is there: #c1a01b89 #c1a01b89 #10495228
+send a signal that there is not: #c1a01b89 #c1a01b89 #10495228
+send a signal below 0: #c1a01b89 #c1a01b89 #10495228
+send a signal to nobody: #1aa2eba5 #1aa2eba5 #b67bb6e7
+send a signal to a number below 0: #1aa2eba5 #1aa2eba5 #b67bb6e7
+send a signal to number 1, which is not there: #1aa2eba5 #1aa2eba5 #b67bb6e7
+ask for number 1, which is not there: #1aa2eba5 #1aa2eba5 #b67bb6e7
+send oneself a signal: #1aa2eba5 #1aa2eba5 #b67bb6e7
+send oneself a signal that is held back: #30dd8cd5 #30dd8cd5 #67d522aa
+send a signal that is handled: #83d6f58a #83d6f58a #b6ca343d
+send a signal that is ignored: #87a9773d #87a9773d #32e001a5
+send SIGCHLD: #35c8b481 #35c8b481 #0383f49b
+send a signal to one that has ended: #0f15a83d #0f15a83d #89ef87c4
+stop a child: #c1a01b89 #c1a01b89 #10495228
+stop a child that runs: #8e29fbef #8e29fbef #99126827
+let a child go on: #31d853f4 #31d853f4 #a167e03b
+end a child that is stopped: #31d853f4 #31d853f4 #a167e03b
+send a signal to a program with threads: #369d6145 #369d6145 #d4de6041
+end a program whose last thread has not begun: #493d6852 #493d6852 #db197c67
+end a program whose last thread has not begun, with a file of /proc: #1245348f #1245348f #aff86219
+stop a program before its next one: #23ac9122 #23ac9122 #6f501a9c
+end a program before its next one: #23ac9122 #23ac9122 #6f501a9c
+send a signal to somebody else's program: #510f3cef #510f3cef #e2f17a20
+send a signal to one's own: #510f3cef #510f3cef #e2f17a20
+let one of the same session go on: #510f3cef #510f3cef #e2f17a20
+end one of the same session: #510f3cef #510f3cef #e2f17a20
+send everybody a signal without a number 1: #1aa2eba5 #1aa2eba5 #b67bb6e7
+send everybody a signal: #14bb0726 #14bb0726 #8e16bc01
+send everybody that one may a signal: #4e1795a7 #4e1795a7 #0a8ecb45
+send a group a signal: #847d7f7c #847d7f7c #15919ab9
+stop a group: #847d7f7c #847d7f7c #15919ab9
+ask whether a group is there: #847d7f7c #847d7f7c #15919ab9
+send a group a signal that there is not: #847d7f7c #847d7f7c #15919ab9
+send the own group a signal: #847d7f7c #847d7f7c #15919ab9
+send a signal to a group without members: #1aa2eba5 #1aa2eba5 #b67bb6e7
+send a group a signal, and one may only some: #165729bd #165729bd #7d771fd0
+send a group a signal, and one may none: #bb94bbf0 #bb94bbf0 #a388b8e4
+ask for a process: #c1a01b89 #c1a01b89 #10495228
+ask for nobody: #1aa2eba5 #1aa2eba5 #b67bb6e7
+handle a signal: #1aa2eba5 #1aa2eba5 #b67bb6e7
+ignore a signal: #1aa2eba5 #1aa2eba5 #b67bb6e7
+handle a signal no more: #96da2800 #96da2800 #47ae251b
+ignore a signal that was handled: #96da2800 #96da2800 #47ae251b
+handle the end of a thread: #1aa2eba5 #1aa2eba5 #b67bb6e7
+handle SIGCHLD, but not when a child stops: #1aa2eba5 #1aa2eba5 #b67bb6e7
+leave no ended children: #1aa2eba5 #1aa2eba5 #b67bb6e7
+handle SIGKILL: #1aa2eba5 #1aa2eba5 #b67bb6e7
+handle a signal of real time: #1aa2eba5 #1aa2eba5 #b67bb6e7
+do something with a signal that there is not: #1aa2eba5 #1aa2eba5 #b67bb6e7
+take the handler from a signal that waits: #b969eab1 #b969eab1 #aee4b342
+raise a signal: #1aa2eba5 #1aa2eba5 #b67bb6e7
+raise a signal that is held back: #30dd8cd5 #30dd8cd5 #67d522aa
+raise a signal that is ignored: #86953f8e #86953f8e #13ebc2e4
+raise a stop: #92c17179 #92c17179 #147ca9a7
+raise a signal in a thread: #964f28ca #964f28ca #5354b83e
+the numbers of threads: #f4132dc8 #f4132dc8 #d13b0326
+the number of a thread below 1: #1aa2eba5 #1aa2eba5 #b67bb6e7
+send a thread a signal: #68465b52 #68465b52 #9e3737aa
+send a thread a signal that all hold back: #964f28ca #964f28ca #5354b83e
+ask whether a thread is there: #68465b52 #68465b52 #9e3737aa
+send a thread a signal that there is not: #68465b52 #68465b52 #9e3737aa
+the last call of a thread: #68465b52 #68465b52 #9e3737aa
+the last call of a thread that has to end: #d7fb8ff4 #d7fb8ff4 #e36a00bb
+the last call of a thread, made by the first: #1aa2eba5 #1aa2eba5 #b67bb6e7
+wait for a word: #1aa2eba5
+wait for a word for no time: #1aa2eba5
+wait for a word where there is none: #1aa2eba5
+wake nobody: #1aa2eba5
+wake none of several: #127292e1
+wake the one that has waited longest: #5fa97c34
+wake all: #5fa97c34
+wake those who wait for another word: #e2e844db
+wake somebody in another process: #0630156d
+the own number: #1aa2eba5 #1aa2eba5 #b67bb6e7
+the number of the parent: #c1a01b89 #c1a01b89 #10495228
+the number of a parent that has ended: #8c9d7488 #8c9d7488 #aa1a317e
+the number of the parent of number 1: #fe550f05 #fe550f05 #07351ca6
+the own group and session: #1aa2eba5 #1aa2eba5 #b67bb6e7
+the group and session of a child: #dd3bcd62 #dd3bcd62 #eb232bd1
+the group and session of nobody: #1aa2eba5 #1aa2eba5 #b67bb6e7
+a session of its own: #c1a01b89 #c1a01b89 #10495228
+a session of its own, which it has: #d4d96629 #d4d96629 #844a3069
+a session while others are in the group: #847d7f7c #847d7f7c #15919ab9
+a group of its own: #c1a01b89 #c1a01b89 #10495228
+a child in a group of its own: #c1a01b89 #c1a01b89 #10495228
+a child in the group of another: #cf5cf5b8 #cf5cf5b8 #2d60cba1
+a child in a group that is not there: #c1a01b89 #c1a01b89 #10495228
+a child in a group of another session: #9207b591 #9207b591 #dfba02df
+a child of another session: #d4d96629 #d4d96629 #844a3069
+a child that runs a program of its own: #e537ef0d #e537ef0d #aaed313a
+the leader of a session in another group: #1aa2eba5 #1aa2eba5 #b67bb6e7
+somebody else in a group: #1aa2eba5 #1aa2eba5 #b67bb6e7
+nobody in a group: #1aa2eba5 #1aa2eba5 #b67bb6e7
+a group below 0: #c1a01b89 #c1a01b89 #10495228
+fork: #1aa2eba5 #1aa2eba5 #b67bb6e7
+fork in a process that has begun a program: #17c0944c #17c0944c #f72f67f2
+fork with open files: #d5412291 #d5412291 #962ca2c2
+fork into a row that was used: #d7dc9904 #d7dc9904 #16b93342
+fork with the last number: #ca238953 #ca238953 #82ea13de
+fork when all numbers have rows: #4c66e7e8 #4c66e7e8 #7428fe7c
+fork of one that has to end: #4d5e3062 #4d5e3062 #b22e48ac
+wait for one that has ended: #0f15a83d #0f15a83d #89ef87c4
+wait for one of two by its number: #939a799c #939a799c #faa89238
+wait, and let it be: #0f15a83d #0f15a83d #89ef87c4
+wait for one that has stopped: #31d853f4 #31d853f4 #a167e03b
+wait for one that still runs after its second stop: #c40051ab #c40051ab #374ecb1b
+wait for one that goes on: #c1a01b89 #c1a01b89 #10495228
+wait until one ends: #c1a01b89 #c1a01b89 #10495228
+wait without children: #1aa2eba5 #1aa2eba5 #b67bb6e7
+exit: #05c128d9 #05c128d9 #6db226be
+exit with open files: #324ae486 #324ae486 #2e004654
+exit with pipes: #fa48027e #fa48027e #2fe51352
+exit with both ends of a pipe: #8cc8b426 #8cc8b426 #6fc19f13
+exit with children: #ebc572f7 #ebc572f7 #8aadeefe
+exit of the last that holds a group: #5a048959 #5a048959 #f17905cc
+exit that ends a stopped one with an unlinked file: #c682d326 #c682d326 #de953486
+exit whose parent does not ask: #e221a027 #e221a027 #65277dcc
+exit whose parent is told: #d314558b #d314558b #a02c02ed
+exit whose parent waits: #106a8e02 #106a8e02 #2d02f5cd
+exit whose parent goes on with another program: #86b95ab8 #86b95ab8 #7a134a9d
+exit whose parent goes on with a program that is told later: #112f9386 #112f9386 #4c025e26
+exit that ends a stopped one before its next program: #accdbd79 #accdbd79 #3b271e96
+exit with threads: #13c92f58 #13c92f58 #fcf344ce
+end of the thread that a stop waits for: #620c71dc #620c71dc #d6d9063b
+end of the first thread: #3e96b0af #3e96b0af #72927a46
+write a system's file when all others have the pages that they may: #f98adaa1 #f98adaa1 #3a8571d9
+write several pages of a system's file when all others may have one more: #79936ab2 #79936ab2 #2284d0fb
+write a system's file behind its first pages when all others have theirs: #182dee86 #182dee86 #64b8d54a
+write a system's file when all others have theirs and not all is saved: #2b628ed0 #2b628ed0 #3da3a9fa
+write a system's file when its volume is full: #c38b130e #c38b130e #03fc3920
+empty a system's file: #c6509a55 #c6509a55 #d1068467
+remove a system's file: #4ced1676 #4ced1676 #02db8a17
+empty a system's file whose pages only the disk has: #5271f74d #5271f74d #3103e2fc
+write over pages of a system's file that only the disk has: #5271f74d #5271f74d #3103e2fc
+read system's files and let them go beside a budget that is nearly full: #2b602abc #2b602abc #7b6fae04
+find a program: #995e76cd #995e76cd #a9bbc987
+find a program by a link and a path from its directory: #d1a12edc #d1a12edc #79dc1e28
+find a program of the system image: #1aa2eba5 #1aa2eba5 #b67bb6e7
+find a program by a path of 65 bytes: #995e76cd #995e76cd #a9bbc987
+find a program by the longest path: #995e76cd #995e76cd #a9bbc987
+find a program by a path that is too long: #1aa2eba5 #1aa2eba5 #b67bb6e7
+find a program without a path: #1aa2eba5 #1aa2eba5 #b67bb6e7
+find a program with an old date: #44e21d1a #44e21d1a #8259a8ca
+find a program that isn't there: #1aa2eba5 #1aa2eba5 #b67bb6e7
+find a program by a link to itself: #1aa2eba5 #1aa2eba5 #b67bb6e7
+find a program in a file: #1aa2eba5 #1aa2eba5 #b67bb6e7
+find a file that nobody may start: #1aa2eba5 #1aa2eba5 #b67bb6e7
+find a directory instead of a program: #1aa2eba5 #1aa2eba5 #b67bb6e7
+find a device instead of a program: #1aa2eba5 #1aa2eba5 #b67bb6e7
+find a program that only others may start: #ab778469 #ab778469 #5063ebfa
+find a program that its owner may not start: #a955c668 #a955c668 #7763a78a
+find a program that a stranger may not start: #b807d537 #b807d537 #b5e23d1e
+find a program that a stranger may start but not read: #3e9ee6a1 #3e9ee6a1 #53b484a4
+find a program in a directory that a stranger may not search: #d1a12edc #d1a12edc #79dc1e28
+open a program: #995e76cd #995e76cd #a9bbc987
+open a program of the system image: #1aa2eba5 #1aa2eba5 #b67bb6e7
+open a program that isn't there: #1aa2eba5 #1aa2eba5 #b67bb6e7
+open a program that nobody may start: #1aa2eba5 #1aa2eba5 #b67bb6e7
+look at an open program: #3cc5f7a4 #3cc5f7a4 #fe6568b4
+look at an open program that was written to: #0870daed #0870daed #b234614a
+look at an open program without a name: #00f7de1a #00f7de1a #3fd4d410
+look at a program that isn't open: #1aa2eba5 #1aa2eba5 #b67bb6e7
+read all of a program: #3cc5f7a4 #3cc5f7a4 #fe6568b4
+read the end of a program: #3cc5f7a4 #3cc5f7a4 #fe6568b4
+read behind the end of a program: #3cc5f7a4 #3cc5f7a4 #fe6568b4
+read a program that isn't open: #1aa2eba5 #1aa2eba5 #b67bb6e7
+keep a program for another Worker: #3cc5f7a4 #3cc5f7a4 #fe6568b4
+close an open program: #3cc5f7a4 #3cc5f7a4 #fe6568b4
+close an open program without a name: #00f7de1a #00f7de1a #3fd4d410
+hold a signal back with the lock: #1aa2eba5 #1aa2eba5 #b67bb6e7
+hold back what nobody can: #1aa2eba5 #1aa2eba5 #b67bb6e7
+hold back a signal that has come: #a286cdf1 #a286cdf1 #a2bf2eb5
+hold back a signal that another thread can take: #78a8c807 #78a8c807 #54ea57f0
+let in a signal that is handled: #b969eab1 #b969eab1 #aee4b342
+let in a signal that ends the program: #15ea9fb8 #15ea9fb8 #f3fb11fa
+let in a signal that stops the program: #949f5cdf #949f5cdf #2f632748
+leave a signal of the process to another thread: #78a8c807 #78a8c807 #54ea57f0
+wait with another mask: #1aa2eba5 #1aa2eba5 #b67bb6e7
+wait with the own mask: #6c17b968 #6c17b968 #2ddf3c43
+wait with a mask that lets a signal in: #b969eab1 #b969eab1 #aee4b342
+wait with a mask that lets in what ends the program: #15ea9fb8 #15ea9fb8 #f3fb11fa
+wait with a mask, and ask again: #78791c99 #78791c99 #0dd3719e
+take the own mask back: #0a4a7e40 #0a4a7e40 #c0267a94
+take the own mask back, and let a signal in: #2b55a53c #2b55a53c #90cba3a4
+take the own mask back without a wait: #1aa2eba5 #1aa2eba5 #b67bb6e7
+put a wait aside for a handler: #78791c99 #78791c99 #0dd3719e
+go on with a wait after a handler: #1aa2eba5 #1aa2eba5 #b67bb6e7
+begin a part that no signal cuts short: #1aa2eba5 #1aa2eba5 #b67bb6e7
+end a part that no signal cuts short: #3f8c9b30 #3f8c9b30 #1c472308
+end a part that has not begun: #1aa2eba5 #1aa2eba5 #b67bb6e7
+end a part while the program has to end: #e62fffe5 #e62fffe5 #8d00e912
+end a part within another: #1e8e6a9f #1e8e6a9f #b5db99d2
+no signal to handle: #1aa2eba5 #1aa2eba5 #b67bb6e7
+a signal to handle: #a286cdf1 #a286cdf1 #a2bf2eb5
+a signal to handle that is held back: #b969eab1 #b969eab1 #aee4b342
+a signal to handle that was sent to the thread: #84d3c701 #84d3c701 #ed22a0d9
+several signals to handle: #50606c56 #50606c56 #b845990c
+a signal to handle that the next program gets: #83542e87 #83542e87 #8975962e
+leave with a signal whose handler has not begun: #a25569a8 #a25569a8 #918ba718
+the same when the next program holds that signal back: #5eec00b0 #5eec00b0 #a0dddeb7
+the same with the end of a thread that was to be handled: #128147bd #128147bd #8be501fa
+the same when no program comes: #f79b40c0 #f79b40c0 #0f4f6633
+a handler begins: #75ebb110 #75ebb110 #26d0d1e1
+a handler doesn't begin any more: #0241db4b #0241db4b #73994960
+a thread does not wait any more: #e2e844db
+a thread does not wait any more, and was woken: #4f4b0b3b
+say again that a thread was woken: #1aa2eba5 #1aa2eba5 #b67bb6e7
+the last thread of a stopped program stands still: #4a689cd6 #4a689cd6 #a8f05d43
+one of two threads of a stopped program stands still: #5a760cde #5a760cde #1a4e17e5
+the last thread stands still, and its parent hears of it: #6e97f4c3 #6e97f4c3 #00b5b30a
+a thread stands still for one that wants to copy their memory: #a018c112 #a018c112 #1fe0a187
+the end of a thread that no signal may cut short: #e7e7d468 #e7e7d468 #b8fe9ef2
+set an alarm: #1aa2eba5 #1aa2eba5 #b67bb6e7
+set it anew: #e82f7732 #e82f7732 #b7640dc6
+set it anew in another thread: #10c01d5c #10c01d5c #a23893cc
+stop the alarm of another thread: #cab81b43 #cab81b43 #8fd1c923
+read an alarm: #e82f7732 #e82f7732 #b7640dc6
+read an alarm that is late: #a105d62a #a105d62a #36e2d7e6
+read an alarm that isn't set: #1aa2eba5 #1aa2eba5 #b67bb6e7
+a program sets its alarm: #6daab10c #6daab10c #9c32c0b7
+a program sets its alarm in another thread: #10b9105b #10b9105b #1a149cb9
+a program stops its alarm: #6daab10c #6daab10c #9c32c0b7
+a program reads its alarm: #6daab10c #6daab10c #9c32c0b7
+a program reads its alarm that is late: #c4f87b9d #c4f87b9d #25a51132
+a program asks for clocks that are not there: #1aa2eba5 #1aa2eba5 #b67bb6e7
+a program sets its alarm to a time before 0: #ee5ab150 #ee5ab150 #a7b8aaa9
+a program sets its alarm with a wrong pointer: #ee5ab150 #ee5ab150 #a7b8aaa9
+the alarm rings: #7f0fb18d #7f0fb18d #ee94e654
+the alarm rings, and nobody handles it: #a105d62a #a105d62a #36e2d7e6
+the alarm rings, and will again: #25ea3bfe #25ea3bfe #b4d16bb0
+the alarm of another thread doesn't ring here: #3392105b #3392105b #c6341267
+the alarm rings in a thread when the first one has left: #66e47a23 #66e47a23 #f7dd8fb6
+an alarm that isn't due doesn't ring: #971263d4 #971263d4 #a7c346ff
+the thread leaves that sees to the alarm: #cab81b43 #cab81b43 #8fd1c923
+the first thread leaves, and sees to the alarm: #d223c7f0 #d223c7f0 #f61c83b6
+the alarm goes to the next program: #a999cbed #a999cbed #0f2a5b1f
+open a file for a child: #1aa2eba5 #1aa2eba5 #b67bb6e7
+open a file for a child as another number: #1aa2eba5 #1aa2eba5 #b67bb6e7
+open a file for a child in the place of another one: #434d517f #434d517f #4d22ebbd
+open a file for a child in the place of the last end of a pipe: #5a6cdcdf #5a6cdcdf #b24dcf66
+open a file for a child that closes with its program: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a file for a child, with its umask: #c4857209 #c4857209 #ea3458aa
+make a file for a child with a type in its mode: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a file for a child that is there: #1aa2eba5 #1aa2eba5 #b67bb6e7
+empty a file for a child and append to it: #1aa2eba5 #1aa2eba5 #b67bb6e7
+open only the name of a file for a child: #1aa2eba5 #1aa2eba5 #b67bb6e7
+open a link for a child without following it: #1aa2eba5 #1aa2eba5 #b67bb6e7
+open a file for a child by a link and a path from its directory: #1aa2eba5 #1aa2eba5 #b67bb6e7
+open a file for a child by a name that isn't ASCII: #d329b7a8 #d329b7a8 #f7fe8dc7
+open a file with a long name for a child: #1aa2eba5 #1aa2eba5 #b67bb6e7
+open a file for a child by a path of 64 bytes: #1aa2eba5 #1aa2eba5 #b67bb6e7
+open a file for a child by a path of 65 bytes: #1aa2eba5 #1aa2eba5 #b67bb6e7
+open a file for a child by the longest path: #1aa2eba5 #1aa2eba5 #b67bb6e7
+open a file for a child by a path that is too long: #1aa2eba5 #1aa2eba5 #b67bb6e7
+open a file for a child by a path that is much too long: #1aa2eba5 #1aa2eba5 #b67bb6e7
+open a file for a child without a path: #1aa2eba5 #1aa2eba5 #b67bb6e7
+open a file for a child that isn't there: #434d517f #434d517f #4d22ebbd
+open a file for a child that it may not read: #1aa2eba5 #1aa2eba5 #b67bb6e7
+open a directory for a child: #1aa2eba5 #1aa2eba5 #b67bb6e7
+open a directory for a child to write: #1aa2eba5 #1aa2eba5 #b67bb6e7
+open a file for a child as a number behind its limit: #1aa2eba5 #1aa2eba5 #b67bb6e7
+open a file for a child as a wrong number: #1aa2eba5 #1aa2eba5 #b67bb6e7
+the directory of a child: #1aa2eba5 #1aa2eba5 #b67bb6e7
+the directory of a child by a link and a path from its directory: #1aa2eba5 #1aa2eba5 #b67bb6e7
+the directory of a child by a path of 65 bytes: #1aa2eba5 #1aa2eba5 #b67bb6e7
+the directory of a child by a path that is too long: #1aa2eba5 #1aa2eba5 #b67bb6e7
+the directory of a child that isn't there: #1aa2eba5 #1aa2eba5 #b67bb6e7
+the directory of a child that is a file: #1aa2eba5 #1aa2eba5 #b67bb6e7
+the directory of a child that it may not search: #1aa2eba5 #1aa2eba5 #b67bb6e7
+the directory of a child that it has open: #10472d27 #10472d27 #40aa14cf
+the directory of a child as an open file: #6be9996d #6be9996d #2868a8f4
+the directory of a child as a number that isn't open: #1aa2eba5 #1aa2eba5 #b67bb6e7
+ask about the system with a wrong record: #1aa2eba5 #1aa2eba5 #b67bb6e7
+a process of the page: #1aa2eba5 #1aa2eba5 #b67bb6e7
+a process of the page for a user: #1aa2eba5 #1aa2eba5 #b67bb6e7
+several pipes of the page: #9baefd60 #9baefd60 #a2d5611f
+no pipe of the page: #9baefd60 #9baefd60 #a2d5611f
+several pipes with room for one: #acf93d94 #acf93d94 #0b739874
+end a Worker that rests: #59461d5d #59461d5d #964b6a9f
+end a Worker that has had something to do: #59461d5d #59461d5d #964b6a9f
+end a Worker that holds a process: #fdd03bfb #fdd03bfb #b775dc53
+end a Worker that is busy: #3a0f62db #3a0f62db #6b38c606
+end a Worker that has programs: #338b5ed5 #338b5ed5 #7b568de5
+a process of the page when all rows are taken: #39d4e249 #39d4e249 #ad70d44c
+the page signals a group: #dd1c4fab #dd1c4fab #0952401c
+the page asks for a group: #dd1c4fab #dd1c4fab #0952401c
+the page signals nobody: #1aa2eba5 #1aa2eba5 #b67bb6e7
+the page stops a group: #dd1c4fab #dd1c4fab #0952401c
+be the first process: #1aa2eba5 #1aa2eba5 #b67bb6e7
+be the first process when there is one: #c37f6b35 #c37f6b35 #fe42005e
+restart a system: #2e2bcc32 #2e2bcc32 #ca8194d0
+halt a system: #2e2bcc32 #2e2bcc32 #ca8194d0
+turn a system off: #2e2bcc32 #2e2bcc32 #ca8194d0
+turn a system off twice: #a6bdfd54 #a6bdfd54 #4a328a7a
+turn off what is no system: #1aa2eba5 #1aa2eba5 #b67bb6e7
+do something with a system that there is not: #2e2bcc32 #2e2bcc32 #ca8194d0
+a program restarts the system: #2e2bcc32 #2e2bcc32 #ca8194d0
+another program turns the system off: #2e2bcc32 #2e2bcc32 #ca8194d0
+a program does what is none of the commands: #2e2bcc32 #2e2bcc32 #ca8194d0
+a program turns off what is no system: #1aa2eba5 #1aa2eba5 #b67bb6e7
+stop a system: #2e2bcc32 #2e2bcc32 #ca8194d0
+stop programs without a system: #c1a01b89 #c1a01b89 #10495228
+stop a system that is over: #f79504b8 #f79504b8 #2e0f1d91
+end all programs: #2e2bcc32 #2e2bcc32 #ca8194d0
+start a program: #ae19449e #ae19449e #a5950ae0
+start a program in a Worker that has nothing to do: #c6cb65cc #c6cb65cc #4a2bd560
+start process number 1: #ae19449e #ae19449e #a5950ae0
+start process number 1 when there is one: #f34ed113 #f34ed113 #d0ed33d3
+start process number 1 with a descriptor that is not there: #ae19449e #ae19449e #a5950ae0
+start a program after process number 1: #f34ed113 #f34ed113 #d0ed33d3
+start a program with another gateway than the page's: #a01a0825 #a01a0825 #cb03dea6
+start a program with nothing: #1aa2eba5 #1aa2eba5 #b67bb6e7
+start a program with one pipe twice: #ae19449e #ae19449e #a5950ae0
+start a program with a descriptor that is not there: #ae19449e #ae19449e #a5950ae0
+start a program with a long request: #ae19449e #ae19449e #a5950ae0
+start a program when all rows are taken: #ef7f7d2b #ef7f7d2b #ef237bee
+start a program when there are too many: #09ab2f07 #09ab2f07 #42cd20ae
+start a program after the system: #0a58bd36 #0a58bd36 #28a07db9
+signal an app: #5e76241b #5e76241b #603df4da
+ask for an app: #5e76241b #5e76241b #603df4da
+signal an app that is not there: #5e76241b #5e76241b #603df4da
+signal no app: #5e76241b #5e76241b #603df4da
+send an app a signal that there is not: #5e76241b #5e76241b #603df4da
+count an app: #5e76241b #5e76241b #603df4da
+count an app when some have ended: #118fb68a #118fb68a #cb376d21
+the program of an app has begun: #5e76241b #5e76241b #603df4da
+start a program with a terminal: #fd4855a4 #fd4855a4 #4bbea0de
+start a program with a terminal that another one has: #11074300 #11074300 #c13a81b8
+start a program with a terminal that is not there: #fd4855a4 #fd4855a4 #4bbea0de
+start a program with a terminal that there can't be: #fd4855a4 #fd4855a4 #4bbea0de
+make a terminal: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a terminal, and name no place for its descriptor: #1aa2eba5 #1aa2eba5 #b67bb6e7
+open the other side, and name no place for its descriptor: #0a8d1b22 #0a8d1b22 #5687cfdf
+make a terminal, and all is taken: #8d7219f8 #8d7219f8 #2a08e19f
+make a terminal that closes at exec and never waits: #1aa2eba5 #1aa2eba5 #b67bb6e7
+make a terminal without a free descriptor: #9aa89b37 #9aa89b37 #1059bb13
+open the other side of a new terminal, which is locked: #0a8d1b22 #0a8d1b22 #5687cfdf
+open the other side, by a call: #29aab249 #29aab249 #bf34f447
+open the other side, by a request: #29aab249 #29aab249 #bf34f447
+open the other side, and it stays nobody's: #29aab249 #29aab249 #bf34f447
+open the other side of a terminal that is somebody else's: #49fbe6ad #49fbe6ad #ffb4ed6d
+open the other side only to read: #29aab249 #29aab249 #bf34f447
+open the other side only to write: #29aab249 #29aab249 #bf34f447
+open the other side in a way that there is not: #29aab249 #29aab249 #bf34f447
+make a terminal in two ways that exclude each other: #1aa2eba5 #1aa2eba5 #b67bb6e7
+open the other side without a free descriptor: #0f47f188 #0f47f188 #517b16cb
+open the other side of a file: #6be9996d #6be9996d #2868a8f4
+open the other side of what is no master: #ec05fff9 #ec05fff9 #35b0f3ff
+open the other side of nothing: #1aa2eba5 #1aa2eba5 #b67bb6e7
+open /dev/tty: #ec05fff9 #ec05fff9 #35b0f3ff
+open /dev/tty for writing: #ec05fff9 #ec05fff9 #35b0f3ff
+open /dev/tty without a terminal: #1aa2eba5 #1aa2eba5 #b67bb6e7
+close the other side: #1c2a7eac #1c2a7eac #5cba24d2
+close the other side while somebody reads the master: #786f636a #786f636a #24c73d51
+close the master: #1c2a7eac #1c2a7eac #5cba24d2
+close the master while the output is stopped and half a line is typed: #db7c7983 #db7c7983 #c98e406f
+close the master after the other side: #8a2f589b #8a2f589b #cc5fc7f2
+close the master of its own terminal: #29ad9053 #29ad9053 #d723aaf4
+close the master while others read and write: #5a5ec8e9 #5a5ec8e9 #9b79ae41
+type a letter: #ec05fff9 #ec05fff9 #35b0f3ff
+type a line: #ec05fff9 #ec05fff9 #35b0f3ff
+type a line for somebody who waits: #6c811748 #6c811748 #13a39f9c
+type keys that edit: #ec05fff9 #ec05fff9 #35b0f3ff
+type and erase letters of more than one byte: #3c2c857a #3c2c857a #9c0ef8f5
+type the key for the line again: #4fe860cb #4fe860cb #dec62b0d
+type the key for the line again when there is no room: #3551a105 #3551a105 #ba0d9ead
+type an end of file: #ec05fff9 #ec05fff9 #35b0f3ff
+type an end of file behind more than a program has room for: #40cc192b #40cc192b #3ad1ce2e
+type more than a line holds: #ff225f58 #ff225f58 #0bb3adf9
+type more than there is room for: #5942144d #5942144d #1b2c8cc6
+type more than fits, and wait: #fa57839b #fa57839b #238e364f
+type a stop key: #d82f88a2 #d82f88a2 #8ec84eaa
+type more than a line holds while the output is stopped: #f3a1fcc3 #f3a1fcc3 #ddb93247
+type a key that lets go on: #004964db #004964db #c6fc59a3
+type a key that lets go on, for somebody who waits: #44e416b3 #44e416b3 #bc1f4fe7
+type any key after a stop: #3c3dda71 #3c3dda71 #2ab82ceb
+type a return when that is the interrupt: #82163d4c #82163d4c #c200a53c
+type a return when a new line is the interrupt: #f301149e #f301149e #3b301ee6
+type the key that kills the line: #b0726c5f #b0726c5f #4b0bed90
+type the key that kills the line, and the line stays on the screen: #2461c1f1 #2461c1f1 #5b435266
+type the key that kills the line, and there is none to wipe letters: #6525f4b7 #6525f4b7 #3d5dee04
+type and erase a tab behind what a program has printed: #ccf7ccdd #ccf7ccdd #937bb1f7
+type and erase a word with an underscore: #e65616c7 #e65616c7 #fedcb4a9
+type an interrupt: #3fc08fe3 #3fc08fe3 #8854f8dd
+type an interrupt that keeps what is there: #9da8a8d2 #9da8a8d2 #4963e5ee
+type a key that stops a job: #e235b536 #e235b536 #c3094c88
+type without echo: #c8bb8a4f #c8bb8a4f #f306e554
+type with other settings for the input: #fc270767 #fc270767 #05242f21
+type in raw mode: #5f43755f #5f43755f #f8890bd0
+type a byte for somebody who began to read before more were needed: #f428be0f #f428be0f #a59a9a1e
+type into raw mode that is full: #5dea2c95 #5dea2c95 #5c1e2795
+type when nobody has the other side open: #d3626182 #d3626182 #fbbcabda
+type nothing: #ec05fff9 #ec05fff9 #35b0f3ff
+read a line: #d58f4dee #d58f4dee #d6f8c7f9
+read a part of a line: #f85a07d8 #f85a07d8 #74edaad6
+read the end of the file: #849f4efb #849f4efb #0490b7fc
+read when there is no line: #1b037247 #1b037247 #7e7f115e
+read in a thread when there is no line: #2b6e61cd #2b6e61cd #4f71b272
+read when there is nothing, without waiting: #9c4a8c4e #9c4a8c4e #6f666974
+read a line that somebody else has waited for: #784a8602 #784a8602 #cf2fc315
+read a line that somebody else has waited for, without waiting: #2e4ed154 #2e4ed154 #cf3c56fe
+stop the first who waits for a line, and leave it to the next: #f428616d #f428616d #33189f60
+look for a line again while the program is stopped: #6f07af85 #6f07af85 #b77469ad
+read a line where nobody types any more: #84c4c262 #84c4c262 #3b387f08
+read where nobody ever types: #6dcb9eab #6dcb9eab #99a89dae
+read where nobody ever types, without waiting: #04a3365b #04a3365b #ba25c215
+read in raw mode where nobody ever types: #31dd81b4 #31dd81b4 #fae31cd3
+read less than a program wants, and nobody types any more: #b8344962 #b8344962 #f5f560d2
+read in the background where nobody ever types: #5e54f705 #5e54f705 #7e39694d
+read no bytes: #72b79501 #72b79501 #7acf2723
+read in raw mode: #9b067950 #9b067950 #5366c671
+read in raw mode until there are enough: #164a7b18 #164a7b18 #00be278e
+read in raw mode with no least count: #99141ff0 #99141ff0 #c2d81b84
+read much in raw mode, and let more in: #110e1709 #110e1709 #747f6b43
+read in the background: #343133f6 #343133f6 #aec309ad
+read in the background, deaf to the signal: #7a2247c4 #7a2247c4 #d0a829d5
+read a terminal that is somebody else's: #26e48f7e #26e48f7e #68e6e324
+read after the master has gone: #88ed9f0a #88ed9f0a #251beb53
+read a side that is open for writing only: #943fec04 #943fec04 #73ded44e
+read the master: #69df79b1 #69df79b1 #01826798
+read the master when nobody has had the other side yet: #0a8d1b22 #0a8d1b22 #5687cfdf
+read the master when there is nothing: #ec05fff9 #ec05fff9 #35b0f3ff
+read the master, and let somebody print: #2b675495 #2b675495 #dee6332b
+read the master, and let keys show: #0ad9cddd #0ad9cddd #aa8c2582
+read the master after the other side has gone: #d3626182 #d3626182 #fbbcabda
+print a word: #ec05fff9 #ec05fff9 #35b0f3ff
+print lines and tabs: #ec05fff9 #ec05fff9 #35b0f3ff
+print nothing: #ec05fff9 #ec05fff9 #35b0f3ff
+print for somebody who looks: #cda5573c #cda5573c #5fb9dd17
+print as it is: #0d79cefe #0d79cefe #db52254d
+print with other settings for the output: #4387a386 #4387a386 #92bfc182
+print much: #b795bded #b795bded #4ed6d862
+print more than there is room for: #f38d518d #f38d518d #22438dc0
+print more than there is room for, without waiting: #f4143c70 #f4143c70 #9d8cb989
+print lines where there is little room: #67f4d7e7 #67f4d7e7 #bac8b8de
+print when it is full, without waiting: #569642f3 #569642f3 #1bd6bc75
+print while it is stopped: #17fd3474 #17fd3474 #b21ebea7
+print while somebody else does: #c1808823 #c1808823 #eb3886e6
+print over the end of the ring: #5c7a42e6 #5c7a42e6 #f976b3c0
+print in the background: #9a42e70d #9a42e70d #7699fdff
+print in the background, where that stops: #25edcba2 #25edcba2 #0bc89826
+print after the master has gone: #cf8f7ce9 #cf8f7ce9 #c80c294a
+print while half a line is typed, and interrupt it: #64d2229f #64d2229f #027359d7
+ask for the settings: #ec05fff9 #ec05fff9 #35b0f3ff
+ask the master for the settings: #ec05fff9 #ec05fff9 #35b0f3ff
+ask for the settings at a place that is not there: #ec05fff9 #ec05fff9 #35b0f3ff
+set from a place that is not there: #ec05fff9 #ec05fff9 #35b0f3ff
+turn to raw mode with half a line: #d1b27c70 #d1b27c70 #e789d955
+turn to raw mode right behind a quote: #e3994868 #e3994868 #48b4f8a7
+turn to line mode with bytes that nobody has read: #56357985 #56357985 #a725795a
+set, and throw the input away: #d1b27c70 #d1b27c70 #e789d955
+set so that output that is stopped goes on: #eaaa2124 #eaaa2124 #73a64398
+set in the background: #cb9a9c2e #cb9a9c2e #e2616084
+throw the input away: #70cc2934 #70cc2934 #a614eced
+throw the output away, for somebody who waits: #2b675495 #2b675495 #dee6332b
+throw both away: #4d517854 #4d517854 #5a733729
+throw away what there is not: #ec05fff9 #ec05fff9 #35b0f3ff
+send a break: #ec05fff9 #ec05fff9 #35b0f3ff
+ask for a flow that there is not: #ec05fff9 #ec05fff9 #35b0f3ff
+ask the master for a flow: #ec05fff9 #ec05fff9 #35b0f3ff
+stop the output by a call: #1556ca1c #1556ca1c #5a826e4a
+stop the output by a call after a key has: #c0f1ccda #c0f1ccda #637f3c73
+type the start key when a call has stopped the output: #e3abc2c4 #e3abc2c4 #10e37447
+type an interrupt when a call has stopped the output and it is full: #b5cb464e #b5cb464e #9e90745d
+type an interrupt when nobody has read what is printed: #cdb4826e #cdb4826e #d36f1048
+type an interrupt behind keys whose echo has no room: #cdb4826e #cdb4826e #d36f1048
+type an interrupt behind a quote, when nobody has read what is printed: #cdb4826e #cdb4826e #d36f1048
+type an interrupt behind a quoted key whose echo has no room: #88f50393 #88f50393 #61c546de
+type a quoted interrupt when nobody has read what is printed: #cdb4826e #cdb4826e #d36f1048
+type an interrupt that keeps what is there, when nobody has read it: #afb23e21 #afb23e21 #8d25d6f2
+type an interrupt in raw mode, when nobody has read what is printed: #f3f60e77 #f3f60e77 #c80cd094
+type an interrupt behind more than a program has room for: #eee3ba18 #eee3ba18 #16b89b24
+set without a stop key when a call has stopped the output: #90d4d0d3 #90d4d0d3 #caebe505
+start the output that a call has stopped, for somebody who waits: #13d1dbee #13d1dbee #38f73246
+start the output that a key has stopped, which changes nothing: #0d28551a #0d28551a #f40f2a1d
+send the stop key to the other side: #1c6ffcab #1c6ffcab #de21fd31
+send a start key that there is not: #a672ae6c #a672ae6c #2b08ca77
+send the start key when it is full: #5fdbf913 #5fdbf913 #f4712774
+send the start key while somebody else prints: #0549708d #0549708d #27247a61
+set at once while somebody else prints: #0549708d #0549708d #27247a61
+set once the output is written, while somebody else prints: #0549708d #0549708d #27247a61
+set on the master once the output is written, while somebody else prints: #0549708d #0549708d #27247a61
+ask what a terminal does not know: #ec05fff9 #ec05fff9 #35b0f3ff
+ask what a terminal does not know, in the background: #9a42e70d #9a42e70d #7699fdff
+ask a terminal whose master has gone: #a99a48e6 #a99a48e6 #d2ab1dd5
+ask what is no terminal: #5a6cdcdf #5a6cdcdf #b24dcf66
+ask nothing: #1aa2eba5 #1aa2eba5 #b67bb6e7
+ask a file whether it is a terminal: #4acc50cf #4acc50cf #262f2c02
+ask a pipe whether it is a terminal: #5a6cdcdf #5a6cdcdf #b24dcf66
+ask for the size: #ec05fff9 #ec05fff9 #35b0f3ff
+set the size: #d08456d8 #d08456d8 #1c5b79bb
+set the size in the background: #9a42e70d #9a42e70d #7699fdff
+set the size that it has: #77602601 #77602601 #f312a068
+ask how much there is to read: #c6dbf066 #c6dbf066 #7ab36865
+ask the master how much there is to read: #dff49949 #dff49949 #a94951e0
+open a terminal by its name: #14cc96f6 #14cc96f6 #ff58c71f
+open a terminal by its name while it is locked: #183163ce #183163ce #05a2a1d3
+open a terminal by its name whose master has gone: #2dff1c99 #2dff1c99 #363f2fe9
+open a terminal by its name that was locked when its master went: #ce6d861c #ce6d861c #7302045e
+open a terminal by its name that nobody has: #9c933bfc #9c933bfc #d81618fc
+ask for the number of a terminal: #ec05fff9 #ec05fff9 #35b0f3ff
+ask for the number on the other side: #ec05fff9 #ec05fff9 #35b0f3ff
+lock a terminal: #ec05fff9 #ec05fff9 #35b0f3ff
+ask whether it is locked: #0a8d1b22 #0a8d1b22 #5687cfdf
+ask for the group in the foreground: #ec05fff9 #ec05fff9 #35b0f3ff
+ask for the group of somebody else's terminal: #1c2a7eac #1c2a7eac #5cba24d2
+ask the master for the group: #ec05fff9 #ec05fff9 #35b0f3ff
+ask for the session: #ec05fff9 #ec05fff9 #35b0f3ff
+ask the master for the session: #ec05fff9 #ec05fff9 #35b0f3ff
+ask the master for the session when there is none: #1c2a7eac #1c2a7eac #5cba24d2
+put another group into the foreground: #d5381b10 #d5381b10 #5892b0e6
+put a group that is not there into the foreground: #ec05fff9 #ec05fff9 #35b0f3ff
+put no group into the foreground: #ec05fff9 #ec05fff9 #35b0f3ff
+put the group 0 into the foreground: #ec05fff9 #ec05fff9 #35b0f3ff
+put a group of another session into the foreground: #49fbe6ad #49fbe6ad #ffb4ed6d
+take the foreground in the background, and nobody looks after the group: #d5470e8a #d5470e8a #2541cc81
+take the foreground in the background: #9a42e70d #9a42e70d #7699fdff
+take the foreground, deaf to the signal: #775c9925 #775c9925 #4bc3b969
+make it the terminal of the session: #1c2a7eac #1c2a7eac #5cba24d2
+make it the terminal of a session that has one: #a6f7f481 #a6f7f481 #7d4f6ced
+give the terminal of the session up: #f7ac233c #f7ac233c #f50a631b
+give the terminal up in a child: #772efcfd #772efcfd #903f2d52
+give up the terminal of somebody else: #1c2a7eac #1c2a7eac #5cba24d2
+print on the page's terminal: #9b4a0ef1 #9b4a0ef1 #33b02aef
+print where the page has asked for a size: #150ad439 #150ad439 #73fe2e80
+print where the page has asked for the end: #9b0daa12 #9b0daa12 #2cabeb43
+look after a terminal whose last writer was lost before it said what can be read: #a215ddc4 #a215ddc4 #50e12a92
+throw away what the page has typed just now, with an interrupt in it: #68fec794 #68fec794 #65222b74
+read what the page has typed just now: #fa9586b2 #fa9586b2 #b07ec709
+tell a Worker to stop that has the last master: #e272d44d #e272d44d #5b1527ef
+bury a Worker that has the last master: #e272d44d #e272d44d #5b1527ef
+tell a Worker to stop that has the leader, who prints: #02ee416f #02ee416f #2603da9d
+bury a Worker that has the leader, who prints: #02ee416f #02ee416f #2603da9d
+bury a Worker that was looking after a terminal, and its note is gone: #eff18b6b #eff18b6b #4c6be07f
+end of the leader of a terminal's session: #047a0450 #047a0450 #4b8141da
+end of the last that has the master of its own terminal: #c30efa47 #c30efa47 #eed700fa
+end of the last master, which ends the leader at once: #655ee403 #655ee403 #c6b87371
+end of the last master, which ends a leader that waits for its next program: #dcf4ed7f #dcf4ed7f #a83d223d
+type what ends the only one who has the other side: #f850336d #f850336d #678863c0
+type what ends somebody with the last use of a deleted file: #f9f8119d #f9f8119d #2ede0b13
+keys of the page that end somebody with the last use of a deleted file: #f3c4a140 #f3c4a140 #9ddf5998
+give up the terminal, which ends somebody with the last use of a deleted file: #33e5e1c5 #33e5e1c5 #ab12c296
+hang-up of the page that ends the leader at once: #cc10ae8d #cc10ae8d #b9be34c9
+end of somebody who has both sides: #f7f8cef4 #f7f8cef4 #8c7ee810
+end of somebody who prints: #d5f32c5e #d5f32c5e #a30475fa
+the room of a file: #1aa2eba5 #1aa2eba5 #b67bb6e7
+the room of a directory below an open one: #47f6fd56 #47f6fd56 #bf13b673
+the room after a write: #8256189c #8256189c #8a294a97
+the room of a volume in memory: #6e0043ac #6e0043ac #70e6f375
+the room of /proc: #385b1c8e #385b1c8e #871a78ef
+the room of a file of /proc: #385b1c8e #385b1c8e #871a78ef
+the room of an open file by its name in /proc: #65f19fb8 #65f19fb8 #8866788f
+the room of a link in /proc: #65f19fb8 #65f19fb8 #8866788f
+the room of a pipe by its name in /proc: #663c94f3 #663c94f3 #d36386dc
+the room of a link: #1aa2eba5 #1aa2eba5 #b67bb6e7
+the room of a link that leads nowhere: #1aa2eba5 #1aa2eba5 #b67bb6e7
+the room of what is not there: #1aa2eba5 #1aa2eba5 #b67bb6e7
+the room behind a directory that nobody else may enter: #73595e32 #73595e32 #ab99dc9f
+the room of an open file: #4acc50cf #4acc50cf #262f2c02
+the room of a file that has no name: #177a3344 #177a3344 #d3a7535c
+the room of a file that is only a name: #24e428da #24e428da #f36efef7
+the room of an open file in memory: #24890d65 #24890d65 #a3b999dc
+the room of an open file of /proc: #299ec7a2 #299ec7a2 #708786e7
+the room of a device: #065d450c #065d450c #6a39682b
+the room of a pipe: #5a6cdcdf #5a6cdcdf #b24dcf66
+the room of a FIFO: #1d72bab4 #1d72bab4 #c3ea08cd
+the room of a terminal: #0a8d1b22 #0a8d1b22 #5687cfdf
+the room of an epoll: #8be27726 #8be27726 #74fe115b
+the room of an eventfd: #caaf994b #caaf994b #31d0bd31
+the room of what is not open: #1aa2eba5 #1aa2eba5 #b67bb6e7
+the room for a record of another size: #4acc50cf #4acc50cf #262f2c02
+the room for a record outside: #4acc50cf #4acc50cf #262f2c02

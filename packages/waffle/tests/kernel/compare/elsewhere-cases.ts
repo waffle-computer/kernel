@@ -5,7 +5,18 @@
 import { FdFlag, SetTime, Whence } from "../../../kernel/abi/wire.ts"
 import { Access, Ctl, Ioctl, LockMode, STAT_BYTES } from "../core.ts"
 import { FOLDER, mountOutside, mountProc, openInFolder, withKind } from "../core/outside.ts"
-import { childOf, type Cases, close, CREATE, CWD, dup2, neverWaits, open, stat } from "./case.ts"
+import {
+  childOf,
+  type Cases,
+  joined,
+  close,
+  CREATE,
+  CWD,
+  dup2,
+  neverWaits,
+  open,
+  stat,
+} from "./case.ts"
 import type { Answer, Program } from "./program.ts"
 
 const ROOM = 100
@@ -260,10 +271,10 @@ const ENDS: Cases = {
     call: (p) => p.kernel.end(p.task.slot, 0),
   },
 }
-export const ELSEWHERE_CASES: Cases = {
-  ...Object.fromEntries(
+export const ELSEWHERE_CASES: Cases = joined(
+  Object.fromEntries(
     Object.entries(CALLS).map(([name, each]) => [name, { ...each, notInRust: true }]),
   ),
-  ...IN_TABLES,
-  ...ENDS,
-}
+  IN_TABLES,
+  ENDS,
+)

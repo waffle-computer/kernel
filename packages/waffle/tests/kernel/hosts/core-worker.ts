@@ -21,6 +21,7 @@ export interface CoreAnswer {
   readonly bad: readonly string[]
   /** For a case with a written answer. */
   readonly lines?: readonly string[]
+  readonly prepared?: string
 }
 
 const fromServer: BytesOf = async (path) => (await fetch(`/core/${path}`)).arrayBuffer()

@@ -58,12 +58,18 @@ give away a process whose program was a file, for one that is not
   wakes root and Worker 2
   root: worker 1 → 2, runs the file /bin/tool → none, job none → exec
   worker 2: state idle → busy
+  in the tables: system 0 FileHint 5 → 4
+  in the tables: file 4 Refs 1 → 0
+  in the tables: handle 6 FLAGS 128 → 0, OWNER 5 → 0
   no Linux has checked this: `world.at`
 
 give away a process whose program was a file, for the next one that is a file too
   answers true
   root: state runs → is ready, worker 1 → -1, uses /bin/tool (for neither reading nor writing) → none, job none → exec, job module none → -1
   the system: queued none → 1
+  in the tables: system 0 FileHint 6 → 4
+  in the tables: file 4 Refs 1 → 0
+  in the tables: handle 6 FLAGS 128 → 0, OWNER 5 → 0
   no Linux has checked this: `world.calls`
 
 give a copy of a process whose program is a file to somebody else
@@ -75,6 +81,9 @@ give a copy of a process whose program is a file to somebody else
 give a process whose program was a file to a certain Worker
   wakes root and Worker 2
   root: worker 1 → 2, runs the file /bin/tool → none, job none → exec
+  in the tables: system 0 FileHint 5 → 4
+  in the tables: file 4 Refs 1 → 0
+  in the tables: handle 6 FLAGS 128 → 0, OWNER 5 → 0
   no Linux has checked this: `world.calls`
 
 give a process to a certain Worker
@@ -182,37 +191,43 @@ how long a program has run
 another thread
   answers 2
   root: threads none → 1, last thread none → 2, its threads none → 2
-  the system: queued none → 1
+  the system: next pid 6 → 7, queued none → 1
   thread 2 of root is new: state is ready, pid 6, group 6, worker -1, umask 022, job thread, job module 77, job value 1234, thread 2, session 6, began now, arena 2, in memory -1
+  in the tables: system 0 ProcHigh 4 → 5
   no Linux has checked this: `world.kernel.spawnThread`
 
 another thread of a program that is a file
   answers 2
   root: threads none → 1, last thread none → 2, its threads none → 2
-  the system: queued none → 1
+  the system: next pid 6 → 7, queued none → 1
   thread 2 of root is new: state is ready, pid 6, group 6, worker -1, umask 022, job thread, job module 1023, job value 1234, thread 2, session 6, began now, arena 2, in memory -1, the program is of -994074541749903632
+  in the tables: system 0 ProcHigh 4 → 5
   no Linux has checked this: `world.calls`
 
 another thread for a Worker that has nothing to do
   answers 2
   wakes root's thread and Worker 2
   root: threads none → 1, last thread none → 2, its threads none → 2
+  the system: next pid 6 → 7
   worker 2: state idle → busy
   thread 2 of root is new: state runs, pid 6, group 6, worker 2, umask 022, job thread, thread 2, session 6, began now, arena 2, in memory 0
+  in the tables: system 0 ProcHigh 4 → 5
   no Linux has checked this: `world.at`
 
 another thread, made by the second
   answers 3
   root: threads 1 → 2, last thread 2 → 3, its threads 2 → 3 and 2
-  the system: queued none → 1
+  the system: next pid 7 → 8, queued none → 1
   thread 3 of root is new: state is ready, pid 7, group 7, worker -1, blocked INT TERM, umask 022, job thread, thread 3, session 7, began now, arena 3, in memory -1, its threads row 4
+  in the tables: system 0 ProcHigh 5 → 6
   no Linux has checked this: `world.kernel.addModule`
 
 a thread for a process that holds back a signal
   answers 2
   root: threads none → 1, last thread none → 2, its threads none → 2
-  the system: queued none → 1
+  the system: next pid 6 → 7, queued none → 1
   thread 2 of root is new: state is ready, pid 6, group 6, worker -1, blocked INT, umask 022, job thread, thread 2, session 6, began now, arena 2, in memory -1
+  in the tables: system 0 ProcHigh 4 → 5
   no Linux has checked this: `world.kernel.spawnThread`
 
 a thread for a process that has to end
@@ -246,6 +261,10 @@ begin a program
   root fd 0 is gone
   root fd 2 is gone
   pipe 0: readers 1 → 0
+  in the tables: system 0 FileHint 8 → 6
+  in the tables: file 4 Refs 1 → 0
+  in the tables: file 6 Refs 1 → 0
+  in the tables: handle 5 FLAGS 1024 → 0, OWNER 7 → 0
   no Linux has checked this: `world.kernel.prepareExec`
 
 begin a third program
@@ -259,6 +278,10 @@ begin a program with a signal that waited for a handler
 begin a program in a system that has file locks
   root: executed none → 1
   root fd 0 is gone
+  in the tables: system 0 FileHint 6 → 5
+  in the tables: file 5 Refs 1 → 0
+  in the tables: store 0 HANDLE_HIGH 7 → 6
+  in the tables: handle 6 FLAGS 1024 → 0, OWNER 6 → 0
   no Linux has checked this: `world.by`
 
 say what runs
@@ -279,9 +302,12 @@ begin a program as one of several threads
   thread 2 of root: state runs → has to leave
   thread 3 of root is gone
   the system: queued 1 → none
+  in the tables: system 0 ProcHigh 6 → 5
+  in the tables: process 5 Job 3 → 0
   no Linux has checked this: `world.kernel.addModule`
 
 begin a program in a thread that has to end
+  changes nothing
   no Linux has checked this: `world.kernel.addModule`
 
 the last thread leaves for the next program
@@ -291,6 +317,10 @@ the last thread leaves for the next program
   root fd 2 is gone
   the system: queued none → 1
   pipe 0: readers 1 → 0
+  in the tables: system 0 FileHint 8 → 6
+  in the tables: file 4 Refs 1 → 0
+  in the tables: file 6 Refs 1 → 0
+  in the tables: handle 5 FLAGS 1024 → 0, OWNER 7 → 0
   no Linux has checked this: `world.kernel.addModule`
 
 the last thread leaves for a program that somebody can start
@@ -300,6 +330,10 @@ the last thread leaves for a program that somebody can start
   root fd 2 is gone
   worker 2: state idle → busy
   pipe 0: readers 1 → 0
+  in the tables: system 0 FileHint 8 → 6
+  in the tables: file 4 Refs 1 → 0
+  in the tables: file 6 Refs 1 → 0
+  in the tables: handle 5 FLAGS 1024 → 0, OWNER 7 → 0
   no Linux has checked this: `world.kernel.addModule`
 
 the last thread leaves for a program that one Worker can start
@@ -308,6 +342,10 @@ the last thread leaves for a program that one Worker can start
   root fd 0 is gone
   root fd 2 is gone
   pipe 0: readers 1 → 0
+  in the tables: system 0 FileHint 8 → 6
+  in the tables: file 4 Refs 1 → 0
+  in the tables: file 6 Refs 1 → 0
+  in the tables: handle 5 FLAGS 1024 → 0, OWNER 7 → 0
   no Linux has checked this: `world.kernel.addModule`
 
 the last thread leaves a program that was a file
@@ -317,12 +355,19 @@ the last thread leaves a program that was a file
   root fd 2 is gone
   the system: queued none → 1
   pipe 0: readers 1 → 0
+  in the tables: system 0 FileHint 4 → 7
+  in the tables: file 5 Refs 1 → 0
+  in the tables: file 7 Refs 1 → 0
+  in the tables: handle 5 FLAGS 1024 → 0, OWNER 8 → 0
   no Linux has checked this: `world.calls`
 
 begin a program in one of two threads of a program that was a file
   wakes root and root's thread
   root: state runs → has to leave, runs the file /bin/tool → none, exit none → status 0, after none → exec, runs none → ["next","/bin/next","next\u0000now\u0000"]
   thread 2 of root: state runs → has to leave
+  in the tables: system 0 FileHint 5 → 4
+  in the tables: file 4 Refs 1 → 0
+  in the tables: handle 6 FLAGS 128 → 0, OWNER 5 → 0
   no Linux has checked this: `world.calls`
 
 the last thread leaves for a program that gets signals
@@ -333,6 +378,17 @@ the last thread leaves for a program that gets signals
   root fd 3 is gone
   memory 0: state used → free
   pipe 0 is gone
+  in the tables: system 0 FileHint 8 → 0, PipeHint 1 → 0
+  in the tables: process 0 Status 0 → 2, Cwd 1 → 0, Memory 1 → 0, Fds 65541 → 0, Fds 1 6 → 0, Fds 2 65543 → 0, Fds 3 8 → 0
+  in the tables: file 0 Refs 1 → 0
+  in the tables: file 4 Refs 1 → 0
+  in the tables: file 5 Refs 1 → 0
+  in the tables: file 6 Refs 1 → 0
+  in the tables: file 7 Refs 1 → 0
+  in the tables: pipe 0 Readers 1 → 0, Writers 1 → 0
+  in the tables: handle 1 FLAGS 130 → 0, OWNER 1 → 0
+  in the tables: handle 5 FLAGS 1024 → 0, OWNER 7 → 0
+  in the tables: handle 6 FLAGS 1024 → 0, OWNER 8 → 0
   no Linux has checked this: `world.kernel.addModule`
 
 the last thread leaves for a program that was ended before
@@ -342,6 +398,17 @@ the last thread leaves for a program that was ended before
   root fd 2 is gone
   root fd 3 is gone
   pipe 0 is gone
+  in the tables: system 0 FileHint 8 → 0, PipeHint 1 → 0
+  in the tables: process 0 Status 0 → 15, Cwd 1 → 0, Fds 65541 → 0, Fds 1 6 → 0, Fds 2 65543 → 0, Fds 3 8 → 0
+  in the tables: file 0 Refs 1 → 0
+  in the tables: file 4 Refs 1 → 0
+  in the tables: file 5 Refs 1 → 0
+  in the tables: file 6 Refs 1 → 0
+  in the tables: file 7 Refs 1 → 0
+  in the tables: pipe 0 Readers 1 → 0, Writers 1 → 0
+  in the tables: handle 1 FLAGS 130 → 0, OWNER 1 → 0
+  in the tables: handle 5 FLAGS 1024 → 0, OWNER 7 → 0
+  in the tables: handle 6 FLAGS 1024 → 0, OWNER 8 → 0
   no Linux has checked this: `world.kernel.addModule`
 
 a thread that is not the first leaves last for the next program
@@ -349,16 +416,21 @@ a thread that is not the first leaves last for the next program
   root: state has to leave → is ready, threads 1 → none, last thread 2 → none, exit status 0 → none, no longer first left, after exec → none, its threads 2 → none, job none → exec, cpu past none → 11, executed none → 1
   thread 2 of root is gone
   the system: queued none → 1
-  may stop with: root: worker -1 → 1, threads 1 → none, no longer first left, its threads 2 → none, cpu past none → 11; thread 2 of root is gone
+  in the tables: system 0 ProcHigh 5 → 4
+  may stop with: root: worker -1 → 1, threads 1 → none, no longer first left, its threads 2 → none, cpu past none → 11; thread 2 of root is gone; system 0 ProcHigh 5 → 4
   no Linux has checked this: `world.kernel.addModule`
 
 close the program that was read
   root: runs the file /bin/tool → none
+  in the tables: system 0 FileHint 5 → 4
+  in the tables: file 4 Refs 1 → 0
+  in the tables: handle 6 FLAGS 128 → 0, OWNER 5 → 0
   no Linux has checked this: `world.calls`
 
 one of several threads leaves for the next program
   root: threads 2 → 1, its threads 3 and 2 → 2
   thread 3 of root is gone
+  in the tables: system 0 ProcHigh 6 → 5
   no Linux has checked this: `world.kernel.addModule`
 
 count what the programs of a Worker have
@@ -405,10 +477,12 @@ a thread falls asleep, is woken and goes on
 
 a Worker that has nothing to do, and has
   answers 1,-1,2,3
+  the system: uses none → 3
   worker 1 is new: state idle, used 3
   no Linux has checked this: `world.kernel.begin`
 
 a Worker that was told to stop is ready for nothing
+  the system: uses none → 1
   worker 1: used none → 1
   no Linux has checked this: `world.words`
 
@@ -428,7 +502,7 @@ a memory that this Worker has made
   answers 0,0
   root: memory none → 0
   memory 0 is new: state used, maximum 100, known 2
-  may stop with: only in the tables: memory 0 Maximum 0 → 100
+  may stop with: in the tables: memory 0 Maximum 0 → 100
   no Linux has checked this: `world.kernel.addMemory`
 
 one memory too many
@@ -478,4 +552,5 @@ give a memory back, as a thread
   no Linux has checked this: `world.kernel.addModule`
 
 give back a memory that nobody has
+  changes nothing
   no Linux has checked this: `world.kernel.releaseMemory`

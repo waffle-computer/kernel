@@ -49,6 +49,8 @@ function asProgram(signature: string, args: readonly number[]): readonly unknown
 export const memories = new WeakMap<SharedArrayBuffer, Tables>()
 /** What the calls needed, in the build for tests. */
 export const tallies: Tally[] = []
+/** How many calls the core has answered since `tallies` was empty. */
+export const answered = (): number => tallies.reduce((sum, { taken }) => sum + taken, 0)
 const unchosen = { ...answering }
 /** For the next one in this process, who has to choose again. */
 export const forgetCore = (): void => void Object.assign(answering, unchosen)

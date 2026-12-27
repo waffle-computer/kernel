@@ -4,6 +4,7 @@ make a directory
   path_create_directory_mode → 0
   /home/u: names 3 → 4, entries 4 → 5, next place 7 → 8, written then → now, changed then → now
   /home/u/more is new: directory, mode 01755, owner 1000:100, names 2, entries 0, next place 3, read now, written now, changed now, a new number, place 7
+  in the tables: store 0 NEXT_FILE 85 → 86
   with a disk:
     + to save: /home/u/more none → itself and its name
 
@@ -11,6 +12,7 @@ make a directory for nobody else
   path_create_directory → 0
   /open: names 4 → 5, entries 8 → 9, next place 11 → 12, written then → now, changed then → now
   /open/more is new: directory, mode 0700, owner 0:0, names 2, entries 0, next place 3, read now, written now, changed now, a new number, place 11
+  in the tables: store 0 NEXT_FILE 85 → 86
   with a disk:
     + to save: /open/more none → itself and its name
 
@@ -18,6 +20,7 @@ make a directory with slashes behind its name
   path_create_directory_mode → 0
   /open: names 4 → 5, entries 8 → 9, next place 11 → 12, written then → now, changed then → now
   /open/more is new: directory, mode 0755, owner 0:0, names 2, entries 0, next place 3, read now, written now, changed now, a new number, place 11
+  in the tables: store 0 NEXT_FILE 85 → 86
   with a disk:
     + to save: /open/more none → itself and its name
 
@@ -25,6 +28,7 @@ make a directory below another that is open
   path_create_directory_mode → 0
   /home/u: names 3 → 4, entries 4 → 5, next place 7 → 8, written then → now, changed then → now
   /home/u/more is new: directory, mode 0755, owner 0:0, names 2, entries 0, next place 3, read now, written now, changed now, a new number, place 7
+  in the tables: store 0 NEXT_FILE 85 → 86
   with a disk:
     + to save: /home/u/more none → itself and its name
 
@@ -32,6 +36,7 @@ make a directory with the longest name
   path_create_directory_mode → 0
   /open: names 4 → 5, entries 8 → 9, next place 11 → 12, written then → now, changed then → now
   /open/nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn is new: directory, mode 0755, owner 0:0, names 2, entries 0, next place 3, read now, written now, changed now, a new number, place 11
+  in the tables: store 0 NEXT_FILE 85 → 86
   with a disk:
     + to save: /open/nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn none → itself and its name
 
@@ -76,11 +81,13 @@ make a directory with a long name in memory
   path_create_directory_mode → 0
   /open/d: names 2 → 3, entries 0 → 1, next place 3 → 4, written then → now, changed then → now
   /open/d/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot----- is new: directory, mode 0755, owner 0:0, names 2, entries 0, next place 3, read now, written now, changed now, volume 1, a new number, place 3
+  in the tables: store 0 NEXT_MEMORY_FILE 1 → 2
 
 make a directory in memory
   path_create_directory_mode → 0
   /open/d: names 2 → 3, entries 0 → 1, next place 3 → 4, written then → now, changed then → now
   /open/d/more is new: directory, mode 0755, owner 0:0, names 2, entries 0, next place 3, read now, written now, changed now, volume 1, a new number, place 3
+  in the tables: store 0 NEXT_MEMORY_FILE 1 → 2
 
 make a directory outside of the memory
   path_create_directory_mode → EFAULT
@@ -92,6 +99,7 @@ make a directory that somebody watches
   inotify 0: read at none → 8, write at none → 40, blocks none → 1, newest none → 8, unread none → 1 010000000400 "more"
   the blocks: of inotify 0 none → 1
   /open/more is new: directory, mode 0755, owner 0:0, names 2, entries 0, next place 3, read now, written now, changed now, a new number, place 12
+  in the tables: store 0 NEXT_FILE 85 → 86
   with a disk:
     + to save: /open/more none → itself and its name
   no Linux has checked this: `world.by`
@@ -100,6 +108,7 @@ make a link
   path_symlink → 0
   /open: entries 8 → 9, next place 11 → 12, written then → now, changed then → now
   /open/link is new: link, mode 0777, owner 1000:100, names 1, to "../a", contents changed now, read now, written now, changed now, a new number, place 11
+  in the tables: store 0 NEXT_FILE 85 → 86
   with a disk:
     + to save: /open/link none → itself and its name
 
@@ -107,6 +116,7 @@ make a link with a long text
   path_symlink → 0
   /open: entries 8 → 9, next place 11 → 12, written then → now, changed then → now
   /open/link is new: link, mode 0777, owner 0:0, names 1, to "a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----x", contents changed now, read now, written now, changed now, a new number, place 11
+  in the tables: store 0 NEXT_FILE 85 → 86
   with a disk:
     + to save: /open/link none → itself and its name
 
@@ -114,6 +124,7 @@ make a link with the longest text
   path_symlink → 0
   /open: entries 8 → 9, next place 11 → 12, written then → now, changed then → now
   /open/link is new: link, mode 0777, owner 0:0, names 1, to "ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt… (4097 letters #fdb3bda3), contents changed now, read now, written now, changed now, a new number, place 11
+  in the tables: store 0 NEXT_FILE 85 → 86
   with a disk:
     + to save: /open/link none → itself and its name
 
@@ -145,6 +156,7 @@ make a link behind a link with a long text
   path_symlink → 0
   /open/d: entries 0 → 1, next place 3 → 4, written then → now, changed then → now
   /open/d/link is new: link, mode 0777, owner 0:0, names 1, to "/home/././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././u", contents changed now, read now, written now, changed now, a new number, place 3
+  in the tables: store 0 NEXT_FILE 86 → 87
   with a disk:
     + to save: /open/d/link none → itself and its name
 
@@ -248,16 +260,28 @@ rename a file
   /home/u/file is gone
   /open: entries 8 → 9, next place 11 → 12, written then → now, changed then → now
   /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----2 is new: file, mode 0644, owner 1000:100, names 1, size 9000, holds 9000 × 40, contents changed then, read then, written then, changed now, place 11
+  in the tables: name 141 PARENT 6 → 0
   with a disk:
+    - in the tables: name 141 PARENT 6 → 0
     + to save: /home/u/file itself, cut at page 0, and its name and pages 0 1 2 → none, /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----2 none → itself, cut at page 0, and its name and pages 0 1 2, names that are gone none → one
+    + in the tables: removed name 141 LENGTH 4 → 131076
 
 rename a file onto another
   path_rename → 0
   /open: entries 8 → 7, next place 11 → 12, written then → now, changed then → now
   /open/a is gone
   /open/b: size 1 → 4096, holds 1 × 1 → 4096 × 0, changed then → now, place 6 → 11
+  the system: last change none → now + 1 ns
+  in the tables: inode 25 NLINK 1 → 0, SIZE 1 1072693248 → 0, MTIME 908722176 → -620772799, MTIME 1 395812094 → 396044924, CTIME 908722176 → -620772799, CTIME 1 395812094 → 396044924, FIRST 908722176 → -620772799, LAST 395812094 → 396044924, COUNT 1 → 0, DIRECT 7 → 0
+  in the tables: name 24 PARENT 11 → 0
+  in the tables: name 25 PARENT 11 → 0, PREVIOUS 24 → 12
   with a disk:
+    - in the tables: name 24 PARENT 11 → 0
+    - in the tables: name 25 PARENT 11 → 0, PREVIOUS 24 → 12
     + to save: /open/a itself, cut at page 0, and its name and pages 0 → none, what has no name none → itself, names that are gone none → one and one, pages that no file has any more none → 1
+    + in the tables: removed name 24 LENGTH 1 → 131073
+    + in the tables: removed name 25 LENGTH 1 → 131073, PREVIOUS 24 → 12
+    + in the tables: page 7 INODE 25 → 0
 
 rename a file onto one that somebody has open
   path_rename → 0
@@ -265,8 +289,14 @@ rename a file onto one that somebody has open
   /open/a is gone
   /open/b: size 1 → 4096, holds 1 × 1 → 4096 × 0, changed then → now, place 6 → 11
   root fd 0: file /open/b → one without a name ({file:,mode:0666,owner:0:0,names:0,size:1,holds:1 × 1,contents changed:then,read:then,written:then,changed:now}), opened as /open/b → a name that is gone
+  in the tables: name 24 PARENT 11 → 0
+  in the tables: name 25 PARENT 11 → 0, PREVIOUS 24 → 12
   with a disk:
+    - in the tables: name 24 PARENT 11 → 0
+    - in the tables: name 25 PARENT 11 → 0, PREVIOUS 24 → 12
     + to save: /open/a itself, cut at page 0, and its name and pages 0 → none, what has no name none → itself, cut at page 0, and pages 0, names that are gone none → one and one
+    + in the tables: removed name 24 LENGTH 1 → 131073
+    + in the tables: removed name 25 LENGTH 1 → 131073, PREVIOUS 24 → 12
 
 rename a file that somebody watches onto another
   path_rename → 0
@@ -274,14 +304,22 @@ rename a file that somebody watches onto another
   /open/a is gone
   /open/b: names 1 → 2, size 1 → 4096, holds 1 × 1 → 4096 × 0, changed then → now, place 6 → 12
   /open/other: changed then → now
-  the system: blocks 1 → 3
+  the system: blocks 1 → 3, last change none → now + 1 ns
   inotify 1 on /open/a is gone
   inotify 0: read at none → 8, write at none → 72, blocks none → 1, newest none → 40, unread none → 1 0100 as 1001 "a"; 1 0200 as 1001 "b"
   inotify 1: read at none → 8, write at none → 24, blocks none → 1, newest none → 8, unread none → 1 04000
   the blocks: of inotify 0 none → 1, of inotify 1 none → 1
   inotify 1 on /open/b is new: number 1, mask 07777
+  in the tables: inode 25 NLINK 1 → 0, SIZE 1 1072693248 → 0, MTIME 908722176 → -620772799, MTIME 1 395812094 → 396044924, CTIME 908722176 → -620772799, CTIME 1 395812094 → 396044924, FIRST 908722176 → -620772799, LAST 395812094 → 396044924, COUNT 1 → 0, DIRECT 7 → 0
+  in the tables: name 24 PARENT 11 → 0
+  in the tables: name 25 PARENT 11 → 0, PREVIOUS 24 → 12
   with a disk:
+    - in the tables: name 24 PARENT 11 → 0
+    - in the tables: name 25 PARENT 11 → 0, PREVIOUS 24 → 12
     + to save: /open/a itself, cut at page 0, and its name and pages 0 → none, what has no name none → itself, names that are gone none → one and one, pages that no file has any more none → 1
+    + in the tables: removed name 24 LENGTH 1 → 131073
+    + in the tables: removed name 25 LENGTH 1 → 131073, PREVIOUS 24 → 12
+    + in the tables: page 7 INODE 25 → 0
   no Linux has checked this: `world.by`
 
 rename a file onto itself
@@ -296,16 +334,27 @@ rename a link
   /open: next place 11 → 12, written then → now, changed then → now
   /open/new: to "made-through-a-link" → "/etc/passwd", changed then → now, place 8 → 11
   /l1 is gone
+  in the tables: inode 36 NLINK 1 → 0, CTIME 908722176 → -620772800, CTIME 1 395812094 → 396044924, COUNT 1 → 0, DIRECT 46 → 0
+  in the tables: name 31 PARENT 1 → 0
+  in the tables: name 45 PARENT 11 → 0
   with a disk:
+    - in the tables: name 31 PARENT 1 → 0
+    - in the tables: name 45 PARENT 11 → 0
     + to save: /l1 itself and its name → none, what has no name none → itself, names that are gone none → one and one
+    + in the tables: removed name 31 LENGTH 2 → 131074
+    + in the tables: removed name 45 LENGTH 3 → 131075
+    + in the tables: name 46 NEXT 1814913325 → 0
 
 rename a directory in its directory
   path_rename → 0
   /open: next place 11 → 12, written then → now, changed then → now
   /open/d is gone
   /open/dd is new: directory, mode 0777, owner 0:0, names 2, entries 0, next place 3, read then, written then, changed now, place 11
+  in the tables: name 11 PARENT 11 → 0
   with a disk:
+    - in the tables: name 11 PARENT 11 → 0
     + to save: /open/d itself and its name → none, /open/dd none → itself and its name, names that are gone none → one
+    + in the tables: removed name 11 LENGTH 1 → 131073
 
 rename a directory into another
   path_rename → 0
@@ -315,8 +364,11 @@ rename a directory into another
   /open/d: names 2 → 3, entries 0 → 1, next place 3 → 4, written then → now, changed then → now
   /open/d/v is new: directory, mode 0700, owner 1001:100, names 2, entries 1, next place 4, read then, written then, changed now, place 3
   /open/d/v/secret is new: file, mode 0644, owner 1001:100, names 1, size 5, holds 5 × 5, contents changed then, read then, written then, changed then, place 3
+  in the tables: name 9 PARENT 5 → 0
   with a disk:
+    - in the tables: name 9 PARENT 5 → 0
     + to save: /home/v/secret itself, cut at page 0, and its name and pages 0 → none, /home/v itself and its name → none, /open/d/v/secret none → itself, cut at page 0, and its name and pages 0, /open/d/v none → itself and its name, names that are gone none → one
+    + in the tables: removed name 9 LENGTH 1 → 131073
 
 rename a directory onto an empty one
   path_rename → 0
@@ -333,6 +385,7 @@ rename a directory onto an empty one
   /home/v/secret is gone
   /open: next place 11 → 12, written then → now, changed then → now
   /open/d: mode 0777 → 0755, names 2 → 4, entries 0 → 2, next place 3 → 5, changed then → now, place 3 → 11
+  the system: last change none → now + 1 ns
   /open/d/u is new: directory, mode 0750, owner 1000:100, names 3, entries 4, next place 7, read then, written then, changed then, place 3
   /open/d/u/pub is new: directory, mode 0755, owner 1000:100, names 3, entries 1, next place 4, read then, written then, changed then, place 3
   /open/d/u/pub/deep is new: directory, mode 0755, owner 1000:100, names 3, entries 1, next place 4, read then, written then, changed then, place 3
@@ -342,8 +395,15 @@ rename a directory onto an empty one
   /open/d/u/file is new: file, mode 0644, owner 1000:100, names 1, size 9000, holds 9000 × 40, contents changed then, read then, written then, changed then, place 6
   /open/d/v is new: directory, mode 0700, owner 1001:100, names 2, entries 1, next place 4, read then, written then, changed then, place 4
   /open/d/v/secret is new: file, mode 0644, owner 1001:100, names 1, size 5, holds 5 × 5, contents changed then, read then, written then, changed then, place 3
+  in the tables: inode 12 NLINK 2 → 0, MTIME 908722176 → -620772799, MTIME 1 395812094 → 396044924, CTIME 908722176 → -620772799, CTIME 1 395812094 → 396044924, ABOVE 0 → 11
+  in the tables: name 4 PARENT 1 → 0
+  in the tables: name 11 PARENT 11 → 0
   with a disk:
+    - in the tables: name 4 PARENT 1 → 0
+    - in the tables: name 11 PARENT 11 → 0
     + to save: /home/u/file itself, cut at page 0, and its name and pages 0 1 2 → none, /home/v/secret itself, cut at page 0, and its name and pages 0 → none, /home/u/group itself, cut at page 0, and its name and pages 0 → none, /home/u/ro itself, cut at page 0, and its name and pages 0 → none, /home/v itself and its name → none, /home/u/pub/deep/er itself and its name → none, /home/u/pub/deep itself and its name → none, /home/u/pub itself and its name → none, /home/u itself and its name → none, /home itself and its name → none, /open/d/u/file none → itself, cut at page 0, and its name and pages 0 1 2, /open/d/v/secret none → itself, cut at page 0, and its name and pages 0, /open/d/u/group none → itself, cut at page 0, and its name and pages 0, /open/d/u/ro none → itself, cut at page 0, and its name and pages 0, what has no name none → itself, /open/d/v none → itself and its name, /open/d/u/pub/deep/er none → itself and its name, /open/d/u/pub/deep none → itself and its name, /open/d/u/pub none → itself and its name, /open/d/u none → itself and its name, names that are gone none → one and one
+    + in the tables: removed name 4 LENGTH 4 → 131076
+    + in the tables: removed name 11 LENGTH 1 → 131073
 
 rename a directory onto a full one
   path_rename → ENOTEMPTY
@@ -404,6 +464,10 @@ rename within a volume in memory
   /open/d/other is gone
   volume 0: pages 4 → 1
   volume 1: pages 4 → 1
+  the system: last change none → now + 1 ns
+  in the tables: inode 86 NLINK 1 → 0, SIZE 1 1086849024 → 0, MTIME 908722176 → -620772799, MTIME 1 395812094 → 396044924, CTIME 908722176 → -620772799, CTIME 1 395812094 → 396044924, FIRST 908722176 → -620772799, LAST 395812094 → 396044924, COUNT 1 → 0, DIRECT 14 → 0, ABOVE 15 → 0, COOKIE 16 → 0
+  in the tables: name 142 PARENT 85 → 0
+  in the tables: name 143 PARENT 85 → 0
 
 rename to a longer name in memory
   path_rename → 0
@@ -411,6 +475,7 @@ rename to a longer name in memory
   /open/d/file is gone
   /open/d/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----: changed then → now
   /open/d/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----2 is new: file, mode 0644, owner 0:0, names 2, size 12288, holds 12288 bytes #f0227bc5, contents changed then, read then, written then, changed now, volume 1, place 6
+  in the tables: name 142 PARENT 85 → 0
 
 rename onto a longer name in memory
   path_rename → 0
@@ -419,20 +484,31 @@ rename onto a longer name in memory
   /open/d/link is gone
   volume 0: pages 3 → 0
   volume 1: pages 3 → 0
+  the system: last change none → now + 1 ns
+  in the tables: inode 86 NLINK 1 → 0, SIZE 1 1086849024 → 0, MTIME 908722176 → -620772799, MTIME 1 395812094 → 396044924, CTIME 908722176 → -620772799, CTIME 1 395812094 → 396044924, FIRST 908722176 → -620772799, LAST 395812094 → 396044924, COUNT 1 → 0, DIRECT 14 → 0, ABOVE 15 → 0, COOKIE 16 → 0
+  in the tables: name 143 PARENT 85 → 0
+  in the tables: name 146 PARENT 85 → 0
 
 link, link with a text and remove both in memory
   path_link → 0
   path_symlink → 0
   path_unlink_file → 0 (2 times)
   answers 0,0,0,0
-  /open/d: next place 6 → 8, written then → now, changed then → now
-  /open/d/file: changed then → now
-  /open/d/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----: changed then → now
+  /open/d: next place 6 → 8, written then → now + 3 ns, changed then → now + 3 ns
+  /open/d/file: changed then → now + 2 ns
+  /open/d/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----: changed then → now + 2 ns
   /open/d/link is gone
-  /open/d/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----3 is new: link, mode 0777, owner 0:0, names 1, to "/open/././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././b", contents changed now, read now, written now, changed now, volume 1, a new number, place 7
+  /open/d/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----3 is new: link, mode 0777, owner 0:0, names 1, to "/open/././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././b", contents changed now + 1 ns, read now + 1 ns, written now + 1 ns, changed now + 1 ns, volume 1, a new number, place 7
+  in the tables: store 0 NEXT_MEMORY_FILE 3 → 4
+  in the tables: inode 87 NLINK 1 → 0, CTIME 908722176 → -620772797, CTIME 1 395812094 → 396044924, COUNT 1 → 0, DIRECT 147 → 0
+  in the tables: inode 88 FILE 0 → 4
+  in the tables: name 146 PARENT 85 → 0
+  in the tables: name 150 CHILD 0 → 86, HASH 0 → -1826357066, LENGTH 0 → 62, PREVIOUS 0 → 146, COOKIE 0 → 6, NAME 0 → 151
+  in the tables: name 151 CHILD 0 → 152, HASH 0 → 1869360481, LENGTH 0 → 1848469358, BUCKET_NEXT 0 → 761621857, PREVIOUS 0 → 2037676137, COOKIE 0 → 1954112045, DIRTY 0 → 1949135717, NAME 0 to 6 #41c2c9b1
+  in the tables: name 152 HASH 0 → 757935405, LENGTH 0 → 12845
   may stop with: /open/d: entries 3 → 4, next place 6 → 7, written then → now, changed then → now; /open/d/file: names 2 → 3, changed then → now; /open/d/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----: names 2 → 3, changed then → now; /open/d/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----2 is new: file, mode 0644, owner 0:0, names 3, size 12288, holds 12288 bytes #f0227bc5, contents changed then, read then, written then, changed now, volume 1, place 6
-  may stop with: /open/d: entries 3 → 5, next place 6 → 8, written then → now, changed then → now; /open/d/file: names 2 → 3, changed then → now; /open/d/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----: names 2 → 3, changed then → now; /open/d/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----2 is new: file, mode 0644, owner 0:0, names 3, size 12288, holds 12288 bytes #f0227bc5, contents changed then, read then, written then, changed now, volume 1, place 6; /open/d/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----3 is new: link, mode 0777, owner 0:0, names 1, to "/open/././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././b", contents changed now, read now, written now, changed now, volume 1, a new number, place 7
-  may stop with: /open/d: entries 3 → 4, next place 6 → 8, written then → now, changed then → now; /open/d/file: changed then → now; /open/d/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----: changed then → now; /open/d/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----3 is new: link, mode 0777, owner 0:0, names 1, to "/open/././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././b", contents changed now, read now, written now, changed now, volume 1, a new number, place 7
+  may stop with: /open/d: entries 3 → 5, next place 6 → 8, written then → now + 1 ns, changed then → now + 1 ns; /open/d/file: names 2 → 3, changed then → now; /open/d/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----: names 2 → 3, changed then → now; /open/d/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----2 is new: file, mode 0644, owner 0:0, names 3, size 12288, holds 12288 bytes #f0227bc5, contents changed then, read then, written then, changed now, volume 1, place 6; /open/d/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----3 is new: link, mode 0777, owner 0:0, names 1, to "/open/././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././b", contents changed now + 1 ns, read now + 1 ns, written now + 1 ns, changed now + 1 ns, volume 1, a new number, place 7; store 0 NEXT_MEMORY_FILE 3 → 4
+  may stop with: /open/d: entries 3 → 4, next place 6 → 8, written then → now + 2 ns, changed then → now + 2 ns; /open/d/file: changed then → now + 2 ns; /open/d/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----: changed then → now + 2 ns; /open/d/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----3 is new: link, mode 0777, owner 0:0, names 1, to "/open/././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././b", contents changed now + 1 ns, read now + 1 ns, written now + 1 ns, changed now + 1 ns, volume 1, a new number, place 7; store 0 NEXT_MEMORY_FILE 3 → 4
 
 rename with long paths
   path_rename → 0
@@ -440,8 +516,11 @@ rename with long paths
   /open: entries 8 → 7, written then → now, changed then → now
   /open/a is gone
   /home/u/a is new: file, mode 0666, owner 0:0, names 1, size 4096, holds 4096 × 0, contents changed then, read then, written then, changed now, place 7
+  in the tables: name 24 PARENT 11 → 0
   with a disk:
+    - in the tables: name 24 PARENT 11 → 0
     + to save: /open/a itself, cut at page 0, and its name and pages 0 → none, /home/u/a none → itself, cut at page 0, and its name and pages 0, names that are gone none → one
+    + in the tables: removed name 24 LENGTH 1 → 131073
 
 rename below two directories that are open
   path_rename → 0
@@ -449,56 +528,87 @@ rename below two directories that are open
   /open: entries 8 → 7, written then → now, changed then → now
   /open/a is gone
   /home/u/pub/a is new: file, mode 0666, owner 0:0, names 1, size 4096, holds 4096 × 0, contents changed then, read then, written then, changed now, place 4
+  in the tables: name 24 PARENT 11 → 0
   with a disk:
+    - in the tables: name 24 PARENT 11 → 0
     + to save: /open/a itself, cut at page 0, and its name and pages 0 → none, /home/u/pub/a none → itself, cut at page 0, and its name and pages 0, names that are gone none → one
+    + in the tables: removed name 24 LENGTH 1 → 131073
 
 rename the first, the last and one between
   path_rename → 0 (3 times)
   answers 0,0,0
-  /open: names 4 → 3, entries 8 → 5, written then → now, changed then → now
+  /open: names 4 → 3, entries 8 → 5, written then → now + 2 ns, changed then → now + 2 ns
   /open/d is gone
-  /open/e: names 2 → 3, entries 0 → 3, next place 3 → 6, written then → now, changed then → now
+  /open/e: names 2 → 3, entries 0 → 3, next place 3 → 6, written then → now + 2 ns, changed then → now + 2 ns
   /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot----- is gone
   /open/self is gone
   /open/e/0 is new: file, mode 0666, owner 0:0, names 1, size 3, holds 3 × 3, contents changed then, read then, written then, changed now, place 3
-  /open/e/1 is new: directory, mode 0777, owner 0:0, names 2, entries 0, next place 3, read then, written then, changed now, place 4
-  /open/e/2 is new: link, mode 0777, owner 0:0, names 1, to "self/x", contents changed then, read then, written then, changed now, place 5
-  may stop with: /open: entries 8 → 7, written then → now, changed then → now; /open/e: entries 0 → 1, next place 3 → 4, written then → now, changed then → now; /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot----- is gone; /open/e/0 is new: file, mode 0666, owner 0:0, names 1, size 3, holds 3 × 3, contents changed then, read then, written then, changed now, place 3
-  may stop with: /open: names 4 → 3, entries 8 → 6, written then → now, changed then → now; /open/d is gone; /open/e: names 2 → 3, entries 0 → 2, next place 3 → 5, written then → now, changed then → now; /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot----- is gone; /open/e/0 is new: file, mode 0666, owner 0:0, names 1, size 3, holds 3 × 3, contents changed then, read then, written then, changed now, place 3; /open/e/1 is new: directory, mode 0777, owner 0:0, names 2, entries 0, next place 3, read then, written then, changed now, place 4
+  /open/e/1 is new: directory, mode 0777, owner 0:0, names 2, entries 0, next place 3, read then, written then, changed now + 1 ns, place 4
+  /open/e/2 is new: link, mode 0777, owner 0:0, names 1, to "self/x", contents changed then, read then, written then, changed now + 2 ns, place 5
+  in the tables: name 27 NEXT 1932355183 → 0
+  in the tables: name 49 PARENT 11 → 0
+  may stop with: /open: entries 8 → 7, written then → now, changed then → now; /open/e: entries 0 → 1, next place 3 → 4, written then → now, changed then → now; /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot----- is gone; /open/e/0 is new: file, mode 0666, owner 0:0, names 1, size 3, holds 3 × 3, contents changed then, read then, written then, changed now, place 3; name 26 PARENT 11 → 0; name 27 NEXT 1932355183 → 0
+  may stop with: /open: names 4 → 3, entries 8 → 6, written then → now + 1 ns, changed then → now + 1 ns; /open/d is gone; /open/e: names 2 → 3, entries 0 → 2, next place 3 → 5, written then → now + 1 ns, changed then → now + 1 ns; /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot----- is gone; /open/e/0 is new: file, mode 0666, owner 0:0, names 1, size 3, holds 3 × 3, contents changed then, read then, written then, changed now, place 3; /open/e/1 is new: directory, mode 0777, owner 0:0, names 2, entries 0, next place 3, read then, written then, changed now + 1 ns, place 4; name 11 PARENT 11 → 0; name 27 NEXT 1932355183 → 0
   with a disk:
-    - may stop with: /open: entries 8 → 7, written then → now, changed then → now; /open/e: entries 0 → 1, next place 3 → 4, written then → now, changed then → now; /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot----- is gone; /open/e/0 is new: file, mode 0666, owner 0:0, names 1, size 3, holds 3 × 3, contents changed then, read then, written then, changed now, place 3
-    - may stop with: /open: names 4 → 3, entries 8 → 6, written then → now, changed then → now; /open/d is gone; /open/e: names 2 → 3, entries 0 → 2, next place 3 → 5, written then → now, changed then → now; /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot----- is gone; /open/e/0 is new: file, mode 0666, owner 0:0, names 1, size 3, holds 3 × 3, contents changed then, read then, written then, changed now, place 3; /open/e/1 is new: directory, mode 0777, owner 0:0, names 2, entries 0, next place 3, read then, written then, changed now, place 4
+    - in the tables: name 27 NEXT 1932355183 → 0
+    - in the tables: name 49 PARENT 11 → 0
+    - may stop with: /open: entries 8 → 7, written then → now, changed then → now; /open/e: entries 0 → 1, next place 3 → 4, written then → now, changed then → now; /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot----- is gone; /open/e/0 is new: file, mode 0666, owner 0:0, names 1, size 3, holds 3 × 3, contents changed then, read then, written then, changed now, place 3; name 26 PARENT 11 → 0; name 27 NEXT 1932355183 → 0
+    - may stop with: /open: names 4 → 3, entries 8 → 6, written then → now + 1 ns, changed then → now + 1 ns; /open/d is gone; /open/e: names 2 → 3, entries 0 → 2, next place 3 → 5, written then → now + 1 ns, changed then → now + 1 ns; /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot----- is gone; /open/e/0 is new: file, mode 0666, owner 0:0, names 1, size 3, holds 3 × 3, contents changed then, read then, written then, changed now, place 3; /open/e/1 is new: directory, mode 0777, owner 0:0, names 2, entries 0, next place 3, read then, written then, changed now + 1 ns, place 4; name 11 PARENT 11 → 0; name 27 NEXT 1932355183 → 0
     + to save: /open/self itself and its name → none, /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot----- itself, cut at page 0, and its name and pages 0 → none, /open/d itself and its name → none, /open/e/2 none → itself and its name, /open/e/0 none → itself, cut at page 0, and its name and pages 0, /open/e/1 none → itself and its name, names that are gone none → one and one and one
-    + may stop with: /open: entries 8 → 7, written then → now, changed then → now; /open/e: entries 0 → 1, next place 3 → 4, written then → now, changed then → now; /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot----- is gone; to save: /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot----- itself, cut at page 0, and its name and pages 0 → none, /open/e/0 none → itself, cut at page 0, and its name and pages 0, names that are gone none → one; /open/e/0 is new: file, mode 0666, owner 0:0, names 1, size 3, holds 3 × 3, contents changed then, read then, written then, changed now, place 3
-    + may stop with: /open: names 4 → 3, entries 8 → 6, written then → now, changed then → now; /open/d is gone; /open/e: names 2 → 3, entries 0 → 2, next place 3 → 5, written then → now, changed then → now; /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot----- is gone; to save: /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot----- itself, cut at page 0, and its name and pages 0 → none, /open/d itself and its name → none, /open/e/0 none → itself, cut at page 0, and its name and pages 0, /open/e/1 none → itself and its name, names that are gone none → one and one; /open/e/0 is new: file, mode 0666, owner 0:0, names 1, size 3, holds 3 × 3, contents changed then, read then, written then, changed now, place 3; /open/e/1 is new: directory, mode 0777, owner 0:0, names 2, entries 0, next place 3, read then, written then, changed now, place 4
+    + in the tables: removed name 11 LENGTH 1 → 131073
+    + in the tables: removed name 26 LENGTH 61 → 131133
+    + in the tables: removed name 49 LENGTH 4 → 131076
+    + may stop with: /open: entries 8 → 7, written then → now, changed then → now; /open/e: entries 0 → 1, next place 3 → 4, written then → now, changed then → now; /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot----- is gone; to save: /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot----- itself, cut at page 0, and its name and pages 0 → none, /open/e/0 none → itself, cut at page 0, and its name and pages 0, names that are gone none → one; /open/e/0 is new: file, mode 0666, owner 0:0, names 1, size 3, holds 3 × 3, contents changed then, read then, written then, changed now, place 3; removed name 26 LENGTH 61 → 131133
+    + may stop with: /open: names 4 → 3, entries 8 → 6, written then → now + 1 ns, changed then → now + 1 ns; /open/d is gone; /open/e: names 2 → 3, entries 0 → 2, next place 3 → 5, written then → now + 1 ns, changed then → now + 1 ns; /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot----- is gone; to save: /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot----- itself, cut at page 0, and its name and pages 0 → none, /open/d itself and its name → none, /open/e/0 none → itself, cut at page 0, and its name and pages 0, /open/e/1 none → itself and its name, names that are gone none → one and one; /open/e/0 is new: file, mode 0666, owner 0:0, names 1, size 3, holds 3 × 3, contents changed then, read then, written then, changed now, place 3; /open/e/1 is new: directory, mode 0777, owner 0:0, names 2, entries 0, next place 3, read then, written then, changed now + 1 ns, place 4; removed name 11 LENGTH 1 → 131073; removed name 26 LENGTH 61 → 131133
 
 remove a file
   path_unlink_file → 0
   /home/u: entries 4 → 3, written then → now, changed then → now
   /home/u/file is gone
+  the system: last change none → now + 1 ns
+  in the tables: inode 84 NLINK 1 → 0, SIZE 1 1086428160 → 0, MTIME 908722176 → -620772799, MTIME 1 395812094 → 396044924, CTIME 908722176 → -620772799, CTIME 1 395812094 → 396044924, FIRST 908722176 → -620772799, LAST 395812094 → 396044924, COUNT 1 → 0, DIRECT 11 → 0, ABOVE 12 → 0, COOKIE 13 → 0
+  in the tables: name 141 PARENT 6 → 0
   with a disk:
+    - in the tables: name 141 PARENT 6 → 0
     + to save: /home/u/file itself, cut at page 0, and its name and pages 0 1 2 → none, what has no name none → itself, names that are gone none → one, pages that no file has any more none → 3
+    + in the tables: removed name 141 LENGTH 4 → 131076
+    + in the tables: page 11 INODE 84 → 0
+    + in the tables: page 12 INODE 84 → 0, INDEX 1 → 0
+    + in the tables: page 13 INODE 84 → 0, INDEX 2 → 0
 
 remove a link
   path_unlink_file → 0
   /: entries 59 → 58, written then → now, changed then → now
   /homel is gone
+  in the tables: inode 33 NLINK 1 → 0, CTIME 908722176 → -620772800, CTIME 1 395812094 → 396044924, COUNT 1 → 0, DIRECT 40 → 0
+  in the tables: name 39 PARENT 1 → 0
   with a disk:
+    - in the tables: name 39 PARENT 1 → 0
     + to save: /homel itself and its name → none, what has no name none → itself, names that are gone none → one
+    + in the tables: removed name 39 LENGTH 5 → 131077
 
 remove a link with a long text
   path_unlink_file → 0
   /open: entries 9 → 8, written then → now, changed then → now
   /open/link is gone
+  in the tables: inode 85 NLINK 1 → 0, CTIME 908722176 → -620772800, CTIME 1 395812094 → 396044924, COUNT 1 → 0, DIRECT 143 → 0
+  in the tables: name 142 PARENT 11 → 0
   with a disk:
+    - in the tables: name 142 PARENT 11 → 0
     + to save: /open/link itself and its name → none, what has no name none → itself, names that are gone none → one
+    + in the tables: removed name 142 LENGTH 4 → 131076
 
 remove a device
   path_unlink_file → 0
   /dev: entries 2 → 1, written then → now, changed then → now
   /dev/null is gone
+  the system: last change none → now + 1 ns
+  in the tables: inode 16 NLINK 1 → 0, MTIME 908722176 → -620772799, MTIME 1 395812094 → 396044924, CTIME 908722176 → -620772799, CTIME 1 395812094 → 396044924, FIRST 908722176 → -620772799, LAST 395812094 → 396044924, COUNT 1 → 0
+  in the tables: name 15 PARENT 3 → 0
   with a disk:
+    - in the tables: name 15 PARENT 3 → 0
     + to save: /dev/null itself and its name → none, what has no name none → itself, names that are gone none → one
+    + in the tables: removed name 15 LENGTH 4 → 131076
   otherwise on Linux: each device is a mount in the check
     here:  path_unlink_file → 0
     Linux: path_unlink_file → EBUSY
@@ -507,49 +617,119 @@ remove a program of the image
   path_unlink_file → 0
   /bin: entries 1 → 0, written then → now, changed then → now
   /bin/tool is gone
+  the system: last change none → now + 1 ns
+  in the tables: inode 18 NLINK 1 → 0, SIZE 1 1085507584 → 0, MTIME 908722176 → -620772799, MTIME 1 395812094 → 396044924, CTIME 908722176 → -620772799, CTIME 1 395812094 → 396044924, FIRST 908722176 → -620772799, LAST 395812094 → 396044924, PARENT 18 → 0, COUNT 1 → 0
+  in the tables: name 17 PARENT 2 → 0
   with a disk:
+    - in the tables: name 17 PARENT 2 → 0
     + to save: /bin/tool itself, cut at page 0, and its name → none, what has no name none → itself, names that are gone none → one
+    + in the tables: removed name 17 LENGTH 4 → 131076
 
 remove one of two names
   path_unlink_file → 0
   /open: entries 9 → 8, written then → now, changed then → now
   /open/a is gone
   /open/c: names 2 → 1, changed then → now
+  in the tables: name 24 PARENT 11 → 0
   with a disk:
+    - in the tables: name 24 PARENT 11 → 0
     + to save: /open/a itself, cut at page 0, and its name and pages 0 → none, /open/c its name → itself, cut at page 0, and its name and pages 0, names that are gone none → one
+    + in the tables: removed name 24 LENGTH 1 → 131073
 
 remove a file that is open
   path_unlink_file → 0
   /open: entries 8 → 7, written then → now, changed then → now
   /open/a is gone
   root fd 0: file /open/a → one without a name ({file:,mode:0666,owner:0:0,names:0,size:4096,holds:4096 × 0,contents changed:then,read:then,written:then,changed:now}), opened as /open/a → a name that is gone
+  in the tables: name 24 PARENT 11 → 0
   with a disk:
+    - in the tables: name 24 PARENT 11 → 0
     + to save: /open/a itself, cut at page 0, and its name and pages 0 → none, what has no name none → itself, cut at page 0, and pages 0, names that are gone none → one
+    + in the tables: removed name 24 LENGTH 1 → 131073
 
 remove a file that the disk Worker is at
   path_unlink_file → 0
   /open: entries 8 → 7, written then → now, changed then → now
   /open/a is gone
+  the system: last change none → now + 1 ns
+  in the tables: inode 24 NLINK 1 → 0, SIZE 1 1086324736 → 0, MTIME 908722176 → -620772799, MTIME 1 395812094 → 396044924, CTIME 908722176 → -620772799, CTIME 1 395812094 → 396044924, FIRST 908722176 → -620772799, LAST 395812094 → 396044924, COUNT 1 → 0, DIRECT 14 → 0, ABOVE 15 → 0
+  in the tables: name 24 PARENT 11 → 0
   with a disk:
+    - in the tables: name 24 PARENT 11 → 0
     + to save: /open/a itself, cut at page 0, and its name → none, what has no name none → itself, names that are gone none → one
+    + in the tables: removed name 24 LENGTH 1 → 131073
+    + in the tables: page 14 INODE 24 → 0
+    + in the tables: page 15 INODE 24 → 0, INDEX 1 → 0
   no Linux has checked this: `world.at`
 
 remove a file with changed pages
   path_unlink_file → 0
   /open: entries 8 → 7, written then → now, changed then → now
   /open/a is gone
+  the system: last change none → now + 1 ns
+  in the tables: inode 24 NLINK 1 → 0, SIZE 1 1086324736 → 0, MTIME 908722176 → -620772799, MTIME 1 395812094 → 396044924, CTIME 908722176 → -620772799, CTIME 1 395812094 → 396044924, FIRST 908722176 → -620772799, LAST 395812094 → 396044924, COUNT 1 → 0, DIRECT 14 → 0, ABOVE 15 → 0
+  in the tables: name 24 PARENT 11 → 0
   with a disk:
+    - in the tables: name 24 PARENT 11 → 0
     + to save: /open/a itself, cut at page 0, and its name and pages 0 1 → none, pages that no file has any more 1 → 3, what has no name none → itself, names that are gone none → one
+    + in the tables: removed name 24 LENGTH 1 → 131073
+    + in the tables: page 14 INODE 24 → 0
+    + in the tables: page 15 INODE 24 → 0, INDEX 1 → 0
 
 remove a file in several steps
   path_unlink_file → 0
   /open: entries 9 → 8, written then → now, changed then → now
   /open/file is gone
-  may stop with: /open: entries 9 → 8, written then → now, changed then → now; /open/file is gone; only in the tables: store 0 INODE_FREE 85 → 0, store 0 PAGE_FREE 15 → 17, store 0 PAGES_LEFT 50 → 47, store 0 DYING 0 → 85, inode 85 MODE 0 → 262564, inode 85 SIZE 1 0 → 1095762944, inode 85 MTIME -620772798 → -620772799, inode 85 CTIME -620772798 → -620772799, inode 85 FIRST -620772798 → -620772799, inode 85 DIRECT 0 → 14, inode 85 INDIRECT 0 → 15, page 14 NEXT 16 → 0
+  the system: last change none → now + 2 ns
+  in the tables: inode 85 NLINK 1 → 0, SIZE 67108864 → 0, SIZE 1 1100021760 → 0, MTIME 908722176 → -620772798, MTIME 1 395812094 → 396044924, CTIME 908722176 → -620772798, CTIME 1 395812094 → 396044924, FIRST 908722176 → -620772798, LAST 395812094 → 396044924, COUNT 1 → 0, DIRECT 14 → 0, INDIRECT 15 → 0, DOUBLE 17 → 0
+  in the tables: name 142 PARENT 11 → 0
+  in the tables: bytes of page 15 Bytes 1017 16 → 0
+  in the tables: bytes of page 17 Bytes 0 to 15 #b772de62
+  in the tables: bytes of page 18 Bytes 1017 19 → 0
+  in the tables: bytes of page 20 Bytes 1017 21 → 0
+  in the tables: bytes of page 22 Bytes 1017 23 → 0
+  in the tables: bytes of page 24 Bytes 1017 25 → 0
+  in the tables: bytes of page 26 Bytes 1017 27 → 0
+  in the tables: bytes of page 28 Bytes 1017 29 → 0
+  in the tables: bytes of page 30 Bytes 1017 31 → 0
+  in the tables: bytes of page 32 Bytes 1017 33 → 0
+  in the tables: bytes of page 34 Bytes 1017 35 → 0
+  in the tables: bytes of page 36 Bytes 1017 37 → 0
+  in the tables: bytes of page 38 Bytes 1017 39 → 0
+  in the tables: bytes of page 40 Bytes 1017 41 → 0
+  in the tables: bytes of page 42 Bytes 1017 43 → 0
+  in the tables: bytes of page 44 Bytes 1017 45 → 0
+  in the tables: bytes of page 46 Bytes 1017 47 → 0
+  in the tables: bytes of page 48 Bytes 1017 49 → 0
+  may stop with: /open: entries 9 → 8, written then → now, changed then → now; /open/file is gone; inode 85 SIZE 67108864 → 0, SIZE 1 1100021760 → 1095762944, MTIME 908722176 → -620772799, MTIME 1 395812094 → 396044924, FIRST 908722176 → -620772799, LAST 395812094 → 396044924, DOUBLE 17 → 0; name 142 PARENT 11 → 0; bytes of page 17 Bytes 0 to 15 #b772de62; bytes of page 18 Bytes 1017 19 → 0; bytes of page 19 Bytes 128 → 0; bytes of page 20 Bytes 1017 21 → 0; bytes of page 21 Bytes 128 → 0; bytes of page 22 Bytes 1017 23 → 0; bytes of page 23 Bytes 128 → 0; bytes of page 24 Bytes 1017 25 → 0; bytes of page 25 Bytes 128 → 0; bytes of page 26 Bytes 1017 27 → 0; bytes of page 27 Bytes 128 → 0; bytes of page 28 Bytes 1017 29 → 0; bytes of page 29 Bytes 128 → 0; bytes of page 30 Bytes 1017 31 → 0; bytes of page 31 Bytes 128 → 0; bytes of page 32 Bytes 1017 33 → 0; bytes of page 33 Bytes 128 → 0; bytes of page 34 Bytes 1017 35 → 0; bytes of page 35 Bytes 128 → 0; bytes of page 36 Bytes 1017 37 → 0; bytes of page 37 Bytes 128 → 0; bytes of page 38 Bytes 1017 39 → 0; bytes of page 39 Bytes 128 → 0; bytes of page 40 Bytes 1017 41 → 0; bytes of page 41 Bytes 128 → 0; bytes of page 42 Bytes 1017 43 → 0; bytes of page 43 Bytes 128 → 0; bytes of page 44 Bytes 1017 45 → 0; bytes of page 45 Bytes 128 → 0; bytes of page 46 Bytes 1017 47 → 0; bytes of page 47 Bytes 128 → 0; bytes of page 48 Bytes 1017 49 → 0; bytes of page 49 Bytes 128 → 0
   with a disk:
-    - may stop with: /open: entries 9 → 8, written then → now, changed then → now; /open/file is gone; only in the tables: store 0 INODE_FREE 85 → 0, store 0 PAGE_FREE 15 → 17, store 0 PAGES_LEFT 50 → 47, store 0 DYING 0 → 85, inode 85 MODE 0 → 262564, inode 85 SIZE 1 0 → 1095762944, inode 85 MTIME -620772798 → -620772799, inode 85 CTIME -620772798 → -620772799, inode 85 FIRST -620772798 → -620772799, inode 85 DIRECT 0 → 14, inode 85 INDIRECT 0 → 15, page 14 NEXT 16 → 0
+    - in the tables: inode 85 NLINK 1 → 0, SIZE 67108864 → 0, SIZE 1 1100021760 → 0, MTIME 908722176 → -620772798, MTIME 1 395812094 → 396044924, CTIME 908722176 → -620772798, CTIME 1 395812094 → 396044924, FIRST 908722176 → -620772798, LAST 395812094 → 396044924, COUNT 1 → 0, DIRECT 14 → 0, INDIRECT 15 → 0, DOUBLE 17 → 0
+    - in the tables: name 142 PARENT 11 → 0
+    - in the tables: bytes of page 17 Bytes 0 to 15 #b772de62
+    - in the tables: bytes of page 48 Bytes 1017 49 → 0
+    - may stop with: /open: entries 9 → 8, written then → now, changed then → now; /open/file is gone; inode 85 SIZE 67108864 → 0, SIZE 1 1100021760 → 1095762944, MTIME 908722176 → -620772799, MTIME 1 395812094 → 396044924, FIRST 908722176 → -620772799, LAST 395812094 → 396044924, DOUBLE 17 → 0; name 142 PARENT 11 → 0; bytes of page 17 Bytes 0 to 15 #b772de62; bytes of page 18 Bytes 1017 19 → 0; bytes of page 19 Bytes 128 → 0; bytes of page 20 Bytes 1017 21 → 0; bytes of page 21 Bytes 128 → 0; bytes of page 22 Bytes 1017 23 → 0; bytes of page 23 Bytes 128 → 0; bytes of page 24 Bytes 1017 25 → 0; bytes of page 25 Bytes 128 → 0; bytes of page 26 Bytes 1017 27 → 0; bytes of page 27 Bytes 128 → 0; bytes of page 28 Bytes 1017 29 → 0; bytes of page 29 Bytes 128 → 0; bytes of page 30 Bytes 1017 31 → 0; bytes of page 31 Bytes 128 → 0; bytes of page 32 Bytes 1017 33 → 0; bytes of page 33 Bytes 128 → 0; bytes of page 34 Bytes 1017 35 → 0; bytes of page 35 Bytes 128 → 0; bytes of page 36 Bytes 1017 37 → 0; bytes of page 37 Bytes 128 → 0; bytes of page 38 Bytes 1017 39 → 0; bytes of page 39 Bytes 128 → 0; bytes of page 40 Bytes 1017 41 → 0; bytes of page 41 Bytes 128 → 0; bytes of page 42 Bytes 1017 43 → 0; bytes of page 43 Bytes 128 → 0; bytes of page 44 Bytes 1017 45 → 0; bytes of page 45 Bytes 128 → 0; bytes of page 46 Bytes 1017 47 → 0; bytes of page 47 Bytes 128 → 0; bytes of page 48 Bytes 1017 49 → 0; bytes of page 49 Bytes 128 → 0
     + to save: /open/file itself, cut at page 0, and its name and pages 0 1024 2048 3072 4096 5120 6144 7168 8192 9216 10240 11264 12288 13312 14336 15360 16384 → none, what has no name none → itself, names that are gone none → one, pages that no file has any more none → 17
-    + may stop with: /open: entries 9 → 8, written then → now, changed then → now; /open/file is gone; to save: /open/file itself, cut at page 0, and its name and pages 0 1024 2048 3072 4096 5120 6144 7168 8192 9216 10240 11264 12288 13312 14336 15360 16384 → none, what has no name none → itself, cut at page 0, and pages 0, names that are gone none → one, pages that no file has any more none → 16
+    + in the tables: inode 85 NLINK 1 → 0, SIZE 67108864 → 0, SIZE 1 1099956224 → 0, MTIME 908722176 → -620772798, MTIME 1 395812094 → 396044924, CTIME 908722176 → -620772798, CTIME 1 395812094 → 396044924, FIRST 908722176 → -620772798, LAST 395812094 → 396044924, COUNT 1 → 0, DIRECT 14 → 0, INDIRECT 15 → 0, DOUBLE 17 → 0
+    + in the tables: removed name 142 LENGTH 4 → 131076
+    + in the tables: page 14 INODE 85 → 0
+    + in the tables: page 16 INODE 85 → 0, INDEX 1024 → 0
+    + in the tables: page 19 INODE 85 → 0, INDEX 2048 → 0
+    + in the tables: page 21 INODE 85 → 0, INDEX 3072 → 0
+    + in the tables: page 23 INODE 85 → 0, INDEX 4096 → 0
+    + in the tables: page 25 INODE 85 → 0, INDEX 5120 → 0
+    + in the tables: page 27 INODE 85 → 0, INDEX 6144 → 0
+    + in the tables: page 29 INODE 85 → 0, INDEX 7168 → 0
+    + in the tables: page 31 INODE 85 → 0, INDEX 8192 → 0
+    + in the tables: page 33 INODE 85 → 0, INDEX 9216 → 0
+    + in the tables: page 35 INODE 85 → 0, INDEX 10240 → 0
+    + in the tables: page 37 INODE 85 → 0, INDEX 11264 → 0
+    + in the tables: page 39 INODE 85 → 0, INDEX 12288 → 0
+    + in the tables: page 41 INODE 85 → 0, INDEX 13312 → 0
+    + in the tables: page 43 INODE 85 → 0, INDEX 14336 → 0
+    + in the tables: page 45 INODE 85 → 0, INDEX 15360 → 0
+    + in the tables: page 47 INODE 85 → 0, INDEX 16384 → 0
+    + in the tables: bytes of page 17 Bytes 0 to 14 #c2757eef
+    + may stop with: /open: entries 9 → 8, written then → now, changed then → now; /open/file is gone; to save: /open/file itself, cut at page 0, and its name and pages 0 1024 2048 3072 4096 5120 6144 7168 8192 9216 10240 11264 12288 13312 14336 15360 16384 → none, what has no name none → itself, cut at page 0, and pages 0, names that are gone none → one, pages that no file has any more none → 16; inode 85 SIZE 67108864 → 0, SIZE 1 1099956224 → 1085276160, MTIME 908722176 → -620772799, MTIME 1 395812094 → 396044924, FIRST 908722176 → -620772799, LAST 395812094 → 396044924, INDIRECT 15 → 0, DOUBLE 17 → 0; removed name 142 LENGTH 4 → 131076; page 16 INODE 85 → 0, INDEX 1024 → 0; page 19 INODE 85 → 0, INDEX 2048 → 0; page 21 INODE 85 → 0, INDEX 3072 → 0; page 23 INODE 85 → 0, INDEX 4096 → 0; page 25 INODE 85 → 0, INDEX 5120 → 0; page 27 INODE 85 → 0, INDEX 6144 → 0; page 29 INODE 85 → 0, INDEX 7168 → 0; page 31 INODE 85 → 0, INDEX 8192 → 0; page 33 INODE 85 → 0, INDEX 9216 → 0; page 35 INODE 85 → 0, INDEX 10240 → 0; page 37 INODE 85 → 0, INDEX 11264 → 0; page 39 INODE 85 → 0, INDEX 12288 → 0; page 41 INODE 85 → 0, INDEX 13312 → 0; page 43 INODE 85 → 0, INDEX 14336 → 0; page 45 INODE 85 → 0, INDEX 15360 → 0; page 47 INODE 85 → 0, INDEX 16384 → 0; bytes of page 15 Bytes 1017 16 → 0; bytes of page 17 Bytes 0 to 14 #c2757eef; bytes of page 18 Bytes 1017 19 → 0; bytes of page 20 Bytes 1017 21 → 0; bytes of page 22 Bytes 1017 23 → 0; bytes of page 24 Bytes 1017 25 → 0; bytes of page 26 Bytes 1017 27 → 0; bytes of page 28 Bytes 1017 29 → 0; bytes of page 30 Bytes 1017 31 → 0; bytes of page 32 Bytes 1017 33 → 0; bytes of page 34 Bytes 1017 35 → 0; bytes of page 36 Bytes 1017 37 → 0; bytes of page 38 Bytes 1017 39 → 0; bytes of page 40 Bytes 1017 41 → 0; bytes of page 42 Bytes 1017 43 → 0; bytes of page 44 Bytes 1017 45 → 0; bytes of page 46 Bytes 1017 47 → 0
 
 remove a file in memory
   path_unlink_file → 0
@@ -557,6 +737,9 @@ remove a file in memory
   /open/d/file is gone
   volume 0: pages 3 → 0
   volume 1: pages 3 → 0
+  the system: last change none → now + 1 ns
+  in the tables: inode 86 NLINK 1 → 0, SIZE 1 1086849024 → 0, MTIME 908722176 → -620772799, MTIME 1 395812094 → 396044924, CTIME 908722176 → -620772799, CTIME 1 395812094 → 396044924, FIRST 908722176 → -620772799, LAST 395812094 → 396044924, COUNT 1 → 0, DIRECT 14 → 0, ABOVE 15 → 0, COOKIE 16 → 0
+  in the tables: name 142 PARENT 85 → 0
 
 remove a directory as if it were a file
   path_unlink_file → EISDIR
@@ -577,8 +760,16 @@ remove a file with a long path
   path_unlink_file → 0
   /open: entries 8 → 7, written then → now, changed then → now
   /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot----- is gone
+  the system: last change none → now + 1 ns
+  in the tables: inode 26 NLINK 1 → 0, SIZE 1 1074266112 → 0, MTIME 908722176 → -620772799, MTIME 1 395812094 → 396044924, CTIME 908722176 → -620772799, CTIME 1 395812094 → 396044924, FIRST 908722176 → -620772799, LAST 395812094 → 396044924, COUNT 1 → 0, DIRECT 8 → 0
+  in the tables: name 26 PARENT 11 → 0
+  in the tables: name 27 NEXT 1932355183 → 0
   with a disk:
+    - in the tables: name 26 PARENT 11 → 0
+    - in the tables: name 27 NEXT 1932355183 → 0
     + to save: /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot----- itself, cut at page 0, and its name and pages 0 → none, what has no name none → itself, names that are gone none → one, pages that no file has any more none → 1
+    + in the tables: removed name 26 LENGTH 61 → 131133
+    + in the tables: page 8 INODE 26 → 0
 
 remove a file that somebody watches
   path_unlink_file → 0
@@ -591,19 +782,30 @@ remove a file that somebody watches
   inotify 1: read at none → 8, write at none → 24, blocks none → 1, newest none → 8, unread none → 1 04
   the blocks: of inotify 0 none → 1, of inotify 1 none → 1
   inotify 1 on /open/other is new: number 1, mask 07777
+  in the tables: name 24 PARENT 11 → 0
   with a disk:
+    - in the tables: name 24 PARENT 11 → 0
     + to save: /open/a itself, cut at page 0, and its name and pages 0 → none, /open/other its name → itself, cut at page 0, and its name and pages 0, names that are gone none → one
+    + in the tables: removed name 24 LENGTH 1 → 131073
   no Linux has checked this: `world.by`
 
 remove the only name of a file that somebody watches
   path_unlink_file → 0
   /open: entries 8 → 7, written then → now, changed then → now
   /open/a is gone
+  the system: last change none → now + 1 ns
   inotify 0 on /open/a is gone
   inotify 0: read at none → 8, write at none → 56, blocks none → 1, newest none → 40, unread none → 1 04; 1 02000; 1 0100000
   the blocks: of all watches on files 1 → none, of inotify 0 none → 1
+  in the tables: watching 0 High 1 → 0
+  in the tables: inode 24 NLINK 1 → 0, SIZE 1 1085276160 → 0, MTIME 908722176 → -620772799, MTIME 1 395812094 → 396044924, CTIME 908722176 → -620772799, CTIME 1 395812094 → 396044924, FIRST 908722176 → -620772799, LAST 395812094 → 396044924, COUNT 1 → 0, DIRECT 6 → 0
+  in the tables: name 24 PARENT 11 → 0
+  in the tables: block 0 Bytes 1 → 0, Bytes 1 1 → 0, Bytes 2 24 → 0, Bytes 3 4095 → 0
   with a disk:
+    - in the tables: name 24 PARENT 11 → 0
     + to save: /open/a itself, cut at page 0, and its name and pages 0 → none, what has no name none → itself, names that are gone none → one, pages that no file has any more none → 1
+    + in the tables: removed name 24 LENGTH 1 → 131073
+    + in the tables: page 6 INODE 24 → 0
   no Linux has checked this: `world.by`
 
 remove a file and make it again
@@ -611,6 +813,9 @@ remove a file and make it again
   /open: entries 7 → 8, next place 11 → 12, written then → now, changed then → now
   /open/a is new: file, mode 0644, owner 0:0, names 1, size 0, holds nothing, contents changed now, read now, written now, changed now, a new number, place 11
   root fd 0 is new: file /open/a, opened as /open/a, for reading and writing
+  in the tables: system 0 FileHint 4 → 5
+  in the tables: store 0 NEXT_FILE 85 → 86
+  in the tables: handle 5 FLAGS 0 → 1057
   with a disk:
     + to save: /open/a none → itself, cut at page 0, and its name
 
@@ -618,16 +823,24 @@ remove a directory
   path_remove_directory → 0
   /home/u: names 4 → 3, entries 5 → 4, written then → now, changed then → now
   /home/u/more is gone
+  the system: last change none → now + 1 ns
+  in the tables: inode 85 NLINK 2 → 0, MTIME 908722176 → -620772799, MTIME 1 395812094 → 396044924, CTIME 908722176 → -620772799, CTIME 1 395812094 → 396044924, ABOVE 0 → 6
+  in the tables: name 142 PARENT 6 → 0
   with a disk:
+    - in the tables: name 142 PARENT 6 → 0
     + to save: /home/u/more itself and its name → none, what has no name none → itself, names that are gone none → one
+    + in the tables: removed name 142 LENGTH 4 → 131076
 
 remove a directory that is open
   path_remove_directory → 0
   /open: names 5 → 4, entries 9 → 8, written then → now, changed then → now
   /open/more is gone
   root fd 0: file /open/more → one without a name ({directory:,mode:0755,owner:0:0,names:0,entries:0,next place:3,was in:/open,read:then,written:then,changed:now})
+  in the tables: name 142 PARENT 11 → 0
   with a disk:
+    - in the tables: name 142 PARENT 11 → 0
     + to save: /open/more itself and its name → none, what has no name none → itself, names that are gone none → one
+    + in the tables: removed name 142 LENGTH 4 → 131076
 
 remove a full directory
   path_remove_directory → ENOTEMPTY
@@ -657,13 +870,19 @@ remove a directory in memory
   path_remove_directory → 0
   /open/d: names 3 → 2, entries 1 → 0, written then → now, changed then → now
   /open/d/more is gone
+  the system: last change none → now + 1 ns
+  in the tables: inode 86 NLINK 2 → 0, MTIME 908722176 → -620772799, MTIME 1 395812094 → 396044924, CTIME 908722176 → -620772799, CTIME 1 395812094 → 396044924, ABOVE 0 → 1
+  in the tables: name 142 PARENT 85 → 0
 
 make a file where a directory was before
   path_open_mode → 0, 0
   fd_write → 0, 20480
   answers 0
   /open: entries 8 → 9, next place 12 → 13, written then → now, changed then → now
-  /open/file is new: file, mode 0644, owner 0:0, names 1, size 20480, holds 20480 bytes #23a0ddc5, contents changed now, read now, written now, changed now, a new number, place 12
+  /open/file is new: file, mode 0644, owner 0:0, names 1, size 20480, holds 20480 bytes #23a0ddc5, contents changed now + 2 ns, read now, written now + 2 ns, changed now + 2 ns, a new number, place 12
   root fd 0 is new: file /open/file, at 20480, opened as /open/file, for reading and writing
+  in the tables: system 0 FileHint 4 → 5
+  in the tables: store 0 NEXT_FILE 88 → 89
+  in the tables: handle 5 FLAGS 0 → 1057
   with a disk:
     + to save: /open/file none → itself, cut at page 0, and its name and pages 0 1 2 3 4

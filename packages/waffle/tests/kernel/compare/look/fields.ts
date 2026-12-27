@@ -3,6 +3,7 @@ import {
   APP_BASE,
   AskField,
   BLOCK_BASE,
+  BLOCK_BYTES,
   COMMAND_BASE,
   COMMAND_WORDS,
   DentryField,
@@ -41,15 +42,11 @@ import {
   TERMINAL_BASE,
   TerminalRow,
   W,
+  WORD_BYTES,
   WORKER_BASE,
 } from "../../core.ts"
-import {
-  differentWords,
-  freeNames,
-  freePages,
-  type Tables,
-  unusedPages,
-} from "../../compared-tables.ts"
+import type { Tables } from "../../compared-tables.ts"
+import { digestOfWords, mixed, sumOfText } from "./bytes.ts"
 
 type Numbers = Readonly<Record<string, number | string>>
 /** A table, or a stretch of words that all mean the same. */
@@ -59,25 +56,22 @@ interface Table {
   readonly words: number
   readonly count: number
   readonly fields: readonly Field[]
-  /** The field that is 0 in a row that nobody has. */
-  readonly state?: number
   /** What a row is called when most of its words mean nothing any more. */
   readonly nameIn?: (words: Int32Array, row: number) => string | undefined
-  /** Where such rows begin, in a table that has no field for it. */
-  readonly free?: (live: Tables) => ReadonlySet<number>
 }
-interface Field {
+export interface Field {
   readonly name: string
   readonly at: number
 }
-export type Part = "kernel" | "store"
+export type Part = "kernel" | "store" | "watches"
 /** `place` is counted from the first word of the field. */
 export interface Named {
   readonly table: string
   readonly row: number
   readonly field: string
   readonly place: number
-  readonly isFree: boolean
+  /** All words of the row. */
+  readonly all: Int32Array
 }
 
 /** Of an enum of field numbers. When two names have one number, the first one counts. */
@@ -88,6 +82,8 @@ function fieldsIn(fields: Numbers, from = 0): Field[] {
       found.set(at + from, name)
   return Array.from(found, ([at, name]) => ({ name, at })).toSorted((a, b) => a.at - b.at)
 }
+/** Such words are room for more. */
+const NOBODY = "room for more"
 const oneField = (name: string): readonly Field[] => [{ name, at: 0 }]
 const endOf = ({ first, words, count }: Table): number => first + words * count
 
@@ -142,7 +138,6 @@ const KERNEL: readonly Table[] = [
     words: F.WORDS,
     count: MAX_FILES,
     fields: fieldsIn(F),
-    state: F.Kind,
   },
   {
     name: "pipe",
@@ -150,7 +145,6 @@ const KERNEL: readonly Table[] = [
     words: Pipe.WORDS,
     count: KernelRows.MOST_PIPES,
     fields: fieldsIn(Pipe),
-    state: Pipe.State,
   },
   { name: "worker", first: WORKER_BASE, words: W.WORDS, count: MAX_WORKERS, fields: fieldsIn(W) },
   {
@@ -166,9 +160,14 @@ const KERNEL: readonly Table[] = [
     words: T.WORDS,
     count: MAX_TERMINALS,
     fields: terminalFields,
-    state: T.State,
   },
-  { name: "memory", first: MEMORY_BASE, words: M.WORDS, count: MAX_MEMORIES, fields: fieldsIn(M) },
+  {
+    name: "memory",
+    first: MEMORY_BASE,
+    words: M.WORDS,
+    count: MAX_MEMORIES,
+    fields: fieldsIn(M),
+  },
   { name: "queue", first: QUEUE_BASE, words: 1, count: MOST_PROCS, fields: oneField("Sent") },
   {
     name: "what a Worker knows",
@@ -190,7 +189,6 @@ const KERNEL: readonly Table[] = [
     words: fields.WORDS,
     count,
     fields: fieldsIn(fields as Numbers),
-    state: 0,
   })),
   {
     name: "waits for locks",
@@ -233,7 +231,17 @@ const KERNEL: readonly Table[] = [
     words: P.WORDS,
     count: MOST_PROCS,
     fields: fieldsIn(P),
-    state: P.State,
+  },
+]
+const { FileWatch } = ModuleRows
+/** In each block of the kernel that has such rows. */
+const WATCHES: readonly [Table] = [
+  {
+    name: "watch on a file",
+    first: 0,
+    words: FileWatch.WORDS,
+    count: BLOCK_BYTES / WORD_BYTES / FileWatch.WORDS,
+    fields: fieldsIn(FileWatch as Numbers),
   },
 ]
 /** The tables that stand in the head of the store. */
@@ -272,7 +280,6 @@ const storeTables = (at: Layout): readonly Table[] => [
     words: InodeField.WORDS,
     count: at.inodes,
     fields: fieldsIn(InodeField),
-    state: InodeField.MODE,
   },
   {
     name: "name",
@@ -280,7 +287,6 @@ const storeTables = (at: Layout): readonly Table[] => [
     words: DentryField.WORDS,
     count: at.dentries,
     fields: fieldsIn(DentryField),
-    free: freeNames,
     nameIn: (store, row) =>
       (store[row + DentryField.LENGTH]! & DentryFlag.GONE) === 0 ? undefined : "removed name",
   },
@@ -290,7 +296,6 @@ const storeTables = (at: Layout): readonly Table[] => [
     words: HandleField.WORDS,
     count: at.handles,
     fields: fieldsIn(HandleField),
-    state: HandleField.INODE,
   },
   {
     name: "rows that stay",
@@ -305,7 +310,6 @@ const storeTables = (at: Layout): readonly Table[] => [
     words: PageField.WORDS,
     count: at.pages,
     fields: fieldsIn(PageField),
-    free: freePages,
   },
   {
     name: "bytes of page",
@@ -313,47 +317,84 @@ const storeTables = (at: Layout): readonly Table[] => [
     words: PAGE_WORDS,
     count: at.pages,
     fields: oneField("Bytes"),
-    free: unusedPages,
   },
 ]
 
 /** Says of each word what it is. */
 export class Fields {
   private readonly tables: Readonly<Record<Part, readonly Table[]>>
-  private readonly free = new Map<Table, ReadonlySet<number>>()
-  constructor(private readonly live: Tables) {
-    this.tables = { kernel: KERNEL, store: storeTables(live.at) }
+  constructor(at: Layout) {
+    this.tables = { kernel: KERNEL, store: storeTables(at), watches: WATCHES }
   }
-  at(part: Part, word: number): Named {
+  /** `words` are all of that part, or one block of watches. */
+  at(part: Part, words: Int32Array, word: number): Named {
     const table = this.tables[part].find((one) => word >= one.first && word < endOf(one))
-    if (!table) return { table: part, row: 0, field: "room for more", place: word, isFree: true }
+    if (!table) {
+      const all = words.subarray(word, word + 1)
+      return { table: part, row: 0, field: NOBODY, place: word, all }
+    }
     const row = Math.floor((word - table.first) / table.words)
     const from = table.first + row * table.words
     const field = table.fields.findLast(({ at }) => at <= word - from)
     return {
-      table: table.nameIn?.(this.live[part], from) ?? table.name,
+      table: table.nameIn?.(words, from) ?? table.name,
       row,
-      field: field?.name ?? "room for more",
+      field: field?.name ?? NOBODY,
       place: word - from - (field?.at ?? 0),
-      isFree: this.isFree(part, table, from),
+      all: words.subarray(from, from + table.words),
     }
   }
-  private isFree(part: Part, table: Table, row: number): boolean {
-    if (table.state !== undefined) return this.live[part][row + table.state] === 0
-    if (!table.free) return false
-    const known = this.free.get(table) ?? table.free(this.live)
-    this.free.set(table, known)
-    return known.has(row)
-  }
 }
-
-/** What differs between two states that look the same, for somebody who then looks at the tables. */
-export function onlyInTables(before: Tables, after: Tables): string[] {
-  const fields = new Fields(before)
-  return differentWords(before, after, true).map(({ of, word, one, two, text }) => {
-    if (of === "watches") return text
-    const { table, row, field, place } = fields.at(of, word)
-    const name = `${table} ${row} ${field}${place === 0 ? "" : ` ${place}`}`
-    return `${name} ${one} → ${two}`
-  })
+/** The words that no table has. */
+function gapsIn(tables: readonly Table[], length: number): Table[] {
+  const gaps: Table[] = []
+  let first = 0
+  const add = (end: number): void => {
+    if (end > first) gaps.push({ name: NOBODY, first, words: end - first, count: 1, fields: [] })
+  }
+  for (const table of tables.toSorted((a, b) => a.first - b.first)) {
+    add(table.first)
+    first = Math.max(first, endOf(table))
+  }
+  add(length)
+  return gaps
+}
+/** For each word of a row a number that belongs to its name. */
+function namesIn({ name, words, fields }: Table): Int32Array {
+  const names = new Int32Array(words)
+  for (const [i, field] of oneField(NOBODY).concat(fields).entries()) {
+    const sum = sumOfText(`${name} ${field.name}`)
+    const end = fields[i]?.at ?? words
+    for (let at = field.at; at < end; at++) names[at] = mixed(sum, at - field.at)
+  }
+  return names
+}
+/** The first row of the table is called `first`. */
+function sumIn(table: Table, words: Int32Array, first = 0): number {
+  const names = namesIn(table)
+  // A system has only as many rows for processes as it was made with.
+  const count = Math.min(table.count, Math.floor((words.length - table.first) / table.words))
+  let sum = 0
+  for (let row = 0; row < count; row++) {
+    const from = table.first + row * table.words
+    for (let at = 0; at < table.words; at++) {
+      const word = words[from + at]!
+      if (word !== 0) sum += mixed(mixed(names[at]!, first + row), word)
+    }
+    sum |= 0
+  }
+  return sum
+}
+const withGaps = (tables: readonly Table[], { length }: Int32Array): readonly Table[] =>
+  tables.concat(gapsIn(tables, length))
+/** Of every word that isn't 0, by its name. A new field or another place of a table doesn't change it, so it is a sum. */
+export function digestOfTables({ at, kernel, store, watches }: Tables): string {
+  const [watch] = WATCHES
+  const sums = withGaps(KERNEL, kernel)
+    .map((table) => sumIn(table, kernel))
+    .concat(
+      withGaps(storeTables(at), store).map((table) => sumIn(table, store)),
+      watches.map((block, i) => sumIn(watch, block, i * watch.count)),
+    )
+  return digestOfWords(Int32Array.of(sums.reduce((all, one) => all + one, 0)))
 }

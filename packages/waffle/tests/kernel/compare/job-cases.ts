@@ -25,6 +25,7 @@ import { keepProgram, newWorker, OTHER, runsFile, WORKER, type World } from "../
 import {
   as,
   type Cases,
+  joined,
   childOf,
   isOwn,
   mask,
@@ -714,4 +715,4 @@ const MEMORIES: Cases = {
   },
   "give back a memory that nobody has": { call: (p) => p.kernel.releaseMemory(p.task.slot) },
 }
-export const JOB_CASES: Cases = { ...JOBS, ...THREADS, ...EXEC, ...PAGES, ...MEMORIES }
+export const JOB_CASES: Cases = joined(JOBS, THREADS, EXEC, PAGES, MEMORIES)

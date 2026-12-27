@@ -23,7 +23,6 @@ import memoryFiles from "../suites/memory-files.ts"
 import noMemory from "../../page/processes/no-memory.ts"
 import pageCalls from "../suites/page-calls.ts"
 import pageLife from "../suites/page-life.ts"
-import noticed from "../suites/noticed.ts"
 import onLinux from "../suites/on-linux.ts"
 import packaged from "../suites/package.ts"
 import pagePlaces from "../../page/page-life/places.ts"
@@ -78,7 +77,6 @@ export const SUITES: Readonly<Record<string, Suite>> = {
   compare,
   written,
   "on-linux": onLinux,
-  noticed,
   "host-calls": hostCalls,
   costs,
   "page-calls": pageCalls,

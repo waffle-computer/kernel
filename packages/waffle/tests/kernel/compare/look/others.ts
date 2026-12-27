@@ -21,9 +21,7 @@ const SYSTEM = fieldsOf(
   {
     OverStatus: (status) => (status === 0 ? undefined : ending(status)),
   },
-  // Where to look next, how much work it was, and lists that are told by those who are on them.
   [
-    "NextPid",
     "FileHint",
     "PipeHint",
     "Began",
@@ -44,14 +42,14 @@ const SYSTEM = fieldsOf(
     "LoadOne",
     "LoadFive",
     "LoadFifteen",
-    "Uses",
-    "Deaths",
   ],
 )
 export const system: Part = (seen, all) => {
   const said = rowOf(seen.words, 0, SYSTEM)
   const first = seen.words[G.First]! - 1
   if (first !== NONE) said["process number 1"] = seen.processes.nameAt(first)
+  const lastChange = seen.files.lastChange()
+  if (lastChange) said["last change"] = lastChange
   waiting(seen, 0, [["for the disk", G.DiskWait]], said)
   all.set("the system", said)
 }

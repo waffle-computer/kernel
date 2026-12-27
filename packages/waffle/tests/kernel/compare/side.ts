@@ -24,6 +24,7 @@ import {
   ProcState,
   QUEUE_BASE,
   RINGS,
+  SMALL_PIPE_BYTES,
   stayBit,
   stayWord,
   T,
@@ -34,6 +35,7 @@ import {
   WORKER_BASE,
 } from "../core.ts"
 import {
+  areAlike,
   clearFreeHandles,
   clearOpenedNames,
   clearTerminalModes,
@@ -41,6 +43,7 @@ import {
   clearVersions,
   copyInto,
   copyOf,
+  isAlike,
   joinWaiting,
   restore,
   type Tables,
@@ -61,7 +64,7 @@ import {
 } from "../world.ts"
 import { type Case, prepareWith } from "./case.ts"
 import { dropNotedEnds } from "../how-it-ends.ts"
-import { Program } from "./program.ts"
+import { Ended, Program } from "./program.ts"
 
 export interface Version {
   readonly name: string
@@ -69,12 +72,27 @@ export interface Version {
   /** How many calls it has answered itself so far. Not there for a version that never leaves one to the other. */
   readonly answered?: () => number
 }
+/** One way in which a case runs, and what it is called in the answers. `isShared`: the program has threads, so its memory is of the other kind. */
+export interface Way {
+  readonly name: string
+  readonly isDurable: boolean
+  readonly isShared: boolean
+}
+const WAYS: readonly Way[] = [
+  { name: "", isDurable: false, isShared: false },
+  { name: "with threads", isDurable: false, isShared: true },
+  { name: "with a disk", isDurable: true, isShared: false },
+]
+export const waysOf = ({ needsThreads }: Case): readonly Way[] =>
+  WAYS.filter(({ isShared }) => isShared || !needsThreads)
 /** When the tables are made, and when the call comes. Far enough apart for both words of a time to differ. */
 export const THEN = 1_700_000_000_000
 export const NOW = THEN + 1_000_000_001
 /** No more than the cases need, because all tables are compared after each step. */
 const PAGES = 64
 const PROCESSES = 48
+/** Files in memory at the same time. */
+const ROWS = 512
 /** Counters that say how much work it was, and nothing about the system. */
 const COUNTERS = [G.OverWake, G.Demand, G.LocksRecovered, G.UpdatesUndone, G.WordsUndone]
 
@@ -211,6 +229,8 @@ export interface Kept {
   readonly tables: Tables
   readonly blocks: readonly { readonly live: Uint8Array; readonly was: Uint8Array }[]
 }
+const wordsIn = ({ buffer, byteOffset, byteLength }: Uint8Array): Int32Array =>
+  new Int32Array(buffer, byteOffset, byteLength / WORD_BYTES)
 /** A system in which a case has made its preparations. */
 export class Side {
   readonly program: Program
@@ -227,7 +247,7 @@ export class Side {
   ) {
     clock.now = THEN
     Object.assign(answering, version.core)
-    const world = makeWorld(isDurable, PAGES, PROCESSES)
+    const world = makeWorld(isDurable, PAGES, PROCESSES, ROWS)
     countAlike(world)
     this.program = new Program(world, isShared)
     if (tried.isLost) this.leaveAlone()
@@ -260,6 +280,20 @@ export class Side {
   }
   call(): unknown {
     return this.tried.call(this.program)
+  }
+  /**
+   * The same, and looks whether this version answered it itself. Otherwise another one has, or nobody, and nobody would know. A call
+   * that has to wait has not been answered, so nothing is said about it.
+   */
+  async callItself(): Promise<{ answer: unknown; bad: string[] }> {
+    const { name, answered } = this.version
+    const before = answered?.()
+    const answer = await this.call()
+    if (!answered || answer === Ended.WAITS) return { answer, bad: [] }
+    const isOwn = answered() !== before
+    if (isOwn === !this.tried.notInRust) return { answer, bad: [] }
+    const what = isOwn ? "answers this now, so take `notInRust` away" : "was not asked"
+    return { answer, bad: [`${name} ${what}`] }
   }
   /** What another Worker makes of a Worker that has ended there. */
   async mend(): Promise<void> {
@@ -323,6 +357,13 @@ export class Side {
       .map((live) => ({ live, was: live.slice() }))
     return { tables, blocks }
   }
+  /** Whether nothing has changed since then. */
+  isAs({ tables, blocks }: Kept): boolean {
+    return (
+      areAlike(this.live, tables) &&
+      blocks.every(({ live, was }) => isAlike(wordsIn(live), wordsIn(was)))
+    )
+  }
   putBack({ tables, blocks }: Kept): void {
     restore(this.live, tables)
     for (const { live, was } of blocks) live.set(was)
@@ -365,5 +406,28 @@ export class Side {
       blocks.fill(0, byteOffset / WORD_BYTES - from, (byteOffset + BLOCK_BYTES) / WORD_BYTES - from)
     }
     return blocks
+  }
+  /** The same words where they are, and to whom one of them belongs. Each pipe has a small ring in front of the blocks. */
+  liveBlocks(): {
+    words: Int32Array
+    at: (word: number) => { readonly table: string; readonly row: number; readonly place: number }
+  } {
+    const { at, words } = this.program.world
+    const [rings, ring] = [
+      (at.blockBytes - at.ringBytes) / WORD_BYTES,
+      SMALL_PIPE_BYTES / WORD_BYTES,
+    ]
+    const block = BLOCK_BYTES / WORD_BYTES
+    return {
+      words: words.subarray(at.ringBytes / WORD_BYTES, at.base),
+      at: (word) =>
+        word < rings
+          ? { table: "ring", row: Math.floor(word / ring), place: word % ring }
+          : {
+              table: "block",
+              row: Math.floor((word - rings) / block),
+              place: (word - rings) % block,
+            },
+    }
   }
 }

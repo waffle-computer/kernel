@@ -59,8 +59,12 @@ export interface Case {
   readonly ends?: number
   /** Why real Linux answers something else, see `suites/on-linux.ts`. It has to be true, and to be needed. The written answer says it too. */
   readonly unlikeLinux?: string
-  /** Linux doesn't do the same each time here, so only the reason is written, and not what it does. */
-  readonly linuxVaries?: true
+  /**
+   * Linux doesn't do the same each time here, so only the reason is written, and not what it does. Nothing else may differ than this:
+   * `takesOf`: a terminal takes some of so many bytes, or none. `names`: a list goes on from a place, and which of these names are
+   * behind that is up to the file system.
+   */
+  readonly linuxVaries?: { readonly takesOf: number } | { readonly names: readonly string[] }
   /**
    * Why the TypeScript core does something else, which keeps its faults until it goes. The comparison then wants a difference, and
    * the written answer has what Rust does. For several calls in a row see `core/repaired.ts`.
@@ -75,6 +79,13 @@ export interface Case {
   readonly needsThreads?: true
 }
 export type Cases = Readonly<Record<string, Case>>
+/** All of these cases. Of two with one name only the last would run. */
+export function joined(...groups: readonly Cases[]): Cases {
+  const names = groups.flatMap((group) => Object.keys(group))
+  const twice = names.filter((name, i) => names.indexOf(name) !== i)
+  if (twice.length > 0) throw new Error(`two cases have the name "${twice.join('" and "')}"`)
+  return Object.assign({}, ...groups) as Cases
+}
 
 /** A preparation can go on until there is no more room, which is no mistake. */
 const FULL: readonly number[] = [ENOSPC, EAGAIN]

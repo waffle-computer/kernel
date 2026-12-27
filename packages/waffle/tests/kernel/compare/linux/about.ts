@@ -16,6 +16,26 @@ export interface AboutLinux {
   /** What somebody has to repair, in the case or in the kernel. */
   readonly bad: readonly string[]
 }
+/** Whether a write of `most` bytes may have this answer when there isn't enough room and nobody waits. */
+function isOfRoom(difference: string, most: number): boolean {
+  const [, answer, count] = /: +fd_write → (0, (\d+)|EAGAIN)$/.exec(difference) ?? []
+  return (
+    answer !== undefined && (count === undefined || (Number(count) > 0 && Number(count) <= most))
+  )
+}
+const LISTED = /: +fd_readdir → 0, (\d+) bytes: (.*?)(?: \(\d+ times\))?$/
+/** So many bytes of an entry are before its name. */
+const ENTRY_BYTES = 24
+/** Whether a list may have this answer that goes on from some place: a few of the names, and as many bytes as they need. */
+function isOfPlace(difference: string, names: readonly string[]): boolean {
+  const [, bytes, list] = LISTED.exec(difference) ?? []
+  if (list === undefined) return false
+  const listed = list === "" ? [] : list.split(", ").map((entry) => entry.split(" ", 1)[0]!)
+  const needed = listed.reduce((all, name) => all + ENTRY_BYTES + name.length, 0)
+  return needed === Number(bytes) && listed.every((name) => names.includes(name))
+}
+const mayDiffer = (difference: string, varies: NonNullable<Case["linuxVaries"]>): boolean =>
+  "names" in varies ? isOfPlace(difference, varies.names) : isOfRoom(difference, varies.takesOf)
 /** `answer` is what the case does here. */
 export function aboutLinux(
   { unlikeLinux, linuxVaries }: Pick<Case, "unlikeLinux" | "linuxVaries">,
@@ -30,8 +50,12 @@ export function aboutLinux(
   }
   const differences = unlike(answer, there.lines)
   if (unlikeLinux === undefined) return { lines: [], bad: differences }
+  if (linuxVaries) {
+    const bad = differences.filter((line) => !mayDiffer(line, linuxVaries))
+    return { lines: [ON_LINUX + unlikeLinux], bad }
+  }
   if (differences.length === 0)
     return { lines: [], bad: ["Linux does the same, so `unlikeLinux` can go"] }
-  const told = linuxVaries ? [] : differences.map((line) => INDENT + line)
+  const told = differences.map((line) => INDENT + line)
   return { lines: [ON_LINUX + unlikeLinux].concat(told), bad: [] }
 }

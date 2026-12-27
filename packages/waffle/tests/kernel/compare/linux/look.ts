@@ -1,8 +1,8 @@
 /** What there is to see of a system on real Linux, with the names that `../look/` has for the same. */
 import { bytesIn, digest, shortened } from "../look/bytes.ts"
 import type { Look, Said } from "../look/look.ts"
-import { ending, octal, signalsIn } from "../look/words.ts"
-import { LIBC_CANCEL, MAX_SIGNAL, PAGE, type Task } from "../../core.ts"
+import { ending, octal, signalName, signalsIn } from "../look/words.ts"
+import { LIBC_CANCEL, MAX_SIGNAL, PAGE, Signal, type Task } from "../../core.ts"
 import { endOf } from "./calls.ts"
 import { namesIn, timeIn } from "./results.ts"
 import { At, O, Seek, Stat, Sys } from "./numbers.ts"
@@ -142,6 +142,9 @@ const SIGNAL_LINES = [
   ["ignored", "SigIgn"],
   ["caught", "SigCgt"],
 ] as const
+/** The signal with the number that the tables have for the end of a thread is an ordinary one there. */
+const nameOf = (signal: number): string =>
+  signal === Signal.CANCEL ? String(signal) : signalName(signal)
 /** The words of the tables have 31 signals, a bit each from the second one on, and the first bit for the one that ends a thread. */
 const FEW = (1n << BigInt(MAX_SIGNAL)) - 1n
 const bitsOf = (mask: bigint): number =>
@@ -176,7 +179,7 @@ class LinuxProcesses {
     const status = linesOf(this.sandbox.proc(pid, "status"))
     const isOver = this.sandbox.isOver(pid)
     const said: Record<string, string> = {
-      state: isOver ? `over with ${ending(this.endOf(pid, Number(status.PPid)))}` : "runs",
+      state: isOver ? `over with ${ending(this.endOf(pid, Number(status.PPid)), nameOf)}` : "runs",
       group: insideOf(status.NSpgid!),
       session: insideOf(status.NSsid!),
     }

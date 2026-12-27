@@ -36,10 +36,10 @@ export const signalName = (signal: number): string =>
   signal === Signal.CANCEL ? "CANCEL" : (SIGNALS[signal - 1] ?? String(signal))
 export const mask: Tell = (value) => (value === 0 ? undefined : signalsIn(value))
 /** How somebody ended, as `wait` tells it. */
-export function ending(status: number): string {
+export function ending(status: number, nameOf = signalName): string {
   const signal = status & STOPPED
   if (status < 0) return "by itself"
-  if (signal !== 0) return `signal ${signalName(signal)}`
+  if (signal !== 0) return `signal ${nameOf(signal)}`
   const errno = startErrnoOf(status)
   return `status ${(status >>> 8) & 0xff}${errno === 0 ? "" : `, because it could not begin (${errno})`}`
 }
@@ -56,18 +56,18 @@ export interface Fields {
   readonly told: readonly { readonly name: string; readonly field: number; readonly tell: Tell }[]
 }
 /**
- * All fields of `fields` are told as numbers, but those that `told` has words for and those that are left out. A new field is told
- * too until somebody leaves it out, so nothing is missed because nobody thought of it.
+ * All fields of `fields` are told as numbers, but those that `told` has words for and those in `notHere`. Those are told in another
+ * way, such as a list by the names of who is on it. When a call changes one that isn't, `../untold.ts` tells the word as it is.
  */
 export function fieldsOf<E extends Numbers>(
   fields: E,
   told: Readonly<Partial<Record<FieldOf<E>, Tell>>>,
-  leftOut: readonly FieldOf<E>[],
+  notHere: readonly FieldOf<E>[],
 ): Fields {
   const names = Object.keys(fields).filter((name) => Number.isNaN(Number(name)) && name !== "WORDS")
   return {
     told: names
-      .filter((name) => !(leftOut as readonly string[]).includes(name))
+      .filter((name) => !(notHere as readonly string[]).includes(name))
       .map((name) => ({
         name: asWords(name),
         field: fields[name] as number,

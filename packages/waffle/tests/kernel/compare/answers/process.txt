@@ -2,74 +2,110 @@
 
 spawn a child that is as its parent
   answers 4 with number 6
+  the system: next pid 6 → 7
   process 6 is new: state runs, pid 6, group 2, worker 2, blocked INT TERM, caught INT CHLD, ignored PIPE, umask 022, no child wait, thread 1, session 2, no child stop, parent root, user 0:0, began now, works in /open
-  may stop with: process 6 is new: state runs, pid 6, group 2, worker 1, blocked INT TERM, caught INT CHLD, ignored PIPE, umask 022, no child wait, thread 1, session 2, no child stop, parent root, user 0:0, began now, works in /open
+  in the tables: system 0 ProcHigh 4 → 5
+  in the tables: process 4 FdHigh 0 → 1
+  may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 1, blocked INT TERM, caught INT CHLD, ignored PIPE, umask 022, no child wait, thread 1, session 2, no child stop, parent root, user 0:0, began now, works in /open; system 0 ProcHigh 4 → 5; process 4 FdHigh 0 → 1
   no Linux has checked this: `world.kernel.dispose`
 
 spawn a child from a part that no signal cuts short
   answers 4 with number 6
+  the system: next pid 6 → 7
   process 6 is new: state runs, pid 6, group 2, worker 2, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
-  may stop with: process 6 is new: state runs, pid 6, group 2, worker 1, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
+  in the tables: system 0 ProcHigh 4 → 5
+  in the tables: process 4 FdHigh 0 → 1
+  may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 1, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open; system 0 ProcHigh 4 → 5; process 4 FdHigh 0 → 1
   no Linux has checked this: `world.kernel.critical`
 
 spawn a child without some handlers
   answers 4 with number 6
+  the system: next pid 6 → 7
   process 6 is new: state runs, pid 6, group 2, worker 2, blocked INT TERM, caught CHLD, umask 022, no child wait, thread 1, session 2, no child stop, parent root, user 0:0, began now, works in /open
-  may stop with: process 6 is new: state runs, pid 6, group 2, worker 1, blocked INT TERM, caught CHLD, umask 022, no child wait, thread 1, session 2, no child stop, parent root, user 0:0, began now, works in /open
+  in the tables: system 0 ProcHigh 4 → 5
+  in the tables: process 4 FdHigh 0 → 1
+  may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 1, blocked INT TERM, caught CHLD, umask 022, no child wait, thread 1, session 2, no child stop, parent root, user 0:0, began now, works in /open; system 0 ProcHigh 4 → 5; process 4 FdHigh 0 → 1
   no Linux has checked this: `world.kernel.dispose`
 
 spawn a child that hears of its own children
   answers 4 with number 6
+  the system: next pid 6 → 7
   process 6 is new: state runs, pid 6, group 2, worker 2, blocked INT TERM, caught INT, ignored PIPE, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
-  may stop with: process 6 is new: state runs, pid 6, group 2, worker 1, blocked INT TERM, caught INT, ignored PIPE, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
+  in the tables: system 0 ProcHigh 4 → 5
+  in the tables: process 4 FdHigh 0 → 1
+  may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 1, blocked INT TERM, caught INT, ignored PIPE, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open; system 0 ProcHigh 4 → 5; process 4 FdHigh 0 → 1
   no Linux has checked this: `world.kernel.dispose`
 
 spawn a child with another mask
   answers 4 with number 6
+  the system: next pid 6 → 7
   process 6 is new: state runs, pid 6, group 2, worker 2, blocked PIPE, caught INT CHLD, ignored PIPE, umask 022, no child wait, thread 1, session 2, no child stop, parent root, user 0:0, began now, works in /open
-  may stop with: process 6 is new: state runs, pid 6, group 2, worker 1, blocked PIPE, caught INT CHLD, ignored PIPE, umask 022, no child wait, thread 1, session 2, no child stop, parent root, user 0:0, began now, works in /open
+  in the tables: system 0 ProcHigh 4 → 5
+  in the tables: process 4 FdHigh 0 → 1
+  may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 1, blocked PIPE, caught INT CHLD, ignored PIPE, umask 022, no child wait, thread 1, session 2, no child stop, parent root, user 0:0, began now, works in /open; system 0 ProcHigh 4 → 5; process 4 FdHigh 0 → 1
   no Linux has checked this: `world.kernel.dispose`
 
 spawn a child that holds nothing back
   answers 4 with number 6
+  the system: next pid 6 → 7
   process 6 is new: state runs, pid 6, group 2, worker 2, caught INT CHLD, ignored PIPE, umask 022, no child wait, thread 1, session 2, no child stop, parent root, user 0:0, began now, works in /open
-  may stop with: process 6 is new: state runs, pid 6, group 2, worker 1, caught INT CHLD, ignored PIPE, umask 022, no child wait, thread 1, session 2, no child stop, parent root, user 0:0, began now, works in /open
+  in the tables: system 0 ProcHigh 4 → 5
+  in the tables: process 4 FdHigh 0 → 1
+  may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 1, caught INT CHLD, ignored PIPE, umask 022, no child wait, thread 1, session 2, no child stop, parent root, user 0:0, began now, works in /open; system 0 ProcHigh 4 → 5; process 4 FdHigh 0 → 1
   no Linux has checked this: `world.kernel.dispose`
 
 spawn a child with a session
   answers 4 with number 6
+  the system: next pid 6 → 7
   process 6 is new: state runs, pid 6, group 6, worker 2, umask 022, thread 1, session 6, parent root, user 0:0, began now, works in /open
-  may stop with: process 6 is new: state runs, pid 6, group 6, worker 1, umask 022, thread 1, session 6, parent root, user 0:0, began now, works in /open
+  in the tables: system 0 ProcHigh 4 → 5
+  in the tables: process 4 FdHigh 0 → 1
+  may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 6, worker 1, umask 022, thread 1, session 6, parent root, user 0:0, began now, works in /open; system 0 ProcHigh 4 → 5; process 4 FdHigh 0 → 1
   no Linux has checked this: a start without a program
 
 spawn a child with a session, without the terminal of its parent
   answers 4 with number 6
+  the system: next pid 6 → 7
   process 6 is new: state runs, pid 6, group 6, worker 2, umask 022, thread 1, session 6, parent root, user 0:0, began now, works in /open
-  may stop with: process 6 is new: state runs, pid 6, group 6, worker 1, umask 022, thread 1, session 6, parent root, user 0:0, began now, works in /open
+  in the tables: system 0 ProcHigh 4 → 5
+  in the tables: process 4 FdHigh 0 → 1
+  may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 6, worker 1, umask 022, thread 1, session 6, parent root, user 0:0, began now, works in /open; system 0 ProcHigh 4 → 5; process 4 FdHigh 0 → 1
   no Linux has checked this: word Terminal of a process
 
 spawn a child that has the name of its parent
   answers 4 with number 6
+  the system: next pid 6 → 7
   process 6 is new: state runs, pid 6, group 2, worker 2, umask 022, thread 1, session 2, parent root, user 0:0, began now, runs ["next","/bin/next","\u0000\u0000\u0000"], works in /open
-  may stop with: process 6 is new: state runs, pid 6, group 2, worker 1, umask 022, thread 1, session 2, parent root, user 0:0, began now, runs ["next","/bin/next","\u0000\u0000\u0000"], works in /open
+  in the tables: system 0 ProcHigh 4 → 5
+  in the tables: process 4 FdHigh 0 → 1
+  may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 1, umask 022, thread 1, session 2, parent root, user 0:0, began now, runs ["next","/bin/next","\u0000\u0000\u0000"], works in /open; system 0 ProcHigh 4 → 5; process 4 FdHigh 0 → 1
   no Linux has checked this: `world.kernel.runs`
 
 spawn a child with a group
   answers 4 with number 6
+  the system: next pid 6 → 7
   process 6 is new: state runs, pid 6, group 6, worker 2, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
-  may stop with: process 6 is new: state runs, pid 6, group 6, worker 1, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
+  in the tables: system 0 ProcHigh 4 → 5
+  in the tables: process 4 FdHigh 0 → 1
+  may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 6, worker 1, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open; system 0 ProcHigh 4 → 5; process 4 FdHigh 0 → 1
   no Linux has checked this: a start without a program
 
 spawn a child in the group of another one
   answers 5 with number 7
+  the system: next pid 7 → 8
   process 7 is new: state runs, pid 7, group 6, worker 2, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
-  may stop with: process 7 is new: state runs, pid 7, group 6, worker 1, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
+  in the tables: system 0 ProcHigh 5 → 6
+  in the tables: process 5 FdHigh 0 → 1
+  may stop with: the system: next pid 7 → 8; process 7 is new: state runs, pid 7, group 6, worker 1, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open; system 0 ProcHigh 5 → 6; process 5 FdHigh 0 → 1
   no Linux has checked this: a start without a program
 
 spawn a child of a thread
   answers 5 with number 7
+  the system: next pid 7 → 8
   process 7 is new: state runs, pid 7, group 7, worker 2, blocked TERM, umask 022, thread 1, last thread 2, session 2, parent root, user 0:0, began now, works in /open
-  may stop with: process 7 is new: state runs, pid 7, group 7, worker 1, blocked TERM, umask 022, thread 1, last thread 2, session 2, parent root, user 0:0, began now, works in /open
+  in the tables: system 0 ProcHigh 5 → 6
+  in the tables: process 5 FdHigh 0 → 1
+  may stop with: the system: next pid 7 → 8; process 7 is new: state runs, pid 7, group 7, worker 1, blocked TERM, umask 022, thread 1, last thread 2, session 2, parent root, user 0:0, began now, works in /open; system 0 ProcHigh 5 → 6; process 5 FdHigh 0 → 1
   no Linux has checked this: `world.kernel.addModule`
 
 spawn a child when all numbers have rows
@@ -81,12 +117,18 @@ make a pipe
   root fd 0 is new: pipe 0, for reading
   root fd 1 is new: pipe 0, for writing
   pipe 0 is new: readers 1, writers 1, holds nothing, room 4096
+  in the tables: system 0 FileHint 4 → 6, PipeHint 0 → 1
+  in the tables: process 0 FdHigh 1 → 2
+  in the tables: pipe 0 State 0 → 1
 
 make a pipe that closes at exec
   pipe2 → 0, [1 2]
   root fd 1 is new: pipe 0, for reading, closes at exec
   root fd 2 is new: pipe 0, for writing, closes at exec
   pipe 0 is new: readers 1, writers 1, holds nothing, room 4096
+  in the tables: system 0 FileHint 5 → 7, PipeHint 0 → 1
+  in the tables: process 0 FdHigh 1 → 3
+  in the tables: pipe 0 State 0 → 1
 
 write a little
   fd_write → 0, 101
@@ -184,7 +226,7 @@ send a signal that there is not
   otherwise on Linux: there are signals from 32 on too
     here:  kill → EINVAL
     Linux: kill → 0
-    Linux: child 1: state runs → over with signal CANCEL
+    Linux: child 1: state runs → over with signal 32
 
 send a signal below 0
   kill → EINVAL
@@ -263,6 +305,8 @@ send a signal to a program with threads
   thread 2 of child 1: state runs → is killed by TERM
   thread 3 of child 1 is gone
   the system: queued 1 → none
+  in the tables: system 0 ProcHigh 7 → 6
+  in the tables: process 6 Job 3 → 0
   no Linux has checked this: `world.kernel.addModule`
 
 end a program whose last thread has not begun
@@ -273,6 +317,11 @@ end a program whose last thread has not begun
   thread 2 of child 1 is gone
   child 1 fd 0 is gone
   the system: queued 1 → none
+  in the tables: system 0 FileHint 5 → 4, ProcHigh 6 → 5
+  in the tables: process 5 Job 3 → 0
+  in the tables: file 4 Refs 1 → 0
+  in the tables: store 0 HANDLE_HIGH 6 → 5
+  in the tables: handle 5 FLAGS 1024 → 0, OWNER 5 → 0
   no Linux has checked this: `world.kernel.addModule`
 
 end a program whose last thread has not begun, with a file of /proc
@@ -283,6 +332,11 @@ end a program whose last thread has not begun, with a file of /proc
   thread 2 of child 1 is gone
   child 1 fd 0 is gone
   the system: queued 1 → none
+  in the tables: system 0 FileHint 5 → 4, ProcHigh 6 → 5
+  in the tables: process 5 Job 3 → 0
+  in the tables: file 4 Refs 1 → 0
+  in the tables: store 0 HANDLE_HIGH 6 → 5
+  in the tables: handle 5 FLAGS 1024 → 0, OWNER 5 → 0
   no Linux has checked this: `world.root.mkdir`
 
 stop a program before its next one
@@ -294,6 +348,7 @@ end a program before its next one
   kill → 0
   wakes child 1 and Worker 2
   child 1: exit status 0 → signal TERM, after exec → none
+  in the tables: process 4 Exit 1 → 0
   no Linux has checked this: `world.kernel.addModule`
 
 send a signal to somebody else's program
@@ -359,9 +414,9 @@ send a group a signal that there is not
   otherwise on Linux: there are signals from 32 on too
     here:  kill_group → EINVAL
     Linux: kill_group → 0
-    Linux: child 1: state runs → over with signal CANCEL
-    Linux: child 2: state runs → over with signal CANCEL
-    Linux: child 3: state runs → over with signal CANCEL
+    Linux: child 1: state runs → over with signal 32
+    Linux: child 2: state runs → over with signal 32
+    Linux: child 3: state runs → over with signal 32
 
 send the own group a signal
   kill_group → left
@@ -466,6 +521,7 @@ raise a signal that is held back
   signal → 0
   wakes root
   root: pending none → TERM
+  in the tables: process 0 Shared 0 → 32768
   no Linux has checked this: a mode of `signal` that only Waffle has
 
 raise a signal that is ignored
@@ -483,6 +539,7 @@ raise a signal in a thread
   signal → 0
   wakes root
   root: pending none → TERM
+  in the tables: process 0 Shared 0 → 32768
   no Linux has checked this: `world.kernel.addModule`
 
 the numbers of threads
@@ -568,6 +625,7 @@ wake the one that has waited longest
   wakes root's thread
   root: waiters 3 → 2
   thread 4 of root: futex waiting → woken, waits since turn 1 → none
+  in the tables: process 6 FutexAt 64 → 0, FutexTurn 1 → 0
   no Linux has checked this: threads
 
 wake all
@@ -577,6 +635,9 @@ wake all
   thread 2 of root: futex waiting → woken, waits since turn 3 → none
   thread 3 of root: futex waiting → woken, waits since turn 2 → none
   thread 4 of root: futex waiting → woken, waits since turn 1 → none
+  in the tables: process 4 FutexAt 64 → 0, FutexTurn 3 → 0
+  in the tables: process 5 FutexAt 64 → 0, FutexTurn 2 → 0
+  in the tables: process 6 FutexAt 64 → 0, FutexTurn 1 → 0
   no Linux has checked this: threads
 
 wake those who wait for another word
@@ -666,34 +727,49 @@ a group below 0
 
 fork
   answers 4 with number 6
+  the system: next pid 6 → 7
   process 6 is new: state runs, pid 6, group 2, worker 2, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
-  may stop with: process 6 is new: state runs, pid 6, group 2, worker 1, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
+  in the tables: system 0 ProcHigh 4 → 5
+  in the tables: process 4 FdHigh 0 → 1
+  may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 1, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open; system 0 ProcHigh 4 → 5; process 4 FdHigh 0 → 1
 
 fork in a process that has begun a program
   answers 4 with number 6
+  the system: next pid 6 → 7
   process 6 is new: state runs, pid 6, group 2, worker 2, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
-  may stop with: process 6 is new: state runs, pid 6, group 2, worker 1, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
+  in the tables: system 0 ProcHigh 4 → 5
+  in the tables: process 4 FdHigh 0 → 1
+  may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 1, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open; system 0 ProcHigh 4 → 5; process 4 FdHigh 0 → 1
   no Linux has checked this: `world.kernel.prepareExec`
 
 fork with open files
   answers 4 with number 6
+  the system: next pid 6 → 7
   process 6 is new: state runs, pid 6, group 2, worker 2, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
   process 6 fd 0 is new: same as root fd 0
   process 6 fd 1 is new: same as root fd 1
   process 6 fd 2 is new: same as root fd 2
   process 6 fd 3 is new: same as root fd 3
   process 6 fd 20 is new: same as root fd 0
-  may stop with: process 6 is new: state runs, pid 6, group 2, worker 1, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open; process 6 fd 0 is new: same as root fd 0; process 6 fd 1 is new: same as root fd 1; process 6 fd 2 is new: same as root fd 2; process 6 fd 3 is new: same as root fd 3; process 6 fd 20 is new: same as root fd 0
+  in the tables: system 0 ProcHigh 4 → 5
+  in the tables: process 4 FdHigh 0 → 21
+  may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 1, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open; process 6 fd 0 is new: same as root fd 0; process 6 fd 1 is new: same as root fd 1; process 6 fd 2 is new: same as root fd 2; process 6 fd 3 is new: same as root fd 3; process 6 fd 20 is new: same as root fd 0; system 0 ProcHigh 4 → 5; process 4 FdHigh 0 → 21
 
 fork into a row that was used
   answers 4 with number 7
+  the system: next pid 7 → 8
   process 7 is new: state runs, pid 7, group 2, worker 2, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
-  may stop with: process 7 is new: state runs, pid 7, group 2, worker 1, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
+  in the tables: system 0 ProcHigh 4 → 5
+  in the tables: process 4 FdHigh 9 → 1
+  may stop with: the system: next pid 7 → 8; process 7 is new: state runs, pid 7, group 2, worker 1, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open; system 0 ProcHigh 4 → 5; process 4 FdHigh 9 → 1
 
 fork with the last number
   answers 4 with number 32767
+  the system: next pid 32767 → 32768
   process 32767 is new: state runs, pid 32767, group 2, worker 2, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
-  may stop with: process 32767 is new: state runs, pid 32767, group 2, worker 1, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
+  in the tables: system 0 ProcHigh 4 → 5
+  in the tables: process 4 FdHigh 0 → 1
+  may stop with: the system: next pid 32767 → 32768; process 32767 is new: state runs, pid 32767, group 2, worker 1, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open; system 0 ProcHigh 4 → 5; process 4 FdHigh 0 → 1
   no Linux has checked this: `world.words`
 
 fork when all numbers have rows
@@ -707,10 +783,12 @@ fork of one that has to end
 wait for one that has ended
   waitid → 0, [6 1 5 0 17]
   child 1 is gone
+  in the tables: system 0 ProcHigh 5 → 4
 
 wait for one of two by its number
   waitid → 0, [7 1 5 0 17]
   child 2 is gone
+  in the tables: system 0 ProcHigh 6 → 5
 
 wait, and let it be
   waitid → 0, [6 1 5 0 17]
@@ -746,8 +824,18 @@ exit with open files
   the caller fd 1 is gone
   the caller fd 2 is gone
   the caller fd 9 is gone
+  the system: last change none → now
+  in the tables: system 0 FileHint 7 → 6
+  in the tables: file 4 Refs 1 → 0
+  in the tables: file 5 Refs 1 → 0
+  in the tables: file 6 Refs 2 → 0
+  in the tables: inode 24 SIZE 1 1085276160 → 0, MTIME 908722176 → -620772800, MTIME 1 395812094 → 396044924, CTIME 908722176 → -620772800, CTIME 1 395812094 → 396044924, OPENS 1 → 0, FIRST 908722176 → -620772800, LAST 395812094 → 396044924, DIRECT 6 → 0
+  in the tables: handle 5 FLAGS 1024 → 0, OWNER 5 → 0
+  in the tables: handle 6 FLAGS 1024 → 0, OWNER 6 → 0
+  in the tables: handle 7 FLAGS 1024 → 0, OWNER 7 → 0
   with a disk:
     + to save: what has no name itself, cut at page 0, and pages 0 → itself, pages that no file has any more none → 1
+    + in the tables: page 6 INODE 24 → 0
   no Linux has checked this: a Worker that ends
 
 exit with pipes
@@ -768,6 +856,10 @@ exit with both ends of a pipe
   the caller fd 0 is gone
   the caller fd 1 is gone
   pipe 0 is gone
+  in the tables: system 0 FileHint 6 → 5, PipeHint 1 → 0
+  in the tables: file 4 Refs 1 → 0
+  in the tables: file 5 Refs 1 → 0
+  in the tables: pipe 0 Readers 1 → 0, Writers 1 → 0
   no Linux has checked this: a Worker that ends
 
 exit with children
@@ -800,6 +892,8 @@ exit whose parent does not ask
   wakes root and Worker 2
   root: last child none → 6 with status 5
   the caller is gone
+  in the tables: system 0 ProcHigh 5 → 4
+  in the tables: process 4 Worker 1 → -1, Status 0 → 1280, Cwd 1 → 0
   no Linux has checked this: a Worker that ends
 
 exit whose parent is told
@@ -832,6 +926,7 @@ exit that ends a stopped one before its next program
   the caller: state runs → over with status 5, worker 1 → -1, works in /open → none, last child 7 was stopped by STOP → 7 goes on, exit none → status 5
   child 1: exit status 0 → signal HUP, after exec → none, stopped STOP → none, news stopped → continued, news signal STOP → CONT, parent the caller → root
   the system: stopped 1 → none
+  in the tables: process 5 Exit 1 → 0
   no Linux has checked this: a Worker that ends
 
 exit with threads
@@ -840,6 +935,8 @@ exit with threads
   thread 2 of the caller: state runs → has to leave
   thread 3 of the caller is gone
   the system: queued 1 → none
+  in the tables: system 0 ProcHigh 7 → 6
+  in the tables: process 6 Job 3 → 0
   no Linux has checked this: a Worker that ends
 
 end of the thread that a stop waits for

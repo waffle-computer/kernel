@@ -13,7 +13,7 @@ import {
   Task,
   THREAD_OVER,
 } from "../core.ts"
-import { as, CANCEL, type Cases, childOf, isOwn, mask, thread } from "./case.ts"
+import { as, CANCEL, type Cases, joined, childOf, isOwn, mask, thread } from "./case.ts"
 import type { Answer, At, Program } from "./program.ts"
 
 /** As the tables have them, a bit each. */
@@ -497,11 +497,4 @@ const ALARMS: Cases = {
   },
 }
 
-export const SIGNAL_CASES: Cases = {
-  ...MASKS,
-  ...WAITS,
-  ...PARTS,
-  ...CLAIMS,
-  ...THREADS,
-  ...ALARMS,
-}
+export const SIGNAL_CASES: Cases = joined(MASKS, WAITS, PARTS, CLAIMS, THREADS, ALARMS)

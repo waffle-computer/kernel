@@ -4,9 +4,8 @@
  */
 import { clearListHints, differences, nextDifference, type Tables } from "../compared-tables.ts"
 import type { Case } from "./case.ts"
-import { Ended } from "./program.ts"
 import { withOwnEnd } from "../how-it-ends.ts"
-import { Side, type Version } from "./side.ts"
+import { Side, type Version, waysOf } from "./side.ts"
 import { finder, stopEverywhere } from "./stops.ts"
 
 /** So much is said about one difference. */
@@ -34,31 +33,13 @@ function differencesNow(sides: readonly [Side, Side]): string[] {
 }
 const brokenNow = (sides: readonly [Side, Side]): string[] =>
   sides.flatMap((side) => side.broken().map((text) => `${side.version.name}: ${text}`))
-/**
- * Makes the call on the second side, and looks whether that version answered it itself. Otherwise the first version would be
- * compared with itself, and nobody would know. A call that has to wait has not been answered, so nothing is said about it.
- */
-async function callAndCheck(
-  side: Side,
-  { notInRust }: Case,
-): Promise<{ answer: string; bad: string[] }> {
-  const { name, answered } = side.version
-  const before = answered?.()
-  const answer = String(await side.call())
-  if (!answered || answer === Ended.WAITS) return { answer, bad: [] }
-  const isOwn = answered() !== before
-  if (isOwn === !notInRust) return { answer, bad: [] }
-  const what = isOwn
-    ? "answers this now, so take `notInRust` away"
-    : "left the call to the other one"
-  return { answer, bad: [`${name} ${what}`] }
-}
 /** The call as it is, on both. */
 async function compareWhole(sides: readonly [Side, Side], tried: Case): Promise<string[]> {
   const before = differencesNow(sides).concat(brokenNow(sides))
   if (before.length > 0) return ["the preparations differ already"].concat(before)
   const expected = String(await sides[0].call())
-  const { answer, bad } = await callAndCheck(sides[1], tried)
+  const { answer: told, bad } = await sides[1].callItself()
+  const answer = String(told)
   const isSame = answer === expected
   const unequal = (isSame ? [] : [`the answers are ${expected} and ${answer}`]).concat(
     differencesNow(sides),
@@ -147,22 +128,16 @@ export interface Compared {
   readonly text: string
   readonly bad: readonly string[]
 }
-/** `isShared`: the program has threads, so its memory is of the other kind. Each is stopped at each step. */
-const WAYS = [
-  { isDurable: false, isShared: false },
-  { isDurable: false, isShared: true },
-  { isDurable: true, isShared: false },
-] as const
 export async function compareCase(
   tried: Case,
   versions: readonly [Version, Version],
 ): Promise<Compared> {
   const texts: string[] = []
-  const ways = WAYS.filter(({ isShared }) => isShared || !tried.needsThreads)
-  for (const { isDurable, isShared } of ways) {
+  // Each is stopped at each step.
+  for (const { name, isDurable, isShared } of waysOf(tried)) {
     const make = (version: Version): Side => new Side(version, tried, isDurable, isShared)
     const sides = (): [Side, Side] => [make(versions[0]), make(versions[1])]
-    const about = `${isDurable ? "with a disk: " : ""}${isShared ? "with threads: " : ""}`
+    const about = name === "" ? "" : `${name}: `
     const whole = await compareWhole(sides(), tried)
     if (whole.length > 0) return { text: about, bad: whole.map((text) => about + text) }
     // What a stop leaves differs then too. The written answers have what Rust leaves.

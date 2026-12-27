@@ -5,12 +5,10 @@ import { type Compared, compareCase } from "../compare/compare.ts"
 import type { Version } from "../compare/side.ts"
 import type { BytesOf } from "../core.ts"
 import { Core } from "../core/builds.ts"
-import { chooseCore, tallies } from "../core/version.ts"
+import { answered, chooseCore, tallies } from "../core/version.ts"
 import { answering } from "../world.ts"
 
 let versions: Promise<readonly [Version, Version]> | undefined
-
-const answered = (): number => tallies.reduce((sum, { taken }) => sum + taken, 0)
 
 async function bothVersions(bytesOf: BytesOf): Promise<readonly [Version, Version]> {
   stopClocks()

@@ -2,15 +2,15 @@
  * Runs a case on one core and tells what somebody can see of it, for the written answers in `answers/`. Its Worker is also stopped
  * at each step. Then everything is as before the call or as after it, or as the written answer says.
  */
-import { clearListHints, differences, type Tables } from "../compared-tables.ts"
+import { clearListHints, clearLockNotes, differences, type Tables } from "../compared-tables.ts"
 import type { Case } from "./case.ts"
-import { shortened } from "./look/bytes.ts"
-import { onlyInTables } from "./look/fields.ts"
+import { digestOfText, digestOfWords, shortened } from "./look/bytes.ts"
+import { digestOfTables } from "./look/fields.ts"
 import type { Before } from "./look/files.ts"
-import { changesOf } from "./look/look.ts"
+import { changesOf, type Look } from "./look/look.ts"
 import { callIn } from "./look/results.ts"
 import { see, type System, TO_SAVE } from "./look/see.ts"
-import { comparable, NOW, Side, THEN, type Version } from "./side.ts"
+import { comparable, NOW, Side, THEN, type Version, type Way, waysOf } from "./side.ts"
 import {
   G,
   Head,
@@ -20,36 +20,27 @@ import {
   ProcState,
   type Task,
   W,
+  WORD_BYTES,
   WORKER_BASE,
 } from "../core.ts"
 import type { Program } from "./program.ts"
 import { finder, stopEverywhere } from "./stops.ts"
+import { type Before as Everything, beforeOf, IN_TABLES, type Sight, Untold } from "./untold.ts"
 
 /** What a case has shown, and which rules it broke. */
 export interface Told {
   readonly lines: readonly string[]
+  /** A digest of everything before the call, for each way. The lines tell only what the call changes. */
+  readonly prepared: string
   readonly bad: readonly string[]
   /** For the log. */
   readonly text: string
 }
-/** A case that makes the same call again and again has one line for it. More different ones than this are only counted. */
+/** A case that makes the same call again and again has one line for it. More different ones than this have one digest together. */
 const MOST_CALLS = 24
 /** The users of `../world.ts`. */
 export const USER_NAMES = ["root", "owner", "group", "stranger"] as const
 const INDENT = "  "
-
-/** One way in which a case runs, and what it is called in the answers. */
-interface Way {
-  readonly name: string
-  readonly isDurable: boolean
-  readonly isShared: boolean
-}
-const PLAIN: Way = { name: "", isDurable: false, isShared: false }
-const BESIDE: readonly Way[] = [
-  { name: "with threads", isDurable: false, isShared: true },
-  { name: "with a disk", isDurable: true, isShared: false },
-]
-export const WAYS: readonly Way[] = [PLAIN].concat(BESIDE)
 
 const WORKERS = Array.from({ length: MAX_WORKERS }, (_, worker) => `Worker ${worker}`)
 /** Who sleeps at which word. `base` is where the store begins. */
@@ -75,7 +66,13 @@ export class Scene {
   private readonly names = new Map<string, string>()
   /** Who had a row before the call, for those that are gone when they are woken. */
   private readonly whoWas = new Map<number, string>()
-  constructor(version: Version, tried: Case, { isDurable, isShared }: Way) {
+  /** `untold` is the same for all scenes of a case. */
+  constructor(
+    version: Version,
+    tried: Case,
+    { isDurable, isShared }: Way,
+    private readonly untold = new Untold(),
+  ) {
     this.side = new Side(version, tried, isDurable, isShared)
     const { world, task, children } = this.side.program
     const { tasks, kernel } = world
@@ -106,6 +103,27 @@ export class Scene {
   }
   look(): System {
     return see(this.side.program.world, this.before, (slot, pid) => this.nameOf(slot, pid))
+  }
+  private sight(isStopped: boolean): Sight {
+    const { look } = this.look()
+    return isStopped ? { look } : { look, woken: this.woken().join() }
+  }
+  /** What is not as in `before`, and what the view doesn't tell of it. */
+  changesSince(before: Everything, look: Look): string[] {
+    const { side } = this
+    const sight = (): Sight => this.sight(!before.blocks)
+    return changesOf(look, this.look().look).concat(this.untold.lines({ side, sight }, before))
+  }
+  /** `before` and all else that `compare` sees before a call, in one word. */
+  digestOf({ tables, blocks }: Required<Everything>, { look }: System): string {
+    const { buffer, byteOffset, byteLength } = this.side.program.bytes
+    const all = [
+      digestOfText(JSON.stringify(Array.from(look))),
+      digestOfTables(tables),
+      digestOfWords(blocks),
+      digestOfWords(new Int32Array(buffer, byteOffset, byteLength / WORD_BYTES)),
+    ]
+    return `#${digestOfText(all.join())}`
   }
   /** Who may go on, by their names. */
   woken(): string[] {
@@ -149,7 +167,9 @@ function shorten(calls: readonly string[]): string[] {
     count = 0
   })
   if (lines.length <= MOST_CALLS) return lines
-  return lines.slice(0, MOST_CALLS).concat(`and ${lines.length - MOST_CALLS} calls more`)
+  const others = lines.slice(MOST_CALLS)
+  const more = `and ${others.length} calls more #${digestOfText(others.join("\n"))}`
+  return lines.slice(0, MOST_CALLS).concat(more)
 }
 
 /** What each call of a program answers and writes, and what the case makes of that. */
@@ -175,20 +195,35 @@ export async function callsIn(
   )
 }
 /** The call as it is. */
-async function whole(scene: Scene): Promise<{ lines: string[]; bad: readonly string[] }> {
+async function whole(scene: Scene): Promise<Omit<Told, "text">> {
   const { side } = scene
-  const before = scene.look()
-  const calls = await callsIn(side.program, () => side.call(), before.files)
-  const after = scene.look()
+  const [before, all] = [scene.look(), beforeOf(side)]
+  clearLockNotes(all.tables)
+  const prepared = scene.digestOf(all, before)
+  let notItself: readonly string[] = []
+  const call = async (): Promise<unknown> => {
+    const { answer, bad } = await side.callItself()
+    notItself = bad
+    return answer
+  }
+  const calls = await callsIn(side.program, call, before.files)
   const woken = scene.woken()
   const lines = calls.concat(
     woken.length === 0 ? [] : `wakes ${woken.join(" and ")}`,
-    changesOf(before.look, after.look),
+    scene.changesSince(all, before.look),
   )
-  if (side.isDurable && side.hasChanged() && !lines.some((line) => line.startsWith(TO_SAVE)))
-    lines.push("tells the disk that something has changed")
-  return { lines, bad: side.broken() }
+  // The disk Worker finds out by a number of its own. It is told when it doesn't say the same as the list.
+  const isListed = lines.some((line) => line.startsWith(TO_SAVE))
+  if (side.hasChanged() !== isListed)
+    lines.push(`${isListed ? "does not tell" : "tells"} the disk that something has changed`)
+  return {
+    lines: lines.length === 0 ? [NOTHING] : lines,
+    prepared,
+    bad: notItself.concat(side.broken()),
+  }
 }
+/** Said too, or nobody could tell it from an answer that got lost. */
+const NOTHING = "changes nothing"
 
 interface Left {
   readonly tables: Tables
@@ -206,14 +241,13 @@ function leftBy(side: Side, room?: Tables): Left {
 }
 const isSame = (a: Left, b: Left): boolean =>
   a.onTerminals === b.onTerminals && differences(a.tables, b.tables, true).length === 0
-/** When it looks like another state, the words of the tables tell what is different. */
+/** Two states that are not the same have to be told apart. */
 function linesOf(state: Known, known: readonly Known[]): readonly string[] {
-  const twin = known.find(({ lines }) => lines.join("\n") === state.lines.join("\n"))
-  if (!twin) return state.lines
-  const words = onlyInTables(twin.left.tables, state.left.tables)
-  return state.lines.concat(`${ONLY_IN_TABLES}${words.join(", ") || "bytes of a terminal"}`)
+  const text = state.lines.join("\n")
+  const isTwin = known.some(({ lines }) => lines.join("\n") === text)
+  return isTwin ? state.lines.concat(OTHERWISE) : state.lines
 }
-const ONLY_IN_TABLES = "only in the tables: "
+const OTHERWISE = "something else, which no line tells"
 
 /**
  * A stop at each step, and then somebody else looks after it. Answers what the states between the one before and the one after
@@ -226,8 +260,8 @@ async function stopped(
   const { side } = scene
   const begin = side.keep()
   await side.mend()
-  const first = scene.look().look
-  const looks = (left: Left): Known => ({ left, lines: changesOf(first, scene.look().look) })
+  const [first, tables] = [scene.look().look, comparable(side.live)]
+  const looks = (left: Left): Known => ({ left, lines: scene.changesSince({ tables }, first) })
   const known: Known[] = [{ left: leftBy(side), lines: [] }]
   side.putBack(begin)
   await side.callStepped(() => {})
@@ -260,24 +294,28 @@ interface ToldOnce extends Told {
   /** What can be left behind by a Worker that ends in the call. */
   readonly between: readonly string[]
 }
-async function runWay(version: Version, tried: Case, way: Way): Promise<ToldOnce> {
-  const { lines, bad } = await whole(new Scene(version, tried, way))
-  if (bad.length > 0 || hasNoStops(way, tried)) return { lines, bad, text: "", between: [] }
-  const { between, steps, bad: later } = await stopped(new Scene(version, tried, way), tried)
-  return { lines, bad: later, text: `${steps} steps`, between: inOrder(between) }
+async function runWay(version: Version, tried: Case, way: Way, untold: Untold): Promise<ToldOnce> {
+  const told = await whole(new Scene(version, tried, way, untold))
+  if (told.bad.length > 0) return { ...told, text: "", between: [] }
+  const {
+    between,
+    steps,
+    bad: later,
+  } = await stopped(new Scene(version, tried, way, untold), tried)
+  return { ...told, bad: later, text: `${steps} steps`, between: inOrder(between) }
 }
 /** Each state between has mostly what the one before had and something more, so only that is told. */
 function inOrder(states: readonly (readonly string[])[]): string[] {
   const told = states.map((state, i) => {
-    const before = (states[i - 1] ?? []).filter((line) => !line.startsWith(ONLY_IN_TABLES))
+    const before = states[i - 1] ?? []
     const isMore = i > 0 && before.every((line) => state.includes(line))
     const more = isMore ? state.filter((line) => !before.includes(line)) : state
-    return `${isMore ? "or also" : "may stop with"}: ${more.join("; ")}`
+    // Raw words come last, and one name for all of them is enough.
+    const text = more.join("; ").replaceAll(`; ${IN_TABLES}`, "; ")
+    return `${isMore ? "or also" : "may stop with"}: ${text}`
   })
   return told.filter((line, i) => line !== told[i - 1])
 }
-/** Threads change what a call does with its files, and nothing about how it is cut off. */
-const hasNoStops = ({ isShared }: Way, { needsThreads }: Case): boolean => isShared && !needsThreads
 /** What another way has in place of these lines, and what it has beside them. */
 function instead(name: string, plain: readonly string[], others: readonly string[]): string[] {
   const gone = plain.filter((line) => !others.includes(line)).map((line) => `- ${line}`)
@@ -286,17 +324,21 @@ function instead(name: string, plain: readonly string[], others: readonly string
   return [`${name}:`].concat(gone.concat(more).map((line) => INDENT + line))
 }
 export async function tell(tried: Case, version: Version): Promise<Told> {
-  const [first, ways] = tried.needsThreads ? [BESIDE[0]!, []] : [PLAIN, BESIDE]
-  const plain = await runWay(version, tried, first)
+  const [first, ...ways] = waysOf(tried) as [Way, ...Way[]]
+  const untold = new Untold()
+  const plain = await runWay(version, tried, first, untold)
   if (plain.bad.length > 0) return plain
-  let lines = plain.lines.concat(plain.between)
-  const texts = [plain.text]
+  const all = plain.lines.concat(plain.between)
+  let lines = all
+  const [texts, prepared] = [[plain.text], [plain.prepared]]
   for (const way of ways) {
-    const { lines: others, between, bad, text } = await runWay(version, tried, way)
-    if (bad.length > 0) return { lines, bad: bad.map((one) => `${way.name}: ${one}`), text }
-    const same = hasNoStops(way, tried) ? plain.between : between
-    lines = lines.concat(instead(way.name, plain.lines.concat(plain.between), others.concat(same)))
-    if (text) texts.push(`${way.name} ${text}`)
+    const told = await runWay(version, tried, way, untold)
+    const { text } = told
+    if (told.bad.length > 0)
+      return { ...plain, bad: told.bad.map((one) => `${way.name}: ${one}`), text }
+    lines = lines.concat(instead(way.name, all, told.lines.concat(told.between)))
+    texts.push(`${way.name} ${text}`)
+    prepared.push(told.prepared)
   }
-  return { lines, bad: [], text: texts.join(", ") }
+  return { lines, prepared: prepared.join(" "), bad: [], text: texts.join(", ") }
 }

@@ -1923,7 +1923,7 @@ test("the kernel's tests have the programs that they start, with both cores", ()
 })
 
 const tryCalls =
-  "bun tests/kernel/run.ts contract,core-scripts,compare,written,noticed,on-linux bun,linux --side-by-side"
+  "bun tests/kernel/run.ts contract,core-scripts,compare,written,on-linux bun,linux --side-by-side"
 test("both halves of the job for the kernel's core build it, and each of its checks runs in one of them", () => {
   const { strategy } = kernelCoreJob
   expect(record(record(strategy).matrix).include).toEqual([

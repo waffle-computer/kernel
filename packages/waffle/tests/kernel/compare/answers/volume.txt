@@ -25,7 +25,7 @@ the room of a volume in memory
   path_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 16, free 14, of them for programs 14, files 0, free files 0
   with a disk:
     - path_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 16, free 14, of them for programs 14, files 0, free files 0
-    + path_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 16, free 14, of them for programs 14, files 2048, free files 2046
+    + path_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 16, free 14, of them for programs 14, files 256, free files 254
   no Linux has checked this: `path_statfs`
 
 the room of /proc
@@ -104,7 +104,7 @@ the room of an open file in memory
   fd_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 16, free 16, of them for programs 16, files 0, free files 0
   with a disk:
     - fd_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 16, free 16, of them for programs 16, files 0, free files 0
-    + fd_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 16, free 16, of them for programs 16, files 2048, free files 2046
+    + fd_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 16, free 16, of them for programs 16, files 256, free files 254
   no Linux has checked this: `fd_statfs`
 
 the room of an open file of /proc

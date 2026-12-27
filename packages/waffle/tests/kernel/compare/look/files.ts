@@ -4,6 +4,7 @@ import {
   DentryField as D,
   DentryFlag,
   DIRECT_PAGES,
+  DiskState,
   FileKind,
   FileSystem,
   FileType,
@@ -27,7 +28,7 @@ import {
   WORD_BYTES,
 } from "../../core.ts"
 import type { Tables } from "../../compared-tables.ts"
-import { bytesIn, digest, shortened } from "./bytes.ts"
+import { bytesIn, digest, digestOfText, shortened } from "./bytes.ts"
 import type { Said } from "./look.ts"
 import { octal } from "./words.ts"
 
@@ -39,7 +40,7 @@ const NO_CUT = 0x7fffffff
 const LAST_NUMBER = 0x7fffffff
 const VOLUMES = 16
 /** The flags that count once a file is open. All others say how it was opened. */
-export const LASTING = OpenFlag.APPEND | OpenFlag.WRITE | OpenFlag.PATH
+const LASTING = OpenFlag.APPEND | OpenFlag.WRITE | OpenFlag.PATH
 /** Up to so many bytes of a file are looked at together, and longer ones page by page. */
 const AT_ONCE = 65536
 const TYPES: Readonly<Record<number, string>> = {
@@ -65,6 +66,15 @@ export interface Before {
   readonly nextInMemory: number
 }
 const NS_PER_MS = 1_000_000n
+/** The rows of a list from the first one on. A list that comes back to one of them has no end, and nobody can tell it. */
+function* listed(first: number, next: (row: number) => number): Iterable<number> {
+  const seen = new Set<number>()
+  for (let row = first; row > 0; row = next(row)) {
+    if (seen.has(row)) throw new Error(`a list comes back to row ${row}`)
+    seen.add(row)
+    yield row
+  }
+}
 
 export class FilesSeen {
   private readonly bytes: Uint8Array
@@ -118,11 +128,7 @@ export class FilesSeen {
     if (this.paths.has(directory)) throw new Error(`directory ${directory} has two names`)
     this.paths.set(directory, path || "/")
     this.said.set(path || "/", this.about(directory))
-    for (
-      let entry = this.inode(directory, I.FIRST);
-      entry !== 0;
-      entry = this.name(entry, D.NEXT)
-    ) {
+    for (const entry of listed(this.inode(directory, I.FIRST), (one) => this.name(one, D.NEXT))) {
       if (this.name(entry, D.LENGTH) & DentryFlag.GONE) continue
       const name = `${path}/${this.textOf(entry)}`
       const row = this.mountedAt(entry) ?? this.name(entry, D.CHILD)
@@ -163,7 +169,7 @@ export class FilesSeen {
   private overflow(first: number, length: number): string {
     let [text, slot] = ["", first]
     while (text.length < length) {
-      if (slot <= 0) return `${text}… and ${length - text.length} bytes that are nowhere`
+      if (!(slot > 0)) return `${text}… and ${length - text.length} bytes that are nowhere`
       text += this.letters(
         this.placeOf(slot, OverflowField.NAME),
         Math.min(OVERFLOW_BYTES, length - text.length),
@@ -234,11 +240,26 @@ export class FilesSeen {
   private timeOf(row: number, field: number): bigint {
     return this.times[(this.tables.at.inode + row * I.WORDS + field) >> 1]!
   }
-  /** Changes of one call follow each other by a nanosecond. */
+  /** When the last change was, if no file says the same. The next one gets a later time. */
+  lastChange(): string | undefined {
+    const { store, at } = this.tables
+    const latest = this.times[Head.LATEST >> 1]!
+    let newest = 0n
+    for (let row = 1; row < store[Head.INODE_HIGH]!; row++) {
+      if (store[at.inode + row * I.WORDS + I.MODE] === 0) continue
+      const time = this.timeOf(row, I.CTIME)
+      if (time > newest) newest = time
+    }
+    if (latest < newest) return "before that of a file"
+    const moment = this.momentOf(latest)
+    return moment === this.momentOf(newest) ? undefined : moment
+  }
+  /** Changes of one call follow each other by a nanosecond, so a time also says which change it was. */
   momentOf(time: bigint): string {
-    const ms = time / NS_PER_MS
-    if (ms === BigInt(this.before.called)) return "now"
-    return ms === BigInt(this.before.prepared) ? "then" : String(time)
+    const [ms, more] = [time / NS_PER_MS, time % NS_PER_MS]
+    const behind = more === 0n ? "" : ` + ${more} ns`
+    if (ms === BigInt(this.before.called)) return `now${behind}`
+    return ms === BigInt(this.before.prepared) ? `then${behind}` : String(time)
   }
 
   /** Of a time in milliseconds. */
@@ -263,7 +284,7 @@ export class FilesSeen {
       const bytes = this.pageAt(page).subarray(0, Math.max(0, size - index * PAGE))
       return `${index} ${digest(bytes)}`
     })
-    return `${pages.length} pages #${digest(new TextEncoder().encode(sums.join()))}`
+    return `${pages.length} pages #${digestOfText(sums.join())}`
   }
   private pageAt(page: number): Uint8Array {
     const from = (this.tables.at.page + page * PAGE_WORDS) * WORD_BYTES
@@ -295,15 +316,25 @@ export class FilesSeen {
     const add = (name: string, what: string): void => {
       said[name] = said[name] ? `${said[name]} and ${what}` : what
     }
-    for (let row = store[Head.DIRTY_INODES]!; row > 0; row = this.inode(row, I.DIRTY))
+    for (const row of listed(store[Head.DIRTY_INODES]!, (one) => this.inode(one, I.DIRTY)))
       add(this.pathOf(row) ?? "what has no name", this.itself(row))
-    for (let entry = store[Head.DIRTY_DENTRIES]!; entry > 0; entry = this.name(entry, D.DIRTY))
+    for (const entry of listed(store[Head.DIRTY_DENTRIES]!, (one) => this.name(one, D.DIRTY)))
       if (this.name(entry, D.LENGTH) & DentryFlag.GONE) add("names that are gone", "one")
       else add(this.opened(entry), "its name")
     for (const [name, pages] of this.dirtyPages()) add(name, `pages ${pages.join(" ")}`)
     if (store[Head.SYNC_WANT] !== store[Head.SYNC_DONE]) said["somebody waits for it"] = ""
     const dropped = this.droppedPages()
     if (dropped > 0) said["pages that no file has any more"] = String(dropped)
+    return said
+  }
+  /** What the disk Worker does, and what it has to look for. */
+  disk(): Said {
+    const { store } = this.tables
+    const lost = store[Head.PLACES_LOST]!
+    const said: Record<string, string> = {
+      "its Worker is": DiskState[store[Head.DISK_IDLE]!]?.toLowerCase() ?? "in no state",
+    }
+    if (lost !== 0) said["pages without a place"] = String(lost)
     return said
   }
   /** Pages behind a cut must not come back from the disk, also when the file has grown again. */
@@ -334,13 +365,9 @@ export class FilesSeen {
   }
   private pagesToSave(): readonly number[] {
     const { at, store } = this.tables
-    const rows: number[] = []
-    for (let page = store[Head.DIRTY_PAGES]!; page > 0;) {
-      const row = at.pageTable + page * PageField.WORDS
-      rows.push(row)
-      page = store[row + PageField.NEXT]!
-    }
-    return rows
+    const rowOf = (page: number): number => at.pageTable + page * PageField.WORDS
+    const pages = listed(store[Head.DIRTY_PAGES]!, (page) => store[rowOf(page) + PageField.NEXT]!)
+    return Array.from(pages, rowOf)
   }
   volumes(): ReadonlyMap<string, Said> {
     const { store } = this.tables

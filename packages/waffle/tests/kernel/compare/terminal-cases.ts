@@ -23,10 +23,11 @@ import {
 } from "../core.ts"
 import * as page from "../core/page-terminals.ts"
 import { GONE } from "../world.ts"
-import { as, type Cases, close, neverWaits, open, pipe, thread, unlink } from "./case.ts"
+import { as, type Cases, joined, close, neverWaits, open, pipe, thread, unlink } from "./case.ts"
 import type { Answer, At, Given, Program } from "./program.ts"
 
 /** Why Linux answers otherwise. */
+const SOME_LINES = "ab\ncd\nef\n"
 const OTHER_ROOM = "its terminals have room for other numbers of bytes"
 
 const [MASTER, SLAVE] = [0, 1] as const
@@ -892,7 +893,7 @@ const PRINTING: Cases = {
   },
   "print more than there is room for, without waiting": {
     unlikeLinux: OTHER_ROOM,
-    linuxVaries: true,
+    linuxVaries: { takesOf: 8000 },
     prepare: (p) => {
       withLittleRoom(p)
       neverWaits(p, SLAVE)
@@ -901,14 +902,14 @@ const PRINTING: Cases = {
   },
   "print lines where there is little room": {
     unlikeLinux: OTHER_ROOM,
-    linuxVaries: true,
+    linuxVaries: { takesOf: SOME_LINES.length },
     prepare: (p) => {
       strangeAndRaw(p)
       neverWaits(p, SLAVE)
       p.write(SLAVE, OUT_RING - 11)
       set(p, { output: Oflag.OPOST })
     },
-    call: (p) => print(p, "ab\ncd\nef\n"),
+    call: (p) => print(p, SOME_LINES),
   },
   "print when it is full, without waiting": {
     prepare: (p) => {
@@ -1671,14 +1672,14 @@ const ENDS: Cases = {
     call: end,
   },
 }
-export const TERMINAL_CASES: Cases = {
-  ...OPENING,
-  ...TYPING,
-  ...READING,
-  ...PRINTING,
-  ...SETTING,
-  ...SESSIONS,
-  ...PAGE,
-  ...LOST,
-  ...ENDS,
-}
+export const TERMINAL_CASES: Cases = joined(
+  OPENING,
+  TYPING,
+  READING,
+  PRINTING,
+  SETTING,
+  SESSIONS,
+  PAGE,
+  LOST,
+  ENDS,
+)

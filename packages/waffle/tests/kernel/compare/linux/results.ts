@@ -5,7 +5,17 @@ import { Stat, Sys } from "./numbers.ts"
 
 const NS_PER_S = 1_000_000_000n
 /** Type numbers of WASI, by those of Linux in the upper bits of a mode. */
-const TYPES: Readonly<Record<number, number>> = { 1: 1, 2: 2, 4: 3, 6: 1, 8: 4, 10: 7, 12: 6 }
+const FIFO = 1
+const TYPES: Readonly<Record<number, number>> = {
+  [FIFO]: 1,
+  2: 2,
+  4: 3,
+  6: 1,
+  8: 4,
+  10: 7,
+  12: 6,
+}
+const UNKNOWN = 0
 
 /** A result of `stat` as programs of Waffle get it. */
 export function writeStat(call: Call, out: number, stat: DataView, room?: number): 0 {
@@ -91,7 +101,8 @@ function entriesIn(bytes: Uint8Array): Uint8Array[] {
     to.setBigInt64(0, off, true)
     to.setBigUint64(8, ino, true)
     to.setUint32(16, name.length, true)
-    to.setUint8(20, TYPES[type] ?? 0)
+    // Preview 1 has no number for a FIFO, so its entry doesn't say what it is.
+    to.setUint8(20, type === FIFO ? UNKNOWN : (TYPES[type] ?? UNKNOWN))
     entry.set(name, 24)
     return entry
   })

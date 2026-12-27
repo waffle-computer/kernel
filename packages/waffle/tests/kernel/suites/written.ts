@@ -1,5 +1,5 @@
 /** The cases of `compare/` on the core in Rust, with written answers. */
-import { notAsWritten, readAnswers } from "../compare/answers.ts"
+import { notAsPrepared, notAsWritten, readAnswers, readPrepared } from "../compare/answers.ts"
 import { CASES } from "../compare/cases.ts"
 import { Core } from "../core/builds.ts"
 import { coreFile } from "../core/files.ts"
@@ -22,14 +22,20 @@ async function written(run: TestRun): Promise<void> {
   const all = Array.from(CASES.keys(), (name) => ({ name }))
   const chosen = run.choose(shareOf(run, all))
   if (chosen.length === 0) return
-  const answers = await readAnswers()
+  const [answers, before] = await Promise.all([readAnswers(), readPrepared()])
   const inPage = run.plan.engine === Engine.Bun ? undefined : await openCorePage(run)
   if (!inPage) await checkStores(Core.CHECKED)
   for (const { name } of chosen)
     await run.test(name, async () => {
-      const { text, bad, lines = [] } = await (inPage ? inPage({ told: name }) : tellHere(name))
+      const { text, bad, lines, prepared } = await (inPage
+        ? inPage({ told: name })
+        : tellHere(name))
       run.log(`${name}: ${text}`)
-      return (bad.length > 0 ? bad : notAsWritten(answers.get(name)?.lines, lines)).join("\n")
+      if (bad.length > 0) return bad.join("\n")
+      if (!lines || !prepared) return "it has told nothing"
+      return notAsPrepared(before.get(name), prepared)
+        .concat(notAsWritten(answers.get(name)?.lines, lines))
+        .join("\n")
     })
   if (!inPage) await saveReached()
 }

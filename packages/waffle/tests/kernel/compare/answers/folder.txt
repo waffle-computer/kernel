@@ -6,6 +6,10 @@ work in a directory
   path_filestat_ext → 0, of /home, dev 4, type 3, names 4, size 0, read then, written then, changed then, says 7, mode 0755, uid 0, gid 0, blocks 0, device 0
   answers 0,0,0
   owner: works in /open → /home/u
+  in the tables: system 0 FileHint 4 → 1
+  in the tables: file 1 Refs 1 → 0
+  in the tables: handle 2 FLAGS 130 → 0, OWNER 2 → 0
+  in the tables: handle 5 FLAGS 0 → 130
 
 work in a directory through a link
   chdir → 0
@@ -13,6 +17,10 @@ work in a directory through a link
   path_filestat_ext → 0, of /home, dev 4, type 3, names 4, size 0, read then, written then, changed then, says 7, mode 0755, uid 0, gid 0, blocks 0, device 0
   answers 0,0,0
   owner: works in /open → /home/u
+  in the tables: system 0 FileHint 4 → 1
+  in the tables: file 1 Refs 1 → 0
+  in the tables: handle 2 FLAGS 130 → 0, OWNER 2 → 0
+  in the tables: handle 5 FLAGS 0 → 130
 
 work further down
   chdir → 0
@@ -20,18 +28,33 @@ work further down
   path_filestat_ext → 0, of /home, dev 4, type 3, names 4, size 0, read then, written then, changed then, says 7, mode 0755, uid 0, gid 0, blocks 0, device 0
   answers 0,0,0
   root: works in /home → /home/u
+  in the tables: system 0 FileHint 0 → 4
+  in the tables: file 4 Refs 1 → 0
+  in the tables: store 0 HANDLE_FREE 1 → 0, HANDLE_HIGH 6 → 5
+  in the tables: handle 1 FLAGS 0 → 130
+  in the tables: handle 5 FLAGS 130 → 0, OWNER 5 → 0
 
 work further up
   chdir → 0
   path_filestat_ext → 0, of /home/u/file, dev 4, type 4, names 1, size 9000, read then, written then, changed then, says 7, mode 0644, uid 1000, gid 100, blocks 24, device 0
   path_filestat_ext → 0, of /home, dev 4, type 3, names 4, size 0, read then, written then, changed then, says 7, mode 0755, uid 0, gid 0, blocks 0, device 0
   answers 0,0,0
+  in the tables: system 0 FileHint 0 → 4
+  in the tables: file 4 Refs 1 → 0
+  in the tables: store 0 HANDLE_FREE 1 → 0, HANDLE_HIGH 6 → 5
+  in the tables: handle 1 FLAGS 0 → 130
+  in the tables: handle 5 FLAGS 130 → 0, OWNER 5 → 0
 
 work where one works already
   chdir → 0
   path_filestat_ext → 0, of /home/u/file, dev 4, type 4, names 1, size 9000, read then, written then, changed then, says 7, mode 0644, uid 1000, gid 100, blocks 24, device 0
   path_filestat_ext → 0, of /home, dev 4, type 3, names 4, size 0, read then, written then, changed then, says 7, mode 0755, uid 0, gid 0, blocks 0, device 0
   answers 0,0,0
+  in the tables: system 0 FileHint 0 → 4
+  in the tables: file 4 Refs 1 → 0
+  in the tables: store 0 HANDLE_FREE 1 → 0, HANDLE_HIGH 6 → 5
+  in the tables: handle 1 FLAGS 0 → 130
+  in the tables: handle 5 FLAGS 130 → 0, OWNER 5 → 0
 
 work in the root
   chdir → 0
@@ -39,6 +62,11 @@ work in the root
   path_filestat_ext → 0, of /, dev 4, type 3, names 9, size 0, read then, written then, changed then, says 7, mode 0755, uid 0, gid 0, blocks 0, device 0
   answers 0,44,0
   root: works in /home/u → /
+  in the tables: system 0 FileHint 0 → 4
+  in the tables: file 4 Refs 1 → 0
+  in the tables: store 0 HANDLE_FREE 1 → 0, HANDLE_HIGH 6 → 5
+  in the tables: handle 1 FLAGS 0 → 130
+  in the tables: handle 5 FLAGS 130 → 0, OWNER 5 → 0
 
 work with a long path
   chdir → 0
@@ -46,6 +74,10 @@ work with a long path
   path_filestat_ext → 0, of /home, dev 4, type 3, names 4, size 0, read then, written then, changed then, says 7, mode 0755, uid 0, gid 0, blocks 0, device 0
   answers 0,0,0
   root: works in /open → /home/u
+  in the tables: system 0 FileHint 4 → 0
+  in the tables: file 0 Refs 1 → 0
+  in the tables: handle 1 FLAGS 130 → 0, OWNER 1 → 0
+  in the tables: handle 5 FLAGS 0 → 130
 
 work somewhere else than a child
   chdir → 0
@@ -53,6 +85,8 @@ work somewhere else than a child
   path_filestat_ext → 0, of /home, dev 4, type 3, names 4, size 0, read then, written then, changed then, says 7, mode 0755, uid 0, gid 0, blocks 0, device 0
   answers 0,0,0
   root: works in /open → /home/u
+  in the tables: system 0 FileHint 0 → 1
+  in the tables: handle 1 FLAGS 0 → 130
 
 work in a directory, all threads
   chdir → 0
@@ -60,6 +94,10 @@ work in a directory, all threads
   path_filestat_ext → 0, of /home, dev 4, type 3, names 4, size 0, read then, written then, changed then, says 7, mode 0755, uid 0, gid 0, blocks 0, device 0
   answers 0,0,0
   root: works in /open → /home/u
+  in the tables: system 0 FileHint 4 → 0
+  in the tables: file 0 Refs 1 → 0
+  in the tables: handle 1 FLAGS 130 → 0, OWNER 1 → 0
+  in the tables: handle 5 FLAGS 0 → 130
   no Linux has checked this: `world.kernel.addModule`
 
 work in a file
@@ -92,6 +130,10 @@ work where one may only search
   path_filestat_ext → 0, of /home, dev 4, type 3, names 4, size 0, read then, written then, changed then, says 7, mode 0755, uid 0, gid 0, blocks 0, device 0
   answers 0,0,0
   stranger: works in /open → /home/u
+  in the tables: system 0 FileHint 4 → 3
+  in the tables: file 3 Refs 1 → 0
+  in the tables: handle 4 FLAGS 130 → 0, OWNER 4 → 0
+  in the tables: handle 5 FLAGS 0 → 130
 
 work where one may not search
   chdir → EACCES
@@ -104,6 +146,10 @@ work in memory
   path_filestat_ext → 0, of /open, dev 4, type 3, names 4, size 0, read then, written then, changed then, says 7, mode 0777, uid 0, gid 0, blocks 0, device 0
   answers 0,0
   root: works in /open → /open/d
+  in the tables: system 0 FileHint 4 → 0
+  in the tables: file 0 Refs 1 → 0
+  in the tables: handle 1 FLAGS 130 → 0, OWNER 1 → 0
+  in the tables: handle 5 FLAGS 0 → 130
 
 work no longer where nothing is
   chdir → 0
@@ -111,17 +157,22 @@ work no longer where nothing is
   path_filestat_ext → 0, of /home, dev 4, type 3, names 4, size 0, read then, written then, changed then, says 7, mode 0755, uid 0, gid 0, blocks 0, device 0
   answers 0,0,0
   root: works in one without a name ({directory:,mode:0755,owner:0:0,names:0,entries:0,next place:3,was in:/open,read:then,written:then,changed:then}) → /home/u
-  may stop with: root: works in one without a name ({directory:,mode:0755,owner:0:0,names:0,entries:0,next place:3,was in:/open,read:then,written:then,changed:then}) → /home/u; only in the tables: store 0 INODE_FREE 85 → 0, store 0 DYING 0 → 85, inode 85 MODE 0 → 197101, inode 85 MTIME -620772800 → 908722176, inode 85 MTIME 1 396044924 → 395812094, inode 85 CTIME -620772800 → 908722176, inode 85 CTIME 1 396044924 → 395812094
+  the system: last change none → now
+  in the tables: system 0 FileHint 0 → 4
+  in the tables: file 4 Refs 1 → 0
+  in the tables: store 0 HANDLE_FREE 1 → 0, HANDLE_HIGH 6 → 5
+  in the tables: inode 85 MTIME 908722176 → -620772800, MTIME 1 395812094 → 396044924, CTIME 908722176 → -620772800, CTIME 1 395812094 → 396044924, OPENS 1 → 0
+  in the tables: handle 1 FLAGS 0 → 130
+  in the tables: handle 5 FLAGS 130 → 0, OWNER 5 → 0
+  may stop with: root: works in one without a name ({directory:,mode:0755,owner:0:0,names:0,entries:0,next place:3,was in:/open,read:then,written:then,changed:then}) → /home/u; file 4 Refs 1 → 0; store 0 HANDLE_FREE 1 → 0, HANDLE_HIGH 6 → 5; handle 1 FLAGS 0 → 130; handle 5 FLAGS 130 → 0, OWNER 5 → 0
   with a disk:
-    - may stop with: root: works in one without a name ({directory:,mode:0755,owner:0:0,names:0,entries:0,next place:3,was in:/open,read:then,written:then,changed:then}) → /home/u; only in the tables: store 0 INODE_FREE 85 → 0, store 0 DYING 0 → 85, inode 85 MODE 0 → 197101, inode 85 MTIME -620772800 → 908722176, inode 85 MTIME 1 396044924 → 395812094, inode 85 CTIME -620772800 → 908722176, inode 85 CTIME 1 396044924 → 395812094
     + tells the disk that something has changed
-    + may stop with: root: works in one without a name ({directory:,mode:0755,owner:0:0,names:0,entries:0,next place:3,was in:/open,read:then,written:then,changed:then}) → /home/u; only in the tables: store 0 DYING 0 → 85, inode 85 MODE 0 → 197101, inode 85 MTIME -620772800 → 908722176, inode 85 MTIME 1 396044924 → 395812094, inode 85 CTIME -620772800 → 908722176, inode 85 CTIME 1 396044924 → 395812094
 
 work on where nothing is
   chdir → 0 (2 times)
   answers 0,0
   root: works in one without a name ({directory:,mode:0755,owner:0:0,names:0,entries:0,next place:3,was in:/open,read:then,written:then,changed:then}) → /open
-  may stop with: only in the tables: process 0 Cwd 6 → 1, file 0 Kind 0 → 6, file 0 Refs 0 → 1, file 5 Kind 6 → 0, file 5 Refs 1 → 0, store 0 HANDLE_FREE 1 → 0, store 0 HANDLE_HIGH 7 → 6, handle 1 INODE 0 → 85, handle 1 FLAGS 0 → 130, handle 1 OWNER 0 → 1, handle 6 INODE 85 → 0, handle 6 FLAGS 130 → 0
+  may stop with: in the tables: file 5 Refs 1 → 0; store 0 HANDLE_FREE 1 → 0, HANDLE_HIGH 7 → 6; handle 1 FLAGS 0 → 130; handle 6 FLAGS 130 → 0, OWNER 6 → 0
 
 work in an open directory
   fchdir → 0
@@ -130,13 +181,23 @@ work in an open directory
   answers 0,0,0
   root: works in /open → /home/u
   root fd 0 is gone
-  may stop with: root: works in /open → /home/u
+  in the tables: system 0 FileHint 5 → 4
+  in the tables: file 0 Refs 1 → 0
+  in the tables: file 4 Refs 1 → 0
+  in the tables: handle 1 FLAGS 130 → 0, OWNER 1 → 0
+  in the tables: handle 5 FLAGS 1026 → 0, OWNER 5 → 0
+  in the tables: handle 6 FLAGS 0 → 130
+  may stop with: root: works in /open → /home/u; file 0 Refs 1 → 0; handle 1 FLAGS 130 → 0, OWNER 1 → 0; handle 6 FLAGS 0 → 130
 
 work in a directory of which only the name is open
   fchdir → 0
   path_filestat_ext → 0, of /home/u/file, dev 4, type 4, names 1, size 9000, read then, written then, changed then, says 7, mode 0644, uid 1000, gid 100, blocks 24, device 0
   answers 0,0
   root: works in /open → /home/u
+  in the tables: system 0 FileHint 5 → 0
+  in the tables: file 0 Refs 1 → 0
+  in the tables: handle 1 FLAGS 130 → 0, OWNER 1 → 0
+  in the tables: handle 6 FLAGS 0 → 130
 
 work in an open directory that one may not search
   fchdir → EACCES

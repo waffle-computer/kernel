@@ -232,20 +232,11 @@ const IDLE_NAME = Array.from({ length: D.WORDS }, (_, field) => field).filter(
   (field) => field !== D.PARENT && field !== D.NEXT,
 )
 /** Slots for names that nobody has. Those that hold the rest of a long name have no parent either, so only the list tells. */
-export function freeNames({ at, store }: Tables): Set<number> {
+function freeNames({ at, store }: Tables): Set<number> {
   const free = new Set<number>()
   for (let d = store[Head.DENTRY_FREE]!; d !== 0; d = store[at.dentry + d * D.WORDS + D.NEXT]!)
     free.add(at.dentry + d * D.WORDS)
   for (let d = store[Head.DENTRY_HIGH]!; d < at.dentries; d++) free.add(at.dentry + d * D.WORDS)
-  return free
-}
-/** The rows of the pages that anybody can take. */
-export function freePages({ at, store }: Tables): Set<number> {
-  const rowOf = (page: number): number => at.pageTable + page * PageField.WORDS
-  const free = new Set<number>()
-  for (let page = store[Head.PAGE_FREE]!; page !== 0; page = store[rowOf(page) + PageField.NEXT]!)
-    free.add(rowOf(page))
-  for (let page = store[Head.PAGE_HIGH]!; page < at.pages; page++) free.add(rowOf(page))
   return free
 }
 /** Where the pages begin that no file has. A change that was taken back may have left bytes in them, and those mean nothing. */
@@ -377,6 +368,9 @@ const isLeftByAnother = (table: Int32Array, row: number, field: number): boolean
   field === F.Own && !WITH_OWN.includes(table[row + F.Kind]!)
 /** Of the head: when the lock was used and who lost it, for the message when it was misused. Only TypeScript notes that. */
 const LOCK_NOTES = [Head.WORK_AT, Head.STOP_AT, Head.LOST_BY, Head.LOST_TO, Head.LOST_AT]
+export function clearLockNotes({ store }: Tables): void {
+  for (const word of LOCK_NOTES) store[word] = 0
+}
 /** Of the head: how often something changed on names, and where. It only has to be even while nothing changes. */
 function isVersion(at: Layout, word: number): boolean {
   if (word === Head.NAMES || word === Head.MOVED) return true
@@ -443,15 +437,23 @@ export function nextDifference(
   return end
 }
 
-/** The rows of watches on files that were used, one behind the other. */
-function watchRows({ kernel, watches }: Tables): Int32Array {
-  const rows = new Int32Array(watchWords(kernel))
+/** The rows of watches on files that were used, one behind the other, and zeros up to `length` words. */
+function watchRows({ kernel, watches }: Tables, length = watchWords(kernel)): Int32Array {
+  const rows = new Int32Array(length)
   for (const [i, block] of watches.entries()) {
     const from = i * BLOCK_WORDS
-    rows.set(block.subarray(0, rows.length - from), from)
+    rows.set(block.subarray(0, Math.max(0, watchWords(kernel) - from)), from)
   }
   return rows
 }
+/** Where a word of these rows is. */
+export const watchAt = (
+  { watches }: Tables,
+  word: number,
+): readonly [block: Int32Array | undefined, at: number] => [
+  watches[Math.floor(word / BLOCK_WORDS)],
+  word % BLOCK_WORDS,
+]
 /** A word that differs. `word` is counted from the first one of `of`. */
 export interface Difference {
   readonly of: "kernel" | "store" | "watches"
@@ -468,19 +470,25 @@ export interface Difference {
  */
 export const differences = (left: Tables, right: Tables, undone = false): string[] =>
   differentWords(left, right, undone).map(({ text }) => text)
-const isAlike = (one: Int32Array, two: Int32Array): boolean =>
+export const isAlike = (one: Int32Array, two: Int32Array): boolean =>
   one.length === two.length && nextDifference(one, two, 0, one.length) === one.length
 /** Word for word, which is soon found out. */
-const areAlike = (left: Tables, right: Tables): boolean =>
+export const areAlike = (left: Tables, right: Tables): boolean =>
   isAlike(left.kernel, right.kernel) &&
   isAlike(left.store, right.store) &&
   isAlike(watchRows(left), watchRows(right))
-export function differentWords(left: Tables, right: Tables, undone = false): Difference[] {
+export function differentWords(
+  left: Tables,
+  right: Tables,
+  undone = false,
+  most = MOST,
+): Difference[] {
   if (areAlike(left, right)) return []
   // Of the bytes behind the end of a file some may be cleared by now.
   const [a, b] = undone ? [withoutTails(left), withoutTails(right)] : [left, right]
   const { at } = a
-  const [watchesA, watchesB] = [watchRows(a), watchRows(b)]
+  const used = Math.max(watchWords(a.kernel), watchWords(b.kernel))
+  const [watchesA, watchesB] = [watchRows(a, used), watchRows(b, used)]
   const [freeA, freeB] = [once(() => freeNames(a)), once(() => freeNames(b))]
   const [unusedA, unusedB] = [once(() => unusedPages(a)), once(() => unusedPages(b))]
   const tables: readonly Table[] = [
@@ -625,7 +633,7 @@ export function differentWords(left: Tables, right: Tables, undone = false): Dif
       name: "watch on a file",
       of: "watches",
       from: 0,
-      rows: Math.min(watchesA.length, watchesB.length) / FileWatch.WORDS,
+      rows: used / FileWatch.WORDS,
       words: FileWatch.WORDS,
       idle: [FileWatch.Number, FileWatch.Inode, FileWatch.Mask, FileWatch.NextHere],
       isFree: (table, row) => table[row + FileWatch.Owner] === 0,
@@ -694,7 +702,7 @@ export function differentWords(left: Tables, right: Tables, undone = false): Dif
     const [one, two] = of === "watches" ? [watchesA, watchesB] : [a[of], b[of]]
     const end = from + rows * words
     const next = (word: number): number => nextDifference(one, two, word, end)
-    for (let word = next(from); word < end && bad.length < MOST; word = next(word + 1)) {
+    for (let word = next(from); word < end && bad.length < most; word = next(word + 1)) {
       if (of === "store" && isVersion(at, word) && ((one[word]! | two[word]!) & 1) === 0) continue
       const field = (word - from) % words
       const row = word - field

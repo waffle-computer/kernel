@@ -46,7 +46,10 @@ export function see(world: World, before: Before, nameOf: NameOf): System {
       Array.from(files.volumes()),
       Array.from(processes.all),
       Array.from(others),
-      [[TO_SAVE, files.toSave()]],
+      [
+        [TO_SAVE, files.toSave()],
+        ["the disk", files.disk()],
+      ],
     ),
   )
   return { look, files }

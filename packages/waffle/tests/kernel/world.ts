@@ -375,10 +375,15 @@ export function newWorkerWith(
   })
 }
 /** `durable`: changes are noted for a disk Worker, though there is none. */
-export function makeWorld(durable = false, pages = CACHE_PAGES, processes = FEW_PROCESSES): World {
+export function makeWorld(
+  durable = false,
+  pages = CACHE_PAGES,
+  processes = FEW_PROCESSES,
+  rows?: number,
+): World {
   const format = (memory: SharedArrayBuffer, at: KernelLayout): void =>
     SharedStore.format(memory, at, durable)
-  return worldOn(format, { pages, processes })
+  return worldOn(format, { pages, processes, rows })
 }
 /** `open` gets the tables ready for files. It may put a disk behind them. */
 export function worldOn(

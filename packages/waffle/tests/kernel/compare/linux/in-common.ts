@@ -1,6 +1,7 @@
 /**
  * What a written answer and one of real Linux can both say, part by part. Each side has things that the other one hasn't: Linux tells
- * nobody what is in its tables of pipes and terminals, and has no Workers.
+ * nobody what is in its tables of pipes and terminals, and has no Workers. What isn't compared has its reason here, and a part that
+ * is neither compared nor listed is a difference. The written answer itself keeps all of it, and the core has to do exactly that.
  */
 const FILE = [
   "mode",
@@ -30,6 +31,49 @@ const PROCESS = ["state", "group", "session", "umask", "works in"].concat(
   "pending",
   "shared",
 )
+type Reasons = Readonly<Record<string, string>>
+const [PLACES, NUMBERS] = [
+  "each system gives places of its own",
+  "each system gives numbers of its own",
+]
+const OF_THE_PARENT = "Linux tells only the parent, and the cases with `waitid` ask it"
+const NOT_COMPARED: Readonly<Record<"file" | "descriptor" | "process", Reasons>> = {
+  file: {
+    place: PLACES,
+    "next place": PLACES,
+    "a new number": NUMBERS,
+    number: "the devices come from the real system",
+    volume: NUMBERS,
+    "contents changed": "only Waffle has a time for that alone",
+    "its bytes are elsewhere": "only Waffle has files of an image",
+    "as the image has it": "only Waffle has files of an image",
+  },
+  descriptor: {
+    "opened as": "Linux tells where the file is now",
+    device: "the devices come from the real system",
+    program: "only Waffle has files of an image",
+  },
+  process: {
+    stopped: OF_THE_PARENT,
+    stops: OF_THE_PARENT,
+    news: OF_THE_PARENT,
+    "last child": OF_THE_PARENT,
+    terminal: "a case that asks for it shows it in its answer",
+    "has begun on a terminal": "only Waffle notes that",
+  },
+}
+/** Whole lines, by what they begin with. */
+const LINES_NOT_COMPARED: Reasons = {
+  wakes: "Linux tells nobody whom it wakes",
+  terminal: "Linux has no table of them that somebody can read",
+  pipe: "Linux has no table of them that somebody can read",
+  process: "it has no name in the case, and Linux gives it another number",
+  volume: "Linux counts pages in its own way",
+  "the system": "these are the tables of Waffle",
+  "the blocks": "these are the tables of Waffle",
+  "in the tables": "these are the tables of Waffle",
+  "changes nothing": "then there is nothing to compare",
+}
 /** The other ways to run a case, and where it can be stopped. Linux has only the first way. */
 const OTHERS = /^(with threads:|with a disk:|may stop with: |or also: )/
 const CHANGE =
@@ -40,7 +84,12 @@ const OF_IMAGE = "/bin/tool"
 const LEFT_OUT = /^\/dev(\/|$)/
 /** A call that waits is told by nobody else. */
 const CALL = /^\w+ → |^answers /
-const LISTS = /^(fd_readdir → \w+).*$/
+/** Behind the entries is how many bytes they need. */
+const LISTS = /^(fd_readdir → 0), (?:(.*), )?(\d+)( \(\d+ times\))?$/
+/** An entry begins with its place, and each system has places of its own. */
+const PLACE = /^\d+ (?=\S)/
+/** Each has the names in an order of its own. So a list that was cut off has others, and so has a long text of one. */
+const [IS_CUT, IS_LONG] = [/ bytes more: /, /…/]
 /** What a call wrote before the program left, and the row of a process. */
 const [WHEN_LEFT, ROW] = [/^(\w+ → left).*$/, /\b\d+ (?=with number \d+)/]
 const ONLY_HERE = /, (dev|says|blocks|device) \d+/g
@@ -65,6 +114,8 @@ function partsOf(text: string): string[] {
   }
   return parts.concat(part.trim())
 }
+/** On Linux time goes on by itself. */
+const ONE_LATER = / \+ \d+ ns\b/g
 /** Linux drops these at once when nobody has asked for them, and Waffle when the program looks. */
 const QUIET = /(?<=^(?:shared|pending) .*) ?\b(CHLD|URG|WINCH|CONT)\b/g
 const NOTHING_NEW = /^(shared|pending)( none)? →( none)?$/
@@ -73,31 +124,56 @@ const asOnBoth = (part: string): string =>
     .replaceAll(/(pipe|terminal) \d+/g, "$1")
     .replaceAll(/one without a name \(.*?\}\)/g, "one without a name")
     .replaceAll("is killed by", "over with signal")
+    .replaceAll(ONE_LATER, "")
     .replaceAll(QUIET, "")
-function knownParts(subject: string): readonly string[] {
-  if (subject.startsWith("/")) return FILE
-  return / fd \d+$/.test(subject) ? DESCRIPTOR : PROCESS
+interface Parts {
+  readonly compared: readonly string[]
+  readonly others: Reasons
 }
-function isKnown(part: string, known: readonly string[]): boolean {
-  const name = part.replace(/^(now|no longer) /, "")
-  return known.some((one) => name === one || name.startsWith(`${one} `))
+function partsFor(subject: string): Parts {
+  if (subject.startsWith("/")) return { compared: FILE, others: NOT_COMPARED.file }
+  return / fd \d+$/.test(subject)
+    ? { compared: DESCRIPTOR, others: NOT_COMPARED.descriptor }
+    : { compared: PROCESS, others: NOT_COMPARED.process }
 }
+const isOneOf = (text: string, names: readonly string[]): boolean =>
+  names.some((name) => text === name || text.startsWith(`${name} `) || text.startsWith(`${name}:`))
+const isPart = (part: string, names: readonly string[]): boolean =>
+  isOneOf(part.replace(/^(now|no longer) /, ""), names)
+const UNKNOWN = "nobody says whether Linux has this: "
 function changeIn(line: string): string[] {
   const [, subject, how, text] = CHANGE.exec(line) ?? []
-  if (subject === undefined || LEFT_OUT.test(subject)) return []
+  if (subject === undefined)
+    return isOneOf(line, Object.keys(LINES_NOT_COMPARED)) ? [] : [UNKNOWN + line]
+  if (LEFT_OUT.test(subject)) return []
   if (text === "") return [line]
-  const known = knownParts(subject)
+  const { compared, others } = partsFor(subject)
+  const unknown = partsOf(text!)
+    .filter((part) => !isPart(part, compared) && !isPart(part, Object.keys(others)))
+    .map((part) => UNKNOWN + part)
   const parts = partsOf(text!)
-    .filter((part) => isKnown(part, known) && !(subject === OF_IMAGE && part.startsWith("holds ")))
+    .filter(
+      (part) => isPart(part, compared) && !(subject === OF_IMAGE && part.startsWith("holds ")),
+    )
+    .concat(unknown)
     .map(asOnBoth)
     .filter((part) => !NOTHING_NEW.test(part))
   // All else goes sooner or later, when somebody is over.
   const end = parts.find((part) => part.startsWith(ENDS))
   return (end ? [end] : parts).map((part) => `${subject}${how}${part}`)
 }
+function listOnBoth(_line: string, answer: string, list = "", bytes: string, times = ""): string {
+  if (IS_CUT.test(list) || IS_LONG.test(list)) return answer
+  const names = partsOf(list).map((part) => part.replace(PLACE, ""))
+  return `${answer}, ${bytes} bytes: ${names.toSorted().join(", ")}${times}`
+}
+/** The number of a file without a name, which each system gives as it likes. */
+const NUMBER = /\bfile \d+(?= without a name)/g
 const callOnBoth = (line: string): string =>
   line
-    .replace(LISTS, "$1")
+    .replace(LISTS, listOnBoth)
+    .replaceAll(NUMBER, "file")
+    .replaceAll(ONE_LATER, "")
     .replace(OF_DEVICE, "$1")
     .replace(WHEN_LEFT, "$1")
     .replace(ROW, "")

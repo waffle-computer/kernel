@@ -7,7 +7,7 @@
  * the first version tells. Every case runs as it is, with a shared memory, with a disk, and with a stop at each step.
  */
 import { BURIAL_CASES } from "./burial-cases.ts"
-import type { Case, Cases } from "./case.ts"
+import { type Case, type Cases, joined } from "./case.ts"
 import { ATTRIBUTE_CASES } from "./attribute-cases.ts"
 import { DESCRIPTOR_CASES } from "./descriptor-cases.ts"
 import { ELSEWHERE_CASES } from "./elsewhere-cases.ts"
@@ -46,5 +46,5 @@ export const GROUPS: Readonly<Record<string, Cases>> = {
   volume: VOLUME_CASES,
 }
 export const CASES: ReadonlyMap<string, Case> = new Map(
-  Object.values(GROUPS).flatMap((cases) => Object.entries(cases)),
+  Object.entries(joined(...Object.values(GROUPS))),
 )

@@ -6,6 +6,7 @@ import {
   allSaved,
   as,
   type Cases,
+  joined,
   childOf,
   close,
   CREATE,
@@ -324,13 +325,13 @@ const HOST: Cases = {
   },
 }
 
-export const DESCRIPTOR_CASES: Cases = {
-  ...AT_EXEC,
-  ...FLAGS,
-  ...RENUMBER,
-  ...ENDS,
-  ...COPIES,
-  ...UMASK,
-  ...ADVICE,
-  ...HOST,
-}
+export const DESCRIPTOR_CASES: Cases = joined(
+  AT_EXEC,
+  FLAGS,
+  RENUMBER,
+  ENDS,
+  COPIES,
+  UMASK,
+  ADVICE,
+  HOST,
+)

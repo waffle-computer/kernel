@@ -6,6 +6,7 @@ import {
   as,
   CANCEL,
   type Cases,
+  joined,
   childOf,
   close,
   isOwn,
@@ -876,15 +877,15 @@ const ENDS: Cases = {
   },
 }
 
-export const PROCESS_CASES: Cases = {
-  ...SPAWNS,
-  ...PIPES,
-  ...SIGNALS,
-  ...KILLS,
-  ...HANDLERS,
-  ...THREADS,
-  ...FUTEXES,
-  ...GROUPS,
-  ...PROCESSES,
-  ...ENDS,
-}
+export const PROCESS_CASES: Cases = joined(
+  SPAWNS,
+  PIPES,
+  SIGNALS,
+  KILLS,
+  HANDLERS,
+  THREADS,
+  FUTEXES,
+  GROUPS,
+  PROCESSES,
+  ENDS,
+)
