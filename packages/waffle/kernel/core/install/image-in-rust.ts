@@ -1,11 +1,6 @@
 /** Puts the programs, the devices and the usual directories into the tree with the core in Rust, as `installImage` says. */
-import { BLOCK } from "../abi/calls.ts"
-import { Device } from "../core-ts/combined/devices.ts"
-import { Errno, MAX_TERMINALS, NONE, USER } from "../core-ts/combined/kernel/layout.ts"
-import { OpenFlag } from "../core-ts/files/src/store.ts"
-import { PTY_MAJOR } from "../core-ts/terminals/kernel/tty.ts"
-import { PTMX } from "../core-ts/terminals/terminal-calls.ts"
-import { directoryOf, OPEN_DIRS, TEMPORARY } from "../late/start-names.ts"
+import { Device, MAX_TERMINALS, NONE, OpenFlag, PTMX, PTY_MAJOR, USER } from "../../core.ts"
+import { directoryOf, OPEN_DIRS, TEMPORARY } from "../../late/start-names.ts"
 import {
   DEVICE_LINKS,
   DEVICE_PAGES,
@@ -14,12 +9,12 @@ import {
   type SystemImage,
   TERMINALS,
   TTY_GROUP,
-} from "../late/system-image.ts"
-import type { FilesInRust } from "./files-in-rust.ts"
-import { ListsInRust, type Patient, type Refused } from "./lists-in-rust.ts"
-import { Making, type Order, type Owner } from "./making.ts"
-import type { PageCore } from "./page.ts"
-import { ActsAs } from "./shared-numbers.ts"
+} from "../../late/system-image.ts"
+import type { FilesInRust } from "../files-in-rust.ts"
+import type { ListsInRust, Patient, Refused } from "../lists-in-rust.ts"
+import { Making, type Order, type Owner } from "../making.ts"
+import type { PageCore } from "../page.ts"
+import { ActsAs } from "../shared-numbers.ts"
 
 const OF_USER: Owner = { uid: USER, gid: USER }
 const OF_TERMINALS: Owner = { uid: 0, gid: TTY_GROUP }
@@ -98,12 +93,15 @@ export const listOf = ({ entries }: SystemImage): Order[] =>
   )
 
 export class ImageInRust {
-  private readonly lists: ListsInRust
   constructor(
     private readonly core: PageCore,
     private readonly own: FilesInRust,
-  ) {
-    this.lists = new ListsInRust(core)
+    private readonly lists: ListsInRust,
+  ) {}
+
+  /** What is in `/dev`, for a volume that somebody has mounted there. */
+  devices(files: Patient): Promise<Refused | undefined> {
+    return this.lists.make(files, devices())
   }
 
   async install(
@@ -182,9 +180,6 @@ export class ImageInRust {
     const { stat, isOfImage } = facts
     const isElsewhere = stat !== undefined && stat.aux !== 0
     if (!isOfImage || !isElsewhere || image.find(stat.source) !== NONE) return 0
-    const asSeen = { acts: ActsAs.Itself, expected: stat, unchanged: stat, changed: stat }
-    const errno = this.core.sure(own.unlink(path, asSeen))
-    // Somebody has changed it since the look, so this looks again.
-    return errno === -Errno.AGAIN || errno === -Errno.NOENT ? BLOCK : errno
+    return own.unlinkSeen(path, stat)
   }
 }

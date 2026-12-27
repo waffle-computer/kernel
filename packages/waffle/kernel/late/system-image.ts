@@ -13,7 +13,7 @@ import {
   PTMX,
   PTY_MAJOR,
   type Files,
-  type FilesInRust,
+  type PageFilesInRust,
 } from "../core.ts"
 import { Adapted, makeAdapted } from "./adapted.ts"
 import { isSameSource, sourceOf } from "./source.ts"
@@ -147,7 +147,7 @@ export type Step = readonly [what: string, work: () => number]
  * good, and keep the tables.
  */
 export async function installImage(
-  files: Files & { readonly inRust?: FilesInRust | undefined },
+  files: Files & { readonly inRust?: PageFilesInRust | undefined },
   image: SystemImage,
   over?: AbortSignal,
 ): Promise<void> {

@@ -237,9 +237,7 @@ impl Path {
         let Some(Node::Stored(top)) = asked.from().get() else {
             return Err(Refusal::NotHere);
         };
-        if how.has(path_how::KEEPS_NAME) && !head().moved().is(asked.moved().get()) {
-            return Err(Errno::EAGAIN.into());
-        }
+        keeps_name(asked)?;
         let rule = Rooted { top, how, looks };
         let path = area.path(Side::First);
         let (mut start, mut bytes) = (top, own);
@@ -287,10 +285,14 @@ impl Path {
                     Err(Miss::UnderLock) => return Err(Errno::EXDEV.into()),
                 };
             }
-            let Node::Stored(directory) = searched(parent, who)? else {
-                return Err(Errno::EXDEV.into());
-            };
             let name = path.part(from, end - from);
+            let last = Last::of(name);
+            let directory = match searched(parent, who)? {
+                Node::Stored(directory) => directory,
+                // The root of `/proc` has a row like every directory. What is in it has none.
+                Node::Computed(_) if matches!(last, Last::Nothing | Last::Here) => parent,
+                Node::Computed(_) => return Err(Errno::EXDEV.into()),
+            };
             let there = End {
                 directory,
                 found: None,
@@ -306,7 +308,7 @@ impl Path {
                 name: path.part(0, 0),
                 ..there
             };
-            let found = match Last::of(name) {
+            let found = match last {
                 Last::Nothing | Last::Here => return Ok(itself(directory)),
                 Last::Above => {
                     let above = rule.above(directory).map_err(Miss::when_quiet)?;
@@ -338,6 +340,14 @@ impl Path {
             };
         }
     }
+}
+/// Whether every directory is still where the page has seen it, when it asks for that.
+#[inline(always)]
+pub fn keeps_name(asked: &Asked) -> Result<(), Errno> {
+    if How(asked.how().get()).has(path_how::KEEPS_NAME) && !head().moved().is(asked.moved().get()) {
+        return Err(Errno::EAGAIN);
+    }
+    Ok(())
 }
 impl End {
     /// For whom the page may change the file. It can have more names than this one.
