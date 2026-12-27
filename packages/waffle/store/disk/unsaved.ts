@@ -43,7 +43,7 @@ export interface LastChange {
   readonly time: bigint
   /** A save that goes on, or that the disk has refused, may have it or not. */
   readonly isUnsaved: boolean
-  /** It was unsaved when a flush failed for good. Nobody saves it any more, but the disk may have it: whoever opens the volume next sees that. */
+  /** A save had taken it, and then a flush failed for good. Whoever opens the volume next sees whether the disk has it. */
   readonly mayBeThere: boolean
 }
 /**
@@ -69,7 +69,9 @@ export function lastChange(store: StoreWords, emptied: string): LastChange {
     time = changed
     isDirty = Atomics.load(w, inode + InodeField.DIRTY) !== NOT_LISTED
   }
-  const isUnsaved = isDirty || Atomics.load(w, Head.COMMITTING) !== Flag.DOWN
-  const mayBeThere = isUnsaved && !isDirty && Atomics.load(w, Head.FAILED) !== Flag.DOWN
-  return { time, isUnsaved, mayBeThere }
+  return {
+    time,
+    isUnsaved: isDirty || Atomics.load(w, Head.COMMITTING) !== Flag.DOWN,
+    mayBeThere: !isDirty && Atomics.load(w, Head.FAILED) !== Flag.DOWN,
+  }
 }
