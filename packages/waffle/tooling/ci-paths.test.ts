@@ -2404,6 +2404,7 @@ test("a docs-only change skips the relay binary, program-smoke, browser and rela
     if (typeof expr !== "string") throw new Error(`unexpected artifacts condition: ${typeof expr}`)
     const text = expr.trim()
     const vars: Record<string, boolean> = {
+      "steps.select.outputs.browser == 'true' || steps.select.outputs.kernel_core == 'true'": false,
       "steps.select.outputs.relay == 'true'": state.relay,
       "steps.binary-cache.outputs.cache-hit != 'true'": !state.binaryHit,
       "steps.wafflify-artifact.outputs.cache-hit != 'true'": !state.wasmHit,

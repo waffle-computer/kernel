@@ -2,7 +2,7 @@
 import { join } from "node:path"
 import { type Guest, guestOf } from "./guests.ts"
 import { newLibrary } from "./places.ts"
-import { SOURCES } from "./sources.ts"
+import { PINNED_SOURCES } from "./sources.ts"
 
 const SOURCES = join(import.meta.dir, "../guests")
 const from = (folder: string, name: string): Guest => guestOf(join(SOURCES, folder, `${name}.c`))
@@ -29,11 +29,11 @@ const GUESTS: readonly Guest[] = ["files", "proc", "memory", "execs", "vforks", 
     // A small editor and a pager, as their authors wrote them.
     {
       name: "kilo",
-      source: SOURCES.kilo,
+      source: PINNED_SOURCES.kilo,
     },
     {
       name: "more",
-      source: SOURCES.more,
+      source: PINNED_SOURCES.more,
       flags: [`-I${TERMINALS}`, "-D_WASI_EMULATED_SIGNAL", "-lwasi-emulated-signal"],
     },
   )

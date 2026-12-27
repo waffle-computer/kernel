@@ -6,7 +6,7 @@ import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { type Guest, isThreaded } from "./guests.ts"
 import { fetchedArchive, PACKAGE } from "./places.ts"
-import { LIBC_TEST_COMMIT, SOURCES } from "./sources.ts"
+import { LIBC_TEST_COMMIT, PINNED_SOURCES } from "./sources.ts"
 
 export interface MainProgram {
   /** `linux/NAME`, `libc/NAME` or `posix/NAME`. */
@@ -97,7 +97,7 @@ const cNames = (folder: string): string[] =>
     .toSorted()
 
 async function ofLibc(): Promise<MainProgram[]> {
-  const library = await fetchedArchive(SOURCES.libc)
+  const library = await fetchedArchive(PINNED_SOURCES.libc)
   const tests = join(library, "test/src")
   const recipe = await Bun.file(join(library, "test/CMakeLists.txt")).text()
   const wanted = /set\(LIBC_TEST_COMMIT (\w+)\)/.exec(recipe)?.[1]
@@ -105,7 +105,7 @@ async function ofLibc(): Promise<MainProgram[]> {
     throw new Error(
       `the C library wants libc-test ${wanted}, and this runner has ${LIBC_TEST_COMMIT}`,
     )
-  const common = join(await fetchedArchive(SOURCES.libcTest), "src/common")
+  const common = join(await fetchedArchive(PINNED_SOURCES.libcTest), "src/common")
   const support = ["path", "print", "rand", "utf8"].map((name) => join(common, `${name}.c`))
   return cNames(tests)
     .filter((name) => !NOT_OURS.test(name))

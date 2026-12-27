@@ -6,7 +6,7 @@ const RAW = "https://raw.githubusercontent.com"
 const { sourceUrl, sourceSha256 } = readWasiLibcPin(PACKAGE)
 /** The version of `libc-test` that the tests of our C library were written for. The library's own build names it too. */
 export const LIBC_TEST_COMMIT = "18e28496adee3d84fefdda6efcb9c5b8996a2398"
-export const SOURCES = {
+export const PINNED_SOURCES = {
   kilo: {
     url: `${RAW}/antirez/kilo/323d93b29bd89a2cb446de90c4ed4fea1764176e/kilo.c`,
     sha256: "4a44dd0e41670a9e49ecccb338ee199334f0dd472fc7f86467569cf99c391abe",
@@ -23,7 +23,7 @@ export const SOURCES = {
 } satisfies Record<string, Remote>
 
 if (import.meta.main) {
-  const pins = Object.values(SOURCES)
+  const pins = Object.values(PINNED_SOURCES)
   if (process.argv.includes("--cache-key")) {
     const key = new Bun.CryptoHasher("sha256").update(JSON.stringify(pins)).digest("hex")
     console.log(`key=kernel-test-sources-${key}`)
