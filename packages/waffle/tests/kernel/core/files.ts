@@ -2,7 +2,7 @@
 import { join } from "node:path"
 import { CORE_MODULES } from "../places.ts"
 import type { Imports } from "../../../kernel/core/core.ts"
-import { compileCore } from "../../../kernel/core/load.ts"
+import { compileCore, modulesFrom } from "../../../kernel/core/load.ts"
 import { buildOf, Core, coreNamed, FILES } from "./builds.ts"
 
 /** A file by its path below the build. */
@@ -10,7 +10,7 @@ export const coreFile = async (path: string): Promise<Uint8Array<ArrayBuffer>> =
   Bun.file(`${CORE_MODULES}/${path}`).bytes()
 /** The parts beside programs, for tests that play the kernel or the host themselves. */
 export const bridgesAlone = (): ReturnType<typeof compileCore> =>
-  compileCore(buildOf(Core.RUST, coreFile))
+  compileCore(modulesFrom(buildOf(Core.RUST, coreFile)))
 /** What a test offers to `module`. Everything else that it wants does nothing. */
 export function withTheRest(module: WebAssembly.Module, offered: Imports): Imports {
   const all: Imports = {}

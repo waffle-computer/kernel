@@ -348,8 +348,9 @@ const THREADS: Cases = {
 
 /** The tables of both versions say the same then, however long one took. */
 const NEVER_MS = Infinity
-/** Longer than the gap between preparation and the call, and longer than the clock has run since zero. */
-const BEAT_MS = 1e13
+/** Longer than the simulated clock has run, within Linux's signed nanosecond limit.
+ * `repaired-calls.ts` checks the saturation of larger times, which only Rust implements. */
+const BEAT_MS = 4e12
 const told = ({ left, every }: AlarmSetting): string => `${left} ${every}`
 /** Answers what there was before. */
 function alarm(p: Program, { slot = p.task.slot, left = NEVER_MS, every = 0 } = {}): string {

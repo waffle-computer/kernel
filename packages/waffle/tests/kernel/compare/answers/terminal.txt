@@ -578,6 +578,7 @@ print while it is stopped
 
 print while somebody else does
   fd_write → waits
+  root: now has begun on a terminal
   terminal 0: waits for room none → root
 
 print over the end of the ring

@@ -835,17 +835,17 @@ stop the alarm of another thread: #cab81b43 #cab81b43 #8fd1c923
 read an alarm: #e82f7732 #e82f7732 #b7640dc6
 read an alarm that is late: #a105d62a #a105d62a #36e2d7e6
 read an alarm that isn't set: #1aa2eba5 #1aa2eba5 #b67bb6e7
-a program sets its alarm: #6daab10c #6daab10c #9c32c0b7
-a program sets its alarm in another thread: #10b9105b #10b9105b #1a149cb9
-a program stops its alarm: #6daab10c #6daab10c #9c32c0b7
-a program reads its alarm: #6daab10c #6daab10c #9c32c0b7
-a program reads its alarm that is late: #c4f87b9d #c4f87b9d #25a51132
+a program sets its alarm: #a1870487 #a1870487 #40ec4b02
+a program sets its alarm in another thread: #282fb522 #282fb522 #cb81136e
+a program stops its alarm: #a1870487 #a1870487 #40ec4b02
+a program reads its alarm: #a1870487 #a1870487 #40ec4b02
+a program reads its alarm that is late: #af73efb5 #af73efb5 #91147983
 a program asks for clocks that are not there: #1aa2eba5 #1aa2eba5 #b67bb6e7
-a program sets its alarm to a time before 0: #ee5ab150 #ee5ab150 #a7b8aaa9
-a program sets its alarm with a wrong pointer: #ee5ab150 #ee5ab150 #a7b8aaa9
+a program sets its alarm to a time before 0: #d0227015 #d0227015 #838f7a35
+a program sets its alarm with a wrong pointer: #d0227015 #d0227015 #838f7a35
 the alarm rings: #7f0fb18d #7f0fb18d #ee94e654
 the alarm rings, and nobody handles it: #a105d62a #a105d62a #36e2d7e6
-the alarm rings, and will again: #25ea3bfe #25ea3bfe #b4d16bb0
+the alarm rings, and will again: #09e90eae #09e90eae #99bb01d3
 the alarm of another thread doesn't ring here: #3392105b #3392105b #c6341267
 the alarm rings in a thread when the first one has left: #66e47a23 #66e47a23 #f7dd8fb6
 an alarm that isn't due doesn't ring: #971263d4 #971263d4 #a7c346ff
@@ -1038,7 +1038,7 @@ read a side that is open for writing only: #943fec04 #943fec04 #73ded44e
 read the master: #69df79b1 #69df79b1 #01826798
 read the master when nobody has had the other side yet: #0a8d1b22 #0a8d1b22 #5687cfdf
 read the master when there is nothing: #ec05fff9 #ec05fff9 #35b0f3ff
-read the master, and let somebody print: #2b675495 #2b675495 #dee6332b
+read the master, and let somebody print: #6bc26bb2 #6bc26bb2 #c4dd659c
 read the master, and let keys show: #0ad9cddd #0ad9cddd #aa8c2582
 read the master after the other side has gone: #d3626182 #d3626182 #fbbcabda
 print a word: #ec05fff9 #ec05fff9 #35b0f3ff
@@ -1070,7 +1070,7 @@ set, and throw the input away: #d1b27c70 #d1b27c70 #e789d955
 set so that output that is stopped goes on: #eaaa2124 #eaaa2124 #73a64398
 set in the background: #cb9a9c2e #cb9a9c2e #e2616084
 throw the input away: #70cc2934 #70cc2934 #a614eced
-throw the output away, for somebody who waits: #2b675495 #2b675495 #dee6332b
+throw the output away, for somebody who waits: #6bc26bb2 #6bc26bb2 #c4dd659c
 throw both away: #4d517854 #4d517854 #5a733729
 throw away what there is not: #ec05fff9 #ec05fff9 #35b0f3ff
 send a break: #ec05fff9 #ec05fff9 #35b0f3ff
@@ -1147,8 +1147,8 @@ throw away what the page has typed just now, with an interrupt in it: #68fec794 
 read what the page has typed just now: #fa9586b2 #fa9586b2 #b07ec709
 tell a Worker to stop that has the last master: #e272d44d #e272d44d #5b1527ef
 bury a Worker that has the last master: #e272d44d #e272d44d #5b1527ef
-tell a Worker to stop that has the leader, who prints: #02ee416f #02ee416f #2603da9d
-bury a Worker that has the leader, who prints: #02ee416f #02ee416f #2603da9d
+tell a Worker to stop that has the leader, who prints: #244dddfa #244dddfa #171d3722
+bury a Worker that has the leader, who prints: #244dddfa #244dddfa #171d3722
 bury a Worker that was looking after a terminal, and its note is gone: #eff18b6b #eff18b6b #4c6be07f
 end of the leader of a terminal's session: #047a0450 #047a0450 #4b8141da
 end of the last that has the master of its own terminal: #c30efa47 #c30efa47 #eed700fa

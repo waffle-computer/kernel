@@ -243,31 +243,31 @@ read an alarm that isn't set
   no Linux has checked this: `world.kernel.core`
 
 a program sets its alarm
-  itimer_set → 0, [0 0 250000 0 1409065407 2 999000 0]
+  itimer_set → 0, [0 0 250000 0 -295967297 0 999000 0]
   itimer_set → 0
   answers 0,0
-  root: alarm at 11700000000000 and every 250 ms → at 9.223372038555776e+21 and every 1000.001 ms
-  may stop with: root: alarm at 11700000000000 and every 250 ms → at 1701000001001.001 and every 1000.001 ms
+  root: alarm at 5700000000000 and every 250 ms → at 9.223372038555776e+21 and every 1000.001 ms
+  may stop with: root: alarm at 5700000000000 and every 250 ms → at 1701000001001.001 and every 1000.001 ms
   no Linux has checked this: `itimer_set`
 
 a program sets its alarm in another thread
-  itimer_set → 0, [0 0 0 0 1409065407 2 999000 0]
-  root: alarm at 11700000000000 → at 1701000001001.001, alarm seen to by thread 2 of root → none
+  itimer_set → 0, [0 0 0 0 -295967297 0 999000 0]
+  root: alarm at 5700000000000 → at 1701000001001.001, alarm seen to by thread 2 of root → none
   no Linux has checked this: `world.kernel.addModule`
 
 a program stops its alarm
-  itimer_set → 0, [0 0 250000 0 1409065407 2 999000 0]
+  itimer_set → 0, [0 0 250000 0 -295967297 0 999000 0]
   itimer_get → 0, [0 0 0 0 0 0 0 0]
   answers 0,0
-  root: alarm at 11700000000000 and every 250 ms → none
+  root: alarm at 5700000000000 and every 250 ms → none
   no Linux has checked this: `itimer_set`
 
 a program reads its alarm
-  itimer_get → 0, [0 0 250000 0 1409065407 2 999000 0]
+  itimer_get → 0, [0 0 250000 0 -295967297 0 999000 0]
   no Linux has checked this: `itimer_set`
 
 a program reads its alarm that is late
-  itimer_get → 0, [1410065408 2 0 0 0 0 1 0]
+  itimer_get → 0, [-294967296 0 0 0 0 0 1 0]
   no Linux has checked this: `world.kernel.core`
 
 a program asks for clocks that are not there
@@ -308,7 +308,7 @@ the alarm rings, and nobody handles it
 the alarm rings, and will again
   answers true
   wakes root
-  root: alarm at 0 and every 10000000000000 ms → at 10000000000000 and every 10000000000000 ms, shared none → ALRM
+  root: alarm at 0 and every 4000000000000 ms → at 4000000000000 and every 4000000000000 ms, shared none → ALRM
   no Linux has checked this: `world.kernel.core`
 
 the alarm of another thread doesn't ring here

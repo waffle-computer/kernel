@@ -301,7 +301,7 @@ export class Kernel {
   }
   private ownCore: HostCalls | undefined
   /** In the page: what makes its core with the first call, and has none while the page has the lock. */
-  pageCore: { readonly ready: HostCalls | undefined } | undefined
+  pageCore: { readonly ready: HostCalls | undefined; afterDrop?(): void } | undefined
   /** Whether Rust makes changes here too. It takes a signal that waits for a thread for one that another thread has sent. */
   private get isBesideRust(): boolean {
     return (this.ownCore ?? this.pageCore) !== undefined
@@ -608,7 +608,7 @@ export class Kernel {
     const lines: string[] = [`lock ${this.mutex.holder}`]
     for (let slot = 0, end = this.procHigh; slot < end; slot++) {
       if (this.proc(slot, P.State) === ProcState.Free) continue
-      const fields = ["State", "Pid", "Parent", "Home", "Worker", "Kill", "Pending", "Blocked", "Caught", "Job", "Wake", "Suspended", "Critical", "Threads", "Futex", "Exit", "Still", "Active"] as const
+      const fields = ["State", "Status", "Pid", "Parent", "Home", "Worker", "Kill", "Pending", "Blocked", "Caught", "Job", "Wake", "Suspended", "Critical", "Threads", "Futex", "Exit", "Still", "Active"] as const
       lines.push(`${slot}: ${fields.map((name) => `${name} ${this.proc(slot, P[name])}`).join(", ")}`)
     }
     for (let worker = 0; worker < MAX_WORKERS; worker++) {

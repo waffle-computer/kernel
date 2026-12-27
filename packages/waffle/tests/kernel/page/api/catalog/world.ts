@@ -1,5 +1,5 @@
 /** What the tests of installed programs share: a runtime with nothing in it, and packages whose loads they can count and hold. */
-import { FileType } from "../../../core.ts"
+import { FileType, Head, SharedLock } from "../../../core.ts"
 import { InterruptProfile } from "../../../../../core/interrupt-profile.ts"
 import {
   type PreparedReceipt,
@@ -40,6 +40,7 @@ export class World {
   readonly beside: Beside
   readonly image: SystemImage
   readonly placed: readonly (readonly [number, readonly string[]])[]
+  readonly remembered: readonly string[]
   readonly started: readonly string[]
   readonly lanes: FakeLanes
   readonly compiled: readonly string[]
@@ -53,6 +54,7 @@ export class World {
     this.beside = beside
     this.image = image
     this.placed = placed
+    this.remembered = made.remembered
     this.started = started
     this.lanes = lanes
     this.compiled = compiled
@@ -84,6 +86,30 @@ const worlds: World[] = []
 /** For the end of each test. */
 export async function endWorlds(): Promise<void> {
   for (const { runtime } of worlds.splice(0)) await runtime.dispose().catch(() => {})
+}
+
+/** Runs `then` right after the next look at the files that the page makes with patience. */
+export function afterNextLook(files: PageFiles, then: () => unknown): void {
+  const { patient } = files
+  files.patient = async (work) => {
+    files.patient = patient
+    const result = await patient.call(files, work)
+    await then()
+    return result
+  }
+}
+/** No Worker of the tests has this number. */
+const RIVAL = 7
+const CHANGE_MS = 20
+/** For a moment another Worker is in the middle of a change of names, as one that the system puts aside there. */
+export function changeNames({ w }: PageFiles): void {
+  const rival = new SharedLock(w, RIVAL)
+  if (!rival.tryTake()) throw new Error("the lock is taken")
+  Atomics.add(w, Head.NAMES, 1)
+  setTimeout(() => {
+    Atomics.add(w, Head.NAMES, 1)
+    rival.drop()
+  }, CHANGE_MS)
 }
 
 export const failureOf = (work: Promise<unknown>): Promise<unknown> =>
