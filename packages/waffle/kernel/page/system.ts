@@ -19,7 +19,9 @@ import {
   type Sizes,
 } from "../core.ts"
 import { lifeLock, watchSite } from "../../store/disk/disk-watch.ts"
+import type { CoreModules } from "../core/core.ts"
 import type { CoreSource, GetModule, ModuleOf } from "../core/source.ts"
+import type { Areas } from "../core/tables.ts"
 import { watchesFor } from "../core-install.ts"
 import { addFeatures } from "../features.ts"
 import { makeBell } from "../lane/layout.ts"
@@ -204,18 +206,51 @@ async function loadPrograms(
   load: Load,
   { manifest }: Sources,
   guests: readonly string[],
+  haveAsked: () => void,
 ): Promise<Programs> {
   const added = guests.map((id): ProgramRow => ({ id, path: `/usr/bin/${id}`, aliases: [] }))
   const rows = (await programRows(load, manifest)).concat(added)
   const addressOf = (id: string): string =>
     manifest === undefined || guests.includes(id) ? `/${id}.wasm` : besides(manifest, `${id}.wasm`)
-  const image = await loadImage(rows, (id) => load(fetchBytes, addressOf(id)))
-  return { rows, image }
+  const image = loadImage(rows, (id) => load(fetchBytes, addressOf(id)))
+  haveAsked()
+  return { rows, image: await image }
 }
 const modulesOf =
   (core: CoreSource, load: Load, getModule = core.getModule): ModuleOf =>
   async (file) =>
     (await load(getModule, core.addressOf(file))).module
+/** What the page works on the tables with. */
+interface PageSide {
+  readonly kernel: Kernel
+  /** Undefined when all is in TypeScript. */
+  readonly core?: PageInRust | undefined
+  /** What the Workers get of it. */
+  readonly modules?: CoreModules
+}
+function kernelOn(memory: SharedArrayBuffer, at: KernelLayout, bell: BellOf): Kernel {
+  addFeatures()
+  const kernel = new Kernel(memory, at, PAGE_OWNER, bell)
+  kernel.mutex.mayPark = false
+  return kernel
+}
+/**
+ * All that a start with the core in Rust can do while its programs come. It works on tables that nobody else has yet, and asks for no
+ * lock and no volume.
+ */
+async function whileProgramsCome(
+  source: CoreSource,
+  moduleOf: ModuleOf,
+  { at, areas, bell }: { at: KernelLayout; areas: Areas; bell: BellOf },
+  haveAsked: Promise<void>,
+  onError: (error: unknown) => void,
+): Promise<PageSide> {
+  const modules = await source.loadModules(moduleOf, at, areas, haveAsked)
+  const kernel = kernelOn(wordsOf(modules), at, bell)
+  const core = new source.PageInRust(kernel, modules, onError)
+  core.makeReady()
+  return { kernel, core, modules }
+}
 /** One that a Worker has made itself has all copies, so it is worth more than a file of the build. */
 const copiesOf = ({ companions = [], fork }: Compiled): number =>
   companions.length === fork?.files ? Infinity : companions.length
@@ -227,6 +262,7 @@ const NO_DESK: Desk = {
 }
 
 export class System {
+  readonly memory: SharedArrayBuffer
   readonly kernel: Kernel
   /** The page's calls in Rust, for all its parts. Nothing in a system whose core is in TypeScript. */
   readonly core: PageInRust | undefined
@@ -287,7 +323,7 @@ export class System {
   private readonly watchEnd = new AbortController()
 
   private constructor(
-    readonly memory: SharedArrayBuffer,
+    { kernel, core }: PageSide,
     readonly at: KernelLayout,
     readonly image: ImageData,
     readonly options: FullOptions,
@@ -298,9 +334,11 @@ export class System {
     private readonly brought: Worker | undefined,
     readonly bell: BellOf,
   ) {
-    addFeatures()
-    const { core, host: { core: modules } = {}, onError = console.error } = options
-    this.kernel = new Kernel(memory, at, PAGE_OWNER, bell)
+    const { onError = console.error } = options
+    const { memory } = kernel
+    this.memory = memory
+    this.kernel = kernel
+    this.core = core
     const { forkTool } = options.sources
     this.forkFiles = new ForkFiles({
       tool: forkTool,
@@ -309,12 +347,10 @@ export class System {
     })
     const { saveLimitMs = SAVE_LIMIT_MS } = options
     const { lastCalls = new LastCalls(saveLimitMs, this.ended.signal) } = options
-    this.core = core && modules && new core.PageInRust(this.kernel, modules, onError)
-    this.kernel.pageCore = this.core
+    this.kernel.pageCore = core
     this.files = new PageFiles(memory, at, lastCalls, this.core?.files)
     // The page changes files that programs watch, and closes what an ended Worker had open.
     watchesFor(this.kernel, this.files)
-    this.kernel.mutex.mayPark = false
     this.undertaker = new Undertaker(this.kernel, this.files)
     this.pending = new Pending(
       this.kernel,
@@ -352,35 +388,47 @@ export class System {
     // Asked once, because developer tools can change what the browser says. A Worker above that number would have no area.
     const workers = limitOf(options)
     const areas = { workers: Math.max(workers, options.warm ?? FEWEST) }
+    // The Workers get the bell before there is a program with an adapter: a later message could miss one that computes or sleeps.
+    const bell = { worker: LANES, words: new Int32Array(makeBell()) }
+    const asked = Promise.withResolvers<void>()
+    if (firstPrograms) asked.resolve()
     // Side by side: after the programs, the page would wait for the core for as long as it takes to fetch and compile it.
-    const [{ rows, image }, core] = await loading(
+    const [{ rows, image }, inRust] = await loading(
       (load) =>
         Promise.all([
-          firstPrograms?.() ?? loadPrograms(load, options.sources, guests),
-          source?.loadModules(modulesOf(source, load, options.getModule), at, areas),
+          firstPrograms?.() ?? loadPrograms(load, options.sources, guests, asked.resolve),
+          source &&
+            whileProgramsCome(
+              source,
+              modulesOf(source, load, options.getModule),
+              { at, areas, bell },
+              asked.promise,
+              onError,
+            ),
         ]),
       options,
     )
-    const memory = core ? wordsOf(core) : (counted?.makeTables(at) ?? newMemory(at))
+    const page = inRust ?? {
+      kernel: kernelOn(counted?.makeTables(at) ?? newMemory(at), at, bell),
+    }
+    const { memory } = page.kernel
     const { name = `page-${Math.random()}` } = options
     const pageLock = new KeptLock(options.locks ?? navigator.locks, name)
     let system: System | undefined
     try {
       const { bytes, vouched, adapted } = image
-      // The Workers get it before there is a program with an adapter: a later message could miss one that computes or sleeps.
-      const bell = { worker: LANES, words: new Int32Array(makeBell()) }
       counted?.add(
         bytes.byteLength +
           (vouched?.byteLength ?? 0) +
           (adapted?.byteLength ?? 0) +
           bell.words.byteLength,
       )
-      if (core) counted?.add(memory.byteLength)
+      if (inRust) counted?.add(memory.byteLength)
       await unlessAborted(pageLock.held, signal)
       const { own, brought } = await openFiles(memory, at, image, options, pageLock, bell)
-      const host = core ? { ...options.host, core } : options.host
+      const host = inRust ? { ...options.host, core: inRust.modules } : options.host
       const chosen = { ...options, workers, ...(host && { host }) }
-      system = new System(memory, at, image, chosen, pageLock, own, brought, bell)
+      system = new System(page, at, image, chosen, pageLock, own, brought, bell)
       for (const [program, { copies }] of rows.entries())
         if (copies) system.forkFiles.place(program, copies)
       await system.openWithDisk()

@@ -439,6 +439,10 @@ export class PageCore {
   get ready(): RustCore | undefined {
     return this.current()?.core
   }
+  /** Makes what the first call would have to wait for. That uses nothing of the store, so there need not be one yet. */
+  makeReady(): void {
+    this.current()
+  }
   private current(): Instance | undefined {
     if (this.kernel.mutex.held()) return undefined
     return this.instance ?? this.start()

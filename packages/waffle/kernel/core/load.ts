@@ -24,8 +24,13 @@ export const modulesFrom =
   (bytesOf: BytesOf): ModuleOf =>
   async (file) =>
     WebAssembly.compile(await bytesOf(file))
-export async function compileCore(moduleOf: ModuleOf): Promise<Compiled> {
+/** `isAsked` resolves once the page has asked its server for all that the start needs. What this does next would hold that up. */
+export async function compileCore(
+  moduleOf: ModuleOf,
+  isAsked?: Promise<unknown>,
+): Promise<Compiled> {
   const kernel = await moduleOf(CORE_FILE)
+  await isAsked
   const [bridge, sharedBridge] = await bridgesIn(kernel)
   return { kernel, bridge: bridge!, sharedBridge: sharedBridge! }
 }
@@ -33,8 +38,9 @@ export async function loadModules(
   moduleOf: ModuleOf,
   at: KernelLayout,
   areas: Areas,
+  isAsked?: Promise<unknown>,
 ): Promise<CoreModules> {
-  return { ...(await compileCore(moduleOf)), ...newTables(at, areas) }
+  return { ...(await compileCore(moduleOf, isAsked)), ...newTables(at, areas) }
 }
 /** The small module for the calls of programs behind lanes. No start loads it: a page needs it with its first such program. */
 export const compileForLanes = (moduleOf: ModuleOf): Promise<WebAssembly.Module> =>
