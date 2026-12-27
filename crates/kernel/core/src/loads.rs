@@ -90,7 +90,7 @@ fn ask(
     if !file.row().kind().is(FileKind::Regular) {
         return Err(ANOTHER_BY_NOW);
     }
-    let reader = Reader::of(file)?;
+    let reader = Reader::checked(locked.quiet(), file)?;
     if !reader.is_file() {
         return Err(Errno::EBADF.into());
     }

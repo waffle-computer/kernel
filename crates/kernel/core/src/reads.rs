@@ -23,7 +23,7 @@ use abi::{Answer, LongAnswer, Refusal, Reply, Stop};
 use ground::bytes::Bytes;
 use ground::host;
 use ground::ids::{FileId, HandleId, InodeId, Node, Owner, PageId, ProgramId};
-use ground::lock::{self, Locked, Outside};
+use ground::lock::{self, Locked, Outside, Quiet};
 use ground::packed::Packed;
 use ground::tables::area::STAGE_BYTES;
 use ground::tables::store::{Inode, PAGE_BYTES, Place};
@@ -192,8 +192,12 @@ fn read_at_place(
     }
     let mut tries = 0;
     loop {
-        let copied = if tries < TRIES && me.is_alone() && !is_heard(told::READ) {
-            Reader::of(opened(me, fd, step)?)?.look_at(me, position, bytes)
+        let copied = if tries < TRIES
+            && me.is_alone()
+            && !is_heard(told::READ)
+            && let Some(reader) = Reader::of(opened(me, fd, step)?)
+        {
+            reader.look_at(me, position, bytes)
         } else {
             lock::with_hot(outside, me.worker, |locked| {
                 let file = opened(me, fd, step)?;
@@ -202,7 +206,7 @@ fn read_at_place(
                     return Err(Halt::Refused(ANOTHER_BY_NOW));
                 }
                 keep(locked, me, file, step);
-                let reader = Reader::of(file)?;
+                let reader = Reader::checked(locked.quiet(), file)?;
                 let count = reader.copy_file(me.area().stage(), position, bytes)?;
                 reader.tell(locked, count, step);
                 Ok(count)
@@ -217,8 +221,7 @@ fn read_at_place(
                     spot: Spot(position),
                     bytes,
                 };
-                let reader = Reader::of(opened(me, fd, step)?)?;
-                return read.without(outside, me, fd, step, reader, page);
+                return read.without(outside, me, fd, step, page);
             }
         }
     }
@@ -233,7 +236,7 @@ pub fn read_behind(
     position: f64,
     bytes: u32,
 ) -> Result<u32, Refusal> {
-    let reader = Reader::behind(handle)?;
+    let reader = Reader::behind(handle).ok_or(Errno::EBADF)?;
     if !reader.is_file() {
         return Err(Errno::EBADF.into());
     }
@@ -306,7 +309,7 @@ fn copy_from_image(
             if !row.kind().is(FileKind::Image) || !row.aux().is(program.word()) {
                 return Ok(None);
             }
-            let reader = Reader::of(file)?;
+            let reader = Reader::checked(locked.quiet(), file)?;
             if is_at_position && reader.position.get() != from {
                 return Ok(None);
             }
@@ -411,8 +414,11 @@ fn read_file(
         // Another thread may close it at any moment, and then the row is somebody else's. And whoever watches files has to hear of
         // the read, which is a change of the tables.
         let is_alone = me.is_alone() && file.row().refs().is(1) && !is_heard(told::READ);
-        let copied = if tries < TRIES && is_alone {
-            Reader::of(file)?.step_alone(me, bytes)
+        let copied = if tries < TRIES
+            && is_alone
+            && let Some(reader) = Reader::of(file)
+        {
+            reader.step_alone(me, bytes)
         } else {
             step_shared(outside, me, fd, bytes, step)
         };
@@ -425,7 +431,7 @@ fn read_file(
                     spot: AT_POSITION,
                     bytes,
                 };
-                return read.without(outside, me, fd, step, Reader::of(file)?, page);
+                return read.without(outside, me, fd, step, page);
             }
         }
     }
@@ -447,9 +453,11 @@ impl Wanted {
         me: Caller,
         fd: i32,
         step: Step,
-        reader: Reader,
         page: u32,
     ) -> Result<u32, Stop> {
+        // Another thread may have closed the file since the look, and then no handle in its row says nothing of whatever that is for by
+        // now. The call begins anew.
+        let reader = Reader::of(opened(me, fd, step)?).ok_or(ANOTHER_BY_NOW)?;
         let from = self.spot.start(reader.handle.row());
         let begin = page_index(from);
         let mut missing = page;
@@ -488,7 +496,7 @@ impl Wanted {
             if !row.kind().is(FileKind::Regular) || !row.flags().get().may_read() {
                 return Err(Halt::Refused(ANOTHER_BY_NOW));
             }
-            let reader = Reader::of(file)?;
+            let reader = Reader::checked(locked.quiet(), file)?;
             let from = self.spot.start(reader.handle.row());
             let there = page as f64 * PAGE_BYTES as f64 - from;
             // Another thread has moved the position.
@@ -531,35 +539,22 @@ pub struct Reader {
     position: &'static Word<f64>,
 }
 impl Reader {
+    /// Under the lock the row stays that of this file, so one without a handle is broken. Without the lock it may just be closing.
     #[inline(always)]
-    pub fn of(file: FileId) -> Result<Reader, Refusal> {
-        // Dispatch saw a stored file. A concurrent close may already have reused its row.
-        let Some(handle) = file.row().handle().get() else {
-            return Err(Self::missing(file));
-        };
-        match Reader::behind(handle) {
-            Ok(reader) => Ok(reader),
-            Err(_) => Err(Self::missing(file)),
-        }
-    }
-    #[inline(never)]
-    fn missing(file: FileId) -> Refusal {
-        let row = file.row();
-        if row.refs().is(0) {
-            return ANOTHER_BY_NOW;
-        }
-        match row.kind().get() {
-            Some(FileKind::Regular | FileKind::Image) => Errno::EBADF.into(),
-            _ => ANOTHER_BY_NOW,
-        }
+    pub fn checked(_: Quiet, file: FileId) -> Result<Reader, Refusal> {
+        Self::of(file).ok_or(Errno::EBADF.into())
     }
     #[inline(always)]
-    fn behind(id: HandleId) -> Result<Reader, Refusal> {
+    fn of(file: FileId) -> Option<Reader> {
+        Self::behind(file.row().handle().get()?)
+    }
+    #[inline(always)]
+    fn behind(id: HandleId) -> Option<Reader> {
         let handle = id.row();
-        let Some(Node::Stored(inode)) = handle.node().get() else {
-            return Err(Errno::EBADF.into());
+        let Node::Stored(inode) = handle.node().get()? else {
+            return None;
         };
-        Ok(Reader {
+        Some(Reader {
             handle: id,
             inode,
             row: inode.row(),
@@ -680,7 +675,7 @@ fn step_shared(
         if !row.kind().is(FileKind::Regular) || !row.flags().get().may_read() {
             return Err(Halt::Refused(ANOTHER_BY_NOW));
         }
-        let reader = Reader::of(file)?;
+        let reader = Reader::checked(locked.quiet(), file)?;
         if !reader.is_file() {
             return Err(Errno::EBADF.into());
         }
@@ -728,7 +723,7 @@ pub extern "C" fn leave_position(caller: u32, fd: i32, whole: f64, end: f64, how
         if !kind.is(FileKind::Regular) && !kind.is(FileKind::Image) {
             return Err(Refusal::NotHere);
         }
-        let position = Reader::of(file)?.position;
+        let position = Reader::checked(locked.quiet(), file)?.position;
         if position.get() == whole {
             locked.set(position, end);
         }
