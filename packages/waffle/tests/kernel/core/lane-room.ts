@@ -526,6 +526,11 @@ class Room {
       this.mask(Signal.INT)
       send(Signal.INT)()
     }
+    // A pending handler makes the bridge read the mask again when the room is restored.
+    const pending = (): void => {
+      this.view.setBigUint64(INFO, 1n << BigInt(Signal.INT - 1), true)
+      send(Signal.INT)()
+    }
     const link = (): void => void this.path(FIRST, "/l1")
     const change = [epoll, Ctl.MOD, event, EVENT] as const
     // A call with another address has asked for something else.
@@ -602,23 +607,28 @@ class Room {
       claim_signal: { args: [OUT], before: send(Signal.INT) },
       clock_nanosleep: { args: [Clock.MONOTONIC, 0, NUMBERS, OUT] },
       epoll_ctl: { args: change },
-      epoll_pwait: { args: [epoll, BUFFER, 1, 0n, NUMBERS + 8, OUT], before: hear },
+      epoll_pwait: [
+        { args: [epoll, BUFFER, 1, 0n, NUMBERS + 8, OUT], before: hear },
+        { args: [epoll, BUFFER, 1, 0n, INFO, OUT], before: pending },
+      ],
       itimer_get: { args: [REAL_TIMER, OUT] },
       itimer_set: { args: [REAL_TIMER, NUMBERS, OUT] },
       pipe2: { args: [OUT, 0] },
       ppoll: [
         { args: [...poll, NUMBERS + 8] },
+        { args: [...poll, INFO], before: pending },
         { args: [...isOver, NUMBERS + 8] },
         { args: [...waits, NUMBERS + 8], wakes: 1 },
       ],
       prlimit: { args: [0, Resource.PROCESSES, NEXT, OUT] },
       signal_mask: [
         { args: [MaskChange.Block, NUMBERS + 8, OUT] },
+        { args: [MaskChange.Block, INFO, OUT], before: pending },
         { args: [MaskChange.Set, NUMBERS + 8, OUT], before: holdBack },
       ],
       signal_pending: { args: [OUT] },
       signalfd: { args: [-1, NUMBERS + 8, 0] },
-      sigsuspend: { args: [NUMBERS + 8, 8] },
+      sigsuspend: [{ args: [NUMBERS + 8, 8] }, { args: [INFO, 8], before: pending }],
       sigtimedwait: { args: [INFO, OUT, BUFFER, NUMBERS], before: send(Signal.HUP) },
       timerfd_gettime: { args: [timer, OUT] },
       timerfd_settime: { args: [timer, 0, NUMBERS, OUT] },
@@ -972,7 +982,7 @@ const cases: Cases = {
     const { strays, unreached, addresses, errors } = await seenWith(LIMIT)
     f.isTrue(`only ${addresses.length} addresses`, addresses.length > MOVES.length)
     for (const [call, stray] of strays) f.wrong.push(`${call}: ${stray}`)
-    f.equal("loads and stores that no call has reached", unreached.join("; "), "")
+    for (const site of unreached) f.wrong.push(`no call reached ${site}`)
     f.equal("errors", errors.slice(0, 10).join("; "), "")
   },
   "without the limit": isCaught("at as u64 + bytes as u64 <= u64::MAX"),
