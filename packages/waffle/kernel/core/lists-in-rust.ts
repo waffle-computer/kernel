@@ -1,6 +1,5 @@
 /** Makes lists of files for the page, see `making.ts`. What a list can't make is an error. Nothing else would make it. */
-import { Errno } from "../core-ts/files/src/store.ts"
-import { Making, type Order, type Part, partsOf } from "./making.ts"
+import { type Order, type Part, partsOf } from "./making.ts"
 import { makePart } from "./making-in-rust.ts"
 import type { PageCore } from "./page.ts"
 import { Answer } from "./shared-numbers.ts"
@@ -15,13 +14,6 @@ export interface Refused {
   /** Below 0. */
   readonly errno: number
 }
-
-/** Where the order after the one at `from` begins. */
-const nextAfter = ({ bytes, orders }: Part, from: number): number =>
-  Array.from(orders.keys()).find((at) => at > from) ?? bytes.length
-/** What is mounted there already is as good. */
-const isThere = (order: Order, errno: number): boolean =>
-  order.kind === Making.MOUNT && errno === -Errno.BUSY
 
 export class ListsInRust {
   constructor(private readonly core: PageCore) {}
@@ -54,12 +46,7 @@ export class ListsInRust {
       from = at
       return answer === Answer.NEEDS ? core.askDisk() : answer
     }
-    for (;;) {
-      const errno = await files.patient(step)
-      if (errno === 0) return undefined
-      const order = part.orders.get(from)!
-      if (!isThere(order, errno)) return { path: order.path, errno }
-      from = nextAfter(part, from)
-    }
+    const errno = await files.patient(step)
+    return errno < 0 ? { path: part.orders.get(from)!.path, errno } : undefined
   }
 }
