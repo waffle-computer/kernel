@@ -7,7 +7,7 @@ use abi::Refusal;
 use abi::layout::{Errno, FileType, dentry_flag, may, store};
 use ground::bytes::Bytes;
 use ground::edit::Edit;
-use ground::free::{Free, Listed, Unread, has_free};
+use ground::free::{Free, Fresh, Listed, Unread, has_free};
 use ground::ids::{EntryId, InodeId};
 use ground::tables::store::{Entry, Inode, NamePiece, bucket, head};
 use ground::word::{OrZero, Word};
@@ -136,16 +136,21 @@ impl NewEntry {
         marked.put(next_cookie, cookie + 1);
         marked.put(count, count.get() + 1);
 
-        if name.text.len() <= Entry::NAME_BYTES {
-            put_words(row.name(), name.text);
-        } else {
-            put_pieces(edit, new.field(Entry::pieces), name.text);
-        }
+        put_name(edit, new, name.text);
         let volume = directory.volume().get();
         count_rows::<EntryId>(edit, volume, rows_for_name(name.text.len()) as i32);
         count_name(edit, child, 1);
         dirty_entry(edit, entry.id, parent);
         entry.id
+    }
+}
+/// The bytes of the name of a new entry. A long one goes into rows of its own.
+#[inline(always)]
+pub fn put_name(edit: Edit, new: Fresh<EntryId>, text: &Bytes) {
+    if text.len() <= Entry::NAME_BYTES {
+        put_words(new.id().row().name(), text);
+    } else {
+        put_pieces(edit, new.field(Entry::pieces), text);
     }
 }
 /// A program can choose names for one bucket, and every lookup there would take long under the lock.
@@ -213,7 +218,7 @@ pub fn take_away(edit: Edit, entry: EntryId) {
 }
 /// The word that leads to an entry in the chain of its hash.
 #[inline(always)]
-fn link_to(
+pub fn link_to(
     entry: EntryId,
     first: &'static Word<OrZero<EntryId>>,
 ) -> &'static Word<OrZero<EntryId>> {
@@ -227,7 +232,7 @@ fn link_to(
     }
 }
 #[inline(always)]
-fn free_entry(edit: Edit, volume: i32, entry: EntryId) {
+pub fn free_entry(edit: Edit, volume: i32, entry: EntryId) {
     let row = entry.row();
     if row.name_bytes() > Entry::NAME_BYTES {
         free_pieces(edit, volume, row.pieces().get());
@@ -256,7 +261,7 @@ pub fn rows_of(entry: EntryId) -> u32 {
     rows_for_name(entry.row().name_bytes())
 }
 #[inline(always)]
-fn rows_for_name(bytes: u32) -> u32 {
+pub fn rows_for_name(bytes: u32) -> u32 {
     if bytes > Entry::NAME_BYTES {
         1 + pieces(bytes)
     } else {
