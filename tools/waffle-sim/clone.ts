@@ -32,6 +32,15 @@ function checkTransfer(transfer: readonly unknown[], source: TransferablePort | 
   }
 }
 
+/** The engine's own error has a stack with paths of this machine, unlike all others of the simulated browser. */
+function cloneLeaf(value: object): object {
+  try {
+    return structuredClone(value)
+  } catch {
+    throw cloneError("The object cannot be cloned")
+  }
+}
+
 type ViewConstructor = new (buffer: ArrayBufferLike, offset: number, length?: number) => object
 
 /**
@@ -71,7 +80,7 @@ class Cloner {
     if (value instanceof Map) return this.cloneMap(value)
     if (value instanceof Set) return this.cloneSet(value)
     if (value instanceof TransferablePort) throw cloneError("A port must be in the transfer list")
-    if (this.isLeaf(value)) return this.remember(value, structuredClone(value))
+    if (this.isLeaf(value)) return this.remember(value, cloneLeaf(value))
     return this.cloneFields(value)
   }
 

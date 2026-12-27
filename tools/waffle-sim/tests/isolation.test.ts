@@ -111,6 +111,37 @@ test("entropy comes from the seed, one stream per incarnation", async () => {
   expect(await draw(7n + (1n << 32n))).not.toEqual([page, worker])
 })
 
+test("the stack of an error shows only the program, under a name that is the same everywhere", async () => {
+  const stacks: (string | undefined)[] = []
+  const before = Error.prepareStackTrace
+  await simulate(async (world) => {
+    const page = world.spawn("page", counter)
+    const add = async (use: (program: typeof counterProgram) => string | undefined) =>
+      stacks.push(await world.call(page, "stack", use))
+    await add((program) => program.stackAfter(program.ownError))
+    await add((program) => program.stackAfter(program.engineError))
+    await add((program) => program.stackAfter(program.refusedClone))
+    await add((program) =>
+      program.stackAfter(() => {
+        throw new Error("of the simulator")
+      }),
+    )
+  })
+  const [own, engine, clone, host] = stacks
+  const at = String.raw`https://program\.invalid/main\.js:\d+:\d+`
+  const inProgram = (name: string) =>
+    new RegExp(String.raw`\n    at ${name} \(${at}\)\n    at stackAfter \(${at}\)$`)
+  expect(own).toStartWith("RangeError: too far\n")
+  expect(own).toMatch(inProgram("ownError"))
+  expect(engine).toStartWith("TypeError: ")
+  expect(engine).toMatch(inProgram("engineError"))
+  expect(clone).toBeUndefined()
+  expect(host).toMatch(
+    new RegExp(String.raw`^Error: of the simulator\n    at stackAfter \(${at}\)$`),
+  )
+  expect(Error.prepareStackTrace).toBe(before)
+})
+
 test("a program that names an unlisted global fails to build", async () => {
   const unlisted = testProgram("unlisted-global")
   await expect(unlisted).rejects.toThrow(new UnlistedGlobalError(["EventSource", "WebSocket"]))

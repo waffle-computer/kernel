@@ -4,6 +4,7 @@ import { parse, type Node } from "acorn"
 import { analyze } from "eslint-scope"
 import { isListed, UnlistedGlobalError } from "./allowlist.ts"
 import { sha256 } from "./canonical.ts"
+import { PROGRAM_URL } from "./stacks.ts"
 
 /** One deliberate defect: exact text of one source file, replaced in memory as the program builds. */
 export interface Mutant {
@@ -25,9 +26,6 @@ export interface Program<Exports = unknown> {
   /** Identifies the code, whatever machine or directory it was built in. */
   readonly fingerprint: string
 }
-
-/** Stands in for `import.meta.url`, which would otherwise carry this machine's paths. */
-const PROGRAM_URL = "https://program.invalid/main.js"
 
 function occurrences(text: string, part: string): number {
   return text.split(part).length - 1

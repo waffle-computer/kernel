@@ -11,6 +11,7 @@ import { Channels, SimMessagePort } from "./ports.ts"
 import type { Program } from "./program.ts"
 import { PropertyLedger, WorldProperty } from "./properties.ts"
 import { RandomStream, type Seed } from "./random.ts"
+import { withStacksOfPrograms } from "./stacks.ts"
 import { timerQueue } from "./time.ts"
 import { Verdict, type TraceWriter } from "./trace.ts"
 import { WaiterTable } from "./waits.ts"
@@ -308,7 +309,7 @@ export class World implements ActorWorld {
       },
     })
     try {
-      const verdict = await this.runEvents()
+      const verdict = await withStacksOfPrograms(() => this.runEvents())
       const { violation } = this.properties
       this.options.trace.end({
         end: verdict,

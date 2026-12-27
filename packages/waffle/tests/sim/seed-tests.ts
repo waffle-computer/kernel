@@ -1,11 +1,23 @@
 import { expect, test } from "bun:test"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { isKnown } from "./known.ts"
-import { type AnySuite, openRunner, type RunReport, Verdict } from "./engine.ts"
+import {
+  type AnySuite,
+  JobKind,
+  openRunner,
+  type RunReport,
+  runInWorker,
+  Verdict,
+} from "./engine.ts"
 
 /** Only for a run that hangs. */
 export const HANG_MS = 180_000
 /** A planted fault that this many seeds do not show is one that the suite does not find, unless the suite says otherwise. */
 const SEEDS_MOST = 2_000
+/** So many of the seeds run once more in a process of their own. */
+const SEEDS_AGAIN = 60
+const MAIN = join(import.meta.dir, "main.ts")
 
 /** Threads of a suite that failed would go on beside the next one. */
 async function withRunner(
@@ -21,14 +33,28 @@ async function withRunner(
   }
 }
 
-/** The first `count` seeds find nothing. Together they make every check and reach every rare state. */
+/** The hash of each run in another process, where a command has started them and not a test. */
+async function hashesElsewhere(suite: AnySuite, count: number): Promise<readonly string[]> {
+  const { runs, problem } = await runInWorker(MAIN, {
+    kind: JobKind.SEEDS,
+    suite: suite.name,
+    mutant: undefined,
+    seeds: Array.from({ length: count }, (_, seed) => String(seed)),
+    out: join(tmpdir(), "waffle-sim"),
+    maxShrinkRuns: 0,
+  })
+  expect(problem).toBeUndefined()
+  return runs.map(({ hash }) => hash)
+}
+
+/** The first `count` seeds find nothing. Together they make every check and reach every rare state. Another process does the same. */
 export function testSeeds(suite: AnySuite, count: number): void {
   test(
     `${count} seeds of ${suite.name} find nothing`,
     async () => {
       const checked = new Set<string>()
       const reached = new Map<string, number>()
-      const hashes = new Bun.CryptoHasher("sha256")
+      const hashes: string[] = []
       await withRunner(suite, undefined, async (runSeed) => {
         for (let seed = 0; seed < count; seed++) {
           const { verdict, violation, coverage, hash } = await runSeed(seed)
@@ -41,15 +67,18 @@ export function testSeeds(suite: AnySuite, count: number): void {
           for (const name of Object.keys(coverage.always)) checked.add(name)
           for (const name of Object.keys(coverage.sometimes))
             reached.set(name, (reached.get(name) ?? 0) + 1)
-          hashes.update(hash)
+          hashes.push(hash)
         }
       })
       // The same on every machine.
-      console.log(`${suite.name}: ${count} seeds, hash ${hashes.digest("hex")}`)
+      const all = new Bun.CryptoHasher("sha256").update(hashes.join("")).digest("hex")
+      console.log(`${suite.name}: ${count} seeds, hash ${all}`)
       for (const [name, seeds] of Array.from(reached).filter(([name]) => isKnown(name)))
         console.log(`  met ${name} with ${seeds} of them`)
       expect(suite.always.filter((name) => !checked.has(name))).toEqual([])
       expect(suite.sometimes.filter((name) => !reached.has(name))).toEqual([])
+      const again = hashes.slice(0, SEEDS_AGAIN)
+      expect(await hashesElsewhere(suite, again.length)).toEqual(again)
     },
     HANG_MS,
   )
