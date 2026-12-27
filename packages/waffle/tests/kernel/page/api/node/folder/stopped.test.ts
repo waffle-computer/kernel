@@ -1,7 +1,7 @@
 /** A thread that is stopped by force in the middle of what a program does with a folder: the others get what it had. */
 // Locks are part of the whole kernel only.
 import "../../../../../../kernel/core-install.ts"
-import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
+import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { Open } from "../../../../../../kernel/abi/wire.ts"
 import { computer } from "../../../../../../kernel/node/folder/computer.ts"
 import { ForThreads } from "../../../../../../kernel/node/folder/for-threads.ts"
@@ -41,6 +41,12 @@ const CALLS: Readonly<Record<string, Call>> = {
   "goes to another directory of the folder": ({ by }, caller) => by.chdir(caller, `${FOLDER}/a/b`),
   "leaves the folder": ({ by }, caller) => by.chdir(caller, "/"),
 }
+/** Those that close files. */
+const CLOSING = ["closes a file", "ends", "starts another program", "leaves the folder"]
+/** After what the call is stopped: a step on the kernel's tables, or on the one that the threads share about the folder. */
+const After = { KERNEL: "kernel", FOLDER: "folder" } as const
+type After = (typeof After)[keyof typeof After]
+const SHARED = ["load", "store", "sub", "exchange", "compareExchange"] as const
 /** What somebody has left who was stopped by force: of him nothing runs after that, not even what tidies up. */
 interface Relic {
   readonly tables: Tables
@@ -64,6 +70,7 @@ class Scene {
   private readonly waiter: Program
   private readonly fd: number
   private left = Infinity
+  private after: After = After.KERNEL
   private relic: Relic | undefined
   private whileClosing: (() => void) | undefined
   /**
@@ -77,7 +84,7 @@ class Scene {
     const [owner, waiter] = tasks as [Task, Task]
     this.other = newWorker(kernel.memory, at, OTHER, tasks)
     this.table = mountIn([world, this.other], tree, {})
-    this.doomed = newWorker(kernel.memory, at, GONE, tasks, () => this.step())
+    this.doomed = newWorker(kernel.memory, at, GONE, tasks, () => this.step(After.KERNEL))
     joins(this.doomed, this.table, THREAD, {
       close: (file) => {
         if (this.relic) return
@@ -102,8 +109,8 @@ class Scene {
     this.waitersFd = fd
     return this.waiter.call("fd_flock", fd, EXCLUSIVE)
   }
-  private step(): void {
-    if (this.left-- > 0) return
+  private step(after: After): void {
+    if (after !== this.after || this.left-- > 0) return
     this.stop()
   }
   private stop(): never {
@@ -128,7 +135,7 @@ class Scene {
       opened = this.opensInRow(closed, path)
       if (isStopped) this.stop()
     }
-    expect(this.stops(CALLS["starts another program"]!)).toBe(isStopped)
+    expect(this.stops(CALLS["starts another program"]!, Infinity, After.KERNEL)).toBe(isStopped)
     if (!isStopped) world.kernel.end(owner.slot, 0)
     return opened
   }
@@ -143,25 +150,52 @@ class Scene {
     }
     return fd
   }
-  /** False when the call was over before that step. */
-  stops(call: Call, at = Infinity): boolean {
+  /** Counts all that anybody does with the folder's table from now on. Answers what ends that. */
+  private watchTable(): () => void {
+    const spies = SHARED.map((name) => {
+      const real = Atomics[name].bind(Atomics) as (...given: unknown[]) => never
+      return spyOn(Atomics, name).mockImplementation((...given: unknown[]) => {
+        const was = real(...given)
+        if ((given[0] as Int32Array).buffer === this.table.buffer) this.step(After.FOLDER)
+        return was
+      })
+    })
+    return () => {
+      for (const spy of spies) spy.mockRestore()
+    }
+  }
+  /** Whether the thread was in no call of the computer. Otherwise the page would have waited until it is out. */
+  get wasOut(): boolean {
+    return isOut(this.table.turnAt(THREAD))
+  }
+  /** What it leaves when it is stopped there. Undefined when the call was over before that step. */
+  private relicOf(call: Call, at: number, after: After): Relic | undefined {
     const [owner] = this.world.tasks
     this.doomed.seat.proc = owner!
     this.left = at
+    this.after = after
+    const end = after === After.FOLDER ? this.watchTable() : undefined
     try {
       call(this.doomed, owner!, this.fd)
-      return false
+      return undefined
     } catch (error) {
-      if (!(error instanceof Stopped) || !this.relic) throw error
-      copyInto(this.live, this.relic.tables)
-      new Uint8Array(this.table.buffer).set(new Uint8Array(this.relic.table))
-      if (isOut(this.table.turnAt(THREAD))) return true
-      const named = new Set(namedIn(this.relic.table))
-      this.lost = filesIn(tree).filter((file) => !named.has(file))
-      return true
+      if (!(error instanceof Stopped)) throw error
+      return this.relic
     } finally {
+      end?.()
       this.left = Infinity
     }
+  }
+  /** False when the call was over before that step. */
+  stops(call: Call, at: number, after: After): boolean {
+    const relic = this.relicOf(call, at, after)
+    if (!relic) return false
+    copyInto(this.live, relic.tables)
+    new Uint8Array(this.table.buffer).set(new Uint8Array(relic.table))
+    if (this.wasOut) return true
+    const named = new Set(namedIn(relic.table))
+    this.lost = filesIn(tree).filter((file) => !named.has(file))
+    return true
   }
   /** The page looks after the thread that is gone, and another Worker buries it. Either can be first. */
   async lookAfter(isPageFirst: boolean): Promise<void> {
@@ -194,9 +228,9 @@ class Scene {
     const { kernel, seat } = this.other
     return kernel.proc(seat.proc.slot, P.Wake)
   }
+  /** Closes also what only the stopped thread knew of. The next scene counts what is open in the same tree. */
   end(): void {
-    const { table } = this
-    for (const file of table.left().concat(table.fileOf(TOP))) computer.close(file)
+    for (const file of filesIn(tree)) computer.close(file)
   }
 }
 /** What is wrong when it is stopped at this step. Undefined when the call was over before that. */
@@ -204,11 +238,13 @@ async function stoppedAt(
   at: number,
   call: Call,
   isPageFirst: boolean,
+  after: After,
 ): Promise<readonly string[] | undefined> {
   const scene = new Scene()
   try {
     const before = scene.wakes
-    if (!scene.stops(call, at)) return undefined
+    if (!scene.stops(call, at, after)) return undefined
+    if (after === After.FOLDER && !scene.wasOut) return []
     await scene.lookAfter(isPageFirst)
     const isWoken = scene.wakes !== before
     return scene.wrong().concat(isWoken ? [] : ["the one who waits is not woken"])
@@ -234,18 +270,25 @@ test(
   },
   HANG_MS,
 )
+/** Tries each step until the call is over before that one. */
+async function stoppedEverywhere(call: Call, after: After): Promise<void> {
+  for (const isPageFirst of [true, false]) {
+    let at = 0
+    for (let wrong = await stoppedAt(at, call, isPageFirst, after); wrong; at++) {
+      expect({ at, isPageFirst, wrong }).toEqual({ at, isPageFirst, wrong: [] })
+      wrong = await stoppedAt(at + 1, call, isPageFirst, after)
+    }
+    expect(at).toBeGreaterThan(0)
+  }
+}
 for (const [what, call] of Object.entries(CALLS))
   testSteps(
     `whoever is stopped while a program ${what} leaves no file, and nobody waits for its lock`,
-    async () => {
-      for (const isPageFirst of [true, false]) {
-        let at = 0
-        for (let wrong = await stoppedAt(at, call, isPageFirst); wrong; at++) {
-          expect({ at, isPageFirst, wrong }).toEqual({ at, isPageFirst, wrong: [] })
-          wrong = await stoppedAt(at + 1, call, isPageFirst)
-        }
-        expect(at).toBeGreaterThan(0)
-      }
-    },
+    () => stoppedEverywhere(call, After.KERNEL),
     HANG_MS,
   )
+test.each(CLOSING)(
+  "the same after each step on the folder's table while a program %s",
+  (what) => stoppedEverywhere(CALLS[what]!, After.FOLDER),
+  HANG_MS,
+)
