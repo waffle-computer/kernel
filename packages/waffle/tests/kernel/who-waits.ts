@@ -1,9 +1,19 @@
 /** On which lists the sleeping threads are, for the report of a hang. */
 import type { System } from "../../kernel/page/system.ts"
-import { G, I as Pipe, type Kernel, KernelRows, ModuleRows, TerminalRow } from "./core.ts"
+import {
+  Access,
+  G,
+  I as Pipe,
+  type Kernel,
+  KernelRows,
+  Kind,
+  ModuleRows,
+  TerminalRow,
+} from "./core.ts"
 
 const { Epoll, Event, Fifo, Inotify, LockWait, ProcessFile, SignalFile, Socket, Timer } = ModuleRows
-const { LIST_WORDS, MAX_TERMINALS, MOST_PROCS, PIPE_BASE, T, TERMINAL_BASE } = KernelRows
+const { F, FILE_ACCESS, FILE_BASE, LIST_WORDS, MAX_FILES, MAX_TERMINALS, MOST_PROCS } = KernelRows
+const { PIPE_BASE, T, TERMINAL_BASE } = KernelRows
 type Tables = Pick<Kernel, "words" | "at">
 interface Table {
   readonly name: string
@@ -103,6 +113,32 @@ function slotsOn({ words, at }: Tables, list: number): readonly number[] {
   return slots
 }
 /**
+ * Whether anybody has had the other end of a FIFO open since `row` was opened, a file on it, or had it then. Its row counts how often
+ * that end was opened, and the file keeps the number up to which nobody has come. Whoever still waits when they differ was not told,
+ * which is a fault of the kernel. If they are the same, it is right to wait.
+ */
+function meetingAt(words: Int32Array, row: number): string {
+  const fifo = ModuleRows.FIFO_BASE + words[row + F.Target]! * Fifo.WORDS
+  const reads = words[row + F.Flags]! >> FILE_ACCESS === Access.Read
+  const [before, now] = [
+    words[row + F.Own],
+    words[fifo + (reads ? Fifo.WriterOpens : Fifo.ReaderOpens)],
+  ]
+  return `${before === now ? "nobody" : "somebody"} has had the other end open, its count was ${before} and is ${now}`
+}
+function endsOfFifos({ words }: Tables): readonly string[] {
+  const lines: string[] = []
+  for (let file = 0; file < MAX_FILES; file++) {
+    const row = FILE_BASE + file * F.WORDS
+    if (words[row + F.Kind] !== Kind.FIFO) continue
+    const access = Access[words[row + F.Flags]! >> FILE_ACCESS] ?? "Both"
+    const fifo = words[row + F.Target]!
+    const inode = words[ModuleRows.FIFO_BASE + fifo * Fifo.WORDS + Fifo.Inode]
+    lines.push(`FIFO ${fifo} of inode ${inode} is open, ${access}: ${meetingAt(words, row)}`)
+  }
+  return lines
+}
+/**
  * A line for each list with somebody on it, by their slots. Whoever is on none waits for a child, a signal or a moment, or runs. One
  * whom something else has woken may still be on the list from before.
  */
@@ -124,7 +160,7 @@ export function whoWaits(tables: Tables): readonly string[] {
       const which = [`${name} ${i}`].concat(seen).join(", ")
       for (const [what, at] of Object.entries(lists)) look(`${what}: ${which}`, row + at)
     }
-  return lines
+  return lines.concat(endsOfFifos(tables))
 }
 /** All that the page can say about who does what, and who sleeps where. */
 export const whereabouts = (system: Pick<System, "kernel" | "whereabouts">): string =>
