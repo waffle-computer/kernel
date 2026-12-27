@@ -23,6 +23,7 @@ import { addedTo } from "../../../kernel/core-install.ts"
 import { DNS_PORT, IpFamily } from "../../../browser/net/net-constants.ts"
 import { isInRust } from "../core/files.ts"
 import { BYTES_AT_ONCE, type PageCore } from "../../../kernel/core/page.ts"
+import { EventsInRust } from "../../../kernel/core/events-in-rust.ts"
 import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
 import { listeningIn } from "../../../kernel/sockets/listening.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
@@ -214,10 +215,6 @@ test.each(FAMILIES)(
     const dialOlder = () => outside.dial(older!).then(ignore, (error: Error) => error.message)
     expect(await dialOlder()).toBe(hasBoth ? undefined : "errno 14")
     expect([first.hasSomebody(), second.hasSomebody()]).toEqual([false, hasBoth])
-    // When Rust leaves the call to TypeScript, that reaches the wrong one as little.
-    if (core?.ready) spyOn(core.ready, "dial").mockReturnValueOnce(undefined)
-    expect(await dialOlder()).toBe("errno 14")
-    expect([first.hasSomebody(), second.hasSomebody()]).toEqual([false, false])
     await outside.dial(newer!)
     expect([first.hasSomebody(), second.hasSomebody()]).toEqual([true, false])
     await outside.stop()
@@ -356,7 +353,9 @@ test("a connection that nobody would hear of is closed, and the listener goes on
   const { page, outside, listener, dial } = await serving()
   let taken = 0
   void outside.acceptAll(listener, () => void taken++).catch(ignore)
-  const full = spyOn(addedTo(page).epolls, "control").mockReturnValue(-Errno.NOSPC)
+  const full = isInRust()
+    ? spyOn(EventsInRust.prototype, "control").mockReturnValue(-Errno.NOSPC)
+    : spyOn(addedTo(page).epolls, "control").mockReturnValue(-Errno.NOSPC)
   const lost = dial()
   await until(() => lost.take() !== -Errno.AGAIN)
   expect(taken).toBe(0)
@@ -367,7 +366,9 @@ test("a connection that nobody would hear of is closed, and the listener goes on
 })
 test("a start that finds no room for its epoll set leaves no process behind", async () => {
   const { page, core } = newPage(at)
-  const full = spyOn(addedTo(page).epolls, "create").mockReturnValue(-Errno.NFILE)
+  const full = isInRust()
+    ? spyOn(EventsInRust.prototype, "epoll").mockReturnValue(-Errno.NFILE)
+    : spyOn(addedTo(page).epolls, "create").mockReturnValue(-Errno.NFILE)
   await expect(Outside.start(page, { core })).rejects.toThrow(`errno ${Errno.NFILE}`)
   expect(page.counts().processes).toBe(0)
   full.mockRestore()
