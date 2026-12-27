@@ -63,6 +63,11 @@ export class MountsInRust {
     if (places.includes(BLOCK)) return BLOCK
     return Number(places.some((place) => `${place}/`.startsWith(`${path}/`)))
   }
+  /** Where a volume is now. `undefined` when it can't be said at once. */
+  pathOf(row: number): string | undefined {
+    const place = this.placeOf(HERE, row)
+    return typeof place === "string" ? place : undefined
+  }
   /** Where a directory is now, or below 0. */
   private placeOf(name: string, from?: number): string | number {
     const facts = this.own.look(name, { from, wants: FactsText.PATH })
