@@ -7,6 +7,7 @@ use crate::files::{find_node, open_nodes};
 use crate::inodes::{Times, dirty_inode};
 use crate::names::{let_die, lose_name, reap_apart};
 use crate::path::Who;
+use crate::rights::expect;
 use crate::stat::{Head64, Question};
 use crate::whole_path::name_in;
 use abi::layout::{Errno, FileType, MountState, mode_flag};
@@ -47,8 +48,7 @@ pub extern "C" fn mount(caller: u32, mode: u32, pages: u32, own_room: u32, bytes
 pub extern "C" fn unmount(caller: u32, bytes: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     edit(&mut outside, me.worker, |edit| {
-        let question = asked(me, bytes)?;
-        let root = directory_at(edit.quiet(), question)?;
+        let root = directory_at(edit.quiet(), me, bytes)?;
         let volume = mounted_at(root).ok_or(Errno::EINVAL)?;
         if is_busy(edit.quiet(), volume) {
             return Err(Errno::EBUSY.into());
@@ -62,23 +62,28 @@ pub extern "C" fn unmount(caller: u32, bytes: u32) -> Answer {
     })
     .into()
 }
-/// The path on the stage. Only the page mounts, and it may go everywhere.
+/// The directory at the path on the stage. Only the page mounts, and it may go everywhere. It can say beside the call where the path
+/// begins, and which directory it has seen there. Then no other one will do.
 #[inline(always)]
-fn asked(me: Caller, bytes: u32) -> Result<Question, Errno> {
+fn directory_at(quiet: Quiet, me: Caller, bytes: u32) -> Result<InodeId, Refusal> {
     can_be_path(bytes)?;
+    let asked = me.area().asked().at(0);
     let who = Who {
         uid: Uid::ROOT,
         gid: Gid::ROOT,
     };
-    Ok(Question {
+    let question = Question {
         area: me.area(),
         who,
         thread: me.thread,
-        start: Node::ROOT,
+        start: asked.from().get().unwrap_or(Node::ROOT),
         bytes,
         follow: true,
         path: Head64::at(me.area().staged(0)).cut(bytes),
-    })
+    };
+    let directory = as_directory(find_node(quiet, question)?)?;
+    expect(asked, Some(directory))?;
+    Ok(directory)
 }
 
 #[inline(always)]
@@ -91,7 +96,7 @@ fn mount_on(
 ) -> Result<Number, Refusal> {
     let ms = host::now(outside);
     edit(outside, me.worker, |edit| {
-        let covered = directory_at(edit.quiet(), asked(me, bytes)?)?;
+        let covered = directory_at(edit.quiet(), me, bytes)?;
         let volume = hide(edit, covered, mode, room, ms)?;
         Ok(Number(volume.index()))
     })
@@ -146,10 +151,6 @@ pub fn hide(
     edit.set(row.own_room(), room.own_room);
     edit.set(row.state(), MountState::Mounted);
     Ok(volume)
-}
-#[inline(always)]
-fn directory_at(quiet: Quiet, question: Question) -> Result<InodeId, Refusal> {
-    as_directory(find_node(quiet, question)?)
 }
 /// What can have a volume mounted on it.
 #[inline(always)]

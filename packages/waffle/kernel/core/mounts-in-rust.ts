@@ -1,0 +1,104 @@
+/** What the page mounts for its caller, and takes away again. Each step looks, and then changes only what it has seen. */
+import { ModeFlag } from "../core-ts/files/src/shared/layout.ts"
+import { Errno, FileType } from "../core-ts/files/src/store.ts"
+import type { MountOptions } from "../core-ts/late/volumes.ts"
+import { type FilesInRust, orAgain } from "./files-in-rust.ts"
+import { FactsText } from "./facts.ts"
+import type { Patient, Refused } from "./lists-in-rust.ts"
+import type { Beside, PageCore } from "./page.ts"
+import { ActsAs, Answer, PathHow } from "./shared-numbers.ts"
+
+/** A mounted volume, and the row of the directory that its place shows. It keeps that row for as long as it is mounted. */
+export interface Root {
+  readonly volume: number
+  readonly row: number
+}
+export interface MountedAt {
+  readonly place: string
+  readonly volume: number
+}
+export interface Unmounted {
+  /** Where it was, when it was still there. */
+  readonly place: string | undefined
+  /** 0, or why it stays. */
+  readonly errno: number
+}
+/** What a mount says when it isn't said. */
+interface Wanted extends Omit<MountOptions, "pages"> {
+  readonly pages: number
+}
+const DIRECTORY_MODE = 0o755
+const ROOT = 0
+const HERE = "."
+const flagsOf = ({ computed, outside }: MountOptions): number =>
+  (computed ? ModeFlag.NAMES_COMPUTED : 0) | (outside ? ModeFlag.OUTSIDE : 0)
+
+export class MountsInRust {
+  constructor(
+    private readonly core: PageCore,
+    private readonly own: FilesInRust,
+  ) {}
+
+  /** What is at this path, also behind a link. A number is why there is nothing. */
+  async rootAt(files: Patient, path: string): Promise<Root | number> {
+    let found: Root = { volume: 0, row: 0 }
+    const errno = await files.patient(() => {
+      const facts = this.own.look(path, { isFollowed: true })
+      if (facts === undefined || typeof facts === "number") return this.core.sure(facts)
+      if (!facts.stat) return -Errno.NOENT
+      found = facts.stat
+      return 0
+    })
+    return errno < 0 ? errno : found
+  }
+  /** Where a volume is now. `undefined` when it can't be said at once. */
+  pathOf(row: number): string | undefined {
+    const facts = this.own.look(HERE, { from: row, wants: FactsText.PATH })
+    return typeof facts === "object" ? facts.text : undefined
+  }
+  /**
+   * Follows links, but not one that a program can have made: that could cover what belongs to the system. `place` is the directory
+   * where `name` leads.
+   */
+  async mount(files: Patient, name: string, wanted: Wanted): Promise<MountedAt | Refused> {
+    const { mode = DIRECTORY_MODE, pages, computed, outside } = wanted
+    const limit = computed || outside ? 0 : pages
+    let place = name
+    const volume = await files.patient(() => {
+      const how = PathHow.IS_ROOTED | PathHow.FOLLOWED
+      const facts = this.own.look(name, { how, wants: FactsText.PATH })
+      if (facts === undefined || typeof facts === "number") return this.core.sure(facts)
+      const { stat, user } = facts
+      if (!stat) return -Errno.NOENT
+      if (stat.type !== FileType.DIR) return -Errno.NOTDIR
+      if (user !== ROOT) return -Errno.ACCES
+      place = facts.text
+      const asSeen: Beside = { acts: ActsAs.Itself, expected: stat }
+      const all = mode | flagsOf(wanted)
+      return orAgain(this.changed(asSeen, (core) => core.tryMount(place, all, limit)))
+    })
+    return volume < 0 ? { path: name, errno: volume } : { place, volume }
+  }
+  /** `isThere` says before each try whether it is done already. */
+  async unmount(files: Patient, row: number, isThere: () => boolean): Promise<Unmounted> {
+    let place: string | undefined
+    const errno = await files.patient(() => {
+      if (!isThere()) return 0
+      const facts = this.own.look(HERE, { from: row, wants: FactsText.PATH })
+      if (facts === undefined || typeof facts === "number") return this.core.sure(facts)
+      place = facts.text
+      const asSeen: Beside = { acts: ActsAs.Itself, from: row, expected: facts.stat }
+      return orAgain(this.changed(asSeen, (core) => core.tryUnmount(HERE)))
+    })
+    return { place, errno }
+  }
+  /** Frees the files of volumes that are gone. When the lock is taken, the next try goes on where this one was. */
+  async free(files: Patient): Promise<void> {
+    await files.patient(() => this.core.needed.sweep() ?? 0)
+  }
+  /** A place where only the computer's own folders are is for no volume. */
+  private changed(beside: Beside, call: Parameters<PageCore["needing"]>[1]): number {
+    const answer = this.core.needing(beside, call)
+    return answer === Answer.NOT_HERE ? -Errno.NOTSUP : answer
+  }
+}

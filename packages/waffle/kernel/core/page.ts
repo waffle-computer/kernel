@@ -213,7 +213,7 @@ export interface Beside extends AskedPath {
   /** The second path of a call that has two. */
   readonly other?: AskedPath | undefined
 }
-const AS_ITSELF: Beside = { acts: ActsAs.Itself }
+export const AS_ITSELF: Beside = { acts: ActsAs.Itself }
 /** Where each of these is, in words from the first one. */
 const Said = {
   ACTS_AS: 0,
@@ -469,7 +469,7 @@ export class PageCore {
     return -Errno.AGAIN
   }
   /** The page's own process, for calls that name one. Otherwise as `sure`: it throws, or it is below 0 for a moment. */
-  get self(): number {
+  private get self(): number {
     const process = this.current() && this.ownProcess()
     return process ?? this.sure(undefined)
   }
@@ -477,8 +477,17 @@ export class PageCore {
    * Asks the disk Worker for what the last call has needed, directly after that. `BLOCK` until it is there, and then the page makes the
    * call again. Otherwise why it can't be.
    */
-  askFor(process: number): number {
+  private askFor(process: number): number {
     return this.asDisk(process, this.instance!.core.askOnce(process))
+  }
+  /** A call that can need the disk and that nothing else can make. `call` answers with a number of `Answer` or an errno. */
+  needing(beside: Beside, call: (core: RustCore) => number): number {
+    // Before it, because the note of what it needs is gone with the next call.
+    const { self } = this
+    if (self < 0) return self
+    this.say(beside)
+    const answer = call(this.needed)
+    return answer === Answer.NEEDS ? this.askFor(self) : answer
   }
   private asDisk(process: number, answer: number): number {
     if (answer !== Answer.NEEDS) return answer
