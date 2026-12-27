@@ -122,23 +122,29 @@ export async function buildSite(
   { isChecked = false, modules }: SiteOptions = {},
 ): Promise<void> {
   if (site === Site.Today) return buildTodaySite(out)
-  const entries = Object.entries(ENTRIES[site]())
   // The core page chooses between builds itself, without a system.
   const getsRust = modules !== undefined && site !== Site.Core
   const define = { ...(isChecked && CHECKED), ...(getsRust && WITH_RUST) }
-  const laterIn = (name: string): readonly string[] | undefined =>
-    name === "page.js" ? LATER[site] : undefined
-  const plugins = getsRust ? COMMON.concat(coreOfSite) : COMMON
-  await Promise.all(
-    entries.map(([name, source]) =>
-      bundle(source, join(out, name), { define, plugins, later: laterIn(name) }),
-    ),
-  )
+  await buildScripts(site, out, { define, plugins: getsRust ? COMMON.concat(coreOfSite) : COMMON })
   await cp(join(PACKAGE, "interrupt/wafflify.wasm"), join(out, "wafflify.wasm"))
   if (site === Site.Core) return copyCore(join(out, MODULES), modules)
   if (!getsRust) return
   await copyCore(join(out, MODULES), modules)
   await mustAskForRust(out)
+}
+/** The page and its Workers, without the Wasm modules beside them. */
+export async function buildScripts(
+  site: Exclude<Site, typeof Site.Today>,
+  out: string,
+  { define = {}, plugins = COMMON }: Partial<Pick<Bundling, "define" | "plugins">> = {},
+): Promise<void> {
+  const laterIn = (name: string): readonly string[] | undefined =>
+    name === "page.js" ? LATER[site] : undefined
+  await Promise.all(
+    Object.entries(ENTRIES[site]()).map(([name, source]) =>
+      bundle(source, join(out, name), { define, plugins, later: laterIn(name) }),
+    ),
+  )
 }
 /** A page that knows nothing of the core in Rust would have the other one, and nobody would notice. */
 export async function mustAskForRust(out: string): Promise<void> {

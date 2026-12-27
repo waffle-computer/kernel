@@ -181,6 +181,7 @@ export { type PageLoader, SharedStore } from "./core-ts/files/src/shared/shared-
 export { nextTurn, sleep } from "./core-ts/files/src/shared/sleep.ts"
 export { Change } from "./core-ts/files/src/shared/witness.ts"
 export {
+  type DirSink,
   Errno as StoreErrno,
   FileType,
   OpenFlag,
@@ -203,12 +204,14 @@ export type { WatchesInRust } from "./core/watches-in-rust.ts"
 export type { EventsInRust } from "./core/events-in-rust.ts"
 export type { QuestionsInRust } from "./core/questions-in-rust.ts"
 export { ActsAs, PathHow } from "./core/shared-numbers.ts"
+export type { Facts as FileDetails } from "./core/facts-in-rust.ts"
+export { FactsText } from "./core/facts.ts"
 export type { AskedPath, Beside as SaidBeside } from "./core/page.ts"
 export { LONGEST_PATH } from "./core/area.ts"
 export { TIME_UNITS } from "./core/long-times.ts"
 export type { PipesInRust } from "./core/pipes-in-rust.ts"
 export type { PipePair } from "./core/host-calls.ts"
-export type { LocksInRust, RangeRequest } from "./core/locks-in-rust.ts"
+export type { RangeRequest } from "./core/locks-in-rust.ts"
 export type { TerminalsInRust } from "./core/terminals-in-rust.ts"
 export { Waiter } from "./core-ts/late/askings.ts"
 export { Proc } from "./core-ts/late/proc.ts"

@@ -28,6 +28,15 @@ async function withTool(
   return { ...reader, root }
 }
 
+test("the page counts a held folder until it closes", async () => {
+  const { filesystem, open } = await start()
+  const before = open()
+  const root = await filesystem.root("/")
+  expect(open()).toBe(before + 1)
+  await root.close()
+  expect(open()).toBe(before)
+})
+
 test("a program that opens a file waits until the page has brought it", async () => {
   const { filesystem, program, root } = await withTool()
   const seen: PendingFile[] = []
