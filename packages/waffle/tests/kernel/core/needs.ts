@@ -14,7 +14,7 @@ import { ending } from "../apps/one-file/programs.ts"
 import { HostCalls } from "../../../kernel/core/host-calls.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
-import { DiskState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { DiskState, WRITE_PAGES } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
@@ -1243,11 +1243,12 @@ const cases: Cases = {
         for (const at of Object.values(WriteAt)) overwrite(f, pages, left, at)
   },
   "a write to pages that are only on the disk is one change when there is room"(f) {
-    const PAGES = 18
     const writes = {
       "a few bytes on two pages": [PAGE_BYTES - FEW_BYTES, 2 * FEW_BYTES],
       "8 KiB from the middle of a page": [FEW_BYTES, 2 * PAGE_BYTES],
       "a long one from the middle of a page": [FEW_BYTES, 16 * PAGE_BYTES],
+      // The last page is missing for the first time. Nothing has displaced the first one.
+      "one page beyond a short step": [FEW_BYTES, WRITE_PAGES * PAGE_BYTES],
     } as const
     for (const [what, [from, bytes]] of Object.entries(writes)) {
       const cold = new Cold(f, { pages: 4096 })
@@ -1260,7 +1261,8 @@ const cases: Cases = {
         cold.serve()
       }
       // From the end to the start, so that no page lies behind the one before it.
-      for (let page = PAGES - 1; page >= 0; page--) {
+      const pages = Math.ceil((from + bytes) / PAGE_BYTES)
+      for (let page = pages - 1; page >= 0; page--) {
         program.list([BUFFER, PAGE_BYTES])
         f.equal("write", program.writeAt(fd, page * PAGE_BYTES), 0)
         cold.near.disk.commit()
