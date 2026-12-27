@@ -233,10 +233,6 @@ const IN_TABLES: Cases = {
     prepare: amongThem,
     call: (p) => childOf(p).pid,
   },
-  "leave a directory that is elsewhere": {
-    prepare: amongThem,
-    call: (p) => p.call("chdir", "/"),
-  },
 }
 /** The tables say by which number locks know the file. */
 const LOCKS: Cases = {
@@ -269,6 +265,12 @@ const LOCKS: Cases = {
 }
 /** What stands for them in the tables goes without anybody who knows the files. */
 const ENDS: Cases = {
+  // Rust tells whoever knows the file after the change, and the row is free only then. `core/told.ts` has every stop in between.
+  "leave a directory that is elsewhere": {
+    isInPieces: true,
+    prepare: amongThem,
+    call: (p) => p.call("chdir", "/"),
+  },
   // Rust empties the descriptor first, and the row of the process says that the rest is still to be done.
   "close a file that is elsewhere": {
     isInPieces: true,
