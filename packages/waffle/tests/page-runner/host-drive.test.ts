@@ -160,10 +160,7 @@ const budgets = {
 }
 /** A case budget for tests whose body outlasts it on purpose. */
 const expiringCase = { ...budgets, case: 80 }
-/**
- * Budgets for a test that ends its case with a mocked clock. A loaded machine can't spend the case's
- * own budget before the body starts, and only that one ends at the mocked time.
- */
+/** Leave room for tests that step the clock inside the body. */
 const patientCase = {
   ...budgets,
   heartbeat: 10_000,
@@ -171,6 +168,8 @@ const patientCase = {
   group: 10_000,
   run: 10_000,
 }
+/** The run expires first, while the driver holds a command open. */
+const expiringRun = { ...patientCase, case: 5_000, run: 2_000 }
 function adapter(
   drive: (host: HostCase) => Promise<unknown>,
   limits: Budgets = budgets,
@@ -592,7 +591,9 @@ test("a late in-flight command cannot dispatch after checked teardown retains it
   fixture(async (root) => {
     const release = Promise.withResolvers<void>(),
       d = new HostDriver()
+    const clock = heldClock()
     const delayedHandle = async () => {
+      clock.step(expiringRun.run)
       await release.promise
       return "root"
     }
@@ -600,8 +601,7 @@ test("a late in-flight command cannot dispatch after checked teardown retains it
       d.handle = delayedHandle
       await host.script("window.effects.push(99)")
       return true
-    })
-    a.budgets = () => ({ ...budgets, run: 300 })
+    }, expiringRun)
     try {
       const result = await runPageSuite(a, () => d, options(root, heldCleanupMs))
       const before = JSON.stringify(result)
@@ -1290,13 +1290,13 @@ for (const when of ["before-dispatch", "after-acceptance"]) {
 test("aborted allocation wait retains its actual command and callback until they join", () =>
   fixture(async (root) => {
     const d = new HostDriver(),
-      release = Promise.withResolvers<void>(),
-      dispatched = Promise.withResolvers<void>()
+      release = Promise.withResolvers<void>()
+    const clock = heldClock()
     const script = d.script.bind(d)
     d.script = async (source) => {
       const answer = await script(source)
       if (!source.includes("h.allocateDatabase(")) return answer
-      dispatched.resolve()
+      clock.step(expiringRun.run)
       await release.promise
       return answer
     }
@@ -1304,12 +1304,11 @@ test("aborted allocation wait retains its actual command and callback until they
       await host.allocateDatabase("host-storage")
       await host.script("window.effects.push(1)")
       return true
-    })
+    }, expiringRun)
     a.policy = { ...a.policy, allocation: ownedDatabase("host-storage") }
-    a.budgets = () => ({ ...budgets, run: 300 })
     try {
       const result = await runPageSuite(a, () => d, options(root, heldCleanupMs))
-      await dispatched.promise
+      expect(d.completionBeforeResponse).toBe(true)
       const saved = JSON.stringify(result)
       expect(result.exit).toBe(2)
       expect(result.cleanup.session.status).toBe("confirmed")
@@ -1366,15 +1365,21 @@ test("late window selection cannot dispatch a retained user script after revocat
 test("several individually bounded operations can exceed the operation budget in total", () =>
   fixture(async (root) => {
     const driver = new HostDriver()
+    const operation = 2_000
+    const limits = { ...patientCase, case: 5_000, operation }
     const a = adapter(async (host) => {
+      const clock = heldClock()
       const started = performance.now()
-      for (let index = 0; index < 12; index++) await host.task("await Promise.resolve();")
-      expect(performance.now() - started).toBeGreaterThan(100)
+      driver.beforeSend = (body) => {
+        if (body.kind === "task-end") clock.step(operation / 2)
+      }
+      for (let index = 0; index < 3; index++) await host.task("await Promise.resolve();")
+      expect(performance.now() - started).toBeGreaterThan(operation)
+      clock.release()
       return true
-    })
-    a.budgets = () => ({ ...budgets, case: 1000, operation: 100 })
+    }, limits)
     const result = await runPageSuite(a, () => driver, options(root))
-    expect(result.exit).toBe(0)
+    expect(result.exit, JSON.stringify(result.results.host)).toBe(0)
     expect(driver.verdicts).toEqual([{ status: "pass", result: true }])
   }))
 test("one overdue operation fails within a still-valid body deadline", () =>
@@ -1580,7 +1585,10 @@ for (const end of ["extended", "decreased", "cancelled", "operation"] as const) 
         return script(source)
       }
       let taskSettled = false
+      const operation = 2_000
+      const limits = end === "operation" ? { ...patientCase, operation } : patientCase
       const a = adapter(async (host) => {
+        const clock = heldClock()
         const task = host.task("await actualPendingTask;")
         void task.then(
           () => {
@@ -1592,9 +1600,12 @@ for (const end of ["extended", "decreased", "cancelled", "operation"] as const) 
         )
         await d.taskEntered.promise
         await host.script("return true;")
-        host.setTimeout(400)
+        host.setTimeout(2 * patientCase.case)
         if (end === "decreased") host.setTimeout(1)
         if (end === "cancelled") controller.abort("TASK_CANCELLED")
+        if (end === "operation") clock.step(operation + 1)
+        if (end === "extended") clock.step(patientCase.case + 1)
+        clock.release()
         if (end !== "extended") return task
         await host.sleep(110)
         expect(taskSettled).toBe(false)
@@ -1602,8 +1613,7 @@ for (const end of ["extended", "decreased", "cancelled", "operation"] as const) 
         held.resolve()
         await task
         return true
-      })
-      if (end === "operation") a.budgets = () => ({ ...budgets, operation: 35 })
+      }, limits)
       try {
         const result = await runPageSuite(a, () => d, {
           ...options(root),
@@ -1627,7 +1637,7 @@ for (const end of ["extended", "decreased", "cancelled", "operation"] as const) 
 }
 
 for (const [limit, remainingBudget] of [
-  ["run", 300],
+  ["run", expiringRun.run],
   ["document", 2000],
   ["heartbeat", 5000],
 ] as const) {
@@ -1636,19 +1646,16 @@ for (const [limit, remainingBudget] of [
     withHostFixture(async (root) => {
       const d = new HostDriver()
       let bounded = false
+      const clock = heldClock()
       const a = adapter(async (host) => {
         host.setTimeout(100_000)
-        expect(host.remainingMs()).toBeLessThanOrEqual(remainingBudget)
-        const now = spyOn(performance, "now").mockReturnValue(performance.now() + 2100)
-        try {
-          expect(() => host.setTimeout(200_000)).toThrow()
-          bounded = true
-        } finally {
-          now.mockRestore()
-        }
+        expect(host.remainingMs()).toBeCloseTo(remainingBudget)
+        clock.step(2100)
+        expect(() => host.setTimeout(200_000)).toThrow()
+        bounded = true
         return true
       })
-      if (limit === "run") a.budgets = () => ({ ...budgets, run: 300 })
+      if (limit === "run") a.budgets = () => expiringRun
       if (limit === "document") a.budgets = () => ({ ...budgets, heartbeat: 5000 })
       if (limit === "heartbeat") a.budgets = () => ({ ...budgets, caseDocument: 5000 })
       await runPageSuite(a, () => d, options(root))
@@ -2538,11 +2545,14 @@ for (const end of ["fulfill", "reject", "pending"] as const) {
     fixture(async (root) => {
       const driver = new HostDriver()
       const held = Promise.withResolvers<void>()
+      const clock = heldClock()
       const edges: string[] = []
       let dispatch: Promise<void> | undefined
       driver.press = async (_key, control) => {
         dispatch = control.dispatch(async () => {
           edges.push("down")
+          clock.step(expiringCase.case + 1)
+          clock.release()
           await held.promise
           edges.push("up")
         })
