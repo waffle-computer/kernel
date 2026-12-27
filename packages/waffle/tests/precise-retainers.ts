@@ -15,6 +15,7 @@ const EDGE_FIELDS = 4
 const ROOT_FIELDS = 3
 /** Offsets inside one entry. */
 const NODE_ID = 0
+const NODE_BYTES = 1
 const NODE_CLASS = 2
 const EDGE_FROM = 0
 const EDGE_TO = 1
@@ -34,6 +35,10 @@ const WEAK_REF_CLASS = "WeakRef"
 const STRUCTURE_CLASS = "Structure"
 /** A program that waits in one of its calls. JSC scans its saved stack like the thread's, and the snapshot doesn't say what it found there. */
 const SUSPENDED_CLASS = "PinballCompletion"
+
+const BYTES_CLASS = "Uint8Array"
+/** What one counts besides its bytes. */
+const BYTES_CELL = 48
 
 interface GcDebuggingSnapshot {
   readonly version: number
@@ -135,6 +140,21 @@ export async function holderAmong(
     if (holder !== undefined) return holder
   }
   return undefined
+}
+
+/**
+ * How many `Uint8Array`s of this length there are after a collection, whoever holds them. With a length that nothing else in the
+ * process uses, that counts the arrays of one test, and their copies too, which it has no reference to. One whose `buffer` was
+ * asked for, or that has a `subarray`, no longer says its length and is left out.
+ */
+export function arraysOf(length: number): number {
+  const { nodes, nodeClassNames } = checkedSnapshot(generateHeapSnapshotForDebugging())
+  let count = 0
+  for (let i = 0; i < nodes.length; i += NODE_FIELDS) {
+    if (nodes[i + NODE_BYTES] !== BYTES_CELL + length) continue
+    if (nodeClassNames[nodes[i + NODE_CLASS]!] === BYTES_CLASS) count++
+  }
+  return count
 }
 
 /** `snapshot`, refused unless its format is the one this parser reads. */
