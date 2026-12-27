@@ -310,6 +310,9 @@ fn reply_of(came: Here<u32>) -> Reply {
 pub fn moved(reply: Reply) -> Moved {
     let (bytes, end) = match reply.result() {
         Ok(bytes) => (bytes, Some(Ok(()))),
+        // A file replaced the datagram socket after the type check. Nothing moved, so start
+        // the original read or write anew, just as when the type check itself found a file.
+        Err(StopOf::Refused(RefusalOf::Errno(failure))) if failure.is(Errno::ENOTSOCK) => (0, None),
         Err(StopOf::Refused(RefusalOf::Errno(failure))) => (0, Some(Err(failure))),
         Err(_) => (0, None),
     };

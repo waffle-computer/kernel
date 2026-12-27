@@ -38,6 +38,7 @@ import {
   dupTo,
   fillAt,
   fstat,
+  netWith,
   openAs,
   read,
   readAt,
@@ -49,7 +50,7 @@ import {
   unlink,
   write,
 } from "./programs.ts"
-import { RESULT, SOCKET_IMPORTS } from "./socket-steps.ts"
+import { inet, RESULT, SOCKET_IMPORTS } from "./socket-steps.ts"
 import { secondThread } from "./talker.ts"
 import { tallies } from "./version.ts"
 import "./with-terminals.ts"
@@ -284,6 +285,7 @@ function pairWithBytes(program: Program): number {
   return own
 }
 
+const DATAGRAMS = "a datagram socket"
 /** What a descriptor stands for first. Each makes it, with `SHORT` bytes to read, and answers its number. */
 const firsts: Readonly<Record<string, (program: Program, isRead: boolean) => number>> = {
   "a pipe": (program, isRead) => {
@@ -292,6 +294,16 @@ const firsts: Readonly<Record<string, (program: Program, isRead: boolean) => num
     const [from, to] = [view.getUint32(OUT, true), view.getUint32(OUT + WORD, true)]
     program.write(to)
     return isRead ? from : to
+  },
+  [DATAGRAMS]: (program) => {
+    const address = inet(5000)
+    const errno = program.net("socket", Domain.INET4, SocketType.DGRAM, 0, RESULT)
+    if (errno !== 0) throw new Error(`socket: errno ${errno}`)
+    const fd = program.view.getUint32(RESULT, true)
+    for (const name of ["bind", "connect"] as const)
+      if (netWith(program.h, name, fd, address) !== 0) throw new Error(name)
+    if (program.write(fd) !== 0) throw new Error("no datagram")
+    return fd
   },
   "a connection": pairWithBytes,
   "a terminal": (program, isRead) => {
@@ -384,7 +396,8 @@ function useWhileReplaced(
     image.giveTo(h.world)
     const wrong = uses[use]!(newProgram(), own, theirs)
     if (wrong !== undefined) bad.push(`${name}, at step ${step}: ${wrong}`)
-    if (isMissed()) bad.push(`${name}, at step ${step}: it goes on to TypeScript`)
+    // A change of kind still hands a datagram call back before it moves any bytes.
+    if (first !== DATAGRAMS && isMissed()) bad.push(`${name}, at step ${step}: it goes on to TypeScript`)
   })
 }
 
