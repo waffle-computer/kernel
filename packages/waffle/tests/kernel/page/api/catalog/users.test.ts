@@ -1,9 +1,11 @@
 /** Who still runs a program, when that changes between two looks at the tables. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { type UserTables, Users } from "../../../../../kernel/page/api/catalog/users.ts"
-import { P, ProcState, ROOT_INO } from "../../../core.ts"
+import { P, ProcState } from "../../../core.ts"
+import { chooseForFile } from "../../../scene.ts"
 import { afterNextLook, changeNames, endWorlds, settle, World } from "./world.ts"
 
+await chooseForFile(afterAll)
 afterEach(endWorlds)
 
 const PATH = "/bin/tool"
@@ -49,14 +51,11 @@ interface Seen {
 }
 /** `/bin/sh` is a link to the program that runs scripts. */
 async function linkedShell() {
-  const { runtime, files } = new World()
+  const { runtime, files, beside } = new World()
   const { filesystem } = runtime
   for (const path of [PATH, "/usr/bin/shell", "/usr/bin/reader"])
     await filesystem.writeFile(path, "")
-  await files.patient(() => {
-    files.actFor(0, 0)
-    return files.symlink("/usr/bin/shell", ROOT_INO, "/bin/sh")
-  })
+  beside.root.symlink("/usr/bin/shell", "/bin/sh")
   const seen: Seen = { state: ProcState.Free, path: "", args: "" }
   const users = new Users({
     kernel: {
