@@ -25,6 +25,7 @@ import {
   layoutOf,
   LoadField,
   LoadState,
+  ON_DISK,
   PAGE_WORDS,
   PageField,
   PageState,
@@ -163,10 +164,12 @@ function forgetTails({ store, at }: Tables): void {
 /** What a disk Worker may leave in the tables in one way or another. */
 export function clearSaved(tables: Tables): void {
   const { store, at } = tables
-  // TypeScript notes of a directory that is gone that its pages are cut off, and a directory has none.
+  // Nothing that was cut off can come back to a free row, or to a file that was never saved. What the word says there is left from
+  // the file before: TypeScript clears it when a name leaves memory, and notes it for a directory that is gone.
   for (let row = 1; row < at.inodes; row++) {
     const inode = at.inode + row * InodeField.WORDS
-    if (store[inode + InodeField.MODE] === 0) store[inode + InodeField.CUT] = 0
+    const isSaved = (store[inode + InodeField.FILE]! & ON_DISK) !== 0
+    if (store[inode + InodeField.MODE] === 0 || !isSaved) store[inode + InodeField.CUT] = 0
   }
   // Rust has read a part when it waits for the rest.
   forgetUses(store, at)
