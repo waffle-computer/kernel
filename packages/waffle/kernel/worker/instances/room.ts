@@ -169,7 +169,6 @@ export class Room {
   /** All Workers have one amount of memory together. So many pages are `leaving` it when `p` becomes `program`. */
   private refusalElsewhere(p: Task, program: Program, leaving = this.leavingWith(p)): unknown {
     const { budget, instances } = this
-    const { image } = p
     const { first, tables } = program
     const back = this.promises.leaving(p)
     const leaves = leaving + back.counted

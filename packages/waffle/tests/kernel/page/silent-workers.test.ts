@@ -2,7 +2,7 @@
 import { afterAll, afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test"
 import { CORE_FILE } from "../../../kernel/core/source.ts"
 import type { DiskSetup } from "../../../kernel/page/disk-messages.ts"
-import { CountedMemory } from "../../../kernel/page/counted-memory.ts"
+import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
 import { Saving } from "../../../kernel/page/own/files/saving.ts"
 import { STORE_OWNER } from "../../../kernel/page/disk-sleep.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"

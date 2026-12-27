@@ -23,6 +23,7 @@ enum Kept {
   PAGES = 1,
   WORDS = 2,
 }
+const NOTHING_KEPT = 0
 const keptBy = (worker: number, word: Kept): number => Word.WORKERS + worker * Kept.WORDS + word
 
 /** For a page without a limit. */
@@ -78,8 +79,8 @@ export class SharedAllowance {
   }
   /** For the page, once `worker` is gone. */
   lose(worker: number): void {
-    Atomics.store(this.words, keptBy(worker, Kept.PAGES), 0)
-    this.giveBack(Atomics.exchange(this.words, keptBy(worker, Kept.MOST), 0))
+    Atomics.store(this.words, keptBy(worker, Kept.PAGES), NOTHING_KEPT)
+    this.giveBack(Atomics.exchange(this.words, keptBy(worker, Kept.MOST), NOTHING_KEPT))
   }
   /** How much larger all shared memories get when all that is kept is used. */
   get kept(): number {

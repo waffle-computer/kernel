@@ -184,7 +184,7 @@ export class SharedImages {
       .filter((known) => suits(known, program) && known.most >= pages)
       .filter(({ number }) => number === leaving.number || this.kernel.isFreeMemory(number))
       .map(({ memory }) => pagesIn(memory))
-      .sort((one, other) => other - one)
+      .toSorted((one, other) => other - one)
   }
   /**
    * The memory of the process `home`, which gets one if it has none. `program` begins with `pages` there. When the browser or the
@@ -222,7 +222,7 @@ export class SharedImages {
     const isUseful = (known: SharedMemory): boolean => suits(known, program) && known.most >= most
     const all = Array.from(this.memories.values())
       .filter((known) => isUseful(known) && kernel.isFreeMemory(known.number))
-      .sort((one, other) => pagesIn(other.memory) - pagesIn(one.memory))
+      .toSorted((one, other) => pagesIn(other.memory) - pagesIn(one.memory))
     if (all.length === 0) return undefined
     const large = all.filter(({ memory }) => pagesIn(memory) >= pages)
     const useful = bitsOf(large.length > 0 ? large : all.slice(0, 1))

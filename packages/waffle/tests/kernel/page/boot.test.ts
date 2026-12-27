@@ -4,7 +4,7 @@ import { Head, HOME, kernelLayout, PAGE, ROOT_INO, SharedStore } from "../core.t
 import { makeBell } from "../../../kernel/lane/layout.ts"
 import { makeAdapted } from "../../../kernel/late/adapted.ts"
 import { makeVouched } from "../../../kernel/late/vouched.ts"
-import { CountedMemory } from "../../../kernel/page/counted-memory.ts"
+import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import { makeAllowance } from "../../../kernel/worker/instances/shared-allowance.ts"
 import { bytes, declareSharedMemoryPlatform } from "../../../memory/platform.ts"

@@ -1,6 +1,6 @@
 /**
  * Programs with threads that begin with 1 GiB and may have 3.75, and what they do above 2 GiB. None grows to more than 3: all shared
- * memories of a page may have 4 GiB together, they stay when their programs end, and two of these programs run at once.
+ * memories of a system may have 4 GiB together, they stay when their programs end, and two of these programs run at once.
  */
 import { type Case, lines } from "../case.ts"
 

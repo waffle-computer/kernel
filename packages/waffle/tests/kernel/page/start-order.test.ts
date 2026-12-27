@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, type Mock, spyOn, te
 import { type CoreModules, RustCore } from "../../../kernel/core/core.ts"
 import { PageInRust } from "../../../kernel/core/page-in-rust.ts"
 import { type CoreSource, wordsOf } from "../../../kernel/core/source.ts"
-import { CountedMemory } from "../../../kernel/page/counted-memory.ts"
+import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import { bytes, declareSharedMemoryPlatform } from "../../../memory/platform.ts"
 import { SharedMemoryAdmissionError, SharedMemoryLedger } from "../../../memory/reservations.ts"

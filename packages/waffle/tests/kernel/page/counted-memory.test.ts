@@ -1,7 +1,7 @@
 /** The new kernel's shared memory in the page's ledger. */
 import { expect, test } from "bun:test"
-import { CountedMemory } from "../../../kernel/page/counted-memory.ts"
-import { PageAllowance } from "../../../kernel/page/page-allowance.ts"
+import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
+import { PageAllowance } from "../../../kernel/page/memory/page-allowance.ts"
 import {
   makeAllowance,
   SharedAllowance,

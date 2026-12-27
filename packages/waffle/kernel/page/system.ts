@@ -42,8 +42,8 @@ import { ForkFiles } from "./fork-files.ts"
 import type { MakeWorker } from "./first-workers.ts"
 import { type Sources, sourcesOf } from "./sources.ts"
 import { CompiledFiles } from "./compiled-files.ts"
-import type { CountedMemory } from "./counted-memory.ts"
-import { PageAllowance } from "./page-allowance.ts"
+import type { CountedMemory } from "./memory/counted-memory.ts"
+import { PageAllowance } from "./memory/page-allowance.ts"
 import type { Lanes } from "./lanes.ts"
 import {
   Busy,
