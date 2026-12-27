@@ -1,7 +1,8 @@
 /**
  * A descriptor that `O_PATH` opened on a link itself. Its name in `/proc` leads to that link and no further, also when the link is one
- * of `/proc` and leads to an open file, such as a pipe. The answers are those of Linux. In a process of its own:
- * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/proc-links.ts [CASE...]`.
+ * of `/proc` and leads to an open file, such as a pipe. The answers are those of Linux, with two exceptions. Linux lets the owner of any
+ * file of `/proc` set its times, and here that goes only for links. And it remembers which mode the link of a closed descriptor had.
+ * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/proc-links.ts [CASE...]`.
  */
 import { still } from "./still-clock.ts"
 import {
@@ -214,8 +215,48 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal("that it is now", setTimes(h, nameOf(link), BOTH_NOW), now)
     }
     f.equal("of a file", chmod(h, "/proc/self/status", 0o600), Errno.PERM)
-    f.equal("its times", setTimes(h, "/proc/self/status"), Errno.PERM)
+    f.equal(
+      "its times, which Linux lets its owner set",
+      setTimes(h, "/proc/self/status"),
+      Errno.PERM,
+    )
     f.equal("the pipe", program.fstat(reads), 0)
+    isAllInRust(f, h)
+    f.isWhole(h)
+  },
+  "root owns `/proc/self`, and nobody else gives it a time of their choice"(f) {
+    const all = new Links(f)
+    const { h } = all
+    const name = nameOf(all.on("/proc/self"))
+    for (const [uid, given] of [
+      [USER, Errno.PERM],
+      [0, 0],
+    ] as const) {
+      all.become(uid, GROUP)
+      f.equal(`${uid}: its times`, setTimes(h, "/proc/self", undefined, NO_FOLLOW), given)
+      f.equal(`${uid}: by its descriptor`, setTimes(h, name), given)
+      f.equal(`${uid}: that it is now`, setTimes(h, "/proc/self", BOTH_NOW, NO_FOLLOW), 0)
+      f.equal(`${uid}: by its descriptor`, setTimes(h, name, BOTH_NOW), 0)
+    }
+    isAllInRust(f, h)
+    f.isWhole(h)
+  },
+  "not even root runs a link whose mode lets nobody run it"(f) {
+    const all = new Links(f)
+    const { h, reads } = all
+    const nameOnly = nameOf(all.on("/l1"))
+    all.become(0, GROUP)
+    for (const [path, run] of [
+      [nameOnly, Errno.ACCES],
+      [nameOf(reads), 0],
+      ["/proc/self", 0],
+      ["/proc/self/fd", 0],
+      ["/proc/self/status", Errno.ACCES],
+    ] as const) {
+      f.equal(`run ${path}`, access(h, path, May.RUN, NO_FOLLOW), run)
+      f.equal(`run and read ${path}`, access(h, path, May.RUN | May.READ, NO_FOLLOW), run)
+      f.equal(`read and write ${path}`, access(h, path, May.READ | May.WRITE, NO_FOLLOW), 0)
+    }
     isAllInRust(f, h)
     f.isWhole(h)
   },

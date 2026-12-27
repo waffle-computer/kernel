@@ -95,6 +95,7 @@ interface Answers {
   readonly threads: ReadonlySet<string>
   /** Those of the processes that have the user of whoever asks, and another group. */
   readonly inOtherGroups: ReadonlySet<string>
+  readonly isByRoot: boolean
 }
 /** How `readdir` counts `..`. What comes later has a higher number. */
 const DOTS = 2
@@ -180,9 +181,10 @@ function namesIn(answer: string): string[] {
   })
 }
 /** Whether a path is that of a link to an open file. */
-const IS_OPEN_FILE = /\/fd\/\d+$|\/std\w+$/
+const IS_OPEN_FILE = /\/fd\/+(?:\.\/+)*\d+$|\/std\w+$/
 /** Whether a path is that of a link to a file, a program or a directory. */
-const LEADS_ON = /\/fd\/\d+$|\/dev\/(?:fd|std\w+)$|\/(?:exe|cwd|root|self)$/
+const LEADS_ON = /\/fd\/+(?:\.\/+)*\d+$|\/dev\/+(?:fd|std\w+)$|\/(?:exe|cwd|root|self)$/
+const BOTH_NOW: number = SetTime.ATIME_NOW | SetTime.MTIME_NOW
 const SETS_TIMES: ReadonlySet<Name> = new Set<Name>([
   "path_filestat_set_times",
   "fd_filestat_set_times",
@@ -284,10 +286,11 @@ const REPAIRED: Readonly<Record<string, (attempt: Attempt, answers: Answers) => 
     name === "path_filestat_set_mode" &&
     (args[3] === 0 || IS_OPEN_FILE.test(paths[0]!)) &&
     errnoOf(got) === FileErrno.NOTSUP,
-  // Nothing keeps them, as on Linux. TypeScript says that nobody can change anything in `/proc`.
-  "the times of a link itself": ({ name, paths = [], args }, { got, want }) =>
+  // Its owner hears no error, as on Linux. That of `/proc/self` is root. TypeScript says that nobody can change anything in `/proc`.
+  "the times of a link itself": ({ name, paths = [], args }, { got, want, isByRoot }) =>
     name === "path_filestat_set_times" &&
     LEADS_ON.test(paths[0]!) &&
+    (isByRoot || args.at(-1) === BOTH_NOW || !paths[0]!.endsWith("/self")) &&
     (args[1] === 0 || IS_OPEN_FILE.test(paths[0]!)) &&
     [0, Errno.ACCES].includes(errnoOf(got)) &&
     errnoOf(want) === Errno.PERM,
@@ -300,7 +303,7 @@ const REPAIRED: Readonly<Record<string, (attempt: Attempt, answers: Answers) => 
   // Whoever may write a file can only give it the time that it is.
   "a time that somebody else gives": ({ name, args }, { got, want }) =>
     name === "path_filestat_set_times" &&
-    args.at(-1) !== (SetTime.ATIME_NOW | SetTime.MTIME_NOW) &&
+    args.at(-1) !== BOTH_NOW &&
     errnoOf(got) === Errno.PERM &&
     errnoOf(want) === Errno.ACCES,
   // Linux doesn't even look for the file then.
@@ -543,7 +546,9 @@ class Names extends Scene {
   }
   private isRight(got: string, want: string, attempt: Attempt): boolean {
     if (got === want) return true
-    const answers = { got, want, threads: this.threads, inOtherGroups: this.inOtherGroups }
+    const { inOtherGroups, threads } = this
+    const isByRoot = this.h.world.kernel.proc(this.h.task.slot, P.Uid) === 0
+    const answers = { got, want, threads, inOtherGroups, isByRoot }
     if (Object.values(REPAIRED).some((is) => is(attempt, answers))) repaired++
     else wrong.push(`${show(attempt)} for ${this.h.task.pid}:\n  ${got}\n  instead of\n  ${want}`)
     return false

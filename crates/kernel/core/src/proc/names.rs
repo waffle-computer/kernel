@@ -94,45 +94,52 @@ pub fn kind(file: ProcId) -> Option<FileType> {
     Subject::of(file).and_then(|subject| shapes::mode_of(subject.entry()).kind())
 }
 
-/// Whether this user has all of `want`, which is of the bits in `layout::may`. Root has everything. A group counts for nothing here.
+/// Whether this user has all of `want`, which is of the bits in `layout::may`. A group counts for nothing here. Root has everything, but
+/// as anywhere else it runs only what its mode lets somebody run. Here that is every directory, no file with a text, and most links.
 #[inline(never)]
 pub fn may(quiet: Quiet, uid: Uid, file: ProcId, want: i32) -> bool {
-    if uid == Uid::ROOT {
+    const ANY_RUN: u32 = 0o111;
+    let is_root = uid == Uid::ROOT;
+    if is_root && want & may::SEARCH == 0 {
         return true;
     }
     let Some(subject) = Subject::of(file) else {
         return false;
     };
     let home = subject.home(quiet);
+    let mode = mode_of(subject, home).bits();
+    if is_root {
+        return mode & ANY_RUN != 0;
+    }
     let is_owner = home.is_some_and(|home| home.row().uid().is(uid));
-    allowed(mode_of(subject, home).bits(), is_owner) & want == want
+    allowed(mode, is_owner) & want == want
 }
 #[inline(always)]
 fn allowed(bits: u32, is_owner: bool) -> i32 {
     const OWNER: u32 = 6;
     (if is_owner { bits >> OWNER } else { bits }) as i32
 }
-/// `access`, with bits as `layout::may` has them. Not even root can run a file that is here. For a link its mode says that.
+/// `access`, with bits as `layout::may` has them.
 #[inline(always)]
 pub fn may_use(quiet: Quiet, uid: Uid, file: ProcId, wanted: i32) -> Result<(), Errno> {
     const ANY: i32 = may::READ | may::WRITE | may::SEARCH;
-    let has_text = !matches!(kind(file), Some(FileType::Dir | FileType::Link));
-    let runs = wanted & may::SEARCH != 0 && has_text;
-    if runs || !may(quiet, uid, file, wanted & ANY) {
-        return Err(Errno::EACCES);
+    if may(quiet, uid, file, wanted & ANY) {
+        Ok(())
+    } else {
+        Err(Errno::EACCES)
     }
-    Ok(())
 }
-/// `utimensat`. Of all files here only a link takes other times. They are computed, so it keeps none, but its owner hears no error.
-/// Whoever may write it can give it the present time, as with any other file.
+/// `utimensat`. All files here are computed, so none keeps other times. For a link its owner hears no error, as on Linux, and whoever
+/// may write it can give it the present time. Linux lets the owner of any other file set them too, such as those of `status`. Here
+/// that is EPERM.
 #[inline(always)]
 pub fn may_give_times(quiet: Quiet, uid: Uid, file: ProcId, are_now: bool) -> Result<(), Errno> {
     if !is_link(file) {
         return Err(Errno::EPERM);
     }
     let home = Subject::of(file).and_then(|subject| subject.home(quiet));
-    // As `stat` tells it, the link of nobody belongs to whoever looks.
-    let is_owner = home.is_none_or(|home| home.row().uid().is(uid));
+    // Root owns `/proc/self`. Nobody knows here whose the link of a process was that is gone.
+    let is_owner = home.is_some_and(|home| home.row().uid().is(uid));
     if uid == Uid::ROOT || is_owner {
         return Ok(());
     }
