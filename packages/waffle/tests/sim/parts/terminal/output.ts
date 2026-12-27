@@ -8,6 +8,7 @@ import { bytesIn, callsOf, NEW_LINE, NOBODYS, runsIn, shownAs } from "./letters.
 import { Key, Saw, type TerminalPlan } from "./plan.ts"
 import {
   HIDDEN_WHEN_SHUT,
+  MORE_ROOM,
   MUTED,
   STOP_LEFT_OUT,
   TerminalMoment,
@@ -203,9 +204,11 @@ export class Output {
     const { isShown, isInterrupted } = view
     const length = change.by(Saw.OUT)
     // The page may have taken something while the terminal looked at them.
-    const echoes = [this.tailBefore, this.tail].map((tail) => this.echoOf(keys, isShown, tail))
-    const whole = echoes.find((echo) => echo.length === length)
-    const echo = whole ?? echoes[0]!
+    const first = this.echoOf(keys, isShown, this.tailBefore)
+    const last = this.echoOf(keys, isShown, this.tail)
+    const whole = [first, last].find((echo) => echo.length === length)
+    // When some of it is taken back, it can't have been more than there is room for now.
+    const echo = whole ?? last
     if (!whole && !(isInterrupted && length < echo.length))
       return { property: ECHO, cause: "the terminal does not show what was typed" }
     // For want of room it goes on before that key counts.
@@ -216,6 +219,7 @@ export class Output {
     const isLeftOut =
       isInterrupted && !this.isStoppedAfter(change) && this.mayLeaveStopOut(keys, isShown)
     if (isLeftOut) this.rules.sometimes(STOP_LEFT_OUT)
+    if (echo.length > first.length) this.rules.sometimes(MORE_ROOM)
     const flow = goesOn || isLeftOut ? RUNNING : echo.flow
     if (this.isStoppedAfter(change) !== (flow.stopsAt !== undefined))
       return { property: STOPS, cause: "another key than planned stops the output or starts it" }

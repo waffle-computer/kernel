@@ -1,6 +1,6 @@
 /** A page can be busy for seconds, and hears then what the browser has decided long ago. Nobody else may have to wait for it. */
 import { afterEach, expect, test } from "bun:test"
-import { LOCK, PlayedSite, type PlayedTab, quiet, until } from "./played-site.ts"
+import { IMPATIENT, LOCK, PlayedSite, type PlayedTab, quiet, until } from "./played-site.ts"
 
 const sites: PlayedSite[] = []
 function site(): PlayedSite {
@@ -88,7 +88,7 @@ test("a tab that goes on with the next leader has left the line behind the last 
   a!.isBusy()
   // The browser takes the volume from the disk Worker, and not yet the other lock.
   await all.locks.request(LOCK, { steal: true }, () => undefined)
-  const c = all.open("c")
+  const c = all.open("c", IMPATIENT)
   await b!.follows(c)
   await b!.standsInLine()
   await a!.isFree("locks")

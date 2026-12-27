@@ -18,7 +18,8 @@
  * word. So passes also collect from where the loop runs immediates and where it runs messages. An
  * object that is really held stays, wherever the collection starts. With fewer places, only a
  * collection of Bun's own found some programs, which comes every second, or every 30 seconds once
- * the heap has stopped growing.
+ * the heap has stopped growing. Even so an object can stay that nobody holds: `holderAmong` in
+ * `precise-retainers.ts` tells it from a leak.
  *
  * JSC's optimizing compilers hold what they compile against: a plan keeps the values of the
  * frame it will enter, such as `this`, and the closures it inlined, from when it is queued until
@@ -45,15 +46,6 @@ export async function collectGarbage(
     // End the turn after `settled()` (which may call `WeakRef.deref()`) before the next GC.
     await Bun.sleep(0)
   }
-}
-
-/**
- * For the message of a test that failed: one more collection from an immediate. If it frees what
- * `collectGarbage` didn't, a word on the stack had hidden that, and nothing held it.
- */
-export async function collectInImmediate(): Promise<void> {
-  await inImmediate(() => collectOnce(0))
-  await Bun.sleep(5)
 }
 
 function collectOnce(pass: number): void {

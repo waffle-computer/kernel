@@ -7,6 +7,7 @@ import { dirname, join } from "node:path"
 import {
   type Computer,
   computer,
+  For,
   isSame,
   type Seen,
   Type,
@@ -14,6 +15,7 @@ import {
 } from "../../../../../../kernel/node/folder/computer.ts"
 import type { Entry, Walk } from "../../../../../../kernel/node/folder/walk.ts"
 import type { PageCase } from "../../case.ts"
+import { randomFrom } from "./random.ts"
 import { Swapper } from "./swapper.ts"
 import { inTree, INSIDE, type Tree, Walked } from "./tree.ts"
 
@@ -27,14 +29,6 @@ const MOST_NAMES = 6
 const ENOUGH = 200
 const NAMES = ["a", "b", "c", "a", "b", "c", "file", "..", "..", ".", "aside", "moved", "crate"]
 
-/** Repeats itself, so that a failure can be looked at again as far as the other process allows. */
-function randomFrom(seed: number): () => number {
-  let state = seed
-  return () => {
-    state = Math.imul(state ^ (state >>> 15), 0x2c1b3c6d) + 0x9e3779b9
-    return ((state ^ (state >>> 13)) >>> 0) / 0x1_0000_0000
-  }
-}
 /** Everything around the folder. None of it ever gets into it, and all of it stays, so no inode number is used again. */
 function around(tree: Tree): readonly Seen[] {
   const files = fs.readdirSync(tree.outside, { recursive: true, encoding: "utf8" })
@@ -61,7 +55,7 @@ class Findings {
   }
   private textIn({ file, seen }: Entry, calls: Computer): string {
     if (typeOf(seen) !== Type.FILE) return INSIDE
-    const data = calls.openData(file)
+    const data = calls.openData(file, For.READING)
     try {
       return fs.readFileSync(data, "utf8")
     } finally {

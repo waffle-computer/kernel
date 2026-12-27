@@ -3,11 +3,21 @@
  * one shows the leader's terminals over the same channel. Nothing said here decides who leads.
  */
 import { BroadcastChannelConstructor } from "../../proc/intrinsics/channels.ts"
+import type { Lost } from "./news.ts"
 
-const Kind = { WHO: "who", LEADING: "leading", RUN: "run", RESULT: "result" } as const
+const Kind = {
+  WHO: "who",
+  LEADING: "leading",
+  LOST: "lost",
+  RUN: "run",
+  RESULT: "result",
+} as const
 type Message =
   | { readonly kind: typeof Kind.WHO }
-  | { readonly kind: typeof Kind.LEADING; readonly tab: string }
+  /** `lost`: what the leader's volume has lost. Its app can only tell the person who looks at that tab. */
+  | { readonly kind: typeof Kind.LEADING; readonly tab: string; readonly lost?: Lost | undefined }
+  /** Just found, by a tab that may not lead yet, or no longer. */
+  | { readonly kind: typeof Kind.LOST; readonly lost: Lost }
   | { readonly kind: typeof Kind.RUN; readonly id: string; readonly script: string }
   | {
       readonly kind: typeof Kind.RESULT
@@ -27,10 +37,16 @@ export class View {
   /** The tab that last said it leads. */
   leader: string | undefined
   private readonly tellLeader = new Set<() => void>()
+  /** What is missing in the volume that this tab has mounted. */
+  private lost: Lost | undefined
+  /** What `onLost` was called with last. Whoever leads next finds the same. */
+  private told: Lost | undefined
 
   constructor(
     volume: string,
     private readonly tab: string,
+    /** Hears of each loss once, whichever tab has found it. */
+    private readonly onLost: (lost: Lost) => void,
   ) {
     this.channel = new BroadcastChannelConstructor(`view:${volume}`)
     this.channel.onmessage = ({ data }: MessageEvent<Message>) => this.receive(data)
@@ -44,9 +60,11 @@ export class View {
     if (message.kind === Kind.LEADING) {
       if (this.leader !== message.tab) this.giveUpWaiting()
       this.follow(message.tab)
-    } else if (message.kind === Kind.RESULT) this.settle(message.id, message.value, message.error)
+      this.tellLost(message.lost)
+    } else if (message.kind === Kind.LOST) this.tellLost(message.lost)
+    else if (message.kind === Kind.RESULT) this.settle(message.id, message.value, message.error)
     else if (!this.runs) return
-    else if (message.kind === Kind.WHO) this.post({ kind: Kind.LEADING, tab: this.tab })
+    else if (message.kind === Kind.WHO) this.sayLeading()
     else void this.answer(message.id, message.script, this.runs)
   }
   private async answer(
@@ -87,7 +105,27 @@ export class View {
     }
     this.follow(this.tab)
     this.giveUpWaiting()
-    this.post({ kind: Kind.LEADING, tab: this.tab })
+    this.sayLeading()
+  }
+  /**
+   * What is missing in the volume that this tab has mounted. The others hear of it at once, because the next tab that leads may not find
+   * it any more: a save writes the place again that the device didn't give. It may be the last save of a tab that is hidden and leads no
+   * longer. Those that come later hear it when they ask who leads, if it is still this tab.
+   */
+  hasFound(lost: Lost | undefined): void {
+    this.lost = lost
+    if (!lost) return
+    this.tellLost(lost)
+    this.post({ kind: Kind.LOST, lost })
+  }
+  private sayLeading(): void {
+    this.post({ kind: Kind.LEADING, tab: this.tab, lost: this.lost })
+  }
+  private tellLost(lost: Lost | undefined): void {
+    const { told } = this
+    if (!lost || (lost.since === told?.since && lost.isInDoubt === told.isInDoubt)) return
+    this.told = lost
+    this.onLost(lost)
   }
   private follow(leader: string): void {
     this.leader = leader
