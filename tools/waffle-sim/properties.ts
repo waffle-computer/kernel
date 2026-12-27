@@ -18,7 +18,7 @@ export interface Violation {
   readonly detail: string
 }
 
-/** What a trace says of a failure has to be the same when it is replayed. The report has all of it. */
+/** What the trace of several threads says of a failure has to be the same when it is replayed. The report has all of it. */
 export const forTrace = (violation: Violation | undefined): Violation | undefined =>
   violation && { ...violation, detail: withoutStack(violation.detail) }
 

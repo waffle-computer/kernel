@@ -5,7 +5,7 @@
 //! What a call has moved stays so. So when a step fails, a call that has moved something ends with that. When a step is not for
 //! this module, the import that was there before goes on behind what is moved already.
 use crate::messages;
-use crate::program::{Pieces, Span};
+use crate::program::{Pieces, Shown, Span};
 use crate::saves::errno_of_saving;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tried, Tries};
@@ -19,6 +19,7 @@ mod kernel {
     #[link(wasm_import_module = "kernel")]
     unsafe extern "C" {
         pub safe fn read(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply;
+        pub safe fn finish_read(caller: u32, fd: i32, tail: u32, bytes: u32, how: u32) -> Answer;
         pub safe fn read_nothing(caller: u32, fd: i32, is_list: bool, how: u32) -> Reply;
         pub safe fn write_nothing(
             caller: u32,
@@ -59,12 +60,26 @@ const COUNT_BYTES: u32 = size_of::<u64>() as u32;
 pub const READ_AT_ONCE: u32 = area::STAGE_BYTES;
 /// The same for a write. A longer one goes out in parts when a pipe has too little room, even if it fits onto the stage.
 pub const WRITE_AT_ONCE: u32 = limits::PIPE_BUF as u32;
+/// Whether a read may copy its bytes straight from their pipe, see `take_shown`. Behind a lane it may not: the scripts of the program
+/// have the window, and can look into it whenever they like.
+const COPIES_IN_PLACE: bool = !cfg!(feature = "lane");
 
 /// The tries of a call that moves bytes. `is_long` says that it can take several steps.
 #[inline(always)]
 pub fn tries_for(is_long: bool) -> Tries {
     let length = if is_long { step::MORE } else { step::WHOLE };
     Tries::new(Handled::Restarts).saying(length)
+}
+/// The same for a read. When it has room for more than the stage holds, the kernel may show where the bytes are.
+#[inline(always)]
+pub fn tries_to_read(pieces: &Pieces, total: u32) -> Tries {
+    let is_long = total > READ_AT_ONCE;
+    let tries = tries_for(is_long);
+    if COPIES_IN_PLACE && is_long && pieces.are_long(total) {
+        tries.saying(step::IN_PLACE)
+    } else {
+        tries
+    }
 }
 /// How a call ended, and how many bytes it has moved by then. Without an end the import that was there before goes on with it.
 pub struct Moved {
@@ -200,10 +215,11 @@ pub extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
     if total == 0 {
         return read_nothing(fd, pieces, count, out);
     }
-    let mut tries = tries_for(total > READ_AT_ONCE).behind(again::done_before().unwrap_or(0));
+    let mut tries = tries_to_read(&list, total).behind(again::done_before().unwrap_or(0));
     let mut taken: Option<Taken> = None;
     let moved = read_pieces(
         &mut tries,
+        Some(fd),
         list,
         total,
         EndsWith::Less,
@@ -335,6 +351,7 @@ pub extern "C" fn fd_pread(fd: i32, pieces: u32, count: u32, position: i64, out:
     let from = position as f64;
     let moved = read_pieces(
         &mut tries,
+        None,
         list,
         total,
         EndsWith::Less,
@@ -365,10 +382,12 @@ pub enum EndsWith {
     /// A step has brought nothing.
     Nothing,
 }
-/// `read` makes a step of the call: it hears how much is done, how much is still wanted, and what the try says about itself.
+/// `read` makes a step of the call: it hears how much is done, how much is still wanted, and what the try says about itself. One for
+/// `stream` may show where the bytes are.
 #[inline(always)]
 pub fn read_pieces(
     tries: &mut Tries,
+    stream: Option<i32>,
     mut pieces: Pieces,
     total: u32,
     ends_with: EndsWith,
@@ -376,6 +395,8 @@ pub fn read_pieces(
 ) -> Moved {
     let mut done = tries.paid();
     pieces.skip(done);
+    // What a list of several pieces has got over the stage. After a step that has shown its bytes such a call is over.
+    let mut brought = Span::NONE;
     let end = loop {
         let wanted = total - done;
         let came = match tries.after(read(done, wanted, tries.how())) {
@@ -386,10 +407,15 @@ pub fn read_pieces(
         };
         let needs_more = came & moved::NEEDS_MORE != 0;
         let came = came & !moved::NEEDS_MORE;
-        let placed = pieces.scatter(came);
+        let put = put_down(stream, &mut pieces, &mut brought, came, tries.how());
+        let Some(placed) = put else {
+            tries.over_the_stage();
+            continue;
+        };
         done += placed;
         if placed < came {
-            // Another thread has changed the list. What had no place is lost, and the call says so if nothing had one.
+            // Another thread has changed the list, or the bytes went over it. What had no place is lost unless it is still in its
+            // pipe, and the call says so if nothing had one.
             break Some(Err(Errno::EFAULT.into()));
         }
         if needs_more {
@@ -400,7 +426,8 @@ pub fn read_pieces(
             tries.has_done_a_part(done);
             continue;
         }
-        let is_less = came < wanted.min(area::STAGE_BYTES);
+        // A step that shows its bytes has all that there were.
+        let is_less = came < wanted && came != area::STAGE_BYTES;
         let is_end = came == 0 || is_less && ends_with == EndsWith::Less;
         if is_end || done == total {
             break Some(Ok(()));
@@ -416,6 +443,51 @@ pub fn read_pieces(
         end,
         has_to_save: false,
     }
+}
+/// Puts what a step has brought where the list says. Answers how many bytes had a place, or nothing when they have to come over the
+/// stage.
+#[inline(always)]
+fn put_down(
+    stream: Option<i32>,
+    pieces: &mut Pieces,
+    brought: &mut Span,
+    came: u32,
+    how: u32,
+) -> Option<u32> {
+    let Some(fd) = stream.filter(|_| COPIES_IN_PLACE) else {
+        return Some(pieces.scatter(came));
+    };
+    if came > area::STAGE_BYTES {
+        return take_shown(fd, pieces, *brought, came, how);
+    }
+    Some(pieces.scatter_beside(brought, came))
+}
+/// The kernel has shown more bytes than the stage holds, and they are still in their pipe. JavaScript copies them from there while
+/// nobody has the lock, and then they go out of the pipe. `how` is what the step has said about itself. With that the kernel finds the
+/// same pipe again, also when the call began to wait beside other threads and one of them has put another file at the descriptor.
+///
+/// When somebody else has read them in the middle of the copy, the pipe may have given its room to others, and the copy may have
+/// bytes of those. So nothing of it stays in the program, and what is behind the bytes that the call then brings is 0. Linux leaves that
+/// alone, and promises nothing about it.
+///
+/// Clearing needs the list once more, so no copy may go over the list. And none may go over what the call has brought before, which is
+/// its answer if nothing more comes. A handler can change the list while the call waits, so it is looked at here and not when the
+/// call begins.
+#[inline(always)]
+fn take_shown(fd: i32, pieces: &mut Pieces, brought: Span, came: u32, how: u32) -> Option<u32> {
+    if pieces.are_over_what_counts(brought, came) {
+        return None;
+    }
+    let to = *pieces;
+    let shown = Shown::last();
+    let placed = pieces.lift(shown, came);
+    let finish = || kernel::finish_read(caller(), fd, shown.tail, placed, how);
+    if matches!(once_free(finish), Some(Ok(1))) {
+        return Some(placed);
+    }
+    to.clear(placed);
+    *pieces = to;
+    None
 }
 /// What a first step has taken that has moved `moved` bytes. Nothing when the others have no places in a file.
 #[inline(always)]

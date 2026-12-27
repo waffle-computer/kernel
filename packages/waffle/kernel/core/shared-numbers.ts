@@ -52,7 +52,7 @@ export const Step = {
   ALL: 128,
   /** The first piece that a program writes isn't eight bytes long, so it is no number for an `eventfd`, which takes each piece alone. */
   SPLIT: 256,
-  /** Of a long read it hears where the bytes are, as `Shown` says, and copies them itself. They are read once `finish_read` says so. No program can say this. */
+  /** Of a long read it hears where the bytes are, as `Shown` says, and copies them itself. They are read once `finish_read` says so. */
   IN_PLACE: 512,
 } as const
 
