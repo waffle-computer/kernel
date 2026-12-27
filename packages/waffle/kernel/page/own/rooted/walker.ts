@@ -54,15 +54,7 @@ export interface PlaceWalker extends Walker {
   place(): string | number
 }
 
-/** One that also tells of a directory whether there are volumes in it. Rust is asked for that with the look too, so it is of the same moment. */
-export interface VolumeWalker extends Walker {
-  /** Whether the directory that was found is the top of a mounted volume, or has one below it. */
-  hasVolumes(): boolean
-}
-
 export const walkerOf = (files: PageFiles): Walker =>
   files.inRust ? new WalkInRust(files.inRust) : new Walk(files)
 export const placeWalkerOf = (files: PageFiles): PlaceWalker =>
   files.inRust ? new WalkInRust(files.inRust, FactsText.PLACE) : new Walk(files)
-export const volumeWalkerOf = (files: PageFiles): VolumeWalker =>
-  files.inRust ? new WalkInRust(files.inRust, FactsText.VOLUMES) : new Walk(files)

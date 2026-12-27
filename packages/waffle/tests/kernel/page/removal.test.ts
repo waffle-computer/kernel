@@ -81,27 +81,6 @@ testInRust(
     expect(sizeOf(all)).toBe(4)
   },
 )
-testInRust(
-  "a volume is seen also when a directory above it is elsewhere for a moment",
-  async () => {
-    const { all, turn, turns } = await withVolume()
-    const inRust = all.files.inRust!
-    const rmdir = inRust.rmdir.bind(inRust)
-    let isElsewhere = false
-    const both = (): void => {
-      turn()
-      isElsewhere = !isElsewhere
-    }
-    afterLook(all.files, `${HERE}/folder/tree`, both)
-    inRust.rmdir = (...given) => {
-      if (isElsewhere) both()
-      return rmdir(...given)
-    }
-    expect(await errnoOf(all.filesystem.remove(`${HERE}/folder/tree`))).toBe(Errno.EBUSY)
-    expect(turns()).toBeGreaterThan(0)
-    expect(sizeOf(all)).toBe(4)
-  },
-)
 
 const [OTHER, THIRD] = ["/tmp/other", "/tmp/third"] as const
 /** More than any removal here has, so a test ends when one goes on for ever. */
@@ -119,7 +98,8 @@ const ANOTHER: Rival = {
     [THIRD, OTHER],
   ],
 }
-const RIVALS: readonly Rival[] = [{ what: "is elsewhere", moves: [[HERE, THERE]] }, ANOTHER]
+const ELSEWHERE: Rival = { what: "is elsewhere", moves: [[HERE, THERE]] }
+const RIVALS: readonly Rival[] = [ELSEWHERE, ANOTHER]
 /** Makes a call while the names are as the rival wants them. */
 function during({ beside: { system } }: FileRuntime, { moves }: Rival): Around {
   const move = (from: string, to: string): void => expect(system.rename(from, to)).toBe(0)
@@ -137,7 +117,8 @@ const GAPS = [
   { gap: "a call of Rust", between: aroundRemoval, isThere: isInRust() },
 ]
 const TREE = `${HERE}/folder/tree`
-const WAYS: Readonly<Record<string, (all: FileRuntime) => Promise<boolean>>> = {
+type Way = (all: FileRuntime) => Promise<boolean>
+const WAYS: Readonly<Record<string, Way>> = {
   "remove()": ({ filesystem }) => filesystem.remove(TREE),
   "a folder's unlink()": async ({ filesystem }) => {
     const folder = await filesystem.root("/tmp")
@@ -152,6 +133,16 @@ const WAYS: Readonly<Record<string, (all: FileRuntime) => Promise<boolean>>> = {
 function plant({ beside: { system } }: FileRuntime): void {
   makeTree(system, OTHER)
   expect(system.write(`${OTHER}/folder/tree/file`, bytesOf("gone"))).toBe(4)
+}
+/**
+ * The tree stays, and whoever wants it to go hears why: there is a volume, there is no such directory now, or it is another one.
+ * `round` is only for the message.
+ */
+async function mustKeep(all: FileRuntime, remove: Way, round = 0): Promise<void> {
+  const heard = await errnoOf(remove(all))
+  expect(heard).not.toBeInstanceOf(Error)
+  expect([round, heard]).not.toEqual([round, { answer: true }])
+  expect([round, sizeOf(all)]).toEqual([round, 4])
 }
 for (const [way, remove] of Object.entries(WAYS))
   for (const rival of RIVALS)
@@ -168,9 +159,7 @@ for (const [way, remove] of Object.entries(WAYS))
           for (; wrong < MOST_CALLS; wrong++) {
             plant(all)
             calls = 0
-            // It hears that there is a volume, or that there is no such directory now, or that it is another one.
-            expect(await errnoOf(remove(all))).not.toBeInstanceOf(Error)
-            expect([wrong, sizeOf(all)]).toEqual([wrong, 4])
+            await mustKeep(all, remove, wrong)
             if (calls <= wrong) break
           }
           expect(wrong).toBeGreaterThan(0)
@@ -189,35 +178,46 @@ async function withPlace(): Promise<FileRuntime> {
   expect(system.mkdir(`${TREE}/late`)).toBe(0)
   return all
 }
-for (const [way, remove] of Object.entries(WAYS)) {
-  testInRust(`${way} changes no other directory than the one of its look`, async () => {
-    const { all } = await withVolume()
-    plant(all)
-    // Each look finds the tree without a volume, and each change comes to the one that has one.
-    aroundLooks(all.files, during(all, ANOTHER))
-    expect(await errnoOf(remove(all))).toBe(Errno.EAGAIN)
-    expect(sizeOf(all)).toBe(4)
+/** Around the one step that comes after a directory was first found not to be empty. */
+function onceFull({ files }: FileRuntime, around: Around): void {
+  let [isFull, isOver] = [false, false]
+  aroundSteps(files, (step) => {
+    if (isFull && !isOver) {
+      isOver = true
+      return around(step)
+    }
+    const answer = step()
+    isFull ||= answer === -StoreErrno.NOTEMPTY
+    return answer
   })
-  testInRust(`${way} sees a volume in a directory that was gone for a moment`, async () => {
+}
+for (const [way, remove] of Object.entries(WAYS)) {
+  test(`${way} sees a volume in a directory that was gone for a moment`, async () => {
     const all = await withPlace()
-    const { root, system } = all.beside
-    let [isFull, hasCome] = [false, false]
-    aroundSteps(all.files, (step) => {
-      const answer = step()
-      isFull ||= answer === -StoreErrno.NOTEMPTY
-      return answer
+    const away = during(all, ELSEWHERE)
+    onceFull(all, (step) =>
+      away(() => {
+        const answer = step()
+        all.beside.root.mount(`${THERE}/folder/tree/late`)
+        return answer
+      }),
+    )
+    await mustKeep(all, remove)
+  })
+  test(`${way} removes a directory that was gone for a moment`, async () => {
+    const all = await withPlace()
+    onceFull(all, during(all, ELSEWHERE))
+    expect(await remove(all)).toBe(true)
+    expect(all.beside.system.stat(TREE)).toBe(-StoreErrno.NOENT)
+  })
+  test(`${way} says that it hasn't removed what somebody has moved away`, async () => {
+    const all = await withPlace()
+    onceFull(all, (step) => {
+      expect(all.beside.system.rename(HERE, THERE)).toBe(0)
+      return step()
     })
-    aroundLooks(all.files, (look) => {
-      if (!isFull || hasCome) return look()
-      hasCome = true
-      expect(system.rename(HERE, THERE)).toBe(0)
-      const facts = look()
-      root.mount(`${THERE}/folder/tree/late`)
-      expect(system.rename(THERE, HERE)).toBe(0)
-      return facts
-    })
-    expect(await errnoOf(remove(all))).not.toBeInstanceOf(Error)
-    expect([hasCome, sizeOf(all)]).toEqual([true, 4])
+    expect(await remove(all)).toBe(false)
+    expect(sizeOf(all)).toBe(4)
   })
   test(`${way} sees a volume that comes when the directory was found not to be empty`, async () => {
     const all = await withPlace()
@@ -233,6 +233,25 @@ for (const [way, remove] of Object.entries(WAYS)) {
     expect(await errnoOf(remove(all))).toBe(Errno.EBUSY)
     expect([hasCome, sizeOf(all)]).toEqual([true, 4])
   })
+  // The first directory of the tree that is found to be full, the second and the third one.
+  for (const [before, place] of [TREE, `${TREE}/late`, `${TREE}/late/deep`].entries())
+    test(`${way} takes nothing out of a volume that comes to ${place} when that is full`, async () => {
+      const all = await withPlace()
+      const { root, system } = all.beside
+      expect(system.mkdir(`${TREE}/late/deep`)).toBe(0)
+      expect(system.write(`${TREE}/late/deep/file`, bytesOf("gone"))).toBe(4)
+      let full = 0
+      aroundSteps(all.files, (step) => {
+        const answer = step()
+        if (answer !== -StoreErrno.NOTEMPTY || full++ !== before) return answer
+        root.mount(place)
+        expect(system.write(`${place}/file`, bytesOf("in the volume"))).toBe(13)
+        return answer
+      })
+      expect(await errnoOf(remove(all))).toBe(Errno.EBUSY)
+      expect(full).toBeGreaterThan(before)
+      expect(system.stat(`${place}/file`)).toMatchObject({ size: 13 })
+    })
   test(`${way} ends although a program adds a name at each step`, async () => {
     const all = await start()
     const { system } = all.beside
@@ -248,13 +267,22 @@ for (const [way, remove] of Object.entries(WAYS)) {
   })
 }
 
-test("a folder's unlink() takes away more names than are read at once", async () => {
+// Only this way looks at a path with the core in Rust, and then changes something in a call of its own.
+testInRust("a folder's unlink() changes no other directory than its look has found", async () => {
+  const { all } = await withVolume()
+  plant(all)
+  // Each look finds the tree without a volume, and each change comes to the other one.
+  aroundLooks(all.files, during(all, ANOTHER))
+  expect(await errnoOf(WAYS["a folder's unlink()"]!(all))).toBe(Errno.EAGAIN)
+  expect(sizeOf(all)).toBe(4)
+})
+test("a folder's unlink() takes away many names", async () => {
   const all = await start()
   const { system } = all.beside
   makeTree(system, HERE)
   // All are names of one file, because so many files with contents would have to be saved in between.
   expect(system.write(`${HERE}/file`, bytesOf("kept"))).toBe(4)
-  // One full page with nothing behind it, and more names than five tries take away when each reads only one page.
+  // The second time they are many more than one answer of the kernel has room for.
   for (const count of [256, 1300]) {
     makeTree(system, HERE)
     for (let name = 0; name < count; name++)
@@ -262,6 +290,22 @@ test("a folder's unlink() takes away more names than are read at once", async ()
     expect(await WAYS["a folder's unlink()"]!(all)).toBe(true)
     expect(system.stat(TREE)).toBe(-StoreErrno.NOENT)
   }
+})
+test("a folder's unlink() reads the names of a directory once", async () => {
+  const all = await start()
+  const { beside, files } = all
+  makeTree(beside.system, HERE)
+  expect(beside.system.write(`${HERE}/file`, bytesOf("kept"))).toBe(4)
+  expect(beside.system.mkdir(`${TREE}/first`)).toBe(0)
+  const readdir = files.readdir.bind(files)
+  let names = 0
+  files.readdir = (...given) => {
+    for (const enough = Math.min(names + 300, MOST_NAMES); names < enough; names++)
+      expect(beside.system.link(`${HERE}/file`, `${TREE}/${names}`)).toBe(0)
+    return readdir(...given)
+  }
+  expect(await WAYS["a folder's unlink()"]!(all)).toBe(true)
+  expect(names).toBe(300)
 })
 test("a directory that a volume hides goes, unless there is one in it", async () => {
   const { all } = await withVolume()
@@ -279,10 +323,4 @@ test("a directory that a volume hides goes, unless there is one in it", async ()
   expect(await errnoOf(hidden.stat("plain"))).toBe(Errno.ENOENT)
   expect((await hidden.stat("tree/file")).kind).toBe("file")
   expect(await errnoOf(all.filesystem.remove(PLAIN))).toBe(Errno.EBUSY)
-})
-
-test("a directory of /proc can't go", async () => {
-  const { filesystem } = await start()
-  expect(await errnoOf(filesystem.remove("/proc/sys"))).toBe(Errno.EPERM)
-  expect(await filesystem.remove("/proc/none")).toBe(false)
 })

@@ -26,6 +26,7 @@ import type { PageFiles } from "../../page-files.ts"
 import { canceled } from "../last-calls.ts"
 import { fromStore } from "./paths.ts"
 import { isSameFile, Rights, ROOT } from "./rights.ts"
+import { hasVolumes } from "./volumes.ts"
 
 const FAILURES: ReadonlyMap<number, readonly [ErrnoCode, string]> = new Map([
   [StoreErrno.ACCES, [Errno.EACCES, "Permission denied"]],
@@ -253,6 +254,20 @@ export class Steps {
   /** Changes an open file while it still is as somebody saw it. */
   changeOpen(unchanged: Unchanged, change: () => number, inRust?: InRust): Promise<number> {
     return this.changeAs(ActsAs.Itself, () => this.isStill(unchanged), change, inRust)
+  }
+  /**
+   * 0, or `BUSY` when a volume is mounted in this open directory. Whoever empties directories asks it of each one that it has opened,
+   * before anything in there goes. What the name was before says nothing: it can lead to another directory or into a new volume by now.
+   */
+  mayEmpty(handle: number): Promise<number> {
+    const { files } = this
+    const look = (): number => (hasVolumes(files, files.inoOf(handle)) ? -StoreErrno.BUSY : ROOT)
+    return this.changeAs(
+      ActsAs.Itself,
+      look,
+      () => 0,
+      (rust) => rust.mayEmpty(handle),
+    )
   }
   /** Takes a name away when it is still the one of this file, and with `unchanged` only if that still has these contents. */
   takeAway(name: string, file: FileFacts, unchanged?: Unchanged): Promise<number> {

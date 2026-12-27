@@ -550,6 +550,10 @@ const cases: Cases = {
         const told = same(f, looks, what, looks.everywhere(path, End.FILE, FactsText.VOLUMES))
         f.equal(what, typeof told === "object" && told.hasVolumes, wanted)
       }
+      const fd = h.open(ABOVE)
+      const open = looks.open(h.task.slot, fd, FactsText.VOLUMES)
+      f.equal(`open ${when}`, typeof open === "object" && open.hasVolumes, wanted)
+      f.equal(`closed ${when}`, h.world.by.close(h.task, fd), 0)
     }
     const beside = { acts: ActsAs.Itself }
     isSeen("before", false)
