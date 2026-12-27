@@ -129,11 +129,13 @@ const [QUICK_MS, LAST_MS] = [3, 10] as const
 class Overtaking extends LockOrders<PipePlan> {
   *all({ slow, quick, ends, last }: Overtaken): Generator<Case<PipePlan>> {
     this.look([])
-    const isLate: Pause = [quick, this.accessesOf(quick)[0]!.own, QUICK_MS]
-    yield* this.stops(slow, ends, [isLate])
-    if (last === undefined) return
-    const isLast: Pause = [last, this.accessesOf(last)[0]!.own, LAST_MS]
-    yield* this.stops(slow, ends, [isLate, isLast])
+    const rounds: Pause[][] = [[this.begins(quick, QUICK_MS)]]
+    if (last !== undefined) rounds.push([this.begins(quick, QUICK_MS), this.begins(last, LAST_MS)])
+    for (const pauses of rounds) yield* this.stops(slow, ends, pauses)
+  }
+  /** Somebody who stands still for so long before the first access. */
+  private begins(who: number, ms: number): Pause {
+    return [who, this.accessesOf(who)[0]!.own, ms]
   }
   private *stops(slow: number, ends: N, pauses: readonly Pause[]): Generator<Case<PipePlan>> {
     this.look([], { pauses })
