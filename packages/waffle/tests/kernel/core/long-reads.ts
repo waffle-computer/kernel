@@ -8,131 +8,37 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Message } from "../../../kernel/abi/socket-wire.ts"
 import { Signal } from "../../../kernel/abi/wire.ts"
 import { Disposition } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
-import { RustCore } from "../../../kernel/core/core.ts"
 import { DupFlag } from "../core.ts"
-import { newWorker, OTHER, stopClock } from "../world.ts"
+import { stopClock } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, runCases } from "./findings.ts"
-import { BUFFER, OUT, type Piece, Program } from "./program.ts"
-import { childOf, secondThread } from "./relatives.ts"
-import { socketsOf } from "./sockets.ts"
+import { BUFFER, type Piece, Program } from "./program.ts"
+import { secondThread } from "./relatives.ts"
+import {
+  Kind,
+  KINDS,
+  LONG,
+  Lost,
+  MEMORY,
+  MUCH,
+  newEnds,
+  newHand,
+  Pair,
+  stream,
+  UNTOUCHED,
+  whileLifting as whileCopying,
+} from "./two-ends.ts"
 import { chooseCore } from "./version.ts"
 
-/** The memory of a program, in pages of 64 KiB. */
-const MEMORY = 4
 /** The stage of a Worker holds so many, and a pipe so many. */
 const [AT_ONCE, ROOM] = [8192, 65536]
-const [LITTLE, LONG, MUCH] = [100, 40_000, 3 * 65536 - BUFFER]
+const LITTLE = 100
 /** Where another thread has its list. */
 const LIST = 0
 /** A descriptor that nobody else has. */
 const KEPT = 40
-const UNTOUCHED = 0xee
 
-/** The bytes of a stream from this place on. None of them is 0 or `UNTOUCHED`. */
-const stream = (from: number, bytes: number): Uint8Array =>
-  Uint8Array.from(
-    { length: bytes },
-    (_, index) => 1 + (((from + index) * 7 + ((from + index) >> 8)) % 200),
-  )
-/** Whoever reads is lost here. */
-class Lost extends Error {}
-
-/** Does `work`, and `onCopy` each time when bytes are in the program that are still in their pipe. Answers how often. */
-function whileCopying(work: () => void, onCopy: (copies: number) => void = () => {}): number {
-  const { lift } = RustCore.prototype
-  let copies = 0
-  RustCore.prototype.lift = function (this: RustCore, ...bytes: Parameters<typeof lift>) {
-    lift.apply(this, bytes)
-    onCopy(++copies)
-  }
-  try {
-    work()
-  } finally {
-    RustCore.prototype.lift = lift
-  }
-  return copies
-}
-const Kind = { PIPE: "a pipe", SOCKET: "a socket" } as const
-type Kind = (typeof Kind)[keyof typeof Kind]
-const KINDS = Object.values(Kind)
-
-/** The two ends of a pipe or of a connection. */
-type Ends = readonly [from: number, to: number]
-function newEnds(program: Program, kind: Kind): Ends {
-  const errno =
-    kind === Kind.PIPE
-      ? program.pipe()
-      : program.net("socketpair", Domain.UNIX, SocketType.STREAM, 0, OUT)
-  if (errno !== 0) throw new Error(`no ends of ${kind}: ${errno}`)
-  return [program.view.getInt32(OUT, true), program.view.getInt32(OUT + 4, true)]
-}
-/** A system whose tables count the ends of connections too. */
-function newHand(): Hand {
-  const h = new Hand(false)
-  socketsOf(h.world.kernel)
-  return h
-}
-/** A program that reads, and its child in another Worker, which writes and may read too. */
-class Pair {
-  readonly h = newHand()
-  readonly one: Program
-  readonly two: Program
-  readonly from: number
-  readonly to: number
-  /** So many bytes went in and came out so far. */
-  private sent = 0
-  private came = 0
-  constructor(
-    readonly f: Findings,
-    readonly kind: Kind,
-  ) {
-    const { h } = this
-    const { world } = h
-    const { kernel, at, tasks } = world
-    this.one = new Program(h, MEMORY)
-    ;[this.from, this.to] = newEnds(this.one, kind)
-    this.two = new Program(h.with(newWorker(kernel.memory, at, OTHER, tasks)), MEMORY)
-    h.with(world)
-    this.two.by = childOf(h, h.task, OTHER)
-  }
-  /** The child writes the next bytes of the stream, and they find room. */
-  sends(bytes: number): void {
-    const { two, f, kind } = this
-    two.bytes.set(stream(this.sent, bytes), BUFFER)
-    two.list([BUFFER, bytes])
-    f.equal(`${kind}: a write of ${bytes}`, two.write(this.to), 0)
-    f.equal(`${kind}: a write of ${bytes}, the count`, two.moved, bytes)
-    this.sent += bytes
-  }
-  /** The next so many bytes of the stream are in these pieces, and nobody has touched what is behind them. */
-  holds(what: string, program: Program, bytes: number, pieces: readonly Piece[]): void {
-    const { f, kind } = this
-    const got = Buffer.concat(pieces.map(([at, length]) => program.bytes.subarray(at, at + length)))
-    const isRight = Buffer.compare(got.subarray(0, bytes), stream(this.came, bytes)) === 0
-    f.isTrue(`${kind}, ${what}: the bytes are those from ${this.came} on`, isRight)
-    const strange = got.subarray(bytes).find((byte) => byte !== UNTOUCHED && byte !== 0)
-    f.equal(`${kind}, ${what}: a byte of others behind them`, strange, undefined)
-    this.came += bytes
-  }
-  /** `program` reads up to `most` bytes in one piece, and gets exactly `bytes`. */
-  reads(what: string, bytes: number, most = MUCH, program = this.one): void {
-    const { f, kind } = this
-    program.fill(UNTOUCHED, most)
-    program.list([BUFFER, most])
-    f.equal(`${kind}, ${what}: the answer`, program.read(this.from), 0)
-    f.equal(`${kind}, ${what}: the count`, program.moved, bytes)
-    this.holds(what, program, program.moved ?? 0, [[BUFFER, most]])
-  }
-  /** Nothing is left to read. */
-  isEmpty(what: string): void {
-    this.one.list([BUFFER, 1])
-    this.f.equal(`${this.kind}, ${what}: a read of nothing`, this.one.read(this.from), undefined)
-    this.f.isWhole(this.h)
-  }
-}
 /**
  * Two threads of a program, and two pipes with as many bytes at the same place, so only the file tells them apart. The first one has
  * the bytes from 0 on and is at `KEPT` too, and the second one has those from `LONG` on.

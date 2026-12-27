@@ -464,8 +464,10 @@ class Room {
       named(to, bytes)
       this.core.lift(from >>> 0, this.bytes, START + (to >>> 0), bytes)
     }
+    const lower = (from: number, to: number, bytes: number): void =>
+      this.core.lower(named(from, bytes), to >>> 0)
     const clear = (to: number, bytes: number): void => void named(to, bytes).fill(0)
-    return { fill, empty, pour, lift, clear } as unknown as Imports[string]
+    return { fill, empty, pour, lift, lower, clear } as unknown as Imports[string]
   }
   /** Nothing waits: a signal cuts a wait off at once, or somebody has woken the program already. */
   private host(): Imports[string] {

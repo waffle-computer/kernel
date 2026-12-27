@@ -2,7 +2,7 @@
 //! leaves them there. They get from there into the ring and back while the lock is taken, in one step with the count that says
 //! so. So nobody reads a byte that is announced and not there yet, and a write of up to `PIPE_BUF` goes in whole or not at all.
 //!
-//! Only a long read has them from the ring itself, see `show`.
+//! Only a long read has them from the ring itself, see `show`, and a long write into an empty pipe brings a block, see `lent.rs`.
 use crate::calls::{ANOTHER_BY_NOW, Caller, begin};
 use crate::fifos;
 use crate::files::{bind, new_file, note_maker};
@@ -91,6 +91,10 @@ fn end_of(row: &File, end: FileKind, is_open: bool) -> Result<PipeId, Refusal> {
         Some(FileKind::Terminal | FileKind::Folder) => Err(Refusal::NotHere),
         _ => Err(ANOTHER_BY_NOW),
     }
+}
+#[inline(always)]
+pub fn end_to_write(row: &File) -> Result<PipeId, Refusal> {
+    end_of(row, FileKind::PipeWrite, row.flags().get().may_write())
 }
 /// A part of the ring from a position of the stream on, and what goes around its end.
 #[inline(always)]
@@ -217,8 +221,7 @@ pub fn write(
 ) -> Result<u32, Stop> {
     lock::with_hot(outside, me.worker, |locked| {
         let file = opened(me, fd, step)?;
-        let flags = file.row().flags().get();
-        let pipe = end_of(file.row(), FileKind::PipeWrite, flags.may_write())?;
+        let pipe = end_to_write(file.row())?;
         let row = pipe.row();
         if row.readers().is(0) {
             return Err(Errno::EPIPE.into());
@@ -270,6 +273,21 @@ fn start_over(me: Locked, row: &Pipe) {
     let start = head.wrapping_add(last) & !last;
     me.set(row.tail(), start);
     me.set(row.head(), start);
+}
+/// A pipe with nothing in it gets this block in place of its own, with `count` bytes in it.
+#[inline(always)]
+pub fn change_block(me: Locked, pipe: PipeId, block: BlockId, count: u32) {
+    let row = pipe.row();
+    if let Some(old) = row.block().get() {
+        free_block(me, old);
+    } else {
+        me.set(row.bytes(), BlockId::BYTES);
+    }
+    me.set(block.owner(), Some(pipe.into()));
+    me.set(row.block(), Some(block));
+    start_over(me, row);
+    me.add_hot(row.head(), count as i32);
+    wake_waiters(me, row.read_wait());
 }
 /// Readers wake the writers once there is so much room.
 #[inline(always)]

@@ -1,0 +1,392 @@
+/**
+ * Long writes into pipes and connections, and what others do in the middle of them. A pipe with nothing in it gets a block: the kernel
+ * lends it to the Worker, JavaScript copies the bytes of the program there without the lock, and then the pipe takes it. So all of a
+ * step is there at once or nothing of it. In a process of its own:
+ * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/long-sends.ts [CASE...]`.
+ */
+import { Message } from "../../../kernel/abi/socket-wire.ts"
+import { Signal } from "../../../kernel/abi/wire.ts"
+import { Disposition } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import { NetErrno } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
+import type { RustCore } from "../../../kernel/core/core.ts"
+import { BLOCK_BYTES, DupFlag, Errno, G, KEPT_BLOCKS, NONE } from "../core.ts"
+import { OTHER, stopClock } from "../world.ts"
+import { coreNamed } from "./builds.ts"
+import { coreFile } from "./files.ts"
+import { type Cases, type Findings, onWaits, runCases } from "./findings.ts"
+import { BUFFER, OUT, type Piece, Program } from "./program.ts"
+import { childOf, secondThread } from "./relatives.ts"
+import {
+  type Ends,
+  Kind,
+  KINDS,
+  LONG,
+  Lost,
+  MEMORY,
+  MUCH,
+  newEnds,
+  newHand,
+  Pair,
+  stream,
+  whileLowering as whileCopying,
+} from "./two-ends.ts"
+import { chooseCore } from "./version.ts"
+
+/** The stage of a Worker holds so many, and a pipe so many. */
+const [AT_ONCE, ROOM] = [8192, BLOCK_BYTES]
+const LITTLE = 100
+const MORE_THAN_ROOM = 100_000
+/** A descriptor that nobody else has. */
+const KEPT = 40
+
+const blocksOf = ({ h }: Pick<Pair, "h">): number => h.world.words[G.Blocks]!
+const coreOf = ({ h }: Pick<Pair, "h">): RustCore => h.world.kernel.core as RustCore
+/** The child writes `bytes` of the stream. What comes of it is what the test looks at. */
+function begins(pair: Pair, bytes: number): number | undefined {
+  const { two } = pair
+  two.bytes.set(stream(pair.sent, bytes), BUFFER)
+  two.list([BUFFER, bytes])
+  return two.write(pair.to)
+}
+/** Whoever has the bytes of this pair at both ends writes a few, which nobody takes for bytes of the stream. */
+const THEIRS = 0xf1
+function interrupts({ one, to, f, kind }: Pair, bytes: number): void {
+  one.fill(THEIRS, bytes)
+  one.list([BUFFER, bytes])
+  f.equal(`${kind}: the other one writes`, one.write(to), 0)
+}
+function readsTheirs({ one, from, f, kind }: Pair, bytes: number): void {
+  one.fill(0, MUCH)
+  one.list([BUFFER, bytes])
+  f.equal(`${kind}: a read of what the other one wrote`, one.read(from), 0)
+  f.equal(`${kind}: how many of them`, one.moved, bytes)
+  const strange = one.bytes.subarray(BUFFER, BUFFER + bytes).find((byte) => byte !== THEIRS)
+  f.equal(`${kind}: a byte of somebody else`, strange, undefined)
+}
+/** What a Worker throws in the middle of a copy ends it. */
+function losesIn(pair: Pair, act: () => void): void {
+  let isLost = false
+  try {
+    whileCopying(
+      () => begins(pair, LONG),
+      () => {
+        act()
+        throw new Lost()
+      },
+    )
+  } catch (error) {
+    isLost = error instanceof Lost
+    if (!isLost) throw error
+  }
+  pair.f.isTrue(`${pair.kind}: it is lost`, isLost)
+}
+
+/** Two threads of a program, and two pipes or connections. The first one is at `KEPT` too. */
+class TwoFiles {
+  private readonly h = newHand()
+  readonly one = new Program(this.h, MEMORY)
+  readonly other = new Program(this.h, MEMORY)
+  readonly mine: Ends
+  readonly theirs: Ends
+  constructor(
+    private readonly f: Findings,
+    private readonly kind: Kind,
+  ) {
+    const { h, one, other } = this
+    other.by = secondThread(h)
+    this.mine = newEnds(one, kind)
+    this.theirs = newEnds(one, kind)
+    f.equal("the first one, kept", one.dup(this.mine[1], KEPT, DupFlag.EXACT), KEPT)
+  }
+  goes(what: string): void {
+    const { one, f, kind, mine } = this
+    one.bytes.set(stream(0, LONG), BUFFER)
+    one.list([BUFFER, LONG])
+    f.equal(`${kind}, ${what}: the write`, one.write(mine[1]), 0)
+    f.equal(`${kind}, ${what}: the count`, one.moved, LONG)
+  }
+  /** All of the bytes are in this one, and nothing is in the other one. */
+  isIn([from]: Ends, [empty]: Ends): void {
+    const { one, f, kind, h } = this
+    one.list([BUFFER, MUCH])
+    f.equal(`${kind}: the read`, one.read(from), 0)
+    f.equal(`${kind}: how many came`, one.moved, LONG)
+    const got = one.bytes.subarray(BUFFER, BUFFER + LONG)
+    f.isTrue(`${kind}: the bytes`, Buffer.compare(got, stream(0, LONG)) === 0)
+    for (const end of [from, empty]) {
+      one.list([BUFFER, 1])
+      f.equal(`${kind}: nothing is left`, one.read(end), undefined)
+    }
+    f.isWhole(h)
+  }
+}
+
+const cases: Cases = {
+  "a long write into an empty pipe goes in at once, wherever the pipe was"(f) {
+    for (const kind of KINDS)
+      for (const before of [0, 1, LITTLE, LONG]) {
+        const pair = new Pair(f, kind)
+        if (before > 0) {
+          pair.sends(before)
+          pair.reads("before", before)
+        }
+        for (const bytes of [AT_ONCE + 1, 20_000, ROOM - 1, ROOM]) {
+          const copies = whileCopying(() => pair.sends(bytes))
+          f.equal(`${kind}, ${bytes} after ${before}: the copies`, copies, 1)
+          f.equal(`${kind}, ${bytes} after ${before}: the blocks`, blocksOf(pair), 1)
+          pair.reads(`${bytes} after ${before}`, bytes)
+        }
+        pair.isEmpty(`after ${before}`)
+      }
+  },
+  "short writes, and those into a pipe with something in it, go over the stage"(f) {
+    for (const kind of KINDS) {
+      const pair = new Pair(f, kind)
+      f.equal(
+        `${kind}: copies of a short one`,
+        whileCopying(() => pair.sends(AT_ONCE)),
+        0,
+      )
+      f.equal(
+        `${kind}: copies of a long one behind it`,
+        whileCopying(() => pair.sends(LONG)),
+        0,
+      )
+      pair.reads("both", AT_ONCE + LONG)
+      pair.isEmpty("both")
+    }
+  },
+  "a write of more than a pipe holds waits, and the rest comes at once when all was read"(f) {
+    const REST = MORE_THAN_ROOM - ROOM
+    for (const kind of KINDS)
+      for (const [read, copies] of [
+        [ROOM, 2],
+        [LONG, 1],
+      ] as const) {
+        const pair = new Pair(f, kind)
+        const waits = onWaits(pair.two, () => {
+          pair.sent = ROOM
+          pair.reads("in its wait", read, read)
+          pair.sent = 0
+        })
+        const made = whileCopying(() => f.equal(`${kind}: it`, begins(pair, MORE_THAN_ROOM), 0))
+        f.equal(`${kind}, ${read} were read: the count`, pair.two.moved, MORE_THAN_ROOM)
+        f.equal(`${kind}, ${read} were read: the waits`, waits(), 1)
+        f.equal(`${kind}, ${read} were read: the copies`, made, copies)
+        pair.reads("the rest", ROOM - read + REST)
+        pair.isEmpty("the rest")
+      }
+  },
+  "a write that may not wait says how much went in"(f) {
+    const pair = new Pair(f, Kind.SOCKET)
+    const { two, to } = pair
+    two.bytes.set(stream(0, MORE_THAN_ROOM), BUFFER)
+    const send = (): number | undefined =>
+      two.net("send", to, BUFFER, MORE_THAN_ROOM, Message.DONTWAIT, OUT)
+    f.equal(
+      "copies",
+      whileCopying(() => f.equal("send", send(), 0)),
+      1,
+    )
+    f.equal("the count", two.view.getInt32(OUT, true), ROOM)
+    f.equal("the next one", send(), Errno.AGAIN)
+    pair.reads("send", ROOM)
+    pair.isEmpty("send")
+  },
+  "send is only for sockets"(f) {
+    const pair = new Pair(f, Kind.PIPE)
+    const { two, to } = pair
+    const send = (): number | undefined => two.net("send", to, BUFFER, LONG, 0, OUT)
+    f.equal(
+      "copies",
+      whileCopying(() => f.equal("send", send(), NetErrno.NOTSOCK)),
+      0,
+    )
+    pair.isEmpty("send")
+  },
+  "a long write takes a list of pieces, and short ones go over the stage"(f) {
+    const lists: readonly (readonly [lengths: readonly number[], copies: number])[] = [
+      [[LONG, 0, 20_000], 2],
+      [[1, LONG], 2],
+      [Array.from({ length: 30 }, () => 1301), 0],
+    ]
+    for (const kind of KINDS)
+      for (const [lengths, copies] of lists) {
+        const pair = new Pair(f, kind)
+        const { two, to } = pair
+        const pieces: Piece[] = []
+        let at = BUFFER
+        let sum = 0
+        for (const bytes of lengths) {
+          two.bytes.set(stream(sum, bytes), at)
+          pieces.push([at, bytes])
+          at += bytes + LITTLE
+          sum += bytes
+        }
+        two.list(...pieces)
+        const made = whileCopying(() => f.equal(`${kind}: the write`, two.write(to), 0))
+        f.equal(`${kind}, ${lengths.length} pieces: the copies`, made, copies)
+        f.equal(`${kind}, ${lengths.length} pieces: the count`, two.moved, sum)
+        pair.reads(`${lengths.length} pieces`, sum)
+        pair.isEmpty(`${lengths.length} pieces`)
+      }
+  },
+  "what somebody else writes in the middle comes first, and ours is whole behind it"(f) {
+    for (const kind of KINDS)
+      for (const theirs of [1, LITTLE, 20_000]) {
+        const pair = new Pair(f, kind)
+        const copies = whileCopying(
+          () => pair.sends(LONG),
+          (copy) => {
+            if (copy === 1) interrupts(pair, theirs)
+          },
+        )
+        // A long one of the other goes in at once too.
+        f.equal(`${kind}, ${theirs}: the copies`, copies, theirs > AT_ONCE ? 2 : 1)
+        readsTheirs(pair, theirs)
+        pair.reads(`behind ${theirs}`, LONG)
+        f.equal(`${kind}, ${theirs}: the blocks`, blocksOf(pair), 1)
+        pair.isEmpty(`behind ${theirs}`)
+      }
+  },
+  "nobody reads any more in the middle"(f) {
+    for (const kind of KINDS) {
+      const pair = new Pair(f, kind)
+      const { h, one, two, from } = pair
+      h.world.kernel.dispose(two.by!.slot, Signal.PIPE, Disposition.Ignore, false)
+      f.equal(`${kind}: the child has only its end`, two.close(from), 0)
+      const copies = whileCopying(
+        () => f.equal(`${kind}: the write`, begins(pair, LONG), Errno.PIPE),
+        () => f.equal(`${kind}: the last reader goes`, one.close(from), 0),
+      )
+      f.equal(`${kind}: the copies`, copies, 1)
+      f.equal(`${kind}: the blocks`, blocksOf(pair), 0)
+      f.isWhole(h)
+    }
+  },
+  "a Worker that is lost in the middle has written nothing, and its block is free again"(f) {
+    for (const kind of KINDS) {
+      const pair = new Pair(f, kind)
+      losesIn(pair, () => f.equal(`${kind}: the blocks`, blocksOf(pair), 1))
+      pair.isEmpty("before its burial")
+      const core = coreOf(pair)
+      core.bury(OTHER)
+      while (core.reapStep()) {}
+      f.equal(`${kind}: the blocks after it`, blocksOf(pair), 0)
+      pair.isEmpty("after its burial")
+    }
+  },
+  "nobody gets the block of a Worker that was told to stop before it has"(f) {
+    for (const kind of KINDS) {
+      const pair = new Pair(f, kind)
+      losesIn(pair, () => {
+        pair.h.world.kernel.condemn(OTHER)
+        f.equal(`${kind}: the blocks`, blocksOf(pair), 1)
+      })
+      const core = coreOf(pair)
+      core.bury(OTHER)
+      while (core.reapStep()) {}
+      f.equal(`${kind}: the blocks after its burial`, blocksOf(pair), 0)
+      pair.isEmpty("after its burial")
+    }
+  },
+  "a program that breaks down in the middle gives the block back when it ends"(f) {
+    for (const kind of KINDS) {
+      const pair = new Pair(f, kind)
+      const { two } = pair
+      losesIn(pair, () => {})
+      f.equal(`${kind}: the blocks`, blocksOf(pair), 1)
+      two.h.world.kernel.end(two.by!.slot, 0)
+      f.equal(`${kind}: the blocks after its end`, blocksOf(pair), 0)
+      pair.f.isWhole(pair.h)
+    }
+  },
+  "a signal in the middle comes after the write, with all of its bytes"(f) {
+    for (const kind of KINDS) {
+      const pair = new Pair(f, kind)
+      const { h, two } = pair
+      const { kernel } = h.world
+      const { slot, pid } = two.by!
+      kernel.dispose(slot, Signal.INT, Disposition.Handle, false)
+      let sent: number | undefined
+      whileCopying(
+        () => pair.sends(LONG),
+        () => {
+          sent = kernel.kill(pid, Signal.INT)
+        },
+      )
+      f.equal(`${kind}: the signal is sent`, sent, 0)
+      f.equal(`${kind}: its handler is due`, two.claimSignal(), Signal.INT)
+      pair.reads("with a signal", LONG)
+      pair.isEmpty("with a signal")
+    }
+  },
+  "another thread may put another file at the descriptor in the middle, or close it"(f) {
+    for (const kind of KINDS)
+      for (const isClosed of [false, true]) {
+        const files = new TwoFiles(f, kind)
+        const { other, mine, theirs } = files
+        const what = isClosed ? "a close" : "a dup"
+        const change = (): number | undefined =>
+          isClosed ? other.close(mine[1]) : other.dup(theirs[1], mine[1], DupFlag.EXACT)
+        const copies = whileCopying(
+          () => files.goes(what),
+          () => f.equal(what, change(), isClosed ? 0 : mine[1]),
+        )
+        f.equal(`${kind}, ${what}: the copies`, copies, 1)
+        files.isIn(mine, theirs)
+      }
+  },
+  "a write whose pipe and descriptor change in the middle puts all of its bytes into one file"(f) {
+    for (const kind of KINDS) {
+      const files = new TwoFiles(f, kind)
+      const { one, other, mine, theirs } = files
+      whileCopying(
+        () => files.goes("anew"),
+        () => {
+          other.list([BUFFER, LITTLE])
+          f.equal("the other thread writes", other.write(mine[1]), 0)
+          f.equal("a dup", other.dup(theirs[1], mine[1], DupFlag.EXACT), mine[1])
+        },
+      )
+      one.list([BUFFER, MUCH])
+      const [from] = mine
+      f.equal(`${kind}: a read of the first one`, one.read(from), 0)
+      f.equal(`${kind}: only the other thread's are there`, one.moved, LITTLE)
+      files.isIn(theirs, mine)
+    }
+  },
+  "without a spare block the bytes go over the stage"(f) {
+    for (const kind of KINDS) {
+      const pair = new Pair(f, kind)
+      const { h } = pair
+      const { kernel, at } = h.world
+      const bytes = (at.blocks - KEPT_BLOCKS - blocksOf(pair)) * BLOCK_BYTES
+      const first = kernel.reserve(childOf(h, h.task).slot, bytes)
+      f.isTrue(`${kind}: the blocks are taken`, first !== NONE)
+      f.equal(
+        `${kind}: the copies`,
+        whileCopying(() => pair.sends(AT_ONCE)),
+        0,
+      )
+      pair.reads("a short one", AT_ONCE)
+      const waits = onWaits(pair.two, () => {
+        pair.sent = AT_ONCE * 2
+        pair.reads("in its wait", AT_ONCE, AT_ONCE)
+        pair.sent = AT_ONCE
+        kernel.releaseBlocks(first, bytes)
+      })
+      const copies = whileCopying(() => f.equal(`${kind}: a long one`, begins(pair, LONG), 0))
+      f.equal(`${kind}: the waits`, waits(), 1)
+      // Once there are blocks again, the rest goes into one.
+      f.equal(`${kind}: its copies`, copies, 1)
+      pair.reads("a long one", LONG - AT_ONCE)
+      pair.isEmpty("a long one")
+    }
+  },
+}
+
+const chosen = coreNamed(process.env.LAB_CORE)
+stopClock()
+await chooseCore(chosen, coreFile)
+await runCases(cases, () => false)

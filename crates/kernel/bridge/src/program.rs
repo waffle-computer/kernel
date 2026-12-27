@@ -262,6 +262,8 @@ mod stage {
         pub safe fn pour(from: u32, bytes: u32);
         /// From a place in the memory of the kernel, which a step has shown.
         pub safe fn lift(from: u32, to: u32, bytes: u32);
+        /// To a place in the memory of the kernel, which a step has lent to this Worker.
+        pub safe fn lower(from: u32, to: u32, bytes: u32);
         pub safe fn clear(to: u32, bytes: u32);
     }
 }
@@ -317,6 +319,24 @@ impl Shown {
             first: (start >> u32::BITS) as u32,
             first_bytes: sizes as u32,
             rest: (sizes >> u32::BITS) as u32,
+        }
+    }
+}
+/// A block that a step has lent to this Worker, to be filled by JavaScript: its number, and where it is in the memory of the kernel.
+#[derive(Clone, Copy)]
+pub struct Lent {
+    pub block: u32,
+    place: u32,
+}
+impl Lent {
+    /// The one of the last step.
+    #[inline(always)]
+    pub fn last() -> Lent {
+        const { assert!(shown::FIRST == shown::TAIL + 4) };
+        let said = take_long(shown::TAIL);
+        Lent {
+            block: said as u32,
+            place: (said >> u32::BITS) as u32,
         }
     }
 }
@@ -591,6 +611,13 @@ impl Pieces {
                 let from = done + before_end - shown.first_bytes;
                 stage::lift(shown.rest + from, part.at, part.bytes);
             }
+        })
+    }
+    /// Puts the first `most` bytes into a block that a step has lent, and answers how many the list had.
+    #[inline(always)]
+    pub fn lower(&mut self, block: Lent, most: u32) -> u32 {
+        self.walk(most, |done, part| {
+            stage::lower(part.at, block.place + done, part.bytes);
         })
     }
     /// The next `most` bytes are 0.

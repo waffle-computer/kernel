@@ -204,13 +204,34 @@ fn write_within(locked: Locked, me: Caller, fd: i32, bytes: u32, step: Step) -> 
         keep(locked, me, file, step);
         return Ok(count);
     }
+    Err(wait_for_room(locked, me, file, step, pipe, bytes))
+}
+/// Until there is room for `bytes`, or for the first of them.
+#[inline(always)]
+pub fn wait_for_room(
+    locked: Locked,
+    me: Caller,
+    file: FileId,
+    step: Step,
+    pipe: PipeId,
+    bytes: u32,
+) -> Stop {
     let row = pipe.row();
-    let list = row.write_wait();
-    let stop = wait(locked, me, file, step, list, socket.send_limit());
+    let limit = file.row().socket().get().row().send_limit();
+    let stop = wait(locked, me, file, step, row.write_wait(), limit);
     if !matches!(stop, Stop::Refused(_)) {
         ask_for_room(locked, row, bytes.min(PIPE_BUF));
     }
-    Err(stop)
+    stop
+}
+/// The pipe that takes what goes out of a connection, if there is one and nothing else to say.
+#[inline(always)]
+pub fn way_out(socket: &Socket) -> Option<PipeId> {
+    let is_well = socket.kind().is(SocketType::Stream)
+        && !socket.state().is(SocketState::Connecting)
+        && socket.error().get().is_none()
+        && !socket.shut().get().has(Shut::WRITE);
+    socket.outgoing().get().filter(|_| is_well)
 }
 /// Why no more goes out. A call that has sent a part ends with that, so nobody is told the number of a later step. But `EPIPE` would
 /// bring its signal all the same, and Linux sends one beside a part only for a pipe.

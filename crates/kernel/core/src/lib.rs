@@ -38,6 +38,7 @@ mod ioctl;
 mod jobs;
 mod kill;
 mod leaf;
+mod lent;
 mod limits;
 mod listing;
 mod loads;

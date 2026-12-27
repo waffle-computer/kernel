@@ -5,7 +5,7 @@
 //! What a call has moved stays so. So when a step fails, a call that has moved something ends with that. When a step is not for
 //! this module, the import that was there before goes on behind what is moved already.
 use crate::messages;
-use crate::program::{Pieces, Shown, Span};
+use crate::program::{Lent, Pieces, Shown, Span};
 use crate::saves::errno_of_saving;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tried, Tries};
@@ -20,6 +20,14 @@ mod kernel {
     unsafe extern "C" {
         pub safe fn read(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply;
         pub safe fn finish_read(caller: u32, fd: i32, tail: u32, bytes: u32, how: u32) -> Answer;
+        pub safe fn take_block(
+            caller: u32,
+            fd: i32,
+            bytes: u32,
+            how: u32,
+            for_sockets: bool,
+        ) -> Reply;
+        pub safe fn finish_write(caller: u32, fd: i32, block: u32, bytes: u32, how: u32) -> Answer;
         pub safe fn read_nothing(caller: u32, fd: i32, is_list: bool, how: u32) -> Reply;
         pub safe fn write_nothing(
             caller: u32,
@@ -525,7 +533,7 @@ fn write_at(tries: &mut Tries, fd: i32, from: f64, list: Pieces, total: u32) -> 
             return moved;
         }
     }
-    write_pieces(tries, list, total, |done, wanted, how| {
+    write_pieces(tries, None, list, total, |done, wanted, how| {
         kernel::write(caller(), fd, from + done as f64, wanted, how)
     })
 }
@@ -540,7 +548,11 @@ const AT_POSITION: f64 = -1.0;
 /// Writes them there.
 #[inline(always)]
 fn write_at_position(tries: &mut Tries, fd: i32, pieces: Pieces, total: u32) -> Moved {
-    write_pieces(tries, pieces, total, |_, wanted, how| {
+    let stream = Some(Stream {
+        fd,
+        is_socket: false,
+    });
+    write_pieces(tries, stream, pieces, total, |_, wanted, how| {
         kernel::write(caller(), fd, AT_POSITION, wanted, how)
     })
 }
@@ -624,20 +636,52 @@ fn put_into_file(tries: &mut Tries, fd: i32, at: f64, wanted: u32) -> Tried {
         }
     }
 }
+/// Where a write goes that may be to a pipe or a connection. `is_socket` when it may be nothing else.
+#[derive(Clone, Copy)]
+pub struct Stream {
+    pub fd: i32,
+    pub is_socket: bool,
+}
 /// A write goes on until everything is out. Up to `PIPE_BUF` bytes go out together, however many pieces they are in.
+///
+/// Those to a `stream` go through a block of their own while more is left than the stage holds and nothing is in the pipe, see
+/// `through_block`. Once something is, they go over the stage until the call has to wait.
 #[inline(always)]
 pub fn write_pieces(
     tries: &mut Tries,
+    stream: Option<Stream>,
     mut pieces: Pieces,
     total: u32,
     make: impl Fn(u32, u32, u32) -> Reply,
 ) -> Moved {
     let (mut done, mut has_to_save) = (tries.paid(), false);
     pieces.skip(done);
+    let stream = stream.filter(|_| total > area::STAGE_BYTES && pieces.are_long(total));
+    let mut may_be_empty = true;
     let end = loop {
+        let left = total - done;
+        if let Some(stream) = stream
+            && may_be_empty
+            && left > area::STAGE_BYTES
+        {
+            let gone = match through_block(tries, stream, &mut pieces, left) {
+                Tried::Done(gone) => gone,
+                Tried::Again => continue,
+                Tried::Failed(failure) => break Some(Err(failure)),
+                Tried::NotHere => break None,
+            };
+            may_be_empty = gone > 0;
+            done += gone;
+            if done == total || gone > 0 && tries.hands_on(done) {
+                break Some(Ok(()));
+            }
+            if gone > 0 {
+                tries.has_done_a_part(done);
+            }
+            continue;
+        }
         // Others use the stage while this one waits, so the bytes go there each time.
         let mut ahead = pieces;
-        let left = total - done;
         let (staged, first) = ahead.gather_from_first(left.min(area::STAGE_BYTES));
         if staged == 0 && total > 0 {
             break if done == 0 { None } else { Some(Ok(())) };
@@ -650,7 +694,10 @@ pub fn write_pieces(
         let number = if first == COUNT_BYTES { 0 } else { step::SPLIT };
         let gone = match tries.after(make(done, wanted, tries.how() | number)) {
             Tried::Done(gone) => gone,
-            Tried::Again => continue,
+            Tried::Again => {
+                may_be_empty = true;
+                continue;
+            }
             Tried::Failed(failure) => break Some(Err(failure)),
             Tried::NotHere => break None,
         };
@@ -673,4 +720,37 @@ pub fn write_pieces(
         end,
         has_to_save,
     }
+}
+/// A step of a long write to a pipe that is empty, or will be when it has waited. The kernel lends a block to this Worker, JavaScript
+/// copies the bytes into it while nobody has the lock, and then the pipe takes it. Done with 0 when the step has to go over the stage.
+#[inline(always)]
+fn through_block(tries: &mut Tries, stream: Stream, pieces: &mut Pieces, left: u32) -> Tried {
+    let Stream { fd, is_socket } = stream;
+    let lent = tries.after(kernel::take_block(
+        caller(),
+        fd,
+        left,
+        tries.how(),
+        is_socket,
+    ));
+    let Tried::Done(room) = lent else {
+        return lent;
+    };
+    if room == 0 {
+        return Tried::Done(0);
+    }
+    let mut ahead = *pieces;
+    let block = Lent::last();
+    let filled = ahead.lower(block, room);
+    // The first half has kept the open file.
+    let finish = || kernel::finish_write(caller(), fd, block.block, filled, step::AGAIN);
+    if let Some(Ok(gone)) = once_free(finish)
+        && gone > 0
+    {
+        *pieces = ahead;
+        return Tried::Done(gone);
+    }
+    // Somebody else has written meanwhile, or nobody reads any more.
+    tries.over_the_stage();
+    Tried::Done(0)
 }

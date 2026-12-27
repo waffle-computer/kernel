@@ -10,7 +10,7 @@ mod ready;
 mod streams;
 
 pub use ready::{lists_of, readiness};
-pub use streams::{read, write};
+pub use streams::{read, wait_for_room, way_out, write};
 
 use crate::calls::{Caller, begin};
 use crate::files::{bind, new_file, note_maker};

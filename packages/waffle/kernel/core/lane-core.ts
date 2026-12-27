@@ -349,6 +349,9 @@ export class LaneCore {
       lift: as((from: number, to: number, bytes: number) =>
         core.lift(from >>> 0, this.now.lane.window.bytes, to >>> 0, bytes),
       ),
+      lower: as((from: number, to: number, bytes: number) =>
+        core.lower(windowOf(from, bytes), to >>> 0),
+      ),
       clear: as((to: number, bytes: number) => void windowOf(to, bytes).fill(0)),
     }
   }
