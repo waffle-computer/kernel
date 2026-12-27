@@ -8,8 +8,10 @@ import { LockKeeper } from "../../../lock-keeper.ts"
 import { type Behaviour, type Made, makeRuntime } from "../fake-worker.ts"
 import { DEADLINE_MS, playDeadline } from "../../played.ts"
 import { chooseForFile } from "../../../scene.ts"
+import { Core } from "../../../core/builds.ts"
+import { ProcessInRust } from "../../../../../kernel/core/process-in-rust.ts"
 
-await chooseForFile(afterAll)
+const selected = await chooseForFile(afterAll)
 
 const encoder = new TextEncoder()
 const [KILL, TERM] = [9, 15]
@@ -124,6 +126,28 @@ test("a signal for a command that never began, or is over, changes nothing", asy
   await expect(over.signal(0)).rejects.toThrow("invalid signal 0")
   await expect(over.signal(65)).rejects.toThrow("invalid signal 65")
 })
+/** A contended attempt throws. Record a signal only after the call completes. */
+function recordSignals(arrived: number[]) {
+  if (selected !== Core.TYPESCRIPT) {
+    const { signalGroup } = ProcessInRust.prototype
+    return spyOn(ProcessInRust.prototype, "signalGroup").mockImplementation(function (
+      this: ProcessInRust,
+      group,
+      signal,
+    ) {
+      const count = signalGroup.call(this, group, signal)
+      arrived.push(signal)
+      return count
+    })
+  }
+  const { killGroup } = Kernel.prototype
+  return spyOn(Kernel.prototype, "killGroup").mockImplementation(function (this: Kernel, ...given) {
+    const count = killGroup.apply(this, given)
+    arrived.push(given[1])
+    return count
+  })
+}
+
 test("signals keep their order, though the lock is taken at the first and free at the second", async () => {
   let other!: LockKeeper
   const all = makeRuntime(programs, {}, (memory, at) => {
@@ -134,24 +158,19 @@ test("signals keep their order, though the lock is taken at the first and free a
   const command = all.runtime.spawn("/bin/sleep")
   while (all.started.length === 0) await Bun.sleep(1)
   const arrived: number[] = []
-  const { killGroup } = Kernel.prototype
-  const spy = spyOn(Kernel.prototype, "killGroup").mockImplementation(function (
-    this: Kernel,
-    ...given
-  ) {
-    // It throws while somebody has the lock, and is called again later.
-    const count = killGroup.apply(this, given)
-    arrived.push(given[1])
-    return count
-  })
-  expect(other.tryTake()).toBe(true)
-  const stop = command.signal(STOP)
-  for (let turn = 0; turn < 10; turn++) await Promise.resolve()
-  expect(arrived).toEqual([])
-  other.drop()
-  await Promise.all([stop, command.signal(CONTINUE)])
-  spy.mockRestore()
-  expect(arrived).toEqual([STOP, CONTINUE])
+  const spy = recordSignals(arrived)
+  try {
+    expect(other.tryTake()).toBe(true)
+    const stop = command.signal(STOP)
+    for (let turn = 0; turn < 10; turn++) await Promise.resolve()
+    const before = arrived.slice()
+    other.drop()
+    await Promise.all([stop, command.signal(CONTINUE)])
+    expect(before).toEqual([])
+    expect(arrived).toEqual([STOP, CONTINUE])
+  } finally {
+    spy.mockRestore()
+  }
   await command.kill()
 })
 test("a kill in any turn of a start ends the command and leaves nothing behind", async () => {
