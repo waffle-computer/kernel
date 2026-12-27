@@ -147,7 +147,7 @@ const LEFT_OUT_RECORD_STAYS: SuiteMutant = {
   // It leads to commits that the mount leaves out, and the next tree goes to the same blocks.
   name: "left-out-root-record-stays",
   file: DISK,
-  find: "    if (!this.flushUntil(() => this.root.isNewestSafe)) return false\n",
+  find: "    if (!this.flushUntil(() => this.root.isLasting)) return false\n",
   replace: "",
   caughtBy: LeftOutCheck.KEEPS,
 }
