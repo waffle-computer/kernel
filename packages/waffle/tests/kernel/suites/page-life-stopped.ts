@@ -13,7 +13,7 @@ interface InPage {
   readonly life: LifeOfPage
   readonly stopped: Stopped
 }
-interface Bench {
+export interface Bench {
   readonly tab: TestPage
 }
 const VOLUME = "life"
@@ -34,7 +34,7 @@ const found = async (name: string): Promise<string | undefined> => {
 }
 
 /** A page of its own in front of the first one, because it stays hidden. */
-async function inOwnPage<T>(
+export async function inOwnPage<T>(
   { tab }: Bench,
   work: (page: Page, tools: CDPSession) => Promise<T>,
 ): Promise<T> {
