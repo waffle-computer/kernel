@@ -120,8 +120,7 @@ test.skipIf(!isInRust())("a vanished directory does not block another lazy prefi
   const open = rust.open.bind(rust)
   let scans = 0
   rust.open = (...given) => {
-    if (given[0] === "/lib/gone" && ++scans === 1)
-      expect(beside.system.rmdir("/lib/gone")).toBe(0)
+    if (given[0] === "/lib/gone" && ++scans === 1) expect(beside.system.rmdir("/lib/gone")).toBe(0)
     return open(...given)
   }
   const { asked, load } = loaderOf(reader, {

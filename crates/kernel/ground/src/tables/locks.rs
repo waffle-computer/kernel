@@ -1,5 +1,5 @@
 //! Locks on files, and who waits for one.
-use super::files::WaitList;
+use super::files::{InFolder, WaitList};
 use super::processes::Pid;
 use crate::abi::layout::{FileKind, LockKind, LockMode, feature, kernel, lock, lock_wait};
 use crate::abi::{Numbered, stored_as};
@@ -57,6 +57,12 @@ impl LockPlace {
     #[inline(always)]
     pub fn of_store(node: Node) -> LockPlace {
         LockPlace(node.word())
+    }
+    /// A file in a folder of the computer, by the number that the host has given it. Nothing when it has none yet.
+    #[inline(always)]
+    pub fn in_folder(file: InFolder) -> Option<LockPlace> {
+        let number = file.number()?.get() as i32;
+        Some(LockPlace::elsewhere(FileKind::Folder, number))
     }
     /// What isn't in the store, such as a pipe. `target` tells those of a kind apart. Both ends of a pipe are one file.
     #[inline(always)]

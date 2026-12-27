@@ -3,10 +3,11 @@
  * the tree and the log. Each call of the module here is one stretch for which it needs the lock.
  */
 import type { MakeHelpers } from "../../store/disk/helpers.ts"
-import { type Changes, type Copy, MemoryPages, MemoryPlaces } from "../core.ts"
+import type { Changes, Copy } from "../core.ts"
 import { AREA, FREE_ROWS, PAGES_EXPECTED, PAGES_GONE, TAKEN_PART } from "./area.ts"
 import type { RustCore } from "./core.ts"
 import { type FreeRows, NamesInRust } from "./disk-names.ts"
+import { MemoryInRust } from "./disk-memory.ts"
 import { PagesInRust } from "./disk-pages.ts"
 import { Answer } from "./shared-numbers.ts"
 import { areaOf } from "./tables.ts"
@@ -19,6 +20,8 @@ const LISTED = 3
 const FROZEN = 3
 /** Of one that is done: the page and its block. */
 const SETTLED = 2
+/** Of a page of a file in memory that comes back: the page, which one of its file it is, and its place. */
+const EXPECTED = 3
 /** So many pages are done in one stretch. Then programs have a turn. */
 const SETTLED_AT_ONCE = 1024
 
@@ -38,6 +41,10 @@ interface DiskCalls {
     block: number,
     count: number,
   ): number
+  settle_aside(caller: number, count: number): number
+  expect_aside(caller: number, inode: number, first: number, most: number): number
+  aside_arrived(caller: number, inode: number): number
+  which_are_lost(caller: number, count: number, isFirst: number): number
   put_map(caller: number, inode: number, file: number, map: number): number
   expect_names(caller: number, inode: number, file: number, rows: number, entries: number): number
   put_names(caller: number, directory: number, count: number): number
@@ -56,8 +63,19 @@ interface PagesGone {
   readonly seen: number
   /** So many of saved files have left. */
   readonly gone: number
-  /** These are of files in memory, so somebody has to keep their bytes first. */
+  /** These are of files in memory, so somebody has to keep their bytes first. They are frozen until `settleAside`. */
   readonly aside: Int32Array
+}
+/** A page in the cache for one whose bytes are at this place. */
+interface PlaceExpected {
+  readonly page: number
+  readonly place: number
+}
+/** A place, and the page for which it was given. */
+export interface Kept {
+  readonly row: number
+  readonly index: number
+  readonly place: number
 }
 /** Pages of a file that lie one behind the other on the disk, and those in memory that are for them. */
 export interface PagesExpected {
@@ -156,6 +174,41 @@ export class DiskCore {
       aside: this.stage.slice(0, this.said[PAGES_GONE.ASIDE]),
     }
   }
+  /** For each page that `letPagesGo` has named, where its bytes are now, or 0 when it has to stay. Answers the places that nobody needs. */
+  settleAside(places: Int32Array): Int32Array {
+    this.stage.set(places)
+    const unwanted = this.made(() => this.calls.settle_aside(this.caller, places.length))
+    return this.stage.slice(0, unwanted)
+  }
+  /** Takes pages for those of a file in memory that have a place, from `first` on. Or -errno. */
+  expectAside(inode: number, first: number, most: number): readonly PlaceExpected[] | number {
+    const count = this.made(() => this.calls.expect_aside(this.caller, inode, first, most))
+    if (count < 0) return count
+    return Array.from({ length: count }, (_, i) => ({
+      page: this.stage[i * EXPECTED]!,
+      place: this.stage[i * EXPECTED + 2]!,
+    }))
+  }
+  /** These have their bytes. Answers the places of those that are in the file now. The stage has to be as `expectAside` has left it. */
+  asideArrived(inode: number): Int32Array {
+    return this.stage.slice(
+      0,
+      this.made(() => this.calls.aside_arrived(this.caller, inode)),
+    )
+  }
+  /** Those of these places that no file names any more. `isFirst` begins a new round through all of them. */
+  whichAreLost(kept: readonly Kept[], isFirst: boolean): Int32Array {
+    let at = 0
+    for (const { row, index, place } of kept) {
+      this.stage[at++] = row
+      this.stage[at++] = index
+      this.stage[at++] = place
+    }
+    const lost = this.made(() =>
+      this.calls.which_are_lost(this.caller, kept.length, Number(isFirst)),
+    )
+    return this.stage.slice(0, lost)
+  }
   /** Takes pages for those of a file that are only on disk, from `first` on. Or -errno. */
   expectPages(inode: number, first: number, most: number): PagesExpected | number {
     const count = this.made(() => this.calls.expect_pages(this.caller, inode, first, most))
@@ -241,12 +294,11 @@ class ChangesInRust implements Pick<Changes, "take" | "thaw" | "putBack"> {
   }
 }
 
-/** The helpers of a disk whose Worker has an instance of the module. The pages of volumes in memory are still TypeScript's. */
+/** The helpers of a disk whose Worker has an instance of the module. */
 export const inRust =
   (core: DiskCore): MakeHelpers =>
   (given) => {
-    const { w, at, locked, places } = given
-    const memory = new MemoryPages(w, at, locked, new MemoryPlaces(places))
+    const memory = new MemoryInRust(core, given)
     const names = new NamesInRust(core, given)
     return {
       changes: new ChangesInRust(core, names),

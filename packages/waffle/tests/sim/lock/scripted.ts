@@ -78,37 +78,50 @@ export interface Search {
 /** What at least one run must have come to. A list that comes to nothing has tested nothing, so each names something. */
 export type Reaches = readonly [string, ...string[]]
 type CasesOf<Plan> = (runner: ThreadRunner<Plan>) => Iterable<Case<Plan>>
-/** The list may have several parts, such as one for each plan. Then each of them has to come to all of `reaches`. */
+interface Part<Plan> {
+  readonly casesOf: CasesOf<Plan>
+  readonly reaches: Reaches
+}
+/** Each part has to reach the same moments. */
 export const searchOf = <Plan>(
   suite: ThreadSuite<Plan>,
   reaches: Reaches,
   ...parts: readonly CasesOf<Plan>[]
+): Search =>
+  searchInParts(
+    suite,
+    parts.map((casesOf) => ({ casesOf, reaches })),
+  )
+
+/** Plans in the same list may have different moments to reach. */
+export const searchInParts = <Plan>(
+  suite: ThreadSuite<Plan>,
+  parts: readonly Part<Plan>[],
 ): Search => ({
   suite: suite.name,
   async tryAll({ mutant, seconds = Infinity, every = 1 } = {}) {
     const until = performance.now() + seconds * 1000
     const runner = await ThreadRunner.open(suite, mutant)
     try {
-      return tryParts(runner, parts, { reaches, until, every })
+      return tryParts(runner, parts, { until, every })
     } finally {
       runner.close()
     }
   },
 })
 interface Tries {
-  readonly reaches: Reaches
   readonly until: number
   readonly every: number
 }
 function tryParts<Plan>(
   runner: ThreadRunner<Plan>,
-  parts: readonly CasesOf<Plan>[],
+  parts: readonly Part<Plan>[],
   tries: Tries,
 ): OrdersReport {
   const missing: string[] = []
   let runs = 0
-  for (const [i, casesOf] of parts.entries()) {
-    const report = tryCases(runner, casesOf(runner), tries, runs)
+  for (const [i, { casesOf, reaches }] of parts.entries()) {
+    const report = tryCases(runner, casesOf(runner), reaches, tries, runs)
     runs = report.runs
     missing.push(...report.missing.map((state) => `${state} in part ${i + 1}`))
     if (!report.isWhole) return { ...report, missing }
@@ -119,7 +132,8 @@ function tryParts<Plan>(
 function tryCases<Plan>(
   runner: ThreadRunner<Plan>,
   cases: Iterable<Case<Plan>>,
-  { reaches, until, every }: Tries,
+  reaches: Reaches,
+  { until, every }: Tries,
   before: number,
 ): OrdersReport {
   const reached = new Set<string>()

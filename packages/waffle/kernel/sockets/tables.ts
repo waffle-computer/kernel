@@ -8,10 +8,8 @@ import type { Ctl, Domain, Shut, SocketType } from "../core.ts"
 import type { Listening } from "./listening.ts"
 
 /** One page datagram fits in the 8,192-byte stage. The page's DNS server needs at most 4,096 bytes. */
-export { STAGE_BYTES as PAGE_DATAGRAM_BYTES } from "../core/area.ts"
+export { MOST_NEWS, PAGE_DATAGRAM_BYTES } from "../core/area.ts"
 
-/** So much news is told at once. */
-export const MOST_NEWS = 64
 /** Where a call goes on this computer, or comes from. */
 export interface Here {
   readonly domain: Domain

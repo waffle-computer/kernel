@@ -16,7 +16,7 @@ use abi::{Answer, Refusal};
 use ground::held_pages::has_held;
 use ground::ids::{FileId, HandleId, Owner, Slot, WorkerId};
 use ground::lock::{self, Locked};
-use ground::tables::files::BlockOwner;
+use ground::tables::files::{BlockOwner, InFolder};
 use ground::tables::global;
 use ground::tables::processes::{Programs, Signal, Status};
 use ground::tables::store::HandleOwner;
@@ -52,7 +52,7 @@ pub unsafe extern "C" fn take_over(caller: u32, gone: u32) -> i32 {
 pub extern "C" fn bury(caller: u32, gone: u32, now: Moment) -> Answer {
     let gone = WorkerId::at(gone);
     for_everybody(caller, |locked| {
-        close_orphans(locked);
+        close_orphans(locked, gone);
         // The one that it was looking after may not be in order, and the note about that is gone.
         terminals::note_all(locked);
         locked.set(gone.row().state(), WorkerState::Dead);
@@ -149,11 +149,6 @@ fn for_everybody(caller: u32, change: impl FnOnce(Locked) -> Result<(), Refusal>
 fn held_by(gone: WorkerId) -> impl Iterator<Item = Slot> {
     Slot::first(Slot::count()).filter(move |slot| slot.row().held_by().is(Some(gone)))
 }
-/// Open files that nobody has, and that a Worker was still closing.
-fn orphans() -> impl Iterator<Item = FileId> {
-    FileId::first(FileId::MOST)
-        .filter(|file| file.row().refs().is(0) && !file.row().kind().is(FileKind::Free))
-}
 
 // What happens to the programs of the Worker, and to what it had
 
@@ -181,9 +176,21 @@ fn release_rows(me: Locked, gone: WorkerId, now: Moment) {
         let_go(me, slot, now);
     }
 }
-fn close_orphans(me: Locked) {
-    for file in orphans() {
-        close_orphan(me, file);
+/// Open files that nobody has, and that a Worker was still closing.
+///
+/// Some in a folder of the computer are closed already, and only the host has to hear so. It hears from this Worker of those that the one
+/// that is gone has closed, and that one may have told it before. Of the others it hears from whoever has closed them. That one lives, and
+/// needs no lock to make such a row free. So this looks only once at what kind of file it is.
+fn close_orphans(me: Locked, gone: WorkerId) {
+    let theirs = InFolder::told_by(gone.into());
+    for file in FileId::first(FileId::MOST).filter(|file| file.row().refs().is(0)) {
+        let row = file.row();
+        match row.kind().get() {
+            Some(FileKind::Free) => continue,
+            Some(FileKind::Folder) if row.in_folder().is(theirs) => lock::tell_later(me, file),
+            Some(FileKind::Folder) if row.in_folder().get().is_untold() => continue,
+            _ => close_orphan(me, file),
+        }
         me.savepoint();
     }
 }
