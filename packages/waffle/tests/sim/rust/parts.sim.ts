@@ -25,6 +25,18 @@ const ONLY_IN_ORDERS = {
   "last-piece-of-a-long-write-goes-in-as-a-whole": "every-turn-of-a-write-that-tries-in-rust",
   "long-read-that-does-not-look-again": "every-stop-of-a-read-in-place-in-rust",
   "given-up-and-counted-in-two-changes": "every-end-of-a-lock-change-in-rust",
+  // Seeds find some of these too, but each of the lists has one of its own.
+  "connected-and-nobody-told": "every-turn-of-a-connection-in-rust",
+  "queue-is-longer-and-nobody-told": "every-turn-at-a-full-queue-in-rust",
+  "listener-closed-and-nobody-told": "every-turn-of-a-listener-that-ends-in-rust",
+  "listener-at-a-name-shut-down-and-nobody-told": "every-turn-of-two-at-a-listener-in-rust",
+  "listener-at-a-port-shut-down-and-nobody-told": "every-turn-of-two-at-a-listener-in-rust",
+  "nobody-reads-any-more-and-the-writer-not-told": "every-turn-of-a-hang-up-in-rust",
+  "sends-no-more-and-the-reader-not-told": "every-turn-of-the-last-bytes-in-rust",
+  "queued-without-a-note": "every-end-of-a-connect-in-rust",
+  "out-of-the-queue-without-a-note": "every-end-of-an-accept-in-rust",
+  "queue-forgotten-without-a-note": "every-end-of-a-listener-in-rust",
+  "bytes-gone-without-a-note": "every-end-of-one-side-in-rust",
 } as const
 /** Those that take a few seconds. */
 const SHORT_LISTS = [
@@ -44,6 +56,16 @@ const SHORT_LISTS = [
   "every-end-of-one-epoll-change-in-rust",
   "every-end-of-a-dropped-watch-in-rust",
   "every-end-of-a-wait-for-news-in-rust",
+  "every-turn-of-a-connection-in-rust",
+  "every-turn-at-a-full-queue-in-rust",
+  "every-turn-of-a-listener-that-ends-in-rust",
+  "every-turn-of-two-at-a-listener-in-rust",
+  "every-turn-of-a-hang-up-in-rust",
+  "every-turn-of-the-last-bytes-in-rust",
+  "every-end-of-a-connect-in-rust",
+  "every-end-of-an-accept-in-rust",
+  "every-end-of-a-listener-in-rust",
+  "every-end-of-one-side-in-rust",
 ] as const
 
 /** The terminal has a file of its own. */

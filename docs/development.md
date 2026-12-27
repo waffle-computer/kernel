@@ -286,6 +286,18 @@ bun run test:sim:rust                       # what the CI job of the core runs
 bun run sim:long --only in-rust --jobs 4    # many more seeds, and all lists
 ```
 
+One more suite is only there, `socket-in-rust`. Up to two servers share a listener with a short queue, at a name
+or at a port of the same computer, and up to three clients connect to it. Both sides of each connection write,
+read, shut down and close, in any order. A server may lengthen the queue or shut the listener down. Any of these
+sockets can be open with `O_NONBLOCK`, and one process can end in the middle of a call. The rules have a model of
+sockets, `parts/socket/model.ts`, that was written from Linux. The scheduler sees every store in the rows of open
+files, sockets and pipes, and the moment at which a change can't be taken back any more. At that moment the rules
+make the same call on the model. So they know what the call has to answer, which connection an `accept` gets,
+which bytes a reader has to find, and who sleeps although its call could go on. `parts/socket/orders.ts` lets
+two of the processes come in the middle of each other's calls, or ends one before each of its accesses. In two
+places the kernel does something else than Linux at a port. The model does the same there, and
+`parts/socket/known.ts` names both, so a run fails once one of them is repaired.
+
 In `lock-lives-in-rust` Workers use files in another way. They open and free them with the calls of a process,
 which take more accesses, so its plans cut such a call off later. A call that breaks down after its change
 doesn't say there which handle it has opened. That one may stay open until its Worker ends. Once the Worker has
@@ -325,7 +337,8 @@ A run that finds nothing says less there than the words "the core passes" would:
 - A call that breaks down may leave a turn that is still to be counted. Nothing checks what becomes of it.
 - Of all that programs can ask for, the other suites have only `read` and `write` at a pipe, `epoll_ctl` and
   `epoll_pwait` for one end of a pipe, file locks, `dup`, `close`, the end of a thread or of its process, and
-  one signal that is sent with `kill`, held back and handled. At a terminal they have `read`, `write`, `poll`
+  one signal that is sent with `kill`, held back and handled. At a socket they have `socket`, `listen`,
+  `accept`, `connect`, `read`, `write`, `shutdown` and `close`. At a terminal they have `read`, `write`, `poll`
   for room, and the `ioctl` calls that put a group in front, change the settings and throw input or output
   away. They also take blocks and give them back, and the page clears away one program or gives up the system.
   The files of a volume have suites of their own, see below. The rest of the kernel has no suite on this core.
@@ -333,8 +346,13 @@ A run that finds nothing says less there than the words "the core passes" would:
   the same core. Nobody else has a turn then, no planted fault counts, and the rules only look at what
   follows. TypeScript still writes the empty tables before that and the word that says in which Worker a
   program runs, and it reads the tables for the rules after the run. As long as there are two cores,
-  `tests/sim/rust/scenes.sim.ts` compares the memory with which 40 runs of each suite begin on both, and
+  `tests/sim/rust/scenes.sim.ts` compares the memory with which 40 runs of each suite begin that both have, and
   names the words that may differ.
+- `socket-in-rust` has one listener on one computer, and one thread in each program with one connection at a
+  time. There are no datagrams, options, time limits, signals, names in folders or other computers, and nobody
+  polls a socket or shares a connection. Of the tables only the one of pipes is ever full. How many bytes find
+  room in a pipe is what the kernel says. When a process ends in the middle of a call, the page wakes everybody,
+  so such a run doesn't show whether the lost one had to wake somebody.
 - No program has the other side of a terminal, and none makes a session or a group while others run.
 - At a terminal only a `write` never waits. A program has one thread, except that in some runs of
   `mask-in-rust` there is a second one, which holds all signals back, and in `kept-files-in-rust`.

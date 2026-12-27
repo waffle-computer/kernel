@@ -34,8 +34,8 @@ const TABLES: readonly Table[] = [
   table("known program", K.KNOWN_BASE, 1),
   table("command", K.COMMAND_BASE, K.COMMAND_WORDS),
   table("module word", K.MODULE_BASE, 1),
-  // Those of features without a part of their own here.
-  table("module word", M.SOCKET_BASE, 1),
+  table("socket", M.SOCKET_BASE, M.Socket.WORDS, M.Socket),
+  // Of a feature without a part of its own here.
   table("module word", M.FIFO_BASE, 1),
   table("epoll", M.EPOLL_BASE, M.Epoll.WORDS, M.Epoll),
   table("watch", M.WATCH_BASE, M.Watch.WORDS, M.Watch),

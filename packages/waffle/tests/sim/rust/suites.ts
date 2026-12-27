@@ -18,6 +18,8 @@ import { mask } from "../parts/mask/suite.ts"
 import { BEGAN_ANEW } from "../parts/pipe/beginnings.ts"
 import { pipeSearchesOf, pipeSearchesOfRust } from "../parts/pipe/orders.ts"
 import { pipe } from "../parts/pipe/suite.ts"
+import { socketSearchesOf } from "../parts/socket/orders.ts"
+import { socket } from "../parts/socket/suite.ts"
 import { terminalSearchesOf } from "../parts/terminal/orders.ts"
 import { terminal } from "../parts/terminal/suite.ts"
 import { kernelInRust } from "./build.ts"
@@ -54,6 +56,8 @@ const pipeInRust: typeof pipe = {
 const epollInRust = inRust(epoll, RustFaults.EPOLL)
 const fileLocksInRust = inRust(fileLocks, RustFaults.FILE_LOCKS)
 const keptFilesInRust = inRust(keptFiles, RustFaults.KEPT_FILES)
+/** Only this core is told of sockets here, see `parts/socket/suite.ts`. */
+const socketInRust = inRust(socket, RustFaults.SOCKET)
 export const terminalInRust = inRust(
   terminal,
   RustFaults.TERMINAL.concat(InTypeScript.TERMINAL, terminalFaultsInCalls),
@@ -65,6 +69,7 @@ export const partSuitesInRust: readonly AnySuite[] = [
   epollInRust,
   fileLocksInRust,
   keptFilesInRust,
+  socketInRust,
   terminalInRust,
 ]
 const lockSuitesInRust: readonly AnySuite[] = [lockTurnsInRust, lockLivesInRust]
@@ -89,6 +94,7 @@ export const partSearchesInRust = named({
   ...epollSearchesOf(epollInRust),
   ...fileLockSearchesOf(fileLocksInRust),
   ...keptFileSearchesOf(keptFilesInRust),
+  ...socketSearchesOf(socketInRust),
   ...terminalSearchesOf(terminalInRust),
 })
 export const rustSearches: Readonly<Record<string, Search>> = {

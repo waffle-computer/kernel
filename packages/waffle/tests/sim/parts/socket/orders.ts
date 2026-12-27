@@ -1,0 +1,139 @@
+/** Two processes at one listener or at one connection: each goes on in the middle of the other one's calls, or one of them ends there. */
+import type { ThreadSuite } from "../../engine.ts"
+import { AT } from "../../lock/tables.ts"
+import { everyEndOf } from "../every-end.ts"
+import { everyTurnOf } from "../every-turn.ts"
+import { Shut } from "./model.ts"
+import { Do, MOST_CONNECTIONS, type Side, type SocketPlan, type Step } from "./plan.ts"
+import { SocketMoment as Moment } from "./properties.ts"
+
+const sideWith = (...steps: Step[]): Side => ({ tries: false, steps })
+const quiet = sideWith()
+const reader = sideWith([Do.DRAIN, 50])
+/** More than the small ring holds. */
+const LONG = 9000
+/** One server and one client at a queue in which one connection fits. */
+const base: SocketPlan = {
+  isChecked: false,
+  isLocal: true,
+  backlog: 0,
+  listenerTries: false,
+  servers: [{ sides: [quiet] }],
+  clients: [[quiet]],
+  free: AT.blocks,
+  connections: MOST_CONNECTIONS,
+}
+const [SERVER, CLIENT] = [0, 1] as const
+/** The same at a name and at a port. */
+const both = (more: Partial<SocketPlan>): readonly [SocketPlan, SocketPlan] => [
+  { ...base, ...more },
+  { ...base, ...more, isLocal: false },
+]
+/** The second connection has to wait for the first one to be accepted. */
+const twice = [[quiet, quiet]] as const
+const waiting = { ...base, servers: [{ sides: [quiet, quiet] }], clients: twice }
+
+const [closing, closingPort] = both({ servers: [{ sides: [] }], clients: twice })
+const stops = { sides: [], shuts: Shut.READ }
+/** Both servers have the listener. One of them waits there when the other one shuts it down. */
+const [stopping, stoppingPort] = both({ servers: [{ sides: [quiet] }, stops], clients: [] })
+
+/** One side writes until the ring is full, and the other one closes with bytes that it has not read. */
+const [cutOff, cutOffPort] = both({
+  servers: [{ sides: [sideWith([Do.READ, 1])] }],
+  clients: [[sideWith([Do.WRITE, LONG], [Do.DRAIN, 50])]],
+  free: 0,
+})
+/** The other side sleeps in the middle of its write, and then hears that nobody will read the rest. */
+const deaf = { ...cutOff, servers: [{ sides: [sideWith([Do.SHUT, Shut.READ])] }] }
+/** One side says that it sends no more, and then hears what the other one still has. */
+const [halfClosed, halfClosedPort] = both({
+  servers: [{ sides: [sideWith([Do.DRAIN, 50], [Do.WRITE, 1])] }],
+  clients: [[sideWith([Do.WRITE, 1], [Do.SHUT, Shut.WRITE], [Do.DRAIN, 50])]],
+})
+
+const lost = { servers: [{ sides: [reader, reader] }], clients: [[quiet], [quiet]], ends: CLIENT }
+const [connecting, connectingPort] = both(lost)
+const [accepting, acceptingPort] = both({
+  servers: [{ sides: [reader] }, { sides: [reader] }],
+  clients: [[quiet]],
+  ends: SERVER,
+})
+/** One connection waits for the listener and its client for bytes, and another client waits for room. */
+const [leaving, leavingPort] = both({
+  servers: [{ sides: [] }],
+  clients: [[reader], [quiet]],
+  ends: SERVER,
+})
+/** It goes before it has read the byte that is there, while it reads that, or later. */
+const [hangingUp, hangingUpPort] = both({
+  servers: [{ sides: [sideWith([Do.READ, 1])] }],
+  clients: [[sideWith([Do.WRITE, 1], [Do.DRAIN, 50])]],
+  ends: SERVER,
+})
+/** The others go before the one that ends. */
+const LATE_MS = 2
+
+export const socketSearchesOf = (suite: ThreadSuite<SocketPlan>) => ({
+  "every-turn-of-a-connection": everyTurnOf(suite, {
+    plans: both({}),
+    first: SERVER,
+    other: CLIENT,
+    reaches: [Moment.EMPTY],
+  }),
+  "every-turn-at-a-full-queue": everyTurnOf(suite, {
+    plans: [waiting, { ...waiting, servers: [{ listens: 1, sides: [] }] }],
+    first: CLIENT,
+    other: SERVER,
+    reaches: [Moment.FULL, Moment.LONGER],
+  }),
+  "every-turn-of-a-listener-that-ends": everyTurnOf(suite, {
+    plans: [closing, closingPort, { ...closing, servers: [stops] }],
+    first: CLIENT,
+    other: SERVER,
+    reaches: [Moment.FULL, Moment.DROPPED, Moment.STOPPED, Moment.REFUSED],
+  }),
+  "every-turn-of-two-at-a-listener": everyTurnOf(suite, {
+    plans: [stopping, stoppingPort],
+    first: SERVER,
+    other: CLIENT,
+    reaches: [Moment.EMPTY, Moment.STOPPED],
+  }),
+  "every-turn-of-a-hang-up": everyTurnOf(suite, {
+    plans: [cutOff, cutOffPort, deaf],
+    first: SERVER,
+    other: CLIENT,
+    reaches: [Moment.SILENT, Moment.CROWDED, Moment.RESET],
+  }),
+  "every-turn-of-the-last-bytes": everyTurnOf(suite, {
+    plans: [halfClosed, halfClosedPort],
+    first: SERVER,
+    other: CLIENT,
+    reaches: [Moment.SILENT, Moment.END],
+  }),
+  "every-end-of-a-connect": everyEndOf(suite, {
+    plans: [connecting, connectingPort],
+    mortal: CLIENT,
+    first: CLIENT,
+    reaches: [Moment.UNDONE],
+  }),
+  "every-end-of-an-accept": everyEndOf(suite, {
+    plans: [accepting, acceptingPort],
+    mortal: SERVER,
+    first: 2,
+    reaches: [Moment.UNDONE],
+  }),
+  "every-end-of-a-listener": everyEndOf(suite, {
+    plans: [leaving, leavingPort, { ...leavingPort, servers: [stops] }],
+    mortal: SERVER,
+    first: CLIENT,
+    lateMs: LATE_MS,
+    reaches: [Moment.UNDONE, Moment.DROPPED],
+  }),
+  "every-end-of-one-side": everyEndOf(suite, {
+    plans: [hangingUp, hangingUpPort],
+    mortal: SERVER,
+    first: SERVER,
+    reaches: [Moment.UNDONE, Moment.RESET],
+  }),
+})

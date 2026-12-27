@@ -13,6 +13,7 @@ import { fileLockFaults } from "./file-lock-faults.ts"
 import { keptFileFaults } from "./kept-file-faults.ts"
 import { maskFaults } from "./mask-faults.ts"
 import { pipeFaults } from "./pipe-faults.ts"
+import { socketFaults } from "./socket-faults.ts"
 import { terminalFaults } from "./terminal-faults.ts"
 
 const { BURIAL, HELD, LOCK, NAMES, UNDO } = Crate
@@ -319,6 +320,7 @@ export const RustFaults = {
   EPOLL: epollFaults,
   KEPT_FILES: keptFileFaults,
   FILE_LOCKS: fileLockFaults,
+  SOCKET: socketFaults,
   TERMINAL: terminalFaults,
   MASK: maskFaults,
   FAST: fastFaults.concat(takesTheLockWithItsMark, freesTheLockAndTellsNobody),
