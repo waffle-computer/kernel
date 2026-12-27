@@ -236,6 +236,17 @@ test("only the last operations are remembered, and older ones are not called und
   expect((await root.reconcile(`${MANY - 1}`)).status).toBe("committed")
   expect(waiting(all)).toEqual([])
 })
+test("the next page knows all operations that this one remembers", async () => {
+  const file = new MemoryFile()
+  const { root } = await begin(file)
+  // The names of so many records are more than the page reads of a directory in one call.
+  const operations = Array.from({ length: 200 }, (_, i) => `${i}`)
+  for (const each of operations) await root.replaceFile("a", bytesOf(each), visible(each))
+  await root.sync()
+  const next = await (await afterCrash(file)).filesystem.root("/")
+  const outcomes = await Promise.all(operations.map((each) => next.reconcile(each)))
+  expect(outcomes.filter(({ status }) => status !== "committed")).toEqual([])
+})
 test("a request whose operation is forgotten is a new one, and only its conditions can stop it", async () => {
   const { root } = await begin()
   const { version: ifVersion } = await root.stat("b")
