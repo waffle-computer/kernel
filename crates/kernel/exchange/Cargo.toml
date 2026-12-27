@@ -1,0 +1,11 @@
+# A native build tool. Only its stackless output runs in the Worker, on guest memory.
+[package]
+name = "waffle-exchange"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+wasm-encoder = { version = "0.264.0", default-features = false }
