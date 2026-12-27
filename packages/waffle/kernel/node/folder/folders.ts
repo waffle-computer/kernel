@@ -88,7 +88,7 @@ export class Folders implements HostFolders {
     await shared.whenClosed()
     for (const top of table.leave(TOP)) this.computer.close(top)
   }
-  /** All threads have ended, and nobody uses anything any more. */
+  /** The runtime is over. Its threads have ended, but for those that the computer still has in a call. */
   end(): void {
     for (const file of this.shared?.table.left() ?? []) this.computer.close(file)
     this.shared = undefined

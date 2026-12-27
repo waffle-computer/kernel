@@ -28,7 +28,7 @@ const Row = {
   TURN: 3,
   /** A Float64, in two words. */
   POSITION: 4,
-  /** The thread that has the file for itself, by its turn, plus one: it has not given it to the kernel yet, or closes it now. */
+  /** The thread that has the file for itself, see `noteOf`: it has not given it to the kernel yet, or closes it now. */
   THREAD: 6,
   /** What its opener has noted, or 0. */
   MARK: 7,
@@ -121,6 +121,11 @@ export interface Opened extends Entry {
 }
 const at = (row: number, word: number): number => row * Row.WORDS + word
 const known = (number: number, word: number): number => KNOWN + number * Known.WORDS + word
+/**
+ * What says that the thread with this turn has the file of this ticket for itself. It is the ticket, with the turn plus one in the place of
+ * the row. So a thread that is late, and says so when the row has another file already, says nothing about that one.
+ */
+const noteOf = (ticket: number, turn: number): number => (ticket & ~ROW_MASK) | (turn + 1)
 /** Whether programs have the file of this ticket in a row with this state. */
 const isKeptIn = (state: number, ticket: number): boolean =>
   state >>> State.USE_SHIFT === ticket >>> ROW_BITS && (state & State.KEPT) !== 0
@@ -151,7 +156,7 @@ export class Table {
     for (let i = 0; i < rows; i++) {
       const row = 1 + ((this.hint - 1 + i) % rows)
       if (!this.takeRow(row)) continue
-      this.words[at(row, Row.THREAD)] = turn + 1
+      this.words[at(row, Row.THREAD)] = noteOf(this.ticketOf(row), turn)
       this.hint = row + 1
       return row
     }
@@ -170,7 +175,8 @@ export class Table {
   }
   /** The kernel has it, and says when it is closed. That can be so already, and then the row is the thread's that closes it. */
   give(row: number, turn: number): void {
-    Atomics.compareExchange(this.words, at(row, Row.THREAD), turn + 1, NO_THREAD)
+    const note = noteOf(this.ticketOf(row), turn)
+    Atomics.compareExchange(this.words, at(row, Row.THREAD), note, NO_THREAD)
   }
   /** What the kernel notes for the file. It is for nothing else, also when the row is another file's later. */
   ticketOf(row: number): number {
@@ -206,10 +212,11 @@ export class Table {
     if (ticket === NONE) return false
     const { words } = this
     const thread = at(ticket & ROW_MASK, Row.THREAD)
+    const note = noteOf(ticket, turn)
     for (;;) {
       const before = Atomics.load(words, thread)
       if (!this.isKept(ticket)) return false
-      if (Atomics.compareExchange(words, thread, before, turn + 1) === before) return true
+      if (Atomics.compareExchange(words, thread, before, note) === before) return true
     }
   }
   /** Nobody gets into the folder any more. The caller is counted in, so he is the one who closes it. */
@@ -258,19 +265,23 @@ export class Table {
     for (const row of taken) this.giveTurnOf(at(row, Row.TURN), turn)
     this.giveTurnOf(NUMBERING + Numbering.TURN, turn)
     const files = counted.flatMap((row) => this.leave(row))
-    // The ticket first. The row can be given back at any moment, and then another thread has it for another file.
+    // The row can be given back at any moment, and then another thread has it for another file.
     const own = taken
       .map((row) => this.ticketOf(row))
-      .filter((ticket) => Atomics.load(words, at(ticket & ROW_MASK, Row.THREAD)) === turn + 1)
+      .filter((ticket) => {
+        const note = Atomics.load(words, at(ticket & ROW_MASK, Row.THREAD))
+        return note === noteOf(ticket, turn)
+      })
     return files.concat(own.flatMap((ticket) => this.drop(ticket)))
   }
   /**
-   * All descriptors that are still open. Only for when no thread runs any more. One that was stopped by force can be in a call of the
-   * computer that never ends, and whoever closed its file would wait for that too.
+   * The runtime is over, and nobody has any file from now on. Answers the descriptors to close. But a thread can still be in a call that
+   * the computer doesn't end. A file that it uses there is closed by whoever counts it out, and one that it was about to close is closed
+   * here, so it finds nothing to close any more. Only the page may close the folder itself, so that stays open when a thread is in it.
    */
   left(): readonly number[] {
-    const rows = this.taken().filter((row) => this.users(row) === 0)
-    return rows.flatMap((row) => this.filesOf(row))
+    const rows = this.taken().filter((row) => row !== TOP || this.users(TOP) === 0)
+    return rows.flatMap((row) => this.drop(this.ticketOf(row)))
   }
   /** Whether anything has a row beside the folder itself. */
   get hasFiles(): boolean {
