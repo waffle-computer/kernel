@@ -43,7 +43,7 @@ export class Unreadable extends Error {
   }
 }
 /** The disk does not have what was written there, or does not give it. Whoever can do without that goes on. */
-export const isMissing = (error: unknown): error is Damaged | Unreadable =>
+export const isMissing = (error: unknown): boolean =>
   error instanceof Damaged || error instanceof Unreadable
 /** Read, and throw `Unreadable` when the device fails. */
 export function readAt(file: DiskFile, into: Uint8Array, at: number): number {

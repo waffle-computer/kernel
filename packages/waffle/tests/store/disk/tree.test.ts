@@ -75,8 +75,8 @@ function broken(tree: Tree): string[] {
       if (!kid) continue
       if (kid.level !== node.level - 1) bad.push("a child of another level")
       if (node.block !== 0 && kid.block === 0) bad.push("a node on disk has a child that is not")
-      if (kid.count > 0 && node.compare(i, kid.fileAt(0), kid.kindAt(0), kid.argAt(0)) > 0)
-        bad.push("a child begins before its key")
+      if (kid.count > 0 && node.compare(i, kid.fileAt(0), kid.kindAt(0), kid.argAt(0)) !== 0)
+        bad.push("a child does not begin with its key")
       visit(kid, false)
     }
   }
@@ -291,4 +291,24 @@ test("a file that had something in the next node goes when the disk no longer ha
     expect(drop(again, file, file)).toBe(0)
     expect(again.find(file, Kind.INODE, 0)).toBe(false)
   }
+})
+
+test("a node that the disk does not have counts with all nodes below it, and none stays in memory", () => {
+  const blocks = new Blocks()
+  const tree = new Tree(blocks.read, TreeNode.empty(0), 1)
+  for (let i = 0; i < 40_000; i++) {
+    tree.put(5, Kind.NAME, i, 6)
+    tree.words.fill(i, tree.at, tree.at + 6)
+  }
+  const { root, leaves } = write(tree, blocks)
+  expect(root.level).toBe(2)
+  const [inner] = root.kids!
+  for (const [node, count] of [
+    [inner!, 1 + inner!.count],
+    [leaves[0]!, 1],
+  ] as const) {
+    const again = without(node, root, tree, blocks)
+    expect([again.countMissing(), again.loaded]).toEqual([count, 1])
+  }
+  expect(tree.countMissing()).toBe(0)
 })

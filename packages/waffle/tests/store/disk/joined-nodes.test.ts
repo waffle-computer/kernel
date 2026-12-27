@@ -2,6 +2,7 @@ import { afterAll, expect, test } from "bun:test"
 import { check, newStat, PAGE } from "../../kernel/core.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
+import type { TreeNode } from "../../../store/disk/node.ts"
 import { APART } from "../../../store/disk/flushes.ts"
 import { leadsToSame, readRoots } from "../../../store/disk/root.ts"
 import { badAt } from "../bad-file.ts"
@@ -17,8 +18,6 @@ await chooseForFile(afterAll)
  */
 const SIZES = { inodes: 1024, pages: 512 }
 const FILES = 300
-/** A folder can only be read with the inodes of all files in it. */
-const FOLDER = 30
 /** So little is in use of a node that another one can be joined with it, and it does not look for one itself. */
 const HAS_ROOM = 420
 const NEVER = 1 << 30
@@ -53,24 +52,33 @@ interface Volume extends Mounted {
   readonly paths: Map<number, string>
 }
 const VALUE = 5
-const folderOf = (i: number): string => `/folder-${Math.floor(i / FOLDER)}`
+/** Of files that two nodes have something of. */
+const EDGES = "/edges"
+/**
+ * A folder can only be read with the inodes of all files in it. So the files of each node have their own. The folders come after all
+ * files, so nothing but files is in most nodes.
+ */
 function filled(): Volume {
   const file = new MemoryFile()
-  const { store, disk } = mounted(file, SIZES)
-  const paths = new Map<number, string>()
+  const volume = { file, ...mounted(file, SIZES), paths: new Map<number, string>() }
+  const { store, disk, paths } = volume
   const stat = newStat()
-  // The folders come later, so their names have a place behind all files. Nothing but files is in most nodes.
+  const move = (from: string, to: string): void => {
+    expect(store.rename(from, to)).toBe(0)
+    expect(store.stat(to, true, stat)).toBe(0)
+    paths.set(stat.ino, to)
+  }
   for (let i = 0; i < FILES; i++) put(store, `/${i}`, VALUE)
-  for (let i = 0; i < FILES; i++) {
-    const folder = folderOf(i)
-    if (i % FOLDER === 0) expect(store.mkdir(folder, 0o755)).toBe(0)
-    const path = `${folder}/${i}`
-    expect(store.rename(`/${i}`, path)).toBe(0)
-    expect(store.stat(path, true, stat)).toBe(0)
-    paths.set(stat.ino, path)
+  expect(store.mkdir(EDGES, 0o755)).toBe(0)
+  for (let i = 0; i < FILES; i++) move(`/${i}`, `${EDGES}/${i}`)
+  save(store)
+  for (const node of leavesOf(disk).keys()) {
+    const files = within(volume, node)
+    if (files.length > 0) expect(store.mkdir(`/${node}`, 0o755)).toBe(0)
+    for (const one of files) move(paths.get(one)!, `/${node}/${one}`)
   }
   save(store)
-  return { file, store, disk, paths }
+  return volume
 }
 function save(store: Volume["store"]): void {
   expect(put(store, "/other", VALUE)).toBe(PAGE)
@@ -134,7 +142,7 @@ function wrongIn({ paths }: Volume, file: MemoryFile): string[] {
   return Array.from(paths.values()).filter((path) => valueOf(store, path) !== VALUE)
 }
 
-const [SECOND, FOURTH] = [1, 3]
+const [FIRST, SECOND, THIRD, FOURTH] = [0, 1, 2, 3]
 /** Both root records lead to a tree with these nodes, and each has room for a neighbour. */
 function withRoomIn(...nodes: readonly number[]) {
   const volume = filled()
@@ -170,19 +178,41 @@ test.each(PLACES.flatMap(([side, node]) => WAYS.map((how) => [side, how, node] a
   HANG_MS,
 )
 
-test("only the folders with a file in a joined node are lost when that is unreadable, and the newer tree is not on the disk", () => {
-  const { volume, blocks } = withRoomIn(SECOND)
-  const [block] = blocks as [number]
-  const folders = foldersIn(volume, block)
-  const older = new Set(leavesOf(volume.disk).map((leaf) => leaf.block))
-  join(volume, block)
-  writeTree(volume)
-  const file = new MemoryFile(volume.file)
-  const newer = leavesOf(volume.disk).filter((leaf) => leaf.block !== 0 && !older.has(leaf.block))
-  expect(newer.length).toBeGreaterThan(0)
-  for (const leaf of newer) writtenOver(file, leaf.block)
-  expect(wrongIn(volume, badAt(file, block))).toEqual(pathsIn(volume, folders))
-})
+/** The leaves of the newest tree that are not in the older one. They are all in memory: it has just been written. */
+function newLeaves({ disk }: Volume, older: ReadonlySet<number>): number[] {
+  const blocks: number[] = []
+  const go = (node: TreeNode): void => {
+    if (node.level === 0 && node.block !== 0 && !older.has(node.block)) blocks.push(node.block)
+    for (const kid of node.kids ?? []) if (kid) go(kid)
+  }
+  go(disk.index.tree.top)
+  return blocks
+}
+/** `isBefore`: the node is like that before the mount that empties the one beside it. So it is not joined, and both trees have it. */
+test.each(WAYS.flatMap((how) => [false, true].map((isBefore) => [how, isBefore] as const)))(
+  "no more is lost when a node is %s, and part of the newer tree is not on the disk (before the neighbour was emptied: %p)",
+  (how, isBefore) => {
+    const { volume: first, blocks } = withRoomIn(SECOND)
+    const [block] = blocks as [number]
+    const folders = foldersIn(first, block)
+    const older = new Set(leavesOf(first.disk).map((leaf) => leaf.block))
+    const emptied = within(first, FIRST)
+    const saved = [THIRD, FOURTH].map((node) => within(first, node)[0]!)
+    const start = isBefore ? HURT[how](new MemoryFile(first.file), block) : first.file
+    const volume = isBefore ? { ...first, file: start, ...mounted(start, SIZES) } : first
+    for (const file of emptied.slice(1)) remove(volume, file)
+    for (const file of saved) put(volume.store, volume.paths.get(file)!, VALUE)
+    expect(volume.store.sync()).toBe(0)
+    writeTree(volume)
+
+    // The log has all of this too, so the older tree lacks one node and the newer one more.
+    const lost = newLeaves(volume, older)
+    expect(lost.length).toBeGreaterThan(1)
+    const left = lost.reduce(writtenOver, new MemoryFile(volume.file))
+    expect(wrongIn(volume, HURT[how](left, block))).toEqual(pathsIn(volume, folders))
+  },
+  HANG_MS,
+)
 
 test.each(WAYS)(
   "a node that is %s in both trees costs only the folders with a file in it, when a neighbour was emptied since",

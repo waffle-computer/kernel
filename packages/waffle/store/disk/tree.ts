@@ -1,5 +1,5 @@
 import { Damaged } from "./damage.ts"
-import { isMissing, type Unreadable } from "./disk-file.ts"
+import { isMissing } from "./disk-file.ts"
 import { NODE_WORDS, SLOT_WORDS, TreeNode, VALUE_WORDS } from "./node.ts"
 
 /** Words of a child's value: its block, and the checksum of what was written there. */
@@ -25,6 +25,16 @@ export type Visit = (
 const isBefore = (node: TreeNode, file: number, kind: number, arg: number): boolean =>
   node.count > 0 && node.compare(0, file, kind, arg) > 0
 
+/** A node, or nothing when the disk doesn't give it. */
+function ifThere(get: () => TreeNode): TreeNode | undefined {
+  try {
+    return get()
+  } catch (error) {
+    if (isMissing(error)) return undefined
+    throw error
+  }
+}
+
 /** The state at one moment, which later changes leave alone. */
 export interface Snapshot {
   readonly root: TreeNode
@@ -42,8 +52,8 @@ export class Tree {
   /** Nodes in memory, how many of them have no home on disk yet, and nodes in all. */
   loaded = 0
   dirty = 0
-  /** Why a change went on without a node beside it, see `neighbour`. Of several, `Damaged` counts. */
-  missing: Damaged | Unreadable | undefined
+  /** A change went on without a node beside it, because the disk doesn't give that. */
+  isNodeMissing = false
   /** Set by `find`, `seek` and `put`: the value of the item. */
   words: Int32Array = new Int32Array(0)
   at = 0
@@ -93,12 +103,14 @@ export class Tree {
       known.wasUsed = true
       return known
     }
-    const at = node.valueAt(i)
-    const [block, sum] = [node.words[at]!, node.words[at + 1]!]
-    const kid = Tree.root(this.read, block, sum, node.level - 1)
+    const kid = this.readKid(node, i)
     node.kids![i] = kid
     this.loaded++
     return kid
+  }
+  private readKid(node: TreeNode, i: number): TreeNode {
+    const at = node.valueAt(i)
+    return Tree.root(this.read, node.words[at]!, node.words[at + 1]!, node.level - 1)
   }
 
   /** True when there is such an item. Then `words`, `at` and `length` say where its value is, until the tree changes. */
@@ -325,13 +337,22 @@ export class Tree {
 
   /** Joining only saves room, so nothing fails for a neighbour that the disk does not give. */
   private neighbour(node: TreeNode, i: number): TreeNode | undefined {
-    try {
-      return this.kid(node, i)
-    } catch (error) {
-      if (!isMissing(error)) throw error
-      if (!(this.missing instanceof Damaged)) this.missing = error
-      return undefined
+    const kid = ifThere(() => this.kid(node, i))
+    this.isNodeMissing ||= !kid
+    return kid
+  }
+
+  /** How many nodes the disk doesn't give, with all those below them. This reads every other one, and keeps none in memory. */
+  countMissing(): number {
+    const countIn = (node: TreeNode): number => {
+      let count = 1
+      for (let i = 0; node.level > 0 && i < node.count; i++) {
+        const kid = ifThere(() => node.kids![i] ?? this.readKid(node, i))
+        if (kid) count += countIn(kid)
+      }
+      return count
     }
+    return this.nodes - countIn(this.root)
   }
 
   /** This node of the newest snapshot is not needed any more. It has no home on disk. */
