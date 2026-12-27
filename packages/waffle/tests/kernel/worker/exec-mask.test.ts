@@ -1,7 +1,7 @@
 /** The next program begins with the signal mask of the thread that called exec, whatever the other threads and their Workers do meanwhile. */
 import { afterAll, expect, test } from "bun:test"
 import { Condemned, MaskChange, Signal } from "../core.ts"
-import { chooseForFile, testSteps } from "../scene.ts"
+import { ALL_STEPS_HANG_MS, chooseForFile, testSteps } from "../scene.ts"
 import {
   FIRST,
   LAST,
@@ -174,6 +174,7 @@ for (const { signal, expected } of [
           expect(step).toBeGreaterThan(5)
         }
     },
+    ALL_STEPS_HANG_MS,
   )
 
 testSteps(
