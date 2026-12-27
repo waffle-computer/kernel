@@ -8,6 +8,7 @@ import { TurnProperty } from "../lock/turns/properties.ts"
 import { Crate } from "./crates.ts"
 import { diskFaults } from "./disk-faults.ts"
 import { epollFaults } from "./epoll-faults.ts"
+import { familyFaults } from "./family-faults.ts"
 import { fastFaults } from "./fast-faults.ts"
 import { fifoFaults } from "./fifo-faults.ts"
 import { fileLockFaults } from "./file-lock-faults.ts"
@@ -323,6 +324,7 @@ export const RustFaults = {
   FILE_LOCKS: fileLockFaults,
   TERMINAL: terminalFaults,
   MASK: maskFaults,
+  FAMILIES: familyFaults,
   FAST: fastFaults.concat(takesTheLockWithItsMark, freesTheLockAndTellsNobody),
   DISK: diskFaults,
 } as const

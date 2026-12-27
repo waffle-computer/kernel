@@ -6,6 +6,12 @@ import { partSearchesInRust, partSuitesInRust, terminalInRust } from "./suites.t
 const SEEDS = 500
 /** Most of these need the same list there, and the others are only planted here. */
 const ONLY_IN_ORDERS = {
+  "last-thread-blocks-an-earlier-signal": "families-last-thread-in-rust",
+  "signal-stays-with-a-thread-that-leaves": "families-signal-wait-in-rust",
+  "continued-child-reported-as-exited": "families-at-wait-in-rust",
+  "wait-ignores-the-pid": "families-after-exit-in-rust",
+  "looks-at-its-wake-word-after-the-answer": "families-before-sleep-in-rust",
+  "over-without-a-note": "families-every-end-of-exit-in-rust",
   "only-the-first-thread-looks-at-a-signal-for-all": "every-turn-of-a-mask-change-in-rust",
   "let-in-without-a-look-for-signals": "every-turn-of-a-mask-change-in-rust",
   "called-before-the-word-changes": "every-turn-of-a-mask-change-in-rust",
@@ -30,6 +36,11 @@ const ONLY_IN_ORDERS = {
 } as const
 /** Those that take a few seconds. */
 const SHORT_LISTS = [
+  "families-at-wait-in-rust",
+  "families-after-exit-in-rust",
+  "families-before-sleep-in-rust",
+  "families-last-thread-in-rust",
+  "families-signal-wait-in-rust",
   "every-turn-of-a-mask-change-in-rust",
   "sent-while-it-is-held-back-in-rust",
   "taken-over-in-a-fast-call-in-rust",
