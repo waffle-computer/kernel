@@ -73,10 +73,9 @@ export function lockOf(kernel: Kernel, file: number): number {
 const LOCK_KIND_SHIFT = 24
 /**
  * Nobody has the file in this row of the folder any more, and the host has not heard so. Only the core in Rust leaves such a row. The one
- * in TypeScript tells the host while it closes the file, and still needs what the row says of it.
+ * in TypeScript tells the host while it closes the file.
  */
-export const isUntold = (kernel: Kernel, file: number): boolean =>
-  kernel.core !== undefined && kernel.fileWord(file, F.Refs) === 0
+export const isUntold = (kernel: Kernel, file: number): boolean => kernel.fileWord(file, F.Own) < 0
 /** The kernel's handle on the directory that stands for the folder. Whoever has closed the file has given it back. */
 export const handleOf = (kernel: Kernel, file: number): number =>
   isUntold(kernel, file) ? 0 : kernel.fileWord(file, F.Target)

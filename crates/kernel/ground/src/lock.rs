@@ -10,7 +10,7 @@ use crate::host;
 use crate::ids::{FileId, InotifyId, Owner, Slot, WorkerId};
 use crate::layout::store;
 use crate::rows::Cut;
-use crate::tables::files::mask_words;
+use crate::tables::files::{InFolder, mask_words};
 use crate::tables::global;
 use crate::tables::processes::Lives;
 use crate::tables::sockets::Network;
@@ -483,7 +483,7 @@ pub fn tell_later(me: Locked, file: FileId) {
     let row = file.row();
     let area = me.worker().area();
     me.set(row.next_closed(), area.closed().get());
-    me.set(row.teller(), Some(me.worker()));
+    me.set(row.in_folder(), InFolder::told_by(me.worker()));
     me.set(area.closed(), Some(file));
     area.has_wakes().put(true);
 }

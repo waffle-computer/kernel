@@ -16,7 +16,7 @@ use abi::{Answer, Refusal};
 use ground::held_pages::has_held;
 use ground::ids::{FileId, HandleId, Owner, Slot, WorkerId};
 use ground::lock::{self, Locked};
-use ground::tables::files::BlockOwner;
+use ground::tables::files::{BlockOwner, InFolder};
 use ground::tables::global;
 use ground::tables::processes::{Programs, Signal, Status};
 use ground::tables::store::HandleOwner;
@@ -193,9 +193,10 @@ fn close_orphans(me: Locked) {
 }
 /// The host hears from this Worker of the files in a folder that the one that is gone has closed. That one may have told it already.
 fn take_closed(me: Locked, gone: WorkerId) {
+    let theirs = InFolder::told_by(gone.into());
     for file in FileId::first(FileId::MOST) {
         let row = file.row();
-        if row.is_untold() && row.teller().is(Some(gone.into())) {
+        if row.kind().is(FileKind::Folder) && row.in_folder().is(theirs) {
             lock::tell_later(me, file);
             me.savepoint();
         }

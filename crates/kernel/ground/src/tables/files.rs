@@ -50,8 +50,6 @@ row! {
         others: Word<u32> = OWN;
         /// Of a file in a folder of the computer.
         in_folder: Word<InFolder> = OWN;
-        /// Who tells the host that nobody has this file in a folder any more.
-        teller: Word<OrZero<Owner>> = OWN;
         /// Who made it. Only a pipe and a socket have this, in the place of `aux` and `others`.
         uid: Word<Uid> = UID;
         gid: Word<Gid> = GID;
@@ -76,10 +74,11 @@ impl File {
     /// A file in a folder of the computer that nobody has any more, and the host has not heard so. The row is free once it has.
     #[inline(always)]
     pub fn is_untold(&self) -> bool {
-        self.refs().is(0) && self.kind().is(FileKind::Folder)
+        self.kind().is(FileKind::Folder) && self.in_folder().get().0 < 0
     }
 }
-/// What the host says of a file in a folder of the computer: its type, and by which number locks know it.
+/// What the host says of a file in a folder of the computer: its type, and by which number locks know it. Once nobody has the file, this
+/// says who tells the host so, and that is below 0.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct InFolder(i32);
@@ -89,6 +88,11 @@ impl InFolder {
     #[inline(always)]
     pub fn number(self) -> Option<NonZeroU32> {
         NonZeroU32::new(self.0 as u32 >> folder_file::NUMBER_SHIFT)
+    }
+    /// Nobody has the file any more, and this one tells the host.
+    #[inline(always)]
+    pub fn told_by(teller: Owner) -> InFolder {
+        InFolder(!(teller.index() as i32))
     }
 }
 /// How a file was opened: what the program may do with it, and flags that `fcntl` changes.

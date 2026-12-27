@@ -341,7 +341,7 @@ export enum F {
   Watches = 5,
   /**
    * For the module that looks after this kind of file. A file in a folder of the computer has what `FolderFile` says, and once nobody
-   * has it any more, the Worker that has to tell the host so, plus one. Its row is free after that.
+   * has it any more, `~` of the Worker that has to tell the host so. Its row is free after that.
    */
   Own = 6,
   /** A number that no other open file had or will have, for one that had to be told from the others, and otherwise 0. */

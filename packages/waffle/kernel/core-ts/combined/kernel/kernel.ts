@@ -3405,9 +3405,9 @@ export class Kernel {
   }
   /** Whoever is to tell the host lives. When a Worker ends, the one who buries it takes that over. */
   private auditUntold(file: number, wrong: string[]): void {
-    const teller = this.fileWord(file, F.Own) - 1
+    const teller = ~this.fileWord(file, F.Own)
     const state: WorkerState = teller < MAX_WORKERS ? this.words[WORKER_BASE + teller * W.WORDS + W.State]! : WorkerState.Busy
-    if (teller < 0 || teller > PAGE_OWNER || state === WorkerState.Dead) wrong.push(`file ${file}: closed, and nobody tells the host`)
+    if (teller > PAGE_OWNER || state === WorkerState.Dead) wrong.push(`file ${file}: closed, and nobody tells the host`)
   }
   /** What is in use. An open file that nobody has any more is not, also when its row isn't free yet. */
   counts(): { processes: number; files: number; pipes: number; blocks: number } {
