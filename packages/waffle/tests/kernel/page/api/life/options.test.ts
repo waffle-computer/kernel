@@ -22,6 +22,9 @@ test("without options the files are in memory, and nobody waits for anything for
     signal: undefined,
     shutdownTimeoutMs: 10_000,
     receipts: [],
+    programs: { onDemand: [], preload: [] },
+    onStateChange: undefined,
+    onStartupStage: undefined,
     mounts: { given: undefined, rootMode: undefined, budgetBytes: undefined },
   })
   expect(machineId).toMatch(/^[0-9a-f]{32}$/)
@@ -100,20 +103,18 @@ test("a volume's file has a name that is possible, and that no other one begins 
   expect(errnoOf(() => fileOf(""))).toBe(Errno.EINVAL)
 })
 
-function unreadable(): never {
-  throw new Error("unreadable")
-}
-const programs = {
+const badPrograms = {
   get preload(): never {
-    return unreadable()
+    throw new Error("unreadable")
   },
 }
-const filesystem = {
+const badFiles = {
   get onStateChange(): never {
-    return unreadable()
+    throw new Error("unreadable")
   },
 }
-test.each([{ programs }, { filesystem }])("a throwing option leaves no start behind", (options) => {
+const unreadable = [{ programs: badPrograms }, { filesystem: badFiles }]
+test.each(unreadable)("a throwing option leaves no start behind", (options) => {
   let starts = 0
   const start = async (): Promise<never> => {
     starts++

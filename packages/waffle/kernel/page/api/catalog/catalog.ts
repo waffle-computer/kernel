@@ -9,7 +9,6 @@ import type {
   ProgramHandle,
   ProgramInstallation,
   ProgramPackage,
-  ProgramsOptions,
   RuntimePrograms,
 } from "../../types/programs.ts"
 import type { Page } from "../page.ts"
@@ -34,16 +33,16 @@ export class Catalog {
   /** Installations that wait for their code. */
   private readonly coming = new Set<Promise<unknown>>()
 
-  constructor(page: Page, { onDemand = [], preload = [] }: ProgramsOptions) {
+  constructor(page: Page) {
     const { ending, later, started } = page
-    const given = { onDemand: onDemand.slice(), preload: preload.slice() }
+    const { programs } = page.life.plan
     this.parts = memoizeLoad(async () => {
       const { Installer, Collection } = await unlessAborted(later.code(), ending.signal)
       const installer = new Installer(page, this.owners)
-      return (this.loaded = { installer, collection: new Collection(page, installer, given) })
+      return (this.loaded = { installer, collection: new Collection(page, installer, programs) })
     })
     // The first command waits for these programs, so their code loads beside what starts the system.
-    const first = onDemand.length + preload.length > 0 ? this.parts() : undefined
+    const first = programs.onDemand.length + programs.preload.length > 0 ? this.parts() : undefined
     const all = first?.then(({ collection }) => collection.installed) ?? started
     this.installed = all.catch(() => {})
     const ready = (first?.then(({ collection }) => collection.ready) ?? started).then(() => {})
