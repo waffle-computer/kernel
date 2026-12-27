@@ -159,12 +159,12 @@ export class Places {
   private async directoriesIn(path: string): Promise<readonly string[]> {
     const { files, steps } = this
     const flags = OpenFlag.DIRECTORY | OpenFlag.READ | OpenFlag.NOFOLLOW
-    const handle = await steps.attempt(
+    const handle = await steps.step(
+      path,
       () => files.open(ROOT_INO, path, flags, 0),
       ROOT,
       (rust, acts) => rust.open(path, flags, 0, { acts }),
     )
-    if (handle < 0) return []
     return steps.using(handle, path, async () => {
       let names: string[] = []
       await steps.step(path, () => {
