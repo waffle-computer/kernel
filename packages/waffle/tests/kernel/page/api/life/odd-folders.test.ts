@@ -15,6 +15,8 @@ await chooseForFile(afterAll)
 const TOKYO = "Asia/Tokyo"
 const LINK = `${ZONES}/${TOKYO}`
 const HOSTS = "/etc/hosts"
+/** Where a file for names is until it is whole. Rust makes it whole at once, so it needs no such place. */
+const UNFINISHED = "/etc/.unfinished-names"
 /** Links that are longer than one path together, and end in `/etc`. */
 const LONG = `/tmp/${"./".repeat(1500)}`
 
@@ -72,7 +74,7 @@ test("what has no place in a volume keeps nothing else out of it", async () => {
   const kinds: Readonly<Record<string, readonly string[]>> = {
     [ZONES]: [MACHINE_ID, HOSTS],
     [MACHINE_ID]: [LOCALTIME, HOSTS],
-    "/etc/.unfinished-names": [LOCALTIME, MACHINE_ID],
+    [UNFINISHED]: [LOCALTIME, MACHINE_ID],
   }
   for (const [taken, others] of Object.entries(kinds)) {
     const { files, beside } = machineOf()
@@ -81,7 +83,8 @@ test("what has no place in a volume keeps nothing else out of it", async () => {
     if (taken === ZONES) root.mkdir("/usr/share")
     if (taken === ZONES) root.put(ZONES, new Uint8Array(1))
     else root.mkdir(taken)
-    expect([taken, await furnishAll(files)]).toEqual([taken, 1])
+    const errors = taken === UNFINISHED && files.inRust ? 0 : 1
+    expect([taken, await furnishAll(files)]).toEqual([taken, errors])
     expect([taken, others.filter((path) => !root.isThere(path))]).toEqual([taken, []])
   }
 })
