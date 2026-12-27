@@ -43,9 +43,24 @@ const LOOK_COUNTS_MS = 500
 const TAKING_MS = 1000
 /** A page gives back within milliseconds what it has taken, unless the browser has stopped it. */
 const STOPPED_MS = 500
+/** Whoever waits for a volume asks for its lock once more after so long, see `askAgain`. */
+const ASK_AGAIN_MS = 3000
 type AllLocks = Pick<LockManager, "query" | "request">
 const eitherOf = (own: AbortSignal, given: AbortSignal | undefined): AbortSignal =>
   given ? AbortSignal.any([own, given]) : own
+/**
+ * Chromium keeps a page that was left, for a person who goes back. When it stops that page in the middle of a long write, the page still
+ * has the volume. The browser ends it as soon as somebody asks for a lock that it has, but does nothing for those who asked before. So
+ * whoever waits for the volume asks again and again. A page that lives notices nothing of that, and it ends none that has given its volume
+ * away. `nameOf` says for which lock, as soon as that is known. Gives back what ends the asking.
+ */
+function askAgain(locks: Locks, nameOf: () => string | undefined, ms: number): () => void {
+  const asking = setInterval(() => {
+    const name = nameOf()
+    if (name !== undefined) void isTaken(locks, name).catch(() => undefined)
+  }, ms)
+  return () => clearInterval(asking)
+}
 /**
  * Whoever has a volume's file open holds this. It keeps a second owner out. Only disk Workers may wait for it. The browser gives a
  * lock also to a page that has no time for a while, and then nobody else could have the volume.
@@ -60,10 +75,16 @@ export async function holdVolume(
   unwanted?: AbortSignal,
   locks: AllLocks = navigator.locks,
   late?: AbortSignal,
+  askAgainMs = ASK_AGAIN_MS,
 ): Promise<GiveBack> {
-  for (;;) {
-    const giveBack = await holdUnlessTaken(volume, unwanted, locks, late)
-    if (giveBack) return giveBack
+  const stopAsking = askAgain(locks, () => volumeLock(volume), askAgainMs)
+  try {
+    for (;;) {
+      const giveBack = await holdUnlessTaken(volume, unwanted, locks, late)
+      if (giveBack) return giveBack
+    }
+  } finally {
+    stopAsking()
   }
 }
 /** Undefined when a page has taken the volume away again. It meant its own disk Worker, which had the volume before. */
@@ -145,8 +166,6 @@ export const isVolumeWith = (
   life: string,
   locks: Pick<LockManager, "query"> = navigator.locks,
 ): Promise<boolean> => insist(() => haveSameHolder(locks, volumeLock(volume), lifeLock(life)))
-/** A page in line asks for the turn before it once more after so long, see `VolumeLine.askAgain`. */
-const ASK_AGAIN_MS = 3000
 /** Where a page waits until a disk Worker doesn't have the volume any more. */
 export class VolumeLine {
   /** What the Worker with this `life` had beside the volume. Nobody else ever has a lock with that name, so an old one misleads nobody. */
@@ -157,11 +176,11 @@ export class VolumeLine {
     private readonly askAgainMs = ASK_AGAIN_MS,
   ) {}
   async whenLeft(life: string, signal: AbortSignal): Promise<void> {
-    const asking = setInterval(() => this.askAgain(), this.askAgainMs)
+    const stopAsking = askAgain(this.locks, () => this.turn?.name, this.askAgainMs)
     try {
       await this.whenNotWith(life, signal)
     } finally {
-      clearInterval(asking)
+      stopAsking()
     }
   }
   /**
@@ -183,14 +202,6 @@ export class VolumeLine {
       if (name === undefined) await pause()
       signal.throwIfAborted()
     }
-  }
-  /**
-   * Chromium keeps a page that was left, for a person who goes back. When it stops that page in the middle of a long write, the page still
-   * has the volume. The browser ends it as soon as somebody asks for a lock that it has, but does nothing for those who asked before. So a
-   * page in line asks again and again. A page that lives notices nothing of that, and it ends none that has given its volume away.
-   */
-  private askAgain(): void {
-    if (this.turn) void isTaken(this.locks, this.turn.name).catch(() => undefined)
   }
 }
 

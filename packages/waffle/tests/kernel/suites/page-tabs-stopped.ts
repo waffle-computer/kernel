@@ -41,6 +41,33 @@ const whyNotKept = ({ page }: Tab): Promise<string[]> =>
     })[]
     return entry?.notRestoredReasons?.reasons.map(({ reason }) => reason) ?? ["it was kept"]
   })
+/**
+ * `isHidden`: the first tab says that it leads no more, and still has the volume. So the other one follows nobody, and its own disk Worker
+ * waits in line.
+ */
+const leftWhileItWrites =
+  (isHidden: boolean): TabsCase["work"] =>
+  async (bench) => {
+    const a = await bench.bare("a")
+    await a.call("hangsLater")
+    await a.call("join", bench.volume, isHidden)
+    await a.until("leader")
+    await a.call("changeAndHang")
+    if (isHidden) await a.call("hide")
+    const b = await bench.open("b")
+    await b.until(isHidden ? "starting suspended-leader" : "follower")
+    await navigateTestPage(a.page, `${bench.site.url}?elsewhere`)
+    await b.until("leader")
+    const found = await b.sh("cat /work/first /work/second 2>/dev/null")
+    const hears = async (): Promise<boolean> => (await b.seen()).heard.length > 0
+    await untilObserved(hears, "what is lost", STATE_MS)
+    const { heard } = await b.seen()
+    await a.page.goBack()
+    return unlike(
+      [found, heard, await whyNotKept(a)],
+      ["saved\n", ["ChangesLostError"], [ASKED_FOR_ITS_LOCK]],
+    )
+  }
 const toldMore = (tab: Tab, than: number): Promise<void> =>
   untilObserved(async () => (await told(tab)) > than, `a save after ${than}`, STATE_MS)
 
@@ -100,25 +127,12 @@ export const STOPPED_CASES: readonly TabsCase[] = [
     name: "a tab that is left in the middle of a long write is kept for going back, and the other one leads all the same and says what is lost",
     only: Engine.Chromium,
     isPlain: true,
-    async work(bench) {
-      const a = await bench.bare("a")
-      await a.call("hangsLater")
-      await a.call("join", bench.volume, false)
-      await a.until("leader")
-      const b = await bench.open("b")
-      await b.until("follower")
-      await a.call("changeAndHang")
-      await navigateTestPage(a.page, `${bench.site.url}?elsewhere`)
-      await b.until("leader")
-      const found = await b.sh("cat /work/first /work/second 2>/dev/null")
-      const hears = async (): Promise<boolean> => (await b.seen()).heard.length > 0
-      await untilObserved(hears, "what is lost", STATE_MS)
-      const { heard } = await b.seen()
-      await a.page.goBack()
-      return unlike(
-        [found, heard, await whyNotKept(a)],
-        ["saved\n", ["ChangesLostError"], [ASKED_FOR_ITS_LOCK]],
-      )
-    },
+    work: leftWhileItWrites(false),
+  },
+  {
+    name: "a tab that is hidden and then left in the middle of a long write is kept for going back, and one that has come meanwhile leads all the same",
+    only: Engine.Chromium,
+    isPlain: true,
+    work: leftWhileItWrites(true),
   },
 ]

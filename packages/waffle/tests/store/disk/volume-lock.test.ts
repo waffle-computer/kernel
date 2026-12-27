@@ -29,7 +29,7 @@ const settled = (): Promise<void> => Bun.sleep(5)
 const LOOKED_MS = 700
 /** A page behind a disk Worker waits for that one's turn and for its life. */
 const WAITS = 2
-/** Far less than in a browser. */
+/** Whoever waits asks again after so long here, far less than in a browser. */
 const ASK_AGAIN_MS = 20
 
 /** The browser goes on while the page "busy" has no time, and that one hears everything afterwards. */
@@ -473,6 +473,36 @@ test("a page in line gets the volume of a leader that the browser keeps for goin
   const asked = locks.requested.length
   await Bun.sleep(3 * ASK_AGAIN_MS)
   expect(locks.requested.length).toBe(asked)
+})
+test("a disk Worker in line gets the volume of an owner that the browser keeps for going back, and asks nobody any more after that", async () => {
+  const locks = await siteWithDisk()
+  await holdVolume(VOLUME, undefined, locks.manager("disk"))
+  const next = holdVolume(VOLUME, undefined, locks.manager("next"), undefined, ASK_AGAIN_MS)
+  await locks.whenQueued(LOCK)
+  // One that lives keeps its volume, however often it is asked for.
+  await Bun.sleep(3 * ASK_AGAIN_MS)
+  expect([locks.holder(LOCK), locks.queued(LOCK).length]).toEqual(["disk", 1])
+  keepForGoingBack(locks, "disk")
+  const giveBack = await next
+  expect(locks.holder(LOCK)).toBe("next")
+  const asked = locks.requested.length
+  await Bun.sleep(3 * ASK_AGAIN_MS)
+  expect(locks.requested.length).toBe(asked)
+  await giveBack()
+  expect(locks.heldNames()).toEqual([])
+})
+test("a disk Worker that gives up its place in line asks nobody any more", async () => {
+  const locks = await siteWithDisk()
+  await holdVolume(VOLUME, undefined, locks.manager("disk"))
+  const over = new AbortController()
+  const next = holdVolume(VOLUME, over.signal, locks.manager("next"), undefined, ASK_AGAIN_MS)
+  await locks.whenQueued(LOCK)
+  await Bun.sleep(3 * ASK_AGAIN_MS)
+  over.abort(new Error("no longer wanted"))
+  await expect(next).rejects.toThrow("no longer wanted")
+  const asked = locks.requested.length
+  await Bun.sleep(3 * ASK_AGAIN_MS)
+  expect([locks.requested.length, locks.entries("next")]).toEqual([asked, 0])
 })
 test("a page that gives up its place in line asks nobody any more", async () => {
   const locks = await siteWithDisk()
