@@ -501,7 +501,8 @@ export class PageCore {
   look(slot: number, path: string, beside: Beside, wants?: FactsText): Facts | number | undefined {
     const process = this.prepared(slot, beside)
     if (process === undefined) return undefined
-    const facts = factsAt(this.instance!.core, process, path, wants)
+    const { core } = this.instance!
+    const facts = factsAt(core, core.caller(process), path, wants)
     return facts === Answer.NEEDS ? this.askFor(process) : facts
   }
   private current(): Instance | undefined {

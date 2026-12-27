@@ -440,6 +440,11 @@ const stops: Readonly<Record<string, Stop>> = {
     call: onPage((page) => page.files.stat("/homel/file", true, newStat())),
     quiet: true,
   },
+  "learn all about a path": {
+    prepare: makeSlot,
+    call: onPage((page) => page.files.look("/homel/file")),
+    quiet: true,
+  },
   open: { prepare: makeSlot, call: onPage((page) => page.open("/etc/passwd")) },
   "make a file": {
     prepare: makeSlot,
