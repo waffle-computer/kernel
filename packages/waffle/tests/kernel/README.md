@@ -124,9 +124,9 @@ Each case of `compare/` also has a written answer in `compare/answers/`, and the
 ```
 rename a file onto another
   path_rename → 0
-  /open: entries 8 → 7, written then → now, changed then → now
+  /open: entries 8 → 7, next place 11 → 12, written then → now, changed then → now
   /open/a is gone
-  /open/b: size 1 → 4096, holds 1 × 1 → 4096 × 0, changed then → now
+  /open/b: size 1 → 4096, holds 1 × 1 → 4096 × 0, changed then → now, place 6 → 11
 ```
 
 - `then` is when the case was prepared, and `now` is when its call came.
