@@ -1,0 +1,127 @@
+/** Volumes with files in every node of the tree, and what a test needs to hurt one of those nodes. */
+import { expect } from "bun:test"
+import { newStat, PAGE } from "../kernel/core.ts"
+import type { SharedDisk } from "../../store/disk/disk.ts"
+import { APART } from "../../store/disk/flushes.ts"
+import type { TreeNode } from "../../store/disk/node.ts"
+import { leadsToSame, readRoots } from "../../store/disk/root.ts"
+import { badAt } from "./bad-file.ts"
+import { MemoryFile } from "./memory-file.ts"
+import { type Mounted, mounted } from "./mounted.ts"
+import { put } from "./one-value.ts"
+
+export const SIZES = { inodes: 1024, pages: 512 }
+const FILES = 300
+const NEVER = 1 << 30
+
+/** Gives a node something that nobody has written there. */
+export function writtenOver(file: MemoryFile, block: number): MemoryFile {
+  file.data.fill(7, block * PAGE, (block + 1) * PAGE)
+  return file
+}
+export const HURT = { "written over": writtenOver, unreadable: badAt } as const
+export type How = keyof typeof HURT
+
+interface Leaf {
+  readonly block: number
+  readonly used: number
+  readonly files: readonly number[]
+}
+export function leavesOf({ index }: SharedDisk): Leaf[] {
+  const leaves: Leaf[] = []
+  index.tree.each((node) => {
+    if (node.level > 0) return
+    const files = Array.from({ length: node.count }, (_, i) => node.fileAt(i))
+    leaves.push({ block: node.block, used: node.used, files })
+  })
+  return leaves
+}
+
+export interface Volume extends Mounted {
+  readonly file: MemoryFile
+  /** By their number, which is where the tree has them. */
+  readonly paths: Map<number, string>
+}
+export const VALUE = 5
+/** Of files that two nodes have something of. */
+const EDGES = "/edges"
+/**
+ * A folder can only be read with the inodes of all files in it. So the files of each node have their own. The folders come after all
+ * files, so nothing but files is in most nodes.
+ */
+export function filled(): Volume {
+  const file = new MemoryFile()
+  const volume = { file, ...mounted(file, SIZES), paths: new Map<number, string>() }
+  const { store, disk, paths } = volume
+  const stat = newStat()
+  const move = (from: string, to: string): void => {
+    expect(store.rename(from, to)).toBe(0)
+    expect(store.stat(to, true, stat)).toBe(0)
+    paths.set(stat.ino, to)
+  }
+  for (let i = 0; i < FILES; i++) put(store, `/${i}`, VALUE)
+  expect(store.mkdir(EDGES, 0o755)).toBe(0)
+  for (let i = 0; i < FILES; i++) move(`/${i}`, `${EDGES}/${i}`)
+  save(store)
+  for (const node of leavesOf(disk).keys()) {
+    const files = within(volume, node)
+    if (files.length > 0) expect(store.mkdir(`/${node}`, 0o755)).toBe(0)
+    for (const one of files) move(paths.get(one)!, `/${node}/${one}`)
+  }
+  save(store)
+  return volume
+}
+export function save(store: Volume["store"]): void {
+  expect(put(store, "/other", VALUE)).toBe(PAGE)
+  expect(store.sync()).toBe(0)
+}
+/** The files that have everything in this node. */
+export function within({ disk, paths }: Volume, i: number): number[] {
+  const leaves = leavesOf(disk)
+  const others = new Set(leaves.flatMap(({ files }, other) => (other === i ? [] : files)))
+  return Array.from(new Set(leaves[i]!.files)).filter(
+    (file) => paths.has(file) && !others.has(file),
+  )
+}
+export function remove({ store, paths }: Volume, file: number): void {
+  expect(store.unlink(paths.get(file)!)).toBe(0)
+  paths.delete(file)
+}
+export const isAgreed = ({ file }: Volume): boolean => {
+  const [newest, older] = readRoots(file)
+  return leadsToSame(newest!, older!)
+}
+/** Write a tree, and stop as soon as the newest root record leads there. The older one follows some flushes later. */
+export function writeTree(volume: Volume): void {
+  const { store, disk } = volume
+  const { checkpoints } = disk
+  disk.checkpointAt = 0
+  while (disk.checkpoints === checkpoints) if (!disk.step()) save(store)
+  disk.checkpointAt = NEVER
+  if (isAgreed(volume)) save(store)
+  expect(isAgreed(volume)).toBe(false)
+}
+/** From now on both records lead to the tree as it is. */
+export function settle(volume: Volume): void {
+  writeTree(volume)
+  for (let i = 0; i < 3 * APART; i++) save(volume.store)
+  expect(isAgreed(volume)).toBe(true)
+}
+/** The folders with a file in this node. */
+export function foldersIn({ disk, paths }: Volume, block: number): Set<string> {
+  const { files } = leavesOf(disk).find((leaf) => leaf.block === block)!
+  return new Set(files.flatMap((file) => paths.get(file)?.split("/")[1] ?? []))
+}
+export const pathsIn = ({ paths }: Volume, folders: Set<string>): string[] =>
+  Array.from(paths.values()).filter((path) => folders.has(path.split("/")[1]!))
+
+/** The leaves of the newest tree that are not in the older one. They are all in memory: it has just been written. */
+export function newLeaves({ disk }: Volume, older: ReadonlySet<number>): number[] {
+  const blocks: number[] = []
+  const go = (node: TreeNode): void => {
+    if (node.level === 0 && node.block !== 0 && !older.has(node.block)) blocks.push(node.block)
+    for (const kid of node.kids ?? []) if (kid) go(kid)
+  }
+  go(disk.index.tree.top)
+  return blocks
+}

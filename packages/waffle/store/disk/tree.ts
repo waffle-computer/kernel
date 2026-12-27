@@ -25,14 +25,25 @@ export type Visit = (
 const isBefore = (node: TreeNode, file: number, kind: number, arg: number): boolean =>
   node.count > 0 && node.compare(0, file, kind, arg) > 0
 
-/** A node, or nothing when the disk doesn't give it. */
-function ifThere(get: () => TreeNode): TreeNode | undefined {
+/** A node, or nothing when the disk doesn't give it. Then `onMissing` hears why. */
+function ifThere(
+  get: () => TreeNode,
+  onMissing: (why: unknown) => void = () => {},
+): TreeNode | undefined {
   try {
     return get()
   } catch (error) {
-    if (isMissing(error)) return undefined
-    throw error
+    if (!isMissing(error)) throw error
+    onMissing(error)
+    return undefined
   }
+}
+
+/** The nodes that the disk doesn't give, with all those below them. */
+export interface Missing {
+  readonly count: number
+  /** At least one of them is damaged. What only can't be read may be there the next time. */
+  readonly hasDamage: boolean
 }
 
 /** The state at one moment, which later changes leave alone. */
@@ -342,17 +353,19 @@ export class Tree {
     return kid
   }
 
-  /** How many nodes the disk doesn't give, with all those below them. This reads every other one, and keeps none in memory. */
-  countMissing(): number {
+  /** This reads every node that is there, and keeps none in memory. */
+  missing(): Missing {
+    let hasDamage = false
+    const onMissing = (why: unknown): void => void (hasDamage ||= why instanceof Damaged)
     const countIn = (node: TreeNode): number => {
       let count = 1
       for (let i = 0; node.level > 0 && i < node.count; i++) {
-        const kid = ifThere(() => node.kids![i] ?? this.readKid(node, i))
+        const kid = ifThere(() => node.kids![i] ?? this.readKid(node, i), onMissing)
         if (kid) count += countIn(kid)
       }
       return count
     }
-    return this.nodes - countIn(this.root)
+    return { count: this.nodes - countIn(this.root), hasDamage }
   }
 
   /** This node of the newest snapshot is not needed any more. It has no home on disk. */

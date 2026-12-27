@@ -192,16 +192,12 @@ function create(file: DiskFile, space = new Space(file)): Found {
 /**
  * Both records can lead to different trees: a new tree is written, and flushed, before the first record names it, and only
  * some commits later the second one does. So the older record leads to the same state, and what it needs has been on the
- * disk for longer. Only when that way has a gap the newer record is tried, and then its tree must be whole: the log no
- * longer says what is in it.
+ * disk for longer. The newer one is tried only when that way has a gap, can't be read, or lacks a node. See `better`.
  *
  * Blocks of the older tree can be in use again while the flushes with the second record may still be missing. That is safe
  * only because a mount applies the whole log since that tree. This log changes each node that the newer tree has replaced,
  * so all of them are read here, and one that was written over is a gap. Whoever puts that off, or leaves nodes out, loses
- * files without noticing. Only a change that joins two nodes goes on without the other one, and the tree says so. That one
- * may have been written over, and the newer tree has its items in another place. Or it was damaged before, and then the newer
- * tree doesn't have it either, and perhaps not all of that has arrived. So this goes on with the tree that lacks fewer nodes,
- * and with the older one when both lack as many.
+ * files without noticing. Only a change that joins two nodes goes on without the other one, and the tree says so.
  *
  * What the device cannot read may be whole, and readable the next time. So as long as there is such a thing, this goes on
  * only with a record that has every commit. It neither leaves out commits nor calls the volume damaged.
@@ -210,27 +206,40 @@ function create(file: DiskFile, space = new Space(file)): Found {
  * that could be the one, nobody knows, and then `doubt` tells.
  */
 export function open(file: DiskFile, { whole: [newest, older], unread }: Roots): Found {
-  if (!older || leadsToSame(newest!, older))
-    return bestOf(file, [attempt(() => mount(file, newest!, newest!, older))], unread)
+  if (!older || leadsToSame(newest!, older)) {
+    const only = attempt(() => mount(file, newest!, newest!, older))
+    return unread ? inDoubt(file, only, unread) : orThrow(only)
+  }
   const before = attempt(() => mount(file, older, newest!, older))
   if (isComplete(before) && !before.index.tree.isNodeMissing) return before
-  if (isComplete(before))
-    return moreWhole(
-      before,
-      attempt(() => mount(file, newest!, newest!)),
-    )
   // Nothing else is left to go back to. So where this tree is not whole, only what needs that place fails.
   if (before instanceof VolumeError) return mount(file, newest!, newest!)
-  const now = attempt(() => {
-    const found = mount(file, newest!, newest!)
-    found.index.tree.scan(0, 0, 0, () => true)
-    return found
-  })
-  return bestOf(file, [now, before], unread)
+  const now = attempt(() => mount(file, newest!, newest!))
+  if (isFound(before)) return better(before, now)
+  // The older tree may have what is damaged in this one.
+  if (!isComplete(now) || now.index.tree.missing().hasDamage) throw before
+  return now
 }
-function moreWhole(before: Found, now: Try): Found {
-  if (!isComplete(now)) return before
-  return now.index.tree.countMissing() < before.index.tree.countMissing() ? now : before
+
+/**
+ * Which of two trees to go on with, when the older one lacks a commit or a node.
+ *
+ * Without a gap both have the same files, and the one that lacks fewer nodes has more of them. A node beside a joined one may have
+ * been written over since, and the newer tree has its items in another place. Or it was damaged before, and then the newer tree
+ * doesn't have it either, and perhaps not all of that tree has arrived.
+ *
+ * With a gap only the newest record may tell of it. And once the log has begun anew, only that one leads to what was saved since. So
+ * then a node that both lack, or one that only can't be read, is no reason to go back. When more of the newer tree is damaged, those
+ * commits are left out, and `loss` tells.
+ */
+function better(before: Found, now: Try): Found {
+  if (before.hasGap && now instanceof Unreadable) throw now
+  if (!isFound(now)) return before
+  const [lacks, lacked] = [now.index.tree.missing(), before.index.tree.missing()]
+  if (lacks.count < lacked.count) return now
+  if (!before.hasGap) return before
+  const hasMore = now.log.group > before.log.group
+  return lacks.count === lacked.count || (hasMore && !lacks.hasDamage) ? now : before
 }
 /** What a root record leads to, or why it does not. */
 type Try = Found | VolumeError | Unreadable
@@ -250,16 +259,14 @@ function attempt(work: () => Found): Try {
  */
 const hasEveryCommit = (file: DiskFile, one: Try): one is Found =>
   isFound(one) && one.isOnlyHurt === true && !hasNewLog(file, idOf(one.root.words), one.highest)
-function bestOf(file: DiskFile, tries: readonly Try[], unread: Unreadable | undefined): Found {
-  const complete =
-    tries.find(isComplete) ?? (unread && tries.find((one) => hasEveryCommit(file, one)))
-  if (complete && unread) return { ...complete, doubt: complete.index.latest.slice() }
-  if (complete) return complete
-  const why = unread ?? tries.find((one) => one instanceof Unreadable)
-  if (why) throw why
-  const [found, other] = tries.filter(isFound)
-  if (!found) throw tries[0]
-  return other && other.log.group > found.log.group ? other : found
+/** The only way there is, when the device cannot read the other root record. */
+function inDoubt(file: DiskFile, only: Try, unread: Unreadable): Found {
+  if (!isComplete(only) && !hasEveryCommit(file, only)) throw unread
+  return { ...only, doubt: only.index.latest.slice() }
+}
+function orThrow(only: Try): Found {
+  if (!isFound(only)) throw only
+  return only
 }
 
 /**
