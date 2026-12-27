@@ -178,24 +178,47 @@ async function withPlace(): Promise<FileRuntime> {
   expect(system.mkdir(`${TREE}/late`)).toBe(0)
   return all
 }
-/** Around the one step that comes after a directory was first found not to be empty. */
-function onceFull({ files }: FileRuntime, around: Around): void {
-  let [isFull, isOver] = [false, false]
+/** Around the one step that comes right after so many directories were found not to be empty. The first one is the tree itself. */
+function afterFull({ files }: FileRuntime, count: number, around: Around): void {
+  let [full, isOver] = [0, false]
   aroundSteps(files, (step) => {
-    if (isFull && !isOver) {
+    if (full === count && !isOver) {
       isOver = true
       return around(step)
     }
     const answer = step()
-    isFull ||= answer === -StoreErrno.NOTEMPTY
+    if (answer === -StoreErrno.NOTEMPTY) full++
     return answer
   })
 }
+interface Taker {
+  readonly what: string
+  readonly says: number
+  take(all: FileRuntime): void
+}
+/** How another tree gets the name of the one that goes. */
+const TAKERS: readonly Taker[] = [
+  {
+    what: "another tree",
+    says: Errno.ESTALE,
+    take: ({ beside: { system } }) => expect(system.rename(OTHER, HERE)).toBe(0),
+  },
+  {
+    what: "a tree in a volume",
+    says: Errno.EXDEV,
+    take: ({ beside: { root, system } }) => {
+      expect(system.mkdir(HERE)).toBe(0)
+      root.mount(HERE)
+      makeTree(system, HERE)
+      expect(system.write(`${TREE}/file`, bytesOf("kept"))).toBe(4)
+    },
+  },
+]
 for (const [way, remove] of Object.entries(WAYS)) {
   test(`${way} sees a volume in a directory that was gone for a moment`, async () => {
     const all = await withPlace()
     const away = during(all, ELSEWHERE)
-    onceFull(all, (step) =>
+    afterFull(all, 1, (step) =>
       away(() => {
         const answer = step()
         all.beside.root.mount(`${THERE}/folder/tree/late`)
@@ -206,13 +229,13 @@ for (const [way, remove] of Object.entries(WAYS)) {
   })
   test(`${way} removes a directory that was gone for a moment`, async () => {
     const all = await withPlace()
-    onceFull(all, during(all, ELSEWHERE))
+    afterFull(all, 1, during(all, ELSEWHERE))
     expect(await remove(all)).toBe(true)
     expect(all.beside.system.stat(TREE)).toBe(-StoreErrno.NOENT)
   })
   test(`${way} says that it hasn't removed what somebody has moved away`, async () => {
     const all = await withPlace()
-    onceFull(all, (step) => {
+    afterFull(all, 1, (step) => {
       expect(all.beside.system.rename(HERE, THERE)).toBe(0)
       return step()
     })
@@ -233,24 +256,63 @@ for (const [way, remove] of Object.entries(WAYS)) {
     expect(await errnoOf(remove(all))).toBe(Errno.EBUSY)
     expect([hasCome, sizeOf(all)]).toEqual([true, 4])
   })
-  // The first directory of the tree that is found to be full, the second and the third one.
-  for (const [before, place] of [TREE, `${TREE}/late`, `${TREE}/late/deep`].entries())
+  for (const [above, place] of [TREE, `${TREE}/late`, `${TREE}/late/deep`].entries())
     test(`${way} takes nothing out of a volume that comes to ${place} when that is full`, async () => {
       const all = await withPlace()
       const { root, system } = all.beside
       expect(system.mkdir(`${TREE}/late/deep`)).toBe(0)
       expect(system.write(`${TREE}/late/deep/file`, bytesOf("gone"))).toBe(4)
-      let full = 0
-      aroundSteps(all.files, (step) => {
-        const answer = step()
-        if (answer !== -StoreErrno.NOTEMPTY || full++ !== before) return answer
+      afterFull(all, above + 1, (step) => {
         root.mount(place)
         expect(system.write(`${place}/file`, bytesOf("in the volume"))).toBe(13)
-        return answer
+        return step()
       })
-      expect(await errnoOf(remove(all))).toBe(Errno.EBUSY)
-      expect(full).toBeGreaterThan(before)
+      // The tree itself is another directory then, and only a folder's way looks why.
+      const isOther = place === TREE && way === "remove()"
+      expect(await errnoOf(remove(all))).toBe(isOther ? Errno.EXDEV : Errno.EBUSY)
       expect(system.stat(`${place}/file`)).toMatchObject({ size: 13 })
+    })
+  test(`${way} takes nothing out of a directory whose link comes to the place of a full one`, async () => {
+    const all = await withPlace()
+    const { system } = all.beside
+    makeTree(system, OTHER)
+    for (const path of [`${TREE}/late/file`, `${OTHER}/file`])
+      expect(system.write(path, bytesOf("kept"))).toBe(4)
+    afterFull(all, 2, (step) => {
+      expect(system.rename(`${TREE}/late`, THIRD)).toBe(0)
+      expect(system.symlink(OTHER, `${TREE}/late`)).toBe(0)
+      return step()
+    })
+    expect(await errnoOf(remove(all))).not.toBeInstanceOf(Error)
+    for (const top of [THIRD, OTHER]) expect(system.stat(`${top}/file`)).toMatchObject({ size: 4 })
+  })
+  for (const { what, says, take } of TAKERS)
+    test(`${way} takes only one tree away when ${what} gets its name`, async () => {
+      const heard = new Set<unknown>()
+      let at = 0
+      // The other one comes before the first step, before the second one and so on, until the removal has no more.
+      for (; at < MOST_CALLS; at++) {
+        const all = await withPlace()
+        const { system } = all.beside
+        plant(all)
+        let steps = 0
+        aroundSteps(all.files, (step) => {
+          if (steps++ !== at) return step()
+          expect(system.rename(HERE, THERE)).toBe(0)
+          take(all)
+          return step()
+        })
+        heard.add(await errnoOf(remove(all)))
+        if (steps <= at) break
+        const isWhole = (top: string): boolean =>
+          typeof system.stat(`${top}/folder/tree/file`) === "object"
+        expect([at, [HERE, THERE].some(isWhole)]).toEqual([at, true])
+        await endAll()
+      }
+      const numbers = Array.from(heard).filter((each) => typeof each !== "object")
+      expect(numbers).toEqual([says])
+      expect(at).toBeGreaterThan(5)
+      expect(at).toBeLessThan(MOST_CALLS)
     })
   test(`${way} ends although a program adds a name at each step`, async () => {
     const all = await start()

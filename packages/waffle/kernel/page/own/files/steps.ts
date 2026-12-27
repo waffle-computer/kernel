@@ -16,6 +16,7 @@ import {
   OUTSIDE,
   type Refused,
   ROOT_INO,
+  type SaidBeside,
   StoreErrno,
   type StoreStat,
   Time,
@@ -246,6 +247,24 @@ export class Steps {
   /** Changes names, and not what they stand for. */
   changeNames(names: readonly string[], change: () => number, inRust?: InRust): Promise<number> {
     return this.changeAs(ActsAs.Name, () => this.rights.at(names), change, inRust)
+  }
+  /** Changes a name while it is the one of this directory. `AGAIN` when it is another one's by now, and `NOENT` only when it is nobody's. */
+  changeNameOf(
+    name: string,
+    directory: FileFacts,
+    change: () => number,
+    inRust: (files: PageFilesInRust, beside: SaidBeside) => number | undefined,
+  ): Promise<number> {
+    const now = newStat()
+    const look = (): number => {
+      const user = this.rights.at([name])
+      const errno = user < 0 ? user : this.files.stat(ROOT_INO, name, false, now)
+      if (errno < 0) return errno
+      return isSameFile(now, directory) ? user : -StoreErrno.AGAIN
+    }
+    return this.changeAs(ActsAs.Name, look, change, (rust, acts) =>
+      inRust(rust, { acts, expected: directory }),
+    )
   }
   /** Changes the file that has this name. */
   changeFile(name: string, change: () => number, inRust?: InRust): Promise<number> {
