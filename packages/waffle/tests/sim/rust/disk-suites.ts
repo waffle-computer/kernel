@@ -15,6 +15,7 @@ import {
 import type { Mutant, SuiteMutant } from "../engine.ts"
 import { coreOfPage, isInRust } from "./build.ts"
 import { RustCheck } from "./call-watch.ts"
+import { diskFaultsInCalls } from "./disk-faults.ts"
 import { RUST_CHANGES, RustFaults } from "./planted.ts"
 import { SUFFIX } from "./suffix.ts"
 import type * as volumeProgram from "./volume-program.ts"
@@ -49,7 +50,7 @@ async function prepare({ changes }: DiskSuite, mutant?: Mutant) {
 /** With the faults of the core too. */
 export const diskInRust: DiskSuite = {
   ...inRust(diskSuite),
-  mutants: diskSuite.mutants.filter(isForRust).concat(RustFaults.DISK),
+  mutants: diskSuite.mutants.filter(isForRust).concat(RustFaults.DISK, diskFaultsInCalls),
 }
 export const promptInRust = inRust(promptSuite)
 export const orderInRust = inRust(orderSuite)

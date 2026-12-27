@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test"
 import { caseNames, cases } from "../disk/cases.ts"
-import { heard, heardIn } from "../disk/heard.ts"
+import { answersIn, answersOnFullDisk, heard, heardIn } from "../disk/heard.ts"
 import { mutants } from "../disk/mutants.ts"
 import { runInput, turnsOf } from "../disk/trace.ts"
 import { prepareSubject, Verdict } from "../engine.ts"
 import { HANG_MS, testFaults, testSeeds } from "../seed-tests.ts"
-import { diskFaults } from "./disk-faults.ts"
+import { diskFaults, diskFaultsInCalls } from "./disk-faults.ts"
 import { defectsInRust, diskInRust, isForRust } from "./disk-suites.ts"
 
 const SEEDS = 100
@@ -26,6 +26,15 @@ test.each(caseNames)(
   HANG_MS,
 )
 
+test(
+  "a program that waits for room hears that the disk is full",
+  async () => {
+    const report = await runInput(code, cases["contents-wait-for-room-on-a-full-disk"])
+    expect(answersIn(report)).toEqual(answersOnFullDisk.RUST)
+  },
+  HANG_MS,
+)
+
 test("every fault in the calls in TypeScript has one of its name in Rust", () => {
   const inTypescript = mutants.filter((fault) => !isForRust(fault)).map(({ name }) => name)
   const inRust = new Set(diskFaults.map(({ name }) => name))
@@ -40,7 +49,7 @@ testFaults(diskInRust, [
   "sync-does-not-wait-for-a-commit-under-way",
 ])
 
-const planted = defectsInRust(mutants.concat(diskFaults)).map(
+const planted = defectsInRust(mutants.concat(diskFaults, diskFaultsInCalls)).map(
   ([found, { name, caughtBy }]) => [found, name, caughtBy] as const,
 )
 test.each(planted)(

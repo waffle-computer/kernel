@@ -1,5 +1,6 @@
 import { DiskCheck } from "../disk/checks.ts"
 import type { DiskDefect } from "../disk/mutants.ts"
+import { kernelFile } from "../disk/sources.ts"
 import { RustCheck } from "./call-watch.ts"
 import { Crate } from "./crates.ts"
 
@@ -185,5 +186,41 @@ export const diskFaults: readonly DiskDefect[] = [
     find: "wanted.has(flag::TRUNC) && inode.row().mode().get().is(FileType::File)",
     replace:
       "wanted.has(flag::TRUNC) && inode.row().mode().get().is(FileType::File) && !inode.row().size().is(0.0)",
+  },
+]
+
+/** These are in no module, but in the page's TypeScript that reads what the core says of a file. */
+export const diskFaultsInCalls: readonly DiskDefect[] = [
+  {
+    name: "program-hears-of-no-names",
+    caughtBy: RustCheck.TELLS,
+    foundIn: "empty-file-is-emptied",
+    file: kernelFile("core", "files-in-rust.ts"),
+    find: "    into.nlink = word(At.LINKS)\n",
+    replace: "    into.nlink = into.type === FileType.FILE ? 0 : word(At.LINKS)\n",
+  },
+  {
+    name: "page-hears-of-no-names",
+    caughtBy: RustCheck.TELLS,
+    foundIn: "empty-file-is-emptied",
+    file: kernelFile("core", "facts-in-rust.ts"),
+    find: "    stat.nlink = this.word(At.LINKS)\n",
+    replace: "    stat.nlink = stat.type === FileType.FILE ? 0 : this.word(At.LINKS)\n",
+  },
+  {
+    name: "page-hears-of-another-row",
+    caughtBy: RustCheck.TELLS,
+    foundIn: "empty-file-is-emptied",
+    file: kernelFile("core", "facts-in-rust.ts"),
+    find: "    stat.row = row\n",
+    replace: "    stat.row = row + 1\n",
+  },
+  {
+    name: "page-does-not-hear-that-contents-are-elsewhere",
+    caughtBy: RustCheck.TELLS,
+    foundIn: "file-says-what-its-contents-are",
+    file: kernelFile("core", "facts-in-rust.ts"),
+    find: "      stat.aux = HAS_SOURCE\n",
+    replace: "",
   },
 ]

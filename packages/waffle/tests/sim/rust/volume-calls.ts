@@ -5,7 +5,8 @@
  */
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { type CoreModules, RustCore } from "../../../kernel/core/core.ts"
-import { FilesInRust, type Seen } from "../../../kernel/core/files-in-rust.ts"
+import type { Facts } from "../../../kernel/core/facts-in-rust.ts"
+import { FilesInRust } from "../../../kernel/core/files-in-rust.ts"
 import { ListsInRust } from "../../../kernel/core/lists-in-rust.ts"
 import { type LaterOrder, Making } from "../../../kernel/core/making.ts"
 import { type Beside, PageCore } from "../../../kernel/core/page.ts"
@@ -25,7 +26,6 @@ import {
   PAGE,
   PAGE_OWNER,
   PROC_BASE,
-  ROOT_INO,
   StoreErrno as Errno,
   type StoreStat as Stat,
 } from "../../kernel/core.ts"
@@ -38,8 +38,10 @@ import {
   type Save,
   type Tables,
 } from "../disk/calls.ts"
+import { FileRows } from "../disk/file-rows.ts"
 import { HANDLES, joinedLayout } from "../disk/sizes.ts"
 import { CallWatch, type Check } from "./call-watch.ts"
+import { completed } from "./same-file.ts"
 
 /** The compiled core, and the number of the planted fault that counts in it, or 0. */
 export interface BuiltCore {
@@ -151,6 +153,7 @@ class CallsInRust implements Calls {
   private readonly page: PageCore
   private readonly files: FilesInRust
   private readonly lists: ListsInRust
+  private readonly rows: FileRows
   /** The process that makes the calls. */
   private readonly slot: number
   private readonly watch: CallWatch
@@ -180,6 +183,7 @@ class CallsInRust implements Calls {
     this.page = new PageAlone(this.watch, kernel, modules, fail, () => this.core)
     this.files = new FilesInRust(this.page, this.slot)
     this.lists = new ListsInRust(this.page)
+    this.rows = new FileRows(tables)
   }
   get endsAfterStep(): boolean {
     return this.core.endsAfterStep
@@ -352,16 +356,15 @@ class CallsInRust implements Calls {
       return result === 0 ? names : result
     })
   }
+  /** The answer is what a program hears. The page looks once more, for what only it hears, and both have to say the same. */
   stat(path: string, into: Stat): number {
-    const how = { from: ROOT_INO, isFollowed: false, isWhole: true }
-    const seen = this.made<Seen | number>("stat", () => this.files.find(path, how))
-    if (typeof seen === "number") return seen
-    const { source, times, ...rest } = seen.stat
-    // Without the second look nobody knows the row of a file, or whether its contents are there.
-    if (rest.type !== FileType.DIR && rest.row === 0) return leave("stat")
-    Object.assign(into, rest)
-    into.source.set(source)
-    into.times.set(times)
+    const told = this.made("stat", () => this.files.stat(path, false, into))
+    if (told !== 0) return told
+    const found = this.made<Facts | number>("look", () => this.files.look(path))
+    // The page also reads where a link leads, and that can be on the disk.
+    if (typeof found === "number" && into.type === FileType.LINK) return found
+    const differences = this.watch.made("stat", () => completed(into, found, this.rows))
+    this.watch.tellsOneThing(path, differences)
     return 0
   }
   readlink(path: string): string | number {
