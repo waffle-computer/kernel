@@ -45,6 +45,7 @@ export function machineOf(
     dropGraphics: () => {},
     compileAhead: () => Promise.resolve(),
     placeCopies: () => {},
+    remember: () => {},
     packedProblem: () => undefined,
     openLanes: () => Promise.reject(new Error("no program can start here")),
     stop,

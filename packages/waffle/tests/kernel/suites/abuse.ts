@@ -333,7 +333,7 @@ async function shortBesideMany(page: KernelPage, run: TestRun): Promise<string |
 }
 async function afterwards(page: KernelPage): Promise<string> {
   const { out } = await page.sh("clear >/dev/null; echo alive")
-  const { processes } = await page.call<{ processes: number }>("counts")
+  const processes = await page.call<number>("processesLeft")
   const wrong = await page.call<readonly string[]>("pageAudit")
   return wrong
     .concat(

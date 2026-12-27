@@ -26,6 +26,18 @@ mod kernel {
     }
 }
 
+/// A program reads milliseconds since 1970, where a double steps by 1/4096 ms today.
+/// Allow for rounding at both ends of a timed wait. A zero duration still only polls.
+#[inline(always)]
+pub fn deadline(until: f64, time: f64) -> f64 {
+    const CLOCK_ROUNDING_MS: f64 = 1.0 / 2048.0;
+    if time > 0.0 {
+        until + CLOCK_ROUNDING_MS
+    } else {
+        until
+    }
+}
+
 /// What a try came to.
 pub enum Tried {
     Done(u32),

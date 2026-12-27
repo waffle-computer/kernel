@@ -236,6 +236,8 @@ const rename = op(OpKind.RENAME, { path: "/a", to: "/b" })
 const link = op(OpKind.LINK, { path: "/b", to: "/a" })
 const chmodOther = op(OpKind.CHMOD, { path: "/b" })
 const unlinkOther = op(OpKind.UNLINK, { path: "/b" })
+/** As many as the store looks for in a row at first. */
+const eightBlocks = (path: string): Op => op(OpKind.WRITE, { path, length: 8 * BLOCK })
 const inside = { path: "/d/a", length: BLOCK }
 const writeInside = op(OpKind.WRITE, inside)
 const writeBeside = op(OpKind.WRITE, { path: "/d/b", length: BLOCK })
@@ -633,13 +635,14 @@ export const cases = {
     }),
   ),
   /**
-   * The older one of two files in one commit, which comes first when a mount writes them again. The other one can be read, so it has
-   * to be there. Their blocks are not in a row, or both would be read at once.
+   * The first one on the disk of two files in one commit, so a mount writes it again before the other. That one can be read, so it has
+   * to be there. A block of an older file is between them, or both would be read at once.
    */
-  "first-of-two-files-stays-unreadable": scenario(
+  "first-of-two-files-stays-unreadable": packed(
     FIREFOX,
-    turn([write, sync, other, write, sync], { faults: [flushFails(Aim.LOG, 1)] }),
-    turn([sync, mkdir, sync], { ...powerCut(), faults: [notGivenAgain(SECOND_CONTENTS)] }),
+    turn([eightBlocks("/b"), sync, write, sync, unlinkOther, sync, ...chmodAndSync(APART)]),
+    turn([eightBlocks("/b"), eightBlocks("/c"), sync], { faults: [flushFails(Aim.LOG)] }),
+    turn([sync, mkdir, sync], { ...powerCut(), faults: [notGivenAgain(FIRST_CONTENTS)] }),
   ),
   /** The block is one of a file that was deleted while a program had it open. No tab can reach that one, but the commit names it. */
   "block-of-a-deleted-file-stays-unreadable": scenario(
