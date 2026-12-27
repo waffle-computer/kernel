@@ -215,7 +215,8 @@ test("a directory that becomes a link while the page removes it stays", async ()
   await filesystem.writeFile("/work/a/tree/file", "x")
   const before = await system(all)
   onceAfter(files, "rmdir", () => swap(beside.user, "/work/a", "/usr"))
-  expect(await errnoOf(filesystem.remove("/work/a/tree"))).toBe(Errno.EACCES)
+  // It is another directory than the one that the page has emptied, so nobody asks for rights any more.
+  expect(await errnoOf(filesystem.remove("/work/a/tree"))).toBe(Errno.ESTALE)
   expect(await system(all)).toEqual(before)
 })
 test("what has the name of a new file by now is not taken back", async () => {
