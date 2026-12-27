@@ -503,9 +503,14 @@ fn receive_bytes(fd: i32, into: Span, bytes: u32, flags: i32, done: u32) -> Here
         .saying(how_of(flags) | all)
         .behind(done);
     let list = Pieces::one(into);
-    let moved = read_pieces(&mut tries, list, bytes, ends_with, |done, wanted, how| {
-        kernel::peek(caller(), fd, wanted, how, done)
-    });
+    let moved = read_pieces(
+        &mut tries,
+        list,
+        bytes,
+        ends_with,
+        None,
+        |done, wanted, how| kernel::peek(caller(), fd, wanted, how, done),
+    );
     tries.spend(moved.bytes);
     let Some(end) = moved.end else {
         // Whoever only looks begins anew.
