@@ -198,6 +198,17 @@ test("a page that is stopped with its volume says so until it goes on, and no ot
   see(Sight.Left, Sight.Stopped)
   expect(said).toEqual([0, 0, 0, 1, 0, 0])
 })
+test("a runtime that ends while its page is stopped no longer says that it was", async () => {
+  const locks = new FakeLocks()
+  const eyes = new Eyes(true, false, 0, 0, locks.manager("page"))
+  const { runtime } = await running(eyes, saved("never"))
+  eyes.see(Sight.Left)
+  eyes.see(Sight.Stopped)
+  expect(locks.entries("page")).toBe(1)
+  await runtime.dispose()
+  await quiet()
+  expect(locks.entries("page")).toBe(0)
+})
 test("the disk Worker of a page whose runtime ends hears of both too", async () => {
   const eyes = new Eyes()
   const { runtime, w } = await running(eyes, saved("never"))

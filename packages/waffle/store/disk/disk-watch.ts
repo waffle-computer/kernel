@@ -82,7 +82,8 @@ async function holdUnlessTaken(
 ): Promise<GiveBack | undefined> {
   // Asked for first, so they are there before anybody sees who has the volume. The turn goes last, because pages look when it is over.
   // The first request may end a page that Chromium keeps for going back. Whoever has waited longer gets that page's other locks then, but
-  // not the one in question. So that one must not be the volume's.
+  // not the one in question. So that one must not be the volume's. Nothing else may be asked for right before it either: then Chromium
+  // comes to the volume before it has ended the page, and the volume's lock is in question too.
   const over = new AbortController()
   const beside = [ownerLock(volume), TURN + crypto.randomUUID()].map((name) =>
     holdLock(locks, name, over.signal).catch(() => undefined),

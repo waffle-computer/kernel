@@ -489,15 +489,25 @@ test.each(WAITERS)(
     await asksNoMore(locks)
   },
 )
-test.each(WAITERS)("$who asks no more once it gives up", async ({ wait }) => {
+test.each(WAITERS)("$who leaves no question open, and stops when it gives up", async ({ wait }) => {
   const locks = await siteWithOwner()
   const over = new AbortController()
+  // This one goes on, so no question ends it.
+  holdStopped(VOLUME, locks.manager("owner"))
   const waiting = wait(locks, over.signal)
   await Bun.sleep(3 * ASK_AGAIN_MS)
+  expect(locks.queued(`stopped:${VOLUME}`)).toEqual([])
   over.abort(new Error("no longer wanted"))
   await expect(waiting).rejects.toThrow("no longer wanted")
   await asksNoMore(locks)
   expect(locks.entries("next")).toBe(0)
+})
+test("two pages of the same volume can both say that they were stopped", async () => {
+  const locks = new FakeLocks()
+  for (const page of ["one", "other"]) holdStopped(VOLUME, locks.manager(page))
+  await settled()
+  expect(locks.queued(`stopped:${VOLUME}`)).toEqual([])
+  expect([locks.entries("one"), locks.entries("other")]).toEqual([1, 1])
 })
 test("a page that goes on says no more that it was stopped, also when the browser's answer comes only then", async () => {
   const tasks = new HeldTasks()
