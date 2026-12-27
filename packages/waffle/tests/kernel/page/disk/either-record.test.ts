@@ -2,13 +2,22 @@
  * Each two places of a volume whose root records lead to different trees, each one damaged or one that the device doesn't give now. What a
  * start does is compared with what either record alone leads to, whatever comes back later. So whatever costs a user files, or keeps a
  * volume closed, is one of the kinds below, and nobody has to list the cases.
+ *
+ * With one record there is nothing to choose, and nobody asks for a name before the system is installed on it. So a choice that asks for
+ * more than a start needs shows as a volume that it calls damaged, or keeps closed, although a record leads to a tree.
  */
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
 import { EMPTIED, needsOf } from "../../../../kernel/page/disk-mount.ts"
+import { troubleOf } from "../../../../kernel/page/disk-trouble.ts"
 import { VolumeError } from "../../../../store/disk/damage.ts"
 import { Unreadable } from "../../../../store/disk/disk-file.ts"
+import type { SharedDisk } from "../../../../store/disk/disk.ts"
+import { findName } from "../../../../store/disk/emptied.ts"
 import { R, readRoots } from "../../../../store/disk/root.ts"
-import type { MemoryFile } from "../../../store/memory-file.ts"
+import { Errno } from "../../../../vfs/errno.ts"
+import { leavesOf, SIZES } from "../../../store/leaves.ts"
+import { MemoryFile } from "../../../store/memory-file.ts"
+import { mounted } from "../../../store/mounted.ts"
 import {
   GAP,
   hurt,
@@ -22,7 +31,7 @@ import {
 } from "../../../store/two-ways.ts"
 import { chooseForFile } from "../../scene.ts"
 import { only } from "./apart.ts"
-import { chosen, imageOf, programsOf } from "./used-volume.ts"
+import { chosen, imageOf, programsOf, startOf } from "./used-volume.ts"
 
 await chooseForFile(afterAll)
 
@@ -55,21 +64,31 @@ interface Look {
   readonly isTold: boolean
 }
 const CLOSED = { lacks: Infinity, damaged: [], isTold: false }
-async function look(file: MemoryFile): Promise<Look> {
+async function look(file: MemoryFile, open: typeof choose): Promise<Look> {
   const [newest] = readRoots(file) as [Int32Array]
   try {
-    const { index, volume, loss } = await chosen(file, IMAGE)
-    // The look after the choice. Whatever is missing now, no start goes back to the other tree.
-    needsOf(programsOf(IMAGE), EMPTIED)(index)
+    const { index, volume, loss } = await open(file)
     const { count, damaged } = index.tree.missing()
     const way = volume.root.words[R.TREE] === newest[R.TREE] ? Way.NEWEST : Way.OLDER
     return { way, lacks: count, damaged, isTold: loss !== undefined }
   } catch (error) {
-    if (error instanceof Unreadable) return { ...CLOSED, way: Way.AGAIN }
     if (error instanceof VolumeError) return { ...CLOSED, way: Way.DAMAGED }
+    if (error instanceof Unreadable || isRefused(error)) return { ...CLOSED, way: Way.AGAIN }
     throw error
   }
 }
+/** What the installation says when it can't do without something that the disk doesn't have, or doesn't give. */
+function isRefused(error: unknown): boolean {
+  const trouble = troubleOf(error)
+  return "errno" in trouble && trouble.errno === Errno.EIO
+}
+/** Whatever is missing after the choice, no start goes back to the other tree. */
+async function choose(file: MemoryFile): Promise<SharedDisk> {
+  const disk = await chosen(file, IMAGE)
+  needsOf(programsOf(IMAGE))(disk.index)
+  return disk
+}
+const install = async (file: MemoryFile): Promise<SharedDisk> => (await startOf(file, IMAGE)).disk
 /** What a start does, and what it would do with one of the two records alone. */
 interface Looks {
   readonly start: Look
@@ -134,9 +153,9 @@ async function kindsOf(made: Made): Promise<Map<Kind, string[]>> {
   })) as [Made, Made]
   const seen = new Map<string, Promise<Looks>>()
   const looks = async (damaged: readonly Place[], unread: readonly Place[]): Promise<Looks> => ({
-    start: await look(hurt(made, damaged, unread)),
-    older: await look(hurt(older, damaged, unread)),
-    newest: await look(hurt(newest, damaged, unread)),
+    start: await look(hurt(made, damaged, unread), choose),
+    older: await look(hurt(older, damaged, unread), install),
+    newest: await look(hurt(newest, damaged, unread), install),
   })
   /** What isn't given back is lost, as if it were damaged. */
   const without = (lost: readonly Place[]): Promise<Looks> => {
@@ -156,6 +175,13 @@ async function kindsOf(made: Made): Promise<Map<Kind, string[]>> {
   return kinds
 }
 
+/** The folder that each start gives away is in the node that both trees have. So one bad block hits it, whatever a start goes by. */
+function hasOldFolder({ file, at }: Made): boolean {
+  const { disk } = mounted(new MemoryFile(file), SIZES)
+  const { file: folder } = findName(disk.index, new TextEncoder().encode(EMPTIED.name))!
+  return leavesOf(disk).some(({ block, files }) => block === at.shared && files.includes(folder))
+}
+
 const REASONS: readonly Kind[] = [
   Kind.RIGHT,
   Kind.UNDAMAGED,
@@ -166,7 +192,9 @@ const REASONS: readonly Kind[] = [
 test.each([JOINED, GAP, PAST, TOLD])(
   "%s: a start has a reason for all that it gives up",
   async (state) => {
-    const kinds = await kindsOf(STATES[state]())
+    const made = STATES[state](EMPTIED)
+    expect(hasOldFolder(made)).toBe(true)
+    const kinds = await kindsOf(made)
     expect(Array.from(kinds).filter(([kind]) => !REASONS.includes(kind))).toEqual([])
     expect(kinds.size).toBe(REASONS.length)
   },

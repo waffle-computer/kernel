@@ -12,17 +12,18 @@ import { R, readRoots } from "../../store/disk/root.ts"
 import type { Needs } from "../../store/disk/volume.ts"
 import { PAGE } from "../kernel/core.ts"
 import {
+  filled,
   FOURTH,
   isAgreed,
   join,
   leavesOf,
   lostOne,
+  makeRoomIn,
   save,
   SECOND,
   SIZES,
   toldByNewest,
   type Volume,
-  withRoomIn,
   within,
   writeTree,
   writtenOver,
@@ -79,8 +80,8 @@ export interface Made {
   readonly wanted: number
 }
 /** Two nodes will be joined. `file` is one of the second one, and `before` are the nodes of the older tree. */
-export function withRoom() {
-  const { volume, blocks } = withRoomIn(SECOND, FOURTH)
+export function withRoom(emptied?: Emptied) {
+  const { volume, blocks } = makeRoomIn(filled(emptied), [SECOND, FOURTH])
   const [second, fourth] = blocks as [number, number]
   const before = new Set(leavesOf(volume.disk).map(({ block }) => block))
   return { volume, second, fourth, before, file: within(volume, FOURTH)[0]! }
@@ -115,8 +116,11 @@ function placesIn({ volume, second, fourth, before, file }: Room, now: Volume): 
   return at
 }
 /** The newest tree has joined two nodes. `after` goes on with the volume before anything is looked at. */
-function withJoined(after: (volume: Volume) => MemoryFile = ({ file }) => file): Made {
-  const room = withRoom()
+function withJoined(
+  emptied?: Emptied,
+  after: (volume: Volume) => MemoryFile = ({ file }) => file,
+): Made {
+  const room = withRoom(emptied)
   joinBoth(room)
   writeTree(room.volume)
   const now = { ...room.volume, file: after(room.volume) }
@@ -124,7 +128,10 @@ function withJoined(after: (volume: Volume) => MemoryFile = ({ file }) => file):
   return { file: now.file, at: placesIn(room, now), hasGap: false, hasAll: true, wanted: room.file }
 }
 /** Both ways lead to the same gap. */
-const withGap = (): Made => ({ ...withJoined(lostOne), hasGap: true })
+const withGap = (emptied?: Emptied): Made => ({
+  ...withJoined(emptied, lostOne),
+  hasGap: true,
+})
 /** The next commit is lost. After that a new log was begun, with a new tree, and only the newest record leads there. */
 export function goOnAfterGap(volume: Volume): Volume {
   const file = lostOne(volume)
@@ -134,21 +141,21 @@ export function goOnAfterGap(volume: Volume): Volume {
   expect(isAgreed(next)).toBe(false)
   return next
 }
-function pastGap(): Made {
-  const room = withRoom()
+function pastGap(emptied?: Emptied): Made {
+  const room = withRoom(emptied)
   joinBoth(room)
   const now = goOnAfterGap(room.volume)
   return { file: now.file, at: placesIn(room, now), hasGap: true, hasAll: false, wanted: room.file }
 }
 /** Only the newest record tells of the gap. */
-function toldOnce(): Made {
-  const room = withRoom()
+function toldOnce(emptied?: Emptied): Made {
+  const room = withRoom(emptied)
   joinBoth(room)
   const file = toldByNewest(room.volume)
   const at = placesIn(room, { ...room.volume, file })
   return { file, at, hasGap: true, hasAll: false, wanted: room.file }
 }
-/** The four states of a volume. Whoever makes one has chosen its core. */
+/** The four states of a volume. Whoever makes one has chosen its core. For `emptied` see `filled`: it is in the node that is "shared". */
 export const STATES = {
   "two joined nodes": withJoined,
   "two joined nodes, and a gap after both trees": withGap,

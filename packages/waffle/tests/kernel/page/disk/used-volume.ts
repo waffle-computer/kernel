@@ -93,6 +93,20 @@ export async function usedVolume(
   const disk = openVolume(tables.memory, AT, DISK, file)
   const programs = await installed(tables, disk, image)
   fill(programs)
+  writeAll(programs, disk)
+  return new MemoryFile(file)
+}
+/** The next start gives `/tmp` away when something is in it. The new one gets a number behind those of all files that are there already. */
+export function usedAgain(before: MemoryFile, fill: (programs: Programs) => void): MemoryFile {
+  const file = new MemoryFile(before)
+  const { memory } = memoryFor(AT)
+  const disk = openVolume(memory, AT, DISK, file, undefined, EMPTIED)
+  const programs = programsWith(memory, disk)
+  fill(programs)
+  writeAll(programs, disk)
+  return new MemoryFile(file)
+}
+function writeAll(programs: Programs, disk: SharedDisk): void {
   const save = (): void => expect(programs.sync()).toBe(0)
   save()
   disk.checkpointAt = 1
@@ -102,7 +116,6 @@ export async function usedVolume(
     while (disk.step());
   }
   expect(disk.checkpoints).toBeGreaterThan(0)
-  return new MemoryFile(file)
 }
 export function blocksInUse(file: MemoryFile): number[] {
   const all = Array.from({ length: file.getSize() / PAGE }, (_, block) => block * PAGE)
@@ -171,21 +184,24 @@ export const chosen = async (
     undefined,
     emptied ?? undefined,
     undefined,
-    needsOf(programsOf(image), emptied ?? undefined),
+    needsOf(programsOf(image)),
   )
-/** The same as `start` without a look at the names before. */
-export async function startUnchecked(
+interface Started {
+  readonly disk: SharedDisk
+  readonly programs: Programs
+}
+/** The same as `start`, but nobody has asked for a name before the system is installed. So this fails only when that can't be done. */
+export async function startOf(
   file: MemoryFile,
   image: SystemImage,
   emptied: Emptied | null = EMPTIED,
-): Promise<Programs> {
+): Promise<Started> {
   const tables = memoryFor(AT)
-  return installed(
-    tables,
-    openVolume(tables.memory, AT, STORE_OWNER, file, undefined, emptied ?? undefined),
-    image,
-  )
+  const disk = openVolume(tables.memory, AT, STORE_OWNER, file, undefined, emptied ?? undefined)
+  return { disk, programs: await installed(tables, disk, image) }
 }
+export const startUnchecked = async (...of: Parameters<typeof startOf>): Promise<Programs> =>
+  (await startOf(...of)).programs
 /** The volume as it is, with what a start gives away. */
 export function programsOn(file: MemoryFile): Programs {
   const { memory } = memoryFor(AT)

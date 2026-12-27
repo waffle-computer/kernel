@@ -3,6 +3,7 @@ import { afterEach, expect, test } from "bun:test"
 import { Signal, SignalMode } from "../../../kernel/abi/wire.ts"
 import { Bell, Handled, Reply, Special } from "../../../kernel/lane/layout.ts"
 import { exited, signaled } from "../core.ts"
+import type { Writes } from "./bell-writer.ts"
 import {
   openPrograms,
   type Program,
@@ -23,13 +24,28 @@ const JUMPS = 2500
 const PAUSES_MS = [250, 500, 1000]
 
 let lanes: Programs | undefined
-let writer: Worker | undefined
+let endWriter: (() => Promise<void>) | undefined
 const open = async (): Promise<Programs> => (lanes = await openPrograms())
-afterEach(() => {
+afterEach(async () => {
+  const end = endWriter
+  endWriter = undefined
   lanes?.close()
-  writer?.terminate()
-  writer = undefined
+  await end?.()
 })
+/** Writes into `bell` until `endWriter`. */
+function writeInto(bell: Int32Array): void {
+  const writer = new Worker(new URL("./bell-writer.ts", import.meta.url))
+  const stop = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
+  const { promise, resolve, reject } = Promise.withResolvers<void>()
+  writer.onmessage = () => resolve()
+  writer.onerror = ({ message }) => reject(new Error(message))
+  endWriter = async () => {
+    Atomics.store(stop, 0, 1)
+    await promise
+    writer.terminate()
+  }
+  writer.postMessage({ bell, stop } satisfies Writes)
+}
 
 test(
   "a program that writes into the bell while the Worker sleeps keeps nobody waiting",
@@ -52,10 +68,9 @@ test(
   async () => {
     const { begin, ended, kill } = await open()
     const [one, other] = [await begin(0), await begin(1)]
-    writer = new Worker(new URL("./bell-writer.ts", import.meta.url))
     const mark = Bell.WORDS - 1
     one.bell[mark] = 1
-    writer.postMessage(one.bell)
+    writeInto(one.bell)
     while (Atomics.load(one.bell, mark) !== 0) await Bun.sleep(1)
     for (let i = 0; i < 50; i++) {
       expect(await other.call(SIGNAL, 0, 0)).toBe(Reply.Done)

@@ -44,6 +44,32 @@ export function unlessTaken<T>(call: () => T): { readonly answer: T } | undefine
 export type UnderLock<T> = () => Settled<T>
 export type Settled<T> = T extends PromiseLike<unknown> ? never : T
 
+function holderOf(words: Int32Array): number {
+  return Atomics.load(words, Head.LOCK) & LOCK_NUMBER
+}
+
+function isRetired(words: Int32Array, owner: number, alive: number): boolean {
+  return Atomics.load(words, Head.RETIRED + owner) !== alive
+}
+
+interface PageWait {
+  again<T>(work: () => T | undefined): Promise<T>
+}
+/**
+ * Wait for a call that takes the lock by itself, as each in Rust does. When somebody else has it, the call has changed
+ * nothing, and is made again. So it is one change, or the caller knows how far it got.
+ */
+async function whenFree<T>(page: PageWait, call: UnderLock<T>, limitMs = Infinity, isPointless = (): boolean => false): Promise<T | undefined> {
+  const begin = performance.now()
+  const look = (): { readonly answer: T | undefined } | undefined => {
+    const done = unlessTaken(call)
+    if (done) return done
+    return performance.now() - begin > limitMs || isPointless() ? { answer: undefined } : undefined
+  }
+  const done = look() ?? (await page.again(look))
+  return done.answer
+}
+
 /**
  * Puts `next` in place of whatever says that Worker `number` has the lock, and answers what that was. 0 when somebody else has
  * it, or nobody. Whoever takes the lock from a Worker or frees it for one does it here, because a look alone says nothing: a
@@ -143,12 +169,12 @@ export class SharedLock {
 
   /** This Worker was told to stop, or is thought to be gone and has gone on. The page ends its programs, and tidies up after it. */
   get isRetired(): boolean {
-    return Atomics.load(this.words, Head.RETIRED + this.owner) !== this.alive
+    return isRetired(this.words, this.owner, this.alive)
   }
 
   /** The number of the Worker that has it, or 0. Only a hint, except for `held`: the lock can be somebody else's a moment later. */
   get holder(): number {
-    return Atomics.load(this.words, Head.LOCK) & LOCK_NUMBER
+    return holderOf(this.words)
   }
   held(): boolean {
     return (Atomics.load(this.words, Head.LOCK) & LOCK_OWNER) === this.mine
@@ -296,19 +322,8 @@ export class SharedLock {
     this.noteWork(this.owner)
     return change()
   }
-  /**
-   * The same for a call that takes the lock by itself, as each in Rust does. When somebody else has it, the call has changed
-   * nothing, and is made again. So it is one change, or the caller knows how far it got.
-   */
-  async whenFree<T>(call: UnderLock<T>, limitMs = Infinity, isPointless = (): boolean => false): Promise<T | undefined> {
-    const begin = performance.now()
-    const look = (): { readonly answer: T | undefined } | undefined => {
-      const done = unlessTaken(call)
-      if (done) return done
-      return performance.now() - begin > limitMs || isPointless() ? { answer: undefined } : undefined
-    }
-    const done = look() ?? (await this.again(look))
-    return done.answer
+  whenFree<T>(call: UnderLock<T>, limitMs?: number, isPointless?: () => boolean): Promise<T | undefined> {
+    return whenFree(this, call, limitMs, isPointless)
   }
   /** A page has found the lock taken, also when it looked first, at `begin`. This ends when it should look again. */
   nextLook(begin: number): Promise<void> {

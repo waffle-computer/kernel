@@ -1,10 +1,12 @@
 //! Open files, pipes and terminals, and the lists of who waits for them.
-use crate::abi::layout::{FileKind, access, fd_flag, file, kernel, notices, pipe, wire};
+use crate::abi::layout::{
+    FileKind, access, fd_flag, file, folder_file, kernel, notices, pipe, wire,
+};
 use crate::abi::stored::Stored;
 use crate::at;
 use crate::bytes::Bytes;
 use crate::ids::{
-    BlockId, EpollId, EventId, FifoId, FileId, HandleId, InotifyId, PipeId, ProcessFileId,
+    BlockId, EpollId, EventId, FifoId, FileId, HandleId, InotifyId, Owner, PipeId, ProcessFileId,
     SignalFileId, Slot, SocketId, TerminalId, TimerId, WatchId, WorkerId,
 };
 use crate::rows::{Field, piece, row, row_at};
@@ -34,14 +36,20 @@ row! {
         inotify: Word<InotifyId> = TARGET;
         process: Word<ProcessFileId> = TARGET;
         fifo: Word<FifoId> = TARGET;
+        /// Of a file in a folder that nobody has any more: the next one of which its Worker has not told the host yet.
+        next_closed: Word<OrZero<FileId>> = TARGET;
         /// A device number, or 0.
         aux: Word<i32> = AUX;
         /// Of a file of `/proc`.
         text: Word<KeptText> = AUX;
+        /// By what the host knows a file in a folder of the computer.
+        ticket: Word<i32> = AUX;
         /// The handle on the name of a FIFO.
         name: Word<OrZero<HandleId>> = AUX;
         /// How often the other end of a FIFO had been opened when this one was. Whoever finds another number there has met somebody.
         others: Word<u32> = OWN;
+        /// Of a file in a folder of the computer.
+        in_folder: Word<InFolder> = OWN;
         /// Who made it. Only a pipe and a socket have this, in the place of `aux` and `others`.
         uid: Word<Uid> = UID;
         gid: Word<Gid> = GID;
@@ -60,6 +68,30 @@ impl FileId {
     #[inline(always)]
     pub fn next(self) -> FileId {
         FileId::at(self.index() + 1)
+    }
+}
+/// What the host says of a file in a folder of the computer: its type, and by which number locks know it. Once nobody has the file, this
+/// says who tells the host so, and that is below 0.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct InFolder(i32);
+crate::abi::stored_as! { InFolder: i32, |bits: i32| InFolder(bits), |said: InFolder| said.0; }
+impl InFolder {
+    /// The same for everybody who has the file open, and for no other file that is open. Nothing while the computer is still opening it,
+    /// and when no descriptor leads to it.
+    #[inline(always)]
+    pub fn number(self) -> Option<NonZeroU32> {
+        NonZeroU32::new(self.0 as u32 >> folder_file::NUMBER_SHIFT)
+    }
+    /// Nobody has the file any more, and this one tells the host.
+    #[inline(always)]
+    pub fn told_by(teller: Owner) -> InFolder {
+        InFolder(!(teller.index() as i32))
+    }
+    /// The same, whoever tells the host. The row is free once it has heard.
+    #[inline(always)]
+    pub fn is_untold(self) -> bool {
+        self.0 < 0
     }
 }
 /// How a file was opened: what the program may do with it, and flags that `fcntl` changes.
@@ -235,6 +267,8 @@ row! {
         bytes: Word<u32> = BYTES;
         /// The least room that a waiting writer needs, or 0 when none waits.
         need: Word<u32> = NEED;
+        /// Who has seen last where the bytes are and is copying them now, if nobody has taken any out since. See `pipes::show`.
+        shown: Word<OrZero<Owner>> = SHOWN;
         read_wait: WaitList = READ_WAIT;
         write_wait: WaitList = WRITE_WAIT;
     }

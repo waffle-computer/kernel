@@ -3,6 +3,7 @@ import { afterAll, expect, test } from "bun:test"
 import { Making } from "../../../../kernel/core/making.ts"
 import type { Programs } from "../../../store/programs.ts"
 import { FileType, newStat, StoreErrno, USER } from "../../core.ts"
+import { badAt } from "../../../store/bad-file.ts"
 import type { MemoryFile } from "../../../store/memory-file.ts"
 import {
   blocksInUse,
@@ -13,6 +14,7 @@ import {
   DONE,
   imageOf,
   namesIn,
+  PAGE,
   programsOn,
   put,
   read,
@@ -20,6 +22,7 @@ import {
   Site,
   start,
   startUnchecked,
+  usedAgain,
   usedVolume,
 } from "./used-volume.ts"
 import { chooseForFile } from "../../scene.ts"
@@ -40,7 +43,11 @@ interface Volume {
   /** Path and target. */
   readonly link?: readonly [string, string]
 }
-async function volumeOf({ folder, programs: paths = SHELLS, link }: Volume) {
+interface Used {
+  readonly image: ReturnType<typeof imageOf>
+  readonly whole: MemoryFile
+}
+async function volumeOf({ folder, programs: paths = SHELLS, link }: Volume): Promise<Used> {
   const image = imageOf(paths)
   const whole = await usedVolume(image, (programs) => {
     for (const path of MINE) put(programs, path)
@@ -80,11 +87,11 @@ const hasMine = (programs: Programs): boolean =>
   })
 
 /**
- * Damages every block in turn. Answers what became of the volume where that hit the folder. The start that nobody has checked is what a
- * system really needs. The choice of a tree has to ask for the same, because nobody can go back to the other tree after it.
+ * Damages every block in turn, or lets the device not give it. Answers what became of the volume where that hit the folder. The start that
+ * nobody has checked is what a system really needs. The choice of a tree has to ask for the same, because nobody can go back to the other
+ * tree after it, and a volume that opens without a name must not be closed because of that name.
  */
-async function damageEach(volume: Volume): Promise<string[]> {
-  const { image, whole } = await volumeOf(volume)
+async function damageEach({ image, whole }: Used, folder = "/"): Promise<string[]> {
   const outcomes = new Set<string>()
   for (const at of blocksInUse(whole)) {
     const damaged = damagedAt(whole, at)
@@ -97,8 +104,13 @@ async function damageEach(volume: Volume): Promise<string[]> {
       : { at, choice: CORRUPT, started: CORRUPT, erased: DONE }
     expect({ at, choice, started, erased: await site.erase(image) }).toEqual(right)
     expect(site.files.size).toBe(unchecked ? 1 : 0)
+    const unread = (): MemoryFile => badAt(whole, at / PAGE)
+    const now = await said(startUnchecked(unread(), image))
+    expect({ at, now: await said(chosen(unread(), image)) }).toEqual({ at, now })
+    // Whoever waits for a block looks three times.
+    if (now === DONE) expect({ at, now: await said(start(unread(), image)) }).toEqual({ at, now })
     if (!unchecked) outcomes.add("fails")
-    else if (namesIn(unchecked, volume.folder ?? "/") === -StoreErrno.IO)
+    else if (namesIn(unchecked, folder) === -StoreErrno.IO)
       outcomes.add(`starts, own files right: ${hasMine(await start(damaged, image))}`)
   }
   return Array.from(outcomes).toSorted()
@@ -118,7 +130,9 @@ const SPARED: Readonly<Record<string, Volume>> = {
 test.each(Object.entries(SPARED))(
   "a volume with damage in %s starts, has its files, and is not erased",
   async (_, volume) => {
-    expect(await damageEach(volume)).toEqual(["fails", "starts, own files right: true"])
+    const used = await volumeOf(volume)
+    const outcomes = await damageEach(used, volume.folder)
+    expect(outcomes).toEqual(["fails", "starts, own files right: true"])
   },
 )
 
@@ -148,7 +162,7 @@ const NEEDED: Readonly<Record<string, Volume>> = {
 test.each(Object.entries(NEEDED))(
   "a volume with damage in %s is damaged for a start, and can be erased",
   async (_, volume) => {
-    expect(await damageEach(volume)).toEqual(["fails"])
+    expect(await damageEach(await volumeOf(volume), volume.folder)).toEqual(["fails"])
   },
 )
 
@@ -167,12 +181,50 @@ test("a volume with damage in /tmp starts, with nothing in it, and has its files
 })
 test("a volume with damage in the folder of the old /tmp into which /work leads starts", async () => {
   const volume: Volume = { folder: "/tmp/deep", link: ["/work", "/tmp/deep/work"] }
-  await damageEach(volume)
-  const { whole } = await volumeOf(volume)
+  const used = await volumeOf(volume)
+  await damageEach(used, volume.folder)
+  const { whole } = used
   const hits = blocksInUse(whole).filter(
     (at) => inspect(damagedAt(whole, at), "/tmp/deep") === -StoreErrno.IO,
   )
   expect(hits.length).toBeGreaterThan(0)
+})
+/**
+ * `/tmp` has its first number as long as nothing was in it when a start came. After that its inode is among those of a user's files, which
+ * no start needs. Giving it away is all that a start does to a tree between choosing it and the first name that the kernel looks for. What
+ * the old folder had goes later, in steps, when the volume can take changes.
+ */
+test.each([
+  ["with something in it again", true],
+  ["and is empty", false],
+])("a volume whose /tmp was given away once, %s, starts without its inode", async (_, isUsed) => {
+  const { image, whole: first } = await volumeOf({ folder: "/srv" })
+  const whole = usedAgain(
+    usedAgain(first, (programs) => {
+      put(programs, "/tmp/old")
+      // The files that change last are in another node then.
+      crowd(programs, "/srv/old", NAMES_IN_EACH)
+    }),
+    (programs) => {
+      crowd(programs, "/srv/more", NAMES)
+      if (isUsed) put(programs, "/tmp/again")
+    },
+  )
+  await damageEach({ image, whole })
+  // With nothing given away the top folder needs the inode, and so nobody gets anything from it.
+  const starts = blocksInUse(whole).filter(
+    (at) => inspect(damagedAt(whole, at), "/") === -StoreErrno.IO,
+  )
+  let hits = 0
+  for (const at of starts) {
+    const programs = await start(damagedAt(whole, at), image).catch(() => undefined)
+    if (!programs) continue
+    hits++
+    expect(namesIn(programs, "/tmp")).toEqual([".", ".."])
+    expect(hasMine(programs)).toBe(true)
+  }
+  // Its inode is in one block, and what it has can begin the next one.
+  expect(hits).toBeGreaterThan(0)
 })
 test("a volume with damage on the way to /tmp is damaged for a tab, which keeps what is there", async () => {
   const { image, whole } = await volumeOf({ folder: "/srv", link: ["/tmp", "/srv/tmp"] })

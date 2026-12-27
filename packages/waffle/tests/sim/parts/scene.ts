@@ -109,3 +109,7 @@ export const sceneOf = (
 export function setWorkerOf(memory: SharedArrayBuffer, slot: number, worker: number): void {
   new Int32Array(memory)[rowOf(slot) + P.Worker] = worker
 }
+/** A process runs a program of its own, and is no longer in the memory of its parent. */
+export function beginsProgram(memory: SharedArrayBuffer, slot: number): void {
+  new Int32Array(memory)[rowOf(slot) + P.Executed] = 1
+}

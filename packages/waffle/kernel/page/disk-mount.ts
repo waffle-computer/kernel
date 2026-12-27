@@ -25,9 +25,9 @@ const wantedBy = (programs: readonly string[]): Wanted[] =>
   )
 /** The same for whoever chooses between two trees. */
 export const needsOf =
-  (programs: readonly string[], emptied?: Emptied): Needs =>
+  (programs: readonly string[]): Needs =>
   (index) =>
-    readWays(index, wantedBy(programs), emptied?.name)
+    readWays(index, wantedBy(programs))
 
 /** What opening a volume needs to know of the start. */
 type Start = Pick<DiskSetup, "memory" | "at" | "programs"> & Partial<Pick<DiskSetup, "memoryPages">>
@@ -38,7 +38,7 @@ type Start = Pick<DiskSetup, "memory" | "at" | "programs"> & Partial<Pick<DiskSe
 export function openForStart(start: Start, file: OpenFile, emptied?: Emptied): Promise<SharedDisk> {
   const { memory, at, programs, memoryPages } = start
   const check = (disk: SharedDisk): void => bringNames(start, disk)
-  const needs = needsOf(programs, emptied)
+  const needs = needsOf(programs)
   return openWithRetries(memory, at, STORE_OWNER, file, memoryPages, check, emptied, needs)
 }
 /** The same for a page of its own. When something could not be read, this rejects with the device's own error. */

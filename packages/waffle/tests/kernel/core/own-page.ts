@@ -30,7 +30,7 @@ export class OwnPage {
   /** All that is known of a file, also when its contents changed last. `FilesInRust.stat` leaves that out. */
   factsOf(path: string): StoreStat {
     const moved = this.files.w[Head.MOVED]!
-    const rooted = { how: PathHow.IS_ROOTED, parent: 0, moved }
+    const rooted = { how: PathHow.IS_ROOTED, moved }
     let told: Facts | number | undefined
     this.core.make(
       PAGE_ITSELF,
