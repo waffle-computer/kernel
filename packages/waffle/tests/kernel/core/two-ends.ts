@@ -2,6 +2,7 @@
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { RustCore } from "../../../kernel/core/core.ts"
+import { P, type Task } from "../core.ts"
 import { newWorker, OTHER, type World } from "../world.ts"
 import type { Findings } from "./findings.ts"
 import { BUFFER, OUT, type Piece, Program } from "./program.ts"
@@ -74,10 +75,13 @@ export function newEnds(program: Program, kind: Kind): Ends {
   if (errno !== 0) throw new Error(`no ends of ${kind}: ${errno}`)
   return [program.view.getInt32(OUT, true), program.view.getInt32(OUT + 4, true)]
 }
+/** It has begun a program of its own, so it isn't in the memory of its parent. */
+const hasBegun = (h: Hand, { slot }: Task): void => h.world.kernel.setProc(slot, P.Executed, 1)
 /** A system whose tables count the ends of connections too. */
 export function newHand(): Hand {
   const h = new Hand(false)
   socketsOf(h.world.kernel)
+  hasBegun(h, h.task)
   return h
 }
 /** A program that reads, and its child in another Worker, which writes and may read too. */
@@ -105,6 +109,7 @@ export class Pair {
     this.two = new Program(h.with(this.there), MEMORY)
     h.with(world)
     this.two.by = childOf(h, h.task, OTHER)
+    hasBegun(h, this.two.by)
   }
   /** The child writes the next bytes of the stream, and they find room. */
   sends(bytes: number): void {

@@ -8,7 +8,7 @@ use crate::messages;
 use crate::program::{Lent, Pieces, Shown, Span};
 use crate::saves::errno_of_saving;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
-use crate::waits::{Handled, Tried, Tries};
+use crate::waits::{Handled, Tried, Tries, let_go_of_files};
 use crate::{Here, again, errno_of, host, once_free, once_free_long};
 use abi::layout::{Errno, area, kernel as limits, moved, step, wire};
 use abi::{Answer, Reply, TO_SAVE};
@@ -19,7 +19,7 @@ mod kernel {
     #[link(wasm_import_module = "kernel")]
     unsafe extern "C" {
         pub safe fn read(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply;
-        pub safe fn finish_read(caller: u32, fd: i32, tail: u32, bytes: u32, how: u32) -> Answer;
+        pub safe fn finish_read(caller: u32, fd: i32, tail: u32, bytes: u32) -> Answer;
         pub safe fn take_block(
             caller: u32,
             fd: i32,
@@ -68,6 +68,9 @@ const COUNT_BYTES: u32 = size_of::<u64>() as u32;
 pub const READ_AT_ONCE: u32 = area::STAGE_BYTES;
 /// The same for a write. A longer one goes out in parts when a pipe has too little room, even if it fits onto the stage.
 pub const WRITE_AT_ONCE: u32 = limits::PIPE_BUF as u32;
+/// Whether a read may copy its bytes straight from their pipe, see `take_shown`. Behind a lane it may not: the scripts of the program
+/// have the window, and can look into it whenever they like. A write could, but goes the same way as a read there.
+const COPIES_IN_PLACE: bool = !cfg!(feature = "lane");
 
 /// The tries of a call that moves bytes. `is_long` says that it can take several steps.
 #[inline(always)]
@@ -75,12 +78,12 @@ pub fn tries_for(is_long: bool) -> Tries {
     let length = if is_long { step::MORE } else { step::WHOLE };
     Tries::new(Handled::Restarts).saying(length)
 }
-/// The same for a read. When it has room for more than the stage holds, the kernel may show where the bytes are, see `take_shown`.
+/// The same for a read. When it has room for more than the stage holds, the kernel may show where the bytes are.
 #[inline(always)]
 pub fn tries_to_read(pieces: &Pieces, total: u32) -> Tries {
     let is_long = total > READ_AT_ONCE;
     let tries = tries_for(is_long);
-    if is_long && pieces.are_long(total) {
+    if COPIES_IN_PLACE && is_long && pieces.are_long(total) {
         tries.saying(step::IN_PLACE)
     } else {
         tries
@@ -396,8 +399,8 @@ pub fn read_pieces(
         };
         done += placed;
         if placed < came {
-            // Another thread has changed the list. What had no place is lost unless it is still in its pipe, and the call says so if
-            // nothing had one.
+            // Another thread has changed the list, or the bytes went over it. What had no place is lost unless it is still in its
+            // pipe, and the call says so if nothing had one.
             break Some(Err(Errno::EFAULT.into()));
         }
         if needs_more {
@@ -431,13 +434,13 @@ pub fn read_pieces(
 #[inline(always)]
 fn put_down(stream: Option<i32>, pieces: &mut Pieces, came: u32) -> Option<u32> {
     match stream {
-        Some(fd) if came > area::STAGE_BYTES => take_shown(fd, pieces, came),
+        Some(fd) if COPIES_IN_PLACE && came > area::STAGE_BYTES => take_shown(fd, pieces, came),
         _ => Some(pieces.scatter(came)),
     }
 }
 /// The kernel has shown more bytes than the stage holds, and they are still in their pipe. JavaScript copies them from there while
-/// nobody has the lock, and then they go out of the pipe. The call has kept its open file, so this is the same pipe, whatever other
-/// threads do with the descriptor.
+/// nobody has the lock, and then they go out of the pipe. It is still the same pipe, because the kernel shows them only to a program
+/// whose only thread is in this call.
 ///
 /// When somebody else has read them in the middle of the copy, the pipe may have given its room to others, and the copy may have
 /// bytes of those. So nothing of it stays in the program.
@@ -446,7 +449,7 @@ fn take_shown(fd: i32, pieces: &mut Pieces, came: u32) -> Option<u32> {
     let to = *pieces;
     let shown = Shown::last();
     let placed = pieces.lift(shown, came);
-    let finish = || kernel::finish_read(caller(), fd, shown.tail, placed, step::AGAIN);
+    let finish = || kernel::finish_read(caller(), fd, shown.tail, placed);
     if matches!(once_free(finish), Some(Ok(1))) {
         return Some(placed);
     }
@@ -656,7 +659,8 @@ pub fn write_pieces(
 ) -> Moved {
     let (mut done, mut has_to_save) = (tries.paid(), false);
     pieces.skip(done);
-    let stream = stream.filter(|_| total > area::STAGE_BYTES && pieces.are_long(total));
+    let stream =
+        stream.filter(|_| COPIES_IN_PLACE && total > area::STAGE_BYTES && pieces.are_long(total));
     let mut may_be_empty = true;
     let end = loop {
         let left = total - done;
@@ -748,7 +752,10 @@ fn through_block(tries: &mut Tries, stream: Stream, pieces: &mut Pieces, left: u
         *pieces = ahead;
         return Tried::Done(filled);
     }
-    // Somebody else has written meanwhile, or nobody reads any more.
-    tries.over_the_stage();
+    // Somebody else has written meanwhile, or nobody reads any more. A call that has not begun looks its descriptor up anew, as after a
+    // handler. Or the next step would be in the file that another thread has put there, and those after it in the one it has kept.
+    if !tries.has_begun() {
+        let_go_of_files();
+    }
     Tried::Done(0)
 }

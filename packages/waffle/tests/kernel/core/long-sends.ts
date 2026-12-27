@@ -9,8 +9,10 @@ import { Signal } from "../../../kernel/abi/wire.ts"
 import { Disposition } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { NetErrno } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
+import { Shown, Step } from "../../../kernel/core/shared-numbers.ts"
+import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { BLOCK_BYTES, DupFlag, Errno, G, KEPT_BLOCKS, NONE, SMALL_PIPE_BYTES } from "../core.ts"
-import { OTHER, stopClock } from "../world.ts"
+import { newWorker, OTHER, stopClock } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, onWaits, runCases } from "./findings.ts"
@@ -36,8 +38,13 @@ import { chooseCore } from "./version.ts"
 const [AT_ONCE, ROOM] = [8192, BLOCK_BYTES]
 const LITTLE = 100
 const MORE_THAN_ROOM = 100_000
+const WORD_BYTES = 4
 /** A descriptor that nobody else has. */
 const KEPT = 40
+/** So many of the blocks that are kept are for the page alone. */
+const PAGES_BLOCKS = 8
+/** The first Worker of those that no other case has. */
+const FIRST_WRITER = 4
 
 const blocksOf = ({ h }: Pick<Pair, "h">): number => h.world.words[G.Blocks]!
 const coreOf = ({ h }: Pick<Pair, "h">): RustCore => h.world.kernel.core as RustCore
@@ -62,6 +69,20 @@ function readsTheirs({ one, from, f, kind }: Pair, bytes: number): void {
   f.equal(`${kind}: how many of them`, one.moved, bytes)
   const strange = one.bytes.subarray(BUFFER, BUFFER + bytes).find((byte) => byte !== THEIRS)
   f.equal(`${kind}: a byte of somebody else`, strange, undefined)
+}
+/** Somebody else takes all blocks but those that are kept and so many more. What comes back gives them back. */
+function takeSpareBlocks(h: Hand, more: number): () => void {
+  const { kernel, at } = h.world
+  const bytes = (at.blocks - KEPT_BLOCKS - more - blocksOf({ h })) * BLOCK_BYTES
+  const first = kernel.reserve(childOf(h, h.task).slot, bytes)
+  if (first === NONE) throw new Error("the blocks are not free")
+  return () => kernel.releaseBlocks(first, bytes)
+}
+const wordOnStage = ({ stage }: RustCore, at: number): number =>
+  new DataView(stage.buffer, stage.byteOffset).getUint32(at * WORD_BYTES, true)
+/** The first half of such a write, as the part beside a program calls it. */
+interface TakesBlock {
+  take_block(caller: number, fd: number, bytes: number, how: number, forSockets: number): bigint
 }
 /** What a Worker throws in the middle of a copy ends it. */
 function losesIn(pair: Pair, act: () => void): void {
@@ -169,7 +190,12 @@ const cases: Cases = {
           pair.reads("in its wait", read, read)
           pair.sent = 0
         })
+        const { stage } = pair.there.kernel.core as RustCore
+        stage.fill(0)
         const made = whileCopying(() => f.equal(`${kind}: it`, begins(pair, MORE_THAN_ROOM), 0))
+        // Where a step says which block it has got.
+        const isStaged = stage.subarray(Shown.FIRST_BYTES * WORD_BYTES).some((byte) => byte !== 0)
+        f.equal(`${kind}, ${read} were read: some go over the stage`, isStaged, copies === 1)
         f.equal(`${kind}, ${read} were read: the count`, pair.two.moved, MORE_THAN_ROOM)
         f.equal(`${kind}, ${read} were read: the waits`, waits(), 1)
         f.equal(`${kind}, ${read} were read: the copies`, made, copies)
@@ -203,6 +229,12 @@ const cases: Cases = {
       0,
     )
     pair.isEmpty("send")
+    // Another thread has put the pipe in the place of a socket, after the call has looked for that.
+    const core = pair.there.kernel.core as RustCore
+    const { take_block } = core.kernel as unknown as TakesBlock
+    const taken = take_block(core.caller(two.by!.slot), to, LONG, Step.MORE, 1)
+    f.equal("a block for a send", taken, 0n)
+    f.equal("the blocks", blocksOf(pair), 0)
   },
   "a long write takes a list of pieces, and short ones go over the stage"(f) {
     const lists: readonly (readonly [lengths: readonly number[], copies: number])[] = [
@@ -275,18 +307,89 @@ const cases: Cases = {
       pair.isEmpty("after its burial")
     }
   },
-  "nobody gets the block of a Worker that was told to stop before it has"(f) {
+  "a Worker that was told to stop has its block until it has stopped, and its last bytes go nowhere else"(
+    f,
+  ) {
     for (const kind of KINDS) {
       const pair = new Pair(f, kind)
+      const { h, one, there } = pair
+      const { kernel } = h.world
+      const [from, to] = newEnds(one, kind)
       losesIn(pair, () => {
-        pair.h.world.kernel.condemn(OTHER)
+        const core = there.kernel.core as RustCore
+        const place = wordOnStage(core, Shown.FIRST)
+        kernel.condemn(OTHER)
         f.equal(`${kind}: the blocks`, blocksOf(pair), 1)
+        takeSpareBlocks(h, 1)
+        one.bytes.set(stream(0, LONG), BUFFER)
+        one.list([BUFFER, LONG])
+        f.equal(`${kind}: a write of somebody else`, one.write(to), 0)
+        core.lower(new Uint8Array(BLOCK_BYTES).fill(THEIRS), place)
       })
+      one.fill(0, LONG)
+      one.list([BUFFER, LONG])
+      f.equal(`${kind}: a read of that`, one.read(from), 0)
+      const got = one.bytes.subarray(BUFFER, BUFFER + LONG)
+      f.isTrue(`${kind}: the bytes of that`, Buffer.compare(got, stream(0, LONG)) === 0)
+      const before = blocksOf(pair)
       const core = coreOf(pair)
       core.bury(OTHER)
       while (core.reapStep()) {}
-      f.equal(`${kind}: the blocks after its burial`, blocksOf(pair), 0)
+      f.equal(`${kind}: the blocks that its burial frees`, before - blocksOf(pair), 1)
       pair.isEmpty("after its burial")
+    }
+  },
+  "programs that write long at the same time leave the blocks that others can't do without"(f) {
+    const [WRITERS, SPARE] = [4, 2]
+    for (const kind of KINDS) {
+      const h = newHand()
+      const { world } = h
+      const { kernel, at, tasks } = world
+      const maker = new Program(h, MEMORY)
+      const all = Array.from({ length: WRITERS }, (_, index) => {
+        const worker = FIRST_WRITER + index
+        const ends = newEnds(maker, kind)
+        const program = new Program(h.with(newWorker(kernel.memory, at, worker, tasks)), MEMORY)
+        h.with(world)
+        program.by = childOf(h, h.task, worker)
+        program.bytes.set(stream(index, LONG), BUFFER)
+        program.list([BUFFER, LONG])
+        return { program, ends }
+      })
+      takeSpareBlocks(h, SPARE)
+      const before = blocksOf({ h })
+      const answers: (number | undefined)[] = []
+      let begun = 0
+      const next = (): void => {
+        const index = begun++
+        if (index === WRITERS) {
+          f.equal(
+            `${kind}: all are in the middle, and so many have a block`,
+            blocksOf({ h }) - before,
+            SPARE,
+          )
+          const bytes = (KEPT_BLOCKS - PAGES_BLOCKS) * BLOCK_BYTES
+          const first = kernel.reserve(h.task.slot, bytes)
+          f.isTrue(`${kind}: a program that starts gets blocks for its arguments`, first !== NONE)
+          return kernel.releaseBlocks(first, bytes)
+        }
+        const { program, ends } = all[index]!
+        answers[index] = program.write(ends[1])
+        // One that has got no block has not begun the next one, and waits for a reader by now.
+        if (begun === index + 1) next()
+      }
+      const copies = whileCopying(next, next)
+      f.equal(`${kind}: the copies`, copies, SPARE)
+      f.equal(`${kind}: who has written everything`, answers.join(), "0,0,,")
+      all.forEach(({ ends: [from] }, index) => {
+        const bytes = index < SPARE ? LONG : SMALL_PIPE_BYTES
+        maker.list([BUFFER, MUCH])
+        f.equal(`${kind}: a read of ${index}`, maker.read(from), 0)
+        f.equal(`${kind}: the count of ${index}`, maker.moved, bytes)
+        const got = maker.bytes.subarray(BUFFER, BUFFER + bytes)
+        f.isTrue(`${kind}: the bytes of ${index}`, Buffer.compare(got, stream(index, bytes)) === 0)
+      })
+      f.isWhole(h)
     }
   },
   "a program that breaks down in the middle gives the block back when it ends"(f) {
@@ -358,10 +461,7 @@ const cases: Cases = {
     for (const kind of KINDS) {
       const pair = new Pair(f, kind)
       const { h } = pair
-      const { kernel, at } = h.world
-      const bytes = (at.blocks - KEPT_BLOCKS - blocksOf(pair)) * BLOCK_BYTES
-      const first = kernel.reserve(childOf(h, h.task).slot, bytes)
-      f.isTrue(`${kind}: the blocks are taken`, first !== NONE)
+      const giveBack = takeSpareBlocks(h, 0)
       pair.sends(SMALL_PIPE_BYTES)
       pair.reads("a short one", SMALL_PIPE_BYTES)
       const { sent } = pair
@@ -369,7 +469,7 @@ const cases: Cases = {
         pair.sent = sent + SMALL_PIPE_BYTES
         pair.reads("in its wait", SMALL_PIPE_BYTES)
         pair.sent = sent
-        kernel.releaseBlocks(first, bytes)
+        giveBack()
       })
       const copies = whileCopying(() => f.equal(`${kind}: a long one`, begins(pair, LONG), 0))
       f.equal(`${kind}: the count of a long one`, pair.two.moved, LONG)

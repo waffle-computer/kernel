@@ -300,7 +300,10 @@ export class RustCore extends HostCalls {
   fileOver(slot: number): void {
     this.atOnce.file_over(this.caller(slot))
   }
-  /** Copies bytes that a read has shown, from this place in the tables. They are still in their pipe, and nobody has the lock. */
+  /**
+   * Copies bytes that a read has shown, from this place in the tables. They are still in their pipe, and nobody has the lock, so
+   * they can be those of others by now. Only a program that is alone in its memory gets here.
+   */
   lift(from: number, program: Uint8Array, to: number, bytes: number): void {
     program.set(this.shown.of(from, bytes), to)
   }

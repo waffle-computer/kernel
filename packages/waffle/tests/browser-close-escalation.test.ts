@@ -30,6 +30,7 @@ import { BrowserRunnerLifecycle } from "../testing/browser-runner-lifecycle.ts"
 import { ESRCH, ProcessHandle } from "../testing/pidfd.ts"
 import { exitingAmong, inExit, type ProcReader } from "../testing/process-exit.ts"
 import { EXITED_STATES } from "./support/exited-states.ts"
+import { holdOpen } from "./support/held-pipe.ts"
 import { ThreadHold } from "./support/thread-hold.ts"
 import { testCap } from "./subprocess-caps.ts"
 
@@ -433,6 +434,42 @@ describe("browser close escalation", () => {
         expect([context.stopped, browser.stopped]).toEqual([true, true])
         expect(printed()).toContain("its processes had already exited, so none was signalled")
       }, fake.cleanups())
+    },
+    KILLED_BROWSER_TEST_MS,
+  )
+
+  linuxTest(
+    "a killed browser waits for a thread held in the kernel with SIGKILL pending",
+    async () => {
+      const pipe = join(root, "held")
+      const openPipe = `import { open } from "node:fs/promises";
+while (true) {
+  const file = await open(${JSON.stringify(pipe)}, "r+");
+  await file.close();
+  await Bun.sleep(10);
+}`
+      const release = holdOpen(pipe)
+      let fake: FakeBrowser | undefined
+      try {
+        fake = new FakeBrowser(root, new LaunchedBrowserProcesses(), "", openPipe)
+        const helper = await fake.ready()
+        const blocked = () => threadStats(helper).some((line) => line?.includes(") D "))
+        await eventually(blocked, "no thread blocked opening the pipe")
+        const owner = hungOwner(fake.tree)
+        const stopping = stopBrowserResource(new Set([owner]), owner, 50, { killMs: 100 })
+        const extended = () => printed().includes("are already exiting")
+        await Promise.race([stopping, eventually(extended, "the wait was not extended")])
+        await eventually(() => stat(helper)?.state === "Z", "the main thread did not exit")
+        expect(blocked()).toBe(true)
+        expect(owner.stopped).toBe(false)
+        await release()
+        await stopping
+        expect(owner.stopped).toBe(true)
+        expect(fake.helperRunning()).toBe(false)
+      } finally {
+        await release()
+        await fake?.stop()
+      }
     },
     KILLED_BROWSER_TEST_MS,
   )
@@ -963,7 +1000,17 @@ dlopen("libc.so.6", { pthread_exit: { args: [FFIType.ptr], returns: FFIType.void
     await stopBrowserResource(new Set([owner]), owner, 50, { graceMs: 100, exitingMs: 10_000 })
     expect([owner.stopped, overlapped(), polls()]).toEqual([true, false, 3])
   })
-  test("in exit means a core dump, or every thread inside do_exit or gone", () => {
+  test("a pending SIGKILL must cover every thread still outside do_exit", () => {
+    // Field 31 is the thread's pending mask, in decimal. Use a name with spaces and a closing parenthesis.
+    const held = (pending: number) => `7 (Bun) Pool) D ${"0 ".repeat(27)}${pending} 0 0`
+    const killed = held(256)
+    const otherSignal = held(512)
+    expect(inExit("", [killed, undefined])).toBe(true)
+    expect(inExit("SigPnd:\t0000000000000100\n", [killed, otherSignal])).toBe(false)
+    expect(inExit("ShdPnd:\t8000000000000100\n", [otherSignal])).toBe(true)
+    expect(inExit("ShdPnd:\t8000000000000200\n", [otherSignal])).toBe(false)
+  })
+  test("a core dump, exited threads and vanished threads count as leaving", () => {
     const task = (state: string, flags: number) =>
       `4242 (WPEWebProcess) ${state} 1 4200 4200 0 -1 ${flags} 0 0 0 0 0 0 0 0 20 0 3 0 12345`
     const PF_EXITING = 0x4
