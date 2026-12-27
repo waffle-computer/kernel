@@ -4,7 +4,7 @@
  */
 import type { CoreModules, BytesOf, KernelLayout } from "../core.ts"
 import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
-import { loadModules } from "../../../kernel/core/load.ts"
+import { loadModules, modulesFrom } from "../../../kernel/core/load.ts"
 import type { Areas } from "../../../kernel/core/tables.ts"
 
 export const Core = {
@@ -46,5 +46,7 @@ export async function modulesFor(
   bytesOf: BytesOf,
   at: KernelLayout,
 ): Promise<CoreModules | undefined> {
-  return core === Core.TYPESCRIPT ? undefined : loadModules(buildOf(core, bytesOf), at, AREAS)
+  return core === Core.TYPESCRIPT
+    ? undefined
+    : loadModules(modulesFrom(buildOf(core, bytesOf)), at, AREAS)
 }

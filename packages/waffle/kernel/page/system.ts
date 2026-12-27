@@ -14,12 +14,12 @@ import {
   type PageInRust,
   type KernelLayout,
   kernelLayout,
-  type CoreSource,
   newMemory,
   wordsOf,
   type Sizes,
 } from "../core.ts"
 import { lifeLock, watchSite } from "../../store/disk/disk-watch.ts"
+import type { CoreSource, GetModule, ModuleOf } from "../core/source.ts"
 import { watchesFor } from "../core-install.ts"
 import { addFeatures } from "../features.ts"
 import { makeBell } from "../lane/layout.ts"
@@ -112,6 +112,8 @@ export interface SystemOptions extends Sizes {
   readonly sources?: Partial<Sources> | undefined
   /** Makes the disk Worker and those for programs. Some may have begun before the start. */
   readonly makeWorker?: MakeWorker | undefined
+  /** Gets the files of `core`. Some may have begun to come before the start. */
+  readonly getModule?: GetModule | undefined
   /** Gives the programs that are there from the start. Without it they come from the page's server. */
   readonly firstPrograms?: (() => Promise<Programs>) | undefined
   /** Where its shared memory is counted. */
@@ -210,6 +212,10 @@ async function loadPrograms(
   const image = await loadImage(rows, (id) => load(fetchBytes, addressOf(id)))
   return { rows, image }
 }
+const modulesOf =
+  (core: CoreSource, load: Load, getModule = core.getModule): ModuleOf =>
+  async (file) =>
+    (await load(getModule, core.addressOf(file))).module
 /** One that a Worker has made itself has all copies, so it is worth more than a file of the build. */
 const copiesOf = ({ companions = [], fork }: Compiled): number =>
   companions.length === fork?.files ? Infinity : companions.length
@@ -351,7 +357,7 @@ export class System {
       (load) =>
         Promise.all([
           firstPrograms?.() ?? loadPrograms(load, options.sources, guests),
-          source?.loadModules((file) => load(source.bytesOf, file), at, areas),
+          source?.loadModules(modulesOf(source, load, options.getModule), at, areas),
         ]),
       options,
     )
@@ -857,7 +863,7 @@ export class System {
       const [{ Lanes }, module] = await Promise.all([
         loadScript(get, import.meta.url, { startLimit }),
         core &&
-          loading((load) => core.compileForLanes((file) => load(core.bytesOf, file)), {
+          loading((load) => core.compileForLanes(modulesOf(core, load)), {
             startLimit,
           }),
       ])

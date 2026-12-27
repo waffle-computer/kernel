@@ -5,6 +5,7 @@ import { type BunPlugin, Glob } from "bun"
 import { ADAPTERS } from "../adapters/folder.ts"
 import { Kernel } from "./names.ts"
 import { copyCore } from "../core/files.ts"
+import { LANES_FILE } from "../../../kernel/core/source.ts"
 import { FOLDER_FOR_PAGES } from "../core/builds.ts"
 import { LAB, PACKAGE } from "./places.ts"
 import { buildTodaySite } from "./today.ts"
@@ -106,7 +107,7 @@ const LATER: Partial<Record<Site, readonly string[]>> = {
 /** `lock.ts` then looks whether the lock is used rightly. Builds for timings leave it out, as what ships does. */
 const CHECKED = { LOCK_CHECKS: "true" }
 const MODULES = "core"
-/** `hosts/page-core-in-rust.ts` gets the core from there. */
+/** `hosts/core-place.ts` has it. */
 export const CORE_PLACE = `/${MODULES}/${FOLDER_FOR_PAGES}`
 export const WITH_RUST = { CORE_PLACE: JSON.stringify(CORE_PLACE) }
 export interface SiteOptions {
@@ -140,9 +141,9 @@ export async function buildSite(
 }
 /** A page that knows nothing of the core in Rust would have the other one, and nobody would notice. */
 export async function mustAskForRust(out: string): Promise<void> {
-  // Any of them, because the page may be split.
+  // Any of them, because the page may be split. Only what loads that core has the name of this file.
   for await (const file of new Glob("*.js").scan(out))
-    if ((await Bun.file(join(out, file)).text()).includes(CORE_PLACE)) return
+    if ((await Bun.file(join(out, file)).text()).includes(LANES_FILE)) return
   throw new Error(`${out}: this page can't have the core in Rust`)
 }
 

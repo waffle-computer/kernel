@@ -1,6 +1,7 @@
 /** A runtime on the new kernel, from its start to its end. It is put together from the groups' calls here, and nowhere else. */
 import type { Runtime, RuntimeOptions } from "../../../runtime.ts"
 import type { RuntimeFilesystem } from "../types/files.ts"
+import { FirstCore } from "../first-core.ts"
 import { FirstWorkers } from "../first-workers.ts"
 import { loadScript } from "../runtime-files.ts"
 import { makeSiteEntry } from "../site-entry.ts"
@@ -45,19 +46,24 @@ export const startWith =
   ): StartMachine =>
   async (options, onError, life, supplies) => {
     const { plan, signal, lockWaiting } = life
-    const { program, disk } = plan.sources
+    const { program, disk, core } = plan.sources
     const first = new FirstWorkers()
+    const firstCore = new FirstCore()
     // That may take for as long as a person looks at the other tab.
     void lockWaiting.then(first.end)
     // The browser may stop a page that is left before the start has ended everything else.
     signal.addEventListener("abort", first.end, { once: true })
+    signal.addEventListener("abort", firstCore.end, { once: true })
     try {
       if (plan.volume !== undefined) first.begin(disk)
       first.begin(program)
+      if (core) firstCore.begin(core())
       const { startMachine } = await loadScript(get, import.meta.url, { signal, startLimit })
-      return await startMachine(options, onError, { ...life, makeWorker: first.make }, supplies)
+      const begun = { ...life, makeWorker: first.make, getModule: firstCore.get }
+      return await startMachine(options, onError, begun, supplies)
     } finally {
       first.end()
+      firstCore.end()
     }
   }
 const startInPage = startWith(() => import("../own/machine.ts"))

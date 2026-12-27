@@ -2,7 +2,7 @@
 import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
 import type { CoreModules } from "./core.ts"
 import { ALONE, BRIDGE_SECTION } from "../abi/module-shape.ts"
-import { type BytesOf, CORE_FILE, LANES_FILE } from "./source.ts"
+import { type BytesOf, CORE_FILE, LANES_FILE, type ModuleOf } from "./source.ts"
 import { type Areas, newTables, type Tables } from "./tables.ts"
 
 type Compiled = Omit<CoreModules, keyof Tables>
@@ -20,20 +20,22 @@ function bridgesIn(kernel: WebAssembly.Module): Promise<WebAssembly.Module[]> {
   alone.set(ALONE, new DataView(section).getUint16(0, true))
   return Promise.all([alone, shared].map((bytes) => WebAssembly.compile(bytes)))
 }
-const compileFile = async (bytesOf: BytesOf, file: string): Promise<WebAssembly.Module> =>
-  WebAssembly.compile(await bytesOf(file))
-export async function compileCore(bytesOf: BytesOf): Promise<Compiled> {
-  const kernel = await compileFile(bytesOf, CORE_FILE)
+export const modulesFrom =
+  (bytesOf: BytesOf): ModuleOf =>
+  async (file) =>
+    WebAssembly.compile(await bytesOf(file))
+export async function compileCore(moduleOf: ModuleOf): Promise<Compiled> {
+  const kernel = await moduleOf(CORE_FILE)
   const [bridge, sharedBridge] = await bridgesIn(kernel)
   return { kernel, bridge: bridge!, sharedBridge: sharedBridge! }
 }
 export async function loadModules(
-  bytesOf: BytesOf,
+  moduleOf: ModuleOf,
   at: KernelLayout,
   areas: Areas,
 ): Promise<CoreModules> {
-  return { ...(await compileCore(bytesOf)), ...newTables(at, areas) }
+  return { ...(await compileCore(moduleOf)), ...newTables(at, areas) }
 }
 /** The small module for the calls of programs behind lanes. No start loads it: a page needs it with its first such program. */
-export const compileForLanes = (bytesOf: BytesOf): Promise<WebAssembly.Module> =>
-  compileFile(bytesOf, LANES_FILE)
+export const compileForLanes = (moduleOf: ModuleOf): Promise<WebAssembly.Module> =>
+  moduleOf(LANES_FILE)
