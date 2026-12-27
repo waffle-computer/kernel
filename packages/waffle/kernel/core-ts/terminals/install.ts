@@ -29,7 +29,11 @@ export const terminalsOf = (kernel: Kernel): Terminals => addedTo(kernel).termin
 export const auditAdded = (kernel: Kernel): string[] => terminalsOf(kernel).audit().concat(addedTo(kernel).epolls.audit(), addedTo(kernel).locks.audit(), addedTo(kernel).fifos.audit(), addedTo(kernel).watches?.audit() ?? [])
 
 /** From here on, changes that this Worker or page makes to files are told to those who watch. */
-export const watchesFor = (kernel: Kernel, files: Files): FileWatches => (addedTo(kernel).watches ??= watchesOn(kernel, files))
+export function watchesFor(kernel: Kernel, files: Files): FileWatches {
+  // A file call can see a terminal note before the page has made its own process.
+  if (kernel.pageCore) files.lock.onDropped = kernel.mutex.onDropped
+  return (addedTo(kernel).watches ??= watchesOn(kernel, files))
+}
 
 modules.kernel.push((kernel) => {
   const sockets = new Sockets(kernel)
