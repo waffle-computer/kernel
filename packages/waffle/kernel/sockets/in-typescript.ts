@@ -19,7 +19,14 @@ import {
   SocketType,
 } from "../core.ts"
 import { addedTo } from "../core-install.ts"
-import { type Arrived, type Here, MOST_NEWS, type PageSockets, type Server } from "./tables.ts"
+import {
+  type Arrived,
+  type Here,
+  MOST_NEWS,
+  PAGE_DATAGRAM_BYTES,
+  type PageSockets,
+  type Server,
+} from "./tables.ts"
 
 /** The user that Linux names when it doesn't know one. */
 const NOBODY = 65_534
@@ -119,16 +126,17 @@ export class SocketsInTypeScript implements PageSockets {
   }
   receive(fd: number, most: number): Arrived | number {
     const { kernel, sockets, slot } = this
-    const into = this.buffer.subarray(0, most)
+    const into = this.buffer.subarray(0, Math.min(most, PAGE_DATAGRAM_BYTES))
     const from = newReceived()
     const count = sockets.receive(slot, this.file(fd), false, into, false, from)
     if (count < 0) return count
     const { domain, port, pid, length } = from
     const whose = kernel.find(pid)
     const gateway = whose === NONE ? 0 : kernel.proc(whose, P.Gateway)
-    return { domain, port, bytes: into.slice(0, count), isWhole: length === count, gateway }
+    return { domain, port, bytes: into.slice(0, count), length, gateway }
   }
   send(fd: number, from: Uint8Array, to: Here): number {
+    if (from.length > PAGE_DATAGRAM_BYTES) return -NetErrno.MSGSIZE
     return this.sockets.send(this.slot, this.file(fd), from, { ...newAddress(), ...to })
   }
   isSending(port: number): boolean {

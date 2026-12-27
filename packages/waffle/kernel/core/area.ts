@@ -14,7 +14,7 @@ const OUT = 0
 const CHILD_TIME = OUT + 16
 const FENCE = 56
 /** Bytes on their way between a program and the tables, in the place of the paths: no call has both. */
-const STAGE_BYTES = 8192
+export const STAGE_BYTES = 8192
 /** The path of a call, and what a link on the way says. */
 const PATHS = ALIGNED
 const KEPT_AT = PATHS + 2 * PATH_ROOM

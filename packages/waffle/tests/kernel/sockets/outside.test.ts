@@ -27,7 +27,7 @@ import { EventsInRust } from "../../../kernel/core/events-in-rust.ts"
 import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
 import { listeningIn } from "../../../kernel/sockets/listening.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
-import type { Server } from "../../../kernel/sockets/tables.ts"
+import { PAGE_DATAGRAM_BYTES, type Server } from "../../../kernel/sockets/tables.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { Client, everywhere, here, type Line, newPage } from "./clients.ts"
 import { chooseForFile } from "../scene.ts"
@@ -419,6 +419,36 @@ test("whoever found no room asks again when it came before the wait began", asyn
   expect(program.take()).toBe(1)
   await outside.stop()
 })
+test("page datagrams preserve their length and reject oversized sends", async () => {
+  const { page, beside, core } = newPage(at)
+  const outside = await Outside.start(page, { core })
+  const client = new Client(beside)
+  const line = client.open(Domain.INET4, SocketType.DGRAM)
+  try {
+    const socket = await outside.datagrams(PORT)
+    const full = pattern(PAGE_DATAGRAM_BYTES)
+    const extra = pattern(PAGE_DATAGRAM_BYTES + 1)
+    expect(line.sendTo(full, here(PORT))).toBe(full.length)
+    const exact = await outside.receive(socket, extra.length)
+    expect(exact.bytes).toEqual(full)
+    expect([exact.length, exact.isWhole]).toEqual([full.length, true])
+    await outside.send(socket, full, exact)
+    expect(line.read(full.length)).toEqual(full)
+
+    expect(line.sendTo(extra, here(PORT))).toBe(extra.length)
+    const cut = await outside.receive(socket, extra.length)
+    expect(cut.bytes).toEqual(full)
+    expect([cut.length, cut.isWhole]).toEqual([extra.length, false])
+    await expect(outside.send(socket, extra, cut)).rejects.toMatchObject({
+      errno: NetErrno.MSGSIZE,
+    })
+    expect(line.receiveFrom()).toBe(-Errno.AGAIN)
+  } finally {
+    client.end()
+    await outside.stop()
+  }
+})
+
 /** Bytes that are different at each place of a step. */
 const pattern = (bytes: number): Uint8Array<ArrayBuffer> =>
   Uint8Array.from({ length: bytes }, (_, index) => (index * 7 + (index >> 8)) & 0xff)

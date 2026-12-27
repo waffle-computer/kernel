@@ -23,12 +23,13 @@ import {
   type Arrived,
   type Here,
   MOST_NEWS,
+  PAGE_DATAGRAM_BYTES,
   type PageSockets,
   type Server,
 } from "../sockets/tables.ts"
 import { EventsInRust } from "./events-in-rust.ts"
 import type { SocketLook } from "./host-calls.ts"
-import { BYTES_AT_ONCE, type PageCalls, type PageCore } from "./page.ts"
+import type { PageCalls, PageCore } from "./page.ts"
 import { PipesInRust } from "./pipes-in-rust.ts"
 import { Step } from "./shared-numbers.ts"
 
@@ -125,28 +126,29 @@ export class SocketsInRust implements PageSockets {
     const look = this.look(fd)
     if (typeof look === "number") return look
     const { bytes, view, answer, data } = this.core
-    const room = Math.min(most, BYTES_AT_ONCE)
+    const room = Math.min(most, PAGE_DATAGRAM_BYTES)
     // No program may know who has sent one, so that is a call of its own. Nobody else takes a datagram away here, so what comes is the
     // one that the look was about. If there was none, one may have come since.
     const isKnown = look.pid !== 0
-    const flags = isKnown ? Message.DONTWAIT : Message.DONTWAIT | Message.PEEK
-    const [from, length] = [answer + ADDRESS, answer + LENGTH]
-    const count = this.ask((net) => {
-      view.setUint32(length, INET6_BYTES, true)
-      return net.recvfrom(fd, data, room, flags, from, length, answer, answer + FLAGS)
+    // MSG_TRUNC asks for the full length, including any bytes that did not fit.
+    const flags = Message.DONTWAIT | Message.TRUNC | (isKnown ? 0 : Message.PEEK)
+    const [from, addressBytes] = [answer + ADDRESS, answer + LENGTH]
+    const length = this.ask((net) => {
+      view.setUint32(addressBytes, INET6_BYTES, true)
+      return net.recvfrom(fd, data, room, flags, from, addressBytes, answer, answer + FLAGS)
     })
-    if (count < 0) return count
+    if (length < 0) return length
     if (!isKnown) return this.receive(fd, most)
     return {
       domain: bytes[from]!,
       port: view.getUint16(from + 1),
-      bytes: bytes.slice(data, data + count),
-      isWhole: (view.getUint32(answer + FLAGS, true) & Message.TRUNC) === 0,
+      bytes: bytes.slice(data, data + Math.min(length, room)),
+      length,
       gateway: look.gateway,
     }
   }
   send(fd: number, from: Uint8Array, to: Here): number {
-    if (from.length > BYTES_AT_ONCE) return -NetErrno.MSGSIZE
+    if (from.length > PAGE_DATAGRAM_BYTES) return -NetErrno.MSGSIZE
     const { bytes, data, path } = this.core
     const address = hereAt(to)
     return this.ask((net, answer) => {
