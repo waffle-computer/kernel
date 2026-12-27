@@ -52,7 +52,7 @@ export enum Head {
   DISK_GONE = 42,
   /** The longest the disk Worker has held the lock, in microseconds. */
   LOCK_MAX_US = 43,
-  /** 1 once a flush has failed, or the disk Worker is gone: nothing will be saved any more. */
+  /** Not 0 once a flush has failed, or the disk Worker is gone: nothing will be saved any more. See `Failed` in `store/disk/`. */
   FAILED = 44,
   /** The longest flush, in microseconds. */
   FLUSH_MAX_US = 45,

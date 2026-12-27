@@ -4,3 +4,13 @@ export enum Flag {
   DOWN = 0,
   UP = 1,
 }
+/** What `FAILED` says. The kernel only asks whether it is 0. */
+export enum Failed {
+  NO = 0,
+  YES = 1,
+  /**
+   * A flush has failed when everything that programs had changed was in a commit, but for what was still on their lists. Nobody can say
+   * whether the disk has that commit. Whoever opens the volume next sees it.
+   */
+  IN_DOUBT = 2,
+}

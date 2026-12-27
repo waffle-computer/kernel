@@ -77,9 +77,9 @@ function countFiles(w: Int32Array, at: Layout, out: Room): void {
   out.freeFiles = Math.max(0, Math.min(leftOf(Head.MEMORY_INODES), leftOf(Head.MEMORY_SLOTS)))
 }
 
-/** Nothing will be saved any more. As today, that is final: nobody can say what reached the disk. */
+/** Nothing will be saved any more. As today, that is final: nobody can say what reached the disk. What `FAILED` says already stays. */
 export function failForGood(w: Int32Array): void {
-  Atomics.store(w, Head.FAILED, 1)
+  Atomics.compareExchange(w, Head.FAILED, 0, 1)
   Atomics.store(w, Head.SYNC_ERRNO, Errno.IO)
   Atomics.store(w, Head.FULL, Errno.IO)
 }

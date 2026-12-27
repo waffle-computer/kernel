@@ -25,7 +25,7 @@ import { Answers } from "./answers.ts"
 import { HandleLost, isMissing } from "./disk-file.ts"
 import { DiskLoads } from "./disk-loads.ts"
 import { APART } from "./flushes.ts"
-import { Flag } from "./head-values.ts"
+import { Failed, Flag } from "./head-values.ts"
 import type { Held } from "./held.ts"
 import { type BlockChanges, type Index, isAbout } from "./index.ts"
 import { type Kept, type Loss, writeLoss } from "./loss.ts"
@@ -354,12 +354,9 @@ export class SharedDisk {
   private tellClean(): void {
     this.answers.tellClean(this.isAllWritten)
   }
-  /**
-   * Nothing that programs have changed waits for its commit, but for what is still on their lists. After a flush that has failed
-   * nobody can say that.
-   */
+  /** Nothing that programs have changed waits for its commit, but for what is still on their lists. */
   private get isAllWritten(): boolean {
-    return this.w[Head.FAILED] === 0 && this.isProven && this.unlogged.length === 0
+    return this.isProven && this.unlogged.length === 0
   }
 
   /** Run something that writes. Afterwards every sync gets the answer that fits how it went. */
@@ -789,6 +786,7 @@ export class SharedDisk {
       this.space.file.flush()
     } catch (error) {
       if (error instanceof HandleLost) throw error
+      if (this.unlogged.length === 0) Atomics.store(this.w, Head.FAILED, Failed.IN_DOUBT)
       failForGood(this.w)
       console.error("flush failed", error)
       return false

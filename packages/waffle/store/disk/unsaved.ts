@@ -1,7 +1,7 @@
 /** Whether anything would be lost if a store's memory went now. */
 import { END, FIRST_VOLUME, Head, InodeField, type Layout } from "../../kernel/core.ts"
 import { settledNsAt } from "../time.ts"
-import { Flag, NO_ERROR } from "./head-values.ts"
+import { Failed, Flag, NO_ERROR } from "./head-values.ts"
 import { onlyBelow } from "./only-below.ts"
 
 /** In `InodeField.DIRTY`: the list of changed inodes doesn't have this one. */
@@ -29,10 +29,14 @@ export function hasUnsaved({ w, at }: StoreWords): boolean {
     if (left === 0 || w[inode + InodeField.NLINK] !== 0) return true
     ino = Atomics.load(w, inode + InodeField.DIRTY)
   }
-  // Last, because a save says that it goes on before it empties the list. One that has failed goes on saying so, also when the mount is
-  // over.
-  return Atomics.load(w, Head.COMMITTING) !== Flag.DOWN
+  // Last, because a save says that it goes on before it empties the list. One that was refused still says so when the mount is over.
+  return isOnItsWay(w) || isCommitInDoubt(w)
 }
+/** A save goes on, or the disk has refused it. */
+const isOnItsWay = (w: Int32Array): boolean => Atomics.load(w, Head.COMMITTING) !== Flag.DOWN
+/** Asked after `isOnItsWay`: a save whose flush fails says this before it says that it is over. */
+const isCommitInDoubt = (w: Int32Array): boolean =>
+  Atomics.load(w, Head.FAILED) === (Failed.IN_DOUBT as number)
 
 /** Nothing is unsaved, and the disk has refused nothing. A name that the last save could not write is in no list any more. */
 export const isAllKept = (store: StoreWords): boolean =>
@@ -43,7 +47,7 @@ export interface LastChange {
   readonly time: bigint
   /** A save that goes on, or that the disk has refused, may have it or not. */
   readonly isUnsaved: boolean
-  /** A save had taken it, and then a flush failed for good. Whoever opens the volume next sees whether the disk has it. */
+  /** A commit has it, but a flush has failed for good. Whoever opens the volume next sees whether the disk has that commit. */
   readonly mayBeThere: boolean
 }
 /**
@@ -71,7 +75,7 @@ export function lastChange(store: StoreWords, emptied: string): LastChange {
   }
   return {
     time,
-    isUnsaved: isDirty || Atomics.load(w, Head.COMMITTING) !== Flag.DOWN,
-    mayBeThere: !isDirty && Atomics.load(w, Head.FAILED) !== Flag.DOWN,
+    isUnsaved: isDirty || isOnItsWay(w) || isCommitInDoubt(w),
+    mayBeThere: !isDirty && isCommitInDoubt(w),
   }
 }

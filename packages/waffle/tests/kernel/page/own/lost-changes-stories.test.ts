@@ -14,6 +14,8 @@ const STEPS = 150
 const TICKS = [0, 1, 40, 5000, DAY_MS, -DAY_MS, -3] as const
 /** A save needs no more flushes than this. */
 const FLUSHES = 3
+/** For `Open.awaySince`: nobody comes back to a page whose disk has failed. */
+const NEVER = -1
 afterEach(() => void setSystemTime())
 
 function randomFrom(seed: number): (end: number) => number {
@@ -87,7 +89,7 @@ class Story {
     if (what < 7) return this.giveAway(holder)
     if (what < 8) return this.leaveAndReturn(holder)
     if (what < 9) return this.close(holder)
-    if (what < 10) return this.failAndClose(holder)
+    if (what < 10) return this.fail(holder)
     return this.crash(holder)
   }
   /** A hidden page is closed, or somebody looks at it again. */
@@ -157,11 +159,12 @@ class Story {
     if (open.isUnsaved) this.losses.push(at)
     await this.end(open)
   }
-  /** One of the last save's flushes fails for good. Whether the disk has that save shows only when somebody opens the volume. */
-  private async failAndClose(open: Open): Promise<void> {
+  /** One of a save's flushes fails for good, and the page is closed. Whether the disk has that save shows when somebody opens the volume. */
+  private async fail(open: Open): Promise<void> {
     const { page } = open
     const last = `/${this.changes}`
     this.change(open)
+    this.prepare(page)
     this.file.failSoon(Object.values(Unflushed)[this.random(2)]!, this.random(FLUSHES))
     const isSaved = page.trySave()
     this.file.works()
@@ -171,10 +174,28 @@ class Story {
       page.remove(last)
       open.isUnsaved = true
     }
-    if (this.random(2) === 0) page.giveAway()
     this.saves++
+    // Once somebody else has saved something, nobody can tell any more whether a commit was there. So only a page whose last change is
+    // in none can wait for that.
+    if (page.hasUncommitted && this.random(2) === 0) {
+      this.giveAway(open)
+      open.awaySince = NEVER
+      return
+    }
+    if (this.random(2) === 0) page.giveAway()
     this.holder = undefined
     await this.close(open)
+  }
+  /** What has changed may be on no list any more when the flush fails, and in no commit yet. */
+  private prepare(page: Page): void {
+    const how = this.random(4)
+    if (how === 0) page.writeAhead()
+    if (how === 1) {
+      this.file.isDiskFull = true
+      page.trySave()
+      this.file.isDiskFull = false
+    }
+    if (this.random(2) === 0) expect(page.isStillMine()).toBe(true)
   }
   /** No note says what this one had. Those that it has read must not get lost. */
   private crash(open: Open): Promise<void> {

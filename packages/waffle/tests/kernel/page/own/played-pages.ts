@@ -12,7 +12,7 @@ import {
 } from "../../../../kernel/page/own/lost-changes.ts"
 import { letGo, setFileState, takeBack } from "../../../../store/disk/disk-hold.ts"
 import { lifeLock } from "../../../../store/disk/disk-watch.ts"
-import { FileState, newStat, OpenFlag, PAGE, ROOT_INO } from "../../core.ts"
+import { FileState, isDirty, newStat, OpenFlag, PAGE, ROOT_INO } from "../../core.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { mounted, type Sizes } from "../../../store/mounted.ts"
 import { put } from "../../../store/one-value.ts"
@@ -157,6 +157,14 @@ export class Page {
   /** False when the disk fails in it. */
   trySave(): boolean {
     return this.tab.store.sync() === 0
+  }
+  /** Its disk Worker writes what has changed. No commit names that yet, unless it is the first that this page writes. */
+  writeAhead(): void {
+    this.tab.disk.putDown()
+  }
+  /** Something has changed that is in no commit. */
+  get hasUncommitted(): boolean {
+    return isDirty(this.w) || this.tab.disk.isGathering
   }
   /** Others can have the volume now. */
   giveAway(state = FileState.CLOSED): void {

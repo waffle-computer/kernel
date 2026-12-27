@@ -20,12 +20,12 @@ function put(store: Programs, path: string): number {
 }
 /** All of it is saved: `/kept`, and a file that is still open and was deleted. */
 function saved(file = new MemoryFile()) {
-  const { store } = mounted(file, SIZES)
+  const { store, disk } = mounted(file, SIZES)
   store.close(put(store, "/kept"))
   const nameless = put(store, "/gone")
   expect(store.unlink("/gone")).toBe(0)
   expect(store.sync()).toBe(0)
-  return { store, nameless, file }
+  return { store, disk, nameless, file }
 }
 type Later = (store: Programs, nameless: number) => unknown
 
@@ -87,6 +87,20 @@ test("what a failed flush was for counts as unsaved, though it is in no list any
   // Nobody saves this any more.
   expect(store.unlink("/kept")).toBe(0)
   expect(look()).toEqual({ hasUnsaved: true, isUnsaved: true, mayBeThere: false })
+})
+test("what is in no commit yet when a flush fails can't be there", () => {
+  const file = new FailingFile()
+  const { store, disk } = saved(file)
+  const { w, at } = store
+  expect(store.chmod("/kept", 0o600)).toBe(0)
+  disk.putDown()
+  // Somebody has had the volume meanwhile, so a flush comes before the next commit.
+  expect(disk.isStillMine()).toBe(true)
+  file.failSoon(Unflushed.THERE)
+  expect(store.sync()).toBeLessThan(0)
+  expect(isDirty(w)).toBe(false)
+  const { isUnsaved, mayBeThere } = lastChange({ w, at }, "tmp")
+  expect([isUnsaved, mayBeThere]).toEqual([true, false])
 })
 test("a list that is being changed just now holds nobody up, and counts as unsaved", () => {
   const { store, nameless } = saved()

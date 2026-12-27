@@ -40,7 +40,7 @@ interface Note {
   readonly last: string
   /**
    * The page had given its file away before it saved this, so the volume can't have it. Somebody else may have written to the volume
-   * meanwhile. It doesn't count when the last save has failed in its flush: then the volume may have it.
+   * meanwhile. It doesn't count when a commit has it whose flush has failed: then the volume may have it.
    */
   readonly isGivenUp: boolean
   /** All that was changed until then is on the disk, in ms since 1970. What came later may be. */

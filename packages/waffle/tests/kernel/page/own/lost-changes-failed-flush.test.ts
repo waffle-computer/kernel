@@ -6,7 +6,7 @@ import { afterAll, afterEach, expect, setSystemTime, test } from "bun:test"
 import { ChangesLost } from "../../../../kernel/page/disk-errors.ts"
 import { setFileState, takeBack } from "../../../../store/disk/disk-hold.ts"
 import { FailingFile, Unflushed } from "../../../store/failing-file.ts"
-import { FileState } from "../../core.ts"
+import { FileState, isDirty } from "../../core.ts"
 import { chooseForFile } from "../../scene.ts"
 import { mountedDisk } from "../disk/quiet-worker.ts"
 import { NAME, type Page, Site } from "./played-pages.ts"
@@ -77,6 +77,39 @@ test.each(CASES)(
     close(page)
     const told = await toldAfter(site, file, page)
     expect(told).toEqual([kept === Unflushed.THERE ? [] : [lossSince(0)], []])
+  },
+)
+/** The change is on no list any more, and in no commit yet. */
+const UNCOMMITTED = [
+  { how: "was only written ahead", prepare: (page: Page): void => page.writeAhead() },
+  {
+    how: "was refused by a full disk",
+    prepare(page: Page, file: FailingFile): void {
+      file.isDiskFull = true
+      expect(page.trySave()).toBe(false)
+      file.isDiskFull = false
+    },
+  },
+]
+test.each(UNCOMMITTED)(
+  "a change that $how before a flush failed is told, also when another page has saved something meanwhile",
+  async ({ prepare }) => {
+    const { site, file, page } = await opened()
+    setSystemTime(CHANGED_AT)
+    page.change("/last")
+    prepare(page, file)
+    expect([isDirty(page.w), page.hasUncommitted]).toEqual([false, true])
+    page.giveAway()
+    page.takeBack()
+    expect(page.isStillMine()).toBe(true)
+    // The first flush after that comes before any commit.
+    failToSave(page, file, Unflushed.THERE)
+    page.giveAway()
+    setSystemTime(LATER_AT)
+    const between = await site.open({ file })
+    await between.close()
+    expect(between.told).toEqual([])
+    expect(await toldAfter(site, file, page)).toEqual([[expect.any(ChangesLost)], []])
   },
 )
 test.each(CASES)(
