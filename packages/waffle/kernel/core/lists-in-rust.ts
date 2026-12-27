@@ -42,9 +42,12 @@ export class ListsInRust {
     let from = 0
     const step = (): number => {
       over?.throwIfAborted()
+      // Before the list, because the note of what that needs is gone with the next call.
+      const { self } = core
+      if (self < 0) return self
       const { answer, at } = makePart(core.needed, part, from)
       from = at
-      return answer === Answer.NEEDS ? core.askDisk() : answer
+      return answer === Answer.NEEDS ? core.askFor(self) : answer
     }
     const errno = await files.patient(step)
     return errno < 0 ? { path: part.orders.get(from)!.path, errno } : undefined

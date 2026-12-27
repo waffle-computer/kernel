@@ -468,15 +468,16 @@ export class PageCore {
     if (!this.ready) throw this.missing()
     return -Errno.AGAIN
   }
-  /**
-   * Asks the disk Worker for what the last call has needed. `BLOCK` until that is there, and then the page makes the call again. Otherwise
-   * why it can't be. It is only right directly after that call.
-   */
-  askDisk(): number {
-    const process = this.ownProcess()
-    return process === undefined ? -Errno.AGAIN : this.askFor(process)
+  /** The page's own process, for calls that name one. Otherwise as `sure`: it throws, or it is below 0 for a moment. */
+  get self(): number {
+    const process = this.current() && this.ownProcess()
+    return process ?? this.sure(undefined)
   }
-  private askFor(process: number): number {
+  /**
+   * Asks the disk Worker for what the last call has needed, directly after that. `BLOCK` until it is there, and then the page makes the
+   * call again. Otherwise why it can't be.
+   */
+  askFor(process: number): number {
     return this.asDisk(process, this.instance!.core.askOnce(process))
   }
   private asDisk(process: number, answer: number): number {
