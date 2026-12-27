@@ -4,7 +4,8 @@
  *   LAB_CORE_MODULES=/tmp/core bun tests/kernel/compare/write-answers.ts [--side-by-side N] [WORDS...]
  *
  * Only cases with one of the words in their name. An answer is not written when the two cores differ, or when this computer's Linux
- * does something else and the case doesn't say why.
+ * does something else and the case doesn't say why. When the world with which all cases begin is another one, only a run without
+ * words writes that.
  */
 // First, because it takes the place of the clock that the store keeps.
 import "../hosts/clocks.ts"
@@ -15,32 +16,21 @@ import { makeRunFolder } from "../runner/folder.ts"
 import { MANY_MEMORIES } from "../runner/suite.ts"
 import {
   answersFile,
-  type Answers,
   BEGINNING,
   DIGESTS_FILE,
   formatAnswers,
   formatDigests,
-  notAsWritten,
   readAnswers,
   readDigests,
-  type Written,
 } from "./answers.ts"
 import { CASES, GROUPS } from "./cases.ts"
-import { linesOfBeginnings, linesOfWays, notAsDigested } from "./digests.ts"
 import { aboutLinux } from "./linux/about.ts"
 import { type OnLinux, runOnLinux } from "./linux/check.ts"
 import { buildCaller, callerIn } from "./linux/sandbox.ts"
-import type { Told } from "./written.ts"
+import { inOneWorld, type News, renew, type Tried } from "./renew.ts"
 
 const SHARE = "--share"
 const SIDE_BY_SIDE = "--side-by-side"
-
-interface Tried extends Written {
-  readonly name: string
-  readonly ways: Told["ways"]
-  readonly beginnings: Told["beginnings"]
-  readonly bad: readonly string[]
-}
 
 const matching = (words: readonly string[]): string[] =>
   Array.from(CASES.keys()).filter(
@@ -100,52 +90,41 @@ async function inShares(count: number, words: readonly string[]): Promise<Tried[
     await folder.remove()
   }
 }
-const report = (name: string, lines: readonly string[]): void =>
-  console.log(`${name}:\n  ${lines.join("\n  ")}`)
-/** The names of the cases that show the same as before and do something else are for whoever reads the diff. */
-async function writeDigests(right: readonly Tried[], told: ReadonlySet<string>): Promise<void> {
-  const before = await readDigests()
-  const others = right.flatMap(({ name, ways }) => {
-    const unlike = notAsDigested(before.get(name), ways)
-    return unlike.length === 0 ? [] : [{ name, unlike }]
-  })
-  const now = new Map(Array.from(before).filter(([name]) => CASES.has(name) || name === BEGINNING))
-  const [first] = right
-  if (first) now.set(BEGINNING, linesOfBeginnings(first.beginnings))
-  for (const { name, ways } of right) now.set(name, linesOfWays(ways))
-  await Bun.write(DIGESTS_FILE, formatDigests(now))
-  const silent = others.filter(({ name }) => !told.has(name))
-  console.log(`${others.length} have other digests, and ${silent.length} of them the same lines:`)
-  for (const { name, unlike } of silent) report(name, unlike.slice(0, MOST_LINES))
-}
-/** Of one case. */
+/** Of one case that shows the same as before. */
 const MOST_LINES = 12
+function shortened({ name, lines }: News): News {
+  const more = lines.length - MOST_LINES
+  return more <= 0
+    ? { name, lines }
+    : { name, lines: lines.slice(0, MOST_LINES).concat(`and ${more} lines more`) }
+}
+function report(news: readonly News[]): void {
+  for (const { name, lines } of news) console.log(`${name}:\n  ${lines.join("\n  ")}`)
+}
 async function writeAll(args: readonly string[]): Promise<void> {
   const isMany = args[0] === SIDE_BY_SIDE
   const [count, words] = isMany ? [Number(args[1]), args.slice(2)] : [1, args]
-  const tried = await inShares(count, words)
-  const before = await readAnswers()
-  const right = tried.filter(({ bad }) => bad.length === 0)
-  const changed = right.flatMap(({ name, lines, linux }) => {
-    const was = before.get(name)
-    const all = lines.concat(linux)
-    const others = was ? notAsWritten(was.lines.concat(was.linux), all) : all
-    return others.length === 0 ? [] : [{ name, others }]
-  })
-  for (const { name, others } of changed) report(name, others)
-  const answers: Answers = new Map(
-    Array.from(before)
-      .filter(([name]) => CASES.has(name))
-      .concat(right.map(({ name, lines, linux }) => [name, { lines, linux }])),
-  )
+  const tried = inOneWorld(await inShares(count, words))
+  const before = { answers: await readAnswers(), digests: await readDigests() }
+  const { files, world, shown, silent, gone } = renew(before, tried, words.length === 0)
+  if (world.length > 0) report([{ name: BEGINNING, lines: world }])
+  if (!files) {
+    console.log("Nothing is written. Every case begins with that, so only a run without words may.")
+    process.exitCode = 1
+    return
+  }
   for (const group of Object.keys(GROUPS))
-    await Bun.write(answersFile(group), formatAnswers(group, answers))
-  console.log(`${changed.length} of ${right.length} answers are new or have changed.`)
-  await writeDigests(right, new Set(changed.map(({ name }) => name)))
+    await Bun.write(answersFile(group), formatAnswers(group, files.answers))
+  await Bun.write(DIGESTS_FILE, formatDigests(files.digests))
+  report(shown)
   const wrong = tried.filter(({ bad }) => bad.length > 0)
+  console.log(`${shown.length} of ${tried.length - wrong.length} answers are new or have changed.`)
+  console.log(`${silent.length} more show the same lines and have other digests:`)
+  report(silent.map(shortened))
+  if (gone.length > 0) report([{ name: "no case has these names any more", lines: gone }])
   if (wrong.length === 0) return
   console.log(`${wrong.length} are wrong and stay as they were:`)
-  for (const { name, bad } of wrong) report(name, bad)
+  report(wrong.map(({ name, bad }) => ({ name, lines: bad })))
   process.exitCode = 1
 }
 

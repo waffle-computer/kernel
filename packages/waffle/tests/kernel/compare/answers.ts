@@ -73,7 +73,7 @@ const ABOUT_DIGESTS =
 export async function readDigests(): Promise<Digests> {
   const file = Bun.file(DIGESTS_FILE)
   const all = parseAnswers((await file.exists()) ? await file.text() : "")
-  return new Map(Array.from(all, ([name, { lines }]) => [name, lines]))
+  return new Map(Array.from(all, ([name, { lines, linux }]) => [name, lines.concat(linux)]))
 }
 export const formatDigests = (digests: Digests): string =>
   textOf(ABOUT_DIGESTS, [BEGINNING].concat(Array.from(CASES.keys())), digests)
@@ -88,6 +88,6 @@ export function notAsWritten(
     lines.filter((line) => !written.includes(line)).map((line) => `now:     ${line}`),
   ]
   if (gone.length + more.length === 0 && written.join() !== lines.join())
-    return ["the lines have another order"]
+    return ["the lines have another order, or one is there twice"]
   return gone.concat(more)
 }

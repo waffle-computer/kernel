@@ -210,6 +210,9 @@ async function whole(scene: Scene): Promise<Whole> {
   }
   const calls = await callsIn(side.program, call, first.files, hears)
   const seen = side.seen()
+  const bad = notItself.concat(side.broken())
+  // Nobody can tell what is in tables that break a rule.
+  if (bad.length > 0) return { lines: calls, bad, before, after: before, unlike: [] }
   const after = statesOf(seen, side, made)
   const unlike = unlikeIn(before.now, after.now)
   const woken = scene.woken(seen.woken)
@@ -222,7 +225,7 @@ async function whole(scene: Scene): Promise<Whole> {
   if (seen.hasChanged !== isListed)
     lines.push(`${isListed ? "does not tell" : "tells"} the disk that something has changed`)
   if (lines.length === 0) lines.push(isChanged(unlike) ? UNTOLD : NOTHING)
-  return { lines, bad: notItself.concat(side.broken()), before, after, unlike }
+  return { lines, bad, before, after, unlike }
 }
 /** Said too, or nobody could tell it from an answer that got lost. */
 const NOTHING = "changes nothing"
@@ -315,7 +318,11 @@ interface ToldOnce {
 }
 async function runWay(version: Version, tried: Case, way: Way): Promise<ToldOnce> {
   const began = beginsWith(version, way)
-  const all = await whole(new Scene(version, tried, way))
+  const scene = new Scene(version, tried, way)
+  // First, because the call or whoever looks after it may take away what is wrong.
+  const unfit = scene.side.broken().map((text) => `the preparation: ${text}`)
+  if (unfit.length > 0) return { lines: [], between: [], moments: [], bad: unfit, text: "" }
+  const all = await whole(scene)
   const { lines, bad, before, unlike } = all
   if (bad.length > 0) return { lines, between: [], moments: [], bad, text: "" }
   const later = await stopped(new Scene(version, tried, way), tried, all)
@@ -379,7 +386,11 @@ export async function tell(tried: Case, version: Version): Promise<Told> {
   const more = others.flatMap((lines, i) => instead(ways[i + 1]!.name, first!, lines))
   return {
     lines: first!.concat(more),
-    ways: found.map(({ moments }, i) => ({ way: ways[i]!.name, moments })),
+    ways: found.map(({ moments }, i) => ({
+      way: ways[i]!.name,
+      moments,
+      isInPieces: tried.isInPieces ?? false,
+    })),
     beginnings: WAYS.map((way) => beginsWith(version, way).moment),
     bad: [],
     text: found.map(({ text }, i) => `${i === 0 ? "" : ways[i]!.name} ${text}`.trim()).join(", "),

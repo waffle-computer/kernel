@@ -1,5 +1,13 @@
 /** Calls that ask what a file is, or change its mode, its times or its size, and those that list and seek. */
-import { FdFlag, Open, SetTime, Whence } from "../../../kernel/abi/wire.ts"
+import {
+  FdFlag,
+  FT_DIR,
+  FT_FILE,
+  FT_SYMLINK,
+  Open,
+  SetTime,
+  Whence,
+} from "../../../kernel/abi/wire.ts"
 import { FOLLOW, Head, InodeField, ON_DISK, PAGE, STAT_BYTES, STEP_PAGES } from "../core.ts"
 import { telling } from "../core/eventful.ts"
 import { keepInMemory, LONG } from "../world.ts"
@@ -25,6 +33,7 @@ import {
   thread,
   unlink,
 } from "./case.ts"
+import { entriesOf, type Listed } from "./look/entries.ts"
 import type { Answer, Program } from "./program.ts"
 
 /** Why Linux answers otherwise. */
@@ -86,15 +95,21 @@ function file(p: Program, bytes: number, how: { fdflags?: number } = {}): void {
   // Of more bytes at once the versions take the pages in another order.
   for (let left = bytes; left > 0; left -= PAGE) p.write(0, Math.min(left, PAGE))
 }
-/** For a list that goes on from a place, in a directory with these entries, as an answer tells them. */
-const goesOnFrom = (entries: readonly string[]): Pick<Case, "unlikeLinux" | "linuxVaries"> => ({
+/** For a list that goes on from a place, in a directory with these entries. */
+const goesOnFrom = (entries: readonly Listed[]): Pick<Case, "unlikeLinux" | "linuxVaries"> => ({
   unlikeLinux: "it goes on from a place, and each file system gives places of its own",
   linuxVaries: { entries },
 })
-const OF_OPEN = [". = /open (3)", ".. = / (3)", `${LONG} (4)`, "a (4)", "d (3)", "e (3)"].concat(
-  ["new", "self", "slash"].map((link) => `${link} (7)`),
-)
-const OF_HOME = [". = /home/u (3)", ".. = /home (3)", "file (4)", "group (4)", "pub (3)", "ro (4)"]
+const OF_OPEN = entriesOf("/open", {
+  a: FT_FILE,
+  d: FT_DIR,
+  e: FT_DIR,
+  new: FT_SYMLINK,
+  self: FT_SYMLINK,
+  slash: FT_SYMLINK,
+  [LONG]: FT_FILE,
+})
+const OF_HOME = entriesOf("/home/u", { file: FT_FILE, group: FT_FILE, pub: FT_DIR, ro: FT_FILE })
 /** Of an entry in a list, without its name. */
 const ENTRY = 24
 /** An empty directory gets directories whose names have so many bytes, each of them another one. */
@@ -104,12 +119,12 @@ function nameLengths(p: Program, lengths: readonly number[]): void {
   for (const bytes of lengths) p.call("path_create_directory", CWD, nameOf(bytes))
   open(p, "/open/e", { flags: Open.DIRECTORY })
 }
-/** With so many names that they don't come in one piece. */
+/** So many that they don't come in one piece. */
+const MANY_NAMES = Array.from({ length: 120 }, (_, i) =>
+  i % 3 === 0 ? `${LONG}${LONG}${LONG}${i}` : `name-${i}`,
+)
 function fullDirectory(p: Program): void {
-  for (let i = 0; i < 120; i++) {
-    const name = i % 3 === 0 ? `${LONG}${LONG}${LONG}${i}` : `name-${i}`
-    p.call("path_create_directory", CWD, `/open/e/${name}`)
-  }
+  for (const name of MANY_NAMES) p.call("path_create_directory", CWD, `/open/e/${name}`)
   open(p, "/open/e", { flags: Open.DIRECTORY })
 }
 export const ATTRIBUTE_CASES: Cases = {
@@ -531,7 +546,7 @@ export const ATTRIBUTE_CASES: Cases = {
       for (const bytes of [2, 3]) p.call("path_remove_directory", CWD, nameOf(bytes))
     },
     call: (p) => list(p, 4096, 4),
-    ...goesOnFrom([". = /open/e (3)", ".. = /open (3)", "a (3)", "abcd (3)"]),
+    ...goesOnFrom(entriesOf("/open/e", { a: FT_DIR, abcd: FT_DIR })),
   },
   // A row has room for 28 bytes. Longer ones are in pieces.
   "list names of every length": {
@@ -564,6 +579,11 @@ export const ATTRIBUTE_CASES: Cases = {
   "list a directory with many names into little": {
     prepare: fullDirectory,
     call: (p) => [list(p, 8192), list(p, 8193), list(p, 8000), list(p, 2000, 9)],
+    unlikeLinux:
+      "each file system has the names in an order of its own, and the first ones find room",
+    linuxVaries: {
+      entries: entriesOf("/open/e", Object.fromEntries(MANY_NAMES.map((name) => [name, FT_DIR]))),
+    },
   },
   "list a directory from behind its end": {
     prepare: (p) => open(p, "/home/u"),

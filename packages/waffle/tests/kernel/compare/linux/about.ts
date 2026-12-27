@@ -1,7 +1,8 @@
 /** What a written answer says about real Linux: nothing when Linux does the same, and otherwise what differs, or why nobody can ask. */
 import type { Case } from "../case.ts"
 import type { OnLinux } from "./check.ts"
-import { type Unlike, unlike } from "./in-common.ts"
+import { bytesOfPart, isCutOff, type Listed } from "../look/entries.ts"
+import { partsOf, type Unlike, unlike } from "./in-common.ts"
 
 /** Before the reason why Linux does something else. What differs follows, for both sides. */
 export const ON_LINUX = "otherwise on Linux: "
@@ -24,27 +25,44 @@ function isOfRoom(call: string, most: number): boolean {
   )
 }
 const LISTED = /^fd_readdir → 0, (\d+) bytes: (.*)$/
-/** So many bytes of an entry are before its name. */
-const ENTRY_BYTES = 24
-/** Whether a list may have this answer that goes on from some place: some of the entries, each once, and as many bytes as they need. */
-function isOfPlace(call: string, entries: readonly string[]): boolean {
-  const [, bytes, list] = LISTED.exec(call) ?? []
-  if (list === undefined) return false
-  const listed = list === "" ? [] : list.split(", ")
-  const needed = listed.reduce((all, entry) => all + ENTRY_BYTES + entry.indexOf(" "), 0)
-  const isEachOnce = new Set(listed).size === listed.length
-  return isEachOnce && needed === Number(bytes) && listed.every((entry) => entries.includes(entry))
+interface List {
+  readonly bytes: number
+  readonly isCut: boolean
 }
-/** The same call has to be there on both sides, and either answer has to be one that it may have. */
-const mayDiffer = (
-  sides: Unlike["calls"][number],
-  varies: NonNullable<Case["linuxVaries"]>,
-): boolean =>
-  sides.every(
-    (call) =>
-      call !== undefined &&
-      ("entries" in varies ? isOfPlace(call, varies.entries) : isOfRoom(call, varies.takesOf)),
-  )
+/** A list that goes on from some place or has little room: some of these entries, each once, and as many bytes as they need. */
+function listOf(call: string, entries: readonly Listed[]): List | undefined {
+  const [, bytes, text] = LISTED.exec(call) ?? []
+  if (text === undefined) return undefined
+  const parts = partsOf(text).filter((part) => part !== "")
+  const [whole, starts] = [parts.filter((part) => !isCutOff(part)), parts.filter(isCutOff)]
+  const listed = entries.filter((entry) => whole.includes(entry.text))
+  const others = entries.filter((entry) => !listed.includes(entry))
+  const isRight =
+    // As many as there are, so none is unknown or there twice.
+    listed.length === whole.length &&
+    starts.every((start) => others.some((entry) => entry.start(bytesOfPart(start)) === start))
+  const needed = listed
+    .map((entry) => entry.bytes)
+    .concat(starts.map(bytesOfPart))
+    .reduce((all, some) => all + some, 0)
+  return isRight && needed === Number(bytes)
+    ? { bytes: needed, isCut: starts.length > 0 }
+    : undefined
+}
+/** One that was cut off has taken all the room, so the other one can't be longer. */
+const hasRoomFor = (one: List, other: List): boolean => !one.isCut || other.bytes <= one.bytes
+type Pair = Unlike["calls"][number]
+/** Whether either answer is one that the call may have. */
+function mayDiffer([here, there]: Pair, varies: NonNullable<Case["linuxVaries"]>): boolean {
+  if (here === undefined || there === undefined) return false
+  if ("takesOf" in varies) return [here, there].every((call) => isOfRoom(call, varies.takesOf))
+  const [one, other] = [listOf(here, varies.entries), listOf(there, varies.entries)]
+  if (!one || !other) return false
+  return hasRoomFor(one, other) && hasRoomFor(other, one)
+}
+const nameOf = (call: string | undefined): string | undefined => call?.split(" ")[0]
+/** Linux makes the same calls, whatever they answer. Without that no reason counts. */
+const isSameCall = ([here, there]: Pair): boolean => nameOf(here) === nameOf(there)
 const [HERE, THERE] = ["here:  ", "Linux: "] as const
 /** All that differs, for a reader. */
 function linesOf({ calls, here, onLinux }: Unlike): readonly string[] {
@@ -66,8 +84,11 @@ export function aboutLinux(
   }
   const all = unlike(answer, there.lines)
   if (unlikeLinux === undefined) return { lines: [], bad: linesOf(all) }
+  const strays = all.calls.filter((pair) => !isSameCall(pair))
+  if (strays.length > 0)
+    return { lines: [], bad: linesOf({ calls: strays, here: [], onLinux: [] }) }
   if (linuxVaries) {
-    const calls = all.calls.filter((sides) => !mayDiffer(sides, linuxVaries))
+    const calls = all.calls.filter((pair) => !mayDiffer(pair, linuxVaries))
     return { lines: [ON_LINUX + unlikeLinux], bad: linesOf({ ...all, calls }) }
   }
   const differences = linesOf(all)

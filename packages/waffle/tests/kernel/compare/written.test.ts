@@ -2,21 +2,29 @@
 import { afterAll, describe, expect, test } from "bun:test"
 import {
   BLOCK_BYTES,
+  F,
   G,
+  HandleField,
   Head,
+  InodeField as I,
   LineWord,
   ModuleRows,
   P,
+  PageField,
   T,
   TERMINAL_BASE,
   WORD_BYTES,
 } from "../core.ts"
+import { FT_DIR, FT_FILE } from "../../../kernel/abi/wire.ts"
 import { chooseForFile, testSteps } from "../scene.ts"
 import { answering, stopClock } from "../world.ts"
 import { differences, type Tables } from "../compared-tables.ts"
 import {
+  answersFile,
   BEGINNING,
+  DIGESTS_FILE,
   formatAnswers,
+  formatDigests,
   notAsWritten,
   parseAnswers,
   readAnswers,
@@ -29,11 +37,13 @@ import {
   linesOfWays,
   notAsBegun,
   notAsDigested,
+  type OfWay,
   type State,
   stateLeft,
   stateOf,
   unlikeIn,
 } from "./digests.ts"
+import { entriesOf } from "./look/entries.ts"
 import { Fields } from "./look/fields.ts"
 import { type Program, UNTOUCHED } from "./program.ts"
 import { comparable, type Seen, Side, type Version, WAYS } from "./side.ts"
@@ -80,6 +90,64 @@ describe("the files", () => {
     ])
     expect(parseAnswers(formatAnswers("process", answers))).toEqual(answers)
   })
+  test("have nothing that the command wouldn't write, because nobody would read it", async () => {
+    const answers = await readAnswers()
+    for (const group of Object.keys(GROUPS))
+      expect(await Bun.file(answersFile(group)).text()).toBe(formatAnswers(group, answers))
+    expect(await Bun.file(DIGESTS_FILE).text()).toBe(formatDigests(await readDigests()))
+  })
+})
+const NO_DIGEST = "#00000000"
+/** Digests that nobody should take for the right ones, although each of these has all of those too, or most. */
+const SPOILED: Readonly<Record<string, (lines: readonly string[]) => readonly string[]>> = {
+  "another digest of a part before the right one": ([first, ...rest]) =>
+    [first!.replace(/: (\w+) /, `: $1 ${NO_DIGEST}, $1 `)].concat(rest),
+  "another line before the right one": (lines) =>
+    [lines[0]!.replaceAll(/#\w+/g, NO_DIGEST)].concat(lines),
+  "a line twice": (lines) => [lines[0]!].concat(lines),
+  "a way that nobody runs": (lines) => lines.concat(`with a ghost, ${lines[0]}`),
+  "a moment that doesn't come": (lines) => lines.concat(`later: calls ${NO_DIGEST}`),
+  "something that isn't a digest": (lines) => lines.concat("a remark"),
+  "another order": (lines) => lines.toReversed(),
+  "a line less": (lines) => lines.slice(1),
+  "a way less than there are": (lines) => ["runs only: as it is"].concat(lines),
+  "stops that nobody compares": (lines) => ["stopped between: not compared"].concat(lines),
+  nothing: () => [],
+}
+describe("written digests are wrong with", () => {
+  for (const [what, spoil] of Object.entries(SPOILED))
+    testSteps(what, async () => {
+      const { ways, beginnings } = await tell(CASES.get("write a little")!, version)
+      const [lines, first] = [linesOfWays(ways), linesOfBeginnings(beginnings)]
+      expect(spoil(lines)).not.toEqual(lines)
+      expect(notAsDigested(lines, ways)).toEqual([])
+      expect(notAsDigested(spoil(lines), ways)).not.toEqual([])
+      expect(spoil(first)).not.toEqual(first)
+      expect(notAsBegun(first, beginnings)).toEqual([])
+      expect(notAsBegun(spoil(first), beginnings)).not.toEqual([])
+    })
+  /** What a case may say of itself, or a run could forget. Then less is looked at, and all that still is stays right. */
+  const LESS: Readonly<Record<string, (ways: readonly OfWay[]) => readonly OfWay[]>> = {
+    "fewer ways": (ways) => ways.slice(0, 1),
+    "only another way": (ways) => ways.slice(1, 2),
+    "no way": () => [],
+    "stops that aren't compared": (ways) => ways.map((way) => ({ ...way, isInPieces: true })),
+  }
+  for (const [what, less] of Object.entries(LESS))
+    testSteps(`a run that has ${what}`, async () => {
+      const { ways, beginnings } = await tell(pipe, version)
+      const lines = linesOfWays(ways)
+      expect(notAsDigested(lines, less(ways))[0]).toMatch(/^now: {5}(runs only|stopped between): /)
+      expect(notAsDigested(linesOfWays(less(ways)), less(ways))).toEqual([])
+      expect(notAsBegun(linesOfBeginnings(beginnings), [])).not.toEqual([])
+    })
+  testSteps("a case that needs threads or is in pieces and doesn't say so there", async () => {
+    const lines = linesOfWays((await tell(pipe, version)).ways)
+    for (const limit of [{ needsThreads: true }, { isInPieces: true }] as const) {
+      const { ways } = await tell({ ...pipe, ...limit }, version)
+      expect(notAsDigested(lines, ways)).not.toEqual([])
+    }
+  })
 })
 
 describe("a case that varies on Linux", () => {
@@ -106,28 +174,83 @@ describe("a case that varies on Linux", () => {
     expect(badFor("fd_write → 0, 60", "fd_write → EAGAIN")).toEqual(["Linux: fd_write → EAGAIN"])
     expect(badFor("fd_write → 0, 60 (2 times)")).toEqual(["Linux: fd_write → 0, 60"])
   })
+  const entries = entriesOf("/x", { a: FT_FILE, bc: FT_DIR })
+  const some = { unlikeLinux: "for a reason", linuxVaries: { entries } }
+  const listed = (here: string, there: string): readonly string[] =>
+    aboutLinux(some, [`fd_readdir → ${here}`], { lines: [`fd_readdir → ${there}`] }).bad
   test("may have other entries of a directory behind a place", () => {
-    const some = { unlikeLinux: "for a reason", linuxVaries: { entries: ["a (4)", "bc (3)"] } }
-    const listed = (answer: string): readonly string[] =>
-      aboutLinux(some, ["fd_readdir → 0, 5 a (4), 25"], { lines: [`fd_readdir → ${answer}`] }).bad
-    for (const answer of ["0, 0", "0, 1 bc (3), 26", "0, 7 a (4), 9 bc (3), 51"])
-      expect(listed(answer)).toEqual([])
-    const [OTHER_NAME, OTHER_TYPE, OTHER_LENGTH, TWICE] = [
-      "0, 1 d (4), 25",
-      "0, 1 bc (4), 26",
-      "0, 1 bc (3), 25",
-      "0, 5 a (4), 7 a (4), 50",
+    const some = [
+      "0, 1 bc (3), 26",
+      "0, 7 a (4), 9 bc (3), 51",
+      "0, 1 .. = / (3), 3 . = /x (3), 51",
     ]
-    for (const answer of [OTHER_NAME, OTHER_TYPE, OTHER_LENGTH, TWICE, "EBADF"])
-      expect(listed(answer)).toHaveLength(2)
+    // All that the room is for, and of the last one a few bytes.
+    const cut = "0, 1 bc (3), 20 bytes more: place 4 /x/a a name of 1, 46"
+    for (const answer of ["0, 0", cut].concat(some))
+      expect(listed("0, 5 a (4), 25", answer)).toEqual([])
   })
-  test("is wrong without any answer of Linux", async () => {
-    const answers = await readAnswers()
-    const varying = Array.from(CASES).filter(([, { linuxVaries }]) => linuxVaries)
-    expect(varying).not.toEqual([])
-    for (const [name, tried] of varying)
-      expect(aboutLinux(tried, answers.get(name)!.lines, { lines: [] }).bad).not.toEqual([])
+  const WRONG_LISTS: Readonly<Record<string, string>> = {
+    "a name that isn't there": "0, 1 d (4), 25",
+    "another type": "0, 1 bc (4), 26",
+    "another number of bytes": "0, 1 bc (3), 25",
+    "an entry twice": "0, 5 a (4), 7 a (4), 50",
+    "a failure": "EBADF",
+    "another entry before one that is cut off":
+      "0, 1 bc (4), 20 bytes more: place 4 /x/a a name of 1, 46",
+    "bytes that nobody has behind the last entry": "0, 1 bc (3), 3 bytes more: place 4, 30",
+    "a part of an entry that is there already":
+      "0, 5 a (4), 20 bytes more: place 4 /x/a a name of 1, 45",
+    "a part with another length of its name":
+      "0, 1 bc (3), 20 bytes more: place 4 /x/a a name of 2, 46",
+    "a part of a file that isn't there": "0, 1 bc (3), 20 bytes more: place 4 /x/d a name of 1, 46",
+    "less than there is room for": "0, 20 bytes more: place 4 /x/a a name of 1, 20",
+  }
+  for (const [what, answer] of Object.entries(WRONG_LISTS))
+    test(`may not list ${what}`, () => {
+      expect(listed("0, 5 a (4), 25", answer)).toHaveLength(2)
+    })
+  test("may not list more often", () => {
+    expect(listed("0, 5 a (4), 25", "0, 5 a (4), 25 (2 times)")).toHaveLength(1)
   })
+})
+describe("a list on Linux", () => {
+  const [HOME, OTHER_TYPE] = ["1 pub (3), 2 ro (4)", "1 pub (4), 2 ro (4)"] as const
+  const LONG_LIST = Array.from({ length: 200 }, (_, i) => `${i} name-${i} (3)`)
+  const badFor = (here: string, there: string): readonly string[] =>
+    aboutLinux({}, [`fd_readdir → 0, ${here}`], { lines: [`fd_readdir → 0, ${there}`] }).bad
+  test("may be in another order and have other places", () => {
+    expect(badFor(`${HOME}, 53`, "8 ro (4), 9 pub (3), 53")).toEqual([])
+    const [long, turned] = [LONG_LIST, LONG_LIST.toReversed()].map((all) => all.join(", "))
+    expect(badFor(`${long}, 6090`, `${turned}, 6090`)).toEqual([])
+  })
+  const PART = ", 22 bytes more: place 4 /home/u/file a name of 4 [4 0], 75"
+  const WRONG: Readonly<Record<string, readonly [here: string, there: string]>> = {
+    "another type": [`${HOME}, 53`, `${OTHER_TYPE}, 53`],
+    "another type before an entry that is cut off": [HOME + PART, OTHER_TYPE + PART],
+    "another number of bytes": [`${HOME}, 53`, `${HOME}, 54`],
+    "another part of the last one": [HOME + PART, HOME + PART.replace("name of 4", "name of 5")],
+    "a list more": [`${HOME}, 53`, `${HOME}, 53 (2 times)`],
+    "one of many entries less": [
+      `${LONG_LIST.join(", ")}, 6090`,
+      `${LONG_LIST.slice(1).join(", ")}, 6090`,
+    ],
+  }
+  for (const [what, [here, there]] of Object.entries(WRONG))
+    test(`may not have ${what}`, () => expect(badFor(here, there)).not.toEqual([]))
+})
+test("no reason counts for a call that Linux hasn't made, or for another one", async () => {
+  const answers = await readAnswers()
+  const isCall = (line: string): boolean => /^\w+ → /.test(line)
+  const excused = Array.from(CASES).filter(
+    ([name, { unlikeLinux }]) => unlikeLinux && answers.get(name)!.lines.some(isCall),
+  )
+  expect(excused).not.toEqual([])
+  for (const [name, tried] of excused) {
+    const { lines } = answers.get(name)!
+    const others = lines.map((line) => (isCall(line) ? `other_${line}` : line))
+    for (const there of [[], others])
+      expect(aboutLinux(tried, lines, { lines: there }).bad).not.toEqual([])
+  }
 })
 
 const umask = (p: Program, mask: number): void => p.kernel.setProc(p.task.slot, P.Umask, mask)
@@ -147,6 +270,9 @@ async function found(
 }
 const pipe = CASES.get("make a pipe")!
 const callOf = (name: string): Case["call"] => CASES.get(name)!.call
+/** Where `make a pipe` gets the second descriptor. */
+const SECOND_FD = 68
+const isFresh = ({ bytes }: Program): boolean => bytes[SECOND_FD] === 0
 /** Beside the call the process has another mask for a while, so only a stop shows it. */
 const withMask: Case["call"] = (p) => {
   const mask = p.kernel.proc(p.task.slot, P.Umask)
@@ -234,6 +360,11 @@ const FAULTS: Readonly<Record<string, Fault>> = {
     "make a pipe",
     withMask,
     /^stopped between 1, processes: \w+, and written is nothing new\n {2}process \d+ Umask 0: 18 → 63$/m,
+  ],
+  "the same only in a program whose memory nobody has written yet": [
+    "make a pipe",
+    (p) => (isFresh(p) ? withMask : pipe.call)(p),
+    /^stopped between 1, processes: /,
   ],
   "the same only with threads": [
     "make a pipe",
@@ -335,6 +466,17 @@ const FAULTS: Readonly<Record<string, Fault>> = {
     /^stopped after, processes: .*\n {2}process \d+ Gid 0: 0 → 77\nwith threads, stopped after, processes: /,
     mendsWrongly,
   ],
+  "a list of changed pages that goes round": [
+    "write a little",
+    (p) => {
+      const answer = callOf("write a little")(p)
+      const { store, at } = p.world
+      const page = store[Head.DIRTY_PAGES]!
+      if (page > 0) store[at.pageTable + page * PageField.WORDS + PageField.NEXT] = page
+      return answer
+    },
+    /dirty page list broken at \d+/,
+  ],
   "tables that break a rule": [
     "make a pipe",
     (p) => {
@@ -344,6 +486,8 @@ const FAULTS: Readonly<Record<string, Fault>> = {
     /./,
   ],
 }
+/** Of `/home/u/file` in "exit with open files". */
+const FILE_FD = 2
 describe("a preparation", () => {
   testSteps("that leaves something else is found, also when the call shows nothing", async () => {
     const changed: Case = { ...pipe, prepare: (p) => umask(p, OTHER_MASK) }
@@ -352,12 +496,26 @@ describe("a preparation", () => {
     const [first] = notAsDigested(linesOfWays(as.ways), other.ways)
     expect(first).toStartWith("before, processes: ")
   })
+  testSteps("that breaks a rule is found, also when the call takes the fault away", async () => {
+    const tried = CASES.get("exit with open files")!
+    let answered = 0
+    // Only of a core that answers itself is this a rule.
+    const itself: Version = { ...version, answered: () => answered++ }
+    const prepare = (p: Program): void => {
+      tried.prepare!(p)
+      const { store, at } = p.world
+      const handle = p.kernel.fileWord(p.kernel.file(p.task.slot, FILE_FD), F.Target)
+      const other = store[at.inode + p.world.rowOf("/open") * I.WORDS + I.FIRST]!
+      store[at.handle + handle * HandleField.WORDS + HandleField.DIR_AT] = other
+    }
+    const { bad } = await tell({ ...tried, prepare }, itself)
+    expect(bad.join("\n")).toMatch(
+      /the preparation: handle \d+ says that file \d+ was opened by name \d+, which is not its own/,
+    )
+  })
   testSteps("begins with a world that is written down too", async () => {
     const { beginnings } = await tell(pipe, version)
-    const written = linesOfBeginnings(beginnings)
-    expect(notAsBegun(written, beginnings)).toEqual([])
-    expect(notAsBegun(written.slice(1), beginnings)).not.toEqual([])
-    expect(written).toHaveLength(WAYS.length)
+    expect(linesOfBeginnings(beginnings)).toHaveLength(WAYS.length)
   })
 })
 describe("the lines for a reader", () => {

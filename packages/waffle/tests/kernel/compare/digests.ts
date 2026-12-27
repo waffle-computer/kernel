@@ -4,10 +4,11 @@
  * each part of the system in which it isn't like the moment before. `answers/digests.txt` has them.
  */
 import { comparedWords, nextDifference, type Tables } from "../compared-tables.ts"
+import { notAsWritten } from "./answers.ts"
 import { digestOfWords, lettersOf, mixed, sumOfText } from "./look/bytes.ts"
 import { Fields, type Named } from "./look/fields.ts"
 import type { Answer, Program } from "./program.ts"
-import { type Left, leftIn, placeInBlocks, type Seen, type Side } from "./side.ts"
+import { type Left, leftIn, placeInBlocks, type Seen, type Side, WAYS } from "./side.ts"
 
 /** The parts of a system, and what a call did for its program. */
 const Part = {
@@ -240,13 +241,15 @@ export interface Moment {
 export interface OfWay {
   readonly way: string
   readonly moments: readonly Moment[]
+  /** Then nobody has compared what is there after a stop between two steps. */
+  readonly isInPieces?: boolean
 }
 /** The world as it is before any preparation. */
 export const beginning = (way: string, { now }: Both): Moment => ({
-  name: way === "" ? AS_IT_IS : way,
+  name: nameOfWay(way),
   unlike: unlikeIn(nothingLike(now), now),
 })
-const AS_IT_IS = "as it is"
+const nameOfWay = (way: string): string => (way === "" ? "as it is" : way)
 /** What the moments of a way are called. After a stop somebody else has looked after the Worker that ended. */
 export const Name = {
   BEFORE: "before",
@@ -261,11 +264,24 @@ const textOf = (unlike: readonly Unlike[] = []): string =>
   unlike.map(({ part, digest }) => part + MARK + digest).join(COMMA) || NOTHING
 const lineOf = (name: string, text: string): string => name + SAYS + text
 const inWay = (way: string, name: string): string => (way === "" ? name : way + COMMA + name)
+/** What a run has left out. */
+const Limit = { WAYS: "runs only", STOPS: "stopped between" } as const
+const isLimit = (line: string): boolean =>
+  Object.values(Limit).some((limit) => line.startsWith(limit + SAYS))
+/** Without such a line the case has run in every way, and each stop was compared. A case that suddenly does less has to say so. */
+function limitsOf(ways: readonly OfWay[]): string[] {
+  const names = ways.map(({ way }) => way)
+  const isAll = names.join() === WAYS.map(({ name }) => name).join()
+  const limits = isAll ? [] : [lineOf(Limit.WAYS, names.map(nameOfWay).join(" and ") || "never")]
+  const isInPieces = ways.some((one) => one.isInPieces)
+  return limits.concat(isInPieces ? lineOf(Limit.STOPS, "not compared") : [])
+}
 /** One for each moment at which something is unlike. The other ways have only what isn't as in the first one. */
-export function linesOfWays([first, ...others]: readonly OfWay[]): string[] {
+export function linesOfWays(ways: readonly OfWay[]): string[] {
+  const [first, ...others] = ways
   const texts = (moments: readonly Moment[]): ReadonlyMap<string, string> =>
     new Map(moments.map(({ name, unlike }) => [name, textOf(unlike)]))
-  const plain = texts(first!.moments)
+  const plain = texts(first?.moments ?? [])
   const lines = Array.from(plain)
     .filter(([, text]) => text !== NOTHING)
     .map(([name, text]) => lineOf(name, text))
@@ -276,13 +292,24 @@ export function linesOfWays([first, ...others]: readonly OfWay[]): string[] {
       .filter(([name, text]) => text !== (plain.get(name) ?? NOTHING))
       .map(([name, text]) => lineOf(inWay(way, name), text))
   })
-  return lines.concat(more)
+  return limitsOf(ways).concat(lines, more)
 }
 export const linesOfBeginnings = (beginnings: readonly Moment[]): string[] =>
   beginnings.map(({ name, unlike }) => lineOf(name, textOf(unlike)))
 const allOf = (one: Iterable<string>, two: Iterable<string>): readonly string[] =>
   Array.from(new Set(Array.from(one).concat(Array.from(two))))
 
+/** The written lines have to be exactly these. What `tell` says of parts and words only explains it, and may miss a line. */
+function unlessWritten(
+  written: readonly string[] | undefined,
+  lines: readonly string[],
+  tell: () => readonly string[],
+): readonly string[] {
+  const unlike = notAsWritten(written, lines)
+  if (unlike.length === 0) return unlike
+  const told = tell()
+  return told.length > 0 ? told : unlike
+}
 /** The parts that aren't as they were written, and what is in them now. */
 function unlikeWritten(
   name: string,
@@ -306,11 +333,16 @@ function unlikeWritten(
 }
 const textsIn = (lines: readonly string[]): ReadonlyMap<string, string> =>
   new Map(lines.map((line) => line.split(SAYS) as [string, string]))
-export function notAsDigested(written: readonly string[] = [], ways: readonly OfWay[]): string[] {
-  const texts = textsIn(written)
+export const notAsDigested = (
+  written: readonly string[] | undefined,
+  ways: readonly OfWay[],
+): readonly string[] => unlessWritten(written, linesOfWays(ways), () => unlikeInWays(written, ways))
+function unlikeInWays(written: readonly string[] = [], ways: readonly OfWay[]): string[] {
+  const limits = notAsWritten(written.filter(isLimit), limitsOf(ways))
+  const texts = textsIn(written.filter((line) => !isLimit(line)))
   const isOfWay = (name: string): boolean => name.includes(COMMA)
   const plain = Array.from(texts.keys()).filter((name) => !isOfWay(name))
-  return ways.flatMap(({ way, moments }, i) => {
+  const parts = ways.flatMap(({ way, moments }, i) => {
     const prefix = i === 0 ? "" : way
     const own = Array.from(texts.keys())
       .filter((name) => isOfWay(name) && name.startsWith(prefix + COMMA))
@@ -325,12 +357,15 @@ export function notAsDigested(written: readonly string[] = [], ways: readonly Of
       return unlikeWritten(label, texts.get(label) ?? texts.get(name), now)
     })
   })
+  return limits.concat(parts)
 }
 /** The same for the world with which each case begins. */
-export function notAsBegun(
-  written: readonly string[] = [],
+export const notAsBegun = (
+  written: readonly string[] | undefined,
   beginnings: readonly Moment[],
-): string[] {
+): readonly string[] =>
+  unlessWritten(written, linesOfBeginnings(beginnings), () => unlikeAtFirst(written, beginnings))
+function unlikeAtFirst(written: readonly string[] = [], beginnings: readonly Moment[]): string[] {
   const texts = textsIn(written)
   return beginnings.flatMap(({ name, unlike }) =>
     unlikeWritten(`the world ${name}`, texts.get(name), unlike),

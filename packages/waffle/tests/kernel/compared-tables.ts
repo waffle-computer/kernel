@@ -231,11 +231,17 @@ const isOnlyHeld = (state: number): boolean =>
 export const IDLE_NAME = Array.from({ length: D.WORDS }, (_, field) => field).filter(
   (field) => field !== D.PARENT && field !== D.NEXT,
 )
+/** What is on a list, in its order. One that goes round is broken, which the rules say, and here it ends where it begins again. */
+function listFrom(first: number, nextOf: (one: number) => number): Set<number> {
+  const listed = new Set<number>()
+  for (let one = first; one > 0 && !listed.has(one); one = nextOf(one)) listed.add(one)
+  return listed
+}
 /** Slots for names that nobody has. Those that hold the rest of a long name have no parent either, so only the list tells. */
 export function freeNames({ at, store }: Tables): Set<number> {
   const free = new Set<number>()
-  for (let d = store[Head.DENTRY_FREE]!; d !== 0; d = store[at.dentry + d * D.WORDS + D.NEXT]!)
-    free.add(at.dentry + d * D.WORDS)
+  const nextOf = (d: number): number => store[at.dentry + d * D.WORDS + D.NEXT]!
+  for (const d of listFrom(store[Head.DENTRY_FREE]!, nextOf)) free.add(at.dentry + d * D.WORDS)
   for (let d = store[Head.DENTRY_HIGH]!; d < at.dentries; d++) free.add(at.dentry + d * D.WORDS)
   return free
 }
@@ -245,7 +251,8 @@ export function unusedPages({ at, store }: Tables): Set<number> {
     store[at.pageTable + page * PageField.WORDS + field]!
   const unused = new Set<number>()
   const add = (page: number): void => void unused.add(at.page + page * PAGE_WORDS)
-  for (let page = store[Head.PAGE_FREE]!; page !== 0; page = wordOf(page, PageField.NEXT)) add(page)
+  const nextOf = (page: number): number => wordOf(page, PageField.NEXT)
+  for (const page of listFrom(store[Head.PAGE_FREE]!, nextOf)) add(page)
   for (let page = store[Head.PAGE_HIGH]!; page < at.pages; page++) add(page)
   // These are still on the list for the disk.
   for (let page = 1; page < store[Head.PAGE_HIGH]!; page++)
@@ -260,10 +267,10 @@ export function clearOldLinks({ at, store }: Tables): void {
   const wordOf = (page: number, field: PageField): number =>
     at.pageTable + page * PageField.WORDS + field
   const clearBeside = (heads: readonly Head[], link: PageField): void => {
-    const listed = new Set<number>()
-    for (const head of heads)
-      for (let page = store[head]!; page > 0; page = store[wordOf(page, link)]!) listed.add(page)
-    for (let page = 1; page < at.pages; page++) if (!listed.has(page)) store[wordOf(page, link)] = 0
+    const nextOf = (page: number): number => store[wordOf(page, link)]!
+    const lists = heads.map((head) => listFrom(store[head]!, nextOf))
+    for (let page = 1; page < at.pages; page++)
+      if (!lists.some((listed) => listed.has(page))) store[wordOf(page, link)] = 0
   }
   clearBeside([Head.PAGE_AGAIN], PageField.AGAIN)
   clearBeside([Head.PAGE_FREE, Head.DIRTY_PAGES], PageField.NEXT)
@@ -277,9 +284,8 @@ export function clearOldLinks({ at, store }: Tables): void {
  */
 export function clearFreeHandles({ at, store }: Tables): void {
   const rowOf = (handle: number): number => at.handle + handle * H.WORDS
-  const free: number[] = []
-  for (let handle = store[Head.HANDLE_FREE]!; handle !== 0; handle = store[rowOf(handle) + H.NEXT]!)
-    free.push(handle)
+  const nextOf = (handle: number): number => store[rowOf(handle) + H.NEXT]!
+  const free = Array.from(listFrom(store[Head.HANDLE_FREE]!, nextOf))
   for (; free.length > 0 && free.at(-1) === store[Head.HANDLE_HIGH]! - 1; free.pop())
     store[Head.HANDLE_HIGH]!--
   for (let handle = store[Head.HANDLE_HIGH]!; handle < at.handles; handle++)

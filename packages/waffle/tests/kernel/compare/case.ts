@@ -23,6 +23,7 @@ import { observe as observeFor } from "../core/eventful.ts"
 import { lockAll as lockFor } from "../core/programs.ts"
 import { allWritten, AT_CWD } from "../world.ts"
 import { EAGAIN, ENOSPC } from "../../../core/control/errno.ts"
+import type { Listed } from "./look/entries.ts"
 import { errnoName, mistakeOf } from "./look/results.ts"
 import type { Answer, Program } from "./program.ts"
 
@@ -61,10 +62,10 @@ export interface Case {
   readonly unlikeLinux?: string
   /**
    * Linux doesn't do the same each time here, so only the reason is written, and not what it does. Nothing else may differ than this:
-   * `takesOf`: a terminal takes some of so many bytes, or none. `entries`: a list goes on from a place, and which of these entries are
-   * behind that is up to the file system.
+   * `takesOf`: a terminal takes some of so many bytes, or none. `entries`: a list goes on from a place or has no room for all, and which
+   * of these entries it has is up to the file system.
    */
-  readonly linuxVaries?: { readonly takesOf: number } | { readonly entries: readonly string[] }
+  readonly linuxVaries?: { readonly takesOf: number } | { readonly entries: readonly Listed[] }
   /**
    * Why the TypeScript core does something else, which keeps its faults until it goes. The comparison then wants a difference, and
    * the written answer has what Rust does. For several calls in a row see `core/repaired.ts`.

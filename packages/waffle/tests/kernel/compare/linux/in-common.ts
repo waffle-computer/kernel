@@ -3,6 +3,8 @@
  * nobody what is in its tables of pipes and terminals, and has no Workers. What isn't compared has its reason here, and a part that
  * is neither compared nor listed is a difference. The written answer itself keeps all of it, and the core has to do exactly that.
  */
+import { entryOnBoth, isCutOff } from "../look/entries.ts"
+
 const FILE = [
   "mode",
   "owner",
@@ -85,10 +87,6 @@ const LEFT_OUT = /^\/dev(\/|$)/
 const CALL = /^\w+ → |^answers /
 /** Behind the entries is how many bytes they need. */
 const LISTS = /^(fd_readdir → 0), (?:(.*), )?(\d+)( \(\d+ times\))?$/
-/** An entry begins with its place, and each system has places of its own. */
-const PLACE = /^\d+ (?=\S)/
-/** Each has the names in an order of its own. So a list that was cut off has others, and so has a long text of one. */
-const [IS_CUT, IS_LONG] = [/ bytes more: /, /…/]
 /** What a call wrote before the program left, and the row of a process. */
 const [WHEN_LEFT, ROW] = [/^(\w+ → left).*$/, /\b\d+ (?=with number \d+)/]
 const ONLY_HERE = /, (dev|says|blocks|device) \d+/g
@@ -97,7 +95,7 @@ const [DIRECTORY_SIZE, OF_DEVICE] = [/(type 3, names \d+), size \d+/, /(, of \/d
 const ENDS = "state runs → over with"
 
 /** Splits at each comma that is not in a text or in brackets. */
-function partsOf(text: string): string[] {
+export function partsOf(text: string): string[] {
   const parts: string[] = []
   let [part, isText, depth] = ["", false, 0]
   for (const letter of text) {
@@ -161,10 +159,12 @@ function changeIn(line: string): string[] {
   const end = parts.find((part) => part.startsWith(ENDS))
   return (end ? [end] : parts).map((part) => `${subject}${how}${part}`)
 }
+/** Each system has the names in an order of its own. One that was cut off stays the last one. */
 function listOnBoth(_line: string, answer: string, list = "", bytes: string, times = ""): string {
-  if (IS_CUT.test(list) || IS_LONG.test(list)) return answer
-  const names = partsOf(list).map((part) => part.replace(PLACE, ""))
-  return `${answer}, ${bytes} bytes: ${names.toSorted().join(", ")}${times}`
+  const entries = partsOf(list).filter((entry) => entry !== "")
+  const whole = entries.filter((entry) => !isCutOff(entry)).map(entryOnBoth)
+  const all = whole.toSorted().concat(entries.filter(isCutOff).map(entryOnBoth))
+  return `${answer}, ${bytes} bytes: ${all.join(", ")}${times}`
 }
 /** The number of a file without a name, which each system gives as it likes. */
 const NUMBER = /\bfile \d+(?= without a name)/g

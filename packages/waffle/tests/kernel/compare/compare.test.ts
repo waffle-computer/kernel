@@ -4,6 +4,7 @@ import { type CombinedCalls, P } from "../core.ts"
 import { answering, stopClock } from "../world.ts"
 import { CASES } from "./cases.ts"
 import { compareCase } from "./compare.ts"
+import type { Case } from "./case.ts"
 import type { Version } from "./side.ts"
 
 const HANG_MS = 120_000
@@ -88,6 +89,40 @@ for (const [name, [plant, found]] of Object.entries(FAULTS))
     async () => expect(await compared("make a pipe", planted(plant))).toMatch(found),
     HANG_MS,
   )
+
+/** Where a call gets the second descriptor of a pipe. */
+const SECOND_FD = 68
+test(
+  "each run of a call begins as the first one, also when its steps don't fit into one",
+  async () => {
+    const PIPES = 6
+    const pipe = CASES.get("make a pipe")!
+    let isFresh = false
+    const call: Case["call"] = (p) => {
+      isFresh = p.bytes[SECOND_FD] === 0
+      return Array.from({ length: PIPES }, () => pipe.call(p)).join()
+    }
+    // The last of them has another mask for a while, but not in a program that has the results of a run before.
+    const version = planted((calls) => {
+      const { kernel } = calls
+      const make = calls.pipe.bind(calls)
+      let made = 0
+      calls.pipe = (p, flags) => {
+        const umask = kernel.proc(p.slot, P.Umask)
+        const pair = make(p, flags)
+        if (++made < PIPES || !isFresh) return pair
+        kernel.setProc(p.slot, P.Umask, 0o77)
+        kernel.setProc(p.slot, P.Umask, umask)
+        return pair
+      }
+    })
+    const { bad } = await compareCase({ ...pipe, call }, [measure, version])
+    expect(bad.join("\n")).toMatch(
+      /^planted stopped at step \d+ leaves what measure never does\nprocess 0, word \d+: 63 and \d+/,
+    )
+  },
+  HANG_MS,
+)
 
 test(
   "somebody who was not woken is found",

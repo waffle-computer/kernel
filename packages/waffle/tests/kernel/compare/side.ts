@@ -28,6 +28,7 @@ import {
   stayBit,
   stayWord,
   T,
+  type Task,
   TERMINAL_BASE,
   TerminalRow,
   W,
@@ -250,6 +251,14 @@ export function leftIn(tables: Tables, onTerminals: Int32Array): Left {
 }
 const wordsIn = ({ buffer, byteOffset, byteLength }: Uint8Array): Int32Array =>
   new Int32Array(buffer, byteOffset, byteLength / WORD_BYTES)
+/** What a call begins with beside the tables. */
+interface Begun {
+  /** Of its program, whole pages. */
+  readonly memory: Uint8Array
+  readonly blocks: Int32Array
+  /** What a Worker knows about each thread. */
+  readonly tasks: readonly (readonly [task: Task, was: Partial<Task>])[]
+}
 /** A system in which a case has made its preparations. */
 export class Side {
   readonly program: Program
@@ -258,6 +267,7 @@ export class Side {
   private readonly judge: World
   private readonly slept: readonly number[]
   private readonly changes: number
+  private readonly begun: Begun
   constructor(
     readonly version: Version,
     private readonly tried: Case,
@@ -276,6 +286,13 @@ export class Side {
     this.judge = this.newWorker(OTHER)
     this.slept = this.wakeWords()
     this.changes = this.live.store[Head.CHANGES]!
+    const { bytes, task, children } = this.program
+    const tasks = new Set(world.tasks.concat(children, task))
+    this.begun = {
+      memory: bytes.slice(),
+      blocks: this.allBlocks().slice(),
+      tasks: Array.from(tasks, (one) => [one, { ...one }] as const),
+    }
     clock.now = NOW
   }
   /** Everybody but the caller lives in the Worker that is not lost. */
@@ -293,8 +310,17 @@ export class Side {
     Object.assign(answering, this.version.core)
     return newWorker(kernel.memory, at, worker, tasks, step)
   }
-  /** Makes the call in a new Worker, which runs `step` at each of its steps. */
+  /**
+   * Makes the call in a new Worker, which runs `step` at each of its steps. Whoever does that again has put back the tables. All else
+   * is here as at first too, or a call could go another way because of what the last one left.
+   */
   callStepped(step: () => void): unknown {
+    const { bytes } = this.program
+    const { memory, blocks, tasks } = this.begun
+    bytes.set(memory)
+    bytes.fill(0, memory.length)
+    this.allBlocks().set(blocks)
+    for (const [task, was] of tasks) Object.assign(task, was)
     return this.tried.call(this.program.in(this.newWorker(WORKER, step)))
   }
   call(): unknown {
@@ -417,11 +443,16 @@ export class Side {
   private hasChanged(): boolean {
     return this.live.store[Head.CHANGES] !== this.changes
   }
+  /** With the small rings in front of them. */
+  private allBlocks(): Int32Array {
+    const { at, words } = this.program.world
+    return words.subarray(at.ringBytes / WORD_BYTES, at.base)
+  }
   /** Nobody reads what is left in a free block. */
   private blocks(): Int32Array {
     const { at, words, kernel } = this.program.world
     const from = at.ringBytes / WORD_BYTES
-    const blocks = words.slice(from, at.base)
+    const blocks = this.allBlocks().slice()
     for (let block = 0; block < at.blocks; block++) {
       if (words[BLOCK_BASE + block]) continue
       const { byteOffset } = kernel.data(block, BLOCK_BYTES)

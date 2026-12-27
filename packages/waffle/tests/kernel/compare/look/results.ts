@@ -3,7 +3,8 @@ import * as errnos from "../../../../core/control/errno.ts"
 import { failureOf } from "../../../../kernel/lane/shapes.ts"
 import { STAT_BYTES } from "../../core.ts"
 import { type Answer, BUFFER, importOf, type Program, type Room, UNTOUCHED } from "../program.ts"
-import { bytesIn, shortened } from "./bytes.ts"
+import { bytesIn } from "./bytes.ts"
+import { entriesIn } from "./entries.ts"
 
 /** What a result can say of a file. */
 interface Files {
@@ -112,49 +113,6 @@ function roomIn(bytes: Uint8Array): string {
   const others = new Uint8Array(view.buffer)
   return parts.concat(others.some((byte) => byte !== 0) ? bytesIn(others) : []).join(", ")
 }
-/** An entry of a directory: the place behind it, the number of the file, the length of the name and the type. */
-const ENTRY = { INO: 8, NAME_BYTES: 16, TYPE: 20, BYTES: 24 } as const
-/** The number of a file that no name leads to tells which one it is. */
-const fileOf = (files: Files, number: number): string =>
-  files.pathOfNumber(number) ?? `file ${number}`
-/** An entry that was cut off: its whole fields, and the bytes behind them. */
-function partIn(bytes: Uint8Array, files: Files): string {
-  const { byteOffset, length } = bytes
-  const view = new DataView(bytes.buffer, byteOffset, length)
-  const fields: readonly (readonly [number, () => string])[] = [
-    [ENTRY.INO, () => `place ${view.getBigUint64(0, true)}`],
-    [ENTRY.NAME_BYTES, () => fileOf(files, Number(view.getBigUint64(ENTRY.INO, true)))],
-    [ENTRY.TYPE, () => `a name of ${view.getUint32(ENTRY.NAME_BYTES, true)}`],
-    [ENTRY.BYTES, () => `type ${view.getUint32(ENTRY.TYPE, true)}`],
-  ]
-  const whole = fields.filter(([end]) => end <= length)
-  const rest = bytes.subarray(whole.at(-1)?.[0] ?? 0)
-  const parts = whole.map(([, tell]) => tell()).concat(rest.length === 0 ? [] : bytesIn(rest))
-  return `${length} bytes more: ${parts.join(" ")}`
-}
-const folderOf = (path: string): string => path.slice(0, path.lastIndexOf("/"))
-/** The whole entries, and what there is of one that was cut off. */
-function entriesIn(bytes: Uint8Array, files: Files): string {
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length)
-  const parts: string[] = []
-  let folder: string | undefined
-  let at = 0
-  while (at + ENTRY.BYTES <= bytes.length) {
-    const name = at + ENTRY.BYTES
-    const end = name + view.getUint32(at + ENTRY.NAME_BYTES, true)
-    if (end > bytes.length) break
-    const path = fileOf(files, Number(view.getBigUint64(at + ENTRY.INO, true)))
-    const text = String.fromCharCode(...bytes.subarray(name, end))
-    const [place, type] = [view.getBigUint64(at, true), view.getUint32(at + ENTRY.TYPE, true)]
-    // All of them are in one directory, so one from elsewhere is told as a whole.
-    const isUsual = path.endsWith(`/${text}`) && (folder ??= folderOf(path)) === folderOf(path)
-    parts.push(`${place} ${text}${isUsual ? "" : ` = ${path}`} (${type})`)
-    at = end
-  }
-  if (at < bytes.length) parts.push(partIn(bytes.subarray(at), files))
-  return shortened(parts.join(", ")) || "nothing"
-}
-
 type Decoder = (bytes: Uint8Array, files: Files) => string
 /** Of the first result of these calls. */
 const DECODERS: Readonly<Record<string, Decoder>> = {
@@ -162,7 +120,7 @@ const DECODERS: Readonly<Record<string, Decoder>> = {
   fd_filestat_ext: statIn,
   path_filestat_get: statIn,
   fd_filestat_get: statIn,
-  fd_readdir: entriesIn,
+  fd_readdir: (bytes, files) => entriesIn(bytes, (number) => files.pathOfNumber(number)),
   path_statfs: roomIn,
   fd_statfs: roomIn,
 }
