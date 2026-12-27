@@ -20,6 +20,7 @@ import { BUFFER, OUT, type Piece, Program } from "./program.ts"
 import { childOf, secondThread } from "./relatives.ts"
 import {
   type Ends,
+  isLostIn,
   Kind,
   KINDS,
   LONG,
@@ -86,21 +87,13 @@ interface TakesBlock {
 }
 /** What a Worker throws in the middle of a copy ends it. */
 function losesIn(pair: Pair, act: () => void): void {
-  let isLost = false
-  try {
-    whileCopying(
-      () => begins(pair, LONG),
-      (copy) => {
-        // Somebody else may write long meanwhile.
-        if (copy > 1) return
-        act()
-        throw new Lost()
-      },
-    )
-  } catch (error) {
-    isLost = error instanceof Lost
-    if (!isLost) throw error
+  const loses = (copy: number): void => {
+    // Somebody else may write long meanwhile.
+    if (copy > 1) return
+    act()
+    throw new Lost()
   }
+  const isLost = isLostIn(() => whileCopying(() => begins(pair, LONG), loses))
   pair.f.isTrue(`${pair.kind}: it is lost`, isLost)
 }
 

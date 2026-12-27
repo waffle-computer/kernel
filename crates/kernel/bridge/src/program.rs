@@ -98,7 +98,7 @@ pub fn bad_address<T>() -> Here<T> {
     Some(Err(Errno::EFAULT.into()))
 }
 impl Span {
-    const NONE: Span = Span { at: 0, bytes: 0 };
+    pub const NONE: Span = Span { at: 0, bytes: 0 };
     /// Nothing when they are not all in the memory.
     #[inline(always)]
     pub fn of(at: u32, bytes: u32) -> Option<Span> {
@@ -135,6 +135,21 @@ impl Span {
         // Neither goes around the end of the memory, so one of them begins in the other one.
         let is_in = |at: u32, span: Span| at.wrapping_sub(span.at) < span.bytes;
         !self.is_empty() && !other.is_empty() && (is_in(self.at, other) || is_in(other.at, self))
+    }
+    /// From the first byte of both to the last one, with all that is between them. An empty one adds nothing.
+    #[inline(always)]
+    fn up_to(self, other: Span) -> Span {
+        if self.is_empty() {
+            return other;
+        }
+        if other.is_empty() {
+            return self;
+        }
+        let at = self.at.min(other.at);
+        let last = (self.at + (self.bytes - 1)).max(other.at + (other.bytes - 1));
+        // All 4 GiB would be one more than fits.
+        let bytes = (last - at).saturating_add(1);
+        Span { at, bytes }
     }
     /// The first `bytes` of them, or all if there are fewer.
     #[inline(always)]
@@ -598,6 +613,14 @@ impl Pieces {
     pub fn scatter(&mut self, most: u32) -> u32 {
         self.walk(most, take)
     }
+    /// The same, and `brought` reaches over them too.
+    #[inline(always)]
+    pub fn scatter_beside(&mut self, brought: &mut Span, most: u32) -> u32 {
+        self.walk(most, |at, part| {
+            take(at, part);
+            *brought = brought.up_to(part);
+        })
+    }
     /// Whether they are so long, one with another, that JavaScript copies each of them faster than registers do. All of them have
     /// `total` bytes.
     #[inline(always)]
@@ -605,12 +628,15 @@ impl Pieces {
         let count = (self.list.bytes / PIECE_BYTES).max(1);
         is_for_javascript(total / count)
     }
-    /// Whether the next `most` bytes go over the list that says where. Then it says something else afterwards.
+    /// Whether the next `most` bytes go over the list that says where, which says something else afterwards, or over `brought`. That
+    /// reaches from the first to the last byte, so this also says yes for a piece that lies between two others.
     #[inline(always)]
-    pub fn are_over_their_list(mut self, most: u32) -> bool {
+    pub fn are_over_what_counts(mut self, brought: Span, most: u32) -> bool {
         let list = self.list;
         let mut is_over = false;
-        self.walk(most, |_, part| is_over |= part.touches(list));
+        self.walk(most, |_, part| {
+            is_over |= part.touches(list) || part.touches(brought)
+        });
         is_over
     }
     /// Puts the first `most` bytes that a step has shown where the list says. Answers how many had a place.

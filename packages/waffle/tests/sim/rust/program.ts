@@ -6,7 +6,7 @@ import type { HostCalls } from "../../../kernel/core/host-calls.ts"
 import { Whence } from "../../../kernel/abi/wire.ts"
 import { PROGRAM } from "../../../kernel/core/area.ts"
 import { answerOf, valueOf } from "../../../kernel/core/reply.ts"
-import { Answer, Shown, Step } from "../../../kernel/core/shared-numbers.ts"
+import { Answer, Claimed, Shown, Step } from "../../../kernel/core/shared-numbers.ts"
 import {
   type Ctl,
   EPOLL_EVENT_BYTES,
@@ -22,7 +22,7 @@ import { untilWoken } from "../parts/tables.ts"
 export interface ProgramExports {
   read(caller: number, fd: number, bytes: number, how: number): bigint
   /** Takes out what a long read has shown, and answers 1, or 0 when somebody else has read it meanwhile. */
-  finish_read(caller: number, fd: number, tail: number, bytes: number): number
+  finish_read(caller: number, fd: number, tail: number, bytes: number, how: number): number
   write(caller: number, fd: number, place: number, bytes: number, how: number): bigint
   /** Lends a block for a long write into an empty pipe, and answers for how many bytes. 0 when they go over the stage. */
   take_block(caller: number, fd: number, bytes: number, how: number, forSockets: number): bigint
@@ -65,6 +65,8 @@ export interface ProgramExports {
   /** Answers 0 or 1. */
   is_called(caller: number): number
   pause(caller: number, how: number): bigint
+  /** Where in memory it has written its answer: two numbers as in a reply, and then who has sent the signal. */
+  take_signal_into(caller: number, signals: number, how: number): number
   kill(caller: number, pid: number, signal: number): number
 }
 const UPPER_HALF = 32n
@@ -178,11 +180,14 @@ export class ProgramInRust {
     let done = 0
     for (;;) {
       const wanted = into.length - done
-      const how = done > 0 ? length | Step.LATER : length
-      const came = this.step(how, (now) => calls.read(caller, fd, wanted, now))
+      let how = done > 0 ? length | Step.LATER : length
+      const came = this.step(how, (now) => {
+        how = now
+        return calls.read(caller, fd, wanted, now)
+      })
       if (came < 0) return this.over(done > 0 ? done : came)
       const isShown = came > core.stage.length
-      if (isShown && !this.takeShown(fd, into.subarray(done), came)) {
+      if (isShown && !this.takeShown(fd, into.subarray(done), came, how)) {
         length = Step.MORE
         continue
       }
@@ -195,13 +200,13 @@ export class ProgramInRust {
     }
   }
   /** Copies what a step has shown without the lock, and takes it out. False when somebody else has read there meanwhile. */
-  private takeShown(fd: number, into: Uint8Array, bytes: number): boolean {
+  private takeShown(fd: number, into: Uint8Array, bytes: number, how: number): boolean {
     const { calls, caller, kernel } = this
     const { buffer } = kernel.words
     const [tail, first, firstBytes, rest] = this.shown()
     into.set(new Uint8Array(buffer, first, firstBytes))
     into.set(new Uint8Array(buffer, rest, bytes - firstBytes), firstBytes)
-    return this.onceFree(() => calls.finish_read(caller, fd, tail, bytes)) > 0
+    return this.onceFree(() => calls.finish_read(caller, fd, tail, bytes, how)) > 0
   }
   private shown(): readonly [tail: number, first: number, firstBytes: number, rest: number] {
     const { words } = this.kernel
@@ -326,6 +331,24 @@ export class ProgramInRust {
   untilCalled(): void {
     this.kernel.parkedAt = valueOf(this.calls.pause(this.caller, 0)) | 0
     if (!this.isCalled()) untilWoken(this.kernel, this.slot)
+  }
+  /** As `sigwait` waits: takes the next of these signals, although the thread holds it back. Answers the signal. */
+  waitFor(signals: number): number {
+    const { kernel, calls, caller, slot } = this
+    for (;;) {
+      const at = calls.take_signal_into(caller, signals, 0) / Int32Array.BYTES_PER_ELEMENT
+      const [answer, value] = [kernel.words[at]!, kernel.words[at + 1]!]
+      // 0 would stand for none.
+      if (answer === Answer.DONE) return (value - 1) & Claimed.SIGNAL
+      if (answer === Answer.BUSY) {
+        kernel.awaitLock()
+        continue
+      }
+      if (answer !== Answer.NOT_YET)
+        throw new Error(`the core in Rust answers ${answer} to a wait for a signal`)
+      kernel.parkedAt = value
+      untilWoken(kernel, slot)
+    }
   }
   kill(pid: number, signal: number): number {
     return this.onceFree(() => this.calls.kill(this.caller, pid, signal))

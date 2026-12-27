@@ -2,7 +2,7 @@
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { RustCore } from "../../../kernel/core/core.ts"
-import { P, type Task } from "../core.ts"
+import { KernelRows, P, type Task } from "../core.ts"
 import { newWorker, OTHER, type World } from "../world.ts"
 import type { Findings } from "./findings.ts"
 import { BUFFER, OUT, type Piece, Program } from "./program.ts"
@@ -23,6 +23,16 @@ export const stream = (from: number, bytes: number): Uint8Array =>
   )
 /** Whoever makes a call is lost here. */
 export class Lost extends Error {}
+/** Whether somebody is lost in this. */
+export function isLostIn(work: () => void): boolean {
+  try {
+    work()
+  } catch (error) {
+    if (error instanceof Lost) return true
+    throw error
+  }
+  return false
+}
 
 /** Does `work`, and `onCopy` each time when a read has bytes in its program that are still in their pipe. Answers how often. */
 export function whileLifting(
@@ -61,6 +71,15 @@ export function whileLowering(
   return copies
 }
 
+/** A read that is lost while it copies. */
+export function isLostReading(program: Program, from: number): boolean {
+  program.list([BUFFER, MUCH])
+  const loses = (): void => {
+    throw new Lost()
+  }
+  return isLostIn(() => whileLifting(() => program.read(from), loses))
+}
+
 export const Kind = { PIPE: "a pipe", SOCKET: "a socket" } as const
 export type Kind = (typeof Kind)[keyof typeof Kind]
 export const KINDS = Object.values(Kind)
@@ -84,6 +103,26 @@ export function newHand(): Hand {
   hasBegun(h, h.task)
   return h
 }
+const newOther = ({ world: { kernel, at, tasks } }: Hand): World =>
+  newWorker(kernel.memory, at, OTHER, tasks)
+/** The child of the first program, in a Worker and a memory of its own. */
+export function newChild(h: Hand, there = newOther(h)): Program {
+  const { world } = h
+  const child = new Program(h.with(there), MEMORY)
+  h.with(world)
+  child.by = childOf(h, h.task, OTHER)
+  hasBegun(h, child.by)
+  return child
+}
+/** The pipe whose bytes are from `tail` to `head` in its stream. */
+export function pipeAt({ world: { words, at } }: Hand, tail: number, head: number): number {
+  const { I, PIPE_BASE } = KernelRows
+  for (let pipe = 0; pipe < at.pipes; pipe++) {
+    const row = PIPE_BASE + pipe * I.WORDS
+    if (words[row + I.Tail] === tail && words[row + I.Head] === head) return pipe
+  }
+  throw new Error(`no pipe has the bytes from ${tail} to ${head}`)
+}
 /** A program that reads, and its child in another Worker, which writes and may read too. */
 export class Pair {
   readonly h = newHand()
@@ -101,15 +140,10 @@ export class Pair {
     readonly kind: Kind,
   ) {
     const { h } = this
-    const { world } = h
-    const { kernel, at, tasks } = world
     this.one = new Program(h, MEMORY)
     ;[this.from, this.to] = newEnds(this.one, kind)
-    this.there = newWorker(kernel.memory, at, OTHER, tasks)
-    this.two = new Program(h.with(this.there), MEMORY)
-    h.with(world)
-    this.two.by = childOf(h, h.task, OTHER)
-    hasBegun(h, this.two.by)
+    this.there = newOther(h)
+    this.two = newChild(h, this.there)
   }
   /** The child writes the next bytes of the stream, and they find room. */
   sends(bytes: number): void {
@@ -139,22 +173,20 @@ export class Pair {
     f.equal(`${kind}, ${what}: the count`, program.moved, bytes)
     this.holds(what, program, program.moved ?? 0, [[BUFFER, most]])
   }
+  /** The core in TypeScript reads the next so many bytes, as `worker/driver.ts` does. It changes the place and leaves the mark. */
+  readsInTypeScript(bytes: number): void {
+    const { h, f, kind } = this
+    const into = new Uint8Array(bytes)
+    const pipe = pipeAt(h, this.came, this.sent)
+    const count = h.other.kernel.readPipe(h.task.slot, pipe, true, into)
+    f.equal(`${kind}: a read of ${bytes} in TypeScript`, count, bytes)
+    const isRight = Buffer.compare(into, stream(this.came, bytes)) === 0
+    f.isTrue(`${kind}: TypeScript has the bytes from ${this.came} on`, isRight)
+    this.came += bytes
+  }
   /** It hears where the bytes are, and is lost while it copies them. */
   looks(program: Program): void {
-    let isLost = false
-    program.list([BUFFER, MUCH])
-    try {
-      whileLifting(
-        () => program.read(this.from),
-        () => {
-          throw new Lost()
-        },
-      )
-    } catch (error) {
-      isLost = error instanceof Lost
-      if (!isLost) throw error
-    }
-    this.f.isTrue(`${this.kind}: it is lost`, isLost)
+    this.f.isTrue(`${this.kind}: it is lost`, isLostReading(program, this.from))
   }
   /** Nothing is left to read. */
   isEmpty(what: string): void {

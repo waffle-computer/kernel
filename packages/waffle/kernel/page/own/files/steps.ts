@@ -13,6 +13,7 @@ import {
   newStat,
   OpenFlag,
   OUTSIDE,
+  type Refused,
   ROOT_INO,
   StoreErrno,
   type StoreStat,
@@ -158,6 +159,15 @@ export class Steps {
       files.actFor(user, user)
       return work()
     })
+  }
+  /** As the one of the files, for what the core in Rust makes in several steps. */
+  patient(work: () => number): Promise<number> {
+    return this.attempt(work)
+  }
+  /** Throws what that core can't make. */
+  async made(making: Promise<Refused | undefined>): Promise<void> {
+    const refused = await making
+    if (refused) throw failure(-refused.errno, refused.path)
   }
   private either(
     acts: ActsAs,
