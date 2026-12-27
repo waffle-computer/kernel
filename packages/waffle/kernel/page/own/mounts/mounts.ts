@@ -249,12 +249,11 @@ export class Mounts {
     if (mounted.type === MountKind.Host) await this.folders!.close()
     await this.freeEnded()
   }
-  /** A try before this one can have done it, and then found the lock taken while it freed the files. */
   private async takeAway({ root, volume }: Mounted): Promise<Unmounted> {
     const { files, steps, volumes } = this
-    if (files.inRust)
-      return files.inRust.mounts.unmount(steps, root, () => this.isRoot(volume, root))
+    if (files.inRust) return files.inRust.mounts.unmount(steps, root)
     let place: string | undefined
+    // A try before this one can have done it, and then found the lock taken while it freed the files.
     let isThere = true
     const look = (): number => {
       isThere = this.isRoot(volume, root)
