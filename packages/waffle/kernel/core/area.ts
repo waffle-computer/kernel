@@ -14,7 +14,11 @@ const OUT = 0
 const CHILD_TIME = OUT + 16
 const FENCE = 56
 /** Bytes on their way between a program and the tables, in the place of the paths: no call has both. */
-export const STAGE_BYTES = 8192
+const STAGE_BYTES = 8192
+/** A page datagram must fit on the stage in a single call. */
+export const PAGE_DATAGRAM_BYTES = STAGE_BYTES
+/** How many socket events the page takes from epoll at a time. */
+export const MOST_NEWS = 64
 /** The path of a call, and what a link on the way says. */
 const PATHS = ALIGNED
 const KEPT_AT = PATHS + 2 * PATH_ROOM

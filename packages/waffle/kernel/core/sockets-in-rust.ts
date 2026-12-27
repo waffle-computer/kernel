@@ -19,14 +19,8 @@ import {
   type Sockets,
   SocketType,
 } from "../core-ts/terminals/kernel/sockets.ts"
-import {
-  type Arrived,
-  type Here,
-  MOST_NEWS,
-  PAGE_DATAGRAM_BYTES,
-  type PageSockets,
-  type Server,
-} from "../sockets/tables.ts"
+import type { Arrived, Here, PageSockets, Server } from "../sockets/tables.ts"
+import { MOST_NEWS, PAGE_DATAGRAM_BYTES } from "./area.ts"
 import { EventsInRust } from "./events-in-rust.ts"
 import type { SocketLook } from "./host-calls.ts"
 import type { PageCalls, PageCore } from "./page.ts"
