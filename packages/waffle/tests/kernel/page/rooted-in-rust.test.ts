@@ -109,7 +109,8 @@ async function useOpenFiles(root: RootedFilesystem): Promise<void> {
   await file.truncate(4n)
   expect(await file.stat()).toMatchObject({ size: 4n })
   const twin = await file.duplicate()
-  for (const request of [WHOLE, RANGE, { ...RANGE, style: "ofd" } as const])
+  // The last two are not one owner's, although both are the page's. So they get bytes of their own.
+  for (const request of [WHOLE, RANGE, { ...RANGE, style: "ofd", start: 4n } as const])
     await twin.lock(request)
   await twin.close()
   await file.close()
