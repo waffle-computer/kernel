@@ -204,7 +204,9 @@ test("a new directory is given away only as long as it has its name", async () =
   onceAfter(files, "mkdir", () =>
     onceAfter(files, "mkdir", () => swap(beside.user, directory, "/usr")),
   )
-  expect(await errnoOf(filesystem.mkdirp(`${directory}/bin`))).toBe(Errno.EPERM)
+  // As with a file, Rust makes it for its owner at once.
+  const result = files.inRust ? { answer: undefined } : Errno.EPERM
+  expect(await errnoOf(filesystem.mkdirp(`${directory}/bin`))).toEqual(result)
   expect(await system(all)).toEqual(before)
 })
 test("a directory that becomes a link while the page removes it stays", async () => {

@@ -171,6 +171,7 @@ export class PairInRust {
     const host = {
       woken: (slot: number) => kernel.onWake?.(slot),
       notes: () => kernel.mutex.onDropped?.(),
+      closed: () => leave("a file in a folder of the computer"),
     }
     this.checks = new WebAssembly.Instance(module, {
       kernel: { memory: wasm.memory },

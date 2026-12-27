@@ -1,6 +1,7 @@
 /** The scripts of `../core/`, side by side, each in a process of its own and with one build of the core. */
 import { join } from "node:path"
 import { Core } from "../core/builds.ts"
+import { PART, REFUSED, refusalParts } from "../core/refusal-cases.ts"
 import { Engine, When } from "../runner/names.ts"
 import { MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
@@ -8,14 +9,16 @@ import type { TestRun } from "../runner/test-run.ts"
 /** Those that take longest come first, so that none of them is left at the end. */
 const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[]])[] = [
   ["second-module", Core.CHECKED],
-  // It builds the core with faults in it, and asks for none of the builds.
-  ["refused", Core.CHECKED],
+  // Each part builds the core with its own faults and needs none of the other parts' builds.
+  ...refusalParts.map((part) => [REFUSED, Core.CHECKED, PART, part] as const),
   // It builds the part for lanes, with and without its limit.
   ["lane-room", Core.RUST],
   ["lane-calls", Core.RUST],
   ["lane-sockets", Core.RUST],
   ["borders", Core.CHECKED],
   ["borders", Core.RUST],
+  // Only this build stops before a load. The other cases need no such stop.
+  ["borders", Core.LOADS, "makes free meanwhile"],
   ["making", Core.CHECKED],
   ["making", Core.RUST],
   ["meeting", Core.CHECKED],

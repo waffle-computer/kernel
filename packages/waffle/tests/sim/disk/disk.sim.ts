@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { prepareSubject, Verdict } from "../engine.ts"
 import { caseNames, cases } from "./cases.ts"
-import { heard, heardIn } from "./heard.ts"
+import { answersIn, answersOnFullDisk, heard, heardIn } from "./heard.ts"
 import { mutants } from "./mutants.ts"
 import { HANG_MS, testSeeds } from "../seed-tests.ts"
 import { diskSuite } from "./suite.ts"
@@ -26,6 +26,15 @@ for (const name of caseNames) {
     HANG_MS,
   )
 }
+
+test(
+  "a program that waits for room on a full disk can try again",
+  async () => {
+    const report = await runInput(code, cases["contents-wait-for-room-on-a-full-disk"])
+    expect(answersIn(report)).toEqual(answersOnFullDisk.TYPESCRIPT)
+  },
+  HANG_MS,
+)
 
 testSeeds(diskSuite, SEEDS)
 
