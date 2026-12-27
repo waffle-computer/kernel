@@ -106,6 +106,32 @@ export function isTaken(locks: Locks, name: string): Promise<boolean> {
     locks.request(name, { ifAvailable: true, mode: "shared" }, (lock) => lock === null),
   )
 }
+/**
+ * For whoever waits for a lock that a page may have which Chromium keeps for a person who goes back. The browser can have stopped it with
+ * the lock. It ends such a page as soon as somebody asks for the lock, but does nothing for those who asked before. It doesn't even give
+ * the lock to the first of them then, only once somebody leaves the line. So each time after `ms`, somebody joins the line at its end and
+ * leaves it again. A page that lives notices nothing of that. `nameOf` says for which lock, as soon as that is known. Gives back what ends
+ * the asking.
+ */
+export function askAgain(locks: Locks, nameOf: () => string | undefined, ms: number): () => void {
+  const asking = setInterval(() => {
+    const name = nameOf()
+    // The next time comes soon enough for a browser that refuses this one.
+    if (name !== undefined) joinAndLeave(locks, name).catch(() => undefined)
+  }, ms)
+  return () => clearInterval(asking)
+}
+async function joinAndLeave(locks: Locks, name: string): Promise<void> {
+  const over = new AbortController()
+  const { signal } = over
+  locks.request(name, { mode: "shared", signal }, () => undefined).catch(() => undefined)
+  try {
+    // The browser answers in order, so by then the request before this one is in line.
+    await locks.request(`asked-${crypto.randomUUID()}`, { ifAvailable: true }, () => undefined)
+  } finally {
+    over.abort()
+  }
+}
 
 /**
  * Everything that the page or Worker with this lock has now. Nothing if nobody has it. Shared ones don't count: a page that waited for

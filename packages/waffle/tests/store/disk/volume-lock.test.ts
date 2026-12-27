@@ -448,13 +448,26 @@ test("a page that waits again behind the same disk Worker doesn't ask who has wh
   await waiting
   expect([locks.queries, locks.entries("page")]).toEqual([1, 0])
 })
-/** Chromium ends a page that it keeps for going back once somebody asks for a lock that it has. Who asked before gets nothing. */
+/**
+ * Chromium ends a page that it keeps for going back once somebody asks for a lock that it has. Nobody has that lock then. But if somebody
+ * waits for it already, the line stands still until one in it gives up.
+ */
 function keepForGoingBack(locks: FakeLocks, client: string): void {
   const { request } = locks
+  let moveOn = (): void => {}
+  const standStill = (name: string): void => {
+    const { promise, resolve } = Promise.withResolvers<void>()
+    moveOn = resolve
+    void locks.as("nobody", () => request.call(locks, name, { steal: true }, () => promise))
+  }
   locks.request = (name, options, use) => {
-    const isAsked = locks.holder(name) === client
+    if (locks.holder(name) === client) {
+      if (locks.queued(name).length > 0) standStill(name)
+      locks.exit(client)
+    }
     const answer = request.call(locks, name, options, use)
-    if (isAsked) locks.exit(client)
+    if (typeof options !== "function")
+      options.signal?.addEventListener("abort", () => moveOn(), { once: true })
     return answer
   }
 }
@@ -490,6 +503,17 @@ test("a disk Worker in line gets the volume of an owner that the browser keeps f
   expect(locks.requested.length).toBe(asked)
   await giveBack()
   expect(locks.heldNames()).toEqual([])
+})
+test("a disk Worker in line gets the volume also when somebody else's look has ended the kept page", async () => {
+  const locks = await siteWithDisk()
+  await holdVolume(VOLUME, undefined, locks.manager("disk"))
+  const next = holdVolume(VOLUME, undefined, locks.manager("next"), undefined, ASK_AGAIN_MS)
+  await locks.whenQueued(LOCK)
+  keepForGoingBack(locks, "disk")
+  expect(await isVolumeTaken(VOLUME, locks.manager("other"))).toBe(true)
+  expect([locks.entries("disk"), locks.holder(LOCK)]).toEqual([0, "nobody"])
+  await next
+  expect(locks.holder(LOCK)).toBe("next")
 })
 test("a disk Worker that gives up its place in line asks nobody any more", async () => {
   const locks = await siteWithDisk()

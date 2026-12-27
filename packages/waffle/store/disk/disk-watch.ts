@@ -5,6 +5,7 @@ import { doubtFile } from "./disk-hold.ts"
 import { openSign, readSign, type Sign, SITE_SIGN, youthLeft } from "./site-sign.ts"
 import {
   answered,
+  askAgain,
   type GiveBack,
   haveSameHolder,
   holdLock,
@@ -48,19 +49,6 @@ const ASK_AGAIN_MS = 3000
 type AllLocks = Pick<LockManager, "query" | "request">
 const eitherOf = (own: AbortSignal, given: AbortSignal | undefined): AbortSignal =>
   given ? AbortSignal.any([own, given]) : own
-/**
- * Chromium keeps a page that was left, for a person who goes back. When it stops that page in the middle of a long write, the page still
- * has the volume. The browser ends it as soon as somebody asks for a lock that it has, but does nothing for those who asked before. So
- * whoever waits for the volume asks again and again. A page that lives notices nothing of that, and it ends none that has given its volume
- * away. `nameOf` says for which lock, as soon as that is known. Gives back what ends the asking.
- */
-function askAgain(locks: Locks, nameOf: () => string | undefined, ms: number): () => void {
-  const asking = setInterval(() => {
-    const name = nameOf()
-    if (name !== undefined) void isTaken(locks, name).catch(() => undefined)
-  }, ms)
-  return () => clearInterval(asking)
-}
 /**
  * Whoever has a volume's file open holds this. It keeps a second owner out. Only disk Workers may wait for it. The browser gives a
  * lock also to a page that has no time for a while, and then nobody else could have the volume.
