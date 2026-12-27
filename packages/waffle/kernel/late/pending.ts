@@ -5,6 +5,7 @@ import {
   ROOT_INO,
   type Files,
   type Kernel,
+  type PageFilesInRust,
   type Question,
   type QuestionsInRust,
 } from "../core.ts"
@@ -40,6 +41,10 @@ const errnoOf = (error: unknown): number =>
 /** Writes contents into a pending file, in some Worker. 0 or -errno. It throws when that Worker ended meanwhile. */
 export type Fill = (ino: number, source: Int32Array, bytes: Uint8Array) => Promise<number>
 
+/** The page's own files, with the calls in Rust when the system has that core. */
+export interface LateFiles extends Files {
+  readonly inRust?: PageFilesInRust | undefined
+}
 interface Download {
   readonly key: string
   /** The row of the file, or of the directory. */
@@ -62,6 +67,7 @@ interface Given {
 const FILL_TRIES = 240
 const NEXT_TRY_MS = 50
 const NO_HANDLE = 0
+const HERE = "."
 
 /** They go to a Worker, and a message takes all of a buffer along, also what is around these bytes. */
 const cut = (bytes: Uint8Array): Uint8Array =>
@@ -76,7 +82,7 @@ export class Pending {
 
   constructor(
     private readonly kernel: Kernel,
-    private readonly files: Files,
+    private readonly files: LateFiles,
     private readonly supplier: Supplier,
     private readonly fill: Fill,
     /** The same tables through the core in Rust, in a system that has it. */
@@ -205,16 +211,34 @@ export class Pending {
     signal: AbortSignal,
   ): Promise<number> {
     const { files, supplier } = this
+    const { inRust } = files
     // The directory has left memory, and its row belongs to another one. The program looks again, and asks with the new row.
-    if (files.identityOf(dir) !== number) return 0
-    const above = files.pathOf(dir)
+    const isAnother = (): boolean => files.identityOf(dir) !== number
+    if (isAnother()) return 0
+    const above = await this.placeOf(dir)
+    if (isAnother()) return 0
     if (typeof above === "number" || !supplier.name) return -Errno.NOENT
     const path = `${above === "/" ? "" : above}/${name}`
     await supplier.name(path, signal)
     return files.patient(() => {
+      if (inRust) return inRust.isThere(path)
       files.actFor(0, 0)
       return files.stat(ROOT_INO, path, false, newStat())
     })
+  }
+  /** Where the directory with this row is now, or a negative errno. */
+  private async placeOf(row: number): Promise<string | number> {
+    const { files } = this
+    const { inRust } = files
+    if (!inRust) return files.pathOf(row)
+    let place = ""
+    const errno = await files.patient(() => {
+      const now = inRust.placeOf(HERE, { from: row })
+      if (typeof now === "number") return now
+      place = now
+      return 0
+    })
+    return errno < 0 ? errno : place
   }
 
   /** Stop downloads that nobody waits for any more, or whose file has changed. The page calls it now and then. */

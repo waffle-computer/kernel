@@ -37,6 +37,11 @@ export class PageFilesInRust extends FilesInRust {
   makeLater(path: string, later: Later, beside: Beside): number {
     return this.asSeen({ kind: Making.LATER, path, ...later, asSeen: true }, beside)
   }
+  /** From now on, programs ask the page for what is missing in this directory, if it still is the one that the page has seen. */
+  awaitNames(path: string, seen: Beside["expected"]): number {
+    const beside = { acts: ActsAs.Itself, expected: seen }
+    return this.asSeen({ kind: Making.ATTRIBUTES, path, namesCome: true, asSeen: true }, beside)
+  }
   /** Gives a file that the page has looked at to somebody else. */
   chown(path: string, uid: number, beside: Beside): number {
     const owner = { uid, gid: uid }

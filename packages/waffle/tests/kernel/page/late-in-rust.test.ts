@@ -1,0 +1,87 @@
+/** What the page does for files and names that come later, with the core in Rust. TypeScript makes none of it. */
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
+import type { PendingFile } from "../../../kernel/page/types/pending.ts"
+import type { RootedFilesystem } from "../../../kernel/page/types/rooted.ts"
+import { OpenFlag, Questions, ROOT_INO } from "../core.ts"
+import { isInRust } from "../core/files.ts"
+import { chooseForFile } from "../scene.ts"
+import {
+  endAll,
+  fill,
+  forever,
+  optionsFor,
+  type Reader,
+  soon,
+  start,
+} from "./api/late-files/reader.ts"
+import { InTypeScript } from "./in-typescript.ts"
+
+await chooseForFile(afterAll)
+
+const testInRust = test.skipIf(!isInRust())
+const TEXT = "the contents"
+const inTypeScript = new InTypeScript()
+afterEach(async () => {
+  inTypeScript.end()
+  await endAll()
+})
+
+/** A folder with a file that somebody has to fill. */
+async function withLate(): Promise<Reader & { readonly root: RootedFilesystem }> {
+  const reader = await start()
+  await reader.filesystem.mkdirp("/lib/deep")
+  const root = await reader.filesystem.root("/lib")
+  await root.createPending("late", await optionsFor(TEXT))
+  return { ...reader, root }
+}
+
+testInRust(
+  "nothing that the page does for late files and names is made in TypeScript",
+  async () => {
+    const { filesystem, program, pageFiles, root } = await withLate()
+    await root.createPending("emptied", await optionsFor(TEXT))
+    const answers = spyOn(Questions.prototype, "answer")
+    inTypeScript.watch(pageFiles)
+    const asked: string[] = []
+    const load = async (path: string): Promise<void> => {
+      asked.push(path)
+      if (path === "/lib/deep/one") await filesystem.writeFile(path, "1")
+      if (path === "/none/below") await filesystem.mkdirp(path)
+    }
+    filesystem.registerLazyPaths({ prefixes: ["/lib", "/none/below"] }, load)
+    const serving = filesystem.servePending((file: PendingFile) => fill(root, file, TEXT))
+    expect(await program("cat", "/lib/late")).toBe(TEXT)
+    expect(await program("cat", "/lib/deep/one")).toBe("1")
+    expect(await program("cat", "/lib/deep/none")).toBe("NOENT")
+    expect(await program("cat", "/none/below/file")).toBe("NOENT")
+    expect(asked).toEqual(["/lib/deep/one", "/lib/deep/none", "/none/below", "/none/below/file"])
+    serving.dispose()
+    let isStopped = false
+    filesystem.servePending(async (_, signal) => {
+      signal.addEventListener("abort", () => void (isStopped = true))
+      await forever()
+    })
+    const reading = program("cat", "/lib/emptied")
+    await Bun.sleep(5)
+    expect(await program("empty", "/lib/emptied")).toBe("")
+    expect(await reading).toBe("")
+    await soon(() => isStopped)
+    const inTheEnd = [inTypeScript.made(), answers.mock.calls.length]
+    answers.mockRestore()
+    expect(inTheEnd).toEqual([[], 0])
+  },
+)
+
+testInRust("a program hears that the page has too many files open to bring one more", async () => {
+  const { filesystem, program, pageFiles, root } = await withLate()
+  filesystem.servePending((file: PendingFile) => fill(root, file, TEXT))
+  await filesystem.writeFile("/tmp/file", TEXT)
+  const held: number[] = []
+  const open = (): Promise<number> =>
+    pageFiles.patient(() => pageFiles.open(ROOT_INO, "/tmp/file", OpenFlag.READ, 0))
+  let handle = await open()
+  for (; handle > 0; handle = await open()) held.push(handle)
+  expect(await program("cat", "/lib/late")).toBe("MFILE")
+  for (const each of held) expect(pageFiles.close(each)).toBe(0)
+  expect(await program("cat", "/lib/late")).toBe(TEXT)
+})

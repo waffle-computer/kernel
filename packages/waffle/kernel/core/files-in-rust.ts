@@ -155,6 +155,12 @@ export class FilesInRust {
     const facts = this.look(path, { ...how, wants: FactsText.PATH })
     return typeof facts === "object" ? facts.text : this.core.sure(facts)
   }
+  /** 0 when something has this name, also a link that leads nowhere. Otherwise as `sure`. */
+  isThere(path: string): number {
+    const facts = this.look(path)
+    if (typeof facts !== "object") return this.core.sure(facts)
+    return facts.stat ? 0 : -Errno.NOENT
+  }
   /** Takes a name away when it is still the one of this file, and nobody has changed that. Otherwise `BLOCK`, so that the page looks again. */
   unlinkSeen(path: string, stat: Stat): number {
     const asSeen = { acts: ActsAs.Itself, expected: stat, unchanged: stat, changed: stat }
@@ -206,10 +212,9 @@ export class FilesInRust {
   descriptorOf(handle: number): Descriptor | undefined {
     return this.opened.get(handle)
   }
-  /** As `Files.hold`, for `close` here. TypeScript keeps more than a process can have. */
+  /** As `Files.hold`, for `close` here. */
   hold(row: number, source: Int32Array): number | undefined {
     const kept = this.core.keep(this.slot, row, source)
-    if (kept === -Errno.MFILE) return undefined
     return kept === undefined || kept <= 0 ? kept : this.handleOf({ slot: this.slot, fd: kept - 1 })
   }
   /** See `PageCore.fill`. */
