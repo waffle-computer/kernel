@@ -7,7 +7,7 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { Access, Open, Whence } from "../../../kernel/abi/wire.ts"
 import { ActsAs } from "../../../kernel/core/shared-numbers.ts"
-import { DIRECT_PAGES, Errno, Head, OpenFlag, ROOT_INO, type StoreStat } from "../core.ts"
+import { DIRECT_PAGES, Errno, FileType, Head, OpenFlag, ROOT_INO, type StoreStat } from "../core.ts"
 import { answering, AT_CWD, makeWorld, newWorker, OTHER, type World } from "../world.ts"
 import { coreFile } from "./files.ts"
 import { ColdFile } from "./cold-file.ts"
@@ -431,7 +431,11 @@ const cases: Cases = {
       const flags = OpenFlag.READ | OpenFlag.DIRECTORY
       const handle = page.rust.open(name, flags, 0, { acts: ActsAs.Itself })!
       const got: string[] = []
-      const errno = page.rust.readdir(handle, (...entry) => void got.push(entry.join()))
+      const errno = page.rust.readdir(
+        handle,
+        0,
+        (...entry) => got.push(entry.slice(0, 3).join()) > 0,
+      )
       f.equal(`${name}: the list`, errno, 0)
       const fd = h.open(name)
       const listed = by.list(task, fd)
@@ -439,7 +443,8 @@ const cases: Cases = {
       const want =
         typeof listed === "number"
           ? []
-          : listed.map((each) => [each.name, each.ino, each.type].join())
+          : // Programs hear of no type for a FIFO.
+            listed.map((each) => [each.name, each.ino, each.type || FileType.FIFO].join())
       const at = want.findIndex((entry, index) => entry !== got[index])
       f.equal(`${name}: entry ${at}`, got[at], want[at])
       f.equal(`${name}: how many`, got.length, want.length)
@@ -482,7 +487,7 @@ const cases: Cases = {
     f.equal("a cut", rust.truncate(handle, 0), undefined)
     f.equal(
       "a list",
-      rust.readdir(handle, () => {}),
+      rust.readdir(handle, 0, () => true),
       undefined,
     )
     f.equal("a close", rust.close(handle), undefined)

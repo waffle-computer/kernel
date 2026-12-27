@@ -92,6 +92,7 @@ import { ColdFile } from "./cold-file.ts"
 import { type Case, fileRow, type Findings, runCases } from "./findings.ts"
 import { Image, programOf } from "./image.ts"
 import { LAST_CLOSE_CASES } from "./last-close.ts"
+import { IS_FREE_MEANWHILE, TOLD_CASES } from "./told.ts"
 import { childOf, NEXT, START, thread } from "./relatives.ts"
 import { Asleep, BUFFER, isLeft, JUMP, type Piece, Program, threadsMemory } from "./program.ts"
 import {
@@ -507,6 +508,7 @@ function movedMeanwhile(f: Findings, when: number, size: number, cut: Cut): void
 
 const cases: Readonly<Record<string, Case>> = {
   ...LAST_CLOSE_CASES,
+  ...TOLD_CASES,
   "a length of 2 GiB and more"(f) {
     const lengths = [2 * GIB, 2 * GIB + 1, 4 * GIB - Errno.PIPE, 4 * GIB + WOULD_BLOCK]
     for (const bytes of lengths) {
@@ -1871,11 +1873,13 @@ const NEEDS_RUST: ReadonlySet<string> = new Set([
   LOST_AT_END,
   "a signal has told a program to end, and then nothing stops it",
   ...Object.keys(LAST_CLOSE_CASES),
+  ...Object.keys(TOLD_CASES),
 ])
 
 stopClock()
 await chooseCore(chosen, coreFile)
 const isLeftOut = (name: string): boolean =>
   (!isRust && (NOT_IN_TYPESCRIPT.has(name) || NEEDS_RUST.has(name))) ||
-  (NEEDS_STEPS.has(name) && !answering.isStepped)
+  (NEEDS_STEPS.has(name) && !answering.isStepped) ||
+  (name === IS_FREE_MEANWHILE && chosen !== Core.LOADS)
 await runCases(cases, isLeftOut)

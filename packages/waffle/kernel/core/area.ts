@@ -103,7 +103,7 @@ export const ASKED = {
   /** Which file the last name has to be, or 0. */
   INO: 2,
   VOLUME: 3,
-  /** The number of the directory that it has to be in, or 0. */
+  /** The number of the directory that it has to be in, or 0. Then the name has to be `NAME`, too. */
   PARENT: 4,
   /** What `Head.MOVED` was when the page saw where the directory `FROM` is. */
   MOVED: 5,
@@ -116,7 +116,11 @@ export const ASKED = {
   CHANGED: 10,
   /** The core answers here: the directory that a path with `IS_ROOTED` has led to. */
   LED: 12,
-  WORDS: 14,
+  /** How long that name is. It is empty for a directory that has no name there, as with dots. */
+  NAME_BYTES: 14,
+  /** With room for the longest one. */
+  NAME: 16,
+  WORDS: 80,
 } as const
 const ASKED_BYTES = ASKED.WORDS * 4
 /** What a start learns about the file of a program, from the start of the stage on, in words. */
@@ -219,8 +223,13 @@ export const WANTED_NAME = {
   SOURCE: 7,
   WORDS: 7 + SOURCE_WORDS,
 } as const
+/**
+ * The open file of a folder of the computer that this Worker closed last and has not told the host yet, or 0. The row of each such file
+ * says which one comes after it.
+ */
+const CLOSED = WANTED + WANTED_NAME.WORDS * 4
 /** The second text of a call that has two, while the first path is followed. */
-const ASIDE = Math.ceil((WANTED + WANTED_NAME.WORDS * 4) / ALIGNED) * ALIGNED
+const ASIDE = Math.ceil((CLOSED + 4) / ALIGNED) * ALIGNED
 /** Hints: under which name a directory was found the last time. */
 const NAMED = ASIDE + PATH_ROOM
 const NAMES_KEPT = 256
@@ -270,6 +279,7 @@ export const AREA = {
   EPOLLS_WITH_NEWS,
   ASKER,
   WANTED,
+  CLOSED,
   ASIDE,
   NAMED,
   NAMES_KEPT,
