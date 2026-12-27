@@ -1879,6 +1879,31 @@ test("wafflify checks both targets and compares the shared module with the nativ
     for (const step of steps) expect(stringField(step.run), label).not.toContain("-p wafflify")
 })
 
+test("the Rust job runs just the store files that choose a core", () => {
+  const step = record(
+    kernelCoreSteps.find((item) => stringField(item.run).includes("./tests/store")),
+  )
+  expect(step.if).toBe("matrix.half == 'calls'")
+  expect(step["working-directory"]).toBe("packages/waffle")
+  expect(step["continue-on-error"]).toBeUndefined()
+  const run = stringField(step.run)
+  const capture = 'bun() { printf "%s\\n" "$LAB_CORE" "$@"; }'
+  const result = Bun.spawnSync(["bash", "-ec", `${capture}\n${run}`], { cwd: runtimeSource })
+  expect(result.exitCode).toBe(0)
+  const args = result.stdout.toString().trim().split("\n")
+  expect(args.splice(0, 2)).toEqual(["rust", "tooling/test-stall/reporter.ts"])
+  expect(args.pop()).toBe("--parallel=4")
+  const store = new Glob("tests/store/**/*.test.ts")
+  const chosen = Array.from(store.scanSync(runtimeSource))
+    .filter((path) => readFileSync(join(runtimeSource, path), "utf8").includes("chooseForFile"))
+    .map((path) => `./${path}`)
+  expect(chosen.length).toBeGreaterThan(0)
+  expect(args).toHaveLength(chosen.length)
+  expect(new Set(args)).toEqual(new Set(chosen))
+  const inputs = importClosure(args.map((path) => join("packages/waffle", path)))
+  expect(inputs.filter((path) => !selected("kernel_core", path))).toEqual([])
+})
+
 test("the kernel's tests have the programs that they start, with both cores", () => {
   const get = 'bun packages/waffle/tests/kernel/fetch-programs.ts >> "$GITHUB_ENV"'
   const tests = "Run the tests with real programs on both builds of the core"
