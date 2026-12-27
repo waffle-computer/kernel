@@ -1,7 +1,7 @@
 /** A thread that is stopped by force in the middle of what a program does with a folder: the others get what it had. */
 // Locks are part of the whole kernel only.
 import "../../../../../../kernel/core-install.ts"
-import { afterAll, afterEach, beforeEach, expect } from "bun:test"
+import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import { Open } from "../../../../../../kernel/abi/wire.ts"
 import { computer } from "../../../../../../kernel/node/folder/computer.ts"
 import { ForThreads } from "../../../../../../kernel/node/folder/for-threads.ts"
@@ -65,6 +65,7 @@ class Scene {
   private readonly fd: number
   private left = Infinity
   private relic: Relic | undefined
+  private whileClosing: (() => void) | undefined
   /**
    * What only the stopped thread knew of. The page waits until it is out of its calls to the computer, but not for ever, and nobody can
    * close these when it was in one for too long.
@@ -78,7 +79,11 @@ class Scene {
     this.table = mountIn([world, this.other], tree, {})
     this.doomed = newWorker(kernel.memory, at, GONE, tasks, () => this.step())
     joins(this.doomed, this.table, THREAD, {
-      close: (file) => (this.relic ? undefined : computer.close(file)),
+      close: (file) => {
+        if (this.relic) return
+        this.whileClosing?.()
+        computer.close(file)
+      },
     })
     kernel.setProc(owner.slot, P.Worker, GONE)
     kernel.setProc(waiter.slot, P.Worker, OTHER)
@@ -97,14 +102,28 @@ class Scene {
   }
   private step(): void {
     if (this.left-- > 0) return
+    this.stop()
+  }
+  private stop(): never {
     this.relic ??= {
       tables: copyOf(this.live),
       table: this.table.buffer.slice(0),
     }
     throw new Stopped()
   }
+  /** Is stopped while the computer closes its file, right after another program has opened one. Answers the descriptor of that program. */
+  stopsWhileClosing(path: string): number {
+    const { other } = this
+    let opened = -1
+    this.whileClosing = () => {
+      opened = openFile(other, other.seat.proc, path)
+      this.stop()
+    }
+    expect(this.stops(CALLS["closes a file"]!)).toBe(true)
+    return opened
+  }
   /** False when the call was over before that step. */
-  stops(call: Call, at: number): boolean {
+  stops(call: Call, at = Infinity): boolean {
     const [owner] = this.world.tasks
     this.doomed.seat.proc = owner!
     this.left = at
@@ -146,6 +165,10 @@ class Scene {
     if (left !== tree.top || table.hasFiles) said.push(`left: ${left}`)
     return said.concat(kernel.audit())
   }
+  closeOther(fd: number): void {
+    const { by, seat } = this.other
+    by.close(seat.proc, fd)
+  }
   get wakes(): number {
     const { kernel, seat } = this.other
     return kernel.proc(seat.proc.slot, P.Wake)
@@ -172,6 +195,20 @@ async function stoppedAt(
     scene.end()
   }
 }
+test("whoever is stopped while the computer closes a file never closes what others have opened since", async () => {
+  for (const isPageFirst of [true, false]) {
+    const scene = new Scene()
+    try {
+      const fd = scene.stopsWhileClosing("a/file")
+      await scene.lookAfter(isPageFirst)
+      expect(openIn(tree)).toContain(tree.at("a/file"))
+      scene.closeOther(fd)
+      expect(scene.wrong()).toEqual([])
+    } finally {
+      scene.end()
+    }
+  }
+})
 for (const [what, call] of Object.entries(CALLS))
   testSteps(
     `whoever is stopped while a program ${what} leaves no file, and nobody waits for its lock`,

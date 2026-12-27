@@ -19,13 +19,19 @@ import {
   Time,
   USER,
 } from "../../../core.ts"
+import { Answer } from "../../../core/shared-numbers.ts"
 import { mustHaveVolume } from "../../loss.ts"
 import type { PageFiles } from "../../page-files.ts"
 import { canceled } from "../last-calls.ts"
 import { fromStore } from "./paths.ts"
 import { isSameFile, Rights, ROOT } from "./rights.ts"
 
-const FAILURES: ReadonlyMap<number, readonly [ErrnoCode, string]> = new Map([
+type Failure = readonly [ErrnoCode, string]
+const IN_FOLDER: Failure = [
+  Errno.ENOTSUP,
+  "In a folder of the computer, which only programs can use",
+]
+const FAILURES: ReadonlyMap<number, Failure> = new Map<number, Failure>([
   [StoreErrno.ACCES, [Errno.EACCES, "Permission denied"]],
   [StoreErrno.AGAIN, [Errno.EAGAIN, "The file is not as expected"]],
   [StoreErrno.BADF, [Errno.EBADF, "Not an open file"]],
@@ -48,8 +54,9 @@ const FAILURES: ReadonlyMap<number, readonly [ErrnoCode, string]> = new Map([
   [StoreErrno.PERM, [Errno.EPERM, "Operation not permitted"]],
   [StoreErrno.XDEV, [Errno.EXDEV, "On another file system"]],
   // No page can have such a folder, and in Node and Bun only programs get into it so far.
-  [-OUTSIDE, [Errno.ENOTSUP, "In a folder of the computer, which only programs can use"]],
-] as const)
+  [-OUTSIDE, IN_FOLDER],
+  [-Answer.OUTSIDE, IN_FOLDER],
+])
 /** The error of the page for one of the store. `name` is the path as the store has it. */
 export function failure(errno: number, name: string): VfsErrnoError {
   const [code, words] = FAILURES.get(errno) ?? [Errno.EIO, `Unknown error ${errno} of the store`]
