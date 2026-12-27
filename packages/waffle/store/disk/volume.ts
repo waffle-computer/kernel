@@ -31,7 +31,7 @@ import {
   Unreadable,
 } from "./disk-file.ts"
 import { LOSSES_MOST, type OpenFile } from "./disk-loop.ts"
-import { type Emptied, findName, giveAway } from "./emptied.ts"
+import { type Emptied, giveAway } from "./emptied.ts"
 import { excessOf } from "./excess.ts"
 import { Held } from "./held.ts"
 import type { MakeHelpers } from "./helpers.ts"
@@ -55,7 +55,6 @@ import { Misfit, SEGMENT_BLOCKS, Space, writeAll } from "./space.ts"
 import { type MapPlace, readMap } from "./space-map.ts"
 import { Tree } from "./tree.ts"
 import { nsAt } from "../time.ts"
-import { bytesOf } from "./ways.ts"
 
 /** A device can hesitate and give a block a moment later. So a start looks so often before it goes on without one, or not at all. */
 const LOOKS_MOST = 3
@@ -91,15 +90,16 @@ export function openVolume(
   const base = at.base * Int32Array.BYTES_PER_ELEMENT
   const w = new Int32Array(memory, base)
   const roots = findRoots(file)
-  const needsAll = (index: Index): void => {
-    readNeeded(index, emptied)
+  // What a start changes in a tree comes first, so `needs` reads the names as the kernel will.
+  const begin = (index: Index): Int32Array => {
+    const given = beginIn(index, emptied)
     needs(index)
+    return given
   }
-  const found = roots.whole.length > 0 ? open(file, roots, needsAll) : create(file)
-  const latest = nsAt(found.index.latest, 0)
-  const given = emptied ? giveAway(found.index, emptied) : new Int32Array(0)
+  const found = roots.whole.length > 0 ? open(file, roots, begin) : create(file)
+  const latest = nsAt(found.latest, 0)
   const leftovers = new Words()
-  leftovers.push(...given)
+  leftovers.push(...found.given)
   NameCache.mount(found.index, memory, at)
   if (!found.index.tree.find(ROOT_INO, Item.INODE, 0))
     putInode(leftovers, w, new Float64Array(memory, base), at, ROOT_INO, NO_CUT)
@@ -112,11 +112,14 @@ export function openVolume(
   return new SharedDisk(memory, at, owner, volume, places, make)
 }
 
-/** Nothing opens without the top folder and the list of files without a name, nor without the name of a folder that begins empty. */
-function readNeeded(index: Index, emptied: Emptied | undefined): void {
+/**
+ * Nothing opens without the top folder and the list of files without a name, nor without the name of a folder that begins empty. That one
+ * is given away here. Answers the records of that.
+ */
+function beginIn(index: Index, emptied: Emptied | undefined): Int32Array {
   index.orphans()
   index.tree.find(ROOT_INO, Item.INODE, 0)
-  if (emptied) findName(index, bytesOf(emptied.name))
+  return emptied ? giveAway(index, emptied) : NOTHING_GIVEN
 }
 
 /**
@@ -172,7 +175,12 @@ export async function openWithRetries(
 interface Found extends Omit<Volume, "latest" | "leftovers" | "nameless"> {
   /** See `Reader`. */
   readonly isOnlyHurt?: boolean
+  /** As `Index.latest` was before the start changed anything. */
+  readonly latest: Int32Array
+  /** The records of what the start has changed in the tree. */
+  readonly given: Int32Array
 }
+const NOTHING_GIVEN = new Int32Array(0)
 /** Where a mount begins to read the log. */
 export const logPlace = (root: Int32Array): LogPlace => ({
   segment: Math.floor(root[R.LOG_BLOCK]! / SEGMENT_BLOCKS),
@@ -200,12 +208,15 @@ function create(file: DiskFile, space = new Space(file)): Found {
   const loss = hasRemains(file) ? lostAll(place) : undefined
   writeLoss(words, loss)
   const tree = new Tree(nodeReader(file), TreeNode.empty(0), 1)
+  const index = new Index(tree)
   const root = new Root(file, words)
   const kept = new Kept(space, undefined, [])
   return {
     space,
     log,
-    index: new Index(tree),
+    index,
+    latest: index.latest.slice(),
+    given: NOTHING_GIVEN,
     root,
     mapBlocks: [],
     isNew: true,
@@ -256,16 +267,18 @@ function create(file: DiskFile, space = new Space(file)): Found {
  *
  * When a commit is missing, perhaps only the newest record or a later commit tells of that. If the device cannot read a place
  * that could be the one, nobody knows, and then `doubt` tells.
+ *
+ * `begin` changes each tree that is tried as the start will, answers the records of that, and throws when something is missing that the
+ * start needs. All of it is in memory only.
  */
 export function open(
   file: DiskFile,
   { whole: [newest, older], unread }: Roots,
-  needs: Needs = () => {},
+  begin: (index: Index) => Int32Array = () => NOTHING_GIVEN,
 ): Found {
   const go = (words: Int32Array, last?: Int32Array): Found => {
     const found = mount(file, words, newest!, last)
-    needs(found.index)
-    return found
+    return { ...found, given: begin(found.index) }
   }
   if (!older || leadsToSame(newest!, older)) {
     const only = attempt(() => go(newest!, older))
@@ -350,7 +363,10 @@ function waitForBetter(file: DiskFile, before: Found, newest: Int32Array, why: U
   if (!isFound(now) || compare(before, now).canBeBetter) throw why
 }
 
-/** Reads what a volume can't be opened without. Throws when the disk doesn't have a part of it, or doesn't give it now. */
+/**
+ * Reads what a volume can't be opened without. Throws when the disk doesn't have a part of it, or doesn't give it now. A folder that begins
+ * empty is so already.
+ */
 export type Needs = (index: Index) => void
 /** What a root record leads to, or why it does not. */
 type Try = Found | VolumeError | Unreadable
@@ -373,7 +389,7 @@ const hasEveryCommit = (file: DiskFile, one: Try): one is Found =>
 /** The only way there is, when the device cannot read the other root record. */
 function inDoubt(file: DiskFile, only: Try, unread: Unreadable): Found {
   if (!isComplete(only) && !hasEveryCommit(file, only)) throw unread
-  return { ...only, doubt: only.index.latest.slice() }
+  return { ...only, doubt: only.latest }
 }
 function orThrow(only: Try): Found {
   if (!isFound(only)) throw only
@@ -451,6 +467,8 @@ function mountFrom(
     space,
     log,
     index,
+    latest: index.latest.slice(),
+    given: NOTHING_GIVEN,
     root,
     mapBlocks,
     isNew: false,

@@ -2,6 +2,7 @@
 import { expect } from "bun:test"
 import { newStat, PAGE } from "../kernel/core.ts"
 import type { SharedDisk } from "../../store/disk/disk.ts"
+import type { Emptied } from "../../store/disk/emptied.ts"
 import { APART } from "../../store/disk/flushes.ts"
 import type { TreeNode } from "../../store/disk/node.ts"
 import { leadsToSame, R, readRoots } from "../../store/disk/root.ts"
@@ -10,6 +11,7 @@ import { badAt } from "./bad-file.ts"
 import { MemoryFile } from "./memory-file.ts"
 import { type Mounted, mounted } from "./mounted.ts"
 import { put, valueOf } from "./one-value.ts"
+import type { Programs } from "./programs.ts"
 
 export const SIZES = { inodes: 1024, pages: 512 }
 const FILES = 300
@@ -46,13 +48,19 @@ export interface Volume extends Mounted {
 export const VALUE = 5
 /** Of files that two nodes have something of. */
 const EDGES = "/edges"
+/** So many files are older than the folder that a start has put in the place of another one. With them it is in the third node. */
+const BEFORE_EMPTIED = 80
 /**
  * A folder can only be read with the inodes of all files in it. So the files of each node have their own. The folders come after all
- * files, so nothing but files is in most nodes.
+ * files, so nothing but files is in most nodes. The folder that is `emptied` was given away by one start already, and has something in it
+ * again. So its inode stands between those of files.
  */
-export function filled(): Volume {
+export function filled(emptied?: Emptied): Volume {
   const file = new MemoryFile()
-  const volume = { file, ...mounted(file, SIZES), paths: new Map<number, string>() }
+  const first = mounted(file, SIZES)
+  for (let i = 0; i < BEFORE_EMPTIED; i++) put(first.store, `/${i}`, VALUE)
+  const now = emptied ? startedAgain(file, first.store, emptied) : first
+  const volume = { file, ...now, paths: new Map<number, string>() }
   const { store, disk, paths } = volume
   const stat = newStat()
   const move = (from: string, to: string): void => {
@@ -60,7 +68,7 @@ export function filled(): Volume {
     expect(store.stat(to, true, stat)).toBe(0)
     paths.set(stat.ino, to)
   }
-  for (let i = 0; i < FILES; i++) put(store, `/${i}`, VALUE)
+  for (let i = BEFORE_EMPTIED; i < FILES; i++) put(store, `/${i}`, VALUE)
   expect(store.mkdir(EDGES, 0o755)).toBe(0)
   for (let i = 0; i < FILES; i++) move(`/${i}`, `${EDGES}/${i}`)
   save(store)
@@ -71,6 +79,17 @@ export function filled(): Volume {
   }
   save(store)
   return volume
+}
+function startedAgain(file: MemoryFile, store: Programs, emptied: Emptied): Mounted {
+  const fill = (programs: Programs, name: string): void => {
+    expect(put(programs, `/${emptied.name}/${name}`, VALUE)).toBe(PAGE)
+    expect(programs.sync()).toBe(0)
+  }
+  expect(store.mkdir(`/${emptied.name}`, emptied.mode)).toBe(0)
+  fill(store, "old")
+  const next = mounted(file, SIZES, emptied)
+  fill(next.store, "new")
+  return next
 }
 export function save(store: Volume["store"]): void {
   expect(put(store, "/other", VALUE)).toBe(PAGE)
@@ -183,8 +202,8 @@ export const PLACES = [
   ["before", FOURTH],
 ] as const
 /** Both root records lead to a tree with these nodes, and each has room for a neighbour. */
-export function withRoomIn(...nodes: readonly number[]) {
-  const volume = filled()
+export const withRoomIn = (...nodes: readonly number[]) => makeRoomIn(filled(), nodes)
+export function makeRoomIn(volume: Volume, nodes: readonly number[]) {
   for (const node of nodes) makeRoom(volume, node)
   settle(volume)
   const leaves = leavesOf(volume.disk)

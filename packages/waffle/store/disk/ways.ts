@@ -15,25 +15,21 @@ export interface Wanted {
 const [DOT, SLASH] = [46, 47]
 /** As in the kernel. */
 const LINKS_MOST = 40
-/** The number of no file. The folder that begins empty is here, whatever it has on disk. */
-const EMPTY_FOLDER = 0
 
 /**
  * Fails where the disk doesn't have, or doesn't give, a node that the kernel reads on the way to one of these names. A name that isn't
  * there is no failure. All names of a folder come into memory together, each with its inode and what a link says. So each folder on the
- * way needs all of that. `emptied` is the folder of the top directory that begins without what is in it.
+ * way needs all of that. The tree has to be as the kernel will find it, with everything done that a start changes.
  */
-export function readWays(index: Index, wanted: readonly Wanted[], emptied?: string): void {
-  const ways = new Ways(index, emptied === undefined ? undefined : bytesOf(emptied))
-  for (const { path, follows } of wanted) ways.go(bytesOf(path), follows)
+export function readWays(index: Index, wanted: readonly Wanted[]): void {
+  const ways = new Ways(index)
+  const encoder = new TextEncoder()
+  for (const { path, follows } of wanted) ways.go(encoder.encode(path), follows)
 }
 
 class Ways {
   private readonly read = new Set<number>()
-  constructor(
-    private readonly index: Index,
-    private readonly emptied: Uint8Array | undefined,
-  ) {}
+  constructor(private readonly index: Index) {}
 
   go(path: Uint8Array, follows: boolean): void {
     const steps = stepsOf(path).toReversed()
@@ -58,16 +54,13 @@ class Ways {
   }
 
   private above(folder: number): number {
-    if (folder === ROOT_INO || folder === EMPTY_FOLDER) return ROOT_INO
+    if (folder === ROOT_INO) return ROOT_INO
     return readInode(this.index.tree, folder)![Saved.PARENT]!
   }
   /** Nothing when there is no such name. */
   private find(folder: number, name: Uint8Array): { file: number; type: number } | undefined {
-    if (folder === EMPTY_FOLDER) return undefined
     this.readFolder(folder)
-    const named = findName(this.index, name, folder)
-    const isEmptied = folder === ROOT_INO && this.emptied && isSame(name, this.emptied)
-    return named && isEmptied ? { file: EMPTY_FOLDER, type: FileType.DIR } : named
+    return findName(this.index, name, folder)
   }
 
   private readFolder(folder: number): void {
@@ -101,9 +94,6 @@ class Ways {
   }
 }
 
-export const bytesOf = (text: string): Uint8Array => new TextEncoder().encode(text)
-const isSame = (a: Uint8Array, b: Uint8Array): boolean =>
-  a.length === b.length && a.every((byte, i) => byte === b[i])
 const isDots = (step: Uint8Array, count: number): boolean =>
   step.length === count && step.every((byte) => byte === DOT)
 
