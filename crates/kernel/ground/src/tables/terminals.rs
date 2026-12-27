@@ -380,7 +380,7 @@ impl Deref for Edit<'_> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AtTerminal {
     Nothing,
-    /// It is the one who writes there.
+    /// It is the one who writes there, or waits for its turn.
     Writes,
     /// It waits for input.
     Reads(Needs),
