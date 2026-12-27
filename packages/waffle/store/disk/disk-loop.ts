@@ -533,6 +533,7 @@ class DiskLoop {
     for (;;) {
       const wake = Atomics.load(w, Head.DISK_WAKE)
       if (this.isGivenUp) return undefined
+      this.answerForGood()
       this.listenForChange()
       this.tellUnsaved()
       const answer = await Promise.race([opened, this.wokenOrLate(wake, LOOK_IN_LINE_MS)])
