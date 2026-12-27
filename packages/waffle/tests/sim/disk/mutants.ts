@@ -443,8 +443,8 @@ export const mutants: readonly DiskDefect[] = [
     // Everything is written, but no commit names it yet.
     name: "sync-does-not-wait-for-the-commit",
     file: DISK,
-    find: "    return this.isProven && this.unlogged.length === 0\n",
-    replace: "    return this.isProven\n",
+    find: " && this.isProven && this.unlogged.length === 0\n",
+    replace: " && this.isProven\n",
     caughtBy: DiskCheck.STATE,
     foundIn: "sync-comes-after-room-was-made",
   },
