@@ -192,13 +192,22 @@ fn move_nothing(tries: &mut Tries, ask: impl Fn(u32) -> Reply) -> Moved {
 
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_read")]
 pub extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
+    loop {
+        if let Some(done) = read_once(fd, pieces, count, out) {
+            return done;
+        }
+    }
+}
+/// Only a datagram call whose handler changed the descriptor can restart the whole read.
+#[inline(always)]
+fn read_once(fd: i32, pieces: u32, count: u32, out: u32) -> Option<Done> {
     let make = || slow::fd_read(fd, pieces, count, out);
     let (out_there, list, total) = match begin(pieces, count, out) {
         Ok(begun) => begun,
-        Err(errno) => return finish(Call::Read, 0, errno as i32),
+        Err(errno) => return Some(finish(Call::Read, 0, errno as i32)),
     };
     if total == 0 {
-        return read_nothing(fd, pieces, count, out);
+        return Some(read_nothing(fd, pieces, count, out));
     }
     let mut tries = tries_for(total > READ_AT_ONCE).behind(again::done_before().unwrap_or(0));
     let mut taken: Option<Taken> = None;
@@ -220,16 +229,22 @@ pub extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
     );
     // A socket for datagrams says at the first try that it is one.
     let moved = if moved.needs_datagram() {
-        messages::read_one(fd, list, total)
+        messages::read_one(fd, list, total)?
     } else {
         moved
     };
     let Some(taken) = taken else {
-        return settle(Call::Read, fd, out_there, tries, moved, make);
+        return Some(settle(Call::Read, fd, out_there, tries, moved, make));
     };
-    settle_taken(Call::Read, fd, out_there, tries, moved, taken, |at| {
-        slow::fd_pread(fd, pieces, count, at, out)
-    })
+    Some(settle_taken(
+        Call::Read,
+        fd,
+        out_there,
+        tries,
+        moved,
+        taken,
+        |at| slow::fd_pread(fd, pieces, count, at, out),
+    ))
 }
 /// As [`settle`]. The import that goes on is told where.
 #[inline(always)]

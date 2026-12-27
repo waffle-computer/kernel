@@ -30,6 +30,7 @@ import { DupFlag, NO_DISPATCH } from "../../../kernel/core-ts/combined/core/five
 import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { FD_CLOEXEC, FD_FILE, PROC_BASE } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { LoadState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { LockErrno, LockMode, NO_END } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import {
@@ -62,6 +63,8 @@ import { childOf, NEXT, secondThread, START, thread } from "./relatives.ts"
 import { Command, FIFO, Flock, makeFifo } from "./added.ts"
 import { Asleep, BUFFER, isLeft, JUMP, OUT, Program, threadsMemory } from "./program.ts"
 import { chooseCore, watch } from "./version.ts"
+import { Talker } from "./talker.ts"
+import { inet } from "./socket-steps.ts"
 import { Timing } from "./timers.ts"
 import { type Told, Watching } from "./watching.ts"
 
@@ -476,6 +479,21 @@ function coldInPlaceOfAnother(
   return { program, one, two, file, waits }
 }
 
+function replacement(
+  h: Hand,
+  sockets: Talker,
+  kind: "stream" | "pipe" | "file",
+): readonly [number, number] {
+  if (kind === "stream") return sockets.pair()
+  if (kind === "file") {
+    const fd = h.open("/open/swapped", { flags: Open.CREAT, write: true })
+    return [fd, fd]
+  }
+  const { program } = sockets
+  program.pipe()
+  return [program.view.getUint32(OUT, true), program.view.getUint32(OUT + 4, true)]
+}
+
 const cases: Readonly<Record<string, Case>> = {
   "another thread puts a pipe in the place of the one that a read waits for"(f) {
     const h = new Hand(false)
@@ -528,6 +546,30 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("a file that the thread still keeps", kept(h), 0)
     f.isWhole(h)
     isInRust(f, h, "fd_read")
+  },
+  "a handler replaces the waiting datagram before read starts again"(f) {
+    for (const kind of ["stream", "pipe", "file"] as const) {
+      const h = new Hand(false)
+      const sockets = new Talker(f, h)
+      const reader = sockets.program
+      const fd = sockets.socket(Domain.INET4, SocketType.DGRAM)
+      sockets.bind(fd, inet(6000))
+      const writer = new Program(h)
+      writer.by = secondThread(h)
+      const [from, to] = replacement(h, sockets, kind)
+      writes(f, writer, to, NEW)
+      if (kind === "file") f.equal("rewind", writer.seekTo(from, 0), 0)
+      const handled = handles(h, reader, RAN_AND_RESTARTS, () => {
+        f.equal("released before handling", kept(h), 0)
+        f.equal("dup2", h.world.by.dup(h.task, from, fd, true, false), fd)
+      })
+      onFirstWait(reader, () => send(h))
+      reads(f, reader, fd, NEW)
+      f.equal("one handler", handled(), 1)
+      f.equal("released after read", kept(h), 0)
+      isInRust(f, h, "fd_read")
+      f.isWhole(h)
+    }
   },
   "a handler puts a pipe in the place before a read sleeps": (f) => replacesEarly(f, false, false),
   "a handler naps and does that": (f) => replacesEarly(f, true, false),
@@ -1390,7 +1432,11 @@ const cases: Readonly<Record<string, Case>> = {
     kill(h, task.pid, Signal.INT)
     for (const signal of [Signal.INT, LIBC_CANCEL]) threadKill(h, 1, signal)
     const partial = program.bytes.length - 1
-    f.equal("a partial record leaves the signal pending", program.claimSignal(partial), -Errno.FAULT)
+    f.equal(
+      "a partial record leaves the signal pending",
+      program.claimSignal(partial),
+      -Errno.FAULT,
+    )
     const own = [FROM_THREAD, task.pid, 0]
     takes("the thread's own cancel", [LIBC_CANCEL, ...own])
     const isAsked = world.calls.handling(task)
