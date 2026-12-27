@@ -115,7 +115,7 @@ function runtimeOf(
     programsOf(page, openStreams, openGateway, windows.programs),
     catalogOf(page, view !== undefined),
     terminalsOf(page),
-    bootOf(page),
+    bootOf(page, windows.programs),
     mountsOf(page),
     networkOf(page, startNetwork),
     observeOf(page),
