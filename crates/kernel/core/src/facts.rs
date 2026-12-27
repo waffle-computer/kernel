@@ -9,7 +9,6 @@
 use crate::attributes::node_behind;
 use crate::calls::{Behind, Caller, begin, can_be_path};
 use crate::path::{Who, charge_links, count_links_anew, lay_out_link, size_of_link};
-use crate::rights::{expect, expect_open};
 use crate::rooted::{End, Path};
 use crate::stat::read_row;
 use crate::terminals::{self, TerminalName};
@@ -79,10 +78,7 @@ fn look(area: &'static Area, bytes: u32) -> Result<End, Refusal> {
     if bytes > 0 {
         can_be_path(bytes)?;
     }
-    let asked = area.asked().at(0);
-    let end = Path::seen(area, asked, bytes)?;
-    expect(asked, end.found)?;
-    Ok(end)
+    Path::seen(area, area.asked().at(0), bytes)
 }
 #[inline(never)]
 fn behind(quiet: Quiet, caller: u32, fd: i32, wants: u32) -> Packed<Result<(), Refusal>> {
@@ -106,11 +102,7 @@ fn opened(me: Caller, fd: i32) -> Result<Node, Refusal> {
     let Behind::Store = Behind::of(file.kind().get()) else {
         return Err(Errno::EXDEV.into());
     };
-    let node = node_behind(file)?;
-    if let Node::Stored(inode) = node {
-        expect_open(me, inode)?;
-    }
-    Ok(node)
+    node_behind(file)
 }
 /// What is in `/proc` has no row either, but it has a path.
 #[inline(always)]

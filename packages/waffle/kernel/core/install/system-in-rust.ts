@@ -2,11 +2,11 @@
  * What the page makes in the tree for the system itself, besides what it begins with. All of these can be made again, and then only
  * change what is not so yet. Each answers what can't be made, and why.
  */
-import { USER } from "../core-ts/combined/kernel/layout.ts"
-import { SYSTEM_PAGES } from "../core-ts/files/src/shared/layout.ts"
-import { directoryOf } from "../late/start-names.ts"
-import type { ListsInRust, Patient, Refused } from "./lists-in-rust.ts"
-import { Making, type Order, type Owner } from "./making.ts"
+import { USER } from "../../core-ts/combined/kernel/layout.ts"
+import { SYSTEM_PAGES } from "../../core-ts/files/src/shared/layout.ts"
+import { directoryOf } from "../../late/start-names.ts"
+import type { ListsInRust, Patient, Refused } from "../lists-in-rust.ts"
+import { Making, type Order, type Owner } from "../making.ts"
 
 type Done = Promise<Refused | undefined>
 const OF_USER: Owner = { uid: USER, gid: USER }

@@ -3,15 +3,15 @@ import { Errno } from "../core-ts/combined/kernel/layout.ts"
 import { ROOT_INO } from "../core-ts/files/src/store.ts"
 import { type Descriptor, FilesInRust } from "./files-in-rust.ts"
 import type { Bound, SocketName } from "./host-calls.ts"
-import { ImageInRust } from "./image-in-rust.ts"
+import { ImageInRust } from "./install/image-in-rust.ts"
 import { ListsInRust, type Patient } from "./lists-in-rust.ts"
 import { LocksInRust } from "./locks-in-rust.ts"
 import { type LaterOrder, Making, type Order } from "./making.ts"
 import { MountsInRust } from "./mounts-in-rust.ts"
 import { type Beside, PAGE_ITSELF, type PageCore } from "./page.ts"
-import { PlacesInRust } from "./places-in-rust.ts"
+import { PlacesInRust } from "./install/places-in-rust.ts"
 import { ActsAs, PageErrno } from "./shared-numbers.ts"
-import { SystemInRust } from "./system-in-rust.ts"
+import { SystemInRust } from "./install/system-in-rust.ts"
 
 type Later = Pick<LaterOrder, "mode" | "size" | "source">
 
