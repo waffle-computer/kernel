@@ -130,6 +130,8 @@ interface Table {
   readonly isFree?: (table: Int32Array, row: number) => boolean
   /** Whether a field means nothing because of what else its row says. */
   readonly isUnused?: (table: Int32Array, row: number, field: number) => boolean
+  /** Whether only one of the cores uses a field so, as the row says in one of the two systems. */
+  readonly isOwn?: (table: Int32Array, row: number, field: number) => boolean
   /** Fields that hold a time of day, or a note that says nothing about the system. */
   readonly times?: readonly number[]
 }
@@ -372,6 +374,14 @@ const isBehindName = (table: Int32Array, row: number, field: number): boolean =>
 const WITH_OWN: readonly number[] = [FileKind.PipeRead, FileKind.PipeWrite, Kind.SOCKET, Kind.FIFO]
 const isLeftByAnother = (table: Int32Array, row: number, field: number): boolean =>
   field === F.Own && !WITH_OWN.includes(table[row + F.Kind]!)
+/**
+ * Rust has a closed file of a folder of the computer on a list until the host has heard of it, and its row still says so once it is
+ * free. TypeScript tells the host while it closes the file.
+ */
+const wasOnList = (table: Int32Array, row: number, field: number): boolean =>
+  (field === F.Target || field === F.Own) &&
+  table[row + F.Kind] === FileKind.Free &&
+  table[row + F.Own]! < 0
 /** Of the head: when the lock was used and who lost it, for the message when it was misused. Only TypeScript notes that. */
 const LOCK_NOTES = [Head.WORK_AT, Head.STOP_AT, Head.LOST_BY, Head.LOST_TO, Head.LOST_AT]
 /** Of the head: how often something changed on names, and where. It only has to be even while nothing changes. */
@@ -495,6 +505,7 @@ function rulesFor(
       idle: [F.Refs, F.Flags, F.Target, F.Aux, F.Own],
       isFree: (table, row) => table[row + F.Kind] === FileKind.Free,
       isUnused: isLeftByAnother,
+      isOwn: wasOnList,
     },
     {
       name: "pipe",
@@ -714,7 +725,7 @@ export function differentWords(
   const [rulesA, rulesB] = [rulesFor(a, used, pages), rulesFor(b, used, pages)]
   const bad: Difference[] = []
   for (const [i, rule] of rulesA.entries()) {
-    const { name, of, from, rows, words, times } = rule
+    const { name, of, from, rows, words, isOwn, times } = rule
     const [one, two] = of === "watches" ? [watchesA, watchesB] : [a[of], b[of]]
     const end = from + rows * words
     const next = (word: number): number => nextDifference(one, two, word, end)
@@ -723,6 +734,7 @@ export function differentWords(
       const field = (word - from) % words
       const row = word - field
       if (times?.includes(field)) continue
+      if (isOwn?.(one, row, field) || isOwn?.(two, row, field)) continue
       if (undone && isLeftInBoth([rule, one], [rulesB[i]!, two], row, field)) continue
       const text = `${name} ${(row - from) / words}, word ${field}: ${one[word]} and ${two[word]}`
       bad.push({ of, word, one: one[word]!, two: two[word]!, text })

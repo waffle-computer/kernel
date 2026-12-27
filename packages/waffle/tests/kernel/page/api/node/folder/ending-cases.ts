@@ -234,6 +234,7 @@ export const endingCases: readonly PageCase[] = [
             closer.closeLater(own)
             return { file: openSync(tree.at("file"), "r"), seen: NOBODY }
           },
+          isOpen: () => {},
           takeBack: () => {},
         })
         const before = openIn(tree).length

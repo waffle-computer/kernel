@@ -83,6 +83,8 @@ const WITHOUT_LOCK: Reasons = {
   "lock::release_for": "the lock itself",
   "lock::take_over": "the lock itself",
   "lock::wake_all": "words that only wake others",
+  "lock::tell_closed":
+    "a closed row that only the Worker writes that tells the host of it, until it is free",
   "lock::wake_beside": "the same",
   "lock::wake_watchers": "the same",
   "lock::wake_everybody": "the same",

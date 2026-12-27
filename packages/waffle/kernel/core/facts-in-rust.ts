@@ -147,7 +147,7 @@ export function factsAt(
     return looker.facts_of(caller, path.length, wants)
   })
 }
-/** The same about a file that this process has open. It has no name here. */
+/** The same about a file that this process has open. It has no name here. One of `/proc` has nothing but a path, and otherwise `EXDEV`. */
 export function factsOfOpen(
   core: RustCore,
   caller: number,

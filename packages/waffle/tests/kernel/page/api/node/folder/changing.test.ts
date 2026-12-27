@@ -11,6 +11,7 @@ import {
   EIO,
   EISDIR,
   EMFILE,
+  ENFILE,
   ENOENT,
   ENOSPC,
   ENOTEMPTY,
@@ -21,25 +22,29 @@ import {
   Whence,
 } from "../../../../../../kernel/abi/wire.ts"
 import { type Computer, computer, For } from "../../../../../../kernel/node/folder/computer.ts"
+import type { Table } from "../../../../../../kernel/node/folder/table.ts"
 import { Program } from "../../../../compare/program.ts"
-import { FOLDER, saysWhenClosed } from "../../../../core/outside.ts"
-import { Access, P } from "../../../../core.ts"
+import { FOLDER } from "../../../../core/outside.ts"
+import { Access, F, FILE_BASE, FileKind, MAX_FILES, P } from "../../../../core.ts"
 import { chooseForFile } from "../../../../scene.ts"
 import { AT_CWD, makeWorld, newWorker, OTHER, type World } from "../../../../world.ts"
 import { mountIn } from "./in-world.ts"
 import { INSIDE, openIn, SECRET, Tree } from "./tree.ts"
 
-const testClosing = saysWhenClosed(await chooseForFile(afterAll)) ? test : test.failing
+await chooseForFile(afterAll)
 const BOTH = Access.Read | Access.Write
 const NEW = Open.CREAT | Open.EXCL
 /** Everything is taken away from what the user of this process makes. */
 const WHOLE_MASK = 0o777
 const SHORT = 3
+/** Has the rows of the table that no program needs. */
+const THREAD = 1
 /** Where a program has what it writes. */
 const PIECES = 32768
 /** Nobody whom the mount's owner knows. */
 const STRANGER = 1002
 let tree: Tree
+let table: Table
 let world: World
 /** Another Worker with a thread of the same process, for what happens in the middle of a call. */
 let other: World
@@ -59,7 +64,7 @@ beforeEach(() => {
   world = makeWorld()
   other = newWorker(world.kernel.memory, world.at, OTHER, world.tasks)
   own = {}
-  mountIn([world, other], tree, changeable)
+  table = mountIn([world, other], tree, changeable)
   opened = openIn(tree)
 })
 afterEach(() => {
@@ -292,6 +297,24 @@ test("a process that can have no more descriptors makes no file and empties none
   expect([fs.existsSync(tree.at("new")), textAt("a/file")]).toEqual([false, INSIDE])
   expect(openIn(tree)).toEqual(held)
 })
+test("so it is when no more files can be open in the whole system, or in the folder", () => {
+  const { words } = world.kernel
+  const kinds = Array.from(
+    { length: MAX_FILES },
+    (_, file) => FILE_BASE + file * F.WORDS + F.Kind,
+  ).filter((at) => words[at] === FileKind.Free)
+  const tries = (): readonly number[] => [
+    openFile("new", { oflags: Open.CREAT }),
+    openFile("a/file", { oflags: Open.TRUNC }),
+  ]
+  for (const at of kinds) words[at] = FileKind.Regular
+  expect(tries()).toEqual([-ENFILE, -ENFILE])
+  for (const at of kinds) words[at] = FileKind.Free
+  while (table.take(THREAD) >= 0);
+  expect(tries()).toEqual([-ENFILE, -ENFILE])
+  expect([fs.existsSync(tree.at("new")), textAt("a/file")]).toEqual([false, INSIDE])
+  expect(openIn(tree)).toEqual(opened)
+})
 test("a file that the computer refuses to make or to open leaves no descriptor", () => {
   const next = openFile("a/file")
   expect(close(next)).toBe(0)
@@ -330,7 +353,7 @@ test("a descriptor that a program guesses is of no use before its file is open",
   expect(write(next, "x")).toBe(-EBADF)
   expect(textAt("new")).toBe("")
 })
-testClosing("what a program has closed is closed on the computer, also before it was open", () => {
+test("what a program has closed is closed on the computer, also before it was open", () => {
   const next = openFile("file")
   expect(close(next)).toBe(0)
   expect(openIn(tree)).toEqual(opened)
