@@ -4,7 +4,8 @@ import { newStat, PAGE } from "../kernel/core.ts"
 import type { SharedDisk } from "../../store/disk/disk.ts"
 import { APART } from "../../store/disk/flushes.ts"
 import type { TreeNode } from "../../store/disk/node.ts"
-import { leadsToSame, readRoots } from "../../store/disk/root.ts"
+import { leadsToSame, R, readRoots } from "../../store/disk/root.ts"
+import { SEGMENT } from "../../store/disk/space.ts"
 import { badAt } from "./bad-file.ts"
 import { MemoryFile } from "./memory-file.ts"
 import { type Mounted, mounted } from "./mounted.ts"
@@ -105,6 +106,20 @@ export function writeTree(volume: Volume, meanwhile: () => void = () => {}): voi
   disk.checkpointAt = NEVER
   if (isAgreed(volume)) save(store)
   expect(isAgreed(volume)).toBe(false)
+}
+/** A new tree is written, and the disk has no commit after it any more. Only the newest root record says that some were saved. */
+export function toldByNewest(volume: Volume): MemoryFile {
+  const { disk, store } = volume
+  const from = disk.log.place
+  writeTree(volume, () => save(store))
+  const to = disk.log.place
+  expect(to.segment).toBe(from.segment)
+  const file = new MemoryFile(volume.file)
+  file.data.fill(0, from.segment * SEGMENT + from.at, to.segment * SEGMENT + to.at)
+  const [newest, older] = readRoots(file) as [Int32Array, Int32Array]
+  const saysSo = [newest, older].map((root) => root[R.LOG_SAVED]! > newest[R.LOG_GROUP]!)
+  expect(saysSo).toEqual([true, false])
+  return file
 }
 /** From now on both records lead to the tree as it is. */
 export function settle(volume: Volume): void {

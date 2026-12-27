@@ -15,6 +15,7 @@ import {
   SECOND,
   settle,
   SIZES,
+  toldByNewest,
   type Volume,
   withRoomIn,
   within,
@@ -139,13 +140,21 @@ function pastGap(): Made {
   const now = goOnAfterGap(room.volume)
   return { file: now.file, at: placesIn(room, now), hasGap: true }
 }
+/** Only the newest record tells of the gap. */
+function toldOnce(): Made {
+  const room = withRoom()
+  joinBoth(room)
+  const file = toldByNewest(room.volume)
+  return { file, at: placesIn(room, { ...room.volume, file }), hasGap: true }
+}
 const STATES = {
   "two joined nodes": withJoined(),
   "two joined nodes, and a gap after both trees": withGap(),
   "two joined nodes, and a gap only on the older way": pastGap(),
+  "two joined nodes, and a gap that only the newest record tells of": toldOnce(),
 }
 type State = keyof typeof STATES
-const [JOINED, GAP, PAST] = Object.keys(STATES) as [State, State, State]
+const [JOINED, GAP, PAST, TOLD] = Object.keys(STATES) as [State, State, State, State]
 
 interface Row {
   readonly state: State
@@ -169,6 +178,7 @@ const ROWS: Record<string, readonly Row[]> = {
     { state: JOINED, damaged: ["older top", "shared", "new"], way: NEWEST },
     { state: JOINED, damaged: ["older top"], unread: ["new"], way: NEWEST },
     { state: PAST, damaged: ["older top"], way: NEWEST },
+    { state: TOLD, damaged: ["older top"], way: NEWEST },
   ],
   "the older way is damaged, the newest one can't be read": [
     { state: JOINED, damaged: ["older top"], unread: ["newest top"], way: AGAIN },
@@ -197,6 +207,7 @@ const ROWS: Record<string, readonly Row[]> = {
     { state: JOINED, unread: ["given up"], damaged: ["newest map"], way: OLDER },
     { state: GAP, damaged: ["newest top"], way: OLDER },
     { state: PAST, damaged: ["newest map"], way: OLDER },
+    { state: TOLD, damaged: ["newest top"], way: OLDER },
     { state: PAST, damaged: ["given up", "first"], way: OLDER },
     { state: PAST, damaged: ["given up", "given up 2", "first"], way: OLDER },
     { state: JOINED, damaged: ["given up", "given up 2", "first"], way: OLDER },
@@ -210,6 +221,8 @@ const ROWS: Record<string, readonly Row[]> = {
     { state: PAST, unread: ["newest map"], way: AGAIN },
     { state: JOINED, damaged: ["given up"], unread: ["first"], way: AGAIN },
     { state: PAST, unread: ["first"], way: AGAIN },
+    { state: TOLD, unread: ["newest top"], way: AGAIN },
+    { state: TOLD, unread: ["newest map"], damaged: ["shared"], way: AGAIN },
   ],
   "the older way lacks nothing that the newest one has, and that can't be read": [
     { state: GAP, unread: ["newest top"], way: OLDER },
@@ -228,6 +241,8 @@ const ROWS: Record<string, readonly Row[]> = {
     { state: PAST, way: NEWEST },
     { state: PAST, damaged: ["shared"], way: NEWEST },
     { state: PAST, unread: ["new", "shared"], way: NEWEST },
+    { state: TOLD, way: NEWEST },
+    { state: TOLD, unread: ["new"], way: NEWEST },
   ],
   "the older way lacks nothing that the newest one has, and that has no damage of its own": [
     { state: GAP, way: NEWEST },
@@ -243,6 +258,7 @@ const ROWS: Record<string, readonly Row[]> = {
     { state: GAP, damaged: ["given up", "new"], way: NEWEST },
     { state: GAP, damaged: ["new"], way: OLDER },
     { state: PAST, damaged: ["new"], way: OLDER },
+    { state: TOLD, damaged: ["new"], way: OLDER },
   ],
   "the same, and only one of them has a node that can't be read": [
     { state: JOINED, damaged: ["given up", "new"], unread: ["new 2"], way: AGAIN },

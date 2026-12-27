@@ -17,6 +17,7 @@ import {
   settle,
   SIZES,
   VALUE,
+  toldByNewest,
   type Volume,
   within,
   writeTree,
@@ -254,22 +255,22 @@ function endInRecord(file: MemoryFile, work: () => void): void {
   file.write = MemoryFile.prototype.write
   expect(isCut).toBe(true)
 }
-test("when only the newest record tells of a loss, and its tree is new, a first save that ends in the middle doesn't hide that", () => {
-  const volume = changed()
-  const from = volume.disk.log.place
-  writeTree(volume, () => save(volume.store))
-  const to = volume.disk.log.place
-  const [newest, older] = readRoots(volume.file) as [Int32Array, Int32Array]
-  expect(newest[R.LOG_SAVED]).toBeGreaterThan(newest[R.LOG_GROUP]!)
-  expect(older[R.LOG_SAVED]).toBeLessThanOrEqual(newest[R.LOG_GROUP]!)
-  const file = new MemoryFile(volume.file)
-  // All commits since that tree are missing, and nothing after them is left.
-  expect(to.segment).toBe(from.segment)
-  file.data.fill(0, from.segment * SEGMENT + from.at, to.segment * SEGMENT + to.at)
-  const { store } = again(volume, file)
-  endInRecord(file, () => {
-    put(store, newPath(0), VALUE)
-    store.sync()
-  })
-  again(volume, file)
-})
+test.each([
+  ["", 0],
+  [", also when the device doesn't give that tree at first", 1],
+])(
+  "when only the newest record tells of a loss, and its tree is new, a first save that ends in the middle doesn't hide that%s",
+  (_when, times) => {
+    const volume = changed()
+    const left = toldByNewest(volume)
+    const file = badAt(left, topOf(left, "newest"))
+    file.times = times
+    for (let look = 0; look < times; look++) expect(() => mounted(file, SIZES)).toThrow(Unreadable)
+    const { store } = again(volume, file)
+    endInRecord(file, () => {
+      put(store, newPath(0), VALUE)
+      store.sync()
+    })
+    again(volume, file)
+  },
+)

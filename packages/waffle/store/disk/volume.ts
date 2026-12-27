@@ -234,10 +234,10 @@ function create(file: DiskFile, space = new Space(file)): Found {
  * |                                    | can't be read                              |                                         |
  *
  * "Lacks a commit": its log has a gap, and `loss` tells of it. Both ways can lead to the same gap. "Lacks a node": see
- * `hasWhatIsFree`. "Is damaged" and "can't be read" are about what that way can't do without: the top of its tree, its map, its log, each
- * node that the log changes, and what the caller `needs`. Damage "of its own" is in another node, and not in one that is damaged for
- * the other way too. When both lack as many nodes, the newest one counts after a gap, because perhaps only its record tells of that,
- * and else the older one.
+ * `hasWhatIsFree`. "Something that the other has" is one of these two, or the word of the gap itself, see `tellsAlone`. "Is damaged"
+ * and "can't be read" are about what that way can't do without: the top of its tree, its map, its log, each node that the log changes,
+ * and what the caller `needs`. Damage "of its own" is in another node, and not in one that is damaged for the other way too. When both
+ * lack as many nodes, the newest one counts after a gap, and else the older one.
  *
  * When a commit is missing, perhaps only the newest record or a later commit tells of that. If the device cannot read a place
  * that could be the one, nobody knows, and then `doubt` tells.
@@ -262,7 +262,11 @@ export function open(
   // Nothing else is left to go back to. So where this tree is not whole, only what needs that place fails.
   if (before instanceof VolumeError) return go(newest!)
   const now = attempt(() => go(newest!))
-  if (isFound(before)) return better(before, now, newest!, hasFree)
+  if (isFound(before)) {
+    const group = isFound(now) ? now.log.group : newest![R.LOG_GROUP]!
+    const hasMore = !hasFree || group > before.log.group || !tellsAlone(file, older)
+    return better(before, now, hasMore)
+  }
   // The older tree may have what is damaged in this one. It never leads to more commits.
   if (!isFound(now) || now.index.tree.missing().damaged.length > 0) throw before
   return now
@@ -291,14 +295,21 @@ function hasWhatIsFree(file: DiskFile, { index }: Found, newest: Int32Array): bo
   return index.tree.isWhole((block) => used.has(block))
 }
 
-/** Which of two ways to go when the older one lacks a commit or a node, see `open`. `hasFree`: see `hasWhatIsFree`. */
-function better(before: Found, now: Try, newest: Int32Array, hasFree: boolean): Found {
-  const isBehind = before.log.group < newest[R.LOG_GROUP]!
-  if (now instanceof Unreadable && (isBehind || !hasFree)) throw now
+/**
+ * Whether the older way finds its gap without the newest record too. The first save writes over that one. When it is cut off there, the
+ * older record is all that is left, and the page has to hear of the loss from that.
+ */
+function tellsAlone(file: DiskFile, older: Int32Array): boolean {
+  const alone = attempt(() => mount(file, older, older))
+  return isFound(alone) && alone.hasGap
+}
+
+/** Which of two ways to go when the older one lacks a commit or a node, see `open`. `hasMore`: the newest one has something it lacks. */
+function better(before: Found, now: Try, hasMore: boolean): Found {
+  if (now instanceof Unreadable && hasMore) throw now
   if (!isFound(now)) return before
   const [lacks, lacked] = [now.index.tree.missing(), before.index.tree.missing()]
   const hasOwnDamage = lacks.damaged.some((block) => !lacked.damaged.includes(block))
-  const hasMore = !hasFree || now.log.group > before.log.group
   if (hasMore && !hasOwnDamage) return now
   const unread = onlyUnreadIn(lacks, lacked) ?? onlyUnreadIn(lacked, lacks)
   if (hasOwnDamage && unread) throw unread
