@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { execFileSync } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"
 import { resolve } from "node:path"
-import { testCap } from "./subprocess-caps.ts"
+import { CHILD_LIMIT_MS, testCap } from "./subprocess-caps.ts"
 
 test(
   "Node resolves every documented Node package entry to prepared JavaScript",
@@ -76,3 +76,36 @@ test("Node gets what the program tools pack programs with", () => {
   const said = execFileSync("node", ["--input-type=module", "--eval", script], options)
   expect(said).toBe("function\n")
 })
+
+test.each(["bun", "node"])(
+  "%s runs both test filesystems through the package export",
+  (host) => {
+    const suffix = host === "node" ? "/dist/testing/filesystem.js" : "/testing/filesystem.ts"
+    const script = `
+      import assert from "node:assert/strict"
+      import { createTestFilesystem } from "@waffle-os/runtime/testing/filesystem"
+      const entry = import.meta.resolve("@waffle-os/runtime/testing/filesystem")
+      assert.ok(entry.endsWith("${suffix}"), entry)
+      for (const storage of ["memory", "disk"]) {
+        const fs = await createTestFilesystem({ storage })
+        try {
+          const root = await fs.root("/")
+          await root.mkdir("src")
+          assert.equal((await root.stat("src")).kind, "directory")
+          const [barrier] = await fs.sync()
+          assert.equal(barrier.kind, storage === "disk" ? "durable" : "volatile")
+        } finally {
+          await fs.dispose()
+        }
+      }
+      console.log("done")`
+    const flags = host === "node" ? ["--input-type=module"] : []
+    const result = execFileSync(host, flags.concat("--eval", script), {
+      cwd: import.meta.dir,
+      encoding: "utf8",
+      timeout: CHILD_LIMIT_MS,
+    })
+    expect(result).toBe("done\n")
+  },
+  testCap(),
+)
