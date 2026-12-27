@@ -9,7 +9,7 @@ import type { PageCore } from "./page.ts"
 const PROGRAM_MODE = 0o755
 
 export class PlacesInRust {
-  /** What the last look has found. */
+  /** What the last look that found something has seen. */
   private seen: Facts | undefined
 
   constructor(
@@ -29,7 +29,6 @@ export class PlacesInRust {
   }
   /** `path` begins at the root. */
   stat(_from: number, path: string, isFollowed: boolean, into: Stat): number {
-    this.seen = undefined
     const facts = this.own.look(path, { isFollowed })
     if (facts === undefined || typeof facts === "number") return this.core.sure(facts)
     const { stat } = facts
@@ -41,7 +40,7 @@ export class PlacesInRust {
     into.times.set(times)
     return 0
   }
-  /** What the last look has found there. */
+  /** Of what the last look has found there. */
   isImageFile(): boolean {
     return this.seen?.isOfImage ?? false
   }

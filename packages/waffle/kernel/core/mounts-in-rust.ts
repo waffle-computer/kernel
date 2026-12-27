@@ -103,11 +103,10 @@ export class MountsInRust {
     })
     return volume < 0 ? { path: name, errno: volume } : { place, volume }
   }
-  /** `isThere` says before each try whether it is done already. */
-  async unmount(files: Patient, row: number, isThere: () => boolean): Promise<Unmounted> {
+  /** `row` is the one of its root. The files go with `free`. */
+  async unmount(files: Patient, row: number): Promise<Unmounted> {
     let place: string | undefined
     const errno = await files.patient(() => {
-      if (!isThere()) return 0
       const facts = this.own.look(HERE, { from: row, wants: FactsText.PATH })
       if (facts === undefined || typeof facts === "number") return this.core.sure(facts)
       const now = facts.text
