@@ -64,7 +64,8 @@ const APART = ["plain", "forker"]
 const FROM_USER = { isUnprepared: true, isApart: true } as const
 const ENDLESS: Guest = { ...guestOf(join(API, "node/endless.c")), ...FROM_USER }
 /** What the cases with a folder of the computer run. */
-const IN_FOLDER = ["asks", "starts-late"].map((name) => guestOf(join(API, `node/folder/${name}.c`)))
+const ASKS = "asks"
+const IN_FOLDER = [ASKS, "starts-late"].map((name) => guestOf(join(API, `node/folder/${name}.c`)))
 /** What is itself in that folder. */
 const OF_FOLDER: Guest = { ...guestOf(join(API, "node/folder/thread-late.c")), ...FROM_USER }
 interface AppCase {
@@ -254,7 +255,7 @@ async function setupOf({ plan }: TestRun): Promise<string> {
   const receipts = await listed(RECEIPTS)
   const names = (rows as HostSetup["rows"])
     .map(({ id }) => id)
-    .concat(APART, ENDLESS.name, OF_FOLDER.name)
+    .concat(APART, ENDLESS.name, OF_FOLDER.name, ASKS)
   const files = await Promise.all(
     names.map(async (id) => [id, await programFile(plan, `${id}.wasm`)] as const),
   )

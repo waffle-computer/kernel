@@ -66,6 +66,15 @@ const CASES: readonly FolderCase[] = [
     },
   },
   {
+    name: "a program that was started by a path from the working directory knows its whole path",
+    right: "readlink: /host/a/asks\n",
+    prepare(tree) {
+      fs.copyFileSync(fileOf("asks"), tree.at("a/asks"))
+      fs.chmodSync(tree.at("a/asks"), RUNS.mode)
+    },
+    got: ({ sh }) => sh("cd /host; a/asks readlink /proc/self/exe"),
+  },
+  {
     name: "a script starts, also one whose interpreter is in the folder or that is started by a link of the system",
     right: ["/host/script x\n", "one\n", "symlink: 0\n/work/link x\n"],
     prepare(tree) {

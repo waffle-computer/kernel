@@ -73,7 +73,7 @@ export function mountIn(
 ): Table {
   mountOutside(worlds[0].files)
   const { table, inThread } = folderOf(tree, own, asked)
-  for (const world of worlds) add(world, inThread(world.kernel))
+  for (const world of worlds) addTo(world, inThread(world.kernel))
   return table
 }
 /** Another Worker, which makes its calls as this thread, so that it can be ended. */
@@ -83,7 +83,12 @@ export function joins(
   thread: number,
   own: Partial<Computer> = {},
 ): void {
-  add(world, featureOf(world.kernel, table, thread, computerWith(own)))
+  addTo(world, featureOf(world.kernel, table, thread, computerWith(own)))
+}
+/** A runtime has all of this before its first program. A world has made its first files by now, so what it does next is a new one. */
+function addTo(world: World, feature: Feature): void {
+  add(world, feature)
+  world.by.beginAnew()
 }
 function add({ kernel, calls }: Pick<World, "kernel" | "calls">, feature: Feature): void {
   feature.tables!(kernel)

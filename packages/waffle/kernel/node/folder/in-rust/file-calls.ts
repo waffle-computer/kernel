@@ -294,7 +294,7 @@ function changes({ core, held }: Folder, on: On): Calls {
 
 function directories(program: Called, folder: Folder, on: On): Calls {
   const { guest } = program
-  const { core, held } = folder
+  const { held } = folder
 
   function list(at: Held, to: number, room: number, cookie: number, out: number): number {
     if (!guest.holds(to, room) || !guest.holds(out >>> 0, Int32Array.BYTES_PER_ELEMENT))
@@ -322,15 +322,9 @@ function directories(program: Called, folder: Folder, on: On): Calls {
   }
   /** The path of the directory in which the process works. */
   function workingIn(to: number, room: number, out: number): number {
-    const slot = program.begin()
-    for (;;) {
-      const before = core.workingIn(slot)
-      if (!before) return SLOW
-      const path = held.workingIn(before.held.ticket, before.where)
-      // Another thread may have left the directory meanwhile.
-      if (core.workingIn(slot)?.held.ticket !== before.held.ticket) continue
-      return typeof path === "number" ? -path : tellPath(path, to >>> 0, room >>> 0, out)
-    }
+    const path = pathOfWorkingIn(folder, program.begin())
+    if (path === undefined) return SLOW
+    return typeof path === "number" ? -path : tellPath(path, to >>> 0, room >>> 0, out)
   }
   /** The program learns how long it is also when it has no room for that. */
   function tellPath(path: string, to: number, room: number, out: number): number {
@@ -349,6 +343,16 @@ function directories(program: Called, folder: Folder, on: On): Calls {
     ],
     "runtime_fs.getcwd": ["iii", workingIn],
     "runtime_fs.fchdir": ["i", (fd: number) => on(fd, (at) => said(enter(folder, at)))],
+  }
+}
+/** The path of the directory in which the process works, or a negative errno. Undefined when that is none of the folder. */
+export function pathOfWorkingIn({ core, held }: Folder, slot: number): string | number | undefined {
+  for (;;) {
+    const before = core.workingIn(slot)
+    if (!before) return undefined
+    const path = held.workingIn(before.held.ticket, before.where)
+    // Another thread may have left the directory meanwhile.
+    if (core.workingIn(slot)?.held.ticket === before.held.ticket) return path
   }
 }
 /** `fchdir`. Answers a negative errno when the process may not work there. */

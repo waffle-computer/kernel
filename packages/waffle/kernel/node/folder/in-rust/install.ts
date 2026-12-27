@@ -9,7 +9,7 @@ import { openOften, Opening } from "../opening.ts"
 import { Paths } from "../paths.ts"
 import type { Called } from "./called.ts"
 import { CoreInRust } from "./core.ts"
-import { enter, fileCalls } from "./file-calls.ts"
+import { enter, fileCalls, pathOfWorkingIn } from "./file-calls.ts"
 import { putInFront } from "./in-front.ts"
 import { type Folder, pathCalls } from "./path-calls.ts"
 
@@ -89,5 +89,15 @@ function addToHost(core: RustCore, folder: Folder): void {
     const at = own.heldAt(slot, fd)
     // Another thread may have put something else there meanwhile.
     return at ? enter(folder, at) : -EBADF
+  }
+  const getcwd = core.getcwd.bind(core)
+  core.getcwd = (slot) => {
+    for (;;) {
+      const path = getcwd(slot)
+      if (path !== Answer.OUTSIDE) return path
+      const inFolder = pathOfWorkingIn(folder, slot)
+      // Another thread may have left the folder meanwhile.
+      if (inFolder !== undefined) return inFolder
+    }
   }
 }

@@ -37,8 +37,9 @@ export const folderInThread = (find: () => Shared, computer?: Computer): Feature
   calls(calls) {
     const core = coreInRust(calls.kernel)
     const open = folderOf(calls.kernel)
+    // What the core in Rust still leaves to the one in TypeScript is never about the folder.
     if (core) addCallsInRust(core, open)
-    addCalls(calls, open)
+    else addCalls(calls, open)
   },
 })
 /** Programs in the folder, for whoever starts them. */

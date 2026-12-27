@@ -7,6 +7,7 @@ import { sharedNow } from "../../store/clock.ts"
 import { nsAt } from "../../store/time.ts"
 import { NAME_BYTES, type Runs } from "../core-ts/late/commands.ts"
 import { BLOCK } from "../abi/calls.ts"
+import { byteString } from "../abi/wire.ts"
 import { AREA, PROGRAM } from "./area.ts"
 import { answerOf, valueOf } from "./reply.ts"
 import {
@@ -151,6 +152,7 @@ export interface KernelExports {
   open_staged(caller: number, flags: number, how: number, mode: number, bytes: number): number
   chdir_staged(caller: number, bytes: number): number
   fchdir(caller: number, fd: number): number
+  getcwd(caller: number): number
   settle_in(caller: number): number
   find_program(caller: number, bytes: number): number
   open_program(caller: number, bytes: number): number
@@ -768,6 +770,11 @@ export abstract class HostCalls {
   }
   fchdir(slot: number, fd: number): number | undefined {
     return this.freeing("fchdir", this.caller(slot), fd)
+  }
+  /** The path of the directory in which the process works, or a negative errno. */
+  getcwd(slot: number): string | number | undefined {
+    const bytes = this.call("getcwd", this.caller(slot))
+    return bytes === undefined || bytes < 0 ? bytes : byteString(this.stage, 0, bytes)
   }
   /** Goes on with a long file that `open` has begun to empty. That was allowed to, so nothing stops the other steps. */
   private empty(caller: number, fd: number): void {

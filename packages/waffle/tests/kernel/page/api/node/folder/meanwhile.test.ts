@@ -2,9 +2,12 @@
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import { EBADF, ENOENT, Open } from "../../../../../../kernel/abi/wire.ts"
 import { computer } from "../../../../../../kernel/node/folder/computer.ts"
+import { HeldFiles } from "../../../../../../kernel/node/folder/files.ts"
+import { CoreInRust } from "../../../../../../kernel/node/folder/in-rust/core.ts"
+import { folderOf } from "../../../../../../kernel/node/folder/install.ts"
 import { Program } from "../../../../compare/program.ts"
 import { FOLDER } from "../../../../core/outside.ts"
-import { Access, F, Kind, P, Volumes } from "../../../../core.ts"
+import { Access, F, Kind, P, type RustCore, Volumes } from "../../../../core.ts"
 import { chooseForFile } from "../../../../scene.ts"
 import { AT_CWD, broken, makeWorld, newWorker, OTHER, type World } from "../../../../world.ts"
 import { mountIn } from "./in-world.ts"
@@ -48,6 +51,33 @@ const enter = ({ by, seat }: World, path: string): number =>
 const openFile = ({ by, seat }: World, path: string): number =>
   by.open(seat.proc, AT_CWD, `${FOLDER}/${path}`, true, 0, Access.Read, 0, 0)
 
+interface OnFile {
+  read(into: Uint8Array): number
+  readAt(into: Uint8Array): number
+  name(): string
+}
+/** Calls on an open file, as the kernel goes on with them once it has seen of which kind that file is. */
+function callsOn({ calls, kernel, seat: { proc } }: World, fd: number): OnFile {
+  const core = kernel.core as RustCore | undefined
+  if (core) {
+    const inRust = new CoreInRust(core)
+    const files = new HeldFiles(folderOf(kernel), inRust)
+    const { held, where } = inRust.heldAt(proc.slot, fd)!
+    return {
+      read: (into) => files.read(held, into),
+      readAt: (into) => files.readAt(held, into, 0),
+      name: () => files.shownName(held.ticket, where),
+    }
+  }
+  const row = kernel.file(proc.home, fd)
+  const { read, readAt, name } = calls.added[Kind.FOLDER]!
+  return {
+    read: (into) => read(proc, row, into, false),
+    readAt: (into) => readAt!(proc, row, into, 0),
+    name: () => name!(row),
+  }
+}
+
 /** In a memory of its own, because other calls run in the middle of this one. */
 function cwdOf(caller: World): string {
   const program = new Program(caller, false)
@@ -72,18 +102,17 @@ test("the path of the working directory is never that of another open file", () 
   expect(opened).toBe(left)
 })
 test("a call for a file is EBADF when its row has just become another file's", () => {
-  const { by, calls, kernel, seat } = world
+  const { by, kernel, seat } = world
   const { proc } = seat
   const fd = openFile(world, "file")
   const row = kernel.file(proc.home, fd)
+  const { read, readAt, name } = callsOn(world, fd)
   expect(by.close(proc, fd)).toBe(0)
   const next = by.open(proc, AT_CWD, "/new", true, Open.CREAT, Access.Read, 0, 0o644)
   expect(kernel.file(proc.home, next)).toBe(row)
-  // So the kernel goes on when it has looked at the kind of the file before that.
-  const { read, readAt, name } = calls.added[Kind.FOLDER]!
   const into = new Uint8Array(1)
-  expect([read(proc, row, into, false), readAt!(proc, row, into, 0)]).toEqual([-EBADF, -EBADF])
-  expect(name!(row)).toBe("(unreachable)")
+  expect([read(into), readAt(into)]).toEqual([-EBADF, -EBADF])
+  expect(name()).toBe("(unreachable)")
 })
 test("a descriptor that is closed while its file is being opened can be another file's by then", () => {
   const { by, kernel, seat } = world
