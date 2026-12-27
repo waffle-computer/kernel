@@ -4,8 +4,10 @@ import { chooseForFile } from "../../kernel/scene.ts"
 import { VolumeError } from "../../../store/disk/damage.ts"
 import { Unreadable } from "../../../store/disk/disk-file.ts"
 import type { Emptied } from "../../../store/disk/emptied.ts"
+import { Item } from "../../../store/disk/items.ts"
 import { R, readRoots } from "../../../store/disk/root.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
+import type { Needs } from "../../../store/disk/volume.ts"
 import {
   FOURTH,
   isAgreed,
@@ -70,6 +72,8 @@ interface Made {
   readonly file: MemoryFile
   readonly at: Readonly<Record<Place, number>>
   readonly hasGap: boolean
+  /** A file that the older tree has in "given up", and the newest one in "new". */
+  readonly wanted: number
 }
 /** Two nodes will be joined. `file` is one of the second one, and `before` are the nodes of the older tree. */
 function withRoom() {
@@ -112,7 +116,7 @@ function withJoined(after: (volume: Volume) => MemoryFile = ({ file }) => file):
   writeTree(room.volume)
   const now = { ...room.volume, file: after(room.volume) }
   expect(isAgreed(now)).toBe(false)
-  return { file: now.file, at: placesIn(room, now), hasGap: false }
+  return { file: now.file, at: placesIn(room, now), hasGap: false, wanted: room.file }
 }
 /** The disk without the next commit, but with the one after it. */
 function withoutNext({ disk, file, store }: Volume): MemoryFile {
@@ -138,14 +142,15 @@ function pastGap(): Made {
   const room = withRoom()
   joinBoth(room)
   const now = goOnAfterGap(room.volume)
-  return { file: now.file, at: placesIn(room, now), hasGap: true }
+  return { file: now.file, at: placesIn(room, now), hasGap: true, wanted: room.file }
 }
 /** Only the newest record tells of the gap. */
 function toldOnce(): Made {
   const room = withRoom()
   joinBoth(room)
   const file = toldByNewest(room.volume)
-  return { file, at: placesIn(room, { ...room.volume, file }), hasGap: true }
+  const at = placesIn(room, { ...room.volume, file })
+  return { file, at, hasGap: true, wanted: room.file }
 }
 const STATES = {
   "two joined nodes": withJoined(),
@@ -160,6 +165,8 @@ interface Row {
   readonly state: State
   readonly damaged?: readonly Place[]
   readonly unread?: readonly Place[]
+  /** Whoever opens the volume can't do without the file that is `wanted`. */
+  readonly isWanted?: true
   readonly way: Way
 }
 const { OLDER, NEWEST, AGAIN, DAMAGED } = Way
@@ -260,18 +267,58 @@ const ROWS: Record<string, readonly Row[]> = {
     { state: PAST, damaged: ["new"], way: OLDER },
     { state: TOLD, damaged: ["new"], way: OLDER },
   ],
-  "the same, and only one of them has a node that can't be read": [
-    { state: JOINED, damaged: ["given up", "new"], unread: ["new 2"], way: AGAIN },
-    { state: JOINED, damaged: ["new"], unread: ["given up"], way: AGAIN },
+  "the same, and a node that can't be read changes nothing": [
+    { state: JOINED, damaged: ["given up", "new"], unread: ["new 2"], way: OLDER },
+    { state: JOINED, damaged: ["new"], unread: ["given up"], way: OLDER },
+    { state: JOINED, damaged: ["new", "new 2"], unread: ["given up", "given up 2"], way: OLDER },
+    { state: GAP, damaged: ["new"], unread: ["new 2"], way: OLDER },
+    { state: GAP, damaged: ["new", "new 2"], unread: ["given up"], way: OLDER },
+    { state: PAST, damaged: ["new"], unread: ["new 2"], way: OLDER },
+    { state: TOLD, damaged: ["new"], unread: ["new 2"], way: OLDER },
+    { state: PAST, damaged: ["given up", "given up 2", "new"], unread: ["new 2"], way: NEWEST },
+    { state: PAST, damaged: ["given up", "new"], unread: ["given up 2"], way: NEWEST },
+  ],
+  "the same, and which one lacks fewer nodes depends on one that can't be read": [
+    { state: JOINED, damaged: ["given up", "given up 2", "new"], unread: ["new 2"], way: AGAIN },
+    { state: JOINED, damaged: ["new"], unread: ["given up", "given up 2"], way: AGAIN },
+    { state: JOINED, damaged: ["given up", "new"], unread: ["given up 2"], way: AGAIN },
     { state: GAP, damaged: ["new"], unread: ["given up"], way: AGAIN },
-    { state: PAST, damaged: ["new"], unread: ["new 2"], way: AGAIN },
+    { state: PAST, damaged: ["given up", "new"], unread: ["new 2"], way: AGAIN },
+    { state: PAST, damaged: ["new"], unread: ["given up", "new 2", "shared"], way: AGAIN },
+  ],
+  "both lack as many nodes": [
+    { state: PAST, damaged: ["given up 2", "new"], way: NEWEST },
+    { state: JOINED, damaged: ["given up", "new 2"], way: OLDER },
+    { state: PAST, damaged: ["given up 2"], unread: ["new"], way: NEWEST },
+  ],
+  "the same, and only one of them has the file that is wanted": [
+    { state: PAST, damaged: ["given up 2", "new"], isWanted: true, way: OLDER },
+    { state: JOINED, damaged: ["given up", "new 2"], isWanted: true, way: NEWEST },
+    { state: PAST, damaged: ["given up", "new"], isWanted: true, way: DAMAGED },
+  ],
+  "the newest one can't be read where a file is wanted, and is worse whatever comes back": [
+    {
+      state: JOINED,
+      damaged: ["given up 2", "new 2"],
+      unread: ["new"],
+      isWanted: true,
+      way: OLDER,
+    },
+    { state: PAST, damaged: ["new 2"], unread: ["new"], isWanted: true, way: OLDER },
+    { state: TOLD, damaged: ["new 2"], unread: ["new"], isWanted: true, way: OLDER },
+  ],
+  "the newest one can't be read where a file is wanted, and may be the better one": [
+    { state: JOINED, damaged: ["given up 2"], unread: ["new"], isWanted: true, way: AGAIN },
+    { state: PAST, damaged: ["given up 2", "new 2"], unread: ["new"], isWanted: true, way: AGAIN },
+    { state: PAST, damaged: ["shared"], unread: ["new"], isWanted: true, way: AGAIN },
+    { state: PAST, damaged: ["given up 2"], unread: ["new"], isWanted: true, way: AGAIN },
   ],
 }
 
-function wayOf(file: MemoryFile, hasGap: boolean, emptied?: Emptied): Way {
+function wayOf(file: MemoryFile, hasGap: boolean, emptied?: Emptied, needs?: Needs): Way {
   const [newest, older] = readRoots(file) as [Int32Array, Int32Array]
   try {
-    const { disk } = mounted(file, SIZES, emptied)
+    const { disk } = mounted(file, SIZES, emptied, needs)
     expect(disk.loss !== undefined).toBe(hasGap)
     const tree = disk.volume.root.words[R.TREE]
     expect([newest[R.TREE], older[R.TREE]]).toContain(tree)
@@ -282,26 +329,27 @@ function wayOf(file: MemoryFile, hasGap: boolean, emptied?: Emptied): Way {
     throw error
   }
 }
-const nameOf = ({ state, damaged = [], unread = [] }: Row): string => {
+const nameOf = ({ state, damaged = [], unread = [], isWanted }: Row): string => {
   const hurt = damaged.map((place) => `${place} damaged`)
   const waits = unread.map((place) => `${place} unreadable`)
-  return hurt.concat(waits, state).join(", ")
+  return hurt.concat(waits, isWanted ? "a file wanted" : [], state).join(", ")
 }
 for (const [line, rows] of Object.entries(ROWS)) {
   test.each(rows.map((row) => [nameOf(row), row.way, row] as const))(
     `${line} (%s): a start %s`,
-    (_name, way, { state, damaged = [], unread = [] }) => {
-      const { file, at, hasGap } = STATES[state]
+    (_name, way, { state, damaged = [], unread = [], isWanted }) => {
+      const { file, at, hasGap, wanted } = STATES[state]
+      const needs: Needs = (index) => void (isWanted && index.tree.find(wanted, Item.INODE, 0))
       const left = damaged.reduce(
         (file, place) => writtenOver(file, at[place]),
         new MemoryFile(file),
       )
       const now = new PartlyRead(left)
       for (const place of unread) now.unread.add(at[place])
-      expect(wayOf(now, hasGap)).toBe(way)
+      expect(wayOf(now, hasGap, undefined, needs)).toBe(way)
       // Once the device gives everything again, nothing has to wait.
       now.unread.clear()
-      expect(wayOf(now, hasGap)).not.toBe(AGAIN)
+      expect(wayOf(now, hasGap, undefined, needs)).not.toBe(AGAIN)
     },
   )
 }

@@ -2,10 +2,11 @@
 import { afterAll, expect, test } from "bun:test"
 import { Making } from "../../../../kernel/core/making.ts"
 import type { Programs } from "../../../store/programs.ts"
-import { newStat, StoreErrno, USER } from "../../core.ts"
+import { FileType, newStat, StoreErrno, USER } from "../../core.ts"
 import type { MemoryFile } from "../../../store/memory-file.ts"
 import {
   blocksInUse,
+  chosen,
   contentsOf,
   CORRUPT,
   damagedAt,
@@ -27,13 +28,14 @@ await chooseForFile(afterAll)
 
 /** Their names take several blocks, which have nothing else in them. */
 const NAMES = 300
+const NAMES_IN_EACH = 100
 const MINE = Array.from({ length: 5 }, (_, i) => `/home/user/mine${i}`)
 const SHELLS = ["/usr/bin/sh", "/bin/sh"]
 const NOTHING = new Uint8Array()
 
 interface Volume {
-  /** The folder with many names. */
-  readonly folder: string
+  /** The folder with many names. Without one, all of them have some. */
+  readonly folder?: string
   readonly programs?: readonly string[]
   /** Path and target. */
   readonly link?: readonly [string, string]
@@ -42,10 +44,24 @@ async function volumeOf({ folder, programs: paths = SHELLS, link }: Volume) {
   const image = imageOf(paths)
   const whole = await usedVolume(image, (programs) => {
     for (const path of MINE) put(programs, path)
-    for (let i = 0; i < NAMES; i++) put(programs, `${folder}/name-that-takes-room-${i}`, NOTHING)
+    if (folder) crowd(programs, folder, NAMES)
+    else for (const one of foldersBelow(programs, "")) crowd(programs, one, NAMES_IN_EACH)
     if (link) replace(programs, ...link)
   })
   return { image, whole }
+}
+function crowd(programs: Programs, folder: string, names: number): void {
+  for (let i = 0; i < names; i++) put(programs, `${folder}/name-that-takes-room-${i}`, NOTHING)
+}
+/** All folders of the volume, and the top one as an empty path. What `/dev` and `/proc` have is in no volume. */
+function foldersBelow(programs: Programs, folder: string): string[] {
+  const stat = newStat()
+  const isFolder = (path: string): boolean =>
+    programs.stat(path, false, stat) === 0 && stat.type === FileType.DIR
+  const paths = (namesIn(programs, folder || "/") as string[])
+    .filter((name) => ![".", "..", "dev", "proc"].includes(name))
+    .map((name) => `${folder}/${name}`)
+  return [folder].concat(paths.filter(isFolder).flatMap((path) => foldersBelow(programs, path)))
 }
 const makeDirectory = (programs: Programs, path: string): void =>
   expect(programs.make({ kind: Making.DIRECTORY, path })).toBe(0)
@@ -63,7 +79,10 @@ const hasMine = (programs: Programs): boolean =>
     return typeof seen !== "number" && Buffer.compare(seen, contentsOf(path)) === 0
   })
 
-/** Damages every block in turn. Answers what became of the volume where that hit the folder. */
+/**
+ * Damages every block in turn. Answers what became of the volume where that hit the folder. The start that nobody has checked is what a
+ * system really needs. The choice of a tree has to ask for the same, because nobody can go back to the other tree after it.
+ */
 async function damageEach(volume: Volume): Promise<string[]> {
   const { image, whole } = await volumeOf(volume)
   const outcomes = new Set<string>()
@@ -71,14 +90,15 @@ async function damageEach(volume: Volume): Promise<string[]> {
     const damaged = damagedAt(whole, at)
     const unchecked = await startUnchecked(damaged, image).catch(() => undefined)
     const site = new Site(damagedAt(whole, at))
+    const choice = await said(chosen(damagedAt(whole, at), image))
     const started = await said(start(damagedAt(whole, at), image))
     const right = unchecked
-      ? { at, started: DONE, erased: "EINVAL" }
-      : { at, started: CORRUPT, erased: DONE }
-    expect({ at, started, erased: await site.erase(image) }).toEqual(right)
+      ? { at, choice: DONE, started: DONE, erased: "EINVAL" }
+      : { at, choice: CORRUPT, started: CORRUPT, erased: DONE }
+    expect({ at, choice, started, erased: await site.erase(image) }).toEqual(right)
     expect(site.files.size).toBe(unchecked ? 1 : 0)
     if (!unchecked) outcomes.add("fails")
-    else if (namesIn(unchecked, volume.folder) === -StoreErrno.IO)
+    else if (namesIn(unchecked, volume.folder ?? "/") === -StoreErrno.IO)
       outcomes.add(`starts, own files right: ${hasMine(await start(damaged, image))}`)
   }
   return Array.from(outcomes).toSorted()
@@ -111,6 +131,19 @@ const NEEDED: Readonly<Record<string, Volume>> = {
   },
   "/home": { folder: "/home" },
   "a folder on the way to /work": { folder: "/srv", link: ["/work", "/srv/work"] },
+  "a folder to which /work leads by way of /tmp": {
+    folder: "/srv",
+    link: ["/work", "/tmp/../srv/work"],
+  },
+  "a folder of programs behind a link that leads up first": {
+    folder: "/home/user/tools",
+    link: ["/usr/bin", "../home/user/tools"],
+  },
+  "a folder of programs behind a link that is beside it": {
+    folder: "/usr/tools",
+    link: ["/usr/bin", "tools"],
+  },
+  "each folder there is": {},
 }
 test.each(Object.entries(NEEDED))(
   "a volume with damage in %s is damaged for a start, and can be erased",
@@ -124,7 +157,7 @@ test("a volume with damage in /tmp starts, with nothing in it, and has its files
   let hits = 0
   for (const at of blocksInUse(whole)) {
     const damaged = damagedAt(whole, at)
-    if (inspect(damaged) !== -StoreErrno.IO) continue
+    if (inspect(damaged, "/tmp") !== -StoreErrno.IO) continue
     hits++
     const programs = await start(damaged, image)
     expect(namesIn(programs, "/tmp")).toEqual([".", ".."])
@@ -132,10 +165,19 @@ test("a volume with damage in /tmp starts, with nothing in it, and has its files
   }
   expect(hits).toBeGreaterThan(0)
 })
-/** What is in the old `/tmp`, or an errno. A volume that can't be opened at all says nothing about that. */
-function inspect(file: MemoryFile): string[] | number | undefined {
+test("a volume with damage in the folder of the old /tmp into which /work leads starts", async () => {
+  const volume: Volume = { folder: "/tmp/deep", link: ["/work", "/tmp/deep/work"] }
+  await damageEach(volume)
+  const { whole } = await volumeOf(volume)
+  const hits = blocksInUse(whole).filter(
+    (at) => inspect(damagedAt(whole, at), "/tmp/deep") === -StoreErrno.IO,
+  )
+  expect(hits.length).toBeGreaterThan(0)
+})
+/** What is in a folder of the volume, before a start empties one, or an errno. A volume that can't be opened at all says nothing about it. */
+function inspect(file: MemoryFile, path: string): string[] | number | undefined {
   try {
-    return namesIn(programsOn(file), "/tmp")
+    return namesIn(programsOn(file), path)
   } catch {
     return undefined
   }

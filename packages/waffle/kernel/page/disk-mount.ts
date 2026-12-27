@@ -1,11 +1,14 @@
 /** Opens a volume for a system that is about to start. */
 import { Damaged, VolumeError } from "../../store/disk/damage.ts"
+import type { OpenFile } from "../../store/disk/disk-loop.ts"
 import type { SharedDisk } from "../../store/disk/disk.ts"
 import { volumeId } from "../../store/disk/root.ts"
-import { openWithRetries } from "../../store/disk/volume.ts"
+import type { Emptied } from "../../store/disk/emptied.ts"
+import { type Needs, openWithRetries } from "../../store/disk/volume.ts"
+import { readWays, type Wanted } from "../../store/disk/ways.ts"
 import { type KernelLayout, newStat, ROOT_INO, SharedStore, StoreErrno, USER } from "../core.ts"
 import { OPEN_DIRS, TEMPORARY } from "../late/start-names.ts"
-import type { FoundVolume } from "./disk-messages.ts"
+import type { DiskSetup, FoundVolume } from "./disk-messages.ts"
 import type { ToldFile } from "./disk-progress.ts"
 import { STORE_OWNER } from "./disk-sleep.ts"
 
@@ -13,9 +16,32 @@ import { STORE_OWNER } from "./disk-sleep.ts"
 export const EMPTIED = { name: TEMPORARY.path.slice(1), mode: TEMPORARY.mode, owner: USER }
 
 /**
- * Rejects with a `VolumeError` when the volume is damaged where a start of this page needs it, and with the device's own error when that
- * could not be read. Damage elsewhere comes up only when somebody looks there, and a system can start without it.
+ * What a start looks for: it follows a link to a folder that is open to all, and none that has a program's name. When a start needs
+ * another name, it belongs here.
  */
+const wantedBy = (programs: readonly string[]): Wanted[] =>
+  OPEN_DIRS.map((path): Wanted => ({ path, follows: true })).concat(
+    programs.map((path) => ({ path, follows: false })),
+  )
+/** The same for whoever chooses between two trees. */
+export const needsOf =
+  (programs: readonly string[], emptied?: Emptied): Needs =>
+  (index) =>
+    readWays(index, wantedBy(programs), emptied?.name)
+
+/** What opening a volume needs to know of the start. */
+type Start = Pick<DiskSetup, "memory" | "at" | "programs"> & Partial<Pick<DiskSetup, "memoryPages">>
+/**
+ * Rejects with a `VolumeError` when the volume is damaged where a start needs it. Damage elsewhere comes up only when somebody looks
+ * there, and a system can start without it. `emptied` is what this start gives away.
+ */
+export function openForStart(start: Start, file: OpenFile, emptied?: Emptied): Promise<SharedDisk> {
+  const { memory, at, programs, memoryPages } = start
+  const check = (disk: SharedDisk): void => bringNames(start, disk)
+  const needs = needsOf(programs, emptied)
+  return openWithRetries(memory, at, STORE_OWNER, file, memoryPages, check, emptied, needs)
+}
+/** The same for a page of its own. When something could not be read, this rejects with the device's own error. */
 export async function mountVolume(
   memory: SharedArrayBuffer,
   at: KernelLayout,
@@ -23,9 +49,8 @@ export async function mountVolume(
   programs: readonly string[],
   memoryPages?: number,
 ): Promise<SharedDisk> {
-  const check = (disk: SharedDisk): void => lookAtNames(memory, at, disk, programs)
   try {
-    return await openWithRetries(memory, at, STORE_OWNER, file, memoryPages, check, EMPTIED)
+    return await openForStart({ memory, at, programs, memoryPages }, file, EMPTIED)
   } catch (error) {
     throw error instanceof VolumeError && file.unread ? file.unread.error : error
   }
@@ -37,22 +62,14 @@ export const foundIn = ({ volume }: SharedDisk): FoundVolume => ({
   isNew: volume.isNew,
 })
 /**
- * Looks for what a start looks for, in the same way, and for nothing else: it follows a link to a folder that is open to all, and
- * none that has a program's name. One name brings all others of its folder.
+ * Brings the names that a start looks for into memory, so that the page doesn't wait for one folder after the other. One name brings all
+ * others of its folder. The tree was chosen because it has them, so nothing can be missing here any more.
  */
-function lookAtNames(
-  memory: SharedArrayBuffer,
-  at: KernelLayout,
-  disk: SharedDisk,
-  programs: readonly string[],
-): void {
+function bringNames({ memory, at, programs }: Start, disk: SharedDisk): void {
   const files = new SharedStore(memory, at, STORE_OWNER)
   files.loader = disk.loader
   const found = newStat()
-  const insist = (path: string, follows: boolean): void => {
+  for (const { path, follows } of wantedBy(programs))
     if (files.stat(ROOT_INO, path, follows, found) === -StoreErrno.IO)
       throw new Damaged(`names on the way to ${path}`)
-  }
-  for (const path of OPEN_DIRS) insist(path, true)
-  for (const path of programs) insist(path, false)
 }

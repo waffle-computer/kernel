@@ -34,7 +34,7 @@ const NAME_BYTES = (1 << TYPE_SHIFT) - 1
  */
 export function giveAway(index: Index, { name, mode, owner }: Emptied): Int32Array {
   const out = new Words()
-  const named = findName(index, name)
+  const named = findName(index, new TextEncoder().encode(name))
   if (!named) return out.taken()
   let old: Int32Array | undefined
   isReadable(() => (old = readInode(index.tree, named.file)))
@@ -121,19 +121,18 @@ interface Named {
   readonly length: number
   readonly words: Int32Array
 }
-/** The name in the top folder. Fails when the disk doesn't give the names before it. */
-export function findName(index: Index, name: string): Named | undefined {
-  const bytes = new TextEncoder().encode(name)
-  const padded = new Uint8Array(Math.ceil(bytes.length / 4) * 4)
-  padded.set(bytes)
+/** A name in a folder. Fails when the disk doesn't give the names before it. */
+export function findName(index: Index, name: Uint8Array, folder = ROOT_INO): Named | undefined {
+  const padded = new Uint8Array(Math.ceil(name.length / 4) * 4)
+  padded.set(name)
   const wanted = new Int32Array(padded.buffer)
   let found: Named | undefined
-  index.tree.scanFile(ROOT_INO, Item.NAME, 0, (_, kind, cookie, words, at) => {
+  index.tree.scanFile(folder, Item.NAME, 0, (_, kind, cookie, words, at) => {
     if (kind !== Item.NAME) return false
     const type = words[at + SavedName.LENGTH]! >>> TYPE_SHIFT
     const length = words[at + SavedName.LENGTH]! & NAME_BYTES
     const isIt =
-      length === bytes.length && wanted.every((word, i) => word === words[at + SavedName.NAME + i])
+      length === name.length && wanted.every((word, i) => word === words[at + SavedName.NAME + i])
     if (isIt) found = { file: words[at + SavedName.CHILD]!, type, cookie, length, words: wanted }
     return !isIt
   })

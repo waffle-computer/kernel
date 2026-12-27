@@ -10,7 +10,7 @@ import type { SharedDisk } from "../../store/disk/disk.ts"
 import type { DiskFile } from "../../store/disk/disk-file.ts"
 import type { Emptied } from "../../store/disk/emptied.ts"
 import { type Rescued, rescueVolume } from "../../store/disk/rescue.ts"
-import { openVolume } from "../../store/disk/volume.ts"
+import { type Needs, openVolume } from "../../store/disk/volume.ts"
 import { newWorker, OTHER, tablesFor, WORKER } from "../kernel/world.ts"
 import { Programs } from "./programs.ts"
 
@@ -28,11 +28,11 @@ export interface Mounted {
   readonly store: Programs
   readonly disk: SharedDisk
 }
-/** The volume in `file` as a new page has it, with the disk Worker's part in the same thread. `emptied` as for `openVolume`. */
-export function mounted(file: DiskFile, sizes: Sizes, emptied?: Emptied): Mounted {
+/** The volume in `file` as a new page has it, with the disk Worker's part in the same thread. `emptied` and `needs` as for `openVolume`. */
+export function mounted(file: DiskFile, sizes: Sizes, emptied?: Emptied, needs?: Needs): Mounted {
   const at = layoutFor(sizes)
   const memory = tablesFor(at)
-  const disk = openVolume(memory, at, DISK, file, undefined, emptied)
+  const disk = openVolume(memory, at, DISK, file, undefined, emptied, needs)
   return { store: new Programs(newWorker(memory, at, WORKER, []), disk), disk }
 }
 /** What can still be read of a damaged volume. */
