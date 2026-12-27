@@ -187,7 +187,7 @@ export class VolumeLine {
   /**
    * Chromium keeps a page that was left, for a person who goes back. When it stops that page in the middle of a long write, the page still
    * has the volume. The browser ends it as soon as somebody asks for a lock that it has, but does nothing for those who asked before. So a
-   * page in line asks again and again. A page that lives notices nothing of that, and one that has given its volume away is kept.
+   * page in line asks again and again. A page that lives notices nothing of that, and it ends none that has given its volume away.
    */
   private askAgain(): void {
     if (this.turn) void isTaken(this.locks, this.turn.name).catch(() => undefined)
