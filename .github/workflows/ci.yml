@@ -526,6 +526,7 @@ jobs:
               - "lab/**"
               - "packages/waffle/scripts/{build-kernel,build-kernel-files,kernel-module}.ts"
               - "packages/waffle/tooling/{built-wasm,kernel-numbers,kernel-tables,program-tools-package}.ts"
+              - "packages/waffle/tests/fixtures/compile-wat.ts"
               - "packages/waffle/tooling/test-stall/**"
               # Both switch on the checks of the kernel's lock.
               - "{bunfig.toml,packages/waffle/bunfig.toml}"
