@@ -56,7 +56,7 @@ async function useNames(root: RootedFilesystem): Promise<void> {
   expect(await root.unlink("moved")).toBe(false)
   await root.rmdir("empty")
   expect(await errnoOf(root.open("to-nothing/x", { access: "read" }))).toBe(Errno.ENOENT)
-  expect(await errnoOf(root.unlink("a/b/none/x", { recursive: true }))).toBe(Errno.ENOENT)
+  expect(await root.unlink("a/b/none/x", { recursive: true })).toBe(false)
 }
 async function useOpenFiles(root: RootedFilesystem): Promise<void> {
   const file = await root.open("a/file", { access: "readwrite" })
