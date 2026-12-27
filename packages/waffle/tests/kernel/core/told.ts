@@ -14,12 +14,10 @@ import {
   type Kernel,
   Kind,
   MAX_FILES,
+  PAGE_OWNER,
   Signal,
   Task,
   THREAD_OVER,
-  W,
-  WORKER_BASE,
-  WorkerState,
 } from "../core.ts"
 import { GONE, newWorker, OTHER, type World, WORKER } from "../world.ts"
 import type { Case, Findings } from "./findings.ts"
@@ -32,6 +30,8 @@ import { watch } from "./version.ts"
 /** By what the host knows the files: the two that the caller has open, and the directory in which it works. */
 const [FIRST, SECOND, PLACE] = [11, 22, 33] as const
 const ALL: readonly number[] = [FIRST, SECOND, PLACE]
+/** No Worker has this number, and neither does the page. */
+const NOBODY = PAGE_OWNER + 1
 withKind()
 
 /** The first two descriptors of the caller are in the folder, and so is its directory. */
@@ -279,11 +279,14 @@ export const TOLD_CASES: Readonly<Record<string, Case>> = {
     const { kernel, at, tasks } = h.world
     const { slot } = h.task
     isInFolder(h)
+    const row = kernel.file(slot, 0)
     const living = newWorker(kernel.memory, at, OTHER, tasks)
     const gone = newWorker(kernel.memory, at, GONE, tasks)
     tellsHalfWay(living, (core) => core.close(slot, 0))
     tellsHalfWay(gone, (core) => core.close(slot, 1))
     isRight(f, "when both are about to tell", kernel)
+    kernel.core!.condemn(GONE)
+    isRight(f, "when one of them is dead and not buried yet", kernel)
     const heard: number[] = []
     const hear = (ticket: number): void => void heard.push(ticket)
     addKind(kernel, hear)
@@ -291,11 +294,11 @@ export const TOLD_CASES: Readonly<Record<string, Case>> = {
     f.equal("what the host hears from the burial", heard.join(), String(SECOND))
     isRight(f, "after the burial", kernel)
     f.equal("files that the living one has still to tell of", rowsOf(kernel).untold, 1)
-    const state = WORKER_BASE + OTHER * W.WORDS + W.State
-    const before = kernel.words[state]!
-    kernel.words[state] = WorkerState.Dead
-    f.isTrue("nobody would tell of it if that one were gone", kernel.audit().length > 0)
-    kernel.words[state] = before
+    const teller = FILE_BASE + row * F.WORDS + F.Own
+    const before = kernel.words[teller]!
+    kernel.words[teller] = ~NOBODY
+    f.isTrue("a file of which nobody would tell is a mistake", kernel.audit().length > 0)
+    kernel.words[teller] = before
     addKind(living.kernel, hear)
     living.kernel.core!.abandon()
     f.equal("what the host hears in all", heard.join(), [SECOND, FIRST].join())

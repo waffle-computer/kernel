@@ -172,6 +172,30 @@ for (const [what, path] of Object.entries(NEXT))
       expect(by.close(proc, fd)).toBe(0)
       expect(openIn(tree)).toEqual(before)
     })
+// The core in Rust looks and closes in one call, and `core/outside-changes.ts` stops that at every step.
+test.if(core === Core.TYPESCRIPT)(
+  "a descriptor of a file that can't be opened may be closed right before it is taken back",
+  () => {
+    const { by, kernel, seat } = world
+    const { proc } = seat
+    const fd = openFile(world, "file")
+    expect(by.close(proc, fd)).toBe(0)
+    let next: readonly number[] = []
+    whileOpening = () => {
+      const { lock } = kernel
+      kernel.lock = () => {
+        kernel.lock = lock
+        next = putsInPlace(fd, "/new")
+        kernel.lock()
+      }
+      return -EIO
+    }
+    expect(openFile(world, "file")).toBe(-EIO)
+    expect(next.length).toBeGreaterThan(0)
+    expect(rowOf(kernel, kernel.file(proc.home, fd))).toEqual(next)
+    expect(broken(world).concat(kernel.audit())).toEqual([])
+  },
+)
 test("a file that can't be opened has no descriptor", () => {
   const before = openFile(world, "file")
   const count = openIn(tree).length

@@ -65,7 +65,10 @@ export class CoreInTypeScript implements Core {
   }
   takeBack(slot: number, fd: number, ticket: number): void {
     const { kernel } = this.calls
-    if (this.ticketOf(kernel.file(slot, fd)) === ticket) kernel.close(slot, fd)
+    // It looks and closes in one change. Another thread would have time to close the descriptor in between.
+    kernel.update(() => {
+      if (this.ticketOf(kernel.file(slot, fd)) === ticket) kernel.closeLocked(slot, fd)
+    })
   }
   workIn({ slot, directory }: Place, ticket: number): number {
     const { files, kernel } = this.calls
