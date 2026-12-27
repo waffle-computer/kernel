@@ -17,6 +17,7 @@ import {
   type TabsCase,
   unlike,
 } from "./page-tabs-bench.ts"
+import { STOPPED_CASES } from "./page-tabs-stopped.ts"
 import { TERMINAL_CASES } from "./page-tabs-terminals.ts"
 import { emptyDisk, noteDiskUse } from "./site-disk.ts"
 
@@ -347,14 +348,26 @@ function canRun({ run }: { readonly run: TestRun }, { name, clearsShared }: Tabs
 }
 async function pageTabs(run: TestRun): Promise<void> {
   const { engine } = run.plan
-  const all = CASES.concat(TERMINAL_CASES)
+  const all = CASES.concat(TERMINAL_CASES, STOPPED_CASES)
     .map((one, at) => ({ ...one, volume: `t${at}` }))
     .filter(({ only = engine }) => only === engine)
     .filter(({ needsThreads }) => !needsThreads || engine !== Engine.Firefox)
   const chosen = run.choose(shareOf(run, all))
-  if (chosen.length === 0) return
-  const site = await TestPage.open(run, Site.Calls, { ready: READY })
-  for (const one of chosen) {
+  for (const isPlain of [false, true])
+    await casesIn(
+      run,
+      isPlain,
+      chosen.filter((one) => (one.isPlain ?? false) === isPlain),
+    )
+}
+async function casesIn(
+  run: TestRun,
+  isPlain: boolean,
+  cases: readonly (TabsCase & { readonly volume: string })[],
+): Promise<void> {
+  if (cases.length === 0) return
+  const site = await TestPage.open(run, Site.Calls, { ready: READY, isPlain })
+  for (const one of cases) {
     if (!canRun({ run }, one)) continue
     const bench = new Bench(run, site, one.volume)
     await run.test(one.name, () => one.work(bench), { limitMs: LIMIT_MS, crashes: one.crashes })
