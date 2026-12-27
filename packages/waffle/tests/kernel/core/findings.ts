@@ -81,6 +81,10 @@ export class ColdFile {
   leave(): void {
     this.w[this.page] = COLD_MAP
   }
+  /** Whether the file has the page that came back, and not another one in its place. */
+  get isBack(): boolean {
+    return this.w[this.page] === this.kept
+  }
   /** The page has to make room for another one before the call sees it. */
   answerInVain(): void {
     this.w[this.question + LoadField.STATE] = LoadState.DONE

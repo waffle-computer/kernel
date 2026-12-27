@@ -1,4 +1,5 @@
-//! Writes of more bytes than the stage holds, into files. One step has three parts, and up to 4 MiB are one step:
+//! Writes of more bytes than the stage holds, into files. One step has three parts, and up to 4 MiB are one step when there are
+//! enough free pages for that. With fewer it takes what there is, or waits until the disk Worker has made room for a short one.
 //!
 //! 1. [`take_pages`] takes empty pages for this Worker.
 //! 2. JavaScript copies the program's bytes into them. That takes the longest, and nobody has the lock then.
@@ -13,12 +14,14 @@ use crate::inodes::{Times, has_disk_worker, is_kept, lacks_room, no_room, touch_
 use crate::loads::stop_of;
 use crate::notices::tell_open;
 use crate::pages::{
-    Halt, Spared, after_a_save, count_pages, is_memory_spent, kept_pages, lose_place, made_run,
-    may_have_more, one_step, page_index, page_offset, pages_left, pages_of_step,
+    Halt, MAPS_OF_A_STEP, Spared, after_a_save, count_pages, is_memory_spent, kept_pages,
+    lose_place, made_run, may_have_more, page_index, page_offset, pages_left, pages_of_step,
+    small_step,
 };
 use crate::reads::NO_FILE;
 use crate::writes::{
-    Spot, Target, begins_before, clear_past_end, fitting, is_appending, start_of, target_of,
+    Spot, Stopped, Target, begins_before, clear_past_end, fitting, is_appending, start_of,
+    target_of, up_to,
 };
 use abi::layout::{Errno, FileKind, page_state, store, told};
 use abi::{Answer, Refusal, Reply, Stop};
@@ -29,15 +32,14 @@ use ground::held_pages::{
 };
 use ground::host;
 use ground::ids::{HandleId, InodeId, Owner, PageId};
-use ground::lock::{Ending, Locked, Outside};
+use ground::lock::{Locked, Outside};
 use ground::packed::Packed;
 use ground::tables::area::Area;
 use ground::tables::store::{PAGE_BYTES, Place, head, page_count};
 use ground::word::{Named, Word};
 
 /// Takes pages for the next step of a write of `wanted` bytes to the file `fd`, at `place`, or where the position of the open
-/// file is when that is below 0. Answers how many bytes they are for: fewer when there are fewer pages, and with hardly any it waits
-/// for more. `NotHere` for everything that is no file, and for too few pages in a system without a disk Worker.
+/// file is when that is below 0. Answers how many bytes they are for. `NotHere` for everything that is no file.
 #[unsafe(no_mangle)]
 pub extern "C" fn take_pages(caller: u32, fd: i32, place: f64, wanted: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
@@ -57,88 +59,55 @@ fn take(
     }
     // An exception, such as a full stack, has ended an earlier write.
     give_back(outside, me.worker)?;
-    let mut room = u32::MAX;
-    let halt = loop {
-        let taken = edit(outside, me.worker, |edit| {
-            take_up_to(edit, me, fd, spot, wanted, step, room)
-        });
-        match taken {
-            Ok(bytes) => return Ok(bytes),
-            Err(Stopped::Room(pages)) if pages < room => room = pages,
-            // There are fewer than the count of them says.
-            Err(Stopped::Room(_)) => break Refusal::NotHere.into(),
-            Err(Stopped::Halt(halt)) => break halt,
+    let taken = edit(outside, me.worker, |edit| {
+        let file = opened(me, fd, step)?;
+        let Target { handle, inode, .. } = target_of(me, fd, step)?;
+        let volume = inode.row().volume().get();
+        if lacks_room(volume) {
+            return Err(no_room(edit, volume, 0));
         }
-    };
-    Err(stop_of(halt, outside, me, fd, step))
+        let start = start_of(handle.row(), inode, spot);
+        let from = page_offset(start, page_index(start));
+        let most = most_pages() * PAGE_BYTES;
+        // The next step begins with a page then.
+        let bytes = if wanted <= most { wanted } else { most - from };
+        // Others may move the place before the pages go into the file. Bytes are only moved towards the start, each time by less
+        // than a page, so there is one page in front for each time.
+        let is_shared = me.has_threads() || !file.row().refs().is(1);
+        let can_move = is_appending(handle.row()) || spot.is_position() && is_shared;
+        let spare = if can_move { MOVES } else { 0 };
+        let count = (from + bytes).div_ceil(PAGE_BYTES) + spare;
+        // Without a page for the map of the file the bytes would be copied in vain, so the first try asks for those pages too. The map may
+        // be whole already, so the next one does without them. There is no next one when the disk can make no room: the call ends with
+        // `ENOSPC` then, also when the pages for the bytes are there. The page makes its call from the start again, and doesn't say so.
+        let may_ask = has_disk_worker() && !step.is_again() && me.worker != Owner::PAGE;
+        let wanted = Wanted {
+            count,
+            least: count.min(least_pages().max(spare + 1)),
+            may_be_on_list: is_kept(volume),
+            left: pages_to_leave(edit, volume, count),
+            may_take: if may_ask { 0 } else { MAPS_OF_A_STEP },
+        };
+        let (first, count) = take_empty(edit, volume, wanted)
+            .ok_or_else(|| no_room(edit, volume, pages_of_step(volume)))?;
+        let bytes = bytes.min((count - spare) * PAGE_BYTES - from);
+        after(first, spare)?.begin_copy(me.area(), spare * PAGE_BYTES + from);
+        keep(*edit, me, file, step);
+        Ok(bytes)
+    });
+    taken.map_err(|refusal: Refusal| stop_of(refusal.into(), outside, me, fd, step))
 }
-/// The same with no more than `room` pages for the bytes. Says [`Stopped::Room`] when there are fewer.
+/// Takes pages for this Worker, which go to a file of this volume later. Answers the first one and how many there are, or nothing when
+/// there are too few, and then the change has to be taken back.
 #[inline(always)]
-fn take_up_to(
-    edit: Edit,
-    me: Caller,
-    fd: i32,
-    spot: Spot,
-    wanted: u32,
-    step: Step,
-    room: u32,
-) -> Result<u32, Stopped> {
-    let file = opened(me, fd, step)?;
-    let Target { handle, inode, .. } = target_of(me, fd, step)?;
-    let volume = inode.row().volume().get();
-    if lacks_room(volume) {
-        return Err(no_room(edit, volume, 0).into());
-    }
-    let start = start_of(handle.row(), inode, spot);
-    let from = page_offset(start, page_index(start));
-    let most = most_pages() * PAGE_BYTES;
-    // The next step begins with a page then.
-    let bytes = if wanted <= most { wanted } else { most - from };
-    let bytes = bytes.min(room.saturating_mul(PAGE_BYTES) - from);
-    // Others may move the place before the pages go into the file. Bytes are only moved towards the start, each time by less
-    // than a page, so there is one page in front for each time.
-    let is_shared = me.has_threads() || !file.row().refs().is(1);
-    let can_move = is_appending(handle.row()) || spot.is_position() && is_shared;
-    let spare = if can_move { MOVES } else { 0 };
-    let count = (from + bytes).div_ceil(PAGE_BYTES) + spare;
-    let left = pages_to_leave(edit, volume, count);
-    let free = head().pages_left().get() - left as i32;
-    let Some(first) = take_empty(edit, volume, count, left) else {
-        return Err(too_few(edit, volume, free, spare));
-    };
-    let area = me.area();
-    after(first, spare)?.begin_copy(area, spare * PAGE_BYTES + from);
-    keep(*edit, me, file, step);
-    Ok(bytes)
-}
-/// What a step does that finds no more than `free` pages, of which it needs `spare` for other things than its bytes. It takes those,
-/// or waits when a step would be shorter than what the disk Worker can always make room for.
-#[inline(always)]
-fn too_few(edit: Edit, volume: i32, free: i32, spare: u32) -> Stopped {
-    if !has_disk_worker() {
-        return Refusal::NotHere.into();
-    }
-    if free < one_step() as i32 {
-        return no_room(edit, volume, pages_of_step(volume)).into();
-    }
-    Stopped::Room(free as u32 - spare)
-}
-/// Takes so many pages for this Worker, which go to a file of this volume later. Nothing when there are too few, and then the change has to
-/// be taken back.
-#[inline(always)]
-pub fn take_empty(edit: Edit, volume: i32, count: u32, left: u32) -> Option<HeldPage> {
-    let wanted = Wanted {
-        count,
-        may_be_on_list: is_kept(volume),
-        left,
-    };
-    let fresh = hold(*edit, wanted)?;
+pub fn take_empty(edit: Edit, volume: i32, wanted: Wanted) -> Option<(HeldPage, u32)> {
+    let held = hold(*edit, wanted)?;
     let taken = edit.worker().area().taken();
-    taken.put(taken.get() + fresh);
+    taken.put(taken.get() + held.fresh);
     if volume != store::FIRST_VOLUME && head().pages_left().get() < (page_count() >> 2) as i32 {
         edit.is_for_room();
     }
-    first_held(*edit, edit.worker())
+    first_held(*edit, edit.worker()).map(|first| (first, held.count))
 }
 #[inline(always)]
 pub fn most_pages() -> u32 {
@@ -158,15 +127,22 @@ fn after(first: HeldPage, count: u32) -> Result<HeldPage, Refusal> {
     }
     Ok(page)
 }
-/// Without a disk nobody loads anything, and nobody could make room.
+/// With so many pages a step is worth its while, and up to that a write is one change. More would never come together when the disk
+/// Worker makes just as much room as this asks for. Without a disk nobody could make any, so each page helps.
+#[inline(always)]
+fn least_pages() -> u32 {
+    if has_disk_worker() { small_step() } else { 1 }
+}
+/// What others need, and the second half of this step for the map of the file. Without a disk nobody loads anything.
 #[inline(always)]
 pub fn pages_to_leave(edit: Edit, volume: i32, count: u32) -> u32 {
     let spared = Spared::by(edit, count);
-    if has_disk_worker() {
+    let for_others = if has_disk_worker() {
         kept_pages(volume, spared)
     } else {
         0
-    }
+    };
+    for_others + MAPS_OF_A_STEP
 }
 
 /// Puts the pages into the file, with as many bytes as JavaScript has copied. The arguments are those of [`take_pages`], and the
@@ -213,14 +189,16 @@ fn write(
                 move_mine(outside, me, from);
                 has_moved = true;
             }
-            Err(Stopped::Room(pages)) => most = pages,
+            // The page puts a file in place of another one with a single write, and what was there has to stay when that fails.
+            Err(Stopped::Room(_)) if me.worker == Owner::PAGE => break Errno::ENOSPC.into(),
+            Err(Stopped::Room(bytes)) => most = bytes,
             Err(Stopped::Halt(Halt::Cold(page))) => {
-                let pages = begins_before(me, fd, spot, step, page)
-                    .map_or(u32::MAX, |start| page - page_index(start));
-                if pages >= most {
+                let bytes = begins_before(me, fd, spot, step, page)
+                    .map_or(u32::MAX, |start| up_to(page, start));
+                if bytes >= most {
                     break Halt::Cold(page);
                 }
-                most = pages;
+                most = bytes;
             }
             // The next try finds the pages where they are.
             Err(Stopped::Halt(Halt::Refused(Refusal::Busy))) => return Err(Refusal::Busy.into()),
@@ -237,7 +215,7 @@ struct Write {
     wanted: u32,
     is_later: bool,
     has_moved: bool,
-    /// It changes no more pages than that.
+    /// It writes no more bytes than that.
     most: u32,
     ms: f64,
 }
@@ -255,37 +233,6 @@ impl Written {
             Written::All(count) if count > 0 => Written::All(count | to_save),
             written => written,
         }
-    }
-}
-/// Why the change has been taken back.
-#[derive(Clone, Copy)]
-pub enum Stopped {
-    Halt(Halt),
-    /// There is room for so many pages of this step only. They are taken or written then, as on Linux.
-    Room(u32),
-}
-impl From<Halt> for Stopped {
-    #[inline(always)]
-    fn from(halt: Halt) -> Stopped {
-        Stopped::Halt(halt)
-    }
-}
-impl From<Refusal> for Stopped {
-    #[inline(always)]
-    fn from(refusal: Refusal) -> Stopped {
-        Stopped::Halt(refusal.into())
-    }
-}
-impl From<Errno> for Stopped {
-    #[inline(always)]
-    fn from(errno: Errno) -> Stopped {
-        Stopped::Halt(errno.into())
-    }
-}
-impl Ending for Stopped {
-    #[inline(always)]
-    fn takes_back(self) -> bool {
-        true
     }
 }
 impl Write {
@@ -323,11 +270,10 @@ impl Write {
         if fits == 0 {
             return Err(Errno::EFBIG.into());
         }
-        let until = (from + fits).min(self.most.saturating_mul(PAGE_BYTES));
-        if until <= from {
+        let count = fits.min(self.most);
+        if count == 0 {
             return Err(Errno::ENOSPC.into());
         }
-        let count = until - from;
         if page_part(area.held_from().get()) != from {
             if bytes > MOVED_WITH_LOCK && !self.has_moved {
                 return Ok(Written::Elsewhere(from));
@@ -349,7 +295,7 @@ impl Write {
             size,
             first: page_index(start),
             from,
-            until,
+            until: from + count,
         };
         part.hang(edit, spared, &mut hanging)?;
         hanging.end(edit, volume, first, spare);
@@ -443,6 +389,11 @@ impl Part {
     fn pages(self) -> u32 {
         self.until.div_ceil(PAGE_BYTES)
     }
+    /// There is no room for the page at `index`. What comes before is written.
+    #[inline(always)]
+    fn up_to(self, index: u32) -> Stopped {
+        Stopped::Room(((index - self.first) * PAGE_BYTES).saturating_sub(self.from))
+    }
     /// Puts the pages into the map of the file, in place of those that were there.
     #[inline(always)]
     pub fn hang(self, edit: Edit, spared: Spared, hanging: &mut Hanging) -> Result<(), Stopped> {
@@ -453,7 +404,7 @@ impl Part {
                 Ok(run) => run,
                 // There is no room for a page of the map, but what comes before needs none.
                 Err(Halt::Refused(Refusal::Errno(Errno::ENOSPC))) if index > self.first => {
-                    return Err(Stopped::Room(index - self.first));
+                    return Err(self.up_to(index));
                 }
                 Err(halt) => return Err(halt.into()),
             };
@@ -554,10 +505,7 @@ impl Hanging {
         match old {
             Place::In(old) => self.unused.add(*edit, old),
             Place::Hole => self.grown += 1,
-            Place::OnDisk => {
-                lose_place(edit, part.volume);
-                self.grown += 1;
-            }
+            Place::OnDisk => lose_place(edit, part.volume),
         }
         Ok(())
     }
@@ -576,12 +524,12 @@ impl Hanging {
     fn no_page_more(&self, edit: Edit, part: Part, index: u32) -> Stopped {
         let pages = self.counted(part.volume);
         if is_memory_spent(part.volume, pages) && may_have_more(part.volume, pages) {
-            let refusal = after_a_save(edit, part.volume);
+            let refusal = after_a_save(edit);
             if refusal == Refusal::Needs {
                 return refusal.into();
             }
         }
-        Stopped::Room(index - part.first)
+        part.up_to(index)
     }
     /// The pages that were taken and not needed go back too, and the `spare` first ones.
     #[inline(always)]
@@ -590,7 +538,7 @@ impl Hanging {
             edit.set(head().dirty_pages(), self.dirty);
             edit.add(head().dirty_page_count(), self.listed as i32);
         }
-        if volume != store::FIRST_VOLUME && self.grown > 0 {
+        if self.grown > 0 {
             count_pages(edit, volume, self.grown as i32);
         }
         let mut unused = self.unused;

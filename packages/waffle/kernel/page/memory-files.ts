@@ -85,7 +85,7 @@ async function untilNeeded(w: Int32Array, at: Layout, signal: AbortSignal): Prom
     const wake = Atomics.load(w, Head.DISK_WAKE)
     // In this order: whoever changes too much after the look finds a sleeper, and wakes it.
     Atomics.store(w, Head.DISK_IDLE, DiskState.GATHERING)
-    if (isLow(w, at) || questions(w, at).length > 0) return
+    if (isLow(w, at) || questions(w, at).length > 0 || isSaveAsked(w)) return
     await changeOrLook(w, Head.DISK_WAKE, wake, LOOK_MS)
   }
 }
@@ -99,6 +99,9 @@ function questions(w: Int32Array, at: Layout): number[] {
     if (Atomics.load(w, row + LoadField.STATE) === LoadState.ASKED) rows.push(row)
   return rows
 }
+/** Nothing here is saved for good. But only a save shows how much room there is again after a deletion. */
+const isSaveAsked = (w: Int32Array): boolean =>
+  Atomics.load(w, Head.SYNC_WANT) !== Atomics.load(w, Head.SYNC_DONE)
 /** Without a Worker nothing leaves shared memory, so all who wait want room. True when there was somebody. */
 function refuseRoom(w: Int32Array, at: Layout): boolean {
   const rows = questions(w, at)
@@ -107,5 +110,13 @@ function refuseRoom(w: Int32Array, at: Layout): boolean {
     Atomics.store(w, row + LoadField.STATE, LoadState.DONE)
     Atomics.notify(w, row + LoadField.STATE)
   }
-  return rows.length > 0
+  return refuseSave(w) || rows.length > 0
+}
+function refuseSave(w: Int32Array): boolean {
+  if (!isSaveAsked(w)) return false
+  const want = Atomics.load(w, Head.SYNC_WANT)
+  Atomics.store(w, Head.SYNC_ERRNO, Errno.NOSPC)
+  Atomics.store(w, Head.SYNC_DONE, want)
+  Atomics.notify(w, Head.SYNC_DONE)
+  return true
 }
