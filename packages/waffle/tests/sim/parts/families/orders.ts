@@ -1,10 +1,17 @@
 /** Each list has to reach its moment again when a call changes. */
 import { WaitFor } from "../../../kernel/core.ts"
-import type { Case, Switch, ThreadRunner, ThreadSuite } from "../../engine.ts"
+import {
+  type Case,
+  Policy,
+  type Switch,
+  type ThreadRunner,
+  type ThreadSuite,
+} from "../../engine.ts"
 import { LockOrders } from "../../lock/lock-orders.ts"
-import { searchOf } from "../../lock/scripted.ts"
+import { type Reaches, searchInParts, searchOf } from "../../lock/scripted.ts"
 import { everyEndOf } from "../every-end.ts"
-import { CHILD, extra, type Family, How, INIT, N, News, PARENT } from "./plan.ts"
+import { List } from "./mistakes.ts"
+import { CHILD, extra, type Family, How, INIT, N, News, Orphan, PARENT } from "./plan.ts"
 import { Moment, Order } from "./properties.ts"
 
 const one: Family = {
@@ -14,14 +21,14 @@ const one: Family = {
   which: WaitFor.Any,
   news: News.DEFAULT,
   poll: false,
-  orphan: false,
+  orphan: Orphan.NONE,
   sigwait: false,
   putsOff: false,
   before: 0,
   delay: 0,
 }
-const lost = { ...one, how: How.LOST, orphan: true, news: News.HANDLE }
-const stopped = { ...one, how: How.STOP }
+const lost = { ...one, how: How.LOST, orphan: Orphan.LIVE, news: News.HANDLE }
+const stopped = { ...one, how: How.STOP, news: News.HANDLE }
 const threads = { ...one, how: How.THREAD }
 const putsOff = { ...threads, putsOff: true }
 const helper = extra(threads)
@@ -29,12 +36,18 @@ const several = { ...one, codes: [17, 49, 251], poll: true }
 
 class Orders extends LockOrders<Family> {
   *family(): Generator<Case<Family>> {
-    yield this.caseWith([])
-    yield this.caseWith([], { plan: { ...one, orphan: true, news: News.BLOCK } })
+    // The host ignores SIGCHLD too. Catch an unwanted child in wait before it leaks at teardown.
     yield this.caseWith([], { plan: { ...one, news: News.IGNORE } })
+    yield this.caseWith([])
+    yield this.caseWith([], { plan: { ...one, orphan: Orphan.LIVE, news: News.BLOCK } })
     yield this.caseWith([], { plan: stopped })
     yield this.caseWith([], { plan: { ...several, which: WaitFor.Pid, news: News.HANDLE } })
     yield this.caseWith([], { plan: { ...several, how: How.GROUP, which: WaitFor.Group } })
+    // The grandchild ends first. Process 1 sleeps for any child before the child exits.
+    yield this.caseWith([], {
+      plan: { ...one, orphan: Orphan.ENDED },
+      schedule: { policy: Policy.SCRIPT, first: extra(one), switches: [] },
+    })
   }
 
   *afterExit(): Generator<Case<Family>> {
@@ -62,8 +75,13 @@ class Orders extends LockOrders<Family> {
   /** SIGCONT comes between the child's look at whether it is stopped and its sleep, or a little before or after. */
   *continuing(): Generator<Case<Family>> {
     this.look([])
-    const from = this.noted(CHILD, N.LOOKS)!
-    const through = this.noted(CHILD, N.RESUMED)!
+    const from = this.noted(CHILD, N.LOOKS)
+    const through = this.noted(CHILD, N.RESUMED)
+    if (!from || !through) {
+      // Let the runner judge the stalled order before trying to derive switches from it.
+      yield this.caseWith([])
+      return
+    }
     for (const { own, step } of this.accessesOf(CHILD, from.step)) {
       if (step > through.step) break
       yield this.caseWith([[CHILD, own, PARENT]])
@@ -107,16 +125,19 @@ class Orders extends LockOrders<Family> {
   }
 }
 
+const shared: Reaches = [Moment.EARLY, Moment.LATE, Order.LEAVING]
+const withMask: Reaches = [Order.MASK, ...shared]
+
 export const familySearchesOf = (suite: ThreadSuite<Family>) => ({
-  "families-at-wait": searchOf(
+  [List.AT_WAIT]: searchOf(
     suite,
-    [Moment.SLEPT, Moment.ADOPTED, Moment.RESUMED, Moment.EMPTY, Order.STOPPED],
+    [Moment.SLEPT, Moment.ADOPTED, Moment.RESUMED, Moment.EMPTY, Order.STOPPED, Order.INHERITED],
     (runner) => new Orders(runner, suite, one, PARENT).family(),
   ),
-  "families-after-exit": searchOf(suite, [Moment.READY, Order.ZOMBIE], (runner) =>
+  [List.AFTER_EXIT]: searchOf(suite, [Moment.READY, Order.ZOMBIE], (runner) =>
     new Orders(runner, suite, one, CHILD).afterExit(),
   ),
-  "families-before-sleep": searchOf(
+  [List.BEFORE_SLEEP]: searchOf(
     suite,
     [Order.BETWEEN, Moment.SLEPT, Order.CONTINUED],
     function* (runner) {
@@ -124,17 +145,17 @@ export const familySearchesOf = (suite: ThreadSuite<Family>) => ({
       yield* new Orders(runner, suite, stopped, PARENT).continuing()
     },
   ),
-  "families-last-thread": searchOf(
+  [List.LAST_THREAD]: searchInParts(
     suite,
-    [Moment.EARLY, Moment.LATE, Order.MASK, Order.LEAVING],
-    function* (runner) {
-      for (const plan of [threads, putsOff]) {
+    [threads, putsOff].map((plan) => ({
+      reaches: plan.putsOff ? shared : withMask,
+      *casesOf(runner: ThreadRunner<Family>) {
         yield* new Orders(runner, suite, plan, INIT).sending()
         yield* new Orders(runner, suite, plan, helper).blocking()
-      }
-    },
+      },
+    })),
   ),
-  "families-signal-wait": searchOf(
+  [List.SIGNAL_WAIT]: searchOf(
     suite,
     [Order.PASSED, Moment.EARLY, Moment.WAITED],
     ...[threads, putsOff].map(
@@ -142,7 +163,7 @@ export const familySearchesOf = (suite: ThreadSuite<Family>) => ({
         new Orders(runner, suite, { ...plan, sigwait: true }, CHILD).passing(),
     ),
   ),
-  "families-every-end-of-exit": everyEndOf(suite, {
+  [List.EXIT]: everyEndOf(suite, {
     plans: [lost],
     first: PARENT,
     mortal: CHILD,

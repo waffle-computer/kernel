@@ -11,6 +11,7 @@ use ground::lock::{self, Outside};
 use ground::tables::files::mask_words;
 use ground::tables::global;
 
+mod aside;
 mod cache;
 mod lost;
 mod names;
