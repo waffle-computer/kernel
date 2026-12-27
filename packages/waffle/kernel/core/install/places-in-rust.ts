@@ -1,10 +1,10 @@
 /** The files of installed programs, for `Places`. In a step that first looks and then changes something, it changes only what it has seen. */
-import { Errno, type Stat } from "../core-ts/files/src/store.ts"
-import type { Facts } from "./facts-in-rust.ts"
-import type { FilesInRust } from "./files-in-rust.ts"
-import type { ListsInRust, Patient } from "./lists-in-rust.ts"
-import { Making } from "./making.ts"
-import type { PageCore } from "./page.ts"
+import { StoreErrno as Errno, type StoreStat as Stat } from "../../core.ts"
+import type { Facts } from "../facts-in-rust.ts"
+import type { FilesInRust } from "../files-in-rust.ts"
+import type { ListsInRust, Patient } from "../lists-in-rust.ts"
+import { Making } from "../making.ts"
+import type { PageCore } from "../page.ts"
 
 const PROGRAM_MODE = 0o755
 
@@ -30,6 +30,11 @@ export class PlacesInRust {
   /** `path` begins at the root. */
   stat(_from: number, path: string, isFollowed: boolean, into: Stat): number {
     const facts = this.own.look(path, { isFollowed })
+    // Computed files have no store row. Rust can still stat them, and none belongs to the image.
+    if (facts === -Errno.XDEV) {
+      this.seen = undefined
+      return this.core.sure(this.own.stat(path, isFollowed, into))
+    }
     if (facts === undefined || typeof facts === "number") return this.core.sure(facts)
     const { stat } = facts
     if (!stat) return -Errno.NOENT

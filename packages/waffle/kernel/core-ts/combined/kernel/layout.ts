@@ -321,7 +321,7 @@ export enum Job {
   Thread = 3,
   /** `Resume` for a stack that may need any copy of the program's functions, not only the usual ones. */
   ResumeWhole = 4,
-  /** Start what a request of the page names, see `startFor`. Whoever takes it looks the program up, as `exec` does. */
+  /** Start what a request of the page names, see `startLocked`. Whoever takes it looks the program up, as `exec` does. */
   Begin = 5,
 }
 

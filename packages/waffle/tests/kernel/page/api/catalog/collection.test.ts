@@ -77,6 +77,17 @@ test("a file in the way takes back all programs of the call", async () => {
   expect(await world.mode("/bin/first")).toBeUndefined()
   expect(tool.disposals).toBe(1)
 })
+test("a computed file conflicts with a program and rolls back the other files", async () => {
+  const world = new World()
+  const { programs, filesystem } = world.runtime
+  const path = "/proc/uptime"
+  await world.runtime.mounts.mount({ at: "/proc", type: "procfs", createMountPoint: true })
+  const install = programs.onDemand(one("first"), one("uptime", { path }))
+  expect(await failureOf(install)).toBeInstanceOf(ProgramConflictError)
+  expect(programs.status()).toEqual([])
+  expect(await world.mode("/bin/first")).toBeUndefined()
+  expect((await filesystem.readText(path))?.length).toBeGreaterThan(0)
+})
 test("a handle tells what is wanted and what is", async () => {
   const tool = new Tool()
   const world = new World(toolBehaviours(tell), { programs: { onDemand: [tool.pkg] } })

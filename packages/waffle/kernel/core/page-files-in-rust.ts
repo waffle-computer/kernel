@@ -1,11 +1,11 @@
 /** The page's own calls to the file store, and what it makes in there for the system. */
 import { FilesInRust } from "./files-in-rust.ts"
-import { ImageInRust } from "./image-in-rust.ts"
+import { ImageInRust } from "./install/image-in-rust.ts"
 import { ListsInRust, type Patient } from "./lists-in-rust.ts"
 import { MountsInRust } from "./mounts-in-rust.ts"
 import { PAGE_ITSELF, type PageCore } from "./page.ts"
-import { PlacesInRust } from "./places-in-rust.ts"
-import { SystemInRust } from "./system-in-rust.ts"
+import { PlacesInRust } from "./install/places-in-rust.ts"
+import { SystemInRust } from "./install/system-in-rust.ts"
 
 export class PageFilesInRust extends FilesInRust {
   /** For `installImage`. */
