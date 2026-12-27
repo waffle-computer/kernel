@@ -27,6 +27,7 @@ import { makeFifo } from "./added.ts"
 import { CheckedCore } from "./checked.ts"
 import { telling } from "./eventful.ts"
 import { EventProgram } from "./eventful-program.ts"
+import { fileLookups } from "./file-lookups.ts"
 import { ColdFile } from "./findings.ts"
 import { Image, programOf } from "./image.ts"
 import { hasDeleted } from "./last-close.ts"
@@ -139,13 +140,14 @@ const acts: Readonly<Record<string, Act>> = {
 
 /**
  * Makes the call again and again, and each time somebody else acts one step later in it. Answers how many steps there are, and at
- * how many of them the other one could act. While somebody has the lock, it would wait.
+ * how many of them the other one could act. While somebody has the lock, it would wait. `act` hears whether the call has had the
+ * lock already, and `next` comes one step after it.
  */
 export function atEachStep(
   name: string,
   hand: Hand,
   user: number,
-  act: (other: Hand) => void,
+  act: (other: Hand, hadLock: boolean) => void,
   call: (step: number, position: (fd: number) => number) => void,
   next?: (other: Hand) => void,
 ): string {
@@ -168,15 +170,21 @@ export function atEachStep(
     restore(live, before)
     other.with(newWorkerWith(theirs, memory, at, OTHER, tasks)).as(SPARE)
     let left = step
+    let hadLock = false
     let pending: typeof next
     const world = newWorker(memory, at, WORKER, tasks, () => {
-      if (pending && words[lock] === 0) {
+      const now = left-- === 0
+      if (words[lock] !== 0) {
+        hadLock = true
+        return
+      }
+      if (pending) {
         pending(other)
         pending = undefined
       }
-      if (left-- !== 0 || words[lock] !== 0) return
+      if (!now) return
       done++
-      act(other)
+      act(other, hadLock)
       pending = next
     })
     hand.with(world).as(user)
@@ -521,6 +529,8 @@ const swaps: readonly Swap[] = [
   { first: PROGRAM, second: "a file", after: After.Reused },
   { first: PROGRAM, second: "zeros" },
   { first: "a file", second: PROGRAM },
+  { first: "a file", second: PROGRAM, after: After.Ends },
+  { first: "a file", second: "zeros", after: After.Ends },
   { first: "zeros", second: PROGRAM },
 ]
 const reads = {
@@ -880,6 +890,7 @@ function seekTogether(bad: string[]): string {
 export function between(): PartResult {
   const bad: string[] = []
   const said = Object.entries(acts).map(([name, act]) => tryAct(name, act, bad))
+  said.push(...fileLookups(atEachStep, bad))
   said.push(coldWhileReused("read", bad), coldWhileReused("pread", bad))
   said.push(readWhileAppended(bad), readWhileWritten(bad))
   said.push(talkWhileReplaced("send", bad), talkWhileReplaced("recv", bad))
