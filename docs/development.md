@@ -398,10 +398,12 @@ What these suites do not see:
 
 - The disk Worker and programs take turns only between two calls, or where the disk Worker gives the lock back.
   Nobody comes in between inside a call in Rust, also where that gives the lock back.
-- A program can be ended between two steps only as it empties or cuts a long file.
+- A program can be ended between two steps only as it empties or cuts a long file, and the page as it makes
+  another program of one.
 - Whether the disk Worker would really hear that it is woken: only the word that it waits on is looked at.
-- Files whose contents are not in the volume yet are left out, with all cases that have some, until the core in
-  Rust makes such files. A test fails when it opens one and they are still left out.
+- Files whose contents are not in the volume yet come from a list that the core in Rust makes, as the page's
+  programs and time zones do. For a pending file in one of its folders the page still writes that row in
+  TypeScript, and nothing here does the same.
 
 ### Run the simulator for hours
 
