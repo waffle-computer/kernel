@@ -1,4 +1,5 @@
 /** Compares the tables of two systems, or of one before and after a call. Only numbers: nothing here belongs to a core. */
+import { MAX_MEMORY_OBJECTS, MEMORY_OBJECT_BASE, MemoryObject } from "../../kernel/core/regions.ts"
 import {
   COMPUTED,
   DentryField as D,
@@ -145,6 +146,13 @@ const isNeighbourOfNone = (table: Int32Array, row: number, field: number): boole
   table[row + features.Watch.IsReady] === 0
 /** Rows of what programs wait for like files. */
 const FEATURES: readonly Feature[] = [
+  {
+    name: "memory object",
+    first: MEMORY_OBJECT_BASE,
+    words: MemoryObject.WORDS,
+    count: MAX_MEMORY_OBJECTS,
+    state: MemoryObject.Kind,
+  },
   {
     name: "eventfd",
     first: features.EVENT_BASE,

@@ -5,7 +5,6 @@ import type { Plan } from "../runner/plan.ts"
 
 type Reasons = Readonly<Record<string, string>>
 const NAMED = "named semaphores are not there yet"
-const MEMFD = "`memfd_create` is not there yet"
 /** The program fails on a real Linux too, because it was written for a system that can do less. */
 const LESS = "the test wants an error where Linux has none: "
 
@@ -45,8 +44,6 @@ const KNOWN: Readonly<Record<Kernel, Reasons>> = {
       "`/proc/uptime` begins with the system, and the clock for it with the page",
     "linux/libc-fork-start-command":
       "the test reads what today's kernel alone says about a failed `execve`",
-    "linux/libc-linux-events": MEMFD,
-    "linux/libc-memfd-seals": MEMFD,
     "linux/libc-mmap-shared": "shared memory of files is not there yet",
     "linux/libc-process":
       "it hands on every descriptor by its number, and wants those left out that close with `exec`",
@@ -63,6 +60,7 @@ const KNOWN: Readonly<Record<Kernel, Reasons>> = {
 }
 /** What only the core in TypeScript fails. */
 const IN_TYPESCRIPT: Reasons = {
+  "linux/libc-linux-events": "`memfd_create` is missing",
   "linux/libc-opath-parity": "`ioctl` on a path-only descriptor says ENOTTY instead of EBADF",
   "linux/libc-pipe-fstat": "a FIFO as the input ends before its bytes came",
   "linux/libc-proc-threads": "threads have no names of their own in `/proc`",
@@ -77,6 +75,8 @@ const IN_BUN: Reasons = {
 export function knownFor({ engine, kernel }: Plan, name: string): string | undefined {
   const known = KNOWN[kernel][name]
   if (known !== undefined || kernel === Kernel.Today) return known
+  if (name === "linux/libc-memfd-seals")
+    return isInRust() ? "transferring a sealed descriptor needs SCM_RIGHTS" : "`memfd_create` is missing"
   const inTypeScript = isInRust() ? undefined : IN_TYPESCRIPT[name]
   return inTypeScript ?? (engine === Engine.Bun ? IN_BUN[name] : undefined)
 }
