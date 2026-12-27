@@ -163,10 +163,24 @@ export async function buildProgram<Exports>(
   const bound = globals.filter((name) => name !== "undefined")
   // Already plain JavaScript: the marker keeps Bun from transpiling it again.
   const text = `// @bun\nexport function boot({ ${bound.join(", ")} }) {\n${programText(body)}\n}\n`
+  const { boot } = await loadProgramModule<Pick<Program<Exports>, "boot">>(text)
+  return { boot, globals, fingerprint: fingerprintOf(body) }
+}
+
+/** Revoking a URL releases the blob, but the loaded module still names it in errors. */
+const programUrls = new Set<string>()
+
+export function namesProgram(text: string): boolean {
+  for (const url of programUrls) if (text.includes(url)) return true
+  return false
+}
+
+export async function loadProgramModule<T>(text: string): Promise<T> {
   const url = URL.createObjectURL(new Blob([text], { type: "text/javascript" }))
   try {
-    const { boot } = (await import(url)) as Pick<Program<Exports>, "boot">
-    return { boot, globals, fingerprint: fingerprintOf(body) }
+    const loaded = (await import(url)) as T
+    programUrls.add(url)
+    return loaded
   } finally {
     URL.revokeObjectURL(url)
   }

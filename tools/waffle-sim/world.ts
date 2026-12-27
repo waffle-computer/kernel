@@ -72,6 +72,7 @@ function hostTurn(): Promise<void> {
  * of the seed and the code. Run one world at a time in a process: microtasks are shared.
  */
 export class World implements ActorWorld {
+  private static running = false
   readonly properties = new PropertyLedger()
   readonly channels = new Channels((message) => this.describeMessage(message))
   readonly waiters = new WaiterTable()
@@ -301,6 +302,7 @@ export class World implements ActorWorld {
 
   /** Run `scenario` to its end, or to the first violation. */
   async run(scenario: () => Promise<void>): Promise<Verdict> {
+    if (World.running) throw new Error("A World is already running in this process")
     this.add(this.scenario, {
       kind: "scenario",
       queue: this.scenario.callQueue,
@@ -311,6 +313,7 @@ export class World implements ActorWorld {
         )
       },
     })
+    World.running = true
     try {
       const verdict = await withStacksOfPrograms(() => withPlainAborts(() => this.runEvents()))
       const { violation } = this.properties
@@ -323,6 +326,7 @@ export class World implements ActorWorld {
       })
       return verdict
     } finally {
+      World.running = false
       for (const actor of this.actors) actor.end()
     }
   }
@@ -446,17 +450,8 @@ export class World implements ActorWorld {
 
   private describeMessage({ value }: ClonedMessage): unknown {
     const type = (value as { type?: unknown } | null)?.type
-    const digest = this.digestOf(value)
+    const digest = digestOf(value, (item) => this.nameOf(item))
     return typeof type === "string" || typeof type === "number" ? { type, digest } : { digest }
-  }
-  /** The program that sends it could catch the error and go on. */
-  private digestOf(value: unknown): string {
-    try {
-      return digestOf(value, (item) => this.nameOf(item))
-    } catch (error) {
-      this.fault ??= { error }
-      throw error
-    }
   }
 
   private nameOf(value: object): string | undefined {

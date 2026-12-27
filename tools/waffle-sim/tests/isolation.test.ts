@@ -1,10 +1,8 @@
 import { expect, test } from "bun:test"
 import { join } from "node:path"
-import type { Actor } from "../actor.ts"
 import { UnlistedGlobalError } from "../allowlist.ts"
 import { TICKS_PER_MS } from "../events.ts"
-import { PlaceInRunError } from "../places.ts"
-import { buildProgram } from "../program.ts"
+import { buildProgram, loadProgramModule } from "../program.ts"
 import { WorldProperty } from "../properties.ts"
 import { Verdict } from "../trace.ts"
 import type { World } from "../world.ts"
@@ -15,6 +13,7 @@ import type * as refusalsProgram from "./programs/refusals.ts"
 import { heardChannel } from "./suites/refusals.ts"
 
 const counter = await testProgram<typeof counterProgram>("counter")
+const refusalCases = await testProgram<typeof refusalsProgram>("refusals")
 
 test("each actor has its own module state, and a restart begins again", async () => {
   const counts: number[] = []
@@ -146,9 +145,8 @@ test("the stack of an error shows only the program, under a name that is the sam
 })
 
 test("an error of the simulated browser never says where it was made", async () => {
-  const program = await testProgram<typeof refusalsProgram>("refusals")
   await simulate(async (world) => {
-    const page = world.spawn("page", program)
+    const page = world.spawn("page", refusalCases)
     const channel = heardChannel()
     const refused = await world.call(page, "refusals", ({ refusals }) => refusals(channel))
     const places = { stack: undefined, sourceURL: undefined }
@@ -168,9 +166,8 @@ test("an error of the simulated browser never says where it was made", async () 
 })
 
 test("an error that the program itself throws while something is cloned comes through", async () => {
-  const program = await testProgram<typeof refusalsProgram>("refusals")
   await simulate(async (world) => {
-    const page = world.spawn("page", program)
+    const page = world.spawn("page", refusalCases)
     const channel = heardChannel()
     const thrown = await world.call(page, "getter", ({ failInClone }) => failInClone(channel))
     const stack = expect.stringMatching(/^RangeError: from the getter\n.*program\.invalid/)
@@ -178,31 +175,84 @@ test("an error that the program itself throws while something is cloned comes th
       { name: "RangeError", stack },
       { name: "RangeError", stack },
     ])
-    const kept = await world.call(page, "written", ({ keepsWritten }) => keepsWritten(channel))
-    expect(kept).toEqual([true, true])
   })
 })
 
-test("an address or a path of this machine ends the run, also when the program catches the error", async () => {
-  const program = await testProgram<typeof refusalsProgram>("refusals")
-  type Act = (world: World, page: Actor<typeof refusalsProgram>) => unknown
-  const failure = (act: Act) =>
-    failureOf(simulate(async (world) => void (await act(world, world.spawn("page", program)))))
-  const acts: readonly Act[] = [
-    (world, page) => world.call(page, "text", ({ sendAddress }) => sendAddress("text")),
-    (world, page) => world.call(page, "bytes", ({ sendAddress }) => sendAddress("bytes")),
-    async (world, page) => world.note(await world.call(page, "note", (own) => own.address())),
-    (world) => world.note(`at ${import.meta.path}`),
-  ]
-  for (const act of acts) expect(await failure(act)).toBeInstanceOf(PlaceInRunError)
+async function checkIdentity(own: DOMException): Promise<void> {
+  await simulate(async (world) => {
+    const page = world.spawn("page", refusalCases)
+    const channel = heardChannel()
+    const same = await world.call(page, "throw", ({ throwsSame }) => throwsSame(channel, own))
+    expect(same).toEqual([true, true])
+  })
+}
+
+test("engine errors name a loaded program or a file inside this checkout", async () => {
+  const { url } = await loadProgramModule<{ url: string }>("export const url = import.meta.url")
+  const checkout = join(import.meta.dir, "../../..")
+  const written = {
+    stack: "blob:deadbeef-cache",
+    sourceURL: `${checkout}-other/a.js`,
+    line: 3,
+    column: 4,
+  }
+  const own = Object.assign(new DOMException(), written)
+  await checkIdentity(own)
+  expect(own).toMatchObject(written)
+  for (const sourceURL of [url, import.meta.path]) {
+    const error = Object.assign(new DOMException(), { ...written, sourceURL })
+    await checkIdentity(error)
+    expect(error.sourceURL).toBeUndefined()
+    expect(error.stack).toBeUndefined()
+  }
 })
 
-test("a run leaves the engine's aborts as they were", async () => {
+test("checking an exception runs neither its stack nor its sourceURL getter", async () => {
+  const read: string[] = []
+  const own: DOMException = Object.create(new DOMException(), {
+    stack: { get: () => read.push("stack") },
+    sourceURL: { get: () => read.push("sourceURL") },
+  })
+  await checkIdentity(own)
+  expect(read).toEqual([])
+})
+
+test("a run restores the abort functions installed after import", async () => {
   const { abort, timeout } = AbortSignal
-  const { abort: abortController } = AbortController.prototype
-  await simulate(() => Promise.resolve())
-  expect([AbortSignal.abort, AbortSignal.timeout]).toEqual([abort, timeout])
-  expect(AbortController.prototype.abort).toBe(abortController)
+  const controllerAbort = AbortController.prototype.abort
+  const installed = { abort: abort.bind(AbortSignal), timeout: timeout.bind(AbortSignal) }
+  const replacement = function (this: AbortController, reason?: unknown) {
+    controllerAbort.call(this, reason)
+  }
+  try {
+    Object.assign(AbortSignal, installed)
+    AbortController.prototype.abort = replacement
+    await simulate(() => Promise.resolve())
+    expect(AbortSignal.abort).toBe(installed.abort)
+    expect(AbortSignal.timeout).toBe(installed.timeout)
+    expect(AbortController.prototype.abort).toBe(replacement)
+  } finally {
+    Object.assign(AbortSignal, { abort, timeout })
+    AbortController.prototype.abort = controllerAbort
+  }
+})
+
+const secondWorld = () => failureOf(simulate(() => Promise.resolve()))
+const alreadyRunning = new Error("A World is already running in this process")
+
+test("a scenario cannot start a nested World", async () => {
+  await simulate(async () => {
+    const during = AbortSignal.abort
+    expect(await secondWorld()).toEqual(alreadyRunning)
+    expect(AbortSignal.abort).toBe(during)
+  })
+})
+
+test("two Worlds cannot overlap while the first is finishing", async () => {
+  const first = simulate(() => Promise.resolve())
+  const second = secondWorld()
+  expect((await first).verdict).toBe(Verdict.PASSED)
+  expect(await second).toEqual(alreadyRunning)
 })
 
 test("a run starts with the usual length of a stack and gives back the one from before", async () => {

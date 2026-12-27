@@ -1,7 +1,6 @@
 import { canonical } from "./canonical.ts"
 import { ReplayDivergence, type RecordedPick } from "./decisions.ts"
 import type { Tick } from "./events.ts"
-import { assertWithoutPlace } from "./places.ts"
 import type { Coverage, Violation } from "./properties.ts"
 
 const TRACE_FORMAT = 1
@@ -102,7 +101,6 @@ export class TraceWriter {
   }
 
   private append(line: string): void {
-    assertWithoutPlace(line)
     this.lines.push(line)
     this.hasher.update(line).update("\n")
   }

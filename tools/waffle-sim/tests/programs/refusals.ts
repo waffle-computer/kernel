@@ -52,10 +52,8 @@ export function failInClone(channel: Channel): readonly Refusal[] {
   return [() => structuredClone(tagged), () => channel.post(tagged)].map(refusalOf)
 }
 
-const written = { stack: "of the program", sourceURL: "a.js", line: 3, column: 4 }
-/** Whether an error comes through with all that the program itself has written into it. */
-export function keepsWritten(channel: Channel): readonly boolean[] {
-  const own = Object.assign(new DOMException("own", "AbortError"), written)
+/** Both the clone and the broadcast must pass the original exception back to the caller. */
+export function throwsSame(channel: Channel, own: DOMException): readonly boolean[] {
   const throwing = {
     [Symbol.toStringTag]: "Tagged",
     get field(): never {
@@ -67,10 +65,7 @@ export function keepsWritten(channel: Channel): readonly boolean[] {
       act()
       return false
     } catch (error) {
-      return (
-        error === own &&
-        Object.entries(written).every(([key, value]) => Reflect.get(own, key) === value)
-      )
+      return error === own
     }
   })
 }
@@ -78,20 +73,6 @@ export function keepsWritten(channel: Channel): readonly boolean[] {
 /** The name of the error of `atob` without its argument. */
 export function decodeNothing(): string {
   return refusalOf(() => (atob as () => string)()).name
-}
-
-/** An address as the engine gives them out. */
-const ADDRESS = "blob:01234567-89ab-cdef-0123-456789abcdef"
-/** Send that as `kind`, and go on as if nothing had happened. */
-export function sendAddress(kind: "text" | "bytes"): void {
-  const { port1, port2 } = new MessageChannel()
-  port2.start()
-  try {
-    port1.postMessage(kind === "text" ? { from: ADDRESS } : new TextEncoder().encode(ADDRESS))
-  } catch {}
-}
-export function address(): string {
-  return ADDRESS
 }
 
 /** Send all of them in one message, as text, and answer with what arrives. */
