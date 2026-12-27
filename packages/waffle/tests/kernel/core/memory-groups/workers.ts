@@ -8,7 +8,11 @@ import {
   type GroupTable,
   MemberField,
 } from "../../../../kernel/core/memory-groups.ts"
-import { MemoryState, PAGE_OWNER } from "../../../../kernel/core-ts/combined/kernel/layout.ts"
+import {
+  FIRST_UMASK,
+  MemoryState,
+  PAGE_OWNER,
+} from "../../../../kernel/core-ts/combined/kernel/layout.ts"
 import {
   G,
   Head,
@@ -113,7 +117,7 @@ export class Workers {
     )
     for (const slot of slots) this.put(slot, P.Home, slot)
     const [page, caller] = this.page
-    this.into(HOST, () => page.create_host(caller, 0, 0, NOW))
+    this.into(HOST, () => page.create_host(caller, 0, 0, FIRST_UMASK, NOW))
     // Then a process that has ended is gone at once, because nobody will ask for it.
     this.put(HOST, P.NoChildWait, 1)
     for (const worker of BOTH) this.ofWorker(worker, (calls, caller) => calls.be_ready(caller))
