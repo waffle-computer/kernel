@@ -11,7 +11,7 @@ use crate::watches::{
 };
 use abi::layout::{EpollControl, Errno, FileKind, feature, kernel, record, store};
 use abi::questions::{Ready, Want};
-use abi::{Answer, Numbered, Refusal, Reply, Stop};
+use abi::{Answer, Numbered, Reply, Stop};
 use ground::free::Fresh;
 use ground::ids::{EpollId, Slot, WatchId};
 use ground::lock::{Locked, Outside};

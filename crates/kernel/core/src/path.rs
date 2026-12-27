@@ -437,8 +437,9 @@ impl<'held, R: Rule> Walk<'held, R> {
                     self.go_through(from, link, rest)?
                 }
             };
-            let On::At { at: found, rest } = on else {
-                return Err(self.leave(on, bytes, end));
+            let (found, rest) = match on {
+                On::At { at, rest } => (at, rest),
+                On::Outside { from, rest } => return Err(self.leave(from, rest, bytes)),
             };
             at = found;
             place = match rest {
@@ -591,59 +592,31 @@ impl<'held, R: Rule> Walk<'held, R> {
                 }
             }
         }
-        if let Some(rest) = rest {
-            const { assert!(LOOP_MAX <= TRAIL) };
-            let waits = self.area.trail().at(self.waiting);
-            waits.text().put(self.text);
-            waits.place().put(rest);
-            self.waiting += 1;
-        }
+        self.wait(rest);
         self.text = Some(link);
         Ok(On::At {
             at: from,
             rest: Some(0),
         })
     }
-    /// The path goes on in a folder of the computer. The current text ends at `end`, and the path itself has `own` bytes.
-    #[inline(never)]
-    fn leave(&mut self, on: On, own: u32, end: u32) -> Miss {
-        let On::Outside { from, rest } = on else {
-            return Miss::Torn;
-        };
-        from.note(self.area);
-        match self.put_together(own, end, rest) {
-            Ok(()) => Refusal::Outside.into(),
-            Err(miss) => miss,
-        }
-    }
-    /// What is left of the path: the current text from `rest` on, and what waits behind the links on the way.
+    /// The path goes on in a folder of the computer. `own` is how long it is itself.
     #[inline(always)]
-    fn put_together(&mut self, own: u32, end: u32, rest: Option<u32>) -> Result<(), Miss> {
-        let area = self.area;
-        if let Some(rest) = rest {
-            let side = if self.text.is_none() {
-                Side::First
-            } else {
-                Side::Second
-            };
-            outside::add(area, area.path(side).part(rest, end - rest))?;
-        }
-        while self.waiting != 0 {
-            let place = self.go_back();
-            let Some(link) = self.text else {
-                outside::add(area, area.path(Side::First).part(place, own - place))?;
-                continue;
-            };
-            // All of its text goes behind what is there, and then the part that was read already goes away.
-            let done = outside::left(area, Side::First).unread().get();
-            if done + room_of(link)? > PATH_ROOM {
-                return Err(Errno::ENAMETOOLONG.into());
-            }
-            let text = area.path(Side::Second).part(done, PATH_ROOM - done);
-            let bytes = self.say(link, text)?;
-            outside::add(area, text.part(place, bytes - place))?;
-        }
-        Ok(())
+    fn leave(&mut self, from: Entrance, rest: Option<u32>, own: u32) -> Miss {
+        self.wait(rest);
+        leave(self.area, self.looks, from, self.waiting, own)
+    }
+    /// What is behind a link, or behind a folder of the computer, waits on the trail.
+    #[inline(always)]
+    fn wait(&mut self, rest: Option<u32>) {
+        let Some(rest) = rest else {
+            return;
+        };
+        // Behind the last link there may be a folder too.
+        const { assert!(LOOP_MAX < TRAIL) };
+        let waits = self.area.trail().at(self.waiting);
+        waits.text().put(self.text);
+        waits.place().put(rest);
+        self.waiting += 1;
     }
     /// Goes on with what has waited last, and tells from where.
     #[inline(always)]
@@ -660,26 +633,57 @@ impl<'held, R: Rule> Walk<'held, R> {
             return Ok((self.area.path(Side::First), own));
         };
         let to = self.area.path(Side::Second);
-        let bytes = self.say(link, to)?;
+        let bytes = say(self.area, self.looks, link, to)?;
         Ok((to, bytes))
     }
-    /// Puts what a link says to `to`, with a slash behind it, and answers how long it is.
-    #[inline(always)]
-    fn say(&self, link: Node, to: &Bytes) -> Result<u32, Miss> {
-        match link {
-            Node::Stored(link) => {
-                let bytes = size_of_link(link).ok_or(Miss::Torn)?;
-                lay_out_link(self.area, link, bytes, to);
-                Ok(bytes)
-            }
-            Node::Computed(link) => {
-                let looks = self.looks.ok_or(Miss::UnderLock)?;
-                let bytes = proc::copy_exe(looks.quiet, self.area, link, to);
-                to.put_byte(bytes, SLASH);
-                Ok(bytes)
-            }
+}
+/// Puts what a link says to `to`, with a slash behind it, and answers how long it is.
+#[inline(always)]
+fn say(area: &Area, looks: Option<Looks>, link: Node, to: &Bytes) -> Result<u32, Miss> {
+    match link {
+        Node::Stored(link) => {
+            let bytes = size_of_link(link).ok_or(Miss::Torn)?;
+            lay_out_link(area, link, bytes, to);
+            Ok(bytes)
+        }
+        Node::Computed(link) => {
+            let Looks { quiet, .. } = looks.ok_or(Miss::UnderLock)?;
+            let bytes = proc::copy_exe(quiet, area, link, to);
+            to.put_byte(bytes, SLASH);
+            Ok(bytes)
         }
     }
+}
+/// The path goes on in a folder of the computer. What is left of it waits on the trail, in `waiting` pieces.
+#[inline(never)]
+fn leave(area: &Area, looks: Option<Looks>, from: Entrance, waiting: u32, own: u32) -> Miss {
+    from.note(area);
+    match put_together(area, looks, waiting, own) {
+        Ok(()) => Refusal::Outside.into(),
+        Err(miss) => miss,
+    }
+}
+#[inline(always)]
+fn put_together(area: &Area, looks: Option<Looks>, waiting: u32, own: u32) -> Result<(), Miss> {
+    for piece in (0..waiting).rev() {
+        let waited = area.trail().at(piece);
+        let place = waited.place().get();
+        let Some(link) = waited.text().get() else {
+            outside::add(area, area.path(Side::First).part(place, own - place))?;
+            continue;
+        };
+        // All of its text goes behind what is there, and then the part that was read already goes away.
+        let done = outside::left(area, Side::First).unread().get();
+        if done + room_of(link)? > PATH_ROOM {
+            return Err(Errno::ENAMETOOLONG.into());
+        }
+        let text = area.path(Side::Second).part(done, PATH_ROOM - done);
+        let bytes = say(area, looks, link, text)?;
+        // Without the lock somebody may have made it shorter by now.
+        let more = bytes.checked_sub(place).ok_or(Miss::Torn)?;
+        outside::add(area, text.part(place, more))?;
+    }
+    Ok(())
 }
 /// Follows a path wherever it goes, also through `/proc`. `looks` is the process that asks.
 #[inline(never)]

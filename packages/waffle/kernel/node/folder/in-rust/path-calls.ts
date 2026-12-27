@@ -86,7 +86,9 @@ function looks(program: Called, folder: Folder): Calls {
     const tell = (text: string | number): number =>
       typeof text === "number" ? said(text) : tellText(program, text, to, bytes, out)
     const at = core.wantsName ? core.arrivedAt(program.begin(), SINGLE) : undefined
-    return at ? tell(held.shownName(at.from, at.where)) : on(textOfLink(computer), tell)
+    return at
+      ? tell(held.shownName(at.from, at.where))
+      : on<string | number>(textOfLink(computer), tell)
   }
   function roomAt(flags: number, out: number, bytes: number): number {
     const { guest } = program

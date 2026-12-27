@@ -169,23 +169,10 @@ impl Aside {
     fn by(self, quiet: Quiet, me: Caller) -> Result<Question, Refusal> {
         self.given.by(quiet, me)
     }
-    /// The first path leads into a folder of the computer. This one is followed all the same, up to its last name.
-    #[inline(never)]
+    /// The first path leads into a folder of the computer.
+    #[inline(always)]
     fn by_outside(self, quiet: Quiet, me: Caller) -> Refusal {
-        let (area, aside) = (self.area, self.area.aside());
-        let [first, second] = [Side::First, Side::Second].map(|side| area.path(side));
-        outside::of_both(area, |bytes| {
-            let asked = self.by(quiet, me);
-            // What is left of the first path takes the place of this one.
-            if let Ok(question) = asked {
-                second.take(aside.part(0, question.bytes));
-            }
-            aside.take(first.part(0, bytes));
-            let question = asked?;
-            first.take(second.part(0, question.bytes));
-            count_links_from(area, question.passed);
-            Leaf::of(quiet, question).map(|_| ())
-        })
+        by_outside(quiet, me.number(), self.given.directory, self.given.bytes)
     }
     /// Puts it where a walk reads it. What the first path named must be found by then.
     #[inline(always)]
@@ -194,6 +181,25 @@ impl Aside {
         self.area.path(Side::First).take(text);
         count_links_from(self.area, question.passed);
     }
+}
+/// The first path of a call leads into a folder of the computer. The second one is followed all the same, up to its last name.
+#[inline(never)]
+fn by_outside(quiet: Quiet, caller: u32, directory: i32, bytes: u32) -> Refusal {
+    let me = Caller::of(caller);
+    let (area, aside) = (me.area(), me.area().aside());
+    let [first, second] = [Side::First, Side::Second].map(|side| area.path(side));
+    outside::of_both(area, |rest| {
+        let asked = Given::beside(area, directory, bytes).by(quiet, me);
+        // What is left of the first path takes the place of this one.
+        if let Ok(question) = asked {
+            second.take(aside.part(0, question.bytes));
+        }
+        aside.take(first.part(0, rest));
+        let question = asked?;
+        first.take(second.part(0, question.bytes));
+        count_links_from(area, question.passed);
+        Leaf::of(quiet, question).map(|_| ())
+    })
 }
 
 /// The directory for a new name and the name, which nobody has there yet. The path is laid out already. Only the name of a new

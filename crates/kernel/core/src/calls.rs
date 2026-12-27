@@ -260,7 +260,8 @@ pub struct Given {
     /// Where it starts when it is relative: a descriptor or `AT_CWD`.
     pub directory: i32,
     pub follow: bool,
-    bytes: u32,
+    /// How many there are, or where they wait, see `abi::ON_STAGE` and `abi::LED`.
+    pub bytes: u32,
     path: Head64,
     /// It is the second text of a call. Those wait beside the stage, see `Aside`.
     is_aside: bool,
@@ -292,6 +293,14 @@ impl Given {
         }
         let is_aside = true;
         (bytes, Given { is_aside, ..self })
+    }
+    /// The one that is there already, from the two numbers that came with it. No call follows a link that is its last name.
+    #[inline(always)]
+    pub fn beside(area: &Area, directory: i32, bytes: u32) -> Given {
+        Given {
+            is_aside: true,
+            ..Given::new(directory, false, bytes, Head64::at(area.aside()))
+        }
     }
     /// The same with the start of the path, when that is not in registers yet. To look at it again changes nothing.
     #[inline(always)]

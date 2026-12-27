@@ -1,5 +1,5 @@
 /** Adds the folder to the kernel. The page and each thread have the same tables, and only threads make calls for programs. */
-import type { CombinedCalls, Kernel } from "../../core.ts"
+import type { CombinedCalls, Kernel, RustCore } from "../../core.ts"
 import type { Feature } from "../../feature.ts"
 import type { ProgramsElsewhere } from "../../worker/program-file.ts"
 import type { Computer } from "./computer.ts"
@@ -14,6 +14,8 @@ import { programsBy } from "./programs.ts"
 const known = new WeakMap<Kernel, OpenFiles>()
 /** The folder as the page or this thread has it. */
 export const folderOf = (kernel: Kernel): OpenFiles => known.get(kernel)!
+/** The one of this thread, if the kernel's core is in Rust. */
+const coreInRust = (kernel: Kernel): RustCore | undefined => kernel.core as RustCore | undefined
 
 const tablesWith =
   (find: () => Shared, computer?: Computer): NonNullable<Feature["tables"]> =>
@@ -33,7 +35,7 @@ export const folderOnPage: Feature = { tables: tablesWith(notYet) }
 export const folderInThread = (find: () => Shared, computer?: Computer): Feature => ({
   tables: tablesWith(find, computer),
   calls(calls) {
-    const { core } = calls.kernel
+    const core = coreInRust(calls.kernel)
     const open = folderOf(calls.kernel)
     if (core) addCallsInRust(core, open)
     addCalls(calls, open)
@@ -41,7 +43,7 @@ export const folderInThread = (find: () => Shared, computer?: Computer): Feature
 })
 /** Programs in the folder, for whoever starts them. */
 export function programsIn(calls: CombinedCalls): ProgramsElsewhere {
-  const { core } = calls.kernel
+  const core = coreInRust(calls.kernel)
   const asked = core ? new CoreInRust(core) : new CoreInTypeScript(calls)
   return programsBy(new Paths(folderOf(calls.kernel), asked))
 }
