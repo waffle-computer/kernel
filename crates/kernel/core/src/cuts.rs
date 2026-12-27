@@ -33,7 +33,8 @@ pub extern "C" fn truncate_at(
     d: v128,
 ) -> LongAnswer {
     let (me, mut outside) = begin(caller);
-    let given = Given::new(directory, true, bytes, Head64(a, b, c, d));
+    // Once here, because each step below asks for it again.
+    let given = Given::new(directory, true, bytes, Head64(a, b, c, d)).loaded(me);
     let ms = host::now(&outside);
     let left = edit(&mut outside, me.worker, |edit| {
         // Whether there is such a file counts only after this.
