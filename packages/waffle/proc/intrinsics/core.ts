@@ -71,6 +71,15 @@ export function sleepInSteps(wait: Wait, now: () => number): Wait {
   }
 }
 
+/** Kernel waits have to let a collection on the page finish within a second, even during a longer sleep. */
+const KERNEL_STEP_MS = 1000
+export const kernelWait: Wait = isJavaScriptCore
+  ? /* @__PURE__ */ sleepInSteps(
+      (words, at, expected, ms) => nativeWait(words, at, expected, min(ms ?? Infinity, KERNEL_STEP_MS)),
+      () => performance.now(),
+    )
+  : nativeWait
+
 const inSteps = /* @__PURE__ */ sleepInSteps(
   nativeWait,
   /* @__PURE__ */ performance.now.bind(performance),
