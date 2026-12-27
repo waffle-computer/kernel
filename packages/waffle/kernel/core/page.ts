@@ -191,13 +191,11 @@ export type PageCall = (calls: PageCalls, core: RustCore, slot: number) => numbe
  * answer is a number of `Answer` or a negative errno, and the lower one how many bytes it is.
  */
 interface ByteCalls {
-  /** At the position, which moves with it. */
-  read(caller: number, fd: number, bytes: number, how: number): bigint
   read_at(caller: number, fd: number, place: number, bytes: number, how: number): bigint
   take_pages(caller: number, fd: number, place: number, bytes: number, how: number): bigint
   write_pages(caller: number, fd: number, place: number, bytes: number, how: number): bigint
 }
-/** In the place of a place: where the open file is. That moves on with what is read or written. */
+/** In the place of a place: where the open file is. That moves on with what is written. */
 export const AT_POSITION = -1
 /** Above them is `TO_SAVE`, which is for a file that was opened with `O_SYNC`. The page saves by itself. */
 const COUNT_BITS = 31
@@ -574,9 +572,7 @@ export class PageCore {
     while (done < into.length) {
       const left = into.length - done
       const came = this.move(slot, AS_ITSELF, (calls, caller) =>
-        place === AT_POSITION
-          ? calls.read(caller, fd, left, Step.WHOLE)
-          : calls.read_at(caller, fd, place + done, left, Step.WHOLE),
+        calls.read_at(caller, fd, place + done, left, Step.WHOLE),
       )
       if (came === undefined || came < 0) return done > 0 ? done : came
       const count = came & ~NEEDS_MORE

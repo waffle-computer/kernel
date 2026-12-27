@@ -538,14 +538,15 @@ const cases: Cases = {
     const both = new Both(h)
     both.files.mkdir(ROOT_INO, TOP, MODE)
     const start = startAt(both.stat(TOP))
-    for (const [bytes, want] of [
-      [AREA.PATH_BYTES - 1, 0],
-      [AREA.PATH_BYTES, -StoreErrno.NAMETOOLONG],
+    for (const [bytes, want, again] of [
+      [AREA.PATH_BYTES - 1, 0, Errno.NOENT],
+      // The look has found nothing, so nothing is asked again.
+      [AREA.PATH_BYTES, -StoreErrno.NAMETOOLONG, -Errno.NOENT],
     ] as const) {
       const path = "./".repeat(bytes).slice(-bytes + 1) + "a"
       f.equal(`${bytes} bytes`, path.length, bytes)
       f.equal(`a look with ${bytes} bytes`, both.look(start, path, End.NAME), want)
-      f.equal(`${bytes} bytes again`, both.again(ActsAs.Name), Errno.NOENT)
+      f.equal(`${bytes} bytes again`, both.again(ActsAs.Name), again)
     }
   },
   async "whatever a program puts in the place of a directory or file, the system stays as it is"(

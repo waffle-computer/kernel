@@ -89,6 +89,8 @@ const lineOf = (told: Told): string =>
 
 class Looks extends OwnPage {
   private readonly walk = new Walk(this.files)
+  /** For the beginning of a path. */
+  private readonly upTo = new Walk(this.files)
   private readonly rights = new Rights(this.files)
 
   inRust({ start, path, end, wants }: Asking, more: Partial<AskedPath> = {}): Told {
@@ -146,7 +148,8 @@ class Looks extends OwnPage {
   }
 
   /** The same from the store and the walk in TypeScript, all in one hold. */
-  inTypeScript({ start, path, end, wants }: Asking): Facts | number {
+  inTypeScript(asking: Asking): Facts | number {
+    const { start, path, end, wants } = asking
     const { files, walk } = this
     files.begin()
     try {
@@ -169,7 +172,7 @@ class Looks extends OwnPage {
         directory,
         directoryIno,
         name,
-        nameAt: isOwnName ? this.placeOf(path) : undefined,
+        nameAt: isOwnName ? this.placeOf(asking, isShort) : undefined,
         hasSlash,
         isShort,
         canComeLater: this.hasFlag(directory, ModeFlag.NAMES_COME),
@@ -197,29 +200,15 @@ class Looks extends OwnPage {
       return files.pathOf(stat?.type === FileType.DIR ? stat.row : walk.directory)
     return stat?.type === FileType.LINK ? files.readlink(walk.directory, walk.step) : ""
   }
-  /** Where the last name that the walk has looked at begins. What the path has behind it, the walk says itself. */
-  private placeOf(path: string): number {
-    const { goesUp, name } = this.walk
-    if (name === "") return 0
+  /** Where the last name that the walk has looked at begins. That is the first missing one, or else the last one of the path. */
+  private placeOf({ start, path }: Asking, isShort: boolean): number {
+    if (this.walk.name === "") return 0
     const steps = Array.from(path.matchAll(/[^/]+/g))
-    const places = steps.filter(([step]) => step === name).map(({ index }) => index)
-    const isIt = (at: number): boolean =>
-      goesUp ===
-      path
-        .slice(at + name.length)
-        .split("/")
-        .includes("..")
-    return this.nameAt(path) ?? places.filter(isIt).at(-1) ?? -1
-  }
-  /** `Walk.again` cuts the path behind the name. */
-  private nameAt(path: string): number | undefined {
-    let upTo = ""
-    this.walk.again((cut) => {
-      upTo = cut
-      return 0
-    })
-    const count = upTo.split("/").filter(Boolean).length
-    return Array.from(path.matchAll(/[^/]+/g))[count - 1]?.index
+    const isMissing = ({ 0: step, index }: RegExpExecArray): boolean => {
+      this.upTo.to(start, path.slice(0, index + step.length), End.FILE)
+      return !this.upTo.isThere
+    }
+    return (isShort ? steps.find(isMissing) : steps.at(-1))?.index ?? -1
   }
   hasFlag(row: number, flag: ModeFlag): boolean {
     const { at, w } = this.files
