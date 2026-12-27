@@ -1,4 +1,4 @@
-import type { FakeLocks } from "../../../../tools/waffle-sim/origin/locks.ts"
+import type { FakeLocks } from "../../../../../tools/waffle-sim/origin/locks.ts"
 
 /** Has a lock that such a page had, while the line for it stands still. A look at who has which lock doesn't show it. */
 const NOBODY = "nobody"
