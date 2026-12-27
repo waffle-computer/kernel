@@ -56,7 +56,7 @@ pub extern "C" fn send(caller: u32, fd: i32, bytes: u32, how: u32, to: u32) -> R
         let (file, socket) = socket_of(me, fd, step)?;
         let row = socket.row();
         if !row.kind().is(SocketType::Dgram) {
-            return Err(Refusal::NotHere);
+            return Err(Refusal::from(Errno::EPROTOTYPE));
         }
         let to = if to == TO_PEER {
             None
@@ -274,7 +274,7 @@ pub extern "C" fn receive(caller: u32, fd: i32, bytes: u32, how: u32, from: u32)
         let (file, socket) = socket_of(me, fd, step)?;
         let row = socket.row();
         if !row.kind().is(SocketType::Dgram) {
-            return Err(Refusal::NotHere.into());
+            return Err(Errno::EPROTOTYPE.into());
         }
         if from == 0
             && let Some(error) = row.error().get()
