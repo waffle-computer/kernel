@@ -22,7 +22,7 @@ interface Table {
   readonly count: number
   /** Where the lists are in a row, by what those on it wait for. */
   readonly lists: Readonly<Record<string, number>>
-  /** Other numbers of the row that say why nobody wakes them. */
+  /** Further values of the row. */
   readonly shows?: Readonly<Record<string, number>>
 }
 /** The first word of each row is 0 while nobody has it. */

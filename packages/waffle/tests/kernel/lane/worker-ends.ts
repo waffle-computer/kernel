@@ -213,9 +213,11 @@ async function neverBegins(page: KernelPage): Promise<string | undefined> {
   const ended = await page.sh(`mkdir() { sh -c 'kill -9 $$'; }; ${script[0]}`)
   if (ended.status !== KILLED || ended.out !== "")
     return `with \`mkdir\` killed it ends so: ${JSON.stringify(ended)}`
-  await page.sh("mkdir taken")
+  const made = await page.sh("mkdir taken")
+  if (made.status !== 0) return `the folder was not made: ${JSON.stringify(made)}`
   const { failures, right } = await page.call<Storm>("storm", planOf(1, [script]))
-  const isNoticed = right === 0 && failures.some((text) => text.startsWith("did not begin"))
+  const isExpected = (text: string): boolean => text.startsWith(`did not begin ${script[0]}:`)
+  const isNoticed = right === 0 && failures.length > 0 && failures.every(isExpected)
   return isNoticed ? undefined : `${right} were right, and ${JSON.stringify(failures)}`
 }
 async function storm(
