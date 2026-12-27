@@ -119,7 +119,7 @@ interface Way {
   readonly hasPages?: boolean
   /** A long write is over after one step. */
   readonly isWhole?: boolean
-  /** While it copies a long read straight out of its connection, somebody else reads there. */
+  /** While it copies straight out of a connection or into a block for it, somebody else is at work there. */
   readonly isOvertaken?: boolean
 }
 const SHORT_WAY: Way = { first: BYTES, second: BYTES }
@@ -390,11 +390,12 @@ class Room {
    */
   private writes(): Imports[string] {
     type Made = (...args: Args) => bigint
-    const { list, write, rest, finish_read } = this.core.kernel as unknown as {
+    const { list, write, rest, finish_read, finish_write } = this.core.kernel as unknown as {
       readonly list: Made
       readonly write: Made
       readonly rest: Made
       readonly finish_read: Made
+      readonly finish_write: Made
     }
     const some = (bytes: number): number =>
       this.way.isWhole || bytes > LONG_BYTES ? bytes : Math.min(bytes, SHORT)
@@ -419,6 +420,9 @@ class Room {
         return BigInt(gone)
       },
       finish_read: (...args: Args) => (this.way.isOvertaken ? 0 : finish_read(...args)),
+      // None of the bytes go out then, and the block is free again.
+      finish_write: (...[caller, fd, block, bytes, how]: Args) =>
+        finish_write(caller!, fd!, block!, this.way.isOvertaken ? 0 : bytes!, how!),
       rest: (caller: number) => (this.left > 0 ? BigInt(this.left) : rest(caller)),
     }
     return calls as unknown as Imports[string]
@@ -550,6 +554,7 @@ class Room {
       this.receive(end)
       this.send(far, this.way.first + this.way.second)
     }
+    const emptyStream = (): void => this.receive(far)
     const hearDatagram = (): void => this.send(this.sockets.peer, this.way.first + this.way.second)
     const hearsPeer = (): void => this.receive(this.sockets.peer)
     const poll = [ASKED, BUFFER, 2, OUT] as const
@@ -569,6 +574,7 @@ class Room {
       fd_write: [
         { args: [file, LIST, 2, OUT], before: beforeWrite },
         { args: [datagrams, LIST, 2, OUT], before: hearsPeer, looks: 2 },
+        { args: [end, LIST, 2, OUT], before: emptyStream },
       ],
       fd_pread: { args: [file, LIST, 2, 0n, OUT] },
       fd_pwrite: { args: [file, LIST, 2, 0n, OUT], before: cut },

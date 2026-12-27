@@ -97,8 +97,8 @@ fn wait(locked: Locked, me: Caller, file: FileId, step: Step, pipe: PipeId) -> S
     }
 }
 
-/// The first `bytes` of the lent block are in it now, and it goes to the pipe. Answers how many there are, or 0 when nothing of it
-/// went: somebody else has written meanwhile, or nobody reads any more. The block is free again then.
+/// The first `bytes` of the lent block are in it now, and it goes to the pipe. Answers 0 when it did not, because somebody else has
+/// written meanwhile or nobody reads any more. The block is free again then.
 #[unsafe(no_mangle)]
 pub extern "C" fn finish_write(caller: u32, fd: i32, block: u32, bytes: u32, how: u32) -> Answer {
     let (me, mut outside) = begin(caller);
@@ -112,7 +112,7 @@ fn finish(
     block: BlockId,
     bytes: u32,
     step: Step,
-) -> Result<u32, Refusal> {
+) -> Result<bool, Refusal> {
     if me.worker == Owner::PAGE {
         return Err(Refusal::NotHere);
     }
@@ -124,11 +124,10 @@ fn finish(
         let empty = to.filter(|pipe| bytes > 0 && held(pipe.row()) == 0);
         let Some(pipe) = empty else {
             free_block(locked, block);
-            return Ok(0);
+            return Ok(false);
         };
-        let count = bytes.min(BlockId::BYTES);
-        give(locked, pipe, block, count);
-        Ok(count)
+        give(locked, pipe, block, bytes.min(BlockId::BYTES));
+        Ok(true)
     })
 }
 
@@ -156,7 +155,7 @@ pub fn give_block_back(outside: &mut Outside, me: Caller) -> Result<(), Refusal>
     }
     let owner = Some(borrower(me));
     // Nobody else changes that, so it needs no lock.
-    let is_left = |block: &BlockId| block.owner().without_lock().get() == owner;
+    let is_left = |block: &BlockId| block.owner().is(owner);
     let Some(block) = BlockId::first(BlockId::count()).find(is_left) else {
         return Ok(());
     };

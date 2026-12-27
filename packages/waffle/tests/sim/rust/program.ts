@@ -27,7 +27,7 @@ export interface ProgramExports {
   write(caller: number, fd: number, place: number, bytes: number, how: number): bigint
   /** Lends a block for a long write into an empty pipe, and answers for how many bytes. 0 when they go over the stage. */
   take_block(caller: number, fd: number, bytes: number, how: number, forSockets: number): bigint
-  /** Gives it to the pipe. It answers 0 when somebody else has written meanwhile. */
+  /** Gives it to the pipe, and answers 1, or 0 when somebody else has written meanwhile. */
   finish_write(caller: number, fd: number, block: number, bytes: number, how: number): number
   /** How a long write into a file begins. */
   take_pages(caller: number, fd: number, place: number, bytes: number, how: number): bigint
@@ -242,9 +242,9 @@ export class ProgramInRust {
     const [block, place] = this.shown()
     new Uint8Array(kernel.words.buffer, place, room).set(bytes.subarray(0, room))
     const gone = this.onceFree(() => calls.finish_write(caller, fd, block, room, Step.AGAIN))
-    const isAnew = gone === 0 && !this.hasBegun && (how & Step.LATER) === 0
-    if (isAnew) kernel.releaseFiles(this.slot)
-    return gone
+    if (gone > 0) return room
+    if (!this.hasBegun && (how & Step.LATER) === 0) kernel.releaseFiles(this.slot)
+    return 0
   }
   endWrite(): void {
     this.over(0)

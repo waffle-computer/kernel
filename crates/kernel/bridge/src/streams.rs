@@ -744,11 +744,9 @@ fn through_block(tries: &mut Tries, stream: Stream, pieces: &mut Pieces, left: u
     let filled = ahead.lower(block, room);
     // The first half has kept the open file.
     let finish = || kernel::finish_write(caller(), fd, block.block, filled, step::AGAIN);
-    if let Some(Ok(gone)) = once_free(finish)
-        && gone > 0
-    {
+    if matches!(once_free(finish), Some(Ok(1))) {
         *pieces = ahead;
-        return Tried::Done(gone);
+        return Tried::Done(filled);
     }
     // Somebody else has written meanwhile, or nobody reads any more.
     tries.over_the_stage();
