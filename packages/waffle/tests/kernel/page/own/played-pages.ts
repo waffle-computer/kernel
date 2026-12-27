@@ -12,9 +12,10 @@ import {
 } from "../../../../kernel/page/own/lost-changes.ts"
 import { letGo, setFileState, takeBack } from "../../../../store/disk/disk-hold.ts"
 import { lifeLock } from "../../../../store/disk/disk-watch.ts"
-import { FileState, OpenFlag, ROOT_INO } from "../../core.ts"
+import { FileState, newStat, OpenFlag, PAGE, ROOT_INO } from "../../core.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { mounted, type Sizes } from "../../../store/mounted.ts"
+import { put } from "../../../store/one-value.ts"
 
 const SIZES: Sizes = { inodes: 256, pages: 256 }
 export const NAME = "my notes"
@@ -132,6 +133,17 @@ export class Page {
     const file = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
     expect(file).toBeGreaterThanOrEqual(0)
     store.close(file)
+  }
+  /** A file with contents. */
+  fill(path: string): void {
+    expect(put(this.tab.store, path, 1)).toBe(PAGE)
+  }
+  /** Where those are on the disk. */
+  blockOf(path: string): number {
+    const { store, disk } = this.tab
+    const stat = newStat()
+    expect(store.stat(path, true, stat)).toBe(0)
+    return disk.index.blockOf(stat.ino, 0)
   }
   remove(path: string): void {
     expect(this.tab.store.unlink(path)).toBe(0)

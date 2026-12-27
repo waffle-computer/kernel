@@ -222,7 +222,7 @@ export class SharedDisk {
    * What a mount goes by can be from the last few flushes before it, and so can a commit or a root record that it leaves
    * out. If a power cut takes that back, or brings it back, and leaves what is written from now on, the two do not fit
    * together. Nobody can tell for sure whether the power was cut. So before the first save of every mount as many flushes have
-   * to return as can be missing. When both records lead here, and the newest says what `prove` needs, they stay as they are
+   * to return as can be missing. When both records lead here, and say what `prove` needs, they stay as they are
    * meanwhile, and `flushAhead` can have made these flushes before. Otherwise our record goes to its place first, and nothing
    * else is written until then: the commit before the last one still needs all of its contents.
    */
@@ -230,7 +230,7 @@ export class SharedDisk {
     if (this.canSettle && !this.flushUntil(() => this.root.isSettled)) return false
     if (!this.claim()) return false
     if (this.hasTakenOver) return true
-    if (!this.flushUntil(() => this.root.isNewestSafe)) return false
+    if (!this.flushUntil(() => this.root.isLasting)) return false
     this.hasTakenOver = !this.volume.hasGap || this.startOver()
     return this.hasTakenOver
   }
@@ -508,11 +508,12 @@ export class SharedDisk {
 
   /**
    * Nothing has changed, and a program wants to hear that what it sees is saved. Some of that may be from an owner who
-   * thinks that writing it has failed, and who would write over it after coming back. With our mark there, it cannot.
+   * thinks that writing it has failed, and who would write over it after coming back. With our mark there, it cannot. When only a
+   * root record keeps the last commit, both have to say so first: the device may not give one of them again.
    */
   private vouch(): boolean {
     if (this.w[Head.MARKED] !== 0) return true
-    return this.claim() && this.flush()
+    return this.claim() && this.flush() && this.flushUntil(() => this.root.isConfirmed)
   }
 
   private takeChanges(): readonly Copy[] {
@@ -631,10 +632,10 @@ export class SharedDisk {
    */
   private claim(): boolean {
     if (this.isOurs) return true
-    // Perhaps only the newest record tells of a gap, or that the last commit counts. Until that one is old enough, ours would go
-    // over it, and a disk that refuses the write in the middle would leave nobody who knows. One whose tree is missing never is.
+    // Perhaps only the newest record tells of a gap. Until that one is old enough, ours would go over it, and a disk that
+    // refuses the write in the middle would leave nobody who knows of the gap. One whose tree is missing never is.
     const { root, volume } = this
-    const mustStay = (volume.hasGap || root.isOnlyOneToConfirm) && root.isNewestInUse
+    const mustStay = volume.hasGap && root.isNewestInUse
     if (!this.flushUntil(() => (mustStay ? root.isNewestSafe : root.isReady))) return false
     const isSettled = this.canSettle && root.isSettled
     // Every owner who writes comes by here, and the first time nothing of theirs has taken any room yet.
@@ -797,9 +798,10 @@ export class SharedDisk {
       this.w[Head.FLUSH_MAX_US] = Math.max(this.w[Head.FLUSH_MAX_US]!, took * 1000)
     }
     this.flushes++
-    if (this.isOurs) Atomics.store(this.w, Head.MARKED, Flag.UP)
     this.savedGroup = Math.max(this.savedGroup, this.log.group)
     this.root.flushed()
+    // From now on the kernel answers a sync with nothing to save by itself. So `vouch` has nothing left to do then.
+    if (this.isOurs && this.root.isConfirmed) Atomics.store(this.w, Head.MARKED, Flag.UP)
     // With records that are not in the log yet, the last commit itself still names some of these.
     if (this.unlogged.length === 0) this.held.add(this.freed.splice(0))
     const hasRoom = this.held.flushed()
