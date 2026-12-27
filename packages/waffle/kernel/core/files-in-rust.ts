@@ -68,9 +68,7 @@ interface Look {
   readonly how?: number
   /** What `Head.MOVED` has to be, for `PathHow.KEEPS_NAME`. */
   readonly moved?: number
-  /** Only when it is still this file. */
-  readonly expected?: Pick<Stat, "volume" | "ino"> | undefined
-  readonly wants?: FactsText
+  readonly wants?: FactsText | undefined
 }
 /** A file, and the text of a link. */
 export interface Seen {
@@ -145,15 +143,10 @@ export class FilesInRust {
   /** What is at a path, and for whom the page may act there, see `PageCore.look`. */
   look(
     path: string,
-    { from = ROOT_INO, isFollowed, how, moved = 0, expected, wants }: Look = {},
+    { from = ROOT_INO, isFollowed, how, moved = 0, wants }: Look = {},
   ): Facts | number | undefined {
-    const rooted = { how: how ?? (isFollowed ? PathHow.FOLLOWED : 0), parent: 0, moved }
-    return this.core.look(this.slot, path, { acts: ActsAs.Itself, from, expected, rooted }, wants)
-  }
-  /** Where the directory at a path is, or else the one that the name is in, from the root of everything on. */
-  placeOf(path: string, how: Omit<Look, "wants">): string | number {
-    const facts = this.look(path, { ...how, wants: FactsText.PATH })
-    return typeof facts === "object" ? facts.text : this.core.sure(facts)
+    const rooted = { how: how ?? (isFollowed ? PathHow.FOLLOWED : 0), moved }
+    return this.core.look(this.slot, path, { acts: ActsAs.Itself, from, rooted }, wants)
   }
   /** Takes a name away when it is still the one of this file, and nobody has changed that. Otherwise `BLOCK`, so that the page looks again. */
   unlinkSeen(path: string, stat: Stat): number {

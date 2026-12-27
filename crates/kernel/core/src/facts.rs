@@ -186,11 +186,14 @@ fn tell(
     if let Some(inode) = found {
         tell_file(area, inode)?;
     }
+    let place = found.filter(|inode| inode.row().mode().get().is(FileType::Dir));
     if wants == FactsText::Path as u32 {
-        let is_directory = |inode: &InodeId| inode.row().mode().get().is(FileType::Dir);
         // What an open file is called now, a link in `/proc/self/fd` says.
-        let of = found.filter(is_directory).or(directory);
-        return tell_path(quiet, me, Node::Stored(of.ok_or(Errno::ENOTDIR)?));
+        let of = place.or(directory).ok_or(Errno::ENOTDIR)?;
+        return tell_path(quiet, me, Node::Stored(of));
+    }
+    if let Some(place) = place.filter(|_| wants == FactsText::Place as u32) {
+        return tell_path(quiet, me, Node::Stored(place));
     }
     let is_link = |inode: &InodeId| inode.row().mode().get().is(FileType::Link);
     if let Some(link) = found.filter(is_link)

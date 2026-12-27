@@ -16,7 +16,7 @@ import { failure, must, type Steps } from "../files/steps.ts"
 import { byName, type Folder, isDirectory, stale } from "./folder.ts"
 import { type Listed, Listing } from "./reading.ts"
 import { End, Links } from "./walk.ts"
-import { type Walker, walkerOf } from "./walker.ts"
+import { type PlaceWalker, placeWalkerOf } from "./walker.ts"
 
 /** Somebody who fills a directory all the time cannot keep the page busy forever. */
 const TRIES = 5
@@ -33,7 +33,7 @@ interface Doomed {
 }
 
 /** 1 when another volume begins in the directory that was found or below it, and otherwise 0. Below that it can't be said. */
-function hasMounts(files: PageFiles, walk: Walker): number {
+function hasMounts(files: PageFiles, walk: PlaceWalker): number {
   const path = walk.place()
   if (typeof path === "number") return path
   const roots = volumesOf(files.w).map((volume) => files.w[mountRow(volume) + MountField.ROOT]!)
@@ -46,7 +46,7 @@ function hasMounts(files: PageFiles, walk: Walker): number {
 export class Removal {
   private readonly files: PageFiles
   private readonly steps: Steps
-  private readonly walk: Walker
+  private readonly walk: PlaceWalker
   /** The number of the directory that is being emptied. */
   private ino: number | undefined
 
@@ -56,7 +56,7 @@ export class Removal {
   ) {
     this.files = folder.files
     this.steps = folder.steps
-    this.walk = walkerOf(folder.files)
+    this.walk = placeWalkerOf(folder.files)
   }
 
   /** False when nothing has that name. */

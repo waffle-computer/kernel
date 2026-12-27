@@ -179,6 +179,14 @@ row! {
         changed: Own<i64> = CHANGED;
         /// The directory that the last name of a rooted path is in.
         led: Own<OrZero<InodeId>> = LED;
+        name_bytes: Own<u32> = NAME_BYTES;
+    }
+}
+impl Asked {
+    /// The name that the page has seen in the directory `parent`.
+    #[inline(always)]
+    pub fn name(&self) -> &Bytes {
+        piece(self, asked::NAME, asked::WORDS - asked::NAME).part(0, self.name_bytes().get())
     }
 }
 

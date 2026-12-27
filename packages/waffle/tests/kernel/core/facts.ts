@@ -97,7 +97,7 @@ class Looks extends OwnPage {
     const moved = this.files.w[Head.MOVED]!
     const takes = end === End.NAME ? PathHow.TAKES_NAME : 0
     const how = howOf(start, end) | takes | (start.keepsName ? PathHow.KEEPS_NAME : 0)
-    const asked = { from: start.row, rooted: { how, parent: 0, moved }, ...more }
+    const asked = { from: start.row, rooted: { how, moved }, ...more }
     return this.look(PAGE_ITSELF, asked, (core, caller) => factsAt(core, caller, path, wants))
   }
   open(slot: number, fd: number, wants: FactsText, asked: AskedPath = {}): Told {
@@ -123,7 +123,7 @@ class Looks extends OwnPage {
   /** As the page's own files are looked at, where it is root only at the place that the path says word for word. */
   wordForWord(path: string, end: End): Told {
     const how = end === End.FILE ? PathHow.FOLLOWED : 0
-    return this.inRust(this.everywhere(path, end), { rooted: { how, parent: 0, moved: 0 } })
+    return this.inRust(this.everywhere(path, end), { rooted: { how, moved: 0 } })
   }
   /** What root's look says about the same path. */
   asRoot(path: string, end: End): number {
@@ -196,8 +196,9 @@ class Looks extends OwnPage {
   }
   private text(wants: FactsText, stat: StoreStat | undefined): string | number {
     const { files, walk } = this
-    if (wants === FactsText.PATH)
-      return files.pathOf(stat?.type === FileType.DIR ? stat.row : walk.directory)
+    const isDirectory = stat?.type === FileType.DIR
+    if (wants === FactsText.PATH) return files.pathOf(isDirectory ? stat.row : walk.directory)
+    if (wants === FactsText.PLACE && isDirectory) return files.pathOf(stat.row)
     return stat?.type === FileType.LINK ? files.readlink(walk.directory, walk.step) : ""
   }
   /** Where the last name that the walk has looked at begins. That is the first missing one, or else the last one of the path. */
@@ -278,7 +279,7 @@ function compare(
       ? { ...startAt(top, links), user }
       : { row: top.row, ino: top.ino, links, user }
     const end = dice.of([End.FILE, End.ITSELF, End.NAME])
-    const wants = dice.of([FactsText.LINK, FactsText.PATH])
+    const wants = dice.of([FactsText.LINK, FactsText.PATH, FactsText.PLACE])
     const path = `${dice.of(["", "", "/"])}${pathBy(dice, 7, growth)}`
     const what = `${path} from ${files.pathOf(top.row)}, ${links}, ${end}, ${start.user}, ${wants}`
     const told = same(f, looks, what, { start, path, end, wants })
@@ -381,7 +382,7 @@ const cases: Cases = {
       `/${"x".repeat(256)}/y`,
     ])
       for (const end of [End.FILE, End.ITSELF, End.NAME])
-        for (const wants of [FactsText.LINK, FactsText.PATH])
+        for (const wants of [FactsText.LINK, FactsText.PATH, FactsText.PLACE])
           same(
             f,
             looks,
@@ -520,7 +521,14 @@ const cases: Cases = {
     f.equal("a path that is too long", looks.inRust(asking), -StoreErrno.NAMETOOLONG)
     const longer = looks.everywhere("x".repeat(AREA.LONGEST_PATH + 1))
     f.equal("one that no call can take", looks.inRust(longer), -StoreErrno.NAMETOOLONG)
+    f.equal(
+      "its place",
+      looks.inRust({ ...asking, wants: FactsText.PLACE }),
+      -StoreErrno.NAMETOOLONG,
+    )
     same(f, looks, "without it", { ...asking, wants: FactsText.LINK })
+    // Only of a directory the page wants to know where it is.
+    same(f, looks, "nothing in it", { ...asking, path: "file", wants: FactsText.PLACE })
     f.isWhole(h)
   },
   "an open link reports its own text without following it"(f) {
@@ -598,7 +606,7 @@ const cases: Cases = {
     const asked = { expected: { ...stat, ino: stat.ino + 1 } }
     const missed = looks.inRust(looks.everywhere("/none/such"))
     f.isTrue("an earlier name is missing", typeof missed === "object" && missed.isShort)
-    f.equal("the open file", looks.open(slot, fd, FactsText.LINK, asked), -Errno.NOENT)
+    f.equal("the open file", looks.open(slot, fd, FactsText.LINK, asked), -Errno.AGAIN)
     f.isWhole(h)
   },
   "no path leads into /proc, and a removed directory has none"(f) {
@@ -631,7 +639,7 @@ const cases: Cases = {
     const asking = { start, path: "", end: End.FILE, wants: FactsText.PATH }
     f.equal("its path", looks.inRust(asking), -Errno.NOENT)
     for (const path of ["", "x", "x/y"])
-      for (const wants of [FactsText.LINK, FactsText.PATH])
+      for (const wants of [FactsText.LINK, FactsText.PATH, FactsText.PLACE])
         same(f, looks, `"${path}" in it, ${wants}`, { ...asking, path, wants })
     h.world.by.close(h.task, fd)
     f.isWhole(h)
@@ -647,10 +655,12 @@ const cases: Cases = {
     const seen = looks.stat(`${TOP}/file`)
     const how = howOf(start, End.FILE) | PathHow.KEEPS_NAME
     const moved = store[Head.MOVED]!
-    const asked = { expected: seen, unchanged: seen, rooted: { how, parent: 0, moved } }
+    const asked = { expected: seen, unchanged: seen, rooted: { how, moved } }
     f.equal("as before", typeof looks.inRust(asking, asked), "object")
     const other = { ...asked, expected: { ...seen, ino: seen.ino + 1 } }
-    f.equal("another file", looks.inRust(asking, other), -Errno.NOENT)
+    f.equal("another file", looks.inRust(asking, other), -Errno.AGAIN)
+    const gone = { ...asking, path: "gone" }
+    f.equal("no file", looks.inRust(gone, { expected: seen }), -Errno.NOENT)
     root.rename("/elsewhere", "/there")
     f.equal("something has moved", looks.inRust(asking, asked), -Errno.AGAIN)
     f.equal("since a new look", typeof looks.inRust(asking), "object")
