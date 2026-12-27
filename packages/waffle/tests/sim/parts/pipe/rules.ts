@@ -15,6 +15,7 @@ import {
   pageOf,
   type PipePlan,
   processesOf,
+  readerOf,
   Saw,
   undertakerOf,
 } from "./plan.ts"
@@ -60,8 +61,8 @@ export const PipeMoment = {
 } as const
 /** The pipe got a block while a writer slept for room. Only a list of orders has to come to it. */
 export const GROWN = "pipe.grown-while-one-waits"
-/** While the page copied a long piece in place, somebody else has read from there. Only the core in Rust and a list come to it. */
-export const OVERTAKEN = "pipe.read-while-the-page-copies"
+/** While somebody copied a long piece in place, another one has read from there. Only the core in Rust and a list come to it. */
+export const OVERTAKEN = "pipe.read-while-somebody-copies"
 
 export interface Left {
   readonly pipes: number
@@ -227,8 +228,9 @@ class Story {
   /** It wanted more than one step brings and more is there, so it has copied that already, and in vain. */
   private isOvertaken({ actor, a, b }: Note): boolean {
     const { plan, stream } = this
-    if (!plan.pageReads || actor !== pageOf(plan) || b - a !== ONE_STEP) return false
-    return Math.min(plan.reads.at(-1)!, stream.held) > ONE_STEP
+    const most = plan.reads[actor - readerOf(plan, 0)]
+    if (most === undefined || b - a !== ONE_STEP) return false
+    return Math.min(most - (this.moved.get(actor) ?? 0), stream.held) > ONE_STEP
   }
   private answers({ actor, a, step }: Note, isAnswer: boolean): void {
     const moved = this.moved.get(actor) ?? 0

@@ -817,6 +817,17 @@ const single: Readonly<Record<string, Stop>> = {
     call: (h) => read(h, 0, 16_384),
     several: true,
   },
+  "long read in a thread that makes room for somebody who waits": {
+    prepare: (h) => {
+      pipe(h)
+      write(h, 1, BLOCK_BYTES)
+      going(h, () => waits(() => write(h, 1, 100)), child(h))
+      thread(h, true)
+    },
+    call: (h) => read(h, 0, BLOCK_BYTES),
+    several: true,
+    wakes: true,
+  },
   "read a file": { prepare: (h) => void h.open("/etc/passwd"), call: (h) => read(h, 0, 5000) },
   "read a hole": {
     prepare: (h) => {

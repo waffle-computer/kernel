@@ -116,9 +116,15 @@ impl Tries {
     }
     /// Somebody else reads the same bytes. From now on each step takes what it brings at once, over the stage, so the call gets
     /// somewhere however often that one comes first.
+    ///
+    /// A call that has not begun looks its descriptor up anew, as after a handler, and lets go of the file that its step has kept.
+    /// Or the next step would be in the one that another thread has put there, and those after it in the old one.
     #[inline(always)]
     pub fn over_the_stage(&mut self) {
         self.state &= !step::IN_PLACE;
+        if !self.has_begun() {
+            let_go_of_files();
+        }
     }
     /// The call has moved so many bytes by now and goes on, and they are its answer when a handler has run. A read also ends with
     /// them where it would wait. A write waits until everything is out. What the call has begun with them is over with it. When it

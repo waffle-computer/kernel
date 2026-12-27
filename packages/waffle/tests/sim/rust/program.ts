@@ -6,7 +6,7 @@ import type { HostCalls } from "../../../kernel/core/host-calls.ts"
 import { Whence } from "../../../kernel/abi/wire.ts"
 import { PROGRAM } from "../../../kernel/core/area.ts"
 import { answerOf, valueOf } from "../../../kernel/core/reply.ts"
-import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
+import { Answer, Shown, Step } from "../../../kernel/core/shared-numbers.ts"
 import {
   type Ctl,
   EPOLL_EVENT_BYTES,
@@ -21,6 +21,8 @@ import { untilWoken } from "../parts/tables.ts"
 /** What `bridge` calls for a program. The answer has two numbers in it, see `answerOf`. */
 export interface ProgramExports {
   read(caller: number, fd: number, bytes: number, how: number): bigint
+  /** Takes out what a long read has shown, and answers 1, or 0 when somebody else has read it meanwhile. */
+  finish_read(caller: number, fd: number, tail: number, bytes: number, how: number): number
   write(caller: number, fd: number, place: number, bytes: number, how: number): bigint
   /** How a long write into a file begins. */
   take_pages(caller: number, fd: number, place: number, bytes: number, how: number): bigint
@@ -99,6 +101,8 @@ export class ProgramInRust {
   private readonly calls: ProgramExports
   /** The thread may still have the open file of its call, or a note that it waits for a lock. */
   private isKept = false
+  /** The call has waited or moved something, so it stays in the open file that it had then. */
+  private hasBegun = false
   constructor(
     private readonly kernel: Kernel,
     private readonly slot: number,
@@ -151,33 +155,56 @@ export class ProgramInRust {
       this.kernel.parkedAt = valueOf(reply) | 0
       untilWoken(this.kernel, this.slot)
       this.woken()
-      this.isKept = true
+      this.isKept = this.hasBegun = true
       now |= Step.AGAIN
     }
   }
   /** Every call ends with this. */
   private over(answer: number): number {
     if (this.isKept) this.kernel.releaseFiles(this.slot)
-    this.isKept = false
+    this.isKept = this.hasBegun = false
     return answer
   }
 
   /** A long one takes several steps, and only the first of them waits. */
   read(fd: number, into: Uint8Array): number {
     const { core, calls, caller } = this
-    const length = into.length > core.stage.length ? Step.MORE : Step.WHOLE
+    let length: number = into.length > core.stage.length ? Step.MORE | Step.IN_PLACE : Step.WHOLE
     let done = 0
     for (;;) {
       const wanted = into.length - done
       const how = done > 0 ? length | Step.LATER : length
       const came = this.step(how, (now) => calls.read(caller, fd, wanted, now))
       if (came < 0) return this.over(done > 0 ? done : came)
-      into.set(core.stage.subarray(0, came), done)
+      const isShown = came > core.stage.length
+      if (isShown && !this.takeShown(fd, into.subarray(done), came)) {
+        length = Step.MORE
+        if (!this.hasBegun) this.kernel.releaseFiles(this.slot)
+        continue
+      }
+      if (!isShown) into.set(core.stage.subarray(0, came), done)
       const isLong = came === core.stage.length && wanted > came
       if (done === 0 && isLong) isNoFile(Number(calls.rest(caller)))
       done += came
-      if (came < Math.min(wanted, core.stage.length) || done === into.length) return this.over(done)
+      this.hasBegun = true
+      if (isShown || came < Math.min(wanted, core.stage.length) || done === into.length)
+        return this.over(done)
     }
+  }
+  /** Copies what a step has shown without the lock, and takes it out. False when somebody else has read there meanwhile. */
+  private takeShown(fd: number, into: Uint8Array, bytes: number): boolean {
+    const { calls, caller, kernel } = this
+    const { buffer } = kernel.words
+    const [tail, first, firstBytes, rest] = this.shown()
+    into.set(new Uint8Array(buffer, first, firstBytes))
+    into.set(new Uint8Array(buffer, rest, bytes - firstBytes), firstBytes)
+    return this.onceFree(() => calls.finish_read(caller, fd, tail, bytes, Step.AGAIN)) > 0
+  }
+  private shown(): readonly [tail: number, first: number, firstBytes: number, rest: number] {
+    const { words } = this.kernel
+    const from = this.core.stage.byteOffset / Int32Array.BYTES_PER_ELEMENT
+    const at = (which: number): number => words[from + which]! >>> 0
+    return [at(Shown.TAIL), at(Shown.FIRST), at(Shown.FIRST_BYTES), at(Shown.REST)]
   }
   /** One step of a write that has put `sent` of its bytes in already. Whoever makes it says with `endWrite` that it is over. */
   write(fd: number, bytes: Uint8Array, sent: number): number {

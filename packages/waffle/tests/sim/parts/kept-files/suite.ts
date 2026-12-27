@@ -8,7 +8,7 @@ import { ACTORS, type KeptPlan, MOST_MOVES, type Move, Place } from "./plan.ts"
 import { KeptMoment, KeptProperty } from "./rules.ts"
 
 /** Small ones go in as a whole. The others take several steps, because a small ring has 4,096 bytes. */
-const SIZES = [1, 100, 3000, 5000, 8000] as const
+const SIZES = [1, 100, 3000, 5000, 8000, 20_000] as const
 const FAR = [0, 1, 3000, 8000, 12_000] as const
 const RESTS_MS = [0, 0, 0.05, 0.5, 2] as const
 const MOST_CALLS = 4

@@ -207,7 +207,7 @@ export const pipeFaults = [
     "step.is_whole()",
     "step.is_whole() && !flags.is_nonblocking()",
   ),
-  // Only the page reads so, and only with this core.
+  // Only this core shows where the bytes are.
   fault(
     "long-read-that-does-not-look-again",
     ORDER,

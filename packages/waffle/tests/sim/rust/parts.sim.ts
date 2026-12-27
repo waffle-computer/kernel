@@ -41,6 +41,7 @@ const SHORT_LISTS = [
   "every-end-of-a-write-in-rust",
   "every-end-of-a-new-beginning-in-rust",
   "every-stop-of-a-read-in-place-in-rust",
+  "every-stop-of-a-long-read-of-a-program-in-rust",
   "every-end-of-one-epoll-change-in-rust",
   "every-end-of-a-dropped-watch-in-rust",
   "every-end-of-a-wait-for-news-in-rust",

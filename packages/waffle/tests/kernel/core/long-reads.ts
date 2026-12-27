@@ -27,11 +27,16 @@ const [AT_ONCE, ROOM] = [8192, 65536]
 const [LITTLE, LONG, MUCH] = [100, 40_000, 3 * 65536 - BUFFER]
 /** Where another thread has its list. */
 const LIST = 0
+/** A descriptor that nobody else has. */
+const KEPT = 40
 const UNTOUCHED = 0xee
 
 /** The bytes of a stream from this place on. None of them is 0 or `UNTOUCHED`. */
 const stream = (from: number, bytes: number): Uint8Array =>
-  Uint8Array.from({ length: bytes }, (_, index) => 1 + (((from + index) * 7 + ((from + index) >> 8)) % 200))
+  Uint8Array.from(
+    { length: bytes },
+    (_, index) => 1 + (((from + index) * 7 + ((from + index) >> 8)) % 200),
+  )
 /** Whoever reads is lost here. */
 class Lost extends Error {}
 
@@ -128,6 +133,53 @@ class Pair {
     this.f.isWhole(this.h)
   }
 }
+/**
+ * Two threads of a program, and two pipes with as many bytes at the same place, so only the file tells them apart. The first one has
+ * the bytes from 0 on and is at `KEPT` too, and the second one has those from `LONG` on.
+ */
+class TwoFiles {
+  private readonly h = newHand()
+  readonly one = new Program(this.h, MEMORY)
+  readonly other = new Program(this.h, MEMORY)
+  readonly mine: number
+  readonly theirs: number
+  constructor(
+    private readonly f: Findings,
+    private readonly kind: Kind,
+  ) {
+    const { h, one, other } = this
+    other.by = secondThread(h)
+    const [mine, theirs] = [newEnds(one, kind), newEnds(one, kind)]
+    this.fill(mine[1], 0)
+    this.fill(theirs[1], LONG)
+    f.equal("the first one, kept", one.dup(mine[0], KEPT, DupFlag.EXACT), KEPT)
+    this.mine = mine[0]
+    this.theirs = theirs[0]
+  }
+  private fill(to: number, start: number): void {
+    const { one, f, kind } = this
+    one.bytes.set(stream(start, LONG), BUFFER)
+    one.list([BUFFER, LONG])
+    f.equal(`${kind}: a write into ${to}`, one.write(to), 0)
+  }
+  /** A read of `from` brings the `bytes` of the stream from `start` on. */
+  comes(what: string, from: number, bytes: number, start: number): void {
+    const { one, f, kind } = this
+    one.list([BUFFER, MUCH])
+    f.equal(`${kind}, ${what}: the read`, one.read(from), 0)
+    f.equal(`${kind}, ${what}: the count`, one.moved, bytes)
+    const got = one.bytes.subarray(BUFFER, BUFFER + bytes)
+    const isRight = Buffer.compare(got, stream(start, bytes)) === 0
+    f.isTrue(`${kind}, ${what}: the bytes`, isRight)
+  }
+  /** Nothing is left in the first one, and no file is kept. */
+  isOver(): void {
+    const { one, f, kind } = this
+    one.list([BUFFER, 1])
+    f.equal(`${kind}: nothing is left`, one.read(KEPT), undefined)
+    f.isWhole(this.h)
+  }
+}
 /** Pieces of these lengths, with a hole between two of them. */
 function piecesOf(lengths: readonly number[]): readonly Piece[] {
   const HOLE = 24
@@ -187,7 +239,10 @@ const cases: Cases = {
         const pieces = piecesOf(lengths)
         for (const [at, length] of pieces) one.bytes.fill(UNTOUCHED, at, at + length)
         one.list(...pieces)
-        const count = Math.min(lengths.reduce((sum, length) => sum + length, 0), LONG + 5000)
+        const count = Math.min(
+          lengths.reduce((sum, length) => sum + length, 0),
+          LONG + 5000,
+        )
         const copies = whileCopying(() => f.equal(`${kind}, ${what}`, one.read(from), 0))
         f.equal(`${kind}, ${what}: the count`, one.moved, count)
         f.equal(`${kind}, ${what}: it is shown`, copies > 0, lengths.length < MANY)
@@ -199,15 +254,22 @@ const cases: Cases = {
   "what somebody else reads in the middle is not ours, and nothing of theirs stays"(f) {
     const THEIRS = "in the middle, the other"
     for (const kind of KINDS) {
-      const acts: Readonly<Record<string, readonly [act: (pair: Pair) => void, ours: number]>> = {
-        "a few": [(pair) => pair.reads(THEIRS, LITTLE, LITTLE, pair.two), LONG - LITTLE],
-        "more than a step": [(pair) => pair.reads(THEIRS, 30_000, 30_000, pair.two), LONG - 30_000],
+      // How many bytes are left for us then, and how many copies both make. After the first one, ours come over the stage.
+      type Act = readonly [act: (pair: Pair) => void, ours: number, copies: number]
+      const acts: Readonly<Record<string, Act>> = {
+        "a few": [(pair) => pair.reads(THEIRS, LITTLE, LITTLE, pair.two), LONG - LITTLE, 1],
+        "more than a step": [
+          (pair) => pair.reads(THEIRS, 30_000, 30_000, pair.two),
+          LONG - 30_000,
+          2,
+        ],
         "all, and fewer come": [
           (pair) => {
             pair.reads(THEIRS, LONG, LONG, pair.two)
             pair.sends(LITTLE)
           },
           LITTLE,
+          2,
         ],
         "all, and as many come": [
           (pair) => {
@@ -215,9 +277,10 @@ const cases: Cases = {
             pair.sends(LONG)
           },
           LONG,
+          2,
         ],
       }
-      for (const [what, [act, ours]] of Object.entries(acts)) {
+      for (const [what, [act, ours, all]] of Object.entries(acts)) {
         const pair = new Pair(f, kind)
         pair.sends(LONG)
         const copies = whileCopying(
@@ -226,7 +289,7 @@ const cases: Cases = {
             if (copy === 1) act(pair)
           },
         )
-        f.isTrue(`${kind}, ${what}: it has a middle`, copies > 0)
+        f.equal(`${kind}, ${what}: the copies`, copies, all)
         pair.isEmpty(what)
       }
     }
@@ -295,43 +358,46 @@ const cases: Cases = {
     }
   },
   "another thread may put another file at the descriptor in the middle"(f) {
-    const KEPT = 40
-    for (const kind of KINDS)
-      for (const what of ["another one", "nothing"] as const) {
-        const h = newHand()
-        const one = new Program(h, MEMORY)
-        const other = new Program(h, MEMORY)
-        other.by = secondThread(h)
-        const [mine, theirs] = [newEnds(one, kind), newEnds(one, kind)]
-        const fill = (to: number, from: number): void => {
-          one.bytes.set(stream(from, LONG), BUFFER)
-          one.list([BUFFER, LONG])
-          f.equal(`${kind}: a write into ${to}`, one.write(to), 0)
-        }
-        // As many bytes at the same place of both, so nothing but the file tells them apart.
-        fill(mine[1], 0)
-        fill(theirs[1], LONG)
-        f.equal("the first one, kept", one.dup(mine[0], KEPT, DupFlag.EXACT), KEPT)
-        const comes = (from: number, bytes: number, start: number): void => {
-          one.list([BUFFER, MUCH])
-          f.equal(`${kind}, ${what}: a read of ${from}`, one.read(from), 0)
-          f.equal(`${kind}, ${what}: the count of ${from}`, one.moved, bytes)
-          const got = one.bytes.subarray(BUFFER, BUFFER + bytes)
-          const isRight = Buffer.compare(got, stream(start, bytes)) === 0
-          f.isTrue(`${kind}, ${what}: the bytes of ${from}`, isRight)
-        }
-        whileCopying(
-          () => comes(mine[0], LONG, 0),
-          () => {
-            if (what === "nothing") f.equal("a close", other.close(mine[0]), 0)
-            else f.equal("a dup", other.dup(theirs[0], mine[0], DupFlag.EXACT), mine[0])
-          },
-        )
-        comes(theirs[0], LONG, LONG)
-        one.list([BUFFER, 1])
-        f.equal(`${kind}, ${what}: nothing is left`, one.read(KEPT), undefined)
-        f.isWhole(h)
-      }
+    for (const kind of KINDS) {
+      const pairs = new TwoFiles(f, kind)
+      const { other, mine, theirs } = pairs
+      const copies = whileCopying(
+        () => pairs.comes("in the middle of a dup", mine, LONG, 0),
+        () => f.equal("a dup", other.dup(theirs, mine, DupFlag.EXACT), mine),
+      )
+      f.equal(`${kind}: the copies`, copies, 1)
+      pairs.comes("the descriptor has the other one now", mine, LONG, LONG)
+      pairs.isOver()
+    }
+  },
+  "another thread may close the descriptor in the middle"(f) {
+    for (const kind of KINDS) {
+      const pairs = new TwoFiles(f, kind)
+      const { other, mine, theirs } = pairs
+      const copies = whileCopying(
+        () => pairs.comes("in the middle of a close", mine, LONG, 0),
+        () => f.equal("a close", other.close(mine), 0),
+      )
+      f.equal(`${kind}: the copies`, copies, 1)
+      pairs.comes("the other one", theirs, LONG, LONG)
+      pairs.isOver()
+    }
+  },
+  "a read whose bytes and descriptor change in the middle has all of its bytes from one file"(f) {
+    for (const kind of KINDS) {
+      const pairs = new TwoFiles(f, kind)
+      const { other, mine, theirs } = pairs
+      whileCopying(
+        () => pairs.comes("anew", mine, LONG, LONG),
+        () => {
+          other.list([BUFFER, LITTLE])
+          f.equal("the other thread reads", other.read(mine), 0)
+          f.equal("a dup", other.dup(theirs, mine, DupFlag.EXACT), mine)
+        },
+      )
+      pairs.comes("what the other thread has left", KEPT, LONG - LITTLE, LITTLE)
+      pairs.isOver()
+    }
   },
   "what has no place any more stays in the pipe"(f) {
     const FIRST = 20_000
@@ -363,7 +429,11 @@ const cases: Cases = {
       return one.net("recv", from, BUFFER, MUCH, flags, OUT)
     }
     pair.sends(LONG)
-    f.equal("copies of a look", whileCopying(() => f.equal("a look", receive(Message.PEEK), 0)), 0)
+    f.equal(
+      "copies of a look",
+      whileCopying(() => f.equal("a look", receive(Message.PEEK), 0)),
+      0,
+    )
     const copies = whileCopying(() => f.equal("a recv", receive(0), 0))
     f.equal("copies of a recv", copies, 1)
     f.equal("the count", one.moved, LONG)

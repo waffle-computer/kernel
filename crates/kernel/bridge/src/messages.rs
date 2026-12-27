@@ -3,7 +3,8 @@
 use crate::program::{LONGEST_CALL, Pieces, Span};
 use crate::sockets::{NamePlace, no_place, socket_type, staged_address};
 use crate::streams::{
-    EndsWith, Moved, READ_AT_ONCE, WRITE_AT_ONCE, read_pieces, tries_for, tries_to_read, write_pieces,
+    EndsWith, Moved, READ_AT_ONCE, WRITE_AT_ONCE, read_pieces, tries_for, tries_to_read,
+    write_pieces,
 };
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::Tried;
@@ -493,9 +494,14 @@ fn receive_bytes(fd: i32, into: Span, bytes: u32, flags: i32, done: u32) -> Here
     let mut tries = tries_to_read(&list, bytes)
         .saying(how_of(flags) | all)
         .behind(done);
-    let moved = read_pieces(&mut tries, Some(fd), list, bytes, ends_with, |done, wanted, how| {
-        kernel::peek(caller(), fd, wanted, how, done)
-    });
+    let moved = read_pieces(
+        &mut tries,
+        Some(fd),
+        list,
+        bytes,
+        ends_with,
+        |done, wanted, how| kernel::peek(caller(), fd, wanted, how, done),
+    );
     tries.spend(moved.bytes);
     let Some(end) = moved.end else {
         // Whoever only looks begins anew.
