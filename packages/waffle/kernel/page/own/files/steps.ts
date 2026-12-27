@@ -56,7 +56,8 @@ const FAILURES: ReadonlyMap<number, Failure> = new Map<number, Failure>([
   [StoreErrno.NOTSUP, [Errno.ENOTSUP, "Not supported"]],
   [StoreErrno.PERM, [Errno.EPERM, "Operation not permitted"]],
   [StoreErrno.XDEV, [Errno.EXDEV, "On another file system"]],
-  // No page can have such a folder, and in Node and Bun only programs get into it so far.
+  // No page can have such a folder, and in Node and Bun only programs get into it so far. The core in Rust has a number of its own
+  // for it, which comes when the page asks what is at a path.
   [-OUTSIDE, IN_FOLDER],
   [-Answer.OUTSIDE, IN_FOLDER],
 ])
