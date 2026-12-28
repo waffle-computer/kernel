@@ -246,7 +246,8 @@ impl Rule for Finding {
 /// on the stage, where the first path of a walk begins.
 #[inline(always)]
 pub fn find_for_page(quiet: Quiet, me: Caller, bytes: u32, follow: bool) -> Result<Node, Refusal> {
-    find(quiet, me.area(), me.thread.home().get(), bytes, follow, Finding::Any).unpack()
+    let looks = me.thread.home().get();
+    find(quiet, me.area(), looks, bytes, follow, Finding::Any).unpack()
 }
 #[inline(never)]
 fn find(

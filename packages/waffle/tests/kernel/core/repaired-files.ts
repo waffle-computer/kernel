@@ -12,7 +12,18 @@ import { eventsOf } from "./eventful.ts"
 import { EventProgram } from "./eventful-program.ts"
 import { ColdFile } from "./cold-file.ts"
 import { type Cases } from "./findings.ts"
-import { access, blocksOf, close, fillAt, fstat, moved, open, resize, seek, stat } from "./programs.ts"
+import {
+  access,
+  blocksOf,
+  close,
+  fillAt,
+  fstat,
+  moved,
+  open,
+  resize,
+  seek,
+  stat,
+} from "./programs.ts"
 
 const [PAGE, MEGABYTE] = [4096, 1024 * 1024]
 /** `stat` counts 512 bytes. */

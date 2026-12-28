@@ -51,7 +51,10 @@ fn next_position(
     whence: i32,
 ) -> Result<Option<(&'static Handle, f64)>, Refusal> {
     let kind = file.kind().get();
-    if matches!(kind, Some(FileKind::Device | FileKind::Epoll | FileKind::Event | FileKind::Timer)) {
+    if matches!(
+        kind,
+        Some(FileKind::Device | FileKind::Epoll | FileKind::Event | FileKind::Timer)
+    ) {
         return Ok(None);
     }
     Behind::of(kind).stored_or(Errno::ESPIPE)?;
