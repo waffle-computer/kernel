@@ -1,5 +1,5 @@
 /** The kernel's tables with files and nothing else, and a disk in the same thread. There is no Worker, so there are no programs. */
-import { fillOnPage } from "./fill-on-page.ts"
+import { fillOnPage } from "../kernel/page/own/fill-on-page.ts"
 import { SystemImage } from "../kernel/late/system-image.ts"
 import type { Machine } from "../kernel/page/api/page.ts"
 import type { LastCalls } from "../kernel/page/own/last-calls.ts"

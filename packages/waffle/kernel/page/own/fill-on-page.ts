@@ -1,7 +1,7 @@
 /** Without a Worker the page fills a pending file itself, yielding whenever the disk has to make room. */
-import { NO_PROGRAM } from "../kernel/core.ts"
-import type { Fill } from "../kernel/late/pending.ts"
-import type { PageFiles } from "../kernel/page/page-files.ts"
+import { NO_PROGRAM } from "../../core.ts"
+import type { Fill } from "../../late/pending.ts"
+import type { PageFiles } from "../page-files.ts"
 
 export function fillOnPage(files: PageFiles): Fill {
   const { inRust } = files
