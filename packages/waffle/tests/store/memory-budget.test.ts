@@ -15,6 +15,7 @@ import {
   StoreErrno,
   Volumes,
 } from "../kernel/core.ts"
+import { diskSide } from "../kernel/disk-side.ts"
 import { chooseForFile } from "../kernel/scene.ts"
 import { newWorker, tablesFor, WORKER } from "../kernel/world.ts"
 import { MemoryFile } from "./memory-file.ts"
@@ -43,7 +44,9 @@ interface Budget {
 function inBudget(memoryPages: number, wanted: Readonly<Record<string, Wanted>>): Budget {
   const at = kernelLayout(SIZES)
   const memory = tablesFor(at)
-  const disk = openVolume(memory, at, DISK_OWNER + 1, new MemoryFile(), memoryPages)
+  const { make } = diskSide(memory, at)
+  const file = new MemoryFile()
+  const disk = openVolume(memory, at, DISK_OWNER + 1, file, memoryPages, undefined, make)
   const world = newWorker(memory, at, WORKER, [])
   const store = new Programs(world, disk)
   const mount = (path: string, how: Wanted): void =>

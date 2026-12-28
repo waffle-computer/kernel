@@ -8,8 +8,10 @@ import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { Waiter } from "../../../kernel/core-ts/late/askings.ts"
 import { fillWaiting } from "../../../kernel/late/filled.ts"
 import {
+  Durable,
   Errno,
   FIRST_PROCESS_LOAD,
+  formatFiles,
   Head,
   LoadField,
   LoadState,
@@ -19,7 +21,6 @@ import {
   NO_THREAD,
   OpenFlag,
   ROOT_INO,
-  SharedStore,
   Unfinished,
 } from "../core.ts"
 import { NearDisk } from "../late/near-disk.ts"
@@ -64,7 +65,7 @@ class Waiting {
     const world = worldOn(
       (memory, at) => {
         if (kept === Kept.ON_DISK) near = new NearDisk(memory, at, false)
-        else SharedStore.format(memory, at, false)
+        else formatFiles(memory, at, Durable.NO)
       },
       { pages: PAGES },
     )

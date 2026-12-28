@@ -29,6 +29,7 @@ import {
   PAGE_OWNER,
   StoreErrno as Errno,
 } from "../core.ts"
+import { diskSide } from "../disk-side.ts"
 import { AT_CWD, WORKER } from "../world.ts"
 import { memoryFor, pageCore } from "./api/memory.ts"
 import { NO_END } from "./api/start-later.ts"
@@ -67,7 +68,8 @@ function world(file = new FileInMemory(), limit = LIMIT, sizes = SIZES) {
   formatInMemory(memory, at, limit)
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   let disk: ReturnType<typeof openInMemory> | undefined
-  const keeper = () => (disk ??= openInMemory(memory, at, KEEPER, file, limit))
+  const { make } = diskSide(memory, at)
+  const keeper = () => (disk ??= openInMemory(memory, at, KEEPER, file, limit, make))
   let asked = 0
   const answer = (): void => {
     asked++

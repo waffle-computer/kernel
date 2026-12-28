@@ -4,6 +4,7 @@
  * From then on it saves for one system after the other, gives the file up and takes it back when the page says so.
  */
 import "../core-install.ts"
+import { partsOf } from "../core/disk/parts.ts"
 import { diskSleep, STORE_OWNER } from "../page/disk-sleep.ts"
 import type { DiskSetup } from "../page/disk-messages.ts"
 import { openForStart } from "../page/disk-mount.ts"
@@ -58,9 +59,10 @@ async function mount(setup: DiskSetup): Promise<void> {
   const kernel = new Kernel(setup.memory, setup.at, DISK_OWNER, setup.bell)
   const w = new Int32Array(setup.memory, setup.at.base * Int32Array.BYTES_PER_ELEMENT)
   const started = performance.now()
-  const disk = await openForStart(setup, file)
+  const { make, answered } = partsOf(setup.core, kernel)
+  const disk = await openForStart(setup, file, { make })
   if (setup.checkpointAt) disk.checkpointAt = setup.checkpointAt
-  disk.onAnswered = () => kernel.wakeDiskWaiters()
+  disk.onAnswered = answered
   disk.lock.onDropped = kernel.mutex.onDropped
   disk.onDoubt = () => tell(DiskNews.IN_DOUBT, { lost: lostIn(w, disk) })
   const mountMs = performance.now() - started
@@ -79,7 +81,7 @@ async function mount(setup: DiskSetup): Promise<void> {
         refusal === undefined ? tell(DiskNews.SAVES) : tell(DiskNews.UNSAVED, { refusal }),
     })
   } catch (error) {
-    kernel.wakeDiskWaiters()
+    answered()
     if (!(error instanceof MountOver)) throw error
   }
 }

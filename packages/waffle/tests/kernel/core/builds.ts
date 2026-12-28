@@ -50,7 +50,7 @@ export const FILES: readonly string[] = Object.values(FOLDERS).flatMap((folder) 
   [CORE_FILE, LANES_FILE].map((file) => `${folder}/${file}`),
 )
 /** No test has a Worker for programs with a higher number than 7. */
-export const AREAS: Areas = { workers: 8 }
+export const AREAS: Areas = { workers: 8, hasDisk: true }
 /** Undefined for TypeScript, which needs nothing. */
 export async function modulesFor(
   core: Core,

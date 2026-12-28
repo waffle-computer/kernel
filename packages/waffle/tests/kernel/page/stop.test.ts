@@ -25,6 +25,7 @@ import { NO_END } from "./api/start-later.ts"
 import { Beside } from "./beside.ts"
 import { mountedDisk, startMounted } from "./disk/quiet-worker.ts"
 import type { StuckDisk } from "./stuck-disk.ts"
+import { diskSide } from "../disk-side.ts"
 import { chooseForFile } from "../scene.ts"
 
 await chooseForFile(afterAll)
@@ -67,7 +68,8 @@ async function openSystem() {
   const tables = memoryFor(at)
   const { memory } = tables
   const file = new MemoryFile()
-  const disk = openVolume(memory, at, DISK_OWNER + 1, file)
+  const { make } = diskSide(memory, at)
+  const disk = openVolume(memory, at, DISK_OWNER + 1, file, undefined, undefined, make)
   expect(disk.loader.names(ROOT_INO)).toBe(0)
   const { page, files } = pageOn(tables, at)
   const system = await systemWith(page, files)
