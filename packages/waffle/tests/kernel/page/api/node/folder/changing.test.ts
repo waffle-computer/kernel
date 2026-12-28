@@ -2,7 +2,7 @@
 import "../../../../../../kernel/core-install.ts"
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import * as fs from "node:fs"
-import { EAGAIN, EFBIG } from "../../../../../../core/control/errno.ts"
+import { EAGAIN, EFBIG, EOVERFLOW } from "../../../../../../core/control/errno.ts"
 import {
   EACCES,
   EBADF,
@@ -50,6 +50,8 @@ const THREAD = 1
 const PIECES = 32768
 /** Where `fd_fdstat_get` tells the flags, behind the type. */
 const FLAGS_AT = 2
+/** Where a file ends at the latest, on Linux. */
+const LAST_BYTE = 2n ** 63n - 1n
 /** What `fd_lock` can do: take a lock for the process, or for the open file. */
 const SetLock = { OF_PROCESS: 1, OF_FILE: 4 } as const
 /** Nobody whom the mount's owner knows. */
@@ -385,13 +387,14 @@ test("a lock from the position or from the end is on the bytes that are meant wh
   const program = new Program(world, false)
   const [first, second] = [openFile("file"), openFile("file")]
   expect(by.seek(seat.proc, first, SHORT, Whence.SET)).toBe(SHORT)
-  const lock = (whence: Whence, start: number, length: number): unknown =>
+  const lock = (whence: Whence, start: number | bigint, length: number): unknown =>
     program.call("fd_lock", first, SetLock.OF_PROCESS, LockMode.WRITE, whence, start, length)
   expect([lock(Whence.CUR, -1, 1), lock(Whence.END, -1, 0)]).toEqual([0, 0])
   expect([lock(Whence.CUR, -SHORT - 1, 1), lock(Whence.END, -INSIDE.length - 1, 0)]).toEqual([
     EINVAL,
     EINVAL,
   ])
+  expect(lock(Whence.END, LAST_BYTE, 1)).toBe(EOVERFLOW)
   const isTaken = (at: number): boolean =>
     program.call("fd_lock", second, SetLock.OF_FILE, LockMode.READ, Whence.SET, at, 1) === EAGAIN
   const bytes = Array.from({ length: INSIDE.length + 2 }, (_, at) => at)
@@ -476,6 +479,14 @@ test("whoever puts another file in the place of one doesn't hear what the comput
   const [from, to] = by.pipe(seat.proc)
   expect([close(from), close(to), close(other)]).toEqual([0, 0, -EIO])
   expect(openIn(tree)).toEqual(opened)
+})
+test("a program doesn't hear at a close what the computer has said about an earlier file", () => {
+  const [file, other, third] = [openFile("file"), openFile("file"), openFile("file")]
+  const { by, seat } = world
+  own = { close: (one) => computer.close(one) || -EIO }
+  expect(by.dup(seat.proc, file, other, true, false)).toBe(other)
+  own = {}
+  expect(close(third)).toBe(0)
 })
 test("no error of the computer gets out of a close, and one that says nothing to a program is EIO", () => {
   const NOT_OPEN = 2 ** 30

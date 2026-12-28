@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import * as fs from "node:fs"
 import { type FileAction, FileActionKind } from "../../../../../../kernel/abi/calls.ts"
 import {
+  EBADF,
   EEXIST,
   EFAULT,
   EINVAL,
@@ -18,6 +19,7 @@ import {
   Whence,
 } from "../../../../../../kernel/abi/wire.ts"
 import { AREA } from "../../../../../../kernel/core/area.ts"
+import { Answer } from "../../../../../../kernel/core/shared-numbers.ts"
 import { areaOf } from "../../../../../../kernel/core/tables.ts"
 import { type Computer, computer } from "../../../../../../kernel/node/folder/computer.ts"
 import { CoreInRust, FIRST, SECOND } from "../../../../../../kernel/node/folder/in-rust/core.ts"
@@ -26,7 +28,7 @@ import { thread } from "../../../../compare/case.ts"
 import { type Given, Program } from "../../../../compare/program.ts"
 import { Core } from "../../../../core/builds.ts"
 import { FOLDER, mountProc } from "../../../../core/outside.ts"
-import { Access, Head, LibcOpen, type RustCore, Unfinished } from "../../../../core.ts"
+import { Access, Head, LibcOpen, type RustCore, STAT_BYTES, Unfinished } from "../../../../core.ts"
 import { chooseForFile } from "../../../../scene.ts"
 import { AT_CWD, makeWorld, OTHER, type World } from "../../../../world.ts"
 import { mountIn } from "./in-world.ts"
@@ -44,6 +46,8 @@ const LONG = 40_000
 /** More than the host moves at once, and memory for that. */
 const VERY_LONG = 3 * 2 ** 19
 const PAGES = 40
+/** So many bytes that a program moves count as one more of its calls. */
+const BYTES_PER_CALL = 2 ** 14
 /** What `readv` takes at most. */
 const MOST_PIECES = 1024
 const PATH_MAX = 4096
@@ -74,10 +78,6 @@ beforeEach(() => {
 })
 afterEach(() => tree.remove())
 
-/** What only the bridge calls. */
-interface LeavesToTypeScript {
-  outside_over(caller: number): undefined
-}
 const openFile = (path: string, access = Access.Read | Access.Write, oflags = 0): number =>
   world.by.open(world.seat.proc, AT_CWD, `${FOLDER}/${path}`, true, oflags, access, 0, 0o644)
 const placeOf = (fd: number): number => world.by.seek(world.seat.proc, fd, 0, Whence.CUR)
@@ -134,10 +134,21 @@ test("nothing moves when the program could not hear of it", () => {
   expect(program.call("fd_write", fd, piece, NOWHERE)).toBe(EFAULT)
   expect(program.call("fd_seek", fd, 4, Whence.SET, NOWHERE)).toBe(EFAULT)
   expect([textAt("file"), placeOf(fd)]).toEqual([TEXT, 0])
+  expect(program.call("fd_filestat_get", fd, NOWHERE)).toBe(EFAULT)
+  const whole = { ...NOWHERE, length: STAT_BYTES }
+  expect(program.call("fd_filestat_ext", fd, whole)).toBe(EFAULT)
+  expect(program.call("path_filestat_ext", AT_CWD, FOLLOW, FOLDER, whole)).toBe(EFAULT)
   const rights = 1n << 6n
   const path = `${FOLDER}/new`
   const opens = program.call("path_open", AT_CWD, 0, path, Open.CREAT, rights, 0n, 0, NOWHERE)
   expect([opens, fs.existsSync(tree.at("new"))]).toEqual([EFAULT, false])
+})
+test("a link says nothing to an address behind the memory", () => {
+  tree.link("file", "link")
+  const read = (to: Given): unknown =>
+    program.call("path_readlink", AT_CWD, `${FOLDER}/link`, to, undefined)
+  expect(read({ ...NOWHERE, length: 4 })).toBe(EFAULT)
+  expect([read(4), lengthTold()]).toEqual([0, 4])
 })
 test("a call takes as many pieces as Linux does", () => {
   const fd = openFile("file")
@@ -173,6 +184,8 @@ test.if(core !== Core.TYPESCRIPT)(
     expect(program.read(fd, 4)).toBe(0)
     expect([ask(FIONREAD), program.word()]).toEqual([0, TEXT.length - 4])
     expect(ask(TCGETS)).toBe(-ENOTTY)
+    const onlyName = openFile("file", Access.Read, Open.PATH)
+    expect(program.call("tty_ioctl", onlyName, FIONREAD)).toBe(-EBADF)
   },
 )
 test("times that make no sense and sizes below 0 change nothing", () => {
@@ -253,11 +266,44 @@ test.if(core !== Core.TYPESCRIPT)(
       [FIRST, SECOND].map((side) => inFolder.arrivedAt(proc.slot, side) !== undefined)
     expect(by.rename(proc, AT_CWD, `${FOLDER}/file`, AT_CWD, `${FOLDER}/moved`)).toBe(0)
     expect(come()).toEqual([true, true])
-    const { outside_over: over } = rust.kernel as unknown as LeavesToTypeScript
-    over(rust.caller(proc.slot))
+    // The core makes all calls itself by now that can have a path, so here one says that it doesn't.
+    const leaves = { ...rust.kernel, bind: () => Answer.NOT_HERE }
+    kernel.core = Object.create(rust, { kernel: { value: leaves } }) as RustCore
+    expect(program.call("bind", CHILDS, new Uint8Array(2))).toBe(EBADF)
     expect(come()).toEqual([false, false])
   },
 )
+test.if(core !== Core.TYPESCRIPT)(
+  "a call in the folder counts like any other one of its program, and many bytes as more of them",
+  () => {
+    const fd = openFile("file")
+    const rust = world.kernel.core as RustCore
+    const spend = rust.spend.bind(rust)
+    let spent = 0
+    rust.spend = (calls) => {
+      spent += calls
+      spend(calls)
+    }
+    const spentBy = (call: () => unknown): number => {
+      spent = 0
+      expect(call()).toBe(0)
+      return spent
+    }
+    expect(spentBy(() => program.call("path_access", AT_CWD, `${FOLDER}/file`, 0, FOLLOW))).toBe(1)
+    expect(spentBy(() => program.call("fd_tell", fd))).toBe(1)
+    expect(spentBy(() => program.writeAt(fd, 0, VERY_LONG))).toBe(1 + VERY_LONG / BYTES_PER_CALL)
+  },
+)
+test("a directory that has no name any more is gone once its process works in the folder", () => {
+  const { by, root, seat } = world
+  const { proc } = seat
+  root.mkdir("/gone")
+  const gone = root.look("/gone")
+  const row = world.rowOf(gone)
+  expect([by.chdir(proc, "/gone"), root.rmdir("/gone"), world.rowOf(gone)]).toEqual([0, 0, row])
+  expect(by.chdir(proc, FOLDER)).toBe(0)
+  expect(() => world.rowOf(gone)).toThrow("has no row")
+})
 test.if(core !== Core.TYPESCRIPT)(
   "a path that has left the folder arrives also when its call has to wait for the lock and begins anew",
   () => {

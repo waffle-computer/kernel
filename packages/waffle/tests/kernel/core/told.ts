@@ -8,6 +8,7 @@ import type { Stop } from "../../../../../lab/combined/core/stops.ts"
 import { EBADF, EDQUOT, EIO } from "../../../kernel/abi/wire.ts"
 import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
 import type { HostCalls } from "../../../kernel/core/host-calls.ts"
+import { CoreInRust } from "../../../kernel/node/folder/in-rust/core.ts"
 import {
   F,
   FD_CLOEXEC,
@@ -16,6 +17,7 @@ import {
   Kind,
   MAX_FILES,
   PAGE_OWNER,
+  type RustCore,
   Signal,
   Task,
   THREAD_OVER,
@@ -31,6 +33,8 @@ import { watch } from "./version.ts"
 /** By what the host knows the files: the two that the caller has open, and the directory in which it works. */
 const [FIRST, SECOND, PLACE] = [11, 22, 33] as const
 const ALL: readonly number[] = [FIRST, SECOND, PLACE]
+/** By which locks know a file there. */
+const NUMBER = 9
 /** No Worker has this number, and neither does the page. */
 const NOBODY = PAGE_OWNER + 1
 /** What the host can say when it closes a file, and what the program hears. No errno has the last of these numbers. */
@@ -327,6 +331,17 @@ export const TOLD_CASES: Readonly<Record<string, Case>> = {
     f.equal("what the host hears in all", heard.join(), [SECOND, FIRST].join())
     f.equal("files that nobody has", rowsOf(kernel).untold, 0)
     f.isWhole(h)
+  },
+  "a file that somebody has closed stays closed when the computer has opened it only then"(f) {
+    const { h, living, row } = bothClosed()
+    const { kernel } = h.world
+    new CoreInRust(kernel.core as RustCore).opened(h.task.slot, row, FIRST, NUMBER)
+    isRight(f, "when it is open", kernel)
+    const heard: number[] = []
+    addKind(living.kernel, (ticket) => void heard.push(ticket))
+    living.kernel.core!.abandon()
+    f.equal("what the host hears", heard.join(), String(FIRST))
+    f.equal("files that the other Worker has still to tell of", rowsOf(kernel).untold, 1)
   },
   "whoever buries a Worker that was burying another one tells of what that one has taken over"(f) {
     const h = new Hand(false)

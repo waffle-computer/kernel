@@ -5,12 +5,15 @@ import { computer } from "../../../../../../kernel/node/folder/computer.ts"
 import { HeldFiles } from "../../../../../../kernel/node/folder/files.ts"
 import { CoreInRust } from "../../../../../../kernel/node/folder/in-rust/core.ts"
 import { folderOf } from "../../../../../../kernel/node/folder/install.ts"
+import type { Table } from "../../../../../../kernel/node/folder/table.ts"
+import { open } from "../../../../compare/case.ts"
 import { Program } from "../../../../compare/program.ts"
 import { FOLDER } from "../../../../core/outside.ts"
 import { Core } from "../../../../core/builds.ts"
 import {
   Access,
   F,
+  FOLLOW,
   type Kernel,
   Kind,
   P,
@@ -28,6 +31,8 @@ const PATH_BYTES = 4096
 /** More than there are free rows before that of the folder. */
 const MOST_NEW = 100
 let tree: Tree
+/** What the threads share of the folder. */
+let table: Table
 let world: World
 /** Another Worker with a thread of the same process. */
 let other: World
@@ -41,7 +46,7 @@ beforeEach(() => {
   world = makeWorld()
   other = newWorker(world.kernel.memory, world.at, OTHER, world.tasks)
   meanwhile = whileOpening = undefined
-  mountIn([world, other], tree, {
+  table = mountIn([world, other], tree, {
     openData(file, flags) {
       const work = whileOpening
       whileOpening = undefined
@@ -228,6 +233,35 @@ test("a file isn't opened when its folder was unmounted before the program had i
   expect(unmounted).toBe(0)
   expect(openIn(tree).length).toBe(before)
 })
+/** Calls with a path. Each goes on in the folder in its own way. */
+const WITH_PATH: Readonly<Record<string, (program: Program, path: string) => unknown>> = {
+  "a look": (program, path) => program.call("path_access", AT_CWD, path, 0, FOLLOW),
+  "an open": open,
+  "a new name": (program, path) => program.call("path_rename", AT_CWD, path, AT_CWD, `${path}r`),
+}
+for (const [what, call] of Object.entries(WITH_PATH))
+  test.if(core !== Core.TYPESCRIPT)(
+    `${what} finds the file that is there by now when the folder is unmounted before it gets in`,
+    () => {
+      const path = `${FOLDER}/late`
+      const rust = world.kernel.core as RustCore
+      const spend = rust.spend.bind(rust)
+      let isUnmounted = false
+      // The core has just said that the path leads into the folder.
+      rust.spend = (calls) => {
+        rust.spend = spend
+        spend(calls)
+        expect(new Volumes(other.files).unmount(FOLDER)).toBe(0)
+        table.shut()
+        const { by, seat } = other
+        const fd = by.open(seat.proc, AT_CWD, path, true, Open.CREAT, Access.Read, 0, 0o644)
+        expect(by.close(seat.proc, fd)).toBe(0)
+        isUnmounted = true
+      }
+      expect(call(new Program(world, false), path)).toBe(0)
+      expect(isUnmounted).toBe(true)
+    },
+  )
 test("a directory that comes in the place of a folder is not taken for it", () => {
   meanwhile = () => putsDirectoryInPlace("/next")
   expect(openFile(world, "file")).toBe(-ENOENT)
