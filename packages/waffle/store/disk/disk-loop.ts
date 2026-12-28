@@ -436,11 +436,9 @@ class DiskLoop {
     const began = performance.now()
     await this.commit(true)
     if (file.isLost) return
-    // A clear can keep this Worker in the call that closes the file for good. Only the page can notice that then, and it needs the sign.
-    const isUnsure = isInDoubt(w) || file.signComing !== undefined
-    if (this.hasTime && (isUnsure || hasUnsaved(this.job))) {
+    if (this.hasTime && (isInDoubt(w) || hasUnsaved(this.job))) {
       // No save counts before it is known what a doubt meant. The disk has it by now, because the page may end this Worker first.
-      if (isUnsure) return void (await this.answerUnless(() => !this.hasTime, this.askOnceSigned()))
+      if (isInDoubt(w)) return void (await this.answerUnless(() => !this.hasTime, this.ask()))
       // What was only changed during this save goes into another one at once.
       if (!disk.isRefused) return
       // The disk may soon take what it has refused.
@@ -448,6 +446,9 @@ class DiskLoop {
       await this.wokenOrLate(wake)
       return
     }
+    // Only a saved file can wait for the sign. A clear can trap this Worker in close, and then only the page can notice it.
+    if (file.signComing && this.hasTime)
+      return void (await this.answerUnless(() => !this.hasTime, this.askOnceSigned()))
     // A page that is left lets go once more for that.
     if (!isHeard(w)) return
     // One that says nothing more gets one more save, and never a third one: a program may go on writing for ever, and others wait for

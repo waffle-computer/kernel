@@ -1776,6 +1776,37 @@ test.each([
   expect(valueOf(afterCrash(file.memory), "/a")).toBe(1)
 })
 const SILENT = new Promise<never>(() => {})
+test("a refused last save is retried while the site's sign is pending", async () => {
+  const file = Object.assign(new EndingFile(new MemoryFile()), { signComing: SILENT })
+  const told: (number | undefined)[] = []
+  let giveUp: ReturnType<typeof setTimeout> | undefined
+  let finish = (): void => {}
+  const program: Program = function* ({ store, w }) {
+    put(store, "/a", 1)
+    file.memory.isDiskFull = true
+    letGoOnceSaved(w)
+    // End the wait even if the Worker never retries.
+    finish = () => letGo(w)
+    giveUp = setTimeout(() => {
+      file.memory.isDiskFull = true
+      finish()
+    }, 5000)
+    while (fileState(w) !== FileState.CLOSED) yield
+  }
+  const onUnsaved = (refusal: number | undefined): void => {
+    told.push(refusal)
+    if (refusal === undefined) return finish()
+    file.memory.isDiskFull = false
+  }
+  try {
+    expect(await run(file, program, undefined, { onUnsaved })).toBe(FINISHED)
+    expect(told).toEqual([Errno.NOSPC, undefined])
+    expect(valueOf(afterCrash(file.memory), "/a")).toBe(1)
+  } finally {
+    clearTimeout(giveUp)
+  }
+})
+
 test.each([
   {
     what: "the file",
