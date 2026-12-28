@@ -87,10 +87,6 @@ impl InFolder {
     pub fn kind(self) -> i32 {
         self.0 & folder_file::TYPE as i32
     }
-    #[inline(always)]
-    pub fn is_directory(self) -> bool {
-        self.kind() == wire::FT_DIR
-    }
     /// The same for everybody who has the file open, and for no other file that is open. Nothing while the computer is still opening it,
     /// and when no descriptor leads to it.
     #[inline(always)]

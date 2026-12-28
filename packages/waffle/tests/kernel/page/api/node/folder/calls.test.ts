@@ -22,6 +22,7 @@ import { areaOf } from "../../../../../../kernel/core/tables.ts"
 import { type Computer, computer } from "../../../../../../kernel/node/folder/computer.ts"
 import { CoreInRust, FIRST, SECOND } from "../../../../../../kernel/node/folder/in-rust/core.ts"
 import { Left } from "../../../../../../kernel/node/folder/paths.ts"
+import { thread } from "../../../../compare/case.ts"
 import { type Given, Program } from "../../../../compare/program.ts"
 import { Core } from "../../../../core/builds.ts"
 import { FOLDER, mountProc } from "../../../../core/outside.ts"
@@ -144,16 +145,25 @@ test("a call takes as many pieces as Linux does", () => {
   expect([program.read(fd, ...ones(MOST_PIECES)), moved()]).toEqual([0, TEXT])
   expect([program.readAt(fd, 0, ...ones(MOST_PIECES + 1))]).toEqual([EINVAL])
 })
-test("a directory has nothing to read, also for who wants no bytes, and a list without bytes reads none", () => {
-  const fd = openFile("a", Access.Read)
-  const read = [program.read(fd, 4), program.read(fd, 0), program.read(fd, 0, 0)]
-  expect(read).toEqual([EISDIR, EISDIR, 0])
-  const readAt = [program.readAt(fd, 0, 4), program.readAt(fd, 0, 0), program.readAt(fd, 0, 0, 0)]
-  // The core in TypeScript asks the directory all the same.
-  expect(readAt).toEqual([EISDIR, EISDIR, core === Core.TYPESCRIPT ? EISDIR : 0])
-  const file = openFile("file")
-  expect([program.read(file, 0), program.readAt(file, 0, 0)]).toEqual([0, 0])
-})
+test.each([
+  ["", false],
+  [", with another thread", true],
+])(
+  "a directory has nothing to read, also for who wants no bytes, and a list without bytes reads none%s",
+  (_, isThreaded) => {
+    // Whoever isn't alone looks once more, with the lock.
+    if (isThreaded) thread(program)
+    const fd = openFile("a", Access.Read)
+    const read = [program.read(fd, 4), program.read(fd, 0), program.read(fd, 0, 0)]
+    expect(read).toEqual([EISDIR, EISDIR, 0])
+    const readAt = [program.readAt(fd, 0, 4), program.readAt(fd, 0, 0), program.readAt(fd, 0, 0, 0)]
+    // The core in TypeScript asks the directory all the same.
+    expect(readAt).toEqual([EISDIR, EISDIR, core === Core.TYPESCRIPT ? EISDIR : 0])
+    const file = openFile("file")
+    expect([program.read(file, 0), program.readAt(file, 0, 0)]).toEqual([0, 0])
+    expect([program.readAt(file, 1, 2), moved()]).toEqual([0, TEXT.slice(1, 3)])
+  },
+)
 test.if(core !== Core.TYPESCRIPT)(
   "a file says how much of it is left to read, and is no terminal",
   () => {

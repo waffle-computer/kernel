@@ -118,6 +118,8 @@ fn ask_to_read(
         Some(FileKind::Event | FileKind::Timer | FileKind::Epoll | FileKind::Process) => {
             Err(Errno::EINVAL.into())
         }
+        // It can be a directory.
+        Some(FileKind::Folder) => Err(Refusal::Outside.into()),
         _ => Ok(0),
     }
 }
@@ -133,18 +135,14 @@ fn kind_to_read_locked(
         kind_to_read(me, fd, step)
     }))
 }
-/// What kind of file is open there, if a program may read it. A directory in a folder of the computer counts as one.
+/// What kind of file is open there, if a program may read it.
 #[inline(always)]
 fn kind_to_read(me: Caller, fd: i32, step: Step) -> Result<Option<FileKind>, Refusal> {
     let file = opened(me, fd, step)?;
     if !may_read(file) {
         return Err(Errno::EBADF.into());
     }
-    let row = file.row();
-    Ok(match row.kind().get() {
-        Some(FileKind::Folder) if row.in_folder().get().is_directory() => Some(FileKind::Directory),
-        kind => kind,
-    })
+    Ok(file.row().kind().get())
 }
 /// What a call found at its descriptor without the lock.
 #[derive(Clone, Copy)]
