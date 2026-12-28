@@ -3,7 +3,7 @@
  * full. If the new one has to wait itself before it runs, nobody would hear what fails in there, or it would end with `ENOMEM`.
  */
 import { expect } from "bun:test"
-import { sh } from "../../../kernel/worker/driver.ts"
+import { sh } from "./driver.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
 import type { Image } from "../../../kernel/worker/program.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"

@@ -1,7 +1,7 @@
 /** A copy of a prepared program that somebody starts before the page vouches for these bytes. */
 import { expect } from "bun:test"
 import { sourceOf } from "../../../kernel/late/source.ts"
-import { sh } from "../../../kernel/worker/driver.ts"
+import { sh } from "./driver.ts"
 import { bootWith } from "../check.ts"
 import { SOURCE_WORDS } from "../core.ts"
 import { RELEASE } from "../places.ts"

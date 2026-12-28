@@ -14,12 +14,13 @@ import {
   PathHow,
   ROOT_INO,
   StoreErrno,
+  type StoreStat,
   Time,
 } from "../../../core.ts"
 import { nsAt } from "../../../../store/time.ts"
 import type { PageFiles } from "../../page-files.ts"
 import { within } from "../files/paths.ts"
-import { ROOT } from "../files/rights.ts"
+import { isSameFile, ROOT } from "../files/rights.ts"
 import { must, Steps } from "../files/steps.ts"
 import { End, Links, type Start, Walk } from "../rooted/walk.ts"
 
@@ -152,7 +153,7 @@ export class Places {
         (rust) => rust.awaitNames(path, stat),
       )
     if (!known && (await mark()) < 0) return []
-    const below = await this.directoriesIn(path)
+    const below = await this.directoriesIn(path, stat)
     if (!below) {
       this.marked.delete(key)
       return []
@@ -160,8 +161,14 @@ export class Places {
     this.marked.set(key, { changed, below })
     return below
   }
-  /** A directory lost between the look and the open has no children to visit now, but no listing to cache. */
-  private async directoriesIn(path: string): Promise<readonly string[] | undefined> {
+  /**
+   * `seen` is the directory at the look before. One that was lost or replaced since then has no children to visit now, but no listing to
+   * cache.
+   */
+  private async directoriesIn(
+    path: string,
+    seen: StoreStat,
+  ): Promise<readonly string[] | undefined> {
     const { files, steps } = this
     const flags = OpenFlag.DIRECTORY | OpenFlag.READ | OpenFlag.NOFOLLOW
     const handle = await steps.attempt(
@@ -176,6 +183,7 @@ export class Places {
     )
       return undefined
     return steps.using(must(handle, path), path, async () => {
+      if (!isSameFile(await steps.statOpen(handle, path), seen)) return undefined
       let names: string[] = []
       await steps.step(path, () => {
         names = []

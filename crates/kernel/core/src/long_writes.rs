@@ -11,6 +11,7 @@
 use crate::calls::{Caller, begin};
 use crate::held::{Step, keep, opened};
 use crate::inodes::{Times, has_disk_worker, is_kept, lacks_room, no_room, touch_file};
+use crate::lent::give_block_back;
 use crate::loads::{ends_before, stop_of};
 use crate::notices::tell_open;
 use crate::pages::{
@@ -599,11 +600,13 @@ pub fn free_held(locked: Locked, worker: Owner) {
     free_all(locked, worker, first_held(locked, worker), Unused::NONE);
 }
 
-/// Gives back the pages that a write has left behind which an exception ended. A program that ends does that.
+/// Gives back the pages that a write has left behind which an exception ended, or the block. A program that ends does that.
 #[unsafe(no_mangle)]
 pub extern "C" fn give_pages_back(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
-    give_back(&mut outside, me.worker).into()
+    give_back(&mut outside, me.worker)
+        .and_then(|()| give_block_back(&mut outside, me))
+        .into()
 }
 #[inline(always)]
 pub fn give_back(outside: &mut Outside, worker: Owner) -> Result<(), Refusal> {

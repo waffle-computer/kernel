@@ -1,5 +1,5 @@
 /** Tests of attempts, each beside a program that must not notice. In Bun all take turns in one Worker, `in-pages.ts` gives them more. */
-import { sh } from "../../../kernel/worker/driver.ts"
+import { sh } from "../worker/driver.ts"
 import { testReleased } from "../program-tests.ts"
 import { Neighbourhood, OWNER } from "../worker/neighbour.ts"
 import { type Attempt, Ends, FOLDER, NEW_PLAYGROUND, scriptOf, wrongEnd } from "./attempt.ts"

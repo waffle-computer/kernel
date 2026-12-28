@@ -10,7 +10,7 @@ import {
   WASI_PREVIEW1_SIGNATURES,
 } from "../../../../core/preview1-abi.ts"
 import { Kind, SHAPES } from "../../../../kernel/lane/shapes.ts"
-import { sh } from "../../../../kernel/worker/driver.ts"
+import { sh } from "../driver.ts"
 import { Misc, Op } from "../../../../kernel/worker/wasm-code.ts"
 import { bootReleased } from "../../check.ts"
 import { testReleased } from "../../program-tests.ts"

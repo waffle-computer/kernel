@@ -6,7 +6,7 @@
 import "../../../kernel/core-install.ts"
 import type { Root } from "../callers.ts"
 import { bootReleased } from "../check.ts"
-import { type Result, sh } from "../../../kernel/worker/driver.ts"
+import { type Result, sh } from "./driver.ts"
 import { type Kernel, P, ProcState, ROOT_UID, Signal, brokenRulesLocked } from "../core.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { sceneOf } from "../scene.ts"
