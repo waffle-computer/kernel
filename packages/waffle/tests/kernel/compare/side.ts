@@ -40,6 +40,7 @@ import {
   clearFreeHandles,
   clearListHints,
   clearOpenedNames,
+  clearPipeDefaults,
   clearTerminalModes,
   clearOldLinks,
   clearVersions,
@@ -142,6 +143,7 @@ export function comparable(live: Tables, into?: Tables): Tables {
   clearNotAsked(tables)
   clearFreeHandles(tables)
   clearOpenedNames(tables)
+  clearPipeDefaults(tables)
   clearTerminalModes(words)
   clearOldLinks(tables)
   tables.store[Head.CHANGES] = 0

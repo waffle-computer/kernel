@@ -135,8 +135,10 @@ export async function run(runner: Runner, launch: Launch): Promise<ExitStatus> {
     if (failed < 0) throw new Error(`${cwd}: ${failed}`)
     /** A pipe whose end for the program is `target`. Answers its number; our own end stays open until we exec or end. */
     const pipe = (target: number, ours: 0 | 1): { pipe: number; end: number } => {
-      const pair = kernel.pipe(slot, true)
-      if (typeof pair === "number") throw new Error(`no pipe: ${pair}`)
+      // Use the page's constructor so the selected core owns the pipe and its attributes.
+      const pairs = kernel.pipes(slot, 1)
+      if (typeof pairs === "number") throw new Error(`no pipe: ${pairs}`)
+      const pair = pairs[0]!
       const end = kernel.dup(slot, pair[ours], KEPT, false, true)
       const given = kernel.dup(slot, pair[1 - ours]!, KEPT, false, true)
       kernel.close(slot, pair[0])

@@ -401,7 +401,12 @@ export enum I {
   /** Who waits for bytes, and for room. */
   ReadWait = Source + 1,
   WriteWait = ReadWait + LIST_WORDS,
-  WORDS = WriteWait + LIST_WORDS,
+  /** Both open ends of an anonymous pipe have the same times and mode. Times take two aligned words each. */
+  Accessed = WriteWait + LIST_WORDS,
+  Modified = Accessed + 2,
+  Changed = Modified + 2,
+  Mode = Changed + 2,
+  WORDS = Mode + 2,
 }
 
 /** A terminal: two pipes to whoever draws it, and what `ioctl` reads and writes. */
