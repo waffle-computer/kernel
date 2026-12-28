@@ -112,27 +112,33 @@ test.each(UNCOMMITTED)(
     expect(await toldAfter(site, file, page)).toEqual([[expect.any(ChangesLost)], []])
   },
 )
-test("what was missing when the next page looked is told, although that one has saved more, and the page has noted it anew and ended in that", async () => {
-  const { site, file, page } = await opened()
-  setSystemTime(CHANGED_AT)
-  page.change("/last")
-  failToSave(page, file, Unflushed.GONE)
-  page.giveAway()
-  page.changes.leaveNote()
-  setSystemTime(LATER_AT)
-  const next = await site.open({ file })
-  await next.end()
-  setSystemTime(CLOSED_AT)
-  // It ends before it has taken its first note away.
-  site.storage.refused = ["removeItem"]
-  page.changes.leaveNote()
-  site.storage.refused = []
-  await page.end()
-  const last = await site.open({ file })
-  await Bun.sleep(0)
-  expect([next.told, last.told]).toEqual([[], [lossSince(SAVED_AT!)]])
-  expect(site.storage.entries.size).toBe(0)
-})
+test.each([
+  ["", []],
+  [" and ended in that", ["removeItem"]],
+] as const)(
+  "what was missing when the next page looked is told, although that one has saved more, and the page has noted it anew%s",
+  async (_, refused) => {
+    const { site, file, page } = await opened()
+    setSystemTime(CHANGED_AT)
+    page.change("/last")
+    failToSave(page, file, Unflushed.GONE)
+    page.giveAway()
+    page.changes.leaveNote()
+    setSystemTime(LATER_AT)
+    const next = await site.open({ file })
+    await next.end()
+    setSystemTime(CLOSED_AT)
+    // One that ends then has not taken its first note away.
+    site.storage.refused = refused
+    page.changes.leaveNote()
+    site.storage.refused = []
+    await page.end()
+    const last = await site.open({ file })
+    await Bun.sleep(0)
+    expect([next.told, last.told]).toEqual([[], [lossSince(SAVED_AT!)]])
+    expect(site.storage.entries.size).toBe(0)
+  },
+)
 test.each(CASES)(
   "what a page changes after a failed flush is told, also when that save is $kept. The page $end",
   async ({ close, kept }) => {

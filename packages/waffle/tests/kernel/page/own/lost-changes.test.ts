@@ -278,13 +278,17 @@ test("a note stays when there is no room for the next one", async () => {
 })
 
 /** The page writes one more note, and never comes to take the last one away. The caller ends it. */
-function stopInNote({ storage }: Site, page: Page): void {
-  const before = storage.entries.size
+function stopInNote(site: Site, page: Page): void {
+  const { storage } = site
+  // A mark of the last one goes with the new one.
+  const count = (): number =>
+    notesIn(site).filter((key) => key.startsWith("waffle-unsaved:")).length
+  const before = count()
   setSystemTime(CLOSED_AT + 1)
   storage.refused = ["removeItem"]
   page.changes.leaveNote()
   storage.refused = []
-  expect(storage.entries.size).toBe(before + 1)
+  expect(count()).toBe(before + 1)
 }
 test.each([
   ["the disk has refused its last save", true],
@@ -338,12 +342,14 @@ test("a note that arrives only after its page was told of is of the same loss", 
   page.giveAway()
   page.changes.leaveNote()
   const other = await site.open()
+  const earlier = new Set(notesIn(site))
   stopInNote(site, page)
-  const [later, note] = Array.from(site.storage.entries).at(-1)!
-  site.storage.entries.delete(later)
+  const { entries } = site.storage
+  const late = Array.from(entries).filter(([key]) => !earlier.has(key))
+  for (const [key] of late) entries.delete(key)
   await page.end()
   expect(await heard(other)).toEqual([loss()])
-  site.storage.entries.set(later, note)
+  for (const [key, text] of late) entries.set(key, text)
   other.hearAll()
   expect(await heard(other)).toEqual([loss()])
   expect(notesIn(site)).toEqual([])

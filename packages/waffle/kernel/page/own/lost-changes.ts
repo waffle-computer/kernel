@@ -121,8 +121,11 @@ export class LostChanges {
     if (!note) return this.back()
     const { volume, life } = this.options
     const key = `${Prefix.NOTE}${life}:${this.count++}:${volume}`
-    // The one before goes only after this one is there. It is still right when there is no room for this one.
+    // Somebody may have looked for the note before already, and the volume has later changes since then.
+    const missing = this.ownKey === undefined ? undefined : this.toldSince(this.ownKey)
+    // That one goes only after this one is there. It is still right when there is no room for this one.
     if (!this.write(key, note)) return
+    if (missing !== undefined) this.mark(key, missing)
     this.back()
     this.ownKey = key
   }
@@ -220,7 +223,7 @@ export class LostChanges {
     const since = this.toldOf.has(writer) ? undefined : this.missingSince(notes, latest.note)
     if (since === undefined) return this.removeAll(notes)
     // This page may end before it can tell it, and the volume has later changes then.
-    orNothing(() => this.storage?.setItem(missingKey(latest.key), String(since)))
+    this.mark(latest.key, since)
     void this.tell(writer, latest.key, since)
   }
   /** Changes after this time are missing. Undefined when none are. */
@@ -239,6 +242,9 @@ export class LostChanges {
     // page without its file no time says that the volume has the change. For one with its file it does, flushed or not.
     if (!note.isGivenUp || note.ifSaved === String(latest)) return undefined
     return note.since
+  }
+  private mark(key: string, since: number): void {
+    orNothing(() => this.storage?.setItem(missingKey(key), String(since)))
   }
   private toldSince(key: string): number | undefined {
     const told = orNothing(() => this.storage?.getItem(missingKey(key)))
