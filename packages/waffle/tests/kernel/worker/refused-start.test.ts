@@ -18,8 +18,6 @@ const PRINTED = "a\n"
 /** A shell goes on as the program, or starts it and waits. */
 const BECOMES = [DASH, "-c", `exec ${PROGRAM}`]
 const STARTS = [BASH, "-c", `${PROGRAM}; echo "status $?"`]
-/** The same with a program that is not there. */
-const MISSES = [BASH, "-c", "/work/none; echo"]
 /** The shell has heard that there is no memory. */
 const NOT_STARTED = 126
 const RETURN = Uint8Array.of(13)
@@ -52,13 +50,16 @@ const rowsOf = (kernel: Kernel) =>
   Array.from({ length: MAX_MEMORIES }, (_, number) => kernel.memoryAt(number))
 const used = (kernel: Kernel): number =>
   rowsOf(kernel).filter(({ state }) => state === MemoryState.Used).length
-/** All that a program can count for. */
-const countsOf = (kernel: Kernel): unknown => ({
-  rows: rowsOf(kernel),
-  own: kernel.memoryHeld(),
-  left: kernel.memoryLeft(reservedFor(0)),
-  ...kernel.counts(),
-})
+/** All that programs count for. What the Worker only keeps for the next ones goes first. */
+function countsOf(kernel: Kernel): unknown {
+  kernel.onStarving?.(false)
+  return {
+    rows: rowsOf(kernel),
+    own: kernel.memoryHeld(),
+    left: kernel.memoryLeft(reservedFor(0)),
+    ...kernel.counts(),
+  }
+}
 const LIMITS: readonly (readonly [string, (kernel: Kernel) => void])[] = [
   ["the page has no room for its memory", (kernel) => kernel.limitMemories(reservedFor(USUAL))],
   ["there are as many memories as there can be", fillTable],
@@ -78,8 +79,6 @@ testReleased.each(LIMITS)("when %s, it never begins, and the next one does", asy
   const other = sh(host, "exec ./waits", { terminal })
   while (used(kernel) === before) await Bun.sleep(LOOK_MS)
 
-  // The Worker keeps the instance of a shell for the next time, and that counts too.
-  await sh(host, "", { argv: MISSES })
   const made = countInstances()
   const counts = countsOf(kernel)
   const became = await sh(host, "", { argv: BECOMES })
