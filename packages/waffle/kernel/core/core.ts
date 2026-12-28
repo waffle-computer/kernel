@@ -87,8 +87,11 @@ export interface Around {
   readonly worker: number
   /** A process of this Worker may go on. */
   readonly onWake?: ((slot: number) => void) | undefined
-  /** Nobody has the file in a folder of the computer any more that has this ticket. It may be told twice. */
-  readonly onClosedInFolder?: ((ticket: number) => void) | undefined
+  /**
+   * Nobody has the file in a folder of the computer any more that has this ticket. It may be told twice. Answers 0, or a negative errno
+   * when the computer has lost something of the file.
+   */
+  readonly onClosedInFolder?: ((ticket: number) => number) | undefined
   /** What the Worker for programs without the tables sleeps on, in a system that has one. */
   readonly bell?: { readonly words: Int32Array } | undefined
   /** The page has left something for whoever has the lock next. */
@@ -194,7 +197,7 @@ export class RustCore extends HostCalls {
         return all.length
       },
       asked_over: (slot: number) => this.questions.withdraw(slot),
-      closed: (ticket: number) => this.around.onClosedInFolder?.(ticket),
+      closed: (ticket: number) => this.around.onClosedInFolder?.(ticket) ?? 0,
       spend: (calls: number) => this.spend(calls),
       random: (bytes: number) => this.random(bytes),
     }

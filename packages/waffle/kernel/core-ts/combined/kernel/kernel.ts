@@ -281,8 +281,8 @@ export class Kernel {
   /** Something happened that lasting watches on this list are for, and a file with such watches is closed. The lock is held. */
   onWatched: ((list: number) => void) | undefined
   onWatchedClosed: ((file: number) => void) | undefined
-  /** The core in Rust has closed the last use of a file in a folder of the computer. Without the lock. */
-  onClosedInFolder: ((ticket: number) => void) | undefined
+  /** The core in Rust has closed the last use of a file in a folder of the computer. Without the lock. Answers 0 or a negative errno. */
+  onClosedInFolder: ((ticket: number) => number) | undefined
   /** An open file has other lists than when the watches were made, such as a socket that has just connected. */
   onMoved: ((file: number) => void) | undefined
   /** The earliest moment at which one of the files that were asked for is ready by itself, as `sharedNow` counts. */

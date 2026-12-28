@@ -507,10 +507,13 @@ pub fn tell_later(me: Locked, file: FileId) {
 /// full stack, that file is still the first of them, and the host hears of it once more.
 #[inline(never)]
 fn tell_closed(worker: Owner) {
-    let first = worker.area().closed();
+    let area = worker.area();
+    let first = area.closed();
     while let Some(file) = first.get() {
         let row = file.row();
-        host::closed(row.ticket().get());
+        if let Some(errno) = host::closed(row.ticket().get()) {
+            area.close_errno().put(errno.number());
+        }
         first.put(row.next_closed().get());
         // Nobody else writes this row, with or without the lock, until this word says that it is free.
         row.kind().store(FileKind::Free);

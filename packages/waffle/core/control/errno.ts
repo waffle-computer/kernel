@@ -17,6 +17,7 @@ export const ECHILD = 12
 export const ECONNREFUSED = 14
 export const ECONNRESET = 15
 export const EDEADLK = 16
+export const EDQUOT = 19
 export const EEXIST = 20
 export const EFAULT = 21
 export const EFBIG = 22

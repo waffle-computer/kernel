@@ -105,7 +105,10 @@ export function addKind(
   closed = (ticket: number): void => void told.push(ticket),
 ): void {
   // The core in Rust says it after the lock, and the one in TypeScript under it.
-  kernel.onClosedInFolder = closed
+  kernel.onClosedInFolder = (ticket) => {
+    closed(ticket)
+    return 0
+  }
   kernel.types[Kind.FOLDER] = {
     readiness: (_, want) =>
       (want & Access.Read ? Ready.In : 0) | (want & Access.Write ? Ready.Out : 0),

@@ -56,7 +56,7 @@ interface Relic {
 function namedIn(buffer: SharedArrayBuffer): readonly number[] {
   const table = new Table(buffer.slice(0))
   const files: number[] = []
-  const threads = new ForThreads(table, computerWith({ close: (file) => void files.push(file) }))
+  const threads = new ForThreads(table, computerWith({ close: (file) => (files.push(file), 0) }))
   threads.ended(THREAD)
   return files.concat(table.left(), table.fileOf(TOP))
 }
@@ -87,11 +87,11 @@ class Scene {
     this.doomed = newWorker(kernel.memory, at, GONE, tasks, () => this.step(After.KERNEL))
     joins(this.doomed, this.table, THREAD, {
       close: (file) => {
-        if (this.relic) return
+        if (this.relic) return 0
         const work = this.whileClosing
         this.whileClosing = undefined
         work?.()
-        computer.close(file)
+        return computer.close(file)
       },
     })
     kernel.setProc(owner.slot, P.Worker, GONE)

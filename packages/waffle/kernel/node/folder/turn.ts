@@ -58,15 +58,17 @@ export class Turn {
   /**
    * Closes the descriptors of a file with `close`. It has a second one when a program has changed whether it writes at the end. Nobody
    * else knows of them any more. So if the computer never comes back from the first one, whoever ends the thread closes the second one.
+   * Answers 0, or the first errno of the two.
    */
-  closes([first, second]: readonly number[], close: (file: number) => void): void {
-    if (first === undefined) return
+  closes([first, second]: readonly number[], close: (file: number) => number): number {
+    if (first === undefined) return 0
     if (second === undefined) return close(first)
     Atomics.store(this.words, Word.NEXT, second + 1)
-    close(first)
+    const result = close(first)
     // Before it is closed, so that nobody ever does it a second time.
     Atomics.store(this.words, Word.NEXT, NO_FILE)
-    close(second)
+    const other = close(second)
+    return result || other
   }
   private begin(): boolean {
     // One of the two sees what the other one has said.

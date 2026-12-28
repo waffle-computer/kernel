@@ -118,8 +118,9 @@ test.each(
       const isFirst = closed.push(file) === 1
       // The computer takes so long for it that nobody waits for the thread any more.
       if (isFirst) folders.end()
-      computer.close(file)
+      const errno = computer.close(file)
       if (isFirst && then === Then.IS_GONE) throw gone
+      return errno
     }
     const goesOn = (): void => open.closeNow()
     if (then === Then.IS_GONE) expect(goesOn).toThrow(gone)

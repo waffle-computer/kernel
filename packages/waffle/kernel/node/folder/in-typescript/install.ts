@@ -22,7 +22,7 @@ export function addCalls(calls: CombinedCalls, open: OpenFiles): void {
   const paths = new Paths(open, core)
   const held = new HeldFiles(open, core)
   addPathCalls(calls, paths)
-  addFileCalls(calls, core, held)
+  addFileCalls(calls, core, held, open)
   standInFront(calls, (own) => ({
     ...own,
     ...seldomWithPaths(calls, paths, own),

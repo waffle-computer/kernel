@@ -30,8 +30,14 @@ export const kindFor = (kernel: Kernel, open: OpenFiles): KernelFileType => ({
   isUntold: (file) => isUntold(kernel, file),
 })
 
-export function addFileCalls(calls: CombinedCalls, core: CoreInTypeScript, held: HeldFiles): void {
+export function addFileCalls(
+  calls: CombinedCalls,
+  core: CoreInTypeScript,
+  held: HeldFiles,
+  open: OpenFiles,
+): void {
   addKind(calls, core, held)
+  addClose(calls, core, open)
   addLooks(calls, core, held)
   addChanges(calls, core, held)
   addDirectories(calls, core, held)
@@ -60,6 +66,15 @@ function addKind(calls: CombinedCalls, core: CoreInTypeScript, held: HeldFiles):
       const at = core.heldIn(file)
       return at ? held.shownName(at.ticket, { slot: 0, directory: at.directory }) : UNREACHABLE
     },
+  }
+}
+/** A program that closes a file hears when the computer has lost something of it. `dup2`, `exec` and the end of a program say nothing. */
+function addClose(calls: CombinedCalls, core: CoreInTypeScript, open: OpenFiles): void {
+  const { kernel } = calls
+  const close = calls.close.bind(calls)
+  calls.close = (p, fd) => {
+    const isInFolder = core.heldAt(kernel.file(p.home, fd)) !== undefined
+    return isInFolder ? open.closing(() => close(p, fd)) : close(p, fd)
   }
 }
 /** A file of the folder, and who makes a call on it. */

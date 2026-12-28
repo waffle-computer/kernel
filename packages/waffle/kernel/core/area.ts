@@ -232,6 +232,8 @@ export const WANTED_NAME = {
  * says which one comes after it.
  */
 const CLOSED = WANTED + WANTED_NAME.WORDS * 4
+/** The errno when the computer has lost something of a file that this Worker has told of, for the program's `close`, or 0. */
+const CLOSE_ERRNO = CLOSED + 4
 /**
  * Where a path has come into a folder of the computer, a word each. The answer `OUTSIDE` comes with one for each path of the call. When a
  * path leaves the folder again, the host writes here how it goes on, and the call is made once more.
@@ -255,7 +257,7 @@ export const LEFT = {
   WORDS: 6,
 } as const
 /** One for each path that a call can have. */
-const LEFT_AT = CLOSED + 4
+const LEFT_AT = CLOSE_ERRNO + 4
 const LEFT_ROOM = 2
 /** What the host asks about a call in a folder of the computer, or about a file that is open there, a word each. */
 export const OUTSIDE_FACTS = {
@@ -325,6 +327,7 @@ export const AREA = {
   ASKER,
   WANTED,
   CLOSED,
+  CLOSE_ERRNO,
   LEFT: LEFT_AT,
   LEFT_BYTES: LEFT.WORDS * 4,
   LEFT_ROOM,

@@ -19,7 +19,7 @@ use abi::layout::{
     Device, Errno, FileKind, FileType, Wants, access, fd_flag, kept_rows, may, open,
     open_flag as flag, store,
 };
-use abi::{Opened, Refusal, makes_directory};
+use abi::{Numbered, Opened, Refusal, makes_directory};
 use ground::Cut;
 use ground::change::commit_hot;
 use ground::edit::{Edit, edit_hot};
@@ -755,8 +755,6 @@ fn dup_over(
 /// Answers whether something is left to be freed, which [`crate::names::reap`] does.
 #[inline(always)]
 pub fn close(outside: &mut Outside, me: Caller, fd: i32) -> Result<bool, Refusal> {
-    /// No descriptor has this number, so nothing comes to the place.
-    const NOTHING: i32 = -1;
     let fd = Fd::from_program(fd).ok_or(Errno::EBADF)?;
     let place = me.place(fd);
     let closed = commit_hot(
@@ -769,14 +767,27 @@ pub fn close(outside: &mut Outside, me: Caller, fd: i32) -> Result<bool, Refusal
         },
     );
     match closed {
-        Err(Refusal::NotHere) => {
-            replace(outside, me.worker, me.process, fd, NOTHING, false)?;
-            Ok(is_any_dying())
-        }
+        Err(Refusal::NotHere) => close_apart(outside, me, fd),
         _ => closed.map(|()| false),
     }
 }
-/// The same two calls for a file whose end takes more, see `ends::put_descriptor`. What `from` stands for comes to `place`. Another
+/// The same for a file whose end takes more. What the computer says while it closes one of its files is the answer, as on Linux, and
+/// the descriptor is gone all the same. `dup2`, `exec` and the end of a process keep it to themselves.
+#[inline(never)]
+fn close_apart(outside: &mut Outside, me: Caller, fd: Fd) -> Result<bool, Refusal> {
+    /// No descriptor has this number, so nothing comes to the place.
+    const NOTHING: i32 = -1;
+    let area = me.worker.area();
+    // From a `dup2`, which keeps it to itself.
+    area.close_errno().put(0);
+    replace(outside, me.worker, me.process, fd, NOTHING, false)?;
+    match Errno::from_number(area.close_errno().get()) {
+        // Nothing dies with such a file. What others have left to be freed is for the next one who looks.
+        Some(errno) => Err(errno.into()),
+        None => Ok(is_any_dying()),
+    }
+}
+/// `dup2` and `close` for a file whose end takes more, see `ends::put_descriptor`. What `from` stands for comes to `place`. Another
 /// thread may have closed either of them since the first look.
 #[inline(never)]
 fn replace(

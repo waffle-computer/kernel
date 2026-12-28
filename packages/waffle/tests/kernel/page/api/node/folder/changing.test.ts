@@ -7,6 +7,7 @@ import {
   EACCES,
   EBADF,
   EBUSY,
+  EDQUOT,
   EEXIST,
   EINVAL,
   EIO,
@@ -35,7 +36,7 @@ import { Access, F, FILE_BASE, FileKind, LockMode, MAX_FILES, P } from "../../..
 import { chooseForFile } from "../../../../scene.ts"
 import { AT_CWD, makeWorld, newWorker, OTHER, type World } from "../../../../world.ts"
 import { mountIn } from "./in-world.ts"
-import { INSIDE, openIn, SECRET, Tree } from "./tree.ts"
+import { filesIn, INSIDE, openIn, SECRET, Tree } from "./tree.ts"
 
 const core = await chooseForFile(afterAll)
 const BOTH = Access.Read | Access.Write
@@ -446,6 +447,51 @@ test("what a program has closed is closed on the computer, also before it was op
   before("create", () => close(next, other))
   expect(openFile("new", { oflags: NEW })).toBe(next)
   expect(openIn(tree)).toEqual(opened)
+})
+test.each([
+  ["the first", [-ENOSPC, 0], -ENOSPC],
+  ["the second", [0, -EDQUOT], -EDQUOT],
+  ["both", [-EIO, -ENOSPC], -EIO],
+] as const)(
+  "a program hears it when the computer closes %s descriptor of its file with an error, and both are gone",
+  (_, errnos, heard) => {
+    const file = openFile("file")
+    // For writes at the end it gets a second one.
+    expect(world.by.setFlags(world.seat.proc, file, FdFlag.APPEND)).toBe(0)
+    const both = filesIn(tree).slice(opened.length)
+    const closed: number[] = []
+    own = { close: (one) => computer.close(one) || errnos[closed.push(one) - 1]! }
+    expect([close(file), close(file)]).toEqual([heard, -EBADF])
+    expect([both.length, closed.toSorted()]).toEqual([2, both.toSorted()])
+    expect(openIn(tree)).toEqual(opened)
+  },
+)
+test("whoever puts another file in the place of one doesn't hear what the computer says about that one", () => {
+  own = { close: (file) => computer.close(file) || -EIO }
+  const [file, other] = [openFile("file"), openFile("file")]
+  const { by, seat } = world
+  expect(by.dup(seat.proc, file, other, true, false)).toBe(other)
+  // The file is still open under its other number.
+  expect([close(file), openIn(tree).length]).toEqual([0, opened.length + 1])
+  const [from, to] = by.pipe(seat.proc)
+  expect([close(from), close(to), close(other)]).toEqual([0, 0, -EIO])
+  expect(openIn(tree)).toEqual(opened)
+})
+test("no error of the computer gets out of a close, and one that says nothing to a program is EIO", () => {
+  const NOT_OPEN = 2 ** 30
+  expect(computer.close(NOT_OPEN)).toBe(-EIO)
+})
+test("a quota that is used up has its own errno, though Node has no name for it", () => {
+  const error = Object.assign(new Error("as Node throws it"), {
+    code: "Unknown system error -122",
+    errno: -122,
+  })
+  const directory = {
+    toString() {
+      throw error
+    },
+  } as unknown as number
+  expect(computer.mkdir(directory, "new", 0)).toBe(-EDQUOT)
 })
 test("a file that isn't opened after all takes nothing from whoever has its descriptor by then", () => {
   const next = openFile("file")

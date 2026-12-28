@@ -101,6 +101,8 @@ row! {
         /// The file in a folder of the computer that this Worker closed last and has not told the host. The other ones hang on it.
         /// Changes write it down as they do a word of the tables, so one that is taken back leaves nothing to tell.
         closed: Word<OrZero<FileId>> = CLOSED;
+        /// The errno when the computer has lost something of such a file while it closed it, or 0. Only `close` looks at it.
+        close_errno: Own<i32> = CLOSE_ERRNO;
         /// Where the paths of the call have come into a folder of the computer.
         left: [Left; area::LEFT_ROOM as usize] = LEFT;
         outside: OutsideFacts = OUTSIDE;
