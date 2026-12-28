@@ -292,11 +292,11 @@ function create(file: DiskFile, space = new Space(file)): Found {
  */
 export function open(
   file: DiskFile,
-  { whole: [newest, older], unread }: Roots,
+  { whole: [newest, older], unread, saved }: Roots,
   begin: (index: Index) => Int32Array = () => NOTHING_GIVEN,
 ): Found {
   const go = (words: Int32Array, last?: Int32Array): Found => {
-    const found = mount(file, words, newest!, last)
+    const found = mount(file, words, newest!, last, saved)
     return { ...found, given: begin(found.index) }
   }
   if (!older || leadsToSame(newest!, older)) {
@@ -420,14 +420,21 @@ function orThrow(only: Try): Found {
 }
 
 /**
- * `words` is the root record to open. `older` is the older one of the two, unless this mount is because of what that lacks.
+ * `words` is the root record to open. `older` is the older one of the two, unless this mount is because of what that lacks. For `part`
+ * see `savedByPart` in `root.ts`.
  *
  * A mount that went on with the older record took the blocks of the newer one's tree for free. When the flush is missing
  * that wrote over the newer record, that record is still there, and the log after it uses blocks which its map has too.
  */
-function mount(file: DiskFile, words: Int32Array, newest: Int32Array, older?: Int32Array): Found {
+function mount(
+  file: DiskFile,
+  words: Int32Array,
+  newest: Int32Array,
+  older?: Int32Array,
+  part = 0,
+): Found {
   try {
-    return mountFrom(file, words, newest, older)
+    return mountFrom(file, words, newest, older, part)
   } catch (error) {
     if (error instanceof Misfit) throw new Damaged(error.message)
     throw error
@@ -437,7 +444,8 @@ function mountFrom(
   file: DiskFile,
   words: Int32Array,
   newest: Int32Array,
-  older?: Int32Array,
+  older: Int32Array | undefined,
+  part: number,
 ): Found {
   const space = new Space(file)
   const mapBlocks = readMap(file, space, mapOf(words))
@@ -450,10 +458,8 @@ function mountFrom(
   if (words[R.TREE] !== 0) startIndex(index, words)
   const place = logPlace(words)
   const held = new Held(space)
-  const told = {
-    ...toldBy(newest),
-    saved: Math.max(words[R.LOG_SAVED]!, newest[R.LOG_SAVED]!),
-  }
+  const saved = Math.max(words[R.LOG_SAVED]!, newest[R.LOG_SAVED]!)
+  const told = { ...toldBy(newest), saved: Math.max(saved, part) }
   const id = idOf(words)
   const isWhole = (group: Int32Array): boolean =>
     contentsLeft([group]).every((run) => contentsAt(file, run) !== undefined)
@@ -473,7 +479,9 @@ function mountFrom(
   const doubt = found.unsure.length > 0 ? index.latest.slice() : undefined
   const log = new SegmentLog(space, id, place, found)
   const known = lossIn(file, id, newest)
-  const highest = Math.max(told.saved, found.later.seen, found.here.group, told.seen)
+  // No checksum says that all of `part` is right. So it only proves that one commit is missing.
+  const { group } = found.here
+  const highest = Math.max(saved, found.later.seen, part > group ? group + 1 : group, told.seen)
   const since = found.isHurt ? beforeLast : index.latest.slice()
   const loss = lossOf(found, highest, since, known)
   if (found.hasGap)
