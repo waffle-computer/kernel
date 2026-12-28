@@ -1,0 +1,154 @@
+/** Trees that are deeper than the page keeps directories open. The way back up is another one when a program changes it meanwhile. */
+import { afterAll, afterEach, expect, test } from "bun:test"
+import { Errno } from "../../../vfs/errno.ts"
+import { StoreErrno } from "../core.ts"
+import { chooseForFile } from "../scene.ts"
+import { aroundSteps } from "./after-look.ts"
+import { errnoOf, type FileRuntime } from "./api/files/file-runtime.ts"
+import { bytesOf, endAll, start } from "./api/rooted/product.ts"
+
+await chooseForFile(afterAll)
+afterEach(endAll)
+
+const LIMIT_MS = 60_000
+const PAGES = 16_384
+/** More than the page may have files open with the core in Rust. */
+const DEEPER = 1_500
+/** The page has the top and the 32 lowest directories open, and what it looks at for a moment. */
+const MOST_OPEN = 36
+
+const TREE = "/tmp/tree"
+const [OTHER, OUT] = ["/tmp/other", "/tmp/out"] as const
+const LEVELS = 40
+/** The directory so many levels below the top. */
+const at = (level: number): string =>
+  [TREE].concat(Array.from({ length: level }, (_, above) => `${above + 1}`)).join("/")
+/** The lowest directory that isn't open while the page is at the bottom, and the one in it. From there it has to find the way back. */
+const [ABOVE, BELOW] = [LEVELS - 32, LEVELS - 31]
+const kept = bytesOf("kept")
+
+const WAYS: Readonly<Record<string, (all: FileRuntime) => Promise<boolean>>> = {
+  "remove()": ({ filesystem }) => filesystem.remove(TREE),
+  "a folder's unlink()": async ({ filesystem }) => {
+    const folder = await filesystem.root("/tmp")
+    try {
+      return await folder.unlink("tree", { recursive: true })
+    } finally {
+      await folder.close()
+    }
+  },
+}
+/** Each directory has the next one in it and then a file, so that something is left to do in it on the way back. */
+async function deepTree(): Promise<FileRuntime> {
+  const all = await start()
+  const { system } = all.beside
+  for (let level = 0; level <= LEVELS; level++) {
+    expect(system.mkdir(at(level))).toBe(0)
+    if (level > 0) expect(system.write(`${at(level - 1)}/file`, bytesOf("gone"))).toBe(4)
+  }
+  return all
+}
+/** `change` comes once, when all below `BELOW` is gone and the page is still in there. */
+function whenBelow({ beside, files }: FileRuntime, change: () => void): void {
+  let isOver = false
+  aroundSteps(files, (step) => {
+    if (!isOver && typeof beside.system.stat(at(BELOW + 1)) === "number") {
+      isOver = true
+      change()
+    }
+    return step()
+  })
+}
+/** Takes the directory above away, with what is still in it. Answers the row that it had. */
+function removeAbove({ beside: { system, world } }: FileRuntime): number {
+  const row = world.rowOf(at(ABOVE))
+  expect(system.unlink(`${at(ABOVE)}/file`)).toBe(0)
+  expect(system.rmdir(at(ABOVE))).toBe(0)
+  return row
+}
+/** A directory with this row, which another one had until now. Its files have the names of those that go. */
+function makeInRow({ beside: { system, world } }: FileRuntime, row: number): string {
+  for (let turn = 0; ; turn++) {
+    const path = `${OTHER}${turn}`
+    expect(system.mkdir(path)).toBe(0)
+    if (world.rowOf(path) !== row) continue
+    expect(system.write(`${path}/file`, kept)).toBe(4)
+    return path
+  }
+}
+
+for (const [way, remove] of Object.entries(WAYS)) {
+  test(
+    `${way} takes a tree away that is deeper than the page may have files open`,
+    async () => {
+      const all = await start({ pages: PAGES })
+      const names = Array.from({ length: DEEPER }, () => "d").join("/")
+      await all.filesystem.mkdirp(`${TREE}/${names}`)
+      let most = 0
+      aroundSteps(all.files, (step) => {
+        most = Math.max(most, all.open())
+        return step()
+      })
+      expect(await remove(all)).toBe(true)
+      expect(all.beside.system.stat(TREE)).toBe(-StoreErrno.NOENT)
+      expect(most).toBeGreaterThan(2)
+      expect(most).toBeLessThanOrEqual(MOST_OPEN)
+    },
+    LIMIT_MS,
+  )
+  test(`${way} takes nothing out of a new directory that has the row of the one above`, async () => {
+    const all = await deepTree()
+    const { system } = all.beside
+    let other = ""
+    whenBelow(all, () => {
+      const { ino } = all.beside.root.look(at(ABOVE))
+      expect(system.rename(at(BELOW), OUT)).toBe(0)
+      other = makeInRow(all, removeAbove(all))
+      expect(all.beside.root.look(other).ino).not.toBe(ino)
+      expect(system.rename(OUT, `${other}/${BELOW}`)).toBe(0)
+    })
+    expect(await remove(all)).toBe(true)
+    expect(system.stat(TREE)).toBe(-StoreErrno.NOENT)
+    expect(system.stat(`${other}/file`)).toMatchObject({ size: 4 })
+    expect(system.stat(`${other}/${BELOW}`)).toBeObject()
+  })
+  test(`${way} takes nothing out of a directory into which somebody moves the one below`, async () => {
+    const all = await deepTree()
+    const { system } = all.beside
+    expect(system.mkdir(OTHER)).toBe(0)
+    expect(system.write(`${OTHER}/file`, kept)).toBe(4)
+    whenBelow(all, () => expect(system.rename(at(BELOW), `${OTHER}/${BELOW}`)).toBe(0))
+    expect(await remove(all)).toBe(true)
+    expect(system.stat(TREE)).toBe(-StoreErrno.NOENT)
+    expect(system.stat(`${OTHER}/file`)).toMatchObject({ size: 4 })
+    expect(system.stat(`${OTHER}/${BELOW}`)).toBeObject()
+  })
+  test(`${way} goes on when somebody has removed the directories above`, async () => {
+    const all = await deepTree()
+    const { system } = all.beside
+    whenBelow(all, () => {
+      expect(system.unlink(`${at(BELOW)}/file`)).toBe(0)
+      expect(system.rmdir(at(BELOW))).toBe(0)
+      removeAbove(all)
+    })
+    expect(await remove(all)).toBe(true)
+    expect(system.stat(TREE)).toBe(-StoreErrno.NOENT)
+  })
+  test(`${way} takes nothing out of a volume that comes to a directory above`, async () => {
+    const all = await deepTree()
+    const { root, system } = all.beside
+    whenBelow(all, () => {
+      root.mount(at(ABOVE))
+      expect(system.write(`${at(ABOVE)}/file`, kept)).toBe(4)
+    })
+    expect(await errnoOf(remove(all))).toBe(Errno.EBUSY)
+    expect(system.stat(`${at(ABOVE)}/file`)).toMatchObject({ size: 4 })
+  })
+  test(`${way} can come twice at the same time`, async () => {
+    const all = await deepTree()
+    const answers = await Promise.all([errnoOf(remove(all)), errnoOf(remove(all))])
+    expect(answers).toContainEqual({ answer: true })
+    for (const answer of answers) expect(answer).toMatchObject({ answer: expect.any(Boolean) })
+    expect(all.beside.system.stat(TREE)).toBe(-StoreErrno.NOENT)
+  })
+}
