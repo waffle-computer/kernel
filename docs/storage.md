@@ -302,7 +302,9 @@ wrote is lost then. It stays in memory, and the runtime tries again:
   takes a save.
 - `dispose()` goes on trying until shortly before `filesystem.shutdownTimeoutMs` is over, or until the page is
   hidden or left and gives the volume to others. The last second of that time, or the last quarter of a
-  limit below four seconds, is for closing the volume. It also stops as soon as it hears that the site's
+  limit below four seconds, is for closing the volume. If IndexedDB has been silent since startup,
+  `dispose()` can spend most of the limit waiting for the site's sign (9 seconds by default).
+  It also stops as soon as it hears that the site's
   data was cleared. Then it reports that it could not save everything. What is left is gone, and the next
   page isn't told of it. When the tab closes before `dispose()` is done, the rest is gone too, but then
   [the next page is told](#when-a-page-is-closed-before-everything-is-saved).
