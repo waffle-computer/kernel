@@ -315,8 +315,10 @@ export class Tab {
     const refused = this.refused
     const shown = audit(session.world, program, before, { ...session, reads, refused, unseen })
     if (shown === undefined) this.fail()
-    // Two commits can look alike.
-    if (shown.group < found.group) this.leaveOut(volume, before, shown)
+    // Two commits can look alike, and one can have two numbers.
+    const isSame =
+      shown.version === found.version && program.beginsAnew(plainFile(before), found.group)
+    if (shown.group < found.group && !isSame) this.leaveOut(volume, before, shown)
     if (shown.group > found.group) this.goByUnseen(volume, shown, unseen)
   }
   /**

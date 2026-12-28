@@ -1026,6 +1026,16 @@ export const cases = {
     turn([sync, mkdir, sync]),
   ),
   /**
+   * After the loss the log begins anew, with higher numbers. The newest record leads there, and the first commit does not arrive. Without
+   * that record a mount finds the same commit by its old number, and leaves nothing out.
+   */
+  "newest-record-unread-when-the-log-begins-anew": scenario(
+    FIREFOX,
+    ...onlyOneConfirms,
+    turn([sync, third, sync], { stop: at(IoCall.WRITE, Aim.LOG), sectors: 0 }),
+    turn([sync, mkdir, sync], cannotRead(Aim.NEWEST_RECORD)),
+  ),
+  /**
    * The device gives that record only when the mount has already gone by the other one. The tab is hidden before it writes anything. When
    * it comes back, the file still shows the commit that this tab has left out, and its first save ends it.
    */
@@ -1043,12 +1053,12 @@ export const cases = {
     turn([sync], { ...SECOND, ...WRITES_NOTHING }),
     turn([third, sync]),
   ),
-  /** The visitor saves something. The first tab must not go on. */
+  /** Here an `fsync` of the visitor answers 0 for that commit, and nothing else changes. The first tab must not go on without it. */
   "newest-record-given-late-and-a-visitor-saves": scenario(
     FIREFOX,
     ...onlyOneConfirms,
     turn([], { ...cannotRead(Aim.NEWEST_RECORD), ...HIDDEN }),
-    turn([other, sync], SECOND),
+    turn([sync], SECOND),
     turn([third, sync]),
   ),
   /**

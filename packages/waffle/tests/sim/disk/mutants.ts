@@ -1018,6 +1018,15 @@ export const mutants: readonly DiskDefect[] = [
     foundIn: "old-piece-of-a-root-record",
   },
   {
+    // The tab has left out a commit that somebody else has saved meanwhile.
+    name: "tab-comes-back-without-a-look",
+    file: ROOT,
+    find: "    if (!now.every((words, place) => this.isExpected(words, known[place]))) return false\n",
+    replace: "    void known\n",
+    caughtBy: DiskCheck.STATE,
+    foundIn: "newest-record-given-late-and-a-visitor-saves",
+  },
+  {
     name: "mark-goes-with-a-new-mode",
     file: tableFile("shared-store.ts"),
     find: "(old & ~PERMISSIONS) | (mode & PERMISSIONS)",

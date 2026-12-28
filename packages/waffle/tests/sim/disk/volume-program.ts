@@ -17,6 +17,7 @@ import { VolumeFile, type SiteStorage } from "../../../store/disk/disk-file.ts"
 import type { OpenFile } from "../../../store/disk/disk-loop.ts"
 import { Index } from "../../../store/disk/index.ts"
 import { leadsToSame, R, readRoots } from "../../../store/disk/root.ts"
+import { NUMBERS_LEFT_OUT } from "../../../store/disk/segment-log.ts"
 import { ROOT_BLOCKS } from "../../../store/disk/space.ts"
 import { Tree } from "../../../store/disk/tree.ts"
 import { coreInTypescript } from "./calls-in-typescript.ts"
@@ -595,6 +596,15 @@ export function onlyConfirmedIn(
     before: Math.max(0, ...earlier.concat(read.map((root) => root[R.LOG_GROUP]!))),
     blocks: confirming.concat(own.flatMap(({ first, last: end }) => blocksFrom(first, end))),
   }
+}
+/**
+ * After a gap the log begins anew somewhere else, and its numbers go on far above all that the file has. Until the first commit there,
+ * the higher number stands for the commit that is left. The older record still leads to that one by the number that it had.
+ */
+export function beginsAnew(file: OpenFile, group: number): boolean {
+  const [newest, older] = readRoots(file)
+  if (!newest || !older || newest[R.LOG_GROUP] !== group) return false
+  return group - older[R.LOG_GROUP]! >= NUMBERS_LEFT_OUT
 }
 /** Which of the two places has this root record. */
 function placeIn(file: OpenFile, root: Int32Array): number {
