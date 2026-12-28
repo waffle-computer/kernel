@@ -115,6 +115,7 @@ const [NUMBER, LINKS, MODE, OWNERS]: readonly Part[] = [
   [68, 72],
   [72, 80],
 ]
+const PIPE_TIMES: Part = [40, 64]
 const STATS: ReadonlySet<Name> = new Set<Name>(["path_filestat_ext", "fd_filestat_ext"])
 const bytesOfStat = (answer: string): string => {
   const [, text = '""'] = /^\d+ ("(?:[^"\\]|\\.)*")/.exec(answer) ?? []
@@ -261,10 +262,13 @@ const REPAIRED: Readonly<Record<string, (attempt: Attempt, answers: Answers) => 
     name === "path_readlink" &&
     [got, want].every((answer) => /"pipe:(\[\d*\]?)?"$/.test(answer)) &&
     errnoOf(got) === errnoOf(want),
-  "both ends of a pipe are one file": ({ name }, answers) =>
-    name === "fd_filestat_ext" &&
-    bytesOfStat(answers.got).charCodeAt(0) === FileSystem.PIPES &&
-    tellsSame(answers, NUMBER!),
+  // TypeScript reports zero for the times, and numbers the ends separately in fstat.
+  "the number and times of a pipe": ({ name }, answers) => {
+    if (!STATS.has(name) || bytesOfStat(answers.got).charCodeAt(0) !== FileSystem.PIPES)
+      return false
+    if (name === "fd_filestat_ext") return tellsSame(answers, NUMBER!, PIPE_TIMES)
+    return tellsSame(answers, PIPE_TIMES)
+  },
   // Linux says so before it asks who may change the directory, or work there.
   "something that is no directory, where the caller may do nothing": (
     { name, paths: [path = ""] = [] },
@@ -323,11 +327,11 @@ const REPAIRED: Readonly<Record<string, (attempt: Attempt, answers: Answers) => 
     name === "path_truncate" && IS_OPEN_FILE.test(paths[0]!) && errnoOf(got) === Errno.INVAL,
   "through the directory of a process that is gone": (_attempt, { got, want }) =>
     errnoOf(got) === Errno.SRCH && [0, Errno.NOENT, Errno.ACCES].includes(errnoOf(want)),
-  // As for a file of `/proc`. Here nobody can do that, and Linux lets the owner.
+  // TypeScript refuses the change even when the link leads to the caller's own pipe.
   "the mode of a pipe": ({ name, paths = [] }, { got, want }) =>
     name === "path_filestat_set_mode" &&
     IS_OPEN_FILE.test(paths[0]!) &&
-    errnoOf(got) === Errno.PERM &&
+    [0, Errno.PERM].includes(errnoOf(got)) &&
     errnoOf(want) === Errno.ACCES,
   "root may write the highest number": ({ name, paths = [] }, { got, want }) =>
     name === "path_open_mode" &&

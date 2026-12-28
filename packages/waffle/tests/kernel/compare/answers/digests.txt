@@ -38,7 +38,7 @@ look at an open file that has no name any more
 
 look at an open pipe after a file
   before: memory #a6bb35f2, files #201da500, processes #9dbecd5e, pipes #c1e037bb, rest #d15955d6
-  after: calls #4fdf0197, memory #208caae5
+  after: calls #777f23f3, memory #8d86c007
 
 look at an open directory
   before: memory #1703df0f, files #ca7f1e74, processes #245e5d18, rest #13ad6913
@@ -130,7 +130,7 @@ change the mode of a name that is open
 
 change the mode of a pipe
   before: memory #3ec5c95d, files #a3f027a3, processes #f7f42de5, pipes #c1e037bb, rest #31bf68dd
-  after: calls #a3dd2fe4
+  after: calls #f24af45e, pipes #8b585e34
 
 change the mode of what is not open
   after: calls #65b3ee01
@@ -212,7 +212,7 @@ set the times of nothing to what is given and to now
 
 set the times of a pipe
   before: memory #3ec5c95d, files #a3f027a3, processes #f7f42de5, pipes #c1e037bb, rest #31bf68dd
-  after: calls #8568a6f1
+  after: calls #76d7b731, pipes #2bd7aaa6
 
 set the times of what is not open
   after: calls #71273c4e

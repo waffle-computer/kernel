@@ -5,7 +5,7 @@ use crate::filled::counted;
 use crate::inodes::{Times, dirty_inode};
 use crate::notices::{tell_found, tell_open};
 use crate::path::{Ending, Goal, Nameless, Rights, Who};
-use crate::pipes::held;
+use crate::pipes::{held, pipe_time};
 use crate::proc;
 use crate::stat::{Head64, read_row};
 use crate::terminals::{self, TerminalName};
@@ -18,7 +18,7 @@ use ground::ids::{FileId, HandleId, InodeId, Node};
 use ground::lock::{self, Locked, Outside, Quiet};
 use ground::packed::Packed;
 use ground::tables::area::{Found, Loaded};
-use ground::tables::files::{Descriptor, File};
+use ground::tables::files::{Descriptor, File, Pipe};
 use ground::tables::processes::{Gid, Uid};
 use ground::tables::store::{Inode, Mode};
 use ground::word::{OrZero, Word};
@@ -80,6 +80,8 @@ fn tell(quiet: Option<Quiet>, me: Caller, file: FileId) -> Result<Option<&'stati
                 return Ok(None);
             }
         }
+        // Another process can change both ends' shared metadata, even when this process has only one thread.
+        Behind::Pipe(_) if quiet.is_none() => return Ok(None),
         Behind::Pipe(_)
         | Behind::Terminal
         | Behind::Tty
@@ -103,12 +105,14 @@ fn tell_by_row(out: &Found, file: FileId, behind: Behind) -> Result<(), Refusal>
     match behind {
         Behind::Pipe(_) => {
             let pipe = row.pipe().get();
-            let bytes = held(pipe.row());
-            // Both ends are the same file.
-            tell_row(out, pipe.index(), file_system::PIPES, FileType::Fifo);
+            let shared = pipe.row();
+            tell_mode(out, pipe.index(), file_system::PIPES, shared.mode().get());
             out.uid().put(row.uid().get());
             out.gid().put(row.gid().get());
-            out.size().put(bytes as i64);
+            out.size().put(held(shared) as i64);
+            out.accessed().put(shared.accessed().get());
+            out.modified().put(shared.modified().get());
+            out.changed().put(shared.changed().get());
         }
         Behind::Terminal => {
             tell_row(out, file.index(), file_system::TERMINALS, FileType::Char);
@@ -143,11 +147,13 @@ fn tell_by_row(out: &Found, file: FileId, behind: Behind) -> Result<(), Refusal>
 #[inline(always)]
 fn tell_row(out: &Found, index: u32, system: i32, kind: FileType) {
     const PRIVATE: u32 = 0o600;
-    const TYPE: u32 = 16;
+    tell_mode(out, index, system, Mode::new(kind, PRIVATE));
+}
+#[inline(always)]
+fn tell_mode(out: &Found, index: u32, system: i32, mode: Mode) {
     const SYSTEM: u32 = 24;
     out.file().put(1 + index as i32);
-    out.mode()
-        .put((system as u32) << SYSTEM | (kind as u32) << TYPE | PRIVATE);
+    out.mode().put((system as u32) << SYSTEM | mode.bits());
     out.uid().put(Uid::ROOT);
     out.gid().put(Gid::ROOT);
     out.links().put(1);
@@ -213,7 +219,7 @@ pub extern "C" fn chmod(
             let node = match find_goal(edit.quiet(), question)?.ending() {
                 Ending::File(node) => node,
                 Ending::Nameless(Nameless { file, .. }) => {
-                    return set_nameless_mode(*edit, question.who, file, mode);
+                    return set_nameless_mode(*edit, question.who, file.row(), mode, ms);
                 }
             };
             if is_link(node) {
@@ -230,11 +236,37 @@ pub extern "C" fn chmod(
         })
     })
 }
-/// Of what is open and has no name only a terminal has a mode that somebody can change.
+/// Preserve the order of changes to this pipe within a millisecond.
 #[inline(always)]
-fn set_nameless_mode(locked: Locked, who: Who, file: FileId, mode: u32) -> Result<(), Refusal> {
-    let file = file.row();
-    if let Behind::Tty | Behind::Master = Behind::of(file.kind().get()) {
+fn touch_pipe(locked: Locked, row: &Pipe, ms: f64) {
+    let latest = pipe_time(ms).max(row.changed().get() + 1);
+    locked.set(row.changed(), latest);
+}
+/// Ownership travels with each end. The permissions belong to the pipe itself.
+#[inline(always)]
+fn pipe_rights(file: &File) -> Rights {
+    Rights {
+        uid: file.uid().get(),
+        gid: file.gid().get(),
+        mode: file.pipe().get().row().mode().get(),
+    }
+}
+#[inline(always)]
+fn set_nameless_mode(
+    locked: Locked,
+    who: Who,
+    file: &File,
+    mode: u32,
+    ms: f64,
+) -> Result<(), Refusal> {
+    let behind = Behind::of(file.kind().get());
+    if let Behind::Pipe(_) = behind {
+        let row = file.pipe().get().row();
+        locked.set(row.mode(), pipe_rights(file).permitting(who, mode)?);
+        touch_pipe(locked, row, ms);
+        return Ok(());
+    }
+    if let Behind::Tty | Behind::Master = behind {
         return terminals::set_open_mode(locked, who, file, mode).unpack();
     }
     Err(Errno::EPERM.into())
@@ -248,8 +280,8 @@ pub extern "C" fn chmod_open(caller: u32, fd: i32, mode: u32) -> Answer {
         let file = me.file(fd)?;
         let who = Who::of(me.process);
         let behind = Behind::of(file.kind().get());
-        if let Behind::Tty | Behind::Master = behind {
-            return terminals::set_open_mode(*edit, who, file, mode).unpack();
+        if let Behind::Pipe(_) | Behind::Tty | Behind::Master = behind {
+            return set_nameless_mode(*edit, who, file, mode, ms);
         }
         behind.stored_or(Errno::ESPIPE)?;
         let (handle, inode) = opened_inode(file)?;
@@ -369,7 +401,11 @@ pub extern "C" fn set_times(
     let ms = host::now(&outside);
     edit(&mut outside, me.worker, |edit| {
         let file = me.file(fd)?;
-        Behind::of(file.kind().get()).stored_or(Errno::EBADF)?;
+        let behind = Behind::of(file.kind().get());
+        if let Behind::Pipe(_) = behind {
+            return give_pipe_times(*edit, Who::of(me.process), file, new, ms);
+        }
+        behind.stored_or(Errno::EBADF)?;
         let (handle, inode) = opened_inode(file)?;
         give_times(edit, Who::of(me.process), inode, new, ms)?;
         tell_open(*edit, new.change(), inode, handle);
@@ -407,7 +443,9 @@ pub extern "C" fn set_times_at(
                     let (uid, are_now) = (question.who.uid, new.are_both_now());
                     return Ok(proc::may_give_times(edit.quiet(), uid, file, are_now)?);
                 }
-                Ending::Nameless(_) => return Err(Errno::EPERM.into()),
+                Ending::Nameless(Nameless { file, .. }) => {
+                    return give_pipe_times(*edit, question.who, file.row(), new, ms);
+                }
             };
             give_times(edit, question.who, inode, new, ms)?;
             tell_found(*edit, new.change(), inode, question);
@@ -416,27 +454,53 @@ pub extern "C" fn set_times_at(
     })
 }
 #[inline(always)]
+fn give_pipe_times(
+    locked: Locked,
+    who: Who,
+    file: &File,
+    new: NewTimes,
+    ms: f64,
+) -> Result<(), Refusal> {
+    if !matches!(Behind::of(file.kind().get()), Behind::Pipe(_)) {
+        return Err(Errno::EPERM.into());
+    }
+    new.check(who, pipe_rights(file))?;
+    let row = file.pipe().get().row();
+    touch_pipe(locked, row, ms);
+    new.apply(locked, pipe_time(ms), row.accessed(), row.modified());
+    Ok(())
+}
+#[inline(always)]
 fn give_times(edit: Edit, who: Who, inode: InodeId, new: NewTimes, ms: f64) -> Result<(), Refusal> {
     let row = inode.row();
-    if !owns(who, row) {
-        if !new.are_both_now() {
-            return Err(Errno::EPERM.into());
-        }
-        if !who.may(row, row.mode().get(), may::WRITE) {
-            return Err(Errno::EACCES.into());
-        }
-    }
+    new.check(who, Rights::of(row))?;
     edit.open(inode);
     let times = Times::take(edit.quiet(), ms);
     edit.set(row.changed(), times.latest);
-    if let Some(accessed) = new.accessed(times.now) {
-        edit.set(row.accessed(), accessed);
-    }
-    if let Some(modified) = new.modified(times.now) {
-        edit.set(row.modified(), modified);
-    }
+    new.apply(*edit, times.now, row.accessed(), row.modified());
     dirty_inode(edit, inode);
     Ok(())
+}
+impl NewTimes {
+    #[inline(always)]
+    fn check(self, who: Who, rights: Rights) -> Result<(), Refusal> {
+        if who.uid == Uid::ROOT || rights.uid == who.uid {
+            return Ok(());
+        }
+        if !self.are_both_now() {
+            return Err(Errno::EPERM.into());
+        }
+        rights.let_use(who, may::WRITE)
+    }
+    #[inline(always)]
+    fn apply(self, locked: Locked, now: i64, accessed: &Word<i64>, modified: &Word<i64>) {
+        if let Some(value) = self.accessed(now) {
+            locked.set(accessed, value);
+        }
+        if let Some(value) = self.modified(now) {
+            locked.set(modified, value);
+        }
+    }
 }
 
 // Whether somebody may use a file

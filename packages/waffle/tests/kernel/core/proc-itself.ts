@@ -4,7 +4,7 @@
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/proc-itself.ts [CASE...]`.
  */
 import { still } from "./still-clock.ts"
-import { ENXIO, FdFlag, Open, RIGHT_READ, RIGHT_WRITE } from "../../../kernel/abi/wire.ts"
+import { ENXIO, FdFlag, Open, RIGHT_READ, RIGHT_WRITE, SetTime } from "../../../kernel/abi/wire.ts"
 import { Device } from "../../../kernel/core-ts/combined/devices.ts"
 import { Head } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Change } from "../../../kernel/core-ts/files/src/shared/witness.ts"
@@ -29,6 +29,8 @@ import {
   ownerOf,
   read,
   readAt,
+  setTimes,
+  setTimesOpen,
   socketPair,
 } from "./programs.ts"
 import { childOf, secondThread } from "./relatives.ts"
@@ -249,9 +251,65 @@ const cases: Readonly<Record<string, Case>> = {
     isInRust(f, h, OPEN)
     f.isWhole(h)
   },
+  "the mode of a pipe belongs to both ends and follows the descriptor link"(f) {
+    const all = new Itself(f)
+    const { h, program, reads, writes } = all
+    f.equal("initial mode", program.fstat(reads), 0)
+    f.equal("private", program.facts.mode, 0o600)
+    const before = program.fileTimes
+    f.equal("fchmod", program.fchmod(writes, 0o640), 0)
+    f.equal("stat by link", program.stat(nameOf(reads)), 0)
+    f.equal("group can read", program.facts.mode, 0o640)
+    f.isTrue("ctime advances", program.fileTimes.changed > before.changed)
+    f.equal("mtime stays", program.fileTimes.modified, before.modified)
+    f.equal("chmod by link", program.chmod(nameOf(reads), 0o620), 0)
+    all.become(OTHERS, GROUP)
+    f.equal("not the owner", program.fchmod(reads, 0o777), Errno.PERM)
+    f.equal("through the link", program.chmod(nameOf(writes), 0o777), Errno.PERM)
+    f.equal("other end", program.fstat(writes), 0)
+    f.equal("group can write", program.facts.mode, 0o620)
+    f.equal("cannot reopen to read", all.open(nameOf(writes)), -Errno.ACCES)
+    f.isTrue("can reopen to write", all.open(nameOf(reads), RIGHT_WRITE) >= 0)
+    f.isWhole(h)
+  },
+  "the times of a pipe are shared and ordinary transfers leave them alone"(f) {
+    const all = new Itself(f)
+    const { h, program, reads, writes } = all
+    f.equal("fstat", program.fstat(writes), 0)
+    const first = program.fileTimes
+    f.isTrue("a creation time", first.changed > 0n)
+    f.equal("accessed at creation", first.accessed, first.changed)
+    f.equal("modified at creation", first.modified, first.changed)
+    f.equal("futimens", setTimesOpen(h, reads, SetTime.ATIME), 0)
+    f.equal("other end", program.fstat(writes), 0)
+    f.equal("mtime stays", program.fileTimes.modified, first.modified)
+    f.equal("utimensat", setTimes(h, nameOf(writes), SetTime.MTIME), 0)
+    f.equal("first end", program.fstat(reads), 0)
+    const set = program.fileTimes
+    f.equal("atime", set.accessed, 1_234_567_890_123n)
+    f.equal("mtime", set.modified, 9_876_543_210_987n)
+    f.isTrue("ctime advances", set.changed > first.changed)
+    all.carries("ordinary I/O", writes, reads)
+    f.equal("stat through the link", program.stat(nameOf(writes)), 0)
+    f.equal("atime stays", program.fileTimes.accessed, set.accessed)
+    f.equal("mtime stays", program.fileTimes.modified, set.modified)
+    f.equal("ctime stays", program.fileTimes.changed, set.changed)
+    const now = SetTime.ATIME_NOW | SetTime.MTIME_NOW
+    all.become(OTHERS, GROUP)
+    f.equal("not the owner", setTimesOpen(h, writes), Errno.PERM)
+    f.equal("no write permission", setTimesOpen(h, writes, now), Errno.ACCES)
+    all.become(USER, GROUP)
+    f.equal("let the group write", program.fchmod(reads, 0o620), 0)
+    all.become(OTHERS, GROUP)
+    f.equal("both now", setTimesOpen(h, writes, now), 0)
+    f.equal("fstat again", program.fstat(reads), 0)
+    f.isTrue("new times", program.fileTimes.changed > set.changed)
+    f.equal("both changed", program.fileTimes.accessed, program.fileTimes.modified)
+    f.isWhole(h)
+  },
   "the mode of a terminal changes by the link of its descriptor, and no other one"(f) {
     const all = new Itself(f)
-    const { h, program, reads } = all
+    const { h, program } = all
     const [master, side] = program.terminal(PtyFlag.NOCTTY)
     const modeOf = (fd: number): string => {
       f.equal("fstat", program.fstat(fd), 0)
@@ -259,11 +317,9 @@ const cases: Readonly<Record<string, Case>> = {
     }
     f.equal("by its owner", program.chmod(nameOf(side), 0o600), 0)
     f.equal("the mode", modeOf(side), "600")
-    for (const fd of [master, reads]) {
-      const before = modeOf(fd)
-      f.equal("of the other side, or of a pipe", program.chmod(nameOf(fd), 0o640), Errno.PERM)
-      f.equal("which stays", modeOf(fd), before)
-    }
+    const before = modeOf(master)
+    f.equal("of the other side", program.chmod(nameOf(master), 0o640), Errno.PERM)
+    f.equal("which stays", modeOf(master), before)
     all.become(OTHERS, GROUP)
     f.equal("by somebody else", program.chmod(nameOf(side), 0o666), Errno.PERM)
     f.equal("the mode afterwards", modeOf(side), "600")

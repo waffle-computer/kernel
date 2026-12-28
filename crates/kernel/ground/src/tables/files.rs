@@ -11,6 +11,7 @@ use crate::ids::{
 };
 use crate::rows::{Field, piece, row, row_at};
 use crate::tables::processes::{Gid, Uid};
+use crate::tables::store::Mode;
 use crate::word::{Named, OrMinusOne, OrZero, Word};
 use core::num::NonZeroU32;
 
@@ -264,7 +265,7 @@ pub fn mask_words() -> u32 {
 }
 
 row! {
-    Pipe at pipe, pipe::WORDS, aligned 4 {
+    Pipe at pipe, pipe::WORDS, aligned 8 {
         is_used: Word<bool> = STATE;
         readers: Word<u32> = READERS;
         writers: Word<u32> = WRITERS;
@@ -283,8 +284,14 @@ row! {
         source: Word<OrZero<Slot>> = SOURCE;
         read_wait: WaitList = READ_WAIT;
         write_wait: WaitList = WRITE_WAIT;
+        /// Only anonymous pipes. A named FIFO has its own inode.
+        accessed: Word<i64> = ACCESSED;
+        modified: Word<i64> = MODIFIED;
+        changed: Word<i64> = CHANGED;
+        mode: Word<Mode> = MODE;
     }
 }
+const _: () = assert!(kernel::PIPE_BASE % 2 == 0);
 impl PipeId {
     #[inline(always)]
     pub fn row(self) -> &'static Pipe {

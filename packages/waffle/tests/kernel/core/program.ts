@@ -386,6 +386,11 @@ export class Program {
       device: word(STAT_IS_DEVICE),
     }
   }
+  /** Nanoseconds in the last filestat, including a time before the epoch. */
+  get fileTimes(): { accessed: bigint; modified: bigint; changed: bigint } {
+    const at = (offset: number): bigint => this.view.getBigInt64(STAT + offset, true)
+    return { accessed: at(40), modified: at(48), changed: at(56) }
+  }
   /** The user and the group that `fstat` names for a descriptor, or its errno. */
   ownerOf(fd: number): string {
     const errno = this.fstat(fd)
