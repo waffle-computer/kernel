@@ -39,7 +39,7 @@ export class OpenFiles {
   private mounted: Mounted | undefined
   /** Which mount that is. */
   private ticket = NONE
-  /** Rows of files that programs have closed while the kernel's lock was held. */
+  /** Tickets of files that programs have closed while the kernel's lock was held. */
   private readonly closing: number[] = []
 
   constructor(
@@ -225,8 +225,7 @@ export class OpenFiles {
    */
   closeLater(ticket: number): void {
     const { table, thread } = this.shared
-    const row = table.dropFor(ticket, thread)
-    if (row !== NONE) this.closing.push(row)
+    if (table.dropLater(ticket, thread)) this.closing.push(ticket)
   }
   /** After the lock was given back. */
   closeNow(): void {
@@ -234,7 +233,7 @@ export class OpenFiles {
     if (closing.length === 0) return
     const { table, turn } = this.shared
     turn.duringIfAllowed(() => {
-      while (closing.length > 0) this.closeFiles(table.leaveDropped(closing.pop()!))
+      while (closing.length > 0) this.closeFiles(table.drop(closing.pop()!))
     })
   }
 }

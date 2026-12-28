@@ -140,8 +140,9 @@ pub fn child_by(
 pub fn entry_with(area: &Area, parent: InodeId, name: Name) -> Result<Option<EntryId>, Refusal> {
     entry_by(Everywhere, area, parent, name)
 }
+/// The same for a walk with this rule.
 #[inline(always)]
-fn entry_by(
+pub fn entry_by(
     rule: impl Rule,
     area: &Area,
     parent: InodeId,

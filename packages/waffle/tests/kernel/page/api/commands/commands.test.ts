@@ -3,7 +3,7 @@ import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import type { SpawnCommandOptions } from "../../../../../kernel/page/types/commands.ts"
 import { PageProcess, type Program } from "../../../../../kernel/page/own/process.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
-import { Kernel, PAGE_OWNER } from "../../../core.ts"
+import { G, Kernel, NONE, PAGE_OWNER } from "../../../core.ts"
 import { LockKeeper } from "../../../lock-keeper.ts"
 import { type Behaviour, type Made, makeRuntime } from "../fake-worker.ts"
 import { DEADLINE_MS, playDeadline } from "../../played.ts"
@@ -108,6 +108,63 @@ test.each([["kill"], ["deadline"]])("when both come, a %s counts if it is first"
   if (first === "deadline") requests.reverse()
   for (const request of requests) void request()
   expect(await command.result).toMatchObject({ stopRequested: first })
+})
+test("the leader PID is available before exit and remains available afterwards", async () => {
+  const seen = Promise.withResolvers<number>()
+  const { runtime } = make({
+    "/bin/leader": ({ calls, sleep }) => {
+      seen.resolve(calls.task.pid)
+      return sleep()
+    },
+  })
+  const command = runtime.spawn("/bin/leader")
+  const pid = await command.pid
+  expect(pid).toBe(await seen.promise)
+  await command.kill()
+  expect(await command.pid).toBe(pid)
+})
+test("disposal just after allocation keeps the leader PID", async () => {
+  const { runtime, counts, worker } = make()
+  await runtime.run("/bin/true")
+  const before = counts().processes
+  const pid = worker.words[G.NextPid]!
+  const command = runtime.spawn("/bin/sleep")
+  for (let turn = 0; turn < TURNS && counts().processes === before; turn++) await Promise.resolve()
+  expect(worker.find(pid)).not.toBe(NONE)
+  const disposed = runtime.dispose()
+  await expect(command.result).rejects.toThrow("disposed")
+  expect(await command.pid).toBe(pid)
+  await disposed
+})
+test("disposal waits for a pending terminal drain after the command exits", async () => {
+  const { runtime } = make({
+    "/bin/last": async ({ write }) => {
+      await write(1, "final")
+      return 0
+    },
+  })
+  const terminal = runtime.openTerminal()
+  await runtime.spawn("/bin/last", [], { terminal }).result
+  const drain = terminal.closeAndDrain()
+  await Promise.all([drain, runtime.dispose()])
+  expect(await new Response(terminal.output).text()).toBe("final")
+})
+test("a process has a PID even when it cannot load the executable", async () => {
+  const { runtime } = make()
+  const command = runtime.spawn("/bin/missing")
+  expect((await command.result).exit).toMatchObject({ kind: "start-failed", error: "ENOENT" })
+  expect(await command.pid).toBeGreaterThan(0)
+})
+test("a command stopped or refused before process allocation has no PID", async () => {
+  const { runtime } = make()
+  const stopped = runtime.spawn("/bin/true")
+  await stopped.kill()
+  await expect(stopped.pid).resolves.toBeUndefined()
+  const terminal = runtime.openTerminal()
+  const refused = runtime.spawn("/bin/true", [], { terminal })
+  terminal.close()
+  await expect(refused.result).rejects.toThrow("Terminal is closed")
+  await expect(refused.pid).resolves.toBeUndefined()
 })
 test("a signal sent before the program begins reaches it", async () => {
   const { runtime } = make()

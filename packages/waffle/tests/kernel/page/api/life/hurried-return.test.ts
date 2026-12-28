@@ -75,7 +75,7 @@ class Tab {
     this.w = new Int32Array(this.memory, this.at.base * Int32Array.BYTES_PER_ELEMENT)
     // No program here waits for them.
     this.disk.loader.names(ROOT_INO)
-    const parking = new Parking(this.eyes, "auto")
+    const parking = new Parking(this.eyes, "auto", "shared")
     parking.opened({ files: this })
     ends.push(
       () => parking.stop(),
