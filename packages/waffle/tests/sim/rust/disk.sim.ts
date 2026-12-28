@@ -5,7 +5,7 @@ import { mutants } from "../disk/mutants.ts"
 import { runInput, turnsOf } from "../disk/trace.ts"
 import { prepareSubject, Verdict } from "../engine.ts"
 import { HANG_MS, testFaults, testSeeds } from "../seed-tests.ts"
-import { diskFaults, diskFaultsInCalls, pageFaults } from "./disk-faults.ts"
+import { diskFaults, diskFaultsInCalls, LOCKED_STAT, pageFaults } from "./disk-faults.ts"
 import { defectsInRust, diskInRust, isForRust } from "./disk-suites.ts"
 
 const SEEDS = 100
@@ -58,6 +58,10 @@ test.each(planted)(
     const broken = await prepareSubject(diskInRust, name)
     const { violation } = await runInput(broken, cases[found])
     expect(violation?.property).toBe(caughtBy)
+    if (name === LOCKED_STAT)
+      expect(violation?.detail).toBe(
+        "stat: Error: the core in Rust left a lock outside awaitLock to TypeScript",
+      )
   },
   HANG_MS,
 )

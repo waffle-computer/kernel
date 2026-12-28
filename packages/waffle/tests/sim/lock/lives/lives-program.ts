@@ -21,7 +21,15 @@ import {
   WORD_BYTES,
   WORKER_BASE,
 } from "../../../kernel/core.ts"
-import { PairInRust, useRust, useRustInPage } from "../../rust/core.ts"
+import { hostOf } from "../../parts/host.ts"
+import {
+  freeDeleted,
+  onlyReads,
+  onlyWaits,
+  PairInRust,
+  useRust,
+  useRustInPage,
+} from "../../rust/core.ts"
 import { FilesInRust } from "../../rust/worker-files.ts"
 import type { Context, Subject, WasmContext } from "../../threads.ts"
 import { FIRST, foundAt, isBehindTables, namePair, PairWatch, SECOND, seenBy } from "../pair.ts"
@@ -206,7 +214,11 @@ function inRust(kernel: Kernel, wasm: WasmContext): InRust {
   useRust(kernel, wasm)
   return { pair: pairIn(kernel, wasm), files: new FilesInRust(kernel, wasm) }
 }
+/** Its words may still be those of another start, which the page has ended. */
+const isAllowed = ({ words, worker }: Kernel, birth: number): boolean =>
+  Atomics.load(words, WORKER_BASE + worker * W.WORDS + W.Birth) === birth
 function inTypeScript(kernel: Kernel, { memories, atRisk }: Context<LivesPlan>): FilesInTypeScript {
+  addFeatures()
   const files = new Files(memories[0]!, AT, kernel.worker + 1)
   kernel.handles = files
   files.lock.chaos = atRisk
@@ -239,14 +251,13 @@ async function work(context: Context<LivesPlan>): Promise<void> {
     receive((_, data) => resolve(data as Letter)),
   )
   const life = plan.lives[number - 1]![me - actorOf(plan, number, 0)]!
-  addFeatures()
   const kernel = new Kernel(memories[0]!, AT, number)
   kernel.mutex.chaos = atRisk
-  if (!kernel.isAllowed(birth)) return note(N.REFUSED)
+  if (!isAllowed(kernel, birth)) return note(N.REFUSED)
   const rust = wasm && inRust(kernel, wasm)
   const files = wasm ? undefined : inTypeScript(kernel, context)
   listen(kernel, files?.files, note)
-  kernel.begin()
+  hostOf(kernel).begin()
   // Both at once, so that somebody waits for either when it fails. Bun's test runner ends a thread for an error that nobody hears.
   await Promise.all([
     life.loads && bringPrograms((rust?.files ?? files)!, life, context),
@@ -305,6 +316,7 @@ function changeNames({ lock, w }: Files, { memories, note }: Context<LivesPlan>)
 }
 function pairOfDisk({ memories, atRisk }: Context<LivesPlan>, wasm: WasmContext): PairInRust {
   const kernel = new Kernel(memories[0]!, AT, DISK_OWNER)
+  onlyWaits(kernel)
   kernel.mutex.chaos = atRisk
   return pairIn(kernel, wasm)
 }
@@ -318,17 +330,22 @@ class Page {
   private readonly pair: PairInRust | undefined
   private births = NO_BIRTH
   constructor(private readonly context: Context<LivesPlan>) {
-    const memory = context.memories[0]!
-    addFeatures()
-    this.kernel = new Kernel(memory, AT, PAGE_OWNER)
-    const files = new PageFiles(memory, AT, new LastCalls(SAVE_LIMIT_MS))
+    const { memories, wasm, atRisk } = context
+    const kernel = new Kernel(memories[0]!, AT, PAGE_OWNER)
+    const files = new PageFiles(memories[0]!, AT, new LastCalls(SAVE_LIMIT_MS))
+    kernel.mutex.mayPark = false
+    kernel.mutex.chaos = files.lock.chaos = atRisk
+    if (wasm) {
+      useRustInPage(kernel, wasm)
+      onlyReads(files)
+      this.pair = pairIn(kernel, wasm)
+    } else {
+      addFeatures()
+      watchesFor(kernel, files)
+    }
+    this.kernel = kernel
     this.files = files
-    watchesFor(this.kernel, files)
-    this.kernel.mutex.mayPark = false
-    this.kernel.mutex.chaos = files.lock.chaos = context.atRisk
-    if (context.wasm) useRustInPage(this.kernel, context.wasm)
-    this.pair = context.wasm && pairIn(this.kernel, context.wasm)
-    this.undertaker = new Undertaker(this.kernel, files)
+    this.undertaker = new Undertaker(kernel, files)
   }
   async run(): Promise<void> {
     const { lives, disk, stopMs, throwsMs } = this.context.plan
@@ -344,7 +361,7 @@ class Page {
       if (this.undertaker.isOver) return
       const actor = actorOf(plan, number, i)
       const letter: Letter = { number, birth: ++this.births }
-      this.kernel.allow(number, letter.birth)
+      hostOf(this.kernel).allow(number, letter.birth)
       post(actor, letter)
       if (life.end !== End.NEVER) await this.end(number, actor, life)
     }
@@ -369,7 +386,7 @@ class Page {
     } else await delay(life.afterMs)
     note(N.ENDS, actor, number)
     // Whoever finds it gone from here on knows that it changes nothing any more.
-    kernel.allow(number, NO_BIRTH)
+    hostOf(kernel).allow(number, NO_BIRTH)
     if (life.end !== End.MARKED && !isGone(actor)) this.terminate(actor)
     const { undone } = await (life.end === End.MARKED
       ? undertaker.condemn(target)
@@ -418,7 +435,7 @@ class Page {
     note(N.GIVES_UP)
     undertaker.isOver = true
     const dismiss = (): true => {
-      kernel.dismissAll()
+      hostOf(kernel).dismissAll()
       note(N.GIVEN_UP)
       return true
     }
@@ -436,7 +453,7 @@ class Page {
   }
   private async closeInRust(pair: PairInRust): Promise<void> {
     const { kernel } = this
-    while (await kernel.whenFree(() => kernel.core!.reapStep(), LAST_LOCK_MS)) {}
+    await freeDeleted(kernel, LAST_LOCK_MS)
     for (let i = 0; i < DELETED; i++) await kernel.whenFree(() => pair.change(), LAST_LOCK_MS)
   }
 }
@@ -471,7 +488,7 @@ export const subject: Subject<LivesPlan> = {
       noted: w[Head.UNDO]!,
       names: w[Head.NAMES]!,
       losesHandles: alone !== undefined,
-      kept: () => (alone ? openIn : keptIn)(new Files(memory!, AT, PAGE_OWNER + 1)),
+      kept: () => (alone ? openIn : keptIn)(memory!),
       audit: () =>
         kernel
           .audit()

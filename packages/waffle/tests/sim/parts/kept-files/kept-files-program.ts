@@ -1,21 +1,23 @@
 /** The two threads of one process and the process at the other ends of the pipes, each in a Worker of its own. */
-import {
-  BLOCK_BYTES,
-  type Kernel,
-  KernelRows as K,
-  P,
-  PAGE_OWNER,
-  THREAD_OVER,
-} from "../../../kernel/core.ts"
+import { BLOCK_BYTES, type Kernel, KernelRows as K, P, THREAD_OVER } from "../../../kernel/core.ts"
 import { rest } from "../../lock/rest.ts"
 import { Seen } from "../../lock/watch.ts"
-import { useRust } from "../../rust/core.ts"
 import type { Context, Subject } from "../../threads.ts"
 import { Called, CallWatch } from "../calls.ts"
+import { type Host, hostOf } from "../host.ts"
 import { nameOf } from "../names.ts"
 import { LETTERS } from "../runs.ts"
 import { type Scene, sceneOf, setWorkerOf } from "../scene.ts"
-import { AT, formatTables, PAGES_WORKER, TABLES_BYTES, tablesFor, usedRows } from "../tables.ts"
+import {
+  AT,
+  formatTables,
+  isEnding,
+  PAGES_WORKER,
+  TABLES_BYTES,
+  tablesFor,
+  usedRows,
+  wordsOf,
+} from "../tables.ts"
 import { type KeptCalls, keptCallsFor, ToldToLeave } from "./calls.ts"
 import { CALLER, HELPER, type KeptPlan, N, PARTNER, PIPES, Place, Saw } from "./plan.ts"
 import { check } from "./rules.ts"
@@ -66,23 +68,19 @@ function makeCalls(context: Context<KeptPlan>, calls: KeptCalls): void {
   }
 }
 function moveAway({ plan, note }: Context<KeptPlan>, kernel: Kernel): void {
+  const host = hostOf(kernel)
   const [fd, other] = [nearEnd(plan, Place.FIRST), nearEnd(plan, Place.SECOND)]
   for (const { to, afterMs } of plan.moves) {
     rest(afterMs)
-    if (kernel.isEnding(HELPER_SLOT)) return
+    if (isEnding(kernel, HELPER_SLOT)) return
     note(N.MOVES, to)
-    if (to === Place.NOWHERE) kernel.close(HOME_SLOT, fd)
-    else kernel.dup(HOME_SLOT, other, fd, true, false)
+    if (to === Place.NOWHERE) host.close(HOME_SLOT, fd)
+    else host.dup(HOME_SLOT, other, fd, true, false)
     note(N.MOVED, to)
   }
 }
 /** A thread that is told to leave does not end its call. */
-function runThread(
-  context: Context<KeptPlan>,
-  kernel: Kernel,
-  slot: number,
-  run: () => void,
-): void {
+function runThread(context: Context<KeptPlan>, host: Host, slot: number, run: () => void): void {
   const { me, plan, note } = context
   let isCutShort = false
   try {
@@ -92,7 +90,7 @@ function runThread(
     isCutShort = true
   }
   note(N.LEAVES, Number(isCutShort))
-  kernel.end(slot, plan.exits[me] ? 0 : THREAD_OVER)
+  host.end(slot, plan.exits[me] ? 0 : THREAD_OVER)
   note(N.LEFT)
 }
 
@@ -110,16 +108,16 @@ function readFrom(context: Context<KeptPlan>, calls: KeptCalls, pipe: number): v
     tell(context, into.subarray(0, got))
   }
 }
-function runFarSide(context: Context<KeptPlan>, kernel: Kernel, calls: KeptCalls): void {
+function runFarSide(context: Context<KeptPlan>, host: Host, calls: KeptCalls): void {
   const { plan, note } = context
   rest(plan.farAfterMs)
   for (let pipe = 0; pipe < PIPES; pipe++) {
     if (plan.reads) writeTo(context, calls, pipe)
     else readFrom(context, calls, pipe)
     note(N.CLOSES, pipe)
-    kernel.close(PARTNER_SLOT, farEnd(plan, pipe))
+    host.close(PARTNER_SLOT, farEnd(plan, pipe))
   }
-  kernel.end(PARTNER_SLOT, 0)
+  host.end(PARTNER_SLOT, 0)
 }
 
 const { PIPE_BASE, I } = K
@@ -166,21 +164,21 @@ export const subject: Subject<KeptPlan> = {
     startHelper(sceneOf(memory!, HELPER, alone))
   },
   act(context) {
-    const { me, memories, wasm } = context
-    const { kernel } = tablesFor(memories[0]!, me)
-    if (wasm) useRust(kernel, wasm)
+    const { me } = context
+    const { kernel } = tablesFor(context)
+    const host = hostOf(kernel)
     if (me === HELPER) {
-      runThread(context, kernel, HELPER_SLOT, () => moveAway(context, kernel))
-      return void kernel.setIdle(true)
+      runThread(context, host, HELPER_SLOT, () => moveAway(context, kernel))
+      return host.setIdle(true)
     }
     const slot = me === CALLER ? HOME_SLOT : PARTNER_SLOT
-    const calls = keptCallsFor(kernel, slot, wasm !== undefined)
-    if (me === PARTNER) return runFarSide(context, kernel, calls)
-    runThread(context, kernel, slot, () => makeCalls(context, calls))
+    const calls = keptCallsFor(kernel, slot)
+    if (me === PARTNER) return runFarSide(context, host, calls)
+    runThread(context, host, slot, () => makeCalls(context, calls))
   },
   watch: (watching) => new KeptWatch(watching),
   check(rules, { plan, memories: [memory], notes }) {
-    const { words } = tablesFor(memory!, PAGE_OWNER).kernel
+    const { words } = wordsOf(memory!)
     const left = {
       pipes: usedRows(words, PIPE_BASE, AT.pipes, I.WORDS, I.State),
       files: usedRows(words, K.FILE_BASE, K.MAX_FILES, K.F.WORDS, K.F.Kind),

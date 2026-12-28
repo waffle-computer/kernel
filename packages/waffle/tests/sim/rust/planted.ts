@@ -106,7 +106,7 @@ const lives = [
     "    let settled = settle();\n",
     "    let settled = 0;\n",
   ),
-  // The core in TypeScript gives it back right after that, so only a look between the two finds it.
+  // The next call of this Worker puts it right, so there is a look at the lock before that one.
   fault(
     "broken-call-keeps-the-lock",
     FREE,
@@ -205,7 +205,7 @@ const lives = [
     "    if is_owned_as(mine) {\n        return false;\n    }\n",
     "    if is_owned_as(mine) {\n        return true;\n    }\n",
   ),
-  // The core in TypeScript would do the same, so only the look at each answer finds these.
+  // In the system TypeScript would do the same then, so only the look at each answer finds these.
   fault(
     "stop-left-to-typescript",
     NO_ERROR,
