@@ -10,7 +10,14 @@ import {
   type IoPoint,
 } from "./device.ts"
 import type { History } from "./history.ts"
-import { blocksOf, type LeftOut, leftOutOf, pastOn } from "./left-out-commit.ts"
+import {
+  blocksOf,
+  type LeftOut,
+  leftOutOf,
+  pastOn,
+  pastWithRejected,
+  type Rejected,
+} from "./left-out-commit.ts"
 import { NOTHING_SURVIVES, Survival, type Medium, type Pick, type Survivors } from "./medium.ts"
 import type { Model, Op } from "./model.ts"
 import { liveOn } from "./order.ts"
@@ -19,6 +26,7 @@ import { plainFile } from "./plain-file.ts"
 import type { TurnNote } from "./trace.ts"
 import { type World } from "../engine.ts"
 import type * as volumeProgram from "./volume-program.ts"
+import type { Place } from "./volume-program.ts"
 import { Writer } from "./writer.ts"
 
 export type VolumeProgram = typeof volumeProgram
@@ -81,6 +89,7 @@ export interface Session {
   /** What the file may show: every state so far as the tab saw it that wrote last. */
   past: Past
   leftOut?: LeftOut | undefined
+  rejected?: Rejected
   /** Changes by any tab. */
   changes: number
   /** So often a write by any tab has changed a root record in the file. */
@@ -93,15 +102,17 @@ export interface Session {
   readonly aims?: Aims
 }
 
-/** Everybody goes on with what a mount shows, and later states are gone. */
-function goOnFrom({ version, lostSince, places }: Shown, session: Session): void {
+/** Everybody goes on with what a mount shows, and later states are gone. `there`: the last state that is on the disk with all it has. */
+function goOnFrom(shown: Shown, session: Session, there = shown.version): void {
+  const { version, oldest, lostSince, hasGap, changed, places } = shown
   const { past, medium } = session
   session.past = past.fork()
-  session.past.goBackTo(version)
+  session.past.goBackTo(version, changed)
   session.past.lostSince = lostSince
+  session.past.hasGap = hasGap
   const state = past.stateAt(version)
-  if (medium.isSaved) state.keepNumbers(state)
-  state.mayBe(past.oldestLike(version))
+  if (medium.isSaved) past.stateAt(there).keepNumbers(state)
+  state.mayBe(past.stateAt(oldest))
   medium.renew(state.foundIn(places))
   state.giveUp(medium)
 }
@@ -264,16 +275,60 @@ export class Tab {
 
   /** The mount is there. When the device has not given all to it, it may have left out the last commit. */
   private adopt(volume: Volume, before: Medium): void {
-    const { session, program, found } = this
+    const { session, found } = this
     const reads = this.device.mountReads.map(({ isThere }) => isThere)
-    const shown = reads.every((isThere) => isThere)
-      ? found
-      : audit(session.world, program, before, { ...session, reads })
-    if (shown === undefined) this.fail()
-    if (shown.version < found.version) this.leaveOut(volume, before, shown)
-    goOnFrom(this.found, session)
+    if (found.version < session.past.latest) this.keepRejected(before)
+    if (!reads.every((isThere) => isThere)) this.adoptUnread(volume, before, reads)
+    goOnFrom(this.found, session, Math.min(found.version, this.found.version))
     session.leftOut = leftOutOf(session.past, session.leftOut)
     this.past = session.past
+    this.miss(this.found.unseen)
+  }
+  private adoptUnread(volume: Volume, before: Medium, reads: readonly boolean[]): void {
+    const { session, program, found } = this
+    const unseen = this.unseenIn(before)
+    if (unseen.size > 0) session.past = pastWithRejected(before, session)
+    const shown = audit(session.world, program, before, { ...session, reads, unseen })
+    if (shown === undefined) this.fail()
+    // Two commits can look alike.
+    if (shown.group < found.group) this.leaveOut(volume, before, shown)
+    if (shown.group > found.group) this.goByUnseen(volume, shown, unseen)
+  }
+  /** Contents of the last commit are missing. Until its log is wiped for certain, a later mount can find it again. */
+  private keepRejected(before: Medium): void {
+    const { session, program, found } = this
+    const pieces = program.logPieces(plainFile(before))
+    const own = pieces.filter(({ group }) => group === found.group + 1)
+    if (own.length === 0) return
+    const blocks = own.flatMap(({ first, last }) => program.blocksFrom(first, last))
+    session.rejected = { ...blocksOf(before, blocks), past: session.past }
+  }
+  /** The blocks of the last commit that never got to the disk. None when the mount could find that out. */
+  private unseenIn(before: Medium): ReadonlySet<number> {
+    const { program, device, found } = this
+    const hurt = program.hurtIn(plainFile(before), found.group + 1).map(({ block }) => block)
+    return new Set(hurt.every((block) => device.unread.has(block)) ? hurt : [])
+  }
+  /**
+   * The log of the last commit has got to the disk, and its contents have not. While the device refuses their blocks, a mount can't know
+   * that, and an `fsync` could have answered 0 for them. So it goes by that commit.
+   */
+  private goByUnseen({ group }: Volume, shown: Shown, unseen: ReadonlySet<number>): void {
+    const { session, found } = this
+    const { world } = session
+    world.note(`shows state ${shown.version}, and not all of it is there`)
+    const isRight = group === found.group + 1 && unseen.size > 0
+    const wrong = "a mount goes by a commit that is not there, and could know that"
+    world.always(DiskCheck.STATE, isRight, wrong, `group ${group}, and not ${found.group}`)
+    if (!isRight) this.fail()
+    this.found = shown
+  }
+  /** By the first flush the page has to have heard of these. */
+  private miss(places: readonly Place[]): void {
+    const { session, found } = this
+    const { past, medium } = session
+    for (const { path, page, block } of places)
+      medium.miss(block, past.stateAt(found.version).withoutPage(path, page))
   }
   /** That is only right when what the mount could read does not say that this commit counts. And the page has to hear of it. */
   private leaveOut(volume: Volume, before: Medium, shown: Shown): void {
@@ -286,13 +341,9 @@ export class Tab {
     const wrong = "a mount leaves out a commit that counts by what it could read"
     world.always(DiskCheck.STATE, isRight, wrong, `group ${group}, and not ${found.group}`)
     // `audit` has looked whether that is the time of the last change that is left.
-    const isTold = lostSince !== undefined && lostSince === shown.lostSince
-    world.always(
-      DiskCheck.REPLIES,
-      isTold,
-      "a mount leaves out a commit, and the page hears nothing",
-    )
-    if (!isRight || !isTold) this.fail()
+    const hears = "a mount leaves out a commit, and the page hears nothing"
+    world.always(DiskCheck.REPLIES, lostSince !== undefined, hears)
+    if (!isRight || lostSince === undefined) this.fail()
     const there = blocksOf(before, commit.blocks)
     session.leftOut = { told: lostSince, commit: { ...there, past, version: found.version } }
     this.found = shown
@@ -438,7 +489,7 @@ export class Tab {
   private settle(since: number): void {
     const { session, device, past, found } = this
     const { world, medium } = session
-    for (const { block } of medium.lost) {
+    for (const { block } of medium.lost.concat(medium.missing)) {
       const looks = device.unread.get(block) ?? 0
       if (looks < LOOKS_LEAST) continue
       world.note(`block ${block} may be missing, and the page knows`)

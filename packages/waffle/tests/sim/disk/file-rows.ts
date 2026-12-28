@@ -5,6 +5,7 @@ import {
   InodeField,
   ModeFlag,
   type StoreStat as Stat,
+  TIME_WORDS,
   TYPE_SHIFT,
 } from "../../kernel/core.ts"
 import type { Tables } from "./calls.ts"
@@ -34,6 +35,11 @@ export class FileRows {
   sizeOf(handle: number): number {
     const size = this.wordOf(this.openedBy(handle), InodeField.SIZE)
     return this.view.getFloat64(size * WORD_BYTES, true)
+  }
+  /** When an open file changed, as the two words of a time. It may have no name any more. */
+  changedAt(handle: number): Int32Array {
+    const at = this.wordOf(this.openedBy(handle), InodeField.CTIME)
+    return this.words.slice(at, at + TIME_WORDS)
   }
   /** A bit when the file is one of the system image, else 0. */
   imageBitOf(row: number): number {

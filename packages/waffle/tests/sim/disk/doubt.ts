@@ -14,7 +14,7 @@ export interface Loss {
   readonly told?: number
   /** What the mount showed that the page heard it from. */
   readonly shown?: string
-  /** The power went, and took it. */
+  /** The power went, and took it. Nobody may have heard of that yet, when a mount goes by a commit without knowing that this is missing. */
   readonly isGone: boolean
 }
 
@@ -50,6 +50,10 @@ export class Losses {
   add(block: number, shown: BytesOf): void {
     if (!this.records.has(block))
       this.records.set(block, { block, bytes: shown(block), isGone: false })
+  }
+  /** A power cut has taken it before any mount could find it. */
+  miss(block: number, bytes: Uint8Array): void {
+    this.records.set(block, { block, bytes, isGone: true })
   }
   /** The page hears of it. */
   tell(block: number, told: number, shown: string): void {

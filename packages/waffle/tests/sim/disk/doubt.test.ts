@@ -68,6 +68,24 @@ test("without a word to the page nothing may be missing", () => {
   expect(life.medium.lost).toEqual([])
 })
 
+test("contents that never got to the disk may be missing only once the page has heard of it", () => {
+  const life = afterFailedFlush()
+  const { medium, state } = life
+  cutPower(life)
+  medium.miss(LOST, state.withoutPage("/a", 0))
+  expect(mayLack(life, "/a", 0)).toBe(false)
+  const untold = { state, medium: medium.copy() }
+  cutPower(untold)
+  expect(untold.medium.missing).toEqual([])
+  medium.tell(LOST, SINCE, SHOWN)
+  cutPower(life)
+  expect(mayLack(life, "/a", 0)).toBe(true)
+  // Whoever writes it after that has it on the disk, and nothing may be missing.
+  medium.write(FIRST, LOST * BLOCK)
+  medium.flush()
+  expect(mayLack(life, "/a", 0)).toBe(false)
+})
+
 test("a block that is written again counts as saved once a flush has returned, whatever the page has heard", () => {
   const life = afterFailedFlush()
   const { medium, state } = life

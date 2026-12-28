@@ -19,8 +19,11 @@ export interface AuditOptions {
   readonly newest: number
   /** For a mount to which the device does not give all: which of its reads bring something. */
   readonly reads?: readonly boolean[]
+  /** Blocks that it has not given, and in which the disk does not have what the last commit has written there. */
+  readonly unseen?: ReadonlySet<number>
   readonly leftOut?: LeftOut | undefined
 }
+const NO_BLOCKS: ReadonlySet<number> = new Set()
 
 const CAUSES: Readonly<Record<Outcome, string>> = {
   [Outcome.ALLOWED]: "",
@@ -36,10 +39,16 @@ export interface Shown {
   readonly group: number
   /** Since when it says that saved changes are missing. */
   readonly lostSince: number | undefined
+  /** The disk says that too, so every later mount has to say it until somebody has seen it. */
+  readonly hasGap: boolean
   /** When the last change was made that it shows. Several states can look like that. */
   readonly changed: readonly Span[]
   /** Where it has those of its pages that the disk may lose, or has lost. */
   readonly places: readonly Place[]
+  /** The oldest version that it can be. Several can have all that it shows. */
+  readonly oldest: number
+  /** The pages of its last commit that are not on the disk. The device has refused their blocks, so the mount could not know. */
+  readonly unseen: readonly Place[]
 }
 
 /**
@@ -52,9 +61,10 @@ export function audit(
   medium: Medium,
   options: AuditOptions,
 ): Shown | undefined {
-  const { past, pages, clock, newest, reads, leftOut } = options
+  const { past, pages, clock, newest, reads, unseen: hidden = NO_BLOCKS, leftOut } = options
   const file = plainFile(medium.copy(), reads)
-  const mounted = everything(program, { pages, checkpointAt: Infinity, file, clock }, medium.unsure)
+  const blocks = new Set(Array.from(medium.unsure).concat(Array.from(hidden)))
+  const mounted = everything(program, { pages, checkpointAt: Infinity, file, clock }, blocks)
   if (typeof mounted === "string") {
     world.always(DiskCheck.OPENS, false, "a volume does not open", mounted)
     return undefined
@@ -62,32 +72,38 @@ export function audit(
   const { found, group, lostSince, places } = mounted
   const facts = new Map(found.map((entry) => [entry.path, entry.facts] as const))
   const lacking = lackingIn(found)
+  const unseen = places.filter(isOneOf(lacking, hidden))
+  const heard = lackingBut(lacking, unseen)
   const asked = [
     pictureOf(linesOf(program, found)),
     (state: Model) => state.misses(facts),
-    (known: Version<Model>) =>
-      lacking.size === 0 ? known.picture : known.state.pictureWithout(lacking, medium),
+    ({ picture, state }: Version<Model>) =>
+      lacking.size === 0 ? picture : state.pictureWithout(lacking, medium, heard),
   ] as const
   const { outcome, version, detail } = past.judge(...asked)
   const isAllowed = outcome === Outcome.ALLOWED
-  // A volume tells of one gap only, the newest. When the page has heard of a doubt with the time of an older gap, a mount that shows
-  // the same names and contents as then can say the time of the last change that is left. Another commit can look like that too.
-  const shown = past.upTo(version).at(-1)?.picture
   const same = isAllowed ? past.fitting(...asked) : [version].filter((one) => one >= 0)
   const changed = spansOf(past, same, Math.max(newest, dateOf(clock)))
-  const isOwnTime = (ms: number): boolean => isWithin(ms, changed)
-  const isSaid = (loss: Loss, ms: number): boolean =>
-    loss.told === ms || (loss.told === past.lostSince && loss.shown === shown && isOwnTime(ms))
+  // When the page has heard of a doubt with the time of an older gap, a mount that shows the same names and contents as then can say
+  // the time of the last change that is left. Another commit can look like that too.
+  const shown = past.upTo(version).at(-1)?.picture
+  const isSaid = ({ told, shown: then }: Loss): boolean =>
+    told === lostSince || (told === past.lostSince && then === shown)
+  // A volume tells of one gap only, the newest. So it says the time of an older one again only when there is no other.
+  const isAgain = lostSince === past.lostSince
+  // Before the page has heard of anything, there is no gap on a disk that keeps the order of flushes.
+  const mayHaveGap = past.lostSince !== undefined || medium.gone.length > 0
+  const hasNewGap = mayHaveGap && program.hasGapAfter(plainFile(medium), group)
+  const isTime = (ms: number): boolean => isWithin(ms, changed) || (isAgain && !hasNewGap)
   // Every flush that returned has reached this disk. So only what the page has heard of before can be missing.
-  const doubts = version < 0 ? [] : past.stateAt(version).doubts(medium)
-  const isKnown =
-    lostSince === undefined ||
-    lostSince === past.lostSince ||
+  const hasReason =
+    isAgain ||
     // Without its newest root record a volume may go back to an older commit, and says so.
-    ((reads !== undefined || lostSince === leftOut?.told) && isOwnTime(lostSince)) ||
-    doubts.some((loss) => loss.isGone && isSaid(loss, lostSince)) ||
-    // The last commit also names the blocks of a deleted file that was still open.
-    (medium.gone.some((loss) => isSaid(loss, lostSince)) && isOwnTime(lostSince))
+    reads !== undefined ||
+    lostSince === leftOut?.told ||
+    // Among them are the blocks of a deleted file that was still open: the last commit names those too.
+    medium.gone.some(isSaid)
+  const isKnown = lostSince === undefined || (hasReason && isTime(lostSince))
   const which = found.filter(({ errno }) => errno !== 0)
   const why = isKnown
     ? ""
@@ -98,7 +114,30 @@ export function audit(
   world.always(DiskCheck.STATE, gone.length === 0, "contents are gone", namesOf(gone))
   if (gone.length > 0) return undefined
   world.always(DiskCheck.STATE, isAllowed, CAUSES[outcome], detail)
-  return isAllowed ? { version, group, lostSince, changed, places } : undefined
+  if (!isAllowed) return undefined
+  // A mount that can't read a record that says so only hears of a doubt, and the next one may read it.
+  const hasGap = past.hasGap || (hasNewGap && reads === undefined)
+  const isTold = !hasGap || lostSince !== undefined
+  const silent = "commits are missing in the middle of the log, and the page hears nothing"
+  world.always(DiskCheck.REPLIES, isTold, silent, `group ${group}`)
+  if (!isTold) return undefined
+  const [oldest = version] = same
+  return { version, oldest, group, lostSince, hasGap, changed, places, unseen }
+}
+
+const isOneOf =
+  (lacking: Lacking, blocks: ReadonlySet<number>) =>
+  ({ path, page, block }: Place): boolean =>
+    blocks.has(block) && lacking.get(path)?.includes(page) === true
+/** The rest without these pages. */
+function lackingBut(lacking: Lacking, unseen: readonly Place[]): Lacking {
+  const isUnseen = (path: string, page: number): boolean =>
+    unseen.some((place) => place.path === path && place.page === page)
+  const left = Array.from(
+    lacking,
+    ([path, pages]) => [path, pages.filter((page) => !isUnseen(path, page))] as const,
+  )
+  return new Map(left.filter(([, pages]) => pages.length > 0))
 }
 
 export const isWithin = (ms: number, spans: readonly Span[]): boolean =>

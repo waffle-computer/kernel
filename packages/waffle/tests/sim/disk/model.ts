@@ -113,7 +113,7 @@ const PERMISSIONS = 0o777
 const OF_IMAGE = 0x2000
 const LINK_MODE = 0o777
 
-function parentOf(path: string): string {
+export function parentOf(path: string): string {
   return path.slice(0, path.lastIndexOf("/"))
 }
 
@@ -141,7 +141,7 @@ export class Model {
   private kept = 0
   /** The time of the latest change. */
   private newest = 0n
-  /** The volume has said the time of the very last change. Of a file that is gone it can't say it. */
+  /** The volume has said the time of the very last change. */
   private isNewestSaid = false
   constructor(private readonly known: Known = { lastNode: 0, numbers: new Map() }) {}
 
@@ -416,6 +416,12 @@ export class Model {
     }
     return wrong
   }
+  /** Something that has changed too says when: the directory of a file that is gone, or a file without a name. */
+  learnTime(changed: bigint): void {
+    if (changed < this.newest) return
+    this.newest = changed
+    this.isNewestSaid = true
+  }
   private wrongIn(
     path: string,
     { facts: old, factsFor, bytes, areFactsNew, hasNewTimes }: Node,
@@ -508,10 +514,19 @@ export class Model {
     const blocks = this.nodes.get(this.names.get(path) ?? 0)?.blocks
     return pages.length > 0 && pages.every((page) => disk.doubtOf(blocks?.get(page) ?? 0)?.isGone)
   }
-  /** What a mount shows that lacks this, or nothing when some of it has to be there. */
-  pictureWithout(lacking: Lacking, disk: Disk): string | undefined {
-    const mayBe = Array.from(lacking).every(([path, pages]) => this.mayLack(path, pages, disk))
+  /** What a mount shows that lacks this, or nothing when some of it has to be there. `heard`: what the page must have heard of. */
+  pictureWithout(lacking: Lacking, disk: Disk, heard = lacking): string | undefined {
+    const mayBe = Array.from(heard).every(([path, pages]) => this.mayLack(path, pages, disk))
     return mayBe ? this.picture(lacking) : undefined
+  }
+  /** A mount shows this page, and the disk has never had it. Returns what it would have. */
+  withoutPage(path: string, page: number): Uint8Array {
+    const number = this.numberOf(path)
+    const node = this.nodes.get(number)!
+    this.nodes.set(number, { ...node, isHurt: true })
+    const bytes = new Uint8Array(BLOCK)
+    bytes.set(node.bytes.subarray(page * BLOCK, (page + 1) * BLOCK))
+    return bytes
   }
 
   /** Everything a program can see, in one text. */

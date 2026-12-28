@@ -130,9 +130,17 @@ export class Medium {
   get lost(): readonly Loss[] {
     return this.losses.all.filter(({ isGone }) => !isGone)
   }
-  /** Those that a power cut has taken after the page had heard of them. */
+  /** Those that a power cut has taken, and of which the page has heard. */
   get gone(): readonly Loss[] {
-    return this.losses.all.filter(({ isGone }) => isGone)
+    return this.losses.all.filter(({ isGone, told }) => isGone && told !== undefined)
+  }
+  /** Those of which it has not heard yet. */
+  get missing(): readonly Loss[] {
+    return this.losses.all.filter(({ isGone, told }) => isGone && told === undefined)
+  }
+  /** This has never got to the disk, and a mount goes by a commit that needs it. */
+  miss(block: number, bytes: Uint8Array): void {
+    this.losses.miss(block, bytes)
   }
   /** What the page has heard of this block, as long as it may be missing. */
   doubtOf(block: number): Loss | undefined {

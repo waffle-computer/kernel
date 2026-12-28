@@ -24,7 +24,8 @@ export function lackingIn(
   group: number,
   found: readonly FoundEntry[],
 ): ReadonlySet<Lacks> {
-  const hurt = program.filesHurtIn(plainFile(medium.copy()), group)
+  const hurt = program.hurtIn(plainFile(medium.copy()), group)
+  const files = new Set(hurt.map(({ file }) => file))
   const named = numbersOf(found)
   const toCome = numbersOf(found.filter(({ elsewhere }) => elsewhere !== undefined))
   const unread = numbersOf(found.filter(({ errno }) => errno !== 0))
@@ -33,7 +34,7 @@ export function lackingIn(
     if (toCome.has(number)) return Lacks.PAGES_TO_COME
     return unread.has(number) ? Lacks.CONTENTS : Lacks.OTHER
   }
-  return new Set(Array.from(hurt, lacks))
+  return new Set(Array.from(files, lacks))
 }
 const numbersOf = (entries: readonly FoundEntry[]): ReadonlySet<number> =>
   new Set(entries.map(({ facts }) => facts.number))

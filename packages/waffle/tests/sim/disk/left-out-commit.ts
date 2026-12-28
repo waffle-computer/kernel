@@ -30,6 +30,20 @@ export interface LeftOut {
   readonly commit?: Commit | undefined
 }
 
+/** The log of a commit that a mount has left out because contents of it are missing. */
+export interface Rejected extends Blocks {
+  /** Everything with that commit. */
+  readonly past: Past
+}
+/** What a mount may show that can't see that contents of the last commit are missing. One before it may have left that commit out. */
+export function pastWithRejected(medium: Medium, { past, rejected }: Session): Past {
+  if (!rejected || !haveStayed(medium, rejected)) return past
+  const whole = rejected.past.fork()
+  whole.lostSince = past.lostSince
+  whole.hasGap = past.hasGap
+  return whole
+}
+
 /** What a mount that can read all of this disk may show. */
 export function pastOn(medium: Medium, { past, leftOut }: Session): Past {
   const commit = leftOut?.commit

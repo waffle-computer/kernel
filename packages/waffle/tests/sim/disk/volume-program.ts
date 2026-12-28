@@ -262,6 +262,11 @@ export class Volume extends DiskSide {
     return this.calls.stat(path, stat) < 0 ? undefined : factsIn(stat)
   }
 
+  /** When this open file changed. */
+  changedAt(handle: number): bigint {
+    return nsAt(this.rows.changedAt(handle), 0)
+  }
+
   /** One call: the bytes there, or -errno. It can answer fewer than there are, and none only at the end. */
   read(handle: number, from: number, length: number): Uint8Array | number {
     const there = Math.max(0, this.rows.sizeOf(handle) - from)
@@ -430,6 +435,8 @@ const CHUNK = {
   PIECE: 4,
   BYTES: 5,
   FLAGS: 6,
+  /** The sum of the piece before. */
+  PREVIOUS: 8,
   HEAD: 9,
 } as const
 const CHUNK_MAGIC = 0x4b4e_4843
@@ -475,21 +482,43 @@ export function logPieces(file: OpenFile): readonly Piece[] {
   return root ? pieces(file, root) : []
 }
 
-/** The records of a commit, or undefined when it is not there as one whole piece. */
+/** The records of a commit, or undefined when a piece of it is missing. An attempt that was cut off can have left another one. */
 function recordsOf(file: OpenFile, root: Int32Array, group: number): Int32Array | undefined {
-  const [piece, other] = pieces(file, root).filter((one) => one.group === group)
-  if (!piece || other) return undefined
-  const words = wordsOf(file).subarray((piece.first * PAGE) / 4)
-  if (words[CHUNK.PIECE] !== 0 || (words[CHUNK.FLAGS]! & IS_LAST) === 0) return undefined
-  return words.slice(CHUNK.HEAD, CHUNK.HEAD + words[CHUNK.BYTES]! / 4)
+  const own = pieces(file, root).filter((one) => one.group === group)
+  const words = wordsOf(file)
+  const all = own.map(({ first }) => words.subarray((first * PAGE) / 4))
+  const bodies: Int32Array[] = []
+  let piece = all.find((one) => one[CHUNK.PIECE] === 0)
+  while (piece) {
+    const { [CHUNK.SUM]: sum, [CHUNK.FLAGS]: flags = 0, [CHUNK.BYTES]: bytes = 0 } = piece
+    bodies.push(piece.subarray(CHUNK.HEAD, CHUNK.HEAD + bytes / 4))
+    if ((flags & IS_LAST) !== 0) return joined(bodies)
+    piece = all.find((one) => one[CHUNK.PIECE] === bodies.length && one[CHUNK.PREVIOUS] === sum)
+  }
+  return undefined
+}
+function joined(parts: readonly Int32Array[]): Int32Array {
+  const all = new Int32Array(parts.reduce((sum, { length }) => sum + length, 0))
+  let at = 0
+  for (const part of parts) {
+    all.set(part, at)
+    at += part.length
+  }
+  return all
+}
+
+/** A page that the disk does not have as a commit has written it. */
+export interface HurtPage {
+  /** The number of its file. */
+  readonly file: number
+  readonly block: number
 }
 /**
- * The files, by their numbers, that lack a page which this commit has written for them. None when a root record leads to a
- * tree with the commit in it, because no mount has to look at its pages then. A commit in several pieces is not looked at
- * either, so nothing is claimed or excused for it.
+ * The pages of this commit that are like that. None when a root record leads to a tree with the commit in it, because no mount has
+ * to look at its pages then.
  */
-export function filesHurtIn(file: OpenFile, group: number): ReadonlySet<number> {
-  const hurt = new Set<number>()
+export function hurtIn(file: OpenFile, group: number): readonly HurtPage[] {
+  const hurt: HurtPage[] = []
   const roots = readRoots(file)
   if (roots.length === 0 || roots.some((root) => root[R.LOG_GROUP]! >= group)) return hurt
   const records = recordsOf(file, roots[0]!, group)
@@ -499,9 +528,24 @@ export function filesHurtIn(file: OpenFile, group: number): ReadonlySet<number> 
   const words = wordsOf(file)
   index.eachBlock((number, _page, block, sum) => {
     const [from, to] = [(block * PAGE) / 4, ((block + 1) * PAGE) / 4]
-    if (to > words.length || checksum(words, from, to, block) !== sum) hurt.add(number)
+    if (to > words.length || checksum(words, from, to, block) !== sum)
+      hurt.push({ file: number, block })
   })
   return hurt
+}
+/**
+ * A mount goes by this commit, and there are later ones that were saved. The next one alone can have been on its way, unless a root
+ * record counts it, or contents of this one are missing.
+ */
+export function hasGapAfter(file: OpenFile, group: number): boolean {
+  const roots = readRoots(file)
+  const [root] = roots
+  if (!root) return false
+  const numbers = pieces(file, root).map((piece) => piece.group)
+  const later = numbers.filter((one) => one > group && recordsOf(file, root, one) !== undefined)
+  if (later.length === 0) return false
+  if (later.some((one) => one > group + 1)) return true
+  return roots.some((one) => one[R.LOG_SAVED]! > group) || hurtIn(file, group).length > 0
 }
 
 /** A commit that counts only because a root record says so: some of its contents are missing. */
@@ -525,7 +569,7 @@ export function onlyConfirmedIn(
   const placeOf = (root: Int32Array): number => placeIn(file, root)
   const confirming = roots.filter((root) => root[R.LOG_SAVED]! >= last).map(placeOf)
   if (confirming.length === 0 || !confirming.every((block) => unread.has(block))) return undefined
-  if (filesHurtIn(file, last).size === 0) return undefined
+  if (hurtIn(file, last).length === 0) return undefined
   const read = roots.filter((root) => !unread.has(placeOf(root)))
   const earlier = groups.filter((group) => group < last)
   const own = log.filter(({ group }) => group === last)
@@ -539,7 +583,7 @@ function placeIn(file: OpenFile, root: Int32Array): number {
   const words = wordsOf(file)
   return root.every((word, index) => word === words[index]) ? 0 : 1
 }
-const blocksFrom = (first: number, last: number): readonly number[] =>
+export const blocksFrom = (first: number, last: number): readonly number[] =>
   Array.from({ length: last - first + 1 }, (_, index) => first + index)
 
 /** Something is in it beside root records. */

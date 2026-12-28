@@ -330,6 +330,29 @@ export const mutants: readonly DiskDefect[] = [
     alsoIn: ["own-commit-stays-unreadable"],
   },
   {
+    // Here the disk has never had the block, so its file lacks something as soon as nobody has said so.
+    name: "missing-contents-left-out-in-silence",
+    file: DISK,
+    find: TELLS_DOUBT,
+    replace: "    return true\n",
+    caughtBy: DiskCheck.STATE,
+    foundIn: "contents-that-never-came-cannot-be-read",
+  },
+  {
+    // Nothing was changed at that moment, but a change from before that would fit too.
+    name: "doubt-told-with-an-older-time",
+    file: DISK,
+    find: "    this.doubt = this.index.latest.slice()\n",
+    replace:
+      "    this.doubt = this.index.latest.map((word, i) => (i === 0 ? word - 1_000_000 : word))\n",
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "commit-written-again-stays-unreadable-after-a-look",
+    alsoIn: [
+      "commit-written-again-stays-unreadable",
+      "block-of-a-deleted-file-stays-unreadable-after-a-look",
+    ],
+  },
+  {
     // Whatever block it is, the page has heard of it long ago when another file has it by then.
     name: "doubt-told-only-in-a-young-volume",
     file: DISK,
@@ -478,6 +501,33 @@ export const mutants: readonly DiskDefect[] = [
     foundIn: "log-arrives-alone-after-a-doubt-with-nothing-to-see",
   },
   {
+    // The mount goes on before the gap, and says nothing.
+    name: "gap-is-not-told",
+    file: VOLUME,
+    find: "  if (!hasGap || (known && later.groups.length === 0)) return known\n",
+    replace: "  if (index) return known\n",
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "log-arrives-alone-after-a-doubt",
+  },
+  {
+    // The one that has found it says so, and nobody after that.
+    name: "gap-is-told-only-once",
+    file: VOLUME,
+    find: "  const known = lossIn(file, id, newest)\n",
+    replace: "  const known = undefined as Loss | undefined\n",
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "log-arrives-alone-after-a-doubt",
+  },
+  {
+    // The volume tells of the older gap still, though it has another one by now.
+    name: "newest-gap-tells-the-time-of-an-older-one",
+    file: VOLUME,
+    find: GAP_TIME,
+    replace: "since: known?.since ?? index.latest.slice(), later }",
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "log-arrives-alone-after-a-doubt-in-a-volume-with-a-loss",
+  },
+  {
     // The page has heard of this commit already, so only the time that it heard is right.
     name: "newest-gap-tells-a-moment-later",
     file: VOLUME,
@@ -503,6 +553,10 @@ export const mutants: readonly DiskDefect[] = [
     replace: "  return { ...only, doubt: undefined }\n",
     caughtBy: DiskCheck.REPLIES,
     foundIn: "newest-record-unread-when-only-that-one-confirms",
+    alsoIn: [
+      "newest-record-unread-when-both-commits-look-alike",
+      "newest-record-unread-when-it-confirms-a-long-commit",
+    ],
   },
   {
     // That is when the next change was made, which is not there any more.
@@ -515,6 +569,10 @@ export const mutants: readonly DiskDefect[] = [
     ),
     caughtBy: DiskCheck.OPENS,
     foundIn: "newest-record-unread-when-only-that-one-confirms",
+    alsoIn: [
+      "newest-record-unread-after-a-tab-that-can-read-it",
+      "newest-record-unread-after-a-file-was-deleted",
+    ],
   },
   {
     // The record that the mount has read says that the last commit counts, and it goes back all the same.
