@@ -24,7 +24,7 @@ import { AREA, ASKED, ROOM } from "./area.ts"
 import { OUTSIDE } from "../core-ts/files/src/shared/lookup.ts"
 import type { Filling } from "../core-ts/combined/unfinished.ts"
 import { Errno as VfsErrno, VfsErrnoError } from "../../vfs/errno.ts"
-import { type CoreModules, type Imports, offeredBy, RustCore } from "./core.ts"
+import { type CoreModules, type Imports, RustCore } from "./core.ts"
 import { type Facts, factsAt, factsOfOpen } from "./facts-in-rust.ts"
 import type { FactsText } from "./facts.ts"
 import type { Contents } from "./host-calls.ts"
@@ -319,8 +319,7 @@ export class PageCore {
     const { modules } = this
     const core = this.makeCore()
     const imports: Imports = {}
-    for (const { module, name } of offeredBy(modules.bridge))
-      (imports[module] ??= {})[name] = notHere
+    for (const { module, name } of core.offered) (imports[module] ??= {})[name] = notHere
     const budget = new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS)
     const broken = newBroken()
     const pages = (): number => pagesIn(modules.tables)
