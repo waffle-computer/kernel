@@ -61,3 +61,13 @@ test.each(planted)(
   },
   HANG_MS,
 )
+/** The same bits harmed, without the fault: only the fault may make the test above find something. */
+test.each(planted.filter(([, , { harmedWord }]) => harmedWord !== undefined))(
+  "%s loses nothing where it shows %s with the core in Rust",
+  async (found, _, defect) => {
+    const { verdict, violation } = await runDefect(code, cases[found], defect)
+    expect(violation).toBeUndefined()
+    expect(verdict).toBe(Verdict.PASSED)
+  },
+  HANG_MS,
+)

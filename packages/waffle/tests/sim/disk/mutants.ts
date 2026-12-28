@@ -166,7 +166,7 @@ export interface DiskDefect extends SuiteMutant {
   /** Where a case harms blocks, it flips a bit of this word in each. Most words of a block are nothing that this defect would show. */
   readonly harmedWord?: number
 }
-/** Where a block of the map of used blocks says which one comes after it. */
+/** Where a block of the map of used blocks says which one comes after it: `M.NEXT` in `space-map.ts`. */
 const NEXT_OF_MAP = 3
 /** Which file the second item of a node belongs to. */
 const FILE_OF_SECOND_ITEM = N.SLOTS + SLOT_WORDS
