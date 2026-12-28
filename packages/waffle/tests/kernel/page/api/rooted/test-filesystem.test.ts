@@ -2,6 +2,7 @@
 import { afterAll, expect, test } from "bun:test"
 import { createTestFilesystem } from "../../../../../testing/filesystem.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
+import { fill, optionsFor } from "../late-files/reader.ts"
 import { errnoOf } from "../files/file-runtime.ts"
 import { bytesOf, durable, names, read, stageOf, visible, write } from "./product.ts"
 import { chooseForFile } from "../../../scene.ts"
@@ -99,3 +100,32 @@ test.each(STORAGES)("the end takes back all that storage %s gave out", async (st
   ]
   expect(await Promise.all(over.map(errnoOf))).toEqual(over.map(() => Errno.EBADF))
 })
+
+test.each(STORAGES)("staged contents fill the pending file in %s", async (storage) => {
+  const filesystem = await createTestFilesystem({ storage })
+  try {
+    const root = await filesystem.root("/", { symlinks: "reject" })
+    await root.createPending("example", await optionsFor("abc"))
+    const { ino, version } = await root.stat("example", { follow: false })
+    const durability = storage === "disk" ? "durable" : "visible"
+    await fill(root, { ino, version }, "abc", durability)
+    expect(await read(root, "example")).toBe("abc")
+    expect(await root.stat("example")).toMatchObject({ ino, version, mode: 0o755 })
+    await root.close()
+  } finally {
+    await filesystem.dispose()
+  }
+})
+
+test("staged contents larger than the disk cache are filled in full", async () => {
+  const filesystem = await createTestFilesystem({ storage: "disk", maxBytes: 2 * 1024 * 1024 })
+  try {
+    const root = await filesystem.root("/")
+    const text = "a".repeat(4 * 1024 * 1024) + "last"
+    await root.createPending("large", await optionsFor(text))
+    await fill(root, await root.stat("large"), text, "durable")
+    expect(await read(root, "large", text.length)).toBe(text)
+  } finally {
+    await filesystem.dispose()
+  }
+}, 30_000)
