@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test"
-import { FileState, PAGE } from "../../kernel/core.ts"
+import { Errno, FileState, PAGE } from "../../kernel/core.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { Outdated } from "../../../store/disk/damage.ts"
 import { APART } from "../../../store/disk/flushes.ts"
@@ -19,16 +19,29 @@ await chooseForFile(afterAll)
 const LOOKS = 3
 const [BEFORE, LATER] = [1, 2]
 
+/** Both throw. */
+const Write = { REFUSED: "is refused", LATE: "arrives all the same" } as const
+type Write = (typeof Write)[keyof typeof Write]
+
 /** The device gives one record only from some look on. */
 class Hesitating extends LoopFile {
   place = -1
   givenAt = Infinity
   looks = 0
+  /** What becomes of the next writes to that place. */
+  writes: Write[] = []
   override read(into: Uint8Array, options: { at: number }): number {
     const isIt = options.at === this.place * PAGE && into.length < SECTOR
     if (isIt && ++this.looks < this.givenAt)
       throw new DOMException("the device fails", "UnknownError")
     return super.read(into, options)
+  }
+  override write(from: Uint8Array, options: { at: number }): number {
+    const fate = options.at === this.place * PAGE ? this.writes.shift() : undefined
+    if (fate === Write.REFUSED) throw new DOMException("the device fails", "UnknownError")
+    const written = super.write(from, options)
+    if (fate === Write.LATE) throw new DOMException("the device fails", "UnknownError")
+    return written
   }
 }
 
@@ -98,6 +111,22 @@ for (const [name, isApart] of TREES) {
       expect([valueOf(next.store, "/a"), valueOf(next.store, "/b")]).toEqual([BEFORE, LATER])
     }
   })
+  test.each([[[Write.LATE]], [[Write.LATE, Write.REFUSED]], [[Write.LATE, Write.LATE]]])(
+    `it goes on when its own record is there although the write threw (%p), ${name}`,
+    (writes) => {
+      for (const givenAt of [1, LOOKS + 1]) {
+        const { store, file, generations } = startWithout(Which.OLDER, isApart, givenAt)
+        file.writes = writes.slice()
+        put(store, "/b", LATER)
+        expect(writes.map(() => store.sync())).toEqual(writes.map(() => -Errno.IO))
+        expect(file.writes).toEqual([])
+        expect(generationsIn(file)[0]).toBeGreaterThan(generations[0]!)
+        expect(store.sync()).toBe(0)
+        const next = mounted(file, SIZES)
+        expect([valueOf(next.store, "/a"), valueOf(next.store, "/b")]).toEqual([BEFORE, LATER])
+      }
+    },
+  )
   test(`nor does it go over one that the same start got after it had gone by the other one, ${name}`, () => {
     const file = new Hesitating(volumeWith(isApart))
     const generations = generationsIn(file)

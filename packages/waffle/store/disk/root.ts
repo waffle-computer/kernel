@@ -413,15 +413,18 @@ export class Root {
 
   /**
    * Before anything goes over a record that the mount could not read: the device is asked for it as often as for any other block. When
-   * it is newer than all that the mount knew, nobody has looked at what it leads to. Then it stays, and this throws.
+   * it is newer than all that the mount knew, nobody has looked at what it leads to. Then it stays, and this throws. Only what we have
+   * tried to write there ourselves is no news: it can have got there although the write threw.
    */
   mustBeNewest(): void {
+    const { attempt } = this
     const newest = this.record?.[R.GENERATION] ?? 0
     for (const [place, known] of this.there.entries()) {
       // The device can have given it when the mount had already gone by the other one.
       const { words, state } = known
         ? { words: known, state: judge(known) }
         : placeAt(this.file, place * PAGE, LOOKS_MOST)
+      if (attempt && isSame(words, attempt)) continue
       const isNewer = state === Slot.WHOLE && words[R.GENERATION]! > newest
       if (isNewer || state === Slot.NEWER)
         throw new Outdated("a root record that could not be read is newer than this mount")
