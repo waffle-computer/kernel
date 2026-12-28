@@ -1005,6 +1005,36 @@ test("release qualify verifies the plan via integrity-pinned standards CLI and g
   expect(failed.stdout).toContain("::error::push CI failed")
 })
 
+test("the release refuses an archive with both kernel cores", () => {
+  if (!Array.isArray(packJob.steps)) throw new Error("expected pack steps")
+  const steps = packJob.steps.map(record)
+  const guard = steps.find((step) => step.name === "Refuse a runtime with both kernel cores")
+  const scratch = mkdtempSync(join(tmpdir(), "waffle-release-cores-"))
+  const check = (...files: string[]) => {
+    const archive = ".build/runtime-npm/runtime/runtime-1.tgz"
+    const packed = Bun.spawnSync(["tar", "-czf", archive, ...files], { cwd: scratch })
+    expect(packed.exitCode).toBe(0)
+    return Bun.spawnSync(["bash", "-ec", stringField(guard?.run)], {
+      cwd: scratch,
+      env: { ...process.env, RUNNER_TEMP: scratch, VERSION: "1" },
+    }).exitCode
+  }
+  const source = "package/kernel/core-ts/combined/calls.ts"
+  const module = "package/kernel/core/kernel.wasm"
+  try {
+    mkdirSync(join(scratch, ".build/runtime-npm/runtime"), { recursive: true })
+    for (const path of [source, module]) {
+      mkdirSync(join(scratch, dirname(path)), { recursive: true })
+      writeFileSync(join(scratch, path), "")
+    }
+    expect(check(source)).toBe(0)
+    expect(check(module)).toBe(0)
+    expect(check(source, module)).toBe(1)
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+})
+
 test("release pack, publish, and tag use pinned isolated standards actions without legacy glue", () => {
   if (!Array.isArray(packJob.steps)) throw new Error("expected pack steps")
   const packSteps = packJob.steps.map(record)
@@ -1075,6 +1105,7 @@ test("browser selects runners, shared controls and guest fixtures", () => {
     "packages/waffle/tests/gpu-native-browser-runner.ts",
     "packages/waffle/tests/kernel/run.ts",
     "packages/waffle/tests/kernel/runner/suites.ts",
+    ".github/actions/kernel-test-sources/action.yml",
     "packages/waffle/tests/programs/case.ts",
     "packages/waffle/tests/page-runner/browser-controls-runner.ts",
     "packages/waffle/tests/page-runner/browser-controls-suite.ts",
@@ -1169,7 +1200,12 @@ test("the browser jobs run the kernel's tests in every engine and in Bun", () =>
     expect(record(step.env).WASI_SDK_PATH, label).toBe(record(sdk.with).path)
     // The runner's temp directory leaves too little room for the paths of a browser's folders.
     expect(record(step.env).STORAGE_SCRATCH_ROOT, label).toBeUndefined()
-    for (const action of ["wafflify-wasm", "wasi-libc-cache", "playwright-browsers"])
+    for (const action of [
+      "wafflify-wasm",
+      "wasi-libc-cache",
+      "kernel-test-sources",
+      "playwright-browsers",
+    ])
       expect(
         before.some((item) => item.uses === `./.github/actions/${action}`),
         `${label}: ${action}`,
@@ -1186,6 +1222,11 @@ test("the kernel's core is built again when anything has changed that its build 
   expect(inputs).toContain("crates/kernel/core/src/lib.rs")
   expect(inputs.filter((path) => path.includes("/target/"))).toEqual([])
   expect(inputs.filter((path) => !selected("kernel_core", path))).toEqual([])
+  for (const filter of consumerFilters)
+    expect(
+      inputs.filter((path) => !selected(filter, path)),
+      filter,
+    ).toEqual([])
 })
 
 test("each part of each of the kernel's suites runs in one browser job, also of a suite that nobody has timed", () => {
@@ -1207,6 +1248,8 @@ test("each part of each of the kernel's suites runs in one browser job, also of 
   const everywhere = partsOf("change chromium,firefox,webkit,bun new")
   expect(commands.flatMap(partsOf).toSorted()).toEqual(everywhere.toSorted())
   expect(new Set(everywhere).size).toBe(everywhere.length)
+  const late = everywhere.filter((part) => part.startsWith("late "))
+  expect(late).toEqual(partsOf("late browsers new"))
   // Both halves divide the same suites in the same way, so a new one is in one of them, wherever the others go then.
   const loads = Object.keys(SECONDS_IN_CI)
   const halves = divided(loads.concat("a new suite in webkit", "another in bun"), SECONDS_IN_CI, 2)
@@ -1974,7 +2017,7 @@ test("the job for the kernel's core runs the cases of programs in Rust, in Bun a
   expect(before.some((item) => stringField(item.run).includes("scripts/build-kernel.ts"))).toBe(
     true,
   )
-  for (const action of ["wasi-libc-cache", "playwright-browsers"])
+  for (const action of ["wasi-libc-cache", "kernel-test-sources", "playwright-browsers"])
     expect(before.find((item) => item.uses === `./.github/actions/${action}`)?.if, action).toBe(
       isHere,
     )
@@ -2012,6 +2055,7 @@ test("a change of the kernel's core or of what its tests need starts the job tha
         "page/**/*.test",
         "sockets/*.test",
         "preview/*.test",
+        "graphics/*.test",
       ].flatMap(testsOfKernel),
       ["sim/rust/*.sim", "page/**/*.test"].flatMap((files) =>
         Array.from(new Glob(`packages/waffle/tests/${files}.ts`).scanSync(repositoryRoot)),
@@ -2045,6 +2089,7 @@ test("a change of the kernel's core or of what its tests need starts the job tha
     "packages/waffle/tooling/kernel-numbers.ts",
     ".github/actions/playwright-browsers/action.yml",
     ".github/actions/wasi-libc-cache/action.yml",
+    ".github/actions/kernel-test-sources/action.yml",
     "packages/waffle/scripts/build-wasi-libc.sh",
     "packages/waffle/scripts/wasi-libc.json",
     "packages/waffle/tests/kernel/guests/threads/threads.c",
@@ -2055,9 +2100,12 @@ test("a change of the kernel's core or of what its tests need starts the job tha
   for (const path of inputs) expect(existsSync(join(repositoryRoot, path)), path).toBe(true)
   expect(inputs.filter((path) => !selected("kernel_core", path))).toEqual([])
   expect(selected("kernel_core", "docs/concepts.md")).toBe(false)
-  // No program and no package has anything of these crates yet.
-  const others = Object.keys(filters).filter((name) => name !== "kernel_core")
-  expect(others.filter((name) => selected(name, "crates/kernel/core/src/lib.rs"))).toEqual([])
+  // The Core job always runs the package tests and checks the archive.
+  expect(selected("browser", "crates/kernel/core/src/lib.rs")).toBe(true)
+  expect(record(coreSteps.find((step) => step.name === packageTestsStepName)).if).toBeUndefined()
+  expect(
+    record(coreSteps.find((step) => step.name === "Smoke test the packed archive")).if,
+  ).toBeUndefined()
 })
 
 test("a change in any crate starts a job", () => {
@@ -2404,6 +2452,7 @@ test("a docs-only change skips the relay binary, program-smoke, browser and rela
     if (typeof expr !== "string") throw new Error(`unexpected artifacts condition: ${typeof expr}`)
     const text = expr.trim()
     const vars: Record<string, boolean> = {
+      "steps.select.outputs.browser == 'true' || steps.select.outputs.kernel_core == 'true'": false,
       "steps.select.outputs.relay == 'true'": state.relay,
       "steps.binary-cache.outputs.cache-hit != 'true'": !state.binaryHit,
       "steps.wafflify-artifact.outputs.cache-hit != 'true'": !state.wasmHit,
