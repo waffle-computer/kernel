@@ -50,20 +50,24 @@ fn next_position(
     offset: i64,
     whence: i32,
 ) -> Result<Option<(&'static Handle, f64)>, Refusal> {
-    Behind::of(file.kind().get()).stored_or(Errno::ESPIPE)?;
-    if file.kind().is(FileKind::Device) {
+    let whence = Whence::from_number(whence).ok_or(Errno::EINVAL)?;
+    let kind = file.kind().get();
+    if matches!(
+        kind,
+        Some(FileKind::Device | FileKind::Epoll | FileKind::Event | FileKind::Timer)
+    ) {
         return Ok(None);
     }
+    Behind::of(kind).stored_or(Errno::ESPIPE)?;
     let handle = file.handle().get().ok_or(Refusal::NotHere)?.row();
-    let from = match Whence::from_number(whence) {
-        Some(Whence::Set) => 0.0,
-        Some(Whence::Cur) => handle.position().get(),
-        Some(Whence::End) => match node_behind(file)? {
+    let from = match whence {
+        Whence::Set => 0.0,
+        Whence::Cur => handle.position().get(),
+        Whence::End => match node_behind(file)? {
             Node::Stored(inode) => inode.row().size().get(),
             Node::Computed(file) if proc::has_end(file) => 0.0,
             Node::Computed(_) => return Err(Errno::EINVAL.into()),
         },
-        None => return Err(Errno::EINVAL.into()),
     };
     let to = from + offset as f64;
     if (0.0..=LARGEST).contains(&to) {

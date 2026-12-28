@@ -307,6 +307,9 @@ export class Program {
     const NO_FOLLOW = 0
     return this.stat(path, PATH, NO_FOLLOW)
   }
+  fdstat(fd: number): number | undefined {
+    return this.call(WASI, "fd_fdstat_get", fd, STAT)
+  }
   fstat(fd: number): number | undefined {
     return this.call(FS, "fd_filestat_ext", fd, STAT, STAT_BYTES)
   }

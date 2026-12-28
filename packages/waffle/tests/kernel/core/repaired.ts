@@ -36,6 +36,7 @@ import {
   Unfinished,
 } from "../core.ts"
 import { AT_CWD, LONG, stopClock, USERS, WORKER } from "../world.ts"
+import { FIFO, makeFifo } from "./added.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
 import { EventProgram, setOf } from "./eventful-program.ts"
@@ -439,6 +440,15 @@ const cases: Cases = {
     const own = `${Signal.TERM} ${FROM_THREAD} ${task.pid} 0`
     f.equal("room for one", program.takeSignals(fd, SIGNAL_RECORD), own)
     f.equal("the one of the process", program.takeSignals(fd), `${Signal.INT} 0 0 0`)
+    f.isWhole(h)
+  },
+  "opening a FIFO with O_TRUNC does not modify it"(f) {
+    const [h, program] = watching()
+    makeFifo(h.world)
+    const fd = program.inotify(Flag.NONBLOCK)!
+    f.equal("watch the directory", program.observe(fd, "/open", ALL_CHANGES), 1)
+    f.equal("open the FIFO", program.open(FIFO, Rights.BOTH, 0, Open.TRUNC), 0)
+    f.equal("only the open", program.news(fd), "1:20 fifo")
     f.isWhole(h)
   },
   "a watch may name no change at all, but no bit that nobody knows"(f) {

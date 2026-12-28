@@ -173,7 +173,7 @@ pub fn take_out(
     let row = pipe.row();
     let mut count = there.min(bytes);
     if count > STAGE_BYTES {
-        if step.is_in_place() && may_be_shown(caller) {
+        if step.is_in_place() && may_be_shown(me.quiet(), caller) {
             return show(me, pipe, count);
         }
         count = STAGE_BYTES;
@@ -208,8 +208,8 @@ fn overtake(me: Locked, row: &Pipe) {
 /// When somebody else empties the pipe while the caller copies, its room may go to others, and the copy has bytes of those. The caller
 /// throws them away. So it is shown only to one that nobody watches meanwhile: the page, or a program that is alone in its memory.
 #[inline(always)]
-fn may_be_shown(caller: Caller) -> bool {
-    caller.worker == Owner::PAGE || has_memory_alone(caller)
+fn may_be_shown(quiet: Quiet, caller: Caller) -> bool {
+    caller.worker == Owner::PAGE || has_memory_alone(quiet, caller)
 }
 /// Puts onto the stage where the next `count` bytes of a pipe are, as `layout::shown` says, and answers `count`. They stay in the
 /// pipe until `finish_read`, so the caller copies them without the lock. Nobody writes there before that, because a writer only

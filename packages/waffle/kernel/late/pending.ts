@@ -89,7 +89,7 @@ export class Pending {
     inRust?: QuestionsInRust | undefined,
   ) {
     const { questions } = files
-    this.waiting = new Waiting(kernel, inRust ? inRust.beside(questions) : questions)
+    this.waiting = new Waiting(kernel, questions, inRust)
   }
 
   /** A process waits for something. All that want the same share one download. */

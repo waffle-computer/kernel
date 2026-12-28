@@ -1,5 +1,6 @@
 /** What the runner hands to the process that has one browser, and what it hears back. */
 import { LOCK_MISUSED } from "../core.ts"
+import type { Side } from "../speed/sides.ts"
 import type { Engine, Kernel } from "./names.ts"
 
 export interface Plan {
@@ -17,6 +18,8 @@ export interface Plan {
   readonly knownLimitMs?: number | undefined
   /** The run's folder, with everything that was built. */
   readonly folder: string
+  /** The builds for this suite, prepared before any browser starts. */
+  readonly sides: readonly Side[]
   readonly rows: string
   readonly log: string
   /** What the browser's own processes write, which tells why one of them has ended itself. */
