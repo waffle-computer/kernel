@@ -5,7 +5,7 @@ import { Outdated } from "../../../store/disk/damage.ts"
 import { APART } from "../../../store/disk/flushes.ts"
 import { leadsToSame, R, readRoots } from "../../../store/disk/root.ts"
 import { liveDay, LoopFile, SIZES, synced } from "../disk-day.ts"
-import { SECTOR } from "../memory-file.ts"
+import { HesitatingFile, Write } from "../hesitating-file.ts"
 import { mounted } from "../mounted.ts"
 import { put, valueOf } from "../one-value.ts"
 import type { Programs } from "../programs.ts"
@@ -18,32 +18,6 @@ await chooseForFile(afterAll)
  */
 const LOOKS = 3
 const [BEFORE, LATER] = [1, 2]
-
-/** Both throw. */
-const Write = { REFUSED: "is refused", LATE: "arrives all the same" } as const
-type Write = (typeof Write)[keyof typeof Write]
-
-/** The device gives one record only from some look on. */
-class Hesitating extends LoopFile {
-  place = -1
-  givenAt = Infinity
-  looks = 0
-  /** What becomes of the next writes to that place. */
-  writes: Write[] = []
-  override read(into: Uint8Array, options: { at: number }): number {
-    const isIt = options.at === this.place * PAGE && into.length < SECTOR
-    if (isIt && ++this.looks < this.givenAt)
-      throw new DOMException("the device fails", "UnknownError")
-    return super.read(into, options)
-  }
-  override write(from: Uint8Array, options: { at: number }): number {
-    const fate = options.at === this.place * PAGE ? this.writes.shift() : undefined
-    if (fate === Write.REFUSED) throw new DOMException("the device fails", "UnknownError")
-    const written = super.write(from, options)
-    if (fate === Write.LATE) throw new DOMException("the device fails", "UnknownError")
-    return written
-  }
-}
 
 function save(store: Programs, path: string, value: number): void {
   expect(put(store, path, value)).toBe(PAGE)
@@ -71,7 +45,7 @@ const generationsIn = (file: LoopFile): number[] =>
   readRoots(new LoopFile(file)).map((root) => root[R.GENERATION]!)
 /** A start that never gets this record. After it the device gives it from look `givenAt` on. */
 function startWithout(which: Which, isApart: boolean, givenAt: number) {
-  const file = new Hesitating(volumeWith(isApart))
+  const file = new HesitatingFile(volumeWith(isApart))
   const generations = generationsIn(file)
   file.place = generations[which]! & 1
   const mount = mounted(file, SIZES)
@@ -128,7 +102,7 @@ for (const [name, isApart] of TREES) {
     },
   )
   test(`nor does it go over one that the same start got after it had gone by the other one, ${name}`, () => {
-    const file = new Hesitating(volumeWith(isApart))
+    const file = new HesitatingFile(volumeWith(isApart))
     const generations = generationsIn(file)
     Object.assign(file, { place: generations[Which.NEWEST]! & 1, givenAt: 2 })
     const { store, disk } = mounted(file, SIZES)
@@ -140,7 +114,7 @@ for (const [name, isApart] of TREES) {
 }
 
 test("a page hears that its volume has to be opened anew, and no sync says that something is saved", async () => {
-  const file = new Hesitating(volumeWith(true))
+  const file = new HesitatingFile(volumeWith(true))
   file.place = generationsIn(file)[Which.NEWEST]! & 1
   const answers: number[] = []
   const day = liveDay(file, function* program(it) {
