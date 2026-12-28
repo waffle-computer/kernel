@@ -11,6 +11,7 @@ const ASIDE = diskFile("aside.ts")
 const LOG = diskFile("segment-log.ts")
 const TREES = diskFile("trees.ts")
 const FILES = coreFile("combined", "files.ts")
+const RECOVERY = diskFile("recovery.ts")
 const VOLUME = diskFile("volume.ts")
 const ROOT = diskFile("root.ts")
 /** No volume that is young opens with it, so among the faults for a disk without order it would find nothing new. */
@@ -339,7 +340,7 @@ export const mutants: readonly DiskDefect[] = [
     // The next flush could be one for changes of this mount.
     name: "doubt-told-before-the-first-flush",
     file: DISK,
-    find: "    this.isProven = this.flush()\n",
+    find: "    if (!this.flush()) return false\n    this.isProven = true\n",
     replace: "    this.isProven = isInDoubt || this.flush()\n",
     caughtBy: DiskCheck.REPLIES,
     foundIn: "commit-written-again-stays-unreadable",
@@ -446,9 +447,9 @@ export const mutants: readonly DiskDefect[] = [
   {
     // The page hears that only what is newer than the changes that are missing may be missing.
     name: "newest-gap-tells-a-later-time",
-    file: VOLUME,
-    find: "  const since = found.isHurt ? beforeLast : latest\n",
-    replace: "  const since = latest\n",
+    file: RECOVERY,
+    find: "    const since = found.isHurt ? beforeLast : latest\n",
+    replace: "    const since = latest\n",
     caughtBy: DiskCheck.OPENS,
     foundIn: "log-arrives-alone-after-a-doubt-in-a-volume-with-a-loss",
     alsoIn: ["own-commit-stays-unreadable"],
@@ -1049,9 +1050,9 @@ export const orderMutants: readonly SuiteMutant[] = [
   {
     // A rescue could then take two files for one.
     name: "file-numbers-come-back-after-a-gap",
-    file: VOLUME,
-    find: "  if (found.hasGap)\n    index.skipTo(",
-    replace: "  if (found.hasGap && false)\n    index.skipTo(",
+    file: RECOVERY,
+    find: "nextFile: beyond(start.nextFile, loss.later.groups)",
+    replace: "nextFile: start.nextFile",
     caughtBy: OrderCheck.GIVES,
   },
 ]

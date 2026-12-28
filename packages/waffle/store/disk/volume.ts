@@ -44,20 +44,12 @@ import { Held } from "./held.ts"
 import type { MakeHelpers } from "./helpers.ts"
 import { contentsLeft, Index, readInode, type Run } from "./index.ts"
 import { Item } from "./items.ts"
-import { Kept, type Loss, lossIn, lostAll, writeLoss } from "./loss.ts"
+import { Kept, lossIn, lostAll, writeLoss } from "./loss.ts"
 import { TreeNode } from "./node.ts"
 import { nodeReader } from "./node-reader.ts"
+import { Clear, recoveryOf } from "./recovery.ts"
 import { findRoots, firstRoot, hasRemains, leadsToSame, R, Root, type Roots } from "./root.ts"
-import {
-  type Group,
-  hasNewLog,
-  type LogId,
-  type LogPlace,
-  NUMBERS_LEFT_OUT,
-  type Reader,
-  SegmentLog,
-  type Told,
-} from "./segment-log.ts"
+import { hasNewLog, type LogId, type LogPlace, SegmentLog, type Told } from "./segment-log.ts"
 import { Misfit, SEGMENT_BLOCKS, Space, writeAll } from "./space.ts"
 import { type MapPlace, readMap } from "./space-map.ts"
 import { Tree } from "./tree.ts"
@@ -207,8 +199,6 @@ export async function readWithRetries<T>(
 }
 
 interface Found extends Omit<Volume, "latest" | "leftovers" | "nameless">, Begun {
-  /** Only contents of the last commit are missing, as far as the log tells. */
-  readonly isOnlyHurt?: boolean
   /** As `Index.latest` was before the start changed anything. */
   readonly latest: Int32Array
 }
@@ -264,7 +254,7 @@ function create(file: DiskFile, space = new Space(file)): Found {
     beforeLast: new Int32Array(TIME_WORDS),
     highest: 0,
     hasGap: false,
-    clearAfterClaim: false,
+    clear: Clear.ON_REPEAT,
     kept,
     held: new Held(space),
     repeat: (...how) => repeat(file, root, log, ...how),
@@ -508,40 +498,30 @@ function mountFrom(
   )
   held.takenByLog(found.segments)
   const latest = index.latest.slice()
-  const doubtSince = hasUnread ? beforeLast : latest
-  const unreadRoot = roots?.unread !== undefined
-  const doubt = unreadRoot || found.unsure.length > 0 ? doubtSince : undefined
   const log = new SegmentLog(space, id, place, found)
   const known = lossIn(file, id, newest)
-  // No checksum says that all of `part` is right. So it only proves that one commit is missing.
-  const { group } = found.here
-  const highest = Math.max(saved, found.later.seen, part > group ? group + 1 : group, told.seen)
-  const since = found.isHurt ? beforeLast : latest
-  const loss = lossOf(found, highest, since, known)
-  // An earlier mount may have seen more files. Even the new /tmp needs a fresh number.
-  if (found.hasGap)
-    index.skipTo(numberAfterGap(index, found.later.groups.concat(loss?.later.groups ?? [])))
-  else if (found.leftOut || doubt)
-    index.skipTo(numberAfterGap(index, found.leftOut ? [found.leftOut] : []))
+  const plan = recoveryOf({
+    found,
+    saved,
+    part,
+    seen: told.seen,
+    known,
+    unreadRoot: roots?.unread !== undefined,
+    hasUnread,
+    latest,
+    beforeLast,
+    nextFile: index.nextFile,
+  })
+  const { loss } = plan
+  const retained = found.here.group
+  index.skipTo(plan.nextFile)
   if (loss) held.takenByLog(loss.later.segments)
   const kept = new Kept(space, loss?.later, log.segments)
   held.fit()
   space.fit(held.blocks.concat(kept.own))
-  const { hasGap } = found
   const root = new Root(file, words, newest, older)
-  // A skipped group, even a single valid chunk of it, can be the only proof that its predecessor was saved.
-  // With a gap the old log stays intact and the next commit goes elsewhere.
-  const provesSave = found.leftOut !== undefined || found.later.seen > group
-  if (!hasGap && provesSave) root.mustConfirm(group)
-  // Even an idle mount repeats the last commit. Check the unread record before clearing the log.
-  const clearAfterClaim = !hasGap && (provesSave || unreadRoot)
+  root.mustConfirm(plan.confirm)
   writeLoss(root.words, loss)
-  // With a gap, something after the last commit proves that a flush has returned for it.
-  const again: Volume["repeat"] = (...how) => {
-    if (log.group !== found.here.group || !hasGap) return repeat(file, root, log, ...how)
-    root.repeat()
-    return true
-  }
   return {
     space,
     log,
@@ -551,16 +531,10 @@ function mountFrom(
     root,
     mapBlocks,
     isNew: false,
-    loss,
-    doubt,
-    beforeLast,
-    highest,
-    hasGap,
-    clearAfterClaim,
-    isOnlyHurt: found.isHurt && !found.isCut,
+    ...plan,
     kept,
     held,
-    repeat: again,
+    repeat: (...how) => repeat(file, root, log, ...how, retained),
   }
 }
 
@@ -576,37 +550,23 @@ function follow(group: Int32Array, index: Index, space: Space, held: Held): void
   held.add(freed)
 }
 
-/**
- * Files that were made in the commits after a gap, or in the missing ones, have numbers that nothing here knows of. A new
- * file must not get one of them, or a rescue could give one file the contents of another.
- */
-function numberAfterGap(index: Index, groups: readonly Group[]): number {
-  const later = new Index(Tree.inMemory())
-  for (const { words } of groups) later.apply(words, { placed: () => {}, freed: () => {} })
-  return Math.max(index.nextFile, later.nextFile) + NUMBERS_LEFT_OUT
-}
-
-/** What to tell the page: of this gap or, when nothing after it can be read, of one that nobody has seen yet. */
-function lossOf(
-  { hasGap, later, here }: Reader,
-  seen: number,
-  since: Int32Array,
-  known: Loss | undefined,
-): Loss | undefined {
-  if (!hasGap || (known && later.groups.length === 0)) return known
-  return { place: here, seen, since, later }
-}
-
 function repeat(
   file: DiskFile,
   root: Root,
   log: SegmentLog,
   unlogged: readonly Int32Array[],
   isLastSaved: boolean,
-  deferClear: boolean,
+  clear: Clear,
+  retained?: number,
 ): boolean {
+  if (root.isBlank) {
+    root.write(0)
+    return true
+  }
   root.repeat()
-  if (!deferClear) log.clearNext()
+  // A gap protects the old log, not a new one begun after it.
+  if (clear === Clear.NEVER && log.group === retained) return true
+  if (clear !== Clear.AFTER_CLAIM) log.clearNext()
   const last = log.repeat()
   // Each on its own: what the last group has in use is untouched, even when records that are not in the log yet give it up.
   const hasUnlogged = writeAgain(file, contentsLeft(unlogged))

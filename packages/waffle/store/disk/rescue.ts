@@ -20,6 +20,7 @@ import { firstPageOf, Index } from "./index.ts"
 import { eachPlace, Item } from "./items.ts"
 import { N, NODE_WORDS, TreeNode } from "./node.ts"
 import { Kept } from "./loss.ts"
+import { Clear } from "./recovery.ts"
 import { findRoots, R, readRoot, Root } from "./root.ts"
 import { type Group, type LogPlace, SegmentLog } from "./segment-log.ts"
 import { Space } from "./space.ts"
@@ -188,7 +189,7 @@ function show(
     kept: new Kept(space, undefined, []),
     held: new Held(space),
     hasGap: false,
-    clearAfterClaim: false,
+    clear: Clear.ON_REPEAT,
     highest: 0,
     repeat: readOnly,
   })
