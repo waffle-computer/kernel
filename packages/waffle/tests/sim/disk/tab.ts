@@ -109,7 +109,8 @@ function goOnFrom(shown: Shown, session: Session, there = shown.version): void {
   const { past, medium } = session
   session.past = past.fork()
   session.past.goBackTo(version, changed)
-  session.past.lostSince = lostSince
+  // Somebody has seen the loss, and the record that says so can still go in a power cut. Then the older one tells of the loss again.
+  session.past.lostSince = lostSince ?? (medium.isSaved ? undefined : past.lostSince)
   session.past.gapAt = gapAt
   const state = past.stateAt(version)
   if (medium.isSaved) past.stateAt(there).keepNumbers(state)

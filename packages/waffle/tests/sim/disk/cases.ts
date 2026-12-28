@@ -825,6 +825,18 @@ export const cases = {
     }),
   ),
   /**
+   * A commit is missing for certain, and a person sees that. The next tab finds the record that says so, but no flush has covered it,
+   * and the power goes. So the older record tells of the loss again.
+   */
+  "seen-loss-comes-back-without-its-record": scenario(
+    FIREFOX,
+    ...onlyOneConfirms,
+    turn([sync], { ...confirmingStaysUnread, stop: at(IoCall.FLUSH, Aim.RECORD_AGAIN) }),
+    turn([sync, forgetLoss, chmod, sync], { stop: at(IoCall.FLUSH, Aim.LOG) }),
+    turn([sync], { ...powerCut(), ...WRITES_NOTHING }),
+    turn([sync, third, sync]),
+  ),
+  /**
    * A block of the last commit had to be left out, and the disk may never have had it. The power goes in the first save after
    * that, and of its writes only the contents arrive, in a block where the commit before has a saved file.
    */
