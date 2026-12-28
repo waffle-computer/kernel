@@ -69,6 +69,8 @@ const SUBSCRIPTION_BYTES = 48
 const EVENT_BYTES = 32
 const FDSTAT_BYTES = 24
 const REGULAR_FILE = 4
+const STDERR = 2
+const WRITE = "wasi_snapshot_preview1.fd_write"
 const READDIR = "wasi_snapshot_preview1.fd_readdir"
 const FDSTAT = "wasi_snapshot_preview1.fd_fdstat_get"
 const RANDOM_CHUNK = 65536
@@ -202,6 +204,20 @@ export class Caller implements LaneCalls, Cut {
     this.put(0, text.length)
     this.ask(Special.Refuses)
     throw LEAVE
+  }
+  /** A first launch ends with ENOMEM. After exec there is no caller left to report it. */
+  noMemory(name: string): never {
+    const status = this.ask(Special.NoMemory)
+    this.begin()
+    const iov = this.room(IOVEC_BYTES)
+    const out = this.room(LENGTH_BYTES)
+    const text = new TextEncoder().encode(`${name}: Out of memory\n`)
+    const at = this.room(text.length)
+    this.window.set(text, at)
+    this.view.setUint32(iov, at, true)
+    this.view.setUint32(iov + LENGTH_BYTES, text.length, true)
+    this.call(WRITE, STDERR, iov, 1, out)
+    this.end(0, status)
   }
   /** A handler can jump out, and then this call never returns to the program. */
   private run(): number {
@@ -389,7 +405,7 @@ export class Caller implements LaneCalls, Cut {
         random(guest, ptr >>> 0, length >>> 0),
       "wasi_snapshot_preview1.fd_read": (index) => this.reader(index, false),
       "wasi_snapshot_preview1.fd_pread": (index) => this.reader(index, true),
-      "wasi_snapshot_preview1.fd_write":
+      [WRITE]:
         (index) => (fd: number, iovs: number, count: number, out: number) =>
           this.move(false, index, fd, iovs >>> 0, count, out >>> 0),
       "wasi_snapshot_preview1.fd_pwrite":

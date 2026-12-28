@@ -76,6 +76,10 @@ export async function checkRealm(run: TestRun): Promise<void> {
   const policy: { text?: string } = {}
   let page!: KernelPage
   const cases: readonly { readonly name: string; readonly work: Work }[] = [
+    {
+      name: "realm: no memory at startup and a full stack after startup",
+      work: () => failedStarts(page),
+    },
     { name: "realm: no name is new", work: () => newNames(page) },
     {
       name: "realm: an adapter keeps what it puts in place of a closed name",
@@ -137,6 +141,19 @@ async function runScript(
   await page.call("put", "/work/script.js", Array.from(new TextEncoder().encode(script)))
   const ended = await page.sh(`${program} /work/script.js`)
   return { out: ended.out, all: JSON.stringify(ended) }
+}
+/** Refuse just the program's memory, without exhausting the browser's other Workers. */
+async function failedStarts(page: KernelPage): Promise<string | undefined> {
+  const full = `WebAssembly.Memory = class extends WebAssembly.Memory {
+    constructor() { throw new RangeError("could not allocate memory") }
+  }\n`
+  await boot(page, await addressOf(page, full + SAYS))
+  const refused = await page.sh(`${PROGRAM} -e 0`)
+  if (refused.status !== 126 || !refused.err.includes("Out of memory")) return JSON.stringify(refused)
+  await boot(page, await addressOf(page, SAYS))
+  const overflow = await page.sh(`${PROGRAM} -e 'function again() { again() } again()'`)
+  if (overflow.status !== 139) return JSON.stringify(overflow)
+  return undefined
 }
 /** Each script is a program of its own, and all of them have this adapter. */
 async function prints(
