@@ -13,6 +13,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/epoll.h>
+#include <sys/ioctl.h>
+#include <sys/select.h>
 #include <unistd.h>
 
 enum status {
@@ -61,6 +63,25 @@ static int wait_for_input(const char *method) {
     close(ep);
     return ready;
   }
+  if (!strcmp(method, "--select")) {
+    int ready;
+    do {
+      fd_set reads;
+      FD_ZERO(&reads);
+      FD_SET(STDIN_FILENO, &reads);
+      struct timeval now = {0};
+      ready = select(STDIN_FILENO + 1, &reads, NULL, NULL, &now);
+    } while (!ready);
+    return ready;
+  }
+  if (!strcmp(method, "--unread")) {
+    // Zero unread bytes can mean an open pipe or EOF. Use this check only with data.
+    int bytes;
+    do {
+      if (ioctl(STDIN_FILENO, FIONREAD, &bytes)) return -1;
+    } while (!bytes);
+    return bytes;
+  }
   if (!strcmp(method, "--poll")) {
     struct pollfd fd = {.fd = STDIN_FILENO, .events = POLLIN};
     int ready;
@@ -87,6 +108,7 @@ static int read_input(const char *method) {
 
 int main(int argc, char **argv) {
   if (argc == 2 && (!strcmp(argv[1], "--poll") || !strcmp(argv[1], "--epoll") ||
+                    !strcmp(argv[1], "--select") || !strcmp(argv[1], "--unread") ||
                     !strcmp(argv[1], "--nonblock")))
     return read_input(argv[1]);
   if (argc == 2 && (!strcmp(argv[1], "--stdout") || !strcmp(argv[1], "--stderr"))) {

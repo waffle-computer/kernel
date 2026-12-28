@@ -153,11 +153,9 @@ fn readiness_of(
         Behind::Store => reads.and(writes),
         Behind::Pipe(End::Read) => {
             let pipe = row.pipe().get();
-            if want.reads() {
-                pipes::ask_for_input(locked, pipe);
-            }
+            let has_bytes = want.reads() && pipes::readable(locked, pipe) != 0;
             let is_over = Ready::HANGUP.only_if(pipes::is_over(pipe));
-            reads.only_if(pipes::has_bytes(pipe)).and(is_over)
+            reads.only_if(has_bytes).and(is_over)
         }
         Behind::Pipe(End::Write) => {
             let pipe = row.pipe().get();

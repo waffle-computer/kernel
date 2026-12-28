@@ -3104,8 +3104,8 @@ export class Kernel {
     const pipe = this.fileWord(file, F.Target)
     const row = PIPE_BASE + pipe * I.WORDS
     if (kind === FileKind.PipeRead) {
-      if (read) this.askForInput(row)
-      return (this.held(pipe) > 0 ? read : 0) | (words[row + I.Writers] === 0 ? Ready.Hup : 0)
+      const available = read && this.readable(pipe) > 0
+      return (available ? read : 0) | (words[row + I.Writers] === 0 ? Ready.Hup : 0)
     }
     return (this.hasRoom(pipe) ? write : 0) | (words[row + I.Readers] === 0 ? Ready.Err : 0)
   }
@@ -3206,6 +3206,13 @@ export class Kernel {
     return fd
   }
 
+  /** A reader asks how many bytes it can take now, under the lock. */
+  readable(pipe: number): number {
+    const row = PIPE_BASE + pipe * I.WORDS
+    const bytes = this.held(pipe)
+    if (!bytes && this.words[row + I.Writers] !== 0) this.askForInput(row)
+    return bytes
+  }
   /** A nonblocking read or poll can ask for input without joining a wait list. */
   private askForInput(row: number): void {
     const source = this.words[row + I.Source]!

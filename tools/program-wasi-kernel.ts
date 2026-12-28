@@ -59,6 +59,7 @@ const WOULD_BLOCK = "EAGAIN"
 const RETRY_MS = 1
 const IDLE = 0
 const SEARCHABLE = 0o555
+const SHARED_MODE = 0o1777
 const IO_ERROR = 1
 
 interface KernelCommand {
@@ -155,12 +156,13 @@ async function execute(command: KernelCommand): Promise<number> {
 
   const cwd = command.cwd ?? guestPathOf(process.cwd(), mounted) ?? ROOT
   const { createRuntime } = await import("@waffle-os/runtime")
-  // Leave out the usual writable volumes at /run and /dev/shm.
+  // Keep shared memory for named semaphores, but no writable /run for generated files.
   const runtime = createRuntime({
     mounts: [
       { at: ROOT, type: "tmpfs" },
       { at: "/proc", type: "procfs" },
       { at: "/dev", type: "devfs" },
+      { at: "/dev/shm", type: "tmpfs", rootMode: SHARED_MODE, createMountPoint: true },
     ],
   })
   try {

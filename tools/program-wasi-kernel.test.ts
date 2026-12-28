@@ -30,7 +30,7 @@ const recipe = {
 /** The runner consumers run: the prepared bundle, which loads the package's own entries. */
 const runner = resolve(repoRoot, "packages/waffle/tooling/program/wasi-command.mjs")
 const toolchain = resolve(repoRoot, "packages/waffle/cmake/waffle-toolchain.cmake")
-const generatorSource = resolve(import.meta.dirname, "fixtures/threaded-generator.c")
+const generatorSource = resolve(recipe.waffle, "tests/kernel/page/api/streams/threaded-generator.c")
 /** The runner runs under either JavaScript host. */
 const hosts = [
   { name: "Node", command: ["node", "--disable-warning=ExperimentalWarning", runner] },
@@ -42,6 +42,7 @@ const INPUT = "make dna\n"
 const GENERATED = 'static const char generated[] = "MAKE DNA\\n";\n'
 const GeneratorStatus = {
   Ok: 0,
+  IoError: 1,
   Input: 3,
   Output: 5,
   Decoy: 23,
@@ -178,7 +179,13 @@ for (const host of hosts) {
     assert.equal(unreadable.status, GeneratorStatus.Ok, unreadable.stderr)
   })
 
-  for (const method of ["--epoll", "--poll", "--nonblock"]) {
+  test(`${host.name}: FIONREAD sees input before the first read`, () => {
+    const data = run(host, grant.concat("--", generator, "--unread"), scratch, "hello")
+    assert.equal(data.status, GeneratorStatus.Ok, data.stderr)
+    assert.equal(data.stdout, "h")
+  })
+
+  for (const method of ["--epoll", "--poll", "--select", "--nonblock"]) {
     test(`${host.name}: ${method} sees the first byte and an empty input`, () => {
       const args = grant.concat("--", generator, method)
       const data = run(host, args, scratch, "hello")
@@ -192,12 +199,12 @@ for (const host of hosts) {
 
   test(`${host.name}: unreadable stdin fails the read after startup`, () => {
     const failed = shell(host, '"$@" - bad.c 0>/dev/null')
-    assert.equal(failed.status, 1, failed.stderr)
+    assert.equal(failed.status, GeneratorStatus.IoError, failed.stderr)
     assert.match(failed.stderr, /cannot read input: .*EBADF/)
   })
 
   test(`${host.name}: a generated file must land in the granted directory`, () => {
-    for (const directory of ["/tmp", "/home/user", "/work", "/project", "/run", "/dev/shm"]) {
+    for (const directory of ["/tmp", "/home/user", "/work", "/project", "/run"]) {
       const result = run(host, grant.concat("--", generator, "src/input.txt", directory + "/out.c"))
       assert.equal(result.status, GeneratorStatus.Output, result.stderr)
       assert.match(result.stderr, /out\.c/)
@@ -211,9 +218,17 @@ for (const host of hosts) {
     }
   })
 
+  test(`${host.name}: shared memory is writable for the lifetime of one command`, () => {
+    const temporary = "/dev/shm/temporary.c"
+    const created = run(host, grant.concat("--", generator, "src/input.txt", temporary))
+    assert.equal(created.status, GeneratorStatus.Ok, created.stderr)
+    const next = run(host, grant.concat("--", generator, temporary, "gone.c"))
+    assert.equal(next.status, GeneratorStatus.Input, next.stderr)
+  })
+
   test(`${host.name}: a full output device fails the write after startup`, () => {
     const failed = shell(host, '"$@" --stdout >/dev/full')
-    assert.equal(failed.status, 1, failed.stderr)
+    assert.equal(failed.status, GeneratorStatus.IoError, failed.stderr)
     assert.match(failed.stderr, /cannot write output: .*ENOSPC/)
   })
 
