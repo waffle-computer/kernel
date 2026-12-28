@@ -298,6 +298,7 @@ for (const [way, remove] of Object.entries(WAYS)) {
   })
   for (const { what, says, brings, take } of TAKERS)
     test(`${way} takes only one tree away when ${what} gets its name`, async () => {
+      const answers: readonly unknown[] = [{ answer: true }, says]
       const heard = new Set<unknown>()
       let at = 0
       // The other one comes before the first step, before the second one and so on, until the removal has no more.
@@ -316,7 +317,7 @@ for (const [way, remove] of Object.entries(WAYS)) {
         heard.add(answer)
         if (steps <= at) break
         const isThere = (path: string): boolean => typeof system.stat(path) === "object"
-        expect([{ answer: true }, says]).toContainEqual(answer)
+        expect(answers).toContainEqual(answer)
         // One that comes before the first look is the one to remove. After that it stays, also when the caller hears an error.
         const mayGo = answer !== says && isThere(`${THERE}/folder/tree/file`)
         expect([at, answer, mayGo || isThere(brings)]).toEqual([at, answer, true])
