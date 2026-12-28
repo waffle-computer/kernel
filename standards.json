@@ -317,7 +317,7 @@
           "tests/kernel/runner/{part,fork-copies,shell-package,check-names}.ts",
           // Started by hand, when a recipe needs a new list of functions.
           "tests/kernel/runner/fork-functions.ts",
-          "tests/kernel/hosts/{bundled,core-from-in-rust,core-page,new-page,page-core-in-rust,system,without-bun}.ts",
+          "tests/kernel/hosts/{bundled,core-from-in-rust,core-page,new-page,page-core-in-rust,system,system-in-host,without-bun}.ts",
           "tests/kernel/adapters/{nothing,scripts}.ts",
           "tests/kernel/page/api/windows/display-worker.ts",
           // An app that a suite installs and builds outside of the repository.

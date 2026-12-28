@@ -88,7 +88,7 @@ export const diskFaults: readonly DiskDefect[] = [
     caughtBy: RustCheck.MAKES,
     foundIn: "file-without-a-name-is-closed",
     file: Crate.FILES,
-    find: "            replace(outside, me.worker, me.process, fd, NOTHING, false)?;\n",
+    find: "            close_apart(outside, me.worker, me.process, fd)?;\n",
     replace: "            return Err(Refusal::NotHere);\n",
   },
   {
