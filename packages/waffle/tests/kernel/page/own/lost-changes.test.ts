@@ -5,6 +5,7 @@ import { type PageView, Parking, Sight } from "../../../../kernel/page/api/life/
 import { ChangesLost } from "../../../../kernel/page/disk-errors.ts"
 import type { NoteStorage } from "../../../../kernel/page/own/lost-changes.ts"
 import { Flag } from "../../../../store/disk/head-values.ts"
+import { nsAt } from "../../../../store/time.ts"
 import { FileState, Head } from "../../core.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { until } from "../api/tabs/played-site.ts"
@@ -592,6 +593,22 @@ test("a page that has saved nothing itself knows since when its changes are miss
   await page.close()
   expect(await heard(await site.open())).toEqual([loss()])
 })
+test("what a page without its file has changed is told, also when another page has changed the volume at the same time, once the clock was set back", async () => {
+  const { site, page } = await changed()
+  page.giveAway()
+  page.changes.leaveNote()
+  const [[, note]] = Array.from(site.storage.entries) as [[string, string]]
+  setSystemTime(SAVED_AT)
+  const other = await site.begin()
+  setSystemTime(CHANGED_AT)
+  other.change("/other")
+  other.save()
+  expect(JSON.parse(note).last).toBe(String(nsAt(other.w, Head.LATEST_SAVED)))
+  await other.end()
+  await page.end()
+  setSystemTime(CLOSED_AT)
+  expect(await heard(await site.open())).toEqual([loss()])
+})
 /** The last change of all, which no start keeps. */
 const LATER: Readonly<Record<string, (page: Page) => void>> = {
   "in /tmp": (page) => page.create("/tmp/later"),
@@ -677,11 +694,16 @@ test.each(ENDS)(
     expect(await heard(await site.open())).toEqual([loss()])
   },
 )
-test.each(ENDS)(
-  "that is told also when somebody else has saved more since the disk ended (%p)",
-  async (why) => {
+test.each([
+  ...ENDS.map((why) => [why, "has ended"] as const),
+  [FileState.CHANGED, "has only said why it ends"] as const,
+  [FileState.BROKEN, "has only said why it ends"] as const,
+])(
+  "that is told also when somebody else has saved more (%p). The disk Worker %s when the page looks",
+  async (why, how) => {
     const { site, page } = await changed()
-    page.endDisk(why)
+    if (how === "has ended") page.endDisk(why)
+    else page.beginDiskEnd(why)
     const other = await site.begin()
     other.change("/start")
     other.save()

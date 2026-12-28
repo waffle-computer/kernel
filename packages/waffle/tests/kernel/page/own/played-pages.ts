@@ -223,12 +223,15 @@ export class Page {
     takeBack(this.w)
     setFileState(this.w, FileState.OPEN)
   }
-  /** Its disk Worker ends, as `runDisk` does it. It says why, unless it is an error that it did not expect. */
-  endDisk(why: FileState = FileState.OPEN): void {
-    const { w, at } = this.files
+  /** Its disk Worker is about to end, as `runDisk` does it. It says why, unless it is an error that it did not expect. */
+  beginDiskEnd(why: FileState): void {
+    const { w } = this.files
     if (!isAllKept(this.files)) Atomics.store(w, Head.COMMITTING, Flag.UP)
     if (why !== FileState.OPEN) setFileState(w, why)
-    loseDisk(w, at, STORE_OWNER)
+  }
+  endDisk(why: FileState = FileState.OPEN): void {
+    this.beginDiskEnd(why)
+    loseDisk(this.w, this.files.at, STORE_OWNER)
   }
   /** Its app hears that the volume is lost. */
   tellApp(): void {

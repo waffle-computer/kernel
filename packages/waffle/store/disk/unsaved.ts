@@ -48,8 +48,8 @@ export interface LastChange {
   /** The time of the latest change that the disk is known to have. */
   readonly saved: bigint
   /**
-   * The time that the volume would have if a save took everything now. `emptied` counts too, and so does a file that is open without a
-   * name. Whoever else writes to the volume gives it another one.
+   * The time that the volume would have if a save took everything now that isn't `saved`. `emptied` counts too, and so does a file that is
+   * open without a name. Whoever else writes to the volume gives it another one.
    */
   readonly onceSaved: bigint
   /** A commit has it, but a flush has failed for good. Whoever opens the volume next sees whether the disk has that commit. */
@@ -79,12 +79,11 @@ export function lastChange(store: StoreWords, emptied: string): LastChange {
     time = changed
     isDirty = Atomics.load(w, inode + InodeField.DIRTY) !== NOT_LISTED
   }
-  // Asked last, so that a save which ends meanwhile counts.
-  const saved = settledNsAt(w, Head.LATEST_SAVED)
   return {
     time,
-    saved,
-    onceSaved: onceSaved > saved ? onceSaved : saved,
+    // Asked last, so that a save which ends meanwhile counts.
+    saved: settledNsAt(w, Head.LATEST_SAVED),
+    onceSaved,
     mayBeThere: !isDirty && isCommitInDoubt(w),
   }
 }

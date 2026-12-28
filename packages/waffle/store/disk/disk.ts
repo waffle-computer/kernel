@@ -856,7 +856,7 @@ export class SharedDisk {
     if (isInDoubt && this.flushes > 0) throw new NotWritten(Errno.IO, "a block cannot be read")
     this.isProven = this.flush()
     // The file may have ended in the flush of the last commit, and no other commit has to come after it.
-    if (this.isProven && !isInDoubt && this.unlogged.length === 0) this.tellSaved()
+    if (this.isProven && this.unlogged.length === 0) this.tellSaved()
     if (!this.isProven || !isInDoubt) return this.isProven
     this.root.mustConfirm(this.log.group)
     this.tellDoubt()
