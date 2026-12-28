@@ -77,7 +77,7 @@ pub extern "C" fn fdstat(caller: u32, fd: i32) -> Answer {
         .into();
     }
     // Another thread may close it, and then somebody else gets the rows that this reads.
-    if me.has_threads() {
+    if !me.is_alone() {
         return lock::with(&mut outside, me.worker, |_| fdstat_of(me, fd)).into();
     }
     fdstat_of(me, fd).into()

@@ -15,8 +15,10 @@ import { packedProblem } from "../../../../kernel/worker/packed.ts"
 import { isWasm } from "../../../../kernel/worker/program-file.ts"
 import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
 import {
+  Durable,
   Errno,
   exited,
+  formatFiles,
   hasBegun,
   Kernel,
   type KernelLayout,
@@ -26,7 +28,6 @@ import {
   P,
   PAGE_OWNER,
   ProgramFiles,
-  SharedStore,
   signaled,
   Task,
   Unfinished,
@@ -334,7 +335,7 @@ export function makeRuntime(
 ): Made {
   const at = kernelLayout(SIZES)
   const { memory, core: modules } = memoryFor(at)
-  SharedStore.format(memory, at, false)
+  formatFiles(memory, at, Durable.NO)
   const kernel = new Kernel(memory, at, PAGE_OWNER)
   const { runtime, life, lastCalls, supplies, resolve, reject } = startLater(options, SEEN)
   const core = pageCore(kernel, modules)

@@ -300,7 +300,9 @@ const cases: Cases = {
       files.push(file)
       return bytesOf(file)
     }
-    const { tables, workers } = await loadModules(modulesFrom(asked), at, AREAS)
+    // Without the area of the disk Worker, which comes behind.
+    const areas = { workers: AREAS.workers }
+    const { tables, workers } = await loadModules(modulesFrom(asked), at, areas)
     f.equal("files for a start", files.join(), CORE_FILE)
     const spare = tables.buffer.byteLength - laneRoomOf(at, workers)
     f.isTrue(`${spare} bytes are for lanes`, spare >= WINDOW_BYTES)

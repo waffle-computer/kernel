@@ -129,6 +129,7 @@ export {
   RoomKind,
 } from "./core-ts/files/src/shared/disk-state.ts"
 export {
+  DIRECT_PAGES,
   DentryField,
   DentryFlag,
   DiskHold,
@@ -197,7 +198,8 @@ export {
   newStat,
 } from "./core-ts/files/src/store.ts"
 export type { Around, Beside, CoreModules, RustCore } from "./core/core.ts"
-export { coreFrom, LaneCore } from "./core/core-from.ts"
+export { coreFrom, diskFrom, type DiskParts, LaneCore } from "./core/core-from.ts"
+export { formatFiles, putRoot, ROOT_MODE } from "./core/new-files.ts"
 export { type BytesOf, type CoreSource, wordsOf } from "./core/source.ts"
 export type { ProcessInRust } from "./core/process-in-rust.ts"
 export type { PageInRust } from "./core/page-in-rust.ts"

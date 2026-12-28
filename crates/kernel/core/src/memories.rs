@@ -7,7 +7,7 @@ use abi::{Answer, Refusal};
 use ground::Cut;
 use ground::free::Fresh;
 use ground::ids::{MemoryId, Slot, WorkerId};
-use ground::lock::{self, Locked};
+use ground::lock::{self, Locked, Quiet};
 use ground::tables::global;
 use ground::tables::processes::Process;
 use ground::word::{OrZero, Word};
@@ -109,8 +109,9 @@ pub fn memory_of(thread: &Process) -> &'static Word<OrZero<MemoryId>> {
 /// - A thread whose Worker was told to stop doesn't count any more, but may still run in the memory until that Worker has stopped for
 ///   good.
 #[inline(always)]
-pub fn has_memory_alone(me: Caller) -> bool {
-    me.is_alone() && !is_open_to_others(me.process)
+pub fn has_memory_alone(_: Quiet, me: Caller) -> bool {
+    // The lock makes the live count reliable here. Once the last sibling leaves, a long read can copy directly again.
+    !me.has_threads() && me.thread.home().is(me.slot) && !is_open_to_others(me.process)
 }
 /// The same for others than its own threads that count.
 #[inline(never)]

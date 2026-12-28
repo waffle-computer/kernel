@@ -2,7 +2,14 @@
 import { afterAll, expect, test } from "bun:test"
 import { ALL_ROOM, giveMemory, needs } from "../given-memory.ts"
 import { newTables } from "../../../kernel/core/tables.ts"
-import { type Kernel, type KernelLayout, kernelLayout, LANES, SharedStore } from "../core.ts"
+import {
+  Durable,
+  formatFiles,
+  type Kernel,
+  type KernelLayout,
+  kernelLayout,
+  LANES,
+} from "../core.ts"
 import { Core } from "../core/builds.ts"
 import { memories } from "../core/version.ts"
 import { chooseForFile } from "../scene.ts"
@@ -25,7 +32,7 @@ function tablesForAll(at: KernelLayout): SharedArrayBuffer {
 test.each([0, 1, 31, 32, 63])("Worker %i takes a memory that another one has made", (worker) => {
   const at = kernelLayout({ pages: 256, processes: 64 })
   const memory = tablesForAll(at)
-  SharedStore.format(memory, at, false)
+  formatFiles(memory, at, Durable.NO)
   const kernelOf = (number: number): Kernel => newWorker(memory, at, number, []).kernel
   const maker = kernelOf(MAKER)
   const home = maker.createHost(MAKER)

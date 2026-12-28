@@ -63,6 +63,7 @@ export const OF_CASES: readonly Guest[] = [
   "network/serves.c",
   "observe/stays.c",
   "rooted/rival.c",
+  "streams/threaded-generator.c",
   "streams/yes.c",
   "terminals/glass.c",
   "windows/card.c",

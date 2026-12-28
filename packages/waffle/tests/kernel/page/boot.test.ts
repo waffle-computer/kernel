@@ -1,6 +1,6 @@
 /** A start that is given up in the middle, with real tables. The disk Worker, the program Workers and the browser's locks are played. */
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
-import { Head, HOME, kernelLayout, PAGE, ROOT_INO, SharedStore } from "../core.ts"
+import { Durable, formatFiles, Head, HOME, kernelLayout, PAGE, ROOT_INO } from "../core.ts"
 import { makeBell } from "../../../kernel/lane/layout.ts"
 import { makeAdapted } from "../../../kernel/late/adapted.ts"
 import { makeVouched } from "../../../kernel/late/vouched.ts"
@@ -55,7 +55,7 @@ async function waitingStart(warm?: number) {
     warm,
     locks,
     startDisk: async (setup) => {
-      SharedStore.format(setup.memory, setup.at, false)
+      formatFiles(setup.memory, setup.at, Durable.NO)
       words = new Int32Array(setup.memory, setup.at.base * Int32Array.BYTES_PER_ELEMENT)
       void locks.request(lifeLock(setup.life), {}, () => life.promise)
       return new PlayedWorker() as unknown as Worker

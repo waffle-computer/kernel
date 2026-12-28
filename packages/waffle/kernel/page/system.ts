@@ -397,7 +397,8 @@ export class System {
     const at = kernelLayout(options)
     // Asked once, because developer tools can change what the browser says. A Worker above that number would have no area.
     const workers = limitOf(options)
-    const areas = { workers: Math.max(workers, options.warm ?? FEWEST) }
+    // Also a page without a volume starts the disk Worker once its cache is short of room.
+    const areas = { workers: Math.max(workers, options.warm ?? FEWEST), hasDisk: true }
     // The Workers get the bell before there is a program with an adapter: a later message could miss one that computes or sleeps.
     const bell = { worker: LANES, words: new Int32Array(makeBell()) }
     const asked = Promise.withResolvers<void>()
@@ -442,9 +443,10 @@ export class System {
       )
       const allowance = new PageAllowance(counted, page.kernel)
       await unlessAborted(pageLock.held, signal)
-      const { own, brought } = await openFiles(memory, at, image, options, pageLock, bell)
       const host = inRust ? { ...options.host, core: inRust.modules } : options.host
-      const chosen = { ...options, workers, ...(host && { host }) }
+      const withCore = { ...options, ...(host && { host }) }
+      const { own, brought } = await openFiles(memory, at, image, withCore, pageLock, bell)
+      const chosen = { ...withCore, workers }
       system = new System(page, at, image, chosen, pageLock, own, brought, bell, allowance)
       for (const [program, { copies }] of rows.entries())
         if (copies) system.forkFiles.place(program, copies)
@@ -573,6 +575,7 @@ export class System {
       pageLock: life,
       memoryPages,
       bell,
+      core: options.host?.core,
     }
     let hasBegun = false
     const onGoAhead = (): void => void (hasBegun = true)
@@ -1221,6 +1224,7 @@ async function openFiles(
     checkpointAt,
     memoryPages,
     bell,
+    core: options.host?.core,
     programs: oneInEach(entries.flatMap(({ paths }) => paths)),
   }
   if (options.startDisk) return { brought: await options.startDisk(setup) }
