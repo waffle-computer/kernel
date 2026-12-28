@@ -145,14 +145,12 @@ interface Inside {
   readonly ticket?: number
   /** By what locks know the file. */
   readonly number?: number
-  /** What the host says it is. A directory, unless it is said here. */
-  readonly type?: number
 }
-/** Opens something in the folder. Answers its row. */
+/** Opens a directory in the folder. Answers its row. */
 export function openInFolder(
   { kernel, files, seat }: World,
   folder: number,
-  { fd, access = Access.Read, fdFlags = 0, ticket = 0, number, type = FT_DIR }: Inside = {},
+  { fd, access = Access.Read, fdFlags = 0, ticket = 0, number }: Inside = {},
 ): number {
   const { slot } = seat.proc
   files.begin()
@@ -160,7 +158,7 @@ export function openInFolder(
   const handle = files.newHandle(folder, OpenFlag.PATH, file + 1)
   if (fd === undefined) kernel.workIn(slot, file, handle)
   else kernel.openAs(slot, fd, file, KIND, handle, 0, access << FILE_ACCESS, fdFlags)
-  note({ kernel }, file, { ticket, type, ...(number !== undefined && { number }) })
+  note({ kernel }, file, { ticket, type: FT_DIR, ...(number !== undefined && { number }) })
   files.end()
   return file
 }
