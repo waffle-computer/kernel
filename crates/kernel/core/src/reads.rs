@@ -431,12 +431,12 @@ fn copy_from_image(
         let Some(program) = program.filter(|_| file.kind().is(FileKind::Image)) else {
             break;
         };
-        let Some(handle) = file.handle().get() else {
-            // Another thread has closed it just now.
-            break;
-        };
-        let from = place.start(handle.row());
-        let size = host::show(outside, program, from, bytes.min(STAGE_BYTES));
+        // A missing handle can be a concurrent close. Confirm it under the lock before retrying.
+        let shown = file.handle().get().map(|handle| {
+            let from = place.start(handle.row());
+            let size = host::show(outside, program, from, bytes.min(STAGE_BYTES));
+            (from, size)
+        });
         let read = lock::with(outside, me.worker, |locked| {
             let file = opened(me, fd, step)?;
             let row = file.row();
@@ -445,6 +445,9 @@ fn copy_from_image(
                 return Ok(None);
             }
             let reader = Reader::checked(locked.quiet(), file)?;
+            let Some((from, size)) = shown else {
+                return Ok(None);
+            };
             if is_at_position && reader.position.get() != from {
                 return Ok(None);
             }

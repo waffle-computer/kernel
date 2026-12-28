@@ -4,10 +4,13 @@ use super::aside::stay;
 use super::names::{give_back, show_names};
 use crate::calls;
 use crate::long_writes::free_held;
+use crate::pages::release_page;
+use abi::layout::page_state;
 use abi::{Answer, Refusal};
-use ground::edit::edit;
-use ground::ids::Owner;
-use ground::tables::store::head;
+use ground::edit::{Edit, edit};
+use ground::ids::{Owner, PageId};
+use ground::tables::store::{head, page_count};
+use ground::word::Named;
 
 /// After `take_over`: the names that were coming are nobody's, so their rows are free again. When all had come and some can be found
 /// already, the others follow, because nobody else would bring them. Names that were leaving stay where they are, and whoever looks
@@ -23,7 +26,30 @@ pub extern "C" fn lose_disk(caller: u32) -> Answer {
         }
         stay(edit);
         free_held(*edit, Owner::DISK);
+        end_save(edit);
         Ok::<_, Refusal>(())
     })
     .into()
+}
+
+/// A save can stop before it publishes its list, or after it has returned some of the pages. Only the marks left in the cache
+/// tell which ones it still held. Those still in a file keep their bytes until the file gives them back.
+#[inline(always)]
+fn end_save(edit: Edit) {
+    let high = head().page_high().get().min(page_count());
+    for number in 1..high {
+        let Some(page) = PageId::from_word(number as i32) else {
+            ground::trap();
+        };
+        let row = page.row();
+        let state = row.state().get();
+        if state & page_state::FROZEN == 0 {
+            continue;
+        }
+        edit.set(row.state(), 0);
+        if state & page_state::DROPPED != 0 {
+            release_page(edit, page);
+        }
+        edit.savepoint();
+    }
 }
