@@ -766,7 +766,8 @@ export const mutants: readonly DiskDefect[] = [
     find: "    return readRun(file, run)\n  } catch (error) {\n",
     replace:
       "    return readRun(file, run)\n  } catch (error) {\n    if (error instanceof Unreadable) return undefined\n",
-    caughtBy: DiskCheck.GIVES,
+    // A rollback reserves the missing file's number, so the lost save itself is the first violation.
+    caughtBy: DiskCheck.STATE,
     foundIn: "last-contents-cannot-be-read",
   },
   {
