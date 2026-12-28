@@ -6,7 +6,7 @@ import { withSection } from "../../../kernel/worker/pack.ts"
 import { bootReleased } from "../check.ts"
 import { testReleased } from "../program-tests.ts"
 import { sceneOf } from "../scene.ts"
-import { sh } from "../../../kernel/worker/driver.ts"
+import { sh } from "./driver.ts"
 import { large } from "./hog-programs.ts"
 
 /** The store in memory takes 16 MiB, for both of them. */
