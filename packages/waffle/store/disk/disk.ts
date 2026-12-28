@@ -77,6 +77,8 @@ export interface Volume {
    * latest change that is left. No record says so: the first save goes over that place.
    */
   readonly doubt: Int32Array | undefined
+  /** There is a `doubt`, or something else that another look may find. */
+  readonly isUnsure?: boolean
   readonly kept: Kept
   /** What the last commits gave up. */
   readonly held: Held
