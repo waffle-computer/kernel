@@ -929,6 +929,23 @@ export const cases = {
     turn([sync, mkdir, sync]),
   ),
   /**
+   * The tab has written its own record over the one that it can't read, but no flush has covered that. The power goes in the next tab, so
+   * the record from before is back. The page hears the same time again.
+   */
+  "newest-record-comes-back-by-a-power-cut-in-the-next-tab": scenario(
+    FIREFOX,
+    ...onlyOneConfirms,
+    turn([sync], { ...confirmingStaysUnread, stop: at(IoCall.FLUSH, Aim.MARK) }),
+    turn([sync], { ...powerCut(), stop: at(IoCall.FLUSH, Aim.RECORD_AGAIN) }),
+  ),
+  /** Here the tab has only wiped the commit that it leaves out, and that is taken back too. So the commit counts again. */
+  "left-out-commit-comes-back-by-a-power-cut-in-the-next-tab": scenario(
+    FIREFOX,
+    ...onlyOneConfirms,
+    turn([sync], { ...confirmingStaysUnread, stop: at(IoCall.FLUSH, Aim.RECORD_AGAIN) }),
+    turn([sync], { ...powerCut(), stop: at(IoCall.FLUSH, Aim.RECORD_AGAIN) }),
+  ),
+  /**
    * Again just one record says that the last commit counts, and a second program asks for an `fsync` while the first one waits for the
    * other. Nobody has changed anything since, but the kernel may answer by itself only when both records say it.
    */
