@@ -35,25 +35,21 @@ import { Domain, Shut, SocketType } from "../../../kernel/core-ts/terminals/kern
 import { Ioctl, PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { type Imports, offeredBy, type RustCore } from "../../../kernel/core/core.ts"
-import { Answer, GoesOn, Step } from "../../../kernel/core/shared-numbers.ts"
+import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
 import { WINDOW_BYTES } from "../../../kernel/lane/layout.ts"
 import { copiesOf, unsigned } from "../../../kernel/lane/room.ts"
 import { Kind, type Part, SHAPES } from "../../../kernel/lane/shapes.ts"
-import {
-  CoreInRust,
-  FIRST as FIRST_SIDE,
-  SECOND as SECOND_SIDE,
-} from "../../../kernel/node/folder/in-rust/core.ts"
 import { buildPauses, watchLanes } from "../../../scripts/build-kernel.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Change, Errno, FD_PREOPEN, MaskChange, P, PROC_BASE, Ready, Signal } from "../core.ts"
+import { LockKeeper } from "../lock-keeper.ts"
 import { AT_CWD } from "../world.ts"
 import { Command } from "./added.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, runCases } from "./findings.ts"
+import { mountProc } from "./outside.ts"
 import { copyCrates, CRATES, REPOSITORY } from "./planted.ts"
 import { atMoment, inTime, putQuestions, toRead } from "./polling.ts"
-import { FOLDER, mountOutside } from "./outside.ts"
 import { makeFarApart } from "./programs.ts"
 import { childOf } from "./relatives.ts"
 import type { Site } from "./sim.ts"
@@ -113,10 +109,9 @@ const MOVES = ["fd_read", "fd_write", "fd_pread", "fd_pwrite"].map((name) => `${
 const WRITES = ["fd_write", "fd_pwrite"].map((name) => `${WASI}.${name}`)
 const LIST_NAMES = `${WASI}.fd_readdir`
 const READ = `${WASI}.fd_read`
-/** Something in a folder of the computer, and the calls whose paths may lead there. */
-const IN_FOLDER = `${FOLDER}/a`
-const mayLeave = (call: string): boolean => call.includes(".path_") || call === `${FS}.chdir`
-const HAVE_TWO = ["path_link", "path_rename"].map((name) => `${WASI}.${name}`)
+/** The calls that look for something by its path, and a path that nobody follows without the lock. */
+const goesByPath = (call: string): boolean => call.includes(".path_") || call === `${FS}.chdir`
+const THROUGH_PROC = "/proc/self/cwd/a"
 /** Those that may do a part before they wait. */
 const MESSAGES = [`${NET}.send`, `${NET}.recv`]
 /** No open files go with a message yet, so nobody looks where they are. */
@@ -285,8 +280,11 @@ class Room {
   private behind = 0
   /** What is left of the waits that somebody ends, see `Right.wakes`. */
   private wakes = 0
-  /** What the import does that was there before the module, the next time that it is asked. Otherwise the call is not made there. */
-  private slow: (() => number) | undefined
+  /** Another Worker, which takes the kernel's lock before a call when `isInTheWay`, and gives it back once the call waits for it. */
+  private readonly keeper = new LockKeeper(this.h.world.kernel, this.h.other.kernel.worker)
+  private isInTheWay = false
+  private hasLock = false
+  private hasWaited = false
   /** Runs before the module loads something from the list of pieces. */
   private beforeList: () => void = () => {}
   private readonly file = this.openLong()
@@ -317,7 +315,7 @@ class Room {
       slow: Object.fromEntries(
         offeredBy(module).map(({ whole }) => [
           whole,
-          (() => this.elsewhere()) as WebAssembly.ImportValue,
+          (() => Answer.NOT_HERE) as WebAssembly.ImportValue,
         ]),
       ),
       sim: this.sim(),
@@ -502,9 +500,18 @@ class Room {
       now: () => 0,
       of_shared: (moment: number) => moment,
       of_wall: (moment: number) => moment,
-      wait_for_lock: () => this.core.around.awaitLock(),
+      wait_for_lock: () => {
+        if (!this.hasLock) return this.core.around.awaitLock()
+        this.letGo()
+        this.hasWaited = true
+      },
     }
     return answers as unknown as Imports[string]
+  }
+
+  private letGo(): void {
+    if (this.hasLock) this.keeper.drop()
+    this.hasLock = false
   }
 
   // The calls as they are right
@@ -773,6 +780,9 @@ class Room {
     before?.()
     this.done = this.behind
     this.wakes = wakes
+    this.hasWaited = false
+    if (this.isInTheWay) this.keeper.take()
+    this.hasLock = this.isInTheWay
     let answer: number | undefined
     try {
       answer = this.exports[call]!(...args)
@@ -780,6 +790,7 @@ class Room {
       // Without the limit an address may lie outside of all memory. The pause before it has told that.
       if (!this.strays.has(this.now)) this.errors.push(`${call}(${args}): ${String(error)}`)
     }
+    this.letGo()
     this.forget()
     return answer
   }
@@ -921,33 +932,16 @@ class Room {
       this.errors.push(`${call} does not say that it read 0`)
     return this.now
   }
-  private elsewhere(): number {
-    const { slow } = this
-    this.slow = undefined
-    return slow?.() ?? Answer.NOT_HERE
-  }
-  /**
-   * A call whose paths lead into a folder of the computer and leave it again. The module makes it once more then, and has the loads for
-   * that a second time: also those for the text of a link, which is no path and never goes on.
-   */
-  private goneThrough(call: string, folder: CoreInRust): void {
+  /** A call that gets the lock only for its second try. The module takes the paths from the program once more for that. */
+  private triedAgain(call: string): void {
     const texts = SHAPES.get(call)!.parts.filter(({ kind }) => kind === Kind.Input)
     let { args } = this.rightsOf(call)[0]!
-    for (const { at, count } of texts) args = args.with(at, THIRD).with(count, IN_FOLDER.length)
-    const sides = HAVE_TWO.includes(call) ? [FIRST_SIDE, SECOND_SIDE] : [FIRST_SIDE]
-    const leave = (): number => {
-      for (const side of sides)
-        if (folder.leave(side, { rest: "a", links: 0 }) !== side.goesOn)
-          this.errors.push(`${call}: a path does not leave the folder`)
-      return GoesOn.ANEW | GoesOn.FIRST_PATH | GoesOn.SECOND_PATH
-    }
-    const before = (): void => {
-      this.path(THIRD, IN_FOLDER)
-      this.slow = leave
-    }
+    for (const { at, count } of texts) args = args.with(at, THIRD).with(count, THROUGH_PROC.length)
+    const before = (): void => void this.path(THIRD, THROUGH_PROC)
+    this.isInTheWay = true
     for (const address of this.all(call, { args, before }))
-      if (this.slow) this.errors.push(`${address}: the path does not lead into the folder`)
-    this.slow = undefined
+      if (!this.hasWaited) this.errors.push(`${address}: the call does not wait for the lock`)
+    this.isInTheWay = false
   }
   private rightsOf(call: string): readonly Right[] {
     return [this.rights[call] ?? []].flat()
@@ -979,9 +973,8 @@ class Room {
     addresses.add(this.cutShort(LIST_NAMES))
     addresses.add(this.emptied(READ))
     this.way = SHORT_WAY
-    mountOutside(this.h.world.files)
-    const folder = new CoreInRust(this.core)
-    for (const call of calls.filter(mayLeave)) this.goneThrough(call, folder)
+    mountProc(this.h.world.root)
+    for (const call of calls.filter(goesByPath)) this.triedAgain(call)
     for (const call of this.undone) this.errors.push(`${call}: its answer is copied over`)
     const { bytes, sites, strays, errors, reached } = this
     const isAround = (_: number, at: number): boolean => at < START || at >= START + WINDOW_BYTES
@@ -1027,7 +1020,7 @@ const cases: Cases = {
     f.isTrue(`only ${addresses.length} addresses`, addresses.length > MOVES.length)
     for (const [call, stray] of strays) f.wrong.push(`${call}: ${stray}`)
     for (const site of unreached) f.wrong.push(`no call reached ${site}`)
-    f.equal("errors", errors.slice(0, 10).join("; "), "")
+    for (const error of errors.slice(0, 10)) f.wrong.push(error)
   },
   "without the limit": isCaught("at as u64 + bytes as u64 <= u64::MAX"),
   "with a limit whose sum wraps": isCaught("at.wrapping_add(bytes) <= WINDOW_BYTES"),
