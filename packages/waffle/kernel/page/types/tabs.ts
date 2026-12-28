@@ -148,10 +148,10 @@ export interface TerminalCheckpointProvider {
 
 /** Start afresh on a cut, restore a state when present, otherwise apply the grid. Then write bytes once. */
 export type TerminalFrame = TerminalPosition & { readonly bytes: Uint8Array } & (
-  | { readonly isCut: true; readonly state?: never; readonly format?: never }
-  | { readonly isCut: false; readonly state: Uint8Array; readonly format: string }
-  | { readonly isCut: false; readonly state?: never; readonly format?: never }
-)
+    | { readonly isCut: true; readonly state?: never; readonly format?: never }
+    | { readonly isCut: false; readonly state: Uint8Array; readonly format: string }
+    | { readonly isCut: false; readonly state?: never; readonly format?: never }
+  )
 
 export interface ShareTerminalOptions {
   /** Asked only on first read or after a gap, for a view that understands this format. */

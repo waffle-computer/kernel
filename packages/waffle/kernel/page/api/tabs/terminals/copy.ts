@@ -4,7 +4,7 @@ import { capture } from "./capture.ts"
 import { type FromLeader, type Granted, LeaderSays, type Want } from "./messages.ts"
 import type { Shared, Watcher } from "./shared.ts"
 
-type Restart = { isCut:true } | { isCut:false; state:Uint8Array; format:string }
+type Restart = { isCut: true } | { isCut: false; state: Uint8Array; format: string }
 
 /** One terminal in one other tab. */
 export class Copy implements Watcher {
@@ -27,9 +27,9 @@ export class Copy implements Watcher {
 
   want(message: Want): void {
     // A view whose deadline elapsed replaces the pending request with one without a format.
+    this.wanted = message
     this.cancel?.()
     this.cancel = undefined
-    this.wanted = message
     this.more()
   }
   more(): void {
@@ -42,7 +42,7 @@ export class Copy implements Watcher {
       return
     }
     if (!format || format !== checkpoint?.format) return this.restart()
-    this.say({kind: LeaderSays.Capturing, copy: this.number, request: this.wanted.request})
+    this.say({ kind: LeaderSays.Capturing, copy: this.number, request: this.wanted.request })
     this.cancel = capture(this.shared, checkpoint, (value) => {
       this.cancel = undefined
       this.restart(value)
@@ -52,7 +52,7 @@ export class Copy implements Watcher {
     const { positions } = this.shared
     const grid = value && positions.at(value.at, value.generation)
     if (value && grid && grid.cols === value.cols && grid.rows === value.rows)
-      return this.send(grid, {isCut:false, state:value.state, format:this.wanted!.format!})
+      return this.send(grid, { isCut: false, state: value.state, format: this.wanted!.format! })
     this.send(positions.start(), { isCut: true })
   }
   /** Capture and suffix cross the channel together. Every size applies before the bytes at its position. */
@@ -62,20 +62,20 @@ export class Copy implements Watcher {
     // Ordinary reads skip the previous grid when the very next event is a resize or EOF.
     if (restart || start.at < (grids[0]?.at ?? kept.end)) grids.unshift(start)
     const frames = grids.map((grid, index): TerminalFrame => {
-      const bytes = kept.since(grid.at, grids[index+1]?.at)
+      const bytes = kept.since(grid.at, grids[index + 1]?.at)
       if (index === 0 && restart) return { ...grid, bytes, ...restart }
-      return { ...grid, bytes, isCut:false }
+      return { ...grid, bytes, isCut: false }
     })
     const { request } = this.wanted!
     this.wanted = undefined
-    this.say({kind: LeaderSays.Frames, copy: this.number, request, frames, final: isOver})
+    this.say({ kind: LeaderSays.Frames, copy: this.number, request, frames, final: isOver })
   }
   typed(count: number): void {
     this.say({ kind: LeaderSays.Typed, copy: this.number, count })
   }
   over(): void {
     if (this.wanted) return this.more()
-    this.say({kind: LeaderSays.Drain, copy: this.number})
+    this.say({ kind: LeaderSays.Drain, copy: this.number })
   }
   type(bytes: Uint8Array): void {
     if (this.isWritable && !this.shared.isOver) this.shared.type(this, bytes)
@@ -84,8 +84,9 @@ export class Copy implements Watcher {
     if (!this.shared.isOver) this.shared.resize(this, size)
   }
   leave(): void {
+    // Aborting a provider can synchronously revoke this view during a timeout request.
+    this.wanted = undefined
     this.cancel?.()
     this.shared.leave(this)
   }
 }
-

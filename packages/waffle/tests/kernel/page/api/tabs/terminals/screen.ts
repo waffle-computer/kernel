@@ -12,8 +12,15 @@ const BLACK = "\x1b[40m"
 const MODES = ["\x1b[?25l", "\x1b[?1000h", "\x1b[?1h", "\x1b[?2004h", "\x1b[2;20r"]
 export const FINAL = LEAVE + PROMPT
 export const CLEAR_BLACK = "\x1b[2J"
-export const FULL = (bytes: number) => MARK + ENTER + MODES.join("") + BLACK + ".".repeat(bytes) + "\nframe"
-const empty = () => ({ saved: "", alternate: false, black: false, modes: [] as string[], prompts: 0 })
+export const FULL = (bytes: number) =>
+  MARK + ENTER + MODES.join("") + BLACK + ".".repeat(bytes) + "\nframe"
+const empty = () => ({
+  saved: "",
+  alternate: false,
+  black: false,
+  modes: [] as string[],
+  prompts: 0,
+})
 const decoder = new TextDecoder()
 
 export class Screen {
@@ -26,11 +33,12 @@ export class Screen {
     if (text.includes(ENTER)) this.shown.alternate = true
     for (const mode of MODES) if (text.includes(mode)) this.shown.modes.push(mode)
     if (text.includes(BLACK)) this.shown.black = true
-    if (text.includes(LEAVE) && this.shown.alternate) this.shown = { ...empty(), saved: this.shown.saved }
+    if (text.includes(LEAVE) && this.shown.alternate)
+      this.shown = { ...empty(), saved: this.shown.saved }
     this.shown.prompts += text.split(PROMPT).length - 1
   }
   async read(reader: ReadableStreamDefaultReader<TerminalFrame>): Promise<string> {
-    const {value} = await reader.read()
+    const { value } = await reader.read()
     if (!value) throw new Error("screen ended early")
     if (value.isCut) this.shown = empty()
     if (value.state) this.shown = JSON.parse(decoder.decode(value.state))
@@ -46,12 +54,18 @@ export class Session {
   readonly shared = shareTerminal(this.terminal, {
     checkpoint: {
       format: FORMAT,
-      capture: () => ({state: bytesOf(JSON.stringify(this.screen.shown)), at: this.screen.at, cols: 80, rows: 24, generation: 1}),
+      capture: () => ({
+        state: bytesOf(JSON.stringify(this.screen.shown)),
+        at: this.screen.at,
+        cols: 80,
+        rows: 24,
+        generation: 1,
+      }),
     },
   })
   private readonly reader = this.shared.local.output.getReader()
-  constructor(){
-    this.shared.local.resize(80,24)
+  constructor() {
+    this.shared.local.resize(80, 24)
   }
   async print(text: string): Promise<string> {
     this.terminal.print(text)

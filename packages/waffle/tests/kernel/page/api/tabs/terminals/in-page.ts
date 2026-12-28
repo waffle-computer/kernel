@@ -1,6 +1,11 @@
 /** A shell of one tab that others show as well, for the suite `page-tabs`. */
 import { shareTerminal } from "../../../../../../kernel/page/api/tabs.ts"
-import type { RemoteTerminal, SharedTerminalLocal, TerminalFrame, WorkspacePresence } from "../../../../../../kernel/page/types/tabs.ts"
+import type {
+  RemoteTerminal,
+  SharedTerminalLocal,
+  TerminalFrame,
+  WorkspacePresence,
+} from "../../../../../../kernel/page/types/tabs.ts"
 import type { Runtime } from "../../../../../../runtime.ts"
 import { FIRST } from "../../boot/tools.ts"
 import { ENV } from "../../case.ts"
@@ -88,7 +93,7 @@ export function terminalsIn(
   return {
     openScreen() {
       session = new Session()
-      presence().lease!.serve(() => ({terminals:[{terminal:session.shared,writable:true}]}))
+      presence().lease!.serve(() => ({ terminals: [{ terminal: session.shared, writable: true }] }))
     },
     async readScreen() {
       await until(() => presence().view?.terminals.length === 1)

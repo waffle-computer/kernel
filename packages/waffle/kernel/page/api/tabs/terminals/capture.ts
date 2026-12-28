@@ -11,7 +11,11 @@ interface Attempt {
 }
 const pending = new WeakMap<Shared, Attempt>()
 
-export function capture(shared: Shared, provider: TerminalCheckpointProvider, answer: Answer): () => void {
+export function capture(
+  shared: Shared,
+  provider: TerminalCheckpointProvider,
+  answer: Answer,
+): () => void {
   let attempt = pending.get(shared)
   if (!attempt) {
     attempt = { abort: new AbortController(), readers: new Set<Answer>() }
@@ -26,7 +30,11 @@ export function capture(shared: Shared, provider: TerminalCheckpointProvider, an
   }
 }
 
-async function run(shared: Shared, provider: TerminalCheckpointProvider, attempt: Attempt): Promise<void> {
+async function run(
+  shared: Shared,
+  provider: TerminalCheckpointProvider,
+  attempt: Attempt,
+): Promise<void> {
   // Register the readers before calling app code, which can itself revoke a grant.
   await Promise.resolve()
   const { signal } = attempt.abort
@@ -45,12 +53,16 @@ async function run(shared: Shared, provider: TerminalCheckpointProvider, attempt
   attempt.readers.clear()
 }
 
-async function take(shared: Shared, provider: TerminalCheckpointProvider, signal: AbortSignal): Promise<TerminalCheckpoint | undefined> {
+async function take(
+  shared: Shared,
+  provider: TerminalCheckpointProvider,
+  signal: AbortSignal,
+): Promise<TerminalCheckpoint | undefined> {
   const value = await provider.capture({ signal, maxBytes: MAX_STATE_BYTES })
   if (signal.aborted || !value) return
   const { at, generation, cols, rows, state } = value
   if (!(state instanceof Uint8Array) || !state.length || state.length > MAX_STATE_BYTES) return
   if (!Number.isSafeInteger(at) || at < 0 || at > shared.kept.end) return
   // Copy just the supplied bytes. A view into a larger buffer would send the entire buffer.
-  return {at, generation, cols, rows, state: ownBytes(state)}
+  return { at, generation, cols, rows, state: ownBytes(state) }
 }

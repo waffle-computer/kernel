@@ -4,12 +4,7 @@ import { reportLater } from "../../../own/callbacks.ts"
 import { Copy } from "./copy.ts"
 import type { GrantFollower, ViewGrants } from "../../../types/tabs.ts"
 import type { Channel, ViewLinks } from "../surroundings.ts"
-import {
-  type FromLeader,
-  type FromViewer,
-  LeaderSays,
-  ViewerSays,
-} from "./messages.ts"
+import { type FromLeader, type FromViewer, LeaderSays, ViewerSays } from "./messages.ts"
 import { type Shared, sharedBehind } from "./shared.ts"
 
 const Refusal = {

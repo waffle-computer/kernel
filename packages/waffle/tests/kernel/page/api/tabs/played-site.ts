@@ -174,7 +174,10 @@ export class PlayedTab implements ChannelPeer {
   ) {
     this.locks = site.locks
     this.view = new PlayedView(options.isHidden ?? false)
-    this.presence = new Presence({ ...options, start: (startup) => this.start(startup) }, this.around())
+    this.presence = new Presence(
+      { ...options, start: (startup) => this.start(startup) },
+      this.around(),
+    )
     this.presence.onChange = (state) => this.states.push(state)
   }
   private links(): ViewLinks {

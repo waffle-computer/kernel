@@ -1,13 +1,21 @@
-import {afterEach, expect, test} from "bun:test"
-import {shareTerminal} from "../../../../../../kernel/page/api/tabs.ts"
-import {LeaderSays, ViewerSays} from "../../../../../../kernel/page/api/tabs/terminals/messages.ts"
-import type {TerminalCheckpoint, TerminalCheckpointProvider, TerminalFrame, TerminalPosition} from "../../../../../../kernel/page/types/tabs.ts"
-import {PlayedSite, until} from "../played-site.ts"
-import {bytesOf, grant, has, only, PlayedTerminal} from "./played-terminal.ts"
-import {FORMAT} from "./screen.ts"
+import { afterEach, expect, test } from "bun:test"
+import { shareTerminal } from "../../../../../../kernel/page/api/tabs.ts"
+import {
+  LeaderSays,
+  ViewerSays,
+} from "../../../../../../kernel/page/api/tabs/terminals/messages.ts"
+import type {
+  TerminalCheckpoint,
+  TerminalCheckpointProvider,
+  TerminalFrame,
+  TerminalPosition,
+} from "../../../../../../kernel/page/types/tabs.ts"
+import { PlayedSite, until } from "../played-site.ts"
+import { bytesOf, grant, has, only, PlayedTerminal } from "./played-terminal.ts"
+import { FORMAT } from "./screen.ts"
 
 const MIB = 1024 * 1024
-const GRID = {cols: 80, rows: 24, generation: 1}
+const GRID = { cols: 80, rows: 24, generation: 1 }
 const state = (at = 0): TerminalCheckpoint => ({ ...GRID, at, state: bytesOf("saved") })
 const sites: PlayedSite[] = []
 afterEach(async () => {
@@ -21,32 +29,32 @@ async function setup(capture: Capture, terminalFormat = FORMAT) {
   const a = site.open("a")
   await a.leads()
   const terminal = new PlayedTerminal()
-  const shared = shareTerminal(terminal, {checkpoint: {format:FORMAT,capture}})
-  const {local} = shared
+  const shared = shareTerminal(terminal, { checkpoint: { format: FORMAT, capture } })
+  const { local } = shared
   const sizes: TerminalPosition[] = []
-  local.onSize = size => void sizes.push(size)
+  local.onSize = (size) => void sizes.push(size)
   local.resize(GRID.cols, GRID.rows)
   const output = local.output.getReader()
-  async function print(text:string) {
+  async function print(text: string) {
     terminal.print(text)
-    const {value} = await output.read()
+    const { value } = await output.read()
     expect(value?.length).toBe(bytesOf(text).length)
   }
-  grant(a,true,shared)
-  async function join(name:string) {
-    const tab = site.open(name,{terminalFormat})
+  grant(a, true, shared)
+  async function join(name: string) {
+    const tab = site.open(name, { terminalFormat })
     await tab.follows(a)
-    await has(tab,1)
+    await has(tab, 1)
     return tab
   }
   const b = await join("b")
   const remote = only(b)
   const reader = remote.output.getReader()
-  return {a,b,join,reader,remote,terminal,local,sizes,print,output,site}
+  return { a, b, join, reader, remote, terminal, local, sizes, print, output, site }
 }
 
 async function next(reader: ReadableStreamDefaultReader<TerminalFrame>): Promise<TerminalFrame> {
-  const {value} = await reader.read()
+  const { value } = await reader.read()
   if (!value) throw new Error("missing frame")
   return value
 }
@@ -54,36 +62,46 @@ async function next(reader: ReadableStreamDefaultReader<TerminalFrame>): Promise
 function deferred() {
   const started = Promise.withResolvers<AbortSignal>()
   const answer = Promise.withResolvers<TerminalCheckpoint | undefined>()
-  const capture: Capture = ({signal}) => {
+  const capture: Capture = ({ signal }) => {
     started.resolve(signal)
     return answer.promise
   }
-  return {capture, started: started.promise, finish: answer.resolve}
+  return { capture, started: started.promise, finish: answer.resolve }
 }
 
 test.each([
-  ["declines", () => undefined],
-  ["throws", () => {throw new Error("pending write")}],
-  ["rejects", async () => {throw new Error("lost emulator")}],
-  ["exceeds the state limit", () => ({...state(), state: new Uint8Array(16*MIB+1)})],
-  ["reports the wrong grid", () => ({...state(), rows: 1})],
-  ["reports a future generation", () => ({...state(), generation: 9})],
+  ["declines", (): undefined => undefined],
+  [
+    "throws",
+    () => {
+      throw new Error("pending write")
+    },
+  ],
+  [
+    "rejects",
+    async () => {
+      throw new Error("lost emulator")
+    },
+  ],
+  ["exceeds the state limit", () => ({ ...state(), state: new Uint8Array(16 * MIB + 1) })],
+  ["reports the wrong grid", () => ({ ...state(), rows: 1 })],
+  ["reports a future generation", () => ({ ...state(), generation: 9 })],
   ["reports an unprinted byte", () => state(10)],
   ["reports a partial byte", () => state(0.5)],
 ] as const)("the view gets a cut when the provider %s", async (_, capture) => {
   let calls = 0
-  const {print,reader} = await setup(() => {
+  const { print, reader } = await setup(() => {
     calls++
     return capture()
   })
   await print("kept")
-  expect(await next(reader)).toEqual({...GRID, at:0, isCut:true, bytes:bytesOf("kept")})
+  expect(await next(reader)).toEqual({ ...GRID, at: 0, isCut: true, bytes: bytesOf("kept") })
   expect(calls).toBe(1)
 })
 
 test("a different format skips capture", async () => {
   let calls = 0
-  const {reader} = await setup(() => {
+  const { reader } = await setup(() => {
     calls++
     return state()
   }, "other")
@@ -93,45 +111,48 @@ test("a different format skips capture", async () => {
 
 test("a late capture loses to the view's cut and cannot answer its next read", async () => {
   const wait = deferred()
-  const {reader,print} = await setup(wait.capture)
+  const { reader, print } = await setup(wait.capture)
   const first = next(reader)
   const signal = await wait.started
   await print("initial")
-  expect(await first).toMatchObject({isCut:true, bytes:bytesOf("initial")})
+  expect(await first).toMatchObject({ isCut: true, bytes: bytesOf("initial") })
   expect(signal.aborted).toBe(true)
   const second = next(reader)
   wait.finish(state())
   await print("fresh")
-  expect(await second).toEqual({...GRID, at:7, isCut:false, bytes:bytesOf("fresh")})
+  expect(await second).toEqual({ ...GRID, at: 7, isCut: false, bytes: bytesOf("fresh") })
 })
 
 test("one capture serves two readers and sends only the declared state bytes", async () => {
   const wait = deferred()
-  const limits:number[] = []
-  const {join,b,reader} = await setup(options => {
+  const limits: number[] = []
+  const { join, b, reader } = await setup((options) => {
     limits.push(options.maxBytes)
     return wait.capture(options)
   })
   const c = await join("c")
   const other = only(c).output.getReader()
   const both = Promise.all([next(reader), next(other)])
-  await until(() => [b,c].every(tab => tab.heard.includes(LeaderSays.Capturing)), "both views are waiting")
-  wait.finish({...state(),state:bytesOf("!saved!").subarray(1,6)})
+  await until(
+    () => [b, c].every((tab) => tab.heard.includes(LeaderSays.Capturing)),
+    "both views are waiting",
+  )
+  wait.finish({ ...state(), state: bytesOf("!saved!").subarray(1, 6) })
   for (const frame of await both) {
     expect(frame.state).toEqual(bytesOf("saved"))
     expect(frame.state?.buffer.byteLength).toBe(5)
   }
-  expect(limits).toEqual([16*MIB])
+  expect(limits).toEqual([16 * MIB])
 })
 
 test("output and resizes during capture are applied once at their byte, even at EOF", async () => {
   const wait = deferred()
-  const {reader,print,local,remote,terminal,sizes,output} = await setup(wait.capture)
+  const { reader, print, local, remote, terminal, sizes, output } = await setup(wait.capture)
   await print("ab")
   const first = next(reader)
   await wait.started
   await print("c")
-  remote.resize(90,30)
+  remote.resize(90, 30)
   remote.write(bytesOf("x"))
   await until(() => terminal.typed === "x", "remote size applies")
   local.write(bytesOf("y"))
@@ -139,24 +160,24 @@ test("output and resizes during capture are applied once at their byte, even at 
   terminal.close()
   expect((await output.read()).done).toBe(true)
   wait.finish(state(1))
-  expect(await first).toEqual({...state(1),format:FORMAT,isCut:false,bytes:bytesOf("bc")})
-  const middle = {at:3,cols:90,rows:30,generation:2}
-  const last = {...GRID,at:3,generation:3}
-  expect(sizes).toEqual([{...GRID, at:0},middle,last])
-  expect(await next(reader)).toEqual({...middle,isCut:false,bytes:bytesOf("")})
-  expect(await next(reader)).toEqual({...last,isCut:false,bytes:bytesOf("def")})
+  expect(await first).toEqual({ ...state(1), format: FORMAT, isCut: false, bytes: bytesOf("bc") })
+  const middle = { at: 3, cols: 90, rows: 30, generation: 2 }
+  const last = { ...GRID, at: 3, generation: 3 }
+  expect(sizes).toEqual([{ ...GRID, at: 0 }, middle, last])
+  expect(await next(reader)).toEqual({ ...middle, isCut: false, bytes: bytesOf("") })
+  expect(await next(reader)).toEqual({ ...last, isCut: false, bytes: bytesOf("def") })
   expect((await reader.read()).done).toBe(true)
 })
 
 test("EOF recovers a gap even without another pull", async () => {
   let at = 0
-  const {reader,print,terminal,output,b} = await setup(() => state(at))
+  const { reader, print, terminal, output, b } = await setup(() => state(at))
   await next(reader)
-  at = MIB+1
+  at = MIB + 1
   await print("x".repeat(at))
   terminal.close()
   await output.read()
-  await has(b,0)
+  await has(b, 0)
   expect(await next(reader)).toMatchObject(state(at))
   expect((await reader.read()).done).toBe(true)
 })
@@ -164,99 +185,164 @@ test("EOF recovers a gap even without another pull", async () => {
 test("a second gap during capture retries at the new position", async () => {
   const wait = deferred()
   let calls = 0
-  const {reader,print} = await setup(options => ++calls === 1 ? wait.capture(options) : state(MIB))
+  const { reader, print } = await setup((options) =>
+    ++calls === 1 ? wait.capture(options) : state(MIB),
+  )
   const first = next(reader)
   await wait.started
-  await print("x".repeat(MIB)+"tail")
+  await print("x".repeat(MIB) + "tail")
   wait.finish(state())
-  expect(await first).toEqual({...state(MIB), format:FORMAT, isCut:false, bytes:bytesOf("tail")})
+  expect(await first).toEqual({
+    ...state(MIB),
+    format: FORMAT,
+    isCut: false,
+    bytes: bytesOf("tail"),
+  })
   expect(calls).toBe(2)
 })
 
-test.each(["cancel", "revoke", "leave"] as const)("%s aborts an outstanding capture", async action => {
-  const wait = deferred()
-  const {reader,a,b,site} = await setup(wait.capture)
-  const first = reader.read()
-  const signal = await wait.started
-  if (action === "cancel") await reader.cancel()
-  if (action === "revoke") grant(a,false)
-  if (action === "leave") await a.presence.leave()
-  await until(() => signal.aborted, "capture aborted")
-  wait.finish(state())
-  expect((await first).done).toBe(true)
-  expect(b.presence.view?.terminals ?? []).toEqual([])
-  const sent = site.channels.traffic.map(({message}) => (message as {kind:string}).kind)
-  expect(sent).not.toContain(LeaderSays.Frames)
-})
+test.each(["cancel", "revoke", "leave"] as const)(
+  "%s aborts an outstanding capture",
+  async (action) => {
+    const wait = deferred()
+    const { reader, a, b, site } = await setup(wait.capture)
+    const first = reader.read()
+    const signal = await wait.started
+    if (action === "cancel") await reader.cancel()
+    if (action === "revoke") grant(a, false)
+    if (action === "leave") await a.presence.leave()
+    await until(() => signal.aborted, "capture aborted")
+    wait.finish(state())
+    expect((await first).done).toBe(true)
+    expect(b.presence.view?.terminals ?? []).toEqual([])
+    const sent = site.channels.traffic.map(({ message }) => (message as { kind: string }).kind)
+    expect(sent).not.toContain(LeaderSays.Frames)
+  },
+)
 
 test("a hidden view resumes at its generation and restores state after a gap", async () => {
   let at = 0
   let calls = 0
-  const {reader,print,b,local} = await setup(() => {
+  const { reader, print, b, local } = await setup(() => {
     calls++
     return state(at)
   })
   await next(reader)
   b.hide()
-  await print("x".repeat(MIB+1))
-  at = MIB+1
-  local.resize(100,40)
+  await print("x".repeat(MIB + 1))
+  at = MIB + 1
+  local.resize(100, 40)
   await print("after")
   b.show()
   expect(await next(reader)).toMatchObject(state(at))
-  expect(await next(reader)).toEqual({at,cols:100,rows:40,generation:2,isCut:false,bytes:bytesOf("after")})
+  expect(await next(reader)).toEqual({
+    at,
+    cols: 100,
+    rows: 40,
+    generation: 2,
+    isCut: false,
+    bytes: bytesOf("after"),
+  })
   expect(calls).toBe(2)
 })
 
-test.each([["UTF-8", "é"], ["escape", "\x1b[31m"]] as const)(
-  "a checkpoint inside a %s sequence preserves every later byte", async (_,sequence) => {
-    const {reader, print} = await setup(() => ({...state(1), state:bytesOf(sequence).slice(0,1)}))
-    const all = bytesOf(sequence+"ok")
-    await print(sequence+"ok")
-    const frame = await next(reader)
-    expect(frame.state).toEqual(all.slice(0,1))
-    expect(frame.bytes).toEqual(all.slice(1))
-    await print("!")
-    expect(await next(reader)).toEqual({...GRID,at:all.length,bytes:bytesOf("!"),isCut:false})
-  },
-)
-
 test.each([
-  ["UTF-8","é","last"],
-  ["escape","\x1b[31m","\x1b[0mend"],
-] as const)("a cut inside a %s sequence skips the fragment",async (_,sequence,wanted) => {
-  const {print,reader} = await setup(() => undefined)
-  const end = wanted === "last" ? "\nlast" : wanted
-  const suffix = sequence + ".".repeat(MIB+1-bytesOf(sequence+end).length) + end
-  await print(suffix)
-  expect(await next(reader)).toEqual({...GRID,at:MIB+1-wanted.length,bytes:bytesOf(wanted),isCut:true})
+  ["UTF-8", "é"],
+  ["escape", "\x1b[31m"],
+] as const)("a checkpoint inside a %s sequence preserves every later byte", async (_, sequence) => {
+  const { reader, print } = await setup(() => ({
+    ...state(1),
+    state: bytesOf(sequence).slice(0, 1),
+  }))
+  const all = bytesOf(sequence + "ok")
+  await print(sequence + "ok")
+  const frame = await next(reader)
+  expect(frame.state).toEqual(all.slice(0, 1))
+  expect(frame.bytes).toEqual(all.slice(1))
+  await print("!")
+  expect(await next(reader)).toEqual({ ...GRID, at: all.length, bytes: bytesOf("!"), isCut: false })
 })
 
-test("a size without output wakes an attached reader just once",async () => {
-  const {a,reader,local,print} = await setup(() => state())
+test.each([
+  ["UTF-8", "é", "last"],
+  ["escape", "\x1b[31m", "\x1b[0mend"],
+] as const)("a cut inside a %s sequence skips the fragment", async (_, sequence, wanted) => {
+  const { print, reader } = await setup(() => undefined)
+  const end = wanted === "last" ? "\nlast" : wanted
+  const suffix = sequence + ".".repeat(MIB + 1 - bytesOf(sequence + end).length) + end
+  await print(suffix)
+  expect(await next(reader)).toEqual({
+    ...GRID,
+    at: MIB + 1 - wanted.length,
+    bytes: bytesOf(wanted),
+    isCut: true,
+  })
+})
+
+test("a size without output wakes an attached reader just once", async () => {
+  const { a, reader, local, print } = await setup(() => state())
   await next(reader)
   const resize = next(reader)
-  await until(() => a.heard.filter(kind => kind === ViewerSays.Want).length === 2, "reader waits for size")
-  local.resize(92,30)
-  expect(await resize).toEqual({at:0,cols:92,rows:30,generation:2,isCut:false,bytes:bytesOf("")})
+  await until(
+    () => a.heard.filter((kind) => kind === ViewerSays.Want).length === 2,
+    "reader waits for size",
+  )
+  local.resize(92, 30)
+  expect(await resize).toEqual({
+    at: 0,
+    cols: 92,
+    rows: 30,
+    generation: 2,
+    isCut: false,
+    bytes: bytesOf(""),
+  })
   await print("x")
   expect((await next(reader)).bytes).toEqual(bytesOf("x"))
 })
 
-test("a final state crossing the deadline cannot displace the cut",async () => {
+test("a final state crossing the deadline cannot displace the cut", async () => {
   const wait = deferred()
-  const {reader,site,a,b,terminal,output,print} = await setup(wait.capture)
+  const { reader, site, a, b, terminal, output, print } = await setup(wait.capture)
   await print("end")
   const first = next(reader)
   await until(() => b.heard.includes(LeaderSays.Capturing), "view starts its timer")
   site.channels.hold(a)
   terminal.close()
   await output.read()
-  const wants = () => site.channels.traffic.filter(({message}) => (message as {kind:string}).kind === ViewerSays.Want)
+  const wants = () =>
+    site.channels.traffic.filter(
+      ({ message }) => (message as { kind: string }).kind === ViewerSays.Want,
+    )
   await until(() => wants().length === 2, "view requests a cut")
   wait.finish(state())
   await until(() => b.heard.includes(LeaderSays.Frames), "state crossed the cut request")
   site.channels.release(a)
-  expect(await first).toMatchObject({isCut:true,bytes:bytesOf("end")})
+  expect(await first).toMatchObject({ isCut: true, bytes: bytesOf("end") })
   expect((await reader.read()).done).toBe(true)
+})
+
+test("a grant revoked by the abort listener sends no cut", async () => {
+  const wait = deferred()
+  const { reader, site, a } = await setup(wait.capture)
+  const first = reader.read()
+  const signal = await wait.started
+  signal.addEventListener("abort", () => grant(a, false))
+  expect((await first).done).toBe(true)
+  wait.finish(state())
+  const sent = site.channels.traffic.map(({ message }) => (message as { kind: string }).kind)
+  expect(sent).not.toContain(LeaderSays.Frames)
+})
+
+test("resizing an idle terminal bounds its history and restarts a view that missed it", async () => {
+  const { reader, local } = await setup(() => undefined)
+  await next(reader)
+  for (let step = 0; step < 4096; step++) local.resize(90 + (step % 2), 30)
+  expect(await next(reader)).toEqual({
+    isCut: true,
+    cols: 91,
+    rows: 30,
+    at: 0,
+    generation: 4097,
+    bytes: bytesOf(""),
+  })
 })

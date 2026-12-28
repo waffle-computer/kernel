@@ -69,7 +69,9 @@ export class LeaderView implements RuntimeView {
     try {
       const { Watching } = await loadWatching()
       const { links, newId, ask } = this.asking
-      this.watching = new Watching(links, newId, ask, this.asking.format, (terminals) => this.have(terminals))
+      this.watching = new Watching(links, newId, ask, this.asking.format, (terminals) =>
+        this.have(terminals),
+      )
       this.adjust()
     } catch (error) {
       // The leader's next word tries again.

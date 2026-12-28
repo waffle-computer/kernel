@@ -77,7 +77,9 @@ const lastOf = ({ text }: Shown): string => JSON.stringify(text.slice(-80))
 
 function restoresScreen(attached: boolean): TabsCase {
   return {
-    name: attached ? "restore a full screen after falling behind" : "restore a full screen on a late join",
+    name: attached
+      ? "restore a full screen after falling behind"
+      : "restore a full screen on a late join",
     async work(bench) {
       const a = await bench.leader("a")
       await a.call("openScreen")
@@ -85,7 +87,7 @@ function restoresScreen(attached: boolean): TabsCase {
       const b = await bench.open("b")
       await b.until("follower")
       if (attached) await b.call("readScreen")
-      const full = before ?? await a.call("fillScreen", 1024 * 1024)
+      const full = before ?? (await a.call("fillScreen", 1024 * 1024))
       const first = unlike(await b.call("readScreen"), full)
       if (first) return first
       for (const action of ["clearScreen", "exitScreen"] as const) {

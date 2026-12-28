@@ -94,6 +94,7 @@ Set `local.onSize` before the first `local.resize(cols, rows)`. It receives `{ a
 generation }` each time the effective size changes, including when another tab types. Apply
 the size after the first `at` bytes of `local.output` and before the next byte. The count starts
 at zero. Each resize increments `generation`, even if no output separates two resizes.
+Waffle keeps up to 4,096 grids. If a view falls behind that history, it starts afresh.
 The initial grid is 80 by 24 at generation zero. Tell the share the actual starting grid before
 reading output.
 

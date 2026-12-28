@@ -79,25 +79,32 @@ export class Remote implements RemoteTerminal {
     this.isAsked = true
     this.want(copy, this.format)
   }
-  private want(copy:number, format:string | undefined): void {
-    this.say({kind:ViewerSays.Want, copy, request:++this.request, at:this.at, generation:this.generation,format})
+  private want(copy: number, format: string | undefined): void {
+    this.say({
+      kind: ViewerSays.Want,
+      copy,
+      request: ++this.request,
+      at: this.at,
+      generation: this.generation,
+      format,
+    })
   }
   capturing(request: number): void {
     const { copy } = this
     if (copy === undefined || request !== this.request) return
     this.timer = setTimeout(() => this.want(copy, undefined), CAPTURE_MS)
   }
-  take({frames, request, final}: Frames): void {
+  take({ frames, request, final }: Frames): void {
     if (request !== this.request) return
     clearTimeout(this.timer)
     this.isWanted = false
     this.isAsked = final
     const last = frames.at(-1)
-    if (last) this.enqueue(frames,last)
+    if (last) this.enqueue(frames, last)
     // Acknowledge EOF only once the final answer won the race with the deadline.
     if (final) this.close()
   }
-  private enqueue(frames: readonly TerminalFrame[],last:TerminalFrame):void {
+  private enqueue(frames: readonly TerminalFrame[], last: TerminalFrame): void {
     // Enqueuing can trigger another pull when several reads are outstanding.
     this.at = last.at + last.bytes.length
     this.generation = last.generation

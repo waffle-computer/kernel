@@ -99,4 +99,3 @@ export class PlayedTerminal implements BootedTerminal {
     this.wake()
   }
 }
-

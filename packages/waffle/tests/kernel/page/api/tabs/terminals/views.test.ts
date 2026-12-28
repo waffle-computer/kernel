@@ -248,6 +248,9 @@ test("a hidden tab whose keys still wait types no more, asks for no output and g
   only(b).resize(80, 24)
   only(b).write(bytesOf("abc"))
   await until(() => terminal.waiting === 1, "the rest waits")
+  // The initial screen and the resize each answered a read. The third waits for text.
+  const wants = () => a.heard.filter((kind) => kind === ViewerSays.Want).length
+  await until(() => wants() === 3, "the view asks again after applying its size")
   b.hide()
   only(b).resize(90, 20)
   expect(only(b).write(bytesOf("x"))).toBe(0)
@@ -261,12 +264,11 @@ test("a hidden tab whose keys still wait types no more, asks for no output and g
   await has(b, 2)
   const late = b.presence.view!.terminals[1]!
   const other = new Reader(late.output)
-  for (const text of ["one\n", "two\n"]) {
-    terminal.print(text)
-    await local.sees(text)
-    await quiet()
-  }
-  // It had asked for the first before.
+  terminal.print("one\n")
+  await output.sees("one\n")
+  terminal.print("two\n")
+  await local.sees("two\n")
+  expect(wants()).toBe(3)
   expect([output.screen, other.text, late.write(bytesOf("y"))]).toEqual(["one\n", "", 0])
   expect([terminal.sizes, hasRoom]).toEqual([["80x24"], false])
   b.show()
