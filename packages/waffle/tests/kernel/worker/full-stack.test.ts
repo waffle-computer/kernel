@@ -29,15 +29,17 @@ const CUT_OFF = 128 + Signal.SEGV
 // for the Worker's own stack check even as the engine changes the size of its frames.
 const PADDING = Array.from({ length: 8192 }, () => undefined)
 const PROBE = PADDING.concat(PADDING)
-function nearLimit(wait: () => Promise<void>): Promise<void> {
+type Descend = (wait: (blocks: number) => Promise<void>) => Promise<void>
+/** Tells `wait` how many times it has put down `PADDING`. */
+function nearLimit(wait: (blocks: number) => Promise<void>, blocks = 0): Promise<void> {
   try {
     Reflect.apply(() => {}, undefined, PROBE)
   } catch (error) {
     if (!(error instanceof RangeError)) throw error
-    return wait()
+    return wait(blocks)
   }
   // Keep the arguments on the stack across the recursive call, even with tail calls.
-  const deeper = () => ({ waiting: nearLimit(wait) })
+  const deeper = () => ({ waiting: nearLimit(wait, blocks + 1) })
   return Reflect.apply(deeper, undefined, PADDING).waiting
 }
 
@@ -47,9 +49,20 @@ function onTop(filling: readonly undefined[], wait: () => Promise<void>): Promis
   return Reflect.apply(held, undefined, filling).waiting
 }
 
+/** As many arguments as JavaScriptCore passes in one call. */
+const MOST = Array.from({ length: 1 << 16 }, () => undefined)
+/** Puts down `count` arguments in few calls, because the engine changes the size of each frame when it compiles it. */
+function below(count: number, wait: () => Promise<void>): Promise<void> {
+  if (count === 0) return wait()
+  const filling = MOST.slice(0, count)
+  return onTop(filling, () => below(count - filling.length, wait))
+}
+
 class Narrow extends SuspendHost {
   /** Happens just before the next program waits on a nearly full stack. */
   comes: (() => void) | undefined
+  /** Fills the stack until it is nearly full. */
+  descend: Descend = nearLimit
   /** Takes even more of that stack. */
   filling: readonly undefined[] = []
   /** Jobs taken and waits begun before that stack unwound. */
@@ -69,7 +82,7 @@ class Narrow extends SuspendHost {
     const { taken, suspends } = this.counters
     let waiting: Promise<void>
     try {
-      waiting = nearLimit(() => onTop(this.filling, () => super.wait(p)))
+      waiting = this.descend(() => onTop(this.filling, () => super.wait(p)))
     } catch (error) {
       if (!(error instanceof RangeError)) throw error
       // No room even to begin that wait, so `onStack` doesn't get it.
@@ -252,6 +265,12 @@ testReleased(
   "whatever room is left, a program without enough of it to wait takes no job",
   async () => {
     const { host } = await withSender()
+    // The first round chooses the number of blocks for all. With another one the room would jump past what this looks for.
+    host.descend = (wait) =>
+      nearLimit((blocks) => {
+        host.descend = (next) => below(blocks * PADDING.length, () => next(blocks))
+        return wait(blocks)
+      })
     const outcomes = new Set<string>()
     let began = true
     for (let length = 0; began; length += FILLING_STEP) {
