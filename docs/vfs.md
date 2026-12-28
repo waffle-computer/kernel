@@ -123,7 +123,10 @@ await mounts.unmount(cache.id)
   have. Both count in pages of 4 KiB. A write past them fails with `ENOSPC`. Without a budget it is 512 MiB. Without a saved
   root, the files of the root count too, see [Without storage](storage.md#without-storage). A file of more than 28 KiB also
   takes pages that say where its contents are, about one for each 4 MiB. The time zones in `/usr/share/zoneinfo` don't count.
-- **How many files.** All mounts in memory together may have 2,048 files, folders and links, and 4,096
+- **How many files.** A page can keep 8,192 files, directories and links in memory at once, with 16,384 rows for names.
+  Saved directories can leave memory to make room. An open file keeps the names in its directory and every parent directory
+  in memory together. If they don't fit, opening a saved file can fail with `ENOMEM` and creating one can fail with `ENOSPC`.
+- **Memory mounts.** With a saved root, all memory mounts together can use 4,096 files, directories and links and 8,192 rows for
   names. The devices in `/dev` are about 50 of both. A name of more than 28 bytes counts as two to six. What a symbolic link
   says counts too, as one name for each 56 bytes begun. Past either limit a program gets `ENOSPC`, and the saved files keep
   their room. Deleting files makes room again. `statfs` tells how many still fit.
