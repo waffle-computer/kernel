@@ -493,7 +493,14 @@ impl Work<'_> {
             // Replacement follows the final link too. Only a missing final name may be created.
             let area = self.me.area();
             let looks = self.me.thread.home().get();
-            let found = find(self.edit.quiet(), area, looks, order.path.len(), true, Finding::Last);
+            let found = find(
+                self.edit.quiet(),
+                area,
+                looks,
+                order.path.len(),
+                true,
+                Finding::Last,
+            );
             match found.unpack() {
                 Ok(Node::Stored(file)) => return self.rewrite(file, order),
                 Ok(Node::Computed(_)) => return Ok(true),

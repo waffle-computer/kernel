@@ -45,6 +45,10 @@ pub extern "C" fn write(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) 
     if kind == Some(FileKind::Regular) && bytes <= STAGE_BYTES {
         return write_file(&mut outside, me, fd, spot, bytes, step);
     }
+    let own = is_alone.then_some(file);
+    if kind == Some(FileKind::Device) {
+        return write_device(&mut outside, me, own, fd, bytes, step).into();
+    }
     // Its place counts for nothing: a program can only write the name of a process, and that is always the whole name.
     if kind == Some(FileKind::Computed) {
         return proc::write(caller, fd, bytes.min(STAGE_BYTES), step);
@@ -53,10 +57,7 @@ pub extern "C" fn write(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) 
     if is_terminal && spot.is_position() {
         return terminals::write(caller, fd, bytes, step);
     }
-    let look = Look {
-        kind,
-        own: is_alone.then_some(file),
-    };
+    let look = Look { kind, own };
     write_elsewhere(&mut outside, me, look, fd, spot, bytes, step).into()
 }
 /// Where a write goes. It stays one number until somebody needs to know: with an `Option` from the start, the compiler makes two
@@ -99,11 +100,7 @@ fn write_elsewhere(
     bytes: u32,
     step: Step,
 ) -> Result<u32, Stop> {
-    let Look { kind, own } = look;
-    // All that the call has left goes at once. After a step of its own, the rest could go to what another thread puts here.
-    if kind == Some(FileKind::Device) {
-        return Ok(write_device(outside, me, own, fd, bytes, step)?);
-    }
+    let kind = look.kind;
     if kind == Some(FileKind::Regular) {
         return Err(Refusal::NotHere.into());
     }
@@ -178,16 +175,15 @@ fn open_to_write(
     spot: Spot,
     step: Step,
 ) -> Result<Look, Refusal> {
-    let own = if me.is_alone() {
-        Some(opened(me, fd, step)?)
-    } else {
-        None
-    };
-    let kind = match own {
-        Some(file) => kind_to_write(file, spot)?,
-        None => kind_to_write_locked(outside, me.number(), fd, spot, step).unpack()?,
-    };
-    Ok(Look { kind, own })
+    if me.is_alone() {
+        let file = opened(me, fd, step)?;
+        return Ok(Look {
+            kind: kind_to_write(file, spot)?,
+            own: Some(file),
+        });
+    }
+    let kind = kind_to_write_locked(outside, me.number(), fd, spot, step).unpack()?;
+    Ok(Look { kind, own: None })
 }
 #[inline(never)]
 fn kind_to_write_locked(
