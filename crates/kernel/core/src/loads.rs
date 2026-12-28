@@ -103,11 +103,6 @@ fn ask(
     if is_disk_gone() {
         return Err(Errno::EIO.into());
     }
-    // An older request still owns this row. Wait through the path that discards its answer, even if it arrives before we sleep.
-    if state == Some(LoadState::Asked) && !has_waited(me, step) {
-        hold(locked, me, file);
-        return Ok(None);
-    }
     if state != Some(LoadState::Asked) {
         let count = worth_asking(answered_for(me, step, reader.inode), first, count);
         put_question(row, Some(reader.inode), first, count);
@@ -117,7 +112,11 @@ fn ask(
         }
     }
     hold(locked, me, file);
-    Ok(Some(wait_on(locked, me.slot, global::disk_wait())))
+    // Keeping the file and joining the wait list must commit together. For a previous user's request the bridge waits through
+    // is_brought, which discards that answer even if it arrives before the next try.
+    let seen = wait_on(locked, me.slot, global::disk_wait());
+    let previous = state == Some(LoadState::Asked) && !has_waited(me, step);
+    Ok((!previous).then_some(seen))
 }
 /// The count for a page that has left again before the call saw all of its pages. The disk Worker brings one page for it.
 const ALONE: u32 = 0;
