@@ -113,8 +113,8 @@ export interface Session {
   readonly aims?: Aims
 }
 
-/** Everybody goes on with what a mount shows, and later states are gone. `there`: the last state that is on the disk with all it has. */
-function goOnFrom(shown: Shown, session: Session, there = shown.version): void {
+/** Everybody goes on with what a mount shows, and later states are gone. */
+function goOnFrom(shown: Shown, session: Session): void {
   const { version, oldest, lostSince, gapAt, changed, places } = shown
   const { past, medium } = session
   session.past = past.fork()
@@ -123,7 +123,7 @@ function goOnFrom(shown: Shown, session: Session, there = shown.version): void {
   session.past.lostSince = lostSince ?? (medium.isSaved ? undefined : past.lostSince)
   session.past.gapAt = gapAt
   const state = past.stateAt(version)
-  if (medium.isSaved) past.stateAt(there).keepNumbers(state)
+  if (medium.isSaved) state.keepNumbers(state)
   state.mayBe(past.stateAt(oldest))
   medium.renew(state.foundIn(places))
   state.giveUp(medium)
@@ -242,7 +242,7 @@ export class Tab {
   /** Every later one. `fileShows` is what a mount finds just before that. */
   async comeBack(turn: Turn, fileShows: string): Promise<void> {
     this.turn = turn
-    this.isStale = !this.past.knows(fileShows) && !this.isStillLeftOut(fileShows)
+    this.isStale = !this.past.knows(fileShows) && !this.isLeftOutThere
     this.requests = this.requests.concat(turn.ops.flat())
     this.idle = 0
     this.besides = 0
@@ -254,12 +254,13 @@ export class Tab {
     await this.turnOver.promise
   }
 
-  /** A commit that this tab leaves out stays in the file until the tab writes its record. And nobody else has written one since. */
-  private isStillLeftOut(fileShows: string): boolean {
+  /**
+   * The file has a commit that this tab leaves out, until the tab writes its record. That is no news as long as nobody else has written
+   * one: without that, no mount finds anything that came after such a commit.
+   */
+  private get isLeftOutThere(): boolean {
     const { roots, leftOut } = this.whenHidden
-    const commit = leftOut?.commit
-    if (!commit || this.session.roots !== roots) return false
-    return commit.past.pictureAt(commit.version) === fileShows
+    return leftOut?.commit !== undefined && this.session.roots === roots
   }
 
   private async run(): Promise<void> {
@@ -300,10 +301,10 @@ export class Tab {
 
   /** The mount is there. When the device has not given all to it, it may have left out the last commit. */
   private adopt(volume: Volume, before: Medium): void {
-    const { session, found } = this
+    const { session } = this
     const reads = this.device.mountReads.map(({ isThere }) => isThere)
     if (!reads.every((isThere) => isThere)) this.adoptUnread(volume, before, reads)
-    goOnFrom(this.found, session, Math.min(found.version, this.found.version))
+    goOnFrom(this.found, session)
     session.leftOut = leftOutOf(session.past, session.leftOut)
     this.past = session.past
     this.miss(this.found.unseen)
@@ -315,11 +316,13 @@ export class Tab {
     const refused = this.refused
     const shown = audit(session.world, program, before, { ...session, reads, refused, unseen })
     if (shown === undefined) this.fail()
+    if (shown.group > found.group) this.goByUnseen(volume, shown, unseen)
+    if (shown.group >= found.group) return
     // Two commits can look alike, and one can have two numbers.
     const isSame =
       shown.version === found.version && program.beginsAnew(plainFile(before), found.group)
-    if (shown.group < found.group && !isSame) this.leaveOut(volume, before, shown)
-    if (shown.group > found.group) this.goByUnseen(volume, shown, unseen)
+    if (isSame) this.found = shown
+    else this.leaveOut(volume, before, shown)
   }
   /**
    * Contents of the last commit are missing, so this mount leaves it out. Until its log is wiped for certain, a later mount can find it

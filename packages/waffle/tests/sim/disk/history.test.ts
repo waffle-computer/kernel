@@ -87,6 +87,10 @@ test("a commit has nothing from before the `fsync` that was answered with the co
   expect(early.statesBefore(3, 4)).toEqual([1, 2, 3])
   early.goBackTo(1, [])
   expect(early.statesBefore(2, 1)).toEqual([1])
+  // The second file is gone. What comes now came after that `fsync`.
+  early.add("new", early.stateAt(1))
+  early.add("newest", early.stateAt(1))
+  expect(early.statesBefore(2, 3)).toEqual([1])
 })
 
 test("a state with other facts than a mount shows is none that it can be", () => {

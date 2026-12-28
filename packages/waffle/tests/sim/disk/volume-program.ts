@@ -17,7 +17,6 @@ import { VolumeFile, type SiteStorage } from "../../../store/disk/disk-file.ts"
 import type { OpenFile } from "../../../store/disk/disk-loop.ts"
 import { Index } from "../../../store/disk/index.ts"
 import { leadsToSame, R, readRoots } from "../../../store/disk/root.ts"
-import { NUMBERS_LEFT_OUT } from "../../../store/disk/segment-log.ts"
 import { ROOT_BLOCKS } from "../../../store/disk/space.ts"
 import { Tree } from "../../../store/disk/tree.ts"
 import { coreInTypescript } from "./calls-in-typescript.ts"
@@ -553,7 +552,10 @@ export const Gap = {
   COMMITS: "commits",
 } as const
 type Gap = (typeof Gap)[keyof typeof Gap]
-/** The next commit alone can have been on its way, unless a root record counts it, or contents of this one are missing. */
+/**
+ * The next commit alone can have been on its way, unless contents of this one are missing. A root record can count the next one, but only
+ * a mount that can't read that record goes by this one.
+ */
 export function gapAfter(file: OpenFile, group: number): Gap {
   const roots = readRoots(file)
   const [root] = roots
@@ -563,7 +565,7 @@ export function gapAfter(file: OpenFile, group: number): Gap {
   const numbers = pieces(file, root).map((piece) => piece.group)
   const later = numbers.filter((one) => one > group && recordsOf(file, root, one) !== undefined)
   if (later.length === 0) return isHurt && counts(group) ? Gap.CONTENTS : Gap.NONE
-  const isSaved = later.some((one) => one > group + 1) || counts(group + 1) || isHurt
+  const isSaved = later.some((one) => one > group + 1) || isHurt
   return isSaved ? Gap.COMMITS : Gap.NONE
 }
 
@@ -599,13 +601,10 @@ export function onlyConfirmedIn(
 }
 /**
  * After a gap the log begins anew somewhere else, and its numbers go on far above all that the file has. Until the first commit there,
- * the higher number stands for the commit that is left. The older record still leads to that one by the number that it had.
+ * only the newest record has the higher number. The older one still leads to the same state by the number that this had.
  */
-export function beginsAnew(file: OpenFile, group: number): boolean {
-  const [newest, older] = readRoots(file)
-  if (!newest || !older || newest[R.LOG_GROUP] !== group) return false
-  return group - older[R.LOG_GROUP]! >= NUMBERS_LEFT_OUT
-}
+export const beginsAnew = (file: OpenFile, group: number): boolean =>
+  readRoots(file)[0]?.[R.LOG_GROUP] === group
 /** Which of the two places has this root record. */
 function placeIn(file: OpenFile, root: Int32Array): number {
   const words = wordsOf(file)

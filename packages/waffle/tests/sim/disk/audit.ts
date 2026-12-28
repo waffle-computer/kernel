@@ -158,9 +158,7 @@ export function timesToTell(
   const pages = program.pagesIn(file, group)
   if (!pages) return changed.concat(before)
   if (pages.some(({ block, isThere }) => !isThere && !refused.has(block))) return before
-  if (!pages.some(({ block }) => refused.has(block))) return changed
-  // For commits that are missing it doesn't matter what else can't be read.
-  return program.gapAfter(file, group) === program.Gap.COMMITS ? changed.concat(before) : before
+  return pages.some(({ block }) => refused.has(block)) ? before : changed
 }
 
 const isOneOf =

@@ -840,14 +840,15 @@ export const cases = {
     }),
   ),
   /**
-   * A commit is missing for certain, and a person sees that. The next tab finds the record that says so, but no flush has covered it,
-   * and the power goes. So the older record tells of the loss again.
+   * Contents are missing for certain. The file gets new ones, the lost block is used again, and a person dismisses the warning. The next
+   * tab finds the record that says so, but no flush has covered it, and the power goes. So the older record tells of the loss again.
    */
-  "seen-loss-comes-back-without-its-record": scenario(
+  "seen-loss-comes-back-without-its-record": packed(
     FIREFOX,
     ...onlyOneConfirms,
-    turn([sync], { ...confirmingStaysUnread, stop: at(IoCall.FLUSH, Aim.RECORD_AGAIN) }),
-    turn([sync, forgetLoss, chmod, sync], { stop: at(IoCall.FLUSH, Aim.LOG) }),
+    turn([sync, write, sync, ...chmodAndSync(APART), third, sync, forgetLoss, chmod, sync], {
+      stop: at(IoCall.FLUSH, Aim.LOG, 1 + APART),
+    }),
     turn([sync], { ...powerCut(), ...WRITES_NOTHING }),
     turn([sync, third, sync]),
   ),
@@ -985,6 +986,43 @@ export const cases = {
     lastRecordIsLeft,
     turn([sync, mkdir, sync], { ...confirmingStaysUnread, ahead: -DAY_MS }),
   ),
+  /** The older one of the two records tells of a loss from before. */
+  "newest-record-unread-in-a-volume-with-a-loss": packed(
+    FIREFOX,
+    ...doubtBehindALoss,
+    turn([sync], {
+      ...powerCut(),
+      stop: at(IoCall.WRITE, Aim.PLAIN_RECORD),
+      faults: [notGivenAgain(BEHIND_THE_LOSS)],
+    }),
+    turn([sync, mkdir, sync], cannotRead(Aim.NEWEST_RECORD)),
+  ),
+  /**
+   * The file that the first tab makes and deletes is never saved. So the next tab finds what is, and that looks as if it were newer.
+   * Its own commit is in doubt later, and the page has to hear when the saved state was made.
+   */
+  "doubt-behind-a-state-that-looks-newer": scenario(
+    FIREFOX,
+    turn([write, sync, rest, other, keepOther, unlinkOther], {
+      stop: at(IoCall.WRITE, Aim.CONTENTS, 1),
+      sectors: 0,
+    }),
+    turn([sync, rest, third, sync], { faults: [flushFails(Aim.LOG)] }),
+    turn([sync, mkdir, sync], { ...powerCut(), faults: [notGivenAgain(NEXT_CONTENTS)] }),
+  ),
+  /** The last change that is left was made to a file that has no name any more. So only that file can say when. */
+  "loss-behind-a-change-to-a-file-without-a-name": scenario(
+    FIREFOX,
+    turn([other, keepOther, unlinkOther, writeKept, sync, rest, write, sync], {
+      faults: [flushFails(Aim.LOG, 1)],
+    }),
+    turn([sync], {
+      ...powerCut(),
+      stop: at(IoCall.WRITE, Aim.PLAIN_RECORD),
+      faults: [notGivenAgain(SECOND_OF_THREE)],
+    }),
+    turn([sync, mkdir, sync]),
+  ),
   /** The commit that is left out goes on in the next segment of the log. */
   "newest-record-unread-when-it-confirms-a-long-commit": scenario(
     FIREFOX,
@@ -1033,6 +1071,18 @@ export const cases = {
     FIREFOX,
     ...onlyOneConfirms,
     turn([sync, third, sync], { stop: at(IoCall.WRITE, Aim.LOG), sectors: 0 }),
+    turn([sync, mkdir, sync], cannotRead(Aim.NEWEST_RECORD)),
+  ),
+  /** That record also says that somebody has seen the loss. The older one tells of it again. */
+  "newest-record-unread-when-the-log-begins-anew-after-a-seen-loss": scenario(
+    FIREFOX,
+    turn([write, sync, rest, write, other, sync], { faults: [flushFails(Aim.LOG, 1)] }),
+    lastRecordIsLeft,
+    turn([sync, forgetLoss, third, sync], {
+      ...powerCut({ kind: Survival.ALL, at: 0, lengthsLost: 0 }),
+      stop: at(IoCall.WRITE, Aim.LOG),
+      sectors: 0,
+    }),
     turn([sync, mkdir, sync], cannotRead(Aim.NEWEST_RECORD)),
   ),
   /**

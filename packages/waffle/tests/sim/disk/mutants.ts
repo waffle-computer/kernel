@@ -559,6 +559,17 @@ export const mutants: readonly DiskDefect[] = [
     foundIn: "log-arrives-alone-after-a-doubt",
   },
   {
+    // Nothing was changed at that time. The last change before the doubtful commit was made a moment earlier.
+    name: "doubt-tells-a-moment-later",
+    file: DISK,
+    find: "    this.doubt = this.volume.beforeLast\n",
+    replace:
+      "    this.doubt = this.volume.beforeLast.map((word, i) => (i === 0 ? word + 2_000_000 : word))\n",
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "loss-behind-a-change-to-a-file-without-a-name",
+    alsoIn: ["doubt-behind-a-state-that-looks-newer"],
+  },
+  {
     // A mount that can't read the newest record goes back to an older commit, whose changes are all there.
     name: "older-commit-told-with-a-later-time",
     file: DISK,
@@ -614,6 +625,7 @@ export const mutants: readonly DiskDefect[] = [
     replace: "  const saved = older ? Math.max(words[R.LOG_SAVED]!, newest[R.LOG_SAVED]!) : 0\n",
     caughtBy: DiskCheck.STATE,
     foundIn: "older-record-unread-when-only-the-newest-confirms",
+    alsoIn: ["newest-record-unread-when-the-log-begins-anew"],
   },
   {
     // A state long ago looked like what is left, and had no time yet.
