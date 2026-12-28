@@ -26,14 +26,19 @@ const JAVASCRIPT = "text/javascript"
 const ASLEEP = "asleep"
 /**
  * Goes before the script of a Worker, so that what sleeps there finds this `Atomics.wait`. One that was woken and then
- * has nothing to do for a moment makes its garbage, once, and sleeps for as long as it wanted.
+ * has nothing to do for a moment makes its garbage, once, and sleeps for as long as it wanted. A Worker also looks for work
+ * between two sleeps, and no sleep ends for what comes then. But whoever wakes one changes the word first, so the next
+ * sleep expects another value.
+ *
+ * It also says what its last sleeps were, for a case that is wrong: before each long one, and now and then before a short one.
  */
 const HEAVY = `
 {
+  const SAY_MS = 200, SHOWN = 6, name = Math.random().toString(36).slice(2, 6), sleeps = []
   const LIVE = 1_000_000, AT_ONCE = 200_000, LEAST_MS = 50, RANDOM_MS = 400, AGAIN_MS = 1000, IDLE_MS = 40
   const { wait } = Atomics
   const asleep = new BroadcastChannel(${JSON.stringify(ASLEEP)})
-  let live, wasWoken = true
+  let live, wasWoken = true, lastAt, lastExpected, saidAt = 0
   // One long list, because a collector can't share the marking of it among threads.
   const makeGarbage = () => {
     if (!live) for (let i = 0; i < LIVE; i++) live = { next: live }
@@ -42,9 +47,21 @@ const HEAVY = `
       for (let i = 0; i < 1000; i++) garbage.push({ i })
       if (garbage.length > AT_ONCE) garbage = []
     }
-    asleep.postMessage(0)
+    asleep.postMessage(${JSON.stringify(ASLEEP)})
+  }
+  const say = (at, expected, ms) => {
+    const now = Date.now()
+    sleeps.push(now + ": word " + at + " is " + expected + ", for " + ms + " ms" + (wasWoken ? ", was woken" : ""))
+    if (sleeps.length > SHOWN) sleeps.shift()
+    if (ms <= IDLE_MS && now - saidAt < SAY_MS) return
+    saidAt = now
+    asleep.postMessage({ name, sleeps })
   }
   Atomics.wait = (words, at, expected, ms = Infinity) => {
+    if (at !== lastAt || expected !== lastExpected) wasWoken = true
+    lastAt = at
+    lastExpected = expected
+    say(at, expected, ms)
     const result = wait.call(Atomics, words, at, expected, Math.min(ms, IDLE_MS))
     if (result !== "timed-out") wasWoken = true
     if (result !== "timed-out" || !(ms > IDLE_MS)) return result
@@ -104,11 +121,38 @@ const CASES: Readonly<Record<string, Sleeper>> = {
     count: 1,
   },
 }
-/** Runs in the page: counts from now on how many Workers fell asleep. */
+/** What a Worker says before it sleeps. */
+interface Said {
+  readonly name: string
+  readonly sleeps: readonly string[]
+}
+interface Counting {
+  asleep?: number
+  said?: Map<string, readonly string[]>
+  /** Kept, so that no browser can take it for garbage. */
+  sleepers?: BroadcastChannel
+}
+/** Runs in the page: counts from now on how many Workers fell asleep, and keeps what each has said last. */
 function count(channel: string): void {
-  const page = globalThis as { asleep?: number }
-  if (page.asleep === undefined) new BroadcastChannel(channel).onmessage = () => void page.asleep!++
+  const page = globalThis as Counting
+  if (page.said === undefined) {
+    const said = (page.said = new Map<string, readonly string[]>())
+    page.sleepers = new BroadcastChannel(channel)
+    page.sleepers.onmessage = ({ data }: MessageEvent<string | Said>) => {
+      if (typeof data === "string") page.asleep!++
+      else said.set(data.name, data.sleeps)
+    }
+  }
   page.asleep = 0
+}
+/** Runs in the page: the last sleeps of all Workers that have said any, and the time. */
+function lastSleeps(): string {
+  const { asleep, said } = globalThis as Counting
+  const lines = Array.from(
+    said!,
+    ([name, sleeps]) => `Worker ${name} slept at ${sleeps.join("; ")}`,
+  )
+  return [`${asleep} fell asleep. It is ${Date.now()}.`].concat(lines).join("\n")
 }
 interface Measured {
   readonly longest: number
@@ -130,6 +174,13 @@ async function collect(): Promise<Measured> {
     await new Promise((resolve) => setTimeout(resolve, 1))
   }
   return { longest }
+}
+
+/** Notes the sleeps at once, because a look at the threads may take longer than the case has. */
+async function tellAwake(run: TestRun, page: KernelPage, problem: string): Promise<string> {
+  const sleeps = await page.tab.evaluate(lastSleeps, undefined)
+  run.note(sleeps)
+  return [problem, sleeps, await page.describeAll()].join("\n")
 }
 
 async function sleepers(run: TestRun): Promise<void> {
@@ -159,13 +210,15 @@ async function sleepers(run: TestRun): Promise<void> {
       await page.sh(sleeper.script)
       for (let round = 0; round < ROUNDS; round++) {
         await page.tab.evaluate(count, ASLEEP)
-        await page.sh(sleeper.wakes)
+        const { status, err } = await page.sh(sleeper.wakes)
+        if (status !== 0) return `round ${round}: what wakes them ended with ${status}: ${err}`
         const isAsleep = (): Promise<boolean> =>
           page.tab.evaluate(
             (least) => (globalThis as { asleep?: number }).asleep! >= least,
             sleeper.count,
           )
-        await untilObserved(isAsleep, "all to fall asleep", ASLEEP_MS)
+        const problem = await untilObserved(isAsleep, "all to fall asleep", ASLEEP_MS).catch(String)
+        if (problem) return tellAwake(run, page, `round ${round}: ${problem}`)
         const measured = await page.tab.evaluate(collect, undefined)
         longest = Math.max(longest, measured.longest)
       }
