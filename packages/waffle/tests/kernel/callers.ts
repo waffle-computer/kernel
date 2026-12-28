@@ -85,6 +85,10 @@ export class Callers {
     shared = this.made.memory
     return this.made
   }
+  /** The next call is that of a new program, which gets all that its Worker has by now. */
+  beginAnew(): void {
+    this.made = undefined
+  }
   /** What the import with this name answers, with a mistake below 0. */
   call(by: Task, name: string, ...given: readonly Given[]): number {
     const { program } = this

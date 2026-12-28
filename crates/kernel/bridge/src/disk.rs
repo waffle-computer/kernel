@@ -28,9 +28,13 @@ pub fn errno_of_bringing(asked: u32) -> i32 {
         Ok(what) => errno_of_waiting(what),
         Err(RefusalOf::Errno(failure)) => failure.number(),
         // It takes no lock and is there for every call that can say `Needs`.
-        Err(RefusalOf::Busy | RefusalOf::NotHere | RefusalOf::FromPage | RefusalOf::Needs) => {
-            core::arch::wasm32::unreachable()
-        }
+        Err(
+            RefusalOf::Busy
+            | RefusalOf::NotHere
+            | RefusalOf::Outside
+            | RefusalOf::FromPage
+            | RefusalOf::Needs,
+        ) => core::arch::wasm32::unreachable(),
     }
 }
 #[inline(always)]

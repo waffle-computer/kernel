@@ -19,7 +19,7 @@ import {
   type Seen,
 } from "../../../../../../kernel/node/folder/computer.ts"
 import { System } from "../../../../../../kernel/node/folder/systems.ts"
-import { MOST_LINKS } from "../../../../../../kernel/node/folder/walk.ts"
+import { MOST_LINKS } from "../../../../../../kernel/node/folder/core.ts"
 import type { PageCase } from "../../case.ts"
 import { type Answer, computerWith, inTree, lookedAt, openIn, type Tree, Walked } from "./tree.ts"
 

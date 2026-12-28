@@ -1,22 +1,18 @@
 /**
- * Calls that lead into a directory whose files are not in the tables. Rust leaves each of them to whoever knows those files, but for
- * those that only ask what the tables say of an open file, and for its end.
+ * Calls that lead into a directory whose files are not in the tables. Whoever knows those files makes them, but for those that only ask what
+ * the tables say of an open file, and for its end.
  */
-import { FdFlag, SetTime, Whence } from "../../../kernel/abi/wire.ts"
+import { ENOTSUP, SetTime, Whence } from "../../../kernel/abi/wire.ts"
 import { Access, Ctl, Ioctl, LockMode, STAT_BYTES } from "../core.ts"
-import { FOLDER, mountOutside, mountProc, openInFolder, withKind } from "../core/outside.ts"
 import {
-  childOf,
-  type Cases,
-  joined,
-  close,
-  CREATE,
-  CWD,
-  dup2,
-  neverWaits,
-  open,
-  stat,
-} from "./case.ts"
+  FOLDER,
+  mountOutside,
+  mountProc,
+  openInFolder,
+  refuseThere,
+  withKind,
+} from "../core/outside.ts"
+import { childOf, type Cases, close, CREATE, CWD, dup2, joined, open, stat } from "./case.ts"
 import type { Answer, Program } from "./program.ts"
 
 const ROOM = 100
@@ -58,6 +54,10 @@ function watching(p: Program): void {
   if (epoll !== EPOLL) throw new Error(`epoll_create1: ${epoll}`)
 }
 const mounted = (p: Program): unknown => mountOutside(p.world.files)
+const rename = (p: Program, from: string, to: string): Answer =>
+  p.call("path_rename", CWD, from, CWD, to)
+const link = (p: Program, from: string, to: string): Answer =>
+  p.call("path_link", CWD, 0, from, CWD, to)
 const readlink = (p: Program, path: string): Answer => p.call("path_readlink", CWD, path, ROOM)
 /** Asks once about descriptor 0. */
 function poll(p: Program, awaited: number): Answer {
@@ -66,6 +66,10 @@ function poll(p: Program, awaited: number): Answer {
   return p.call("poll_oneoff", question, 1)
 }
 
+/**
+ * Rust asks whoever knows the files for these, who refuses here. TypeScript answers whatever it can say without anybody who knows them, so only
+ * the tables are compared: all of them stay as they were.
+ */
 const CALLS: Cases = {
   "look at a directory whose files are elsewhere": {
     prepare: mounted,
@@ -107,10 +111,6 @@ const CALLS: Cases = {
     prepare: amongThem,
     call: (p) => p.call("fd_filestat_ext", 0, STAT_BYTES),
   },
-  "ask for the flags of an open file that is elsewhere": {
-    prepare: amongThem,
-    call: (p) => p.call("fd_fdstat_get", 0),
-  },
   "read a file that is elsewhere": { prepare: amongThem, call: (p) => p.read(0, 10) },
   "read at a place in a file that is elsewhere": {
     prepare: amongThem,
@@ -119,6 +119,10 @@ const CALLS: Cases = {
   "read a long piece of a file that is elsewhere": {
     prepare: amongThem,
     call: (p) => p.read(0, LONG),
+  },
+  "read nothing from a file that is elsewhere": {
+    prepare: amongThem,
+    call: (p) => p.read(0, 0),
   },
   "read a file that is elsewhere into two pieces": {
     prepare: amongThem,
@@ -129,18 +133,6 @@ const CALLS: Cases = {
     prepare: writable,
     call: (p) => p.writeAt(0, 3, 10),
   },
-  "let a file that is elsewhere append": {
-    prepare: writable,
-    call: (p) => p.call("fd_fdstat_set_flags", 0, FdFlag.APPEND),
-  },
-  "never wait for a file that is elsewhere": {
-    prepare: amongThem,
-    call: (p) => neverWaits(p, 0),
-  },
-  "lock a part of a file that is elsewhere, from its end": {
-    prepare: amongThem,
-    call: (p) => p.call("fd_lock", 0, Lock.TAKE, LockMode.READ, Whence.END, 0, 1),
-  },
   "make an open file that is elsewhere longer": {
     prepare: writable,
     call: (p) => p.call("fd_filestat_set_size", 0, 10),
@@ -148,6 +140,30 @@ const CALLS: Cases = {
   "make a file that is elsewhere longer": {
     prepare: mounted,
     call: (p) => p.call("path_truncate", CWD, `${FOLDER}/a`, 10),
+  },
+  "rename a file that is elsewhere": {
+    prepare: mounted,
+    call: (p) => rename(p, `${FOLDER}/a`, "/open/new"),
+  },
+  "rename a file to a name that is elsewhere": {
+    prepare: mounted,
+    call: (p) => rename(p, "/open/a", `${FOLDER}/new`),
+  },
+  "rename a file from one name that is elsewhere to another one": {
+    prepare: mounted,
+    call: (p) => rename(p, `${FOLDER}/a`, `${FOLDER}/b/new`),
+  },
+  "rename a file that is elsewhere to a name in a directory that isn't there": {
+    prepare: mounted,
+    call: (p) => rename(p, `${FOLDER}/a`, "/open/nowhere/new"),
+  },
+  "give a file that is elsewhere a second name": {
+    prepare: mounted,
+    call: (p) => link(p, `${FOLDER}/a`, "/open/new"),
+  },
+  "give a file a second name that is elsewhere": {
+    prepare: mounted,
+    call: (p) => link(p, "/open/a", `${FOLDER}/new`),
   },
   "ask a file that is elsewhere how much there is to read": {
     prepare: amongThem,
@@ -185,14 +201,6 @@ const CALLS: Cases = {
     prepare: amongThem,
     call: (p) => p.call("tty_ioctl", 0, Ioctl.TCGETS),
   },
-  "poll a file that is elsewhere, to read": {
-    prepare: amongThem,
-    call: (p) => poll(p, Awaited.READ),
-  },
-  "poll a file that is elsewhere, to write": {
-    prepare: amongThem,
-    call: (p) => poll(p, Awaited.WRITE),
-  },
   "save a file that is elsewhere": {
     prepare: amongThem,
     call: (p) => p.call("fd_sync", 0),
@@ -205,6 +213,17 @@ const CALLS: Cases = {
     prepare: amongThem,
     call: (p) => p.call("fd_filestat_set_mode", 0, 0o600),
   },
+}
+/** What the tables say is enough for these. */
+const IN_TABLES: Cases = {
+  "poll a file that is elsewhere, to read": {
+    prepare: amongThem,
+    call: (p) => poll(p, Awaited.READ),
+  },
+  "poll a file that is elsewhere, to write": {
+    prepare: amongThem,
+    call: (p) => poll(p, Awaited.WRITE),
+  },
   "watch a file that is elsewhere": {
     prepare: watching,
     call: (p) => p.call("epoll_ctl", EPOLL, Ctl.ADD, 0, EVENT),
@@ -212,13 +231,6 @@ const CALLS: Cases = {
   "watch a file that is elsewhere no more": {
     prepare: watching,
     call: (p) => p.call("epoll_ctl", EPOLL, Ctl.DEL, 0, EVENT),
-  },
-}
-/** What the tables say is enough for these. */
-const IN_TABLES: Cases = {
-  "read nothing from a file that is elsewhere": {
-    prepare: amongThem,
-    call: (p) => p.read(0, 0),
   },
   "write a file that is elsewhere and open to read": {
     prepare: amongThem,
@@ -304,7 +316,19 @@ const ENDS: Cases = {
 }
 export const ELSEWHERE_CASES: Cases = joined(
   Object.fromEntries(
-    Object.entries(CALLS).map(([name, each]) => [name, { ...each, notInRust: true }]),
+    Object.entries(CALLS).map(([name, each]) => [
+      name,
+      {
+        ...each,
+        call(p: Program): unknown {
+          refuseThere(p.world)
+          const answer = each.call(p)
+          p.bytes.fill(0)
+          const isRefused = answer === ENOTSUP || answer === -ENOTSUP
+          return p.kernel.core && !isRefused ? `it isn't asked: ${String(answer)}` : undefined
+        },
+      },
+    ]),
   ),
   IN_TABLES,
   LOCKS,

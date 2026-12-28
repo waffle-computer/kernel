@@ -55,7 +55,7 @@ fn name_behind(quiet: Quiet, question: Question, inode: InodeId) -> Option<Entry
             return None;
         }
         at.bytes = size_of_link(child)?;
-        lay_out_link(at.area, Side::First, child, at.bytes);
+        lay_out_link(at.area, child, at.bytes, at.area.path(Side::First));
         at.start = if at.area.path(Side::First).byte(0) == SLASH {
             Node::ROOT
         } else {
@@ -101,6 +101,7 @@ fn tell_by_path(
         bytes,
         follow: true,
         path: Head64::at(area.path(Side::First)),
+        passed: 0,
     };
     let name = name_behind(me.quiet(), question, inode);
     tell_watchers(me, change, inode, name.map_or(By::Unknown, By::Name), 0);

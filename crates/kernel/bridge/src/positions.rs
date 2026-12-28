@@ -1,4 +1,5 @@
 //! Where a file is read and written next, and how long it is: `fd_seek`, `fd_tell`, `fd_filestat_set_size` and `path_truncate`.
+use crate::onward::{Led, through};
 use crate::program::{Path, Span, bad_address};
 use crate::starts::Starts;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
@@ -97,29 +98,25 @@ fn cut(tries: &mut Tries, fd: i32, size: i64) -> Here<()> {
 }
 #[unsafe(export_name = "runtime_fs.path_truncate")]
 pub extern "C" fn path_truncate(directory: i32, path: u32, bytes: u32, size: i64) -> Done {
-    const CALL: Call = Call::SetSize;
-    match resize(directory, path, bytes, size) {
-        Some(resized) => finish(CALL, bytes, errno_of(resized)),
-        None => elsewhere(CALL, path, bytes, || {
-            slow::path_truncate(directory, path, bytes, size)
-        }),
-    }
+    through(
+        Call::SetSize,
+        path,
+        bytes,
+        0,
+        |led, path| resize(led, directory, path, size).map(errno_of),
+        || slow::path_truncate(directory, path, bytes, size),
+    )
 }
 /// A long file takes several steps. The kernel says of which file it has begun to take, because the path may lead to another one by the
 /// next step.
 #[inline(always)]
-fn resize(directory: i32, path: u32, bytes: u32, size: i64) -> Here<()> {
+fn resize(mut led: Led, directory: i32, path: Path, size: i64) -> Here<()> {
     const OVER: u64 = 0;
-    turns(bytes);
-    let Some(path) = Path::of(path, bytes) else {
-        return bad_address();
-    };
     let mut starts = Starts::at(directory);
     let mut begun = OVER;
     loop {
         let cut = starts.find(|directory, _| {
-            path.send();
-            registers::truncate_at(directory, size, begun, path).result()
+            registers::truncate_at(directory, size, begun, led.first(path)).result()
         })?;
         match cut {
             Ok(OVER) => return Some(Ok(())),
