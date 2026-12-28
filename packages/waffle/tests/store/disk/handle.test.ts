@@ -1661,24 +1661,92 @@ test.each([
     expect(await run(file, program)).toContain(isKept ? FINISHED : "cleared")
   },
 )
-test("a page that ends doesn't wait for a silent browser any longer than it has time", async () => {
-  const file = new EndingFile(new MemoryFile())
+/** Its browser hasn't said yet what the site's sign is, and notes whether it had when the file was closed. */
+class UnsignedFile extends EndingFile {
+  signComing: Promise<void> | undefined = Bun.sleep(ANSWER_MS).then(
+    () => void (this.signComing = undefined),
+  )
+  wasSigned: boolean | undefined
+  override close(): void {
+    this.wasSigned ??= !this.signComing
+    super.close()
+  }
+}
+test.each([
+  { who: "that ends closes its file only once its sign is known", leave: letGoOnceSaved, is: true },
+  { who: "that is hidden doesn't wait for that", leave: letGo, is: false },
+])("a page $who", async ({ leave, is }) => {
+  const file = new UnsignedFile(new MemoryFile())
   const how = await run(file, function* ({ store, w }) {
     put(store, "/a", 1)
-    spyOn(file, "isCurrent").mockImplementation(() => new Promise(() => {}))
-    doubtFile(w)
-    letGoOnceSaved(w)
-    let before: FileState | undefined
-    setTimeout(() => {
-      before = fileState(w)
-      letGo(w)
-    }, 4 * ANSWER_MS)
-    while (fileState(w) === FileState.OPEN) yield
-    expect(before).toBe(FileState.OPEN)
-    expect(valueOf(afterCrash(file.memory), "/a")).toBe(1)
+    leave(w)
+    while (fileState(w) !== FileState.CLOSED) yield
   })
-  expect(how).toBe(FINISHED)
+  expect([how, file.wasSigned]).toEqual([FINISHED, is])
+  expect(valueOf(afterCrash(file.memory), "/a")).toBe(1)
 })
+const SILENT = new Promise<never>(() => {})
+test("a refused last save is retried while the site's sign is pending", async () => {
+  const file = Object.assign(new EndingFile(new MemoryFile()), { signComing: SILENT })
+  const told: (number | undefined)[] = []
+  let giveUp: ReturnType<typeof setTimeout> | undefined
+  let finish = (): void => {}
+  const program: Program = function* ({ store, w }) {
+    put(store, "/a", 1)
+    file.memory.isDiskFull = true
+    letGoOnceSaved(w)
+    // End the wait even if the Worker never retries.
+    finish = () => letGo(w)
+    giveUp = setTimeout(() => {
+      file.memory.isDiskFull = true
+      finish()
+    }, 5000)
+    while (fileState(w) !== FileState.CLOSED) yield
+  }
+  const onUnsaved = (refusal: number | undefined): void => {
+    told.push(refusal)
+    if (refusal === undefined) return finish()
+    file.memory.isDiskFull = false
+  }
+  try {
+    expect(await run(file, program, undefined, { onUnsaved })).toBe(FINISHED)
+    expect(told).toEqual([Errno.NOSPC, undefined])
+    expect(valueOf(afterCrash(file.memory), "/a")).toBe(1)
+  } finally {
+    clearTimeout(giveUp)
+  }
+})
+
+test.each([
+  {
+    what: "the file",
+    keepSilent: (file: EndingFile) => spyOn(file, "isCurrent").mockReturnValue(SILENT),
+  },
+  {
+    what: "the sign",
+    keepSilent: (file: EndingFile) => Object.assign(file, { signComing: SILENT }),
+  },
+])(
+  "a page that ends doesn't wait for a browser that is silent about $what any longer than it has time",
+  async ({ keepSilent }) => {
+    const file = new EndingFile(new MemoryFile())
+    const how = await run(file, function* ({ store, w }) {
+      put(store, "/a", 1)
+      keepSilent(file)
+      doubtFile(w)
+      letGoOnceSaved(w)
+      let before: FileState | undefined
+      setTimeout(() => {
+        before = fileState(w)
+        letGo(w)
+      }, 4 * ANSWER_MS)
+      while (fileState(w) === FileState.OPEN) yield
+      expect(before).toBe(FileState.OPEN)
+      expect(valueOf(afterCrash(file.memory), "/a")).toBe(1)
+    })
+    expect(how).toBe(FINISHED)
+  },
+)
 
 test("taking a volume back that somebody else wrote to ends the mount, and theirs stays whole", async () => {
   const file = new EndingFile(new MemoryFile())

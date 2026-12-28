@@ -56,6 +56,7 @@ async function serve(setup: Setup): Promise<void> {
     }
     await holdLife(life)
     post({ here: true })
+    if (look) void tellSign(look)
     if (setup.name === undefined) await serveMemory(setup, kernel, begin)
     else await serveVolume(setup, kernel, begin, look)
   } catch (error) {
@@ -66,6 +67,10 @@ async function serve(setup: Setup): Promise<void> {
       post({ trouble: troubleOf(error) })
     }
   }
+}
+async function tellSign(look: FirstLook): Promise<void> {
+  const sign = await look.sign
+  if (sign) post({ sign: await sign.found })
 }
 async function serveVolume(
   setup: OwnDiskSetup,
@@ -119,9 +124,11 @@ async function erase(setup: EraseSetup): Promise<void> {
     if (!(await isTaken(navigator.locks, pageLock))) return post({ otherLocks: true })
     await holdLife(life)
     post({ here: true })
+    void tellSign(look)
     // A page that has given this Worker up may have a runtime on the volume by now.
     await going.promise
-    await eraseVolume(name, programs, handoffTimeoutMs, openThere(look))
+    const moved = progressTeller(undefined, () => post({ moved: true }))
+    await eraseVolume(name, programs, handoffTimeoutMs, openThere(look), moved)
     post({ erased: true })
   } catch (error) {
     post({ trouble: troubleOf(error) })
