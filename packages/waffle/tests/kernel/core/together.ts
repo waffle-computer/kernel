@@ -329,6 +329,20 @@ function levelStat({ place, args }: Runner, name: Name): void {
     memory.setBigInt64(BLOCKS, 0n, true)
 }
 
+const REFUSE_EMPTY_READ = new Set<number>([Kind.EVENT, Kind.TIMER, Kind.EPOLL, Kind.PROCESS])
+/** TypeScript reports zero bytes on these descriptors. Linux leaves the count alone and returns EINVAL. */
+function countBeforeEmptyRead(
+  { task, place, worker: { kernel } }: Runner,
+  args: readonly number[],
+): number | undefined {
+  if (args[1] !== IOVS || args[2] !== 1 || args[3] !== OUT) return
+  const view = new DataView(place.memory!.buffer)
+  if (view.getUint32(IOVS + 4, true) !== 0) return
+  const file = kernel.file(task.slot, args[0]!)
+  if (file === NONE || !REFUSE_EMPTY_READ.has(kernel.fileWord(file, F.Kind))) return
+  return view.getUint32(OUT, true)
+}
+
 const SLASH = 0x2f
 /** The paths of each call: which argument says where the path is, and which one where it starts. `chdir` has none for that. */
 const PATHS_OF: Readonly<
@@ -623,12 +637,17 @@ export class Side {
       if (this.habits.namesAreAway && said === "0") levelStat(runner, name)
     }
     const isOver = kernel.core !== undefined || !COMES_BACK_AT_ONCE.has(name)
+    const count = !kernel.core && name === "read" ? countBeforeEmptyRead(runner, own) : undefined
     const call = runner.calls[name](...(given as number[]))
     const whole = isOver ? call : call.then((result) => runner.settle().then(() => result))
     whole.then(
       (result) => {
         const { files } = runner.worker
         const { memory } = runner.place
+        if (count !== undefined && result === 0) {
+          new DataView(memory!.buffer).setUint32(OUT, count, true)
+          return over(String(Errno.INVAL))
+        }
         if (!kernel.core) correctBlocks(files, memory!, IMPORTS[name][1], own, result)
         if (!kernel.core && name === "wait" && result === 0) this.correctWait(memory!, own[3]!)
         over(String(result))
