@@ -41,7 +41,7 @@ export class Copy implements Watcher {
       if (isOver || at !== kept.end || generation !== positions.latest.generation) this.send(grid)
       return
     }
-    if (!format || format !== checkpoint?.format) return this.restart()
+    if (format === undefined || format !== checkpoint?.format) return this.restart()
     this.say({ kind: LeaderSays.Capturing, copy: this.number, request: this.wanted.request })
     this.cancel = capture(this.shared, checkpoint, (value) => {
       this.cancel = undefined
@@ -62,9 +62,11 @@ export class Copy implements Watcher {
     // Ordinary reads skip the previous grid when the very next event is a resize or EOF.
     if (restart || start.at < (grids[0]?.at ?? kept.end)) grids.unshift(start)
     const frames = grids.map((grid, index): TerminalFrame => {
-      const bytes = kept.since(grid.at, grids[index + 1]?.at)
-      if (index === 0 && restart) return { ...grid, bytes, ...restart }
-      return { ...grid, bytes, isCut: false }
+      const next = grids[index + 1]
+      const bytes = kept.since(grid.at, next?.at)
+      const isCurrent = next === undefined
+      if (index === 0 && restart) return { ...grid, bytes, isCurrent, ...restart }
+      return { ...grid, bytes, isCurrent, isCut: false }
     })
     const { request } = this.wanted!
     this.wanted = undefined

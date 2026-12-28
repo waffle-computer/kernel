@@ -134,6 +134,7 @@ export interface TerminalPosition {
 
 /** An emulator and its history after parsing exactly `at` bytes of local output. */
 export interface TerminalCheckpoint extends TerminalPosition {
+  /** Opaque emulator state. At least one byte and at most the supplied maxBytes. */
   readonly state: Uint8Array
 }
 
@@ -147,7 +148,11 @@ export interface TerminalCheckpointProvider {
 }
 
 /** Start afresh on a cut, restore a state when present, otherwise apply the grid. Then write bytes once. */
-export type TerminalFrame = TerminalPosition & { readonly bytes: Uint8Array } & (
+export type TerminalFrame = TerminalPosition & {
+  readonly bytes: Uint8Array
+  /** True on the last frame of an answer, after all bytes and resizes available at reply time. */
+  readonly isCurrent: boolean
+} & (
     | { readonly isCut: true; readonly state?: never; readonly format?: never }
     | { readonly isCut: false; readonly state: Uint8Array; readonly format: string }
     | { readonly isCut: false; readonly state?: never; readonly format?: never }
