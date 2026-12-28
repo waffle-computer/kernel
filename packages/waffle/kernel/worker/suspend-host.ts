@@ -336,7 +336,8 @@ export class SuspendHost extends Host {
   // Waiting
 
   wait(p: Task): Promise<void> {
-    this.stopClock(p)
+    // A driver runs no program. Its first wait can come before any program has stopped its clock.
+    if (!p.outside) this.stopClock(p)
     return p.threaded ? this.stand(p) : this.pause(p)
   }
   /** The same for one of several threads. It goes on only when no other one copies their memory. */

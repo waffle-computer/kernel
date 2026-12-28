@@ -16,6 +16,6 @@ for (const suite of lockSuites)
   testFaults(suite, faultsForSeeds(suite, ONLY_IN_ORDERS), FAULT_SEEDS)
 testFaultsInOrders(ONLY_IN_ORDERS, lockSearches, lockSuites)
 
-/** It has only a few hundred. */
-const SHORT_LIST = "last-win"
-testOrders(SHORT_LIST, lockSearches[SHORT_LIST])
+/** They have only a few hundred at most. */
+const SHORT_LISTS = ["last-win", "owner-of-the-lock-tidies-up"] as const
+for (const name of SHORT_LISTS) testOrders(name, lockSearches[name])

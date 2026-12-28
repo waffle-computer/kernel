@@ -10,10 +10,16 @@ import {
   stopPlan,
   TidiesAfterLastWin,
 } from "./after-the-end.ts"
-import { DeadOwner, ownerDies } from "./dead-owner.ts"
+import { DeadOwner, ownerDies, TidyOwner } from "./dead-owner.ts"
 import { LastWins, LeavesForGood, plan } from "./last-wins.ts"
 import { type LivesPlan, PAGE } from "./plan.ts"
-import { BROKEN_AFTER_STOP, LEFT_FOR_GOOD, LEFT_TO_PAGE, LivesMoment } from "./rules.ts"
+import {
+  BROKEN_AFTER_STOP,
+  ENDED_INSIDE,
+  LEFT_FOR_GOOD,
+  LEFT_TO_PAGE,
+  LivesMoment,
+} from "./rules.ts"
 import { lockLives } from "./suite.ts"
 
 type Runner = ThreadRunner<LivesPlan>
@@ -31,6 +37,9 @@ export const livesSearchesOf = (suite: ThreadSuite<LivesPlan>) => ({
   }),
   "owner-of-the-lock-dies": searchOf(suite, [LivesMoment.UNDONE], (runner) =>
     new DeadOwner(runner, suite, ownerDies, PAGE).all(),
+  ),
+  "owner-of-the-lock-tidies-up": searchOf(suite, [ENDED_INSIDE], (runner) =>
+    new TidyOwner(runner, suite, ownerDies, PAGE).all(),
   ),
   "tidies-after-last-win": searchOf(
     suite,

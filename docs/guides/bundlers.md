@@ -85,7 +85,7 @@ echo '{ "programs": [] }' > $to/programs/manifest.json
 
 On [Node and Bun](node-host.md), leave out `files` and `workers`.
 
-Serve the output with the [isolation headers](#production-isolation-headers).
+Serve the output with the [isolation headers](#production-isolation-headers). Some servers skip compression for `.wasm` files. Enable gzip or Brotli for `application/wasm` and check the `Content-Encoding` response header for `wafflify.wasm`.
 
 ### When a file is missing
 
