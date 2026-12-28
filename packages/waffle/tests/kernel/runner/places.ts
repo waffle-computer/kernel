@@ -87,25 +87,67 @@ export interface Remote {
   readonly url: string
   readonly sha256: string
 }
-/** Downloaded once for a checkout, and kept only if it is the right one. */
-export async function fetchedSource({ url, sha256 }: Remote): Promise<string> {
-  const path = join(BUILT, "test-sources", `${sha256.slice(0, 12)}-${basename(url)}`)
-  if (existsSync(path)) return path
-  const response = await fetch(url)
-  if (!response.ok) throw new Error(`GET ${url}: ${response.status}`)
-  const bytes = await response.bytes()
+const SOURCE_CACHE = join(BUILT, "test-sources")
+const SERVER_ERROR = 500
+const ATTEMPTS = 3
+const PAUSE_MS = 1000
+
+/** Only a failed transfer or a server error merits another request. A body can break after the headers arrive. */
+async function downloadSource(
+  url: string,
+  pause: (ms: number) => Promise<void>,
+): Promise<Uint8Array> {
+  for (let attempt = 1; ; attempt++) {
+    let status: number | undefined
+    try {
+      const response = await fetch(url)
+      if (response.ok) return await response.bytes()
+      status = response.status
+      await response.body?.cancel()
+    } catch (error) {
+      if (attempt === ATTEMPTS) throw error
+    }
+    if (status !== undefined && (status < SERVER_ERROR || attempt === ATTEMPTS))
+      throw new Error(`GET ${url}: ${status}`)
+    await pause(PAUSE_MS * attempt)
+  }
+}
+
+/** Verify the bytes on every hit. Only complete, verified downloads may appear under a cache name. */
+export async function fetchedSource(
+  { url, sha256 }: Remote,
+  {
+    cache = SOURCE_CACHE,
+    pause = Bun.sleep,
+  }: {
+    cache?: string
+    pause?: (ms: number) => Promise<void>
+  } = {},
+): Promise<string> {
+  const path = join(cache, `${sha256}-${basename(url)}`)
+  const cached = existsSync(path)
+  const bytes = cached ? await Bun.file(path).bytes() : await downloadSource(url, pause)
   const got = new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
-  if (got !== sha256) throw new Error(`${url} should have the sha256 ${sha256}, but it has ${got}`)
-  const early = `${path}.${process.pid}`
-  await Bun.write(early, bytes)
-  await rename(early, path)
+  if (got !== sha256) {
+    if (cached) await rm(path, { force: true })
+    throw new Error(`${url} should have the sha256 ${sha256}, but it has ${got}`)
+  }
+  if (cached) return path
+  const early = `${path}.${crypto.randomUUID()}`
+  try {
+    await Bun.write(early, bytes)
+    await rename(early, path)
+  } finally {
+    await rm(early, { force: true })
+  }
   return path
 }
 
 /** The files in an archive, without the one folder that they are all in. */
 export async function fetchedArchive(archive: Remote): Promise<string> {
   const packed = await fetchedSource(archive)
-  const folder = `${packed}.files`
+  // The CI cache contains only the archive. Always unpack from checked bytes in a fresh checkout.
+  const folder = join(BUILT, "test-source-trees", archive.sha256)
   if (existsSync(folder)) return folder
   const early = `${folder}.${process.pid}`
   await mkdir(early, { recursive: true })

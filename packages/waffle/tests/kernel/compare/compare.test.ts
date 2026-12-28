@@ -1,12 +1,15 @@
 /** The comparison finds a version that does something else. Here both are in TypeScript, and the second one has a fault. */
 import { afterAll, expect, test } from "bun:test"
 import { type CombinedCalls, P } from "../core.ts"
-import { forgetCore } from "../core/version.ts"
 import { answering, stopClock } from "../world.ts"
+import { Core } from "../core/builds.ts"
+import { chooseForFile } from "../scene.ts"
 import { CASES } from "./cases.ts"
 import { compareCase } from "./compare.ts"
 import type { Case } from "./case.ts"
 import type { Version } from "./side.ts"
+
+await chooseForFile(afterAll, Core.TYPESCRIPT)
 
 const HANG_MS = 120_000
 const NO_ROOM = -24
@@ -25,8 +28,6 @@ const planted = (plant: (calls: CombinedCalls) => void): Version => ({
 const compared = async (name: string, version: Version): Promise<string> =>
   (await compareCase(CASES.get(name)!, [measure, version])).bad.join("\n")
 afterAll(stopClock())
-// The next file may run in the same process, and would get the last one with a fault.
-afterAll(forgetCore)
 
 test(
   "two equal versions",

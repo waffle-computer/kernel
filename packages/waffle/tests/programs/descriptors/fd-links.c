@@ -164,8 +164,47 @@ static void names(void) {
   printf("they say: %s\n", link_of(by_dev));
 }
 
+/* A descriptor that is open on a link itself. Its name leads to that link, and not to what the link leads to. */
+static int on_link(const char *what, const char *link) {
+  int fd = need(open(link, O_PATH | O_NOFOLLOW), link);
+  printf("%s:", what);
+  return fd;
+}
+static void show_link(const char *what, const char *link) {
+  struct stat about;
+  int fd = on_link(what, link), result = stat(name_of(fd), &about);
+  printf(" %s", result < 0 ? error_name(errno) : type_of(&about));
+  printf(", the same %d", leads_to(name_of(fd), fd));
+  printf(", read %s", said(open(name_of(fd), O_RDONLY)));
+  printf(", as a folder %s", said(open(name_of(fd), O_PATH | O_DIRECTORY)));
+  int again = open(name_of(fd), O_PATH);
+  printf(", only the name %s, which has it too %d", said(again), leads_to(name_of(again), fd));
+  printf(", access %s\n", said(access(name_of(fd), X_OK)));
+}
+static void change_link(const char *what, const char *link) {
+  static const struct timespec TIMES[2] = {{1, 0}, {2, 0}};
+  int fd = on_link(what, link);
+  printf(" chmod %s", said(chmod(name_of(fd), 0600)));
+  printf(", times %s", said(utimensat(AT_FDCWD, name_of(fd), TIMES, 0)));
+  printf(", now %s", said(utimensat(AT_FDCWD, name_of(fd), NULL, 0)));
+  printf(", truncate %s\n", said(truncate(name_of(fd), 0)));
+}
+static void each_link(void (*look_at)(const char *what, const char *link)) {
+  int ends[2];
+  char pipe_name[40];
+  need(symlink("nowhere", "link"), "symlink");
+  need(pipe(ends), "pipe");
+  snprintf(pipe_name, sizeof pipe_name, "/proc/self/fd/%d", ends[0]);
+  look_at("a link in a folder", "link");
+  look_at("the current folder", "/proc/self/cwd");
+  look_at("a pipe", pipe_name);
+}
+static void links(void) { each_link(show_link); }
+static void link_changes(void) { each_link(change_link); }
+
 static const struct scene SCENES[] = {
     {"kinds", kinds},         {"files", files},     {"in-memory", in_memory}, {"terminals", terminals},
-    {"own-terminal", own_terminal}, {"process", process}, {"names", names},
+    {"own-terminal", own_terminal}, {"process", process}, {"names", names}, {"links", links},
+    {"link-changes", link_changes},
 };
 int main(int argc, char **argv) { return PLAY(SCENES, argv[1]); }

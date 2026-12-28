@@ -34,7 +34,7 @@ pub extern "C" fn set_terminal(caller: u32, fd: i32, asked: u32, arg: i32, how: 
         let is_master = match file.row().kind().get() {
             Some(FileKind::Master) => true,
             Some(FileKind::Tty) => false,
-            _ => return Ok(ioctl::ask(locked.quiet(), caller, file, asked).unpack()?),
+            _ => return Ok(ioctl::ask(locked, caller, file, asked).unpack()?),
         };
         let terminal = file.row().terminal().get();
         let control = Control {
