@@ -9,7 +9,7 @@ import { Clock, FdFlag } from "../../../kernel/abi/wire.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { setShared, sharedNow, wallNow } from "../../../store/clock.ts"
-import { Disposition, Errno, P, Signal } from "../core.ts"
+import { Disposition, Errno, F, I, P, PIPE_BASE, Signal } from "../core.ts"
 import { stopClock, WORKER } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { coreNamed } from "./builds.ts"
@@ -77,6 +77,38 @@ function sleeps(f: Findings, h: Hand, program: Program, wanted: number, ...asked
 }
 
 const cases: Readonly<Record<string, Case>> = {
+  "only the first request for readable data wakes a deferred pipe source"(f) {
+    const h = new Hand(false)
+    const { kernel, by } = h.world
+    eventsOf(h.world)
+    const program = new EventProgram(h)
+    const [read, poll, watch] = [0, 2, 4]
+    const source = childOf(h, h.task, WORKER)
+    for (const fd of [read, poll, watch]) {
+      program.pipe()
+      const pipe = kernel.fileWord(kernel.file(h.task.home, fd), F.Target)
+      kernel.update(() => kernel.set(PIPE_BASE + pipe * I.WORDS + I.Source, source.slot + 1))
+    }
+    const before = kernel.proc(source.slot, P.Wake)
+    const wakes = () => kernel.proc(source.slot, P.Wake) - before
+    const now = inTime(Clock.MONOTONIC, 0)
+    f.equal("poll for errors", program.poll(forErrors(poll), now), 0)
+    f.equal("no request for data", wakes(), 0)
+    f.equal("nonblocking", by.setFlags(h.task, read, FdFlag.NONBLOCK), 0)
+    program.list([BUFFER, 1])
+    f.equal("an empty pipe", program.read(read), Errno.AGAIN)
+    f.equal("the source heard the read", wakes(), 1)
+    f.equal("poll for data", program.poll(toRead(poll), now), 0)
+    f.equal("the source heard the poll", wakes(), 2)
+    const epoll = program.epoll()!
+    f.equal("watch for data", program.watch(epoll, watch), 0)
+    f.equal("no data yet", program.wait(epoll, 0), 0)
+    f.equal("the source heard epoll", wakes(), 3)
+    f.equal("poll all three", program.poll(toRead(read), toRead(poll), toRead(watch), now), 0)
+    f.equal("no second request", wakes(), 3)
+    f.isWhole(h)
+    isInRust(f, h, "fd_read", "poll_oneoff", "epoll_ctl", "epoll_pwait")
+  },
   "a pipe, from both ends"(f) {
     const h = new Hand(false)
     const program = new Program(h)

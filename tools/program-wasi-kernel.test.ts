@@ -178,16 +178,37 @@ for (const host of hosts) {
     assert.equal(unreadable.status, GeneratorStatus.Ok, unreadable.stderr)
   })
 
+  for (const method of ["--epoll", "--poll", "--nonblock"]) {
+    test(`${host.name}: ${method} sees the first byte and an empty input`, () => {
+      const args = grant.concat("--", generator, method)
+      const data = run(host, args, scratch, "hello")
+      assert.equal(data.status, GeneratorStatus.Ok, data.stderr)
+      assert.equal(data.stdout, "h")
+      const empty = run(host, args)
+      assert.equal(empty.status, GeneratorStatus.Ok, empty.stderr)
+      assert.equal(empty.stdout, "end\n")
+    })
+  }
+
+  test(`${host.name}: unreadable stdin fails the read after startup`, () => {
+    const failed = shell(host, '"$@" - bad.c 0>/dev/null')
+    assert.equal(failed.status, 1, failed.stderr)
+    assert.match(failed.stderr, /cannot read input: .*EBADF/)
+  })
+
   test(`${host.name}: a generated file must land in the granted directory`, () => {
-    for (const directory of ["/tmp", "/home/user", "/work", "/project"]) {
+    for (const directory of ["/tmp", "/home/user", "/work", "/project", "/run", "/dev/shm"]) {
       const result = run(host, grant.concat("--", generator, "src/input.txt", directory + "/out.c"))
       assert.equal(result.status, GeneratorStatus.Output, result.stderr)
       assert.match(result.stderr, /out\.c/)
     }
-    const mounted = ["--dir", "/tmp/project=" + scratch, "--", generator]
-    const allowed = run(host, mounted.concat("src/input.txt", "/tmp/project/inside.c"))
-    assert.equal(allowed.status, GeneratorStatus.Ok, allowed.stderr)
-    assert.equal(readFileSync(join(scratch, "inside.c"), "utf8"), GENERATED)
+    for (const directory of ["/tmp/project", "/run/project"]) {
+      const mounted = ["--dir", directory + "=" + scratch, "--", generator]
+      const output = directory.slice(1).replace("/", "-") + ".c"
+      const allowed = run(host, mounted.concat("src/input.txt", directory + "/" + output))
+      assert.equal(allowed.status, GeneratorStatus.Ok, allowed.stderr)
+      assert.equal(readFileSync(join(scratch, output), "utf8"), GENERATED)
+    }
   })
 
   test(`${host.name}: a full output device fails the write after startup`, () => {

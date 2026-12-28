@@ -98,10 +98,11 @@ Both hosts share the rest of the contract:
 After the runner reads the executable and selects the kernel, a missing guest path returns 127.
 A kernel startup failure or refused execution returns 126. If a reader closes an output pipe
 early, the runner stops the command and returns 141, the shell status for SIGPIPE. Other
-output errors return 1.
+output errors and failures reading host input return 1.
 
-Put generated files inside the granted directory. The kernel runner leaves the caller's
-input untouched until a command waits for it. Three details differ from the private runner.
+Put generated files inside the granted directory. The kernel runner omits the usual writable
+volumes at `/run` and `/dev/shm`. It leaves the caller's input untouched until a command
+reads stdin or checks it for readable data. Three details differ from the private runner.
 
 - Standard input travels through a pipe. A command cannot seek on stdin, even when
   the caller redirects a file into it.

@@ -3103,7 +3103,10 @@ export class Kernel {
     const { words } = this
     const pipe = this.fileWord(file, F.Target)
     const row = PIPE_BASE + pipe * I.WORDS
-    if (kind === FileKind.PipeRead) return (this.held(pipe) > 0 ? read : 0) | (words[row + I.Writers] === 0 ? Ready.Hup : 0)
+    if (kind === FileKind.PipeRead) {
+      if (read) this.askForInput(row)
+      return (this.held(pipe) > 0 ? read : 0) | (words[row + I.Writers] === 0 ? Ready.Hup : 0)
+    }
     return (this.hasRoom(pipe) ? write : 0) | (words[row + I.Readers] === 0 ? Ready.Err : 0)
   }
 
@@ -3203,6 +3206,14 @@ export class Kernel {
     return fd
   }
 
+  /** A nonblocking read or poll can ask for input without joining a wait list. */
+  private askForInput(row: number): void {
+    const source = this.words[row + I.Source]!
+    if (!source) return
+    this.set(row + I.Source, 0)
+    this.wakes.push(rowOf(source - 1) + P.Wake)
+  }
+
   /** Copies up to `length` bytes into `target`. Zero is end of file. */
   readPipe(slot: number, pipe: number, nonblocking: boolean, target: Uint8Array): number {
     return this.change(this, this.readPipeLocked, slot, pipe, nonblocking, target)
@@ -3220,6 +3231,7 @@ export class Kernel {
     const held = (words[row + I.Head]! - tail) | 0
     if (held === 0) {
       if (words[row + I.Writers] === 0) return 0
+      this.askForInput(row)
       return nonblocking ? -Errno.AGAIN : this.waitOn(slot, row + I.ReadWait)
     }
     const count = Math.min(held, length)

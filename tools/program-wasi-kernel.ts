@@ -59,7 +59,7 @@ const WOULD_BLOCK = "EAGAIN"
 const RETRY_MS = 1
 const IDLE = 0
 const SEARCHABLE = 0o555
-const OUTPUT_ERROR = 1
+const IO_ERROR = 1
 
 interface KernelCommand {
   readonly program: string
@@ -110,16 +110,23 @@ function report(message: string): void {
   }
 }
 
+class InputFailure extends Error {}
+
 function hostInput(): ReadableStream<Uint8Array> {
-  const chunks: AsyncIterator<Uint8Array> = process.stdin[Symbol.asyncIterator]()
+  let chunks: AsyncIterator<Uint8Array> | undefined
   return new ReadableStream<Uint8Array>({
     cancel() {
-      process.stdin.destroy()
+      if (chunks) process.stdin.destroy()
     },
     async pull(controller) {
-      const chunk = await chunks.next()
-      if (chunk.done) controller.close()
-      else controller.enqueue(chunk.value)
+      try {
+        chunks ??= process.stdin[Symbol.asyncIterator]()
+        const chunk = await chunks.next()
+        if (chunk.done) controller.close()
+        else controller.enqueue(chunk.value)
+      } catch (cause) {
+        throw new InputFailure(String(cause), { cause })
+      }
     },
   })
 }
@@ -148,7 +155,14 @@ async function execute(command: KernelCommand): Promise<number> {
 
   const cwd = command.cwd ?? guestPathOf(process.cwd(), mounted) ?? ROOT
   const { createRuntime } = await import("@waffle-os/runtime")
-  const runtime = createRuntime()
+  // Leave out the usual writable volumes at /run and /dev/shm.
+  const runtime = createRuntime({
+    mounts: [
+      { at: ROOT, type: "tmpfs" },
+      { at: "/proc", type: "procfs" },
+      { at: "/dev", type: "devfs" },
+    ],
+  })
   try {
     await mountGrant(runtime, at, hostPath)
     const { exit } = await runtime.run(program, args, {
@@ -172,11 +186,15 @@ export async function runKernelCommand(command: KernelCommand): Promise<number> 
   try {
     return await execute(command)
   } catch (error) {
+    if (error instanceof InputFailure) {
+      report(`${command.program}: cannot read input: ${error.message}`)
+      return IO_ERROR
+    }
     if (error instanceof OutputFailure) {
       const { cause } = error
       report(`${command.program}: cannot write output: ${error.message}`)
       if (cause instanceof Error && "code" in cause && cause.code === PIPE_ERROR) return BROKEN_PIPE
-      return OUTPUT_ERROR
+      return IO_ERROR
     }
     report(`${command.program}: cannot start: ${String(error)}`)
     return CANNOT_EXECUTE

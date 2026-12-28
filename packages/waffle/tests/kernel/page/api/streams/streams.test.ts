@@ -103,7 +103,7 @@ test.each([65_536, 65_537, 69_622, 69_632, 69_633, 135_168, 200_000])(
     await carried
   },
 )
-test("a deferred input stays unopened if the program never waits for data", async () => {
+test("a deferred input stays unopened if the program never asks for data", async () => {
   let opened = 0
   const stdin = () => {
     opened++
@@ -116,7 +116,7 @@ test("a deferred input stays unopened if the program never waits for data", asyn
   expect(opened).toBe(0)
 })
 
-test("the first wait for input opens one stream for the command", async () => {
+test("the first request for input opens one stream for the command", async () => {
   let opened = 0
   const stdin = () => {
     opened++

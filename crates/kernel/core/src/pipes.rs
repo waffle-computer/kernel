@@ -8,7 +8,7 @@ use crate::fifos;
 use crate::files::{bind, new_file, note_maker};
 use crate::held::{Step, keep, opened};
 use crate::memories::has_memory_alone;
-use crate::waits::{MOST_BESIDE_WAKES, tell_watchers, wait_if_it_may, wake_waiters};
+use crate::waits::{MOST_BESIDE_WAKES, tell_watchers, wait_if_it_may, wait_in, wake_waiters};
 use abi::layout::{Errno, FileKind, access, kept_rows, kernel, pipe_ends, shown};
 use abi::{Answer, Refusal, Small, Stop};
 use ground::Cut;
@@ -44,6 +44,15 @@ fn ring(pipe: PipeId) -> &'static Bytes {
 }
 
 // What `poll` asks
+
+/// Even a reader that never joins a wait list can ask the page to open a deferred source.
+pub fn ask_for_input(locked: Locked, pipe: PipeId) {
+    let source = pipe.row().source();
+    if let Some(slot) = source.get() {
+        locked.set(source, None);
+        locked.wake(slot);
+    }
+}
 
 #[inline(always)]
 pub fn has_bytes(pipe: PipeId) -> bool {
@@ -122,14 +131,20 @@ pub fn read(
         if there == 0 {
             let is_over = row.writers().is(0) || step.is_later();
             if is_over {
-                return Ok(0);
+                return Ok(Some(0));
             }
-            let seen = wait_if_it_may(locked, me, file, row.read_wait())?;
+            ask_for_input(locked, pipe);
+            // Report EAGAIN after committing the request, since a refusal rolls it back.
+            if flags.is_nonblocking() {
+                return Ok(None);
+            }
+            let seen = wait_in(locked, me, file, row.read_wait());
             return Err(Stop::NotYet(seen));
         }
         keep(locked, me, file, step);
-        Ok(take_out(locked, me, pipe, there, bytes, step))
-    })
+        Ok(Some(take_out(locked, me, pipe, there, bytes, step)))
+    })?
+    .ok_or_else(|| Errno::EAGAIN.into())
 }
 /// Up to `bytes` of the `there` bytes in a pipe go onto the stage, and out of the pipe. Or a step that copies them itself hears
 /// where they are, if they are more than one step brings.

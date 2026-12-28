@@ -315,8 +315,18 @@ export class PageProcess {
   async unread(fd: number, isEnough: () => boolean): Promise<void> {
     await this.until(() => (isEnough() ? 0 : this.readersGone(fd, false)))
   }
-  /** The first read or poll that waits on this pipe. Notices also recheck pending calls on
-   * their periodic look, since joining a wait list does not itself wake a writer. */
+  /** Arm the source before the program gets its end, so even its first poll can open it. */
+  async deferInput(fd: number): Promise<void> {
+    const { kernel, slot } = this
+    await this.call(() =>
+      kernel.update(() => {
+        const pipe = this.pipeOf(fd)
+        if (pipe === NONE) throw new KernelError(Errno.BADF, "no input pipe")
+        kernel.set(PIPE_BASE + pipe * I.WORDS + I.Source, slot + 1)
+      }),
+    )
+  }
+  /** The first request for input, or false when the pipe closes unused. */
   async whenReading(fd: number, closed: () => boolean): Promise<boolean> {
     const answer = await this.until(() => this.kernel.update(() => this.inputWanted(fd, closed)))
     return answer === true
@@ -328,10 +338,7 @@ export class PageProcess {
     if (pipe === NONE) return false
     const row = PIPE_BASE + pipe * I.WORDS
     if (this.words[row + I.Readers] === 0) return false
-    for (let part = 0; part < this.kernel.at.maskWords; part++) {
-      if (this.words[row + I.ReadWait + part] !== 0) return true
-    }
-    return WOULD_BLOCK
+    return this.words[row + I.Source] === 0 ? true : WOULD_BLOCK
   }
   /** The same as a question. */
   async isUnread(fd: number): Promise<boolean> {

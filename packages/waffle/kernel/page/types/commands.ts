@@ -42,7 +42,7 @@ export interface CommandOptions {
   readonly env?: Readonly<Record<string, string>>
   /**
    * A stream stays locked after the command ends, so each command needs its own.
-   * A factory opens the stream once, only when a program waits for input on the pipe.
+   * A factory opens the stream once, when a program first reads or checks the pipe for readable data.
    */
   readonly stdin?:
     | Uint8Array

@@ -3,12 +3,17 @@
 // the working directory.
 // Each failure has its own exit status so the command runner's callers can tell them apart.
 #include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/epoll.h>
+#include <unistd.h>
 
 enum status {
   STATUS_OK = 0,
@@ -46,7 +51,44 @@ static int write_source(const char *path, const struct job *job) {
   return fclose(output) == 0;
 }
 
+static int wait_for_input(const char *method) {
+  if (!strcmp(method, "--epoll")) {
+    int ep = epoll_create1(0);
+    struct epoll_event event = {.events = EPOLLIN};
+    if (ep < 0) return -1;
+    int ready = epoll_ctl(ep, EPOLL_CTL_ADD, STDIN_FILENO, &event);
+    if (!ready) ready = epoll_wait(ep, &event, 1, -1);
+    close(ep);
+    return ready;
+  }
+  if (!strcmp(method, "--poll")) {
+    struct pollfd fd = {.fd = STDIN_FILENO, .events = POLLIN};
+    int ready;
+    do {
+      ready = poll(&fd, 1, 0);
+    } while (!ready);
+    return ready;
+  }
+  return fcntl(STDIN_FILENO, F_SETFL, O_NONBLOCK) == 0 ? 1 : -1;
+}
+
+static int read_input(const char *method) {
+  if (wait_for_input(method) < 0) return STATUS_INPUT;
+  char byte;
+  ssize_t count;
+  do {
+    count = read(STDIN_FILENO, &byte, 1);
+  } while (count < 0 && errno == EAGAIN);
+  if (count < 0) return STATUS_INPUT;
+  if (count == 0) puts("end");
+  else putchar(byte);
+  return STATUS_OK;
+}
+
 int main(int argc, char **argv) {
+  if (argc == 2 && (!strcmp(argv[1], "--poll") || !strcmp(argv[1], "--epoll") ||
+                    !strcmp(argv[1], "--nonblock")))
+    return read_input(argv[1]);
   if (argc == 2 && (!strcmp(argv[1], "--stdout") || !strcmp(argv[1], "--stderr"))) {
     FILE *stream = !strcmp(argv[1], "--stdout") ? stdout : stderr;
     uint32_t words[1024];
