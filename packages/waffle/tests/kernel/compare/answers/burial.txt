@@ -3,7 +3,7 @@
 tell a Worker to stop that has a program
   wakes root and owner and group and stranger and child 1 and child 1's thread (gone) and process 8 and 41 rows that nobody has and every Worker
   root: last child none → 6 with signal KILL
-  child 1: state runs → over with signal KILL, worker 3 → -1, threads 1 → none, memory 0 → none, works in /open → none, its threads 2 → none, exit none → signal KILL, held by none → 3
+  child 1: state runs → over with signal KILL, worker 3 → -1, threads 1 → none, memory 0 → none, kept memory 1 → none, works in /open → none, its threads 2 → none, exit none → signal KILL, held by none → 3
   thread 2 of child 1 is gone
   process 8: parent child 1 → none
   child 1 fd 0 is gone
@@ -11,6 +11,7 @@ tell a Worker to stop that has a program
   the system: locks 3 → 1
   worker 3: state busy → dead, now may change nothing more
   memory 0: state used → free, lost none → 8
+  memory 1: state kept → free, lost none → 8
   lock of process 6 on /open/b from 0 to its end is gone
   lock of an open file, child 1 fd 3, on /open/b from 0 to its end is gone
   the blocks: of child 1 2 → none, of worker 3, until it is gone none → 2
@@ -20,7 +21,7 @@ bury a Worker that nobody has told to stop
   answers {"heldLock":false,"undone":0}
   wakes root and owner and group and stranger and child 1 and child 1's thread (gone) and process 8 and 41 rows that nobody has and every Worker
   root: last child none → 6 with signal KILL
-  child 1: state runs → over with signal KILL, worker 3 → -1, threads 1 → none, memory 0 → none, works in /open → none, its threads 2 → none, exit none → signal KILL
+  child 1: state runs → over with signal KILL, worker 3 → -1, threads 1 → none, memory 0 → none, kept memory 1 → none, works in /open → none, its threads 2 → none, exit none → signal KILL
   thread 2 of child 1 is gone
   process 8: parent child 1 → none
   child 1 fd 0 is gone
@@ -30,6 +31,7 @@ bury a Worker that nobody has told to stop
   the system: blocks 2 → none, locks 3 → 1, deaths none → 1
   worker 3: state busy → dead, pages 100 → none, load 3 → none, active 3 → none, spare 1 → none
   memory 0: state used → free, known 8 → none
+  memory 1: state kept → free, known 8 → none
   lock of process 6 on /open/b from 0 to its end is gone
   lock of an open file, child 1 fd 3, on /open/b from 0 to its end is gone
   the blocks: of child 1 2 → none
@@ -44,6 +46,7 @@ bury a Worker that was told to stop
   the system: blocks 2 → none, deaths none → 1
   worker 3: pages 100 → none, load 3 → none, active 3 → none, spare 1 → none
   memory 0: known 8 → none, lost 8 → none
+  memory 1: known 8 → none, lost 8 → none
   the blocks: of worker 3, until it is gone 2 → none
   no Linux has checked this: a Worker that ends
 
@@ -107,7 +110,7 @@ bury a Worker that had files and pages for itself
 give the number of a Worker to a new one
   wakes root and owner and group and stranger and child 1 and child 1's thread (gone) and process 8 and 41 rows that nobody has and every Worker
   root: last child none → 6 with signal KILL
-  child 1: state runs → over with signal KILL, worker 3 → -1, threads 1 → none, memory 0 → none, works in /open → none, its threads 2 → none, exit none → signal KILL
+  child 1: state runs → over with signal KILL, worker 3 → -1, threads 1 → none, memory 0 → none, kept memory 1 → none, works in /open → none, its threads 2 → none, exit none → signal KILL
   thread 2 of child 1 is gone
   process 8: parent child 1 → none
   child 1 fd 0 is gone
@@ -117,6 +120,7 @@ give the number of a Worker to a new one
   the system: blocks 2 → none, locks 3 → 1, deaths none → 1
   worker 3: state busy → none, pages 100 → none, load 3 → none, active 3 → none, spare 1 → none, can start the programs 0 → none, began again none → 1 times
   memory 0: state used → free, known 8 → none
+  memory 1: state kept → free, known 8 → none
   lock of process 6 on /open/b from 0 to its end is gone
   lock of an open file, child 1 fd 3, on /open/b from 0 to its end is gone
   the blocks: of child 1 2 → none
