@@ -330,6 +330,7 @@ export class SegmentLog {
       reader.isHurt = isHurt
       return reader
     }
+    reader.leftOut = { number: group, words: last }
     reader.stepBack()
     if (!before || isWhole(before)) return reader
     // Only the group that is left out proves that the one before it was saved. Without it, that one would be left out next.
@@ -361,6 +362,8 @@ export class Reader {
   isCut = false
   /** The last group before it counts, and contents of it are missing. */
   isHurt = false
+  /** The last group had a whole log entry but lacked contents, so this mount went back one commit. */
+  leftOut: Group | undefined
   later: Later = { groups: [], segments: new Set(), seen: 0 }
   /** See `Search`. */
   unsure: readonly number[] = []

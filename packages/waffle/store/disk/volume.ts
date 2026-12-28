@@ -477,6 +477,8 @@ function mountFrom(
   const loss = lossOf(found, highest, since, known)
   if (found.hasGap)
     index.skipTo(numberAfterGap(index, found.later.groups.concat(loss?.later.groups ?? [])))
+  // Another mount may have seen this commit with the root record that confirmed it. Even the new /tmp needs a fresh number.
+  if (found.leftOut && !found.hasGap) index.skipTo(numberAfterGap(index, [found.leftOut]))
   if (loss) held.takenByLog(loss.later.segments)
   const kept = new Kept(space, loss?.later, log.segments)
   held.fit()
