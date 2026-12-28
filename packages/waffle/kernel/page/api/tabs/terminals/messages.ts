@@ -22,6 +22,10 @@ export const LeaderSays = Object.freeze({
   Capturing: "capturing",
   /** Ask once more even if the app has stopped pulling. */
   Drain: "drain",
+  /** The view acknowledged the final answer before its grant ended. */
+  Finished: "finished",
+  /** The leader retired this copy before the view could acknowledge it. */
+  Expired: "expired",
   /** So many bytes that were typed there need no room any more. */
   Typed: "typed",
   /** The leader shows nothing any more. */
@@ -64,4 +68,6 @@ export type FromLeader =
   | ({ readonly kind: typeof LeaderSays.Capturing; readonly request: number } & Copy)
   | ({ readonly kind: typeof LeaderSays.Typed; readonly count: number } & Copy)
   | ({ readonly kind: typeof LeaderSays.Drain } & Copy)
+  | ({ readonly kind: typeof LeaderSays.Finished } & Copy)
+  | ({ readonly kind: typeof LeaderSays.Expired } & Copy)
   | { readonly kind: typeof LeaderSays.Over }

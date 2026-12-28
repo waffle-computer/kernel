@@ -42,6 +42,8 @@ export class Remote implements RemoteTerminal {
   private keys = 0
   private room: PromiseWithResolvers<void> | undefined
   private isOver = false
+  /** The last answer, awaiting confirmation that the leader accepted Leave. */
+  private final: readonly TerminalFrame[] | undefined
 
   constructor(
     { id, title, isWritable }: Granted,
@@ -98,12 +100,19 @@ export class Remote implements RemoteTerminal {
     clearTimeout(this.timer)
     this.isWanted = false
     this.isAsked = final
-    const last = frames.at(-1)
-    if (last) this.enqueue(frames, last)
-    // Acknowledge EOF only once the final answer won the race with the deadline.
-    if (final) this.close()
+    if (!final) return this.enqueue(frames)
+    // A suspended page can receive a final answer after the leader has already retired it.
+    this.final = frames
+    if (this.copy !== undefined) this.say({ kind: ViewerSays.Leave, copy: this.copy })
   }
-  private enqueue(frames: readonly TerminalFrame[], last: TerminalFrame): void {
+  finish(): void {
+    if (!this.final) return
+    this.enqueue(this.final)
+    this.close()
+  }
+  private enqueue(frames: readonly TerminalFrame[]): void {
+    const last = frames.at(-1)
+    if (!last) return
     // Enqueuing can trigger another pull when several reads are outstanding.
     this.at = last.at + last.bytes.length
     this.generation = last.generation
@@ -113,12 +122,13 @@ export class Remote implements RemoteTerminal {
     this.isWanted = true
     this.ask(true)
   }
-  end(): void {
+  end(error?: VfsErrnoError): void {
     if (this.isOver) return
     this.isOver = true
     this.letGo()
     this.outlet.letGo()
-    this.controller?.close()
+    if (error) this.controller?.error(error)
+    else this.controller?.close()
     this.controller = undefined
     this.room?.reject(closed())
   }
@@ -135,6 +145,7 @@ export class Remote implements RemoteTerminal {
   letGo(): void {
     clearTimeout(this.timer)
     this.copy = undefined
+    this.final = undefined
   }
   /** Takes no keys and asks for nothing. Keys that are on their way go on. */
   pause(): void {
@@ -157,7 +168,7 @@ export class Remote implements RemoteTerminal {
   write(bytes: Uint8Array): number {
     if (!(bytes instanceof Uint8Array)) throw new TypeError("Terminal write expects a Uint8Array")
     const { copy } = this
-    if (copy === undefined || this.isPaused || this.readOnly) return 0
+    if (copy === undefined || this.isPaused || this.readOnly || this.final) return 0
     // A copy, because all of the app's buffer would be sent with a part of it.
     const taken = ownBytes(bytes.subarray(0, MOST_KEYS - this.keys))
     if (taken.length === 0) return 0
@@ -184,7 +195,7 @@ export class Remote implements RemoteTerminal {
   }
   async writable(): Promise<void> {
     if (this.readOnly) throw new VfsErrnoError(Errno.EPIPE, NO_KEYS)
-    if (this.isOver) throw closed()
+    if (this.isOver || this.final) throw closed()
     if (this.hasRoom) return
     this.room ??= Promise.withResolvers()
     await this.room.promise
@@ -200,7 +211,7 @@ export class Remote implements RemoteTerminal {
   close(): void {
     if (this.isOver) return
     const { copy } = this
-    if (copy !== undefined) this.say({ kind: ViewerSays.Leave, copy })
+    if (copy !== undefined && !this.final) this.say({ kind: ViewerSays.Leave, copy })
     this.end()
     this.onClose()
   }

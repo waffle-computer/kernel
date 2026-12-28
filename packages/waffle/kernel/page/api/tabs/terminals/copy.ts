@@ -17,6 +17,7 @@ export class Copy implements Watcher {
     readonly shared: Shared,
     readonly isWritable: boolean,
     private readonly say: (message: FromLeader) => void,
+    private readonly drop: (copy: Copy) => void,
   ) {
     shared.watch(this)
   }
@@ -84,6 +85,10 @@ export class Copy implements Watcher {
   }
   resize(size: Size): void {
     if (!this.shared.isOver) this.shared.resize(this, size)
+  }
+  expire(): void {
+    this.say({ kind: LeaderSays.Expired, copy: this.number })
+    this.drop(this)
   }
   leave(): void {
     // Aborting a provider can synchronously revoke this view during a timeout request.

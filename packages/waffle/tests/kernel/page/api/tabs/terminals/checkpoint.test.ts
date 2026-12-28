@@ -10,6 +10,7 @@ import type {
   TerminalFrame,
   TerminalPosition,
 } from "../../../../../../kernel/page/types/tabs.ts"
+import { Errno } from "../../../../../../vfs/errno.ts"
 import { PlayedSite, until } from "../played-site.ts"
 import { bytesOf, grant, has, only, PlayedTerminal } from "./played-terminal.ts"
 import { FORMAT } from "./screen.ts"
@@ -251,14 +252,16 @@ test.each(["cancel", "revoke", "leave"] as const)(
   async (action) => {
     const wait = deferred()
     const { reader, a, b, site } = await setup(wait.capture)
-    const first = reader.read()
+    const first = reader.read().catch((error: unknown) => error)
     const signal = await wait.started
     if (action === "cancel") await reader.cancel()
     if (action === "revoke") grant(a, false)
     if (action === "leave") await a.presence.leave()
     await until(() => signal.aborted, "capture aborted")
     wait.finish(state())
-    expect((await first).done).toBe(true)
+    if (action === "cancel") expect(await first).toMatchObject({ done: true })
+    else
+      expect(await first).toMatchObject({ errno: action === "leave" ? Errno.EPIPE : Errno.EACCES })
     expect(b.presence.view?.terminals ?? []).toEqual([])
     const sent = site.channels.traffic.map(({ message }) => (message as { kind: string }).kind)
     expect(sent).not.toContain(LeaderSays.Frames)
@@ -385,7 +388,7 @@ test("a grant revoked by the abort listener sends no cut", async () => {
   const first = reader.read()
   const signal = await wait.started
   signal.addEventListener("abort", () => grant(a, false))
-  expect((await first).done).toBe(true)
+  await expect(first).rejects.toMatchObject({ errno: Errno.EACCES })
   wait.finish(state())
   const sent = site.channels.traffic.map(({ message }) => (message as { kind: string }).kind)
   expect(sent).not.toContain(LeaderSays.Frames)

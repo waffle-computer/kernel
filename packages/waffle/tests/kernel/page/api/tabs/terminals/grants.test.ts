@@ -9,6 +9,7 @@ import {
 import { Serving } from "../../../../../../kernel/page/api/tabs/terminals/serving.ts"
 import { Watching } from "../../../../../../kernel/page/api/tabs/terminals/watching.ts"
 import type { RemoteTerminal, SharedTerminal } from "../../../../../../kernel/page/types/tabs.ts"
+import { Errno } from "../../../../../../vfs/errno.ts"
 import { PlayedSite, until } from "../played-site.ts"
 import { bytesOf, grant, has, only, PlayedTerminal, twoTabs } from "./played-terminal.ts"
 import { FORMAT } from "./screen.ts"
@@ -60,7 +61,10 @@ async function capturing() {
   const b = site.open("b", { terminalFormat: FORMAT })
   await b.follows(a)
   await has(b, 1)
-  const first = only(b).output.getReader().read()
+  const first = only(b)
+    .output.getReader()
+    .read()
+    .catch((error: unknown) => error)
   const signal = await started.promise
   return { a, b, shared, first, signal, finish: () => ready.resolve(undefined) }
 }
@@ -74,7 +78,7 @@ test("a grant refresh during final capture preserves only the existing copy", as
   await until(() => c.heard.includes(LeaderSays.Terminals), "new view gets its list")
   expect(lists()).toEqual([[true], [true], []])
   finish()
-  expect((await first).value?.isCut).toBe(true)
+  expect(await first).toMatchObject({ value: { isCut: true } })
   await has(b, 0)
 })
 
@@ -87,7 +91,7 @@ test.each([true, false])(
     if (again) remove()
     else grant(a, false, shared)
     finish()
-    expect((await first).done).toBe(true)
+    expect(await first).toMatchObject({ errno: Errno.EACCES })
     expect(lists()).toEqual(again ? [[true], [], [true]] : [[true], [false], []])
   },
 )
@@ -115,7 +119,7 @@ test("ending a lease retires its views before abort callbacks run", async () => 
   )
   await a.presence.leave()
   finish()
-  expect((await first).done).toBe(true)
+  expect(await first).toMatchObject({ errno: Errno.EPIPE })
   expect(lists()).toEqual([[true]])
 })
 
@@ -166,7 +170,8 @@ test("manual close and unread EOF retain no copies on a long-lived line", async 
         () => a.heard.filter((kind) => kind === ViewerSays.Leave).length === index + 1,
         "one Leave",
       )
-      expect(shown).toHaveLength(0)
+      await until(() => shown.length === 0, "the view takes the confirmation")
+      await granted.settled
     }
     serving.change(grants)
     expect(lists().at(-1)).toEqual([])

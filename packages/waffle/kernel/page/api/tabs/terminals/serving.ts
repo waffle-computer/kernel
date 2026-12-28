@@ -64,11 +64,11 @@ class Viewer {
   }
   private add(shared: Shared, isWritable: boolean): Copy {
     const number = ++this.count
-    const copy = new Copy(number, shared, isWritable, this.say)
+    const copy = new Copy(number, shared, isWritable, this.say, this.drop)
     this.copies.set(number, copy)
     return copy
   }
-  private drop(copy: Copy): void {
+  private readonly drop = (copy: Copy): void => {
     this.copies.delete(copy.number)
     copy.leave()
   }
@@ -79,7 +79,10 @@ class Viewer {
     if (message.kind === ViewerSays.Want) copy.want(message)
     else if (message.kind === ViewerSays.Type) copy.type(message.bytes)
     else if (message.kind === ViewerSays.Size) copy.resize(message)
-    else this.drop(copy)
+    else {
+      if (copy.shared.isOver) this.say({ kind: LeaderSays.Finished, copy: copy.number })
+      this.drop(copy)
+    }
   }
   end(): void {
     this.onEnd()

@@ -22,6 +22,10 @@ export class KeptOutput {
     this.put(last, this.end - last.length)
     this.first = Math.max(this.first, this.end - this.ring.length)
   }
+  release(): void {
+    this.first = this.end
+    this.ring = new Uint8Array()
+  }
   /** Keeps at least so much from now on. */
   grow(size: number): void {
     if (size <= this.ring.length) return

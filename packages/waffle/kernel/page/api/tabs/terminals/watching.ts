@@ -1,4 +1,5 @@
 /** The leader's terminals in another tab, as long as that follows it. A tab whose leader grants none never loads this file. */
+import { Errno, VfsErrnoError } from "../../../../../vfs/errno.ts"
 import { reportLater } from "../../../own/callbacks.ts"
 import type { RemoteTerminal } from "../../../types/tabs.ts"
 import type { Channel, ViewLinks } from "../surroundings.ts"
@@ -52,9 +53,15 @@ export class Watching {
     for (const { hasKeys } of this.terminals.values()) if (hasKeys) return
     this.hangUp()
   }
-  end(): void {
+  lost(): void {
+    this.end(new VfsErrnoError(Errno.EPIPE, "The terminal leader is gone"))
+  }
+  end(error?: VfsErrnoError): void {
     this.hangUp()
-    this.endAll()
+    const all = Array.from(this.terminals.values())
+    this.terminals.clear()
+    for (const terminal of all) terminal.end(error)
+    if (all.length > 0) this.onChange([])
   }
 
   private open(): void {
@@ -86,15 +93,17 @@ export class Watching {
 
   private hear(message: FromLeader): void {
     if (message.kind === LeaderSays.Terminals) return this.have(message.terminals)
-    if (message.kind === LeaderSays.Over) {
-      this.hangUp()
-      return this.endAll()
-    }
+    if (message.kind === LeaderSays.Over) return this.lost()
     const terminal = Array.from(this.terminals.values()).find(({ copy }) => copy === message.copy)
     if (!terminal) return
     if (message.kind === LeaderSays.Typed) return terminal.typed(message.count)
     if (message.kind === LeaderSays.Capturing) return terminal.capturing(message.request)
     if (message.kind === LeaderSays.Drain) return terminal.drain()
+    if (message.kind === LeaderSays.Finished) return terminal.finish()
+    if (message.kind === LeaderSays.Expired) {
+      terminal.end(revoked())
+      return this.forget(terminal)
+    }
     terminal.take(message)
   }
   /** One that was here before somebody looked away goes on. */
@@ -114,7 +123,7 @@ export class Watching {
       if (terminal.copy === undefined) terminal.begin(one.copy)
     }
     const now = Array.from(this.terminals.values())
-    for (const terminal of before) if (!now.includes(terminal)) terminal.end()
+    for (const terminal of before) if (!now.includes(terminal)) terminal.end(revoked())
     const isUnchanged = now.length === before.length && now.every((one, at) => one === before[at])
     if (!isUnchanged) this.onChange(now)
   }
@@ -131,13 +140,9 @@ export class Watching {
     this.terminals.delete(terminal.id)
     this.onChange(Array.from(this.terminals.values()))
   }
-  private endAll(): void {
-    const all = Array.from(this.terminals.values())
-    this.terminals.clear()
-    for (const terminal of all) terminal.end()
-    if (all.length > 0) this.onChange([])
-  }
 }
+
+const revoked = () => new VfsErrnoError(Errno.EACCES, "The terminal grant ended")
 
 const isSame = (terminal: Remote, { id, isWritable }: Granted): boolean =>
   terminal.id === id && terminal.readOnly === !isWritable

@@ -7,6 +7,7 @@ import type {
   WorkspacePresence,
 } from "../../../../../../kernel/page/types/tabs.ts"
 import type { Runtime } from "../../../../../../runtime.ts"
+import { Errno, VfsErrnoError } from "../../../../../../vfs/errno.ts"
 import { FIRST } from "../../boot/tools.ts"
 import { ENV } from "../../case.ts"
 import { until } from "../../life/tools.ts"
@@ -33,7 +34,12 @@ class Glass {
   private news = Promise.withResolvers<void>()
 
   constructor(readonly terminal: RemoteTerminal | SharedTerminalLocal) {
-    void this.look()
+    void this.look().catch((error: unknown) => {
+      if (!("readOnly" in terminal) || !(error instanceof VfsErrnoError)) throw error
+      if (error.errno !== Errno.EACCES && error.errno !== Errno.EPIPE) throw error
+      this.isOver = true
+      this.wake()
+    })
   }
   private async look(): Promise<void> {
     const decoder = new TextDecoder()

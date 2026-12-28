@@ -74,6 +74,11 @@ presence.lease?.serve(() => ({ terminals: [{ terminal: shell, writable: true }] 
   local read rejects with the original error and the views end. A cancelled reader stays closed.
 - `scrollbackBytes` (default 64 KiB, at most 16 MiB) is how much recent output is kept for a view that
   comes later. Once a view has shown the terminal, at least 1 MiB is kept.
+- Keep an ended terminal in the grant list until `await shell.settled` resolves. The promise
+  never rejects. It resolves at EOF if no views are attached. Otherwise it waits until each
+  view has accepted the final answer into its stream or detached. The leader withdraws any
+  remaining grants ten seconds after EOF, including those of paused pages. The deadline
+  starts at EOF and is separate from the view's capture timer.
 - Closing `local` closes the terminal. A view's `close()` detaches only that view. The view gets the
   terminal again with the next `serve`, or when its page has been hidden and is shown again.
 
@@ -190,6 +195,24 @@ even without a pending read. A disconnected hidden view misses that final output
 A view can have 16 KiB of input in flight. `write` returns how many bytes it took, or zero
 when full. Accepted keys still reach the terminal if the tab hides. Wait for `writable()`
 before sending the rest of a paste.
+
+### When a terminal leaves the list
+
+Keep the reader running when `onTerminalsChange` reports a removal. Input has stopped
+and `writable()` rejects. The stream already tells the reader how to finish.
+
+- At ordinary EOF, the reader still gets every queued frame. `reader.closed` resolves
+  after the last one is read. Closing the terminal locally or disconnecting the view
+  also closes the stream without discarding queued frames.
+- If the leader revokes the grant or changes its permissions, the stream fails with
+  `VfsErrnoError` and `errno === Errno.EACCES`. This includes leaving an ended terminal
+  out of a grant list before the view has taken its final answer, and missing the
+  ten-second deadline. A suspended page learns of the withdrawal when it resumes.
+- If the leader leaves or loses its lease, the stream fails with `Errno.EPIPE`.
+
+Both errors discard unread frames and reject `reader.closed` right away, even while
+the app is applying an earlier frame. Handle that rejection as well as failed reads.
+Cancelling the reader on every removal would discard ordinary final output.
 
 ## Serve followers
 

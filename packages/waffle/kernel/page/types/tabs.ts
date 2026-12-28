@@ -194,6 +194,12 @@ export interface SharedTerminal {
   readonly id: string
   readonly title: string
   /**
+   * Resolves once the terminal has ended and every view has accepted its final answer or
+   * detached. A view still waiting ten seconds after the end loses its grant. Never rejects.
+   * Keep the grant unchanged until this resolves to let views receive the last output.
+   */
+  readonly settled: Promise<void>
+  /**
    * The leader's own end of the terminal: attach the leader's UI to it in place of the terminal.
    * Its reads pace the terminal's output, its input and size count as the leader's, and closing
    * it closes the terminal.
@@ -213,7 +219,12 @@ export interface RemoteTerminal {
   readonly title: string
   /** The view may only watch: `write` accepts nothing. */
   readonly readOnly: boolean
-  /** Ordered screen starts, size changes and output. A frame can have zero bytes. */
+  /**
+   * Ordered screen starts, size changes and output. A frame can have zero bytes.
+   * On terminal EOF or local close, keep reading queued frames until the stream closes.
+   * Revoked or changed grants fail with VfsErrnoError (EACCES), leader loss with EPIPE.
+   * Both discard unread frames and reject reader.closed even while the app applies a frame.
+   */
   readonly output: ReadableStream<TerminalFrame>
   /**
    * Queue input for the leader. Returns the bytes accepted, 0 while 16 KiB are on their way or this
@@ -230,12 +241,18 @@ export interface RemoteTerminal {
 
 export interface RuntimeView {
   readonly filesystem?: RootedFilesystem
-  /** The terminals this view may use now. */
+  /**
+   * The terminals this view may use now. An ended terminal omitted from the leader's grants
+   * before this view takes its final answer counts as revoked.
+   */
   readonly terminals: readonly RemoteTerminal[]
   readonly surfaces: readonly SurfaceView[]
   /** What the leader last published with `lease.publish`, for a follower's view. */
   readonly state: JsonValue | undefined
-  /** Called with the new list whenever a terminal is added or removed, or the view ends. */
+  /**
+   * Called after removed terminals have stopped accepting input and their streams have
+   * begun closing or failed. Let each reader drain or report its error after removal.
+   */
   onTerminalsChange: ((terminals: readonly RemoteTerminal[]) => void) | undefined
   /** Called with each state the leader publishes. */
   onStateChange: ((state: JsonValue) => void) | undefined

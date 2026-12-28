@@ -50,6 +50,10 @@ export class LeaderView implements RuntimeView {
     this.isSeen = isSeen
     this.adjust()
   }
+  lost(): void {
+    this.isOver = true
+    this.watching?.lost()
+  }
   disconnect(): void {
     this.isOver = true
     this.watching?.end()
@@ -58,7 +62,7 @@ export class LeaderView implements RuntimeView {
   /** The terminals come only while somebody looks. */
   private adjust(): void {
     if (this.isOver) return
-    if (!this.isServing) return this.watching?.end()
+    if (!this.isServing) return this.watching?.lost()
     if (!this.isSeen) return this.watching?.hide()
     if (this.watching) this.watching.show()
     else void this.load()

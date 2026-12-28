@@ -11,6 +11,11 @@ export class Positions {
   private readonly grids: TerminalPosition[] = [{ ...sizeOf(), at: 0, generation: 0 }]
   constructor(private readonly kept: KeptOutput) {}
 
+  release(): void {
+    this.grids.length = 0
+    this.onSize = undefined
+  }
+
   get latest(): TerminalPosition {
     return this.grids.at(-1)!
   }

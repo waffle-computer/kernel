@@ -398,7 +398,11 @@ filesystem port.
   A frozen leader must resume before it can answer.
 - The last frame of each answer has `isCurrent` set. It includes everything through the
   leader's reply. At EOF a connected view asks for the rest even without a pending read,
-  then acknowledges the final answer by leaving. An empty final answer just closes the stream.
+  then acknowledges the final answer by leaving. The leader confirms the acknowledgement
+  before the view commits the frames. An empty final answer just closes the stream.
+- The leader resolves `settled` after every copy has acknowledged or detached. One timer
+  withdraws outstanding copies ten seconds after EOF. Withdrawal fails output with `EACCES`
+  and leader loss with `EPIPE`. Ordinary EOF and local closure preserve queued frames.
 - Grant changes apply one after another. An unchanged grant stays in force while its terminal
   drains. A new grant never includes an ended terminal. Each new copy receives a higher number
   on the same connection, so the follower need only remember the highest number seen.
