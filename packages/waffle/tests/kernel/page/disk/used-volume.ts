@@ -18,6 +18,7 @@ import type { Emptied } from "../../../../store/disk/emptied.ts"
 import { Errno } from "../../../../vfs/errno.ts"
 import { FakeStorage } from "../../../store/fake-storage.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
+import { put as write } from "../../../store/one-value.ts"
 import { Programs } from "../../../store/programs.ts"
 import {
   DISK_OWNER,
@@ -111,10 +112,8 @@ function writeAll(programs: Programs, disk: SharedDisk): void {
   save()
   disk.checkpointAt = 1
   for (let i = 0; i < 6; i++) {
-    const path = `/work/last${i}`
-    // `put` can't wait for the disk, which has the one of an earlier start.
-    programs.unlink(path)
-    put(programs, path)
+    // An earlier start can have made this one. As a program writes, it waits for the disk then.
+    expect(write(programs, `/work/last${i}`, i)).toBe(PAGE)
     save()
     while (disk.step());
   }

@@ -201,7 +201,10 @@ test.each([
   ["with something in it again", true],
   ["and is empty", false],
 ])("a volume whose /tmp was given away once, %s, starts without its inode", async (_, isUsed) => {
-  const { image, whole: first } = await volumeOf({ folder: "/srv" })
+  const image = imageOf(SHELLS)
+  const first = await usedVolume(image, (programs) => {
+    for (const path of MINE) put(programs, path)
+  })
   const whole = usedAgain(
     usedAgain(first, (programs) => {
       put(programs, "/tmp/old")
@@ -209,7 +212,7 @@ test.each([
       crowd(programs, "/srv/old", NAMES_IN_EACH)
     }),
     (programs) => {
-      crowd(programs, "/srv/more", NAMES)
+      crowd(programs, "/srv/more", NAMES_IN_EACH)
       if (isUsed) put(programs, "/tmp/again")
     },
   )
