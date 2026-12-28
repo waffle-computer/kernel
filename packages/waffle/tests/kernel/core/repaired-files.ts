@@ -1,6 +1,6 @@
 /** The cases of `repaired.ts` about files: how much room they take, and what a caller may ask about them. */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Clock, ENXIO, Open } from "../../../kernel/abi/wire.ts"
+import { Clock, ENXIO, FdFlag, Open } from "../../../kernel/abi/wire.ts"
 import { NO_STRINGS } from "../../../kernel/abi/exec-request.ts"
 import { NO_ADAPTER } from "../../../kernel/late/adapted.ts"
 import { MemoryBudget } from "../../../kernel/worker/instances/memory-budget.ts"
@@ -8,10 +8,11 @@ import { ProgramFile, StoredContents } from "../../../kernel/worker/program-file
 import { Starting } from "../../../kernel/worker/starting.ts"
 import { Errno, ProgramFiles, Unfinished } from "../core.ts"
 import { BUFFER, Program } from "./program.ts"
+import { FIFO, makeFifo } from "./added.ts"
 import { eventsOf } from "./eventful.ts"
 import { EventProgram } from "./eventful-program.ts"
 import { ColdFile } from "./cold-file.ts"
-import { type Cases } from "./findings.ts"
+import { type Cases, isInRust } from "./findings.ts"
 import {
   access,
   blocksOf,
@@ -20,6 +21,10 @@ import {
   fstat,
   moved,
   open,
+  openAs,
+  Rights,
+  setTimesOpen,
+  unlink,
   resize,
   seek,
   stat,
@@ -47,6 +52,29 @@ class InterruptedClose extends ProgramFiles {
 }
 
 export const fileCases: Cases = {
+  "a named FIFO keeps the mode and times set through its open ends"(f) {
+    const h = new Hand(false)
+    makeFifo(h.world)
+    const reader = openAs(h, FIFO, Rights.READ, FdFlag.NONBLOCK)
+    const writer = openAs(h, FIFO, Rights.WRITE)
+    f.isTrue("both ends opened", reader >= 0 && writer >= 0)
+    const program = new Program(h)
+    f.equal("fchmod", program.fchmod(reader, 0o640), 0)
+    f.equal("futimens", setTimesOpen(h, writer), 0)
+    f.equal("stat by name", program.stat(FIFO), 0)
+    f.equal("mode", program.facts.mode, 0o640)
+    f.equal("atime", program.fileTimes.accessed, 1_234_567_890_123n)
+    f.equal("mtime", program.fileTimes.modified, 9_876_543_210_987n)
+    f.equal("unlink", unlink(h, FIFO), 0)
+    makeFifo(h.world)
+    f.equal("change the old file", program.fchmod(writer, 0o610), 0)
+    f.equal("other end", program.fstat(reader), 0)
+    f.equal("mode of the old file", program.facts.mode, 0o610)
+    f.equal("stat the replacement", program.stat(FIFO), 0)
+    f.isTrue("the new file kept its own mode", program.facts.mode !== 0o610)
+    isInRust(f, h, "fd_filestat_set_mode", "fd_filestat_set_times")
+    f.isWhole(h)
+  },
   "empty reads and positions on event and process descriptors"(f) {
     const h = new Hand(false)
     eventsOf(h.world)

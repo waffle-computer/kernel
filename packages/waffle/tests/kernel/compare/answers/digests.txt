@@ -128,6 +128,12 @@ change the mode of a name that is open
   before: memory #4f611851, files #7a0fd9b1, processes #245e5d18, rest #13ad6913
   after: calls #5acc7c2c
 
+change the mode of a named FIFO
+  before: memory #12aa2d0d, files #bcf6fe9e, names #1f0ad986, processes #245e5d18, pipes #06e41933, rest #59be1fb2
+  after: calls #15ae5153, files #9557f96b
+  with a disk, before: memory #12aa2d0d, files #3b48de01, names #95be8ba1, processes #245e5d18, pipes #06e41933, rest #59be1fb2
+  with a disk, after: calls #15ae5153, files #9557f96b, woken #d9ffbd6d
+
 change the mode of a pipe
   before: memory #3ec5c95d, files #a3f027a3, processes #f7f42de5, pipes #c1e037bb, rest #31bf68dd
   after: calls #f24af45e, pipes #8b585e34
@@ -209,6 +215,12 @@ set times in a way that nobody knows
 
 set the times of nothing to what is given and to now
   after: calls #782a77ee, memory #9737d39f
+
+set the times of a named FIFO
+  before: memory #12aa2d0d, files #bcf6fe9e, names #1f0ad986, processes #245e5d18, pipes #06e41933, rest #59be1fb2
+  after: calls #3d0fafdc, files #1d1aeda9
+  with a disk, before: memory #12aa2d0d, files #3b48de01, names #95be8ba1, processes #245e5d18, pipes #06e41933, rest #59be1fb2
+  with a disk, after: calls #3d0fafdc, files #1d1aeda9, woken #d9ffbd6d
 
 set the times of a pipe
   before: memory #3ec5c95d, files #a3f027a3, processes #f7f42de5, pipes #c1e037bb, rest #31bf68dd

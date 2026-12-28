@@ -19,6 +19,7 @@ import {
   CREATE,
   CWD,
   dup2,
+  fifo,
   fillFarApart,
   GROUP,
   MEMORY,
@@ -253,6 +254,11 @@ export const ATTRIBUTE_CASES: Cases = {
     prepare: (p) => open(p, "/open/a", PATH_ONLY),
     call: (p) => fchmod(p, 0, 0o600),
   },
+  "change the mode of a named FIFO": {
+    unlikeTypeScript: "it treats the FIFO as a pipe and refuses fchmod with ESPIPE",
+    prepare: fifo,
+    call: (p) => fchmod(p, 0, 0o640),
+  },
   "change the mode of a pipe": {
     unlikeTypeScript: "it refuses fchmod on a pipe with ESPIPE",
     prepare: (p) => pipe(p),
@@ -302,6 +308,11 @@ export const ATTRIBUTE_CASES: Cases = {
   },
   "set the times of nothing to what is given and to now": {
     call: (p) => [times(p, "/open/none", EITHER_READ), ftimes(p, ANY_FD, EITHER_READ)],
+  },
+  "set the times of a named FIFO": {
+    unlikeTypeScript: "it treats the FIFO as a pipe and refuses futimens with EBADF",
+    prepare: fifo,
+    call: (p) => ftimes(p, 0, BOTH),
   },
   "set the times of a pipe": {
     unlikeTypeScript: "it refuses futimens on a pipe with EBADF",

@@ -136,6 +136,10 @@ export const unlink = (p: Program, path: string): Answer => p.call("path_unlink_
 export const close = (p: Program, fd: number): Answer => p.call("fd_close", fd)
 export const dup2 = (p: Program, fd: number, target: number): Answer =>
   p.call("fd_dup", fd, target, DupFlag.EXACT)
+export function fifo(p: Program): void {
+  p.call("path_mkfifo", CWD, "/open/fifo", 0o666)
+  open(p, "/open/fifo", { rights: READ_WRITE })
+}
 export const pipe = (p: Program, flags = 0): Answer => p.call("pipe2", undefined, flags)
 export const neverWaits = (p: Program, fd: number): Answer =>
   p.call("fd_fdstat_set_flags", fd, FdFlag.NONBLOCK)
