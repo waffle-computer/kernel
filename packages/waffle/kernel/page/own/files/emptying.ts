@@ -5,7 +5,7 @@
  * Only the lowest directories stay open, because a tree can be deeper than the page may have files open. The way back to one that was
  * closed is `..`, and it has to be the same directory. The library of `rm` does that too (`fts_safe_changedir` in Gnulib's `fts.c`).
  */
-import { type FileFacts, FileType, OpenFlag, StoreErrno } from "../../../core.ts"
+import { type FileFacts, FileType, nextTurn, OpenFlag, StoreErrno } from "../../../core.ts"
 import { type Listed, namesIn } from "./listing.ts"
 import { isSameFile } from "./rights.ts"
 import { failure, must, type Steps } from "./steps.ts"
@@ -14,6 +14,14 @@ import { failure, must, type Steps } from "./steps.ts"
 const TRIES = 5
 /** So many stay open. In a tree that is not deeper, the way back can't be lost, whatever somebody else does meanwhile. */
 const MOST_OPEN = 32
+const LIMITS = {
+  /** A tree may have so many levels. */
+  levels: 16_384,
+  /** So often the way back may be lost in one call. */
+  losses: 1000,
+} as const
+/** For so long the page does nothing else. */
+const TURN_MS = 8
 export const TO_EMPTY = OpenFlag.READ | OpenFlag.DIRECTORY | OpenFlag.NOFOLLOW
 const UP = ".."
 /** Nothing has the name by now, or something else. The next look at the directory above finds what. */
@@ -47,12 +55,13 @@ export class Emptying {
   /** From the top down, each one in the one before it. */
   private readonly levels: Level[] = []
   private tries = 0
-  /** The highest place where the way back was lost. */
-  private lostAt = Infinity
+  private losses = 0
+  private turnEnd = performance.now() + TURN_MS
 
   constructor(
     private readonly steps: Steps,
     private readonly top: Doomed,
+    private readonly limits: Readonly<Record<keyof typeof LIMITS, number>> = LIMITS,
   ) {}
 
   /** True only when the top was removed here. False when nothing has its name in the end, because it can be somewhere else then. */
@@ -71,10 +80,19 @@ export class Emptying {
     const { levels } = this
     try {
       await this.enter(top, this.top.name)
-      for (let level = levels.at(-1); level; level = levels.at(-1)) await this.goOn(level)
+      for (let level = levels.at(-1); level; level = levels.at(-1)) {
+        await this.goOn(level)
+        await this.giveWay()
+      }
     } finally {
       await this.close(levels.splice(0))
     }
+  }
+  /** Lets the page do other things now and then. */
+  private async giveWay(): Promise<void> {
+    if (performance.now() < this.turnEnd) return
+    await nextTurn()
+    this.turnEnd = performance.now() + TURN_MS
   }
   /** One name goes, or one level up. */
   private async goOn(level: Level): Promise<void> {
@@ -82,7 +100,8 @@ export class Emptying {
     if (!child) return this.leave()
     const errno = await this.remove(level, child)
     if (errno === -StoreErrno.NOTEMPTY) {
-      if (level.tries++ === TRIES) throw failure(-errno, child.name)
+      const isTooDeep = this.levels.length === this.limits.levels
+      if (isTooDeep || level.tries++ === TRIES) throw failure(-errno, child.name)
       return this.enter(await this.open(level, child.name), child.name)
     }
     if (errno !== 0 && !REPLACED.has(-errno)) throw failure(-errno, child.name)
@@ -113,18 +132,15 @@ export class Emptying {
     const { levels } = this
     const above = levels.at(-2)
     const hasWay = !above || typeof above.at === "number" || (await this.reopen(above, above.at))
-    if (!hasWay) this.loseWay()
+    if (!hasWay) await this.loseWay()
     await this.close(levels.splice(hasWay ? -1 : 0))
   }
-  /**
-   * The next try counts as the first one when the way was never lost so high up. Somebody else removes the tree too then, and that comes
-   * to an end.
-   */
-  private loseWay(): void {
-    const { length } = this.levels
-    if (length >= this.lostAt) return
-    this.lostAt = length
-    this.tries = 0
+  /** That is no try when somebody has removed the lowest directory and not moved it, because then the tree gets smaller. */
+  private async loseWay(): Promise<void> {
+    const { at, name } = this.levels.at(-1)!
+    const { nlink } = await this.steps.statOpen(at as number, name)
+    this.losses++
+    if (nlink === 0 && this.losses <= this.limits.losses) this.tries--
   }
   /**
    * False when the lowest directory is in another one by now, because somebody has moved it, or in none. A new directory can have the row
