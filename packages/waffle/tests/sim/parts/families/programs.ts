@@ -11,8 +11,9 @@ import {
   signaled,
 } from "../../../kernel/core.ts"
 import type { Context } from "../../threads.ts"
+import { type Host, hostOf } from "../host.ts"
 import { maskOf, type SignalCalls, signalCallsFor } from "../mask/calls.ts"
-import { processWord, type Tables, untilWoken } from "../tables.ts"
+import { isStopped, noteCalls, processWord, type Tables, untilWoken } from "../tables.ts"
 import {
   CAUGHT,
   CHILD,
@@ -41,6 +42,7 @@ function joined({ receive }: Run, count = 1): Promise<void> {
 
 export class Program {
   private readonly signals: SignalCalls
+  private readonly host: Host
   private readonly kernel: Kernel
   private readonly slot: number
   private readonly pids: Int32Array
@@ -49,17 +51,13 @@ export class Program {
     private readonly run: Run,
     tables: Tables,
   ) {
-    const { me, wasm, plan } = run
+    const { me, plan } = run
     this.kernel = tables.kernel
+    this.host = hostOf(this.kernel)
     this.pids = new Int32Array(run.memories[1]!)
     this.slot = slotOf(me)
     const helper = plan.how === How.THREAD && me === extra(plan)
-    this.signals = signalCallsFor(
-      tables,
-      this.slot,
-      helper ? slotOf(CHILD) : this.slot,
-      wasm !== undefined,
-    )
+    this.signals = signalCallsFor(tables, this.slot, helper ? slotOf(CHILD) : this.slot)
   }
   private pid(actor: number): number {
     return this.pids[actor]!
@@ -74,7 +72,7 @@ export class Program {
     const id = which === WaitFor.Any ? 0 : this.pid(who)
     for (;;) {
       note(N.ASKS, which, id, hang ? events : -events)
-      const answer = kernel.wait(slot, which, id, hang, out, false, events)
+      const answer = this.host.wait(slot, which, id, hang, out, false, events)
       note(N.ANSWER, answer, out[0], out[1])
       if (answer !== WOULD_BLOCK) return answer || out[0]!
       if (!hang) return answer
@@ -85,7 +83,7 @@ export class Program {
     const { note } = this.run
     const pid = this.pid(CHILD)
     note(N.SEND, signal)
-    const answer = group ? this.kernel.killGroup(pid, signal) : this.signals.kill(pid, signal)
+    const answer = group ? this.host.killGroup(pid, signal) : this.signals.kill(pid, signal)
     note(N.SENT, signal, answer)
   }
   private handle(): boolean {
@@ -100,7 +98,7 @@ export class Program {
   }
   private end(status: number): void {
     this.run.note(N.ENDS, status)
-    this.kernel.end(this.slot, status)
+    this.host.end(this.slot, status)
     this.run.note(N.GONE)
   }
 
@@ -170,24 +168,18 @@ export class Program {
     this.end(exited(0))
   }
 
-  /** What comes before the C library ends a thread: handlers that are due run, and after that none does. */
-  private putOff(): void {
-    const { kernel, slot } = this
-    if (kernel.wouldHoldBack(slot)) this.handle()
-    kernel.critical(slot, 1)
-  }
   /** Only this thread lets the signal in. It holds it back as it leaves. */
   private helper(): void {
     const { note, post, plan } = this.run
     note(N.BLOCK)
-    if (plan.putsOff) this.putOff()
+    if (plan.putsOff) this.signals.putOff(() => this.handle())
     else this.signals.change(MaskChange.Block, maskOf(CAUGHT), () => this.handle())
     note(N.BLOCKED)
     this.handle()
     // The one that waits needs another then.
     if (plan.sigwait && this.hasHandled) this.send(CAUGHT)
     this.end(THREAD_OVER)
-    this.kernel.setIdle(true)
+    this.host.setIdle(true)
     post(CHILD, null)
   }
   private async stopped(): Promise<void> {
@@ -195,7 +187,11 @@ export class Program {
     const released = joined(this.run)
     this.run.post(PARENT, null)
     this.run.note(N.LOOKS)
-    while (this.kernel.blockWhileStopped(this.slot) !== 0) untilWoken(this.kernel, this.slot)
+    for (;;) {
+      noteCalls(this.kernel, this.slot)
+      if (!isStopped(this.kernel, this.slot)) break
+      untilWoken(this.kernel, this.slot)
+    }
     this.run.note(N.RESUMED)
     await released
   }
@@ -222,7 +218,7 @@ export class Program {
     const killed = me === CHILD && (how === How.SIGNAL || how === How.LOST)
     if (killed || (how === How.GROUP && inGroup(me))) {
       while (!this.signals.isOver()) {
-        this.kernel.blockUntil(this.slot)
+        noteCalls(this.kernel, this.slot)
         if (!this.signals.isOver()) untilWoken(this.kernel, this.slot)
       }
       return this.end(signaled(processWord(this.kernel, this.slot, P.Kill)))
