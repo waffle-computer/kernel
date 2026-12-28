@@ -557,7 +557,10 @@ export class SharedDisk {
     this.answers.saved()
   }
 
-  /** A flush has returned for all commits, and nothing in the tree is in none. */
+  /**
+   * A flush has returned for all commits. Before the first new commit this can include the time of an empty /tmp made
+   * only in memory. Every change a program makes comes after it.
+   */
   private tellSaved(): void {
     this.w.set(this.index.latest, Head.LATEST_SAVED)
   }

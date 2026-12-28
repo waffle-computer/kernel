@@ -743,11 +743,16 @@ test.each(ENDS)(
     expect(notesIn(site)).toEqual([])
   },
 )
-test("a runtime that ends its disk itself says what isn't saved, and leaves no note", async () => {
+test("a page left during disposal still reports a disk that ends in the last save", async () => {
   const { site, page } = await changed()
   page.changes.end()
-  page.endDisk()
-  page.changes.leaveNote()
+  site.storage.onChange = () => {
+    site.storage.onChange = () => {}
+    page.endDisk()
+  }
+  leave(page)
+  await page.end()
+  expect(await heard(await site.open())).toEqual([loss()])
   expect(notesIn(site)).toEqual([])
 })
 test("a page whose site was cleared leaves no note", async () => {

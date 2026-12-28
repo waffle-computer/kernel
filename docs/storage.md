@@ -398,6 +398,10 @@ old page is no loss. Neither is what was only in `/tmp`, which every start empti
 notes about a second after its start, so that nothing else waits for `localStorage`. It looks earlier when it gives
 its storage up, is left or ends before that.
 
+If a page closes during `dispose()`, the browser can end it before the app hears that the disk failed.
+The note stays in that case. If the app does receive the error from `dispose()`, the next page may report
+the same loss again.
+
 In one rare case the error names changes that are there after all. A page is left while the browser is still opening
 its storage again, and a program changes something after the note. The save comes through all the same, and the
 browser ends the page before it can take the note away.
@@ -405,6 +409,7 @@ browser ends the page before it can take the note away.
 Nobody is told:
 
 - of what a program still changes after its page has written its last note
+- when a page's last flush fails for good and another page saves changes before the first page writes its last note
 - when the page crashes, or the browser ends it while it is hidden and has kept its storage
 - when the browser ends the page before its first note is in `localStorage`. Until then the page has to hear that it
   is left or hidden, ask for its last save and look what is unsaved. Measured in Chromium, on a site with little in
