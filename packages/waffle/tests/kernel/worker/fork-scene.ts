@@ -180,6 +180,8 @@ export function begin(given: Given = {}) {
     others,
     lend,
     leaves,
+    /** Makes its memory so large. */
+    grow: (to: number) => images.grow(number, to),
     /** Which memories the processes run in. */
     memories: () => [parent, child, other].map(({ slot }) => kernel.memoryOf(slot)),
     /** How many pages are kept beside those that memories have. */

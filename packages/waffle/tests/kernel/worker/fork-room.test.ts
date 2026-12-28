@@ -6,9 +6,10 @@ import { afterAll, expect, test } from "bun:test"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { ENOMEM } from "../../../kernel/abi/wire.ts"
 import { MAX_MEMORIES, MemoryState, NONE, type Task } from "../../../kernel/core.ts"
-import type { Program } from "../../../kernel/worker/program.ts"
+import { PAGE, type Program } from "../../../kernel/worker/program.ts"
 import { reservedFor } from "../../../kernel/worker/settled.ts"
 import { PROGRAM_MAX_MEMORY_PAGES as USUAL } from "../../../memory/shared-memory-limits.ts"
+import { ALL_ROOM, needs } from "../given-memory.ts"
 import { chooseForFile } from "../scene.ts"
 import { begin, type Given, LARGE, ONE, PAGES, Refuses, TABLES } from "./fork-scene.ts"
 
@@ -253,6 +254,22 @@ test("a child that starts another program with threads gets what was kept, and i
   expect(room.take(child, program)?.number).toBe(number + 1)
   expect(memories()).toEqual([number, number + 1, NONE])
   expect(kept()).toBe(0)
+})
+test("a memory grows only by what is counted for it, and what the engine refuses goes back", () => {
+  const { kernel, number, image, other, grow } = begin({ shared: USUAL + 1 })
+  const sizes = (): number[] => [
+    image.memory.buffer.byteLength / PAGE,
+    kernel.memoryAt(number).size,
+    kernel.sharedHeld(),
+  ]
+  // There is room for that, but it may not become so large.
+  expect(() => grow(USUAL + 1)).toThrow()
+  expect(sizes()).toEqual([PAGES, PAGES, PAGES])
+  expect(kernel.keepMemory(other.slot, needs({ pages: USUAL - PAGES }), ALL_ROOM)).toBe(true)
+  expect(() => grow(PAGES + 2)).toThrow()
+  expect(sizes()).toEqual([PAGES, PAGES, USUAL])
+  expect(grow(PAGES + 1)).toBe(PAGES)
+  expect(sizes()).toEqual([PAGES + 1, PAGES + 1, USUAL + 1])
 })
 test("a program that goes on as one of another kind or size needs another memory", () => {
   const isStarted = (room: number, pages: number, most?: number): boolean => {

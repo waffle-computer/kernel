@@ -60,30 +60,44 @@ test.each(Object.entries(SCARCE))(
     expect(kernel.audit()).toEqual([])
   },
 )
-test("once one has counted its pages, nobody finds them without the lock, at any step", () => {
-  const room = { shared: PAGES, all: PAGES }
-  const found: boolean[] = []
-  let look = (): void => {}
-  const { kernel, first, second, mine, keep } = scene({ room }, () => look())
-  const { slot } = mine
-  /** The other one gets a page if it can, and gives it back. */
-  look = (): void => {
-    const hasRoom = second.reserveMemory(1, room.all)
-    if (hasRoom) second.countMemory(-1)
-    found.push(hasRoom)
+/** One keeps a memory, and at its step number `at` the other one asks for a page, without the lock. Whether each got it. */
+function together(at: number) {
+  let left = at
+  let isTaken = false
+  let ask = (): void => {}
+  const all = PAGES
+  const { kernel, first, second, mine, keep } = scene({ room: { ...ALL_ROOM, all } }, () => ask())
+  ask = (): void => {
+    if (left-- === 0) isTaken = second.reserveMemory(1, all)
   }
+  const isKept = keep(first, mine)
+  const wasAsked = left < 0
+  if (!wasAsked) isTaken = second.reserveMemory(1, all)
+  return { isKept, isTaken, wasAsked, held: kernel.memoryHeld() + kernel.sharedHeld() }
+}
+test("one keeps the last pages, and at each of its steps another one asks for a page without the lock", () => {
+  let steps = 0
+  for (; ; steps++) {
+    const { isKept, isTaken, wasAsked, held } = together(steps)
+    expect([isKept, held]).toEqual(isTaken ? [false, 1] : [true, PAGES])
+    if (!wasAsked) break
+  }
+  if (answering.isStepped) expect(steps).toBeGreaterThan(1)
+})
+test("nobody finds the pages of a kept memory while it is made, used and given back", () => {
+  const all = PAGES
+  let found = 0
+  let ask = (): void => {}
+  const { kernel, first, second, mine, keep } = scene({ room: { ...ALL_ROOM, all } }, () => ask())
+  const { slot } = mine
   expect(keep(first, mine)).toBe(true)
-  look()
-  expect(found).toContain(false)
-  expect(found.lastIndexOf(true)).toBeLessThan(found.indexOf(false))
-  found.length = 0
+  ask = (): void => void (found += Number(second.reserveMemory(1, all)))
   first.madeMemory(slot, PAGES)
   first.useMemory(slot)
-  expect(first.sizeMemory(0, PAGES + 1, room)).toBe(false)
+  expect(first.sizeMemory(0, all + 1, { ...ALL_ROOM, all })).toBe(false)
   first.releaseMemory(slot)
-  look()
-  expect(found).not.toContain(true)
-  if (answering.isStepped) expect(found.length).toBeGreaterThan(PAGES)
+  ask()
+  expect(found).toBe(0)
   expect([kernel.memoryHeld(), kernel.sharedHeld()]).toEqual([0, PAGES])
 })
 test("a memory that grows gets the last page, or the other one does", () => {

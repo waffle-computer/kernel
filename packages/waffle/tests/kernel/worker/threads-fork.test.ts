@@ -1,7 +1,8 @@
 /** Git has threads and forks. Its parent hears from the kernel when there is no memory in which it could go on beside its child. */
 import { expect } from "bun:test"
 import { sh } from "../../../kernel/worker/driver.ts"
-import type { Task } from "../../../kernel/core.ts"
+import { NONE, type Task } from "../../../kernel/core.ts"
+import { type Image, pagesOf } from "../../../kernel/worker/program.ts"
 import { reservedFor } from "../../../kernel/worker/settled.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { PROGRAM_MAX_MEMORY_PAGES as USUAL } from "../../../memory/shared-memory-limits.ts"
@@ -19,6 +20,21 @@ class Shrinking extends SuspendHost {
     const errno = super.forkReserve(p)
     this.kernel.limitMemories(0)
     return errno
+  }
+}
+/** More pages than all programs may have. */
+const PLENTY = 2 ** 29
+/** Whoever forks grows after it has heard that it can, to save its stack. By then others have all that programs may have. */
+class Growing extends SuspendHost {
+  protected override lend(image: Image): void {
+    const { kernel, shared } = this
+    if (image.number === NONE) return super.lend(image)
+    const pages = pagesOf(image) + 1
+    shared.grow(image.number, pages)
+    kernel.setMemoryPages(image.number, pages)
+    kernel.countMemory(PLENTY)
+    super.lend(image)
+    kernel.countMemory(-PLENTY)
   }
 }
 /** What a child of git says, three times, on a page with so much `room` for shared memories. */
@@ -84,3 +100,11 @@ testReleased("after a yes it doesn't matter what others take", async () => {
   const { out, err } = await forks(2 * ONE, Shrinking)
   expect({ out, err }).toEqual({ out: "child\n0\nchild\n0\nchild\n0\n", err: "" })
 })
+testReleased(
+  "one that has grown since the yes needs more, and hears it when there is no more",
+  async () => {
+    const { out, err } = await forks(2 * ONE, Growing)
+    expect(out).toBe(REFUSED)
+    expect(err).toContain("fork")
+  },
+)
