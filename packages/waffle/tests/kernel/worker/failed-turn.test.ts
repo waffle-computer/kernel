@@ -2,7 +2,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test"
 import { newSeat } from "../../../kernel/abi/placement.ts"
 import { SystemImage } from "../../../kernel/late/system-image.ts"
-import { sh } from "../../../kernel/worker/driver.ts"
+import { sh } from "./driver.ts"
 import type { HostOptions } from "../../../kernel/worker/options.ts"
 import type { Image, Snapshot } from "../../../kernel/worker/program.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"

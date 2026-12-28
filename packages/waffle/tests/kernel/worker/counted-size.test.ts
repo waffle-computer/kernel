@@ -4,7 +4,7 @@
  */
 import { expect } from "bun:test"
 import { EFAULT } from "../../../kernel/abi/wire.ts"
-import { sh } from "../../../kernel/worker/driver.ts"
+import { sh } from "./driver.ts"
 import { I32, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { bootReleased } from "../check.ts"
 import { testInRust, testReleased } from "../program-tests.ts"

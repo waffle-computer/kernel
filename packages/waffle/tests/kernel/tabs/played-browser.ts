@@ -81,9 +81,6 @@ export class PlayedSystem implements TabSystem {
   get w(): Int32Array {
     return this.files.w
   }
-  async call<T>(_: string, args: readonly unknown[]): Promise<T> {
-    return args as T
-  }
   stop(): Promise<void> {
     this.isStopped = true
     return this.end.promise
@@ -209,7 +206,10 @@ export class PlayedBrowser implements TabBrowser<PlayedSystem> {
   }
 
   async open(options: TabOptions = {}): Promise<Tab<PlayedSystem>> {
-    const tab = await Tab.openIn(this, "v", options)
+    const tab = await Tab.openIn(this, "v", options, async (system, script) => ({
+      script,
+      started: this.systems.indexOf(system),
+    }))
     this.tabs.push(tab)
     return tab
   }
