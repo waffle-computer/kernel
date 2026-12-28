@@ -61,9 +61,12 @@ export const fileCases: Cases = {
       program.list()
       f.equal(`readv with no buffers from ${fd}`, program.read(fd), 0)
     }
-    for (const fd of [epoll, event, timer]) {
+    const device = open(h, "/dev/null")
+    const invalidOrigin = 99
+    for (const fd of [epoll, event, timer, device]) {
       f.equal(`seek on ${fd}`, seek(h, fd, 55), 0)
       f.equal(`position of ${fd}`, moved(h), 0)
+      f.equal(`invalid seek origin on ${fd}`, seek(h, fd, 55, invalidOrigin), Errno.INVAL)
     }
     program.list([BUFFER, 8])
     f.equal("pread on a pidfd", program.readAt(process, 0), Errno.INVAL)
