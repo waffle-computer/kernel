@@ -248,6 +248,9 @@ jobs:
               - ".github/actions/program-optimizer/**"
               - ".github/actions/wafflify-cli/**"
               - ".github/actions/wafflify-wasm/**"
+              - "crates/kernel/**"
+              - "packages/waffle/scripts/{build-kernel,build-kernel-files,kernel-module}.ts"
+              - "packages/waffle/tooling/{kernel-numbers,kernel-tables}.ts"
               - ".github/actions/kernel-wasm/**"
               - ".github/actions/setup-tools/**"
               - ".github/actions/release-downloads/**"
@@ -308,6 +311,7 @@ jobs:
               - ".github/workflows/ci-main.yml"
               - ".github/actions/playwright-browsers/**"
               - ".github/actions/ubuntu-main-archive/**"
+              - ".github/actions/kernel-test-sources/**"
               - ".github/actions/release-downloads/**"
               - ".github/actions/save-release-downloads/**"
               - ".github/actions/setup-tools/**"
@@ -338,6 +342,9 @@ jobs:
               - "rust-toolchain.toml"
               - ".github/actions/wafflify-wasm/**"
               - ".github/actions/kernel-wasm/**"
+              - "crates/kernel/**"
+              - "packages/waffle/scripts/{build-kernel,build-kernel-files,kernel-module}.ts"
+              - "packages/waffle/tooling/{kernel-numbers,kernel-tables}.ts"
               - "crates/{Cargo.toml,Cargo.lock}"
               - "crates/{wafflify,wafflify-cli,wafflify-wasm}/**"
               - "packages/waffle/scripts/build-wafflify.ts"
@@ -422,6 +429,9 @@ jobs:
               - "packages/waffle/scripts/build-wasi-libc.sh"
               - "packages/waffle/tooling/libc/**"
               - ".github/actions/wafflify-wasm/**"
+              - "crates/kernel/**"
+              - "packages/waffle/scripts/{build-kernel,build-kernel-files,kernel-module}.ts"
+              - "packages/waffle/tooling/{kernel-numbers,kernel-tables}.ts"
               - ".github/actions/kernel-wasm/**"
               - "crates/Cargo.lock"
               - "crates/Cargo.toml"
@@ -501,6 +511,7 @@ jobs:
             kernel_core:
               - ".github/workflows/ci.yml"
               - ".github/workflows/ci-main.yml"
+              - ".github/actions/kernel-test-sources/**"
               - ".github/actions/release-downloads/**"
               - ".github/actions/save-release-downloads/**"
               - ".github/actions/setup-tools/**"
@@ -539,6 +550,11 @@ jobs:
               - "packages/waffle/testing/**"
               - "packages/waffle/tests/{helpers,page,store}/**/*.ts"
               - "packages/waffle/tests/{collect-garbage,dns-lab,precise-retainers,preview-host-reference,subprocess-caps}.ts"
+              # What the graphics fixtures use.
+              - "packages/waffle/tests/fixtures/{display,gpu}/**/*.ts"
+              - "packages/waffle/tests/fixtures/stack-depths.ts"
+              - "packages/waffle/browser/gpu/**"
+              - "packages/waffle/tooling/gpu-stream-{layout,model}.ts"
               # And what those of the page's API import besides.
               - "packages/waffle/{index,support}.ts"
               - "packages/waffle/browser/display/**"
@@ -708,6 +724,9 @@ jobs:
           key: ${{ runner.os }}-${{ runner.arch }}-bun-pm-v2-${{ env.BUN_VERSION }}-${{ hashFiles('bun.lock', 'site/bun.lock') }}
       - name: Install the packing dependencies
         run: bun install --frozen-lockfile --ignore-scripts
+      # Fill one complete cache before the browser jobs fan out.
+      - uses: ./.github/actions/kernel-test-sources
+        if: steps.select.outputs.browser == 'true' || steps.select.outputs.kernel_core == 'true'
       # The checks of the published package share this one archive. When packing fails, those jobs
       # still run their other checks, then fail where they download it. Two Core checks pack the
       # repository's source themselves on purpose, because they do not test the rewrite:
@@ -929,6 +948,8 @@ jobs:
           path: packages/waffle/.build/unit-test-timings.json
           key: ${{ runner.os }}-${{ runner.arch }}-unit-test-timings-v1-${{ hashFiles('packages/waffle/tests/**/*.test.ts') }}
           restore-keys: ${{ runner.os }}-${{ runner.arch }}-unit-test-timings-v1-
+      - uses: ./.github/actions/kernel-test-sources
+        if: needs.artifacts.outputs.browser == 'true' || needs.artifacts.outputs.kernel_core == 'true'
       # Without them the kernel's tests fail in CI. Elsewhere they are left out.
       - name: Get the programs that the kernel's tests start
         run: bun packages/waffle/tests/kernel/fetch-programs.ts >> "$GITHUB_ENV"
@@ -1163,6 +1184,8 @@ jobs:
           browsers: ${{ matrix.engine }}
       - uses: ./.github/actions/keep-dumps
         id: dumps
+        if: needs.artifacts.outputs.browser == 'true'
+      - uses: ./.github/actions/kernel-test-sources
         if: needs.artifacts.outputs.browser == 'true'
       # The kernel's programs, threads, terminals, sockets and file store. Linux says what is right.
       # Its scratch stays in /tmp: a browser's own folders below the runner's temp get too long a path.
@@ -1410,6 +1433,8 @@ jobs:
           bun run test:wayland-sdk
       - uses: ./.github/actions/keep-dumps
         id: dumps
+        if: needs.artifacts.outputs.browser == 'true'
+      - uses: ./.github/actions/kernel-test-sources
         if: needs.artifacts.outputs.browser == 'true'
       # The kernel's programs, threads, terminals, sockets and file store. Linux says what is right.
       # Its scratch stays in /tmp: a browser's own folders below the runner's temp get too long a path.
@@ -1777,7 +1802,7 @@ jobs:
         env:
           LAB_SCRATCH: ${{ runner.temp }}
         run: |
-          LAB_CORE=rust bun tooling/test-stall/reporter.ts ./tests/kernel/worker ./tests/kernel/apps ./tests/kernel/page ./tests/kernel/sockets ./tests/kernel/preview --parallel=4
+          LAB_CORE=rust bun tooling/test-stall/reporter.ts ./tests/kernel/worker ./tests/kernel/apps ./tests/kernel/page ./tests/kernel/sockets ./tests/kernel/preview ./tests/kernel/graphics ./tests/page/programs/packages.test.ts --parallel=4
           LAB_CORE=rust-checked bun tooling/test-stall/reporter.ts ./tests/kernel/worker ./tests/kernel/apps ./tests/kernel/abi/emptied-file.test.ts --parallel=4
       # The browser comes after those tests, because some of them start any browser that is there.
       - uses: actions/cache/restore@v4
@@ -1816,6 +1841,8 @@ jobs:
         uses: ./.github/actions/playwright-browsers
         with:
           browsers: chromium
+      - uses: ./.github/actions/kernel-test-sources
+        if: matrix.half == 'programs'
       # Build the shared guests and both sites once. Only Chromium runs the cases that need threads.
       # Keep scratch in /tmp so the browser's paths fit.
       - name: Run the cases of programs with the core in Rust
