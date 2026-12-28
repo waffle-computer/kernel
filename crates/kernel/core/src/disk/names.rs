@@ -233,6 +233,8 @@ fn put_file(edit: Edit, stage: &'static Bytes, given: Given, directory: InodeId)
         }
         return free.id;
     }
+    // Every free row has nothing here. Its next file would take the text for a page, so an undo has to put nothing back.
+    edit.set(row.text(), None);
     // A directory that is gone has left something in these two.
     marked.fill(new.field(Inode::above), 0);
     marked.fill(new.field(Inode::cookie), 0);

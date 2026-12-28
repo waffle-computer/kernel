@@ -258,6 +258,9 @@ function inspect(store: Tables): string[] {
     if ((w[r + I.SEQ]! & 1) !== 0) say(`inode ${ino} is open`)
     if (w[r + I.MODE] === 0) {
       if (!freeInodes.has(ino) && !dirtyInodes.has(ino)) say(`inode ${ino} lost`)
+      // Whoever gets the row for a new file counts on that. A link has its text in the first of these places.
+      if ([I.DIRECT, I.INDIRECT, I.DOUBLE].some((place) => w[r + place] !== 0))
+        say(`free inode ${ino} has something of a file`)
       continue
     }
     if (freeInodes.has(ino)) say(`inode ${ino} used and free`)
