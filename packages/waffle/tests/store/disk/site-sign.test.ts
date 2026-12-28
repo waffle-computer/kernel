@@ -234,8 +234,18 @@ test("the browser is also listened to beyond the end of the first look, if someb
   expect(sign.looking).toBeUndefined()
 })
 
-test("a sign that comes only after the start is told all the same, and waited for no longer than a question is", async () => {
-  using time = playTime()
+/** What its disk Worker can say while the browser is slow. */
+interface Slow extends Disposable {
+  readonly sign: SiteSign
+  readonly databases: PlayedDatabases
+  readonly pass: (ms: number) => Promise<void>
+  readonly told: () => string | undefined
+  /** Whether a wait for the first answer is over. */
+  readonly isWaitOver: () => boolean
+  answer(): void
+}
+async function slow(): Promise<Slow> {
+  const time = playTime()
   const databases = new PlayedDatabases()
   const late = Promise.withResolvers<void>()
   databases.ready = late.promise
@@ -244,17 +254,51 @@ test("a sign that comes only after the start is told all the same, and waited fo
   const sign = (await finding)!
   let told: string | undefined
   void sign.found.then(({ text }) => (told = text))
-  expect([sign.isComing, told]).toEqual([true, undefined])
-  await time.pass(LATE_MS + 5)
-  expect([sign.isComing, told]).toEqual([false, undefined])
-  late.resolve()
-  await time.pass(5)
-  expect([sign.isComing, told]).toEqual([false, "first"])
+  let isWaitOver = false
+  void sign.coming?.then(() => (isWaitOver = true))
+  return {
+    sign,
+    databases,
+    pass: time.pass,
+    told: () => told,
+    isWaitOver: () => isWaitOver,
+    answer: late.resolve,
+    [Symbol.dispose]: () => time[Symbol.dispose](),
+  }
+}
+test("a sign that comes long after the start is waited for, and told", async () => {
+  using all = await slow()
+  await all.pass(CLEAR_MOST_MS / 2)
+  expect([all.isWaitOver(), all.told()]).toEqual([false, undefined])
+  all.answer()
+  await all.pass(5)
+  expect([all.isWaitOver(), all.told()]).toEqual([true, "first"])
+  expect(all.sign.coming).toBeUndefined()
 })
-test("a sign that is known from the start is no longer waited for", async () => {
+test("nobody waits for the sign of a browser that says nothing for longer than any clear takes, but it still counts", async () => {
+  using all = await slow()
+  await all.pass(CLEAR_MOST_MS - 2 * FIRST_LOOK_MS)
+  expect(all.isWaitOver()).toBe(false)
+  await all.pass(FIRST_LOOK_MS + 5)
+  expect([all.isWaitOver(), all.sign.coming]).toEqual([true, undefined])
+  all.answer()
+  await all.pass(5)
+  expect(all.told()).toBe("first")
+})
+test("a browser whose databases fail is not waited for much longer", async () => {
+  using all = await slow()
+  await all.pass(2 * LATE_MS)
+  all.databases.failures = Infinity
+  all.answer()
+  await all.pass(LATE_MS - 5)
+  expect(all.isWaitOver()).toBe(false)
+  await all.pass(10)
+  expect([all.isWaitOver(), all.sign.coming, all.told()]).toEqual([true, undefined, undefined])
+})
+test("a sign that is known from the start is not waited for", async () => {
   const book: SignBook = { read: () => NEVER, close: () => {} }
   const sign = new SiteSign(() => NEVER, { book, sign: oldSign("one") })
-  expect([sign.isComing, (await sign.found).text]).toEqual([false, "one"])
+  expect([sign.coming, (await sign.found).text]).toEqual([undefined, "one"])
 })
 
 const gone = (): Promise<never> => Promise.reject(new Error("ended"))

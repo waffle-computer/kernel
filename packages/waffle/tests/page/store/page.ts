@@ -16,6 +16,7 @@ import { type Deed, type Gate, type Order, PLACES, type Told, Trouble } from "./
 /** The runtime's files are at the root of this site. */
 const FILES = "/"
 const DISK_WORKER = new URL("/disk-worker.js", location.href).href
+const NEVER_CLOSES: ReadonlySet<Trouble> = new Set([Trouble.PAUSE_CLOSE, Trouble.LATE_SIGN])
 const PAUSES = new Set<Trouble>(PLACES)
   .add(Trouble.PAUSE_HELD)
   .add(Trouble.PAUSE_READ)
@@ -137,7 +138,7 @@ const ops = {
     // Tabs share these volumes, and each waits until the one before it has ended.
     const saved = { storage: "opfs", onBusy: "wait" } as const
     // A runtime gives up a disk that doesn't answer once this is over, and says the same then as after a clear.
-    const patience = wrong === Trouble.PAUSE_CLOSE ? { shutdownTimeoutMs: NEVER_MS } : {}
+    const patience = wrong && NEVER_CLOSES.has(wrong) ? { shutdownTimeoutMs: NEVER_MS } : {}
     const filesystem = volume === undefined ? {} : { ...saved, ...patience, name: volume }
     const started = createRuntime({ files: FILES, filesystem }, start)
     runtime = started

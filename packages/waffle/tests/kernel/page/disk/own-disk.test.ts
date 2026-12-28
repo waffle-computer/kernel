@@ -271,7 +271,13 @@ test.each([
   expect(await closing).toBe(isSaved)
   expect(asked).toBe(0)
 })
-test("a slow disk has longer than that, as long as it takes something", async () => {
+test.each([
+  { who: "a slow disk", news: { moved: true } },
+  {
+    who: "a browser that has just told the site's sign",
+    news: { sign: { text: "one", madeAt: 0 } },
+  },
+] as const)("$who has longer than that, as long as something comes", async ({ news }) => {
   const w = words()
   const worker = new QuietWorker()
   const disk = await mountedDisk(worker)
@@ -279,7 +285,7 @@ test("a slow disk has longer than that, as long as it takes something", async ()
   const closing = disk.close({ w, at }, limitMs)
   const started = performance.now()
   while (performance.now() - started < 2 * limitMs) {
-    worker.say({ moved: true })
+    worker.say(news)
     await Bun.sleep(20)
   }
   setFileState(w, FileState.CLOSED)
@@ -497,6 +503,7 @@ test("a Worker tells that the disk moves only while the page waits for it, and n
 test("as long as the browser owes an answer about the site's data, the file that tells the page says so too", () => {
   const looking = new Promise<void>(() => {})
   expect(new ToldFile({ looking } as OpenFile, () => {}).looking).toBe(looking)
+  expect(new ToldFile({ signComing: looking } as OpenFile, () => {}).signComing).toBe(looking)
 })
 test("a lost volume says how it was lost", () => {
   const lossAt = (state: FileState): string => {

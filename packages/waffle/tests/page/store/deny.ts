@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 /** Takes from a Worker what a browser may refuse it. It has to run before the Worker's own code. */
+import { holdSign } from "./late-sign.ts"
 import { type Gate, LARGE_WORDS, LAST_WORDS, Trouble } from "./trouble.ts"
 
 const PAGE = 4096
@@ -168,6 +169,8 @@ function countReads(): void {
     return length
   }
 }
+/** WebKit needs up to four seconds on a computer with too much to do. */
+const SIGN_MS = 4000
 const directories = FileSystemDirectoryHandle.prototype
 const troubles: Readonly<Record<Trouble, () => void>> = {
   [Trouble.NO_DIRECTORY]: () => failLookup(DENIED),
@@ -212,6 +215,10 @@ const troubles: Readonly<Record<Trouble, () => void>> = {
   [Trouble.PAUSE_READ]: pauseInRead,
   [Trouble.PAUSE_SAVE]: pauseInSave,
   [Trouble.PAUSE_CLOSE]: pauseInClose,
+  [Trouble.LATE_SIGN]: () => {
+    setTimeout(holdSign().show, SIGN_MS)
+    pauseInClose()
+  },
 }
 // Before the Worker's own listener, which takes every message for its setup.
 addEventListener("message", (event: MessageEvent<Partial<Gate>>) => {

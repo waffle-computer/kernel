@@ -80,6 +80,11 @@ export class SiteSign {
   private readonly finding = Promise.withResolvers<Sign>()
   /** The first sign, however late it comes. */
   readonly found = this.finding.promise
+  /**
+   * There while the first answer can still come, and settled after that. A busy browser can take seconds for it. One that has failed
+   * once gets only `LATE_MS` more, because databases may be what never works here.
+   */
+  coming: Promise<void> | undefined
   private waitsUntil = 0
   private listensUntil = 0
   /** `open` is for another look, once the browser has ended the connection. */
@@ -108,13 +113,27 @@ export class SiteSign {
   }
   private async lookFirst(open: OpenBook): Promise<void> {
     this.waitsUntil = performance.now() + FIRST_LOOK_MS + LATE_MS
-    const finding = readPatiently(this.mostMs, open).then(({ book, sign }) => {
+    const over = Promise.withResolvers<void>()
+    this.coming = over.promise
+    const giveUp = (): void => {
+      this.coming = undefined
+      over.resolve()
+    }
+    let late: ReturnType<typeof setTimeout> | undefined
+    const reading = (): Promise<Found> =>
+      readBook(open).catch((error: unknown) => {
+        late ??= setTimeout(giveUp, LATE_MS)
+        throw error
+      })
+    const finding = patiently(reading, { limitMs: this.mostMs }).then(({ book, sign }) => {
       if (!book || !sign) return
       this.known = { book, sign }
       this.finding.resolve(sign)
     })
     // An answer that comes even later still counts.
     await within(this.mostMs, finding)
+    clearTimeout(late)
+    giveUp()
     this.waitsUntil = 0
     await this.listen()
   }
@@ -139,10 +158,6 @@ export class SiteSign {
   /** Whether the first answer is there. Before that `isKept` may wait for it. */
   get isFound(): boolean {
     return this.known !== undefined
-  }
-  /** Whether the first answer is still worth a wait. */
-  get isComing(): boolean {
-    return this.known === undefined && performance.now() < this.waitsUntil
   }
   /** Whether there is a sign. The first answer may be about to come. */
   private async isKnown(): Promise<boolean> {

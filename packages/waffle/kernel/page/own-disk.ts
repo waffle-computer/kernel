@@ -130,7 +130,7 @@ export class OwnDisk {
   private hear(data: FromDisk): void {
     if ("here" in data) this.here.resolve()
     else if ("stage" in data) this.hooks.tellStage(data.stage, data.detail)
-    else if ("sign" in data) this.signed.resolve(data.sign)
+    else if ("sign" in data) this.hearSign(data.sign)
     else if ("moved" in data) this.movedAt = performance.now()
     else if ("otherBuild" in data) this.opened.reject(new OtherBuild("the disk Worker"))
     else if ("otherLocks" in data) this.opened.reject(OTHER_LOCKS)
@@ -138,6 +138,11 @@ export class OwnDisk {
     else if ("erased" in data) this.opened.resolve()
     else if ("inDoubtSince" in data) this.hooks.onError(new SavesLost(data.inDoubtSince, true))
     else this.open(data)
+  }
+  /** The Worker may have waited for it before it closes the file, and the close then gets as much time as any other. */
+  private hearSign(sign: Sign): void {
+    this.movedAt = performance.now()
+    this.signed.resolve(sign)
   }
   private open({ lostSince, isInDoubt, found }: Extract<FromDisk, { ready: number }>): void {
     this.found = found

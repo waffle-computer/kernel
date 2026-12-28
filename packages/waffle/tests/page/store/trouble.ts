@@ -36,6 +36,8 @@ export const Trouble = {
   PAUSE_SAVE: "pause in the last save",
   /** The call that closes the file, which Chromium may never finish after a clear. */
   PAUSE_CLOSE: "pause when the file is closed",
+  /** The same, and before that the browser takes long to tell the site's sign. */
+  LATE_SIGN: "a late sign, and pause when the file is closed",
 } as const
 export type Trouble = (typeof Trouble)[keyof typeof Trouble]
 /** Where a start may be when the site is cleared. */
