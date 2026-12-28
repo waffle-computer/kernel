@@ -1,6 +1,6 @@
 /** One browser with a page of a kernel in it, and the server that the page comes from. */
 import { existsSync } from "node:fs"
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import type { BrowserContext, Page } from "playwright"
 import { navigateTestPage } from "../../../testing/browser-navigation.ts"
 import type { BrowserSettings } from "../../../testing/browser-runner-lifecycle.ts"
@@ -58,7 +58,7 @@ export interface PageOptions {
   readonly firefoxUserPrefs?: BrowserSettings["firefoxUserPrefs"]
   /** Whose programs the page gets, when it is another than the kernel of the run. */
   readonly kernel?: Kernel
-  /** Has another build of the site than the run's folder, and gets the profile. */
+  /** Has a comparison build. Its profile is private to this browser. */
   readonly folder?: string
   /** Takes the browser and the tab of this one, so that only one of the two is open at a time. */
   readonly beside?: TestPage | undefined
@@ -100,7 +100,7 @@ export class TestPage {
       serve(planned.site(options.folder ?? folder, site), plan, port, (request) =>
         opened.respond(request),
       ),
-      join(options.folder ?? run.lifecycle.scratch, "profile"),
+      join(run.lifecycle.scratch, options.folder ? basename(options.folder) : "profile"),
       options,
     )
     await opened.launch()

@@ -13,7 +13,7 @@ import { makeRunFolder } from "./runner/folder.ts"
 import { Engine } from "./runner/names.ts"
 import { endLeftSession } from "./runner/safari.ts"
 import { namesMisuse, type Plan } from "./runner/plan.ts"
-import { prepare } from "./runner/prepare.ts"
+import { type Comparisons, prepare } from "./runner/prepare.ts"
 import {
   isSurprise,
   type JobResult,
@@ -39,6 +39,7 @@ class Run {
   private readonly results: JobResult[] = []
   /** How long the parts of a suite took together, by title. */
   private readonly times = new Map<string, number>()
+  private sides: Comparisons = new Map()
   private parts = 0
   private reason = ""
   constructor(
@@ -57,7 +58,7 @@ class Run {
     const timer = setTimeout(() => this.stop("the time is over"), limitMs)
     const started = performance.now()
     try {
-      await prepare(jobs, this.command.wanted, this.folder)
+      this.sides = await prepare(jobs, this.command.wanted, this.folder)
       console.log(
         `Built in ${seconds(performance.now() - started)}. ${jobs.length} parts, ${sideBySide} at a time.`,
       )
@@ -110,6 +111,7 @@ class Run {
       limitMs,
       knownLimitMs,
       folder: this.folder,
+      sides: this.sides.get(job.suite) ?? [],
       rows: `${at}.jsonl`,
       log: `${at}.log`,
       browserLog: `${at}.browser.log`,

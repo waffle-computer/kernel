@@ -19,7 +19,7 @@ export interface Side {
   readonly site: Site
   /** `LAB_CORE=rust` gives both sides the core in Rust, each its own. */
   readonly isInRust: boolean
-  /** Has its site, and the profile of its browser. */
+  /** Has its site, shared by the browsers of this run. */
   readonly folder: string
 }
 const PACKAGE_IN = "packages/waffle"

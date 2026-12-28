@@ -5,7 +5,7 @@
 import { expect, test } from "bun:test"
 import { type Job, readCommand } from "../tests/kernel/runner/command.ts"
 import { Engine, Kernel } from "../tests/kernel/runner/names.ts"
-import { sitesOf } from "../tests/kernel/runner/prepare.ts"
+import { prepareSides, sitesOf } from "../tests/kernel/runner/prepare.ts"
 import { Site } from "../tests/kernel/runner/sites.ts"
 import { SECONDS_IN_CI, loadOf } from "../tests/kernel/runner/suite-seconds.ts"
 import { SUITES } from "../tests/kernel/runner/suites.ts"
@@ -78,4 +78,39 @@ test("the suites that share the late and core sites leave the build to the runne
     expect(SUITES[suite]!.build, suite).toBeUndefined()
   const jobs = jobsOf("compare,contract,costs", Engine.Chromium)
   expect(Array.from(sitesOf(jobs))).toEqual([Site.Core])
+})
+
+test("two successive browsers use one complete build of each speed comparison side", async () => {
+  const { jobs, wanted } = readCommand([
+    "speed",
+    "chromium,firefox",
+    "new",
+    "before=one,two",
+    "--side-by-side",
+    "1",
+  ])
+  const built: string[] = []
+  const sides = await prepareSides(jobs, wanted, "run", async (name, folder) => {
+    built.push(folder)
+    return { name, folder, site: Site.New, kernel: Kernel.New, isInRust: false }
+  })
+  expect(jobs.map(({ engine }) => engine)).toEqual([Engine.Chromium, Engine.Firefox])
+  expect(built).toHaveLength(3)
+  expect(new Set(built).size).toBe(3)
+  for (const { suite } of jobs) {
+    const group = sides.get(suite)!
+    expect(group.map(({ name }) => name)).toEqual(["one", "two", "here"])
+    expect(group.map(({ folder }) => folder)).toEqual(built)
+  }
+})
+
+test("a failed checkout stops preparation before a browser can use a partial side", async () => {
+  const jobs = jobsOf("lanes", "chromium,firefox")
+  const fail = async (): Promise<never> => {
+    throw new Error("checkout interrupted")
+  }
+  expect(await prepareSides(jobs, [], "run", fail)).toEqual(new Map())
+  await expect(prepareSides(jobs, ["costs", "before=one"], "run", fail)).rejects.toThrow(
+    "checkout interrupted",
+  )
 })

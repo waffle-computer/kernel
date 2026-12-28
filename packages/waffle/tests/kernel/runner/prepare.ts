@@ -2,6 +2,7 @@
 import { mkdir, readdir, symlink } from "node:fs/promises"
 import { join } from "node:path"
 import { modulesForPages } from "../core/files.ts"
+import { buildSide, type Side } from "../speed/sides.ts"
 import type { Job } from "./command.ts"
 import { buildForLinux, type Guest } from "./guests.ts"
 import { Engine, isBrowser, Kernel } from "./names.ts"
@@ -19,20 +20,44 @@ export function sitesOf(jobs: readonly Job[]): ReadonlySet<Site> {
   )
 }
 
+export type Comparisons = ReadonlyMap<string, readonly Side[]>
+
+/** Each run has a fresh folder. Publish its comparisons only after every checkout and site is complete. */
+export async function prepareSides(
+  jobs: readonly Job[],
+  wanted: readonly string[],
+  folder: string,
+  build = buildSide,
+): Promise<Comparisons> {
+  const sides = new Map<string, readonly Side[]>()
+  for (const suite of new Set(jobs.map((job) => job.suite))) {
+    const names = SUITES[suite]!.compares?.(wanted)
+    if (!names?.length) continue
+    const builds = names.map((name, at) => build(name, join(folder, `${suite}-side-${at}`)))
+    sides.set(suite, await Promise.all(builds))
+  }
+  return sides
+}
+
 export async function prepare(
   jobs: readonly Job[],
   wanted: readonly string[],
   folder: string,
-): Promise<void> {
+): Promise<Comparisons> {
   // The ones that are there may be from another commit. The C programs are built with a tool among them, so not beside this.
   if (jobs.some(({ suite }) => SUITES[suite]!.usesPackage))
     await Bun.$`bun prepare.ts`.cwd(PACKAGE).quiet()
+  const sides = await prepareSides(jobs, wanted, folder)
   const sites = sitesOf(jobs)
   const guests = await guestsOf(jobs, wanted)
   const onLinux = jobs.filter(({ engine }) => engine === Engine.Linux)
   const onKernels = Object.values(Kernel).map((kernel) => ({
     kernel,
-    own: jobs.filter((job) => job.engine !== Engine.Linux && job.kernel === kernel),
+    own: jobs.filter(
+      (job) =>
+        job.engine !== Engine.Linux &&
+        (job.kernel === kernel || sides.get(job.suite)?.some((side) => side.kernel === kernel)),
+    ),
   }))
   const modules = sites.size > 0 ? modulesForPages() : undefined
   await Promise.all([
@@ -47,6 +72,7 @@ export async function prepare(
       SUITES[suite]!.build?.(folder),
     ),
   ])
+  return sides
 }
 /** The C programs of all suites in a run. */
 export async function guestsOf(
@@ -68,7 +94,7 @@ async function buildLinux(guests: GuestsOfSuites, out: string): Promise<void> {
 async function buildFor(kernel: Kernel, guests: GuestsOfSuites, folder: string): Promise<void> {
   await buildPrograms(kernel, guests, folder)
   for (const suite of guests.keys())
-    if (SUITES[suite]!.usesNewLibrary)
+    if (kernel === Kernel.New && SUITES[suite]!.usesNewLibrary)
       await addNewPrograms(planned.lists(folder, Kernel.New, suite))
 }
 /** Then this suite finds them before the released ones. */
