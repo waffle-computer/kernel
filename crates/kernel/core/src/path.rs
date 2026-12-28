@@ -6,16 +6,19 @@ use crate::outside::{self, Entrance};
 use crate::proc::{self, Lead};
 use abi::Refusal;
 use abi::layout::{Errno, FileType, may, mode_bit, mode_flag, store};
+use abi::stored::Stored;
 use core::arch::wasm32::{i8x16_bitmask, i8x16_eq, u8x16_splat};
+use core::ops::ControlFlow;
 use ground::Cut;
 use ground::bytes::Bytes;
 use ground::host;
-use ground::ids::{EntryId, InodeId, Node, NodeWord, ProcId, Slot};
+use ground::ids::{EntryId, FileId, InodeId, Node, NodeWord, ProcId, Slot};
 use ground::lock::{Outside, Quiet};
 use ground::packed::Packed;
 use ground::tables::area::{Area, PATH_ROOM, Side, TRAIL};
 use ground::tables::processes::{Command, Gid, Process, Uid};
 use ground::tables::store::{Entry, Inode, Mode, NamePiece, OpenedBy, bucket, entry_count};
+use ground::word::Named;
 
 pub const SLASH: u8 = b'/';
 const DOT: u8 = b'.';
@@ -314,23 +317,73 @@ impl Rule for Everywhere {
     }
 }
 
-/// Where a path has led, and by which name. A path can end in a directory without one, as with `..`, so there the name says nothing.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Where a path ends.
+#[derive(Clone, Copy)]
+pub enum Ending {
+    /// At a file, or at a link itself. That one isn't followed, or a descriptor is open on it and the path is the name of that
+    /// descriptor.
+    File(Node),
+    Nameless(Nameless),
+}
+/// What somebody has open and what has no name, such as a pipe.
+#[derive(Clone, Copy)]
+pub struct Nameless {
+    /// That of the descriptor in `/proc`, by which the path came here.
+    pub link: ProcId,
+    pub file: FileId,
+}
+/// An [`Ending`] in two registers, with the name of a file of the store.
+#[derive(Clone, Copy)]
 pub struct Goal {
+    /// The file, or the link of what is nameless.
     node: NodeWord,
-    pub name: OpenedBy,
+    /// Of a file of the store the name, and of anything else the open file, if it leads to one.
+    beside: i32,
 }
 impl Goal {
     #[inline(always)]
     pub fn new(node: Node, name: OpenedBy) -> Goal {
+        let beside = match node {
+            Node::Stored(_) => OpenedBy::bits(name),
+            Node::Computed(_) => 0,
+        };
         Goal {
             node: node.into(),
-            name,
+            beside,
         }
     }
     #[inline(always)]
-    pub fn node(self) -> Node {
+    fn nameless(Nameless { link, file }: Nameless) -> Goal {
+        Goal {
+            node: Node::Computed(link).into(),
+            beside: file.word(),
+        }
+    }
+    #[inline(always)]
+    pub fn ending(self) -> Ending {
+        match self.node.node() {
+            node @ Node::Stored(_) => Ending::File(node),
+            node @ Node::Computed(link) => {
+                let file = FileId::from_word(self.beside);
+                file.map_or(Ending::File(node), |file| {
+                    Ending::Nameless(Nameless { link, file })
+                })
+            }
+        }
+    }
+    /// What the last name on the way stands for. This is the link of what is nameless.
+    #[inline(always)]
+    pub fn named(self) -> Node {
         self.node.node()
+    }
+    /// By which name the path has come to a file of the store. It can end in a directory without one, as with `..`, so there this
+    /// says nothing.
+    #[inline(always)]
+    pub fn name(self) -> OpenedBy {
+        match self.node.node() {
+            Node::Stored(_) => OpenedBy::read(self.beside),
+            Node::Computed(_) => OpenedBy::UNKNOWN,
+        }
     }
 }
 /// Where a path goes on.
@@ -372,7 +425,7 @@ pub struct Walk<'held, R> {
     waiting: u32,
     /// Whether the last name is a link, so that following links matters.
     pub ends_in_link: bool,
-    /// The last name that it has found, as in [`Goal`].
+    /// The last name that it has found, as [`Goal::name`] tells it.
     pub name: OpenedBy,
 }
 impl<'held, R: Rule> Walk<'held, R> {
@@ -399,14 +452,13 @@ impl<'held, R: Rule> Walk<'held, R> {
         follow: bool,
     ) -> Result<InodeId, Miss> {
         match self.follow(start, bytes, follow)? {
-            Node::Stored(inode) => Ok(inode),
-            Node::Computed(_) => Err(Miss::UnderLock),
+            Ending::File(Node::Stored(inode)) => Ok(inode),
+            Ending::File(Node::Computed(_)) | Ending::Nameless(_) => Err(Miss::UnderLock),
         }
     }
-    /// There is at least one byte. The one behind them becomes a slash. When this ends at the link of an open file though it
-    /// follows links, the path leads to that open file itself, which is a pipe or something else that has no name.
+    /// There is at least one byte. The one behind them becomes a slash.
     #[inline(always)]
-    fn follow(&mut self, start: Node, bytes: u32, follow: bool) -> Result<Node, Miss> {
+    fn follow(&mut self, start: Node, bytes: u32, follow: bool) -> Result<Ending, Miss> {
         self.area.path(Side::First).put_byte(bytes, SLASH);
         let mut at = start;
         let mut place = 0;
@@ -428,13 +480,16 @@ impl<'held, R: Rule> Walk<'held, R> {
                     if self.is_last(rest) {
                         self.ends_in_link = true;
                         if !follow {
-                            return Ok(link);
+                            return Ok(Ending::File(link));
                         }
                     }
                     if let (Node::Stored(from), Node::Stored(link)) = (from, link) {
                         self.who = self.rule.behind(self.who, from, link)?;
                     }
-                    self.go_through(from, link, rest)?
+                    match self.go_through(from, link, rest)? {
+                        ControlFlow::Continue(on) => on,
+                        ControlFlow::Break(nameless) => return Ok(Ending::Nameless(nameless)),
+                    }
                 }
             };
             let (found, rest) = match on {
@@ -444,7 +499,7 @@ impl<'held, R: Rule> Walk<'held, R> {
             at = found;
             place = match rest {
                 Some(rest) => rest,
-                None if self.waiting == 0 => return Ok(found),
+                None if self.waiting == 0 => return Ok(Ending::File(found)),
                 None => self.go_back(),
             };
         }
@@ -566,10 +621,15 @@ impl<'held, R: Rule> Walk<'held, R> {
             _ => Reached::Here(On::At { at, rest }),
         })
     }
-    /// Goes on at what a link leads to. When that is a text, it is read from here on, and what is left behind the link waits. `from`
-    /// is the directory of the link.
+    /// Goes on at what a link leads to, or ends there. When that is a text, it is read from here on, and what is left behind the link
+    /// waits. `from` is the directory of the link.
     #[inline(always)]
-    fn go_through(&mut self, from: Node, link: Node, rest: Option<u32>) -> Result<On, Miss> {
+    fn go_through(
+        &mut self,
+        from: Node,
+        link: Node,
+        rest: Option<u32>,
+    ) -> Result<ControlFlow<Nameless, On>, Miss> {
         count_link(self.area)?;
         match link {
             Node::Stored(link) => {
@@ -582,11 +642,18 @@ impl<'held, R: Rule> Walk<'held, R> {
                 match lead.unpack()? {
                     Lead::To(at) => {
                         self.name = proc::opened_by(quiet, link);
-                        return Ok(On::At { at, rest });
+                        return Ok(ControlFlow::Continue(On::At { at, rest }));
+                    }
+                    // Whatever goes on behind it wants a directory.
+                    Lead::Open(_) if rest.is_some() || self.waiting > 0 => {
+                        return Err(Errno::ENOTDIR.into());
+                    }
+                    Lead::Open(file) => {
+                        return Ok(ControlFlow::Break(Nameless { link, file }));
                     }
                     Lead::Outside(file) => {
                         let from = Entrance::Open(file);
-                        return Ok(On::Outside { from, rest });
+                        return Ok(ControlFlow::Continue(On::Outside { from, rest }));
                     }
                     Lead::Path => {}
                 }
@@ -594,10 +661,10 @@ impl<'held, R: Rule> Walk<'held, R> {
         }
         self.wait(rest);
         self.text = Some(link);
-        Ok(On::At {
+        Ok(ControlFlow::Continue(On::At {
             at: from,
             rest: Some(0),
-        })
+        }))
     }
     /// The path goes on in a folder of the computer. `own` is how long it is itself.
     #[inline(always)]
@@ -722,7 +789,10 @@ pub fn walk_by<R: Rule>(
         process: looks,
     });
     let walked = walk.follow(start, bytes, follow);
-    let goal = walked.map(|node| Goal::new(node, walk.name));
+    let goal = walked.map(|ending| match ending {
+        Ending::File(node) => Goal::new(node, walk.name),
+        Ending::Nameless(nameless) => Goal::nameless(nameless),
+    });
     goal.map_err(Miss::when_quiet)
 }
 /// Another path begins, which may have as many links as the one before.

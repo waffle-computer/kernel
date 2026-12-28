@@ -4,8 +4,9 @@ use super::telling::is_directory;
 use super::{add, remove};
 use crate::attributes::may_use;
 use crate::calls::{AT_CWD, Caller, Given, begin};
-use crate::files::find_node;
+use crate::files::find_goal;
 use crate::outside::not_there;
+use crate::path::Ending;
 use crate::proc;
 use crate::stat::Head64;
 use abi::layout::{Errno, FileKind, InotifyState, may, watch_bit};
@@ -34,22 +35,24 @@ pub extern "C" fn watch_file(
         let inotify = inotify_of(me, fd, mask)?;
         let quiet = locked.quiet();
         let asked = given.by(quiet, me)?;
-        let node = match find_node(quiet, asked) {
+        let goal = match find_goal(quiet, asked) {
             // A page watch only observes names already present. Programs can ask the page to bring a missing name.
             Err(Refusal::FromPage) if inotify.row().state().is(InotifyState::Page) => {
                 return Err(Errno::ENOENT.into());
             }
             result => result?,
         };
-        let is_directory = match node {
-            Node::Stored(inode) => is_directory(inode),
-            Node::Computed(file) => proc::is_directory(file),
+        let is_directory = match goal.ending() {
+            Ending::File(Node::Stored(inode)) => is_directory(inode),
+            Ending::File(Node::Computed(file)) => proc::is_directory(file),
+            Ending::Nameless(_) => false,
         };
         if mask & watch_bit::ONLYDIR != 0 && !is_directory {
             return Err(Errno::ENOTDIR.into());
         }
-        may_use(quiet, caller, asked.who, node, follows, may::READ).unpack()?;
-        add(locked, inotify, node, mask)
+        may_use(quiet, caller, asked.who, goal, may::READ).unpack()?;
+        // Nothing is ever told about what has no name. Its watch only needs a number, and has that by the link.
+        add(locked, inotify, goal.named(), mask)
     })
     .map_err(not_there)
     .into()

@@ -1,10 +1,10 @@
 //! `statfs`: on what kind of file system a file is, and how much room there is.
 use crate::attributes::node_on;
 use crate::calls::{Behind, Caller, Given, begin, with_paths};
-use crate::files::find_node;
+use crate::files::find_goal;
 use crate::inodes::has_disk_worker;
 use crate::pages::{left_in_memory, pages_left};
-use crate::proc;
+use crate::path::{Ending, Nameless};
 use crate::shares::{left_of, most_of};
 use crate::stat::Head64;
 use abi::layout::{Durable, Errno, store};
@@ -170,13 +170,9 @@ pub extern "C" fn statfs(
     with_paths(caller, |outside, me| {
         lock::with(outside, me.worker, |locked| {
             let quiet = locked.quiet();
-            let node = find_node(quiet, given.by(quiet, me)?)?;
-            let room = match node {
-                Node::Computed(link) if given.follow && proc::is_link(link) => {
-                    let file = proc::open_file(quiet, link).ok_or(Errno::ENOENT)?;
-                    room_of(quiet, file)?
-                }
-                _ => Room::of_node(node),
+            let room = match find_goal(quiet, given.by(quiet, me)?)?.ending() {
+                Ending::File(node) => Room::of_node(node),
+                Ending::Nameless(Nameless { file, .. }) => room_of(quiet, file)?,
             };
             tell(me, room);
             Ok(())

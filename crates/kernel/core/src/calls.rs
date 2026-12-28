@@ -101,7 +101,13 @@ impl Caller {
     pub fn has_threads(self) -> bool {
         !self.process.threads().is(0)
     }
-    /// It is the only thread of its process.
+    /// It is the only thread of its process, so nobody else puts anything at its descriptors.
+    ///
+    /// Ask before the look, and not after it: the last other thread may close a file that was found, and end. Then this says yes, and
+    /// the row is somebody else's.
+    ///
+    /// ARM may do this load after those of the look all the same. For that to matter, the close, the end of that thread and the open
+    /// of somebody else have to fit between two loads. An atomic load would rule it out, and makes `lseek` a fifth slower.
     #[inline(always)]
     pub fn is_alone(self) -> bool {
         !self.has_threads() && self.thread.home().is(self.slot)

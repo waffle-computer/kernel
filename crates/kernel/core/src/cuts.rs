@@ -1,11 +1,11 @@
 //! `truncate`, which finds its file by a path. It opens nothing for that, so it also works when there is no room for one more open file.
 use crate::asks;
 use crate::calls::{Caller, Given, begin};
-use crate::files::find_node;
+use crate::files::find_goal;
 use crate::needs::Need;
 use crate::notices::{By, tell, tell_found};
 use crate::pages::Halt;
-use crate::path::charge_links;
+use crate::path::{Ending, Goal, charge_links};
 use crate::proc;
 use crate::stat::Head64;
 use crate::writes::{is_size, resize, size_of_file};
@@ -95,8 +95,8 @@ impl Begun {
         // One that was saved can have left memory. The path brings it back, on whatever row is free.
         let found = given
             .by(quiet, me)
-            .and_then(|question| find_node(quiet, question));
-        match found {
+            .and_then(|question| find_goal(quiet, question));
+        match found.map(Goal::named) {
             Ok(Node::Stored(inode)) if self.is_same_file(Begun::of(inode)) => Ok(Some(inode)),
             Err(waits @ (Refusal::Busy | Refusal::Needs | Refusal::FromPage)) => Err(waits),
             _ => Ok(None),
@@ -120,11 +120,14 @@ fn find_to_cut(
     size: i64,
 ) -> Result<Option<InodeId>, Refusal> {
     let question = given.by(edit.quiet(), me)?;
-    let inode = match find_node(edit.quiet(), question)? {
-        Node::Stored(inode) => inode,
-        // It leads to a pipe, or to something else without a size.
-        Node::Computed(link) if proc::is_link(link) => return Err(Errno::EINVAL.into()),
-        Node::Computed(file) => {
+    let inode = match find_goal(edit.quiet(), question)?.ending() {
+        Ending::File(Node::Stored(inode)) => inode,
+        // It has no size that somebody could change.
+        Ending::Nameless(_) => return Err(Errno::EINVAL.into()),
+        Ending::File(Node::Computed(link)) if proc::is_link(link) => {
+            return Err(Errno::EINVAL.into());
+        }
+        Ending::File(Node::Computed(file)) => {
             proc::may_open(edit.quiet(), question.who.uid, file, open_flag::WRITE)?;
             size_of_file(size)?;
             return Ok(None);

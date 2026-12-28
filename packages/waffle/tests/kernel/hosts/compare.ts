@@ -12,6 +12,7 @@ let versions: Promise<readonly [Version, Version]> | undefined
 
 async function bothVersions(bytesOf: BytesOf): Promise<readonly [Version, Version]> {
   stopClocks()
+  await chooseCore(Core.TYPESCRIPT, bytesOf)
   const typescript = { ...answering }
   await chooseCore(Core.CHECKED, bytesOf)
   return [

@@ -1,7 +1,12 @@
 /** The cases of `repaired.ts` about files: how much room they take, and what a caller may ask about them. */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { ENXIO, Open } from "../../../kernel/abi/wire.ts"
-import { Errno } from "../core.ts"
+import { NO_STRINGS } from "../../../kernel/abi/exec-request.ts"
+import { NO_ADAPTER } from "../../../kernel/late/adapted.ts"
+import { MemoryBudget } from "../../../kernel/worker/instances/memory-budget.ts"
+import { ProgramFile, StoredContents } from "../../../kernel/worker/program-file.ts"
+import { Starting } from "../../../kernel/worker/starting.ts"
+import { Errno, ProgramFiles, Unfinished } from "../core.ts"
 import { Program } from "./program.ts"
 import { ColdFile } from "./cold-file.ts"
 import { type Cases } from "./findings.ts"
@@ -16,7 +21,56 @@ const HOLES = "/open/holes"
 /** For `stat` of a link, and not of what it leads to. */
 const ITSELF = 0
 
+/** The close commits but control never returns to Starting. */
+class InterruptedClose extends ProgramFiles {
+  readonly interruption = new Error("interrupted after close")
+  private first = true
+  override close(slot: number, handle: number): void {
+    super.close(slot, handle)
+    if (!this.first) return
+    this.first = false
+    throw this.interruption
+  }
+}
+
 export const fileCases: Cases = {
+  "retrying a program close leaves the next Worker's file open"(f) {
+    const h = new Hand(false)
+    const { task, world, other } = h
+    const executable = "/bin/tool"
+    const by = new Unfinished(task.slot)
+    const start = new Starting(
+      { executable, argv: NO_STRINGS, environ: NO_STRINGS },
+      [executable],
+      by,
+    )
+    const files = new InterruptedClose(world.calls)
+    const opened = files.open(task, executable, by)
+    if (typeof opened === "number") throw new Error(`open failed with ${opened}`)
+    const contents = new StoredContents(files, task.slot, opened, by)
+    const budget = new MemoryBudget(
+      world.kernel,
+      () => 0,
+      () => {},
+    )
+    start.opens(new ProgramFile(contents, NO_ADAPTER, budget))
+    try {
+      start.close()
+    } catch (error) {
+      if (error !== files.interruption) throw error
+    }
+    f.isTrue("the interrupted start still has the file", start.file !== undefined)
+    const next = new ProgramFiles(other.calls)
+    const theirs = other.tasks[1]!
+    const reused = next.open(theirs, executable, new Unfinished(theirs.slot))
+    if (typeof reused === "number") throw new Error(`second open failed with ${reused}`)
+    f.equal("the same handle", reused.handle, opened.handle)
+    start.close()
+    const now = next.now(theirs.slot, reused.handle)
+    f.equal("the other Worker's file", typeof now === "number" ? now : now.key, reused.key)
+    if (typeof now !== "number") next.close(theirs.slot, reused.handle)
+    f.isWhole(h)
+  },
   "an unsupported device has no driver to open"(f) {
     // TypeScript treats an unknown device as a source of zeros.
     const h = new Hand(false)

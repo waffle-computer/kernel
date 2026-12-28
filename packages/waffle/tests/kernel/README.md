@@ -188,7 +188,7 @@ The command says for each case what it has changed. Read that, or the diff: is e
 ## In CI
 
 - **On every change:** `change`, on the new kernel, in all three browsers and Bun. In one browser that is about half an hour of work. Chromium and Firefox have a job each, where three parts run at a time. WebKit and Bun together take twice as long, so they have two jobs with a half each, `--share 1/2` and `--share 2/2`. There two parts already keep all processors busy. A suite is in one half as a whole. `runner/suite-seconds.ts` says how long each takes, so that both halves end at about the same time, and a new suite needs no line there.
-- **Not in CI yet:** `night` with the core in TypeScript, which is `late`, `takeover`, `contract`, `core-scripts`, `compare`, `forks` and `foreign-long`, and `change` with `--times 3`.
+- **Not in CI yet:** `night` with the core in TypeScript, which is `takeover`, `contract`, `core-scripts`, `compare`, `forks` and `foreign-long`, and `change` with `--times 3`.
 - **When something of the core changes:** `contract`, `core-scripts`, `compare` and `written` in Bun and `on-linux`, as many parts at a time as there are processors. The Rust programs job runs the unit tests with real programs. It then runs `programs` and `c-programs` in Bun and Chromium, plus `scripts`, `threads`, `terminals`, `lanes` and `late` in Chromium. They share one build of the programs and sites.
 - **What no test comes to:** in Bun, `core-scripts` and the parts of `contract` that stop or count look at each store of the Rust core. With `LAB_REACHED` they write down which lines they came to, and `core/listed.ts` then names the lines that change the tables and that nobody came to.
 - **Never on `today`.** Linux says what is right.

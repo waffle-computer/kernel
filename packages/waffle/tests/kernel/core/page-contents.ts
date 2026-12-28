@@ -393,6 +393,39 @@ const cases: Cases = {
     f.isTrue("the bytes", isSame(into, bytes))
     f.isWhole(h)
   },
+  "a page overwrite can continue when both ends displace each other"(f) {
+    const h = worldWith(64)
+    const file = new OpenFile(f, h.world)
+    const { rust } = file.page
+    // Four pages fit in a short step. Starting inside one brings a fifth into play.
+    const bytes = bytesOf(NEW, 4 * PAGE)
+    const at = 100
+    const expected = bytesOf(OLD, 5 * PAGE)
+    file.write(expected, 0)
+    const first = new ColdFile(h, NAME)
+    const last = new ColdFile(h, NAME, 4)
+    const write = () => rust.write(file.handle, bytes, at)
+    f.equal("wait for the first page", write(), BLOCK)
+    first.comeBack()
+    answerAll(h)
+    f.equal("wait for the last page", write(), BLOCK)
+    first.leave()
+    last.comeBack()
+    answerAll(h)
+    f.equal("bring the first page back alone", write(), BLOCK)
+    last.leave()
+    first.comeBack()
+    answerAll(h)
+    const done = write()
+    last.comeBack()
+    rust.over()
+    f.isTrue(`the page can make progress: ${done}`, isDone(done) && done > 0)
+    if (!isDone(done)) return
+    file.write(bytes.subarray(done), at + done)
+    expected.set(bytes, at)
+    f.isTrue("the overwrite and both untouched ends", isSame(file.contents(), expected))
+    f.isWhole(h)
+  },
   "what the disk could not bring is asked for again by the next read"(f) {
     const h = worldWith()
     const file = new OpenFile(f, h.world)

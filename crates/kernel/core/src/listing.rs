@@ -1,7 +1,7 @@
 //! What a directory has in it, and what a link says. Both go over the stage.
-use crate::attributes::node_behind;
+use crate::attributes::{is_link, node_behind};
 use crate::calls::{AT_CWD, Behind, Caller, Given, begin, with_paths};
-use crate::files::find_node;
+use crate::files::find_goal;
 use crate::needs::Need;
 use crate::path::{Miss, above, lay_out_link, size_of_link};
 use crate::proc;
@@ -303,7 +303,7 @@ pub extern "C" fn readlink(
             let link = if bytes == 0 {
                 link_at(me, directory)?
             } else {
-                find_node(locked.quiet(), given.by(locked.quiet(), me)?)?
+                find_goal(locked.quiet(), given.by(locked.quiet(), me)?)?.named()
             };
             match link {
                 Node::Stored(link) if link.row().mode().get().is(FileType::Link) => {
@@ -337,11 +337,7 @@ fn link_at(me: Caller, fd: i32) -> Result<Node, Refusal> {
     let file = me.descriptor(fd).ok_or(Errno::EBADF)?.file().row();
     Behind::of(file.kind().get()).stored_or(Errno::ENOENT)?;
     let node = node_behind(file)?;
-    let is_link = match node {
-        Node::Stored(inode) => inode.row().mode().get().is(FileType::Link),
-        Node::Computed(file) => proc::is_link(file),
-    };
-    if !is_link {
+    if !is_link(node) {
         return Err(Errno::ENOENT.into());
     }
     Ok(node)

@@ -122,16 +122,12 @@ pub fn open(
         let is_path_only = wanted.has(flag::PATH);
         let flags = FileFlags::new(wanted.fd_flags, wanted.access, is_path_only);
         let (closes, takes) = (wanted.has(open::CLOEXEC), !wanted.has(open::NOCTTY));
-        let (caller, rights) = (me.number(), wanted.permission());
         let fd = match opening.way {
             Way::Whole | Way::Half | Way::InImage(_) => {
                 return opening.make(edit, me, question, wanted, ms);
             }
             Way::Terminal(name) => {
-                terminals::open_named(*edit, caller, name, flags, closes, takes).unpack()?
-            }
-            Way::Linked(link) => {
-                reopen(*edit, caller, link, rights, flags, closes, takes).unpack()?
+                terminals::open_named(*edit, me.number(), name, flags, closes, takes).unpack()?
             }
         };
         Ok(Opened::At(fd.index()))
@@ -158,22 +154,23 @@ enum Way {
     Half,
     /// A terminal has rows of its own, and needs none of the store.
     Terminal(TerminalName),
-    /// What is open already behind this link of `/proc`, and has no name in the store.
-    Linked(ProcId),
 }
 #[derive(Clone, Copy)]
 enum Target {
     There(InodeId, OpenedBy),
     /// A file of `/proc`.
     Computed(ProcId),
+    /// What is open already and has no name.
+    Nameless(FileId),
     New(NewFile),
 }
 impl From<Goal> for Target {
     #[inline(always)]
     fn from(goal: Goal) -> Target {
-        match goal.node() {
-            Node::Stored(inode) => Target::There(inode, goal.name),
-            Node::Computed(file) => Target::Computed(file),
+        match goal.ending() {
+            Ending::File(Node::Stored(inode)) => Target::There(inode, goal.name()),
+            Ending::File(Node::Computed(file)) => Target::Computed(file),
+            Ending::Nameless(Nameless { file, .. }) => Target::Nameless(file),
         }
     }
 }
@@ -197,16 +194,14 @@ impl Opening {
         };
         let way = match target {
             Target::There(inode, _) => way_into(me, question.who, inode, wanted)?,
-            Target::Computed(link) if question.follow && proc::is_link(link) => {
-                if wanted.has(flag::DIRECTORY) {
-                    return Err(Errno::ENOTDIR.into());
-                }
-                Way::Linked(link)
-            }
             Target::Computed(file) => {
                 proc::may_open(quiet, question.who.uid, file, wanted.for_store(true))?;
                 Way::Whole
             }
+            Target::Nameless(_) if wanted.has(flag::DIRECTORY) => {
+                return Err(Errno::ENOTDIR.into());
+            }
+            Target::Nameless(_) => Way::Whole,
             // Whoever makes a file has it open as asked, whatever its mode says.
             Target::New(_) => Way::Whole,
         };
@@ -234,6 +229,8 @@ impl Opening {
             target,
             way,
         } = self;
+        let flags = FileFlags::new(wanted.fd_flags, wanted.access, wanted.has(flag::PATH));
+        let closes = wanted.has(open::CLOEXEC);
         let mut left = 0;
         let is_emptied = wanted.has(flag::TRUNC) && !matches!(target, Target::New(_));
         let (inode, name) = match target {
@@ -262,12 +259,15 @@ impl Opening {
                 (made.id(), new.name().into())
             }
             Target::Computed(node) => {
-                let flags = FileFlags::new(wanted.fd_flags, wanted.access, wanted.has(flag::PATH));
-                let closes = wanted.has(open::CLOEXEC);
                 let kept = wanted.for_store(question.follow);
                 let node = Node::Computed(node);
                 open_known(edit, me.process, fd, file, node, kept, flags, closes)?;
                 return Ok(Opened::At(fd.index()));
+            }
+            Target::Nameless(from) => {
+                let (rights, takes) = (wanted.permission(), !wanted.has(open::NOCTTY));
+                let new = reopen(*edit, me.number(), from, rights, flags, closes, takes);
+                return Ok(Opened::At(new.unpack()?.index()));
             }
         };
         let (row, to, behind) = (inode.row(), file.id(), handle.id.row());
@@ -281,7 +281,7 @@ impl Opening {
         };
         let kind = match way {
             Way::InImage(_) => FileKind::Image,
-            Way::Whole | Way::Half | Way::Terminal(_) | Way::Linked(_) => kind_of(kind),
+            Way::Whole | Way::Half | Way::Terminal(_) => kind_of(kind),
         };
         let mut notes = edit.notes();
         let taking = handle.note(&mut notes);
@@ -292,7 +292,6 @@ impl Opening {
         let high = notes.note_hot(me.process.fd_high());
         let marked = notes.mark();
         taking.take(marked);
-        let flags = FileFlags::new(wanted.fd_flags, wanted.access, wanted.has(flag::PATH));
         fill(
             marked,
             file,
@@ -315,13 +314,11 @@ impl Opening {
             make_way(*edit, me);
             edit.set(me.thread.uses(), Some(to));
             edit.fill(global::file_hint(), to.next());
-            let closes_with_exec = wanted.has(open::CLOEXEC);
-            return Ok(Opened::Half { closes_with_exec });
+            return Ok(Opened::Half {
+                closes_with_exec: closes,
+            });
         }
-        marked.put(
-            descriptor,
-            Some(Descriptor::new(to, wanted.has(open::CLOEXEC))),
-        );
+        marked.put(descriptor, Some(Descriptor::new(to, closes)));
         marked.fill(global::file_hint(), to.next());
         let fd = fd.index();
         if left == 0 {
@@ -524,10 +521,6 @@ pub fn find_goal(quiet: Quiet, question: Question) -> Result<Goal, Refusal> {
     question.lay_out();
     question.walk(quiet, question.follow)
 }
-#[inline(always)]
-pub fn find_node(quiet: Quiet, question: Question) -> Result<Node, Refusal> {
-    find_goal(quiet, question).map(Goal::node)
-}
 /// For `O_CREAT`. A link as the last name leads on to where the file is or shall be.
 #[inline(always)]
 fn find_or_plan(edit: Edit, question: Question, wanted: Wanted) -> Result<Target, Refusal> {
@@ -594,9 +587,9 @@ fn open_there(quiet: Quiet, question: Question, wanted: Wanted) -> Result<Goal, 
 /// `O_CREAT` opens no directory, and says so after a look at the name.
 #[inline(always)]
 fn is_no_directory(known: &Result<Goal, Errno>) -> bool {
-    known.is_ok_and(|goal| match goal.node() {
-        Node::Stored(inode) => !inode.row().mode().get().is(FileType::Dir),
-        Node::Computed(_) => false,
+    known.is_ok_and(|goal| match goal.ending() {
+        Ending::File(Node::Stored(inode)) => !inode.row().mode().get().is(FileType::Dir),
+        Ending::File(Node::Computed(_)) | Ending::Nameless(_) => false,
     })
 }
 // Rows and descriptors

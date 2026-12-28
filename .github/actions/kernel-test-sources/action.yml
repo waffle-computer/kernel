@@ -1,0 +1,16 @@
+name: Kernel test sources
+description: Cache the pinned C sources and archives used by the kernel suites
+runs:
+  using: composite
+  steps:
+    - id: sources
+      shell: bash
+      run: bun packages/waffle/tests/kernel/runner/sources.ts --cache-key >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      id: cache
+      with:
+        path: .build/test-sources
+        key: ${{ steps.sources.outputs.key }}
+    - if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: bun packages/waffle/tests/kernel/runner/sources.ts

@@ -1,3 +1,4 @@
+import { join } from "node:path"
 import { DiskCheck } from "../disk/checks.ts"
 import type { DiskDefect } from "../disk/mutants.ts"
 import { kernelFile } from "../disk/sources.ts"
@@ -189,8 +190,17 @@ export const diskFaults: readonly DiskDefect[] = [
   },
 ]
 
+export const LOCKED_STAT = "page-checks-file-under-the-lock-in-typescript"
 /** These are in no module, but in the page's TypeScript that reads what the core says of a file. */
 export const diskFaultsInCalls: readonly DiskDefect[] = [
+  {
+    name: LOCKED_STAT,
+    caughtBy: RustCheck.MAKES,
+    foundIn: "file-says-what-its-contents-are",
+    file: join(import.meta.dir, "volume-calls.ts"),
+    find: "() => completed(into, found, this.rows)",
+    replace: "() => this.kernel.update(() => completed(into, found, this.rows))",
+  },
   {
     name: "program-hears-of-no-names",
     caughtBy: RustCheck.TELLS,

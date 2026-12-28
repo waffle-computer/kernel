@@ -186,7 +186,7 @@ fn say_exe(
         return Err(Errno::ENOENT.into());
     }
     match follow(quiet, me.worker, me.thread.home().get(), bytes).unpack() {
-        Ok(goal) => say_file(quiet, text, goal.node(), goal.name, called),
+        Ok(goal) => say_file(quiet, text, goal.named(), goal.name(), called),
         // As it was given. Links in it stay, because only the host knows those in its folder.
         Err(Refusal::Outside) => {
             text.copy(path.part(0, bytes));
@@ -227,11 +227,11 @@ pub fn say_program(quiet: Quiet, worker: Owner, process: Slot, bytes: u32) -> Op
     can_be_path(bytes).ok()?;
     let goal = follow(quiet, worker, process, bytes).unpack().ok()?;
     let text = Text::begin(worker);
-    let said = match say_file(quiet, text, goal.node(), goal.name, None) {
+    let said = match say_file(quiet, text, goal.named(), goal.name(), None) {
         // Names can't change now, so this holds.
         Err(Unsaid::Unnamed(file)) => {
             let called = Some(Called::look(file));
-            say_file(quiet, text, goal.node(), goal.name, called)
+            say_file(quiet, text, goal.named(), goal.name(), called)
         }
         said => said,
     };

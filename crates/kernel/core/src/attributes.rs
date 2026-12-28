@@ -1,10 +1,10 @@
 //! What an open file is, and what a program changes of a file besides its names and bytes: the mode and the times.
 use crate::calls::{Behind, Caller, Given, begin, with_paths};
-use crate::files::find_node;
+use crate::files::find_goal;
 use crate::filled::counted;
 use crate::inodes::{Times, dirty_inode};
 use crate::notices::{tell_found, tell_open};
-use crate::path::{Rights, Who};
+use crate::path::{Ending, Goal, Nameless, Rights, Who};
 use crate::pipes::held;
 use crate::proc;
 use crate::stat::{Head64, read_row};
@@ -14,7 +14,7 @@ use abi::{Answer, Refusal, follow};
 use core::arch::wasm32::v128;
 use ground::edit::{Edit, Names, edit};
 use ground::host;
-use ground::ids::{FileId, HandleId, InodeId, Node, ProcId};
+use ground::ids::{FileId, HandleId, InodeId, Node};
 use ground::lock::{self, Locked, Outside, Quiet};
 use ground::packed::Packed;
 use ground::tables::area::{Found, Loaded};
@@ -43,19 +43,19 @@ fn fstat(outside: &mut Outside, me: Caller, fd: i32) -> Result<&'static Found, R
     });
     told.map(|told| counted(me.area(), told))
 }
-/// The same for the link of an open file in `/proc` that leads to no other file, such as that of a pipe. It leads to what is open.
+/// The same for what a path has led to and what has no name.
 #[inline(never)]
-pub fn tell_linked(quiet: Quiet, caller: u32, link: ProcId) -> Packed<Result<(), Refusal>> {
-    let file = proc::open_file(quiet, link).ok_or(Refusal::NotHere);
-    let told = file.and_then(|file| tell(Some(quiet), Caller::of(caller), file));
-    Packed::new(told.and_then(|told| told.map(|_| ()).ok_or(Refusal::NotHere)))
+pub fn tell_nameless(_: Quiet, caller: u32, file: FileId) -> Packed<Result<(), Refusal>> {
+    let behind = Behind::of(file.row().kind().get());
+    Packed::new(tell_by_row(Caller::of(caller).area().out(), file, behind))
 }
 /// Nothing when somebody was changing the file, or when it is one of `/proc`, which is looked at with the lock.
 #[inline(always)]
 fn tell(quiet: Option<Quiet>, me: Caller, file: FileId) -> Result<Option<&'static Found>, Refusal> {
     let row = file.row();
     let out = me.area().out();
-    match Behind::of(row.kind().get()) {
+    let behind = Behind::of(row.kind().get());
+    match behind {
         Behind::Store => match (node_on(row.handle())?, quiet) {
             (Node::Stored(inode), _) => {
                 let before = inode.row().seq().load();
@@ -80,17 +80,38 @@ fn tell(quiet: Option<Quiet>, me: Caller, file: FileId) -> Result<Option<&'stati
                 return Ok(None);
             }
         }
+        Behind::Pipe(_)
+        | Behind::Terminal
+        | Behind::Tty
+        | Behind::Master
+        | Behind::Event
+        | Behind::Timer
+        | Behind::Signals
+        | Behind::Epoll
+        | Behind::Socket
+        | Behind::Watching
+        | Behind::Process
+        | Behind::Folder
+        | Behind::Elsewhere => tell_by_row(out, file, behind)?,
+    }
+    Ok(Some(out))
+}
+/// What has no file says all in its own rows.
+#[inline(always)]
+fn tell_by_row(out: &Found, file: FileId, behind: Behind) -> Result<(), Refusal> {
+    let row = file.row();
+    match behind {
         Behind::Pipe(_) => {
             let pipe = row.pipe().get();
             let bytes = held(pipe.row());
             // Both ends are the same file.
-            tell_nameless(out, pipe.index(), file_system::PIPES, FileType::Fifo);
+            tell_row(out, pipe.index(), file_system::PIPES, FileType::Fifo);
             out.uid().put(row.uid().get());
             out.gid().put(row.gid().get());
             out.size().put(bytes as i64);
         }
         Behind::Terminal => {
-            tell_nameless(out, file.index(), file_system::TERMINALS, FileType::Char);
+            tell_row(out, file.index(), file_system::TERMINALS, FileType::Char);
             let device = terminal_device::PTY_MAJOR + row.terminal().get().index() as i32;
             out.device_or_pages().put(device as u32);
         }
@@ -100,27 +121,27 @@ fn tell(quiet: Option<Quiet>, me: Caller, file: FileId) -> Result<Option<&'stati
         | Behind::Epoll
         | Behind::Watching
         | Behind::Process => {
-            tell_nameless(out, file.index(), file_system::OTHERS, FileType::Unknown);
+            tell_row(out, file.index(), file_system::OTHERS, FileType::Unknown);
         }
         Behind::Socket => {
             const FOR_ALL: u32 = 0o777;
-            tell_nameless(out, file.index(), file_system::OTHERS, FileType::Socket);
+            tell_row(out, file.index(), file_system::OTHERS, FileType::Socket);
             out.mode().put(out.mode().get() | FOR_ALL);
             out.uid().put(row.uid().get());
             out.gid().put(row.gid().get());
         }
         Behind::Tty | Behind::Master => {
-            tell_nameless(out, 0, file_system::TERMINALS, FileType::Char);
+            tell_row(out, 0, file_system::TERMINALS, FileType::Char);
             terminals::tell_open(out, row);
         }
         Behind::Folder => return Err(Refusal::Outside),
-        Behind::Elsewhere => return Err(Refusal::NotHere),
+        Behind::Store | Behind::Fifo | Behind::Elsewhere => return Err(Refusal::NotHere),
     }
-    Ok(Some(out))
+    Ok(())
 }
-/// A file that has no name anywhere. Its number is that of the row at `index`, it has no times, and it belongs to root.
+/// What all of these have in common. The number is that of the row at `index`, there are no times, and root is the owner.
 #[inline(always)]
-fn tell_nameless(out: &Found, index: u32, system: i32, kind: FileType) {
+fn tell_row(out: &Found, index: u32, system: i32, kind: FileType) {
     const PRIVATE: u32 = 0o600;
     const TYPE: u32 = 16;
     const SYSTEM: u32 = 24;
@@ -152,6 +173,13 @@ pub fn node_on(handle: &Word<OrZero<HandleId>>) -> Result<Node, Refusal> {
     let handle = handle.get().ok_or(Refusal::NotHere)?.row();
     handle.node().get().ok_or(Refusal::NotHere)
 }
+#[inline(always)]
+pub fn is_link(node: Node) -> bool {
+    match node {
+        Node::Stored(inode) => inode.row().mode().get().is(FileType::Link),
+        Node::Computed(file) => proc::is_link(file),
+    }
+}
 /// The inode, for whoever changes more than its bytes. Of `/proc` nobody can.
 #[inline(always)]
 fn changeable(node: Node) -> Result<InodeId, Errno> {
@@ -182,16 +210,16 @@ pub extern "C" fn chmod(
         let ms = host::now(outside);
         edit(outside, me.worker, |edit| {
             let question = given.by(edit.quiet(), me)?;
-            let node = find_node(edit.quiet(), question)?;
-            if let Node::Computed(link) = node
-                && follows
-            {
-                return set_linked_mode(*edit, question.who, link, mode);
-            }
-            let inode = changeable(node)?;
-            if inode.row().mode().get().is(FileType::Link) {
+            let node = match find_goal(edit.quiet(), question)?.ending() {
+                Ending::File(node) => node,
+                Ending::Nameless(Nameless { file, .. }) => {
+                    return set_nameless_mode(*edit, question.who, file, mode);
+                }
+            };
+            if is_link(node) {
                 return Err(Errno::ENOTSUP.into());
             }
+            let inode = changeable(node)?;
             if let Some(terminal) = terminals::behind(inode.row())? {
                 terminals::set_mode(*edit, question.who, terminal, mode)?;
             } else {
@@ -202,13 +230,11 @@ pub extern "C" fn chmod(
         })
     })
 }
-/// For what is open and has no file, by its link in `/proc`. Of these only a terminal has a mode that somebody can change.
+/// Of what is open and has no name only a terminal has a mode that somebody can change.
 #[inline(always)]
-fn set_linked_mode(locked: Locked, who: Who, link: ProcId, mode: u32) -> Result<(), Refusal> {
-    let file = proc::open_file(locked.quiet(), link).map(FileId::row);
-    if let Some(file) = file
-        && let Behind::Tty | Behind::Master = Behind::of(file.kind().get())
-    {
+fn set_nameless_mode(locked: Locked, who: Who, file: FileId, mode: u32) -> Result<(), Refusal> {
+    let file = file.row();
+    if let Behind::Tty | Behind::Master = Behind::of(file.kind().get()) {
         return terminals::set_open_mode(locked, who, file, mode).unpack();
     }
     Err(Errno::EPERM.into())
@@ -375,7 +401,14 @@ pub extern "C" fn set_times_at(
         let ms = host::now(outside);
         edit(outside, me.worker, |edit| {
             let question = given.by(edit.quiet(), me)?;
-            let inode = changeable(find_node(edit.quiet(), question)?)?;
+            let inode = match find_goal(edit.quiet(), question)?.ending() {
+                Ending::File(Node::Stored(inode)) => inode,
+                Ending::File(Node::Computed(file)) => {
+                    let (uid, are_now) = (question.who.uid, new.are_both_now());
+                    return Ok(proc::may_give_times(edit.quiet(), uid, file, are_now)?);
+                }
+                Ending::Nameless(_) => return Err(Errno::EPERM.into()),
+            };
             give_times(edit, question.who, inode, new, ms)?;
             tell_found(*edit, new.change(), inode, question);
             Ok(())
@@ -426,32 +459,32 @@ pub extern "C" fn access(
         lock::with(outside, me.worker, |locked| {
             let quiet = locked.quiet();
             let question = given.by(quiet, me)?;
-            let node = find_node(quiet, question)?;
-            may_use(quiet, caller, question.who, node, follows, wanted).unpack()
+            let goal = find_goal(quiet, question)?;
+            may_use(quiet, caller, question.who, goal, wanted).unpack()
         })
     })
 }
-/// Whether this user may use what a path has led to. `follows` says whether a link at its end was to be followed.
+/// Whether this user may use what a path has led to.
 #[inline(never)]
 pub fn may_use(
     quiet: Quiet,
     caller: u32,
     who: Who,
-    node: Node,
-    follows: bool,
+    goal: Goal,
     wanted: i32,
 ) -> Packed<Result<(), Refusal>> {
     let area = Caller::of(caller).area();
-    Packed::new(match node {
-        Node::Stored(inode) if TerminalName::at(inode.row()).is_some() => {
+    Packed::new(match goal.ending() {
+        Ending::File(Node::Stored(inode)) if TerminalName::at(inode.row()).is_some() => {
             terminals::may_use(who, inode.row(), wanted).unpack()
         }
-        Node::Stored(inode) => Rights::of(inode.row()).let_use(who, wanted),
-        // The link of a pipe or a terminal, which leads to that itself.
-        Node::Computed(link) if follows && proc::is_link(link) => tell_linked(quiet, caller, link)
+        Ending::File(Node::Stored(inode)) => Rights::of(inode.row()).let_use(who, wanted),
+        Ending::File(Node::Computed(file)) => {
+            proc::may_use(quiet, who.uid, file, wanted).map_err(Refusal::from)
+        }
+        Ending::Nameless(Nameless { file, .. }) => tell_nameless(quiet, caller, file)
             .unpack()
             .and_then(|()| told_rights(area.out()).let_use(who, wanted)),
-        Node::Computed(file) => proc::may_use(quiet, who.uid, file, wanted).map_err(Refusal::from),
     })
 }
 /// Of an open file that isn't in the store, which `out` tells about. None of them is a directory.
