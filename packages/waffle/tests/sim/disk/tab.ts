@@ -435,8 +435,10 @@ export class Tab {
       // Another tab's record looks the same whether that tab has saved something or not.
       const wasThere =
         session.changes !== this.changesWhenHidden || session.roots !== this.rootsWhenHidden
+      // The device gave it too late for this mount to go by it. Only a new one can look at what it leads to.
+      const isBehind = device.newestLate > volume.record
       // Nobody goes on after a root record of its own that is there only in part. An old piece says nothing.
-      const isAllowed = (this.isReturning && wasThere) || device.hasTornRoot
+      const isAllowed = (this.isReturning && wasThere) || device.hasTornRoot || isBehind
       world.always(DiskCheck.GOES_ON, isAllowed, "a mount ends though nobody else was there", text)
       world.sometimes(DiskWitness.DISPLACED)
       return

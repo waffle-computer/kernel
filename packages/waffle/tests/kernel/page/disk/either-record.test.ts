@@ -165,7 +165,7 @@ async function kindsOf(made: Made): Promise<Map<Kind, string[]>> {
     return one
   }
   const kinds = new Map<Kind, string[]>()
-  const places = Object.keys(made.at) as Place[]
+  const places = (Object.keys(made.at) as Place[]).filter((place) => !place.endsWith(" record"))
   for (const [damaged, unread] of Array.from(some(places)).flatMap(splits)) {
     const later = await Promise.all(splits(unread).map(([lost]) => without(damaged.concat(lost))))
     const now = unread.length > 0 ? await looks(damaged, unread) : later[0]!

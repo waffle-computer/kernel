@@ -133,6 +133,10 @@ page that changes may be missing. Later starts say nothing once that place is wr
 log as soon as the disk has nothing else to do, a record with the next save. So a page that only reads can
 hear of a record at each start.
 
+When the device gives such a record only at the first save, and it is newer than the one that the start went
+by, that save writes nothing over it, and the runtime loses the workspace with `OWNER_LOST`, as when another
+owner has written to it. The next start reads both records.
+
 A start can't always tell whether the last save ever reached the disk, so it writes that one again before
 `fsync` confirms anything. When the device doesn't give a part of its contents in three looks, the rest is
 saved, reading that part fails with `EIO`, and the page is told, if it wasn't at the start, that changes
