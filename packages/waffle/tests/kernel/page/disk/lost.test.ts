@@ -4,7 +4,7 @@ import type { DiskSetup, FromDisk } from "../../../../kernel/page/disk-messages.
 import type { OwnerLoss } from "../../../../vfs/runtime-error.ts"
 import { System } from "../../../../kernel/page/system.ts"
 import { lifeLock } from "../../../../store/disk/disk-watch.ts"
-import { Head, PAGE, SharedStore } from "../../core.ts"
+import { Durable, formatFiles, Head, PAGE } from "../../core.ts"
 import { PlayedLocks, PlayedWorker, playNoPrograms } from "../played.ts"
 import { besideOf, chosenCore } from "../systems.ts"
 import { chooseForFile } from "../../scene.ts"
@@ -65,7 +65,7 @@ test(
     const { memory, at, life } = await setupOf(disk)
     void locks.request(lifeLock(life), {}, () => new Promise(() => {}))
     disk.says({ here: true })
-    SharedStore.format(memory, at, false)
+    formatFiles(memory, at, Durable.NO)
     disk.says({ ready: 1, lostSince: undefined })
     ;(await programs.made).says({ ready: true })
     const system = await booting

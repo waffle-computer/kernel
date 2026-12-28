@@ -646,8 +646,8 @@ export abstract class HostCalls {
     return this.call("end_disk_waits", this.caller(0)) === undefined ? undefined : true
   }
   /** After `takeOver` of the disk Worker: what it was bringing into memory is nobody's, or is all there. */
-  loseDisk(): void {
-    this.call("lose_disk", this.caller(0))
+  loseDisk(): true | undefined {
+    return this.call("lose_disk", this.caller(0)) === undefined ? undefined : true
   }
   /** Whether the page has ended the Worker `resting`, because it has had nothing to do since `stamp`. */
   endResting(resting: number, stamp: number): boolean {

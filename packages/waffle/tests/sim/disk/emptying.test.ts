@@ -12,12 +12,13 @@ import {
   PAGE,
   STEP_PAGES,
   SharedLock,
-  SharedStore,
   stepPages,
   newStat,
   OpenFlag,
   ROOT_INO,
   SOURCE_WORDS,
+  Durable,
+  formatFiles,
 } from "../../kernel/core.ts"
 
 const at = kernelLayout({ processes: 32, pipes: 16, blocks: 32, rows: 64, pages: 2048 })
@@ -77,7 +78,7 @@ interface World {
 /** The file has had `there` steps of its contents before, from somebody who ended. */
 function world(there: number): World {
   const memory = newMemory(at)
-  SharedStore.format(memory, at, false)
+  formatFiles(memory, at, Durable.NO)
   const looks = new Files(memory, at, Row.LOOKS)
   expect(looks.pend(PATH, SOURCE, BYTES.length)).toBe(0)
   const found = newStat()
@@ -213,7 +214,7 @@ test("one that shortens the file to a part meets one that empties it, and one th
 
 test("a file of the longest size with few pages is emptied at once", () => {
   const memory = newMemory(at)
-  SharedStore.format(memory, at, false)
+  formatFiles(memory, at, Durable.NO)
   const files = new Files(memory, at, Row.FILLS)
   expect(files.pend(PATH, SOURCE, LONGEST)).toBe(0)
   const found = newStat()

@@ -4,7 +4,14 @@ import { Making, type Order } from "../../../../../kernel/core/making.ts"
 import { SystemImage } from "../../../../../kernel/late/system-image.ts"
 import type { Machine } from "../../../../../kernel/page/api/page.ts"
 import { PageFiles } from "../../../../../kernel/page/page-files.ts"
-import { Kernel, kernelLayout, PAGE_OWNER, SharedStore, StoreErrno } from "../../../core.ts"
+import {
+  Durable,
+  formatFiles,
+  Kernel,
+  kernelLayout,
+  PAGE_OWNER,
+  StoreErrno,
+} from "../../../core.ts"
 import { Beside } from "../../beside.ts"
 import { memoryFor, pageCore } from "../memory.ts"
 import { NO_END } from "../start-later.ts"
@@ -26,7 +33,7 @@ export function machineOf(
 ): TestMachine {
   const at = kernelLayout(SIZES)
   const { memory, core: modules } = memoryFor(at)
-  SharedStore.format(memory, at, false)
+  formatFiles(memory, at, Durable.NO)
   const kernel = new Kernel(memory, at, PAGE_OWNER)
   const core = pageCore(kernel, modules)
   const files = new PageFiles(memory, at, lastCalls, core?.files)
