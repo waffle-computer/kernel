@@ -3,6 +3,7 @@ import { type Databases, isThere } from "../database.ts"
 import { LIMIT_MS, patiently } from "../patience.ts"
 import { doubtFile } from "./disk-hold.ts"
 import { openSign, readSign, type Sign, SITE_SIGN, youthLeft } from "./site-sign.ts"
+import { ASK_AGAIN_MS, askForStopped } from "./stopped-lock.ts"
 import {
   answered,
   type GiveBack,
@@ -60,10 +61,16 @@ export async function holdVolume(
   unwanted?: AbortSignal,
   locks: AllLocks = navigator.locks,
   late?: AbortSignal,
+  askAgainMs = ASK_AGAIN_MS,
 ): Promise<GiveBack> {
-  for (;;) {
-    const giveBack = await holdUnlessTaken(volume, unwanted, locks, late)
-    if (giveBack) return giveBack
+  const stopAsking = askForStopped(volume, locks, askAgainMs)
+  try {
+    for (;;) {
+      const giveBack = await holdUnlessTaken(volume, unwanted, locks, late)
+      if (giveBack) return giveBack
+    }
+  } finally {
+    stopAsking()
   }
 }
 /** Undefined when a page has taken the volume away again. It meant its own disk Worker, which had the volume before. */
@@ -74,6 +81,9 @@ async function holdUnlessTaken(
   late = new AbortController().signal,
 ): Promise<GiveBack | undefined> {
   // Asked for first, so they are there before anybody sees who has the volume. The turn goes last, because pages look when it is over.
+  // The first request may end a page that Chromium keeps for going back. Whoever has waited longer gets that page's other locks then, but
+  // not the one in question. So that one must not be the volume's. Nothing else may be asked for right before it either: then Chromium
+  // comes to the volume before it has ended the page, and the volume's lock is in question too.
   const over = new AbortController()
   const beside = [ownerLock(volume), TURN + crypto.randomUUID()].map((name) =>
     holdLock(locks, name, over.signal).catch(() => undefined),
@@ -152,12 +162,21 @@ export class VolumeLine {
   constructor(
     private readonly volume: string,
     private readonly locks: AllLocks = navigator.locks,
+    private readonly askAgainMs = ASK_AGAIN_MS,
   ) {}
+  async whenLeft(life: string, signal: AbortSignal): Promise<void> {
+    const stopAsking = askForStopped(this.volume, this.locks, this.askAgainMs)
+    try {
+      await this.whenNotWith(life, signal)
+    } finally {
+      stopAsking()
+    }
+  }
   /**
    * That Worker can have the volume once more by the time a busy page hears that its turn is over, and then the page waits on. It asks
    * who has the volume only when it has to, see `hasVolumeOwner`.
    */
-  async whenLeft(life: string, signal: AbortSignal): Promise<void> {
+  private async whenNotWith(life: string, signal: AbortSignal): Promise<void> {
     const { volume, locks } = this
     for (;;) {
       if (this.turn?.life === life) {
