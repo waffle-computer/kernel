@@ -243,6 +243,11 @@ const onlyOneConfirms: readonly Turn[] = [
     faults: [notGivenAgain(NEXT_CONTENTS)],
   }),
 ]
+/** Where that record is then. The device doesn't give it to the next mount, nor later when that one asks again. */
+const CONFIRMING_PLACE = 1
+const confirmingStaysUnread: Partial<Turn> = {
+  faults: [givesNoMore(at(IoCall.READ, Aim.NEWEST_RECORD), CONFIRMING_PLACE)],
+}
 /** A new owner ends at its first write, and nothing of that arrives. */
 const WRITES_NOTHING: Partial<Turn> = { stop: at(IoCall.WRITE, Aim.RECORD_AGAIN), sectors: 0 }
 /** Too long for the gaps between other blocks. */
@@ -891,7 +896,14 @@ export const cases = {
   "newest-record-unread-when-only-that-one-confirms": scenario(
     FIREFOX,
     ...onlyOneConfirms,
+    turn([sync, mkdir, sync], confirmingStaysUnread),
+  ),
+  /** The same, but the device gives that record again before the mount has saved anything. Then a new mount may go by it. */
+  "newest-record-comes-back-before-a-save": scenario(
+    FIREFOX,
+    ...onlyOneConfirms,
     turn([sync, mkdir, sync], cannotRead(Aim.NEWEST_RECORD)),
+    turn([sync, mkdir, sync]),
   ),
   /** The mount can read that one, but not the other. So the commit counts, and only its block is missing. */
   "older-record-unread-when-only-the-newest-confirms": scenario(
