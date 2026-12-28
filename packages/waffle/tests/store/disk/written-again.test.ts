@@ -87,6 +87,8 @@ interface Next extends Mounted {
   readonly blocks: readonly number[]
   /** What the page has heard: since when something may be missing. Without what the mount says itself. */
   readonly doubts: number[]
+  /** When the last change was made before that commit. */
+  readonly savedAt: number
 }
 /** The last commit has a second file behind `/a`, whose contents are elsewhere. `beforeMount` can make a place bad. */
 function afterFailedFlush(pages = PAGES, beforeMount = (_file: Hesitating): void => {}): Next {
@@ -94,6 +96,9 @@ function afterFailedFlush(pages = PAGES, beforeMount = (_file: Hesitating): void
   const first = mounted(file, SIZES)
   for (const path of ["/a", "/c"]) put(first.store, path, OLD, pages)
   expect(first.store.sync()).toBe(0)
+  const savedAt = msAt(first.disk.index.latest, 0)
+  // Then the changes of the two commits have different times.
+  while (Date.now() <= savedAt + 1);
   for (const path of ["/c", "/a"]) put(first.store, path, NEW, pages)
   file.failure = new DOMException("the device fails", "UnknownError")
   expect(first.store.sync()).toBe(-Errno.IO)
@@ -102,7 +107,7 @@ function afterFailedFlush(pages = PAGES, beforeMount = (_file: Hesitating): void
   const blocks = blocksOf({ store, disk }, pages)
   const doubts: number[] = []
   disk.onDoubt = () => void doubts.push(lostSince(store.w)!)
-  return { file, store, disk, blocks, doubts }
+  return { file, store, disk, blocks, doubts, savedAt }
 }
 const afterPowerCut = ({ file }: Next): Mounted =>
   mounted(
@@ -127,17 +132,20 @@ test.each([1, PAGES])(
 
 test("when a block of that commit stays unreadable, the page hears once that something may be missing, and all the rest is saved", () => {
   const next = afterFailedFlush()
-  const { file, store, disk, blocks, doubts } = next
+  const { file, store, disk, blocks, doubts, savedAt } = next
   file.bad = blocks[MIDDLE]!
   expect(store.sync()).toBe(0)
-  const since = msAt(disk.index.latest, 0)
-  expect([doubts, lostSince(store.w)]).toEqual([[since], since])
+  // Not since the last change: that one is missing.
+  expect([doubts, lostSince(store.w)]).toEqual([[savedAt], savedAt])
+  // The same after a power cut. Then a root record says that the commit counts, and the block is wrong.
+  const cut = afterPowerCut(next)
+  expect([cut.disk.volume.hasGap, lostSince(cut.store.w)]).toEqual([true, savedAt])
   // The page has seen it, and the file is opened again.
   disk.forgetLoss()
   expect(disk.isStillMine()).toBe(true)
   put(store, "/b", 5)
   expect(store.sync()).toBe(0)
-  expect([doubts, lostSince(store.w)]).toEqual([[since], undefined])
+  expect([doubts, lostSince(store.w)]).toEqual([[savedAt], undefined])
   const after = afterPowerCut(next)
   expect(pagesOf(after.store)).toEqual([NEW, -Errno.IO, NEW])
 })
@@ -200,7 +208,7 @@ test.each([
 )
 
 /** What this mount has written for `/a` when its file ends, and no flush has covered. */
-const OWN: Record<string, (next: Next) => void> = {
+const OWN: Record<string, (next: Pick<Next, "file" | "disk">) => void> = {
   "a commit": ({ file, disk }) => {
     file.failure = new HandleLost("ended")
     disk.save()
@@ -246,7 +254,7 @@ test.each(Object.entries(OWN))(
   "pages that a program wrote from the last to the first go to the disk again in its order, in no more pieces than at first, and in none longer than those of a save: %s",
   (_, write) => {
     const file = new Hesitating()
-    const next = { file, ...mounted(file, ROOMY), blocks: [], doubts: [] }
+    const next = { file, ...mounted(file, ROOMY) }
     const { store, disk } = next
     saveOften(store)
     putFromEnd(store, "/a", 7)

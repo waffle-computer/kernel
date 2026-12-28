@@ -154,8 +154,8 @@ export const OLD_TREE_READ: SuiteMutant = {
 const GAP_NOT_TOLD: SuiteMutant = {
   name: "gap-not-told",
   file: LOG,
-  find: "    reader.hasGap = saved > group || reader.later.seen > group + 1\n",
-  replace: "    reader.hasGap = saved > group\n",
+  find: "    reader.isCut = saved > group || reader.later.seen > group + 1\n",
+  replace: "    reader.isCut = saved > group\n",
   caughtBy: OrderCheck.TELLS,
 }
 
@@ -362,17 +362,17 @@ export const mutants: readonly DiskDefect[] = [
   {
     name: "doubt-told-of-an-older-commit",
     file: DISK,
-    find: "    this.doubt = this.index.latest.slice()\n",
+    find: "    this.doubt = this.volume.beforeLast\n",
     replace: "    this.doubt = new Int32Array(this.index.latest.length)\n",
     caughtBy: DiskCheck.REPLIES,
     foundIn: "commit-written-again-stays-unreadable",
   },
   {
-    // Changes since then are all there.
+    // The time of the doubtful commit itself. Changes from before that can be missing.
     name: "doubt-told-with-a-later-time",
     file: DISK,
-    find: "    this.doubt = this.index.latest.slice()\n",
-    replace: "    this.doubt = this.index.latest.map((word, i) => (i === 1 ? word + 1 : word))\n",
+    find: "    this.doubt = this.volume.beforeLast\n",
+    replace: "    this.doubt = this.index.latest.slice()\n",
     caughtBy: DiskCheck.REPLIES,
     foundIn: "commit-written-again-stays-unreadable",
   },
@@ -428,7 +428,7 @@ export const mutants: readonly DiskDefect[] = [
     file: DISK,
     find: "    return this.claim() && this.flush() && this.flushUntil(() => this.root.isConfirmed)\n",
     replace: "    return this.claim() && this.flush()\n",
-    caughtBy: DiskCheck.REPLIES,
+    caughtBy: DiskCheck.STATE,
     foundIn: "newest-record-unread-after-a-doubt",
   },
   {
@@ -437,15 +437,15 @@ export const mutants: readonly DiskDefect[] = [
     file: ROOT,
     find: "    return this.isConfirming ? this.isSettled : this.isNewestSafe\n",
     replace: "    return this.isNewestSafe\n",
-    caughtBy: DiskCheck.REPLIES,
+    caughtBy: DiskCheck.STATE,
     foundIn: "newest-record-unread-after-a-doubt-and-a-save",
   },
   {
     // The page hears that only what is newer than the changes that are missing may be missing.
     name: "newest-gap-tells-a-later-time",
     file: VOLUME,
-    find: "since: index.latest.slice(), later }",
-    replace: "since: index.latest.map((word, i) => (i === 1 ? word + 100_000 : word)), later }",
+    find: "  const since = found.isHurt ? beforeLast : index.latest.slice()\n",
+    replace: "  const since = index.latest.slice()\n",
     caughtBy: DiskCheck.OPENS,
     foundIn: "log-arrives-alone-after-a-doubt-in-a-volume-with-a-loss",
     alsoIn: ["own-commit-stays-unreadable"],
@@ -607,8 +607,8 @@ export const mutants: readonly DiskDefect[] = [
   {
     name: "harmed-commit-ends-the-log",
     file: LOG,
-    find: "    reader.hasGap = saved > group || reader.later.seen > group + 1\n",
-    replace: "    reader.hasGap = saved > group\n",
+    find: "    reader.isCut = saved > group || reader.later.seen > group + 1\n",
+    replace: "    reader.isCut = saved > group\n",
     caughtBy: DiskCheck.HARM,
     foundIn: "every-block-is-harmed",
   },
@@ -796,7 +796,8 @@ export const mutants: readonly DiskDefect[] = [
     find: "    return readRun(file, run)\n  } catch (error) {\n",
     replace:
       "    return readRun(file, run)\n  } catch (error) {\n    if (error instanceof Unreadable) return undefined\n",
-    caughtBy: DiskCheck.GIVES,
+    // A rollback reserves the missing file's number, so the lost save itself is the first violation.
+    caughtBy: DiskCheck.STATE,
     foundIn: "last-contents-cannot-be-read",
   },
   {
@@ -1008,7 +1009,7 @@ export const orderMutants: readonly SuiteMutant[] = [
     file: LOG,
     find: "    reader.stepBack()\n    if (!before || isWhole(before)) return reader\n",
     replace:
-      "    reader.stepBack()\n    reader.hasGap = true\n    if (!before || isWhole(before)) return reader\n",
+      "    reader.stepBack()\n    reader.isCut = true\n    if (!before || isWhole(before)) return reader\n",
     caughtBy: OrderCheck.TELLS,
   },
   {

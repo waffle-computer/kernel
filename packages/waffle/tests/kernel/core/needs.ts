@@ -22,6 +22,7 @@ import {
   Change,
   DISK_OWNER,
   Disposition,
+  END,
   Errno,
   HandleField,
   Head,
@@ -74,6 +75,8 @@ import {
   rename,
   resize,
   rmdir,
+  save,
+  saveAll,
   seek,
   setTimes,
   startsAt,
@@ -172,6 +175,14 @@ class Cold {
     words[Head.FULL] = Errno.NOSPC
     words[Head.FULL_AT] = words[Head.CHANGES]! - Number(isNews)
   }
+  /** The previous Worker stopped after publishing the request but before waking the disk. */
+  leaveAsked(inode: number): void {
+    const { words, question } = this
+    words[question + LoadField.INODE] = inode
+    words[question + LoadField.FIRST] = 0
+    words[question + LoadField.COUNT] = 1
+    words[question + LoadField.STATE] = LoadState.ASKED
+  }
   /** An answer to the question of the program, without anything behind it. */
   answer(errno = 0): void {
     const { words, question } = this
@@ -193,14 +204,11 @@ class Cold {
     this.parks = 0
     const { words } = this
     const woken = words[Head.DISK_WAKE]
-    // Whoever asked that has woken it.
-    let isTold = this.isAsked
     parking.park = () => {
       if (++this.parks > MOST_PARKS) throw new Error("it asks for ever")
       this.f.isTrue("it waits for nothing", this.isAsked || this.isToSave)
       this.f.isTrue("nobody will answer it", !this.isLost)
-      this.f.isTrue("nobody has woken the disk Worker", isTold || words[Head.DISK_WAKE] !== woken)
-      isTold = false
+      this.f.isTrue("nobody has woken the disk Worker", words[Head.DISK_WAKE] !== woken)
       park()
     }
     try {
@@ -565,6 +573,15 @@ function readBeforeLostPages(f: Findings, isShared: boolean): void {
     for (const each of reads) readsWhatIsThere(f, { ...each, isShared, isGone })
 }
 
+/** A call that asks the disk for something. */
+interface Asking {
+  readonly what: string
+  readonly call: () => number
+  /** So many pages of the file are in memory when it begins. */
+  readonly there?: number
+  /** So many pages it reads. */
+  readonly brings?: number
+}
 /** What another thread does while a call waits. */
 interface Away {
   /** At which wait of the call another thread changes both ways to the directory, or 0. */
@@ -690,28 +707,48 @@ const cases: Cases = {
       f.isWhole(h)
     }
   },
-  // Its path brings it back, and it can have another row by then.
-  "a file that leaves memory while it is cut by its name is cut to its end"(f) {
-    const [SIZE, own] = [3, "/open/own"]
-    const cold = new Cold(f)
-    const { h } = cold
-    const { core } = h.world.kernel
-    if (!(core instanceof TimedCore)) throw new Error("no clock for the cut")
-    makeFarApart(h, own)
-    const before = fileRow(h, own)
-    core.afterFirstStep(() => cold.near.forget())
-    cold.gives("cut", () => truncate(h, own, SIZE), 0)
-    f.isTrue("the disk was never asked to bring the file back", cold.parks > 0)
-    f.equal("its size", cold.look(own).size, SIZE)
-    f.isTrue(`it has row ${before} again`, fileRow(h, own) !== before)
-    cold.near.end()
-    f.isWhole(h)
+  // The disk tries to evict the directory before and after the rename.
+  "a file stays in memory while it is cut by its name, even across a rename"(f) {
+    const [SIZE, own, moved] = [3, "/open/own", "/open/moved"]
+    for (const isRenamed of [false, true]) {
+      const cold = new Cold(f)
+      const { h, near } = cold
+      const { core } = h.world.kernel
+      if (!(core instanceof TimedCore)) throw new Error("no clock for the cut")
+      makeFarApart(h, own)
+      const row = fileRow(h, own)
+      const other = new Program(h)
+      other.by = childOf(h, h.task)
+      other.onPark = () => cold.serve()
+      const at = h.world.at.inode + row * Inode.WORDS
+      core.afterFirstStep(() => {
+        near.forget()
+        f.equal("the file kept for the cut", h.world.kernel.proc(h.task.slot, P.Cuts), row)
+        if (!isRenamed) return
+        f.equal("rename", other.rename(AT_CWD, own, AT_CWD, moved), 0)
+        near.forget()
+      })
+      cold.gives("cut", () => truncate(h, own, SIZE), 0)
+      const path = isRenamed ? moved : own
+      f.equal(`the size of ${path}`, cold.look(path).size, SIZE)
+      f.equal(`the row of ${path}`, fileRow(h, path), row)
+      near.forget()
+      f.equal("the row is free after the last step", cold.words[at + Inode.MODE], 0)
+      f.equal("the evicted file left no number", cold.words[at + Inode.FILE], 0)
+      near.end()
+      f.isWhole(h)
+    }
   },
   "another thread puts another file in the place of the one that a call waits for"(f) {
     const [first, second] = ["/open/first", "/open/second"] as const
     const BEFORE = 100
     const LONG = 5 * PAGE_BYTES
     const forPage = (cold: Cold): void => cold.near.forget()
+    const forOldPage = (cold: Cold): void => {
+      const inode = fileRow(cold.h, first)
+      cold.near.forget()
+      cold.leaveAsked(inode)
+    }
     const forRoom = (cold: Cold): void => cold.fillUp(true)
     const reads = (h: Hand): number => (read(h, 1, LONG) === 0 ? moved(h) : NO_ANSWER)
     const waits = {
@@ -720,6 +757,13 @@ const cases: Cases = {
       "a write on a full disk": [forRoom, (h: Hand) => fill(h, 1, 5000), 5000, 0],
       "a long write on a full disk": [forRoom, (h: Hand) => fill(h, 1, LONG), LONG, 0],
       "a read": [forPage, reads, BEFORE, BEFORE],
+      "a read behind an old request": [forOldPage, reads, BEFORE, BEFORE],
+      "a write behind an old request": [
+        forOldPage,
+        (h: Hand) => fillAt(h, 1, 1, BEFORE),
+        BEFORE + 1,
+        0,
+      ],
     } as const
     const ways = Object.entries(waits).flatMap(([what, wait]) => [
       { what, wait, isWatched: false },
@@ -1069,7 +1113,6 @@ const cases: Cases = {
   },
   "somebody else's question is answered before the call asks its own"(f) {
     const cold = new Cold(f)
-    const { words, question } = cold
     const leave = (errno: number) => (): void => {
       // The first answer is for a call that a signal has ended.
       if (cold.parks === 1) return cold.answer(errno)
@@ -1077,14 +1120,99 @@ const cases: Cases = {
     }
     for (const errno of [0, -Errno.IO]) {
       cold.near.forget()
-      words[question + LoadField.INODE] = 1
-      words[question + LoadField.FIRST] = 0
-      words[question + LoadField.COUNT] = 1
-      words[question + LoadField.STATE] = LoadState.ASKED
+      cold.leaveAsked(1)
       cold.gives(`after ${errno}`, (h) => stat(h, "/home/u/pub"), 0, leave(errno))
       f.isTrue("it asked for its own", cold.parks > 1)
     }
     f.isWhole(cold.h)
+  },
+  "a thread gets no answer that was for the one that had its number before"(f) {
+    const PAGES = 4
+    const cold = new Cold(f)
+    const { h, near, question, words } = cold
+    const fd = cold.try(() => make(h, "/open/long"))
+    f.equal("write", fill(h, fd, PAGES * PAGE_BYTES), 0)
+    const readsAll = (): number => readAt(h, fd, 0, PAGES * PAGE_BYTES)
+    const calls: readonly Asking[] = [
+      { what: "stat", call: () => stat(h, "/home/u/pub") },
+      { what: "mkdir", call: () => mkdir(h, "/home/u/pub/new") },
+      { what: "a write into a page", call: () => fillAt(h, fd, 100, 50) },
+      { what: "a read", call: readsAll, brings: PAGES },
+      { what: "a read with a page in memory", call: readsAll, there: 1, brings: PAGES },
+    ]
+    for (const { what, call, there = 0, brings } of calls) {
+      const begins = (): void => {
+        near.forget()
+        if (there > 0) cold.gives("what is there", () => readAt(h, fd, 0, there * PAGE_BYTES), 0)
+      }
+      begins()
+      const left = new Int32Array(LoadField.WORDS)
+      cold.gives(`${what}, of the first thread`, call, there > 0 ? 0 : Errno.IO, () => {
+        cold.answer(-Errno.IO)
+        left.set(words.subarray(question, question + LoadField.WORDS))
+      })
+      begins()
+      // The first one is ended while it waits, and so it doesn't take the answer away.
+      words.set(left, question)
+      cold.gives(what, call, 0)
+      f.isTrue(`${what}: it asked the disk nothing`, cold.parks > 0)
+      if (brings === undefined) continue
+      f.equal(`${what}: bytes`, moved(h), brings * PAGE_BYTES)
+      // The old request can also finish while the next read waits for the row to become available.
+      begins()
+      words.set(left, question)
+      words[question + LoadField.STATE] = LoadState.ASKED
+      cold.gives(`${what} after a late error`, call, 0, () => {
+        if (cold.parks === 1) return cold.answer(-Errno.IO)
+        cold.serve()
+      })
+      f.isTrue(`${what}: it never asked for its own pages`, cold.parks > 1)
+      f.equal(`${what}: bytes after a late error`, moved(h), brings * PAGE_BYTES)
+    }
+    f.isWhole(h)
+  },
+  "a write that waited for a save still ignores the previous thread's disk error"(f) {
+    const cold = new Cold(f)
+    const { h } = cold
+    const path = "/open/long"
+    const fd = cold.try(() => make(h, path))
+    f.equal("write", fill(h, fd, PAGE_BYTES), 0)
+    const inode = fileRow(h, path)
+    cold.near.forget()
+    cold.fillUp(true)
+    cold.leaveAsked(inode)
+    cold.gives(
+      "overwrite",
+      () => fillAt(h, fd, 1, FEW_BYTES),
+      0,
+      () => {
+        if (cold.parks === 1) {
+          f.isTrue("the first wait is for a save", cold.isToSave)
+          cold.answer(-Errno.IO)
+        }
+        cold.serve()
+      },
+    )
+    f.isTrue("no request for the missing page after saving", cold.parks > 1)
+    f.isWhole(h)
+  },
+  "a save is waited for whose number would say that there is nothing to save"(f) {
+    const cold = new Cold(f)
+    const { h, words } = cold
+    const fd = cold.try(() => make(h, "/open/long"))
+    for (const [what, call] of Object.entries({
+      fsync: () => save(h, fd),
+      sync: () => saveAll(h),
+    })) {
+      f.equal(`${what}: write`, fill(h, fd, FEW_BYTES), 0)
+      // So many saves have been asked for, and all of them are done.
+      words[Head.SYNC_WANT] = -1
+      words[Head.SYNC_DONE] = -1
+      cold.gives(what, call, 0)
+      f.equal(`${what}: waits`, cold.parks, 1)
+      f.equal(`${what}: pages that are not saved`, words[Head.DIRTY_PAGES], END)
+    }
+    f.isWhole(h)
   },
   "more files than there are rows, and more unsaved pages than there is room for"(f) {
     const ROWS = 256
@@ -1697,8 +1825,8 @@ const cases: Cases = {
 }
 /** What TypeScript gets wrong. That core is a copy that goes when the last call is in Rust, so it stays as it is. */
 const ONLY_IN_RUST: ReadonlySet<string> = new Set([
-  // TypeScript holds an open handle, so the file cannot leave memory.
-  "a file that leaves memory while it is cut by its name is cut to its end",
+  // Only the timed Rust core can pause between the steps of a truncate.
+  "a file stays in memory while it is cut by its name, even across a rename",
   // TypeScript keeps asking for one end after the other under pressure.
   "a write to a crowded memory volume leaves its position alone until both ends are here",
   // The one in TypeScript ends with a part after so many waits.
@@ -1711,6 +1839,10 @@ const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "a read of a shared open file gets what comes before a page that the disk cannot bring",
   "after any number of renames on a full disk, a file in a directory that has left memory can be deleted",
   "a write that finds no room does not wait for what it has changed itself",
+  // TypeScript drops an old answer when a program begins, which nobody does here. It takes the number 0 for nothing.
+  "a thread gets no answer that was for the one that had its number before",
+  "a write that waited for a save still ignores the previous thread's disk error",
+  "a save is waited for whose number would say that there is nothing to save",
 ])
 /** The build that a page gets doesn't tell its steps. */
 const isLeftOut = (name: string): boolean =>

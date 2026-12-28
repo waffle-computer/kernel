@@ -56,7 +56,7 @@ function replaceIn(all: Sources, name: string, path: string, find: string, repla
 const pathOf = (file: string): string => relative(CRATES, file)
 
 /** The name that a `let` gives, and to what. */
-const LET = /^(\s*let \w+ = )([^;]*);\n$/
+const LET = /^(\s*let (?:mut )?\w+ = )([^;]*);\n$/
 /** The right code and the wrong one, and the choice between them. */
 function choice({ name, file, find, replace }: Mutant, number: number): string {
   const at = pathOf(file).startsWith("ground") ? "crate::at" : "ground::at"

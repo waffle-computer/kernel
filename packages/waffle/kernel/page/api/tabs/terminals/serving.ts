@@ -1,7 +1,7 @@
 /** The leader's side of its terminals in other tabs. Only a leader whose app grants terminals loads this file. */
 import { Errno, VfsErrnoError } from "../../../../../vfs/errno.ts"
 import { reportLater } from "../../../own/callbacks.ts"
-import type { Size } from "../../../own/terminals.ts"
+import { Copy } from "./copy.ts"
 import type { GrantFollower, ViewGrants } from "../../../types/tabs.ts"
 import type { Channel, ViewLinks } from "../surroundings.ts"
 import {
@@ -11,66 +11,12 @@ import {
   LeaderSays,
   ViewerSays,
 } from "./messages.ts"
-import { type Shared, sharedBehind, type Watcher } from "./shared.ts"
+import { type Shared, sharedBehind } from "./shared.ts"
 
 const Refusal = {
   NOT_SHARED: "A view can only be granted a shared terminal",
   TWICE: "A view can be granted a terminal only once",
 } as const
-type Say = (message: FromLeader) => void
-
-/** One terminal in one other tab. */
-class Copy implements Watcher {
-  /** The tab has all output before this byte, and waits for more. */
-  private at: number | undefined
-
-  constructor(
-    readonly number: number,
-    readonly shared: Shared,
-    readonly isWritable: boolean,
-    private readonly say: Say,
-    private readonly onOver: () => void,
-  ) {
-    shared.watch(this)
-  }
-  get granted(): Granted {
-    const { number, isWritable, shared } = this
-    return { copy: number, id: shared.id, title: shared.title, isWritable }
-  }
-  want(at: number): void {
-    this.at = at
-    this.more()
-  }
-  more(): void {
-    const { at, number: copy } = this
-    const { kept } = this.shared
-    if (at === undefined || at === kept.end) return
-    this.at = undefined
-    const isFresh = !kept.has(at)
-    const from = isFresh ? kept.start() : at
-    this.say({ kind: LeaderSays.Output, copy, from, bytes: kept.since(from), isFresh })
-  }
-  typed(count: number): void {
-    this.say({ kind: LeaderSays.Typed, copy: this.number, count })
-  }
-  /** Nobody can ask any more, so the tab gets all that is kept. One that waits for more has that already. */
-  over(): void {
-    const { kept } = this.shared
-    const from = this.at ?? kept.first
-    const [bytes, start] = [kept.since(from), kept.start()]
-    this.say({ kind: LeaderSays.Ended, copy: this.number, from, start, bytes })
-    this.onOver()
-  }
-  type(bytes: Uint8Array): void {
-    if (this.isWritable) this.shared.type(this, bytes)
-  }
-  resize(size: Size): void {
-    this.shared.resize(this, size)
-  }
-  leave(): void {
-    this.shared.leave(this)
-  }
-}
 
 /** One other tab. */
 class Viewer {
@@ -106,20 +52,23 @@ class Viewer {
       if (all.get(copy.shared) === copy.isWritable) have.set(copy.shared, copy)
       else this.drop(copy)
     }
-    const shown = Array.from(
-      all,
-      ([shared, isWritable]) => have.get(shared) ?? this.add(shared, isWritable),
-    )
-    this.say({ kind: LeaderSays.Terminals, terminals: shown.map(({ granted }) => granted) })
+    if (this.over.signal.aborted) return
+    const terminals: Granted[] = []
+    for (const [shared, isWritable] of all) {
+      const existing = have.get(shared)
+      // Only an existing copy can still be draining the final answer.
+      if (!existing && shared.isOver) continue
+      terminals.push((existing ?? this.add(shared, isWritable)).granted)
+    }
+    this.say({ kind: LeaderSays.Terminals, terminals })
   }
   private add(shared: Shared, isWritable: boolean): Copy {
     const number = ++this.count
-    const forget = (): void => void this.copies.delete(number)
-    const copy = new Copy(number, shared, isWritable, this.say, forget)
+    const copy = new Copy(number, shared, isWritable, this.say, this.drop)
     this.copies.set(number, copy)
     return copy
   }
-  private drop(copy: Copy): void {
+  private readonly drop = (copy: Copy): void => {
     this.copies.delete(copy.number)
     copy.leave()
   }
@@ -127,23 +76,24 @@ class Viewer {
   private hear(message: FromViewer): void {
     const copy = this.copies.get(message.copy)
     if (!copy) return
-    if (message.kind === ViewerSays.Want) copy.want(message.at)
+    if (message.kind === ViewerSays.Want) copy.want(message)
     else if (message.kind === ViewerSays.Type) copy.type(message.bytes)
     else if (message.kind === ViewerSays.Size) copy.resize(message)
     else this.drop(copy)
   }
   end(): void {
+    this.onEnd()
     this.over.abort()
     for (const copy of Array.from(this.copies.values())) this.drop(copy)
     this.say({ kind: LeaderSays.Over })
     this.channel.close()
-    this.onEnd()
   }
 }
 
 /** All other tabs, as long as this one leads. */
 export class Serving {
   private readonly viewers = new Map<string, Viewer>()
+  private readonly changes: (() => void)[] = []
 
   /** `onLost`: the browser says that a tab is gone. If it is wrong, that tab asks again when it hears of this one. */
   constructor(
@@ -153,18 +103,33 @@ export class Serving {
   ) {}
   /** The app grants something else from now on. */
   change(grants: GrantFollower): void {
-    this.grants = grants
-    for (const [id, viewer] of Array.from(this.viewers)) viewer.grant(this.grantedTo(id))
+    this.apply(() => {
+      this.grants = grants
+      for (const [id, viewer] of this.viewers) viewer.grant(this.grantedTo(id))
+    })
   }
   /** A tab asks for what it may show. */
   show(id: string): void {
     const forget = (): void => void this.viewers.delete(id)
     const viewer = new Viewer(this.links, id, forget, this.onLost)
     this.viewers.set(id, viewer)
-    viewer.grant(this.grantedTo(id))
+    this.apply(() => viewer.grant(this.grantedTo(id)))
+  }
+  /** Finish a change for every view before applying changes requested by callbacks. */
+  private apply(change: () => void): void {
+    this.changes.push(change)
+    if (this.changes.length > 1) return
+    try {
+      for (const next of this.changes) next()
+    } finally {
+      this.changes.length = 0
+    }
   }
   end(): void {
-    for (const viewer of Array.from(this.viewers.values())) viewer.end()
+    const viewers = Array.from(this.viewers.values())
+    this.viewers.clear()
+    this.changes.length = 0
+    for (const viewer of viewers) viewer.end()
   }
   /** An app that grants what can't be shown has a mistake. Its page hears of it, and the other tab shows nothing. */
   private grantedTo(id: string): ReadonlyMap<Shared, boolean> {
@@ -186,6 +151,5 @@ function sharedIn({ terminals = [] }: ViewGrants): Map<Shared, boolean> {
     if (all.has(shared)) throw new VfsErrnoError(Errno.EINVAL, `${Refusal.TWICE}: ${shared.id}`)
     all.set(shared, Boolean(writable))
   }
-  for (const shared of Array.from(all.keys())) if (shared.isOver) all.delete(shared)
   return all
 }

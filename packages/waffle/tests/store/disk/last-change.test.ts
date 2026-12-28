@@ -76,6 +76,20 @@ function saved(file = new MemoryFile()): Mounted & { readonly file: MemoryFile }
   expect(store.make(MEMORY)).toBe(0)
   return { ...tab, file }
 }
+test("emptying /tmp before the first save cannot hide later changes when the clock goes back", () => {
+  setSystemTime(NOON)
+  const { file } = saved()
+  const before = foundIn(file)
+  setSystemTime(NOON + DAY_MS)
+  const tab = mounted(file, SIZES, EMPTIED)
+  expect(tab.disk.step()).toBe(true)
+  expect(foundIn(file)).toBe(before)
+  expect(savedIn(tab)).toBeGreaterThan(before)
+  setSystemTime(NOON)
+  expect(put(tab.store, "/later")).toBe(ONE.length)
+  expect(isUnsaved(tab)).toBe(true)
+})
+
 /** Nothing is missing on the disk, neither for this page nor for the next one. */
 function expectSaved(tab: Mounted, file: MemoryFile): void {
   expect(isUnsaved(tab)).toBe(false)

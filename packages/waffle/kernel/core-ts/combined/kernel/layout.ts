@@ -277,6 +277,8 @@ export enum P {
   Stops = 89,
   /** For a process: the shared memory in which it goes on or begins its next program, as a row number plus one, see `MemoryState.Kept`. */
   KeptMemory = 90,
+  /** The inode that a `truncate` by name of this thread cuts in several steps, or 0. It counts as open meanwhile. Only the core in Rust does that. */
+  Cuts = 91,
   /**
    * Behind the others, so that a process that has few open files needs no more than the start of its row. A multiple of 16, for the
    * processor's cache, and so is the length: otherwise two processes in different Workers would write to one cache line. Between

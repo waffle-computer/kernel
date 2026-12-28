@@ -2,6 +2,7 @@
 use crate::alarms::pass_alarm_on;
 use crate::apps::leave_app;
 use crate::calls::{Behind, Caller, begin, is_stored};
+use crate::cuts::end_cut;
 use crate::epoll;
 use crate::exec::go_on;
 use crate::fifos;
@@ -13,7 +14,7 @@ use crate::locks;
 use crate::long_times::{add_time, time_of};
 use crate::memories::{free_kept, free_memory};
 use crate::memory_groups::{self, Writer};
-use crate::names::closed_last;
+use crate::names::use_less;
 use crate::notices;
 use crate::pipes::close_end;
 use crate::process_files::{self, tell_of_life};
@@ -207,10 +208,7 @@ pub fn release_handle(me: Locked, handle: Option<HandleId>) {
     let opened = handle.row().node();
     if let Some(Node::Stored(inode)) = opened.get() {
         notices::tell_closing(me, handle, inode);
-        me.add(inode.row().opens(), -1);
-        if inode.row().opens().is(0) {
-            closed_last(me, inode);
-        }
+        use_less(me, inode);
     }
     me.set(opened, None);
     me.set(handle.row().next(), head().handle_free().get());
@@ -233,6 +231,7 @@ pub fn leave(me: Locked, slot: Slot, status: Status, now: Moment) {
     terminals::end_call(me, slot);
     drop_use(me, row, row.uses());
     drop_use(me, row, row.uses_too());
+    end_cut(me, row);
     // Its process may go on with another program, and that waits for nobody.
     locks::stop_waiting(me, slot);
     if is_over {

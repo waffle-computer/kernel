@@ -136,7 +136,7 @@ export class RustCore extends HostCalls {
   /** What the module offers. Programs reach only what the part beside them passes on. */
   readonly kernel: WebAssembly.Exports
   readonly worker: number
-  private readonly offered: readonly Offered[]
+  private bridgeCalls: readonly Offered[] | undefined
   /** Where this Worker's calls put bytes on their way between a program and the tables. */
   readonly stage: Uint8Array
   /** What a call takes from there. */
@@ -165,7 +165,6 @@ export class RustCore extends HostCalls {
     this.worker = worker
     this.words = new Int32Array(modules.tables.buffer)
     this.questions = new Questions(this.words.subarray(at.base))
-    this.offered = offeredBy(modules.bridge)
     // An earlier Worker with this number may have been ended while it wrote down a path.
     const area = areaOf(modules, at, worker).fill(0)
     this.stage = area.subarray(AREA.STAGE, AREA.STAGE + AREA.STAGE_BYTES)
@@ -212,6 +211,10 @@ export class RustCore extends HostCalls {
     // One from another build, such as an old one in a cache, would write into the wrong words.
     if (this.atOnce.version() !== TABLES_VERSION)
       throw new Error("the kernel's module was built for other tables")
+  }
+  /** The page and programs use the bridge. The disk Worker only calls the kernel. */
+  get offered(): readonly Offered[] {
+    return (this.bridgeCalls ??= offeredBy(this.modules.bridge))
   }
   protected now(): number {
     return Date.now()

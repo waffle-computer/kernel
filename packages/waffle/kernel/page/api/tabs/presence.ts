@@ -216,12 +216,17 @@ export class Presence implements WorkspacePresence {
     const { links, newId, revision: rev } = this.around
     const ask = (viewer: string): void =>
       this.channel.post({ kind: Say.Show, rev, leaderId, viewer })
-    return new LeaderView(leaderId, this.isSeen, { links, newId, ask })
+    return new LeaderView(leaderId, this.isSeen, {
+      links,
+      newId,
+      ask,
+      format: this.options.terminalFormat,
+    })
   }
   private forgetLeader(): void {
     const { leader } = this
     this.leader = undefined
-    leader?.disconnect()
+    leader?.lost()
   }
   /** Only while somebody looks at the tab. A hidden one starts nothing, and has nothing to look for. */
   private standInLine(): void {
@@ -418,7 +423,9 @@ export class Presence implements WorkspacePresence {
     this.current = next
     this.listeners.tell(next)
     // Last, because the app may leave when it hears that its terminals end.
-    if (!this.leader) leader?.disconnect()
+    if (this.leader || !leader) return
+    if (next.role === Role.Ended) leader.disconnect()
+    else leader.lost()
   }
 }
 

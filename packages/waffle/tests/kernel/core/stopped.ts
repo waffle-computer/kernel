@@ -83,6 +83,7 @@ import {
 import {
   broken,
   clock,
+  endInterruptedCut,
   GONE,
   LONG,
   newWorker,
@@ -1295,6 +1296,10 @@ const single: Readonly<Record<string, Stop>> = {
   "truncate of a file that takes several steps": {
     prepare: (h) => fillFarApart(h, "/open/a"),
     call: (h) => truncate(h, "/open/a", 1),
+    afterStop({ kernel, tasks }) {
+      endInterruptedCut(kernel, tasks[0]!.slot)
+      return []
+    },
     several: true,
   },
   "open that empties a file in several steps, in a thread": {

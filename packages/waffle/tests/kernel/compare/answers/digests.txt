@@ -1505,7 +1505,7 @@ write a file when it may take no more pages
   before: memory #f34e2976, files #2a1a72bb, names #6eaf774b, processes #245e5d18, rest #13ad6913
   after: calls #577a166d
   with a disk, before: memory #f34e2976, files #6a8d5998, names #e5632966, processes #245e5d18, rest #a792234f
-  with a disk, after: calls #ceda1d65
+  with a disk, after: calls #ceda1d65, files #b6af0b91
 
 write over pages that only the disk has
   before: memory #947ede5d, files #620d337e, names #6eaf774b, processes #245e5d18, rest #13ad6913

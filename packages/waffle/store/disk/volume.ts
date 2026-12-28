@@ -207,7 +207,7 @@ export async function readWithRetries<T>(
 }
 
 interface Found extends Omit<Volume, "latest" | "leftovers" | "nameless">, Begun {
-  /** See `Reader`. */
+  /** Only contents of the last commit are missing, as far as the log tells. */
   readonly isOnlyHurt?: boolean
   /** As `Index.latest` was before the start changed anything. */
   readonly latest: Int32Array
@@ -261,6 +261,7 @@ function create(file: DiskFile, space = new Space(file)): Found {
     isNew: true,
     loss,
     doubt: undefined,
+    beforeLast: new Int32Array(TIME_WORDS),
     highest: 0,
     hasGap: false,
     kept,
@@ -297,12 +298,12 @@ function create(file: DiskFile, space = new Space(file)): Found {
  * | lacks a commit or a node           | the same, and which one that is depends on | neither, it looks again                 |
  * |                                    | nodes that can't be read                   |                                         |
  *
- * "Lacks a commit": its log has a gap, and `loss` tells of it. Both ways can lead to the same gap. "Lacks a node": see
- * `hasWhatIsFree`. "Something that the other has" is one of these two, or the word of the gap itself, see `tellsAlone`. "Is damaged"
- * and "can't be read" are about what that way can't do without: the top of its tree, its map, its log, each node that the log changes,
- * and what the caller `needs`. For the last of these nobody waits when the newest tree lacks more nodes whatever comes back. Damage "of
- * its own" is in another node, and not in one that is damaged for the other way too. When both lack as many nodes, the newest one counts
- * after a gap, and else the older one.
+ * "Lacks a commit": its log has a gap, and `loss` tells of it. Both ways can lead to the same gap, also when only the newest record says
+ * that there is one: the first save may go over that, see `savedByPart`. "Lacks a node": see `hasWhatIsFree`. "Is damaged" and "can't be
+ * read" are about what that way can't do without: the top of its tree, its map, its log, each node that the log changes, and what the
+ * caller `needs`. For the last of these nobody waits when the newest tree lacks more nodes whatever comes back. Damage "of its own" is in
+ * another node, and not in one that is damaged for the other way too. When both lack as many nodes, the newest one counts after a gap, and
+ * else the older one.
  *
  * When a commit is missing, perhaps only the newest record or a later commit tells of that. If the device cannot read a place
  * that could be the one, nobody knows, and then `doubt` tells.
@@ -317,11 +318,11 @@ function create(file: DiskFile, space = new Space(file)): Found {
  */
 export function open(
   file: DiskFile,
-  { whole: [newest, older], unread }: Roots,
+  { whole: [newest, older], unread, saved }: Roots,
   begin: (index: Index) => Begun = () => NOT_BEGUN,
 ): Found {
   const go = (words: Int32Array, last?: Int32Array): Found => {
-    const found = mount(file, words, newest!, last)
+    const found = mount(file, words, newest!, last, saved)
     return { ...found, ...begin(found.index) }
   }
   if (!older || leadsToSame(newest!, older)) {
@@ -336,7 +337,7 @@ export function open(
   const now = attempt(() => go(newest!))
   if (isFound(before)) {
     const group = isFound(now) ? now.log.group : newest![R.LOG_GROUP]!
-    const hasMore = !hasFree || group > before.log.group || !tellsAlone(file, older)
+    const hasMore = !hasFree || group > before.log.group
     if (isFound(now)) return better(before, now, hasMore)
     if (now instanceof Unreadable && hasMore) waitForBetter(file, before, newest!, now)
     return before
@@ -367,15 +368,6 @@ function hasWhatIsFree(file: DiskFile, { index }: Found, newest: Int32Array): bo
     if (!isMissing(error)) throw error
   }
   return index.tree.isWhole((block) => used.has(block))
-}
-
-/**
- * Whether the older way finds its gap without the newest record too. The first save writes over that one. When it is cut off there, the
- * older record is all that is left, and the page has to hear of the loss from that.
- */
-function tellsAlone(file: DiskFile, older: Int32Array): boolean {
-  const alone = attempt(() => mount(file, older, older))
-  return isFound(alone) && alone.hasGap
 }
 
 /** Whether the newest of two trees lacks fewer nodes, and how sure that is, see `Excess`. */
@@ -446,14 +438,21 @@ function orThrow(only: Try): Found {
 }
 
 /**
- * `words` is the root record to open. `older` is the older one of the two, unless this mount is because of what that lacks.
+ * `words` is the root record to open. `older` is the older one of the two, unless this mount is because of what that lacks. For `part`
+ * see `savedByPart` in `root.ts`.
  *
  * A mount that went on with the older record took the blocks of the newer one's tree for free. When the flush is missing
  * that wrote over the newer record, that record is still there, and the log after it uses blocks which its map has too.
  */
-function mount(file: DiskFile, words: Int32Array, newest: Int32Array, older?: Int32Array): Found {
+function mount(
+  file: DiskFile,
+  words: Int32Array,
+  newest: Int32Array,
+  older?: Int32Array,
+  part = 0,
+): Found {
   try {
-    return mountFrom(file, words, newest, older)
+    return mountFrom(file, words, newest, older, part)
   } catch (error) {
     if (error instanceof Misfit) throw new Damaged(error.message)
     throw error
@@ -463,7 +462,8 @@ function mountFrom(
   file: DiskFile,
   words: Int32Array,
   newest: Int32Array,
-  older?: Int32Array,
+  older: Int32Array | undefined,
+  part: number,
 ): Found {
   const space = new Space(file)
   const mapBlocks = readMap(file, space, mapOf(words))
@@ -476,29 +476,36 @@ function mountFrom(
   if (words[R.TREE] !== 0) startIndex(index, words)
   const place = logPlace(words)
   const held = new Held(space)
-  const told = {
-    ...toldBy(newest),
-    saved: Math.max(words[R.LOG_SAVED]!, newest[R.LOG_SAVED]!),
-  }
+  const saved = Math.max(words[R.LOG_SAVED]!, newest[R.LOG_SAVED]!)
+  const told = { ...toldBy(newest), saved: Math.max(saved, part) }
   const id = idOf(words)
   const isWhole = (group: Int32Array): boolean =>
     contentsLeft([group]).every((run) => contentsAt(file, run) !== undefined)
+  let beforeLast = index.latest.slice()
   const found = SegmentLog.read(
     file,
     id,
     place,
     told,
-    (group) => follow(group, index, space, held),
+    (group) => {
+      beforeLast = index.latest.slice()
+      follow(group, index, space, held)
+    },
     isWhole,
   )
   held.takenByLog(found.segments)
   const doubt = found.unsure.length > 0 ? index.latest.slice() : undefined
   const log = new SegmentLog(space, id, place, found)
   const known = lossIn(file, id, newest)
-  const highest = Math.max(told.saved, found.later.seen, found.here.group, told.seen)
-  const loss = lossOf(found, highest, index, known)
+  // No checksum says that all of `part` is right. So it only proves that one commit is missing.
+  const { group } = found.here
+  const highest = Math.max(saved, found.later.seen, part > group ? group + 1 : group, told.seen)
+  const since = found.isHurt ? beforeLast : index.latest.slice()
+  const loss = lossOf(found, highest, since, known)
   if (found.hasGap)
     index.skipTo(numberAfterGap(index, found.later.groups.concat(loss?.later.groups ?? [])))
+  // Another mount may have seen this commit with the root record that confirmed it. Even the new /tmp needs a fresh number.
+  if (found.leftOut && !found.hasGap) index.skipTo(numberAfterGap(index, [found.leftOut]))
   if (loss) held.takenByLog(loss.later.segments)
   const kept = new Kept(space, loss?.later, log.segments)
   held.fit()
@@ -523,9 +530,10 @@ function mountFrom(
     isNew: false,
     loss,
     doubt,
+    beforeLast,
     highest,
     hasGap,
-    isOnlyHurt: found.isOnlyHurt,
+    isOnlyHurt: found.isHurt && !found.isCut,
     kept,
     held,
     repeat: again,
@@ -558,11 +566,11 @@ function numberAfterGap(index: Index, groups: readonly Group[]): number {
 function lossOf(
   { hasGap, later, here }: Reader,
   seen: number,
-  index: Index,
+  since: Int32Array,
   known: Loss | undefined,
 ): Loss | undefined {
   if (!hasGap || (known && later.groups.length === 0)) return known
-  return { place: here, seen, since: index.latest.slice(), later }
+  return { place: here, seen, since, later }
 }
 
 function repeat(

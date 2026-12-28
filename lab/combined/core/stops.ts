@@ -58,6 +58,8 @@ const NOW = THEN + 1_000_000_001
 export interface Stop {
   prepare?(h: Hand): void
   call(h: Hand): unknown
+  /** Finish the interrupted call and check its rows once the lock is free. */
+  afterStop?(judge: World, before: Tables): readonly string[]
   /** It is several changes, each whole in itself. Then the tables only have to be right. */
   readonly several?: boolean
   /** It changes nothing in the tables. */
@@ -320,6 +322,7 @@ export function tryAll(
   {
     prepare,
     call,
+    afterStop,
     several = false,
     halfway = false,
     quiet = false,
@@ -411,6 +414,7 @@ export function tryAll(
     if (judge.lockHolder === worker + 1) repair.with(judge, worker)
     else finish?.(judge)
     closeOrphans(judge, worker)
+    for (const text of afterStop?.(judge, before) ?? []) say(text)
     const theirs = orphansOf(judge, OTHER)
     if (!halfway) for (const text of broken(judge, theirs).concat(look(judge))) say(text)
     // One that goes on wakes whoever its change was going to wake, also when the change is taken back. They look, and sleep again.

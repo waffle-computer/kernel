@@ -1,4 +1,5 @@
 //! Where a file is read and written next, and how long it is: `fd_seek`, `fd_tell`, `fd_filestat_set_size` and `path_truncate`.
+use crate::names::reap;
 use crate::onward::{Led, through};
 use crate::program::{Path, Span, bad_address};
 use crate::starts::Starts;
@@ -107,22 +108,25 @@ pub extern "C" fn path_truncate(directory: i32, path: u32, bytes: u32, size: i64
         || slow::path_truncate(directory, path, bytes, size),
     )
 }
-/// A long file takes several steps. The kernel says of which file it has begun to take, because the path may lead to another one by the
-/// next step.
+/// A long file takes several steps. The kernel keeps the file until the last one, because the path may lead to another one by then.
 #[inline(always)]
 fn resize(mut led: Led, directory: i32, path: Path, size: i64) -> Here<()> {
-    const OVER: u64 = 0;
     let mut starts = Starts::at(directory);
-    let mut begun = OVER;
-    loop {
-        let cut = starts.find(|directory, _| {
-            registers::truncate_at(directory, size, begun, led.first(path)).result()
+    let mut is_later = false;
+    let resized = loop {
+        let left = starts.find(|directory, _| {
+            registers::truncate_at(directory, size, is_later, led.first(path)).result()
         })?;
-        match cut {
-            Ok(OVER) => return Some(Ok(())),
-            Ok(file) => begun = file,
-            Err(failure) => return Some(Err(failure)),
+        match left {
+            Ok(MORE) => is_later = true,
+            Ok(_) => break Ok(()),
+            Err(failure) => break Err(failure),
         }
         turns(0);
+    };
+    // Whoever has deleted the file meanwhile has left it to this call.
+    if is_later {
+        reap();
     }
+    Some(resized)
 }

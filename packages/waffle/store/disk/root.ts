@@ -139,6 +139,8 @@ export interface Roots {
   readonly whole: readonly Int32Array[]
   /** Why there may be another one. */
   readonly unread?: Unreadable
+  /** What is left of a record that isn't whole says that so many commits were saved, see `savedByPart`. */
+  readonly saved?: number
 }
 /** The same, and whether the device could read both places. */
 export function findRoots(file: DiskFile): Roots {
@@ -149,7 +151,11 @@ export function findRoots(file: DiskFile): Roots {
   const whole = places.filter(({ state }) => state === Slot.WHOLE).map(({ words }) => words)
   const unread = places.find((place) => place.unread)?.unread
   if (whole.length > 0)
-    return { whole: whole.toSorted((a, b) => b[R.GENERATION]! - a[R.GENERATION]!), unread }
+    return {
+      whole: whole.toSorted((a, b) => b[R.GENERATION]! - a[R.GENERATION]!),
+      unread,
+      saved: savedByPart(places),
+    }
   // Before anything is said of a file that may have a record: a new volume would go over it.
   if (unread) throw unread
   // The second record is written with the first commit. Without a trace of it, the first one never got as far as being saved.
@@ -167,6 +173,15 @@ export function findRoots(file: DiskFile): Roots {
   }
   if (has(Slot.TORN)) throw new Damaged("both root records")
   throw new VolumeError(Trouble.FOREIGN, "this file is not a volume")
+}
+
+/**
+ * A write that is cut off leaves a place with words of two records, or bytes of two in one word. Both told of commits that were saved, and
+ * no such mixture of their two numbers is above the higher one. So a place with a part of a record still tells of commits that are
+ * missing. After a start by the older tree, the first save goes over the only record that does.
+ */
+function savedByPart(places: readonly Place[]): number {
+  return places.find(({ state }) => state === Slot.TORN)?.words[R.LOG_SAVED] ?? 0
 }
 
 /**

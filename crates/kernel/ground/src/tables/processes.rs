@@ -14,7 +14,7 @@ use crate::abi::times::{Milliseconds, Moment};
 use crate::at;
 use crate::bytes::Bytes;
 use crate::ids::{
-    AppId, BlockId, Fd, FileId, MemoryId, Owner, ProgramId, Slot, TerminalId, WorkerId,
+    AppId, BlockId, Fd, FileId, InodeId, MemoryId, Owner, ProgramId, Slot, TerminalId, WorkerId,
 };
 use crate::rows::{Field, piece, row, row_at};
 use crate::word::{Named, OneMore, OrMinusOne, OrNever, OrZero, Word};
@@ -123,6 +123,8 @@ row! {
         /// The open file of a call that has several steps, and a second one.
         uses: Word<OrZero<FileId>> = USES;
         uses_too: Word<OrZero<FileId>> = USES_TOO;
+        /// The file of a `truncate` by name that has several steps.
+        cuts: Word<OrZero<InodeId>> = CUTS;
         /// What a call of the thread at a terminal has begun, and when a `read` there gives up.
         at_terminal: Word<AtTerminal> = TTY_CALL;
         reads_until: Word<OrNever> = TTY_UNTIL;

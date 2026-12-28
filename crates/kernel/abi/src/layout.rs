@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all that the page, its Workers and the core have to agree about. Each of them has to say the same one.
-pub const VERSION: i32 = 1334729802;
+pub const VERSION: i32 = 536858434;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -134,6 +134,7 @@ pub mod proc {
     pub const VERSION: u32 = 344;
     pub const STOPS: u32 = 356;
     pub const KEPT_MEMORY: u32 = 360;
+    pub const CUTS: u32 = 364;
     pub const FDS: u32 = 384;
     pub const LIMIT_PAIRS: u32 = 4480;
     pub const WORDS: u32 = 4736;
@@ -1697,6 +1698,7 @@ pub mod step {
     pub const ALL: u32 = 128;
     pub const SPLIT: u32 = 256;
     pub const IN_PLACE: u32 = 512;
+    pub const DISK: u32 = 1024;
 }
 pub mod moved {
     pub const NEEDS_MORE: u32 = 1073741824;

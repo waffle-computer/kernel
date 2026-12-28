@@ -1,14 +1,20 @@
 /** A shell of one tab that others show as well, for the suite `page-tabs`. */
 import { shareTerminal } from "../../../../../../kernel/page/api/tabs.ts"
-import type { RemoteTerminal, WorkspacePresence } from "../../../../../../kernel/page/types/tabs.ts"
+import type {
+  RemoteTerminal,
+  SharedTerminalLocal,
+  TerminalFrame,
+  WorkspacePresence,
+} from "../../../../../../kernel/page/types/tabs.ts"
 import type { Runtime } from "../../../../../../runtime.ts"
+import { Errno, VfsErrnoError } from "../../../../../../vfs/errno.ts"
 import { FIRST } from "../../boot/tools.ts"
 import { ENV } from "../../case.ts"
 import { until } from "../../life/tools.ts"
 
+import { Screen, Session, FULL, FINAL, CLEAR_BLACK } from "./screen.ts"
+
 const PROMPT = "@> "
-/** `ESC c`: the screen starts anew. */
-const RESET = "\x1bc"
 const encoder = new TextEncoder()
 
 export interface Shown {
@@ -27,24 +33,30 @@ class Glass {
   private from = 0
   private news = Promise.withResolvers<void>()
 
-  constructor(readonly terminal: Pick<RemoteTerminal, "output" | "write" | "writable" | "resize">) {
-    void this.look()
+  constructor(readonly terminal: RemoteTerminal | SharedTerminalLocal) {
+    void this.look().catch((error: unknown) => {
+      if (!("readOnly" in terminal) || !(error instanceof VfsErrnoError)) throw error
+      if (error.errno !== Errno.EACCES && error.errno !== Errno.EPIPE) throw error
+      this.isOver = true
+      this.wake()
+    })
   }
   private async look(): Promise<void> {
     const decoder = new TextDecoder()
     const reader = this.terminal.output.getReader()
     for (let { value } = await reader.read(); value; { value } = await reader.read()) {
-      this.show(decoder.decode(value, { stream: true }))
+      const bytes = value instanceof Uint8Array ? value : value.bytes
+      if (!(value instanceof Uint8Array) && value.isCut) {
+        this.resets++
+        this.from = 0
+        this.text = ""
+        decoder.decode()
+      }
+      this.text += decoder.decode(bytes, { stream: true })
       this.wake()
     }
     this.isOver = true
     this.wake()
-  }
-  private show(text: string): void {
-    if (!text.startsWith(RESET)) return void (this.text += text)
-    this.resets++
-    this.from = 0
-    this.text = text.slice(RESET.length)
   }
   private wake(): void {
     this.news.resolve()
@@ -76,12 +88,27 @@ export function terminalsIn(
   presence: () => WorkspacePresence,
   live: () => Promise<Runtime>,
 ): TerminalsInPage {
+  let session: Session
+  let reader: ReadableStreamDefaultReader<TerminalFrame>
+  const screen = new Screen()
   let glass: Glass | undefined
   const shown = (): Glass => {
     if (!glass) throw new Error("this tab shows no terminal")
     return glass
   }
   return {
+    openScreen() {
+      session = new Session()
+      presence().lease!.serve(() => ({ terminals: [{ terminal: session.shared, writable: true }] }))
+    },
+    async readScreen() {
+      await until(() => presence().view?.terminals.length === 1)
+      reader ??= presence().view!.terminals[0]!.output.getReader()
+      return screen.read(reader)
+    },
+    fillScreen: (bytes) => session.print(FULL(bytes)),
+    clearScreen: () => session.print(CLEAR_BLACK),
+    exitScreen: () => session.print(FINAL),
     async openShell() {
       const runtime = await live()
       const { console } = await runtime.boot(FIRST, {
@@ -113,6 +140,11 @@ export function terminalsIn(
   }
 }
 export interface TerminalsInPage {
+  openScreen(): void
+  readScreen(): Promise<string>
+  fillScreen(bytes: number): Promise<string>
+  clearScreen(): Promise<string>
+  exitScreen(): Promise<string>
   openShell(): Promise<void>
   /** The leader's. */
   showShell(): Promise<void>

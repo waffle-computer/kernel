@@ -151,6 +151,8 @@ async function kindsOf(made: Made): Promise<Map<Kind, string[]>> {
     ...made,
     file: only(made.file, isNewest),
   })) as [Made, Made]
+  const group = (one: Made): number => mounted(new MemoryFile(one.file), SIZES).disk.log.group
+  expect(group(older) === group(newest)).toBe(made.hasAll)
   const seen = new Map<string, Promise<Looks>>()
   const looks = async (damaged: readonly Place[], unread: readonly Place[]): Promise<Looks> => ({
     start: await look(hurt(made, damaged, unread), choose),

@@ -3,6 +3,10 @@ import { afterEach, expect, test } from "bun:test"
 import type { DiskSetup, FromDisk } from "../../../../kernel/page/disk-messages.ts"
 import { TABLES_VERSION } from "../../../../kernel/tables-version.ts"
 import { Noted } from "./noting-disk-worker.ts"
+import { DISK_OWNER, Kernel, kernelLayout, wordsOf } from "../../core.ts"
+import { Core, modulesFor } from "../../core/builds.ts"
+import { coreFile, isInRust } from "../../core/files.ts"
+import { diskFrom } from "../../hosts/core-from-in-rust.ts"
 
 let worker: Worker | undefined
 afterEach(() => worker?.terminate())
@@ -24,4 +28,20 @@ test("a disk Worker has the site's folder before it asks for its first lock", as
     }
   })
   expect(said).toEqual([Noted.FOLDER, Noted.ANSWER, Noted.LOCK, { otherLocks: true }])
+})
+
+test.skipIf(!isInRust())("the disk starts without inspecting the program bridge", async () => {
+  const at = kernelLayout()
+  const modules = (await modulesFor(Core.RUST, coreFile, at))!
+  const kernel = new Kernel(wordsOf(modules), at, DISK_OWNER)
+  let reads = 0
+  const start = diskFrom({
+    ...modules,
+    get bridge() {
+      reads++
+      return modules.bridge
+    },
+  })
+  expect(start?.(kernel)).toBeDefined()
+  expect(reads).toBe(0)
 })

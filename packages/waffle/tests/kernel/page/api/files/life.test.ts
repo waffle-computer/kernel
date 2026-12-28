@@ -9,7 +9,7 @@ import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import { OwnerLossReason, VfsErrorCode } from "../../../../../vfs/runtime-error.ts"
 import { setFileState } from "../../../../../store/disk/disk-hold.ts"
 import { RuntimeStartupStage } from "../../../../../vfs/shared/startup-stage.ts"
-import { DISK_OWNER, FileState, isDirty, type KernelLayout, loseDisk } from "../../../core.ts"
+import { DISK_OWNER, FileState, Head, isDirty, type KernelLayout, loseDisk } from "../../../core.ts"
 import { MemoryFile } from "../../../../store/memory-file.ts"
 import { machineOf } from "../life/machine.ts"
 import { type Rivalry, Turn } from "../lock-rival.ts"
@@ -122,6 +122,22 @@ test("a durable write is on the disk when it is done", async () => {
   const others = runtime.mounts.list().slice(1)
   expect(rest.map(({ kind }) => kind)).toEqual(others.map(() => "volatile"))
   await runtime.dispose()
+})
+test("a page sync waits across the sign change of its ticket", async () => {
+  const { runtime, filesystem, files } = await fileRuntime({ disk: Disk.CALM })
+  const { w } = files
+  const lastPositive = 0x7fff_ffff
+  try {
+    await filesystem.writeFile("/work/before", "keep")
+    w[Head.SYNC_WANT] = lastPositive
+    w[Head.SYNC_DONE] = lastPositive
+    await filesystem.sync()
+    expect(w[Head.SYNC_WANT]).toBe((lastPositive + 1) | 0)
+    expect(w[Head.SYNC_DONE]).toBe(w[Head.SYNC_WANT]!)
+    expect(isDirty(w)).toBe(false)
+  } finally {
+    await runtime.dispose()
+  }
 })
 test("nothing is written when the disk could not keep it", async () => {
   const { runtime, filesystem, beside } = await fileRuntime({ disk: Disk.CALM })

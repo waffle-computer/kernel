@@ -95,13 +95,22 @@ import {
 import { works } from "./event-stops.ts"
 import { eventsOf } from "./eventful.ts"
 import { NearDisk } from "../late/near-disk.ts"
+import { TimedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, runCases } from "./findings.ts"
 import { PAGE_PIPE_CASES } from "./page-pipes.ts"
 import { LOCAL, PAGE_SOCKET_CASES, PAGE_SOCKET_STOPS, SERVICE } from "./page-sockets.ts"
 import { coreOf, fail, pageBeside, pageProcess } from "./page-world.ts"
 import { asText } from "./proc-scene.ts"
-import { mkdir, rename as renames, unlink, wait, write as writes } from "./programs.ts"
+import {
+  makeFarApart,
+  mkdir,
+  rename as renames,
+  truncate,
+  unlink,
+  wait,
+  write as writes,
+} from "./programs.ts"
 import { childOf } from "./relatives.ts"
 import { chooseCore, memories } from "./version.ts"
 import { isOpen, terminalWord } from "./page-terminals.ts"
@@ -1149,6 +1158,22 @@ const cases: Readonly<Record<string, Case>> = {
     f.isTrue("mount by name", volumes.mount(PLACE) > 0)
     f.equal("unmount", volumes.unmount(path), -Errno.NOENT)
     f.equal("unmount by name", volumes.unmount(PLACE), 0)
+    f.isWhole(h)
+  },
+  "a volume stays while a program cuts a file in it by its name"(f) {
+    const h = new Hand(false)
+    const { kernel, files } = h.world
+    const volumes = new Volumes(files, pageOf(h.world, pageProcess(h.world)).volumes)
+    f.isTrue("mount", volumes.mount(PLACE) > 0)
+    const path = `${PLACE}/long`
+    makeFarApart(h, path)
+    if (!(kernel.core instanceof TimedCore)) throw new Error("no clock for the cut")
+    kernel.core.afterFirstStep(() =>
+      f.equal("unmount in between", volumes.unmount(PLACE), -Errno.BUSY),
+    )
+    f.equal("cut", truncate(h, path, 1), 0)
+    f.equal("its size", h.look(path).size, 1)
+    f.equal("unmount after that", volumes.unmount(PLACE), 0)
     f.isWhole(h)
   },
   "programs see what the page mounts, and no more when it takes that away"(f) {
