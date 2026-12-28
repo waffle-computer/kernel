@@ -72,9 +72,19 @@ test("a frozen copy cannot be on another Worker's list, on two lists or free", (
   expect(check(files)).toContain(`page ${page} is set aside and free`)
 })
 
+test("the disk list cannot loop through a copy or lead outside the table", () => {
+  const { world, page, row } = taken()
+  const { store, files, at } = world
+  store[row + PageField.STATE] = FROZEN | DROPPED
+  store[row + PageField.AGAIN] = page
+  expect(check(files)).toContain(`page ${page} is taken twice`)
+  store[row + PageField.AGAIN] = at.pages
+  expect(check(files)).toContain(`invalid page ${at.pages} on a Worker's list`)
+})
+
 test("a page held for a write still needs its Worker and may still be dirty", () => {
   const world = makeWorld(true)
-  const { root, store, at } = world
+  const { root, store, files, at } = world
   root.put("/new", Uint8Array.of(1))
   expect(root.unlink("/new")).toBe(0)
   takesPages(world, OTHER, 1)

@@ -481,8 +481,10 @@ function heldPages(w: Int32Array, at: Layout, say: (what: string) => void) {
         held.add(page)
         continue
       }
-      if (state !== PageState.FROZEN && state !== (PageState.FROZEN | PageState.DROPPED))
+      if (state !== PageState.FROZEN && state !== (PageState.FROZEN | PageState.DROPPED)) {
         say(`page ${page} has invalid state ${state} on the disk Worker's list`)
+        break
+      }
       aside.add(page)
     }
   return { held, aside }
