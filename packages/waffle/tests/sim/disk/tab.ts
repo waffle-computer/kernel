@@ -1,5 +1,5 @@
 import type { Aims, Target } from "./aims.ts"
-import { audit, type Shown } from "./audit.ts"
+import { audit, isWithin, type Shown } from "./audit.ts"
 import { DiskCheck, DiskWitness, OrderCheck, TornWitness } from "./checks.ts"
 import {
   describeSurvivors,
@@ -10,11 +10,12 @@ import {
   type IoPoint,
 } from "./device.ts"
 import type { History } from "./history.ts"
+import { type LeftOut, leftOutOf, pastOn } from "./left-out-commit.ts"
 import { NOTHING_SURVIVES, Survival, type Medium, type Pick, type Survivors } from "./medium.ts"
 import type { Model, Op } from "./model.ts"
 import { liveOn } from "./order.ts"
 import { Reach } from "./reach.ts"
-import { isTimeOf, timesUntil } from "./states.ts"
+import { plainFile } from "./plain-file.ts"
 import type { TurnNote } from "./trace.ts"
 import { type World } from "../engine.ts"
 import type * as volumeProgram from "./volume-program.ts"
@@ -79,6 +80,7 @@ export interface Session {
   readonly clock: { now: number; ahead: number }
   /** What the file may show: every state so far as the tab saw it that wrote last. */
   past: Past
+  leftOut?: LeftOut | undefined
   /** Changes by any tab. */
   changes: number
   /** So often a write by any tab has changed a root record in the file. */
@@ -119,9 +121,8 @@ export class Tab {
   private readonly device: Device
   private readonly reach: Reach
   private past: Past
-  /** What its mount has found, and the latest time that a change in it can have. */
+  /** What its mount has found. */
   private found: Shown
-  private readonly foundBy: number
   private readonly pick: Pick
   private turn: Turn
   private requests: readonly Op[] = []
@@ -158,7 +159,6 @@ export class Tab {
     this.turn = turn
     this.past = past
     this.found = whole
-    this.foundBy = session.newest
     this.pick = (stream, options) => world.pick(stream, options)
     this.device = new Device(
       medium,
@@ -231,6 +231,8 @@ export class Tab {
   private async run(): Promise<void> {
     const { device, program, session, turn } = this
     const { world, pages, clock } = session
+    // A mount can make the file longer.
+    const before = session.medium.copy()
     program.hearLogs((text) => {
       // A tab that is stopped in the middle of a call of its file.
       if (device.isOver) return
@@ -239,7 +241,7 @@ export class Tab {
     try {
       const file = await program.openFile(device.storage)
       this.volume = program.mount({ pages, checkpointAt: turn.checkpointAt, file, clock })
-      this.adopt(device.mountReads)
+      this.adopt(this.volume, before)
       device.mounted()
       world.note("mounted")
       if (this.volume.goesOnFreeing) world.sometimes(DiskWitness.FREED_SOME)
@@ -260,23 +262,45 @@ export class Tab {
     this.finish()
   }
 
-  /** The mount is there. When the device has not given all to it, it may have gone back to an older commit. */
-  private adopt(reads: readonly boolean[]): void {
-    const { session, program } = this
-    const isWhole = reads.every((isThere) => isThere)
-    const shown = isWhole
-      ? this.found
-      : audit(session.world, program, session.medium, { ...session, reads })
-    if (shown === undefined) {
-      this.device.isOver = true
-      throw new Stopped()
-    }
-    if (shown.version < this.found.version) {
-      session.world.note(`shows state ${shown.version} without what cannot be read`)
-      this.found = shown
-    }
+  /** The mount is there. When the device has not given all to it, it may have left out the last commit. */
+  private adopt(volume: Volume, before: Medium): void {
+    const { session, program, found } = this
+    const reads = this.device.mountReads.map(({ isThere }) => isThere)
+    const shown = reads.every((isThere) => isThere)
+      ? found
+      : audit(session.world, program, before, { ...session, reads })
+    if (shown === undefined) this.fail()
+    if (shown.version < found.version) this.leaveOut(volume, before, shown)
     goOnFrom(this.found, session)
+    session.leftOut = leftOutOf(session.past, session.leftOut)
     this.past = session.past
+  }
+  /** That is only right when what the mount could read does not say that this commit counts. And the page has to hear of it. */
+  private leaveOut(volume: Volume, before: Medium, shown: Shown): void {
+    const { session, program, found } = this
+    const { world, past } = session
+    const { group, lostSince } = volume
+    world.note(`shows state ${shown.version} without what cannot be read`)
+    const commit = program.onlyConfirmedIn(plainFile(before), this.device.recordsUnread)
+    const isRight = group === commit?.before
+    const wrong = "a mount leaves out a commit that counts by what it could read"
+    world.always(DiskCheck.STATE, isRight, wrong, `group ${group}, and not ${found.group}`)
+    // `audit` has looked whether that is the time of the last change that is left.
+    const isTold = lostSince !== undefined && lostSince === shown.lostSince
+    world.always(
+      DiskCheck.REPLIES,
+      isTold,
+      "a mount leaves out a commit, and the page hears nothing",
+    )
+    if (!isRight || !isTold) this.fail()
+    const [{ blocks }, { version }] = [commit, found]
+    const bytes = before.bytesIn(blocks)
+    session.leftOut = { told: lostSince, commit: { past, version, blocks, bytes } }
+    this.found = shown
+  }
+  private fail(): never {
+    this.device.isOver = true
+    throw new Stopped()
   }
 
   private finish(): void {
@@ -370,6 +394,8 @@ export class Tab {
       },
       saved: () => {
         reach.saved()
+        // All that this tab shows is saved, so nothing else may come back.
+        session.leftOut = undefined
         this.answersZero()
         if (device.faults > 0) world.sometimes(DiskWitness.RECOVERED)
         if (device.endings > 0) world.sometimes(DiskWitness.REOPENED)
@@ -384,14 +410,12 @@ export class Tab {
   }
   /** The page hears that saved changes are missing, or may be. */
   private hearsOfLoss({ lostSince }: Volume): void {
-    const { past, session, found, foundBy } = this
+    const { past, session, found } = this
     const since = `since ${lostSince}`
     session.world.note(`the page hears that changes ${since} may be missing`)
     if (lostSince === undefined || lostSince === past.lostSince) return
     this.expectFault("the page hears of a loss that no fault explains", since, 0)
-    const row = timesUntil(past, found.version)
-    const { picture } = row.at(-1)!
-    const isTime = isTimeOf(lostSince, row, (known) => known.picture === picture, foundBy)
+    const isTime = isWithin(lostSince, found.changed)
     const cause = "the page hears of another time than that of the last change that is left"
     session.world.always(DiskCheck.REPLIES, isTime, cause, since)
   }
@@ -469,7 +493,7 @@ export class Tab {
       const wasThere =
         session.changes !== this.changesWhenHidden || session.roots !== this.rootsWhenHidden
       // Nobody goes on after a root record of its own that is there only in part. An old piece says nothing.
-      const isAllowed = (this.isReturning && wasThere) || device.hasTornRoot
+      const isAllowed = (this.isReturning && (wasThere || this.isStale)) || device.hasTornRoot
       world.always(DiskCheck.GOES_ON, isAllowed, "a mount ends though nobody else was there", text)
       world.sometimes(DiskWitness.DISPLACED)
       return
@@ -492,6 +516,7 @@ export class Tab {
     if (past.latest > past.confirmed) session.changes += 1
     past.confirmLike(session.past)
     session.past = past
+    session.leftOut = leftOutOf(past, session.leftOut)
   }
 
   // ---- The program's turn ----
@@ -627,7 +652,7 @@ export class Tab {
       const copy = medium.copy()
       copy.cutPower(survivors, this.pick)
       this.isProbing = true
-      const shown = audit(world, this.program, copy, session)
+      const shown = audit(world, this.program, copy, { ...session, past: pastOn(copy, session) })
       this.isProbing = false
       if (shown !== undefined) continue
       world.note(`a power cut here, ${describeSurvivors(survivors)}`)

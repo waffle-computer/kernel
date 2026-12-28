@@ -144,6 +144,8 @@ export class Model {
   private kept = 0
   /** The time of the latest change. */
   private newest = 0n
+  /** The volume has said the time of the very last change. Of a file that is gone it can't say it. */
+  private isNewestSaid = false
   constructor(private readonly known: Known = { lastNode: 0, numbers: new Map() }) {}
 
   copy(): Model {
@@ -152,6 +154,7 @@ export class Model {
     for (const [path, number] of this.names) other.names.set(path, number)
     other.kept = this.kept
     other.newest = this.newest
+    other.isNewestSaid = this.isNewestSaid
     return other
   }
 
@@ -252,6 +255,7 @@ export class Model {
   }
 
   private add(path: string, node: Node): void {
+    this.isNewestSaid = false
     this.known.lastNode += 1
     this.nodes.set(this.known.lastNode, node)
     this.names.set(path, this.known.lastNode)
@@ -332,6 +336,7 @@ export class Model {
     const number = this.numberOf(path)
     // New contents are in other blocks.
     const fresh = part.bytes ? { blocks: undefined, isHurt: undefined } : {}
+    this.isNewestSaid = false
     this.nodes.set(number, { ...this.nodes.get(number)!, areFactsNew: false, ...fresh, ...part })
   }
 
@@ -370,6 +375,10 @@ export class Model {
   get changedAt(): bigint {
     return this.newest
   }
+  /** That is the time of the very last change. Otherwise it was made at that time or later. */
+  get isTimeKnown(): boolean {
+    return this.isNewestSaid
+  }
   /** The contents of each file that has some in the volume. Whoever writes to a file makes new ones, whatever they are. */
   contents(): ReadonlyMap<string, Uint8Array> {
     const files = Array.from(
@@ -389,7 +398,9 @@ export class Model {
 
   /** A mount shows what `earlier` looked like too, and nobody knows which it is. So later times than those may be lost. */
   mayBe(earlier: Model): void {
-    if (earlier.newest < this.newest) this.newest = earlier.newest
+    if (earlier.newest >= this.newest) return
+    this.newest = earlier.newest
+    this.isNewestSaid = false
   }
 
   /** What the volume says about `path` after a change. Returns what is wrong with that. */
@@ -402,7 +413,10 @@ export class Model {
     const wrong = this.wrongIn(path, node, facts)
     const known = { facts, factsFor: node.bytes, areFactsNew: true, hasNewTimes: false }
     this.nodes.set(number, { ...node, ...known })
-    if (facts.changed > this.newest) this.newest = facts.changed
+    if (facts.changed > this.newest) {
+      this.newest = facts.changed
+      this.isNewestSaid = true
+    }
     return wrong
   }
   private wrongIn(

@@ -185,6 +185,44 @@ const waitingForMap = (beside: readonly Op[]): DiskInput =>
     turn([writeMapped, sync]),
     turn([other, sync, meanwhile(readLast)], { beside }),
   )
+const ownBlockAfterTwoEnds = (kind: FaultKind): DiskInput =>
+  scenario(
+    WEBKIT,
+    turn([write, sync, other, sync, mkdir, sync], {
+      faults: [
+        faultAt(at(IoCall.WRITE, Aim.LOG, 1), { kind }),
+        faultAt(at(IoCall.WRITE, Aim.LOG, 2), { kind }),
+        givesNoMore(at(IoCall.READ, Aim.CONTENTS, 2), NEXT_CONTENTS),
+      ],
+    }),
+    turn([mkdir, sync], powerCut()),
+  )
+/**
+ * The volume tells of an older loss, but the file of that one is gone by now. Only a file that was deleted while a program had it open
+ * has blocks that may be missing, so no file with a name lacks anything. `before` that come changes with so many `fsync`s.
+ */
+const gapOfDeletedFile = (before: readonly Op[], syncs: number): DiskInput =>
+  packed(
+    FIREFOX,
+    turn([other, sync, write, sync], { faults: [flushFails(Aim.LOG, 1)] }),
+    turn([sync], { ...powerCut(), faults: [notGivenAgain(NEXT_CONTENTS)] }),
+    turn(
+      [sync, unlink, third, sync].concat(
+        chmodAndSync(APART + 1, chmodThird),
+        before,
+        keepOther,
+        writeKept,
+        unlinkOther,
+        sync,
+      ),
+      { faults: [flushFails(Aim.LOG, 2 + APART + syncs)] },
+    ),
+    turn([fourth, sync], {
+      ...bringing(Aim.LOG),
+      stop: at(IoCall.FLUSH, Aim.LOG),
+      faults: [faultAt(whenWrittenAgain(IoCall.READ, Aim.CONTENTS), { times: FOREVER })],
+    }),
+  )
 const DAY_MS = 86_400_000
 export const EVERY_ONE = 1_000_000
 
@@ -196,12 +234,24 @@ const later = (request: Op, skip: number): Op => ({ ...meanwhile(request), skip 
 const other = op(OpKind.WRITE, { path: "/b", length: BLOCK })
 /** Once the disk Worker has let others go on so often, one root record says that a doubtful commit counts, and the other does not yet. */
 const UNTIL_ONE_CONFIRMS = 10
+/** The device does not give a block of the last commit any more. The power goes when just one root record says that this one counts. */
+const onlyOneConfirms: readonly Turn[] = [
+  turn([write, sync, write, other, sync], { faults: [flushFails(Aim.LOG, 1)] }),
+  turn([sync], {
+    ...powerCut(),
+    stop: at(IoCall.WRITE, Aim.PLAIN_RECORD),
+    faults: [notGivenAgain(NEXT_CONTENTS)],
+  }),
+]
+/** A new owner ends at its first write, and nothing of that arrives. */
+const WRITES_NOTHING: Partial<Turn> = { stop: at(IoCall.WRITE, Aim.RECORD_AGAIN), sectors: 0 }
 /** Too long for the gaps between other blocks. */
 const large = op(OpKind.WRITE, { path: "/b", length: 4 * BLOCK })
 const sixteenBlocks = op(OpKind.WRITE, { path: "/b", length: 16 * BLOCK })
 const unlink = op(OpKind.UNLINK)
 const third = op(OpKind.WRITE, { path: "/c", length: BLOCK })
 const chmodThird = op(OpKind.CHMOD, { path: "/c" })
+const unlinkThird = op(OpKind.UNLINK, { path: "/c" })
 /** More than the file itself has places for. */
 const MAPPED_BLOCKS = 20
 const writeMapped = op(OpKind.WRITE, { length: MAPPED_BLOCKS * BLOCK })
@@ -802,29 +852,11 @@ export const cases = {
     ...doubtBehindALoss,
     turn([fourth, keepFourth, writeKept, unlinkFourth, sync], onlyLogArrives(BEHIND_THE_LOSS)),
   ),
-  /**
-   * The volume tells of an older loss here too, but the file of that one is gone by now. Only a file that was deleted while a program had
-   * it open has blocks that may be missing, so no file with a name lacks anything.
-   */
-  "log-arrives-alone-after-a-doubt-about-a-deleted-file": packed(
-    FIREFOX,
-    turn([other, sync, write, sync], { faults: [flushFails(Aim.LOG, 1)] }),
-    turn([sync], { ...powerCut(), faults: [notGivenAgain(NEXT_CONTENTS)] }),
-    turn(
-      [sync, unlink, third, sync].concat(
-        chmodAndSync(APART + 1, chmodThird),
-        keepOther,
-        writeKept,
-        unlinkOther,
-        sync,
-      ),
-      { faults: [flushFails(Aim.LOG, 2 + APART)] },
-    ),
-    turn([fourth, sync], {
-      ...bringing(Aim.LOG),
-      stop: at(IoCall.FLUSH, Aim.LOG),
-      faults: [faultAt(whenWrittenAgain(IoCall.READ, Aim.CONTENTS), { times: FOREVER })],
-    }),
+  "log-arrives-alone-after-a-doubt-about-a-deleted-file": gapOfDeletedFile([], 0),
+  /** Once all files were gone, so what is left looks as the new volume did. That time is long over, and no mount may name it. */
+  "log-arrives-alone-in-a-volume-that-was-empty-again": gapOfDeletedFile(
+    [unlinkThird, unlinkOther, sync, other, sync],
+    2,
   ),
   /**
    * A block of the last commit had to be left out, the page has heard that, and an `fsync` has answered 0. After a power cut the next
@@ -855,17 +887,35 @@ export const cases = {
    */
   "newest-record-unread-when-only-that-one-confirms": scenario(
     FIREFOX,
-    turn([write, sync, write, other, sync], { faults: [flushFails(Aim.LOG, 1)] }),
-    turn([sync], {
-      ...powerCut(),
-      stop: at(IoCall.WRITE, Aim.PLAIN_RECORD),
-      faults: [notGivenAgain(NEXT_CONTENTS)],
-    }),
+    ...onlyOneConfirms,
     turn([sync, mkdir, sync], cannotRead(Aim.NEWEST_RECORD)),
   ),
+  /** The mount can read that one, but not the other. So the commit counts, and only its block is missing. */
+  "older-record-unread-when-only-the-newest-confirms": scenario(
+    FIREFOX,
+    ...onlyOneConfirms,
+    turn([sync, mkdir, sync], cannotRead(Aim.OLDER_RECORD)),
+  ),
   /**
-   * The same, and a second program asks for an `fsync` while the first one waits for the other record. Nobody has changed anything, so
-   * the kernel could answer it by itself.
+   * The tab ends before it has written anything. So the disk still has the commit and the record, and when the next mount can read them,
+   * the commit counts again.
+   */
+  "newest-record-unread-by-a-tab-that-writes-nothing": scenario(
+    FIREFOX,
+    ...onlyOneConfirms,
+    turn([sync], { ...cannotRead(Aim.NEWEST_RECORD), ...WRITES_NOTHING }),
+    turn([sync, mkdir, sync]),
+  ),
+  /** The same, and the power goes too. */
+  "newest-record-unread-before-the-power-goes": scenario(
+    FIREFOX,
+    ...onlyOneConfirms,
+    turn([sync], { ...powerCut(), ...cannotRead(Aim.NEWEST_RECORD), ...WRITES_NOTHING }),
+    turn([sync, mkdir, sync]),
+  ),
+  /**
+   * Again just one record says that the last commit counts, and a second program asks for an `fsync` while the first one waits for the
+   * other. Nobody has changed anything since, but the kernel may answer by itself only when both records say it.
    */
   "newest-record-unread-after-two-programs-ask": scenario(
     FIREFOX,
@@ -924,6 +974,14 @@ export const cases = {
       ],
     }),
     turn([mkdir, sync], powerCut()),
+  ),
+  /**
+   * The file ends twice. The first time the store writes the commit before once more, and the device still gives the new contents. That
+   * commit does not name them. So when they are missing after the second time, an `fsync` still has to fail.
+   */
+  "own-block-stays-unreadable-after-the-log-came-again": ownBlockAfterTwoEnds(FaultKind.ENDED),
+  "own-block-is-forgotten-after-the-log-came-again": ownBlockAfterTwoEnds(
+    FaultKind.ENDED_FORGETTING,
   ),
   /** With its commit, whose flush did not return. The next tab finds that commit, and so its page hears of the block. */
   "own-commit-stays-unreadable": scenario(

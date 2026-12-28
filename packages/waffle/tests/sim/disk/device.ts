@@ -12,6 +12,7 @@ import {
 import { DiskWitness } from "./checks.ts"
 import { AfterFailure, type Medium, type Pick, SECTOR, type Survivors } from "./medium.ts"
 import type { TurnNote } from "./trace.ts"
+import { Unnamed } from "./unnamed.ts"
 import { BLOCK, recordIn, ROOT_BYTES } from "./whole-roots.ts"
 
 /** What the storage code asks of its file. */
@@ -227,6 +228,11 @@ interface StorageRoot extends Directory {
   readonly epoch: number
 }
 
+/** A read of the mount, and whether the device gave it. */
+interface MountRead extends Bytes {
+  readonly isThere: boolean
+}
+
 interface Range extends Bytes {
   /** What they are, or nothing when no case asks. */
   readonly kinds: readonly Aim[]
@@ -234,8 +240,9 @@ interface Range extends Bytes {
   readonly isRoot?: boolean
 }
 const NOWHERE: Range = { at: 0, length: 0, kinds: [] }
-/** The end of the two places that a root record can be written to. */
-const ROOTS_END = 2 * BLOCK
+/** The blocks that a root record can be written to, and the end of them. */
+const ROOT_PLACES = [0, 1] as const
+const ROOTS_END = ROOT_PLACES.length * BLOCK
 
 const simulated = (name: string): DOMException => new DOMException("simulated", name)
 
@@ -261,9 +268,8 @@ export class Device {
   isHurt = false
   /** So many flushes have returned, and whoever asked knows it. */
   flushed = 0
-  /** Blocks that the tab has written after the first of them, before any log that a flush has covered since. */
-  readonly unnamed = new Set<number>()
-  private hasLogged = false
+  /** What the tab has written after the first of them. */
+  readonly unnamed = new Unnamed()
   /** So many of the faults were reads of nothing but contents. */
   private missedContents = 0
   /** All the others. */
@@ -272,8 +278,7 @@ export class Device {
   }
   /** Of each block that the last read did not bring: so many looks at just this block have failed in a row. */
   readonly unread = new Map<number, number>()
-  /** Which reads of the mount have brought something. */
-  readonly mountReads: boolean[] = []
+  readonly mountReads: MountRead[] = []
   /** So often has an open file ended. */
   endings = 0
   /** The tab was hidden and has the file again. */
@@ -357,6 +362,12 @@ export class Device {
   slept(): void {
     this.openedAwake = 0
   }
+  /** The places of root records that the device has not given when the mount asked first. By that it decides which commit is the last. */
+  get recordsUnread(): ReadonlySet<number> {
+    const isUnread = (block: number): boolean =>
+      this.mountReads.find((read) => touches(read, block))?.isThere === false
+    return new Set(ROOT_PLACES.filter(isUnread))
+  }
 
   get storage(): SiteStorage {
     return {
@@ -438,7 +449,7 @@ export class Device {
 
   private end(): never {
     this.open = 0
-    this.hasLogged = false
+    this.unnamed.forgot()
     if (this.fault?.kind === FaultKind.ENDED_FORGETTING) {
       this.medium.failFlush(this.fault.survivors, AfterFailure.FORGOTTEN, this.pick)
     }
@@ -456,7 +467,7 @@ export class Device {
   private read(into: Uint8Array, at: number): number {
     const kinds = this.aims?.ofRead(into.length, at) ?? []
     const fault = this.fateOf(IoCall.READ, { at, length: into.length, kinds })
-    if (this.isMounting) this.mountReads.push(!fault)
+    if (this.isMounting) this.mountReads.push({ at, length: into.length, isThere: !fault })
     if (fault && ENDINGS.includes(fault)) this.end()
     if (fault) {
       this.missed(into.length, at)
@@ -516,9 +527,9 @@ export class Device {
   }
   private put(bytes: Uint8Array, at: number, kinds: readonly Aim[]): void {
     const before = this.rootAt(at)
+    if (this.flushed > 0) this.unnamed.wrote(blocksIn(at, bytes.length))
+    if (isLog(bytes)) this.unnamed.logged(bytes, at, this.isThere(bytes, at))
     this.medium.write(bytes, at, kinds)
-    if (this.flushed > 0) for (const block of blocksIn(at, bytes.length)) this.unnamed.add(block)
-    this.hasLogged ||= isLog(bytes)
     this.aimed.wrote(kinds)
     const now = this.rootAt(at)
     if (now === before) return
@@ -526,6 +537,11 @@ export class Device {
     const block = Math.floor(at / BLOCK)
     if (now === this.wantedRoots.get(block)) this.tornRoots.delete(block)
     else this.tornRoots.add(block)
+  }
+  private isThere(bytes: Uint8Array, at: number): boolean {
+    const there = new Uint8Array(bytes.length)
+    this.medium.read(there, at)
+    return Buffer.compare(there, bytes) === 0
   }
   /**
    * A write of this tab has changed a root record, and not all of it has arrived. What is there now can still be a whole one:
@@ -562,13 +578,13 @@ export class Device {
       this.report.note("flush")
       if (fault) this.end()
       this.flushed += 1
-      if (this.hasLogged) this.unnamed.clear()
-      this.hasLogged = false
+      this.unnamed.flushed()
       this.report.flushed()
       return
     }
     const { survivors, after } = this.fault!
     this.medium.failFlush(survivors, after, this.pick)
+    if (after === AfterFailure.FORGOTTEN) this.unnamed.forgot()
     this.report.sometimes(DiskWitness.FLUSH_FAILED)
     this.report.note(`flush fails, ${describeSurvivors(survivors)}, rest ${after}`)
     this.refuse(IoCall.FLUSH, fault)

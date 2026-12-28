@@ -113,26 +113,39 @@ export class States {
   }
 }
 
-/** The states until this one, as `isTimeOf` takes them. */
-export const timesUntil = (
+/** From when until when the last change of a state was made, in ms since 1970. */
+export interface Span {
+  readonly from: number
+  readonly to: number
+}
+/** When each of these states got its last change. Where the volume has not said that, it was before the next change that it has told of. */
+export const spansOf = (
   past: Past,
-  version: number,
-): readonly (Pick<State, "changedAt"> & { readonly picture: string })[] =>
-  past.upTo(version).map(({ picture, state }) => ({ picture, changedAt: state.changedAt }))
+  versions: readonly number[],
+  latest: number,
+): readonly Span[] => {
+  const states = past.upTo(past.latest).map(({ state }) => state)
+  return versions.map((version) => {
+    const { changedAt, isTimeKnown } = states[version]!
+    const from = msOf(changedAt)
+    if (isTimeKnown) return { from, to: from }
+    const next = states.slice(version + 1).find((state) => state.changedAt > changedAt)
+    return { from, to: next ? msOf(next.changedAt) : latest }
+  })
+}
 
 /**
  * Whether `ms` is when the last change was made of all that is left. Several states can look like that, and not every change
- * says its time, so it may be any until the next one that does, or until `latest`.
+ * says its time, so it may be any until the next one that does.
  */
-export function isTimeOf<Known extends Pick<State, "changedAt">>(
+export function isTimeOf(
   ms: number,
-  row: readonly Known[],
-  isLike: (state: Known) => boolean,
-  latest = Infinity,
+  row: readonly State[],
+  isLike: (state: State) => boolean,
 ): boolean {
   return row.some((state, index) => {
     if (!isLike(state) || ms < msOf(state.changedAt)) return false
     const next = row.slice(index + 1).find(({ changedAt }) => changedAt > state.changedAt)
-    return ms <= (next ? msOf(next.changedAt) : latest)
+    return ms <= (next ? msOf(next.changedAt) : Infinity)
   })
 }

@@ -120,6 +120,19 @@ export class History<State> {
     return { outcome, version, detail }
   }
 
+  /** Every state that a mount may show and that fits, as `judge` takes them, oldest first. */
+  fitting(
+    picture: string,
+    misses: (state: State) => string | undefined,
+    looksOf: (known: Version<State>) => string | undefined,
+  ): readonly number[] {
+    const isIt = (known: Version<State>): boolean =>
+      looksOf(known) === picture && misses(known.state) === undefined
+    return this.versions.flatMap((known, version) =>
+      version >= this.confirmedAt && isIt(known) ? [version] : [],
+    )
+  }
+
   /** The oldest state that a mount may show and that looks the same. */
   oldestLike(version: number): State {
     const { picture } = this.versions[version]!

@@ -111,6 +111,8 @@ const OWN_BLOCK_FAILS =
   '    if (isInDoubt && this.flushes > 0) throw new NotWritten(Errno.IO, "a block cannot be read")\n'
 /** Since when changes are missing, in the two words of a time. */
 const GAP_TIME = "since: index.latest.slice(), later }"
+const BACK_IN_DOUBT =
+  "  if (complete && unread) return { ...complete, doubt: complete.index.latest.slice() }\n"
 const gapTold = (words: string): string =>
   `since: index.latest.map((word, i) => (${words})), later }`
 /** What an owner writes again before its first commit. */
@@ -486,6 +488,45 @@ export const mutants: readonly DiskDefect[] = [
     foundIn: "newest-record-unread-when-only-that-one-confirms",
   },
   {
+    // The commit before looks whole, so nobody says that changes are missing.
+    name: "older-commit-told-to-nobody",
+    file: VOLUME,
+    find: BACK_IN_DOUBT,
+    replace: "  if (complete && unread) return { ...complete, doubt: undefined }\n",
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "newest-record-unread-when-only-that-one-confirms",
+  },
+  {
+    // That is when the next change was made, which is not there any more.
+    name: "older-commit-told-with-the-next-time",
+    file: VOLUME,
+    find: BACK_IN_DOUBT,
+    replace: BACK_IN_DOUBT.replace(
+      ".slice()",
+      ".map((word, i) => (i === 0 ? word + 2_000_000 : word))",
+    ),
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "newest-record-unread-when-only-that-one-confirms",
+  },
+  {
+    // The record that the mount has read says that the last commit counts, and it goes back all the same.
+    name: "one-record-is-not-enough-to-confirm",
+    file: VOLUME,
+    find: "    saved: Math.max(words[R.LOG_SAVED]!, newest[R.LOG_SAVED]!),\n",
+    replace: "    saved: older ? Math.max(words[R.LOG_SAVED]!, newest[R.LOG_SAVED]!) : 0,\n",
+    caughtBy: DiskCheck.STATE,
+    foundIn: "older-record-unread-when-only-the-newest-confirms",
+  },
+  {
+    // A state long ago looked like what is left, and had no time yet.
+    name: "gap-after-another-tells-no-time",
+    file: VOLUME,
+    find: GAP_TIME,
+    replace: gapTold("known ? 0 : word"),
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "log-arrives-alone-in-a-volume-that-was-empty-again",
+  },
+  {
     // As long as the page knows of an older loss, nobody writes the last commit again, and it never hears that this one is not there.
     name: "last-commit-not-written-again-after-a-loss",
     file: DISK,
@@ -512,7 +553,7 @@ export const mutants: readonly DiskDefect[] = [
     replace: "",
     caughtBy: DiskCheck.REPLIES,
     foundIn: "own-block-stays-unreadable",
-    alsoIn: ["own-commit-stays-unreadable"],
+    alsoIn: ["own-commit-stays-unreadable", "own-block-is-forgotten-after-the-log-came-again"],
   },
   {
     name: "own-block-left-out-in-silence",

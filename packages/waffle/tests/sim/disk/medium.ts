@@ -369,6 +369,11 @@ export class Medium {
     else this.settle(kept)
   }
 
+  /** What a program reads in these blocks. */
+  bytesIn(blocks: readonly number[]): readonly Uint8Array[] {
+    return blocks.map(this.shown)
+  }
+
   /** Is the one write there that is to be lost, or that is to be the only one? If not, another one takes its place. */
   has({ kind, at, what }: Survivors): boolean {
     const isOne = kind === Survival.ONLY || kind === Survival.EXCEPT

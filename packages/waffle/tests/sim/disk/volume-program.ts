@@ -513,6 +513,48 @@ export function filesHurtIn(file: OpenFile, group: number): ReadonlySet<number> 
   return hurt
 }
 
+/** A commit that counts only because a root record says so: some of its contents are missing. */
+export interface OnlyConfirmed {
+  /** The last commit before it. A mount without that record goes on from there. */
+  readonly before: number
+  /** Where the commit and the record are. */
+  readonly blocks: readonly number[]
+}
+/** The last commit, when it is like that and nobody can read a record that says so. `unread`: the places of records that can't be read. */
+export function onlyConfirmedIn(
+  file: OpenFile,
+  unread: ReadonlySet<number>,
+): OnlyConfirmed | undefined {
+  const roots = readRoots(file)
+  const [newest] = roots
+  if (!newest) return undefined
+  const log = pieces(file, newest)
+  const groups = log.map(({ group }) => group)
+  const last = Math.max(0, ...groups)
+  const hasRecord = (block: number, root: Int32Array): boolean =>
+    isSame(
+      wordsOf(file)
+        .subarray((block * PAGE) / 4)
+        .subarray(0, root.length),
+      root,
+    )
+  const placeOf = (root: Int32Array): number => (hasRecord(0, root) ? 0 : 1)
+  const confirming = roots.filter((root) => root[R.LOG_SAVED]! >= last).map(placeOf)
+  if (confirming.length === 0 || !confirming.every((block) => unread.has(block))) return undefined
+  if (filesHurtIn(file, last).size === 0) return undefined
+  const read = roots.filter((root) => !unread.has(placeOf(root)))
+  const earlier = groups.filter((group) => group < last)
+  const own = log.filter(({ group }) => group === last)
+  return {
+    before: Math.max(0, ...earlier.concat(read.map((root) => root[R.LOG_GROUP]!))),
+    blocks: confirming.concat(own.flatMap(({ first, last: end }) => blocksFrom(first, end))),
+  }
+}
+const isSame = (a: Int32Array, b: Int32Array): boolean =>
+  a.length === b.length && a.every((word, index) => word === b[index])
+const blocksFrom = (first: number, last: number): readonly number[] =>
+  Array.from({ length: last - first + 1 }, (_, index) => first + index)
+
 /** Something is in it beside root records. */
 const hasContents = (file: OpenFile): boolean =>
   wordsOf(file)

@@ -1,13 +1,14 @@
 import { DiskCheck } from "./checks.ts"
-import { Outcome } from "./history.ts"
+import { Outcome, type Version } from "./history.ts"
 import type { Past, VolumeProgram } from "./tab.ts"
 import type { Loss } from "./doubt.ts"
 import type { Medium } from "./medium.ts"
-import type { Lacking } from "./model.ts"
+import type { LeftOut } from "./left-out-commit.ts"
+import type { Lacking, Model } from "./model.ts"
 import { canonicalEntry, EntryType, pictureOf } from "./picture.ts"
 import { plainFile } from "./plain-file.ts"
 import { type World } from "../engine.ts"
-import { dateOf, isTimeOf, timesUntil } from "./states.ts"
+import { dateOf, type Span, spansOf } from "./states.ts"
 import type { Clock, FoundEntry, MountOptions, Place } from "./volume-program.ts"
 
 export interface AuditOptions {
@@ -18,6 +19,7 @@ export interface AuditOptions {
   readonly newest: number
   /** For a mount to which the device does not give all: which of its reads bring something. */
   readonly reads?: readonly boolean[]
+  readonly leftOut?: LeftOut | undefined
 }
 
 const CAUSES: Readonly<Record<Outcome, string>> = {
@@ -30,15 +32,19 @@ const CAUSES: Readonly<Record<Outcome, string>> = {
 /** What a mount shows, when that is allowed. */
 export interface Shown {
   readonly version: number
+  /** The number of the last commit. */
+  readonly group: number
   /** Since when it says that saved changes are missing. */
   readonly lostSince: number | undefined
+  /** When the last change was made that it shows. Several states can look like that. */
+  readonly changed: readonly Span[]
   /** Where it has those of its pages that the disk may lose, or has lost. */
   readonly places: readonly Place[]
 }
 
 /**
- * Mount a copy without any fault, read everything, and hold it against what may be there. Returns
- * the version that it shows, or nothing when it shows none that it may.
+ * Mount a copy, read everything, and hold it against what may be there. The device gives all of it, but for the `reads` of a mount
+ * that it has refused. Returns the version that it shows, or nothing when it shows none that it may.
  */
 export function audit(
   world: World,
@@ -46,29 +52,30 @@ export function audit(
   medium: Medium,
   options: AuditOptions,
 ): Shown | undefined {
-  const { past, pages, clock, newest, reads } = options
+  const { past, pages, clock, newest, reads, leftOut } = options
   const file = plainFile(medium.copy(), reads)
   const mounted = everything(program, { pages, checkpointAt: Infinity, file, clock }, medium.unsure)
   if (typeof mounted === "string") {
     world.always(DiskCheck.OPENS, false, "a volume does not open", mounted)
     return undefined
   }
-  const { found, lostSince, places } = mounted
+  const { found, group, lostSince, places } = mounted
   const facts = new Map(found.map((entry) => [entry.path, entry.facts] as const))
   const lacking = lackingIn(found)
-  const { outcome, version, detail } = past.judge(
+  const asked = [
     pictureOf(linesOf(program, found)),
-    (state) => state.misses(facts),
-    lacking.size === 0 ? undefined : ({ state }) => state.pictureWithout(lacking, medium),
-  )
+    (state: Model) => state.misses(facts),
+    (known: Version<Model>) =>
+      lacking.size === 0 ? known.picture : known.state.pictureWithout(lacking, medium),
+  ] as const
+  const { outcome, version, detail } = past.judge(...asked)
   const isAllowed = outcome === Outcome.ALLOWED
-  // A volume tells of one gap only, the newest. When the page has heard of a doubt with the time of an older gap, a mount that finds
-  // the same doubtful commit without its contents can say that commit's own time.
+  // A volume tells of one gap only, the newest. When the page has heard of a doubt with the time of an older gap, a mount that shows
+  // the same names and contents as then can say the time of the last change that is left. Another commit can look like that too.
   const shown = past.upTo(version).at(-1)?.picture
-  const isOwnTime = (ms: number): boolean => {
-    const latest = Math.max(newest, dateOf(clock))
-    return isTimeOf(ms, timesUntil(past, past.latest), ({ picture }) => picture === shown, latest)
-  }
+  const same = isAllowed ? past.fitting(...asked) : [version].filter((one) => one >= 0)
+  const changed = spansOf(past, same, Math.max(newest, dateOf(clock)))
+  const isOwnTime = (ms: number): boolean => isWithin(ms, changed)
   const isSaid = (loss: Loss, ms: number): boolean =>
     loss.told === ms || (loss.told === past.lostSince && loss.shown === shown && isOwnTime(ms))
   // Every flush that returned has reached this disk. So only what the page has heard of before can be missing.
@@ -77,7 +84,7 @@ export function audit(
     lostSince === undefined ||
     lostSince === past.lostSince ||
     // Without its newest root record a volume may go back to an older commit, and says so.
-    (reads !== undefined && isOwnTime(lostSince)) ||
+    ((reads !== undefined || lostSince === leftOut?.told) && isOwnTime(lostSince)) ||
     doubts.some((loss) => loss.isGone && isSaid(loss, lostSince)) ||
     // The last commit also names the blocks of a deleted file that was still open.
     (medium.gone.some((loss) => isSaid(loss, lostSince)) && isOwnTime(lostSince))
@@ -91,8 +98,11 @@ export function audit(
   world.always(DiskCheck.STATE, gone.length === 0, "contents are gone", namesOf(gone))
   if (gone.length > 0) return undefined
   world.always(DiskCheck.STATE, isAllowed, CAUSES[outcome], detail)
-  return isAllowed ? { version, lostSince, places } : undefined
+  return isAllowed ? { version, group, lostSince, changed, places } : undefined
 }
+
+export const isWithin = (ms: number, spans: readonly Span[]): boolean =>
+  spans.some(({ from, to }) => from <= ms && ms <= to)
 
 const namesOf = (unread: readonly FoundEntry[]): string =>
   unread.map(({ path, errno }) => `${path}: errno ${errno}`).join(", ")
@@ -117,6 +127,7 @@ export function linesOf(program: VolumeProgram, found: readonly FoundEntry[]): s
 
 interface Mounted {
   readonly found: readonly FoundEntry[]
+  readonly group: number
   readonly lostSince: number | undefined
   readonly places: readonly Place[]
 }
@@ -127,10 +138,10 @@ function everything(
 ): Mounted | string {
   try {
     const volume = program.mount(options)
-    const { lostSince } = volume
+    const { lostSince, group } = volume
     const all = volume.everything()
     const found = all.map((entry) => (entry.errno === 0 ? entry : volume.readable(entry)))
-    return { found, lostSince, places: volume.placesOf(all, blocks) }
+    return { found, group, lostSince, places: volume.placesOf(all, blocks) }
   } catch (error) {
     return String(error)
   }
