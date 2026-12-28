@@ -122,10 +122,12 @@ file:
 | A damaged record, and no whole one                     | Fails with `CORRUPT_DISK`, and changes nothing                  |
 | A record that the device can't read, and no whole one  | Fails with `EIO`, and changes nothing                           |
 
-When one record is whole, the start goes on with it. Whatever the device can't read, a record or anything
-else, may be there the next time, so it never counts as damage. The start goes on without it when the rest
-leads to a whole volume, and otherwise fails with `EIO`. When only contents of the last save are wrong, it
-goes on too: reading them fails with `EIO`, and the page is told that changes may be missing.
+When one record is whole, the start goes on with it. If a save was stopped while it wrote the other one,
+the part that is left still says how many saves there were, so the page is told when some are missing.
+Whatever the device can't read, a record or anything else, may be there the next time, so it never counts
+as damage. The start goes on without it when the rest leads to a whole volume, and otherwise fails with
+`EIO`. When only contents of the last save are wrong, it goes on too: reading them fails with `EIO`, and
+the page is told that changes may be missing.
 
 After a power cut, only a later save or the newer record can tell that a save is missing. When the device
 can't read a place where that could be, the start looks a few more times. Then it goes on, and tells the

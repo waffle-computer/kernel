@@ -94,14 +94,14 @@ const ROWS: Record<string, readonly Row[]> = {
     { state: PAST, unread: ["newest map"], way: AGAIN },
     { state: JOINED, damaged: ["given up"], unread: ["first"], way: AGAIN },
     { state: PAST, unread: ["first"], way: AGAIN },
-    { state: TOLD, unread: ["newest top"], way: AGAIN },
-    { state: TOLD, unread: ["newest map"], damaged: ["shared"], way: AGAIN },
   ],
   "the older way lacks nothing that the newest one has, and that can't be read": [
     { state: GAP, unread: ["newest top"], way: OLDER },
     { state: GAP, unread: ["newest map"], way: OLDER },
     { state: GAP, unread: ["newest top"], damaged: ["shared"], way: OLDER },
     { state: GAP, unread: ["first"], way: OLDER },
+    { state: TOLD, unread: ["newest top"], way: OLDER },
+    { state: TOLD, unread: ["newest map"], damaged: ["shared"], way: OLDER },
   ],
   "the older way lacks something that the newest one has, and that has no damage of its own": [
     { state: JOINED, damaged: ["given up"], way: NEWEST },
@@ -114,14 +114,14 @@ const ROWS: Record<string, readonly Row[]> = {
     { state: PAST, way: NEWEST },
     { state: PAST, damaged: ["shared"], way: NEWEST },
     { state: PAST, unread: ["new", "shared"], way: NEWEST },
-    { state: TOLD, way: NEWEST },
-    { state: TOLD, unread: ["new"], way: NEWEST },
   ],
   "the older way lacks nothing that the newest one has, and that has no damage of its own": [
     { state: GAP, way: NEWEST },
     { state: GAP, damaged: ["shared"], way: NEWEST },
     { state: GAP, unread: ["shared"], way: NEWEST },
     { state: GAP, unread: ["new"], way: OLDER },
+    { state: TOLD, way: NEWEST },
+    { state: TOLD, unread: ["new"], way: OLDER },
   ],
   "the older way lacks something, the newest one has damage of its own": [
     { state: JOINED, damaged: ["given up", "given up 2", "new"], way: NEWEST },

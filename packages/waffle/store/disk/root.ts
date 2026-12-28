@@ -154,7 +154,7 @@ export function findRoots(file: DiskFile): Roots {
     return {
       whole: whole.toSorted((a, b) => b[R.GENERATION]! - a[R.GENERATION]!),
       unread,
-      saved: savedByPart(places, whole[0]!),
+      saved: savedByPart(places),
     }
   // Before anything is said of a file that may have a record: a new volume would go over it.
   if (unread) throw unread
@@ -180,13 +180,9 @@ export function findRoots(file: DiskFile): Roots {
  * no such mixture of their two numbers is above the higher one. So a place with a part of a record still tells of commits that are
  * missing. After a start by the older tree, the first save goes over the only record that does.
  */
-function savedByPart(places: readonly Place[], whole: Int32Array): number {
-  const part = places.find(({ words, state }) => state === Slot.TORN && isAlike(words, whole))
-  return part?.words[R.LOG_SAVED] ?? 0
+function savedByPart(places: readonly Place[]): number {
+  return places.find(({ state }) => state === Slot.TORN)?.words[R.LOG_SAVED] ?? 0
 }
-/** Up to its generation a record is like any other of its volume and version. */
-const isAlike = (a: Int32Array, b: Int32Array): boolean =>
-  isSame(a.subarray(0, R.GENERATION), b.subarray(0, R.GENERATION))
 
 /**
  * Of a file without a root record: has it anything that was saved? Large first saves can have written to any segment. All of the

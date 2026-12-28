@@ -273,12 +273,12 @@ function create(file: DiskFile, space = new Space(file)): Found {
  * | lacks a commit or a node           | the same, and which one that is depends on | neither, it looks again                 |
  * |                                    | nodes that can't be read                   |                                         |
  *
- * "Lacks a commit": its log has a gap, and `loss` tells of it. Both ways can lead to the same gap. "Lacks a node": see
- * `hasWhatIsFree`. "Something that the other has" is one of these two, or the word of the gap itself, see `tellsAlone`. "Is damaged"
- * and "can't be read" are about what that way can't do without: the top of its tree, its map, its log, each node that the log changes,
- * and what the caller `needs`. For the last of these nobody waits when the newest tree lacks more nodes whatever comes back. Damage "of
- * its own" is in another node, and not in one that is damaged for the other way too. When both lack as many nodes, the newest one counts
- * after a gap, and else the older one.
+ * "Lacks a commit": its log has a gap, and `loss` tells of it. Both ways can lead to the same gap, also when only the newest record says
+ * that there is one: the first save may go over that, see `savedByPart`. "Lacks a node": see `hasWhatIsFree`. "Is damaged" and "can't be
+ * read" are about what that way can't do without: the top of its tree, its map, its log, each node that the log changes, and what the
+ * caller `needs`. For the last of these nobody waits when the newest tree lacks more nodes whatever comes back. Damage "of its own" is in
+ * another node, and not in one that is damaged for the other way too. When both lack as many nodes, the newest one counts after a gap, and
+ * else the older one.
  *
  * When a commit is missing, perhaps only the newest record or a later commit tells of that. If the device cannot read a place
  * that could be the one, nobody knows, and then `doubt` tells.
@@ -311,7 +311,7 @@ export function open(
   const now = attempt(() => go(newest!))
   if (isFound(before)) {
     const group = isFound(now) ? now.log.group : newest![R.LOG_GROUP]!
-    const hasMore = !hasFree || group > before.log.group || !tellsAlone(file, older)
+    const hasMore = !hasFree || group > before.log.group
     if (isFound(now)) return better(before, now, hasMore)
     if (now instanceof Unreadable && hasMore) waitForBetter(file, before, newest!, now)
     return before
@@ -342,15 +342,6 @@ function hasWhatIsFree(file: DiskFile, { index }: Found, newest: Int32Array): bo
     if (!isMissing(error)) throw error
   }
   return index.tree.isWhole((block) => used.has(block))
-}
-
-/**
- * Whether the older way finds its gap without the newest record too. The first save writes over that one. When it is cut off there, the
- * older record is all that is left, and the page has to hear of the loss from that.
- */
-function tellsAlone(file: DiskFile, older: Int32Array): boolean {
-  const alone = attempt(() => mount(file, older, older))
-  return isFound(alone) && alone.hasGap
 }
 
 /** Whether the newest of two trees lacks fewer nodes, and how sure that is, see `Excess`. */
