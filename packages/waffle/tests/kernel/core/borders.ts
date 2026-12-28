@@ -1376,7 +1376,10 @@ const cases: Readonly<Record<string, Case>> = {
     const meanwhile = {
       "nobody takes its name": (h: Hand) => makeOutside(h, "/open/other", LONG),
       "another file takes its name": (h: Hand) => makeOutside(h, own, LONG),
-      "its program ends": ({ world, task }: Hand) => void world.kernel.end(task.slot, 0),
+      "its program ends": ({ world, task }: Hand) => {
+        world.kernel.end(task.slot, 0)
+        f.equal("the thread released the file at exit", world.kernel.proc(task.slot, P.Cuts), 0)
+      },
     }
     for (const [what, act] of Object.entries(meanwhile)) {
       const h = new Hand(false)
