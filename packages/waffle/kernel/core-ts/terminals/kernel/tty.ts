@@ -179,23 +179,33 @@ export class Terminals implements FileType {
     const { kernel } = this
     const { words } = kernel
     const end = master === Master.PAGE ? MAX_TERMINALS : MAX_TERMINALS - Kept.Terminals
-    for (let terminal = first; terminal < end; terminal++) {
-      const row = rowOf(terminal)
-      if (words[row + T.State]) continue
-      const block = kernel.allocate(1, MODULE_TAG + terminal, master === Master.PAGE)
-      if (block === NONE) return -Errno.NOSPC
-      words.fill(0, row + 1, row + T.WORDS)
-      words.set(defaultTermios(), row + T.Termios)
-      words[row + T.Rows] = rows
-      words[row + T.Columns] = columns
-      words[row + Y.Block] = block
-      words[row + Y.Master] = master
-      words[row + Y.Owner] = owner
-      words[row + Y.Locked] = master === Master.PROGRAM ? 1 : 0
-      kernel.set(row + T.State, 1)
-      return terminal
+    let terminal = this.freeTerminal(first, end)
+    if (terminal === NONE) {
+      // The last holder may not have served a close yet. Keep it even if the new open fails.
+      this.serveAll()
+      kernel.savepoint()
+      terminal = this.freeTerminal(first, end)
+      if (terminal === NONE) return -Errno.NOSPC
     }
-    return -Errno.NOSPC
+    const row = rowOf(terminal)
+    const block = kernel.allocate(1, MODULE_TAG + terminal, master === Master.PAGE)
+    if (block === NONE) return -Errno.NOSPC
+    words.fill(0, row + 1, row + T.WORDS)
+    words.set(defaultTermios(), row + T.Termios)
+    words[row + T.Rows] = rows
+    words[row + T.Columns] = columns
+    words[row + Y.Block] = block
+    words[row + Y.Master] = master
+    words[row + Y.Owner] = owner
+    words[row + Y.Locked] = master === Master.PROGRAM ? 1 : 0
+    kernel.set(row + T.State, 1)
+    return terminal
+  }
+  private freeTerminal(first: number, end: number): number {
+    for (let terminal = first; terminal < end; terminal++) {
+      if (!this.kernel.words[rowOf(terminal) + T.State]) return terminal
+    }
+    return NONE
   }
   /**
    * One that the page holds. An unseen one shows output as it was written, and its input is over from the start.

@@ -183,9 +183,9 @@ export const fixedMutants: readonly FixedMutant[] = [
     // The note says that everything is lost. A commit that is cut off after that is still no gap.
     name: "emptied-volume-has-a-gap",
     file: VOLUME,
-    find: "  const highest = Math.max(",
+    find: "  const plan = recoveryOf({",
     replace: `  found.isCut ||= known !== undefined && found.here.group <= told.seen
-  const highest = Math.max(`,
+  const plan = recoveryOf({`,
     caughtBy: FixedCheck.GONE,
     foundIn: FixedSearch.LOST_BEGINNING,
   },

@@ -138,6 +138,9 @@ an idle page can clear an unreadable log entry.
 Even part of a log entry can prove that the previous save reached the disk. When a start skips that entry,
 the next writer records the previous save in both root records and flushes them before clearing the entry.
 If a root record was unreadable at startup, the writer checks it again before clearing the log.
+When startup skips an entry and cannot read some of the preceding save's contents, it warns the page
+that changes may be missing. The warning gives the time before that save. The files keep their names,
+and reading a block that remains unreadable returns `EIO`.
 
 When the device gives such a record only at the first save, and it is newer than the one that the start went
 by, that save writes nothing over it, and the runtime loses the workspace with `OWNER_LOST`, as when another
