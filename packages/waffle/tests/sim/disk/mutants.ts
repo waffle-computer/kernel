@@ -604,6 +604,7 @@ export const mutants: readonly DiskDefect[] = [
     replace: "  const doubtSince = latest\n",
     caughtBy: DiskCheck.OPENS,
     foundIn: "contents-that-never-came-and-a-record-cannot-be-read",
+    alsoIn: ["saved-contents-and-a-record-cannot-be-read"],
   },
   {
     // The record that the mount has read says that the last commit counts, and it goes back all the same.

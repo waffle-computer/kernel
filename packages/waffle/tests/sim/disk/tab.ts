@@ -78,6 +78,15 @@ export interface Turn {
   readonly probes: number
 }
 
+/** What all tabs have done. */
+interface SoFar {
+  /** Changes by any tab. */
+  readonly changes: number
+  /** So often a write by any tab has changed a root record in the file. */
+  readonly roots: number
+  readonly leftOut: LeftOut | undefined
+}
+
 /** What all tabs share. */
 export interface Session {
   readonly world: World
@@ -158,9 +167,8 @@ export class Tab {
   private giveLock = (): void => {}
   private isReturning = false
   private isGone = false
-  /** Changes by any tab when this one was hidden. */
-  private changesWhenHidden = 0
-  private rootsWhenHidden = 0
+  /** The session when this tab was hidden. */
+  private whenHidden: SoFar = { changes: 0, roots: 0, leftOut: undefined }
   /** The file has what this tab never saw, so it must not go on. */
   private isStale = false
   /** Mounts of copies in between are not the disk Worker at work. */
@@ -234,7 +242,7 @@ export class Tab {
   /** Every later one. `fileShows` is what a mount finds just before that. */
   async comeBack(turn: Turn, fileShows: string): Promise<void> {
     this.turn = turn
-    this.isStale = !this.past.knows(fileShows)
+    this.isStale = !this.past.knows(fileShows) && !this.isStillLeftOut(fileShows)
     this.requests = this.requests.concat(turn.ops.flat())
     this.idle = 0
     this.besides = 0
@@ -244,6 +252,14 @@ export class Tab {
     this.volume!.checkpointAt = turn.checkpointAt
     this.giveLock()
     await this.turnOver.promise
+  }
+
+  /** A commit that this tab leaves out stays in the file until the tab writes its record. And nobody else has written one since. */
+  private isStillLeftOut(fileShows: string): boolean {
+    const { roots, leftOut } = this.whenHidden
+    const commit = leftOut?.commit
+    if (!commit || this.session.roots !== roots) return false
+    return commit.past.pictureAt(commit.version) === fileShows
   }
 
   private async run(): Promise<void> {
@@ -261,12 +277,13 @@ export class Tab {
       const file = await program.openFile(device.storage)
       this.volume = program.mount({ pages, checkpointAt: turn.checkpointAt, file, clock })
       this.adopt(this.volume, before)
+      const { refused } = this
       device.mounted()
       world.note("mounted")
       if (this.volume.goesOnFreeing) world.sometimes(DiskWitness.FREED_SOME)
       this.writer = this.newWriter(this.volume)
       this.volume.onPage = () => this.goOn()
-      this.listen(this.volume, before)
+      this.listen(this.volume, before, refused)
       await this.volume.run({
         sleep: (_, limitMs) => this.sleep(limitMs),
         // With its file closed the disk Worker is not at work. It is somebody else's mount that gave a lock back.
@@ -317,7 +334,7 @@ export class Tab {
     if (session.rejected && isStillThere(before, log, session.rejected)) return
     session.rejected = { ...log, past: session.past }
   }
-  /** What the device has not given, however often it was asked. */
+  /** What the device has not given so far, however often it was asked. It forgets that once the volume is there. */
   private get refused(): ReadonlySet<number> {
     return new Set(this.device.unread.keys())
   }
@@ -411,8 +428,8 @@ export class Tab {
 
   /** The file is closed, and the lock comes with the next turn. */
   private hide(): Promise<void> {
-    this.changesWhenHidden = this.session.changes
-    this.rootsWhenHidden = this.session.roots
+    const { changes, roots, leftOut } = this.session
+    this.whenHidden = { changes, roots, leftOut }
     const { promise, resolve } = Promise.withResolvers<void>()
     this.giveLock = resolve
     this.session.world.note("hidden")
@@ -475,11 +492,11 @@ export class Tab {
     })
   }
 
-  /** `before`: what was there when the mount began. */
-  private listen(volume: Volume, before: Medium): void {
+  /** `before`: what was there when the mount began. `refused`: blocks of that which the device has not given to it. */
+  private listen(volume: Volume, before: Medium, refused: ReadonlySet<number>): void {
     volume.onDoubt = () => this.hearsOfDoubt(volume)
     if (volume.lostSince === undefined) return
-    this.hearsOfLoss(volume, timesToTell(this.program, before, this.found, this.refused))
+    this.hearsOfLoss(volume, timesToTell(this.program, before, this.found, refused))
   }
   /** The page hears that saved changes are missing, or may be. `times`: until when all changes are there for certain. */
   private hearsOfLoss({ lostSince }: Volume, times: readonly Span[]): void {
@@ -564,7 +581,7 @@ export class Tab {
     if (volume.isGivenUp) {
       // Another tab's record looks the same whether that tab has saved something or not.
       const wasThere =
-        session.changes !== this.changesWhenHidden || session.roots !== this.rootsWhenHidden
+        session.changes !== this.whenHidden.changes || session.roots !== this.whenHidden.roots
       // The device gave it too late for this mount to go by it. Only a new one can look at what it leads to.
       const isBehind = device.newestLate > volume.record
       // Nobody goes on after a root record of its own that is there only in part. An old piece says nothing.
@@ -592,7 +609,7 @@ export class Tab {
     if (past.latest > past.confirmed) session.changes += 1
     past.confirmLike(session.past)
     session.past = past
-    session.leftOut = leftOutOf(past, session.leftOut)
+    session.leftOut = leftOutOf(past, this.whenHidden.leftOut ?? session.leftOut)
   }
 
   // ---- The program's turn ----

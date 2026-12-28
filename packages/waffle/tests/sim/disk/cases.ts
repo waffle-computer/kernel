@@ -1026,6 +1026,32 @@ export const cases = {
     turn([sync, mkdir, sync]),
   ),
   /**
+   * The device gives that record only when the mount has already gone by the other one. The tab is hidden before it writes anything. When
+   * it comes back, the file still shows the commit that this tab has left out, and its first save ends it.
+   */
+  "newest-record-given-late-to-a-tab-that-is-hidden": scenario(
+    FIREFOX,
+    ...onlyOneConfirms,
+    turn([], { ...cannotRead(Aim.NEWEST_RECORD), ...HIDDEN }),
+    turn([third, sync]),
+  ),
+  /** The same, and another tab opens the volume meanwhile. It can read all, and writes nothing. */
+  "newest-record-given-late-and-a-visitor-writes-nothing": scenario(
+    FIREFOX,
+    ...onlyOneConfirms,
+    turn([], { ...cannotRead(Aim.NEWEST_RECORD), ...HIDDEN }),
+    turn([sync], { ...SECOND, ...WRITES_NOTHING }),
+    turn([third, sync]),
+  ),
+  /** The visitor saves something. The first tab must not go on. */
+  "newest-record-given-late-and-a-visitor-saves": scenario(
+    FIREFOX,
+    ...onlyOneConfirms,
+    turn([], { ...cannotRead(Aim.NEWEST_RECORD), ...HIDDEN }),
+    turn([other, sync], SECOND),
+    turn([third, sync]),
+  ),
+  /**
    * The tab has written its own record over the one that it can't read, but no flush has covered that. The power goes in the next tab, so
    * the record from before is back. The page hears the same time again.
    */
@@ -1400,7 +1426,18 @@ export const cases = {
     }),
     turn([sync, mkdir, sync]),
   ),
-  /** The same when the tab ends before its first save. Once the block can be read again, the older contents are there. */
+  /** The device refuses both, and all is there. The mount can't know that, so it tells the time from before that commit too. */
+  "saved-contents-and-a-record-cannot-be-read": scenario(
+    FIREFOX,
+    turn([write, sync, other, sync]),
+    turn([sync, third, sync], {
+      faults: [faultAt(at(IoCall.READ, Aim.CONTENTS)), faultAt(at(IoCall.READ, Aim.NEWEST_RECORD))],
+    }),
+  ),
+  /**
+   * The last contents of a commit never came, and the device refuses them. The tab ends before its first save. Once the block can be read
+   * again, the older contents are there.
+   */
   "contents-that-never-came-cannot-be-read-by-a-tab-that-writes-nothing": scenario(
     FIREFOX,
     onlyLastLogArrives,
