@@ -1,11 +1,12 @@
 /** Calls that ask about descriptors and change them, and `umask`. */
 import { FdFlag, Open } from "../../../kernel/abi/wire.ts"
-import { Durable, DupFlag, FD_PREOPEN, Head, LockKind, P, PROC_BASE } from "../core.ts"
+import { Durable, DupFlag, FD_PREOPEN, Head, P, PROC_BASE } from "../core.ts"
 import { forgetName } from "../world.ts"
 import {
   allSaved,
   as,
   type Cases,
+  joined,
   childOf,
   close,
   CREATE,
@@ -16,7 +17,7 @@ import {
   READ_WRITE,
   thread,
   unlink,
-  lockAll,
+  somebodyLocks,
 } from "./case.ts"
 import type { Answer, Program } from "./program.ts"
 
@@ -157,12 +158,6 @@ function awaited(p: Program): void {
 }
 const copy = (p: Program, fd: number, from: number, flags = 0): Answer =>
   p.call("fd_dup", fd, from, flags)
-/** Another process has a lock on another file. Whoever lets go of a file has to ask whether it was locked. */
-function somebodyLocks(p: Program): void {
-  const child = childOf(p)
-  as(p, child, () => open(p, "/open/b"))
-  lockAll(p, child, 0, LockKind.FLOCK)
-}
 const ENDS: Cases = {
   // One is the last end of a pipe, which has to tell the other end.
   "let go of the two files of a call": {
@@ -330,13 +325,13 @@ const HOST: Cases = {
   },
 }
 
-export const DESCRIPTOR_CASES: Cases = {
-  ...AT_EXEC,
-  ...FLAGS,
-  ...RENUMBER,
-  ...ENDS,
-  ...COPIES,
-  ...UMASK,
-  ...ADVICE,
-  ...HOST,
-}
+export const DESCRIPTOR_CASES: Cases = joined(
+  AT_EXEC,
+  FLAGS,
+  RENUMBER,
+  ENDS,
+  COPIES,
+  UMASK,
+  ADVICE,
+  HOST,
+)
