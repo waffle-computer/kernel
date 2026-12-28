@@ -1,10 +1,13 @@
 /** Which connections a Worker and the page still have after a program has opened many. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { append, close, completions, open } from "../../../kernel/graphics/calls.ts"
 import { EBADF, ENOTSUP, EPIPE } from "../../../kernel/abi/wire.ts"
 import { OTHER, WORKER } from "../world.ts"
 import { appWith, CONNECTION_BYTES, NO_CARD, setup } from "./page-half.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 const OUT = 4
 const AT = 64

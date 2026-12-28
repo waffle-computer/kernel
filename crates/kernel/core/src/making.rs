@@ -253,7 +253,7 @@ fn find(
 ) -> Packed<Result<Node, Refusal>> {
     let start = Node::ROOT;
     let goal = walk_by(Finding, quiet, area, looks, Who::ROOT, start, bytes, follow);
-    Packed::new(goal.map(Goal::node))
+    Packed::new(goal.map(Goal::named))
 }
 /// The list is being made.
 #[derive(Clone, Copy)]

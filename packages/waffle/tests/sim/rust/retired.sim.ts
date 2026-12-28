@@ -36,7 +36,7 @@ test(
     const parent = page.fork(page.host())
     setWorkerOf(memory, parent, PAGES_WORKER)
     const answers = new Retiring(WORKER, alone).afterExit(parent)
-    const { kernel, files } = tablesForPage(memory)
+    const { kernel, files } = tablesForPage({ memories: [memory], wasm: undefined })
     expect(brokenRules(kernel, files)).toEqual([])
     expect(answers).toEqual([-Errno.SRCH, -Errno.SRCH])
   },

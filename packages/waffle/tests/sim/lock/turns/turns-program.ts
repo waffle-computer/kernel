@@ -11,7 +11,7 @@ import {
   SharedLock,
   WORD_BYTES,
 } from "../../../kernel/core.ts"
-import { PairInRust } from "../../rust/core.ts"
+import { onlyWaits, PairInRust } from "../../rust/core.ts"
 import type { Context, Subject, WasmContext } from "../../threads.ts"
 import { COUNT, FIRST, isBehindTables, namePair, PairWatch, SECOND, seenBy } from "../pair.ts"
 import { AT, formatTables, nameOf, storeWords, TABLES_BYTES } from "../tables.ts"
@@ -88,6 +88,7 @@ function oneInRust(context: Context<TurnsPlan>, wasm: WasmContext): () => void {
   const { me, memories } = context
   const kernel = new Kernel(memories[0]!, AT, me)
   listened(kernel.mutex, context)
+  onlyWaits(kernel)
   const pair = new PairInRust(kernel, wasm, FIRST * WORD_BYTES, seenBy(me) * WORD_BYTES)
   return () => pair.change()
 }
