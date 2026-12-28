@@ -1,5 +1,5 @@
 /** What the folder's calls see of the program that makes them, and how they answer. */
-import { FILESTAT_BYTES, FILESTAT_EXT_BYTES, writeStat } from "../../../abi/results.ts"
+import { writeStat } from "../../../abi/results.ts"
 import type { Stat } from "../../../abi/calls.ts"
 import { EFAULT, type Guest, writeByteString } from "../../../abi/wire.ts"
 import { GoesOn } from "../../../core/shared-numbers.ts"
@@ -27,11 +27,12 @@ export function tellWord({ guest }: Called, out: number, value: number): number 
   guest.view.setUint32(out >>> 0, value, true)
   return 0
 }
-/** With all that Waffle's libc asks for, or only what Preview 1 has. */
-export function tellStat({ guest }: Called, out: number, stat: Stat, isWhole: boolean): number {
-  if (!guest.holds(out >>> 0, isWhole ? FILESTAT_EXT_BYTES : FILESTAT_BYTES)) return EFAULT
-  return writeStat(guest.view, out >>> 0, stat, isWhole)
-}
+/**
+ * With all that Waffle's libc asks for, or only what Preview 1 has.
+ * The bridge has looked at the address before the host hears of the call.
+ */
+export const tellStat = ({ guest }: Called, out: number, stat: Stat, isWhole: boolean): number =>
+  writeStat(guest.view, out >>> 0, stat, isWhole)
 /** As much of a text as there is room for, and how much that is. */
 export function tellText(
   program: Called,
