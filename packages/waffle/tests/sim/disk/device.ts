@@ -1,4 +1,5 @@
 import { type Directory, type DiskFile, type SiteStorage } from "../../../store/disk/disk-file.ts"
+import { ROOT_BLOCKS } from "../../../store/disk/space.ts"
 import {
   type Aim,
   AimCounts,
@@ -266,6 +267,8 @@ export class Device {
   missedContents = 0
   /** Of each block that the last read did not bring: so many looks at just this block have failed in a row. */
   readonly unread = new Map<number, number>()
+  /** It has refused a root record to this mount. */
+  hasMissedRoot = false
   /** So often has an open file ended. */
   endings = 0
   /** The tab was hidden and has the file again. */
@@ -320,6 +323,7 @@ export class Device {
     this.missing = pointsOf(plan)
     this.hasReturned = true
     this.isMounting = true
+    this.hasMissedRoot = false
     this.steps = 0
     this.roots = 0
     this.aimed = new AimCounts()
@@ -461,6 +465,7 @@ export class Device {
     this.medium.read(there, at)
     if (areContents(there)) this.missedContents += 1
     const blocks = blocksIn(at, length)
+    this.hasMissedRoot ||= this.isMounting && blocks.some((block) => block < ROOT_BLOCKS)
     const looks = blocks.length === 1 ? 1 : 0
     for (const block of blocks) this.unread.set(block, (this.unread.get(block) ?? 0) + looks)
   }
