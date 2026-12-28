@@ -343,7 +343,14 @@ export class Device {
   mounted(): void {
     this.isMounting = false
     this.unread.clear()
+    const { hitAt, counts } = this
     this.countAnew()
+    // A block that the device does not give can stay so for longer than the mount takes.
+    for (const [fault, moment] of hitAt) {
+      if (fault.block === null) continue
+      const nth = moment.nth - (counts.get(moment.call) ?? 0)
+      this.hitAt.set(fault, { ...moment, nth })
+    }
   }
   private countAnew(): void {
     this.counts = new Map()

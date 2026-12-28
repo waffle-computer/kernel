@@ -244,7 +244,7 @@ const onlyOneConfirms: readonly Turn[] = [
   }),
 ]
 /** Where that record is then. The device doesn't give it to the next mount, nor later when that one asks again. */
-const CONFIRMING_PLACE = 1
+const CONFIRMING_PLACE = 0
 const confirmingStaysUnread: Partial<Turn> = {
   faults: [givesNoMore(at(IoCall.READ, Aim.NEWEST_RECORD), CONFIRMING_PLACE)],
 }
