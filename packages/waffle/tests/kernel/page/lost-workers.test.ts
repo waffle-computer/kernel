@@ -78,7 +78,7 @@ const lost = (number: number): string =>
   `Error: Worker ${number} has ended by itself, and its programs with it`
 /** What a call to the first Worker comes to. */
 const answered = (): Promise<string> =>
-  system.call("describe", []).then(
+  system.call("compileAhead", ["/bin/tool"]).then(
     () => "an answer",
     (error: Error) => error.message,
   )

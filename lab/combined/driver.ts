@@ -1,1 +1,1 @@
-export * from "../../packages/waffle/kernel/worker/driver.ts"
+export * from "../../packages/waffle/tests/kernel/worker/driver.ts"
