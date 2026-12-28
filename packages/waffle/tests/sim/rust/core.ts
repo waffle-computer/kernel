@@ -7,7 +7,7 @@ import type { PageCore } from "../../../kernel/core/page.ts"
 import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
 import { addressesOf, type Tables } from "../../../kernel/core/tables.ts"
 import { TerminalsInRust } from "../../../kernel/core/terminals-in-rust.ts"
-import { Errno, type Kernel } from "../../kernel/core.ts"
+import { Errno, type Files, type Kernel, PAGE_OWNER } from "../../kernel/core.ts"
 import { AREAS } from "../../kernel/core/builds.ts"
 import type { WasmAlone, WasmContext } from "../threads.ts"
 
@@ -39,7 +39,7 @@ const NO_FAULT = { planted: 0 } as const
  *   at a pipe too, and hears that it is none. `program.ts` looks at what they answer.
  */
 const MAY_ANSWER_SO: ReadonlySet<string> = new Set(["take_over", "take_pages", "rest"])
-function leave(name: string): never {
+export function leave(name: string): never {
   throw new Error(`the core in Rust left ${name} to TypeScript`)
 }
 type Call = (...given: unknown[]) => unknown
@@ -90,24 +90,62 @@ function modulesWith(kernel: WebAssembly.Module, wasm: Pick<WasmContext, "memory
   return { kernel, bridge, sharedBridge: bridge, ...tablesIn(wasm) }
 }
 function newCore(kernel: Kernel, wasm: WasmContext): RustCore {
+  onlyWaits(kernel)
   const { module, sim } = wasm.codes.core!
   const imports = { sim, at: told(wasm, kernel) }
   return new OnlyRust(modulesWith(module, wasm), kernel, imports, () => kernel.heed())
+}
+/**
+ * SharedLock in core-ts has four ways to take the lock.
+ * - `take` covers updates, `condemn`, `auditNow` and cleanup. Only `awaitLock` may take it, including repair of a broken call.
+ * - `tryTake` serves `tryUpdate`. Even a read under the lock belongs in Rust.
+ * - `whenTaken` takes the lock itself. A page that gave up during `revive` or `endDiskWaits` may skip the change.
+ * - `takeOver` inherits a dead Worker's lock. Rust does that in `recoverWith`.
+ *
+ * `whenFree` only retries. `takeFrom` drains wakes through Rust. `loseDisk` repairs and frees the disk Worker's lock
+ * without acquiring it. The page's store has another view of the lock, guarded by `onlyReads` below. The fast calls in
+ * `combined/core/fast.ts` use compareExchange directly, but need a store that Rust workers never get. `fastCallsOf` refuses
+ * them to a page, which has one.
+ */
+export function onlyWaits(kernel: Kernel): void {
+  const { mutex } = kernel
+  const awaitLock = kernel.awaitLock.bind(kernel)
+  const take = mutex.take.bind(mutex)
+  let waits = false
+  kernel.awaitLock = () => {
+    waits = true
+    try {
+      awaitLock()
+    } finally {
+      waits = false
+    }
+  }
+  mutex.take = () => (waits ? take() : leave("a lock outside awaitLock"))
+  mutex.tryTake = () => leave("a nonblocking lock")
+  mutex.takeOver = () => leave("a lock takeover")
+  const refusing = async (_change: unknown, _limitMs?: number, isPointless?: () => boolean) =>
+    kernel.worker === PAGE_OWNER && isPointless?.() ? undefined : leave("a lock through whenTaken")
+  mutex.whenTaken = refusing as typeof mutex.whenTaken
+}
+/** The page still hands a store to those who end its Workers. It may not acquire the lock through that store. */
+export function onlyReads({ lock }: Files): void {
+  lock.take = lock.tryTake = lock.takeOver = lock.whenTaken = () => leave("a change of a file")
 }
 /** For whoever has the tables alone. Nobody is told to stop then. */
 export function coreAlone(around: Around, { memory, modules }: WasmAlone): RustCore {
   const at = told({ memory, numbers: NO_FAULT }, around)
   return new OnlyRust(modulesWith(modules.core!, { memory }), around, { at }, () => {})
 }
-/** As a Worker for programs has it. */
+/** As a Worker for programs has it. A call that Rust leaves to TypeScript fails the run. */
 export function useRust(kernel: Kernel, wasm: WasmContext): void {
   kernel.core = newCore(kernel, wasm)
 }
 /** As `PageCore` offers it. No suite calls it with the lock held. */
 export function useRustInPage(kernel: Kernel, wasm: WasmContext): void {
   const core = newCore(kernel, wasm)
+  // The page looks after terminal notes as soon as it gives the lock back, even in `awaitLock`.
+  kernel.mutex.onDropped = () => core.lookAfter()
   kernel.pageCore = {
-    afterDrop: () => core.lookAfter(),
     get ready() {
       return kernel.mutex.held() ? leave("a call of the page, which has the lock,") : core
     },
@@ -139,13 +177,20 @@ export const terminalsOfPage = (kernel: Kernel): TerminalsInRust =>
     },
   })
 
+/** What nobody names or has open is freed in steps, as when the page closes a volume. It gives up after waiting for so long. */
+export async function freeDeleted(kernel: Kernel, limitMs: number): Promise<void> {
+  while (await kernel.whenFree(() => kernel.core!.reapStep(), limitMs)) {}
+}
+
 /** What another module needs to call this core. */
 export function offeredBy({ core }: Kernel): WebAssembly.Exports {
   if (!(core instanceof OnlyRust)) throw new Error("this needs the core in Rust")
   return core.ownExports
 }
 
+/** What only tests call, in `crates/kernel/checks`. */
 interface Checks {
+  copy_words(worker: number, from: number, into: number, words: number): number
   change_pair(worker: number, pair: number, seen: number): number
   change_pair_and_close(
     worker: number,
@@ -157,6 +202,45 @@ interface Checks {
   break_pair(worker: number, pair: number, seen: number): number
   refuse_pair(worker: number, pair: number): number
 }
+function checksOf(kernel: Kernel, wasm: WasmContext): Checks {
+  const { module, sim } = wasm.codes.checks!
+  const host = {
+    woken: (slot: number) => kernel.onWake?.(slot),
+    notes: () => lookAfter(kernel),
+    closed: () => leave("a file in a folder of the computer"),
+  }
+  return new WebAssembly.Instance(module, {
+    kernel: { memory: wasm.memory },
+    at: told(wasm, kernel),
+    host: { now: Date.now, moment: Date.now, ring() {}, spend() {}, ...host },
+    sim,
+  }).exports as unknown as Checks
+}
+/** Somebody has left a note about a terminal for whoever has the lock next. */
+function lookAfter({ core }: Kernel): void {
+  if (core instanceof OnlyRust) core.lookAfter()
+}
+/** Makes a call again until it has got the lock. In the page this throws when somebody has it. */
+export function onceFree(kernel: Kernel, make: () => number): number {
+  for (;;) {
+    const answer = make()
+    if (answer !== Answer.BUSY) return answer
+    kernel.awaitLock()
+  }
+}
+/** So many words of the tables from `at` on, as they are in one moment. */
+export type Look = (at: number, words: number) => Int32Array
+/** Nobody can change them meanwhile, because this takes the lock. */
+export function lookInRust(kernel: Kernel, wasm: WasmContext): Look {
+  const checks = checksOf(kernel, wasm)
+  return (at, words) => {
+    const into = kernel.core!.stage.byteOffset
+    const from = at * WORD_BYTES
+    const answer = onceFree(kernel, () => checks.copy_words(kernel.worker, from, into, words))
+    if (answer !== Answer.DONE) throw new Error(`a look at the tables answers ${answer}`)
+    return kernel.words.slice(into / WORD_BYTES, into / WORD_BYTES + words)
+  }
+}
 /** Changes two words together, with the lock and the undo log of the core. */
 export class PairInRust {
   private readonly checks: Checks
@@ -167,18 +251,7 @@ export class PairInRust {
     private readonly pair: number,
     private readonly seen: number,
   ) {
-    const { module, sim } = wasm.codes.checks!
-    const host = {
-      woken: (slot: number) => kernel.onWake?.(slot),
-      notes: () => kernel.mutex.onDropped?.(),
-      closed: () => leave("a file in a folder of the computer"),
-    }
-    this.checks = new WebAssembly.Instance(module, {
-      kernel: { memory: wasm.memory },
-      at: told(wasm, kernel),
-      host: { now: Date.now, moment: Date.now, ring() {}, spend() {}, ...host },
-      sim,
-    }).exports as unknown as Checks
+    this.checks = checksOf(kernel, wasm)
   }
   /** Whatever breaks it off leaves the lock and half a change behind, as in any call. The caller tidies up. */
   change(): void {
@@ -212,11 +285,7 @@ export class PairInRust {
     this.call(-Errno.INVAL, () => checks.refuse_pair(kernel.worker, pair))
   }
   private call(expected: number, make: () => number): void {
-    for (;;) {
-      const answer = make()
-      if (answer === expected) return
-      if (answer !== Answer.BUSY) throw new Error(`the change in Rust answers ${answer}`)
-      this.kernel.awaitLock()
-    }
+    const answer = onceFree(this.kernel, make)
+    if (answer !== expected) throw new Error(`the change in Rust answers ${answer}`)
   }
 }

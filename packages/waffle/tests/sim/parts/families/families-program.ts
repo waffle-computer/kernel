@@ -1,7 +1,6 @@
 import { Undertaker } from "../../../../kernel/page/burial.ts"
 import { P } from "../../../kernel/core.ts"
 import { Seen } from "../../lock/watch.ts"
-import { useRust, useRustInPage } from "../../rust/core.ts"
 import type { Context, Subject } from "../../threads.ts"
 import { Called, CallWatch } from "../calls.ts"
 import { nameOf } from "../names.ts"
@@ -13,20 +12,13 @@ import { furnish } from "./scene.ts"
 
 /** The Worker can finish before the access at which it would have died. */
 const LONG_MS = 1000
-async function page({
-  beMainThread,
-  memories,
-  gone,
-  isGone,
-  note,
-  wasm,
-}: Context<Family>): Promise<void> {
+async function page(context: Context<Family>): Promise<void> {
+  const { beMainThread, gone, isGone, note } = context
   beMainThread()
   const proof = gone(CHILD)
   await Promise.race([proof, new Promise((resolve) => void setTimeout(resolve, LONG_MS))])
   if (!isGone(CHILD)) return
-  const { kernel, files } = tablesForPage(memories[0]!)
-  if (wasm) useRustInPage(kernel, wasm)
+  const { kernel, files } = tablesForPage(context)
   await new Undertaker(kernel, files).find({ number: CHILD, gone: proof })
   note(N.BURIED)
 }
@@ -53,11 +45,9 @@ export const subject: Subject<Family> = {
   sizes: [TABLES_BYTES, (CHILD + MOST + 1) * Int32Array.BYTES_PER_ELEMENT],
   setUp: ([memory, pids], plan, alone) => furnish(memory!, new Int32Array(pids!), plan, alone),
   act(context) {
-    const { me, plan, memories, wasm } = context
+    const { me, plan } = context
     if (me === pageOf(plan)) return page(context)
-    const tables = tablesFor(memories[0]!, me)
-    if (wasm) useRust(tables.kernel, wasm)
-    const program = new Program(context, tables)
+    const program = new Program(context, tablesFor(context))
     if (me === INIT) return program.first()
     return me === PARENT ? program.parent() : program.child()
   },

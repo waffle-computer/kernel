@@ -10,7 +10,7 @@ import {
   Ready,
 } from "../../../kernel/core.ts"
 import { Seen } from "../../lock/watch.ts"
-import { pipesOfPage, useRust, useRustInPage } from "../../rust/core.ts"
+import { pipesOfPage } from "../../rust/core.ts"
 import type { Context, Rules, Subject } from "../../threads.ts"
 import { Called, CallWatch } from "../calls.ts"
 import { nameOf } from "../names.ts"
@@ -19,7 +19,6 @@ import { setWorkerOf } from "../scene.ts"
 import {
   formatTables,
   TABLES_BYTES,
-  type Tables,
   tablesFor,
   tablesForPage,
   targetOf,
@@ -66,34 +65,29 @@ function read(calls: EpollCalls, hasBytes: boolean): number {
   const count = calls.read(FROM, new Uint8Array(MOST))
   return count === (hasBytes ? 1 : -Errno.AGAIN) ? 0 : count
 }
-function callsOf({ wasm }: Context<EpollPlan>, { kernel }: Tables, slot: number): EpollCalls {
-  if (wasm) useRust(kernel, wasm)
-  return epollCallsFor(kernel, slot, wasm !== undefined)
-}
-function change(context: Context<EpollPlan>, tables: Tables): void {
+function change(context: Context<EpollPlan>, kernel: Kernel): void {
   const { plan, note, atRisk } = context
   const { reads, hasBytes, how, which, now } = plan
-  const calls = callsOf(context, tables, PROGRAM_SLOT)
-  tables.kernel.mutex.chaos = atRisk
+  const calls = epollCallsFor(kernel, PROGRAM_SLOT)
+  kernel.mutex.chaos = atRisk
   if (reads) return note(N.CHANGED, read(calls, hasBytes))
   const number = newNumber(which)
   const upper = upperHalfOf(number)
   note(N.CHANGED, calls.control(EPOLL, how, fdOf(which), EVENTS[now], number, upper))
 }
-function hear(context: Context<EpollPlan>, tables: Tables): void {
+function hear(context: Context<EpollPlan>, kernel: Kernel): void {
   const { plan, note } = context
-  const calls = callsOf(context, tables, PARENT_SLOT)
+  const calls = epollCallsFor(kernel, PARENT_SLOT)
   const tell = (number: number, upper: number, events: number) =>
     note(N.TOLD, number, events, upper)
   note(N.HEARD, calls.wait(EPOLL, plan.most, tell))
 }
 async function endAndWrite(context: Context<EpollPlan>): Promise<void> {
-  const { plan, memories, note, terminate, gone, beMainThread, wasm } = context
+  const { plan, note, terminate, gone, beMainThread, wasm } = context
   const rest = () => new Promise((resolve) => void setTimeout(resolve, LONG_MS))
   beMainThread()
-  const { kernel, files } = tablesForPage(memories[0]!)
-  new Epolls(kernel)
-  if (wasm) useRustInPage(kernel, wasm)
+  const { kernel, files } = tablesForPage(context)
+  if (!wasm) new Epolls(kernel)
   await rest()
   const { ends } = plan
   if (ends !== undefined) {
@@ -169,9 +163,9 @@ export const subject: Subject<EpollPlan> = {
     setWorkerOf(memory!, scene.fork(parent), PROGRAM)
   },
   act(context) {
-    const { me, memories } = context
-    if (me === PROGRAM) return change(context, tablesFor(memories[0]!, me))
-    if (me === PARENT) return hear(context, tablesFor(memories[0]!, me))
+    const { me } = context
+    if (me === PROGRAM) return change(context, tablesFor(context).kernel)
+    if (me === PARENT) return hear(context, tablesFor(context).kernel)
     return endAndWrite(context)
   },
   watch: (watching) => new EpollWatch(watching),
