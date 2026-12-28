@@ -39,6 +39,34 @@ const MORE_MS = 50
 
 export const lifeCases: readonly PageCase[] = [
   {
+    name: "a refused launcher starts no Workers and leaves the workspace free",
+    right: ["option launcher is not built yet", 0, "free", true, "again\n", {}],
+    async got(place) {
+      await place.runtime.dispose()
+      const name = "life-refused"
+      let starts = 0
+      const make = (path: string) => (): Worker => {
+        starts++
+        return new Worker(path, { type: "module" })
+      }
+      const launcher = (): never => {
+        throw new Error("unused")
+      }
+      const workers = { program: make("/worker.js"), disk: make("/disk-worker.js") }
+      const options = inVolume(name, { programs: { launcher }, workers })
+      const reason = await codeOf(withRuntime(options, async () => {}))
+      const state = runtimeAvailability().state
+      const free = await isVolumeFree(name)
+      let said = ""
+      const left = await leftBy(() =>
+        withRuntime(inVolume(name), async (runtime) => {
+          said = await sh(runtime, "echo again")
+        }),
+      )
+      return [reason, starts, state, free, said, left]
+    },
+  },
+  {
     name: "a start in memory tells its stages, and its end leaves nothing",
     right: ["opening ready", "hi\n", {}],
     async got(place) {

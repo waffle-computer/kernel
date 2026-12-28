@@ -98,7 +98,7 @@ async function page(disk: Played, then: Then = {}): Promise<Ending> {
   const words: StoreWords = { w, at }
   const own = await startMounted({}, quiet)
   const eyes = new Eyes()
-  const parking = new Parking(eyes, Park.Auto)
+  const parking = new Parking(eyes, Park.Auto, "volume")
   parking.opened({ files: words })
   const close = async (limitMs: number): Promise<boolean> => {
     parking.end(false)

@@ -1,11 +1,13 @@
 /** What a page does with its volume while nobody looks at it. A person's eyes and the disk Worker are played here. */
 import { afterAll, afterEach, expect, test } from "bun:test"
+import { FakeLocks } from "../../../../../../../tools/waffle-sim/origin/locks.ts"
 import type { Life, Machine } from "../../../../../kernel/page/api/page.ts"
 import { type PageView, Sight } from "../../../../../kernel/page/api/life/parking.ts"
 import { Fate, hearOfVolume } from "../../../../../kernel/page/api/life/volume-news.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { fileState, isHidden, setFileState } from "../../../../../store/disk/disk-hold.ts"
+import type { Locks } from "../../../../../store/disk/web-locks.ts"
 import { OwnerLossReason } from "../../../../../vfs/runtime-error.ts"
 import { DiskHold, FileState, Head } from "../../../core.ts"
 import { quiet, until } from "../tabs/played-site.ts"
@@ -29,6 +31,7 @@ class Eyes implements PageView {
     private readonly isPhone = false,
     readonly lastSaveMs?: number,
     readonly lockMs?: number,
+    readonly locks?: Locks,
   ) {}
   get listening(): number {
     return this.listeners.size
@@ -173,6 +176,38 @@ test("a page tells its disk Worker when the browser stops it and lets it go on, 
   expect(told()).toEqual([0, DiskHold.LET_GO])
   eyes.see(Sight.Restored)
   expect(told()).toEqual([0, DiskHold.KEEP])
+})
+test("a page that is stopped with its volume says so until it goes on, and no other page does", async () => {
+  const locks = new FakeLocks()
+  const eyes = new Eyes(true, false, 0, 0, locks.manager("page"))
+  const { w } = await running(eyes, saved("never"))
+  const said: number[] = []
+  const see = (...sights: readonly Sight[]): void => {
+    for (const sight of sights) eyes.see(sight)
+    said.push(locks.heldNames().length)
+  }
+  // In the background it keeps its volume, and nobody may end it for that.
+  see(Sight.Hidden, Sight.Stopped)
+  see(Sight.Resumed, Sight.Visible)
+  see(Sight.Left)
+  see(Sight.Stopped)
+  eyes.see(Sight.Resumed)
+  await quiet()
+  see(Sight.Restored)
+  setFileState(w, FileState.CLOSED)
+  see(Sight.Left, Sight.Stopped)
+  expect(said).toEqual([0, 0, 0, 1, 0, 0])
+})
+test("a runtime that ends while its page is stopped no longer says that it was", async () => {
+  const locks = new FakeLocks()
+  const eyes = new Eyes(true, false, 0, 0, locks.manager("page"))
+  const { runtime } = await running(eyes, saved("never"))
+  eyes.see(Sight.Left)
+  eyes.see(Sight.Stopped)
+  expect(locks.entries("page")).toBe(1)
+  await runtime.dispose()
+  await quiet()
+  expect(locks.entries("page")).toBe(0)
 })
 test("the disk Worker of a page whose runtime ends hears of both too", async () => {
   const eyes = new Eyes()

@@ -33,7 +33,8 @@ export function begin(
 ) {
   const download = mock(given)
   const machine = machineOf()
-  const { page, api } = live({ programs }, readLife({ filesystem }), {
+  const options = { programs, filesystem }
+  const { page, api } = live(options, readLife(options), {
     start: async () => machine,
     view: undefined,
     onError: () => {},
