@@ -1,13 +1,14 @@
 /** TypeScript checks O_NONBLOCK again after a wake that did not come from the file. */
 import { Clock, FdFlag } from "../../../kernel/abi/wire.ts"
 import { PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
-import { Disposition, Errno, Signal } from "../core.ts"
+import { Disposition, Errno, P, Signal } from "../core.ts"
 import { WORKER } from "../world.ts"
 import { eventsOf } from "./eventful.ts"
 import { setOf } from "./eventful-program.ts"
 import { type Cases, type Findings, isInRust, onWaits } from "./findings.ts"
 import { BUFFER } from "./program.ts"
 import { childOf } from "./relatives.ts"
+import { onWaits as parks, Talker, two } from "./talker.ts"
 import { Kind, newEnds, newHand } from "./two-ends.ts"
 import { WatchProgram } from "./watching-program.ts"
 
@@ -79,5 +80,38 @@ export const waitCases: Cases = {
     f.equal("waits", waits(), 2)
     f.equal("the new value", reader.take(fd), 1n)
     f.isWhole(h)
+  },
+  "a stop ends a wait, so the call sees a late O_NONBLOCK when it goes on"(f) {
+    const [h, reader, other] = two(f)
+    const { kernel, by } = h.world
+    const [one] = reader.pair()
+    const list = () => kernel.proc(h.task.slot, P.WaitList)
+    const waits = parks(reader, () => {
+      f.isTrue("the call notes its list", list() !== 0)
+      f.equal("set the flag", by.setFlags(other.program.by!, one, FdFlag.NONBLOCK), 0)
+      kernel.kill(h.task.pid, Signal.STOP)
+      f.equal("the list after the stop", list(), 0)
+      kernel.kill(h.task.pid, Signal.CONT)
+    })
+    f.equal("receive", reader.receive(one), Errno.AGAIN)
+    f.equal("waits", waits(), 1)
+    f.isWhole(h)
+  },
+  "a process that ends in a wait leaves no list in its row"(f) {
+    const h = newHand()
+    const reader = new Talker(f, h)
+    const [one] = reader.pair()
+    const child = childOf(h, h.task)
+    const list = () => h.world.kernel.proc(child.slot, P.WaitList)
+    reader.program.by = child
+    parks(reader)
+    try {
+      reader.receive(one)
+    } catch {
+      // The test's own end of a wait that nobody ends.
+    }
+    f.isTrue("the call notes its list", list() !== 0)
+    h.world.kernel.end(child.slot, 0)
+    f.equal("the list after the end", list(), 0)
   },
 }
