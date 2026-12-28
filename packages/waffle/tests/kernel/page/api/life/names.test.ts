@@ -52,6 +52,23 @@ test("the machine's name is written once, and again only when it is another one"
   await nameMachine(root, OTHER_ID)
   expect(readIn(beside, MACHINE_ID)).toBe(`${OTHER_ID}\n`)
 })
+test("a missing machine id is created at the end of a chain of links", async () => {
+  const { files, beside } = machineOf()
+  const { root } = beside
+  root.symlink("second", MACHINE_ID)
+  root.symlink("/etc/id", "/etc/second")
+  await nameMachine(new AsRoot(files), ID)
+  expect(root.readlink(MACHINE_ID)).toBe("second")
+  expect(root.readlink("/etc/second")).toBe("/etc/id")
+  expect(readIn(beside, "/etc/id")).toBe(`${ID}\n`)
+})
+test("a machine id never creates a missing parent of its target", async () => {
+  const { files, beside } = machineOf()
+  beside.root.symlink("via/id", MACHINE_ID)
+  beside.root.symlink("missing", "/etc/via")
+  await expect(nameMachine(new AsRoot(files), ID)).rejects.toMatchObject({ errno: Errno.NOENT })
+  expect(beside.root.isThere("/etc/missing")).toBe(false)
+})
 test("a machine's name that is a directory is an error, not a second name", async () => {
   const { files, beside } = machineOf()
   beside.root.mkdir(MACHINE_ID)

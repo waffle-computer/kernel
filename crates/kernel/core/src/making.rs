@@ -202,7 +202,11 @@ impl Order {
 
 /// How the page follows a path here. Where a name is missing it finds out which one, and in what directory.
 #[derive(Clone, Copy)]
-pub struct Finding;
+pub enum Finding {
+    Any,
+    /// A missing name can be created only when no path remains, including behind a link.
+    Last,
+}
 impl Rule for Finding {
     #[inline(always)]
     fn top(self, is_link: bool) -> Result<InodeId, Errno> {
@@ -230,18 +234,19 @@ impl Rule for Finding {
         }
     }
     #[inline(always)]
-    fn missing(self, area: &Area, directory: InodeId, name: Name) -> Refusal {
-        missing_here(area, directory, name)
+    fn missing(self, area: &Area, directory: InodeId, name: Name, last: bool) -> Refusal {
+        let why = missing_here(area, directory, name);
+        if matches!(self, Self::Last) && !last {
+            Missed::forget(area);
+        }
+        why
     }
 }
 /// The page looks from the root without borrowing a process identity. The path is already
 /// on the stage, where the first path of a walk begins.
 #[inline(always)]
 pub fn find_for_page(quiet: Quiet, me: Caller, bytes: u32, follow: bool) -> Result<Node, Refusal> {
-    let area = me.area();
-    Missed::forget(area);
-    count_links_anew(area);
-    find(quiet, area, me.thread.home().get(), bytes, follow).unpack()
+    find(quiet, me.area(), me.thread.home().get(), bytes, follow, Finding::Any).unpack()
 }
 #[inline(never)]
 fn find(
@@ -250,9 +255,12 @@ fn find(
     looks: Slot,
     bytes: u32,
     follow: bool,
+    finding: Finding,
 ) -> Packed<Result<Node, Refusal>> {
+    Missed::forget(area);
+    count_links_anew(area);
     let start = Node::ROOT;
-    let goal = walk_by(Finding, quiet, area, looks, Who::ROOT, start, bytes, follow);
+    let goal = walk_by(finding, quiet, area, looks, Who::ROOT, start, bytes, follow);
     Packed::new(goal.map(Goal::named))
 }
 /// The list is being made.
@@ -294,7 +302,7 @@ impl Work<'_> {
     /// The file with this name in a directory, if there is one.
     #[inline(always)]
     fn child(self, directory: InodeId, name: Name) -> Result<Option<InodeId>, Refusal> {
-        child_by(Finding, self.me.area(), directory, name)
+        child_by(Finding::Any, self.me.area(), directory, name)
     }
 
     // Directories
@@ -648,17 +656,26 @@ impl Work<'_> {
         dirty_inode(edit, link);
         Ok(())
     }
-    /// Gives a file the bytes of the order, unless it has them. Behind a link it is the file that this leads to. A directory can't have
-    /// them, nor can a link that leads nowhere. A device stays.
+    /// Replace a file through its links, creating the final name when missing. A device stays.
     #[inline(always)]
     fn rewrite(self, there: InodeId, order: Order) -> Result<bool, Refusal> {
-        let mut file = there;
-        if there.row().mode().get().is(FileType::Link) {
-            file = match self.walk(order.path.len())? {
-                Node::Stored(file) => file,
-                Node::Computed(_) => return Ok(true),
-            };
-        }
+        let area = self.me.area();
+        let found = if there.row().mode().get().is(FileType::Link) {
+            let looks = self.me.thread.home().get();
+            find(self.edit.quiet(), area, looks, order.path.len(), true, Finding::Last).unpack()
+        } else {
+            Ok(Node::Stored(there))
+        };
+        let file = match found {
+            Ok(Node::Stored(file)) => file,
+            Ok(Node::Computed(_)) => return Ok(true),
+            Err(Refusal::Errno(Errno::ENOENT)) => {
+                let Missed { directory, name, .. } = Missed::of(area).ok_or(Errno::ENOENT)?;
+                let owner = order.owner().unwrap_or(owner_of(directory));
+                return self.make_new(directory, name, order, Who::ROOT, owner).map(|()| true);
+            }
+            Err(refusal) => return Err(refusal),
+        };
         let row = file.row();
         let mode = row.mode().get();
         if mode.is(FileType::Dir) {
