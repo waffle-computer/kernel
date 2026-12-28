@@ -108,3 +108,38 @@ test("whatever number is left in a damaged record, the volume goes on after the 
   const next = mounted(file, SIZES)
   expect([next.disk.loss !== undefined, valueOf(next.store, "/later")]).toEqual([true, VALUE])
 })
+
+test.each(["log", "contents"])(
+  "a torn record confirms the last save, with missing %s",
+  (missing) => {
+    const file = new MemoryFile()
+    const { store, disk } = mounted(file, SIZES)
+    // Lose a whole save after a good one, or just the contents of the very first save.
+    if (missing === "log") {
+      expect(put(store, "/a", VALUE)).toBe(PAGE)
+      expect(store.sync()).toBe(0)
+    }
+    const since = disk.index.latest.slice()
+    const { segment, at } = disk.log.place
+    expect(put(store, "/b", VALUE)).toBe(PAGE)
+    expect(store.sync()).toBe(0)
+    const stat = newStat()
+    expect(store.stat("/b", true, stat)).toBe(0)
+    const block =
+      missing === "log" ? (segment * SEGMENT + at) / PAGE : disk.index.blockOf(stat.ino, 0)
+
+    // Only the first half of the next mount's mark reaches the disk.
+    const left = new MemoryFile(file)
+    expect(mounted(file, SIZES).store.sync()).toBe(0)
+    const [newest, older] = readRoots(file) as [Int32Array, Int32Array]
+    expect(newest[R.LOG_SAVED]).toBe(disk.log.group)
+    if (missing === "contents") expect(newest[R.LOG_SAVED]).toBe(older[R.LOG_SAVED]! + 1)
+    left.write(new Uint8Array(newest.buffer, 0, ROOT_BYTES / 2), {
+      at: (newest[R.GENERATION]! & 1) * PAGE,
+    })
+    expect(readRoots(left)).toHaveLength(1)
+    const next = mounted(writtenOver(left, block), SIZES)
+    expect(next.disk.loss?.since).toEqual(since)
+    expect(next.store.stat("/b", true, stat)).toBe(missing === "log" ? -Errno.NOENT : 0)
+  },
+)

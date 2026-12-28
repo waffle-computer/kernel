@@ -2,4 +2,4 @@
 "@waffle-os/runtime": patch
 ---
 
-When saves are missing and the first save after that is cut off, the next start still tells the page of the loss. Until now it could stay untold when the newest of the volume's two trees was damaged.
+If a power cut interrupts the first save after recovery, Waffle still warns the page about missing changes the next time it opens the volume.

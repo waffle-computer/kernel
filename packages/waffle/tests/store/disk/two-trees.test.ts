@@ -94,6 +94,7 @@ const ROWS: Record<string, readonly Row[]> = {
     { state: PAST, unread: ["newest map"], way: AGAIN },
     { state: JOINED, damaged: ["given up"], unread: ["first"], way: AGAIN },
     { state: PAST, unread: ["first"], way: AGAIN },
+    { state: TOLD, unread: ["newest map"], damaged: ["shared"], way: AGAIN },
   ],
   "the older way lacks nothing that the newest one has, and that can't be read": [
     { state: GAP, unread: ["newest top"], way: OLDER },
@@ -101,7 +102,6 @@ const ROWS: Record<string, readonly Row[]> = {
     { state: GAP, unread: ["newest top"], damaged: ["shared"], way: OLDER },
     { state: GAP, unread: ["first"], way: OLDER },
     { state: TOLD, unread: ["newest top"], way: OLDER },
-    { state: TOLD, unread: ["newest map"], damaged: ["shared"], way: OLDER },
   ],
   "the older way lacks something that the newest one has, and that has no damage of its own": [
     { state: JOINED, damaged: ["given up"], way: NEWEST },
