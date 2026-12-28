@@ -383,11 +383,18 @@ are lost then, and the next page is told.
 A page with unsaved changes leaves a note in `localStorage` when it is closed, and when it is hidden and
 [gives its storage up](#park-a-hidden-page). The key begins with `waffle-unsaved:`. The page writes the note right
 after it has asked for its last save, because the browser can end it in the middle of that. If the save ends while
-the page is still there, the page takes the note away. Otherwise the note stays until the next page looks. That one
-compares it with what was on the disk when it opened the workspace, so a save that ended after the old page is no
-loss. Neither is what was only in `/tmp`, which every start empties. The next page usually looks for notes about a
-second after its start, so that nothing else waits for `localStorage`. It looks earlier when it gives its storage
-up, is left or ends before that. Nobody is told:
+the page is still there, the page takes the note away. Otherwise the note stays until the next page looks. A page
+that loses its workspace during that save leaves its note too, unless its app has heard of that loss already. The
+next page compares the note with what was on the disk when it opened the workspace, so a save that ended after the
+old page is no loss. Neither is what was only in `/tmp`, which every start empties. The next page usually looks for
+notes about a second after its start, so that nothing else waits for `localStorage`. It looks earlier when it gives
+its storage up, is left or ends before that.
+
+In one rare case the error names changes that are there after all. A page is left while the browser is still opening
+its storage again, and a program changes something after the note. The save comes through all the same, and the
+browser ends the page before it can take the note away.
+
+Nobody is told:
 
 - of what a program still changes after its page has written its last note
 - when the page crashes, or the browser ends it while it is hidden and has kept its storage

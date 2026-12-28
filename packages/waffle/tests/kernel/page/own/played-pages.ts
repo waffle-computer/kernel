@@ -4,7 +4,6 @@
  */
 import { expect } from "bun:test"
 import { FakeLocks } from "../../../../../../tools/waffle-sim/origin/locks.ts"
-import { Making } from "../../../../kernel/core/making.ts"
 import { EMPTIED, foundIn } from "../../../../kernel/page/disk-mount.ts"
 import {
   LostChanges,
@@ -13,7 +12,20 @@ import {
 } from "../../../../kernel/page/own/lost-changes.ts"
 import { letGo, setFileState, takeBack } from "../../../../store/disk/disk-hold.ts"
 import { lifeLock } from "../../../../store/disk/disk-watch.ts"
-import { FileState, isDirty, newStat, OpenFlag, PAGE, ROOT_INO } from "../../core.ts"
+import { Flag } from "../../../../store/disk/head-values.ts"
+import { isAllKept } from "../../../../store/disk/unsaved.ts"
+import { Making } from "../../../../kernel/core/making.ts"
+import { STORE_OWNER } from "../../../../kernel/page/disk-sleep.ts"
+import {
+  FileState,
+  Head,
+  isDirty,
+  loseDisk,
+  newStat,
+  OpenFlag,
+  PAGE,
+  ROOT_INO,
+} from "../../core.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { mounted, type Sizes } from "../../../store/mounted.ts"
 import { put } from "../../../store/one-value.ts"
@@ -97,6 +109,7 @@ export class Page {
   readonly isAlive: Promise<void>
   private readonly tab
   private die = (): void => {}
+  private readonly loss = new AbortController()
   /** The browser's word that another page has written something. */
   hear: (key: string) => void = () => {}
 
@@ -128,6 +141,7 @@ export class Page {
       },
       volume: encodeURIComponent(name),
       life,
+      told: this.loss.signal,
       onError: (error) => void this.told.push(error),
       locks: site.locks,
       storage,
@@ -208,6 +222,17 @@ export class Page {
   takeBack(): void {
     takeBack(this.w)
     setFileState(this.w, FileState.OPEN)
+  }
+  /** Its disk Worker ends, as `runDisk` does it. It says why, unless it is an error that it did not expect. */
+  endDisk(why: FileState = FileState.OPEN): void {
+    const { w, at } = this.files
+    if (!isAllKept(this.files)) Atomics.store(w, Head.COMMITTING, Flag.UP)
+    if (why !== FileState.OPEN) setFileState(w, why)
+    loseDisk(w, at, STORE_OWNER)
+  }
+  /** Its app hears that the volume is lost. */
+  tellApp(): void {
+    this.loss.abort()
   }
   /** What its disk Worker asks once the file is open again. */
   isStillMine(): boolean {

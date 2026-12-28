@@ -15,6 +15,8 @@ const STEPS = 150
 const TICKS = [0, 1, 40, 5000, DAY_MS, -DAY_MS, -3] as const
 /** A save needs no more flushes than this. */
 const FLUSHES = 3
+/** Why a disk ends, see `Page.endDisk`. */
+const ENDS = [FileState.OPEN, FileState.CHANGED, FileState.BROKEN]
 /** For `Open.awaySince`: nobody comes back to a page whose disk has failed. */
 const NEVER = -1
 afterEach(() => void setSystemTime())
@@ -174,10 +176,21 @@ class Story {
   }
   private async close(open: Open): Promise<void> {
     const at = this.leave(open.page)
+    if (open === this.holder && this.random(4) === 0) return this.endWithDisk(open)
     // The disk Worker may still finish, also after its page.
     if (open === this.holder && this.random(3) === 0) this.save(open)
     const last = this.random(2) === 0 ? this.leaveAgain(open.page) : at
     if (open.isUnsaved) this.losses.push(last)
+    await this.end(open)
+  }
+  /** The disk ends in the last save. Only a page that has some more time tells its app, and then nobody else has to. */
+  private async endWithDisk(open: Open): Promise<void> {
+    const { page } = open
+    page.endDisk(ENDS[this.random(ENDS.length)])
+    const isTold = this.random(3) === 0
+    const last = isTold ? this.leave(page) : this.leaveAgain(page)
+    if (isTold) page.tellApp()
+    if (open.isUnsaved && !isTold) this.losses.push(last)
     await this.end(open)
   }
   /** Somebody has come back only for a moment. The browser is still opening the file then, and that may be in time for one more save. */

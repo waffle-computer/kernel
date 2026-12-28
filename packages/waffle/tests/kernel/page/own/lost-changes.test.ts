@@ -1,8 +1,10 @@
 /** What the next page tells of one that was closed before everything was saved. The volumes are real ones, in memory. */
 import { afterAll, afterEach, expect, setSystemTime, test } from "bun:test"
+import { Park } from "../../../../kernel/page/api/life/options.ts"
+import { type PageView, Parking, Sight } from "../../../../kernel/page/api/life/parking.ts"
 import { ChangesLost } from "../../../../kernel/page/disk-errors.ts"
 import type { NoteStorage } from "../../../../kernel/page/own/lost-changes.ts"
-import { setFileState } from "../../../../store/disk/disk-hold.ts"
+import { Flag } from "../../../../store/disk/head-values.ts"
 import { FileState, Head } from "../../core.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { until } from "../api/tabs/played-site.ts"
@@ -25,6 +27,23 @@ const loss = (since = SAVED_AT, until = CLOSED_AT): ChangesLost =>
   new ChangesLost(NAME, since, until)
 const notesIn = ({ storage }: Site): string[] => Array.from(storage.entries.keys())
 
+/** The browser says that somebody goes on to another page. This one notes what isn't saved, waits for its last save and notes it again. */
+function leave({ files, changes: lostChanges }: Page): void {
+  let tell = (_: Sight): void => {}
+  const view: PageView = {
+    isHidden: () => false,
+    isStoppedWhenHidden: () => false,
+    lastSaveMs: 0,
+    listen(listener) {
+      tell = listener
+      return () => {}
+    },
+  }
+  const parking = new Parking(view, Park.Never, NAME)
+  parking.opened({ files, lostChanges })
+  tell(Sight.Left)
+  parking.stop()
+}
 interface Changed extends Opening {
   /** Before the last save. */
   readonly prepare?: (page: Page) => void
@@ -615,18 +634,96 @@ test.each([
   },
 )
 
-test.each([FileState.CHANGED, FileState.CLEARED])(
-  "a page whose volume is gone (%p) was told of that itself, and leaves no note",
-  async (state) => {
+/** It fails, or finds that somebody else has written to the volume, or its file ends again and again. */
+const ENDS = [FileState.OPEN, FileState.CHANGED, FileState.BROKEN]
+test.each(ENDS)(
+  "a page that is left has no time to tell its app that its disk has ended in the last save (%p). The next page tells what is lost",
+  async (why) => {
     const { site, page } = await changed()
-    setFileState(page.w, state)
+    page.changes.leaveNote()
+    page.endDisk(why)
+    page.changes.leaveNote()
+    await page.end()
+    expect(await heard(await site.open())).toEqual([loss()])
+    expect(notesIn(site)).toEqual([])
+  },
+)
+test.each(ENDS)(
+  "the note from the beginning of the last save isn't taken away after it, when the disk has ended in it (%p)",
+  async (why) => {
+    const { site, page } = await changed()
+    const { storage } = site
+    const written: string[] = []
+    storage.beforeWriting = (key) => void written.push(key)
+    // The disk Worker ends while the page waits for it.
+    storage.onChange = () => {
+      storage.onChange = () => {}
+      page.endDisk(why)
+    }
+    leave(page)
+    expect(written).toHaveLength(2)
+    expect(notesIn(site)).toEqual(written.slice(1))
+    // It is told also when others have saved more before somebody looks.
+    const other = await site.begin()
+    other.change("/start")
+    other.save()
+    await page.end()
+    expect(await heard(await site.open())).toEqual([loss()])
+  },
+)
+test.each(ENDS)(
+  "that is told also when somebody else has saved more since the disk ended (%p)",
+  async (why) => {
+    const { site, page } = await changed()
+    page.endDisk(why)
+    const other = await site.begin()
+    other.change("/start")
+    other.save()
+    page.changes.leaveNote()
+    await page.end()
+    expect(await heard(await site.open())).toEqual([loss()])
+  },
+)
+test.each(ENDS)(
+  "a disk that ends (%p) just after its last save has reached the volume has lost nothing",
+  async (why) => {
+    const { site, page } = await changed()
+    const { w } = page
+    const before = w.slice(Head.LATEST_SAVED, Head.LATEST_SAVED + 2)
+    page.save()
+    w.set(before, Head.LATEST_SAVED)
+    w[Head.COMMITTING] = Flag.UP
+    page.endDisk(why)
+    page.changes.leaveNote()
+    expect(notesIn(site)).toHaveLength(1)
+    await page.end()
+    expect(await heard(await site.open())).toEqual([])
+  },
+)
+test.each(ENDS)(
+  "an app that has heard that its volume is lost (%p) doesn't hear once more, from the next page, what was not saved",
+  async (why) => {
+    const { site, page } = await changed()
+    page.changes.leaveNote()
+    page.endDisk(why)
+    page.changes.leaveNote()
+    expect(notesIn(site)).toHaveLength(1)
+    page.tellApp()
+    expect(notesIn(site)).toEqual([])
     page.changes.leaveNote()
     expect(notesIn(site)).toEqual([])
   },
 )
-test("neither does a page whose disk Worker has ended", async () => {
+test("a runtime that ends its disk itself says what isn't saved, and leaves no note", async () => {
   const { site, page } = await changed()
-  page.w[Head.DISK_GONE] = 1
+  page.changes.end()
+  page.endDisk()
+  page.changes.leaveNote()
+  expect(notesIn(site)).toEqual([])
+})
+test("a page whose site was cleared leaves no note", async () => {
+  const { site, page } = await changed()
+  page.endDisk(FileState.CLEARED)
   page.changes.leaveNote()
   expect(notesIn(site)).toEqual([])
 })

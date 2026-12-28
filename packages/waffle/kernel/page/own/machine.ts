@@ -87,11 +87,11 @@ export async function startSystem(
 /** Only a saved volume can have less than its last page. */
 function lostChangesOf(
   { files, found }: System,
-  { name: life, plan: { volume } }: Life,
+  { name: life, plan: { volume }, ownership: { lost: told } }: Life,
   onError: (error: unknown) => void,
 ): LostChanges | undefined {
   if (!found || volume === undefined) return undefined
-  return new LostChanges({ files, found, volume, life, onError })
+  return new LostChanges({ files, found, volume, life, told, onError })
 }
 async function boot(
   given: Surroundings & Pick<SystemOptions, "supplier">,

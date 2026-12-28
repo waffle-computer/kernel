@@ -38,13 +38,13 @@ interface Note {
   /** The time of the last change, see `LastChange.time`. JSON has no numbers of this size. */
   readonly last: string
   /**
-   * The page had given its file away before it saved this, so the volume can't have it. Somebody else may have written to the volume
-   * meanwhile. It doesn't count when a commit has it whose flush has failed: then the volume may have it.
+   * The page had given its file away before it saved this, or its disk had ended, so the volume can't have it. Somebody else may have
+   * written to the volume meanwhile. It doesn't count when a commit has it whose flush has failed: then the volume may have it.
    */
   readonly isGivenUp: boolean
   /**
-   * The browser was just opening the file for the page again when it wrote this. If one more save came through after that, this is the
-   * time that the volume has then, as `last`. See `LastChange.onceSaved`.
+   * One save may have come through all the same: the browser was just opening the file for the page again when it wrote this, or the disk
+   * had ended in a save. This is the time that the volume has then, as `last`. See `LastChange.onceSaved`.
    */
   readonly ifSaved?: string | undefined
   /** All that was changed until then is on the disk, in ms since 1970. What came later may be. */
@@ -75,6 +75,8 @@ export interface LostChangesOptions {
   readonly volume: string
   /** The name of this runtime. Its disk Worker holds `lifeLock(life)`. */
   readonly life: string
+  /** Aborted when the app hears that this page has lost its volume. */
+  readonly told: AbortSignal
   readonly onError: (error: unknown) => void
   readonly locks?: Locks
   readonly storage?: () => NoteStorage | null | undefined
@@ -95,9 +97,11 @@ export class LostChanges {
   private readonly toldOf = new Set<string>()
 
   constructor(private readonly options: LostChangesOptions) {
-    const { storage = () => globalThis.localStorage } = options
+    const { storage = () => globalThis.localStorage, told } = options
     // This reads nothing yet.
     this.storage = orNothing(storage) ?? undefined
+    // What isn't saved is lost with the volume, and nobody has to hear that twice.
+    told.addEventListener("abort", () => this.back(), { once: true })
   }
 
   // ---- The page that is left ----
@@ -126,21 +130,27 @@ export class LostChanges {
     const { files, found } = this.options
     const { w } = files
     // Asked first. The last save can end while the rest is looked at, and the file is given away then with all of it.
-    const isOpening = fileState(w) !== FileState.CLOSED
-    const wasClosed = isClosed(w)
+    const mayGetIt = fileState(w) !== FileState.CLOSED
+    const isWithoutFile = isClosed(w) || hasEnded(w)
+    if (this.startedAt === undefined || this.hasNobodyToTell(w)) return undefined
     // Most pages have saved everything. Only for the others it is worth to look where each file is.
-    if (this.startedAt === undefined || hasFailed(w) || !hasUnsaved(files)) return undefined
+    if (!hasUnsaved(files)) return undefined
     const { time, saved, onceSaved, mayBeThere } = lastChange(files, EMPTIED)
     if (time <= saved || time <= this.startedAt) return undefined
     return {
       volume: found.id,
       isOnDisk: !found.isNew || Atomics.load(w, Head.COMMITS) > 0,
       last: String(time),
-      isGivenUp: wasClosed && !mayBeThere,
-      ifSaved: wasClosed && isOpening ? String(onceSaved) : undefined,
+      isGivenUp: isWithoutFile && !mayBeThere,
+      ifSaved: isWithoutFile && mayGetIt ? String(onceSaved) : undefined,
       since: msOf(saved),
       left: Date.now(),
     }
+  }
+  /** The site was cleared, and its notes with it. Or the disk has ended, and the app has heard of that, or it ends this runtime itself. */
+  private hasNobodyToTell(w: Int32Array): boolean {
+    if (fileState(w) === FileState.CLEARED) return true
+    return hasEnded(w) && (this.options.told.aborted || this.over.signal.aborted)
   }
   /** Somebody has come back to this page, which has all of it. If somebody else has written to the volume meanwhile, it hears of that itself. */
   back(): void {
@@ -279,9 +289,9 @@ export class LostChanges {
 const missingKey = (key: string): string => Prefix.MISSING + key.slice(Prefix.NOTE.length)
 /** How many notes its page had written before this one. */
 const numberOf = (key: string): number => Number(key.split(":")[2])
-/** Its page was told of that, by the runtime itself. */
-const hasFailed = (w: Int32Array): boolean =>
-  isDiskGone(w) || fileState(w) === FileState.CHANGED || fileState(w) === FileState.CLEARED
+/** Nothing is saved any more. The disk Worker says why before it says that it is gone. */
+const hasEnded = (w: Int32Array): boolean => isDiskGone(w) || ENDED.has(fileState(w))
+const ENDED: ReadonlySet<FileState> = new Set([FileState.CHANGED, FileState.BROKEN])
 
 /** Other scripts of the site can write into `localStorage` too, and a `Date` throws for a number that is no time. */
 const isTime = (value: unknown): value is number =>
