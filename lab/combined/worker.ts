@@ -2,7 +2,7 @@
 /** The Worker of the browser runners: the kernel's own, and what only tests ask of it. */
 import { type Launch, type Result, sh } from "./driver.ts"
 import { auditFiles } from "../../packages/waffle/kernel/core.ts"
-import { ops, receive, running, serve } from "../../packages/waffle/kernel/worker/script/receive.ts"
+import { ops, receive, running, serve } from "../../packages/waffle/kernel/worker/receive.ts"
 import type { ToWorker } from "../../packages/waffle/kernel/worker/messages.ts"
 import { CASES } from "../../packages/waffle/tests/kernel/cases/shell-cases.ts"
 import { shInBytes } from "../../packages/waffle/tests/kernel/foreign/in-bytes.ts"
