@@ -6,7 +6,8 @@ import { Ending, type LastSteps } from "../../../../../kernel/page/own/ending.ts
 import { type Place, Places } from "../../../../../kernel/page/own/late/places.ts"
 import { Supplies } from "../../../../../kernel/page/own/supplies.ts"
 import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
-import { nextTurn } from "../../../core.ts"
+import { nextTurn, StoreErrno } from "../../../core.ts"
+import { isInRust } from "../../../core/files.ts"
 import { endAll, start } from "../rooted/product.ts"
 import { chooseForFile } from "../../../scene.ts"
 
@@ -104,3 +105,26 @@ test("looks at the same time all answer with what is there", async () => {
   ])
   expect(all).toEqual([wanted, wanted])
 })
+
+test("a prefix has its place where a link leads, and none when that is a file", async () => {
+  const { files, filesystem, beside } = await start()
+  await filesystem.writeFile("/work/file", "x")
+  beside.root.symlink("/work/file", "/to-file")
+  beside.root.symlink("/work", "/to-work")
+  const places = new Places(files, () => ["/work/file", "/to-file", "/to-work"])
+  expect(await places.look()).toEqual(new Map([["/to-work", { directory: "/work" }]]))
+})
+
+for (const errno of [StoreErrno.NOENT, StoreErrno.NOTDIR, StoreErrno.LOOP])
+  test.skipIf(!isInRust())(`a lost directory scan is not cached after errno ${errno}`, async () => {
+    const { files, filesystem } = await start()
+    await filesystem.mkdirp("/lib/deep")
+    const places = new Places(files, () => ["/lib"])
+    const rust = files.inRust!
+    spyOn(rust, "open").mockReturnValueOnce(-errno)
+    await places.look()
+    expect(rust.look("/lib/deep/file")).toMatchObject({ canComeLater: false })
+    places.changed()
+    await places.look()
+    expect(rust.look("/lib/deep/file")).toMatchObject({ canComeLater: true })
+  })

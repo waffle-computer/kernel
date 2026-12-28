@@ -98,7 +98,7 @@ export const isSame = (one: StoreStat, other: StoreStat): boolean =>
   one.times[Time.CONTENTS + 1] === other.times[Time.CONTENTS + 1]
 
 /** Somebody who changes the way to a file all the time cannot keep the page busy forever. */
-const TRIES = 5
+const TRIES = 100
 
 /** The same as one call in Rust, which looks for whom it acts. `undefined` when it can't be made, see `PageCore.sure`. */
 export type InRust = (files: PageFilesInRust, acts: ActsAs) => number | undefined
@@ -195,27 +195,25 @@ export class Steps {
     return this.attempt(() => this.hold(look, change))
   }
   /**
-   * The same when Rust can make the change. The page looks first, and Rust looks once more in the call that makes it, which answers
-   * `EAGAIN` when the page has to look anew. When that goes on for too long, the page does all of it in one hold.
+   * The same in the core that the system has. Each call of Rust is a hold of its own. So the one that makes the change looks once
+   * more, and answers `EAGAIN` when it finds something else than the page has seen. Then the page looks anew.
    */
   async lookAndChange(
     look: () => number,
     change: () => number,
-    inRust?: (files: PageFilesInRust) => number | undefined,
+    inRust: (files: PageFilesInRust) => number | undefined,
   ): Promise<number> {
-    const { inRust: rust } = this.files
-    let isInRust = inRust !== undefined && rust !== undefined
-    for (let tries = 0; isInRust && tries < TRIES; tries++) {
-      const errno = await this.inOneHold(look, () => 0)
-      if (errno < 0) return errno
-      const result = await this.files.patient(() => {
-        const answer = inRust!(rust!)
-        isInRust = answer !== undefined
-        return answer ?? 0
-      })
-      if (isInRust && result !== -StoreErrno.AGAIN) return result
+    const { files } = this
+    const { inRust: rust } = files
+    if (!rust) return this.inOneHold(look, change)
+    const step = (): number => {
+      const user = look()
+      return user < 0 ? user : rust.sure(inRust(rust))
     }
-    return this.inOneHold(look, change)
+    let result = await files.patient(step)
+    for (let tries = 1; result === -StoreErrno.AGAIN && tries < TRIES; tries++)
+      result = await files.patient(step)
+    return result
   }
   private hold(look: () => number, change: () => number): number {
     const { files } = this
@@ -295,15 +293,8 @@ export class Steps {
   }
 
   async statOpen(handle: number, name: string): Promise<StoreStat> {
-    const { files } = this
-    let stat = newStat()
-    await this.step(name, () => {
-      const seen = files.inRust?.statOpen(handle)
-      if (seen === undefined) return files.fstat(handle, stat)
-      if (typeof seen === "number") return seen
-      stat = seen
-      return 0
-    })
+    const stat = newStat()
+    await this.step(name, () => this.files.fstat(handle, stat))
     return stat
   }
   /** Nothing when there is no such file. */
