@@ -2,7 +2,7 @@
 //! several results.
 use crate::program::{Path, Span};
 use crate::turns::caller;
-use abi::{Answer, LongAnswer, REGISTERS, Reply};
+use abi::{Answer, REGISTERS, Reply};
 use core::arch::{asm, global_asm};
 
 global_asm!(
