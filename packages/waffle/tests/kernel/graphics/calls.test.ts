@@ -1,5 +1,5 @@
 /** What a program's calls for the graphics card answer, with the card's end of the connection in this test. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { ReaderControl, ReaderLock } from "../../../browser/display/protocol.ts"
 import { completionBytes } from "../../../browser/gpu/codec.ts"
 import { CompletionOwner } from "../../../browser/gpu/completions.ts"
@@ -14,8 +14,12 @@ import { noteOf } from "../../../kernel/graphics/imports.ts"
 import { command, handle } from "../../fixtures/gpu/core-fixture.ts"
 import { serviceAccess } from "../../fixtures/gpu/service-access.ts"
 import { CallEnd, inSmallSteps } from "../../fixtures/stack-depths.ts"
-import { connect, ID, publish, RING_BYTES } from "./connected.ts"
+import { connections, ID, publish, RING_BYTES } from "./connected.ts"
+import { chooseForFile } from "../scene.ts"
 
+await chooseForFile(afterAll)
+
+const connect = connections()
 const OUT = 4
 const AT = 64
 const LENGTH = 64

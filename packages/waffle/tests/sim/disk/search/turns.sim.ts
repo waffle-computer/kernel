@@ -1,8 +1,18 @@
 import { expect, test } from "bun:test"
-import { prepareSubject, runSeed } from "../../engine.ts"
+import { prepareSubject, runCase, type RunReport } from "../../engine.ts"
 import { HANG_MS, testFaults, testSeeds } from "../../seed-tests.ts"
-import { TurnCheck } from "./checks.ts"
+import { TurnCheck, TurnWitness } from "./checks.ts"
 import { rootSuite } from "./roots.ts"
+import {
+  Leaves,
+  Mishap,
+  type MishapPlan,
+  PATHS,
+  TabAct,
+  type TabStep,
+  type TabTurn,
+  type TurnsInput,
+} from "./turns-input.ts"
 import { turnSuites } from "./turns.ts"
 
 const SEEDS = 100
@@ -20,14 +30,51 @@ testFaults(late, ["sync-without-a-mark"])
 testSeeds(rootSuite, SEEDS)
 testFaults(rootSuite)
 
-/** With the fault, the first mount that refuses the volume finds a whole record, and nothing was saved. Most others have saved something. */
-const REFUSED_WITH_RECORD = 3n
+const CALM: MishapPlan = { what: Mishap.NONE, after: 0, times: 1, isRootOnly: true }
+const step = (act: TabAct, mishap = CALM): TabStep => ({
+  act,
+  mishap,
+  path: PATHS[0],
+  value: 1,
+  steps: 0,
+  opensAgain: false,
+})
+const turn = (...steps: readonly TabStep[]): TabTurn => ({
+  tab: 0,
+  steps,
+  leaves: Leaves.NOT,
+  isCut: false,
+})
+/** The first record of a new volume is whole. The file ends in the second one, so nothing is saved. Then the tab comes back twice. */
+const secondRecordTorn: TurnsInput = {
+  isForgetful: false,
+  isGrowing: false,
+  hasLateThrows: false,
+  isYoung: true,
+  turns: [
+    turn(step(TabAct.MAKE_ROOM), step(TabAct.WRITE, { ...CALM, what: Mishap.ENDS })),
+    turn(),
+    turn(),
+  ],
+}
+/** The disk is asked first which kind of end it is. Then only one byte of the record arrives, which is less than the name at its front. */
+const [LIKELY_END, ONE_BYTE] = [0, 1] as const
+async function tornAfterOneByte(fault?: string): Promise<RunReport> {
+  const answers = [LIKELY_END, ONE_BYTE]
+  return runCase(await prepareSubject(young, fault), {
+    seed: 0n,
+    input: secondRecordTorn,
+    decisions: { pick: () => answers.shift() ?? 0 },
+  })
+}
 test(
   "a new volume with a whole root record is never excused",
   async () => {
-    const broken = await prepareSubject(young, "torn-name-hides-the-first-record")
-    const { violation } = await runSeed(broken, REFUSED_WITH_RECORD)
-    expect(violation?.property).toBe(TurnCheck.OPENS)
+    const { violation, coverage } = await tornAfterOneByte()
+    expect(violation).toBeUndefined()
+    expect(Object.keys(coverage.sometimes)).toContain(TurnWitness.TORN_ROOT)
+    const broken = await tornAfterOneByte("torn-name-hides-the-first-record")
+    expect(broken.violation?.property).toBe(TurnCheck.OPENS)
   },
   HANG_MS,
 )
