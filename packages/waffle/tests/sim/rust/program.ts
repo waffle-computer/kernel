@@ -25,6 +25,10 @@ export interface ProgramExports {
   /** Takes out what a long read has shown, and answers 1, or 0 when somebody else has read it meanwhile. */
   finish_read(caller: number, fd: number, tail: number, bytes: number, how: number): number
   write(caller: number, fd: number, place: number, bytes: number, how: number): bigint
+  /** Lends a block for a long write into an empty pipe, and answers for how many bytes. 0 when they go over the stage. */
+  take_block(caller: number, fd: number, bytes: number, how: number, forSockets: number): bigint
+  /** Gives it to the pipe, and answers 1, or 0 when somebody else has written meanwhile. */
+  finish_write(caller: number, fd: number, block: number, bytes: number, how: number): number
   /** How a long write into a file begins. */
   take_pages(caller: number, fd: number, place: number, bytes: number, how: number): bigint
   /** For the Worker itself. Both answer where in memory they have written what they know, or a negative errno. */
@@ -104,6 +108,8 @@ export class ProgramInRust {
   private readonly calls: ProgramExports
   /** The thread may still have the open file of its call, or a note that it waits for a lock. */
   private isKept = false
+  /** A step of the write has waited, so the next one goes on with the same call. */
+  private hasWaited = false
   constructor(
     private readonly kernel: Kernel,
     private readonly slot: number,
@@ -153,6 +159,7 @@ export class ProgramInRust {
       untilWoken(this.kernel, this.slot)
       this.woken()
       this.isKept = true
+      this.hasWaited = true
       now |= Step.AGAIN
     }
   }
@@ -213,10 +220,28 @@ export class ProgramInRust {
       isNoFile(answerOf(calls.take_pages(caller, fd, AT_POSITION, bytes.length, length)))
     // When the stage is full, the core hears of all that is still to come.
     const wanted = left.length === core.stage.length ? bytes.length - sent : left.length
-    return this.step(sent > 0 ? length | Step.LATER : length, (now) => {
+    const how = sent > 0 ? length | Step.LATER : length
+    this.hasWaited = false
+    if (wanted > left.length) {
+      const gone = this.throughBlock(fd, bytes.subarray(sent), how)
+      if (gone !== 0) return gone
+    }
+    return this.step(this.hasWaited ? how | Step.AGAIN : how, (now) => {
       core.stage.set(left)
       return calls.write(caller, fd, AT_POSITION, wanted, now)
     })
+  }
+  /** The same through a block, when the pipe is empty or will be after a wait. 0 when that is not so, and then nothing went. */
+  private throughBlock(fd: number, bytes: Uint8Array, how: number): number {
+    const { calls, caller, kernel } = this
+    const room = this.step(how, (now) => calls.take_block(caller, fd, bytes.length, now, 0))
+    if (room <= 0) return room
+    const [block, place] = this.shown()
+    new Uint8Array(kernel.words.buffer, place, room).set(bytes.subarray(0, room))
+    const gone = this.onceFree(() => calls.finish_write(caller, fd, block, room, Step.AGAIN))
+    if (gone > 0) return room
+    if (!this.hasWaited && (how & Step.LATER) === 0) this.core.releaseFiles(this.slot)
+    return 0
   }
   endWrite(): void {
     this.over(0)
