@@ -59,6 +59,17 @@ export const commandCases: readonly PageCase[] = [
     },
   },
   {
+    name: "a refused signal rejects while the command runs and is harmless after exit",
+    right: ["signal: errno 28", signaled(9)],
+    async got(place) {
+      const command = await onceItRuns(place, DASH, ["-c", `echo on; ${LOOP}`])
+      const reason = await command.signal(35).catch((error: Error) => error.message)
+      const { exit } = await command.kill()
+      await command.signal(35)
+      return [reason, exit]
+    },
+  },
+  {
     name: "arguments, environment, folder, output and exit code",
     right: ["a b|1|/tmp\n", "bad\n", exited(3)],
     async got(place) {

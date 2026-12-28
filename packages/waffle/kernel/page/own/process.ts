@@ -14,6 +14,7 @@ import {
   FD_PREOPEN,
   type Kernel,
   type Lifecycle,
+  MAX_SIGNAL,
   NONE,
   P,
   type PageInRust,
@@ -238,17 +239,24 @@ export class PageProcess {
       over: child.over.promise,
       left: child.left.promise,
       signal: (number) =>
-        this.tell(pid, () =>
-          rust ? rust.signalGroup(pid, number) : kernel.killGroup(pid, number),
-        ),
+        this.tell(pid, () => {
+          if (rust) return rust.signalGroup(pid, number)
+          // The TypeScript core shifts the bit without checking the signal number.
+          if (number > MAX_SIGNAL) return -Errno.INVAL
+          return kernel.killGroup(pid, number)
+        }),
       endTree: (number) =>
         this.tell(pid, () => (rust ? rust.endApp(pid, number) : endApp(kernel, pid, number))),
     }
   }
   /** Its number may belong to another program when nobody of its tree is left. */
-  private tell(pid: number, work: UnderLock<unknown>): Promise<void> {
-    const isThere = (): boolean => this.programs.has(pid) || this.remaining.has(pid)
-    return this.unlessOver(() => (isThere() ? work() : undefined))
+  private tell(pid: number, work: UnderLock<number>): Promise<void> {
+    return this.unlessOver(() => {
+      if (!this.programs.has(pid) && !this.remaining.has(pid)) return
+      const result = work()
+      // The group can be gone before the page collects its last process.
+      if (result !== -Errno.SRCH) must(result, "signal")
+    })
   }
   /** Kills all programs of the system, whoever started them. */
   async endPrograms(): Promise<void> {
@@ -371,7 +379,7 @@ export class PageProcess {
     return done.answer
   }
   /** A call that nobody needs any more when the runtime has ended. */
-  private async unlessOver(work: UnderLock<unknown>): Promise<void> {
+  private async unlessOver(work: UnderLock<void>): Promise<void> {
     await this.kernel.whenFree(this.unlessStopped(work), undefined, this.isPointless)
   }
   /** Nothing once the page's process is over. */

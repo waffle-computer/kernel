@@ -91,9 +91,9 @@ export interface Runtime {
    * storage and the page stay taken. So one that waits for something outside, such as a server,
    * needs a time limit of its own. */
   onDispose(cleanup: () => void | Promise<void>): () => void
-  /** Register an absolute canonical path; the caller creates its regular file before spawn.
-   * Paths registered with the same source loader function share one compiled module.
-   * Releasing the lease removes only this registration, never files or running processes. */
+  /** Register a program at an absolute canonical path. The runtime creates the executable
+   * and loads its contents on first use unless you request preload. Releasing the registration
+   * removes the file if the runtime created it and it is still unchanged. Running processes continue. */
   registerProgram(name: string, program: ProgramDefinition): () => void
   /**
    * Names the JavaScript that programs bring along: the default export of `module` is a `MakeAdapter`, see
