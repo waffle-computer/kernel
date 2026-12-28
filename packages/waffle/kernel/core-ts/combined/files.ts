@@ -117,7 +117,6 @@ export class Files extends SharedStore implements Handles {
     this.asked++
     // Either `loseDisk` sees the question, or this sees that nobody will answer it.
     if (this.isLost) return -Errno.IO
-    this.wakeDisk()
     if (this.isAsked(state) || this.waiter === Waiter.OWN) return BLOCK
     Atomics.store(w, state, LoadState.NONE)
     return w[at + LoadField.ERRNO]!
@@ -141,6 +140,8 @@ export class Files extends SharedStore implements Handles {
   }
   /** Notes who waits, and says whether the disk Worker has not answered yet. It may have before it could see who waits, and then it wakes nobody. */
   private isAsked(state: number): boolean {
+    // A previous Worker could have stopped between publishing its question and waking the disk.
+    this.wakeDisk()
     this.askings.any[this.who] = 1
     this.noteWait()
     return Atomics.load(this.w, state) === LoadState.ASKED

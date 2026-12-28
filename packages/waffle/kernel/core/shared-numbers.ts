@@ -54,6 +54,8 @@ export const Step = {
   SPLIT: 256,
   /** Of a long read it hears where the bytes are, as `Shown` says, and copies them itself. They are read once `finish_read` says so. */
   IN_PLACE: 512,
+  /** This call asked the disk for pages and will consume the reply in the thread's load row. */
+  DISK: 1024,
 } as const
 
 /** The lists of the disk Worker on which a row belongs once its file is saved, see `NameCache`. A bit each. */

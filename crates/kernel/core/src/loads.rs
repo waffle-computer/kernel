@@ -2,11 +2,11 @@
 //! Worker answers and wakes whoever waits. Then the call is made again, and looks at the file anew.
 use crate::calls::{ANOTHER_BY_NOW, Caller};
 use crate::held::{Step, hold, opened};
-use crate::needs::{Need, why};
+use crate::needs::{Need, wake_disk, why};
 use crate::pages::Halt;
 use crate::reads::Reader;
 use crate::waits::wait_on;
-use abi::layout::{Errno, FileKind, LoadState};
+use abi::layout::{Errno, FileKind, LoadState, step};
 use abi::{Refusal, Seen, Stop};
 use core::cmp::Ordering;
 use ground::ids::{InodeId, Owner};
@@ -71,7 +71,7 @@ fn ask_and_wait(
         Ok(None) => return Packed::new(Need::Previous.note(me.area()).into()),
         Err(refusal) => return Packed::new(refusal.into()),
     };
-    head().disk_wake().without_lock().wake();
+    wake_disk();
     // It may have answered before it could see who waits, and then it wakes nobody.
     let is_asked = me.slot.load().state().load() == Some(LoadState::Asked);
     Packed::new(Stop::FromDisk(if is_asked { seen } else { seen.over() }))
@@ -134,12 +134,11 @@ fn worth_asking(answered: Option<&Load>, first: u32, count: u32) -> u32 {
         Ordering::Less => ALONE,
     }
 }
-/// Whether an answer in the thread's row can be for this call. Before it has waited, one is still from the thread that had the row
-/// before, and was ended while it waited.
+/// Only a wait for pages makes a reply ours. A save also sets AGAIN. A lane that starts over on a stack that can wait
+/// treats a request left by its first try like any other previous request. The page retries without passing step bits.
 #[inline(always)]
 fn has_waited(me: Caller, step: Step) -> bool {
-    // The page makes its call from the start again, and doesn't say so.
-    step.is_again() || me.worker == Owner::PAGE
+    step.0 & step::DISK != 0 || me.worker == Owner::PAGE
 }
 /// What the disk has brought last for this call, when that was of this file.
 #[inline(always)]

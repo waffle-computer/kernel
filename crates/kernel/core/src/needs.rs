@@ -126,8 +126,13 @@ fn ask(me: Caller, requester: Requester, asked: u32) -> Result<u64, Refusal> {
     if is_disk_gone() {
         return Err(Errno::EIO.into());
     }
-    head().disk_wake().without_lock().wake();
+    wake_disk();
     Ok(OWN)
+}
+/// The Worker that published a question can stop before waking the disk. Whoever waits for that row must wake it too.
+#[inline(always)]
+pub fn wake_disk() {
+    head().disk_wake().without_lock().wake();
 }
 #[inline(always)]
 fn saved(ticket: i32) -> u64 {
@@ -137,12 +142,13 @@ fn saved(ticket: i32) -> u64 {
 /// question. When a save that it asked for could not be made, the call says why.
 #[inline(always)]
 fn unanswered(me: Caller, row: &Load, area: &Area, first: i32) -> Result<Option<u64>, Refusal> {
-    if first == PREVIOUS {
-        return Ok(Some(LEFT_OVER));
-    }
     if first != SAVE {
-        let is_asked = row.state().load() == Some(LoadState::Asked);
-        return Ok(is_asked.then_some(LEFT_OVER));
+        if row.state().load() == Some(LoadState::Asked) {
+            wake_disk();
+            return Ok(Some(LEFT_OVER));
+        }
+        // The previous request finished between the read or write and this check.
+        return Ok((first == PREVIOUS).then_some(LEFT_OVER));
     }
     let ticket = area.asked_save().get();
     if me.worker != Owner::PAGE || ticket == 0 {

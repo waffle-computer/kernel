@@ -175,6 +175,14 @@ class Cold {
     words[Head.FULL] = Errno.NOSPC
     words[Head.FULL_AT] = words[Head.CHANGES]! - Number(isNews)
   }
+  /** The previous Worker stopped after publishing the request but before waking the disk. */
+  leaveAsked(inode: number): void {
+    const { words, question } = this
+    words[question + LoadField.INODE] = inode
+    words[question + LoadField.FIRST] = 0
+    words[question + LoadField.COUNT] = 1
+    words[question + LoadField.STATE] = LoadState.ASKED
+  }
   /** An answer to the question of the program, without anything behind it. */
   answer(errno = 0): void {
     const { words, question } = this
@@ -196,14 +204,11 @@ class Cold {
     this.parks = 0
     const { words } = this
     const woken = words[Head.DISK_WAKE]
-    // Whoever asked that has woken it.
-    let isTold = this.isAsked
     parking.park = () => {
       if (++this.parks > MOST_PARKS) throw new Error("it asks for ever")
       this.f.isTrue("it waits for nothing", this.isAsked || this.isToSave)
       this.f.isTrue("nobody will answer it", !this.isLost)
-      this.f.isTrue("nobody has woken the disk Worker", isTold || words[Head.DISK_WAKE] !== woken)
-      isTold = false
+      this.f.isTrue("nobody has woken the disk Worker", words[Head.DISK_WAKE] !== woken)
       park()
     }
     try {
@@ -739,6 +744,11 @@ const cases: Cases = {
     const BEFORE = 100
     const LONG = 5 * PAGE_BYTES
     const forPage = (cold: Cold): void => cold.near.forget()
+    const forOldPage = (cold: Cold): void => {
+      const inode = fileRow(cold.h, first)
+      cold.near.forget()
+      cold.leaveAsked(inode)
+    }
     const forRoom = (cold: Cold): void => cold.fillUp(true)
     const reads = (h: Hand): number => (read(h, 1, LONG) === 0 ? moved(h) : NO_ANSWER)
     const waits = {
@@ -747,6 +757,13 @@ const cases: Cases = {
       "a write on a full disk": [forRoom, (h: Hand) => fill(h, 1, 5000), 5000, 0],
       "a long write on a full disk": [forRoom, (h: Hand) => fill(h, 1, LONG), LONG, 0],
       "a read": [forPage, reads, BEFORE, BEFORE],
+      "a read behind an old request": [forOldPage, reads, BEFORE, BEFORE],
+      "a write behind an old request": [
+        forOldPage,
+        (h: Hand) => fillAt(h, 1, 1, BEFORE),
+        BEFORE + 1,
+        0,
+      ],
     } as const
     const ways = Object.entries(waits).flatMap(([what, wait]) => [
       { what, wait, isWatched: false },
@@ -1096,7 +1113,6 @@ const cases: Cases = {
   },
   "somebody else's question is answered before the call asks its own"(f) {
     const cold = new Cold(f)
-    const { words, question } = cold
     const leave = (errno: number) => (): void => {
       // The first answer is for a call that a signal has ended.
       if (cold.parks === 1) return cold.answer(errno)
@@ -1104,10 +1120,7 @@ const cases: Cases = {
     }
     for (const errno of [0, -Errno.IO]) {
       cold.near.forget()
-      words[question + LoadField.INODE] = 1
-      words[question + LoadField.FIRST] = 0
-      words[question + LoadField.COUNT] = 1
-      words[question + LoadField.STATE] = LoadState.ASKED
+      cold.leaveAsked(1)
       cold.gives(`after ${errno}`, (h) => stat(h, "/home/u/pub"), 0, leave(errno))
       f.isTrue("it asked for its own", cold.parks > 1)
     }
@@ -1156,6 +1169,31 @@ const cases: Cases = {
       f.isTrue(`${what}: it never asked for its own pages`, cold.parks > 1)
       f.equal(`${what}: bytes after a late error`, moved(h), brings * PAGE_BYTES)
     }
+    f.isWhole(h)
+  },
+  "a write that waited for a save still ignores the previous thread's disk error"(f) {
+    const cold = new Cold(f)
+    const { h } = cold
+    const path = "/open/long"
+    const fd = cold.try(() => make(h, path))
+    f.equal("write", fill(h, fd, PAGE_BYTES), 0)
+    const inode = fileRow(h, path)
+    cold.near.forget()
+    cold.fillUp(true)
+    cold.leaveAsked(inode)
+    cold.gives(
+      "overwrite",
+      () => fillAt(h, fd, 1, FEW_BYTES),
+      0,
+      () => {
+        if (cold.parks === 1) {
+          f.isTrue("the first wait is for a save", cold.isToSave)
+          cold.answer(-Errno.IO)
+        }
+        cold.serve()
+      },
+    )
+    f.isTrue("no request for the missing page after saving", cold.parks > 1)
     f.isWhole(h)
   },
   "a save is waited for whose number would say that there is nothing to save"(f) {
@@ -1807,6 +1845,7 @@ const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "a write that finds no room does not wait for what it has changed itself",
   // TypeScript drops an old answer when a program begins, which nobody does here. It takes the number 0 for nothing.
   "a thread gets no answer that was for the one that had its number before",
+  "a write that waited for a save still ignores the previous thread's disk error",
   "a save is waited for whose number would say that there is nothing to save",
 ])
 /** The build that a page gets doesn't tell its steps. */
