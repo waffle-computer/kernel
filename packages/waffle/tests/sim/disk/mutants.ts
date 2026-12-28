@@ -111,8 +111,8 @@ const OWN_BLOCK_FAILS =
   '    if (isInDoubt && this.flushes > 0) throw new NotWritten(Errno.IO, "a block cannot be read")\n'
 /** Since when changes are missing, in the two words of a time. */
 const GAP_TIME = "since: index.latest.slice(), later }"
-const BACK_IN_DOUBT =
-  "  if (complete && unread) return { ...complete, doubt: complete.index.latest.slice() }\n"
+/** The start goes by an older root record, because the device doesn't give the newest one. */
+const BACK_IN_DOUBT = "  return { ...only, doubt: only.latest }\n"
 const gapTold = (words: string): string =>
   `since: index.latest.map((word, i) => (${words})), later }`
 /** What an owner writes again before its first commit. */
@@ -492,7 +492,7 @@ export const mutants: readonly DiskDefect[] = [
     name: "older-commit-told-to-nobody",
     file: VOLUME,
     find: BACK_IN_DOUBT,
-    replace: "  if (complete && unread) return { ...complete, doubt: undefined }\n",
+    replace: "  return { ...only, doubt: undefined }\n",
     caughtBy: DiskCheck.REPLIES,
     foundIn: "newest-record-unread-when-only-that-one-confirms",
   },
@@ -502,8 +502,8 @@ export const mutants: readonly DiskDefect[] = [
     file: VOLUME,
     find: BACK_IN_DOUBT,
     replace: BACK_IN_DOUBT.replace(
-      ".slice()",
-      ".map((word, i) => (i === 0 ? word + 2_000_000 : word))",
+      "latest",
+      "latest.map((word, i) => (i === 0 ? word + 2_000_000 : word))",
     ),
     caughtBy: DiskCheck.OPENS,
     foundIn: "newest-record-unread-when-only-that-one-confirms",
