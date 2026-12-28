@@ -2,7 +2,7 @@
 import { type Around, type CoreModules, type Imports, RustCore } from "../../../kernel/core/core.ts"
 import { answerOf } from "../../../kernel/core/reply.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
-import type { Waited } from "../../../kernel/core/host-calls.ts"
+import type { HostCalls, Waited } from "../../../kernel/core/host-calls.ts"
 import type { PageCore } from "../../../kernel/core/page.ts"
 import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
 import { addressesOf, type Tables } from "../../../kernel/core/tables.ts"
@@ -183,7 +183,7 @@ export async function freeDeleted(kernel: Kernel, limitMs: number): Promise<void
 }
 
 /** What another module needs to call this core. */
-export function offeredBy({ core }: Kernel): WebAssembly.Exports {
+export function offeredBy(core: HostCalls): WebAssembly.Exports {
   if (!(core instanceof OnlyRust)) throw new Error("this needs the core in Rust")
   return core.ownExports
 }
