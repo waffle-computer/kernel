@@ -92,28 +92,34 @@ fn wait(kind: i32, id: i32, options: i32, out: u32) -> Here<u32> {
         return Some(Err(Errno::EINVAL.into()));
     };
     let tries = Tries::new(Handled::Restarts).for_child();
-    let (mut status, mut time) = (0, 0);
+    let (mut status, mut uid, mut time) = (0, 0, 0);
     let waited = tries.until_over(|_| {
-        let (reply, said, ran) = registers::wait(kind, id, how);
-        (status, time) = (said, ran);
+        let (reply, said, user, ran) = registers::wait(kind, id, how);
+        (status, uid, time) = (said, user, ran);
         reply
     })?;
     if let Ok(pid) = waited {
-        tell(out, pid, status);
+        tell(out, pid, status, uid);
         if has_usage {
             out.put_long::<24>(time * NS_PER_UNIT);
         }
     }
     Some(waited.map(|_| 0))
 }
-/// What the kernel takes besides the kind of children, see `layout::wait_how`. Nothing when no event is asked.
+/// Translate to `layout::wait_how`, rejecting unknown bits and requests without events.
 #[inline(always)]
 fn asked(options: i32) -> Option<i32> {
+    const KNOWN: i32 = wait_option::EXITED
+        | wait_option::STOPPED
+        | wait_option::CONTINUED
+        | wait_option::NOHANG
+        | wait_option::NOWAIT
+        | wait_option::WUSAGE;
     let if_asked = |option: i32, bit: i32| if options & option != 0 { bit } else { 0 };
     let events = if_asked(wait_option::EXITED, wait_event::ENDED)
         | if_asked(wait_option::STOPPED, wait_event::STOPPED)
         | if_asked(wait_option::CONTINUED, wait_event::CONTINUED);
-    if events == 0 {
+    if events == 0 || options & !KNOWN != 0 {
         return None;
     }
     let ways = if_asked(wait_option::NOHANG, wait_how::RETURNS)
@@ -122,7 +128,7 @@ fn asked(options: i32) -> Option<i32> {
 }
 /// The fields of `siginfo`. All are 0 when there is no child to tell of yet.
 #[inline(always)]
-fn tell(out: Span, pid: u32, status: i32) {
+fn tell(out: Span, pid: u32, status: i32, uid: u32) {
     let has_child = pid != 0;
     let (code, value) = if has_child {
         became(status)
@@ -132,7 +138,7 @@ fn tell(out: Span, pid: u32, status: i32) {
     out.put_word::<0>(pid);
     out.put_word::<4>(code as u32);
     out.put_word::<8>(value as u32);
-    out.put_word::<12>(0);
+    out.put_word::<12>(uid);
     out.put_word::<16>(if has_child { signal::CHLD as u32 } else { 0 });
 }
 
