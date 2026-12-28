@@ -26,11 +26,14 @@ export function leaveVolume(w: Int32Array, limitMs = LAST_SAVE_MS): void {
  * up: the volume stays as it was before that save, and a page that comes back saves the changes then.
  *
  * Here the page waits until the lock is free. One that is stopped with it keeps it, and a tab that is in line hears nothing. Only Chromium
- * says that it is about to stop a page, and its Workers need no page to close a file.
+ * says that it is about to stop a page, and its Workers need no page to close a file. False when the lock isn't free in time: nothing ends
+ * one long write.
  */
-export function waitForStop(w: Int32Array, limitMs = CLOSE_MS): void {
+export function waitForStop(w: Int32Array, limitMs = CLOSE_MS): boolean {
   const limit = performance.now() + limitMs
-  while (HAS_LOCK.has(fileState(w)) && performance.now() < limit);
+  const isFree = (): boolean => !HAS_LOCK.has(fileState(w))
+  while (!isFree() && performance.now() < limit);
+  return isFree()
 }
 /** The disk Worker has the volume's lock, or may still get it. */
 const HAS_LOCK: ReadonlySet<FileState> = new Set([

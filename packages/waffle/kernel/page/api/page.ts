@@ -113,7 +113,6 @@ export interface Started extends Machine {
   readonly tellWatchers: () => Promise<void>
 }
 export interface Page {
-  readonly options: RuntimeOptions
   /** Rejects when the system could not start. */
   readonly started: Promise<Started>
   readonly ending: Ending

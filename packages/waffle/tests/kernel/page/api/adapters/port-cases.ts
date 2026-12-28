@@ -99,6 +99,8 @@ const CHILD = `return new Promise((done) => {
 })`
 /** So many programs start, each in a Worker that looks for the page's lock while the page is without it. */
 const THEFTS = 4
+/** A page gives up a Worker that says nothing for 20 seconds. This is longer than one such wait, and shorter than the runner's limit. */
+const THEFTS_MS = 50_000
 /** Stops a Worker before its first step, until the page's lock is away. */
 const STOPS = `const stops = new Int32Array(new SharedArrayBuffer(4))
 postMessage({ stops })
@@ -111,6 +113,23 @@ interface Said {
   readonly stops?: Int32Array
   readonly otherLocks?: true
 }
+/** What became of one Worker, as a case that hangs tells it. */
+const Stage = {
+  Silent: "has said nothing",
+  Begun: "has begun and is held before its first step",
+  Looks: "looks for the page's lock, which is away",
+  Looked: "has looked in vain, and the page is to have its lock again",
+  Over: "has looked in vain, and the page has its lock again",
+  EndedSilent: "was ended before it said anything",
+  EndedLooking: "was ended before it had looked",
+} as const
+interface Theft {
+  readonly begins: Promise<Int32Array>
+  readonly looks: Promise<void>
+  /** The page has ended it. */
+  readonly ended: Promise<void>
+  stage: (typeof Stage)[keyof typeof Stage]
+}
 /**
  * The browser's locks and the Workers for programs, as in Safari when it suspends a page. The page's lock is taken away each time
  * that a Worker begins, and the page asks for it again only when the Worker has looked for it. A browser may be as slow.
@@ -118,8 +137,9 @@ interface Said {
 class Thefts {
   /** The page's lock. */
   name = ""
-  /** So many Workers have looked in vain. */
-  looked = 0
+  /** For each Worker, in the order in which the page made them. */
+  private readonly thefts: Theft[] = []
+  private isStopped = false
   /** Settled when the page may ask for it. */
   private away = Promise.resolve()
   /** One after the other. The page has its lock when it is settled. */
@@ -141,35 +161,73 @@ class Thefts {
     startMachine: ({ workers }, ...rest) =>
       startSystem({ sources: workers, locks: this.locks }, ...rest),
   }))
+  /** So many Workers have looked in vain. */
+  get looked(): number {
+    return this.count(Stage.Looked) + this.count(Stage.Over)
+  }
+  /** So many said nothing until the page gave them up. WebKit made such a one in CI, and nobody knows why. */
+  get silent(): number {
+    return this.count(Stage.EndedSilent)
+  }
+  private count(stage: Theft["stage"]): number {
+    return this.thefts.filter((theft) => theft.stage === stage).length
+  }
   readonly runner = (): Worker => {
     const worker = new Worker(this.script, { type: "module" })
     const begins = Promise.withResolvers<Int32Array>()
     const looks = Promise.withResolvers<void>()
+    const ended = Promise.withResolvers<void>()
+    const theft: Theft = {
+      begins: begins.promise,
+      looks: looks.promise,
+      ended: ended.promise,
+      stage: Stage.Silent,
+    }
+    this.thefts.push(theft)
     worker.addEventListener("message", (event: MessageEvent<Said | undefined>) => {
       const { stops, otherLocks } = event.data ?? {}
       if (otherLocks) looks.resolve()
       if (!stops) return
       // The kernel doesn't know this message.
       event.stopImmediatePropagation()
+      theft.stage = Stage.Begun
       begins.resolve(stops)
     })
-    this.last = this.last.then(() => this.steal(begins.promise, looks.promise))
+    const terminate = worker.terminate.bind(worker)
+    worker.terminate = () => {
+      if (theft.stage === Stage.Silent) theft.stage = Stage.EndedSilent
+      ended.resolve()
+      terminate()
+    }
+    this.last = this.last.then(() => this.steal(theft))
     return worker
   }
-  private async steal(begins: Promise<Int32Array>, looks: Promise<void>): Promise<void> {
-    const stops = await begins
-    this.away = looks
+  private async steal(theft: Theft): Promise<void> {
+    const { begins, looks, ended } = theft
+    // From one that was ended nothing comes any more, and the next one must not wait for it.
+    const stops = await Promise.race([begins, ended])
+    if (!stops || this.isStopped) return
+    const hasLooked = Promise.race([looks.then(() => true), ended.then(() => false)])
+    this.away = hasLooked.then(() => {})
     // Whoever steals it gives it back at once, so it is free.
     await navigator.locks.request(this.name, { steal: true }, () => {})
+    theft.stage = Stage.Looks
     Atomics.store(stops, 0, 1)
     Atomics.notify(stops, 0)
-    await looks
-    this.looked++
-    while (!(await isTaken(navigator.locks, this.name))) await sleep(1)
+    theft.stage = (await hasLooked) ? Stage.Looked : Stage.EndedLooking
+    while (!this.isStopped && !(await isTaken(navigator.locks, this.name))) await sleep(1)
+    if (theft.stage === Stage.Looked) theft.stage = Stage.Over
   }
   /** Also for the Worker that waits for the next program. */
   over(): Promise<void> {
     return this.last
+  }
+  /** The runtime is about to end, and its lock doesn't come back. */
+  stop(): void {
+    this.isStopped = true
+  }
+  describe(): string {
+    return this.thefts.map(({ stage }, i) => `Worker ${i} ${stage}`).join("; ")
   }
 }
 
@@ -256,15 +314,28 @@ const startCases: readonly PageCase[] = [
       const { runner, start } = thefts
       await place.runtime.dispose()
       const own = new Place({ onError, workers: { runner } }, start)
-      try {
+      let step = "the first command"
+      const work = async (): Promise<unknown> => {
         await own.sh("true")
         thefts.name = await lockOfPage()
         await addScripts(own, JS)
         let said = ""
-        for (let i = 0; i < THEFTS; i++) said += (await own.sh("js -e 0; echo $?")).out
+        for (let i = 0, more = 1; i < THEFTS; i++) {
+          step = `program ${i + 1} of ${THEFTS}`
+          const { silent } = thefts
+          const { out } = await own.sh("js -e 0; echo $?")
+          // Its Worker never began. That says nothing about the lock, so one more program may start instead.
+          if (out !== "0\n" && thefts.silent > silent && more-- > 0) i--
+          else said += out
+        }
+        step = "the Worker for the next program"
         await thefts.over()
         return [said, thefts.looked >= THEFTS, heard]
+      }
+      try {
+        return await inTime(work(), THEFTS_MS, () => `${step} did not end: ${thefts.describe()}`)
       } finally {
+        thefts.stop()
         await own.runtime.dispose()
       }
     },
@@ -288,6 +359,16 @@ const startCases: readonly PageCase[] = [
     },
   },
 ]
+/** Answers as `work` does, or fails after `ms` with what `why` says then. */
+async function inTime<T>(work: Promise<T>, ms: number, why: () => string): Promise<T> {
+  const late = Promise.withResolvers<never>()
+  const timer = setTimeout(() => late.reject(new Error(why())), ms)
+  try {
+    return await Promise.race([work, late.promise])
+  } finally {
+    clearTimeout(timer)
+  }
+}
 /** The one that a page has for as long as its runtime lives. The names of its Workers' locks are longer and begin with it. */
 async function lockOfPage(): Promise<string> {
   const { held = [] } = await navigator.locks.query()

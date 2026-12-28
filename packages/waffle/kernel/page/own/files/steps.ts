@@ -293,15 +293,8 @@ export class Steps {
   }
 
   async statOpen(handle: number, name: string): Promise<StoreStat> {
-    const { files } = this
-    let stat = newStat()
-    await this.step(name, () => {
-      const seen = files.inRust?.statOpen(handle)
-      if (seen === undefined) return files.fstat(handle, stat)
-      if (typeof seen === "number") return seen
-      stat = seen
-      return 0
-    })
+    const stat = newStat()
+    await this.step(name, () => this.files.fstat(handle, stat))
     return stat
   }
   /** Nothing when there is no such file. */
