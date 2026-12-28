@@ -51,10 +51,10 @@ const freesTheLockAndTellsNobody = fault(
  * `terminalFaultsInCalls` and `diskFaultsInCalls` are not in it. The same fault in the TypeScript core has the same name. There
  * are more of those, and each of the others has its reason. None is missing because nothing found it.
  *
- * With both cores the same code in TypeScript waits for the lock, steps aside, asks whether a Worker has to stop, gives up a system,
- * and sees to what the disk Worker has left. That is most of `lock/turns/faults.ts`, and in `lock/lives/faults.ts`:
+ * With both cores the same code in TypeScript waits for the lock, steps aside, asks whether a Worker has to stop, and gives up a
+ * system. That is most of `lock/turns/faults.ts`, and in `lock/lives/faults.ts`:
  *
- * - `given-up-while-one-is-gone-with-the-lock`, `undone-before-its-end`, `page-gives-up-and-keeps-the-lock`, `names-stay-closed`
+ * - `given-up-while-one-is-gone-with-the-lock`, `undone-before-its-end`, `page-gives-up-and-keeps-the-lock`
  * - `asks-and-goes-on`
  * - `told-to-stop-and-takes-the-lock-to-free-files`: only a wait in a promise gets the lock there.
  * - `told-to-stop-and-keeps-what-it-had-left`: a call in Rust that finds its own lock leaves it to TypeScript.
@@ -232,6 +232,22 @@ const lives = [
     LivesProperty.CLEARED,
     BURIAL,
     "            release_handle(me, Some(handle));\n",
+    "",
+  ),
+  // What the disk Worker leaves when it ends in the middle of a change.
+  fault(
+    "names-stay-closed",
+    LivesProperty.CLEARED,
+    UNDO,
+    "entry.before.get().wrapping_add(2)",
+    "entry.before.get().wrapping_add(1)",
+  ),
+  // The change was whole, and only readers were not let in yet.
+  fault(
+    "names-of-a-finished-change-stay-closed",
+    LivesProperty.CLEARED,
+    UNDO,
+    "            word.store(word.get().wrapping_add(1));\n",
     "",
   ),
   fault(

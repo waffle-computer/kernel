@@ -379,7 +379,8 @@ Most suites of the disk are there once more too: `disk-in-rust`, `disk-prompt-in
 `disk-torn-in-rust` and `disk-torn-order-in-rust`. They have the same requests, faults and rules. The programs
 make their calls with the core in Rust, in a module that is built as the one for a page, with the part beside
 programs in it. Only the number of looks at a lock that is taken is smaller, as in all suites on that core. The
-disk Worker is the one in TypeScript, as in a page, and so are most of the planted faults.
+disk Worker has an instance of that module too, as in such a page, and the programs can have a turn each time it
+gives the lock back. Its files, its log and its tree are TypeScript, and so are most of the planted faults.
 
 `tests/sim/disk/calls.ts` lists what a program can ask of either core. In `calls-in-typescript.ts` and
 `rust/volume-calls.ts` are the two that answer. A call in Rust goes through `PageCore`, because the disk Worker

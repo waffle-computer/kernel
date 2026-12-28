@@ -103,7 +103,8 @@ export interface Volume {
  * Names and metadata also are in a tree. It is changed in memory with every commit, and written now and then.
  */
 export class SharedDisk {
-  private readonly w: Int32Array
+  /** The words of the store. */
+  readonly w: Int32Array
   private readonly bytes: Uint8Array
   readonly lock: SharedLock
   private readonly cache: Helpers["cache"]

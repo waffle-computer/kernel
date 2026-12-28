@@ -137,7 +137,7 @@ async function work(setup: OwnDiskSetup, { post, going, ...device }: Around): Pr
     post({ trouble: troubleOf(error) })
   }
 }
-/** The browser can end the open file meanwhile. As `openWithRetries` does it. */
+/** The browser can end the open file meanwhile. As `readWithRetries` does it. */
 async function mount(file: OpenFile, open: () => OneRecord): Promise<OneRecord> {
   try {
     return open()

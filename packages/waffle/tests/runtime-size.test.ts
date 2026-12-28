@@ -79,6 +79,7 @@ const WITHOUT_RUST = new Set(
     "facts.ts",
     "handling.ts",
     "long-times.ts",
+    "new-files.ts",
     "shared-numbers.ts",
     "source.ts",
   ].map((file) => `${CORE}${file}`),

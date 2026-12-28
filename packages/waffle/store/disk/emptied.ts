@@ -69,7 +69,8 @@ export function giveAway(index: Index, { name, mode, owner }: Emptied): Int32Arr
 function hasPlaceForNew(index: Index): boolean {
   return isReadable(() => index.tree.find(index.nextFile, Item.INODE, 0))
 }
-function emptyFolder(mode: number, owner: number, time: Int32Array): Int32Array {
+/** In the top directory, or that one itself. */
+export function emptyFolder(mode: number, owner: number, time: Int32Array): Int32Array {
   const inode = new Int32Array(Saved.WORDS)
   inode[Saved.MODE] = (FileType.DIR << TYPE_SHIFT) | mode
   inode[Saved.NLINK] = 2

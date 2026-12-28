@@ -233,8 +233,7 @@ fn put_file(edit: Edit, stage: &'static Bytes, given: Given, directory: InodeId)
         }
         return free.id;
     }
-    // It has no pages, and a directory that is gone has left something where a file has its first ones.
-    edit.set(row.text(), None);
+    // A directory that is gone has left something in these two.
     marked.fill(new.field(Inode::above), 0);
     marked.fill(new.field(Inode::cookie), 0);
     if !text.is_empty() {
@@ -511,6 +510,8 @@ fn free_file(edit: Edit, inode: InodeId) -> u32 {
     edit.set(row.indirect(), Place::Hole);
     edit.set(row.double(), Place::Hole);
     edit.set(row.mode(), Mode::FREE);
+    // A `truncate` between two steps looks for its file by the number, and must not find it here.
+    edit.set(row.file(), 0);
     free_inode(edit, inode);
     pieces(text.bytes)
 }

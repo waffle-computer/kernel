@@ -1,6 +1,14 @@
 /** The page types while somebody else has the lock, and the Worker that does the rest of it then ends in the middle. */
 import { afterAll, expect, test } from "bun:test"
-import { Kernel, kernelLayout, Master, PAGE_OWNER, SharedStore, Terminals } from "../core.ts"
+import {
+  Durable,
+  formatFiles,
+  Kernel,
+  kernelLayout,
+  Master,
+  PAGE_OWNER,
+  Terminals,
+} from "../core.ts"
 import { EndingKernel } from "../ending-kernel.ts"
 import { memoryFor, pageCore } from "./api/memory.ts"
 import { Core } from "../core/builds.ts"
@@ -15,7 +23,7 @@ const at = kernelLayout({ pages: 256, processes: 64 })
 
 test("a key is echoed although the Worker that was about to do that has ended", async () => {
   const { memory, core } = memoryFor(at)
-  SharedStore.format(memory, at, false)
+  formatFiles(memory, at, Durable.NO)
   const page = new Kernel(memory, at, PAGE_OWNER)
   page.mutex.mayPark = false
   const screen = new Terminals(page)

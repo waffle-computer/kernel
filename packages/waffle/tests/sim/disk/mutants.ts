@@ -1,3 +1,4 @@
+import { Item } from "../../../store/disk/items.ts"
 import { DiskCheck, OrderCheck } from "./checks.ts"
 import type { CaseName } from "./cases.ts"
 import { type SuiteMutant } from "../engine.ts"
@@ -57,7 +58,7 @@ export const lastCommitMutants: readonly SuiteMutant[] = [
   const hasSource = (): boolean => {
     let isThere = false
     index.tree.scan(0, 0, 0, (_file, kind) => {
-      isThere ||= kind === Item.TEXT
+      isThere ||= kind === ${Item.TEXT}
       return true
     })
     return isThere
@@ -71,7 +72,7 @@ export const lastCommitMutants: readonly SuiteMutant[] = [
     find: LAST_IS_WHOLE,
     replace: `    pagesOf(group).every(
       ([number, run]) =>
-        index.tree.find(number, Item.TEXT, 0) || contentsAt(file, run) !== undefined,
+        index.tree.find(number, ${Item.TEXT}, 0) || contentsAt(file, run) !== undefined,
     )
   const pagesOf = (group: Int32Array): [number, Run][] => {
     const last = new Index(Tree.inMemory())

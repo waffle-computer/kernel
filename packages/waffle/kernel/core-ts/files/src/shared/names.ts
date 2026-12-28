@@ -1,4 +1,4 @@
-import { Errno, FileType, ROOT_INO, SOURCE_WORDS } from "../store.ts"
+import { Errno, FileType, SOURCE_WORDS } from "../store.ts"
 import { freePage, freeSlot, type Locked } from "./changes.ts"
 import { HandleLost } from "./disk-file.ts"
 import { eachPlace, type Index, Item } from "./index.ts"
@@ -102,20 +102,6 @@ export class NameCache {
   }
 
   // ---- From disk ----
-
-  /** Before anybody else sees the memory: put the top directory there, without its names. */
-  static mount(index: Index, memory: SharedArrayBuffer, at: Layout): void {
-    const w = new Int32Array(memory, at.base * 4)
-    const f = new Float64Array(memory, at.base * 4)
-    const { tree } = index
-    // Also when nothing is left of the volume: the files that are gone had numbers too.
-    w[Head.NEXT_FILE] = index.nextFile
-    if (!tree.find(ROOT_INO, Item.INODE, 0)) return
-    const r = at.inode + ROOT_INO * I.WORDS
-    takeInode(tree.words, tree.at, tree.length, w, f, r, ROOT_INO)
-    w[r + I.PARENT] = ROOT_INO
-    w.set(index.latest, Head.LATEST)
-  }
 
   /** Bring the names of the directory in `row` into memory, with the inodes they lead to. 0, or -errno. */
   bring(row: number): number {

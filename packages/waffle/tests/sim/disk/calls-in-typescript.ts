@@ -21,6 +21,7 @@ import {
   type Save,
   type Tables,
 } from "./calls.ts"
+import { inTypeScript } from "../../../store/disk/helpers.ts"
 import { volumeLayout } from "./sizes.ts"
 
 /** The number by which the lock knows the programs. */
@@ -211,5 +212,9 @@ class CallsInTypescript implements Calls {
 export const coreInTypescript: ProgramCore = (pages) => {
   const at = volumeLayout(pages)
   const tables = { memory: new SharedArrayBuffer(at.bytes), at }
-  return { ...tables, callsWith: (disk) => new CallsInTypescript(tables, disk) }
+  return {
+    ...tables,
+    diskParts: () => ({ make: inTypeScript, answered: () => {} }),
+    callsWith: (disk) => new CallsInTypescript(tables, disk),
+  }
 }

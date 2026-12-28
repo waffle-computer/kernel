@@ -1,44 +1,20 @@
-/** Names that are saved leave memory and come back, with the core in Rust. Which directory goes, and what the tree has of its names, is said here. */
-import { HandleLost } from "../../store/disk/disk-file.ts"
-import type { Given, Helpers } from "../../store/disk/helpers.ts"
-import { StoreErrno as Errno, FileType, Head, InodeField, SOURCE_WORDS } from "../core.ts"
-import { eachPlace, Item } from "../core-ts/files/src/shared/index.ts"
-import {
-  DIRECT_PAGES,
-  fileAt,
-  INLINE_NAME_WORDS,
-  OVERFLOW_WORDS,
-} from "../core-ts/files/src/shared/layout.ts"
-import { Saved, SavedName, TYPE_SHIFT } from "../core-ts/files/src/shared/records.ts"
-import { GIVEN_NAME } from "./area.ts"
+/** Names that are saved leave memory and come back, with the core in Rust. Which directory goes is said here. */
+import type { Given, Helpers } from "../../../store/disk/helpers.ts"
+import { namesIn, type SavedEntry } from "../../../store/disk/saved-names.ts"
+import { StoreErrno as Errno, Head, InodeField } from "../../core.ts"
+import { fileAt, INLINE_NAME_WORDS, OVERFLOW_WORDS } from "../../core-ts/files/src/shared/layout.ts"
+import { Saved } from "../../core-ts/files/src/shared/records.ts"
+import { GIVEN_NAME } from "../area.ts"
 import type { DiskCore } from "./disk.ts"
-import { DiskList, Leaving } from "./shared-numbers.ts"
+import { DiskList, Leaving } from "../shared-numbers.ts"
 
 /** Try this often when programs take the room that was just made. */
 const ROOM_TRIES = 3
 /** With less than one row of so many free, directories leave until one more of so many is. */
 const FEW = 8
-const NAME_BYTES = (1 << TYPE_SHIFT) - 1
 const WORD_BYTES = Int32Array.BYTES_PER_ELEMENT
-const NO_TEXT = new Int32Array(0)
 const rowsFor = (words: number): number => Math.ceil(words / OVERFLOW_WORDS)
 
-/** What the tree has of a file, but not where all of its pages are. */
-interface SavedFile {
-  /** As in `Saved`. */
-  readonly inode: Int32Array
-  /** Where the first pages are, as its row in memory says it. */
-  readonly places: Int32Array
-  /** What a link says, or where the contents of a file are. */
-  readonly text: Int32Array
-}
-/** A name, and what it leads to. */
-export interface SavedEntry extends SavedFile {
-  readonly file: number
-  readonly cookie: number
-  readonly length: number
-  readonly name: Int32Array
-}
 /** How many rows are free. */
 export interface FreeRows {
   inodes: number
@@ -163,59 +139,10 @@ export class NamesInRust implements Readonly<Helpers["names"]> {
 
   /** All names of a directory with their files. Undefined when the disk does not have what was written there. */
   private read(directory: number): SavedEntry[] | undefined {
-    try {
-      const names = this.readNames(directory)
-      const all: SavedEntry[] = []
-      for (const name of names) {
-        const file = this.readFile(name.file)
-        if (!file) return undefined
-        const entry = { ...name, ...file }
-        // No program can have made one that is longer than the whole stage.
-        if (wordsFor(entry, 0) > this.core.stage.length) return undefined
-        all.push(entry)
-      }
-      return all
-    } catch (error) {
-      if (error instanceof HandleLost) throw error
-      return undefined
-    }
-  }
-  private readNames(directory: number): Omit<SavedEntry, keyof SavedFile>[] {
-    const names: Omit<SavedEntry, keyof SavedFile>[] = []
-    this.given.index.tree.scan(directory, Item.NAME, 0, (file, kind, cookie, words, at, length) => {
-      if (file !== directory || kind !== Item.NAME) return false
-      names.push({
-        file: words[at + SavedName.CHILD]!,
-        cookie,
-        length: words[at + SavedName.LENGTH]! & NAME_BYTES,
-        name: words.slice(at + SavedName.NAME, at + length),
-      })
-      return true
-    })
-    return names
-  }
-  private readFile(file: number): SavedFile | undefined {
-    const inode = new Int32Array(Saved.WORDS)
-    const places = new Int32Array(DIRECT_PAGES)
-    const texts: Int32Array[] = []
-    let isFound = false
-    const place = (page: number, block: number): void => {
-      if (page < DIRECT_PAGES) places[page] = -block
-    }
-    this.given.index.tree.scan(file, Item.INODE, 0, (of, kind, arg, words, at, length) => {
-      if (of !== file || kind > Item.BLOCKS) return false
-      if (kind === Item.INODE) {
-        isFound = true
-        inode.set(words.subarray(at, at + length))
-      }
-      if (kind === Item.TEXT) texts.push(words.slice(at, at + length))
-      if (kind !== Item.BLOCKS) return true
-      // The places of others are looked up when they are needed.
-      if (arg === 0) eachPlace(words, at, length, place)
-      return false
-    })
-    const text = joined(texts)
-    return isFound && text.length === textWords(inode) ? { inode, places, text } : undefined
+    const names = namesIn(this.given.index, directory)
+    // No program can have made one that is longer than the whole stage.
+    const isPossible = names?.every((name) => wordsFor(name, 0) <= this.core.stage.length)
+    return isPossible ? names : undefined
   }
 
   // ---- Room ----
@@ -268,12 +195,6 @@ const isEnough = (free: Readonly<FreeRows>, wanted: Readonly<FreeRows>): boolean
 /** How many rows a name takes with its text. */
 export const rowsOf = ({ name, text }: SavedEntry): number =>
   1 + (name.length > INLINE_NAME_WORDS ? rowsFor(name.length) : 0) + rowsFor(text.length)
-/** How long the text of a file is that has one. */
-function textWords(inode: Int32Array): number {
-  const type = inode[Saved.MODE]! >>> TYPE_SHIFT
-  if (type === FileType.LINK) return Math.ceil((inode[Saved.SIZE]! >>> 0) / WORD_BYTES)
-  return type === FileType.FILE && inode[Saved.AUX] !== 0 ? SOURCE_WORDS : 0
-}
 
 /** How many words a name takes on the stage, see `GIVEN_NAME`. For a file in memory it needs nothing but the name. */
 function wordsFor({ name, inode, places, text }: SavedEntry, row: number): number {
@@ -294,14 +215,4 @@ export function putGiven(stage: Int32Array, at: number, entry: SavedEntry, row: 
     stage.set(piece, to)
     to += piece.length
   }
-}
-function joined(pieces: readonly Int32Array[]): Int32Array {
-  if (pieces.length < 2) return pieces[0] ?? NO_TEXT
-  const all = new Int32Array(pieces.reduce((sum, piece) => sum + piece.length, 0))
-  let at = 0
-  for (const piece of pieces) {
-    all.set(piece, at)
-    at += piece.length
-  }
-  return all
 }

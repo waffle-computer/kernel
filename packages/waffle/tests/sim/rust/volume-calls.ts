@@ -5,6 +5,7 @@
  */
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { type CoreModules, RustCore } from "../../../kernel/core/core.ts"
+import { DiskCore, inRust } from "../../../kernel/core/disk/disk.ts"
 import type { Facts } from "../../../kernel/core/facts-in-rust.ts"
 import { FilesInRust } from "../../../kernel/core/files-in-rust.ts"
 import { ListsInRust } from "../../../kernel/core/lists-in-rust.ts"
@@ -49,8 +50,10 @@ export interface BuiltCore {
   readonly planted: number
 }
 
-/** Only the page makes calls here, and it has an area of its own. */
-const NO_WORKERS = { workers: 0 } as const
+/** Beside the disk Worker only the page makes calls here, and it has an area of its own. */
+const NO_WORKERS = { workers: 0, hasDisk: true } as const
+/** The lock is with nobody. */
+const FREE = 0
 /** The page acts as root everywhere. */
 const AS_ITSELF: Beside = { acts: ActsAs.Itself }
 /** A call that asks the disk Worker more often than this will never have all that it needs. */
@@ -75,6 +78,32 @@ interface Saves {
 type Truncate = (caller: number, fd: number, size: bigint, how: number) => bigint
 type MakeAll = (caller: number, from: number, bytes: number) => bigint
 
+/** What the module gets with its start, for the Worker of this kernel. */
+const startOf = (modules: CoreModules, { at, worker }: Kernel, planted: number) => ({
+  at: { ...addressesOf(modules, at, worker), planted },
+})
+/** The disk Worker's instance. Whenever it has given the lock back, others can have a turn. */
+class PausingCore extends RustCore {
+  declare readonly kernel: WebAssembly.Exports
+  constructor(modules: CoreModules, kernel: Kernel, planted: number, onUnlocked: () => void) {
+    super(modules, kernel, startOf(modules, kernel, planted))
+    const pausing =
+      (call: Call): Call =>
+      (...given) => {
+        const answer = call(...given)
+        if (kernel.mutex.holder === FREE) onUnlocked()
+        return answer
+      }
+    const calls = Object.entries(this.kernel).filter(isCallOfDisk)
+    const all = calls.map(([name, call]) => [name, pausing(call)] as const)
+    this.kernel = { ...this.kernel, ...Object.fromEntries(all) }
+  }
+}
+type Call = (...given: readonly number[]) => number
+/** The one that cleans up after a call that has failed comes before the error goes on, and nobody has a turn then. */
+const isCallOfDisk = (entry: [string, unknown]): entry is [string, Call] =>
+  typeof entry[1] === "function" && entry[0] !== "abandon"
+
 /**
  * Emptying a long file takes several steps, and so does making another program of one. Whoever does it can be ended between two of them.
  */
@@ -88,7 +117,7 @@ class SteppedCore extends RustCore {
     /** The page's own process, which makes all calls here. */
     private readonly slot: number,
   ) {
-    super(modules, kernel, { at: { ...addressesOf(modules, kernel.at, kernel.worker), planted } })
+    super(modules, kernel, startOf(modules, kernel, planted))
     const cut = this.kernel.truncate as unknown as Truncate
     const truncate: Truncate = (caller, fd, size, how) => {
       if (this.endsAfterStep && (how & Step.LATER) !== 0) throw new Ended()
@@ -234,11 +263,7 @@ class CallsInRust implements Calls {
   private get isAnswered(): boolean {
     return this.isForRoom ? this.watch.isSaveOver : !this.watch.isAsked
   }
-  private onDisk: Kernel | undefined
   answered(goOn: () => void): void {
-    const { memory, at } = this.tables
-    this.onDisk ??= new Kernel(memory, at, DISK_OWNER)
-    this.onDisk.wakeDiskWaiters()
     if (!this.isWaiting || !this.isAnswered) return
     this.isWaiting = false
     this.isForRoom = false
@@ -404,5 +429,13 @@ export const coreInRust =
     const core = newTables(at, NO_WORKERS)
     const tables = { memory: core.tables.buffer as unknown as SharedArrayBuffer, at }
     const all = { ...modules, ...core }
-    return { ...tables, callsWith: (disk) => new CallsInRust(tables, all, planted, disk, check) }
+    return {
+      ...tables,
+      diskParts: (onUnlocked) => {
+        const kernel = new Kernel(tables.memory, at, DISK_OWNER)
+        const disk = new DiskCore(new PausingCore(all, kernel, planted, onUnlocked))
+        return { make: inRust(disk), answered: () => disk.answered() }
+      },
+      callsWith: (disk) => new CallsInRust(tables, all, planted, disk, check),
+    }
   }

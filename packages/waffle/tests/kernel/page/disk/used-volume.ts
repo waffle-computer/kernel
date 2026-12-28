@@ -13,6 +13,8 @@ import { troubleOf } from "../../../../kernel/page/disk-trouble.ts"
 import { PageFiles } from "../../../../kernel/page/page-files.ts"
 import type { SharedDisk } from "../../../../store/disk/disk.ts"
 import { type FirstLook, VolumeFile } from "../../../../store/disk/disk-file.ts"
+import type { OpenFile } from "../../../../store/disk/disk-loop.ts"
+import type { MakeHelpers } from "../../../../store/disk/helpers.ts"
 import { openVolume } from "../../../../store/disk/volume.ts"
 import { Errno } from "../../../../vfs/errno.ts"
 import { FakeStorage } from "../../../store/fake-storage.ts"
@@ -27,6 +29,7 @@ import {
   PAGE_OWNER,
   SOURCE_WORDS,
 } from "../../core.ts"
+import { diskSide } from "../../disk-side.ts"
 import { WORKER } from "../../world.ts"
 import { memoryFor, pageCore, type TestMemory } from "../api/memory.ts"
 import { NO_END } from "../api/start-later.ts"
@@ -82,6 +85,8 @@ export function namesIn(programs: Programs, path: string): string[] | number {
   return errno < 0 ? errno : names
 }
 
+const makerOn = ({ memory }: TestMemory): MakeHelpers => diskSide(memory, AT).make
+
 /** Most of its names are in the tree and not in the log. */
 export async function usedVolume(
   image: SystemImage,
@@ -89,7 +94,7 @@ export async function usedVolume(
 ): Promise<MemoryFile> {
   const file = new MemoryFile()
   const tables = memoryFor(AT)
-  const disk = openVolume(tables.memory, AT, DISK, file)
+  const disk = openVolume(tables.memory, AT, DISK, file, undefined, undefined, makerOn(tables))
   const programs = await installed(tables, disk, image)
   fill(programs)
   const save = (): void => expect(programs.sync()).toBe(0)
@@ -150,25 +155,35 @@ const nameOf = (errno: number): string | undefined =>
 
 /** All that a start does with a volume and can't do without. Answers root's programs in that system. */
 export async function start(file: MemoryFile, image: SystemImage): Promise<Programs> {
-  const tables = memoryFor(AT)
   const storage = new Site(file)
-  const opened = await VolumeFile.open("one", await VolumeFile.root(storage), storage)
-  const told = new ToldFile(opened, () => {})
-  return installed(tables, await mountVolume(tables.memory, AT, told, programsOf(image)), image)
+  return startOn(await VolumeFile.open("one", await VolumeFile.root(storage), storage), image)
+}
+export async function startOn(file: OpenFile, image: SystemImage): Promise<Programs> {
+  const tables = memoryFor(AT)
+  const told = new ToldFile(file, () => {})
+  const { memory } = tables
+  const make = makerOn(tables)
+  const disk = await mountVolume(memory, AT, told, programsOf(image), undefined, make)
+  // The disk Worker does that before it answers anybody.
+  if (told.isLost) await told.reopen()
+  return installed(tables, disk, image)
 }
 /** The same without a look at the names before. */
 export async function startUnchecked(file: MemoryFile, image: SystemImage): Promise<Programs> {
   const tables = memoryFor(AT)
   return installed(
     tables,
-    openVolume(tables.memory, AT, STORE_OWNER, file, undefined, EMPTIED),
+    openVolume(tables.memory, AT, STORE_OWNER, file, undefined, EMPTIED, makerOn(tables)),
     image,
   )
 }
 /** The volume as it is, with what a start gives away. */
 export function programsOn(file: MemoryFile): Programs {
-  const { memory } = memoryFor(AT)
-  return programsWith(memory, openVolume(memory, AT, STORE_OWNER, file))
+  const tables = memoryFor(AT)
+  const { memory } = tables
+  const make = makerOn(tables)
+  const disk = openVolume(memory, AT, STORE_OWNER, file, undefined, undefined, make)
+  return programsWith(memory, disk)
 }
 const programsWith = (memory: SharedArrayBuffer, disk: SharedDisk): Programs =>
   new Programs(workerOn(memory, AT, WORKER, []), disk)

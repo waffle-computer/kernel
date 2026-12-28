@@ -18,7 +18,7 @@ const nothing = (): WebAssembly.Module =>
 /** Every Worker that makes calls has a number below that of `AREAS`. The page and `PAGES_WORKER` have areas beside these. */
 const tablesIn = ({ memory }: Pick<WasmContext, "memory">): Tables => ({
   tables: memory,
-  workers: AREAS.workers,
+  ...AREAS,
 })
 /** The module is also told which of its planted faults counts. */
 const told = (
@@ -154,6 +154,7 @@ interface Checks {
     one: number,
     other: number,
   ): number
+  change_names(worker: number, pair: number, seen: number): number
   break_pair(worker: number, pair: number, seen: number): number
   refuse_pair(worker: number, pair: number): number
 }
@@ -184,6 +185,11 @@ export class PairInRust {
   change(): void {
     const { kernel, checks, pair, seen } = this
     this.call(Answer.DONE, () => checks.change_pair(kernel.worker, pair, seen))
+  }
+  /** Instead of the two words it changes the names, as the disk Worker does. */
+  changeNames(): void {
+    const { kernel, checks, pair, seen } = this
+    this.call(Answer.DONE, () => checks.change_names(kernel.worker, pair, seen))
   }
   /** In the same change the Worker closes these files, which it has open for itself. 0 stands for none. */
   changeAndClose(one: number, other: number): void {

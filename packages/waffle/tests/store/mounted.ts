@@ -1,9 +1,10 @@
 /** Small volumes and the programs that use them. A test file chooses its core first, see `chooseForFile` in `../kernel/scene.ts`. */
 import {
   DISK_OWNER,
+  Durable,
+  formatFiles,
   type KernelLayout,
   kernelLayout,
-  SharedStore,
   type StoreSizes,
 } from "../kernel/core.ts"
 import type { SharedDisk, Volume } from "../../store/disk/disk.ts"
@@ -11,6 +12,7 @@ import type { DiskFile } from "../../store/disk/disk-file.ts"
 import type { Emptied } from "../../store/disk/emptied.ts"
 import { type Rescued, rescueVolume } from "../../store/disk/rescue.ts"
 import { openVolume } from "../../store/disk/volume.ts"
+import { diskSide } from "../kernel/disk-side.ts"
 import { newWorker, OTHER, tablesFor, WORKER } from "../kernel/world.ts"
 import { Programs } from "./programs.ts"
 
@@ -32,7 +34,8 @@ export interface Mounted {
 export function mounted(file: DiskFile, sizes: Sizes, emptied?: Emptied): Mounted {
   const at = layoutFor(sizes)
   const memory = tablesFor(at)
-  const disk = openVolume(memory, at, DISK, file, undefined, emptied)
+  const { make } = diskSide(memory, at)
+  const disk = openVolume(memory, at, DISK, file, undefined, emptied, make)
   return { store: new Programs(newWorker(memory, at, WORKER, []), disk), disk }
 }
 /**
@@ -63,6 +66,6 @@ export const beside = ({ memory, at }: Programs): Programs =>
 export function inMemory(sizes: Sizes): Programs {
   const at = layoutFor(sizes)
   const memory = tablesFor(at)
-  SharedStore.format(memory, at, false)
+  formatFiles(memory, at, Durable.NO)
   return new Programs(newWorker(memory, at, WORKER, []))
 }

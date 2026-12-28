@@ -109,6 +109,10 @@ const NEEDED: Readonly<Record<string, Volume>> = {
     folder: "/home/user/tools",
     link: ["/bin", "/home/user/tools"],
   },
+  "a folder of programs behind a link that isn't in the top directory": {
+    folder: "/srv/programs",
+    link: ["/usr/bin", "/srv/programs"],
+  },
   "/home": { folder: "/home" },
   "a folder on the way to /work": { folder: "/srv", link: ["/work", "/srv/work"] },
 }
@@ -124,7 +128,7 @@ test("a volume with damage in /tmp starts, with nothing in it, and has its files
   let hits = 0
   for (const at of blocksInUse(whole)) {
     const damaged = damagedAt(whole, at)
-    if (inspect(damaged) !== -StoreErrno.IO) continue
+    if (!losesTemporary(damaged)) continue
     hits++
     const programs = await start(damaged, image)
     expect(namesIn(programs, "/tmp")).toEqual([".", ".."])
@@ -132,12 +136,18 @@ test("a volume with damage in /tmp starts, with nothing in it, and has its files
   }
   expect(hits).toBeGreaterThan(0)
 })
-/** What is in the old `/tmp`, or an errno. A volume that can't be opened at all says nothing about that. */
-function inspect(file: MemoryFile): string[] | number | undefined {
+/**
+ * Whether the names in the old `/tmp` can't be read, and those beside it can. A block may have some of both, and no start goes without the
+ * others. A volume that can't be opened at all says nothing about that.
+ */
+function losesTemporary(file: MemoryFile): boolean {
   try {
-    return namesIn(programsOn(file), "/tmp")
+    const programs = programsOn(file)
+    return (
+      typeof namesIn(programs, "/") !== "number" && namesIn(programs, "/tmp") === -StoreErrno.IO
+    )
   } catch {
-    return undefined
+    return false
   }
 }
 

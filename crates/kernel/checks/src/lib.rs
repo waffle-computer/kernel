@@ -113,6 +113,24 @@ fn begins(pair: &Pair, seen: &Seen) -> (i32, i32) {
     seen.times.put(seen.times.get().wrapping_add(1));
     (first, second)
 }
+/// Names that come, as the disk Worker brings them: readers without the lock see an odd number meanwhile. It changes no word of the
+/// pair, and notes what it finds there as [`change_pair`] does.
+///
+/// # Safety
+///
+/// As for [`change_pair`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn change_names(worker: u32, pair: u32, seen: u32) -> Answer {
+    let (worker, mut outside) = begin(worker);
+    // SAFETY: by the contract of this function both are there, and any bits are a value of their words.
+    let (pair, seen) = unsafe { (&*(pair as *const Pair), &*(seen as *const Seen)) };
+    edit(&mut outside, worker, move |edit| {
+        begins(pair, seen);
+        edit.open_names(Names::Come, InodeId::ROOT, InodeId::ROOT);
+        Ok::<(), Refusal>(())
+    })
+    .into()
+}
 /// The same change as [`change_pair`], and in it the Worker closes two files that it has open for itself. 0 stands for none. A file
 /// that has no name is left to be freed after it.
 ///

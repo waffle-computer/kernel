@@ -187,7 +187,7 @@
         "files": [
           "packages/waffle/kernel/core.ts",
           "packages/waffle/kernel/core-install.ts",
-          "packages/waffle/kernel/core/*.ts",
+          "packages/waffle/kernel/core/**/*.ts",
           "packages/waffle/tests/kernel/core.ts",
           "packages/waffle/tooling/kernel-numbers.ts"
         ],
