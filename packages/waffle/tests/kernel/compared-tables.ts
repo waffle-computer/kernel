@@ -317,7 +317,7 @@ export function clearOpenedNames({ at, store, kernel: words }: Tables): void {
   }
 }
 /** TypeScript has no pipe attributes. Compare the initial values as zero, leaving later changes visible. */
-export function clearPipeDefaults({ kernel: words, at }: Tables): void {
+export function clearPipeDefaults({ kernel: words, at }: Pick<Tables, "kernel" | "at">): void {
   const initial = (FileType.FIFO << 16) | 0o600
   for (let pipe = 0; pipe < at.pipes; pipe++) {
     const row = PIPE_BASE + pipe * Pipe.WORDS
