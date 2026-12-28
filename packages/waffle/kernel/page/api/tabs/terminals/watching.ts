@@ -25,6 +25,7 @@ export class Watching {
     private readonly links: ViewLinks,
     private readonly newId: () => string,
     private readonly ask: (viewer: string) => void,
+    private readonly format: string | undefined,
     private readonly onChange: (terminals: readonly RemoteTerminal[]) => void,
   ) {}
   /** Somebody looks at the tab, and the leader has terminals for it. */
@@ -87,12 +88,10 @@ export class Watching {
     }
     const terminal = Array.from(this.terminals.values()).find(({ copy }) => copy === message.copy)
     if (!terminal) return
-    if (message.kind === LeaderSays.Output) terminal.take(message)
-    else if (message.kind === LeaderSays.Typed) terminal.typed(message.count)
-    else {
-      terminal.finish(message)
-      this.forget(terminal)
-    }
+    if (message.kind === LeaderSays.Typed) return terminal.typed(message.count)
+    if (message.kind === LeaderSays.Capturing) return terminal.capturing(message.request)
+    if (message.kind === LeaderSays.Drain) return terminal.drain()
+    terminal.take(message)
   }
   /** One that was here before somebody looked away goes on. */
   private have(granted: readonly Granted[]): void {
@@ -111,7 +110,7 @@ export class Watching {
     if (!isUnchanged) this.onChange(now)
   }
   private make(granted: Granted): Remote {
-    const terminal: Remote = new Remote(granted, this.say, (copy) => {
+    const terminal: Remote = new Remote(granted, this.format, this.say, (copy) => {
       if (copy !== undefined) this.line?.closed.add(copy)
       this.forget(terminal)
       this.rest()

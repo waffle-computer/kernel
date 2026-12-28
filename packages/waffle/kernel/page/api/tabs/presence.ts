@@ -216,7 +216,7 @@ export class Presence implements WorkspacePresence {
     const { links, newId, revision: rev } = this.around
     const ask = (viewer: string): void =>
       this.channel.post({ kind: Say.Show, rev, leaderId, viewer })
-    return new LeaderView(leaderId, this.isSeen, { links, newId, ask })
+    return new LeaderView(leaderId, this.isSeen, { links, newId, ask, format: this.options.terminalFormat })
   }
   private forgetLeader(): void {
     const { leader } = this

@@ -1,76 +1,21 @@
 /** The leader's side of its terminals in other tabs. Only a leader whose app grants terminals loads this file. */
 import { Errno, VfsErrnoError } from "../../../../../vfs/errno.ts"
 import { reportLater } from "../../../own/callbacks.ts"
-import type { Size } from "../../../own/terminals.ts"
+import { Copy } from "./copy.ts"
 import type { GrantFollower, ViewGrants } from "../../../types/tabs.ts"
 import type { Channel, ViewLinks } from "../surroundings.ts"
 import {
   type FromLeader,
   type FromViewer,
-  type Granted,
   LeaderSays,
   ViewerSays,
 } from "./messages.ts"
-import { type Shared, sharedBehind, type Watcher } from "./shared.ts"
+import { type Shared, sharedBehind } from "./shared.ts"
 
 const Refusal = {
   NOT_SHARED: "A view can only be granted a shared terminal",
   TWICE: "A view can be granted a terminal only once",
 } as const
-type Say = (message: FromLeader) => void
-
-/** One terminal in one other tab. */
-class Copy implements Watcher {
-  /** The tab has all output before this byte, and waits for more. */
-  private at: number | undefined
-
-  constructor(
-    readonly number: number,
-    readonly shared: Shared,
-    readonly isWritable: boolean,
-    private readonly say: Say,
-    private readonly onOver: () => void,
-  ) {
-    shared.watch(this)
-  }
-  get granted(): Granted {
-    const { number, isWritable, shared } = this
-    return { copy: number, id: shared.id, title: shared.title, isWritable }
-  }
-  want(at: number): void {
-    this.at = at
-    this.more()
-  }
-  more(): void {
-    const { at, number: copy } = this
-    const { kept } = this.shared
-    if (at === undefined || at === kept.end) return
-    this.at = undefined
-    const isFresh = !kept.has(at)
-    const from = isFresh ? kept.start() : at
-    this.say({ kind: LeaderSays.Output, copy, from, bytes: kept.since(from), isFresh })
-  }
-  typed(count: number): void {
-    this.say({ kind: LeaderSays.Typed, copy: this.number, count })
-  }
-  /** Nobody can ask any more, so the tab gets all that is kept. One that waits for more has that already. */
-  over(): void {
-    const { kept } = this.shared
-    const from = this.at ?? kept.first
-    const [bytes, start] = [kept.since(from), kept.start()]
-    this.say({ kind: LeaderSays.Ended, copy: this.number, from, start, bytes })
-    this.onOver()
-  }
-  type(bytes: Uint8Array): void {
-    if (this.isWritable) this.shared.type(this, bytes)
-  }
-  resize(size: Size): void {
-    this.shared.resize(this, size)
-  }
-  leave(): void {
-    this.shared.leave(this)
-  }
-}
 
 /** One other tab. */
 class Viewer {
@@ -114,8 +59,7 @@ class Viewer {
   }
   private add(shared: Shared, isWritable: boolean): Copy {
     const number = ++this.count
-    const forget = (): void => void this.copies.delete(number)
-    const copy = new Copy(number, shared, isWritable, this.say, forget)
+    const copy = new Copy(number, shared, isWritable, this.say)
     this.copies.set(number, copy)
     return copy
   }
@@ -127,7 +71,7 @@ class Viewer {
   private hear(message: FromViewer): void {
     const copy = this.copies.get(message.copy)
     if (!copy) return
-    if (message.kind === ViewerSays.Want) copy.want(message.at)
+    if (message.kind === ViewerSays.Want) copy.want(message)
     else if (message.kind === ViewerSays.Type) copy.type(message.bytes)
     else if (message.kind === ViewerSays.Size) copy.resize(message)
     else this.drop(copy)

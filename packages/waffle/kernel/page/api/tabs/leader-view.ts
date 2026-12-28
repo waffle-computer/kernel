@@ -7,6 +7,7 @@ import type { Watching } from "./terminals/watching.ts"
 
 /** How a view gets the leader's terminals. */
 export interface Asking {
+  readonly format: string | undefined
   readonly links: ViewLinks
   readonly newId: () => string
   /** Asks the leader to show them to the view with this name. */
@@ -68,7 +69,7 @@ export class LeaderView implements RuntimeView {
     try {
       const { Watching } = await loadWatching()
       const { links, newId, ask } = this.asking
-      this.watching = new Watching(links, newId, ask, (terminals) => this.have(terminals))
+      this.watching = new Watching(links, newId, ask, this.asking.format, (terminals) => this.have(terminals))
       this.adjust()
     } catch (error) {
       // The leader's next word tries again.

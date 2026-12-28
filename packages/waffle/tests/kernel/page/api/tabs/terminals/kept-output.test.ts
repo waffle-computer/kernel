@@ -48,3 +48,8 @@ test.each([
 ])("after a cut a new screen begins %s", (_, all, size, start) => {
   expect(printed(size, all).start()).toBe(start)
 })
+
+test("a ring containing only UTF-8 continuation bytes starts after them", () => {
+  const kept = printed(1, "é")
+  expect(kept.start()).toBe(kept.end)
+})

@@ -22,6 +22,7 @@ import {
   until,
   whenDiskHangs,
 } from "../life/tools.ts"
+import { FORMAT } from "./terminals/screen.ts"
 import { terminalsIn } from "./terminals/in-page.ts"
 
 /** This page, and somebody who looks away from it when a test says so. No script can really hide a page. */
@@ -166,8 +167,8 @@ const inPage = {
     look = isPhone || lastSaveMs !== undefined ? new Look(isPhone, lastSaveMs) : undefined
     const start = startIn(volume, look)
     presence = look
-      ? new Presence({ start }, { ...surroundingsOf(volume), view: look })
-      : joinWorkspace(volume, { start })
+      ? new Presence({ start, terminalFormat: FORMAT }, { ...surroundingsOf(volume), view: look })
+      : joinWorkspace(volume, { start, terminalFormat: FORMAT })
     starts = 0
     story = []
     heard = []

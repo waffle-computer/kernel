@@ -20,7 +20,6 @@ import {
   paste,
   PlayedTerminal,
   Reader,
-  RESET,
   twoTabs,
 } from "./played-terminal.ts"
 
@@ -110,7 +109,7 @@ test("a terminal that is granted no longer ends at once for that tab, and goes o
   await output.isOver()
   terminal.print("still here\n")
   await local.sees("still here\n")
-  expect(output.text).toBe(RESET)
+  expect(output.text).toBe("")
 })
 test("a tab that closes a terminal leaves it to the others, and gets it anew with the next grant", async () => {
   const { a, b, terminal, shared } = await twoTabs(site())
@@ -177,7 +176,7 @@ test("a tab that is hidden for a while goes on where it was, and its size doesn'
   terminal.print("while it was hidden\n")
   await local.sees("hidden\n")
   await quiet()
-  expect([output.text, remote.write(bytesOf("y")), said(all) > 0]).toEqual([RESET, 0, true])
+  expect([output.text, remote.write(bytesOf("y")), said(all) > 0]).toEqual(["", 0, true])
   let hasRoom = false
   const room = remote.writable().then(() => (hasRoom = true))
   await quiet()

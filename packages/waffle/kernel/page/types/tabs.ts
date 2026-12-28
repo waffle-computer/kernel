@@ -70,6 +70,8 @@ export interface LeaderRuntime {
 }
 
 export interface JoinWorkspaceOptions {
+  /** The emulator state this page can restore when it follows another page. */
+  readonly terminalFormat?: string
   /**
    * Start this page's runtime for the workspace, with `onBusy: "wait"`. Presence calls it when
    * no other page leads, and again after this page's runtime was superseded.
@@ -121,7 +123,39 @@ export interface ViewGrants {
   readonly terminals?: readonly TerminalGrant[]
 }
 
+/** The grid after applying this resize and before parsing output byte `at` (counted from zero). */
+export interface TerminalPosition {
+  readonly at: number
+  readonly cols: number
+  readonly rows: number
+  /** Starts at zero. Two changes at the same byte have different generations. */
+  readonly generation: number
+}
+
+/** An emulator and its history after parsing exactly `at` bytes of local output. */
+export interface TerminalCheckpoint extends TerminalPosition {
+  readonly state: Uint8Array
+}
+
+export interface TerminalCheckpointProvider {
+  readonly format: string
+  /** Return undefined if the emulator cannot supply a consistent state within the limit. */
+  capture(options: {
+    readonly signal: AbortSignal
+    readonly maxBytes: number
+  }): TerminalCheckpoint | undefined | Promise<TerminalCheckpoint | undefined>
+}
+
+/** Start afresh on a cut, restore a state when present, otherwise apply the grid. Then write bytes once. */
+export type TerminalFrame = TerminalPosition & { readonly bytes: Uint8Array } & (
+  | { readonly isCut: true; readonly state?: never; readonly format?: never }
+  | { readonly isCut: false; readonly state: Uint8Array; readonly format: string }
+  | { readonly isCut: false; readonly state?: never; readonly format?: never }
+)
+
 export interface ShareTerminalOptions {
+  /** Asked only on first read or after a gap, for a view that understands this format. */
+  readonly checkpoint?: TerminalCheckpointProvider
   /**
    * Bytes of recent output kept for a view that comes later. Defaults to 64 KiB. Once a view has
    * shown the terminal, at least 1 MiB is kept, so that it can be slow or hidden for a while.
@@ -138,6 +172,8 @@ export interface SurfaceView {
 
 /** @public The leader's endpoint for a shared terminal. */
 export interface SharedTerminalLocal extends BootedTerminal {
+  /** Every effective size, including those chosen by other typists. Apply it at this byte. */
+  onSize: ((position: TerminalPosition) => void) | undefined
   /**
    * Send a terminal emulator reply without taking size control. Returns the number of bytes
    * accepted. Retry the remainder after writable() if the terminal accepts zero bytes.
@@ -166,20 +202,14 @@ export interface TerminalGrant {
   readonly writable: boolean
 }
 
-/**
- * @public A view's end of a shared terminal, shaped like the terminal a UI attaches to. Closing
- * it detaches this view only.
- */
+/** @public Closing a remote terminal detaches this view only. */
 export interface RemoteTerminal {
   readonly id: string
   readonly title: string
   /** The view may only watch: `write` accepts nothing. */
   readonly readOnly: boolean
-  /**
-   * The terminal's output: first `ESC c` and what is kept of it, then live output. A view that has
-   * missed more than is kept starts anew in the same way.
-   */
-  readonly output: ReadableStream<Uint8Array>
+  /** Ordered screen starts, size changes and output. A frame can have zero bytes. */
+  readonly output: ReadableStream<TerminalFrame>
   /**
    * Queue input for the leader. Returns the bytes accepted, 0 while 16 KiB are on their way or this
    * page is hidden. Bytes accepted before the page hid still reach the terminal.

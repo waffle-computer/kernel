@@ -3,11 +3,13 @@
  * others. The terminal never waits for them.
  */
 import { Errno, VfsErrnoError } from "../../../../../vfs/errno.ts"
+import { tell } from "../../../own/callbacks.ts"
 import type { Size } from "../../../own/terminals.ts"
-import type { SharedTerminal, SharedTerminalLocal, ShareTerminal } from "../../../types/tabs.ts"
+import type { SharedTerminal, SharedTerminalLocal, ShareTerminal, TerminalCheckpointProvider } from "../../../types/tabs.ts"
 import type { BootedTerminal } from "../../../types/terminals.ts"
 import { checked } from "../../terminals/size.ts"
 import { KeptOutput } from "./kept-output.ts"
+import { Positions } from "./positions.ts"
 import { Sizes } from "./sizes.ts"
 
 /** So much of the last output is kept. */
@@ -36,6 +38,8 @@ type Output = ReadableStreamDefaultController<Uint8Array>
 
 export class Shared {
   readonly kept: KeptOutput
+  readonly positions: Positions
+  private onSize: SharedTerminalLocal["onSize"]
   isOver = false
   private readonly reader: ReadableStreamDefaultReader<Uint8Array>
   private readonly watchers = new Set<Watcher>()
@@ -55,12 +59,12 @@ export class Shared {
     readonly title: string,
     private readonly terminal: BootedTerminal,
     keptBytes: number,
+    readonly checkpoint: TerminalCheckpointProvider | undefined,
   ) {
     this.reader = terminal.output.getReader()
     this.kept = new KeptOutput(keptBytes)
-    this.sizes = new Sizes<object>(this.here, ({ cols, rows }) => {
-      if (!this.isOver) terminal.resize(cols, rows)
-    })
+    this.positions = new Positions(this.kept)
+    this.sizes = new Sizes<object>(this.here, (size) => this.apply(size))
   }
 
   // Output
@@ -68,7 +72,10 @@ export class Shared {
   /** What this page has in place of the terminal. */
   local(): SharedTerminalLocal {
     const { terminal, sizes, here } = this
+    const shared = this
     return {
+      get onSize() { return shared.onSize },
+      set onSize(listener) { shared.onSize = listener },
       output: new ReadableStream<Uint8Array>(
         { pull: (output) => this.pull(output), cancel: () => this.leaveToOthers() },
         // Nothing is taken from the terminal before this page wants it.
@@ -91,6 +98,13 @@ export class Shared {
       },
       closeAndDrain: () => terminal.closeAndDrain(),
     }
+  }
+  private apply(size: Size): void {
+    if (this.isOver) return
+    this.terminal.resize(size.cols, size.rows)
+    const position = this.positions.resize(size)
+    for (const watcher of this.watchers) watcher.more()
+    if (this.onSize) tell(this.onSize, { ...position })
   }
   private async pull(output: Output): Promise<void> {
     const bytes = await this.read()
@@ -210,7 +224,7 @@ export const shareTerminal: ShareTerminal = (terminal, options = {}) => {
       Errno.EINVAL,
       `scrollbackBytes must be an integer between 1 and ${Kept.MOST_BYTES}`,
     )
-  const shared = new Shared(`terminal-${++count}`, title, terminal, scrollbackBytes)
+  const shared = new Shared(`terminal-${++count}`, title, terminal, scrollbackBytes, options.checkpoint)
   const handle = Object.freeze<SharedTerminal>({ id: shared.id, title, local: shared.local() })
   all.set(handle, shared)
   return handle

@@ -39,8 +39,8 @@ export class KeptOutput {
     return from >= this.first
   }
   /** A copy of everything from this byte on. */
-  since(from: number): Uint8Array {
-    const bytes = new Uint8Array(this.end - from)
+  since(from: number, until = this.end): Uint8Array {
+    const bytes = new Uint8Array(until - from)
     const at = from % this.ring.length
     const head = this.ring.subarray(at, at + bytes.length)
     bytes.set(head)
@@ -62,5 +62,5 @@ export class KeptOutput {
 function lastCharacter(bytes: Uint8Array): number {
   let at = bytes.length - 1
   while (at > 0 && (bytes[at]! & FOLLOWS_MASK) === FOLLOWS) at--
-  return at
+  return (bytes[at]! & FOLLOWS_MASK) === FOLLOWS ? bytes.length : at
 }
