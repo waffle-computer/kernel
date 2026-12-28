@@ -6,13 +6,22 @@
  */
 import { MOST_PIECES } from "../../../kernel/abi/guest.ts"
 import { Sub } from "../../../kernel/abi/poll-wire.ts"
-import { ENOSYS, ENOTSUP, Open, RIGHT_WRITE, Signal, SignalMode } from "../../../kernel/abi/wire.ts"
+import {
+  ENOSYS,
+  ENOTSUP,
+  FdFlag,
+  Open,
+  RIGHT_WRITE,
+  Signal,
+  SignalMode,
+} from "../../../kernel/abi/wire.ts"
 import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
 import { Device } from "../../../kernel/core-ts/combined/devices.ts"
 import { Ioctl, PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Errno, F, StoreErrno } from "../core.ts"
 import { AT_CWD, stopClock } from "../world.ts"
+import { FIFO, makeFifo } from "./added.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore, type Tally } from "./checked.ts"
 import { eventsOf } from "./eventful.ts"
@@ -20,6 +29,7 @@ import { EventProgram } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
 import { ANSWERS, BUFFER, FS, OUT, PATH, PROC, QUESTIONS, SECOND_PATH, WASI } from "./program.ts"
+import { openAs, Rights } from "./programs.ts"
 import { putText } from "./put-text.ts"
 import { secondThread } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
@@ -581,6 +591,28 @@ const cases: Cases = {
   "wrong calls for files": (f) => tryAll(f, inFiles),
   "wrong calls for processes": (f) => tryAll(f, inProcesses),
   "reads and writes of what isn't open for that": readsAndWrites,
+  "a named FIFO has no positions even at the wrong end"(f) {
+    const h = eventful()
+    makeFifo(h.world)
+    const reader = openAs(h, FIFO, Rights.READ, FdFlag.NONBLOCK)
+    const writer = openAs(h, FIFO, Rights.WRITE, FdFlag.NONBLOCK)
+    f.isTrue("both ends opened", reader >= 0 && writer >= 0)
+    const caller = new Caller(h)
+    // TypeScript checks access before asking whether the file has positions.
+    const wrongEnd = chosen === Core.TYPESCRIPT ? BADF : SPIPE
+    for (const length of [0, 1]) {
+      caller.list([BUFFER, length])
+      f.equal("ordinary read", caller.read(writer), BADF)
+      f.equal("ordinary write", caller.write(reader), BADF)
+      f.equal("pread the writer", caller.readAt(writer, 0), wrongEnd)
+      f.equal("pwrite the reader", caller.writeAt(reader, 0), wrongEnd)
+    }
+    secondThread(h)
+    f.equal("pread the writer with a sibling", caller.readAt(writer, 0), wrongEnd)
+    f.equal("pwrite the reader with a sibling", caller.writeAt(reader, 0), wrongEnd)
+    isInRust(f, h, "fd_pread", "fd_pwrite")
+    f.isWhole(h)
+  },
   "terminals that aren't open for that, and a write of nothing to one": terminals,
   "calls for a descriptor that nobody has open": movesAtNothing,
   "questions of a poll that nobody knows": unknownQuestions,

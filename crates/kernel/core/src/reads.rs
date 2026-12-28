@@ -291,7 +291,7 @@ fn read_at_no_place(
     }
     // Linux checks for a stream before checking which end the caller opened.
     let check = |file, kind| -> Result<u32, Stop> {
-        if kind == Some(FileKind::PipeWrite) {
+        if matches!(kind, Some(FileKind::PipeWrite | FileKind::Fifo)) {
             return Err(Errno::ESPIPE.into());
         }
         if !may_read(file) {
