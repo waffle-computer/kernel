@@ -109,7 +109,7 @@ const startIn =
   }
 /** A tab leads as soon as it has the volume, and its runtime comes a moment later. */
 async function live(): Promise<Runtime> {
-  await until(() => runtime !== undefined)
+  await until(() => runtime !== undefined, START_MS)
   if (!runtime) throw new Error(`this tab has no runtime: ${JSON.stringify(inPage.seen())}`)
   return runtime
 }
