@@ -127,16 +127,14 @@ describe("Non-threaded shared-memory Wasm profile & admission", () => {
       [true, 2, 512, 512],
       [true, 2, 1024, 1024],
       [true, 2, 4096, 4096],
-      // Larger stock declarations still run at the default when their initial memory fits it.
+      // Larger ones get 256 MiB when their initial memory fits in that.
       [false, 2, 4097, 4096],
-      [true, 2, 4097, 512],
-      [true, 2, 16384, 512],
-      [true, 2, 65536, 512],
+      [true, 2, 4097, 4096],
+      [true, 2, 65536, 4096],
       [false, 4096, 65536, 4096],
-      [true, 512, 16384, 512],
-      // Initial memory above the default keeps the declared maximum, up to the 3.75 GiB ceiling.
+      [true, 4096, 16384, 4096],
+      // Initial memory above 256 MiB keeps the declared maximum, up to the 3.75 GiB ceiling.
       [false, 4097, 4097, 4097],
-      [true, 513, 16384, 16384],
       [true, 4097, 4097, 4097],
       [true, 16384, 61440, 61440],
       [false, 16384, 61440, 61440],

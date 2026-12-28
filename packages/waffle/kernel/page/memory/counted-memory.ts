@@ -2,9 +2,9 @@
  * The shared memory of one system in the page's ledger. An engine may keep shared memory as long as any Worker has it, so it counts
  * until the browser says that all Workers of the system are gone, also when the runtime ended long before.
  */
-import { bytes } from "../../memory/platform.ts"
-import type { RuntimeReservations } from "../../memory/reservations.ts"
-import type { KernelLayout } from "../core.ts"
+import { bytes } from "../../../memory/platform.ts"
+import type { RuntimeReservations } from "../../../memory/reservations.ts"
+import type { KernelLayout } from "../../core.ts"
 
 const LABEL = "control"
 

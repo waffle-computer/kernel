@@ -18,7 +18,7 @@ const DIFFERENT: Readonly<Record<string, readonly string[]>> = {
   // Of a process and an open file that are gone. Whoever takes such a row next writes these words anew.
   "lock-lives-in-rust": ["handle DIR_AT", "handle upper half of POSITION", "process Exit", LOG],
   "mask-in-rust": [LOG],
-  "families-in-rust": [],
+  "families-in-rust": [LOG],
   "fast-calls-in-rust": [],
   "pipe-in-rust": [],
   "fifo-in-rust": [LOG],

@@ -68,9 +68,8 @@ export interface HostOptions {
   readonly share?: (compiled: Compiled) => void
   /** The same for a program in a file, which has no number: one that was compiled before anybody started it, or that has threads. */
   readonly shareFile?: (file: CompiledFile) => void
-  /** Tell them about a shared memory that this one made, and how many pages such a memory may have. */
+  /** Tell them about a shared memory that this one made. */
   readonly shareMemory?: (known: KnownMemory) => void
-  readonly mostPages?: number
   /** Ask for a call after a turn of the event loop. Bun handles many port messages in one turn, so it needs another way. */
   readonly askTurn?: (turn: () => void) => void
   /**

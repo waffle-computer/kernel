@@ -7,7 +7,7 @@ import {
 import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
 import { OPFS_VFS, VfsError, VfsErrorCode } from "../../../../vfs/runtime-error.ts"
 import { RuntimeStartupStage as Stage } from "../../../../vfs/shared/startup-stage.ts"
-import { CountedMemory } from "../../counted-memory.ts"
+import { CountedMemory } from "../../memory/counted-memory.ts"
 import { hasLostVolume, lossOf, mustHaveVolume } from "../../loss.ts"
 import { Ending } from "../../own/ending.ts"
 import { LastCalls } from "../../own/last-calls.ts"

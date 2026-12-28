@@ -33,7 +33,7 @@ import {
   type ToLaneWorker,
 } from "../lane/messages.ts"
 import { reservedFor } from "../worker/settled.ts"
-import { type KnownMemory, MOST_PAGES } from "../worker/shared-images.ts"
+import type { KnownMemory } from "../worker/shared-images.ts"
 import { KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
 import { type Burial, Undertaker } from "./burial.ts"
 import { EBADF, ENODEV } from "../abi/wire.ts"
@@ -43,7 +43,8 @@ import type { MakeWorker } from "./first-workers.ts"
 import { Remembered, siteBook } from "./own/remembered.ts"
 import { type Sources, sourcesOf } from "./sources.ts"
 import { CompiledFiles } from "./compiled-files.ts"
-import type { CountedMemory } from "./counted-memory.ts"
+import type { CountedMemory } from "./memory/counted-memory.ts"
+import { PageAllowance } from "./memory/page-allowance.ts"
 import type { Lanes } from "./lanes.ts"
 import {
   Busy,
@@ -79,7 +80,6 @@ import { type ImageData, installImage, loadImage, SystemImage } from "../late/sy
 import type { ToWorker } from "../worker/messages.ts"
 import { changeOrLook } from "../events/page-waits.ts"
 import { createModuleWorker } from "../../browser/worker/source.ts"
-import { PAGE_BYTES } from "../../memory/wasm-pages.ts"
 import { Errno } from "../../vfs/errno.ts"
 import type { OwnerLoss } from "../../vfs/runtime-error.ts"
 import { RuntimeStartupStage as Stage } from "../../vfs/shared/startup-stage.ts"
@@ -342,6 +342,7 @@ export class System {
     /** One that somebody else has started, and ends. */
     private readonly brought: Worker | undefined,
     readonly bell: BellOf,
+    private readonly allowance: PageAllowance,
   ) {
     const { onError = console.error } = options
     const { memory } = kernel
@@ -440,12 +441,13 @@ export class System {
           (adapted?.byteLength ?? 0) +
           bell.words.byteLength,
       )
+      const allowance = new PageAllowance(counted, page.kernel)
       await unlessAborted(pageLock.held, signal)
       const host = inRust ? { ...options.host, core: inRust.modules } : options.host
       const withCore = { ...options, ...(host && { host }) }
       const { own, brought } = await openFiles(memory, at, image, withCore, pageLock, bell)
       const chosen = { ...withCore, workers }
-      system = new System(page, at, image, chosen, pageLock, own, brought, bell)
+      system = new System(page, at, image, chosen, pageLock, own, brought, bell, allowance)
       for (const [program, { copies }] of rows.entries())
         if (copies) system.forkFiles.place(program, copies)
       await system.openWithDisk()
@@ -507,10 +509,6 @@ export class System {
 
   // Workers
 
-  private get host(): SentOptions & Required<Pick<SentOptions, "mostPages">> {
-    const { host } = this.options
-    return { ...host, mostPages: host?.mostPages ?? MOST_PAGES }
-  }
   private get limit(): number {
     return limitOf(this.options)
   }
@@ -678,7 +676,7 @@ export class System {
       birth,
       pageLock: pageLock.name,
       admission,
-      options: this.host,
+      options: this.options.host ?? {},
       known: this.compiled,
       knownFiles: this.compiledFiles.all(),
       memories: this.memories,
@@ -794,16 +792,16 @@ export class System {
   }
   private shareMemory(shared: KnownMemory, from: number): void {
     this.memories.push(shared)
-    this.countPages(reservedFor(this.host.mostPages))
+    this.countPages(reservedFor(shared.most))
     for (const remote of this.remotes.values()) {
       if (remote.number === from) continue
       this.send(remote, { shared })
     }
   }
-  /** The Worker has made it already, so the page can only say that it is too much. */
+  /** The Worker has made it already. When something else has taken the room meanwhile, the page can only say so. */
   private countPages(pages: number): void {
     try {
-      this.options.counted?.add(pages * PAGE_BYTES)
+      this.allowance.count(pages)
     } catch (error) {
       this.tellFailure(error)
     }

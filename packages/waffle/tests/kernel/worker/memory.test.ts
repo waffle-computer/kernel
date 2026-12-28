@@ -317,11 +317,11 @@ testReleased("one with threads asks only for what its shared memory lacks", asyn
   root.put("/work/first", leaves(0, had), 0o755)
   root.put("/work/next", leaves(3, all), 0o755)
   expect(await sh(host, "/work/first")).toMatchObject({ status: 0, err: "" })
-  expect(host.shared.held).toBe(had)
+  expect(host.kernel.sharedHeld()).toBe(had)
   using kept = await keeping(host, other)
   const { status, err } = await sh(host, "exec /work/next")
   expect({ status, err, kept: kept.pages }).toEqual({ status: 3, err: "", kept: 0 })
-  expect(host.shared.held).toBe(all)
+  expect(host.kernel.sharedHeld()).toBe(all)
   isRight(host)
 })
 testReleased("and so does a fork", async () => {
@@ -561,18 +561,18 @@ testReleased(
     const host = await withPrograms({ rest: growOnce(LIMITS.pages - LIMITS.spare - 600) })
     const { root } = await sceneOf(host)
     root.put("/work/shared", growsShared(STEP), 0o755)
-    const { kernel, shared, slots } = host
+    const { kernel, slots } = host
     const status = async (script: string): Promise<string> =>
       (await sh(host, `${script}; echo $?`)).out
     expect(await status("/work/rest")).toBe("0\n")
     // It begins with one page, so a fourth step would be too much.
     expect(await status("/work/shared")).toBe(`${Math.floor((LIMITS.shared - 1) / STEP)}\n`)
-    expect(shared.held).toBe(1 + 3 * STEP)
+    expect(kernel.sharedHeld()).toBe(1 + 3 * STEP)
     expect(kernel.memoryHeld()).toBe(slots.held)
     expect(await status("/work/rest")).toBe(`${FULL}\n`)
     // The next one gets the same memory, which is as large already.
     expect(await status("/work/shared")).toBe("3\n")
-    expect(shared.held).toBe(1 + 3 * STEP)
+    expect(kernel.sharedHeld()).toBe(1 + 3 * STEP)
     expect(brokenRules(kernel, host.files)).toEqual([])
   },
   60_000,
@@ -586,7 +586,7 @@ testReleased(
     expect((await sh(host, "/work/shared 2>/dev/null; echo $?")).out).toBe("126\n")
     // Nobody was asked to give something up for it.
     expect(host.counters.starved).toBe(0)
-    expect(host.shared.held).toBe(0)
+    expect(host.kernel.sharedHeld()).toBe(0)
   },
   60_000,
 )
