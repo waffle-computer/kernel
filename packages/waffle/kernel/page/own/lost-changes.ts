@@ -183,8 +183,8 @@ export class LostChanges {
   private writerOf(key: string): string | undefined {
     const { volume, life } = this.options
     const [writer, , noted] = key.slice(Prefix.NOTE.length).split(":")
-    if (!key.startsWith(Prefix.NOTE) || noted !== volume || writer === life) return undefined
-    return writer || undefined
+    if (!key.startsWith(Prefix.NOTE) || noted !== volume || !writer) return undefined
+    return writer === life ? undefined : writer
   }
   /** What that page has noted, the latest last. A note that nobody can read goes away. */
   private notesOf(writer: string): Noted[] {
@@ -195,7 +195,8 @@ export class LostChanges {
       if (note) notes.push({ key, note })
       else this.remove(key)
     }
-    return notes.sort((one, other) => numberOf(one.key) - numberOf(other.key))
+    notes.sort((one, other) => numberOf(one.key) - numberOf(other.key))
+    return notes
   }
   private judgeAll(): void {
     const writers = new Set(this.keys().map((key) => this.writerOf(key)))
