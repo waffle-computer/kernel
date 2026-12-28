@@ -1,5 +1,4 @@
 import { difference } from "./picture.ts"
-import type { Span } from "./states.ts"
 
 /** What a mount showed, held against everything the volume may show. */
 export const Outcome = {
@@ -44,10 +43,8 @@ export class History<State> {
   private covered: readonly Covered[] = []
   /** Since when a mount has said that saved changes are missing, and was right. It says so until somebody has seen it. */
   lostSince: number | undefined
-  /** The disk itself says so: later commits are there, and one before them is missing. Then every mount has to say it. */
-  hasGap = false
-  /** The version from which a mount has gone on, and when it was made. */
-  private adopted: { readonly version: number; readonly changed: readonly Span[] } | undefined
+  /** The disk itself says so, for a mount that goes by the commit with this number. Then every mount has to say it that has this one. */
+  gapAt: number | undefined
 
   constructor(picture: string, state: State) {
     this.versions = [{ picture, state }]
@@ -155,14 +152,8 @@ export class History<State> {
     other.confirmedAt = this.confirmedAt
     other.covered = this.covered
     other.lostSince = this.lostSince
-    other.hasGap = this.hasGap
-    other.adopted = this.adopted
+    other.gapAt = this.gapAt
     return other
-  }
-
-  /** When this version may have been made, if a mount had to find that out. */
-  timesOf(version: number): readonly Span[] | undefined {
-    return this.adopted?.version === version ? this.adopted.changed : undefined
   }
 
   /** How many of the oldest states both have. */
@@ -171,9 +162,8 @@ export class History<State> {
     return parted < 0 ? this.versions.length : parted
   }
 
-  /** A mount shows `version`, and the volume goes on from there. What came after it never happened. `changed`: when it may have been made. */
-  goBackTo(version: number, changed: readonly Span[]): void {
-    this.adopted = { version, changed }
+  /** A mount shows `version`, and the volume goes on from there. What came after it never happened. */
+  goBackTo(version: number): void {
     this.versions.length = version + 1
     this.covered = this.covered.filter((place) => place.version <= version)
   }

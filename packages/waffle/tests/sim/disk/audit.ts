@@ -39,8 +39,8 @@ export interface Shown {
   readonly group: number
   /** Since when it says that saved changes are missing. */
   readonly lostSince: number | undefined
-  /** The disk says that too, so every later mount has to say it until somebody has seen it. */
-  readonly hasGap: boolean
+  /** The disk says that too, after this commit. So every later mount that has it has to say so, until somebody has seen it. */
+  readonly gapAt: number | undefined
   /** When the last change was made that it shows. Several states can look like that. */
   readonly changed: readonly Span[]
   /** Where it has those of its pages that the disk may lose, or has lost. */
@@ -93,8 +93,9 @@ export function audit(
   const isAgain = lostSince === past.lostSince
   // Before the page has heard of anything, there is no gap on a disk that keeps the order of flushes.
   const mayHaveGap = past.lostSince !== undefined || medium.gone.length > 0
-  const hasNewGap = mayHaveGap && program.hasGapAfter(plainFile(medium), group)
-  const isTime = (ms: number): boolean => isWithin(ms, changed) || (isAgain && !hasNewGap)
+  const gap = mayHaveGap ? program.gapAfter(plainFile(medium), group) : program.Gap.NONE
+  const isTime = (ms: number): boolean =>
+    isWithin(ms, changed) || (isAgain && gap !== program.Gap.COMMITS)
   // Every flush that returned has reached this disk. So only what the page has heard of before can be missing.
   const hasReason =
     isAgain ||
@@ -116,13 +117,15 @@ export function audit(
   world.always(DiskCheck.STATE, isAllowed, CAUSES[outcome], detail)
   if (!isAllowed) return undefined
   // A mount that can't read a record that says so only hears of a doubt, and the next one may read it.
-  const hasGap = past.hasGap || (hasNewGap && reads === undefined)
-  const isTold = !hasGap || lostSince !== undefined
-  const silent = "commits are missing in the middle of the log, and the page hears nothing"
+  const newGapAt = gap === program.Gap.NONE || reads !== undefined ? undefined : group
+  const isKept = past.gapAt !== undefined && past.gapAt <= group
+  const gapAt = isKept ? past.gapAt : newGapAt
+  const isTold = gapAt === undefined || lostSince !== undefined
+  const silent = "what was saved is missing for certain, and the page hears nothing"
   world.always(DiskCheck.REPLIES, isTold, silent, `group ${group}`)
   if (!isTold) return undefined
   const [oldest = version] = same
-  return { version, oldest, group, lostSince, hasGap, changed, places, unseen }
+  return { version, oldest, group, lostSince, gapAt, changed, places, unseen }
 }
 
 const isOneOf =

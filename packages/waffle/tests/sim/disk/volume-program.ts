@@ -508,7 +508,7 @@ function joined(parts: readonly Int32Array[]): Int32Array {
 }
 
 /** A page that the disk does not have as a commit has written it. */
-export interface HurtPage {
+interface HurtPage {
   /** The number of its file. */
   readonly file: number
   readonly block: number
@@ -533,19 +533,27 @@ export function hurtIn(file: OpenFile, group: number): readonly HurtPage[] {
   })
   return hurt
 }
-/**
- * A mount goes by this commit, and there are later ones that were saved. The next one alone can have been on its way, unless a root
- * record counts it, or contents of this one are missing.
- */
-export function hasGapAfter(file: OpenFile, group: number): boolean {
+/** What a mount that goes by a commit can know to be missing. */
+export const Gap = {
+  NONE: "none",
+  /** Contents of this commit, and a root record counts it. */
+  CONTENTS: "contents",
+  /** Later commits that were saved. */
+  COMMITS: "commits",
+} as const
+type Gap = (typeof Gap)[keyof typeof Gap]
+/** The next commit alone can have been on its way, unless a root record counts it, or contents of this one are missing. */
+export function gapAfter(file: OpenFile, group: number): Gap {
   const roots = readRoots(file)
   const [root] = roots
-  if (!root) return false
+  if (!root) return Gap.NONE
+  const isHurt = hurtIn(file, group).length > 0
+  const counts = (from: number): boolean => roots.some((one) => one[R.LOG_SAVED]! >= from)
   const numbers = pieces(file, root).map((piece) => piece.group)
   const later = numbers.filter((one) => one > group && recordsOf(file, root, one) !== undefined)
-  if (later.length === 0) return false
-  if (later.some((one) => one > group + 1)) return true
-  return roots.some((one) => one[R.LOG_SAVED]! > group) || hurtIn(file, group).length > 0
+  if (later.length === 0) return isHurt && counts(group) ? Gap.CONTENTS : Gap.NONE
+  const isSaved = later.some((one) => one > group + 1) || counts(group + 1) || isHurt
+  return isSaved ? Gap.COMMITS : Gap.NONE
 }
 
 /** A commit that counts only because a root record says so: some of its contents are missing. */

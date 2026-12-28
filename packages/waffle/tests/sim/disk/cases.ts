@@ -117,11 +117,16 @@ const SECOND_CONTENTS = NEXT_CONTENTS + 1
 /** The device does not give this block, in which nothing ever was. The mount has read the empty segment behind the log before that. */
 const neverGiven = (block: number): Fault =>
   givesNoMore({ ...at(IoCall.READ, Aim.NOTHING, 1), block }, block)
-/** `/a` is saved, and then written again. Of that commit only the log arrives. */
-const onlyLastLogArrives = turn([write, sync, write, sync], {
+/** The same, but only the first time. Then the mount can see that the contents are not there. */
+const notGivenOnce = (block: number): Fault =>
+  faultAt({ ...at(IoCall.READ, Aim.NOTHING, 1), block })
+/** Of the last commit only the log arrives. */
+const onlyLastLog: Partial<Turn> = {
   ...bringing(Aim.LOG),
   stop: at(IoCall.FLUSH, Aim.LOG, 1),
-})
+}
+/** `/a` is saved, and then written again. */
+const onlyLastLogArrives = turn([write, sync, write, sync], onlyLastLog)
 /** The device does not give this block of the last commit, and of the next one only contents arrive. */
 const onlyContentsArrive = (block: number): Partial<Turn> => ({
   ...bringing(Aim.CONTENTS),
@@ -688,10 +693,10 @@ export const cases = {
     turn([]),
     turn([sync, mkdir, sync], { ...powerCut(), faults: [notGivenAgain(NEXT_CONTENTS)] }),
   ),
-  /** Here nobody can see what the second commit has done: it made a file, and deleted it while it was open. */
+  /** Here nobody can see what the second commit has done: it made a file, deleted it while it was open, and then wrote into it. */
   "block-of-a-deleted-file-stays-unreadable-after-a-look": scenario(
     FIREFOX,
-    turn([write, sync, other, keepOther, rest, unlinkOther, sync], {
+    turn([write, sync, other, keepOther, rest, unlinkOther, writeKept, sync], {
       faults: [flushFails(Aim.LOG, 1)],
     }),
     turn([]),
@@ -940,12 +945,15 @@ export const cases = {
     lastRecordIsLeft,
     turn([sync, mkdir, sync], confirmingStaysUnread),
   ),
-  /** The commit that is left out has only made a file and deleted it while it was open. So the one before looks the same. */
+  /**
+   * The commit that is left out has only made a file and deleted it while it was open. So the one before looks the same. The clock is
+   * behind by then, so the next change gets a time from before that commit.
+   */
   "newest-record-unread-when-both-commits-look-alike": scenario(
     FIREFOX,
     turn([write, sync, other, keepOther, unlinkOther, sync], { faults: [flushFails(Aim.LOG, 1)] }),
     lastRecordIsLeft,
-    turn([sync, mkdir, sync], confirmingStaysUnread),
+    turn([sync, mkdir, sync], { ...confirmingStaysUnread, ahead: -DAY_MS }),
   ),
   /** The commit that is left out goes on in the next segment of the log. */
   "newest-record-unread-when-it-confirms-a-long-commit": scenario(
@@ -1132,6 +1140,13 @@ export const cases = {
   ),
   /** A rejected commit stays in the log. The next one is lost, but wrote the same bytes to the same block. */
   "rejected-commit-comes-back": scenario(FIREFOX, leavesOut, comesAgain),
+  /** The next mount cannot read their block at first, and goes by that commit. Later the numbers of its files are free again. */
+  "rejected-commit-cannot-be-read-once": scenario(
+    FIREFOX,
+    leavesOut,
+    turn([sync], { ...WRITES_NOTHING, faults: [notGivenOnce(NEXT_CONTENTS)] }),
+    turn([sync, mkdir, sync]),
+  ),
   /** The same with a commit of two chunks, one at the end of a segment and one in the next. */
   "rejected-long-commit-comes-back": scenario(
     FIREFOX,
@@ -1354,13 +1369,29 @@ export const cases = {
     turn([sync, other, sync], { faults: [neverGiven(NEXT_CONTENTS)] }),
     turn([sync, mkdir, sync]),
   ),
-  /** Here it refuses only one read, and then the mount can see that the contents are not there. */
+  /** Here it refuses only one read. */
   "contents-that-never-came-cannot-be-read-once": scenario(
     FIREFOX,
     onlyLastLogArrives,
-    turn([sync, other, sync], {
-      faults: [faultAt({ ...at(IoCall.READ, Aim.NOTHING, 1), block: NEXT_CONTENTS })],
-    }),
+    turn([sync, other, sync], { faults: [notGivenOnce(NEXT_CONTENTS)] }),
+    turn([sync, mkdir, sync]),
+  ),
+  /**
+   * A mount that can read all has left such a commit out, saved something, and written another commit over its log. Of that one only the
+   * log arrives too, and nobody can see what it has done: it made a file, and deleted it while it was open.
+   */
+  "contents-that-never-came-cannot-be-read-after-another-commit": scenario(
+    FIREFOX,
+    onlyLastLogArrives,
+    turn([sync, chmod, sync, other, keepOther, unlinkOther, sync], onlyLastLog),
+    turn([sync, mkdir, sync], { faults: [neverGiven(NEXT_CONTENTS)] }),
+    turn([sync, other, sync]),
+  ),
+  /** Two blocks never came, and the device refuses the first. The second one tells the mount that the commit was not saved. */
+  "contents-that-never-came-cannot-all-be-read": scenario(
+    FIREFOX,
+    turn([write, sync, twoBlocks, sync], onlyLastLog),
+    turn([sync], { faults: [neverGiven(NEXT_CONTENTS)], ...WRITES_NOTHING }),
     turn([sync, mkdir, sync]),
   ),
   /** The file cannot grow, but that is no full disk. */

@@ -104,12 +104,12 @@ export interface Session {
 
 /** Everybody goes on with what a mount shows, and later states are gone. `there`: the last state that is on the disk with all it has. */
 function goOnFrom(shown: Shown, session: Session, there = shown.version): void {
-  const { version, oldest, lostSince, hasGap, changed, places } = shown
+  const { version, oldest, lostSince, gapAt, places } = shown
   const { past, medium } = session
   session.past = past.fork()
-  session.past.goBackTo(version, changed)
+  session.past.goBackTo(version)
   session.past.lostSince = lostSince
-  session.past.hasGap = hasGap
+  session.past.gapAt = gapAt
   const state = past.stateAt(version)
   if (medium.isSaved) past.stateAt(there).keepNumbers(state)
   state.mayBe(past.stateAt(oldest))
@@ -244,6 +244,7 @@ export class Tab {
     const { world, pages, clock } = session
     // A mount can make the file longer.
     const before = session.medium.copy()
+    this.keepRejected(before)
     program.hearLogs((text) => {
       // A tab that is stopped in the middle of a call of its file.
       if (device.isOver) return
@@ -277,7 +278,6 @@ export class Tab {
   private adopt(volume: Volume, before: Medium): void {
     const { session, found } = this
     const reads = this.device.mountReads.map(({ isThere }) => isThere)
-    if (found.version < session.past.latest) this.keepRejected(before)
     if (!reads.every((isThere) => isThere)) this.adoptUnread(volume, before, reads)
     goOnFrom(this.found, session, Math.min(found.version, this.found.version))
     session.leftOut = leftOutOf(session.past, session.leftOut)
@@ -294,9 +294,13 @@ export class Tab {
     if (shown.group < found.group) this.leaveOut(volume, before, shown)
     if (shown.group > found.group) this.goByUnseen(volume, shown, unseen)
   }
-  /** Contents of the last commit are missing. Until its log is wiped for certain, a later mount can find it again. */
+  /**
+   * Contents of the last commit are missing, so this mount leaves it out. Until its log is wiped for certain, a later mount can find it
+   * again, also when this one is stopped before it has found out.
+   */
   private keepRejected(before: Medium): void {
     const { session, program, found } = this
+    if (found.version === session.past.latest) return
     const pieces = program.logPieces(plainFile(before))
     const own = pieces.filter(({ group }) => group === found.group + 1)
     if (own.length === 0) return

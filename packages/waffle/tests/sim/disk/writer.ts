@@ -157,7 +157,7 @@ export class Writer {
         return
       case OpKind.FORGET_LOSS:
         volume.forgetLoss()
-        this.past.hasGap = false
+        this.past.gapAt = undefined
         return
       case OpKind.WRITE:
         this.withContents(op, (handle) => {

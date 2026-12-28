@@ -339,6 +339,15 @@ export const mutants: readonly DiskDefect[] = [
     foundIn: "contents-that-never-came-cannot-be-read",
   },
   {
+    // One of two missing blocks is not there for certain, but the mount asks only whether it could read the other.
+    name: "one-refused-block-is-enough-for-a-commit",
+    file: VOLUME,
+    find: "  return each.every((pieces) => pieces !== undefined) ? each.flat() : undefined\n",
+    replace: "  return each.flatMap((pieces) => pieces ?? [])\n",
+    caughtBy: DiskCheck.STATE,
+    foundIn: "contents-that-never-came-cannot-all-be-read",
+  },
+  {
     // Nothing was changed at that moment, but a change from before that would fit too.
     name: "doubt-told-with-an-older-time",
     file: DISK,
@@ -508,6 +517,8 @@ export const mutants: readonly DiskDefect[] = [
     replace: "  if (index) return known\n",
     caughtBy: DiskCheck.REPLIES,
     foundIn: "log-arrives-alone-after-a-doubt",
+    // Here contents are missing, and no commit.
+    alsoIn: ["newest-record-unread-after-a-doubt"],
   },
   {
     // The one that has found it says so, and nobody after that.
@@ -517,6 +528,8 @@ export const mutants: readonly DiskDefect[] = [
     replace: "  const known = undefined as Loss | undefined\n",
     caughtBy: DiskCheck.REPLIES,
     foundIn: "log-arrives-alone-after-a-doubt",
+    // Here contents are missing, and no commit.
+    alsoIn: ["newest-record-unread-after-a-doubt"],
   },
   {
     // The volume tells of the older gap still, though it has another one by now.

@@ -125,9 +125,7 @@ export const spansOf = (
   latest: number,
 ): readonly Span[] => {
   const states = past.upTo(past.latest).map(({ state }) => state)
-  return versions.flatMap((version) => {
-    const found = past.timesOf(version)
-    if (found) return found
+  return versions.map((version) => {
     const { changedAt, isTimeKnown } = states[version]!
     const from = msOf(changedAt)
     if (isTimeKnown) return { from, to: from }
