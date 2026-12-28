@@ -378,7 +378,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   hold_threads: ["hold the other threads"],
   release_threads: ["let the other threads go on"],
   forget_child: ["forget a child"],
-  keep_memory: ["keep room for a memory", "keep a free memory"],
+  keep_memory: ["keep room for a memory", "keep room where there is none", "keep a free memory"],
   made_memory: ["a memory that this Worker has made"],
   use_memory: ["begin in the memory that was kept"],
   give_up_memory: ["give up what was kept"],

@@ -2631,10 +2631,17 @@ export class Kernel {
    * Worker: whoever takes memory without the lock finds them there or in the table.
    */
   private takeRoom(more: number, room: MemoryRoom, take: () => void): boolean {
-    if (more > 0 && this.sharedHeld() + more > room.shared) return false
-    if (more > 0 && !this.reserveMemory(more, room.all)) return false
+    if (more <= 0) {
+      take()
+      return true
+    }
+    if (this.sharedHeld() + more > room.shared) return false
+    // Only a note of what it is now, so that nothing stays counted when this call is cut off.
+    const at = WORKER_BASE + this.worker * W.WORDS + W.Pages
+    this.set(at, this.words[at]!)
+    if (!this.reserveMemory(more, room.all)) return false
     take()
-    if (more > 0) this.countMemory(-more)
+    this.countMemory(-more)
     return true
   }
   /** This Worker has made the memory that is kept for the process `slot`, with so many pages. */

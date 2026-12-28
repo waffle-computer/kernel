@@ -1602,6 +1602,11 @@ const single: Readonly<Record<string, Stop>> = {
     call: ({ world: { kernel }, task }) =>
       kernel.keepMemory(task.slot, needs({ pages: 7, tables: 2 }), ALL_ROOM),
   },
+  "keep room where there is none": {
+    call: ({ world: { kernel }, task }) =>
+      kernel.keepMemory(task.slot, needs({ pages: 7, tables: 2 }), { ...ALL_ROOM, all: 8 }),
+    quiet: true,
+  },
   "keep a free memory": {
     prepare: (h) => {
       giveMemory(h.world.kernel, h.task.slot, 100)

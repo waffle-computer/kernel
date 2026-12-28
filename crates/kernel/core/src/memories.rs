@@ -228,26 +228,26 @@ fn may_become(more: u32, spare: u32) -> bool {
         .map(|row| row.maximum().get().wrapping_add(spare));
     made.fold(more, u32::saturating_add) <= limit
 }
-/// Does `take`, which makes `more` pages count for shared memories, if there is `room` for them. Until that is over they count for this
-/// Worker: whoever takes memory without the lock finds them there or in the table.
-fn take_room(me: Caller, more: u32, room: Room, take: impl FnOnce()) -> bool {
+/// Counts `more` pages for this Worker, if there is `room` for them. Once they are in the table, [`count_in_table`] ends that. So whoever
+/// takes memory without the lock finds them there or here.
+fn hold_room(locked: Locked, me: Caller, more: u32, room: Room) -> bool {
     if more == 0 {
-        take();
         return true;
     }
-    let pages = more as i32;
-    let fits = shared_held().saturating_add(more) <= room.shared;
-    if !fits || !reserve_memory(me.number(), pages, room.all) {
+    if shared_held().saturating_add(more) > room.shared {
         return false;
     }
-    take();
-    count_memory(me.number(), pages.wrapping_neg());
-    true
+    // Only a note of what it is now, so that nothing stays counted when this call is cut off.
+    let mine = me.worker.as_worker().row().pages();
+    locked.set(mine, mine.get());
+    reserve_memory(me.number(), more as i32, room.all)
+}
+fn count_in_table(me: Caller, more: u32) {
+    count_memory(me.number(), (more as i32).wrapping_neg());
 }
 /// Keeps for the process a memory in which it can have what it needs: one that nobody has, or a row for a new one. What was kept for
 /// it before is changed instead. Whether there was room for that. If not, nothing is changed.
 #[unsafe(no_mangle)]
-#[expect(clippy::too_many_arguments, reason = "each of them is one register")]
 pub extern "C" fn keep_memory(
     caller: u32,
     useful: u32,
@@ -307,18 +307,22 @@ fn keep(locked: Locked, me: Caller, needs: Needs, tables: u32, room: Room) -> bo
     let counts = size.max(needs.pages).saturating_add(tables);
     let theirs = another.map_or(0, |another| another.row().counts().get());
     let counted = row.counts().get().saturating_add(theirs);
-    take_room(me, counts.saturating_sub(counted), room, || {
-        if let Some(new) = Fresh::of(locked.quiet(), memory) {
-            new.clear(locked.quiet());
-        }
-        locked.set(row.state(), MemoryState::Kept);
-        locked.set(row.maximum(), maximum);
-        locked.set(row.counts(), counts);
-        if another.is_some() {
-            free_kept(locked, me.thread.home().get());
-        }
-        locked.set(kept, Some(memory));
-    })
+    let more = counts.saturating_sub(counted);
+    if !hold_room(locked, me, more, room) {
+        return false;
+    }
+    if let Some(new) = Fresh::of(locked.quiet(), memory) {
+        new.clear(locked.quiet());
+    }
+    locked.set(row.state(), MemoryState::Kept);
+    locked.set(row.maximum(), maximum);
+    locked.set(row.counts(), counts);
+    if another.is_some() {
+        free_kept(locked, me.thread.home().get());
+    }
+    locked.set(kept, Some(memory));
+    count_in_table(me, more);
+    true
 }
 /// This Worker has made the memory that is kept for the process, with so many pages.
 #[unsafe(no_mangle)]
@@ -390,11 +394,13 @@ pub extern "C" fn size_memory(
         }
         let had = row.counts().get();
         let counts = had.max(pages);
-        let has_room = take_room(me, counts - had, Room { shared, all }, || {
-            locked.set(row.size(), pages);
-            locked.set(row.counts(), counts);
-        });
-        Ok(has_room)
+        if !hold_room(locked, me, counts - had, Room { shared, all }) {
+            return Ok(false);
+        }
+        locked.set(row.size(), pages);
+        locked.set(row.counts(), counts);
+        count_in_table(me, counts - had);
+        Ok(true)
     })
     .into()
 }
