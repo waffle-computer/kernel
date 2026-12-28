@@ -163,6 +163,8 @@ function played({ call, steps, errno, count, byte, port }: Scene): readonly stri
       read: () => BigInt(-NetErrno.PROTOTYPE) << 32n,
       write: () => BigInt(-NetErrno.PROTOTYPE) << 32n,
       take_pages: () => BigInt(Answer.NOT_HERE) << 32n,
+      // A datagram goes as a whole, so there is no block for the first of its bytes.
+      take_block: () => BigInt(Answer.DONE) << 32n,
       send: (_caller: number, _fd: number, wanted: number, how: number) =>
         step(wanted, how, undefined),
       receive: (_caller: number, _fd: number, wanted: number, how: number, from: number) =>

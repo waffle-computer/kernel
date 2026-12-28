@@ -32,7 +32,7 @@ import {
   Unreadable,
 } from "./disk-file.ts"
 import { LOSSES_MOST, type OpenFile } from "./disk-loop.ts"
-import { type Emptied, giveAway } from "./emptied.ts"
+import { type Emptied, giveAway, type Given, NOTHING_GIVEN } from "./emptied.ts"
 import { excessOf } from "./excess.ts"
 import { Held } from "./held.ts"
 import type { MakeHelpers } from "./helpers.ts"
@@ -91,7 +91,7 @@ export function openVolume(
   const w = new Int32Array(memory, base)
   const roots = findRoots(file)
   // What a start changes in a tree comes first, so `needs` reads the names as the kernel will.
-  const begin = (index: Index): Int32Array => {
+  const begin = (index: Index): Given => {
     const given = beginIn(index, emptied)
     needs(index)
     return given
@@ -99,7 +99,7 @@ export function openVolume(
   const found = roots.whole.length > 0 ? open(file, roots, begin) : create(file)
   const latest = nsAt(found.latest, 0)
   const leftovers = new Words()
-  leftovers.push(...found.given)
+  leftovers.push(...found.given.records)
   NameCache.mount(found.index, memory, at)
   if (!found.index.tree.find(ROOT_INO, Item.INODE, 0))
     putInode(leftovers, w, new Float64Array(memory, base), at, ROOT_INO, NO_CUT)
@@ -108,15 +108,16 @@ export function openVolume(
   w[limit] = Math.min(memoryPages, MOST_PAGES)
   const places = Math.max(0, memoryPages + SYSTEM_PAGES - inCache(at))
   const nameless = found.index.orphans()
-  const volume = { ...found, latest, leftovers: leftovers.taken(), nameless }
+  const isUnsure = found.doubt !== undefined || found.given.isUnsure
+  const volume = { ...found, latest, leftovers: leftovers.taken(), nameless, isUnsure }
   return new SharedDisk(memory, at, owner, volume, places, make)
 }
 
 /**
  * Nothing opens without the top folder and the list of files without a name, nor without the name of a folder that begins empty. That one
- * is given away here. Answers the records of that.
+ * is given away here.
  */
-function beginIn(index: Index, emptied: Emptied | undefined): Int32Array {
+function beginIn(index: Index, emptied: Emptied | undefined): Given {
   index.orphans()
   index.tree.find(ROOT_INO, Item.INODE, 0)
   return emptied ? giveAway(index, emptied) : NOTHING_GIVEN
@@ -167,7 +168,7 @@ async function withoutDoubt(look: () => Promise<SharedDisk>): Promise<SharedDisk
   for (let looks = 1; ; looks++) {
     try {
       const disk = await look()
-      if (!disk.volume.doubt || looks === LOOKS_MOST) return disk
+      if (!disk.volume.isUnsure || looks === LOOKS_MOST) return disk
     } catch (error) {
       if (!(error instanceof Unreadable) || looks === LOOKS_MOST) throw error
     }
@@ -191,10 +192,9 @@ interface Found extends Omit<Volume, "latest" | "leftovers" | "nameless"> {
   readonly isOnlyHurt?: boolean
   /** As `Index.latest` was before the start changed anything. */
   readonly latest: Int32Array
-  /** The records of what the start has changed in the tree. */
-  readonly given: Int32Array
+  /** What the start has changed in the tree. */
+  readonly given: Given
 }
-const NOTHING_GIVEN = new Int32Array(0)
 /** Where a mount begins to read the log. */
 export const logPlace = (root: Int32Array): LogPlace => ({
   segment: Math.floor(root[R.LOG_BLOCK]! / SEGMENT_BLOCKS),
@@ -287,13 +287,13 @@ function create(file: DiskFile, space = new Space(file)): Found {
  * way has all commits and nodes, and tells of a `doubt`. Otherwise it looks again, see `inDoubt`. The first save asks for that record
  * once more before it goes over it, see `Root.mustBeNewest`.
  *
- * `begin` changes each tree that is tried as the start will, answers the records of that, and throws when something is missing that the
+ * `begin` changes each tree that is tried as the start will, answers what that was, and throws when something is missing that the
  * start needs. All of it is in memory only.
  */
 export function open(
   file: DiskFile,
   { whole: [newest, older], unread, saved }: Roots,
-  begin: (index: Index) => Int32Array = () => NOTHING_GIVEN,
+  begin: (index: Index) => Given = () => NOTHING_GIVEN,
 ): Found {
   const go = (words: Int32Array, last?: Int32Array): Found => {
     const found = mount(file, words, newest!, last, saved)

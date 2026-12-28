@@ -7,10 +7,12 @@ import { EMPTIED, needsOf } from "../../../../kernel/page/disk-mount.ts"
 import { STORE_OWNER } from "../../../../kernel/page/disk-sleep.ts"
 import type { SharedDisk } from "../../../../store/disk/disk.ts"
 import { HandleLost } from "../../../../store/disk/disk-file.ts"
-import { openWithRetries } from "../../../../store/disk/volume.ts"
+import { findName } from "../../../../store/disk/emptied.ts"
+import { openVolume, openWithRetries } from "../../../../store/disk/volume.ts"
 import { badAt } from "../../../store/bad-file.ts"
 import { LoopFile } from "../../../store/disk-day.ts"
-import type { MemoryFile } from "../../../store/memory-file.ts"
+import { leavesOf } from "../../../store/leaves.ts"
+import { MemoryFile } from "../../../store/memory-file.ts"
 import type { Programs } from "../../../store/programs.ts"
 import { newStat, ROOT_INO, SharedStore, StoreErrno } from "../../core.ts"
 import { memoryFor } from "../api/memory.ts"
@@ -20,10 +22,12 @@ import {
   contentsOf,
   imageOf,
   installed,
+  namesIn,
   programsOf,
   put,
   read,
   start,
+  usedAgain,
   usedVolume,
 } from "./used-volume.ts"
 
@@ -53,6 +57,42 @@ test.each(ROOTS)("a page starts when the device doesn't give root record %i", as
   const whole = await volume()
   for (const times of [1, Infinity])
     expectMine(await start(Object.assign(badAt(whole, block), { times }), IMAGE))
+})
+
+const crowd = (programs: Programs, folder: string): void => {
+  for (let i = 0; i < NAMES; i++) put(programs, `${folder}/name${i}`, new Uint8Array())
+}
+const open = (file: MemoryFile): SharedDisk =>
+  openVolume(memoryFor(AT).memory, AT, STORE_OWNER, file)
+/** The number of `/tmp`, and the block that has its inode. */
+function oldFolder(file: MemoryFile): { readonly old: number; readonly block: number } {
+  const disk = open(new MemoryFile(file))
+  const { file: old } = findName(disk.index, new TextEncoder().encode(EMPTIED.name))!
+  return { old, block: leavesOf(disk).find(({ files }) => files.includes(old))!.block }
+}
+/** The old `/tmp` has no name from then on, and nobody would ever free what it has when its own entry doesn't say so. */
+test("the old /tmp is freed also when the device gives its inode only the second time", async () => {
+  // Its inode is behind those of other files once a start has given it away.
+  const used = usedAgain(await volume(), (programs) => {
+    put(programs, "/tmp/first")
+    crowd(programs, "/srv/old")
+  })
+  const whole = usedAgain(used, (programs) => {
+    crowd(programs, "/srv/more")
+    put(programs, "/tmp/second")
+  })
+  const { old, block } = oldFolder(whole)
+  for (const times of [1, Infinity]) {
+    const file = Object.assign(badAt(whole, block), { times })
+    const programs = await start(file, IMAGE)
+    expectMine(programs)
+    expect(namesIn(programs, "/tmp")).toEqual([".", ".."])
+    if (times === Infinity) continue
+    put(programs, "/work/mine")
+    expect(programs.sync()).toBe(0)
+    const { index } = open(new MemoryFile(file))
+    expect([index.orphans().includes(old), index.check()]).toEqual([true, []])
+  }
 })
 
 /** The browser ends it at one of the reads. */
