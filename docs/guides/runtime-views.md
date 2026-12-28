@@ -77,8 +77,8 @@ presence.lease?.serve(() => ({ terminals: [{ terminal: shell, writable: true }] 
 - Closing `local` closes the terminal. A view's `close()` detaches only that view. The view gets the
   terminal again with the next `serve`, or when its page has been hidden and is shown again.
 
-A view's terminals are `RemoteTerminal`s, with the shape a terminal UI attaches to: `output`,
-`write`, `writable()`, `resize`, `close` and `closeAndDrain`. `readOnly` is set for a grant with
+`RemoteTerminal.output` carries frames. The leader's `local.output` carries raw bytes.
+A view can call `write`, `writable()`, `resize`, `close` and `closeAndDrain`. `readOnly` is set for a grant with
 `writable: false`, whose `write` accepts nothing. `view.terminals` changes as the page grants,
 removes or closes terminals, and `onTerminalsChange` hears each new list.
 
@@ -90,26 +90,89 @@ input, that party takes control. A blocked write leaves the size alone. When the
 leaves, control returns to the previous typist. So the page calls `local.resize` when its UI
 attaches. Without that there is no size to return to.
 
+Set `local.onSize` before the first `local.resize(cols, rows)`. It receives `{ at, cols, rows,
+generation }` each time the effective size changes, including when another tab types. Apply
+the size after the first `at` bytes of `local.output` and before the next byte. The count starts
+at zero. Each resize increments `generation`, even if no output separates two resizes.
+The initial grid is 80 by 24 at generation zero. Tell the share the actual starting grid before
+reading output.
+
 Send keystrokes through `local.write(bytes)` and terminal emulator responses, such as cursor
 position and focus reports, through `local.reply(bytes)`. Only the local emulator should answer
 queries. Replies leave size control with the last typist. Both methods return the number of bytes
 accepted. Retry the remaining bytes, waiting for `local.writable()` whenever the count is zero.
 
+### Restore a full-screen program
+
+A screen can depend on bytes that no longer fit in the output buffer. For example, an editor
+may have switched to the alternate screen minutes ago. To share that screen, give the leader
+a checkpoint provider and pass the same `terminalFormat` to `joinWorkspace` on pages that can
+read its state. Use a format string that identifies compatible emulator builds.
+
+```ts
+const presence = joinWorkspace(workspace, { start, terminalFormat: format })
+const shell = shareTerminal(boot.console, {
+  checkpoint: {
+    format,
+    async capture({ signal, maxBytes }) {
+      // Serialize between writes, after the emulator has parsed all its pending input.
+      return emulator.betweenWrites(signal, () => {
+        const state = emulator.serialize()
+        if (state.byteLength > maxBytes) return undefined
+        return { state, at: parsedBytes, cols, rows, generation }
+      })
+    },
+  },
+})
+```
+
+Here `betweenWrites` belongs to the app. Pause new writes and resizes, wait for pending writes
+to finish, then capture the state, byte count and grid together. Count bytes the emulator parsed,
+including partial characters or commands that its state preserves. If it can't save partial input,
+decline the capture. Resume delivery even on failure. A hidden page may never draw another frame,
+so capture without waiting for paint.
+
+The grant covers the emulator's history as well as both screens. Waffle passes the opaque
+state to the requesting views and keeps no copy for later joins. Concurrent requests share
+one capture. Stop work when `signal` aborts. The limit is 16 MiB per state, independent of
+`scrollbackBytes`.
+
 ### Slow and hidden views
 
-A view asks for what comes after the last byte it has seen, each time its reader wants more. The
-page that shares the terminal answers from what it has kept, and the terminal never waits for a view.
+Read `RemoteTerminal.output` in order. Each `TerminalFrame` starts at byte `at` and gives
+the `cols`, `rows` and `generation` in force there. Apply the grid before writing `bytes`,
+which can be empty when only the size changes.
 
-- **Output.** A view that has missed more than is kept starts anew: it gets `ESC c`, then the kept
-  output from just after its first line feed, or from its first escape sequence if no line ends, or
-  only the last character if there is neither. So a screen never starts inside a character or a
-  sequence. A new view starts the same way. Full-screen programs redraw on their next output.
-- **Input.** A view has at most 16 KiB of input on its way to the terminal. `write` returns how many
-  bytes it took, 0 when there is no room, and `writable()` resolves once there is some. What it took
-  still reaches the terminal when the follower's page is hidden, and the rest of a paste waits in
-  `writable()` until the page is shown.
-- **The end.** When the terminal ends, a view that is slow still gets the rest of what is kept. One
-  whose page is hidden doesn't: its output closes where it was once the page is shown.
+```ts
+const reader = remote.output.getReader()
+for (;;) {
+  const { value: frame, done } = await reader.read()
+  if (done) break
+  if (frame.state) await screen.restore(frame.state, frame.cols, frame.rows)
+  else if (frame.isCut) await screen.startBlank(frame.cols, frame.rows)
+  else await screen.resize(frame.cols, frame.rows)
+  await screen.write(frame.bytes)
+}
+```
+
+On first read or after a gap, replace the old emulator with the restored one or a blank
+screen. Discard pending work from the old emulator. A state frame contains the matching
+`format`. Its `bytes` start exactly where the state ends. Only the leader answers terminal queries.
+
+A frame with `isCut: true` means the view starts from retained output. This happens without a
+matching provider, if capture fails or declines, if the state is too large or stale, or if the
+view waits two seconds for a capture. When the beginning is missing, replay starts after the
+first retained line feed, at the first escape if no line ends, or at the last character.
+A shell can continue there. A full-screen app may be missing earlier modes or history.
+
+A view pulls only when its reader asks for more. The terminal keeps running while a view
+is slow or hidden. A returning view resumes at the last byte and size it received, unless
+it needs a fresh start. When the terminal ends, an attached view gets the final frames
+even without a pending read. A disconnected hidden view misses that final output.
+
+A view can have 16 KiB of input in flight. `write` returns how many bytes it took, or zero
+when full. Accepted keys still reach the terminal if the tab hides. Wait for `writable()`
+before sending the rest of a paste.
 
 ## Serve followers
 

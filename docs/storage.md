@@ -648,8 +648,10 @@ presence.onChange = () => {
 ```
 
 A follower's `presence.view` lists the leader's terminals in `terminals` and reports changes to
-`onTerminalsChange`. Each `RemoteTerminal` has the shape a terminal UI attaches to. Its `output`
-starts with `ESC c` and the recent output, then continues live. While the follower is hidden its
+`onTerminalsChange`. Read `RemoteTerminal.output` as a stream of frames. Each frame applies a
+grid before its bytes. On first read or after a gap, the first frame carries emulator state
+when the leader's `checkpoint` matches the follower's `terminalFormat` and capture succeeds.
+Otherwise `isCut` tells the view to start with a blank screen. While the follower is hidden its
 terminals stand still, and once it is shown they go on where they were. They end when the leader
 parks, loses its workspace, leaves or closes. Call `serve` again on the new lease after the leader
 resumes from a park. See [runtime views](guides/runtime-views.md) for slow tabs and the size policy.
