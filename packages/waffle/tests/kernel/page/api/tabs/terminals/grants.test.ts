@@ -138,6 +138,18 @@ test("a grant made inside the first grant waits until the first list is applied"
   expect(lists()).toEqual([[true], []])
 })
 
+/** Count entries in collections owned by the view and its line, including any retired IDs.
+ * Stop at functions so the channel callbacks and the test's own traffic log stay outside. */
+function storedEntries(value: unknown, seen = new Set<object>()): number {
+  if (!value || typeof value !== "object" || seen.has(value)) return 0
+  seen.add(value)
+  if (value instanceof Map || value instanceof Set) return value.size
+  if (Array.isArray(value)) return value.length
+  let count = 0
+  for (const child of Object.values(value)) count += storedEntries(child, seen)
+  return count
+}
+
 test("manual close and unread EOF retain no copies on a long-lived line", async () => {
   site = new PlayedSite()
   const a = site.open("a")
@@ -160,6 +172,7 @@ test("manual close and unread EOF retain no copies on a long-lived line", async 
   try {
     watching.show()
     await until(() => b.heard.includes(LeaderSays.Terminals), "one line")
+    const initial = storedEntries(watching)
     for (let index = 0; index < 32; index++) {
       granted = shareTerminal(new PlayedTerminal())
       serving.change(grants)
@@ -170,12 +183,12 @@ test("manual close and unread EOF retain no copies on a long-lived line", async 
         () => a.heard.filter((kind) => kind === ViewerSays.Leave).length === index + 1,
         "one Leave",
       )
-      await until(() => shown.length === 0, "the view takes the confirmation")
+      await until(() => shown.length === 0, "the view removes the terminal")
       await granted.settled
     }
     serving.change(grants)
     expect(lists().at(-1)).toEqual([])
-    expect(watching.retainedCopies).toBe(0)
+    expect(storedEntries(watching)).toBe(initial)
   } finally {
     watching.end()
     serving.end()

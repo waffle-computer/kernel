@@ -79,7 +79,6 @@ class Viewer {
     if (message.kind === ViewerSays.Want) copy.want(message)
     else if (message.kind === ViewerSays.Type) copy.type(message.bytes)
     else if (message.kind === ViewerSays.Size) copy.resize(message)
-    else if (message.kind === ViewerSays.Received) copy.confirm()
     else this.drop(copy)
   }
   end(): void {

@@ -11,8 +11,6 @@ export const ViewerSays = Object.freeze({
   Want: "want",
   Type: "type",
   Size: "size",
-  /** The final answer arrived. Ask the leader to confirm it is still valid. */
-  Received: "received",
   /** It shows this terminal no more. When it shows nothing any more, it only gives its lock back. */
   Leave: "leave",
 } as const)
@@ -24,9 +22,7 @@ export const LeaderSays = Object.freeze({
   Capturing: "capturing",
   /** Ask once more even if the app has stopped pulling. */
   Drain: "drain",
-  /** The view acknowledged the final answer before its grant ended. */
-  Finished: "finished",
-  /** The leader retired this copy before the view could acknowledge it. */
+  /** The leader stopped waiting. Any final answer already sent arrives first. */
   Expired: "expired",
   /** So many bytes that were typed there need no room any more. */
   Typed: "typed",
@@ -63,7 +59,6 @@ export type FromViewer =
   | Want
   | ({ readonly kind: typeof ViewerSays.Type; readonly bytes: Uint8Array } & Copy)
   | ({ readonly kind: typeof ViewerSays.Size } & Size & Copy)
-  | ({ readonly kind: typeof ViewerSays.Received } & Copy)
   | ({ readonly kind: typeof ViewerSays.Leave } & Copy)
 export type FromLeader =
   | { readonly kind: typeof LeaderSays.Terminals; readonly terminals: readonly Granted[] }
@@ -71,6 +66,5 @@ export type FromLeader =
   | ({ readonly kind: typeof LeaderSays.Capturing; readonly request: number } & Copy)
   | ({ readonly kind: typeof LeaderSays.Typed; readonly count: number } & Copy)
   | ({ readonly kind: typeof LeaderSays.Drain } & Copy)
-  | ({ readonly kind: typeof LeaderSays.Finished } & Copy)
   | ({ readonly kind: typeof LeaderSays.Expired } & Copy)
   | { readonly kind: typeof LeaderSays.Over }

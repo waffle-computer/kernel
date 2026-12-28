@@ -29,10 +29,6 @@ export class Watching {
     private readonly format: string | undefined,
     private readonly onChange: (terminals: readonly RemoteTerminal[]) => void,
   ) {}
-  /** Number of per-terminal records still held by this view. */
-  get retainedCopies(): number {
-    return this.terminals.size
-  }
   /** Somebody looks at the tab, and the leader has terminals for it. */
   show(): void {
     this.isHidden = false
@@ -99,7 +95,6 @@ export class Watching {
     if (message.kind === LeaderSays.Typed) return terminal.typed(message.count)
     if (message.kind === LeaderSays.Capturing) return terminal.capturing(message.request)
     if (message.kind === LeaderSays.Drain) return terminal.drain()
-    if (message.kind === LeaderSays.Finished) return terminal.finish()
     if (message.kind === LeaderSays.Expired) {
       terminal.end(revoked())
       return this.forget(terminal)

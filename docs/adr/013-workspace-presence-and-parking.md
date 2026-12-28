@@ -398,14 +398,17 @@ filesystem port.
   A frozen leader must resume before it can answer.
 - The last frame of each answer has `isCurrent` set. It includes everything through the
   leader's reply. At EOF a connected view asks for the rest even without a pending read,
-  then reports receipt of the final answer. The leader confirms that the copy is still
-  valid. The view puts the frames into its stream before sending `Leave`. An empty final
-  answer just closes the stream.
-- The leader resolves `settled` once every view has enqueued the final output or detached,
-  or ten seconds after EOF. At that deadline the leader releases remaining copies. A
-  confirmation already sent stays valid even if the view resumes later. A view without
-  confirmation loses its grant. Withdrawal fails output with `EACCES` and leader loss with
-  `EPIPE`. Ordinary EOF and local closure preserve queued frames.
+  puts the final frames into its stream and sends `Leave`. An empty final answer closes
+  the stream without adding a frame.
+- The leader observes the end when `local.output` reaches EOF or the page closes `local`.
+  The page must read through EOF, cancel the stream so Waffle drains it, or close `local`.
+  From that point the leader waits for every view to queue the final frames or detach.
+  It releases any remaining copies after ten seconds and resolves `settled` once all
+  copies are gone.
+- The channel preserves send order. A final answer sent before expiry or withdrawal still
+  delivers its frames and closes normally. Without that answer, withdrawal fails output
+  with `EACCES`. A hidden view disconnected at EOF gets `EACCES` when shown again even
+  if the app kept the grant. Leader loss fails open streams with `EPIPE`.
 - Grant changes apply one after another. An unchanged grant stays in force while its terminal
   drains. A new grant never includes an ended terminal. Each new copy receives a higher number
   on the same connection, so the follower need only remember the highest number seen.

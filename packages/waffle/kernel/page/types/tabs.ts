@@ -194,9 +194,9 @@ export interface SharedTerminal {
   readonly id: string
   readonly title: string
   /**
-   * Resolves when every view has queued the final frames or detached, or ten seconds
-   * after EOF. A confirmation sent before the deadline stays valid. Other outstanding
-   * copies lose their grants. Keep the grant unchanged until this resolves. Never rejects.
+   * Read local.output to EOF, cancel it to let Waffle drain it, or close local. The wait
+   * starts when local observes the end. Resolves when every view has queued its final
+   * frames or detached, or after ten seconds. Keep the grant until then. Never rejects.
    */
   readonly settled: Promise<void>
   /**
@@ -224,6 +224,8 @@ export interface RemoteTerminal {
    * On terminal EOF or local close, keep reading queued frames until the stream closes.
    * Revoked or changed grants fail with VfsErrnoError (EACCES), leader loss with EPIPE.
    * Both discard unread frames and reject reader.closed even while the app applies a frame.
+   * A final answer sent before withdrawal or expiry still drains normally. A hidden view
+   * disconnected at EOF gets EACCES when shown again even if the grant was kept.
    */
   readonly output: ReadableStream<TerminalFrame>
   /**
@@ -243,7 +245,7 @@ export interface RuntimeView {
   readonly filesystem?: RootedFilesystem
   /**
    * The terminals this view may use now. An ended terminal omitted from the leader's grants
-   * before the leader confirms this view's final answer counts as revoked.
+   * before the leader sends this view's final answer counts as revoked.
    */
   readonly terminals: readonly RemoteTerminal[]
   readonly surfaces: readonly SurfaceView[]

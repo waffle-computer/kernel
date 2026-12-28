@@ -11,7 +11,6 @@ export class Copy implements Watcher {
   /** The tab has all output before this byte, and waits for more. */
   private wanted: Want | undefined
   private cancel: (() => void) | undefined
-  private confirmed = false
 
   constructor(
     readonly number: number,
@@ -87,14 +86,8 @@ export class Copy implements Watcher {
   resize(size: Size): void {
     if (!this.shared.isOver) this.shared.resize(this, size)
   }
-  /** The view sends Leave only after enqueuing the confirmed frames, or if it closes. */
-  confirm(): void {
-    if (!this.shared.isOver || this.confirmed) return
-    this.confirmed = true
-    this.say({ kind: LeaderSays.Finished, copy: this.number })
-  }
   expire(): void {
-    if (!this.confirmed) this.say({ kind: LeaderSays.Expired, copy: this.number })
+    this.say({ kind: LeaderSays.Expired, copy: this.number })
     this.drop(this)
   }
   leave(): void {

@@ -74,12 +74,13 @@ presence.lease?.serve(() => ({ terminals: [{ terminal: shell, writable: true }] 
   local read rejects with the original error and the views end. A cancelled reader stays closed.
 - `scrollbackBytes` (default 64 KiB, at most 16 MiB) is how much recent output is kept for a view that
   comes later. Once a view has shown the terminal, at least 1 MiB is kept.
-- Keep an ended terminal in the grant list until `await shell.settled` resolves. The promise
-  never rejects. It resolves at EOF if no views are attached. Otherwise it waits for each
-  view to queue the final frames in its stream or detach. The app can read the frames later.
-  Ten seconds after EOF the leader stops waiting. A view that resumes after the deadline
-  can still receive its final frames if the leader already sent confirmation. Without that
-  confirmation it loses its grant. This deadline is separate from the capture timer.
+- Keep the grant until `await shell.settled` resolves. The leader must read `local.output`
+  through EOF, cancel the stream so Waffle drains it, or close `local`. Calling
+  `local.closeAndDrain()` alone leaves the output for the page to read.
+- The ten-second wait starts when the leader observes EOF or closes `local`. Without views,
+  `settled` resolves then. Otherwise it resolves when every view has queued its final frames
+  or detached, or when the ten seconds run out. It never rejects. The app can read the
+  queued frames later.
 - Closing `local` closes the terminal. A view's `close()` detaches only that view. The view gets the
   terminal again with the next `serve`, or when its page has been hidden and is shown again.
 
@@ -191,7 +192,9 @@ or history.
 During normal output a view pulls only when its reader asks for more. The terminal keeps
 running while a view is slow or hidden. A returning view resumes at the last byte and size it received, unless
 it needs a fresh start. When the terminal ends, an attached view gets the final frames
-even without a pending read. A disconnected hidden view misses that final output.
+even without a pending read. If the terminal ends while the view is hidden and disconnected,
+the view misses the final output. When shown again, its stream fails with `Errno.EACCES`
+even if the leader kept the grant.
 
 A view can have 16 KiB of input in flight. `write` returns how many bytes it took, or zero
 when full. Accepted keys still reach the terminal if the tab hides. Wait for `writable()`
@@ -207,9 +210,10 @@ and `writable()` rejects. The stream already tells the reader how to finish.
   also closes the stream without discarding queued frames.
 - If the leader revokes the grant or changes its permissions, the stream fails with
   `VfsErrnoError` and `errno === Errno.EACCES`. This includes leaving an ended terminal
-  out of a grant list before the leader confirms the final answer, or reaching the
-  ten-second deadline without confirmation. A suspended page learns of the withdrawal
-  when it resumes.
+  out of a grant list or reaching the ten-second deadline before the leader sends the
+  final answer. Once the leader sends that answer, it stays valid. A suspended view
+  receives its final frames and a normal end on resuming, even after the deadline or
+  a later withdrawal.
 - If the leader leaves or loses its lease, the stream fails with `Errno.EPIPE`.
 
 Both errors discard unread frames and reject `reader.closed` right away, even while
