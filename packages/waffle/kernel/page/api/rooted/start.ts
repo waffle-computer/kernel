@@ -21,13 +21,13 @@ export interface Rooted {
 }
 
 export function startRooted(
-  { bring, core, files, image, kernel, notices, tellWatchers }: Started,
+  { bring, files, image, kernel, notices, tellWatchers }: Started,
   supplies: Supplies,
   /** Aborted when the runtime loses its volume. */
   lost: AbortSignal,
 ): Rooted {
   const session = new Session(files)
-  const locks = new FileLocks(kernel, files, notices, core?.locks)
+  const locks = new FileLocks(kernel, files, notices)
   // Whoever waits for one hears of the loss then, and not once somebody gives it back.
   lost.addEventListener("abort", () => locks.interrupt(), { once: true })
   const imageBytes = (source: Int32Array): Uint8Array => {

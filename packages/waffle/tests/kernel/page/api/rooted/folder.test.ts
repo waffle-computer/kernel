@@ -54,6 +54,35 @@ test("a product keeps a system in a folder", async () => {
   await system.close()
   expect(await errnoOf(system.stat("."))).toBe(Errno.EBADF)
 })
+test("a file is no folder", async () => {
+  const filesystem = await start()
+  await filesystem.writeFile("/file", "x")
+  expect(await errnoOf(filesystem.root("/file"))).toBe(Errno.ENOENT)
+})
+test("a time that nobody says stays as it is", async () => {
+  const filesystem = await start()
+  await filesystem.writeFile("/file", "x")
+  const root = await filesystem.root("/")
+  const [atimeNs, mtimeNs, later] = [1_000_000_001n, 2_000_000_002n, 3_000_000_003n]
+  await root.setTimes("file", { atimeNs, mtimeNs })
+  await root.setTimes("file", { mtimeNs: later })
+  expect(await root.stat("file")).toMatchObject({ atimeNs, mtimeNs: later })
+  await root.setTimes("file", { atimeNs: later })
+  expect(await root.stat("file")).toMatchObject({ atimeNs: later, mtimeNs: later })
+})
+test("a directory says what each thing in it is", async () => {
+  const filesystem = await start()
+  const root = await filesystem.root("/")
+  await root.mkdir("all/directory", { recursive: true })
+  await root.symlink("none", "all/symlink")
+  await filesystem.writeFile("/all/file", "x")
+  expect(made!.beside.root.mkfifo("/all/fifo", 0o600)).toBe(0)
+  const kinds: [string, string][] = []
+  for await (const page of root.readdir("all"))
+    kinds.push(...page.map(({ name, kind }): [string, string] => [textOf(name), kind]))
+  expect(kinds).toHaveLength(4)
+  for (const [name, kind] of kinds) expect(kind).toBe(name)
+})
 test("a link gets no name with a slash at the end, and the error says what Linux says", async () => {
   const filesystem = await start()
   await filesystem.writeFile("/work/file", "x")

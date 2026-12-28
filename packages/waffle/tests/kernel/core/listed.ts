@@ -30,7 +30,18 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   disk_answered: ["the disk has answered"],
   take_changed: ["take what has changed"],
   settle_pages: ["pages are where the disk has put them", "pages could not be written"],
-  let_pages_go: ["saved pages leave memory", "a page of a file's map leaves memory"],
+  let_pages_go: [
+    "saved pages leave memory",
+    "a page of a file's map leaves memory",
+    "pages of a file in memory are to leave the cache",
+  ],
+  settle_aside: [
+    "somebody has the bytes of pages of a file in memory",
+    "nobody has room for pages of a file in memory",
+  ],
+  expect_aside: ["take pages for those of a file in memory that are elsewhere"],
+  aside_arrived: ["pages of a file in memory have come back"],
+  which_are_lost: ["look which places no file names"],
   expect_pages: ["take pages for those that only the disk has"],
   pages_arrived: ["pages have come from the disk", "pages could not be read"],
   put_map: ["a page of a file's map has come from the disk"],
@@ -90,8 +101,10 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "say that a connection is made, for somebody who waits",
     "say that a connection can't be made, for somebody who waits",
   ],
-  finish_read: ["a long read of the page, for somebody who waits for room"],
-  bind_to_file: ["name a socket after a file of the page"],
+  finish_read: [
+    "a long read of the page, for somebody who waits for room",
+    "long read that makes room for somebody who waits",
+  ],
   accept: ["accept a connection, for somebody who waits for room", "accept when nobody comes"],
   shutdown: ["shut down a connection for somebody who waits"],
   option: ["take the error of a socket"],
@@ -128,6 +141,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "read a part",
     "read everything",
     "read of several steps in a thread",
+    "long read that makes room for somebody who waits",
     "read in a thread that has to wait",
     "read in a thread that waits for the disk",
     "read that an epoll hears of",
@@ -386,6 +400,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   open_program: ["open the file of a program"],
   keep_program: ["keep the open file of a program"],
   forget_program: ["close the open file of a program"],
+  signal_process: ["the page signals one process"],
   signal_group: ["the page signals a group"],
   start_for: [
     "start a program of the page",
@@ -429,6 +444,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
 const STOPPED_BY: Readonly<Record<string, string>> = {
   abandon: "second-module.ts, because a call that was cut off comes before it",
   make_all: "making.ts, with a list that has every kind of order",
+  bind_to_file: "page.ts, which says the directory beside the call",
 }
 /** These change nothing that another Worker relies on. */
 const CHANGE_NOTHING: Readonly<Record<string, string>> = {

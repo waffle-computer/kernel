@@ -1,7 +1,7 @@
 /** What a call that is made in Rust needs JavaScript for: putting the program's stack aside until its wake word moves, and running its signal handlers. */
 import { ofShared, ofWall } from "../../store/clock.ts"
 import { BLOCK, GONE } from "../abi/calls.ts"
-import { type Placement, Restart, type Seat } from "../abi/placement.ts"
+import { type BlockingImport, type Placement, Restart, type Seat } from "../abi/placement.ts"
 import { EINTR } from "../abi/wire.ts"
 import type { CombinedCalls } from "../core-ts/combined/calls.ts"
 import { alarmOf } from "../core-ts/combined/kernel/alarms.ts"
@@ -36,6 +36,16 @@ export function seeToAlarm({ kernel }: CombinedCalls, p: Task): void {
   p.alarm = alarmOf(kernel, p.slot)
 }
 const interrupted = (): number => EINTR
+/** The bridge ignores the result at the end of a call, but needs it before a masked wait. */
+export function handlerCheck(seat: Seat<Task>, calls: CombinedCalls): BlockingImport {
+  return {
+    arity: 0,
+    restart: Restart.NOINTR,
+    interrupted,
+    call: () => (calls.gone(seat.proc) ? GONE : 0),
+    settled: (result, _restarts, _a, _b, cancelled) => (cancelled ? EINTR : result),
+  }
+}
 export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Placement<Task>): Waits {
   const letGo = (): void => calls.kernel.releaseFiles(seat.proc.slot)
   // A wait is a part of the program's call and not its end, so it is an import that seldom waits: that one leaves alone what the
@@ -79,12 +89,7 @@ export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Place
     wait_once: wait(Restart.NOHAND),
     wait_on: wait(Restart.NOINTR),
     // The handlers that are due run at the end of every call, and before that a program that is stopped waits to go on.
-    called: placement.blocking(seat, {
-      arity: 0,
-      restart: Restart.NOINTR,
-      interrupted,
-      call: () => (calls.gone(seat.proc) ? GONE : 0),
-    }),
+    called: placement.blocking(seat, handlerCheck(seat, calls)),
     now: (() => performance.now()) as WebAssembly.ImportValue,
     of_shared: ofShared as WebAssembly.ImportValue,
     of_wall: ofWall as WebAssembly.ImportValue,

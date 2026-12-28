@@ -1757,7 +1757,7 @@ jobs:
           LAB_REACHED: ${{ runner.temp }}/reached
         run: |
           mkdir "$LAB_REACHED"
-          (cd packages/waffle && bun tests/kernel/run.ts contract,core-scripts,compare bun --side-by-side "$(nproc)" --minutes 30)
+          (cd packages/waffle && bun tests/kernel/run.ts contract,core-scripts,compare bun --side-by-side "$(nproc)" --minutes 45)
           bun packages/waffle/tests/kernel/core/listed.ts
       # The Core job has the same suites with the core in TypeScript.
       - name: Simulate the kernel's lock, pipes and file locks with the core in Rust

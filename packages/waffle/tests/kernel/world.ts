@@ -357,10 +357,12 @@ export function takesPages(
   const { w } = files
   for (let taken = 0; taken < count; taken++) {
     const again = w[Head.PAGE_AGAIN]!
-    const page = again || w[Head.PAGE_HIGH]!++
+    const free = again === 0 ? w[Head.PAGE_FREE]! : 0
+    const page = again || free || w[Head.PAGE_HIGH]!++
     const row = at.pageTable + page * PageField.WORDS
     if (again === 0) w[Head.PAGES_LEFT]!--
     else w[Head.PAGE_AGAIN] = w[row + PageField.AGAIN]!
+    if (free !== 0) w[Head.PAGE_FREE] = w[row + PageField.NEXT]!
     w[row + PageField.STATE] = PageState.HELD | (again === 0 ? 0 : PageState.DIRTY)
     w[row + PageField.INODE] = 0
     w[row + PageField.AGAIN] = w[Head.HELD + worker]!

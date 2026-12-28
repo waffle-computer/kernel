@@ -9,6 +9,7 @@ import type { SystemImage } from "../../../../../kernel/late/system-image.ts"
 import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import type { ProgramPackage } from "../../../../../kernel/page/types/programs.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
+import type { PlaceFiles } from "../../../../../kernel/page/api/catalog/places.ts"
 import type { Beside } from "../../beside.ts"
 import { type Behaviour, type FakeLanes, makeRuntime } from "../fake-worker.ts"
 
@@ -32,6 +33,25 @@ export async function receiptFor(bytes: Uint8Array): Promise<PreparedReceipt> {
   const identity = { bytes: bytes.length, sha256: digest.toHex() }
   const what = { source: identity, output: identity, profile: InterruptProfile.Ordinary }
   return { revision: WAFFLIFY_REVISION, ...what, fork: null, functions: [] }
+}
+
+/** `hear` learns what each file of an installed program is to come from, before the page makes it. For before the start is over. */
+export function hearFiles(files: PageFiles, hear: (source: Int32Array) => void): void {
+  const { inRust } = files
+  if (!inRust) return hearing(files, hear)
+  const placesOf = inRust.placesOf.bind(inRust)
+  inRust.placesOf = (patient) => {
+    const places = placesOf(patient)
+    hearing(places, hear)
+    return places
+  }
+}
+function hearing(places: Pick<PlaceFiles, "imageFile">, hear: (source: Int32Array) => void): void {
+  const { imageFile } = places
+  places.imageFile = (path, source, size) => {
+    hear(source)
+    return imageFile.call(places, path, source, size)
+  }
 }
 
 export class World {

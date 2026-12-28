@@ -9,6 +9,7 @@ import type {
 import type { CommandResult, RunningCommand } from "../../../../../kernel/page/types/commands.ts"
 import type { PageCases } from "../browser.ts"
 import { ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
+import { outputOf } from "../boot/tools.ts"
 import { settled } from "../files/cases.ts"
 import { count, type Counting } from "../files/leftovers.ts"
 import { Service } from "../network/service.ts"
@@ -285,6 +286,37 @@ export const windowsCases: readonly PageCase[] = [
         }
         return found
       }),
+  },
+  {
+    name: "boot gives process 1, its next image and its child separate graphics connections",
+    right: ["open 0", "ask -8", "open 0", "child", "ask -8", "open 0", "ask 0"],
+    got: (place) =>
+      withCard(place, async ({ place: own, session }) => {
+        const args = ["open", "exec", "ask", "open", "fork", "ask", "open", "ask"]
+        const system = await own.runtime.boot(CARD, { args, env: ENV, graphics: session })
+        await system.result
+        return (await outputOf(system.console)).trim().split("\r\n")
+      }),
+  },
+  {
+    name: "boot without a session starts no display Worker",
+    right: ["open -43\r\n", 0],
+    async got({ runtime }) {
+      await runtime.dispose()
+      let attempts = 0
+      const display = (): never => {
+        attempts++
+        throw new Error("Unexpected display Worker")
+      }
+      const own = new Place({ workers: { display } })
+      try {
+        const system = await own.runtime.boot(CARD, { args: ["open"] })
+        await system.result
+        return [await outputOf(system.console), attempts]
+      } finally {
+        await own.runtime.dispose()
+      }
+    },
   },
   {
     name: "a program that a shell starts has the card of the shell's session",

@@ -20,7 +20,7 @@ import { leadsToSame, R, readRoots } from "../../../store/disk/root.ts"
 import { ROOT_BLOCKS } from "../../../store/disk/space.ts"
 import { Tree } from "../../../store/disk/tree.ts"
 import { coreInTypescript } from "./calls-in-typescript.ts"
-import { type Calls, Ended, type LateCalls, type ProgramCore } from "./calls.ts"
+import { type Calls, Ended, type ProgramCore } from "./calls.ts"
 import {
   type Clock,
   DiskSide,
@@ -182,33 +182,24 @@ export class Volume extends DiskSide {
   openEmptied(path: string, mode: number): number {
     return this.calls.open(path, FOR_CHANGES | OpenFlag.TRUNC, mode)
   }
-  /** There are files whose contents are not in the volume. A core that cannot make them yet has none. */
-  get hasLate(): boolean {
-    return this.calls.late !== undefined
-  }
   /** See `Calls`. */
   get renewsEmpty(): boolean {
     return this.calls.renewsEmpty
   }
-  private get late(): LateCalls {
-    const { late } = this.calls
-    if (!late) throw new Error("this core makes no files whose contents are elsewhere")
-    return late
-  }
   /** A program of the system image: `stamp` stands for its contents, which are not in the volume. */
   install(path: string, stamp: number, size: number): number {
-    return this.late.install(path, hashWords(stamp), size)
+    return this.calls.install(path, hashWords(stamp), size)
   }
   /** A new file whose contents come later. */
   pend(path: string, stamp: number, size: number): number {
-    return this.late.pend(path, hashWords(stamp), size)
+    return this.calls.pend(path, hashWords(stamp), size)
   }
   /**
    * Bring the contents of an open file, or nothing when it has them. With only the first ones of all `bytes` it is as if
    * whoever brings them ended on the way: the last step then answers `IO`, and those before it are done.
    */
   fill(handle: number, bytes: Uint8Array): number {
-    return this.late.fill(handle, bytes)
+    return this.calls.fill(handle, bytes)
   }
   /** What `fill` answers when `bytes` are not all of the contents. */
   isPart(result: number): boolean {

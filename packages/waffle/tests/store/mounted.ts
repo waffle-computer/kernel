@@ -6,7 +6,7 @@ import {
   SharedStore,
   type StoreSizes,
 } from "../kernel/core.ts"
-import type { SharedDisk } from "../../store/disk/disk.ts"
+import type { SharedDisk, Volume } from "../../store/disk/disk.ts"
 import type { DiskFile } from "../../store/disk/disk-file.ts"
 import type { Emptied } from "../../store/disk/emptied.ts"
 import { type Rescued, rescueVolume } from "../../store/disk/rescue.ts"
@@ -34,6 +34,20 @@ export function mounted(file: DiskFile, sizes: Sizes, emptied?: Emptied): Mounte
   const memory = tablesFor(at)
   const disk = openVolume(memory, at, DISK, file, undefined, emptied)
   return { store: new Programs(newWorker(memory, at, WORKER, []), disk), disk }
+}
+/**
+ * What a page finds that opens a volume now, for a test that looks many times. All looks use the same tables, one after the other,
+ * and there is no program: each would have a Wasm memory. The engine has room for few of them and then collects all garbage at once,
+ * which takes long in a process with a large heap.
+ */
+export function looksWith(sizes: Sizes, emptied?: Emptied): (file: DiskFile) => Volume {
+  const at = layoutFor(sizes)
+  const memory = tablesFor(at)
+  const bytes = new Uint8Array(memory)
+  return (file) => {
+    bytes.fill(0)
+    return openVolume(memory, at, DISK, file, undefined, emptied).volume
+  }
 }
 /** What can still be read of a damaged volume. */
 export function rescued(file: DiskFile, sizes: Sizes): Rescued & { readonly store: Programs } {

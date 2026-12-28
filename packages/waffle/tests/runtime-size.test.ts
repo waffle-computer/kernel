@@ -73,9 +73,15 @@ const CORE = "kernel/core/"
  * Rust or are only for those that do. A new file is one of them until it is added here.
  */
 const WITHOUT_RUST = new Set(
-  ["area.ts", "core-from.ts", "handling.ts", "long-times.ts", "shared-numbers.ts", "source.ts"].map(
-    (file) => `${CORE}${file}`,
-  ),
+  [
+    "area.ts",
+    "core-from.ts",
+    "facts.ts",
+    "handling.ts",
+    "long-times.ts",
+    "shared-numbers.ts",
+    "source.ts",
+  ].map((file) => `${CORE}${file}`),
 )
 
 test("neither the page nor a Worker has the JavaScript for the core in Rust, which nobody asks for", async () => {
