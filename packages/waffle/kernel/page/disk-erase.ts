@@ -13,8 +13,8 @@ import { DiskRefusal } from "./disk-trouble.ts"
 /** A volume's file for whoever only looks. When opening the volume changes the length of the file, that is only said to have happened. */
 class LookedAt extends ToldFile {
   private size: number
-  constructor(file: OpenFile) {
-    super(file, () => {})
+  constructor(file: OpenFile, moved: () => void) {
+    super(file, moved)
     this.size = file.getSize()
   }
   override read(into: Uint8Array, { at }: { at: number }): number {
@@ -40,9 +40,13 @@ class LookedAt extends ToldFile {
 }
 
 /** Resolves when a start would call the volume damaged. Rejects with why it has to stay: it opens, or nobody can tell. */
-export async function insistOnDamage(file: OpenFile, programs: readonly string[]): Promise<void> {
+async function insistOnDamage(
+  file: OpenFile,
+  programs: readonly string[],
+  moved: () => void,
+): Promise<void> {
   try {
-    await insistOnOpening(new LookedAt(file), programs)
+    await insistOnOpening(new LookedAt(file, moved), programs)
   } catch (error) {
     if (error instanceof VolumeError && error.trouble === Trouble.DAMAGED) return
     throw error
@@ -58,11 +62,12 @@ export async function eraseVolume(
   programs: readonly string[],
   handoffTimeoutMs: number,
   open: ReturnType<typeof openThere>,
+  moved = (): void => {},
 ): Promise<void> {
-  const patience = { onBusy: Busy.Error, reloadGraceMs: 0, handoffTimeoutMs }
-  const { file, giveBack } = await open(name, patience, () => {}).catch(sayBusy)
+  const patience = { onBusy: Busy.Error, reloadGraceMs: 0, handoffTimeoutMs, onRetry: moved }
+  const { file, giveBack } = await open(name, patience, moved).catch(sayBusy)
   if (file) {
-    await insistOnDamage(file, programs)
+    await insistOnDamage(file, programs, moved)
     // Chromium (159 and 161 at least) can stay for good inside the call that closes a file from before a clear.
     if (!(await file.isSiteKept())) throw new SiteCleared()
     file.close()

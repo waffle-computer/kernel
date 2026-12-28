@@ -30,6 +30,7 @@ import {
   StoreErrno as Errno,
 } from "../../core.ts"
 import { LoopFile } from "../../../store/disk-day.ts"
+import { playTime } from "../../../store/disk/played-time.ts"
 import { mountedDisk, QuietWorker, startMounted, startQuiet } from "./quiet-worker.ts"
 
 const NEVER = 60_000
@@ -181,6 +182,34 @@ test("once the volume is open, the start doesn't wait for the end of its Worker 
   expect(over.aborted).toBe(true)
 })
 
+test("an erasing Worker that goes silent after startup is ended", async () => {
+  using time = playTime()
+  const worker = new QuietWorker()
+  const setup = {
+    erase: true,
+    name: "broken",
+    life: "life",
+    pageLock: "page",
+    handoffTimeoutMs: LIMIT_MS,
+    programs: [],
+  } as const
+  const startLimit = { limitMs: LIMIT_MS }
+  const starting = reasonOf(startQuiet(worker, { startLimit }, setup))
+  worker.say({ here: true })
+  // It takes several times the limit while the Worker is still making progress.
+  const step = (3 * LIMIT_MS) / 4
+  await time.pass(step)
+  worker.say({ sign: { text: "one", madeAt: 0 } })
+  await time.pass(step)
+  worker.say({ moved: true })
+  await time.pass(step)
+  expect(worker.isEnded).toBe(false)
+  await time.pass(step)
+  expect(worker.isEnded).toBe(true)
+  expect(await starting).toMatchObject({ errno: PageErrno.EIO })
+  expect(worker.told).toHaveLength(2)
+})
+
 test("a disk that hangs at the end is given up, and what it did not save is said", async () => {
   const w = words()
   const disk = await mountedDisk()
@@ -272,7 +301,13 @@ test.each([
   expect(await closing).toBe(isSaved)
   expect(asked).toBe(0)
 })
-test("a slow disk has longer than that, as long as it takes something", async () => {
+test.each([
+  { who: "a slow disk", news: { moved: true } },
+  {
+    who: "a browser that has just told the site's sign",
+    news: { sign: { text: "one", madeAt: 0 } },
+  },
+] as const)("$who has longer than that, as long as something comes", async ({ news }) => {
   const w = words()
   const worker = new QuietWorker()
   const disk = await mountedDisk(worker)
@@ -280,7 +315,7 @@ test("a slow disk has longer than that, as long as it takes something", async ()
   const closing = disk.close({ w, at }, limitMs)
   const started = performance.now()
   while (performance.now() - started < 2 * limitMs) {
-    worker.say({ moved: true })
+    worker.say(news)
     await Bun.sleep(20)
   }
   setFileState(w, FileState.CLOSED)
@@ -498,6 +533,7 @@ test("a Worker tells that the disk moves only while the page waits for it, and n
 test("as long as the browser owes an answer about the site's data, the file that tells the page says so too", () => {
   const looking = new Promise<void>(() => {})
   expect(new ToldFile({ looking } as OpenFile, () => {}).looking).toBe(looking)
+  expect(new ToldFile({ signComing: looking } as OpenFile, () => {}).signComing).toBe(looking)
 })
 test("a lost volume says how it was lost", () => {
   const lossAt = (state: FileState): string => {

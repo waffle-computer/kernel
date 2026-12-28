@@ -15,6 +15,7 @@ import { fileLockFaults } from "./file-lock-faults.ts"
 import { keptFileFaults } from "./kept-file-faults.ts"
 import { maskFaults } from "./mask-faults.ts"
 import { pipeFaults } from "./pipe-faults.ts"
+import { socketFaults } from "./socket-faults.ts"
 import { terminalFaults } from "./terminal-faults.ts"
 
 const { BURIAL, HELD, LOCK, NAMES, UNDO } = Crate
@@ -48,8 +49,8 @@ const freesTheLockAndTellsNobody = fault(
 )
 /**
  * `find` is a `let`, or other whole statements, or an expression that can stand in parentheses, and `replace` is what stands
- * there instead. One module has all of them, and is told with its start which one counts. Only `faultsInTypeScript`,
- * `terminalFaultsInCalls` and `diskFaultsInCalls` are not in it. The same fault in the TypeScript core has the same name. There
+ * there instead. Faults in Rust sources go into one module, which selects a fault at startup. Faults in TypeScript
+ * sources go into the bundled program. The same fault in the TypeScript core has the same name. There
  * are more of those, and each of the others has its reason. None is missing because nothing found it.
  *
  * With both cores the same code in TypeScript waits for the lock, steps aside, asks whether a Worker has to stop, and gives up a
@@ -338,6 +339,7 @@ export const RustFaults = {
   KEPT_FILES: keptFileFaults,
   FIFO: fifoFaults,
   FILE_LOCKS: fileLockFaults,
+  SOCKET: socketFaults,
   TERMINAL: terminalFaults,
   MASK: maskFaults,
   FAMILIES: familyFaults,

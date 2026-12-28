@@ -408,14 +408,15 @@ export abstract class Host implements Lifecycle {
   }
   /** The other Workers hear of the program in this file, if it could be compiled. */
   async compileAhead(path: string): Promise<void> {
-    const { files, budget, programs } = this
+    const { files, budget, programs, core } = this
+    if (core && this.kernel.mutex.holder !== 0) return
     const load = (program: Program, lent: Lent): void =>
       this.loadFile(program, lent, (error) => {
         this.refuse(program, error)
         // A start would end by this one, and the next time it may work. So whoever waits here finds no failure, and tries again.
         this.failureOf(program)
       })
-    const file = await compileAhead({ files, budget, programs, load }, path)
+    const file = await compileAhead({ files, budget, programs, load, core }, path)
     if (file) this.options.shareFile?.(file)
   }
   /** `BLOCK` while the program is compiled, for a host whose programs can suspend. */
