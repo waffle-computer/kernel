@@ -31,7 +31,7 @@ const upTo = (value: number, unit: number): number => Math.ceil(value / unit) * 
 export interface Areas {
   /** Workers for programs that there can be at the same time. Their numbers are below this. */
   readonly workers: number
-  /** The disk Worker has an instance too. So far only in tests: the one of a page works on the tables in TypeScript. */
+  /** The disk Worker has an instance too. */
   readonly hasDisk?: boolean
 }
 export interface Tables extends Areas {

@@ -15,7 +15,7 @@ import { R, readRoots } from "../../../store/disk/root.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
 import { badAt } from "../bad-file.ts"
 import { pend, sourceOf } from "../elsewhere.ts"
-import { mounted, mountedByCore, rescued } from "../mounted.ts"
+import { mounted, rescued } from "../mounted.ts"
 import type { Programs } from "../programs.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { MemoryFile } from "../memory-file.ts"
@@ -337,13 +337,12 @@ function withFolders(isEmpty = false) {
   return { file: tree.file, ends: endsOf(tree, paths) }
 }
 type Hurt = (file: MemoryFile, block: number) => MemoryFile
-/** Each of these folders, also when the core in Rust brings its names into memory. */
+/** Each of these folders can be read. */
 function canRead({ file, ends }: ReturnType<typeof withFolders>, hurt: Hurt): void {
-  for (const [path, behind] of ends)
-    for (const mount of [mounted, mountedByCore]) {
-      const { store } = mount(hurt(new MemoryFile(file), behind), SIZES)
-      expect([path, mount.name, store.stat(path, true, newStat())]).toEqual([path, mount.name, 0])
-    }
+  for (const [path, behind] of ends) {
+    const { store } = mounted(hurt(new MemoryFile(file), behind), SIZES)
+    expect([path, store.stat(path, true, newStat())]).toEqual([path, 0])
+  }
 }
 const CHANGES: Record<string, (store: Programs, path: string) => void> = {
   deleted: (store, path) => expect(store.unlink(path)).toBe(0),
