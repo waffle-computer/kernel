@@ -229,6 +229,16 @@ const inPage = {
   publish: (state: JsonValue): void => joined().lease!.publish(state),
   leave: (): Promise<string | undefined> => codeOf(joined().leave()),
   hide: (): void => look!.see(Sight.Hidden),
+  /** Hides this tab too. Tells what its app hears meanwhile, and how many notes there are each time. */
+  hideAndHear(volume: string): [string, number][] {
+    const tab = joined()
+    const { onChange } = tab
+    const all: [string, number][] = []
+    tab.onChange = (state) => void all.push([wordOf(state), notesOf(volume).length])
+    look!.see(Sight.Hidden)
+    tab.onChange = onChange
+    return all
+  },
   show: (): void => look!.see(Sight.Visible),
   standStill,
   hideAndStandStill(volume: string, limitMs: number): boolean {

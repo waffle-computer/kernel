@@ -67,6 +67,17 @@ export const NOTE_CASES: readonly TabsCase[] = [
     },
   },
   {
+    name: "a hidden tab has noted what is unsaved before its app hears that it is parked",
+    async work(bench) {
+      const a = await bench.bare("a")
+      await a.call("hangsLater")
+      await a.call("join", bench.volume, true)
+      await a.until("leader")
+      await a.call("changeAndHang")
+      return unlike(await a.call("hideAndHear", bench.volume), [["parked", 1]])
+    },
+  },
+  {
     name: "a tab that follows notes nothing when it is left, although its leader has not saved everything",
     async work(bench) {
       const a = await bench.bare("a")

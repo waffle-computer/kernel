@@ -311,6 +311,20 @@ test("a hidden page that gives its file away does the same, and once more when i
   eyes.see(Sight.Left)
   expect(calls).toEqual(atOnce.concat(NOTED.closed, NOTED.closed, NOTED.closed))
 })
+test.each([Sight.Hidden, Sight.Left])(
+  "the page has noted what is not saved before the app hears that it has no volume (%s)",
+  async (sight) => {
+    const eyes = new Eyes()
+    const { machine, calls } = withNotes()
+    await running(eyes, saved("hidden"), machine)
+    const heard: string[][] = []
+    const stop = hearOfVolume(({ fate }) => void (fate === Fate.Away && heard.push(calls.slice())))
+    ends.push(async () => stop())
+    eyes.see(sight)
+    expect(heard).toHaveLength(1)
+    expect(heard[0]).toContain(NOTED.open)
+  },
+)
 test("a hidden page to which somebody comes back during its last save notes nothing more", async () => {
   const eyes = new Eyes()
   const { machine, calls } = withNotes()

@@ -8,8 +8,11 @@
  *
  * A note stays as it was written. Its writer or its reader takes it away, and no key is used twice. So two pages can't undo what the
  * other one has written, although nothing keeps them from writing at the same time.
+ *
+ * A page writes its next note before it takes the last one away, and the browser can end it in between. So whoever finds two notes of
+ * one page takes them for one: the later counts, and the page that is gone is told of once.
  */
-import { fileState, isAway, isDiskGone } from "../../../store/disk/disk-hold.ts"
+import { fileState, isClosed, isDiskGone } from "../../../store/disk/disk-hold.ts"
 import { lifeLock } from "../../../store/disk/disk-watch.ts"
 import { hasUnsaved, lastChange, type StoreWords } from "../../../store/disk/unsaved.ts"
 import { insist } from "../../../store/disk/web-locks.ts"
@@ -39,10 +42,20 @@ interface Note {
    * meanwhile. It doesn't count when a commit has it whose flush has failed: then the volume may have it.
    */
   readonly isGivenUp: boolean
+  /**
+   * The browser was just opening the file for the page again when it wrote this. If one more save came through after that, this is the
+   * time of the volume's last change, as `last`. Whoever else writes to the volume gives it a later one.
+   */
+  readonly ifSaved?: string | undefined
   /** All that was changed until then is on the disk, in ms since 1970. What came later may be. */
   readonly since: number
   /** When the page was left or hidden, by the computer's clock. */
   readonly left: number
+}
+
+interface Noted {
+  readonly key: string
+  readonly note: Note
 }
 
 /** What a page has of `localStorage`. */
@@ -78,6 +91,8 @@ export class LostChanges {
   private ownKey: string | undefined
   private looking: ReturnType<typeof setTimeout> | undefined
   private hasLooked = false
+  /** Pages that are gone and that this one has told of. A note of theirs that arrives only now is of the same loss. */
+  private readonly toldOf = new Set<string>()
 
   constructor(private readonly options: LostChangesOptions) {
     const { storage = () => globalThis.localStorage } = options
@@ -111,17 +126,19 @@ export class LostChanges {
     const { files, found } = this.options
     const { w } = files
     // Asked first. The last save can end while the rest is looked at, and the file is given away then with all of it.
-    const wasAway = isAway(w)
+    const isOpening = fileState(w) !== FileState.CLOSED
+    const wasClosed = isClosed(w)
     // Most pages have saved everything. Only for the others it is worth to look where each file is.
     if (this.startedAt === undefined || hasFailed(w) || !hasUnsaved(files)) return undefined
-    const { time, isUnsaved, mayBeThere } = lastChange(files, EMPTIED)
-    if (!isUnsaved || time <= this.startedAt) return undefined
+    const { time, saved, mayBeThere } = lastChange(files, EMPTIED)
+    if (time <= saved || time <= this.startedAt) return undefined
     return {
       volume: found.id,
       isOnDisk: !found.isNew || Atomics.load(w, Head.COMMITS) > 0,
       last: String(time),
-      isGivenUp: wasAway && !mayBeThere,
-      since: msOf(found.latest),
+      isGivenUp: wasClosed && !mayBeThere,
+      ifSaved: wasClosed && isOpening ? String(settledNsAt(w, Head.LATEST)) : undefined,
+      since: msOf(saved),
       left: Date.now(),
     }
   }
@@ -153,7 +170,7 @@ export class LostChanges {
     const { files, hearNotes = hearOtherPages } = this.options
     // Another page may have this one's file, and save more. It hears of the note as well.
     const hasFile = (): boolean => fileState(files.w) === FileState.OPEN
-    hearNotes((key) => void (hasFile() && this.judge(key)), this.over.signal)
+    hearNotes((key) => void (hasFile() && this.judge(this.writerOf(key))), this.over.signal)
     this.judgeAll()
   }
 
@@ -162,26 +179,44 @@ export class LostChanges {
     if (!storage) return []
     return orNothing(() => Array.from(storage, (_, i) => storage.key(i) ?? "")) ?? []
   }
-  private judgeAll(): void {
-    for (const key of this.keys()) this.judge(key)
-  }
-  private judge(key: string): void {
+  /** The page that has noted this about the volume. Undefined when it is this one, or the key is another one. */
+  private writerOf(key: string): string | undefined {
     const { volume, life } = this.options
     const [writer, , noted] = key.slice(Prefix.NOTE.length).split(":")
-    if (!key.startsWith(Prefix.NOTE) || noted !== volume || !writer || writer === life) return
-    const note = this.read(key)
-    const since = note && this.missingSince(key, note)
-    if (!note || since === undefined) return this.remove(key)
+    if (!key.startsWith(Prefix.NOTE) || noted !== volume || writer === life) return undefined
+    return writer || undefined
+  }
+  /** What that page has noted, the latest last. A note that nobody can read goes away. */
+  private notesOf(writer: string): Noted[] {
+    const notes: Noted[] = []
+    for (const key of this.keys()) {
+      if (this.writerOf(key) !== writer) continue
+      const note = this.read(key)
+      if (note) notes.push({ key, note })
+      else this.remove(key)
+    }
+    return notes.sort((one, other) => numberOf(one.key) - numberOf(other.key))
+  }
+  private judgeAll(): void {
+    const writers = new Set(this.keys().map((key) => this.writerOf(key)))
+    for (const writer of writers) this.judge(writer)
+  }
+  private judge(writer: string | undefined): void {
+    if (writer === undefined) return
+    const notes = this.notesOf(writer)
+    const latest = notes.at(-1)
+    if (!latest) return
+    const since = this.toldOf.has(writer) ? undefined : this.missingSince(notes, latest.note)
+    if (since === undefined) return this.removeAll(notes)
     // This page may end before it can tell it, and the volume has later changes then.
-    orNothing(() => this.storage?.setItem(missingKey(key), String(since)))
-    // Later only when the clock was set back. The volume's times never go back.
-    const from = Math.min(since, note.left)
-    void this.tell(key, writer, new ChangesLost(decodeURIComponent(volume), from, note.left))
+    orNothing(() => this.storage?.setItem(missingKey(latest.key), String(since)))
+    void this.tell(writer, latest.key, since)
   }
   /** Changes after this time are missing. Undefined when none are. */
-  private missingSince(key: string, note: Note): number | undefined {
-    const told = orNothing(() => this.storage?.getItem(missingKey(key)))
-    if (told && isTime(Number(told))) return Number(told)
+  private missingSince(notes: readonly Noted[], note: Note): number | undefined {
+    // What was missing when somebody looked still is, also when its page has written one more note since.
+    const told = notes.map(({ key }) => this.toldSince(key)).find(isTime)
+    if (told !== undefined) return told
     const { found } = this.options
     const isSame = note.volume === found.id
     // The site was cleared, or the volume erased. One that was never saved has left no volume, and the next page made a new one.
@@ -191,15 +226,29 @@ export class LostChanges {
     if (latest < BigInt(note.last)) return msOf(latest)
     // Two pages that have changed the volume apart from each other can have the same times, once the clock was set back. So for a
     // page without its file no time says that the volume has the change. For one with its file it does, flushed or not.
-    return note.isGivenUp ? note.since : undefined
+    if (!note.isGivenUp || note.ifSaved === String(latest)) return undefined
+    return note.since
   }
-  /** Waits until the writer is gone for good. Until then somebody can come back to it, and it still has everything. */
-  private async tell(key: string, writer: string, error: ChangesLost): Promise<void> {
+  private toldSince(key: string): number | undefined {
+    const told = orNothing(() => this.storage?.getItem(missingKey(key)))
+    return told ? Number(told) : undefined
+  }
+  /**
+   * Waits until the writer is gone for good. Until then somebody can come back to it, and it still has everything. It takes away what
+   * was judged then, and a note that it writes later is judged anew.
+   */
+  private async tell(writer: string, judged: string, since: number): Promise<void> {
     const { signal } = this.over
     const tellOnce = (): void => {
-      if (signal.aborted || !this.read(key)) return
-      this.remove(key)
-      this.options.onError(error)
+      const notes = signal.aborted ? [] : this.notesOf(writer)
+      const latest = notes.at(-1)
+      if (!latest || !notes.some(({ key }) => key === judged)) return
+      this.removeAll(notes)
+      this.toldOf.add(writer)
+      const { left } = latest.note
+      // Later only when the clock was set back. The volume's times never go back.
+      const from = Math.min(since, left)
+      this.options.onError(new ChangesLost(decodeURIComponent(this.options.volume), from, left))
     }
     const { locks = navigator.locks } = this.options
     const asking = insist(() => locks.request(lifeLock(writer), { signal }, tellOnce), signal)
@@ -216,12 +265,17 @@ export class LostChanges {
   private read(key: string): Note | undefined {
     return orNothing(() => noteIn(this.storage?.getItem(key) ?? ""))
   }
+  private removeAll(notes: readonly Noted[]): void {
+    for (const { key } of notes) this.remove(key)
+  }
   private remove(key: string): void {
     for (const each of [key, missingKey(key)]) orNothing(() => this.storage?.removeItem(each))
   }
 }
 
 const missingKey = (key: string): string => Prefix.MISSING + key.slice(Prefix.NOTE.length)
+/** How many notes its page had written before this one. */
+const numberOf = (key: string): number => Number(key.split(":")[2])
 /** Its page was told of that, by the runtime itself. */
 const hasFailed = (w: Int32Array): boolean =>
   isDiskGone(w) || fileState(w) === FileState.CHANGED || fileState(w) === FileState.CLEARED

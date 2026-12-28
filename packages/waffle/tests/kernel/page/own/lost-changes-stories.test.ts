@@ -2,6 +2,7 @@
 import { afterAll, afterEach, expect, setSystemTime, test } from "bun:test"
 import type { ChangesLost } from "../../../../kernel/page/disk-errors.ts"
 import { FailingFile, Unflushed } from "../../../store/failing-file.ts"
+import { FileState } from "../../core.ts"
 import { chooseForFile } from "../../scene.ts"
 import { isInVolume, type Page, Site } from "./played-pages.ts"
 
@@ -98,7 +99,8 @@ class Story {
   private async stepOf(open: Open): Promise<void> {
     if (this.random(3) === 0) return this.endHidden(open)
     const canReturn = !this.holder && open.awaySince === this.saves
-    if (!canReturn || this.random(2) === 0) return this.close(open)
+    if (!canReturn || this.random(3) === 0) return this.close(open)
+    if (this.random(3) === 0) return this.closeWhileOpening(open)
     open.page.takeBack()
     open.page.changes.back()
     open.page.changes.reopened()
@@ -159,6 +161,14 @@ class Story {
     this.news = this.news.concat(others.map((other) => () => tell(other)))
     return this.now
   }
+  /** The browser may end the page before it has taken its last note away. */
+  private leaveAgain(page: Page): number {
+    const { storage } = this.site
+    if (this.random(2) === 0) storage.refused = ["removeItem"]
+    const at = this.leave(page)
+    storage.refused = []
+    return at
+  }
   private bringNews(): void {
     for (const bring of this.news.splice(0)) bring()
   }
@@ -166,7 +176,17 @@ class Story {
     const at = this.leave(open.page)
     // The disk Worker may still finish, also after its page.
     if (open === this.holder && this.random(3) === 0) this.save(open)
-    const last = this.random(2) === 0 ? this.leave(open.page) : at
+    const last = this.random(2) === 0 ? this.leaveAgain(open.page) : at
+    if (open.isUnsaved) this.losses.push(last)
+    await this.end(open)
+  }
+  /** Somebody has come back only for a moment. The browser is still opening the file then, and that may be in time for one more save. */
+  private async closeWhileOpening(open: Open): Promise<void> {
+    const { page } = open
+    page.changes.back()
+    page.giveAway(this.random(2) === 0 ? FileState.RETURNING : FileState.LEAVING)
+    const last = this.leave(page)
+    if (this.random(2) === 0) this.save(open)
     if (open.isUnsaved) this.losses.push(last)
     await this.end(open)
   }

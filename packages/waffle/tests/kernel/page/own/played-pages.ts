@@ -26,6 +26,8 @@ export class PlayedStorage implements NoteStorage {
   /** The calls that throw. */
   refused: readonly (keyof NoteStorage)[] = []
   calls = 0
+  /** Is called after each change. The browser can end a page there, and this is what it leaves. */
+  onChange: () => void = () => {}
   private allow(call: keyof NoteStorage): void {
     this.calls++
     if (this.refused.includes(call)) throw new DOMException("no", "QuotaExceededError")
@@ -45,10 +47,12 @@ export class PlayedStorage implements NoteStorage {
   setItem(key: string, value: string): void {
     this.allow("setItem")
     this.entries.set(key, value)
+    this.onChange()
   }
   removeItem(key: string): void {
     this.allow("removeItem")
     this.entries.delete(key)
+    this.onChange()
   }
 }
 export interface Opening {

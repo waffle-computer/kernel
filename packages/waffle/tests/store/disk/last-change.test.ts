@@ -3,7 +3,7 @@ import { afterAll, afterEach, expect, setSystemTime, test } from "bun:test"
 import { Head, newStat, OpenFlag, ROOT_INO, Time } from "../../kernel/core.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import type { Emptied } from "../../../store/disk/emptied.ts"
-import { lastChange } from "../../../store/disk/unsaved.ts"
+import { hasUnsaved, lastChange } from "../../../store/disk/unsaved.ts"
 import { nsAt } from "../../../store/time.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { type Mounted, mounted, type Sizes } from "../mounted.ts"
@@ -24,6 +24,8 @@ afterEach(() => void setSystemTime())
 
 const wordsOf = ({ store }: Mounted) => ({ w: store.w, at: store.at })
 const inMemory = (tab: Mounted): bigint => lastChange(wordsOf(tab), EMPTIED.name).time
+const savedIn = (tab: Mounted): bigint => lastChange(wordsOf(tab), EMPTIED.name).saved
+const isUnsaved = (tab: Mounted): boolean => inMemory(tab) > savedIn(tab)
 const onDisk = ({ disk }: Mounted): bigint => nsAt(disk.index.latest, 0)
 /** As a page finds it that opens the volume now. */
 const foundIn = (file: MemoryFile): bigint =>
@@ -74,7 +76,8 @@ function saved(file = new MemoryFile()): Mounted & { readonly file: MemoryFile }
 }
 /** Nothing is missing on the disk, neither for this page nor for the next one. */
 function expectSaved(tab: Mounted, file: MemoryFile): void {
-  expect(lastChange(wordsOf(tab), EMPTIED.name).isUnsaved).toBe(false)
+  expect(isUnsaved(tab)).toBe(false)
+  expect(savedIn(tab)).toBe(foundIn(file))
   expect(onDisk(tab)).toBeGreaterThanOrEqual(inMemory(tab))
   expect(foundIn(file)).toBe(onDisk(tab))
 }
@@ -130,11 +133,31 @@ test("a change that the disk has refused is not on it, though it is in no list a
   expect(store.unlink("/a/file")).toBe(0)
   expect(store.sync()).toBeLessThan(0)
   expect(inMemory(tab)).toBeGreaterThan(foundIn(file))
-  expect(lastChange(wordsOf(tab), EMPTIED.name).isUnsaved).toBe(true)
+  expect(isUnsaved(tab)).toBe(true)
   file.isDiskFull = false
   expect(store.sync()).toBe(0)
   expectSaved(tab, file)
 })
+test.each([true, false])(
+  "a disk that refuses what is only in `/tmp` still has all the rest. It has saved something from there before: %p",
+  (hasSaved) => {
+    const tab = saved()
+    const { store, file } = tab
+    expect(store.unlink("/a/file")).toBe(0)
+    expect(store.sync()).toBe(0)
+    if (hasSaved) put(store, "/tmp/saved")
+    expect(store.sync()).toBe(0)
+    put(store, "/tmp/more")
+    file.isDiskFull = true
+    expect(store.sync()).toBeLessThan(0)
+    expect(hasUnsaved(wordsOf(tab))).toBe(true)
+    expect(isUnsaved(tab)).toBe(false)
+    expect(store.unlink("/b/file")).toBe(0)
+    expect(isUnsaved(tab)).toBe(true)
+    expect(store.sync()).toBeLessThan(0)
+    expect(isUnsaved(tab)).toBe(true)
+  },
+)
 
 function randomFrom(seed: number): (end: number) => number {
   let state = seed
@@ -191,7 +214,7 @@ test.each(Array.from({ length: 20 }, (_, i) => i + 1))("a history, seed %p", (se
     // Each later than all that the disk has, or the page would think that it is there.
     if (isChanged) {
       expect(inMemory(tab)).toBeGreaterThan(found)
-      expect(lastChange(wordsOf(tab), EMPTIED.name).isUnsaved).toBe(true)
+      expect(isUnsaved(tab)).toBe(true)
     }
     if (random(4) === 0) {
       expect(tab.store.sync()).toBe(0)
@@ -205,6 +228,7 @@ test.each(Array.from({ length: 20 }, (_, i) => i + 1))("a history, seed %p", (se
     // Another visit. What wasn't saved is gone.
     file = new MemoryFile(file)
     tab = mounted(file, SIZES, EMPTIED)
+    expect(savedIn(tab)).toBe(foundIn(file))
     tab.disk.loader.names(ROOT_INO)
     expect(tab.store.make(MEMORY)).toBe(0)
     latest = latestOf(tab.store)

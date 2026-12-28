@@ -15,6 +15,7 @@ import {
   type PageLoader,
   fileAt,
 } from "../../kernel/core.ts"
+import { putNs } from "../time.ts"
 import { Aside } from "./aside.ts"
 import { Answers } from "./answers.ts"
 import { HandleLost, isMissing } from "./disk-file.ts"
@@ -177,6 +178,7 @@ export class SharedDisk {
     this.refuse(this.makeSure())
     if (this.isTight) this.growAhead()
     this.tellClean()
+    putNs(this.w, Head.LATEST_SAVED, this.volume.latest)
     this.tellLoss()
     this.tellRoom()
   }
@@ -542,6 +544,8 @@ export class SharedDisk {
     if (!isCommit || !this.flush()) return
     this.commits++
     this.sweep.committed()
+    // Before anybody hears that nothing is on its way any more.
+    this.w.set(this.index.latest, Head.LATEST_SAVED)
     Atomics.add(this.w, Head.COMMITS, 1)
     this.answers.saved()
   }

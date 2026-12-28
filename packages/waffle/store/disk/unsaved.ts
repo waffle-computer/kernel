@@ -45,8 +45,8 @@ export const isAllKept = (store: StoreWords): boolean =>
 export interface LastChange {
   /** In nanoseconds since 1970, and 0 when there is none. No two changes have the same. */
   readonly time: bigint
-  /** A save that goes on, or that the disk has refused, may have it or not. */
-  readonly isUnsaved: boolean
+  /** The time of the latest change that the disk is known to have. */
+  readonly saved: bigint
   /** A commit has it, but a flush has failed for good. Whoever opens the volume next sees whether the disk has that commit. */
   readonly mayBeThere: boolean
 }
@@ -57,7 +57,7 @@ export interface LastChange {
  *
  * What is only below the folder `emptied` of the top directory doesn't count, because the next start throws it away.
  *
- * It takes no lock, as `hasUnsaved`. A change that goes on meanwhile may count or not.
+ * It takes no lock, as `hasUnsaved`. A change that goes on meanwhile may count or not, and so may a save.
  */
 export function lastChange(store: StoreWords, emptied: string): LastChange {
   const { w, at } = store
@@ -75,7 +75,8 @@ export function lastChange(store: StoreWords, emptied: string): LastChange {
   }
   return {
     time,
-    isUnsaved: isDirty || isOnItsWay(w) || isCommitInDoubt(w),
+    // Asked last, so that a save which ends meanwhile counts.
+    saved: settledNsAt(w, Head.LATEST_SAVED),
     mayBeThere: !isDirty && isCommitInDoubt(w),
   }
 }

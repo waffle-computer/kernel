@@ -157,8 +157,9 @@ browser refuses one. These rules replace those below about the liveness lock, th
   somebody leaves the line. The page's other locks go to the next in line as usual. So nobody waits for `stopped:`,
   and a disk Worker asks for `owner:` before it gets in line for the workspace, with no other request right before.
 - A page that joins and a disk Worker that starts still ask for `owner:`. If the leader is just being left for
-  another site, that ends it during its last save. So a page notes what is unsaved as soon as that save has begun,
-  and not only after it, and the next leader tells what is lost.
+  another site, that ends it during its last save. So a page notes what is unsaved right after it has asked for
+  that save, and not only after it, and the next leader tells what is lost. A page that is ended before the note is
+  written still loses its last changes without a word.
 - A page no longer listens for 1 second before the first start, nor waits for a page from before a
   clear. Each volume made after a clear has a new file name, which an old page doesn't know, and a
   leader ends its disk Worker as soon as it notices the clear. The leader and that Worker keep a small

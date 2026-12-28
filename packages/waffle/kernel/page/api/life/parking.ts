@@ -133,8 +133,9 @@ export class Parking {
     // A phone may stop this page now, and never let it go on.
     this.lostChanges?.look()
     letGo(this.w)
-    if (!this.isEnding) tellOfVolume({ fate: Fate.Away })
+    // Before the app hears of it. That can take its time over it, and the browser can end the page meanwhile.
     void this.noteUntilClosed(this.w)
+    if (!this.isEnding) tellOfVolume({ fate: Fate.Away })
   }
   /** Notes what isn't saved yet, and once the file is closed, what the last save has left out. */
   private async noteUntilClosed(w: Int32Array): Promise<void> {

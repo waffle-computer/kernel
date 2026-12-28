@@ -1,6 +1,7 @@
 /** What the next page tells of one that was closed before everything was saved. The volumes are real ones, in memory. */
 import { afterAll, afterEach, expect, setSystemTime, test } from "bun:test"
 import { ChangesLost } from "../../../../kernel/page/disk-errors.ts"
+import type { NoteStorage } from "../../../../kernel/page/own/lost-changes.ts"
 import { setFileState } from "../../../../store/disk/disk-hold.ts"
 import { FileState, Head } from "../../core.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
@@ -109,6 +110,26 @@ test("a save that the disk has refused leaves a note", async () => {
   page.file.isDiskFull = false
   expect(await heard(await site.open())).toEqual([loss()])
 })
+test.each([true, false])(
+  "what a full disk refuses from `/tmp` is no loss, also when the page has given its file away: %p",
+  async (isAway) => {
+    const { site, page } = await changed()
+    page.save()
+    page.create("/tmp/saved")
+    page.save()
+    page.fill("/tmp/more")
+    page.file.isDiskFull = true
+    expect(() => page.save()).toThrow()
+    if (isAway) page.giveAway()
+    page.changes.leaveNote()
+    expect(notesIn(site)).toEqual([])
+    page.remove("/last")
+    page.changes.leaveNote()
+    await page.end()
+    page.file.isDiskFull = false
+    expect(await heard(await site.open())).toEqual([loss(CLOSED_AT)])
+  },
+)
 
 /** Shows what the next page would find if the disk Worker ended at one of its calls. The computer goes on, so all that is written is. */
 class WatchedFile extends MemoryFile {
@@ -229,6 +250,138 @@ test("a note stays when there is no room for the next one", async () => {
   expect(notesIn(site)).toEqual(notes)
   await page.end()
   expect(await heard(await site.open())).toEqual([loss()])
+})
+
+/** The page writes one more note, and never comes to take the last one away. The caller ends it. */
+function stopInNote({ storage }: Site, page: Page): void {
+  const before = storage.entries.size
+  setSystemTime(CLOSED_AT + 1)
+  storage.refused = ["removeItem"]
+  page.changes.leaveNote()
+  storage.refused = []
+  expect(storage.entries.size).toBe(before + 1)
+}
+test.each([
+  ["the disk has refused its last save", true],
+  ["its last save takes too long", false],
+])(
+  "a page that ends while it writes its note anew is told of once, wherever that is. %s",
+  async (_, isRefused) => {
+    const { site, page } = await changed()
+    const ends: [string, string][][] = []
+    site.storage.onChange = () => void ends.push(Array.from(site.storage.entries))
+    page.changes.leaveNote()
+    page.file.isDiskFull = isRefused
+    if (isRefused) expect(() => page.save()).toThrow()
+    page.file.isDiskFull = false
+    setSystemTime(CLOSED_AT + 1)
+    page.changes.leaveNote()
+    site.storage.onChange = () => {}
+    await page.end()
+    expect(ends.map((notes) => notes.length)).toContain(2)
+    for (const [i, notes] of ends.entries()) {
+      site.storage.entries.clear()
+      for (const [key, note] of notes) site.storage.setItem(key, note)
+      const file = new MemoryFile(page.file)
+      const next = await site.open({ file })
+      expect(await heard(next)).toEqual([loss(SAVED_AT, i === 0 ? CLOSED_AT : CLOSED_AT + 1)])
+      expect(notesIn(site)).toEqual([])
+      await next.end()
+      const last = await site.open({ file })
+      expect(await heard(last)).toEqual([])
+      await last.end()
+    }
+  },
+)
+test.each([true, false])(
+  "a page that has the workspace already tells that once too. It hears of the later note before the other page is gone: %p",
+  async (isBefore) => {
+    const { site, page } = await changed()
+    page.giveAway()
+    page.changes.leaveNote()
+    const other = await site.open()
+    stopInNote(site, page)
+    if (isBefore) other.hearAll()
+    await page.end()
+    other.hearAll()
+    expect(await heard(other)).toEqual([loss(SAVED_AT, CLOSED_AT + 1)])
+    expect(notesIn(site)).toEqual([])
+  },
+)
+test("a note that arrives only after its page was told of is of the same loss", async () => {
+  const { site, page } = await changed()
+  page.giveAway()
+  page.changes.leaveNote()
+  const other = await site.open()
+  stopInNote(site, page)
+  const [later, note] = Array.from(site.storage.entries).at(-1)!
+  site.storage.entries.delete(later)
+  await page.end()
+  expect(await heard(other)).toEqual([loss()])
+  site.storage.entries.set(later, note)
+  other.hearAll()
+  expect(await heard(other)).toEqual([loss()])
+  expect(notesIn(site)).toEqual([])
+})
+test("what the earlier note was about may be saved, and the later one still counts", async () => {
+  const { site, page } = await changed()
+  page.changes.leaveNote()
+  page.save()
+  page.change("/later")
+  stopInNote(site, page)
+  await page.end()
+  expect(await heard(await site.open())).toEqual([loss(CHANGED_AT, CLOSED_AT + 1)])
+  expect(notesIn(site)).toEqual([])
+})
+test("whoever waits to tell of a page says nothing once that one has come back, noted something else and saved it", async () => {
+  const { site, page } = await changed()
+  page.giveAway()
+  page.changes.leaveNote()
+  const other = await site.begin()
+  other.changes.started()
+  other.changes.look()
+  other.giveAway()
+  page.takeBack()
+  page.changes.back()
+  page.changes.leaveNote()
+  page.save()
+  expect(notesIn(site)).toHaveLength(1)
+  await page.end()
+  expect(await heard(other)).toEqual([])
+  expect(await heard(await site.open())).toEqual([])
+  expect(notesIn(site)).toEqual([])
+})
+test("a page that notes something new just while another one takes its last note away is still told of", async () => {
+  const { site, page } = await changed()
+  page.changes.leaveNote()
+  page.save()
+  page.giveAway()
+  page.change("/later")
+  const { storage } = site
+  const notesMore = [
+    (): void => {
+      setSystemTime(CLOSED_AT + 1)
+      page.changes.leaveNote()
+    },
+  ]
+  const others: NoteStorage = {
+    get length() {
+      return storage.length
+    },
+    key: (index) => storage.key(index),
+    getItem: (key) => storage.getItem(key),
+    setItem: (key, value) => storage.setItem(key, value),
+    removeItem(key) {
+      notesMore.pop()?.()
+      storage.removeItem(key)
+    },
+  }
+  const other = await site.open({ storage: () => others })
+  expect(notesMore).toEqual([])
+  other.hearAll()
+  await page.end()
+  expect(await heard(other)).toEqual([loss(CHANGED_AT, CLOSED_AT + 1)])
+  expect(notesIn(site)).toEqual([])
 })
 test("a save that ends while the page writes its note makes it no loss", async () => {
   const site = new Site()
@@ -364,6 +517,7 @@ test("what a page had that gave its file away before anything was ever saved is 
 test.each([
   ["has given its file away", FileState.CLOSED],
   ["leaves the line for it", FileState.LEAVING],
+  ["is in line for it once more", FileState.RETURNING],
 ])(
   "a page that %s knows that nobody saves its changes, whatever others write",
   async (_, state) => {
@@ -371,8 +525,42 @@ test.each([
     page.giveAway(state)
     await (await site.open()).end()
     await page.close()
-    // Nobody can say any more when it saved last, so this is when it was opened.
-    expect(await heard(await site.open())).toEqual([loss(0)])
+    expect(await heard(await site.open())).toEqual([loss()])
+  },
+)
+test("a page that has saved nothing itself knows since when its changes are missing, though others have saved more", async () => {
+  const site = new Site()
+  setSystemTime(SAVED_AT)
+  await (await site.open()).end()
+  const page = await site.begin()
+  page.changes.started()
+  setSystemTime(CHANGED_AT)
+  page.change("/last")
+  page.giveAway()
+  await (await site.open()).end()
+  setSystemTime(CLOSED_AT)
+  await page.close()
+  expect(await heard(await site.open())).toEqual([loss()])
+})
+test.each([
+  ["leaves the line for its file", FileState.LEAVING, true],
+  ["leaves the line for its file", FileState.LEAVING, false],
+  ["is in line for its file once more", FileState.RETURNING, true],
+  ["is in line for its file once more", FileState.RETURNING, false],
+])(
+  "a page that %s (%p) may still get it, and save. It is told of only if it doesn't: %p",
+  async (_, state, isSaved) => {
+    const { site, page } = await changed()
+    // Each start empties that, but a save has it.
+    page.create("/tmp/later")
+    page.giveAway(state)
+    page.changes.leaveNote()
+    if (isSaved) page.save()
+    await page.end()
+    const next = await site.open()
+    expect(next.has("/last")).toBe(isSaved)
+    expect(await heard(next)).toEqual(isSaved ? [] : [loss()])
+    expect(notesIn(site)).toEqual([])
   },
 )
 

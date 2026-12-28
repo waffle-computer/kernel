@@ -381,17 +381,21 @@ disk, it asks for a lock that the old page has. Chromium can end the kept page b
 are lost then, and the next page is told.
 
 A page with unsaved changes leaves a note in `localStorage` when it is closed, and when it is hidden and
-[gives its storage up](#park-a-hidden-page). The key begins with `waffle-unsaved:`. The page writes the note as
-soon as its last save has begun, because the browser can end it in the middle of that. It takes the note away
-once everything is saved. The next page compares the note with what is on the disk, so a save that ends after
-the page is no loss. Neither is what was only in `/tmp`, which every start empties. The next page usually
-looks for notes about a second after its start, so that nothing else waits for `localStorage`. It looks earlier
-when it gives its storage up, is left or ends before that. Nobody is told:
+[gives its storage up](#park-a-hidden-page). The key begins with `waffle-unsaved:`. The page writes the note right
+after it has asked for its last save, because the browser can end it in the middle of that. If the save ends while
+the page is still there, the page takes the note away. Otherwise the note stays until the next page looks. That one
+compares it with what was on the disk when it opened the workspace, so a save that ended after the old page is no
+loss. Neither is what was only in `/tmp`, which every start empties. The next page usually looks for notes about a
+second after its start, so that nothing else waits for `localStorage`. It looks earlier when it gives its storage
+up, is left or ends before that. Nobody is told:
 
 - of what a program still changes after its page has written its last note
 - when the page crashes, or the browser ends it while it is hidden and has kept its storage
-- when the browser ends the page before that one hears that it is left. In Chromium the note was there 5 to 28 ms
-  after a next page on another site had begun, and after up to 105 ms in a page that was busy
+- when the browser ends the page before its first note is in `localStorage`. Until then the page has to hear that it
+  is left or hidden, ask for its last save and look what is unsaved. In Chromium, on a site with little in
+  `localStorage`, the note was there 5 to 28 ms after a next page on another site had begun, and after up to 105 ms
+  in a page that was busy. A page that is left in its first second reads the site's `localStorage` before that,
+  which takes longer the more is in it
 - when the browser gives the page no `localStorage`, or that is full, or the app clears it
 - when Firefox itself ends within some seconds after the page, because it writes `localStorage` to the
   disk later
@@ -481,8 +485,9 @@ had not saved is lost, and the `onError` of the next owner
 
 Whoever waits this way ends no page that is still at its last save, because such a page doesn't have that lock yet.
 A tab or a runtime that starts at that very moment still can, if the page was left for another site. It asks whether
-somebody has the workspace, and Chromium ends the page for that. What the page had not saved by then is lost, and the
-next owner hears it in the same way.
+somebody has the workspace, and Chromium ends the page for that. What the page had not saved by then is lost. The
+next owner hears it in the same way if the page had [written its note](#when-a-page-is-closed-before-everything-is-saved)
+by then.
 
 What was saved before the page was left stays. The page has the rest in its memory, and saves it when somebody
 goes back. Nothing says how long that is possible. A next page with the same workspace checks whether changes of

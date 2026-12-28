@@ -28,6 +28,8 @@ async function toldAfter<T>(
   return { first: all[0]!, second: all[1]!, left }
 }
 const nothing = (): undefined => undefined
+/** By then a hidden page has written its note, if it writes one. */
+const NOTED_MS = 500
 /** More than a `Date` can hold. */
 const NO_TIME = 1e300
 
@@ -85,7 +87,33 @@ const endedWhileHidden = (["hanging", "full"] as const).map((disk): PageCase => 
   }
 })
 
-export const noteCases: readonly PageCase[] = failedFlushCases.concat(endedWhileHidden, [
+/** The next start throws that away, so it is no loss. */
+const refusedTemporary = (["ended without a word", "left"] as const).map((end): PageCase => ({
+  name: `a hidden page whose full disk refuses only what is in /tmp has lost nothing. It is ${end}`,
+  right: { first: { heard: [], found: FIRST }, second: { heard: [], found: FIRST }, left: {} },
+  got: (place) => {
+    const volume = `life-full-${end === "left" ? "left" : "ended"}`
+    return toldAfter(
+      place,
+      volume,
+      async (page) => {
+        const eyes = new Eyes()
+        const runtime = await page.start(volume, "full", eyes)
+        await sh(runtime, "echo saved >/work/first; sync")
+        await sh(runtime, `echo ${SECOND.trim()} >/tmp/scratch`)
+        eyes.see(Sight.Hidden)
+        await until(() => isVolumeFree(volume))
+        // It notes what the last save has left out a moment after that.
+        await until(() => notesOf(volume).length > 0, NOTED_MS)
+        if (end === "left") eyes.see(Sight.Left)
+      },
+      nothing,
+    )
+  },
+}))
+const hiddenCases = endedWhileHidden.concat(refusedTemporary)
+
+export const noteCases: readonly PageCase[] = failedFlushCases.concat(hiddenCases, [
   {
     name: "the page after one that was closed before the disk had its last change says so, once",
     right: {
