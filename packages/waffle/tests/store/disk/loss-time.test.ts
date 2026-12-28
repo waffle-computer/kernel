@@ -97,16 +97,48 @@ test.each([0, 1])("an unreadable last save and root record %i give the earlier t
   expect([warnings, lostSince(store.w)]).toEqual([[], b.time])
 })
 
-test("an unreadable page in a skipped commit does not move the warning before an intact save", () => {
-  const { file, c } = saved()
+test("a skipped commit still leaves a warning for an unreadable block of the preceding save", () => {
+  const { file, tab, b, c } = saved()
+  const d = save(tab, "/d")
+  lose(file, d.block)
+  const device = new UnreadFile(file)
+  device.unread.set(c.block, Infinity)
+  const { store, disk } = mounted(device, SIZES)
+  expect(valueOf(store, "/d")).toBe(-Errno.NOENT)
+  expectUnreadable(store, "/c")
+  expect(disk.loss).toBeUndefined()
+  const atStart = lostSince(store.w)
+  expect(put(store, "/more", VALUE)).toBe(PAGE)
+  expect(store.sync()).toBe(0)
+  expectUnreadable(store, "/c")
+  expect([atStart, lostSince(store.w)]).toEqual([b.time, b.time])
+})
+
+function skipWithUnreadPage(file: MemoryFile): UnreadFile {
   // Two runs in one commit. The first has an unreadable page, the second a damaged one.
   const tab = mounted(file, { ...SIZES, pages: 4 * SEGMENT_BLOCKS })
   const pages = SEGMENT_BLOCKS + 1
   const d = save(tab, "/d", pages)
   const blocks = Array.from({ length: pages }, (_, i) => tab.disk.index.blockOf(d.ino, i))
   const device = new UnreadFile(file)
-  device.unread.set(0, Infinity).set(Math.min(...blocks), Infinity)
+  device.unread.set(Math.min(...blocks), Infinity)
   lose(device, Math.max(...blocks))
+  return device
+}
+
+test("a skipped first commit has no earlier contents to warn about", () => {
+  setSystemTime(START)
+  const file = new MemoryFile()
+  const device = skipWithUnreadPage(file)
+  const { store } = mounted(device, SIZES)
+  expect(valueOf(store, "/d")).toBe(-Errno.NOENT)
+  expect(lostSince(store.w)).toBeUndefined()
+})
+
+test("an unreadable page in a skipped commit does not move the warning before an intact save", () => {
+  const { file, c } = saved()
+  const device = skipWithUnreadPage(file)
+  device.unread.set(0, Infinity)
   const { store } = mounted(device, SIZES)
   expect(valueOf(store, "/c")).toBe(VALUE)
   expect(valueOf(store, "/d")).toBe(-Errno.NOENT)
