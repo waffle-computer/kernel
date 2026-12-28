@@ -488,6 +488,19 @@ impl Work<'_> {
         let (directory, last, by) = if is_seen {
             let (directory, last, question) = self.seen(order)?;
             (directory, last, question.who)
+        } else if order.kind == Making::Text && order.has(making_how::REPLACES) {
+            // Replacement follows the final link too. Only a missing final name may be created.
+            let area = self.me.area();
+            let looks = self.me.thread.home().get();
+            let found = find(self.edit.quiet(), area, looks, order.path.len(), true, Finding::Last);
+            match found.unpack() {
+                Ok(Node::Stored(file)) => return self.rewrite(file, order),
+                Ok(Node::Computed(_)) => return Ok(true),
+                Err(Refusal::Errno(Errno::ENOENT)) => {}
+                Err(refusal) => return Err(refusal),
+            }
+            let missed = Missed::of(area).ok_or(Errno::ENOENT)?;
+            (missed.directory, Last::Name(missed.name), Who::ROOT)
         } else {
             let end = without_slashes(path, order.path.len());
             // A slash at the end asks for a directory, and this makes none. One that is there stays.
@@ -510,13 +523,10 @@ impl Work<'_> {
             };
             (directory, Last::of(path.part(from, end - from)), Who::ROOT)
         };
-        // `/`, `.` and `..` are there, and no directory takes a text.
+        // `/`, `.` and `..` are already there.
         let Last::Name(name) = last else {
             if is_seen {
                 return Err(Errno::EEXIST.into());
-            }
-            if order.has(making_how::REPLACES) {
-                return Err(Errno::EISDIR.into());
             }
             return Ok(true);
         };
@@ -608,7 +618,6 @@ impl Work<'_> {
                 }
                 Ok(true)
             }
-            Making::Text if order.has(making_how::REPLACES) => self.rewrite(there, order),
             _ => Ok(true),
         }
     }
@@ -656,26 +665,9 @@ impl Work<'_> {
         dirty_inode(edit, link);
         Ok(())
     }
-    /// Replace a file through its links, creating the final name when missing. A device stays.
+    /// Give an existing file the bytes of the order unless it has them. A device stays.
     #[inline(always)]
-    fn rewrite(self, there: InodeId, order: Order) -> Result<bool, Refusal> {
-        let area = self.me.area();
-        let found = if there.row().mode().get().is(FileType::Link) {
-            let looks = self.me.thread.home().get();
-            find(self.edit.quiet(), area, looks, order.path.len(), true, Finding::Last).unpack()
-        } else {
-            Ok(Node::Stored(there))
-        };
-        let file = match found {
-            Ok(Node::Stored(file)) => file,
-            Ok(Node::Computed(_)) => return Ok(true),
-            Err(Refusal::Errno(Errno::ENOENT)) => {
-                let Missed { directory, name, .. } = Missed::of(area).ok_or(Errno::ENOENT)?;
-                let owner = order.owner().unwrap_or(owner_of(directory));
-                return self.make_new(directory, name, order, Who::ROOT, owner).map(|()| true);
-            }
-            Err(refusal) => return Err(refusal),
-        };
+    fn rewrite(self, file: InodeId, order: Order) -> Result<bool, Refusal> {
         let row = file.row();
         let mode = row.mode().get();
         if mode.is(FileType::Dir) {
