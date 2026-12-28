@@ -1086,7 +1086,8 @@ export abstract class Host implements Lifecycle {
   }
   /** Its links are not followed. Whoever asks for the name does that. */
   private absolute(p: Task, path: string): string {
-    return path.charCodeAt(0) === 47 ? path : `${this.calls.getcwd(p)}/${path}`
+    if (path.charCodeAt(0) === 47) return path
+    return `${this.core?.getcwd(p.slot) ?? this.calls.getcwd(p)}/${path}`
   }
   /** Whether `program` cannot start in this Worker. */
   protected mustLeave(_p: Task, program: Program): boolean {

@@ -1,7 +1,7 @@
 /** Listing, looking up, moving and removing files. */
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { Errno } from "../../../../../vfs/errno.ts"
-import { FileSystem } from "../../../core.ts"
+import { FileSystem, Volumes } from "../../../core.ts"
 import { onceAfter, onceBefore } from "./around.ts"
 import { Disk, errnoOf, fileRuntime, type FileRuntime, type Wanted } from "./file-runtime.ts"
 import { chooseForFile } from "../../../scene.ts"
@@ -176,6 +176,18 @@ test("what cannot go away says why, and nothing of it goes", async () => {
   expect(await filesystem.listFiles("/work")).toEqual(["/work/link", "/work/tree/file"])
   expect(await filesystem.remove("/work/link")).toBe(true)
   expect(await filesystem.stat("/work/tree/file")).toBeDefined()
+})
+test("nothing of a tree goes as long as a folder of the computer is mounted in it", async () => {
+  const { filesystem, files } = await start()
+  const volumes = new Volumes(files)
+  await filesystem.writeFile("/work/tree/file", "x")
+  await filesystem.mkdirp("/work/tree/inner/folder")
+  expect(volumes.mount("/work/tree/inner/folder", { outside: true })).toBeGreaterThan(0)
+  for (const path of ["/work/tree", "/work/tree/inner"])
+    expect([path, await errnoOf(filesystem.remove(path))]).toEqual([path, Errno.EBUSY])
+  expect(await filesystem.stat("/work/tree/file")).toBeDefined()
+  expect(volumes.unmount("/work/tree/inner/folder")).toBe(0)
+  expect(await filesystem.remove("/work/tree")).toBe(true)
 })
 test("a file moves into a directory that is made for it", async () => {
   const { filesystem } = await start()

@@ -996,174 +996,183 @@ what the host has opened, with a wrong pointer
 
 look at a directory whose files are elsewhere
   before: files #10581a47, names #bf3f51b6
-  after: calls #3f16578c, memory #b3504813
+  after: calls #7494a897
 
 open a file that is elsewhere, through a link
   before: files #10581a47, names #bf3f51b6
-  after: calls #404c4b9c, memory #1c43622c
+  after: calls #75ca9ca7
 
 make a file elsewhere
   before: files #10581a47, names #bf3f51b6
-  after: calls #426de83a, memory #fa1b9920
+  after: calls #77ec3945
 
 open from the working directory, which is elsewhere
   before: files #d4ddfb8a, names #f3ca018c, processes #38487d2a, rest #1dac638d
-  after: calls #96deef9a, memory #e6b28350
+  after: calls #cc5d40a5
   with a disk, before: files #532fdaed, names #6a7db3a7, processes #38487d2a, rest #1dac638d
 
 open from an open directory that is elsewhere
   before: files #d4ddfb8a, names #f3ca018c, processes #38487d2a, rest #1dac638d
-  after: calls #7c2dd74c, memory #0e676628
+  after: calls #b1ac2857
   with a disk, before: files #532fdaed, names #6a7db3a7, processes #38487d2a, rest #1dac638d
 
 look at the directory of a process, which is elsewhere
   before: files #d4ddfb8a, names #f3ca018c, processes #38487d2a, rest #1dac638d
-  after: calls #d09c5662, memory #430d25ea
+  after: calls #061aa76d
   with a disk, before: files #532fdaed, names #6a7db3a7, processes #38487d2a, rest #1dac638d
 
 read the link to a directory that is elsewhere
   before: files #d4ddfb8a, names #f3ca018c, processes #38487d2a, rest #1dac638d
-  after: calls #c6cf13b6, memory #c2abe091
+  after: calls #9d067183
   with a disk, before: files #532fdaed, names #6a7db3a7, processes #38487d2a, rest #1dac638d
 
 open below the link to an open directory that is elsewhere
   before: files #d4ddfb8a, names #f3ca018c, processes #38487d2a, rest #1dac638d
-  after: calls #08847a02, memory #b038c64b
+  after: calls #3e02cb0d
   with a disk, before: files #532fdaed, names #6a7db3a7, processes #38487d2a, rest #1dac638d
 
 read the link to an open file that is elsewhere
   before: files #d4ddfb8a, names #f3ca018c, processes #38487d2a, rest #1dac638d
-  after: calls #68e9d3fb, memory #25140d1f
+  after: calls #4cac90ab
   with a disk, before: files #532fdaed, names #6a7db3a7, processes #38487d2a, rest #1dac638d
 
 look at an open file that is elsewhere
   before: files #d4ddfb8a, names #f3ca018c, processes #38487d2a, rest #1dac638d
-  after: calls #a770f29d, memory #42c8d665
-  with a disk, before: files #532fdaed, names #6a7db3a7, processes #38487d2a, rest #1dac638d
-
-ask for the flags of an open file that is elsewhere
-  before: files #d4ddfb8a, names #f3ca018c, processes #38487d2a, rest #1dac638d
-  after: calls #a290bddf, memory #8b60cf6e
+  after: calls #60b81a8a
   with a disk, before: files #532fdaed, names #6a7db3a7, processes #38487d2a, rest #1dac638d
 
 read a file that is elsewhere
   before: files #d4ddfb8a, names #f3ca018c, processes #38487d2a, rest #1dac638d
-  after: calls #af8caa2d, memory #09b461df
+  after: calls #94204196
   with a disk, before: files #532fdaed, names #6a7db3a7, processes #38487d2a, rest #1dac638d
 
 read at a place in a file that is elsewhere
   before: files #d4ddfb8a, names #f3ca018c, processes #38487d2a, rest #1dac638d
-  after: calls #f8d3fe7f, memory #09b461df
+  after: calls #cad9c7ce
   with a disk, before: files #532fdaed, names #6a7db3a7, processes #38487d2a, rest #1dac638d
 
 read a long piece of a file that is elsewhere
   before: files #d4ddfb8a, names #f3ca018c, processes #38487d2a, rest #1dac638d
-  after: calls #c35a0eb5, memory #2831b934
+  after: calls #107f6aba
+  with a disk, before: files #532fdaed, names #6a7db3a7, processes #38487d2a, rest #1dac638d
+
+read nothing from a file that is elsewhere
+  before: files #d4ddfb8a, names #f3ca018c, processes #38487d2a, rest #1dac638d
+  after: calls #92d25b8b
   with a disk, before: files #532fdaed, names #6a7db3a7, processes #38487d2a, rest #1dac638d
 
 read a file that is elsewhere into two pieces
   before: files #d4ddfb8a, names #f3ca018c, processes #38487d2a, rest #1dac638d
-  after: calls #ee7b050f, memory #a0735e58
+  after: calls #18e2b8a8
   with a disk, before: files #532fdaed, names #6a7db3a7, processes #38487d2a, rest #1dac638d
 
 write a file that is elsewhere
   before: files #512b01c7, names #bf3f51b6, processes #245e5d18, rest #13ad6913
-  after: calls #540aaf7e, memory #e6149272
+  after: calls #b9d6746b
 
 write at a place in a file that is elsewhere
   before: files #512b01c7, names #bf3f51b6, processes #245e5d18, rest #13ad6913
-  after: calls #06521f7c, memory #e6149272
-
-let a file that is elsewhere append
-  before: files #512b01c7, names #bf3f51b6, processes #245e5d18, rest #13ad6913
-  after: calls #ba1092bd, files #0e393567
-
-never wait for a file that is elsewhere
-  before: files #d4ddfb8a, names #f3ca018c, processes #38487d2a, rest #1dac638d
-  after: calls #ba1092bd, files #24ba7ea8
-  with a disk, before: files #532fdaed, names #6a7db3a7, processes #38487d2a, rest #1dac638d
-
-lock a part of a file that is elsewhere, from its end
-  before: files #d4ddfb8a, names #f3ca018c, processes #38487d2a, rest #1dac638d
-  after: calls #a25d7e85, memory #3a36d3c2, rest #a63f6972
-  with a disk, before: files #532fdaed, names #6a7db3a7, processes #38487d2a, rest #1dac638d
+  after: calls #66989a53
 
 make an open file that is elsewhere longer
   before: files #512b01c7, names #bf3f51b6, processes #245e5d18, rest #13ad6913
-  after: calls #356d9fdf
+  after: calls #70412d3a
 
 make a file that is elsewhere longer
   before: files #10581a47, names #bf3f51b6
-  after: calls #17edd9e8, memory #8557714b
+  after: calls #4d6c2af3
+
+rename a file that is elsewhere
+  before: files #10581a47, names #bf3f51b6
+  after: calls #fdb58961
+
+rename a file to a name that is elsewhere
+  before: files #10581a47, names #bf3f51b6
+  after: calls #99111dbf
+
+rename a file from one name that is elsewhere to another one
+  before: files #10581a47, names #bf3f51b6
+  after: calls #9d2c4591
+
+rename a file that is elsewhere to a name in a directory that isn't there
+  before: files #10581a47, names #bf3f51b6
+  after: calls #18dff367
+
+give a file that is elsewhere a second name
+  before: files #10581a47, names #bf3f51b6
+  after: calls #3fe6b4db
+
+give a file a second name that is elsewhere
+  before: files #10581a47, names #bf3f51b6
+  after: calls #e9b62729
 
 ask a file that is elsewhere how much there is to read
   before: files #d4ddfb8a, names #f3ca018c, processes #38487d2a, rest #1dac638d
-  after: calls #e008a278
+  after: calls #476b58f8
   with a disk, before: files #532fdaed, names #6a7db3a7, processes #38487d2a, rest #1dac638d
 
 move in a file that is elsewhere
   before: files #d4ddfb8a, names #f3ca018c, processes #38487d2a, rest #1dac638d
-  after: calls #7985f18f, memory #f6429aba
+  after: calls #a9741336
   with a disk, before: files #532fdaed, names #6a7db3a7, processes #38487d2a, rest #1dac638d
 
 list a directory that is elsewhere
   before: files #d4ddfb8a, names #f3ca018c, processes #38487d2a, rest #1dac638d
-  after: calls #5f299b2a, memory #712b4081
+  after: calls #e279bddd
   with a disk, before: files #532fdaed, names #6a7db3a7, processes #38487d2a, rest #1dac638d
 
 work in an open directory that is elsewhere
   before: files #d4ddfb8a, names #f3ca018c, processes #38487d2a, rest #1dac638d
-  after: calls #bfb8b8b7
+  after: calls #f53709c2
   with a disk, before: files #532fdaed, names #6a7db3a7, processes #38487d2a, rest #1dac638d
 
 ask for the working directory, which is elsewhere
   before: files #d4ddfb8a, names #f3ca018c, processes #38487d2a, rest #1dac638d
-  after: calls #cafe9f77, memory #b8e91661
+  after: calls #eb18ea21
   with a disk, before: files #532fdaed, names #6a7db3a7, processes #38487d2a, rest #1dac638d
 
 cut a file that is elsewhere
   before: files #512b01c7, names #bf3f51b6, processes #245e5d18, rest #13ad6913
-  after: calls #356d9fdf
+  after: calls #70412d3a
 
 cut a file that is elsewhere and open to read
   before: files #d4ddfb8a, names #f3ca018c, processes #38487d2a, rest #1dac638d
-  after: calls #356d9fdf
+  after: calls #70412d3a
   with a disk, before: files #532fdaed, names #6a7db3a7, processes #38487d2a, rest #1dac638d
 
 ask for the room where a file is elsewhere
   before: files #d4ddfb8a, names #f3ca018c, processes #38487d2a, rest #1dac638d
-  after: calls #143c2df1, memory #eaa8198f
+  after: calls #ee51daad
   with a disk, before: files #532fdaed, names #6a7db3a7, processes #38487d2a, rest #1dac638d
-  with a disk, after: calls #d0c2b49b, memory #09ca666a
 
 take a file that is elsewhere for a terminal
   before: files #d4ddfb8a, names #f3ca018c, processes #38487d2a, rest #1dac638d
-  after: calls #38a495e5, memory #a93685d6
-  with a disk, before: files #532fdaed, names #6a7db3a7, processes #38487d2a, rest #1dac638d
-
-poll a file that is elsewhere, to read
-  before: files #d4ddfb8a, names #f3ca018c, processes #38487d2a, rest #1dac638d
-  after: calls #1c18ce34, memory #c6651a4a
-  with a disk, before: files #532fdaed, names #6a7db3a7, processes #38487d2a, rest #1dac638d
-
-poll a file that is elsewhere, to write
-  before: files #d4ddfb8a, names #f3ca018c, processes #38487d2a, rest #1dac638d
-  after: calls #339ae869, memory #0fd4a896
+  after: calls #93a4a683
   with a disk, before: files #532fdaed, names #6a7db3a7, processes #38487d2a, rest #1dac638d
 
 save a file that is elsewhere
   before: files #d4ddfb8a, names #f3ca018c, processes #38487d2a, rest #1dac638d
-  after: calls #13f86041
+  after: calls #f213cd38
   with a disk, before: files #532fdaed, names #6a7db3a7, processes #38487d2a, rest #1dac638d
 
 give a file that is elsewhere other times
   before: files #d4ddfb8a, names #f3ca018c, processes #38487d2a, rest #1dac638d
-  after: calls #71273c4e
+  after: calls #69b8d029
   with a disk, before: files #532fdaed, names #6a7db3a7, processes #38487d2a, rest #1dac638d
 
 give a file that is elsewhere another mode
   before: files #d4ddfb8a, names #f3ca018c, processes #38487d2a, rest #1dac638d
-  after: calls #16f71331
+  after: calls #f86e5a58
+  with a disk, before: files #532fdaed, names #6a7db3a7, processes #38487d2a, rest #1dac638d
+
+poll a file that is elsewhere, to read
+  before: files #d4ddfb8a, names #f3ca018c, processes #38487d2a, rest #1dac638d
+  after: calls #af85e25a, memory #a3d2be1d
+  with a disk, before: files #532fdaed, names #6a7db3a7, processes #38487d2a, rest #1dac638d
+
+poll a file that is elsewhere, to write
+  before: files #d4ddfb8a, names #f3ca018c, processes #38487d2a, rest #1dac638d
+  after: calls #f5875089, memory #25cb1b0f
   with a disk, before: files #532fdaed, names #6a7db3a7, processes #38487d2a, rest #1dac638d
 
 watch a file that is elsewhere
@@ -1175,11 +1184,6 @@ watch a file that is elsewhere no more
   before: files #bb3186a9, names #f3ca018c, processes #0bde4df7, notices #a82682e7, rest #ebaeb23e
   after: calls #9ffc2fc5
   with a disk, before: files #3983660c, names #6a7db3a7, processes #0bde4df7, notices #a82682e7, rest #ebaeb23e
-
-read nothing from a file that is elsewhere
-  before: files #d4ddfb8a, names #f3ca018c, processes #38487d2a, rest #1dac638d
-  after: calls #bf1b8acf, memory #4fb753b3
-  with a disk, before: files #532fdaed, names #6a7db3a7, processes #38487d2a, rest #1dac638d
 
 write a file that is elsewhere and open to read
   before: files #d4ddfb8a, names #f3ca018c, processes #38487d2a, rest #1dac638d

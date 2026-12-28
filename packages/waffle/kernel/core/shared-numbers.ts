@@ -21,6 +21,11 @@ export const Answer = {
   LIMITED_ONCE: -0x1_0004,
   /** A name or the contents of a file are missing, and the page may bring them, see `asks.rs` of the core. The call has changed nothing. */
   FROM_PAGE: -0x1_0005,
+  /**
+   * The call is about a file in a folder of the computer, so whoever has mounted that makes it. For a path, `LEFT` of the area says where
+   * it goes on. The call has changed nothing.
+   */
+  OUTSIDE: -0x1_0006,
   /** This Worker could not get the lock at once, or something of an earlier call has to be repaired first. */
   BUSY: -(2 ** 31) + 1,
   /** The disk Worker has to bring something first. `ask_disk` says for what to wait then. */
@@ -220,6 +225,15 @@ export const PathHow = {
  * for the directory in which a process works. The host gives it, see `kernel/node/folder/table.ts`.
  */
 export const FolderFile = { TYPE: 0xf, NUMBER_SHIFT: 4 } as const
+/** Where the core names a file in a folder of the computer, and there is none. */
+export const NO_TICKET = -1
+
+/**
+ * What the host answers instead of an errno when a call with a path is to be made once more, because the path has left the folder again.
+ * One bit is added for each path that goes on there: the rest of it is in `LEFT` of the area. Without a bit the call begins anew, with the
+ * paths of the program.
+ */
+export const GoesOn = { ANEW: -0x2_0000, FIRST_PATH: 1, SECOND_PATH: 2 } as const
 
 /** What it hears when it isn't root there. Nothing has changed, and it can do the same as the programs' user. */
 export const PageErrno = { NOTCAPABLE: 76 } as const

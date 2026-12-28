@@ -1,19 +1,8 @@
 /** Rows in the kernel's tables for files that programs have open in the folder. All of this happens inside of a change. */
-import { Access, ENFILE, ENOENT, FdFlag, FT_DIR } from "../../abi/wire.ts"
-import {
-  type CombinedCalls,
-  F,
-  FILE_ACCESS,
-  FILE_BASE,
-  FILE_PATH_ONLY,
-  type Kernel,
-  Kind,
-  OpenFlag,
-  P,
-} from "../../core.ts"
-import { FolderFile } from "../../core/shared-numbers.ts"
-import type { Caller } from "./rights.ts"
-import { NO_NUMBER } from "./table.ts"
+import { ENFILE, ENOENT } from "../../../abi/wire.ts"
+import { type CombinedCalls, F, FILE_BASE, type Kernel, Kind, OpenFlag } from "../../../core.ts"
+import { FolderFile } from "../../../core/shared-numbers.ts"
+import { NO_NUMBER } from "../table.ts"
 
 export const KIND: number = Kind.FOLDER
 
@@ -80,22 +69,8 @@ export const isUntold = (kernel: Kernel, file: number): boolean => kernel.fileWo
 export const handleOf = (kernel: Kernel, file: number): number =>
   isUntold(kernel, file) ? 0 : kernel.fileWord(file, F.Target)
 
-export const callerOf = (kernel: Kernel, slot: number): Caller => ({
-  uid: kernel.proc(slot, P.Uid),
-  gid: kernel.proc(slot, P.Gid),
-})
-
-// How a program has such a file open
-
-const hasFlag = (kernel: Kernel, file: number, flag: number): boolean =>
-  (kernel.fileWord(file, F.Flags) & flag) !== 0
+/** By which the folder knows the file in this row. */
+export const ticketIn = (kernel: Kernel, file: number): number => kernel.fileWord(file, F.Aux)
+/** Its type, as Preview 1 counts them. */
 export const typeIn = (kernel: Kernel, file: number): number =>
   kernel.fileWord(file, F.Own) & FolderFile.TYPE
-export const isDirectory = (kernel: Kernel, file: number): boolean =>
-  typeIn(kernel, file) === FT_DIR
-export const isPathOnly = (kernel: Kernel, file: number): boolean =>
-  hasFlag(kernel, file, FILE_PATH_ONLY)
-export const isAppending = (kernel: Kernel, file: number): boolean =>
-  hasFlag(kernel, file, FdFlag.APPEND)
-export const isWritten = (kernel: Kernel, file: number): boolean =>
-  hasFlag(kernel, file, Access.WRITE << FILE_ACCESS)

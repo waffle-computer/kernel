@@ -3,6 +3,7 @@ import "../../../kernel/core-install.ts"
 import { afterAll, beforeEach, expect, test } from "bun:test"
 import { EAGAIN, EBADF, EINVAL, ESPIPE } from "../../../core/control/errno.ts"
 import { Open, Whence } from "../../../kernel/abi/wire.ts"
+import type { Arrived } from "../../../kernel/node/folder/core.ts"
 import { copyOf, differences, tablesOf } from "../compared-tables.ts"
 import { pipe } from "../compare/case.ts"
 import { Ended, Program } from "../compare/program.ts"
@@ -32,6 +33,7 @@ import {
   PARENTS,
   type PathCase,
   PATHS,
+  refuseThere,
   Start,
 } from "./outside.ts"
 
@@ -39,6 +41,8 @@ const core = await chooseForFile(afterAll)
 const FD = 3
 /** By which locks know the file there. */
 const FILE = 9
+/** A directory in the folder where paths begin. */
+const INSIDE = 10
 /** The operations of `flock`. */
 const Flock = { EXCLUSIVE: 2, NONBLOCK: 4, UNLOCK: 8 } as const
 /** What `fd_lock` can do: take a lock for the process, or for the open file. */
@@ -55,13 +59,15 @@ beforeEach(() => {
   mountProc(root)
   folder = mountOutside(files)
   places = {
-    start: 77,
-    cwd: openInFolder(world, folder),
-    fd: openInFolder(world, folder, { fd: FD, number: FILE }),
+    start: TICKETS.start,
+    cwd: openInFolder(world, folder, { ticket: TICKETS.cwd }),
+    fd: openInFolder(world, folder, { fd: FD, ticket: TICKETS.fd, number: FILE }),
   }
   files.actFor(0, 0, seat.proc.slot)
 })
 
+/** By which whoever knows the folder has these open. */
+const TICKETS = { start: 77, cwd: 78, fd: 79 } as const
 type Look = "find" | "parentOf"
 /** What the walk answers, and what is left of the path. */
 function walked(look: Look, { path, start = Start.ROOT }: PathCase): string {
@@ -87,6 +93,42 @@ test("the walk says where a path leaves the tables, and what is left of it", () 
 })
 test("so it does for a call that is about the last name", () => {
   expect(PARENTS.map((one) => walked("parentOf", one))).toEqual(PARENTS.map(wanted))
+})
+/** What whoever knows the folder hears from the core in Rust when `look` makes a call with each of these paths. */
+function heard(
+  paths: readonly PathCase[],
+  look: (by: Task, dirfd: number, path: string) => unknown,
+): readonly string[] {
+  const { by, seat } = world
+  const { proc } = seat
+  const came: Arrived[] = []
+  refuseThere(world, (at) => void came.push(at))
+  openInFolder(world, folder, { fd: INSIDE, ticket: TICKETS.start })
+  const starts = {
+    [Start.ROOT]: AT_CWD,
+    [Start.OPEN]: by.open(proc, AT_CWD, Start.OPEN, true, 0, Access.Read, 0, 0),
+    [Start.IN_FOLDER]: INSIDE,
+  }
+  return paths.map(({ path, start = Start.ROOT }) => {
+    came.length = 0
+    look(proc, starts[start], path)
+    const said = came.map(({ where, from, rest }) => {
+      const opened = Object.entries(TICKETS).find(([, ticket]) => ticket === from)?.[0]
+      return `${where.directory === folder ? "" : "elsewhere "}${opened ?? from} ${rest}`
+    })
+    return said.join(" and ")
+  })
+}
+const testInRust = test.skipIf(core === Core.TYPESCRIPT)
+testInRust("the core in Rust says the same to whoever knows the folder", () => {
+  const { by } = world
+  expect(heard(PATHS, (p, dirfd, path) => by.stat(p, dirfd, path, true))).toEqual(PATHS.map(wanted))
+})
+testInRust("so it does for a call that is about the last name", () => {
+  const { by } = world
+  expect(heard(PARENTS, (p, dirfd, path) => by.mkdir(p, dirfd, path, 0o700))).toEqual(
+    PARENTS.map(wanted),
+  )
 })
 test("nothing else is outside, and a link to it is still a link", () => {
   const { files } = world

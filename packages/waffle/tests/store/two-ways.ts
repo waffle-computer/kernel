@@ -9,7 +9,6 @@ import type { SharedDisk } from "../../store/disk/disk.ts"
 import type { Emptied } from "../../store/disk/emptied.ts"
 import { Item } from "../../store/disk/items.ts"
 import { R, readRoots } from "../../store/disk/root.ts"
-import { SEGMENT } from "../../store/disk/space.ts"
 import type { Needs } from "../../store/disk/volume.ts"
 import { PAGE } from "../kernel/core.ts"
 import {
@@ -18,6 +17,7 @@ import {
   isAgreed,
   join,
   leavesOf,
+  lostOne,
   makeRoomIn,
   save,
   SECOND,
@@ -58,6 +58,8 @@ export class PartlyRead extends MemoryFile {
  * and one with "new". One node is the same in both trees.
  */
 export type Place =
+  | "older record"
+  | "newest record"
   | "older top"
   | "older map"
   | "newest top"
@@ -96,6 +98,8 @@ function placesIn({ volume, second, fourth, before, file }: Room, now: Volume): 
   const [first] = leaves
   const joined = leaves.find(({ files }) => files.includes(file))!
   const at = {
+    "older record": older[R.GENERATION]! & 1,
+    "newest record": newest[R.GENERATION]! & 1,
     "older top": older[R.TREE]!,
     "older map": older[R.MAP]!,
     "newest top": newest[R.TREE]!,
@@ -123,23 +127,14 @@ function withJoined(
   expect(isAgreed(now)).toBe(false)
   return { file: now.file, at: placesIn(room, now), hasGap: false, hasAll: true, wanted: room.file }
 }
-/** The disk without the next commit, but with the one after it. */
-export function withoutNext({ disk, file, store }: Volume): MemoryFile {
-  const { segment, at } = disk.log.place
-  save(store)
-  save(store)
-  const left = new MemoryFile(file)
-  left.data[segment * SEGMENT + at + 40]! ^= 1
-  return left
-}
 /** Both ways lead to the same gap. */
 const withGap = (emptied?: Emptied): Made => ({
-  ...withJoined(emptied, withoutNext),
+  ...withJoined(emptied, lostOne),
   hasGap: true,
 })
 /** The next commit is lost. After that a new log was begun, with a new tree, and only the newest record leads there. */
 export function goOnAfterGap(volume: Volume): Volume {
-  const file = withoutNext(volume)
+  const file = lostOne(volume)
   const next = { ...volume, file, ...mounted(file, SIZES) }
   expect(next.disk.loss).toBeDefined()
   save(next.store)
@@ -195,7 +190,8 @@ interface Opened {
   readonly disk?: SharedDisk
 }
 export function opened(file: MemoryFile, emptied?: Emptied, needs?: Needs): Opened {
-  const [newest] = readRoots(file) as [Int32Array]
+  // A copy gives every block.
+  const [newest] = readRoots(new MemoryFile(file)) as [Int32Array]
   try {
     const { disk } = mounted(file, SIZES, emptied, needs)
     const tree = disk.volume.root.words[R.TREE]
@@ -209,6 +205,8 @@ export function opened(file: MemoryFile, emptied?: Emptied, needs?: Needs): Open
 /** The way that a start goes. It tells of a loss when there is one. */
 export function wayOf(file: MemoryFile, hasGap: boolean, emptied?: Emptied, needs?: Needs): Way {
   const { way, disk } = opened(file, emptied, needs)
-  if (disk) expect(disk.loss !== undefined).toBe(hasGap)
+  // When a record can't be read, the page hears that something may be missing.
+  if (disk && readRoots(file).length === 1) expect(disk.volume.doubt).toBeDefined()
+  else if (disk) expect(disk.loss !== undefined).toBe(hasGap)
   return way
 }

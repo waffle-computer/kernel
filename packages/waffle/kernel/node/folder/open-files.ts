@@ -40,7 +40,9 @@ export class OpenFiles {
   /** Which mount that is. */
   private ticket = NONE
   /** Tickets of files that programs have closed while the kernel's lock was held. */
-  private readonly closing: number[] = []
+  private readonly dropped: number[] = []
+  /** What the computer has said about the files that the present call closes: 0, or a negative errno. */
+  private errno = 0
 
   constructor(
     /** Only asked when nobody has said it with `share`, and there is a folder. */
@@ -130,8 +132,8 @@ export class OpenFiles {
     turn.countedOut()
     this.closeFiles(table.leave(row))
   }
-  private closeFiles(files: readonly number[]): void {
-    for (const file of files) this.computer.close(file)
+  private closeFiles(files: readonly number[]): number {
+    return this.shared.turn.closes(files, (file) => this.computer.close(file))
   }
   private lookAtMount(): Mounted | number {
     const { table } = this.shared
@@ -214,10 +216,21 @@ export class OpenFiles {
       }
     })
   }
-  /** Whoever has it from `openOwn` doesn't need it any more. */
-  close(ticket: number): void {
-    this.closeLater(ticket)
-    this.closeNow()
+  /**
+   * Nobody needs this file any more. Answers 0, or a negative errno when the computer has lost something of it. Nobody hears that when
+   * another thread is still in a call with the file, and closes it after that.
+   */
+  close(ticket: number): number {
+    return this.closing(() => {
+      this.closeLater(ticket)
+      this.closeNow()
+      return 0
+    })
+  }
+  /** The same for a file that `work` closes. Answers what `work` does, unless that is 0. */
+  closing(work: () => number): number {
+    this.errno = 0
+    return work() || this.errno
   }
   /**
    * The last descriptor that programs had of it is gone. With the core in TypeScript the kernel's lock is held here, and the computer may
@@ -225,15 +238,14 @@ export class OpenFiles {
    */
   closeLater(ticket: number): void {
     const { table, thread } = this.shared
-    if (table.dropLater(ticket, thread)) this.closing.push(ticket)
+    if (table.dropLater(ticket, thread)) this.dropped.push(ticket)
   }
   /** After the lock was given back. */
   closeNow(): void {
-    const { closing } = this
-    if (closing.length === 0) return
-    const { table, turn } = this.shared
-    turn.duringIfAllowed(() => {
-      while (closing.length > 0) this.closeFiles(table.drop(closing.pop()!))
+    if (this.dropped.length === 0) return
+    this.shared.turn.duringIfAllowed(() => {
+      while (this.dropped.length > 0)
+        this.errno = this.closeFiles(this.shared.table.drop(this.dropped.pop()!)) || this.errno
     })
   }
 }

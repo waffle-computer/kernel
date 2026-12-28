@@ -43,11 +43,15 @@ pub extern "C" fn poll_oneoff(asked: u32, told: u32, count: u32, out: u32) -> Do
     match poll(asked, told, count, out, 0).result() {
         Ok(_) => finish(Call::Poll, count * COST, wire::SUCCESS),
         Err(RefusalOf::Errno(failure)) => finish(Call::Poll, count * COST, failure.number()),
-        Err(RefusalOf::NotHere | RefusalOf::Busy | RefusalOf::FromPage | RefusalOf::Needs) => {
-            elsewhere(Call::Poll, 0, 0, || {
-                slow::poll_oneoff(asked, told, count, out)
-            })
-        }
+        Err(
+            RefusalOf::NotHere
+            | RefusalOf::Outside
+            | RefusalOf::Busy
+            | RefusalOf::FromPage
+            | RefusalOf::Needs,
+        ) => elsewhere(Call::Poll, 0, 0, || {
+            slow::poll_oneoff(asked, told, count, out)
+        }),
     }
 }
 /// With another signal mask while it waits, unless `mask` is 0.
@@ -56,11 +60,15 @@ pub extern "C" fn ppoll(asked: u32, told: u32, count: u32, out: u32, mask: u32) 
     let made = poll(asked, told, count, out, mask);
     match made.result() {
         Ok(_) | Err(RefusalOf::Errno(_)) => finish(Call::Poll, count * COST, made.number()),
-        Err(RefusalOf::NotHere | RefusalOf::Busy | RefusalOf::FromPage | RefusalOf::Needs) => {
-            elsewhere(Call::Poll, 0, 0, || {
-                slow::ppoll(asked, told, count, out, mask)
-            })
-        }
+        Err(
+            RefusalOf::NotHere
+            | RefusalOf::Outside
+            | RefusalOf::Busy
+            | RefusalOf::FromPage
+            | RefusalOf::Needs,
+        ) => elsewhere(Call::Poll, 0, 0, || {
+            slow::ppoll(asked, told, count, out, mask)
+        }),
     }
 }
 

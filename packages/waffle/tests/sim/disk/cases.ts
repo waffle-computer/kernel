@@ -1081,6 +1081,22 @@ export const cases = {
     turn([read]),
   ),
   /**
+   * The mount never gets the older record. The device gives it right before the new owner writes its mark over it, and that write throws
+   * although all of it has arrived. The next save finds the mark there, and must not take it for a record of somebody else.
+   */
+  "own-record-arrives-late-over-one-that-cannot-be-read": scenario(
+    FIREFOX,
+    turn([write, sync]),
+    turn([other, sync, mkdir, sync], {
+      faults: [
+        faultAt(at(IoCall.READ, Aim.OLDER_RECORD)),
+        faultAt(at(IoCall.READ, Aim.OLDER_RECORD, 1)),
+        faultAt(at(IoCall.WRITE, Aim.MARK), { kind: FaultKind.LATE }),
+      ],
+    }),
+    turn([read]),
+  ),
+  /**
    * The first block of the log, also when it is read alone. The log seems to end where it begins, and the mount must not believe that:
    * it ends, and leaves everything as it is.
    */

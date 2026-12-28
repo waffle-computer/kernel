@@ -26,6 +26,7 @@ import {
   PAGE,
   ROOT_INO,
 } from "../../core.ts"
+import { type DayProgram, liveDayOf, type LoopFile } from "../../../store/disk-day.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { mounted, type Sizes } from "../../../store/mounted.ts"
 import { put } from "../../../store/one-value.ts"
@@ -213,6 +214,10 @@ export class Page {
   /** Something has changed that is in no commit. */
   get hasUncommitted(): boolean {
     return isDirty(this.w) || this.tab.disk.isGathering
+  }
+  /** Its disk Worker works on `file` until the program is over. It ends before that when this mount can't go on. */
+  work(file: LoopFile, program: DayProgram): Promise<void> {
+    return liveDayOf(this.tab, file, program)
   }
   /** Others can have the volume now. */
   giveAway(state = FileState.CLOSED): void {

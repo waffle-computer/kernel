@@ -14,17 +14,21 @@ const SETTLE_LOOKS = 200
 const LOOK_MS = 10
 const decoder = new TextDecoder()
 
+/** Why a case is known to fail. The suite fails as soon as it is right. */
+export interface Fails {
+  readonly fails?: string
+  /** Only with the core in TypeScript: a fault that is repaired in Rust alone. */
+  readonly failsInTypeScript?: string
+}
 type Counts = ReturnType<Kernel["counts"]>
 /** With a line for each process and Worker, because what stays behind may do so only once in a thousand times. */
 type Left = Counts & { readonly tables: readonly string[] }
-export interface PageCase {
+export interface PageCase extends Fails {
   readonly name: string
   /** It is right when both are equal. */
   readonly right: unknown
   /** It fills a GiB of memory, see `isLarge` in `tests/programs/case.ts`. */
   readonly isLarge?: boolean
-  /** Why the kernel fails it, for now. The suite fails as soon as it is right. */
-  readonly fails?: string
   got(place: Place): Promise<unknown>
 }
 /** One runtime, and what it holds. */

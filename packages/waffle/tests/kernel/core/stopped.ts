@@ -155,6 +155,7 @@ import {
   write,
 } from "./programs.ts"
 import { dropNotedEnds, withOwnEnd } from "../how-it-ends.ts"
+import { OUTSIDE_STOPS } from "./outside-changes.ts"
 import { TOLD_ENDS, TOLD_STOPS } from "./told.ts"
 import { eventStops, followed, watchAll } from "./event-stops.ts"
 import { Image, programOf, standsFor } from "./image.ts"
@@ -383,6 +384,7 @@ const single: Readonly<Record<string, Stop>> = {
   ...DISK_STOPS,
   ...LAST_CLOSES,
   ...TOLD_STOPS,
+  ...OUTSIDE_STOPS,
   fork: { call: (h) => h.world.kernel.fork(h.task.slot) },
   "fork with open files": {
     prepare: (h) => {

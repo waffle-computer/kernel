@@ -1,6 +1,7 @@
 //! What the part beside each program calls. Numbers become types here, and nowhere behind this: `caller` is the row of a thread,
 //! and its Worker's number above that. Each call answers as [`Answer`] says.
 use crate::files::{self, Wanted};
+use crate::outside::{self, Onward};
 use crate::path::{SLASH, Who, charge_links};
 use crate::pipes::End;
 use crate::rights::settled;
@@ -8,12 +9,12 @@ use crate::stat::{Head64, Question, stat};
 use crate::threads::NO_THREAD;
 use abi::layout::{Errno, FileKind, Job, VERSION, area, caller, open_how};
 use abi::times::Milliseconds;
-use abi::{Answer, ON_STAGE, REGISTERS, Refusal, Small, start};
+use abi::{Answer, LED, ON_STAGE, REGISTERS, Refusal, Small, start};
 use core::arch::wasm32::{u8x16_extract_lane, v128};
 use ground::Cut;
 use ground::ids::{Fd, FileId, Node, Owner, Slot, WorkerId};
 use ground::lock::{self, Outside, Quiet};
-use ground::tables::area::{Area, LONGEST_PATH, Loaded};
+use ground::tables::area::{Area, LONGEST_PATH, Loaded, Side};
 use ground::tables::files::{Descriptor, File};
 use ground::tables::processes::{Process, SignalSet};
 use ground::word::{OrZero, Word};
@@ -191,7 +192,7 @@ impl Behind {
             | Behind::Socket
             | Behind::Watching
             | Behind::Process => Err(otherwise.into()),
-            Behind::Folder => Err(Refusal::NotHere),
+            Behind::Folder => Err(Refusal::Outside),
             Behind::Elsewhere => Err(ANOTHER_BY_NOW),
         }
     }
@@ -262,10 +263,13 @@ pub struct Given {
     /// Where it starts when it is relative: a descriptor or `AT_CWD`.
     pub directory: i32,
     pub follow: bool,
-    bytes: u32,
+    /// How many there are, or where they wait, see `abi::ON_STAGE` and `abi::LED`.
+    pub bytes: u32,
     path: Head64,
     /// It is the second text of a call. Those wait beside the stage, see `Aside`.
     is_aside: bool,
+    /// It goes on where the last try has left a folder of the computer.
+    led: Option<Onward>,
 }
 impl Given {
     #[inline(always)]
@@ -276,6 +280,7 @@ impl Given {
             bytes,
             path,
             is_aside: false,
+            led: None,
         }
     }
     /// Puts its text beside the stage, because a walk along the first path writes on it. Answers how many bytes that are, and what
@@ -292,9 +297,17 @@ impl Given {
         let is_aside = true;
         (bytes, Given { is_aside, ..self })
     }
-    /// The same with the start of the path, when that is not in registers yet.
+    /// The one that is there already, from the two numbers that came with it. No call follows a link that is its last name.
     #[inline(always)]
-    fn loaded(self, me: Caller) -> Given {
+    pub fn beside(area: &Area, directory: i32, bytes: u32) -> Given {
+        Given {
+            is_aside: true,
+            ..Given::new(directory, false, bytes, Head64::at(area.aside()))
+        }
+    }
+    /// The same with the start of the path, when that is not in registers yet. To look at it again changes nothing.
+    #[inline(always)]
+    pub fn loaded(self, me: Caller) -> Given {
         if self.bytes & ON_STAGE == 0 {
             return self;
         }
@@ -304,10 +317,25 @@ impl Given {
         } else {
             area.staged(0)
         };
+        let led = if self.bytes == LED {
+            Some(Onward::of(area, self.side()))
+        } else {
+            None
+        };
         Given {
-            bytes: self.bytes & !ON_STAGE,
+            // Masked in both cases, so that the compiler sees that another look here is for nothing.
+            bytes: led.map_or(self.bytes, |on| on.bytes) & !ON_STAGE,
             path: Head64::at(from),
+            led,
             ..self
+        }
+    }
+    #[inline(always)]
+    fn side(self) -> Side {
+        if self.is_aside {
+            Side::Second
+        } else {
+            Side::First
         }
     }
     /// What it asks. Under the lock nobody changes the directory where it starts.
@@ -330,14 +358,19 @@ impl Given {
     #[inline(always)]
     fn asked(self, me: Caller) -> Result<Question, Refusal> {
         can_be_path(self.bytes)?;
+        let start = match self.start(me)? {
+            Start::At(node) => node,
+            Start::Outside(file) => return Err(self.begin_outside(me, file)),
+        };
         Ok(Question {
             area: me.area(),
             who: Who::of(me.process),
             thread: me.thread,
-            start: self.start(me)?,
+            start,
             bytes: self.bytes,
             follow: self.follow,
             path: self.path.cut(self.bytes),
+            passed: self.led.map_or(0, |on| on.passed),
         })
     }
     #[inline(always)]
@@ -345,17 +378,43 @@ impl Given {
         u8x16_extract_lane::<0>(self.path.0) == SLASH
     }
     #[inline(always)]
-    fn start(self, me: Caller) -> Result<Node, Refusal> {
+    fn start(self, me: Caller) -> Result<Start, Refusal> {
         if self.is_absolute() {
-            return Ok(Node::ROOT);
+            return Ok(Start::At(Node::ROOT));
+        }
+        if let Some(on) = self.led {
+            return on.start().map(Start::At);
         }
         if me.worker == Owner::PAGE
             && let Some(directory) = me.area().asked().at(self.is_aside as u32).from().get()
         {
-            return Ok(directory);
+            return Ok(Start::At(directory));
         }
-        node_of(me.directory(self.directory).ok_or(Errno::EBADF)?)
+        let file = me.directory(self.directory).ok_or(Errno::EBADF)?;
+        match node_of(file) {
+            Err(Refusal::Outside) => Ok(Start::Outside(file)),
+            node => node.map(Start::At),
+        }
     }
+    /// The path begins in a folder of the computer, so all of it is left.
+    #[inline(always)]
+    fn begin_outside(self, me: Caller, file: FileId) -> Refusal {
+        let area = me.area();
+        if self.is_aside {
+            return outside::begin(area, file, area.aside().part(0, self.bytes));
+        }
+        let text = area.path(Side::First);
+        if self.bytes <= REGISTERS {
+            self.path.put(text);
+        }
+        outside::begin(area, file, text.part(0, self.bytes))
+    }
+}
+/// Where a path begins.
+enum Start {
+    At(Node),
+    /// At a file in a folder of the computer that is open here.
+    Outside(FileId),
 }
 
 /// Before a call has the lock, another thread can put something else at its descriptor. Then the call begins anew.

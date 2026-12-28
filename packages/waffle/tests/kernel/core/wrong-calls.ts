@@ -33,6 +33,8 @@ const ZEROS = 2048
 const NOTHING_OPEN = 77
 const NOTHING = -1
 const PIPE_BYTES = 65536
+/** No open makes a directory, so these two together are wrong whatever the path is. */
+const MAKES_FOLDER = Open.CREAT | Open.DIRECTORY
 /** How long the record of `path_filestat_ext` is. */
 const FILE_FACTS = 96
 const LONGEST_PATH = 4095
@@ -270,7 +272,10 @@ const inProcesses = ({ epoll, timer, file }: Opened): readonly Wrong[] => [
   { module: PROC, name: "__waffle_wait32", args: [OUTSIDE, 0, FOR_EVER, 16], errno: TRAPS },
 ]
 
-/** Two mistakes in one call, and which one it hears of. In all but the first two, Rust says what Linux does. */
+/**
+ * Two mistakes in one call, and which one it hears of. In all but the first two and the last, Rust says what Linux does. The last is about
+ * the place for the descriptor, which `open` has only here.
+ */
 const twoMistakes = (): readonly Wrong[] => [
   {
     module: FS,
@@ -313,6 +318,19 @@ const twoMistakes = (): readonly Wrong[] => [
     args: [OUTSIDE, UNKNOWN_FLAGS],
     errno: INVAL,
     inTypeScript: FAULT,
+  },
+  {
+    module: FS,
+    name: "path_open_mode",
+    args: [AT_CWD, 0, OUTSIDE, 4, MAKES_FOLDER, 2n, 0n, 0, 0, OUT],
+    errno: INVAL,
+    inTypeScript: FAULT,
+  },
+  {
+    module: FS,
+    name: "path_open_mode",
+    args: [AT_CWD, 0, PATH, PATH_BYTES, MAKES_FOLDER, 2n, 0n, 0, 0, OUTSIDE],
+    errno: FAULT,
   },
 ]
 

@@ -35,7 +35,8 @@ pub extern "C" fn truncate_at(
     d: v128,
 ) -> Answer {
     let (me, mut outside) = begin(caller);
-    let given = Given::new(directory, true, bytes, Head64(a, b, c, d));
+    // Read the path left by the host once, before looking it up or reporting the change.
+    let given = Given::new(directory, true, bytes, Head64(a, b, c, d)).loaded(me);
     let ms = host::now(&outside);
     let left = edit(&mut outside, me.worker, |edit| {
         // Whether there is such a file counts only after this.

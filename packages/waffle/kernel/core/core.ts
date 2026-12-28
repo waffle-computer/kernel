@@ -13,7 +13,7 @@ import { AREA, WANTED_NAME } from "./area.ts"
 import { type Contents, HostCalls, isOutOfStack } from "./host-calls.ts"
 import { THROWN } from "../abi/module-shape.ts"
 import { Part } from "./part.ts"
-import { Answer } from "./shared-numbers.ts"
+import { Answer, Caller } from "./shared-numbers.ts"
 import { addressesOf, areaOf, HeldPages, type Tables } from "./tables.ts"
 import { type Waits, waitsOf } from "./waits.ts"
 
@@ -23,6 +23,15 @@ export interface CoreModules extends Tables {
   readonly bridge: WebAssembly.Module
   /** The same code for a program whose threads share its memory: a module has to say which kind it wants. */
   readonly sharedBridge: WebAssembly.Module
+}
+/** A program that `beside` puts its calls in front of. */
+export interface Joined {
+  readonly memory: WebAssembly.Memory
+  /** So many pages of the memory the program counts as its own. */
+  readonly pages: () => number
+  /** The process or thread that makes a call right now. */
+  readonly slot: () => number
+  readonly broken: Broken
 }
 type Wake = (address: number, count: number, offset: number) => number
 interface BridgeExports {
@@ -78,8 +87,11 @@ export interface Around {
   readonly worker: number
   /** A process of this Worker may go on. */
   readonly onWake?: ((slot: number) => void) | undefined
-  /** Nobody has the file in a folder of the computer any more that has this ticket. It may be told twice. */
-  readonly onClosedInFolder?: ((ticket: number) => void) | undefined
+  /**
+   * Nobody has the file in a folder of the computer any more that has this ticket. It may be told twice. Answers 0, or a negative errno
+   * when the computer has lost something of the file.
+   */
+  readonly onClosedInFolder?: ((ticket: number) => number) | undefined
   /** What the Worker for programs without the tables sleeps on, in a system that has one. */
   readonly bell?: { readonly words: Int32Array } | undefined
   /** The page has left something for whoever has the lock next. */
@@ -187,7 +199,7 @@ export class RustCore extends HostCalls {
         return all.length
       },
       asked_over: (slot: number) => this.questions.withdraw(slot),
-      closed: (ticket: number) => this.around.onClosedInFolder?.(ticket),
+      closed: (ticket: number) => this.around.onClosedInFolder?.(ticket) ?? 0,
       spend: (calls: number) => this.spend(calls),
       random: (bytes: number) => this.random(bytes),
     }
@@ -289,7 +301,7 @@ export class RustCore extends HostCalls {
     return String.fromCharCode(...new Uint8Array(this.modules.tables.buffer, from, length))
   }
   /** A call has done the work of so many more. */
-  private spend(calls: number): void {
+  spend(calls: number): void {
     if (this.budget) this.budget.value -= calls
   }
   /** For the devices of random bytes. The browser fills no shared memory. */
@@ -365,6 +377,11 @@ export class RustCore extends HostCalls {
   }
   /** How a program that sleeps in its calls waits, for `beside`. */
   readonly waitsOf = waitsOf
+  /**
+   * Makes the calls in a folder of the computer, where there can be one. It gets all that the part beside a program calls when the kernel
+   * doesn't make a call, by `MODULE.NAME`, and may put something in front.
+   */
+  inFolder: ((slow: Imports[string], program: Joined) => void) | undefined
   /** What the part beside a program imports for a test. */
   protected test(_memory: WebAssembly.Memory): Imports {
     return {}
@@ -393,6 +410,8 @@ export class RustCore extends HostCalls {
     const slow = Object.fromEntries(
       wanted.map(({ whole, from, name }) => [whole, from?.[name] ?? missing]),
     )
+    const slot = (): number => (exports.current as WebAssembly.Global).value & Caller.SLOT
+    this.inFolder?.(slow, { memory, pages, slot, broken })
     const { exports } = new WebAssembly.Instance(
       isShared ? this.modules.sharedBridge : this.modules.bridge,
       {

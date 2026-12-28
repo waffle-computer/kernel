@@ -15,6 +15,7 @@ import {
   type PageLoader,
   sleep,
 } from "../../kernel/core.ts"
+import { Outdated } from "./damage.ts"
 import type { SharedDisk } from "./disk.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
 import {
@@ -173,6 +174,7 @@ class DiskLoop {
       // Else the next turn opens it again. Until then nothing can be read, and that is no place's fault.
       if (!file.isLost) await this.workOrLetGo(wake)
     } catch (error) {
+      if (error instanceof Outdated) throw new MountOver(FileState.CHANGED, error.message)
       // The next turn opens the file again. Whoever waits goes on waiting.
       if (!(error instanceof HandleLost)) throw error
     }

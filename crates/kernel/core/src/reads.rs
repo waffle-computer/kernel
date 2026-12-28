@@ -118,6 +118,8 @@ fn ask_to_read(
         Some(FileKind::Event | FileKind::Timer | FileKind::Epoll | FileKind::Process) => {
             Err(Errno::EINVAL.into())
         }
+        // It can be a directory.
+        Some(FileKind::Folder) => Err(Refusal::Outside.into()),
         _ => Ok(0),
     }
 }
