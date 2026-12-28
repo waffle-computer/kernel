@@ -189,7 +189,7 @@ test("another tab that makes the databases before this page does is no clear", a
   expect([page.heard(), databases.connected]).toEqual([0, 1])
 })
 /** Where a clear can meet the page's first look, when the disk Worker has found the sign before it. */
-const EARLY: readonly { when: string; clear(databases: PlayedDatabases): Promise<void> }[] = [
+const EARLY: readonly { when: string; clear(databases: HeldDatabases): Promise<void> }[] = [
   { when: "before the browser answers the page", clear: async (databases) => databases.clears() },
   {
     when: "while the page asks, and the browser breaks that off",
