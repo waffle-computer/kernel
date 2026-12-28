@@ -269,6 +269,8 @@ row! {
         need: Word<u32> = NEED;
         /// Who has seen last where the bytes are and is copying them now, if nobody has taken any out since. See `pipes::show`.
         shown: Word<OrZero<Owner>> = SHOWN;
+        /// Who opens a deferred source when a reader first asks for input.
+        source: Word<OrZero<Slot>> = SOURCE;
         read_wait: WaitList = READ_WAIT;
         write_wait: WaitList = WRITE_WAIT;
     }

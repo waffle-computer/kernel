@@ -155,8 +155,8 @@ export const faults = [
     "reader-that-tries-never-hears-of-the-end",
     TRIES,
     KERNEL,
-    "      if (words[row + I.Writers] === 0) return 0\n      return nonblocking",
-    "      if (words[row + I.Writers] === 0 && !nonblocking) return 0\n      return nonblocking",
+    "      if (words[row + I.Writers] === 0) return 0\n",
+    "      if (words[row + I.Writers] === 0 && !nonblocking) return 0\n",
   ),
   fault(
     "small-write-that-tries-goes-in-where-it-fits",

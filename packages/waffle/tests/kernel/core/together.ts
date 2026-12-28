@@ -37,11 +37,13 @@ import { correctBlocks } from "../blocks.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import {
   DIRECT_PAGES,
+  Durable,
   Errno,
   F,
   FILE_BASE,
   FileKind,
   FOLLOW,
+  formatFiles,
   Futex,
   G,
   Head,
@@ -58,7 +60,6 @@ import {
   PROC_BASE,
   ProcState,
   QUEUE_BASE,
-  SharedStore,
   signaled,
   Task,
   THREAD_OVER,
@@ -329,6 +330,20 @@ function levelStat({ place, args }: Runner, name: Name): void {
     memory.setBigInt64(BLOCKS, 0n, true)
 }
 
+const REFUSE_EMPTY_READ = new Set<number>([Kind.EVENT, Kind.TIMER, Kind.EPOLL, Kind.PROCESS])
+/** TypeScript reports zero bytes on these descriptors. Linux leaves the count alone and returns EINVAL. */
+function countBeforeEmptyRead(
+  { task, place, worker: { kernel } }: Runner,
+  args: readonly number[],
+): number | undefined {
+  if (args[1] !== IOVS || args[2] !== 1 || args[3] !== OUT) return
+  const view = new DataView(place.memory!.buffer)
+  if (view.getUint32(IOVS + 4, true) !== 0) return
+  const file = kernel.file(task.slot, args[0]!)
+  if (file === NONE || !REFUSE_EMPTY_READ.has(kernel.fileWord(file, F.Kind))) return
+  return view.getUint32(OUT, true)
+}
+
 const SLASH = 0x2f
 /** The paths of each call: which argument says where the path is, and which one where it starts. `chdir` has none for that. */
 const PATHS_OF: Readonly<
@@ -424,6 +439,8 @@ export interface Neighbour {
 export class Side {
   readonly workers: readonly World[]
   readonly runners = new Map<number, Runner>()
+  /** A child can be collected after its runner is gone, even by a different parent. */
+  private readonly users = new Map<number, number>()
   /** Programs that wait, and what lets them go on. */
   readonly waiting = new Map<number, () => void>()
   readonly woken = new Set<number>()
@@ -443,7 +460,7 @@ export class Side {
   ) {
     const at = kernelLayout({ pages: CACHE_PAGES, processes: PROCESSES })
     const memory = tablesFor(at)
-    if (!move) SharedStore.format(memory, at, habits.isDurable)
+    if (!move) formatFiles(memory, at, habits.isDurable ? Durable.DISK : Durable.NO)
     this.neighbour = move?.(this, memory, at)
     this.workers = WORKERS.map((worker) => this.addWorker(memory, at, worker))
     const [first] = this.workers as [World, World]
@@ -551,6 +568,7 @@ export class Side {
       runner.handled.push(signal)
       return signal % 2 === 1 ? 1 | 2 : 1
     }
+    if (!kernel.core) this.users.set(task.pid, kernel.proc(task.home, P.Uid))
     this.runners.set(task.slot, runner)
     return runner
   }
@@ -585,6 +603,15 @@ export class Side {
       .map(({ task }) => task.slot)
       .toSorted((a, b) => a - b)
   }
+  /** TypeScript always writes zero for si_uid. Compare Rust with the user recorded when the child started. */
+  private correctWait(memory: WebAssembly.Memory, out: number): void {
+    const info = new DataView(memory.buffer, out)
+    const pid = info.getInt32(0, true)
+    if (pid === 0) return
+    const uid = this.users.get(pid)
+    if (uid === undefined) return void this.wrong.push(`wait reported unknown child ${pid}`)
+    info.setInt32(12, uid, true)
+  }
   /** Make a call, up to where it waits. */
   async call(slot: number, name: Name, args: readonly number[]): Promise<void> {
     const runner = this.runners.get(slot)!
@@ -611,13 +638,19 @@ export class Side {
       if (this.habits.namesAreAway && said === "0") levelStat(runner, name)
     }
     const isOver = kernel.core !== undefined || !COMES_BACK_AT_ONCE.has(name)
+    const count = !kernel.core && name === "read" ? countBeforeEmptyRead(runner, own) : undefined
     const call = runner.calls[name](...(given as number[]))
     const whole = isOver ? call : call.then((result) => runner.settle().then(() => result))
     whole.then(
       (result) => {
         const { files } = runner.worker
         const { memory } = runner.place
+        if (count !== undefined && result === 0) {
+          new DataView(memory!.buffer).setUint32(OUT, count, true)
+          return over(String(Errno.INVAL))
+        }
         if (!kernel.core) correctBlocks(files, memory!, IMPORTS[name][1], own, result)
+        if (!kernel.core && name === "wait" && result === 0) this.correctWait(memory!, own[3]!)
         over(String(result))
       },
       (error) => {

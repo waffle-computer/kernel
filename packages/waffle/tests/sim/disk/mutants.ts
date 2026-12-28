@@ -1,3 +1,4 @@
+import { Item } from "../../../store/disk/items.ts"
 import { N, SLOT_WORDS } from "../../../store/disk/node.ts"
 import { R } from "../../../store/disk/root.ts"
 import { DiskCheck, OrderCheck } from "./checks.ts"
@@ -59,7 +60,7 @@ export const lastCommitMutants: readonly SuiteMutant[] = [
   const hasSource = (): boolean => {
     let isThere = false
     index.tree.scan(0, 0, 0, (_file, kind) => {
-      isThere ||= kind === Item.TEXT
+      isThere ||= kind === ${Item.TEXT}
       return true
     })
     return isThere
@@ -73,7 +74,7 @@ export const lastCommitMutants: readonly SuiteMutant[] = [
     find: LAST_IS_WHOLE,
     replace: `    pagesOf(group).every(
       ([number, run]) =>
-        index.tree.find(number, Item.TEXT, 0) || contentsAt(file, run) !== undefined,
+        index.tree.find(number, ${Item.TEXT}, 0) || contentsAt(file, run) !== undefined,
     )
   const pagesOf = (group: Int32Array): [number, Run][] => {
     const last = new Index(Tree.inMemory())
@@ -337,8 +338,8 @@ export const mutants: readonly DiskDefect[] = [
     // The next flush could be one for changes of this mount.
     name: "doubt-told-before-the-first-flush",
     file: DISK,
-    find: "    this.isProven = this.flush()\n    if (!this.isProven || !isInDoubt)",
-    replace: "    this.isProven = isInDoubt || this.flush()\n    if (!this.isProven || !isInDoubt)",
+    find: "    this.isProven = this.flush()\n",
+    replace: "    this.isProven = isInDoubt || this.flush()\n",
     caughtBy: DiskCheck.REPLIES,
     foundIn: "commit-written-again-stays-unreadable",
   },

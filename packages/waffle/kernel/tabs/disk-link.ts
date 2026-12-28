@@ -1,4 +1,4 @@
-import type { DiskSetup } from "../page/disk-worker.ts"
+import type { DiskSetup } from "../page/disk-messages.ts"
 import { DiskNews, type FromDisk, type LineUp, type ToDisk } from "./news.ts"
 import { TookTooLong, within } from "../page/start-limit.ts"
 

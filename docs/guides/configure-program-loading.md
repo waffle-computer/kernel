@@ -59,7 +59,7 @@ A family installs all of its programs. A pick installs only the named programs a
 
 `preload` accepts package definitions to add and load, or names and absolute paths already installed in the collection. A bare name is the canonical path's final component. An uninstalled name rejects without fetching. Concurrent preload and execution share the existing registration's module promise. A failed attempt can be retried.
 
-The default launcher uses Waffle's preview1 worker. Set `programs.launcher` when your embedder supplies its own launcher. Preloading starts no process.
+Preloading starts no process. Waffle launches programs in its own worker and rejects a custom `programs.launcher` at startup.
 
 ## Bound URL downloads and cancel loading
 

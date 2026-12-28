@@ -136,6 +136,8 @@ const FIRST_COPY = 10
 const RAN_AND_RESTARTS = 1 | 2
 const chosen = coreNamed(process.env.LAB_CORE)
 const isRust = chosen !== Core.TYPESCRIPT
+const AFTER_THREADS =
+  "descriptor lookups keep taking the lock after the last sibling leaves until exec"
 const LOST_AT_END = "a Worker is lost while a program ends, and its parent hears how it ended"
 
 class Lost extends Error {}
@@ -745,6 +747,40 @@ const cases: Readonly<Record<string, Case>> = {
     kernel.condemn(OTHER)
     f.equal("then", kernel.proc(process.slot, P.State), ProcState.Ready)
     f.isTrue("the page hears of that", words[G.Demand] !== demand)
+    f.isWhole(h)
+  },
+  [AFTER_THREADS](f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const program = new Program(h)
+    const fd = h.open("/open/a")
+    program.from = h.open("/open")
+    const look = (when: string, locks: boolean): void => {
+      const check = (name: string, call: () => number | undefined): void => {
+        let locked = false
+        h.world.meanwhile = () => {
+          locked = true
+        }
+        f.equal(`${when}, ${name}`, call(), 0)
+        h.world.meanwhile = undefined
+        f.equal(`${when}, ${name} takes the lock`, locked, locks)
+      }
+      check("fstat", () => program.fstat(fd))
+      check("fdstat", () => program.fdstat(fd))
+      check("relative stat", () => program.stat("a"))
+    }
+    look("before the first sibling", false)
+    const sibling = thread(h, h.task, true)
+    look("with a sibling", true)
+    kernel.end(sibling, THREAD_OVER)
+    look("after its exit", true)
+    const child = childOf(h, h.task)
+    program.by = child
+    look("after fork", true)
+    kernel.prepareExec(child.slot)
+    look("after exec", false)
+    program.by = h.task
+    look("in the parent", true)
     f.isWhole(h)
   },
   async [LOST_AT_END](f) {
@@ -1849,6 +1885,7 @@ const NEEDS_STEPS: ReadonlySet<string> = new Set([
   "another thread puts a file in the place of the one that open empties in several steps",
   "a file gets other contents from the page while it is cut in several steps",
   "somebody changes a file for as long as stat looks without the lock",
+  AFTER_THREADS,
   LOST_AT_END,
 ])
 const NEEDS_RUST: ReadonlySet<string> = new Set([
@@ -1870,6 +1907,7 @@ const NEEDS_RUST: ReadonlySet<string> = new Set([
   "another thread puts a file in the place of the one that open empties in several steps",
   "a call that threw leaves a file, and the next one cuts a long one",
   "a file gets other contents from the page while it is cut in several steps",
+  AFTER_THREADS,
   LOST_AT_END,
   "a signal has told a program to end, and then nothing stops it",
   ...Object.keys(LAST_CLOSE_CASES),

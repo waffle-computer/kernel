@@ -166,6 +166,9 @@ test("what is in a directory behind a link goes only if a program may remove it"
   beside.root.put("/work/real/rooted/file", bytesOf("the system's"), 0o644)
   expect(beside.user.symlink("/work/real", "/work/link")).toBe(0)
   expect(await errnoOf(filesystem.remove("/work/link/rooted"))).toBe(Errno.EACCES)
+  const folder = await filesystem.root("/work/link")
+  expect(await errnoOf(folder.unlink("rooted", { recursive: true }))).toBe(Errno.EACCES)
+  await folder.close()
   expect(await filesystem.readText("/work/real/rooted/file")).toBe("the system's")
 })
 test("where a path says it word for word, the page changes the system", async () => {

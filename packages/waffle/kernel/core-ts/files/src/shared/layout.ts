@@ -69,6 +69,8 @@ export enum Head {
    * that led somewhere still leads there for the same user. New names leave it alone. In a cache line of its own.
    */
   MOVED = 48,
+  /** The time of the latest change that the volume has on the disk, two words: as it was opened, and then after each commit. See `LATEST`. */
+  LATEST_SAVED = 60,
   /** Of which kinds of change somebody wants to hear, as bits of `Change`, or 0. Whoever looks up a path has this line in its cache. */
   WATCHED = 62,
   /**
