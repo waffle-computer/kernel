@@ -98,13 +98,14 @@ import { NearDisk } from "../late/near-disk.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, runCases } from "./findings.ts"
 import { PAGE_PIPE_CASES } from "./page-pipes.ts"
-import { PAGE_SOCKET_CASES, PAGE_SOCKET_STOPS } from "./page-sockets.ts"
+import { LOCAL, PAGE_SOCKET_CASES, PAGE_SOCKET_STOPS, SERVICE } from "./page-sockets.ts"
 import { coreOf, fail, pageBeside, pageProcess } from "./page-world.ts"
 import { asText } from "./proc-scene.ts"
 import { mkdir, rename as renames, unlink, wait, write as writes } from "./programs.ts"
 import { childOf } from "./relatives.ts"
 import { chooseCore, memories } from "./version.ts"
 import { isOpen, terminalWord } from "./page-terminals.ts"
+import { socketsOf } from "./sockets.ts"
 import { terminalsOf } from "./with-terminals.ts"
 
 /** More calls of a program that the page can make. */
@@ -137,7 +138,7 @@ class Page {
   ) {
     this.core = coreOf(world)
     this.files = new PageFilesInRust(this.core, slot)
-    this.sockets = new SocketsInRust(this.core, slot)
+    this.sockets = new SocketsInRust(this.core, slot, socketsOf(world.kernel))
     this.terminals = new TerminalsInRust(this.core)
     this.locks = new LocksInRust(this.core)
   }
@@ -244,11 +245,15 @@ class Page {
     this.terminals.drain(this.slot, FIRST, pieces, () => {})
     return pieces.map((piece) => new TextDecoder().decode(piece))
   }
-  flock(mode: LockMode, mayWait = false): number | undefined {
+  /** The file with the locks. */
+  closeLocked(): number | undefined {
+    return this.make(({ wasi_snapshot_preview1: wasi }) => wasi.fd_close(0))
+  }
+  flock(mode: LockMode, mayWait = false): number {
     const request = { kind: LockKind.FLOCK, mode, start: 0, end: NO_END }
     return this.locks.change(this.slot, 0, request, mayWait)
   }
-  lock(mode: LockMode, [start, end]: Range, mayWait = false): number | undefined {
+  lock(mode: LockMode, [start, end]: Range, mayWait = false): number {
     const request = { kind: LockKind.PROCESS, mode, start, end }
     return this.locks.change(this.slot, 0, request, mayWait)
   }
@@ -436,6 +441,14 @@ function withTerminal(page: Page): void {
 }
 const stops: Readonly<Record<string, Stop>> = {
   ...Object.fromEntries(ofSockets),
+  "name a socket after a file": {
+    prepare: before((page) => page.sockets.open(LOCAL, true)),
+    call: (h) => {
+      const beside = { acts: ActsAs.Itself, from: h.world.rowOf("/open") }
+      const { core } = new Page(h.world, slot)
+      works(core.make(slot, (_, rust) => rust.bindToFile(slot, 0, SERVICE).answer, beside))
+    },
+  },
   stat: {
     prepare: makeSlot,
     call: onPage((page) => page.files.stat("/homel/file", true, newStat())),
@@ -648,7 +661,7 @@ const stops: Readonly<Record<string, Stop>> = {
       })(h)
       new Rival(h).waitsForAll()
     },
-    call: onPage((page) => page.locks.close(slot, 0)),
+    call: onPage((page) => page.closeLocked()),
     wakes: true,
     several: true,
   },
@@ -1726,7 +1739,7 @@ const cases: Readonly<Record<string, Case>> = {
     }
     f.isWhole(h)
   },
-  "the page's locks wait until the tables are free, and are for TypeScript under its own lock"(f) {
+  "the page's locks wait until the tables are free, and are refused under its own lock"(f) {
     const h = new Hand(false)
     const page = pageOf(h.world, pageProcess(h.world))
     const { ino } = h.look(LOCKED)
@@ -1739,7 +1752,6 @@ const cases: Readonly<Record<string, Case>> = {
       flock: () => page.flock(LockMode.READ, true),
       "lock bytes": () => page.lock(LockMode.WRITE, [20, 29]),
       "drop the ranges": () => page.locks.unlockRanges(page.slot, ino),
-      close: () => page.locks.close(page.slot, 0),
     }
     const { mutex } = h.other.kernel
     const before = copyOf(tablesOf(h.world))
@@ -1751,21 +1763,12 @@ const cases: Readonly<Record<string, Case>> = {
     }
     for (const [name, call] of Object.entries(calls)) {
       mutex.take()
-      let error: unknown
-      try {
-        call()
-      } catch (thrown) {
-        error = thrown
-      }
-      f.equal(
-        `${name}: what it throws`,
-        (error as Error | undefined)?.constructor.name,
-        "LockTaken",
-      )
+      f.equal(`${name}: what it throws`, thrownBy(call), "LockTaken")
       mutex.drop()
       same(`${name}: changes while the lock was taken`)
       const { kernel } = page.world
-      f.equal(`${name}: under the page's lock`, kernel.update(call), undefined)
+      const own = kernel.update(() => thrownBy(call))
+      f.equal(`${name}: under the page's lock`, own, "Error")
       same(`${name}: changes under the page's lock`)
     }
     f.isWhole(h)

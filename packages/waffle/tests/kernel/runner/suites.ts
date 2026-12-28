@@ -23,6 +23,7 @@ import memoryFiles from "../suites/memory-files.ts"
 import noMemory from "../../page/processes/no-memory.ts"
 import pageCalls from "../suites/page-calls.ts"
 import pageLife from "../suites/page-life.ts"
+import onLinux from "../suites/on-linux.ts"
 import packaged from "../suites/package.ts"
 import pagePlaces from "../../page/page-life/places.ts"
 import pageStore from "../../page/store/suite.ts"
@@ -39,6 +40,7 @@ import terminals from "../suites/terminals.ts"
 import threads from "../suites/threads.ts"
 import underPath from "../suites/under-path.ts"
 import viteApp from "../suites/vite-app.ts"
+import written from "../suites/written.ts"
 import type { Suite } from "./suite.ts"
 
 export const SUITES: Readonly<Record<string, Suite>> = {
@@ -73,6 +75,8 @@ export const SUITES: Readonly<Record<string, Suite>> = {
   "core-scripts": coreScripts,
   sleepers,
   compare,
+  written,
+  "on-linux": onLinux,
   "host-calls": hostCalls,
   costs,
   "page-calls": pageCalls,

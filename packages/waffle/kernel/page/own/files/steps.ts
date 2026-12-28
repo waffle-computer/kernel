@@ -16,6 +16,7 @@ import {
   OUTSIDE,
   type Refused,
   ROOT_INO,
+  type SaidBeside,
   StoreErrno,
   type StoreStat,
   Time,
@@ -26,6 +27,7 @@ import type { PageFiles } from "../../page-files.ts"
 import { canceled } from "../last-calls.ts"
 import { fromStore } from "./paths.ts"
 import { isSameFile, Rights, ROOT } from "./rights.ts"
+import { hasVolumes } from "./volumes.ts"
 
 const FAILURES: ReadonlyMap<number, readonly [ErrnoCode, string]> = new Map([
   [StoreErrno.ACCES, [Errno.EACCES, "Permission denied"]],
@@ -98,7 +100,7 @@ export const isSame = (one: StoreStat, other: StoreStat): boolean =>
   one.times[Time.CONTENTS + 1] === other.times[Time.CONTENTS + 1]
 
 /** Somebody who changes the way to a file all the time cannot keep the page busy forever. */
-const TRIES = 5
+const TRIES = 100
 
 /** The same as one call in Rust, which looks for whom it acts. `undefined` when it can't be made, see `PageCore.sure`. */
 export type InRust = (files: PageFilesInRust, acts: ActsAs) => number | undefined
@@ -195,27 +197,25 @@ export class Steps {
     return this.attempt(() => this.hold(look, change))
   }
   /**
-   * The same when Rust can make the change. The page looks first, and Rust looks once more in the call that makes it, which answers
-   * `EAGAIN` when the page has to look anew. When that goes on for too long, the page does all of it in one hold.
+   * The same in the core that the system has. Each call of Rust is a hold of its own. So the one that makes the change looks once
+   * more, and answers `EAGAIN` when it finds something else than the page has seen. Then the page looks anew.
    */
   async lookAndChange(
     look: () => number,
     change: () => number,
-    inRust?: (files: PageFilesInRust) => number | undefined,
+    inRust: (files: PageFilesInRust) => number | undefined,
   ): Promise<number> {
-    const { inRust: rust } = this.files
-    let isInRust = inRust !== undefined && rust !== undefined
-    for (let tries = 0; isInRust && tries < TRIES; tries++) {
-      const errno = await this.inOneHold(look, () => 0)
-      if (errno < 0) return errno
-      const result = await this.files.patient(() => {
-        const answer = inRust!(rust!)
-        isInRust = answer !== undefined
-        return answer ?? 0
-      })
-      if (isInRust && result !== -StoreErrno.AGAIN) return result
+    const { files } = this
+    const { inRust: rust } = files
+    if (!rust) return this.inOneHold(look, change)
+    const step = (): number => {
+      const user = look()
+      return user < 0 ? user : rust.sure(inRust(rust))
     }
-    return this.inOneHold(look, change)
+    let result = await files.patient(step)
+    for (let tries = 1; result === -StoreErrno.AGAIN && tries < TRIES; tries++)
+      result = await files.patient(step)
+    return result
   }
   private hold(look: () => number, change: () => number): number {
     const { files } = this
@@ -248,6 +248,24 @@ export class Steps {
   changeNames(names: readonly string[], change: () => number, inRust?: InRust): Promise<number> {
     return this.changeAs(ActsAs.Name, () => this.rights.at(names), change, inRust)
   }
+  /** Changes a name while it is the one of this directory. `AGAIN` when it is another one's by now, and `NOENT` only when it is nobody's. */
+  changeNameOf(
+    name: string,
+    directory: FileFacts,
+    change: () => number,
+    inRust: (files: PageFilesInRust, beside: SaidBeside) => number | undefined,
+  ): Promise<number> {
+    const now = newStat()
+    const look = (): number => {
+      const user = this.rights.at([name])
+      const errno = user < 0 ? user : this.files.stat(ROOT_INO, name, false, now)
+      if (errno < 0) return errno
+      return isSameFile(now, directory) ? user : -StoreErrno.AGAIN
+    }
+    return this.changeAs(ActsAs.Name, look, change, (rust, acts) =>
+      inRust(rust, { acts, expected: directory }),
+    )
+  }
   /** Changes the file that has this name. */
   changeFile(name: string, change: () => number, inRust?: InRust): Promise<number> {
     return this.changeAs(ActsAs.File, () => this.rights.toChange(name), change, inRust)
@@ -255,6 +273,20 @@ export class Steps {
   /** Changes an open file while it still is as somebody saw it. */
   changeOpen(unchanged: Unchanged, change: () => number, inRust?: InRust): Promise<number> {
     return this.changeAs(ActsAs.Itself, () => this.isStill(unchanged), change, inRust)
+  }
+  /**
+   * 0, or `BUSY` when a volume is mounted in this open directory. Whoever empties directories asks it of each one that it has opened,
+   * before anything in there goes. What the name was before says nothing: it can lead to another directory or into a new volume by now.
+   */
+  mayEmpty(handle: number): Promise<number> {
+    const { files } = this
+    const look = (): number => (hasVolumes(files, files.inoOf(handle)) ? -StoreErrno.BUSY : ROOT)
+    return this.changeAs(
+      ActsAs.Itself,
+      look,
+      () => 0,
+      (rust) => rust.mayEmpty(handle),
+    )
   }
   /** Takes a name away when it is still the one of this file, and with `unchanged` only if that still has these contents. */
   takeAway(name: string, file: FileFacts, unchanged?: Unchanged): Promise<number> {
@@ -295,15 +327,8 @@ export class Steps {
   }
 
   async statOpen(handle: number, name: string): Promise<StoreStat> {
-    const { files } = this
-    let stat = newStat()
-    await this.step(name, () => {
-      const seen = files.inRust?.statOpen(handle)
-      if (seen === undefined) return files.fstat(handle, stat)
-      if (typeof seen === "number") return seen
-      stat = seen
-      return 0
-    })
+    const stat = newStat()
+    await this.step(name, () => this.files.fstat(handle, stat))
     return stat
   }
   /** Nothing when there is no such file. */

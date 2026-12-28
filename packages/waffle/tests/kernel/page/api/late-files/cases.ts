@@ -4,10 +4,10 @@ import type { PendingFile, PendingOptions } from "../../../../../kernel/page/typ
 import type { RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
 import type { Runtime } from "../../../../../runtime.ts"
 import { Errno, VfsErrnoError } from "../../../../../vfs/errno.ts"
-import { PAGE_OWNER } from "../../../core.ts"
 import { DASH, ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
 import { inOwn, saved, settled } from "../files/cases.ts"
 import { count } from "../files/leftovers.ts"
+import { pageHandles } from "./page-handles.ts"
 
 const LOOK_MS = 5
 const LOOKS = 100
@@ -67,7 +67,7 @@ function counted(): { runtime: Runtime; open(most: number): Promise<number> } {
   let count = (): number => 0
   const runtime = createRuntime({}, async (...given) => {
     const machine = await Place.start(...given)
-    count = () => machine.files.orphansOf(PAGE_OWNER).length
+    count = () => pageHandles(machine.files)
     return machine
   })
   const open = async (most: number): Promise<number> => {

@@ -20,7 +20,6 @@ use ground::lock::Quiet;
 use ground::packed::Packed;
 use ground::tables::area::{Area, Asked, Side};
 use ground::tables::processes::Uid;
-use ground::tables::store::Inode;
 
 /// The same question, asked by whoever the page acts for. A program always acts for itself.
 #[inline(always)]
@@ -118,19 +117,19 @@ fn found_at(area: &Area, parent: InodeId, last: Last) -> Result<Option<InodeId>,
         Last::Name(name) => child_with(area, parent, name),
     }
 }
-/// Whether the name is still the one of the file that the page means, and that has the contents that the page has seen.
+/// Whether the name is still the one of the file that the page means, and that has the contents that the page has seen. Otherwise
+/// the page has to look again. Only when nothing has the name, there is none.
 #[inline(always)]
 pub fn expect(asked: &Asked, found: Option<InodeId>) -> Result<(), Refusal> {
     let file = asked.file().get();
     if file == 0 {
         return Ok(());
     }
-    let volume = asked.volume().get();
-    let its = |row: &&Inode| row.volume().is(volume) && row.file().get() & !store::ON_DISK == file;
-    let row = found.map(InodeId::row).filter(its).ok_or(Errno::ENOENT)?;
+    let row = found.ok_or(Errno::ENOENT)?.row();
+    let is_it = row.volume().is(asked.volume().get()) && row.file().get() & !store::ON_DISK == file;
     let (since, changed) = (asked.since().get(), asked.changed().get());
     let has_same_bytes = row.contents().is(since) && row.size().get() == asked.size().get();
-    if since != 0 && !has_same_bytes || changed != 0 && !row.changed().is(changed) {
+    if !is_it || since != 0 && !has_same_bytes || changed != 0 && !row.changed().is(changed) {
         return Err(Errno::EAGAIN.into());
     }
     Ok(())

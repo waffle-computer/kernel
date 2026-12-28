@@ -20,12 +20,10 @@ import {
   Head,
   Kernel,
   LoadField,
-  Locks,
   NO_PROGRAM,
-  P,
   PAGE,
   PAGE_OWNER,
-  PROC_BASE,
+  ROOT_UID,
   StoreErrno as Errno,
   type StoreStat as Stat,
 } from "../../kernel/core.ts"
@@ -41,6 +39,7 @@ import {
 import { FileRows } from "../disk/file-rows.ts"
 import { HANDLES, joinedLayout } from "../disk/sizes.ts"
 import { CallWatch, type Check } from "./call-watch.ts"
+import { leave, onlyWaits } from "./core.ts"
 import { completed } from "./same-file.ts"
 
 /** The compiled core, and the number of the planted fault that counts in it, or 0. */
@@ -51,6 +50,7 @@ export interface BuiltCore {
 
 /** Only the page makes calls here, and it has an area of its own. */
 const NO_WORKERS = { workers: 0 } as const
+const NO_MASK = 0
 /** The page acts as root everywhere. */
 const AS_ITSELF: Beside = { acts: ActsAs.Itself }
 /** A call that asks the disk Worker more often than this will never have all that it needs. */
@@ -61,11 +61,6 @@ const TICKET_BITS = 32
 const PARTS_OF_A_STEP = 16
 /** As the page gives them to the files that it makes. */
 const LateMode = { PROGRAM: 0o755, FILE: 0o644 } as const
-
-/** In the system TypeScript would make the call then. `CallWatch` notes the error, so that a suite that passes has looked at Rust. */
-function leave(name: string): never {
-  throw new Error(`the core in Rust left ${name} to TypeScript`)
-}
 
 /** What the module offers to whoever is around it, and to no program. */
 interface Saves {
@@ -81,14 +76,12 @@ type MakeAll = (caller: number, from: number, bytes: number) => bigint
 class SteppedCore extends RustCore {
   declare readonly kernel: WebAssembly.Exports
   endsAfterStep = false
-  constructor(
-    modules: CoreModules,
-    kernel: Kernel,
-    planted: number,
-    /** The page's own process, which makes all calls here. */
-    private readonly slot: number,
-  ) {
+  /** Programs and the page's own calls share one process with the page's exact file modes. */
+  readonly slot: number
+  constructor(modules: CoreModules, kernel: Kernel, planted: number) {
     super(modules, kernel, { at: { ...addressesOf(modules, kernel.at, kernel.worker), planted } })
+    this.slot = super.createHost(ROOT_UID, ROOT_UID, NO_MASK)
+    if (this.slot < 0) throw new Error(`the page cannot start its process: ${this.slot}`)
     const cut = this.kernel.truncate as unknown as Truncate
     const truncate: Truncate = (caller, fd, size, how) => {
       if (this.endsAfterStep && (how & Step.LATER) !== 0) throw new Ended()
@@ -168,13 +161,13 @@ class CallsInRust implements Calls {
   ) {
     const { memory, at } = tables
     const kernel = new Kernel(memory, at, PAGE_OWNER)
-    kernel.locks = new Locks(kernel)
+    // Guard only the page. The disk Worker in `answered` takes the lock in TypeScript on its own Kernel.
+    onlyWaits(kernel)
     // Nobody can have the lock while a call is made, or it would never be free.
     kernel.mutex.mayPark = false
     this.kernel = kernel
-    this.slot = kernel.createHost(PAGE_OWNER)
-    this.core = new SteppedCore(modules, kernel, planted, this.slot)
-    kernel.words[PROC_BASE + this.slot * P.WORDS + P.Umask] = 0
+    this.core = new SteppedCore(modules, kernel, planted)
+    this.slot = this.core.slot
     const fail = (error: unknown): never => {
       throw error
     }
@@ -352,7 +345,10 @@ class CallsInRust implements Calls {
   names(handle: number): string[] | number {
     return this.made<string[] | number>("readdir", () => {
       const names: string[] = []
-      const result = this.files.readdir(handle, (name) => void names.push(name))
+      const result = this.files.readdir(handle, 0, (name) => {
+        names.push(name)
+        return true
+      })
       return result === 0 ? names : result
     })
   }

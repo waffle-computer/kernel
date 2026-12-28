@@ -8,7 +8,8 @@ import {
 } from "../../browser/net/http1.ts"
 import type { ConnectionSink } from "../../preview/connection.ts"
 import type { RuntimeNetworkListenerRoute } from "../page/types/network.ts"
-import type { Outside, Server } from "../sockets/outside.ts"
+import type { Outside } from "../sockets/outside.ts"
+import type { Server } from "../sockets/tables.ts"
 import { Closing, Line } from "./line.ts"
 
 /**
