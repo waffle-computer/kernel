@@ -111,7 +111,10 @@ function writeAll(programs: Programs, disk: SharedDisk): void {
   save()
   disk.checkpointAt = 1
   for (let i = 0; i < 6; i++) {
-    put(programs, `/work/last${i}`)
+    const path = `/work/last${i}`
+    // `put` can't wait for the disk, which has the one of an earlier start.
+    programs.unlink(path)
+    put(programs, path)
     save()
     while (disk.step());
   }
