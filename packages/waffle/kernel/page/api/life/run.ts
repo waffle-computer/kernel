@@ -56,7 +56,14 @@ export function live(
   // Files in memory are of no use to anybody else.
   const { volume, park } = plan
   const parking = view && volume !== undefined ? new Parking(view, park, volume) : undefined
-  const waited = waitedFor(ending.signal, plan.signal, parking?.gaveUp)
+  let waited: ReturnType<typeof waitedFor>
+  try {
+    waited = waitedFor(ending.signal, plan.signal, parking?.gaveUp)
+  } catch (error) {
+    parking?.stop()
+    memory.endUnused()
+    throw error
+  }
   const lastCalls = new LastCalls(plan.shutdownTimeoutMs, ending.signal, waited.signal)
   const life: Life = {
     name: `page-${crypto.randomUUID()}`,
@@ -163,13 +170,17 @@ function waitedFor(
   const all = signals.filter((signal) => signal !== undefined)
   const waited = new AbortController()
   const stop = (): void => waited.abort(all.find(({ aborted }) => aborted)?.reason)
-  for (const signal of all) signal.addEventListener("abort", stop)
-  if (all.some(({ aborted }) => aborted)) stop()
-  return {
-    signal: waited.signal,
-    leave: () => {
-      for (const signal of all) signal.removeEventListener("abort", stop)
-    },
+  const leave = (): void => {
+    for (const signal of all) signal.removeEventListener("abort", stop)
+  }
+  try {
+    for (const signal of all) signal.addEventListener("abort", stop)
+    const ended = all.find(({ aborted }) => aborted)
+    if (ended) waited.abort(ended.reason)
+    return { signal: waited.signal, leave }
+  } catch (error) {
+    leave()
+    throw error
   }
 }
 

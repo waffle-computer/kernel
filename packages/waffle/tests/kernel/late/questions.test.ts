@@ -26,26 +26,26 @@ function scene({ isReady = () => true }: Scene = {}) {
   const world = makeWorld()
   const questions = new Questions(world.store)
   const words: Partial<Record<P, number>> = { [P.State]: ProcState.Running, [P.Pid]: PID }
-  let woken = 0
+  const before = world.kernel.proc(SLOT, P.Wake)
   const kernel = {
     proc: (_slot: number, field: P) => words[field] ?? 0,
-    wakeProcess: () => void woken++,
+    wakeProcess: (slot: number) => world.kernel.wakeProcess(slot),
   } as unknown as Kernel
   // The process asks in the same way on both cores, and the page answers with its own.
-  const inRust = (): Pick<Questions, "stateOf" | "answer"> => {
+  const inRust = (): QuestionsInRust => {
     const page = new OwnPage(world).core
     const ask: PageCore["ask"] = (call) => (isReady() ? page.ask(call) : undefined)
-    return new QuestionsInRust({ ask }).beside(questions)
+    return new QuestionsInRust({ ask })
   }
-  const answers = core === Core.TYPESCRIPT ? questions : inRust()
-  const waiting = new Waiting(kernel, answers)
+  const answers = core === Core.TYPESCRIPT ? undefined : inRust()
+  const waiting = new Waiting(kernel, questions, answers)
   const waiters = new Map<number, Waiter>()
   questions.tell = (question: Question) => void waiters.set(question.what, waiting.of(question))
   return {
     questions,
     waiting,
     words,
-    woken: () => woken,
+    woken: () => world.kernel.proc(SLOT, P.Wake) - before,
     ask: (what: number) => questions.ask(SLOT, 1, what, NO_NAME, {}),
     waits: (what: number) => waiting.has(waiters.get(what)!),
     answer: (what: number, errno: number) => waiting.answer(waiters.get(what)!, errno),

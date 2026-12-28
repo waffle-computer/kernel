@@ -279,6 +279,16 @@ const REPAIRED: Readonly<Record<string, (attempt: Attempt, answers: Answers) => 
     name === "path_rename" &&
     errnoOf(want) === FileErrno.NAMETOOLONG &&
     (errnoOf(got) === FileErrno.XDEV || errnoOf(got) === FileErrno.NOENT),
+  // With O_CREAT, Linux refuses the trailing slash before checking the final name.
+  "creating a file with a trailing slash under /proc/self/fd": (
+    { name, args, paths = [] },
+    { got, want },
+  ) =>
+    name === "path_open_mode" &&
+    (Number(args[4]) & Open.CREAT) !== 0 &&
+    /^\/proc\/self\/fd\/+[^/]{256,}\/+$/.test(paths[0]!) &&
+    errnoOf(got) === Errno.ISDIR &&
+    errnoOf(want) === FileErrno.NAMETOOLONG,
   "a link that nobody follows is no directory": ({ name }, { got, want }) =>
     name === "path_open_mode" && errnoOf(got) === Errno.NOTDIR && errnoOf(want) === Errno.LOOP,
   // The name of a descriptor that is open on a link leads to that one.
