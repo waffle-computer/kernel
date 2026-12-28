@@ -224,14 +224,13 @@ pub fn wait_for_room(
     }
     stop
 }
-/// The pipe that takes what goes out of a connection, if there is one and nothing else to say.
+/// The pipe that takes what goes out of a connection, if there is one and nothing else to say. Nobody has to ask for the kind or an
+/// error here, because only a stream gets such a pipe, and whatever brings it an error ends both directions too.
 #[inline(always)]
 pub fn way_out(socket: &Socket) -> Option<PipeId> {
-    let is_well = socket.kind().is(SocketType::Stream)
-        && !socket.state().is(SocketState::Connecting)
-        && socket.error().get().is_none()
-        && !socket.shut().get().has(Shut::WRITE);
-    socket.outgoing().get().filter(|_| is_well)
+    let may_send =
+        !socket.state().is(SocketState::Connecting) && !socket.shut().get().has(Shut::WRITE);
+    socket.outgoing().get().filter(|_| may_send)
 }
 /// Why no more goes out. A call that has sent a part ends with that, so nobody is told the number of a later step. But `EPIPE` would
 /// bring its signal all the same, and Linux sends one beside a part only for a pipe.
