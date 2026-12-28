@@ -616,8 +616,9 @@ export class PageCore {
     )
     if (room === undefined || room < 0) return room
     this.instance!.core.held.add(from.subarray(0, room))
+    // The page writes the rest in a new call. Reserving its position here would leave a gap.
     return this.move(slot, beside, (calls, caller) =>
-      calls.write_pages(caller, fd, place, from.length, Step.WHOLE),
+      calls.write_pages(caller, fd, place, room, Step.WHOLE),
     )
   }
   /** Makes one of the calls about bytes, as `make`. */
