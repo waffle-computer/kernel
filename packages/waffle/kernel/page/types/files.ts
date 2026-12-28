@@ -299,6 +299,11 @@ export interface RuntimeFilesystem {
   /** Change POSIX mode bits on `path`, following symlinks across the full page namespace. */
   chmod(path: string, mode: number): Promise<void>
   move(from: string, to: string): Promise<void>
+  /**
+   * Remove a file, a link, or a directory with everything in it. Resolves to `false` when nothing is there. A directory stays when a
+   * volume is mounted in it (`EBUSY`). When another directory gets its name meanwhile, that one stays: `ESTALE`, or `EXDEV` if it is on
+   * another volume.
+   */
   remove(path: string, condition?: RemoveCondition): Promise<boolean>
   /** Every mount's commit or volatile barrier. */
   sync(): Promise<readonly SyncResult[]>
