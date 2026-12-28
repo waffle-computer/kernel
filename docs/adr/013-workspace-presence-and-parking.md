@@ -147,6 +147,17 @@ browser refuses one. These rules replace those below about the liveness lock, th
   the others wait until somebody looks at the page or closes it. Chromium can do that after a clear if it has
   also stopped the page, or if the page has no working IndexedDB. A start that waits for less than that half
   second, as with the default `onBusy: "error"`, doesn't look, and still fails with `WORKSPACE_BUSY`.
+- Chromium can also stop a page that it keeps for its back/forward cache in the middle of one long write. Then the
+  disk Worker keeps the workspace lock. Chromium ends such a page once somebody asks for a lock that it has, but
+  not for those who asked before. So a page that couldn't give the workspace back in time takes `stopped:` and the
+  workspace's name, in shared mode, at the `freeze` event. Whoever waits for the workspace asks for that lock every
+  3 seconds, with `ifAvailable` and in exclusive mode. Asking for the workspace's own locks instead could end a page
+  during its last save, because Chromium counts a page as kept a moment before that page hears that it is left.
+- When Chromium ends a page for such a question, it gives the lock in question to nobody who waited before, until
+  somebody leaves the line. The page's other locks go to the next in line as usual. So nobody waits for `stopped:`,
+  and a disk Worker asks for `owner:` before it gets in line for the workspace, with no other request right before.
+- A page that joins and a disk Worker that starts still ask for `owner:`. If the leader is just being left for
+  another site, that ends it during its last save, and nobody is told what is lost.
 - A page no longer listens for 1 second before the first start, nor waits for a page from before a
   clear. Each volume made after a clear has a new file name, which an old page doesn't know, and a
   leader ends its disk Worker as soon as it notices the clear. The leader and that Worker keep a small
