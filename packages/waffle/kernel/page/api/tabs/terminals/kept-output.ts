@@ -22,6 +22,10 @@ export class KeptOutput {
     this.put(last, this.end - last.length)
     this.first = Math.max(this.first, this.end - this.ring.length)
   }
+  release(): void {
+    this.first = this.end
+    this.ring = new Uint8Array()
+  }
   /** Keeps at least so much from now on. */
   grow(size: number): void {
     if (size <= this.ring.length) return
@@ -39,15 +43,15 @@ export class KeptOutput {
     return from >= this.first
   }
   /** A copy of everything from this byte on. */
-  since(from: number): Uint8Array {
-    const bytes = new Uint8Array(this.end - from)
+  since(from: number, until = this.end): Uint8Array {
+    const bytes = new Uint8Array(until - from)
     const at = from % this.ring.length
     const head = this.ring.subarray(at, at + bytes.length)
     bytes.set(head)
     bytes.set(this.ring.subarray(0, bytes.length - head.length), head.length)
     return bytes
   }
-  /** The first byte that an empty screen can begin with. After a cut that is never in the middle of a character or a sequence. */
+  /** Best effort for a blank screen. Without a line feed or escape, even the last character may belong to a sequence. */
   start(): number {
     if (this.first === 0) return 0
     const kept = this.since(this.first)
@@ -58,9 +62,10 @@ export class KeptOutput {
     return this.first + (escape < 0 ? lastCharacter(kept) : escape)
   }
 }
-/** Where it starts in UTF-8. What comes next may still belong to it. */
+/** An empty suffix or one containing only continuation bytes has no character to start with. */
 function lastCharacter(bytes: Uint8Array): number {
-  let at = bytes.length - 1
-  while (at > 0 && (bytes[at]! & FOLLOWS_MASK) === FOLLOWS) at--
-  return at
+  for (let at = bytes.length - 1; at >= 0; at--) {
+    if ((bytes[at]! & FOLLOWS_MASK) !== FOLLOWS) return at
+  }
+  return bytes.length
 }

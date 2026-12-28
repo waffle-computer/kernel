@@ -67,11 +67,12 @@ const LEFT_OUT: readonly Mutant[] = [
     replace: `${NOT_HERE},\n`,
   },
 ]
+const REVISION_PREFIX = "export const REVISION = "
 const NEWER: Mutant = {
   name: "newer-messages",
   file: pageFile("api/tabs/messages.ts"),
-  find: "export const REVISION = 5\n",
-  replace: "export const REVISION = 6\n",
+  find: REVISION_PREFIX,
+  replace: `${REVISION_PREFIX}1 + `,
 }
 
 const PAGE = join(import.meta.dir, "page-program.ts")
