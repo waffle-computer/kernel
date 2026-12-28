@@ -432,9 +432,9 @@ function swappedAfterOneStep(
   return answer
 }
 /** A new file with so many holes that one step doesn't get to its start. Its descriptor. */
-function longFile(f: Findings, h: Hand, path: string): number {
+function longFile(f: Findings, h: Hand, path: string, looks = STEP_LOOKS): number {
   const fd = h.open(path, { flags: Open.CREAT, write: true })
-  for (let at = 0; at <= STEP_LOOKS + PAGE_WORDS; at += PAGE_WORDS) {
+  for (let at = 0; at <= looks + PAGE_WORDS; at += PAGE_WORDS) {
     h.world.by.seek(h.task, fd, at * PAGE, Whence.SET)
     f.equal("write", fill(h, fd, 1), 0)
   }
@@ -1398,6 +1398,32 @@ const cases: Readonly<Record<string, Case>> = {
       f.isWhole(h)
     }
   },
+  "a truncate holds a deleted file once across three steps and frees its pages"(f) {
+    const h = new Hand(false)
+    const { kernel, five, at, store } = h.world
+    const { core } = kernel
+    if (!(core instanceof TimedCore)) throw new Error("no clock for the cut")
+    const path = "/open/long"
+    const free = store[Head.PAGES_LEFT]
+    five.close(longFile(f, h, path, 2 * STEP_LOOKS))
+    const inode = fileRow(h, path)
+    const row = at.inode + inode * InodeField.WORDS
+    const holds: number[] = []
+    core.afterFirstStep(() => {
+      h.unlink(path)
+      holds.push(store[row + InodeField.OPENS]!)
+      core.beforeTime = () => {
+        core.beforeTime = undefined
+        holds.push(store[row + InodeField.OPENS]!)
+        f.equal("still held before the third step", kernel.proc(h.task.slot, P.Cuts), inode)
+      }
+    })
+    f.equal("truncate", truncate(h, path, 1), 0)
+    f.equal("holds after each of the first two steps", holds.join(), "1,1")
+    f.equal("the row is free", store[row + InodeField.MODE], 0)
+    f.equal("all pages are back", store[Head.PAGES_LEFT], free)
+    f.isWhole(h)
+  },
   "a file cut shorter between steps stays short"(f) {
     const h = new Hand(false)
     const own = "/open/own"
@@ -1897,6 +1923,7 @@ const NEEDS_STEPS: ReadonlySet<string> = new Set([
 ])
 const NEEDS_RUST: ReadonlySet<string> = new Set([
   "a file is cut by its name when no more files can be open",
+  "a truncate holds a deleted file once across three steps and frees its pages",
   "a file cut shorter between steps stays short",
   "a file that is deleted while it is cut in several steps goes after the last one",
   "the disk answers before a read is on the list of those who wait",

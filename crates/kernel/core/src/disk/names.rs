@@ -513,6 +513,7 @@ fn free_file(edit: Edit, inode: InodeId) -> u32 {
     edit.set(row.indirect(), Place::Hole);
     edit.set(row.double(), Place::Hole);
     edit.set(row.mode(), Mode::FREE);
+    // The tree still owns this number. A lookup of the evicted file must not find it in a free row.
     edit.set(row.file(), 0);
     free_inode(edit, inode);
     pieces(text.bytes)
