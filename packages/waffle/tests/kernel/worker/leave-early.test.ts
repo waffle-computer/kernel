@@ -1,7 +1,7 @@
 /** A forked process whose next program is not compiled yet: its parent goes on in the instance that they share. */
 import { expect } from "bun:test"
 import { compile } from "../../../kernel/worker/compile.ts"
-import { sh } from "../../../kernel/worker/driver.ts"
+import { sh } from "./driver.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
 import type { Compiled } from "../../../kernel/worker/program.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"

@@ -5,7 +5,7 @@ import { Making } from "../../../../kernel/core/making.ts"
 import { installImage, SystemImage } from "../../../../kernel/late/system-image.ts"
 import { oneInEach } from "../../../../kernel/late/start-names.ts"
 import { eraseVolume } from "../../../../kernel/page/disk-erase.ts"
-import { EMPTIED, mountVolume } from "../../../../kernel/page/disk-mount.ts"
+import { EMPTIED, mountVolume, needsOf } from "../../../../kernel/page/disk-mount.ts"
 import { openThere } from "../../../../kernel/page/disk-open.ts"
 import { ToldFile } from "../../../../kernel/page/disk-progress.ts"
 import { STORE_OWNER } from "../../../../kernel/page/disk-sleep.ts"
@@ -14,9 +14,11 @@ import { PageFiles } from "../../../../kernel/page/page-files.ts"
 import type { SharedDisk } from "../../../../store/disk/disk.ts"
 import { type FirstLook, VolumeFile } from "../../../../store/disk/disk-file.ts"
 import { openVolume } from "../../../../store/disk/volume.ts"
+import type { Emptied } from "../../../../store/disk/emptied.ts"
 import { Errno } from "../../../../vfs/errno.ts"
 import { FakeStorage } from "../../../store/fake-storage.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
+import { put as write } from "../../../store/one-value.ts"
 import { Programs } from "../../../store/programs.ts"
 import {
   DISK_OWNER,
@@ -32,7 +34,7 @@ import { memoryFor, pageCore, type TestMemory } from "../api/memory.ts"
 import { NO_END } from "../api/start-later.ts"
 import { workerOn } from "../beside.ts"
 
-const AT = kernelLayout({ pages: 512, processes: 32 })
+export const AT = kernelLayout({ pages: 512, processes: 32 })
 export const PAGE = 4096
 const DISK = DISK_OWNER + 1
 export const HANDOFF_MS = 100
@@ -92,16 +94,30 @@ export async function usedVolume(
   const disk = openVolume(tables.memory, AT, DISK, file)
   const programs = await installed(tables, disk, image)
   fill(programs)
+  writeAll(programs, disk)
+  return new MemoryFile(file)
+}
+/** The next start gives `/tmp` away when something is in it. The new one gets a number behind those of all files that are there already. */
+export function usedAgain(before: MemoryFile, fill: (programs: Programs) => void): MemoryFile {
+  const file = new MemoryFile(before)
+  const { memory } = memoryFor(AT)
+  const disk = openVolume(memory, AT, DISK, file, undefined, EMPTIED)
+  const programs = programsWith(memory, disk)
+  fill(programs)
+  writeAll(programs, disk)
+  return new MemoryFile(file)
+}
+function writeAll(programs: Programs, disk: SharedDisk): void {
   const save = (): void => expect(programs.sync()).toBe(0)
   save()
   disk.checkpointAt = 1
   for (let i = 0; i < 6; i++) {
-    put(programs, `/work/last${i}`)
+    // An earlier start can have made this one. As a program writes, it waits for the disk then.
+    expect(write(programs, `/work/last${i}`, i)).toBe(PAGE)
     save()
     while (disk.step());
   }
   expect(disk.checkpoints).toBeGreaterThan(0)
-  return new MemoryFile(file)
 }
 export function blocksInUse(file: MemoryFile): number[] {
   const all = Array.from({ length: file.getSize() / PAGE }, (_, block) => block * PAGE)
@@ -156,34 +172,61 @@ export async function start(file: MemoryFile, image: SystemImage): Promise<Progr
   const told = new ToldFile(opened, () => {})
   return installed(tables, await mountVolume(tables.memory, AT, told, programsOf(image)), image)
 }
-/** The same without a look at the names before. */
-export async function startUnchecked(file: MemoryFile, image: SystemImage): Promise<Programs> {
-  const tables = memoryFor(AT)
-  return installed(
-    tables,
-    openVolume(tables.memory, AT, STORE_OWNER, file, undefined, EMPTIED),
-    image,
+/** Only the choice of a tree, by what a start needs. Nobody looks for a name in memory. A tab's start gives nothing away. */
+export const chosen = async (
+  file: MemoryFile,
+  image: SystemImage,
+  emptied: Emptied | null = EMPTIED,
+): Promise<SharedDisk> =>
+  openVolume(
+    memoryFor(AT).memory,
+    AT,
+    STORE_OWNER,
+    file,
+    undefined,
+    emptied ?? undefined,
+    undefined,
+    needsOf(programsOf(image)),
   )
+interface Started {
+  readonly disk: SharedDisk
+  readonly programs: Programs
 }
+/** The same as `start`, but nobody has asked for a name before the system is installed. So this fails only when that can't be done. */
+export async function startOf(
+  file: MemoryFile,
+  image: SystemImage,
+  emptied: Emptied | null = EMPTIED,
+): Promise<Started> {
+  const tables = memoryFor(AT)
+  const disk = openVolume(tables.memory, AT, STORE_OWNER, file, undefined, emptied ?? undefined)
+  return { disk, programs: await installed(tables, disk, image) }
+}
+export const startUnchecked = async (...of: Parameters<typeof startOf>): Promise<Programs> =>
+  (await startOf(...of)).programs
 /** The volume as it is, with what a start gives away. */
 export function programsOn(file: MemoryFile): Programs {
   const { memory } = memoryFor(AT)
   return programsWith(memory, openVolume(memory, AT, STORE_OWNER, file))
 }
-const programsWith = (memory: SharedArrayBuffer, disk: SharedDisk): Programs =>
+/** Without `disk` it is on another thread, and brings contents in by itself. */
+export const programsWith = (memory: SharedArrayBuffer, disk?: SharedDisk): Programs =>
   new Programs(workerOn(memory, AT, WORKER, []), disk)
 /** What the page makes when a system begins, with the disk Worker's part in the same thread. */
 async function installed(
-  { memory, core }: TestMemory,
+  tables: TestMemory,
   disk: SharedDisk,
   image: SystemImage,
 ): Promise<Programs> {
+  const end = attend(tables.memory, disk)
+  await install(tables, image).finally(end)
+  return programsWith(tables.memory, disk)
+}
+/** The page's own part of that. */
+export function install({ memory, core }: TestMemory, image: SystemImage): Promise<void> {
   const page = new Kernel(memory, AT, PAGE_OWNER)
   page.mutex.mayPark = false
-  const files = new PageFiles(memory, AT, NO_END, pageCore(page, core)?.files)
-  const end = attend(memory, disk)
-  await installImage(files, image).finally(end)
-  return programsWith(memory, disk)
+  return installImage(new PageFiles(memory, AT, NO_END, pageCore(page, core)?.files), image)
 }
 /** The disk answers the page whenever that waits. Answers how to end it. */
 function attend(memory: SharedArrayBuffer, disk: SharedDisk): () => void {

@@ -111,6 +111,18 @@ function losesIn(pair: Pair, act: () => void): void {
   const isLost = isLostIn(() => whileCopying(() => begins(pair, LONG), loses))
   pair.f.isTrue(`${pair.kind}: it is lost`, isLost)
 }
+/** The Worker of the child has begun, and a program runs in it. */
+function worksIn({ there: { kernel } }: Pair): void {
+  kernel.begin()
+  kernel.setIdle(false)
+}
+/** The block that the Worker of the child has got last. */
+const lentTo = ({ there }: Pair): number => wordOnStage(there.kernel.core as RustCore, Shown.TAIL)
+const keptFor = (block: number): string => `block ${block} kept for a live Worker`
+/** What somebody else finds wrong in the tables, who has the lock while others keep working. */
+function saysLive({ h, f, kind }: Pair, when: string, wrong: string): void {
+  f.equal(`${kind}, ${when}: a look`, h.world.kernel.auditNow().join("; "), wrong)
+}
 
 /** Two threads of a program, and two pipes or connections. The first one is at `KEPT` too. */
 class TwoFiles {
@@ -487,6 +499,95 @@ const cases: Cases = {
       f.equal(`${kind}: the blocks after its end`, blocksOf(pair), 0)
       pair.f.isWhole(pair.h)
     }
+  },
+  "a look at the tables in the middle finds nothing wrong while others work, and a loan on a quiet kernel"(
+    f,
+  ) {
+    for (const kind of KINDS) {
+      const pair = new Pair(f, kind)
+      const { kernel } = pair.h.world
+      worksIn(pair)
+      const copies = whileCopying(
+        () => pair.sends(LONG),
+        () => {
+          saysLive(pair, "in the middle", "")
+          f.equal(`${kind}: a quiet kernel`, kernel.audit().join("; "), keptFor(lentTo(pair)))
+        },
+      )
+      f.equal(`${kind}: the copies`, copies, 1)
+      saysLive(pair, "after it", "")
+      pair.reads("after it", LONG)
+      pair.isEmpty("after it")
+    }
+  },
+  "a look at the tables finds a second block of the same Worker"(f) {
+    for (const kind of KINDS) {
+      const pair = new Pair(f, kind)
+      const { two, there } = pair
+      const [, other] = newEnds(two, kind)
+      worksIn(pair)
+      const core = there.kernel.core as RustCore
+      const { take_block } = core.kernel as unknown as TakesBlock
+      const lend = (to: number): number => {
+        take_block(core.caller(two.by!.slot), to, LONG, Step.MORE, 0)
+        return lentTo(pair)
+      }
+      lend(pair.to)
+      saysLive(pair, "with one", "")
+      const second = lend(other)
+      f.equal(`${kind}: the blocks`, blocksOf(pair), 2)
+      saysLive(pair, "with two", `block ${second} is one more lent to Worker ${OTHER}`)
+    }
+  },
+  "a look at the tables finds a block that stays with a Worker without a program"(f) {
+    for (const kind of KINDS) {
+      const pair = new Pair(f, kind)
+      const { kernel } = pair.there
+      worksIn(pair)
+      losesIn(pair, () => {})
+      const kept = keptFor(lentTo(pair))
+      saysLive(pair, "before its program ends", "")
+      kernel.setIdle(true)
+      saysLive(pair, "while it rests", kept)
+      kernel.setIdle(false)
+      // Its number is given out again, and nobody has buried it.
+      coreOf(pair).revive(OTHER)
+      saysLive(pair, "before the next one has begun", kept)
+      kernel.end(pair.two.by!.slot, 0)
+      saysLive(pair, "after the end of its program", "")
+    }
+  },
+  "a look at the tables finds nothing wrong at any point of a Worker's end"(f) {
+    for (const kind of KINDS)
+      for (const isTold of [false, true]) {
+        const pair = new Pair(f, kind)
+        const { kernel } = pair.h.world
+        const who = isTold ? "one that was told to stop" : "one that is lost"
+        worksIn(pair)
+        losesIn(pair, () => {
+          if (isTold) kernel.condemn(OTHER)
+          saysLive(pair, `${who}, in the middle`, "")
+        })
+        saysLive(pair, `${who}, before its burial`, "")
+        f.equal(`${kind}, ${who}: the blocks`, blocksOf(pair), 1)
+        const core = coreOf(pair)
+        core.bury(OTHER)
+        while (core.reapStep()) {}
+        saysLive(pair, `${who}, after it`, "")
+        core.revive(OTHER)
+        saysLive(pair, `${who}, when its number is free`, "")
+        const next = newChild(pair.h, newOther(pair.h))
+        worksIn(pair)
+        next.bytes.set(stream(0, LONG), BUFFER)
+        next.list([BUFFER, LONG])
+        const copies = whileCopying(
+          () => f.equal(`${kind}, ${who}: the next one`, next.write(pair.to), 0),
+          () => saysLive(pair, `the next one after ${who}, in the middle`, ""),
+        )
+        f.equal(`${kind}, ${who}: the copies of the next one`, copies, 1)
+        pair.reads("the next one", LONG)
+        pair.isEmpty("the next one")
+      }
   },
   "a signal in the middle comes after the write, with all of its bytes"(f) {
     for (const kind of KINDS) {

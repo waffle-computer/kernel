@@ -1,15 +1,7 @@
 /// <reference lib="webworker" />
 /** A Worker that runs programs. */
 import { admissionBy } from "./admission/office.ts"
-import {
-  auditFiles,
-  coreFrom,
-  type Files,
-  type Kernel,
-  type MountOptions,
-  Volumes,
-} from "../core.ts"
-import { DASH, ENV, type ExitStatus, type Launch, run, sh } from "./driver.ts"
+import { coreFrom, type Files, type Kernel } from "../core.ts"
 import type { KnownMemory } from "./shared-images.ts"
 import type { FromWorker, ToWorker } from "./messages.ts"
 import type { HostOptions } from "./options.ts"
@@ -78,63 +70,27 @@ async function start(setup: WorkerSetup): Promise<boolean> {
   return true
 }
 
-/** Run `dash` with these arguments, and show what it prints as it comes. */
-async function stream(
-  id: number,
-  args: readonly string[],
-  cwd: string,
-  env: Readonly<Record<string, string>> = {},
-): Promise<{ status: number; err: string }> {
-  const text = new TextDecoder()
-  let err = ""
-  const exit = await run(host, {
-    argv: [DASH].concat(args),
-    env: { ...ENV, ...env },
-    cwd,
-    atOnce: true,
-    stdout: (bytes) => post({ id, text: text.decode(bytes, { stream: true }) }),
-    stderr: (bytes) => void (err += new TextDecoder().decode(bytes)),
-  })
-  return { status: statusOf(exit), err: `${err}${diagnostics}` }
-}
-const statusOf = ({ code, signal }: ExitStatus): number => (signal ? 128 + signal : code)
-
+/** The test Worker adds operations that run on this host. */
 export const running = (): {
   readonly host: SuspendHost
   readonly kernel: Kernel
   readonly files: Files
-} => ({ host, kernel, files })
+  readonly diagnostics: KeptText
+} => ({ host, kernel, files, diagnostics })
+
 export const ops = {
-  /** `more` can be another shell, directory or environment. */
-  sh: (script: string, more?: Partial<Launch>) => sh(host, script, more),
-  put: async (path: string, bytes: ArrayLike<number>, mode?: number) =>
-    files.put(path, Uint8Array.from(bytes), mode),
-  /** A file whose contents the page brings when somebody wants them, and then these contents. */
-  pend: (path: string, source: Int32Array, size: number, mode?: number) =>
-    files.patient(() => files.pend(path, source, size, mode)),
   fillPending: (row: number, source: Int32Array, bytes: Uint8Array) =>
     fillWaiting(kernel, files, row, source, bytes),
-  awaitNames: (path: string) => files.patient(() => files.awaitNames(path)),
-  /** Put an empty volume in memory on a directory, and take it away with all that is in it. */
-  mount: (path: string, options?: MountOptions) =>
-    files.patient(() => new Volumes(files, host.core).mount(path, options)),
-  unmount: (path: string) => files.patient(() => new Volumes(files, host.core).unmount(path)),
   compileAhead: (path: string) => host.compileAhead(path),
-  counters: async () => ({ ...host.counters }),
-  counts: async () => kernel.counts(),
-  audit: async () => kernel.auditNow().concat(auditFiles(kernel, files)),
-  describe: async () => `${host.describe()}${diagnostics}`,
-  diagnostics: async () => `${diagnostics}`,
-  memories: async () => host.slots.counts,
 }
-export type WorkerOps = typeof ops
 
-async function serve(id: number, op: string, args: readonly unknown[]): Promise<void> {
+export async function serve(
+  id: number,
+  operation: (...args: never[]) => unknown,
+  args: readonly unknown[],
+): Promise<void> {
   try {
-    const value =
-      op === "stream"
-        ? await stream(id, ...(args as [string[], string, Record<string, string>?]))
-        : await (ops[op as keyof WorkerOps] as (...args: unknown[]) => Promise<unknown>)(...args)
+    const value = await operation(...(args as never[]))
     post({ id, value })
   } catch (error) {
     post({ id, error: `${String(error)}\n${(error as Error).stack ?? ""}\n${diagnostics}` })
@@ -147,7 +103,7 @@ onmessage = async ({ data }: MessageEvent<ToWorker>) => {
     host.open()
     return
   }
-  if ("id" in data) return serve(data.id, data.op, data.args)
+  if ("id" in data) return serve(data.id, ops[data.op as keyof typeof ops], data.args)
   if ("graphics" in data) return page.hear(data)
   if ("forkFile" in data) return takeForkFile(data)
   if ("shared" in data)
