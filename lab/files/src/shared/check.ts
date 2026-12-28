@@ -1,3 +1,4 @@
+import { DISK_OWNER } from "../../../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
 import { FileType, ROOT_INO } from "../../../../packages/waffle/kernel/core-ts/files/src/store.ts"
 import {
   DentryField as D,
@@ -373,24 +374,24 @@ function inspect(store: Tables): string[] {
   for (const ino of dirtyInodes)
     if (volumeIn(w, at, ino) !== FIRST_VOLUME)
       say(`inode ${ino} of volume ${volumeIn(w, at, ino)} waits for the disk`)
-  const held = heldPages(w, at, say)
+  const { held, aside } = heldPages(w, at, say)
   inUse("page", Head.PAGE_HIGH, pagesSeen.keys())
   inUse("page for a write", Head.PAGE_HIGH, held)
+  inUse("page set aside", Head.PAGE_HIGH, aside)
   let waiting = 0
   for (let page = 1; page < w[Head.PAGE_HIGH]!; page++) {
-    const isMarked =
-      !freePages.has(page) && (w[at.pageTable + page * P.WORDS + P.STATE]! & PageState.HELD) !== 0
+    const state = w[at.pageTable + page * P.WORDS + P.STATE]!
+    const isMarked = !freePages.has(page) && (state & PageState.HELD) !== 0
     if (isMarked !== held.has(page))
       say(
         `page ${page} is ${isMarked ? "marked, and nobody has taken it" : "taken, and not marked"}`,
       )
     if (held.has(page) && (pagesSeen.has(page) || freePages.has(page)))
       say(`page ${page} is taken for a write and ${freePages.has(page) ? "free" : "in a file"}`)
-    const dropped =
-      (w[at.pageTable + page * P.WORDS + P.STATE]! & PageState.DROPPED) !== 0 &&
-      !freePages.has(page)
+    if (aside.has(page) && freePages.has(page)) say(`page ${page} is set aside and free`)
+    const dropped = !freePages.has(page) && (state & PageState.DROPPED) !== 0
     if (dropped) waiting++
-    const isDirty = (w[at.pageTable + page * P.WORDS + P.STATE]! & PageState.DIRTY) !== 0
+    const isDirty = (state & PageState.DIRTY) !== 0
     if (!freePages.has(page) && isDirty !== dirtyPages.has(page))
       say(`page ${page} says wrongly whether the disk has it`)
     if (!pagesSeen.has(page) && !freePages.has(page) && !dropped && !held.has(page))
@@ -412,6 +413,7 @@ function inspect(store: Tables): string[] {
     (page) => (w[at.pageTable + page * P.WORDS + P.STATE]! & PageState.DROPPED) !== 0,
   ).length
   if (again !== unused) say(`${again} pages to take again, want ${unused}`)
+  // A page set aside is already counted in its file or among the dropped pages.
   const left = at.pages - 1 - pagesSeen.size - waiting - held.size
   if (w[Head.PAGES_LEFT] !== left) say(`${w[Head.PAGES_LEFT]} pages left, want ${left}`)
   if (w[Head.DIRTY_PAGE_COUNT] !== dirtyPages.size)
@@ -460,18 +462,32 @@ function copyOverflow(w: Int32Array, at: Layout, first: number, into: Int32Array
   }
 }
 
-/** The pages that Workers have taken for long writes. Each may be in one list, once. */
-function heldPages(w: Int32Array, at: Layout, say: (what: string) => void): ReadonlySet<number> {
+/** Only the disk Worker also uses its list for frozen copies. Each page may be in one list, once. */
+function heldPages(w: Int32Array, at: Layout, say: (what: string) => void) {
   const held = new Set<number>()
+  const aside = new Set<number>()
   for (let first: number = Head.HELD; first < Head.LOADS; first++)
     for (let page = w[first]!; page !== 0; page = w[at.pageTable + page * P.WORDS + P.AGAIN]!) {
-      if (held.has(page)) {
+      if (!(page > 0 && page < at.pages)) {
+        say(`invalid page ${page} on a Worker's list`)
+        break
+      }
+      if (held.has(page) || aside.has(page)) {
         say(`page ${page} is taken twice`)
         break
       }
-      held.add(page)
+      const state = w[at.pageTable + page * P.WORDS + P.STATE]!
+      if (first !== Head.HELD + DISK_OWNER || state === PageState.HELD) {
+        held.add(page)
+        continue
+      }
+      if (state !== PageState.FROZEN && state !== (PageState.FROZEN | PageState.DROPPED)) {
+        say(`page ${page} has invalid state ${state} on the disk Worker's list`)
+        break
+      }
+      aside.add(page)
     }
-  return held
+  return { held, aside }
 }
 
 /** The names in the directory with this row, each once. */
