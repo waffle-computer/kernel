@@ -1,9 +1,7 @@
 /** Trees that are deeper than the page keeps directories open. The way back up is another one when a program changes it meanwhile. */
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { Errno } from "../../../vfs/errno.ts"
-import { type Doomed, Emptying, TO_EMPTY } from "../../../kernel/page/own/files/emptying.ts"
-import { Steps } from "../../../kernel/page/own/files/steps.ts"
-import { ROOT_INO, StoreErrno } from "../core.ts"
+import { StoreErrno } from "../core.ts"
 import { chooseForFile } from "../scene.ts"
 import { aroundSteps } from "./after-look.ts"
 import { errnoOf, type FileRuntime } from "./api/files/file-runtime.ts"
@@ -29,8 +27,8 @@ const MANY_LEVELS = 400
 const MOST_TIMES = 30
 /** So many levels a tree may have, and so many a test makes at once. No path can be as long as all of them. */
 const [MOST_LEVELS, PIECE] = [16_384, 128] as const
-/** What a test gives as the most losses, so that it is over soon. */
-const FEW_LOSSES = 10
+/** So often a call may lose its way because somebody has removed the directories above. */
+const MOST_LOSSES = 1000
 /** How many branches a tree has, and how many levels each of them has. */
 const BRANCHES = [
   [8, 120],
@@ -86,30 +84,6 @@ async function tallTree(levels: number): Promise<FileRuntime> {
 function makeLevels({ beside: { system } }: FileRuntime, first: number): void {
   for (let level = first; level <= LEVELS; level++) expect(system.mkdir(at(level))).toBe(0)
   expect(system.write(`${at(LEVELS)}/file`, bytesOf("gone"))).toBe(4)
-}
-/** The loop behind both ways, with limits of its own. */
-function emptying(
-  { files }: FileRuntime,
-  limits: ConstructorParameters<typeof Emptying>[2],
-): Emptying {
-  const steps = new Steps(files)
-  const top: Doomed = {
-    name: TREE,
-    user: 0,
-    open: () =>
-      steps.attempt(
-        () => files.open(ROOT_INO, TREE, TO_EMPTY, 0),
-        0,
-        (rust, acts) => rust.open(TREE, TO_EMPTY, 0, { acts }),
-      ),
-    remove: () =>
-      steps.attempt(
-        () => files.rmdir(ROOT_INO, TREE),
-        0,
-        (rust, acts) => rust.rmdir(TREE, { acts }),
-      ),
-  }
-  return new Emptying(steps, top, limits)
 }
 /** A program that removes the same tree in the same order, with one call for each `next`. */
 function* removeBranches(
@@ -249,6 +223,29 @@ for (const [way, remove] of Object.entries(WAYS)) {
     expect(times).toBeGreaterThan(1)
     expect(times).toBeLessThan(MOST_TIMES)
   })
+  test(
+    `${way} ends although somebody removes the directories above and makes new ones each time`,
+    async () => {
+      const all = await deepTree()
+      const { system } = all.beside
+      let times = 0
+      aroundSteps(all.files, (step) => {
+        const isBelow = system.stat(at(BELOW + 1)) === -StoreErrno.NOENT
+        if (!isBelow || times === 2 * MOST_LOSSES) return step()
+        for (const path of [at(BELOW), at(ABOVE)]) {
+          system.unlink(`${path}/file`)
+          expect(system.rmdir(path)).toBe(0)
+        }
+        makeLevels(all, ABOVE)
+        times++
+        return step()
+      })
+      expect(await errnoOf(remove(all))).toBe(Errno.ENOTEMPTY)
+      expect(times).toBeGreaterThan(MOST_LOSSES)
+      expect(times).toBeLessThan(2 * MOST_LOSSES)
+    },
+    LIMIT_MS,
+  )
   test(`${way} takes nothing out of a volume that comes to a directory above`, async () => {
     const all = await deepTree()
     const { root, system } = all.beside
@@ -332,36 +329,3 @@ for (const [way, remove] of Object.entries(WAYS)) {
     LIMIT_MS,
   )
 }
-
-test("a tree that has more levels than one may have stays, and leaves nothing open", async () => {
-  const all = await deepTree()
-  const { system } = all.beside
-  const before = all.open()
-  // The top is one of them too.
-  const levels = LEVELS + 1
-  const removed = emptying(all, { levels: levels - 1, losses: FEW_LOSSES }).run()
-  expect(await errnoOf(removed)).toBe(Errno.ENOTEMPTY)
-  expect(all.open()).toBe(before)
-  expect(system.stat(`${at(LEVELS)}/file`)).toMatchObject({ size: 4 })
-  expect(await emptying(all, { levels, losses: FEW_LOSSES }).run()).toBe(true)
-  expect(system.stat(TREE)).toBe(-StoreErrno.NOENT)
-})
-test("a removal ends although somebody removes the directories above and makes new ones each time", async () => {
-  const all = await deepTree()
-  const { system } = all.beside
-  let times = 0
-  aroundSteps(all.files, (step) => {
-    if (times === MOST_TIMES || system.stat(at(BELOW + 1)) !== -StoreErrno.NOENT) return step()
-    for (const path of [at(BELOW), at(ABOVE)]) {
-      system.unlink(`${path}/file`)
-      expect(system.rmdir(path)).toBe(0)
-    }
-    makeLevels(all, ABOVE)
-    times++
-    return step()
-  })
-  const removed = emptying(all, { levels: LEVELS + 1, losses: FEW_LOSSES }).run()
-  expect(await errnoOf(removed)).toBe(Errno.ENOTEMPTY)
-  expect(times).toBeGreaterThan(FEW_LOSSES)
-  expect(times).toBeLessThan(MOST_TIMES)
-})

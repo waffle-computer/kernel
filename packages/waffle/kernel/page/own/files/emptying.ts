@@ -14,12 +14,10 @@ import { failure, must, type Steps } from "./steps.ts"
 const TRIES = 5
 /** So many stay open. In a tree that is not deeper, the way back can't be lost, whatever somebody else does meanwhile. */
 const MOST_OPEN = 32
-const LIMITS = {
-  /** A tree may have so many levels. */
-  levels: 16_384,
-  /** So often the way back may be lost in one call. */
-  losses: 1000,
-} as const
+/** A tree may have so many levels. */
+const MOST_LEVELS = 16_384
+/** So often the way back may be lost in one call. */
+const MOST_LOSSES = 1000
 /** For so long the page does nothing else. */
 const TURN_MS = 8
 export const TO_EMPTY = OpenFlag.READ | OpenFlag.DIRECTORY | OpenFlag.NOFOLLOW
@@ -61,7 +59,6 @@ export class Emptying {
   constructor(
     private readonly steps: Steps,
     private readonly top: Doomed,
-    private readonly limits: Readonly<Record<keyof typeof LIMITS, number>> = LIMITS,
   ) {}
 
   /** True only when the top was removed here. False when nothing has its name in the end, because it can be somewhere else then. */
@@ -100,7 +97,7 @@ export class Emptying {
     if (!child) return this.leave()
     const errno = await this.remove(level, child)
     if (errno === -StoreErrno.NOTEMPTY) {
-      const isTooDeep = this.levels.length === this.limits.levels
+      const isTooDeep = this.levels.length === MOST_LEVELS
       if (isTooDeep || level.tries++ === TRIES) throw failure(-errno, child.name)
       return this.enter(await this.open(level, child.name), child.name)
     }
@@ -140,7 +137,7 @@ export class Emptying {
     const { at, name } = this.levels.at(-1)!
     const { nlink } = await this.steps.statOpen(at as number, name)
     this.losses++
-    if (nlink === 0 && this.losses <= this.limits.losses) this.tries--
+    if (nlink === 0 && this.losses <= MOST_LOSSES) this.tries--
   }
   /**
    * False when the lowest directory is in another one by now, because somebody has moved it, or in none. A new directory can have the row
