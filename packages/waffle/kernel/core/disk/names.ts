@@ -122,7 +122,8 @@ export class NamesInRust implements Readonly<Helpers["names"]> {
     const twice = new Map<number, number>()
     let count = 0
     let at = 0
-    for (const name of names.slice(from)) {
+    for (let i = from; i < names.length; i++) {
+      const name = names[i]!
       const row = came.get(name.file) ?? this.rowOf(name.file) ?? 0
       const words = wordsFor(name, row)
       if (at + words > stage.length || twice.has(name.file)) break
@@ -210,9 +211,11 @@ export function putGiven(stage: Int32Array, at: number, entry: SavedEntry, row: 
   stage[at + GIVEN_NAME.LENGTH] = length
   stage[at + GIVEN_NAME.TEXT] = text.length * WORD_BYTES
   let to = at + GIVEN_NAME.WORDS
-  const pieces = row === 0 ? [name, inode, places, text] : [name]
-  for (const piece of pieces) {
-    stage.set(piece, to)
-    to += piece.length
-  }
+  stage.set(name, to)
+  if (row !== 0) return
+  to += name.length
+  stage.set(inode, to)
+  to += inode.length
+  stage.set(places, to)
+  if (text.length !== 0) stage.set(text, to + places.length)
 }
