@@ -8,15 +8,16 @@
 //! No program can make these calls. See `kernel/core/facts.ts` for where all of it is.
 use crate::attributes::node_behind;
 use crate::calls::{Behind, Caller, begin, can_be_path};
+use crate::names::is_within;
 use crate::path::{Who, charge_links, count_links_anew, lay_out_link, size_of_link};
 use crate::rooted::{End, Path};
 use crate::stat::read_row;
 use crate::terminals::{self, TerminalName};
 use crate::whole_path::{TextBytes, say_path};
-use abi::layout::{Errno, FactsText, FileType, facts_have, mode_flag, store};
+use abi::layout::{Errno, FactsText, FileType, MountState, facts_have, mode_flag, store};
 use abi::{Answer, Numbered, Refusal};
 use ground::Cut;
-use ground::ids::{EntryId, InodeId, Node};
+use ground::ids::{EntryId, InodeId, Node, VolumeId};
 use ground::lock::{self, Quiet};
 use ground::packed::Packed;
 use ground::tables::area::{Area, Side};
@@ -187,6 +188,10 @@ fn tell(
     if let Some(place) = place.filter(|_| wants == FactsText::Place as u32) {
         return tell_path(quiet, me, Node::Stored(place));
     }
+    if wants == FactsText::Volumes as u32 && place.is_some_and(|place| has_volumes(quiet, place)) {
+        let have = facts.have();
+        have.put(have.get() | facts_have::VOLUMES);
+    }
     let is_link = |inode: &InodeId| inode.row().mode().get().is(FileType::Link);
     if let Some(link) = found.filter(is_link)
         && let Some(bytes) = size_of_link(link)
@@ -195,6 +200,15 @@ fn tell(
         facts.text_bytes().put(bytes);
     }
     Ok(())
+}
+/// Whether this directory is the top of a mounted volume, or has one below it. By the rows and not by the paths: that is one moment, and
+/// a path can be too long to be said.
+#[inline(never)]
+fn has_volumes(_: Quiet, directory: InodeId) -> bool {
+    VolumeId::used()
+        .filter(|volume| volume.row().state().is(MountState::Mounted))
+        .filter_map(|volume| volume.row().root().get())
+        .any(|root| is_within(root, directory))
 }
 #[inline(always)]
 fn tell_file(area: &Area, inode: InodeId) -> Result<(), Refusal> {

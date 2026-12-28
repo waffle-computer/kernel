@@ -143,6 +143,7 @@ export class RustCore extends HostCalls {
   readonly staged: Part
   /** What a long read takes from its pipe. */
   private readonly shown: Part
+  private readonly tables: Uint8Array
   protected readonly words: Int32Array
   /** Where the bytes of a long write go. */
   readonly held: HeldPages
@@ -169,7 +170,8 @@ export class RustCore extends HostCalls {
     const area = areaOf(modules, at, worker).fill(0)
     this.stage = area.subarray(AREA.STAGE, AREA.STAGE + AREA.STAGE_BYTES)
     this.staged = new Part(this.stage)
-    this.shown = new Part(new Uint8Array(modules.tables.buffer))
+    this.tables = new Uint8Array(modules.tables.buffer)
+    this.shown = new Part(this.tables)
     this.held = new HeldPages(area, at)
     this.wanted = new Int32Array(area.buffer, area.byteOffset + AREA.WANTED, WANTED_NAME.WORDS)
     const host = {
@@ -320,10 +322,14 @@ export class RustCore extends HostCalls {
   lift(from: number, program: Uint8Array, to: number, bytes: number): void {
     program.set(this.shown.of(from, bytes), to)
   }
+  /** Copies bytes of a program into the block that a write has got for them. Nobody else looks at it yet. */
+  lower(from: Uint8Array, to: number): void {
+    this.tables.set(from, to)
+  }
   /**
-   * Copies between the stage and a program's memory, for calls that move much, from there into the pages that a long write has
-   * taken, and from a pipe to the program for a long read. Nobody has the lock then. The part beside the program has looked that
-   * the bytes are in the memory, and the stage ends where it ends.
+   * Copies between the stage and a program's memory, for calls that move much, from there into the pages or the block that a long
+   * write has taken, and from a pipe to the program for a long read. Nobody has the lock then. The part beside the program has looked
+   * that the bytes are in the memory, and the stage ends where it ends.
    */
   private copies(memory: WebAssembly.Memory): Imports[string] {
     const { stage, staged, held } = this
@@ -353,6 +359,8 @@ export class RustCore extends HostCalls {
       reach(at + bytes)
       this.lift(from >>> 0, program, at, bytes)
     }
+    const lower = (from: number, to: number, bytes: number): void =>
+      this.lower(partAt(from, bytes), to >>> 0)
     const clear = (to: number, bytes: number): void => {
       const from = to >>> 0
       reach(from + bytes)
@@ -363,6 +371,7 @@ export class RustCore extends HostCalls {
       empty: empty as WebAssembly.ImportValue,
       pour: pour as WebAssembly.ImportValue,
       lift: lift as WebAssembly.ImportValue,
+      lower: lower as WebAssembly.ImportValue,
       clear: clear as WebAssembly.ImportValue,
     }
   }

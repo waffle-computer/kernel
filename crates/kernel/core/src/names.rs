@@ -493,7 +493,7 @@ fn tell_of_move(me: Locked, inode: InodeId, from: EntryId, to: EntryId) {
 }
 /// Whether a directory is another one, or somewhere below it.
 #[inline(never)]
-fn is_within(directory: InodeId, other: InodeId) -> bool {
+pub fn is_within(directory: InodeId, other: InodeId) -> bool {
     let mut at = directory;
     while at != other {
         if at == InodeId::ROOT {
