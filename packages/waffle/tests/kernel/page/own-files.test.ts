@@ -73,6 +73,7 @@ testInRust("nothing that the page does with files is made in TypeScript", async 
   await tree.move("/tmp/a/b/file", "/tmp/c/file")
   const held = await directories.hold("/tmp/link")
   expect(await errnoOf(tree.remove("/tmp/a/."))).toBe(Errno.EINVAL)
+  expect(await errnoOf(tree.remove("/proc/sys"))).toBe(Errno.EPERM)
   expect(await errnoOf(tree.remove("/proc"))).toBe(Errno.EBUSY)
   expect(await errnoOf(tree.remove("/"))).toBe(Errno.EBUSY)
   expect(await tree.remove("/tmp/a")).toBe(true)

@@ -166,7 +166,8 @@ export const ATTRIBUTE_CASES: Cases = {
   },
   // What the call before has told must not shine through.
   "look at an open pipe after a file": {
-    unlikeLinux: "a pipe has a type and times there",
+    unlikeLinux: "Preview 1 reports an unknown type and the extended flags identify a FIFO",
+    unlikeTypeScript: "it reports zero for all three pipe times",
     prepare: (p) => {
       open(p, "/home/u/file")
       pipe(p)
@@ -253,7 +254,7 @@ export const ATTRIBUTE_CASES: Cases = {
     call: (p) => fchmod(p, 0, 0o600),
   },
   "change the mode of a pipe": {
-    unlikeLinux: "a pipe has a mode there",
+    unlikeTypeScript: "it refuses fchmod on a pipe with ESPIPE",
     prepare: (p) => pipe(p),
     call: (p) => fchmod(p, 0, 0o600),
   },
@@ -303,7 +304,7 @@ export const ATTRIBUTE_CASES: Cases = {
     call: (p) => [times(p, "/open/none", EITHER_READ), ftimes(p, ANY_FD, EITHER_READ)],
   },
   "set the times of a pipe": {
-    unlikeLinux: "a pipe has times there",
+    unlikeTypeScript: "it refuses futimens on a pipe with EBADF",
     prepare: (p) => pipe(p),
     call: (p) => ftimes(p, 0, BOTH),
   },

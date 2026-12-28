@@ -316,6 +316,19 @@ export function clearOpenedNames({ at, store, kernel: words }: Tables): void {
     if (ino < COMPUTED && !isDirectoryIn(store, at, ino)) store[row + H.DIR_AT] = 0
   }
 }
+/** TypeScript has no pipe attributes. Compare the initial values as zero, leaving later changes visible. */
+export function clearPipeDefaults({ kernel: words, at }: Pick<Tables, "kernel" | "at">): void {
+  const initial = (FileType.FIFO << 16) | 0o600
+  for (let pipe = 0; pipe < at.pipes; pipe++) {
+    const row = PIPE_BASE + pipe * Pipe.WORDS
+    if (words[row + Pipe.Mode] !== initial) continue
+    const same = (offset: number): boolean =>
+      words[row + offset] === words[row + Pipe.Accessed] &&
+      words[row + offset + 1] === words[row + Pipe.Accessed + 1]
+    if (same(Pipe.Modified) && same(Pipe.Changed))
+      words.fill(0, row + Pipe.Accessed, row + Pipe.Mode + 1)
+  }
+}
 /** The modes of terminals. Only Rust has them, see `core/terminal-names.ts`. TypeScript goes before it would need them. */
 export function clearTerminalModes(words: Int32Array): void {
   for (let terminal = 0; terminal < MAX_TERMINALS; terminal++)

@@ -9,17 +9,19 @@ use crate::files::{bind, new_file, note_maker};
 use crate::held::{Step, keep, opened};
 use crate::memories::has_memory_alone;
 use crate::waits::{MOST_BESIDE_WAKES, tell_watchers, wait_if_it_may, wake_waiters};
-use abi::layout::{Errno, FileKind, access, kept_rows, kernel, pipe_ends, shown};
+use abi::layout::{Errno, FileKind, FileType, access, kept_rows, kernel, pipe_ends, shown};
 use abi::{Answer, Refusal, Small, Stop};
 use ground::Cut;
 use ground::bytes::Bytes;
 use ground::free::Fresh;
+use ground::host;
 use ground::ids::{BlockId, Fd, FileId, Owner, PipeId};
 use ground::lock::{self, Locked, Outside, Quiet};
 use ground::tables::area::{Loaded, STAGE_BYTES};
 use ground::tables::files::{BlockOwner, File, FileFlags, Pipe, WaitList};
 use ground::tables::global;
 use ground::tables::processes::Process;
+use ground::tables::store::Mode;
 use ground::undo::Notes;
 
 pub const PIPE_BUF: u32 = kernel::PIPE_BUF as u32;
@@ -435,13 +437,20 @@ fn take_back(me: Locked) -> bool {
 
 // Making and closing
 
+/// Pipes have no volume. Their changes must not advance the clock of the file store.
+#[inline(always)]
+pub fn pipe_time(ms: f64) -> i64 {
+    const NS_PER_MS: i64 = 1_000_000;
+    ms as i64 * NS_PER_MS
+}
 /// The reading descriptor, and the writing one above it.
 #[unsafe(no_mangle)]
 pub extern "C" fn pipe(caller: u32, flags: i32) -> Answer {
     const CLOSES_WITH_EXEC: i32 = 1;
     let (me, mut outside) = begin(caller);
+    let ms = host::now(&outside);
     lock::with(&mut outside, me.worker, |locked| {
-        make(locked, me, flags & CLOSES_WITH_EXEC != 0)
+        make(locked, me, flags & CLOSES_WITH_EXEC != 0, ms)
     })
     .into()
 }
@@ -451,12 +460,13 @@ pub extern "C" fn pipe(caller: u32, flags: i32) -> Answer {
 pub extern "C" fn pipes(caller: u32, count: u32) -> Loaded {
     let (me, mut outside) = begin(caller);
     let reply = me.area().reply();
+    let ms = host::now(&outside);
     let made = lock::with(&mut outside, me.worker, |locked| {
         if count > reply.len() as u32 {
             return Err(Errno::EINVAL.into());
         }
         for at in 0..count {
-            reply.at(at).put(make(locked, me, true)?.small() as i32);
+            reply.at(at).put(make(locked, me, true, ms)?.small() as i32);
         }
         Ok::<_, Refusal>(())
     });
@@ -474,9 +484,17 @@ impl Small for Ends {
     }
 }
 #[inline(always)]
-fn make(me: Locked, caller: Caller, closes_with_exec: bool) -> Result<Ends, Refusal> {
-    let kept = kept_from(caller.process);
-    let pipe = new_pipe(me, kept, 1).ok_or(Errno::ENFILE)?;
+fn make(me: Locked, caller: Caller, closes_with_exec: bool, ms: f64) -> Result<Ends, Refusal> {
+    const PRIVATE: u32 = 0o600;
+    let new = free_pipe(me.quiet(), kept_from(caller.process)).ok_or(Errno::ENFILE)?;
+    let pipe = new.id();
+    start(&mut me.notes(), new, 1, 1);
+    // As on Linux, ordinary transfers on an anonymous pipe leave these times alone.
+    let now = pipe_time(ms);
+    me.fill(new.field(Pipe::mode), Mode::new(FileType::Fifo, PRIVATE));
+    me.fill(new.field(Pipe::accessed), now);
+    me.fill(new.field(Pipe::modified), now);
+    me.fill(new.field(Pipe::changed), now);
     let new = |end, access| {
         let flags = FileFlags::new(0, access, false);
         new_end(me, caller, end, pipe, flags, |new| {
@@ -491,17 +509,12 @@ fn make(me: Locked, caller: Caller, closes_with_exec: bool) -> Result<Ends, Refu
     })
 }
 /// A pipe with so many readers and as many writers, and `kept` stay for others. Whoever asked for it closes each with `close_end`.
-#[inline(always)]
-fn new_pipe(me: Locked, kept: u32, of_each: u32) -> Option<PipeId> {
+#[inline(never)]
+pub fn new_pipe_apart(me: Locked, kept: u32, of_each: u32) -> Option<PipeId> {
     let new = free_pipe(me.quiet(), kept)?;
     let pipe = new.id();
     start(&mut me.notes(), new, of_each, of_each);
     Some(pipe)
-}
-/// The same for those who make one more seldom than `pipe` does.
-#[inline(never)]
-pub fn new_pipe_apart(me: Locked, kept: u32, of_each: u32) -> Option<PipeId> {
-    new_pipe(me, kept, of_each)
 }
 /// A pipe for a socket. The last ones are for what the page asks for.
 #[inline(always)]
