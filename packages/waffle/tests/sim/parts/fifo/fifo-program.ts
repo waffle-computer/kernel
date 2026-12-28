@@ -2,20 +2,13 @@
 import { Undertaker } from "../../../../kernel/page/burial.ts"
 import { Access, Fifos, P, ProcState, Signal } from "../../../kernel/core.ts"
 import { Seen } from "../../lock/watch.ts"
-import { coreAlone, useRust, useRustInPage } from "../../rust/core.ts"
 import type { Context, Subject } from "../../threads.ts"
 import { Called } from "../calls.ts"
+import { hostOf } from "../host.ts"
 import { signalCallsFor } from "../mask/calls.ts"
 import { nameOf } from "../names.ts"
-import { sceneOf, setWorkerOf } from "../scene.ts"
-import {
-  formatTables,
-  PAGES_WORKER,
-  processWord,
-  TABLES_BYTES,
-  tablesFor,
-  tablesForPage,
-} from "../tables.ts"
+import { setWorkerOf } from "../scene.ts"
+import { formatTables, processWord, TABLES_BYTES, tablesFor, tablesForPage } from "../tables.ts"
 import { callsFor } from "./calls.ts"
 import {
   BOTH,
@@ -31,6 +24,7 @@ import {
   type Visit,
 } from "./plan.ts"
 import { check } from "./rules.ts"
+import { fifoSceneOf } from "./scene.ts"
 import { FifoWatch } from "./watch.ts"
 
 type Run = Context<FifoPlan>
@@ -56,13 +50,13 @@ function transfer({ note, me }: Run, calls: Calls, fd: number, visit: Visit, ind
 }
 
 function run(context: Run): void {
-  const { me, plan, note, memories, wasm } = context
-  const tables = tablesFor(memories[0]!, me)
+  const { me, plan, note, wasm } = context
+  const tables = tablesFor(context)
   const { kernel } = tables
   const slot = slotOf(me)
-  if (wasm) useRust(kernel, wasm)
+  const host = hostOf(kernel)
   const calls = callsFor(tables, slot, wasm?.memory)
-  const signals = signalCallsFor(tables, slot, slot, wasm !== undefined)
+  const signals = signalCallsFor(tables, slot, slot)
   const interrupted = (): boolean => {
     const signal = signals.claim()
     if (signal) note(N.HANDLES, signal)
@@ -82,28 +76,19 @@ function run(context: Run): void {
     if (visit.io) transfer(context, calls, fd, visit, index)
     if (visit.keep) break
     note(N.CLOSES)
-    note(N.CLOSED, kernel.close(slot, fd))
+    note(N.CLOSED, host.close(slot, fd))
   }
   note(N.ENDS)
-  kernel.end(slot, 0)
+  host.end(slot, 0)
   note(N.GONE)
 }
 
 /** The timer lets an unmatched open stay asleep until the other programs have done all they can. */
-async function page({
-  plan,
-  memories,
-  wasm,
-  beMainThread,
-  gone,
-  isGone,
-  terminate,
-  note,
-}: Run): Promise<void> {
+async function page(context: Run): Promise<void> {
+  const { plan, wasm, beMainThread, gone, isGone, terminate, note } = context
   beMainThread()
-  const { kernel, files } = tablesForPage(memories[0]!)
-  if (wasm) useRustInPage(kernel, wasm)
-  else new Fifos(kernel)
+  const { kernel, files } = tablesForPage(context)
+  if (!wasm) new Fifos(kernel)
   const undertaker = new Undertaker(kernel, files)
   const bury = async (number: number): Promise<void> => {
     await undertaker.find({ number, gone: gone(number) })
@@ -133,11 +118,9 @@ export const subject: Subject<FifoPlan> = {
   sizes: [TABLES_BYTES],
   setUp([memory], plan, alone) {
     formatTables(memory!)
-    const scene = sceneOf(memory!, PAGES_WORKER, alone)
+    const scene = fifoSceneOf(memory!, alone)
     const host = scene.host()
-    const tables = tablesFor(memory!, PAGES_WORKER)
-    if (alone) tables.kernel.core = coreAlone(tables.kernel, alone)
-    worked(callsFor(tables, host, alone?.memory).make())
+    worked(scene.make(host))
     for (const actor of plan.programs.keys()) {
       const slot = scene.fork(host)
       setWorkerOf(memory!, slot, actor)

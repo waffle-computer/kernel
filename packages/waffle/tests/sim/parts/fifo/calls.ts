@@ -8,15 +8,22 @@ import {
   FileType,
   FOLLOW,
   type Kernel,
-  makeFast,
   ROOT_INO,
   WOULD_BLOCK,
 } from "../../../kernel/core.ts"
-import { offeredBy } from "../../rust/core.ts"
+import { offeredBy, onceFree } from "../../rust/core.ts"
 import { ProgramInRust, stagePath } from "../../rust/program.ts"
-import { makesOf, removesOf } from "../../rust/removes.ts"
-import { fileOf, type Tables, untilAnswered, untilWoken } from "../tables.ts"
-import { MODE, PATH, type Visit } from "./plan.ts"
+import { removesOf } from "../../rust/removes.ts"
+import {
+  fastCallsOf,
+  fileOf,
+  type Tables,
+  untilAnswered,
+  untilWoken,
+  type WithFiles,
+} from "../tables.ts"
+import { PATH, type Visit } from "./plan.ts"
+import { makeFifo, makerInRust } from "./scene.ts"
 
 interface Calls {
   make(): number
@@ -44,11 +51,12 @@ function waitFor(
   }
 }
 
-function inTypeScript({ kernel, files }: Tables, slot: number): Calls {
+function inTypeScript(tables: WithFiles, slot: number): Calls {
+  const { kernel, files } = tables
   const fifos = new Fifos(kernel)
   const nodes: Fifos[] = []
   nodes[FileType.FIFO] = fifos
-  const fast = makeFast(kernel, files, {
+  const fast = fastCallsOf(tables, {
     nodes,
     devices: new Map(),
     deviceStats: new Map(),
@@ -66,7 +74,7 @@ function inTypeScript({ kernel, files }: Tables, slot: number): Calls {
   const pipe = (fd: number) => fifos.pipeOf(fileOf(kernel, slot, fd))
   let nonblock = false
   return {
-    make: () => files.node(ROOT_INO, PATH, FileType.FIFO, MODE, () => 0),
+    make: () => makeFifo(files),
     remove: () => files.unlink(ROOT_INO, PATH),
     open(visit, interrupted) {
       nonblock = visit.nonblock
@@ -97,8 +105,6 @@ function inTypeScript({ kernel, files }: Tables, slot: number): Calls {
   }
 }
 
-/** abi::MAKE_FIFO in the mode of mknod. */
-const MAKE_FIFO = 1 << 16
 interface Opens {
   open_staged(caller: number, flags: number, how: number, mode: number, bytes: number): number
   finish_open(caller: number, closesWithExec: number): bigint
@@ -110,14 +116,6 @@ function inRust(kernel: Kernel, slot: number, memory: WebAssembly.Memory): Calls
   const program = new ProgramInRust(kernel, slot)
   const caller = core.caller(slot)
   const staged = (): number => stagePath(core, PATH)
-  const onceFree = (call: () => number): number => {
-    let answer = call()
-    while (answer === Answer.BUSY) {
-      kernel.awaitLock()
-      answer = call()
-    }
-    return answer
-  }
   const meet = (): number => {
     const reply = exports.finish_open(caller, 0)
     const answer = answerOf(reply)
@@ -126,20 +124,17 @@ function inRust(kernel: Kernel, slot: number, memory: WebAssembly.Memory): Calls
     return answer
   }
   return {
-    make() {
-      const make = makesOf(offeredBy(kernel), memory)
-      return onceFree(() => make(caller, staged(), core.stage.byteOffset, MODE | MAKE_FIFO))
-    },
+    make: () => onceFree(kernel, makerInRust(core, slot, memory)),
     remove() {
-      const remove = removesOf(offeredBy(kernel), memory)
-      return onceFree(() => remove(caller, staged(), core.stage.byteOffset))
+      const remove = removesOf(offeredBy(core), memory)
+      return onceFree(kernel, () => remove(caller, staged(), core.stage.byteOffset))
     },
     open(visit, interrupted) {
       const how = visit.access | OpenHow.FOLLOW | (flagsOf(visit) << OpenHow.FD_FLAGS_SHIFT)
-      const answer = onceFree(() => exports.open_staged(caller, 0, how, 0, staged()))
+      const answer = onceFree(kernel, () => exports.open_staged(caller, 0, how, 0, staged()))
       if (answer !== OpenHas.HALF) return answer
-      const fd = waitFor(kernel, slot, () => onceFree(meet), interrupted)
-      kernel.releaseFiles(slot)
+      const fd = waitFor(kernel, slot, () => onceFree(kernel, meet), interrupted)
+      core.releaseFiles(slot)
       return fd
     },
     write(fd, bytes) {
@@ -151,5 +146,8 @@ function inRust(kernel: Kernel, slot: number, memory: WebAssembly.Memory): Calls
   }
 }
 
-export const callsFor = (tables: Tables, slot: number, memory?: WebAssembly.Memory): Calls =>
-  memory ? inRust(tables.kernel, slot, memory) : inTypeScript(tables, slot)
+export const callsFor = (
+  { kernel, files }: Tables,
+  slot: number,
+  memory?: WebAssembly.Memory,
+): Calls => (files ? inTypeScript({ kernel, files }, slot) : inRust(kernel, slot, memory!))
