@@ -6,7 +6,7 @@ import type { Emptied } from "../../../store/disk/emptied.ts"
 import { hasUnsaved, lastChange } from "../../../store/disk/unsaved.ts"
 import { nsAt } from "../../../store/time.ts"
 import { MemoryFile } from "../memory-file.ts"
-import { type Mounted, mounted, type Sizes } from "../mounted.ts"
+import { looksWith, type Mounted, mounted, type Sizes } from "../mounted.ts"
 import type { Programs } from "../programs.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 
@@ -28,8 +28,8 @@ const savedIn = (tab: Mounted): bigint => lastChange(wordsOf(tab), EMPTIED.name)
 const isUnsaved = (tab: Mounted): boolean => inMemory(tab) > savedIn(tab)
 const onDisk = ({ disk }: Mounted): bigint => nsAt(disk.index.latest, 0)
 /** As a page finds it that opens the volume now. */
-const foundIn = (file: MemoryFile): bigint =>
-  mounted(new MemoryFile(file), SIZES, EMPTIED).disk.volume.latest
+const look = looksWith(SIZES, EMPTIED)
+const foundIn = (file: MemoryFile): bigint => look(new MemoryFile(file)).latest
 
 function put(store: Programs, path: string, at = 0): number {
   const handle = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)

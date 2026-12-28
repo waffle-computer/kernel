@@ -23,8 +23,7 @@ export class BootedTerminals {
     const ready = this.readyOf(held)
     // Not everybody asks for it.
     ready.catch(() => {})
-    const closeAndDrain = (): Promise<void> => held.drain()
-    return { held, handle: Object.freeze({ ...held.handle, ready, closeAndDrain }) }
+    return { held, handle: Object.freeze({ ...held.handle, ready }) }
   }
   private async readyOf(held: HeldTerminal): Promise<BootedTerminalReady> {
     const screen = await held.opened

@@ -28,6 +28,8 @@ const ONLY_IN_ORDERS = {
   "begins-anew-without-a-note": "every-end-of-a-new-beginning-in-rust",
   "last-piece-of-a-long-write-goes-in-as-a-whole": "every-turn-of-a-write-that-tries-in-rust",
   "long-read-that-does-not-look-again": "every-stop-of-a-read-in-place-in-rust",
+  "block-kept-after-a-write-in-vain": "every-stop-of-a-write-through-a-block-in-rust",
+  "block-given-without-a-note": "every-end-of-a-write-through-a-block-in-rust",
   "given-up-and-counted-in-two-changes": "every-end-of-a-lock-change-in-rust",
 } as const
 /** Those that take a few seconds. */
@@ -47,6 +49,8 @@ const SHORT_LISTS = [
   "every-end-of-a-new-beginning-in-rust",
   "every-stop-of-a-read-in-place-in-rust",
   "every-stop-of-a-long-read-of-a-program-in-rust",
+  "every-stop-of-a-write-through-a-block-in-rust",
+  "every-end-of-a-write-through-a-block-in-rust",
   "every-end-of-one-epoll-change-in-rust",
   "every-end-of-a-dropped-watch-in-rust",
   "every-end-of-a-wait-for-news-in-rust",

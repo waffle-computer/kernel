@@ -106,6 +106,68 @@ const repeats: Play = async (side) => {
 }
 const sleeps: Play = (_, { sleep }) => sleep()
 
+test("closeAndDrain saves the last write for a late reader while close drops it", async () => {
+  const last: Play = async (side) => {
+    await side.write(encoder.encode("final"))
+    return 0
+  }
+  await withPrograms({ last }, async ({ runtime, worker }) => {
+    const terminal = runtime.openTerminal()
+    await runtime.run("/bin/last", [], { terminal })
+    const draining = terminal.closeAndDrain()
+    expect(terminal.closeAndDrain()).toBe(draining)
+    expect(() => runtime.spawn("/bin/last", [], { terminal })).toThrow("Terminal is closed")
+    terminal.close()
+    await draining
+    expect(openIn(worker)).toBe(0)
+    expect(await new Response(terminal.output).text()).toBe("final")
+    const next = runtime.openTerminal()
+    await runtime.run("/bin/last", [], { terminal: next })
+    next.close()
+    expect(await new Response(next.output).text()).toBe("")
+  })
+})
+test("closeAndDrain hangs up a live writer even if nobody reads", async () => {
+  const printed = Promise.withResolvers<void>()
+  const stays: Play = async (side, { sleep }) => {
+    await side.write(encoder.encode("here"))
+    printed.resolve()
+    return sleep()
+  }
+  await withPrograms({ stays }, async ({ runtime, worker }) => {
+    const terminal = runtime.openTerminal()
+    const command = runtime.spawn("/bin/stays", [], { terminal })
+    await printed.promise
+    await terminal.closeAndDrain()
+    expect((await command.result).exit).toMatchObject({ kind: "signaled", code: 1 })
+    expect(openIn(worker)).toBe(0)
+  })
+})
+test.each([
+  ["paused", false],
+  ["cancelled", true],
+])("closeAndDrain after the reader has %s", async (_, cancel) => {
+  const rest = Promise.withResolvers<void>()
+  const parts: Play = async (side) => {
+    await side.write(encoder.encode("first"))
+    await rest.promise
+    await side.write(encoder.encode("last"))
+    return 0
+  }
+  await withPrograms({ parts }, async ({ runtime, worker }) => {
+    const terminal = runtime.openTerminal()
+    const reader = terminal.output.getReader()
+    const command = runtime.spawn("/bin/parts", [], { terminal })
+    expect(decoder.decode((await reader.read()).value)).toBe("first")
+    if (cancel) await reader.cancel()
+    rest.resolve()
+    await command.result
+    await terminal.closeAndDrain()
+    expect(openIn(worker)).toBe(0)
+    if (!cancel) expect(decoder.decode((await reader.read()).value)).toBe("last")
+    expect((await reader.read()).done).toBe(true)
+  })
+})
 test("output that nobody reads wakes the page once, and is all there later", async () => {
   await withPrograms({ prints }, async ({ runtime, worker }) => {
     const terminal = runtime.openTerminal()
