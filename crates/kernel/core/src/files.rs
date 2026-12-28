@@ -768,7 +768,7 @@ pub fn close(outside: &mut Outside, me: Caller, fd: i32) -> Result<bool, Refusal
     );
     match closed {
         Err(Refusal::NotHere) => {
-            close_apart(outside, me, fd)?;
+            close_apart(outside, me.worker, me.process, fd)?;
             // Nothing dies with a file of the computer. What others have left is for the next one who looks, when this one has an error.
             Ok(is_any_dying())
         }
@@ -778,13 +778,18 @@ pub fn close(outside: &mut Outside, me: Caller, fd: i32) -> Result<bool, Refusal
 /// The same for a file whose end takes more. What the computer says while it closes one of its files is the answer, as on Linux, and
 /// the descriptor is gone all the same. `dup2`, `exec` and the end of a process keep it to themselves.
 #[inline(never)]
-fn close_apart(outside: &mut Outside, me: Caller, fd: Fd) -> Result<(), Refusal> {
+fn close_apart(
+    outside: &mut Outside,
+    worker: Owner,
+    process: &'static Process,
+    fd: Fd,
+) -> Result<(), Refusal> {
     /// No descriptor has this number, so nothing comes to the place.
     const NOTHING: i32 = -1;
-    let area = me.worker.area();
+    let area = worker.area();
     // From a `dup2`, which keeps it to itself.
     area.close_errno().put(0);
-    replace(outside, me.worker, me.process, fd, NOTHING, false)?;
+    replace(outside, worker, process, fd, NOTHING, false)?;
     Errno::from_number(area.close_errno().get()).map_or(Ok(()), |errno| Err(errno.into()))
 }
 /// `dup2` and `close` for a file whose end takes more, see `ends::put_descriptor`. What `from` stands for comes to `place`. Another
