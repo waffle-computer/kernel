@@ -1519,9 +1519,14 @@ const cases: Cases = {
     cold.gives("a change after the failure", (h) => chmod(h, "/open/a", 0o600), 0)
     f.isTrue("the last save predates the change", words[Head.FULL_AT] !== words[Head.CHANGES])
     const asked = words[Head.SYNC_WANT]
-    cold.gives("a new directory", (h) => mkdir(h, "/open/after-failure"), Errno.IO, () => {
-      throw new Error("a permanently failed store was asked to save")
-    })
+    cold.gives(
+      "a new directory",
+      (h) => mkdir(h, "/open/after-failure"),
+      Errno.IO,
+      () => {
+        throw new Error("a permanently failed store was asked to save")
+      },
+    )
     f.equal("no new ticket", words[Head.SYNC_WANT], asked)
     f.isWhole(cold.h)
   },
