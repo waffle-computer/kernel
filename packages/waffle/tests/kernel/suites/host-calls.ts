@@ -42,6 +42,7 @@ const ONLY_IN_PAGE: readonly string[] = [
   "life: an /etc that is missing or a link has the page's files after the next start",
   "files: saved files are there in the next runtime, whole and with their modes",
   "files: a durable write is on the disk before the page goes on",
+  "files: saved folders with thousands of names can be read, also while a file beside them is open",
   "files: nothing is left after the end, although calls still ran",
   "rooted: the next runtime knows what the last one replaced",
   "rooted: nothing is left after the end, although everything was open",
