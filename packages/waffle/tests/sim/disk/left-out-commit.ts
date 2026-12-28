@@ -1,14 +1,23 @@
 import type { Medium } from "./medium.ts"
 import type { Past, Session } from "./tab.ts"
 
-/** A commit that a mount has left out, and where it and the root record are that says that it counts. */
-interface Commit {
+/** What some blocks had. */
+export interface Blocks {
+  readonly blocks: readonly number[]
+  readonly bytes: readonly Uint8Array[]
+}
+export const blocksOf = (medium: Medium, blocks: readonly number[]): Blocks => ({
+  blocks,
+  bytes: medium.bytesIn(blocks),
+})
+export const haveStayed = (medium: Medium, { blocks, bytes }: Blocks): boolean =>
+  medium.bytesIn(blocks).every((now, index) => Buffer.compare(now, bytes[index]!) === 0)
+
+/** A commit that a mount has left out. Its blocks, and the one of the root record that says that it counts. */
+interface Commit extends Blocks {
   /** Everything with that commit, and the state that it made. */
   readonly past: Past
   readonly version: number
-  readonly blocks: readonly number[]
-  /** What was there. */
-  readonly bytes: readonly Uint8Array[]
 }
 /**
  * A mount has left out the last commit, because the device did not give it the root record that says that this one counts. Until an
@@ -25,9 +34,7 @@ export interface LeftOut {
 export function pastOn(medium: Medium, { past, leftOut }: Session): Past {
   const commit = leftOut?.commit
   if (!commit) return past
-  const now = medium.bytesIn(commit.blocks)
-  const isThere = now.every((bytes, index) => Buffer.compare(bytes, commit.bytes[index]!) === 0)
-  return isThere ? commit.past : past
+  return haveStayed(medium, commit) ? commit.past : past
 }
 
 /** The same once a tab goes on with `past`. */

@@ -522,14 +522,7 @@ export function onlyConfirmedIn(
   const log = pieces(file, newest)
   const groups = log.map(({ group }) => group)
   const last = Math.max(0, ...groups)
-  const hasRecord = (block: number, root: Int32Array): boolean =>
-    isSame(
-      wordsOf(file)
-        .subarray((block * PAGE) / 4)
-        .subarray(0, root.length),
-      root,
-    )
-  const placeOf = (root: Int32Array): number => (hasRecord(0, root) ? 0 : 1)
+  const placeOf = (root: Int32Array): number => placeIn(file, root)
   const confirming = roots.filter((root) => root[R.LOG_SAVED]! >= last).map(placeOf)
   if (confirming.length === 0 || !confirming.every((block) => unread.has(block))) return undefined
   if (filesHurtIn(file, last).size === 0) return undefined
@@ -541,8 +534,16 @@ export function onlyConfirmedIn(
     blocks: confirming.concat(own.flatMap(({ first, last: end }) => blocksFrom(first, end))),
   }
 }
-const isSame = (a: Int32Array, b: Int32Array): boolean =>
-  a.length === b.length && a.every((word, index) => word === b[index])
+/** Which of the two places has this root record. */
+function placeIn(file: OpenFile, root: Int32Array): number {
+  const words = wordsOf(file)
+  return root.every((word, index) => word === words[index]) ? 0 : 1
+}
+/** Where the newest root record is. */
+export function newestPlaceIn(file: OpenFile): number | undefined {
+  const [newest] = readRoots(file)
+  return newest && placeIn(file, newest)
+}
 const blocksFrom = (first: number, last: number): readonly number[] =>
   Array.from({ length: last - first + 1 }, (_, index) => first + index)
 
