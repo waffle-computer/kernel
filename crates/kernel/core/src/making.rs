@@ -486,6 +486,11 @@ impl Work<'_> {
     fn make_file(self, order: Order) -> Result<bool, Refusal> {
         let path = self.lay_out(order.path);
         let is_seen = order.has(making_how::AS_SEEN);
+        let end = order.path.len();
+        // A trailing slash asks for a directory, even when replacing text. An existing directory stays.
+        if !is_seen && without_slashes(path, end) < end {
+            return self.walk(end).map(|_| true);
+        }
         let (directory, last, by) = if is_seen {
             let (directory, last, question) = self.seen(order)?;
             (directory, last, question.who)
@@ -493,14 +498,7 @@ impl Work<'_> {
             // Replacement follows the final link too. Only a missing final name may be created.
             let area = self.me.area();
             let looks = self.me.thread.home().get();
-            let found = find(
-                self.edit.quiet(),
-                area,
-                looks,
-                order.path.len(),
-                true,
-                Finding::Last,
-            );
+            let found = find(self.edit.quiet(), area, looks, end, true, Finding::Last);
             match found.unpack() {
                 Ok(Node::Stored(file)) => return self.rewrite(file, order),
                 Ok(Node::Computed(_)) => return Ok(true),
@@ -510,11 +508,6 @@ impl Work<'_> {
             let missed = Missed::of(area).ok_or(Errno::ENOENT)?;
             (missed.directory, Last::Name(missed.name), Who::ROOT)
         } else {
-            let end = without_slashes(path, order.path.len());
-            // A slash at the end asks for a directory, and this makes none. One that is there stays.
-            if end < order.path.len() {
-                return self.walk(order.path.len()).map(|_| true);
-            }
             let from = last_name(path, end);
             let above = if from > 1 {
                 self.walk(from - 1)?
