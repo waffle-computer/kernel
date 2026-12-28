@@ -194,18 +194,28 @@ function afterFull({ files }: FileRuntime, count: number, around: Around): void 
 interface Taker {
   readonly what: string
   readonly says: number
+  /** Something of the other one, which is there as long as nobody takes anything out of it. */
+  readonly brings: string
   take(all: FileRuntime): void
 }
 /** How another tree gets the name of the one that goes. */
 const TAKERS: readonly Taker[] = [
   {
+    what: "an empty directory",
+    says: Errno.ESTALE,
+    brings: TREE,
+    take: ({ beside: { system } }) => makeTree(system, HERE),
+  },
+  {
     what: "another tree",
     says: Errno.ESTALE,
+    brings: `${TREE}/file`,
     take: ({ beside: { system } }) => expect(system.rename(OTHER, HERE)).toBe(0),
   },
   {
     what: "a tree in a volume",
     says: Errno.EXDEV,
+    brings: `${TREE}/file`,
     take: ({ beside: { root, system } }) => {
       expect(system.mkdir(HERE)).toBe(0)
       root.mount(HERE)
@@ -286,7 +296,7 @@ for (const [way, remove] of Object.entries(WAYS)) {
     expect(await errnoOf(remove(all))).not.toBeInstanceOf(Error)
     for (const top of [THIRD, OTHER]) expect(system.stat(`${top}/file`)).toMatchObject({ size: 4 })
   })
-  for (const { what, says, take } of TAKERS)
+  for (const { what, says, brings, take } of TAKERS)
     test(`${way} takes only one tree away when ${what} gets its name`, async () => {
       const heard = new Set<unknown>()
       let at = 0
@@ -302,15 +312,17 @@ for (const [way, remove] of Object.entries(WAYS)) {
           take(all)
           return step()
         })
-        heard.add(await errnoOf(remove(all)))
+        const answer = await errnoOf(remove(all))
+        heard.add(answer)
         if (steps <= at) break
-        const isWhole = (top: string): boolean =>
-          typeof system.stat(`${top}/folder/tree/file`) === "object"
-        expect([at, [HERE, THERE].some(isWhole)]).toEqual([at, true])
+        const isThere = (path: string): boolean => typeof system.stat(path) === "object"
+        expect([{ answer: true }, says]).toContainEqual(answer)
+        // One that comes before the first look is the one to remove. After that it stays, also when the caller hears an error.
+        const mayGo = answer !== says && isThere(`${THERE}/folder/tree/file`)
+        expect([at, answer, mayGo || isThere(brings)]).toEqual([at, answer, true])
         await endAll()
       }
-      const numbers = Array.from(heard).filter((each) => typeof each !== "object")
-      expect(numbers).toEqual([says])
+      expect(heard.has(says)).toBe(true)
       expect(at).toBeGreaterThan(5)
       expect(at).toBeLessThan(MOST_CALLS)
     })
