@@ -505,7 +505,7 @@ export function filesHurtIn(file: OpenFile, group: number): ReadonlySet<number> 
 }
 
 /** A commit that counts only because a root record says so: some of its contents are missing. */
-export interface OnlyConfirmed {
+interface OnlyConfirmed {
   /** The last commit before it. A mount without that record goes on from there. */
   readonly before: number
   /** Where the commit and the record are. */
