@@ -1,4 +1,5 @@
 /** The kernel as everybody reaches it here. Nobody uses more than its tables. */
+import { NOBODY } from "../lock/owners.ts"
 import { AT, formatTables, TABLES_BYTES } from "../lock/tables.ts"
 import {
   F,
@@ -74,6 +75,13 @@ export interface HasWords {
 export const wordsOf = (memory: SharedArrayBuffer): HasWords => ({ words: new Int32Array(memory) })
 export const processWord = ({ words }: HasWords, slot: number, field: number): number =>
   Atomics.load(words, rowOf(slot) + field)
+/** The kernel names a Worker that has a block, behind the processes and the pipes. */
+const FIRST_BORROWER = 1 + KernelRows.MOST_PROCS + KernelRows.MOST_PIPES
+/** The Worker that has a block with this owner on loan for a long write, or `NOBODY`. Only the core in Rust lends them. */
+export function lentTo(owner: number): number {
+  const worker = owner - FIRST_BORROWER
+  return worker >= 0 && worker < MAX_WORKERS ? worker : NOBODY
+}
 /** A stop belongs to the whole process. A thread that must leave immediately ignores it. */
 export function isStopped(kernel: HasWords, slot: number): boolean {
   const kill = processWord(kernel, slot, P.Kill)
