@@ -10,6 +10,7 @@ import {
   fileState,
   isComingBack,
   isDiskGone,
+  isVolumeFree,
   letGo,
   takeBack,
   tellHidden,
@@ -133,6 +134,17 @@ export class Parking {
     this.lostChanges?.look()
     letGo(this.w)
     if (!this.isEnding) tellOfVolume({ fate: Fate.Away })
+    void this.noteUntilClosed(this.w)
+  }
+  /** Notes what isn't saved yet, and once the file is closed, what the last save has left out. */
+  private async noteUntilClosed(w: Int32Array): Promise<void> {
+    const { lostChanges } = this
+    if (!lostChanges) return
+    lostChanges.leaveNote()
+    const isWaiting = (): boolean =>
+      this.isAway && !this.isOver && !isVolumeFree(w) && !isDiskGone(w)
+    while (isWaiting()) await changeOrLook(w, Head.FILE_STATE, fileState(w), LOOK_MS)
+    if (this.isAway && !this.isOver) lostChanges.leaveNote()
   }
   private giveUp(): void {
     // Its end ends the start too, and has told of itself.
@@ -144,8 +156,9 @@ export class Parking {
     // The browser may keep the page, with a volume that nobody else can have then.
     if (!this.w) return this.giveUp()
     this.isAway = true
-    leaveVolume(this.w, this.view.lastSaveMs)
-    this.lostChanges?.left()
+    const note = (): void => this.lostChanges?.leaveNote()
+    leaveVolume(this.w, note, this.view.lastSaveMs)
+    note()
     tellOfVolume({ fate: Fate.Away })
   }
   /** One that keeps its volume when it is hidden also keeps the lock now, and nobody waits for its file. */

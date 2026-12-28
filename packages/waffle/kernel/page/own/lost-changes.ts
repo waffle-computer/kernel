@@ -1,21 +1,17 @@
 /**
- * Tells of changes that a page has lost because it was closed, or loaded again, before the disk had them. That page can't tell it any
- * more, so it leaves a note in `localStorage`, and the next page with the same volume tells it.
+ * Tells of changes that a page has lost because it was closed, loaded again or ended while it was hidden, before the disk had them. That
+ * page can't tell it any more, so it leaves a note in `localStorage`, and the next page with the same volume tells it.
  *
  * The volume decides, not the note. The note only names the last change that the page had. Whoever reads it looks whether the volume had
- * that one when it was opened, so a disk Worker that finishes after its page makes nobody tell a loss that there isn't.
+ * that one when it was opened. So a page can note its changes while they are still being saved, and a disk Worker that finishes after its
+ * page makes nobody tell a loss that there isn't.
  *
  * A note stays as it was written. Its writer or its reader takes it away, and no key is used twice. So two pages can't undo what the
  * other one has written, although nothing keeps them from writing at the same time.
  */
 import { fileState, isAway, isDiskGone } from "../../../store/disk/disk-hold.ts"
 import { lifeLock } from "../../../store/disk/disk-watch.ts"
-import {
-  hasUnsaved,
-  type LastChange,
-  lastChange,
-  type StoreWords,
-} from "../../../store/disk/unsaved.ts"
+import { hasUnsaved, lastChange, type StoreWords } from "../../../store/disk/unsaved.ts"
 import { insist } from "../../../store/disk/web-locks.ts"
 import { msOf, settledNsAt } from "../../../store/time.ts"
 import { FileState, Head } from "../../core.ts"
@@ -45,7 +41,7 @@ interface Note {
   readonly isGivenUp: boolean
   /** All that was changed until then is on the disk, in ms since 1970. What came later may be. */
   readonly since: number
-  /** When the page was left, by the computer's clock. */
+  /** When the page was left or hidden, by the computer's clock. */
   readonly left: number
 }
 
@@ -96,28 +92,35 @@ export class LostChanges {
     this.startedAt = settledNsAt(this.options.files.w, Head.LATEST)
     this.looking = setTimeout(() => this.look(), LOOK_AFTER_MS)
   }
-  /** The page is left, and has waited for its last save as long as it may. */
-  left(): void {
+  /**
+   * The page is left or hidden, and the browser may end it at any moment. It notes what isn't saved by now, instead of what it has noted
+   * before. So it does this as soon as its last save has begun, and again when that is over or has had its time.
+   */
+  leaveNote(): void {
     this.look()
-    this.back()
-    const { files, volume, life } = this.options
-    const { w } = files
-    // Most pages have saved everything. Only for the others it is worth to look where each file is.
-    if (this.startedAt === undefined || hasFailed(w) || !hasUnsaved(files)) return
-    const last = lastChange(files, EMPTIED)
-    if (!last.isUnsaved || last.time <= this.startedAt) return
+    const note = this.unsaved()
+    if (!note) return this.back()
+    const { volume, life } = this.options
     const key = `${Prefix.NOTE}${life}:${this.count++}:${volume}`
-    orNothing(() => this.storage?.setItem(key, JSON.stringify(this.noteOf(last))))
+    // The one before goes only after this one is there. It is still right when there is no room for this one.
+    if (!this.write(key, note)) return
+    this.back()
     this.ownKey = key
   }
-  private noteOf({ time, mayBeThere }: LastChange): Note {
+  private unsaved(): Note | undefined {
     const { files, found } = this.options
     const { w } = files
+    // Asked first. The last save can end while the rest is looked at, and the file is given away then with all of it.
+    const wasAway = isAway(w)
+    // Most pages have saved everything. Only for the others it is worth to look where each file is.
+    if (this.startedAt === undefined || hasFailed(w) || !hasUnsaved(files)) return undefined
+    const { time, isUnsaved, mayBeThere } = lastChange(files, EMPTIED)
+    if (!isUnsaved || time <= this.startedAt) return undefined
     return {
       volume: found.id,
       isOnDisk: !found.isNew || Atomics.load(w, Head.COMMITS) > 0,
       last: String(time),
-      isGivenUp: isAway(w) && !mayBeThere,
+      isGivenUp: wasAway && !mayBeThere,
       since: msOf(found.latest),
       left: Date.now(),
     }
@@ -204,6 +207,12 @@ export class LostChanges {
     await asking.catch(() => {})
   }
 
+  /** False when the browser has no room for it. */
+  private write(key: string, note: Note): boolean {
+    const { storage } = this
+    if (!storage) return false
+    return orNothing(() => (storage.setItem(key, JSON.stringify(note)), true)) ?? false
+  }
   private read(key: string): Note | undefined {
     return orNothing(() => noteIn(this.storage?.getItem(key) ?? ""))
   }

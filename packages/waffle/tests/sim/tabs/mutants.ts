@@ -147,8 +147,8 @@ export const mutants: readonly SuiteMutant[] = [
   {
     name: "starts-on-in-a-page-that-is-left",
     file: PARKING,
-    find: "    if (!this.w) return this.giveUp()\n    this.isAway = true\n    leaveVolume",
-    replace: "    if (!this.w) return\n    this.isAway = true\n    leaveVolume",
+    find: "    if (!this.w) return this.giveUp()\n    this.isAway = true\n    const note",
+    replace: "    if (!this.w) return\n    this.isAway = true\n    const note",
     caughtBy: Rule.STOPS_WITHOUT,
   },
   {
@@ -170,8 +170,8 @@ export const mutants: readonly SuiteMutant[] = [
   {
     name: "left-page-keeps-the-volume",
     file: PARKING,
-    find: "    leaveVolume(this.w, this.view.lastSaveMs)\n",
-    replace: "    if (this.isOver) leaveVolume(this.w, this.view.lastSaveMs)\n",
+    find: "    leaveVolume(this.w, note, this.view.lastSaveMs)\n",
+    replace: "    if (this.isOver) leaveVolume(this.w, note, this.view.lastSaveMs)\n",
     caughtBy: Rule.STOPS_WITHOUT,
   },
   {
@@ -460,8 +460,8 @@ export const mutants: readonly SuiteMutant[] = [
     // Beside a page that has waited for its last save as long as it may.
     name: "closed-page-does-not-wait-for-its-save",
     file: PARKING,
-    find: "    leaveVolume(this.w, this.view.lastSaveMs)\n",
-    replace: "    leaveVolume(this.w, 0)\n",
+    find: "    leaveVolume(this.w, note, this.view.lastSaveMs)\n",
+    replace: "    leaveVolume(this.w, note, 0)\n",
     caughtBy: Rule.SAVES_ALL,
   },
   {

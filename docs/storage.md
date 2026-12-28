@@ -370,7 +370,7 @@ const runtime = createRuntime({
 | ----------- | --------------------------------------------------------------------------------------------------- |
 | `workspace` | The name of the workspace                                                                           |
 | `since`     | Everything that was changed until then is there. `0` when nothing was saved before, or nobody knows |
-| `until`     | When the page was closed                                                                            |
+| `until`     | When the page was closed, or hidden if it ended after that without another word                     |
 
 Both times are in milliseconds since 1970. One page is told, once. In a [joined workspace](#workspace-presence)
 that is the leader. A page that has the workspace already hears it too: a hidden tab with a full disk can
@@ -380,14 +380,18 @@ its unsaved changes. When the next page with the same workspace finds that some 
 disk, it asks for a lock that the old page has. Chromium can end the kept page because of that. The changes
 are lost then, and the next page is told.
 
-A closed page with unsaved changes leaves a note in `localStorage`, under a key that begins with
-`waffle-unsaved:`. The next one compares it with what is on the disk, so a save that ends after the page
-was closed is no loss. Neither is what was only in `/tmp`, which every start empties. The next page usually
+A page with unsaved changes leaves a note in `localStorage` when it is closed, and when it is hidden and
+[gives its storage up](#park-a-hidden-page). The key begins with `waffle-unsaved:`. The page writes the note as
+soon as its last save has begun, because the browser can end it in the middle of that. It takes the note away
+once everything is saved. The next page compares the note with what is on the disk, so a save that ends after
+the page is no loss. Neither is what was only in `/tmp`, which every start empties. The next page usually
 looks for notes about a second after its start, so that nothing else waits for `localStorage`. It looks earlier
 when it gives its storage up, is left or ends before that. Nobody is told:
 
-- of what a program still changes after its page was left, because the note is written before
-- when the page crashes, or the browser ends it while it is hidden, because it can't leave a note then
+- of what a program still changes after its page has written its last note
+- when the page crashes, or the browser ends it while it is hidden and has kept its storage
+- when the browser ends the page before that one hears that it is left. In Chromium the note was there 5 to 28 ms
+  after a next page on another site had begun, and after up to 105 ms in a page that was busy
 - when the browser gives the page no `localStorage`, or that is full, or the app clears it
 - when Firefox itself ends within some seconds after the page, because it writes `localStorage` to the
   disk later
@@ -477,8 +481,8 @@ had not saved is lost, and the `onError` of the next owner
 
 Whoever waits this way ends no page that is still at its last save, because such a page doesn't have that lock yet.
 A tab or a runtime that starts at that very moment still can, if the page was left for another site. It asks whether
-somebody has the workspace, and Chromium ends the page for that. The changes of that last save are lost then, and
-nobody is told.
+somebody has the workspace, and Chromium ends the page for that. What the page had not saved by then is lost, and the
+next owner hears it in the same way.
 
 What was saved before the page was left stays. The page has the rest in its memory, and saves it when somebody
 goes back. Nothing says how long that is possible. A next page with the same workspace checks whether changes of

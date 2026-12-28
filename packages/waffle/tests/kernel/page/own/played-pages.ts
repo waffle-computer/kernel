@@ -55,6 +55,8 @@ export interface Opening {
   readonly name?: string
   readonly storage?: () => NoteStorage | null
   readonly file?: MemoryFile
+  /** What happens while the page writes a note, after it has looked what is unsaved. */
+  readonly whileNoting?: (page: Page) => void
 }
 export class Site {
   readonly storage = new PlayedStorage()
@@ -94,7 +96,7 @@ export class Page {
     private readonly site: Site,
     life: string,
     readonly file: MemoryFile,
-    { name = NAME, storage = () => site.storage }: Opening,
+    { name = NAME, storage = () => site.storage, whileNoting }: Opening,
   ) {
     this.tab = mounted(file, SIZES, EMPTIED)
     this.tab.disk.loader.names(ROOT_INO)
@@ -103,9 +105,19 @@ export class Page {
       void site.locks.request(lifeLock(life), {}, keep)
     }).then(() => {})
     const { store, disk } = this.tab
+    const found = foundIn(disk)
+    const noting = (): string => {
+      whileNoting?.(this)
+      return found.id
+    }
     this.changes = new LostChanges({
       files: store,
-      found: foundIn(disk),
+      found: {
+        ...found,
+        get id() {
+          return noting()
+        },
+      },
       volume: encodeURIComponent(name),
       life,
       onError: (error) => void this.told.push(error),
@@ -186,7 +198,7 @@ export class Page {
     await Bun.sleep(0)
   }
   async close(): Promise<void> {
-    this.changes.left()
+    this.changes.leaveNote()
     await this.end()
   }
   /** Another page has a note for this one. */

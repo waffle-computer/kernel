@@ -37,9 +37,9 @@ export interface SharedFilesystemState {
 }
 
 /**
- * A page was closed, or loaded again, before the disk had its last changes, and they are gone. `onError` of the next page with
- * that workspace hears of it once, and so does a page that has it already. The error is told apart by its `name`. See
- * docs/storage.md.
+ * A page was closed, loaded again or ended while it was hidden, before the disk had its last changes, and they are gone. `onError` of
+ * the next page with that workspace hears of it once, and so does a page that has it already. The error is told apart by its `name`.
+ * See docs/storage.md.
  */
 export interface ChangesLostError extends Error {
   readonly name: "ChangesLostError"
@@ -47,7 +47,7 @@ export interface ChangesLostError extends Error {
   readonly workspace: string
   /** All that was changed until then is there, in ms since 1970. 0 when nothing was saved before, or nobody can say it. */
   readonly since: number
-  /** When that page was closed. */
+  /** When that page was closed, or hidden if it has ended after that without another word. */
   readonly until: number
 }
 

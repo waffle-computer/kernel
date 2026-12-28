@@ -78,7 +78,7 @@ test("a page that is left may never go on, so it leaves that at once", async () 
   next.changes.started()
   next.change("/later")
   next.save()
-  next.changes.left()
+  next.changes.leaveNote()
   const [note, ...others] = notesIn(site)
   expect(others).toEqual([note!.replace("waffle-unsaved:", "waffle-missing:")])
 })
@@ -91,7 +91,7 @@ test("the error says which workspace, and from when to when", () => {
     until: CLOSED_AT,
   })
   expect(message).toBe(
-    'workspace "my notes": a page that was closed at 2026-12-25T12:00:09.000Z had not saved changes after 2026-12-25T12:00:01.000Z',
+    'workspace "my notes": a page that was closed or hidden at 2026-12-25T12:00:09.000Z had not saved changes after 2026-12-25T12:00:01.000Z',
   )
 })
 test("a name that is only taken away counts too", async () => {
@@ -130,7 +130,7 @@ test("a page that is left during a save has lost nothing once all of it is writt
   const { site, page } = await changed({ file })
   const ends: { found: MemoryFile; notes: [string, string][] }[] = []
   file.onCall = (found) => {
-    page.changes.left()
+    page.changes.leaveNote()
     ends.push({ found, notes: Array.from(site.storage.entries) })
   }
   page.save()
@@ -153,20 +153,20 @@ test("a page that is left during a save has lost nothing once all of it is writt
 test("a page that has saved everything leaves no note", async () => {
   const { site, page } = await changed()
   page.save()
-  page.changes.left()
+  page.changes.leaveNote()
   expect(notesIn(site)).toEqual([])
 })
 test("what only the start has changed is no loss, and neither is a page that is left before its start is over", async () => {
   const site = new Site()
   const page = await site.begin()
   page.change("/start")
-  page.changes.left()
+  page.changes.leaveNote()
   expect(notesIn(site)).toEqual([])
   page.changes.started()
-  page.changes.left()
+  page.changes.leaveNote()
   expect(notesIn(site)).toEqual([])
   page.change("/own")
-  page.changes.left()
+  page.changes.leaveNote()
   expect(notesIn(site)).toHaveLength(1)
 })
 test("what a start throws away from `/tmp` is no loss", async () => {
@@ -177,10 +177,10 @@ test("what a start throws away from `/tmp` is no loss", async () => {
   const page = await site.begin()
   expect(page.has("/tmp/start1")).toBe(false)
   page.changes.started()
-  page.changes.left()
+  page.changes.leaveNote()
   expect(notesIn(site)).toEqual([])
   page.create("/tmp/file")
-  page.changes.left()
+  page.changes.leaveNote()
   expect(notesIn(site)).toEqual([])
 })
 test("neither is what a hidden page has written to `/tmp` after it has saved everything and given its file away", async () => {
@@ -195,29 +195,98 @@ test("neither is what a hidden page has written to `/tmp` after it has saved eve
 })
 test("a disk Worker that finishes after its page leaves nothing to tell", async () => {
   const { site, page } = await changed()
-  page.changes.left()
+  page.changes.leaveNote()
   expect(notesIn(site)).toHaveLength(1)
   page.save()
   await page.end()
   expect(await heard(await site.open())).toEqual([])
   expect(notesIn(site)).toEqual([])
 })
+test("a page takes its note away once everything is saved", async () => {
+  const { site, page } = await changed()
+  page.changes.leaveNote()
+  expect(notesIn(site)).toHaveLength(1)
+  page.save()
+  page.changes.leaveNote()
+  expect(notesIn(site)).toEqual([])
+})
+test("what is changed after a note is in the next one", async () => {
+  const { site, page } = await changed()
+  page.changes.leaveNote()
+  page.save()
+  page.change("/later")
+  setSystemTime(CLOSED_AT + 1)
+  page.changes.leaveNote()
+  await page.end()
+  expect(await heard(await site.open())).toEqual([loss(CHANGED_AT, CLOSED_AT + 1)])
+})
+test("a note stays when there is no room for the next one", async () => {
+  const { site, page } = await changed()
+  page.changes.leaveNote()
+  const notes = notesIn(site)
+  site.storage.refused = ["setItem"]
+  page.changes.leaveNote()
+  expect(notesIn(site)).toEqual(notes)
+  await page.end()
+  expect(await heard(await site.open())).toEqual([loss()])
+})
+test("a save that ends while the page writes its note makes it no loss", async () => {
+  const site = new Site()
+  setSystemTime(SAVED_AT)
+  const page = await site.open({
+    whileNoting(page) {
+      page.save()
+      page.giveAway()
+    },
+  })
+  page.change("/last")
+  page.changes.leaveNote()
+  expect(notesIn(site)).toHaveLength(1)
+  await page.end()
+  expect(await heard(await site.open())).toEqual([])
+})
+test.each([true, false])(
+  "the next page waits for the volume while this one still saves. It is told of a loss unless that save has come through: %p",
+  async (isSaved) => {
+    const { site, page } = await changed()
+    const saving = Promise.withResolvers<void>()
+    void site.locks.request("volume", {}, () => saving.promise)
+    page.changes.leaveNote()
+    const next = Promise.withResolvers<Page>()
+    void site.locks.request("volume", {}, async () => next.resolve(await site.open()))
+    await Bun.sleep(0)
+    if (isSaved) page.save()
+    await page.end()
+    saving.resolve()
+    expect(await heard(await next.promise)).toEqual(isSaved ? [] : [loss()])
+    expect(notesIn(site)).toEqual([])
+  },
+)
+test("a page whose volume somebody else has now notes nothing of what that one changes", async () => {
+  const { site, page } = await changed()
+  page.save()
+  page.giveAway()
+  const other = await site.open()
+  other.change("/later")
+  page.changes.leaveNote()
+  expect(notesIn(site)).toEqual([])
+})
 test("a page that comes back takes its note away", async () => {
   const { site, page } = await changed()
-  page.changes.left()
+  page.changes.leaveNote()
   page.changes.back()
   expect(notesIn(site)).toEqual([])
 })
 test("a page that is left twice has one note", async () => {
   const { site, page } = await changed()
-  page.changes.left()
-  page.changes.left()
+  page.changes.leaveNote()
+  page.changes.leaveNote()
   expect(notesIn(site)).toHaveLength(1)
 })
 
 test("nothing is told as long as somebody can come back to the page", async () => {
   const { site, page } = await changed()
-  page.changes.left()
+  page.changes.leaveNote()
   const next = await site.open()
   expect(await heard(next)).toEqual([])
   await page.end()
@@ -226,7 +295,7 @@ test("nothing is told as long as somebody can come back to the page", async () =
 })
 test("nothing is told of a page to which somebody has come back", async () => {
   const { site, page } = await changed()
-  page.changes.left()
+  page.changes.leaveNote()
   const next = await site.open()
   page.changes.back()
   await page.end()
@@ -234,7 +303,7 @@ test("nothing is told of a page to which somebody has come back", async () => {
 })
 test("when the next page ends before it could tell it, the one after it does, though the volume has later changes", async () => {
   const { site, page } = await changed()
-  page.changes.left()
+  page.changes.leaveNote()
   const next = await site.open()
   await next.end()
   await page.end()
@@ -244,7 +313,7 @@ test("when the next page ends before it could tell it, the one after it does, th
 })
 test("of two pages that wait for the same one, only one tells it", async () => {
   const { site, page } = await changed()
-  page.changes.left()
+  page.changes.leaveNote()
   const pages = [await site.open(), await site.open()]
   await page.end()
   expect((await Promise.all(pages.map(heard))).flat()).toEqual([loss()])
@@ -269,7 +338,7 @@ test("a page that has given its file away says nothing of others until it has it
   setSystemTime(CHANGED_AT)
   other.change("/last")
   setSystemTime(CLOSED_AT)
-  other.changes.left()
+  other.changes.leaveNote()
   page.hearAll()
   await other.end()
   // The other one's disk Worker could have saved it after all.
@@ -312,14 +381,14 @@ test.each([FileState.CHANGED, FileState.CLEARED])(
   async (state) => {
     const { site, page } = await changed()
     setFileState(page.w, state)
-    page.changes.left()
+    page.changes.leaveNote()
     expect(notesIn(site)).toEqual([])
   },
 )
 test("neither does a page whose disk Worker has ended", async () => {
   const { site, page } = await changed()
   page.w[Head.DISK_GONE] = 1
-  page.changes.left()
+  page.changes.leaveNote()
   expect(notesIn(site)).toEqual([])
 })
 test("a site that was cleared has lost nothing that anybody has to tell", async () => {
@@ -363,7 +432,7 @@ test.each(["length", "key", "getItem", "setItem", "removeItem"] as const)(
     site.storage.refused = [call]
     const next = await site.open()
     next.change("/later")
-    next.changes.left()
+    next.changes.leaveNote()
     next.changes.back()
     next.changes.end()
   },
@@ -380,7 +449,7 @@ test.each([
   "a page to which the browser gives no `localStorage` because it %s goes on without",
   async (_, storage) => {
     const { page } = await changed({ storage })
-    page.changes.left()
+    page.changes.leaveNote()
     page.changes.back()
     expect(await heard(page)).toEqual([])
   },
