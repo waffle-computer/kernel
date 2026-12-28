@@ -4,7 +4,14 @@ import { Errno } from "../../../vfs/errno.ts"
 import { StoreErrno } from "../core.ts"
 import { isInRust } from "../core/files.ts"
 import { chooseForFile } from "../scene.ts"
-import { afterLook, type Around, aroundLooks, aroundRemoval, aroundSteps } from "./after-look.ts"
+import {
+  afterLook,
+  type Around,
+  aroundListing,
+  aroundLooks,
+  aroundRemoval,
+  aroundSteps,
+} from "./after-look.ts"
 import { errnoOf, type FileRuntime } from "./api/files/file-runtime.ts"
 import { bytesOf, endAll, start } from "./api/rooted/product.ts"
 
@@ -128,6 +135,21 @@ const WAYS: Readonly<Record<string, Way>> = {
       await folder.close()
     }
   },
+}
+/** An empty directory, a file, and two directories with a file. */
+function plantChildren(system: Program): void {
+  makeTree(system, HERE)
+  expect(system.mkdir(OTHER)).toBe(0)
+  for (const name of ["empty", "full", "linked"]) expect(system.mkdir(`${TREE}/${name}`)).toBe(0)
+  for (const path of [`${TREE}/file`, `${TREE}/full/file`, `${TREE}/linked/file`, `${OTHER}/file`])
+    expect(system.write(path, bytesOf("text"))).toBe(4)
+}
+/** Each of them that is still there becomes something of another type. */
+function replaceChildren(system: Program): void {
+  if (system.rmdir(`${TREE}/empty`) === 0) system.write(`${TREE}/empty`, bytesOf("new"))
+  if (system.unlink(`${TREE}/file`) === 0) system.mkdir(`${TREE}/file`)
+  if (system.rename(`${TREE}/full`, "/tmp/full") === 0) system.write(`${TREE}/full`, bytesOf("new"))
+  if (system.rename(`${TREE}/linked`, "/tmp/linked") === 0) system.symlink(OTHER, `${TREE}/linked`)
 }
 /** A tree without a volume, also when the last removal has found this one. */
 function plant({ beside: { system } }: FileRuntime): void {
@@ -327,18 +349,41 @@ for (const [way, remove] of Object.entries(WAYS)) {
       expect(at).toBeGreaterThan(5)
       expect(at).toBeLessThan(MOST_CALLS)
     })
-  test(`${way} ends although a program adds a name at each step`, async () => {
-    const all = await start()
-    const { system } = all.beside
-    makeTree(system, HERE)
-    expect(system.write(`${TREE}/first`, bytesOf("gone"))).toBe(4)
-    let names = 0
-    aroundSteps(all.files, (step) => {
-      if (names < MOST_NAMES) expect(system.write(`${TREE}/${names++}`, bytesOf("new"))).toBe(3)
-      return step()
+  for (const [where, directory] of [
+    ["", TREE],
+    [" in a directory of the tree", `${TREE}/below`],
+  ] as const)
+    test(`${way} ends although a program adds a name at each step${where}`, async () => {
+      const all = await start()
+      const { system } = all.beside
+      makeTree(system, HERE)
+      if (directory !== TREE) expect(system.mkdir(directory)).toBe(0)
+      expect(system.write(`${directory}/first`, bytesOf("gone"))).toBe(4)
+      let names = 0
+      aroundSteps(all.files, (step) => {
+        if (names < MOST_NAMES)
+          expect(system.write(`${directory}/${names++}`, bytesOf("new"))).toBe(3)
+        return step()
+      })
+      expect(await errnoOf(remove(all))).toBe(Errno.ENOTEMPTY)
+      expect(names).toBeLessThan(MOST_NAMES)
     })
-    expect(await errnoOf(remove(all))).toBe(Errno.ENOTEMPTY)
-    expect(names).toBeLessThan(MOST_NAMES)
+  test(`${way} also takes away what gets the name of something in the tree`, async () => {
+    // The change comes before the first step, before the second one and so on, until the removal has no more.
+    for (let at = 0, steps = Infinity; steps > at; at++) {
+      const all = await start()
+      const { system } = all.beside
+      plantChildren(system)
+      steps = 0
+      aroundSteps(all.files, (step) => {
+        if (steps++ === at) replaceChildren(system)
+        return step()
+      })
+      expect([at, await errnoOf(remove(all))]).toEqual([at, { answer: true }])
+      expect(system.stat(TREE)).toBe(-StoreErrno.NOENT)
+      expect(system.stat(`${OTHER}/file`)).toMatchObject({ size: 4 })
+      await endAll()
+    }
   })
 }
 
@@ -366,22 +411,22 @@ test("a folder's unlink() takes away many names", async () => {
     expect(system.stat(TREE)).toBe(-StoreErrno.NOENT)
   }
 })
-test("a folder's unlink() reads the names of a directory once", async () => {
-  const all = await start()
-  const { beside, files } = all
-  makeTree(beside.system, HERE)
-  expect(beside.system.write(`${HERE}/file`, bytesOf("kept"))).toBe(4)
-  expect(beside.system.mkdir(`${TREE}/first`)).toBe(0)
-  const readdir = files.readdir.bind(files)
-  let names = 0
-  files.readdir = (...given) => {
-    for (const enough = Math.min(names + 300, MOST_NAMES); names < enough; names++)
-      expect(beside.system.link(`${HERE}/file`, `${TREE}/${names}`)).toBe(0)
-    return readdir(...given)
-  }
-  expect(await WAYS["a folder's unlink()"]!(all)).toBe(true)
-  expect(names).toBe(300)
-})
+for (const [way, remove] of Object.entries(WAYS))
+  test(`${way} reads the names of a directory once`, async () => {
+    const all = await start()
+    const { system } = all.beside
+    makeTree(system, HERE)
+    expect(system.write(`${HERE}/file`, bytesOf("kept"))).toBe(4)
+    expect(system.mkdir(`${TREE}/first`)).toBe(0)
+    let names = 0
+    aroundListing(all.files, (read) => {
+      for (const enough = Math.min(names + 300, MOST_NAMES); names < enough; names++)
+        expect(system.link(`${HERE}/file`, `${TREE}/${names}`)).toBe(0)
+      return read()
+    })
+    expect(await remove(all)).toBe(true)
+    expect(names).toBe(300)
+  })
 test("a directory that a volume hides goes, unless there is one in it", async () => {
   const { all } = await withVolume()
   const { root, system } = all.beside

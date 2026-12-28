@@ -1,5 +1,6 @@
 /** Runs the kernel's tests in Bun and in browsers. See `README.md`, or start it without arguments. */
 import { join } from "node:path"
+import { CommandCleanupError } from "../../scripts/owned-command.ts"
 import { runBrowserSuite } from "../../scripts/browser-command.ts"
 import {
   type Command,
@@ -13,7 +14,7 @@ import { makeRunFolder } from "./runner/folder.ts"
 import { Engine } from "./runner/names.ts"
 import { endLeftSession } from "./runner/safari.ts"
 import { namesMisuse, type Plan } from "./runner/plan.ts"
-import { prepare } from "./runner/prepare.ts"
+import { type Comparisons, prepare } from "./runner/prepare.ts"
 import {
   isSurprise,
   type JobResult,
@@ -39,6 +40,7 @@ class Run {
   private readonly results: JobResult[] = []
   /** How long the parts of a suite took together, by title. */
   private readonly times = new Map<string, number>()
+  private sides: Comparisons = new Map()
   private parts = 0
   private reason = ""
   constructor(
@@ -57,7 +59,7 @@ class Run {
     const timer = setTimeout(() => this.stop("the time is over"), limitMs)
     const started = performance.now()
     try {
-      await prepare(jobs, this.command.wanted, this.folder)
+      this.sides = await prepare(jobs, this.command.wanted, this.folder, this.stopped.signal)
       console.log(
         `Built in ${seconds(performance.now() - started)}. ${jobs.length} parts, ${sideBySide} at a time.`,
       )
@@ -110,6 +112,7 @@ class Run {
       limitMs,
       knownLimitMs,
       folder: this.folder,
+      sides: this.sides.get(job.suite) ?? [],
       rows: `${at}.jsonl`,
       log: `${at}.log`,
       browserLog: `${at}.browser.log`,
@@ -169,11 +172,15 @@ async function main(argv: readonly string[]): Promise<number> {
   const folder = await makeRunFolder()
   const run = new Run(command, folder.path)
   for (const signal of SIGNALS) process.on(signal, () => run.stop(`got ${signal}`))
+  let canRemove = true
   try {
     return await run.everything()
+  } catch (error) {
+    canRemove = !(error instanceof CommandCleanupError)
+    throw error
   } finally {
     await endLeftSession(folder.path)
-    await folder.remove()
+    if (canRemove) await folder.remove()
   }
 }
 try {

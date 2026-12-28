@@ -101,8 +101,8 @@ const pageIn = (window: Window): LosingPage | undefined =>
 
 const losing = {
   /** Starts, and changes nothing itself. */
-  async start(volume: string, disk: Disk): Promise<Runtime> {
-    const runtime = createRuntime(onDisk(volume, disk))
+  async start(volume: string, disk: Disk, view?: PageView): Promise<Runtime> {
+    const runtime = createRuntime(onDisk(volume, disk), undefined, view)
     await runtime.filesystem.ready()
     return runtime
   },

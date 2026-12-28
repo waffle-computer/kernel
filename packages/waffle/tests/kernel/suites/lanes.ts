@@ -16,7 +16,7 @@ import {
 import type { ScriptCase } from "../../programs/case.ts"
 import { RANG } from "../../programs/lane/cases.ts"
 import { programsOf } from "../hosts/machine.ts"
-import { measureCosts } from "../lane/costs.ts"
+import { costSides, measureCosts } from "../lane/costs.ts"
 import { openFirst } from "../lane/first-open.ts"
 import { checkRealm } from "../lane/realm.ts"
 import { startStrangers } from "../lane/strangers.ts"
@@ -155,6 +155,7 @@ const suite: Suite = {
   when: When.Change,
   // These two parts ask the page for files and let it vouch for programs.
   site: (_kernel, part) => (part === FIRST || part === STRANGERS ? Site.Late : Site.New),
+  compares: (wanted) => (wanted.includes(COSTS) ? costSides(wanted) : []),
   guests: async () =>
     kernelGuests(...USUAL, "jsguest", "jsnamed", "costs", "costs-lane", "late").concat(
       cPrograms(await findCases([`${AREA}/`])),

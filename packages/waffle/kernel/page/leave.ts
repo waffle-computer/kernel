@@ -14,10 +14,13 @@ const CLOSE_MS = 50
  *
  * It does not ask for a sync. That would write this page's mark, and the programs of a page that comes back would end although
  * this one only looked.
+ *
+ * `begun` is called as soon as the Worker has been told. The browser can end the page at any moment from then on.
  */
-export function leaveVolume(w: Int32Array, limitMs = LAST_SAVE_MS): void {
+export function leaveVolume(w: Int32Array, begun: () => void, limitMs = LAST_SAVE_MS): void {
   letGo(w)
   const limit = performance.now() + limitMs
+  begun()
   // A page's own thread may not wait in any other way.
   while (mayKeepVolume(w) && performance.now() < limit);
 }

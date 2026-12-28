@@ -3,9 +3,23 @@ import { Source } from "../changes.ts"
 import { Fault } from "./mistakes.ts"
 
 const { KERNEL, FAST } = Source
+const clearNews = "    if (!keep) this.set(row + P.News, ChildNews.NONE)\n"
+const sendChildSignal = "  kernel.sendLocked(parent, Signal.CHLD)\n"
 export const faults = [
-  fault(...Fault.REPEAT, KERNEL, "    if (!keep) this.set(row + P.News, ChildNews.NONE)\n", ""),
-  fault(...Fault.NEWS, Source.JOBS, "  kernel.sendLocked(parent, Signal.CHLD)\n", ""),
+  fault(...Fault.REPEAT, KERNEL, clearNews, ""),
+  fault(...Fault.NEWS, Source.JOBS, sendChildSignal, ""),
+  fault(
+    ...Fault.REPEAT_CONTINUE,
+    KERNEL,
+    clearNews,
+    "    if (!keep && news !== ChildNews.CONTINUED) this.set(row + P.News, ChildNews.NONE)\n",
+  ),
+  fault(
+    ...Fault.CONTINUE_NEWS,
+    Source.JOBS,
+    sendChildSignal,
+    "  if (news !== ChildNews.CONTINUED) kernel.sendLocked(parent, Signal.CHLD)\n",
+  ),
   fault(
     ...Fault.ADOPT,
     KERNEL,

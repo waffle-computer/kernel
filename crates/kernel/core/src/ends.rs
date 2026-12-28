@@ -37,7 +37,7 @@ use ground::lock::{self, Locked, Outside, Quiet};
 use ground::tables::area::Loaded;
 use ground::tables::files::{BlockOwner, Descriptor, KeptText};
 use ground::tables::global;
-use ground::tables::processes::{Lives, Pid, Process, Reason, Signal, SignalSet, Status};
+use ground::tables::processes::{Lives, Pid, Process, Reason, Signal, SignalSet, Status, Uid};
 use ground::tables::store::head;
 use ground::word::{OrZero, Word};
 
@@ -610,10 +610,10 @@ impl Which {
 struct Child {
     pid: Pid,
     status: Status,
+    uid: Uid,
     time: u64,
 }
-/// The two words of a [`Reply`] with the child's number, then its status and its [`time_with_children`]. All are 0 when there is
-/// none yet.
+/// The [`Reply`] with the child's number, then its status, real uid and [`time_with_children`]. With no event all are 0.
 #[unsafe(no_mangle)]
 pub extern "C" fn wait_into(caller: u32, which: i32, id: i32, how: i32) -> Loaded {
     let (me, mut outside) = begin(caller);
@@ -624,15 +624,16 @@ pub extern "C" fn wait_into(caller: u32, which: i32, id: i32, how: i32) -> Loade
         Pid(id),
         Wait::from_number(how),
     );
-    let (pid, status, time) = match result {
-        Ok(Some(Child { pid, status, time })) => (pid.0, status.number(), time),
-        Ok(None) | Err(_) => (0, 0, 0),
+    let (pid, status, uid, time) = match result {
+        Ok(Some(child)) => (child.pid.0, child.status.number(), child.uid.0, child.time),
+        Ok(None) | Err(_) => (0, 0, 0, 0),
     };
     let (answer, value) = Reply::from(result.map(|_| pid as u32)).words();
     let reply = me.area().reply();
     reply.at(0).put(answer.number());
     reply.at(1).put(value as i32);
     reply.at(2).put(status);
+    reply.at(3).put(uid);
     me.area().child_time().put(time);
     reply.into()
 }
@@ -679,6 +680,7 @@ fn wait_for(
             let child = Child {
                 pid: row.pid().get(),
                 status,
+                uid: row.uid().get(),
                 time: time_with_children(locked.quiet(), slot),
             };
             if !wait.keeps {
