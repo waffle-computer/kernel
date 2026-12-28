@@ -1,4 +1,5 @@
 import { type Directory, type DiskFile, type SiteStorage } from "../../../store/disk/disk-file.ts"
+import { ROOT_BLOCKS } from "../../../store/disk/space.ts"
 import {
   type Aim,
   AimCounts,
@@ -266,6 +267,8 @@ export class Device {
   missedContents = 0
   /** Of each block that the last read did not bring: so many looks at just this block have failed in a row. */
   readonly unread = new Map<number, number>()
+  /** For each root record that this mount has asked for, whether the device gave it the first time. */
+  private readonly rootsGiven = new Map<number, boolean>()
   /** So often has an open file ended. */
   endings = 0
   /** The tab was hidden and has the file again. */
@@ -320,6 +323,7 @@ export class Device {
     this.missing = pointsOf(plan)
     this.hasReturned = true
     this.isMounting = true
+    this.rootsGiven.clear()
     this.steps = 0
     this.roots = 0
     this.aimed = new AimCounts()
@@ -447,6 +451,7 @@ export class Device {
   private read(into: Uint8Array, at: number): number {
     const kinds = this.aims?.ofRead(into.length, at) ?? []
     const fault = this.fateOf(IoCall.READ, { at, length: into.length, kinds })
+    if (this.isMounting) this.askedFor(blocksIn(at, into.length), !fault)
     if (fault && ENDINGS.includes(fault)) this.end()
     if (fault) {
       this.missed(into.length, at)
@@ -455,6 +460,14 @@ export class Device {
     if (this.unread.size > 0)
       for (const block of blocksIn(at, into.length)) this.unread.delete(block)
     return this.medium.read(into, at)
+  }
+  private askedFor(blocks: readonly number[], isThere: boolean): void {
+    for (const block of blocks)
+      if (block < ROOT_BLOCKS && !this.rootsGiven.has(block)) this.rootsGiven.set(block, isThere)
+  }
+  /** It has refused a root record when the mount asked first. By that a mount decides which one it goes by. */
+  get hasMissedRoot(): boolean {
+    return Array.from(this.rootsGiven.values()).includes(false)
   }
   private missed(length: number, at: number): void {
     const there = new Uint8Array(length)
