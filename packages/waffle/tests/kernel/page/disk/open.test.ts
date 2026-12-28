@@ -299,6 +299,16 @@ test("a file that its last owner has for a moment longer is waited for, and that
   expect(site.opened).toBe(1)
   expect(file.getSize()).toBe(0)
 })
+test("an erasure reports each handoff retry without repeating the startup stage", async () => {
+  const site = siteWithFile([HELD, HELD, HELD])
+  const { told, tell } = toldStages()
+  let retries = 0
+  const patience = { ...patient(NEVER), onRetry: () => retries++ }
+  const { file } = await openThere()(VOLUME, patience, tell, lockThatIsTaken(false), site)
+  expect(retries).toBe(3)
+  expect(told).toEqual(["lock-acquired", "storage-handoff"])
+  file?.close()
+})
 test("the file is opened only once the browser has answered about the site's sign", async () => {
   const site = new Site()
   const finding = Promise.withResolvers<undefined>()
