@@ -1,4 +1,5 @@
 import { type Directory, type DiskFile, type SiteStorage } from "../../../store/disk/disk-file.ts"
+import { R } from "../../../store/disk/root.ts"
 import {
   type Aim,
   AimCounts,
@@ -266,6 +267,12 @@ export class Device {
   missedContents = 0
   /** Of each block that the last read did not bring: so many looks at just this block have failed in a row. */
   readonly unread = new Map<number, number>()
+  /** For each of the two places of a root record, whether the device gave it when this mount asked first. */
+  private readonly rootsGiven = new Map<number, boolean>()
+  /** All root records that this mount has tried to write. */
+  private readonly ownRoots = new Set<string>()
+  /** The number of the newest root record of somebody else that this mount got only after the device had refused it, or 0. */
+  newestLate = 0
   /** So often has an open file ended. */
   endings = 0
   /** The tab was hidden and has the file again. */
@@ -447,6 +454,8 @@ export class Device {
   private read(into: Uint8Array, at: number): number {
     const kinds = this.aims?.ofRead(into.length, at) ?? []
     const fault = this.fateOf(IoCall.READ, { at, length: into.length, kinds })
+    const roots = at < ROOTS_END ? blocksIn(at, Math.min(into.length, ROOTS_END - at)) : []
+    for (const block of roots) if (!this.rootsGiven.has(block)) this.rootsGiven.set(block, !fault)
     if (fault && ENDINGS.includes(fault)) this.end()
     if (fault) {
       this.missed(into.length, at)
@@ -454,7 +463,15 @@ export class Device {
     }
     if (this.unread.size > 0)
       for (const block of blocksIn(at, into.length)) this.unread.delete(block)
+    for (const block of roots) if (!this.rootsGiven.get(block)) this.gaveLate(block)
     return this.medium.read(into, at)
+  }
+  /** A mount decides by its first look which record it goes by. So this one can be news to it. */
+  private gaveLate(block: number): void {
+    const record = this.recordAt(block)
+    if (this.ownRoots.has(record.join(" ")) || !this.medium.isWholeRecord(record)) return
+    const number = new Int32Array(record.buffer)[R.GENERATION]!
+    this.newestLate = Math.max(this.newestLate, number)
   }
   private missed(length: number, at: number): void {
     const there = new Uint8Array(length)
@@ -493,6 +510,7 @@ export class Device {
 
   private wantRoot(record: Uint8Array, at: number): void {
     this.medium.wantRoot(record)
+    this.ownRoots.add(record.join(" "))
     this.wantedRoots.set(Math.floor(at / BLOCK), record.join(" "))
   }
   /** A case that says what it wants to hit has to know everything that comes, or a miss would look like a hit. */
@@ -525,10 +543,12 @@ export class Device {
   }
   /** The record in the place that a write at `at` goes to, or nothing when it goes elsewhere. */
   private rootAt(at: number): string {
-    if (at >= ROOTS_END) return ""
+    return at < ROOTS_END ? this.recordAt(Math.floor(at / BLOCK)).join(" ") : ""
+  }
+  private recordAt(block: number): Uint8Array {
     const record = new Uint8Array(ROOT_BYTES)
-    this.medium.read(record, at - (at % BLOCK))
-    return record.join(" ")
+    this.medium.read(record, block * BLOCK)
+    return record
   }
 
   private tear(from: Uint8Array, range: Range, fault: FaultKind): number {

@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test"
 import {
-  checksum,
   layoutOf,
   PAGE,
   type StoreSizes as Sizes,
@@ -15,6 +14,7 @@ import { R, readRoot } from "../../../store/disk/root.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../memory-file.ts"
+import { makeNewer } from "../newer-record.ts"
 
 const SIZES: Sizes = { inodes: 256, dentries: 512, handles: 32, pages: 256 }
 const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
@@ -212,9 +212,7 @@ test("a volume of a version that is not known is refused, and not called damaged
   put(store, "/a", 1)
   expect(store.sync()).toBe(0)
   const newer = file.crashed(() => true)
-  const words = new Int32Array(newer.data.buffer, 0, 32)
-  words[R.VERSION]!++
-  words[31] = checksum(words, 0, 31, 1)
+  makeNewer(newer, 0)
   let trouble: string | undefined
   try {
     volume(newer)

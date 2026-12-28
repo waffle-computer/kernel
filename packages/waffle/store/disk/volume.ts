@@ -24,13 +24,21 @@ import {
   type DiskFile,
   HandleLost,
   isMissing,
+  LOOKS_MOST,
   pause,
   readAt,
   SiteCleared,
   Unreadable,
 } from "./disk-file.ts"
 import { LOSSES_MOST, type OpenFile } from "./disk-loop.ts"
-import { type Emptied, emptyFolder, giveAway, putInode } from "./emptied.ts"
+import {
+  type Emptied,
+  emptyFolder,
+  giveAway,
+  type Given,
+  NOTHING_GIVEN,
+  putInode,
+} from "./emptied.ts"
 import { excessOf } from "./excess.ts"
 import { Held } from "./held.ts"
 import type { MakeHelpers } from "./helpers.ts"
@@ -55,8 +63,7 @@ import { type MapPlace, readMap } from "./space-map.ts"
 import { Tree } from "./tree.ts"
 import { nsAt } from "../time.ts"
 
-/** A device can hesitate and give a block a moment later. So a start looks so often before it goes on without one, or not at all. */
-const LOOKS_MOST = 3
+/** Between two looks of a start. */
 const LOOK_AGAIN_MS = 100
 /** The largest number that a word of the tables can have. A larger budget says only that there shall be no limit. */
 const MOST_PAGES = 0x7fffffff
@@ -85,7 +92,14 @@ export function readVolume(file: DiskFile, emptied?: Emptied, needs?: Needs): Vo
   }
   const found = roots.whole.length > 0 ? open(file, roots, begin) : create(file)
   const latest = nsAt(found.latest, 0)
-  return { ...found, latest, leftovers: found.given, nameless: found.index.orphans() }
+  const isUnsure = found.doubt !== undefined || found.given.isUnsure
+  return {
+    ...found,
+    latest,
+    isUnsure,
+    leftovers: found.given.records,
+    nameless: found.index.orphans(),
+  }
 }
 /**
  * Gets `memory`, which nobody has used yet, ready for a volume. Names come when a program needs them. All volumes in memory may have
@@ -137,12 +151,12 @@ export const openVolume = (
 
 /**
  * Nothing opens without the top folder and the list of files without a name, nor without the name of a folder that begins empty. That one
- * is given away here. Answers the records of that.
+ * is given away here.
  */
-function beginIn(index: Index, emptied: Emptied | undefined): Int32Array {
+function beginIn(index: Index, emptied: Emptied | undefined): Given {
   index.orphans()
   index.tree.find(ROOT_INO, Item.INODE, 0)
-  return emptied ? giveAway(index, emptied) : NOTHING
+  return emptied ? giveAway(index, emptied) : NOTHING_GIVEN
 }
 
 /**
@@ -181,7 +195,7 @@ export async function readWithRetries<T>(
     try {
       const volume = readVolume(file, emptied, needs)
       const used = use(volume)
-      if (!volume.doubt || ++looks === LOOKS_MOST) return used
+      if (!volume.isUnsure || ++looks === LOOKS_MOST) return used
     } catch (error) {
       isLost = error instanceof HandleLost
       if (!isLost && !(error instanceof Unreadable)) throw error
@@ -200,12 +214,12 @@ interface Found extends Omit<Volume, "latest" | "leftovers" | "nameless">, Begun
 }
 /** What a start has done with a tree before anybody uses that. */
 interface Begun {
-  /** The records of what it has changed. */
-  readonly given: Int32Array
+  /** What it has given away. */
+  readonly given: Given
   /** What the caller `needs`. */
   readonly folders: readonly number[]
 }
-const NOT_BEGUN: Begun = { given: NOTHING, folders: [] }
+const NOT_BEGUN: Begun = { given: NOTHING_GIVEN, folders: [] }
 /** Where a mount begins to read the log. */
 export const logPlace = (root: Int32Array): LogPlace => ({
   segment: Math.floor(root[R.LOG_BLOCK]! / SEGMENT_BLOCKS),
@@ -292,6 +306,11 @@ function create(file: DiskFile, space = new Space(file)): Found {
  *
  * When a commit is missing, perhaps only the newest record or a later commit tells of that. If the device cannot read a place
  * that could be the one, nobody knows, and then `doubt` tells.
+ *
+ * When the device cannot read one of the records, nobody knows where that one leads. The start goes by the other one only when this
+ * way has every node and lacks no commit that it can tell of. Otherwise it looks again, see `inDoubt`. The last saved commit can be
+ * missing all the same, when only the other record tells of that, and the `doubt` stands for it. The first save asks for that record
+ * once more before it goes over it, see `Root.mustBeNewest`.
  *
  * `begin` changes each tree that is tried as the start will, and throws when something is missing that the start needs. All of it is in
  * memory only.
@@ -411,9 +430,14 @@ function attempt(work: () => Found): Try {
  */
 const hasEveryCommit = (file: DiskFile, one: Try): one is Found =>
   isFound(one) && one.isOnlyHurt === true && !hasNewLog(file, idOf(one.root.words), one.highest)
-/** The only way there is, when the device cannot read the other root record. */
+/**
+ * The only way there is, when the device cannot read the other root record. The first save goes over that one, so this way has to lack
+ * nothing that it can tell of: no commit, and no node. Whether the last saved commit is missing, only the other record may say. The
+ * doubt stands for that.
+ */
 function inDoubt(file: DiskFile, only: Try, unread: Unreadable): Found {
   if (!isComplete(only) && !hasEveryCommit(file, only)) throw unread
+  if (!only.index.tree.isWhole(() => false)) throw unread
   return { ...only, doubt: only.latest }
 }
 function orThrow(only: Try): Found {

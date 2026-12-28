@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test"
 import { OpenFlag, ROOT_INO } from "../../kernel/core.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import type { Needs } from "../../../store/disk/volume.ts"
-import { join, leavesOf, settle, type Volume, writeTree, writtenOver } from "../leaves.ts"
+import { join, leavesOf, lostOne, settle, type Volume, writeTree, writtenOver } from "../leaves.ts"
 import { MemoryFile } from "../memory-file.ts"
 import {
   GAP,
@@ -18,7 +18,6 @@ import {
   TOLD,
   Way,
   wayOf,
-  withoutNext,
   withRoom,
 } from "../two-ways.ts"
 await chooseForFile(afterAll)
@@ -180,6 +179,24 @@ const ROWS: Record<string, readonly Row[]> = {
     { state: PAST, damaged: ["shared"], unread: ["new"], isWanted: true, way: AGAIN },
     { state: PAST, damaged: ["given up 2"], unread: ["new"], isWanted: true, way: AGAIN },
   ],
+  "one record can't be read, and the other way lacks nothing": [
+    { state: JOINED, unread: ["newest record"], way: OLDER },
+    { state: JOINED, unread: ["older record"], way: NEWEST },
+    { state: PAST, unread: ["older record"], way: NEWEST },
+    { state: TOLD, unread: ["newest record"], way: OLDER },
+  ],
+  "one record can't be read, and the other way lacks something": [
+    { state: JOINED, unread: ["newest record"], damaged: ["given up"], way: AGAIN },
+    { state: JOINED, unread: ["newest record", "given up"], way: AGAIN },
+    { state: JOINED, unread: ["newest record"], damaged: ["older top"], way: AGAIN },
+    { state: JOINED, unread: ["older record"], damaged: ["new"], way: AGAIN },
+    { state: JOINED, unread: ["older record"], damaged: ["shared"], way: AGAIN },
+    { state: JOINED, unread: ["older record", "new"], way: AGAIN },
+    { state: PAST, unread: ["newest record"], way: AGAIN },
+    { state: PAST, unread: ["older record"], damaged: ["new"], way: AGAIN },
+    { state: GAP, unread: ["newest record"], way: AGAIN },
+    { state: TOLD, unread: ["older record"], way: AGAIN },
+  ],
 }
 
 const nameOf = ({ state, damaged = [], unread = [], isWanted }: Row): string => {
@@ -254,7 +271,7 @@ test.each(Object.entries(FIRST_NODES))(
     expect([new Set(list.files), top.files[0]]).toEqual([new Set([NO_FILE]), ROOT_INO])
     const { block } = nodeOf(volume)
     expect(before.has(block)).toBe(false)
-    const file = writtenOver(withoutNext(volume), fourth)
+    const file = writtenOver(lostOne(volume), fourth)
     expect(wayOf(new MemoryFile(file), true)).toBe(NEWEST)
     expect(wayOf(writtenOver(file, block), true)).toBe(OLDER)
   },

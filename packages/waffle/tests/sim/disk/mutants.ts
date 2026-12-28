@@ -772,6 +772,24 @@ export const mutants: readonly DiskDefect[] = [
     foundIn: "root-record-is-written-as-a-block",
   },
   {
+    // The mount goes by the newest record, and never got the older one. That the device gives it in the end is no reason to end.
+    name: "older-record-that-comes-back-counts-as-newer",
+    file: ROOT,
+    find: "      const isNewer = state === Slot.WHOLE && words[R.GENERATION]! > newest\n",
+    replace:
+      "      const isNewer = state === Slot.WHOLE && (!known || words[R.GENERATION]! > newest)\n",
+    caughtBy: DiskCheck.GOES_ON,
+    foundIn: "own-record-arrives-late-over-one-that-cannot-be-read",
+  },
+  {
+    name: "own-record-that-arrived-late-counts-as-newer",
+    file: ROOT,
+    find: "      if (attempt && isSame(words, attempt)) continue\n",
+    replace: "",
+    caughtBy: DiskCheck.GOES_ON,
+    foundIn: "own-record-arrives-late-over-one-that-cannot-be-read",
+  },
+  {
     // The last commit then counts as one that never arrived, and its place in the log is written over.
     name: "contents-that-cannot-be-read-count-as-lost",
     file: VOLUME,

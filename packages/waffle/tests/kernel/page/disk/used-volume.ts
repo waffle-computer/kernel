@@ -190,11 +190,14 @@ export const said = (work: Promise<unknown>): Promise<string> =>
 const nameOf = (errno: number): string | undefined =>
   Object.entries(Errno).find(([, number]) => number === errno)?.[0]
 
-/** All that a start does with a volume and can't do without. Answers root's programs in that system. */
-export async function start(file: MemoryFile, image: SystemImage): Promise<Programs> {
+/** A site's file as a disk Worker opens it. */
+export async function siteFile(file: MemoryFile): Promise<VolumeFile> {
   const storage = new Site(file)
-  return startOn(await VolumeFile.open("one", await VolumeFile.root(storage), storage), image)
+  return VolumeFile.open("one", await VolumeFile.root(storage), storage)
 }
+/** All that a start does with a volume and can't do without. Answers root's programs in that system. */
+export const start = async (file: MemoryFile, image: SystemImage): Promise<Programs> =>
+  startOn(await siteFile(file), image)
 export async function startOn(file: OpenFile, image: SystemImage): Promise<Programs> {
   const tables = memoryFor(AT)
   const told = new ToldFile(file, () => {})
