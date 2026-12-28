@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { Clear, recoveryOf } from "../../../store/disk/recovery.ts"
+import { Clear, recoveryOf } from "../../../store/disk/loss.ts"
 import { NUMBERS_LEFT_OUT, type Later } from "../../../store/disk/segment-log.ts"
 
 const group = 7

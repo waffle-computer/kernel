@@ -11,7 +11,7 @@ const ASIDE = diskFile("aside.ts")
 const LOG = diskFile("segment-log.ts")
 const TREES = diskFile("trees.ts")
 const FILES = coreFile("combined", "files.ts")
-const RECOVERY = diskFile("recovery.ts")
+const RECOVERY = diskFile("loss.ts")
 const VOLUME = diskFile("volume.ts")
 const ROOT = diskFile("root.ts")
 /** No volume that is young opens with it, so among the faults for a disk without order it would find nothing new. */
@@ -981,7 +981,7 @@ export const orderMutants: readonly SuiteMutant[] = [
   },
   {
     name: "later-commits-given-up",
-    file: diskFile("loss.ts"),
+    file: RECOVERY,
     find: "    if (!later) return\n",
     replace: "    if (!later || later.seen > 0) return\n",
     caughtBy: OrderCheck.LATER,
