@@ -10,6 +10,7 @@ import { HesitatingFile } from "../hesitating-file.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { mounted, type Mounted } from "../mounted.ts"
 import { put, valueOf } from "../one-value.ts"
+import { Recorder } from "../recorder.ts"
 import { UnreadFile } from "../unread-file.ts"
 
 await chooseForFile(afterAll)
@@ -40,6 +41,14 @@ function saved(earlier = 3 * APART) {
 
 const isZero = (byte: number): boolean => byte === 0
 
+function wipeOf(device: Recorder, next: number): number {
+  const wipe = device.steps.findIndex((writes) =>
+    writes.some(({ at, bytes }) => at === next && bytes.every(isZero)),
+  )
+  expect(wipe).toBeGreaterThanOrEqual(0)
+  return wipe
+}
+
 /** Only the log of the following commit proves that the previous flush returned. */
 function cutAtWipe({ file, bad, group, next }: ReturnType<typeof saved>): void {
   file.write(new Uint8Array(PAGE), { at: bad * PAGE })
@@ -52,10 +61,7 @@ function cutAtWipe({ file, bad, group, next }: ReturnType<typeof saved>): void {
   expect(store.sync()).toBe(0)
 
   // The wipe arrives, but the last few flushes before it may all be missing.
-  const wipe = device.steps.findIndex((writes) =>
-    writes.some(({ at, bytes }) => at === next && bytes.every(isZero)),
-  )
-  expect(wipe).toBeGreaterThanOrEqual(0)
+  const wipe = wipeOf(device, next)
   const left = device.after(
     (step, write) => step < wipe - APART || (step === wipe && write.at === next),
   )
@@ -71,9 +77,8 @@ function cutAtWipe({ file, bad, group, next }: ReturnType<typeof saved>): void {
   expect(valueOf(mounted(device, SIZES).store, "/more")).toBe(GOOD)
 }
 
-function withSkippedCommit() {
-  // 1300009/11/0. The log arrived, but a block of each of the last two commits did not.
-  const volume = saved()
+function withSkippedCommit(volume = saved()) {
+  // The log arrived, but a block of each of the last two commits did not.
   const { first, file } = volume
   expect(put(first.store, "/later", BAD)).toBe(PAGE)
   expect(first.store.sync()).toBe(0)
@@ -83,6 +88,23 @@ function withSkippedCommit() {
 
 test("a cut while clearing a skipped commit keeps the saved one before it", () => {
   cutAtWipe(withSkippedCommit())
+})
+
+test("both records must confirm even the first save before the second is cleared", () => {
+  cutAtWipe(withSkippedCommit(saved(0)))
+})
+
+test("the cleared log entry survives a power cut before a new commit reuses its place", () => {
+  const { file, next } = withSkippedCommit()
+  const device = new Recorder(file)
+  const { store } = mounted(device, SIZES)
+  expect(put(store, "/more", GOOD)).toBe(PAGE)
+  expect(store.sync()).toBe(0)
+  const wipe = wipeOf(device, next)
+  const reuse = device.steps.findIndex((writes) =>
+    writes.some(({ at, bytes }) => at === next && !bytes.every(isZero)),
+  )
+  expect(reuse - wipe).toBeGreaterThan(APART)
 })
 
 class RefusedWipe extends MemoryFile {

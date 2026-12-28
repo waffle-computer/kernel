@@ -117,7 +117,7 @@ file:
 | The file has                                           | The start                                                       |
 | ------------------------------------------------------ | --------------------------------------------------------------- |
 | No record or a part of the first one, and nothing else | Begins anew                                                     |
-| No record, and only the first four saves of a volume   | Begins anew, and tells the page that all that was saved is gone |
+| No record, and only the first four saves of a volume   | Begins anew and tells the page that saved changes were lost     |
 | No record, and any save after the first four           | Fails with `CORRUPT_DISK`, and changes nothing                  |
 | A damaged record, and no whole one                     | Fails with `CORRUPT_DISK`, and changes nothing                  |
 | A record that the device can't read, and no whole one  | Fails with `EIO`, and changes nothing                           |
@@ -131,8 +131,9 @@ the page is told that changes may be missing.
 
 After a power cut, only a later save or the newer record can tell that a save is missing. When the device
 can't read a place where that could be, the start looks a few more times. Then it goes on, and tells the
-page that changes may be missing. Later starts stop reporting that uncertainty once the next writer replaces
-the unreadable record or clears the log entry. A page that only reads can hear the warning at each start.
+page that changes may be missing. Later starts stop reporting that uncertainty once the unreadable record
+is replaced or the log entry is cleared. When both records are readable and no commit was skipped, even
+an idle page can clear an unreadable log entry.
 
 Even part of a log entry can prove that the previous save reached the disk. When a start skips that entry,
 the next writer records the previous save in both root records and flushes them before clearing the entry.

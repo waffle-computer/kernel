@@ -296,11 +296,13 @@ class LooseVolume {
     const known = !isMissing && wasFlushed ? knownReasons(lacks) : []
     for (const reason of known) world.sometimes(reason)
     const isHurt = lacks && lacks.size > 0
-    // A later gap cannot excuse a late time when the last retained commit itself lacks contents.
+    // A later gap alone can explain the warning if all missing pages belong to unnamed files
+    // or to files whose contents are still being brought.
+    const mayNameGap = hasTrace && knownReasons(lacks).length > 0
     const isTime =
       since === heardSince ||
       (isHurt !== false && isTimeBefore(since, match.row.slice(0, match.index + 1), 0)) ||
-      (!isHurt && isTimeOf(since, match.row, isLike))
+      ((!isHurt || mayNameGap) && isTimeOf(since, match.row, isLike))
     const isRight =
       this.expect(
         TELLS,
