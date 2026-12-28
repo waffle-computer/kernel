@@ -10,14 +10,7 @@ import {
   type IoPoint,
 } from "./device.ts"
 import type { History } from "./history.ts"
-import {
-  type Blocks,
-  blocksOf,
-  haveStayed,
-  type LeftOut,
-  leftOutOf,
-  pastOn,
-} from "./left-out-commit.ts"
+import { blocksOf, type LeftOut, leftOutOf, pastOn } from "./left-out-commit.ts"
 import { NOTHING_SURVIVES, Survival, type Medium, type Pick, type Survivors } from "./medium.ts"
 import type { Model, Op } from "./model.ts"
 import { liveOn } from "./order.ts"
@@ -130,7 +123,6 @@ export class Tab {
   private past: Past
   /** What its mount has found. */
   private found: Shown
-  private unseen: Blocks | undefined
   private readonly pick: Pick
   private turn: Turn
   private requests: readonly Op[] = []
@@ -278,18 +270,10 @@ export class Tab {
       ? found
       : audit(session.world, program, before, { ...session, reads })
     if (shown === undefined) this.fail()
-    this.unseen = this.newestUnread(before)
     if (shown.version < found.version) this.leaveOut(volume, before, shown)
     goOnFrom(this.found, session)
     session.leftOut = leftOutOf(session.past, session.leftOut)
     this.past = session.past
-  }
-  /** The newest root record, when the device has not given it to the mount. */
-  private newestUnread(before: Medium): Blocks | undefined {
-    const { recordsUnread } = this.device
-    if (recordsUnread.size === 0) return undefined
-    const place = this.program.newestPlaceIn(plainFile(before))
-    return place !== undefined && recordsUnread.has(place) ? blocksOf(before, [place]) : undefined
   }
   /** That is only right when what the mount could read does not say that this commit counts. And the page has to hear of it. */
   private leaveOut(volume: Volume, before: Medium, shown: Shown): void {
@@ -508,19 +492,13 @@ export class Tab {
       const wasThere =
         session.changes !== this.changesWhenHidden || session.roots !== this.rootsWhenHidden
       // Nobody goes on after a root record of its own that is there only in part. An old piece says nothing.
-      const isAllowed =
-        (this.isReturning && (wasThere || this.isStale)) || device.hasTornRoot || this.isOutdated
+      const isAllowed = (this.isReturning && (wasThere || this.isStale)) || device.hasTornRoot
       world.always(DiskCheck.GOES_ON, isAllowed, "a mount ends though nobody else was there", text)
       world.sometimes(DiskWitness.DISPLACED)
       return
     }
     this.expectFault("the disk Worker ended by itself", text)
     volume.answerSyncs()
-  }
-
-  /** The device gives the newest root record after all, and nobody has gone over it. Only a new mount can go by that one. */
-  private get isOutdated(): boolean {
-    return this.unseen !== undefined && haveStayed(this.session.medium, this.unseen)
   }
 
   /** The disk Worker does something again after the tab came back. From here on the file has to show what it knows. */

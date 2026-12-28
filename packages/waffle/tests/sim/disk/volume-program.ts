@@ -539,11 +539,6 @@ function placeIn(file: OpenFile, root: Int32Array): number {
   const words = wordsOf(file)
   return root.every((word, index) => word === words[index]) ? 0 : 1
 }
-/** Where the newest root record is. */
-export function newestPlaceIn(file: OpenFile): number | undefined {
-  const [newest] = readRoots(file)
-  return newest && placeIn(file, newest)
-}
 const blocksFrom = (first: number, last: number): readonly number[] =>
   Array.from({ length: last - first + 1 }, (_, index) => first + index)
 
