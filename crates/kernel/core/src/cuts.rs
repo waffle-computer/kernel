@@ -20,7 +20,6 @@ use ground::host;
 use ground::ids::{InodeId, Node};
 use ground::lock::Locked;
 use ground::tables::processes::Process;
-use ground::word::Named;
 
 /// Of a long file it takes only a part away, and answers 1. The same call goes on with `is_later`, until the answer is 0.
 #[unsafe(no_mangle)]
