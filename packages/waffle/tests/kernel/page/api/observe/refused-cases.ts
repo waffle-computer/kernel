@@ -22,13 +22,16 @@ class Running {
 
   constructor({ runtime }: Place, path: string, args: readonly string[] = []) {
     const stdin = new ReadableStream<Uint8Array>({ start: (input) => void (this.input = input) })
-    const stdout = {
-      onChunk: (chunk: Uint8Array) => {
-        this.printed += textOf(chunk)
-        this.hear()
+    this.result = runtime.run(path, args, {
+      env: ENV,
+      stdin,
+      stdout: {
+        onChunk: (chunk) => {
+          this.printed += textOf(chunk)
+          this.hear()
+        },
       },
-    }
-    this.result = runtime.run(path, args, { env: ENV, stdin, stdout })
+    })
     this.over = this.result.then(() => Promise.reject(new Error(`${path} has ended`)))
     this.over.catch(() => {})
   }

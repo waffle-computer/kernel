@@ -18,6 +18,8 @@ const PRINTED = "a\n"
 /** A shell goes on as the program, or starts it and waits. */
 const BECOMES = [DASH, "-c", `exec ${PROGRAM}`]
 const STARTS = [BASH, "-c", `${PROGRAM}; echo "status $?"`]
+/** The same with a program that is not there. */
+const MISSES = [BASH, "-c", "/work/none; echo"]
 /** The shell has heard that there is no memory. */
 const NOT_STARTED = 126
 const RETURN = Uint8Array.of(13)
@@ -76,6 +78,8 @@ testReleased.each(LIMITS)("when %s, it never begins, and the next one does", asy
   const other = sh(host, "exec ./waits", { terminal })
   while (used(kernel) === before) await Bun.sleep(LOOK_MS)
 
+  // The Worker keeps the instance of a shell for the next time, and that counts too.
+  await sh(host, "", { argv: MISSES })
   const made = countInstances()
   const counts = countsOf(kernel)
   const became = await sh(host, "", { argv: BECOMES })
