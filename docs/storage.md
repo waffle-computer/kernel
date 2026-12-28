@@ -702,7 +702,7 @@ checkpoint are lost. Reload the page and create a new runtime, which formats a f
 A page that writes nothing reaches no checkpoint, so a runtime with a persistent root also checks its
 storage each time the window gets the focus, as it does when the user comes back from the browser's
 settings, its site information or the developer tools. The page and its disk Worker also keep a small
-IndexedDB database named `site-sign` open, because browsers close its connections within milliseconds
+IndexedDB database named `waffle-site-sign` open, because browsers close its connections within milliseconds
 of a clear. The Worker looks there once when the page has started, and at least once a second while
 something is saved, so it finds out also while the page is busy. A page without `indexedDB` has no such
 early sign. While idle, it notices the clear only with its next save or when its window is used again,
@@ -733,16 +733,17 @@ attempt to delete. If the site has another root by then, it deletes nothing and 
 In Chromium 159 with a profile on disk, even a listing through a pre-clear root or closing an old
 sync handle can delete files saved **after** the clear, and so can the end of the Worker that has the
 handle. A clear can overtake an operation already in progress. Close the site's tabs before clearing
-data. A page that loses its files this way can't close its volume either. Its `dispose()` waits for
-`shutdownTimeoutMs`, rejects with `OWNER_LOST` and lets the next page have the volume.
+data. When the page detects a clear, it ends the disk Worker and `dispose()` rejects with
+`OWNER_LOST`. If the page misses the clear and the Worker stops responding, `shutdownTimeoutMs`
+limits the wait. In that case `OWNER_LOST` means the page could not confirm the last save.
 
-The disk Worker therefore looks at `site-sign`. At its start it does so while it asks for the site's
+The disk Worker therefore looks at `waffle-site-sign`. At its start it does so while it asks for the site's
 folder, before its first lock. With the workspace's lock it compares that folder with the site's, looks
-at `site-sign` again, lists the folder, and looks once more before it asks for the volume's file. A start
+at `waffle-site-sign` again, lists the folder, and looks once more before it asks for the volume's file. A start
 that has waited for the workspace, with `onBusy: "wait"` or a reload grace, also looks before it compares
 the folder. When another tab still has the file open, a start and `eraseCorrupt` look right before each
 new try. `eraseCorrupt` also looks before it closes the damaged file, and again before it removes it. Later
-checks look there before they compare the folder again. If `site-sign` shows a clear, they ask for nothing
+checks look there before they compare the folder again. If `waffle-site-sign` shows a clear, they ask for nothing
 more and fail with `OWNER_LOST`. Without IndexedDB, or while that database gives no answer, they go on as if
 nothing was cleared. In two short moments a clear can still delete what a new tab has saved, or leave the
 site without any working file call, in every tab:
@@ -750,7 +751,7 @@ site without any working file call, in every tab:
 - **Between two file calls of a page that is starting or runs `eraseCorrupt`.** The next call is on its way
   by then, with a handle from before the clear. If that call is the one with which `eraseCorrupt` removes the
   damaged file, it deletes the new tab's files and still reports success.
-- **While the Worker compares the folder because `site-sign` can't tell yet.** That is so in the first 20
+- **While the Worker compares the folder because `waffle-site-sign` can't tell yet.** That is so in the first 20
   seconds of a new site, because a clear can delete the databases before the files. It is also so while
   the browser hasn't answered the first look at that database, which mostly takes milliseconds. A start
   waits half a second for this answer and then goes on without it. If it had to wait for the workspace or
@@ -762,17 +763,22 @@ no longer has this fault.
 
 Chromium has another fault that 161 still shows. When the site is cleared while a sync handle is open, the
 call that closes that handle may never return, and its Worker hears nothing any more. `eraseCorrupt` looks at
-`site-sign` before it closes the file, which leaves only a clear between the two. A Worker that gives its file
+`waffle-site-sign` before it closes the file, which leaves only a clear between the two. A Worker that gives its file
 up, because its page is hidden or left, closes it right after the last save and doesn't look. WebKit stops the
 Workers of a page that is left within milliseconds and can keep that page for half an hour. If the file is
 still open by then, no other page can open the workspace for that long.
 
-So the page ends a silent Worker itself. It has its own connection to `site-sign`. When the browser has ended
-that connection, and the database is gone or has another text in it, the page gives the Worker a second to say
-so and looks once more. If that is still so, it ends the Worker. `onOwnershipLost` hears `"storage-lost"`, and
-`eraseCorrupt` fails with `OWNER_LOST`. A database that gives no answer, or still has the same text, never ends
-a Worker. So in Chromium without a working IndexedDB, a page whose Worker is caught in that call hears nothing,
-and has to be reloaded.
+The page and the disk Worker each read `waffle-site-sign`. If a clear interrupts the page's first
+read, its next read can find a new sign. The Worker sends its own sign to the page so the page can
+detect the change even then. If the signs differ, the page gives the Worker one second to report
+the clear before ending it. If the page's connection closes, the page checks that the sign is
+missing or changed and checks again a second later. A storage restart that leaves the sign intact
+doesn't count as a clear.
+
+A detected clear triggers `onOwnershipLost` with reason `"storage-lost"` or makes `eraseCorrupt`
+reject with `OWNER_LOST`. Silence alone doesn't prove a clear. If the erasing Worker stops reporting
+progress after the page lets it start, the page ends it after the disk Worker's usual startup limit
+and reports `EIO`. It doesn't repeat the deletion.
 
 When the initial root listing fails with `InvalidStateError`, Waffle compares root handles without
 listing again. If they match, the open reports `STORAGE_RESTART_REQUIRED`, including through the

@@ -2,4 +2,4 @@
 "@waffle-os/runtime": patch
 ---
 
-A page notices that its site's data was cleared also when that happens right after a runtime has started. It could miss the clear until then, and when the browser also kept the disk Worker from closing its file, `dispose()` waited for the whole `shutdownTimeoutMs`. `eraseCorrupt` could wait for ever in that case.
+Waffle now detects when you clear site data during the first storage check. `dispose()` keeps retrying a refused save while that check is pending. `eraseCorrupt` reports a lock failure to its caller and stops waiting if its disk Worker goes silent.
