@@ -84,7 +84,7 @@ impl Rule for Rooted {
         }
     }
     #[inline(always)]
-    fn missing(self, area: &Area, directory: InodeId, name: Name) -> Refusal {
+    fn missing(self, area: &Area, directory: InodeId, name: Name, _: bool) -> Refusal {
         if self.looks {
             missing_here(area, directory, name)
         } else {

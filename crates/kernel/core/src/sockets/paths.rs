@@ -148,7 +148,7 @@ pub fn bind_for(
             aux: socket.word(),
             ms,
         };
-        let made = new_name_by(Finding, edit, question, false)
+        let made = new_name_by(Finding::Any, edit, question, false)
             .and_then(|(parent, name)| NewFile::plan(edit, owner, parent, name, 0))
             .map(|new| new.make(edit, maker).id());
         give_name(edit, socket, name, made)

@@ -161,7 +161,7 @@ pub fn entry_by(
     if entry.is_some() {
         return Ok(entry);
     }
-    match rule.missing(area, parent, name) {
+    match rule.missing(area, parent, name, true) {
         Refusal::Errno(Errno::ENOENT) => Ok(None),
         elsewhere => Err(elsewhere),
     }

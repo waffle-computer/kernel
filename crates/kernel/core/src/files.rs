@@ -232,11 +232,12 @@ impl Opening {
         let flags = FileFlags::new(wanted.fd_flags, wanted.access, wanted.has(flag::PATH));
         let closes = wanted.has(open::CLOEXEC);
         let mut left = 0;
-        let is_emptied = wanted.has(flag::TRUNC) && !matches!(target, Target::New(_));
+        let mut is_emptied = false;
         let (inode, name) = match target {
             Target::There(inode, name) => {
                 // An empty one is written anew too: programs look at its time.
                 if wanted.has(flag::TRUNC) && inode.row().mode().get().is(FileType::File) {
+                    is_emptied = true;
                     left = empty(edit, inode, ms, Some(me.process));
                 }
                 (inode, name)

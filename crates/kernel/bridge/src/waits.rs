@@ -288,7 +288,8 @@ fn until_of(until: f64, state: u32, said: i32) -> f64 {
     if !is_limited || state & state::HAS_WAITED != 0 {
         return until;
     }
-    until.min(host::now() + kernel::limit(caller()).0)
+    let time = kernel::limit(caller()).0;
+    until.min(deadline(host::now() + time, time))
 }
 
 /// The new `state` of a call, and above that what its try came to: 0 when it has to be made again, an errno, or that it is not for
