@@ -693,10 +693,13 @@ export const cases = {
     turn([]),
     turn([sync, mkdir, sync], { ...powerCut(), faults: [notGivenAgain(NEXT_CONTENTS)] }),
   ),
-  /** Here nobody can see what the second commit has done: it made a file, deleted it while it was open, and then wrote into it. */
+  /**
+   * Here nobody can see what the second commit has done: it made a file, deleted it while it was open, and a moment later wrote into it.
+   * The read only lets time pass.
+   */
   "block-of-a-deleted-file-stays-unreadable-after-a-look": scenario(
     FIREFOX,
-    turn([write, sync, other, keepOther, rest, unlinkOther, writeKept, sync], {
+    turn([write, sync, other, keepOther, unlinkOther, read, writeKept, sync], {
       faults: [flushFails(Aim.LOG, 1)],
     }),
     turn([]),

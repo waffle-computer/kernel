@@ -104,10 +104,10 @@ export interface Session {
 
 /** Everybody goes on with what a mount shows, and later states are gone. `there`: the last state that is on the disk with all it has. */
 function goOnFrom(shown: Shown, session: Session, there = shown.version): void {
-  const { version, oldest, lostSince, gapAt, places } = shown
+  const { version, oldest, lostSince, gapAt, changed, places } = shown
   const { past, medium } = session
   session.past = past.fork()
-  session.past.goBackTo(version)
+  session.past.goBackTo(version, changed)
   session.past.lostSince = lostSince
   session.past.gapAt = gapAt
   const state = past.stateAt(version)
