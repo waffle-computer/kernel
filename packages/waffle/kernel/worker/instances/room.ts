@@ -2,11 +2,12 @@
  * Reserves instances for processes that still have another one. So a call that starts a program or forks can say that there is no
  * memory while whoever has made it is there to hear it. How long somebody waits for some is for `MemoryBudget`.
  */
+import { PROGRAM_MAX_MEMORY_PAGES } from "../../../memory/shared-memory-limits.ts"
 import { BLOCK } from "../../abi/calls.ts"
 import { ENOMEM } from "../../abi/wire.ts"
-import { type Kernel, NONE, type Task } from "../../core.ts"
-import { type Image, pagesOf, type Program, sizeOf, weightOf } from "../program.ts"
-import { MOST_PAGES } from "../shared-images.ts"
+import { type Kernel, NONE, type Task, THREAD_OVER } from "../../core.ts"
+import { type Image, pagesOf, type Program, sizeOf, type Snapshot, weightOf } from "../program.ts"
+import { suits, wantedBy } from "../shared-images.ts"
 import type { Instances } from "./instances.ts"
 import type { Attempt, MemoryBudget, Waiting } from "./memory-budget.ts"
 
@@ -33,9 +34,14 @@ export class Room {
     this.budget = instances.budget
   }
 
-  /** Whether there is room for a program of which nobody knows yet how large it is. Hardly any begins with more. */
-  get isAmple(): boolean {
-    return !this.instances.mayRefuse(MOST_PAGES) && !this.budget.refusal(MOST_PAGES)
+  /** Whether there is room for the next program of `p` when nobody knows yet how large it is. Hardly any begins with more. */
+  isAmpleFor(p: Task): boolean {
+    const many = PROGRAM_MAX_MEMORY_PAGES
+    const { instances, budget } = this
+    const { shared } = instances
+    const leaving = this.sharedLeavingWith(p)
+    if (instances.mayRefuse(many) || budget.refusal(many, shared.keptIn(leaving))) return false
+    return shared.refusalOfNew(many, leaving) === undefined
   }
 
   // Instances
@@ -46,11 +52,12 @@ export class Room {
    */
   take(p: Task, program: Program, pages = 0): Image | undefined {
     if (!this.hasFor(p, program, pages)) {
-      this.drop(p)
+      this.leave(p)
       return undefined
     }
     const image = this.reserved.get(p)
     this.reserved.delete(p)
+    if (program.shared) this.kernel.useMemory(p.slot)
     return image
   }
   private hasFor(p: Task, program: Program, pages: number): boolean {
@@ -60,28 +67,29 @@ export class Room {
   has(p: Task): boolean {
     return this.reserved.has(p)
   }
-  /** Whether `p` has reserved one on a shared memory. */
-  hasShared(p: Task): boolean {
-    return (this.reserved.get(p)?.number ?? NONE) !== NONE
-  }
-  /** `p` needs it no more. */
+  /** `p` needs it no more, or what was kept for it. */
   drop(p: Task): void {
+    this.leave(p)
+    // A sibling may be waiting to fork. The kernel releases the reservation when the last thread leaves.
+    if (p.over !== THREAD_OVER) this.kernel.giveUpMemory(p.slot)
+  }
+  /** `p` goes on in another Worker. What is kept for it goes along. */
+  leave(p: Task): void {
     const image = this.reserved.get(p)
     if (!image) return
     this.reserved.delete(p)
     this.instances.give(image)
-    if (image.number !== NONE) this.kernel.releaseMemory(p.slot)
   }
   /** Tries to reserve an instance for `program`, see `Instances.get`. */
   private reserve(p: Task, program: Program, pages = 0): unknown {
     if (this.hasFor(p, program, pages)) return undefined
-    this.drop(p)
-    const hadShared = this.kernel.memoryOf(p.slot) !== NONE
+    this.leave(p)
+    const hadKept = this.kernel.keptFor(p.slot) !== NONE
     try {
       this.reserved.set(p, this.instances.get(program, p, pages))
       return undefined
     } catch (error) {
-      if (!hadShared) this.kernel.releaseMemory(p.slot)
+      if (!hadKept) this.kernel.giveUpMemory(p.slot)
       return error
     }
   }
@@ -122,18 +130,31 @@ export class Room {
     const { image } = p
     if (!program.shared || !image || image.number === NONE) return this.reserve(p, program)
     const lender = image.lenders.at(-1)
-    // It keeps its memory, which only has to be large enough.
-    if (!lender) return this.growFor(image, program)
-    // A process has only one shared memory. The one that it has borrowed goes back first.
-    const { kernel } = this
-    kernel.passMemory(p.home, lender.proc.home)
-    const why = this.reserve(p, program)
-    if (why !== undefined) kernel.passMemory(lender.proc.home, p.home)
+    return lender ? this.reserveInstead(p, lender, program) : this.keepFor(p, image, program)
+  }
+  /**
+   * The parent of `p`, which is the `lender`, needs what is kept for it no more once it has its memory back. So `p` gets that for its
+   * next `program`. It stays large enough for the parent, which gets it back when that program can't begin.
+   */
+  private reserveInstead(p: Task, { proc, pages }: Snapshot, program: Program): unknown {
+    const { kernel, instances } = this
+    const { shared } = instances
+    const kept = kernel.keptFor(proc.slot)
+    if (kept === NONE || !shared.canChange(kept, wantedBy(program))) return this.reserve(p, program)
+    const wasFor = wantedBy(p.image!.program, pages)
+    kernel.passKept(proc.home, p.home)
+    const why = shared.beside(wasFor, () => this.reserve(p, program))
+    if (why === undefined) return undefined
+    kernel.passKept(p.home, proc.home)
+    shared.keep(proc.slot, wasFor)
     return why
   }
-  private growFor({ memory }: Image, { first }: Program): unknown {
+  /** `p` keeps its shared memory, which only has to be large enough. One of the wrong kind goes back before it gets another. */
+  private keepFor(p: Task, { number }: Image, program: Program): unknown {
+    const { shared } = this.instances
+    if (!suits(shared.get(number), program)) return this.refusalElsewhere(p, program)
     try {
-      this.instances.shared.grow(memory, first.pages)
+      shared.grow(number, program.first.pages)
       return undefined
     } catch (error) {
       return error
@@ -149,37 +170,54 @@ export class Room {
     const mayFail = this.instances.mayRefuse(program.first.pages)
     return !mayFail && this.refusalElsewhere(p, program) === undefined
   }
-  /** All Workers have one amount of memory together. So many pages are `leaving` it when `p` becomes `program`. */
-  private refusalElsewhere(p: Task, program: Program, leaving = this.leavingWith(p)): unknown {
+  /** All Workers have one amount of memory together. With `hasLeft`, what `p` has goes when it becomes `program`. */
+  private refusalElsewhere(p: Task, program: Program, hasLeft = true): unknown {
     const { budget, instances } = this
-    const { image } = p
-    const { first, shared, tables } = program
-    if (!shared) return budget.refusal(newOf(program), leaving)
-    const own = image?.lenders.length === 0 ? image.number : NONE
-    const missing = instances.shared.missingFor(first.pages, own)
+    const { first, tables } = program
+    const { shared } = instances
+    const back = hasLeft ? this.sharedLeavingWith(p) : NONE
+    const leaves = hasLeft ? this.leavingWith(p) : 0
+    if (!program.shared) return budget.refusal(newOf(program), leaves)
+    const wanted = wantedBy(program)
+    const why = shared.refusalFor(wanted, back)
+    if (why) return why
+    const missing = shared.missingFor(wanted, back)
     // A memory that grows counts as large as it is then, see `SharedImages.grow`.
     const largest = missing === 0 ? tables : Math.max(first.pages, tables)
-    return budget.refusalToShare(missing) ?? budget.refusal(missing + tables, leaving, largest)
+    return budget.refusal(missing + tables, leaves, largest)
   }
   /**
    * Whether all programs together have too much for `program` as long as `p` has its memory. Another Worker may ask for some
    * between two looks. So one that leaves nothing, or has no instance yet, is never in the way, whatever they say.
    */
   private fitsOnlyAfter(p: Task, program: Program): boolean {
-    const isInTheWay = this.leavingWith(p) > 0 && this.refusalElsewhere(p, program, 0) !== undefined
+    const isInTheWay =
+      this.leavingWith(p) > 0 && this.refusalElsewhere(p, program, false) !== undefined
     return isInTheWay && this.refusalElsewhere(p, program) === undefined
   }
-  /** What goes when `p` becomes another program, in pages. A shared memory stays for others, and a borrowed one for its parent. */
-  private leavingWith({ image }: Task): number {
-    const isItsOwn = image !== undefined && image.number === NONE && image.lenders.length === 0
-    return isItsOwn ? weightOf(image) : 0
+  /**
+   * How many pages go when `p` becomes another program. A shared memory stays for others, and a borrowed one for its parent, which
+   * needs no longer what is kept for it.
+   */
+  private leavingWith(p: Task): number {
+    const { image } = p
+    if (!image) return 0
+    const isItsOwn = image.number === NONE && image.lenders.length === 0
+    return isItsOwn ? weightOf(image) : this.instances.shared.keptIn(this.sharedLeavingWith(p))
+  }
+  /** The shared memory that others can have then: its own, or the one that is kept for its parent. */
+  private sharedLeavingWith({ image }: Task): number {
+    const lender = image?.lenders.at(-1)
+    return lender ? this.kernel.keptFor(lender.proc.slot) : (image?.number ?? NONE)
   }
   /**
    * `p` becomes `program`, and nothing is reserved. When that fits only once the memory of `p` has gone, this Worker doesn't
    * keep it for later: whoever starts the program would have to ask for it, and somebody else could be faster.
    */
   makeWay(p: Task, program: Program): void {
-    if (this.fitsOnlyAfter(p, program)) p.image!.spoiled = true
+    const { image } = p
+    const isItsOwn = image?.number === NONE && image.lenders.length === 0
+    if (isItsOwn && this.fitsOnlyAfter(p, program)) image.spoiled = true
   }
 
   // Fork
@@ -194,12 +232,44 @@ export class Room {
     // A process has one shared memory, so the child has to be there before it can get its own. When the engine may have none,
     // only an instance that is there tells whether the parent can go on.
     const reserves = number === NONE && (isApart || this.instances.mayRefuse(pages))
-    const attempt = this.noted(() =>
-      reserves
-        ? this.reserveForFork(p, image, isApart)
-        : this.budget.refusal(pages + program.tables),
-    )
+    const attempt = this.noted(() => {
+      if (number !== NONE) return this.keepForFork(p, image, isApart)
+      if (reserves) return this.reserveForFork(p, image, isApart)
+      return this.budget.refusal(pages + program.tables)
+    })
     return this.answered(program, this.budget.room(p, p, attempt))
+  }
+  /**
+   * Keeps a second memory for `image`, which is on a shared one. As soon as the child waits, its parent needs that, and nobody can tell
+   * it then that there is none. One that `isApart` gets it at once. The parent is saved until it goes on, unless its child `isApart`.
+   */
+  private keepForFork(p: Task, image: Image, isApart: boolean): unknown {
+    const pages = pagesOf(image)
+    const why = this.instances.shared.keep(p.slot, wantedBy(image.program, pages))
+    if (why || isApart) return why
+    return this.unlessNotSaved(p, pages)
+  }
+  /** Whether that is still enough for what is `saved` of the parent. It may have grown since it asked, to save a deep stack. */
+  isKeptFor({ proc, pages, shared }: Snapshot, { program, number }: Image): boolean {
+    // After a `vfork` the parent waits until it has its memory again.
+    if (number === NONE || shared) return true
+    return this.instances.shared.keep(proc.slot, wantedBy(program, pages)) === undefined
+  }
+  /** The memory of `from` goes to `to`: to its child, or to the parent that has lent it. */
+  passMemory(from: Task, to: Task): void {
+    this.kernel.passMemory(from.home, to.home)
+  }
+  /** `from` has ended while it waited for its child, and `to` waits behind it. */
+  inherit(from: Task, to: Task): void {
+    this.passMemory(from, to)
+    this.kernel.passKept(from.home, to.home)
+  }
+  /** Whether `send` brings the child `to` to another Worker. It needs the second memory then, and not its parent `from`. */
+  sends(from: Task, to: Task, send: () => boolean): boolean {
+    this.kernel.passKept(from.home, to.home)
+    if (send()) return true
+    this.kernel.passKept(to.home, from.home)
+    return false
   }
   /**
    * The parent gets the one in which it goes on when its child stays, while it can still be told that there is none. It is saved
@@ -208,7 +278,10 @@ export class Room {
   private reserveForFork(p: Task, image: Image, isApart: boolean): unknown {
     const pages = pagesOf(image)
     const why = this.reserve(p, image.program, pages)
-    if (why !== undefined || isApart) return why
+    return why !== undefined || isApart ? why : this.unlessNotSaved(p, pages)
+  }
+  /** What `p` has reserved for its fork goes back when there is no room for what is saved of it. */
+  private unlessNotSaved(p: Task, pages: number): unknown {
     const saving = this.budget.refusal(pages)
     if (saving) this.drop(p)
     return saving
@@ -221,8 +294,9 @@ export class Room {
     const attempt = this.noted(() => this.reserve(p, program, pages))
     return this.answered(program, this.budget.room(p, at, attempt, true))
   }
-  /** One for a child whose parent can still hear that there is none, after it has waited for room. */
-  toCopy(child: Task, program: Program, pages: number): Image | undefined {
+  /** One for a child whose `parent` can still hear that there is none, after it has waited for room. */
+  toCopy(parent: Task, child: Task, program: Program, pages: number): Image | undefined {
+    this.kernel.passKept(parent.home, child.home)
     const attempt = this.noted(() => this.reserve(child, program, pages))
     this.answered(program, attempt() === undefined ? 0 : -ENOMEM)
     return this.take(child, program)

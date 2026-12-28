@@ -98,10 +98,10 @@ The shared maximum is 32 MiB (512 pages). The exports keep the `wasi.thread-spaw
 import and `wasi_thread_start` entry point even if the command never starts a thread.
 The [thread launcher](host-abi.md#threaded-program-imports) requires both.
 
-A program that needs a larger heap, up to 3.75 GiB, raises `--max-memory` and
-also sets `-Wl,--initial-memory=` above the default maximum (32 MiB threaded,
-256 MiB otherwise). Without the larger initial size the runtime runs it with the
-default maximum. [Shared memory](shared-memory.md) has the full rule.
+A program with shared memory that needs more than 256 MiB, up to 3.75 GiB, raises
+`--max-memory` and also sets `-Wl,--initial-memory=` above 256 MiB. Without the
+larger initial size it gets 256 MiB. [Shared memory](shared-memory.md) has the
+full rule.
 
 ## Runtime behavior
 

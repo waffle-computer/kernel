@@ -115,6 +115,7 @@ const [NUMBER, LINKS, MODE, OWNERS]: readonly Part[] = [
   [68, 72],
   [72, 80],
 ]
+const PIPE_TIMES: Part = [40, 64]
 const STATS: ReadonlySet<Name> = new Set<Name>(["path_filestat_ext", "fd_filestat_ext"])
 const bytesOfStat = (answer: string): string => {
   const [, text = '""'] = /^\d+ ("(?:[^"\\]|\\.)*")/.exec(answer) ?? []
@@ -261,10 +262,13 @@ const REPAIRED: Readonly<Record<string, (attempt: Attempt, answers: Answers) => 
     name === "path_readlink" &&
     [got, want].every((answer) => /"pipe:(\[\d*\]?)?"$/.test(answer)) &&
     errnoOf(got) === errnoOf(want),
-  "both ends of a pipe are one file": ({ name }, answers) =>
-    name === "fd_filestat_ext" &&
-    bytesOfStat(answers.got).charCodeAt(0) === FileSystem.PIPES &&
-    tellsSame(answers, NUMBER!),
+  // TypeScript reports zero for the times, and numbers the ends separately in fstat.
+  "the number and times of a pipe": ({ name }, answers) => {
+    if (!STATS.has(name) || bytesOfStat(answers.got).charCodeAt(0) !== FileSystem.PIPES)
+      return false
+    if (name === "fd_filestat_ext") return tellsSame(answers, NUMBER!, PIPE_TIMES)
+    return tellsSame(answers, PIPE_TIMES)
+  },
   // Linux says so before it asks who may change the directory, or work there.
   "something that is no directory, where the caller may do nothing": (
     { name, paths: [path = ""] = [] },
@@ -323,12 +327,6 @@ const REPAIRED: Readonly<Record<string, (attempt: Attempt, answers: Answers) => 
     name === "path_truncate" && IS_OPEN_FILE.test(paths[0]!) && errnoOf(got) === Errno.INVAL,
   "through the directory of a process that is gone": (_attempt, { got, want }) =>
     errnoOf(got) === Errno.SRCH && [0, Errno.NOENT, Errno.ACCES].includes(errnoOf(want)),
-  // As for a file of `/proc`. Here nobody can do that, and Linux lets the owner.
-  "the mode of a pipe": ({ name, paths = [] }, { got, want }) =>
-    name === "path_filestat_set_mode" &&
-    IS_OPEN_FILE.test(paths[0]!) &&
-    errnoOf(got) === Errno.PERM &&
-    errnoOf(want) === Errno.ACCES,
   "root may write the highest number": ({ name, paths = [] }, { got, want }) =>
     name === "path_open_mode" &&
     paths[0]!.includes("pid_max") &&
@@ -555,6 +553,12 @@ class Names extends Scene {
     return got
   }
   private isRight(got: string, want: string, attempt: Attempt): boolean {
+    const expected = this.pipeChmodResult(attempt, want)
+    if (expected !== undefined) {
+      if (errnoOf(got) === expected) repaired++
+      else wrong.push(`${show(attempt)} for ${this.h.task.pid}: ${got} instead of ${expected}`)
+      return false
+    }
     if (got === want) return true
     const { inOtherGroups, threads } = this
     const isByRoot = this.h.world.kernel.proc(this.h.task.slot, P.Uid) === 0
@@ -602,15 +606,25 @@ class Names extends Scene {
     if (changes.length > 0)
       wrong.push(`${show(attempt)} for ${h.task.pid}: ${changes.slice(0, 5).join()}`)
   }
+  /** TypeScript denies chmod even on the caller's own pipe. Check the target and owner before accepting the difference. */
+  private pipeChmodResult({ name, paths = [], args }: Attempt, want: string): number | undefined {
+    if (name !== "path_filestat_set_mode" || args[3] !== FOLLOW || errnoOf(want) !== Errno.ACCES)
+      return undefined
+    const path = paths[0]
+    if (!path || !IS_OPEN_FILE.test(path)) return undefined
+    const owner = this.pipeOwner(path)
+    if (owner === undefined) return undefined
+    const uid = this.h.world.kernel.proc(this.h.task.home, P.Uid) >>> 0
+    return uid === 0 || uid === owner ? 0 : Errno.PERM
+  }
   /** TypeScript gives the same open file again then. What Rust does is in `proc-itself.ts`. */
   private opensPipe({ name, paths: [path = ""] = [], args }: Attempt): boolean {
-    if (name !== "path_open_mode" || args[1] !== FOLLOW) return false
-    const told = this.rust.call(this.h.task, {
-      name: "path_filestat_ext",
-      paths: [path],
-      args: [AT_CWD, FOLLOW, ...at(path), OUT_AT, STAT_BYTES],
-    })
-    return bytesOfStat(told).charCodeAt(0) === FileSystem.PIPES
+    return name === "path_open_mode" && args[1] === FOLLOW && this.pipeOwner(path) !== undefined
+  }
+  private pipeOwner(path: string): number | undefined {
+    const file = this.h.world.by.stat(this.h.task, AT_CWD, path, true)
+    if (typeof file === "number" || file.dev !== FileSystem.PIPES) return undefined
+    return file.uid
   }
   private listSome(): void {
     const { dice, h } = this

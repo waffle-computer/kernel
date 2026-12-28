@@ -24,6 +24,8 @@ import {
   Disposition,
   END,
   Errno,
+  failForGood,
+  FileState,
   HandleField,
   Head,
   InodeField as Inode,
@@ -1508,6 +1510,26 @@ const cases: Cases = {
     }
     f.isWhole(h)
   },
+  "a hidden page gets EIO without another save after the store has failed"(f) {
+    const cold = new Cold(f)
+    const { words } = cold
+    cold.near.disk.commit()
+    failForGood(words)
+    words[Head.FILE_STATE] = FileState.CLOSED
+    cold.gives("a change after the failure", (h) => chmod(h, "/open/a", 0o600), 0)
+    f.isTrue("the last save predates the change", words[Head.FULL_AT] !== words[Head.CHANGES])
+    const asked = words[Head.SYNC_WANT]
+    cold.gives(
+      "a new directory",
+      (h) => mkdir(h, "/open/after-failure"),
+      Errno.IO,
+      () => {
+        throw new Error("a permanently failed store was asked to save")
+      },
+    )
+    f.equal("no new ticket", words[Head.SYNC_WANT], asked)
+    f.isWhole(cold.h)
+  },
   "a full disk is asked again only when something has changed"(f) {
     const cold = new Cold(f)
     const { h, words } = cold
@@ -1703,11 +1725,7 @@ const cases: Cases = {
     const files = new ProgramFiles(world.calls)
     const by = new Unfinished(task.slot)
     const open = () => files.open(task, path, by)
-    const budget = new MemoryBudget(
-      world.kernel,
-      () => 0,
-      () => {},
-    )
+    const budget = new MemoryBudget(world.kernel, () => {})
     const load = (): number => {
       const facts = untilDone(f, h, open)
       if (typeof facts === "number") return facts
@@ -1829,6 +1847,8 @@ const cases: Cases = {
 }
 /** What TypeScript gets wrong. That core is a copy that goes when the last call is in Rust, so it stays as it is. */
 const ONLY_IN_RUST: ReadonlySet<string> = new Set([
+  // TypeScript still requests a save after a permanent failure if the volume has changed.
+  "a hidden page gets EIO without another save after the store has failed",
   // Only the timed Rust core can pause between the steps of a truncate.
   "a file stays in memory while it is cut by its name, even across a rename",
   // TypeScript keeps asking for one end after the other under pressure.

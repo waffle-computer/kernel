@@ -3,6 +3,7 @@
  * only in a program that the page vouches for.
  */
 import { type PreparedIdentity, WAFFLIFY_REVISION } from "../../core/wasi/prepared-receipt.ts"
+import { PROGRAM_MAX_MEMORY_PAGES } from "../../memory/shared-memory-limits.ts"
 import { type FirstMemory, MEMORY_IMPORT, type OutsideMemory } from "./first-memory.ts"
 import { isPacked, PACKED_END } from "./prepare/packed-end.ts"
 import type { ForkParts } from "./program.ts"
@@ -64,13 +65,19 @@ export const packedOf = (module: WebAssembly.Module): Packed =>
 export class PackedError extends WebAssembly.CompileError {
   override readonly name = "PackedError"
 }
+const BUILD_AGAIN = "Build it again with this runtime's tools."
 /** What a person has to know about a packed program that is older or newer than this kernel, or undefined when it fits. */
-export function versionProblem({ version, tool }: Packed): string | undefined {
-  if (version === PACK_VERSION && tool === WAFFLIFY_REVISION) return undefined
-  return (
-    `was prepared for another version of this runtime (format ${version}, wafflify revision ${tool}; this ` +
-    `runtime runs format ${PACK_VERSION}, wafflify revision ${WAFFLIFY_REVISION}). Build it again with this runtime's tools.`
-  )
+export function versionProblem({ version, tool, shared, first }: Packed): string | undefined {
+  if (version !== PACK_VERSION || tool !== WAFFLIFY_REVISION)
+    return (
+      `was prepared for another version of this runtime (format ${version}, wafflify revision ${tool}; this ` +
+      `runtime runs format ${PACK_VERSION}, wafflify revision ${WAFFLIFY_REVISION}). ${BUILD_AGAIN}`
+    )
+  // Earlier tools of the same revision left that out, because no such program could start.
+  const isOpen = shared && first.pages > PROGRAM_MAX_MEMORY_PAGES && first.most === undefined
+  return isOpen
+    ? `begins with ${first.pages} pages of shared memory, and does not say how many it may have. ${BUILD_AGAIN}`
+    : undefined
 }
 const OLD_STRANGER =
   "A program in the workspace was prepared for another version of this runtime, so it can't run here. Install it again."

@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 /** A Worker for one program that runs JavaScript in its realm. It has a lane and nothing else of the kernel. */
+import { isFailedAllocation } from "../../proc/intrinsics/allocation.ts"
 import { holdLock, isTaken } from "../../store/disk/web-locks.ts"
 import { newBroken, wrapped } from "../abi/gate.ts"
 import { LEAVE } from "../abi/trap.ts"
@@ -62,7 +63,6 @@ async function prepare(
     const exit = own.wasi_snapshot_preview1!.proc_exit as Ready["exit"]
     const imports = joined(own, adapter.imports)
     closeRealm()
-    caller.begins()
     return { adapter, imports, exit }
   } catch (error) {
     if (error !== LEAVE) leave(() => caller.refuse(textOf(error)))
@@ -75,9 +75,17 @@ async function run(caller: Caller, guest: Guest, start: RunnerStart): Promise<vo
   if (!ready) return
   const { adapter, imports, exit } = ready
   const { name, module, outside } = start
+  // A RangeError here can mean no memory. After the program begins it can mean a full stack.
+  let instance: WebAssembly.Instance
   try {
     const env = outside && { ...imports.env, memory: new WebAssembly.Memory(outside) }
-    const instance = new WebAssembly.Instance(module, env ? { ...imports, env } : imports)
+    instance = new WebAssembly.Instance(module, env ? { ...imports, env } : imports)
+  } catch (error) {
+    if (isFailedAllocation(error)) return leave(() => caller.noMemory(name))
+    return leave(() => caller.refuse(textOf(error)))
+  }
+  try {
+    caller.begins()
     const { memory, _start, __waffle_signal_dispatch, __waffle_ask } =
       instance.exports as unknown as Exports
     guest.bind(memory)

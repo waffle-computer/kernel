@@ -27,10 +27,10 @@ look at an open file that has no name any more
 
 look at an open pipe after a file
   fd_filestat_ext → 0, of /home/u/file, dev 4, type 4, names 1, size 9000, read then, written then, changed then, says 7, mode 0644, uid 1000, gid 100, blocks 24, device 0
-  fd_filestat_ext → 0, of file 1 without a name, dev 1, type 0, names 1, size 0, read 0, written 0, changed 0, says 15, mode 0600, uid 0, gid 0, blocks 0, device 0
+  fd_filestat_ext → 0, of file 1 without a name, dev 1, type 0, names 1, size 0, read then, written then, changed then, says 15, mode 0600, uid 0, gid 0, blocks 0, device 0
   answers 0,0
-  otherwise on Linux: a pipe has a type and times there
-    here:  fd_filestat_ext → 0, of file without a name, type 0, names 1, size 0, read 0, written 0, changed 0, mode 0600, uid 0, gid 0
+  otherwise on Linux: Preview 1 reports an unknown type and the extended flags identify a FIFO
+    here:  fd_filestat_ext → 0, of file without a name, type 0, names 1, size 0, read then, written then, changed then, mode 0600, uid 0, gid 0
     Linux: fd_filestat_ext → 0, of file without a name, type 1, names 1, size 0, read then, written then, changed then, mode 0600, uid 0, gid 0
 
 look at an open directory
@@ -134,10 +134,7 @@ change the mode of a name that is open
   fd_filestat_set_mode → EBADF
 
 change the mode of a pipe
-  fd_filestat_set_mode → ESPIPE
-  otherwise on Linux: a pipe has a mode there
-    here:  fd_filestat_set_mode → ESPIPE
-    Linux: fd_filestat_set_mode → 0
+  fd_filestat_set_mode → 0
 
 change the mode of what is not open
   fd_filestat_set_mode → EBADF
@@ -261,10 +258,7 @@ set the times of nothing to what is given and to now
   no Linux has checked this: times that no program there can ask for
 
 set the times of a pipe
-  fd_filestat_set_times → EBADF
-  otherwise on Linux: a pipe has times there
-    here:  fd_filestat_set_times → EBADF
-    Linux: fd_filestat_set_times → 0
+  fd_filestat_set_times → 0
 
 set the times of what is not open
   fd_filestat_set_times → EBADF

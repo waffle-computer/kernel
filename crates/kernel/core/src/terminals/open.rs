@@ -1,6 +1,6 @@
 //! Opening both sides of a terminal, and what is left of it when they close.
 use super::names::{TerminalName, console, has_master, usual_mode};
-use super::notes::show_page;
+use super::notes::{serve_all, show_page};
 use super::sessions::{NOBODY, control, leads, own};
 use crate::calls::{Caller, begin};
 use crate::files::{bind, free_file};
@@ -178,10 +178,21 @@ pub fn new_terminal(
         kept_rows::TERMINALS as u32
     };
     let count = TerminalId::MOST - kept;
-    let new = TerminalId::first(count)
-        .filter(|terminal| terminal.index() >= from)
-        .find_map(|terminal| Fresh::of(locked.quiet(), terminal))
-        .ok_or(Errno::ENOSPC)?;
+    let free = || {
+        TerminalId::first(count)
+            .filter(|terminal| terminal.index() >= from)
+            .find_map(|terminal| Fresh::of(locked.quiet(), terminal))
+    };
+    let new = match free() {
+        Some(new) => new,
+        None => {
+            // We may have taken the lock before its last holder could carry out a close.
+            serve_all(locked);
+            // A failed open must not undo the close or restore a row we are about to clear.
+            locked.savepoint();
+            free().ok_or(Errno::ENOSPC)?
+        }
+    };
     let terminal = new.id();
     let block = allocate(locked, terminal.into(), 1, is_for_page).ok_or(Errno::ENOSPC)?;
     new.clear(locked.quiet());

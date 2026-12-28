@@ -405,7 +405,7 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
       h.equal("close", h.world.five.close(1), 0)
     }
     h.equal("close", h.world.five.close(0), 0)
-    h.world.kernel.pipe(h.task.slot, false)
+    h.world.by.pipe(h.task)
     for (const path of ["/dev/fd/0", "/dev/stdin", "/proc/self/fd/0"]) {
       h.look(path)
       h.equal(`open ${path}`, h.open(path), 2)

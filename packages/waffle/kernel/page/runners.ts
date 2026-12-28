@@ -3,7 +3,7 @@ import { createModuleWorker, type WorkerSource } from "../../browser/worker/sour
 import { MessageChannelConstructor } from "../../proc/intrinsics/channels.ts"
 import { type KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
 import type { BellOf, Kernel } from "../core.ts"
-import type { CountedMemory } from "./counted-memory.ts"
+import type { CountedMemory } from "./memory/counted-memory.ts"
 import { excuse, NeedsReload, OtherBuild } from "./needs-reload.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
 import { type StartLimit, within } from "./start-limit.ts"

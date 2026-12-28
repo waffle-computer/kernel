@@ -84,15 +84,19 @@ pub fn note_all(locked: Locked) {
 pub extern "C" fn look_after(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
-        let noted = noted(locked);
-        for terminal in TerminalId::first(TerminalId::MOST) {
-            if noted.has(terminal) && terminal.row().is_used().get() {
-                serve(locked, terminal);
-            }
-        }
+        serve_all(locked);
         Ok::<_, Refusal>(())
     })
     .into()
+}
+/// One batch only. Notes left while serving this batch go to whoever drops the lock.
+pub(super) fn serve_all(locked: Locked) {
+    let noted = noted(locked);
+    for terminal in TerminalId::first(TerminalId::MOST) {
+        if noted.has(terminal) && terminal.row().is_used().get() {
+            serve(locked, terminal);
+        }
+    }
 }
 #[inline(always)]
 fn serve(locked: Locked, terminal: TerminalId) {

@@ -634,6 +634,7 @@ class Room {
       ],
       itimer_get: { args: [REAL_TIMER, OUT] },
       itimer_set: { args: [REAL_TIMER, NUMBERS, OUT] },
+      pipe: { args: [OUT] },
       pipe2: { args: [OUT, 0] },
       ppoll: [
         { args: [...poll, NUMBERS + 8] },

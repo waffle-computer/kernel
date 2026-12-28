@@ -91,11 +91,11 @@ fn may_go_on(
         Err(refusal) => return Err(refusal),
     };
     let (Node::Stored(parent), Node::Stored(start)) = (leaf.parent, start) else {
-        // In `/proc` nobody changes anything, and no file there is one that the page has seen.
+        // The page can have seen a computed directory, but nobody can remove it.
         return if is_as_it_says && asked.file().is(0) {
             Ok(())
         } else {
-            Err(Refusal::NotHere)
+            Err(Errno::EPERM.into())
         };
     };
     let found = found_at(area, parent, leaf.last)?;

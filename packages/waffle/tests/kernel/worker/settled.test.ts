@@ -21,10 +21,11 @@ const WITH_DATA = new WebAssembly.Module(
 /** Makes one while `during` happens. Answers how often it was made and how many pages the memory has then. */
 function making(memory: WebAssembly.Memory, during: () => void) {
   let made = 0
-  onSharedMemory(memory, MOST_PAGES, () => {
+  const make = (): void => {
     new WebAssembly.Instance(WITH_DATA, { e: { m: memory } })
     if (++made === 1) during()
-  })
+  }
+  onSharedMemory(memory, MOST_PAGES, make, () => memory.grow(1))
   return { made, pages: memory.grow(0) }
 }
 

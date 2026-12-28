@@ -165,6 +165,9 @@ fn unanswered(me: Caller, row: &Load, area: &Area, first: i32) -> Result<Option<
 #[inline(always)]
 fn ask_full_disk() -> Result<i32, Refusal> {
     let head = head();
+    if head.has_failed().load() {
+        return Err(Errno::EIO.into());
+    }
     let errno = head.full().load();
     let is_still_full =
         errno != 0 && !head.is_committing().load() && head.full_at().is(head.changes().get());

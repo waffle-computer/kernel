@@ -28,6 +28,7 @@ import { eventsOf } from "./eventful.ts"
 import { coreFile } from "./files.ts"
 import { ColdFile } from "./cold-file.ts"
 import { type Cases, type Findings, hearOf, isInRust, runCases } from "./findings.ts"
+import { Image, programOf } from "./image.ts"
 import { BUFFER, Program } from "./program.ts"
 import {
   access,
@@ -837,6 +838,28 @@ const cases: Cases = {
       f.equal(`what is different after ${what}`, changes.join(), "")
     }
     f.isWhole(h)
+  },
+  "an image file without a handle fails before any bytes are copied"(f) {
+    for (const threaded of [false, true]) {
+      const h = new Hand(false)
+      const image = new Image([programOf(100, 0)])
+      image.giveTo(h.world)
+      image.install(h.world, "/open/tool", 0)
+      const fd = h.open("/open/tool")
+      if (threaded) secondThread(h)
+      const restore = lose(h, fd, Lost.HANDLE)
+      h.world.kernel.awaitLock = () => {
+        throw new Error("the call is made again")
+      }
+      f.equal("read", read(h, fd, 10), Errno.BADF)
+      f.equal("pread", readAt(h, fd, 0, 10), Errno.BADF)
+      f.equal("copies without a handle", image.shown, 0)
+      restore()
+      f.equal("read with the handle", read(h, fd, 10), 0)
+      f.equal("copies with a handle", image.shown, 1)
+      staysInRust(f, h)
+      f.isWhole(h)
+    }
   },
   // As in tables that are wrong. A look without the lock may see this for a file that is just closing, and is made again.
   "a read of an open file with nothing behind it fails, and isn't made again for ever"(f) {

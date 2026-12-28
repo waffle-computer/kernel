@@ -1,6 +1,8 @@
 /** The new kernel's shared memory in the page's ledger. */
-import { expect, test } from "bun:test"
-import { CountedMemory } from "../../../kernel/page/counted-memory.ts"
+import { afterAll, expect, test } from "bun:test"
+import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
+import { PageAllowance } from "../../../kernel/page/memory/page-allowance.ts"
+import { ALL_ROOM, needs } from "../given-memory.ts"
 import {
   bytes,
   declareSharedMemoryPlatform,
@@ -9,6 +11,10 @@ import {
 } from "../../../memory/platform.ts"
 import { SharedMemoryAdmissionError, SharedMemoryLedger } from "../../../memory/reservations.ts"
 import { kernelLayout, newMemory } from "../core.ts"
+import { chooseForFile } from "../scene.ts"
+import { makeWorld } from "../world.ts"
+
+await chooseForFile(afterAll)
 
 const MIB = 2 ** 20
 function countedOn(platform: SharedMemoryPlatform = defaultSharedMemoryPlatform) {
@@ -30,15 +36,15 @@ test("tables and what Workers have made count until all of them are gone", () =>
   counted.end()
   expect(reserved(ledger)).toBe(0)
 })
+const atMost = (budget: number): SharedMemoryPlatform =>
+  declareSharedMemoryPlatform({
+    kind: "bounded",
+    budgetBytes: bytes(budget),
+    counts: { fixedBuffer: true, sharedMemory: true, privateMemory: false },
+  })
 test("a page that may not have so much says so before anything is made", () => {
   const at = kernelLayout()
-  const counts = { fixedBuffer: true, sharedMemory: true, privateMemory: false }
-  const small = declareSharedMemoryPlatform({
-    kind: "bounded",
-    budgetBytes: bytes(MIB),
-    counts,
-  })
-  const { ledger, counted } = countedOn(small)
+  const { ledger, counted } = countedOn(atMost(MIB))
   expect(() => counted.makeTables(at)).toThrow(SharedMemoryAdmissionError)
   expect(reserved(ledger)).toBe(0)
 })
@@ -50,4 +56,74 @@ test("a runtime that never began leaves nothing, and a second end changes nothin
   expect(() => counted.makeTables(kernelLayout())).toThrow("given back")
   expect(() => counted.add(MIB)).toThrow("given back")
   expect(reserved(ledger)).toBe(0)
+})
+
+const PAGE = 65536
+/** What stands for the kernel, and for the Workers that make memories. */
+function workers() {
+  const { kernel, tasks } = makeWorld()
+  const slots = tasks.map(({ slot }) => slot).values()
+  return {
+    kernel,
+    left: (): number => kernel.memoryLeft(0),
+    /** A Worker makes a memory that may become so large. Whether it may, and how to give that up again. */
+    makes(most: number): (() => void) | undefined {
+      const slot = slots.next().value!
+      const isKept = kernel.keepMemory(slot, needs({ most }), ALL_ROOM)
+      return isKept ? () => kernel.giveUpMemory(slot) : undefined
+    },
+  }
+}
+test("Workers may take what is left of the page's limit, and it counts once", () => {
+  const { ledger, counted } = countedOn(atMost(100 * PAGE))
+  const { kernel, left, makes } = workers()
+  const page = new PageAllowance(counted, kernel)
+  expect(left()).toBe(100)
+  expect(makes(30)).toBeDefined()
+  expect(makes(71)).toBeUndefined()
+  expect(left()).toBe(70)
+  // The page has heard of the first memory, and the second one is still on its way.
+  expect(makes(20)).toBeDefined()
+  page.count(30)
+  expect(left()).toBe(50)
+  expect(reserved(ledger)).toBe(30 * PAGE)
+  // Something else is made and goes again.
+  const back = counted.add(10 * PAGE + 1)
+  expect(left()).toBe(39)
+  back()
+  page.count(20)
+  expect(left()).toBe(50)
+  // The engine had none.
+  makes(50)!()
+  expect(left()).toBe(50)
+  counted.add(50 * PAGE)
+  expect(left()).toBe(0)
+})
+test("once a runtime is over its limit follows nothing any more, and the next one has all of it", () => {
+  const platform = atMost(100 * PAGE)
+  const { ledger, counted } = countedOn(platform)
+  const before = workers()
+  const page = new PageAllowance(counted, before.kernel)
+  expect(before.makes(60)).toBeDefined()
+  page.count(60)
+  counted.end()
+  expect(reserved(ledger)).toBe(0)
+  const said = before.left()
+  const next = new CountedMemory(ledger.openRuntime(platform))
+  const after = workers()
+  new PageAllowance(next, after.kernel)
+  expect(after.left()).toBe(100)
+  next.add(30 * PAGE)
+  expect(after.left()).toBe(70)
+  expect(before.left()).toBe(said)
+  expect(() => page.count(1)).toThrow("given back")
+})
+test("a page without a limit gives all that they ask for", () => {
+  for (const counted of [undefined, countedOn().counted]) {
+    const { kernel, makes } = workers()
+    const page = new PageAllowance(counted, kernel)
+    expect(makes(65536)).toBeDefined()
+    page.count(65536)
+    expect(makes(2 ** 30)).toBeDefined()
+  }
 })

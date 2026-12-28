@@ -24,11 +24,16 @@ const IN_WEBKIT = "line" in new Error()
 /** The maximum of a shared memory in which a program may have `most` pages. */
 export const reservedFor = (most: number): number => (IN_WEBKIT ? most + MAX_WORKERS : most)
 
-export function onSharedMemory<T>(memory: WebAssembly.Memory, most: number, make: () => T): T {
+export function onSharedMemory<T>(
+  memory: WebAssembly.Memory,
+  most: number,
+  make: () => T,
+  notify: () => void,
+): T {
   if (!IN_WEBKIT) return make()
   // The length of `buffer` may be an old one in this Worker. This answer never is.
   const pages = memory.grow(0)
   const made = make()
-  if (pages < most && memory.grow(0) !== pages) memory.grow(1)
+  if (pages < most && memory.grow(0) !== pages) notify()
   return made
 }

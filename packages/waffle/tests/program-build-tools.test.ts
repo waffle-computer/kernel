@@ -55,17 +55,16 @@ import {
   createDeterministicTarGz, readDeterministicTarGz, readDeterministicTarGzEntries,
   readUpstreamTarGzFile, assertInternalRelativeSymlink, type TarEntry, type ParsedTarArchive,
   releaseDownload, type ReleaseDownloadOptions,
-  admittedMaximumPages, SHARED_MEMORY_MAX_PAGES, THREAD_DEFAULT_MEMORY_PAGES,
+  admittedMaximumPages, PROGRAM_MAX_MEMORY_BYTES, SHARED_MEMORY_MAX_PAGES, THREAD_DEFAULT_MEMORY_PAGES,
 } from "@waffle-os/runtime/tooling";
 const entry = import.meta.resolve("@waffle-os/runtime/tooling");
 assert.ok(entry.endsWith(process.env.EXPECTED_ENTRY_SUFFIX ?? "missing"), entry);
 const declaredPages: number = SHARED_MEMORY_MAX_PAGES + 1;
-assert.equal(admittedMaximumPages(1, declaredPages, true), THREAD_DEFAULT_MEMORY_PAGES);
-assert.equal(
-  admittedMaximumPages(THREAD_DEFAULT_MEMORY_PAGES + 1, declaredPages, true),
-  SHARED_MEMORY_MAX_PAGES,
-);
-assert.equal(admittedMaximumPages(declaredPages, declaredPages, true), undefined);
+const usualPages = PROGRAM_MAX_MEMORY_BYTES / 65_536;
+assert.equal(admittedMaximumPages(1, THREAD_DEFAULT_MEMORY_PAGES), THREAD_DEFAULT_MEMORY_PAGES);
+assert.equal(admittedMaximumPages(1, declaredPages), usualPages);
+assert.equal(admittedMaximumPages(usualPages + 1, declaredPages), SHARED_MEMORY_MAX_PAGES);
+assert.equal(admittedMaximumPages(declaredPages, declaredPages), undefined);
 const inputs = runtimeBuildInputs();
 assert.equal(inputs.root, resolve("node_modules/@waffle-os/runtime"));
 const manifestPath = resolve(inputs.root, "package.json");

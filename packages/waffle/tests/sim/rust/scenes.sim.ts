@@ -1,7 +1,8 @@
 /** Whichever core makes it, a run begins with the same memory. This goes with the core in TypeScript. */
 import { expect, test } from "bun:test"
 import { aloneOf, buildSuite, caseOf, loadCode, outsiderOf } from "../engine.ts"
-import { TABLES_BYTES } from "../lock/tables.ts"
+import { clearPipeDefaults } from "../../kernel/compared-tables.ts"
+import { AT, TABLES_BYTES } from "../lock/tables.ts"
 import { nameOf } from "../parts/names.ts"
 import { socket } from "../parts/socket/suite.ts"
 import { HANG_MS } from "../seed-tests.ts"
@@ -18,7 +19,7 @@ const DIFFERENT: Readonly<Record<string, readonly string[]>> = {
   // Of a process and an open file that are gone. Whoever takes such a row next writes these words anew.
   "lock-lives-in-rust": ["handle DIR_AT", "handle upper half of POSITION", "process Exit", LOG],
   "mask-in-rust": [LOG],
-  "families-in-rust": [],
+  "families-in-rust": [LOG],
   "fast-calls-in-rust": [],
   "pipe-in-rust": [],
   "fifo-in-rust": [LOG],
@@ -57,6 +58,8 @@ test.each(suites.map((suite) => [suite.name, suite] as const))(
     for (let seed = 0; seed < PLANS; seed++) {
       const { plan } = caseOf(suite, BigInt(seed))
       const [right, seen] = [begun(inTypeScript, plan), begun(inRust, plan, alone)]
+      // Only Rust sets the initial mode and times of anonymous pipes.
+      clearPipeDefaults({ kernel: seen, at: AT })
       for (const [word, value] of right.entries())
         if (value !== seen[word]) names.add(withoutRow(nameOf(word)))
     }

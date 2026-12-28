@@ -1,0 +1,31 @@
+/**
+ * Tells the kernel how large the memories of programs with threads may become. What is left of the page's limit changes with all that
+ * is counted. The kernel's tables count such a memory before a Worker makes it, and the page only once the Worker has told of it, so
+ * until then nobody else knows.
+ */
+import { reservationUpdates, runtimeBudgetBytes } from "../../../memory/runtime-budget.ts"
+import { PAGE_BYTES } from "../../../memory/wasm-pages.ts"
+import type { Kernel } from "../../core.ts"
+import type { CountedMemory } from "./counted-memory.ts"
+
+export class PageAllowance {
+  /** What Workers have told of, in pages. */
+  private told = 0
+
+  constructor(
+    private readonly counted: CountedMemory | undefined,
+    kernel: Pick<Kernel, "limitMemories">,
+  ) {
+    const limit = counted ? runtimeBudgetBytes(counted.ledger) : null
+    if (!counted || limit === null) return
+    const listen = reservationUpdates(counted.ledger)
+    listen?.((reserved) =>
+      kernel.limitMemories(this.told + Math.floor((limit - reserved) / PAGE_BYTES)),
+    )
+  }
+  /** A Worker has made a memory that may become so large. Throws when something else has taken the room meanwhile. */
+  count(pages: number): void {
+    this.told += pages
+    this.counted?.add(pages * PAGE_BYTES)
+  }
+}

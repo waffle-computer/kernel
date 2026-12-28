@@ -69,6 +69,7 @@ const WANTED: readonly (readonly [module: string, name: string])[] = [
   [PROC, "signal_pending"],
   [PROC, "sigtimedwait"],
   [PROC, "pipe2"],
+  [PROC, "pipe"],
   [PROC, "waitid"],
   [PROC, "prlimit"],
   [PROC, "signal"],
@@ -247,6 +248,9 @@ export class Program {
       throw error
     }
   }
+  pipeWithoutFlags(): number | undefined {
+    return this.call(PROC, "pipe", OUT)
+  }
   pipe(flags = 0): number | undefined {
     return this.call(PROC, "pipe2", OUT, flags)
   }
@@ -385,6 +389,11 @@ export class Program {
       gid: word(STAT_GID),
       device: word(STAT_IS_DEVICE),
     }
+  }
+  /** Nanoseconds in the last filestat, including a time before the epoch. */
+  get fileTimes(): { accessed: bigint; modified: bigint; changed: bigint } {
+    const at = (offset: number): bigint => this.view.getBigInt64(STAT + offset, true)
+    return { accessed: at(40), modified: at(48), changed: at(56) }
   }
   /** The user and the group that `fstat` names for a descriptor, or its errno. */
   ownerOf(fd: number): string {

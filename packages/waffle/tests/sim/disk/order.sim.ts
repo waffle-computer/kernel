@@ -17,7 +17,7 @@ const late: readonly [SuiteMutant, Survival, Survival][] = [
   [
     {
       name: "gap-hides-missing-contents",
-      file: diskFile("volume.ts"),
+      file: diskFile("loss.ts"),
       find: "found.isHurt ? beforeLast",
       replace: "found.isHurt && !found.isCut ? beforeLast",
       caughtBy: OrderCheck.TELLS,
