@@ -48,8 +48,8 @@ export class History<State> {
   lostSince: number | undefined
   /** The disk itself says so, for a mount that goes by the commit with this number. Then every mount has to say it that has this one. */
   gapAt: number | undefined
-  /** The version from which a mount has gone on, and when it was made. */
-  private adopted: { readonly version: number; readonly changed: readonly Span[] } | undefined
+  /** The versions from which mounts have gone on, and when each was made. */
+  private adopted: ReadonlyMap<number, readonly Span[]> = new Map()
 
   constructor(picture: string, state: State) {
     this.versions = [{ picture, state }]
@@ -171,7 +171,7 @@ export class History<State> {
 
   /** When this version may have been made, if a mount had to find that out. */
   timesOf(version: number): readonly Span[] | undefined {
-    return this.adopted?.version === version ? this.adopted.changed : undefined
+    return this.adopted.get(version)
   }
 
   /** How many of the oldest states both have. */
@@ -182,7 +182,8 @@ export class History<State> {
 
   /** A mount shows `version`, and the volume goes on from there. What came after it never happened. `changed`: when it may have been made. */
   goBackTo(version: number, changed: readonly Span[]): void {
-    this.adopted = { version, changed }
+    const older = Array.from(this.adopted).filter(([one]) => one < version)
+    this.adopted = new Map(older.concat([[version, changed]]))
     this.versions.length = version + 1
     this.covered = this.covered
       .filter((place) => place.version <= version)

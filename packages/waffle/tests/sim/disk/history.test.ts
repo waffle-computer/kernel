@@ -93,6 +93,17 @@ test("a commit has nothing from before the `fsync` that was answered with the co
   expect(early.statesBefore(2, 3)).toEqual([1])
 })
 
+test("a state keeps the time that a mount has found, also when later mounts go on from other states", () => {
+  const past = pastOf(makes("/a", 10, 1), makes("/b", 20, 2), makes("/c", 30, 3))
+  const [first, second] = [[{ from: 10, to: 10 }], [{ from: 30, to: 30 }]]
+  past.goBackTo(1, first)
+  past.add("next", past.stateAt(1))
+  past.goBackTo(2, second)
+  expect([past.timesOf(1), past.fork().timesOf(1), past.timesOf(2)]).toEqual([first, first, second])
+  past.goBackTo(1, second)
+  expect([past.timesOf(1), past.timesOf(2)]).toEqual([second, undefined])
+})
+
 test("a state with other facts than a mount shows is none that it can be", () => {
   const past = pastOf(makes("/a", 10, 1), removes("/a"), makes("/a", 30, 2))
   const facts = new Map([["/a", at(30, 2)]])
