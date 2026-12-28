@@ -163,6 +163,10 @@ export type {
   SharedTerminal,
   SharedTerminalLocal,
   SurfaceView,
+  TerminalCheckpoint,
+  TerminalCheckpointProvider,
+  TerminalFrame,
+  TerminalPosition,
   TerminalGrant,
 } from "./kernel/page/types/tabs.js"
 

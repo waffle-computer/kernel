@@ -22,7 +22,12 @@ async function runtimeEnds(use: (place: Place) => unknown): Promise<object> {
 async function remoteEnds(): Promise<object> {
   const said: unknown[] = []
   const say = (message: unknown): void => void said.push(message)
-  const remote = new Remote({ copy: 1, id: "one", title: "", isWritable: true }, say, () => {})
+  const remote = new Remote(
+    { copy: 1, id: "one", title: "", isWritable: true },
+    undefined,
+    say,
+    () => {},
+  )
   remote.begin(1)
   const read = remote.output.getReader().read()
   remote.end()
