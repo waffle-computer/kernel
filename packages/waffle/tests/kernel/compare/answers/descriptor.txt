@@ -1,0 +1,290 @@
+# Written by `bun tests/kernel/compare/write-answers.ts`. Read each line that it has changed: is it what the case should show?
+
+ask of one that closes at exec
+  fd_cloexec → 1
+
+ask of one that stays open at exec
+  fd_cloexec → 0
+
+ask of one that is not open
+  fd_cloexec → EBADF (2 times)
+  answers -8,-8
+
+close one at exec
+  fd_cloexec → 0 (2 times)
+  fd_cloexec → 1
+  answers 0,0,1
+  root fd 1: now closes at exec
+
+keep one open at exec
+  fd_cloexec → 0 (2 times)
+  answers 0,0
+  root fd 0: no longer closes at exec
+
+close one at exec that is not open
+  fd_cloexec → EBADF (2 times)
+  answers -8,-8
+
+close the root of the host at exec
+  fd_cloexec → 0 (2 times)
+  answers 0,0
+  no Linux has checked this: `world.words`
+
+flags of a file
+  fd_fdstat_get → 0, [65540 0 1073741823 0 1073741823 0]
+  no Linux has checked this: `fd_fdstat_get`
+
+flags of a file that is only read
+  fd_fdstat_get → 0, [4 0 1073741759 0 1073741823 0]
+  no Linux has checked this: `fd_fdstat_get`
+
+flags of a file in a program with threads
+  fd_fdstat_get → 0, [4 0 1073741759 0 1073741823 0]
+  no Linux has checked this: threads
+
+flags of a directory
+  fd_fdstat_get → 0, [3 0 1073741759 0 1073741823 0]
+  no Linux has checked this: `fd_fdstat_get`
+
+flags of the current directory
+  fd_fdstat_get → 0, [3 0 1073741823 0 1073741823 0]
+  no Linux has checked this: `fd_fdstat_get`
+
+flags of a link that is only a name
+  fd_fdstat_get → 0, [7 0 1073725373 0 1073741823 0]
+  no Linux has checked this: `fd_fdstat_get`
+
+flags of both ends of a pipe
+  fd_fdstat_get → 0, [0 0 1073741723 0 1073741823 0]
+  fd_fdstat_get → 0, [262144 0 1073725401 0 1073741823 0]
+  answers 0,0
+  no Linux has checked this: `fd_fdstat_get`
+
+flags of one that is not open
+  fd_fdstat_get → EBADF
+  no Linux has checked this: `fd_fdstat_get`
+
+flags with a wrong pointer
+  fd_fdstat_get → EFAULT
+  no Linux has checked this: `fd_fdstat_get`
+
+write at the end from now on
+  fd_fdstat_set_flags → 0
+  fd_write → 0, 1
+  answers 0,0
+  /home/u/file: size 9000 → 9001, holds 9000 × 40 → 9001 bytes #7329f57f, contents changed then → now, written then → now, changed then → now
+  root fd 0: at none → 9001, now appends
+  may stop with: root fd 0: now appends
+  with a disk:
+    + tells the disk that something has changed
+
+write where the position is from now on
+  fd_fdstat_set_flags → 0
+  fd_write → 0, 1
+  answers 0,0
+  /home/u/file: holds 9000 × 40 → 9000 bytes #9f14f10d, contents changed then → now, written then → now, changed then → now
+  root fd 0: no longer appends, at none → 1, now never waits
+  may stop with: root fd 0: no longer appends, now never waits
+  or also: /home/u/file: holds 9000 × 40 → 9000 bytes #9f14f10d
+  with a disk:
+    + tells the disk that something has changed
+
+a pipe that never waits
+  fd_fdstat_set_flags → 0
+  fd_read → EAGAIN
+  answers 0,6
+  root fd 0: now never waits
+
+a file that saves each write still does with other flags
+  fd_fdstat_set_flags → 0
+  fd_fdstat_get → 0, [1310724 0 1073741823 0 1073741823 0]
+  answers 0,0
+  root fd 0: now never waits
+  no Linux has checked this: `fd_fdstat_get`
+
+flags that there are not
+  fd_fdstat_set_flags → 0
+
+set flags of one that is not open
+  fd_fdstat_set_flags → EBADF
+
+move one to the number of another
+  fd_renumber → 0
+  root fd 0 is gone
+  root fd 1: file /open/a → /etc, opened as /open/a → none, now closes at exec
+
+move one to another of the same file
+  fd_renumber → 0
+  root fd 0 is gone
+  root fd 1: same as root fd 0 → none, file none → /etc, for none → reading
+
+move one to where the last of an unlinked file is
+  fd_renumber → 0
+  root fd 0 is gone
+  root fd 1: file one without a name ({file:,mode:0644,owner:0:0,names:0,size:0,holds:nothing,contents changed:then,read:then,written:then,changed:then}) → /etc, opened as a name that is gone → none, for reading and writing → reading
+  the system: last change none → now
+  with a disk:
+    + to save: what has no name itself, cut at page 0, → itself
+
+move one to its own number
+  fd_renumber → 0
+
+move one to a number that is not open
+  fd_renumber → EBADF (2 times)
+  answers 8,8
+
+move one that is not open
+  fd_renumber → EBADF (2 times)
+  answers 8,8
+
+let go of the two files of a call
+  wakes child 1 and Worker 2
+  root: uses pipe 0 for writing → none, uses too /etc → none
+  pipe 0: writers 1 → 0, waits to read child 1 → none
+  no Linux has checked this: `world.kernel.useFile`
+
+close the end of a pipe that somebody waits for
+  fd_close → 0
+  wakes child 1 and Worker 2
+  root fd 1 is gone
+  pipe 0: writers 1 → 0, waits to read child 1 → none
+
+close the last of a file whose name is only on the disk
+  fd_close → 0
+  root fd 0 is gone
+  with a disk:
+    + to save: what has no name none → itself, cut at page 0,
+  no Linux has checked this: `world.files`
+
+copy a file onto the end of a pipe that somebody waits for
+  fd_dup → 1
+  wakes child 1 and Worker 2
+  root fd 1: pipe 0 → none, for writing → reading, file none → /etc
+  root fd 2: file /etc → none, for reading → none, same as none → root fd 1
+  pipe 0: writers 1 → 0, waits to read child 1 → none
+
+copy a file onto the end of a pipe, for this program only
+  fd_dup → 1
+  root fd 1: pipe 0 → none, for writing → reading, file none → /etc, now closes at exec
+  root fd 2: file /etc → none, for reading → none, same as none → root fd 1
+  pipe 0: writers 1 → 0
+
+copy one end of a pipe onto the other
+  fd_dup → 0
+  root fd 0: for reading → writing
+  root fd 1: pipe 0 → none, for writing → none, same as none → root fd 0
+  pipe 0: readers 1 → 0
+
+move a file to the last end of a pipe
+  fd_renumber → 0
+  wakes child 1 and Worker 2
+  root fd 1: pipe 0 → none, for writing → reading, file none → /etc
+  root fd 2 is gone
+  pipe 0: writers 1 → 0, waits to read child 1 → none
+
+begin a program that a pipe is closed for
+  wakes child 1 and Worker 2
+  root: executed none → 1
+  root fd 1 is gone
+  pipe 0: writers 1 → 0, waits to read child 1 → none
+  no Linux has checked this: `world.kernel.prepareExec`
+
+close a file while somebody has a lock
+  fd_close → 0
+  root fd 0 is gone
+  no Linux has checked this: `world.by`
+
+copy a file onto another while somebody has a lock
+  fd_dup → 1
+  root fd 1: file /etc → none, for reading → none, same as none → root fd 0
+  no Linux has checked this: `world.by`
+
+read a file in a thread while somebody has a lock
+  fd_read → 0, 20000, 20000 bytes #9105d085
+  root fd 0: at none → 20000
+  no Linux has checked this: threads
+
+copy one that is not open
+  fd_dup → EBADF (3 times)
+  answers -8,-8,-8
+
+copy one to where no number is
+  fd_dup → EINVAL (2 times)
+  fd_dup → EBADF (2 times)
+  answers -28,-28,-8,-8
+
+copy one onto itself
+  fd_dup → EINVAL
+
+copy one when no number is free
+  fd_dup → EMFILE
+
+another umask
+  umask → 0, 18
+  path_open_mode → 0, 0
+  answers 0,0
+  /open: entries 8 → 9, next place 11 → 12, written then → now, changed then → now
+  root: umask 022 → 027
+  /open/fresh is new: file, mode 0640, owner 0:0, names 1, size 0, holds nothing, contents changed now, read now, written now, changed now, a new number, place 11
+  root fd 0 is new: file /open/fresh, opened as /open/fresh, for reading and writing
+  may stop with: root: umask 022 → 027
+  with a disk:
+    + to save: /open/fresh none → itself, cut at page 0, and its name
+
+a umask with other bits
+  umask → 0, 18
+  umask → 0, 511
+  answers 0,0
+  root: umask 022 → none
+  may stop with: root: umask 022 → 0777
+
+the umask of a thread
+  umask → 0, 18
+  root: umask 022 → 077
+  no Linux has checked this: `world.kernel.addModule`
+
+a umask with a wrong pointer
+  umask → EFAULT
+  no Linux has checked this: a wrong place for what the call returns there
+
+say how a file will be read
+  fd_advise → 0
+  fd_advise → EINVAL (2 times)
+  answers 0,28,28
+  no Linux has checked this: `fd_advise`
+
+say how a directory will be read
+  fd_advise → 0
+  no Linux has checked this: `fd_advise`
+
+say how one will be read that is not open
+  fd_advise → EBADF (2 times)
+  answers 8,8
+  no Linux has checked this: `fd_advise`
+
+what the host has opened
+  fd_prestat_get → 0, [0 1]
+  no Linux has checked this: `world.words`
+
+the name of what the host has opened
+  fd_prestat_dir_name → 0
+  fd_prestat_dir_name → 0, "/" (2 times)
+  answers 0,0,0
+  no Linux has checked this: `world.words`
+
+what the program itself has opened is not the host's
+  fd_prestat_get → EBADF
+  fd_prestat_dir_name → EBADF
+  fd_prestat_get → EBADF
+  fd_prestat_dir_name → EBADF
+  fd_prestat_get → EBADF
+  fd_prestat_dir_name → EBADF
+  answers 8,8,8,8,8,8
+  no Linux has checked this: `world.words`
+
+what the host has opened, with a wrong pointer
+  fd_prestat_get → EFAULT
+  fd_prestat_dir_name → EFAULT
+  fd_prestat_get → EBADF
+  answers 21,21,8
+  no Linux has checked this: `world.words`

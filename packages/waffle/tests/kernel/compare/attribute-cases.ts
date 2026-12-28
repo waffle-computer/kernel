@@ -1,10 +1,19 @@
 /** Calls that ask what a file is, or change its mode, its times or its size, and those that list and seek. */
-import { FdFlag, Open, SetTime, Whence } from "../../../kernel/abi/wire.ts"
+import {
+  FdFlag,
+  FT_DIR,
+  FT_FILE,
+  FT_SYMLINK,
+  Open,
+  SetTime,
+  Whence,
+} from "../../../kernel/abi/wire.ts"
 import { FOLLOW, Head, InodeField, ON_DISK, PAGE, STAT_BYTES, STEP_PAGES } from "../core.ts"
 import { telling } from "../core/eventful.ts"
 import { keepInMemory, LONG } from "../world.ts"
 import {
   allSaved,
+  type Case,
   type Cases,
   close,
   CREATE,
@@ -24,7 +33,11 @@ import {
   thread,
   unlink,
 } from "./case.ts"
+import { entriesOf, type Listed } from "./look/entries.ts"
 import type { Answer, Program } from "./program.ts"
+
+/** Why Linux answers otherwise. */
+const LARGER = "a file can be larger there"
 
 const FAR = 0xffff_fff0
 const EIO = 29
@@ -82,6 +95,21 @@ function file(p: Program, bytes: number, how: { fdflags?: number } = {}): void {
   // Of more bytes at once the versions take the pages in another order.
   for (let left = bytes; left > 0; left -= PAGE) p.write(0, Math.min(left, PAGE))
 }
+/** For a list that goes on from a place, in a directory with these entries. */
+const goesOnFrom = (entries: readonly Listed[]): Pick<Case, "unlikeLinux" | "linuxVaries"> => ({
+  unlikeLinux: "it goes on from a place, and each file system gives places of its own",
+  linuxVaries: { entries },
+})
+const OF_OPEN = entriesOf("/open", {
+  a: FT_FILE,
+  d: FT_DIR,
+  e: FT_DIR,
+  new: FT_SYMLINK,
+  self: FT_SYMLINK,
+  slash: FT_SYMLINK,
+  [LONG]: FT_FILE,
+})
+const OF_HOME = entriesOf("/home/u", { file: FT_FILE, group: FT_FILE, pub: FT_DIR, ro: FT_FILE })
 /** Of an entry in a list, without its name. */
 const ENTRY = 24
 /** An empty directory gets directories whose names have so many bytes, each of them another one. */
@@ -91,12 +119,12 @@ function nameLengths(p: Program, lengths: readonly number[]): void {
   for (const bytes of lengths) p.call("path_create_directory", CWD, nameOf(bytes))
   open(p, "/open/e", { flags: Open.DIRECTORY })
 }
-/** With so many names that they don't come in one piece. */
+/** So many that they don't come in one piece. */
+const MANY_NAMES = Array.from({ length: 120 }, (_, i) =>
+  i % 3 === 0 ? `${LONG}${LONG}${LONG}${i}` : `name-${i}`,
+)
 function fullDirectory(p: Program): void {
-  for (let i = 0; i < 120; i++) {
-    const name = i % 3 === 0 ? `${LONG}${LONG}${LONG}${i}` : `name-${i}`
-    p.call("path_create_directory", CWD, `/open/e/${name}`)
-  }
+  for (const name of MANY_NAMES) p.call("path_create_directory", CWD, `/open/e/${name}`)
   open(p, "/open/e", { flags: Open.DIRECTORY })
 }
 export const ATTRIBUTE_CASES: Cases = {
@@ -138,6 +166,7 @@ export const ATTRIBUTE_CASES: Cases = {
   },
   // What the call before has told must not shine through.
   "look at an open pipe after a file": {
+    unlikeLinux: "a pipe has a type and times there",
     prepare: (p) => {
       open(p, "/home/u/file")
       pipe(p)
@@ -223,7 +252,11 @@ export const ATTRIBUTE_CASES: Cases = {
     prepare: (p) => open(p, "/open/a", PATH_ONLY),
     call: (p) => fchmod(p, 0, 0o600),
   },
-  "change the mode of a pipe": { prepare: (p) => pipe(p), call: (p) => fchmod(p, 0, 0o600) },
+  "change the mode of a pipe": {
+    unlikeLinux: "a pipe has a mode there",
+    prepare: (p) => pipe(p),
+    call: (p) => fchmod(p, 0, 0o600),
+  },
   "change the mode of what is not open": { call: (p) => fchmod(p, NONE, 0o600) },
 
   // ---- Times ----
@@ -269,7 +302,11 @@ export const ATTRIBUTE_CASES: Cases = {
   "set the times of nothing to what is given and to now": {
     call: (p) => [times(p, "/open/none", EITHER_READ), ftimes(p, ANY_FD, EITHER_READ)],
   },
-  "set the times of a pipe": { prepare: (p) => pipe(p), call: (p) => ftimes(p, 0, BOTH) },
+  "set the times of a pipe": {
+    unlikeLinux: "a pipe has times there",
+    prepare: (p) => pipe(p),
+    call: (p) => ftimes(p, 0, BOTH),
+  },
   "set the times of what is not open": { call: (p) => ftimes(p, ANY_FD, BOTH) },
 
   // ---- access ----
@@ -306,6 +343,7 @@ export const ATTRIBUTE_CASES: Cases = {
     call: (p) => seek(p, -1, Whence.SET),
   },
   "go further than any file": {
+    unlikeLinux: LARGER,
     prepare: (p) => open(p, "/home/u/file"),
     call: (p) => seek(p, 2 ** 52, Whence.SET),
   },
@@ -442,7 +480,11 @@ export const ATTRIBUTE_CASES: Cases = {
     prepare: (p) => fillFarApart(p, "/open/file"),
     call: (p) => truncate(p, "/open/file", 1),
   },
-  "make a file too long": { prepare: (p) => file(p, 10), call: (p) => resize(p, 2 ** 52) },
+  "make a file too long": {
+    unlikeLinux: LARGER,
+    prepare: (p) => file(p, 10),
+    call: (p) => resize(p, 2 ** 52),
+  },
   "give a file less than nothing": { prepare: (p) => file(p, 10), call: (p) => resize(p, -1) },
   "cut a file that is open to be read": {
     prepare: (p) => open(p, "/open/a"),
@@ -485,6 +527,7 @@ export const ATTRIBUTE_CASES: Cases = {
   "list a directory in pieces": {
     prepare: (p) => open(p, "/home/u"),
     call: (p) => [list(p, 100), list(p, 100, 1), list(p, 100, 3), list(p, 4096, 5)],
+    ...goesOnFrom(OF_HOME),
   },
   "list a directory where a name goes": {
     prepare: (p) => {
@@ -493,6 +536,7 @@ export const ATTRIBUTE_CASES: Cases = {
       unlink(p, "/open/b")
     },
     call: (p) => [list(p, 4096, 4), list(p, 4096, 5)],
+    ...goesOnFrom(OF_OPEN),
   },
   "list a directory where the last name that came goes, and the one behind it": {
     prepare: (p) => {
@@ -502,6 +546,7 @@ export const ATTRIBUTE_CASES: Cases = {
       for (const bytes of [2, 3]) p.call("path_remove_directory", CWD, nameOf(bytes))
     },
     call: (p) => list(p, 4096, 4),
+    ...goesOnFrom(entriesOf("/open/e", { a: FT_DIR, abcd: FT_DIR })),
   },
   // A row has room for 28 bytes. Longer ones are in pieces.
   "list names of every length": {
@@ -510,7 +555,8 @@ export const ATTRIBUTE_CASES: Cases = {
   },
   "list a directory with a FIFO": {
     prepare: (p) => {
-      p.world.root.mkfifo("/open/fifo", 0o666)
+      const errno = p.world.root.mkfifo("/open/fifo", 0o666)
+      if (errno !== 0) throw new Error(`no FIFO: ${errno}`)
       open(p, "/open")
     },
     call: (p) => list(p, 4096),
@@ -533,10 +579,16 @@ export const ATTRIBUTE_CASES: Cases = {
   "list a directory with many names into little": {
     prepare: fullDirectory,
     call: (p) => [list(p, 8192), list(p, 8193), list(p, 8000), list(p, 2000, 9)],
+    unlikeLinux:
+      "each file system has the names in an order of its own, and the first ones find room",
+    linuxVaries: {
+      entries: entriesOf("/open/e", Object.fromEntries(MANY_NAMES.map((name) => [name, FT_DIR]))),
+    },
   },
   "list a directory from behind its end": {
     prepare: (p) => open(p, "/home/u"),
     call: (p) => [list(p, 4096, 1000), list(p, 4096, 2 ** 40)],
+    ...goesOnFrom(OF_HOME),
   },
   "list a file": { prepare: (p) => open(p, "/open/a"), call: (p) => list(p, 4096) },
   "list what is not open": { call: (p) => list(p, 4096, 0, ANY_FD) },
@@ -550,6 +602,10 @@ export const ATTRIBUTE_CASES: Cases = {
     call: (p) => readlink(p, "/open/link"),
   },
   "read the start of a link": { call: (p) => readlink(p, "/l1", 5) },
+  "read nothing of a link": {
+    unlikeTypeScript: "it answers that nothing was read",
+    call: (p) => readlink(p, "/l1", 0),
+  },
   "read a file as a link": { call: (p) => readlink(p, "/open/a") },
   "read no link": { call: (p) => readlink(p, "/open/none") },
   // ---- Saving ----
