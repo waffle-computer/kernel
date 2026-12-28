@@ -21,7 +21,7 @@ use crate::path::{
 };
 use crate::rights::{expect, is_only_roots, is_planted, is_roots, is_word_for_word};
 use crate::stat::{Head64, Question};
-use abi::layout::{ActsAs, Errno, FileType, path_how, store};
+use abi::layout::{ActsAs, Errno, FileType, mode_flag, path_how, store};
 use abi::{Refusal, Small};
 use ground::bytes::Bytes;
 use ground::ids::{InodeId, Node};
@@ -299,11 +299,16 @@ impl Path {
             }
             let name = path.part(from, end - from);
             let last = Last::of(name);
-            let directory = match searched(parent, who)? {
-                Node::Stored(directory) => directory,
-                // The root of `/proc` has a row like every directory. What is in it has none.
-                Node::Computed(_) if matches!(last, Last::Nothing | Last::Here) => parent,
-                Node::Computed(_) => return Err(Errno::EXDEV.into()),
+            let is_itself = matches!(last, Last::Nothing | Last::Here);
+            let directory = if is_itself && stands_for_folder(parent) {
+                parent
+            } else {
+                match searched(parent, who)? {
+                    Node::Stored(directory) => directory,
+                    // The root of `/proc` has a row like every directory. What is in it has none.
+                    Node::Computed(_) if is_itself => parent,
+                    Node::Computed(_) => return Err(Errno::EXDEV.into()),
+                }
             };
             let there = End {
                 directory,
@@ -343,7 +348,7 @@ impl Path {
             count_link(area)?;
             who = rule.behind(who, directory, child)?;
             bytes = size_of_link(child).ok_or(Errno::ENOENT)?;
-            lay_out_link(area, Side::First, child, bytes);
+            lay_out_link(area, child, bytes, area.path(Side::First));
             is_own_name = false;
             start = if path.byte(0) == SLASH {
                 rule.top(true)?
@@ -352,6 +357,11 @@ impl Path {
             };
         }
     }
+}
+/// Whether this directory stands for a folder of the computer. The page takes that away by its row. For what is in there it has no calls.
+#[inline(always)]
+fn stands_for_folder(directory: InodeId) -> bool {
+    directory.row().mode().get().has(mode_flag::OUTSIDE)
 }
 /// Whether every directory is still where the page has seen it, when it asks for that.
 #[inline(always)]

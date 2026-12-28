@@ -12,6 +12,7 @@ mod kernel {
     #[link(wasm_import_module = "kernel")]
     unsafe extern "C" {
         pub safe fn keep_starts(caller: u32, from: i32, to: i32) -> Answer;
+        pub safe fn outside_over(caller: u32);
     }
 }
 
@@ -70,9 +71,13 @@ impl Starts {
                 Ok(value) => break Some(Ok(value)),
                 Err(RefusalOf::Errno(failure)) => break Some(Err(failure)),
                 Err(RefusalOf::NotHere) => {
+                    // An earlier try may have found that the path leads into a folder of the computer.
+                    kernel::outside_over(caller());
                     self.hand_over();
                     break None;
                 }
+                // The kernel has said in which open file the path is, so nobody has to look for its start again.
+                Err(RefusalOf::Outside) => break None,
                 Err(RefusalOf::Busy) => host::wait_for_lock(),
                 Err(needs @ (RefusalOf::Needs | RefusalOf::FromPage)) => {
                     let is_from_page = needs == RefusalOf::FromPage;

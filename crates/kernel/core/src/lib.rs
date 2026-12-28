@@ -56,6 +56,8 @@ mod names;
 mod needs;
 mod notices;
 mod objects;
+mod outside;
+mod outside_calls;
 mod pages;
 mod path;
 mod pipes;

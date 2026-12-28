@@ -7,6 +7,7 @@ import { openSync } from "node:fs"
 import {
   type Computer,
   computer,
+  For,
   type Seen,
 } from "../../../../../../kernel/node/folder/computer.ts"
 import type { Folders } from "../../../../../../kernel/node/folder/folders.ts"
@@ -89,13 +90,27 @@ const openFile = (open: OpenFiles): number =>
     NOBODY,
     (ticket) => ticket,
   )
-/** What becomes of the thread once the computer has closed its first file. */
+/** What a thread closes in one go. */
+const CLOSED: Readonly<Record<string, (open: OpenFiles) => readonly number[]>> = {
+  "two files": (open) => [openFile(open), openFile(open)],
+  // As when a program has changed whether it writes at the end.
+  "a file with two descriptors": (open) => {
+    const ticket = openFile(open)
+    expect(open.using(ticket, (row) => open.makeFor(row, true, For.READING))).toBe(0)
+    return [ticket]
+  },
+}
+/** What becomes of the thread once the computer has closed the first of them. */
 const Then = { GOES_ON: "goes on", IS_GONE: "is gone" } as const
-test.each(Object.values(Then))(
-  "every file is closed once when the runtime is over while a thread closes the first of two, and then it %s",
-  (then) => {
+test.each(
+  Object.entries(CLOSED).flatMap(([what, opens]) =>
+    Object.values(Then).map((then) => [what, then, opens] as const),
+  ),
+)(
+  "%s are closed once when the runtime is over while a thread closes the first, and then it %s",
+  (_, then, opens) => {
     const open = inThread()
-    for (const ticket of [openFile(open), openFile(open)]) open.closeLater(ticket)
+    for (const ticket of opens(open)) open.closeLater(ticket)
     const files = filesIn(tree)
     const closed: number[] = []
     const gone = new Error("nothing runs in this thread any more")
@@ -103,8 +118,9 @@ test.each(Object.values(Then))(
       const isFirst = closed.push(file) === 1
       // The computer takes so long for it that nobody waits for the thread any more.
       if (isFirst) folders.end()
-      computer.close(file)
+      const errno = computer.close(file)
       if (isFirst && then === Then.IS_GONE) throw gone
+      return errno
     }
     const goesOn = (): void => open.closeNow()
     if (then === Then.IS_GONE) expect(goesOn).toThrow(gone)

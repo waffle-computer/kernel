@@ -4,7 +4,7 @@
 //! for a change that is made as a whole. Nobody else gets it. What the closure gets is the proof that the lock is taken, and functions that need the lock ask for that.
 use crate::abi::layout::FileKind;
 use crate::abi::stored::{Bits, Stored};
-use crate::abi::{Refusal, Stop};
+use crate::abi::{Numbered, Refusal, Stop};
 use crate::edit::tell_disk;
 use crate::host;
 use crate::ids::{FileId, InotifyId, Owner, Slot, WorkerId};
@@ -507,10 +507,13 @@ pub fn tell_later(me: Locked, file: FileId) {
 /// full stack, that file is still the first of them, and the host hears of it once more.
 #[inline(never)]
 fn tell_closed(worker: Owner) {
-    let first = worker.area().closed();
+    let area = worker.area();
+    let first = area.closed();
     while let Some(file) = first.get() {
         let row = file.row();
-        host::closed(row.ticket().get());
+        if let Some(errno) = host::closed(row.ticket().get()) {
+            area.close_errno().put(errno.number());
+        }
         first.put(row.next_closed().get());
         // Nobody else writes this row, with or without the lock, until this word says that it is free.
         row.kind().store(FileKind::Free);

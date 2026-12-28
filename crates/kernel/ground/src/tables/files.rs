@@ -77,6 +77,16 @@ impl FileId {
 pub struct InFolder(i32);
 crate::abi::stored_as! { InFolder: i32, |bits: i32| InFolder(bits), |said: InFolder| said.0; }
 impl InFolder {
+    /// `kind` is the type. The number is 0 when locks don't know the file.
+    #[inline(always)]
+    pub fn new(kind: i32, number: u32) -> InFolder {
+        InFolder((kind as u32 & folder_file::TYPE | number << folder_file::NUMBER_SHIFT) as i32)
+    }
+    /// The type of the file, as Preview 1 counts them.
+    #[inline(always)]
+    pub fn kind(self) -> i32 {
+        self.0 & folder_file::TYPE as i32
+    }
     /// The same for everybody who has the file open, and for no other file that is open. Nothing while the computer is still opening it,
     /// and when no descriptor leads to it.
     #[inline(always)]

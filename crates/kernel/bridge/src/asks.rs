@@ -66,7 +66,9 @@ fn errno_of_filling(program: i32) -> i32 {
                 }
                 asked_disk += 1;
             }
-            Err(RefusalOf::NotHere | RefusalOf::FromPage) => return Errno::EIO as i32,
+            Err(RefusalOf::NotHere | RefusalOf::Outside | RefusalOf::FromPage) => {
+                return Errno::EIO as i32;
+            }
         }
     }
 }

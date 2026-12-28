@@ -279,6 +279,7 @@ pub fn make_named(
         bytes,
         follow: false,
         path: Head64::at(me.area().path(Side::First)),
+        passed: 0,
     };
     Packed::new(make_at(edit, me, question, kind, permissions, number, ms))
 }

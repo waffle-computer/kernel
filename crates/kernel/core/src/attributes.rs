@@ -134,9 +134,8 @@ fn tell_by_row(out: &Found, file: FileId, behind: Behind) -> Result<(), Refusal>
             tell_row(out, 0, file_system::TERMINALS, FileType::Char);
             terminals::tell_open(out, row);
         }
-        Behind::Store | Behind::Fifo | Behind::Folder | Behind::Elsewhere => {
-            return Err(Refusal::NotHere);
-        }
+        Behind::Folder => return Err(Refusal::Outside),
+        Behind::Store | Behind::Fifo | Behind::Elsewhere => return Err(Refusal::NotHere),
     }
     Ok(())
 }

@@ -1,14 +1,12 @@
 /** Programs whose files are in the folder. The kernel's loader reads them like those of the store, from a file that stays open. */
-import { EACCES, EBADF, ETXTBSY, FT_FILE } from "../../abi/wire.ts"
-import type { CombinedCalls } from "../../core.ts"
+import { EACCES, EBADF, ETXTBSY } from "../../abi/wire.ts"
 import type { Contents, ProgramsElsewhere } from "../../worker/program-file.ts"
 import { For, type Seen, Type, typeOf } from "./computer.ts"
-import { folderOf } from "./install.ts"
+import type { Core } from "./core.ts"
 import { mayUse } from "./names.ts"
 import type { OpenFiles } from "./open-files.ts"
-import { type Found, NO_TICKET, Paths } from "./paths.ts"
+import type { Found, Paths } from "./paths.ts"
 import { May } from "./rights.ts"
-import { handleFor, note } from "./rows.ts"
 
 /**
  * Times of files are no finer than this on some file systems. So a file that was written more recently can get other contents and the
@@ -39,7 +37,7 @@ class ProgramOfFolder implements Contents {
   readonly version: bigint
   readonly size: number
   constructor(
-    private readonly calls: CombinedCalls,
+    private readonly core: Core,
     private readonly open: OpenFiles,
     private readonly ticket: number,
     /** The kernel's directory that stands for the folder. */
@@ -67,19 +65,11 @@ class ProgramOfFolder implements Contents {
     })
   }
   keep(slot: number): number {
-    const { calls, directory, mark, open } = this
-    calls.letGoOfKept(slot)
+    const { core, directory, mark, open } = this
     const from = (): number => this.withFile((file) => open.computer.openData(file, For.READING))
     return open.open(from, this.seen, (ticket) => {
       open.using(ticket, (row) => open.mark(row, mark))
-      const { files, kernel } = calls
-      files.begin()
-      const handle = handleFor(calls, slot, directory)
-      if (handle < 0) return files.abort(handle)
-      const file = kernel.freeFile(slot)
-      kernel.keepProgram(slot, file, handle)
-      note(calls, file, { ticket, type: FT_FILE })
-      return files.end()
+      return core.keep({ slot, directory }, ticket)
     })
   }
   close(): void {
@@ -91,10 +81,9 @@ class ProgramOfFolder implements Contents {
   }
 }
 
-export function programsIn(calls: CombinedCalls): ProgramsElsewhere {
-  const open = folderOf(calls.kernel)
+export function programsBy(paths: Paths): ProgramsElsewhere {
+  const { core, open } = paths
   const { computer } = open
-  const paths = new Paths(calls, open)
 
   function opened(found: Found): Contents | number {
     const { end, mounted, directory } = found
@@ -112,7 +101,7 @@ export function programsIn(calls: CombinedCalls): ProgramsElsewhere {
       const seen = computer.look(open.fileOf(row))
       if (typeof seen === "number") return seen
       const mark = open.markOf(row) || markFor(seen)
-      return new ProgramOfFolder(calls, open, ticket, directory, seen, mark)
+      return new ProgramOfFolder(core, open, ticket, directory, seen, mark)
     })
     return contents ?? -EBADF
   }
@@ -120,10 +109,8 @@ export function programsIn(calls: CombinedCalls): ProgramsElsewhere {
     find: (slot, path, look) =>
       paths.through<Contents | number>(slot, path, look, { follow: true, found: opened }),
     kept(row) {
-      const ticket = paths.ticketOf(row)
-      if (ticket === NO_TICKET) return undefined
-      const { files, kernel } = calls
-      return contentsOf(ticket, files.inoOf(kernel.handleOf(row)))
+      const held = core.heldIn(row)
+      return held && contentsOf(held.ticket, held.directory)
     },
   }
 }

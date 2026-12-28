@@ -7,6 +7,7 @@ use crate::create::{Maker, NewFile, make_named};
 use crate::files::find_goal;
 use crate::making::Finding;
 use crate::names::new_name_by;
+use crate::outside::not_there;
 use crate::path::{Ending, Who};
 use crate::stat::{Head64, Question};
 use abi::Refusal;
@@ -63,7 +64,8 @@ pub fn at_path(
     start: i32,
     bytes: u32,
 ) -> Packed<Result<SocketId, Refusal>> {
-    Packed::new(find_file(quiet, Caller::of(caller), start, bytes))
+    let found = find_file(quiet, Caller::of(caller), start, bytes);
+    Packed::new(found.map_err(not_there))
 }
 #[inline(always)]
 fn find_file(quiet: Quiet, me: Caller, start: i32, bytes: u32) -> Result<SocketId, Refusal> {
@@ -113,6 +115,7 @@ pub fn bind_to_path(
         );
         give_name(edit, socket, name, made.unpack()).map(|_| ())
     })
+    .map_err(not_there)
 }
 /// The same for a service of the page: the name on the stage is one in the directory that the page says beside the call. The file is
 /// `owner`'s, who must be allowed to make it. Answers its number. The page brings the names that programs still miss, so it doesn't ask

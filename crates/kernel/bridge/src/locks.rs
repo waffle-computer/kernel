@@ -1,6 +1,7 @@
 //! Locks on files: `fd_flock` and `fd_lock`, which has all that `fcntl` can ask about them.
+use crate::onward::Led;
 use crate::program::Span;
-use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
+use crate::turns::{Call, Done, caller, elsewhere, finish, missed, returns, turns};
 use crate::waits::{Handled, Tries};
 use crate::{Here, errno_of};
 use abi::StopOf;
@@ -49,6 +50,7 @@ mod slow {
 const UNKNOWN: i32 = -1;
 
 /// Which lock, and where.
+#[derive(Clone, Copy)]
 struct Asked {
     fd: i32,
     kind: i32,
@@ -142,7 +144,7 @@ pub extern "C" fn fd_lock(
         _ => UNKNOWN,
     };
     let ask = command.rem_euclid(ASKS);
-    let asked = Asked {
+    let mut asked = Asked {
         fd,
         kind,
         ask,
@@ -151,14 +153,21 @@ pub extern "C" fn fd_lock(
         start,
         length,
     };
-    match asked.ask() {
-        Some(Ok(found)) if ask == LockAsk::Get as i32 => {
-            finish(Call::Lock, 0, tell(out, found != 0))
+    loop {
+        match asked.ask() {
+            Some(Ok(found)) if ask == LockAsk::Get as i32 => {
+                return finish(Call::Lock, 0, tell(out, found != 0));
+            }
+            Some(done) => return finish(Call::Lock, 0, errno_of(done)),
+            None => missed(Call::Lock, 0, 0),
         }
-        Some(done) => finish(Call::Lock, 0, errno_of(done)),
-        None => elsewhere(Call::Lock, 0, 0, || {
-            slow::fd_lock(fd, command, mode, whence, start, length, out)
-        }),
+        let result = slow::fd_lock(fd, command, mode, whence, start, length, out);
+        if Led::by(result).is_none() {
+            return returns(result);
+        }
+        // Only whoever makes the calls of a file in a folder of the computer knows where that ends and where it is read next. He has
+        // left on the stage which bytes are meant.
+        asked.stay();
     }
 }
 /// The lock that is in the way, which the kernel has left on the stage. Without one only the mode says so.

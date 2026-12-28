@@ -1,5 +1,6 @@
 //! The few things that only JavaScript can do. None of them is called while this Worker has the lock.
-use crate::abi::layout::Wants;
+use crate::abi::Numbered;
+use crate::abi::layout::{Errno, Wants};
 use crate::abi::times::Moment;
 use crate::bytes::Bytes;
 use crate::ids::{InodeId, ProgramId, Slot};
@@ -40,7 +41,7 @@ unsafe extern "C" {
     #[link_name = "spend"]
     safe fn host_spend(calls: u32);
     #[link_name = "closed"]
-    safe fn host_closed(ticket: i32);
+    safe fn host_closed(ticket: i32) -> i32;
     #[link_name = "random"]
     safe fn host_random(bytes: u32);
 }
@@ -113,9 +114,13 @@ pub(crate) fn woken(slot: Slot) {
 pub(crate) fn ring() {
     host_ring();
 }
-/// Nobody has the file in a folder of the computer any more that the host knows by this ticket. To hear so twice does no harm.
-pub(crate) fn closed(ticket: i32) {
-    host_closed(ticket);
+/// Nobody has the file in a folder of the computer any more that the host knows by this ticket. To hear so twice does no harm. Answers
+/// what is wrong when the computer has lost something of the file.
+pub(crate) fn closed(ticket: i32) -> Option<Errno> {
+    match host_closed(ticket) {
+        0 => None,
+        errno => Some(Errno::from_number(errno.wrapping_neg()).unwrap_or(Errno::EIO)),
+    }
 }
 /// The page has left something to do.
 #[inline(never)]

@@ -10,7 +10,7 @@ import { isOut } from "../../../../../../kernel/node/folder/turn.ts"
 import { copyInto, copyOf, type Tables, tablesOf } from "../../../../compared-tables.ts"
 import { Ended, Program } from "../../../../compare/program.ts"
 import { FOLDER } from "../../../../core/outside.ts"
-import { Access, P, type Task } from "../../../../core.ts"
+import { Access, MAX_FILES, P, type Task } from "../../../../core.ts"
 import { chooseForFile, testSteps } from "../../../../scene.ts"
 import { AT_CWD, broken, GONE, makeWorld, newWorker, OTHER, type World } from "../../../../world.ts"
 import { joins, mountIn } from "./in-world.ts"
@@ -56,7 +56,7 @@ interface Relic {
 function namedIn(buffer: SharedArrayBuffer): readonly number[] {
   const table = new Table(buffer.slice(0))
   const files: number[] = []
-  const threads = new ForThreads(table, computerWith({ close: (file) => void files.push(file) }))
+  const threads = new ForThreads(table, computerWith({ close: (file) => (files.push(file), 0) }))
   threads.ended(THREAD)
   return files.concat(table.left(), table.fileOf(TOP))
 }
@@ -72,6 +72,7 @@ class Scene {
   private left = Infinity
   private after: After = After.KERNEL
   private relic: Relic | undefined
+  private whileClosing: (() => void) | undefined
   /**
    * What only the stopped thread knew of. The page waits until it is out of its calls to the computer, but not for ever, and nobody can
    * close these when it was in one for too long.
@@ -85,7 +86,13 @@ class Scene {
     this.table = mountIn([world, this.other], tree, {})
     this.doomed = newWorker(kernel.memory, at, GONE, tasks, () => this.step(After.KERNEL))
     joins(this.doomed, this.table, THREAD, {
-      close: (file) => (this.relic ? undefined : computer.close(file)),
+      close: (file) => {
+        if (this.relic) return 0
+        const work = this.whileClosing
+        this.whileClosing = undefined
+        work?.()
+        return computer.close(file)
+      },
     })
     kernel.setProc(owner.slot, P.Worker, GONE)
     kernel.setProc(waiter.slot, P.Worker, OTHER)
@@ -104,11 +111,44 @@ class Scene {
   }
   private step(after: After): void {
     if (after !== this.after || this.left-- > 0) return
+    this.stop()
+  }
+  private stop(): never {
     this.relic ??= {
       tables: copyOf(this.live),
       table: this.table.buffer.slice(0),
     }
     throw new Stopped()
+  }
+  /**
+   * One call closes two files. While the computer closes the first of them, another program opens `path`, which gets the row of a closed
+   * file if anybody can have it by then. After that the call is stopped, or it goes on, and the program ends. Answers the descriptor of
+   * the other one.
+   */
+  opensWhileClosing(path: string, isStopped: boolean): number {
+    const { fd, world } = this
+    const [owner] = world.tasks as [Task]
+    const files = [fd, openFile(world, owner, "a/b/file", Open.CLOEXEC)]
+    const closed = files.map((file) => world.kernel.file(owner.slot, file))
+    let opened = -1
+    this.whileClosing = () => {
+      opened = this.opensInRow(closed, path)
+      if (isStopped) this.stop()
+    }
+    expect(this.stops(CALLS["starts another program"]!, Infinity, After.KERNEL)).toBe(isStopped)
+    if (!isStopped) world.kernel.end(owner.slot, 0)
+    return opened
+  }
+  /** Each file that is opened takes the next free row. After all of them it is any row. */
+  private opensInRow(rows: readonly number[], path: string): number {
+    const { other } = this
+    const { proc } = other.seat
+    let fd = openFile(other, proc, path)
+    for (let i = 0; i < MAX_FILES && !rows.includes(other.kernel.file(proc.slot, fd)); i++) {
+      this.closeOther(fd)
+      fd = openFile(other, proc, path)
+    }
+    return fd
   }
   /** Counts all that anybody does with the folder's table from now on. Answers what ends that. */
   private watchTable(): () => void {
@@ -180,6 +220,10 @@ class Scene {
     if (left !== tree.top || table.hasFiles) said.push(`left: ${left}`)
     return said.concat(kernel.audit())
   }
+  closeOther(fd: number): void {
+    const { by, seat } = this.other
+    by.close(seat.proc, fd)
+  }
   get wakes(): number {
     const { kernel, seat } = this.other
     return kernel.proc(seat.proc.slot, P.Wake)
@@ -208,6 +252,24 @@ async function stoppedAt(
     scene.end()
   }
 }
+test(
+  "whoever closes files closes all of them, and never what others have opened since, also when he is stopped in the middle",
+  async () => {
+    for (const looksAfter of [undefined, { isPageFirst: true }, { isPageFirst: false }]) {
+      const scene = new Scene()
+      try {
+        const fd = scene.opensWhileClosing("a/file", looksAfter !== undefined)
+        if (looksAfter) await scene.lookAfter(looksAfter.isPageFirst)
+        expect(openIn(tree)).toContain(tree.at("a/file"))
+        scene.closeOther(fd)
+        expect(scene.wrong()).toEqual([])
+      } finally {
+        scene.end()
+      }
+    }
+  },
+  HANG_MS,
+)
 /** Tries each step until the call is over before that one. */
 async function stoppedEverywhere(call: Call, after: After): Promise<void> {
   for (const isPageFirst of [true, false]) {
