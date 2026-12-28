@@ -13,6 +13,7 @@ import type {
 import type { Runtime } from "../../../../../runtime.ts"
 import { VolumeLine } from "../../../../../store/disk/disk-watch.ts"
 import { codeOf, sh } from "../life/in-page.ts"
+import { notesOf } from "../life/losing.ts"
 import {
   hangingDisk,
   inVolume,
@@ -150,9 +151,13 @@ const inPage = {
     const { life } = (await inPage.whoLeads(volume)) as { readonly life: string }
     void new VolumeLine(volume, navigator.locks, ms).whenLeft(life, new AbortController().signal)
   },
-  /** Before it joins: when it leads, its disk Worker never comes back from what `changeAndHang` has it write. */
-  hangsLater(): void {
+  /**
+   * Before it joins: when it leads, its disk Worker never comes back from what `changeAndHang` has it write. When it is left, it waits up to
+   * `limitMs` for that, or as long as any page does.
+   */
+  hangsLater(limitMs?: number): void {
     disk = () => hangingDisk()
+    lastSaveMs = limitMs
   },
   /** Saves one file, and is in the middle of saving another one when this is over. */
   async changeAndHang(): Promise<void> {
@@ -214,9 +219,27 @@ const inPage = {
     mouth.close()
     ear.close()
   },
+  /** What tabs of this volume have noted about changes that were not saved. */
+  notes: (volume: string): string[] => notesOf(volume),
+  /** Joins as soon as another tab has noted something, and after `limitMs` in any case. Tells whether one has. */
+  async joinOnceNoted(volume: string, limitMs: number): Promise<boolean> {
+    const isNoted = await until(() => notesOf(volume).length > 0, limitMs)
+    inPage.join(volume, false)
+    return isNoted
+  },
   publish: (state: JsonValue): void => joined().lease!.publish(state),
   leave: (): Promise<string | undefined> => codeOf(joined().leave()),
   hide: (): void => look!.see(Sight.Hidden),
+  /** Hides this tab too. Tells what its app hears meanwhile, and how many notes there are each time. */
+  hideAndHear(volume: string): [string, number][] {
+    const tab = joined()
+    const { onChange } = tab
+    const all: [string, number][] = []
+    tab.onChange = (state) => void all.push([wordOf(state), notesOf(volume).length])
+    look!.see(Sight.Hidden)
+    tab.onChange = onChange
+    return all
+  },
   show: (): void => look!.see(Sight.Visible),
   standStill,
   hideAndStandStill(volume: string, limitMs: number): boolean {

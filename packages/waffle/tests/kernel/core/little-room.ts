@@ -481,6 +481,9 @@ const cases: Cases = {
       for (const way of Object.values(Way))
         for (const { first, pages } of ranges) writeAcrossMap(f, sizes, way, first, pages)
   },
+  "a full disk need not reserve the same map again on the next step"(f) {
+    writeAcrossMap(f, { cache: 128, limit: 128 }, Way.PLACE, DIRECT, 16, withFullDisk)
+  },
   "a full disk leaves room for the memory mount to grow its map"(f) {
     const sizes = { cache: 128, limit: 128 }
     const branch = DIRECT + IN_MAP

@@ -4,16 +4,17 @@
 //! A start may take long, and a handler of the program may run meanwhile. So the Worker has the file open for itself, and the
 //! thread gets it with [`keep_program`] only when another Worker shall read it.
 use crate::asks::{self, source_of};
-use crate::calls::{AT_CWD, Caller, Given, begin, staged_path};
+use crate::calls::{AT_CWD, Caller, Given, begin, can_be_path, staged_path};
 use crate::ends::release_handle;
 use crate::files::{fill_handle, find_goal};
 use crate::folder::open_again;
+use crate::making::find_for_page;
 use crate::path::{Ending, Who, charge_links};
 use crate::reads::read_behind;
 use abi::layout::{Errno, FileKind, FileType, Wants, may, open_flag, store};
 use abi::{Answer, Refusal, Small};
 use ground::edit::{Edit, edit};
-use ground::free::Free;
+use ground::free::{Free, has_free};
 use ground::host;
 use ground::ids::{HandleId, InodeId, Node};
 use ground::lock::{self, Outside, Quiet};
@@ -36,16 +37,37 @@ pub extern "C" fn find_program(caller: u32, bytes: u32) -> Loaded {
 }
 /// The same, and the Worker has it open from then on, until [`forget_program`].
 #[unsafe(no_mangle)]
-pub extern "C" fn open_program(caller: u32, bytes: u32) -> Loaded {
+pub extern "C" fn open_program(caller: u32, bytes: u32, ahead: bool) -> Loaded {
     let (me, mut outside) = begin(caller);
-    let given = Given::new(AT_CWD, true, bytes, staged_path(caller));
     let opened = edit(&mut outside, me.worker, |edit| {
-        let (inode, name) = runnable(edit.quiet(), me, given)?;
+        let (inode, name) = if ahead {
+            (for_worker(edit.quiet(), me, bytes)?, OpenedBy::UNKNOWN)
+        } else {
+            let given = Given::new(AT_CWD, true, bytes, staged_path(caller));
+            runnable(edit.quiet(), me, given)?
+        };
         let handle = open_for(edit, inode, name, HandleOwner::Worker(me.worker))?;
         Ok(tell(me.area(), inode, Some(handle)))
     });
     charge_links(&outside, me.area());
     opened.into()
+}
+/// A hint from the page has no process, working directory or right to start a program. A real start
+/// still checks execute permission. Leave files that have yet to arrive to whoever starts them.
+#[inline(always)]
+fn for_worker(quiet: Quiet, me: Caller, bytes: u32) -> Result<InodeId, Refusal> {
+    // Leave the last handle for a real start.
+    if !has_free::<HandleId>(quiet, 2) {
+        return Err(Errno::ENFILE.into());
+    }
+    can_be_path(bytes)?;
+    let Node::Stored(inode) = find_for_page(quiet, me, bytes, true)? else {
+        return Err(Errno::EACCES.into());
+    };
+    if !inode.row().mode().get().is(FileType::File) || !inode.row().aux().is(0) {
+        return Err(Errno::EACCES.into());
+    }
+    Ok(inode)
 }
 /// The program at a path, and by which name it is found. Whoever may execute a file needs no right to read it.
 #[inline(always)]

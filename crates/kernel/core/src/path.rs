@@ -290,7 +290,7 @@ pub trait Rule: Copy {
     }
     /// Why this name is missing in `directory`.
     #[inline(always)]
-    fn missing(self, area: &Area, directory: InodeId, name: Name) -> Refusal {
+    fn missing(self, area: &Area, directory: InodeId, name: Name, _: bool) -> Refusal {
         missing(area, directory, name)
     }
 }
@@ -552,7 +552,8 @@ impl<'held, R: Rule> Walk<'held, R> {
             let name = Name::new(name);
             let Some(entry) = name.find(at)? else {
                 if !mode.has(mode_flag::NAMES_COMPUTED) {
-                    return Err(self.rule.missing(self.area, at, name).into());
+                    let last = self.waiting == 0 && place == end;
+                    return Err(self.rule.missing(self.area, at, name, last).into());
                 }
                 return Ok(Reached::At {
                     at: Node::Computed(ProcId::TOP),

@@ -355,6 +355,7 @@ function seldom(): void {
   make({ kind: Making.LATER, path: "/srv/a/", mode: 0o755, size: 1, source, isOfImage: true })
   make({ kind: Making.TEXT, path: "/srv/a/", mode: 0o644, bytes })
   make({ kind: Making.DIRECTORY, path: "/srv/a/" })
+  make({ kind: Making.TEXT, path: "/srv/a/", mode: 0o644, bytes, replaces: true })
   make({ kind: Making.DEVICE, path: "/srv/a/", device: 9, mode: 0o666 })
   make({ kind: Making.DEVICE, path: "/srv/b", device: 9, mode: 0o666 })
   make({ kind: Making.TEXT, path: "/srv/b/", mode: 0o644, bytes, replaces: true })

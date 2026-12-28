@@ -4,7 +4,6 @@
  */
 import { Undertaker } from "../../../../kernel/page/burial.ts"
 import { BLOCK_BYTES, Errno, KernelRows as K, NONE, WOULD_BLOCK } from "../../../kernel/core.ts"
-import { NOBODY } from "../../lock/owners.ts"
 import { rest } from "../../lock/rest.ts"
 import { Seen } from "../../lock/watch.ts"
 import type { Context, Subject } from "../../threads.ts"
@@ -17,6 +16,7 @@ import {
   AT,
   blockIn,
   formatTables,
+  lentTo,
   PAGES_WORKER,
   TABLES_BYTES,
   tablesFor,
@@ -201,12 +201,6 @@ const FIELDS: ReadonlyMap<number, Saw> = new Map([
   [ROW + K.I.Bytes, Saw.BYTES],
   [ROW + K.I.Writers, Saw.WRITERS],
 ])
-/** The kernel names a Worker that has a block, behind the processes and the pipes. */
-const FIRST_BORROWER = 1 + K.MOST_PROCS + K.MOST_PIPES
-const lentTo = (owner: number): number => {
-  const worker = owner - FIRST_BORROWER
-  return worker >= 0 && worker < K.MAX_WORKERS ? worker : NOBODY
-}
 class PipeWatch extends CallWatch {
   /** Also from whoever undoes a change, with an atomic store for each word. */
   override stored(address: number, old: number, now: number): void {

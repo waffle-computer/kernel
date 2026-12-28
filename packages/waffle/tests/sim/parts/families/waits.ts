@@ -171,7 +171,7 @@ export class Waits {
       return
     }
     if (!ready.length) {
-      const right = ask.d > 0 ? answer === WOULD_BLOCK : answer === 0 && pid === 0
+      const right = ask.d > 0 ? answer === WOULD_BLOCK : answer === 0 && pid === 0 && status === 0
       rules.always(Rule.WAIT, right, "a child can change but none has news yet", detail)
       if (ask.d < 0) rules.sometimes(Moment.EMPTY)
       if (answer === WOULD_BLOCK)

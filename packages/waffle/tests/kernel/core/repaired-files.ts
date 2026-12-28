@@ -1,16 +1,29 @@
 /** The cases of `repaired.ts` about files: how much room they take, and what a caller may ask about them. */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { ENXIO, Open } from "../../../kernel/abi/wire.ts"
+import { Clock, ENXIO, Open } from "../../../kernel/abi/wire.ts"
 import { NO_STRINGS } from "../../../kernel/abi/exec-request.ts"
 import { NO_ADAPTER } from "../../../kernel/late/adapted.ts"
 import { MemoryBudget } from "../../../kernel/worker/instances/memory-budget.ts"
 import { ProgramFile, StoredContents } from "../../../kernel/worker/program-file.ts"
 import { Starting } from "../../../kernel/worker/starting.ts"
 import { Errno, ProgramFiles, Unfinished } from "../core.ts"
-import { Program } from "./program.ts"
+import { BUFFER, Program } from "./program.ts"
+import { eventsOf } from "./eventful.ts"
+import { EventProgram } from "./eventful-program.ts"
 import { ColdFile } from "./cold-file.ts"
 import { type Cases } from "./findings.ts"
-import { access, blocksOf, close, fillAt, fstat, open, resize, stat } from "./programs.ts"
+import {
+  access,
+  blocksOf,
+  close,
+  fillAt,
+  fstat,
+  moved,
+  open,
+  resize,
+  seek,
+  stat,
+} from "./programs.ts"
 
 const [PAGE, MEGABYTE] = [4096, 1024 * 1024]
 /** `stat` counts 512 bytes. */
@@ -34,6 +47,32 @@ class InterruptedClose extends ProgramFiles {
 }
 
 export const fileCases: Cases = {
+  "empty reads and positions on event and process descriptors"(f) {
+    const h = new Hand(false)
+    eventsOf(h.world)
+    const program = new EventProgram(h)
+    const epoll = program.epoll()!
+    const event = program.eventfd(1)!
+    const timer = program.timerfd(Clock.MONOTONIC)!
+    const process = program.pidfd(h.task.pid)!
+    for (const fd of [epoll, event, timer, process]) {
+      program.list([BUFFER, 0])
+      f.equal(`read no bytes from ${fd}`, program.read(fd), Errno.INVAL)
+      program.list()
+      f.equal(`readv with no buffers from ${fd}`, program.read(fd), 0)
+    }
+    const device = open(h, "/dev/null")
+    const invalidOrigin = 99
+    for (const fd of [epoll, event, timer, device]) {
+      f.equal(`seek on ${fd}`, seek(h, fd, 55), 0)
+      f.equal(`position of ${fd}`, moved(h), 0)
+      f.equal(`invalid seek origin on ${fd}`, seek(h, fd, 55, invalidOrigin), Errno.INVAL)
+    }
+    program.list([BUFFER, 8])
+    f.equal("pread on a pidfd", program.readAt(process, 0), Errno.INVAL)
+    f.equal("the event is still there", program.read(event), 0)
+    f.isWhole(h)
+  },
   "retrying a program close leaves the next Worker's file open"(f) {
     const h = new Hand(false)
     const { task, world, other } = h

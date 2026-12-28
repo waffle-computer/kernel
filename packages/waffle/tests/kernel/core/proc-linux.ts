@@ -357,6 +357,12 @@ const cases: Readonly<Record<string, Case>> = {
     }
     f.isWhole(look.h)
   },
+  "O_CREAT sees the trailing slash before the long name under /proc/self/fd"(f) {
+    const { program, h } = new Look(f)
+    const path = `/proc/self/fd//${"x".repeat(256)}/`
+    f.equal("create", program.open(path, Rights.READ, 0, Open.CREAT), Errno.ISDIR)
+    f.isWhole(h)
+  },
   "the link of a pipe says the number that fstat tells"(f) {
     const look = new Look(f)
     f.equal("pipe", look.program.pipe(), 0)

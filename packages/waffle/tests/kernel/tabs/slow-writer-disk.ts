@@ -10,6 +10,8 @@ import { coreFile } from "../core/files.ts"
 import { chooseCore, memories } from "../core/version.ts"
 import {
   DISK_OWNER,
+  DiskHold,
+  Head,
   isDirty,
   type KernelLayout,
   kernelLayout,
@@ -106,6 +108,8 @@ async function serve({ late, ...volume }: LastSave): Promise<void> {
   if (program.unlink("/gone") !== 0) throw new Error("/gone is still there")
   file.late = lateWork(late, program, nameless)
   postMessage("mounted")
+  // The first save is the last one, however long the page takes until it is left. An ordinary one before that would leave it nothing to flush.
+  Atomics.wait(w, Head.DISK_HOLD, DiskHold.KEEP)
   const giveLockBack = async (): Promise<void> => {}
   await runDisk({ w, at, owner: DISK, disk, file, takeLock: async () => {}, giveLockBack })
 }
