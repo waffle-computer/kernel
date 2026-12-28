@@ -64,7 +64,7 @@ export interface Told {
   readonly message: string
 }
 /**
- * The first message to a disk Worker that stops. It says with an empty message that it has stopped, and goes on after one.
+ * The first message to a disk Worker that stops. At a pause it sends whether it knows the sign, or nothing if unobserved.
  * One with a full disk says when `LAST_WORDS` are saved. It hears nothing while it sleeps, so it looks whether `room` is 1.
  * One with slow or counted reads counts them in `reads`.
  */

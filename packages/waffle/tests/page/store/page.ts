@@ -27,7 +27,7 @@ let trouble: Trouble | undefined
 let areTreesWritten = false
 /** To the disk Worker that was started last, see `Gate`. */
 let gate: Gate | undefined
-let atGate = Promise.withResolvers<void>()
+let atGate = Promise.withResolvers<boolean | undefined>()
 /** This page's own connection to the site's sign, once it listens for a clear. */
 let sign: IDBDatabase | undefined
 /** This page's first look at it, when that is late. */
@@ -52,7 +52,7 @@ class TestWorker extends Worker {
     const [room, reads] = [newCounter(), newCounter()]
     this.postMessage({ gate: port2, room, reads } satisfies Gate, [port2])
     gate = { gate: port1, room, reads }
-    port1.onmessage = () => atGate.resolve()
+    port1.onmessage = ({ data }: MessageEvent<boolean | undefined>) => atGate.resolve(data)
     // A start that hears of the clear tries again with another Worker, which stops nowhere.
     if (PAUSES.has(trouble)) trouble = undefined
   }
@@ -153,13 +153,14 @@ const ops = {
     return told(() => started.filesystem.ready())
   },
   /** Until the disk Worker has stopped where `start` was told, or has saved the last words on a disk that was full. */
-  reached: (): Promise<void> => atGate.promise,
+  reached: (): Promise<boolean | undefined> => atGate.promise,
   async go(): Promise<void> {
     Atomics.store(gate!.room, 0, 1)
     gate!.gate.postMessage(undefined)
   },
   /** The runtime that starts next gets no answer about the site's sign before `showSign`. */
-  async holdSign(): Promise<void> {
+  async holdSign(prepare = false): Promise<void> {
+    if (prepare) (await openSign(indexedDB)).close()
     held = holdSign()
   },
   showSign: async (): Promise<void> => held!.show(),

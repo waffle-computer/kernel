@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 /** Takes from a Worker what a browser may refuse it. It has to run before the Worker's own code. */
+import { SiteSign } from "../../../store/disk/site-sign.ts"
 import { holdSign } from "./late-sign.ts"
 import { type Gate, LARGE_WORDS, LAST_WORDS, Trouble } from "./trouble.ts"
 
@@ -32,6 +33,15 @@ const { promise: gate, resolve: setGate } = Promise.withResolvers<Gate>()
 /** The same for whoever cannot wait for it. */
 let given: Gate | undefined
 void gate.then((all) => (given = all))
+/** Snapshot the Worker's actual lookup at the gate, before a late answer can change it. */
+let sign: SiteSign | undefined
+function observeSign(): void {
+  const find = SiteSign.find
+  SiteSign.find = async (...args) => {
+    sign = await find(...args)
+    return sign
+  }
+}
 /** Only the first call waits. */
 let hasPaused = false
 async function pause(): Promise<void> {
@@ -85,7 +95,7 @@ const STILL_MS = 10
 function standStill(): void {
   if (hasPaused || !given) return
   hasPaused = true
-  given.gate.postMessage(undefined)
+  given.gate.postMessage(sign?.isFound)
   while (Atomics.load(given.room, 0) === 0) Atomics.wait(given.room, 0, 0, STILL_MS)
 }
 function pauseInRead(): void {
@@ -216,7 +226,8 @@ const troubles: Readonly<Record<Trouble, () => void>> = {
   [Trouble.PAUSE_SAVE]: pauseInSave,
   [Trouble.PAUSE_CLOSE]: pauseInClose,
   [Trouble.LATE_SIGN]: () => {
-    setTimeout(holdSign().show, SIGN_MS)
+    observeSign()
+    holdSign(SIGN_MS)
     pauseInClose()
   },
 }

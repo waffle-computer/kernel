@@ -35,11 +35,19 @@ const endsUnsigned = (what: string, trouble: Trouble): PageCase => ({
   engines: FAULTY,
   async work(t, volume) {
     const old = await openPage(t)
-    await old.call("holdSign")
+    const late = trouble === Trouble.LATE_SIGN
+    await old.call("holdSign", late)
     const failed = await old.call("start", volume, trouble)
     t.check("the start is well", failed === null, failed)
     const ending = old.call("stop")
-    await clearWhileClosing(t, old)
+    const signed = await old.call("reached")
+    if (late && !signed) {
+      await old.call("go")
+      await old.call("showSign")
+      await ending
+      throw new Error("The disk Worker entered close without receiving the site sign")
+    }
+    await clear(t)
     await old.call("showSign")
     t.check("it says that the site was cleared", (await ending)?.code === LOST, await ending)
     await old.close()
