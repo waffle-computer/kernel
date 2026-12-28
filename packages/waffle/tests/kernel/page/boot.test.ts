@@ -4,7 +4,7 @@ import { Durable, formatFiles, Head, HOME, kernelLayout, PAGE, ROOT_INO } from "
 import { makeBell } from "../../../kernel/lane/layout.ts"
 import { makeAdapted } from "../../../kernel/late/adapted.ts"
 import { makeVouched } from "../../../kernel/late/vouched.ts"
-import { CountedMemory } from "../../../kernel/page/counted-memory.ts"
+import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import { bytes, declareSharedMemoryPlatform } from "../../../memory/platform.ts"
 import { SharedMemoryAdmissionError, SharedMemoryLedger } from "../../../memory/reservations.ts"
@@ -172,6 +172,13 @@ test("a start without memory for its programs gives back what it had for the tab
     expect(reserved()).toBe(0)
   }
   fetches.mockRestore()
+})
+test("a start without room for what tells the Workers how much they may have gives all back", async () => {
+  const { counted, reserved } = memoryFor(-1)
+  const booting = System.boot({ ...chosenCore, locks: new PlayedLocks(), counted: counted() })
+  const refused = await booting.catch((error: unknown) => error)
+  expect(refused).toBeInstanceOf(SharedMemoryAdmissionError)
+  await until(() => reserved() === 0)
 })
 test("a start that ends before the browser gave the page its lock leaves none", async () => {
   const slowMs = 5

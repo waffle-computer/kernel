@@ -8,7 +8,7 @@ import {
   newSeat,
   parkPlacement,
 } from "../../../kernel/abi/placement.ts"
-import { EINVAL, EIO, ENODEV } from "../../../kernel/abi/wire.ts"
+import { EINVAL, EIO, ENODEV, Guest } from "../../../kernel/abi/wire.ts"
 import type { Task } from "../../../kernel/core.ts"
 import * as calls from "../../../kernel/graphics/calls.ts"
 import { gpuImports, loadGraphicsWith } from "../../../kernel/graphics/imports.ts"
@@ -109,4 +109,36 @@ test.each([
 test("a handler runs while a program waits for replies", async () => {
   for (const kind of ["placement", "parked"] as const)
     expect((await withSignal(kind, "completions", [ID, AT, NOTHING, 0n, OUT]))[0]).toBe("handler")
+})
+
+const PAGE = 65536
+const GIB = 2 ** 30
+test("what a large program gives to the card and gets from it may be above 2 GiB", () => {
+  const pages = (2 * GIB) / PAGE + 1
+  const large = new Guest()
+  large.bind(new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true }))
+  page.postWith(() => {})
+  const answer = (name: string, args: readonly unknown[]): unknown => {
+    const slot = kernel.createHost(WORKER)
+    const seat = newSeat({ slot, pid: slot } as Task)
+    const spec = gpuImports(seat, large, kernelCalls)[`runtime_gpu.${name}`] as BlockingImport
+    return (spec.call as (...args: readonly unknown[]) => unknown)(...args)
+  }
+  const LENGTH = 8
+  // A program gives such an address as a negative number.
+  const inside = (pages * PAGE - LENGTH) | 0
+  const callsWith = (at: number) =>
+    [
+      ["open", [0, at]],
+      ["append", [ID, at, LENGTH]],
+      ["payload", [ID, at, AT, LENGTH]],
+      ["payload", [ID, AT, at, LENGTH]],
+      ["completions", [ID, at, LENGTH, 0n, OUT]],
+      ["completions", [ID, AT, LENGTH, 0n, at]],
+    ] as const
+  // Each asks the page for the connection, once it has seen that its addresses are right.
+  for (const [name, args] of callsWith(inside))
+    expect([name, answer(name, args)]).toEqual([name, BLOCK])
+  for (const [name, args] of callsWith(inside + LENGTH))
+    expect([name, answer(name, args)]).toEqual([name, -EINVAL])
 })

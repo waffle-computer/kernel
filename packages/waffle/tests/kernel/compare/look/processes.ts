@@ -65,6 +65,7 @@ const PROCESS = fieldsOf(
     Exit: (value) => (value === 0 ? undefined : ending(value - 1)),
     Terminal: lessOne,
     Memory: lessOne,
+    KeptMemory: lessOne,
     App: lessOne,
     AfterIn: lessOne,
     HeldBy: lessOne,

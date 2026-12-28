@@ -169,7 +169,7 @@ describe.each(["next", IN_IMAGE])(
         })
         page.start("/work/before")
         expect(endOf((await page.ended())[1])).toBe(LOOKED_AT)
-        expect(host.shared.held).toBe(had)
+        expect(host.kernel.sharedHeld()).toBe(had)
         // Beside the first program there would be no room for what the memory lacks, not even for a small one.
         const { kernel: others } = await besideHost(host, ELSEWHERE)
         others.countMemory(FOR_LARGE - wanted + tooMuch)
