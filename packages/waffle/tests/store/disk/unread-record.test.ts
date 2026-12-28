@@ -6,7 +6,9 @@ import { APART } from "../../../store/disk/flushes.ts"
 import { leadsToSame, R, readRoots } from "../../../store/disk/root.ts"
 import { liveDay, LoopFile, SIZES, synced } from "../disk-day.ts"
 import { HesitatingFile, Write } from "../hesitating-file.ts"
+import { SECTOR } from "../memory-file.ts"
 import { mounted } from "../mounted.ts"
+import { makeNewer } from "../newer-record.ts"
 import { put, valueOf } from "../one-value.ts"
 import type { Programs } from "../programs.ts"
 
@@ -67,6 +69,21 @@ for (const [name, isApart] of TREES) {
       expect(valueOf(next.store, "/a")).toBe(BEFORE)
       save(next.store, "/b", LATER)
       expect(valueOf(mounted(file, SIZES).store, "/b")).toBe(LATER)
+    },
+  )
+  test.each([1, LOOKS])(
+    `nor does it go over the record of another version that the device gives at look %i, ${name}`,
+    (givenAt) => {
+      for (const which of Object.values(Which)) {
+        const { store, file } = startWithout(which, isApart, givenAt)
+        makeNewer(file, file.place)
+        const record = file.bytesAt(file.place * PAGE, SECTOR)
+        put(store, "/b", LATER)
+        expect(() => store.sync()).toThrow(Outdated)
+        expect(file.looks).toBe(givenAt)
+        expect(file.bytesAt(file.place * PAGE, SECTOR)).toEqual(record)
+        expect(() => mounted(file, SIZES)).toThrow("another version")
+      }
     },
   )
   test(`it goes over a record that the device still doesn't give at the last look, ${name}`, () => {

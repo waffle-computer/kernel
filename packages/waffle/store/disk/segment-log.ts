@@ -171,9 +171,10 @@ export class SegmentLog {
    * is the highest number that anything in the file says.
    *
    * The segment can have groups of an earlier try that no root record leads to any more, and the device may not give them now. Those
-   * must not follow the new ones. So the first group follows a random number, which no older one names. And no older one may have a
+   * must not follow the new ones. So the first group follows a random number, which no older one names. And no older one should have a
    * number that a mount would take for a later group. The earlier try left out as many numbers as this one, so twice as many are
-   * enough when its own can't be read.
+   * enough for one try that can't be read. After several of them an older group can have a higher number. It still doesn't count, but
+   * a start can take it for the sign of a loss that there wasn't.
    */
   startOver(seen: number): void {
     if (this.here.group > seen) return

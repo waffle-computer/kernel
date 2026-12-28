@@ -4,7 +4,7 @@ import { EMPTIED } from "../../../../kernel/page/disk-mount.ts"
 import { STORE_OWNER } from "../../../../kernel/page/disk-sleep.ts"
 import type { SharedDisk } from "../../../../store/disk/disk.ts"
 import { findName } from "../../../../store/disk/emptied.ts"
-import { openVolume } from "../../../../store/disk/volume.ts"
+import { openVolume, readWithRetries } from "../../../../store/disk/volume.ts"
 import { badAt } from "../../../store/bad-file.ts"
 import { leavesOf } from "../../../store/leaves.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
@@ -20,6 +20,7 @@ import {
   PAGE,
   put,
   read,
+  siteFile,
   start,
   usedAgain,
   usedVolume,
@@ -62,6 +63,19 @@ function oldFolder(file: MemoryFile): { readonly old: number; readonly block: nu
   const { file: old } = findName(disk.index, EMPTIED.name)!
   return { old, block: leavesOf(disk).find(({ files }) => files.includes(old))!.block }
 }
+/** The new `/tmp` gets the next number. Without that place in the tree, the start could only take the old name away. */
+test("a start puts a new /tmp there also when the device gives the place for it only after some tries", async () => {
+  const whole = usedAgain(await volume(), (programs) => {
+    put(programs, "/tmp/first")
+    crowd(programs, "/srv/old")
+  })
+  const { block } = leavesOf(open(new MemoryFile(whole))).at(-1)!
+  for (const times of [1, 2, 3, 4]) {
+    const file = await siteFile(Object.assign(badAt(whole, block), { times }))
+    const name = await readWithRetries(file, ({ index }) => findName(index, EMPTIED.name), EMPTIED)
+    expect([times, name !== undefined]).toEqual([times, true])
+  }
+})
 /** The old `/tmp` has no name from then on, and nobody would ever free what it has when its own entry doesn't say so. */
 test("the old /tmp is freed also when the device gives its inode only after some tries", async () => {
   // Its inode is behind those of other files once a start has given it away.

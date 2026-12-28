@@ -308,7 +308,8 @@ function create(file: DiskFile, space = new Space(file)): Found {
  * that could be the one, nobody knows, and then `doubt` tells.
  *
  * When the device cannot read one of the records, nobody knows where that one leads. The start goes by the other one only when this
- * way has all commits and nodes, and tells of a `doubt`. Otherwise it looks again, see `inDoubt`. The first save asks for that record
+ * way has every node and lacks no commit that it can tell of. Otherwise it looks again, see `inDoubt`. The last saved commit can be
+ * missing all the same, when only the other record tells of that, and the `doubt` stands for it. The first save asks for that record
  * once more before it goes over it, see `Root.mustBeNewest`.
  *
  * `begin` changes each tree that is tried as the start will, and throws when something is missing that the start needs. All of it is in
@@ -431,7 +432,8 @@ const hasEveryCommit = (file: DiskFile, one: Try): one is Found =>
   isFound(one) && one.isOnlyHurt === true && !hasNewLog(file, idOf(one.root.words), one.highest)
 /**
  * The only way there is, when the device cannot read the other root record. The first save goes over that one, so this way has to lack
- * nothing that the other one may lead to: no commit, and no node.
+ * nothing that it can tell of: no commit, and no node. Whether the last saved commit is missing, only the other record may say. The
+ * doubt stands for that.
  */
 function inDoubt(file: DiskFile, only: Try, unread: Unreadable): Found {
   if (!isComplete(only) && !hasEveryCommit(file, only)) throw unread
