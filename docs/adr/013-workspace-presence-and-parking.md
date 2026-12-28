@@ -385,16 +385,20 @@ filesystem port.
   waits in line for that lock. It gets it when the follower's page is gone, and then forgets the view
   and its size. If the browser took the lock from a page that lives, that page hears `over` and the
   leader's next `here`, and asks again.
-- The follower asks "what comes after byte N?", each time its reader wants more, and the leader
-  answers at once or as soon as there is more. So the leader keeps no queue for a view: a slow one asks
-  later, and a hidden one goes on where it was. The leader keeps the last 64 KiB of each shared
-  terminal, and 1 MiB once a view has shown it. A page can get 256 KiB of output in one turn, and with
-  64 KiB a second tab had to start its screen anew more than a hundred times while 20 MB were printed.
-- A view that has missed more than is kept starts anew with `ESC c` and the kept output from its first
-  line feed, or from its first escape sequence if no line ends.
-- At the end of a terminal the leader sends each view what it has not seen yet and is kept.
-- A terminal in a view has a number. When its grant changes it gets another one, and what the
-  follower still says about the old one is dropped.
+- A reader requests the next byte and size generation. The leader retains 64 KiB by default,
+  at least 1 MiB once a view has shown the terminal, and up to 4,096 grids. A size change
+  takes effect before the bytes at its position. The leader's UI hears it through `local.onSize`.
+- A first read or gap can request a checkpoint from the leader's emulator when the formats
+  match. The leader sends opaque state with the parsed byte count and grid, then the retained
+  bytes and resizes after it. If no usable state is available, `isCut` marks a fresh screen
+  with recent output. A view requests this fallback two seconds after the capture notice.
+  A frozen leader must resume before it can answer.
+- The last frame of each answer has `isCurrent` set. It includes everything through the
+  leader's reply. At EOF a connected view asks for the rest even without a pending read,
+  then acknowledges the final answer by leaving. An empty final answer just closes the stream.
+- Grant changes apply one after another. An unchanged grant stays in force while its terminal
+  drains. A new grant never includes an ended terminal. Each new copy receives a higher number
+  on the same connection, so the follower need only remember the highest number seen.
 - A view has at most 16 KiB of input on its way. The leader says when the terminal has taken some.
   A follower that hides closes its channel and gives its lock back only after the terminal has taken
   all of it. Otherwise a paste would get a gap that nobody hears of.

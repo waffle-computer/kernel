@@ -9,8 +9,8 @@ import { Remote } from "./remote.ts"
 interface Line {
   readonly channel: Channel<FromViewer>
   readonly over: AbortController
-  /** The app has closed these, and the leader may not know it yet. */
-  readonly closed: Set<number>
+  /** Lists arrive in order. A new grant always has a number above this one. */
+  newest: number
 }
 
 export class Watching {
@@ -28,6 +28,10 @@ export class Watching {
     private readonly format: string | undefined,
     private readonly onChange: (terminals: readonly RemoteTerminal[]) => void,
   ) {}
+  /** Number of per-terminal records still held by this view. */
+  get retainedCopies(): number {
+    return this.terminals.size
+  }
   /** Somebody looks at the tab, and the leader has terminals for it. */
   show(): void {
     this.isHidden = false
@@ -61,7 +65,7 @@ export class Watching {
       this.hear(data as FromLeader)
       this.rest()
     })
-    const line: Line = { channel, over, closed: new Set() }
+    const line: Line = { channel, over, newest: 0 }
     this.line = line
     this.links.hold(viewer, over.signal).then(
       () => {
@@ -95,11 +99,16 @@ export class Watching {
   }
   /** One that was here before somebody looked away goes on. */
   private have(granted: readonly Granted[]): void {
+    const { line } = this
+    if (!line) return
+    const { newest } = line
     const before = Array.from(this.terminals.values())
     this.terminals.clear()
     for (const one of granted) {
-      if (this.line?.closed.has(one.copy)) continue
       const old = before.find((terminal) => isSame(terminal, one))
+      // A list already in flight at close can still name that copy.
+      if (!old && one.copy <= newest) continue
+      line.newest = Math.max(line.newest, one.copy)
       const terminal = old ?? this.make(one)
       this.terminals.set(one.id, terminal)
       if (terminal.copy === undefined) terminal.begin(one.copy)
@@ -110,8 +119,7 @@ export class Watching {
     if (!isUnchanged) this.onChange(now)
   }
   private make(granted: Granted): Remote {
-    const terminal: Remote = new Remote(granted, this.format, this.say, (copy) => {
-      if (copy !== undefined) this.line?.closed.add(copy)
+    const terminal: Remote = new Remote(granted, this.format, this.say, () => {
       this.forget(terminal)
       this.rest()
     })

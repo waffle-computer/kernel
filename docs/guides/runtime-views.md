@@ -135,14 +135,25 @@ so capture without waiting for paint.
 
 The grant covers the emulator's history as well as both screens. Waffle passes the opaque
 state to the requesting views and keeps no copy for later joins. Concurrent requests share
-one capture. Stop work when `signal` aborts. The limit is 16 MiB per state, independent of
-`scrollbackBytes`.
+one capture. Stop work when `signal` aborts. A state must contain at least one byte and at most 16 MiB,
+independent of `scrollbackBytes`. Even an empty format string matches the same string.
 
 ### Slow and hidden views
 
 Read `RemoteTerminal.output` in order. Each `TerminalFrame` starts at byte `at` and gives
 the `cols`, `rows` and `generation` in force there. Apply the grid before writing `bytes`,
 which can be empty when only the size changes.
+
+A single answer may contain several frames. Only its last frame has `isCurrent: true`.
+After applying it, the view has all the output and size changes that existed when the
+leader answered. Earlier frames have `isCurrent: false` and the next frame is already
+available. This holds for starts, ordinary reads, recovery and final output. If the
+terminal ends with nothing left to send, the stream closes without another frame.
+
+After a start, wait for `isCurrent` before enabling keys. A later frame in the same
+answer can still change how the emulator encodes a key or paste. An idle terminal can
+send a single current frame with no bytes. Waiting for one more read could then block
+until the next output or resize.
 
 ```ts
 const reader = remote.output.getReader()
@@ -162,12 +173,17 @@ screen. Discard pending work from the old emulator. A state frame contains the m
 
 A frame with `isCut: true` means the view starts from retained output. This happens without a
 matching provider, if capture fails or declines, if the state is too large or stale, or if the
-view waits two seconds for a capture. When the beginning is missing, replay starts after the
-first retained line feed, at the first escape if no line ends, or at the last character.
-A shell can continue there. A full-screen app may be missing earlier modes or history.
+view requests a cut two seconds after receiving the leader's capture notice. A frozen leader
+can send the notice or answer the request only after it resumes. Until the answer arrives,
+the read stays pending. A new view has no screen yet and a lagging view keeps its last screen.
 
-A view pulls only when its reader asks for more. The terminal keeps running while a view
-is slow or hidden. A returning view resumes at the last byte and size it received, unless
+When the beginning is missing, replay starts after the first retained line feed, at the first
+escape if no line ends, or at the last character. This is a best effort. The last character
+can be part of a truncated escape sequence. A full-screen app may be missing earlier modes
+or history.
+
+During normal output a view pulls only when its reader asks for more. The terminal keeps
+running while a view is slow or hidden. A returning view resumes at the last byte and size it received, unless
 it needs a fresh start. When the terminal ends, an attached view gets the final frames
 even without a pending read. A disconnected hidden view misses that final output.
 
@@ -177,10 +193,11 @@ before sending the rest of a paste.
 
 ## Serve followers
 
-The leader page serves its followers on each lease. `serve` takes a function, called with each
-follower view's id, that answers that view's grants. Calling `serve` again grants every attached
-view anew: terminals it no longer grants are removed, new ones are added, and a terminal whose
-`writable` changed is removed and added again. When a view closes a terminal, loses its grant or
+The leader page serves its followers on each lease. `serve` calls the supplied function with
+each follower view's id to get its grants. Changes to the grants apply one after another.
+Each call updates every attached view. It adds newly granted terminals, removes revoked ones
+and replaces terminals whose `writable` flag changed. An unchanged grant lets a view finish
+reading a terminal's final output. When a view closes a terminal, loses its grant or
 goes away, the terminal keeps the bytes it already accepted, and the rest of that view's input is
 dropped. If the function throws, or grants a terminal that `shareTerminal` did not make or the same
 one twice, that view shows nothing and the leader's page gets an `error` event.
@@ -201,9 +218,10 @@ revision, and stays the same object while it follows that leader. `view.state` a
 - **Attaching.** The view asks for terminals while the leader serves some and the follower page is
   visible. It opens its own `BroadcastChannel` and takes a Web Lock first, which tells the leader
   when the follower's page is gone, however it ended.
-- **Hidden pages.** A hidden follower asks for no output and `write` accepts nothing. Once the
-  terminal has taken the input that was on its way, the follower's size no longer counts. The
-  terminals stay in the list and go on once the page is shown.
+- **Hidden pages.** A hidden follower stops ordinary pulls and `write` accepts nothing.
+  While previously accepted keys keep the channel open, the view can still request a cut
+  after a timeout or ask for final output. Once those keys reach the terminal, the view
+  disconnects and its size no longer counts. It resumes when shown.
 - **Ending.** The leader's terminals end in every follower when it parks, loses its workspace or
   leaves, and `onTerminalsChange` hears an empty list. Call `serve` again on the new lease.
 

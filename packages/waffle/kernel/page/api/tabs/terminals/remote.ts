@@ -47,8 +47,7 @@ export class Remote implements RemoteTerminal {
     { id, title, isWritable }: Granted,
     private readonly format: string | undefined,
     private readonly say: (message: FromViewer) => void,
-    /** The app closes it, and it had this number. */
-    private readonly onClose: (copy: number | undefined) => void,
+    private readonly onClose: () => void,
   ) {
     this.id = id
     this.title = title
@@ -203,7 +202,7 @@ export class Remote implements RemoteTerminal {
     const { copy } = this
     if (copy !== undefined) this.say({ kind: ViewerSays.Leave, copy })
     this.end()
-    this.onClose(copy)
+    this.onClose()
   }
   async closeAndDrain(): Promise<void> {
     this.close()

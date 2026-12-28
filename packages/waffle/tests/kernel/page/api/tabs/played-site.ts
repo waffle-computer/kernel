@@ -180,7 +180,7 @@ export class PlayedTab implements ChannelPeer {
     )
     this.presence.onChange = (state) => this.states.push(state)
   }
-  private links(): ViewLinks {
+  links(): ViewLinks {
     const locks = this.locks.manager(this.name) as Locks
     return {
       open: (viewer, hear) => this.openChannel(viewName(VOLUME, viewer), hear),
