@@ -115,7 +115,6 @@ fn ask_to_read(
         _ if is_list => Ok(0),
         Some(FileKind::Inotify) => notices::read(outside, me.number(), fd, 0, step).unpack(),
         Some(FileKind::Directory) => Err(Errno::EISDIR.into()),
-        Some(FileKind::Folder) if row.in_folder().get().is_directory() => Err(Errno::EISDIR.into()),
         _ => Ok(0),
     }
 }
@@ -131,14 +130,18 @@ fn kind_to_read_locked(
         kind_to_read(me, fd, step)
     }))
 }
-/// What kind of file is open there, if a program may read it.
+/// What kind of file is open there, if a program may read it. A directory in a folder of the computer counts as one.
 #[inline(always)]
 fn kind_to_read(me: Caller, fd: i32, step: Step) -> Result<Option<FileKind>, Refusal> {
     let file = opened(me, fd, step)?;
     if !may_read(file) {
         return Err(Errno::EBADF.into());
     }
-    Ok(file.row().kind().get())
+    let row = file.row();
+    Ok(match row.kind().get() {
+        Some(FileKind::Folder) if row.in_folder().get().is_directory() => Some(FileKind::Directory),
+        kind => kind,
+    })
 }
 /// What a call found at its descriptor without the lock.
 #[derive(Clone, Copy)]
