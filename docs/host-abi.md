@@ -1610,7 +1610,7 @@ WaitIdResult (20 bytes, or 32 with WUSAGE, little-endian)
 offset  0: i32 si_pid     child logical PID, or 0 when WNOHANG finds no ready child
 offset  4: i32 si_code    CLD_EXITED (1), CLD_KILLED (2), CLD_STOPPED (5), CLD_CONTINUED (6), or 0
 offset  8: i32 si_status  exit code (0..255), signal number, or 127/126 for START_FAILED
-offset 12: i32 si_uid     0
+offset 12: i32 si_uid     child real UID, or 0 when si_pid == 0
 offset 16: i32 si_signo   SIGCHLD (17), or 0 when si_pid == 0
 offset 24: u64 cpu_time   with WUSAGE, nanoseconds used by the child and the children it waited for
 
