@@ -103,7 +103,7 @@ export class Sandbox {
     }
     return sandbox
   }
-  /** Until then nobody knows its number outside. */
+  /** The first reply confirms that the process has reached its request loop. */
   private awaitReady(process: number): void {
     const request = new BigInt64Array(REQUEST_WORDS)
     request[0] = BigInt(Sys.GETPID)
@@ -226,7 +226,10 @@ export class Sandbox {
     if (next >= OBSERVER.process) return TOO_MANY
     const answer = this.call(parent, Own.FORK, next)
     if (typeof answer !== "bigint") return LEFT
-    return answer < 0 ? Number(answer) : { process: next, pid: Number(answer) }
+    if (answer < 0) return Number(answer)
+    // The parent can answer while the child still has fork's temporary signal mask.
+    this.awaitReady(next)
+    return { process: next, pid: Number(answer) }
   }
   /** Signals that ran a handler, a bit each. */
   handledBy(process: number): number {
