@@ -5,9 +5,11 @@ import { ENV, type PageCase, Place, textOf } from "../case.ts"
 import { atMost, emptySystem, reaches, reserved, THREADS_BYTES } from "./limits.ts"
 
 const STAYS = "/usr/bin/stays"
-/** The same as a file that somebody has written. Another Worker than the shell's starts such a program. */
-const COPY = "/tmp/stays"
-const BOTH = [STAYS, COPY]
+/** The same as a file that the image doesn't know. A Worker starts that as a job of its own, when the program before it is gone already. */
+const OTHER = "/tmp/stays"
+const BOTH = [STAYS, OTHER]
+/** An empty custom section with the name "x". With that it is another file, and the same program. */
+const SECTION = Uint8Array.of(0, 2, 1, 120)
 const BASH = "/usr/bin/bash"
 /** Starts one after the other for each line that it reads, and says how each has ended. */
 const STARTS = `while read -r; do for one in ${BOTH.join(" ")}; do $one </dev/null; echo "status $?"; done; echo over; done`
@@ -76,7 +78,11 @@ async function crowded(many: number, empty: number, options: RuntimeOptions) {
   try {
     const { filesystem } = own.runtime
     await filesystem.ready()
-    await filesystem.writeFile(COPY, (await filesystem.readFile(STAYS))!, { mode: 0o755 })
+    const program = (await filesystem.readFile(STAYS))!
+    const other = new Uint8Array(program.length + SECTION.length)
+    other.set(program)
+    other.set(SECTION, program.length)
+    await filesystem.writeFile(OTHER, other, { mode: 0o755 })
     const shell = new Running(own, BASH, ["-c", STARTS])
     const running: Running[] = []
     for (let at = 0; at < many; at++) {
