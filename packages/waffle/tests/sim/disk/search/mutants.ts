@@ -184,7 +184,7 @@ export const fixedMutants: readonly FixedMutant[] = [
     name: "emptied-volume-has-a-gap",
     file: VOLUME,
     find: "  const highest = Math.max(",
-    replace: `  found.hasGap ||= known !== undefined && found.here.group <= told.seen
+    replace: `  found.isCut ||= known !== undefined && found.here.group <= told.seen
   const highest = Math.max(`,
     caughtBy: FixedCheck.GONE,
     foundIn: FixedSearch.LOST_BEGINNING,

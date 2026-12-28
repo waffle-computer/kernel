@@ -153,7 +153,8 @@ function toldOnce(emptied?: Emptied): Made {
   joinBoth(room)
   const file = toldByNewest(room.volume)
   const at = placesIn(room, { ...room.volume, file })
-  return { file, at, hasGap: true, hasAll: false, wanted: room.file }
+  // Both trees reach the same commit. Only the newer record says that a later save is missing.
+  return { file, at, hasGap: true, hasAll: true, wanted: room.file }
 }
 /** The four states of a volume. Whoever makes one has chosen its core. For `emptied` see `filled`: it is in the node that is "shared". */
 export const STATES = {

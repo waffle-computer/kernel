@@ -122,10 +122,12 @@ file:
 | A damaged record, and no whole one                     | Fails with `CORRUPT_DISK`, and changes nothing                  |
 | A record that the device can't read, and no whole one  | Fails with `EIO`, and changes nothing                           |
 
-When one record is whole, the start goes on with it. Whatever the device can't read, a record or anything
-else, may be there the next time, so it never counts as damage. The start goes on without it when the rest
-leads to a whole volume, and otherwise fails with `EIO`. When only contents of the last save are wrong, it
-goes on too: reading them fails with `EIO`, and the page is told that changes may be missing.
+When one record is whole, the start goes on with it. If a save was stopped while it wrote the other one,
+the part that is left still says how many saves there were, so the page is told when some are missing.
+Whatever the device can't read, a record or anything else, may be there the next time, so it never counts
+as damage. The start goes on without it when the rest leads to a whole volume, and otherwise fails with
+`EIO`. When only contents of the last save are wrong, it goes on too: reading them fails with `EIO`, and
+the page is told that changes may be missing.
 
 After a power cut, only a later save or the newer record can tell that a save is missing. When the device
 can't read a place where that could be, the start looks a few more times. Then it goes on, and tells the
@@ -396,6 +398,10 @@ old page is no loss. Neither is what was only in `/tmp`, which every start empti
 notes about a second after its start, so that nothing else waits for `localStorage`. It looks earlier when it gives
 its storage up, is left or ends before that.
 
+If a page closes during `dispose()`, the browser can end it before the app hears that the disk failed.
+The note stays in that case. If the app does receive the error from `dispose()`, the next page may report
+the same loss again.
+
 In one rare case the error names changes that are there after all. A page is left while the browser is still opening
 its storage again, and a program changes something after the note. The save comes through all the same, and the
 browser ends the page before it can take the note away.
@@ -403,6 +409,7 @@ browser ends the page before it can take the note away.
 Nobody is told:
 
 - of what a program still changes after its page has written its last note
+- when a page's last flush fails for good and another page saves changes before the first page writes its last note
 - when the page crashes, or the browser ends it while it is hidden and has kept its storage
 - when the browser ends the page before its first note is in `localStorage`. Until then the page has to hear that it
   is left or hidden, ask for its last save and look what is unsaved. Measured in Chromium, on a site with little in

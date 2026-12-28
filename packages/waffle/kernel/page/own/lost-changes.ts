@@ -125,7 +125,8 @@ export class LostChanges {
     const missing = this.ownKey === undefined ? undefined : this.toldSince(this.ownKey)
     // That one goes only after this one is there. It is still right when there is no room for this one.
     if (!this.write(key, note)) return
-    if (missing !== undefined) this.mark(key, missing)
+    // A later save may hide the loss without its mark. Keep the old pair until the new pair fits.
+    if (missing !== undefined && !this.mark(key, missing)) return this.remove(key)
     this.back()
     this.ownKey = key
   }
@@ -150,10 +151,10 @@ export class LostChanges {
       left: Date.now(),
     }
   }
-  /** The site was cleared, and its notes with it. Or the disk has ended, and the app has heard of that, or it ends this runtime itself. */
+  /** A page can leave during dispose() before the app hears that the disk ended. */
   private hasNobodyToTell(w: Int32Array): boolean {
     if (fileState(w) === FileState.CLEARED) return true
-    return hasEnded(w) && (this.options.told.aborted || this.over.signal.aborted)
+    return hasEnded(w) && this.options.told.aborted
   }
   /** Somebody has come back to this page, which has all of it. If somebody else has written to the volume meanwhile, it hears of that itself. */
   back(): void {
@@ -243,8 +244,8 @@ export class LostChanges {
     if (!note.isGivenUp || note.ifSaved === String(latest)) return undefined
     return note.since
   }
-  private mark(key: string, since: number): void {
-    orNothing(() => this.storage?.setItem(missingKey(key), String(since)))
+  private mark(key: string, since: number): boolean {
+    return this.write(missingKey(key), since)
   }
   private toldSince(key: string): number | undefined {
     const told = orNothing(() => this.storage?.getItem(missingKey(key)))
@@ -276,10 +277,10 @@ export class LostChanges {
   }
 
   /** False when the browser has no room for it. */
-  private write(key: string, note: Note): boolean {
+  private write(key: string, value: Note | number): boolean {
     const { storage } = this
     if (!storage) return false
-    return orNothing(() => (storage.setItem(key, JSON.stringify(note)), true)) ?? false
+    return orNothing(() => (storage.setItem(key, JSON.stringify(value)), true)) ?? false
   }
   private read(key: string): Note | undefined {
     return orNothing(() => noteIn(this.storage?.getItem(key) ?? ""))
