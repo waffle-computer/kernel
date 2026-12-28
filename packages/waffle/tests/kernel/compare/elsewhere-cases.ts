@@ -12,7 +12,7 @@ import {
   refuseThere,
   withKind,
 } from "../core/outside.ts"
-import { childOf, type Cases, close, CREATE, CWD, dup2, open, stat } from "./case.ts"
+import { childOf, type Cases, close, CREATE, CWD, dup2, joined, open, stat } from "./case.ts"
 import type { Answer, Program } from "./program.ts"
 
 const ROOM = 100
@@ -315,8 +315,8 @@ const ENDS: Cases = {
     call: (p) => p.kernel.end(p.task.slot, 0),
   },
 }
-export const ELSEWHERE_CASES: Cases = {
-  ...Object.fromEntries(
+export const ELSEWHERE_CASES: Cases = joined(
+  Object.fromEntries(
     Object.entries(CALLS).map(([name, each]) => [
       name,
       {
@@ -331,7 +331,7 @@ export const ELSEWHERE_CASES: Cases = {
       },
     ]),
   ),
-  ...IN_TABLES,
-  ...LOCKS,
-  ...ENDS,
-}
+  IN_TABLES,
+  LOCKS,
+  ENDS,
+)

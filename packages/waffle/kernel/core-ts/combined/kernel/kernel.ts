@@ -3353,23 +3353,43 @@ export class Kernel {
         if (words[row + F.Kind] !== FileKind.Computed || words[row + F.Aux] !== block + 1) wrong.push(`block ${block} has the text of a file that is closed`)
         continue
       }
-      if (tag >= MODULE_TAG) continue
-      if (tag >= QUARANTINE_TAG) {
-        if (words[WORKER_BASE + (tag - QUARANTINE_TAG) * W.WORDS + W.State] !== WorkerState.Dead) wrong.push(`block ${block} kept for a live Worker`)
-        continue
-      }
+      // Those of Workers have a look of their own, see `auditLent`, and those of modules one in their module.
+      if (tag >= QUARANTINE_TAG) continue
       if (tag > 0 && tag <= MOST_PROCS) {
         if (!live(tag - 1)) wrong.push(`block ${block} belongs to a process that is gone`)
         continue
       }
       if (tag !== owned[block]) wrong.push(`block ${block}: tag ${tag}, expected ${owned[block]}`)
     }
+    this.auditLent(locked, wrong)
     let queued = 0
     for (let slot = 0; slot < this.at.processes; slot++) if (this.proc(slot, P.State) === ProcState.Ready) queued++
     if (queued !== words[G.Queued]) wrong.push(`${words[G.Queued]} processes in the queue noted, ${queued} there`)
     if (words[this.count]) wrong.push(`${words[this.count]} words left in the undo log`)
     if (this.mutex.holder && !locked) wrong.push(`lock held: ${this.mutex.holder}`)
     return wrong
+  }
+
+  /**
+   * The blocks that Workers have. One that was told to stop keeps all that it may still write into, until `recover`. One that
+   * lives gets a block for a step of a long write and copies the bytes into it without the lock, see `lent.rs`. So a look while
+   * others keep working may find one there, and a quiet kernel has none.
+   */
+  private auditLent(locked: boolean, wrong: string[]): void {
+    const borrowers = new Set<number>()
+    for (let block = 0; block < this.at.blocks; block++) {
+      const tag = this.words[BLOCK_BASE + block]!
+      if (tag < QUARANTINE_TAG || tag >= MODULE_TAG) continue
+      const worker = tag - QUARANTINE_TAG
+      if (this.words[WORKER_BASE + worker * W.WORDS + W.State] === WorkerState.Dead) continue
+      if (!locked || !this.mayBorrow(worker)) wrong.push(`block ${block} kept for a live Worker`)
+      else if (borrowers.has(worker)) wrong.push(`block ${block} is one more lent to Worker ${worker}`)
+      borrowers.add(worker)
+    }
+  }
+  /** Whether a program may run in this Worker now. None does before it has begun, nor while it rests. */
+  private mayBorrow(worker: number): boolean {
+    return this.words[WORKER_BASE + worker * W.WORDS + W.State] !== WorkerState.Off && this.restingSince(worker) === NONE
   }
 
   private auditThreads(wrong: string[]): void {
