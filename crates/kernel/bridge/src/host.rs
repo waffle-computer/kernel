@@ -66,22 +66,11 @@ pub fn wait(
     is_again: bool,
     handled: Handled,
 ) -> Result<(), Failure> {
-    Failure::from_wait(errno_of_wait(seen, until, is_for_child, is_again, handled))
-}
-/// Not inlined, because every call that can wait has this. A `Result` would need a stack here.
-#[inline(never)]
-fn errno_of_wait(
-    seen: Seen,
-    until: f64,
-    is_for_child: bool,
-    is_again: bool,
-    handled: Handled,
-) -> i32 {
-    match handled {
+    Failure::from_wait(match handled {
         Handled::Restarts => wait_and_restart(seen, until, is_for_child, is_again),
         Handled::Ends => wait_and_end(seen, until, is_for_child, is_again),
         Handled::GoesOn => wait_and_go_on(seen, until, is_for_child, is_again),
-    }
+    })
 }
 /// Runs the signal handlers that are due. A program that is stopped goes on after this when it is continued, and one that has ended
 /// does not. `returns` in `turns.rs` calls it at the end of every call, and besides that only `signals.rs` before a call that would

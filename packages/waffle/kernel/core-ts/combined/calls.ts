@@ -729,7 +729,10 @@ export class CombinedCalls implements Calls<Task>, Beside {
     const added = this.added[kind]
     if (added?.ioctl) return added.ioctl(p, file, request, arg, view)
     if (request === (Ioctl.FIONREAD as number)) {
-      const unread = kind === FileKind.PipeRead || kind === FileKind.PipeWrite ? kernel.held(kernel.fileWord(file, F.Target)) : added?.unread?.(file)
+      let unread: number | undefined
+      if (kind === FileKind.PipeRead) unread = kernel.change(kernel, kernel.readable, kernel.fileWord(file, F.Target))
+      else if (kind === FileKind.PipeWrite) unread = kernel.held(kernel.fileWord(file, F.Target))
+      else unread = added?.unread?.(file)
       if (unread === undefined) return -ENOTTY
       if (arg + 4 > view.byteLength) return -EFAULT
       view.setInt32(arg, unread, true)

@@ -3,7 +3,9 @@ import { expect, test } from "bun:test"
 import {
   check,
   checkDisk,
+  Durable,
   FIRST_VOLUME,
+  formatFiles,
   Head,
   layoutOf,
   MountField,
@@ -75,7 +77,7 @@ function beside(): Mounted {
 function inMemory(): { store: SharedStore } {
   const at = layoutOf(SIZES)
   const memory = new SharedArrayBuffer(at.bytes)
-  SharedStore.format(memory, at, false)
+  formatFiles(memory, at, Durable.NO)
   return { store: new SharedStore(memory, at, PROGRAMS) }
 }
 const countsOf = ({ w }: SharedStore): number[] => [w[Head.MEMORY_INODES]!, w[Head.MEMORY_SLOTS]!]

@@ -8,9 +8,10 @@ import {
   Master,
   newMemory,
   PAGE_OWNER,
-  SharedStore,
   Terminals,
   kernelLayout,
+  Durable,
+  formatFiles,
 } from "../core.ts"
 import { EndingKernel } from "../ending-kernel.ts"
 import { chooseForFile } from "../scene.ts"
@@ -37,7 +38,7 @@ test.each(["some of the room", "all of the room"])(
   "output that counts can be seen, and makes room for others, when its Worker has ended: %s",
   async (size) => {
     const memory = newMemory(at)
-    SharedStore.format(memory, at, false)
+    formatFiles(memory, at, Durable.NO)
     const page = new Kernel(memory, at, PAGE_OWNER)
     page.mutex.mayPark = false
     const screen = new Terminals(page)

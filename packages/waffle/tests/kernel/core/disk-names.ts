@@ -3,7 +3,7 @@
  * Programs change files between two parts, or take the room that the names were to have.
  * `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/disk-names.ts [CASE...]`
  */
-import type { FreeRows } from "../../../kernel/core/disk-names.ts"
+import type { FreeRows } from "../../../kernel/core/disk/names.ts"
 import { Leaving } from "../../../kernel/core/shared-numbers.ts"
 import { fileAt } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { ROOT_INO } from "../../../kernel/core-ts/files/src/store.ts"
@@ -263,8 +263,10 @@ const cases: Cases = {
     const coming = new Coming(f)
     const { volume, free } = coming
     const { h, core, disk } = volume
+    const row = h.look(`/many/f${LAST}`).ino
     coming.letAllGo()
     f.isTrue("the files have left with them", coming.free.inodes > free.inodes + LAST)
+    f.equal("the file that a free row names", fileIn(h, row), 0)
     f.isWhole(h)
     core.parts = 0
     coming.isAsBefore(f)

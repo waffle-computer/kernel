@@ -1,21 +1,20 @@
 import {
   Durable,
   ROOT_INO,
+  ROOT_MODE,
   checksum,
   FIRST_VOLUME,
+  formatFiles,
   Head,
   type Layout,
   MEMORY_SHARE,
   MountField,
-  NO_CUT,
   PAGE,
   PAGE_WORDS,
   mountRow,
-  NameCache,
-  putInode,
+  putRoot,
   TIME_WORDS,
   Words,
-  SharedStore,
   SYSTEM_PAGES,
 } from "../../kernel/core.ts"
 import { BlockSet } from "./block-set.ts"
@@ -31,11 +30,11 @@ import {
   Unreadable,
 } from "./disk-file.ts"
 import { LOSSES_MOST, type OpenFile } from "./disk-loop.ts"
-import { type Emptied, giveAway } from "./emptied.ts"
+import { type Emptied, emptyFolder, giveAway, putInode } from "./emptied.ts"
 import { excessOf } from "./excess.ts"
 import { Held } from "./held.ts"
 import type { MakeHelpers } from "./helpers.ts"
-import { contentsLeft, Index, type Run } from "./index.ts"
+import { contentsLeft, Index, readInode, type Run } from "./index.ts"
 import { Item } from "./items.ts"
 import { Kept, type Loss, lossIn, lostAll, writeLoss } from "./loss.ts"
 import { TreeNode } from "./node.ts"
@@ -65,52 +64,76 @@ const MOST_PAGES = 0x7fffffff
 /** Pages of volumes in memory that the cache always has room for. */
 const inCache = (at: Layout): number => Math.floor(at.pages * MEMORY_SHARE)
 
+const NOTHING = new Int32Array(0)
+/** Root and its group. */
+const ROOT_USER = 0
+
 /**
- * The disk Worker's part of opening a volume, which is one file: get `memory` ready for it, or make it new. Reads the log
- * and what that changes in the tree, and of the contents only those that came with the last commit. Names come when a
- * program needs them. May make the file longer, but writes nothing. When saved commits are missing it goes back to the
- * last one before them, and `loss` tells. Throws a `VolumeError` for a file that is something else, or of a version it
- * does not know, or in which no root record leads to a tree, and `Unreadable` when that may only be because the device
- * failed. All volumes in memory may have `memoryPages` pages together. It keeps those that the cache has no room for, and
- * there the system's own count too. `emptied` is a folder that begins without what was in it. `make` says who works on the
- * tables. When the two root records lead to different trees, what the caller `needs` counts for which one it is. Whoever finds out later
- * that something is missing has no way back.
+ * What a volume has, which is one file, read and put in order. Reads the log and what that changes in the tree, and of the contents
+ * only those that came with the last commit. May make the file longer, but writes nothing. When saved commits are missing it goes
+ * back to the last one before them, and `loss` tells. Throws a `VolumeError` for a file that is something else, or of a version it
+ * does not know, or in which no root record leads to a tree, and `Unreadable` when that may only be because the device failed.
+ * `emptied` is a folder that begins without what was in it. When the two root records lead to different trees, what the caller `needs`
+ * counts for which one it is. Whoever finds out later that something is missing has no way back.
  */
-export function openVolume(
+export function readVolume(file: DiskFile, emptied?: Emptied, needs?: Needs): Volume {
+  const roots = findRoots(file)
+  // What a start changes in a tree comes first, so `needs` reads the names as the kernel will.
+  const begin = (index: Index): Begun => {
+    const given = beginIn(index, emptied)
+    return { given, folders: needs?.(index) ?? [] }
+  }
+  const found = roots.whole.length > 0 ? open(file, roots, begin) : create(file)
+  const latest = nsAt(found.latest, 0)
+  return { ...found, latest, leftovers: found.given, nameless: found.index.orphans() }
+}
+/**
+ * Gets `memory`, which nobody has used yet, ready for a volume. Names come when a program needs them. All volumes in memory may have
+ * `memoryPages` pages together. The disk keeps those that the cache has no room for, and there the system's own count too. `make`
+ * says who works on the tables.
+ */
+export function showVolume(
+  memory: SharedArrayBuffer,
+  at: Layout,
+  owner: number,
+  volume: Volume,
+  memoryPages = inCache(at),
+  make?: MakeHelpers,
+): SharedDisk {
+  formatFiles(memory, at, Durable.DISK)
+  const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
+  w[mountRow(FIRST_VOLUME) + MountField.LIMIT] = Math.min(memoryPages, MOST_PAGES)
+  const made = new Words()
+  made.push(...volume.leftovers)
+  showRoot(volume.index, w, at, made)
+  const places = Math.max(0, memoryPages + SYSTEM_PAGES - inCache(at))
+  return new SharedDisk(memory, at, owner, { ...volume, leftovers: made.taken() }, places, make)
+}
+/** `made` gets the top directory when the volume has none yet. */
+export function showRoot(
+  { tree, nextFile, latest }: Index,
+  w: Int32Array,
+  at: Layout,
+  made: Words,
+): void {
+  // Also when nothing is left of the volume: the files that are gone had numbers too.
+  w[Head.NEXT_FILE] = nextFile
+  const inode = readInode(tree, ROOT_INO)
+  if (inode) return putRoot(w, at, { inode, latest })
+  const now = w.slice(Head.LATEST, Head.LATEST + TIME_WORDS)
+  putInode(made, ROOT_INO, emptyFolder(ROOT_MODE, ROOT_USER, now))
+}
+/** The disk Worker's part of opening a volume: reads it, or makes it new, and gets `memory` ready for it. */
+export const openVolume = (
   memory: SharedArrayBuffer,
   at: Layout,
   owner: number,
   file: DiskFile,
-  memoryPages = inCache(at),
+  memoryPages?: number,
   emptied?: Emptied,
   make?: MakeHelpers,
-  needs: Needs = () => {},
-): SharedDisk {
-  SharedStore.format(memory, at, false)
-  const base = at.base * Int32Array.BYTES_PER_ELEMENT
-  const w = new Int32Array(memory, base)
-  const roots = findRoots(file)
-  // What a start changes in a tree comes first, so `needs` reads the names as the kernel will.
-  const begin = (index: Index): Int32Array => {
-    const given = beginIn(index, emptied)
-    needs(index)
-    return given
-  }
-  const found = roots.whole.length > 0 ? open(file, roots, begin) : create(file)
-  const latest = nsAt(found.latest, 0)
-  const leftovers = new Words()
-  leftovers.push(...found.given)
-  NameCache.mount(found.index, memory, at)
-  if (!found.index.tree.find(ROOT_INO, Item.INODE, 0))
-    putInode(leftovers, w, new Float64Array(memory, base), at, ROOT_INO, NO_CUT)
-  w[Head.DURABLE] = Durable.DISK
-  const limit = mountRow(FIRST_VOLUME) + MountField.LIMIT
-  w[limit] = Math.min(memoryPages, MOST_PAGES)
-  const places = Math.max(0, memoryPages + SYSTEM_PAGES - inCache(at))
-  const nameless = found.index.orphans()
-  const volume = { ...found, latest, leftovers: leftovers.taken(), nameless }
-  return new SharedDisk(memory, at, owner, volume, places, make)
-}
+  needs?: Needs,
+): SharedDisk => showVolume(memory, at, owner, readVolume(file, emptied, needs), memoryPages, make)
 
 /**
  * Nothing opens without the top folder and the list of files without a name, nor without the name of a folder that begins empty. That one
@@ -119,7 +142,7 @@ export function openVolume(
 function beginIn(index: Index, emptied: Emptied | undefined): Int32Array {
   index.orphans()
   index.tree.find(ROOT_INO, Item.INODE, 0)
-  return emptied ? giveAway(index, emptied) : NOTHING_GIVEN
+  return emptied ? giveAway(index, emptied) : NOTHING
 }
 
 /**
@@ -137,31 +160,28 @@ export function openInMemory(
 ): SharedDisk {
   const space = new Space(file, places)
   const found = { ...create(file, space), held: new Held(space, 0) }
-  const volume = { ...found, latest: 0n, leftovers: new Int32Array(0), nameless: [] }
+  const volume = { ...found, latest: 0n, leftovers: NOTHING, nameless: [] }
   return new SharedDisk(memory, at, owner, volume, places + SYSTEM_PAGES, make)
 }
 
 /**
- * The same for a file that the browser can end meanwhile. Nobody uses `memory` before a volume is open, so all of it is done
- * again from the start. `check` sees the volume when its tree is chosen already. So whatever it can refuse has to be in `needs` too.
+ * Reads a volume from a file that the browser can end meanwhile, and answers what `use` makes of it. That also needs the file: a disk
+ * can make it longer. When the file ends, all of it is done again from the start. `use` sees the volume when its tree is chosen already.
+ * So whatever it can refuse has to be in `needs` too.
  */
-export async function openWithRetries(
-  memory: SharedArrayBuffer,
-  at: Layout,
-  owner: number,
+export async function readWithRetries<T>(
   file: OpenFile,
-  memoryPages?: number,
-  check: (disk: SharedDisk) => void = () => {},
+  use: (volume: Volume) => T,
   emptied?: Emptied,
   needs?: Needs,
-): Promise<SharedDisk> {
+): Promise<T> {
   let [looks, losses] = [0, 0]
   for (;;) {
     let isLost = false
     try {
-      const disk = openVolume(memory, at, owner, file, memoryPages, emptied, undefined, needs)
-      check(disk)
-      if (!disk.volume.doubt || ++looks === LOOKS_MOST) return disk
+      const volume = readVolume(file, emptied, needs)
+      const used = use(volume)
+      if (!volume.doubt || ++looks === LOOKS_MOST) return used
     } catch (error) {
       isLost = error instanceof HandleLost
       if (!isLost && !(error instanceof Unreadable)) throw error
@@ -172,15 +192,20 @@ export async function openWithRetries(
   }
 }
 
-interface Found extends Omit<Volume, "latest" | "leftovers" | "nameless"> {
+interface Found extends Omit<Volume, "latest" | "leftovers" | "nameless">, Begun {
   /** See `Reader`. */
   readonly isOnlyHurt?: boolean
   /** As `Index.latest` was before the start changed anything. */
   readonly latest: Int32Array
-  /** The records of what the start has changed in the tree. */
-  readonly given: Int32Array
 }
-const NOTHING_GIVEN = new Int32Array(0)
+/** What a start has done with a tree before anybody uses that. */
+interface Begun {
+  /** The records of what it has changed. */
+  readonly given: Int32Array
+  /** What the caller `needs`. */
+  readonly folders: readonly number[]
+}
+const NOT_BEGUN: Begun = { given: NOTHING, folders: [] }
 /** Where a mount begins to read the log. */
 export const logPlace = (root: Int32Array): LogPlace => ({
   segment: Math.floor(root[R.LOG_BLOCK]! / SEGMENT_BLOCKS),
@@ -216,7 +241,7 @@ function create(file: DiskFile, space = new Space(file)): Found {
     log,
     index,
     latest: index.latest.slice(),
-    given: NOTHING_GIVEN,
+    ...NOT_BEGUN,
     root,
     mapBlocks: [],
     isNew: true,
@@ -268,17 +293,17 @@ function create(file: DiskFile, space = new Space(file)): Found {
  * When a commit is missing, perhaps only the newest record or a later commit tells of that. If the device cannot read a place
  * that could be the one, nobody knows, and then `doubt` tells.
  *
- * `begin` changes each tree that is tried as the start will, answers the records of that, and throws when something is missing that the
- * start needs. All of it is in memory only.
+ * `begin` changes each tree that is tried as the start will, and throws when something is missing that the start needs. All of it is in
+ * memory only.
  */
 export function open(
   file: DiskFile,
   { whole: [newest, older], unread }: Roots,
-  begin: (index: Index) => Int32Array = () => NOTHING_GIVEN,
+  begin: (index: Index) => Begun = () => NOT_BEGUN,
 ): Found {
   const go = (words: Int32Array, last?: Int32Array): Found => {
     const found = mount(file, words, newest!, last)
-    return { ...found, given: begin(found.index) }
+    return { ...found, ...begin(found.index) }
   }
   if (!older || leadsToSame(newest!, older)) {
     const only = attempt(() => go(newest!, older))
@@ -365,9 +390,9 @@ function waitForBetter(file: DiskFile, before: Found, newest: Int32Array, why: U
 
 /**
  * Reads what a volume can't be opened without. Throws when the disk doesn't have a part of it, or doesn't give it now. A folder that begins
- * empty is so already.
+ * empty is so already. Answers the folders in which the caller looks for names first, see `Volume.folders`.
  */
-export type Needs = (index: Index) => void
+export type Needs = (index: Index) => readonly number[]
 /** What a root record leads to, or why it does not. */
 type Try = Found | VolumeError | Unreadable
 const isFound = (one: Try): one is Found => !(one instanceof Error)
@@ -468,7 +493,7 @@ function mountFrom(
     log,
     index,
     latest: index.latest.slice(),
-    given: NOTHING_GIVEN,
+    ...NOT_BEGUN,
     root,
     mapBlocks,
     isNew: false,
