@@ -4,9 +4,9 @@ import { causeOf, ENDLESS, type Seat } from "../../../kernel/abi/placement.ts"
 import type { Guest } from "../../../kernel/abi/wire.ts"
 import { type CoreModules, type Imports, RustCore } from "../../../kernel/core/core.ts"
 import type { BytesOf } from "../../../kernel/core/source.ts"
-import { DiskCore, inRust } from "../../../kernel/core/disk.ts"
-import type { FreeRows } from "../../../kernel/core/disk-names.ts"
-import type { PagesInRust } from "../../../kernel/core/disk-pages.ts"
+import { DiskCore, inRust } from "../../../kernel/core/disk/disk.ts"
+import type { FreeRows } from "../../../kernel/core/disk/names.ts"
+import type { PagesInRust } from "../../../kernel/core/disk/pages.ts"
 import { makePart } from "../../../kernel/core/making-in-rust.ts"
 import { type Order, partsOf } from "../../../kernel/core/making.ts"
 import { compileCore, modulesFrom } from "../../../kernel/core/load.ts"
@@ -53,6 +53,8 @@ function asProgram(signature: string, args: readonly number[]): readonly unknown
 export const memories = new WeakMap<SharedArrayBuffer, Tables>()
 /** What the calls needed, in the build for tests. */
 export const tallies: Tally[] = []
+/** How many calls the core has answered since `tallies` was empty. */
+export const answered = (): number => tallies.reduce((sum, { taken }) => sum + taken, 0)
 interface MakesRoom {
   makeRoom(wanted: FreeRows, keep?: number): boolean
 }
@@ -75,7 +77,7 @@ export async function chooseCore(chosen: string | undefined, bytesOf: BytesOf): 
   answering.isRepaired = true
   answering.isChosen = true
   answering.tables = (at) => {
-    const tables = newTables(at, { ...AREAS, hasDisk: true })
+    const tables = newTables(at, AREAS)
     const words = tables.tables.buffer as unknown as SharedArrayBuffer
     memories.set(words, tables)
     return words

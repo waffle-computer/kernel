@@ -7,6 +7,8 @@ import { familySearchesOf } from "./families/orders.ts"
 import { families } from "./families/suite.ts"
 import { fastSearchesOf } from "./fast/orders.ts"
 import { fastCalls } from "./fast/suite.ts"
+import { fifoSearchesOf } from "./fifo/orders.ts"
+import { fifo } from "./fifo/suite.ts"
 import { fileLockSearches } from "./file-locks/orders.ts"
 import { keptFileSearchesOf } from "./kept-files/orders.ts"
 import { keptFiles } from "./kept-files/suite.ts"
@@ -23,6 +25,7 @@ export const partSearches = {
   ...fastSearchesOf(fastCalls),
   ...pipeSearches,
   ...epollSearchesOf(epoll),
+  ...fifoSearchesOf(fifo),
   ...fileLockSearches,
   ...keptFileSearchesOf(keptFiles),
   ...terminalSearchesOf(terminal),
@@ -45,6 +48,9 @@ export const SHORT_LISTS: readonly Name[] = [
   "every-end-of-one-epoll-change",
   "every-end-of-a-dropped-watch",
   "every-end-of-a-wait-for-news",
+  "short-visits-to-a-fifo",
+  "every-turn-of-a-fifo-open",
+  "every-end-of-a-fifo-open",
   "every-turn-of-two-file-locks",
   "every-turn-of-a-kept-file",
   "a-writer-that-sees-to-the-page",
@@ -86,6 +92,9 @@ export const ONLY_IN_ORDERS = {
   "more-room-without-a-note": "every-end-of-a-write",
   "added-watch-counted-without-a-note": "every-end-of-one-epoll-change",
   "one-shot-used-up-without-a-note": "every-end-of-a-wait-for-news",
+  "fifo-asleep-after-a-visit": "every-turn-of-a-fifo-open",
+  "fifo-open-counted-without-a-note": "every-end-of-a-fifo-open",
+  "fifo-recovery-never-finishes": "every-end-of-a-fifo-open",
   "wait-remembered-after-it-is-over": "every-turn-of-two-file-locks",
   "nobody-looks-again-after-a-death": "every-end-of-a-lock-change",
   "row-used-again-without-a-note": "every-end-of-a-lock-change",

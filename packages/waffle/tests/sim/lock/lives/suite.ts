@@ -86,20 +86,21 @@ function busyLives(dice: Dice): readonly (readonly Life[])[] {
   )
   return [many].concat(Array.from({ length: dice.between(1, 2) }, () => [busyLife(dice, true)]))
 }
-/** Accesses of the disk Worker for each of its changes, about. */
+/** Accesses of the disk Worker for each of its changes, about. In Rust it marks first what it changes. */
 const DISK_STEPS = 10
-function diskOf(dice: Dice): DiskPlan {
+const DISK_STEPS_IN_RUST = 40
+function diskOf(dice: Dice, steps: number): DiskPlan {
   const times = dice.between(1, 8)
   const restMs = dice.pick(RESTS_MS)
   if (dice.chance(0.5)) return { times, restMs }
-  return { times, restMs, afterSteps: dice.between(1, times * DISK_STEPS) }
+  return { times, restMs, afterSteps: dice.between(1, times * steps) }
 }
-function planOf(dice: Dice, freeing: FreeingSteps): LivesPlan {
+function planOf(dice: Dice, freeing: FreeingSteps, diskSteps = DISK_STEPS): LivesPlan {
   const lives = dice.chance(0.5) ? anyLives(dice) : busyLives(dice)
   return {
     isChecked: dice.chance(0.5),
     lives: dice.chance(0.4) ? withCuts(dice, lives, freeing) : lives,
-    ...(dice.chance(0.5) && { disk: diskOf(dice) }),
+    ...(dice.chance(0.5) && { disk: diskOf(dice, diskSteps) }),
     ...(dice.chance(0.3) && { stopMs: dice.pick([0, 1, 1, 2, 5, 12]) }),
     ...(dice.chance(0.2) && { throwsMs: dice.pick([0, 1, 1, 2, 5]) }),
     ...(dice.chance(0.5) && { asks: true }),
@@ -136,8 +137,9 @@ function* smaller(plan: LivesPlan): Generator<LivesPlan> {
   }
 }
 
-/** For the core in Rust, where files take more accesses. */
-export const planInRust = (dice: Dice): LivesPlan => planOf(dice, { opening: 1600, all: 2100 })
+/** For the core in Rust, where files and names take more accesses. */
+export const planInRust = (dice: Dice): LivesPlan =>
+  planOf(dice, { opening: 1600, all: 2100 }, DISK_STEPS_IN_RUST)
 export const lockLives: ThreadSuite<LivesPlan> = {
   name: "lock-lives",
   program: join(import.meta.dir, "lives-program.ts"),

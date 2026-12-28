@@ -1,20 +1,12 @@
 /** Programs that lock files, and the page, which ends the process of the first one after its Worker has ended. */
 import { Undertaker } from "../../../../kernel/page/burial.ts"
-import {
-  type Kernel,
-  KernelRows,
-  LockKind,
-  Locks,
-  ModuleRows,
-  P,
-  PAGE_OWNER,
-} from "../../../kernel/core.ts"
+import { KernelRows, LockKind, Locks, ModuleRows, P } from "../../../kernel/core.ts"
 import { Seen } from "../../lock/watch.ts"
-import { useRust, useRustInPage } from "../../rust/core.ts"
 import type { Context, Subject } from "../../threads.ts"
 import { Called, CallWatch } from "../calls.ts"
-import { nameOf } from "../names.ts"
 import { fileSceneOf } from "../file-scene.ts"
+import { type Host, hostOf } from "../host.ts"
+import { nameOf } from "../names.ts"
 import { setWorkerOf } from "../scene.ts"
 import {
   AT,
@@ -23,10 +15,10 @@ import {
   PAGES_WORKER,
   processWord,
   TABLES_BYTES,
-  type Tables,
   tablesFor,
   tablesForPage,
   usedRows,
+  wordsOf,
 } from "../tables.ts"
 import { inodeBehind, lockCallsFor } from "./calls.ts"
 import { Held } from "./held.ts"
@@ -41,28 +33,30 @@ const FIRST = 0
 const LONG_MS = 1000
 
 /** Answers 0, or minus an error number. */
-function closeCopy(kernel: Kernel, slot: number, fd: number): number {
-  const copy = kernel.dup(slot, fd, 0, false, false)
-  return copy < 0 ? copy : kernel.close(slot, copy)
+function closeCopy(host: Host, slot: number, fd: number): number {
+  const copy = host.dup(slot, fd, 0, false, false)
+  return copy < 0 ? copy : host.close(slot, copy)
 }
-function run(context: Context<FileLocksPlan>, tables: Tables): void {
-  const { me, plan, note, pause, atRisk, wasm } = context
-  const [{ kernel }, slot] = [tables, slotOf(me)]
+function run(context: Context<FileLocksPlan>): void {
+  const { me, plan, note, pause, atRisk } = context
+  const tables = tablesFor(context)
+  const { kernel } = tables
+  const slot = slotOf(me)
   const { kind, requests } = plan.programs[me]!
   kernel.mutex.chaos = atRisk
-  if (wasm) useRust(kernel, wasm)
-  const calls = lockCallsFor(tables, slot, kind, wasm !== undefined)
+  const host = hostOf(kernel)
+  const calls = lockCallsFor(tables, slot, kind)
   for (let fd = 0; fd < FILES; fd++) {
     const file = fileOf(kernel, slot, fd)
     const owner = kind === LockKind.PROCESS ? processWord(kernel, slot, P.Pid) : file
-    note(N.OWNS, fd, owner, inodeBehind(tables, file))
+    note(N.OWNS, fd, owner, inodeBehind(kernel, file))
   }
   let held = new Held(kind)
   for (const [number, request] of requests.entries()) {
     const mayWait = held.mayWait(request)
     note(N.ASKS, number)
     const answer = request.closes
-      ? closeCopy(kernel, slot, request.file)
+      ? closeCopy(host, slot, request.file)
       : calls.change(request, mayWait)
     held = answer === 0 ? held.after(request) : held.afterRefusal(request)
     if (answer === 0) note(N.GOT, number)
@@ -70,15 +64,14 @@ function run(context: Context<FileLocksPlan>, tables: Tables): void {
     for (let rest = 0; rest < request.rests; rest++) pause()
   }
   note(N.ENDS)
-  kernel.end(slot, 0)
+  host.end(slot, 0)
   note(N.GONE)
 }
 async function endFirst(context: Context<FileLocksPlan>): Promise<void> {
-  const { memories, note, terminate, gone, isGone, beMainThread, wasm } = context
+  const { note, terminate, gone, isGone, beMainThread, wasm } = context
   beMainThread()
-  const { kernel, files } = tablesForPage(memories[0]!)
-  new Locks(kernel)
-  if (wasm) useRustInPage(kernel, wasm)
+  const { kernel, files } = tablesForPage(context)
+  if (!wasm) new Locks(kernel)
   const proof = gone(VICTIM)
   await Promise.race([proof, new Promise((resolve) => void setTimeout(resolve, LONG_MS))])
   if (!isGone(VICTIM)) terminate(VICTIM)
@@ -119,14 +112,12 @@ export const subject: Subject<FileLocksPlan> = {
     }
   },
   act(context) {
-    const { me, plan, memories } = context
-    if (me === pageOf(plan)) return endFirst(context)
-    return run(context, tablesFor(memories[0]!, me))
+    const { me, plan } = context
+    return me === pageOf(plan) ? endFirst(context) : run(context)
   },
   watch: (watching) => new RowWatch(watching),
   check(rules, { plan, memories: [memory], notes }) {
-    const { kernel } = tablesFor(memory!, PAGE_OWNER)
-    check(rules, notes, plan, memory!, leftIn(kernel.words))
+    check(rules, notes, plan, memory!, leftIn(wordsOf(memory!).words))
   },
   nameOf: (_memory, address) => nameOf(address),
   noteOf: (kind) => N[kind] ?? Saw[kind] ?? Called[kind] ?? Seen[kind]!,

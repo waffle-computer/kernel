@@ -24,7 +24,6 @@ import {
   PageState,
   ON_DISK,
   mountRow,
-  SharedStore,
   ROOT_INO,
   SOURCE_WORDS,
   auditFiles,
@@ -47,6 +46,7 @@ import {
   Task,
   fiveCalls,
   type FiveCalls,
+  formatFiles,
 } from "./core.ts"
 import { SystemImage } from "../../kernel/late/system-image.ts"
 import { Making, type Order } from "../../kernel/core/making.ts"
@@ -409,10 +409,15 @@ export function newWorkerWith(
   })
 }
 /** `durable`: changes are noted for a disk Worker, though there is none. */
-export function makeWorld(durable = false, pages = CACHE_PAGES, processes = FEW_PROCESSES): World {
+export function makeWorld(
+  durable = false,
+  pages = CACHE_PAGES,
+  processes = FEW_PROCESSES,
+  rows?: number,
+): World {
   const format = (memory: SharedArrayBuffer, at: KernelLayout): void =>
-    SharedStore.format(memory, at, durable)
-  return worldOn(format, { pages, processes })
+    formatFiles(memory, at, durable ? Durable.DISK : Durable.NO)
+  return worldOn(format, { pages, processes, rows })
 }
 /** `open` gets the tables ready for files. It may put a disk behind them. */
 export function worldOn(

@@ -1,3 +1,4 @@
+import { join } from "node:path"
 import { DiskCheck } from "../disk/checks.ts"
 import type { DiskDefect } from "../disk/mutants.ts"
 import { kernelFile } from "../disk/sources.ts"
@@ -5,9 +6,95 @@ import { RustCheck } from "./call-watch.ts"
 import { Crate } from "./crates.ts"
 
 /**
- * In the calls of programs. The disk Worker's part is still in TypeScript, and so are the faults in `disk/mutants.ts` that break it.
+ * What the disk Worker does in the tables. The faults of its own files are in `disk/mutants.ts`. One that is in the core in TypeScript
+ * too has the same name here.
  */
-export const diskFaults: readonly DiskDefect[] = [
+const inDiskWorker: readonly DiskDefect[] = [
+  {
+    // A directory leaves memory although the disk still has a name that was taken away.
+    name: "unsaved-names-leave",
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "name-goes-during-a-commit",
+    file: Crate.DISK_NAMES,
+    find: "    if !directory.dirty().is(0) {\n        return false;\n    }\n",
+    replace: "",
+  },
+  {
+    // Whoever wrote over the page while the disk read the old one loses that.
+    name: "old-page-takes-the-place-of-a-new-one",
+    caughtBy: DiskCheck.CONTENTS,
+    foundIn: "page-changes-as-soon-as-it-is-expected",
+    file: Crate.DISK_CACHE,
+    find: "            let is_wanted = at < count && block_of(row, first + at) == Some(block + at as i32);\n",
+    replace: "            let is_wanted = at < count;\n",
+  },
+  {
+    name: "old-map-takes-the-place-of-a-new-one",
+    caughtBy: DiskCheck.CONTENTS,
+    foundIn: "file-gets-a-new-map-while-the-old-one-comes",
+    file: Crate.DISK_CACHE,
+    find: "word.get() == Place::OnDisk",
+    replace: "true",
+  },
+  {
+    name: "cut-places-come-back",
+    caughtBy: DiskCheck.CONTENTS,
+    foundIn: "file-is-cut-while-its-map-comes",
+    file: Crate.DISK_CACHE,
+    find: "            let is_there = first_behind(map, entry) < cut;\n",
+    replace: "            let is_there = true;\n",
+  },
+  {
+    // The disk was full or refused the write, and nobody writes the page again.
+    name: "unwritten-page-counts-as-saved",
+    caughtBy: DiskCheck.STATE,
+    foundIn: "refused-commit-is-written-over",
+    file: Crate.DISK_PAGES,
+    find: "place != 0",
+    replace: "true",
+  },
+  {
+    name: "file-does-not-say-what-its-contents-are",
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "file-says-what-its-contents-are",
+    file: Crate.DISK_RECORDS,
+    find: "text.bytes > 0",
+    replace: "text.bytes > 0 && row.mode().get().is(FileType::Link)",
+  },
+  {
+    // As if the pages that a file has already were its contents.
+    name: "elsewhere-is-not-saved",
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "file-says-what-its-contents-are",
+    file: Crate.DISK_RECORDS,
+    find: "if has_source { store::HAS_SOURCE } else { aux }",
+    replace: "if has_source { 0 } else { aux }",
+  },
+]
+/** The same, in the TypeScript around the core. */
+const PAGES = kernelFile("core", "disk", "pages.ts")
+export const pageFaults: readonly DiskDefect[] = [
+  {
+    name: "harmed-contents-unnoticed",
+    caughtBy: DiskCheck.HARM,
+    foundIn: "every-block-is-harmed",
+    file: PAGES,
+    find: "      if (sum !== sums[i]) return false\n",
+    replace: "      if (sum === undefined) return false\n",
+  },
+  {
+    // The program gets zeros and no error.
+    name: "unreadable-contents-are-empty",
+    caughtBy: DiskCheck.CONTENTS,
+    foundIn: "sector-stays-unreadable",
+    file: PAGES,
+    find: "      return false\n    }\n    for (let i = 0; i < count; i++) {\n",
+    replace:
+      "      incoming.fill(0)\n      return true\n    }\n    for (let i = 0; i < count; i++) {\n",
+  },
+]
+/** In the calls of programs. */
+const inPrograms: readonly DiskDefect[] = [
   // Of files whose contents are elsewhere. Each of these is in TypeScript too, by the same name.
   {
     // The next write tries to bring the old contents first, and they do not fit the empty file.
@@ -188,9 +275,19 @@ export const diskFaults: readonly DiskDefect[] = [
       "wanted.has(flag::TRUNC) && inode.row().mode().get().is(FileType::File) && !inode.row().size().is(0.0)",
   },
 ]
+export const diskFaults = inPrograms.concat(inDiskWorker)
 
+export const LOCKED_STAT = "page-checks-file-under-the-lock-in-typescript"
 /** These are in no module, but in the page's TypeScript that reads what the core says of a file. */
 export const diskFaultsInCalls: readonly DiskDefect[] = [
+  {
+    name: LOCKED_STAT,
+    caughtBy: RustCheck.MAKES,
+    foundIn: "file-says-what-its-contents-are",
+    file: join(import.meta.dir, "volume-calls.ts"),
+    find: "() => completed(into, found, this.rows)",
+    replace: "() => this.kernel.update(() => completed(into, found, this.rows))",
+  },
   {
     name: "program-hears-of-no-names",
     caughtBy: RustCheck.TELLS,

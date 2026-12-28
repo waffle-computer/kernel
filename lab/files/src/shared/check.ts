@@ -12,6 +12,8 @@ import {
   INLINE_NAME_WORDS,
   InodeField as I,
   type Layout,
+  LONGEST_NAME,
+  MapPage,
   MountField,
   MountState,
   NAME_LENGTH,
@@ -29,6 +31,10 @@ import {
   volumeIn,
   volumesOf,
 } from "../../../../packages/waffle/kernel/core-ts/files/src/shared/mounts.ts"
+import {
+  bucketOf,
+  hashOf,
+} from "../../../../packages/waffle/kernel/core-ts/files/src/shared/name-hash.ts"
 import { slotOf } from "../../../../packages/waffle/kernel/core-ts/files/src/shared/page-cache.ts"
 import { ROOT_BLOCKS, SEGMENT_BLOCKS } from "./space.ts"
 
@@ -59,6 +65,7 @@ function inspect(store: Tables): string[] {
   if ((w[Head.NAMES]! & 1) !== 0) say("names are open")
   if ((w[Head.MOVED]! & 1) !== 0) say("names that move are open")
 
+  /** Rows of the lists for the disk end with `END`, because 0 says there that a row is on none. */
   const chain = (
     what: string,
     head: number,
@@ -66,10 +73,11 @@ function inspect(store: Tables): string[] {
     words: number,
     link: number,
     limit: number,
+    end = 0,
   ): Set<number> => {
     const seen = new Set<number>()
-    for (let i = w[head]!; i !== 0 && i !== END; i = w[table + i * words + link]!) {
-      if (seen.has(i) || i < 0 || i >= limit) {
+    for (let i = w[head]!; i !== end; i = w[table + i * words + link]!) {
+      if (seen.has(i) || !(i > 0 && i < limit)) {
         say(`${what} list broken at ${i}`)
         break
       }
@@ -89,7 +97,15 @@ function inspect(store: Tables): string[] {
   const freePages = chain("free page", Head.PAGE_FREE, at.pageTable, P.WORDS, P.NEXT, at.pages)
   const freeHandles = chain("free handle", Head.HANDLE_FREE, at.handle, H.WORDS, H.NEXT, at.handles)
   const dying = chain("dying file", Head.DYING, at.inode, I.WORDS, I.NEXT_DYING, at.inodes)
-  const dirtyInodes = chain("dirty inode", Head.DIRTY_INODES, at.inode, I.WORDS, I.DIRTY, at.inodes)
+  const dirtyInodes = chain(
+    "dirty inode",
+    Head.DIRTY_INODES,
+    at.inode,
+    I.WORDS,
+    I.DIRTY,
+    at.inodes,
+    END,
+  )
   const dirtyDentries = chain(
     "dirty dentry",
     Head.DIRTY_DENTRIES,
@@ -97,13 +113,23 @@ function inspect(store: Tables): string[] {
     D.WORDS,
     D.DIRTY,
     at.dentries,
+    END,
   )
-  const dirtyPages = chain("dirty page", Head.DIRTY_PAGES, at.pageTable, P.WORDS, P.NEXT, at.pages)
+  const dirtyPages = chain(
+    "dirty page",
+    Head.DIRTY_PAGES,
+    at.pageTable,
+    P.WORDS,
+    P.NEXT,
+    at.pages,
+    END,
+  )
 
   const links = new Map<number, number>()
   const children = new Map<number, number>()
   const opens = new Map<number, number>()
   const inBuckets = new Set<number>()
+  const hash = hasherOf(store)
   for (let b = 0; b <= at.bucketMask; b++) {
     for (let d = w[at.buckets + b]!; d !== 0; d = w[at.dentry + d * D.WORDS + D.BUCKET_NEXT]!) {
       if (inBuckets.has(d)) {
@@ -111,9 +137,25 @@ function inspect(store: Tables): string[] {
         break
       }
       inBuckets.add(d)
+      const [noted, parent] = [D.HASH, D.PARENT].map((field) => w[at.dentry + d * D.WORDS + field]!)
+      if (noted !== hash(d)) say(`dentry ${d} has the hash of another name`)
+      if (bucketOf(at, noted!, parent!) !== at.buckets + b) say(`dentry ${d} is in bucket ${b}`)
     }
   }
   const slots = new Set<number>()
+  const addAll = (more: Iterable<number>): void => {
+    for (const slot of more) slots.add(slot)
+  }
+  const addName = (dentry: number): void => {
+    const row = at.dentry + dentry * D.WORDS
+    const rest = restOfName(store, row)
+    const length = w[row + D.LENGTH]! & NAME_LENGTH
+    const wanted = length > INLINE_NAME_WORDS * 4 ? Math.ceil(length / (OVERFLOW_WORDS * 4)) : 0
+    if (rest.size !== wanted)
+      say(`dentry ${dentry} has ${rest.size} slots for ${length} bytes of name`)
+    slots.add(dentry)
+    addAll(rest)
+  }
   /** Directories whose names are only on disk. */
   let absent = 0
   // No name leads to a directory while something is mounted on it, or to a volume that is being emptied.
@@ -128,6 +170,8 @@ function inspect(store: Tables): string[] {
       !dying.has(ino)
     return isEnding && !isThere ? [] : [ino]
   })
+  /** The names that are in a directory. */
+  const listed = new Set<number>()
   const reached = new Set<number>([ROOT_INO].concat(hidden))
   const queue = [ROOT_INO].concat(hidden)
   while (queue.length > 0) {
@@ -150,11 +194,10 @@ function inspect(store: Tables): string[] {
       if (w[e + D.COOKIE]! <= cookie) say(`dentry ${d} cookie order`)
       cookie = w[e + D.COOKIE]!
       previous = d
-      slots.add(d)
-      const length = w[e + D.LENGTH]! & 0xffff
-      if (length > INLINE_NAME_WORDS * 4)
-        for (let s = w[e + D.NAME]!; s !== 0; s = w[at.dentry + s * D.WORDS + OverflowField.NEXT]!)
-          slots.add(s)
+      addName(d)
+      listed.add(d)
+      if ((w[e + D.DIRTY] !== 0) !== dirtyDentries.has(d))
+        say(`dentry ${d} says wrongly whether the disk has it`)
       const child = w[e + D.CHILD]!
       links.set(child, (links.get(child) ?? 0) + 1)
       const mode = w[at.inode + child * I.WORDS + I.MODE]!
@@ -163,7 +206,11 @@ function inspect(store: Tables): string[] {
         reached.add(child)
         continue
       }
-      if (reached.has(child)) say(`directory ${child} has two names`)
+      if (reached.has(child)) {
+        // It may be the one that leads here.
+        say(`directory ${child} has two names`)
+        continue
+      }
       if (w[at.inode + child * I.WORDS + I.PARENT] !== dir) say(`directory ${child} parent link`)
       children.set(dir, (children.get(dir) ?? 0) + 1)
       reached.add(child)
@@ -180,25 +227,12 @@ function inspect(store: Tables): string[] {
     if (count !== w[r + I.COUNT]) say(`directory ${dir} counts ${w[r + I.COUNT]}, has ${count}`)
     if (previous !== w[r + I.LAST]) say(`directory ${dir} last`)
   }
-  if (
-    inBuckets.size !==
-    [...inBuckets].filter((d) => w[at.dentry + d * D.WORDS + D.PARENT] !== 0).length
-  )
-    say("free dentry in a bucket")
+  for (const d of inBuckets)
+    if (!listed.has(d)) say(`dentry ${d} is in a bucket and in no directory`)
   for (let d = 1; d < w[Head.DENTRY_HIGH]!; d++) {
     const gone =
       (w[at.dentry + d * D.WORDS + D.LENGTH]! & DentryFlag.GONE) !== 0 && dirtyDentries.has(d)
-    if (gone) {
-      const length = w[at.dentry + d * D.WORDS + D.LENGTH]! & 0xffff
-      slots.add(d)
-      if (length > INLINE_NAME_WORDS * 4)
-        for (
-          let s = w[at.dentry + d * D.WORDS + D.NAME]!;
-          s !== 0;
-          s = w[at.dentry + s * D.WORDS + OverflowField.NEXT]!
-        )
-          slots.add(s)
-    }
+    if (gone) addName(d)
   }
   for (let ino = 1; ino < w[Head.INODE_HIGH]!; ino++) {
     const r = at.inode + ino * I.WORDS
@@ -208,19 +242,21 @@ function inspect(store: Tables): string[] {
     if (source !== 0 && w[at.dentry + source * D.WORDS + OverflowField.NEXT] !== 0)
       say(`file ${ino} has more than one slot for its source`)
     if (type !== FileType.LINK) continue
-    let room = 0
-    for (
-      let s = w[r + I.DIRECT]!;
-      s !== 0;
-      s = w[at.dentry + s * D.WORDS + OverflowField.NEXT]!, room += OVERFLOW_WORDS * 4
-    )
-      slots.add(s)
+    const text = slotsFrom(store, w[r + I.DIRECT]!)
+    const room = text.size * OVERFLOW_WORDS * 4
+    addAll(text)
     if (Math.ceil(f[(r + I.SIZE) >> 1]! / (OVERFLOW_WORDS * 4)) * OVERFLOW_WORDS * 4 !== room)
       say(`link ${ino} has room for ${room} bytes`)
   }
   for (let d = 1; d < w[Head.DENTRY_HIGH]!; d++)
     if (slots.has(d) === freeDentries.has(d))
       say(`dentry slot ${d} ${freeDentries.has(d) ? "used and free" : "lost"}`)
+  /** From there on the next ones are taken when none is on the list of the free ones. */
+  const inUse = (what: string, head: number, rows: Iterable<number>): void => {
+    for (const row of rows) if (row >= w[head]!) say(`${what} ${row} is in use, and above all`)
+  }
+  inUse("dentry slot", Head.DENTRY_HIGH, slots)
+  inUse("inode", Head.INODE_HIGH, reached)
 
   for (let h = 1; h < w[Head.HANDLE_HIGH]!; h++) {
     const ino = w[at.handle + h * H.WORDS]!
@@ -238,12 +274,17 @@ function inspect(store: Tables): string[] {
   const pagesSeen = new Map<number, number>()
   const used = new Map<number, number>()
   let maps = 0
-  const own = (page: number, ino: number): void => {
+  const own = (page: number, ino: number, index: number): void => {
     // Of a volume in memory, those that the disk Worker keeps count too.
     if (page !== 0) used.set(volumeIn(w, at, ino), (used.get(volumeIn(w, at, ino)) ?? 0) + 1)
     if (page <= 0) return
     if (pagesSeen.has(page)) say(`page ${page} in ${pagesSeen.get(page)} and ${ino}`)
     pagesSeen.set(page, ino)
+    const [owner, place] = [P.INODE, P.INDEX].map(
+      (field) => w[at.pageTable + page * P.WORDS + field]!,
+    )
+    if (owner !== ino || place !== index)
+      say(`page ${page} is number ${index} of ${ino}, and says ${place} of ${owner}`)
     if (freePages.has(page)) say(`page ${page} of ${ino} is free`)
     if ((w[at.pageTable + page * P.WORDS + P.STATE]! & PageState.DROPPED) !== 0)
       say(`page ${page} of ${ino} is dropped`)
@@ -258,9 +299,14 @@ function inspect(store: Tables): string[] {
     if ((w[r + I.SEQ]! & 1) !== 0) say(`inode ${ino} is open`)
     if (w[r + I.MODE] === 0) {
       if (!freeInodes.has(ino) && !dirtyInodes.has(ino)) say(`inode ${ino} lost`)
+      // Whoever gets the row for a new file counts on that. A link has its text in the first of these places.
+      if ([I.DIRECT, I.INDIRECT, I.DOUBLE].some((place) => w[r + place] !== 0))
+        say(`free inode ${ino} has something of a file`)
       continue
     }
     if (freeInodes.has(ino)) say(`inode ${ino} used and free`)
+    if ((w[r + I.DIRTY] !== 0) !== dirtyInodes.has(ino))
+      say(`inode ${ino} says wrongly whether the disk has it`)
     const file = fileAt(w, at, ino)
     const { next, files } = volumeIn(w, at, ino) === FIRST_VOLUME ? numbers.saved : numbers.memory
     if (file === 0 || file >= next || files.has(file))
@@ -291,15 +337,18 @@ function inspect(store: Tables): string[] {
     const pages = Math.ceil(f[(r + I.SIZE) >> 1]! / PAGE)
     for (let i = 0; i < DIRECT_PAGES; i++) {
       if (i >= pages && w[r + I.DIRECT + i] !== 0) say(`inode ${ino} has page ${i} past its end`)
-      own(w[r + I.DIRECT + i]!, ino)
+      own(w[r + I.DIRECT + i]!, ino, i)
     }
-    const map = (page: number, use: (entry: number) => void): void => {
-      own(page, ino)
+    const map = (page: number, index: number, use: (entry: number, i: number) => void): void => {
+      own(page, ino, index)
       if (page > 0 && volumeIn(w, at, ino) !== FIRST_VOLUME) maps++
-      if (page > 0) for (let i = 0; i < PAGE_WORDS; i++) use(w[at.page + page * PAGE_WORDS + i]!)
+      if (page > 0) for (let i = 0; i < PAGE_WORDS; i++) use(w[at.page + page * PAGE_WORDS + i]!, i)
     }
-    map(w[r + I.INDIRECT]!, (page) => own(page, ino))
-    map(w[r + I.DOUBLE]!, (middle) => map(middle, (page) => own(page, ino)))
+    const from = (first: number) => (page: number, i: number) => own(page, ino, first + i)
+    map(w[r + I.INDIRECT]!, MapPage.FIRST, from(DIRECT_PAGES))
+    map(w[r + I.DOUBLE]!, MapPage.MAPS, (middle, i) =>
+      map(middle, MapPage.OTHERS - i, from(DIRECT_PAGES + (i + 1) * PAGE_WORDS)),
+    )
   }
   const { inodes, slots: slotsUsed } = countOfMemory(store)
   if (w[Head.MEMORY_INODES] !== inodes)
@@ -325,6 +374,8 @@ function inspect(store: Tables): string[] {
     if (volumeIn(w, at, ino) !== FIRST_VOLUME)
       say(`inode ${ino} of volume ${volumeIn(w, at, ino)} waits for the disk`)
   const held = heldPages(w, at, say)
+  inUse("page", Head.PAGE_HIGH, pagesSeen.keys())
+  inUse("page for a write", Head.PAGE_HIGH, held)
   let waiting = 0
   for (let page = 1; page < w[Head.PAGE_HIGH]!; page++) {
     const isMarked =
@@ -339,6 +390,9 @@ function inspect(store: Tables): string[] {
       (w[at.pageTable + page * P.WORDS + P.STATE]! & PageState.DROPPED) !== 0 &&
       !freePages.has(page)
     if (dropped) waiting++
+    const isDirty = (w[at.pageTable + page * P.WORDS + P.STATE]! & PageState.DIRTY) !== 0
+    if (!freePages.has(page) && isDirty !== dirtyPages.has(page))
+      say(`page ${page} says wrongly whether the disk has it`)
     if (!pagesSeen.has(page) && !freePages.has(page) && !dropped && !held.has(page))
       say(`page ${page} lost`)
   }
@@ -365,6 +419,47 @@ function inspect(store: Tables): string[] {
   return bad
 }
 
+/** The slots from `first` on, one behind the other. It ends where a wrong list would go round or leave the table. */
+function slotsFrom({ w, at }: Pick<Tables, "w" | "at">, first: number): ReadonlySet<number> {
+  const slots = new Set<number>()
+  let slot = first
+  while (slot > 0 && slot < at.dentries && !slots.has(slot)) {
+    slots.add(slot)
+    slot = w[at.dentry + slot * D.WORDS + OverflowField.NEXT]!
+  }
+  return slots
+}
+/** What a name has beside its own slot. */
+function restOfName(tables: Pick<Tables, "w" | "at">, row: number): ReadonlySet<number> {
+  const { w } = tables
+  const isLong = (w[row + D.LENGTH]! & NAME_LENGTH) > INLINE_NAME_WORDS * 4
+  return slotsFrom(tables, isLong ? w[row + D.NAME]! : 0)
+}
+/** Answers what the hash of a name has to be. */
+function hasherOf({ w, at }: Pick<Tables, "w" | "at">): (dentry: number) => number {
+  const name = new Int32Array(Math.ceil(LONGEST_NAME / Int32Array.BYTES_PER_ELEMENT))
+  const bytes = new Uint8Array(name.buffer)
+  return (dentry) => {
+    const row = at.dentry + dentry * D.WORDS
+    const length = Math.min(w[row + D.LENGTH]! & NAME_LENGTH, LONGEST_NAME)
+    name.fill(0)
+    if (length <= INLINE_NAME_WORDS * 4) name.set(w.subarray(row + D.NAME, row + D.WORDS))
+    else copyOverflow(w, at, w[row + D.NAME]!, name)
+    // Behind its end a name of before may be left.
+    bytes.fill(0, length)
+    return hashOf(name, length)
+  }
+}
+/** Puts what the slots from `first` on have one behind the other, as far as there is room. */
+function copyOverflow(w: Int32Array, at: Layout, first: number, into: Int32Array): void {
+  let slot = first
+  for (let done = 0; slot > 0 && done < into.length; done += OVERFLOW_WORDS) {
+    const from = at.dentry + slot * D.WORDS + OverflowField.NAME
+    into.set(w.subarray(from, from + Math.min(OVERFLOW_WORDS, into.length - done)), done)
+    slot = w[at.dentry + slot * D.WORDS + OverflowField.NEXT]!
+  }
+}
+
 /** The pages that Workers have taken for long writes. Each may be in one list, once. */
 function heldPages(w: Int32Array, at: Layout, say: (what: string) => void): ReadonlySet<number> {
   const held = new Set<number>()
@@ -379,15 +474,20 @@ function heldPages(w: Int32Array, at: Layout, say: (what: string) => void): Read
   return held
 }
 
-/** The inodes of all volumes in memory, and the slots that their names, links and sources take. */
-function countOfMemory({ w, at }: Tables): { inodes: number; slots: number } {
-  const isInMemory = (ino: number): boolean => volumeIn(w, at, ino) !== FIRST_VOLUME
-  const chainFrom = (first: number): number => {
-    let count = 0
-    for (let slot = first; slot !== 0; slot = w[at.dentry + slot * D.WORDS + OverflowField.NEXT]!)
-      count++
-    return count
+/** The names in the directory with this row, each once. */
+function namesIn({ w, at }: Tables, row: number): ReadonlySet<number> {
+  const names = new Set<number>()
+  let name = w[row + I.FIRST]!
+  while (name > 0 && name < at.dentries && !names.has(name)) {
+    names.add(name)
+    name = w[at.dentry + name * D.WORDS + D.NEXT]!
   }
+  return names
+}
+/** The inodes of all volumes in memory, and the slots that their names, links and sources take. */
+function countOfMemory(store: Tables): { inodes: number; slots: number } {
+  const { w, at } = store
+  const isInMemory = (ino: number): boolean => volumeIn(w, at, ino) !== FIRST_VOLUME
   let inodes = 0
   let slots = 0
   for (let ino = 1; ino < w[Head.INODE_HIGH]!; ino++) {
@@ -395,14 +495,11 @@ function countOfMemory({ w, at }: Tables): { inodes: number; slots: number } {
     const type = w[r + I.MODE]! >>> 16
     if (type === 0 || !isInMemory(ino)) continue
     inodes++
-    if (type === FileType.LINK) slots += chainFrom(w[r + I.DIRECT]!)
-    if (type === FileType.FILE) slots += chainFrom(w[r + I.AUX]!)
+    if (type === FileType.LINK) slots += slotsFrom(store, w[r + I.DIRECT]!).size
+    if (type === FileType.FILE) slots += slotsFrom(store, w[r + I.AUX]!).size
     if (type !== FileType.DIR) continue
-    for (let d = w[r + I.FIRST]!; d !== 0; d = w[at.dentry + d * D.WORDS + D.NEXT]!) {
-      const e = at.dentry + d * D.WORDS
-      const isLong = (w[e + D.LENGTH]! & NAME_LENGTH) > INLINE_NAME_WORDS * 4
-      slots += 1 + (isLong ? chainFrom(w[e + D.NAME]!) : 0)
-    }
+    for (const name of namesIn(store, r))
+      slots += 1 + restOfName(store, at.dentry + name * D.WORDS).size
   }
   return { inodes, slots }
 }

@@ -3,8 +3,7 @@ import { afterAll, afterEach, expect, test } from "bun:test"
 import { defineProgramPackage, installPrograms } from "../../../kernel/page/api/catalog.ts"
 import { Places } from "../../../kernel/page/api/catalog/places.ts"
 import { ProgramConflictError, type ProgramPackage } from "../../../kernel/page/types/programs.ts"
-import type { Files } from "../../kernel/core.ts"
-import type { Beside } from "../../kernel/page/beside.ts"
+import { Core } from "../../kernel/core/builds.ts"
 import {
   endWorlds,
   failureOf,
@@ -21,7 +20,7 @@ import {
 import { DEADLINE_MS, playDeadline } from "../../kernel/page/played.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 
-await chooseForFile(afterAll)
+const core = await chooseForFile(afterAll)
 
 afterEach(endWorlds)
 
@@ -172,41 +171,33 @@ test.each(["kill", "deadline"])(
     expect(tool.loads).toBe(1)
   },
 )
-/** The files, where another one is moved to `path` just before the call number `turn` that names this path. */
-function movedBefore(files: Files, beside: Beside, path: string, turn: number) {
-  const seen = { calls: 0, isMoved: false }
-  const get = (_: Files, key: string | symbol): unknown => {
-    const value: unknown = Reflect.get(files, key)
-    if (typeof value !== "function") return value
-    return (...given: unknown[]): unknown => {
-      if (given.includes(path) && seen.calls++ === turn)
-        seen.isMoved = beside.root.rename("/tmp/mine", path) === 0
-      return Reflect.apply(value, files, given)
-    }
-  }
-  return { files: new Proxy(files, { get }), seen }
-}
 /** What is at a program's path after its removal, for each moment of it at which somebody can put a file there. */
 async function leftAfterRemovals(): Promise<unknown[]> {
-  const { files, beside, image, runtime } = new World()
+  const world = new World()
+  const { beside, image, runtime } = world
   const left: unknown[] = []
   for (;;) {
     const name = `tool${left.length}`
     const path = `/bin/${name}`
     await installPrograms(runtime, [one(name)])
     await runtime.filesystem.writeFile("/tmp/mine", "mine")
-    const moved = movedBefore(files, beside, path, left.length)
-    await new Places(moved.files, image).leave(path)
+    let calls = 0
+    let moved = false
+    const inspect = (): void => {
+      if (calls++ === left.length) moved = beside.root.rename("/tmp/mine", path) === 0
+    }
+    await new Places(world.placeFiles({ inspect }), image).leave(path)
     // The removal was over before that moment came.
-    if (!moved.seen.isMoved) return left
+    if (!moved) return left
     left.push(await runtime.filesystem.readText(path))
   }
 }
 test("a file that somebody puts in a program's place before its removal looks at it stays", async () => {
   expect((await leftAfterRemovals())[0]).toBe("mine")
 })
-// The page looks whose file it is and removes it in two steps, so it takes away what somebody puts there in between.
-test.failing(
+// Only the TypeScript store removes a replacement between the look and the unlink.
+const testRemoval = core === Core.TYPESCRIPT ? test.failing : test
+testRemoval(
   "a file that somebody puts in a program's place just as it is removed stays",
   async () => {
     const left = await leftAfterRemovals()

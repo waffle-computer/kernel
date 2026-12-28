@@ -4,12 +4,17 @@
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/needs.ts [CASE...]`.
  */
 import { BLOCK, type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
+import { HEAD_BYTES } from "../../../kernel/abi/exec-request.ts"
 import { TypeFlag } from "../../../kernel/abi/socket-wire.ts"
 import { Open, Whence } from "../../../kernel/abi/wire.ts"
+import { NO_ADAPTER } from "../../../kernel/late/adapted.ts"
+import { MemoryBudget } from "../../../kernel/worker/instances/memory-budget.ts"
+import { ProgramFile, StoredContents } from "../../../kernel/worker/program-file.ts"
+import { ending } from "../apps/one-file/programs.ts"
 import { HostCalls } from "../../../kernel/core/host-calls.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
-import { DiskState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { DiskState, WRITE_PAGES } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
@@ -20,6 +25,7 @@ import {
   Errno,
   HandleField,
   Head,
+  InodeField as Inode,
   leftInMemory,
   LibcOpen,
   LoadField,
@@ -468,11 +474,19 @@ const markOf = (page: number): number => 1 + (page % 250)
  * A program with a file of which only the disk has the pages, each in a place of its own. The rest of memory is full of what a full
  * disk doesn't take, but for `left` pages. In memory the file is in a volume that is never saved.
  */
-function crowded(f: Findings, count: number, left: number, isInMemory = false) {
+function crowded(
+  f: Findings,
+  count: number,
+  left: number,
+  isInMemory = false,
+  source?: Uint8Array,
+) {
   const cold = new Cold(f, { pages: SMALL })
   const { h, near, words } = cold
   if (isInMemory) h.world.root.mount("/open/d", SMALL)
-  const fd = cold.try(() => make(h, "/open/d/pieces"))
+  const path = "/open/d/pieces"
+  const fd = cold.try(() => make(h, path))
+  if (source) cold.gives("allow execution", () => chmod(h, path, 0o755), 0)
   const other = cold.try(() => make(h, "/open/other"))
   const program = new Program(h, Math.ceil((BUFFER + (count + 1) * PAGE_BYTES) / WASM_PAGE))
   const waits = { count: 0 }
@@ -481,8 +495,11 @@ function crowded(f: Findings, count: number, left: number, isInMemory = false) {
     cold.serve()
   }
   const writes = (to: number, page: number): number | undefined => {
-    program.bytes.fill(markOf(page), BUFFER, BUFFER + PAGE_BYTES)
-    program.list([BUFFER, PAGE_BYTES])
+    const at = page * PAGE_BYTES
+    const part = to === fd ? source?.subarray(at, at + PAGE_BYTES) : undefined
+    if (part) program.bytes.set(part, BUFFER)
+    else program.bytes.fill(markOf(page), BUFFER, BUFFER + PAGE_BYTES)
+    program.list([BUFFER, part?.length ?? PAGE_BYTES])
     return program.writeAt(to, page * PAGE_BYTES)
   }
   // From the end to the start, so that no page lies behind the one before it.
@@ -494,7 +511,7 @@ function crowded(f: Findings, count: number, left: number, isInMemory = false) {
   cold.file.isDiskFull = true
   for (let page = 0; words[Head.PAGES_LEFT]! > left && writes(other, page) === 0; page++);
   waits.count = 0
-  return { cold, program, fd, waits }
+  return { cold, program, fd, waits, path }
 }
 
 /** What a read finds of a file with a few pages. */
@@ -553,6 +570,59 @@ interface Away {
   /** At which wait of the call another thread changes both ways to the directory, or 0. */
   readonly at: number
   readonly goes: () => void
+}
+
+/** At this cache size a short step spans eight pages, including the partial first page. */
+const SHORT_STEP = SMALL / 16
+const WriteAt = {
+  PLACE: "pwrite",
+  POSITION: "write",
+  SHARED: "shared write",
+} as const
+type WriteAt = (typeof WriteAt)[keyof typeof WriteAt]
+
+function overwrite(f: Findings, pages: number, left: number, at: WriteAt): void {
+  const bytes = pages * PAGE_BYTES
+  const { cold, program, fd, waits, path } = crowded(f, pages + 1, left, true)
+  const { h, words } = cold
+  const what = `${at} of ${pages} pages with ${left} free`
+  const promised = at === WriteAt.SHARED ? SHORT_STEP - 2 : SHORT_STEP
+  if (at === WriteAt.SHARED) f.equal("dup", program.dup(fd, NUMBER), NUMBER)
+  f.equal("seek", program.seek(fd, FEW_BYTES, Whence.SET), 0)
+  const row = h.world.at.inode + h.world.rowOf(path) * Inode.WORDS
+  const version = row + Inode.CONTENTS
+  const contents = () => words.subarray(version, version + 2).join()
+  const before = contents()
+  const serve = program.onPark
+  program.onPark = () => {
+    if (pages + 1 <= promised) {
+      f.equal(`${what}: position while waiting`, positionOf(h, fd), FEW_BYTES)
+      f.equal(`${what}: contents while waiting`, contents(), before)
+    }
+    serve()
+  }
+  program.bytes.fill(255, BUFFER, BUFFER + bytes)
+  program.list([BUFFER, bytes])
+  const placed = at === WriteAt.PLACE
+  const errno = placed ? program.writeAt(fd, FEW_BYTES) : program.write(fd)
+  f.equal(what, errno, 0)
+  if (errno !== 0) return
+  f.equal(`${what}: written`, program.moved, bytes)
+  const end = FEW_BYTES + bytes
+  f.equal(`${what}: position`, positionOf(h, fd), placed ? FEW_BYTES : end)
+  f.isTrue(`${what}: waited for pages`, waits.count > 0)
+  program.onPark = serve
+  const size = (pages + 1) * PAGE_BYTES
+  program.bytes.fill(0, BUFFER, BUFFER + size)
+  program.list([BUFFER, size])
+  f.equal(`${what}: read back`, program.readAt(fd, 0), 0)
+  f.equal(`${what}: read count`, program.moved, size)
+  const wrong = program.bytes.subarray(BUFFER, BUFFER + size).findIndex((byte, i) => {
+    if (i >= FEW_BYTES && i < end) return byte !== 255
+    return byte !== markOf(Math.floor(i / PAGE_BYTES))
+  })
+  f.equal(`${what}: first wrong byte`, wrong, -1)
+  f.isWhole(h)
 }
 
 const cases: Cases = {
@@ -620,8 +690,8 @@ const cases: Cases = {
       f.isWhole(h)
     }
   },
-  // The thread keeps the file, although nobody has it open and the disk has all of it.
-  "a file that leaves its folder's names while it is cut by its name is cut to its end"(f) {
+  // The disk tries to evict the directory before and after the rename.
+  "a file stays in memory while it is cut by its name, even across a rename"(f) {
     const [SIZE, own, moved] = [3, "/open/own", "/open/moved"]
     for (const isRenamed of [false, true]) {
       const cold = new Cold(f)
@@ -632,19 +702,21 @@ const cases: Cases = {
       const row = fileRow(h, own)
       const other = new Program(h)
       other.by = childOf(h, h.task)
-      let loads = 0
+      const at = h.world.at.inode + row * Inode.WORDS
       core.afterFirstStep(() => {
         near.forget()
+        f.equal("the file kept for the cut", h.world.kernel.proc(h.task.slot, P.Cuts), row)
         if (!isRenamed) return
-        parking.park = () => void (loads += Number(near.disk.serveLoads()))
         f.equal("rename", other.rename(AT_CWD, own, AT_CWD, moved), 0)
-        f.isTrue("the names of the folder never left memory", loads > 0)
         near.forget()
       })
       cold.gives("cut", () => truncate(h, own, SIZE), 0)
       const path = isRenamed ? moved : own
       f.equal(`the size of ${path}`, cold.look(path).size, SIZE)
       f.equal(`the row of ${path}`, fileRow(h, path), row)
+      near.forget()
+      f.equal("the row is free after the last step", cold.words[at + Inode.MODE], 0)
+      f.equal("the evicted file left no number", cold.words[at + Inode.FILE], 0)
       near.end()
       f.isWhole(h)
     }
@@ -1176,12 +1248,21 @@ const cases: Cases = {
           f.isWhole(cold.h)
         }
   },
+  "a write to a crowded memory volume leaves its position alone until both ends are here"(f) {
+    for (let pages = 1; pages < SHORT_STEP - 3; pages++)
+      overwrite(f, pages, FEW_LEFT, WriteAt.POSITION)
+    // Starting inside a page makes each write touch one more page than its length.
+    for (let left = FEW_LEFT; left <= 36; left += 2)
+      for (let pages = SHORT_STEP - 3; pages <= SHORT_STEP + 1; pages++)
+        for (const at of Object.values(WriteAt)) overwrite(f, pages, left, at)
+  },
   "a write to pages that are only on the disk is one change when there is room"(f) {
-    const PAGES = 18
     const writes = {
       "a few bytes on two pages": [PAGE_BYTES - FEW_BYTES, 2 * FEW_BYTES],
       "8 KiB from the middle of a page": [FEW_BYTES, 2 * PAGE_BYTES],
       "a long one from the middle of a page": [FEW_BYTES, 16 * PAGE_BYTES],
+      // The last page is missing for the first time. Nothing has displaced the first one.
+      "one page beyond a short step": [FEW_BYTES, WRITE_PAGES * PAGE_BYTES],
     } as const
     for (const [what, [from, bytes]] of Object.entries(writes)) {
       const cold = new Cold(f, { pages: 4096 })
@@ -1194,7 +1275,8 @@ const cases: Cases = {
         cold.serve()
       }
       // From the end to the start, so that no page lies behind the one before it.
-      for (let page = PAGES - 1; page >= 0; page--) {
+      const pages = Math.ceil((from + bytes) / PAGE_BYTES)
+      for (let page = pages - 1; page >= 0; page--) {
         program.list([BUFFER, PAGE_BYTES])
         f.equal("write", program.writeAt(fd, page * PAGE_BYTES), 0)
         cold.near.disk.commit()
@@ -1498,6 +1580,40 @@ const cases: Cases = {
       `Error: wait_into ${why}`,
     )
   },
+  "a fragmented program loads with a full disk and hardly any free pages"(f) {
+    const source = ending(37, 11 * PAGE_BYTES)
+    const pages = Math.ceil(source.length / PAGE_BYTES)
+    const { cold, path } = crowded(f, pages, FEW_LEFT, false, source)
+    const { h } = cold
+    const { task, world } = h
+    const files = new ProgramFiles(world.calls)
+    const by = new Unfinished(task.slot)
+    const open = () => files.open(task, path, by)
+    const budget = new MemoryBudget(
+      world.kernel,
+      () => 0,
+      () => {},
+    )
+    const load = (): number => {
+      const facts = untilDone(f, h, open)
+      if (typeof facts === "number") return facts
+      const contents = new StoredContents(files, task.slot, facts, by)
+      const file = new ProgramFile(contents, NO_ADAPTER, budget)
+      try {
+        const head = untilDone(f, h, () => file.read(HEAD_BYTES, task))
+        if (typeof head === "number") return head
+        const bytes = untilDone(f, h, () => file.readAll(task))
+        if (typeof bytes === "number") return bytes
+        f.equal("the whole module", Buffer.compare(bytes, source), 0)
+        return bytes.length
+      } finally {
+        file.close()
+      }
+    }
+    cold.gives("the program after its header", load, source.length)
+    f.isTrue("the pages came separately", cold.parks > 1)
+    f.isWhole(h)
+  },
   "a start waits for the names on the way to its program, and for all that is in it"(f) {
     const cold = new Cold(f)
     const { h, near } = cold
@@ -1599,8 +1715,10 @@ const cases: Cases = {
 }
 /** What TypeScript gets wrong. That core is a copy that goes when the last call is in Rust, so it stays as it is. */
 const ONLY_IN_RUST: ReadonlySet<string> = new Set([
-  // TypeScript holds an open handle, so the file cannot leave memory.
-  "a file that leaves its folder's names while it is cut by its name is cut to its end",
+  // Only the timed Rust core can pause between the steps of a truncate.
+  "a file stays in memory while it is cut by its name, even across a rename",
+  // TypeScript keeps asking for one end after the other under pressure.
+  "a write to a crowded memory volume leaves its position alone until both ends are here",
   // The one in TypeScript ends with a part after so many waits.
   "one write and one read of more than memory holds go on until all is done",
   "a long read asks the disk no more often than it has to",

@@ -2,13 +2,14 @@
 import { setFileState } from "../../../store/disk/disk-hold.ts"
 import type { StoreWords } from "../../../store/disk/unsaved.ts"
 import {
+  Durable,
   END,
   FileState,
+  formatFiles,
   Head,
   InodeField,
   layoutOf,
   ROOT_INO,
-  SharedStore,
   type StoreSizes,
 } from "../core.ts"
 import type { DiskSetup } from "../../../kernel/page/disk-worker.ts"
@@ -63,7 +64,7 @@ export class PlayedDisk {
 function emptyStore(): StoreWords {
   const at = layoutOf(SIZES)
   const memory = new SharedArrayBuffer(at.bytes)
-  SharedStore.format(memory, at, true)
+  formatFiles(memory, at, Durable.DISK)
   return { w: new Int32Array(memory), at }
 }
 
@@ -79,9 +80,6 @@ export class PlayedSystem implements TabSystem {
   }
   get w(): Int32Array {
     return this.files.w
-  }
-  async call<T>(_: string, args: readonly unknown[]): Promise<T> {
-    return args as T
   }
   stop(): Promise<void> {
     this.isStopped = true
@@ -208,7 +206,10 @@ export class PlayedBrowser implements TabBrowser<PlayedSystem> {
   }
 
   async open(options: TabOptions = {}): Promise<Tab<PlayedSystem>> {
-    const tab = await Tab.openIn(this, "v", options)
+    const tab = await Tab.openIn(this, "v", options, async (system, script) => ({
+      script,
+      started: this.systems.indexOf(system),
+    }))
     this.tabs.push(tab)
     return tab
   }

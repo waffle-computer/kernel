@@ -3,12 +3,12 @@
 //! file, also when somebody gives it another name meanwhile, and it stays in memory.
 use crate::asks;
 use crate::calls::{Caller, Given, begin};
-use crate::files::find_node;
+use crate::files::find_goal;
 use crate::names::use_less;
 use crate::needs::Need;
 use crate::notices::{By, tell, tell_found};
 use crate::pages::Halt;
-use crate::path::charge_links;
+use crate::path::{Ending, charge_links};
 use crate::proc;
 use crate::stat::Head64;
 use crate::writes::{is_size, resize, size_of_file};
@@ -72,11 +72,14 @@ pub extern "C" fn truncate_at(
 #[inline(always)]
 fn begin_cut(edit: Edit, me: Caller, given: Given, size: i64) -> Result<Option<InodeId>, Refusal> {
     let question = given.by(edit.quiet(), me)?;
-    let inode = match find_node(edit.quiet(), question)? {
-        Node::Stored(inode) => inode,
-        // It leads to a pipe, or to something else without a size.
-        Node::Computed(link) if proc::is_link(link) => return Err(Errno::EINVAL.into()),
-        Node::Computed(file) => {
+    let inode = match find_goal(edit.quiet(), question)?.ending() {
+        Ending::File(Node::Stored(inode)) => inode,
+        // It has no size that somebody could change.
+        Ending::Nameless(_) => return Err(Errno::EINVAL.into()),
+        Ending::File(Node::Computed(link)) if proc::is_link(link) => {
+            return Err(Errno::EINVAL.into());
+        }
+        Ending::File(Node::Computed(file)) => {
             proc::may_open(edit.quiet(), question.who.uid, file, open_flag::WRITE)?;
             size_of_file(size)?;
             return Ok(None);

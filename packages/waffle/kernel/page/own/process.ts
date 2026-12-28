@@ -12,12 +12,14 @@ import {
   Errno,
   F,
   FD_PREOPEN,
+  I,
   type Kernel,
   type Lifecycle,
   MAX_SIGNAL,
   NONE,
   P,
   type PageInRust,
+  PIPE_BASE,
   type PipePair,
   type ProcessInRust,
   PROC_BASE,
@@ -327,6 +329,31 @@ export class PageProcess {
    */
   async unread(fd: number, isEnough: () => boolean): Promise<void> {
     await this.until(() => (isEnough() ? 0 : this.readersGone(fd, false)))
+  }
+  /** Arm the source before the program gets its end, so even its first poll can open it. */
+  async deferInput(fd: number): Promise<void> {
+    const { kernel, slot } = this
+    await this.call(() =>
+      kernel.update(() => {
+        const pipe = this.pipeOf(fd)
+        if (pipe === NONE) throw new KernelError(Errno.BADF, "no input pipe")
+        kernel.set(PIPE_BASE + pipe * I.WORDS + I.Source, slot + 1)
+      }),
+    )
+  }
+  /** The first request for input, or false when the pipe closes unused. */
+  async whenReading(fd: number, closed: () => boolean): Promise<boolean> {
+    const answer = await this.until(() => this.kernel.update(() => this.inputWanted(fd, closed)))
+    return answer === true
+  }
+
+  private inputWanted(fd: number, closed: () => boolean): boolean | number {
+    if (closed()) return false
+    const pipe = this.pipeOf(fd)
+    if (pipe === NONE) return false
+    const row = PIPE_BASE + pipe * I.WORDS
+    if (this.words[row + I.Readers] === 0) return false
+    return this.words[row + I.Source] === 0 ? true : WOULD_BLOCK
   }
   /** The same as a question. */
   async isUnread(fd: number): Promise<boolean> {

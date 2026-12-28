@@ -118,6 +118,7 @@ export class Volume extends DiskSide {
     this.rows = new FileRows(tables)
     this.calls = tables.callsWith(this)
     this.disk.onAnswered = () => {
+      this.wakeWaiters()
       this.answerSyncs()
       this.calls.answered(() => this.onPage())
     }

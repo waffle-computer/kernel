@@ -5,6 +5,8 @@ import type { LastCalls } from "../kernel/page/own/last-calls.ts"
 import { PageFiles } from "../kernel/page/page-files.ts"
 import { addedTo } from "../kernel/core-install.ts"
 import {
+  Durable,
+  formatFiles,
   DISK_OWNER,
   DiskState,
   Head,
@@ -16,7 +18,6 @@ import {
   PAGE,
   PAGE_OWNER,
   ROOT_INO,
-  SharedStore,
   StoreErrno,
   USER,
 } from "../kernel/core.ts"
@@ -124,7 +125,7 @@ export function memoryMachine(isOnDisk: boolean, maxBytes: number, lastCalls: La
 }
 /** A small budget has fewer pages than the smallest store. The first ones are nobody's then. */
 function formatFor(memory: SharedArrayBuffer, at: KernelLayout, most: number): void {
-  SharedStore.format(memory, at, false)
+  formatFiles(memory, at, Durable.NO)
   if (at.pages > FEWEST_PAGES || most >= FEWEST_PAGES) return
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   w[Head.PAGE_HIGH] = at.pages - most

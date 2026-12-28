@@ -2,15 +2,7 @@
  * A thread holds a signal back for a while, again and again, with the fast call for that, and another Worker sends its process
  * that signal once. In the end the thread lets it in and goes to sleep, if the signal has a handler.
  */
-import {
-  type Kernel,
-  MaskChange,
-  MAX_WORKERS,
-  P,
-  PAGE_OWNER,
-  Signal,
-} from "../../../kernel/core.ts"
-import { useRust } from "../../rust/core.ts"
+import { type Kernel, MaskChange, MAX_WORKERS, P, Signal } from "../../../kernel/core.ts"
 import type { Context, Subject } from "../../threads.ts"
 import { Called, CallWatch } from "../calls.ts"
 import { nameOf } from "../names.ts"
@@ -18,11 +10,13 @@ import { setWorkerOf, sceneOf } from "../scene.ts"
 import {
   AT,
   formatTables,
+  type HasWords,
   PAGES_WORKER,
   processWord,
   rowOf,
   TABLES_BYTES,
   tablesFor,
+  wordsOf,
 } from "../tables.ts"
 import { Seen } from "../../lock/watch.ts"
 import { maskOf, type SignalCalls, signalCallsFor } from "./calls.ts"
@@ -36,7 +30,7 @@ const FIRST_THREADS_WORKER = MAX_WORKERS - 2
 const MODULE = 0
 
 /** The row of the thread that holds the signal back. */
-function holderOf(kernel: Kernel): number {
+function holderOf(kernel: HasWords): number {
   for (let slot = 0; slot < AT.processes; slot++)
     if (
       slot !== FIRST &&
@@ -51,15 +45,11 @@ interface Program {
   readonly kernel: Kernel
   readonly calls: SignalCalls
 }
-function programOf(
-  { me, memories: [memory], wasm }: Context<MaskPlan>,
-  slotIn: (kernel: Kernel) => number,
-): Program {
-  const tables = tablesFor(memory!, me)
+function programOf(context: Context<MaskPlan>, slotIn: (kernel: HasWords) => number): Program {
+  const tables = tablesFor(context)
   const { kernel } = tables
   const slot = slotIn(kernel)
-  if (wasm) useRust(kernel, wasm)
-  const calls = signalCallsFor(tables, slot, processWord(kernel, slot, P.Home), wasm !== undefined)
+  const calls = signalCallsFor(tables, slot, processWord(kernel, slot, P.Home))
   return { kernel, calls }
 }
 function hold(context: Context<MaskPlan>): void {
@@ -123,7 +113,7 @@ export const subject: Subject<MaskPlan> = {
     second.begin()
     second.beginThread(slot, MODULE)
     scene.holdsBack(slot, maskOf(SIGNAL))
-    scene.holdsBack(holderOf(tablesFor(memory!, PAGE_OWNER).kernel), 0)
+    scene.holdsBack(holderOf(wordsOf(memory!)), 0)
   },
   act: (context) => (context.me === (Role.HOLDER as number) ? hold(context) : send(context)),
   watch: (watching) => new MaskWatch(watching),
@@ -132,7 +122,7 @@ export const subject: Subject<MaskPlan> = {
       ...plan,
       memory: memory!,
       signal: SIGNAL,
-      row: holderOf(tablesFor(memory!, PAGE_OWNER).kernel),
+      row: holderOf(wordsOf(memory!)),
     }),
   nameOf: (_memory, address) => nameOf(address),
   noteOf: (kind) => N[kind] ?? Saw[kind] ?? Called[kind] ?? Seen[kind]!,

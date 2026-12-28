@@ -8,7 +8,7 @@ import { Open } from "../../../kernel/abi/wire.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import { PAGE } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
-import { Errno, Head, MEMORY_PAGES, NO_PROGRAM, SharedStore } from "../core.ts"
+import { Durable, Errno, formatFiles, Head, MEMORY_PAGES, NO_PROGRAM } from "../core.ts"
 import { NearDisk } from "../late/near-disk.ts"
 import { stopClock, worldOn } from "../world.ts"
 import { coreFile } from "./files.ts"
@@ -62,7 +62,7 @@ class Scene {
     const disks: NearDisk[] = []
     const world = worldOn(
       (tables, at) => {
-        if (behind === Behind.NOTHING) SharedStore.format(tables, at, false)
+        if (behind === Behind.NOTHING) formatFiles(tables, at, Durable.NO)
         else
           disks.push(
             new NearDisk(tables, at, false, new MemoryFile(), memory, behind === Behind.MEMORY),
