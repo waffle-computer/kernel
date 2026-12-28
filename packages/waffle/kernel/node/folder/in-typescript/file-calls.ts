@@ -68,13 +68,15 @@ function addKind(calls: CombinedCalls, core: CoreInTypeScript, held: HeldFiles):
     },
   }
 }
-/** A program that closes a file hears when the computer has lost something of it. `dup2`, `exec` and the end of a program say nothing. */
-function addClose(calls: CombinedCalls, core: CoreInTypeScript, open: OpenFiles): void {
-  const { kernel } = calls
-  const close = calls.close.bind(calls)
-  calls.close = (p, fd) => {
-    const isInFolder = core.heldAt(kernel.file(p.home, fd)) !== undefined
-    return isInFolder ? open.closing(() => close(p, fd)) : close(p, fd)
+/**
+ * A program that closes a file hears when the computer has lost something of it. `dup2`, `exec` and the end of a program say nothing.
+ * Stored files are closed without coming here.
+ */
+function addClose({ kernel }: CombinedCalls, core: CoreInTypeScript, open: OpenFiles): void {
+  const close = kernel.close.bind(kernel)
+  kernel.close = (slot, fd) => {
+    const isInFolder = core.heldAt(kernel.file(slot, fd)) !== undefined
+    return isInFolder ? open.closing(() => close(slot, fd)) : close(slot, fd)
   }
 }
 /** A file of the folder, and who makes a call on it. */
