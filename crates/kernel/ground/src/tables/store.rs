@@ -384,6 +384,8 @@ row! {
         disk_state: Word<DiskState> = DISK_IDLE;
         disk_wake: Word<i32> = DISK_WAKE;
         is_disk_gone: Word<bool> = DISK_GONE;
+        /// No further save can succeed, even if the disk Worker can still serve reads.
+        has_failed: Word<bool> = FAILED;
         /// How often somebody has asked for everything to be saved, and up to which of these the disk Worker has done that.
         sync_want: Word<i32> = SYNC_WANT;
         sync_done: Word<i32> = SYNC_DONE;

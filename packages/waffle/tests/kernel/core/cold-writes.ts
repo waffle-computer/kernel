@@ -60,7 +60,12 @@ function coldWrite(
   const helper = secondThread(h)
   let reused = 0
   let waited = 0
+  let replacedDuringLoad = false
+  let duringLoads = 0
   const replace = (other: Hand): void => {
+    // The first request is published under the same lock that keeps the original file.
+    replacedDuringLoad = first.isAsked || last.isAsked
+    if (replacedDuringLoad) duringLoads++
     if (other.world.by.dup(helper, theirs, own, true, false) !== own) throw new Error("dup2")
   }
   const reuse = (other: Hand): void => {
@@ -83,6 +88,7 @@ function coldWrite(
     program.list([BUFFER, length])
     const waits = displaceEnds(program, first, last)
     const before = h.head(Head.CHANGES)
+    replacedDuringLoad = false
     const errno = calls[how](program, own)
     const changes = h.head(Head.CHANGES) - before
     const where = `${name}, step ${step}`
@@ -98,7 +104,9 @@ function coldWrite(
     read(replacement)
     const replaced = words[FROM / WORD] === word
     checkWords(replacement, replaced)
-    // A replacement can win before the first file is held, even after a request for its pages.
+    if (replacedDuringLoad && replaced)
+      bad.push(`${where}: the write changed files while waiting for a page`)
+    // A replacement before the request can win.
     if (replaced) {
       first.comeBack()
       last.comeBack()
@@ -115,6 +123,7 @@ function coldWrite(
     if (position(theirs) !== expected) bad.push(`${where}: wrong position`)
   }
   const result = eachStep(name, h, OWNER, replace, check, reuse)
+  if (!duringLoads) bad.push(`${name}: no replacement during a page load`)
   if (!reused || !waited)
     bad.push(`${name}: ${reused} reuses, ${waited} writes waited for both ends`)
   return result
