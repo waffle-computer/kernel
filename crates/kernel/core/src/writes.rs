@@ -53,7 +53,10 @@ pub extern "C" fn write(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) 
     if is_terminal && spot.is_position() {
         return terminals::write(caller, fd, bytes, step);
     }
-    let look = Look { kind, is_alone };
+    let look = Look {
+        kind,
+        own: is_alone.then_some(file),
+    };
     write_elsewhere(&mut outside, me, look, fd, spot, bytes, step).into()
 }
 /// Where a write goes. It stays one number until somebody needs to know: with an `Option` from the start, the compiler makes two
@@ -83,7 +86,7 @@ impl Spot {
 struct Look {
     kind: Option<FileKind>,
     /// No other thread was there before the look, so this file stays there for the whole call.
-    is_alone: bool,
+    own: Option<FileId>,
 }
 /// What is no file of the store.
 #[inline(always)]
@@ -96,10 +99,10 @@ fn write_elsewhere(
     bytes: u32,
     step: Step,
 ) -> Result<u32, Stop> {
-    let Look { kind, is_alone } = look;
+    let Look { kind, own } = look;
     // All that the call has left goes at once. After a step of its own, the rest could go to what another thread puts here.
     if kind == Some(FileKind::Device) {
-        return Ok(write_device(outside, me, is_alone, fd, bytes, step)?);
+        return Ok(write_device(outside, me, own, fd, bytes, step)?);
     }
     if kind == Some(FileKind::Regular) {
         return Err(Refusal::NotHere.into());
@@ -132,19 +135,18 @@ pub extern "C" fn write_nothing(
 ) -> Reply {
     let (me, mut outside) = begin(caller);
     let step = Step(how);
-    let is_alone = me.is_alone();
-    let kind = match open_to_write(&mut outside, me, is_alone, fd, Spot(place), step) {
-        Ok(kind) => kind,
+    let Look { kind, own } = match open_to_write(&mut outside, me, fd, Spot(place), step) {
+        Ok(look) => look,
         Err(refusal) => return Err::<u32, Refusal>(refusal).into(),
     };
-    if is_list {
+    if is_list || kind == Some(FileKind::Regular) {
         return Ok::<u32, Refusal>(0).into();
     }
     match Behind::of(kind) {
         // The name of a process is empty then.
         Behind::Store if kind == Some(FileKind::Computed) => proc::write(caller, fd, 0, step),
         Behind::Store if kind == Some(FileKind::Device) => {
-            write_device(&mut outside, me, is_alone, fd, 0, step).into()
+            write_device(&mut outside, me, own, fd, 0, step).into()
         }
         // It may have no other side any more, or this program may not print now.
         Behind::Tty => terminals::write(caller, fd, 0, step),
@@ -172,15 +174,20 @@ pub extern "C" fn write_nothing(
 fn open_to_write(
     outside: &mut Outside,
     me: Caller,
-    is_alone: bool,
     fd: i32,
     spot: Spot,
     step: Step,
-) -> Result<Option<FileKind>, Refusal> {
-    if is_alone {
-        return kind_to_write(me, fd, spot, step);
-    }
-    kind_to_write_locked(outside, me.number(), fd, spot, step).unpack()
+) -> Result<Look, Refusal> {
+    let own = if me.is_alone() {
+        Some(opened(me, fd, step)?)
+    } else {
+        None
+    };
+    let kind = match own {
+        Some(file) => kind_to_write(file, spot)?,
+        None => kind_to_write_locked(outside, me.number(), fd, spot, step).unpack()?,
+    };
+    Ok(Look { kind, own })
 }
 #[inline(never)]
 fn kind_to_write_locked(
@@ -192,12 +199,12 @@ fn kind_to_write_locked(
 ) -> Packed<Result<Option<FileKind>, Refusal>> {
     let me = Caller::of(caller);
     Packed::new(lock::with(outside, me.worker, |_| {
-        kind_to_write(me, fd, spot, step)
+        kind_to_write(opened(me, fd, step)?, spot)
     }))
 }
 #[inline(always)]
-fn kind_to_write(me: Caller, fd: i32, spot: Spot, step: Step) -> Result<Option<FileKind>, Refusal> {
-    let row = opened(me, fd, step)?.row();
+fn kind_to_write(file: FileId, spot: Spot) -> Result<Option<FileKind>, Refusal> {
+    let row = file.row();
     if !row.flags().get().may_write() {
         return Err(Errno::EBADF.into());
     }
@@ -218,26 +225,29 @@ fn expect_still(
     spot: Spot,
     step: Step,
 ) -> Packed<Result<(), Refusal>> {
-    let now = open_to_write(outside, Caller::of(caller), look.is_alone, fd, spot, step);
+    let now = match look.own {
+        Some(file) => kind_to_write(file, spot),
+        None => kind_to_write_locked(outside, caller, fd, spot, step).unpack(),
+    };
     Packed::new(match now {
         Ok(kind) if kind == look.kind => Ok(()),
         Ok(_) => Err(ANOTHER_BY_NOW),
         Err(refusal) => Err(refusal),
     })
 }
-/// Bytes for a device are gone. So this looks again, as [`open_to_write`] does: those for a file that another thread has put there would
+/// Bytes for a device are gone. With other threads we look again under the lock: those for a file that another thread put there would
 /// be lost.
 #[inline(always)]
 fn write_device(
     outside: &mut Outside,
     me: Caller,
-    is_alone: bool,
+    own: Option<FileId>,
     fd: i32,
     bytes: u32,
     step: Step,
 ) -> Result<u32, Refusal> {
-    if is_alone {
-        return drop_bytes(me, fd, bytes, step);
+    if let Some(file) = own {
+        return drop_bytes(file.row(), bytes);
     }
     drop_bytes_locked(outside, me.number(), fd, bytes, step).unpack()
 }
@@ -251,15 +261,15 @@ fn drop_bytes_locked(
 ) -> Packed<Result<u32, Refusal>> {
     let me = Caller::of(caller);
     Packed::new(lock::with(outside, me.worker, |_| {
-        drop_bytes(me, fd, bytes, step)
+        let row = opened(me, fd, step)?.row();
+        if !row.kind().is(FileKind::Device) {
+            return Err(ANOTHER_BY_NOW);
+        }
+        drop_bytes(row, bytes)
     }))
 }
 #[inline(always)]
-fn drop_bytes(me: Caller, fd: i32, bytes: u32, step: Step) -> Result<u32, Refusal> {
-    let row = opened(me, fd, step)?.row();
-    if !row.kind().is(FileKind::Device) {
-        return Err(ANOTHER_BY_NOW);
-    }
+fn drop_bytes(row: &File, bytes: u32) -> Result<u32, Refusal> {
     if !row.flags().get().may_write() {
         return Err(Errno::EBADF.into());
     }
