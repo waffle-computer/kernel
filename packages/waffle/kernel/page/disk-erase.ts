@@ -69,7 +69,7 @@ export async function eraseVolume(
   open: ReturnType<typeof openThere>,
   moved = (): void => {},
 ): Promise<void> {
-  const patience = { onBusy: Busy.Error, reloadGraceMs: 0, handoffTimeoutMs }
+  const patience = { onBusy: Busy.Error, reloadGraceMs: 0, handoffTimeoutMs, onRetry: moved }
   const { file, giveBack } = await open(name, patience, moved).catch(sayBusy)
   if (file) {
     await insistOnDamage(file, programs, moved)
