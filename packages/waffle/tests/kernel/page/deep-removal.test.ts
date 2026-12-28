@@ -41,9 +41,10 @@ const WAYS: Readonly<Record<string, (all: FileRuntime) => Promise<boolean>>> = {
   },
 }
 /** Each directory has the next one in it, and a file that is newer, so that something is left to do in it on the way back. */
-async function deepTree(): Promise<FileRuntime> {
+async function deepTree({ inMemory = false } = {}): Promise<FileRuntime> {
   const all = await start()
-  const { system } = all.beside
+  const { root, system } = all.beside
+  if (inMemory) root.mount("/tmp")
   for (let level = 0; level <= LEVELS; level++) expect(system.mkdir(at(level))).toBe(0)
   for (let level = 0; level <= LEVELS; level++)
     expect(system.write(`${at(level)}/file`, bytesOf("gone"))).toBe(4)
@@ -100,7 +101,8 @@ for (const [way, remove] of Object.entries(WAYS)) {
     LIMIT_MS,
   )
   test(`${way} takes nothing out of a new directory that has the row of the one above`, async () => {
-    const all = await deepTree()
+    // On disk a row is only free when the disk has saved that its file is gone.
+    const all = await deepTree({ inMemory: true })
     const { system } = all.beside
     let other = ""
     whenBelow(all, () => {
