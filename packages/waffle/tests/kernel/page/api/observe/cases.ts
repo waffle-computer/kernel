@@ -2,26 +2,16 @@
 import { kernelLayout } from "../../../../../kernel/core.ts"
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import { reservedFor } from "../../../../../kernel/worker/settled.ts"
-import { PROGRAM_MAX_MEMORY_PAGES } from "../../../../../memory/shared-memory-limits.ts"
-import {
-  bytes,
-  declareSharedMemoryPlatform,
-  pages,
-  type SharedMemoryDeclaration,
-} from "../../../../../memory/platform.ts"
+import { pages } from "../../../../../memory/platform.ts"
 import {
   GroupPlan,
   type ProcessPlan,
   SharedMemoryAdmissionError,
 } from "../../../../../memory/reservations.ts"
 import { prepared } from "../catalog/cases.ts"
-import { ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
+import { ENV, type PageCase, Place, textOf } from "../case.ts"
+import { atMost, emptySystem, PAGE_BYTES, reaches, reserved, THREADS_BYTES } from "./limits.ts"
 
-const LOOKS = 500
-const LOOK_MS = 10
-const PAGE_BYTES = 65536
-/** Of every program with threads. In WebKit there is a page more for each Worker. */
-export const THREADS_BYTES = reservedFor(PROGRAM_MAX_MEMORY_PAGES) * PAGE_BYTES
 /** Of `large-threads`, which may have 1 GiB, and what it needs at least. */
 const LARGE_BYTES = reservedFor(16384) * PAGE_BYTES
 const LARGE_FIRST_BYTES = reservedFor(8192) * PAGE_BYTES
@@ -44,12 +34,6 @@ function countsTables({ runtime }: Place): boolean {
   const size = base * Int32Array.BYTES_PER_ELEMENT + more
   return runtime.sharedMemory.snapshot().holders.some(({ declaredBytes }) => declaredBytes >= size)
 }
-const reserved = ({ runtime }: Place): number => runtime.sharedMemory.snapshot().reservedBytes
-/** The page hears of a new memory by a message, which can come after the end of the program. */
-async function reaches(place: Place, wanted: number): Promise<boolean> {
-  for (let look = 0; look < LOOKS && reserved(place) !== wanted; look++) await sleep(LOOK_MS)
-  return reserved(place) === wanted
-}
 /** The status of the program, or the error with which it does not start. */
 async function runThreads(
   { runtime }: Place,
@@ -58,20 +42,6 @@ async function runThreads(
   await installPrograms(runtime, [await prepared(name)])
   const { exit } = await runtime.run(`/usr/bin/${name}`)
   return exit?.kind === "start-failed" ? exit.error : exit?.status
-}
-const atMost = (budget: number): SharedMemoryDeclaration =>
-  declareSharedMemoryPlatform({
-    kind: "bounded",
-    budgetBytes: bytes(budget),
-    counts: { fixedBuffer: true, sharedMemory: true, privateMemory: false },
-  })
-/** What a system without programs has. Its runtime is over then, and nothing counts any more. */
-async function emptySystem(place: Place): Promise<number> {
-  await place.runtime.filesystem.ready()
-  const size = reserved(place)
-  await place.runtime.dispose()
-  if (!(await reaches(place, 0))) throw new Error(`${reserved(place)} bytes are left`)
-  return size
 }
 /** Whether `large-threads` runs on a page with so much room beside its `empty` system, and then nothing is left. */
 async function fillsRoom(empty: number, room: number): Promise<readonly unknown[]> {

@@ -30,6 +30,7 @@ import { mountCases } from "./mounts/cases.ts"
 import { networkCases } from "./network/cases.ts"
 import { outsideCases } from "../../../page/network/cases.ts"
 import { observeCases } from "./observe/cases.ts"
+import { refusedCases } from "./observe/refused-cases.ts"
 import { pageFilesCases } from "./page-files/cases.ts"
 import { signalCases } from "./page-files/signal-cases.ts"
 import { rootedCases } from "./rooted/cases.ts"
@@ -59,7 +60,7 @@ const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   mounts: mountCases,
   network: networkCases,
   outside: outsideCases,
-  observe: observeCases,
+  observe: observeCases.concat(refusedCases),
   "page files": pageFilesCases.concat(signalCases),
   programs: programCases,
   rooted: rootedCases,
