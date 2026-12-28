@@ -178,7 +178,6 @@ export class Files extends SharedStore implements Handles {
   }
   /** Another process has this slot now. */
   greet(slot: number): void {
-    if (this.notified === slot) this.notified = Waiter.NOBODY
     this.askings.forget(slot)
     this.dropAnswer(slot)
     this.questions.forget(slot)
@@ -284,6 +283,7 @@ export class Files extends SharedStore implements Handles {
   }
   /** What the disk has answered was for a call that is over. */
   private dropAnswer(waiter: number): void {
+    if (this.notified === waiter) this.notified = Waiter.NOBODY
     Atomics.compareExchange(this.w, this.loadRow(waiter) + LoadField.STATE, LoadState.DONE, LoadState.NONE)
   }
   private askName(slot: number): number {
