@@ -2,4 +2,4 @@
 "@waffle-os/runtime": patch
 ---
 
-A new thread no longer gets the disk error that was meant for a thread that ended while it waited. `fsync` and `sync` also wait when the number of saves starts again at 0.
+The Rust kernel discards disk errors meant for a previous thread. It also waits for `fsync` and `sync` when the ticket counter wraps. Page syncs now wait across the signed 32-bit boundary with either core.
