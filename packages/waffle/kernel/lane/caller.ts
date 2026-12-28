@@ -405,9 +405,8 @@ export class Caller implements LaneCalls, Cut {
         random(guest, ptr >>> 0, length >>> 0),
       "wasi_snapshot_preview1.fd_read": (index) => this.reader(index, false),
       "wasi_snapshot_preview1.fd_pread": (index) => this.reader(index, true),
-      [WRITE]:
-        (index) => (fd: number, iovs: number, count: number, out: number) =>
-          this.move(false, index, fd, iovs >>> 0, count, out >>> 0),
+      [WRITE]: (index) => (fd: number, iovs: number, count: number, out: number) =>
+        this.move(false, index, fd, iovs >>> 0, count, out >>> 0),
       "wasi_snapshot_preview1.fd_pwrite":
         (index) => (fd: number, iovs: number, count: number, offset: bigint, out: number) =>
           this.move(false, index, fd, iovs >>> 0, count, out >>> 0, (moved, done) =>

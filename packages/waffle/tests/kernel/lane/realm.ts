@@ -149,7 +149,8 @@ async function failedStarts(page: KernelPage): Promise<string | undefined> {
   }\n`
   await boot(page, await addressOf(page, full + SAYS))
   const refused = await page.sh(`${PROGRAM} -e 0`)
-  if (refused.status !== 126 || !refused.err.includes("Out of memory")) return JSON.stringify(refused)
+  if (refused.status !== 126 || !refused.err.includes("Out of memory"))
+    return JSON.stringify(refused)
   await boot(page, await addressOf(page, SAYS))
   const overflow = await page.sh(`${PROGRAM} -e 'function again() { again() } again()'`)
   if (overflow.status !== 139) return JSON.stringify(overflow)
