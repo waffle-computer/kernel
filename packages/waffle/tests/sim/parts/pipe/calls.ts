@@ -33,13 +33,8 @@ export function pageReadFor(kernel: Kernel, slot: number, wasm: WasmContext | un
     })
 }
 /** `isTrying` when the end of the pipe is one that nobody waits for. The core in Rust finds that out by itself. */
-export function pipeCallsFor(
-  kernel: Kernel,
-  slot: number,
-  isInRust: boolean,
-  isTrying: boolean,
-): PipeCalls {
-  if (isInRust) {
+export function pipeCallsFor(kernel: Kernel, slot: number, isTrying: boolean): PipeCalls {
+  if (kernel.core) {
     const program = new ProgramInRust(kernel, slot)
     return {
       read: (into) => program.read(READ_FD, into),

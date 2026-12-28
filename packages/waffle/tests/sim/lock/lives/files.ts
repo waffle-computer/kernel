@@ -3,6 +3,7 @@ import {
   Condemned,
   type Files,
   HandleField as H,
+  Head,
   MAX_FILES,
   newStat,
   nextTurn,
@@ -14,6 +15,7 @@ import {
 import { fileSceneOf } from "../../parts/file-scene.ts"
 import { PAGES_WORKER } from "../../parts/tables.ts"
 import type { Context, WasmAlone } from "../../threads.ts"
+import { AT, storeWords } from "../tables.ts"
 import type { Closes } from "../tidy.ts"
 import { type Life, type LivesPlan, N } from "./plan.ts"
 import type { Kept } from "./rules.ts"
@@ -65,7 +67,7 @@ export class FilesInTypeScript implements WorkerFiles {
   private emptyInSteps(handle: number): void {
     const { files } = this
     // Not the number that `fstat` tells, which is that of the file and not of its row.
-    const row = handleWord(files, handle, H.INODE)
+    const row = handleWord(files.w, handle, H.INODE)
     files.begin()
     if (files.keep(row) === 0) return void files.abort(0)
     files.emptyRest(row)
@@ -93,17 +95,26 @@ export class FilesInTypeScript implements WorkerFiles {
     this.files.waiter = Waiter.NOBODY
   }
 }
-const handleWord = (files: Files, handle: number, field: number): number =>
-  files.w[files.at.handle + handle * H.WORDS + field]!
+const handleWord = (w: Int32Array, handle: number, field: number): number =>
+  w[AT.handle + handle * H.WORDS + field]!
+/** Handles that a call has made only for itself. */
+export function keptIn(memory: SharedArrayBuffer): readonly Kept[] {
+  const w = storeWords(memory)
+  return openIn(memory).filter(
+    ({ handle }) => (handleWord(w, handle, H.FLAGS) & OpenFlag.QUIET) !== 0,
+  )
+}
 /**
- * Handles that a call has made only for itself. For a handle that is no program's, the store has the row of a file that doesn't exist:
- * that of the Worker, counted from the last file on.
+ * All of them. With the core in Rust a Worker closes whatever it opens, so none is left. For a handle that is no program's, the store
+ * has the row of a file that doesn't exist: that of the Worker, counted from the last file on. It is written down as one more.
  */
-export const keptIn = (files: Files): readonly Kept[] =>
-  openIn(files).filter(({ handle }) => (handleWord(files, handle, H.FLAGS) & OpenFlag.QUIET) !== 0)
-/** All of them. With the core in Rust a Worker closes whatever it opens, so none is left. */
-export const openIn = (files: Files): readonly Kept[] =>
-  files.handles().map(({ handle, row }) => ({ handle, worker: row - MAX_FILES }))
+export function openIn(memory: SharedArrayBuffer): readonly Kept[] {
+  const w = storeWords(memory)
+  // No handle has the number 0.
+  return Array.from({ length: w[Head.HANDLE_HIGH]! }, (_, handle) => handle)
+    .filter((handle) => handle > 0 && handleWord(w, handle, H.INODE) !== 0)
+    .map((handle) => ({ handle, worker: handleWord(w, handle, H.OWNER) - 1 - MAX_FILES }))
+}
 /** So many times, or until this Worker hears that it has to stop. */
 export async function bringPrograms(
   files: WorkerFiles,

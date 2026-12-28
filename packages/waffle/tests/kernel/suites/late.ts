@@ -79,7 +79,7 @@ const suite: Suite = {
   usesNewLibrary: true,
   parts: Object.keys(WAYS),
   limitMs: 5 * MINUTE_MS,
-  when: When.Night,
+  when: When.Change,
   site: () => Site.Late,
   guests: () => kernelGuests(...USUAL, "late"),
   run: late,
