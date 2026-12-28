@@ -135,7 +135,8 @@ test("a start says whether changes are missing for sure", () => {
   const since = Date.UTC(2026, 0, 2)
   expect(new SavesLost(since).message).toContain("has lost changes")
   expect(new SavesLost(since, true).message).toContain("may have lost changes")
-  expect(new SavesLost(0, true).message).toContain("may have lost everything")
+  expect(new SavesLost(0).message).toBe("the disk has lost saved changes")
+  expect(new SavesLost(0, true).message).toContain("may have lost saved changes")
 })
 
 test("the stages of the Worker and what the disk has lost are told, and the start goes on", async () => {

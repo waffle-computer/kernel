@@ -448,10 +448,16 @@ test("the first save of a tab writes nothing new before its record is safe, and 
   for (const arrived of [() => true, isCut]) {
     const file = new Recorder(before.after(arrived))
     const { store, disk } = volume(file)
+    const kept = disk.log.group
     save(store, "/new", 9)
-    // Of a tab before it at most its last commit is written once more, with the first flush.
+    // The first flush can repeat the last commit. After a cut, both records must confirm
+    // the retained commit before anything can clear the entry that proved its save.
     const wrote = file.steps.map((writes) => writes.some((write) => !isRoot(write)))
-    expect(wrote.indexOf(true, 1)).toBe(1 + APART)
+    const next = wrote.indexOf(true, 1)
+    if (arrived === isCut) {
+      const certain = file.after((step) => step < next - APART)
+      expect(readRoots(certain).map((root) => root[R.LOG_SAVED])).toEqual([kept, kept])
+    } else expect(next).toBe(1 + APART)
     const first = file.steps.length
     save(store, "/new", 10)
     expect(file.steps.length).toBe(first + 1)
