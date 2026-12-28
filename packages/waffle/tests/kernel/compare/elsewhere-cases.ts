@@ -54,6 +54,10 @@ function watching(p: Program): void {
   if (epoll !== EPOLL) throw new Error(`epoll_create1: ${epoll}`)
 }
 const mounted = (p: Program): unknown => mountOutside(p.world.files)
+const rename = (p: Program, from: string, to: string): Answer =>
+  p.call("path_rename", CWD, from, CWD, to)
+const link = (p: Program, from: string, to: string): Answer =>
+  p.call("path_link", CWD, 0, from, CWD, to)
 const readlink = (p: Program, path: string): Answer => p.call("path_readlink", CWD, path, ROOM)
 /** Asks once about descriptor 0. */
 function poll(p: Program, awaited: number): Answer {
@@ -132,6 +136,30 @@ const CALLS: Cases = {
   "make a file that is elsewhere longer": {
     prepare: mounted,
     call: (p) => p.call("path_truncate", CWD, `${FOLDER}/a`, 10),
+  },
+  "rename a file that is elsewhere": {
+    prepare: mounted,
+    call: (p) => rename(p, `${FOLDER}/a`, "/open/new"),
+  },
+  "rename a file to a name that is elsewhere": {
+    prepare: mounted,
+    call: (p) => rename(p, "/open/a", `${FOLDER}/new`),
+  },
+  "rename a file from one name that is elsewhere to another one": {
+    prepare: mounted,
+    call: (p) => rename(p, `${FOLDER}/a`, `${FOLDER}/b/new`),
+  },
+  "rename a file that is elsewhere to a name in a directory that isn't there": {
+    prepare: mounted,
+    call: (p) => rename(p, `${FOLDER}/a`, "/open/nowhere/new"),
+  },
+  "give a file that is elsewhere a second name": {
+    prepare: mounted,
+    call: (p) => link(p, `${FOLDER}/a`, "/open/new"),
+  },
+  "give a file a second name that is elsewhere": {
+    prepare: mounted,
+    call: (p) => link(p, "/open/a", `${FOLDER}/new`),
   },
   "ask a file that is elsewhere how much there is to read": {
     prepare: amongThem,

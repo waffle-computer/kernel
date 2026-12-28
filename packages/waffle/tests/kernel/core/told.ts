@@ -5,6 +5,7 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
+import { EBADF, EDQUOT, EIO } from "../../../kernel/abi/wire.ts"
 import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
 import type { HostCalls } from "../../../kernel/core/host-calls.ts"
 import {
@@ -32,6 +33,12 @@ const [FIRST, SECOND, PLACE] = [11, 22, 33] as const
 const ALL: readonly number[] = [FIRST, SECOND, PLACE]
 /** No Worker has this number, and neither does the page. */
 const NOBODY = PAGE_OWNER + 1
+/** What the host can say when it closes a file, and what the program hears. No errno has the last of these numbers. */
+const SAID = [
+  [0, 0],
+  [-EDQUOT, -EDQUOT],
+  [-1000, -EIO],
+] as const
 withKind()
 
 /** The first two descriptors of the caller are in the folder, and so is its directory. */
@@ -247,6 +254,22 @@ export const TOLD_CASES: Readonly<Record<string, Case>> = {
       const { open, untold } = rowsOf(kernel)
       f.equal(`files that are left after ${name}`, open, ALL.length - hears.length)
       f.equal(`files that nobody has after ${name}`, untold, 0)
+      f.isWhole(h)
+    }
+  },
+  "a program hears what the host says about the file that it closes, and whoever puts another one there doesn't"(
+    f,
+  ) {
+    for (const [said, heard] of SAID) {
+      const h = new Hand(false)
+      const { kernel } = h.world
+      const { slot } = h.task
+      hasAnother(h)
+      const core = kernel.core!
+      kernel.onClosedInFolder = () => said
+      f.equal(`close when the host says ${said}`, core.close(slot, 0), heard)
+      f.equal(`close it again after ${said}`, core.close(slot, 0), -EBADF)
+      f.equal(`dup2 when the host says ${said}`, core.dup(slot, ELSE, 1, true, false), 1)
       f.isWhole(h)
     }
   },
