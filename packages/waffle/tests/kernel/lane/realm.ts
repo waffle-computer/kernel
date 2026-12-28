@@ -144,13 +144,16 @@ async function runScript(
 }
 /** Refuse just the program's memory, without exhausting the browser's other Workers. */
 async function failedStarts(page: KernelPage): Promise<string | undefined> {
-  const full = `WebAssembly.Memory = class extends WebAssembly.Memory {
-    constructor() { throw new RangeError("could not allocate memory") }
-  }\n`
-  await boot(page, await addressOf(page, full + SAYS))
-  const refused = await page.sh(`${PROGRAM} -e 0`)
-  if (refused.status !== 126 || !refused.err.includes("Out of memory"))
-    return JSON.stringify(refused)
+  const failures = ['new RangeError("could not allocate memory")', '"out of memory"']
+  for (const failure of failures) {
+    const full = `WebAssembly.Memory = class extends WebAssembly.Memory {
+      constructor() { throw ${failure} }
+    }\n`
+    await boot(page, await addressOf(page, full + SAYS))
+    const refused = await page.sh(`${PROGRAM} -e 0`)
+    if (refused.status !== 126 || !refused.err.includes("Out of memory"))
+      return `${failure}: ${JSON.stringify(refused)}`
+  }
   await boot(page, await addressOf(page, SAYS))
   const overflow = await page.sh(`${PROGRAM} -e 'function again() { again() } again()'`)
   if (overflow.status !== 139) return JSON.stringify(overflow)
