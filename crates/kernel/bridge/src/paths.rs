@@ -71,7 +71,7 @@ pub extern "C" fn path_filestat_ext(
         path,
         bytes,
         0,
-        |led| told_of_path::<STAT_BYTES>(led, directory, flags, path, bytes, out),
+        |led, path| told_of_path::<STAT_BYTES>(led, directory, flags, path, out),
         || slow::path_filestat_ext(directory, flags, path, bytes, out, size),
     )
 }
@@ -154,16 +154,18 @@ impl Wanted {
         read | write | follow | self.fd_flags << open_how::FD_FLAGS_SHIFT
     }
     #[inline(always)]
-    fn open(&self, mut led: Led) -> Here<()> {
-        turns(self.bytes);
+    fn through(&self, call: Call, there: impl Fn() -> i32) -> Done {
+        // Linux looks at the flags before it looks for the path.
+        if makes_directory(self.flags) {
+            turns(self.bytes);
+            return finish(call, self.bytes, Errno::EINVAL as i32);
+        }
+        let here = |led, path| self.open(led, path).map(errno_of);
+        through(call, self.path, self.bytes, 0, here, there)
+    }
+    #[inline(always)]
+    fn open(&self, mut led: Led, path: Path) -> Here<()> {
         let Some(out) = Span::of(self.out, size_of::<u32>() as u32) else {
-            return bad_address();
-        };
-        let Some(path) = Path::of(self.path, self.bytes) else {
-            // Linux looks at the flags before it looks for the path.
-            if makes_directory(self.flags) {
-                return Some(Err(Errno::EINVAL.into()));
-            }
             return bad_address();
         };
         let how = self.how();
@@ -209,18 +211,11 @@ pub extern "C" fn path_open(
         mode: PRIVATE,
         out,
     };
-    through(
-        Call::OpenPrivately,
-        path,
-        bytes,
-        0,
-        |led| wanted.open(led).map(errno_of),
-        || {
-            slow::path_open(
-                directory, follow, path, bytes, flags, rights, inheriting, fd_flags, out,
-            )
-        },
-    )
+    wanted.through(Call::OpenPrivately, || {
+        slow::path_open(
+            directory, follow, path, bytes, flags, rights, inheriting, fd_flags, out,
+        )
+    })
 }
 #[unsafe(export_name = "runtime_fs.path_open_mode")]
 pub extern "C" fn path_open_mode(
@@ -246,16 +241,9 @@ pub extern "C" fn path_open_mode(
         mode,
         out,
     };
-    through(
-        Call::Open,
-        path,
-        bytes,
-        0,
-        |led| wanted.open(led).map(errno_of),
-        || {
-            slow::path_open_mode(
-                directory, follow, path, bytes, flags, rights, inheriting, fd_flags, mode, out,
-            )
-        },
-    )
+    wanted.through(Call::Open, || {
+        slow::path_open_mode(
+            directory, follow, path, bytes, flags, rights, inheriting, fd_flags, mode, out,
+        )
+    })
 }

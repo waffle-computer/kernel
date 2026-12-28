@@ -104,15 +104,11 @@ pub fn told_of_path<const BYTES: u32>(
     mut led: Led,
     directory: i32,
     flags: i32,
-    path: u32,
-    bytes: u32,
+    path: Path,
     out: u32,
 ) -> Option<i32> {
-    turns(bytes);
-    let told = Path::of(path, bytes).map_or_else(bad_address, |path| {
-        told::<BYTES>(directory, out, |directory| {
-            registers::stat(directory, flags & wire::FOLLOW, led.first(path))
-        })
+    let told = told::<BYTES>(directory, out, |directory| {
+        registers::stat(directory, flags & wire::FOLLOW, led.first(path))
     });
     told.map(errno_of)
 }
@@ -129,7 +125,7 @@ pub extern "C" fn path_filestat_get(
         path,
         bytes,
         0,
-        |led| told_of_path::<SHORT_STAT_BYTES>(led, directory, flags, path, bytes, out),
+        |led, path| told_of_path::<SHORT_STAT_BYTES>(led, directory, flags, path, out),
         || slow::path_filestat_get(directory, flags, path, bytes, out),
     )
 }
@@ -180,8 +176,8 @@ pub extern "C" fn path_filestat_set_mode(
         path,
         bytes,
         0,
-        |led| {
-            let set = with_path(led, directory, path, bytes, |directory, path| {
+        |led, path| {
+            let set = with_path(led, directory, path, |directory, path| {
                 registers::chmod(directory, asked, path)
             });
             set.map(errno_of)
@@ -229,8 +225,8 @@ pub extern "C" fn path_filestat_set_times(
         path,
         bytes,
         0,
-        |led| {
-            let set = with_path(led, directory, path, bytes, |directory, path| {
+        |led, path| {
+            let set = with_path(led, directory, path, |directory, path| {
                 registers::set_times_at(directory, follow, path, which, accessed, modified)
             });
             set.map(errno_of)
@@ -262,8 +258,8 @@ pub extern "C" fn path_access(
         path,
         bytes,
         0,
-        |led| {
-            let may = with_path(led, directory, path, bytes, |directory, path| {
+        |led, path| {
+            let may = with_path(led, directory, path, |directory, path| {
                 registers::access(directory, asked, path)
             });
             may.map(errno_of)

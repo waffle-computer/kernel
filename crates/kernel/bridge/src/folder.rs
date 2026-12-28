@@ -33,8 +33,8 @@ pub extern "C" fn chdir(path: u32, bytes: u32) -> Done {
         path,
         bytes,
         0,
-        |led| {
-            let gone = with_path(led, AT_CWD, path, bytes, |from, path| {
+        |led, path| {
+            let gone = with_path(led, AT_CWD, path, |from, path| {
                 registers::chdir(from, 0, path)
             })?;
             reap();

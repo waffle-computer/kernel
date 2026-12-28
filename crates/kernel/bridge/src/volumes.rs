@@ -1,9 +1,8 @@
 //! `statfs` and `fstatfs`: the kind of file system that a file is on, and its room.
-use crate::onward::{Led, through};
-use crate::program::{Path, Span, bad_address};
-use crate::starts::Starts;
+use crate::onward::through;
+use crate::program::Span;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
-use crate::{Here, errno_of, once_free, registers};
+use crate::{errno_of, once_free, registers, with_path};
 use abi::layout::{Errno, wire};
 
 mod kernel {
@@ -51,39 +50,26 @@ pub extern "C" fn path_statfs(
     out: u32,
     size: u32,
 ) -> Done {
+    let room = match room_for(out, size) {
+        Ok(room) => room,
+        Err(errno) => {
+            turns(bytes);
+            return finish(Call::Room, bytes, errno as i32);
+        }
+    };
     through(
         Call::Room,
         path,
         bytes,
         0,
-        |led| {
-            let told = tell_room(led, directory, flags, path, bytes, room_for(out, size));
-            told.map(errno_of)
+        |led, path| {
+            let told = with_path(led, directory, path, |directory, path| {
+                registers::statfs(directory, flags & wire::FOLLOW, path)
+            });
+            Some(errno_of(told?.map(|_| room.fill_from_stage())))
         },
         || slow::path_statfs(directory, flags, path, bytes, out, size),
     )
-}
-#[inline(always)]
-fn tell_room(
-    mut led: Led,
-    directory: i32,
-    flags: i32,
-    path: u32,
-    bytes: u32,
-    out: Result<Span, Errno>,
-) -> Here<()> {
-    turns(bytes);
-    let out = match out {
-        Ok(out) => out,
-        Err(errno) => return Some(Err(errno.into())),
-    };
-    let Some(path) = Path::of(path, bytes) else {
-        return bad_address();
-    };
-    let told = Starts::at(directory).find(|directory, _| {
-        registers::statfs(directory, flags & wire::FOLLOW, led.first(path)).result()
-    })?;
-    Some(told.map(|_| out.fill_from_stage()))
 }
 #[unsafe(export_name = "runtime_fs.fd_statfs")]
 pub extern "C" fn fd_statfs(fd: i32, out: u32, size: u32) -> Done {

@@ -2,8 +2,8 @@
 //! call. That one can find that the path leaves the folder again. Then it puts what is left of it where the kernel looks, and the call is
 //! made here once more, from there on.
 use crate::program::Path;
-use crate::turns::{Call, Done, finish, missed, returns};
-use abi::layout::goes_on;
+use crate::turns::{Call, Done, finish, missed, returns, turns};
+use abi::layout::{Errno, goes_on};
 
 /// Which paths of a call go on where they have left the folder.
 #[derive(Clone, Copy)]
@@ -60,18 +60,25 @@ impl Led {
 
 /// Makes a call with a path: `here`, or else `there`, by the import that was there before. As often as the path leaves a folder of the
 /// computer, `here` makes it again. `bytes` are those of `path`, and `more_bytes` those of another text of the call.
+///
+/// The path is looked at once, before the first try. In the loop the compiler would get ready for each call what only a path at the end of
+/// the memory needs.
 #[inline(always)]
 pub fn through(
     call: Call,
     path: u32,
     bytes: u32,
     more_bytes: u32,
-    here: impl Fn(Led) -> Option<i32>,
+    here: impl Fn(Led, Path) -> Option<i32>,
     there: impl Fn() -> i32,
 ) -> Done {
+    turns(bytes.saturating_add(more_bytes));
+    let Some(text) = Path::of(path, bytes) else {
+        return finish(call, bytes + more_bytes, Errno::EFAULT as i32);
+    };
     let mut led = Led::NOWHERE;
     loop {
-        if let Some(result) = here(led) {
+        if let Some(result) = here(led, text) {
             return finish(call, bytes + more_bytes, result);
         }
         missed(call, path, bytes);

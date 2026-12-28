@@ -320,7 +320,8 @@ impl Given {
             None
         };
         Given {
-            bytes: led.map_or(self.bytes & !ON_STAGE, |on| on.bytes),
+            // Masked in both cases, so that the compiler sees that another look here is for nothing.
+            bytes: led.map_or(self.bytes, |on| on.bytes) & !ON_STAGE,
             path: Head64::at(from),
             led,
             ..self

@@ -66,19 +66,16 @@ mod slow {
     }
 }
 
-/// A call with two, or with a path and a text.
+/// A call with two, or with a path and a text. `other` is nothing when that is not in the memory.
 #[inline(always)]
 fn with_both(
     mut led: Led,
     mut starts: Starts,
-    path: u32,
-    bytes: u32,
-    other: u32,
-    other_bytes: u32,
+    path: Path,
+    other: Option<Path>,
     call: impl Fn(i32, Path, i32, Path) -> Answer,
 ) -> Here<u32> {
-    turns(bytes.saturating_add(other_bytes));
-    let (Some(path), Some(other)) = (Path::of(path, bytes), Path::of(other, other_bytes)) else {
+    let Some(other) = other else {
         return bad_address();
     };
     starts.find(|from, to| {
@@ -118,8 +115,8 @@ pub extern "C" fn path_create_directory(directory: i32, path: u32, bytes: u32) -
         path,
         bytes,
         0,
-        |led| {
-            let made = with_path(led, directory, path, bytes, |directory, path| {
+        |led, path| {
+            let made = with_path(led, directory, path, |directory, path| {
                 registers::mknod(directory, PRIVATE, path)
             });
             made.map(errno_of)
@@ -140,8 +137,8 @@ pub extern "C" fn path_create_directory_mode(
         path,
         bytes,
         0,
-        |led| {
-            let made = with_path(led, directory, path, bytes, |directory, path| {
+        |led, path| {
+            let made = with_path(led, directory, path, |directory, path| {
                 registers::mknod(directory, mode_only, path)
             });
             made.map(errno_of)
@@ -156,8 +153,8 @@ pub extern "C" fn path_mkfifo(directory: i32, path: u32, bytes: u32, mode: i32) 
         path,
         bytes,
         0,
-        |led| {
-            let made = with_path(led, directory, path, bytes, |directory, path| {
+        |led, path| {
+            let made = with_path(led, directory, path, |directory, path| {
                 registers::mknod(directory, mode | MAKE_FIFO as i32, path)
             });
             made.map(errno_of)
@@ -177,19 +174,18 @@ pub extern "C" fn path_symlink(
         turns(0);
         return finish(Call::Symlink, 0, Errno::EFAULT as i32);
     }
+    let text_there = Path::of(text, text_bytes);
     through(
         Call::Symlink,
         path,
         bytes,
         text_bytes,
-        |led| {
+        |led, path| {
             let made = with_both(
                 led,
                 Starts::at(directory),
                 path,
-                bytes,
-                text,
-                text_bytes,
+                text_there,
                 |directory, path, _, text| registers::symlink(directory, path, 0, text),
             );
             made.map(errno_of)
@@ -207,19 +203,18 @@ pub extern "C" fn path_link(
     other: u32,
     other_bytes: u32,
 ) -> Done {
+    let other_there = Path::of(other, other_bytes);
     through(
         Call::Link,
         path,
         bytes,
         other_bytes,
-        |led| {
+        |led, path| {
             let linked = with_both(
                 led,
                 Starts::of_two(from, to),
                 path,
-                bytes,
-                other,
-                other_bytes,
+                other_there,
                 |from, path, to, other| {
                     registers::link(flags & wire::FOLLOW, from, path, to, other)
                 },
@@ -238,22 +233,15 @@ pub extern "C" fn path_rename(
     other: u32,
     other_bytes: u32,
 ) -> Done {
+    let other_there = Path::of(other, other_bytes);
     through(
         Call::Rename,
         path,
         bytes,
         other_bytes,
-        |led| {
+        |led, path| {
             let starts = Starts::of_two(from, to);
-            let moved = with_both(
-                led,
-                starts,
-                path,
-                bytes,
-                other,
-                other_bytes,
-                registers::rename,
-            );
+            let moved = with_both(led, starts, path, other_there, registers::rename);
             and_reap(moved).map(errno_of)
         },
         || slow::path_rename(from, path, bytes, to, other, other_bytes),
@@ -266,8 +254,8 @@ pub extern "C" fn path_unlink_file(directory: i32, path: u32, bytes: u32) -> Don
         path,
         bytes,
         0,
-        |led| {
-            let removed = with_path(led, directory, path, bytes, |directory, path| {
+        |led, path| {
+            let removed = with_path(led, directory, path, |directory, path| {
                 registers::remove(directory, 0, path)
             });
             and_reap(removed).map(errno_of)
@@ -282,8 +270,8 @@ pub extern "C" fn path_remove_directory(directory: i32, path: u32, bytes: u32) -
         path,
         bytes,
         0,
-        |led| {
-            let removed = with_path(led, directory, path, bytes, |directory, path| {
+        |led, path| {
+            let removed = with_path(led, directory, path, |directory, path| {
                 registers::remove(directory, 1, path)
             });
             and_reap(removed).map(errno_of)

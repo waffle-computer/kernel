@@ -112,14 +112,9 @@ fn until_free<T>(mut call: impl FnMut() -> Result<T, RefusalOf<Failure>>) -> Her
 fn with_path(
     mut led: Led,
     directory: i32,
-    path: u32,
-    bytes: u32,
+    path: Path,
     call: impl Fn(i32, Path) -> Answer,
 ) -> Here<u32> {
-    turns::turns(bytes);
-    let Some(path) = Path::of(path, bytes) else {
-        return program::bad_address();
-    };
     Starts::at(directory).find(|directory, _| call(directory, led.first(path)).result())
 }
 /// The errno of a call that has nothing else to tell, as Preview 1 returns it.

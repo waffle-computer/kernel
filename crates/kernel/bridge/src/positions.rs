@@ -103,19 +103,15 @@ pub extern "C" fn path_truncate(directory: i32, path: u32, bytes: u32, size: i64
         path,
         bytes,
         0,
-        |led| resize(led, directory, path, bytes, size).map(errno_of),
+        |led, path| resize(led, directory, path, size).map(errno_of),
         || slow::path_truncate(directory, path, bytes, size),
     )
 }
 /// A long file takes several steps. The kernel says of which file it has begun to take, because the path may lead to another one by the
 /// next step.
 #[inline(always)]
-fn resize(mut led: Led, directory: i32, path: u32, bytes: u32, size: i64) -> Here<()> {
+fn resize(mut led: Led, directory: i32, path: Path, size: i64) -> Here<()> {
     const OVER: u64 = 0;
-    turns(bytes);
-    let Some(path) = Path::of(path, bytes) else {
-        return bad_address();
-    };
     let mut starts = Starts::at(directory);
     let mut begun = OVER;
     loop {
