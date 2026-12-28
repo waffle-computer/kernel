@@ -258,6 +258,21 @@ pub struct WaitList {
 const _: () = assert!(size_of::<WaitList>() == kernel::LIST_WORDS as usize * WORD as usize);
 // SAFETY: words, without anything between them.
 unsafe impl Field for WaitList {}
+
+/// An opaque identity for a list in the shared tables. Never used to form a reference.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct WaitSite(i32);
+crate::abi::stored_as! { WaitSite: i32, WaitSite, |site: WaitSite| site.0; }
+impl WaitSite {
+    pub const NONE: Self = Self(0);
+
+    #[inline(always)]
+    pub fn of(list: &WaitList) -> Self {
+        Self(list.watch.place() as i32)
+    }
+}
+
 /// How many words of a list this page uses.
 #[inline(always)]
 pub fn mask_words() -> u32 {

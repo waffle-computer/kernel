@@ -4,13 +4,13 @@
 use crate::calls::{AT_CWD, Caller, begin};
 use crate::ends::drop_use;
 use crate::locks;
-use crate::terminals;
+use crate::waits;
 use abi::layout::kernel::NONE;
 use abi::layout::{Errno, step};
 use abi::{Answer, Refusal};
 use ground::ids::FileId;
 use ground::lock::{self, Locked};
-use ground::tables::files::Descriptor;
+use ground::tables::files::{Descriptor, WaitSite};
 use ground::tables::terminals::AtTerminal;
 
 /// Which try or step of a call this is, in the bits of `layout::step`.
@@ -149,11 +149,15 @@ pub extern "C" fn let_go(caller: u32) -> Answer {
     let kept = [me.thread.uses(), me.thread.uses_too()];
     let is_used = kept.iter().any(|word| !word.is(None));
     let has_note = !me.slot.lock_wait().waiter().is(None);
-    if !is_used && !has_note && me.thread.at_terminal().is(AtTerminal::Nothing) {
+    if !is_used
+        && !has_note
+        && me.thread.at_terminal().is(AtTerminal::Nothing)
+        && me.thread.wait_list().is(WaitSite::NONE)
+    {
         return Answer::DONE;
     }
     lock::with_hot(&mut outside, me.worker, |locked| {
-        terminals::end_call(locked, me.slot);
+        waits::end_call(locked, me.slot);
         if has_note {
             locks::stop_waiting(locked, me.slot);
         }

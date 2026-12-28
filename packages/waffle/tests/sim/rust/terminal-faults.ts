@@ -260,8 +260,8 @@ const ofInput = [
     "reader-with-some-keys-not-told-of-more",
     GOES_ON,
     SLAVE,
-    "wait_on_if_it_may(locked, me, file, row.read_wait(), begun.is_some())?",
-    "if until.is_some() { wait_alone(me.slot) } else { wait_on_if_it_may(locked, me, file, row.read_wait(), begun.is_some())? }",
+    "wait_if_it_may(locked, me, file, row.read_wait())?",
+    "if until.is_some() { wait_alone(me.slot) } else { wait_if_it_may(locked, me, file, row.read_wait())? }",
   ),
   fault(
     "reader-off-its-list-and-not-told",

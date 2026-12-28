@@ -1,6 +1,6 @@
 //! Processes and threads, and the Workers that run them. Each thread has a row. That of the first is the row of its process, and
 //! has what all of them share.
-use super::files::Descriptor;
+use super::files::{Descriptor, WaitSite};
 use super::memory_groups::{Loss, RunnerId};
 use super::terminals::AtTerminal;
 use crate::abi::Small;
@@ -125,6 +125,7 @@ row! {
         uses_too: Word<OrZero<FileId>> = USES_TOO;
         /// The file of a `truncate` by name that has several steps.
         cuts: Word<OrZero<InodeId>> = CUTS;
+        wait_list: Word<WaitSite> = WAIT_LIST;
         /// What a call of the thread at a terminal has begun, and when a `read` there gives up.
         at_terminal: Word<AtTerminal> = TTY_CALL;
         reads_until: Word<OrNever> = TTY_UNTIL;
