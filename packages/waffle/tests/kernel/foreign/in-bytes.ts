@@ -1,5 +1,5 @@
 /** What a script prints, byte by byte. The tests in Bun and the Worker of the test pages share this. */
-import { type Launch, type Result, type Runner, sh } from "../../../kernel/worker/driver.ts"
+import { type Launch, type Result, type Runner, sh } from "../worker/driver.ts"
 
 /** So many arguments fit into one call in every engine. */
 const AT_ONCE = 8192

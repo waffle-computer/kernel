@@ -5,7 +5,7 @@ import { bytesOf, EXIT, SPAWN, text, times, WAITID, WRITE } from "../foreign/cod
 import { testReleased } from "../program-tests.ts"
 import { chooseForFile, sceneOf } from "../scene.ts"
 import { WaitOption } from "../../../kernel/abi/wire.ts"
-import { sh } from "../../../kernel/worker/driver.ts"
+import { sh } from "./driver.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
 import { I32 } from "../../../kernel/worker/wasm-code.ts"
 import { build, call, constant, DROP } from "./module.ts"
