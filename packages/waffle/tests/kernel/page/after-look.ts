@@ -1,4 +1,5 @@
 /** With the core in Rust, the page looks in one call and changes something in the next one. Here somebody comes between the two. */
+import type { PageFilesInRust } from "../../../kernel/core/page-files-in-rust.ts"
 import type { PageFiles } from "../../../kernel/page/page-files.ts"
 
 /** `meanwhile` comes so many times, each right after the page has looked at this path and before it changes something. */
@@ -43,6 +44,12 @@ export type Around = <T>(call: () => T) => T
 export function aroundSteps(files: PageFiles, around: (step: () => number) => number): void {
   const patient = files.patient.bind(files)
   files.patient = (step) => patient(() => around(step))
+}
+/** Around each time the page reads the names in a directory. */
+export function aroundListing(files: PageFiles, around: Around): void {
+  const reader: Pick<PageFilesInRust, "readdir"> = files.inRust ?? files
+  const readdir = reader.readdir.bind(reader)
+  reader.readdir = (...given) => around(() => readdir(...given))
 }
 /** With the core in Rust, around each look. The changes come between two of them. */
 export function aroundLooks(files: PageFiles, around: Around): void {

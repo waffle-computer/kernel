@@ -267,10 +267,11 @@ jobs:
               - "packages/waffle/scripts/packed-source/**"
               - "packages/waffle/tests/fixtures/n1-wasm-programs.ts"
               - "packages/waffle/tests/kernel/guests/forks/**"
+              - "packages/waffle/tests/kernel/page/api/streams/threaded-generator.c"
               - "packages/waffle/tooling/{ci-paths.test,host-interface,built-wasm,program-tools-package,libc/program-sdk-smoke,fixtures/program-sdk-consumer}.ts"
               - "packages/waffle/tooling/program/**"
               - "tools/ci-*.ts"
-              - "tools/fixtures/{stock-locks,stock-process,threaded-fork-roots,threaded-generator}.c"
+              - "tools/fixtures/{stock-locks,stock-process,threaded-fork-roots}.c"
               - "tools/tsconfig.kernel-tools.json"
               - "tools/{cargo-about,runtime-source,stage-wafflify-release,tar-gz,wafflify-companion-check,wafflify-companions,threads-guest-module,wafflify-fork-fixture,wafflify-threaded-fixture,wasi-artifact-fixture,wasi-libc-install,wasi-sjlj-flags-fixture,wasm-format,wasm-function-imports}.ts"
               - "tools/program-{build-tools,derivation,derivation-fixture,derivation.test,fork-*,inline-fixture,name-section.test,optimize,optimize.test,pack,pack.test,preparation,release,release.test,symbols,symbols-fixture,wafflify,wafflify.test,wasi-*}.ts"
@@ -558,8 +559,9 @@ jobs:
               - "packages/waffle/{index,support}.ts"
               - "packages/waffle/browser/display/**"
               - "packages/waffle/browser/worker/source.ts"
-              # The name server that those of the page's sockets ask.
+              # The name server that those of the page's sockets ask, and the client that a page has for its relay.
               - "packages/waffle-relay/conformance/lab/dns.ts"
+              - "packages/waffle-relay/src/**"
               - "tools/waffle-sim/**"
               - "tools/{program-*,tar-gz,wasi-libc-install,wasm-function-imports}.ts"
               # What the page's API and its tests need besides.
@@ -1801,7 +1803,7 @@ jobs:
         env:
           LAB_SCRATCH: ${{ runner.temp }}
         run: |
-          LAB_CORE=rust bun tooling/test-stall/reporter.ts ./tests/kernel/worker ./tests/kernel/apps ./tests/kernel/page ./tests/kernel/sockets ./tests/kernel/preview ./tests/kernel/graphics ./tests/page/programs/packages.test.ts --parallel=4
+          LAB_CORE=rust bun tooling/test-stall/reporter.ts ./tests/kernel/worker ./tests/kernel/apps ./tests/kernel/page ./tests/kernel/sockets ./tests/kernel/preview ./tests/kernel/graphics ./tests/page --parallel=4
           LAB_CORE=rust-checked bun tooling/test-stall/reporter.ts ./tests/kernel/worker ./tests/kernel/apps ./tests/kernel/abi/emptied-file.test.ts --parallel=4
       # The browser comes after those tests, because some of them start any browser that is there.
       - uses: actions/cache/restore@v4

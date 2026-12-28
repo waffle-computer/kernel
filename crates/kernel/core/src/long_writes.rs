@@ -77,9 +77,7 @@ fn take(
         let can_move = is_appending(handle.row()) || spot.is_position() && is_shared;
         let spare = if can_move { MOVES } else { 0 };
         let count = (from + bytes).div_ceil(PAGE_BYTES) + spare;
-        // Without a page for the map of the file the bytes would be copied in vain, so the first try asks for those pages too. The map may
-        // be whole already, so the next one does without them. There is no next one when the disk can make no room: the call ends with
-        // `ENOSPC` then, also when the pages for the bytes are there. The page makes its call from the start again, and doesn't say so.
+        // On the first try, ask for map pages too, so the bytes are not copied in vain.
         let may_ask = has_disk_worker() && !step.is_again() && me.worker != Owner::PAGE;
         let mut wanted = Wanted {
             count,
@@ -88,6 +86,11 @@ fn take(
             left: pages_to_leave(edit, volume, count),
             may_take: if may_ask { 0 } else { MAPS_OF_A_STEP },
         };
+        // A full disk can still evict clean pages. Ask only for the data and reserve
+        // then: a memory volume may already have the map, and get no second try.
+        if may_ask && !wanted.may_be_on_list && head().full().load() != 0 {
+            wanted.left -= MAPS_OF_A_STEP;
+        }
         let left = wanted.left - wanted.may_take;
         if step.is_again()
             && volume != store::FIRST_VOLUME

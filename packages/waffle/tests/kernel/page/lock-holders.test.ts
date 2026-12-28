@@ -17,6 +17,8 @@ import {
   kernelLayout,
   loseDisk,
   newMemory,
+  Durable,
+  formatFiles,
 } from "../core.ts"
 import { Core } from "../core/builds.ts"
 import { chooseForFile } from "../scene.ts"
@@ -37,7 +39,7 @@ class Ended extends Error {}
 function scene() {
   const at = kernelLayout({ pages: 512, processes: 64 })
   const memory = newMemory(at)
-  SharedStore.format(memory, at, false)
+  formatFiles(memory, at, Durable.NO)
   const page = new Kernel(memory, at, PAGE_OWNER)
   const files = new Files(memory, at, PAGE_OWNER + 1)
   files.lock.mayPark = page.mutex.mayPark = false

@@ -73,9 +73,13 @@ function functionRuns(value: unknown): readonly FunctionRun[] {
   let end = 0
   return Object.freeze(
     Array.from(value, (run: unknown): FunctionRun => {
-      if (!Array.isArray(run) || run.length !== 3 || !run.every(isIndex))
+      if (!Array.isArray(run) || run.length !== 3)
         refuse("each function run must be [output, source, count]")
-      const [output, source, count] = run as [number, number, number]
+      const output: unknown = run[0]
+      const source: unknown = run[1]
+      const count: unknown = run[2]
+      if (!isIndex(output) || !isIndex(source) || !isIndex(count))
+        refuse("each function run must be [output, source, count]")
       if (count === 0 || output < end) refuse("function runs must be nonempty and sorted")
       end = output + count
       if (!isIndex(end) || !isIndex(source + count)) refuse("a function run is out of range")
@@ -86,12 +90,13 @@ function functionRuns(value: unknown): readonly FunctionRun[] {
 
 /** Checks the addresses that come with a receipt. */
 export function readCopies(value: unknown): readonly string[] {
-  if (!Array.isArray(value) || !value.every(isAddress))
-    refuse("copies must be an array of absolute addresses")
-  return Object.freeze(Array.from(value as readonly string[]))
+  if (!Array.isArray(value)) refuse("copies must be an array of absolute addresses")
+  return Object.freeze(Array.from(value, address))
 }
-function isAddress(value: unknown): boolean {
-  return typeof value === "string" && URL.canParse(value)
+function address(value: unknown): string {
+  if (typeof value !== "string" || !URL.canParse(value))
+    refuse("copies must be an array of absolute addresses")
+  return value
 }
 
 /** Checks a receipt's shape. A receipt from another tool revision is refused, naming the

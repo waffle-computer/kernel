@@ -1,5 +1,5 @@
 /** What a program on the volume calls, whichever of the kernel's cores is behind it. */
-import type { KernelLayout, StoreStat as Stat } from "../../kernel/core.ts"
+import type { DiskParts, KernelLayout, StoreStat as Stat } from "../../kernel/core.ts"
 
 /** Where one volume is in memory. */
 export interface Tables {
@@ -76,6 +76,11 @@ export class Ended extends Error {}
 
 /** New tables, by one of the kernel's cores. */
 export interface CoreTables extends Tables {
+  /**
+   * What the disk Worker does in them. Rust gives the lock back inside a call, so it says each time that others can have it. For
+   * TypeScript, `SharedLock` does that.
+   */
+  diskParts(onUnlocked: () => void): DiskParts
   callsWith(disk: Answering): Calls
 }
 /** Makes them for a volume with a cache of so many pages. */

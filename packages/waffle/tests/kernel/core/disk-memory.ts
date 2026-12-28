@@ -3,8 +3,8 @@
  * `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/disk-memory.ts [CASE...]`
  */
 import { Making } from "../../../kernel/core/making.ts"
-import type { MemoryInRust } from "../../../kernel/core/disk-memory.ts"
-import type { PagesInRust } from "../../../kernel/core/disk-pages.ts"
+import type { MemoryInRust } from "../../../kernel/core/disk/memory.ts"
+import type { PagesInRust } from "../../../kernel/core/disk/pages.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { endDisk } from "../../../../../lab/combined/core/stops.ts"
 import { checkDisk, StoreErrno as Errno, Head, InodeField, type MemoryPlaces } from "../core.ts"
@@ -23,6 +23,10 @@ const PAGES = 10
 const MOST = 64
 /** So many are free, and the file has more. */
 const FEW = 3
+
+const NO_MEMORY = new RangeError("Array buffer allocation failed")
+/** In milliseconds. After it a browser that had no memory is asked again. */
+const A_WHILE = 1000
 
 const patternAt = (place: number): number => 1 + (place % 251)
 
@@ -130,6 +134,30 @@ class Reads {
     if (errno !== 0 || byte !== patternAt(PAGE))
       f.equal(`reading with errno ${errno}`, byte, patternAt(PAGE))
   }
+}
+
+/** Runs `work` while time stands still, but for what `pass` lets go by. */
+function withStoppedTime(work: (pass: (ms: number) => void) => void): void {
+  const { now } = performance
+  let time = performance.now()
+  performance.now = () => time
+  try {
+    work((ms) => void (time += ms))
+  } finally {
+    performance.now = now
+  }
+}
+/** A browser that has memory for so many places, and for more when `places` grows. It says how often it has refused. */
+function limitedTo(file: InMemory, places: number, error: unknown): { places: number; no: number } {
+  const browser = { places, no: 0 }
+  const kept = file.places
+  const put = kept.put.bind(kept)
+  kept.put = (row, index, page) => {
+    if (kept.used < browser.places) return put(row, index, page)
+    browser.no++
+    throw error
+  }
+  return browser
 }
 
 /** What programs do to the file while its pages are on their way. Some of them lose their page by it, and some don't. */
@@ -294,18 +322,59 @@ const cases: Cases = {
   },
   "what the browser has no memory for stays in the cache"(f) {
     // Firefox throws a string.
-    for (const error of [new RangeError("Array buffer allocation failed"), "out of memory"]) {
+    for (const error of [NO_MEMORY, "out of memory"]) {
       const file = new InMemory(f)
-      const { places } = file
-      const put = places.put.bind(places)
-      places.put = (row, index, page) => {
-        if (index % 2 === 0) throw error
-        return put(row, index, page)
-      }
+      limitedTo(file, FEW, error)
       file.letGo()
-      f.equal(`${error}: pages that have stayed`, file.here, PAGES / 2)
+      f.equal(`${error}: pages that have stayed`, file.here, PAGES - FEW)
       file.isRight(String(error))
     }
+  },
+  "a browser that has no memory is asked once, and again after a while"(f) {
+    const MANY = 6 * PAGES
+    const file = new InMemory(f, 0)
+    // More than one write of a program can bring.
+    for (let first = 0; first < MANY; first += PAGES) file.write(first, PAGES)
+    const { h, disk } = file.volume
+    const browser = limitedTo(file, 0, NO_MEMORY)
+    // Each load and each step tries to make room.
+    takesPages(h.world, OTHER, h.head(Head.PAGES_LEFT) - FEW)
+    const round = (): void => {
+      for (let time = 0; time < 3; time++) f.equal("the load", disk.load(file.row, 0, 1), 0)
+      disk.step()
+    }
+    withStoppedTime((pass) => {
+      round()
+      f.equal("how often it was asked", browser.no, 1)
+      pass(A_WHILE)
+      round()
+      f.equal("how often after a while", browser.no, 2)
+      browser.places = MANY
+      round()
+      f.equal("pages in the cache, when it has some but nobody asks", file.here, MANY)
+      pass(A_WHILE)
+      round()
+      f.equal("pages in the cache, when somebody has asked", file.here, 0)
+    })
+    file.isRight("afterwards")
+  },
+  "a browser that has no memory gets lost places back at once"(f) {
+    const file = new InMemory(f)
+    const { disk } = file.volume
+    const browser = limitedTo(file, PAGES, NO_MEMORY)
+    withStoppedTime(() => {
+      file.letGo()
+      file.resize(0)
+      file.write(0, PAGES)
+      file.letGo()
+      f.equal("how often it was asked", browser.no, 1)
+      f.equal("pages in the cache, with all places lost", file.here, PAGES)
+      ;(disk.memory as MemoryInRust).makeRoom()
+      file.letGo()
+      f.equal("pages in the cache", file.here, 0)
+      f.equal("how often it was asked by then", browser.no, 1)
+    })
+    file.isRight("afterwards")
   },
   "a lost place is found, though a saved file has the row now and a block with the same number"(f) {
     const file = new InMemory(f, 0)

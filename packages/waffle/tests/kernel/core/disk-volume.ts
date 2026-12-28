@@ -1,7 +1,7 @@
 /** A volume whose disk Worker is in the same thread, with more in it than one part of that Worker's stage can take. */
 import { Open } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
-import { DiskCore, inRust, type Listed } from "../../../kernel/core/disk.ts"
+import { DiskCore, inRust, type Listed } from "../../../kernel/core/disk/disk.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
