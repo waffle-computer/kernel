@@ -1922,6 +1922,8 @@ test("the kernel's tests have the programs that they start, with both cores", ()
   ])
 })
 
+const tryCalls =
+  "bun tests/kernel/run.ts contract,core-scripts,compare,written,on-linux bun,linux --side-by-side"
 test("both halves of the job for the kernel's core build it, and each of its checks runs in one of them", () => {
   const { strategy } = kernelCoreJob
   expect(record(record(strategy).matrix).include).toEqual([
@@ -1936,9 +1938,7 @@ test("both halves of the job for the kernel's core build it, and each of its che
   expect(inBoth).toContain("scripts/build-kernel.ts")
   // What asks which lines had a test comes after all that have come to some, on the same machine.
   const calls = commandsOf(stepsOf("calls"))
-  expect(calls.indexOf("core/listed.ts")).toBeGreaterThan(
-    calls.indexOf("run.ts contract,core-scripts,compare bun"),
-  )
+  expect(calls.indexOf("core/listed.ts")).toBeGreaterThan(calls.indexOf(tryCalls))
   const programs = commandsOf(stepsOf("programs"))
   for (const check of [
     "cargo fmt",
@@ -2002,7 +2002,7 @@ test("a change of the kernel's core or of what its tests need starts the job tha
   expect(entries).toContain("packages/waffle/scripts/build-kernel.ts")
   const tried = importClosure(
     entries.concat(
-      ["hosts/contract", "hosts/compare", "run"].map(
+      ["hosts/contract", "hosts/compare", "hosts/written", "run"].map(
         (name) => `packages/waffle/tests/kernel/${name}.ts`,
       ),
       [
@@ -2017,7 +2017,7 @@ test("a change of the kernel's core or of what its tests need starts the job tha
     ),
   )
   expect(commands).toContain("bun run test:sim:rust")
-  expect(commands).toContain("bun tests/kernel/run.ts contract,core-scripts,compare bun")
+  expect(commands).toContain(tryCalls)
   const crates = [
     "core/src/lib.rs",
     "abi/src/layout.rs",
@@ -2027,6 +2027,9 @@ test("a change of the kernel's core or of what its tests need starts the job tha
   ]
   const inputs = tried.concat(
     crates.map((path) => `crates/kernel/${path}`),
+    ["answers/process.txt", "linux/caller.c"].map(
+      (path) => `packages/waffle/tests/kernel/compare/${path}`,
+    ),
     "crates/wafflify/src/lib.rs",
     "crates/Cargo.lock",
     "rust-toolchain.toml",
