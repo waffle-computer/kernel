@@ -29,6 +29,7 @@ import {
   StoreErrno as Errno,
 } from "../../core.ts"
 import { LoopFile } from "../../../store/disk-day.ts"
+import { playTime } from "../../../store/disk/played-time.ts"
 import { mountedDisk, QuietWorker, startMounted, startQuiet } from "./quiet-worker.ts"
 
 const NEVER = 60_000
@@ -178,6 +179,34 @@ test("once the volume is open, the start doesn't wait for the end of its Worker 
   worker.say({ ready: 1, lostSince: undefined })
   await starting
   expect(over.aborted).toBe(true)
+})
+
+test("an erasing Worker that goes silent after startup is ended", async () => {
+  using time = playTime()
+  const worker = new QuietWorker()
+  const setup = {
+    erase: true,
+    name: "broken",
+    life: "life",
+    pageLock: "page",
+    handoffTimeoutMs: LIMIT_MS,
+    programs: [],
+  } as const
+  const startLimit = { limitMs: LIMIT_MS }
+  const starting = reasonOf(startQuiet(worker, { startLimit }, setup))
+  worker.say({ here: true })
+  // It takes several times the limit while the Worker is still making progress.
+  const step = (3 * LIMIT_MS) / 4
+  await time.pass(step)
+  worker.say({ sign: { text: "one", madeAt: 0 } })
+  await time.pass(step)
+  worker.say({ moved: true })
+  await time.pass(step)
+  expect(worker.isEnded).toBe(false)
+  await time.pass(step)
+  expect(worker.isEnded).toBe(true)
+  expect(await starting).toMatchObject({ errno: PageErrno.EIO })
+  expect(worker.told).toHaveLength(2)
 })
 
 test("a disk that hangs at the end is given up, and what it did not save is said", async () => {

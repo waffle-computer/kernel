@@ -31,7 +31,7 @@ import {
 } from "./disk-messages.ts"
 import { siteCleared } from "./site-cleared.ts"
 import { OtherBuild } from "./needs-reload.ts"
-import { type StartLimit, within } from "./start-limit.ts"
+import { StartClock, type StartLimit, TookTooLong, within } from "./start-limit.ts"
 import { answerOr, NEVER_STUCK, type StuckVolume, stuckVolume } from "./stuck-volume.ts"
 
 /** WebKit loses some wake-ups. */
@@ -48,7 +48,7 @@ export interface DiskHooks {
   /** Ends the wait for the volume, and with it the Worker. */
   readonly signal: AbortSignal | undefined
   /** From now on the Worker may touch the store. Before that, whatever ends it changes nothing there. */
-  readonly onGoAhead?: (() => void) | undefined
+  readonly onGoAhead?: ((sign: Promise<Sign>) => void) | undefined
   /** For its first word. The volume may be taken for much longer. */
   readonly startLimit?: StartLimit
   /** Settled when the Worker is gone. It has said that it is there before. The signal ends the wait. */
@@ -68,6 +68,7 @@ export class OwnDisk {
   found: FoundVolume | undefined
   /** When the device has last finished something. */
   private movedAt = -Infinity
+  private erasing?: StartClock
   /** The browser has ended it, and nothing else says so. */
   private isGone = false
   /** It has given the volume to others, and the page doesn't want it back any more. */
@@ -105,10 +106,11 @@ export class OwnDisk {
       disk.worker.postMessage(setup)
       const speaking = Promise.race([disk.here.promise, disk.opened.promise])
       await within(speaking, "the disk Worker", hooks.startLimit)
-      hooks.onGoAhead?.()
+      hooks.onGoAhead?.(disk.sign)
       disk.worker.postMessage({ goAhead: true } satisfies GoAhead)
       void disk.watch(over.signal)
-      await disk.opened.promise
+      if ("erase" in setup) await disk.waitForErasure()
+      else await disk.opened.promise
       return disk
     } catch (error) {
       await disk.end()
@@ -116,6 +118,17 @@ export class OwnDisk {
     } finally {
       signal?.removeEventListener("abort", stop)
       over.abort()
+    }
+  }
+  /** A mount can wait for another tab indefinitely. An erasure refuses a busy volume. */
+  private async waitForErasure(): Promise<void> {
+    this.erasing = new StartClock("the disk Worker", this.hooks.startLimit)
+    try {
+      await this.erasing.wait(this.opened.promise)
+    } catch (error) {
+      // After goAhead the Worker may already have deleted the file. Never retry that start.
+      if (!(error instanceof TookTooLong)) throw error
+      throw new VfsErrnoError(Errno.EIO, error.message)
     }
   }
   /** The browser may end it while it waits for the volume or mounts it. */
@@ -128,6 +141,7 @@ export class OwnDisk {
     }
   }
   private hear(data: FromDisk): void {
+    this.erasing?.moved()
     if ("here" in data) this.here.resolve()
     else if ("stage" in data) this.hooks.tellStage(data.stage, data.detail)
     else if ("sign" in data) this.hearSign(data.sign)

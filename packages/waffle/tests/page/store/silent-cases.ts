@@ -143,20 +143,22 @@ const inClose: readonly PageCase[] = [
       await expectUsable(t, page, volume)
     },
   },
-  {
-    name: "eraseCorrupt ends although its Worker never comes back from closing the damaged file after a clear",
+  ...[false, true].map((late): PageCase => ({
+    name: `eraseCorrupt ends although its Worker never comes back from closing the damaged file after a clear${late ? " before the page sees the sign" : ""}`,
     engines: FAULTY,
     async work(t, volume) {
       const old = await withVolume(t, volume)
       await old.call("order", Deed.TEAR, volume)
+      if (late) await old.call("holdSign")
       const erasing = old.call("erase", volume, Trouble.PAUSE_CLOSE)
       await clearWhileClosing(t, old)
+      if (late) await old.call("showSign")
       const failed = await erasing
       t.check("it says that the site was cleared", failed?.code === LOST, failed)
       await old.close()
       await expectUsable(t, await startedOrCleared(t, await openPage(t), volume), volume)
     },
-  },
+  })),
 ]
 
 /** Longer than a page waits before it says by itself that the site was cleared. */

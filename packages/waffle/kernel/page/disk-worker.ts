@@ -115,9 +115,11 @@ async function erase(setup: EraseSetup): Promise<void> {
     if (!(await isTaken(navigator.locks, pageLock))) return post({ otherLocks: true })
     await holdLife(life)
     post({ here: true })
+    void tellSign(look)
     // A page that has given this Worker up may have a runtime on the volume by now.
     await going.promise
-    await eraseVolume(name, programs, handoffTimeoutMs, openThere(look))
+    const moved = progressTeller(undefined, () => post({ moved: true }))
+    await eraseVolume(name, programs, handoffTimeoutMs, openThere(look), moved)
     post({ erased: true })
   } catch (error) {
     post({ trouble: troubleOf(error) })

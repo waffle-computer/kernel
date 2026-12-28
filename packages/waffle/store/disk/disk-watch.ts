@@ -300,23 +300,17 @@ export async function watchSite(
   onCleared = (): void => {},
   known?: Promise<Sign>,
 ): Promise<void> {
-  const sign = await watchSign({ doubt: () => doubtFile(w), onCleared }, signal, databases)
+  const sign = await watchSign({ doubt: () => doubtFile(w), onCleared }, signal, databases, known)
   const stop = doubtUntilOld(w, sign)
   if (signal.aborted) stop()
   else signal.addEventListener("abort", stop)
-  void known?.then(async ({ text }) => {
-    if (text === sign.text) return
-    // The site was cleared between the two looks, whoever has looked first.
-    doubtFile(w)
-    await pause(SURE_MS)
-    if (!signal.aborted) onCleared()
-  })
 }
 /** The same for whoever has no volume in its tables. Resolves with the first sign, from which on it watches. */
 export async function watchSign(
   { doubt, onCleared }: SignNews,
   signal: AbortSignal,
   databases: Databases = indexedDB,
+  known?: Promise<Sign>,
 ): Promise<Sign> {
   /** Firefox answers nothing of this while it clears, and goes on with that only once the disk Worker has woken up. */
   const wakingDisk = <T>(answer: Promise<T>): Promise<T> => {
@@ -366,5 +360,13 @@ export async function watchSign(
     return patiently(open, { isAnswer })
   }
   // A clear ends a look that is under way.
-  return open().catch(() => openAgain())
+  const sign = await open().catch(() => openAgain())
+  void known?.then(async ({ text }) => {
+    if (text === sign.text) return
+    // The site was cleared between the two looks, whoever has looked first.
+    doubt()
+    await pause(SURE_MS)
+    if (!signal.aborted) onCleared()
+  })
+  return sign
 }
