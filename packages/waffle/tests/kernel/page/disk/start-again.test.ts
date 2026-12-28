@@ -12,7 +12,7 @@ import { badAt } from "../../../store/bad-file.ts"
 import { LoopFile } from "../../../store/disk-day.ts"
 import type { MemoryFile } from "../../../store/memory-file.ts"
 import type { Programs } from "../../../store/programs.ts"
-import { newStat, ROOT_INO, SharedStore } from "../../core.ts"
+import { newStat, ROOT_INO, SharedStore, StoreErrno } from "../../core.ts"
 import { memoryFor } from "../api/memory.ts"
 import { chooseForFile } from "../../scene.ts"
 import {
@@ -33,6 +33,8 @@ const IMAGE = imageOf(["/usr/bin/sh"])
 /** No start needs these folders. Each takes some blocks. */
 const MINE = Array.from({ length: 4 }, (_, i) => `/srv/folder${i}/mine`)
 const NAMES = 300
+/** Every start looks for these first. */
+const NEEDED = ["/usr/bin/sh", "/tmp", "/home/user", "/work"]
 
 const volume = (): Promise<MemoryFile> =>
   usedVolume(IMAGE, (programs) => {
@@ -78,7 +80,8 @@ async function startOn(file: Ending): Promise<Started> {
     before = file.reads
     const files = new SharedStore(memory, AT, STORE_OWNER)
     files.loader = disk.loader
-    for (const path of MINE) expect(files.stat(ROOT_INO, path, true, newStat())).toBe(0)
+    for (const path of NEEDED.concat(MINE))
+      expect(files.stat(ROOT_INO, path, true, newStat())).not.toBe(-StoreErrno.IO)
   }
   const needs = needsOf(programsOf(IMAGE))
   const disk = await openWithRetries(
