@@ -7,7 +7,7 @@ import { join } from "node:path"
 import { untilObserved } from "../../../testing/page-wait.ts"
 import { kernelGuests } from "../runner/kernel-guests.ts"
 import { KernelPage } from "../runner/kernel-page.ts"
-import { When } from "../runner/names.ts"
+import { Engine, When } from "../runner/names.ts"
 import { planned } from "../runner/plan.ts"
 import { Site } from "../runner/sites.ts"
 import { MINUTE_MS, ONLY_NEW, PAGES, type Suite } from "../runner/suite.ts"
@@ -157,17 +157,22 @@ function lastSleeps(): string {
 interface Measured {
   readonly longest: number
 }
+/** WebKit keeps only a few fast memories. A page that makes more collects garbage at once. */
+const FOR_WEBKIT = 12
+/**
+ * Chromium has room for about 120 in all Workers of a page, and only the page can collect its own. With as many as in WebKit
+ * a program that starts in a late round may get none.
+ */
+const FOR_OTHERS = 2
 /** Runs in the page: makes memories, and drops those of the round before. Answers its longest pause. */
-async function collect(): Promise<Measured> {
-  /** WebKit keeps only a few fast memories. A page that makes more collects garbage at once. */
-  const MEMORIES = 12
+async function collect(memories: number): Promise<Measured> {
   const LIVE_OBJECTS = 300_000
   const page = globalThis as { live?: unknown; held?: unknown }
   page.live ??= Array.from({ length: LIVE_OBJECTS }, (_, i) => ({ i, list: [i] }))
   const held: WebAssembly.Memory[] = []
   page.held = held
   let longest = 0
-  for (let i = 0; i < MEMORIES; i++) {
+  for (let i = 0; i < memories; i++) {
     const began = performance.now()
     held.push(new WebAssembly.Memory({ initial: 1, maximum: 16 }))
     longest = Math.max(longest, performance.now() - began)
@@ -187,6 +192,9 @@ async function sleepers(run: TestRun): Promise<void> {
   const chosen = run.choose(Object.entries(CASES).map(([name, sleeper]) => ({ name, sleeper })))
   if (chosen.length === 0) return
   let heavy: Sleeper = chosen[0]!.sleeper
+  const { engine } = run.plan
+  const isWebKit = engine !== Engine.Chromium && engine !== Engine.Firefox
+  const memories = isWebKit ? FOR_WEBKIT : FOR_OTHERS
   const respond = async (path: string): Promise<Response> => {
     const script = await Bun.file(join(planned.site(run.plan.folder, Site.New), path)).text()
     return new Response(scriptBefore(heavy.isAsleepInEvents === true) + script, {
@@ -219,7 +227,7 @@ async function sleepers(run: TestRun): Promise<void> {
           )
         const problem = await untilObserved(isAsleep, "all to fall asleep", ASLEEP_MS).catch(String)
         if (problem) return tellAwake(run, page, `round ${round}: ${problem}`)
-        const measured = await page.tab.evaluate(collect, undefined)
+        const measured = await page.tab.evaluate(collect, memories)
         longest = Math.max(longest, measured.longest)
       }
       return longest < LONGEST_PAUSE_MS ? undefined : `the page stood still for ${longest} ms`
