@@ -169,6 +169,8 @@ for (const [way, remove] of Object.entries(WAYS)) {
       const isBelow = system.stat(at(BELOW + 1)) === -StoreErrno.NOENT
       if (isBelow && times < MOST_TIMES && system.rename(at(BELOW), `${OUT}${times}`) === 0) {
         for (let level = BELOW; level <= LEVELS; level++) expect(system.mkdir(at(level))).toBe(0)
+        // The page only opens the lowest one when there is something in it, and then closes the one above.
+        expect(system.write(`${at(LEVELS)}/file`, bytesOf("gone"))).toBe(4)
         times++
       }
       return step()
