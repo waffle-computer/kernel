@@ -3,6 +3,7 @@ import type { ErrnoCode } from "../../vfs/errno.ts"
 import type { StorageErrorDetail } from "../../vfs/runtime-error.ts"
 import type { VfsErrorCode } from "../../vfs/shared/error-code.ts"
 import type { RuntimeStartupStage } from "../../vfs/shared/startup-stage.ts"
+import type { Sign } from "../../store/disk/site-sign.ts"
 import type { BellOf, CoreModules, KernelLayout } from "../core.ts"
 
 interface Setup {
@@ -97,6 +98,8 @@ export type FromDisk =
       readonly isInDoubt?: boolean
       readonly found?: FoundVolume
     }
+  /** The site's sign, once this Worker has found it. That can be after the volume is ready. The page compares it with its own. */
+  | { readonly sign: Sign }
   /** As `lostSince` with a doubt, when that shows only after the volume is ready. */
   | { readonly inDoubtSince: number }
   | { readonly erased: true }
