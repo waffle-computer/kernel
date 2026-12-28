@@ -545,9 +545,14 @@ export class SharedDisk {
     this.commits++
     this.sweep.committed()
     // Before anybody hears that nothing is on its way any more.
-    this.w.set(this.index.latest, Head.LATEST_SAVED)
+    this.tellSaved()
     Atomics.add(this.w, Head.COMMITS, 1)
     this.answers.saved()
+  }
+
+  /** A flush has returned for all commits, and nothing in the tree is in none. */
+  private tellSaved(): void {
+    this.w.set(this.index.latest, Head.LATEST_SAVED)
   }
 
   private hasLeftovers = true
@@ -850,6 +855,8 @@ export class SharedDisk {
     // After its first flush, whatever none has covered is this mount's own. A sync that waits for that must not say that it is saved.
     if (isInDoubt && this.flushes > 0) throw new NotWritten(Errno.IO, "a block cannot be read")
     this.isProven = this.flush()
+    // The file may have ended in the flush of the last commit, and no other commit has to come after it.
+    if (this.isProven && !isInDoubt && this.unlogged.length === 0) this.tellSaved()
     if (!this.isProven || !isInDoubt) return this.isProven
     this.root.mustConfirm(this.log.group)
     this.tellDoubt()

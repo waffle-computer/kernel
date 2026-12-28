@@ -2,6 +2,7 @@
 import { afterAll, afterEach, expect, setSystemTime, test } from "bun:test"
 import { Head, newStat, OpenFlag, ROOT_INO, Time } from "../../kernel/core.ts"
 import { Making } from "../../../kernel/core/making.ts"
+import { HandleLost } from "../../../store/disk/disk-file.ts"
 import type { Emptied } from "../../../store/disk/emptied.ts"
 import { hasUnsaved, lastChange } from "../../../store/disk/unsaved.ts"
 import { nsAt } from "../../../store/time.ts"
@@ -158,6 +159,29 @@ test.each([true, false])(
     expect(isUnsaved(tab)).toBe(true)
   },
 )
+
+/** Its handle ends in the next flush. What was written stays, because the system has it. */
+class EndingFile extends MemoryFile {
+  isEnding = false
+  override flush(): void {
+    if (!this.isEnding) return super.flush()
+    this.isEnding = false
+    throw new HandleLost("ended")
+  }
+}
+test("a commit is saved once it is flushed again, after the file has ended in its flush", () => {
+  const file = new EndingFile()
+  const tab = saved(file)
+  const { store, disk } = tab
+  put(store, "/a/more")
+  file.isEnding = true
+  store.sync()
+  expect([file.isEnding, isUnsaved(tab)]).toEqual([false, true])
+  expect(disk.isStillMine()).toBe(true)
+  // Nothing has changed since, so there is no other commit.
+  expect(store.sync()).toBe(0)
+  expectSaved(tab, file)
+})
 
 function randomFrom(seed: number): (end: number) => number {
   let state = seed
