@@ -48,6 +48,28 @@ async function writeProgram({ runtime }: Place, path: string, data: string | Uin
 
 export const commandCases: readonly PageCase[] = [
   {
+    name: "the leader PID agrees with the shell before and after exec",
+    right: [exited(0), true],
+    async got({ runtime }) {
+      const script = `echo $$; exec ${DASH} -c 'echo $$'`
+      const command = runtime.spawn("/usr/bin/bash", ["-c", script], { env: ENV })
+      const pid = await command.pid
+      const { stdout, exit } = await command.result
+      return [exit, textOf(stdout.bytes) === `${pid}\n${pid}\n`]
+    },
+  },
+  {
+    name: "a refused signal rejects while the command runs and is harmless after exit",
+    right: ["signal: errno 28", signaled(9)],
+    async got(place) {
+      const command = await onceItRuns(place, DASH, ["-c", `echo on; ${LOOP}`])
+      const reason = await command.signal(35).catch((error: Error) => error.message)
+      const { exit } = await command.kill()
+      await command.signal(35)
+      return [reason, exit]
+    },
+  },
+  {
     name: "arguments, environment, folder, output and exit code",
     right: ["a b|1|/tmp\n", "bad\n", exited(3)],
     async got(place) {

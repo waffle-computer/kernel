@@ -130,6 +130,8 @@ interface Table {
   readonly isFree?: (table: Int32Array, row: number) => boolean
   /** Whether a field means nothing because of what else its row says. */
   readonly isUnused?: (table: Int32Array, row: number, field: number) => boolean
+  /** Whether only one of the cores uses a field so, as the row says in one of the two systems. */
+  readonly isOwn?: (table: Int32Array, row: number, field: number) => boolean
   /** Fields that hold a time of day, or a note that says nothing about the system. */
   readonly times?: readonly number[]
 }
@@ -231,11 +233,17 @@ const isOnlyHeld = (state: number): boolean =>
 export const IDLE_NAME = Array.from({ length: D.WORDS }, (_, field) => field).filter(
   (field) => field !== D.PARENT && field !== D.NEXT,
 )
+/** What is on a list, in its order. One that goes round is broken, which the rules say, and here it ends where it begins again. */
+function listFrom(first: number, nextOf: (one: number) => number): Set<number> {
+  const listed = new Set<number>()
+  for (let one = first; one > 0 && !listed.has(one); one = nextOf(one)) listed.add(one)
+  return listed
+}
 /** Slots for names that nobody has. Those that hold the rest of a long name have no parent either, so only the list tells. */
 export function freeNames({ at, store }: Tables): Set<number> {
   const free = new Set<number>()
-  for (let d = store[Head.DENTRY_FREE]!; d !== 0; d = store[at.dentry + d * D.WORDS + D.NEXT]!)
-    free.add(at.dentry + d * D.WORDS)
+  const nextOf = (d: number): number => store[at.dentry + d * D.WORDS + D.NEXT]!
+  for (const d of listFrom(store[Head.DENTRY_FREE]!, nextOf)) free.add(at.dentry + d * D.WORDS)
   for (let d = store[Head.DENTRY_HIGH]!; d < at.dentries; d++) free.add(at.dentry + d * D.WORDS)
   return free
 }
@@ -245,19 +253,32 @@ export function unusedPages({ at, store }: Tables): Set<number> {
     store[at.pageTable + page * PageField.WORDS + field]!
   const unused = new Set<number>()
   const add = (page: number): void => void unused.add(at.page + page * PAGE_WORDS)
-  for (let page = store[Head.PAGE_FREE]!; page !== 0; page = wordOf(page, PageField.NEXT)) add(page)
+  const nextOf = (page: number): number => wordOf(page, PageField.NEXT)
+  for (const page of listFrom(store[Head.PAGE_FREE]!, nextOf)) add(page)
   for (let page = store[Head.PAGE_HIGH]!; page < at.pages; page++) add(page)
   // These are still on the list for the disk.
   for (let page = 1; page < store[Head.PAGE_HIGH]!; page++)
     if (wordOf(page, PageField.STATE) & PageState.DROPPED) add(page)
   return unused
 }
-/** A page says which one follows it on the list of those to take again, also when it isn't on that list any more. */
+/**
+ * A page says which one follows it on a list, also when it isn't on that list any more. One that no file has any more, and that the
+ * disk still waits for, says of which it was.
+ */
 export function clearOldLinks({ at, store }: Tables): void {
-  const linkOf = (page: number): number => at.pageTable + page * PageField.WORDS + PageField.AGAIN
-  const listed = new Set<number>()
-  for (let page = store[Head.PAGE_AGAIN]!; page !== 0; page = store[linkOf(page)]!) listed.add(page)
-  for (let page = 1; page < at.pages; page++) if (!listed.has(page)) store[linkOf(page)] = 0
+  const wordOf = (page: number, field: PageField): number =>
+    at.pageTable + page * PageField.WORDS + field
+  const clearBeside = (heads: readonly Head[], link: PageField): void => {
+    const nextOf = (page: number): number => store[wordOf(page, link)]!
+    const lists = heads.map((head) => listFrom(store[head]!, nextOf))
+    for (let page = 1; page < at.pages; page++)
+      if (!lists.some((listed) => listed.has(page))) store[wordOf(page, link)] = 0
+  }
+  clearBeside([Head.PAGE_AGAIN], PageField.AGAIN)
+  clearBeside([Head.PAGE_FREE, Head.DIRTY_PAGES], PageField.NEXT)
+  for (let page = 1; page < at.pages; page++)
+    if (store[wordOf(page, PageField.STATE)]! & PageState.DROPPED)
+      store[wordOf(page, PageField.INODE)] = store[wordOf(page, PageField.INDEX)] = 0
 }
 /**
  * Free handles say what they were when they were in use, and only TypeScript takes one for a call that works on a file by its name. When
@@ -265,9 +286,8 @@ export function clearOldLinks({ at, store }: Tables): void {
  */
 export function clearFreeHandles({ at, store }: Tables): void {
   const rowOf = (handle: number): number => at.handle + handle * H.WORDS
-  const free: number[] = []
-  for (let handle = store[Head.HANDLE_FREE]!; handle !== 0; handle = store[rowOf(handle) + H.NEXT]!)
-    free.push(handle)
+  const nextOf = (handle: number): number => store[rowOf(handle) + H.NEXT]!
+  const free = Array.from(listFrom(store[Head.HANDLE_FREE]!, nextOf))
   for (; free.length > 0 && free.at(-1) === store[Head.HANDLE_HIGH]! - 1; free.pop())
     store[Head.HANDLE_HIGH]!--
   for (let handle = store[Head.HANDLE_HIGH]!; handle < at.handles; handle++)
@@ -350,16 +370,47 @@ const hasNoProcess = (table: Int32Array, row: number): boolean =>
 /** What is behind the name of a socket. */
 const isBehindName = (table: Int32Array, row: number, field: number): boolean =>
   field >= Socket.Name + Math.ceil(table[row + Socket.NameLength]! / WORD_BYTES)
-/** `Own` says who made these, or whom a FIFO has met. In the row of any other file it is what the last one has left there. */
-const WITH_OWN: readonly number[] = [FileKind.PipeRead, FileKind.PipeWrite, Kind.SOCKET, Kind.FIFO]
+/**
+ * `Own` says who made these, whom a FIFO has met, or what a file in a folder of the computer is. In the row of any other file it is what
+ * the last one has left there.
+ */
+const WITH_OWN: readonly number[] = [
+  FileKind.PipeRead,
+  FileKind.PipeWrite,
+  Kind.SOCKET,
+  Kind.FIFO,
+  Kind.FOLDER,
+]
 const isLeftByAnother = (table: Int32Array, row: number, field: number): boolean =>
   field === F.Own && !WITH_OWN.includes(table[row + F.Kind]!)
+/**
+ * Rust has a closed file of a folder of the computer on a list until the host has heard of it, and its row still says so once it is
+ * free. TypeScript tells the host while it closes the file.
+ */
+const wasOnList = (table: Int32Array, row: number, field: number): boolean =>
+  (field === F.Target || field === F.Own) &&
+  table[row + F.Kind] === FileKind.Free &&
+  table[row + F.Own]! < 0
 /** Of the head: when the lock was used and who lost it, for the message when it was misused. Only TypeScript notes that. */
 const LOCK_NOTES = [Head.WORK_AT, Head.STOP_AT, Head.LOST_BY, Head.LOST_TO, Head.LOST_AT]
 /** Of the head: how often something changed on names, and where. It only has to be even while nothing changes. */
 function isVersion(at: Layout, word: number): boolean {
   if (word === Head.NAMES || word === Head.MOVED) return true
   return word >= at.inode && word < at.dentry && (word - at.inode) % I.WORDS === I.SEQ
+}
+const versionsIn = (at: Layout): readonly number[] =>
+  [Head.NAMES as number, Head.MOVED].concat(
+    Array.from({ length: at.inodes }, (_, ino) => at.inode + ino * I.WORDS + I.SEQ),
+  )
+/** Each try begins with other numbers there, see `restore`. */
+export function clearVersions({ kernel, store, at }: Tables): void {
+  // The first word of what `/proc` tells about a process.
+  const commands = upTo(at.processes).map((slot) => COMMAND_BASE + slot * COMMAND_WORDS)
+  clearEven(store, versionsIn(at))
+  clearEven(kernel, commands)
+}
+function clearEven(table: Int32Array, words: readonly number[]): void {
+  for (const word of words) if ((table[word]! & 1) === 0) table[word] = 0
 }
 
 /**
@@ -409,28 +460,32 @@ export function nextDifference(
   return end
 }
 
-/** The rows of watches on files that were used, one behind the other. */
-function watchRows({ kernel, watches }: Tables): Int32Array {
-  const rows = new Int32Array(watchWords(kernel))
+/** The rows of watches on files that were used, one behind the other, and zeros up to `length` words. */
+function watchRows({ kernel, watches }: Tables, length = watchWords(kernel)): Int32Array {
+  const rows = new Int32Array(length)
   for (const [i, block] of watches.entries()) {
     const from = i * BLOCK_WORDS
-    rows.set(block.subarray(0, rows.length - from), from)
+    rows.set(block.subarray(0, Math.max(0, watchWords(kernel) - from)), from)
   }
   return rows
 }
-/**
- * Every word that differs, by table, row and place. `undone`: one of them is what an undo left. Then words that nobody
- * looks at may differ, because a change need not note those: fields of free rows, where to look for one, how often
- * the disk was told, and a time that was taken and not used.
- */
-export function differences(left: Tables, right: Tables, undone = false): string[] {
-  // Of the bytes behind the end of a file some may be cleared by now.
-  const [a, b] = undone ? [withoutTails(left), withoutTails(right)] : [left, right]
-  const { at } = a
-  const [watchesA, watchesB] = [watchRows(a), watchRows(b)]
-  const [freeA, freeB] = [once(() => freeNames(a)), once(() => freeNames(b))]
-  const [unusedA, unusedB] = [once(() => unusedPages(a)), once(() => unusedPages(b))]
-  const tables: readonly Table[] = [
+/** Where a word of these rows is. */
+export const watchAt = (
+  { watches }: Tables,
+  word: number,
+): readonly [block: Int32Array | undefined, at: number] => [
+  watches[Math.floor(word / BLOCK_WORDS)],
+  word % BLOCK_WORDS,
+]
+/** What is in the tables of a system, and which words mean nothing in them. `used` and `pages`: so many words of watches and pages are looked at. */
+function rulesFor(
+  tables: Tables,
+  used = watchWords(tables.kernel),
+  pages = tables.store[Head.PAGE_HIGH]!,
+): readonly Table[] {
+  const { at } = tables
+  const [free, unused] = [once(() => freeNames(tables)), once(() => unusedPages(tables))]
+  return [
     {
       name: "globals",
       of: "kernel",
@@ -459,6 +514,7 @@ export function differences(left: Tables, right: Tables, undone = false): string
       idle: [F.Refs, F.Flags, F.Target, F.Aux, F.Own],
       isFree: (table, row) => table[row + F.Kind] === FileKind.Free,
       isUnused: isLeftByAnother,
+      isOwn: wasOnList,
     },
     {
       name: "pipe",
@@ -467,6 +523,8 @@ export function differences(left: Tables, right: Tables, undone = false): string
       rows: at.pipes,
       words: Pipe.WORDS,
       idle: upTo(Pipe.WORDS),
+      // Who copies its bytes right now. It takes nothing out before it asks again.
+      busy: [Pipe.Shown],
       isFree: (table, row) => table[row + Pipe.State] === 0,
     },
     {
@@ -572,7 +630,7 @@ export function differences(left: Tables, right: Tables, undone = false): string
       name: "watch on a file",
       of: "watches",
       from: 0,
-      rows: Math.min(watchesA.length, watchesB.length) / FileWatch.WORDS,
+      rows: used / FileWatch.WORDS,
       words: FileWatch.WORDS,
       idle: [FileWatch.Number, FileWatch.Inode, FileWatch.Mask, FileWatch.NextHere],
       isFree: (table, row) => table[row + FileWatch.Owner] === 0,
@@ -604,7 +662,7 @@ export function differences(left: Tables, right: Tables, undone = false): string
       rows: at.dentries,
       words: D.WORDS,
       idle: IDLE_NAME,
-      isFree: (table, row) => (table === a.store ? freeA : freeB)().has(row),
+      isFree: (_store, row) => free().has(row),
     },
     {
       name: "handle",
@@ -630,32 +688,115 @@ export function differences(left: Tables, right: Tables, undone = false): string
       name: "page",
       of: "store",
       from: at.page,
-      rows: Math.max(a.store[Head.PAGE_HIGH]!, b.store[Head.PAGE_HIGH]!),
+      rows: pages,
       words: PAGE_WORDS,
       idle: PAGE_FIELDS,
-      isFree: (table, row) => (table === a.store ? unusedA : unusedB)().has(row),
+      isFree: (_store, row) => unused().has(row),
     },
   ]
-  const bad: string[] = []
-  for (const { name, of, from, rows, words, idle, busy, isFree, isUnused, times } of tables) {
+}
+/** A word that differs. `word` is counted from the first one of `of`. */
+export interface Difference {
+  readonly of: "kernel" | "store" | "watches"
+  readonly word: number
+  readonly one: number
+  readonly two: number
+  /** By table, row and place. */
+  readonly text: string
+}
+/**
+ * Every word that differs. `undone`: one of them is what an undo left. Then words that nobody looks at may differ, because a
+ * change need not note those: fields of free rows, where to look for one, how often the disk was told, a time that was taken and
+ * not used, and who was about to read from a pipe.
+ */
+export const differences = (left: Tables, right: Tables, undone = false): string[] =>
+  differentWords(left, right, undone).map(({ text }) => text)
+export const isAlike = (one: Int32Array, two: Int32Array): boolean =>
+  one.length === two.length && nextDifference(one, two, 0, one.length) === one.length
+/** Word for word, which is soon found out. */
+export const areAlike = (left: Tables, right: Tables): boolean =>
+  isAlike(left.kernel, right.kernel) &&
+  isAlike(left.store, right.store) &&
+  isAlike(watchRows(left), watchRows(right))
+export function differentWords(
+  left: Tables,
+  right: Tables,
+  undone = false,
+  most = MOST,
+): Difference[] {
+  if (areAlike(left, right)) return []
+  // Of the bytes behind the end of a file some may be cleared by now.
+  const [a, b] = undone ? [withoutTails(left), withoutTails(right)] : [left, right]
+  const { at } = a
+  const used = Math.max(watchWords(a.kernel), watchWords(b.kernel))
+  const [watchesA, watchesB] = [watchRows(a, used), watchRows(b, used)]
+  const pages = Math.max(a.store[Head.PAGE_HIGH]!, b.store[Head.PAGE_HIGH]!)
+  const [rulesA, rulesB] = [rulesFor(a, used, pages), rulesFor(b, used, pages)]
+  const bad: Difference[] = []
+  for (const [i, rule] of rulesA.entries()) {
+    const { name, of, from, rows, words, isOwn, times } = rule
     const [one, two] = of === "watches" ? [watchesA, watchesB] : [a[of], b[of]]
     const end = from + rows * words
     const next = (word: number): number => nextDifference(one, two, word, end)
-    for (let word = next(from); word < end && bad.length < MOST; word = next(word + 1)) {
+    for (let word = next(from); word < end && bad.length < most; word = next(word + 1)) {
       if (of === "store" && isVersion(at, word) && ((one[word]! | two[word]!) & 1) === 0) continue
       const field = (word - from) % words
       const row = word - field
       if (times?.includes(field)) continue
-      if (
-        undone &&
-        isFree &&
-        isFree(one, row) === isFree(two, row) &&
-        (isFree(one, row) ? idle : busy)?.includes(field)
-      )
-        continue
-      if (undone && isUnused?.(one, row, field) && isUnused(two, row, field)) continue
-      bad.push(`${name} ${(row - from) / words}, word ${field}: ${one[word]} and ${two[word]}`)
+      if (isOwn?.(one, row, field) || isOwn?.(two, row, field)) continue
+      if (undone && isLeftInBoth([rule, one], [rulesB[i]!, two], row, field)) continue
+      const text = `${name} ${(row - from) / words}, word ${field}: ${one[word]} and ${two[word]}`
+      bad.push({ of, word, one: one[word]!, two: two[word]!, text })
     }
   }
   return bad
+}
+/** The fields in which an undo may leave something, because they mean nothing in a row that is free, or in one that isn't. */
+function idleIn({ idle, busy, isFree }: Table, table: Int32Array, row: number): readonly number[] {
+  if (!isFree) return []
+  return (isFree(table, row) ? idle : busy) ?? []
+}
+function isLeftInBoth(
+  [rule, one]: readonly [Table, Int32Array],
+  [other, two]: readonly [Table, Int32Array],
+  row: number,
+  field: number,
+): boolean {
+  if (rule.isUnused?.(one, row, field) && other.isUnused?.(two, row, field)) return true
+  if (rule.isFree?.(one, row) !== other.isFree?.(two, row)) return false
+  return idleIn(rule, one, row).includes(field)
+}
+/**
+ * The words at which `differentWords` looks, and zeros for all others. It finds something in two systems just when these aren't the
+ * same, so one system alone can be compared with what is written down of it.
+ */
+export function comparedWords(tables: Tables, undone = false): Tables {
+  const { at, kernel, store, watches } = undone ? withoutTails(tables) : tables
+  const from = { kernel, store, watches: watchRows({ at, kernel, store, watches }) }
+  const into = {
+    kernel: new Int32Array(kernel.length),
+    store: new Int32Array(store.length),
+    watches: new Int32Array(watches.length * BLOCK_WORDS),
+  }
+  for (const rule of rulesFor({ at, kernel, store, watches }))
+    keepWords(rule, from[rule.of], into[rule.of], undone)
+  clearEven(into.store, versionsIn(at))
+  const blocks = watches.map((_, i) =>
+    into.watches.subarray(i * BLOCK_WORDS, (i + 1) * BLOCK_WORDS),
+  )
+  return { at, kernel: into.kernel, store: into.store, watches: blocks }
+}
+function keepWords(rule: Table, table: Int32Array, into: Int32Array, undone: boolean): void {
+  const { from, rows, words, times = [], isUnused, isOwn } = rule
+  const end = from + rows * words
+  into.set(table.subarray(from, end), from)
+  const skips = [isOwn, undone ? isUnused : undefined].filter((skip) => skip !== undefined)
+  if (!undone && skips.length === 0 && times.length === 0) return
+  const fields = skips.length > 0 ? upTo(words) : []
+  for (let row = from; row < end; row += words) {
+    for (const field of times) into[row + field] = 0
+    if (undone) for (const field of idleIn(rule, table, row)) into[row + field] = 0
+    for (const field of fields)
+      if (skips.some((skip) => skip(table, row, field))) into[row + field] = 0
+  }
 }

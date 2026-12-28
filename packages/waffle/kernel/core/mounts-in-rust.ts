@@ -60,7 +60,10 @@ export class MountsInRust {
   /** Where a volume is now. `undefined` when it can't be said at once. */
   pathOf(row: number): string | undefined {
     const facts = this.own.look(HERE, { from: row, wants: FactsText.PATH })
-    return typeof facts === "object" ? facts.text : undefined
+    if (typeof facts === "object") return facts.stat?.type === FileType.DIR ? facts.text : undefined
+    // It throws when no look can be made at all.
+    this.core.sure(facts)
+    return undefined
   }
   /**
    * Follows links, but not one that a program can have made: that could cover what belongs to the system. `place` is the directory
@@ -81,7 +84,7 @@ export class MountsInRust {
       if (stat.type !== FileType.DIR) return -Errno.NOTDIR
       if (user !== ROOT) return -Errno.ACCES
       place = facts.text
-      const rooted = { how: PathHow.KEEPS_NAME, parent: 0, moved }
+      const rooted = { how: PathHow.KEEPS_NAME, moved }
       const asSeen: Beside = { acts: ActsAs.Itself, from: stat.row, expected: stat, rooted }
       const all = mode | flagsOf(wanted)
       return orAgain(this.core.needing(asSeen, (core) => core.tryMount(NO_PATH, all, limit)))

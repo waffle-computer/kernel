@@ -1,9 +1,9 @@
 import { ALONE, Change, OF_OPEN_FILES, type Witness } from "./witness.ts"
-import { DirSink, Errno, FileType, LockKind, OpenFlag, ROOT_INO, SOURCE_WORDS, Stat, Store, Time } from "../store.ts"
+import { type DirSink, Errno, FileType, LockKind, OpenFlag, ROOT_INO, SOURCE_WORDS, type Stat, type Store, Time } from "../store.ts"
 import { highOf, lowOf, putNs, TIME_NOW } from "../time.ts"
 import type { ComputedFiles } from "./computed.ts"
 import {
-  BUCKET_NAMES, COLD_MAP, COMPUTED, DentryField as D, DentryFlag, DIRECT_PAGES, DiskState, Durable, END, FIRST_VOLUME, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, Layout,
+  BUCKET_NAMES, COLD_MAP, COMPUTED, DentryField as D, DentryFlag, DIRECT_PAGES, DiskState, Durable, END, FIRST_VOLUME, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, type Layout,
   fileAt, FIRST_COOKIE, HAS_SOURCE, LAST_COOKIE, LAST_FILE, LONG_COPY, LONGEST_PATH, MapPage, MEMORY_SHARE, ModeFlag, MOST_LINK_TEXT, MountField, NAME_LENGTH, OVERFLOW_WORDS,
   OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, PERMISSIONS, PLACES_LOST_LEAST, ROOM_TRIES, STEP_LOOKS, STEP_PAGES, UNDO_PAIRS, WRITE_PAGES,
 } from "./layout.ts"

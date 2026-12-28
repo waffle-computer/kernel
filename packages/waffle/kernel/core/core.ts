@@ -78,6 +78,8 @@ export interface Around {
   readonly worker: number
   /** A process of this Worker may go on. */
   readonly onWake?: ((slot: number) => void) | undefined
+  /** Nobody has the file in a folder of the computer any more that has this ticket. It may be told twice. */
+  readonly onClosedInFolder?: ((ticket: number) => void) | undefined
   /** What the Worker for programs without the tables sleeps on, in a system that has one. */
   readonly bell?: { readonly words: Int32Array } | undefined
   /** The page has left something for whoever has the lock next. */
@@ -127,6 +129,9 @@ export class RustCore extends HostCalls {
   readonly stage: Uint8Array
   /** What a call takes from there. */
   readonly staged: Part
+  /** What a long read takes from its pipe. */
+  private readonly shown: Part
+  private readonly tables: Uint8Array
   protected readonly words: Int32Array
   /** Where the bytes of a long write go. */
   readonly held: HeldPages
@@ -153,6 +158,8 @@ export class RustCore extends HostCalls {
     const area = areaOf(modules, at, worker).fill(0)
     this.stage = area.subarray(AREA.STAGE, AREA.STAGE + AREA.STAGE_BYTES)
     this.staged = new Part(this.stage)
+    this.tables = new Uint8Array(modules.tables.buffer)
+    this.shown = new Part(this.tables)
     this.held = new HeldPages(area, at)
     this.wanted = new Int32Array(area.buffer, area.byteOffset + AREA.WANTED, WANTED_NAME.WORDS)
     const host = {
@@ -180,6 +187,7 @@ export class RustCore extends HostCalls {
         return all.length
       },
       asked_over: (slot: number) => this.questions.withdraw(slot),
+      closed: (ticket: number) => this.around.onClosedInFolder?.(ticket),
       spend: (calls: number) => this.spend(calls),
       random: (bytes: number) => this.random(bytes),
     }
@@ -296,9 +304,20 @@ export class RustCore extends HostCalls {
     this.atOnce.file_over(this.caller(slot))
   }
   /**
-   * Copies between the stage and a program's memory, for calls that move much, and from there into the pages that a long write
-   * has taken. Nobody has the lock then. The part beside the program has looked that the bytes are in the memory, and the stage
-   * ends where it ends.
+   * Copies bytes that a read has shown, from this place in the tables. They are still in their pipe, and nobody has the lock, so
+   * they can be those of others by now. Only a program that is alone in its memory gets here.
+   */
+  lift(from: number, program: Uint8Array, to: number, bytes: number): void {
+    program.set(this.shown.of(from, bytes), to)
+  }
+  /** Copies bytes of a program into the block that a write has got for them. Nobody else looks at it yet. */
+  lower(from: Uint8Array, to: number): void {
+    this.tables.set(from, to)
+  }
+  /**
+   * Copies between the stage and a program's memory, for calls that move much, from there into the pages or the block that a long
+   * write has taken, and from a pipe to the program for a long read. Nobody has the lock then. The part beside the program has looked
+   * that the bytes are in the memory, and the stage ends where it ends.
    */
   private copies(memory: WebAssembly.Memory): Imports[string] {
     const { stage, staged, held } = this
@@ -323,10 +342,25 @@ export class RustCore extends HostCalls {
       program.set(staged.of(offset, bytes), from)
     }
     const pour = (from: number, bytes: number): void => held.add(partAt(from, bytes))
+    const lift = (from: number, to: number, bytes: number): void => {
+      const at = to >>> 0
+      reach(at + bytes)
+      this.lift(from >>> 0, program, at, bytes)
+    }
+    const lower = (from: number, to: number, bytes: number): void =>
+      this.lower(partAt(from, bytes), to >>> 0)
+    const clear = (to: number, bytes: number): void => {
+      const from = to >>> 0
+      reach(from + bytes)
+      program.fill(0, from, from + bytes)
+    }
     return {
       fill: fill as WebAssembly.ImportValue,
       empty: empty as WebAssembly.ImportValue,
       pour: pour as WebAssembly.ImportValue,
+      lift: lift as WebAssembly.ImportValue,
+      lower: lower as WebAssembly.ImportValue,
+      clear: clear as WebAssembly.ImportValue,
     }
   }
   /** How a program that sleeps in its calls waits, for `beside`. */

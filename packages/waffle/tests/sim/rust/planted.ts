@@ -48,9 +48,9 @@ const freesTheLockAndTellsNobody = fault(
 )
 /**
  * `find` is a `let`, or other whole statements, or an expression that can stand in parentheses, and `replace` is what stands
- * there instead. One module has all of them, and is told with its start which one counts. Only `faultsInTypeScript` are not in
- * it, and `terminalFaultsInCalls`. The same fault in the TypeScript core has the same name. There are more of those, and each of
- * the others has its reason. None is missing because nothing found it.
+ * there instead. One module has all of them, and is told with its start which one counts. Only `faultsInTypeScript`,
+ * `terminalFaultsInCalls` and `diskFaultsInCalls` are not in it. The same fault in the TypeScript core has the same name. There
+ * are more of those, and each of the others has its reason. None is missing because nothing found it.
  *
  * With both cores the same code in TypeScript waits for the lock, steps aside, asks whether a Worker has to stop, gives up a system,
  * and sees to what the disk Worker has left. That is most of `lock/turns/faults.ts`, and in `lock/lives/faults.ts`:
@@ -107,7 +107,7 @@ const lives = [
     "    let settled = settle();\n",
     "    let settled = 0;\n",
   ),
-  // The core in TypeScript gives it back right after that, so only a look between the two finds it.
+  // The next call of this Worker puts it right, so there is a look at the lock before that one.
   fault(
     "broken-call-keeps-the-lock",
     FREE,
@@ -206,7 +206,7 @@ const lives = [
     "    if is_owned_as(mine) {\n        return false;\n    }\n",
     "    if is_owned_as(mine) {\n        return true;\n    }\n",
   ),
-  // The core in TypeScript would do the same, so only the look at each answer finds these.
+  // In the system TypeScript would do the same then, so only the look at each answer finds these.
   fault(
     "stop-left-to-typescript",
     NO_ERROR,
@@ -218,7 +218,7 @@ const lives = [
     "burial-left-to-typescript",
     NO_ERROR,
     BURIAL,
-    "        close_orphans(locked);\n",
+    "        close_orphans(locked, gone);\n",
     "        return Err(Refusal::NotHere);\n",
   ),
   fault(

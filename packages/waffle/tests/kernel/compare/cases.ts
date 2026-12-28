@@ -7,7 +7,7 @@
  * the first version tells. Every case runs as it is, with a shared memory, with a disk, and with a stop at each step.
  */
 import { BURIAL_CASES } from "./burial-cases.ts"
-import type { Case } from "./case.ts"
+import { type Case, type Cases, joined } from "./case.ts"
 import { ATTRIBUTE_CASES } from "./attribute-cases.ts"
 import { DESCRIPTOR_CASES } from "./descriptor-cases.ts"
 import { ELSEWHERE_CASES } from "./elsewhere-cases.ts"
@@ -25,24 +25,26 @@ import { SYSTEM_CASES } from "./system-cases.ts"
 import { TERMINAL_CASES } from "./terminal-cases.ts"
 import { VOLUME_CASES } from "./volume-cases.ts"
 
+/** By the name of the file that has their answers, see `answers.ts`. */
+export const GROUPS: Readonly<Record<string, Cases>> = {
+  attribute: ATTRIBUTE_CASES,
+  burial: BURIAL_CASES,
+  descriptor: DESCRIPTOR_CASES,
+  elsewhere: ELSEWHERE_CASES,
+  file: FILE_CASES,
+  folder: FOLDER_CASES,
+  job: JOB_CASES,
+  name: NAME_CASES,
+  "opened-name": OPENED_NAME_CASES,
+  process: PROCESS_CASES,
+  room: ROOM_CASES,
+  search: SEARCH_CASES,
+  signal: SIGNAL_CASES,
+  start: START_CASES,
+  system: SYSTEM_CASES,
+  terminal: TERMINAL_CASES,
+  volume: VOLUME_CASES,
+}
 export const CASES: ReadonlyMap<string, Case> = new Map(
-  [
-    ATTRIBUTE_CASES,
-    BURIAL_CASES,
-    DESCRIPTOR_CASES,
-    ELSEWHERE_CASES,
-    FILE_CASES,
-    FOLDER_CASES,
-    JOB_CASES,
-    NAME_CASES,
-    OPENED_NAME_CASES,
-    PROCESS_CASES,
-    ROOM_CASES,
-    SEARCH_CASES,
-    SIGNAL_CASES,
-    START_CASES,
-    SYSTEM_CASES,
-    TERMINAL_CASES,
-    VOLUME_CASES,
-  ].flatMap((cases) => Object.entries(cases)),
+  Object.entries(joined(...Object.values(GROUPS))),
 )

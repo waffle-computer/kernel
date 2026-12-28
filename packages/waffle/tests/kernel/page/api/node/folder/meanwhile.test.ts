@@ -4,9 +4,9 @@ import { EBADF, ENOENT, Open } from "../../../../../../kernel/abi/wire.ts"
 import { computer } from "../../../../../../kernel/node/folder/computer.ts"
 import { Program } from "../../../../compare/program.ts"
 import { FOLDER } from "../../../../core/outside.ts"
-import { Access, Kind, P, Volumes } from "../../../../core.ts"
+import { Access, F, Kind, P, Volumes } from "../../../../core.ts"
 import { chooseForFile } from "../../../../scene.ts"
-import { AT_CWD, makeWorld, newWorker, OTHER, type World } from "../../../../world.ts"
+import { AT_CWD, broken, makeWorld, newWorker, OTHER, type World } from "../../../../world.ts"
 import { mountIn } from "./in-world.ts"
 import { openIn, Tree } from "./tree.ts"
 
@@ -18,13 +18,21 @@ let world: World
 let other: World
 /** Done once, when the computer is asked the next time what a file is. */
 let meanwhile: (() => void) | undefined
+/** The same when it opens the next one for a program. */
+let whileOpening: (() => void) | undefined
 
 beforeEach(() => {
   tree = new Tree()
   world = makeWorld()
   other = newWorker(world.kernel.memory, world.at, OTHER, world.tasks)
-  meanwhile = undefined
+  meanwhile = whileOpening = undefined
   mountIn([world, other], tree, {
+    openData(file, flags) {
+      const work = whileOpening
+      whileOpening = undefined
+      work?.()
+      return computer.openData(file, flags)
+    },
     look(file) {
       const work = meanwhile
       meanwhile = undefined
@@ -76,6 +84,27 @@ test("a call for a file is EBADF when its row has just become another file's", (
   const into = new Uint8Array(1)
   expect([read(proc, row, into, false), readAt!(proc, row, into, 0)]).toEqual([-EBADF, -EBADF])
   expect(name!(row)).toBe("(unreachable)")
+})
+test("a descriptor that is closed while its file is being opened can be another file's by then", () => {
+  const { by, kernel, seat } = world
+  const { proc } = seat
+  // The next one gets the same descriptor and the same row.
+  const fd = openFile(world, "file")
+  const row = kernel.file(proc.home, fd)
+  expect(by.close(proc, fd)).toBe(0)
+  const before = openIn(tree)
+  let kind: number | undefined
+  whileOpening = () => {
+    expect(other.by.close(proc, fd)).toBe(0)
+    expect(other.by.open(proc, AT_CWD, "/new", true, Open.CREAT, Access.Read, 0, 0o644)).toBe(fd)
+    expect(kernel.file(proc.home, fd)).toBe(row)
+    kind = kernel.fileWord(row, F.Kind)
+  }
+  expect(openFile(world, "file")).toBe(fd)
+  expect(kind).not.toBeUndefined()
+  expect(kernel.fileWord(row, F.Kind)).toBe(kind!)
+  expect(broken(world).concat(kernel.audit())).toEqual([])
+  expect(openIn(tree)).toEqual(before)
 })
 test("a file isn't opened when its folder was unmounted before the program had it", () => {
   let unmounted = -1

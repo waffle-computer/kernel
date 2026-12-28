@@ -1,6 +1,8 @@
 import { APART } from "../../../store/disk/flushes.ts"
+import { StoreErrno } from "../../kernel/core.ts"
 import type { RunReport } from "../engine.ts"
 import type { CaseName } from "./cases.ts"
+import { OpKind } from "./model.ts"
 import { notesOf } from "./trace.ts"
 
 /** What the programs of a case hear of their `fsync`s, and the page of a loss. */
@@ -55,3 +57,32 @@ export const heard: Partial<Record<CaseName, readonly Heard[]>> = {
   "unread-block-before-the-file-ends-for-good": [SAVED, DOUBT, SAVED, FAILED, SAVED],
   "own-block-comes-back": [SAVED, FAILED, SAVED, SAVED],
 }
+
+/** A call for the contents of a file, and what it answered: 0 or an errno. */
+type Answered = readonly [kind: string, errno: number]
+const CONTENTS = new RegExp(
+  `^(?:meanwhile )?(${OpKind.ARRIVE}|${OpKind.READ}) .*?(?:: errno (\\d+))?$`,
+)
+/** All of them, in order. One that waits is there again each time it is made. */
+export function answersIn(report: RunReport): readonly Answered[] {
+  const answers: Answered[] = []
+  for (const note of notesOf(report)) {
+    if (typeof note !== "string") continue
+    const [, kind, errno] = CONTENTS.exec(note) ?? []
+    if (kind === undefined) continue
+    // An error is noted after the call that it belongs to.
+    if (errno !== undefined) answers.pop()
+    answers.push([kind, Number(errno ?? 0)])
+  }
+  return answers
+}
+const WAITS: Answered = [OpKind.ARRIVE, StoreErrno.AGAIN]
+const IS_READ: Answered = [OpKind.READ, 0]
+/**
+ * What it has to be in `contents-wait-for-room-on-a-full-disk`, where a refused write explains any errno. The program that waits hears
+ * that the disk is full only from the core in Rust. With both, later reads find the contents.
+ */
+export const answersOnFullDisk = {
+  TYPESCRIPT: [WAITS, WAITS, IS_READ, IS_READ],
+  RUST: [WAITS, WAITS, [OpKind.ARRIVE, StoreErrno.NOSPC], IS_READ, IS_READ],
+} as const satisfies Record<string, readonly Answered[]>

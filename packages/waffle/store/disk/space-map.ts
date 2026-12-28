@@ -40,7 +40,11 @@ export function writeMap(space: Space, picture: Int32Array, blocks: readonly num
 }
 
 /** Mark everything in `space` that the map at this place says. Returns the map's own blocks. */
-export function readMap(file: DiskFile, space: Space, place: MapPlace): number[] {
+export function readMap(
+  file: DiskFile,
+  space: Pick<Space, "markSegment">,
+  place: MapPlace,
+): number[] {
   const blocks: number[] = []
   for (let next = place; next.block !== 0;) {
     const words = new Int32Array(PAGE_WORDS)

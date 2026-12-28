@@ -8,10 +8,9 @@
 import { Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
 import {
   ActsAs,
-  type FilesInRust,
   FileType,
   Head,
-  newStat,
+  type PageFilesInRust,
   StoreErrno,
   type StoreStat,
 } from "../../../core.ts"
@@ -24,7 +23,8 @@ import { digestOfText } from "./digest.ts"
 import { type Folder, isDirectory, mustBe } from "./folder.ts"
 import type { Session } from "./session.ts"
 import { entryVersion, isSameVersion } from "./versions.ts"
-import { End, Walk } from "./walk.ts"
+import { End } from "./walk.ts"
+import { type Walker, walkerOf } from "./walker.ts"
 
 /** Somebody who moves directories all the time cannot keep the page busy forever. */
 const TRIES = 5
@@ -78,7 +78,7 @@ interface Job {
 
 const retry = (why: string): VfsErrnoError => new VfsErrnoError(Errno.EAGAIN, why)
 /** Why what the path leads to is not replaced. An errno, or for whom the page would do it. */
-function admit({ ifVersion, exclusive, ifSize, ifSingleLink }: Conditions, walk: Walk): number {
+function admit({ ifVersion, exclusive, ifSize, ifSingleLink }: Conditions, walk: Walker): number {
   const { found, hasSlash, isThere, user } = walk
   if (exclusive && isThere) return -StoreErrno.EXIST
   mustBe(ifVersion, walk)
@@ -205,24 +205,30 @@ export class Replacing {
     plan: Omit<Receipt, "version">,
   ): Promise<Receipt | undefined> {
     const { files } = this.steps
-    const walk = new Walk(files)
+    const walk = walkerOf(files)
+    let own: StoreStat | undefined
     let receipt: Receipt | undefined
     const look = (): number => {
-      const own = this.look(walk, folder, order, area, file)
-      if (typeof own === "number") return own
+      const waits = this.look(walk, folder, order, area, file)
+      if (typeof waits === "number") return waits
+      own = waits
       receipt = isOf(walk, own) ? { ...plan, version: entryVersion(own, walk) } : undefined
       return ROOT
     }
     const change = (): number =>
       receipt ? area.write(id, receipt) : files.chown(area.row, file, walk.user, walk.user)
-    must(await this.steps.inOneHold(look, change), order.path)
+    const inRust = (rust: PageFilesInRust): number =>
+      receipt
+        ? area.write(id, receipt)
+        : rust.chown(file, walk.user, { acts: ActsAs.Itself, from: area.row, expected: own })
+    must(await this.steps.lookAndChange(look, change, inRust), order.path)
     return receipt
   }
   /** Carries out what was announced. False when the path leads somewhere else by now, or the file is not the same. */
   private async move(job: Job, receipt: Receipt): Promise<boolean> {
     const { area, file, folder, order } = job
     const { files } = this.steps
-    const walk = new Walk(files)
+    const walk = walkerOf(files)
     let same: StoreStat | undefined
     const look = (): number => {
       const own = this.look(walk, folder, order, area, file)
@@ -237,7 +243,7 @@ export class Replacing {
     }
     const change = (): number =>
       same ? counted(files.rename(area.row, file, walk.directory, walk.name))! : 0
-    const inRust = (rust: FilesInRust): number | undefined => {
+    const inRust = (rust: PageFilesInRust): number | undefined => {
       if (!same) return 0
       const own = { from: area.row, expected: same, unchanged: same, changed: same }
       const acts = walk.user === ROOT ? ActsAs.Itself : ActsAs.ForUser
@@ -255,7 +261,7 @@ export class Replacing {
   }
   /** For the first half of a hold: follows the path once more, and answers what waits, or an errno. */
   private look(
-    walk: Walk,
+    walk: Walker,
     folder: Folder,
     order: Order,
     area: Area,
@@ -266,9 +272,7 @@ export class Replacing {
     const errno = reached < 0 ? reached : admit(order, walk)
     if (errno < 0) return errno
     files.actFor(ROOT, ROOT)
-    const own = newStat()
-    const missing = files.stat(area.row, file, false, own)
-    return missing < 0 ? missing : own
+    return area.look(file)
   }
   private get changes(): number {
     return Atomics.load(this.session.files.w, Head.CHANGES) >>> 0
@@ -276,5 +280,5 @@ export class Replacing {
 }
 
 /** Whether a file belongs to whom it would if it were made there. Of a link, nobody cares. */
-const isOf = ({ user }: Walk, { type, uid }: StoreStat): boolean =>
+const isOf = ({ user }: Walker, { type, uid }: StoreStat): boolean =>
   type === FileType.LINK || uid === user
