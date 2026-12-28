@@ -141,11 +141,14 @@ export class FilesInRust implements WorkerFiles {
   private async loadProgram(ahead: boolean): Promise<void> {
     const { program } = this.own
     const handle = program.openProgram(PROGRAM, ahead)
+    if (ahead && handle === -Errno.AGAIN) return
     if (isFull(handle)) return
     // A call that broke down may have closed one with this number, and `closeKept` hasn't looked since. This one is still in use.
     this.nameless.delete(handle)
-    if (program.openedProgram(handle) !== handle) throw new Error("an open program is not there")
-    await nextTurn()
+    const checked = program.openedProgram(handle, ahead)
+    if (checked === handle) await nextTurn()
+    else if (!ahead || checked !== -Errno.AGAIN) throw new Error("an open program is not there")
+    if (ahead) return this.core.forgetAhead(handle, this.kernel.mutex)
     this.forget(handle)
   }
   async seek(): Promise<void> {

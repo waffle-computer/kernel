@@ -777,12 +777,17 @@ export abstract class HostCalls {
     )
   }
   /** A speculative read can wait for disk pages, but never for the lock or a reply from the page. */
-  private ahead(work: () => number): number {
+  ahead(work: () => number): number {
     const answer = this.whole(work)
     if (answer !== Answer.BUSY) return answer === Answer.FROM_PAGE ? -Errno.NOENT : answer
     // No retry follows to clear the Worker's note that it waited for the lock.
     this.abandon()
     return -Errno.AGAIN
+  }
+  /** Rust checks the Worker under the lock. Within this Worker a later start or hint can reuse the same handle. */
+  private readonly starts = new Map<number, Unfinished>()
+  stillOpenBy(handle: number, by: Unfinished): boolean {
+    return this.starts.get(handle) === by
   }
   openProgram(slot: number, path: string, by: Unfinished): ProgramFacts | number | undefined {
     const ahead = slot === NO_THREAD
@@ -792,7 +797,11 @@ export abstract class HostCalls {
       if (ahead) return this.ahead(() => this.calls.open_program(caller, bytes, Number(true)))
       return this.locked("open_program", caller, bytes, Number(false))
     })
-    return this.factsAt(address)
+    const file = this.factsAt(address)
+    if (typeof file !== "object") return file
+    if (ahead) this.starts.delete(file.handle)
+    else this.starts.set(file.handle, by)
+    return file
   }
   openedProgram(slot: number, handle: number): ProgramFacts | number | undefined {
     if (slot === NO_THREAD)
@@ -843,7 +852,28 @@ export abstract class HostCalls {
     return this.call("keep_program", this.caller(slot), handle)
   }
   forgetProgram(slot: number, handle: number): number | undefined {
-    return this.freeing("forget_program", this.caller(slot === NO_THREAD ? HOME : slot), handle)
+    const answer = this.freeing("forget_program", this.caller(slot), handle)
+    this.starts.delete(handle)
+    return answer
+  }
+  /** A hint can give up on a read, but its handle must go back. Burial takes over if the Worker stops. */
+  async forgetAhead(handle: number, lock: Kernel["mutex"]): Promise<void> {
+    const caller = this.caller(HOME)
+    const close = () => this.calls.forget_program(caller, handle)
+    const reap = () => this.calls.reap(caller)
+    let closed = false
+    const finish = (): true | undefined => {
+      if (lock.isRetired) return true
+      if (!closed && this.ahead(close) === -Errno.AGAIN) return undefined
+      // A busy reap must never retry the close. Another start can have the handle by then.
+      closed = true
+      for (;;) {
+        const answer = this.ahead(reap)
+        if (answer === Answer.DONE) return true
+        if (answer === -Errno.AGAIN) return undefined
+      }
+    }
+    if (!finish()) await lock.again(finish)
   }
   fchdir(slot: number, fd: number): number | undefined {
     return this.freeing("fchdir", this.caller(slot), fd)
