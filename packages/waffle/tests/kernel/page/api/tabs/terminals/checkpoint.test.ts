@@ -56,6 +56,10 @@ async function setup(capture: Capture, terminalFormat = FORMAT) {
 async function next(reader: ReadableStreamDefaultReader<TerminalFrame>): Promise<TerminalFrame> {
   const { value } = await reader.read()
   if (!value) throw new Error("missing frame")
+  expect(value.at).toBeGreaterThanOrEqual(0)
+  expect(value.generation).toBeGreaterThanOrEqual(0)
+  expect(value.cols).toBeGreaterThan(0)
+  expect(value.rows).toBeGreaterThan(0)
   return value
 }
 
@@ -333,16 +337,16 @@ test("a grant revoked by the abort listener sends no cut", async () => {
   expect(sent).not.toContain(LeaderSays.Frames)
 })
 
-test("resizing an idle terminal bounds its history and restarts a view that missed it", async () => {
-  const { reader, local } = await setup(() => undefined)
-  await next(reader)
-  for (let step = 0; step < 4096; step++) local.resize(90 + (step % 2), 30)
-  expect(await next(reader)).toEqual({
-    isCut: true,
-    cols: 91,
-    rows: 30,
-    at: 0,
-    generation: 4097,
-    bytes: bytesOf(""),
-  })
-})
+test.each(["", "x", "xyz"])(
+  "a cut after resizing away all output from %p keeps the final position",
+  async (initial) => {
+    const { reader, local, print } = await setup(() => undefined)
+    if (initial) await print(initial)
+    else await next(reader)
+    for (let step = 0; step < 4096; step++) local.resize(90 + (step % 2), 30)
+    const position = { at: bytesOf(initial).length, cols: 91, rows: 30, generation: 4097 }
+    expect(await next(reader)).toEqual({ ...position, isCut: true, bytes: bytesOf("") })
+    await print("!")
+    expect(await next(reader)).toEqual({ ...position, isCut: false, bytes: bytesOf("!") })
+  },
+)

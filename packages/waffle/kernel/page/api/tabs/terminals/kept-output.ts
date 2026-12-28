@@ -47,7 +47,7 @@ export class KeptOutput {
     bytes.set(this.ring.subarray(0, bytes.length - head.length), head.length)
     return bytes
   }
-  /** The first byte that an empty screen can begin with. After a cut that is never in the middle of a character or a sequence. */
+  /** Best effort for a blank screen. Without a line feed or escape, even the last character may belong to a sequence. */
   start(): number {
     if (this.first === 0) return 0
     const kept = this.since(this.first)
@@ -58,9 +58,10 @@ export class KeptOutput {
     return this.first + (escape < 0 ? lastCharacter(kept) : escape)
   }
 }
-/** Where it starts in UTF-8. What comes next may still belong to it. */
+/** An empty suffix or one containing only continuation bytes has no character to start with. */
 function lastCharacter(bytes: Uint8Array): number {
-  let at = bytes.length - 1
-  while (at > 0 && (bytes[at]! & FOLLOWS_MASK) === FOLLOWS) at--
-  return (bytes[at]! & FOLLOWS_MASK) === FOLLOWS ? bytes.length : at
+  for (let at = bytes.length - 1; at >= 0; at--) {
+    if ((bytes[at]! & FOLLOWS_MASK) !== FOLLOWS) return at
+  }
+  return bytes.length
 }
