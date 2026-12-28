@@ -2,7 +2,7 @@
 import { giveMemory } from "../given-memory.ts"
 import { afterEach, expect, spyOn } from "bun:test"
 import { Op } from "../../../kernel/worker/wasm-code.ts"
-import { sh } from "../../../kernel/worker/driver.ts"
+import { sh } from "./driver.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { packedIn, versionProblem } from "../../../kernel/worker/packed.ts"
 import { PAGE } from "../../../kernel/worker/program.ts"

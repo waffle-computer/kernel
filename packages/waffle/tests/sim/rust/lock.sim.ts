@@ -28,5 +28,6 @@ const SHORT_LISTS = [
   "last-win-in-rust",
   "ends-after-stop-in-rust",
   "owner-of-the-lock-dies-in-rust",
+  "owner-of-the-lock-tidies-up-in-rust",
 ] as const
 for (const name of SHORT_LISTS) testOrders(name, lockSearchesInRust[name])

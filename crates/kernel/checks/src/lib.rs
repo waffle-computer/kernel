@@ -174,6 +174,26 @@ pub unsafe extern "C" fn break_pair(worker: u32, pair: u32, seen: u32) -> Answer
     })
     .into()
 }
+/// Copies words of the tables to where this Worker looks for them, all in one moment: nobody changes them meanwhile.
+///
+/// # Safety
+///
+/// The caller must ensure that so many words begin at `from` and at `into` in the tables, and that only this Worker uses those at
+/// `into`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn copy_words(worker: u32, from: u32, into: u32, words: u32) -> Answer {
+    let (worker, mut outside) = begin(worker);
+    let (from, into) = (from as *const Word<i32>, into as *const Own<i32>);
+    lock::with(&mut outside, worker, move |_| -> Result<(), Refusal> {
+        for index in 0..words as usize {
+            // SAFETY: by the contract of this function both are there, and any bits are a value of these words.
+            let (from, into) = unsafe { (&*from.add(index), &*into.add(index)) };
+            into.put(from.get());
+        }
+        Ok(())
+    })
+    .into()
+}
 /// How [`two_steps`] ends its second step. The test has the same numbers.
 mod ending {
     pub const WHOLE: u32 = 0;

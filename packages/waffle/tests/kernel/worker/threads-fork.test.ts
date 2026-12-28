@@ -1,6 +1,6 @@
 /** Git has threads and forks. Its parent hears from the kernel when there is no memory in which it could go on beside its child. */
 import { expect } from "bun:test"
-import { sh } from "../../../kernel/worker/driver.ts"
+import { sh } from "./driver.ts"
 import { NONE, type Task } from "../../../kernel/core.ts"
 import { type Image, pagesOf } from "../../../kernel/worker/program.ts"
 import { reservedFor } from "../../../kernel/worker/settled.ts"

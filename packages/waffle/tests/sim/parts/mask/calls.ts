@@ -1,11 +1,19 @@
 /** What a program does with its signals, whichever core the kernel has. */
 import { type Kernel, type MaskChange, P, takeSignal } from "../../../kernel/core.ts"
 import { ProgramInRust } from "../../rust/program.ts"
-import { fastCallsOf, processWord, type Tables, untilAnswered, untilWoken } from "../tables.ts"
+import {
+  fastCallsOf,
+  processWord,
+  type Tables,
+  untilAnswered,
+  untilWoken,
+  type WithFiles,
+} from "../tables.ts"
 
 /** A program has signal 1 at bit 0 of its mask, and the tables have it at bit 1. */
 const SET_AT = 8
 const MEMORY_BYTES = 16
+const ENTER_CRITICAL = 1
 export const maskOf = (signal: number): number => 1 << signal
 
 export interface SignalCalls {
@@ -18,6 +26,8 @@ export interface SignalCalls {
   change(how: MaskChange, signals: number, isDone: () => boolean): boolean
   /** The signal whose handler has to run now, or 0. */
   claim(): number
+  /** Run a handler that is due before putting off signals for the rest of this thread's life. */
+  putOff(handle: () => void): void
   /** Sleeps until somebody calls the thread. */
   sleep(): void
   /** Takes this signal although the thread holds it back, or sleeps until it comes, as `sigwait` does. Answers the signal. */
@@ -31,7 +41,7 @@ class InTypeScript implements SignalCalls {
   /** Where the program has its mask. */
   private readonly view = new DataView(new ArrayBuffer(MEMORY_BYTES))
   constructor(
-    tables: Tables,
+    tables: WithFiles,
     private readonly slot: number,
     /** The row of its process. */
     private readonly home: number,
@@ -55,6 +65,11 @@ class InTypeScript implements SignalCalls {
     const { kernel, slot } = this
     return kernel.deliverable(slot) ? kernel.claimSignal(slot) : 0
   }
+  putOff(handle: () => void): void {
+    const { kernel, slot } = this
+    if (kernel.wouldHoldBack(slot)) handle()
+    kernel.critical(slot, ENTER_CRITICAL)
+  }
   /** Without the lock, as `nanosleep` does. */
   sleep(): void {
     const { kernel, slot } = this
@@ -70,13 +85,11 @@ class InTypeScript implements SignalCalls {
   }
 }
 class InRust implements SignalCalls {
-  private readonly kernel: Kernel
   private readonly program: ProgramInRust
   constructor(
-    { kernel }: Tables,
+    private readonly kernel: Kernel,
     private readonly slot: number,
   ) {
-    this.kernel = kernel
     this.program = new ProgramInRust(kernel, slot)
   }
   /** Once the tables say so, the core has to say it too. A real program learns it from there and nowhere else. */
@@ -93,6 +106,11 @@ class InRust implements SignalCalls {
     const { program } = this
     return program.isCalled() ? program.claimSignal() : 0
   }
+  putOff(handle: () => void): void {
+    // `claim` asks the module whether a handler is due.
+    handle()
+    this.kernel.core!.critical(this.slot, true)
+  }
   sleep(): void {
     this.program.untilCalled()
   }
@@ -104,8 +122,8 @@ class InRust implements SignalCalls {
   }
 }
 export const signalCallsFor = (
-  tables: Tables,
+  { kernel, files }: Tables,
   slot: number,
   home: number,
-  isInRust: boolean,
-): SignalCalls => new (isInRust ? InRust : InTypeScript)(tables, slot, home)
+): SignalCalls =>
+  files ? new InTypeScript({ kernel, files }, slot, home) : new InRust(kernel, slot)

@@ -1,9 +1,9 @@
-import { KernelRows as K, LOCK_OWNER, P, PAGE_OWNER, WOULD_BLOCK } from "../../../kernel/core.ts"
+import { KernelRows as K, LOCK_OWNER, P, WOULD_BLOCK } from "../../../kernel/core.ts"
 import { Seen } from "../../lock/watch.ts"
 import { Happened, type Note, type Rules } from "../../threads.ts"
 import { Called } from "../calls.ts"
 import { PartRules } from "../rules.ts"
-import { AT, tablesFor, usedRows } from "../tables.ts"
+import { AT, usedRows, wordsOf } from "../tables.ts"
 import { CHILD, extra, type Family, How, INIT, N, pageOf, PARENT, Saw } from "./plan.ts"
 import { FamilyProperty as Rule, Moment, Order } from "./properties.ts"
 import { Signals } from "./signals.ts"
@@ -62,8 +62,7 @@ export function check(
   rust: boolean,
 ): void {
   const parts = new PartRules(rules, pageOf(plan))
-  const { kernel } = tablesFor(memory, PAGE_OWNER)
-  const { words } = kernel
+  const { words } = wordsOf(memory)
   const waits = new Waits(rules, plan, rust, (actor) => pids[actor]!)
   const signals = new Signals(rules, plan)
   const releases = lastReleases(notes, plan)
@@ -84,7 +83,9 @@ export function check(
   const processes = usedRows(words, K.PROC_BASE, AT.processes, P.WORDS, P.State)
   const files = usedRows(words, K.FILE_BASE, K.MAX_FILES, K.F.WORDS, K.F.Kind)
   const blocks = usedRows(words, K.BLOCK_BASE, AT.blocks, 1, 0)
-  const free = plan.codes.every((_, i) => kernel.memoryAt(i).state === K.MemoryState.Free)
+  const free = plan.codes.every(
+    (_, i) => words[K.MEMORY_BASE + i * K.M.WORDS + K.M.State] === K.MemoryState.Free,
+  )
   // Only the page stays.
   rules.always(
     Rule.LEFT,

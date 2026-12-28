@@ -1,6 +1,6 @@
 /** A program with threads for which there is no memory: nothing of it runs or stays, and the next one gets what another one has left. */
 import { afterEach, expect, spyOn } from "bun:test"
-import { DASH, sh, type Terminal } from "../../../kernel/worker/driver.ts"
+import { DASH, sh, type Terminal } from "./driver.ts"
 import { reservedFor } from "../../../kernel/worker/settled.ts"
 import { PROGRAM_MAX_MEMORY_PAGES as USUAL } from "../../../memory/shared-memory-limits.ts"
 import { bootReleased } from "../check.ts"
