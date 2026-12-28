@@ -1575,11 +1575,7 @@ const cases: Cases = {
     const files = new ProgramFiles(world.calls)
     const by = new Unfinished(task.slot)
     const open = () => files.open(task, path, by)
-    const budget = new MemoryBudget(
-      world.kernel,
-      () => 0,
-      () => {},
-    )
+    const budget = new MemoryBudget(world.kernel, () => {})
     const load = (): number => {
       const facts = untilDone(f, h, open)
       if (typeof facts === "number") return facts
