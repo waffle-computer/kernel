@@ -20,7 +20,7 @@ import { eventsOf } from "./eventful.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, runCases } from "./findings.ts"
 import { GROUP, nameOf, OTHERS, Piped, USER } from "./piped.ts"
-import { BUFFER, Program } from "./program.ts"
+import { BUFFER, OUT, Program } from "./program.ts"
 import {
   bytesOf,
   closesAtExec,
@@ -249,6 +249,18 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("its open file", kernel.file(h.task.slot, same), kernel.file(h.task.slot, reads))
     f.equal("how many have it", all.word(reads, F.Refs), 3)
     isInRust(f, h, OPEN)
+    f.isWhole(h)
+  },
+  "the pipe import without flags creates the same private pipe as pipe2"(f) {
+    const h = new Hand(false)
+    h.addProc()
+    const program = new Program(h)
+    f.equal("pipe", program.pipeWithoutFlags(), 0)
+    const fd = program.view.getInt32(OUT, true)
+    f.equal("fstat", program.fstat(fd), 0)
+    f.equal("private", program.facts.mode, 0o600)
+    f.isTrue("creation time", program.fileTimes.changed > 0n)
+    f.equal("close on exec", closesAtExec(h, fd), 0)
     f.isWhole(h)
   },
   "the mode of a pipe belongs to both ends and follows the descriptor link"(f) {
