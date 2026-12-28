@@ -813,7 +813,26 @@ export abstract class HostCalls {
     return this.call("keep_program", this.caller(slot), handle)
   }
   forgetProgram(slot: number, handle: number): number | undefined {
-    return this.freeing("forget_program", this.caller(slot === NO_THREAD ? HOME : slot), handle)
+    return this.freeing("forget_program", this.caller(slot), handle)
+  }
+  /** A hint can give up on a read, but its handle must go back. Burial takes over if the Worker stops. */
+  async forgetAhead(handle: number, lock: Kernel["mutex"]): Promise<void> {
+    const caller = this.caller(HOME)
+    const close = () => this.calls.forget_program(caller, handle)
+    const reap = () => this.calls.reap(caller)
+    let closed = false
+    const finish = (): true | undefined => {
+      if (lock.isRetired) return true
+      if (!closed && this.ahead(close) === -Errno.AGAIN) return undefined
+      // A busy reap must never retry the close. Another start can have the handle by then.
+      closed = true
+      for (;;) {
+        const answer = this.ahead(reap)
+        if (answer === Answer.DONE) return true
+        if (answer === -Errno.AGAIN) return undefined
+      }
+    }
+    if (!finish()) await lock.again(finish)
   }
   fchdir(slot: number, fd: number): number | undefined {
     return this.freeing("fchdir", this.caller(slot), fd)

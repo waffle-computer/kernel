@@ -278,7 +278,7 @@ async function compileInRust(
     if (!opened) return undefined
     return await compileOpen(compiler, aheadOf(core, opened, by))
   } finally {
-    if (opened) core.forgetProgram(NO_THREAD, opened.handle)
+    if (opened) await core.forgetAhead(opened.handle, compiler.files.lock)
   }
 }
 function aheadOf(core: RustCore, { handle, key, size }: ProgramFacts, by: Unfinished): Ahead {
