@@ -534,8 +534,8 @@ export const chmod = (h: Hand, path: string, mode: number, flags: number = FOLLO
   made(h, FS, "path_filestat_set_mode", startsAt.from, ...text(h, 0, path), flags, mode)
 export const fchmod = (h: Hand, fd: number, mode: number): number =>
   made(h, FS, "fd_filestat_set_mode", fd, mode)
-export const access = (h: Hand, path: string, mode: number): number =>
-  made(h, FS, "path_access", startsAt.from, ...text(h, 0, path), mode, FOLLOW)
+export const access = (h: Hand, path: string, mode: number, flags: number = FOLLOW): number =>
+  made(h, FS, "path_access", startsAt.from, ...text(h, 0, path), mode, flags)
 const TIMES = [1_234_567_890_123n, 9_876_543_210_987n] as const
 const BOTH_TIMES: number = SetTime.ATIME | SetTime.MTIME
 /** `which` has the bits of `SetTime`. */

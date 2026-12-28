@@ -9,7 +9,7 @@ use crate::ends::release_handle;
 use crate::files::{fill_handle, find_goal};
 use crate::folder::open_again;
 use crate::making::find_for_page;
-use crate::path::{Who, charge_links};
+use crate::path::{Ending, Who, charge_links};
 use crate::reads::read_behind;
 use abi::layout::{Errno, FileKind, FileType, Wants, may, open_flag, store};
 use abi::{Answer, Refusal, Small};
@@ -70,14 +70,14 @@ fn for_worker(quiet: Quiet, me: Caller, bytes: u32) -> Result<InodeId, Refusal> 
 fn runnable(quiet: Quiet, me: Caller, given: Given) -> Result<(InodeId, OpenedBy), Refusal> {
     const ANYBODY: u32 = 0o111;
     let goal = find_goal(quiet, given.by(quiet, me)?)?;
-    let Node::Stored(inode) = goal.node() else {
+    let Ending::File(Node::Stored(inode)) = goal.ending() else {
         // Nothing in `/proc` is a program, and neither is what has no name.
         return Err(Errno::EACCES.into());
     };
     let (row, mode) = (inode.row(), inode.row().mode().get());
     let is_program = mode.is(FileType::File) && mode.bits() & ANYBODY != 0;
     if is_program && Who::of(me.process).may(row, mode, may::SEARCH) {
-        Ok((inode, goal.name))
+        Ok((inode, goal.name()))
     } else {
         Err(Errno::EACCES.into())
     }
@@ -199,6 +199,12 @@ pub extern "C" fn keep_program(caller: u32, handle: i32) -> Answer {
 pub extern "C" fn forget_program(caller: u32, handle: i32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
+        // A close can commit and then throw while waking a waiter. By the retry even a
+        // computed file may have this number, so check the owner before dispatching.
+        let id = HandleId::from_word(handle).ok_or(Errno::EBADF)?;
+        if !id.row().owner().is(HandleOwner::Worker(me.worker)) {
+            return Err(Refusal::from(Errno::EBADF));
+        }
         let (handle, _) = opened(handle)?;
         release_handle(locked, Some(handle));
         Ok(())
