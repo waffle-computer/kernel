@@ -2013,10 +2013,14 @@ test("a change of the kernel's core or of what its tests need starts the job tha
         "sockets/*.test",
         "preview/*.test",
       ].flatMap(testsOfKernel),
-      Array.from(new Glob("packages/waffle/tests/sim/rust/*.sim.ts").scanSync(repositoryRoot)),
+      ["sim/rust/*.sim", "page/**/*.test"].flatMap((files) =>
+        Array.from(new Glob(`packages/waffle/tests/${files}.ts`).scanSync(repositoryRoot)),
+      ),
     ),
   )
   expect(commands).toContain("bun run test:sim:rust")
+  // What a page promises an app holds with this core too.
+  expect(commands).toMatch(/LAB_CORE=rust bun \S+reporter\.ts .*\.\/tests\/page /)
   expect(commands).toContain("bun tests/kernel/run.ts contract,core-scripts,compare bun")
   const crates = [
     "core/src/lib.rs",
