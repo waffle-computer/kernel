@@ -2,15 +2,16 @@
 import { PAGE_BYTES } from "../../../../memory/wasm-pages.ts"
 import {
   Head,
+  Kernel,
   KernelRows as K,
   LineWord as L,
   P,
   PAGE_OWNER,
   TerminalRow,
+  Terminals,
   TermiosWord,
 } from "../../../kernel/core.ts"
 import { Seen } from "../../lock/watch.ts"
-import { useRust } from "../../rust/core.ts"
 import type { Subject, WasmAlone } from "../../threads.ts"
 import { Called, CallWatch } from "../calls.ts"
 import { nameOf } from "../names.ts"
@@ -72,18 +73,17 @@ export const subject: Subject<TerminalPlan> = {
   sizes: [TABLES_BYTES],
   setUp: ([memory], plan, alone) => furnish(memory!, plan, alone),
   act(context) {
-    const { me, plan, memories, atRisk, wasm } = context
+    const { me, plan, atRisk } = context
     if (me === PAGE) return new Page(context).run()
     const number = me - FIRST_PROGRAM
-    const tables = tablesOf(memories[0]!, number)
+    const tables = tablesOf(context, number)
     tables.kernel.mutex.chaos = atRisk
-    if (wasm) useRust(tables.kernel, wasm)
     if (number === senderOf(plan)) return runSender(context, tables)
     return number === shellOf(plan) ? runShell(context, tables) : runProgram(context, tables)
   },
   watch: (watching) => new TerminalWatch(watching),
   check(rules, { plan, memories: [memory], notes }, alone) {
-    const { kernel, terminals } = tablesOf(memory!, PAGE_OWNER)
+    const kernel = new Kernel(memory!, AT, PAGE_OWNER)
     const { words } = kernel
     check(rules, notes, plan, memory!, {
       front: firstFront(plan, alone),
@@ -95,7 +95,7 @@ export const subject: Subject<TerminalPlan> = {
         notes: words[G.Notes]!,
         terminals: words[ROW + T.State]!,
       },
-      wrong: terminals.audit(),
+      wrong: new Terminals(kernel).audit(),
     })
   },
   nameOf: (_memory, address) => nameOf(address),
