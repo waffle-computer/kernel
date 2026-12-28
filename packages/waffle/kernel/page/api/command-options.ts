@@ -17,6 +17,13 @@ function path(value: unknown): value is string {
   return text(value) && value.startsWith("/")
 }
 
+function validateInput(stdin: CommandOptions["stdin"]): void {
+  if (stdin === undefined || stdin === "closed" || typeof stdin === "function") return
+  if (stdin instanceof Uint8Array) return
+  if (!(stdin instanceof ReadableStream)) throw new TypeError("Invalid command stdin")
+  if (stdin.locked) throw new TypeError("Command stdin is already locked")
+}
+
 function output(value: CommandOutputOptions | "closed" | undefined) {
   if (value === "closed" || value === undefined) return value
   if (!value || typeof value !== "object") throw new TypeError("Invalid command output")
@@ -75,15 +82,7 @@ export function snapshotCommand(executable: string, options: CommandOptions): Co
   const entries = Object.entries(env ?? {})
   if (entries.some(([key, value]) => !text(key) || !text(value) || !key || key.includes("=")))
     throw new TypeError("Invalid command environment entry")
-  if (
-    stdin !== undefined &&
-    stdin !== "closed" &&
-    !(stdin instanceof Uint8Array) &&
-    !(stdin instanceof ReadableStream)
-  )
-    throw new TypeError("Invalid command stdin")
-  if (stdin instanceof ReadableStream && stdin.locked)
-    throw new TypeError("Command stdin is already locked")
+  validateInput(stdin)
   if (
     deadlineMs !== undefined &&
     (!Number.isInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 0x7fffffff)

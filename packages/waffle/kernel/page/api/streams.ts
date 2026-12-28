@@ -77,6 +77,7 @@ class PipeStreams implements Streams {
     if (stdin !== CLOSED) this.inEnd = this.split(pairs.next().value!, 0)
     if (stdout !== CLOSED) this.outEnd = this.split(pairs.next().value!, 1)
     if (stderr !== CLOSED) this.errEnd = this.split(pairs.next().value!, 2)
+    if (typeof stdin === "function") await this.process.deferInput(this.given[0])
   }
   /** The program gets one end as its descriptor `target`. Answers the other one. */
   private split([read, write]: PipePair, target: 0 | 1 | 2): PipeEnd {

@@ -18,21 +18,29 @@ function giveUp(source: Source): void {
 
 export class Input {
   private readonly bytes: Uint8Array | undefined
-  private readonly source: Source | undefined
+  private readonly open: (() => ReadableStream<Uint8Array>) | undefined
+  private source: Source | undefined
+  private stopped = false
 
   /** The command owns a stream from here on. */
   constructor(stdin: CommandOptions["stdin"]) {
+    if (typeof stdin === "function") this.open = stdin
     if (stdin instanceof Uint8Array) this.bytes = stdin
     if (stdin instanceof ReadableStream) this.source = stdin.getReader()
   }
   /** Until there is no more, or until nobody takes it. Throws what the source has failed with. */
   async feed(end: PipeEnd, share: TurnShare): Promise<void> {
+    if (this.open && (await end.whenReading()) && !this.stopped) {
+      const open = this.open
+      this.source = open().getReader()
+    }
     if (this.bytes) await push(end, this.bytes, share)
     if (this.source) await pump(end, this.source, share)
     await end.close()
   }
   /** Nobody reads the input any more. A source that is at its end doesn't hear of it. */
   stop(): void {
+    this.stopped = true
     if (this.source) giveUp(this.source)
   }
 }
