@@ -435,6 +435,13 @@ function readsAndWrites(f: Findings): void {
   f.equal("write the end for reading", caller.write(from), BADF)
   f.equal("read a pipe at a place", caller.readAt(from, 0), SPIPE)
   f.equal("write a pipe at a place", caller.writeAt(to, 0), SPIPE)
+  // TypeScript still checks access first. Linux checks whether a pipe has positions first.
+  const wrongEnd = chosen === Core.TYPESCRIPT ? BADF : SPIPE
+  f.equal("pread the write end", caller.readAt(to, 0), wrongEnd)
+  f.equal("pwrite the read end", caller.writeAt(from, 0), wrongEnd)
+  secondThread(h)
+  f.equal("pread the write end with a sibling", caller.readAt(to, 0), wrongEnd)
+  f.equal("pwrite the read end with a sibling", caller.writeAt(from, 0), wrongEnd)
   f.equal("write half a number", caller.write(event), INVAL)
   caller.list([BUFFER, EVENT_BYTES / 2], [BUFFER, EVENT_BYTES / 2])
   f.equal("write a number in two pieces", caller.write(event), INVAL)

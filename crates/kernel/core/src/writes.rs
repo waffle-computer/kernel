@@ -203,6 +203,10 @@ fn kind_to_write_locked(
 fn kind_to_write(file: FileId, spot: Spot) -> Result<Option<FileKind>, Refusal> {
     let row = file.row();
     if !row.flags().get().may_write() {
+        // A pipe has no positions, even at the end that cannot write.
+        if !spot.is_position() && row.kind().is(FileKind::PipeRead) {
+            return Err(Errno::ESPIPE.into());
+        }
         return Err(Errno::EBADF.into());
     }
     let kind = row.kind().get();

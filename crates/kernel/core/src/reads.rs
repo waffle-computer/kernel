@@ -289,21 +289,29 @@ fn read_at_no_place(
     if kind == Some(FileKind::Directory) {
         return read_directory(outside, me, look, fd, step);
     }
-    // A pidfd and an epoll both refuse read, but only the pidfd refuses pread with EINVAL.
-    let kind = if look.is_alone {
-        if !may_read(look.file) {
+    // Linux checks for a stream before checking which end the caller opened.
+    let check = |file, kind| -> Result<u32, Stop> {
+        if kind == Some(FileKind::PipeWrite) {
+            return Err(Errno::ESPIPE.into());
+        }
+        if !may_read(file) {
             return Err(Errno::EBADF.into());
         }
-        kind
-    } else {
-        kind_to_read_locked(outside, me.number(), fd, step).unpack()?
+        // A pidfd and an epoll both refuse read, but only the pidfd refuses pread with EINVAL.
+        if kind == Some(FileKind::Process) {
+            return Err(Errno::EINVAL.into());
+        }
+        Behind::of(kind).stored_or(Errno::ESPIPE)?;
+        // A sibling put a file with positions there. Begin again with that file.
+        Err(ANOTHER_BY_NOW.into())
     };
-    if kind == Some(FileKind::Process) {
-        return Err(Errno::EINVAL.into());
+    if look.is_alone {
+        return check(look.file, kind);
     }
-    Behind::of(kind).stored_or(Errno::ESPIPE)?;
-    // A sibling put a file with positions there. Begin again with that file.
-    Err(ANOTHER_BY_NOW.into())
+    lock::with(outside, me.worker, |_| {
+        let file = opened(me, fd, step)?;
+        check(file, file.row().kind().get())
+    })
 }
 #[inline(always)]
 fn read_at_place(
