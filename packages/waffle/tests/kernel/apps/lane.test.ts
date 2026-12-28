@@ -125,6 +125,18 @@ test(
   HANG_MS,
 )
 test(
+  "a first program without memory reports ENOMEM without blaming its adapter",
+  async () => {
+    const { start, ended, refused, kernel } = await open(played((caller) => caller.noMemory(LANE)))
+    const pid = start(LANE)
+    const [who, status] = await ended()
+    expect([who, startErrnoOf(status)]).toEqual([pid, Errno.NOMEM])
+    expect(refused).toEqual([])
+    expect(kernel.audit()).toEqual([])
+  },
+  HANG_MS,
+)
+test(
   "a command whose adapter fails could not begin, and the page hears why",
   async () => {
     const { start, ended, refused, kernel } = await open(REFUSING)
