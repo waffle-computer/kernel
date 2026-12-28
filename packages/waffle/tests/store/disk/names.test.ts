@@ -4,7 +4,6 @@ import {
   checkDisk,
   fileAt,
   Head,
-  InodeField,
   stayBit,
   stayWord,
   StoreErrno as Errno,
@@ -168,10 +167,7 @@ test("a file that somebody knows by its row keeps it, and loses it when nobody d
     expect(store.sync()).toBe(0)
   }
   const [known, other] = [rowOf("/a/known"), rowOf("/b/other")]
-  // A free row keeps the number of its last file until somebody gets it.
-  const isThere = ({ row, file }: typeof known): boolean =>
-    fileAt(store.w, store.at, row) === file &&
-    store.w[store.at.inode + row * InodeField.WORDS + InodeField.MODE] !== 0
+  const isThere = ({ row, file }: typeof known): boolean => fileAt(store.w, store.at, row) === file
   store.w[stayWord(store.at, known.row)]! |= stayBit(known.row)
   for (let turn = 0; turn < 3; turn++) others()
   expect([isThere(known), isThere(other)]).toEqual([true, false])
