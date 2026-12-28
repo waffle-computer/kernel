@@ -12,6 +12,7 @@ import {
 import type { History } from "./history.ts"
 import {
   blocksOf,
+  isStillThere,
   type LeftOut,
   leftOutOf,
   pastOn,
@@ -124,6 +125,8 @@ const PAUSES_MOST = 50_000
 const PROBED = Object.values(Survival).filter((kind) => kind !== Survival.ALL)
 /** So often a block has to be asked for before it counts as gone: a device can hesitate, and give it a moment later. */
 const LOOKS_LEAST = 3
+/** What a block should have, when no file that is left says so. No block is ever like that. */
+const NOT_KNOWN = new Uint8Array()
 /** How far from the newest write a probe looks. */
 const PROBE_DEPTH = 8
 
@@ -134,6 +137,8 @@ export class Tab {
   private past: Past
   /** What its mount has found. */
   private found: Shown
+  /** The blocks of its last commit that are not on the disk, when it could not know that. */
+  private unseenBlocks: ReadonlySet<number> = new Set()
   private readonly pick: Pick
   private turn: Turn
   private requests: readonly Op[] = []
@@ -296,7 +301,7 @@ export class Tab {
   }
   /**
    * Contents of the last commit are missing, so this mount leaves it out. Until its log is wiped for certain, a later mount can find it
-   * again, also when this one is stopped before it has found out.
+   * again, also when this one is stopped before it has found out. The first mount that leaves it out has all states up to that commit.
    */
   private keepRejected(before: Medium): void {
     const { session, program, found } = this
@@ -305,7 +310,9 @@ export class Tab {
     const own = pieces.filter(({ group }) => group === found.group + 1)
     if (own.length === 0) return
     const blocks = own.flatMap(({ first, last }) => program.blocksFrom(first, last))
-    session.rejected = { ...blocksOf(before, blocks), past: session.past }
+    const log = blocksOf(before, blocks)
+    if (session.rejected && isStillThere(before, log, session.rejected)) return
+    session.rejected = { ...log, past: session.past }
   }
   /** The blocks of the last commit that never got to the disk. None when the mount could find that out. */
   private unseenIn(before: Medium): ReadonlySet<number> {
@@ -326,11 +333,13 @@ export class Tab {
     world.always(DiskCheck.STATE, isRight, wrong, `group ${group}, and not ${found.group}`)
     if (!isRight) this.fail()
     this.found = shown
+    this.unseenBlocks = unseen
   }
-  /** By the first flush the page has to have heard of these. */
+  /** By the first flush the page has to have heard of these. A file that was deleted while it was open has blocks too, but no place. */
   private miss(places: readonly Place[]): void {
-    const { session, found } = this
+    const { session, found, unseenBlocks } = this
     const { past, medium } = session
+    for (const block of unseenBlocks) medium.miss(block, NOT_KNOWN)
     for (const { path, page, block } of places)
       medium.miss(block, past.stateAt(found.version).withoutPage(path, page))
   }

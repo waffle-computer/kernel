@@ -35,6 +35,9 @@ export interface Rejected extends Blocks {
   /** Everything with that commit. */
   readonly past: Past
 }
+/** Whether an earlier mount has left out this same log. Nothing that was written since then has got to its place on the disk. */
+export const isStillThere = (medium: Medium, { blocks }: Blocks, earlier: Blocks): boolean =>
+  blocks.join() === earlier.blocks.join() && haveStayed(medium, earlier)
 /** What a mount may show that can't see that contents of the last commit are missing. One before it may have left that commit out. */
 export function pastWithRejected(medium: Medium, { past, rejected }: Session): Past {
   if (!rejected || !haveStayed(medium, rejected)) return past

@@ -1388,6 +1388,36 @@ export const cases = {
     turn([sync, other, sync], { faults: [neverGiven(NEXT_CONTENTS)] }),
     turn([sync, mkdir, sync]),
   ),
+  /**
+   * The same when a tab that can read all has left the commit out, but its first flush fails and the power goes. The commit is still
+   * there then, and it isn't one of the states that this tab has made.
+   */
+  "contents-that-never-came-cannot-be-read-after-a-failed-save": scenario(
+    FIREFOX,
+    onlyLastLogArrives,
+    turn([sync, chmod, sync], {
+      faults: [fault({ call: IoCall.FLUSH, kind: FaultKind.BROKEN })],
+      ...powerCut(),
+    }),
+    turn([sync, other, sync], { faults: [neverGiven(NEXT_CONTENTS)] }),
+    turn([sync, mkdir, sync]),
+  ),
+  /** Two tabs in turn save only the log of a commit, both in the same place. A mount that can read all has left out the second one too. */
+  "contents-that-never-came-twice-cannot-be-read-after-a-look": scenario(
+    FIREFOX,
+    onlyLastLogArrives,
+    turn([write, sync], { ...onlyLastLog, stop: at(IoCall.FLUSH, Aim.LOG) }),
+    turn([sync], WRITES_NOTHING),
+    turn([sync, other, sync], { faults: [neverGiven(NEXT_CONTENTS)] }),
+    turn([sync, mkdir, sync]),
+  ),
+  /** The commit is about a file that a program had open when it was deleted. The mount after that says the same as the page has heard. */
+  "contents-of-a-deleted-file-that-never-came-cannot-be-read": scenario(
+    FIREFOX,
+    turn([write, sync, other, keepOther, unlinkOther, sync], onlyLastLog),
+    turn([sync], { faults: [neverGiven(NEXT_CONTENTS)] }),
+    turn([sync, mkdir, sync]),
+  ),
   /** Here it refuses only one read. */
   "contents-that-never-came-cannot-be-read-once": scenario(
     FIREFOX,
