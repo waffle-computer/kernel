@@ -128,3 +128,44 @@ for (const errno of [StoreErrno.NOENT, StoreErrno.NOTDIR, StoreErrno.LOOP])
     await places.look()
     expect(rust.look("/lib/deep/file")).toMatchObject({ canComeLater: true })
   })
+
+/** `turn` comes right before the page opens a directory the next time, and once more right after that. */
+function aroundOpen(files: PageFiles, turn: () => void): void {
+  const turned = (open: () => number): number => {
+    turn()
+    const handle = open()
+    turn()
+    return handle
+  }
+  const { inRust } = files
+  if (inRust) {
+    const open = inRust.open.bind(inRust)
+    spyOn(inRust, "open").mockImplementationOnce((...given) => turned(() => open(...given)!))
+    return
+  }
+  const open = files.open.bind(files)
+  spyOn(files, "open").mockImplementationOnce((...given) => turned(() => open(...given)))
+}
+test("the names of another directory that was there for a moment are not taken for its own", async () => {
+  const { beside, files, filesystem } = await start()
+  await filesystem.mkdirp("/first/lib/deep")
+  await filesystem.mkdirp("/second/lib")
+  let turns = 0
+  aroundOpen(files, () => {
+    turns++
+    for (const [from, to] of [
+      ["/first", "/third"],
+      ["/second", "/first"],
+      ["/third", "/second"],
+    ] as const)
+      expect(beside.root.rename(from, to)).toBe(0)
+  })
+  const marks = files.inRust ? spyOn(files.inRust, "awaitNames") : spyOn(files, "awaitNames")
+  const marked = (): string[] => marks.mock.calls.map(([path]) => path)
+  const places = new Places(files, () => ["/first/lib"])
+  await places.look()
+  expect([turns, marked()]).toEqual([2, ["/first/lib"]])
+  places.changed()
+  await places.look()
+  expect(marked()).toContain("/first/lib/deep")
+})

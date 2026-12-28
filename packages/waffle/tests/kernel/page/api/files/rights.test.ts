@@ -157,6 +157,17 @@ test("behind a link the page may do what a program may", async () => {
   expect(await filesystem.remove("/work/other")).toBe(true)
   expect(await filesystem.readText("/work/real/new/file")).toBe("x")
 })
+test("what is in a directory behind a link goes only if a program may remove it", async () => {
+  const all = await start()
+  const { filesystem, beside } = all
+  expect(beside.user.mkdir("/work/real")).toBe(0)
+  // A program may take the directory itself away, but nothing out of it.
+  beside.root.mkdir("/work/real/rooted", 0o755, { uid: 0, gid: 0 })
+  beside.root.put("/work/real/rooted/file", bytesOf("the system's"), 0o644)
+  expect(beside.user.symlink("/work/real", "/work/link")).toBe(0)
+  expect(await errnoOf(filesystem.remove("/work/link/rooted"))).toBe(Errno.EACCES)
+  expect(await filesystem.readText("/work/real/rooted/file")).toBe("the system's")
+})
 test("where a path says it word for word, the page changes the system", async () => {
   const all = await start()
   const { filesystem, beside } = all
@@ -215,7 +226,8 @@ test("a directory that becomes a link while the page removes it stays", async ()
   await filesystem.writeFile("/work/a/tree/file", "x")
   const before = await system(all)
   onceAfter(files, "rmdir", () => swap(beside.user, "/work/a", "/usr"))
-  expect(await errnoOf(filesystem.remove("/work/a/tree"))).toBe(Errno.EACCES)
+  // It is another directory than the one that the page has emptied, so nobody asks for rights any more.
+  expect(await errnoOf(filesystem.remove("/work/a/tree"))).toBe(Errno.ESTALE)
   expect(await system(all)).toEqual(before)
 })
 test("what has the name of a new file by now is not taken back", async () => {
