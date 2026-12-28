@@ -238,8 +238,8 @@ const inPrograms: readonly DiskDefect[] = [
     caughtBy: RustCheck.WAKES,
     foundIn: "first-record-alone",
     file: Crate.SAVES,
-    find: "    let ticket = head.sync_want().without_lock().add_one();\n",
-    replace: "    let ticket = head.sync_want().load().wrapping_add(1);\n",
+    find: "    let mut ticket = want.add_one();\n",
+    replace: "    let mut ticket = head.sync_want().load().wrapping_add(1);\n",
   },
   {
     name: "change-does-not-wake-the-disk",

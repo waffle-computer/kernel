@@ -105,8 +105,11 @@ fn ask(me: Caller, row: &Load, asked: u32) -> Result<u64, Refusal> {
         return Ok(saved(ticket));
     }
     let (of, first, count) = (area.need_of().get(), first as u32, area.need_count().get());
-    // The page doesn't wait here for the answer. It goes away, and makes its call from the start again.
-    refused(row, of, first)?;
+    // The page doesn't wait here for the answer. It goes away, and makes its call from the start again. Everybody else has taken the
+    // answer by now, so one that is there is from a thread that had this row before, and was ended while it waited.
+    if me.worker == Owner::PAGE {
+        refused(row, of, first)?;
+    }
     put_question(row, of, first, count);
     // Either whoever loses the disk sees the question, or this sees that nobody will answer it.
     if is_disk_gone() {

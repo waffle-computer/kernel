@@ -96,7 +96,9 @@ fn ask(
     }
     let row = me.slot.load();
     let state = row.state().load();
-    refused(row, Some(reader.inode), first)?;
+    if has_waited(me, step) {
+        refused(row, Some(reader.inode), first)?;
+    }
     if is_disk_gone() {
         return Err(Errno::EIO.into());
     }
@@ -127,14 +129,19 @@ fn worth_asking(answered: Option<&Load>, first: u32, count: u32) -> u32 {
         Ordering::Less => ALONE,
     }
 }
+/// Whether an answer in the thread's row can be for this call. Before it has waited, one is still from the thread that had the row
+/// before, and was ended while it waited.
+#[inline(always)]
+fn has_waited(me: Caller, step: Step) -> bool {
+    // The page makes its call from the start again, and doesn't say so.
+    step.is_again() || me.worker == Owner::PAGE
+}
 /// What the disk has brought last for this call, when that was of this file.
 #[inline(always)]
 fn answered_for(me: Caller, step: Step, inode: InodeId) -> Option<&'static Load> {
-    // The page makes its call from the start again, and doesn't say so.
-    let has_waited = step.is_again() || me.worker == Owner::PAGE;
     let row = me.slot.load();
     let is_done = row.state().load() == Some(LoadState::Done) && row.inode().is(Some(inode));
-    (has_waited && is_done).then_some(row)
+    (has_waited(me, step) && is_done).then_some(row)
 }
 /// Whether a step that begins at the page `begin` ends before `page`, which is only on disk, instead of waiting for it. Only when one of
 /// its pages has left while the call waited for another. With hardly any room they would push each other out for ever. That one has
@@ -146,8 +153,8 @@ pub fn ends_before(me: Caller, step: Step, inode: InodeId, begin: u32, page: u32
 }
 /// Whether the disk cannot bring this page for the call: it has tried, or it is gone.
 #[inline(always)]
-pub fn is_lost(me: Caller, inode: InodeId, page: u32) -> bool {
-    is_disk_gone() || refused(me.slot.load(), Some(inode), page).is_err()
+pub fn is_lost(me: Caller, step: Step, inode: InodeId, page: u32) -> bool {
+    is_disk_gone() || has_waited(me, step) && refused(me.slot.load(), Some(inode), page).is_err()
 }
 /// Whether an earlier try of this call has asked the same, and the disk could not bring it.
 #[inline(always)]
