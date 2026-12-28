@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { caseNames, cases } from "../disk/cases.ts"
 import { answersIn, answersOnFullDisk, heard, heardIn } from "../disk/heard.ts"
 import { mutants } from "../disk/mutants.ts"
-import { runInput, turnsOf } from "../disk/trace.ts"
+import { runDefect, runInput, turnsOf } from "../disk/trace.ts"
 import { prepareSubject, Verdict } from "../engine.ts"
 import { HANG_MS, testFaults, testSeeds } from "../seed-tests.ts"
 import { diskFaults, diskFaultsInCalls, LOCKED_STAT } from "./disk-faults.ts"
@@ -50,18 +50,28 @@ testFaults(diskInRust, [
 ])
 
 const planted = defectsInRust(mutants.concat(diskFaults, diskFaultsInCalls)).map(
-  ([found, { name, caughtBy }]) => [found, name, caughtBy] as const,
+  ([found, defect]) => [found, defect.name, defect] as const,
 )
 test.each(planted)(
   "%s finds %s with the core in Rust",
-  async (found, name, caughtBy) => {
+  async (found, name, defect) => {
     const broken = await prepareSubject(diskInRust, name)
-    const { violation } = await runInput(broken, cases[found])
-    expect(violation?.property).toBe(caughtBy)
+    const { violation } = await runDefect(broken, cases[found], defect)
+    expect(violation?.property).toBe(defect.caughtBy)
     if (name === LOCKED_STAT)
       expect(violation?.detail).toBe(
         "stat: Error: the core in Rust left a lock outside awaitLock to TypeScript",
       )
+  },
+  HANG_MS,
+)
+/** The same bits harmed, without the fault: only the fault may make the test above find something. */
+test.each(planted.filter(([, , { harmedWord }]) => harmedWord !== undefined))(
+  "%s loses nothing where it shows %s with the core in Rust",
+  async (found, _, defect) => {
+    const { verdict, violation } = await runDefect(code, cases[found], defect)
+    expect(violation).toBeUndefined()
+    expect(verdict).toBe(Verdict.PASSED)
   },
   HANG_MS,
 )
