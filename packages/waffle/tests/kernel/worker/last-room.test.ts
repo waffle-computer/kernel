@@ -60,34 +60,31 @@ test.each(Object.entries(SCARCE))(
     expect(kernel.audit()).toEqual([])
   },
 )
-test("whoever takes a page without the lock never finds more than there is, at every step of the other", () => {
-  const room = { shared: PAGES + 1, all: PAGES + 1 }
-  const seen = { steps: 0, taken: 0 }
-  let take = (): void => {}
-  const { kernel, first, second, mine, keep } = scene({ room }, () => {
-    seen.steps++
-    take()
-  })
+test("once one has counted its pages, nobody finds them without the lock, at any step", () => {
+  const room = { shared: PAGES, all: PAGES }
+  const found: boolean[] = []
+  let look = (): void => {}
+  const { kernel, first, second, mine, keep } = scene({ room }, () => look())
   const { slot } = mine
-  /** `change` in one Worker, while the other one tries to get a page at every step, and once more after it. */
-  const beside = (change: () => void): number => {
-    seen.taken = 0
-    take = () => void (seen.taken += Number(second.reserveMemory(1, room.all)))
-    change()
-    take()
-    take = () => {}
-    return seen.taken
+  /** The other one gets a page if it can, and gives it back. */
+  look = (): void => {
+    const hasRoom = second.reserveMemory(1, room.all)
+    if (hasRoom) second.countMemory(-1)
+    found.push(hasRoom)
   }
-  expect(beside(() => expect(keep(first, mine)).toBe(true))).toBe(1)
-  const next = [
-    () => first.madeMemory(slot, PAGES),
-    () => first.useMemory(slot),
-    () => expect(first.sizeMemory(0, PAGES + 1, room)).toBe(false),
-    () => first.releaseMemory(slot),
-  ]
-  expect(next.map(beside)).toEqual([0, 0, 0, 0])
-  expect(kernel.memoryHeld() + kernel.sharedHeld()).toBe(PAGES + 1)
-  if (answering.isStepped) expect(seen.steps).toBeGreaterThan(next.length)
+  expect(keep(first, mine)).toBe(true)
+  look()
+  expect(found).toContain(false)
+  expect(found.lastIndexOf(true)).toBeLessThan(found.indexOf(false))
+  found.length = 0
+  first.madeMemory(slot, PAGES)
+  first.useMemory(slot)
+  expect(first.sizeMemory(0, PAGES + 1, room)).toBe(false)
+  first.releaseMemory(slot)
+  look()
+  expect(found).not.toContain(true)
+  if (answering.isStepped) expect(found.length).toBeGreaterThan(PAGES)
+  expect([kernel.memoryHeld(), kernel.sharedHeld()]).toEqual([0, PAGES])
 })
 test("a memory that grows gets the last page, or the other one does", () => {
   const all = PAGES + 1
