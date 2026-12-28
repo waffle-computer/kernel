@@ -101,11 +101,15 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "say that a connection is made, for somebody who waits",
     "say that a connection can't be made, for somebody who waits",
   ],
+  take_block: ["write of several steps in a thread", "long write in a thread that waits for room"],
+  finish_write: [
+    "write of several steps in a thread",
+    "long write into a pipe with a block, for somebody who waits",
+  ],
   finish_read: [
     "a long read of the page, for somebody who waits for room",
     "long read that makes room for somebody who waits",
   ],
-  bind_to_file: ["name a socket after a file of the page"],
   accept: ["accept a connection, for somebody who waits for room", "accept when nobody comes"],
   shutdown: ["shut down a connection for somebody who waits"],
   option: ["take the error of a socket"],
@@ -240,6 +244,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   let_go: [
     "read of several steps in a thread",
     "write of several steps in a thread",
+    "long write in a thread that waits for room",
     "a handler ends a wait for bytes",
     "a handler ends an open of a FIFO that waits",
     "let go of the two files of a call",
@@ -445,6 +450,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
 const STOPPED_BY: Readonly<Record<string, string>> = {
   abandon: "second-module.ts, because a call that was cut off comes before it",
   make_all: "making.ts, with a list that has every kind of order",
+  bind_to_file: "page.ts, which says the directory beside the call",
 }
 /** These change nothing that another Worker relies on. */
 const CHANGE_NOTHING: Readonly<Record<string, string>> = {

@@ -34,6 +34,8 @@ export interface Facts {
   readonly isShort: boolean
   /** The page can still bring names into the directory. */
   readonly canComeLater: boolean
+  /** The directory is the top of a mounted volume, or there is one below it. Only a look with `FactsText.VOLUMES` tells. */
+  readonly hasVolumes: boolean
   /** For whom the page acts at the name, and for whom it may change the file. */
   readonly user: number
   readonly owner: number
@@ -120,6 +122,7 @@ class Look {
       hasSlash: this.has(FactsHave.SLASH),
       isShort: this.has(FactsHave.SHORT),
       canComeLater: this.has(FactsHave.NAMES_COME),
+      hasVolumes: this.has(FactsHave.VOLUMES),
       user: this.word(FACTS.USER),
       owner: this.word(FACTS.OWNER),
       mayChangeName: keptBy === 0 ? 0 : -keptBy,

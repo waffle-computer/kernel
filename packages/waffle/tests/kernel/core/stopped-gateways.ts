@@ -22,14 +22,11 @@ import { as } from "./stopped-sockets.ts"
 
 const PORT = 5000
 const FAR = inet(80, [93, 184, 216, 34])
-const NAME = new TextEncoder().encode("service")
-const INODE = 77
 const LITTLE = 100
 /** More than one step of a read brings. */
 const LONG = 20_000
 
-const socket = (h: Hand, domain = Domain.INET4): number =>
-  net(h, "socket", domain, SocketType.STREAM, 0, RESULT)
+const socket = (h: Hand): number => net(h, "socket", Domain.INET4, SocketType.STREAM, 0, RESULT)
 const accept = (h: Hand): number => net(h, "accept4", 0, 0, 0, 0, RESULT)
 /** Makes a call of the page with descriptor `fd`: in Rust, or in the system whose core is in TypeScript. */
 function call(
@@ -92,17 +89,6 @@ export const GATEWAY_STOPS: Readonly<Record<string, Stop>> = {
     prepare: asked,
     call: (h) => settles(h, NetErrno.CONNREFUSED),
     wakes: true,
-  },
-  "name a socket after a file of the page": {
-    prepare: (h) => void socket(h, Domain.UNIX),
-    call: (h) =>
-      call(
-        h,
-        0,
-        (core, slot) => core.bindToFile(slot, 0, NAME, INODE),
-        (sockets, file) =>
-          sockets.bind(file, { ...newAddress(), domain: Domain.UNIX, name: NAME, inode: INODE }),
-      ),
   },
   "connect to one server, where somebody waits": {
     prepare: (h) => {

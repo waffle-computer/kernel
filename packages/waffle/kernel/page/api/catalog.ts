@@ -5,7 +5,6 @@ import { Adapters } from "./catalog/adapters.ts"
 import { Catalog } from "./catalog/catalog.ts"
 import { definePackage } from "./catalog/definition.ts"
 import { registering } from "./catalog/registration.ts"
-import { refuse } from "./not-built.ts"
 import type { Page } from "./page.ts"
 
 export type CatalogApi = Pick<Runtime, "programs" | "registerProgram" | "registerAdapter">
@@ -17,9 +16,7 @@ const catalogs = new WeakMap<object, Catalog>()
 
 /** `isInPage`: not in Node or Bun. */
 export function catalogOf(page: Page, isInPage: boolean): CatalogApi {
-  const { programs = {} } = page.options
-  refuse(programs, ["launcher"])
-  const catalog = new Catalog(page, programs)
+  const catalog = new Catalog(page)
   const adapters = new Adapters(page.ending, isInPage)
   page.installed = catalog.installed
   catalogs.set(catalog.view, catalog)

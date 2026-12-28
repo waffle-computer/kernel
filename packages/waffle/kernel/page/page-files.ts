@@ -7,6 +7,7 @@ import {
   type KernelLayout,
   PAGE_OWNER,
   type PageFilesInRust,
+  type StoreStat,
 } from "../core.ts"
 import type { LastCalls } from "./own/last-calls.ts"
 
@@ -27,14 +28,23 @@ export class PageFiles extends Files {
     const { inRust } = this
     return super.patient(inRust ? this.stepOf(inRust, step) : step)
   }
-  /** One that Rust keeps is a file of the page's own process, so Rust has to close it. */
+  /** Rust keeps it as a file of the page's own process, and closes it. */
   override hold(ino: number, source: Int32Array): number {
-    return this.inRust?.hold(ino, source) ?? super.hold(ino, source)
+    const { inRust } = this
+    return inRust ? inRust.sure(inRust.hold(ino, source)) : super.hold(ino, source)
   }
   override close(handle: number): number {
     return this.inRust?.close(handle) ?? super.close(handle)
   }
-  // Whoever has opened a file also reads, writes and lists it, and has its position.
+  // Whoever has opened a file also looks at it, reads, writes and lists it, and has its position.
+
+  override fstat(handle: number, into: StoreStat): number {
+    const seen = this.inRust?.statOpen(handle)
+    if (seen === undefined) return super.fstat(handle, into)
+    if (typeof seen === "number") return seen
+    Object.assign(into, seen)
+    return 0
+  }
 
   override readNext(handle: number, into: Uint8Array, shared: boolean): number {
     const inRust = this.byRust(handle, (files) => files.readNext(handle, into))

@@ -1,5 +1,5 @@
 /** The numbers of the open files in a folder, and the places in a listing: both have to mean the same as long as somebody has them. */
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import type { Seen } from "../../../../../../kernel/node/folder/computer.ts"
 import { firstAfter, Listings, Place } from "../../../../../../kernel/node/folder/listing.ts"
 import {
@@ -34,6 +34,28 @@ test("a number of an open file is never that of a later one in the same row", ()
   table.leave(ROW)
   expect(table.takeRow(ROW)).toBe(true)
   expect(table.enter(before)).toBe(-1)
+  expect(table.enter(table.ticketOf(ROW))).toBe(ROW)
+})
+test("a thread that is late to say that it closes a file says nothing about the next one in the same row", () => {
+  const table = new Table(new SharedArrayBuffer(TABLE_BYTES))
+  const open = (): void => {
+    table.takeRow(ROW)
+    table.set(ROW, { file: ROW, seen: { ino: 1n, dev: 1n } as Seen, isShut: false })
+    table.leave(ROW)
+  }
+  open()
+  const ticket = table.ticketOf(ROW)
+  const exchange = Atomics.compareExchange.bind(Atomics) as (...given: unknown[]) => never
+  const spy = spyOn(Atomics, "compareExchange").mockImplementationOnce((...given: unknown[]) => {
+    // Others close it at this moment, and open another one.
+    table.drop(ticket)
+    open()
+    return exchange(...given)
+  })
+  table.dropLater(ticket, THREAD)
+  expect(spy).toHaveBeenCalled()
+  spy.mockRestore()
+  expect(table.leftBy(THREAD, [])).toEqual([])
   expect(table.enter(table.ticketOf(ROW))).toBe(ROW)
 })
 /** What a thread does that opens a file. Answers the number of the file. */

@@ -83,6 +83,8 @@ export enum Saw {
   BYTES = FIRST_OF_PART + 4,
   /** How many open files for writing there are. All processes here share one. */
   WRITERS = FIRST_OF_PART + 5,
+  /** Which Worker has a block on loan for a long write, or `NOBODY`. Only the core in Rust lends them. */
+  LOAN = FIRST_OF_PART + 6,
 }
 
 export const letterOf = (writer: number, count: number): number =>
