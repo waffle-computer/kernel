@@ -31,3 +31,10 @@ test.each([
   scripts.set("assets/chunks/lazy.js", source)
   expect(() => checkWorkerEntries(scripts)).toThrow("imports Worker entry")
 })
+
+test("a Worker cannot re-export every name from a chunk", () => {
+  const scripts = built()
+  scripts.set(PROGRAM, 'export * from "./chunk.js"')
+  scripts.set("assets/chunk.js", "export const helper = 1")
+  expect(() => checkWorkerEntries(scripts)).toThrow("exports *")
+})
