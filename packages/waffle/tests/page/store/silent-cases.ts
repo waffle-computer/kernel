@@ -119,6 +119,16 @@ const inClose: readonly PageCase[] = [
     Trouble.LATE_SIGN,
   ),
   {
+    name: "eraseCorrupt handles a rejected lock while the page waits for the sign",
+    async work(t, volume) {
+      const page = await openPage(t)
+      await page.call("holdSign")
+      const result = await page.call("eraseWithoutLocks", volume)
+      t.check("only the caller gets the lock error", result.received && !result.escaped, result)
+      await page.close()
+    },
+  },
+  {
     name: "eraseCorrupt starts its Worker only once it has looked for the site's sign, and does without one that never comes",
     async work(t, volume) {
       const page = await withVolume(t, volume)

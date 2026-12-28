@@ -42,7 +42,9 @@ export async function eraseCorrupt(
   try {
     // Before the Worker has the file open, or a clear could come before this page's first look, and nobody would notice it. Without
     // databases there is no such sign, and the disk Worker goes on without it too.
-    await within(FIRST_LOOK_MS, watchSign({ doubt: () => {}, onCleared }, isOver.signal))
+    const watching = watchSign({ doubt: () => {}, onCleared }, isOver.signal)
+    await Promise.all([pageLock.held, within(FIRST_LOOK_MS, watching)])
+    // The browser may have taken the lock away and the page asked for it again meanwhile.
     await pageLock.held
     const disk = await startOwnDisk(setup, pageLock, { source, signal: cleared.signal })
     await disk.end()

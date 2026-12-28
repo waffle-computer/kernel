@@ -258,6 +258,23 @@ const ops = {
     while (Atomics.load(reads, 0) < before + more && performance.now() < limit);
     return Atomics.load(reads, 0) - before
   },
+  async eraseWithoutLocks(volume: string) {
+    const denied = new DOMException("no locks", "SecurityError")
+    const { request } = LockManager.prototype
+    let escaped = false
+    const notice = (event: PromiseRejectionEvent): void => {
+      if (event.reason === denied) escaped = true
+    }
+    addEventListener("unhandledrejection", notice)
+    LockManager.prototype.request = () => Promise.reject(denied)
+    try {
+      const error = await images.eraseCorrupt(volume, { files: FILES }).catch((why: unknown) => why)
+      return { received: error === denied, escaped }
+    } finally {
+      LockManager.prototype.request = request
+      removeEventListener("unhandledrejection", notice)
+    }
+  },
   erase(volume: string, wrong?: Trouble): Promise<Told | null> {
     trouble = wrong
     return told(() => images.eraseCorrupt(volume, { files: FILES }))
