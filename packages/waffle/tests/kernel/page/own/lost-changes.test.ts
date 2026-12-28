@@ -596,17 +596,18 @@ test("a page that has saved nothing itself knows since when its changes are miss
 test("what a page without its file has changed is told, also when another page has changed the volume at the same time, once the clock was set back", async () => {
   const { site, page } = await changed()
   page.giveAway()
-  page.changes.leaveNote()
-  const [[, note]] = Array.from(site.storage.entries) as [[string, string]]
   setSystemTime(SAVED_AT)
   const other = await site.begin()
   setSystemTime(CHANGED_AT)
   other.change("/other")
   other.save()
-  expect(JSON.parse(note).last).toBe(String(nsAt(other.w, Head.LATEST_SAVED)))
+  // It ends before there is a note that it could look at.
   await other.end()
-  await page.end()
   setSystemTime(CLOSED_AT)
+  page.changes.leaveNote()
+  const [[, note]] = Array.from(site.storage.entries) as [[string, string]]
+  expect(JSON.parse(note).last).toBe(String(nsAt(other.w, Head.LATEST_SAVED)))
+  await page.end()
   expect(await heard(await site.open())).toEqual([loss()])
 })
 /** The last change of all, which no start keeps. */
