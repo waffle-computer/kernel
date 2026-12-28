@@ -2899,8 +2899,8 @@ const repositoryRoot = fileURLToPath(new URL("../../../", import.meta.url))
  * transitively. Path filters and hashFiles see a symlink's target, never the link, so the closure
  * resolves each one and, as Node does, resolves its imports from the target's directory. An
  * import that resolves to nothing fails instead of being skipped. As loadStockLocks's resolve hook
- * (tools/program-wasi-locks.ts) does, a relative `.js` missing under Waffle's runtime source
- * resolves to its `.ts` sibling. With `dynamic: false` it follows only static imports, for a
+ * (tools/program-wasi-locks.ts) does, a relative `.js` missing in one of our packages resolves to
+ * its `.ts` sibling. With `dynamic: false` it follows only static imports, for a
  * driver whose `import()` loads code only on a path CI does not run.
  */
 function importClosure(entries: readonly string[], { dynamic = true } = {}): string[] {
@@ -2927,12 +2927,13 @@ function importClosure(entries: readonly string[], { dynamic = true } = {}): str
   return Array.from(seen, (path) => relative(repositoryRoot, path)).toSorted()
 }
 
-const runtimeSource = join(repositoryRoot, "packages/waffle/")
+const ownPackages = join(repositoryRoot, "packages/")
+const runtimeSource = join(ownPackages, "waffle/")
 
 function resolveImport(importer: string, path: string): string | undefined {
   const target = resolve(dirname(importer), path)
   if (existsSync(target)) return target
-  if (!importer.startsWith(runtimeSource) || !path.endsWith(".js")) return undefined
+  if (!importer.startsWith(ownPackages) || !path.endsWith(".js")) return undefined
   const source = `${target.slice(0, -".js".length)}.ts`
   return existsSync(source) ? source : undefined
 }

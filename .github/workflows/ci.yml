@@ -542,8 +542,9 @@ jobs:
               - "packages/waffle/{index,support}.ts"
               - "packages/waffle/browser/display/**"
               - "packages/waffle/browser/worker/source.ts"
-              # The name server that those of the page's sockets ask.
+              # The name server that those of the page's sockets ask, and the client that a page has for its relay.
               - "packages/waffle-relay/conformance/lab/dns.ts"
+              - "packages/waffle-relay/src/**"
               - "tools/waffle-sim/**"
               - "tools/{program-*,tar-gz,wasi-libc-install,wasm-function-imports}.ts"
               # What the page's API and its tests need besides.
