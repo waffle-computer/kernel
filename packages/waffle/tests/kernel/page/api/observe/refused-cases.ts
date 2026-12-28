@@ -5,7 +5,7 @@ import { printsOnce } from "../../../worker/threaded.ts"
 import { ENV, type PageCase, Place, textOf } from "../case.ts"
 import { atMost, emptySystem, reaches, reserved, THREADS_BYTES } from "./limits.ts"
 
-const STAYS = "/usr/bin/stays"
+const STAYS = "/usr/bin/ends-with-input"
 /**
  * Prints a line before anything else too, and ends. The image doesn't know it, so a Worker starts it as a job of its own, when the program
  * before it is gone already.

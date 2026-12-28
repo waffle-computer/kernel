@@ -61,7 +61,7 @@ export const OF_CASES: readonly Guest[] = [
   "network/dials.c",
   "network/images.c",
   "network/serves.c",
-  "observe/stays.c",
+  "observe/ends-with-input.c",
   "rooted/rival.c",
   "streams/threaded-generator.c",
   "streams/yes.c",
@@ -116,7 +116,7 @@ const SECONDS: Readonly<Record<string, number>> = {
   rooted: 8,
   images: 7,
   "late-files": 7,
-  observe: 4,
+  observe: 14,
 }
 /** The page's name for `PageCases`. */
 const READY = "pageCases"
