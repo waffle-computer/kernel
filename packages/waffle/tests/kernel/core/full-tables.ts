@@ -8,10 +8,9 @@ import { Making, type Order, partsOf } from "../../../kernel/core/making.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { HOME } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { LOAD_ROOM, LoadField, LoadState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { SharedStore } from "../../../kernel/core-ts/files/src/shared/shared-store.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
-import { Head, StoreErrno } from "../core.ts"
+import { Durable, formatFiles, Head, StoreErrno } from "../core.ts"
 import { NearDisk } from "../late/near-disk.ts"
 import { broken, type World, worldOn } from "../world.ts"
 import { treeOf } from "./whole-tree.ts"
@@ -78,7 +77,7 @@ function makeBeside(world: World, disk: SharedDisk, order: Order): readonly [num
 function tryOne(fills: readonly OrderFor[], one: OrderFor, isOnDisk: boolean): readonly string[] {
   let near: NearDisk | undefined
   const world = worldOn((memory, at) => {
-    if (!isOnDisk) return SharedStore.format(memory, at, false)
+    if (!isOnDisk) return formatFiles(memory, at, Durable.NO)
     near = new NearDisk(memory, at, false, new MemoryFile())
   }, SIZES)
   const wrong: string[] = []

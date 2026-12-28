@@ -8,14 +8,15 @@ import { Errno, isVfsErrnoError } from "../../../vfs/errno.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import {
   Access,
+  Durable,
   Files,
+  formatFiles,
   Head,
   Kernel,
   kernelLayout,
   newMemory,
   PAGE_OWNER,
   PageInRust,
-  SharedStore,
   SOURCE_WORDS,
   StoreErrno,
 } from "../core.ts"
@@ -66,7 +67,7 @@ function pageOn(volume?: MemoryFile) {
   if (volume) {
     near = new NearDisk(memory, AT, true, volume)
     ends.push(() => near!.end())
-  } else SharedStore.format(memory, AT, false)
+  } else formatFiles(memory, AT, Durable.NO)
   const kernel = new Kernel(memory, AT, PAGE_OWNER)
   kernel.mutex.mayPark = false
   const files = new PageFiles(memory, AT, NO_END, pageCore(kernel, core)?.files)
@@ -96,7 +97,7 @@ const linesOf = (files: Files, bring?: () => void): readonly string[] =>
 /** What TypeScript makes of these images, one after the other, without waiting for anything. */
 function wantedOf(...images: readonly SystemImage[]): readonly string[] {
   const memory = newMemory(AT)
-  SharedStore.format(memory, AT, false)
+  formatFiles(memory, AT, Durable.NO)
   const files = new Files(memory, AT, TYPESCRIPT)
   for (const image of images) installNow(files, image)
   return linesOf(files)
@@ -315,7 +316,7 @@ testInRust.each([
   [new Error("the kernel's module was built for other tables"), Errno.EIO],
 ])("a start without its core fails: %s", async (cause, errno) => {
   const { memory, core } = memoryFor(AT)
-  SharedStore.format(memory, AT, false)
+  formatFiles(memory, AT, Durable.NO)
   const kernel = new Kernel(memory, AT, PAGE_OWNER)
   kernel.mutex.mayPark = false
   const heard: unknown[] = []

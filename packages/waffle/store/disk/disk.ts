@@ -68,6 +68,8 @@ export interface Volume {
   readonly leftovers: Int32Array
   /** Files and folders that no name leads to, with all that is in them. They go in steps, see `Sweep`. */
   readonly nameless: readonly number[]
+  /** In these somebody looks for names first. Those that lead to others come first. */
+  readonly folders: readonly number[]
   readonly isNew: boolean
   /** The time of the latest change that the file has, as `Index.latest`. The mount itself may have changed something since. */
   readonly latest: bigint
@@ -104,7 +106,8 @@ export interface Volume {
  * Names and metadata also are in a tree. It is changed in memory with every commit, and written now and then.
  */
 export class SharedDisk {
-  private readonly w: Int32Array
+  /** The words of the store. */
+  readonly w: Int32Array
   private readonly bytes: Uint8Array
   readonly lock: SharedLock
   private readonly cache: Helpers["cache"]
