@@ -52,6 +52,10 @@ read a long piece of a file that is elsewhere
   fd_read → ENOTSUP
   no Linux has checked this: `world.root.mkdir`
 
+read nothing from a file that is elsewhere
+  fd_read → ENOTSUP
+  no Linux has checked this: `world.root.mkdir`
+
 read a file that is elsewhere into two pieces
   fd_read → ENOTSUP
   no Linux has checked this: `world.root.mkdir`
@@ -159,10 +163,6 @@ watch a file that is elsewhere
 watch a file that is elsewhere no more
   epoll_ctl → EPERM
   no Linux has checked this: `world.root.mkdir`
-
-read nothing from a file that is elsewhere
-  fd_read → 0, 0, nothing
-  no Linux has checked this: `world.files`
 
 write a file that is elsewhere and open to read
   fd_write → EBADF

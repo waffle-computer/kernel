@@ -1056,6 +1056,11 @@ read a long piece of a file that is elsewhere
   after: calls #107f6aba
   with a disk, before: files #532fdaed, names #6a7db3a7, processes #38487d2a, rest #1dac638d
 
+read nothing from a file that is elsewhere
+  before: files #d4ddfb8a, names #f3ca018c, processes #38487d2a, rest #1dac638d
+  after: calls #92d25b8b
+  with a disk, before: files #532fdaed, names #6a7db3a7, processes #38487d2a, rest #1dac638d
+
 read a file that is elsewhere into two pieces
   before: files #d4ddfb8a, names #f3ca018c, processes #38487d2a, rest #1dac638d
   after: calls #18e2b8a8
@@ -1179,10 +1184,6 @@ watch a file that is elsewhere no more
   before: files #bb3186a9, names #f3ca018c, processes #0bde4df7, notices #a82682e7, rest #ebaeb23e
   after: calls #9ffc2fc5
   with a disk, before: files #3983660c, names #6a7db3a7, processes #0bde4df7, notices #a82682e7, rest #ebaeb23e
-
-read nothing from a file that is elsewhere
-  before: files #36caeb22, names #bf3f51b6, processes #245e5d18, rest #13ad6913
-  after: calls #bf1b8acf, memory #4fb753b3
 
 write a file that is elsewhere and open to read
   before: files #d4ddfb8a, names #f3ca018c, processes #38487d2a, rest #1dac638d
