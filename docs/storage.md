@@ -392,10 +392,10 @@ up, is left or ends before that. Nobody is told:
 - of what a program still changes after its page has written its last note
 - when the page crashes, or the browser ends it while it is hidden and has kept its storage
 - when the browser ends the page before its first note is in `localStorage`. Until then the page has to hear that it
-  is left or hidden, ask for its last save and look what is unsaved. In Chromium, on a site with little in
-  `localStorage`, the note was there 5 to 28 ms after a next page on another site had begun, and after up to 105 ms
-  in a page that was busy. A page that is left in its first second reads the site's `localStorage` before that,
-  which takes longer the more is in it
+  is left or hidden, ask for its last save and look what is unsaved. Measured in Chromium, on a site with little in
+  `localStorage`: 5 to 28 ms after a next page on another site had begun, and 57 to 105 ms in a page that ran tasks
+  of 50 ms. There is no upper limit: it takes longer with longer tasks, and when a page is left in its first second
+  and the site has much in `localStorage`, which the page reads first then
 - when the browser gives the page no `localStorage`, or that is full, or the app clears it
 - when Firefox itself ends within some seconds after the page, because it writes `localStorage` to the
   disk later

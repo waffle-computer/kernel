@@ -528,6 +528,25 @@ test.each([
     expect(await heard(await site.open())).toEqual([loss()])
   },
 )
+test.each([
+  ["had given its file away", FileState.CLOSED],
+  ["left the line for it", FileState.LEAVING],
+  ["was in line for it once more", FileState.RETURNING],
+])(
+  "what a page noted that %s is missing, also when somebody else saves only then and ends without a word",
+  async (_, state) => {
+    const { site, page } = await changed()
+    page.giveAway(state)
+    page.changes.leaveNote()
+    const other = await site.begin()
+    other.change("/start")
+    other.save()
+    await page.end()
+    const next = await site.open()
+    expect(next.has("/last")).toBe(false)
+    expect(await heard(next)).toEqual([loss()])
+  },
+)
 test("a page that has saved nothing itself knows since when its changes are missing, though others have saved more", async () => {
   const site = new Site()
   setSystemTime(SAVED_AT)
