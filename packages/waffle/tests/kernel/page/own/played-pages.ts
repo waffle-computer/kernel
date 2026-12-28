@@ -4,6 +4,7 @@
  */
 import { expect } from "bun:test"
 import { FakeLocks } from "../../../../../../tools/waffle-sim/origin/locks.ts"
+import { Making } from "../../../../kernel/core/making.ts"
 import { EMPTIED, foundIn } from "../../../../kernel/page/disk-mount.ts"
 import {
   LostChanges,
@@ -163,6 +164,20 @@ export class Page {
     const stat = newStat()
     expect(store.stat(path, true, stat)).toBe(0)
     return disk.index.blockOf(stat.ino, 0)
+  }
+  /** A volume that nobody saves. */
+  mountMemory(path: string): void {
+    const { store } = this.tab
+    expect(store.mkdir(path, 0o755)).toBe(0)
+    expect(store.make({ kind: Making.MOUNT, path, mode: 0o755, pages: 32 })).toBe(0)
+  }
+  /** Writes into a file whose name is gone. The program that has it open may close it then. */
+  writeNameless(path: string, isClosed: boolean): void {
+    const { store } = this.tab
+    const file = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+    expect(store.unlink(path)).toBe(0)
+    expect(store.write(file, new Uint8Array(1), 0)).toBe(1)
+    if (isClosed) store.close(file)
   }
   remove(path: string): void {
     expect(this.tab.store.unlink(path)).toBe(0)

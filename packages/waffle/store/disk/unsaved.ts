@@ -47,6 +47,11 @@ export interface LastChange {
   readonly time: bigint
   /** The time of the latest change that the disk is known to have. */
   readonly saved: bigint
+  /**
+   * The time that the volume would have if a save took everything now. `emptied` counts too, and so does a file that is open without a
+   * name. Whoever else writes to the volume gives it another one.
+   */
+  readonly onceSaved: bigint
   /** A commit has it, but a flush has failed for good. Whoever opens the volume next sees whether the disk has that commit. */
   readonly mayBeThere: boolean
 }
@@ -63,20 +68,23 @@ export function lastChange(store: StoreWords, emptied: string): LastChange {
   const { w, at } = store
   const isThrownAway = onlyBelow(store, emptied)
   let time = 0n
+  let onceSaved = 0n
   let isDirty = false
   for (let ino = 0; ino < at.inodes; ino++) {
     const inode = at.inode + ino * InodeField.WORDS
-    if (w[inode + InodeField.MODE] === 0 || w[inode + InodeField.NLINK] === 0) continue
-    if (w[inode + InodeField.VOLUME] !== FIRST_VOLUME) continue
+    if (w[inode + InodeField.MODE] === 0 || w[inode + InodeField.VOLUME] !== FIRST_VOLUME) continue
     const changed = settledNsAt(w, inode + InodeField.CTIME)
-    if (changed <= time || isThrownAway(ino)) continue
+    if (changed > onceSaved) onceSaved = changed
+    if (changed <= time || w[inode + InodeField.NLINK] === 0 || isThrownAway(ino)) continue
     time = changed
     isDirty = Atomics.load(w, inode + InodeField.DIRTY) !== NOT_LISTED
   }
+  // Asked last, so that a save which ends meanwhile counts.
+  const saved = settledNsAt(w, Head.LATEST_SAVED)
   return {
     time,
-    // Asked last, so that a save which ends meanwhile counts.
-    saved: settledNsAt(w, Head.LATEST_SAVED),
+    saved,
+    onceSaved: onceSaved > saved ? onceSaved : saved,
     mayBeThere: !isDirty && isCommitInDoubt(w),
   }
 }

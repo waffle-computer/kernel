@@ -44,7 +44,7 @@ interface Note {
   readonly isGivenUp: boolean
   /**
    * The browser was just opening the file for the page again when it wrote this. If one more save came through after that, this is the
-   * time of the volume's last change, as `last`. Whoever else writes to the volume gives it a later one.
+   * time that the volume has then, as `last`. See `LastChange.onceSaved`.
    */
   readonly ifSaved?: string | undefined
   /** All that was changed until then is on the disk, in ms since 1970. What came later may be. */
@@ -130,14 +130,14 @@ export class LostChanges {
     const wasClosed = isClosed(w)
     // Most pages have saved everything. Only for the others it is worth to look where each file is.
     if (this.startedAt === undefined || hasFailed(w) || !hasUnsaved(files)) return undefined
-    const { time, saved, mayBeThere } = lastChange(files, EMPTIED)
+    const { time, saved, onceSaved, mayBeThere } = lastChange(files, EMPTIED)
     if (time <= saved || time <= this.startedAt) return undefined
     return {
       volume: found.id,
       isOnDisk: !found.isNew || Atomics.load(w, Head.COMMITS) > 0,
       last: String(time),
       isGivenUp: wasClosed && !mayBeThere,
-      ifSaved: wasClosed && isOpening ? String(settledNsAt(w, Head.LATEST)) : undefined,
+      ifSaved: wasClosed && isOpening ? String(onceSaved) : undefined,
       since: msOf(saved),
       left: Date.now(),
     }

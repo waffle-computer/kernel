@@ -25,11 +25,17 @@ const loss = (since = SAVED_AT, until = CLOSED_AT): ChangesLost =>
   new ChangesLost(NAME, since, until)
 const notesIn = ({ storage }: Site): string[] => Array.from(storage.entries.keys())
 
+interface Changed extends Opening {
+  /** Before the last save. */
+  readonly prepare?: (page: Page) => void
+}
 /** A page has saved something at `SAVED_AT` and changed something at `CHANGED_AT`, and it is about to be closed. */
-async function changed(opening: Opening = {}): Promise<{ site: Site; page: Page }> {
+async function changed({ prepare, ...opening }: Changed = {}): Promise<{ site: Site; page: Page }> {
   const site = new Site()
   setSystemTime(SAVED_AT)
   const page = await site.open(opening)
+  prepare?.(page)
+  page.save()
   setSystemTime(CHANGED_AT)
   page.change("/last")
   setSystemTime(CLOSED_AT)
@@ -561,6 +567,32 @@ test("a page that has saved nothing itself knows since when its changes are miss
   await page.close()
   expect(await heard(await site.open())).toEqual([loss()])
 })
+/** The last change of all, which no start keeps. */
+const LATER: Readonly<Record<string, (page: Page) => void>> = {
+  "in /tmp": (page) => page.create("/tmp/later"),
+  "in a file whose name is gone": (page) => page.writeNameless("/tmp/later", false),
+  "in a file that is gone": (page) => page.writeNameless("/tmp/later", true),
+  "in a volume in memory": (page) => page.create("/m/later"),
+}
+test.each(
+  Object.keys(LATER).flatMap((where) => [
+    [where, FileState.LEAVING] as const,
+    [where, FileState.RETURNING] as const,
+  ]),
+)(
+  "a save that comes through after all is no loss, though the last change of all was %s. The file was on its way: %p",
+  async (where, state) => {
+    const { site, page } = await changed({ prepare: (page) => page.mountMemory("/m") })
+    LATER[where]!(page)
+    page.giveAway(state)
+    page.changes.leaveNote()
+    page.save()
+    await page.end()
+    const next = await site.open()
+    expect(next.has("/last")).toBe(true)
+    expect(await heard(next)).toEqual([])
+  },
+)
 test.each([
   ["leaves the line for its file", FileState.LEAVING, true],
   ["leaves the line for its file", FileState.LEAVING, false],

@@ -26,6 +26,7 @@ afterEach(() => void setSystemTime())
 const wordsOf = ({ store }: Mounted) => ({ w: store.w, at: store.at })
 const inMemory = (tab: Mounted): bigint => lastChange(wordsOf(tab), EMPTIED.name).time
 const savedIn = (tab: Mounted): bigint => lastChange(wordsOf(tab), EMPTIED.name).saved
+const onceSaved = (tab: Mounted): bigint => lastChange(wordsOf(tab), EMPTIED.name).onceSaved
 const isUnsaved = (tab: Mounted): boolean => inMemory(tab) > savedIn(tab)
 const onDisk = ({ disk }: Mounted): bigint => nsAt(disk.index.latest, 0)
 /** As a page finds it that opens the volume now. */
@@ -241,11 +242,12 @@ test.each(Array.from({ length: 20 }, (_, i) => i + 1))("a history, seed %p", (se
       expect(isUnsaved(tab)).toBe(true)
     }
     if (random(4) === 0) {
+      const expected = onceSaved(tab)
       expect(tab.store.sync()).toBe(0)
       // A visit that has changed nothing writes nothing, so the file doesn't have the time at which it has emptied `/tmp`.
       if (hasWritten) expectSaved(tab, file)
-      else expect(foundIn(file)).toBe(found)
-      found = foundIn(file)
+      found = hasWritten ? expected : found
+      expect(foundIn(file)).toBe(found)
       isChanged = false
     }
     if (random(20) !== 0) continue
