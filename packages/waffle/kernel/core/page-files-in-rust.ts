@@ -1,6 +1,8 @@
 /** The page's own calls to the file store, and what it makes in there for the system. */
 import { Errno } from "../core-ts/combined/kernel/layout.ts"
-import { FilesInRust } from "./files-in-rust.ts"
+import { ROOT_INO } from "../core-ts/files/src/store.ts"
+import { type Descriptor, FilesInRust } from "./files-in-rust.ts"
+import type { Bound, SocketName } from "./host-calls.ts"
 import { ImageInRust } from "./install/image-in-rust.ts"
 import { ListsInRust, type Patient } from "./lists-in-rust.ts"
 import { LocksInRust } from "./locks-in-rust.ts"
@@ -37,6 +39,11 @@ export class PageFilesInRust extends FilesInRust {
   makeLater(path: string, later: Later, beside: Beside): number {
     return this.asSeen({ kind: Making.LATER, path, ...later, asSeen: true }, beside)
   }
+  /** From now on, programs ask the page for what is missing in this directory, if it still is the one that the page has seen. */
+  awaitNames(path: string, seen: Beside["expected"]): number {
+    const beside = { acts: ActsAs.Itself, from: ROOT_INO, expected: seen }
+    return this.asSeen({ kind: Making.ATTRIBUTES, path, namesCome: true, asSeen: true }, beside)
+  }
   /** Gives a file that the page has looked at to somebody else. */
   chown(path: string, uid: number, beside: Beside): number {
     const owner = { uid, gid: uid }
@@ -48,6 +55,15 @@ export class PageFilesInRust extends FilesInRust {
     if (errno !== -PageErrno.NOTCAPABLE) return errno
     if (beside.acts === ActsAs.Itself) return -Errno.AGAIN
     return this.lists.now(order, { ...beside, acts: ActsAs.User })
+  }
+  /** Makes a file for a Unix socket of the page, in the directory with this row, and gives the socket its name. `BLOCK` as elsewhere. */
+  bindSocket({ slot, fd }: Descriptor, directory: number, name: SocketName): Bound {
+    let bound: Bound | undefined
+    const answer = this.core.needing({ acts: ActsAs.Itself, from: directory }, (core) => {
+      bound = core.bindToFile(slot, fd, name)
+      return bound.answer
+    })
+    return { answer, inode: bound?.inode ?? 0 }
   }
   /** For `Places`. */
   placesOf(files: Patient): PlacesInRust {

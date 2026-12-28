@@ -49,7 +49,7 @@ const portOf = (server: { address(): AddressInfo | string | null } | null): numb
 async function shown(port: number, native: number) {
   const place = await Place.open()
   closers.push(() => place.outside.stop())
-  const inside = await Outside.start(place.page)
+  const inside = await Outside.start(place.page, { core: place.core })
   closers.push(() => inside.stop())
   const endListener = await listenFor(inside, port, native)
   const listener = listeningIn(place.outside.sockets)[0]!

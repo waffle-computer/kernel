@@ -61,7 +61,7 @@ export function live(
     name: `page-${crypto.randomUUID()}`,
     plan,
     ownership: new Ownership(),
-    ...stagesOf(options, ending.signal),
+    ...stagesOf(plan.onStartupStage, ending.signal),
     memory,
     lastCalls,
     ending: ending.signal,
@@ -82,7 +82,6 @@ export function live(
   }
   const directories = sharedDirectories(afterFileCalls, ending)
   const page: Page = {
-    options,
     ending,
     started,
     life,

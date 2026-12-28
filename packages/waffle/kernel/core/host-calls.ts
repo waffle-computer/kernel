@@ -107,6 +107,21 @@ export interface SocketLook {
   readonly port: number
   readonly host: Uint8Array
 }
+/** A name for a socket of the page, which is also the name of a file. */
+export interface SocketName {
+  /** One name in a directory, as the store has it. */
+  readonly name: string
+  /** Whose file it is. That user must be allowed to make it. */
+  readonly uid: number
+  readonly gid: number
+}
+/** What `bindToFile` answers. */
+export interface Bound {
+  /** 0, a negative errno, or a number of `Answer`. */
+  readonly answer: number
+  /** The number that no other file of its volume ever gets, below 0 for one in memory. Or 0 when none was made. */
+  readonly inode: number
+}
 /** What the module offers to the Worker around it. */
 export interface KernelExports {
   fork(caller: number, now: number): number
@@ -217,7 +232,7 @@ export interface KernelExports {
   dial(caller: number, fd: number, bytes: number, server: number): number
   open_gateway(caller: number, fd: number): number
   settle(caller: number, fd: number, errno: number): number
-  bind_to_file(caller: number, fd: number, inode: number, bytes: number): number
+  bind_to_file(caller: number, fd: number, bytes: number, uid: number, gid: number): number
   look_at_socket(caller: number, fd: number): number
 }
 /** These need no lock, so they always do what they are asked for. */
@@ -1082,10 +1097,12 @@ export abstract class HostCalls {
   settle(slot: number, fd: number, errno: number): number {
     return this.ask("settle", this.caller(slot), fd, errno)
   }
-  /** Gives a Unix socket the name of a file, which has the number of the socket already. */
-  bindToFile(slot: number, fd: number, name: Uint8Array, inode: number): number {
-    this.stage.set(name)
-    return this.ask("bind_to_file", this.caller(slot), fd, inode, name.length)
+  /** Makes a file for a Unix socket, in the directory that the page has said beside the call, and gives the socket its name. */
+  bindToFile(slot: number, fd: number, { name, uid, gid }: SocketName): Bound {
+    const { stage, words } = this
+    for (let i = 0; i < name.length; i++) stage[i] = name.charCodeAt(i)
+    const answer = this.locked("bind_to_file", this.caller(slot), fd, name.length, uid, gid)
+    return { answer, inode: answer === 0 ? words[stage.byteOffset / WORD_BYTES]! : 0 }
   }
   lookAtSocket(slot: number, fd: number): SocketLook | number {
     const errno = this.ask("look_at_socket", this.caller(slot), fd)
