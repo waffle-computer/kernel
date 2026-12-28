@@ -23,6 +23,7 @@ import {
   until,
   whenDiskHangs,
 } from "../life/tools.ts"
+import { FORMAT } from "./terminals/screen.ts"
 import { terminalsIn } from "./terminals/in-page.ts"
 
 /** This page, and somebody who looks away from it when a test says so. No script can really hide a page. */
@@ -108,7 +109,7 @@ const startIn =
   }
 /** A tab leads as soon as it has the volume, and its runtime comes a moment later. */
 async function live(): Promise<Runtime> {
-  await until(() => runtime !== undefined)
+  await until(() => runtime !== undefined, START_MS)
   if (!runtime) throw new Error(`this tab has no runtime: ${JSON.stringify(inPage.seen())}`)
   return runtime
 }
@@ -171,8 +172,8 @@ const inPage = {
     look = isPhone || lastSaveMs !== undefined ? new Look(isPhone, lastSaveMs) : undefined
     const start = startIn(volume, look)
     presence = look
-      ? new Presence({ start }, { ...surroundingsOf(volume), view: look })
-      : joinWorkspace(volume, { start })
+      ? new Presence({ start, terminalFormat: FORMAT }, { ...surroundingsOf(volume), view: look })
+      : joinWorkspace(volume, { start, terminalFormat: FORMAT })
     starts = 0
     story = []
     heard = []

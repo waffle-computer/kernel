@@ -322,20 +322,20 @@ export class SegmentLog {
     reader.lookFurther()
     const { group } = reader.here
     // Only one group can be on its way to the disk at a time. So one that is further on proves that the next one is missing.
-    reader.hasGap = saved > group || reader.later.seen > group + 1
+    reader.isCut = saved > group || reader.later.seen > group + 1
     if (!last) return reader
     const isHurt = !isWhole(last)
     const wasFlushed = saved >= group || reader.later.seen > group
     if (!isHurt || wasFlushed) {
       apply(last)
-      reader.isOnlyHurt = isHurt && !reader.hasGap
-      reader.hasGap ||= isHurt
+      reader.isHurt = isHurt
       return reader
     }
+    reader.leftOut = { number: group, words: last }
     reader.stepBack()
     if (!before || isWhole(before)) return reader
     // Only the group that is left out proves that the one before it was saved. Without it, that one would be left out next.
-    reader.hasGap = true
+    reader.isHurt = true
     reader.lookFurther()
     return reader
   }
@@ -359,10 +359,12 @@ interface Piece {
 
 export class Reader {
   here: Position
-  /** Something is missing that was saved once: groups behind this place, or contents of the last one before it. */
-  hasGap = false
-  /** That is so only because of those contents. As far as this log tells, no group is missing. */
-  isOnlyHurt = false
+  /** Groups behind this place are missing that were saved once. */
+  isCut = false
+  /** The last group before it counts, and contents of it are missing. */
+  isHurt = false
+  /** The last group had a whole log entry but lacked contents, so this mount went back one commit. */
+  leftOut: Group | undefined
   later: Later = { groups: [], segments: new Set(), seen: 0 }
   /** See `Search`. */
   unsure: readonly number[] = []
@@ -385,6 +387,10 @@ export class Reader {
     this.segments = [place.segment]
     this.here = this.back = { ...place, ...UNWRITTEN }
     this.before = place
+  }
+  /** Something is missing that was saved once. */
+  get hasGap(): boolean {
+    return this.isCut || this.isHurt
   }
 
   /** The words of the next group, if all of it is there. */

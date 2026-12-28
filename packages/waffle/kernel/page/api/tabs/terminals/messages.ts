@@ -4,6 +4,8 @@
  */
 import type { Size } from "../../../own/terminals.ts"
 
+import type { TerminalFrame } from "../../../types/tabs.ts"
+
 export const ViewerSays = Object.freeze({
   /** It has all output before byte `at`, and wants what comes next. */
   Want: "want",
@@ -15,12 +17,15 @@ export const ViewerSays = Object.freeze({
 export const LeaderSays = Object.freeze({
   /** All terminals that the tab may show now. */
   Terminals: "terminals",
-  /** What comes from byte `from` on. When `isFresh`, the tab has missed some before that, and its screen starts anew. */
-  Output: "output",
+  Frames: "frames",
+  /** Start the deadline in the viewing page, whose timers are active. */
+  Capturing: "capturing",
+  /** Ask once more even if the app has stopped pulling. */
+  Drain: "drain",
+  /** The leader stopped waiting. Any final answer already sent arrives first. */
+  Expired: "expired",
   /** So many bytes that were typed there need no room any more. */
   Typed: "typed",
-  /** The terminal is over. With everything from byte `from` on, and an empty screen can begin at byte `start`. */
-  Ended: "ended",
   /** The leader shows nothing any more. */
   Over: "over",
 } as const)
@@ -35,26 +40,31 @@ export interface Granted extends Copy {
   readonly title: string
   readonly isWritable: boolean
 }
-export interface Ended extends Copy {
-  readonly kind: typeof LeaderSays.Ended
-  readonly from: number
-  readonly start: number
-  readonly bytes: Uint8Array
+export interface Frames extends Copy {
+  readonly request: number
+  readonly kind: typeof LeaderSays.Frames
+  readonly frames: readonly TerminalFrame[]
+  readonly final: boolean
 }
-export interface Output extends Copy {
-  readonly kind: typeof LeaderSays.Output
-  readonly from: number
-  readonly bytes: Uint8Array
-  readonly isFresh: boolean
+
+export interface Want extends Copy {
+  readonly request: number
+  readonly kind: typeof ViewerSays.Want
+  readonly at: number
+  readonly generation: number
+  readonly format: string | undefined
 }
+
 export type FromViewer =
-  | ({ readonly kind: typeof ViewerSays.Want; readonly at: number } & Copy)
+  | Want
   | ({ readonly kind: typeof ViewerSays.Type; readonly bytes: Uint8Array } & Copy)
   | ({ readonly kind: typeof ViewerSays.Size } & Size & Copy)
   | ({ readonly kind: typeof ViewerSays.Leave } & Copy)
 export type FromLeader =
   | { readonly kind: typeof LeaderSays.Terminals; readonly terminals: readonly Granted[] }
-  | Output
+  | Frames
+  | ({ readonly kind: typeof LeaderSays.Capturing; readonly request: number } & Copy)
   | ({ readonly kind: typeof LeaderSays.Typed; readonly count: number } & Copy)
-  | Ended
+  | ({ readonly kind: typeof LeaderSays.Drain } & Copy)
+  | ({ readonly kind: typeof LeaderSays.Expired } & Copy)
   | { readonly kind: typeof LeaderSays.Over }

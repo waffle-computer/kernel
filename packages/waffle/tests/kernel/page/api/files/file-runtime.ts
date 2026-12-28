@@ -7,6 +7,7 @@ import { installImage, loadImage, SystemImage } from "../../../../../kernel/late
 import { formatInMemory } from "../../../../../kernel/page/memory-files.ts"
 import { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import type { Life } from "../../../../../kernel/page/api/page.ts"
+import { fillOnPage } from "../../../../../kernel/page/own/fill-on-page.ts"
 import { FileInMemory } from "../../../../../store/disk/memory-file.ts"
 import { openInMemory } from "../../../../../store/disk/volume.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
@@ -133,9 +134,7 @@ export async function fileRuntime({
   const image = await toolImage(tool)
   await installImage(files, image)
   const beside = new Beside(memory, at)
-  const pending = new Pending(kernel, files, supplies, (ino, source, bytes) =>
-    files.patient(() => files.fillContents(ino, source, bytes)),
-  )
+  const pending = new Pending(kernel, files, supplies, fillOnPage(files))
   resolve({
     kernel,
     files,

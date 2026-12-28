@@ -10,7 +10,7 @@ import { hasOnlyTornRoot } from "./new-volume.ts"
 import { pagesOf, rootsOf, type Shown, whyNone } from "./order-report.ts"
 import { plainFile } from "./plain-file.ts"
 import { type Commit, leftOutOfRescue, wrongInRescue } from "./rescued.ts"
-import { isTimeOf, type Match, type State, States } from "./states.ts"
+import { isTimeBefore, isTimeOf, type Match, type State, States } from "./states.ts"
 import { type World } from "../engine.ts"
 import type { Volume, VolumeProgram } from "./tab.ts"
 import type { Facts, FoundEntry, MountOptions } from "./volume-program.ts"
@@ -249,7 +249,7 @@ class LooseVolume {
     return `since ${volume.lostSince}, told before ${this.heardSince}, opened ${volume.group}, saw ${traces.highest}, saved ${traces.saved}\n${this.cut}`
   }
 
-  private lacks({ volume, found }: Look): ReadonlySet<Lacks> {
+  private lacks({ volume, found }: Look): ReadonlySet<Lacks> | undefined {
     return lackingIn(this.program, this.medium, volume.group, found)
   }
 
@@ -267,7 +267,7 @@ class LooseVolume {
     const isHurt =
       shown.unread.length > 0 &&
       traces.saved >= volume.group &&
-      this.lacks(look).has(Lacks.CONTENTS)
+      this.lacks(look)?.has(Lacks.CONTENTS)
     const isRight = (!hasToHear || match.isBack) && !(isLost && isKnown) && !isHurt
     const cause = "changes are missing, and nobody is told"
     const isExpected = this.expect(OrderCheck.TELLS, isRight, cause, () => this.whyTold(look))
@@ -292,9 +292,15 @@ class LooseVolume {
       match.index < states.confirmed
     // Only a flush that had returned makes a mount say so. A commit behind this one proves that too.
     const wasFlushed = traces.saved >= volume.group || traces.highest > volume.group
-    const known = !isMissing && wasFlushed ? knownReasons(this.lacks(look)) : []
+    const lacks = this.lacks(look)
+    const known = !isMissing && wasFlushed ? knownReasons(lacks) : []
     for (const reason of known) world.sometimes(reason)
-    const isTime = since === heardSince || isTimeOf(since, match.row, isLike)
+    const isHurt = lacks && lacks.size > 0
+    // Commits that are missing are another reason to say it. Then the last one may lack nothing that anybody needs.
+    const isTime =
+      since === heardSince ||
+      (isHurt !== false && isTimeBefore(since, match.row.slice(0, match.index + 1), 0)) ||
+      ((!isHurt || hasTrace) && isTimeOf(since, match.row, isLike))
     const isRight =
       this.expect(
         TELLS,

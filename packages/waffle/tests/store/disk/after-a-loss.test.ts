@@ -252,8 +252,8 @@ test.each([
     const left = toldByNewest(volume)
     const file = badAt(left, topOf(left, "newest"))
     file.times = times
-    for (let look = 0; look < times; look++) expect(() => mounted(file, SIZES)).toThrow(Unreadable)
     const { store } = again(volume, file)
+    expect(file.times).toBe(0)
     endInRecord(file, () => {
       put(store, newPath(0), VALUE)
       store.sync()

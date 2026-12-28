@@ -82,6 +82,8 @@ export interface Volume {
   readonly doubt: Int32Array | undefined
   /** There is a `doubt`, or something else that another look may find. */
   readonly isUnsure?: boolean
+  /** The time of the latest change before the last commit, or 0 when there is none. */
+  readonly beforeLast: Int32Array
   readonly kept: Kept
   /** What the last commits gave up. */
   readonly held: Held
@@ -204,7 +206,7 @@ export class SharedDisk {
   /** The device does not give a part of the last commit that the mount has found, and that may never have got to the disk. */
   private tellDoubt(): void {
     if (this.loss || this.doubt) return
-    this.doubt = this.index.latest.slice()
+    this.doubt = this.volume.beforeLast
     this.tellLoss()
     this.onDoubt()
   }
@@ -555,7 +557,10 @@ export class SharedDisk {
     this.answers.saved()
   }
 
-  /** A flush has returned for all commits, and nothing in the tree is in none. */
+  /**
+   * A flush has returned for all commits. Before the first new commit this can include the time of an empty /tmp made
+   * only in memory. Every change a program makes comes after it.
+   */
   private tellSaved(): void {
     this.w.set(this.index.latest, Head.LATEST_SAVED)
   }

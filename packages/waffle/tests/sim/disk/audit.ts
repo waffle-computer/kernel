@@ -43,6 +43,8 @@ export interface Shown {
   readonly gapAt: number | undefined
   /** When the last change was made that it shows. Several states can look like that. */
   readonly changed: readonly Span[]
+  /** The same for what was there before its last commit. */
+  readonly before: readonly Span[]
   /** Where it has those of its pages that the disk may lose, or has lost. */
   readonly places: readonly Place[]
   /** The oldest version that it can be. Several can have all that it shows. */
@@ -83,9 +85,11 @@ export function audit(
   const { outcome, version, detail } = past.judge(...asked)
   const isAllowed = outcome === Outcome.ALLOWED
   const same = isAllowed ? past.fitting(...asked) : [version].filter((one) => one >= 0)
-  const changed = spansOf(past, same, Math.max(newest, dateOf(clock)))
-  // When the page has heard of a doubt with the time of an older gap, a mount that shows the same names and contents as then can say
-  // the time of the last change that is left. Another commit can look like that too.
+  const latest = Math.max(newest, dateOf(clock))
+  const changed = spansOf(past, same, latest)
+  const before = spansOf(past, statesBefore(past, group, version), latest)
+  // When the page has heard of a doubt with the time of an older gap, a mount that shows the same names and contents as then can tell of
+  // the newer one. Another commit can look like that too.
   const shown = past.upTo(version).at(-1)?.picture
   const isSaid = ({ told, shown: then }: Loss): boolean =>
     told === lostSince || (told === past.lostSince && then === shown)
@@ -95,7 +99,8 @@ export function audit(
   const mayHaveGap = past.lostSince !== undefined || medium.gone.length > 0
   const gap = mayHaveGap ? program.gapAfter(plainFile(medium), group) : program.Gap.NONE
   const isTime = (ms: number): boolean =>
-    isWithin(ms, changed) || (isAgain && gap !== program.Gap.COMMITS)
+    (isAgain && gap !== program.Gap.COMMITS) ||
+    isWithin(ms, timesToTell(program, medium, { group, changed, before }, hidden))
   // Every flush that returned has reached this disk. So only what the page has heard of before can be missing.
   const hasReason =
     isAgain ||
@@ -125,7 +130,28 @@ export function audit(
   world.always(DiskCheck.REPLIES, isTold, silent, `group ${group}`)
   if (!isTold) return undefined
   const [oldest = version] = same
-  return { version, oldest, group, lostSince, gapAt, changed, places, unseen }
+  return { version, oldest, group, lostSince, gapAt, changed, before, places, unseen }
+}
+
+/** The states that may be the last one before this commit, when `version` has all of that. Nobody knows here where the commit begins. */
+function statesBefore(past: Past, group: number, version: number): readonly number[] {
+  const least = past.savedBefore(group)
+  const count = Math.max(1, version - least)
+  return Array.from({ length: count }, (_, index) => least + index)
+}
+/**
+ * Until when all changes are there for certain, as the page may hear it. Those of the last commit are not when contents of it are missing
+ * and the mount could see that. `unseen`: blocks that the device has not given to it.
+ */
+export function timesToTell(
+  program: VolumeProgram,
+  medium: Medium,
+  { group, changed, before }: Pick<Shown, "group" | "changed" | "before">,
+  unseen: ReadonlySet<number>,
+): readonly Span[] {
+  const hurt = program.hurtIn(plainFile(medium), group)
+  if (!hurt) return changed.concat(before)
+  return hurt.some(({ block }) => !unseen.has(block)) ? before : changed
 }
 
 const isOneOf =
@@ -169,6 +195,7 @@ export function linesOf(program: VolumeProgram, found: readonly FoundEntry[]): s
 
 interface Mounted {
   readonly found: readonly FoundEntry[]
+  /** The number of the last commit. */
   readonly group: number
   readonly lostSince: number | undefined
   readonly places: readonly Place[]

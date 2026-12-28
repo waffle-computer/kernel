@@ -14,8 +14,9 @@ import {
 } from "../../kernel/core.ts"
 import { isInRust } from "../../kernel/core/files.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
+import { lostSince } from "../../../store/disk/disk-hold.ts"
 import { leadsToSame, R, readRoots } from "../../../store/disk/root.ts"
-import { nsAt } from "../../../store/time.ts"
+import { msOf, nsAt, nsOf } from "../../../store/time.ts"
 import { badAt } from "../bad-file.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { beside, type Mounted, mounted, rescued } from "../mounted.ts"
@@ -191,6 +192,21 @@ test("with a root record that can't be read, a start names the time of the last 
     expect(changedAt(store, "/")).toBeGreaterThan(latest)
     expect([disk.volume.latest, nsAt(disk.volume.doubt!, 0)]).toEqual([latest, latest])
   }
+})
+test("when contents of the last save can't be read, the first save names the time before that one, not the one of the new folder", () => {
+  const file = used()
+  const last = openAsIs(file)
+  const { latest } = last.disk.volume
+  // Then the changes of the two saves have different times.
+  while (nsOf(Date.now()) <= latest + 1_000_000n);
+  put(last.store, "/last")
+  expect(last.store.sync()).toBe(0)
+  const { ino } = statOf(last.store, "/last") as { ino: number }
+  const { store, disk } = open(badAt(new MemoryFile(file), last.disk.index.blockOf(ino, 0)))
+  expect([namesIn(store, "/tmp"), lostSince(store.w)]).toEqual([[], undefined])
+  put(store, "/later")
+  expect(store.sync()).toBe(0)
+  expect([disk.volume.latest > latest, lostSince(store.w)]).toEqual([true, msOf(latest)])
 })
 test("a folder that is empty stays the same one, and nothing is written for it", () => {
   const file = used()

@@ -889,7 +889,7 @@ export const cases = {
   ),
   /**
    * The volume tells of an older loss already when a block of the last commit has to be left out. Of the commit after that only the log
-   * arrives, so the next mount finds a gap behind the doubtful commit. It tells of the newest gap only, with that commit's own time.
+   * arrives, so the next mount finds a gap behind the doubtful commit. It tells of the newest gap only, with the time before that commit.
    */
   "log-arrives-alone-after-a-doubt-in-a-volume-with-a-loss": packed(
     FIREFOX,

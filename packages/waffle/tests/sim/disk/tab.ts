@@ -1,5 +1,5 @@
 import type { Aims, Target } from "./aims.ts"
-import { audit, isWithin, type Shown } from "./audit.ts"
+import { audit, isWithin, type Shown, timesToTell } from "./audit.ts"
 import { DiskCheck, DiskWitness, OrderCheck, TornWitness } from "./checks.ts"
 import {
   describeSurvivors,
@@ -24,6 +24,7 @@ import type { Model, Op } from "./model.ts"
 import { liveOn } from "./order.ts"
 import { Reach } from "./reach.ts"
 import { plainFile } from "./plain-file.ts"
+import type { Span } from "./states.ts"
 import type { TurnNote } from "./trace.ts"
 import { type World } from "../engine.ts"
 import type * as volumeProgram from "./volume-program.ts"
@@ -265,7 +266,7 @@ export class Tab {
       if (this.volume.goesOnFreeing) world.sometimes(DiskWitness.FREED_SOME)
       this.writer = this.newWriter(this.volume)
       this.volume.onPage = () => this.goOn()
-      this.listen(this.volume)
+      this.listen(this.volume, before)
       await this.volume.run({
         sleep: (_, limitMs) => this.sleep(limitMs),
         // With its file closed the disk Worker is not at work. It is somebody else's mount that gave a lock back.
@@ -318,8 +319,9 @@ export class Tab {
   /** The blocks of the last commit that never got to the disk. None when the mount could find that out. */
   private unseenIn(before: Medium): ReadonlySet<number> {
     const { program, device, found } = this
-    const hurt = program.hurtIn(plainFile(before), found.group + 1).map(({ block }) => block)
-    return new Set(hurt.every((block) => device.unread.has(block)) ? hurt : [])
+    const hurt = program.hurtIn(plainFile(before), found.group + 1) ?? []
+    const blocks = hurt.map(({ block }) => block)
+    return new Set(blocks.every((block) => device.unread.has(block)) ? blocks : [])
   }
   /**
    * The log of the last commit has got to the disk, and its contents have not. While the device refuses their blocks, a mount can't know
@@ -468,19 +470,21 @@ export class Tab {
     })
   }
 
-  private listen(volume: Volume): void {
+  /** `before`: what was there when the mount began. */
+  private listen(volume: Volume, before: Medium): void {
     volume.onDoubt = () => this.hearsOfDoubt(volume)
-    if (volume.lostSince !== undefined) this.hearsOfLoss(volume)
+    if (volume.lostSince === undefined) return
+    this.hearsOfLoss(volume, timesToTell(this.program, before, this.found, this.unseenBlocks))
   }
-  /** The page hears that saved changes are missing, or may be. */
-  private hearsOfLoss({ lostSince }: Volume): void {
-    const { past, session, found } = this
+  /** The page hears that saved changes are missing, or may be. `times`: until when all changes are there for certain. */
+  private hearsOfLoss({ lostSince }: Volume, times: readonly Span[]): void {
+    const { past, session } = this
     const since = `since ${lostSince}`
     session.world.note(`the page hears that changes ${since} may be missing`)
     if (lostSince === undefined || lostSince === past.lostSince) return
     this.expectFault("the page hears of a loss that no fault explains", since, 0)
-    const isTime = isWithin(lostSince, found.changed)
-    const cause = "the page hears of another time than that of the last change that is left"
+    const isTime = isWithin(lostSince, times)
+    const cause = "the page hears of another time than that until which all changes are there"
     session.world.always(DiskCheck.REPLIES, isTime, cause, since)
   }
   /**
@@ -493,7 +497,7 @@ export class Tab {
     const isFirst = flushed === 1
     const late = "the page hears of a loss, and only this mount can have written that"
     world.always(DiskCheck.REPLIES, isFirst, late, `${flushed} flushes`)
-    this.hearsOfLoss(volume)
+    this.hearsOfLoss(volume, this.found.before)
     const hasLooked = Array.from(unread.values()).some((looks) => looks >= LOOKS_LEAST)
     const early = "the page hears of a loss, and nobody has looked at the block again"
     world.always(DiskCheck.REPLIES, hasLooked, early, `blocks ${Array.from(unread.keys()).join()}`)

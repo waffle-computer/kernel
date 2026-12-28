@@ -1,4 +1,5 @@
 /** The kernel's tables with files and nothing else, and a disk in the same thread. There is no Worker, so there are no programs. */
+import { fillOnPage } from "../kernel/page/own/fill-on-page.ts"
 import { SystemImage } from "../kernel/late/system-image.ts"
 import type { Machine } from "../kernel/page/api/page.ts"
 import type { LastCalls } from "../kernel/page/own/last-calls.ts"
@@ -103,6 +104,7 @@ export function memoryMachine(isOnDisk: boolean, maxBytes: number, lastCalls: La
   const files = new PageFiles(memory, at, lastCalls)
   files.actFor(0, 0)
   files.chown(ROOT_INO, "/", USER, USER)
+  const fill = fillOnPage(files)
   void disk?.run()
   return {
     kernel,
@@ -111,7 +113,9 @@ export function memoryMachine(isOnDisk: boolean, maxBytes: number, lastCalls: La
     watches: () => addedTo(kernel).watches,
     serveGraphics: () => {},
     dropGraphics: () => {},
-    bring: () => Promise.resolve(-StoreErrno.IO),
+    // The folder holds the file through this call. There is no supplier for a file without staged bytes.
+    bring: (row, source, _signal, given) =>
+      given ? fill(row, source, given.bytes) : Promise.resolve(-StoreErrno.IO),
     compileAhead: () => Promise.resolve(),
     placeCopies: () => {},
     remember: () => {},

@@ -515,15 +515,15 @@ interface HurtPage {
   readonly block: number
 }
 /**
- * The pages of this commit that are like that. None when a root record leads to a tree with the commit in it, because no mount has
- * to look at its pages then.
+ * The pages of this commit that are like that. Undefined when nobody can say: a root record leads to a tree with the commit in it, so
+ * not every mount looks at its pages, or a piece of its log is missing.
  */
-export function hurtIn(file: OpenFile, group: number): readonly HurtPage[] {
+export function hurtIn(file: OpenFile, group: number): readonly HurtPage[] | undefined {
   const hurt: HurtPage[] = []
   const roots = readRoots(file)
-  if (roots.length === 0 || roots.some((root) => root[R.LOG_GROUP]! >= group)) return hurt
+  if (roots.length === 0 || roots.some((root) => root[R.LOG_GROUP]! >= group)) return undefined
   const records = recordsOf(file, roots[0]!, group)
-  if (!records) return hurt
+  if (!records) return undefined
   const index = new Index(Tree.inMemory())
   index.apply(records, { placed: () => {}, freed: () => {} })
   const words = wordsOf(file)
@@ -533,6 +533,10 @@ export function hurtIn(file: OpenFile, group: number): readonly HurtPage[] {
       hurt.push({ file: number, block })
   })
   return hurt
+}
+const isHurtIn = (file: OpenFile, group: number): boolean => {
+  const hurt = hurtIn(file, group)
+  return hurt !== undefined && hurt.length > 0
 }
 /** What a mount that goes by a commit can know to be missing. */
 export const Gap = {
@@ -548,7 +552,7 @@ export function gapAfter(file: OpenFile, group: number): Gap {
   const roots = readRoots(file)
   const [root] = roots
   if (!root) return Gap.NONE
-  const isHurt = hurtIn(file, group).length > 0
+  const isHurt = isHurtIn(file, group)
   const counts = (from: number): boolean => roots.some((one) => one[R.LOG_SAVED]! >= from)
   const numbers = pieces(file, root).map((piece) => piece.group)
   const later = numbers.filter((one) => one > group && recordsOf(file, root, one) !== undefined)
@@ -578,7 +582,7 @@ export function onlyConfirmedIn(
   const placeOf = (root: Int32Array): number => placeIn(file, root)
   const confirming = roots.filter((root) => root[R.LOG_SAVED]! >= last).map(placeOf)
   if (confirming.length === 0 || !confirming.every((block) => unread.has(block))) return undefined
-  if (hurtIn(file, last).length === 0) return undefined
+  if (!isHurtIn(file, last)) return undefined
   const read = roots.filter((root) => !unread.has(placeOf(root)))
   const earlier = groups.filter((group) => group < last)
   const own = log.filter(({ group }) => group === last)

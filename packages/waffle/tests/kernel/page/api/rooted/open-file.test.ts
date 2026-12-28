@@ -227,3 +227,13 @@ test("a whole file is read once more when it changes meanwhile, and not for ever
   expect(await errnoOf(root.readFile("a"))).toBe(Errno.ESTALE)
   files.read = readStore
 })
+
+test("a short first step of a long write reserves only the bytes it writes", async () => {
+  const { filesystem } = await start({ disk: Disk.CALM, pages: 512 })
+  const root = await filesystem.root("/")
+  const file = await root.open("split", { access: "readwrite", create: true })
+  const data = new Uint8Array(256 * 1024).fill(1)
+  expect(await file.write(data)).toBe(data.length)
+  expect(await file.seek(0n, "current")).toBe(BigInt(data.length))
+  expect((await root.readFile("split")).bytes).toEqual(data)
+})

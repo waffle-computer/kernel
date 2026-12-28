@@ -151,3 +151,16 @@ export function isTimeOf(
     return ms <= (next ? msOf(next.changedAt) : Infinity)
   })
 }
+/**
+ * Whether `ms` is when the last change was made before a commit that lacks something. The last state of `row` has all of that commit,
+ * and the one at `least` was saved before it. Nobody knows here where the commit begins.
+ */
+export function isTimeBefore(
+  ms: number,
+  row: readonly Pick<State, "changedAt">[],
+  least: number,
+): boolean {
+  const [before = 0, last = 0] = row.slice(-2).map(({ changedAt }) => msOf(changedAt))
+  const isEarlier = ms < last || (ms === last && before === last)
+  return isEarlier && ms >= msOf(row[Math.min(least, row.length - 1)]!.changedAt)
+}
