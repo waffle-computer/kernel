@@ -12,6 +12,7 @@ import {
   PAGE_OWNER,
   WOULD_BLOCK,
 } from "../../../kernel/core.ts"
+import { NOBODY } from "../../lock/owners.ts"
 import { rest } from "../../lock/rest.ts"
 import { Seen } from "../../lock/watch.ts"
 import { useRust, useRustInPage } from "../../rust/core.ts"
@@ -19,7 +20,7 @@ import type { Context, Subject } from "../../threads.ts"
 import { Called, CallWatch } from "../calls.ts"
 import { nameOf } from "../names.ts"
 import { LETTERS } from "../runs.ts"
-import { setWorkerOf, sceneOf } from "../scene.ts"
+import { beginsProgram, setWorkerOf, sceneOf } from "../scene.ts"
 import {
   AT,
   formatTables,
@@ -31,6 +32,7 @@ import {
 } from "../tables.ts"
 import { pageReadFor, PIPE, type PipeCalls, pipeCallsFor, READ_FD, WRITE_FD } from "./calls.ts"
 import {
+  hasBegun,
   isTrying,
   letterOf,
   N,
@@ -206,12 +208,20 @@ const FIELDS: ReadonlyMap<number, Saw> = new Map([
   [ROW + K.I.Bytes, Saw.BYTES],
   [ROW + K.I.Writers, Saw.WRITERS],
 ])
+/** The kernel names a Worker that has a block, behind the processes and the pipes. */
+const FIRST_BORROWER = 1 + K.MOST_PROCS + K.MOST_PIPES
+const lentTo = (owner: number): number => {
+  const worker = owner - FIRST_BORROWER
+  return worker >= 0 && worker < K.MAX_WORKERS ? worker : NOBODY
+}
 class PipeWatch extends CallWatch {
   /** Also from whoever undoes a change, with an atomic store for each word. */
   override stored(address: number, old: number, now: number): void {
     super.stored(address, old, now)
     const what = FIELDS.get(address)
     if (what !== undefined) this.watching.note(what, old, now)
+    if (address < K.BLOCK_BASE || address >= K.BLOCK_BASE + AT.blocks) return
+    if (lentTo(old) !== lentTo(now)) this.watching.note(Saw.LOAN, lentTo(old), lentTo(now))
   }
 }
 
@@ -228,7 +238,9 @@ export const subject: Subject<PipePlan> = {
     if (plan.writersTry) scene.neverWaits(shell, WRITE_FD)
     for (let actor = 0; actor < processesOf(plan); actor++) {
       const isPage = plan.pageReads && actor === pageOf(plan)
-      setWorkerOf(memory!, scene.fork(shell), isPage ? PAGES_WORKER : actor)
+      const slot = scene.fork(shell)
+      setWorkerOf(memory!, slot, isPage ? PAGES_WORKER : actor)
+      if (hasBegun(plan, actor)) beginsProgram(memory!, slot)
     }
     scene.close(shell, READ_FD)
     scene.close(shell, WRITE_FD)

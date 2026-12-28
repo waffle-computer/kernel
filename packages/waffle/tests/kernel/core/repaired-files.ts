@@ -1,8 +1,10 @@
 /** The cases of `repaired.ts` about files: how much room they take, and what a caller may ask about them. */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Open } from "../../../kernel/abi/wire.ts"
+import { ENXIO, Open } from "../../../kernel/abi/wire.ts"
 import { Errno } from "../core.ts"
-import { type Cases, ColdFile } from "./findings.ts"
+import { Program } from "./program.ts"
+import { ColdFile } from "./cold-file.ts"
+import { type Cases } from "./findings.ts"
 import { access, blocksOf, close, fillAt, fstat, open, resize, stat } from "./programs.ts"
 
 const [PAGE, MEGABYTE] = [4096, 1024 * 1024]
@@ -15,6 +17,16 @@ const HOLES = "/open/holes"
 const ITSELF = 0
 
 export const fileCases: Cases = {
+  "an unsupported device has no driver to open"(f) {
+    // TypeScript treats an unknown device as a source of zeros.
+    const h = new Hand(false)
+    const program = new Program(h)
+    const path = "/open/unknown"
+    f.equal("device", h.world.files.device(path, 1 << 20), 0)
+    f.equal("open", program.open(path), ENXIO)
+    f.equal("only its name", program.open(path, 0, 0, Open.PATH), 0)
+    f.isWhole(h)
+  },
   "a hole takes no room"(f) {
     const h = new Hand(false)
     const fd = open(h, HOLES, Open.CREAT)

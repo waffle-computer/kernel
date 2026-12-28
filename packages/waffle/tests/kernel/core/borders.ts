@@ -33,7 +33,8 @@ import {
   MAX_WATCHES,
 } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { Bell, makeBell } from "../../../kernel/lane/layout.ts"
-import { LANES } from "../../../kernel/core.ts"
+import { LANES, Over } from "../../../kernel/core.ts"
+import { Processes } from "../../../kernel/lane/processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import {
   Access,
@@ -83,13 +84,15 @@ import {
   WORKER,
 } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
-import { TimedCore } from "./checked.ts"
+import { CheckedCore, TimedCore } from "./checked.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { eventsOf } from "./eventful.ts"
-import { type Case, ColdFile, fileRow, type Findings, runCases } from "./findings.ts"
+import { ColdFile } from "./cold-file.ts"
+import { type Case, fileRow, type Findings, runCases } from "./findings.ts"
 import { Image, programOf } from "./image.ts"
 import { LAST_CLOSE_CASES } from "./last-close.ts"
+import { IS_FREE_MEANWHILE, TOLD_CASES } from "./told.ts"
 import { childOf, NEXT, START, thread } from "./relatives.ts"
 import { Asleep, BUFFER, isLeft, JUMP, type Piece, Program, threadsMemory } from "./program.ts"
 import {
@@ -505,6 +508,7 @@ function movedMeanwhile(f: Findings, when: number, size: number, cut: Cut): void
 
 const cases: Readonly<Record<string, Case>> = {
   ...LAST_CLOSE_CASES,
+  ...TOLD_CASES,
   "a length of 2 GiB and more"(f) {
     const lengths = [2 * GIB, 2 * GIB + 1, 4 * GIB - Errno.PIPE, 4 * GIB + WOULD_BLOCK]
     for (const bytes of lengths) {
@@ -689,7 +693,7 @@ const cases: Readonly<Record<string, Case>> = {
   "an update is through, and the stack is too full to give the lock back"(f) {
     const h = new Hand(false)
     const { kernel } = h.world
-    const { slot, pid } = h.task
+    const { slot } = h.task
     const { mutex } = kernel
     kernel.dispose(slot, Signal.INT, Disposition.Handle, false)
     let heard = 0
@@ -704,7 +708,8 @@ const cases: Readonly<Record<string, Case>> = {
     }
     let threw = false
     try {
-      kernel.kill(pid, Signal.INT)
+      // Exercise the JavaScript lock release directly. Host kill now takes the Rust lock.
+      kernel.update(() => kernel.sendLocked(slot, Signal.INT))
     } catch {
       threw = true
     }
@@ -865,6 +870,24 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the row", next.slot, child.slot)
     f.equal("in a row that had one", alarm(h, next.slot).left, 0)
     f.isTrue("the parent has none any more", alarm(h, slot).left > 0)
+    f.isWhole(h)
+  },
+  "the page ends the system only through the port of its first process"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const { slot } = h.task
+    f.equal("be first", kernel.beFirst(slot), 0)
+    const pid = kernel.proc(slot, P.Pid)
+    const ports = new Processes(kernel, new AbortController().signal)
+    const first = ports.of(pid)
+    if (kernel.core) {
+      const stale = kernel.core.signalProcess(pid, Signal.KILL, slot + 1, true)
+      f.equal("a stale port", stale, -Errno.SRCH)
+    }
+    f.equal("a runner cannot stop the system", kernel.kill(pid, Signal.KILL), 0)
+    f.equal("still running", kernel.words[G.Over], Over.NO)
+    ports.kill(first)
+    f.equal("the page can", kernel.words[G.Over], Over.STOPPED)
     f.isWhole(h)
   },
   "a spawned child that may not have its group is not there"(f) {
@@ -1384,6 +1407,23 @@ const cases: Readonly<Record<string, Case>> = {
     f.isTrue("it never brought the image", image.shown > 0)
     f.isWhole(h)
   },
+  "dup2 of the same descriptor in a spawn clears only the child flag"(f) {
+    const h = new Hand(false)
+    const { calls, kernel } = h.world
+    const fd = h.open("/open/a", { flags: Open.CLOEXEC })
+    const child = childOf(h, h.task)
+    const same = (fd: number): number =>
+      calls.act(child, { kind: FileActionKind.DUP2, source: fd, fd }, new Unfinished(h.task.slot))
+    const file = kernel.file(h.task.slot, fd)
+    f.equal("same number", same(fd), 0)
+    f.equal("same file", kernel.file(child.slot, fd), file)
+    f.equal("child", calls.cloexec(child, fd, 2), 0)
+    f.equal("parent", calls.cloexec(h.task, fd, 2), 1)
+    f.equal("closed", same(fd + 1), -Errno.BADF)
+    if (kernel.core instanceof CheckedCore)
+      f.equal("both actions in Rust", kernel.core.tally.calls.close_with_exec?.taken, 2)
+    f.isWhole(h)
+  },
   // Not in the comparison: TypeScript keeps the file by a second handle meanwhile, so the rows have other numbers after it.
   "a file is emptied in several steps for a child"(f) {
     const [fd, path] = [1, "/open/own"]
@@ -1833,11 +1873,13 @@ const NEEDS_RUST: ReadonlySet<string> = new Set([
   LOST_AT_END,
   "a signal has told a program to end, and then nothing stops it",
   ...Object.keys(LAST_CLOSE_CASES),
+  ...Object.keys(TOLD_CASES),
 ])
 
 stopClock()
 await chooseCore(chosen, coreFile)
 const isLeftOut = (name: string): boolean =>
   (!isRust && (NOT_IN_TYPESCRIPT.has(name) || NEEDS_RUST.has(name))) ||
-  (NEEDS_STEPS.has(name) && !answering.isStepped)
+  (NEEDS_STEPS.has(name) && !answering.isStepped) ||
+  (name === IS_FREE_MEANWHILE && chosen !== Core.LOADS)
 await runCases(cases, isLeftOut)

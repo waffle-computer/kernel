@@ -11,6 +11,11 @@ const MODE = 0o644
 export async function nameMachine(root: AsRoot, id: string): Promise<void> {
   const { files } = root
   const bytes = new TextEncoder().encode(`${id}\n`)
+  const { inRust } = files
+  if (inRust) {
+    const file = { path: MACHINE_ID, bytes, mode: MODE }
+    return root.made(inRust.system.texts(files, [file], true))
+  }
   if (await hasName(root, bytes)) return
   await root.act(FOLDER, () => files.makeDirs(FOLDER))
   const flags = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.TRUNC

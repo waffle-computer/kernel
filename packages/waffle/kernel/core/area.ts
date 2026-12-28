@@ -15,6 +15,10 @@ const CHILD_TIME = OUT + 16
 const FENCE = 56
 /** Bytes on their way between a program and the tables, in the place of the paths: no call has both. */
 const STAGE_BYTES = 8192
+/** A page datagram must fit on the stage in a single call. */
+export const PAGE_DATAGRAM_BYTES = STAGE_BYTES
+/** How many socket events the page takes from epoll at a time. */
+export const MOST_NEWS = 64
 /** The path of a call, and what a link on the way says. */
 const PATHS = ALIGNED
 const KEPT_AT = PATHS + 2 * PATH_ROOM
@@ -36,6 +40,11 @@ export const KEPT = {
   WORDS: 40,
 } as const
 const KEPT_BYTES = KEPT.WORDS * 4
+/**
+ * What the calls of the disk Worker are given and answer. It follows no paths, so it remembers none, and this is in their place.
+ */
+const DISK_STAGE = KEPT_AT
+const DISK_STAGE_BYTES = KEPT_BYTES << KEPT_BITS
 /** Processes to wake once the lock is given back, a bit each, and a word for whoever else waits, see `beside` in `ground/src/lock.rs`. */
 const WAKES = Math.ceil((KEPT_AT + (KEPT_BYTES << KEPT_BITS)) / ALIGNED) * ALIGNED
 const WAKES_BESIDE = WAKES + MASK_WORDS * 4
@@ -98,7 +107,7 @@ export const ASKED = {
   /** Which file the last name has to be, or 0. */
   INO: 2,
   VOLUME: 3,
-  /** The number of the directory that it has to be in, or 0. */
+  /** The number of the directory that it has to be in, or 0. Then the name has to be `NAME`, too. */
   PARENT: 4,
   /** What `Head.MOVED` was when the page saw where the directory `FROM` is. */
   MOVED: 5,
@@ -111,7 +120,11 @@ export const ASKED = {
   CHANGED: 10,
   /** The core answers here: the directory that a path with `IS_ROOTED` has led to. */
   LED: 12,
-  WORDS: 14,
+  /** How long that name is. It is empty for a directory that has no name there, as with dots. */
+  NAME_BYTES: 14,
+  /** With room for the longest one. */
+  NAME: 16,
+  WORDS: 80,
 } as const
 const ASKED_BYTES = ASKED.WORDS * 4
 /** What a start learns about the file of a program, from the start of the stage on, in words. */
@@ -128,6 +141,58 @@ export const PROGRAM = {
   IS_ELSEWHERE: 8,
   SOURCE: 10,
   WORDS: 18,
+} as const
+/** What `take_changed` has put onto the disk Worker's stage, from `OUT` on, in words. */
+export const TAKEN_PART = {
+  /** So many words of records, from the start of the stage. */
+  RECORDS: 0,
+  /** So many rows for the lists of the disk Worker, from the end of the stage down. */
+  LISTED: 1,
+  /** The first page that has to be written, or 0. `frozen_pages` tells all of them. */
+  FROZEN: 2,
+  WORDS: 4,
+} as const
+/** What `let_pages_go` says, from `OUT` on, in words. */
+export const PAGES_GONE = {
+  /** The page at which it looked last. */
+  HAND: 0,
+  /** So many pages of saved files have left. */
+  GONE: 1,
+  /** So many of files in memory could leave. They are on the stage. */
+  ASIDE: 2,
+  WORDS: 4,
+} as const
+/** What `expect_pages` says, from `OUT` on, in words. */
+export const PAGES_EXPECTED = {
+  /** The number of the file. */
+  FILE_NUMBER: 0,
+  /** Where the first page is on disk. The others follow it there. */
+  BLOCK: 1,
+  /** Which page of the file's map has to be there first, as `MapPage`, or 0. */
+  MAP: 2,
+  WORDS: 4,
+} as const
+/** How many rows are free, from `OUT` on, in words: what `count_free_rows` has counted, or what `let_names_go` has made free. */
+export const FREE_ROWS = {
+  INODES: 0,
+  /** For names and texts. */
+  ENTRIES: 1,
+  WORDS: 2,
+} as const
+/**
+ * What `put_names` finds on the disk Worker's stage for each name, in words. The name follows, in whole words. For a file that has no
+ * row yet, then come its inode as in `Saved`, the words of its row for the first pages, and its text.
+ */
+export const GIVEN_NAME = {
+  /** Its file, if that is in memory by another name, or 0. */
+  ROW: 0,
+  FILE: 1,
+  COOKIE: 2,
+  /** How long the name is, in bytes. */
+  LENGTH: 3,
+  /** How long the text is, in bytes. Whole words. */
+  TEXT: 4,
+  WORDS: 5,
 } as const
 /** One for each path that a call can have. An open file has the first one. */
 const ASKED_ROOM = 2
@@ -162,8 +227,13 @@ export const WANTED_NAME = {
   SOURCE: 7,
   WORDS: 7 + SOURCE_WORDS,
 } as const
+/**
+ * The open file of a folder of the computer that this Worker closed last and has not told the host yet, or 0. The row of each such file
+ * says which one comes after it.
+ */
+const CLOSED = WANTED + WANTED_NAME.WORDS * 4
 /** The second text of a call that has two, while the first path is followed. */
-const ASIDE = Math.ceil((WANTED + WANTED_NAME.WORDS * 4) / ALIGNED) * ALIGNED
+const ASIDE = Math.ceil((CLOSED + 4) / ALIGNED) * ALIGNED
 /** Hints: under which name a directory was found the last time. */
 const NAMED = ASIDE + PATH_ROOM
 const NAMES_KEPT = 256
@@ -172,6 +242,8 @@ const BYTES = Math.ceil((NAMED + NAMES_KEPT * 4) / ALIGNED) * ALIGNED
 export const AREA = {
   STAGE: PATHS,
   STAGE_BYTES,
+  DISK_STAGE,
+  DISK_STAGE_BYTES,
   WAKES,
   WAKES_BESIDE,
   WAKES_WATCHERS,
@@ -211,6 +283,7 @@ export const AREA = {
   EPOLLS_WITH_NEWS,
   ASKER,
   WANTED,
+  CLOSED,
   ASIDE,
   NAMED,
   NAMES_KEPT,

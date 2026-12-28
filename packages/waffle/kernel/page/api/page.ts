@@ -1,8 +1,9 @@
 /** What the groups of calls share: the parts of a runtime once it has started, and what it was asked for. */
 import type { RuntimeOptions } from "../../../runtime.ts"
 import type { FileWatches, Kernel, PageInRust } from "../../core.ts"
+import type { GetModule } from "../../core/source.ts"
 import type { Desk, Gone } from "../../graphics/messages.ts"
-import type { SystemImage } from "../../late/system-image.ts"
+import type { ImageEntry, SystemImage } from "../../late/system-image.ts"
 import type { CountedMemory } from "../counted-memory.ts"
 import type { MakeWorker } from "../first-workers.ts"
 import type { Lanes } from "../lanes.ts"
@@ -58,6 +59,8 @@ export interface Machine {
   readonly compileAhead: (path: string) => Promise<void>
   /** Says where the files of copies are that the build has made for this program. Workers know it by the number. */
   readonly placeCopies: (program: number, addresses: readonly string[]) => void
+  /** The page vouches for this program, so a copy of it in the saved volume runs on later pages too. */
+  readonly remember: (program: Pick<ImageEntry, "source" | "size">) => void
   /** Why a program can't run here, or not with these addresses. It is here because only a page that runs programs loads the code for that. */
   readonly packedProblem: (
     program: Uint8Array,
@@ -87,6 +90,8 @@ export interface Life extends Stages {
   readonly signal: AbortSignal
   /** Gives those that have begun already. Without it, each one begins when it is wanted. */
   readonly makeWorker?: MakeWorker
+  /** The same for the core in Rust. */
+  readonly getModule?: GetModule
 }
 /** `onError` hears of what no call can answer with. `supplies` knows the contents of files that come later. */
 export type StartMachine = (
@@ -108,7 +113,6 @@ export interface Started extends Machine {
   readonly tellWatchers: () => Promise<void>
 }
 export interface Page {
-  readonly options: RuntimeOptions
   /** Rejects when the system could not start. */
   readonly started: Promise<Started>
   readonly ending: Ending

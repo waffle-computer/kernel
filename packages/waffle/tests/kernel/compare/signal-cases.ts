@@ -13,11 +13,9 @@ import {
   Task,
   THREAD_OVER,
 } from "../core.ts"
-import { as, type Cases, childOf, isOwn, mask, thread } from "./case.ts"
+import { as, CANCEL, type Cases, joined, childOf, isOwn, mask, thread } from "./case.ts"
 import type { Answer, At, Program } from "./program.ts"
 
-/** As a program knows it. In the tables it is `KernelSignal.CANCEL`. */
-const CANCEL = 33
 /** As the tables have them, a bit each. */
 const bits = (...some: readonly number[]): number =>
   some.reduce((all, signal) => all | (1 << signal), 0)
@@ -350,8 +348,9 @@ const THREADS: Cases = {
 
 /** The tables of both versions say the same then, however long one took. */
 const NEVER_MS = Infinity
-/** Longer than the gap between preparation and the call, and longer than the clock has run since zero. */
-const BEAT_MS = 1e13
+/** Longer than the simulated clock has run, within Linux's signed nanosecond limit.
+ * `repaired-calls.ts` checks the saturation of larger times, which only Rust implements. */
+const BEAT_MS = 4e12
 const told = ({ left, every }: AlarmSetting): string => `${left} ${every}`
 /** Answers what there was before. */
 function alarm(p: Program, { slot = p.task.slot, left = NEVER_MS, every = 0 } = {}): string {
@@ -464,7 +463,8 @@ const ALARMS: Cases = {
       handled(p, KernelSignal.ALRM)
       overdue(p, { every: BEAT_MS })
     },
-    call: ring,
+    // How long until then depends on how long this computer has been on.
+    call: (p) => ring(p) > 0,
   },
   "the alarm of another thread doesn't ring here": {
     prepare: (p) => overdue(p, { slot: thread(p) }),
@@ -498,11 +498,4 @@ const ALARMS: Cases = {
   },
 }
 
-export const SIGNAL_CASES: Cases = {
-  ...MASKS,
-  ...WAITS,
-  ...PARTS,
-  ...CLAIMS,
-  ...THREADS,
-  ...ALARMS,
-}
+export const SIGNAL_CASES: Cases = joined(MASKS, WAITS, PARTS, CLAIMS, THREADS, ALARMS)

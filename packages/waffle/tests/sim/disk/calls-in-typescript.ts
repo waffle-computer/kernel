@@ -17,7 +17,6 @@ import {
   type Answering,
   type Calls,
   Ended,
-  type LateCalls,
   type ProgramCore,
   type Save,
   type Tables,
@@ -44,8 +43,7 @@ interface AwaitedPage {
   readonly first: number
 }
 
-class CallsInTypescript implements Calls, LateCalls {
-  readonly late: LateCalls = this
+class CallsInTypescript implements Calls {
   readonly renewsEmpty = false
   private readonly store: Files
   private readonly w: Int32Array

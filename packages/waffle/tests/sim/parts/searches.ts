@@ -2,6 +2,9 @@
 import type { Search } from "../lock/scripted.ts"
 import { epollSearchesOf } from "./epoll/orders.ts"
 import { epoll } from "./epoll/suite.ts"
+import { familyLists } from "./families/mistakes.ts"
+import { familySearchesOf } from "./families/orders.ts"
+import { families } from "./families/suite.ts"
 import { fastSearchesOf } from "./fast/orders.ts"
 import { fastCalls } from "./fast/suite.ts"
 import { fileLockSearches } from "./file-locks/orders.ts"
@@ -15,6 +18,7 @@ import { TerminalProperty } from "./terminal/properties.ts"
 import { terminal } from "./terminal/suite.ts"
 
 export const partSearches = {
+  ...familySearchesOf(families),
   ...maskSearchesOf(mask),
   ...fastSearchesOf(fastCalls),
   ...pipeSearches,
@@ -24,9 +28,11 @@ export const partSearches = {
   ...terminalSearchesOf(terminal),
 } satisfies Readonly<Record<string, Search>>
 type Name = keyof typeof partSearches
+const family = familyLists("")
 
 /** Those that take about ten seconds at the most. Together with the seeds they come to all rare states. */
 export const SHORT_LISTS: readonly Name[] = [
+  ...family.short,
   "every-turn-of-a-mask-change",
   "sent-while-it-is-held-back",
   "taken-over-in-a-fast-call",
@@ -52,6 +58,8 @@ export const SHORT_LISTS: readonly Name[] = [
   "input-thrown-away-during-a-read",
   "a-line-during-a-read",
   "a-read-out-of-time",
+  "a-key-just-after-a-read-has-taken-some",
+  "a-read-out-of-time-that-waits-for-the-lock",
   "every-end-of-a-shell",
 ]
 /**
@@ -64,6 +72,7 @@ export const ALSO_IN_ORDERS = {
   property: TerminalProperty.STOPS,
 } as const
 export const ONLY_IN_ORDERS = {
+  ...family.faults,
   "only-the-first-thread-looks-at-a-signal-for-all": "every-turn-of-a-mask-change",
   "let-in-without-a-look-for-signals": "every-turn-of-a-mask-change",
   "called-before-the-word-changes": "every-turn-of-a-mask-change",

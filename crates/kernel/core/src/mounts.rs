@@ -3,19 +3,21 @@
 use crate::calls::{Caller, begin, can_be_path};
 use crate::create::{Maker, NewInode};
 use crate::entries::take_away;
-use crate::files::{find_node, open_nodes};
+use crate::files::open_nodes;
 use crate::inodes::{Times, dirty_inode};
+use crate::making::find_for_page;
 use crate::names::{let_die, lose_name, reap_apart};
 use crate::path::Who;
-use crate::stat::{Head64, Question};
+use crate::rights::expect;
+use crate::rooted::keeps_name;
 use crate::whole_path::name_in;
 use abi::layout::{Errno, FileType, MountState, mode_flag};
 use abi::{Answer, Refusal, Small};
+use ground::Cut;
 use ground::edit::{Edit, Names, edit};
 use ground::host;
 use ground::ids::{EntryId, InodeId, Node, VolumeId};
 use ground::lock::{Outside, Quiet};
-use ground::tables::processes::{Gid, Uid};
 use ground::tables::store::{Mode, head};
 use ground::word::Named;
 
@@ -47,9 +49,10 @@ pub extern "C" fn mount(caller: u32, mode: u32, pages: u32, own_room: u32, bytes
 pub extern "C" fn unmount(caller: u32, bytes: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     edit(&mut outside, me.worker, |edit| {
-        let question = asked(me, bytes)?;
-        let root = directory_at(edit.quiet(), question)?;
-        let volume = mounted_at(root).ok_or(Errno::EINVAL)?;
+        let root = directory_at(edit.quiet(), me, bytes)?;
+        // One that is ending still has its root, but no name leads there any more.
+        let is_mounted = |volume: &VolumeId| volume.row().state().is(MountState::Mounted);
+        let volume = mounted_at(root).filter(is_mounted).ok_or(Errno::EINVAL)?;
         if is_busy(edit.quiet(), volume) {
             return Err(Errno::EBUSY.into());
         }
@@ -62,25 +65,6 @@ pub extern "C" fn unmount(caller: u32, bytes: u32) -> Answer {
     })
     .into()
 }
-/// The path on the stage. Only the page mounts, and it may go everywhere.
-#[inline(always)]
-fn asked(me: Caller, bytes: u32) -> Result<Question, Errno> {
-    can_be_path(bytes)?;
-    let who = Who {
-        uid: Uid::ROOT,
-        gid: Gid::ROOT,
-    };
-    Ok(Question {
-        area: me.area(),
-        who,
-        thread: me.thread,
-        start: Node::ROOT,
-        bytes,
-        follow: true,
-        path: Head64::at(me.area().staged(0)).cut(bytes),
-    })
-}
-
 #[inline(always)]
 fn mount_on(
     outside: &mut Outside,
@@ -91,7 +75,7 @@ fn mount_on(
 ) -> Result<Number, Refusal> {
     let ms = host::now(outside);
     edit(outside, me.worker, |edit| {
-        let covered = directory_at(edit.quiet(), asked(me, bytes)?)?;
+        let covered = directory_at(edit.quiet(), me, bytes)?;
         let volume = hide(edit, covered, mode, room, ms)?;
         Ok(Number(volume.index()))
     })
@@ -147,9 +131,27 @@ pub fn hide(
     edit.set(row.state(), MountState::Mounted);
     Ok(volume)
 }
+/// The directory at the path on the stage. The page can say beside the call which directory it has seen there. Then no other one
+/// will do. Without a path it is the one that the page says there itself, also when no path leads to it: another volume can hide it,
+/// and a path to a folder of the computer is never for this kernel.
 #[inline(always)]
-fn directory_at(quiet: Quiet, question: Question) -> Result<InodeId, Refusal> {
-    as_directory(find_node(quiet, question)?)
+fn directory_at(quiet: Quiet, me: Caller, bytes: u32) -> Result<InodeId, Refusal> {
+    let asked = me.area().asked().at(0);
+    let node = match asked.from().get().filter(|_| bytes == 0) {
+        Some(seen) => {
+            keeps_name(asked)?;
+            seen
+        }
+        None => {
+            can_be_path(bytes)?;
+            find_for_page(quiet, me, bytes, true)?
+        }
+    };
+    // Its row may have another file by now, or none.
+    if let Node::Stored(inode) = node {
+        expect(asked, Some(inode))?;
+    }
+    as_directory(node)
 }
 /// What can have a volume mounted on it.
 #[inline(always)]

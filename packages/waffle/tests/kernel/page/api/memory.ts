@@ -3,7 +3,8 @@
  * `../beside.ts`.
  */
 import { newTables } from "../../../../kernel/core/tables.ts"
-import { AREAS, coreNamed, modulesFor } from "../../core/builds.ts"
+import { AREAS, Core, coreNamed, modulesFor } from "../../core/builds.ts"
+import { CheckedCore } from "../../core/checked.ts"
 import { coreFile } from "../../core/files.ts"
 import { memories } from "../../core/version.ts"
 import {
@@ -16,7 +17,8 @@ import {
   wordsOf,
 } from "../../core.ts"
 
-const compiled = await modulesFor(coreNamed(process.env.LAB_CORE), coreFile, kernelLayout({}))
+const selected = coreNamed(process.env.LAB_CORE)
+const compiled = await modulesFor(selected, coreFile, kernelLayout({}))
 
 export interface TestMemory {
   readonly memory: SharedArrayBuffer
@@ -37,7 +39,10 @@ const fail = (error: unknown): never => {
 /** As `System` makes it for the page's `kernel`. Here a core that doesn't start is an error of the test. */
 export function pageCore(kernel: Kernel, modules: CoreModules | undefined): PageInRust | undefined {
   if (!modules) return undefined
-  const core = new PageInRust(kernel, modules, fail)
+  // The builds that stop at stores also import the simulator's pause and copy operations.
+  const checked = selected === Core.CHECKED || selected === Core.LOADS
+  const make = checked ? () => new CheckedCore(modules, kernel) : undefined
+  const core = new PageInRust(kernel, modules, fail, make)
   kernel.pageCore = core
   return core
 }

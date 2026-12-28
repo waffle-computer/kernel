@@ -1,7 +1,7 @@
 //! The bytes of a connection. They go through its pipes, and this knows what else there is to say: an error of the connection, a
 //! side that has shut down, and the time limits of a socket.
 use crate::calls::{ANOTHER_BY_NOW, Caller, begin};
-use crate::held::{Step, keep, opened};
+use crate::held::{Step, hold, keep, opened};
 use crate::pipes::{PIPE_BUF, ask_for_room, held, parts, put_in, take_out};
 use crate::sockets::{socket_of, told, wait};
 use crate::waits::wake_waiters;
@@ -41,7 +41,7 @@ fn read_within(
     from: u32,
 ) -> Result<u32, Stop> {
     let file = opened(me, fd, step)?;
-    let socket = stream(file)?;
+    let socket = stream(locked, me, file)?;
     let pipe = socket.incoming().get();
     if let Some(pipe) = pipe {
         let there = held(pipe.row());
@@ -51,7 +51,7 @@ fn read_within(
         }
         if there > 0 {
             keep(locked, me, file, step);
-            return Ok(take_out(locked, pipe, there, bytes, step));
+            return Ok(take_out(locked, me, pipe, there, bytes, step));
         }
     }
     // The call ends with what it has, and the next one hears of an error.
@@ -165,7 +165,7 @@ pub extern "C" fn push(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
 #[inline(always)]
 fn write_within(locked: Locked, me: Caller, fd: i32, bytes: u32, step: Step) -> Result<u32, Stop> {
     let file = opened(me, fd, step)?;
-    let socket = stream(file)?;
+    let socket = stream(locked, me, file)?;
     if socket.state().is(SocketState::Connecting) {
         let list = socket.wait();
         return Err(wait(locked, me, file, step, list, socket.send_limit()));
@@ -204,13 +204,33 @@ fn write_within(locked: Locked, me: Caller, fd: i32, bytes: u32, step: Step) -> 
         keep(locked, me, file, step);
         return Ok(count);
     }
+    Err(wait_for_room(locked, me, file, step, pipe, bytes))
+}
+/// Until there is room for `bytes`, or for the first of them.
+#[inline(always)]
+pub fn wait_for_room(
+    locked: Locked,
+    me: Caller,
+    file: FileId,
+    step: Step,
+    pipe: PipeId,
+    bytes: u32,
+) -> Stop {
     let row = pipe.row();
-    let list = row.write_wait();
-    let stop = wait(locked, me, file, step, list, socket.send_limit());
+    let limit = file.row().socket().get().row().send_limit();
+    let stop = wait(locked, me, file, step, row.write_wait(), limit);
     if !matches!(stop, Stop::Refused(_)) {
         ask_for_room(locked, row, bytes.min(PIPE_BUF));
     }
-    Err(stop)
+    stop
+}
+/// The pipe that takes what goes out of a connection, if there is one and nothing else to say. Nobody has to ask for the kind or an
+/// error here, because only a stream gets such a pipe, and whatever brings it an error ends both directions too.
+#[inline(always)]
+pub fn way_out(socket: &Socket) -> Option<PipeId> {
+    let may_send =
+        !socket.state().is(SocketState::Connecting) && !socket.shut().get().has(Shut::WRITE);
+    socket.outgoing().get().filter(|_| may_send)
 }
 /// Why no more goes out. A call that has sent a part ends with that, so nobody is told the number of a later step. But `EPIPE` would
 /// bring its signal all the same, and Linux sends one beside a part only for a pipe.
@@ -237,7 +257,7 @@ fn lose(me: Locked, socket: &Socket, bytes: u32) {
 
 /// The socket behind an open file, if it has a connection or could get one. Whoever comes here has seen a socket at the descriptor.
 #[inline(always)]
-fn stream(file: FileId) -> Result<&'static Socket, Refusal> {
+fn stream(locked: Locked, me: Caller, file: FileId) -> Result<&'static Socket, Refusal> {
     let row = file.row();
     if !row.kind().is(FileKind::Socket) {
         return Err(ANOTHER_BY_NOW);
@@ -246,6 +266,10 @@ fn stream(file: FileId) -> Result<&'static Socket, Refusal> {
     if socket.kind().is(SocketType::Stream) {
         Ok(socket)
     } else {
-        Err(Refusal::NotHere)
+        // Move a datagram as a whole. Keep the socket until that step, even when
+        // another thread replaces the descriptor before the bridge comes back.
+        hold(locked, me, file);
+        locked.savepoint();
+        Err(Errno::EPROTOTYPE.into())
     }
 }

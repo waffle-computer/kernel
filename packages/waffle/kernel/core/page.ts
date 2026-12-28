@@ -8,19 +8,25 @@
  * And it may not sleep. A call that would have to is over at once, and the page makes it again later. When the call has done a
  * part by then, it answers that part instead, as a `write` does on Linux when a signal comes.
  *
- * While the page itself has the lock, it is TypeScript that makes every call. Rust would find the lock taken, and give it away to
+ * While the page itself has the lock, it must defer changes in Rust. Rust would find the lock taken, and give it away to
  * take it anew. Then somebody else could come between what the page has seen and what it does about that.
  */
 import { ofShared, ofWall } from "../../store/clock.ts"
 import { BLOCK } from "../abi/calls.ts"
 import { type Broken, newBroken } from "../abi/gate.ts"
 import { causeOf, ENDLESS } from "../abi/placement.ts"
+import { LockTaken } from "../core-ts/files/src/shared/lock.ts"
 import type { Kernel } from "../core-ts/combined/kernel/kernel.ts"
-import { Errno, P, PAGE_OWNER, PROC_BASE } from "../core-ts/combined/kernel/layout.ts"
+import { Errno, PAGE_OWNER, ROOT_UID } from "../core-ts/combined/kernel/layout.ts"
+import { KernelError } from "../page/own/kernel-error.ts"
 import { type Stat, Time } from "../core-ts/files/src/store.ts"
 import { AREA, ASKED, ROOM } from "./area.ts"
+import { OUTSIDE } from "../core-ts/files/src/shared/lookup.ts"
 import type { Filling } from "../core-ts/combined/unfinished.ts"
+import { Errno as VfsErrno, VfsErrnoError } from "../../vfs/errno.ts"
 import { type CoreModules, type Imports, offeredBy, RustCore } from "./core.ts"
+import { type Facts, factsAt, factsOfOpen } from "./facts-in-rust.ts"
+import type { FactsText } from "./facts.ts"
 import type { Contents } from "./host-calls.ts"
 import { answerOf } from "./reply.ts"
 import { ActsAs, Answer, NEEDS_MORE, Step } from "./shared-numbers.ts"
@@ -30,6 +36,7 @@ import type { Waits } from "./waits.ts"
 const WORD_BYTES = 4
 /** In the place of a process: the page itself, as root. That process is made with the first call that asks for it. */
 export const PAGE_ITSELF = -1
+const NO_MASK = 0
 /** The directory for a path that starts at the root anyway. */
 export const FROM_ROOT = -2
 /** What one call of a program can move for the page, because `data` has no more room. */
@@ -46,6 +53,7 @@ export interface PageCalls {
       out: number,
       outBytes: number,
     ): number
+    fd_filestat_ext(fd: number, out: number, outBytes: number): number
     fd_flock(fd: number, operation: number): number
     fd_lock(
       fd: number,
@@ -131,6 +139,7 @@ export interface PageCalls {
     fd_write(fd: number, pieces: number, count: number, out: number): number
     fd_pwrite(fd: number, pieces: number, count: number, place: bigint, out: number): number
     fd_filestat_set_size(fd: number, bytes: bigint): number
+    fd_seek(fd: number, offset: bigint, whence: number, out: number): number
     fd_readdir(fd: number, to: number, room: number, cookie: bigint, out: number): number
     path_readlink(
       directory: number,
@@ -139,6 +148,15 @@ export interface PageCalls {
       to: number,
       room: number,
       out: number,
+    ): number
+    path_filestat_set_times(
+      directory: number,
+      follow: number,
+      path: number,
+      pathBytes: number,
+      accessed: bigint,
+      modified: bigint,
+      which: number,
     ): number
     path_unlink_file(directory: number, path: number, pathBytes: number): number
     path_remove_directory(directory: number, path: number, pathBytes: number): number
@@ -180,20 +198,25 @@ interface ByteCalls {
   take_pages(caller: number, fd: number, place: number, bytes: number, how: number): bigint
   write_pages(caller: number, fd: number, place: number, bytes: number, how: number): bigint
 }
+/** In the place of a place: where the open file is. That moves on with what is written. */
+export const AT_POSITION = -1
 /** Above them is `TO_SAVE`, which is for a file that was opened with `O_SYNC`. The page saves by itself. */
 const COUNT_BITS = 31
 /** A path that does not leave the directory where it begins, see `core/src/rooted.rs`. */
 export interface Rooted {
   /** Bits of `PathHow`. */
   readonly how: number
-  /** The number of the directory that the page has seen the last name in. In another one, the call answers `EAGAIN`. */
-  readonly parent: number
-  /** What `Head.MOVED` was then, for `PathHow.KEEPS_NAME`. */
+  /** What `Head.MOVED` was when the page has looked, for `PathHow.KEEPS_NAME`. */
   readonly moved: number
+  /**
+   * Where the page has seen that the path ends: the number of the directory, and the name in there. When it leads anywhere else by
+   * now, or nowhere, the call answers `EAGAIN`, so that the page looks again.
+   */
+  readonly end?: { readonly directory: number; readonly name: string } | undefined
 }
 /** What the page says of a path beside its text. */
 export interface AskedPath {
-  /** The file that the last name has to be. Otherwise the call answers that there is none, or `EAGAIN` for a rooted path. */
+  /** The file that the last name has to be. With another one there the call answers `EAGAIN`, and with none that there is none. */
   readonly expected?: { readonly volume: number; readonly ino: number } | undefined
   /** Only when that file still has the contents that it had then. Otherwise the call answers `EAGAIN`. */
   readonly unchanged?: Pick<Stat, "size" | "times"> | undefined
@@ -210,7 +233,7 @@ export interface Beside extends AskedPath {
   /** The second path of a call that has two. */
   readonly other?: AskedPath | undefined
 }
-const AS_ITSELF: Beside = { acts: ActsAs.Itself }
+export const AS_ITSELF: Beside = { acts: ActsAs.Itself }
 /** Where each of these is, in words from the first one. */
 const Said = {
   ACTS_AS: 0,
@@ -222,6 +245,11 @@ const NOTHING_SAID: AskedPath = {}
 const SAID_WORDS = Said.HAS_MADE + 1
 /** What is behind a call that is not in Rust, or not for this case. */
 const notHere = (() => Answer.NOT_HERE) as WebAssembly.ImportValue
+/** Browsers say with a `RangeError` that they have no memory for it. */
+function noCore(cause: unknown): VfsErrnoError {
+  const errno = cause instanceof RangeError ? VfsErrno.ENOMEM : VfsErrno.EIO
+  return new VfsErrnoError(errno, `The kernel's core can't start: ${String(cause)}`, { cause })
+}
 /** The call would have to wait. */
 class WouldWait extends Error {}
 const never = ((): never => {
@@ -258,6 +286,8 @@ export class PageCore {
   /** The process of `PAGE_ITSELF`. */
   private itself: number | undefined
   private notBefore = 0
+  /** Why there was none the last time. */
+  private trouble: unknown
   private pauseMs = FIRST_PAUSE_MS
   /** Whose call it is now. */
   private slot = 0
@@ -266,9 +296,9 @@ export class PageCore {
   /** Processes with a call that would have waited, in a step of the page that is not over. */
   private readonly waiting = new Set<number>()
 
-  /** `onError` hears why there is no instance. The calls go to TypeScript then. `now` is the clock of the pauses. */
+  /** `onError` hears why there is no instance. Each caller handles that failure. `now` is the clock of the pauses. */
   constructor(
-    private readonly kernel: Kernel,
+    readonly kernel: Kernel,
     private readonly modules: CoreModules,
     private readonly onError: (error: unknown) => void,
     private readonly makeCore: () => RustCore = () => new RustCore(modules, kernel),
@@ -307,6 +337,7 @@ export class PageCore {
       this.instance = this.begin()
     } catch (error) {
       this.pause()
+      this.trouble = error
       this.onError(error)
     }
     return this.instance
@@ -319,16 +350,17 @@ export class PageCore {
   private ownProcess(): number | undefined {
     if (this.itself !== undefined) return this.itself
     if (this.now() < this.notBefore) return undefined
-    const { kernel } = this
-    const slot = kernel.createHost(kernel.worker)
+    const slot = this.newProcess()
     if (slot < 0) {
       this.pause()
       return undefined
     }
-    // A file of the page has the mode that the page says.
-    kernel.words[PROC_BASE + slot * P.WORDS + P.Umask] = 0
     this.itself = slot
     return slot
+  }
+  /** Or a negative errno. A file that it makes has the mode that the page says. */
+  newProcess(): number {
+    return this.needed.createHost(ROOT_UID, ROOT_UID, NO_MASK)
   }
   private waits(core: RustCore): Waits {
     const wait = ((): never => {
@@ -391,7 +423,9 @@ export class PageCore {
     said[at + ASKED.HOW] = rooted?.how ?? 0
     said[at + ASKED.INO] = expected?.ino ?? 0
     said[at + ASKED.VOLUME] = expected?.volume ?? 0
-    said[at + ASKED.PARENT] = rooted?.parent ?? 0
+    said[at + ASKED.PARENT] = rooted?.end?.directory ?? 0
+    const name = said.byteOffset + (at + ASKED.NAME) * WORD_BYTES
+    said[at + ASKED.NAME_BYTES] = this.putPath(rooted?.end?.name ?? "", name)
     said[at + ASKED.MOVED] = rooted?.moved ?? 0
     view.setFloat64(said.byteOffset + (at + ASKED.LENGTH) * WORD_BYTES, unchanged?.size ?? 0, true)
     said[at + ASKED.SINCE] = unchanged?.times[Time.CONTENTS] ?? 0
@@ -420,10 +454,6 @@ export class PageCore {
     const { kernel } = this
     return kernel.handleOf(kernel.file(this.processOf(slot), fd))
   }
-  /** Closes a descriptor where Rust can't, as while the page has the lock. */
-  closeInTypeScript(slot: number, fd: number): number {
-    return this.kernel.close(this.processOf(slot), fd)
-  }
   private processOf(slot: number): number {
     return slot === PAGE_ITSELF ? this.itself! : slot
   }
@@ -438,6 +468,97 @@ export class PageCore {
   /** For the page's `Kernel`, and for a call of many steps. Nobody keeps it for the next call. */
   get ready(): RustCore | undefined {
     return this.current()?.core
+  }
+  /** For what only Rust can do. Throws why it can't be done. */
+  get needed(): RustCore {
+    const { ready } = this
+    if (!ready) throw this.missing()
+    return ready
+  }
+  private missing(): Error {
+    // No call from outside comes here with the lock, so then the page itself is wrong.
+    return this.kernel.mutex.held()
+      ? new Error("the page has the lock already")
+      : noCore(this.trouble)
+  }
+  /**
+   * The answer of a call that nothing else can make. Without one it is why there is none: no core, no room for the page's process, or
+   * the path is in a folder of the computer.
+   */
+  sure(answer: number | undefined): number {
+    if (answer !== undefined) return answer
+    if (!this.ready) throw this.missing()
+    return this.itself === undefined ? -Errno.AGAIN : OUTSIDE
+  }
+  /** The page's own process, for calls that name one. Otherwise as `sure`: it throws, or it is below 0 for a moment. */
+  private get self(): number {
+    const process = this.current() && this.ownProcess()
+    return process ?? this.sure(undefined)
+  }
+  /**
+   * Asks the disk Worker for what the last call has needed, directly after that. `BLOCK` until it is there, and then the page makes the
+   * call again. Otherwise why it can't be.
+   */
+  private askFor(process: number): number {
+    return this.asDisk(process, this.instance!.core.askOnce(process))
+  }
+  /** A call that can need the disk and that nothing else can make. `call` answers with a number of `Answer` or an errno. */
+  needing(beside: Beside, call: (core: RustCore) => number): number {
+    // Before it, because the note of what it needs is gone with the next call.
+    const { self } = this
+    if (self < 0) return self
+    this.say(beside)
+    const answer = call(this.needed)
+    if (answer === Answer.NEEDS) return this.askFor(self)
+    return this.sure(answer === Answer.NOT_HERE ? undefined : answer)
+  }
+  private asDisk(process: number, answer: number): number {
+    if (answer !== Answer.NEEDS) return answer
+    this.waiting.add(process)
+    return BLOCK
+  }
+  /**
+   * What is at a path, all at one moment, see `facts.ts`. `BLOCK` while the disk has to bring names, and `undefined` when nothing can
+   * tell it, for `sure`. An errno is below 0.
+   */
+  look(slot: number, path: string, beside: Beside, wants?: FactsText): Facts | number | undefined {
+    return this.looking(slot, beside, (core, caller) => factsAt(core, caller, path, wants))
+  }
+  /** The same about an open file. `EXDEV` for one of `/proc`, of which only the path can be told. */
+  lookAtOpen(slot: number, fd: number, wants?: FactsText): Facts | number | undefined {
+    return this.looking(slot, AS_ITSELF, (core, caller) => factsOfOpen(core, caller, fd, wants))
+  }
+  private looking(
+    slot: number,
+    beside: Beside,
+    look: (core: RustCore, caller: number) => Facts | number,
+  ): Facts | number | undefined {
+    const process = this.prepared(slot, beside)
+    if (process === undefined) return undefined
+    const { core } = this.instance!
+    const facts = look(core, core.caller(process))
+    if (facts === Answer.NEEDS) return this.askFor(process)
+    return facts === Answer.NOT_HERE ? undefined : facts
+  }
+  /** Whether a call as the page itself has been able to get its row. */
+  get hasProcess(): boolean {
+    return this.itself !== undefined
+  }
+  /** A change has committed. Without an instance, the next holder or the next screen look with one serves the note. */
+  afterDrop(): void {
+    this.instance?.core.lookAfter()
+  }
+  /** Terminal rings and notes need no lock. They can be used even while the page has it. */
+  get forNotes(): RustCore | undefined {
+    return (this.instance ?? this.start())?.core
+  }
+  /** Makes what the first call would have to wait for. That uses nothing of the store, so there need not be one yet. */
+  makeReady(): void {
+    try {
+      this.instance ??= this.begin()
+    } catch {
+      // Nobody needs it yet, and a start that ends before never does. The first call tries again, and says why it fails.
+    }
   }
   private current(): Instance | undefined {
     if (this.kernel.mutex.held()) return undefined
@@ -540,10 +661,7 @@ export class PageCore {
   fill(slot: number, filling: Filling, contents: Contents): number | undefined {
     const process = this.prepared(slot, AS_ITSELF)
     if (process === undefined) return undefined
-    const next = this.instance!.core.bringStep(process, filling, contents)
-    if (next !== Answer.NEEDS) return next
-    this.waiting.add(process)
-    return BLOCK
+    return this.asDisk(process, this.instance!.core.bringStep(process, filling, contents))
   }
   private elsewhere(): number | undefined {
     if (this.moved === 0) return undefined
@@ -559,4 +677,22 @@ export class PageCore {
     for (let i = 0; i < length; i++) this.bytes[at + i] = path.charCodeAt(i)
     return length
   }
+}
+
+/** The lock and the call that can undo an interrupted change without taking that lock again. */
+export interface PageChange {
+  readonly kernel: Kernel
+  readonly forNotes: Pick<RustCore, "abandon"> | undefined
+}
+
+/** A live page change ends before the next microtask. If it still owns the lock then, its undo was cut short too. */
+export function retryIfHeld(page: PageChange, what: string): void {
+  const { mutex } = page.kernel
+  if (!mutex.held()) return
+  const rust = page.forNotes
+  if (!rust) throw new KernelError(Errno.NOMEM, `no instance to ${what}`)
+  queueMicrotask(() => {
+    if (mutex.held()) rust.abandon()
+  })
+  throw new LockTaken(what)
 }

@@ -2,7 +2,9 @@
 import type { Outside } from "../../../sockets/outside.ts"
 import type { Directories } from "../../own/directories.ts"
 import { LocalService } from "../../own/network/local-service.ts"
-import { SocketFile, type SocketPlace } from "../../own/network/socket-file.ts"
+import type { SocketFile, SocketPlace } from "../../own/network/socket-file.ts"
+import { SocketFileInRust } from "../../own/network/socket-file-in-rust.ts"
+import { SocketFileInTypeScript } from "../../own/network/socket-file-in-typescript.ts"
 import type { PageFiles } from "../../page-files.ts"
 import type { LocalBind, RuntimeLocalListener } from "../../types/network.ts"
 import { notBuiltLater } from "../not-built.ts"
@@ -49,10 +51,9 @@ export class LocalListeners {
 
   private async start(place: SocketPlace): Promise<Listening> {
     const { outside } = this
-    const file = await SocketFile.at(this.files, await this.directories(), place)
-    const name = Uint8Array.from(place.name, (char) => char.charCodeAt(0))
+    const file = await this.fileAt(place)
     try {
-      const listener = await outside.listenAt(name, MOST_WAITING, (socket) => file.make(socket))
+      const listener = await outside.listenAt(MOST_WAITING, (socket) => file.give(outside, socket))
       const service = new LocalService(outside, listener)
       let closing: Promise<void> | undefined
       const end = async (): Promise<void> => {
@@ -67,6 +68,13 @@ export class LocalListeners {
       await file.remove()
       throw error
     }
+  }
+  private async fileAt(place: SocketPlace): Promise<SocketFile> {
+    const { files } = this
+    const directories = await this.directories()
+    return files.inRust
+      ? SocketFileInRust.at(files, files.inRust, directories, place)
+      : SocketFileInTypeScript.at(files, directories, place)
   }
 }
 

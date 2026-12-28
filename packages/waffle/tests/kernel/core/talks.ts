@@ -12,7 +12,7 @@ import {
   TIMEVAL_BYTES,
   TypeFlag,
 } from "../../../kernel/abi/socket-wire.ts"
-import { Clock, FT_SOCKET } from "../../../kernel/abi/wire.ts"
+import { Clock, ENXIO, FT_SOCKET, FT_SYMLINK, Open } from "../../../kernel/abi/wire.ts"
 import { FileSystem } from "../../../kernel/core-ts/combined/devices.ts"
 import { Socket } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import {
@@ -28,7 +28,7 @@ import { CheckedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
 import { type Case, isInRust as isFileCallInRust, runCases } from "./findings.ts"
 import { reachesOthersBy, settle, socketWord } from "./gateways.ts"
-import { fstat, modeOf, ownerOf } from "./programs.ts"
+import { fstat, modeOf, ownerOf, symlink } from "./programs.ts"
 import { childOf, secondThread, thread } from "./relatives.ts"
 import { type Asked, forErrors, inTime, toRead, toWrite } from "./polling.ts"
 import { Asleep, BUFFER, OUT } from "./program.ts"
@@ -203,6 +203,30 @@ const cases: Readonly<Record<string, Case>> = {
     f.isTrue("it did not wait", waits > 0)
     f.isWhole(h)
     isInRust(f, h, "accept4", "setsockopt")
+  },
+  "O_PATH names a socket and a final link without opening either"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const { program } = talker
+    const socket = "/open/socket"
+    const link = "/open/alias"
+    talker.listener(unix(socket))
+    symlink(h, socket, link)
+    // TypeScript opens the socket as a regular file. Linux refuses it.
+    f.equal("ordinary open", program.open(socket), isInTypeScript ? 0 : ENXIO)
+    if (isInTypeScript) program.close(program.opened!)
+    for (const [path, type] of [
+      [socket, FT_SOCKET],
+      [link, FT_SYMLINK],
+    ] as const) {
+      f.equal(path, program.open(path, 0, 0, Open.PATH, 0), 0)
+      const fd = program.opened!
+      f.equal("stat", program.fstat(fd), 0)
+      f.equal("type", program.facts.type, type)
+      f.equal("close", program.close(fd), 0)
+    }
+    isFileCallInRust(f, h, "path_open_mode")
+    f.isWhole(h)
   },
   "the name of a socket can be a file"(f) {
     const h = new Hand(false)
@@ -413,6 +437,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("connect that doesn't wait", client.connect(quick, FAR), NetErrno.INPROGRESS)
     f.equal("another one", client.connect(quick, FAR), NetErrno.ALREADY)
     f.equal("send before that", client.send(quick, ONE), Errno.AGAIN)
+    f.equal("a long one before that", client.send(quick, ONE, PIPE_BYTES), Errno.AGAIN)
     accepted(0)()
     f.equal("connect that finds it made", client.connect(quick, FAR), 0)
     f.equal("and the next", client.connect(quick, FAR), NetErrno.ISCONN)
@@ -677,12 +702,15 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "read and write move datagrams too"(f) {
     const h = new Hand(false)
+    // The thread has to keep the socket from the type check through the transfer.
+    secondThread(h)
     const talker = new Talker(f, h)
     const { program } = talker
     const fd = talker.socket(Domain.INET6, SocketType.DGRAM)
     talker.bind(fd, inet6(PORT))
     program.list([BUFFER, LITTLE])
     f.equal("write to nobody", program.write(fd), NetErrno.DESTADDRREQ)
+    f.equal("no file kept after the error", kept(h) + keptToo(h), 0)
     f.equal("connect", talker.connect(fd, inet6(PORT)), 0)
     for (const bytes of [LITTLE, 3 * STAGE_BYTES]) {
       program.bytes.fill(ONE, BUFFER, BUFFER + bytes)
@@ -691,10 +719,12 @@ const cases: Readonly<Record<string, Case>> = {
       program.list([BUFFER, first], [BUFFER, bytes - first])
       f.equal(`write of ${bytes}`, program.write(fd), 0)
       f.equal(`write of ${bytes}, how many`, program.moved, bytes)
+      f.equal("no file kept after the write", kept(h) + keptToo(h), 0)
       program.fill(0)
       program.list([BUFFER + bytes, bytes], [BUFFER, LITTLE])
       f.equal(`read of ${bytes}`, program.read(fd), 0)
       f.equal(`read of ${bytes}, how many`, program.moved, bytes)
+      f.equal("no file kept after the read", kept(h) + keptToo(h), 0)
       const there = program.bytes.subarray(BUFFER + bytes, BUFFER + 2 * bytes)
       f.equal("how many are right", there.filter((it) => it === ONE).length, bytes)
     }

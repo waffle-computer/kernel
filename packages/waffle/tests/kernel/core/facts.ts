@@ -41,6 +41,7 @@ import { Core } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, runCases } from "./findings.ts"
 import { bare } from "../../../kernel/page/own/files/paths.ts"
+import { hasVolumes } from "../../../kernel/page/own/files/volumes.ts"
 import { grow, type Growth, pathBy, TOP } from "./grown-tree.ts"
 import { OwnPage } from "./own-page.ts"
 import { makeForPage } from "./page-terminals.ts"
@@ -67,6 +68,7 @@ const [CONSOLE_NAME, FIRST_SIDE, SECOND_SIDE] = [
 ] as const
 /** What a new terminal says of itself, besides whose it is. Its node in TypeScript belongs to root. */
 const OF_TERMINALS = { gid: 5, mode: 0o620 } as const
+const ALL_TEXTS = Object.values(FactsText)
 /** Every kind of answer has to come up so often. */
 const SELDOM = 3
 /** Somebody comes between two steps of a call, which only the build for tests lets happen. */
@@ -79,6 +81,7 @@ interface Asking {
   readonly end: End
   readonly wants: FactsText
 }
+const isDirectory = (stat: StoreStat | undefined): stat is StoreStat => stat?.type === FileType.DIR
 /** One line for each fact, so that two can be compared. */
 const lineOf = (told: Told): string =>
   typeof told === "object"
@@ -89,17 +92,19 @@ const lineOf = (told: Told): string =>
 
 class Looks extends OwnPage {
   private readonly walk = new Walk(this.files)
+  /** For the beginning of a path. */
+  private readonly upTo = new Walk(this.files)
   private readonly rights = new Rights(this.files)
 
-  inRust({ start, path, end, wants }: Asking, more: Partial<AskedPath> = {}): Told {
+  inRust({ start, path, end, wants }: Asking, more: Pick<AskedPath, "rooted"> = {}): Told {
     const moved = this.files.w[Head.MOVED]!
     const takes = end === End.NAME ? PathHow.TAKES_NAME : 0
     const how = howOf(start, end) | takes | (start.keepsName ? PathHow.KEEPS_NAME : 0)
-    const asked = { from: start.row, rooted: { how, parent: 0, moved }, ...more }
+    const asked = { from: start.row, rooted: { how, moved }, ...more }
     return this.look(PAGE_ITSELF, asked, (core, caller) => factsAt(core, caller, path, wants))
   }
-  open(slot: number, fd: number, wants: FactsText, asked: AskedPath = {}): Told {
-    return this.look(slot, asked, (core, caller) => factsOfOpen(core, caller, fd, wants))
+  open(slot: number, fd: number, wants: FactsText): Told {
+    return this.look(slot, {}, (core, caller) => factsOfOpen(core, caller, fd, wants))
   }
   private look(
     slot: number,
@@ -121,7 +126,7 @@ class Looks extends OwnPage {
   /** As the page's own files are looked at, where it is root only at the place that the path says word for word. */
   wordForWord(path: string, end: End): Told {
     const how = end === End.FILE ? PathHow.FOLLOWED : 0
-    return this.inRust(this.everywhere(path, end), { rooted: { how, parent: 0, moved: 0 } })
+    return this.inRust(this.everywhere(path, end), { rooted: { how, moved: 0 } })
   }
   /** What root's look says about the same path. */
   asRoot(path: string, end: End): number {
@@ -146,7 +151,8 @@ class Looks extends OwnPage {
   }
 
   /** The same from the store and the walk in TypeScript, all in one hold. */
-  inTypeScript({ start, path, end, wants }: Asking): Facts | number {
+  inTypeScript(asking: Asking): Facts | number {
+    const { start, path, end, wants } = asking
     const { files, walk } = this
     files.begin()
     try {
@@ -169,10 +175,11 @@ class Looks extends OwnPage {
         directory,
         directoryIno,
         name,
-        nameAt: isOwnName ? this.placeOf(path) : undefined,
+        nameAt: isOwnName ? this.placeOf(asking, isShort) : undefined,
         hasSlash,
         isShort,
         canComeLater: this.hasFlag(directory, ModeFlag.NAMES_COME),
+        hasVolumes: wants === FactsText.VOLUMES && isDirectory(stat) && hasVolumes(files, stat.row),
         user: walk.user,
         owner: isThere ? owner : walk.user,
         mayChangeName,
@@ -193,33 +200,20 @@ class Looks extends OwnPage {
   }
   private text(wants: FactsText, stat: StoreStat | undefined): string | number {
     const { files, walk } = this
-    if (wants === FactsText.PATH)
-      return files.pathOf(stat?.type === FileType.DIR ? stat.row : walk.directory)
+    const isDirectory = stat?.type === FileType.DIR
+    if (wants === FactsText.PATH) return files.pathOf(isDirectory ? stat.row : walk.directory)
+    if (wants === FactsText.PLACE && isDirectory) return files.pathOf(stat.row)
     return stat?.type === FileType.LINK ? files.readlink(walk.directory, walk.step) : ""
   }
-  /** Where the last name that the walk has looked at begins. What the path has behind it, the walk says itself. */
-  private placeOf(path: string): number {
-    const { goesUp, name } = this.walk
-    if (name === "") return 0
+  /** Where the last name that the walk has looked at begins. That is the first missing one, or else the last one of the path. */
+  private placeOf({ start, path }: Asking, isShort: boolean): number {
+    if (this.walk.name === "") return 0
     const steps = Array.from(path.matchAll(/[^/]+/g))
-    const places = steps.filter(([step]) => step === name).map(({ index }) => index)
-    const isIt = (at: number): boolean =>
-      goesUp ===
-      path
-        .slice(at + name.length)
-        .split("/")
-        .includes("..")
-    return this.nameAt(path) ?? places.filter(isIt).at(-1) ?? -1
-  }
-  /** `Walk.again` cuts the path behind the name. */
-  private nameAt(path: string): number | undefined {
-    let upTo = ""
-    this.walk.again((cut) => {
-      upTo = cut
-      return 0
-    })
-    const count = upTo.split("/").filter(Boolean).length
-    return Array.from(path.matchAll(/[^/]+/g))[count - 1]?.index
+    const isMissing = ({ 0: step, index }: RegExpExecArray): boolean => {
+      this.upTo.to(start, path.slice(0, index + step.length), End.FILE)
+      return !this.upTo.isThere
+    }
+    return (isShort ? steps.find(isMissing) : steps.at(-1))?.index ?? -1
   }
   hasFlag(row: number, flag: ModeFlag): boolean {
     const { at, w } = this.files
@@ -289,7 +283,7 @@ function compare(
       ? { ...startAt(top, links), user }
       : { row: top.row, ino: top.ino, links, user }
     const end = dice.of([End.FILE, End.ITSELF, End.NAME])
-    const wants = dice.of([FactsText.LINK, FactsText.PATH])
+    const wants = dice.of(ALL_TEXTS)
     const path = `${dice.of(["", "", "/"])}${pathBy(dice, 7, growth)}`
     const what = `${path} from ${files.pathOf(top.row)}, ${links}, ${end}, ${start.user}, ${wants}`
     const told = same(f, looks, what, { start, path, end, wants })
@@ -329,6 +323,7 @@ const KINDS: Readonly<Record<string, (told: Facts) => boolean>> = {
   "a user": ({ user }) => user !== 0,
   "the name can't be changed": ({ mayChangeName }) => mayChangeName !== 0,
   "a text": ({ text }) => text !== "",
+  "a volume in it": ({ hasVolumes }) => hasVolumes,
 }
 /** Root, root but not for the file, and a program. */
 const USERS_TOLD = ["0 0", `0 ${USER}`, `${USER} ${USER}`]
@@ -392,7 +387,7 @@ const cases: Cases = {
       `/${"x".repeat(256)}/y`,
     ])
       for (const end of [End.FILE, End.ITSELF, End.NAME])
-        for (const wants of [FactsText.LINK, FactsText.PATH])
+        for (const wants of ALL_TEXTS)
           same(
             f,
             looks,
@@ -431,7 +426,7 @@ const cases: Cases = {
       const node = looks.inTypeScript(asking)
       if (typeof node === "number" || !node.stat) return f.equal(path, node, "a file")
       const stat = { ...node.stat, ...OF_TERMINALS, uid }
-      const told = looks.inRust(asking, { expected: stat, unchanged: stat })
+      const told = looks.inRust(asking)
       f.equal(path, unlike(told, { ...node, stat }), "")
     }
     const [found, held] = [looks.inRust(second), looks.open(slot, name, FactsText.LINK)]
@@ -531,7 +526,58 @@ const cases: Cases = {
     f.equal("a path that is too long", looks.inRust(asking), -StoreErrno.NAMETOOLONG)
     const longer = looks.everywhere("x".repeat(AREA.LONGEST_PATH + 1))
     f.equal("one that no call can take", looks.inRust(longer), -StoreErrno.NAMETOOLONG)
-    same(f, looks, "without it", { ...asking, wants: FactsText.LINK })
+    f.equal(
+      "its place",
+      looks.inRust({ ...asking, wants: FactsText.PLACE }),
+      -StoreErrno.NAMETOOLONG,
+    )
+    for (const wants of [FactsText.LINK, FactsText.VOLUMES])
+      same(f, looks, `without it, ${wants}`, { ...asking, wants })
+    // Only of a directory the page wants to know where it is.
+    same(f, looks, "nothing in it", { ...asking, path: "file", wants: FactsText.PLACE })
+    f.isWhole(h)
+  },
+  "a volume that is ending is in no directory any more"(f) {
+    const h = new Hand(false)
+    const looks = new Looks(h.world)
+    const { root } = h.world
+    const [ABOVE, PLACE] = ["/above", "/above/place"] as const
+    for (const path of [ABOVE, PLACE]) root.mkdir(path)
+    const both = { ABOVE, PLACE }
+    const isSeen = (when: string, wanted: boolean): void => {
+      for (const [name, path] of Object.entries(both)) {
+        const what = `${name} ${when}`
+        const told = same(f, looks, what, looks.everywhere(path, End.FILE, FactsText.VOLUMES))
+        f.equal(what, typeof told === "object" && told.hasVolumes, wanted)
+      }
+      const fd = h.open(ABOVE)
+      const open = looks.open(h.task.slot, fd, FactsText.VOLUMES)
+      f.equal(`open ${when}`, typeof open === "object" && open.hasVolumes, wanted)
+      f.equal(`closed ${when}`, h.world.by.close(h.task, fd), 0)
+    }
+    const beside = { acts: ActsAs.Itself }
+    isSeen("before", false)
+    const volume = looks.core.needing(beside, (rust) => rust.tryMount(PLACE, 0o755, 10))
+    f.isTrue("a volume", volume > 0)
+    isSeen("with it", true)
+    // Its files are still there, and its top says where it was. Only a call of its own frees them.
+    f.equal(
+      "the end",
+      looks.core.needing(beside, (rust) => rust.tryUnmount(PLACE)),
+      0,
+    )
+    isSeen("after it", false)
+    f.equal("the directory goes", root.rmdir(PLACE), 0)
+    isSeen("without the directory", false)
+    f.isWhole(h)
+  },
+  "an open link reports its own text without following it"(f) {
+    const h = new Hand(false)
+    const looks = new Looks(h.world)
+    const fd = h.open("/l2", { nofollow: true, flags: Open.PATH })
+    const told = looks.open(h.task.slot, fd, FactsText.LINK)
+    f.equal("the relative target", typeof told === "object" ? told.text : told, "l1")
+    f.equal("close the link", h.world.by.close(h.task, fd), 0)
     f.isWhole(h)
   },
   "an open file is told of without a name"(f) {
@@ -554,6 +600,7 @@ const cases: Cases = {
         hasSlash: false,
         isShort: false,
         canComeLater: false,
+        hasVolumes: false,
         user: 0,
         owner: 0,
         mayChangeName: 0,
@@ -564,44 +611,48 @@ const cases: Cases = {
       const isDirectory = stat.type === FileType.DIR
       const withPath = isDirectory ? { ...want, text: path } : -Errno.NOTDIR
       f.equal(`the path of ${path}`, lineOf(looks.open(slot, fd, FactsText.PATH)), lineOf(withPath))
-      const unchanged = { expected: stat, unchanged: stat, changed: stat }
-      f.equal(`${path} as before`, typeof looks.open(slot, fd, FactsText.LINK, unchanged), "object")
-      const other = { ...unchanged, unchanged: { ...stat, size: stat.size + 1, times: stat.times } }
-      const since = stat.type === FileType.DIR ? "object" : "number"
-      f.equal(`${path} as never`, typeof looks.open(slot, fd, FactsText.LINK, other), since)
       by.close(h.task, fd)
     }
     f.equal("nothing open", looks.open(slot, 99, FactsText.LINK), -Errno.BADF)
     const computed = h.open("/proc/uptime")
     f.equal("a file of /proc", looks.open(slot, computed, FactsText.LINK), -StoreErrno.XDEV)
     by.close(h.task, computed)
+    const own = `/proc/${h.world.kernel.proc(slot, P.Pid)}`
+    for (const [path, want] of Object.entries({
+      "/proc": "/proc",
+      "/proc/self": own,
+      "/proc/self/fd": `${own}/fd`,
+      "/proc/uptime": "/proc/uptime",
+    })) {
+      const fd = h.open(path)
+      const told = looks.open(slot, fd, FactsText.PATH)
+      f.equal(`the path of ${path}`, typeof told === "object" ? told.text : told, want)
+      by.close(h.task, fd)
+    }
     by.pipe(h.task, 0)
     f.equal("a pipe", looks.open(slot, 0, FactsText.LINK), -StoreErrno.XDEV)
-    f.isWhole(h)
-  },
-  "nothing is told of an earlier path when an open file is another one"(f) {
-    const h = new Hand(false)
-    const looks = new Looks(h.world)
-    const { slot } = h.task
-    const fd = h.open("/etc/passwd")
-    const stat = looks.stat("/etc/passwd")
-    const asked = { expected: { ...stat, ino: stat.ino + 1 } }
-    const missed = looks.inRust(looks.everywhere("/none/such"))
-    f.isTrue("an earlier name is missing", typeof missed === "object" && missed.isShort)
-    f.equal("the open file", looks.open(slot, fd, FactsText.LINK, asked), -Errno.NOENT)
     f.isWhole(h)
   },
   "no path leads into /proc, and a removed directory has none"(f) {
     const h = new Hand(false)
     h.addProc()
     const looks = new Looks(h.world)
-    for (const path of ["/proc/uptime", "/proc/self/exe", "/proc/", "/proc/.", "/proc/.."])
+    const own: ReadonlySet<string> = new Set(["/proc", "/proc/", "/proc/."])
+    for (const path of [...own, "/proc/uptime", "/proc/self/exe", "/proc/.."])
       for (const end of [End.FILE, End.ITSELF])
         f.equal(
           `${path}, ${end}`,
-          typeof looks.inRust(looks.everywhere(path, end)) === "number",
-          !path.endsWith("/"),
+          typeof looks.inRust(looks.everywhere(path, end)) === "object",
+          own.has(path),
         )
+    const here = {
+      start: startAt(looks.stat("/proc")),
+      path: ".",
+      end: End.FILE,
+      wants: FactsText.PATH,
+    }
+    const place = looks.inRust(here)
+    f.equal("where /proc itself is", typeof place === "object" && place.text, "/proc")
     f.equal("a file in it", looks.inRust(looks.everywhere("/proc/uptime")), -StoreErrno.XDEV)
     const { root } = h.world
     root.mkdir("/gone")
@@ -612,12 +663,12 @@ const cases: Cases = {
     const asking = { start, path: "", end: End.FILE, wants: FactsText.PATH }
     f.equal("its path", looks.inRust(asking), -Errno.NOENT)
     for (const path of ["", "x", "x/y"])
-      for (const wants of [FactsText.LINK, FactsText.PATH])
+      for (const wants of ALL_TEXTS)
         same(f, looks, `"${path}" in it, ${wants}`, { ...asking, path, wants })
     h.world.by.close(h.task, fd)
     f.isWhole(h)
   },
-  "the page hears when it is another file, or somewhere else"(f) {
+  "the page has to look again when a name has moved"(f) {
     const h = new Hand(false)
     const looks = new Looks(h.world)
     const { root, store } = h.world
@@ -625,13 +676,10 @@ const cases: Cases = {
     root.put(`${TOP}/file`, TEXT, MODE)
     const start = { ...startAt(looks.stat(TOP)), keepsName: true }
     const asking = { start, path: "file", end: End.FILE, wants: FactsText.LINK }
-    const seen = looks.stat(`${TOP}/file`)
     const how = howOf(start, End.FILE) | PathHow.KEEPS_NAME
     const moved = store[Head.MOVED]!
-    const asked = { expected: seen, unchanged: seen, rooted: { how, parent: 0, moved } }
+    const asked = { rooted: { how, moved } }
     f.equal("as before", typeof looks.inRust(asking, asked), "object")
-    const other = { ...asked, expected: { ...seen, ino: seen.ino + 1 } }
-    f.equal("another file", looks.inRust(asking, other), -Errno.NOENT)
     root.rename("/elsewhere", "/there")
     f.equal("something has moved", looks.inRust(asking, asked), -Errno.AGAIN)
     f.equal("since a new look", typeof looks.inRust(asking), "object")

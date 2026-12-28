@@ -526,6 +526,7 @@ jobs:
               - "lab/**"
               - "packages/waffle/scripts/{build-kernel,build-kernel-files,kernel-module}.ts"
               - "packages/waffle/tooling/{built-wasm,kernel-numbers,kernel-tables,program-tools-package}.ts"
+              - "packages/waffle/tests/fixtures/compile-wat.ts"
               - "packages/waffle/tooling/test-stall/**"
               # Both switch on the checks of the kernel's lock.
               - "{bunfig.toml,packages/waffle/bunfig.toml}"
@@ -743,7 +744,7 @@ jobs:
     name: Core
     needs: [classify, artifacts]
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -1687,7 +1688,8 @@ jobs:
           - { half: calls, name: calls }
           - { half: programs, name: programs }
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    # This limit and the 55 minutes of `run.ts` below are only for a hang. A slow computer may take 45 minutes for the calls.
+    timeout-minutes: 60
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.artifacts.outputs.kernel_core == 'true'
     env:
       LAB_CORE_MODULES: ${{ github.workspace }}/crates/kernel/target/modules
@@ -1736,16 +1738,28 @@ jobs:
           matches=$(grep -rl --include='*.test.ts' 'chooseForFile(' ./tests/store)
           mapfile -t files <<< "$matches"
           BUN_JSC_useWasmFastMemory=0 LAB_CORE=rust bun tooling/test-stall/reporter.ts "${files[@]}" --parallel=4
+      - uses: ./.github/actions/ubuntu-main-archive
+        if: matrix.half == 'calls'
+      # `on-linux` makes the calls of `written` on the runner's Linux, as four users that only its sandbox has.
+      - name: Let the tests make a sandbox with users of its own
+        if: matrix.half == 'calls'
+        run: |
+          if [ ! -x /usr/bin/newuidmap ]; then
+            ubuntu=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+            sudo apt-get update --error-on=any --no-list-cleanup "${ubuntu[@]}"
+            sudo apt-get install -y --no-install-recommends "${ubuntu[@]}" uidmap
+          fi
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       # Every part is a process with tables of its own that keeps one processor busy. Bun has the engine of Safari, and every
-      # browser has `contract` and `compare` too, for whoever changes the core. Each part leaves in a folder which lines of the
-      # core it came to. The last script names every line that changes the tables and that none of them came to.
-      - name: Try the core alone and beside the one in TypeScript, stop it at each store, and name the stores without a test
+      # browser has `contract`, `compare` and `written` too, for whoever changes the core. Each part leaves in a folder which lines
+      # of the core it came to. The last script names every line that changes the tables and that none of them came to.
+      - name: Try the core alone, beside the one in TypeScript and against written answers, and name the stores without a test
         if: matrix.half == 'calls'
         env:
           LAB_REACHED: ${{ runner.temp }}/reached
         run: |
           mkdir "$LAB_REACHED"
-          (cd packages/waffle && bun tests/kernel/run.ts contract,core-scripts,compare bun --side-by-side "$(nproc)" --minutes 30)
+          (cd packages/waffle && bun tests/kernel/run.ts contract,core-scripts,compare,written,on-linux bun,linux --side-by-side "$(nproc)" --minutes 55)
           bun packages/waffle/tests/kernel/core/listed.ts
       # The Core job has the same suites with the core in TypeScript.
       - name: Simulate the kernel's lock, pipes and file locks with the core in Rust

@@ -106,10 +106,15 @@ async function refusalsOf(saves: number, hasTrees: boolean): Promise<Plans[]> {
     .map(refusalsAfter)
 }
 async function beginnings(): Promise<readonly Plans[]> {
-  const parts = values.refused
-    ? [1, 2, 3, 5].flatMap((saves) => [false, true].map((hasTrees) => refusalsOf(saves, hasTrees)))
-    : shapes.map(pairsOf)
-  return (await Promise.all(parts)).flat()
+  const parts: Plans[][] = []
+  if (values.refused) {
+    for (const saves of [1, 2, 3, 5]) {
+      parts.push(await refusalsOf(saves, false), await refusalsOf(saves, true))
+    }
+  } else {
+    for (const shape of shapes) parts.push(await pairsOf(shape))
+  }
+  return parts.flat()
 }
 
 const code = values.with ?? "as it is"

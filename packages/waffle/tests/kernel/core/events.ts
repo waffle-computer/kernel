@@ -574,6 +574,31 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, ...CALLS)
   },
+  // The process has heard of a child before that. What it heard then isn't said again.
+  "whoever sends SIGCHLD is told, and no child"(f) {
+    const [h, program] = programOf()
+    const { kernel } = h.world
+    const { pid, slot } = h.task
+    const signals = setOf(Signal.CHLD)
+    const fd = program.signalfd(-1, signals)!
+    block(h, Signal.CHLD)
+    for (const [who, from, sender] of [
+      ["the host", undefined, 0],
+      ["a program", slot, pid],
+    ] as const) {
+      const child = childOf(h, h.task)
+      kernel.end(child.slot, 3 << 8)
+      f.equal("the child", program.takeSignals(fd), `17 ${ChildCode.EXITED} ${child.pid} 3`)
+      const told = `17 ${ChildCode.SENT} ${sender} 0`
+      f.equal(`${who} sends`, kernel.kill(pid, Signal.CHLD, from), 0)
+      f.equal(`a read, from ${who}`, program.takeSignals(fd), told)
+      f.equal(`${who} sends again`, kernel.kill(pid, Signal.CHLD, from), 0)
+      f.equal("a wait", program.sigtimedwait(signals), 0)
+      f.equal(`the wait, from ${who}`, program.sender, `${told} 0 0 0`)
+    }
+    f.isWhole(h)
+    isInRust(f, h, "fd_read", "sigtimedwait")
+  },
   "a read waits for a signal"(f) {
     const [h, program] = programOf()
     const other = new EventProgram(h)

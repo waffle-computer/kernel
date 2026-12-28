@@ -1,11 +1,15 @@
 import { faultsForSeeds, testFaultsInOrders, testOrders } from "../lock/order-tests.ts"
+import { familyLists } from "../parts/families/mistakes.ts"
 import { testFaults, testSeeds } from "../seed-tests.ts"
+import { SUFFIX } from "./suffix.ts"
 import { partSearchesInRust, partSuitesInRust, terminalInRust } from "./suites.ts"
 
 /** As for the core in TypeScript. */
 const SEEDS = 500
+const family = familyLists(SUFFIX)
 /** Most of these need the same list there, and the others are only planted here. */
 const ONLY_IN_ORDERS = {
+  ...family.faults,
   "only-the-first-thread-looks-at-a-signal-for-all": "every-turn-of-a-mask-change-in-rust",
   "let-in-without-a-look-for-signals": "every-turn-of-a-mask-change-in-rust",
   "called-before-the-word-changes": "every-turn-of-a-mask-change-in-rust",
@@ -24,10 +28,13 @@ const ONLY_IN_ORDERS = {
   "begins-anew-without-a-note": "every-end-of-a-new-beginning-in-rust",
   "last-piece-of-a-long-write-goes-in-as-a-whole": "every-turn-of-a-write-that-tries-in-rust",
   "long-read-that-does-not-look-again": "every-stop-of-a-read-in-place-in-rust",
+  "block-kept-after-a-write-in-vain": "every-stop-of-a-write-through-a-block-in-rust",
+  "block-given-without-a-note": "every-end-of-a-write-through-a-block-in-rust",
   "given-up-and-counted-in-two-changes": "every-end-of-a-lock-change-in-rust",
 } as const
 /** Those that take a few seconds. */
 const SHORT_LISTS = [
+  ...family.short,
   "every-turn-of-a-mask-change-in-rust",
   "sent-while-it-is-held-back-in-rust",
   "taken-over-in-a-fast-call-in-rust",
@@ -41,6 +48,9 @@ const SHORT_LISTS = [
   "every-end-of-a-write-in-rust",
   "every-end-of-a-new-beginning-in-rust",
   "every-stop-of-a-read-in-place-in-rust",
+  "every-stop-of-a-long-read-of-a-program-in-rust",
+  "every-stop-of-a-write-through-a-block-in-rust",
+  "every-end-of-a-write-through-a-block-in-rust",
   "every-end-of-one-epoll-change-in-rust",
   "every-end-of-a-dropped-watch-in-rust",
   "every-end-of-a-wait-for-news-in-rust",

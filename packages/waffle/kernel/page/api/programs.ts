@@ -95,6 +95,10 @@ class Command implements RunningCommand {
     this.result.catch(() => {})
   }
 
+  get pid(): Promise<number | undefined> {
+    return this.begun.promise.then((program) => program?.pid)
+  }
+
   /**
    * Settled when the program has it. One that hasn't begun gets it when it does. Signals keep their order, also when nobody
    * waits for each: a stop that came after its continue would leave the program stopped.
@@ -166,10 +170,9 @@ class Command implements RunningCommand {
     try {
       const gateway = await this.wayOut.open(signal)
       const plan = { path, argv: [path].concat(args), env, cwd, descriptors, terminal, gateway }
-      const program = await process.start(plan, signal, streams.mustGoOn)
+      const program = await process.start(plan, signal, streams.mustGoOn, this.begun.resolve)
       // At once: its first question about the graphics card may be on its way.
       if (program && graphics) this.graphics.allow(graphics, program)
-      this.begun.resolve(program)
       return program
     } finally {
       await streams.handedOver()
