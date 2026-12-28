@@ -104,8 +104,8 @@ function isNoFile(answer: number): void {
 }
 
 export class ProgramInRust {
-  private readonly core: HostCalls
-  private readonly calls: ProgramExports
+  protected readonly core: HostCalls
+  protected readonly calls: ProgramExports
   /** The thread may still have the open file of its call, or a note that it waits for a lock. */
   private isKept = false
   /** A step of the write has waited, so the next one goes on with the same call. */
@@ -119,11 +119,11 @@ export class ProgramInRust {
     this.core = kernel.core!
     this.calls = this.core.kernel as unknown as ProgramExports
   }
-  private get caller(): number {
+  protected get caller(): number {
     return this.core.caller(this.slot)
   }
   /** Makes a call that waits for nothing but the lock. */
-  private onceFree(make: () => number): number {
+  protected onceFree(make: () => number): number {
     return onceFree(this.kernel, make)
   }
   /**
@@ -144,7 +144,7 @@ export class ProgramInRust {
     return this.kernel.words[address / Int32Array.BYTES_PER_ELEMENT + PROGRAM.HANDLE]!
   }
   /** Makes one step of a call until it is over. Its answer, or an errno below 0. */
-  private step(how: number, make: (how: number) => bigint): number {
+  protected step(how: number, make: (how: number) => bigint): number {
     this.isKept ||= (how & Step.MORE) !== 0
     for (let now = how; ;) {
       const reply = make(now)
@@ -164,7 +164,7 @@ export class ProgramInRust {
     }
   }
   /** Every call ends with this. */
-  private over(answer: number): number {
+  protected over(answer: number): number {
     if (this.isKept) this.core.releaseFiles(this.slot)
     this.isKept = false
     return answer
