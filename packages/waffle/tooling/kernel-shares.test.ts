@@ -3,6 +3,12 @@
  * tests below `tests/` must not reach their code for pages. `ci-paths.test.ts` imports this file, so CI runs it.
  */
 import { expect, test } from "bun:test"
+import { existsSync } from "node:fs"
+import { chmod, mkdir, mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { startOwned } from "../scripts/owned-command.ts"
+import { TEST_HANG_CAP_MS } from "../scripts/test-unit.ts"
 import { type Job, readCommand } from "../tests/kernel/runner/command.ts"
 import { Engine, Kernel } from "../tests/kernel/runner/names.ts"
 import { prepareSides, sitesOf } from "../tests/kernel/runner/prepare.ts"
@@ -10,6 +16,7 @@ import { Site } from "../tests/kernel/runner/sites.ts"
 import { SECONDS_IN_CI, loadOf } from "../tests/kernel/runner/suite-seconds.ts"
 import { SUITES } from "../tests/kernel/runner/suites.ts"
 
+const active = new AbortController().signal
 const jobsOf = (...args: readonly string[]): readonly Job[] => readCommand(args).jobs
 const nameOf = ({ suite, engine, kernel, part }: Job): string =>
   [suite, engine, kernel, part].join(" ")
@@ -90,7 +97,7 @@ test("two successive browsers use one complete build of each speed comparison si
     "1",
   ])
   const built: string[] = []
-  const sides = await prepareSides(jobs, wanted, "run", async (name, folder) => {
+  const sides = await prepareSides(jobs, wanted, "run", active, async (name, folder) => {
     built.push(folder)
     return { name, folder, site: Site.New, kernel: Kernel.New, isInRust: false }
   })
@@ -109,8 +116,90 @@ test("a failed checkout stops preparation before a browser can use a partial sid
   const fail = async (): Promise<never> => {
     throw new Error("checkout interrupted")
   }
-  expect(await prepareSides(jobs, [], "run", fail)).toEqual(new Map())
-  await expect(prepareSides(jobs, ["costs", "before=one"], "run", fail)).rejects.toThrow(
+  expect(await prepareSides(jobs, [], "run", active, fail)).toEqual(new Map())
+  await expect(prepareSides(jobs, ["costs", "before=one"], "run", active, fail)).rejects.toThrow(
     "checkout interrupted",
   )
 })
+
+test.each([
+  ["speed", ["before=here"]],
+  ["speed", ["before=one,two", "after=two"]],
+  ["lanes", ["costs", "before=here"]],
+] as const)("refuse identical comparison sides for %s %j", async (suite, wanted) => {
+  const jobs = jobsOf(suite, Engine.Chromium)
+  const unexpected = async (): Promise<never> => {
+    throw new Error("started a build")
+  }
+  await expect(prepareSides(jobs, wanted, "run", active, unexpected)).rejects.toThrow("different")
+})
+
+test("a failed comparison drains its sibling before removing the run folder", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "comparison-"))
+  const held = Promise.withResolvers<void>()
+  const started = Promise.withResolvers<void>()
+  const finished = Promise.withResolvers<void>()
+  let drained = false
+  const build = async (name: string, at: string, signal: AbortSignal): Promise<never> => {
+    if (name === "bad") {
+      await started.promise
+      throw new Error("bad checkout")
+    }
+    signal.addEventListener("abort", () => held.resolve(), { once: true })
+    started.resolve()
+    await held.promise
+    await mkdir(at, { recursive: true })
+    drained = true
+    finished.resolve()
+    throw new Error("stopped")
+  }
+  const jobs = jobsOf("speed", Engine.Chromium)
+  try {
+    await expect(prepareSides(jobs, ["before=bad"], folder, active, build)).rejects.toThrow(
+      "bad checkout",
+    )
+    const drainedAtFailure = drained
+    await rm(folder, { recursive: true })
+    held.resolve()
+    await finished.promise
+    expect(existsSync(folder)).toBe(false)
+    expect(drainedAtFailure).toBe(true)
+  } finally {
+    await rm(folder, { recursive: true, force: true })
+  }
+})
+
+test(
+  "interrupting the runner stops a checkout during preparation",
+  async () => {
+    const bin = await mkdtemp(join(tmpdir(), "checkout-"))
+    const git = join(bin, "git")
+    const stopped = join(bin, "stopped")
+    try {
+      // Announce the interrupt only after the checkout can report its own termination.
+      await Bun.write(
+        git,
+        `#!/bin/sh
+trap 'echo stopped > "$STOPPED"; exit 1' TERM
+tail -f /dev/null &
+kill -INT "$RUNNER"
+wait
+`,
+      )
+      await chmod(git, 0o755)
+      const runner = join(import.meta.dir, "../tests/kernel/run.ts")
+      const command = ["sh", "-c", 'export RUNNER=$$; exec "$@"', "run", process.execPath, runner]
+      const result = await startOwned(command.concat("speed", "chromium", "new", "before=held"), {
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, STOPPED: stopped },
+        output: "pipe",
+        timeoutMs: TEST_HANG_CAP_MS,
+      }).result
+      expect(result.stdout).toContain("Stopping: got SIGINT")
+      expect(result).toMatchObject({ exitCode: 1, stopped: false })
+      expect(existsSync(stopped)).toBe(true)
+    } finally {
+      await rm(bin, { recursive: true, force: true })
+    }
+  },
+  TEST_HANG_CAP_MS * 2,
+)

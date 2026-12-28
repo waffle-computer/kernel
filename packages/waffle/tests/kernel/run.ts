@@ -1,5 +1,6 @@
 /** Runs the kernel's tests in Bun and in browsers. See `README.md`, or start it without arguments. */
 import { join } from "node:path"
+import { CommandCleanupError } from "../../scripts/owned-command.ts"
 import { runBrowserSuite } from "../../scripts/browser-command.ts"
 import {
   type Command,
@@ -58,7 +59,7 @@ class Run {
     const timer = setTimeout(() => this.stop("the time is over"), limitMs)
     const started = performance.now()
     try {
-      this.sides = await prepare(jobs, this.command.wanted, this.folder)
+      this.sides = await prepare(jobs, this.command.wanted, this.folder, this.stopped.signal)
       console.log(
         `Built in ${seconds(performance.now() - started)}. ${jobs.length} parts, ${sideBySide} at a time.`,
       )
@@ -171,11 +172,15 @@ async function main(argv: readonly string[]): Promise<number> {
   const folder = await makeRunFolder()
   const run = new Run(command, folder.path)
   for (const signal of SIGNALS) process.on(signal, () => run.stop(`got ${signal}`))
+  let canRemove = true
   try {
     return await run.everything()
+  } catch (error) {
+    canRemove = !(error instanceof CommandCleanupError)
+    throw error
   } finally {
     await endLeftSession(folder.path)
-    await folder.remove()
+    if (canRemove) await folder.remove()
   }
 }
 try {

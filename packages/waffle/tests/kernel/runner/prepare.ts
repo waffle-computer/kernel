@@ -1,6 +1,7 @@
 /** Builds everything that the chosen jobs need, once, into the folder of the run. */
 import { mkdir, readdir, symlink } from "node:fs/promises"
 import { join } from "node:path"
+import { CommandCleanupError } from "../../../scripts/owned-command.ts"
 import { modulesForPages } from "../core/files.ts"
 import { buildSide, type Side } from "../speed/sides.ts"
 import type { Job } from "./command.ts"
@@ -27,27 +28,52 @@ export async function prepareSides(
   jobs: readonly Job[],
   wanted: readonly string[],
   folder: string,
+  signal: AbortSignal,
   build = buildSide,
 ): Promise<Comparisons> {
   const sides = new Map<string, readonly Side[]>()
   for (const suite of new Set(jobs.map((job) => job.suite))) {
     const names = SUITES[suite]!.compares?.(wanted)
     if (!names?.length) continue
-    const builds = names.map((name, at) => build(name, join(folder, `${suite}-side-${at}`)))
-    sides.set(suite, await Promise.all(builds))
+    if (new Set(names).size !== names.length)
+      throw new Error("Choose different revisions for each comparison side")
+    sides.set(suite, await buildTogether(names, join(folder, suite), signal, build))
   }
   return sides
+}
+
+/** Keep the first failure unless a command cannot confirm that its children are gone. */
+async function buildTogether(
+  names: readonly string[],
+  prefix: string,
+  signal: AbortSignal,
+  build: typeof buildSide,
+): Promise<Side[]> {
+  const failed = new AbortController()
+  const stop = AbortSignal.any([signal, failed.signal])
+  const builds = names.map(async (name, at) => build(name, `${prefix}-side-${at}`, stop))
+  try {
+    return await Promise.all(builds)
+  } catch (error) {
+    failed.abort()
+    for (const result of await Promise.allSettled(builds))
+      if (result.status === "rejected" && result.reason instanceof CommandCleanupError)
+        throw result.reason
+    throw error
+  }
 }
 
 export async function prepare(
   jobs: readonly Job[],
   wanted: readonly string[],
   folder: string,
+  signal: AbortSignal,
 ): Promise<Comparisons> {
   // The ones that are there may be from another commit. The C programs are built with a tool among them, so not beside this.
   if (jobs.some(({ suite }) => SUITES[suite]!.usesPackage))
     await Bun.$`bun prepare.ts`.cwd(PACKAGE).quiet()
-  const sides = await prepareSides(jobs, wanted, folder)
+  const sides = await prepareSides(jobs, wanted, folder, signal)
+  signal.throwIfAborted()
   const sites = sitesOf(jobs)
   const guests = await guestsOf(jobs, wanted)
   const onLinux = jobs.filter(({ engine }) => engine === Engine.Linux)
