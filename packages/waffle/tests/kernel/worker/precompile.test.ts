@@ -1,6 +1,7 @@
 /** A Worker may compile a file for later without a process. A real start always comes first. */
 import { expect, test } from "bun:test"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
+import { fillWaiting } from "../../../kernel/late/filled.ts"
 import { PAGE } from "../../../kernel/worker/program.ts"
 import { whenStepped } from "../../../kernel/worker/stepped.ts"
 import { ownCore, type AnyRustCore, type OwnCore } from "../apps/own-core.ts"
@@ -18,6 +19,7 @@ import {
   Unfinished,
 } from "../core.ts"
 import { Core, coreNamed } from "../core/builds.ts"
+import { Image, standsFor } from "../core/image.ts"
 import { ALL_STEPS_HANG_MS, besideHost, openFiles, sceneOf } from "../scene.ts"
 import type { World } from "../world.ts"
 import { build } from "./module.ts"
@@ -81,6 +83,49 @@ inRust("a busy lock makes the Worker drop the hint even if it is free next turn"
   expect(openFiles(scene)).toBe(before)
   await host.compileAhead(PATH)
   expect(shared).toHaveLength(1)
+})
+
+inRust("a hint drops a busy open or version check inside the reader", async () => {
+  const { host, scene, before } = await ready()
+  const core = host.core!
+  const open = () => core.openProgram(NO_THREAD, PATH, new Unfinished(NO_THREAD))
+  host.kernel.awaitLock = refuseParking
+  expect(scene.kernel.update(open)).toBe(-Errno.AGAIN)
+  expect(openFiles(scene)).toBe(before)
+  const file = open()
+  if (typeof file !== "object") throw new Error(`open failed: ${file}`)
+  try {
+    const check = () => core.openedProgram(NO_THREAD, file.handle)
+    expect(scene.kernel.update(check)).toBe(-Errno.AGAIN)
+    expect(check()).toEqual(file)
+  } finally {
+    await core.forgetAhead(file.handle, host.files.lock)
+  }
+  expect(openFiles(scene)).toBe(before)
+})
+
+inRust("a hint never asks the page for contents replaced after the open", async () => {
+  const { host, scene, before } = await ready()
+  const core = host.core!
+  const { root, files, kernel } = scene
+  const image = new Image([PROGRAM, program(2)])
+  root.unlink(PATH)
+  image.install(scene, PATH, 0)
+  const by = new Unfinished(NO_THREAD)
+  const open = () => core.openProgram(NO_THREAD, PATH, by)
+  expect(open()).toBe(-Errno.ACCES)
+  expect(await fillWaiting(kernel, files, scene.rowOf(PATH), standsFor(0), PROGRAM)).toBe(0)
+  const file = open()
+  if (typeof file !== "object") throw new Error(`open failed: ${file}`)
+  try {
+    image.install(scene, PATH, 1)
+    const into = new Uint8Array(PROGRAM.length)
+    expect(core.readProgram(NO_THREAD, file.handle, into, 0, by)).toBe(-Errno.NOENT)
+    expect(by.hasAskedPage).toBe(false)
+  } finally {
+    await core.forgetAhead(file.handle, host.files.lock)
+  }
+  expect(openFiles(scene)).toBe(before)
 })
 
 function refuseParking(): never {

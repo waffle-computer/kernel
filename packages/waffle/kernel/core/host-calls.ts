@@ -747,7 +747,7 @@ export abstract class HostCalls {
     )
   }
   /** A speculative read can wait for disk pages, but never for the lock or a reply from the page. */
-  private ahead(work: () => number): number {
+  ahead(work: () => number): number {
     const answer = this.whole(work)
     if (answer !== Answer.BUSY) return answer === Answer.FROM_PAGE ? -Errno.NOENT : answer
     // No retry follows to clear the Worker's note that it waited for the lock.

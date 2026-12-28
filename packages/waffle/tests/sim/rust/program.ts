@@ -132,14 +132,14 @@ export class ProgramInRust {
    */
   openProgram(path: string, ahead = false): number {
     const { calls, caller, core } = this
-    return this.handleAt(
-      this.onceFree(() => calls.open_program(caller, stagePath(core, path), Number(ahead))),
-    )
+    const open = () => calls.open_program(caller, stagePath(core, path), Number(ahead))
+    return this.handleAt(ahead ? core.ahead(open) : this.onceFree(open))
   }
   /** Looks at it again. */
-  openedProgram(handle: number): number {
+  openedProgram(handle: number, ahead: boolean): number {
     const { calls, caller } = this
-    return this.handleAt(this.onceFree(() => calls.opened_program(caller, handle)))
+    const check = () => calls.opened_program(caller, handle)
+    return this.handleAt(ahead ? this.core.ahead(check) : this.onceFree(check))
   }
   private handleAt(address: number): number {
     if (address < 0) return address
