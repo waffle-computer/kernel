@@ -2,7 +2,7 @@
 use crate::attributes::told_of_path;
 use crate::fifos;
 use crate::onward::{Led, through};
-use crate::program::{Path, Span, bad_address};
+use crate::program::{Path, Span};
 use crate::registers::{self, Found};
 use crate::starts::Starts;
 use crate::turns::{Call, Done, finish, turns};
@@ -155,19 +155,22 @@ impl Wanted {
     }
     #[inline(always)]
     fn through(&self, call: Call, there: impl Fn() -> i32) -> Done {
+        let refuse = |errno: Errno| {
+            turns(self.bytes);
+            finish(call, self.bytes, errno as i32)
+        };
+        let Some(out) = Span::of(self.out, size_of::<u32>() as u32) else {
+            return refuse(Errno::EFAULT);
+        };
         // Linux looks at the flags before it looks for the path.
         if makes_directory(self.flags) {
-            turns(self.bytes);
-            return finish(call, self.bytes, Errno::EINVAL as i32);
+            return refuse(Errno::EINVAL);
         }
-        let here = |led, path| self.open(led, path).map(errno_of);
+        let here = |led, path| self.open(led, path, out).map(errno_of);
         through(call, self.path, self.bytes, 0, here, there)
     }
     #[inline(always)]
-    fn open(&self, mut led: Led, path: Path) -> Here<()> {
-        let Some(out) = Span::of(self.out, size_of::<u32>() as u32) else {
-            return bad_address();
-        };
+    fn open(&self, mut led: Led, path: Path, out: Span) -> Here<()> {
         let how = self.how();
         let mut starts = Starts::at(self.directory);
         loop {
