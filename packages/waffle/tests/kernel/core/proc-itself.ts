@@ -19,7 +19,8 @@ import { Core, coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, runCases } from "./findings.ts"
-import { BUFFER, OUT, Program } from "./program.ts"
+import { GROUP, nameOf, OTHERS, Piped, USER } from "./piped.ts"
+import { BUFFER, Program } from "./program.ts"
 import {
   bytesOf,
   closesAtExec,
@@ -32,10 +33,8 @@ import {
 } from "./programs.ts"
 import { childOf, secondThread } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
-import { WatchProgram } from "./watching-program.ts"
 
 const OPEN = "path_open_mode"
-const [USER, GROUP, OTHERS] = [1000, 100, 1001]
 /** What one step of a read brings, and more than two of them. */
 const [STEP, MANY] = [8192, 20_000]
 /** So many bytes at the end of each step count, and so few kinds of them are not random. */
@@ -46,28 +45,9 @@ const readInSteps = [
   ["/open/random", Device.RANDOM, (step: Uint8Array) => new Set(step).size > FEW],
   ["/open/urandom", Device.URANDOM, (step: Uint8Array) => new Set(step).size > FEW],
 ] as const
-const nameOf = (fd: number, pid: number | string = "self"): string => `/proc/${pid}/fd/${fd}`
 
-/** A process with a pipe. */
-class Itself {
-  readonly h = new Hand(false)
-  readonly program: WatchProgram
-  readonly reads: number
-  readonly writes: number
-  constructor(readonly f: Findings) {
-    this.h.addProc()
-    this.program = new WatchProgram(this.h)
-    this.h.world.kernel.beFirst(0)
-    this.become(USER, GROUP)
-    f.equal("pipe", this.program.pipe(), 0)
-    this.reads = this.program.view.getInt32(OUT, true)
-    this.writes = this.program.view.getInt32(OUT + Int32Array.BYTES_PER_ELEMENT, true)
-  }
-  become(uid: number, gid: number): void {
-    const { kernel } = this.h.world
-    kernel.setProc(this.h.task.slot, P.Uid, uid)
-    kernel.setProc(this.h.task.slot, P.Gid, gid)
-  }
+/** A process that opens what it has open already. */
+class Itself extends Piped {
   /** The new descriptor, or the errno with a minus. */
   open(path: string, rights: number = RIGHT_READ, flags = 0, fdFlags = 0): number {
     const errno = this.program.open(path, rights, fdFlags, flags)!

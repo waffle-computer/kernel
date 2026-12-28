@@ -2,9 +2,10 @@
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
-import { DiskCore, type PagesExpected } from "../../../kernel/core/disk.ts"
+import { DiskCore, type PagesExpected } from "../../../kernel/core/disk/disk.ts"
 import { Making } from "../../../kernel/core/making.ts"
-import { putGiven, rowsOf, type SavedEntry } from "../../../kernel/core/disk-names.ts"
+import { putGiven, rowsOf } from "../../../kernel/core/disk/names.ts"
+import type { SavedEntry } from "../../../store/disk/saved-names.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { Leaving } from "../../../kernel/core/shared-numbers.ts"
 import {
@@ -381,18 +382,21 @@ export const DISK_STOPS: Readonly<Record<string, Stop>> = {
   "pages of a file in memory are to leave the cache": {
     prepare: (h) => void inMemory(h),
     call: (h) => expect("pages", leaves(coreOf(h.world), h).length, PAGES),
+    halfway: true,
     several: true,
     worker,
   },
   "somebody has the bytes of pages of a file in memory": {
     prepare: beingCopied,
     call: (h) => coreOf(h.world).settleAside(placesOf(leaving)),
+    halfway: true,
     several: true,
     worker,
   },
   "nobody has room for pages of a file in memory": {
     prepare: beingCopied,
     call: (h) => coreOf(h.world).settleAside(new Int32Array(leaving.length)),
+    halfway: true,
     several: true,
     worker,
   },
@@ -422,24 +426,28 @@ export const DISK_STOPS: Readonly<Record<string, Stop>> = {
   "saved names leave memory": {
     prepare: (h) => void (cold = savedCold(h)),
     call: (h) => goes(coreOf(h.world), cold, Leaving.Gone),
+    halfway: true,
     several: true,
     worker,
   },
   "names have come from the disk": {
     prepare: (h) => void (cold = awayCold(h)),
     call: (h) => expect("they are there", comes(coreOf(h.world), cold), true),
+    halfway: true,
     several: true,
     worker,
   },
   "nobody needs the names that have come": {
     prepare: (h) => void (cold = awayCold(h)),
     call: (h) => expect("they are there", comes(coreOf(h.world), cold, cold.file + 1), false),
+    halfway: true,
     several: true,
     worker,
   },
   "nobody needs the names that have come, and a file with pages in memory has no other": {
     prepare: awayLoose,
     call: (h) => expect("they are there", comes(coreOf(h.world), cold, cold.file + 1), false),
+    halfway: true,
     several: true,
     worker,
   },
@@ -447,6 +455,7 @@ export const DISK_STOPS: Readonly<Record<string, Stop>> = {
     prepare: awayLoose,
     call: (h) =>
       expect("the file", coreOf(h.world).letFileGo(shared.inode, shared.file), Leaving.Gone),
+    halfway: true,
     several: true,
     worker,
   },

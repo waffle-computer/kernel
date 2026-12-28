@@ -2,20 +2,22 @@
  * Pages of files in memory for which the page cache has no room, with the core in Rust. Their bytes are in this Worker's own memory,
  * and the core says which ones go there and come back.
  */
-import { isFailedAllocation } from "../../proc/intrinsics/allocation.ts"
-import type { Given, Helpers } from "../../store/disk/helpers.ts"
-import { FIRST_VOLUME, Head, InodeField, MemoryPlaces, PAGE } from "../core.ts"
+import { isFailedAllocation } from "../../../proc/intrinsics/allocation.ts"
+import type { Given, Helpers } from "../../../store/disk/helpers.ts"
+import { FIRST_VOLUME, Head, InodeField, MemoryPlaces, PAGE } from "../../core.ts"
 import {
   PageField,
   PLACES_LOST_LEAST,
   PLACES_LOST_SHARE,
-} from "../core-ts/files/src/shared/layout.ts"
+} from "../../core-ts/files/src/shared/layout.ts"
 import type { DiskCore, Kept } from "./disk.ts"
 
 /** Places that one step looks at. */
 const STEP_PLACES = 4096
 /** Nobody goes through the places now. */
 const AT_REST = 0
+/** A browser without memory is not asked for more before this. It looks for some each time, and that can take longer than a save. */
+const ASK_AGAIN_MS = 1000
 
 /** `MemoryPages` with the core in Rust. */
 export class MemoryInRust implements Readonly<Helpers["memory"]> {
@@ -23,6 +25,9 @@ export class MemoryInRust implements Readonly<Helpers["memory"]> {
   private readonly bytes: Uint8Array
   /** The place to look at next. */
   private next = AT_REST
+  /** So many places can be in use. For a while after a refusal it is as many as were then. */
+  private most: number
+  private askAgainAt = 0
   constructor(
     private readonly core: DiskCore,
     private readonly given: Pick<Given, "w" | "at" | "places">,
@@ -30,6 +35,7 @@ export class MemoryInRust implements Readonly<Helpers["memory"]> {
     const { w, at, places } = given
     const from = at.page * Int32Array.BYTES_PER_ELEMENT + w.byteOffset
     this.places = new MemoryPlaces(places)
+    this.most = places
     this.bytes = new Uint8Array(w.buffer, from, at.pages * PAGE)
   }
   private bytesOf(page: number): Uint8Array {
@@ -48,18 +54,27 @@ export class MemoryInRust implements Readonly<Helpers["memory"]> {
     for (const place of unwanted) this.places.free(place)
     return kept.filter((place) => place !== 0).length - unwanted.length
   }
+  private get hasPlace(): boolean {
+    const { places } = this
+    if (places.used < this.most) return true
+    if (places.isFull || performance.now() < this.askAgainAt) return false
+    this.most = places.limit
+    return true
+  }
   /** Where the bytes of a page are from now on, or 0 when there is no room for them. Nobody changes a frozen page or whose it is. */
   private placeFor(page: number): number {
+    if (!this.hasPlace) return 0
     const { places } = this
-    if (places.isFull) return 0
     const { w, at } = this.given
     const row = at.pageTable + page * PageField.WORDS
     try {
       return places.put(w[row + PageField.INODE]!, w[row + PageField.INDEX]!, this.bytesOf(page))
     } catch (error) {
+      if (!isFailedAllocation(error)) throw error
       // The browser has no more memory. The page stays where it is.
-      if (isFailedAllocation(error)) return 0
-      throw error
+      this.most = places.used
+      this.askAgainAt = performance.now() + ASK_AGAIN_MS
+      return 0
     }
   }
 
@@ -102,9 +117,9 @@ export class MemoryInRust implements Readonly<Helpers["memory"]> {
     for (const place of this.core.whichAreLost(kept, isFirst)) places.free(place)
     this.next = end > places.last ? AT_REST : end
   }
-  /** When all places are taken, looks for lost ones now. */
+  /** When there is no place for another page, looks for lost ones now. */
   makeRoom(): void {
-    if (!this.places.isFull || this.lost === 0) return
+    if (this.lost === 0 || this.hasPlace) return
     this.next = AT_REST
     do this.look()
     while (this.next !== AT_REST)

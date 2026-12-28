@@ -1,5 +1,5 @@
 /** The new kernel in a page. */
-import type { ExitStatus, Result } from "../../../kernel/worker/driver.ts"
+import type { ExitStatus, Result } from "../worker/driver.ts"
 import { current, ops } from "../../../../../lab/combined/page.ts"
 import { CASES, runCases } from "../../../../../lab/terminals/cases.ts"
 import { place, screens } from "../../../../../lab/terminals/page.ts"

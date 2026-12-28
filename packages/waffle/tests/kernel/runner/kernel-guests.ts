@@ -2,11 +2,11 @@
 import { join } from "node:path"
 import { type Guest, guestOf } from "./guests.ts"
 import { newLibrary } from "./places.ts"
+import { PINNED_SOURCES } from "./sources.ts"
 
 const SOURCES = join(import.meta.dir, "../guests")
 const from = (folder: string, name: string): Guest => guestOf(join(SOURCES, folder, `${name}.c`))
 const TERMINALS = join(SOURCES, "terminals")
-const RAW = "https://raw.githubusercontent.com"
 
 const GUESTS: readonly Guest[] = ["files", "proc", "memory", "execs", "vforks", "core"]
   .map((name) => from("combined", name))
@@ -29,17 +29,11 @@ const GUESTS: readonly Guest[] = ["files", "proc", "memory", "execs", "vforks", 
     // A small editor and a pager, as their authors wrote them.
     {
       name: "kilo",
-      source: {
-        url: `${RAW}/antirez/kilo/323d93b29bd89a2cb446de90c4ed4fea1764176e/kilo.c`,
-        sha256: "4a44dd0e41670a9e49ecccb338ee199334f0dd472fc7f86467569cf99c391abe",
-      },
+      source: PINNED_SOURCES.kilo,
     },
     {
       name: "more",
-      source: {
-        url: `${RAW}/landley/toybox/6a0c0ef5eeb2c43e4feef9781398c1718b8bddcb/toys/pending/more.c`,
-        sha256: "07d416c4c093b6ab20894b7ae9f0ce3b19c41af81d55f2c6f460467148f28060",
-      },
+      source: PINNED_SOURCES.more,
       flags: [`-I${TERMINALS}`, "-D_WASI_EMULATED_SIGNAL", "-lwasi-emulated-signal"],
     },
   )

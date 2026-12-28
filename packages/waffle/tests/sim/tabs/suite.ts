@@ -35,8 +35,7 @@ const AWAITS: readonly Mutant[] = [
 const STANDS_STILL: Mutant = {
   name: "stands-still",
   file: pageFile("leave.ts"),
-  find: `  const limit = performance.now() + limitMs
-  // A page's own thread may not wait in any other way.
+  find: `  // A page's own thread may not wait in any other way.
   while (mayKeepVolume(w) && performance.now() < limit);
 `,
   replace: "  navigator.standStill(() => mayKeepVolume(w), limitMs)\n",

@@ -41,7 +41,7 @@ const NAME_BYTES = (1 << TYPE_SHIFT) - 1
  * empty already, or when there is none.
  */
 export function giveAway(index: Index, { name, mode, owner }: Emptied): Given {
-  const named = findName(index, new TextEncoder().encode(name))
+  const named = findName(index, name)
   if (!named) return NOTHING_GIVEN
   const device = new Asked()
   let old: Int32Array | undefined
@@ -78,7 +78,8 @@ export function giveAway(index: Index, { name, mode, owner }: Emptied): Given {
 function hasPlaceForNew(index: Index, device: Asked): boolean {
   return device.gives(() => index.tree.find(index.nextFile, Item.INODE, 0))
 }
-function emptyFolder(mode: number, owner: number, time: Int32Array): Int32Array {
+/** In the top directory, or that one itself. */
+export function emptyFolder(mode: number, owner: number, time: Int32Array): Int32Array {
   const inode = new Int32Array(Saved.WORDS)
   inode[Saved.MODE] = (FileType.DIR << TYPE_SHIFT) | mode
   inode[Saved.NLINK] = 2
@@ -136,18 +137,19 @@ interface Named {
   readonly length: number
   readonly words: Int32Array
 }
-/** A name in a folder. Fails when the disk doesn't give the names before it. */
-export function findName(index: Index, name: Uint8Array, folder = ROOT_INO): Named | undefined {
-  const padded = new Uint8Array(Math.ceil(name.length / 4) * 4)
-  padded.set(name)
+/** A name in the top folder. Fails when the disk doesn't give the names before it. */
+export function findName(index: Index, name: string): Named | undefined {
+  const bytes = new TextEncoder().encode(name)
+  const padded = new Uint8Array(Math.ceil(bytes.length / 4) * 4)
+  padded.set(bytes)
   const wanted = new Int32Array(padded.buffer)
   let found: Named | undefined
-  index.tree.scanFile(folder, Item.NAME, 0, (_, kind, cookie, words, at) => {
+  index.tree.scanFile(ROOT_INO, Item.NAME, 0, (_, kind, cookie, words, at) => {
     if (kind !== Item.NAME) return false
     const type = words[at + SavedName.LENGTH]! >>> TYPE_SHIFT
     const length = words[at + SavedName.LENGTH]! & NAME_BYTES
     const isIt =
-      length === name.length && wanted.every((word, i) => word === words[at + SavedName.NAME + i])
+      length === bytes.length && wanted.every((word, i) => word === words[at + SavedName.NAME + i])
     if (isIt) found = { file: words[at + SavedName.CHILD]!, type, cookie, length, words: wanted }
     return !isIt
   })

@@ -4,7 +4,7 @@
  * `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/disk-parts.ts [CASE...]`
  */
 import type { RustCore } from "../../../kernel/core/core.ts"
-import { DiskCore, type Listed } from "../../../kernel/core/disk.ts"
+import { DiskCore, type Listed } from "../../../kernel/core/disk/disk.ts"
 import { eachRecord } from "../../../kernel/core-ts/files/src/shared/records.ts"
 import { repair } from "../../../../../lab/combined/core/stops.ts"
 import { Changes, type Copy, DISK_OWNER, END, Head, PageField, PageState } from "../core.ts"

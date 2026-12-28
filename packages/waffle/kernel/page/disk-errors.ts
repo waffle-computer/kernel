@@ -18,7 +18,7 @@ export function errorOf(trouble: DiskTrouble): Error {
   if (code === Code.StorageUnavailable) return new StorageUnavailableError(message, { detail })
   return new VfsError(code, OPFS_VFS, message, { detail })
 }
-/** A page was closed, or loaded again, before its last changes were saved. */
+/** A page was closed, loaded again or ended while it was hidden, before its last changes were saved. */
 export class ChangesLost extends Error implements ChangesLostError {
   override readonly name = "ChangesLostError"
   constructor(
@@ -28,7 +28,7 @@ export class ChangesLost extends Error implements ChangesLostError {
   ) {
     const from = since === 0 ? "its changes" : `changes after ${new Date(since).toISOString()}`
     super(
-      `workspace "${workspace}": a page that was closed at ${new Date(until).toISOString()} had not saved ${from}`,
+      `workspace "${workspace}": a page that was closed or hidden at ${new Date(until).toISOString()} had not saved ${from}`,
     )
   }
 }

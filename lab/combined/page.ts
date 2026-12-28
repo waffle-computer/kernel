@@ -99,7 +99,7 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   /** Run a script on the driver without waiting for it, and keep what it prints for `printed`. */
   async begin(script: string) {
     printed = ""
-    void system!.call<{ status: number; err: string }>("stream", [["-c", script], "/work"], (text) => (printed += text)).then(
+    void system!.call<{ status: number; err: string }>("stream", [script], (text) => (printed += text)).then(
       ({ status, err }) => (printed += `status ${status} ${err}`),
       (error: unknown) => (printed += String(error)),
     )

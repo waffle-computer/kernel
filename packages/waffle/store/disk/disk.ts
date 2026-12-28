@@ -15,6 +15,7 @@ import {
   type PageLoader,
   fileAt,
 } from "../../kernel/core.ts"
+import { putNs } from "../time.ts"
 import { Aside } from "./aside.ts"
 import { Answers } from "./answers.ts"
 import { HandleLost, isMissing } from "./disk-file.ts"
@@ -67,6 +68,8 @@ export interface Volume {
   readonly leftovers: Int32Array
   /** Files and folders that no name leads to, with all that is in them. They go in steps, see `Sweep`. */
   readonly nameless: readonly number[]
+  /** In these somebody looks for names first. Those that lead to others come first. */
+  readonly folders: readonly number[]
   readonly isNew: boolean
   /** The time of the latest change that the file has, as `Index.latest`. The mount itself may have changed something since. */
   readonly latest: bigint
@@ -105,7 +108,8 @@ export interface Volume {
  * Names and metadata also are in a tree. It is changed in memory with every commit, and written now and then.
  */
 export class SharedDisk {
-  private readonly w: Int32Array
+  /** The words of the store. */
+  readonly w: Int32Array
   private readonly bytes: Uint8Array
   readonly lock: SharedLock
   private readonly cache: Helpers["cache"]
@@ -179,6 +183,7 @@ export class SharedDisk {
     this.refuse(this.makeSure())
     if (this.isTight) this.growAhead()
     this.tellClean()
+    putNs(this.w, Head.LATEST_SAVED, this.volume.latest)
     this.tellLoss()
     this.tellRoom()
   }
@@ -544,8 +549,15 @@ export class SharedDisk {
     if (!isCommit || !this.flush()) return
     this.commits++
     this.sweep.committed()
+    // Before anybody hears that nothing is on its way any more.
+    this.tellSaved()
     Atomics.add(this.w, Head.COMMITS, 1)
     this.answers.saved()
+  }
+
+  /** A flush has returned for all commits, and nothing in the tree is in none. */
+  private tellSaved(): void {
+    this.w.set(this.index.latest, Head.LATEST_SAVED)
   }
 
   private hasLeftovers = true
@@ -849,6 +861,8 @@ export class SharedDisk {
     // After its first flush, whatever none has covered is this mount's own. A sync that waits for that must not say that it is saved.
     if (isInDoubt && this.flushes > 0) throw new NotWritten(Errno.IO, "a block cannot be read")
     this.isProven = this.flush()
+    // The file may have ended in the flush of the last commit, and no other commit has to come after it.
+    if (this.isProven && this.unlogged.length === 0) this.tellSaved()
     if (!this.isProven || !isInDoubt) return this.isProven
     this.root.mustConfirm(this.log.group)
     this.tellDoubt()

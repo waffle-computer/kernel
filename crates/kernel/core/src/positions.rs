@@ -24,14 +24,16 @@ fn move_position(
     offset: i64,
     whence: i32,
 ) -> Result<u64, Refusal> {
-    let row = me.file(fd)?;
-    // Nobody else moves it or closes the file then.
-    if me.is_alone() && row.refs().is(1) {
-        let Some((handle, to)) = next_position(row, offset, whence)? else {
-            return Ok(0);
-        };
-        handle.position().without_lock().put(to);
-        return Ok(to as u64);
+    if me.is_alone() {
+        let row = me.file(fd)?;
+        // Nobody else moves it or closes the file then.
+        if row.refs().is(1) {
+            let Some((handle, to)) = next_position(row, offset, whence)? else {
+                return Ok(0);
+            };
+            handle.position().without_lock().put(to);
+            return Ok(to as u64);
+        }
     }
     lock::with_hot(outside, me.worker, |locked| {
         let Some((handle, to)) = next_position(me.file(fd)?, offset, whence)? else {

@@ -242,10 +242,12 @@ const NEW = OpenFlag.CREAT | OpenFlag.WRITE
 /** The tree has the list of files without a name as items of this one. */
 const NO_FILE = 0
 const topNode = ({ disk }: Volume) => leavesOf(disk).find(({ files }) => files.includes(ROOT_INO))!
+/** With fewer the first node could have room for the one with the top folder, wherever they were split, and the two would be joined. */
+const OPEN = 400
 /** So many files are open and have no name that their list takes all of the first node, and the top folder begins another one. */
 function fillList(volume: Volume): void {
   const { store } = volume
-  const paths = Array.from({ length: 300 }, (_, i) => `/open${i}`)
+  const paths = Array.from({ length: OPEN }, (_, i) => `/open${i}`)
   const handles = paths.map((path) => store.open(path, NEW, 0o644))
   for (const path of paths) expect(store.unlink(path)).toBe(0)
   expect(store.sync()).toBe(0)
