@@ -1,15 +1,18 @@
 /** A program with threads for which there is no memory never begins, whoever starts it, and all others go on. */
 import { MAX_MEMORIES } from "../../../../../kernel/core.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
+import { printsOnce } from "../../../worker/threaded.ts"
 import { ENV, type PageCase, Place, textOf } from "../case.ts"
 import { atMost, emptySystem, reaches, reserved, THREADS_BYTES } from "./limits.ts"
 
 const STAYS = "/usr/bin/stays"
-/** The same as a file that the image doesn't know. A Worker starts that as a job of its own, when the program before it is gone already. */
-const OTHER = "/tmp/stays"
+/**
+ * Prints a line before anything else too, and ends. The image doesn't know it, so a Worker starts it as a job of its own, when the program
+ * before it is gone already.
+ */
+const OTHER = "/tmp/prints"
+const PRINTED = "a\n"
 const BOTH = [STAYS, OTHER]
-/** An empty custom section with the name "x". With that it is another file, and the same program. */
-const SECTION = Uint8Array.of(0, 2, 1, 120)
 const BASH = "/usr/bin/bash"
 /** Starts one after the other for each line that it reads, and says how each has ended. */
 const STARTS = `while read -r; do for one in ${BOTH.join(" ")}; do $one </dev/null; echo "status $?"; done; echo over; done`
@@ -78,11 +81,7 @@ async function crowded(many: number, empty: number, options: RuntimeOptions) {
   try {
     const { filesystem } = own.runtime
     await filesystem.ready()
-    const program = (await filesystem.readFile(STAYS))!
-    const other = new Uint8Array(program.length + SECTION.length)
-    other.set(program)
-    other.set(SECTION, program.length)
-    await filesystem.writeFile(OTHER, other, { mode: 0o755 })
+    await filesystem.writeFile(OTHER, printsOnce, { mode: 0o755 })
     const shell = new Running(own, BASH, ["-c", STARTS])
     const running: Running[] = []
     for (let at = 0; at < many; at++) {
@@ -114,7 +113,7 @@ const right = {
   // Nothing is there that was not there before.
   left: [{}, {}],
   more: 0,
-  next: ["begun\nstatus 0\nbegun\nstatus 0\nover\n", [0, "begun\n", 0, "begun\n"]],
+  next: [`begun\nstatus 0\n${PRINTED}status 0\nover\n`, [0, "begun\n", 0, PRINTED]],
   isWell: true,
   shell: [0, BOTH.map((path) => `${BASH}: line 1: ${path}: Out of memory\n`).join("")],
 }
