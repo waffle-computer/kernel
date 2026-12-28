@@ -393,11 +393,11 @@ A run that finds nothing says less there than the words "the core passes" would:
   before and after sleep in `open`. It gives up the file and returns `EINTR` when it claims one. The only
   time limit is that of a `read` at a terminal. All bytes come from one place, and the range of a lock counts
   from the start of the file. A fault in the real part would not show.
-- Some of it is still TypeScript: the changes of the disk Worker, and what the page repairs when that one is
-  lost, waiting for the lock, and writers that step aside. Whoever waits for the lock and finds that a broken
-  call of its own still has it puts that right there. The page also takes the lock from a Worker that it has
-  told to stop. When `awaitLock` gives the lock back, the page looks after terminal notes at once, but a
-  Worker leaves them for the next try in Rust where the real host would handle them in TypeScript.
+- Some of it is still TypeScript: the words that say that the disk Worker is lost, waiting for the lock, and
+  writers that step aside. Whoever waits for the lock and finds that a broken call of its own still has it puts
+  that right there. The page also takes the lock from a Worker that it has told to stop. When `awaitLock` gives
+  the lock back, the page looks after terminal notes at once, but a Worker leaves them for the next try in Rust
+  where the real host would handle them in TypeScript.
 
 ### Simulate a volume with the core in Rust
 
@@ -405,13 +405,13 @@ Most suites of the disk are there once more too: `disk-in-rust`, `disk-prompt-in
 `disk-torn-in-rust` and `disk-torn-order-in-rust`. They have the same requests, faults and rules. The programs
 make their calls with the core in Rust, in a module that is built as the one for a page, with the part beside
 programs in it. Only the number of looks at a lock that is taken is smaller, as in all suites on that core. The
-disk Worker is the one in TypeScript, as in a page, and so are most of the planted faults.
+disk Worker has an instance of that module too, as in such a page, and the programs can have a turn each time it
+gives the lock back. Its files, its log and its tree are TypeScript, and so are most of the planted faults.
 
 `tests/sim/disk/calls.ts` lists what a program can ask of either core. In `calls-in-typescript.ts` and
 `rust/volume-calls.ts` are the two that answer. A call in Rust goes through `PageCore`, because the disk Worker
-has the same thread here, and nobody could sleep until it answers. Rust creates the page's process. Its
-mutex has the same guard as in the thread suites. The disk Worker takes the lock in TypeScript through
-its own view of the tables.
+has the same thread here, and nobody could sleep until it answers. Rust creates the page's process. The mutex
+of the page and that of the disk Worker have the same guard as in the thread suites.
 
 The volume does not show all that this core has to do, so `rust/call-watch.ts` looks at each call too:
 

@@ -68,6 +68,11 @@ export interface Stop {
   readonly wakes?: boolean
   /** The number of the one that ends, when it isn't a Worker for programs. */
   readonly worker?: number
+  /**
+   * The disk Worker is in the middle of what takes it several calls: pages are frozen, or names or files belong to nobody for a while.
+   * The tables are right again once it is said to be gone.
+   */
+  readonly halfway?: boolean
   /** What is still to be done after one that goes on, before the tables are right. */
   finish?(judge: World): void
 }
@@ -296,7 +301,7 @@ export const repair = {
 export function endDisk({ files, kernel }: World): void {
   loseDisk(files.w, files.at, DISK_OWNER + 1)
   const core = kernel.core as RustCore | undefined
-  if (core) return core.loseDisk()
+  if (core) return void core.loseDisk()
   while (files.freeHeld(DISK_OWNER));
 }
 /** What the disk Worker has to save. */
@@ -316,6 +321,7 @@ export function tryAll(
     prepare,
     call,
     several = false,
+    halfway = false,
     quiet = false,
     inPlace = false,
     wakes = false,
@@ -406,8 +412,7 @@ export function tryAll(
     else finish?.(judge)
     closeOrphans(judge, worker)
     const theirs = orphansOf(judge, OTHER)
-    const isDisk = worker === DISK_OWNER
-    if (!isDisk) for (const text of broken(judge, theirs).concat(look(judge))) say(text)
+    if (!halfway) for (const text of broken(judge, theirs).concat(look(judge))) say(text)
     // One that goes on wakes whoever its change was going to wake, also when the change is taken back. They look, and sleep again.
     const wakesInVain = goesOn && wakes
     const notOld = differences(live, before, true).filter(
@@ -425,7 +430,7 @@ export function tryAll(
         if (!woken.has(word)) say(`nobody is woken: ${word}`)
     }
     if (view(witness) !== view(judge)) say("another Worker remembers something that is not so")
-    if (isDisk) {
+    if (worker === DISK_OWNER) {
       endDisk(judge)
       for (const text of broken(judge, theirs).concat(look(judge)))
         say(`and the disk lost: ${text}`)

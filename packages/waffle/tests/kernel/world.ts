@@ -24,7 +24,6 @@ import {
   PageState,
   ON_DISK,
   mountRow,
-  SharedStore,
   ROOT_INO,
   SOURCE_WORDS,
   auditFiles,
@@ -47,6 +46,7 @@ import {
   Task,
   fiveCalls,
   type FiveCalls,
+  formatFiles,
 } from "./core.ts"
 import { SystemImage } from "../../kernel/late/system-image.ts"
 import { Making, type Order } from "../../kernel/core/making.ts"
@@ -416,7 +416,7 @@ export function makeWorld(
   rows?: number,
 ): World {
   const format = (memory: SharedArrayBuffer, at: KernelLayout): void =>
-    SharedStore.format(memory, at, durable)
+    formatFiles(memory, at, durable ? Durable.DISK : Durable.NO)
   return worldOn(format, { pages, processes, rows })
 }
 /** `open` gets the tables ready for files. It may put a disk behind them. */

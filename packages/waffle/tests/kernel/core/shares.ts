@@ -7,9 +7,8 @@ import {
   INLINE_NAME_WORDS,
   OVERFLOW_WORDS,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { SharedStore } from "../../../kernel/core-ts/files/src/shared/shared-store.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Errno, Head } from "../core.ts"
+import { Durable, Errno, formatFiles, Head } from "../core.ts"
 import { LONG, stopClock, worldOn } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
@@ -35,7 +34,9 @@ class Small {
     durable: boolean,
   ) {
     this.h = new Hand(durable).with(
-      worldOn((memory, at) => SharedStore.format(memory, at, durable), { rows: INODES }),
+      worldOn((memory, at) => formatFiles(memory, at, durable ? Durable.DISK : Durable.NO), {
+        rows: INODES,
+      }),
     )
     this.h.world.root.mount(MEMORY)
     this.has("at the start", 1, 0)

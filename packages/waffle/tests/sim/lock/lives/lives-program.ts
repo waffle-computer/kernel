@@ -22,7 +22,14 @@ import {
   WORKER_BASE,
 } from "../../../kernel/core.ts"
 import { hostOf } from "../../parts/host.ts"
-import { freeDeleted, onlyReads, PairInRust, useRust, useRustInPage } from "../../rust/core.ts"
+import {
+  freeDeleted,
+  onlyReads,
+  onlyWaits,
+  PairInRust,
+  useRust,
+  useRustInPage,
+} from "../../rust/core.ts"
 import { FilesInRust } from "../../rust/worker-files.ts"
 import type { Context, Subject, WasmContext } from "../../threads.ts"
 import { FIRST, foundAt, isBehindTables, namePair, PairWatch, SECOND, seenBy } from "../pair.ts"
@@ -281,22 +288,37 @@ async function changeAll(
   }
 }
 
-/** The disk Worker changes names that readers without the lock look at, so it has no undo log. The word is odd meanwhile. */
-function save({ plan, memories, note, atRisk }: Context<LivesPlan>): void {
-  const { lock, w } = new Files(memories[0]!, AT, DISK_OWNER + 1)
-  const all = new Int32Array(memories[0]!)
+/** The disk Worker changes names that readers without the lock look at. The word is odd meanwhile. */
+function save(context: Context<LivesPlan>): void {
+  const { plan, memories, atRisk, wasm } = context
+  const files = new Files(memories[0]!, AT, DISK_OWNER + 1)
+  const { lock } = files
   lock.chaos = atRisk
+  const pair = wasm && pairOfDisk(context, wasm)
   const { times, restMs } = plan.disk!
   for (let i = 0; i < times; i++) {
-    lock.take()
-    note(N.ENTER, all[FIRST], all[SECOND])
-    Atomics.store(w, Head.NAMES, w[Head.NAMES]! + 1)
-    Atomics.store(w, Head.NAMES, w[Head.NAMES]! + 1)
-    note(N.DONE)
-    lock.drop()
+    if (pair) pair.changeNames()
+    else changeNames(files, context)
     lock.stepAside()
     rest(restMs)
   }
+}
+
+/** In TypeScript it has no undo log for that. */
+function changeNames({ lock, w }: Files, { memories, note }: Context<LivesPlan>): void {
+  const all = new Int32Array(memories[0]!)
+  lock.take()
+  note(N.ENTER, all[FIRST], all[SECOND])
+  Atomics.store(w, Head.NAMES, w[Head.NAMES]! + 1)
+  Atomics.store(w, Head.NAMES, w[Head.NAMES]! + 1)
+  note(N.DONE)
+  lock.drop()
+}
+function pairOfDisk({ memories, atRisk }: Context<LivesPlan>, wasm: WasmContext): PairInRust {
+  const kernel = new Kernel(memories[0]!, AT, DISK_OWNER)
+  onlyWaits(kernel)
+  kernel.mutex.chaos = atRisk
+  return pairIn(kernel, wasm)
 }
 
 /** What `System` does with the lock. */
