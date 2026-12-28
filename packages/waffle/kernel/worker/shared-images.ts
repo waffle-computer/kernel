@@ -70,7 +70,7 @@ export class SharedImages {
 
   constructor(
     private readonly kernel: Kernel,
-    private readonly budget: Pick<MemoryBudget, "roomFor" | "madeOnShared" | "count">,
+    private readonly budget: Pick<MemoryBudget, "limits" | "roomFor" | "madeOnShared" | "count">,
     private readonly tell: Pick<HostOptions, "shareMemory" | "diagnostic">,
   ) {}
 
@@ -83,6 +83,7 @@ export class SharedImages {
     const { kernel } = this
     let had = 0
     const reserve = (pages: number): void => void (had = this.grow(number, pages))
+    const notify = (): void => this.enlarge(number, memory, 1)
     const known: SharedMemory = {
       number,
       memory,
@@ -96,7 +97,7 @@ export class SharedImages {
         },
       },
       sizeAt: kernel.memorySizeAt(number),
-      makeOn: (make) => onSharedMemory(memory, most, make),
+      makeOn: (make) => onSharedMemory(memory, most, make, notify),
       grow(pages, clear) {
         const from = kernel.growMemory(number, pages, reserve)
         if (from >= 0) clear(from * PAGE, Math.min(from + pages, had) * PAGE)
@@ -280,34 +281,26 @@ export class SharedImages {
    */
   grow(number: number, pages: number): number {
     const { memory } = this.get(number)
-    if (pagesIn(memory) >= pages) return pagesIn(memory)
-    // Another Worker may have done it, and this one has not been told yet.
-    memory.grow(0)
-    const had = pagesIn(memory)
-    if (had < pages) this.enlarge(number, memory, pages)
+    const seen = pagesIn(memory)
+    if (seen >= pages) return seen
+    // The buffer may be stale after another thread grew it. On a retry, add only what is still missing.
+    const had = memory.grow(0)
+    if (had < pages) this.enlarge(number, memory, pages - had)
     return had
   }
-  private enlarge(number: number, memory: WebAssembly.Memory, pages: number): void {
-    const { kernel } = this
-    const room = this.budget.roomFor(pages)
-    const isCounted = (): boolean => kernel.sizeMemory(number, pages, room)
+  private enlarge(number: number, memory: WebAssembly.Memory, delta: number): void {
+    const { kernel, budget } = this
+    const isCounted = (): boolean => kernel.countGrowth(number, delta, budget.limits)
     if (!isCounted() && !(dropLarge() && isCounted())) throw this.refused()
     try {
-      enlarge(memory, pages)
+      memory.grow(delta)
     } catch (error) {
-      kernel.shrinkMemory(number, pages, pagesIn(memory))
+      kernel.undoGrowth(number, delta)
       throw error
     }
   }
 }
 
-function enlarge(memory: WebAssembly.Memory, pages: number): void {
-  try {
-    memory.grow(pages - pagesIn(memory))
-  } catch (error) {
-    if (pagesIn(memory) < pages) throw error
-  }
-}
 /** A set of memories, as the kernel takes it. */
 const bitsOf = (memories: readonly Pick<SharedMemory, "number">[]): number =>
   memories.reduce((all, { number }) => all | (1 << number), 0)

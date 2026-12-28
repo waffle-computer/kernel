@@ -8,7 +8,7 @@ import {
   NONE,
   type Task,
 } from "../../../kernel/core.ts"
-import { ALL_ROOM, giveMemory, needs } from "../given-memory.ts"
+import { ALL_ROOM, giveMemory, GROWTH_LIMITS, needs } from "../given-memory.ts"
 import { chooseForFile } from "../scene.ts"
 import { answering, GONE, makeWorld, newTask, newWorker, OTHER, USERS } from "../world.ts"
 
@@ -94,7 +94,7 @@ test("nobody finds the pages of a kept memory while it is made, used and given b
   ask = (): void => void (found += Number(second.reserveMemory(1, all)))
   first.madeMemory(slot, PAGES)
   first.useMemory(slot)
-  expect(first.sizeMemory(0, all + 1, { ...ALL_ROOM, all })).toBe(false)
+  expect(first.countGrowth(0, 1, { ...GROWTH_LIMITS, pages: all })).toBe(false)
   first.releaseMemory(slot)
   ask()
   expect(found).toBe(0)
@@ -108,7 +108,7 @@ test("a memory that grows gets the last page, or the other one does", () => {
     first.madeMemory(mine.slot, PAGES)
     first.useMemory(mine.slot)
     if (!isFirst) expect(second.reserveMemory(1, all)).toBe(true)
-    expect(first.sizeMemory(0, all, { ...ALL_ROOM, all })).toBe(isFirst)
+    expect(first.countGrowth(0, 1, { ...GROWTH_LIMITS, pages: all })).toBe(isFirst)
     expect(second.reserveMemory(1, all)).toBe(false)
     expect(kernel.memoryAt(0).size).toBe(isFirst ? all : PAGES)
   }

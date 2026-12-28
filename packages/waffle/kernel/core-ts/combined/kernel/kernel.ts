@@ -253,6 +253,19 @@ export interface MemoryNeeds {
   readonly spare: number
   readonly tables: number
 }
+/** In pages of 64 KiB. */
+export interface MemoryLimits {
+  readonly pages: number
+  /** What only small programs get, so that a shell and its commands still work when a large one has taken the rest. */
+  readonly spare: number
+  /** The most that a small program has. */
+  readonly small: number
+  /**
+   * For all memories that threads share, together. An engine may never give one back, so the kernel keeps them for later
+   * programs, and what one program made it grow to is gone for programs with a memory of their own.
+   */
+  readonly shared: number
+}
 /** So many pages all shared memories may have together, and so many all programs. */
 export interface MemoryRoom {
   readonly shared: number
@@ -1157,22 +1170,19 @@ export class Kernel {
     this.set(rowOf(opener) + P.Uses, 0)
   }
 
-  /** Gives `slot` to an idle Worker that has what its job needs. */
-  private dispatch(slot: number): boolean {
-    const row = PROC_BASE + slot * P.WORDS
-    const worker = this.idleWorker(this.words[row + P.JobModule]!, this.words[row + P.Job]!, this.memoryOfJob(row))
-    if (worker === NONE) return false
-    this.set(WORKER_BASE + worker * W.WORDS + W.State, WorkerState.Busy)
-    this.set(row + P.Worker, worker)
-    this.set(row + P.State, ProcState.Running)
-    this.wakes.push(row + P.Wake)
-    return true
-  }
-
   /** Gives `slot`, which has a job, to an idle Worker, or else puts it into the queue. */
   place(slot: number): void {
+    const row = rowOf(slot)
+    const kind = this.words[row + P.Job]!
+    const memory = this.memoryOfJob(row, kind, this.words[row + P.JobFrom]!)
+    this.placeJob(slot, this.idleWorker(this.words[row + P.JobModule]!, kind, memory))
+  }
+  private placeJob(slot: number, worker: number): void {
     this.set(QUEUE_BASE + slot, clock())
-    if (this.dispatch(slot)) return
+    if (worker !== NONE) {
+      this.set(WORKER_BASE + worker * W.WORDS + W.State, WorkerState.Busy)
+      return this.placeIn(slot, worker)
+    }
     const row = rowOf(slot)
     this.set(row + P.State, ProcState.Ready)
     this.set(row + P.Worker, NONE)
@@ -1216,9 +1226,13 @@ export class Kernel {
     return this.core?.sendJob(slot, queue ? JobFor.ANYBODY : JobFor.IDLE, job) ?? this.change(this, this.dispatchJobLocked, slot, job, queue)
   }
   private dispatchJobLocked(slot: number, job: JobRequest, queue: boolean): boolean {
-    if (!queue && this.idleWorker(job.module, job.kind) === NONE) return false
+    const row = rowOf(slot)
+    const memory = this.memoryOfJob(row, job.kind, job.from)
+    const worker = this.idleWorker(job.module, job.kind, memory)
+    // Only the sender may know a reused memory. Keep running here if nobody can take it now.
+    if (worker === NONE && (!queue || (memory !== NONE && this.words[row + P.KeptMemory] !== 0))) return false
     this.setJob(slot, job)
-    this.place(slot)
+    this.placeJob(slot, worker)
     return true
   }
 
@@ -1375,13 +1389,17 @@ export class Kernel {
     return best
   }
   private canStart(row: number, worker: number): boolean {
-    return this.knows(this.words[row + P.JobModule]!, this.words[row + P.Job]!, worker) && this.hasMemory(worker, this.memoryOfJob(row))
+    const kind = this.words[row + P.Job]!
+    return this.knows(this.words[row + P.JobModule]!, kind, worker) && this.hasMemory(worker, this.memoryOfJob(row, kind, this.words[row + P.JobFrom]!))
   }
-  /** The shared memory that a Worker must have for this job: that of the other threads, or one that the parent has filled. */
-  private memoryOfJob(row: number): number {
-    const { words } = this
-    if (words[row + P.Job] === Job.Thread) return words[row + P.JobFrom]!
-    return words[row + P.Job] === Job.Resume || words[row + P.Job] === Job.ResumeWhole ? words[row + P.Memory]! - 1 : NONE
+  /** A thread joins its process. A fork needs its own memory or a kept one that was already made. */
+  private memoryOfJob(row: number, kind: Job, from: number): number {
+    if (kind === Job.Thread) return from
+    if (kind !== Job.Resume && kind !== Job.ResumeWhole) return NONE
+    const memory = this.words[row + P.Memory]! - 1
+    if (memory !== NONE) return memory
+    const kept = this.words[row + P.KeptMemory]! - 1
+    return kept !== NONE && this.words[MEMORY_BASE + kept * M.WORDS + M.Size] !== 0 ? kept : NONE
   }
   private findJob(wanted: (row: number) => boolean): number {
     for (let slot = 0, end = this.procHigh; slot < end; slot++) {
@@ -2690,28 +2708,30 @@ export class Kernel {
   keptFor(slot: number): number {
     return this.proc(this.proc(slot, P.Home), P.KeptMemory) - 1
   }
-  /** Counts `pages` for a memory before somebody makes it that large. False when nothing is kept for that, and there is no `room`. */
-  sizeMemory(memory: number, pages: number, room: MemoryRoom): boolean {
-    return this.core?.sizeMemory(memory, pages, room) ?? this.change(this, this.sizeMemoryLocked, memory, pages, room)
+  /** Count exactly what the engine will add, including other threads' pending growths in the limits. */
+  countGrowth(memory: number, delta: number, limits: MemoryLimits): boolean {
+    return this.core?.countGrowth(memory, delta, limits) ?? this.change(this, this.countGrowthLocked, memory, delta, limits)
   }
-  private sizeMemoryLocked(memory: number, pages: number, room: MemoryRoom): boolean {
+  private countGrowthLocked(memory: number, delta: number, limits: MemoryLimits): boolean {
     const row = MEMORY_BASE + memory * M.WORDS
-    if (pages <= this.words[row + M.Size]!) return true
-    const counts = Math.max(pages, this.words[row + M.Counts]!)
-    return this.takeRoom(counts - this.words[row + M.Counts]!, room, () => {
-      this.set(row + M.Size, pages)
+    const size = this.words[row + M.Size]! + delta
+    const had = this.words[row + M.Counts]!
+    const counts = Math.max(size, had)
+    const all = size > limits.small ? limits.pages - limits.spare : limits.pages
+    return this.takeRoom(counts - had, { shared: limits.shared, all }, () => {
+      this.set(row + M.Size, size)
       this.set(row + M.Counts, counts)
     })
   }
-  /** The engine did not make a memory as large as `counted`, so it still has `pages`. Nothing changes when somebody else wants more by now. */
-  shrinkMemory(memory: number, counted: number, pages: number): void {
-    if (!this.core?.shrinkMemory(memory, counted, pages)) this.change(this, this.shrinkMemoryLocked, memory, counted, pages)
+  /** The engine refused this growth. Leave other threads' pages and any reservation for a fork in place. */
+  undoGrowth(memory: number, delta: number): void {
+    if (!this.core?.undoGrowth(memory, delta)) this.change(this, this.undoGrowthLocked, memory, delta)
   }
-  private shrinkMemoryLocked(memory: number, counted: number, pages: number): void {
+  private undoGrowthLocked(memory: number, delta: number): void {
     const row = MEMORY_BASE + memory * M.WORDS
-    if (this.words[row + M.Size] !== counted || pages >= counted) return
-    this.set(row + M.Size, pages)
-    if (this.words[row + M.State] !== MemoryState.Kept) this.set(row + M.Counts, pages)
+    const size = this.words[row + M.Size]! - delta
+    this.set(row + M.Size, size)
+    if (this.words[row + M.State] !== MemoryState.Kept) this.set(row + M.Counts, size)
   }
   /** How many pages all shared memories have, with what is kept for some. */
   sharedHeld(): number {

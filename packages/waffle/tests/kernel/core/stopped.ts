@@ -3,7 +3,7 @@
  * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core, and
  * of a Worker that goes on after such a call, as when a stack is full.
  */
-import { ALL_ROOM, giveMemory, needs } from "../given-memory.ts"
+import { ALL_ROOM, giveMemory, GROWTH_LIMITS, needs } from "../given-memory.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
 import {
   EINTR,
@@ -1664,11 +1664,11 @@ const single: Readonly<Record<string, Stop>> = {
   },
   "count a memory before it grows": {
     prepare: (h) => void giveMemory(h.world.kernel, h.task.slot, 100),
-    call: (h) => h.world.kernel.sizeMemory(0, 7, ALL_ROOM),
+    call: (h) => h.world.kernel.countGrowth(0, 6, GROWTH_LIMITS),
   },
   "a memory did not grow": {
     prepare: (h) => void giveMemory(h.world.kernel, h.task.slot, 100, 7),
-    call: (h) => h.world.kernel.shrinkMemory(0, 7, 5),
+    call: (h) => h.world.kernel.undoGrowth(0, 2),
   },
   "give a memory back": {
     prepare: (h) => void giveMemory(h.world.kernel, h.task.slot, 100),

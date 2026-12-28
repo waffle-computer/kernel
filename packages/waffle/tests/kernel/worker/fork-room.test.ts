@@ -5,7 +5,7 @@
 import { afterAll, expect, test } from "bun:test"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { ENOMEM } from "../../../kernel/abi/wire.ts"
-import { MAX_MEMORIES, MemoryState, NONE, type Task } from "../../../kernel/core.ts"
+import { Job, MAX_MEMORIES, MemoryState, NONE, Task, THREAD_OVER } from "../../../kernel/core.ts"
 import { PAGE, type Program } from "../../../kernel/worker/program.ts"
 import { reservedFor } from "../../../kernel/worker/settled.ts"
 import { PROGRAM_MAX_MEMORY_PAGES as USUAL } from "../../../memory/shared-memory-limits.ts"
@@ -100,6 +100,24 @@ test("what its parent needs is kept while the child has the memory, each time", 
     expect([left(), kept()]).toEqual([ONE, 0])
   }
 })
+test("a thread that exits leaves the memory kept for another thread's fork", () => {
+  const { kernel, room, parent, image, child, greedy } = begin({ rows: 1 })
+  kernel.begin()
+  const program = 0
+  kernel.addModule(program, Job.Thread)
+  const id = kernel.spawnThread(parent.slot, program, 0)
+  expect(id).toBeGreaterThan(0)
+  const thread = new Task(kernel.nextJob(), parent.pid, parent.home, id)
+  kernel.finishJob(thread.slot)
+  expect(room.toFork(parent, image, true)).toBe(FORKED)
+  thread.over = THREAD_OVER
+  room.drop(thread)
+  kernel.end(thread.slot, THREAD_OVER)
+  greedy.isAwake = true
+  greedy.takeAll()
+  expect(room.toCopy(parent, child, image.program, PAGES)).toBeDefined()
+})
+
 test("a memory that nobody has is kept as well, and a new one isn't made for that", () => {
   const { kernel, room, parent, child, number, lend, memories } = begin({ room: 0, left: 4 })
   const free = number + 1

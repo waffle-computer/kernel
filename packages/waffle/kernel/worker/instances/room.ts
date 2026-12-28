@@ -5,7 +5,7 @@
 import { PROGRAM_MAX_MEMORY_PAGES } from "../../../memory/shared-memory-limits.ts"
 import { BLOCK } from "../../abi/calls.ts"
 import { ENOMEM } from "../../abi/wire.ts"
-import { type Kernel, NONE, type Task } from "../../core.ts"
+import { type Kernel, NONE, type Task, THREAD_OVER } from "../../core.ts"
 import { type Image, pagesOf, type Program, sizeOf, type Snapshot, weightOf } from "../program.ts"
 import { suits, wantedBy } from "../shared-images.ts"
 import type { Instances } from "./instances.ts"
@@ -70,7 +70,8 @@ export class Room {
   /** `p` needs it no more, or what was kept for it. */
   drop(p: Task): void {
     this.leave(p)
-    this.kernel.giveUpMemory(p.slot)
+    // A sibling may be waiting to fork. The kernel releases the reservation when the last thread leaves.
+    if (p.over !== THREAD_OVER) this.kernel.giveUpMemory(p.slot)
   }
   /** `p` goes on in another Worker. What is kept for it goes along. */
   leave(p: Task): void {

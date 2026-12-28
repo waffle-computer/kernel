@@ -598,8 +598,9 @@ get a memory back, and need no other
   no Linux has checked this: `world.kernel.keepMemory`
 
 count a memory before it grows
-  answers false Used:5/5/100, true Used:13/13/100, true Used:13/13/100, true Used:13/13/100
+  answers false Used:5/5/100, true Used:9/9/100, true Used:13/13/100, false Used:13/13/100
   memory 0: size 5 → 13, counts 5 → 13
+  may stop with: memory 0: size 5 → 9, counts 5 → 9
   no Linux has checked this: `world.kernel.keepMemory`
 
 count a memory before it grows as large as was kept
@@ -608,8 +609,9 @@ count a memory before it grows as large as was kept
   no Linux has checked this: `world.at`
 
 a memory did not grow
-  answers Used:9/9/100, Used:9/9/100, Used:6/6/100
-  memory 0: size 9 → 6, counts 9 → 6
+  answers Used:11/11/100 Used:8/8/100
+  memory 0: size 9 → 8, counts 9 → 8
+  may stop with: memory 0: size 9 → 11, counts 9 → 11
   no Linux has checked this: `world.kernel.keepMemory`
 
 learn a memory

@@ -39,6 +39,7 @@ export {
   type JobRequest,
   Kernel,
   MaskChange,
+  type MemoryLimits,
   type MemoryNeeds,
   type MemoryRoom,
   type MemoryRow,

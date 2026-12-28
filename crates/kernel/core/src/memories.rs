@@ -380,44 +380,48 @@ pub extern "C" fn pass_kept(caller: u32, to: u32) -> Answer {
     })
     .into()
 }
-/// Counts `pages` for a memory before somebody makes it that large. Whether something is kept for that, or there was room.
+/// Count exactly what the engine will add, including other threads' pending growths in the limits.
 #[unsafe(no_mangle)]
-pub extern "C" fn size_memory(
+pub extern "C" fn count_growth(
     caller: u32,
     memory: u32,
-    pages: u32,
+    delta: u32,
     shared: u32,
-    all: u32,
+    pages: u32,
+    small: u32,
+    spare: u32,
 ) -> Answer {
     let (me, mut outside) = begin(caller);
     let row = MemoryId::at(memory).row();
     lock::with(&mut outside, me.worker, |locked| {
-        if pages <= row.size().get() {
-            return Ok::<_, Refusal>(true);
-        }
+        let size = row.size().get().saturating_add(delta);
         let had = row.counts().get();
-        let counts = had.max(pages);
+        let counts = had.max(size);
+        let all = if size > small {
+            pages.saturating_sub(spare)
+        } else {
+            pages
+        };
         if !hold_room(locked, me, counts - had, Room { shared, all }) {
-            return Ok(false);
+            return Ok::<_, Refusal>(false);
         }
-        locked.set(row.size(), pages);
+        locked.set(row.size(), size);
         locked.set(row.counts(), counts);
         count_in_table(me, counts - had);
         Ok(true)
     })
     .into()
 }
-/// The engine did not make it as large as `counted`, so it still has `pages`. Nothing changes when somebody else wants more by now.
+/// The engine refused this growth. Leave other threads' pages and any reservation for a fork in place.
 #[unsafe(no_mangle)]
-pub extern "C" fn shrink_memory(caller: u32, memory: u32, counted: u32, pages: u32) -> Answer {
+pub extern "C" fn undo_growth(caller: u32, memory: u32, delta: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     let row = MemoryId::at(memory).row();
     lock::with(&mut outside, me.worker, |locked| {
-        if row.size().is(counted) && pages < counted {
-            locked.set(row.size(), pages);
-            if !row.state().is(MemoryState::Kept) {
-                locked.set(row.counts(), pages);
-            }
+        let size = row.size().get().saturating_sub(delta);
+        locked.set(row.size(), size);
+        if !row.state().is(MemoryState::Kept) {
+            locked.set(row.counts(), size);
         }
         Ok::<_, Refusal>(())
     })

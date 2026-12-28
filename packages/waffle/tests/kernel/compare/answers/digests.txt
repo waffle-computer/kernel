@@ -2118,7 +2118,8 @@ get a memory back, and need no other
 
 count a memory before it grows
   before: processes #a2e11e42
-  after: calls #cb61f735, processes #ff1efc81
+  after: calls #c624e1d4, processes #ff1efc81
+  stopped between 1: processes #8cc705ab
 
 count a memory before it grows as large as was kept
   before: processes #b8602668
@@ -2127,7 +2128,8 @@ count a memory before it grows as large as was kept
 
 a memory did not grow
   before: processes #e63ae615
-  after: calls #dc0fd244, processes #93c05f0a
+  after: calls #96144cd2, processes #156ef658
+  stopped between 1: processes #36d584a8
 
 learn a memory
   before: processes #c963b9e0

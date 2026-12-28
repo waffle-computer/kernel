@@ -3,23 +3,19 @@
  * it. Each Worker counts its own in the tables, so the count is right when a Worker lives longer than its programs, and
  * also when it is ended. A dropped instance counts no more, though the browser frees its memory only when it collects.
  */
-import { ForRoom, type Kernel, type MemoryRoom, type Rounds, type Task } from "../../core.ts"
+import {
+  ForRoom,
+  type Kernel,
+  type MemoryLimits,
+  type MemoryRoom,
+  type Rounds,
+  type Task,
+} from "../../core.ts"
 import { dropLarge, type Image, PAGE, type Program, sizeOf } from "../program.ts"
 import { isExhausted, mayPass, NoRoom, NotHeardYet, reasonOf } from "./refusal.ts"
 
-/** In pages of 64 KiB. */
-export interface MemoryLimits {
-  readonly pages: number
-  /** What only small programs get, so that a shell and its commands still work when a large one has taken the rest. */
-  readonly spare: number
-  /** The most that a small program has. */
-  readonly small: number
-  /**
-   * For all memories that threads share, together. An engine may never give one back, so the kernel keeps them for later
-   * programs, and what one program made it grow to is gone for programs with a memory of their own.
-   */
-  readonly shared: number
-}
+export type { MemoryLimits } from "../../core.ts"
+
 /** 8 GiB, and 256 MiB of it for programs of up to 16 MiB. */
 export const MEMORY: MemoryLimits = {
   pages: 1 << 17,
@@ -57,7 +53,7 @@ export class MemoryBudget {
   constructor(
     private readonly kernel: Kernel,
     private readonly giveUp: (isExhausted: boolean) => void,
-    private readonly limits: MemoryLimits = MEMORY,
+    readonly limits: MemoryLimits = MEMORY,
     private readonly checked = false,
   ) {}
 

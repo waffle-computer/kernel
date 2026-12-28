@@ -94,16 +94,20 @@ pub extern "C" fn send_job(
     lock::with(&mut outside, me.worker, |locked| {
         let request = request?;
         let to = To::from_number(to);
-        let is_only_for_idle = matches!(to, To::Idle);
-        if is_only_for_idle && idle_worker(me.worker, request.program, request.kind, None).is_none()
-        {
+        if let To::Only(worker) = to {
+            set_job(locked, me.slot, request, me.thread);
+            place_in(locked, me.slot, worker);
+            return Ok(true);
+        }
+        let memory = job_memory(me.thread, request.kind, request.from);
+        let found = idle_worker(me.worker, request.program, request.kind, memory);
+        // Only the sender may know a reused memory. Keep running here if nobody can take it now.
+        let kept = memory.is_some() && me.thread.kept_memory().get().is_some();
+        if found.is_none() && (matches!(to, To::Idle) || kept) {
             return Ok(false);
         }
         set_job(locked, me.slot, request, me.thread);
-        match to {
-            To::Only(worker) => place_in(locked, me.slot, worker),
-            To::Idle | To::Anybody => place(locked, me.slot, now),
-        }
+        place_job(locked, me.slot, now, found);
         Ok(true)
     })
     .into()
@@ -143,9 +147,14 @@ pub fn blocks_of(first: BlockId, bytes: u32) -> impl Iterator<Item = BlockId> {
 #[inline(never)]
 pub fn place(me: Locked, slot: Slot, now: Moment) {
     let row = slot.row();
-    me.set(slot.sent(), stamp(now));
     let kind = row.job().get().unwrap_or(Job::None);
-    let found = idle_worker(me.worker(), row.job_program().get(), kind, job_memory(row));
+    let memory = job_memory(row, kind, row.job_from().get());
+    let found = idle_worker(me.worker(), row.job_program().get(), kind, memory);
+    place_job(me, slot, now, found);
+}
+fn place_job(me: Locked, slot: Slot, now: Moment, found: Option<WorkerId>) {
+    let row = slot.row();
+    me.set(slot.sent(), stamp(now));
     if let Some(worker) = found {
         me.set(worker.row().state(), WorkerState::Busy);
         return place_in(me, slot, worker);
@@ -202,12 +211,14 @@ fn programs(worker: WorkerId, kind: Job) -> &'static Programs {
         Job::None | Job::Exec | Job::Thread | Job::Begin => all.start(),
     }
 }
-/// The shared memory that a Worker must have for the job of a process: that of the other threads, or one that the parent has filled.
+/// A thread joins its process. A fork needs its own memory or a kept one that was already made.
 #[inline(always)]
-fn job_memory(row: &Process) -> Option<MemoryId> {
-    match row.job().get()? {
-        Job::Thread => MemoryId::from_word(row.job_from().get().wrapping_add(1)),
-        Job::Resume | Job::ResumeWhole => memory_of(row).get(),
+fn job_memory(row: &Process, kind: Job, from: i32) -> Option<MemoryId> {
+    match kind {
+        Job::Thread => MemoryId::from_word(from.wrapping_add(1)),
+        Job::Resume | Job::ResumeWhole => memory_of(row)
+            .get()
+            .or_else(|| row.kept_memory().get().filter(|id| !id.row().size().is(0))),
         Job::None | Job::Exec | Job::Begin => None,
     }
 }
@@ -293,7 +304,7 @@ fn can_start(worker: WorkerId, row: &Process) -> bool {
     let kind = row.job().get().unwrap_or(Job::None);
     row.state().is(ProcessState::Ready)
         && knows(worker, row.job_program().get(), kind)
-        && has_memory(worker, job_memory(row))
+        && has_memory(worker, job_memory(row, kind, row.job_from().get()))
 }
 /// The Worker has copied out what the job had in its blocks.
 #[unsafe(no_mangle)]

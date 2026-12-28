@@ -4,6 +4,7 @@ import type {
   ChildStart,
   JobRequest,
   Kernel,
+  MemoryLimits,
   MemoryNeeds,
   MemoryRoom,
 } from "../core-ts/combined/kernel/kernel.ts"
@@ -203,8 +204,16 @@ export interface KernelExports {
   use_memory(caller: number): number
   give_up_memory(caller: number): number
   pass_kept(caller: number, to: number): number
-  size_memory(caller: number, memory: number, pages: number, shared: number, all: number): number
-  shrink_memory(caller: number, memory: number, counted: number, pages: number): number
+  count_growth(
+    caller: number,
+    memory: number,
+    delta: number,
+    shared: number,
+    pages: number,
+    small: number,
+    spare: number,
+  ): number
+  undo_growth(caller: number, memory: number, delta: number): number
   learn_memory(caller: number, memory: number): number
   pass_memory(caller: number, to: number): number
   create_host(caller: number, uid: number, gid: number, mask: number, now: number): number
@@ -1297,11 +1306,14 @@ export abstract class HostCalls {
     return this.do("pass_kept", this.caller(from), to)
   }
   /** Whether there was room for it. */
-  sizeMemory(memory: number, pages: number, { shared, all }: MemoryRoom): boolean {
-    return this.ask("size_memory", this.caller(0), memory, pages, shared, all) !== 0
+  countGrowth(memory: number, delta: number, limits: MemoryLimits): boolean {
+    const { shared, pages, small, spare } = limits
+    return (
+      this.ask("count_growth", this.caller(0), memory, delta, shared, pages, small, spare) !== 0
+    )
   }
-  shrinkMemory(memory: number, counted: number, pages: number): true {
-    return this.do("shrink_memory", this.caller(0), memory, counted, pages)
+  undoGrowth(memory: number, delta: number): true {
+    return this.do("undo_growth", this.caller(0), memory, delta)
   }
   learnMemory(memory: number): true {
     return this.do("learn_memory", this.caller(0), memory)

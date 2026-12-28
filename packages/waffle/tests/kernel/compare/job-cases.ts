@@ -39,7 +39,7 @@ import {
   thread,
 } from "./case.ts"
 import type { Program } from "./program.ts"
-import { ALL_ROOM, giveMemory, needs } from "../given-memory.ts"
+import { ALL_ROOM, giveMemory, GROWTH_LIMITS, needs } from "../given-memory.ts"
 
 const NEXT = { path: "/bin/next", args: new TextEncoder().encode("next\0now\0"), name: "next" }
 const [PROGRAM, SECOND_PROGRAM] = [0, 77] as const
@@ -856,8 +856,9 @@ const MEMORIES: Cases = {
   "count a memory before it grows": {
     prepare: (p) => giveMemory(p.kernel, p.task.slot, SOME_PAGES, 5),
     call: (p) => {
-      const grown = [14, 13, 12, 4].map(
-        (pages) => `${p.kernel.sizeMemory(0, pages, { shared: 13, all: 13 })} ${rowOf(p, 0)}`,
+      const limits = { ...GROWTH_LIMITS, shared: 13, pages: 13 }
+      const grown = [9, 4, 4, 1].map(
+        (delta) => `${p.kernel.countGrowth(0, delta, limits)} ${rowOf(p, 0)}`,
       )
       return grown.join(", ")
     },
@@ -868,26 +869,23 @@ const MEMORIES: Cases = {
       p.kernel.keepMemory(p.task.slot, needs({ useful: 1, pages: 7, tables: 2 }), ALL_ROOM)
     },
     call: (p) => {
-      const isCounted = p.kernel.sizeMemory(0, 7, { shared: 0, all: 0 })
+      const isCounted = p.kernel.countGrowth(0, 2, { ...GROWTH_LIMITS, shared: 0, pages: 0 })
       const counted = rowOf(p, 0)
-      p.kernel.shrinkMemory(0, 7, 5)
+      p.kernel.undoGrowth(0, 2)
       return `${isCounted} ${counted} ${rowOf(p, 0)}`
     },
   },
   "a memory did not grow": {
-    prepare: (p) => giveMemory(p.kernel, p.task.slot, SOME_PAGES, 9),
+    prepare: (p) => {
+      giveMemory(p.kernel, p.task.slot, SOME_PAGES, 6)
+      p.kernel.countGrowth(0, 3, GROWTH_LIMITS)
+    },
     call: (p) => {
-      const shrinks = [
-        [8, 5],
-        [9, 9],
-        [9, 6],
-      ] as const
-      return shrinks
-        .map(([counted, pages]) => {
-          p.kernel.shrinkMemory(0, counted, pages)
-          return rowOf(p, 0)
-        })
-        .join(", ")
+      // A second thread grows while the first waits for the engine. Only the first growth fails.
+      p.kernel.countGrowth(0, 2, GROWTH_LIMITS)
+      const both = rowOf(p, 0)
+      p.kernel.undoGrowth(0, 3)
+      return `${both} ${rowOf(p, 0)}`
     },
   },
   "learn a memory": {
