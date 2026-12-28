@@ -14,7 +14,7 @@ use crate::reads::read_behind;
 use abi::layout::{Errno, FileKind, FileType, Wants, may, open_flag, store};
 use abi::{Answer, Refusal, Small};
 use ground::edit::{Edit, edit};
-use ground::free::Free;
+use ground::free::{Free, has_free};
 use ground::host;
 use ground::ids::{HandleId, InodeId, Node};
 use ground::lock::{self, Outside, Quiet};
@@ -56,6 +56,10 @@ pub extern "C" fn open_program(caller: u32, bytes: u32, ahead: bool) -> Loaded {
 /// still checks execute permission. Leave files that have yet to arrive to whoever starts them.
 #[inline(always)]
 fn for_worker(quiet: Quiet, me: Caller, bytes: u32) -> Result<InodeId, Refusal> {
+    // Leave the last handle for a real start.
+    if !has_free::<HandleId>(quiet, 2) {
+        return Err(Errno::ENFILE.into());
+    }
     can_be_path(bytes)?;
     let Node::Stored(inode) = find_for_page(quiet, me, bytes, true)? else {
         return Err(Errno::EACCES.into());

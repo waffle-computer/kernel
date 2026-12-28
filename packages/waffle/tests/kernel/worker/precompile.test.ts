@@ -1,10 +1,21 @@
 /** A Worker may compile a file for later without a process. A real start always comes first. */
 import { expect, test } from "bun:test"
+import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { PAGE } from "../../../kernel/worker/program.ts"
 import { whenStepped } from "../../../kernel/worker/stepped.ts"
 import { ownCore, type AnyRustCore, type OwnCore } from "../apps/own-core.ts"
 import { bootWith } from "../check.ts"
-import { Errno, NO_THREAD, type RustCore, Unfinished } from "../core.ts"
+import {
+  COLD_MAP,
+  Errno,
+  Head,
+  InodeField,
+  LoadField,
+  LoadState,
+  NO_THREAD,
+  type RustCore,
+  Unfinished,
+} from "../core.ts"
 import { Core, coreNamed } from "../core/builds.ts"
 import { ALL_STEPS_HANG_MS, openFiles, sceneOf } from "../scene.ts"
 import { build } from "./module.ts"
@@ -70,6 +81,49 @@ inRust("a busy lock makes the Worker drop the hint even if it is free next turn"
   expect(shared).toHaveLength(1)
 })
 
+inRust("a new hint asks again after a previous Worker left a disk error unread", async () => {
+  const { scene } = await ready()
+  const { at, kernel, store } = scene
+  const { core } = kernel
+  if (!core) throw new Error("missing Rust core")
+  const file = core.openProgram(NO_THREAD, PATH, new Unfinished(NO_THREAD))
+  if (typeof file !== "object") throw new Error(`open failed: ${file}`)
+  const page = at.inode + file.row * InodeField.WORDS + InodeField.DIRECT
+  const saved = store[page]!
+  const row = Head.LOADS + kernel.mutex.owner * LoadField.WORDS
+  const state = row + LoadField.STATE
+  const into = new Uint8Array(PROGRAM.length)
+  const read = (by: Unfinished) => core.readProgram(NO_THREAD, file.handle, into, 0, by)
+  try {
+    store[page] = COLD_MAP
+    expect(read(new Unfinished(NO_THREAD))).toBe(BLOCK)
+    expect(store[state]).toBe(LoadState.ASKED)
+    store[row + LoadField.ERRNO] = -Errno.IO
+    store[state] = LoadState.DONE
+
+    expect(read(new Unfinished(NO_THREAD))).toBe(BLOCK)
+    expect(store[state]).toBe(LoadState.ASKED)
+
+    // This time the replacement arrives before the answer. It must wait out the
+    // old request, ignore its error and then ask for the same page itself.
+    const next = new Unfinished(NO_THREAD)
+    expect(read(next)).toBe(BLOCK)
+    store[row + LoadField.ERRNO] = -Errno.IO
+    store[state] = LoadState.DONE
+    expect(read(next)).toBe(BLOCK)
+    expect(store[state]).toBe(LoadState.ASKED)
+    store[page] = saved
+    store[row + LoadField.ERRNO] = 0
+    store[state] = LoadState.DONE
+    expect(read(next)).toBe(PROGRAM.length)
+    expect(into).toEqual(PROGRAM)
+    expect(store[state]).toBe(LoadState.NONE)
+  } finally {
+    store[page] = saved
+    core.forgetProgram(NO_THREAD, file.handle)
+  }
+})
+
 inRust("a full handle table costs no hold and the same file can be compiled later", async () => {
   const { host, scene, shared, before } = await ready()
   const { core } = scene.kernel
@@ -90,6 +144,13 @@ inRust("a full handle table costs no hold and the same file can be compiled late
     await host.compileAhead(PATH)
     expect(shared).toEqual([])
     expect(host.kernel.memoryHeld()).toBe(held)
+    // A real start must still be able to open the file while a hint would be reading it.
+    core.forgetProgram(slot, handles.pop()!)
+    await host.compileAhead(PATH)
+    expect(shared).toEqual([])
+    const last = core.openProgram(slot, PATH, by)
+    if (typeof last !== "object") throw new Error(`last handle unavailable: ${last}`)
+    handles.push(last.handle)
   } finally {
     for (const handle of handles) core.forgetProgram(slot, handle)
   }
