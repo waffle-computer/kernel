@@ -33,8 +33,6 @@ export const LivesMoment = {
   BROKEN_INSIDE: "lives.broken-inside",
   /** So did what tidies up after it, and the next change of the same Worker did that. */
   BROKEN_TWICE: "lives.broken-twice",
-  /** The browser ended a Worker in the middle of a change, and what tidies up there gave the lock back. */
-  ENDED_INSIDE: "lives.ended-inside",
   /** The page threw in the middle of a change. */
   THREW_INSIDE: "lives.threw-inside",
   /** The disk Worker was gone in the middle of a change. */
@@ -46,6 +44,11 @@ export const LivesMoment = {
  * of orders has to.
  */
 export const BROKEN_AFTER_STOP = "lives.broken-after-stop"
+/**
+ * The browser ended a Worker in the middle of a change, and what tidies up there gave the lock back. That is about one seed in 150, so
+ * a list has to come to it too.
+ */
+export const ENDED_INSIDE = "lives.ended-inside"
 /** A Worker said that it was told to stop, and had a lock that it leaves to the page. Hardly any seed comes to that either. */
 export const LEFT_TO_PAGE = "lives.left-to-page"
 
@@ -241,7 +244,7 @@ class Story {
   }
   private whatMended(actor: number): string {
     if (actor === PAGE) return LivesMoment.THREW_INSIDE
-    if (this.tidying.has(actor)) return LivesMoment.ENDED_INSIDE
+    if (this.tidying.has(actor)) return ENDED_INSIDE
     // Before its next change the core in Rust gives this lock back, and takes it anew. The one in TypeScript keeps it.
     return this.brokenAgain.has(actor) ? LivesMoment.BROKEN_TWICE : LivesMoment.BROKEN_INSIDE
   }

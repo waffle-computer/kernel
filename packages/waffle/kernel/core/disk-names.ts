@@ -182,16 +182,21 @@ export class NamesInRust implements Readonly<Helpers["names"]> {
   }
   private readNames(directory: number): Omit<SavedEntry, keyof SavedFile>[] {
     const names: Omit<SavedEntry, keyof SavedFile>[] = []
-    this.given.index.tree.scan(directory, Item.NAME, 0, (file, kind, cookie, words, at, length) => {
-      if (file !== directory || kind !== Item.NAME) return false
-      names.push({
-        file: words[at + SavedName.CHILD]!,
-        cookie,
-        length: words[at + SavedName.LENGTH]! & NAME_BYTES,
-        name: words.slice(at + SavedName.NAME, at + length),
-      })
-      return true
-    })
+    this.given.index.tree.scanFile(
+      directory,
+      Item.NAME,
+      0,
+      (file, kind, cookie, words, at, length) => {
+        if (file !== directory || kind !== Item.NAME) return false
+        names.push({
+          file: words[at + SavedName.CHILD]!,
+          cookie,
+          length: words[at + SavedName.LENGTH]! & NAME_BYTES,
+          name: words.slice(at + SavedName.NAME, at + length),
+        })
+        return true
+      },
+    )
     return names
   }
   private readFile(file: number): SavedFile | undefined {
@@ -202,7 +207,7 @@ export class NamesInRust implements Readonly<Helpers["names"]> {
     const place = (page: number, block: number): void => {
       if (page < DIRECT_PAGES) places[page] = -block
     }
-    this.given.index.tree.scan(file, Item.INODE, 0, (of, kind, arg, words, at, length) => {
+    this.given.index.tree.scanFile(file, Item.INODE, 0, (of, kind, arg, words, at, length) => {
       if (of !== file || kind > Item.BLOCKS) return false
       if (kind === Item.INODE) {
         isFound = true
