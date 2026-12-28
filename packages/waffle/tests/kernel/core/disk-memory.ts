@@ -3,11 +3,18 @@
  * `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/disk-memory.ts [CASE...]`
  */
 import { Making } from "../../../kernel/core/making.ts"
-import type { MemoryInRust } from "../../../kernel/core/disk/memory.ts"
+import { MemoryInRust } from "../../../kernel/core/disk/memory.ts"
 import type { PagesInRust } from "../../../kernel/core/disk/pages.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { endDisk } from "../../../../../lab/combined/core/stops.ts"
-import { checkDisk, StoreErrno as Errno, Head, InodeField, type MemoryPlaces } from "../core.ts"
+import {
+  checkDisk,
+  DISK_OWNER,
+  StoreErrno as Errno,
+  Head,
+  InodeField,
+  type MemoryPlaces,
+} from "../core.ts"
 import { cacheOf, OTHER, stopClock, takesPages } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { atOnce, CREATE, isLeftOutIn, PAGE, pagesOf, Volume } from "./disk-volume.ts"
@@ -185,6 +192,24 @@ const cases: Cases = {
     f.equal("free pages", file.volume.h.head(Head.PAGES_LEFT), free + PAGES)
     file.isRight("afterwards")
     f.equal("places in use afterwards", file.places.used, 0)
+  },
+  "pages set aside stay accounted for when their file is removed before the disk answers"(f) {
+    const file = new InMemory(f, FEW)
+    const { h, core, at, disk } = file.volume
+    const free = h.head(Head.PAGES_LEFT)
+    const { aside } = core.letPagesGo(0, h.head(Head.PAGE_HIGH) - 1, at.pages)
+    f.equal("pages set aside", aside.length, FEW)
+    f.isWhole(h)
+    h.world.five.close(file.fd)
+    f.equal("removing the file", unlink(h, PATH), 0)
+    f.equal("pages free before the answer", h.head(Head.PAGES_LEFT), free)
+    f.isWhole(h)
+    if (!(disk.memory instanceof MemoryInRust)) throw new Error("expected the Rust disk helpers")
+    f.equal("copies still needed", disk.memory.putAside(aside), 0)
+    f.equal("pages still set aside", h.head(Head.HELD + DISK_OWNER), 0)
+    f.equal("pages free after the answer", h.head(Head.PAGES_LEFT), free + FEW)
+    f.equal("places still used", file.places.used, 0)
+    file.isWhole("after the answer")
   },
   "a file that changes while its pages leave says what was written"(f) {
     for (const [what, change] of Object.entries(changes)) {
