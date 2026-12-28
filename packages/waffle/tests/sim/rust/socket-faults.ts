@@ -192,6 +192,52 @@ export const socketFaults: readonly SuiteMutant[] = [
     "            dropped.go(change.notes()).put(place, None);\n",
     "            dropped.go(change.notes());\n",
   ),
+  // It is the listener, or nobody else would have it.
+  fault(
+    "close-refused-while-somebody-else-has-it",
+    OPEN,
+    FILES,
+    "place.get().ok_or(Errno::EBADF)?.file()",
+    "place.get().filter(|it| it.file().row().refs().get() <= 1).ok_or(Errno::EBADF)?.file()",
+  ),
+  fault(
+    "last-close-of-a-listener-does-nothing",
+    OPEN,
+    FILES,
+    "        put_descriptor(locked, process, descriptor(place), next);\n",
+    "        let is_listener = descriptor(place).get().is_some_and(|it| {\n            let row = it.file().row();\n            row.kind().is(abi::layout::FileKind::Socket) && row.socket().get().row().state().is(abi::layout::SocketState::Listening)\n        });\n        if !is_listener {\n            put_descriptor(locked, process, descriptor(place), next);\n        }\n",
+  ),
+  // Nothing is lost here, but whoever reads or writes hears a smaller number than on Linux.
+  fault(
+    "leaves-the-last-byte-behind",
+    BYTES,
+    STREAMS,
+    "take_out(locked, pipe, there, bytes, step)",
+    "take_out(locked, pipe, there, bytes.min(there.max(2) - 1), step)",
+  ),
+  fault(
+    "reads-half-of-a-step-at-most",
+    BYTES,
+    STREAMS,
+    "read_within(locked, me, fd, bytes, step, from)",
+    "read_within(locked, me, fd, bytes.min(PIPE_BUF), step, from)",
+  ),
+  fault(
+    "writes-half-of-a-step-at-most",
+    BYTES,
+    STREAMS,
+    "bytes.min(STAGE_BYTES)",
+    "bytes.min(PIPE_BUF)",
+  ),
+  fault("used-pipe-with-the-bytes-of-others", BYTES, PIPES, "    new.clear(notes.quiet());\n", ""),
+  // What is written down for the undo is then that somebody had it already.
+  fault(
+    "pipe-taken-before-that-is-noted",
+    LEFT,
+    PIPES,
+    "    new.clear(notes.quiet());\n",
+    "    new.clear(notes.quiet());\n    pipe.row().is_used().without_lock().put(true);\n",
+  ),
   fault(
     "both-ways-through-one-pipe",
     BYTES,

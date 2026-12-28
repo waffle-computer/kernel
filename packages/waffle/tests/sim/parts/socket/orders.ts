@@ -5,7 +5,7 @@ import { everyEndOf } from "../every-end.ts"
 import { everyTurnOf } from "../every-turn.ts"
 import { Shut } from "./model.ts"
 import { Do, MOST_CONNECTIONS, type Side, type SocketPlan, type Step } from "./plan.ts"
-import { SocketMoment as Moment } from "./properties.ts"
+import { CLEARED, SocketMoment as Moment } from "./properties.ts"
 
 const sideWith = (...steps: Step[]): Side => ({ tries: false, steps })
 const quiet = sideWith()
@@ -58,6 +58,13 @@ const [accepting, acceptingPort] = both({
   servers: [{ sides: [reader] }, { sides: [reader] }],
   clients: [[quiet]],
   ends: SERVER,
+})
+/** One client comes when the other one has closed, and finds only pipes that this one had, with a byte that nobody has read. */
+const [reusing, reusingPort] = both({
+  servers: [{ sides: [quiet, reader] }],
+  clients: [[quiet], [sideWith([Do.WRITE, 1])]],
+  connections: 1,
+  ends: CLIENT,
 })
 /** One connection waits for the listener and its client for bytes, and another client waits for room. */
 const [leaving, leavingPort] = both({
@@ -116,6 +123,13 @@ export const socketSearchesOf = (suite: ThreadSuite<SocketPlan>) => ({
     mortal: CLIENT,
     first: CLIENT,
     reaches: [Moment.UNDONE],
+  }),
+  "every-end-of-a-connect-with-used-pipes": everyEndOf(suite, {
+    plans: [reusing, reusingPort],
+    mortal: CLIENT,
+    first: 2,
+    lateMs: LATE_MS,
+    reaches: [Moment.UNDONE, CLEARED],
   }),
   "every-end-of-an-accept": everyEndOf(suite, {
     plans: [accepting, acceptingPort],

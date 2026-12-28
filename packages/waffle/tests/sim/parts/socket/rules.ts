@@ -1,7 +1,8 @@
 /**
  * What the sockets of one computer do, compared with a model of Linux, see `model.ts`. The simulator sees each change of the tables
  * at the moment at which it is made, and the rules make the same call then. So they know what the call has to say, which bytes go
- * where, and who has nothing to wait for any more. They never look at what the kernel notes about a connection or about who waits.
+ * where, and who has nothing to wait for any more. Of what the kernel notes they take which sockets are connected, which pipe brings
+ * the bytes of each, and how many find room there. They never look at its errors, at the queue of the listener or at who waits.
  */
 import { Errno, NetErrno } from "../../../kernel/core.ts"
 import { Seen } from "../../lock/watch.ts"
@@ -14,7 +15,7 @@ import { SocketKnown } from "./known.ts"
 import { Comes, type End, Listener, type Result } from "./model.ts"
 import { Call, GIVES_FILE, Party } from "./party.ts"
 import { actorsOf, N, pageOf, Saw, type SocketPlan } from "./plan.ts"
-import { SocketMoment as Moment, SocketProperty as Property } from "./properties.ts"
+import { CLEARED, SocketMoment as Moment, SocketProperty as Property } from "./properties.ts"
 import { Sleepers } from "./sleepers.ts"
 import { Sockets } from "./sockets.ts"
 
@@ -50,6 +51,8 @@ class Story {
   /** What a reader should have got with its last call, and what it says of it. */
   private readonly due = new Map<number, readonly Run[]>()
   private readonly got = new Map<number, Run[]>()
+  /** Servers that have not closed the listener yet. */
+  private readonly holders: Set<number>
   /** The page ends whoever is left, and nobody has to go on any more. */
   private isFinished = false
 
@@ -60,6 +63,7 @@ class Story {
     this.parts = new PartRules(rules, pageOf(plan))
     this.parties = Array.from({ length: actorsOf(plan) }, () => new Party())
     this.listener = new Listener(plan.isLocal, plan.backlog)
+    this.holders = new Set(plan.servers.keys())
     const { parties, listener, changes } = this
     this.sockets = new Sockets(rules, plan, parties, listener, changes)
     this.sleepers = new Sleepers(rules, parties)
@@ -91,6 +95,7 @@ class Story {
   private commits(note: Note, party: Party): void {
     const made = this.changes.commit()
     if (made.isTakenBack && note.actor === pageOf(this.plan)) this.rules.sometimes(Moment.UNDONE)
+    if (made.hasClearedFree) this.rules.sometimes(CLEARED)
     this.reaches(party.call?.does)
     this.sleepers.changes(party)
     this.sockets.made(made, note, party)
@@ -124,6 +129,8 @@ class Story {
         )
       case N.LEAVES:
         return void (party.hasLeft = true)
+      case N.LEFT:
+        return this.leaves(actor, a, step)
       case N.ENDS:
         return void (party.hasLeft = party.hasClosed = true)
       case N.GONE:
@@ -133,6 +140,7 @@ class Story {
         return this.sleepers.finish(note)
       case N.BURIED:
         this.parties[a]!.isBusy = false
+        if (this.holders.has(a)) this.leaves(a, 0, step)
         return this.parts.buried(a)
       case N.MAKES:
       case N.ACCEPTS:
@@ -140,6 +148,17 @@ class Story {
         party.tries = a !== 0
     }
     party.call = this.callOf(note, party)
+  }
+  /** This server has closed the listener, or the page has closed it for one that ended. */
+  private leaves(actor: number, answer: number, step: number): void {
+    const { holders, rules, sockets } = this
+    holders.delete(actor)
+    rules.always(
+      Property.OPEN,
+      answer === 0 && (holders.size > 0 || !sockets.isListenerOpen),
+      "the listener is still open after its close",
+      `actor ${actor} heard ${answer} at step ${step}, and ${holders.size} others have it`,
+    )
   }
   private callOf({ actor, kind, a, b, d }: Note, party: Party): Call | undefined {
     const { listener, plan, rules } = this

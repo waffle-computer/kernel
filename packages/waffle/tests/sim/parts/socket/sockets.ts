@@ -25,7 +25,8 @@ export class Sockets {
   private readonly pipes = new Map<number, End>()
   /** Connections have so many of them. */
   private pipesTaken = 0
-  private isListenerOpen = true
+  /** Somebody still has the listener. */
+  isListenerOpen = true
   constructor(
     private readonly rules: Rules,
     private readonly plan: SocketPlan,
@@ -60,20 +61,19 @@ export class Sockets {
       call.answer = result.answer
       return result.answer === 0 ? this.follows(made, note, party, call.does) : undefined
     }
-    const { least, most } = result
+    const { bytes } = result
     const isWrite = call.does === N.WRITES
     const pipe = this.places.get(isWrite ? party.end!.peer! : party.end!)!.pipe!
-    const bytes = (made.moved.get(pipe) ?? 0) * (isWrite ? 1 : -1)
+    const moved = (made.moved.get(pipe) ?? 0) * (isWrite ? 1 : -1)
     made.moved.delete(pipe)
-    const isRight = bytes >= least && bytes <= most
     this.rules.always(
       Property.BYTES,
-      isRight,
-      "a call moved more bytes than it may, or fewer",
-      `${bytes} bytes and not ${least} to ${most}, by actor ${note.actor} at step ${note.step}`,
+      moved === bytes,
+      "a call moved more bytes than it should, or fewer",
+      `${moved} bytes and not ${bytes}, by actor ${note.actor} at step ${note.step}`,
     )
-    if (!isRight) return
-    result.change(bytes)
+    if (moved !== bytes) return
+    result.change()
     call.answer = bytes
   }
   /** Whether nothing of what a call comes to is in its change. It has only noted that it waits then. */

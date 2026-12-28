@@ -22,6 +22,8 @@ export class Committed {
   readonly rooms = new Map<number, number>()
   /** So many more pipes have somebody, or fewer. */
   pipes = 0
+  /** A pipe that nobody has says no more what it said when somebody had it. */
+  hasClearedFree = false
   /** Words were changed, and each of them says again what it said before. */
   isTakenBack = false
 }
@@ -68,11 +70,16 @@ export class Changes {
     if (what === Saw.PIPE_STATE) made.pipes += now === 0 ? -1 : 1
     if (what === Saw.HEAD || what === Saw.TAIL) pipes.add(row)
   }
-  /** The numbers of a pipe that is new, or that nobody has any more, say nothing about bytes. */
+  /**
+   * The numbers of a pipe that is new, or that nobody has any more, say nothing about bytes. Whoever takes a row that was used before
+   * clears them first and only then says that it has the row. If its Worker ends in between, they stay so.
+   */
   private count(made: Committed, pipe: number): void {
-    if (this.before.has(keyOf(Saw.PIPE_STATE, pipe))) return
     const bytes = this.grown(Saw.HEAD, pipe) - this.grown(Saw.TAIL, pipe)
-    if (bytes !== 0) made.moved.set(pipe, bytes)
+    const state = keyOf(Saw.PIPE_STATE, pipe)
+    if (bytes === 0 || this.before.has(state)) return
+    if (this.words.get(state) === 0) made.hasClearedFree = true
+    else made.moved.set(pipe, bytes)
   }
   /** By how much it is more than before. Both count on around the end of a word. */
   private grown(what: Saw, row: number): number {

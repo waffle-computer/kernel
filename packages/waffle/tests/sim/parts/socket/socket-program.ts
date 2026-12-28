@@ -83,8 +83,7 @@ class Program {
       note(N.STOPPED, calls.shutdown(listener, shuts))
     }
     note(N.LEAVES)
-    this.host.close(slotOf(this.run.me), listener)
-    note(N.LEFT)
+    note(N.LEFT, this.host.close(slotOf(this.run.me), listener))
   }
   private accept(side: Side): void {
     const { note } = this.run
@@ -219,7 +218,7 @@ function act(run: Run): void {
 
 /** It doesn't wait for one burial before it begins another, because each of the lost ones may have the lock. */
 async function watchOver(run: Run): Promise<void> {
-  const { plan, note, terminate, gone, beMainThread } = run
+  const { plan, note, terminate, gone, isGone, beMainThread } = run
   beMainThread()
   const { kernel, files } = tablesForPage(run)
   const undertaker = new Undertaker(kernel, files)
@@ -241,6 +240,8 @@ async function watchOver(run: Run): Promise<void> {
       return burial
     }),
   )
+  // Its process may be over while the page still has something to do for it. It may also have come to its end alive.
+  if (ends !== undefined && isGone(ends)) await lost
 }
 
 /** The shell keeps both ends of each. */

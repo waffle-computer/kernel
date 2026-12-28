@@ -1,7 +1,7 @@
 /**
  * Where the kernel does something else than Linux at a port of the internet, and nobody has repaired that yet. Both cores do this, and
  * the suite plays the one in Rust. The model does here what that core does. So a run fails once one of these is repaired there, and
- * whoever does that takes it out.
+ * whoever does that takes it out. What the kernel does otherwise on purpose stands at `connect` in `model.ts`.
  */
 export const SocketKnown = {
   /** `shutdown` works after a reset. On Linux the connection is gone then, and it fails with `ENOTCONN`. */

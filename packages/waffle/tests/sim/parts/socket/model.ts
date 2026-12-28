@@ -3,6 +3,7 @@
  * is one function here. It says what the call comes to at this moment, and changes nothing until somebody asks for that. So the
  * rules can also ask what a call that sleeps would come to now.
  */
+import { AREA } from "../../../../kernel/core/area.ts"
 import { Errno, NetErrno, PIPE_BUF, SMALL_PIPE_BYTES } from "../../../kernel/core.ts"
 import { Queue, type Run } from "../runs.ts"
 
@@ -11,19 +12,14 @@ export enum Comes {
   WAITS = 0,
   /** It says this. */
   ANSWERS = 1,
-  /** It moves some bytes, and says how many. */
+  /** It moves so many bytes, and says that number. */
   MOVES = 2,
 }
 /** What a call comes to. */
 export type Result =
   | { readonly comes: Comes.WAITS }
   | { readonly comes: Comes.ANSWERS; readonly answer: number; readonly change: () => void }
-  | {
-      readonly comes: Comes.MOVES
-      readonly least: number
-      readonly most: number
-      readonly change: (bytes: number) => void
-    }
+  | { readonly comes: Comes.MOVES; readonly bytes: number; readonly change: () => void }
 const WAIT: Result = { comes: Comes.WAITS }
 const nothing = (): void => {}
 const says = (answer: number, change = nothing): Result => ({
@@ -77,7 +73,13 @@ export class End {
 
   // Connecting
 
-  /** `isPatient` when the call may wait, and `hasPipes` when there are some for one more connection. */
+  /**
+   * `isPatient` when the call may wait, and `hasPipes` when there are some for one more connection.
+   *
+   * At a port this follows the kernel, and not Linux. Without waiting Linux says `EINPROGRESS` there whenever somebody listens, and
+   * `EALREADY` the next time while the queue is full. The kernel connects at once, or refuses with `EAGAIN` when the queue is full, as
+   * Linux does at a name. That is on purpose, see "A full loopback backlog" in `docs/host-abi.md`.
+   */
   connect(listener: Listener, isPatient: boolean, hasPipes: boolean): Result {
     if (this.stage === Stage.CONNECTED || this.stage === Stage.RESET) return says(-NetErrno.ISCONN)
     if (this.stage === Stage.REFUSED) return this.hearsOfRefusal()
@@ -109,20 +111,20 @@ export class End {
 
   // Bytes
 
-  /** What has come can be read, whatever has happened since. */
-  read(bytes: number, got: (runs: readonly Run[]) => void): Result {
+  /** What has come can be read, whatever has happened since. No read here is for more than one step of the kernel brings. */
+  read(most: number, got: (runs: readonly Run[]) => void): Result {
     const { inbox } = this
     if (inbox.held > 0) {
-      const change = (count: number): void => got(inbox.take(count))
-      return { comes: Comes.MOVES, least: 1, most: Math.min(bytes, inbox.held), change }
+      const bytes = Math.min(most, inbox.held)
+      return { comes: Comes.MOVES, bytes, change: () => got(inbox.take(bytes)) }
     }
     // Whoever has seen the end doesn't hear that a write drew a reset later.
     if (this.error !== 0 && this.error !== Errno.PIPE) return this.tells()
     return this.isDeaf || this.isOver ? says(0) : WAIT
   }
   /**
-   * The last `bytes` of a write. `isLater` when some of it is on its way already, and `hasWaited` when it has slept. What it needs
-   * for less than `PIPE_BUF` bytes is room for all of them.
+   * The last `bytes` of a write, as far as one step takes them. `isLater` when some of it is on its way already, and `hasWaited` when
+   * it has slept. What it needs for up to `PIPE_BUF` bytes is room for all of them.
    */
   write(
     bytes: number,
@@ -141,7 +143,8 @@ export class End {
     const room = peer.room - peer.inbox.held
     const least = bytes > PIPE_BUF || isLater ? 1 : bytes
     if (room < least) return WAIT
-    return { comes: Comes.MOVES, least, most: Math.min(bytes, room), change: sent }
+    const count = Math.min(bytes, room, AREA.STAGE_BYTES)
+    return { comes: Comes.MOVES, bytes: count, change: () => sent(count) }
   }
   /** The other side is one of the internet and has shut down both ways itself, see `SocketKnown.LATE_BYTES`. */
   get isTooLate(): boolean {

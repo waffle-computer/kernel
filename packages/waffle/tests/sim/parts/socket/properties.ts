@@ -39,3 +39,5 @@ export const SocketMoment = {
   /** The page took back what a process had begun. */
   UNDONE: "socket.undone",
 } as const
+/** Somebody ended while it took a pipe that others had before. Seeds hardly ever come to that, so only a list has to. */
+export const CLEARED = "socket.ended-with-a-used-pipe-half-taken"
