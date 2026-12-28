@@ -1,0 +1,84 @@
+# Written by `bun tests/kernel/compare/write-answers.ts`. Read each line that it has changed: is it what the case should show?
+
+open a file by its second name
+  path_open_mode → 0, 0
+  root fd 0 is new: file /open/a, opened as /open/d/two, for reading
+
+open a file by its second name after a look at it
+  path_open_mode → 0, 0
+  root fd 0 is new: file /open/a, opened as /open/d/two, for reading
+
+open a file by its second name with O_CREAT
+  path_open_mode → 0, 0
+  root fd 0 is new: file /open/a, opened as /open/d/two, for reading and writing
+
+open the second name of a file from its directory
+  path_open_mode → 0, 1
+  root fd 1 is new: file /open/a, opened as /open/d/two, for reading
+
+rename a file that is open by two names
+  path_rename → 0
+  /open/d: entries 1 → 0, written then → now, changed then → now
+  /open/d/two is gone
+  /open/e: entries 0 → 1, next place 3 → 4, written then → now, changed then → now
+  /open/a: changed then → now
+  root fd 1: opened as /open/d/two → /open/e/three
+  root fd 2: opened as /open/d/two → /open/e/three
+  /open/e/three is new: file, mode 0666, owner 0:0, names 2, size 4096, holds 4096 × 0, contents changed then, read then, written then, changed now, place 3
+  with a disk:
+    + to save: /open/d/two its name → none, /open/e/three none → its name, names that are gone none → one
+
+rename a file that is open by two names where a listing stands
+  path_rename → 0
+  /open/d: entries 1 → 0, written then → now, changed then → now
+  /open/d/two is gone
+  /open/e: entries 0 → 1, next place 3 → 4, written then → now, changed then → now
+  /open/a: changed then → now
+  root fd 1: opened as /open/d/two → /open/e/three
+  root fd 2: opened as /open/d/two → /open/e/three
+  /open/e/three is new: file, mode 0666, owner 0:0, names 2, size 4096, holds 4096 × 0, contents changed then, read then, written then, changed now, place 3
+  with a disk:
+    + to save: /open/d/two its name → none, /open/e/three none → its name, names that are gone none → one
+
+rename a file that is open by two names onto another
+  path_rename → 0
+  /open: next place 11 → 12, written then → now, changed then → now
+  /open/d: entries 1 → 0, written then → now, changed then → now
+  /open/d/two is gone
+  /open/a: changed then → now
+  /open/b: names 1 → 2, size 1 → 4096, holds 1 × 1 → 4096 × 0, changed then → now, place 6 → 11
+  root fd 1: opened as /open/d/two → /open/b
+  root fd 2: opened as /open/d/two → /open/b
+  the system: last change none → now + 1 ns
+  with a disk:
+    + to save: /open/b itself, cut at page 0, and its name and pages 0 → its name, /open/d/two its name → none, what has no name none → itself, names that are gone none → one and one, pages that no file has any more none → 1
+
+rename onto a name by which a file is open
+  path_rename → 0
+  /open: entries 8 → 7, written then → now, changed then → now
+  /open/d: next place 4 → 5, written then → now, changed then → now
+  /open/d/two: names 2 → 1, size 4096 → 1, holds 4096 × 0 → 1 × 1, changed then → now, place 3 → 4
+  /open/a: names 2 → 1, changed then → now
+  /open/b is gone
+  root fd 1: opened as /open/d/two → a name that is gone
+  root fd 2: opened as /open/d/two → a name that is gone
+  with a disk:
+    + to save: /open/b itself, cut at page 0, and its name and pages 0 → none, /open/d/two its name → itself, cut at page 0, and its name and pages 0, names that are gone none → one and one
+
+remove a name by which a file is open
+  path_unlink_file → 0
+  /open/d: entries 1 → 0, written then → now, changed then → now
+  /open/d/two is gone
+  /open/a: names 2 → 1, changed then → now
+  root fd 1: opened as /open/d/two → a name that is gone
+  root fd 2: opened as /open/d/two → a name that is gone
+  with a disk:
+    + to save: /open/d/two its name → none, names that are gone none → one
+
+give a file another name after the one it was opened by is gone
+  path_link → 0
+  /open/d: entries 0 → 1, next place 4 → 5, written then → now, changed then → now
+  /open/a: names 1 → 2, changed then → now
+  /open/d/two is new: file, mode 0666, owner 0:0, names 2, size 4096, holds 4096 × 0, contents changed then, read then, written then, changed now, place 4
+  with a disk:
+    + to save: /open/d/two none → its name
