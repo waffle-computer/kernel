@@ -191,7 +191,10 @@ export class CombinedCalls implements Calls<Task>, Beside {
     this.proc = new Proc(kernel, files)
     this.proc.nameOfOpen = (file) => this.added[kernel.fileWord(file, F.Kind)]?.name?.(file)
     files.computed = this.proc
-    files.onWait = (slot) => void kernel.waitForDisk(slot)
+    files.onWait = (slot) => {
+      kernel.waitForDisk(slot)
+      return kernel.parkedAt
+    }
     files.questions.note = (slot) => void kernel.blockUntil(slot)
     for (const add of modules.calls) add(this)
   }

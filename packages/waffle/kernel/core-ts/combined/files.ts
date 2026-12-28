@@ -60,8 +60,10 @@ export class Files extends SharedStore implements Handles {
   /** The process whose call may wait for the disk, or a `Waiter`. */
   waiter: number = Waiter.NOBODY
   private readonly askings: Askings
-  /** Notes that this process waits for the disk Worker. */
-  onWait: (slot: number) => void = () => {}
+  /** Notes that this process waits for the disk Worker and returns its wake word. */
+  onWait: (slot: number) => number = () => 0
+  private notified: number = Waiter.NOBODY
+  private wakeAt = 0
   /** What processes want from the page. */
   readonly questions: Questions
 
@@ -117,7 +119,7 @@ export class Files extends SharedStore implements Handles {
     this.asked++
     // Either `loseDisk` sees the question, or this sees that nobody will answer it.
     if (this.isLost) return -Errno.IO
-    if (this.isAsked(state) || this.waiter === Waiter.OWN) return BLOCK
+    if (this.isAsked(state, true) || this.waiter === Waiter.OWN) return BLOCK
     Atomics.store(w, state, LoadState.NONE)
     return w[at + LoadField.ERRNO]!
   }
@@ -139,19 +141,24 @@ export class Files extends SharedStore implements Handles {
     return this.askings
   }
   /** Notes who waits, and says whether the disk Worker has not answered yet. It may have before it could see who waits, and then it wakes nobody. */
-  private isAsked(state: number): boolean {
-    // A previous Worker could have stopped between publishing its question and waking the disk.
-    this.wakeDisk()
+  private isAsked(state: number, posted = false): boolean {
     this.askings.any[this.who] = 1
-    this.noteWait()
+    const wake = this.noteWait()
+    // A previous Worker may have stopped before the wake. Only a retry in the same wait can count on ours.
+    if (posted || wake === undefined || this.notified !== this.waiter || this.wakeAt !== wake) {
+      this.wakeDisk()
+      this.notified = this.waiter
+      this.wakeAt = wake ?? 0
+    }
     return Atomics.load(this.w, state) === LoadState.ASKED
   }
   private wakeDisk(): void {
     Atomics.add(this.w, Head.DISK_WAKE, 1)
     Atomics.notify(this.w, Head.DISK_WAKE)
   }
-  private noteWait(): void {
-    if (this.waiter >= 0) this.onWait(this.waiter)
+  private noteWait(): number | undefined {
+    if (this.waiter >= 0) return this.onWait(this.waiter)
+    return undefined
   }
   /** Changes that wait for the disk hold all pages. After a commit there is room again, or a reason why not. */
   private askRoom(): number {
@@ -171,6 +178,7 @@ export class Files extends SharedStore implements Handles {
   }
   /** Another process has this slot now. */
   greet(slot: number): void {
+    if (this.notified === slot) this.notified = Waiter.NOBODY
     this.askings.forget(slot)
     this.dropAnswer(slot)
     this.questions.forget(slot)
