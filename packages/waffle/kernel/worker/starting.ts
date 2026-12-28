@@ -211,7 +211,7 @@ export class ProgramFinder {
     return start.opens(this.stored(p, now, start.by))
   }
   private stored({ slot }: Task, facts: ProgramFacts, by: Unfinished): ProgramFile {
-    const contents = new StoredContents(this.files, slot, facts, by)
+    const contents = new StoredContents(this.files, slot, facts, by, this.calls.kernel.core)
     return new ProgramFile(contents, this.adapterOf(facts), this.budget)
   }
   /** The page gives adapters only to files of the store. */

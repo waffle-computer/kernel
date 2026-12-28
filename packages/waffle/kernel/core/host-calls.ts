@@ -754,6 +754,11 @@ export abstract class HostCalls {
     this.abandon()
     return -Errno.AGAIN
   }
+  /** Rust checks the Worker under the lock. Within this Worker a later start or hint can reuse the same handle. */
+  private readonly starts = new Map<number, Unfinished>()
+  stillOpenBy(handle: number, by: Unfinished): boolean {
+    return this.starts.get(handle) === by
+  }
   openProgram(slot: number, path: string, by: Unfinished): ProgramFacts | number | undefined {
     const ahead = slot === NO_THREAD
     const caller = this.caller(ahead ? HOME : slot)
@@ -762,7 +767,11 @@ export abstract class HostCalls {
       if (ahead) return this.ahead(() => this.calls.open_program(caller, bytes, Number(true)))
       return this.locked("open_program", caller, bytes, Number(false))
     })
-    return this.factsAt(address)
+    const file = this.factsAt(address)
+    if (typeof file !== "object") return file
+    if (ahead) this.starts.delete(file.handle)
+    else this.starts.set(file.handle, by)
+    return file
   }
   openedProgram(slot: number, handle: number): ProgramFacts | number | undefined {
     if (slot === NO_THREAD)
@@ -813,7 +822,9 @@ export abstract class HostCalls {
     return this.call("keep_program", this.caller(slot), handle)
   }
   forgetProgram(slot: number, handle: number): number | undefined {
-    return this.freeing("forget_program", this.caller(slot), handle)
+    const answer = this.freeing("forget_program", this.caller(slot), handle)
+    this.starts.delete(handle)
+    return answer
   }
   /** A hint can give up on a read, but its handle must go back. Burial takes over if the Worker stops. */
   async forgetAhead(handle: number, lock: Kernel["mutex"]): Promise<void> {

@@ -151,28 +151,31 @@ inRust("a hint gives the Worker another turn to close its file after a busy chec
   expect(host.kernel.audit()).toEqual([])
 })
 
-inRust("a hint yields when the lock is taken between closing and freeing an unlinked file", async () => {
-  const rival = afterRead(() => scene.root.unlink(PATH))
-  const { host, scene, before } = await ready(PROGRAM, rival)
-  const { mutex } = scene.kernel
-  const core = host.core!
-  const whole = core.whole.bind(core)
-  let taken = false
-  core.whole = <T>(work: () => T): T => {
-    const result = whole(work)
-    if (!taken && scene.store[Head.DYING] !== 0) {
-      taken = mutex.tryTake()
-      queueMicrotask(() => mutex.drop())
+inRust(
+  "a hint yields when the lock is taken between closing and freeing an unlinked file",
+  async () => {
+    const rival = afterRead(() => scene.root.unlink(PATH))
+    const { host, scene, before } = await ready(PROGRAM, rival)
+    const { mutex } = scene.kernel
+    const core = host.core!
+    const whole = core.whole.bind(core)
+    let taken = false
+    core.whole = <T>(work: () => T): T => {
+      const result = whole(work)
+      if (!taken && scene.store[Head.DYING] !== 0) {
+        taken = mutex.tryTake()
+        queueMicrotask(() => mutex.drop())
+      }
+      return result
     }
-    return result
-  }
-  host.kernel.awaitLock = refuseParking
-  await host.compileAhead(PATH)
-  expect(taken).toBe(true)
-  expect(scene.store[Head.DYING]).toBe(0)
-  expect(openFiles(scene)).toBe(before)
-  expect(host.kernel.audit()).toEqual([])
-})
+    host.kernel.awaitLock = refuseParking
+    await host.compileAhead(PATH)
+    expect(taken).toBe(true)
+    expect(scene.store[Head.DYING]).toBe(0)
+    expect(openFiles(scene)).toBe(before)
+    expect(host.kernel.audit()).toEqual([])
+  },
+)
 
 inRust("a new hint asks again after a previous Worker left a disk error unread", async () => {
   const { host, scene } = await ready()
