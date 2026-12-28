@@ -34,14 +34,14 @@ export class ChangesLost extends Error implements ChangesLostError {
 }
 /** Changes that had been saved are not there any more, or that is in doubt. The volume goes on without them. */
 export class SavesLost extends Error {
-  /** `since`: in ms since 1970, or 0 when nothing at all is left. */
+  /** `since`: in ms since 1970, or 0 when there is no known earlier save. */
   constructor(
     readonly since: number,
     readonly isInDoubt = false,
   ) {
     const what =
       since === 0
-        ? "everything that was saved"
+        ? "saved changes"
         : `changes that were saved after ${new Date(since).toISOString()}`
     super(
       isInDoubt

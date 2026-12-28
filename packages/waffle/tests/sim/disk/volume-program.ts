@@ -508,18 +508,20 @@ function joined(parts: readonly Int32Array[]): Int32Array {
   return all
 }
 
-/** A page that the disk does not have as a commit has written it. */
-interface HurtPage {
+/** A page that a commit has written. */
+interface WrittenPage {
   /** The number of its file. */
   readonly file: number
   readonly block: number
+  /** The disk has it as the commit has written it. */
+  readonly isThere: boolean
 }
 /**
- * The pages of this commit that are like that. Undefined when nobody can say: a root record leads to a tree with the commit in it, so
- * not every mount looks at its pages, or a piece of its log is missing.
+ * The pages of this commit. Undefined when nobody can say what a mount knows of them: a root record leads to a tree with the commit in
+ * it, so not every mount looks at its pages, or a piece of its log is missing.
  */
-export function hurtIn(file: OpenFile, group: number): readonly HurtPage[] | undefined {
-  const hurt: HurtPage[] = []
+export function pagesIn(file: OpenFile, group: number): readonly WrittenPage[] | undefined {
+  const written: WrittenPage[] = []
   const roots = readRoots(file)
   if (roots.length === 0 || roots.some((root) => root[R.LOG_GROUP]! >= group)) return undefined
   const records = recordsOf(file, roots[0]!, group)
@@ -529,11 +531,14 @@ export function hurtIn(file: OpenFile, group: number): readonly HurtPage[] | und
   const words = wordsOf(file)
   index.eachBlock((number, _page, block, sum) => {
     const [from, to] = [(block * PAGE) / 4, ((block + 1) * PAGE) / 4]
-    if (to > words.length || checksum(words, from, to, block) !== sum)
-      hurt.push({ file: number, block })
+    const isThere = to <= words.length && checksum(words, from, to, block) === sum
+    written.push({ file: number, block, isThere })
   })
-  return hurt
+  return written
 }
+/** Those of them that are not there. */
+export const hurtIn = (file: OpenFile, group: number): readonly WrittenPage[] | undefined =>
+  pagesIn(file, group)?.filter(({ isThere }) => !isThere)
 const isHurtIn = (file: OpenFile, group: number): boolean => {
   const hurt = hurtIn(file, group)
   return hurt !== undefined && hurt.length > 0

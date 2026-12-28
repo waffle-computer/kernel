@@ -88,7 +88,12 @@ fn ask_disk(outside: &mut Outside, me: Caller) -> Result<u64, Refusal> {
 #[inline(always)]
 pub fn ask_for_save() -> i32 {
     let head = head();
-    let ticket = head.sync_want().without_lock().add_one();
+    let want = head.sync_want().without_lock();
+    let mut ticket = want.add_one();
+    // That says that there is nothing to wait for.
+    if ticket == 0 {
+        ticket = want.add_one();
+    }
     head.disk_state().without_lock().store(DiskState::Awake);
     head.disk_wake().without_lock().wake();
     ticket

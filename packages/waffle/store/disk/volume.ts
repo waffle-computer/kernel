@@ -264,6 +264,7 @@ function create(file: DiskFile, space = new Space(file)): Found {
     beforeLast: new Int32Array(TIME_WORDS),
     highest: 0,
     hasGap: false,
+    clearAfterClaim: false,
     kept,
     held: new Held(space),
     repeat: (...how) => repeat(file, root, log, ...how),
@@ -318,16 +319,17 @@ function create(file: DiskFile, space = new Space(file)): Found {
  */
 export function open(
   file: DiskFile,
-  { whole: [newest, older], unread, saved }: Roots,
+  roots: Roots,
   begin: (index: Index) => Begun = () => NOT_BEGUN,
 ): Found {
+  const [newest, older] = roots.whole
   const go = (words: Int32Array, last?: Int32Array): Found => {
-    const found = mount(file, words, newest!, last, saved)
+    const found = mount(file, words, newest!, last, roots)
     return { ...found, ...begin(found.index) }
   }
   if (!older || leadsToSame(newest!, older)) {
     const only = attempt(() => go(newest!, older))
-    return unread ? inDoubt(file, only, unread) : orThrow(only)
+    return roots.unread ? inDoubt(file, only, roots.unread) : orThrow(only)
   }
   const before = attempt(() => go(older, older))
   const hasFree = isFound(before) && hasWhatIsFree(file, before, newest!)
@@ -430,7 +432,7 @@ const hasEveryCommit = (file: DiskFile, one: Try): one is Found =>
 function inDoubt(file: DiskFile, only: Try, unread: Unreadable): Found {
   if (!isComplete(only) && !hasEveryCommit(file, only)) throw unread
   if (!only.index.tree.isWhole(() => false)) throw unread
-  return { ...only, doubt: only.latest }
+  return only
 }
 function orThrow(only: Try): Found {
   if (!isFound(only)) throw only
@@ -438,8 +440,8 @@ function orThrow(only: Try): Found {
 }
 
 /**
- * `words` is the root record to open. `older` is the older one of the two, unless this mount is because of what that lacks. For `part`
- * see `savedByPart` in `root.ts`.
+ * `words` is the root record to open. `older` is the older one of the two, unless this mount is because of what that lacks.
+ * `roots` says whether one was unreadable and what part of a torn record survived.
  *
  * A mount that went on with the older record took the blocks of the newer one's tree for free. When the flush is missing
  * that wrote over the newer record, that record is still there, and the log after it uses blocks which its map has too.
@@ -449,10 +451,10 @@ function mount(
   words: Int32Array,
   newest: Int32Array,
   older?: Int32Array,
-  part = 0,
+  roots?: Roots,
 ): Found {
   try {
-    return mountFrom(file, words, newest, older, part)
+    return mountFrom(file, words, newest, older, roots)
   } catch (error) {
     if (error instanceof Misfit) throw new Damaged(error.message)
     throw error
@@ -463,7 +465,7 @@ function mountFrom(
   words: Int32Array,
   newest: Int32Array,
   older: Int32Array | undefined,
-  part: number,
+  roots?: Roots,
 ): Found {
   const space = new Space(file)
   const mapBlocks = readMap(file, space, mapOf(words))
@@ -477,10 +479,21 @@ function mountFrom(
   const place = logPlace(words)
   const held = new Held(space)
   const saved = Math.max(words[R.LOG_SAVED]!, newest[R.LOG_SAVED]!)
+  const part = roots?.saved ?? 0
   const told = { ...toldBy(newest), saved: Math.max(saved, part) }
   const id = idOf(words)
-  const isWhole = (group: Int32Array): boolean =>
-    contentsLeft([group]).every((run) => contentsAt(file, run) !== undefined)
+  let hasUnread = false
+  const isPresent = (run: Run): boolean => {
+    const pieces = contentsAt(file, run)
+    if (!pieces) return false
+    hasUnread ||= sizeOf(pieces) !== run.sums.length * PAGE
+    return true
+  }
+  const isWhole = (group: Int32Array): boolean => {
+    // If the last commit is left out, the next check is for its predecessor.
+    hasUnread = false
+    return contentsLeft([group]).every(isPresent)
+  }
   let beforeLast = index.latest.slice()
   const found = SegmentLog.read(
     file,
@@ -494,24 +507,34 @@ function mountFrom(
     isWhole,
   )
   held.takenByLog(found.segments)
-  const doubt = found.unsure.length > 0 ? index.latest.slice() : undefined
+  const latest = index.latest.slice()
+  const doubtSince = hasUnread ? beforeLast : latest
+  const unreadRoot = roots?.unread !== undefined
+  const doubt = unreadRoot || found.unsure.length > 0 ? doubtSince : undefined
   const log = new SegmentLog(space, id, place, found)
   const known = lossIn(file, id, newest)
   // No checksum says that all of `part` is right. So it only proves that one commit is missing.
   const { group } = found.here
   const highest = Math.max(saved, found.later.seen, part > group ? group + 1 : group, told.seen)
-  const since = found.isHurt ? beforeLast : index.latest.slice()
+  const since = found.isHurt ? beforeLast : latest
   const loss = lossOf(found, highest, since, known)
+  // An earlier mount may have seen more files. Even the new /tmp needs a fresh number.
   if (found.hasGap)
     index.skipTo(numberAfterGap(index, found.later.groups.concat(loss?.later.groups ?? [])))
-  // Another mount may have seen this commit with the root record that confirmed it. Even the new /tmp needs a fresh number.
-  if (found.leftOut && !found.hasGap) index.skipTo(numberAfterGap(index, [found.leftOut]))
+  else if (found.leftOut || doubt)
+    index.skipTo(numberAfterGap(index, found.leftOut ? [found.leftOut] : []))
   if (loss) held.takenByLog(loss.later.segments)
   const kept = new Kept(space, loss?.later, log.segments)
   held.fit()
   space.fit(held.blocks.concat(kept.own))
   const { hasGap } = found
   const root = new Root(file, words, newest, older)
+  // A skipped group, even a single valid chunk of it, can be the only proof that its predecessor was saved.
+  // With a gap the old log stays intact and the next commit goes elsewhere.
+  const provesSave = found.leftOut !== undefined || found.later.seen > group
+  if (!hasGap && provesSave) root.mustConfirm(group)
+  // Even an idle mount repeats the last commit. Check the unread record before clearing the log.
+  const clearAfterClaim = !hasGap && (provesSave || unreadRoot)
   writeLoss(root.words, loss)
   // With a gap, something after the last commit proves that a flush has returned for it.
   const again: Volume["repeat"] = (...how) => {
@@ -523,7 +546,7 @@ function mountFrom(
     space,
     log,
     index,
-    latest: index.latest.slice(),
+    latest,
     ...NOT_BEGUN,
     root,
     mapBlocks,
@@ -533,6 +556,7 @@ function mountFrom(
     beforeLast,
     highest,
     hasGap,
+    clearAfterClaim,
     isOnlyHurt: found.isHurt && !found.isCut,
     kept,
     held,
@@ -579,9 +603,10 @@ function repeat(
   log: SegmentLog,
   unlogged: readonly Int32Array[],
   isLastSaved: boolean,
+  deferClear: boolean,
 ): boolean {
   root.repeat()
-  log.clearNext()
+  if (!deferClear) log.clearNext()
   const last = log.repeat()
   // Each on its own: what the last group has in use is untouched, even when records that are not in the log yet give it up.
   const hasUnlogged = writeAgain(file, contentsLeft(unlogged))

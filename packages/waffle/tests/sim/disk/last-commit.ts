@@ -17,7 +17,7 @@ export const Lacks = {
 } as const
 export type Lacks = (typeof Lacks)[keyof typeof Lacks]
 
-/** Worked out from the file and from the names that a mount shows, and not from what the mount says of it. See `hurtIn`. */
+/** Worked out from the file and from the names that a mount shows, and not from what the mount says of it. See `pagesIn`. */
 export function lackingIn(
   program: VolumeProgram,
   medium: Medium,

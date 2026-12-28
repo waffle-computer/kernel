@@ -295,7 +295,8 @@ export class Tab {
     const { session, program, found } = this
     const unseen = this.unseenIn(before)
     if (unseen.size > 0) session.past = pastWithRejected(before, session)
-    const shown = audit(session.world, program, before, { ...session, reads, unseen })
+    const refused = this.refused
+    const shown = audit(session.world, program, before, { ...session, reads, refused, unseen })
     if (shown === undefined) this.fail()
     // Two commits can look alike.
     if (shown.group < found.group) this.leaveOut(volume, before, shown)
@@ -315,6 +316,10 @@ export class Tab {
     const log = blocksOf(before, blocks)
     if (session.rejected && isStillThere(before, log, session.rejected)) return
     session.rejected = { ...log, past: session.past }
+  }
+  /** What the device has not given, however often it was asked. */
+  private get refused(): ReadonlySet<number> {
+    return new Set(this.device.unread.keys())
   }
   /** The blocks of the last commit that never got to the disk. None when the mount could find that out. */
   private unseenIn(before: Medium): ReadonlySet<number> {
@@ -356,7 +361,7 @@ export class Tab {
     const isRight = group === commit?.before
     const wrong = "a mount leaves out a commit that counts by what it could read"
     world.always(DiskCheck.STATE, isRight, wrong, `group ${group}, and not ${found.group}`)
-    // `audit` has looked whether that is the time of the last change that is left.
+    // `audit` has looked whether that is the right time.
     const hears = "a mount leaves out a commit, and the page hears nothing"
     world.always(DiskCheck.REPLIES, lostSince !== undefined, hears)
     if (!isRight || lostSince === undefined) this.fail()
@@ -474,7 +479,7 @@ export class Tab {
   private listen(volume: Volume, before: Medium): void {
     volume.onDoubt = () => this.hearsOfDoubt(volume)
     if (volume.lostSince === undefined) return
-    this.hearsOfLoss(volume, timesToTell(this.program, before, this.found, this.unseenBlocks))
+    this.hearsOfLoss(volume, timesToTell(this.program, before, this.found, this.refused))
   }
   /** The page hears that saved changes are missing, or may be. `times`: until when all changes are there for certain. */
   private hearsOfLoss({ lostSince }: Volume, times: readonly Span[]): void {

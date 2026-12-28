@@ -19,7 +19,9 @@ export interface AuditOptions {
   readonly newest: number
   /** For a mount to which the device does not give all: which of its reads bring something. */
   readonly reads?: readonly boolean[]
-  /** Blocks that it has not given, and in which the disk does not have what the last commit has written there. */
+  /** The blocks that it has not given. */
+  readonly refused?: ReadonlySet<number>
+  /** Those of them in which the disk does not have what the last commit has written there. */
   readonly unseen?: ReadonlySet<number>
   readonly leftOut?: LeftOut | undefined
 }
@@ -63,7 +65,16 @@ export function audit(
   medium: Medium,
   options: AuditOptions,
 ): Shown | undefined {
-  const { past, pages, clock, newest, reads, unseen: hidden = NO_BLOCKS, leftOut } = options
+  const {
+    past,
+    pages,
+    clock,
+    newest,
+    reads,
+    refused,
+    unseen: hidden = NO_BLOCKS,
+    leftOut,
+  } = options
   const file = plainFile(medium.copy(), reads)
   const blocks = new Set(Array.from(medium.unsure).concat(Array.from(hidden)))
   const mounted = everything(program, { pages, checkpointAt: Infinity, file, clock }, blocks)
@@ -100,7 +111,7 @@ export function audit(
   const gap = mayHaveGap ? program.gapAfter(plainFile(medium), group) : program.Gap.NONE
   const isTime = (ms: number): boolean =>
     (isAgain && gap !== program.Gap.COMMITS) ||
-    isWithin(ms, timesToTell(program, medium, { group, changed, before }, hidden))
+    isWithin(ms, timesToTell(program, medium, { group, changed, before }, refused))
   // Every flush that returned has reached this disk. So only what the page has heard of before can be missing.
   const hasReason =
     isAgain ||
@@ -134,18 +145,22 @@ export function audit(
 }
 
 /**
- * Until when all changes are there for certain, as the page may hear it. Those of the last commit are not when contents of it are missing
- * and the mount could see that. `unseen`: blocks that the device has not given to it.
+ * Until when all changes are there for certain, as the page may hear it. Those of the last commit are not when contents of it are missing,
+ * and also when the device has not given some of them and that makes the mount say something. `refused`: these blocks.
  */
 export function timesToTell(
   program: VolumeProgram,
   medium: Medium,
   { group, changed, before }: Pick<Shown, "group" | "changed" | "before">,
-  unseen: ReadonlySet<number>,
+  refused = NO_BLOCKS,
 ): readonly Span[] {
-  const hurt = program.hurtIn(plainFile(medium), group)
-  if (!hurt) return changed.concat(before)
-  return hurt.some(({ block }) => !unseen.has(block)) ? before : changed
+  const file = plainFile(medium)
+  const pages = program.pagesIn(file, group)
+  if (!pages) return changed.concat(before)
+  if (pages.some(({ block, isThere }) => !isThere && !refused.has(block))) return before
+  if (!pages.some(({ block }) => refused.has(block))) return changed
+  // For commits that are missing it doesn't matter what else can't be read.
+  return program.gapAfter(file, group) === program.Gap.COMMITS ? changed.concat(before) : before
 }
 
 const isOneOf =

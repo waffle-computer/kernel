@@ -594,6 +594,11 @@ interface Audited {
   readonly kernel: Kernel
   readonly files: Files
 }
+/** After recovering the lock, the host ends the program that was interrupted between steps of a truncate. */
+export function endInterruptedCut(kernel: Kernel, slot: number): void {
+  if (kernel.proc(slot, P.Cuts) !== 0) kernel.end(slot, 0)
+}
+
 /** What else a test file wants to have looked at in every world. */
 export const audits: ((world: Audited) => readonly string[])[] = []
 /** `own` are the handles that a Worker has for itself. */

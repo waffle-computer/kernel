@@ -37,8 +37,7 @@ export const shortVolumeRefused: SuiteMutant = {
   replace: "file.getSize() % SEGMENT === 0\n",
   caughtBy: OrderCheck.OPENS,
 }
-const LAST_IS_WHOLE =
-  "    contentsLeft([group]).every((run) => contentsAt(file, run) !== undefined)\n"
+const LAST_IS_WHOLE = "    return contentsLeft([group]).every(isPresent)\n  }\n"
 /**
  * As repairs of `Known.PAGES_TO_COME` and `Known.PAGES_WITHOUT_NAME` that go too far, so that a real loss is not told. Random
  * runs hardly ever get there: about one of 4,000 seeds has a file there at all whose contents are still being brought.
@@ -56,7 +55,8 @@ export const lastCommitMutants: readonly SuiteMutant[] = [
     name: LastCommitFault.ANY_TO_COME,
     file: VOLUME,
     find: LAST_IS_WHOLE,
-    replace: `    hasSource() || contentsLeft([group]).every((run) => contentsAt(file, run) !== undefined)
+    replace: `    return hasSource() || contentsLeft([group]).every(isPresent)
+  }
   const hasSource = (): boolean => {
     let isThere = false
     index.tree.scan(0, 0, 0, (_file, kind) => {
@@ -72,10 +72,11 @@ export const lastCommitMutants: readonly SuiteMutant[] = [
     name: LastCommitFault.ASKED_TOO_EARLY,
     file: VOLUME,
     find: LAST_IS_WHOLE,
-    replace: `    pagesOf(group).every(
+    replace: `    return pagesOf(group).every(
       ([number, run]) =>
-        index.tree.find(number, ${Item.TEXT}, 0) || contentsAt(file, run) !== undefined,
+        index.tree.find(number, ${Item.TEXT}, 0) || isPresent(run),
     )
+  }
   const pagesOf = (group: Int32Array): [number, Run][] => {
     const last = new Index(Tree.inMemory())
     last.apply(group, { placed: () => {}, freed: () => {} })
@@ -90,8 +91,8 @@ export const lastCommitMutants: readonly SuiteMutant[] = [
     name: LastCommitFault.ANY_WITHOUT_NAME,
     file: VOLUME,
     find: LAST_IS_WHOLE,
-    replace: `    index.orphans().length > 0 ||
-    contentsLeft([group]).every((run) => contentsAt(file, run) !== undefined)
+    replace: `    return index.orphans().length > 0 || contentsLeft([group]).every(isPresent)
+  }
 `,
     caughtBy: OrderCheck.TELLS,
   },
@@ -113,11 +114,11 @@ const LAST_IS_SAVED = "    const isLastSaved = this.log.group <= this.savedGroup
 const OWN_BLOCK_FAILS =
   '    if (isInDoubt && this.flushes > 0) throw new NotWritten(Errno.IO, "a block cannot be read")\n'
 /** Since when changes are missing, in the two words of a time. */
-const GAP_TIME = "  const since = found.isHurt ? beforeLast : index.latest.slice()\n"
-/** The start goes by an older root record, because the device doesn't give the newest one. */
-const BACK_IN_DOUBT = "  return { ...only, doubt: only.latest }\n"
+const GAP_TIME = "  const since = found.isHurt ? beforeLast : latest\n"
+/** The same when nobody knows whether something is missing. */
+const DOUBT_TIME = "  const doubtSince = hasUnread ? beforeLast : latest\n"
 const gapTold = (words: string): string =>
-  `  const since = (found.isHurt ? beforeLast : index.latest).map((word, i) => (${words}))\n`
+  `  const since = (found.isHurt ? beforeLast : latest).map((word, i) => (${words}))\n`
 /** What an owner writes again before its first commit. */
 const [UNLOGGED_AGAIN, LAST_AGAIN] = [
   "writeAgain(file, contentsLeft(unlogged))",
@@ -229,8 +230,8 @@ export const mutants: readonly DiskDefect[] = [
   },
   {
     name: "next-place-not-wiped",
-    file: VOLUME,
-    find: "  log.clearNext()\n",
+    file: LOG,
+    find: "    this.space.writeAt(new Uint8Array(PAGE), segment * SEGMENT + at)\n",
     replace: "",
     caughtBy: DiskCheck.STATE,
     foundIn: "wipe-is-lost",
@@ -466,6 +467,7 @@ export const mutants: readonly DiskDefect[] = [
     file: DISK,
     find: "    return this.claim() && this.flush() && this.flushUntil(() => this.root.isConfirmed)\n",
     replace: "    return this.claim() && this.flush()\n",
+    // Both warnings give the same time. The missing saved change is the first violation.
     caughtBy: DiskCheck.STATE,
     foundIn: "newest-record-unread-after-a-doubt",
   },
@@ -473,8 +475,8 @@ export const mutants: readonly DiskDefect[] = [
     // The kernel answers a second program by itself while the first one still waits for the other record.
     name: "kernel-answers-with-one-record-that-confirms",
     file: DISK,
-    find: "    if (this.isOurs && this.root.isConfirmed) Atomics.store",
-    replace: "    if (this.isOurs) Atomics.store",
+    find: "    if (this.isOurs && !this.clearAfterClaim && this.root.isConfirmed)\n",
+    replace: "    if (this.isOurs && !this.clearAfterClaim)\n",
     caughtBy: DiskCheck.STATE,
     foundIn: "newest-record-unread-after-two-programs-ask",
   },
@@ -502,7 +504,7 @@ export const mutants: readonly DiskDefect[] = [
     name: "gap-in-a-commit-tells-its-own-time",
     file: VOLUME,
     find: GAP_TIME,
-    replace: "  const since = index.latest.slice()\n",
+    replace: "  const since = latest\n",
     caughtBy: DiskCheck.OPENS,
     foundIn: "log-arrives-alone-after-a-doubt-in-a-volume-with-a-loss",
     alsoIn: ["own-commit-stays-unreadable"],
@@ -543,7 +545,7 @@ export const mutants: readonly DiskDefect[] = [
     name: "newest-gap-tells-the-time-of-an-older-one",
     file: VOLUME,
     find: GAP_TIME,
-    replace: "  const since = known?.since ?? (found.isHurt ? beforeLast : index.latest.slice())\n",
+    replace: "  const since = known?.since ?? (found.isHurt ? beforeLast : latest)\n",
     caughtBy: DiskCheck.OPENS,
     foundIn: "log-arrives-alone-after-a-doubt-in-a-volume-with-a-loss",
   },
@@ -569,8 +571,8 @@ export const mutants: readonly DiskDefect[] = [
     // The commit before looks whole, so nobody says that changes are missing.
     name: "older-commit-told-to-nobody",
     file: VOLUME,
-    find: BACK_IN_DOUBT,
-    replace: "  return { ...only, doubt: undefined }\n",
+    find: " || found.unsure.length > 0 ? doubtSince : undefined\n",
+    replace: " && false ? doubtSince : undefined\n",
     caughtBy: DiskCheck.REPLIES,
     foundIn: "newest-record-unread-when-only-that-one-confirms",
     alsoIn: [
@@ -582,8 +584,8 @@ export const mutants: readonly DiskDefect[] = [
     // That is when the next change was made, which is not there any more.
     name: "older-commit-told-with-the-next-time",
     file: VOLUME,
-    find: BACK_IN_DOUBT,
-    replace: BACK_IN_DOUBT.replace(
+    find: DOUBT_TIME,
+    replace: DOUBT_TIME.replace(
       "latest",
       "latest.map((word, i) => (i === 0 ? word + 2_000_000 : word))",
     ),
@@ -593,6 +595,15 @@ export const mutants: readonly DiskDefect[] = [
       "newest-record-unread-after-a-tab-that-can-read-it",
       "newest-record-unread-after-a-file-was-deleted",
     ],
+  },
+  {
+    // The mount can read neither the newest record nor all of the last commit. So changes of that one can be missing too.
+    name: "older-commit-told-with-its-own-time",
+    file: VOLUME,
+    find: DOUBT_TIME,
+    replace: "  const doubtSince = latest\n",
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "contents-that-never-came-and-a-record-cannot-be-read",
   },
   {
     // The record that the mount has read says that the last commit counts, and it goes back all the same.
@@ -616,8 +627,8 @@ export const mutants: readonly DiskDefect[] = [
     // As long as the page knows of an older loss, nobody writes the last commit again, and it never hears that this one is not there.
     name: "last-commit-not-written-again-after-a-loss",
     file: DISK,
-    find: "const isInDoubt = !isBlank && ",
-    replace: "const isInDoubt = !isBlank && this.loss === undefined && ",
+    find: "      !isBlank && !this.volume.repeat(",
+    replace: "      !isBlank && this.loss === undefined && !this.volume.repeat(",
     caughtBy: DiskCheck.OPENS,
     foundIn: "log-arrives-alone-after-a-doubt-about-a-deleted-file",
   },

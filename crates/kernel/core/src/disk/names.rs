@@ -198,7 +198,8 @@ fn put_file(edit: Edit, stage: &'static Bytes, given: Given, directory: InodeId)
     marked.fill(new.field(Inode::modified), from.long(saved::MTIME) as i64);
     marked.fill(new.field(Inode::changed), from.long(saved::CTIME) as i64);
     marked.fill(new.field(Inode::volume), store::FIRST_VOLUME);
-    marked.fill(new.field(Inode::file), given.file as i32 | store::ON_DISK);
+    // An interrupted load must restore the number the free row had before it.
+    edit.set(row.file(), given.file as i32 | store::ON_DISK);
     marked.fill(new.field(Inode::cut), store::NO_CUT as u32);
     if row.mode().get().is(FileType::Dir) {
         let count = from.word(saved::COUNT);
@@ -512,7 +513,7 @@ fn free_file(edit: Edit, inode: InodeId) -> u32 {
     edit.set(row.indirect(), Place::Hole);
     edit.set(row.double(), Place::Hole);
     edit.set(row.mode(), Mode::FREE);
-    // A `truncate` between two steps looks for its file by the number, and must not find it here.
+    // The tree still owns this number. A lookup of the evicted file must not find it in a free row.
     edit.set(row.file(), 0);
     free_inode(edit, inode);
     pieces(text.bytes)

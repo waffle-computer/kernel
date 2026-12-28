@@ -13,11 +13,13 @@ import {
   LoadField,
   LoadState,
   NO_THREAD,
+  PAGE_OWNER,
   type RustCore,
   Unfinished,
 } from "../core.ts"
 import { Core, coreNamed } from "../core/builds.ts"
-import { ALL_STEPS_HANG_MS, openFiles, sceneOf } from "../scene.ts"
+import { ALL_STEPS_HANG_MS, besideHost, openFiles, sceneOf } from "../scene.ts"
+import type { World } from "../world.ts"
 import { build } from "./module.ts"
 
 const chosen = coreNamed(process.env.LAB_CORE)
@@ -82,8 +84,13 @@ inRust("a busy lock makes the Worker drop the hint even if it is free next turn"
 })
 
 inRust("a new hint asks again after a previous Worker left a disk error unread", async () => {
-  const { scene } = await ready()
-  const { at, kernel, store } = scene
+  const { host, scene } = await ready()
+  checkHint(scene)
+  // A request without a thread uses the Worker's own row, even when the page makes it.
+  checkHint(await besideHost(host, PAGE_OWNER))
+})
+
+function checkHint({ at, kernel, store }: World): void {
   const { core } = kernel
   if (!core) throw new Error("missing Rust core")
   const file = core.openProgram(NO_THREAD, PATH, new Unfinished(NO_THREAD))
@@ -122,7 +129,7 @@ inRust("a new hint asks again after a previous Worker left a disk error unread",
     store[page] = saved
     core.forgetProgram(NO_THREAD, file.handle)
   }
-})
+}
 
 inRust("a full handle table costs no hold and the same file can be compiled later", async () => {
   const { host, scene, shared, before } = await ready()

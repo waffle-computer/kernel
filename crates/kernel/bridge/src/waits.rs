@@ -59,13 +59,13 @@ pub struct Tries {
 }
 /// What there is to know about a call between two tries. In one register, because [`go_on`] takes it and gives it back.
 mod state {
+    use abi::layout::step;
+
     /// The bits of `layout::step`.
-    pub const HOW: u32 = 0x3ff;
-    /// What there is to do when the call is over: let go of the open file that its thread keeps for it, and of its question to
-    /// the disk.
-    pub const FILE: u32 = 1 << 10;
-    pub const QUESTION: u32 = 1 << 11;
-    pub const LEFT: u32 = FILE | QUESTION;
+    pub const HOW: u32 = FILE - 1;
+    /// Release the open file and discard the disk reply when the call ends.
+    pub const FILE: u32 = 1 << 11;
+    pub const LEFT: u32 = FILE | step::DISK;
     /// Every handler ends it, and not only one without `SA_RESTART`.
     pub const ENDS: u32 = 1 << 12;
     pub const IS_FOR_CHILD: u32 = 1 << 13;
@@ -77,7 +77,7 @@ mod state {
     pub const ONE_NEED: u32 = 1 << 16;
 }
 // The highest bit of `layout::step`.
-const _: () = assert!(step::IN_PLACE <= state::HOW);
+const _: () = assert!(step::DISK <= state::HOW);
 impl Drop for Tries {
     #[inline(always)]
     fn drop(&mut self) {
@@ -354,7 +354,7 @@ fn go_on(state: u32, until: f64, reply: Reply) -> Next {
         ),
         // As often as it takes. Pages can push each other out of memory, but not for ever.
         Err(StopOf::FromDisk(seen)) => {
-            wait(state | state::QUESTION, until, until, seen, Handled::GoesOn)
+            wait(state | step::DISK, until, until, seen, Handled::GoesOn)
         }
         Err(StopOf::Refused(RefusalOf::Busy)) => {
             host::wait_for_lock();
@@ -387,7 +387,7 @@ fn wait(state: u32, until: f64, wakes: f64, seen: Seen, handled: Handled) -> Nex
 }
 #[inline(never)]
 fn clear_up(what: u32) {
-    if what & state::QUESTION != 0 {
+    if what & step::DISK != 0 {
         kernel::file_over(caller());
     }
     if what & state::FILE != 0 {

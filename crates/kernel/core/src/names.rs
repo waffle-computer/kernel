@@ -665,9 +665,18 @@ pub fn let_die(me: Locked, inode: InodeId) {
     me.set(inode.row().next_dying(), head().dying().get());
     me.set(head().dying(), Some(inode));
 }
+/// One less has this one open, or keeps it for its call.
+#[inline(always)]
+pub fn use_less(me: Locked, inode: InodeId) {
+    let opens = inode.row().opens();
+    me.add(opens, -1);
+    if opens.is(0) {
+        closed_last(me, inode);
+    }
+}
 /// Nobody has this one open any more. What it has is freed after this change, by [`reap`], because it may be a lot.
 #[inline(always)]
-pub fn closed_last(me: Locked, inode: InodeId) {
+fn closed_last(me: Locked, inode: InodeId) {
     let row = inode.row();
     if row.links().is(0) {
         let_die(me, inode);

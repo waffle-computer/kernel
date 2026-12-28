@@ -601,7 +601,7 @@ impl Wanted {
         let from = self.spot.start(reader.handle.row());
         let begin = page_index(from);
         let mut missing = page;
-        let is_last = begin < page && is_lost(me, reader.inode, page);
+        let is_last = begin < page && is_lost(me, step, reader.inode, page);
         if is_last || ends_before(me, step, reader.inode, begin, page) {
             match self
                 .before(outside, me.number(), fd, step, page, is_last)

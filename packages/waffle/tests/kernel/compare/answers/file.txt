@@ -315,6 +315,7 @@ write a file when it may take no more pages
   with a disk:
     - fd_write → ENOSPC
     + fd_write → waits
+    + wakes the disk Worker
   no Linux has checked this: `world.store`
 
 write over pages that only the disk has

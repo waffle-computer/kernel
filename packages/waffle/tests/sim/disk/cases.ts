@@ -350,6 +350,10 @@ const withoutContents: Partial<Turn> = {
 const onlyChunkLost: Partial<Turn> = { ...killedAtFlushOf(Aim.LOG), ...losing(Aim.LOG) }
 /** A new owner has its mark on the way before anything else of its first commit. */
 const endsAtItsMark: Partial<Turn> = { stop: at(IoCall.WRITE, Aim.MARK) }
+/** Two reads at the mount and three before the next writer takes over. Only the newest record stays unreadable. */
+const withoutNewest = turn([sync], {
+  faults: Array.from({ length: 5 }, (_, nth) => faultAt(at(IoCall.READ, Aim.NEWEST_RECORD, nth))),
+})
 const leavesOut = turn([other, sync, unlinkOther, same], withoutContents)
 const comesAgain = turn([same], onlyChunkLost)
 /** The volume tells of a loss, and after that a failed flush puts the last commit in doubt again. */
@@ -472,6 +476,17 @@ const onLooseDisk = (...faults: readonly Fault[]): DiskInput => ({
   ...scenario(CHROMIUM, turn([write, sync, chmod, sync, chmod, sync], { faults, probes: 1 })),
   loose: APART,
 })
+/** Overwrite existing files so that creation and the write cannot have the same time in the model. */
+export const lossBesideGap: DiskInput = {
+  ...scenario(
+    CHROMIUM,
+    turn([write, other, third, fourth, sync]),
+    turn(chmodAndSync(APART).concat(rest, other, sync, rest, third, sync, rest, fourth, sync), {
+      probes: 1,
+    }),
+  ),
+  loose: 2,
+}
 /** A new volume, and one whose second root record arrives only in part at first. */
 export const newVolume = onLooseDisk()
 export const newVolumeTorn = onLooseDisk(tears(1, WITH_MARK))
@@ -922,7 +937,7 @@ export const cases = {
       ...powerCut(),
       faults: [notGivenAgain(NEXT_CONTENTS)],
     }),
-    turn([], cannotRead(Aim.NEWEST_RECORD)),
+    withoutNewest,
   ),
   /**
    * The same when the first save after the doubt is on its way, and only contents of it arrive. They are where the commit before has a
@@ -932,7 +947,7 @@ export const cases = {
     FIREFOX,
     turn([write, sync, chmod, sync, write, other, sync], { faults: [flushFails(Aim.LOG, 2)] }),
     turn([third, sync], onlyContentsArrive(SECOND_CONTENTS)),
-    turn([], cannotRead(Aim.NEWEST_RECORD)),
+    withoutNewest,
   ),
   /**
    * The power goes before both root records say that the doubtful commit counts, and so before any `fsync` has answered 0. The next
@@ -1182,21 +1197,21 @@ export const cases = {
   "wipe-is-lost": scenario(
     FIREFOX,
     leavesOut,
-    turn([], { ...killedAtFlushOf(Aim.WIPE), ...powerCut() }),
+    turn([sync], { ...killedAtFlushOf(Aim.WIPE), ...powerCut() }),
     comesAgain,
   ),
   /** The tab goes there. The next mount finds nothing to reject. */
   "wipe-is-not-flushed": scenario(
     FIREFOX,
     leavesOut,
-    turn([], killedAtFlushOf(Aim.WIPE)),
+    turn([sync], killedAtFlushOf(Aim.WIPE)),
     comesAgain,
   ),
   /** The flush after the wipe fails, and the system forgets the zeros. The next mount reads them, the disk has the commit. */
   "wipe-is-forgotten": scenario(
     FIREFOX,
     leavesOut,
-    turn([], { faults: [flushFails(Aim.WIPE)] }),
+    turn([sync], { faults: [flushFails(Aim.WIPE)] }),
     comesAgain,
   ),
   /** The flush of a new tree fails, and the system forgets it. Where that looks like a file that ended, the tree counts. */

@@ -164,14 +164,14 @@ test("nobody hears of a doubt when the file ends before that flush returns, and 
   expect(pagesOf(afterPowerCut(next).store)).toEqual(filled(NEW))
 })
 
-test("a page that has heard of a doubt when the volume opened does not hear of a second one", () => {
+test("a block that becomes unreadable only after startup does not trigger a second warning", () => {
   // The older root record. With the newest one, which the device gives again later, the first save would end this mount.
-  const { file, store, blocks, doubts } = afterFailedFlush(PAGES, (file) => {
+  const { file, store, disk, blocks, doubts } = afterFailedFlush(PAGES, (file) => {
     const [, older] = readRoots(file)
     file.bad = older![R.GENERATION]! & 1
   })
   const told = lostSince(store.w)
-  expect(told).toBeDefined()
+  expect(told).toBe(msAt(disk.index.latest, 0))
   file.bad = blocks[MIDDLE]!
   expect(store.sync()).toBe(0)
   expect([doubts, lostSince(store.w)]).toEqual([[], told])
