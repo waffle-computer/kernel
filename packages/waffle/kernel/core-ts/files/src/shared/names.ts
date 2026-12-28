@@ -148,8 +148,8 @@ export class NameCache {
   }
   private readNames(directory: number): Entry[] {
     const entries: Entry[] = []
-    this.index.tree.scan(directory, Item.NAME, 0, (file, kind, cookie, words, at, length) => {
-      if (file !== directory || kind !== Item.NAME) return false
+    this.index.tree.scanFile(directory, Item.NAME, 0, (_, kind, cookie, words, at, length) => {
+      if (kind !== Item.NAME) return false
       entries.push({ file: words[at + SavedName.CHILD]!, cookie, length: words[at + SavedName.LENGTH]! & NAME_BYTES, name: words.slice(at + SavedName.NAME, at + length), text: undefined })
       return true
     })
@@ -159,8 +159,8 @@ export class NameCache {
   private readInode(entry: Entry, m: Int32Array, f: Float64Array, r: number): boolean {
     const texts: Int32Array[] = []
     let isFound = false
-    this.index.tree.scan(entry.file, Item.INODE, 0, (file, kind, arg, words, at, length) => {
-      if (file !== entry.file || kind > Item.BLOCKS) return false
+    this.index.tree.scanFile(entry.file, Item.INODE, 0, (file, kind, arg, words, at, length) => {
+      if (kind > Item.BLOCKS) return false
       if (kind === Item.INODE) {
         isFound = true
         takeInode(words, at, length, m, f, r, file)

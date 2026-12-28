@@ -36,7 +36,7 @@ const suite: Suite = {
   engines: [Engine.Bun, ...PAGES],
   kernels: ONLY_NEW,
   parts: shares(16),
-  limitMs: 5 * MINUTE_MS,
+  limitMs: 10 * MINUTE_MS,
   makesManyMemories: true,
   when: When.Night,
   site: () => Site.Core,

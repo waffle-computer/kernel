@@ -7,6 +7,7 @@ import {
   freePage,
   Head,
   Job,
+  LIBC_CANCEL,
   type MaskChange,
   NONE,
   PAGE,
@@ -16,12 +17,18 @@ import {
   STAT_BYTES,
   STEP_LOOKS,
   type Task,
-  type LockKind,
+  LockKind,
 } from "../core.ts"
 import { observe as observeFor } from "../core/eventful.ts"
 import { lockAll as lockFor } from "../core/programs.ts"
 import { allWritten, AT_CWD } from "../world.ts"
+import { EAGAIN, ENOSPC } from "../../../core/control/errno.ts"
+import type { Listed } from "./look/entries.ts"
+import { errnoName, mistakeOf } from "./look/results.ts"
 import type { Answer, Program } from "./program.ts"
+
+/** The signal that ends a thread, as a program knows it. In the tables it is `Signal.CANCEL`. */
+export const CANCEL = LIBC_CANCEL
 
 export interface Case {
   /** What was there before the call. */
@@ -51,6 +58,19 @@ export interface Case {
    * everybody hears this in Rust, and in TypeScript that it was killed.
    */
   readonly ends?: number
+  /** Why real Linux answers something else, see `suites/on-linux.ts`. It has to be true, and to be needed. The written answer says it too. */
+  readonly unlikeLinux?: string
+  /**
+   * Linux doesn't do the same each time here, so only the reason is written, and not what it does. Nothing else may differ than this:
+   * `takesOf`: a terminal takes some of so many bytes, or none. `entries`: a list goes on from a place or has no room for all, and which
+   * of these entries it has is up to the file system.
+   */
+  readonly linuxVaries?: { readonly takesOf: number } | { readonly entries: readonly Listed[] }
+  /**
+   * Why the TypeScript core does something else, which keeps its faults until it goes. The comparison then wants a difference, and
+   * the written answer has what Rust does. For several calls in a row see `core/repaired.ts`.
+   */
+  readonly unlikeTypeScript?: string
   /**
    * What has changed may have made room, so the call waits. Rust asks the disk Worker for a save. TypeScript asks it for room, which on
    * a page without storage never ends the save that is under way, so the call asks until it gives up. Only the questions differ.
@@ -60,6 +80,30 @@ export interface Case {
   readonly needsThreads?: true
 }
 export type Cases = Readonly<Record<string, Case>>
+/** All of these cases. Of two with one name only the last would run. */
+export function joined(...groups: readonly Cases[]): Cases {
+  const names = groups.flatMap((group) => Object.keys(group))
+  const twice = names.filter((name, i) => names.indexOf(name) !== i)
+  if (twice.length > 0) throw new Error(`two cases have the name "${twice.join('" and "')}"`)
+  return Object.assign({}, ...groups) as Cases
+}
+
+/** A preparation can go on until there is no more room, which is no mistake. */
+const FULL: readonly number[] = [ENOSPC, EAGAIN]
+/** Does what was there before the call. A mistake in it ends the case, which would show something else than its name says. */
+export function prepareWith(p: Program, { prepare }: Pick<Case, "prepare">): void {
+  const { around } = p
+  p.around = (name, make) => {
+    const answer = make()
+    const mistake = mistakeOf(name, answer)
+    if (mistake !== 0 && !FULL.includes(mistake))
+      throw new Error(`the preparation fails: ${name} answers ${errnoName(mistake)}`)
+    return answer
+  }
+  prepare?.(p)
+  p.around = around
+  p.goOn()
+}
 
 /** Places in `USERS`. The first one is root. */
 export const [ROOT, OWNER, GROUP, STRANGER] = [0, 1, 2, 3] as const
@@ -161,3 +205,9 @@ export const lockAll = (p: Program, owner: Task, fd: number, kind: LockKind): vo
   lockFor(p.world, owner, fd, kind)
 /** The caller hears of all that happens to a file, or in a directory, with a new descriptor. */
 export const observe = (p: Program, path: string): void => observeFor(p.world, p.task, path)
+/** Another process has a lock on another file. Whoever lets go of a file has to ask whether it was locked. */
+export function somebodyLocks(p: Program): void {
+  const child = childOf(p)
+  as(p, child, () => open(p, "/open/b"))
+  lockAll(p, child, 0, LockKind.FLOCK)
+}

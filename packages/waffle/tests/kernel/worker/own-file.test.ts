@@ -1,6 +1,6 @@
 /** A program with threads that comes from outside starts all of them from the file that it began with, which it may change. */
 import { expect } from "bun:test"
-import { sh } from "../../../kernel/worker/driver.ts"
+import { sh } from "./driver.ts"
 import { KnownPrograms } from "../../../kernel/worker/known-programs.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { bootReleased } from "../check.ts"
