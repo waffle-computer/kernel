@@ -50,7 +50,7 @@ async function pause(): Promise<void> {
   const { gate: port } = await gate
   await new Promise((resolve) => {
     port.onmessage = resolve
-    port.postMessage(undefined)
+    port.postMessage(sign?.isFound)
   })
 }
 type Later = (...args: never[]) => Promise<unknown>
@@ -218,7 +218,10 @@ const troubles: Readonly<Record<Trouble, () => void>> = {
   [Trouble.PAUSE_LOCK]: () => guardLocks("volume:", pause),
   [Trouble.PAUSE_COMPARE]: () => pauseAt(FileSystemHandle.prototype, "isSameEntry"),
   [Trouble.PAUSE_NAMES]: () => pauseAtNames(false),
-  [Trouble.PAUSE_NAMED]: () => pauseAtNames(true),
+  [Trouble.PAUSE_NAMED]: () => {
+    observeSign()
+    pauseAtNames(true)
+  },
   [Trouble.PAUSE_FILE]: () => pauseAt(directories, "getFileHandle"),
   [Trouble.PAUSE_OPEN]: () => pauseAt(FileSystemFileHandle.prototype, "createSyncAccessHandle"),
   [Trouble.PAUSE_HELD]: pauseAtRefusal,
