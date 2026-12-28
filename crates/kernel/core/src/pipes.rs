@@ -45,6 +45,26 @@ fn ring(pipe: PipeId) -> &'static Bytes {
 
 // What `poll` asks
 
+/// Even a reader that never joins a wait list can ask the page to open a deferred source.
+fn ask_for_input(locked: Locked, row: &Pipe) -> bool {
+    let Some(slot) = row.source().get() else {
+        return false;
+    };
+    locked.set(row.source(), None);
+    locked.wake(slot);
+    true
+}
+
+/// What a reader can take now, for both readiness checks and FIONREAD.
+pub fn readable(locked: Locked, pipe: PipeId) -> u32 {
+    let row = pipe.row();
+    let bytes = held(row);
+    if bytes == 0 && !row.writers().is(0) {
+        ask_for_input(locked, row);
+    }
+    bytes
+}
+
 #[inline(always)]
 pub fn has_bytes(pipe: PipeId) -> bool {
     held(pipe.row()) != 0
@@ -128,6 +148,10 @@ pub fn read(
             let is_over = row.writers().is(0) || step.is_later();
             if is_over {
                 return Ok(0);
+            }
+            // Even on EAGAIN the request stands. Nothing else has changed in this step.
+            if ask_for_input(locked, row) {
+                locked.savepoint();
             }
             let seen = wait_if_it_may(locked, me, file, row.read_wait())?;
             return Err(Stop::NotYet(seen));
