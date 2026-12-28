@@ -1,8 +1,8 @@
 //! Where a process works: `chdir` and `fchdir`. It has that directory open, so nobody gets the row while it works there.
 use crate::calls::{AT_CWD, Caller, Given, begin, node_of, staged_path, with_paths};
 use crate::ends::drop_file;
-use crate::files::{fill, find_node, free_file};
-use crate::path::Who;
+use crate::files::{fill, find_goal, free_file};
+use crate::path::{Ending, Who};
 use crate::proc;
 use crate::stat::Head64;
 use abi::layout::{Errno, FileKind, FileType, access, may, open_flag};
@@ -35,8 +35,10 @@ pub extern "C" fn chdir(
     with_paths(caller, |outside, me| {
         edit(outside, me.worker, |edit| {
             let question = given.by(edit.quiet(), me)?;
-            let node = find_node(edit.quiet(), question)?;
-            work_in(edit, me, node)
+            match find_goal(edit.quiet(), question)?.ending() {
+                Ending::File(node) => work_in(edit, me, node),
+                Ending::Nameless(_) => Err(Errno::ENOTDIR.into()),
+            }
         })
     })
 }

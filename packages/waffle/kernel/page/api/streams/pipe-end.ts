@@ -38,6 +38,10 @@ export class PipeEnd {
   unread(isEnough: () => boolean): Promise<void> {
     return this.process.unread(this.fd, () => this.isClosed || isEnough())
   }
+  /** False if the pipe closes without a request for input. */
+  whenReading(): Promise<boolean> {
+    return this.process.whenReading(this.fd, () => this.isClosed)
+  }
   /** Whether nobody can read any more, or this end is closed. */
   isUnread(): Promise<boolean> {
     return this.use(true, () => this.process.isUnread(this.fd))

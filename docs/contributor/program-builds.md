@@ -79,8 +79,9 @@ The runner picks its host by the program's memory:
   programs with `StockHostUnavailableError` and status 126.
 - A program that imports a shared memory (`wasm32-wasip1-threads`, or a shared-memory `wasm32-wasip1`
   build) runs on Waffle's kernel through `createRuntime`, with threads. The kernel takes one Linux
-  host directory, so pass exactly one `--dir` below `/`, and that directory must contain
-  `PROGRAM.wasm`. Its guest path becomes argv[0]. The stock-only options above are refused.
+  host directory. Pass exactly one `--dir` with an absolute guest path below `/`. The runner
+  creates the guest mount point. The executable must be inside the host directory and have
+  execute permission. Its guest path becomes argv[0]. The stock-only options above are refused.
   This path also runs under Bun (`bun wasi-command.mjs …`).
 
 It refuses a program that isn't packed and imports a memory that nobody shares, as the kernel does.
@@ -92,8 +93,25 @@ Both hosts share the rest of the contract:
 - Without `--cwd`, the guest starts in the guest path of the host working directory when a `--dir`
   with an absolute guest path covers it, and at `/` otherwise. Relative arguments then resolve as they would natively.
 - The guest sees only the `--env` variables. Standard input, output and error are the runner's own.
-- The runner exits with the guest's status: its exit code, `128 + signal` after a fatal signal,
-  and 127 or 126 when the program cannot start on its host.
+- The runner returns the guest's exit code or `128 + signal` after a fatal signal.
+
+After the runner reads the executable and selects the kernel, a missing guest path returns 127.
+A kernel startup failure or refused execution returns 126. If a reader closes an output pipe
+early, the runner stops the command and returns 141, the shell status for SIGPIPE. Other
+output errors and failures reading host input return 1.
+
+Put generated files inside the granted directory. The kernel runner leaves out the usual
+writable mount at `/run`. It keeps `/dev/shm` for shared memory and named semaphores.
+Files on that temporary volume disappear when the command ends.
+
+The runner leaves the caller's input untouched until a command reads stdin or checks it for
+readable data. Three details differ from the private runner.
+
+- Standard input travels through a pipe. A command cannot seek on stdin, even when
+  the caller redirects a file into it.
+- The runner drains stdout and stderr separately. With `2>&1`, each stream keeps its own order,
+  but their writes can interleave differently.
+- New files use the guest's umask instead of the caller's umask.
 
 CMake runs a cross-compiled generator through the runner when the runner is the emulator. End the
 list with `--`, so arguments that start with a dash reach the guest:
