@@ -1,5 +1,5 @@
 /** Start programs from outside, feed them and collect what they print. It is a process like any other. */
-import { BLOCK } from "../abi/calls.ts"
+import { BLOCK } from "../../../kernel/abi/calls.ts"
 import {
   ROOT_INO,
   type CombinedCalls,
@@ -15,7 +15,7 @@ import {
   USER,
   Task,
 } from "../core.ts"
-import { block, environment } from "./hand-over.ts"
+import { block, environment } from "../../../kernel/worker/hand-over.ts"
 
 export type Sink = (bytes: Uint8Array) => void
 export interface Launch {
