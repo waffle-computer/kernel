@@ -121,7 +121,13 @@ export {
   Locks,
   NO_END,
 } from "../../kernel/core-ts/terminals/kernel/locks.ts"
-export { type Address, SocketState } from "../../kernel/core-ts/terminals/kernel/sockets.ts"
+export {
+  type Address,
+  Domain,
+  NetErrno,
+  SocketState,
+  SocketType,
+} from "../../kernel/core-ts/terminals/kernel/sockets.ts"
 export { EVENTS_TAG, ROWS_TAG } from "../../kernel/core-ts/terminals/kernel/watches.ts"
 export * as KernelRows from "../../kernel/core-ts/combined/kernel/layout.ts"
 export * as ModuleRows from "../../kernel/core-ts/terminals/kernel/rows.ts"

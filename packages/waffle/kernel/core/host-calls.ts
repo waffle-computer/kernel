@@ -171,7 +171,7 @@ export interface KernelExports {
   getcwd(caller: number): number
   settle_in(caller: number): number
   find_program(caller: number, bytes: number): number
-  open_program(caller: number, bytes: number): number
+  open_program(caller: number, bytes: number, ahead: number): number
   opened_program(caller: number, handle: number): number
   read_program(caller: number, handle: number, position: number, bytes: number): number
   take_to_fill(caller: number, row: number, file: number, program: number, first: number): number
@@ -257,6 +257,7 @@ export interface KernelExports {
 }
 /** These need no lock, so they always do what they are asked for. */
 export interface WithoutLock {
+  holds_back(caller: number, bits: number): number
   is_brought_alone(caller: number, what: bigint): number
   abandon(caller: number): undefined
   count_memory(caller: number, pages: number): number
@@ -745,13 +746,27 @@ export abstract class HostCalls {
       this.whenThere(by, () => this.locked("find_program", caller, this.stagePath(path))),
     )
   }
+  /** A speculative read can wait for disk pages, but never for the lock or a reply from the page. */
+  private ahead(work: () => number): number {
+    const answer = this.whole(work)
+    if (answer !== Answer.BUSY) return answer === Answer.FROM_PAGE ? -Errno.NOENT : answer
+    // No retry follows to clear the Worker's note that it waited for the lock.
+    this.abandon()
+    return -Errno.AGAIN
+  }
   openProgram(slot: number, path: string, by: Unfinished): ProgramFacts | number | undefined {
-    const caller = this.caller(slot)
-    return this.factsAt(
-      this.whenThere(by, () => this.locked("open_program", caller, this.stagePath(path))),
-    )
+    const ahead = slot === NO_THREAD
+    const caller = this.caller(ahead ? HOME : slot)
+    const address = this.whenThere(by, () => {
+      const bytes = this.stagePath(path)
+      if (ahead) return this.ahead(() => this.calls.open_program(caller, bytes, Number(true)))
+      return this.locked("open_program", caller, bytes, Number(false))
+    })
+    return this.factsAt(address)
   }
   openedProgram(slot: number, handle: number): ProgramFacts | number | undefined {
+    if (slot === NO_THREAD)
+      return this.factsAt(this.ahead(() => this.calls.opened_program(this.caller(HOME), handle)))
     return this.factsAt(this.call("opened_program", this.caller(slot), handle))
   }
   /** `address` is where the module has put them, or a negative answer. */
@@ -782,10 +797,12 @@ export abstract class HostCalls {
     at: number,
     by: Unfinished,
   ): number | undefined {
-    const caller = this.caller(slot)
-    const count = this.whenThere(by, () =>
-      this.locked("read_program", caller, handle, at, into.length),
-    )
+    const ahead = slot === NO_THREAD
+    const caller = this.caller(ahead ? HOME : slot)
+    const count = this.whenThere(by, () => {
+      if (ahead) return this.ahead(() => this.calls.read_program(caller, handle, at, into.length))
+      return this.locked("read_program", caller, handle, at, into.length)
+    })
     if (count === undefined || count < 0) return count
     into.set(this.stage.subarray(0, count))
     // The next ones are another question.
@@ -796,7 +813,7 @@ export abstract class HostCalls {
     return this.call("keep_program", this.caller(slot), handle)
   }
   forgetProgram(slot: number, handle: number): number | undefined {
-    return this.freeing("forget_program", this.caller(slot), handle)
+    return this.freeing("forget_program", this.caller(slot === NO_THREAD ? HOME : slot), handle)
   }
   fchdir(slot: number, fd: number): number | undefined {
     return this.freeing("fchdir", this.caller(slot), fd)
@@ -975,6 +992,9 @@ export abstract class HostCalls {
   /** Answers false when the thread has to leave, see `Kernel.critical`. */
   critical(slot: number, begins: boolean): boolean {
     return this.ask("critical", this.caller(slot), Number(begins)) !== 0
+  }
+  holdsBack(slot: number, mask: number): boolean {
+    return this.withoutLock("holds_back", this.caller(slot), mask) !== 0
   }
   changeMask(slot: number, how: number, signals: number): true {
     return this.do("set_mask", this.caller(slot), how, signals)
