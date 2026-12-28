@@ -70,6 +70,17 @@ that polls for signals or blocks in a host call stops at once. A module spinning
 never calls the host keeps its thread until the browser ends the Worker, and Safari can let such
 a loop run on after `Worker.terminate()`. Admit only modules whose adapter polls.
 
+### Find the first process
+
+`spawn()` returns before the kernel assigns a process ID. Use `await command.pid`
+to get the first process's number while it runs or after it exits. The number
+stays the same across `exec`. The kernel can reuse it later, so send signals
+through the command handle.
+
+If the command stops or fails before it gets a process, `await command.pid`
+returns `undefined`. A process can get a PID and still fail to load its
+executable. Check `command.result` for the outcome.
+
 ### When the first process ends
 
 By default a command waits for every descendant, so a first process that exits while a child

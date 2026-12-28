@@ -69,7 +69,7 @@ export class Listing {
     const { handle } = await openIn(folder, path, TO_LIST)
     return new Listing(folder.steps, handle, path)
   }
-  /** At most so many of them, and none at the end. */
+  /** At most so many of them, all of one step, and none at the end. */
   async next(most: number): Promise<Listed[]> {
     const { files } = this.steps
     let page: Listed[] = []

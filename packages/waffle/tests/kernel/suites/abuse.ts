@@ -303,17 +303,24 @@ async function outside(page: KernelPage): Promise<string> {
   return wrong.concat(await page.call<readonly string[]>("pageAudit")).join("\n")
 }
 /**
- * More programs that compute than one turn of their Worker has room for. The first that is through says who has come to a quarter
- * of the way by then.
+ * More programs that compute than one turn of their Worker has room for. They begin together, once all are there: a fork can come
+ * late, and the first program could be through by then. Each says when it has come to a quarter of the way, and when it is through.
+ * It says so into a pipe with room, because a program that opens a file can wait for it, and others would get on meanwhile.
  */
 const CROWD = [1, 2, 3, 4, 5, 6, 7, 8]
-const COUNT = `for n in ${CROWD.join(" ")}; do (
-i=0; while [ $i -lt 40000 ]; do i=$((i+1)); [ $i -ne 10000 ] || : >on$n; done
-(set -C; : >first) 2>/dev/null && echo on*) & done; wait; rm on* first`
+const THROUGH = "through"
+const COUNT = `{ until [ -e all ]; do clear; done >/dev/null; printf '${"\\n".repeat(CROWD.length)}'; } | (
+for n in ${CROWD.join(" ")}; do (
+read -r go; i=0; while [ $i -lt 40000 ]; do i=$((i+1)); [ $i -ne 10000 ] || echo $n; done; echo ${THROUGH}) <&3 & done 3<&0
+: >all; wait; rm all) | cat`
 async function crowd(page: KernelPage): Promise<string | undefined> {
   const { out, err } = await page.sh(COUNT)
-  const all = CROWD.map((n) => `on${n}`).join(" ")
-  return out === `${all}\n` ? undefined : `only these got on: ${JSON.stringify(out)} ${err}`
+  const lines = out.trim().split("\n")
+  const gotOn = lines.slice(0, CROWD.length).toSorted()
+  const wanted = CROWD.map(String).concat(CROWD.map(() => THROUGH))
+  const isRight = gotOn.concat(lines.slice(CROWD.length)).join() === wanted.join()
+  if (isRight) return undefined
+  return `not all got on before the first was through: ${JSON.stringify({ out, err })}`
 }
 /** Short commands beside many programs that never stop. Those write a line whenever they have come a bit further. */
 const MANY = 16

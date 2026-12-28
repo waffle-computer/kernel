@@ -270,6 +270,15 @@ export class FilesInRust {
     const facts = core.lookAtOpen(own.slot, own.fd, FactsText.PATH)
     return typeof facts === "object" ? facts.text : core.sure(facts)
   }
+  /** 0, or `BUSY` when this open directory is the top of a mounted volume or has one below it. */
+  mayEmpty(handle: number): number {
+    const { core } = this
+    const own = this.opened.get(handle)
+    if (!own) return -Errno.BADF
+    const facts = core.lookAtOpen(own.slot, own.fd, FactsText.VOLUMES)
+    if (typeof facts !== "object") return core.sure(facts)
+    return facts.hasVolumes ? -StoreErrno.BUSY : 0
+  }
   /** What an open file is called now, or the last name that it had. */
   nameOf(handle: number): string | number {
     const own = this.opened.get(handle)

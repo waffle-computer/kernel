@@ -66,6 +66,11 @@ export type CommandResult = Readonly<{
   )
 
 export interface RunningCommand {
+  /**
+   * PID of the first process, or undefined if the command ended before it got one. The PID survives exec.
+   * A process can still fail to load its executable. See result for the outcome.
+   */
+  readonly pid: Promise<number | undefined>
   readonly result: Promise<CommandResult>
   signal(signal: ProcessSignal): Promise<void>
   kill(): Promise<CommandResult>
