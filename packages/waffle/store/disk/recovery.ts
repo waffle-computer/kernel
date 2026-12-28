@@ -48,7 +48,9 @@ export function recoveryOf(start: Start): Recovery & { confirm: number; nextFile
   // A torn record can prove that one commit is missing, but not how many.
   const highest = Math.max(saved, later.seen, part > group ? group + 1 : group, seen)
   const doubtSince = hasUnread ? beforeLast : latest
-  const doubt = unreadRoot || found.unsure.length > 0 ? doubtSince : undefined
+  // After stepping back there is no commit to replay. This is the only check of its predecessor.
+  const noReplay = leftOut !== undefined && hasUnread
+  const doubt = unreadRoot || found.unsure.length > 0 || noReplay ? doubtSince : undefined
   const common = { highest, beforeLast, doubt, hasGap }
 
   if (hasGap) {

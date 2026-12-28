@@ -507,7 +507,8 @@ function mountFrom(
     seen: told.seen,
     known,
     unreadRoot: roots?.unread !== undefined,
-    hasUnread,
+    // If the only group was skipped, the unread pages belonged to that group.
+    hasUnread: hasUnread && found.here.group > place.group,
     latest,
     beforeLast,
     nextFile: index.nextFile,

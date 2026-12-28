@@ -341,7 +341,7 @@ export const mutants: readonly DiskDefect[] = [
     name: "doubt-told-before-the-first-flush",
     file: DISK,
     find: "    if (!this.flush()) return false\n    this.isProven = true\n",
-    replace: "    this.isProven = isInDoubt || this.flush()\n",
+    replace: "    if (!isInDoubt && !this.flush()) return false\n    this.isProven = true\n",
     caughtBy: DiskCheck.REPLIES,
     foundIn: "commit-written-again-stays-unreadable",
   },
