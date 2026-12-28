@@ -49,7 +49,7 @@ async function afterFailedSave(): Promise<{ site: Site; file: WatchedFile; next:
   page.fill("/last")
   setSystemTime(CLOSED_AT)
   file.failsOnce = true
-  file.onCall = () => page.changes.left()
+  file.onCall = () => page.changes.leaveNote()
   expect(() => page.save()).toThrow()
   file.onCall = () => {}
   await page.end()
@@ -70,7 +70,7 @@ async function endsOf({ site, file, next }: Awaited<ReturnType<typeof afterFaile
   const ends: End[] = []
   const show = (): void => {
     setSystemTime(LEFT_AT)
-    next.changes.left()
+    next.changes.leaveNote()
     const notes = Array.from(site.storage.entries)
     next.changes.back()
     for (const left of [new MemoryFile(file), file.crashed(() => false)]) ends.push({ left, notes })

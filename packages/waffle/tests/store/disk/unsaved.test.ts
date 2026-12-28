@@ -74,8 +74,8 @@ test("what a failed flush was for counts as unsaved, though it is in no list any
   const { store } = saved(file)
   const { w, at } = store
   const look = () => {
-    const { isUnsaved, mayBeThere } = lastChange({ w, at }, "tmp")
-    return { hasUnsaved: hasUnsaved({ w, at }), isUnsaved, mayBeThere }
+    const { time, saved, mayBeThere } = lastChange({ w, at }, "tmp")
+    return { hasUnsaved: hasUnsaved({ w, at }), isUnsaved: time > saved, mayBeThere }
   }
   expect(look()).toEqual({ hasUnsaved: false, isUnsaved: false, mayBeThere: false })
   expect(store.chmod("/kept", 0o600)).toBe(0)
@@ -99,8 +99,8 @@ test("what is in no commit yet when a flush fails can't be there", () => {
   file.failSoon(Unflushed.THERE)
   expect(store.sync()).toBeLessThan(0)
   expect(isDirty(w)).toBe(false)
-  const { isUnsaved, mayBeThere } = lastChange({ w, at }, "tmp")
-  expect([isUnsaved, mayBeThere]).toEqual([true, false])
+  const { time, saved: known, mayBeThere } = lastChange({ w, at }, "tmp")
+  expect([time > known, mayBeThere]).toEqual([true, false])
 })
 test("a list that is being changed just now holds nobody up, and counts as unsaved", () => {
   const { store, nameless } = saved()

@@ -29,6 +29,8 @@ export interface Suite {
   readonly makesManyMemories?: boolean
   /** The runner builds this part's site once with the core selected for the run. */
   site?(kernel: Kernel, part: string): Site
+  /** The commits this suite compares, in order. All browsers share the builds. */
+  compares?(wanted: readonly string[]): readonly string[]
   /** The C programs that it needs, when only cases with one of these words are wanted. */
   guests?(wanted: readonly string[]): readonly Guest[] | Promise<readonly Guest[]>
   /** Makes more into the folder of the run, once and before all parts. */

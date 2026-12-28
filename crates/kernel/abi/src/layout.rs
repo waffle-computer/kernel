@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all that the page, its Workers and the core have to agree about. Each of them has to say the same one.
-pub const VERSION: i32 = -324183356;
+pub const VERSION: i32 = 125537422;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -551,6 +551,7 @@ pub mod head {
     pub const PAGES: u32 = 100;
     pub const NEXT_FILE: u32 = 104;
     pub const MOVED: u32 = 192;
+    pub const LATEST_SAVED: u32 = 240;
     pub const WATCHED: u32 = 248;
     pub const RETIRED: u32 = 256;
     pub const DISK_HOLD: u32 = 1280;

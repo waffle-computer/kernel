@@ -5,7 +5,6 @@ import {
   type FileFacts,
   FileType,
   newStat,
-  OpenFlag,
   type FilesInRust,
   type PageFilesInRust,
   ROOT_INO,
@@ -14,8 +13,9 @@ import {
   USER,
 } from "../../../core.ts"
 import type { PageFiles } from "../../page-files.ts"
+import { Emptying, TO_EMPTY } from "./emptying.ts"
+import { type Listed, namesIn } from "./listing.ts"
 import { above, bare, fromStore, lastOf, toStore, within } from "./paths.ts"
-import { ROOT } from "./rights.ts"
 import {
   failure,
   type Found,
@@ -29,19 +29,9 @@ import {
 import type { Ways } from "./ways.ts"
 
 const TOP = "/"
-/** Somebody who fills a directory all the time cannot keep the page busy forever. */
+/** A directory that changes all the time cannot keep the page busy forever. */
 const TRIES = 5
 
-interface Listed {
-  readonly name: string
-  readonly ino: number
-  readonly type: number
-}
-/** Makes a change to a name, and answers what it answers. With the core in Rust it is told what goes beside the call. */
-type Act = (
-  work: () => number,
-  inRust: (rust: PageFilesInRust, beside: SaidBeside) => number | undefined,
-) => Promise<number>
 export interface Looked extends Found {
   /** Only of a directory. */
   readonly children?: ReadonlyMap<string, Found>
@@ -91,29 +81,11 @@ export class Tree {
   private async childrenOf(handle: number, name: string): Promise<Map<string, Found>> {
     const row = this.files.inoOf(handle)
     const all = new Map<string, Found>()
-    for (const { name: child, ino } of await this.listOpen(handle, name)) {
+    for (const { name: child, ino } of await namesIn(this.steps, handle, name)) {
       const found = await this.steps.find(row, child, false)
       // Otherwise it is gone, or another one has its name by now.
       if (found?.stat.ino === ino) all.set(fromStore(child), found)
     }
-    return all
-  }
-  /** The names in a directory, in the order in which they were made. */
-  private async listOpen(handle: number, name: string): Promise<Listed[]> {
-    let all: Listed[] = []
-    const add = (each: string, ino: number, type: number): boolean => {
-      if (each !== "." && each !== "..") all.push({ name: each, ino, type })
-      return true
-    }
-    const inTypeScript = (): number => {
-      all = []
-      return this.files.readdir(handle, 0, add)
-    }
-    const inRust: InRust = (rust) => {
-      all = []
-      return rust.readdir(handle, 0, add)
-    }
-    await this.steps.step(name, inTypeScript, ROOT, inRust)
     return all
   }
   /** The paths of all that is below a directory and is no directory. Links in it are not followed. */
@@ -133,7 +105,7 @@ export class Tree {
   }
   /** None when somebody has removed or replaced it meanwhile. */
   private async namesNow(name: string, isTop: boolean): Promise<Listed[]> {
-    const list = (handle: number): Promise<Listed[]> => this.listOpen(handle, name)
+    const list = (handle: number): Promise<Listed[]> => namesIn(this.steps, handle, name)
     try {
       return await this.steps.usingDirectory(ROOT_INO, name, list, isTop)
     } catch (error) {
@@ -248,71 +220,40 @@ export class Tree {
         name,
       )
     if (name === TOP) throw failure(StoreErrno.BUSY, name)
-    const act: Act = async (work, inRust) => {
+    const act = async (
+      work: () => number,
+      inRust: (rust: PageFilesInRust, beside: SaidBeside) => number | undefined,
+    ): Promise<number> => {
       const result = await steps.changeNameOf(name, directory, work, inRust)
       if (result === -StoreErrno.AGAIN) throw await this.replaced(name, directory)
       return result
     }
-    return this.removeAll(ROOT_INO, name, act)
+    const top = {
+      name,
+      user: USER,
+      open: () =>
+        act(
+          () => {
+            top.user = files.uid
+            return files.open(ROOT_INO, name, TO_EMPTY, 0)
+          },
+          (rust, beside) => {
+            const handle = rust.open(name, TO_EMPTY, 0, beside)
+            top.user = rust.uid
+            return handle
+          },
+        ),
+      remove: () =>
+        act(
+          () => files.rmdir(ROOT_INO, name),
+          (rust, beside) => rust.rmdir(name, beside),
+        ),
+    }
+    return new Emptying(steps, top).run()
   }
   private async replaced(name: string, directory: FileFacts): Promise<VfsErrnoError> {
     const now = await this.steps.look(name, false)
     if (now && now.volume !== directory.volume) return failure(StoreErrno.XDEV, name)
     return new VfsErrnoError(Errno.ESTALE, `The directory was replaced: ${fromStore(name)}`)
-  }
-  /**
-   * `act` says for whom the names in `from` are changed. All that is in the directory goes for the same one. True only when the directory
-   * was removed here. False when nothing has the name in the end, because the directory can be somewhere else then.
-   */
-  private async removeAll(from: number, name: string, act: Act): Promise<boolean> {
-    const { files } = this
-    for (let tries = 0; ; tries++) {
-      const errno = await act(
-        () => files.rmdir(from, name),
-        (rust, beside) => rust.rmdir(name, beside),
-      )
-      if (errno === 0) return true
-      if (errno === -StoreErrno.NOENT) return false
-      // Somebody can have put something into it since it was emptied.
-      if (errno !== -StoreErrno.NOTEMPTY || tries === TRIES) throw failure(-errno, name)
-      await this.empty(from, name, act)
-    }
-  }
-  private removeFile(from: number, name: string, act: Act): Promise<number> {
-    return act(
-      () => this.files.unlink(from, name),
-      (rust, beside) => rust.unlink(name, beside),
-    )
-  }
-  private async empty(from: number, name: string, act: Act): Promise<void> {
-    const { files, steps } = this
-    let user = USER
-    const flags = OpenFlag.READ | OpenFlag.DIRECTORY | OpenFlag.NOFOLLOW
-    const handle = await act(
-      () => {
-        user = files.uid
-        return files.open(from, name, flags, 0)
-      },
-      (rust, beside) => {
-        const opened = rust.open(name, flags, 0, beside)
-        user = rust.uid
-        return opened
-      },
-    )
-    if (handle === -StoreErrno.NOENT) return
-    await steps.using(must(handle, name), name, () => this.removeIn(handle, name, user))
-  }
-  private async removeIn(handle: number, name: string, user: number): Promise<void> {
-    const { files, steps } = this
-    must(await steps.mayEmpty(handle), name)
-    const row = files.inoOf(handle)
-    const act: Act = (work, inRust) =>
-      steps.attempt(work, user, (rust, acts) => inRust(rust, { acts, from: row }))
-    for (const { name: child, type } of await this.listOpen(handle, name)) {
-      const isDirectory = type === FileType.DIR
-      const errno = isDirectory ? 0 : await this.removeFile(row, child, act)
-      if (isDirectory || errno === -StoreErrno.ISDIR) await this.removeAll(row, child, act)
-      else if (errno < 0 && errno !== -StoreErrno.NOENT) throw failure(-errno, child)
-    }
   }
 }
