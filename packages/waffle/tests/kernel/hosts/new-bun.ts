@@ -1,6 +1,6 @@
 /** The new kernel in Bun: its tables, its files and all programs in one thread. It has no disk. */
 import { bootWith } from "../check.ts"
-import { type ExitStatus, sh } from "../../../kernel/worker/driver.ts"
+import { type ExitStatus, sh } from "../worker/driver.ts"
 import { auditFiles, Kernel, PAGE_OWNER, PageInRust, programsLeft } from "../core.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { AsRoot } from "../../../kernel/page/own/as-root.ts"

@@ -4,7 +4,7 @@
  */
 import { expect, test as anyTest } from "bun:test"
 import { ENOENT } from "../../../kernel/abi/wire.ts"
-import { DASH, ENV, run, sh, type Terminal } from "../../../kernel/worker/driver.ts"
+import { DASH, ENV, run, sh, type Terminal } from "./driver.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
 import { whenStepped } from "../../../kernel/worker/stepped.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"

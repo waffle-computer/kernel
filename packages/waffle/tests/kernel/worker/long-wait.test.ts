@@ -1,7 +1,7 @@
 /** A wait of more than 24.8 days must not spin: `setTimeout` fires at once for a longer time. */
 import { afterEach, expect, mock, spyOn, test } from "bun:test"
 import { bootReleased, bootWith } from "../check.ts"
-import { ENV, run, sh } from "../../../kernel/worker/driver.ts"
+import { ENV, run, sh } from "./driver.ts"
 import { SCRATCH } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
 import { NAP_MS, putNap, sleeper } from "./nap.ts"

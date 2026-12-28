@@ -1,7 +1,8 @@
 /// <reference lib="webworker" />
 /** The Worker of the browser runners: the kernel's own, and what only tests ask of it. */
-import { type Result, sh } from "../../packages/waffle/kernel/worker/driver.ts"
-import { ops, receive, running } from "../../packages/waffle/kernel/worker/script/receive.ts"
+import { type Launch, type Result, sh } from "./driver.ts"
+import { auditFiles } from "../../packages/waffle/kernel/core.ts"
+import { ops, receive, running, serve } from "../../packages/waffle/kernel/worker/script/receive.ts"
 import type { ToWorker } from "../../packages/waffle/kernel/worker/messages.ts"
 import { CASES } from "../../packages/waffle/tests/kernel/cases/shell-cases.ts"
 import { shInBytes } from "../../packages/waffle/tests/kernel/foreign/in-bytes.ts"
@@ -24,6 +25,8 @@ interface Failing {
 globalThis.onmessage = (event: MessageEvent<ToWorker>) => {
   const { failing } = "setup" in event.data ? (event.data.setup.options as Failing) : {}
   if (failing) throw new Error(failing)
+  const { data } = event
+  if ("op" in data && data.op === "stream") return serve(data.id, stream.bind(null, data.id), data.args)
   return receive(event)
 }
 
@@ -33,8 +36,28 @@ export interface LoopTime {
   /** Milliseconds per command, one per batch, with the empty loop taken off. */
   readonly batches: readonly number[]
 }
-const { describe, diagnostics } = ops
+const diagnostics = (): string => String(running().diagnostics)
+async function stream(id: number, script: string) {
+  const text = new TextDecoder()
+  const { status, err } = await sh(running().host, script, {
+    atOnce: true,
+    stdout: (bytes) => postMessage({ id, text: text.decode(bytes, { stream: true }) }),
+  })
+  return { status, err: err + diagnostics() }
+}
+
 Object.assign(ops, {
+  sh: (script: string, more?: Partial<Launch>) => sh(running().host, script, more),
+  put: (path: string, bytes: ArrayLike<number>, mode?: number) =>
+    running().files.put(path, Uint8Array.from(bytes), mode),
+  counters: () => ({ ...running().host.counters }),
+  counts: () => running().kernel.counts(),
+  audit() {
+    const { kernel, files } = running()
+    return kernel.auditNow().concat(auditFiles(kernel, files))
+  },
+  diagnostics,
+  memories: () => running().host.slots.counts,
   /** Run scripts and compare what they print. Without any, the usual ones. */
   async check(scripts: typeof CASES = CASES) {
     const bad: { script: string; got: Result; out: string }[] = []
@@ -44,7 +67,7 @@ Object.assign(ops, {
       if (got.out !== out || got.status !== status) bad.push({ script, got, out })
     }
     now = ""
-    return { total: scripts.length, bad, diagnostics: await diagnostics() }
+    return { total: scripts.length, bad, diagnostics: diagnostics() }
   },
   /** The time of a command in a shell loop. The shell's own loop is measured and taken off. */
   async loop(command: string, count: number, batches: number): Promise<LoopTime> {
@@ -68,7 +91,7 @@ Object.assign(ops, {
   interrupt: (argv: readonly string[], restMs: number) => interrupt(running().host, argv, restMs),
   neighbour: (guest: string, runs: number) => neighbour(running().host, guest, runs),
   grow: (mib: number) => grow(running().host, mib),
-  describe: async () => `${now}\n${await describe()}`,
+  describe: () => `${now}\n${running().host.describe()}${diagnostics()}`,
   /** Make garbage, so that the engine collects it and may drop code that nobody uses. */
   async churn(mib: number) {
     let kept: number[][] = []

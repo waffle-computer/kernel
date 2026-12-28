@@ -437,6 +437,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("connect that doesn't wait", client.connect(quick, FAR), NetErrno.INPROGRESS)
     f.equal("another one", client.connect(quick, FAR), NetErrno.ALREADY)
     f.equal("send before that", client.send(quick, ONE), Errno.AGAIN)
+    f.equal("a long one before that", client.send(quick, ONE, PIPE_BYTES), Errno.AGAIN)
     accepted(0)()
     f.equal("connect that finds it made", client.connect(quick, FAR), 0)
     f.equal("and the next", client.connect(quick, FAR), NetErrno.ISCONN)

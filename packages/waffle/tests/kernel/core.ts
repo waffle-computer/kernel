@@ -4,11 +4,17 @@ export { RustCore } from "../../kernel/core/core.ts"
 export { PageInRust } from "../../kernel/core/page-in-rust.ts"
 export { makeFast } from "../../kernel/core-ts/combined/core/fast.ts"
 export { ringAlarm } from "../../kernel/core-ts/combined/kernel/alarms.ts"
-export { LibcOpen } from "../../kernel/core-ts/combined/calls.ts"
-export { CONTINUED, stoppedBy } from "../../kernel/core-ts/combined/kernel/child-status.ts"
+export { LIBC_CANCEL, LibcOpen } from "../../kernel/core-ts/combined/calls.ts"
+export {
+  CONTINUED,
+  SENT,
+  STOPPED,
+  stoppedBy,
+} from "../../kernel/core-ts/combined/kernel/child-status.ts"
 export {
   type ChildStart,
   type JobRequest,
+  MODULE_TAG,
   WaitEvent,
 } from "../../kernel/core-ts/combined/kernel/kernel.ts"
 export {
@@ -47,6 +53,7 @@ export {
 export { beganIn, begin, FIRST_PROCESS_LOAD } from "../../kernel/core-ts/combined/kernel/memory.ts"
 export { check, checkDisk } from "../../../../lab/files/src/shared/check.ts"
 export {
+  AskField,
   COLD_MAP,
   DIRECT_PAGES,
   COMPUTED,
@@ -60,10 +67,12 @@ export {
   LAST_COOKIE,
   LAST_FILE,
   LOCK_NUMBER,
+  MapPage,
   LOCK_OWNER,
   LOCK_WAITERS,
   MAX_WORKERS as MOST_STORE_OWNERS,
   ModeFlag,
+  NAME_LENGTH,
   ONE_TURN,
   ON_DISK,
   OverflowField,
@@ -83,7 +92,7 @@ export {
   NAME_REMOVED,
 } from "../../kernel/core-ts/files/src/shared/layout.ts"
 export { freePage, freeSlot } from "../../kernel/core-ts/files/src/shared/changes.ts"
-export { bucketOf } from "../../kernel/core-ts/files/src/shared/name-hash.ts"
+export { bucketOf, hashOf } from "../../kernel/core-ts/files/src/shared/name-hash.ts"
 export { leftInMemory } from "../../kernel/core-ts/files/src/shared/disk-state.ts"
 export { LOCK_MISUSED, LockMisused, LockTaken } from "../../kernel/core-ts/files/src/shared/lock.ts"
 export { MORE, stepPages } from "../../kernel/core-ts/files/src/shared/shared-store.ts"
@@ -112,6 +121,7 @@ export {
   NO_END,
 } from "../../kernel/core-ts/terminals/kernel/locks.ts"
 export { type Address, SocketState } from "../../kernel/core-ts/terminals/kernel/sockets.ts"
+export { EVENTS_TAG, ROWS_TAG } from "../../kernel/core-ts/terminals/kernel/watches.ts"
 export * as KernelRows from "../../kernel/core-ts/combined/kernel/layout.ts"
 export * as ModuleRows from "../../kernel/core-ts/terminals/kernel/rows.ts"
 export {
