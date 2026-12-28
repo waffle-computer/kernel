@@ -3,20 +3,22 @@
  * file that was opened, because by then the name, or a link on the way to it, may lead to another one. The same file can be
  * compiled before anybody starts it.
  */
-import { ENOMEM, ETXTBSY } from "../abi/wire.ts"
+import { ENOENT, ENOMEM, ETXTBSY } from "../abi/wire.ts"
 import {
   type Files,
   FileType,
   keyOf,
   newStat,
+  NO_THREAD,
   OpenFlag,
   type ProgramFacts,
   type ProgramFiles,
   ROOT_INO,
   type Rounds,
+  type RustCore,
   type StoreStat as Stat,
   type Task,
-  type Unfinished,
+  Unfinished,
   versionOf,
 } from "../core.ts"
 import { isFailedAllocation } from "../../proc/intrinsics/allocation.ts"
@@ -219,6 +221,7 @@ function roomFor(length: number): Uint8Array<ArrayBuffer> | undefined {
 
 /** What a Worker has to compile it. */
 export interface Compiler {
+  readonly core: RustCore | undefined
   readonly files: Files
   readonly budget: MemoryBudget
   readonly programs: KnownPrograms
@@ -234,24 +237,64 @@ export async function compileAhead(
   compiler: Compiler,
   path: string,
 ): Promise<CompiledFile | undefined> {
-  const { files } = compiler
+  const { files, core } = compiler
+  if (core) return compileInRust(compiler, core, path)
   const handle = await files.patient(() => {
     files.actFor(0, 0)
     return files.open(ROOT_INO, path, OpenFlag.READ, 0)
   })
   if (handle < 0) return undefined
   try {
-    return await compileOpen(compiler, handle)
+    const stat = statOf(files, handle)
+    if (stat.type !== FileType.FILE || stat.aux !== 0) return undefined
+    const key = keyOfStat(stat)
+    return await compileOpen(compiler, {
+      key,
+      size: stat.size,
+      read: (into, at) => files.readAt(handle, into, at),
+      check: () => (keyOfStat(statOf(files, handle)) === key ? 0 : -ETXTBSY),
+    })
   } finally {
     await files.patient(() => files.close(handle))
   }
 }
-async function compileOpen(compiler: Compiler, handle: number): Promise<CompiledFile | undefined> {
-  const stat = statOf(compiler.files, handle)
-  // One of the image, or its contents are still to come.
-  if (stat.type !== FileType.FILE || stat.aux !== 0) return undefined
-  const key = keyOfStat(stat)
-  if (isNew(compiler.programs.in(key))) await load(compiler, handle, key, stat.size)
+type Ahead = Pick<Contents, "key" | "size" | "read" | "check">
+
+/** The Worker's disk row is shared with fills, so they take turns in the same queue. No process waits. */
+async function compileInRust(
+  compiler: Compiler,
+  core: RustCore,
+  path: string,
+): Promise<CompiledFile | undefined> {
+  const by = new Unfinished(NO_THREAD)
+  let opened: ProgramFacts | undefined
+  try {
+    await compiler.files.patient(() => {
+      const found = core.openProgram(NO_THREAD, path, by)
+      if (typeof found !== "object") return found ?? -ENOENT
+      opened = found
+      return 0
+    })
+    if (!opened) return undefined
+    return await compileOpen(compiler, aheadOf(core, opened, by))
+  } finally {
+    if (opened) core.forgetProgram(NO_THREAD, opened.handle)
+  }
+}
+function aheadOf(core: RustCore, { handle, key, size }: ProgramFacts, by: Unfinished): Ahead {
+  return {
+    key,
+    size,
+    read: (into, at) => core.readProgram(NO_THREAD, handle, into, at, by) ?? -ENOENT,
+    check: () => {
+      const now = core.openedProgram(NO_THREAD, handle)
+      return typeof now === "object" && now.key === key ? 0 : -ETXTBSY
+    },
+  }
+}
+async function compileOpen(compiler: Compiler, file: Ahead): Promise<CompiledFile | undefined> {
+  const { key } = file
+  if (isNew(compiler.programs.in(key))) await load(compiler, file)
   const program = compiler.programs.in(key)
   await worked(program)
   const { toRun } = program
@@ -261,27 +304,29 @@ async function compileOpen(compiler: Compiler, handle: number): Promise<Compiled
   return { key, compiled: { ...compiledOf(toRun), source: undefined } }
 }
 /** Begins to compile it, unless it is a script, somebody else has while it was read, or there is no memory for it. */
-async function load(compiler: Compiler, handle: number, key: string, size: number): Promise<void> {
+async function load(compiler: Compiler, file: Ahead): Promise<void> {
   const { files, budget } = compiler
+  const { key, size } = file
   const held = budget.holdNow(size)
   if (!held) return
-  const bytes = await readOpen(files, handle, size).catch(() => undefined)
-  const program = compiler.programs.in(key)
-  // When somebody has written to it meanwhile, these may be parts of two programs.
-  if (isNew(program) && bytes && isWasm(bytes) && keyOfStat(statOf(files, handle)) === key)
-    return compiler.load(program, { bytes, back: held.back })
-  held.back()
+  let lent = false
+  try {
+    const bytes = await readOpen(files, file).catch(() => undefined)
+    const program = compiler.programs.in(key)
+    if (!bytes || !isNew(program) || !isWasm(bytes) || file.check() !== 0) return
+    compiler.load(program, { bytes, back: held.back })
+    lent = true
+  } finally {
+    if (!lent) held.back()
+  }
 }
 /** Undefined when not all of them can be read. */
-async function readOpen(
-  files: Files,
-  handle: number,
-  size: number,
-): Promise<Uint8Array<ArrayBuffer> | undefined> {
+async function readOpen(files: Files, file: Ahead): Promise<Uint8Array<ArrayBuffer> | undefined> {
+  const { size } = file
   const bytes = new Uint8Array(size)
   let at = 0
   for (let n = 1; n > 0 && at < size; at += Math.max(0, n))
-    n = await files.patient(() => files.readAt(handle, bytes.subarray(at, at + READ_BYTES), at))
+    n = await files.patient(() => file.read(bytes.subarray(at, at + READ_BYTES), at))
   return at === size ? bytes : undefined
 }
 function statOf(files: Files, handle: number): Stat {

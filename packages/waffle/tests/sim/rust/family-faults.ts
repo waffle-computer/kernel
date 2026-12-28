@@ -4,9 +4,23 @@ import { Fault } from "../parts/families/mistakes.ts"
 import { Crate } from "./crates.ts"
 
 const { ENDS, CALLS } = Crate
+const clearNews = "return me.set(child.row().news(), ChildNews::None);"
+const sendChildSignal = "    send(me, parent, Signal::CHLD);\n"
 export const familyFaults = [
-  fault(...Fault.REPEAT, ENDS, "return me.set(child.row().news(), ChildNews::None);", "return;"),
-  fault(...Fault.NEWS, Crate.SIGNALS, "    send(me, parent, Signal::CHLD);\n", ""),
+  fault(...Fault.REPEAT, ENDS, clearNews, "return;"),
+  fault(...Fault.NEWS, Crate.SIGNALS, sendChildSignal, ""),
+  fault(
+    ...Fault.REPEAT_CONTINUE,
+    ENDS,
+    clearNews,
+    "if !child.row().news().is(ChildNews::Continued) { me.set(child.row().news(), ChildNews::None); } return;",
+  ),
+  fault(
+    ...Fault.CONTINUE_NEWS,
+    Crate.SIGNALS,
+    sendChildSignal,
+    "    if news != ChildNews::Continued { send(me, parent, Signal::CHLD); }\n",
+  ),
   fault(...Fault.ADOPT, ENDS, "            tell_parent_of_end(me, other);\n", ""),
   fault(
     ...Fault.RESUME,
@@ -20,7 +34,7 @@ export const familyFaults = [
   fault(...Fault.PID, ENDS, "row.pid().is(pid)", "true"),
   fault(...Fault.IGNORE, ENDS, "above.ignored().get().has(Signal::CHLD)", "false"),
   fault(...Fault.BLOCKED, Crate.SIGNALS, "dropped && !blocked", "dropped || blocked"),
-  fault(...Fault.EXIT, ENDS, "    send(me, parent, Signal::CHLD);\n", ""),
+  fault(...Fault.EXIT, ENDS, sendChildSignal, ""),
   fault(
     ...Fault.FIRST,
     CALLS,

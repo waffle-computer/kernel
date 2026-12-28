@@ -57,20 +57,23 @@ const OWN: u64 = 0;
 const LEFT_OVER: u64 = 1;
 const SAVED: u64 = 1 << u32::BITS;
 
+enum Requester {
+    Thread,
+    Worker,
+}
+
 /// Asks for what the last call needed. `asked` is how often this one has done so. The answer is for [`is_brought`].
 #[unsafe(no_mangle)]
 pub extern "C" fn ask_disk(caller: u32, asked: u32) -> LongAnswer {
-    let me = Caller::of(caller);
-    ask(me, me.slot.load(), asked).into()
+    ask(Caller::of(caller), Requester::Thread, asked).into()
 }
 /// The same for what a Worker does for no process, as when it copies what the page has brought. It has a row of its own for that.
 #[unsafe(no_mangle)]
 pub extern "C" fn ask_disk_alone(caller: u32, asked: u32) -> LongAnswer {
-    let me = Caller::of(caller);
-    ask(me, me.worker.load(), asked).into()
+    ask(Caller::of(caller), Requester::Worker, asked).into()
 }
 #[inline(always)]
-fn ask(me: Caller, row: &Load, asked: u32) -> Result<u64, Refusal> {
+fn ask(me: Caller, requester: Requester, asked: u32) -> Result<u64, Refusal> {
     /// Each directory of a path may have to be brought. More means that they push each other out of memory.
     const MOST_NAMES: u32 = 4096;
     let area = me.area();
@@ -79,6 +82,10 @@ fn ask(me: Caller, row: &Load, asked: u32) -> Result<u64, Refusal> {
     if is_disk_gone() {
         return Err(Errno::EIO.into());
     }
+    let row = match requester {
+        Requester::Thread => me.slot.load(),
+        Requester::Worker => me.worker.load(),
+    };
     let first = area.need_first().get();
     if let Some(what) = unanswered(me, row, area, first)? {
         return Ok(what);
@@ -105,8 +112,11 @@ fn ask(me: Caller, row: &Load, asked: u32) -> Result<u64, Refusal> {
         return Ok(saved(ticket));
     }
     let (of, first, count) = (area.need_of().get(), first as u32, area.need_count().get());
-    // The page doesn't wait here for the answer. It goes away, and makes its call from the start again.
-    refused(row, of, first)?;
+    // The page retries its thread's call from the start. A Worker polls its own request
+    // with is_brought_alone, so a completed answer here belongs to an earlier call.
+    if let Requester::Thread = requester {
+        refused(row, of, first)?;
+    }
     put_question(row, of, first, count);
     // Either whoever loses the disk sees the question, or this sees that nobody will answer it.
     if is_disk_gone() {
