@@ -598,6 +598,21 @@ test("neither does a page whose disk Worker has ended", async () => {
   page.changes.leaveNote()
   expect(notesIn(site)).toEqual([])
 })
+test("a page that takes its note away just before another one marks it leaves no mark behind", async () => {
+  const { site, page } = await changed()
+  page.giveAway()
+  page.changes.leaveNote()
+  const { storage } = site
+  storage.beforeWriting = () => {
+    storage.beforeWriting = () => {}
+    page.changes.leaveNote()
+  }
+  const other = await site.open()
+  other.hearAll()
+  await page.end()
+  expect(await heard(other)).toEqual([loss()])
+  expect(notesIn(site)).toEqual([])
+})
 test("a site that was cleared has lost nothing that anybody has to tell", async () => {
   const { site, page } = await changed()
   await page.close()

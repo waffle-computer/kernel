@@ -241,9 +241,11 @@ export class LostChanges {
   private async tell(writer: string, judged: string, since: number): Promise<void> {
     const { signal } = this.over
     const tellOnce = (): void => {
-      const notes = signal.aborted ? [] : this.notesOf(writer)
+      if (signal.aborted) return
+      const notes = this.notesOf(writer)
       const latest = notes.at(-1)
-      if (!latest || !notes.some(({ key }) => key === judged)) return
+      // Its page can have taken it away just before its mark was there.
+      if (!latest || !notes.some(({ key }) => key === judged)) return this.remove(judged)
       this.removeAll(notes)
       this.toldOf.add(writer)
       const { left } = latest.note

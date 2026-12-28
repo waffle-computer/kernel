@@ -26,6 +26,8 @@ export class PlayedStorage implements NoteStorage {
   /** The calls that throw. */
   refused: readonly (keyof NoteStorage)[] = []
   calls = 0
+  /** Is called before something is written. Another page can be quicker, and whoever writes doesn't see that any more. */
+  beforeWriting: (key: string) => void = () => {}
   /** Is called after each change. The browser can end a page there, and this is what it leaves. */
   onChange: () => void = () => {}
   private allow(call: keyof NoteStorage): void {
@@ -46,6 +48,7 @@ export class PlayedStorage implements NoteStorage {
   }
   setItem(key: string, value: string): void {
     this.allow("setItem")
+    this.beforeWriting(key)
     this.entries.set(key, value)
     this.onChange()
   }
