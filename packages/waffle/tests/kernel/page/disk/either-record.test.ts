@@ -165,7 +165,7 @@ async function kindsOf(made: Made): Promise<Map<Kind, string[]>> {
     return one
   }
   const kinds = new Map<Kind, string[]>()
-  const places = Object.keys(made.at) as Place[]
+  const places = (Object.keys(made.at) as Place[]).filter((place) => !place.endsWith(" record"))
   for (const [damaged, unread] of Array.from(some(places)).flatMap(splits)) {
     const later = await Promise.all(splits(unread).map(([lost]) => without(damaged.concat(lost))))
     const now = unread.length > 0 ? await looks(damaged, unread) : later[0]!
@@ -178,7 +178,7 @@ async function kindsOf(made: Made): Promise<Map<Kind, string[]>> {
 /** The folder that each start gives away is in the node that both trees have. So one bad block hits it, whatever a start goes by. */
 function hasOldFolder({ file, at }: Made): boolean {
   const { disk } = mounted(new MemoryFile(file), SIZES)
-  const { file: folder } = findName(disk.index, new TextEncoder().encode(EMPTIED.name))!
+  const { file: folder } = findName(disk.index, EMPTIED.name)!
   return leavesOf(disk).some(({ block, files }) => block === at.shared && files.includes(folder))
 }
 

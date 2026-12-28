@@ -5,7 +5,7 @@ import { mutants } from "../disk/mutants.ts"
 import { runDefect, runInput, turnsOf } from "../disk/trace.ts"
 import { prepareSubject, Verdict } from "../engine.ts"
 import { HANG_MS, testFaults, testSeeds } from "../seed-tests.ts"
-import { diskFaults, diskFaultsInCalls, LOCKED_STAT } from "./disk-faults.ts"
+import { diskFaults, diskFaultsInCalls, LOCKED_STAT, pageFaults } from "./disk-faults.ts"
 import { defectsInRust, diskInRust, isForRust } from "./disk-suites.ts"
 
 const SEEDS = 100
@@ -35,9 +35,9 @@ test(
   HANG_MS,
 )
 
-test("every fault in the calls in TypeScript has one of its name in Rust", () => {
+test("every fault in the core in TypeScript has one of its name with the core in Rust", () => {
   const inTypescript = mutants.filter((fault) => !isForRust(fault)).map(({ name }) => name)
-  const inRust = new Set(diskFaults.map(({ name }) => name))
+  const inRust = new Set(diskFaults.concat(pageFaults).map(({ name }) => name))
   expect(inTypescript.length).toBeGreaterThan(0)
   expect(inTypescript.filter((name) => !inRust.has(name))).toEqual([])
 })
@@ -49,7 +49,7 @@ testFaults(diskInRust, [
   "sync-does-not-wait-for-a-commit-under-way",
 ])
 
-const planted = defectsInRust(mutants.concat(diskFaults, diskFaultsInCalls)).map(
+const planted = defectsInRust(mutants.concat(diskFaults, pageFaults, diskFaultsInCalls)).map(
   ([found, defect]) => [found, defect.name, defect] as const,
 )
 test.each(planted)(

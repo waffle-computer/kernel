@@ -28,6 +28,32 @@ async function hearsOfClear(t: Tabs, old: StorePage): Promise<void> {
   const reason = await old.call("hearsOfLoss")
   t.check("it hears that the site was cleared", reason === OwnerLossReason.StorageLost, reason)
 }
+/** A little less than the page waits for the sign, because clocks are rounded. */
+const LOOKS_MS = 490
+const endsUnsigned = (what: string, trouble: Trouble): PageCase => ({
+  name: `a runtime that is being ended hears of ${what}`,
+  engines: FAULTY,
+  async work(t, volume) {
+    const old = await openPage(t)
+    const late = trouble === Trouble.LATE_SIGN
+    await old.call("holdSign", late)
+    const failed = await old.call("start", volume, trouble)
+    t.check("the start is well", failed === null, failed)
+    const ending = old.call("stop")
+    const signed = await old.call("reached")
+    if (late && !signed) {
+      await old.call("go")
+      await old.call("showSign")
+      await ending
+      throw new Error("The disk Worker entered close without receiving the site sign")
+    }
+    await clear(t)
+    await old.call("showSign")
+    t.check("it says that the site was cleared", (await ending)?.code === LOST, await ending)
+    await old.close()
+    await expectUsable(t, await startedOrCleared(t, await openPage(t), volume), volume)
+  },
+})
 const inClose: readonly PageCase[] = [
   {
     name: "a hidden page whose site is cleared during its last save hears that its volume is gone once it is shown",
@@ -95,20 +121,52 @@ const inClose: readonly PageCase[] = [
       await expectUsable(t, await startedOrCleared(t, await openPage(t), volume), volume)
     },
   },
+  endsUnsigned("a clear that came before its page had read the site's sign", Trouble.PAUSE_CLOSE),
+  endsUnsigned(
+    "such a clear, also when the browser is slow to tell its disk Worker the sign",
+    Trouble.LATE_SIGN,
+  ),
   {
-    name: "eraseCorrupt ends although its Worker never comes back from closing the damaged file after a clear",
+    name: "eraseCorrupt handles a rejected lock while the page waits for the sign",
+    async work(t, volume) {
+      const page = await openPage(t)
+      await page.call("holdSign")
+      const result = await page.call("eraseWithoutLocks", volume)
+      t.check("only the caller gets the lock error", result.received && !result.escaped, result)
+      await page.close()
+    },
+  },
+  {
+    name: "eraseCorrupt starts its Worker only once it has looked for the site's sign, and does without one that never comes",
+    async work(t, volume) {
+      const page = await withVolume(t, volume)
+      await page.call("order", Deed.TEAR, volume)
+      await page.call("holdSign")
+      const failed = await page.call("erase", volume)
+      t.check("it erases the volume", failed === null, failed)
+      const waitedMs = await page.call("waitedForSign")
+      t.check("the page has looked first", waitedMs >= LOOKS_MS, waitedMs)
+      const again = await page.call("start", volume)
+      t.check("the volume can be made again", again === null, again)
+      await expectUsable(t, page, volume)
+    },
+  },
+  ...[false, true].map((late): PageCase => ({
+    name: `eraseCorrupt ends although its Worker never comes back from closing the damaged file after a clear${late ? " before the page sees the sign" : ""}`,
     engines: FAULTY,
     async work(t, volume) {
       const old = await withVolume(t, volume)
       await old.call("order", Deed.TEAR, volume)
+      if (late) await old.call("holdSign")
       const erasing = old.call("erase", volume, Trouble.PAUSE_CLOSE)
       await clearWhileClosing(t, old)
+      if (late) await old.call("showSign")
       const failed = await erasing
       t.check("it says that the site was cleared", failed?.code === LOST, failed)
       await old.close()
       await expectUsable(t, await startedOrCleared(t, await openPage(t), volume), volume)
     },
-  },
+  })),
 ]
 
 /** Longer than a page waits before it says by itself that the site was cleared. */

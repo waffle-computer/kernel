@@ -2,16 +2,17 @@
 import { setFileState } from "../../../store/disk/disk-hold.ts"
 import type { StoreWords } from "../../../store/disk/unsaved.ts"
 import {
+  Durable,
   END,
   FileState,
+  formatFiles,
   Head,
   InodeField,
   layoutOf,
   ROOT_INO,
-  SharedStore,
   type StoreSizes,
 } from "../core.ts"
-import type { DiskSetup } from "../../../kernel/page/disk-worker.ts"
+import type { DiskSetup } from "../../../kernel/page/disk-messages.ts"
 import type { SystemOptions } from "../../../kernel/page/system.ts"
 import { DiskNews, type FromDisk, type Lost, type ToDisk } from "../../../kernel/tabs/news.ts"
 import type { RecordBook, VolumeRecord } from "../../../kernel/tabs/record.ts"
@@ -63,7 +64,7 @@ export class PlayedDisk {
 function emptyStore(): StoreWords {
   const at = layoutOf(SIZES)
   const memory = new SharedArrayBuffer(at.bytes)
-  SharedStore.format(memory, at, true)
+  formatFiles(memory, at, Durable.DISK)
   return { w: new Int32Array(memory), at }
 }
 

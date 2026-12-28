@@ -38,9 +38,13 @@ export async function openPage(t: Tabs): Promise<StorePage> {
   return { call: call as Call, close: () => page.close() }
 }
 /** A volume with one file in it, and nobody who has it open. */
-export async function withVolume(t: Tabs, volume: string): Promise<StorePage> {
+export async function withVolume(
+  t: Tabs,
+  volume: string,
+  shutdownTimeoutMs?: number,
+): Promise<StorePage> {
   const page = await openPage(t)
-  const failed = await page.call("start", volume)
+  const failed = await page.call("start", volume, undefined, false, shutdownTimeoutMs)
   if (failed) throw new Error(`a healthy start failed: ${failed.message}`)
   await page.call("write", FILE, "kept")
   await stopped(page)

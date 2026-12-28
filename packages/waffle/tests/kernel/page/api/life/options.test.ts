@@ -185,3 +185,26 @@ test("the host and mount plan use the first reading of the page's options", asyn
     await runtime.dispose()
   }
 })
+
+test("a throwing ownership signal leaves no page or abort listeners behind", () => {
+  let listeners = 0
+  const listen = () => {
+    listeners++
+    return () => void listeners--
+  }
+  const view = { isHidden: () => false, isStoppedWhenHidden: () => false, listen }
+  const signal: AbortSignal = {
+    get aborted(): never {
+      throw new Error("cannot read signal")
+    },
+    reason: undefined,
+    onabort: null,
+    addEventListener: () => void listeners++,
+    removeEventListener: () => void listeners--,
+    dispatchEvent: () => true,
+    throwIfAborted: () => {},
+  }
+  const options = { ...saved(), workspaceOwnership: { signal } }
+  expect(() => createRuntime(options, undefined, view)).toThrow("cannot read signal")
+  expect([listeners, runtimeAvailability().state]).toEqual([0, "free"])
+})

@@ -12,7 +12,7 @@ import {
   Words,
 } from "../../kernel/core.ts"
 import { nsAt, nsOf, putNs } from "../time.ts"
-import { isMissing } from "./disk-file.ts"
+import { isMissing, Unreadable } from "./disk-file.ts"
 import { type Index, readInode } from "./index.ts"
 import { Item } from "./items.ts"
 
@@ -24,6 +24,14 @@ export interface Emptied {
   readonly owner: number
 }
 
+/** What a start has changed for that. */
+export interface Given {
+  readonly records: Int32Array
+  /** The device didn't give something just now. With that, the old contents could be freed, or the new folder made. */
+  readonly isUnsure: boolean
+}
+export const NOTHING_GIVEN: Given = { records: new Int32Array(0), isUnsure: false }
+
 const NAME_BYTES = (1 << TYPE_SHIFT) - 1
 
 /**
@@ -32,20 +40,21 @@ const NAME_BYTES = (1 << TYPE_SHIFT) - 1
  * never writes anything leaves the volume as it was, and the next one does the same again. Nothing changes when the folder is
  * empty already, or when there is none.
  */
-export function giveAway(index: Index, { name, mode, owner }: Emptied): Int32Array {
-  const out = new Words()
-  const named = findName(index, new TextEncoder().encode(name))
-  if (!named) return out.taken()
+export function giveAway(index: Index, { name, mode, owner }: Emptied): Given {
+  const named = findName(index, name)
+  if (!named) return NOTHING_GIVEN
+  const device = new Asked()
   let old: Int32Array | undefined
-  isReadable(() => (old = readInode(index.tree, named.file)))
-  if (old && isAsNew(old, mode, owner)) return out.taken()
+  device.gives(() => (old = readInode(index.tree, named.file)))
+  if (old && isAsNew(old, mode, owner)) return NOTHING_GIVEN
 
+  const out = new Words()
   const root = readInode(index.tree, ROOT_INO)!
   const time = nextTime(index)
   root.set(time, Saved.MTIME)
   root.set(time, Saved.CTIME)
   if (named.type === FileType.DIR) root[Saved.NLINK]!--
-  if (hasPlaceForNew(index)) {
+  if (hasPlaceForNew(index, device)) {
     const file = index.newFile()
     root[Saved.NLINK]!++
     putInode(out, file, emptyFolder(mode, owner, time))
@@ -60,16 +69,17 @@ export function giveAway(index: Index, { name, mode, owner }: Emptied): Int32Arr
   if (old) putInode(out, named.file, withoutName(old))
   const records = out.taken()
   index.apply(records, { placed: () => {}, freed: () => {} })
-  return records
+  return { records, isUnsure: device.isUnsure }
 }
 /**
  * The newest files are at the end of the tree. With damage there, a volume can be read but takes no new file. Then the name only goes
  * away, and whoever needs the folder makes it.
  */
-function hasPlaceForNew(index: Index): boolean {
-  return isReadable(() => index.tree.find(index.nextFile, Item.INODE, 0))
+function hasPlaceForNew(index: Index, device: Asked): boolean {
+  return device.gives(() => index.tree.find(index.nextFile, Item.INODE, 0))
 }
-function emptyFolder(mode: number, owner: number, time: Int32Array): Int32Array {
+/** In the top directory, or that one itself. */
+export function emptyFolder(mode: number, owner: number, time: Int32Array): Int32Array {
   const inode = new Int32Array(Saved.WORDS)
   inode[Saved.MODE] = (FileType.DIR << TYPE_SHIFT) | mode
   inode[Saved.NLINK] = 2
@@ -97,14 +107,20 @@ export function putInode(out: Words, file: number, inode: Int32Array): void {
   out.push(Record.INODE, file, NO_CUT, count, ...inode.subarray(0, count))
 }
 
-/** Whether the disk gives what was written there. */
-function isReadable(look: () => void): boolean {
-  try {
-    look()
-    return true
-  } catch (error) {
-    if (isMissing(error)) return false
-    throw error
+/** What a start asks for here and can do without. */
+class Asked {
+  /** Something couldn't be read. It may be there a moment later, and what is damaged will not. */
+  isUnsure = false
+  /** Whether the disk gives what was written there. */
+  gives(look: () => void): boolean {
+    try {
+      look()
+      return true
+    } catch (error) {
+      if (!isMissing(error)) throw error
+      this.isUnsure ||= error instanceof Unreadable
+      return false
+    }
   }
 }
 function isAsNew(inode: Int32Array, mode: number, owner: number): boolean {
@@ -121,18 +137,19 @@ interface Named {
   readonly length: number
   readonly words: Int32Array
 }
-/** A name in a folder. Fails when the disk doesn't give the names before it. */
-export function findName(index: Index, name: Uint8Array, folder = ROOT_INO): Named | undefined {
-  const padded = new Uint8Array(Math.ceil(name.length / 4) * 4)
-  padded.set(name)
+/** A name in the top folder. Fails when the disk doesn't give the names before it. */
+export function findName(index: Index, name: string): Named | undefined {
+  const bytes = new TextEncoder().encode(name)
+  const padded = new Uint8Array(Math.ceil(bytes.length / 4) * 4)
+  padded.set(bytes)
   const wanted = new Int32Array(padded.buffer)
   let found: Named | undefined
-  index.tree.scanFile(folder, Item.NAME, 0, (_, kind, cookie, words, at) => {
+  index.tree.scanFile(ROOT_INO, Item.NAME, 0, (_, kind, cookie, words, at) => {
     if (kind !== Item.NAME) return false
     const type = words[at + SavedName.LENGTH]! >>> TYPE_SHIFT
     const length = words[at + SavedName.LENGTH]! & NAME_BYTES
     const isIt =
-      length === name.length && wanted.every((word, i) => word === words[at + SavedName.NAME + i])
+      length === bytes.length && wanted.every((word, i) => word === words[at + SavedName.NAME + i])
     if (isIt) found = { file: words[at + SavedName.CHILD]!, type, cookie, length, words: wanted }
     return !isIt
   })

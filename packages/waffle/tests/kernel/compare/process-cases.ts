@@ -713,6 +713,8 @@ const PROCESSES: Cases = {
     prepare: (p) => p.kernel.kill(p.task.pid, Signal.KILL),
     call: forked,
   },
+  // These children belong to root. TypeScript always writes uid 0 and ignores unknown option bits.
+  // `core/repaired-calls.ts` checks both differences against Linux.
   "wait for one that has ended": {
     prepare: (p) => p.kernel.end(childOf(p).slot, STATUS),
     call: (p) => wait(p),

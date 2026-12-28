@@ -55,13 +55,13 @@ export async function holdAtCheckpoint(
 }
 
 function runCapture(): void {
-  if (process.env.WIRE_FILL === "1") writeSync(1, "x".repeat(600 * 1024))
-  writeSync(1, wireText)
-  writeSync(2, captureDiagnostics)
   process.once("SIGINT", () => {
     writeSync(2, captureTail)
     process.exit(7)
   })
+  if (process.env.WIRE_FILL === "1") writeSync(1, "x".repeat(600 * 1024))
+  writeSync(1, wireText)
+  writeSync(2, captureDiagnostics)
   setInterval(() => {}, 1000)
 }
 

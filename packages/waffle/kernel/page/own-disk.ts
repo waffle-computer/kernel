@@ -10,6 +10,7 @@ import {
   setFileState,
 } from "../../store/disk/disk-hold.ts"
 import { NO_ERROR } from "../../store/disk/head-values.ts"
+import type { Sign } from "../../store/disk/site-sign.ts"
 import { hasUnsaved, isAllKept, type StoreWords } from "../../store/disk/unsaved.ts"
 import { Errno, VfsErrnoError } from "../../vfs/errno.ts"
 import { FileState, Head } from "../core.ts"
@@ -30,7 +31,7 @@ import {
 } from "./disk-messages.ts"
 import { siteCleared } from "./site-cleared.ts"
 import { OtherBuild } from "./needs-reload.ts"
-import { type StartLimit, within } from "./start-limit.ts"
+import { StartClock, type StartLimit, TookTooLong, within } from "./start-limit.ts"
 import { answerOr, NEVER_STUCK, type StuckVolume, stuckVolume } from "./stuck-volume.ts"
 
 /** WebKit loses some wake-ups. */
@@ -47,7 +48,7 @@ export interface DiskHooks {
   /** Ends the wait for the volume, and with it the Worker. */
   readonly signal: AbortSignal | undefined
   /** From now on the Worker may touch the store. Before that, whatever ends it changes nothing there. */
-  readonly onGoAhead?: (() => void) | undefined
+  readonly onGoAhead?: ((sign: Promise<Sign>) => void) | undefined
   /** For its first word. The volume may be taken for much longer. */
   readonly startLimit?: StartLimit
   /** Settled when the Worker is gone. It has said that it is there before. The signal ends the wait. */
@@ -67,11 +68,15 @@ export class OwnDisk {
   found: FoundVolume | undefined
   /** When the device has last finished something. */
   private movedAt = -Infinity
+  private erasing?: StartClock
   /** The browser has ended it, and nothing else says so. */
   private isGone = false
   /** It has given the volume to others, and the page doesn't want it back any more. */
   private hasLetGo = false
   private ending: Promise<void> | undefined
+  private readonly signed = Promise.withResolvers<Sign>()
+  /** The site's sign, as the Worker has found it. It can come late, or never. */
+  readonly sign = this.signed.promise
   private readonly here = Promise.withResolvers<void>()
   private readonly opened = Promise.withResolvers<void>()
   private readonly lost = Promise.withResolvers<void>()
@@ -101,10 +106,11 @@ export class OwnDisk {
       disk.worker.postMessage(setup)
       const speaking = Promise.race([disk.here.promise, disk.opened.promise])
       await within(speaking, "the disk Worker", hooks.startLimit)
-      hooks.onGoAhead?.()
+      hooks.onGoAhead?.(disk.sign)
       disk.worker.postMessage({ goAhead: true } satisfies GoAhead)
       void disk.watch(over.signal)
-      await disk.opened.promise
+      if ("erase" in setup) await disk.waitForErasure()
+      else await disk.opened.promise
       return disk
     } catch (error) {
       await disk.end()
@@ -112,6 +118,17 @@ export class OwnDisk {
     } finally {
       signal?.removeEventListener("abort", stop)
       over.abort()
+    }
+  }
+  /** A mount can wait for another tab indefinitely. An erasure refuses a busy volume. */
+  private async waitForErasure(): Promise<void> {
+    this.erasing = new StartClock("the disk Worker", this.hooks.startLimit)
+    try {
+      await this.erasing.wait(this.opened.promise)
+    } catch (error) {
+      // After goAhead the Worker may already have deleted the file. Never retry that start.
+      if (!(error instanceof TookTooLong)) throw error
+      throw new VfsErrnoError(Errno.EIO, error.message)
     }
   }
   /** The browser may end it while it waits for the volume or mounts it. */
@@ -124,8 +141,10 @@ export class OwnDisk {
     }
   }
   private hear(data: FromDisk): void {
+    this.erasing?.moved()
     if ("here" in data) this.here.resolve()
     else if ("stage" in data) this.hooks.tellStage(data.stage, data.detail)
+    else if ("sign" in data) this.hearSign(data.sign)
     else if ("moved" in data) this.movedAt = performance.now()
     else if ("otherBuild" in data) this.opened.reject(new OtherBuild("the disk Worker"))
     else if ("otherLocks" in data) this.opened.reject(OTHER_LOCKS)
@@ -133,6 +152,11 @@ export class OwnDisk {
     else if ("erased" in data) this.opened.resolve()
     else if ("inDoubtSince" in data) this.hooks.onError(new SavesLost(data.inDoubtSince, true))
     else this.open(data)
+  }
+  /** The Worker may have waited for it before it closes the file, and the close then gets as much time as any other. */
+  private hearSign(sign: Sign): void {
+    this.movedAt = performance.now()
+    this.signed.resolve(sign)
   }
   private open({ lostSince, isInDoubt, found }: Extract<FromDisk, { ready: number }>): void {
     this.found = found

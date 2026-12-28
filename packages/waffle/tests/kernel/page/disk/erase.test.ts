@@ -90,18 +90,27 @@ const failuresOf = (reads: readonly number[]): Failure[] =>
       ),
     )
 
+/** So many volumes at a time. A start looks again after a pause, so most of the time nobody here computes. */
+const AT_ONCE = 16
+async function eachOf<T>(all: readonly T[], work: (one: T) => Promise<void>): Promise<void> {
+  const left = all.values()
+  const next = async (): Promise<void> => {
+    for (const one of left) await work(one)
+  }
+  await Promise.all(Array.from({ length: AT_ONCE }, next))
+}
 test("after a read that failed no volume is damaged for a start, and none is erased", async () => {
   const [starts, erasures] = [new Set<string>(), new Set<string>()]
   for (const from of [USED].concat(VITAL.map((at) => damagedAt(USED, at)))) {
     const whole = new FailingFile(from, () => false)
     await said(start(whole, IMAGE))
     expect(whole.reads.length).toBeLessThan(MOST_READS)
-    for (const fails of failuresOf(whole.reads)) {
+    await eachOf(failuresOf(whole.reads), async (fails) => {
       starts.add(await said(start(new FailingFile(from, fails), IMAGE)))
       const site = new Site(new FailingFile(from, fails))
       erasures.add(await site.erase(IMAGE))
       expect(site.files.size).toBe(1)
-    }
+    })
   }
   expect(starts).not.toContain(CORRUPT)
   expect(Array.from(erasures).toSorted()).toEqual(["EINVAL", "EIO"])

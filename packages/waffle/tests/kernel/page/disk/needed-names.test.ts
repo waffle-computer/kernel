@@ -1,5 +1,5 @@
 /** A start asks a volume only for the names that it can't do without, and an erase asks for the same ones. */
-import { afterAll, expect, test } from "bun:test"
+import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
 import { Making } from "../../../../kernel/core/making.ts"
 import type { Programs } from "../../../store/programs.ts"
 import { FileType, newStat, StoreErrno, USER } from "../../core.ts"
@@ -29,14 +29,16 @@ import { chooseForFile } from "../../scene.ts"
 
 await chooseForFile(afterAll)
 
+/** Most of these start the volume many times for each of its blocks. */
+const HANG_MS = 120_000
+setDefaultTimeout(HANG_MS)
+
 /** Their names take several blocks, which have nothing else in them. */
 const NAMES = 300
 const NAMES_IN_EACH = 100
 const MINE = Array.from({ length: 5 }, (_, i) => `/home/user/mine${i}`)
 const SHELLS = ["/usr/bin/sh", "/bin/sh"]
 const NOTHING = new Uint8Array()
-/** The first blocks of a volume. */
-const ROOTS = 2
 
 interface Volume {
   /** The folder with many names. Without one, all of them have some. */
@@ -109,9 +111,8 @@ async function damageEach({ image, whole }: Used, folder = "/"): Promise<string[
     const unread = (): MemoryFile => badAt(whole, at / PAGE)
     const now = await said(startUnchecked(unread(), image))
     expect({ at, now: await said(chosen(unread(), image)) }).toEqual({ at, now })
-    // Whoever waits for a block looks three times, and so does a start without one of the root records.
-    if (now === DONE && at >= ROOTS * PAGE)
-      expect({ at, now: await said(start(unread(), image)) }).toEqual({ at, now })
+    // Whoever waits for a block looks three times.
+    if (now === DONE) expect({ at, now: await said(start(unread(), image)) }).toEqual({ at, now })
     if (!unchecked) outcomes.add("fails")
     else if (namesIn(unchecked, folder) === -StoreErrno.IO)
       outcomes.add(`starts, own files right: ${hasMine(await start(damaged, image))}`)
@@ -146,6 +147,10 @@ const NEEDED: Readonly<Record<string, Volume>> = {
     folder: "/home/user/tools",
     link: ["/bin", "/home/user/tools"],
   },
+  "a folder of programs behind a link that isn't in the top directory": {
+    folder: "/srv/programs",
+    link: ["/usr/bin", "/srv/programs"],
+  },
   "/home": { folder: "/home" },
   "a folder on the way to /work": { folder: "/srv", link: ["/work", "/srv/work"] },
   "a folder to which /work leads by way of /tmp": {
@@ -174,7 +179,7 @@ test("a volume with damage in /tmp starts, with nothing in it, and has its files
   let hits = 0
   for (const at of blocksInUse(whole)) {
     const damaged = damagedAt(whole, at)
-    if (inspect(damaged, "/tmp") !== -StoreErrno.IO) continue
+    if (!losesTemporary(damaged)) continue
     hits++
     const programs = await start(damaged, image)
     expect(namesIn(programs, "/tmp")).toEqual([".", ".."])
@@ -182,6 +187,12 @@ test("a volume with damage in /tmp starts, with nothing in it, and has its files
   }
   expect(hits).toBeGreaterThan(0)
 })
+/**
+ * Whether the names in the old `/tmp` can't be read, and those beside it can. A block may have some of both, and no start goes without the
+ * others.
+ */
+const losesTemporary = (file: MemoryFile): boolean =>
+  typeof inspect(file, "/") === "object" && inspect(file, "/tmp") === -StoreErrno.IO
 test("a volume with damage in the folder of the old /tmp into which /work leads starts", async () => {
   const volume: Volume = { folder: "/tmp/deep", link: ["/work", "/tmp/deep/work"] }
   const used = await volumeOf(volume)

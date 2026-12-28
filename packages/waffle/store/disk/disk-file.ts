@@ -42,6 +42,8 @@ export class Unreadable extends Error {
     super(`the volume's file cannot be read at byte ${at}: ${String(cause)}`, { cause })
   }
 }
+/** A device can hesitate and give a block a moment later. So it is asked so often before anybody goes on without that block. */
+export const LOOKS_MOST = 3
 /** The disk does not have what was written there, or does not give it. Whoever can do without that goes on. */
 export const isMissing = (error: unknown): error is Damaged | Unreadable =>
   error instanceof Damaged || error instanceof Unreadable
@@ -303,6 +305,10 @@ export class VolumeFile implements DiskFile {
   /** See `OpenFile.looking`. */
   get looking(): Promise<void> | undefined {
     return this.sign?.looking
+  }
+  /** See `OpenFile.signComing`. */
+  get signComing(): Promise<void> | undefined {
+    return this.sign?.coming
   }
   /** False when the site's sign says that its data was cleared, as of some moment after the call. Asks for no file and no folder. */
   async isSiteKept(): Promise<boolean> {
