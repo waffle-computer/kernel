@@ -4,7 +4,7 @@
  */
 import { afterAll, beforeAll, expect } from "bun:test"
 import { Guest } from "../../../kernel/abi/wire.ts"
-import { sh } from "../../../kernel/worker/driver.ts"
+import { sh } from "./driver.ts"
 import { guests } from "../../../kernel/worker/program.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { I32, Op } from "../../../kernel/worker/wasm-code.ts"

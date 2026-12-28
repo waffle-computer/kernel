@@ -1,0 +1,128 @@
+# Written by `bun tests/kernel/compare/write-answers.ts`. Read each line that it has changed: is it what the case should show?
+
+tell a Worker to stop that has a program
+  wakes root and owner and group and stranger and child 1 and child 1's thread (gone) and process 8 and 41 rows that nobody has and every Worker
+  root: last child none → 6 with signal KILL
+  child 1: state runs → over with signal KILL, worker 3 → -1, threads 1 → none, memory 0 → none, works in /open → none, its threads 2 → none, exit none → signal KILL, held by none → 3
+  thread 2 of child 1 is gone
+  process 8: parent child 1 → none
+  child 1 fd 0 is gone
+  child 1 fd 1 is gone
+  the system: locks 3 → 1
+  worker 3: state busy → dead, now may change nothing more
+  memory 0: state used → free, lost none → 8
+  lock of process 6 on /open/b from 0 to its end is gone
+  lock of an open file, child 1 fd 3, on /open/b from 0 to its end is gone
+  the blocks: of child 1 2 → none, of worker 3, until it is gone none → 2
+  no Linux has checked this: a Worker that ends
+
+bury a Worker that nobody has told to stop
+  answers {"heldLock":false,"undone":0}
+  wakes root and owner and group and stranger and child 1 and child 1's thread (gone) and process 8 and 41 rows that nobody has and every Worker
+  root: last child none → 6 with signal KILL
+  child 1: state runs → over with signal KILL, worker 3 → -1, threads 1 → none, memory 0 → none, works in /open → none, its threads 2 → none, exit none → signal KILL
+  thread 2 of child 1 is gone
+  process 8: parent child 1 → none
+  child 1 fd 0 is gone
+  child 1 fd 1 is gone
+  child 1 fd 2 is gone
+  child 1 fd 3 is gone
+  the system: blocks 2 → none, locks 3 → 1, deaths none → 1
+  worker 3: state busy → dead, pages 100 → none, load 3 → none, active 3 → none, spare 1 → none
+  memory 0: state used → free, known 8 → none
+  lock of process 6 on /open/b from 0 to its end is gone
+  lock of an open file, child 1 fd 3, on /open/b from 0 to its end is gone
+  the blocks: of child 1 2 → none
+  no Linux has checked this: a Worker that ends
+
+bury a Worker that was told to stop
+  answers {"heldLock":false,"undone":0}
+  wakes root and owner and group and stranger and child 1 and process 8 and 42 rows that nobody has and every Worker
+  child 1: held by 3 → none
+  child 1 fd 2 is gone
+  child 1 fd 3 is gone
+  the system: blocks 2 → none, deaths none → 1
+  worker 3: pages 100 → none, load 3 → none, active 3 → none, spare 1 → none
+  memory 0: known 8 → none, lost 8 → none
+  the blocks: of worker 3, until it is gone 2 → none
+  no Linux has checked this: a Worker that ends
+
+tell a Worker to stop whose program goes on with another
+  wakes root and owner and group and stranger and child 1 and 43 rows that nobody has and every Worker
+  child 1: worker 3 → -1, now first left, held by none → 3
+  worker 3: state busy → dead, now may change nothing more
+  the blocks: of child 1 3 → 2, of worker 3, until it is gone none → 1
+  no Linux has checked this: a Worker that ends
+
+bury a Worker whose program goes on with another
+  answers {"heldLock":false,"undone":0}
+  wakes root and owner and group and stranger and child 1 and 43 rows that nobody has and every Worker
+  child 1: state has to leave → is ready, worker 3 → -1, last thread 2 → none, exit status 0 → none, after exec → none, job none → exec, executed none → 1, gets none → 65537 × 0
+  the system: blocks 3 → 2, deaths none → 1, queued none → 1
+  worker 3: state busy → dead
+  the blocks: of child 1 3 → 2
+  no Linux has checked this: a Worker that ends
+
+tell a Worker to stop whose program is in a call with two files
+  wakes root and owner and group and stranger and child 1 and 43 rows that nobody has and every Worker
+  root: last child none → 6 with signal KILL
+  child 1: state runs → over with signal KILL, worker 3 → -1, works in /open → none, exit none → signal KILL, held by none → 3
+  worker 3 is new: state dead, may change nothing more
+  no Linux has checked this: a Worker that ends
+
+bury a Worker whose program was in a call with two files
+  answers {"heldLock":false,"undone":0}
+  wakes root and owner and group and stranger and child 1 and 43 rows that nobody has and every Worker
+  child 1: held by 3 → none, uses /open/a → none, uses too /open/b → none
+  the system: deaths none → 1
+  no Linux has checked this: a Worker that ends
+
+bury the Worker of a first thread, while another thread runs on
+  answers {"heldLock":false,"undone":0}
+  wakes root and owner and group and stranger and child 1 and child 1's thread and 42 rows that nobody has and every Worker
+  child 1: held by 3 → none
+  the system: deaths none → 1
+  no Linux has checked this: a Worker that ends
+
+bury a Worker that was closing files
+  answers {"heldLock":false,"undone":0}
+  wakes root and owner and group and stranger and 44 rows that nobody has and every Worker
+  root fd 1 is gone
+  root fd 2 is gone
+  the system: locks 1 → none, deaths none → 1
+  pipe 0: writers 1 → 0
+  lock of an open file, root fd 2, on /open/a from 0 to its end is gone
+  worker 3 is new: state dead
+  no Linux has checked this: a Worker that ends
+
+bury a Worker that had files and pages for itself
+  answers {"heldLock":false,"undone":0},0
+  wakes root and owner and group and stranger and 44 rows that nobody has and every Worker
+  the system: deaths none → 1, last change none → now
+  worker 3: has open one without a name ({file:,mode:0644,owner:0:0,names:0,size:0,holds:nothing,contents changed:then,read:then,written:then,changed:then}) and /open/b → none, state none → dead
+  with a disk:
+    + to save: what has no name itself and itself, cut at page 0, and pages 0 → itself and itself, pages that no file has any more none → 1
+  no Linux has checked this: a Worker that ends
+
+give the number of a Worker to a new one
+  wakes root and owner and group and stranger and child 1 and child 1's thread (gone) and process 8 and 41 rows that nobody has and every Worker
+  root: last child none → 6 with signal KILL
+  child 1: state runs → over with signal KILL, worker 3 → -1, threads 1 → none, memory 0 → none, works in /open → none, its threads 2 → none, exit none → signal KILL
+  thread 2 of child 1 is gone
+  process 8: parent child 1 → none
+  child 1 fd 0 is gone
+  child 1 fd 1 is gone
+  child 1 fd 2 is gone
+  child 1 fd 3 is gone
+  the system: blocks 2 → none, locks 3 → 1, deaths none → 1
+  worker 3: state busy → none, pages 100 → none, load 3 → none, active 3 → none, spare 1 → none, can start the programs 0 → none, began again none → 1 times
+  memory 0: state used → free, known 8 → none
+  lock of process 6 on /open/b from 0 to its end is gone
+  lock of an open file, child 1 fd 3, on /open/b from 0 to its end is gone
+  the blocks: of child 1 2 → none
+  no Linux has checked this: a Worker that ends
+
+say that the disk Worker is gone
+  wakes root and owner and group and stranger and child 1 and 43 rows that nobody has and every Worker
+  the system: waits for the disk child 1 → none
+  no Linux has checked this: `world.kernel.waitForDisk`
