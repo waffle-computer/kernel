@@ -1,6 +1,8 @@
 /** A start asks a volume only for the names that it can't do without, and an erase asks for the same ones. */
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
 import { Making } from "../../../../kernel/core/making.ts"
+import { EMPTIED, needsOf } from "../../../../kernel/page/disk-mount.ts"
+import { readVolume } from "../../../../store/disk/volume.ts"
 import type { Programs } from "../../../store/programs.ts"
 import { FileType, newStat, StoreErrno, USER } from "../../core.ts"
 import { badAt } from "../../../store/bad-file.ts"
@@ -15,6 +17,7 @@ import {
   imageOf,
   namesIn,
   PAGE,
+  programsOf,
   programsOn,
   put,
   read,
@@ -29,13 +32,17 @@ import { chooseForFile } from "../../scene.ts"
 
 await chooseForFile(afterAll)
 
-/** Most of these start the volume many times for each of its blocks. */
-const HANG_MS = 120_000
+/** The old /tmp cases restart the volume several times per block after three mounts. */
+const HANG_MS = 60_000
 setDefaultTimeout(HANG_MS)
 
-/** Their names take several blocks, which have nothing else in them. */
-const NAMES = 300
-const NAMES_IN_EACH = 100
+/** Over three pages of names leave whole blocks that belong only to this folder. */
+const LONG_NAME = "name-that-takes-room-".repeat(10)
+const NAMES = 60
+/** More than one page per folder when all of them are filled. */
+const NAMES_IN_EACH = 24
+/** Keep enough inodes on either side of the old /tmp to separate it from the last changes. */
+const INODES_ON_EACH_SIDE = 100
 const MINE = Array.from({ length: 5 }, (_, i) => `/home/user/mine${i}`)
 const SHELLS = ["/usr/bin/sh", "/bin/sh"]
 const NOTHING = new Uint8Array()
@@ -61,8 +68,8 @@ async function volumeOf({ folder, programs: paths = SHELLS, link }: Volume): Pro
   })
   return { image, whole }
 }
-function crowd(programs: Programs, folder: string, names: number): void {
-  for (let i = 0; i < names; i++) put(programs, `${folder}/name-that-takes-room-${i}`, NOTHING)
+function crowd(programs: Programs, folder: string, names: number, prefix = LONG_NAME): void {
+  for (let i = 0; i < names; i++) put(programs, `${folder}/${prefix}${i}`, NOTHING)
 }
 /** All folders of the volume, and the top one as an empty path. What `/dev` and `/proc` have is in no volume. */
 function foldersBelow(programs: Programs, folder: string): string[] {
@@ -96,12 +103,15 @@ const hasMine = (programs: Programs): boolean =>
  * tree after it, and a volume that opens without a name must not be closed because of that name.
  */
 async function damageEach({ image, whole }: Used, folder = "/"): Promise<string[]> {
+  // Check the tree choice before mounting it. Both starts below already build the kernel tables.
+  const needs = needsOf(programsOf(image))
+  const choose = async (file: MemoryFile) => readVolume(file, EMPTIED, needs)
   const outcomes = new Set<string>()
   for (const at of blocksInUse(whole)) {
     const damaged = damagedAt(whole, at)
     const unchecked = await startUnchecked(damaged, image).catch(() => undefined)
     const site = new Site(damagedAt(whole, at))
-    const choice = await said(chosen(damagedAt(whole, at), image))
+    const choice = await said(choose(damagedAt(whole, at)))
     const started = await said(start(damagedAt(whole, at), image))
     const right = unchecked
       ? { at, choice: DONE, started: DONE, erased: "EINVAL" }
@@ -110,7 +120,7 @@ async function damageEach({ image, whole }: Used, folder = "/"): Promise<string[
     expect(site.files.size).toBe(unchecked ? 1 : 0)
     const unread = (): MemoryFile => badAt(whole, at / PAGE)
     const now = await said(startUnchecked(unread(), image))
-    expect({ at, now: await said(chosen(unread(), image)) }).toEqual({ at, now })
+    expect({ at, now: await said(choose(unread())) }).toEqual({ at, now })
     // Whoever waits for a block looks three times.
     if (now === DONE) expect({ at, now: await said(start(unread(), image)) }).toEqual({ at, now })
     if (!unchecked) outcomes.add("fails")
@@ -220,10 +230,10 @@ test.each([
     usedAgain(first, (programs) => {
       put(programs, "/tmp/old")
       // The files that change last are in another node then.
-      crowd(programs, "/srv/old", NAMES_IN_EACH)
+      crowd(programs, "/srv/old", INODES_ON_EACH_SIDE, "old")
     }),
     (programs) => {
-      crowd(programs, "/srv/more", NAMES_IN_EACH)
+      crowd(programs, "/srv/more", INODES_ON_EACH_SIDE, "more")
       if (isUsed) put(programs, "/tmp/again")
     },
   )
