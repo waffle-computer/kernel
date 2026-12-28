@@ -130,8 +130,8 @@ type Stop = () => Promise<void>
 test.each<[what: string, listen: (store: PageStore) => Promise<Stop>]>([
   [
     "connections",
-    async ({ page }) => {
-      const outside = await Outside.start(page)
+    async ({ page, core }) => {
+      const outside = await Outside.start(page, { core })
       return () => outside.stop()
     },
   ],

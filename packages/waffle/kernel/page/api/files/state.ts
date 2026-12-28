@@ -14,9 +14,9 @@ export class FilesState {
   current: SharedFilesystemState = Object.freeze({ status: SharedFilesystemStatus.Opening })
   observer: SharedFilesystemStateObserver | undefined
 
-  constructor({ options, started, life }: Page) {
+  constructor({ started, life }: Page) {
     const { lost } = life.ownership
-    this.observer = options.filesystem?.onStateChange
+    this.observer = life.plan.onStateChange
     void life.lockWaiting.then(() => this.change({ status: SharedFilesystemStatus.Waiting }))
     // From the beginning: a start can lose its volume too, and then these files are never ready.
     lost.addEventListener("abort", () => this.fail(lost.reason), { once: true })

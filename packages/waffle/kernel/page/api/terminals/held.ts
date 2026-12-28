@@ -60,7 +60,10 @@ export class HeldTerminal {
       write: (bytes) => this.write(bytes),
       writable: () => this.writable(),
       resize: (cols, rows) => this.resize(checked(cols, rows)),
-      close: () => this.end(new Error(Over.CLOSED)),
+      close: () => {
+        if (!this.drained) this.end(new Error(Over.CLOSED))
+      },
+      closeAndDrain: () => this.drain(),
     })
     held.set(this.handle, this)
   }
@@ -79,6 +82,8 @@ export class HeldTerminal {
   /** For whatever needs a terminal that can still be used. */
   mustGoOn(): void {
     if (this.over) throw this.over
+    // The kernel can reuse the slot before the last bytes reach the stream.
+    if (this.drained) throw new Error(Over.CLOSED)
   }
 
   /**
@@ -153,12 +158,17 @@ export class HeldTerminal {
     }
   }
   private resize(size: Size): void {
-    if (this.over) return
+    if (this.over || this.drained) return
     this.size = size
     this.screen?.resize(size.rows, size.cols)
   }
 
-  private readonly dispose = (): void => this.end(new Error(Over.DISPOSED))
+  private readonly dispose = (): void => {
+    const { drained } = this
+    if (!drained) return this.end(new Error(Over.DISPOSED))
+    // Keep the page's process alive until the drain has taken the last bytes.
+    this.page.ending.onClose(() => drained)
+  }
   private end(over: Error): void {
     if (!this.letGo(over)) return
     this.output?.close()
