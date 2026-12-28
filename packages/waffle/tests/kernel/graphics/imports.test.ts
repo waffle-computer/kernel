@@ -1,5 +1,5 @@
 /** The calls for the graphics card come in a file of their own, which a program waits for. What runs while one of them waits. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import {
   type BlockingImport,
@@ -15,6 +15,9 @@ import { gpuImports, loadGraphicsWith } from "../../../kernel/graphics/imports.t
 import type { GraphicsRequest } from "../../../kernel/graphics/messages.ts"
 import { page } from "../../../kernel/graphics/questions.ts"
 import { makeWorld, WORKER } from "../world.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 type Load = Parameters<typeof loadGraphicsWith>[0]
 const NO_FLAG = 1

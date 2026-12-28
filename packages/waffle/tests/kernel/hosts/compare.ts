@@ -20,6 +20,7 @@ async function bothVersions(bytesOf: BytesOf): Promise<readonly [Version, Versio
   stopClock()
   still.now = () => clock.now
   if (sharedNow() !== clock.now) throw new Error("Load still-clock before the kernel for compare")
+  await chooseCore(Core.TYPESCRIPT, bytesOf)
   const typescript = { ...answering }
   await chooseCore(Core.CHECKED, bytesOf)
   return [

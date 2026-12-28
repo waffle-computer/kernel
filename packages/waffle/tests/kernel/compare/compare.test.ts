@@ -2,9 +2,13 @@
 import { afterAll, expect, test } from "bun:test"
 import { type CombinedCalls, P } from "../core.ts"
 import { answering, stopClock } from "../world.ts"
+import { Core } from "../core/builds.ts"
+import { chooseForFile } from "../scene.ts"
 import { CASES } from "./cases.ts"
 import { compareCase } from "./compare.ts"
 import type { Version } from "./side.ts"
+
+await chooseForFile(afterAll, Core.TYPESCRIPT)
 
 const HANG_MS = 120_000
 const NO_ROOM = -24
