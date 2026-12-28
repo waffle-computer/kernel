@@ -5,12 +5,15 @@ import { ENV, type PageCase, Place, textOf } from "../case.ts"
 import { atMost, emptySystem, reaches, reserved, THREADS_BYTES } from "./limits.ts"
 
 const STAYS = "/usr/bin/stays"
+/** The same as a file that somebody has written. Another Worker than the shell's starts such a program. */
+const COPY = "/tmp/stays"
+const BOTH = [STAYS, COPY]
 const BASH = "/usr/bin/bash"
-/** Starts `STAYS` for each line that it reads, and says how that has ended. */
-const STARTS = `while read -r; do ${STAYS} </dev/null; echo "status $?"; done`
+/** Starts one after the other for each line that it reads, and says how each has ended. */
+const STARTS = `while read -r; do for one in ${BOTH.join(" ")}; do $one </dev/null; echo "status $?"; done; echo over; done`
 const LINE = new TextEncoder().encode("\n")
 /** What each of them prints last before it waits. */
-const [BEGUN, ENDED] = [/begun\n$/, /status \d+\n$/]
+const [BEGUN, OVER] = [/begun\n$/, /over\n$/]
 
 /** A program that runs until its input ends. */
 class Running {
@@ -58,16 +61,22 @@ class Running {
     return [exit?.status, textOf(stderr.bytes)]
   }
 }
-/** What comes of a program that the page itself starts. */
+/** What comes of each of the two when the page itself starts it. */
 async function started({ runtime }: Place): Promise<readonly unknown[]> {
-  const { exit, stdout } = await runtime.run(STAYS)
-  return [exit?.kind === "start-failed" ? exit.error : exit?.status, textOf(stdout.bytes)]
+  const found: unknown[] = []
+  for (const path of BOTH) {
+    const { exit, stdout } = await runtime.run(path)
+    found.push(exit?.kind === "start-failed" ? exit.error : exit?.status, textOf(stdout.bytes))
+  }
+  return found
 }
 /** `many` programs with threads run, and there is no room for one more. Then one of them ends. */
 async function crowded(many: number, empty: number, options: RuntimeOptions) {
   const own = new Place(options)
   try {
-    await own.runtime.filesystem.ready()
+    const { filesystem } = own.runtime
+    await filesystem.ready()
+    await filesystem.writeFile(COPY, (await filesystem.readFile(STAYS))!, { mode: 0o755 })
     const shell = new Running(own, BASH, ["-c", STARTS])
     const running: Running[] = []
     for (let at = 0; at < many; at++) {
@@ -80,11 +89,11 @@ async function crowded(many: number, empty: number, options: RuntimeOptions) {
     const refused: unknown[] = []
     const left = [
       await own.left(async () => refused.push(await started(own))),
-      await own.left(async () => refused.push(await shell.asked(ENDED))),
+      await own.left(async () => refused.push(await shell.asked(OVER))),
     ]
     const more = reserved(own) - full
     const ended = [await running.pop()!.end()]
-    const next = [await shell.asked(ENDED), await started(own)]
+    const next = [await shell.asked(OVER), await started(own)]
     for (const one of running) ended.push(await one.end())
     const isWell = ended.every(([status, errors]) => status === 0 && errors === "")
     return { isFull, refused, left, more, next, isWell, shell: await shell.end() }
@@ -95,13 +104,13 @@ async function crowded(many: number, empty: number, options: RuntimeOptions) {
 }
 const right = {
   isFull: true,
-  refused: [["ENOMEM", ""], "status 126\n"],
+  refused: [["ENOMEM", "", "ENOMEM", ""], "status 126\nstatus 126\nover\n"],
   // Nothing is there that was not there before.
   left: [{}, {}],
   more: 0,
-  next: ["begun\nstatus 0\n", [0, "begun\n"]],
+  next: ["begun\nstatus 0\nbegun\nstatus 0\nover\n", [0, "begun\n", 0, "begun\n"]],
   isWell: true,
-  shell: [0, `${BASH}: line 1: ${STAYS}: Out of memory\n`],
+  shell: [0, BOTH.map((path) => `${BASH}: line 1: ${path}: Out of memory\n`).join("")],
 }
 const FEW = 2
 
