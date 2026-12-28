@@ -89,10 +89,10 @@ export class View {
   seen(): Promise<void> {
     return this.leader ? Promise.resolve() : new Promise((resolve) => this.tellLeader.add(resolve))
   }
-  run<T>(script: string): Promise<T> {
+  run(script: string): Promise<unknown> {
     const id = crypto.randomUUID()
-    return new Promise<T>((resolve, reject) => {
-      this.waiting.set(id, { resolve: resolve as (value: unknown) => void, reject })
+    return new Promise((resolve, reject) => {
+      this.waiting.set(id, { resolve, reject })
       this.post({ kind: Kind.RUN, id, script })
     })
   }
