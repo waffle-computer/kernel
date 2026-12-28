@@ -243,7 +243,9 @@ fn hold_room(locked: Locked, me: Caller, more: u32, room: Room) -> bool {
     reserve_memory(me.number(), more as i32, room.all)
 }
 fn count_in_table(me: Caller, more: u32) {
-    count_memory(me.number(), (more as i32).wrapping_neg());
+    if more > 0 {
+        count_memory(me.number(), (more as i32).wrapping_neg());
+    }
 }
 /// Keeps for the process a memory in which it can have what it needs: one that nobody has, or a row for a new one. What was kept for
 /// it before is changed instead. Whether there was room for that. If not, nothing is changed.
