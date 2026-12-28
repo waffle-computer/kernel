@@ -17,7 +17,7 @@ use abi::times::{Handled, Limit, Milliseconds, Moment};
 use abi::{Reply, Seen, Stop};
 use ground::Cut;
 use ground::free::Neighbours;
-use ground::ids::{FileId, Slot, WatchId};
+use ground::ids::{FileId, Owner, Slot, WatchId};
 use ground::lock::{Locked, bit_of};
 use ground::tables::events::Epoll;
 use ground::tables::files::{WaitList, WaitSite, mask_words};
@@ -49,7 +49,10 @@ pub fn wait_if_it_may(
     if !may_wait(me, file, list) {
         return Err(Errno::EAGAIN);
     }
-    locked.set(me.thread.wait_list(), WaitSite::of(list));
+    // The page returns BLOCK or a partial count. It never resumes this call and cannot wait for the lock to clear it.
+    if me.worker != Owner::PAGE {
+        locked.set(me.thread.wait_list(), WaitSite::of(list));
+    }
     Ok(wait_in(locked, me, file, list))
 }
 
