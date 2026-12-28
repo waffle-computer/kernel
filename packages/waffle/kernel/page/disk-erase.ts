@@ -5,7 +5,7 @@ import type { OpenFile } from "../../store/disk/disk-loop.ts"
 import { Errno } from "../../vfs/errno.ts"
 import { VfsErrorCode as Code } from "../../vfs/shared/error-code.ts"
 import { Busy } from "./disk-messages.ts"
-import { neededIn, readForStart } from "./disk-mount.ts"
+import { insistOnOpening } from "./disk-mount.ts"
 import type { openThere } from "./disk-open.ts"
 import { ToldFile } from "./disk-progress.ts"
 import { DiskRefusal } from "./disk-trouble.ts"
@@ -42,7 +42,7 @@ class LookedAt extends ToldFile {
 /** Resolves when a start would call the volume damaged. Rejects with why it has to stay: it opens, or nobody can tell. */
 export async function insistOnDamage(file: OpenFile, programs: readonly string[]): Promise<void> {
   try {
-    await readForStart(new LookedAt(file), ({ index }) => neededIn(index, programs))
+    await insistOnOpening(new LookedAt(file), programs)
   } catch (error) {
     if (error instanceof VolumeError && error.trouble === Trouble.DAMAGED) return
     throw error

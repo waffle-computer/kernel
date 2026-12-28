@@ -238,9 +238,9 @@ const cases: Cases = {
     const { core, disk, h } = volume
     const { tree } = disk.index
     f.equal("the names", core.letNamesGo(row, fileIn(h, row), 0).leaving, Leaving.Gone)
-    const scan = tree.scan.bind(tree)
+    const scan = tree.scanFile.bind(tree)
     let names = 0
-    tree.scan = (from, kind, arg, visit) =>
+    tree.scanFile = (from, kind, arg, visit) =>
       scan(from, kind, arg, (file, found, cookie, words, at, length) => {
         if (found !== Item.NAME || ++names !== 2)
           return visit(file, found, cookie, words, at, length)
@@ -254,7 +254,7 @@ const cases: Cases = {
       throw new Error("a part has come")
     }
     f.equal("a damaged directory", disk.names.bring(row), -Errno.IO)
-    tree.scan = scan
+    tree.scanFile = scan
     core.between = undefined
     f.equal("the names of /few", disk.names.bring(row), 0)
     f.isWhole(h)

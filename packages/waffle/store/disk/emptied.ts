@@ -122,14 +122,15 @@ interface Named {
   readonly length: number
   readonly words: Int32Array
 }
-function findName(index: Index, name: string): Named | undefined {
+/** A name in the top folder. Fails when the disk doesn't give the names before it. */
+export function findName(index: Index, name: string): Named | undefined {
   const bytes = new TextEncoder().encode(name)
   const padded = new Uint8Array(Math.ceil(bytes.length / 4) * 4)
   padded.set(bytes)
   const wanted = new Int32Array(padded.buffer)
   let found: Named | undefined
-  index.tree.scan(ROOT_INO, Item.NAME, 0, (file, kind, cookie, words, at) => {
-    if (file !== ROOT_INO || kind !== Item.NAME) return false
+  index.tree.scanFile(ROOT_INO, Item.NAME, 0, (_, kind, cookie, words, at) => {
+    if (kind !== Item.NAME) return false
     const type = words[at + SavedName.LENGTH]! >>> TYPE_SHIFT
     const length = words[at + SavedName.LENGTH]! & NAME_BYTES
     const isIt =

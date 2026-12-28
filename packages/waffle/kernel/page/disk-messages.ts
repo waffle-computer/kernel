@@ -20,8 +20,13 @@ interface Setup {
   /** The core in Rust, where the page has it. */
   readonly core?: CoreModules | undefined
 }
+/** What a start needs in the volume beside the names that all of them need. */
+export interface NeededNames {
+  /** A program in each folder into which the page puts some. */
+  readonly programs: readonly string[]
+}
 /** Whoever gives a system its disk Worker gets this for it. */
-export interface DiskSetup extends Setup {
+export interface DiskSetup extends Setup, NeededNames {
   /** The volume, which is one file. */
   readonly name: string
   readonly checkpointAt?: number
@@ -42,12 +47,7 @@ export interface Patience {
   /** And so long for its file, once it has the volume. */
   readonly handoffTimeoutMs: number
 }
-/** What a start needs in the volume beside the names that all of them need. */
-export interface NeededNames {
-  /** A program in each folder into which the page puts some. */
-  readonly programs: readonly string[]
-}
-export interface OwnDiskSetup extends DiskSetup, NeededNames {
+export interface OwnDiskSetup extends DiskSetup {
   readonly patience: Patience
 }
 

@@ -158,7 +158,8 @@ it is moved. Calls after `close()` fail with `EBADF`. Files that were opened bel
 `rm -rf`, but it never follows a link. A link inside the tree is removed and its target is left
 alone, and a link earlier in `path` fails with `ELOOP`. It returns `false` when nothing is there,
 including when a parent is missing, and fails with `EBUSY`, before removing anything, when a mount
-sits anywhere inside the tree. A large tree goes in several steps, so another error can leave a part of it.
+sits anywhere inside the tree. A large tree goes in several steps, so another error can leave a part of it. So can a volume
+that is mounted in the tree meanwhile: the call fails with `EBUSY` then too, and nothing in the volume is removed.
 
 ### Programs that change the tree meanwhile
 
@@ -533,9 +534,12 @@ files and nodes of the tree of names, or a part of the log.
 
 - **A save** writes what the files got, adds one group to the log, and flushes the file once. A group
   counts only when all of it is there.
-- **A start** reads the tree that a root record names, and repeats the groups that came after it. If the two
-  records name different trees, it takes the older one, which has been on the disk for longer, and the newer
-  one only if a group is missing in between. The tree is written anew every few MiB of log.
+- **A start** reads the tree that a root record names, and repeats the groups that came after it. The tree is
+  written anew every few MiB of log, and for a few saves after that the two records name different trees. Then a
+  start takes the older one, which has been on the disk for longer. It takes the newer one when the older one
+  lacks a group or a part of its tree, or can't be opened. When both have damage, it takes the one that has what
+  a start needs, and if both do, the one that lacks less. When that depends on something that can't be read just
+  now, the start looks again.
 - **Blocks that were given up** wait for four more flushes before anything is written over them. Some
   browsers don't say in which order a disk writes flushes, so a power cut can undo the last few.
 - **The first save of a tab** also waits for five flushes, because a power cut could still undo what the tab has

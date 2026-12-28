@@ -1227,11 +1227,11 @@ async function openFiles(
     memoryPages,
     bell,
     core: options.host?.core,
+    programs: oneInEach(entries.flatMap(({ paths }) => paths)),
   }
   if (options.startDisk) return { brought: await options.startDisk(setup) }
   const { patience = PATIENT } = options
-  const programs = oneInEach(entries.flatMap(({ paths }) => paths))
   const start = { ...options, source: options.sources.disk }
-  const own = await startOwnDisk({ ...setup, patience, programs }, pageLock, start)
+  const own = await startOwnDisk({ ...setup, patience }, pageLock, start)
   return { own }
 }

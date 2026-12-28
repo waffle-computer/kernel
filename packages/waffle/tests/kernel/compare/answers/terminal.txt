@@ -1,0 +1,1112 @@
+# Written by `bun tests/kernel/compare/write-answers.ts`. Read each line that it has changed: is it what the case should show?
+
+make a terminal
+  tty_openpt → 0, 0
+  the system: blocks none → 1
+  the blocks: of terminal 0 none → 1
+  root fd 0 is new: the other side of terminal 0, for reading and writing
+  terminal 0 is new: master program, locked, mode 0400620, iflag 060400, oflag 05, cflag 0277, lflag 0105073, line 0, ispeed 0113000, ospeed 0113000, key intr 3, key quit 28, key erase 127, key kill 21, key eof 4, key min 1, key start 17, key stop 19, key susp 26, key reprint 18, key discard 15, key werase 23, key lnext 22
+
+make a terminal, and name no place for its descriptor
+  tty_openpt → EFAULT
+  no Linux has checked this: a wrong place for what the call returns there
+
+open the other side, and name no place for its descriptor
+  tty_open_peer → EFAULT
+  no Linux has checked this: a wrong place for what the call returns there
+
+make a terminal, and all is taken
+  tty_openpt → ENOSPC
+  otherwise on Linux: there can be more terminals
+    here:  tty_openpt → ENOSPC
+    Linux: tty_openpt → 0, 40
+    Linux: root fd 40 is new: the other side of terminal
+    Linux: root fd 40 is new: for reading and writing
+
+make a terminal that closes at exec and never waits
+  tty_openpt → 0, 0
+  the system: blocks none → 1
+  the blocks: of terminal 0 none → 1
+  root fd 0 is new: the other side of terminal 0, for reading and writing, never waits, closes at exec
+  terminal 0 is new: master program, locked, mode 0400620, iflag 060400, oflag 05, cflag 0277, lflag 0105073, line 0, ispeed 0113000, ospeed 0113000, key intr 3, key quit 28, key erase 127, key kill 21, key eof 4, key min 1, key start 17, key stop 19, key susp 26, key reprint 18, key discard 15, key werase 23, key lnext 22
+
+make a terminal without a free descriptor
+  tty_openpt → EMFILE
+
+open the other side of a new terminal, which is locked
+  tty_open_peer → EIO
+
+open the other side, by a call
+  tty_open_peer → 0, 1
+  root: terminal none → 0
+  terminal 0: foreground none → 2, session none → 2, slaves none → 1, now had slave
+  root fd 1 is new: terminal 0, for reading and writing
+
+open the other side, by a request
+  tty_ioctl → 1
+  root: terminal none → 0
+  terminal 0: foreground none → 2, session none → 2, slaves none → 1, now had slave
+  root fd 1 is new: terminal 0, for reading and writing, closes at exec
+
+open the other side, and it stays nobody's
+  tty_open_peer → 0, 1
+  terminal 0: slaves none → 1, now had slave
+  root fd 1 is new: terminal 0, for reading and writing, never waits
+
+open the other side of a terminal that is somebody else's
+  tty_open_peer → 0, 2
+  terminal 0: slaves 1 → 2
+  child 1 fd 2 is new: terminal 0, for reading and writing
+
+open the other side only to read
+  tty_ioctl → 1
+  root: terminal none → 0
+  terminal 0: foreground none → 2, session none → 2, slaves none → 1, now had slave
+  root fd 1 is new: terminal 0, for reading
+
+open the other side only to write
+  tty_open_peer → 0, 1
+  terminal 0: slaves none → 1, now had slave
+  root fd 1 is new: terminal 0, for writing
+
+open the other side in a way that there is not
+  tty_open_peer → EINVAL
+  no Linux has checked this: flags that only Waffle has
+
+make a terminal in two ways that exclude each other
+  tty_openpt → EINVAL
+  no Linux has checked this: flags that only Waffle has
+
+open the other side without a free descriptor
+  tty_open_peer → EMFILE
+
+open the other side of a file
+  tty_open_peer → ENOTTY
+
+open the other side of what is no master
+  tty_open_peer → EIO
+
+open the other side of nothing
+  tty_open_peer → EBADF
+
+open /dev/tty
+  path_open_mode → 0, 2
+  terminal 0: slaves 1 → 2
+  root fd 2 is new: terminal 0, for reading
+
+open /dev/tty for writing
+  path_open_mode → 0, 2
+  terminal 0: slaves 1 → 2
+  root fd 2 is new: terminal 0, for writing, never waits
+
+open /dev/tty without a terminal
+  path_open_mode → ENXIO
+
+close the other side
+  fd_close → 0
+  root fd 1 is gone
+  terminal 0: slaves 1 → none
+
+close the other side while somebody reads the master
+  fd_close → 0
+  wakes child 1 and Worker 2
+  root fd 1 is gone
+  terminal 0: slaves 1 → none, waits on the other side child 1 → none
+
+close the master
+  fd_close → 0
+  root fd 0 is gone
+  terminal 0: master program → none
+
+close the master while the output is stopped and half a line is typed
+  fd_close → 0
+  root fd 0 is gone
+  terminal 0: master program → none, flow held → none, unfinished line "half" → none, printed "shownhalf" → "shown", not shown yet "half" → none, stopped before 4 bytes → none, a signal takes back 4 bytes, to column 5 of a line from 0 → none
+
+close the master after the other side
+  fd_close → 0
+  root fd 0 is gone
+  the system: blocks 1 → none
+  terminal 0 is gone
+  the blocks: of terminal 0 1 → none
+
+close the master of its own terminal
+  fd_close → 0
+  wakes root
+  root: terminal 0 → -3, shared none → HUP
+  root fd 0 is gone
+  terminal 0: foreground 2 → none, session 2 → none, master program → none
+
+close the master while others read and write
+  fd_close → 0
+  wakes child 1 and child 2 and Worker 2
+  root: terminal 0 → -3
+  child 1: terminal 0 → none
+  child 2: terminal 0 → none
+  root fd 0 is gone
+  terminal 0: foreground 2 → none, session 2 → none, master program → none, waits to read child 1 → none, waits for room child 2 → none
+
+type a letter
+  fd_write → 0, 1
+  terminal 0: column none → 1, taken none → 1, unfinished line none → "a", printed none → "a"
+
+type a line
+  fd_write → 0, 11
+  terminal 0: arrived none → 1, taken none → 11, to read none → "echo hello\n", printed none → "echo hello\r\n", lines end at none → 11
+
+type a line for somebody who waits
+  fd_write → 0, 6
+  wakes child 1 and Worker 2
+  terminal 0: waits to read child 1 → none, arrived none → 1, taken none → 6, to read none → "hello\n", printed none → "hello\r\n", lines end at none → 6
+
+type keys that edit
+  fd_write → 0, 31
+  terminal 0: arrived none → 1, taken none → 31, to read none → [97 103 97 105 110 32 3 1 10], printed none → 78 bytes #7a697892, lines end at none → 9
+
+type and erase letters of more than one byte
+  fd_write → 0, 6
+  terminal 0: column 3 → none, taken 6 → 12, unfinished line [97 195 177 230 188 162] → none, printed [97 195 177 230 188 162] → 21 bytes #49712924
+
+type the key for the line again
+  fd_write → 0, 1
+  terminal 0: taken 10 → 11, printed "some words" → "some words^R\r\nsome words"
+
+type the key for the line again when there is no room
+  fd_write → 0, 1
+  terminal 0: typed none → 1 × 18
+
+type an end of file
+  fd_write → 0, 4
+  terminal 0: column none → 2, arrived none → 2, taken none → 4, to read none → "ab", printed none → "ab", lines end at none → 2 2
+
+type an end of file behind more than a program has room for
+  fd_write → 0, 1
+  terminal 0: typed none → 1 × 4
+
+type more than a line holds
+  fd_write → 0, 11
+  terminal 0: column 4090 → none, taken 4090 → 4101, unfinished line 4090 × 120 → none, printed 4090 × 120 → 4102 bytes #54c45c1b, arrived none → 1, to read none → 4096 bytes #0a88b2a7, lines end at none → 4096
+
+type more than there is room for
+  fd_write → 0, 189
+  terminal 0: typed 8003 bytes #a09ca5e6 → 8192 bytes #3bfb5f9c
+  otherwise on Linux: its terminals have room for other numbers of bytes
+    here:  fd_write → 0, 189
+    Linux: fd_write → EAGAIN
+
+type more than fits, and wait
+  fd_write → waits
+  terminal 0: waits on the other side none → root
+
+type a stop key
+  fd_write → 0, 3
+  terminal 0: column 5 → 7, printed "shown" → "shownab", origin none → 5, flow none → stopped, taken none → 3, unfinished line none → "ab", not shown yet none → "ab", stopped before none → 2 bytes, a signal takes back none → 2 bytes, to column 5 of a line from 0
+
+type more than a line holds while the output is stopped
+  fd_write → 0, 2
+  terminal 0: taken 4096 → 4098
+
+type a key that lets go on
+  fd_write → 0, 1
+  terminal 0: wanted 10 → none, flow stopped → none, taken 3 → 4, not shown yet "ab" → none, stopped before 2 bytes → none, a signal takes back 2 bytes, to column 0 of a line from 0 → none
+
+type a key that lets go on, for somebody who waits
+  fd_write → 0, 1
+  wakes child 1 and Worker 2
+  terminal 0: wanted 200 → none, flow stopped → none, taken 1 → 2, stopped before 0 bytes → none, a signal takes back 0 bytes, to column 0 of a line from 0 → none, waits for room child 1 → none
+
+type any key after a stop
+  fd_write → 0, 1
+  terminal 0: wanted 10 → none, flow stopped → none, taken 1 → 2, stopped before 0 bytes → none, a signal takes back 0 bytes, to column 0 of a line from 0 → none, column none → 1, unfinished line none → "q", printed none → "q"
+
+type a return when that is the interrupt
+  fd_write → 0, 10
+  wakes root
+  root: shared none → INT
+  terminal 0: arrived none → 1, taken none → 10, to read none → "line\n", printed none → "^Mline\r\n", lines end at none → 5
+
+type a return when a new line is the interrupt
+  fd_write → 0, 9
+  terminal 0: column none → 4, arrived none → 1, taken none → 9, to read none → "line\n", unfinished line none → "half", printed none → "line\r\nhalf", lines end at none → 5
+
+type the key that kills the line
+  fd_write → 0, 5
+  terminal 0: column 12 → 4, taken 6 → 11, unfinished line [97 9 98 195 169 1] → "next", printed [97 9 98 195 169 94 65] → 33 bytes #6ca9c3d3
+
+type the key that kills the line, and the line stays on the screen
+  fd_write → 0, 5
+  terminal 0: column 12 → 4, taken 6 → 11, unfinished line [97 9 98 195 169 1] → "next", printed [97 9 98 195 169 94 65] → 15 bytes #3fdc1405
+
+type the key that kills the line, and there is none to wipe letters
+  fd_write → 0, 1
+  terminal 0: column 2 → none, taken 2 → 3, unfinished line "ab" → none, printed "ab" → "ab^U\r\n"
+
+type and erase a tab behind what a program has printed
+  fd_write → 0, 1
+  terminal 0: column 8 → 3, taken 2 → 3, unfinished line "a\t" → "a", printed "$ a\t" → [36 32 97 9 8 8 8 8 8]
+
+type and erase a word with an underscore
+  fd_write → 0, 1
+  terminal 0: column 13 → 4, taken 13 → 14, unfinished line "one two_three" → "one ", printed "one two_three" → 40 bytes #fa95b5de
+
+type an interrupt
+  fd_write → 0, 4
+  wakes root
+  root: shared none → INT
+  terminal 0: column 19 → none, taken 9 → 13, unfinished line "half a li" → none, printed "half a liand output" → "half a liand output^Cne\r\n", arrived none → 1, to read none → "ne\n", lines end at none → 3
+
+type an interrupt that keeps what is there
+  fd_write → 0, 4
+  wakes root
+  root: shared none → QUIT
+  terminal 0: column 9 → none, taken 9 → 13, unfinished line "half a li" → none, printed "half a li" → "half a li^\\ne\r\n", arrived none → 1, to read none → "half a line\n", lines end at none → 12
+
+type a key that stops a job
+  fd_write → 0, 1
+  wakes root and child 1 and Worker 2
+  root: last child none → 6 was stopped by TSTP
+  child 1: stopped none → TSTP, news none → stopped, news signal none → TSTP, stops none → 1
+  the system: stopped none → 1
+  terminal 0: column none → 2, taken none → 1, printed none → "^Z"
+
+type without echo
+  fd_write → 0, 7
+  terminal 0: arrived none → 1, taken none → 7, to read none → "secret\n", printed none → "\r\n", lines end at none → 7
+
+type with other settings for the input
+  fd_write → 0, 7
+  terminal 0: column none → 7, origin none → 5, arrived none → 1, taken none → 7, to read none → "a\rb;", unfinished line none → "C)", printed none → "a^Mb;C)", lines end at none → 4
+
+type in raw mode
+  fd_write → 0, 3
+  wakes child 1 and Worker 2
+  terminal 0: waits to read child 1 → none, arrived none → 3, taken none → 3, to read none → [3 13 127]
+
+type a byte for somebody who began to read before more were needed
+  fd_write → 0, 1
+  wakes child 1 and Worker 2
+  terminal 0: waits to read child 1 → none, arrived none → 1, taken none → 1, to read none → "a"
+  may stop with: terminal 0: arrived none → 1, taken none → 1, to read none → "a"
+
+type into raw mode that is full
+  fd_write → 0, 480
+  terminal 0: typed 7712 bytes #ef81bf95 → 8192 bytes #6c903135
+  otherwise on Linux: its terminals have room for other numbers of bytes
+    here:  fd_write → 0, 480
+    Linux: fd_write → EAGAIN
+
+type when nobody has the other side open
+  fd_write → 0, 5
+  terminal 0: arrived none → 1, taken none → 5, to read none → "kept\n", printed none → "kept\r\n", lines end at none → 5
+
+type nothing
+  fd_write → 0, 0
+
+read a line
+  fd_read → 0, 4, "one\n"
+  terminal 0: to read "one\ntwo\n" → "two\n", lines end at 4 8 → 4
+
+read a part of a line
+  fd_read → 0, 5, "one l"
+  terminal 0: to read "one line\n" → "ine\n", lines end at 9 → 4
+
+read the end of the file
+  fd_read → 0, 0, nothing
+  terminal 0: lines end at 0 5 → 5
+
+read when there is no line
+  fd_read → waits
+  root: now has begun on a terminal
+  terminal 0: reader none → 1, waits to read none → root
+
+read in a thread when there is no line
+  fd_read → waits
+  root: now has begun on a terminal, uses none → terminal 0 for reading and writing
+  terminal 0: reader none → 1, waits to read none → root
+  no Linux has checked this: `world.kernel.addModule`
+
+read when there is nothing, without waiting
+  fd_read → EAGAIN
+
+read a line that somebody else has waited for
+  fd_read → waits
+  root: now has begun on a terminal
+  terminal 0: waits to read none → root
+
+read a line that somebody else has waited for, without waiting
+  fd_read → EAGAIN
+
+stop the first who waits for a line, and leave it to the next
+  kill → 0
+  wakes root and child 1 and child 2 and Worker 2
+  root: last child none → 6 was stopped by STOP
+  child 1: no longer has begun on a terminal, stopped none → STOP, news none → stopped, news signal none → STOP, stops none → 1
+  the system: stopped none → 1
+  terminal 0: reader 5 → none, waits to read child 2 → none
+  may stop with: terminal 0: waits to read child 2 → none
+
+look for a line again while the program is stopped
+  fd_read → waits
+
+read a line where nobody types any more
+  fd_read → 0, 5, "last\n"
+  terminal 0: to read "last\n" → none, lines end at 5 → none
+  no Linux has checked this: `world.kernel.update`
+
+read where nobody ever types
+  fd_read → 0, 0, nothing
+  no Linux has checked this: `world.kernel.update`
+
+read where nobody ever types, without waiting
+  fd_read → 0, 0, nothing
+  no Linux has checked this: `world.kernel.update`
+
+read in raw mode where nobody ever types
+  fd_read → 0, 0, nothing
+  no Linux has checked this: `world.kernel.update`
+
+read less than a program wants, and nobody types any more
+  fd_read → 0, 2, "ab"
+  terminal 0: to read "ab" → none
+  no Linux has checked this: `world.kernel.update`
+
+read in the background where nobody ever types
+  fd_read → waits
+  wakes root and child 1 and Worker 2
+  root: last child none → 6 was stopped by TTIN
+  child 1: stopped none → TTIN, news none → stopped, news signal none → TTIN, stops none → 1
+  the system: stopped none → 1
+  no Linux has checked this: `world.kernel.update`
+
+read no bytes
+  fd_read → 0, 0, nothing
+
+read in raw mode
+  fd_read → 0, 4, "abcd"
+  terminal 0: to read "abcdef" → "ef"
+
+read in raw mode until there are enough
+  fd_read → 0, 10, "abcdefghij"
+  terminal 0: to read "abcdefghij" → none
+
+read in raw mode with no least count
+  fd_read → 0, 0, nothing
+
+read much in raw mode, and let more in
+  fd_read → 0, 8000, 8000 bytes #fceea085
+  terminal 0: arrived 12288 → 12488, taken 12288 → 12488, typed 200 bytes #25b18d5d → none, to read 12288 bytes #e4b70fc5 → 4488 bytes #7ef2c91d
+  otherwise on Linux: its terminals have room for other numbers of bytes
+    here:  fd_read → 0, 8000, 8000 bytes #fceea085
+    Linux: fd_read → 0, 4095, 4095 bytes #1860dcc9
+
+read in the background
+  fd_read → waits
+  wakes root and child 1 and Worker 2
+  root: last child none → 6 was stopped by TTIN
+  child 1: stopped none → TTIN, news none → stopped, news signal none → TTIN, stops none → 1
+  the system: stopped none → 1
+
+read in the background, deaf to the signal
+  fd_read → EIO
+
+read a terminal that is somebody else's
+  fd_read → 0, 2, "a\n"
+  terminal 0: to read "a\n" → none, lines end at 2 → none
+
+read after the master has gone
+  fd_read → 0, 0, nothing
+
+read a side that is open for writing only
+  fd_read → EBADF
+
+read the master
+  fd_read → 0, 10, "one\r\ntwo\r\n"
+  terminal 0: printed "one\r\ntwo\r\n" → none
+
+read the master when nobody has had the other side yet
+  fd_read → waits
+  terminal 0: waits on the other side none → root
+
+read the master when there is nothing
+  fd_read → waits
+  terminal 0: waits on the other side none → root
+
+read the master, and let somebody print
+  fd_read → 0, 8000, 8000 bytes #3db767a1
+  terminal 0: wanted 256 → none, printed 32768 bytes #3acf0fc5 → 24768 bytes #49a654a9
+  otherwise on Linux: its terminals have room for other numbers of bytes
+    here:  fd_read → 0, 8000, 8000 bytes #3db767a1
+    Linux: fd_read → 0, 4095, 4095 bytes #81e8bef9
+
+read the master, and let keys show
+  fd_read → 0, 8000, 8000 bytes #3db767a1
+  terminal 0: wanted 256 → none, column 95 → none, typed "ab\r" → none, printed 32768 bytes #3acf0fc5 → 24772 bytes #de248a89, arrived none → 1, taken none → 3, to read none → "ab\n", lines end at none → 3
+  otherwise on Linux: its terminals have room for other numbers of bytes
+    here:  fd_read → 0, 8000, 8000 bytes #3db767a1
+    Linux: fd_read → 0, 4095, 4095 bytes #81e8bef9
+
+read the master after the other side has gone
+  fd_read → EIO
+
+print a word
+  fd_write → 0, 4
+  terminal 0: column none → 4, printed none → "word"
+
+print lines and tabs
+  fd_write → 0, 14
+  terminal 0: printed none → 16 bytes #bf14f50f
+
+print nothing
+  fd_write → 0, 0
+
+print for somebody who looks
+  fd_write → 0, 5
+  wakes child 1 and Worker 2
+  terminal 0: waits on the other side child 1 → none, printed none → "look\r\n"
+  may stop with: terminal 0: waits on the other side child 1 → none
+
+print as it is
+  fd_write → 0, 3000
+  terminal 0: printed none → 3000 bytes #c907c045
+
+print with other settings for the output
+  fd_write → 0, 6
+  terminal 0: column none → 1, printed none → "a\nb\nc"
+
+print much
+  fd_write → 0, 5000
+  terminal 0: printed none → 5000 bytes #bd81d685
+
+print more than there is room for
+  fd_write → waits
+  root: now has begun on a terminal
+  terminal 0: printed 27768 bytes #4b18c37d → 32768 bytes #e3cbe54d, wanted none → 6000, writer none → 1, waits for room none → root
+  may stop with: terminal 0: printed 27768 bytes #4b18c37d → 32768 bytes #e3cbe54d
+  may stop with: root: now has begun on a terminal; terminal 0: printed 27768 bytes #4b18c37d → 32768 bytes #e3cbe54d, writer none → 1
+  may stop with: root: now has begun on a terminal; terminal 0: printed 27768 bytes #4b18c37d → 32768 bytes #e3cbe54d, wanted none → 6000, writer none → 1
+
+print more than there is room for, without waiting
+  fd_write → 0, 5000
+  terminal 0: printed 27768 bytes #4b18c37d → 32768 bytes #e3cbe54d
+  may stop with: root: now has begun on a terminal; terminal 0: printed 27768 bytes #4b18c37d → 32768 bytes #e3cbe54d, writer none → 1
+  otherwise on Linux: its terminals have room for other numbers of bytes
+
+print lines where there is little room
+  fd_write → 0, 8
+  terminal 0: printed 32757 bytes #e322721e → 32767 bytes #564daa29, column none → 2
+  may stop with: root: now has begun on a terminal; terminal 0: printed 32757 bytes #e322721e → 32767 bytes #564daa29, writer none → 1, column none → 2
+  otherwise on Linux: its terminals have room for other numbers of bytes
+
+print when it is full, without waiting
+  fd_write → EAGAIN
+
+print while it is stopped
+  fd_write → waits
+  root: now has begun on a terminal
+  terminal 0: wanted none → 10, writer none → 1, waits for room none → root
+
+print while somebody else does
+  fd_write → waits
+  root: now has begun on a terminal
+  terminal 0: waits for room none → root
+
+print over the end of the ring
+  fd_write → 0, 6000
+  terminal 0: printed none → 6000 bytes #56257a35
+
+print in the background
+  fd_write → 0, 6
+  terminal 0: column none → 6, printed none → "it may"
+
+print in the background, where that stops
+  fd_write → waits
+  wakes root and child 1 and Worker 2
+  root: last child none → 6 was stopped by TTOU
+  child 1: stopped none → TTOU, news none → stopped, news signal none → TTOU, stops none → 1
+  the system: stopped none → 1
+
+print after the master has gone
+  fd_write → EIO
+
+print while half a line is typed, and interrupt it
+  fd_write → 0, 1
+  wakes root
+  root: shared none → INT
+  terminal 0: column 7 → 9, taken 4 → 5, unfinished line "abcd" → none, printed "aboutcd" → "aboutcd^C"
+
+ask for the settings
+  tty_ioctl → 0, [24832 5 191 35387 2132542208 16778261 437457152 386863616 22 0 0 0 0 38400 38400]
+
+ask the master for the settings
+  tty_ioctl → 0, [24832 5 191 35387 2132542208 16778261 437457152 386863616 22 0 0 0 0 38400 38400]
+
+ask for the settings at a place that is not there
+  tty_ioctl → EFAULT
+
+set from a place that is not there
+  tty_ioctl → EFAULT
+
+turn to raw mode with half a line
+  tty_ioctl → 0
+  terminal 0: arrived 1 → 2, lflag 0105073 → 0105061, to read "one\n" → "one\nhalf", unfinished line "half" → none, lines end at 4 → none
+
+turn to raw mode right behind a quote
+  tty_ioctl → 0
+  terminal 0: no longer literal, lflag 0105073 → 0105061, unfinished line "ab" → none, arrived none → 1, to read none → "ab"
+
+turn to line mode with bytes that nobody has read
+  tty_ioctl → 0
+  terminal 0: arrived 10 → 11, lflag 05060 → 05072, lines end at none → 10
+
+set, and throw the input away
+  tty_ioctl → 0
+  terminal 0: lflag 0105073 → 0105063, to read "one\n" → none, unfinished line "half" → none, lines end at 4 → none
+  may stop with: terminal 0: to read "one\n" → none, unfinished line "half" → none, lines end at 4 → none
+
+set so that output that is stopped goes on
+  tty_ioctl → 0
+  terminal 0: wanted 10 → none, flow stopped → none, iflag 062400 → 060400, stopped before 0 bytes → none, a signal takes back 0 bytes, to column 0 of a line from 0 → none
+
+set in the background
+  tty_ioctl → waits
+  wakes root and child 1 and Worker 2
+  root: last child none → 6 was stopped by TTOU
+  child 1: stopped none → TTOU, news none → stopped, news signal none → TTOU, stops none → 1
+  the system: stopped none → 1
+
+throw the input away
+  tty_ioctl → 0
+  terminal 0: to read "one\n" → none, unfinished line "half" → none, lines end at 4 → none
+
+throw the output away, for somebody who waits
+  tty_ioctl → 0
+  terminal 0: wanted 256 → none, column 95 → none, printed 32768 bytes #3acf0fc5 → none
+  may stop with: terminal 0: column 95 → none
+
+throw both away
+  tty_ioctl → 0
+  terminal 0: column 10 → none, to read "one\n" → none, unfinished line "half" → none, printed "one\r\nhalfoutput" → none, lines end at 4 → none
+  may stop with: terminal 0: column 10 → none, to read "one\n" → none, unfinished line "half" → none, lines end at 4 → none
+
+throw away what there is not
+  tty_ioctl → EINVAL
+
+send a break
+  tty_ioctl → 0
+
+ask for a flow that there is not
+  tty_ioctl → EINVAL
+
+ask the master for a flow
+  tty_ioctl → 0
+
+stop the output by a call
+  tty_ioctl → 0
+  terminal 0: flow none → held, stopped before none → 0 bytes, a signal takes back none → 0 bytes, to column 4 of a line from 0
+
+stop the output by a call after a key has
+  tty_ioctl → 0
+  terminal 0: flow stopped → held
+
+type the start key when a call has stopped the output
+  fd_write → 0, 2
+  terminal 0: column 1 → 2, taken 1 → 3, unfinished line "a" → "ab", printed "a" → "ab", not shown yet "a" → "ab", stopped before 1 bytes → 2 bytes, a signal takes back 1 bytes, to column 0 of a line from 0 → 2 bytes, to column 0 of a line from 0
+
+type an interrupt when a call has stopped the output and it is full
+  fd_write → 0, 4
+  terminal 0: column 95 → 97, flow held → held_muted, printed 32768 bytes #3acf0fc5 → "^C", stopped before 0 bytes → 2 bytes, a signal takes back 0 bytes, to column 95 of a line from 0 → 2 bytes, to column 95 of a line from 0, taken none → 4, unfinished line none → "c", not shown yet none → "^C"
+
+type an interrupt when nobody has read what is printed
+  fd_write → 0, 2
+  wakes root
+  root: shared none → INT
+  terminal 0: wanted 256 → none, column 95 → 98, printed 32768 bytes #3acf0fc5 → "^Cc", origin none → 97, taken none → 2, unfinished line none → "c"
+
+type an interrupt behind keys whose echo has no room
+  fd_write → 0, 6
+  wakes root
+  root: shared none → INT
+  terminal 0: wanted 256 → none, column 95 → 98, printed 32768 bytes #3acf0fc5 → "^Cc", origin none → 97, taken none → 6, unfinished line none → "c"
+
+type an interrupt behind a quote, when nobody has read what is printed
+  fd_write → 0, 4
+  wakes root
+  root: shared none → INT
+  terminal 0: wanted 256 → none, column 95 → 98, printed 32768 bytes #3acf0fc5 → "^Cc", origin none → 97, taken none → 4, unfinished line none → "c"
+
+type an interrupt behind a quoted key whose echo has no room
+  fd_write → 0, 4
+  wakes root
+  root: shared none → INT
+  terminal 0: column 32766 → 32768, printed 32766 × 120 → 32768 bytes #65c2b58e, taken none → 3, typed none → "c"
+
+type a quoted interrupt when nobody has read what is printed
+  fd_write → 0, 4
+  terminal 0: typed none → [97 22 3 99]
+
+type an interrupt that keeps what is there, when nobody has read it
+  fd_write → 0, 3
+  wakes root
+  root: shared none → INT
+  terminal 0: taken none → 1, typed none → [97 3]
+
+type an interrupt in raw mode, when nobody has read what is printed
+  fd_write → 0, 4
+  wakes root
+  root: shared none → INT
+  terminal 0: wanted 256 → none, column 95 → 98, printed 32768 bytes #3acf0fc5 → "^Cc", arrived none → 1, taken none → 4, to read none → "c"
+
+type an interrupt behind more than a program has room for
+  fd_write → 0, 1
+  terminal 0: typed 2712 × 120 → 2713 bytes #218561d2
+
+set without a stop key when a call has stopped the output
+  tty_ioctl → 0, [25856 5 191 35387 2132542208 16778261 437457152 386863616 22 0 0 0 0 38400 38400]
+  tty_ioctl → 0
+  answers 0
+  terminal 0: iflag 062400 → 060400
+
+start the output that a call has stopped, for somebody who waits
+  tty_ioctl → 0
+  wakes child 1 and Worker 2
+  terminal 0: wanted 200 → none, flow held → none, not shown yet "echo" → none, stopped before 4 bytes → none, a signal takes back 4 bytes, to column 0 of a line from 0 → none, waits for room child 1 → none
+
+start the output that a key has stopped, which changes nothing
+  tty_ioctl → 0
+
+send the stop key to the other side
+  tty_ioctl → 0
+  wakes child 1 and Worker 2
+  terminal 0: waits on the other side child 1 → none, printed none → 1 × 19
+  may stop with: terminal 0: waits on the other side child 1 → none
+
+send a start key that there is not
+  tty_ioctl → 0
+
+send the start key when it is full
+  tty_ioctl → 0
+
+send the start key while somebody else prints
+  tty_ioctl → waits
+  terminal 0: waits for room child 1 → root and child 1
+
+set at once while somebody else prints
+  tty_ioctl → 0, [24832 5 191 35387 2132542208 16778261 437457152 386863616 22 0 0 0 0 38400 38400]
+  tty_ioctl → 0
+  answers 0
+  terminal 0: oflag 05 → 04
+
+set once the output is written, while somebody else prints
+  tty_ioctl → 0, [24832 5 191 35387 2132542208 16778261 437457152 386863616 22 0 0 0 0 38400 38400]
+  tty_ioctl → waits
+  answers waits
+  terminal 0: waits for room child 1 → root and child 1
+
+set on the master once the output is written, while somebody else prints
+  tty_ioctl → 0, [24832 5 191 35387 2132542208 16778261 437457152 386863616 22 0 0 0 0 38400 38400]
+  tty_ioctl → waits
+  answers waits
+  terminal 0: waits for room child 1 → root and child 1
+
+ask what a terminal does not know
+  tty_ioctl → ENOTTY
+
+ask what a terminal does not know, in the background
+  tty_ioctl → ENOTTY
+
+ask a terminal whose master has gone
+  tty_ioctl → EIO (3 times)
+  tty_ioctl → ENOTTY
+  tty_ioctl → EIO (2 times)
+  answers -29,-29,-29,-59,-29,-29
+
+ask what is no terminal
+  tty_ioctl → ENOTTY
+
+ask nothing
+  tty_ioctl → EBADF
+
+ask a file whether it is a terminal
+  tty_ioctl → ENOTTY
+
+ask a pipe whether it is a terminal
+  tty_ioctl → ENOTTY
+
+ask for the size
+  tty_ioctl → 0, 0 (8 of 60 bytes)
+
+set the size
+  tty_ioctl → 0
+  wakes root
+  root: shared none → WINCH
+  terminal 0: rows none → 50, columns none → 132, width pixels none → 800, height pixels none → 600
+
+set the size in the background
+  tty_ioctl → 0
+  terminal 0: rows none → 50, columns none → 132, width pixels none → 800, height pixels none → 600
+
+set the size that it has
+  tty_ioctl → 0
+  no Linux has checked this: `claim_signal`
+
+ask how much there is to read
+  tty_ioctl → 0, 8 (4 of 60 bytes)
+
+ask the master how much there is to read
+  tty_ioctl → 0, 5 (4 of 60 bytes)
+
+open a terminal by its name
+  path_open_mode → 0, 2
+  root: terminal none → 0
+  terminal 0: slaves 1 → 2, foreground none → 2, session none → 2
+  root fd 2 is new: terminal 0, for reading
+  no Linux has checked this: `world.root.device`
+
+open a terminal by its name while it is locked
+  path_open_mode → EIO
+  no Linux has checked this: `world.root.device`
+
+open a terminal by its name whose master has gone
+  path_open_mode → ENOENT
+  no Linux has checked this: `world.root.device`
+
+open a terminal by its name that was locked when its master went
+  path_open_mode → ENOENT
+  no Linux has checked this: `world.root.device`
+
+open a terminal by its name that nobody has
+  path_open_mode → ENOENT
+  no Linux has checked this: `world.root.device`
+
+ask for the number of a terminal
+  tty_ioctl → 0, 0 (4 of 60 bytes)
+
+ask for the number on the other side
+  tty_ioctl → ENOTTY
+
+lock a terminal
+  tty_ioctl → 0
+  terminal 0: now locked
+
+ask whether it is locked
+  tty_ioctl → 0, 1 (4 of 60 bytes)
+
+ask for the group in the foreground
+  tty_ioctl → 0, 2 (4 of 60 bytes)
+
+ask for the group of somebody else's terminal
+  tty_ioctl → ENOTTY
+
+ask the master for the group
+  tty_ioctl → 0, 2 (4 of 60 bytes)
+
+ask for the session
+  tty_ioctl → 0, 2 (4 of 60 bytes)
+
+ask the master for the session
+  tty_ioctl → 0, 2 (4 of 60 bytes)
+
+ask the master for the session when there is none
+  tty_ioctl → ENOTTY
+
+put another group into the foreground
+  tty_ioctl → 0
+  wakes child 2 and Worker 2
+  terminal 0: foreground 2 → 6, waits to read child 2 → none
+
+put a group that is not there into the foreground
+  tty_ioctl → ESRCH
+
+put no group into the foreground
+  tty_ioctl → EINVAL
+
+put the group 0 into the foreground
+  tty_ioctl → ESRCH
+
+put a group of another session into the foreground
+  tty_ioctl → EPERM
+
+take the foreground in the background, and nobody looks after the group
+  tty_ioctl → ENOTTY
+
+take the foreground in the background
+  tty_ioctl → waits
+  wakes root and child 1 and Worker 2
+  root: last child none → 6 was stopped by TTOU
+  child 1: stopped none → TTOU, news none → stopped, news signal none → TTOU, stops none → 1
+  the system: stopped none → 1
+
+take the foreground, deaf to the signal
+  tty_ioctl → 0
+  terminal 0: foreground 2 → 6
+
+make it the terminal of the session
+  tty_ioctl → 0
+  root: terminal none → 0
+  terminal 0: foreground none → 2, session none → 2
+
+make it the terminal of a session that has one
+  tty_ioctl → EPERM
+
+give the terminal of the session up
+  tty_ioctl → 0
+  root: terminal 0 → none
+  child 1: terminal 0 → none
+  terminal 0: foreground 2 → none, session 2 → none
+
+give the terminal up in a child
+  tty_ioctl → 0
+  child 1: terminal 0 → none
+
+give up the terminal of somebody else
+  tty_ioctl → ENOTTY
+
+print on the page's terminal
+  fd_write → 0, 13
+  wakes the page for its terminals
+  the system: screens none → 1
+  terminal 0: printed none → "for the page\r\n"
+  may stop with: the system: screens none → 1; terminal 0: printed none → "for the page\r\n"; something else, which no line tells
+  no Linux has checked this: `world.kernel.core`
+
+print where the page has asked for a size
+  fd_write → 0, 1
+  wakes root and the page for its terminals
+  root: shared none → WINCH
+  the system: notes 1 → none, screens none → 1
+  terminal 0: rows 24 → 50, columns 80 → 132, asked size 3276933 → none, column none → 1, printed none → "x"
+  may stop with: the system: screens none → 1; terminal 0: column none → 1, printed none → "x"; something else, which no line tells
+  no Linux has checked this: `world.kernel.core`
+
+print where the page has asked for the end
+  fd_write → 0, 1
+  wakes root and the page for its terminals
+  root: terminal 0 → -3, shared none → HUP
+  the system: notes 1 → none, screens none → 1
+  terminal 0: foreground 2 → none, session 2 → none, master page → none, column none → 1, printed none → "x"
+  may stop with: the system: screens none → 1; terminal 0: column none → 1, printed none → "x"; something else, which no line tells
+  no Linux has checked this: `world.kernel.core`
+
+look after a terminal whose last writer was lost before it said what can be read
+  pipe2 → 0, [1 2]
+  the system: notes 1 → none
+  terminal 0: not shown yet "lost" → none
+  root fd 1 is new: pipe 0, for reading
+  root fd 2 is new: pipe 0, for writing
+  pipe 0 is new: readers 1, writers 1, holds nothing, room 4096
+  no Linux has checked this: `world.kernel.core`
+
+throw away what the page has typed just now, with an interrupt in it
+  tty_ioctl → 0
+  wakes root and the page for its terminals
+  root: shared none → INT
+  the system: notes 1 → none, screens none → 1
+  terminal 0: typed [108 111 115 116 3 107 101 112 116 63] → none, column none → 7, origin none → 2, taken none → 10, printed none → "^Ckept?"
+  may stop with: terminal 0: unfinished line "kept?" → none; something else, which no line tells
+  no Linux has checked this: `world.kernel.core`
+
+read what the page has typed just now
+  fd_read → waits
+  wakes root and the page for its terminals
+  root: now has begun on a terminal
+  the system: notes 1 → none, screens none → 1
+  terminal 0: typed "line\r" → none, reader none → 1, arrived none → 1, taken none → 5, to read none → "line\n", printed none → "line\r\n", lines end at none → 5
+  may stop with: root: now has begun on a terminal; terminal 0: reader none → 1; something else, which no line tells
+  no Linux has checked this: `world.kernel.core`
+
+tell a Worker to stop that has the last master
+  wakes root and owner and group and stranger and child 1 and 43 rows that nobody has and every Worker
+  root: terminal 0 → -3, shared none → HUP, last child none → 6 with signal KILL
+  child 1: state runs → over with signal KILL, worker 3 → -1, terminal 0 → none, works in /open → none, exit none → signal KILL, held by none → 3
+  child 1 fd 0 is gone
+  child 1 fd 1 is gone
+  terminal 0: foreground 2 → none, session 2 → none, master program → none
+  worker 3 is new: state dead, may change nothing more
+  no Linux has checked this: a Worker that ends
+
+bury a Worker that has the last master
+  answers {"heldLock":false,"undone":0}
+  wakes root and owner and group and stranger and child 1 and 43 rows that nobody has and every Worker
+  root: terminal 0 → -3, shared none → HUP, last child none → 6 with signal KILL
+  child 1: state runs → over with signal KILL, worker 3 → -1, terminal 0 → none, works in /open → none, exit none → signal KILL
+  child 1 fd 0 is gone
+  child 1 fd 1 is gone
+  the system: deaths none → 1
+  terminal 0: foreground 2 → none, session 2 → none, master program → none
+  worker 3 is new: state dead
+  no Linux has checked this: a Worker that ends
+
+tell a Worker to stop that has the leader, who prints
+  wakes root and owner and group and stranger and child 1 and child 2 and 42 rows that nobody has and every Worker
+  root: last child none → 6 with signal KILL
+  child 1: state runs → over with signal KILL, worker 3 → -1, terminal 0 → none, no longer has begun on a terminal, works in /open → none, exit none → signal KILL, held by none → 3
+  child 2: state runs → is killed by HUP, terminal 0 → none, parent child 1 → none
+  child 1 fd 0 is gone
+  child 1 fd 1 is gone
+  child 2 fd 1: same as child 1 fd 1 → none, terminal none → 0, for none → reading and writing
+  terminal 0: foreground 6 → none, session 6 → none, writer 5 → none, waits for room child 1 and child 2 → none
+  worker 3 is new: state dead, may change nothing more
+  no Linux has checked this: a Worker that ends
+
+bury a Worker that has the leader, who prints
+  answers {"heldLock":false,"undone":0}
+  wakes root and owner and group and stranger and child 1 and child 2 and 42 rows that nobody has and every Worker
+  root: last child none → 6 with signal KILL
+  child 1: state runs → over with signal KILL, worker 3 → -1, terminal 0 → none, no longer has begun on a terminal, works in /open → none, exit none → signal KILL
+  child 2: state runs → is killed by HUP, terminal 0 → none, parent child 1 → none
+  child 1 fd 0 is gone
+  child 1 fd 1 is gone
+  child 2 fd 1: same as child 1 fd 1 → none, terminal none → 0, for none → reading and writing
+  the system: deaths none → 1
+  terminal 0: foreground 6 → none, session 6 → none, writer 5 → none, waits for room child 1 and child 2 → none
+  worker 3 is new: state dead
+  no Linux has checked this: a Worker that ends
+
+bury a Worker that was looking after a terminal, and its note is gone
+  answers {"heldLock":false,"undone":0}
+  wakes root and owner and group and stranger and 44 rows that nobody has and the page for its terminals and every Worker
+  root: terminal 0 → -3, shared none → HUP
+  the system: deaths none → 1, screens none → 1
+  terminal 0: foreground 2 → none, session 2 → none, master page → none, typed "keys\r" → none, arrived none → 1, taken none → 5, to read none → "keys\n", printed none → "keys\r\n", lines end at none → 5
+  worker 3 is new: state dead
+  no Linux has checked this: a Worker that ends
+
+end of the leader of a terminal's session
+  wakes root and the caller and child 1 and Worker 2
+  root: last child none → 6 with status 5
+  the caller: state runs → over with status 5, worker 1 → -1, terminal 0 → none, works in /open → none, exit none → status 5
+  child 1: state runs → is killed by HUP, terminal 0 → none, parent the caller → root
+  the caller fd 0 is gone
+  the caller fd 1 is gone
+  child 1 fd 0: same as the caller fd 0 → none, the other side of terminal none → 0, for none → reading and writing
+  child 1 fd 1: same as the caller fd 1 → none, terminal none → 0, for none → reading and writing
+  terminal 0: foreground 6 → none, session 6 → none
+  no Linux has checked this: a Worker that ends
+
+end of the last that has the master of its own terminal
+  wakes root and the caller and Worker 2
+  root: last child none → 6 with status 5
+  the caller: state runs → over with status 5, worker 1 → -1, terminal 0 → -7, works in /open → none, exit none → status 5
+  the caller fd 0 is gone
+  the caller fd 1 is gone
+  the system: blocks 1 → none
+  terminal 0 is gone
+  the blocks: of terminal 0 1 → none
+  no Linux has checked this: a Worker that ends
+
+end of the last master, which ends the leader at once
+  wakes root and the caller and child 1 and child 1's thread (gone) and Worker 2
+  root: last child none → 6 with status 5
+  the caller: state runs → over with status 5, worker 1 → -1, works in /open → none, exit none → status 5, last child none → 7 with signal HUP
+  child 1: state runs → over with signal HUP, terminal 0 → -8, threads 1 → none, no longer first left, parent the caller → root, works in /open → none, its threads 2 → none, shared none → HUP CONT, exit none → signal HUP
+  thread 2 of child 1 is gone
+  the caller fd 0 is gone
+  child 1 fd 1 is gone
+  the system: blocks 1 → none, queued 1 → none
+  terminal 0 is gone
+  the blocks: of terminal 0 1 → none
+  may stop with: root: last child 6 with signal KILL → 7 with signal HUP; the caller: state over with signal KILL → over with status 5, exit signal KILL → status 5, last child 7 with signal HUP → none
+  no Linux has checked this: a Worker that ends
+
+end of the last master, which ends a leader that waits for its next program
+  wakes root and the caller and child 1 and Worker 2
+  root: last child none → 6 with status 5
+  the caller: state runs → over with status 5, worker 1 → -1, works in /open → none, exit none → status 5, last child none → 7 with signal HUP
+  child 1: state has to leave → over with signal HUP, terminal 0 → -8, exit status 0 → signal HUP, no longer first left, after exec → none, parent the caller → root, works in /open → none
+  the caller fd 0 is gone
+  child 1 fd 1 is gone
+  the system: blocks 1 → none
+  terminal 0 is gone
+  the blocks: of terminal 0 1 → none
+  may stop with: root: last child 6 with signal KILL → 7 with signal HUP; the caller: state over with signal KILL → over with status 5, exit signal KILL → status 5, last child 7 with signal HUP → none
+  no Linux has checked this: a Worker that ends
+
+type what ends the only one who has the other side
+  fd_write → 0, 3
+  wakes root and child 1 and child 1's thread (gone)
+  root: last child none → 6 with signal INT
+  child 1: state runs → over with signal INT, terminal 0 → none, threads 1 → none, no longer first left, works in /open → none, its threads 2 → none, shared none → HUP, exit none → signal INT
+  thread 2 of child 1 is gone
+  child 1 fd 1 is gone
+  the system: queued 1 → none
+  terminal 0: foreground 6 → none, session 6 → none, slaves 1 → none, column none → 3, origin none → 2, taken none → 3, unfinished line none → "b", printed none → "^Cb"
+  no Linux has checked this: `world.kernel.addModule`
+
+type what ends somebody with the last use of a deleted file
+  fd_write → 0, 3
+  wakes root and child 1 and child 1's thread (gone)
+  root: last child none → 6 with signal INT
+  child 1: state runs → over with signal INT, terminal 0 → none, threads 1 → none, no longer first left, works in /open → none, its threads 2 → none, shared none → HUP, exit none → signal INT
+  thread 2 of child 1 is gone
+  child 1 fd 0 is gone
+  child 1 fd 1 is gone
+  the system: queued 1 → none, last change none → now
+  terminal 0: foreground 6 → none, session 6 → none, slaves 1 → none, column none → 3, origin none → 2, taken none → 3, unfinished line none → "b", printed none → "^Cb"
+  with a disk:
+    + to save: what has no name itself, cut at page 0, and pages 0 → itself, pages that no file has any more none → 1
+  no Linux has checked this: `world.kernel.addModule`
+
+keys of the page that end somebody with the last use of a deleted file
+  fd_write → 0, 1
+  wakes root and child 1 and child 1's thread (gone) and the page for its terminals
+  root: last child none → 6 with signal INT
+  child 1: state runs → over with signal INT, terminal 0 → none, threads 1 → none, no longer first left, works in /open → none, its threads 2 → none, shared none → HUP, exit none → signal INT
+  thread 2 of child 1 is gone
+  child 1 fd 0 is gone
+  child 1 fd 1 is gone
+  the system: queued 1 → none, notes 1 → none, screens none → 1, last change none → now
+  pipe 0: holds nothing → 1 × 128
+  terminal 0: foreground 6 → none, session 6 → none, slaves 1 → none, typed [97 3 98] → none, column none → 3, origin none → 2, taken none → 3, unfinished line none → "b", printed none → "^Cb"
+  with a disk:
+    + to save: what has no name itself, cut at page 0, and pages 0 → itself, pages that no file has any more none → 1
+  no Linux has checked this: `world.kernel.core`
+
+give up the terminal, which ends somebody with the last use of a deleted file
+  tty_ioctl → 0
+  wakes root and child 1 and child 1's thread (gone)
+  root: terminal 0 → none, last child none → 6 with signal HUP
+  child 1: state runs → over with signal HUP, terminal 0 → none, threads 1 → none, no longer first left, works in /open → none, its threads 2 → none, exit none → signal HUP
+  thread 2 of child 1 is gone
+  child 1 fd 0 is gone
+  child 1 fd 1 is gone
+  child 1 fd 2 is gone
+  the system: queued 1 → none, last change none → now
+  terminal 0: foreground 2 → none, session 2 → none
+  with a disk:
+    + to save: what has no name itself, cut at page 0, and pages 0 → itself, pages that no file has any more none → 1
+  no Linux has checked this: `world.kernel.addModule`
+
+hang-up of the page that ends the leader at once
+  fd_write → 0, 1
+  wakes root and child 1 and child 1's thread (gone)
+  root: last child none → 6 with signal HUP
+  child 1: state runs → over with signal HUP, terminal 0 → -7, threads 1 → none, no longer first left, works in /open → none, its threads 2 → none, shared none → HUP CONT, exit none → signal HUP
+  thread 2 of child 1 is gone
+  child 1 fd 0 is gone
+  the system: blocks 1 → none, queued 1 → none, notes 1 → none
+  pipe 0: holds nothing → 1 × 128
+  terminal 0 is gone
+  the blocks: of terminal 0 1 → none
+  no Linux has checked this: `world.kernel.core`
+
+end of somebody who has both sides
+  wakes root and Worker 2
+  root: last child none → 6 with status 5
+  the caller: state runs → over with status 5, worker 1 → -1, works in /open → none, exit none → status 5
+  the caller fd 0 is gone
+  the caller fd 1 is gone
+  the system: blocks 1 → none
+  terminal 0 is gone
+  the blocks: of terminal 0 1 → none
+  no Linux has checked this: a Worker that ends
+
+end of somebody who prints
+  wakes root and Worker 2
+  root: last child none → 6 with status 5
+  the caller: state runs → over with status 5, worker 1 → -1, works in /open → none, exit none → status 5
+  the caller fd 0 is gone
+  the caller fd 1 is gone
+  the system: blocks 1 → none
+  terminal 0 is gone
+  the blocks: of terminal 0 1 → none
+  no Linux has checked this: a Worker that ends

@@ -2,7 +2,8 @@
 import { afterAll, afterEach, expect, setSystemTime, test } from "bun:test"
 import { Item } from "../../../store/disk/items.ts"
 import { namesIn } from "../../../store/disk/saved-names.ts"
-import { SavedPaths } from "../../../store/disk/saved-paths.ts"
+import { Damaged } from "../../../store/disk/damage.ts"
+import { readWays } from "../../../store/disk/ways.ts"
 import { newStat, ROOT_INO, type StoreStat } from "../../kernel/core.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { MemoryFile } from "../memory-file.ts"
@@ -37,11 +38,8 @@ test("a path leads through links and upwards as for programs, and one that leads
 
   const { index } = mounted(file, SIZES).disk
   /** The directories in which it looks for a name. */
-  const way = (path: string, followsLast = true): number[] => {
-    const paths = new SavedPaths(index)
-    expect(paths.follow(path, followsLast)).toBe(true)
-    return Array.from(paths.directories.keys())
-  }
+  const way = (path: string, follows = true): readonly number[] =>
+    readWays(index, [{ path, follows }])
   expect(way("/first/up/name")).toEqual([ROOT_INO, first, other])
   expect(way("/first/top/name")).toEqual([ROOT_INO, first, other])
   expect(way("/first/here/name")).toEqual([ROOT_INO, first, inner])
@@ -60,10 +58,11 @@ test("a link without its text is damage, and no link that leads nowhere", () => 
 
   const { index } = mounted(file, SIZES).disk
   expect(namesIn(index, ROOT_INO)).toHaveLength(2)
-  expect(new SavedPaths(index).follow("/link/nothing", true)).toBe(true)
+  const look = () => readWays(index, [{ path: "/link/nothing", follows: true }])
+  expect(look()).toHaveLength(2)
   expect(index.tree.remove(link, Item.TEXT, 0)).toBe(true)
   expect(namesIn(index, ROOT_INO)).toBeUndefined()
-  expect(new SavedPaths(index).follow("/link/nothing", true)).toBe(false)
+  expect(look).toThrow(Damaged)
 })
 
 test("the top directory comes back with everything that was saved of it", () => {

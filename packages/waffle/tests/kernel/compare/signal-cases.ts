@@ -13,11 +13,9 @@ import {
   Task,
   THREAD_OVER,
 } from "../core.ts"
-import { as, type Cases, childOf, isOwn, mask, thread } from "./case.ts"
+import { as, CANCEL, type Cases, joined, childOf, isOwn, mask, thread } from "./case.ts"
 import type { Answer, At, Program } from "./program.ts"
 
-/** As a program knows it. In the tables it is `KernelSignal.CANCEL`. */
-const CANCEL = 33
 /** As the tables have them, a bit each. */
 const bits = (...some: readonly number[]): number =>
   some.reduce((all, signal) => all | (1 << signal), 0)
@@ -465,7 +463,8 @@ const ALARMS: Cases = {
       handled(p, KernelSignal.ALRM)
       overdue(p, { every: BEAT_MS })
     },
-    call: ring,
+    // How long until then depends on how long this computer has been on.
+    call: (p) => ring(p) > 0,
   },
   "the alarm of another thread doesn't ring here": {
     prepare: (p) => overdue(p, { slot: thread(p) }),
@@ -499,11 +498,4 @@ const ALARMS: Cases = {
   },
 }
 
-export const SIGNAL_CASES: Cases = {
-  ...MASKS,
-  ...WAITS,
-  ...PARTS,
-  ...CLAIMS,
-  ...THREADS,
-  ...ALARMS,
-}
+export const SIGNAL_CASES: Cases = joined(MASKS, WAITS, PARTS, CLAIMS, THREADS, ALARMS)

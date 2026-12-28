@@ -138,8 +138,7 @@ function forgetChanged(index: Index, groups: readonly Group[]): void {
     if (kind !== Item.NAME) files.add(file)
     return true
   })
-  for (const file of files)
-    if (!index.tree.seek(file, Item.NAME, 0) || index.tree.file !== file) index.drop(file)
+  for (const file of files) if (!index.tree.seek(file, Item.NAME, 0)) index.drop(file)
 }
 
 export interface Rescued {
@@ -180,6 +179,7 @@ function show(
     mapBlocks: [],
     leftovers: new Int32Array(0),
     nameless: [],
+    folders: [],
     isNew: false,
     latest: nsAt(index.latest, 0),
     loss: undefined,

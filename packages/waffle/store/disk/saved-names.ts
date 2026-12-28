@@ -7,6 +7,7 @@ import {
   SOURCE_WORDS,
   TYPE_SHIFT,
 } from "../../kernel/core.ts"
+import { Damaged } from "./damage.ts"
 import { HandleLost } from "./disk-file.ts"
 import type { Index } from "./index.ts"
 import { eachPlace, Item } from "./items.ts"
@@ -35,18 +36,15 @@ export interface SavedEntry extends SavedFile {
 type SavedLink = Omit<SavedEntry, keyof SavedFile>
 
 /**
- * All names of a directory with their files. Undefined when the disk does not have what was written there. Whether there is such a
- * directory is not said: one that nobody has written has no names.
+ * All names of a directory with their files. Throws where the disk doesn't have, or doesn't give, what was written there. Whether there
+ * is such a directory is not said: one that nobody has written has no names.
  */
+export const readNames = (index: Index, directory: number): SavedEntry[] =>
+  linksIn(index, directory).map((link) => ({ ...link, ...fileOf(index, link.file) }))
+/** The same, and undefined when something of it is missing. */
 export function namesIn(index: Index, directory: number): SavedEntry[] | undefined {
   try {
-    const names: SavedEntry[] = []
-    for (const link of linksIn(index, directory)) {
-      const file = fileOf(index, link.file)
-      if (!file) return undefined
-      names.push({ ...link, ...file })
-    }
-    return names
+    return readNames(index, directory)
   } catch (error) {
     if (error instanceof HandleLost) throw error
     return undefined
@@ -54,8 +52,8 @@ export function namesIn(index: Index, directory: number): SavedEntry[] | undefin
 }
 function linksIn({ tree }: Index, directory: number): SavedLink[] {
   const links: SavedLink[] = []
-  tree.scan(directory, Item.NAME, 0, (file, kind, cookie, words, at, length) => {
-    if (file !== directory || kind !== Item.NAME) return false
+  tree.scanFile(directory, Item.NAME, 0, (_, kind, cookie, words, at, length) => {
+    if (kind !== Item.NAME) return false
     links.push({
       file: words[at + SavedName.CHILD]!,
       cookie,
@@ -66,7 +64,7 @@ function linksIn({ tree }: Index, directory: number): SavedLink[] {
   })
   return links
 }
-function fileOf({ tree }: Index, file: number): SavedFile | undefined {
+function fileOf({ tree }: Index, file: number): SavedFile {
   const inode = new Int32Array(Saved.WORDS)
   const places = new Int32Array(DIRECT_PAGES)
   const texts: Int32Array[] = []
@@ -74,8 +72,8 @@ function fileOf({ tree }: Index, file: number): SavedFile | undefined {
   const place = (page: number, block: number): void => {
     if (page < DIRECT_PAGES) places[page] = -block
   }
-  tree.scan(file, Item.INODE, 0, (of, kind, arg, words, at, length) => {
-    if (of !== file || kind > Item.BLOCKS) return false
+  tree.scanFile(file, Item.INODE, 0, (_, kind, arg, words, at, length) => {
+    if (kind > Item.BLOCKS) return false
     if (kind === Item.INODE) {
       isFound = true
       inode.set(words.subarray(at, at + length))
@@ -87,7 +85,9 @@ function fileOf({ tree }: Index, file: number): SavedFile | undefined {
     return false
   })
   const text = joined(texts)
-  return isFound && text.length === textWords(inode) ? { inode, places, text } : undefined
+  if (!isFound || text.length !== textWords(inode))
+    throw new Damaged(`file ${file}, which has a name`)
+  return { inode, places, text }
 }
 /** How long the text of a file is that has one. */
 function textWords(inode: Int32Array): number {
