@@ -21,6 +21,8 @@ import {
   FILE_ACCESS,
   LAST_PID,
   MAX_WORKERS,
+  MOST_BLOCKS,
+  MOST_PIPES,
 } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import {
   DiskState,
@@ -47,6 +49,7 @@ import {
   tryAll,
 } from "../../../../../lab/combined/core/stops.ts"
 import {
+  BLOCK_BASE,
   BLOCK_BYTES,
   Device,
   DISK_OWNER,
@@ -56,6 +59,7 @@ import {
   Head,
   Job,
   KEPT_BLOCKS,
+  MOST_PROCS,
   NONE,
   P,
   Proc,
@@ -468,6 +472,25 @@ const single: Readonly<Record<string, Stop>> = {
       thread(h, true)
     },
     call: (h) => waits(() => write(h, 1, 100)),
+  },
+  "long write in a thread that waits for room": {
+    prepare: (h) => {
+      pipe(h)
+      write(h, 1, BLOCK_BYTES)
+      thread(h, true)
+    },
+    call: (h) => waits(() => write(h, 1, 20_000)),
+  },
+  "long write into a pipe with a block, for somebody who waits": {
+    prepare: (h) => {
+      pipe(h)
+      write(h, 1, BLOCK_BYTES)
+      read(h, 0, BLOCK_BYTES)
+      going(h, () => waits(() => read(h, 0, 100)), child(h))
+    },
+    call: (h) => write(h, 1, 20_000),
+    several: true,
+    wakes: true,
   },
   "read in a thread that has to wait": {
     prepare: (h) => {
@@ -2242,6 +2265,7 @@ async function tryEnd(
 /** TypeScript keeps the open file of a thread's call in a change of its own, before the one that moves it or puts the thread on the list. */
 const KEEPS_FIRST = [
   "write in a thread that has to wait",
+  "long write in a thread that waits for room",
   "read in a thread that has to wait",
   "read in a thread that waits for the disk",
   "read of a timer that has to wait",
@@ -2349,6 +2373,17 @@ repair.with = (judge, gone) => {
   undo(judge, gone)
   eventsOf(judge)
   finishClosed(judge)
+  takeBlockBack(judge)
+}
+/** How the kernel names a Worker that has a block, behind the processes and the pipes. */
+const LENT_TO_WORKER = 1 + MOST_PROCS + MOST_PIPES + WORKER
+/** A long write can end between its steps, with a block that is lent to its Worker. That comes back when the Worker or its program ends. */
+function takeBlockBack({ kernel }: World): void {
+  const { words } = kernel
+  const at = words.subarray(BLOCK_BASE, BLOCK_BASE + MOST_BLOCKS).indexOf(LENT_TO_WORKER)
+  if (at < 0) return
+  words[BLOCK_BASE + at] = 0
+  words[G.Blocks]!--
 }
 
 /**
@@ -2384,7 +2419,8 @@ export async function stopped(
     const stop = single[name]!
     const several = stop.several ?? (!isInRust && IN_TWO_CHANGES.has(name))
     const quiet = stop.quiet ?? (!isInRust && IN_NO_STEP.has(name))
-    const finish = !isInRust && CLOSES_LATER.has(name) ? finishClosed : undefined
+    const finishInTypeScript = CLOSES_LATER.has(name) ? finishClosed : undefined
+    const finish = isInRust ? takeBlockBack : finishInTypeScript
     // The disk Worker has nothing to do without a disk.
     for (const durable of stop.worker === DISK_OWNER ? [true] : [false, true]) {
       const tried = tryAll(name, { ...stop, several, quiet, finish }, durable, fate, (world) =>

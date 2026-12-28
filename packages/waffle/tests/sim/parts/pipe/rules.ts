@@ -3,6 +3,7 @@
  * one has taken them, so any number of writers and readers can be compared byte by byte.
  */
 import { Errno, NONE, PIPE_BUF } from "../../../kernel/core.ts"
+import { NOBODY } from "../../lock/owners.ts"
 import type { Note, Rules } from "../../threads.ts"
 import { Called } from "../calls.ts"
 import { PartRules } from "../rules.ts"
@@ -64,6 +65,8 @@ export const PipeMoment = {
 export const GROWN = "pipe.grown-while-one-waits"
 /** While somebody copied a long piece in place, another one has read from there. Only the core in Rust and a list come to it. */
 export const OVERTAKEN = "pipe.read-while-somebody-copies"
+/** The same when somebody has written into an empty pipe before a long write has put in the first of its bytes. */
+export const IN_VAIN = "pipe.written-while-somebody-fills-a-block"
 
 export interface Left {
   readonly pipes: number
@@ -87,6 +90,8 @@ class Story {
   private readonly whole = new Map<number, number>()
   /** What the call that an actor is in has moved so far. */
   private readonly moved = new Map<number, number>()
+  /** Who found the pipe empty when its write began, and has put in nothing yet. */
+  private readonly foundEmpty = new Set<number>()
   /** What a reader should have got with its last call, and what it says of it. */
   private readonly due = new Map<number, readonly Run[]>()
   private readonly got = new Map<number, Run[]>()
@@ -98,7 +103,9 @@ class Story {
   private readonly told = new Set<number>()
   /** What was in the pipe when it was given up. */
   private lost: readonly Run[] = []
-  /** Since somebody asked for blocks, the pipe has had bytes in one. */
+  /** The Workers that have a block on loan for a long write. */
+  private readonly borrowers = new Set<number>()
+  /** Since somebody asked for blocks, the pipe has had bytes in one, or a long write has had one. */
   private isNeeded = false
 
   constructor(
@@ -140,7 +147,7 @@ class Story {
       case N.LEAVES:
         return void this.leaving.add(actor)
       case N.ASKS:
-        this.isNeeded = this.hasFullBlock
+        this.isNeeded = this.hasFullBlock || this.borrowers.size > 0
         return
       case N.BORROWED:
       case N.REFUSED:
@@ -151,6 +158,8 @@ class Story {
         return this.takes(note)
       case Saw.BLOCK:
         return this.changesBlock(b)
+      case Saw.LOAN:
+        return this.lends(note)
       case Saw.STATE:
         return void (b === 0 && this.dropped())
     }
@@ -179,6 +188,8 @@ class Story {
         return void this.due.delete(victim)
       case Saw.BLOCK:
         return this.changesBlock(b)
+      case Saw.LOAN:
+        return this.lends(note)
       case Saw.STATE:
         return b === 0 ? this.dropped() : this.stream.takeBack(this.lost)
     }
@@ -188,6 +199,7 @@ class Story {
   }
   private begins({ actor, b }: Note): void {
     this.whole.set(actor, b)
+    if (this.stream.held === 0) this.foundEmpty.add(actor)
     if (this.waits.isUnread) this.tooLate.add(actor)
   }
   private sleeps(actor: number): void {
@@ -209,6 +221,8 @@ class Story {
     if (this.beginnings.isFollowing(note)) return
     const { actor, a, b, step } = note
     const [bytes, wanted] = [b - a, this.whole.get(actor)!]
+    const isInVain = this.foundEmpty.delete(actor) && this.stream.held > 0 && wanted > ONE_STEP
+    if (isInVain) this.rules.sometimes(IN_VAIN)
     this.stream.put([{ writer: actor, first: this.sent[actor]!, length: bytes }])
     this.sent[actor]! += bytes
     this.move(actor, bytes)
@@ -246,6 +260,12 @@ class Story {
   }
   private wrote(note: Note): void {
     const { actor, a, step } = note
+    this.rules.always(
+      PipeProperty.LEFT,
+      !this.borrowers.has(actor),
+      "a write is over, and its Worker still has a block for it",
+      `actor ${actor} at step ${step}`,
+    )
     if (a === -Errno.AGAIN) this.tries.hasNoRoom(note, this.whole.get(actor)!)
     const isBroken = a === -Errno.PIPE
     this.rules.always(
@@ -310,6 +330,12 @@ class Story {
     this.isNeeded ||= this.hasFullBlock
     if (block === NONE) return this.rules.sometimes(PipeMoment.LENT)
     if (this.waits.hasSleepingWriter) this.rules.sometimes(GROWN)
+  }
+  private lends({ a: before, b: now }: Note): void {
+    this.borrowers.delete(before)
+    if (now === NOBODY) return
+    this.borrowers.add(now)
+    this.isNeeded = true
   }
   private borrows({ kind, a: changed, step }: Note): void {
     const isGiven = kind === N.BORROWED
