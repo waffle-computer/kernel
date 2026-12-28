@@ -9,7 +9,7 @@ import { FailingFile, Unflushed } from "../../../store/failing-file.ts"
 import { FileState, isDirty } from "../../core.ts"
 import { chooseForFile } from "../../scene.ts"
 import { mountedDisk } from "../disk/quiet-worker.ts"
-import { NAME, type Page, Site } from "./played-pages.ts"
+import { NAME, type Page, type PlayedStorage, Site } from "./played-pages.ts"
 
 await chooseForFile(afterAll)
 
@@ -110,6 +110,42 @@ test.each(UNCOMMITTED)(
     await between.close()
     expect(between.told).toEqual([])
     expect(await toldAfter(site, file, page)).toEqual([[expect.any(ChangesLost)], []])
+  },
+)
+/** The browser can end a page between any two of its calls. The rest of them does nothing then. */
+const NOTED_ANEW: Readonly<Record<string, (storage: PlayedStorage) => void>> = {
+  "has noted it anew": () => {},
+  "ended before it could take its first note away": (storage) => {
+    storage.refused = ["removeItem"]
+  },
+  "ended as soon as its new note was there": (storage) => {
+    storage.onChange = () => {
+      storage.refused = ["setItem", "removeItem"]
+    }
+  },
+}
+test.each(Object.keys(NOTED_ANEW))(
+  "what was missing when the next page looked is told, although that one has saved more, and the page %s",
+  async (how) => {
+    const { site, file, page } = await opened()
+    setSystemTime(CHANGED_AT)
+    page.change("/last")
+    failToSave(page, file, Unflushed.GONE)
+    page.giveAway()
+    page.changes.leaveNote()
+    setSystemTime(LATER_AT)
+    const next = await site.open({ file })
+    await next.end()
+    setSystemTime(CLOSED_AT)
+    NOTED_ANEW[how]!(site.storage)
+    page.changes.leaveNote()
+    site.storage.refused = []
+    site.storage.onChange = () => {}
+    await page.end()
+    const last = await site.open({ file })
+    await Bun.sleep(0)
+    expect([next.told, last.told]).toEqual([[], [lossSince(SAVED_AT!)]])
+    expect(site.storage.entries.size).toBe(0)
   },
 )
 test.each(CASES)(

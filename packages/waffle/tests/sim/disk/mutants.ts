@@ -338,8 +338,8 @@ export const mutants: readonly DiskDefect[] = [
     // The next flush could be one for changes of this mount.
     name: "doubt-told-before-the-first-flush",
     file: DISK,
-    find: "    this.isProven = this.flush()\n    if (!this.isProven || !isInDoubt)",
-    replace: "    this.isProven = isInDoubt || this.flush()\n    if (!this.isProven || !isInDoubt)",
+    find: "    this.isProven = this.flush()\n",
+    replace: "    this.isProven = isInDoubt || this.flush()\n",
     caughtBy: DiskCheck.REPLIES,
     foundIn: "commit-written-again-stays-unreadable",
   },
