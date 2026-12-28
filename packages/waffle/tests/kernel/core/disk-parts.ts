@@ -6,7 +6,7 @@
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { DiskCore, type Listed } from "../../../kernel/core/disk/disk.ts"
 import { eachRecord } from "../../../kernel/core-ts/files/src/shared/records.ts"
-import { repair } from "../../../../../lab/combined/core/stops.ts"
+import { endDisk, repair } from "../../../../../lab/combined/core/stops.ts"
 import { Changes, type Copy, DISK_OWNER, END, Head, PageField, PageState } from "../core.ts"
 import {
   clearOldLinks,
@@ -23,7 +23,7 @@ import { Core, coreNamed } from "./builds.ts"
 import { CREATE, differ, isSaved, lines, PAGE, Volume } from "./disk-volume.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, runCases, whileCopying } from "./findings.ts"
-import { bytesOf, fillAt, mkdir, readAt, rmdir, unlink } from "./programs.ts"
+import { bytesOf, fillAt, mkdir, readAt, resize, rmdir, unlink } from "./programs.ts"
 import { chooseCore } from "./version.ts"
 
 /** After so many parts nobody else gets the lock until the last one is done. */
@@ -201,6 +201,27 @@ const cases: Cases = {
     f.isTrue("it is kept until the last", kept.slice(PARTS, -1).every(Boolean))
     f.equal("the lock after the last", kept.at(-1), false)
     isSaved(f, volume)
+    f.isWhole(h)
+  },
+  "a lost save releases pages cut before and after the disk Worker is gone"(f) {
+    const { h, core, disk } = new Volume()
+    const fd = h.open("/saving", CREATE)
+    f.equal("the previous save", disk.commit(), 0)
+    const free = h.head(Head.PAGES_LEFT)
+    f.equal("write", fillAt(h, fd, 0, 3 * PAGE), 0)
+    f.equal("pages in the save", takeAll(core).copies.length, 3)
+    f.equal("cut during the save", resize(h, fd, 2 * PAGE), 0)
+    f.equal("the disk still needs all three", h.head(Head.PAGES_LEFT), free - 3)
+    endDisk(h.world)
+    f.equal("one page back", h.head(Head.PAGES_LEFT), free - 2)
+    // Offset the read so the bytes left in the write buffer cannot pass for an answer.
+    f.equal("read past the cut", readAt(h, fd, 1, 2 * PAGE), 0)
+    const bytes = bytesOf(h)
+    f.equal("bytes left", bytes.length, 2 * PAGE - 1)
+    const wrong = bytes.findIndex((byte, i) => byte !== 1 + ((i + 1) % 251))
+    f.equal("first wrong byte", wrong, -1)
+    f.equal("cut after the loss", resize(h, fd, 0), 0)
+    f.equal("all pages back", h.head(Head.PAGES_LEFT), free)
     f.isWhole(h)
   },
   "the disk Worker is lost in any part, at any step"(f) {
