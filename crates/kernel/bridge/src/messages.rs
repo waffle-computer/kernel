@@ -3,7 +3,7 @@
 use crate::program::{LONGEST_CALL, Pieces, Span};
 use crate::sockets::{NamePlace, no_place, socket_type, staged_address};
 use crate::streams::{
-    EndsWith, Moved, READ_AT_ONCE, WRITE_AT_ONCE, read_pieces, tries_for, tries_to_read,
+    EndsWith, Moved, READ_AT_ONCE, Stream, WRITE_AT_ONCE, read_pieces, tries_for, tries_to_read,
     write_pieces,
 };
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
@@ -228,9 +228,17 @@ fn send_bytes(fd: i32, from: Span, bytes: u32, flags: i32, done: u32) -> Here<u3
     let mut tries = tries_for(bytes > WRITE_AT_ONCE)
         .saying(late_if(flags & message::DONTWAIT != 0))
         .behind(done);
-    let moved = write_pieces(&mut tries, Pieces::one(from), bytes, |_, wanted, how| {
-        kernel::push(caller(), fd, wanted, how)
+    let stream = Some(Stream {
+        fd,
+        is_socket: true,
     });
+    let moved = write_pieces(
+        &mut tries,
+        stream,
+        Pieces::one(from),
+        bytes,
+        |_, wanted, how| kernel::push(caller(), fd, wanted, how),
+    );
     tries.spend(moved.bytes);
     let is_broken = moved.is_broken() && moved.bytes == 0;
     if is_broken && flags & message::NOSIGNAL == 0 {

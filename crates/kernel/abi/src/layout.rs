@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all that the page, its Workers and the core have to agree about. Each of them has to say the same one.
-pub const VERSION: i32 = -1311168647;
+pub const VERSION: i32 = 1971914020;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -1949,11 +1949,13 @@ pub mod facts_have {
     pub const OWN_NAME: u32 = 8;
     pub const SHORT: u32 = 16;
     pub const NAMES_COME: u32 = 32;
+    pub const VOLUMES: u32 = 64;
 }
 crate::numbered! { FactsText
     Link = 0,
     Path = 1,
     Place = 2,
+    Volumes = 3,
 }
 pub mod taken_part {
     pub const RECORDS: u32 = 0;

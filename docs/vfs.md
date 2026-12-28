@@ -158,7 +158,8 @@ it is moved. Calls after `close()` fail with `EBADF`. Files that were opened bel
 `rm -rf`, but it never follows a link. A link inside the tree is removed and its target is left
 alone, and a link earlier in `path` fails with `ELOOP`. It returns `false` when nothing is there,
 including when a parent is missing, and fails with `EBUSY`, before removing anything, when a mount
-sits anywhere inside the tree. A large tree goes in several steps, so another error can leave a part of it.
+sits anywhere inside the tree. A large tree goes in several steps, so another error can leave a part of it. So can a volume
+that is mounted in the tree meanwhile: the call fails with `EBUSY` then too, and nothing in the volume is removed.
 
 ### Programs that change the tree meanwhile
 

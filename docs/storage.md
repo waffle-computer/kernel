@@ -468,6 +468,18 @@ done by then, the page gives the rest of it up: the disk Worker closes the file 
 the workspace stays as it was before that save. Before it is frozen, the page waits up to 50 ms until its lock is
 free, because a frozen page would keep it from a tab that waits for the workspace.
 
+One write that takes longer than that can't be cut off, so the page is frozen while it still has its lock. It
+says so with another lock, and whoever waits for the workspace asks for that one every 3 seconds. Chromium then
+ends the frozen page. That goes for a runtime that waits with `onBusy: "wait"`, for a tab that is still starting,
+and for a tab that [follows the leader](#workspace-presence) as long as somebody looks at it. What the frozen page
+had not saved is lost, and the `onError` of the next owner
+[says so](#when-a-page-is-closed-before-everything-is-saved).
+
+Whoever waits this way ends no page that is still at its last save, because such a page doesn't have that lock yet.
+A tab or a runtime that starts at that very moment still can, if the page was left for another site. It asks whether
+somebody has the workspace, and Chromium ends the page for that. The changes of that last save are lost then, and
+nobody is told.
+
 What was saved before the page was left stays. The page has the rest in its memory, and saves it when somebody
 goes back. Nothing says how long that is possible. A next page with the same workspace checks whether changes of
 the old one are missing on the disk. If they are, Chromium can end the old page, and

@@ -1,9 +1,8 @@
 /** What the page does below a folder with the core in Rust. TypeScript makes none of it. */
-import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
-import type { PageFiles } from "../../../kernel/page/page-files.ts"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import type { LockRequest, RootedFilesystem } from "../../../kernel/page/types/rooted.ts"
 import { Errno } from "../../../vfs/errno.ts"
-import { Files, USER } from "../core.ts"
+import { USER } from "../core.ts"
 import { isInRust } from "../core/files.ts"
 import { chooseForFile } from "../scene.ts"
 import { Disk, errnoOf } from "./api/files/file-runtime.ts"
@@ -21,61 +20,23 @@ import {
   waiting,
   write,
 } from "./api/rooted/product.ts"
+import { InTypeScript } from "./in-typescript.ts"
 
 await chooseForFile(afterAll)
 
 const testInRust = test.skipIf(!isInRust())
-/** The store's calls that look at a file or change one. The page's own files take some of them to Rust before they come here. */
-const CALLS = [
-  "chmod",
-  "chmodOpen",
-  "chown",
-  "close",
-  "fstat",
-  "hold",
-  "link",
-  "mkdir",
-  "open",
-  "pathNow",
-  "pathOf",
-  "pend",
-  "read",
-  "readNext",
-  "readdir",
-  "readlink",
-  "rename",
-  "rmdir",
-  "seek",
-  "stat",
-  "symlink",
-  "truncate",
-  "unlink",
-  "utimes",
-  "write",
-  "writeNext",
-] as const
 /** As many as a process can have, and some more. */
 const [MOST, TOO_MANY] = [1024, 1100] as const
-const WHOLE: LockRequest = { style: "flock", type: "exclusive" }
 /** A folder in which only root makes names. So the page is root there, also behind its own links. */
 const OURS = "/ours"
+const WHOLE: LockRequest = { style: "flock", type: "exclusive" }
 const RANGE: LockRequest = { style: "posix", type: "exclusive", start: 0n, length: 4n }
 
-const ends: (() => void)[] = []
+const inTypeScript = new InTypeScript()
 afterEach(async () => {
-  for (const end of ends.splice(0)) end()
+  inTypeScript.end()
   await endAll()
 })
-/** Names each of the calls that these files make in TypeScript from now on. */
-function watched(files: PageFiles): () => string[] {
-  const spies = CALLS.map((name) => ({ name, spy: spyOn(Files.prototype, name) }))
-  ends.push(() => {
-    for (const { spy } of spies) spy.mockRestore()
-  })
-  const isOurs = (made: unknown): boolean => made === files
-  return () => spies.filter(({ spy }) => spy.mock.contexts.some(isOurs)).map(({ name }) => name)
-}
-
 async function useNames(root: RootedFilesystem): Promise<void> {
   await root.mkdir("a/b", { recursive: true })
   await root.mkdir("empty")
@@ -134,7 +95,7 @@ testInRust("nothing that the page does below a folder is made in TypeScript", as
   const all = await start({ disk: Disk.CALM })
   const { root: system } = all.beside
   system.mkdir(OURS)
-  const inTypeScript = watched(all.files)
+  inTypeScript.watch(all.files)
   const root = await all.filesystem.root(OURS, { binding: "entry" })
   await useNames(root)
   await useOpenFiles(root)
@@ -144,7 +105,7 @@ testInRust("nothing that the page does below a folder is made in TypeScript", as
   expect(await root.stat("a/late")).toMatchObject({ pending: true, size: 3n, uid: 0 })
   expect(await root.unlink("a", { recursive: true })).toBe(true)
   await root.close()
-  expect(inTypeScript()).toEqual([])
+  expect(inTypeScript.made()).toEqual([])
   expect(system.names(OURS).map(({ name }) => name)).toEqual(["to-a", "to-nothing"])
 })
 testInRust("behind a program's link, what the page makes for later is the user's", async () => {

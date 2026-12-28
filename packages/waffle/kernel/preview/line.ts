@@ -2,7 +2,8 @@
 import type { ConnectionSink } from "../../preview/connection.ts"
 import { tell } from "../page/own/callbacks.ts"
 import { Errno, NetErrno, Shut } from "../core.ts"
-import { type Connection, type Outside, type Server, SocketError } from "../sockets/outside.ts"
+import { type Connection, type Outside, SocketError } from "../sockets/outside.ts"
+import type { Server } from "../sockets/tables.ts"
 
 enum State {
   Open,

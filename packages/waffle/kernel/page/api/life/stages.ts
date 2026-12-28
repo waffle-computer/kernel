@@ -11,10 +11,7 @@ export interface Stages {
 }
 
 /** Says `opening` at once. Nothing more comes after `ready`, `failed` or the end of the runtime. */
-export function stagesOf(
-  { onStartupStage: observer }: RuntimeOptions,
-  ending: AbortSignal,
-): Stages {
+export function stagesOf(observer: RuntimeOptions["onStartupStage"], ending: AbortSignal): Stages {
   const waiting = Promise.withResolvers<void>()
   let isOver = false
   const tellStage: TellStage = (stage, detail) => {
