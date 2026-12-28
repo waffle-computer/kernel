@@ -13,7 +13,9 @@ import { troubleOf } from "../../../../kernel/page/disk-trouble.ts"
 import { PageFiles } from "../../../../kernel/page/page-files.ts"
 import type { SharedDisk } from "../../../../store/disk/disk.ts"
 import { type FirstLook, VolumeFile } from "../../../../store/disk/disk-file.ts"
-import { openVolume } from "../../../../store/disk/volume.ts"
+import type { OpenFile } from "../../../../store/disk/disk-loop.ts"
+import type { MakeHelpers } from "../../../../store/disk/helpers.ts"
+import { type Needs, openVolume } from "../../../../store/disk/volume.ts"
 import type { Emptied } from "../../../../store/disk/emptied.ts"
 import { Errno } from "../../../../vfs/errno.ts"
 import { FakeStorage } from "../../../store/fake-storage.ts"
@@ -29,6 +31,7 @@ import {
   PAGE_OWNER,
   SOURCE_WORDS,
 } from "../../core.ts"
+import { diskSide } from "../../disk-side.ts"
 import { WORKER } from "../../world.ts"
 import { memoryFor, pageCore, type TestMemory } from "../api/memory.ts"
 import { NO_END } from "../api/start-later.ts"
@@ -84,6 +87,29 @@ export function namesIn(programs: Programs, path: string): string[] | number {
   return errno < 0 ? errno : names
 }
 
+const makerOn = ({ memory }: TestMemory): MakeHelpers => diskSide(memory, AT).make
+interface Opening {
+  readonly emptied?: Emptied | null
+  readonly needs?: Needs
+}
+/** The volume in `file`, as the disk Worker with this number opens it in these tables. */
+const openOn = (
+  tables: TestMemory,
+  owner: number,
+  file: MemoryFile,
+  { emptied, needs }: Opening = {},
+): SharedDisk =>
+  openVolume(
+    tables.memory,
+    AT,
+    owner,
+    file,
+    undefined,
+    emptied ?? undefined,
+    makerOn(tables),
+    needs,
+  )
+
 /** Most of its names are in the tree and not in the log. */
 export async function usedVolume(
   image: SystemImage,
@@ -91,7 +117,7 @@ export async function usedVolume(
 ): Promise<MemoryFile> {
   const file = new MemoryFile()
   const tables = memoryFor(AT)
-  const disk = openVolume(tables.memory, AT, DISK, file)
+  const disk = openOn(tables, DISK, file)
   const programs = await installed(tables, disk, image)
   fill(programs)
   writeAll(programs, disk)
@@ -100,9 +126,9 @@ export async function usedVolume(
 /** The next start gives `/tmp` away when something is in it. The new one gets a number behind those of all files that are there already. */
 export function usedAgain(before: MemoryFile, fill: (programs: Programs) => void): MemoryFile {
   const file = new MemoryFile(before)
-  const { memory } = memoryFor(AT)
-  const disk = openVolume(memory, AT, DISK, file, undefined, EMPTIED)
-  const programs = programsWith(memory, disk)
+  const tables = memoryFor(AT)
+  const disk = openOn(tables, DISK, file, { emptied: EMPTIED })
+  const programs = programsWith(tables.memory, disk)
   fill(programs)
   writeAll(programs, disk)
   return new MemoryFile(file)
@@ -164,13 +190,23 @@ export const said = (work: Promise<unknown>): Promise<string> =>
 const nameOf = (errno: number): string | undefined =>
   Object.entries(Errno).find(([, number]) => number === errno)?.[0]
 
-/** All that a start does with a volume and can't do without. Answers root's programs in that system. */
-export async function start(file: MemoryFile, image: SystemImage): Promise<Programs> {
-  const tables = memoryFor(AT)
+/** A site's file as a disk Worker opens it. */
+export async function siteFile(file: MemoryFile): Promise<VolumeFile> {
   const storage = new Site(file)
-  const opened = await VolumeFile.open("one", await VolumeFile.root(storage), storage)
-  const told = new ToldFile(opened, () => {})
-  return installed(tables, await mountVolume(tables.memory, AT, told, programsOf(image)), image)
+  return VolumeFile.open("one", await VolumeFile.root(storage), storage)
+}
+/** All that a start does with a volume and can't do without. Answers root's programs in that system. */
+export const start = async (file: MemoryFile, image: SystemImage): Promise<Programs> =>
+  startOn(await siteFile(file), image)
+export async function startOn(file: OpenFile, image: SystemImage): Promise<Programs> {
+  const tables = memoryFor(AT)
+  const told = new ToldFile(file, () => {})
+  const { memory } = tables
+  const make = makerOn(tables)
+  const disk = await mountVolume(memory, AT, told, programsOf(image), undefined, make)
+  // The disk Worker does that before it answers anybody.
+  if (told.isLost) await told.reopen()
+  return installed(tables, disk, image)
 }
 /** Only the choice of a tree, by what a start needs. Nobody looks for a name in memory. A tab's start gives nothing away. */
 export const chosen = async (
@@ -178,16 +214,7 @@ export const chosen = async (
   image: SystemImage,
   emptied: Emptied | null = EMPTIED,
 ): Promise<SharedDisk> =>
-  openVolume(
-    memoryFor(AT).memory,
-    AT,
-    STORE_OWNER,
-    file,
-    undefined,
-    emptied ?? undefined,
-    undefined,
-    needsOf(programsOf(image)),
-  )
+  openOn(memoryFor(AT), STORE_OWNER, file, { emptied, needs: needsOf(programsOf(image)) })
 interface Started {
   readonly disk: SharedDisk
   readonly programs: Programs
@@ -199,21 +226,21 @@ export async function startOf(
   emptied: Emptied | null = EMPTIED,
 ): Promise<Started> {
   const tables = memoryFor(AT)
-  const disk = openVolume(tables.memory, AT, STORE_OWNER, file, undefined, emptied ?? undefined)
+  const disk = openOn(tables, STORE_OWNER, file, { emptied })
   return { disk, programs: await installed(tables, disk, image) }
 }
 export const startUnchecked = async (...of: Parameters<typeof startOf>): Promise<Programs> =>
   (await startOf(...of)).programs
 /** The volume as it is, with what a start gives away. */
 export function programsOn(file: MemoryFile): Programs {
-  const { memory } = memoryFor(AT)
-  return programsWith(memory, openVolume(memory, AT, STORE_OWNER, file))
+  const tables = memoryFor(AT)
+  return programsWith(tables.memory, openOn(tables, STORE_OWNER, file))
 }
 /** Without `disk` it is on another thread, and brings contents in by itself. */
 export const programsWith = (memory: SharedArrayBuffer, disk?: SharedDisk): Programs =>
   new Programs(workerOn(memory, AT, WORKER, []), disk)
 /** What the page makes when a system begins, with the disk Worker's part in the same thread. */
-export async function installed(
+async function installed(
   tables: TestMemory,
   disk: SharedDisk,
   image: SystemImage,

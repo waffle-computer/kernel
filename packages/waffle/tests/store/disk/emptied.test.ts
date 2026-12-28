@@ -12,6 +12,7 @@ import {
   Time,
   USER,
 } from "../../kernel/core.ts"
+import { isInRust } from "../../kernel/core/files.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { lostSince } from "../../../store/disk/disk-hold.ts"
 import { leadsToSame, R, readRoots } from "../../../store/disk/root.ts"
@@ -296,8 +297,9 @@ function keepsName(isInMemory: boolean): void {
 }
 const KEEPS_NAME = "a file with a name elsewhere keeps that one, in memory: %p"
 test.each([false])(KEEPS_NAME, keepsName)
-// The TypeScript disk Worker drops names without invalidating the cached link count on either core.
-test.failing.each([true])(KEEPS_NAME, keepsName)
+// The disk Worker in TypeScript drops names and lets others remember the old number of links. The one in Rust doesn't.
+const inMemory = isInRust() ? test : test.failing
+inMemory.each([true])(KEEPS_NAME, keepsName)
 
 test("a file whose name elsewhere goes meanwhile is freed when nobody has it open any more", () => {
   const system = open(linked())

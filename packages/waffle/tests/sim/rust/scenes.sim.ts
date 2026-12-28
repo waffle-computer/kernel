@@ -3,8 +3,10 @@ import { expect, test } from "bun:test"
 import { aloneOf, buildSuite, caseOf, loadCode, outsiderOf } from "../engine.ts"
 import { TABLES_BYTES } from "../lock/tables.ts"
 import { nameOf } from "../parts/names.ts"
+import { socket } from "../parts/socket/suite.ts"
 import { HANG_MS } from "../seed-tests.ts"
 import type { WasmAlone } from "../threads.ts"
+import { SUFFIX } from "./suffix.ts"
 import { rustSuites } from "./suites.ts"
 
 const PLANS = 40
@@ -19,6 +21,7 @@ const DIFFERENT: Readonly<Record<string, readonly string[]>> = {
   "families-in-rust": [],
   "fast-calls-in-rust": [],
   "pipe-in-rust": [],
+  "fifo-in-rust": [LOG],
   "kept-files-in-rust": [],
   "epoll-in-rust": [LOG],
   // Of files that are open. Only Rust notes by which name.
@@ -28,8 +31,12 @@ const DIFFERENT: Readonly<Record<string, readonly string[]>> = {
 }
 const withoutRow = (name: string): string => name.replace(/ \d+/, "")
 
+/** No other core is told of sockets here. */
+const ONLY_IN_RUST = `${socket.name}${SUFFIX}`
 /** Those of a volume have other programs, which begin without such a scene. */
-const suites = rustSuites.flatMap((suite) => ("program" in suite ? [suite] : []))
+const suites = rustSuites.flatMap((suite) =>
+  "program" in suite && suite.name !== ONLY_IN_RUST ? [suite] : [],
+)
 test.each(suites.map((suite) => [suite.name, suite] as const))(
   "the runs of %s begin as those on the other core do",
   async (name, suite) => {

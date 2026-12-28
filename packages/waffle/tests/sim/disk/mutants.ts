@@ -1,3 +1,6 @@
+import { Item } from "../../../store/disk/items.ts"
+import { N, SLOT_WORDS } from "../../../store/disk/node.ts"
+import { R } from "../../../store/disk/root.ts"
 import { DiskCheck, OrderCheck } from "./checks.ts"
 import type { CaseName } from "./cases.ts"
 import { type SuiteMutant } from "../engine.ts"
@@ -57,7 +60,7 @@ export const lastCommitMutants: readonly SuiteMutant[] = [
   const hasSource = (): boolean => {
     let isThere = false
     index.tree.scan(0, 0, 0, (_file, kind) => {
-      isThere ||= kind === Item.TEXT
+      isThere ||= kind === ${Item.TEXT}
       return true
     })
     return isThere
@@ -71,7 +74,7 @@ export const lastCommitMutants: readonly SuiteMutant[] = [
     find: LAST_IS_WHOLE,
     replace: `    pagesOf(group).every(
       ([number, run]) =>
-        index.tree.find(number, Item.TEXT, 0) || contentsAt(file, run) !== undefined,
+        index.tree.find(number, ${Item.TEXT}, 0) || contentsAt(file, run) !== undefined,
     )
   const pagesOf = (group: Int32Array): [number, Run][] => {
     const last = new Index(Tree.inMemory())
@@ -161,7 +164,13 @@ export interface DiskDefect extends SuiteMutant {
   readonly foundIn: CaseName
   /** Others that have to show it too. */
   readonly alsoIn?: readonly CaseName[]
+  /** Where a case harms blocks, it flips a bit of this word in each. Most words of a block are nothing that this defect would show. */
+  readonly harmedWord?: number
 }
+/** Where a block of the map of used blocks says which one comes after it: `M.NEXT` in `space-map.ts`. */
+const NEXT_OF_MAP = 3
+/** Which file the second item of a node belongs to. */
+const FILE_OF_SECOND_ITEM = N.SLOTS + SLOT_WORDS
 
 /** Defects that the suite has to find. Each breaks one step that keeps saved data safe. */
 export const mutants: readonly DiskDefect[] = [
@@ -329,8 +338,8 @@ export const mutants: readonly DiskDefect[] = [
     // The next flush could be one for changes of this mount.
     name: "doubt-told-before-the-first-flush",
     file: DISK,
-    find: "    this.isProven = this.flush()\n    if (!this.isProven || !isInDoubt)",
-    replace: "    this.isProven = isInDoubt || this.flush()\n    if (!this.isProven || !isInDoubt)",
+    find: "    this.isProven = this.flush()\n",
+    replace: "    this.isProven = isInDoubt || this.flush()\n",
     caughtBy: DiskCheck.REPLIES,
     foundIn: "commit-written-again-stays-unreadable",
   },
@@ -567,6 +576,7 @@ export const mutants: readonly DiskDefect[] = [
     replace: "",
     caughtBy: DiskCheck.HARM,
     foundIn: "every-block-is-harmed",
+    harmedWord: FILE_OF_SECOND_ITEM,
   },
   {
     // Nodes are read many at once, and what is not used then can be old when it is.
@@ -592,6 +602,7 @@ export const mutants: readonly DiskDefect[] = [
     replace: "    if (words[M.MAGIC] === undefined)\n",
     caughtBy: DiskCheck.HARM,
     foundIn: "every-block-is-harmed",
+    harmedWord: NEXT_OF_MAP,
   },
   {
     name: "harmed-commit-ends-the-log",
@@ -608,6 +619,7 @@ export const mutants: readonly DiskDefect[] = [
     replace: "",
     caughtBy: DiskCheck.HARM,
     foundIn: "every-block-is-harmed",
+    harmedWord: R.VERSION,
   },
   {
     // Whoever wrote over the page while the disk read the old one loses that.
@@ -758,6 +770,24 @@ export const mutants: readonly DiskDefect[] = [
 `,
     caughtBy: DiskCheck.GOES_ON,
     foundIn: "root-record-is-written-as-a-block",
+  },
+  {
+    // The mount goes by the newest record, and never got the older one. That the device gives it in the end is no reason to end.
+    name: "older-record-that-comes-back-counts-as-newer",
+    file: ROOT,
+    find: "      const isNewer = state === Slot.WHOLE && words[R.GENERATION]! > newest\n",
+    replace:
+      "      const isNewer = state === Slot.WHOLE && (!known || words[R.GENERATION]! > newest)\n",
+    caughtBy: DiskCheck.GOES_ON,
+    foundIn: "own-record-arrives-late-over-one-that-cannot-be-read",
+  },
+  {
+    name: "own-record-that-arrived-late-counts-as-newer",
+    file: ROOT,
+    find: "      if (attempt && isSame(words, attempt)) continue\n",
+    replace: "",
+    caughtBy: DiskCheck.GOES_ON,
+    foundIn: "own-record-arrives-late-over-one-that-cannot-be-read",
   },
   {
     // The last commit then counts as one that never arrived, and its place in the log is written over.

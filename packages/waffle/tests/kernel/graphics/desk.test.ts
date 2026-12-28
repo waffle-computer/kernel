@@ -1,5 +1,5 @@
 /** Which program the page gives a connection to the graphics card, and when its memory is free again. No program runs. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { EBADF, EMFILE, ENODEV, ENOMEM, EPIPE } from "../../../kernel/abi/wire.ts"
 import { type Answer, type Link, Tell } from "../../../kernel/graphics/messages.ts"
 import { collectGarbage } from "../../collect-garbage.ts"
@@ -7,6 +7,9 @@ import { mockDomEnvironment } from "../../fixtures/display/mock-display.ts"
 import { P } from "../core.ts"
 import { OTHER } from "../world.ts"
 import { APP, appWith, CONNECTION_BYTES, pageWith, setup as setupWith } from "./page-half.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 const MANY = 10
 const COLLECT_MS = 3000

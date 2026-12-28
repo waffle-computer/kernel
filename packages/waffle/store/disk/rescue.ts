@@ -4,14 +4,13 @@ import {
   checksum,
   Durable,
   failForGood,
-  Head,
+  formatFiles,
   type Layout,
   PAGE,
-  NameCache,
   Saved,
   SavedName,
   TYPE_SHIFT,
-  SharedStore,
+  Words,
 } from "../../kernel/core.ts"
 import { Damaged } from "./damage.ts"
 import { SharedDisk } from "./disk.ts"
@@ -25,7 +24,7 @@ import { findRoots, R, readRoot, Root } from "./root.ts"
 import { type Group, type LogPlace, SegmentLog } from "./segment-log.ts"
 import { Space } from "./space.ts"
 import { Tree } from "./tree.ts"
-import { idOf, logPlace, open, startIndex, toldBy } from "./volume.ts"
+import { idOf, logPlace, open, showRoot, startIndex, toldBy } from "./volume.ts"
 import { nsAt } from "../time.ts"
 
 /** What a rescued volume does not have any more. */
@@ -167,8 +166,9 @@ function show(
   missing: Missing,
 ): Rescued {
   mend(index, missing)
-  SharedStore.format(memory, at, false)
-  NameCache.mount(index, memory, at)
+  formatFiles(memory, at, Durable.DISK)
+  const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
+  showRoot(index, w, at, new Words())
   const space = new Space(file)
   const place: LogPlace = { segment: 1, at: 0, group: 0, sum: 0 }
   const disk = new SharedDisk(memory, at, owner, {
@@ -179,6 +179,7 @@ function show(
     mapBlocks: [],
     leftovers: new Int32Array(0),
     nameless: [],
+    folders: [],
     isNew: false,
     latest: nsAt(index.latest, 0),
     loss: undefined,
@@ -190,8 +191,6 @@ function show(
     highest: 0,
     repeat: readOnly,
   })
-  const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
-  w[Head.DURABLE] = Durable.DISK
   failForGood(w)
   return { disk, missing }
 }

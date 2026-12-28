@@ -1,12 +1,14 @@
 import { afterAll, expect, test } from "bun:test"
-import { FileState, PAGE } from "../../kernel/core.ts"
+import { Errno, FileState, PAGE } from "../../kernel/core.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { Outdated } from "../../../store/disk/damage.ts"
 import { APART } from "../../../store/disk/flushes.ts"
 import { leadsToSame, R, readRoots } from "../../../store/disk/root.ts"
 import { liveDay, LoopFile, SIZES, synced } from "../disk-day.ts"
+import { HesitatingFile, Write } from "../hesitating-file.ts"
 import { SECTOR } from "../memory-file.ts"
 import { mounted } from "../mounted.ts"
+import { makeNewer } from "../newer-record.ts"
 import { put, valueOf } from "../one-value.ts"
 import type { Programs } from "../programs.ts"
 
@@ -18,19 +20,6 @@ await chooseForFile(afterAll)
  */
 const LOOKS = 3
 const [BEFORE, LATER] = [1, 2]
-
-/** The device gives one record only from some look on. */
-class Hesitating extends LoopFile {
-  place = -1
-  givenAt = Infinity
-  looks = 0
-  override read(into: Uint8Array, options: { at: number }): number {
-    const isIt = options.at === this.place * PAGE && into.length < SECTOR
-    if (isIt && ++this.looks < this.givenAt)
-      throw new DOMException("the device fails", "UnknownError")
-    return super.read(into, options)
-  }
-}
 
 function save(store: Programs, path: string, value: number): void {
   expect(put(store, path, value)).toBe(PAGE)
@@ -58,7 +47,7 @@ const generationsIn = (file: LoopFile): number[] =>
   readRoots(new LoopFile(file)).map((root) => root[R.GENERATION]!)
 /** A start that never gets this record. After it the device gives it from look `givenAt` on. */
 function startWithout(which: Which, isApart: boolean, givenAt: number) {
-  const file = new Hesitating(volumeWith(isApart))
+  const file = new HesitatingFile(volumeWith(isApart))
   const generations = generationsIn(file)
   file.place = generations[which]! & 1
   const mount = mounted(file, SIZES)
@@ -82,6 +71,21 @@ for (const [name, isApart] of TREES) {
       expect(valueOf(mounted(file, SIZES).store, "/b")).toBe(LATER)
     },
   )
+  test.each([1, LOOKS])(
+    `nor does it go over the record of another version that the device gives at look %i, ${name}`,
+    (givenAt) => {
+      for (const which of Object.values(Which)) {
+        const { store, file } = startWithout(which, isApart, givenAt)
+        makeNewer(file, file.place)
+        const record = file.bytesAt(file.place * PAGE, SECTOR)
+        put(store, "/b", LATER)
+        expect(() => store.sync()).toThrow(Outdated)
+        expect(file.looks).toBe(givenAt)
+        expect(file.bytesAt(file.place * PAGE, SECTOR)).toEqual(record)
+        expect(() => mounted(file, SIZES)).toThrow("another version")
+      }
+    },
+  )
   test(`it goes over a record that the device still doesn't give at the last look, ${name}`, () => {
     const { store, file } = startWithout(Which.NEWEST, isApart, LOOKS + 1)
     save(store, "/b", LATER)
@@ -98,8 +102,24 @@ for (const [name, isApart] of TREES) {
       expect([valueOf(next.store, "/a"), valueOf(next.store, "/b")]).toEqual([BEFORE, LATER])
     }
   })
+  test.each([[[Write.LATE]], [[Write.LATE, Write.REFUSED]], [[Write.LATE, Write.LATE]]])(
+    `it goes on when its own record is there although the write threw (%p), ${name}`,
+    (writes) => {
+      for (const givenAt of [1, LOOKS + 1]) {
+        const { store, file, generations } = startWithout(Which.OLDER, isApart, givenAt)
+        file.writes = writes.slice()
+        put(store, "/b", LATER)
+        expect(writes.map(() => store.sync())).toEqual(writes.map(() => -Errno.IO))
+        expect(file.writes).toEqual([])
+        expect(generationsIn(file)[0]).toBeGreaterThan(generations[0]!)
+        expect(store.sync()).toBe(0)
+        const next = mounted(file, SIZES)
+        expect([valueOf(next.store, "/a"), valueOf(next.store, "/b")]).toEqual([BEFORE, LATER])
+      }
+    },
+  )
   test(`nor does it go over one that the same start got after it had gone by the other one, ${name}`, () => {
-    const file = new Hesitating(volumeWith(isApart))
+    const file = new HesitatingFile(volumeWith(isApart))
     const generations = generationsIn(file)
     Object.assign(file, { place: generations[Which.NEWEST]! & 1, givenAt: 2 })
     const { store, disk } = mounted(file, SIZES)
@@ -111,7 +131,7 @@ for (const [name, isApart] of TREES) {
 }
 
 test("a page hears that its volume has to be opened anew, and no sync says that something is saved", async () => {
-  const file = new Hesitating(volumeWith(true))
+  const file = new HesitatingFile(volumeWith(true))
   file.place = generationsIn(file)[Which.NEWEST]! & 1
   const answers: number[] = []
   const day = liveDay(file, function* program(it) {

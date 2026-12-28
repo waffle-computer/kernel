@@ -82,7 +82,7 @@ export const faults = [
     "slept-without-a-second-look",
     ThreadProperty.PROGRESS,
     TABLES,
-    "  sleep(kernel.words, kernel.workerWakeAt, seen, limitMs)\n",
-    "  sleep(kernel.words, kernel.workerWakeAt, kernel.workerWake, limitMs)\n",
+    "  sleep(kernel.words, wakeWordOf(kernel), seen, limitMs)\n",
+    "  sleep(kernel.words, wakeWordOf(kernel), timesCalled(kernel), limitMs)\n",
   ),
 ]

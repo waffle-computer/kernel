@@ -35,6 +35,7 @@ const locks: Locks = {
 }
 if (!Bun.isMainThread) {
   Object.assign(navigator, { storage, locks })
-  await import("../../../../kernel/page/disk-worker.ts")
+  const { receiveDisk } = await import("../../../../kernel/page/own/receive-disk.ts")
+  addEventListener("message", receiveDisk)
   note(Noted.READY)
 }

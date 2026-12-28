@@ -4,10 +4,10 @@ use super::{AT_ONCE, socket_of};
 use crate::attributes::may_use;
 use crate::calls::{Caller, Given};
 use crate::create::{Maker, NewFile, make_named};
-use crate::files::find_node;
+use crate::files::find_goal;
 use crate::making::Finding;
 use crate::names::new_name_by;
-use crate::path::Who;
+use crate::path::{Ending, Who};
 use crate::stat::{Head64, Question};
 use abi::Refusal;
 use abi::layout::{Domain, Errno, FileType, may, store};
@@ -68,18 +68,10 @@ pub fn at_path(
 #[inline(always)]
 fn find_file(quiet: Quiet, me: Caller, start: i32, bytes: u32) -> Result<SocketId, Refusal> {
     let question = path_of(me, start, put_aside(me, bytes)).by(quiet, me)?;
-    let node = find_node(quiet, question)?;
-    may_use(
-        quiet,
-        me.number(),
-        question.who,
-        node,
-        question.follow,
-        may::WRITE,
-    )
-    .unpack()?;
+    let goal = find_goal(quiet, question)?;
+    may_use(quiet, me.number(), question.who, goal, may::WRITE).unpack()?;
     // Nobody listens at a file of `/proc`, and not at a socket that is open there either.
-    let Node::Stored(file) = node else {
+    let Ending::File(Node::Stored(file)) = goal.ending() else {
         return Err(Errno::ECONNREFUSED.into());
     };
     let file = file.row();
@@ -153,7 +145,7 @@ pub fn bind_for(
             aux: socket.word(),
             ms,
         };
-        let made = new_name_by(Finding, edit, question, false)
+        let made = new_name_by(Finding::Any, edit, question, false)
             .and_then(|(parent, name)| NewFile::plan(edit, owner, parent, name, 0))
             .map(|new| new.make(edit, maker).id());
         give_name(edit, socket, name, made)

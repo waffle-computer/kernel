@@ -12,13 +12,14 @@ import {
   P,
   PAGE_OWNER,
   ProcState,
-  SharedStore,
   THREAD_OVER,
   Task,
   begin as beginSystem,
   kernelLayout,
   signaled,
   valueOf,
+  Durable,
+  formatFiles,
 } from "../core.ts"
 import { newWorker, tablesFor, type World } from "../world.ts"
 import "../../../kernel/core-install.ts"
@@ -72,7 +73,7 @@ export function scene() {
   const { memory, words } = systemHere()
   words.fill(0)
   beginSystem(memory)
-  SharedStore.format(memory, at, false)
+  formatFiles(memory, at, Durable.NO)
   const page = newKernel(PAGE_OWNER)
   page.mutex.mayPark = false
   const begin = (worker: number, kind: Job): Kernel => {

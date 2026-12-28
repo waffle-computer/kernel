@@ -1,5 +1,7 @@
 /// <reference lib="webworker" />
 /** Takes from a Worker what a browser may refuse it. It has to run before the Worker's own code. */
+import { SiteSign } from "../../../store/disk/site-sign.ts"
+import { holdSign } from "./late-sign.ts"
 import { type Gate, LARGE_WORDS, LAST_WORDS, Trouble } from "./trouble.ts"
 
 const PAGE = 4096
@@ -31,6 +33,17 @@ const { promise: gate, resolve: setGate } = Promise.withResolvers<Gate>()
 /** The same for whoever cannot wait for it. */
 let given: Gate | undefined
 void gate.then((all) => (given = all))
+/** Snapshot the Worker's actual lookup at the gate, before a late answer can change it. */
+let sign: SiteSign | undefined
+function observeSign(): void {
+  const find = SiteSign.find
+  // Keep the same factory alive until the Worker asks. WebKit can otherwise replace the patched object.
+  const databases = indexedDB
+  SiteSign.find = async (site = databases, mostMs) => {
+    sign = await find(site, mostMs)
+    return sign
+  }
+}
 /** Only the first call waits. */
 let hasPaused = false
 async function pause(): Promise<void> {
@@ -39,7 +52,7 @@ async function pause(): Promise<void> {
   const { gate: port } = await gate
   await new Promise((resolve) => {
     port.onmessage = resolve
-    port.postMessage(undefined)
+    port.postMessage(sign?.isFound)
   })
 }
 type Later = (...args: never[]) => Promise<unknown>
@@ -84,7 +97,7 @@ const STILL_MS = 10
 function standStill(): void {
   if (hasPaused || !given) return
   hasPaused = true
-  given.gate.postMessage(undefined)
+  given.gate.postMessage(sign?.isFound)
   while (Atomics.load(given.room, 0) === 0) Atomics.wait(given.room, 0, 0, STILL_MS)
 }
 function pauseInRead(): void {
@@ -168,6 +181,14 @@ function countReads(): void {
     return length
   }
 }
+/** Hold the answer through startup, even when starting takes longer than the delay. */
+const SIGN_MS = 4000
+async function releaseAfterStop(): Promise<void> {
+  const { gate: port } = await gate
+  await new Promise<void>((resolve) => {
+    port.onmessage = () => setTimeout(resolve, SIGN_MS)
+  })
+}
 const directories = FileSystemDirectoryHandle.prototype
 const troubles: Readonly<Record<Trouble, () => void>> = {
   [Trouble.NO_DIRECTORY]: () => failLookup(DENIED),
@@ -205,13 +226,21 @@ const troubles: Readonly<Record<Trouble, () => void>> = {
   [Trouble.PAUSE_LOCK]: () => guardLocks("volume:", pause),
   [Trouble.PAUSE_COMPARE]: () => pauseAt(FileSystemHandle.prototype, "isSameEntry"),
   [Trouble.PAUSE_NAMES]: () => pauseAtNames(false),
-  [Trouble.PAUSE_NAMED]: () => pauseAtNames(true),
+  [Trouble.PAUSE_NAMED]: () => {
+    observeSign()
+    pauseAtNames(true)
+  },
   [Trouble.PAUSE_FILE]: () => pauseAt(directories, "getFileHandle"),
   [Trouble.PAUSE_OPEN]: () => pauseAt(FileSystemFileHandle.prototype, "createSyncAccessHandle"),
   [Trouble.PAUSE_HELD]: pauseAtRefusal,
   [Trouble.PAUSE_READ]: pauseInRead,
   [Trouble.PAUSE_SAVE]: pauseInSave,
   [Trouble.PAUSE_CLOSE]: pauseInClose,
+  [Trouble.LATE_SIGN]: () => {
+    observeSign()
+    holdSign(releaseAfterStop())
+    pauseInClose()
+  },
 }
 // Before the Worker's own listener, which takes every message for its setup.
 addEventListener("message", (event: MessageEvent<Partial<Gate>>) => {

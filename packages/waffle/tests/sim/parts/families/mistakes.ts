@@ -18,6 +18,8 @@ export const Fault = {
   MEMORY: ["exit-keeps-its-memory", Rule.LEFT],
   REPEAT: ["wait-repeats-child-news", Rule.WAIT],
   NEWS: ["job-change-without-sigchld", Rule.NEWS],
+  REPEAT_CONTINUE: ["wait-repeats-continue", Rule.WAIT],
+  CONTINUE_NEWS: ["continue-without-sigchld", Rule.NEWS],
   ADOPT: ["no-wake-for-an-inherited-zombie", ThreadProperty.PROGRESS],
   RESUME: ["continued-child-never-woken", ThreadProperty.PROGRESS],
 } as const
@@ -37,6 +39,8 @@ export const familyLists = <Suffix extends string>(suffix: Suffix) => {
     [Fault.IGNORE[0]]: named(List.AT_WAIT),
     [Fault.REPEAT[0]]: named(List.AT_WAIT),
     [Fault.NEWS[0]]: named(List.AT_WAIT),
+    [Fault.REPEAT_CONTINUE[0]]: named(List.AT_WAIT),
+    [Fault.CONTINUE_NEWS[0]]: named(List.AT_WAIT),
     [Fault.ADOPT[0]]: named(List.AT_WAIT),
     [Fault.RESUME[0]]: named(List.BEFORE_SLEEP),
     [Fault.FIRST[0]]: named(List.LAST_THREAD),

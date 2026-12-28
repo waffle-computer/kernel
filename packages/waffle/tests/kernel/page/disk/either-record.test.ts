@@ -180,7 +180,7 @@ async function kindsOf(made: Made): Promise<Map<Kind, string[]>> {
 /** The folder that each start gives away is in the node that both trees have. So one bad block hits it, whatever a start goes by. */
 function hasOldFolder({ file, at }: Made): boolean {
   const { disk } = mounted(new MemoryFile(file), SIZES)
-  const { file: folder } = findName(disk.index, new TextEncoder().encode(EMPTIED.name))!
+  const { file: folder } = findName(disk.index, EMPTIED.name)!
   return leavesOf(disk).some(({ block, files }) => block === at.shared && files.includes(folder))
 }
 

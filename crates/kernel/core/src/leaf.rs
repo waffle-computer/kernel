@@ -155,7 +155,7 @@ pub fn entry_by(
     if entry.is_some() {
         return Ok(entry);
     }
-    match rule.missing(area, parent, name) {
+    match rule.missing(area, parent, name, true) {
         Refusal::Errno(Errno::ENOENT) => Ok(None),
         elsewhere => Err(elsewhere),
     }
@@ -173,19 +173,20 @@ fn parent_of(
     name: u32,
 ) -> Packed<Result<Node, Refusal>> {
     let parent = match name {
-        0 => Ok(start),
-        1 => Ok(Node::ROOT),
+        0 => Ok(Ending::File(start)),
+        1 => Ok(Ending::File(Node::ROOT)),
         // Without the slash before the name, which the walk puts there again.
         _ => walk_all(quiet, area, looks, uid, gid, start, name - 1, true)
             .unpack()
-            .map(Goal::node),
+            .map(Goal::ending),
     };
     Packed::new(parent.and_then(|parent| match parent {
-        Node::Stored(parent) => searched(parent, Who { uid, gid }),
-        Node::Computed(directory) => {
-            proc::may_search(quiet, uid, directory)?;
-            Ok(parent)
+        Ending::File(Node::Stored(parent)) => searched(parent, Who { uid, gid }),
+        Ending::File(directory @ Node::Computed(file)) => {
+            proc::may_search(quiet, uid, file)?;
+            Ok(directory)
         }
+        Ending::Nameless(_) => Err(Errno::ENOTDIR.into()),
     }))
 }
 /// The directory, when it is one that `who` may search. The root of `/proc` is the only one there that is in the store.

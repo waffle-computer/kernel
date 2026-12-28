@@ -32,21 +32,24 @@ interface Try {
 }
 const { NOT_YET, LOOK_AT, LIMITED, LIMITED_ONCE } = Answer
 const refused = -TRY_AGAIN
+// Like a sleep, a socket timeout allows for rounding at both ends on the shared clock.
+const LIMIT = 1050 + 1 / 2048
 const cases: Readonly<Record<string, readonly Try[]>> = {
   "no time at all": [
     { at: 1000, answer: NOT_YET, until: Infinity },
     { at: 900_000, answer: BYTES },
   ],
   "a limit begins with the first wait, and only once": [
-    { at: 1000, answer: LIMITED, time: 50, until: 1050 },
-    { at: 1020, answer: LIMITED, time: 50, until: 1050 },
-    { at: 1030, answer: LIMITED, time: 5, until: 1050 },
-    { at: 1040, answer: LIMITED, time: 9000, until: 1050 },
-    { at: 1050, answer: refused, isLate: true },
+    { at: 1000, answer: LIMITED, time: 50, until: LIMIT },
+    { at: 1020, answer: LIMITED, time: 50, until: LIMIT },
+    { at: 1030, answer: LIMITED, time: 5, until: LIMIT },
+    { at: 1040, answer: LIMITED, time: 9000, until: LIMIT },
+    { at: 1050, answer: LIMITED, time: 50, until: LIMIT },
+    { at: LIMIT, answer: refused, isLate: true },
   ],
   "a limit whose call every handler ends": [
-    { at: 1000, answer: LIMITED_ONCE, time: 50, until: 1050, isOnce: true },
-    { at: 1049, answer: LIMITED_ONCE, time: 50, until: 1050, isOnce: true },
+    { at: 1000, answer: LIMITED_ONCE, time: 50, until: LIMIT, isOnce: true },
+    { at: 1049, answer: LIMITED_ONCE, time: 50, until: LIMIT, isOnce: true },
     { at: 1051, answer: refused, isLate: true },
   ],
   "a look is not the end of a call": [
@@ -62,10 +65,10 @@ const cases: Readonly<Record<string, readonly Try[]>> = {
     { at: 1040, answer: BYTES },
   ],
   "a look before the end of a limit, and one after it": [
-    { at: 1000, answer: LIMITED, time: 50, until: 1050 },
+    { at: 1000, answer: LIMITED, time: 50, until: LIMIT },
     { at: 1010, answer: LOOK_AT, time: ORIGIN + 1020, until: 1020 },
-    { at: 1020, answer: LOOK_AT, time: ORIGIN + 8000, until: 1050 },
-    { at: 1050, answer: refused, isLate: true },
+    { at: 1020, answer: LOOK_AT, time: ORIGIN + 8000, until: LIMIT },
+    { at: LIMIT, answer: refused, isLate: true },
   ],
 }
 

@@ -1,8 +1,10 @@
 //! `stat` without the lock, and the paths that this Worker remembers.
-use crate::attributes::tell_linked;
+use crate::attributes::tell_nameless;
 use crate::calls::{Caller, Given};
 use crate::filled::{counted, pages_or_later};
-use crate::path::{Everywhere, Goal, Miss, Walk, Who, charge_links, count_links_anew, walk_all};
+use crate::path::{
+    Ending, Everywhere, Goal, Miss, Nameless, Walk, Who, charge_links, count_links_anew, walk_all,
+};
 use crate::proc;
 use crate::terminals::{self, TerminalName};
 use abi::Refusal;
@@ -218,15 +220,10 @@ fn without_lock(outside: &Outside, question: Question) -> Option<Result<&'static
 #[inline(always)]
 fn look_locked(quiet: Quiet, me: Caller, question: Question) -> Result<&'static Found, Refusal> {
     question.lay_out();
-    let Question {
-        area,
-        thread,
-        follow,
-        ..
-    } = question;
+    let Question { area, thread, .. } = question;
     let out = area.out();
-    match question.walk(quiet, question.follow)?.node() {
-        Node::Stored(inode) => {
+    match question.walk(quiet, question.follow)?.ending() {
+        Ending::File(Node::Stored(inode)) => {
             let row = inode.row();
             if !read_row(area, out, inode, row.seq().get()) {
                 return Err(Refusal::NotHere);
@@ -239,11 +236,12 @@ fn look_locked(quiet: Quiet, me: Caller, question: Question) -> Result<&'static 
                 terminals::tell_named(out, name);
             }
         }
-        // The link of a pipe or a terminal, which leads to that itself.
-        Node::Computed(link) if follow && proc::is_link(link) => {
-            tell_linked(quiet, me.number(), link).unpack()?;
+        Ending::File(Node::Computed(file)) => {
+            proc::stat(quiet, file, thread.home().get(), out)?;
         }
-        Node::Computed(file) => proc::stat(quiet, file, thread.home().get(), out)?,
+        Ending::Nameless(Nameless { file, .. }) => {
+            tell_nameless(quiet, me.number(), file).unpack()?;
+        }
     }
     Ok(out)
 }

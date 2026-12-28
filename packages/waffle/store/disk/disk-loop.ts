@@ -70,6 +70,8 @@ export interface OpenFile extends DiskFile {
    * never will, and for a while after a question about the file that it didn't answer. Then it is settled, and gone.
    */
   readonly looking?: Promise<void> | undefined
+  /** There while nobody knows the site's sign yet, but the browser may still tell it. Then it is settled, and gone. */
+  readonly signComing?: Promise<void> | undefined
   /** Whether the site's data is still there. May be asked at any time, also while the file is closed. */
   isSiteKept(): Promise<boolean>
   isCurrent(): Promise<boolean>
@@ -356,6 +358,10 @@ class DiskLoop {
     if (isCurrent) return this.settle(doubts)
     if (!file.isLost) throw new MountOver(FileState.CLEARED, CLEARED)
   }
+  private async askOnceSigned(): Promise<void> {
+    await this.job.file.signComing
+    await this.ask()
+  }
   /** The same while the file is closed. A Worker without a file may not ask for the site's folder, so only its sign tells. */
   private async askSign(): Promise<void> {
     const { w, file } = this.job
@@ -442,6 +448,9 @@ class DiskLoop {
       await this.wokenOrLate(wake)
       return
     }
+    // Only a saved file can wait for the sign. A clear can trap this Worker in close, and then only the page can notice it.
+    if (file.signComing && this.hasTime)
+      return void (await this.answerUnless(() => !this.hasTime, this.askOnceSigned()))
     // A page that is left lets go once more for that.
     if (!isHeard(w)) return
     // One that says nothing more gets one more save, and never a third one: a program may go on writing for ever, and others wait for

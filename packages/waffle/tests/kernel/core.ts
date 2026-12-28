@@ -110,6 +110,7 @@ export {
 /** How `eventfd`, `timerfd_create`, `signalfd` and the like make a descriptor. */
 export { Flag } from "../../kernel/core-ts/terminals/event-calls.ts"
 export { takeSignal, TimerClock } from "../../kernel/core-ts/terminals/kernel/events.ts"
+export { Fifos } from "../../kernel/core-ts/terminals/kernel/fifos.ts"
 export { Kind } from "../../kernel/core-ts/terminals/kernel/kinds.ts"
 export { Epolls } from "../../kernel/core-ts/terminals/kernel/epoll.ts"
 export { Flow, L as LineWord, RINGS } from "../../kernel/core-ts/terminals/kernel/line.ts"
@@ -120,7 +121,13 @@ export {
   Locks,
   NO_END,
 } from "../../kernel/core-ts/terminals/kernel/locks.ts"
-export { type Address, SocketState } from "../../kernel/core-ts/terminals/kernel/sockets.ts"
+export {
+  type Address,
+  Domain,
+  NetErrno,
+  SocketState,
+  SocketType,
+} from "../../kernel/core-ts/terminals/kernel/sockets.ts"
 export { EVENTS_TAG, ROWS_TAG } from "../../kernel/core-ts/terminals/kernel/watches.ts"
 export * as KernelRows from "../../kernel/core-ts/combined/kernel/layout.ts"
 export * as ModuleRows from "../../kernel/core-ts/terminals/kernel/rows.ts"

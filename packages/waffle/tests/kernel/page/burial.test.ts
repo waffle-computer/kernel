@@ -1,8 +1,19 @@
 /** How the page ends a Worker. One thread plays all Workers. */
 import { afterAll, expect, spyOn, test } from "bun:test"
-import { auditFiles, G, Head, P, ProcState } from "../core.ts"
+import {
+  auditFiles,
+  DISK_OWNER,
+  G,
+  Head,
+  LoadField,
+  LoadState,
+  P,
+  ProcState,
+  StoreErrno,
+} from "../core.ts"
 import { Undertaker } from "../../../kernel/page/burial.ts"
 import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
+import { isInRust } from "../core/files.ts"
 import { holderOf, LockKeeper } from "../lock-keeper.ts"
 import { opensProgram, OTHER, takesPages } from "../world.ts"
 import { workerOn } from "./beside.ts"
@@ -128,6 +139,55 @@ test("pages that a lost Worker has taken for a long write are free again", async
   expect(w[Head.PAGES_LEFT]).toBe(left)
   expect(auditFiles(page, files)).toEqual([])
 })
+
+test("the disk Worker ends in the middle of a change: that is undone, and whoever waits for the disk hears of it at once", async () => {
+  const WANTED = 3
+  const { page, files, undertaker } = burying()
+  const { w } = files
+  const question = Head.LOADS + OTHER * LoadField.WORDS
+  w[question + LoadField.STATE] = LoadState.ASKED
+  w[Head.SYNC_WANT] = WANTED
+  const before = page.words[G.Blocks]!
+  const lock = new LockKeeper(page, DISK_OWNER)
+  lock.take()
+  lock.cutOff(G.Blocks, UNFINISHED)
+  const losing = undertaker.loseDisk(DISK_OWNER)
+  expect(holderOf(page)).toBe(0)
+  expect(page.words[G.Blocks]).toBe(before)
+  expect(w[Head.DISK_GONE]).toBe(1)
+  expect(w[Head.SYNC_DONE]).toBe(WANTED)
+  expect(w[question + LoadField.STATE]).toBe(LoadState.DONE)
+  expect(w[question + LoadField.ERRNO]).toBe(-StoreErrno.IO)
+  await losing
+  expect(page.audit().concat(auditFiles(page, files))).toEqual([])
+})
+
+// In TypeScript the disk Worker keeps nothing for itself while it doesn't have the lock.
+test.skipIf(!isInRust())(
+  "pages that the disk Worker had taken when it ended are free again, also when another Worker has the lock just then",
+  async () => {
+    const TAKEN = 20
+    const { page, files, undertaker } = burying()
+    const { w } = files
+    const left = w[Head.PAGES_LEFT]!
+    takesPages({ files, at: page.at }, DISK_OWNER, TAKEN)
+    const holder = new LockKeeper(page, OTHER + 1)
+    holder.take()
+    const wait = spyOn(page.mutex, "nextLook").mockImplementationOnce(async () => {
+      expect(w[Head.DISK_GONE]).toBe(1)
+      holder.drop()
+    })
+    try {
+      await undertaker.loseDisk(DISK_OWNER)
+      expect(wait).toHaveBeenCalledTimes(1)
+    } finally {
+      wait.mockRestore()
+    }
+    expect(w[Head.HELD + DISK_OWNER]).toBe(0)
+    expect(w[Head.PAGES_LEFT]).toBe(left)
+    expect(page.audit().concat(auditFiles(page, files))).toEqual([])
+  },
+)
 
 test("the page looks less and less often for the end of a Worker that never comes", async () => {
   const { undertaker } = burying()

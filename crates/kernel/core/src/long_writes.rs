@@ -12,17 +12,16 @@ use crate::calls::{Caller, begin};
 use crate::held::{Step, keep, opened};
 use crate::inodes::{Times, has_disk_worker, is_kept, lacks_room, no_room, touch_file};
 use crate::lent::give_block_back;
-use crate::loads::stop_of;
+use crate::loads::{ends_before, stop_of};
 use crate::notices::tell_open;
 use crate::pages::{
     Halt, MAPS_OF_A_STEP, Spared, after_a_save, count_pages, is_memory_spent, kept_pages,
-    lose_place, made_run, may_have_more, page_index, page_offset, pages_left, pages_of_step,
-    small_step,
+    lose_place, made_run, may_have_more, page_index, page_offset, pages_left, place_of, small_step,
 };
 use crate::reads::NO_FILE;
 use crate::writes::{
-    Spot, Stopped, Target, begins_before, clear_past_end, fitting, is_appending, start_of,
-    target_of, up_to,
+    Spot, Stopped, Target, clear_past_end, fitting, is_appending, start_of, target_of,
+    wait_to_write,
 };
 use abi::layout::{Errno, FileKind, page_state, store, told};
 use abi::{Answer, Refusal, Reply, Stop};
@@ -78,25 +77,54 @@ fn take(
         let can_move = is_appending(handle.row()) || spot.is_position() && is_shared;
         let spare = if can_move { MOVES } else { 0 };
         let count = (from + bytes).div_ceil(PAGE_BYTES) + spare;
-        // Without a page for the map of the file the bytes would be copied in vain, so the first try asks for those pages too. The map may
-        // be whole already, so the next one does without them. There is no next one when the disk can make no room: the call ends with
-        // `ENOSPC` then, also when the pages for the bytes are there. The page makes its call from the start again, and doesn't say so.
+        // On the first try, ask for map pages too, so the bytes are not copied in vain.
         let may_ask = has_disk_worker() && !step.is_again() && me.worker != Owner::PAGE;
-        let wanted = Wanted {
+        let mut wanted = Wanted {
             count,
             least: count.min(least_pages().max(spare + 1)),
             may_be_on_list: is_kept(volume),
             left: pages_to_leave(edit, volume, count),
             may_take: if may_ask { 0 } else { MAPS_OF_A_STEP },
         };
+        // A full disk can still evict clean pages. Ask only for the data and reserve
+        // then: a memory volume may already have the map, and get no second try.
+        if may_ask && !wanted.may_be_on_list && head().full().load() != 0 {
+            wanted.left -= MAPS_OF_A_STEP;
+        }
+        let left = wanted.left - wanted.may_take;
+        if step.is_again()
+            && volume != store::FIRST_VOLUME
+            && has_disk_worker()
+            && count - spare <= small_step()
+            && head().pages_left().get() < (left + wanted.least) as i32
+        {
+            let resident = resident_pages(inode, page_index(start), count - spare);
+            let reserve = kept_pages(volume, Spared::NONE);
+            wanted.may_take += resident.min(left - reserve);
+        }
+        // A short tail needs only its remaining pages and the reserve. Maps
+        // installed by earlier steps may keep a full step from fitting again.
         let (first, count) = take_empty(edit, volume, wanted)
-            .ok_or_else(|| no_room(edit, volume, pages_of_step(volume)))?;
+            .ok_or_else(|| no_room(edit, volume, wanted.left + wanted.least))?;
         let bytes = bytes.min((count - spare) * PAGE_BYTES - from);
         after(first, spare)?.begin_copy(me.area(), spare * PAGE_BYTES + from);
         keep(*edit, me, file, step);
         Ok(bytes)
     });
     taken.map_err(|refusal: Refusal| stop_of(refusal.into(), outside, me, fd, step))
+}
+/// A load of both ends can itself have taken the room for a short step. Its
+/// resident memory pages can leave again for other writers and go back when
+/// replaced. Always leave the reserve for loads, even while copying.
+#[inline(never)]
+fn resident_pages(inode: InodeId, first: u32, pages: u32) -> u32 {
+    let mut resident = 0;
+    for index in first..first + pages {
+        if matches!(place_of(inode.row(), index), Place::In(_)) {
+            resident += 1;
+        }
+    }
+    resident
 }
 /// Takes pages for this Worker, which go to a file of this volume later. Answers the first one and how many there are, or nothing when
 /// there are too few, and then the change has to be taken back.
@@ -128,8 +156,10 @@ fn after(first: HeldPage, count: u32) -> Result<HeldPage, Refusal> {
     }
     Ok(page)
 }
-/// With so many pages a step is worth its while, and up to that a write is one change. More would never come together when the disk
-/// Worker makes just as much room as this asks for. Without a disk nobody could make any, so each page helps.
+/// With a disk Worker, a write spanning up to `small_step()` pages is one change.
+/// Append and shared-position writes use two of those pages for moving the copy,
+/// leaving 62 data pages at the usual limit of 64. The map has its own reserve.
+/// Without a disk Worker, take whatever fits.
 #[inline(always)]
 fn least_pages() -> u32 {
     if has_disk_worker() { small_step() } else { 1 }
@@ -175,7 +205,7 @@ fn write(
             let write = Write {
                 spot,
                 wanted,
-                is_later: step.is_later(),
+                step,
                 has_moved,
                 most,
                 ms,
@@ -193,14 +223,6 @@ fn write(
             // The page puts a file in place of another one with a single write, and what was there has to stay when that fails.
             Err(Stopped::Room(_)) if me.worker == Owner::PAGE => break Errno::ENOSPC.into(),
             Err(Stopped::Room(bytes)) => most = bytes,
-            Err(Stopped::Halt(Halt::Cold(page))) => {
-                let bytes = begins_before(me, fd, spot, step, page)
-                    .map_or(u32::MAX, |start| up_to(page, start));
-                if bytes >= most {
-                    break Halt::Cold(page);
-                }
-                most = bytes;
-            }
             // The next try finds the pages where they are.
             Err(Stopped::Halt(Halt::Refused(Refusal::Busy))) => return Err(Refusal::Busy.into()),
             Err(Stopped::Halt(halt)) => break halt,
@@ -208,13 +230,13 @@ fn write(
     };
     // While somebody waits for the disk, others need them.
     give_back(outside, me.worker)?;
-    Err(stop_of(halt, outside, me, fd, step))
+    Err(wait_to_write(halt, outside, me, fd, spot, step))
 }
 #[derive(Clone, Copy)]
 struct Write {
     spot: Spot,
     wanted: u32,
-    is_later: bool,
+    step: Step,
     has_moved: bool,
     /// It writes no more bytes than that.
     most: u32,
@@ -260,7 +282,7 @@ impl Write {
         let start = start_of(handle, inode, self.spot);
         // An earlier step has made it longer than that, so somebody has cut it since. As one piece all of the write would have come
         // before that, and nothing would be left of these bytes.
-        let is_cut = self.is_later && !self.spot.is_position() && start > size;
+        let is_cut = self.step.is_later() && !self.spot.is_position() && start > size;
         let mut unused = Unused::NONE;
         if bytes == 0 || is_cut {
             free_all(*edit, edit.worker(), Some(first), unused);
@@ -298,7 +320,17 @@ impl Write {
             from,
             until: from + count,
         };
-        part.hang(edit, spared, &mut hanging)?;
+        let hung = part.hang(edit, spared, &mut hanging);
+        // If the two ends keep displacing each other, retry the part before the
+        // missing page. Only a prefix of at least one short step can stand alone.
+        if let Err(Stopped::Halt(Halt::Cold(page))) = hung
+            && page >= part.first + small_step()
+            && ends_before(me, self.step, inode, part.first, page)
+            && me.worker != Owner::PAGE
+        {
+            return Err(part.up_to(page));
+        }
+        hung?;
         hanging.end(edit, volume, first, spare);
         let end = start + count as f64;
         if self.spot.is_position() {

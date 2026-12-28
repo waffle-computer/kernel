@@ -2,7 +2,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test"
 import { newSeat } from "../../../kernel/abi/placement.ts"
 import { SystemImage } from "../../../kernel/late/system-image.ts"
-import { sh } from "../../../kernel/worker/driver.ts"
+import { sh } from "./driver.ts"
 import type { HostOptions } from "../../../kernel/worker/options.ts"
 import type { Image, Snapshot } from "../../../kernel/worker/program.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
@@ -13,11 +13,12 @@ import {
   Head,
   Kernel,
   PAGE_OWNER,
-  SharedStore,
   Task,
   kernelLayout,
   newMemory,
   wordsOf,
+  Durable,
+  formatFiles,
 } from "../core.ts"
 import { coreNamed, modulesFor } from "../core/builds.ts"
 import { coreFile } from "../core/files.ts"
@@ -86,7 +87,7 @@ async function emptyHost<Made extends SuspendHost>(
   const at = kernelLayout({ pages: 256, processes: 64 })
   const core = await modulesFor(coreNamed(process.env.LAB_CORE), coreFile, at)
   const memory = core ? wordsOf(core) : newMemory(at)
-  SharedStore.format(memory, at, false)
+  formatFiles(memory, at, Durable.NO)
   const kernel = new Kernel(memory, at, 1)
   const nothing = { entries: [], bytes: new SharedArrayBuffer(0) }
   const notHere = (): never => {

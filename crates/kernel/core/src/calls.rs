@@ -5,6 +5,7 @@ use crate::path::{SLASH, Who, charge_links};
 use crate::pipes::End;
 use crate::rights::settled;
 use crate::stat::{Head64, Question, stat};
+use crate::threads::NO_THREAD;
 use abi::layout::{Errno, FileKind, Job, VERSION, area, caller, open_how};
 use abi::times::Milliseconds;
 use abi::{Answer, ON_STAGE, REGISTERS, Refusal, Small, start};
@@ -100,10 +101,12 @@ impl Caller {
     pub fn has_threads(self) -> bool {
         !self.process.threads().is(0)
     }
-    /// It is the only thread of its process.
+    /// Whether an unlocked lookup can rely on the descriptor staying open. A late load of the live count could see zero
+    /// after a sibling closed the file and exited. Only the first thread can start the first sibling. It sets `last_thread`
+    /// before that sibling can run, and only `exec` clears it, once the old threads are gone. A child inherits it at fork.
     #[inline(always)]
     pub fn is_alone(self) -> bool {
-        !self.has_threads() && self.thread.home().is(self.slot)
+        self.process.last_thread().is(NO_THREAD)
     }
     /// The directory that the process works in. Under the lock it stays there.
     #[inline(always)]
@@ -318,7 +321,7 @@ impl Given {
     #[inline(always)]
     pub fn alone(self, me: Caller) -> Option<Result<Question, Refusal>> {
         let given = self.loaded(me);
-        if me.has_threads() && !given.is_absolute() {
+        if !given.is_absolute() && !me.is_alone() {
             None
         } else {
             Some(given.asked(me))

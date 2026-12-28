@@ -156,19 +156,11 @@ const DRAWS = 5
 const cutOf = (seed: number, cut: number): number => seed * 1000 + cut
 const drawOf = (seed: number, cut: number, draw: number): number => cutOf(seed, cut) * 10 + draw
 
-/** Found by chance. In each of them a start gave something up, and nobody heard of it. */
-const FOUND = [
-  ["the newest record can't be read, and the older tree lacks nodes", 36, 7, 4],
-  ["a record can't be read after a loss, and the other tree lacks nodes", 200_009, 10, 2],
-  ["an old commit can't be read where a new log begins", 100_057, 10, 3],
-  ["the same, and the device doesn't give it for all of a start", 300_072, 11, 1],
-] as const
-test.each(FOUND)("nothing is given up in silence: %s", (_, seed, cut, draw) => {
-  const left = afterCut(storyOf(seed)!, randomFrom(cutOf(seed, cut)))!
-  expect(faultsOf(left, randomFrom(drawOf(seed, cut, draw)))).toEqual([])
-})
-
-const SEEDS = 4
+/**
+ * In each of these a start once gave something up, and nobody heard of it. Where a volume has its blocks depends on the core that made it,
+ * so the four faults themselves are written down as cases of `two-trees.test.ts` and `new-log.test.ts`.
+ */
+const SEEDS = [36, 200_009, 100_057, 300_072]
 function faultsIn(seed: number, cut: number, left: AfterCut): string[] {
   const name = `${seed}/${cut}`
   const faults = faultsWhole(left).map((one) => `${name}: ${one}`)
@@ -180,7 +172,7 @@ function faultsIn(seed: number, cut: number, left: AfterCut): string[] {
 }
 test("what a start can't read is still there later, or a page hears of it, whatever a cut has left", () => {
   let cuts = 0
-  for (let seed = 1; seed <= SEEDS; seed++) {
+  for (const seed of SEEDS) {
     const story = storyOf(seed)
     if (!story) continue
     expect(story.isStuck).toBe(false)
@@ -192,5 +184,5 @@ test("what a start can't read is still there later, or a page hears of it, whate
     }
   }
   // Without any such cut this says nothing.
-  expect(cuts).toBeGreaterThan(SEEDS)
+  expect(cuts).toBeGreaterThan(SEEDS.length)
 }, 120_000)

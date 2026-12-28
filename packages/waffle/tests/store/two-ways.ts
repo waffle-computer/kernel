@@ -180,8 +180,10 @@ export function hurt(
 /** Whoever opens the volume can't do without the file that is `wanted`. */
 export const needsFile =
   ({ wanted }: Made): Needs =>
-  (index) =>
-    void index.tree.find(wanted, Item.INODE, 0)
+  (index) => {
+    index.tree.find(wanted, Item.INODE, 0)
+    return []
+  }
 
 interface Opened {
   readonly way: Way

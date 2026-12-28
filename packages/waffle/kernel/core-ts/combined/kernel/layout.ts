@@ -390,8 +390,10 @@ export enum I {
    * Only the core in Rust reads that way.
    */
   Shown = 8,
+  /** One plus the slot that opens a deferred source on the first request, or zero. */
+  Source = 9,
   /** Who waits for bytes, and for room. */
-  ReadWait = 9,
+  ReadWait = Source + 1,
   WriteWait = ReadWait + LIST_WORDS,
   WORDS = WriteWait + LIST_WORDS,
 }

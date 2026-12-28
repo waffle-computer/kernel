@@ -1,12 +1,6 @@
 import type { Programs } from "../programs.ts"
 import { afterAll, expect, test } from "bun:test"
-import {
-  layoutOf,
-  OpenFlag,
-  PAGE,
-  StoreErrno as Errno,
-  type StoreSizes as Sizes,
-} from "../../kernel/core.ts"
+import { OpenFlag, PAGE, StoreErrno as Errno, type StoreSizes as Sizes } from "../../kernel/core.ts"
 import { VolumeError } from "../../../store/disk/damage.ts"
 import { Unreadable } from "../../../store/disk/disk-file.ts"
 import { leadsToSame, R, readRoots } from "../../../store/disk/root.ts"
@@ -14,7 +8,7 @@ import type { LogPlace } from "../../../store/disk/segment-log.ts"
 import { SEGMENT, SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
 import { lostSince } from "../../../store/disk/disk-hold.ts"
 import type { OpenFile } from "../../../store/disk/disk-loop.ts"
-import { openWithRetries } from "../../../store/disk/volume.ts"
+import { readWithRetries } from "../../../store/disk/volume.ts"
 import { msAt } from "../../../store/time.ts"
 import { BadFile, badAt } from "../bad-file.ts"
 import { MemoryFile } from "../memory-file.ts"
@@ -29,7 +23,6 @@ const SIZES: Sizes = { inodes: 256, dentries: 512, handles: 32, pages: 256 }
 const HANG_MS = 60_000
 const FILES = 60
 const NEW = "/new"
-const DISK = 9
 
 function put(store: Programs, path: string, value: number): void {
   const h = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
@@ -322,11 +315,7 @@ class Hesitating extends BadFile implements OpenFile {
 test("a start looks again before it says that something may be missing, or that it cannot go on", async () => {
   const { file, disk } = withTree()
   const next = blockAt(disk.log.place)
-  const at = layoutOf(SIZES)
-  const start = (from: Hesitating) =>
-    openWithRetries(new SharedArrayBuffer(at.bytes), at, DISK, from).then(
-      ({ volume }) => volume.doubt !== undefined,
-    )
+  const start = (from: Hesitating) => readWithRetries(from, ({ doubt }) => doubt !== undefined)
   // A root record, a place where a later commit could be, and the place of the next one.
   for (const block of [0, 1, next + 1, next])
     expect([block, await start(new Hesitating(file, block, 3))]).toEqual([block, false])

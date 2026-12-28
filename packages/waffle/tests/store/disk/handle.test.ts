@@ -35,7 +35,8 @@ import { readRoot } from "../../../store/disk/root.ts"
 import { SiteSign } from "../../../store/disk/site-sign.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
 import { isAllKept } from "../../../store/disk/unsaved.ts"
-import { openVolume, openWithRetries } from "../../../store/disk/volume.ts"
+import { openVolume, readWithRetries, showVolume } from "../../../store/disk/volume.ts"
+import { EndingFile } from "../ending-file.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { mounted } from "../in-typescript.ts"
 
@@ -45,97 +46,6 @@ const HANG_MS = 200_000
 const DISK = 9
 const SIZES: Sizes = { inodes: 256, dentries: 512, handles: 32, pages: 256 }
 const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
-
-/** An open file whose handle ends at chosen calls, as WebKit's does when its network process restarts. */
-class EndingFile implements OpenFile {
-  isLost = false
-  calls = 0
-  reopened = 0
-  /** The site's data was cleared, and the handle does not notice. */
-  isCleared = false
-  flushes = 0
-  /** Flushes that end the handle, and after which the system takes what was not flushed for saved, as Linux does. */
-  failsAt: (flush: number) => boolean = () => false
-  /** A place that the disk cannot read, and how often that is so. */
-  unreadable = -1
-  unreadableTimes = Infinity
-  /** The browser's storage has restarted, and until this thread has been back in its event loop, that looks like a full disk. */
-  saysFull = false
-  /** The device answers every write with an error. */
-  isBroken = false
-  /** What happens while the file is closed. */
-  onReopen: () => void = () => {}
-  /** The call at which it ends still reaches the file. */
-  endsLate = false
-  /** What was written through a handle that ended is not on disk, and no flush through the next one brings it there. */
-  forgets = false
-  /** Until it ends, everything is as in an earlier run that has looked at it already. */
-  isRepeat = false
-  /** The browser still has something to say. */
-  owed: Promise<void> | undefined
-  /** Tells of a clear in place of `isCleared`. */
-  sign: SiteSign | undefined
-  constructor(
-    readonly memory: MemoryFile,
-    private readonly endsAt: (call: number) => boolean = () => false,
-  ) {}
-  get isNew(): boolean {
-    return !this.isRepeat || this.isLost || this.reopened > 0
-  }
-  private call<T>(work: () => T): T {
-    if (!this.isLost && this.endsAt(++this.calls)) {
-      if (this.endsLate) work()
-      if (this.forgets) this.memory.forget()
-      this.isLost = true
-    }
-    if (this.isLost) throw new HandleLost("ended")
-    return work()
-  }
-  read(into: Uint8Array, options: { at: number }): number {
-    const isThere = options.at <= this.unreadable && this.unreadable < options.at + into.length
-    if (isThere && this.unreadableTimes-- > 0) this.isLost = true
-    return this.call(() => this.memory.read(into, options))
-  }
-  write(from: Uint8Array, options: { at: number }): number {
-    if (this.isBroken) throw new Error("the device failed")
-    return this.call(() => this.memory.write(from, options))
-  }
-  flush(): void {
-    if (!this.isLost && this.failsAt(++this.flushes)) {
-      this.memory.forget()
-      this.isLost = true
-    }
-    this.call(() => this.memory.flush())
-  }
-  getSize(): number {
-    return this.call(() => this.memory.getSize())
-  }
-  truncate(size: number): void {
-    if (this.saysFull) throw new DOMException("no more room", "QuotaExceededError")
-    this.call(() => this.memory.truncate(size))
-  }
-  close(): void {
-    this.isLost = true
-  }
-  get looking(): Promise<void> | undefined {
-    return this.owed ?? this.sign?.looking
-  }
-  async isSiteKept(): Promise<boolean> {
-    return this.sign?.isKept() ?? !this.isCleared
-  }
-  async isCurrent(): Promise<boolean> {
-    if (this.saysFull) this.isLost = true
-    this.saysFull = false
-    return !this.isCleared && !this.isLost
-  }
-  async reopen(): Promise<boolean> {
-    if (this.isCleared) return false
-    this.onReopen()
-    this.isLost = false
-    this.reopened++
-    return true
-  }
-}
 
 /**
  * As in WebKit: the page has to answer when the file gets larger than its handle has asked for so far, and this Worker sleeps
@@ -229,7 +139,7 @@ async function opened(
 ): Promise<{ disk: SharedDisk; memory: SharedArrayBuffer }> {
   const at = layoutOf(sizes)
   const memory = new SharedArrayBuffer(at.bytes)
-  const disk = await openWithRetries(memory, at, DISK, file)
+  const disk = await readWithRetries(file, (volume) => showVolume(memory, at, DISK, volume))
   expect(disk.loader.names(ROOT_INO)).toBe(0)
   return { disk, memory }
 }
@@ -353,7 +263,7 @@ async function firstCall(memory = new MemoryFile()): Promise<number> {
 async function tablesOf(file: OpenFile): Promise<Buffer> {
   const at = layoutOf({ ...SIZES, pages: 2048 })
   const memory = new SharedArrayBuffer(at.bytes)
-  await openWithRetries(memory, at, DISK, file, 100)
+  await readWithRetries(file, (volume) => showVolume(memory, at, DISK, volume, 100))
   return Buffer.from(memory)
 }
 
@@ -1751,24 +1661,92 @@ test.each([
     expect(await run(file, program)).toContain(isKept ? FINISHED : "cleared")
   },
 )
-test("a page that ends doesn't wait for a silent browser any longer than it has time", async () => {
-  const file = new EndingFile(new MemoryFile())
+/** Its browser hasn't said yet what the site's sign is, and notes whether it had when the file was closed. */
+class UnsignedFile extends EndingFile {
+  signComing: Promise<void> | undefined = Bun.sleep(ANSWER_MS).then(
+    () => void (this.signComing = undefined),
+  )
+  wasSigned: boolean | undefined
+  override close(): void {
+    this.wasSigned ??= !this.signComing
+    super.close()
+  }
+}
+test.each([
+  { who: "that ends closes its file only once its sign is known", leave: letGoOnceSaved, is: true },
+  { who: "that is hidden doesn't wait for that", leave: letGo, is: false },
+])("a page $who", async ({ leave, is }) => {
+  const file = new UnsignedFile(new MemoryFile())
   const how = await run(file, function* ({ store, w }) {
     put(store, "/a", 1)
-    spyOn(file, "isCurrent").mockImplementation(() => new Promise(() => {}))
-    doubtFile(w)
-    letGoOnceSaved(w)
-    let before: FileState | undefined
-    setTimeout(() => {
-      before = fileState(w)
-      letGo(w)
-    }, 4 * ANSWER_MS)
-    while (fileState(w) === FileState.OPEN) yield
-    expect(before).toBe(FileState.OPEN)
-    expect(valueOf(afterCrash(file.memory), "/a")).toBe(1)
+    leave(w)
+    while (fileState(w) !== FileState.CLOSED) yield
   })
-  expect(how).toBe(FINISHED)
+  expect([how, file.wasSigned]).toEqual([FINISHED, is])
+  expect(valueOf(afterCrash(file.memory), "/a")).toBe(1)
 })
+const SILENT = new Promise<never>(() => {})
+test("a refused last save is retried while the site's sign is pending", async () => {
+  const file = Object.assign(new EndingFile(new MemoryFile()), { signComing: SILENT })
+  const told: (number | undefined)[] = []
+  let giveUp: ReturnType<typeof setTimeout> | undefined
+  let finish = (): void => {}
+  const program: Program = function* ({ store, w }) {
+    put(store, "/a", 1)
+    file.memory.isDiskFull = true
+    letGoOnceSaved(w)
+    // End the wait even if the Worker never retries.
+    finish = () => letGo(w)
+    giveUp = setTimeout(() => {
+      file.memory.isDiskFull = true
+      finish()
+    }, 5000)
+    while (fileState(w) !== FileState.CLOSED) yield
+  }
+  const onUnsaved = (refusal: number | undefined): void => {
+    told.push(refusal)
+    if (refusal === undefined) return finish()
+    file.memory.isDiskFull = false
+  }
+  try {
+    expect(await run(file, program, undefined, { onUnsaved })).toBe(FINISHED)
+    expect(told).toEqual([Errno.NOSPC, undefined])
+    expect(valueOf(afterCrash(file.memory), "/a")).toBe(1)
+  } finally {
+    clearTimeout(giveUp)
+  }
+})
+
+test.each([
+  {
+    what: "the file",
+    keepSilent: (file: EndingFile) => spyOn(file, "isCurrent").mockReturnValue(SILENT),
+  },
+  {
+    what: "the sign",
+    keepSilent: (file: EndingFile) => Object.assign(file, { signComing: SILENT }),
+  },
+])(
+  "a page that ends doesn't wait for a browser that is silent about $what any longer than it has time",
+  async ({ keepSilent }) => {
+    const file = new EndingFile(new MemoryFile())
+    const how = await run(file, function* ({ store, w }) {
+      put(store, "/a", 1)
+      keepSilent(file)
+      doubtFile(w)
+      letGoOnceSaved(w)
+      let before: FileState | undefined
+      setTimeout(() => {
+        before = fileState(w)
+        letGo(w)
+      }, 4 * ANSWER_MS)
+      while (fileState(w) === FileState.OPEN) yield
+      expect(before).toBe(FileState.OPEN)
+      expect(valueOf(afterCrash(file.memory), "/a")).toBe(1)
+    })
+    expect(how).toBe(FINISHED)
+  },
+)
 
 test("taking a volume back that somebody else wrote to ends the mount, and theirs stays whole", async () => {
   const file = new EndingFile(new MemoryFile())

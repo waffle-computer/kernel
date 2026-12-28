@@ -9,7 +9,6 @@ import {
   type BellOf,
   type CoreModules,
   RustCore,
-  SharedStore,
   auditFiles,
   Files,
   Kernel,
@@ -19,6 +18,8 @@ import {
   newStat,
   ROOT_INO,
   wordsOf,
+  Durable,
+  formatFiles,
 } from "./core.ts"
 import { coreNamed, Core, modulesFor } from "./core/builds.ts"
 import { CheckedCore } from "./core/checked.ts"
@@ -28,7 +29,7 @@ import type { Admit } from "../../kernel/worker/admission/admitted.ts"
 import { admit } from "../../kernel/worker/admission/admit.ts"
 import { type Admission, companionOf, compile } from "../../kernel/worker/compile.ts"
 import { forkInside, isPackedModule, packedOf } from "../../kernel/worker/packed.ts"
-import { sh } from "../../kernel/worker/driver.ts"
+import { sh } from "./worker/driver.ts"
 import { addFeatures } from "../../kernel/features.ts"
 import { nearDisk, openNear } from "./late/near-disk.ts"
 import { EXEC_CASES } from "./cases/exec-cases.ts"
@@ -102,7 +103,7 @@ const chosen = (name: string): number | undefined =>
   process.env[name] ? Number(process.env[name]) : undefined
 /** A file system without a disk: it holds what fits into the shared memory. */
 async function openInMemory(memory: SharedArrayBuffer, at: KernelLayout): Promise<void> {
-  SharedStore.format(memory, at, false)
+  formatFiles(memory, at, Durable.NO)
 }
 /** From now on the program at `path` has the adapter with this number. */
 export function adapt(files: Files, { adapted }: SystemImage, path: string, adapter = 1): void {

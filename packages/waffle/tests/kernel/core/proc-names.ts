@@ -95,6 +95,7 @@ interface Answers {
   readonly threads: ReadonlySet<string>
   /** Those of the processes that have the user of whoever asks, and another group. */
   readonly inOtherGroups: ReadonlySet<string>
+  readonly isByRoot: boolean
 }
 /** How `readdir` counts `..`. What comes later has a higher number. */
 const DOTS = 2
@@ -118,6 +119,11 @@ const STATS: ReadonlySet<Name> = new Set<Name>(["path_filestat_ext", "fd_filesta
 const bytesOfStat = (answer: string): string => {
   const [, text = '""'] = /^\d+ ("(?:[^"\\]|\\.)*")/.exec(answer) ?? []
   return JSON.parse(text) as string
+}
+/** What the mode lets anybody do. */
+function permissionsIn(answer: string): number {
+  const mode = Uint8Array.from(bytesOfStat(answer).slice(...MODE!), (byte) => byte.charCodeAt(0))
+  return mode.length < 4 ? -1 : new DataView(mode.buffer).getUint32(0, true)
 }
 /** Which file of `/proc` that is. */
 function entryOf(answer: string): number {
@@ -175,9 +181,10 @@ function namesIn(answer: string): string[] {
   })
 }
 /** Whether a path is that of a link to an open file. */
-const IS_OPEN_FILE = /\/fd\/\d+$|\/std\w+$/
+const IS_OPEN_FILE = /\/fd\/+(?:\.\/+)*\d+$|\/std\w+$/
 /** Whether a path is that of a link to a file, a program or a directory. */
-const LEADS_ON = /\/fd\/\d+$|\/dev\/(?:fd|std\w+)$|\/(?:exe|cwd|root)$/
+const LEADS_ON = /\/fd\/+(?:\.\/+)*\d+$|\/dev\/+(?:fd|std\w+)$|\/(?:exe|cwd|root|self)$/
+const BOTH_NOW: number = SetTime.ATIME_NOW | SetTime.MTIME_NOW
 const SETS_TIMES: ReadonlySet<Name> = new Set<Name>([
   "path_filestat_set_times",
   "fd_filestat_set_times",
@@ -226,8 +233,8 @@ const REPAIRED: Readonly<Record<string, (attempt: Attempt, answers: Answers) => 
   // TypeScript only looks whether somebody could run it.
   "who may read or write a file": ({ name }, { got, want }) =>
     name === "path_access" && errnoOf(got) === Errno.ACCES && errnoOf(want) === 0,
-  // It looks at the link itself, which nobody can run.
-  "who may use what a link leads to": ({ name, paths = [] }, { got, want }) =>
+  // It looks at the link itself, and says that nobody can run one. That is wrong also when the link is meant.
+  "who may use a link, or what it leads to": ({ name, paths = [] }, { got, want }) =>
     name === "path_access" &&
     LEADS_ON.test(paths[0]!) &&
     errnoOf(got) === 0 &&
@@ -272,14 +279,41 @@ const REPAIRED: Readonly<Record<string, (attempt: Attempt, answers: Answers) => 
     name === "path_rename" &&
     errnoOf(want) === FileErrno.NAMETOOLONG &&
     (errnoOf(got) === FileErrno.XDEV || errnoOf(got) === FileErrno.NOENT),
+  // With O_CREAT, Linux refuses the trailing slash before checking the final name.
+  "creating a file with a trailing slash under /proc/self/fd": (
+    { name, args, paths = [] },
+    { got, want },
+  ) =>
+    name === "path_open_mode" &&
+    (Number(args[4]) & Open.CREAT) !== 0 &&
+    /^\/proc\/self\/fd\/+[^/]{256,}\/+$/.test(paths[0]!) &&
+    errnoOf(got) === Errno.ISDIR &&
+    errnoOf(want) === FileErrno.NAMETOOLONG,
   "a link that nobody follows is no directory": ({ name }, { got, want }) =>
     name === "path_open_mode" && errnoOf(got) === Errno.NOTDIR && errnoOf(want) === Errno.LOOP,
-  "the mode of a link itself": ({ name, args }, { got }) =>
-    name === "path_filestat_set_mode" && args[3] === 0 && errnoOf(got) === FileErrno.NOTSUP,
+  // The name of a descriptor that is open on a link leads to that one.
+  "the mode of a link itself": ({ name, paths = [], args }, { got }) =>
+    name === "path_filestat_set_mode" &&
+    (args[3] === 0 || IS_OPEN_FILE.test(paths[0]!)) &&
+    errnoOf(got) === FileErrno.NOTSUP,
+  // Its owner hears no error, as on Linux. That of `/proc/self` is root. TypeScript says that nobody can change anything in `/proc`.
+  "the times of a link itself": ({ name, paths = [], args }, { got, want, isByRoot }) =>
+    name === "path_filestat_set_times" &&
+    LEADS_ON.test(paths[0]!) &&
+    (isByRoot || args.at(-1) === BOTH_NOW || !paths[0]!.endsWith("/self")) &&
+    (args[1] === 0 || IS_OPEN_FILE.test(paths[0]!)) &&
+    [0, Errno.ACCES].includes(errnoOf(got)) &&
+    errnoOf(want) === Errno.PERM,
+  // The link of such a descriptor lets nobody do anything.
+  "the link of a descriptor that has only a name": ({ name }, answers) =>
+    STATS.has(name) &&
+    entryOf(answers.want) >= Entry.FD &&
+    permissionsIn(answers.got) === 0 &&
+    tellsSame(answers, MODE!),
   // Whoever may write a file can only give it the time that it is.
   "a time that somebody else gives": ({ name, args }, { got, want }) =>
     name === "path_filestat_set_times" &&
-    args.at(-1) !== (SetTime.ATIME_NOW | SetTime.MTIME_NOW) &&
+    args.at(-1) !== BOTH_NOW &&
     errnoOf(got) === Errno.PERM &&
     errnoOf(want) === Errno.ACCES,
   // Linux doesn't even look for the file then.
@@ -522,7 +556,9 @@ class Names extends Scene {
   }
   private isRight(got: string, want: string, attempt: Attempt): boolean {
     if (got === want) return true
-    const answers = { got, want, threads: this.threads, inOtherGroups: this.inOtherGroups }
+    const { inOtherGroups, threads } = this
+    const isByRoot = this.h.world.kernel.proc(this.h.task.slot, P.Uid) === 0
+    const answers = { got, want, threads, inOtherGroups, isByRoot }
     if (Object.values(REPAIRED).some((is) => is(attempt, answers))) repaired++
     else wrong.push(`${show(attempt)} for ${this.h.task.pid}:\n  ${got}\n  instead of\n  ${want}`)
     return false

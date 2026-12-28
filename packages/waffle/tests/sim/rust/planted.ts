@@ -10,10 +10,12 @@ import { diskFaults } from "./disk-faults.ts"
 import { epollFaults } from "./epoll-faults.ts"
 import { familyFaults } from "./family-faults.ts"
 import { fastFaults } from "./fast-faults.ts"
+import { fifoFaults } from "./fifo-faults.ts"
 import { fileLockFaults } from "./file-lock-faults.ts"
 import { keptFileFaults } from "./kept-file-faults.ts"
 import { maskFaults } from "./mask-faults.ts"
 import { pipeFaults } from "./pipe-faults.ts"
+import { socketFaults } from "./socket-faults.ts"
 import { terminalFaults } from "./terminal-faults.ts"
 
 const { BURIAL, HELD, LOCK, NAMES, UNDO } = Crate
@@ -47,14 +49,14 @@ const freesTheLockAndTellsNobody = fault(
 )
 /**
  * `find` is a `let`, or other whole statements, or an expression that can stand in parentheses, and `replace` is what stands
- * there instead. One module has all of them, and is told with its start which one counts. Only `faultsInTypeScript`,
- * `terminalFaultsInCalls` and `diskFaultsInCalls` are not in it. The same fault in the TypeScript core has the same name. There
+ * there instead. Faults in Rust sources go into one module, which selects a fault at startup. Faults in TypeScript
+ * sources go into the bundled program. The same fault in the TypeScript core has the same name. There
  * are more of those, and each of the others has its reason. None is missing because nothing found it.
  *
- * With both cores the same code in TypeScript waits for the lock, steps aside, asks whether a Worker has to stop, gives up a system,
- * and sees to what the disk Worker has left. That is most of `lock/turns/faults.ts`, and in `lock/lives/faults.ts`:
+ * With both cores the same code in TypeScript waits for the lock, steps aside, asks whether a Worker has to stop, and gives up a
+ * system. That is most of `lock/turns/faults.ts`, and in `lock/lives/faults.ts`:
  *
- * - `given-up-while-one-is-gone-with-the-lock`, `undone-before-its-end`, `page-gives-up-and-keeps-the-lock`, `names-stay-closed`
+ * - `given-up-while-one-is-gone-with-the-lock`, `undone-before-its-end`, `page-gives-up-and-keeps-the-lock`
  * - `asks-and-goes-on`
  * - `told-to-stop-and-takes-the-lock-to-free-files`: only a wait in a promise gets the lock there.
  * - `told-to-stop-and-keeps-what-it-had-left`: a call in Rust that finds its own lock leaves it to TypeScript.
@@ -106,7 +108,7 @@ const lives = [
     "    let settled = settle();\n",
     "    let settled = 0;\n",
   ),
-  // The core in TypeScript gives it back right after that, so only a look between the two finds it.
+  // The next call of this Worker puts it right, so there is a look at the lock before that one.
   fault(
     "broken-call-keeps-the-lock",
     FREE,
@@ -205,7 +207,7 @@ const lives = [
     "    if is_owned_as(mine) {\n        return false;\n    }\n",
     "    if is_owned_as(mine) {\n        return true;\n    }\n",
   ),
-  // The core in TypeScript would do the same, so only the look at each answer finds these.
+  // In the system TypeScript would do the same then, so only the look at each answer finds these.
   fault(
     "stop-left-to-typescript",
     NO_ERROR,
@@ -232,6 +234,22 @@ const lives = [
     LivesProperty.CLEARED,
     BURIAL,
     "            release_handle(me, Some(handle));\n",
+    "",
+  ),
+  // What the disk Worker leaves when it ends in the middle of a change.
+  fault(
+    "names-stay-closed",
+    LivesProperty.CLEARED,
+    UNDO,
+    "entry.before.get().wrapping_add(2)",
+    "entry.before.get().wrapping_add(1)",
+  ),
+  // The change was whole, and only readers were not let in yet.
+  fault(
+    "names-of-a-finished-change-stay-closed",
+    LivesProperty.CLEARED,
+    UNDO,
+    "            word.store(word.get().wrapping_add(1));\n",
     "",
   ),
   fault(
@@ -319,7 +337,9 @@ export const RustFaults = {
   PIPE: pipeFaults,
   EPOLL: epollFaults,
   KEPT_FILES: keptFileFaults,
+  FIFO: fifoFaults,
   FILE_LOCKS: fileLockFaults,
+  SOCKET: socketFaults,
   TERMINAL: terminalFaults,
   MASK: maskFaults,
   FAMILIES: familyFaults,
