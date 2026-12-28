@@ -56,7 +56,10 @@ const WAYS: Readonly<Record<string, (all: FileRuntime) => Promise<boolean>>> = {
     }
   },
 }
-/** Each directory has the next one in it, and a file that is newer, so that something is left to do in it on the way back. */
+/**
+ * Each directory has the next one in it, and a file that is newer, so that something is left to do in it on the way back. On disk a row is
+ * only free when the disk has saved that its file is gone, in memory at once.
+ */
 async function deepTree({ inMemory = false } = {}): Promise<FileRuntime> {
   const all = await start()
   const { root, system } = all.beside
@@ -151,7 +154,6 @@ for (const [way, remove] of Object.entries(WAYS)) {
     LIMIT_MS,
   )
   test(`${way} takes nothing out of a new directory that has the row of the one above`, async () => {
-    // On disk a row is only free when the disk has saved that its file is gone.
     const all = await deepTree({ inMemory: true })
     const { system } = all.beside
     let other = ""
@@ -226,8 +228,9 @@ for (const [way, remove] of Object.entries(WAYS)) {
   test(
     `${way} ends although somebody removes the directories above and makes new ones each time`,
     async () => {
-      const all = await deepTree()
+      const all = await deepTree({ inMemory: true })
       const { system } = all.beside
+      const before = all.open()
       let times = 0
       aroundSteps(all.files, (step) => {
         const isBelow = system.stat(at(BELOW + 1)) === -StoreErrno.NOENT
@@ -243,6 +246,7 @@ for (const [way, remove] of Object.entries(WAYS)) {
       expect(await errnoOf(remove(all))).toBe(Errno.ENOTEMPTY)
       expect(times).toBeGreaterThan(MOST_LOSSES)
       expect(times).toBeLessThan(2 * MOST_LOSSES)
+      expect(all.open()).toBe(before)
     },
     LIMIT_MS,
   )
