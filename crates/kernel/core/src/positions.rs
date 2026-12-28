@@ -50,10 +50,11 @@ fn next_position(
     offset: i64,
     whence: i32,
 ) -> Result<Option<(&'static Handle, f64)>, Refusal> {
-    Behind::of(file.kind().get()).stored_or(Errno::ESPIPE)?;
-    if file.kind().is(FileKind::Device) {
+    let kind = file.kind().get();
+    if matches!(kind, Some(FileKind::Device | FileKind::Epoll | FileKind::Event | FileKind::Timer)) {
         return Ok(None);
     }
+    Behind::of(kind).stored_or(Errno::ESPIPE)?;
     let handle = file.handle().get().ok_or(Refusal::NotHere)?.row();
     let from = match Whence::from_number(whence) {
         Some(Whence::Set) => 0.0,
