@@ -256,20 +256,20 @@ test("a child that starts another program with threads gets what was kept, and i
   expect(kept()).toBe(0)
 })
 test("a memory grows only by what is counted for it, and what the engine refuses goes back", () => {
-  const { kernel, number, image, other, grow } = begin({ shared: USUAL + 1 })
+  const { kernel, number, image, other, grow } = begin({ shared: ONE + 1 })
   const sizes = (): number[] => [
     image.memory.buffer.byteLength / PAGE,
     kernel.memoryAt(number).size,
     kernel.sharedHeld(),
   ]
-  // There is room for that, but it may not become so large.
-  expect(() => grow(USUAL + 1)).toThrow()
+  // There is room for that, but the engine lets it have only `ONE`.
+  expect(() => grow(ONE + 1)).toThrow()
   expect(sizes()).toEqual([PAGES, PAGES, PAGES])
-  expect(kernel.keepMemory(other.slot, needs({ pages: USUAL - PAGES }), ALL_ROOM)).toBe(true)
+  expect(kernel.keepMemory(other.slot, needs({ pages: ONE - PAGES }), ALL_ROOM)).toBe(true)
   expect(() => grow(PAGES + 2)).toThrow()
-  expect(sizes()).toEqual([PAGES, PAGES, USUAL])
+  expect(sizes()).toEqual([PAGES, PAGES, ONE])
   expect(grow(PAGES + 1)).toBe(PAGES)
-  expect(sizes()).toEqual([PAGES + 1, PAGES + 1, USUAL + 1])
+  expect(sizes()).toEqual([PAGES + 1, PAGES + 1, ONE + 1])
 })
 test("a program that goes on as one of another kind or size needs another memory", () => {
   const isStarted = (room: number, pages: number, most?: number): boolean => {
