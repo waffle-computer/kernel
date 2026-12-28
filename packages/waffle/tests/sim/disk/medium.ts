@@ -277,6 +277,9 @@ export class Medium {
   wantRoot(record: Uint8Array): void {
     this.wholeRoots.want(record)
   }
+  isWholeRecord(bytes: Uint8Array): boolean {
+    return this.wholeRoots.isWhole(bytes)
+  }
   /** The whole ones that a program finds. */
   wholeRecords(): readonly Uint8Array[] {
     const found = ROOT_SECTORS.map((root) => this.cached.get(root) ?? EMPTY_SECTOR)

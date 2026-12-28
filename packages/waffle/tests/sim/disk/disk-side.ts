@@ -21,6 +21,7 @@ import { runDisk, type DiskSleep, type OpenFile } from "../../../store/disk/disk
 import type { Emptied } from "../../../store/disk/emptied.ts"
 import { readInode } from "../../../store/disk/index.ts"
 import { rescueLater, rescueVolume } from "../../../store/disk/rescue.ts"
+import { R } from "../../../store/disk/root.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import type { Answering, Tables } from "./calls.ts"
 import { dateOf } from "./states.ts"
@@ -165,6 +166,10 @@ export class DiskSide implements Answering {
   /** Commits after a gap that can still be read, by their numbers. */
   get later(): readonly number[] {
     return this.disk.loss?.later.groups.map(({ number }) => number) ?? []
+  }
+  /** The number of the root record that it goes by: the one that it has opened with, or its own last one. */
+  get record(): number {
+    return this.disk.volume.root.words[R.GENERATION]!
   }
   /** The number of the last commit. */
   get group(): number {
