@@ -188,7 +188,7 @@ test("with a root record that can't be read, a start names the time of the last 
     const { store, disk } = open(badAt(file, record))
     expect(namesIn(store, "/tmp")).toEqual([])
     expect(changedAt(store, "/")).toBeGreaterThan(latest)
-    expect(nsAt(disk.volume.doubt!, 0)).toBe(latest)
+    expect([disk.volume.latest, nsAt(disk.volume.doubt!, 0)]).toEqual([latest, latest])
   }
 })
 test("a folder that is empty stays the same one, and nothing is written for it", () => {
