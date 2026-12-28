@@ -78,6 +78,7 @@ import {
   Task,
   TERMINAL_BASE,
 } from "../core.ts"
+import { LockKeeper } from "../lock-keeper.ts"
 import { clearTerminalModes, copyOf, differences, restore, tablesOf } from "../compared-tables.ts"
 import type { Seen } from "../callers.ts"
 import {
@@ -585,6 +586,21 @@ const stops: Readonly<Record<string, Stop>> = {
     several: true,
   },
   "make a terminal": { prepare: makeSlot, call: onPage((page) => page.makeTerminal()) },
+  "reuse a terminal before the last lock holder has served its close": {
+    prepare: before((page, h) => {
+      for (let i = 0; i < MAX_TERMINALS; i++) works(page.makeTerminal())
+      const lock = new LockKeeper(h.world.kernel, OTHER)
+      lock.take()
+      try {
+        page.terminals.askEnd(FIRST)
+      } finally {
+        lock.drop()
+      }
+    }),
+    call: onPage((page) => works(page.makeTerminal())),
+    // A stop after the close can leave a free slot before the new terminal claims it.
+    several: true,
+  },
   "make a terminal that nobody sees": {
     prepare: makeSlot,
     call: onPage((page) => page.makeTerminal(true)),
