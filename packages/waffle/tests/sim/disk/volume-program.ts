@@ -307,10 +307,11 @@ export class Volume extends DiskSide {
   placesOf(found: readonly FoundEntry[], blocks: ReadonlySet<number>): readonly Place[] {
     const places: Place[] = []
     if (blocks.size === 0) return places
-    const paths = new Map(found.map(({ path, facts }) => [facts.number, path]))
     this.disk.index.eachBlock((file, page, block) => {
-      const path = paths.get(file)
-      if (path !== undefined && blocks.has(block)) places.push({ path, page, block })
+      if (!blocks.has(block)) return
+      // A file can have several names, and all of them lack the page.
+      const named = found.filter(({ facts }) => facts.number === file)
+      for (const { path } of named) places.push({ path, page, block })
     })
     return places
   }
@@ -605,6 +606,12 @@ export function onlyConfirmedIn(
  */
 export const beginsAnew = (file: OpenFile, group: number): boolean =>
   readRoots(file)[0]?.[R.LOG_GROUP] === group
+/** Only the newest record says that somebody has seen a loss. A mount that can't read that one hears of the loss again. */
+export function hearsOfSeenLoss(file: OpenFile, unread: ReadonlySet<number>): boolean {
+  const [newest, older] = readRoots(file)
+  if (!newest || !older || !unread.has(placeIn(file, newest))) return false
+  return newest[R.LOST_BLOCK] === 0 && older[R.LOST_BLOCK] !== 0
+}
 /** Which of the two places has this root record. */
 function placeIn(file: OpenFile, root: Int32Array): number {
   const words = wordsOf(file)

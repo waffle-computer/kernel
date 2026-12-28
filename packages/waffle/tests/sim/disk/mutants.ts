@@ -531,6 +531,16 @@ export const mutants: readonly DiskDefect[] = [
     alsoIn: ["newest-record-unread-after-a-doubt"],
   },
   {
+    // The page has heard of it, but not from this mount.
+    name: "gap-is-not-told-without-a-record",
+    file: RECOVERY,
+    find: "      loss,\n      isOnlyHurt",
+    replace:
+      "      ...(unreadRoot ? { loss: undefined, doubt: undefined } : { loss }),\n      isOnlyHurt",
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "newest-record-unread-after-a-doubt",
+  },
+  {
     // The one that has found it says so, and nobody after that.
     name: "gap-is-told-only-once",
     file: VOLUME,

@@ -157,8 +157,7 @@ export function timesToTell(
   const file = plainFile(medium)
   const pages = program.pagesIn(file, group)
   if (!pages) return changed.concat(before)
-  if (pages.some(({ block, isThere }) => !isThere && !refused.has(block))) return before
-  return pages.some(({ block }) => refused.has(block)) ? before : changed
+  return pages.some(({ block, isThere }) => !isThere || refused.has(block)) ? before : changed
 }
 
 const isOneOf =

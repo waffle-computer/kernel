@@ -257,6 +257,14 @@ const onlyOneConfirms: readonly Turn[] = [
   turn([write, sync, write, other, sync], { faults: [flushFails(Aim.LOG, 1)] }),
   lastRecordIsLeft,
 ]
+/** A commit with a loss, a later one, and a person who has seen the loss. Only the newest root record says that. */
+const seenByOneRecord: readonly Turn[] = onlyOneConfirms.concat(
+  turn([sync, rest, chmod, sync], { stop: at(IoCall.WRITE, Aim.ROOM) }),
+  turn([sync, forgetLoss, chmod, sync], {
+    ...powerCut(),
+    stop: at(IoCall.WRITE, Aim.PLAIN_RECORD),
+  }),
+)
 /** The device doesn't give that record to the next mount, nor later when that one asks again. */
 const newestStaysUnread = (place: number): Partial<Turn> => ({
   faults: [givesNoMore(at(IoCall.READ, Aim.NEWEST_RECORD), place)],
@@ -311,6 +319,7 @@ const writeCrowd = op(OpKind.WRITE, CROWD)
 const begin = (request: Op): Op => ({ ...request, isCutOff: true })
 const rename = op(OpKind.RENAME, { path: "/a", to: "/b" })
 const link = op(OpKind.LINK, { path: "/b", to: "/a" })
+const linkToOther = op(OpKind.LINK, { to: "/b" })
 const chmodOther = op(OpKind.CHMOD, { path: "/b" })
 const unlinkOther = op(OpKind.UNLINK, { path: "/b" })
 /** As many as the store looks for in a row at first. */
@@ -851,6 +860,23 @@ export const cases = {
     }),
     turn([sync], { ...powerCut(), ...WRITES_NOTHING }),
     turn([sync, third, sync]),
+  ),
+  /**
+   * The page hears of a loss, somebody dismisses that, and the power goes when one root record says so. The next mount can't read that one.
+   * By the older one it tells of the loss again, and so do all after it.
+   */
+  "seen-loss-comes-back-without-the-newest-record": packed(
+    FIREFOX,
+    ...seenByOneRecord,
+    turn([sync, mkdir, sync], newestStaysUnread(1)),
+    turn([sync]),
+  ),
+  /** A mount in between can read all, and says nothing. */
+  "seen-loss-comes-back-after-a-tab-that-can-read-it": packed(
+    FIREFOX,
+    ...seenByOneRecord,
+    turn([sync], WRITES_NOTHING),
+    turn([sync, mkdir, sync], newestStaysUnread(1)),
   ),
   /**
    * A block of the last commit had to be left out, and the disk may never have had it. The power goes in the first save after
@@ -1476,6 +1502,12 @@ export const cases = {
     onlyLastLogArrives,
     turn([sync, other, sync], { faults: [neverGiven(NEXT_CONTENTS)] }),
     turn([sync, mkdir, sync]),
+  ),
+  /** The file has a second name, and both lack the same page. */
+  "contents-that-never-came-in-a-file-with-two-names": scenario(
+    FIREFOX,
+    turn([write, linkToOther, sync, write, sync], onlyLastLog),
+    turn([sync], { faults: [neverGiven(NEXT_CONTENTS)] }),
   ),
   /** The device refuses a root record too. Then the page hears with the mount already that changes may be missing, and not again. */
   "contents-that-never-came-and-a-record-cannot-be-read": scenario(

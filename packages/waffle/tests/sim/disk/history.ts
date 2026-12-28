@@ -46,6 +46,8 @@ export class History<State> {
   private covered: readonly Covered[] = []
   /** Since when a mount has said that saved changes are missing, and was right. It says so until somebody has seen it. */
   lostSince: number | undefined
+  /** The same of the last loss that somebody has seen. */
+  seenSince: number | undefined
   /** The disk itself says so, for a mount that goes by the commit with this number. Then every mount has to say it that has this one. */
   gapAt: number | undefined
   /** The versions from which mounts have gone on, and when each was made. */
@@ -164,6 +166,7 @@ export class History<State> {
     other.confirmedAt = this.confirmedAt
     other.covered = this.covered
     other.lostSince = this.lostSince
+    other.seenSince = this.seenSince
     other.gapAt = this.gapAt
     other.adopted = this.adopted
     return other

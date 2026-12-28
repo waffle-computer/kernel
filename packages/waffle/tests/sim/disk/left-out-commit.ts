@@ -43,6 +43,7 @@ export function pastWithRejected(medium: Medium, { past, rejected }: Session): P
   if (!rejected || !haveStayed(medium, rejected)) return past
   const whole = rejected.past.fork()
   whole.lostSince = past.lostSince
+  whole.seenSince = past.seenSince
   whole.gapAt = past.gapAt
   return whole
 }

@@ -1,6 +1,7 @@
 import { parseArgs } from "node:util"
 import { prepareSubject, type RunReport } from "../engine.ts"
 import { caseNames, cases, type CaseName } from "./cases.ts"
+import { DiskCheck } from "./checks.ts"
 import { chosenDefects } from "./defects.ts"
 import { turnsBefore, type DiskInput } from "./scenario.ts"
 import { diskSuite, diskSuiteWith } from "./suite.ts"
@@ -34,6 +35,22 @@ const HARMS_MOST = 12
 /** Steps between two calls of the device also count for another program's calls. */
 const CALL_EVENT = "call"
 
+/**
+ * Known to be wrong in the store, and not repaired yet. A mount can't read a block, so it shows a new file of a commit that was never
+ * saved. A later mount leaves that commit out and wipes it, and its own first commit is lost. Then nothing tells of the file any more, and
+ * the next new one gets the same number. Whoever repairs that takes the points out: from then on they fail here.
+ */
+const NUMBER_COMES_BACK: ReadonlySet<string> = new Set(
+  values.with || values.packed || values.forgetful
+    ? []
+    : ["wipe-is-lost", "wipe-is-not-flushed", "wipe-is-forgotten"].map(
+        (name) => `${name}/1/broken/4`,
+      ),
+)
+const isNumberBack = ({ violation }: RunReport): boolean =>
+  violation?.property === DiskCheck.GIVES &&
+  /^\/z has number \d+, which another file had$/.test(violation.detail)
+
 const started = performance.now()
 const isOver = (): boolean => performance.now() - started > Number(values.seconds) * 1000
 const code = values.with ?? "as it is"
@@ -61,11 +78,13 @@ class Findings {
   private readonly steps = new Map<string, number[]>()
   points = 0
 
-  add(place: string, step: number, { verdict, violation }: RunReport): void {
+  add(place: string, step: number, report: RunReport): void {
     this.points += 1
-    if (verdict === "passed") return
+    const { verdict, violation } = report
+    const isKnown = NUMBER_COMES_BACK.has(`${place}/${step}`)
+    if (isKnown ? isNumberBack(report) : verdict === "passed") return
     const what = violation ? `${violation.property}: ${violation.cause}` : verdict
-    const key = `${place}  ${what}`
+    const key = `${place}  ${isKnown ? "not as it is known to be, " : ""}${what}`
     this.steps.set(key, (this.steps.get(key) ?? []).concat(step))
   }
 

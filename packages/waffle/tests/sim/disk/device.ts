@@ -229,11 +229,6 @@ interface StorageRoot extends Directory {
   readonly epoch: number
 }
 
-/** A read of the mount, and whether the device gave it. */
-interface MountRead extends Bytes {
-  readonly isThere: boolean
-}
-
 interface Range extends Bytes {
   /** What they are, or nothing when no case asks. */
   readonly kinds: readonly Aim[]
@@ -279,7 +274,8 @@ export class Device {
   }
   /** Of each block that the last read did not bring: so many looks at just this block have failed in a row. */
   readonly unread = new Map<number, number>()
-  readonly mountReads: MountRead[] = []
+  /** For each read of the mount, whether the device gave it. */
+  readonly mountReads: boolean[] = []
   /** For each of the two places of a root record, whether the device gave it when this mount asked first. */
   private readonly rootsGiven = new Map<number, boolean>()
   /** All root records that this mount has tried to write. */
@@ -479,7 +475,7 @@ export class Device {
   private read(into: Uint8Array, at: number): number {
     const kinds = this.aims?.ofRead(into.length, at) ?? []
     const fault = this.fateOf(IoCall.READ, { at, length: into.length, kinds })
-    if (this.isMounting) this.mountReads.push({ at, length: into.length, isThere: !fault })
+    if (this.isMounting) this.mountReads.push(!fault)
     const roots = at < ROOTS_END ? blocksIn(at, Math.min(into.length, ROOTS_END - at)) : []
     for (const block of roots) if (!this.rootsGiven.has(block)) this.rootsGiven.set(block, !fault)
     if (fault && ENDINGS.includes(fault)) this.end()

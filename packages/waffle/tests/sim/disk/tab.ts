@@ -121,6 +121,8 @@ function goOnFrom(shown: Shown, session: Session): void {
   session.past.goBackTo(version, changed)
   // Somebody has seen the loss, and the record that says so can still go in a power cut. Then the older one tells of the loss again.
   session.past.lostSince = lostSince ?? (medium.isSaved ? undefined : past.lostSince)
+  if (session.past.lostSince === undefined)
+    session.past.seenSince = past.lostSince ?? past.seenSince
   session.past.gapAt = gapAt
   const state = past.stateAt(version)
   if (medium.isSaved) state.keepNumbers(state)
@@ -302,7 +304,7 @@ export class Tab {
   /** The mount is there. When the device has not given all to it, it may have left out the last commit. */
   private adopt(volume: Volume, before: Medium): void {
     const { session } = this
-    const reads = this.device.mountReads.map(({ isThere }) => isThere)
+    const reads = this.device.mountReads
     if (!reads.every((isThere) => isThere)) this.adoptUnread(volume, before, reads)
     goOnFrom(this.found, session)
     session.leftOut = leftOutOf(session.past, session.leftOut)
@@ -310,7 +312,9 @@ export class Tab {
     this.miss(this.found.unseen)
   }
   private adoptUnread(volume: Volume, before: Medium, reads: readonly boolean[]): void {
-    const { session, program, found } = this
+    const { session, program, device } = this
+    if (program.hearsOfSeenLoss(plainFile(before), device.recordsUnread)) this.takeBackSeenLoss()
+    const { found } = this
     const unseen = this.unseenIn(before)
     if (unseen.size > 0) session.past = pastWithRejected(before, session)
     const refused = this.refused
@@ -323,6 +327,13 @@ export class Tab {
       shown.version === found.version && program.beginsAnew(plainFile(before), found.group)
     if (isSame) this.found = shown
     else this.leaveOut(volume, before, shown)
+  }
+  private takeBackSeenLoss(): void {
+    const { session, found } = this
+    const past = session.past.fork()
+    past.lostSince ??= past.seenSince
+    session.past = past
+    this.found = { ...found, lostSince: past.lostSince }
   }
   /**
    * Contents of the last commit are missing, so this mount leaves it out. Until its log is wiped for certain, a later mount can find it
@@ -500,8 +511,16 @@ export class Tab {
   /** `before`: what was there when the mount began. `refused`: blocks of that which the device has not given to it. */
   private listen(volume: Volume, before: Medium, refused: ReadonlySet<number>): void {
     volume.onDoubt = () => this.hearsOfDoubt(volume)
-    if (volume.lostSince === undefined) return
+    if (volume.lostSince === undefined) return this.hearsNothing(refused)
     this.hearsOfLoss(volume, timesToTell(this.program, before, this.found, refused))
+  }
+  /** Without a root record a mount says something in any case. And with all contents it knows what one that can read everything does. */
+  private hearsNothing(refused: ReadonlySet<number>): void {
+    const { session, device, found } = this
+    const hasContents = Array.from(refused).every((block) => device.recordsUnread.has(block))
+    const isRight = found.lostSince === undefined || !hasContents
+    const cause = "a mount can know what is missing, and the page hears nothing"
+    session.world.always(DiskCheck.REPLIES, isRight, cause, `since ${found.lostSince}`)
   }
   /** The page hears that saved changes are missing, or may be. `times`: until when all changes are there for certain. */
   private hearsOfLoss({ lostSince }: Volume, times: readonly Span[]): void {
