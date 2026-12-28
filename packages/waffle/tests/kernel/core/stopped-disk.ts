@@ -20,6 +20,7 @@ import {
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { eachRecord, Saved, SavedName } from "../../../kernel/core-ts/files/src/shared/records.ts"
 import { type Copy, DISK_OWNER, Head, P } from "../core.ts"
+import type { Tables } from "../compared-tables.ts"
 import { LONG, newWorker, OTHER, type World } from "../world.ts"
 import {
   fillAt,
@@ -331,6 +332,19 @@ function comingBack(h: Hand): void {
   resize(h, fd, (PAGES - 1) * PAGE)
 }
 
+/** A deleted file can leave its number in a free row. An interrupted load must restore whatever was there. */
+function freeNumbers({ store, at }: World, before: Tables): string[] {
+  const wrong: string[] = []
+  for (let inode = 1; inode < at.inodes; inode++) {
+    const row = at.inode + inode * InodeField.WORDS
+    if (before.store[row + InodeField.MODE] !== 0 || store[row + InodeField.MODE] !== 0) continue
+    const file = row + InodeField.FILE
+    if (store[file] !== before.store[file])
+      wrong.push(`free inode ${inode} has file ${store[file]} instead of ${before.store[file]}`)
+  }
+  return wrong
+}
+
 const worker = DISK_OWNER
 export const DISK_STOPS: Readonly<Record<string, Stop>> = {
   "take what has changed": {
@@ -433,6 +447,7 @@ export const DISK_STOPS: Readonly<Record<string, Stop>> = {
   "names have come from the disk": {
     prepare: (h) => void (cold = awayCold(h)),
     call: (h) => expect("they are there", comes(coreOf(h.world), cold), true),
+    afterStop: freeNumbers,
     halfway: true,
     several: true,
     worker,

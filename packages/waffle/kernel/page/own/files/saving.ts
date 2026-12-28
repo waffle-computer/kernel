@@ -53,7 +53,7 @@ export class Saving {
       for (;;) {
         const seen = Atomics.load(w, Head.SYNC_DONE)
         if (files.isLost) throw failure(StoreErrno.IO, "/")
-        if (seen - ticket >= 0) break
+        if (((seen - ticket) | 0) >= 0) break
         if (isTooLate(true)) throw canceled()
         await changeOrLook(w, Head.SYNC_DONE, seen, LOOK_MS)
       }

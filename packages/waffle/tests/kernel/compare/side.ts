@@ -57,6 +57,7 @@ import {
   answering,
   broken,
   clock,
+  endInterruptedCut,
   inOneMoment,
   makeWorld,
   newWorker,
@@ -345,6 +346,7 @@ export class Side {
     const { files, kernel } = this.judge
     if (this.tried.isLost) await kernel.recover(WORKER)
     else this.takeOver()
+    if (this.tried.isInPieces) endInterruptedCut(kernel, this.program.task.slot)
     if (this.tried.buries !== undefined) await kernel.recover(this.tried.buries)
     // TypeScript opens a file for a call that names it, and may have ended before it could close that.
     for (const handle of files.orphansOf(WORKER)) files.close(handle)
