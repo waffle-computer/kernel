@@ -11,6 +11,7 @@ const ASIDE = diskFile("aside.ts")
 const LOG = diskFile("segment-log.ts")
 const TREES = diskFile("trees.ts")
 const FILES = coreFile("combined", "files.ts")
+const RECOVERY = diskFile("loss.ts")
 const VOLUME = diskFile("volume.ts")
 const ROOT = diskFile("root.ts")
 /** No volume that is young opens with it, so among the faults for a disk without order it would find nothing new. */
@@ -114,7 +115,7 @@ const LAST_IS_SAVED = "    const isLastSaved = this.log.group <= this.savedGroup
 const OWN_BLOCK_FAILS =
   '    if (isInDoubt && this.flushes > 0) throw new NotWritten(Errno.IO, "a block cannot be read")\n'
 /** Since when changes are missing, in the two words of a time. */
-const GAP_TIME = "  const since = found.isHurt ? beforeLast : latest\n"
+const GAP_TIME = "    const since = found.isHurt ? beforeLast : latest\n"
 /** The same when nobody knows whether something is missing. */
 const DOUBT_TIME = "  const doubtSince = hasUnread ? beforeLast : latest\n"
 const gapTold = (words: string): string =>
@@ -377,8 +378,8 @@ export const mutants: readonly DiskDefect[] = [
     // The next flush could be one for changes of this mount.
     name: "doubt-told-before-the-first-flush",
     file: DISK,
-    find: "    this.isProven = this.flush()\n",
-    replace: "    this.isProven = isInDoubt || this.flush()\n",
+    find: "    if (!this.flush()) return false\n    this.isProven = true\n",
+    replace: "    if (!isInDoubt && !this.flush()) return false\n    this.isProven = true\n",
     caughtBy: DiskCheck.REPLIES,
     foundIn: "commit-written-again-stays-unreadable",
   },
@@ -475,8 +476,8 @@ export const mutants: readonly DiskDefect[] = [
     // The kernel answers a second program by itself while the first one still waits for the other record.
     name: "kernel-answers-with-one-record-that-confirms",
     file: DISK,
-    find: "    if (this.isOurs && !this.clearAfterClaim && this.root.isConfirmed)\n",
-    replace: "    if (this.isOurs && !this.clearAfterClaim)\n",
+    find: "    if (this.isOurs && this.clear !== Clear.AFTER_CLAIM && this.root.isConfirmed)\n",
+    replace: "    if (this.isOurs && this.clear !== Clear.AFTER_CLAIM)\n",
     caughtBy: DiskCheck.STATE,
     foundIn: "newest-record-unread-after-two-programs-ask",
   },
@@ -492,7 +493,7 @@ export const mutants: readonly DiskDefect[] = [
   {
     // The page hears that only what is newer than the changes that are missing may be missing.
     name: "newest-gap-tells-a-later-time",
-    file: VOLUME,
+    file: RECOVERY,
     find: GAP_TIME,
     replace: gapTold("i === 1 ? word + 100_000 : word"),
     caughtBy: DiskCheck.OPENS,
@@ -502,9 +503,9 @@ export const mutants: readonly DiskDefect[] = [
   {
     // Contents of the last commit are missing. So not all is there until the time of that one.
     name: "gap-in-a-commit-tells-its-own-time",
-    file: VOLUME,
+    file: RECOVERY,
     find: GAP_TIME,
-    replace: "  const since = latest\n",
+    replace: "    const since = latest\n",
     caughtBy: DiskCheck.OPENS,
     foundIn: "log-arrives-alone-after-a-doubt-in-a-volume-with-a-loss",
     alsoIn: ["own-commit-stays-unreadable"],
@@ -512,7 +513,7 @@ export const mutants: readonly DiskDefect[] = [
   {
     // Nothing was changed after what is missing, so no later change says that the time is wrong.
     name: "gap-after-another-tells-a-later-time",
-    file: VOLUME,
+    file: RECOVERY,
     find: GAP_TIME,
     replace: gapTold("known && i === 1 ? word + 100_000 : word"),
     caughtBy: DiskCheck.OPENS,
@@ -521,9 +522,9 @@ export const mutants: readonly DiskDefect[] = [
   {
     // The mount goes on before the gap, and says nothing.
     name: "gap-is-not-told",
-    file: VOLUME,
-    find: "  if (!hasGap || (known && later.groups.length === 0)) return known\n",
-    replace: "  if (since) return known\n",
+    file: RECOVERY,
+    find: "      loss,\n      isOnlyHurt",
+    replace: "      loss: known,\n      isOnlyHurt",
     caughtBy: DiskCheck.REPLIES,
     foundIn: "log-arrives-alone-after-a-doubt",
     // Here contents are missing, and no commit.
@@ -543,16 +544,16 @@ export const mutants: readonly DiskDefect[] = [
   {
     // The volume tells of the older gap still, though it has another one by now.
     name: "newest-gap-tells-the-time-of-an-older-one",
-    file: VOLUME,
+    file: RECOVERY,
     find: GAP_TIME,
-    replace: "  const since = known?.since ?? (found.isHurt ? beforeLast : latest)\n",
+    replace: "    const since = known?.since ?? (found.isHurt ? beforeLast : latest)\n",
     caughtBy: DiskCheck.OPENS,
     foundIn: "log-arrives-alone-after-a-doubt-in-a-volume-with-a-loss",
   },
   {
     // The page has heard of this commit already, so only the time that it heard is right.
     name: "newest-gap-tells-a-moment-later",
-    file: VOLUME,
+    file: RECOVERY,
     find: GAP_TIME,
     replace: gapTold("i === 0 ? word + 2_000_000 : word"),
     caughtBy: DiskCheck.OPENS,
@@ -581,8 +582,8 @@ export const mutants: readonly DiskDefect[] = [
   {
     // The commit before looks whole, so nobody says that changes are missing.
     name: "older-commit-told-to-nobody",
-    file: VOLUME,
-    find: " || found.unsure.length > 0 ? doubtSince : undefined\n",
+    file: RECOVERY,
+    find: " || found.unsure.length > 0 || noReplay ? doubtSince : undefined\n",
     replace: " && false ? doubtSince : undefined\n",
     caughtBy: DiskCheck.REPLIES,
     foundIn: "newest-record-unread-when-only-that-one-confirms",
@@ -594,7 +595,7 @@ export const mutants: readonly DiskDefect[] = [
   {
     // That is when the next change was made, which is not there any more.
     name: "older-commit-told-with-the-next-time",
-    file: VOLUME,
+    file: RECOVERY,
     find: DOUBT_TIME,
     replace: DOUBT_TIME.replace(
       "latest",
@@ -610,7 +611,7 @@ export const mutants: readonly DiskDefect[] = [
   {
     // The mount can read neither the newest record nor all of the last commit. So changes of that one can be missing too.
     name: "older-commit-told-with-its-own-time",
-    file: VOLUME,
+    file: RECOVERY,
     find: DOUBT_TIME,
     replace: "  const doubtSince = latest\n",
     caughtBy: DiskCheck.OPENS,
@@ -630,7 +631,7 @@ export const mutants: readonly DiskDefect[] = [
   {
     // A state long ago looked like what is left, and had no time yet.
     name: "gap-after-another-tells-no-time",
-    file: VOLUME,
+    file: RECOVERY,
     find: GAP_TIME,
     replace: gapTold("known ? 0 : word"),
     caughtBy: DiskCheck.OPENS,
@@ -640,8 +641,8 @@ export const mutants: readonly DiskDefect[] = [
     // As long as the page knows of an older loss, nobody writes the last commit again, and it never hears that this one is not there.
     name: "last-commit-not-written-again-after-a-loss",
     file: DISK,
-    find: "      !isBlank && !this.volume.repeat(",
-    replace: "      !isBlank && this.loss === undefined && !this.volume.repeat(",
+    find: "    const isInDoubt = !this.volume.repeat(",
+    replace: "    const isInDoubt = this.loss === undefined && !this.volume.repeat(",
     caughtBy: DiskCheck.OPENS,
     foundIn: "log-arrives-alone-after-a-doubt-about-a-deleted-file",
   },
@@ -1186,7 +1187,7 @@ export const orderMutants: readonly SuiteMutant[] = [
   },
   {
     name: "later-commits-given-up",
-    file: diskFile("loss.ts"),
+    file: RECOVERY,
     find: "    if (!later) return\n",
     replace: "    if (!later || later.seen > 0) return\n",
     caughtBy: OrderCheck.LATER,
@@ -1255,9 +1256,9 @@ export const orderMutants: readonly SuiteMutant[] = [
   {
     // A rescue could then take two files for one.
     name: "file-numbers-come-back-after-a-gap",
-    file: VOLUME,
-    find: "  if (found.hasGap)\n    index.skipTo(",
-    replace: "  if (found.hasGap && false)\n    index.skipTo(",
+    file: RECOVERY,
+    find: "nextFile: beyond(start.nextFile, loss.later.groups)",
+    replace: "nextFile: start.nextFile",
     caughtBy: OrderCheck.GIVES,
   },
 ]
