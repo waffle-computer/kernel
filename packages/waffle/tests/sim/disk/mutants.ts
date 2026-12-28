@@ -223,8 +223,8 @@ export const mutants: readonly DiskDefect[] = [
   },
   {
     name: "next-place-not-wiped",
-    file: VOLUME,
-    find: "  log.clearNext()\n",
+    file: LOG,
+    find: "    this.space.writeAt(new Uint8Array(PAGE), segment * SEGMENT + at)\n",
     replace: "",
     caughtBy: DiskCheck.STATE,
     foundIn: "wipe-is-lost",

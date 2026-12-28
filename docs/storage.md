@@ -131,9 +131,12 @@ the page is told that changes may be missing.
 
 After a power cut, only a later save or the newer record can tell that a save is missing. When the device
 can't read a place where that could be, the start looks a few more times. Then it goes on, and tells the
-page that changes may be missing. Later starts say nothing once that place is written over: a place in the
-log as soon as the disk has nothing else to do, a record with the next save. So a page that only reads can
-hear of a record at each start.
+page that changes may be missing. Later starts stop reporting that uncertainty once the next writer replaces
+the unreadable record or clears the log entry. A page that only reads can hear the warning at each start.
+
+Even part of a log entry can prove that the previous save reached the disk. When a start skips that entry,
+the next writer records the previous save in both root records and flushes them before clearing the entry.
+If a root record was unreadable at startup, the writer checks it again before clearing the log.
 
 When the device gives such a record only at the first save, and it is newer than the one that the start went
 by, that save writes nothing over it, and the runtime loses the workspace with `OWNER_LOST`, as when another

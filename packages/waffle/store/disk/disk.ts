@@ -20,7 +20,7 @@ import { Aside } from "./aside.ts"
 import { Answers } from "./answers.ts"
 import { HandleLost, isMissing } from "./disk-file.ts"
 import { DiskLoads } from "./disk-loads.ts"
-import { APART } from "./flushes.ts"
+import { APART, isThereFrom } from "./flushes.ts"
 import { Failed, Flag } from "./head-values.ts"
 import type { Held } from "./held.ts"
 import { type Helpers, inTypeScript } from "./helpers.ts"
@@ -89,13 +89,15 @@ export interface Volume {
   readonly held: Held
   /** This mount has found the gap, so the log cannot go on where it ends. The highest group that the file tells of. */
   readonly hasGap: boolean
+  /** At startup the next log slot may prove a save or belong to a root record the device didn't give. */
+  readonly clearAfterClaim: boolean
   readonly highest: number
   /**
-   * Write the root record and the last commit again, as they are in the file, and wipe the place of the next one. Then
+   * Write the root record and the last commit again, as they are in the file. Clear the next place unless it must wait for our mark. Then
    * write the contents again that these records name, which are not in the log yet. False when the device doesn't give all of
    * the contents, so that nobody can say whether the rest was ever saved. `isLastSaved`: a flush has returned for the last commit.
    */
-  repeat(unlogged: readonly Int32Array[], isLastSaved: boolean): boolean
+  repeat(unlogged: readonly Int32Array[], isLastSaved: boolean, deferClear: boolean): boolean
 }
 
 /**
@@ -154,6 +156,7 @@ export class SharedDisk {
     this.root = volume.root
     this.isOurs = volume.isNew
     this.hasTakenOver = volume.isNew
+    this.clearAfterClaim = volume.clearAfterClaim
     Atomics.store(this.w, Head.MARKED, Flag.DOWN)
     this.loss = volume.loss
     this.doubt = volume.doubt
@@ -228,6 +231,7 @@ export class SharedDisk {
 
   /** Our record is in the file, and nothing that this mount has found can go away or come back any more. */
   private hasTakenOver: boolean
+  private clearAfterClaim: boolean
   /**
    * What a mount goes by can be from the last few flushes before it, and so can a commit or a root record that it leaves
    * out. If a power cut takes that back, or brings it back, and leaves what is written from now on, the two do not fit
@@ -247,7 +251,7 @@ export class SharedDisk {
 
   /** Flushes alone make everything last that this mount has found. */
   private get canSettle(): boolean {
-    return !this.hasTakenOver && !this.volume.hasGap && this.root.isAgreed
+    return !this.hasTakenOver && !this.volume.hasGap && !this.clearAfterClaim && this.root.isAgreed
   }
 
   /**
@@ -643,12 +647,26 @@ export class SharedDisk {
     this.writeMs += performance.now() - started
   }
   /**
+   * When the next group proves a save, both records must confirm it before that group goes. The wipe itself
+   * must then survive a power cut before any new contents can make the old group look whole again.
+   */
+  private claim(): boolean {
+    if (!this.isOurs && !this.writeMark()) return false
+    if (!this.clearAfterClaim) return true
+    if (!this.flushUntil(() => this.root.isSettled)) return false
+    this.log.clearNext()
+    const safe = isThereFrom(this.flushes + 1)
+    if (!this.flushUntil(() => this.flushes >= safe)) return false
+    this.clearAfterClaim = false
+    return true
+  }
+
+  /**
    * Until the file has our mark, nothing is written but what `prove` writes. Whoever had this volume before takes an
    * unchanged mark for a file that nobody has changed, also in the blocks that are free. When only one of the two records
    * leads to the volume, that one has to be old enough before ours goes to the other place. False when a flush has failed.
    */
-  private claim(): boolean {
-    if (this.isOurs) return true
+  private writeMark(): boolean {
     // Perhaps only the newest record tells of a gap. Until that one is old enough, ours would go over it, and a disk that
     // refuses the write in the middle would leave nobody who knows of the gap. One whose tree is missing never is.
     const { root, volume } = this
@@ -820,7 +838,8 @@ export class SharedDisk {
     this.savedGroup = Math.max(this.savedGroup, this.log.group)
     this.root.flushed()
     // From now on the kernel answers a sync with nothing to save by itself. So `vouch` has nothing left to do then.
-    if (this.isOurs && this.root.isConfirmed) Atomics.store(this.w, Head.MARKED, Flag.UP)
+    if (this.isOurs && !this.clearAfterClaim && this.root.isConfirmed)
+      Atomics.store(this.w, Head.MARKED, Flag.UP)
     // With records that are not in the log yet, the last commit itself still names some of these.
     if (this.unlogged.length === 0) this.held.add(this.freed.splice(0))
     const hasRoom = this.held.flushed()
@@ -853,8 +872,8 @@ export class SharedDisk {
   /**
    * Whoever had this volume before may have written its last commit without flushing it, or its flush may have failed.
    * Everything from now on builds on that commit, so it is written again and flushed first. A commit that the mount left
-   * out is wiped with the same flush. When the device doesn't give a block that somebody else wrote, that is no reason to save
-   * nothing any more: the page hears of it, and whoever reads there gets an error.
+   * out waits for the new owner's record before its place is wiped. When the device doesn't give a block that somebody else
+   * wrote, the page hears of it and whoever reads there gets an error. Other changes can still be saved.
    */
   private prove(): boolean {
     if (this.isProven) return true
@@ -862,7 +881,8 @@ export class SharedDisk {
     const { isBlank } = this.root
     if (isBlank) this.root.write(0)
     const isLastSaved = this.log.group <= this.savedGroup
-    const isInDoubt = !isBlank && !this.volume.repeat(this.unlogged, isLastSaved)
+    const isInDoubt =
+      !isBlank && !this.volume.repeat(this.unlogged, isLastSaved, this.clearAfterClaim)
     // After its first flush, whatever none has covered is this mount's own. A sync that waits for that must not say that it is saved.
     if (isInDoubt && this.flushes > 0) throw new NotWritten(Errno.IO, "a block cannot be read")
     this.isProven = this.flush()

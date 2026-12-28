@@ -264,6 +264,7 @@ function create(file: DiskFile, space = new Space(file)): Found {
     beforeLast: new Int32Array(TIME_WORDS),
     highest: 0,
     hasGap: false,
+    clearAfterClaim: false,
     kept,
     held: new Held(space),
     repeat: (...how) => repeat(file, root, log, ...how),
@@ -430,7 +431,8 @@ const hasEveryCommit = (file: DiskFile, one: Try): one is Found =>
 function inDoubt(file: DiskFile, only: Try, unread: Unreadable): Found {
   if (!isComplete(only) && !hasEveryCommit(file, only)) throw unread
   if (!only.index.tree.isWhole(() => false)) throw unread
-  return { ...only, doubt: only.latest }
+  // Even an idle mount repeats the last commit. Don't wipe the next one before claim checks the unread record.
+  return { ...only, doubt: only.latest, clearAfterClaim: !only.hasGap }
 }
 function orThrow(only: Try): Found {
   if (!isFound(only)) throw only
@@ -512,6 +514,10 @@ function mountFrom(
   space.fit(held.blocks.concat(kept.own))
   const { hasGap } = found
   const root = new Root(file, words, newest, older)
+  // A skipped group, even a single valid chunk of it, can be the only proof that its predecessor was saved.
+  // With a gap the old log stays intact and the next commit goes elsewhere.
+  const clearAfterClaim = !hasGap && (found.leftOut !== undefined || found.later.seen > group)
+  if (clearAfterClaim) root.mustConfirm(group)
   writeLoss(root.words, loss)
   // With a gap, something after the last commit proves that a flush has returned for it.
   const again: Volume["repeat"] = (...how) => {
@@ -533,6 +539,7 @@ function mountFrom(
     beforeLast,
     highest,
     hasGap,
+    clearAfterClaim,
     isOnlyHurt: found.isHurt && !found.isCut,
     kept,
     held,
@@ -579,9 +586,10 @@ function repeat(
   log: SegmentLog,
   unlogged: readonly Int32Array[],
   isLastSaved: boolean,
+  deferClear: boolean,
 ): boolean {
   root.repeat()
-  log.clearNext()
+  if (!deferClear) log.clearNext()
   const last = log.repeat()
   // Each on its own: what the last group has in use is untouched, even when records that are not in the log yet give it up.
   const hasUnlogged = writeAgain(file, contentsLeft(unlogged))
