@@ -208,7 +208,7 @@ test.each([
 )
 
 /** What this mount has written for `/a` when its file ends, and no flush has covered. */
-const OWN: Record<string, (next: Next) => void> = {
+const OWN: Record<string, (next: Pick<Next, "file" | "disk">) => void> = {
   "a commit": ({ file, disk }) => {
     file.failure = new HandleLost("ended")
     disk.save()
@@ -254,7 +254,7 @@ test.each(Object.entries(OWN))(
   "pages that a program wrote from the last to the first go to the disk again in its order, in no more pieces than at first, and in none longer than those of a save: %s",
   (_, write) => {
     const file = new Hesitating()
-    const next = { file, ...mounted(file, ROOMY), blocks: [], doubts: [] }
+    const next = { file, ...mounted(file, ROOMY) }
     const { store, disk } = next
     saveOften(store)
     putFromEnd(store, "/a", 7)
