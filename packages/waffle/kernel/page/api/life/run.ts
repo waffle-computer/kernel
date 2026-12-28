@@ -54,7 +54,8 @@ export function live(
   const memory = new CountedMemory(openLedger(options))
   const ending = new Ending()
   // Files in memory are of no use to anybody else.
-  const parking = view && plan.volume !== undefined ? new Parking(view, plan.park) : undefined
+  const { volume, park } = plan
+  const parking = view && volume !== undefined ? new Parking(view, park, volume) : undefined
   const waited = waitedFor(ending.signal, plan.signal, parking?.gaveUp)
   const lastCalls = new LastCalls(plan.shutdownTimeoutMs, ending.signal, waited.signal)
   const life: Life = {
