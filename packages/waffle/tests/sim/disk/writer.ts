@@ -1,14 +1,5 @@
 import type { Past, Volume } from "./tab.ts"
-import {
-  DIR_MODE,
-  FILE_MODE,
-  KEPT,
-  makesLate,
-  type Model,
-  needsKept,
-  type Op,
-  OpKind,
-} from "./model.ts"
+import { DIR_MODE, FILE_MODE, KEPT, type Model, needsKept, type Op, OpKind } from "./model.ts"
 
 export interface WriterReport {
   /** Nothing that happens now reaches a program any more. */
@@ -140,8 +131,7 @@ export class Writer {
   }
 
   private canMake(op: Op): boolean {
-    if (needsKept(op)) return this.kept !== undefined
-    return !makesLate(op) || this.volume.hasLate
+    return !needsKept(op) || this.kept !== undefined
   }
 
   private get since(): number {

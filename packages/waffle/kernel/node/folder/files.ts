@@ -26,7 +26,7 @@ import { firstAfter, Listings, Place } from "./listing.ts"
 import { placeOf, roomIn } from "./names.ts"
 import type { Mounted, OpenFiles } from "./open-files.ts"
 import { NO_TICKET, type Paths } from "./paths.ts"
-import { isDirectory, isPathOnly } from "./rows.ts"
+import { handleOf, isDirectory, isPathOnly, isUntold, lockOf, typeIn } from "./rows.ts"
 import { describe, inodeOf, shownType } from "./stat.ts"
 import type { Entry } from "./walk.ts"
 import { writesFor } from "./written.ts"
@@ -43,8 +43,9 @@ export const kindFor = (kernel: Kernel, open: OpenFiles): KernelFileType => ({
     (want & Access.READ ? Ready.In : 0) | (want & Access.WRITE ? Ready.Out : 0),
   watch: () => {},
   closed: (file) => open.closeLater(kernel.fileWord(file, F.Aux)),
-  handleOf: (file) => kernel.fileWord(file, F.Target),
-  inodeOf: (file) => open.lockOf(kernel.fileWord(file, F.Aux)),
+  handleOf: (file) => handleOf(kernel, file),
+  inodeOf: (file) => lockOf(kernel, file),
+  isUntold: (file) => isUntold(kernel, file),
 })
 
 export function addFiles(calls: CombinedCalls, paths: Paths, open: OpenFiles): void {
@@ -102,7 +103,7 @@ export function addFiles(calls: CombinedCalls, paths: Paths, open: OpenFiles): v
     const file = calls.fileOf(p, fd)
     if (paths.ticketOf(file) === NO_TICKET) return fdstat(p, fd, out)
     const flags = kernel.fileWord(file, F.Flags)
-    out.type = kernel.fileWord(file, F.Own)
+    out.type = typeIn(kernel, file)
     out.hasPosition = true
     out.flags = flags & FILE_FLAGS
     out.access = (flags >> FILE_ACCESS) & (Access.READ | Access.WRITE)

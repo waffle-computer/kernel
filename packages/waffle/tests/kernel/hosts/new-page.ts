@@ -74,7 +74,7 @@ class NewMachine implements Machine {
     return talk
   }
   async left(): Promise<readonly string[]> {
-    const { processes } = await current().call<{ processes: number }>("counts", [])
+    const processes = await ops.processesLeft!()
     return processes === 0 ? [] : [`${processes} processes go on`]
   }
   audit = (): Promise<readonly string[]> => current().audit()

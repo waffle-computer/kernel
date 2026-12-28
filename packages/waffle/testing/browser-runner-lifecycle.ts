@@ -55,7 +55,10 @@ type Owner<T extends Browser | BrowserContext> = BrowserResourceOwner & {
   parent?: Owner<Browser>
 }
 /** What a runner may choose about the browser itself. */
-export type BrowserSettings = Pick<LaunchOptions, "args" | "channel" | "firefoxUserPrefs">
+export type BrowserSettings = Pick<
+  LaunchOptions,
+  "args" | "channel" | "firefoxUserPrefs" | "ignoreDefaultArgs"
+>
 type NavigationServerObserver = (event: NavigationServerEvent) => void
 function acquireNavigationObserver(
   getObserver: () => NavigationServerObserver,

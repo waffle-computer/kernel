@@ -7,8 +7,10 @@ import { Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
 import { VfsError, VfsErrorCode } from "../../../../vfs/runtime-error.ts"
 import { Busy, type Patience } from "../../disk-messages.ts"
 import { type Sources, sourcesOf } from "../../sources.ts"
+import type { ProgramsOptions } from "../../types/programs.ts"
 import { receiptsOf } from "../catalog/receipts.ts"
 import { type MountPlan, readMounts } from "../mounts/options.ts"
+import { refuse } from "../not-built.ts"
 
 type FileOptions = NonNullable<RuntimeOptions["filesystem"]>
 type Ownership = NonNullable<RuntimeOptions["workspaceOwnership"]>
@@ -33,9 +35,12 @@ export interface LifePlan extends Patience {
   /** Where the runtime's own files come from. */
   readonly sources: Sources
   readonly mounts: MountPlan
+  readonly programs: Required<Pick<ProgramsOptions, "onDemand" | "preload">>
+  readonly onStateChange: FileOptions["onStateChange"]
+  readonly onStartupStage: RuntimeOptions["onStartupStage"]
 }
 
-const Storage = Object.freeze({ Saved: "opfs", Memory: "memory" } as const)
+export const Storage = Object.freeze({ Saved: "opfs", Memory: "memory" } as const)
 const NAME = "waffle-workspace"
 /** File systems have names of at most 255 bytes. */
 const LONGEST_NAME = 200
@@ -46,10 +51,16 @@ const SHUTDOWN_MS = 10_000
 const LONGEST_MS = 2 ** 31 - 1
 const MACHINE_ID = /^[0-9a-f]{32}$/
 
-export function readLife(options: RuntimeOptions): LifePlan {
+export function readLife(
+  options: RuntimeOptions,
+  machine: Pick<RuntimeOptions, "files" | "workers"> = options,
+): LifePlan {
   const files = options.filesystem ?? {}
   const ownership = options.workspaceOwnership ?? files.workspaceOwnership ?? {}
   const volume = volumeOf(files)
+  const { programs = {} } = options
+  refuse(programs, ["launcher"])
+  const { onDemand = [], preload = [] } = programs
   return {
     volume,
     ...busyOf(files, ownership),
@@ -59,8 +70,11 @@ export function readLife(options: RuntimeOptions): LifePlan {
     machineId: machineIdOf(files.machineId, volume),
     timezone: timezoneOf(options.timezone ?? files.timezone),
     receipts: receiptsOf(options.preparedReceipts),
-    sources: sourcesOf(options.files, options.workers),
-    mounts: readMounts(options, volume !== undefined),
+    sources: sourcesOf(machine.files, machine.workers),
+    mounts: readMounts(options, volume !== undefined, files),
+    programs: { onDemand: Array.from(onDemand), preload: Array.from(preload) },
+    onStateChange: files.onStateChange,
+    onStartupStage: options.onStartupStage,
   }
 }
 function volumeOf({ storage = Storage.Memory, name = NAME }: FileOptions): string | undefined {

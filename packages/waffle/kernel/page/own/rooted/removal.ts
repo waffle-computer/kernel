@@ -3,20 +3,20 @@
  * found from the open directory that it is in, so it does not matter where somebody moves that meanwhile, as with `rm -rf`.
  */
 import {
-  ActsAs,
-  type Files,
-  type FilesInRust,
   FileType,
   MountField,
   mountRow,
   OpenFlag,
+  type PageFilesInRust,
   StoreErrno,
   volumesOf,
 } from "../../../core.ts"
+import type { PageFiles } from "../../page-files.ts"
 import { failure, must, type Steps } from "../files/steps.ts"
-import { type Folder, isDirectory, stale } from "./folder.ts"
+import { byName, type Folder, isDirectory, stale } from "./folder.ts"
 import { type Listed, Listing } from "./reading.ts"
-import { End, Links, Walk } from "./walk.ts"
+import { End, Links } from "./walk.ts"
+import { type PlaceWalker, placeWalkerOf } from "./walker.ts"
 
 /** Somebody who fills a directory all the time cannot keep the page busy forever. */
 const TRIES = 5
@@ -32,20 +32,21 @@ interface Doomed {
   remove(): Promise<number>
 }
 
-/** Whether another volume begins in a directory or below it. */
-function hasMounts(files: Files, directory: number): boolean {
-  const path = files.pathOf(directory)
+/** 1 when another volume begins in the directory that was found or below it, and otherwise 0. Below that it can't be said. */
+function hasMounts(files: PageFiles, walk: PlaceWalker): number {
+  const path = walk.place()
+  if (typeof path === "number") return path
+  const roots = volumesOf(files.w).map((volume) => files.w[mountRow(volume) + MountField.ROOT]!)
+  if (files.inRust) return files.inRust.mounts.areIn(path, roots)
   const above = path === "/" ? path : `${path}/`
-  return volumesOf(files.w).some((volume) => {
-    const root = files.pathOf(files.w[mountRow(volume) + MountField.ROOT]!)
-    return typeof root === "string" && root.startsWith(above)
-  })
+  const places = roots.map((root) => files.pathOf(root))
+  return Number(places.some((place) => typeof place === "string" && place.startsWith(above)))
 }
 
 export class Removal {
-  private readonly files: Files
+  private readonly files: PageFiles
   private readonly steps: Steps
-  private readonly walk: Walk
+  private readonly walk: PlaceWalker
   /** The number of the directory that is being emptied. */
   private ino: number | undefined
 
@@ -55,7 +56,7 @@ export class Removal {
   ) {
     this.files = folder.files
     this.steps = folder.steps
-    this.walk = new Walk(folder.files)
+    this.walk = placeWalkerOf(folder.files)
   }
 
   /** False when nothing has that name. */
@@ -69,7 +70,11 @@ export class Removal {
         (rust) => this.removeInRust(rust),
       )
     const open = (): Promise<number> =>
-      steps.inOneHold(look, () => files.open(walk.directory, walk.name, DIRECTORY, 0))
+      steps.lookAndChange(
+        look,
+        () => files.open(walk.directory, walk.name, DIRECTORY, 0),
+        (rust) => walk.again((name, asked) => rust.open(name, DIRECTORY, 0, byName(asked))),
+      )
     const errno = await remove()
     if (errno === -StoreErrno.NOENT) return false
     if (errno !== -StoreErrno.NOTEMPTY) return must(errno, path) === 0
@@ -87,7 +92,9 @@ export class Removal {
     if (ino !== undefined && walk.found.ino !== ino) throw stale("The directory was replaced")
     if (!isDirectory(walk)) return walk.hasSlash ? -StoreErrno.NOTDIR : user
     // That has to be known before the first file in it goes away.
-    return hasMounts(files, walk.found.row) ? -StoreErrno.BUSY : user
+    const isBusy = hasMounts(files, walk)
+    if (isBusy < 0) return isBusy
+    return isBusy ? -StoreErrno.BUSY : user
   }
   private removeNow(): number {
     const { files, walk } = this
@@ -95,10 +102,10 @@ export class Removal {
     return isDirectory(walk) ? files.rmdir(directory, name) : files.unlink(directory, name)
   }
 
-  private removeInRust(rust: FilesInRust): number | undefined {
+  private removeInRust(rust: PageFilesInRust): number | undefined {
     const { walk } = this
     return walk.again((path, asked) => {
-      const beside = { acts: ActsAs.Name, ...asked }
+      const beside = byName(asked)
       return isDirectory(walk) ? rust.rmdir(path, beside) : rust.unlink(path, beside)
     })
   }
@@ -133,7 +140,11 @@ export class Removal {
         (rust, acts) => rust.rmdir(name, { acts, from }),
       )
     const open = (): Promise<number> =>
-      steps.attempt(() => files.open(from, name, DIRECTORY, 0), user)
+      steps.attempt(
+        () => files.open(from, name, DIRECTORY, 0),
+        user,
+        (rust, acts) => rust.open(name, DIRECTORY, 0, { acts, from }),
+      )
     const unlink = (): Promise<number> =>
       steps.attempt(
         () => files.unlink(from, name),

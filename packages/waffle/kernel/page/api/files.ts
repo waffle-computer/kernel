@@ -14,6 +14,7 @@ import { unlessAborted } from "../../late/aborts.ts"
 import { FilesState } from "./files/state.ts"
 import type { FileCalls } from "./files/calls.ts"
 import type { RuntimeFilesystem } from "../types/files.ts"
+import { Storage } from "./life/options.ts"
 import type { Page } from "./page.ts"
 
 export type FilesApi = Pick<
@@ -38,7 +39,7 @@ export type FilesApi = Pick<
 const decoder = new TextDecoder()
 
 export function filesOf(page: Page): FilesApi {
-  const { ending, started, options, later, life } = page
+  const { ending, started, later, life } = page
   const state = new FilesState(page)
   const { calls } = later
   // Registered before any other hook, so it is the last: hooks may use files, and none is open when they are saved.
@@ -48,10 +49,10 @@ export function filesOf(page: Page): FilesApi {
     await all?.steps.end()
     state.end()
   })
-  const storage = options.filesystem?.storage ?? "memory"
+  const storage = life.plan.volume === undefined ? Storage.Memory : Storage.Saved
   const vfs = Object.freeze({
     implementation: `waffle-vfs-${storage}`,
-    persistent: storage === "opfs",
+    persistent: storage === Storage.Saved,
     storage,
   })
 

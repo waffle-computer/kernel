@@ -37,11 +37,9 @@ const NOBODY = 0
 const NO_SLOT = -1
 const rowOf = (slot: number): number => Head.LOADS + (FIRST_PROCESS_LOAD + slot) * LoadField.WORDS
 
-export class Questions {
+class PendingQuestions {
   /** Tells the page. Without one, nobody brings anything. */
   tell: ((question: Question) => void) | undefined
-  /** Notes where the wake word of a process stands, so that a wait which begins now ends with the next wake-up. */
-  note: (slot: number) => void = () => {}
 
   /** Whose call has just been told to wait for the page. */
   private asker = NO_SLOT
@@ -70,22 +68,8 @@ export class Questions {
     this.withdraw(slot)
   }
 
-  /** `BLOCK` until the page has answered. Then the errno, or `BLOCK` with a new question when what it brought is gone again. */
-  ask(slot: number, ino: number, what: number, hash: number, more: Pick<Question, "name" | "source">): number {
-    // First of all: an answer that comes after this moves the wake word, and the wait ends at once.
-    this.note(slot)
-    const state = this.stateFor(slot, what, hash)
-    if (state > 0) return this.waitFor(slot)
-    if (isErrno(state)) {
-      this.withdraw(slot)
-      return state
-    }
-    if (!this.tell) return 0
-    this.send(this.tell, slot, ino, what, hash, more)
-    return this.waitFor(slot)
-  }
   /**
-   * The same for a call in Rust: whether it has to wait before it is made again. It notes the wake word itself, and finds an errno
+   * For a call in Rust: whether it has to wait before it is made again. It notes the wake word itself, and finds an errno
    * in the row.
    */
   request(slot: number, ino: number, what: number, hash: number, more: Pick<Question, "name" | "source">): boolean {
@@ -101,7 +85,7 @@ export class Questions {
     this.waitFor(slot)
     return true
   }
-  private send(
+  protected send(
     tell: (question: Question) => void,
     slot: number,
     ino: number,
@@ -125,7 +109,7 @@ export class Questions {
     const lastState = Atomics.exchange(w, row + AskField.STATE, state)
     if (last && !last.isCovered) Object.assign(last, { state: lastState, what: lastWhat, name: lastName, isCovered: true })
   }
-  private waitFor(slot: number): number {
+  protected waitFor(slot: number): number {
     this.asker = slot
     return BLOCK
   }
@@ -147,18 +131,13 @@ export class Questions {
     return below.map(({ state }) => state).filter((state) => state > 0)
   }
   /** What the row says about this question, or 0 when it is about another one. */
-  private stateFor(slot: number, what: number, hash: number): number {
+  protected stateFor(slot: number, what: number, hash: number): number {
     const { w } = this
     const row = rowOf(slot)
     const last = this.lastAside(slot)
     if (last && !last.isCovered) return NOBODY
     const isSame = w[row + AskField.WHAT] === what && w[row + AskField.NAME] === hash
     return isSame ? Atomics.load(w, row + AskField.STATE) : NOBODY
-  }
-  /** The answer to a question about this name, or 0 when there is none. */
-  answerFor(slot: number, parent: number, hash: number): number {
-    const state = this.stateFor(slot, parent, hash)
-    return isErrno(state) ? state : 0
   }
   /** The process has its answer, or no longer wants one. An interrupted call has the row back. */
   withdraw(slot: number): void {
@@ -188,3 +167,30 @@ export class Questions {
   }
 }
 const isErrno = (state: number): boolean => state < 0 && state !== LOOK_AGAIN
+
+/** The TypeScript store also has to record the wake word and read the answer itself. */
+export class Questions extends PendingQuestions {
+  /** Notes where the wake word of a process stands, so that a wait which begins now ends with the next wake-up. */
+  note: (slot: number) => void = () => {}
+
+  /** `BLOCK` until the page has answered. Then the errno, or `BLOCK` with a new question when what it brought is gone again. */
+  ask(slot: number, ino: number, what: number, hash: number, more: Pick<Question, "name" | "source">): number {
+    // First of all: an answer that comes after this moves the wake word, and the wait ends at once.
+    this.note(slot)
+    const state = this.stateFor(slot, what, hash)
+    if (state > 0) return this.waitFor(slot)
+    if (isErrno(state)) {
+      this.withdraw(slot)
+      return state
+    }
+    if (!this.tell) return 0
+    this.send(this.tell, slot, ino, what, hash, more)
+    return this.waitFor(slot)
+  }
+
+  /** The answer to a question about this name, or 0 when there is none. */
+  answerFor(slot: number, parent: number, hash: number): number {
+    const state = this.stateFor(slot, parent, hash)
+    return isErrno(state) ? state : 0
+  }
+}

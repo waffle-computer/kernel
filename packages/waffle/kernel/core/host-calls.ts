@@ -2,7 +2,7 @@
 import type { AlarmSetting } from "../core-ts/combined/kernel/alarms.ts"
 import type { ChildStart, JobRequest, Kernel } from "../core-ts/combined/kernel/kernel.ts"
 import { WaitResult } from "../core-ts/combined/kernel/kernel.ts"
-import { Errno, FIRST_UMASK, HOME, type Job } from "../core-ts/combined/kernel/layout.ts"
+import { Errno, FIRST_UMASK, HOME, type Job, NONE } from "../core-ts/combined/kernel/layout.ts"
 import { sharedNow } from "../../store/clock.ts"
 import { nsAt } from "../../store/time.ts"
 import { NAME_BYTES, type Runs } from "../core-ts/late/commands.ts"
@@ -107,6 +107,21 @@ export interface SocketLook {
   readonly port: number
   readonly host: Uint8Array
 }
+/** A name for a socket of the page, which is also the name of a file. */
+export interface SocketName {
+  /** One name in a directory, as the store has it. */
+  readonly name: string
+  /** Whose file it is. That user must be allowed to make it. */
+  readonly uid: number
+  readonly gid: number
+}
+/** What `bindToFile` answers. */
+export interface Bound {
+  /** 0, a negative errno, or a number of `Answer`. */
+  readonly answer: number
+  /** The number that no other file of its volume ever gets, below 0 for one in memory. Or 0 when none was made. */
+  readonly inode: number
+}
 /** What the module offers to the Worker around it. */
 export interface KernelExports {
   fork(caller: number, now: number): number
@@ -146,6 +161,7 @@ export interface KernelExports {
   let_go(caller: number): number
   unlock_ranges(caller: number, inode: number): number
   close(caller: number, fd: number): number
+  close_with_exec(caller: number, fd: number, closes: number): number
   dup(caller: number, fd: number, target: number, exact: number, closesWithExec: number): number
   pipes(caller: number, count: number): number
   open_staged(caller: number, flags: number, how: number, mode: number, bytes: number): number
@@ -181,6 +197,13 @@ export interface KernelExports {
   end_suspend(caller: number): number
   set_suspended(caller: number, isSuspended: number, saved: number): number
   claim_signal(caller: number): number
+  signal_process(
+    caller: number,
+    pid: number,
+    signal: number,
+    slot: number,
+    stopFirst: number,
+  ): number
   signal_group(caller: number, group: number, signal: number): number
   exchange_alarm(caller: number, changes: number, left: number, every: number): number
   ring_alarm(caller: number): number
@@ -209,7 +232,7 @@ export interface KernelExports {
   dial(caller: number, fd: number, bytes: number, server: number): number
   open_gateway(caller: number, fd: number): number
   settle(caller: number, fd: number, errno: number): number
-  bind_to_file(caller: number, fd: number, inode: number, bytes: number): number
+  bind_to_file(caller: number, fd: number, bytes: number, uid: number, gid: number): number
   look_at_socket(caller: number, fd: number): number
 }
 /** These need no lock, so they always do what they are asked for. */
@@ -270,6 +293,9 @@ export const isOutOfStack = (error: unknown): boolean =>
 /** Also when the page has to bring a name first, because nobody waits for that here. */
 const isForTypescript = (answer: number): boolean =>
   answer === Answer.NOT_HERE || answer === Answer.FROM_PAGE
+
+const orThere = (answer: number): number | undefined =>
+  isForTypescript(answer) || answer === Answer.NEEDS ? undefined : answer
 
 /** All of them take the lock by themselves, so nobody calls one who has it already. */
 export abstract class HostCalls {
@@ -342,8 +368,7 @@ export abstract class HostCalls {
     name: Name,
     ...given: Parameters<KernelExports[Name]>
   ): number | undefined {
-    const answer = this.locked(name, ...given)
-    return isForTypescript(answer) || answer === Answer.NEEDS ? undefined : answer
+    return orThere(this.locked(name, ...given))
   }
   /**
    * Makes a call for which the disk Worker or the page may have to bring something first. `BLOCK` when `by.waiter` has to wait for that.
@@ -416,11 +441,16 @@ export abstract class HostCalls {
    * 0 after the last one, `Answer.NEEDS` while the disk makes room, or an errno.
    */
   bringStep(slot: number, filling: Filling, contents: Contents): number {
-    const by = new Unfinished(slot)
-    const next = this.handing(contents, () => this.fillStep(by, filling))
-    if (next !== Answer.NEEDS) return next
-    this.askDisk(by)
-    return by.what! < 0n ? Number(by.what) : next
+    const next = this.handing(contents, () => this.fillStep(new Unfinished(slot), filling))
+    return next === Answer.NEEDS ? this.askOnce(slot) : next
+  }
+  /**
+   * Asks the disk Worker for what the last call has needed, for one of the page that may not wait. `Answer.NEEDS` until that is there,
+   * or why it can't be.
+   */
+  askOnce(slot: number): number {
+    const what = this.steps.ask_disk(this.caller(slot), 0)
+    return what < 0n ? Number(what) : Answer.NEEDS
   }
   /** Copies come from there meanwhile, when they are of no program. */
   private handing<T>(contents: Contents, work: () => T): T {
@@ -762,6 +792,9 @@ export abstract class HostCalls {
     for (let i = 0; i < bytes; i++) this.stage[i] = path.charCodeAt(i)
     return path.length
   }
+  clearCloseOnExec(slot: number, fd: number): number {
+    return this.ask("close_with_exec", this.caller(slot), fd, Number(false))
+  }
   /** The new descriptor or a negative errno, or `undefined` when TypeScript has to do it. */
   dup(...[slot, fd, target, exact, closesWithExec]: Parameters<Kernel["dup"]>): number | undefined {
     const how = [Number(exact), Number(closesWithExec)] as const
@@ -889,6 +922,12 @@ export abstract class HostCalls {
 
   // Signals
 
+  /** The system sends it. Only a page port can end a whole system through its first process. */
+  signalProcess(pid: number, signal: number, slot = NONE, stopFirst = false): number {
+    const answer = this.ask("signal_process", this.caller(0), pid, signal, slot, Number(stopFirst))
+    this.reap()
+    return answer
+  }
   /** The process of `slot` sends it, see `Calls.kill`. `undefined` when TypeScript has to do it. */
   kill(slot: number, pid: number, signal: number): number | undefined {
     return this.freeing("kill", this.caller(slot), pid, signal)
@@ -1006,12 +1045,19 @@ export abstract class HostCalls {
    * is how many its files may fill. With `hasOwnRoom` these don't count for what all files in memory may have together.
    */
   mount(path: string, mode: number, pages: number, hasOwnRoom = false): number | undefined {
+    return orThere(this.tryMount(path, mode, pages, hasOwnRoom))
+  }
+  /** The same with every answer, for whoever asks the disk itself. An empty path is the directory that the page says beside the call. */
+  tryMount(path: string, mode: number, pages: number, hasOwnRoom = false): number {
     const bytes = this.stagePath(path)
-    return this.orThere("mount", this.caller(HOME), mode, pages, hasOwnRoom ? 1 : 0, bytes)
+    return this.locked("mount", this.caller(HOME), mode, pages, hasOwnRoom ? 1 : 0, bytes)
   }
   /** Takes the volume away that is mounted there: 0 or a negative errno. */
   unmount(path: string): number | undefined {
-    return this.orThere("unmount", this.caller(HOME), this.stagePath(path))
+    return orThere(this.tryUnmount(path))
+  }
+  tryUnmount(path: string): number {
+    return this.locked("unmount", this.caller(HOME), this.stagePath(path))
   }
   /** Frees what was in volumes that are gone, one name after the other. */
   sweep(): number | undefined {
@@ -1051,10 +1097,12 @@ export abstract class HostCalls {
   settle(slot: number, fd: number, errno: number): number {
     return this.ask("settle", this.caller(slot), fd, errno)
   }
-  /** Gives a Unix socket the name of a file, which has the number of the socket already. */
-  bindToFile(slot: number, fd: number, name: Uint8Array, inode: number): number {
-    this.stage.set(name)
-    return this.ask("bind_to_file", this.caller(slot), fd, inode, name.length)
+  /** Makes a file for a Unix socket, in the directory that the page has said beside the call, and gives the socket its name. */
+  bindToFile(slot: number, fd: number, { name, uid, gid }: SocketName): Bound {
+    const { stage, words } = this
+    for (let i = 0; i < name.length; i++) stage[i] = name.charCodeAt(i)
+    const answer = this.locked("bind_to_file", this.caller(slot), fd, name.length, uid, gid)
+    return { answer, inode: answer === 0 ? words[stage.byteOffset / WORD_BYTES]! : 0 }
   }
   lookAtSocket(slot: number, fd: number): SocketLook | number {
     const errno = this.ask("look_at_socket", this.caller(slot), fd)

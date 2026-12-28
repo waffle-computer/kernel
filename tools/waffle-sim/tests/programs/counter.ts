@@ -41,6 +41,24 @@ export function entropy(): readonly unknown[] {
   return [Math.random(), crypto.randomUUID(), crypto.getRandomValues(new Uint8Array(4))]
 }
 
+/** The stack of an error that `act` ends with. */
+export function stackAfter(act: () => unknown): string | undefined {
+  try {
+    act()
+    return undefined
+  } catch (error) {
+    return (error as Error).stack
+  }
+}
+
+export function ownError(): never {
+  throw new RangeError("too far")
+}
+
+export function engineError(): unknown {
+  return (undefined as unknown as { readonly field: unknown }).field
+}
+
 export function logError(): void {
   console.error("Not sent:", new TypeError("no name"))
 }

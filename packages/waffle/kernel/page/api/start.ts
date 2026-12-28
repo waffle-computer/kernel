@@ -99,10 +99,12 @@ function runtimeOf(
   view: PageView | undefined,
   leavePage: () => void,
 ): Runtime {
-  refuse(options.workers ?? {}, WORKER_OPTIONS)
+  const { workers, files, sharedMemory } = options
+  refuse(workers ?? {}, WORKER_OPTIONS)
   refuse(options, CATALOG_OPTIONS)
   const around = { start, view, leavePage, onError: errorsOf(options) }
-  const { page, api } = live(options, readLife(options), around)
+  const machine = { workers, files, sharedMemory }
+  const { page, api } = live(machine, readLife(options, machine), around)
   const windows = windowsOf(page)
   const startNetwork = networkFor(page)
   const openGateway: OpenGateway = async (egress) => {
@@ -115,7 +117,7 @@ function runtimeOf(
     programsOf(page, openStreams, openGateway, windows.programs),
     catalogOf(page, view !== undefined),
     terminalsOf(page),
-    bootOf(page),
+    bootOf(page, windows.programs),
     mountsOf(page),
     networkOf(page, startNetwork),
     observeOf(page),

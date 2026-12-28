@@ -49,9 +49,8 @@ class NameServer implements KnownNames {
   }
 
   private async serveDatagrams(socket: Connection): Promise<void> {
-    const into = new Uint8Array(DNS_UDP_MAX)
     for (;;) {
-      const question = await this.outside.receive(socket, into)
+      const question = await this.outside.receive(socket, DNS_UDP_MAX)
       if (question.isWhole) void this.answerTo(socket, question).catch(ignore)
     }
   }
