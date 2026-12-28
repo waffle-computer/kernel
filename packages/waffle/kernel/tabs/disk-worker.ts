@@ -6,6 +6,7 @@
 import "../core-install.ts"
 import { diskSleep, STORE_OWNER } from "../page/disk-sleep.ts"
 import type { DiskSetup } from "../page/disk-messages.ts"
+import { openForStart } from "../page/disk-mount.ts"
 import { Kernel, DISK_OWNER } from "../core.ts"
 import { OtherBuild } from "../page/needs-reload.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
@@ -14,7 +15,6 @@ import { lostSince } from "../../store/disk/disk-hold.ts"
 import { MountOver, runDisk } from "../../store/disk/disk-loop.ts"
 import { holdLife } from "../../store/disk/disk-watch.ts"
 import type { SharedDisk } from "../../store/disk/disk.ts"
-import { openVolume } from "../../store/disk/volume.ts"
 import { isTaken } from "../../store/disk/web-locks.ts"
 import { Line } from "./line.ts"
 import { DiskNews, type FromDisk, type LineUp, type Lost, type ToDisk } from "./news.ts"
@@ -58,7 +58,7 @@ async function mount(setup: DiskSetup): Promise<void> {
   const kernel = new Kernel(setup.memory, setup.at, DISK_OWNER, setup.bell)
   const w = new Int32Array(setup.memory, setup.at.base * Int32Array.BYTES_PER_ELEMENT)
   const started = performance.now()
-  const disk = openVolume(setup.memory, setup.at, STORE_OWNER, file, setup.memoryPages)
+  const disk = await openForStart(setup, file)
   if (setup.checkpointAt) disk.checkpointAt = setup.checkpointAt
   disk.onAnswered = () => kernel.wakeDiskWaiters()
   disk.lock.onDropped = kernel.mutex.onDropped
