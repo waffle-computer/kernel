@@ -109,7 +109,7 @@ const cases: Readonly<Record<string, Case>> = {
     const timing = new Timing(h)
     const timer = timing.create()
     timing.set(timer, LONG_MS)
-    f.equal("poll the pipe before an armed timer", program.poll(toRead(poll), toRead(timer), now), 0)
+    f.equal("poll with an armed timer", program.poll(toRead(poll), toRead(timer), now), 0)
     f.equal("the source heard the poll", wakes(), 2)
     const epoll = program.epoll()!
     f.equal("watch for data", program.watch(epoll, watch), 0)
