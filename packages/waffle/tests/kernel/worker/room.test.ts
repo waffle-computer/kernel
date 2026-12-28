@@ -7,10 +7,11 @@ import {
   MemoryBudget,
   ROOM_TRIES,
 } from "../../../kernel/worker/instances/memory-budget.ts"
-import { NoRoom } from "../../../kernel/worker/instances/refusal.ts"
-import { PAGE } from "../../../kernel/worker/program.ts"
+import { PAGE, type Program } from "../../../kernel/worker/program.ts"
+import { SharedImages, wantedBy } from "../../../kernel/worker/shared-images.ts"
 import { Slots } from "../../../kernel/worker/instances/slots.ts"
 import { ForRoom, type Kernel, type Task } from "../core.ts"
+import { giveMemory } from "../given-memory.ts"
 import { chooseForFile } from "../scene.ts"
 import { makeWorld, newWorker, OTHER } from "../world.ts"
 
@@ -41,13 +42,14 @@ function scene(shared = 0) {
   const { kernel, at, tasks } = makeWorld()
   const mine = worker(kernel)
   const other = worker(newWorker(kernel.memory, at, OTHER, []).kernel)
-  const budget = new MemoryBudget(
-    mine.kernel,
-    () => shared,
-    () => mine.kernel.onStarving?.(false),
-    { pages: ALL, spare: 0, small: 0, shared: SHARED },
-  )
+  const budget = new MemoryBudget(mine.kernel, () => mine.kernel.onStarving?.(false), {
+    pages: ALL,
+    spare: 0,
+    small: 0,
+    shared: SHARED,
+  })
   const p = tasks[0]!
+  if (shared > 0) giveMemory(kernel, tasks[1]!.slot, shared, shared)
   mine.kernel.countMemory(LARGE)
   const fork = (): number => {
     p.deadline = Infinity
@@ -58,15 +60,6 @@ function scene(shared = 0) {
 }
 type Scene = ReturnType<typeof scene>
 const [NONE, FOR_NOW, FOR_GOOD] = ["none", "for now", "for good"]
-function refusal(call: () => void): string {
-  try {
-    call()
-    return NONE
-  } catch (error) {
-    if (!(error instanceof NoRoom)) throw error
-    return error.isForGood ? FOR_GOOD : FOR_NOW
-  }
-}
 const keeps = (one: Worker): void => {
   one.kept = KEPT
   one.kernel.countMemory(KEPT)
@@ -218,19 +211,26 @@ test("nobody waits when only they are in the way, because no engine gives one ba
   expect(budget.hold(p, { rounds: undefined }, LARGE * PAGE)).toBe(-ENOMEM)
   expect(mine.asked).toBe(0)
 })
+/** Why a program with threads that begins with so many pages can't get a memory. */
+function shares({ mine, budget, p }: Scene, pages: number): string {
+  const images = new SharedImages(mine.kernel, budget, {})
+  const program = { shared: true, first: { pages }, tables: 0 } as Program
+  const why = images.keep(p.slot, wantedBy(program))
+  mine.kernel.giveUpMemory(p.slot)
+  if (why) return why.isForGood ? FOR_GOOD : FOR_NOW
+  return NONE
+}
 test("one more of them is refused for good when they have all that they may", () => {
-  const { mine, budget } = scene(SHARED)
-  mine.kernel.countMemory(-LARGE)
-  const share = (pages: number): string => refusal(() => budget.share(pages, pages, () => {}))
-  expect([share(0), share(1)]).toEqual([NONE, FOR_GOOD])
-  expect(mine.kernel.memoryHeld()).toBe(0)
+  const all = scene(SHARED - 1)
+  all.mine.kernel.countMemory(-LARGE)
+  expect([shares(all, 1), shares(all, 2)]).toEqual([NONE, FOR_GOOD])
+  expect(all.mine.kernel.memoryHeld()).toBe(0)
 })
 test("one of them may go in later when a program is in the way", () => {
-  const { mine, budget } = scene(KEPT)
-  const share = (): string => refusal(() => budget.share(LARGE, LARGE, () => {}))
-  expect(share()).toBe(FOR_NOW)
-  mine.kernel.countMemory(-LARGE)
-  expect(share()).toBe(NONE)
+  const all = scene(KEPT)
+  expect(shares(all, LARGE)).toBe(FOR_NOW)
+  all.mine.kernel.countMemory(-LARGE)
+  expect(shares(all, LARGE)).toBe(NONE)
 })
 
 /** For a Worker that keeps nothing itself. */

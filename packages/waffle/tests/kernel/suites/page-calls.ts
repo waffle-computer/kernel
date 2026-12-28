@@ -25,8 +25,15 @@ const BROUGHT: readonly Guest[] = [
   { ...tool, isUnprepared: true },
   { ...tool, name: "prepared" },
   guestOf(join(API, "catalog/forks.c")),
+  guestOf(join(API, "catalog/forking-threads.c")),
   threads,
   { ...threads, name: "strange-threads", isUnprepared: true },
+  // It begins with 512 MiB and may have 1 GiB.
+  {
+    ...threads,
+    name: "large-threads",
+    flags: ["-Wl,--initial-memory=536870912", "-Wl,--max-memory=1073741824"],
+  },
   // The page gets its two files, `/parts.raw` and `/parts.side`, and joins them itself.
   {
     ...guestOf(join(API, "catalog/parts.c")),
@@ -56,6 +63,7 @@ export const OF_CASES: readonly Guest[] = [
   "network/dials.c",
   "network/images.c",
   "network/serves.c",
+  "observe/ends-with-input.c",
   "rooted/rival.c",
   "streams/threaded-generator.c",
   "streams/yes.c",
@@ -110,7 +118,7 @@ const SECONDS: Readonly<Record<string, number>> = {
   rooted: 8,
   images: 7,
   "late-files": 7,
-  observe: 4,
+  observe: 14,
 }
 /** The page's name for `PageCases`. */
 const READY = "pageCases"

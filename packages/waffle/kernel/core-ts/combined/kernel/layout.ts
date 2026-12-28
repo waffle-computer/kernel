@@ -75,6 +75,8 @@ export enum G {
   FileHint = 18,
   /** When the system began, as `sharedNow` counts, a double. The wall clock can be set, so nobody may measure from that. */
   Began = 20,
+  /** How many pages the memories of programs with threads may become together, plus one, or 0 without a limit. The page changes it. */
+  MemoryLimit = 22,
   /** How many blocks are taken. */
   Blocks = 25,
   /** Where to look first for a free pipe. It may be wrong. */
@@ -273,6 +275,8 @@ export enum P {
   Version = 86,
   /** For a process: how often it was stopped. Both cores count that, but only calls of the core in Rust look at it, see `CombinedCalls.stops`. */
   Stops = 89,
+  /** For a process: the shared memory in which it goes on or begins its next program, as a row number plus one, see `MemoryState.Kept`. */
+  KeptMemory = 90,
   /** The inode that a `truncate` by name of this thread cuts in several steps, or 0. It counts as open meanwhile. Only the core in Rust does that. */
   Cuts = 91,
   /**
@@ -470,12 +474,24 @@ export enum M {
   Known = 3,
   /** Workers that were told to stop and may still write into it, one bit each. */
   Lost = 5,
-  WORDS = 8,
+  /** How many pages the memory itself has, or 0 until a Worker has made it. The few that `settled.ts` adds in WebKit are not among them. */
+  Size = 7,
+  /**
+   * How many pages count for it, for all that may take memory: `Size`, and what is kept for whoever gets it, with the pages of its
+   * tables. In one word, because those who add these up take no lock, and what is kept becomes a part of the memory meanwhile.
+   */
+  Counts = 8,
+  WORDS = 9,
 }
 export enum MemoryState {
   None = 0,
   Free = 1,
   Used = 2,
+  /**
+   * It belongs to a process that has no program in it yet, see `P.KeptMemory`. All that it needs there counts already, so nobody else
+   * can take that. Often no Worker has made the memory yet: no engine surely gives one back, and most of these are not needed.
+   */
+  Kept = 3,
 }
 
 /** Where a Worker is, for a report about one that never comes back. Only the engine calls that can take long. */

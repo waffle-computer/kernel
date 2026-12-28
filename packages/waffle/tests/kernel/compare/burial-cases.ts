@@ -3,6 +3,7 @@
  * several changes in Rust. Whoever finds it cut short buries that Worker again, and `ends` in `core/stopped.ts` shows that nothing
  * is lost by that.
  */
+import { ALL_ROOM, giveMemory, needs } from "../given-memory.ts"
 import {
   BLOCK_BYTES,
   Durable,
@@ -45,7 +46,7 @@ function childIn(p: Program): readonly [lost: Task, theirs: Program] {
   if (typeof lost === "number") throw new Error(`no child: ${lost}`)
   return [lost, p.in(workerOf(p, GONE)).as(lost)]
 }
-/** Its program has two threads, a memory, blocks, open files and a child in another Worker. It has said all that a Worker says. */
+/** Its program has two threads, a memory and one that is kept for it, blocks, open files and a child in another Worker. It has said all that a Worker says. */
 function lives(p: Program): void {
   pipe(p)
   open(p, "/open/a")
@@ -57,7 +58,9 @@ function lives(p: Program): void {
   lockAll(p, lost, FILE, LockKind.FLOCK)
   for (const kind of [LockKind.PROCESS, LockKind.FLOCK]) lockAll(p, lost, OWN_FILE, kind)
   const { kernel } = theirs
-  kernel.addMemory(lost.slot, SOME_PAGES)
+  giveMemory(kernel, lost.slot, SOME_PAGES)
+  kernel.keepMemory(lost.slot, needs({ pages: 2, most: SOME_PAGES }), ALL_ROOM)
+  kernel.madeMemory(lost.slot, 2)
   if (kernel.reserve(lost.slot, 2 * BLOCK_BYTES) === NONE) throw new Error("no blocks")
   kernel.setLoad(SOME_PROCESSES)
   kernel.setActive(SOME_PROCESSES)

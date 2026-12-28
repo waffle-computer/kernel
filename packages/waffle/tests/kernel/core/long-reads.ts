@@ -20,6 +20,7 @@ import {
   type Task,
   THREAD_OVER,
 } from "../core.ts"
+import { giveMemory } from "../given-memory.ts"
 import { GONE, newWorker, OTHER, stopClock } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
@@ -148,7 +149,7 @@ const ONLOOKERS: Readonly<Record<string, Onlooker>> = {
   // That thread may still run. The program ends with this call.
   "one whose second thread was in a Worker that was told to stop": (h) => {
     const { kernel } = h.world
-    kernel.addMemory(h.task.slot, MEMORY)
+    giveMemory(kernel, h.task.slot, MEMORY)
     const { slot } = secondThread(h)
     kernel.setProc(slot, P.Worker, GONE)
     kernel.condemn(GONE)

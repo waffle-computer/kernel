@@ -117,7 +117,7 @@ file:
 | The file has                                           | The start                                                       |
 | ------------------------------------------------------ | --------------------------------------------------------------- |
 | No record or a part of the first one, and nothing else | Begins anew                                                     |
-| No record, and only the first four saves of a volume   | Begins anew, and tells the page that all that was saved is gone |
+| No record, and only the first four saves of a volume   | Begins anew and tells the page that saved changes were lost     |
 | No record, and any save after the first four           | Fails with `CORRUPT_DISK`, and changes nothing                  |
 | A damaged record, and no whole one                     | Fails with `CORRUPT_DISK`, and changes nothing                  |
 | A record that the device can't read, and no whole one  | Fails with `EIO`, and changes nothing                           |
@@ -131,9 +131,13 @@ the page is told that changes may be missing.
 
 After a power cut, only a later save or the newer record can tell that a save is missing. When the device
 can't read a place where that could be, the start looks a few more times. Then it goes on, and tells the
-page that changes may be missing. Later starts say nothing once that place is written over: a place in the
-log as soon as the disk has nothing else to do, a record with the next save. So a page that only reads can
-hear of a record at each start.
+page that changes may be missing. Later starts stop reporting that uncertainty once the unreadable record
+is replaced or the log entry is cleared. When both records are readable and no commit was skipped, even
+an idle page can clear an unreadable log entry.
+
+Even part of a log entry can prove that the previous save reached the disk. When a start skips that entry,
+the next writer records the previous save in both root records and flushes them before clearing the entry.
+If a root record was unreadable at startup, the writer checks it again before clearing the log.
 
 When the device gives such a record only at the first save, and it is newer than the one that the start went
 by, that save writes nothing over it, and the runtime loses the workspace with `OWNER_LOST`, as when another
@@ -148,9 +152,14 @@ So a power cut never leaves a new site that can't start, and a volume that was s
 is never begun anew. When only its records are gone, the contents of its files are still in there, but a
 rescue needs a whole record too, so there is no call yet that gets them out.
 
-When saved changes are missing, the runtime that opens the workspace tells its page through `onError`. The
-message begins with "the disk has lost" or "the disk may have lost". In a
-[joined workspace](#workspace-presence) that is the leader's runtime, and the followers hear nothing.
+The runtime reports a loss it finds at startup through `onError`. The warning gives the time before the
+first change it found missing or in doubt. A `since` value of `0` means there is no known earlier save.
+Other files can still be intact. Startup checks the contents of the last commit it reads from the log.
+If it skips that commit, it also checks the one before it. Damage to older contents may surface only
+when a file is read.
+
+The message begins with "the disk has lost" or "the disk may have lost". In a
+[joined workspace](#workspace-presence) only the leader's runtime reports it.
 
 ## Erase a corrupt named root
 

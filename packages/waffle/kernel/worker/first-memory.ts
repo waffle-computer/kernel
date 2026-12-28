@@ -52,6 +52,8 @@ export const MEMORY_IMPORT = ["env", "memory"] as const
 /** The memory of an instance that has not run. */
 export interface FirstMemory {
   readonly pages: number
+  /** How many a program with threads may have, when that is more than others may, see `admittedMaximumPages`. */
+  readonly most?: number
   /** What is not zero in it: `bytes`, at the address `from`. */
   readonly from: number
   readonly bytes: Uint8Array

@@ -164,9 +164,8 @@ export class Play {
   begin(slot: number): boolean {
     if (!this.books.lives.has(slot)) this.start(slot)
     const [calls, caller] = this.workers.by(slot)
-    const taken = calls.take_memory(caller, 0) || calls.add_memory(caller, MEMORY_PAGES)
-    if (taken === 0) return false
-    const memory = taken - 1
+    const memory = this.workers.giveMemory(slot, MEMORY_PAGES)
+    if (memory < 0) return false
     this.equal("somebody else is in the memory", this.books.groups.has(memory), false)
     const answer = calls.open_group(caller)
     this.books.enter(slot, memory)

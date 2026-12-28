@@ -13,7 +13,7 @@ import { outputOf } from "../boot/tools.ts"
 import { settled } from "../files/cases.ts"
 import { count, type Counting } from "../files/leftovers.ts"
 import { Service } from "../network/service.ts"
-import { THREADS_BYTES } from "../observe/cases.ts"
+import { THREADS_BYTES } from "../observe/limits.ts"
 
 export const CARD = "/usr/bin/card"
 /** The same with a second thread, see card-threads.c. */

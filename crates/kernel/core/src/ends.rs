@@ -12,7 +12,7 @@ use crate::futexes::stop_waiting;
 use crate::groups::leave_groups;
 use crate::locks;
 use crate::long_times::{add_time, time_of};
-use crate::memories::free_memory;
+use crate::memories::{free_kept, free_memory};
 use crate::memory_groups::{self, Writer};
 use crate::names::use_less;
 use crate::notices;
@@ -404,6 +404,7 @@ pub fn end_process(me: Locked, slot: Slot, status: Status) {
     me.savepoint();
     me.set(row.job(), Job::None);
     free_memory(me, slot);
+    free_kept(me, slot);
     // Blocks for a job, or reserved for one that was never handed over.
     free_blocks(me, slot);
     me.savepoint();

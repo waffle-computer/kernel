@@ -59,7 +59,7 @@ export const CASES: Readonly<Record<string, Case>> = {
     equal("a process", host.spawn_child(agent, NOW, 0, 0, 0, 0), ONE)
     workers.put(ONE, P.Worker, FIRST)
     const [calls, caller] = workers.by(ONE)
-    const memory = calls.add_memory(caller, MEMORY_PAGES) - 1
+    const memory = workers.giveMemory(ONE, MEMORY_PAGES)
     equal("open_group", calls.open_group(caller), -NOSYS)
     equal("grow_pages", calls.grow_pages(caller, 1), -SRCH)
     equal("attach_area", calls.attach_area(caller, 40), -SRCH)
@@ -80,7 +80,7 @@ export const CASES: Readonly<Record<string, Case>> = {
   "a program with threads is in no group"(play, equal) {
     play.start(ONE)
     const [calls, caller] = play.workers.by(ONE)
-    const memory = calls.add_memory(caller, MEMORY_PAGES) - 1
+    const memory = play.workers.giveMemory(ONE, MEMORY_PAGES)
     equal("grow_pages", calls.grow_pages(caller, 1), -SRCH)
     play.join(ONE, TWO)
     play.over(ONE)
@@ -525,7 +525,7 @@ export const CASES: Readonly<Record<string, Case>> = {
   "a program with threads counts its own waiters"(play, equal) {
     play.start(ONE)
     const [calls, caller] = play.workers.by(ONE)
-    const memory = calls.add_memory(caller, MEMORY_PAGES) - 1
+    const memory = play.workers.giveMemory(ONE, MEMORY_PAGES)
     const { words } = play.workers
     const counted = (): string =>
       [play.workers.of(ONE, P.Waiters), rowAt(words, memory).words[GroupRow.Waiters]].join()
@@ -572,7 +572,7 @@ export const CASES: Readonly<Record<string, Case>> = {
   "how much of a memory there can be"(play, equal) {
     play.start(ONE)
     const [calls, caller] = play.workers.by(ONE)
-    const memory = calls.add_memory(caller, 65536) - 1
+    const memory = play.workers.giveMemory(ONE, 65536)
     calls.open_group(caller)
     play.books.enter(ONE, memory)
     equal("nearly all", calls.place_pages(caller, 1, 65535), KIB)

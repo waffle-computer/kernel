@@ -87,11 +87,7 @@ export const fileCases: Cases = {
     const opened = files.open(task, executable, by)
     if (typeof opened === "number") throw new Error(`open failed with ${opened}`)
     const contents = new StoredContents(files, task.slot, opened, by)
-    const budget = new MemoryBudget(
-      world.kernel,
-      () => 0,
-      () => {},
-    )
+    const budget = new MemoryBudget(world.kernel, () => {})
     start.opens(new ProgramFile(contents, NO_ADAPTER, budget))
     try {
       start.close()

@@ -8,6 +8,7 @@ import { Engine, Kernel, When } from "../runner/names.ts"
 import { machineFor } from "../runner/machines.ts"
 import { siteOf } from "../runner/sites.ts"
 import {
+  isLargePart,
   LARGE,
   longestFor,
   MINUTE_MS,
@@ -29,9 +30,20 @@ async function programs(run: TestRun): Promise<void> {
   const chosen = run.choose(withoutChance(run, withThreads(run, mine)))
   if (chosen.length === 0) return
   const machine = await machineFor(run)
+  // What threads have shared stays used as long as their system lives, and a large case may need nearly all that there is.
+  const isLarge = isLargePart(run.plan.part)
+  for (const some of isLarge ? chosen.map((each) => [each]) : [chosen])
+    await inNewSystem(run, machine, some)
+  await machine.dispose()
+}
+async function inNewSystem(
+  run: TestRun,
+  machine: Machine,
+  cases: readonly FoundCase[],
+): Promise<void> {
   await machine.boot()
-  if (chosen.some(({ each }) => each.python)) await machine.addPython()
-  for (const found of chosen) {
+  if (cases.some(({ each }) => each.python)) await machine.addPython()
+  for (const found of cases) {
     const { name, each } = found
     const known = noteOf(run, each)
     const note = (text: string): void => run.note(`${name}: ${text}`)
@@ -40,7 +52,6 @@ async function programs(run: TestRun): Promise<void> {
   const wrong = await machine.audit()
   if (wrong.length > 0)
     await run.test("the kernel's tables afterwards", async () => wrong.join("\n"))
-  await machine.dispose()
 }
 
 /** Whether this is the new kernel with its core in TypeScript. */
