@@ -23,6 +23,7 @@ import {
   Resource,
   RIGHT_READ,
   RIGHT_WRITE,
+  SetTime,
   SignalMode,
   WaitId,
   WaitOption,
@@ -554,7 +555,8 @@ class Room {
     const change = [epoll, Ctl.MOD, event, EVENT] as const
     // A call with another address has asked for something else.
     const hear = (): void => void this.exports[`${PROC}.epoll_ctl`]!(...change)
-    const times = [0n, 0n, 0] as const
+    // A call that changes neither time looks at nothing.
+    const times = [0n, 0n, SetTime.ATIME] as const
     const folder = this.path(THIRD, "/open")
     const enterFolder = (): void => void this.exports[`${FS}.chdir`]!(...this.path(THIRD, "/open"))
     const { datagrams, master } = this.sockets
