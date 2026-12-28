@@ -17,6 +17,7 @@ import { Errno, isVfsErrnoError } from "../../../vfs/errno.ts"
 import { Access, FileType, USER } from "../core.ts"
 import { isInRust } from "../core/files.ts"
 import { chooseForFile } from "../scene.ts"
+import { afterLook } from "./after-look.ts"
 import { machineOf } from "./api/life/machine.ts"
 import type { Beside, Someone } from "./beside.ts"
 
@@ -49,19 +50,6 @@ function watched(files: PageFiles): { files: PageFiles; used: Set<string> } {
     },
   })
   return { files: seen, used }
-}
-/** `meanwhile` comes once, right after the page has looked at this path and before it changes something. */
-function afterLook(files: PageFiles, path: string, meanwhile: () => void): void {
-  const inRust = files.inRust!
-  const look = inRust.look.bind(inRust)
-  let isOver = false
-  inRust.look = (...given) => {
-    const facts = look(...given)
-    if (given[0] !== path || isOver || typeof facts !== "object") return facts
-    isOver = true
-    meanwhile()
-    return facts
-  }
 }
 function mountsOf(files: PageFiles): Mounts {
   const mounts = new Mounts(new Steps(files))

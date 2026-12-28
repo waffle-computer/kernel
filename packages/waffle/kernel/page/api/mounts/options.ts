@@ -77,8 +77,11 @@ const wrong = (why: string, errno: ErrnoCode = Errno.EINVAL): VfsErrnoError =>
 const contradiction = (why: string): VfsError =>
   new VfsError(VfsErrorCode.InvalidVfsSettings, "mounts", why)
 
-export function readMounts(options: RuntimeOptions, isSaved: boolean): MountPlan {
-  const files = options.filesystem ?? {}
+export function readMounts(
+  options: RuntimeOptions,
+  isSaved: boolean,
+  files = options.filesystem ?? {},
+): MountPlan {
   const { tmpfsBytes } = options.filesystemBudget ?? files.filesystemBudget ?? {}
   const specs = options.mounts ?? files.mounts
   return {
@@ -92,9 +95,10 @@ function listOf(
 ): Pick<MountPlan, "given" | "rootMode"> {
   if (!root || placeOf(root.at) !== TOP) throw contradiction('mounts must begin with that of "/"')
   const wanted = isSaved ? MountKind.Saved : MountKind.Memory
-  if (root.type !== wanted)
+  const { type } = root
+  if (type !== wanted)
     throw contradiction(`storage: "${isSaved ? "opfs" : "memory"}" needs a ${wanted} mount at "/"`)
-  if (root.type !== MountKind.Memory) return { given: others.map(mountOrder), rootMode: undefined }
+  if (type !== MountKind.Memory) return { given: others.map(mountOrder), rootMode: undefined }
   if (root.maxBytes !== undefined) throw new NotBuiltYet('option maxBytes of the mount at "/"')
   mustRun(root)
   const { rootMode } = root
@@ -127,7 +131,7 @@ function folderOrder(
   place: string,
   isMade: boolean,
 ): FolderOrder {
-  const { type, hostPath, owner = USUAL_OWNER } = spec
+  const { hostPath, owner = USUAL_OWNER } = spec
   if (typeof hostPath !== "string" || !hostPath.startsWith(TOP) || hostPath.includes(NUL))
     throw wrong("hostPath must be the absolute path of a directory of the computer")
   const { readOnly = false, noexec = false, crossMounts = false } = spec
@@ -135,7 +139,16 @@ function folderOrder(
     if (typeof value !== "boolean") throw wrong(`${name} must be true or false`)
   const { uid, gid } = owner ?? {}
   if (!isId(uid) || !isId(gid)) throw wrong("owner must have a uid and a gid")
-  return { type, place, isMade, hostPath, readOnly, noexec, crossMounts, owner: { uid, gid } }
+  return {
+    type: MountKind.Host,
+    place,
+    isMade,
+    hostPath,
+    readOnly,
+    noexec,
+    crossMounts,
+    owner: { uid, gid },
+  }
 }
 const isId = (id: number | undefined): id is number =>
   id !== undefined && Number.isInteger(id) && id >= 0 && id <= MOST_ID
