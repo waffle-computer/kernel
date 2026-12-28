@@ -82,6 +82,34 @@ export class World {
     this.loseWorkspace = made.loseWorkspace
     worlds.push(this)
   }
+  /** The same catalog operations as the installer, with a chance to act between them. */
+  placeFiles({
+    inspect,
+    install,
+  }: { inspect?: () => void; install?: () => void } = {}): PlaceFiles {
+    const files: PlaceFiles = this.files.inRust?.placesOf(this.files) ?? this.files
+    return {
+      actFor: (uid, gid) => files.actFor(uid, gid),
+      makeDirs: (path) => files.makeDirs(path),
+      patient: (work) => files.patient(work),
+      stat(...given) {
+        inspect?.()
+        return files.stat(...given)
+      },
+      isImageFile(path) {
+        inspect?.()
+        return files.isImageFile(path)
+      },
+      unlink(...given) {
+        inspect?.()
+        return files.unlink(...given)
+      },
+      imageFile(...given) {
+        install?.()
+        return files.imageFile(...given)
+      },
+    }
+  }
   exit = async (path: string, args: readonly string[] = []) =>
     (await this.runtime.run(path, args)).exit
   /** What a program printed. */
