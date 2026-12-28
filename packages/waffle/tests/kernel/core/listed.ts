@@ -450,6 +450,12 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "the runner of a program is gone that is not over",
     "the runner of a program is gone whose process waits for the next one",
   ],
+  outside_reserve: ["reserve a descriptor for a file in a folder of the computer"],
+  outside_opened: ["say that the computer has opened a file in its folder"],
+  outside_take_back: ["take the descriptor back for a file that the computer doesn't open"],
+  outside_work_in: ["work in a directory of a folder of the computer"],
+  outside_keep: ["keep a program in a folder of the computer"],
+  outside_set_flags: ["write a file in a folder of the computer at the end from now on"],
 }
 /** Another script stops in the middle of these. */
 const STOPPED_BY: Readonly<Record<string, string>> = {
@@ -536,6 +542,12 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   demand_worker: "the page looks once more",
   set_room: "one word of the page's own",
   allow: "one word of the page's own",
+  outside_who: "words of the Worker's own",
+  outside_over: "words of the Worker's own",
+  outside_open: "it only looks, and notes that in words of the Worker's own",
+  outside_row: "it only looks, as `outside_open`",
+  outside_cwd: "it only looks, as `outside_open`",
+  outside_path: "it only looks, and puts the text onto the stage",
   runs: "what `/proc` tells about a process, whose sequence word is odd until the next change when this one is cut short",
 }
 

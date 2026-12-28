@@ -308,8 +308,8 @@ export class Kernel {
   /** Something happened that lasting watches on this list are for, and a file with such watches is closed. The lock is held. */
   onWatched: ((list: number) => void) | undefined
   onWatchedClosed: ((file: number) => void) | undefined
-  /** The core in Rust has closed the last use of a file in a folder of the computer. Without the lock. */
-  onClosedInFolder: ((ticket: number) => void) | undefined
+  /** The core in Rust has closed the last use of a file in a folder of the computer. Without the lock. Answers 0 or a negative errno. */
+  onClosedInFolder: ((ticket: number) => number) | undefined
   /** An open file has other lists than when the watches were made, such as a socket that has just connected. */
   onMoved: ((file: number) => void) | undefined
   /** The earliest moment at which one of the files that were asked for is ready by itself, as `sharedNow` counts. */
@@ -3064,8 +3064,11 @@ export class Kernel {
     return 0
   }
 
-  /** `next` is in its place from the first step on. Until the file loses its holder, the row says that it is still to be closed. */
-  private closeLocked(slot: number, fd: number, next = 0): void {
+  /**
+   * Inside a change. `next` is in its place from the first step on. Until the file loses its holder, the row says that it is still to be
+   * closed.
+   */
+  closeLocked(slot: number, fd: number, next = 0): void {
     const row = rowOf(slot)
     const at = row + P.Fds + fd
     const file = (this.words[at]! & FD_FILE) - 1
@@ -3629,11 +3632,9 @@ export class Kernel {
   private isUntold(file: number, kind: FileKind): boolean {
     return this.types[kind]?.isUntold?.(file) ?? false
   }
-  /** Whoever is to tell the host lives. When a Worker ends, the one who buries it takes that over. */
+  /** Somebody is to tell the host, or whoever buries that Worker. One that is told to stop is dead here long before it is buried. */
   private auditUntold(file: number, wrong: string[]): void {
-    const teller = ~this.fileWord(file, F.Own)
-    const state: WorkerState = teller < MAX_WORKERS ? this.words[WORKER_BASE + teller * W.WORDS + W.State]! : WorkerState.Busy
-    if (teller > PAGE_OWNER || state === WorkerState.Dead) wrong.push(`file ${file}: closed, and nobody tells the host`)
+    if (~this.fileWord(file, F.Own) > PAGE_OWNER) wrong.push(`file ${file}: closed, and nobody tells the host`)
   }
   /** What is in use. An open file that nobody has any more is not, also when its row isn't free yet. */
   counts(): { processes: number; files: number; pipes: number; blocks: number } {

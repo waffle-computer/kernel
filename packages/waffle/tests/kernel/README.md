@@ -106,6 +106,7 @@ LAB_CORE_MODULES=/tmp/core bun tests/kernel/run.ts compare bun "onto another"   
 LAB_CORE_MODULES=/tmp/core bun tests/kernel/run.ts contract,compare bun,browsers   # everything
 LAB_CORE_MODULES=/tmp/core bun tests/kernel/run.ts core-scripts bun                # the scripts in `core/`, for Rust alone
 LAB_CORE_MODULES=/tmp/core LAB_CORE=rust bun tests/kernel/run.ts scripts webkit    # any other suite, on pages with the core in Rust
+LAB_CORE_MODULES=/tmp/core LAB_CORE=rust bun tests/kernel/run.ts host-calls bun    # the runtime of Node and Bun with the core in Rust
 ```
 
 - Use lengths and numbers that are not round. A mistake with the last byte of an odd length stays hidden behind even ones.

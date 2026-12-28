@@ -18,7 +18,7 @@ use ground::tables::global;
 use ground::tables::store::OpenedBy;
 
 /// What a directory is open for where a process works.
-const READABLE: FileFlags = FileFlags::new(0, access::READ, false);
+pub const READABLE: FileFlags = FileFlags::new(0, access::READ, false);
 
 #[unsafe(no_mangle)]
 pub extern "C" fn chdir(
@@ -87,16 +87,21 @@ pub extern "C" fn settle_in(caller: u32) -> Answer {
 fn work_in(edit: Edit, me: Caller, node: Node) -> Result<(), Refusal> {
     let quiet = edit.quiet();
     can_work_in(quiet, me, node)?;
-    let cwd = me.process.cwd();
-    let old = cwd.get();
     let flags = open_flag::DIRECTORY | open_flag::PATH;
     let name = OpenedBy::UNKNOWN;
     let file = open_again(edit, me, node, name, flags, FileKind::Directory, READABLE)?;
+    work_at(edit, me, file);
+    Ok(())
+}
+/// It works in the directory that is open here, and has nothing more to do with the one before.
+#[inline(always)]
+pub fn work_at(edit: Edit, me: Caller, file: FileId) {
+    let cwd = me.process.cwd();
+    let old = cwd.get();
     edit.set(cwd, Some(file));
     if let Some(old) = old {
         drop_file(*edit, old);
     }
-    Ok(())
 }
 /// It has to be a directory that this process may search.
 #[inline(always)]

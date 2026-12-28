@@ -2,9 +2,18 @@
  * What the walk of the kernel's core has to answer when a path leads into a directory whose files are not in the tables, such as a
  * folder of the computer in Node: where it left the tables, and what is left of the path. Whoever knows those files goes on there.
  */
-import { FT_DIR } from "../../../kernel/abi/wire.ts"
+import { ENOTSUP, FT_DIR } from "../../../kernel/abi/wire.ts"
+import { Ready } from "../../../kernel/core.ts"
 import { Making } from "../../../kernel/core/making.ts"
-import { handleOf, isUntold, KIND, lockOf, note } from "../../../kernel/node/folder/rows.ts"
+import type { Arrived } from "../../../kernel/node/folder/core.ts"
+import { CoreInRust, FIRST, SECOND, SINGLE } from "../../../kernel/node/folder/in-rust/core.ts"
+import {
+  handleOf,
+  isUntold,
+  KIND,
+  lockOf,
+  note,
+} from "../../../kernel/node/folder/in-typescript/rows.ts"
 import {
   Access,
   F,
@@ -15,6 +24,7 @@ import {
   modules,
   OpenFlag,
   ROOT_INO,
+  type RustCore,
   Volumes,
 } from "../core.ts"
 import type { Root } from "../callers.ts"
@@ -87,7 +97,7 @@ export const PARENTS: readonly PathCase[] = [
 /** The files of the computer that a test has told of being closed, by their tickets. Whoever looks at it empties it before. */
 export const told: number[] = []
 /**
- * The kind of open files that whoever knows the folder adds, as `kindFor` in `kernel/node/folder/files.ts` does. Its handle is one of the
+ * The kind of open files that whoever knows the folder adds, as `kindFor` in `kernel/node/folder/in-typescript/file-calls.ts` does. Its handle is one of the
  * folder itself, so nobody can unmount it. `closed` hears of each file that nobody has any more.
  */
 export function addKind(
@@ -95,9 +105,13 @@ export function addKind(
   closed = (ticket: number): void => void told.push(ticket),
 ): void {
   // The core in Rust says it after the lock, and the one in TypeScript under it.
-  kernel.onClosedInFolder = closed
+  kernel.onClosedInFolder = (ticket) => {
+    closed(ticket)
+    return 0
+  }
   kernel.types[Kind.FOLDER] = {
-    readiness: (_, want) => want,
+    readiness: (_, want) =>
+      (want & Access.Read ? Ready.In : 0) | (want & Access.Write ? Ready.Out : 0),
     watch: () => {},
     closed: (file) => closed(kernel.fileWord(file, F.Aux)),
     handleOf: (file) => handleOf(kernel, file),
@@ -132,7 +146,7 @@ interface Inside {
   /** By what locks know the file. */
   readonly number?: number
 }
-/** Opens something in the folder. Answers its row. */
+/** Opens a directory in the folder. Answers its row. */
 export function openInFolder(
   { kernel, files, seat }: World,
   folder: number,
@@ -147,4 +161,46 @@ export function openInFolder(
   note({ kernel }, file, { ticket, type: FT_DIR, ...(number !== undefined && { number }) })
   files.end()
   return file
+}
+
+type Import = (...given: readonly unknown[]) => number
+/** The calls that the core in Rust can leave to whoever knows the folder, by what they are about. */
+const ABOUT = {
+  TWO_PATHS: /path_(link|rename)$/,
+  PATH: /\.(path_|chdir$)/,
+  OPEN_FILE: /\.(fd_|fchdir$|tty_ioctl$)/,
+  WORKING_DIRECTORY: /\.getcwd$/,
+} as const
+/** This one tells its errnos below 0. */
+const HAS_RESULTS = /\.tty_ioctl$/
+/**
+ * Stands in for whoever knows the folder, for the core in Rust. It refuses each call there, as the core in TypeScript does by itself as long
+ * as nobody has told it of the folder. `arrived` hears where a path has come in.
+ */
+export function refuseThere(
+  { kernel }: Pick<World, "kernel">,
+  arrived: (at: Arrived) => void = () => {},
+): void {
+  const core = kernel.core as RustCore | undefined
+  if (!core || core.inFolder) return
+  const own = new CoreInRust(core)
+  const comesIn = (slot: number, name: string): boolean => {
+    const sides = ABOUT.TWO_PATHS.test(name) ? [FIRST, SECOND] : [SINGLE]
+    const all = sides.flatMap((side) => own.arrivedAt(slot, side) ?? [])
+    for (const at of all) arrived(at)
+    return all.length > 0
+  }
+  const isThere = (slot: number, name: string, fd: number): boolean => {
+    if (ABOUT.PATH.test(name)) return comesIn(slot, name)
+    if (ABOUT.OPEN_FILE.test(name)) return own.heldAt(slot, fd) !== undefined
+    return ABOUT.WORKING_DIRECTORY.test(name) && own.workingIn(slot) !== undefined
+  }
+  core.inFolder = (slow, { slot }) => {
+    for (const [name, before] of Object.entries(slow)) {
+      const errno = HAS_RESULTS.test(name) ? -ENOTSUP : ENOTSUP
+      const call: Import = (...given) =>
+        isThere(slot(), name, given[0] as number) ? errno : (before as unknown as Import)(...given)
+      slow[name] = call as unknown as WebAssembly.ImportValue
+    }
+  }
 }

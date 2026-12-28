@@ -206,6 +206,7 @@ fn room_of(_: Quiet, file: FileId) -> Result<Room, Refusal> {
         | Behind::Epoll
         | Behind::Watching
         | Behind::Process => Room::none(Kind::Nameless),
-        Behind::Folder | Behind::Elsewhere => return Err(Refusal::NotHere),
+        Behind::Folder => return Err(Refusal::Outside),
+        Behind::Elsewhere => return Err(Refusal::NotHere),
     })
 }

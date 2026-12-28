@@ -4,19 +4,19 @@ import { BLOCK } from "./calls.ts"
 /** What the plain part of an import answers when the part that may wait has to go on. */
 export const SLOW = -0x10002
 
-const I32 = 0x7f
-const EXTERNREF = 0x6f
-const LOCAL_GET = 0x20
-const LOCAL_TEE = 0x22
-const CALL = 0x10
-const END = 0x0b
-const RETURN = 0x0f
+export const I32 = 0x7f
+export const EXTERNREF = 0x6f
+export const LOCAL_GET = 0x20
+export const LOCAL_TEE = 0x22
+export const CALL = 0x10
+export const END = 0x0b
+export const RETURN = 0x0f
 const PLAIN = 0
 const SUSPENDING = 1
 const KEEP = 2
-type Bytes = readonly number[]
+export type Bytes = readonly number[]
 
-function signed(value: number): number[] {
+export function signed(value: number): number[] {
   const bytes: number[] = []
   for (;;) {
     const byte = value & 0x7f
@@ -26,14 +26,16 @@ function signed(value: number): number[] {
     if (done) return bytes
   }
 }
-function unsigned(value: number): number[] {
+export function unsigned(value: number): number[] {
   const bytes: number[] = []
   for (; value >= 0x80; value >>>= 7) bytes.push((value & 0x7f) | 0x80)
   return bytes.concat(value)
 }
-const section = (id: number, body: Bytes): number[] => [id].concat(unsigned(body.length), body)
-const listed = (items: readonly Bytes[]): number[] => unsigned(items.length).concat(items.flat())
-const typeOf = (params: Bytes, ...results: Bytes): number[] =>
+export const section = (id: number, body: Bytes): number[] =>
+  [id].concat(unsigned(body.length), body)
+export const listed = (items: readonly Bytes[]): number[] =>
+  unsigned(items.length).concat(items.flat())
+export const typeOf = (params: Bytes, ...results: Bytes): number[] =>
   [0x60, params.length].concat(params, results.length, results)
 
 const FUNCTION = 0
@@ -122,12 +124,12 @@ const ARGUMENTS: Readonly<Record<string, Argument>> = {
   f: { type: I64, inner: [F64], change: [TO_F64] },
   x: { type: I64, inner: [], change: [] },
 }
-const typesOf = (signature: string): number[] =>
+export const typesOf = (signature: string): number[] =>
   Array.from(signature, (letter) => ARGUMENTS[letter]!.type)
-const innerOf = (signature: string): number[] =>
+export const innerOf = (signature: string): number[] =>
   Array.from(signature).flatMap((letter) => ARGUMENTS[letter]!.inner)
 /** Push the arguments as the import behind wants them. */
-const argumentsOf = (signature: string): number[] =>
+export const argumentsOf = (signature: string): number[] =>
   Array.from(signature).flatMap((letter, i) =>
     ARGUMENTS[letter]!.inner.length === 0 ? [] : [LOCAL_GET, i].concat(ARGUMENTS[letter]!.change),
   )

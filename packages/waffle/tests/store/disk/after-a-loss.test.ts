@@ -3,7 +3,6 @@ import { PAGE, StoreErrno as Errno } from "../../kernel/core.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { HandleLost, Unreadable } from "../../../store/disk/disk-file.ts"
 import { R, readRoots } from "../../../store/disk/root.ts"
-import { SEGMENT } from "../../../store/disk/space.ts"
 import { badAt } from "../bad-file.ts"
 import {
   filled,
@@ -12,14 +11,16 @@ import {
   HURT,
   isAgreed,
   leavesOf,
+  lostOne,
   pathsIn,
   save,
   settle,
   SIZES,
-  VALUE,
   toldByNewest,
+  VALUE,
   type Volume,
   within,
+  withoutNext,
   writeTree,
   writtenOver,
 } from "../leaves.ts"
@@ -45,20 +46,6 @@ function changed(): Volume & { readonly file4: number } {
   put(volume.store, volume.paths.get(file4)!, VALUE)
   save(volume.store)
   return { ...volume, file4 }
-}
-/** The disk without the commit that `work` begins with. */
-function withoutNext({ disk, file }: Volume, work: () => void): MemoryFile {
-  const { segment, at } = disk.log.place
-  work()
-  const left = new MemoryFile(file)
-  left.data[segment * SEGMENT + at + 40]! ^= 1
-  return left
-}
-function lostOne(volume: Volume): MemoryFile {
-  return withoutNext(volume, () => {
-    save(volume.store)
-    save(volume.store)
-  })
 }
 /** The page is loaded again, and hears of the loss. */
 function again(volume: Volume, file: MemoryFile): Volume {

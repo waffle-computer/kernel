@@ -3,12 +3,12 @@ import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import { renameSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { EIO, ETXTBSY } from "../../../../../../kernel/abi/wire.ts"
 import { computer, type Seen } from "../../../../../../kernel/node/folder/computer.ts"
-import { programsIn } from "../../../../../../kernel/node/folder/programs.ts"
+import { programsIn } from "../../../../../../kernel/node/folder/install.ts"
 import type { Contents } from "../../../../../../kernel/worker/program-file.ts"
 import { FOLDER } from "../../../../core/outside.ts"
-import { ROOT_INO } from "../../../../core.ts"
+import { ProgramFiles, Unfinished } from "../../../../../../kernel/core.ts"
 import { chooseForFile } from "../../../../scene.ts"
-import { makeWorld } from "../../../../world.ts"
+import { makeWorld, type World } from "../../../../world.ts"
 import { mountIn } from "./in-world.ts"
 import { openIn, Tree } from "./tree.ts"
 
@@ -17,6 +17,7 @@ const RUNS = { mode: 0o755 }
 /** Long ago, so that nobody can have written to the file unseen since. */
 const OLD_NS = 1_600_000_000n * 1_000_000_000n
 let tree: Tree
+let world: World
 /** What the computer says of when files have changed. */
 let changed: (seen: Seen) => bigint
 /** So many looks from now, the computer can't say what a file is. */
@@ -33,7 +34,7 @@ beforeEach(() => {
   writeFileSync(tree.at("tool"), "old", RUNS)
   changed = () => OLD_NS
   failsIn = 0
-  const world = makeWorld()
+  world = makeWorld()
   mountIn([world], tree, {
     look(file) {
       if (--failsIn === 0) return -EIO
@@ -42,9 +43,14 @@ beforeEach(() => {
     },
   })
   const elsewhere = programsIn(world.calls)
-  const { slot } = world.seat.proc
-  const look = (path: string): number => world.files.find(ROOT_INO, path, true)
-  search = () => elsewhere.find(slot, `${FOLDER}/tool`, look)
+  const { proc } = world.seat
+  const files = new ProgramFiles(world.calls)
+  function look(path: string): number {
+    const found = files.find(proc, path, new Unfinished(proc.slot))
+    if (typeof found === "number") return found
+    throw new Error(`${path} is in the store`)
+  }
+  search = () => elsewhere.find(proc.slot, `${FOLDER}/tool`, look)
 })
 afterEach(() => tree.remove())
 
@@ -60,6 +66,18 @@ test("a program that the computer can't look at isn't started, and isn't left op
   } while (typeof found === "number")
   found.close()
   expect(looks).toBeGreaterThan(2)
+})
+test("a thread keeps only the last program that it was about to start", () => {
+  const { kernel, seat } = world
+  const { slot } = seat.proc
+  const before = openIn(tree)
+  for (const program of [find(), find()]) {
+    expect(program.keep(slot)).toBe(0)
+    program.close()
+  }
+  expect(openIn(tree)).toEqual(before.concat(tree.at("tool")))
+  kernel.releaseFiles(slot)
+  expect(openIn(tree)).toEqual(before)
 })
 test("a program that was written to while it was read isn't started", () => {
   const program = find()

@@ -232,8 +232,51 @@ export const WANTED_NAME = {
  * says which one comes after it.
  */
 const CLOSED = WANTED + WANTED_NAME.WORDS * 4
+/** The errno when the computer has lost something of a file that this Worker has told of, for the program's `close`, or 0. */
+const CLOSE_ERRNO = CLOSED + 4
+/**
+ * Where a path has come into a folder of the computer, a word each. The answer `OUTSIDE` comes with one for each path of the call. When a
+ * path leaves the folder again, the host writes here how it goes on, and the call is made once more.
+ */
+export const LEFT = {
+  /** The row of the directory that stands for the folder, or 0 when this path stays in the tables. */
+  DIRECTORY: 0,
+  /** The ticket of the open file in the folder where the path begins there, or `NO_TICKET` when it came in at the folder itself. */
+  FROM: 1,
+  /**
+   * How many bytes are left of the path. They are in the second place for paths, but for the first of two they are beside the stage. The
+   * host puts them where the bridge puts a path of the program.
+   */
+  UNREAD: 2,
+  /** Of the second path when it leads nowhere. It counts only when the first one is right, and the host finds that out. */
+  ERRNO: 3,
+  /** 1 when no path goes on there, and the call wants to know what the file at `FROM` is called, for a link of `/proc`. */
+  WANTS_NAME: 4,
+  /** How many links the path has gone through, wherever they were. To leave the folder counts as one more. */
+  PASSED: 5,
+  WORDS: 6,
+} as const
+/** One for each path that a call can have. */
+const LEFT_AT = CLOSE_ERRNO + 4
+const LEFT_ROOM = 2
+/** What the host asks about a call in a folder of the computer, or about a file that is open there, a word each. */
+export const OUTSIDE_FACTS = {
+  /** Who makes the call, and what the process takes from the modes of new files. */
+  UID: 0,
+  GID: 1,
+  UMASK: 2,
+  /** The number of the folder's file system for programs. */
+  DEVICE: 3,
+  /** Of an open file: the word `F.Flags` of its row, and its type as Preview 1 counts them. */
+  FILE_FLAGS: 4,
+  FILE_TYPE: 5,
+  /** The row of the file that a program has got last. */
+  FILE_ROW: 6,
+  WORDS: 7,
+} as const
+const OUTSIDE_AT = LEFT_AT + LEFT_ROOM * LEFT.WORDS * 4
 /** The second text of a call that has two, while the first path is followed. */
-const ASIDE = Math.ceil((CLOSED + 4) / ALIGNED) * ALIGNED
+const ASIDE = Math.ceil((OUTSIDE_AT + OUTSIDE_FACTS.WORDS * 4) / ALIGNED) * ALIGNED
 /** Hints: under which name a directory was found the last time. */
 const NAMED = ASIDE + PATH_ROOM
 const NAMES_KEPT = 256
@@ -284,6 +327,11 @@ export const AREA = {
   ASKER,
   WANTED,
   CLOSED,
+  CLOSE_ERRNO,
+  LEFT: LEFT_AT,
+  LEFT_BYTES: LEFT.WORDS * 4,
+  LEFT_ROOM,
+  OUTSIDE: OUTSIDE_AT,
   ASIDE,
   NAMED,
   NAMES_KEPT,

@@ -13,6 +13,7 @@ import { sharedNow } from "../../store/clock.ts"
 import { nsAt } from "../../store/time.ts"
 import { NAME_BYTES, type Runs } from "../core-ts/late/commands.ts"
 import { BLOCK } from "../abi/calls.ts"
+import { byteString } from "../abi/wire.ts"
 import { AREA, PROGRAM } from "./area.ts"
 import { answerOf, valueOf } from "./reply.ts"
 import {
@@ -173,6 +174,7 @@ export interface KernelExports {
   open_staged(caller: number, flags: number, how: number, mode: number, bytes: number): number
   chdir_staged(caller: number, bytes: number): number
   fchdir(caller: number, fd: number): number
+  getcwd(caller: number): number
   settle_in(caller: number): number
   find_program(caller: number, bytes: number): number
   open_program(caller: number, bytes: number, ahead: number): number
@@ -255,6 +257,24 @@ export interface KernelExports {
   settle(caller: number, fd: number, errno: number): number
   bind_to_file(caller: number, fd: number, bytes: number, uid: number, gid: number): number
   look_at_socket(caller: number, fd: number): number
+  // For a folder of the computer, see `outside_calls.rs` of the core.
+  outside_open(caller: number, fd: number): number
+  outside_cwd(caller: number): number
+  outside_row(caller: number, file: number): number
+  outside_path(caller: number, directory: number): number
+  outside_reserve(
+    caller: number,
+    directory: number,
+    ticket: number,
+    type: number,
+    flags: number,
+    closesWithExec: number,
+  ): number
+  outside_opened(caller: number, file: number, ticket: number, number: number): number
+  outside_take_back(caller: number, fd: number, ticket: number): number
+  outside_work_in(caller: number, directory: number, ticket: number, type: number): number
+  outside_keep(caller: number, directory: number, ticket: number, type: number): number
+  outside_set_flags(caller: number, fd: number, ticket: number, flags: number): number
 }
 /** These need no lock, so they always do what they are asked for. */
 export interface WithoutLock {
@@ -288,6 +308,7 @@ export interface WithoutLock {
   ask_size(terminal: number, rows: number, columns: number): undefined
   ask_end(terminal: number): undefined
   has_left(terminal: number): number
+  outside_who(caller: number): undefined
 }
 
 /** The number of an open file whose size changes in several steps, what the next step gives it, and the bits of `Step`. */
@@ -369,7 +390,7 @@ export abstract class HostCalls {
    * Frees the files that nobody names or has any more. Each step has the lock for itself, because there may be many. The module
    * sees without the lock when there is nothing.
    */
-  protected reap(): void {
+  reap(): void {
     try {
       while (this.whole(() => this.mayReapMore())) {}
     } catch (error) {
@@ -527,7 +548,7 @@ export abstract class HostCalls {
     })
   }
   /** Makes a call again until it has got the lock. */
-  protected locked<Name extends keyof KernelExports>(
+  locked<Name extends keyof KernelExports>(
     name: Name,
     ...given: Parameters<KernelExports[Name]>
   ): number {
@@ -560,7 +581,7 @@ export abstract class HostCalls {
     this.withoutLock("abandon", this.caller(0))
   }
   /** Makes a call that takes no lock. */
-  protected withoutLock<Name extends keyof WithoutLock>(
+  withoutLock<Name extends keyof WithoutLock>(
     name: Name,
     ...given: Parameters<WithoutLock[Name]>
   ): number | undefined {
@@ -817,6 +838,11 @@ export abstract class HostCalls {
   }
   fchdir(slot: number, fd: number): number | undefined {
     return this.freeing("fchdir", this.caller(slot), fd)
+  }
+  /** The path of the directory in which the process works, or a negative errno. */
+  getcwd(slot: number): string | number | undefined {
+    const bytes = this.call("getcwd", this.caller(slot))
+    return bytes === undefined || bytes < 0 ? bytes : byteString(this.stage, 0, bytes)
   }
   /** Goes on with a long file that `open` has begun to empty. That was allowed to, so nothing stops the other steps. */
   private empty(caller: number, fd: number): void {

@@ -11,45 +11,13 @@ import {
   type SystemCall,
 } from "../abi/placement.ts"
 import { GOES_ON } from "../abi/imports.ts"
-import {
-  Clock,
-  clockErrno,
-  EFAULT,
-  EINVAL,
-  type GuestMemory,
-  writeNs,
-  writeU64,
-} from "../abi/wire.ts"
+import { STATFS_BYTES, writeRoom } from "../abi/room.ts"
+import { Clock, clockErrno, EFAULT, EINVAL, type GuestMemory, writeNs } from "../abi/wire.ts"
 import { type CombinedCalls, type Room, RoomKind, WaitResult, type Task } from "../core.ts"
 
 /** The program stops with a trap, as the engine's own instruction would. */
 const TRAP = -1
-const STATFS_BYTES = 88
 const FOLLOW = 1
-/** `struct statfs`. */
-enum Statfs {
-  BLOCK_SIZE = 4,
-  BLOCKS = 8,
-  FREE = 16,
-  AVAILABLE = 24,
-  FILES = 32,
-  FREE_FILES = 40,
-  NAME_LENGTH = 56,
-  FRAGMENT = 60,
-  FLAGS = 64,
-}
-const STATFS_VALID = 0x20
-/** What `statfs` calls each kind of file system. The first says `WAFF`, the others are Linux's. */
-const MAGIC: Readonly<Record<RoomKind, number>> = {
-  [RoomKind.DISK]: 0x46464157,
-  [RoomKind.MEMORY]: 0x01021994,
-  [RoomKind.COMPUTED]: 0x9fa0,
-  [RoomKind.PIPES]: 0x50495045,
-  [RoomKind.SOCKETS]: 0x534f434b,
-  [RoomKind.TERMINALS]: 0x1cd1,
-  [RoomKind.OTHER]: 0x09041934,
-}
-const BLOCK_SIZE = 4096
 
 type Make = () => WebAssembly.ImportValue
 
@@ -132,7 +100,7 @@ export function threadImports(
     room.flags = 0
     const missing = calls.room(seat.proc, dir, path, (flags & FOLLOW) !== 0, room)
     if (missing === BLOCK) return BLOCK
-    return missing < 0 ? -missing : writeRoom(out)
+    return missing < 0 ? -missing : told(out)
   }
   function fstatfs(fd: number, out: number, bytes: number): number {
     if (bytes !== STATFS_BYTES) return EINVAL
@@ -140,21 +108,10 @@ export function threadImports(
     if (!guest.holds(out, bytes)) return EFAULT
     room.flags = 0
     const missing = calls.roomOf(seat.proc, fd, room)
-    return missing < 0 ? -missing : writeRoom(out)
+    return missing < 0 ? -missing : told(out)
   }
-  function writeRoom(out: number): number {
-    const { view } = guest
-    guest.bytes.fill(0, out, out + STATFS_BYTES)
-    view.setUint32(out, MAGIC[room.kind], true)
-    view.setUint32(out + Statfs.BLOCK_SIZE, BLOCK_SIZE, true)
-    writeU64(view, out + Statfs.BLOCKS, room.blocks)
-    writeU64(view, out + Statfs.FREE, room.free)
-    writeU64(view, out + Statfs.AVAILABLE, room.available)
-    writeU64(view, out + Statfs.FILES, room.files)
-    writeU64(view, out + Statfs.FREE_FILES, room.freeFiles)
-    view.setUint32(out + Statfs.NAME_LENGTH, 255, true)
-    view.setUint32(out + Statfs.FRAGMENT, BLOCK_SIZE, true)
-    view.setUint32(out + Statfs.FLAGS, STATFS_VALID | room.flags, true)
+  function told(out: number): number {
+    writeRoom(guest, out, room)
     return 0
   }
   const signalling: BlockingImport = {

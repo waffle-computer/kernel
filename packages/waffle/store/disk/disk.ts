@@ -80,6 +80,8 @@ export interface Volume {
    * latest change that is left. No record says so: the first save goes over that place.
    */
   readonly doubt: Int32Array | undefined
+  /** There is a `doubt`, or something else that another look may find. */
+  readonly isUnsure?: boolean
   readonly kept: Kept
   /** What the last commits gave up. */
   readonly held: Held
@@ -648,6 +650,7 @@ export class SharedDisk {
     const mustStay = volume.hasGap && root.isNewestInUse
     if (!this.flushUntil(() => (mustStay ? root.isNewestSafe : root.isReady))) return false
     const isSettled = this.canSettle && root.isSettled
+    this.root.mustBeNewest()
     // Every owner who writes comes by here, and the first time nothing of theirs has taken any room yet.
     this.aside.look()
     this.root.claim(this.savedGroup)

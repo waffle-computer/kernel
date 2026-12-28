@@ -8,7 +8,7 @@ import { startWithPrograms } from "../../../../../kernel/node/machine.ts"
 import type { ProgramRow } from "../../../../../kernel/late/start-names.ts"
 import { loadImage } from "../../../../../kernel/late/system-image.ts"
 import type { Programs } from "../../../../../kernel/page/system.ts"
-import { ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
+import { ENV, type Fails, type PageCase, Place, sleep, textOf } from "../case.ts"
 import { bootCases } from "../boot/cases.ts"
 import { bootEndCases } from "../boot/end-cases.ts"
 import { commandCases } from "../commands/cases.ts"
@@ -48,8 +48,7 @@ export interface Question {
   readonly op: keyof typeof ops
   readonly name: string
 }
-/** JSON has no `undefined`, and makes `null` of it. */
-export type Named = readonly [name: string, fails: string | null | undefined]
+export type Named = Fails & { readonly name: string }
 export interface Answer {
   readonly id: number
   readonly value?: unknown
@@ -139,8 +138,9 @@ async function leftSince(before: string): Promise<string | undefined> {
 }
 
 const ops = {
-  /** The names, each with the reason why the kernel fails it. */
-  names: async (): Promise<Named[]> => Array.from(all, ([name, { fails }]) => [name, fails]),
+  /** The names, each with the reason why it is known to fail. */
+  names: async (): Promise<Named[]> =>
+    Array.from(all, ([name, { fails, failsInTypeScript }]) => ({ name, fails, failsInTypeScript })),
   /** Answers what is wrong, or nothing. */
   async run(name: string): Promise<string | undefined> {
     const { right, got } = all.get(name)!

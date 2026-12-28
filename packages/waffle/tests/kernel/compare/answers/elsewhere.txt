@@ -25,7 +25,7 @@ look at the directory of a process, which is elsewhere
   no Linux has checked this: `world.root.mkdir`
 
 read the link to a directory that is elsewhere
-  path_readlink → ENOENT
+  path_readlink → ENOTSUP
   no Linux has checked this: `world.root.mkdir`
 
 open below the link to an open directory that is elsewhere
@@ -33,75 +33,83 @@ open below the link to an open directory that is elsewhere
   no Linux has checked this: `world.root.mkdir`
 
 read the link to an open file that is elsewhere
-  path_readlink → 0, "/ (deleted)", 11
+  path_readlink → ENOTSUP
   no Linux has checked this: `world.root.mkdir`
 
 look at an open file that is elsewhere
-  fd_filestat_ext → 0, of /open/d, dev 6, type 3, names 2, size 0, read then, written then, changed then, says 7, mode 0755, uid 0, gid 0, blocks 0, device 0
-  no Linux has checked this: `world.root.mkdir`
-
-ask for the flags of an open file that is elsewhere
-  fd_fdstat_get → 0, [0 0 1073741723 0 1073741823 0]
+  fd_filestat_ext → ENOTSUP
   no Linux has checked this: `world.root.mkdir`
 
 read a file that is elsewhere
-  fd_read → EBADF
+  fd_read → ENOTSUP
   no Linux has checked this: `world.root.mkdir`
 
 read at a place in a file that is elsewhere
-  fd_pread → ESPIPE
+  fd_pread → ENOTSUP
   no Linux has checked this: `world.root.mkdir`
 
 read a long piece of a file that is elsewhere
-  fd_read → EBADF
+  fd_read → ENOTSUP
+  no Linux has checked this: `world.root.mkdir`
+
+read nothing from a file that is elsewhere
+  fd_read → ENOTSUP
   no Linux has checked this: `world.root.mkdir`
 
 read a file that is elsewhere into two pieces
-  fd_read → EBADF
+  fd_read → ENOTSUP
   no Linux has checked this: `world.root.mkdir`
 
 write a file that is elsewhere
-  fd_write → EBADF
+  fd_write → ENOTSUP
   no Linux has checked this: `world.files`
 
 write at a place in a file that is elsewhere
-  fd_pwrite → ESPIPE
+  fd_pwrite → ENOTSUP
   no Linux has checked this: `world.files`
-
-let a file that is elsewhere append
-  fd_fdstat_set_flags → 0
-  root fd 0: now appends
-  no Linux has checked this: `world.files`
-
-never wait for a file that is elsewhere
-  fd_fdstat_set_flags → 0
-  root fd 0: now never waits
-  no Linux has checked this: `world.root.mkdir`
-
-lock a part of a file that is elsewhere, from its end
-  fd_lock → 0
-  the system: locks none → 1
-  lock of process 2 on number 7 of kind 26 from 0 to 0 is new: read
-  no Linux has checked this: `world.root.mkdir`
 
 make an open file that is elsewhere longer
-  fd_filestat_set_size → EINVAL
+  fd_filestat_set_size → ENOTSUP
   no Linux has checked this: `world.files`
 
 make a file that is elsewhere longer
   path_truncate → ENOTSUP
   no Linux has checked this: `world.files`
 
+rename a file that is elsewhere
+  path_rename → ENOTSUP
+  no Linux has checked this: `world.files`
+
+rename a file to a name that is elsewhere
+  path_rename → ENOTSUP
+  no Linux has checked this: `world.files`
+
+rename a file from one name that is elsewhere to another one
+  path_rename → ENOTSUP
+  no Linux has checked this: `world.files`
+
+rename a file that is elsewhere to a name in a directory that isn't there
+  path_rename → ENOTSUP
+  no Linux has checked this: `world.files`
+
+give a file that is elsewhere a second name
+  path_link → ENOTSUP
+  no Linux has checked this: `world.files`
+
+give a file a second name that is elsewhere
+  path_link → ENOTSUP
+  no Linux has checked this: `world.files`
+
 ask a file that is elsewhere how much there is to read
-  tty_ioctl → ENOTTY
+  tty_ioctl → ENOTSUP
   no Linux has checked this: `world.root.mkdir`
 
 move in a file that is elsewhere
-  fd_seek → ESPIPE
+  fd_seek → ENOTSUP
   no Linux has checked this: `world.root.mkdir`
 
 list a directory that is elsewhere
-  fd_readdir → ENOTDIR
+  fd_readdir → ENOTSUP
   no Linux has checked this: `world.root.mkdir`
 
 work in an open directory that is elsewhere
@@ -109,46 +117,43 @@ work in an open directory that is elsewhere
   no Linux has checked this: `world.root.mkdir`
 
 ask for the working directory, which is elsewhere
-  getcwd → 0, "/open/d", 7
+  getcwd → ENOTSUP
   no Linux has checked this: `world.root.mkdir`
 
 cut a file that is elsewhere
-  fd_filestat_set_size → EINVAL
+  fd_filestat_set_size → ENOTSUP
   no Linux has checked this: `world.files`
 
 cut a file that is elsewhere and open to read
-  fd_filestat_set_size → EINVAL
+  fd_filestat_set_size → ENOTSUP
   no Linux has checked this: `world.root.mkdir`
 
 ask for the room where a file is elsewhere
-  fd_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 0, free 0, of them for programs 0, files 0, free files 0
-  with a disk:
-    - fd_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 0, free 0, of them for programs 0, files 0, free files 0
-    + fd_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 0, free 0, of them for programs 0, files 256, free files 254
+  fd_statfs → ENOTSUP
   no Linux has checked this: `world.root.mkdir`
 
 take a file that is elsewhere for a terminal
-  tty_ioctl → ENOTTY
-  no Linux has checked this: `world.root.mkdir`
-
-poll a file that is elsewhere, to read
-  poll_oneoff → 0, 26 bytes #a0cfccc5, 1
-  no Linux has checked this: `world.root.mkdir`
-
-poll a file that is elsewhere, to write
-  poll_oneoff → 0, 26 bytes #c48562a1, 1
+  tty_ioctl → ENOTSUP
   no Linux has checked this: `world.root.mkdir`
 
 save a file that is elsewhere
-  fd_sync → EINVAL
+  fd_sync → ENOTSUP
   no Linux has checked this: `world.root.mkdir`
 
 give a file that is elsewhere other times
-  fd_filestat_set_times → EBADF
+  fd_filestat_set_times → ENOTSUP
   no Linux has checked this: `world.root.mkdir`
 
 give a file that is elsewhere another mode
-  fd_filestat_set_mode → ESPIPE
+  fd_filestat_set_mode → ENOTSUP
+  no Linux has checked this: `world.root.mkdir`
+
+poll a file that is elsewhere, to read
+  poll_oneoff → 0, 26 bytes #9ccfc679, 1
+  no Linux has checked this: `world.root.mkdir`
+
+poll a file that is elsewhere, to write
+  poll_oneoff → 0, 26 bytes #c88568ed, 1
   no Linux has checked this: `world.root.mkdir`
 
 watch a file that is elsewhere
@@ -157,10 +162,6 @@ watch a file that is elsewhere
 
 watch a file that is elsewhere no more
   epoll_ctl → EPERM
-  no Linux has checked this: `world.root.mkdir`
-
-read nothing from a file that is elsewhere
-  fd_read → 0, 0, nothing
   no Linux has checked this: `world.root.mkdir`
 
 write a file that is elsewhere and open to read

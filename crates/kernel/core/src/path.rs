@@ -2,6 +2,7 @@
 //! it from registers. Without the lock another Worker may change names meanwhile, so a caller compares the sequence words after.
 use crate::asks::missed;
 use crate::needs::Need;
+use crate::outside::{self, Entrance};
 use crate::proc::{self, Lead};
 use abi::Refusal;
 use abi::layout::{Errno, FileType, may, mode_bit, mode_flag, store};
@@ -15,7 +16,7 @@ use ground::ids::{EntryId, FileId, InodeId, Node, NodeWord, ProcId, Slot};
 use ground::lock::{Outside, Quiet};
 use ground::packed::Packed;
 use ground::tables::area::{Area, PATH_ROOM, Side, TRAIL};
-use ground::tables::processes::{Gid, Process, Uid};
+use ground::tables::processes::{Command, Gid, Process, Uid};
 use ground::tables::store::{Entry, Inode, Mode, NamePiece, OpenedBy, bucket, entry_count};
 use ground::word::Named;
 
@@ -385,11 +386,18 @@ impl Goal {
         }
     }
 }
+/// Where a path goes on.
+#[derive(Clone, Copy)]
+enum On {
+    /// Here. `rest` is where the text goes on from there, if it does.
+    At { at: Node, rest: Option<u32> },
+    /// In a folder of the computer, with the text from `rest` on.
+    Outside { from: Entrance, rest: Option<u32> },
+}
 /// Where one text has led.
 #[derive(Clone, Copy)]
 enum Reached {
-    /// Here. `rest` is where the text goes on from there, if it does.
-    At { at: Node, rest: Option<u32> },
+    Here(On),
     /// To a link, which is a name in the directory `from`.
     Link {
         from: Node,
@@ -466,8 +474,8 @@ impl<'held, R: Rule> Walk<'held, R> {
                 Node::Stored(inode) => self.go(path, end, place, inode)?,
                 Node::Computed(file) => self.step(path, end, place, file)?,
             };
-            let (found, rest) = match reached {
-                Reached::At { at, rest } => (at, rest),
+            let on = match reached {
+                Reached::Here(on) => on,
                 Reached::Link { from, link, rest } => {
                     if self.is_last(rest) {
                         self.ends_in_link = true;
@@ -483,6 +491,10 @@ impl<'held, R: Rule> Walk<'held, R> {
                         ControlFlow::Break(nameless) => return Ok(Ending::Nameless(nameless)),
                     }
                 }
+            };
+            let (found, rest) = match on {
+                On::At { at, rest } => (at, rest),
+                On::Outside { from, rest } => return Err(self.leave(from, rest, bytes)),
             };
             at = found;
             place = match rest {
@@ -518,17 +530,20 @@ impl<'held, R: Rule> Walk<'held, R> {
         loop {
             let row = at.row();
             let mode = row.mode().get();
-            // From here on the path is about files that are not in the tables. TypeScript asks whoever has them.
+            // From here on the path is about files that are not in the tables, whatever is left of it.
             if mode.has(mode_flag::OUTSIDE) {
-                return Err(Refusal::NotHere.into());
+                return Ok(Reached::Here(On::Outside {
+                    from: Entrance::Mount(at),
+                    rest: Some(place),
+                }));
             }
             let is_directory = mode.is(FileType::Dir);
             let from = skip_slashes(path, place, end);
             if from == end && (from == place || is_directory) {
-                return Ok(Reached::At {
+                return Ok(Reached::Here(On::At {
                     at: Node::Stored(at),
                     rest: None,
-                });
+                }));
             }
             if !is_directory {
                 return Err(Errno::ENOTDIR.into());
@@ -555,10 +570,10 @@ impl<'held, R: Rule> Walk<'held, R> {
                     let last = self.waiting == 0 && place == end;
                     return Err(self.rule.missing(self.area, at, name, last).into());
                 }
-                return Ok(Reached::At {
+                return Ok(Reached::Here(On::At {
                     at: Node::Computed(ProcId::TOP),
                     rest: Some(from),
-                });
+                }));
             };
             let child = entry.row().child().get().ok_or(Miss::Torn)?;
             self.rule.enter(child)?;
@@ -580,10 +595,10 @@ impl<'held, R: Rule> Walk<'held, R> {
         let here = Node::Computed(directory);
         let from = skip_slashes(path, place, end);
         if from == end && proc::is_directory(directory) {
-            return Ok(Reached::At {
+            return Ok(Reached::Here(On::At {
                 at: here,
                 rest: None,
-            });
+            }));
         }
         proc::may_search(quiet, self.who.uid, directory)?;
         let next = next_slash(path, from);
@@ -604,7 +619,7 @@ impl<'held, R: Rule> Walk<'held, R> {
                 link: at,
                 rest,
             },
-            _ => Reached::At { at, rest },
+            _ => Reached::Here(On::At { at, rest }),
         })
     }
     /// Goes on at what a link leads to, or ends there. When that is a text, it is read from here on, and what is left behind the link
@@ -615,7 +630,7 @@ impl<'held, R: Rule> Walk<'held, R> {
         from: Node,
         link: Node,
         rest: Option<u32>,
-    ) -> Result<ControlFlow<Nameless, (Node, Option<u32>)>, Miss> {
+    ) -> Result<ControlFlow<Nameless, On>, Miss> {
         count_link(self.area)?;
         match link {
             Node::Stored(link) => {
@@ -626,9 +641,9 @@ impl<'held, R: Rule> Walk<'held, R> {
                 self.rule.through(link)?;
                 let lead = proc::lead(quiet, self.area, self.who, process, link);
                 match lead.unpack()? {
-                    Lead::To(node) => {
+                    Lead::To(at) => {
                         self.name = proc::opened_by(quiet, link);
-                        return Ok(ControlFlow::Continue((node, rest)));
+                        return Ok(ControlFlow::Continue(On::At { at, rest }));
                     }
                     // Whatever goes on behind it wants a directory.
                     Lead::Open(_) if rest.is_some() || self.waiting > 0 => {
@@ -637,19 +652,39 @@ impl<'held, R: Rule> Walk<'held, R> {
                     Lead::Open(file) => {
                         return Ok(ControlFlow::Break(Nameless { link, file }));
                     }
+                    Lead::Outside(file) => {
+                        let from = Entrance::Open(file);
+                        return Ok(ControlFlow::Continue(On::Outside { from, rest }));
+                    }
                     Lead::Path => {}
                 }
             }
         }
-        if let Some(rest) = rest {
-            const { assert!(LOOP_MAX <= TRAIL) };
-            let waits = self.area.trail().at(self.waiting);
-            waits.text().put(self.text);
-            waits.place().put(rest);
-            self.waiting += 1;
-        }
+        self.wait(rest);
         self.text = Some(link);
-        Ok(ControlFlow::Continue((from, Some(0))))
+        Ok(ControlFlow::Continue(On::At {
+            at: from,
+            rest: Some(0),
+        }))
+    }
+    /// The path goes on in a folder of the computer. `own` is how long it is itself.
+    #[inline(always)]
+    fn leave(&mut self, from: Entrance, rest: Option<u32>, own: u32) -> Miss {
+        self.wait(rest);
+        leave(self.area, self.looks, from, self.waiting, own)
+    }
+    /// What is behind a link, or behind a folder of the computer, waits on the trail.
+    #[inline(always)]
+    fn wait(&mut self, rest: Option<u32>) {
+        let Some(rest) = rest else {
+            return;
+        };
+        // Behind the last link there may be a folder too.
+        const { assert!(LOOP_MAX < TRAIL) };
+        let waits = self.area.trail().at(self.waiting);
+        waits.text().put(self.text);
+        waits.place().put(rest);
+        self.waiting += 1;
     }
     /// Goes on with what has waited last, and tells from where.
     #[inline(always)]
@@ -666,21 +701,57 @@ impl<'held, R: Rule> Walk<'held, R> {
             return Ok((self.area.path(Side::First), own));
         };
         let to = self.area.path(Side::Second);
-        let bytes = match link {
-            Node::Stored(link) => {
-                let bytes = size_of_link(link).ok_or(Miss::Torn)?;
-                lay_out_link(self.area, Side::Second, link, bytes);
-                bytes
-            }
-            Node::Computed(link) => {
-                let looks = self.looks.ok_or(Miss::UnderLock)?;
-                let bytes = proc::copy_exe(looks.quiet, self.area, link, to);
-                to.put_byte(bytes, SLASH);
-                bytes
-            }
-        };
+        let bytes = say(self.area, self.looks, link, to)?;
         Ok((to, bytes))
     }
+}
+/// Puts what a link says to `to`, with a slash behind it, and answers how long it is.
+#[inline(always)]
+fn say(area: &Area, looks: Option<Looks>, link: Node, to: &Bytes) -> Result<u32, Miss> {
+    match link {
+        Node::Stored(link) => {
+            let bytes = size_of_link(link).ok_or(Miss::Torn)?;
+            lay_out_link(area, link, bytes, to);
+            Ok(bytes)
+        }
+        Node::Computed(link) => {
+            let Looks { quiet, .. } = looks.ok_or(Miss::UnderLock)?;
+            let bytes = proc::copy_exe(quiet, area, link, to);
+            to.put_byte(bytes, SLASH);
+            Ok(bytes)
+        }
+    }
+}
+/// The path goes on in a folder of the computer. What is left of it waits on the trail, in `waiting` pieces.
+#[inline(never)]
+fn leave(area: &Area, looks: Option<Looks>, from: Entrance, waiting: u32, own: u32) -> Miss {
+    from.note(area);
+    match put_together(area, looks, waiting, own) {
+        Ok(()) => Refusal::Outside.into(),
+        Err(miss) => miss,
+    }
+}
+#[inline(always)]
+fn put_together(area: &Area, looks: Option<Looks>, waiting: u32, own: u32) -> Result<(), Miss> {
+    for piece in (0..waiting).rev() {
+        let waited = area.trail().at(piece);
+        let place = waited.place().get();
+        let Some(link) = waited.text().get() else {
+            outside::add(area, area.path(Side::First).part(place, own - place))?;
+            continue;
+        };
+        // All of its text goes behind what is there, and then the part that was read already goes away.
+        let done = outside::left(area, Side::First).unread().get();
+        if done + room_of(link)? > PATH_ROOM {
+            return Err(Errno::ENAMETOOLONG.into());
+        }
+        let text = area.path(Side::Second).part(done, PATH_ROOM - done);
+        let bytes = say(area, looks, link, text)?;
+        // Without the lock somebody may have made it shorter by now.
+        let more = bytes.checked_sub(place).ok_or(Miss::Torn)?;
+        outside::add(area, text.part(place, more))?;
+    }
+    Ok(())
 }
 /// Follows a path wherever it goes, also through `/proc`. `looks` is the process that asks.
 #[inline(never)]
@@ -728,7 +799,12 @@ pub fn walk_by<R: Rule>(
 /// Another path begins, which may have as many links as the one before.
 #[inline(always)]
 pub fn count_links_anew(area: &Area) {
-    area.links().put(0);
+    count_links_from(area, 0);
+}
+/// The same for one that has gone through so many already.
+#[inline(always)]
+pub fn count_links_from(area: &Area, passed: u32) {
+    area.links().put(passed);
 }
 /// All links on the way count, not only nested ones: links that name each other branch without end.
 #[inline(always)]
@@ -742,10 +818,9 @@ pub fn count_link(area: &Area) -> Result<(), Errno> {
     }
 }
 #[inline(never)]
-pub fn lay_out_link(area: &Area, side: Side, link: InodeId, bytes: u32) {
-    let path = area.path(side);
-    link_text(link, bytes, path);
-    path.put_byte(bytes, SLASH);
+pub fn lay_out_link(area: &Area, link: InodeId, bytes: u32, to: &Bytes) {
+    link_text(link, bytes, to);
+    to.put_byte(bytes, SLASH);
     area.linked().put(area.linked().get() + bytes);
 }
 /// What links have said counts as calls, as a long path does. A program could make this Worker read much with a short path.
@@ -778,7 +853,7 @@ fn is_still_above(parent: &Inode, row: &Inode) -> bool {
         && row.volume().is(parent.volume().get())
 }
 #[inline(always)]
-fn skip_slashes(path: &Bytes, mut place: u32, end: u32) -> u32 {
+pub fn skip_slashes(path: &Bytes, mut place: u32, end: u32) -> u32 {
     while place < end && path.byte(place) == SLASH {
         place += 1;
     }
@@ -829,6 +904,18 @@ pub fn size_of_link(link: InodeId) -> Option<u32> {
     } else {
         None
     }
+}
+/// How much room the text of a link needs to be laid out, with the slash behind it.
+#[inline(always)]
+fn room_of(link: Node) -> Result<u32, Miss> {
+    let text = match link {
+        Node::Stored(link) => {
+            let bytes = size_of_link(link).ok_or(Miss::Torn)?;
+            bytes.next_multiple_of(NamePiece::BYTES)
+        }
+        Node::Computed(_) => Command::TEXT_BYTES,
+    };
+    Ok(text + 1)
 }
 /// Copies the text of a link to `to`, where there is room for whole pieces.
 #[inline(always)]

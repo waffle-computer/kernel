@@ -107,9 +107,10 @@ fn end_of(row: &File, end: FileKind, is_open: bool) -> Result<PipeId, Refusal> {
     if row.kind().is(FileKind::Fifo) {
         return Ok(fifos::pipe_behind(row));
     }
-    // TypeScript reads and writes these. A different kind means the descriptor changed before we took the lock.
+    // TypeScript reads and writes a terminal. A different kind means the descriptor changed before we took the lock.
     match row.kind().get() {
-        Some(FileKind::Terminal | FileKind::Folder) => Err(Refusal::NotHere),
+        Some(FileKind::Folder) => Err(Refusal::Outside),
+        Some(FileKind::Terminal) => Err(Refusal::NotHere),
         _ => Err(ANOTHER_BY_NOW),
     }
 }

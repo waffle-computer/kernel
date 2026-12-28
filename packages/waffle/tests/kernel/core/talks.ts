@@ -12,7 +12,7 @@ import {
   TIMEVAL_BYTES,
   TypeFlag,
 } from "../../../kernel/abi/socket-wire.ts"
-import { Clock, ENXIO, FT_SOCKET, FT_SYMLINK, Open } from "../../../kernel/abi/wire.ts"
+import { Clock, ENOTSUP, ENXIO, FT_SOCKET, FT_SYMLINK, Open } from "../../../kernel/abi/wire.ts"
 import { FileSystem } from "../../../kernel/core-ts/combined/devices.ts"
 import { Socket } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import {
@@ -28,6 +28,7 @@ import { CheckedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
 import { type Case, isInRust as isFileCallInRust, runCases } from "./findings.ts"
 import { reachesOthersBy, settle, socketWord } from "./gateways.ts"
+import { FOLDER, mountOutside } from "./outside.ts"
 import { fstat, modeOf, ownerOf, symlink } from "./programs.ts"
 import { childOf, secondThread, thread } from "./relatives.ts"
 import { type Asked, forErrors, inTime, toRead, toWrite } from "./polling.ts"
@@ -286,6 +287,18 @@ const cases: Readonly<Record<string, Case>> = {
       talker.connect(client, unix("/open/name")),
       NetErrno.CONNREFUSED,
     )
+    f.isWhole(h)
+    isInRust(f, h, "bind", "connect")
+  },
+  "a folder of the computer has no sockets of programs, and nobody but the kernel has to know that"(
+    f,
+  ) {
+    const h = new Hand(false)
+    mountOutside(h.world.files)
+    const talker = new Talker(f, h)
+    const name = putAddress(talker.program.place.memory!, unix(`${FOLDER}/name`))
+    for (const call of ["bind", "connect"] as const)
+      f.equal(call, talker.net(call, talker.socket(Domain.UNIX), ...name), ENOTSUP)
     f.isWhole(h)
     isInRust(f, h, "bind", "connect")
   },

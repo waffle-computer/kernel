@@ -3,6 +3,7 @@ use super::names::{above, may_look, name_of, node_of, open_as};
 use super::{About, Subject, shapes};
 use crate::calls::{Caller, begin, can_be_path};
 use crate::commands::copy_path;
+use crate::outside;
 use crate::path::{Goal, Who, count_links_anew, walk_all};
 use crate::terminals;
 use crate::whole_path::{Called, TextBytes, leads_to, say_entry, say_path as say_stored};
@@ -108,14 +109,20 @@ fn say_link(
         }
         About::Entry(ProcEntry::Cwd) => {
             let file = home.row().cwd().get().ok_or(Errno::ENOENT)?;
-            let directory = node_of(file)?.ok_or(Errno::ENOENT)?;
+            if outside::is_there(file) {
+                return Err(outside::ask_name(me.area(), file).into());
+            }
+            let directory = node_of(file).ok_or(Errno::ENOENT)?;
             say_file(quiet, text, directory, OpenedBy::UNKNOWN, called)
         }
         About::Entry(ProcEntry::Exe) => say_exe(quiet, me, text, home, called),
         About::Entry(_) => Err(Errno::EINVAL.into()),
         About::Open(fd) => {
             let file = open_as(home, fd).ok_or(Errno::ENOENT)?;
-            match node_of(file)? {
+            if outside::is_there(file) {
+                return Err(outside::ask_name(me.area(), file).into());
+            }
+            match node_of(file) {
                 Some(node) => say_file(quiet, text, node, name_of(file), called),
                 None => Ok(say_nameless(text, file)?),
             }
@@ -180,6 +187,11 @@ fn say_exe(
     }
     match follow(quiet, me.worker, me.thread.home().get(), bytes).unpack() {
         Ok(goal) => say_file(quiet, text, goal.named(), goal.name(), called),
+        // As it was given. Links in it stay, because only the host knows those in its folder.
+        Err(Refusal::Outside) => {
+            text.copy(path.part(0, bytes));
+            Ok(())
+        }
         Err(Refusal::Errno(_)) => {
             text.copy(path.part(0, bytes));
             // `say_program` may have found a file without a name.
