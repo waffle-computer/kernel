@@ -136,7 +136,8 @@ const FIRST_COPY = 10
 const RAN_AND_RESTARTS = 1 | 2
 const chosen = coreNamed(process.env.LAB_CORE)
 const isRust = chosen !== Core.TYPESCRIPT
-const AFTER_THREADS = "descriptor lookups keep taking the lock after the last sibling leaves until exec"
+const AFTER_THREADS =
+  "descriptor lookups keep taking the lock after the last sibling leaves until exec"
 const LOST_AT_END = "a Worker is lost while a program ends, and its parent hears how it ended"
 
 class Lost extends Error {}
