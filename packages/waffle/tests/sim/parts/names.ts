@@ -35,8 +35,9 @@ const TABLES: readonly Table[] = [
   table("command", K.COMMAND_BASE, K.COMMAND_WORDS),
   table("module word", K.MODULE_BASE, 1),
   table("socket", M.SOCKET_BASE, M.Socket.WORDS, M.Socket),
+  table("fifo", M.FIFO_BASE, M.Fifo.WORDS, M.Fifo),
   // Of a feature without a part of its own here.
-  table("module word", M.FIFO_BASE, 1),
+  table("module word", M.INOTIFY_BASE, 1),
   table("epoll", M.EPOLL_BASE, M.Epoll.WORDS, M.Epoll),
   table("watch", M.WATCH_BASE, M.Watch.WORDS, M.Watch),
   table("file lock", M.LOCK_BASE, M.Lock.WORDS, M.Lock),

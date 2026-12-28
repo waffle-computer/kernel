@@ -3,16 +3,15 @@
 //!
 //! As on Linux that makes a new open file with flags of its own. Who may do it is said by the file that is open, and not by how that
 //! was opened: the end of a pipe for reading leads to one for writing as well.
-use crate::attributes::{tell_linked, told_rights};
+use crate::attributes::{tell_nameless, told_rights};
 use crate::calls::{Behind, Caller};
 use crate::files::bind;
 use crate::path::Who;
 use crate::pipes::open_end;
-use crate::proc;
 use crate::terminals::{TerminalName, open_named};
 use abi::Refusal;
 use abi::layout::Errno;
-use ground::ids::{Fd, ProcId};
+use ground::ids::{Fd, FileId};
 use ground::lock::Locked;
 use ground::packed::Packed;
 use ground::tables::files::FileFlags;
@@ -22,7 +21,7 @@ use ground::tables::files::FileFlags;
 pub fn reopen(
     locked: Locked,
     caller: u32,
-    link: ProcId,
+    file: FileId,
     wanted: i32,
     flags: FileFlags,
     closes_with_exec: bool,
@@ -34,7 +33,7 @@ pub fn reopen(
         closes_with_exec,
         takes,
     };
-    Packed::new(open_linked(locked, me, link, wanted, how))
+    Packed::new(open_anew(locked, me, file, wanted, how))
 }
 #[derive(Clone, Copy)]
 struct How {
@@ -43,10 +42,10 @@ struct How {
     takes: bool,
 }
 #[inline(always)]
-fn open_linked(
+fn open_anew(
     locked: Locked,
     me: Caller,
-    link: ProcId,
+    file: FileId,
     wanted: i32,
     how: How,
 ) -> Result<Fd, Refusal> {
@@ -55,13 +54,11 @@ fn open_linked(
         closes_with_exec: closes,
         takes,
     } = how;
-    let quiet = locked.quiet();
-    let file = proc::open_file(quiet, link).ok_or(Errno::ENOENT)?;
     // It has no name to open. So that `fstat` and the like work, the descriptor is for the very same open file.
     if flags.is_path_only() {
         return Ok(bind(locked, me, file, closes)?);
     }
-    tell_linked(quiet, me.number(), link).unpack()?;
+    tell_nameless(locked.quiet(), me.number(), file).unpack()?;
     told_rights(me.area().out()).let_use(Who::of(me.process), wanted)?;
     let row = file.row();
     let name = match Behind::of(row.kind().get()) {

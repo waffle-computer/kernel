@@ -11,6 +11,9 @@ import { familySearchesOf } from "../parts/families/orders.ts"
 import { families } from "../parts/families/suite.ts"
 import { fastSearchesOf } from "../parts/fast/orders.ts"
 import { fastCalls } from "../parts/fast/suite.ts"
+import { stuckBurial } from "../parts/fifo/faults.ts"
+import { fifoSearchesOf } from "../parts/fifo/orders.ts"
+import { fifo } from "../parts/fifo/suite.ts"
 import { fileLockSearchesOf } from "../parts/file-locks/orders.ts"
 import { fileLocks } from "../parts/file-locks/suite.ts"
 import { keptFileSearchesOf } from "../parts/kept-files/orders.ts"
@@ -60,6 +63,7 @@ const pipeInRust: typeof pipe = {
   sometimes: pipe.sometimes.concat(BEGAN_ANEW),
 }
 const epollInRust = inRust(epoll, RustFaults.EPOLL)
+const fifoInRust = inRust(fifo, RustFaults.FIFO.concat(stuckBurial))
 const fileLocksInRust = inRust(fileLocks, RustFaults.FILE_LOCKS)
 const keptFilesInRust = inRust(keptFiles, RustFaults.KEPT_FILES)
 /** Only this core is told of sockets here, see `parts/socket/suite.ts`. */
@@ -74,6 +78,7 @@ export const partSuitesInRust: readonly AnySuite[] = [
   fastCallsInRust,
   pipeInRust,
   epollInRust,
+  fifoInRust,
   fileLocksInRust,
   keptFilesInRust,
   socketInRust,
@@ -100,6 +105,7 @@ export const partSearchesInRust = named({
   ...pipeSearchesOf(pipeInRust),
   ...pipeSearchesOfRust(pipeInRust),
   ...epollSearchesOf(epollInRust),
+  ...fifoSearchesOf(fifoInRust),
   ...fileLockSearchesOf(fileLocksInRust),
   ...keptFileSearchesOf(keptFilesInRust),
   ...socketSearchesOf(socketInRust),

@@ -110,6 +110,7 @@ export {
 /** How `eventfd`, `timerfd_create`, `signalfd` and the like make a descriptor. */
 export { Flag } from "../../kernel/core-ts/terminals/event-calls.ts"
 export { takeSignal, TimerClock } from "../../kernel/core-ts/terminals/kernel/events.ts"
+export { Fifos } from "../../kernel/core-ts/terminals/kernel/fifos.ts"
 export { Kind } from "../../kernel/core-ts/terminals/kernel/kinds.ts"
 export { Epolls } from "../../kernel/core-ts/terminals/kernel/epoll.ts"
 export { Flow, L as LineWord, RINGS } from "../../kernel/core-ts/terminals/kernel/line.ts"
