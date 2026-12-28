@@ -105,7 +105,11 @@ const cases: Readonly<Record<string, Case>> = {
     program.list([BUFFER, 1])
     f.equal("an empty pipe", program.read(read), Errno.AGAIN)
     f.equal("the source heard the read", wakes(), 1)
-    f.equal("poll for data", program.poll(toRead(poll), now), 0)
+    // A timer after the pipe used to make Rust retry after it had already queued the wake.
+    const timing = new Timing(h)
+    const timer = timing.create()
+    timing.set(timer, LONG_MS)
+    f.equal("poll the pipe before an armed timer", program.poll(toRead(poll), toRead(timer), now), 0)
     f.equal("the source heard the poll", wakes(), 2)
     const epoll = program.epoll()!
     f.equal("watch for data", program.watch(epoll, watch), 0)

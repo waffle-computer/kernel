@@ -153,6 +153,11 @@ fn readiness_of(
         Behind::Store => reads.and(writes),
         Behind::Pipe(End::Read) => {
             let pipe = row.pipe().get();
+            // A later timer can restart the pass. Undo restores the source but cannot recall its wake,
+            // so get the clock before asking for deferred input.
+            if want.reads() && !pipe.row().source().is(None) {
+                now.moment()?;
+            }
             let has_bytes = want.reads() && pipes::readable(locked, pipe) != 0;
             let is_over = Ready::HANGUP.only_if(pipes::is_over(pipe));
             reads.only_if(has_bytes).and(is_over)
