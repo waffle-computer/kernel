@@ -14,8 +14,8 @@ const LIMIT_MS = 60_000
 const PAGES = 16_384
 /** More than the page may have files open with the core in Rust. */
 const DEEPER = 1_500
-/** The page has the top and the 32 lowest directories open, and what it looks at for a moment. */
-const MOST_OPEN = 36
+/** The top, the 32 lowest directories, one more for a moment, and the folder itself. */
+const MOST_OPEN = 35
 
 const TREE = "/tmp/tree"
 const [OTHER, OUT] = ["/tmp/other", "/tmp/out"] as const
@@ -25,6 +25,8 @@ const at = (level: number): string =>
   [TREE].concat(Array.from({ length: level }, (_, above) => `${above + 1}`)).join("/")
 /** The lowest directory that isn't open while the page is at the bottom, and the one in it. From there it has to find the way back. */
 const [ABOVE, BELOW] = [LEVELS - 32, LEVELS - 31]
+/** At least as many rows as have become free when a new directory needs one. */
+const FREED = 3 * LEVELS
 const kept = bytesOf("kept")
 
 const WAYS: Readonly<Record<string, (all: FileRuntime) => Promise<boolean>>> = {
@@ -38,14 +40,13 @@ const WAYS: Readonly<Record<string, (all: FileRuntime) => Promise<boolean>>> = {
     }
   },
 }
-/** Each directory has the next one in it and then a file, so that something is left to do in it on the way back. */
+/** Each directory has the next one in it, and a file that is newer, so that something is left to do in it on the way back. */
 async function deepTree(): Promise<FileRuntime> {
   const all = await start()
   const { system } = all.beside
-  for (let level = 0; level <= LEVELS; level++) {
-    expect(system.mkdir(at(level))).toBe(0)
-    if (level > 0) expect(system.write(`${at(level - 1)}/file`, bytesOf("gone"))).toBe(4)
-  }
+  for (let level = 0; level <= LEVELS; level++) expect(system.mkdir(at(level))).toBe(0)
+  for (let level = 0; level <= LEVELS; level++)
+    expect(system.write(`${at(level)}/file`, bytesOf("gone"))).toBe(4)
   return all
 }
 /** `change` comes once, when all below `BELOW` is gone and the page is still in there. */
@@ -68,13 +69,14 @@ function removeAbove({ beside: { system, world } }: FileRuntime): number {
 }
 /** A directory with this row, which another one had until now. Its files have the names of those that go. */
 function makeInRow({ beside: { system, world } }: FileRuntime, row: number): string {
-  for (let turn = 0; ; turn++) {
+  for (let turn = 0; turn < FREED; turn++) {
     const path = `${OTHER}${turn}`
     expect(system.mkdir(path)).toBe(0)
     if (world.rowOf(path) !== row) continue
     expect(system.write(`${path}/file`, kept)).toBe(4)
     return path
   }
+  throw new Error(`no new directory has row ${row}: something still holds it`)
 }
 
 for (const [way, remove] of Object.entries(WAYS)) {
@@ -84,9 +86,10 @@ for (const [way, remove] of Object.entries(WAYS)) {
       const all = await start({ pages: PAGES })
       const names = Array.from({ length: DEEPER }, () => "d").join("/")
       await all.filesystem.mkdirp(`${TREE}/${names}`)
+      const before = all.open()
       let most = 0
       aroundSteps(all.files, (step) => {
-        most = Math.max(most, all.open())
+        most = Math.max(most, all.open() - before)
         return step()
       })
       expect(await remove(all)).toBe(true)

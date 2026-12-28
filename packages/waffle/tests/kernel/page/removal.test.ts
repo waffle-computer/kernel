@@ -4,7 +4,14 @@ import { Errno } from "../../../vfs/errno.ts"
 import { StoreErrno } from "../core.ts"
 import { isInRust } from "../core/files.ts"
 import { chooseForFile } from "../scene.ts"
-import { afterLook, type Around, aroundLooks, aroundRemoval, aroundSteps } from "./after-look.ts"
+import {
+  afterLook,
+  type Around,
+  aroundListing,
+  aroundLooks,
+  aroundRemoval,
+  aroundSteps,
+} from "./after-look.ts"
 import { errnoOf, type FileRuntime } from "./api/files/file-runtime.ts"
 import { bytesOf, endAll, start } from "./api/rooted/product.ts"
 
@@ -366,22 +373,22 @@ test("a folder's unlink() takes away many names", async () => {
     expect(system.stat(TREE)).toBe(-StoreErrno.NOENT)
   }
 })
-test("a folder's unlink() reads the names of a directory once", async () => {
-  const all = await start()
-  const { beside, files } = all
-  makeTree(beside.system, HERE)
-  expect(beside.system.write(`${HERE}/file`, bytesOf("kept"))).toBe(4)
-  expect(beside.system.mkdir(`${TREE}/first`)).toBe(0)
-  const readdir = files.readdir.bind(files)
-  let names = 0
-  files.readdir = (...given) => {
-    for (const enough = Math.min(names + 300, MOST_NAMES); names < enough; names++)
-      expect(beside.system.link(`${HERE}/file`, `${TREE}/${names}`)).toBe(0)
-    return readdir(...given)
-  }
-  expect(await WAYS["a folder's unlink()"]!(all)).toBe(true)
-  expect(names).toBe(300)
-})
+for (const [way, remove] of Object.entries(WAYS))
+  test(`${way} reads the names of a directory once`, async () => {
+    const all = await start()
+    const { system } = all.beside
+    makeTree(system, HERE)
+    expect(system.write(`${HERE}/file`, bytesOf("kept"))).toBe(4)
+    expect(system.mkdir(`${TREE}/first`)).toBe(0)
+    let names = 0
+    aroundListing(all.files, (read) => {
+      for (const enough = Math.min(names + 300, MOST_NAMES); names < enough; names++)
+        expect(system.link(`${HERE}/file`, `${TREE}/${names}`)).toBe(0)
+      return read()
+    })
+    expect(await remove(all)).toBe(true)
+    expect(names).toBe(300)
+  })
 test("a directory that a volume hides goes, unless there is one in it", async () => {
   const { all } = await withVolume()
   const { root, system } = all.beside
