@@ -5,6 +5,7 @@ use super::{add, remove};
 use crate::attributes::may_use;
 use crate::calls::{AT_CWD, Caller, Given, begin};
 use crate::files::find_goal;
+use crate::outside::not_there;
 use crate::path::Ending;
 use crate::proc;
 use crate::stat::Head64;
@@ -53,6 +54,7 @@ pub extern "C" fn watch_file(
         // Nothing is ever told about what has no name. Its watch only needs a number, and has that by the link.
         add(locked, inotify, goal.named(), mask)
     })
+    .map_err(not_there)
     .into()
 }
 /// What Linux looks at before the path.

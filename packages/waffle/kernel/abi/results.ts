@@ -29,6 +29,9 @@ export function accessErrno<P>(
   return (stat.access & access) === 0 ? EBADF : 0
 }
 
+export const FILESTAT_BYTES = 64
+/** With what Preview 1 leaves out. */
+export const FILESTAT_EXT_BYTES = 96
 enum StatExt {
   MODE = 1,
   OWNER = 2,

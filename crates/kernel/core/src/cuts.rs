@@ -33,16 +33,31 @@ pub extern "C" fn truncate_at(
     d: v128,
 ) -> LongAnswer {
     let (me, mut outside) = begin(caller);
-    let given = Given::new(directory, true, bytes, Head64(a, b, c, d));
+    // Once here, because each step below asks for it again.
+    let given = Given::new(directory, true, bytes, Head64(a, b, c, d)).loaded(me);
     let ms = host::now(&outside);
     let left = edit(&mut outside, me.worker, |edit| {
         // Whether there is such a file counts only after this.
         is_size(size)?;
-        if begun == OVER {
-            begin_cut(edit, me, given, size, ms)
+        let is_first = begun == OVER;
+        let found = if is_first {
+            find_to_cut(edit, me, given, size)?
         } else {
-            cut_on(edit, me, given, Begun(begun), size, ms)
+            Begun(begun).find(edit.quiet(), me, given)?
+        };
+        let Some(inode) = found else {
+            return Ok(OVER);
+        };
+        // Others may have changed the file since the first step. All of this call comes before that, so a later one only takes more
+        // away, and the call is over when there is nothing to take.
+        let size = size_of_file(size)?;
+        let row = inode.row();
+        let has_more = is_first || row.aux().is(0) && row.size().get() > size;
+        if has_more && cut(edit, me, inode, size, ms)? {
+            return Ok(Begun::of(inode).0);
         }
+        tell_cut(edit, me, given, inode);
+        Ok(OVER)
     });
     charge_links(&outside, me.area());
     left.into()
@@ -96,9 +111,14 @@ impl Begun {
     }
 }
 
-/// The first step, which looks at what the caller may do.
+/// The first step looks at what the caller may do. Nothing when there is a file without contents that it could take away.
 #[inline(always)]
-fn begin_cut(edit: Edit, me: Caller, given: Given, size: i64, ms: f64) -> Result<u64, Refusal> {
+fn find_to_cut(
+    edit: Edit,
+    me: Caller,
+    given: Given,
+    size: i64,
+) -> Result<Option<InodeId>, Refusal> {
     let question = given.by(edit.quiet(), me)?;
     let inode = match find_goal(edit.quiet(), question)?.ending() {
         Ending::File(Node::Stored(inode)) => inode,
@@ -110,7 +130,7 @@ fn begin_cut(edit: Edit, me: Caller, given: Given, size: i64, ms: f64) -> Result
         Ending::File(Node::Computed(file)) => {
             proc::may_open(edit.quiet(), question.who.uid, file, open_flag::WRITE)?;
             size_of_file(size)?;
-            return Ok(OVER);
+            return Ok(None);
         }
     };
     let row = inode.row();
@@ -129,51 +149,18 @@ fn begin_cut(edit: Edit, me: Caller, given: Given, size: i64, ms: f64) -> Result
     if size > 0.0 && !row.aux().is(0) {
         asks::contents(me.area(), inode, Wants::ToChange).unpack()?;
     }
-    cut(edit, me, given, inode, size, ms)
+    Ok(Some(inode))
 }
-/// A later step. Others may have changed the file since. All of this call comes before that, so it only takes more away, and it is
-/// over when there is nothing to take.
+/// Takes the end of the file away, or a part of it. Answers whether there is more.
 #[inline(always)]
-fn cut_on(
-    edit: Edit,
-    me: Caller,
-    given: Given,
-    begun: Begun,
-    size: i64,
-    ms: f64,
-) -> Result<u64, Refusal> {
-    let Some(inode) = begun.find(edit.quiet(), me, given)? else {
-        return Ok(OVER);
-    };
-    let row = inode.row();
-    let size = size_of_file(size)?;
-    if row.aux().is(0) && row.size().get() > size {
-        return cut(edit, me, given, inode, size, ms);
-    }
-    tell_cut(edit, me, given, inode);
-    Ok(OVER)
-}
-#[inline(always)]
-fn cut(
-    edit: Edit,
-    me: Caller,
-    given: Given,
-    inode: InodeId,
-    size: f64,
-    ms: f64,
-) -> Result<u64, Refusal> {
+fn cut(edit: Edit, me: Caller, inode: InodeId, size: f64, ms: f64) -> Result<bool, Refusal> {
     let resized = resize(edit, me.process, inode, size, ms);
-    let is_more_left = resized.map_err(|halt| match halt {
+    resized.map_err(|halt| match halt {
         Halt::Refused(refusal) => refusal,
         Halt::Cold(page) => Need::Page(inode, page).note(me.area()),
         // Nobody changes a file while this has the lock.
         Halt::Torn => ground::trap(),
-    })?;
-    if is_more_left {
-        return Ok(Begun::of(inode).0);
-    }
-    tell_cut(edit, me, given, inode);
-    Ok(OVER)
+    })
 }
 /// Once for the whole call.
 #[inline(always)]

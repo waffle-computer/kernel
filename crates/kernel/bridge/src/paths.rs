@@ -1,10 +1,11 @@
 //! Calls with a path: `path_open`, `path_open_mode` and `path_filestat_ext`.
-use crate::attributes::told;
+use crate::attributes::told_of_path;
 use crate::fifos;
-use crate::program::{Path, Span, bad_address};
+use crate::onward::{Led, through};
+use crate::program::{Path, Span};
 use crate::registers::{self, Found};
 use crate::starts::Starts;
-use crate::turns::{Call, Done, elsewhere, finish, turns};
+use crate::turns::{Call, Done, finish, turns};
 use crate::{Here, again, errno_of};
 use abi::layout::{Errno, FileType, access, open, open_how, stat_has, store, wire};
 use abi::makes_directory;
@@ -61,22 +62,18 @@ pub extern "C" fn path_filestat_ext(
     out: u32,
     size: u32,
 ) -> Done {
-    turns(bytes);
     if size != STAT_BYTES {
+        turns(bytes);
         return finish(Call::Stat, bytes, Errno::EINVAL as i32);
     }
-    let told = Path::of(path, bytes).map_or_else(bad_address, |path| {
-        told::<STAT_BYTES>(directory, out, |directory| {
-            path.send();
-            registers::stat(directory, flags & wire::FOLLOW, path)
-        })
-    });
-    match told {
-        Some(told) => finish(Call::Stat, bytes, errno_of(told)),
-        None => elsewhere(Call::Stat, path, bytes, || {
-            slow::path_filestat_ext(directory, flags, path, bytes, out, size)
-        }),
-    }
+    through(
+        Call::Stat,
+        path,
+        bytes,
+        0,
+        |led, path| told_of_path::<STAT_BYTES>(led, directory, flags, path, out),
+        || slow::path_filestat_ext(directory, flags, path, bytes, out, size),
+    )
 }
 /// The first `BYTES` bytes of the fields of `filestat_ext`. Preview 1 has the first 64.
 #[inline(always)]
@@ -157,25 +154,30 @@ impl Wanted {
         read | write | follow | self.fd_flags << open_how::FD_FLAGS_SHIFT
     }
     #[inline(always)]
-    fn open(&self) -> Here<()> {
-        turns(self.bytes);
+    fn through(&self, call: Call, there: impl Fn() -> i32) -> Done {
+        let refuse = |errno: Errno| {
+            turns(self.bytes);
+            finish(call, self.bytes, errno as i32)
+        };
         let Some(out) = Span::of(self.out, size_of::<u32>() as u32) else {
-            return bad_address();
+            return refuse(Errno::EFAULT);
         };
-        let Some(path) = Path::of(self.path, self.bytes) else {
-            // Linux looks at the flags before it looks for the path.
-            if makes_directory(self.flags) {
-                return Some(Err(Errno::EINVAL.into()));
-            }
-            return bad_address();
-        };
+        // Linux looks at the flags before it looks for the path.
+        if makes_directory(self.flags) {
+            return refuse(Errno::EINVAL);
+        }
+        let here = |led, path| self.open(led, path, out).map(errno_of);
+        through(call, self.path, self.bytes, 0, here, there)
+    }
+    #[inline(always)]
+    fn open(&self, mut led: Led, path: Path, out: Span) -> Here<()> {
         let how = self.how();
         let mut starts = Starts::at(self.directory);
         loop {
             let opened = match again::done_before() {
                 Some(opened) => Ok(opened),
                 None => starts.find(|directory, _| {
-                    path.send();
+                    let path = led.first(path);
                     registers::open(directory, self.flags, how, self.mode, path).result()
                 })?,
             };
@@ -212,14 +214,11 @@ pub extern "C" fn path_open(
         mode: PRIVATE,
         out,
     };
-    match wanted.open() {
-        Some(opened) => finish(Call::OpenPrivately, bytes, errno_of(opened)),
-        None => elsewhere(Call::OpenPrivately, path, bytes, || {
-            slow::path_open(
-                directory, follow, path, bytes, flags, rights, inheriting, fd_flags, out,
-            )
-        }),
-    }
+    wanted.through(Call::OpenPrivately, || {
+        slow::path_open(
+            directory, follow, path, bytes, flags, rights, inheriting, fd_flags, out,
+        )
+    })
 }
 #[unsafe(export_name = "runtime_fs.path_open_mode")]
 pub extern "C" fn path_open_mode(
@@ -245,12 +244,9 @@ pub extern "C" fn path_open_mode(
         mode,
         out,
     };
-    match wanted.open() {
-        Some(opened) => finish(Call::Open, bytes, errno_of(opened)),
-        None => elsewhere(Call::Open, path, bytes, || {
-            slow::path_open_mode(
-                directory, follow, path, bytes, flags, rights, inheriting, fd_flags, mode, out,
-            )
-        }),
-    }
+    wanted.through(Call::Open, || {
+        slow::path_open_mode(
+            directory, follow, path, bytes, flags, rights, inheriting, fd_flags, mode, out,
+        )
+    })
 }

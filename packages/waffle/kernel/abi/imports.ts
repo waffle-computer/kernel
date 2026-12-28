@@ -25,7 +25,15 @@ import {
   type SystemCall,
 } from "./placement.ts"
 import { HANGUP, PollBit, RDHUP_MARK, REVENTS_MARK, REVENTS_SHIFT, Sub } from "./poll-wire.ts"
-import { accessErrno, areEmpty, MOST_AT_ONCE, resultOf, writeStat } from "./results.ts"
+import {
+  accessErrno,
+  areEmpty,
+  FILESTAT_BYTES,
+  FILESTAT_EXT_BYTES,
+  MOST_AT_ONCE,
+  resultOf,
+  writeStat,
+} from "./results.ts"
 import { releasedImports } from "./today/released.ts"
 import { LEAVE } from "./trap.ts"
 import {
@@ -66,8 +74,6 @@ import {
 
 const FOLLOW = 1
 const FDSTAT_BYTES = 24
-const FILESTAT_BYTES = 64
-const FILESTAT_EXT_BYTES = 96
 const DIRENT_BYTES = 24
 const WAIT_BYTES = 20
 const SIGINFO_BYTES = 24

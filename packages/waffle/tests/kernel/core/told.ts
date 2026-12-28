@@ -5,8 +5,10 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
+import { EBADF, EDQUOT, EIO } from "../../../kernel/abi/wire.ts"
 import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
 import type { HostCalls } from "../../../kernel/core/host-calls.ts"
+import { CoreInRust } from "../../../kernel/node/folder/in-rust/core.ts"
 import {
   F,
   FD_CLOEXEC,
@@ -14,12 +16,11 @@ import {
   type Kernel,
   Kind,
   MAX_FILES,
+  PAGE_OWNER,
+  type RustCore,
   Signal,
   Task,
   THREAD_OVER,
-  W,
-  WORKER_BASE,
-  WorkerState,
 } from "../core.ts"
 import { GONE, newWorker, OTHER, type World, WORKER } from "../world.ts"
 import type { Case, Findings } from "./findings.ts"
@@ -32,6 +33,16 @@ import { watch } from "./version.ts"
 /** By what the host knows the files: the two that the caller has open, and the directory in which it works. */
 const [FIRST, SECOND, PLACE] = [11, 22, 33] as const
 const ALL: readonly number[] = [FIRST, SECOND, PLACE]
+/** By which locks know a file there. */
+const NUMBER = 9
+/** No Worker has this number, and neither does the page. */
+const NOBODY = PAGE_OWNER + 1
+/** What the host can say when it closes a file, and what the program hears. No errno has the last of these numbers. */
+const SAID = [
+  [0, 0],
+  [-EDQUOT, -EDQUOT],
+  [-1000, -EIO],
+] as const
 withKind()
 
 /** The first two descriptors of the caller are in the folder, and so is its directory. */
@@ -250,6 +261,22 @@ export const TOLD_CASES: Readonly<Record<string, Case>> = {
       f.isWhole(h)
     }
   },
+  "a program hears what the host says about the file that it closes, and whoever puts another one there doesn't"(
+    f,
+  ) {
+    for (const [said, heard] of SAID) {
+      const h = new Hand(false)
+      const { kernel } = h.world
+      const { slot } = h.task
+      hasAnother(h)
+      const core = kernel.core!
+      kernel.onClosedInFolder = () => said
+      f.equal(`close when the host says ${said}`, core.close(slot, 0), heard)
+      f.equal(`close it again after ${said}`, core.close(slot, 0), -EBADF)
+      f.equal(`dup2 when the host says ${said}`, core.dup(slot, ELSE, 1, true, false), 1)
+      f.isWhole(h)
+    }
+  },
   "a call that is cut short while the host hears of its files tells of them again"(f) {
     const h = new Hand(false)
     const { kernel } = h.world
@@ -279,11 +306,14 @@ export const TOLD_CASES: Readonly<Record<string, Case>> = {
     const { kernel, at, tasks } = h.world
     const { slot } = h.task
     isInFolder(h)
+    const row = kernel.file(slot, 0)
     const living = newWorker(kernel.memory, at, OTHER, tasks)
     const gone = newWorker(kernel.memory, at, GONE, tasks)
     tellsHalfWay(living, (core) => core.close(slot, 0))
     tellsHalfWay(gone, (core) => core.close(slot, 1))
     isRight(f, "when both are about to tell", kernel)
+    kernel.core!.condemn(GONE)
+    isRight(f, "when one of them is dead and not buried yet", kernel)
     const heard: number[] = []
     const hear = (ticket: number): void => void heard.push(ticket)
     addKind(kernel, hear)
@@ -291,16 +321,27 @@ export const TOLD_CASES: Readonly<Record<string, Case>> = {
     f.equal("what the host hears from the burial", heard.join(), String(SECOND))
     isRight(f, "after the burial", kernel)
     f.equal("files that the living one has still to tell of", rowsOf(kernel).untold, 1)
-    const state = WORKER_BASE + OTHER * W.WORDS + W.State
-    const before = kernel.words[state]!
-    kernel.words[state] = WorkerState.Dead
-    f.isTrue("nobody would tell of it if that one were gone", kernel.audit().length > 0)
-    kernel.words[state] = before
+    const teller = FILE_BASE + row * F.WORDS + F.Own
+    const before = kernel.words[teller]!
+    kernel.words[teller] = ~NOBODY
+    f.isTrue("a file of which nobody would tell is a mistake", kernel.audit().length > 0)
+    kernel.words[teller] = before
     addKind(living.kernel, hear)
     living.kernel.core!.abandon()
     f.equal("what the host hears in all", heard.join(), [SECOND, FIRST].join())
     f.equal("files that nobody has", rowsOf(kernel).untold, 0)
     f.isWhole(h)
+  },
+  "a file that somebody has closed stays closed when the computer has opened it only then"(f) {
+    const { h, living, row } = bothClosed()
+    const { kernel } = h.world
+    new CoreInRust(kernel.core as RustCore).opened(h.task.slot, row, FIRST, NUMBER)
+    isRight(f, "when it is open", kernel)
+    const heard: number[] = []
+    addKind(living.kernel, (ticket) => void heard.push(ticket))
+    living.kernel.core!.abandon()
+    f.equal("what the host hears", heard.join(), String(FIRST))
+    f.equal("files that the other Worker has still to tell of", rowsOf(kernel).untold, 1)
   },
   "whoever buries a Worker that was burying another one tells of what that one has taken over"(f) {
     const h = new Hand(false)

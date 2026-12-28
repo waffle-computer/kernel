@@ -16,8 +16,15 @@ const NAME_BYTES = (1 << TYPE_SHIFT) - 1
 const WORD_BYTES = Int32Array.BYTES_PER_ELEMENT
 const NO_TEXT = new Int32Array(0)
 
+interface SavedLink {
+  readonly file: number
+  readonly cookie: number
+  /** In bytes. */
+  readonly length: number
+  readonly name: Int32Array
+}
 /** What the tree has of a file, but not where all of its pages are. */
-export interface SavedFile {
+export interface SavedEntry extends SavedLink {
   /** As in `Saved`. */
   readonly inode: Int32Array
   /** Where the first pages are, as its row in memory says it. */
@@ -25,22 +32,13 @@ export interface SavedFile {
   /** What a link says, or where the contents of a file are. */
   readonly text: Int32Array
 }
-/** A name, and what it leads to. */
-export interface SavedEntry extends SavedFile {
-  readonly file: number
-  readonly cookie: number
-  /** In bytes. */
-  readonly length: number
-  readonly name: Int32Array
-}
-type SavedLink = Omit<SavedEntry, keyof SavedFile>
 
 /**
  * All names of a directory with their files. Throws where the disk doesn't have, or doesn't give, what was written there. Whether there
  * is such a directory is not said: one that nobody has written has no names.
  */
 export const readNames = (index: Index, directory: number): SavedEntry[] =>
-  linksIn(index, directory).map((link) => ({ ...link, ...fileOf(index, link.file) }))
+  linksIn(index, directory).map((link) => entryOf(index, link))
 /** The same, and undefined when something of it is missing. */
 export function namesIn(index: Index, directory: number): SavedEntry[] | undefined {
   try {
@@ -64,7 +62,8 @@ function linksIn({ tree }: Index, directory: number): SavedLink[] {
   })
   return links
 }
-function fileOf({ tree }: Index, file: number): SavedFile {
+function entryOf({ tree }: Index, link: SavedLink): SavedEntry {
+  const { file, cookie, length: bytes, name } = link
   const inode = new Int32Array(Saved.WORDS)
   const places = new Int32Array(DIRECT_PAGES)
   const texts: Int32Array[] = []
@@ -87,7 +86,7 @@ function fileOf({ tree }: Index, file: number): SavedFile {
   const text = joined(texts)
   if (!isFound || text.length !== textWords(inode))
     throw new Damaged(`file ${file}, which has a name`)
-  return { inode, places, text }
+  return { file, cookie, length: bytes, name, inode, places, text }
 }
 /** How long the text of a file is that has one. */
 function textWords(inode: Int32Array): number {

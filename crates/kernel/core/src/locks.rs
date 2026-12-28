@@ -113,7 +113,7 @@ impl Asked {
 fn base_of(row: &File, whence: Whence) -> Result<i64, Refusal> {
     let kind = row.kind().get();
     if kind == Some(FileKind::Folder) && whence != Whence::Set {
-        return Err(Refusal::NotHere);
+        return Err(Refusal::Outside);
     }
     let handle = row.handle().get();
     let Some(handle) = handle.filter(|_| is_stored(kind)) else {

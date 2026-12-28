@@ -19,7 +19,7 @@ use abi::layout::{
     Device, Errno, FileKind, FileType, Wants, access, fd_flag, kept_rows, may, open,
     open_flag as flag, store,
 };
-use abi::{Opened, Refusal, makes_directory};
+use abi::{Numbered, Opened, Refusal, makes_directory};
 use ground::Cut;
 use ground::change::commit_hot;
 use ground::edit::{Edit, edit_hot};
@@ -566,7 +566,7 @@ fn find_or_plan(edit: Edit, question: Question, wanted: Wanted) -> Result<Target
         }
         count_link(at.area)?;
         at.bytes = size_of_link(inode).ok_or(Errno::ENOENT)?;
-        lay_out_link(at.area, Side::First, inode, at.bytes);
+        lay_out_link(at.area, inode, at.bytes, at.area.path(Side::First));
         at.start = if at.area.path(Side::First).byte(0) == SLASH {
             Node::ROOT
         } else {
@@ -749,8 +749,6 @@ fn dup_over(
 /// Answers whether something is left to be freed, which [`crate::names::reap`] does.
 #[inline(always)]
 pub fn close(outside: &mut Outside, me: Caller, fd: i32) -> Result<bool, Refusal> {
-    /// No descriptor has this number, so nothing comes to the place.
-    const NOTHING: i32 = -1;
     let fd = Fd::from_program(fd).ok_or(Errno::EBADF)?;
     let place = me.place(fd);
     let closed = commit_hot(
@@ -764,13 +762,31 @@ pub fn close(outside: &mut Outside, me: Caller, fd: i32) -> Result<bool, Refusal
     );
     match closed {
         Err(Refusal::NotHere) => {
-            replace(outside, me.worker, me.process, fd, NOTHING, false)?;
+            close_apart(outside, me.worker, me.process, fd)?;
+            // Nothing dies with a file of the computer. What others have left is for the next one who looks, when this one has an error.
             Ok(is_any_dying())
         }
         _ => closed.map(|()| false),
     }
 }
-/// The same two calls for a file whose end takes more, see `ends::put_descriptor`. What `from` stands for comes to `place`. Another
+/// The same for a file whose end takes more. What the computer says while it closes one of its files is the answer, as on Linux, and
+/// the descriptor is gone all the same. `dup2`, `exec` and the end of a process keep it to themselves.
+#[inline(never)]
+fn close_apart(
+    outside: &mut Outside,
+    worker: Owner,
+    process: &'static Process,
+    fd: Fd,
+) -> Result<(), Refusal> {
+    /// No descriptor has this number, so nothing comes to the place.
+    const NOTHING: i32 = -1;
+    let area = worker.area();
+    // From a `dup2`, which keeps it to itself.
+    area.close_errno().put(0);
+    replace(outside, worker, process, fd, NOTHING, false)?;
+    Errno::from_number(area.close_errno().get()).map_or(Ok(()), |errno| Err(errno.into()))
+}
+/// `dup2` and `close` for a file whose end takes more, see `ends::put_descriptor`. What `from` stands for comes to `place`. Another
 /// thread may have closed either of them since the first look.
 #[inline(never)]
 fn replace(
