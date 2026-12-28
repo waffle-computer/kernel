@@ -35,7 +35,7 @@ import { Domain, Shut, SocketType } from "../../../kernel/core-ts/terminals/kern
 import { Ioctl, PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { type Imports, offeredBy, type RustCore } from "../../../kernel/core/core.ts"
-import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
+import { Answer, GoesOn, Step } from "../../../kernel/core/shared-numbers.ts"
 import { WINDOW_BYTES } from "../../../kernel/lane/layout.ts"
 import { copiesOf, unsigned } from "../../../kernel/lane/room.ts"
 import { Kind, type Part, SHAPES } from "../../../kernel/lane/shapes.ts"
@@ -48,6 +48,7 @@ import { coreFile } from "./files.ts"
 import { type Cases, type Findings, runCases } from "./findings.ts"
 import { copyCrates, CRATES, REPOSITORY } from "./planted.ts"
 import { atMoment, inTime, putQuestions, toRead } from "./polling.ts"
+import { FOLDER, mountOutside } from "./outside.ts"
 import { makeFarApart } from "./programs.ts"
 import { childOf } from "./relatives.ts"
 import type { Site } from "./sim.ts"
@@ -107,6 +108,9 @@ const MOVES = ["fd_read", "fd_write", "fd_pread", "fd_pwrite"].map((name) => `${
 const WRITES = ["fd_write", "fd_pwrite"].map((name) => `${WASI}.${name}`)
 const LIST_NAMES = `${WASI}.fd_readdir`
 const READ = `${WASI}.fd_read`
+/** Something in a folder of the computer, and the calls whose paths may lead there. */
+const IN_FOLDER = `${FOLDER}/a`
+const mayLeave = (call: string): boolean => call.includes(".path_") || call === `${FS}.chdir`
 /** Those that may do a part before they wait. */
 const MESSAGES = [`${NET}.send`, `${NET}.recv`]
 /** No open files go with a message yet, so nobody looks where they are. */
@@ -275,6 +279,8 @@ class Room {
   private behind = 0
   /** What is left of the waits that somebody ends, see `Right.wakes`. */
   private wakes = 0
+  /** What the imports that were there before the module answer, the next one last. The call is not theirs when nothing is left. */
+  private slow: number[] = []
   /** Runs before the module loads something from the list of pieces. */
   private beforeList: () => void = () => {}
   private readonly file = this.openLong()
@@ -305,7 +311,7 @@ class Room {
       slow: Object.fromEntries(
         offeredBy(module).map(({ whole }) => [
           whole,
-          (() => Answer.NOT_HERE) as WebAssembly.ImportValue,
+          (() => this.slow.pop() ?? Answer.NOT_HERE) as WebAssembly.ImportValue,
         ]),
       ),
       sim: this.sim(),
@@ -909,6 +915,19 @@ class Room {
       this.errors.push(`${call} does not say that it read 0`)
     return this.now
   }
+  /** A call into a folder of the computer that has waited there. It begins anew, and takes its paths from the program once more. */
+  private begunAnew(call: string): void {
+    const paths = SHAPES.get(call)!.parts.filter(({ kind }) => kind === Kind.Input)
+    let { args } = this.rightsOf(call)[0]!
+    for (const { at, count } of paths) args = args.with(at, THIRD).with(count, IN_FOLDER.length)
+    const before = (): void => {
+      this.path(THIRD, IN_FOLDER)
+      this.slow = [0, GoesOn.ANEW]
+    }
+    for (const address of this.all(call, { args, before }))
+      if (this.slow.length > 0) this.errors.push(`${address}: it does not begin anew`)
+    this.slow = []
+  }
   private rightsOf(call: string): readonly Right[] {
     return [this.rights[call] ?? []].flat()
   }
@@ -938,6 +957,9 @@ class Room {
     for (const call of MESSAGES) this.inParts(call)
     addresses.add(this.cutShort(LIST_NAMES))
     addresses.add(this.emptied(READ))
+    this.way = SHORT_WAY
+    mountOutside(this.h.world.files)
+    for (const call of calls.filter(mayLeave)) this.begunAnew(call)
     for (const call of this.undone) this.errors.push(`${call}: its answer is copied over`)
     const { bytes, sites, strays, errors, reached } = this
     const isAround = (_: number, at: number): boolean => at < START || at >= START + WINDOW_BYTES
