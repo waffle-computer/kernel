@@ -1,20 +1,17 @@
 /** The imports behind `more-calls.ts`. They are made only for a program that asks for one of them. */
+import { clockResolution, unameRelease } from "../abi/system.ts"
 import { GOES_ON } from "../abi/imports.ts"
 import { resultOf as code } from "../abi/results.ts"
 import type { Seat, SeldomWaits } from "../abi/placement.ts"
 import {
-  clockErrno,
   EBADF,
   EFAULT,
   EINVAL,
   ENOTSUP,
-  ERANGE,
   type GuestMemory,
-  KERNEL_RELEASE,
   pickTime,
   saysTimes,
   SetTime,
-  writeByteString,
   writeU64,
 } from "../abi/wire.ts"
 import {
@@ -35,7 +32,6 @@ import { seldomFor } from "./seldom.ts"
 
 const ITIMER_BYTES = 32
 const FOLLOW = 1
-const RESOLUTION_NS = 1_000_000
 const MAX_ADVICE = 5
 /** Linux's `struct sysinfo` on a 32-bit system. What the kernel does not know stays 0. */
 enum SysInfo {
@@ -152,15 +148,7 @@ export function moreImports(
       },
     ],
     "wasi_snapshot_preview1.path_filestat_set_times": ["iiiiIIi", setTimes, GOES_ON],
-    "wasi_snapshot_preview1.clock_res_get": [
-      "ii",
-      (clock: number, out: number) => {
-        const errno = clockErrno(guest, clock, out)
-        if (errno !== 0) return errno
-        writeU64(guest.view, out >>> 0, RESOLUTION_NS)
-        return 0
-      },
-    ],
+    "wasi_snapshot_preview1.clock_res_get": ["ii", clockResolution(guest)],
     "runtime_fs.fchdir": ["i", (fd: number) => code(fchdir(calls, seat.proc, fd)), GOES_ON],
     "runtime_fs.fd_filestat_set_mode": [
       "ii",
@@ -178,15 +166,7 @@ export function moreImports(
       },
       GOES_ON,
     ],
-    "runtime_fs.uname_release": [
-      "ii",
-      (out: number, capacity: number) => {
-        if (!guest.holds(out >>> 0, capacity >>> 0)) return EFAULT
-        if (capacity >>> 0 <= KERNEL_RELEASE.length) return ERANGE
-        writeByteString(`${KERNEL_RELEASE}\0`, guest.bytes, out >>> 0)
-        return 0
-      },
-    ],
+    "runtime_fs.uname_release": ["ii", unameRelease(guest)],
     "runtime_fs.sysinfo": [
       "ii",
       (out: number, bytes: number) => {

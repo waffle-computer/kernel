@@ -5,7 +5,7 @@ import type { Changes, Committed } from "./changes.ts"
 import { Comes, End, type Listener, type Result } from "./model.ts"
 import { type Call, GIVES_FILE, type Party } from "./party.ts"
 import { N, Saw, type SocketPlan } from "./plan.ts"
-import { SocketMoment as Moment, SocketProperty as Property } from "./properties.ts"
+import { IN_VAIN, SocketMoment as Moment, SocketProperty as Property } from "./properties.ts"
 
 /** The open file of the listener. It is the first one that anybody makes. Others get its number once it is closed. */
 export const LISTENER_FILE = 0
@@ -46,6 +46,8 @@ export class Sockets {
     }
     const { call } = party
     if (call && call.answer === undefined) this.takesEffect(made, note, party, call)
+    for (const worker of made.returned) this.parties[worker]!.hasBlock = false
+    for (const worker of made.lent) this.parties[worker]!.hasBlock = true
     this.pipesTaken += made.pipes
     for (const file of made.closed) this.closes(file, note)
     this.isAll(made, note)
@@ -53,6 +55,7 @@ export class Sockets {
   private takesEffect(made: Committed, note: Note, party: Party, call: Call): void {
     const result = call.look(call.hasWaited)
     call.seen = result
+    if (this.isOnlyLoan(made, note)) return void (call.isLeftOut = true)
     if (result.comes === Comes.WAITS) return void (call.hasWaited = true)
     call.isLeftOut = this.isNothing(made, call.does, result)
     if (call.isLeftOut) return
@@ -73,8 +76,16 @@ export class Sockets {
       `${moved} bytes and not ${bytes}, by actor ${note.actor} at step ${note.step}`,
     )
     if (moved !== bytes) return
+    if (party.hasBlock) this.rules.sometimes(Moment.THROUGH_BLOCK)
     result.change()
     call.answer = bytes
+  }
+  /** Its Worker has only got a block for the bytes, or has given it back with nothing sent. The call goes on after both. */
+  private isOnlyLoan({ lent, moved, returned }: Committed, { actor }: Note): boolean {
+    if (moved.size > 0) return false
+    const isInVain = returned.includes(actor)
+    if (isInVain) this.rules.sometimes(IN_VAIN)
+    return isInVain || lent.includes(actor)
   }
   /** Whether nothing of what a call comes to is in its change. It has only noted that it waits then. */
   private isNothing({ joined, moved, opened }: Committed, does: N, result: Result): boolean {

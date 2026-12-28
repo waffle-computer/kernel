@@ -4,7 +4,7 @@ import { fault } from "../lock/changes.ts"
 import { SocketProperty } from "../parts/socket/properties.ts"
 import { Crate } from "./crates.ts"
 
-const { CONNECTIONS, FILES, PIPES, SOCKETS, STREAMS } = Crate
+const { BURIAL, CONNECTIONS, FILES, LENT, PIPES, SOCKETS, STREAMS } = Crate
 const { ACCEPTED, ANSWERS, BYTES, LEFT, OPEN, WAITS } = SocketProperty
 
 export const socketFaults: readonly SuiteMutant[] = [
@@ -212,8 +212,8 @@ export const socketFaults: readonly SuiteMutant[] = [
     "leaves-the-last-byte-behind",
     BYTES,
     STREAMS,
-    "take_out(locked, pipe, there, bytes, step)",
-    "take_out(locked, pipe, there, bytes.min(there.max(2) - 1), step)",
+    "take_out(locked, me, pipe, there, bytes, step)",
+    "take_out(locked, me, pipe, there, bytes.min(there.max(2) - 1), step)",
   ),
   fault(
     "reads-half-of-a-step-at-most",
@@ -228,6 +228,49 @@ export const socketFaults: readonly SuiteMutant[] = [
     STREAMS,
     "bytes.min(STAGE_BYTES)",
     "bytes.min(PIPE_BUF)",
+  ),
+  // A long write through a block of its own.
+  fault(
+    "long-write-through-a-block-in-halves",
+    BYTES,
+    LENT,
+    "    bytes.min(BlockId::BYTES)\n",
+    "    bytes.min(PIPE_BUF)\n",
+  ),
+  fault(
+    "long-write-to-somebody-who-reads-no-more",
+    BYTES,
+    STREAMS,
+    "socket.outgoing().get().filter(|_| may_send)",
+    "socket.outgoing().get()",
+  ),
+  fault(
+    "long-write-to-nobody",
+    BYTES,
+    LENT,
+    "pipe.filter(|pipe| !pipe.row().readers().is(0))",
+    "pipe",
+  ),
+  fault(
+    "given-block-stays-with-its-writer",
+    LEFT,
+    LENT,
+    "    me.set(block.owner(), Some(pipe.into()));\n",
+    "",
+  ),
+  fault(
+    "waits-for-an-empty-connection-and-asks-for-no-room",
+    WAITS,
+    LENT,
+    "wait_for_room(locked, me, file, step, pipe, PIPE_BUF)",
+    "wait_for_room(locked, me, file, step, pipe, 0)",
+  ),
+  fault(
+    "block-of-a-lost-writer-stays",
+    LEFT,
+    BURIAL,
+    "hand_over(locked, BlockOwner::from(gone), None, 0, 0)",
+    "()",
   ),
   fault("used-pipe-with-the-bytes-of-others", BYTES, PIPES, "    new.clear(notes.quiet());\n", ""),
   // What is written down for the undo is then that somebody had it already.

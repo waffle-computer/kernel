@@ -6,9 +6,9 @@ use crate::create::{make_named, runs_as_group};
 use crate::entries::{NewEntry, free_pieces, may_add, may_change, rows_of, take_away};
 use crate::files::{find_node, is_leaving};
 use crate::inodes::{Times, dirty_inode, hand_back, is_kept, lacks_room, no_room, touch_directory};
-use crate::leaf::{Last, Leaf, entry_of};
+use crate::leaf::{Last, Leaf, entry_by, entry_of};
 use crate::notices::{By, keep_last_name, tell, tell_gone};
-use crate::path::{Name, Who, count_links_anew};
+use crate::path::{Everywhere, Name, Rule, Who, count_links_anew};
 use crate::shares::count_rows;
 use crate::stat::{Head64, Question};
 use crate::writes::empty;
@@ -185,12 +185,22 @@ pub fn new_name(
     question: Question,
     of_directory: bool,
 ) -> Result<(InodeId, Name<'static>), Refusal> {
+    new_name_by(Everywhere, edit, question, of_directory)
+}
+/// The same for whoever has this rule, which says what it means that there is no such name yet.
+#[inline(always)]
+pub fn new_name_by(
+    rule: impl Rule,
+    edit: Edit,
+    question: Question,
+    of_directory: bool,
+) -> Result<(InodeId, Name<'static>), Refusal> {
     let leaf = Leaf::of(edit.quiet(), question)?;
     let Last::Name(name) = leaf.last else {
         return Err(Errno::EEXIST.into());
     };
     let parent = leaf.in_store(edit.quiet(), question, Errno::EEXIST)?;
-    match entry_of(edit, parent, name)? {
+    match entry_by(rule, edit.worker().area(), parent, name)? {
         Some(_) => Err(Errno::EEXIST.into()),
         None if leaf.has_slash && !of_directory => Err(Errno::ENOENT.into()),
         None => Ok((parent, name)),
@@ -447,7 +457,7 @@ fn tell_of_move(me: Locked, inode: InodeId, from: EntryId, to: EntryId) {
 }
 /// Whether a directory is another one, or somewhere below it.
 #[inline(never)]
-fn is_within(directory: InodeId, other: InodeId) -> bool {
+pub fn is_within(directory: InodeId, other: InodeId) -> bool {
     let mut at = directory;
     while at != other {
         if at == InodeId::ROOT {
@@ -689,6 +699,11 @@ fn forget(edit: Edit, inode: InodeId) {
         return dirty_inode(edit, inode);
     }
     count_rows::<InodeId>(edit, volume, -1);
-    edit.set(row.next_free(), head().inode_free().get());
+    free_inode(edit, inode);
+}
+/// Its row can be another file's.
+#[inline(always)]
+pub fn free_inode(edit: Edit, inode: InodeId) {
+    edit.set(inode.row().next_free(), head().inode_free().get());
     edit.set(head().inode_free(), Some(inode));
 }

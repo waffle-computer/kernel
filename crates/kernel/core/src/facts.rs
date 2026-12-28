@@ -8,16 +8,16 @@
 //! No program can make these calls. See `kernel/core/facts.ts` for where all of it is.
 use crate::attributes::node_behind;
 use crate::calls::{Behind, Caller, begin, can_be_path};
+use crate::names::is_within;
 use crate::path::{Who, charge_links, count_links_anew, lay_out_link, size_of_link};
-use crate::rights::{expect, expect_open};
 use crate::rooted::{End, Path};
 use crate::stat::read_row;
 use crate::terminals::{self, TerminalName};
 use crate::whole_path::{TextBytes, say_path};
-use abi::layout::{Errno, FactsText, FileType, facts_have, mode_flag, store};
+use abi::layout::{Errno, FactsText, FileType, MountState, facts_have, mode_flag, store};
 use abi::{Answer, Numbered, Refusal};
 use ground::Cut;
-use ground::ids::{EntryId, InodeId, Node};
+use ground::ids::{EntryId, InodeId, Node, VolumeId};
 use ground::lock::{self, Quiet};
 use ground::packed::Packed;
 use ground::tables::area::{Area, Side};
@@ -79,35 +79,55 @@ fn look(area: &'static Area, bytes: u32) -> Result<End, Refusal> {
     if bytes > 0 {
         can_be_path(bytes)?;
     }
-    let asked = area.asked().at(0);
-    let end = Path::seen(area, asked, bytes)?;
-    expect(asked, end.found)?;
-    Ok(end)
+    Path::seen(area, area.asked().at(0), bytes)
 }
 #[inline(never)]
 fn behind(quiet: Quiet, caller: u32, fd: i32, wants: u32) -> Packed<Result<(), Refusal>> {
     let me = Caller::of(caller);
     let facts = me.area().facts();
     facts.have().put(0);
-    let told = opened(me, fd).and_then(|inode| {
+    let told = opened(me, fd).and_then(|node| {
         facts.name_bytes().put(0);
         facts.kept_by().put(0);
+        let Node::Stored(inode) = node else {
+            return tell_path_only(quiet, me, node, wants);
+        };
         tell(quiet, me, Some(inode), None, Who::ROOT, Who::ROOT, wants)
     });
     Packed::new(told)
 }
 #[inline(always)]
-fn opened(me: Caller, fd: i32) -> Result<InodeId, Refusal> {
+fn opened(me: Caller, fd: i32) -> Result<Node, Refusal> {
     let file = me.descriptor(fd).ok_or(Errno::EBADF)?.file().row();
-    // Everything else has no row that could be told of, as what is in `/proc`.
+    // Everything else has no row that could be told of.
     let Behind::Store = Behind::of(file.kind().get()) else {
         return Err(Errno::EXDEV.into());
     };
-    let Node::Stored(inode) = node_behind(file)? else {
+    node_behind(file)
+}
+/// What is in `/proc` has no row either, but it has a path.
+#[inline(always)]
+fn tell_path_only(quiet: Quiet, me: Caller, node: Node, wants: u32) -> Result<(), Refusal> {
+    if wants != FactsText::Path as u32 {
         return Err(Errno::EXDEV.into());
-    };
-    expect_open(me, inode)?;
-    Ok(inode)
+    }
+    tell(
+        quiet,
+        me,
+        None,
+        None,
+        Who::ROOT,
+        Who::ROOT,
+        FactsText::Link as u32,
+    )?;
+    tell_path(quiet, me, node)
+}
+#[inline(always)]
+fn tell_path(quiet: Quiet, me: Caller, node: Node) -> Result<(), Refusal> {
+    let text = Text::begin(me.worker);
+    say_path(quiet, text, node)?;
+    me.area().facts().text_bytes().put(TextBytes::of(text)?.0);
+    Ok(())
 }
 
 /// Where the path has ended. The name is copied before the text goes to where the path is.
@@ -159,14 +179,18 @@ fn tell(
     if let Some(inode) = found {
         tell_file(area, inode)?;
     }
+    let place = found.filter(|inode| inode.row().mode().get().is(FileType::Dir));
     if wants == FactsText::Path as u32 {
-        let is_directory = |inode: &InodeId| inode.row().mode().get().is(FileType::Dir);
-        let text = Text::begin(me.worker);
         // What an open file is called now, a link in `/proc/self/fd` says.
-        let of = found.filter(is_directory).or(directory);
-        say_path(quiet, text, Node::Stored(of.ok_or(Errno::ENOTDIR)?))?;
-        facts.text_bytes().put(TextBytes::of(text)?.0);
-        return Ok(());
+        let of = place.or(directory).ok_or(Errno::ENOTDIR)?;
+        return tell_path(quiet, me, Node::Stored(of));
+    }
+    if let Some(place) = place.filter(|_| wants == FactsText::Place as u32) {
+        return tell_path(quiet, me, Node::Stored(place));
+    }
+    if wants == FactsText::Volumes as u32 && place.is_some_and(|place| has_volumes(quiet, place)) {
+        let have = facts.have();
+        have.put(have.get() | facts_have::VOLUMES);
     }
     let is_link = |inode: &InodeId| inode.row().mode().get().is(FileType::Link);
     if let Some(link) = found.filter(is_link)
@@ -176,6 +200,15 @@ fn tell(
         facts.text_bytes().put(bytes);
     }
     Ok(())
+}
+/// Whether this directory is the top of a mounted volume, or has one below it. By the rows and not by the paths: that is one moment, and
+/// a path can be too long to be said.
+#[inline(never)]
+fn has_volumes(_: Quiet, directory: InodeId) -> bool {
+    VolumeId::used()
+        .filter(|volume| volume.row().state().is(MountState::Mounted))
+        .filter_map(|volume| volume.row().root().get())
+        .any(|root| is_within(root, directory))
 }
 #[inline(always)]
 fn tell_file(area: &Area, inode: InodeId) -> Result<(), Refusal> {

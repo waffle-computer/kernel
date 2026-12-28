@@ -1,12 +1,16 @@
 /** `runtime.mounts` and the file systems that a runtime starts with. */
 import { afterAll, afterEach, expect, test } from "bun:test"
+import { MountKind } from "../../../../../kernel/page/api/mounts/options.ts"
 import { NotBuiltYet } from "../../../../../kernel/page/api/not-built.ts"
+import { Steps } from "../../../../../kernel/page/own/files/steps.ts"
+import { Mounts } from "../../../../../kernel/page/own/mounts/mounts.ts"
 import type { MountInfo, MountSpec } from "../../../../../kernel/page/types/mounts.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { OwnerLossReason, VfsError, VfsErrorCode } from "../../../../../vfs/runtime-error.ts"
 import { MemoryFile } from "../../../../store/memory-file.ts"
 import {
+  Access,
   type Files,
   FIRST_VOLUME,
   LockTaken,
@@ -14,6 +18,7 @@ import {
   mountRow,
   StoreErrno,
 } from "../../../core.ts"
+import { isInRust } from "../../../core/files.ts"
 import { patiently } from "../../beside.ts"
 import { Disk, errnoOf } from "../files/file-runtime.ts"
 import { machineOf } from "../life/machine.ts"
@@ -129,6 +134,34 @@ test("a page has no folders of a computer", async () => {
   await expect(mounted).rejects.toThrow("A page cannot mount a directory of the computer")
   expect(mounts.list()).toEqual(before)
 })
+test("a folder of the computer goes again, and nothing can be mounted on it", async () => {
+  const { filesystem, files } = await start()
+  await filesystem.writeFile("/work/host/file", "below")
+  const calls: string[] = []
+  const mounts = new Mounts(new Steps(files), {
+    open: ({ hostPath }) => void calls.push(`open ${hostPath}`),
+    close: async () => void calls.push("close"),
+  })
+  const before = mounts.list()
+  const at = { place: "/work/host", isMade: false }
+  const { id } = await mounts.mount({
+    ...at,
+    type: MountKind.Host,
+    hostPath: "/there",
+    readOnly: false,
+    noexec: false,
+    crossMounts: true,
+    owner: { uid: 0, gid: 0 },
+  })
+  expect(inShort(mounts.list()).at(-1)).toBe("/work/host host")
+  const second = { ...at, type: MountKind.Memory, mode: 0o755, maxBytes: undefined }
+  expect(await errnoOf(mounts.mount(second))).toBe(isInRust() ? Errno.EBUSY : Errno.ENOTSUP)
+  await mounts.unmount(id, false)
+  expect(calls).toEqual(["open /there", "close"])
+  expect(mounts.list()).toEqual(before)
+  expect(await filesystem.readText("/work/host/file")).toBe("below")
+  await mounts.end()
+})
 test("a mount hides what is there, until it is gone with all that is in it", async () => {
   const { runtime, filesystem, files } = await start()
   const { mounts } = runtime
@@ -148,6 +181,25 @@ test("a mount hides what is there, until it is gone with all that is in it", asy
   // Nobody can mean the new one with the old name.
   expect((await mounts.mount({ at: "/work/dir", type: "tmpfs" })).id).not.toBe(info.id)
   expect(await errnoOf(mounts.unmount(info.id))).toBe(Errno.ENOENT)
+})
+test("a mount below a hidden directory goes with Rust, and with TypeScript once it is seen again", async () => {
+  const { runtime, filesystem, files } = await start()
+  const { mounts } = runtime
+  const before = mounts.list()
+  await filesystem.writeFile("/a/b/file", "below")
+  const used = pagesIn(files)
+  const inner = await mounts.mount({ at: "/a/b", type: "tmpfs" })
+  await filesystem.writeFile("/a/b/file", "inner")
+  const outer = await mounts.mount({ at: "/a", type: "tmpfs" })
+  const first = await errnoOf(mounts.unmount(inner.id))
+  expect(first).toEqual(isInRust() ? { answer: undefined } : Errno.ENOENT)
+  // The calls after it are not held up.
+  await filesystem.writeFile("/a/file", "outer")
+  await mounts.unmount(outer.id)
+  if (!isInRust()) await mounts.unmount(inner.id)
+  expect(mounts.list()).toEqual(before)
+  expect(await filesystem.readText("/a/b/file")).toBe("below")
+  expect(pagesIn(files)).toBe(used)
 })
 test("a mount in use stays", async () => {
   const { runtime, filesystem } = await start()
@@ -209,7 +261,7 @@ test("a mount says where it is also when others have the lock just then", async 
   expect(mounts.list().map(placeOf)).toContain("/real")
 })
 test("the system's own come back as they were", async () => {
-  const { runtime, filesystem } = await start()
+  const { runtime, filesystem, beside } = await start()
   const { mounts } = runtime
   const idOf = (place: string): string => mounts.list().find((each) => placeOf(each) === place)!.id
   for (const place of ["/dev/shm", "/proc", "/dev"]) await mounts.unmount(idOf(place))
@@ -219,6 +271,11 @@ test("the system's own come back as they were", async () => {
   await mounts.mount({ at: "/proc", type: "procfs" })
   expect(await filesystem.stat("/dev/null")).toBeDefined()
   expect(await filesystem.stat("/dev/ptmx")).toBeDefined()
+  // With the core in Rust the page finds what a program does: the name of a terminal goes with its master.
+  expect((await filesystem.stat("/dev/pts/0")) === undefined).toBe(isInRust())
+  expect(
+    beside.user.open("/dev/ptmx", { access: Access.Read | Access.Write }),
+  ).toBeGreaterThanOrEqual(0)
   expect(await filesystem.stat("/dev/pts/0")).toBeDefined()
   expect((await filesystem.stat("/dev/fd", { follow: false }))?.target).toBe("/proc/self/fd")
   expect((await filesystem.readText("/proc/uptime"))?.length).toBeGreaterThan(0)

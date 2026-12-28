@@ -1,6 +1,6 @@
 /** Connections of all lengths, with queues that are often full. Only for the core in Rust. */
 import { join } from "node:path"
-import { KEPT_BLOCKS, PIPE_BUF, SMALL_PIPE_BYTES } from "../../../kernel/core.ts"
+import { BLOCK_BYTES, KEPT_BLOCKS, PIPE_BUF, SMALL_PIPE_BYTES } from "../../../kernel/core.ts"
 import { type Dice, ThreadProperty, type ThreadSuite } from "../../engine.ts"
 import { CHANGES, checks } from "../../lock/changes.ts"
 import { AT } from "../../lock/tables.ts"
@@ -20,8 +20,10 @@ import {
 import { SocketMoment, SocketProperty } from "./properties.ts"
 
 const [MOST_SERVERS, MOST_CLIENTS, MOST_CALLS, MOST_STEPS] = [2, 3, 2, 3] as const
-/** Around the sizes at which a write goes in as a whole, or fills the small ring. */
-const WRITES = [1, 1, 100, PIPE_BUF - 1, PIPE_BUF, PIPE_BUF + 1, 9000] as const
+/** More than one step takes over the stage, so it goes through a block when it can. */
+const LONG = 9000
+/** Around the sizes at which a write goes in as a whole, or fills the small ring, or a block. */
+const WRITES = [1, 1, 100, PIPE_BUF - 1, PIPE_BUF, PIPE_BUF + 1, LONG, BLOCK_BYTES + LONG] as const
 /** None of them needs a second step. */
 const READS = [1, 50, 1000, PIPE_BUF, 2 * SMALL_PIPE_BYTES] as const
 /** Whoever reads to the end needs few calls, because a run has room for only so many notes. */

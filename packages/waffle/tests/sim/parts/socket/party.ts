@@ -58,6 +58,8 @@ export class Party {
   hasLeft = false
   isGone = false
   isAsleep = false
+  /** Its Worker has a block on loan, which the next step of its write fills. */
+  hasBlock = false
   /** Its process was called since it last looked. */
   isCalled = false
   /** It has changed something, and may not have called all who wait for that yet. */

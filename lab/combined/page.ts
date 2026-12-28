@@ -17,6 +17,8 @@ type BootOptions = Omit<SystemOptions, "host"> & { readonly host?: SystemOptions
 let system: System | undefined
 let locks: SuspendableLocks | undefined
 let printed = ""
+/** So many processes are there before any program. With the core in Rust the page has one for its files, and keeps it. */
+let kept = 0
 /** The system that runs now. */
 export const current = (): System => system!
 export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
@@ -26,8 +28,14 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
     const started = performance.now()
     locks = new SuspendableLocks()
     system = await System.boot({ guests: GUEST_NAMES, locks, onNeedsReload: ({ message }) => console.error(message), ...pageCore, ...options, host })
+    kept = system.kernel.counts().processes
     await putBehindLanes(system, { lanes, adapters })
     return performance.now() - started
+  },
+  /** How many processes there are that have not been there since the start. */
+  async processesLeft() {
+    const { processes } = await system!.call<{ processes: number }>("counts", [])
+    return processes - kept
   },
   async disk() {
     return system!.diskNumbers()
@@ -91,7 +99,7 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   /** Run a script on the driver without waiting for it, and keep what it prints for `printed`. */
   async begin(script: string) {
     printed = ""
-    void system!.call<{ status: number; err: string }>("stream", [["-c", script], "/work"], (text) => (printed += text)).then(
+    void system!.call<{ status: number; err: string }>("stream", [script], (text) => (printed += text)).then(
       ({ status, err }) => (printed += `status ${status} ${err}`),
       (error: unknown) => (printed += String(error)),
     )

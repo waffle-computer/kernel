@@ -2,9 +2,11 @@
  * What the sockets of one computer do, compared with a model of Linux, see `model.ts`. The simulator sees each change of the tables
  * at the moment at which it is made, and the rules make the same call then. So they know what the call has to say, which bytes go
  * where, and who has nothing to wait for any more. Of what the kernel notes they take which sockets are connected, which pipe brings
- * the bytes of each, and how many find room there. They never look at its errors, at the queue of the listener or at who waits.
+ * the bytes of each, how many find room there, and who has a block on loan for a long write. They never look at its errors, at the
+ * queue of the listener or at who waits.
  */
-import { Errno, NetErrno } from "../../../kernel/core.ts"
+import { AREA } from "../../../../kernel/core/area.ts"
+import { BLOCK_BYTES, Errno, NetErrno } from "../../../kernel/core.ts"
 import { Seen } from "../../lock/watch.ts"
 import { Happened, type Note, type Rules } from "../../threads.ts"
 import { Called } from "../calls.ts"
@@ -31,6 +33,9 @@ const TURNED_AWAY: ReadonlyMap<N, string> = new Map([
   [N.CONNECTS, Moment.TURNED_AWAY],
   [N.ACCEPTS, Moment.NOBODY],
 ])
+
+/** So many bytes go in with one step of a write. */
+const mostOf = ({ hasBlock }: Party): number => (hasBlock ? BLOCK_BYTES : AREA.STAGE_BYTES)
 
 export interface Left {
   readonly sockets: number
@@ -183,7 +188,7 @@ class Story {
         return new Call(
           kind,
           tries,
-          (hasWaited) => end!.write(a, a < b, hasWaited, sent),
+          (hasWaited) => end!.write(a, a < b, hasWaited, mostOf(party), sent),
           () => end!.isShort(a),
         )
       case N.READS:
@@ -211,9 +216,18 @@ class Story {
     )
     const heard = a === -Errno.AGAIN ? TURNED_AWAY.get(does) : HEARD.get(a)
     if (heard !== undefined) this.rules.sometimes(heard)
+    if (does === N.WRITES) this.hasNoLoan(actor, step, party)
     if (does !== N.READS) return
     if (a === 0) this.rules.sometimes(Moment.END)
     if (a > 0) this.got.set(actor, [])
+  }
+  private hasNoLoan(actor: number, step: number, { hasBlock }: Party): void {
+    this.rules.always(
+      Property.LEFT,
+      !hasBlock,
+      "a write is over, and its Worker still has a block for it",
+      `actor ${actor} at step ${step}`,
+    )
   }
   /** Once a reader does something else, it has told all that it got. */
   private compare(actor: number): void {

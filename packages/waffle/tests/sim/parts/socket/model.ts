@@ -3,7 +3,6 @@
  * is one function here. It says what the call comes to at this moment, and changes nothing until somebody asks for that. So the
  * rules can also ask what a call that sleeps would come to now.
  */
-import { AREA } from "../../../../kernel/core/area.ts"
 import { Errno, NetErrno, PIPE_BUF, SMALL_PIPE_BYTES } from "../../../kernel/core.ts"
 import { Queue, type Run } from "../runs.ts"
 
@@ -123,13 +122,14 @@ export class End {
     return this.isDeaf || this.isOver ? says(0) : WAIT
   }
   /**
-   * The last `bytes` of a write, as far as one step takes them. `isLater` when some of it is on its way already, and `hasWaited` when
-   * it has slept. What it needs for up to `PIPE_BUF` bytes is room for all of them.
+   * The last `bytes` of a write, as far as one step takes them, which is `most`. `isLater` when some of it is on its way already, and
+   * `hasWaited` when it has slept. What it needs for up to `PIPE_BUF` bytes is room for all of them.
    */
   write(
     bytes: number,
     isLater: boolean,
     hasWaited: boolean,
+    most: number,
     sent: (count: number) => void,
   ): Result {
     const { error, isLocal, peer } = this
@@ -143,7 +143,7 @@ export class End {
     const room = peer.room - peer.inbox.held
     const least = bytes > PIPE_BUF || isLater ? 1 : bytes
     if (room < least) return WAIT
-    const count = Math.min(bytes, room, AREA.STAGE_BYTES)
+    const count = Math.min(bytes, room, most)
     return { comes: Comes.MOVES, bytes: count, change: () => sent(count) }
   }
   /** The other side is one of the internet and has shut down both ways itself, see `SocketKnown.LATE_BYTES`. */

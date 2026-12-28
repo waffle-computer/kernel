@@ -321,7 +321,7 @@ export enum Job {
   Thread = 3,
   /** `Resume` for a stack that may need any copy of the program's functions, not only the usual ones. */
   ResumeWhole = 4,
-  /** Start what a request of the page names, see `startFor`. Whoever takes it looks the program up, as `exec` does. */
+  /** Start what a request of the page names, see `startLocked`. Whoever takes it looks the program up, as `exec` does. */
   Begin = 5,
 }
 
@@ -330,13 +330,19 @@ export enum F {
   Kind = 0,
   Refs = 1,
   Flags = 2,
-  /** What it is open on: a pipe, a terminal, or a handle of the file store. */
+  /**
+   * What it is open on: a pipe, a terminal, or a handle of the file store. For a file in a folder of the computer that nobody has any
+   * more, the next one of which its Worker has not told the host yet, plus one.
+   */
   Target = 3,
   /** A device number, or the number of a program in the system image plus one. */
   Aux = 4,
   /** How many lasting watches there are on it. */
   Watches = 5,
-  /** For the module that looks after this kind of file. */
+  /**
+   * For the module that looks after this kind of file. A file in a folder of the computer has what `FolderFile` says, and once nobody
+   * has it any more, `~` of the Worker that has to tell the host so. Its row is free after that.
+   */
   Own = 6,
   /** A number that no other open file had or will have, for one that had to be told from the others, and otherwise 0. */
   Mark = 7,
@@ -379,8 +385,13 @@ export enum I {
   Bytes = 6,
   /** The least room that a waiting writer needs, or 0 when none waits. */
   Need = 7,
+  /**
+   * Who is copying bytes from here without the lock, one more than its number, or 0. Whoever takes bytes out meanwhile makes it 0.
+   * Only the core in Rust reads that way.
+   */
+  Shown = 8,
   /** Who waits for bytes, and for room. */
-  ReadWait = 8,
+  ReadWait = 9,
   WriteWait = ReadWait + LIST_WORDS,
   WORDS = WriteWait + LIST_WORDS,
 }

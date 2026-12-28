@@ -1,7 +1,8 @@
 /**
  * A Chromium that shows, hides and stops its tabs as it does for a person. Playwright tells the browser that somebody looks at each of its
  * pages, and such a page is never stopped. A second connection can go without that. The first one has only started the browser then, and
- * leaves the tabs alone that the second one opens in the browser's own profile.
+ * leaves the tabs alone that the second one opens in the browser's own profile. This one also keeps a page that was left for going back,
+ * which Playwright turns off.
  */
 import { readdir, readFile } from "node:fs/promises"
 import { join } from "node:path"
@@ -24,6 +25,7 @@ export async function openPlainChromium({ lifecycle, closers }: TestRun): Promis
   await lifecycle.launch("chromium", undefined, {
     channel: "chromium",
     args: ["--remote-debugging-port=0"],
+    ignoreDefaultArgs: ["--disable-back-forward-cache"],
   })
   const names = (await readdir(scratch)).filter((name) => name.startsWith(PROFILE))
   if (names.length !== 1) throw new Error(`${names.length} profiles in ${scratch}, not one`)

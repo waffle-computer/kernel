@@ -121,14 +121,14 @@ export const inVolume = (name: string, more: RuntimeOptions = {}): RuntimeOption
   filesystem: { storage: "opfs", name, ...more.filesystem },
 })
 /** What a changed disk Worker says when it hangs. */
-const HANGS = "hangs"
+export const HANGS = "hangs"
 const hanging = new EventTarget()
 /**
  * The real disk Worker, with something changed before it opens a file. It belongs to the page whose `Made` this is. It says `HANGS` as
  * any Worker speaks to its page, which comes in every case: Chromium can lose what is said on a `BroadcastChannel` that the page has
  * just opened.
  */
-function changedDisk(change: string, Made = Worker): Worker {
+export function changedDisk(change: string, Made = Worker): Worker {
   const script = `
     import ${JSON.stringify(new URL("/disk-worker.js", location.href).href)}
     const { prototype } = FileSystemSyncAccessHandle

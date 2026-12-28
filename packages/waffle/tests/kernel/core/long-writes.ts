@@ -8,7 +8,6 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { repair } from "../../../../../lab/combined/core/stops.ts"
 import { Open, Whence } from "../../../kernel/abi/wire.ts"
 import { Making } from "../../../kernel/core/making.ts"
-import { HeldPages } from "../../../kernel/core/tables.ts"
 import { Changes, type Copy } from "../../../kernel/core-ts/files/src/shared/changes.ts"
 import {
   END,
@@ -25,15 +24,16 @@ import { AT_CWD, keepInMemory, makeWorld, newWorker, OTHER, stopClock, WORKER } 
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { CheckedCore } from "./checked.ts"
+import { ColdFile } from "./cold-file.ts"
 import {
   answerAll,
   type Cases,
-  ColdFile,
   type Findings,
   hearOf,
   isInRust,
   onWaits,
   runCases,
+  whileCopying,
 } from "./findings.ts"
 import { BUFFER, type Piece, Program } from "./program.ts"
 import { childOf, thread } from "./relatives.ts"
@@ -50,19 +50,6 @@ const MOST_TOLD = 12
 const STEP = 16 * PAGE
 const [OLD, NEW, THEIRS, GONE] = [0x4f, 0x4e, 0x54, 0xee] as const
 
-/** Does `work`, and `onCopy` each time when more bytes are in pages that no file has yet. */
-function whileCopying(work: () => void, onCopy: () => void): void {
-  const { add } = HeldPages.prototype
-  HeldPages.prototype.add = function (this: HeldPages, bytes: Uint8Array) {
-    add.call(this, bytes)
-    onCopy()
-  }
-  try {
-    work()
-  } finally {
-    HeldPages.prototype.add = add
-  }
-}
 /**
  * Runs `act` in the middle of `write`. When there are several copies, it is after the one with the number `which`. Answers whether
  * it came to that.

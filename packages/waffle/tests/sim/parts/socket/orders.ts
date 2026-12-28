@@ -1,11 +1,12 @@
 /** Two processes at one listener or at one connection: each goes on in the middle of the other one's calls, or one of them ends there. */
+import { BLOCK_BYTES, PIPE_BUF } from "../../../kernel/core.ts"
 import type { ThreadSuite } from "../../engine.ts"
 import { AT } from "../../lock/tables.ts"
 import { everyEndOf } from "../every-end.ts"
 import { everyTurnOf } from "../every-turn.ts"
 import { Shut } from "./model.ts"
 import { Do, MOST_CONNECTIONS, type Side, type SocketPlan, type Step } from "./plan.ts"
-import { CLEARED, SocketMoment as Moment } from "./properties.ts"
+import { CLEARED, IN_VAIN, SocketMoment as Moment } from "./properties.ts"
 
 const sideWith = (...steps: Step[]): Side => ({ tries: false, steps })
 const quiet = sideWith()
@@ -46,6 +47,18 @@ const [cutOff, cutOffPort] = both({
 })
 /** The other side sleeps in the middle of its write, and then hears that nobody will read the rest. */
 const deaf = { ...cutOff, servers: [{ sides: [sideWith([Do.SHUT, Shut.READ])] }] }
+/** With blocks a long write into an empty connection takes one of its own, and the other side goes while that is filled. */
+const long = sideWith([Do.WRITE, LONG], [Do.DRAIN, 50])
+const [gone, gonePort] = both({ clients: [[long]] })
+const unread = { ...gone, servers: [{ sides: [sideWith([Do.SHUT, Shut.READ], [Do.REST, 3])] }] }
+/** More than a block holds. The rest waits until somebody reads, or hears that nobody will. */
+const huge = sideWith([Do.WRITE, BLOCK_BYTES + LONG], [Do.SHUT, Shut.WRITE])
+const filled: SocketPlan = {
+  ...base,
+  servers: [{ sides: [sideWith([Do.DRAIN, 2 * PIPE_BUF])] }],
+  clients: [[huge]],
+}
+const stuck = { ...filled, servers: [{ sides: [sideWith([Do.READ, 1])] }] }
 /** One side says that it sends no more, and then hears what the other one still has. */
 const [halfClosed, halfClosedPort] = both({
   servers: [{ sides: [sideWith([Do.DRAIN, 50], [Do.WRITE, 1])] }],
@@ -77,6 +90,12 @@ const [hangingUp, hangingUpPort] = both({
   servers: [{ sides: [sideWith([Do.READ, 1])] }],
   clients: [[sideWith([Do.WRITE, 1], [Do.DRAIN, 50])]],
   ends: SERVER,
+})
+/** It goes before a long write, in the middle of that, or later. */
+const [sending, sendingPort] = both({
+  servers: [{ sides: [sideWith([Do.DRAIN, PIPE_BUF])] }],
+  clients: [[sideWith([Do.WRITE, LONG])]],
+  ends: CLIENT,
 })
 /** The others go before the one that ends. */
 const LATE_MS = 2
@@ -111,6 +130,12 @@ export const socketSearchesOf = (suite: ThreadSuite<SocketPlan>) => ({
     first: SERVER,
     other: CLIENT,
     reaches: [Moment.SILENT, Moment.CROWDED, Moment.RESET],
+  }),
+  "every-turn-of-a-long-write": everyTurnOf(suite, {
+    plans: [gone, gonePort, unread, filled, stuck],
+    first: SERVER,
+    other: CLIENT,
+    reaches: [IN_VAIN, Moment.THROUGH_BLOCK, Moment.CROWDED, Moment.RESET],
   }),
   "every-turn-of-the-last-bytes": everyTurnOf(suite, {
     plans: [halfClosed, halfClosedPort],
@@ -149,5 +174,11 @@ export const socketSearchesOf = (suite: ThreadSuite<SocketPlan>) => ({
     mortal: SERVER,
     first: SERVER,
     reaches: [Moment.UNDONE, Moment.RESET],
+  }),
+  "every-end-of-a-long-write": everyEndOf(suite, {
+    plans: [sending, sendingPort],
+    mortal: CLIENT,
+    first: CLIENT,
+    reaches: [Moment.UNDONE, Moment.THROUGH_BLOCK],
   }),
 })

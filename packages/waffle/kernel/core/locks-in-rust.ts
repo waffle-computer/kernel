@@ -1,4 +1,4 @@
-/** The page's locks on files in Rust, for the process that has the page's files with locks. */
+/** The page's locks on files in Rust, for the process of the page that has these files open. */
 import { BLOCK } from "../abi/calls.ts"
 import { Whence } from "../abi/wire.ts"
 import { LockKind, LockMode, type LockRequest, NO_END } from "../core-ts/terminals/kernel/locks.ts"
@@ -17,17 +17,18 @@ const Command = { SET: 1, SET_WAIT: 2, OF_FILE: 3 } as const
 /** On which file is what the descriptor says. */
 export type RangeRequest = Omit<LockRequest, "inode">
 
-/** Each answers `undefined` when TypeScript has to make the change. Nothing has happened then. */
+/** Each takes the lock of the tables by itself. It throws `LockTaken` when somebody else has that, and then nothing has happened. */
 export class LocksInRust {
   constructor(private readonly core: PageCore) {}
 
   /** As `Locks.change`, for descriptor `fd` of process `slot`. */
-  change(slot: number, fd: number, request: RangeRequest, mayWait: boolean): number | undefined {
+  change(slot: number, fd: number, request: RangeRequest, mayWait: boolean): number {
     const errno =
       request.kind === LockKind.FLOCK
         ? this.whole(slot, fd, request.mode, mayWait)
         : this.range(slot, fd, request, mayWait)
-    return errno === undefined || errno === BLOCK ? errno : -errno
+    if (errno === undefined) return this.core.sure(errno)
+    return errno === BLOCK ? BLOCK : -errno
   }
   private whole(slot: number, fd: number, mode: LockMode, mayWait: boolean): number | undefined {
     const operation = FLOCK[mode] | (mayWait ? 0 : NO_WAIT)
@@ -48,15 +49,11 @@ export class LocksInRust {
     )
   }
   /** Nobody makes the call again that waits for a lock. */
-  giveUp(slot: number): true | undefined {
-    return this.core.ask((core) => core.releaseFiles(slot))
+  giveUp(slot: number): void {
+    this.core.needed.releaseFiles(slot)
   }
-  /** The page closes a file that the process need not have. It loses its ranges there, as with a descriptor of its own. */
-  unlockRanges(slot: number, inode: number): true | undefined {
-    return this.core.ask((core) => core.unlockRanges(slot, inode))
-  }
-  /** 0 or an errno. */
-  close(slot: number, fd: number): number | undefined {
-    return this.core.make(slot, ({ wasi_snapshot_preview1: wasi }) => wasi.fd_close(fd))
+  /** One of those who share an open file closes it. The process loses its ranges there, as with a descriptor of its own. */
+  unlockRanges(slot: number, inode: number): void {
+    this.core.needed.unlockRanges(slot, inode)
   }
 }

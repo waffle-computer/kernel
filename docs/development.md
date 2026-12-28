@@ -53,7 +53,9 @@ a regression test and remove the replay options.
 `tools/waffle-sim/` runs shipped TypeScript inside one Bun process on a virtual clock. Every page
 and Worker gets its own module state and only the browser globals on `allowlist.ts`. A 64-bit seed
 decides the workload, the order of events, the delays and the faults, so one seed always gives the
-same run.
+same run. A test that calls `testSeeds` plays the first of its seeds once more in another process and
+compares the hashes. When they differ, something of the machine or of the process got into the run,
+such as a path or an address.
 
 The suites in `packages/waffle/tests/sim/disk/` have the file store's volume, which is one file on disk
 (`packages/waffle/store/disk/`):
@@ -151,6 +153,22 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
 
 - `mask` has a thread that holds a signal back and lets it in again, several times, while another process
   sends it that signal once. `mask/orders.ts` lets each of the two go on in the middle of the other one's calls.
+- `families` has a parent with one to three children. It waits for one of them, for any of them or for a
+  group, also with `WNOHANG`. Some children exit by themselves, others get a signal. One may leave a child
+  of its own for process 1 to collect. The parent can ignore SIGCHLD, handle it or block it until later.
+  The checks know the family from the start and follow the order in which calls give back the lock. They
+  check each answer, including each decision to sleep. Every wait has to finish.
+  In `families/orders.ts` a child ends between the parent's last look and its sleep, or a Worker ends
+  before each access of `exit` and the page buries it. In one order a grandchild ends first. Process 1
+  sleeps in a wait for any child and must wake when it inherits the dead grandchild.
+  In another family the parent waits for a stop, sends SIGCONT and waits for the child to continue.
+  After each wait it asks again with `WNOHANG`. It must get an empty answer. With one child and a
+  handler, it also checks for SIGCHLD after each change, before the next can happen.
+  In a process with two threads, a signal comes as the only thread that lets it in blocks it and leaves.
+  If the sender was through before the call began, that thread has to handle
+  it first. Otherwise the other thread can still take it when it lets it in. Or that one sleeps until the
+  signal comes, as in `sigwait`, and has to be woken when the first one leaves without it. Between them they
+  must handle each signal exactly once.
 - `fast-calls` has Workers that copy and close descriptors, while the page ends one of them or gives up all.
   In some runs a call breaks down halfway, and what tidies up after it may break down too.
   `fast/orders.ts` ends that one before each access of a call, or lets it go on after it was told to stop,
@@ -202,6 +220,11 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
 Some things do not happen in these suites yet:
 
 - `mask`: only one signal comes, so nobody checks in which order two of them are handled.
+- `families`: one thread waits for children. Nobody changes group after the start, replaces a program or
+  reuses a process number. The calls go straight to the core. The suite does not run a guest handler or
+  check how the guest restarts a call after one. A thread puts its signals off with the two calls that the
+  kernel's host makes for that, but the host itself does not run here. When several children exit or
+  the parent blocks SIGCHLD, the suite lets several reports become one.
 - `fast-calls`: a copy never takes the place of an open descriptor, and none is marked to close with the next
   `exec`. Nobody closes the last descriptor of a file.
 - `pipe`: at most one process ends in the middle of a call, and none both reads and writes.
@@ -218,7 +241,11 @@ Some things do not happen in these suites yet:
   buried that one, and nobody checks how soon the page does. When a Worker hears that it has to stop, nothing
   tidies up after the call that was cut short.
 
-Three faults are known here, and only the core in TypeScript has them. `parts/terminal/known.ts` names them.
+On the core in TypeScript, `families` knows of one wrong answer. A parent asks with `WSTOPPED | WNOHANG`
+about a child that has already ended. It gets an empty answer although there can be no more stops.
+`parts/families/known.ts` names this case. The core in Rust gives `ECHILD`, as Linux does.
+
+Three faults are known at a terminal, all on the core in TypeScript. `parts/terminal/known.ts` names them.
 The first two are about a `read` with a least count and a time limit:
 
 - The shell throws the input away while the call waits for more keys. When the time is over, the call answers
@@ -272,12 +299,12 @@ to reach shared memory go past the scheduler unnoticed. These are known, and the
 
 Each of these suites is there once more, with the same rules: `lock-lives-in-rust`, `lock-turns-in-rust`,
 `mask-in-rust`, `fast-calls-in-rust`, `pipe-in-rust`, `epoll-in-rust`, `file-locks-in-rust`,
-`kept-files-in-rust` and `terminal-in-rust`. All but the first have the same plans too. There the Workers and
-the page make their changes with the [core in Rust](adr/014-rust-for-the-kernel-core.md). In
-`lock-turns-in-rust` only those Workers do that wait for the lock. The ones that take it again and again step
-aside after each change, and that is TypeScript, as is all that the page does there. The lists of orders are
-there too, with `-in-rust` behind their names. All of them need the compiler from `rust-toolchain.toml`, so
-they run by name only:
+`families-in-rust`, `kept-files-in-rust` and `terminal-in-rust`. All but the first have the same plans too.
+The Workers and the page make their changes with the [core in Rust](adr/014-rust-for-the-kernel-core.md).
+In `lock-turns-in-rust` only the Workers that wait for the lock use Rust. The writers step aside after
+each change, and that is TypeScript, as is all that the page does there. The lists of orders are there too,
+with `-in-rust` behind their names. All of them need the compiler from `rust-toolchain.toml`, so they run
+by name only:
 
 ```sh
 bun run sim --suite lock-lives-in-rust --seed 0x40
@@ -293,12 +320,13 @@ sockets can be open with `O_NONBLOCK`, and one process can end in the middle of 
 sockets, `parts/socket/model.ts`, that was written from Linux. The scheduler sees every store in the rows of open
 files, sockets and pipes, and the moment at which a change can't be taken back any more. At that moment the rules
 make the same call on the model. So they know what the call has to answer, which connection an `accept` gets,
-which bytes a reader has to find, and who sleeps although its call could go on. `parts/socket/orders.ts` lets
-two of the processes come in the middle of each other's calls, or ends one before each of its accesses. At a
-port the kernel does three things differently from Linux, and the model follows the kernel there. One is on
-purpose: a `connect` with `O_NONBLOCK` connects at once, and answers `EAGAIN` while the queue is full. Linux
-answers `EINPROGRESS` both times. The other two are not, and `parts/socket/known.ts` names them. A run fails once
-the kernel does one of the three as Linux does.
+which bytes a reader has to find, and who sleeps although its call could go on. A long `write` into an empty
+connection goes through a block of its own if it can get one, as in a program, and the rules know how many
+bytes go in with either kind of step. `parts/socket/orders.ts` lets two of the processes come in the middle of
+each other's calls, or ends one before each of its accesses. At a port the kernel does three things differently
+from Linux, and the model follows the kernel there. One is on purpose: a `connect` with `O_NONBLOCK` connects at
+once, and answers `EAGAIN` while the queue is full. Linux answers `EINPROGRESS` both times. The other two are
+not, and `parts/socket/known.ts` names them. A run fails once the kernel does one of the three as Linux does.
 
 In `lock-lives-in-rust` Workers use files in another way. They open and free them with the calls of a process,
 which take more accesses, so its plans cut such a call off later. A call that breaks down after its change
@@ -317,15 +345,20 @@ same orders they have to find a Worker that keeps the lock, and one that takes i
 
 `crates/kernel/pauses` puts a call before each access in the finished module, and `threads/wasm.ts` in the
 simulator makes a step of it. For `memory.copy` and `memory.fill` the call comes instead of the instruction,
-and makes the copy in two halves, so that others may find it half done. The planted faults are in
-`tests/sim/rust/`, in `planted.ts` and the files that it imports. One build has all of them, and is told with
-its start which one counts.
+and makes the copy in two halves, so that others may find it half done. One build contains all the faults
+that `tests/sim/rust/planted.ts` plants in the Rust module. A run with a fault selects it at startup.
+The faults in `rust/typescript-faults.ts` change the suite programs instead.
 
 In a system the core in Rust may leave any call to the one in TypeScript, and no program notices, because both
-keep the same rules. Here that fails the run, whichever call it is, and so does a change that TypeScript makes
-with the lock by itself. So these suites can't pass by looking at the other core. A Worker that was told to
-stop is the exception: its program may be gone with all its open files, so its call only says that it has to
-stop. `tests/sim/rust/core.ts` lists the calls for which the same number means something else.
+keep the same rules. Here that fails the run. A Worker that was told to stop is the exception. Its program
+may be gone with all its open files, so its call only says that it has to stop. `tests/sim/rust/core.ts` lists
+the calls for which the same number means something else.
+
+On a page or Worker using Rust, including a waiter in `lock-turns-in-rust`, the guard lets TypeScript
+take the mutex only while `awaitLock` waits for it. A nonblocking attempt, a takeover or a read under the
+lock fails the run too. A page that has given up its system may skip a pending change without taking the
+lock. The fast calls in TypeScript take the lock past the guard, so `fastCallsOf` refuses them to a page on Rust.
+Direct writes to shared memory bypass these checks.
 
 A run that finds nothing says less there than the words "the core passes" would:
 
@@ -338,11 +371,12 @@ A run that finds nothing says less there than the words "the core passes" would:
   tested.
 - A call that breaks down may leave a turn that is still to be counted. Nothing checks what becomes of it.
 - Of all that programs can ask for, the other suites have only `read` and `write` at a pipe, `epoll_ctl` and
-  `epoll_pwait` for one end of a pipe, file locks, `dup`, `close`, the end of a thread or of its process, and
-  one signal that is sent with `kill`, held back and handled. At a socket they have `socket`, `listen`,
-  `accept`, `connect`, `read`, `write`, `shutdown` and `close`. At a terminal they have `read`, `write`, `poll`
-  for room, and the `ioctl` calls that put a group in front, change the settings and throw input or output
-  away. They also take blocks and give them back, and the page clears away one program or gives up the system.
+  `epoll_pwait` for one end of a pipe, file locks, `dup`, `close`, the end of a thread or of its process,
+  waits for children and signals sent to processes and groups. A thread can hold back a signal, handle it
+  or wait for it with `sigwait`. At a socket they have `socket`, `listen`, `accept`, `connect`, `read`,
+  `write`, `shutdown` and `close`. At a terminal they have `read`, `write`, `poll` for room, and the `ioctl`
+  calls that put a group in front, change the settings and throw input or output away. They also take blocks
+  and give them back, and the page clears away one program or gives up the system.
   The files of a volume have suites of their own, see below. The rest of the kernel has no suite on this core.
 - What is there when a run begins, such as processes, pipes, files, an epoll or a terminal, is made by calls of
   the same core. Nobody else has a turn then, no planted fault counts, and the rules only look at what
@@ -352,12 +386,13 @@ A run that finds nothing says less there than the words "the core passes" would:
   names the words that may differ.
 - `socket-in-rust` has one listener on one computer, and one thread in each program with one connection at a
   time. There are no datagrams, options, time limits, signals, names in folders or other computers, and nobody
-  polls a socket or shares a connection. Of the tables only the one of pipes is ever full. How many bytes find
-  room in a pipe is what the kernel says. When a process ends in the middle of a call, the page wakes everybody,
-  so such a run doesn't show whether the lost one had to wake somebody.
+  polls a socket or shares a connection. Programs use `read` and `write`, and never `recv` or `send`. Of the
+  tables only the one of pipes is ever full. How many bytes find room in a pipe is what the kernel says, and so
+  is whether a long write gets a block of its own. When a process ends in the middle of a call, the page wakes
+  everybody, so such a run doesn't show whether the lost one had to wake somebody.
 - No program has the other side of a terminal, and none makes a session or a group while others run.
-- At a terminal only a `write` never waits. A program has one thread, except that in some runs of
-  `mask-in-rust` there is a second one, which holds all signals back, and in `kept-files-in-rust`.
+- At a terminal only a `write` never waits. A program has one thread except in `kept-files-in-rust` and
+  some runs of `families-in-rust` and `mask-in-rust`. In `mask-in-rust` the second thread holds all signals back.
 - Nobody has a program, so the part of the core that stands beside programs is not there. `rust/program.ts`
   does for these calls what that part does: it moves the bytes, waits, makes a call again, and asks after a
   change of the mask whether a handler has to run. `rust/at-terminal.ts` does it for a terminal, where a program
@@ -367,7 +402,8 @@ A run that finds nothing says less there than the words "the core passes" would:
 - Some of it is still TypeScript: the changes of the disk Worker, and what the page repairs when that one is
   lost, waiting for the lock, and writers that step aside. Whoever waits for the lock and finds that a broken
   call of its own still has it puts that right there. The page also takes the lock from a Worker that it has
-  told to stop.
+  told to stop. When `awaitLock` gives the lock back, the page looks after terminal notes at once, but a
+  Worker leaves them for the next try in Rust where the real host would handle them in TypeScript.
 
 ### Simulate a volume with the core in Rust
 
@@ -379,7 +415,9 @@ disk Worker is the one in TypeScript, as in a page, and so are most of the plant
 
 `tests/sim/disk/calls.ts` lists what a program can ask of either core. In `calls-in-typescript.ts` and
 `rust/volume-calls.ts` are the two that answer. A call in Rust goes through `PageCore`, because the disk Worker
-has the same thread here, and nobody could sleep until it answers.
+has the same thread here, and nobody could sleep until it answers. Rust creates the page's process. Its
+mutex has the same guard as in the thread suites. The disk Worker takes the lock in TypeScript through
+its own view of the tables.
 
 The volume does not show all that this core has to do, so `rust/call-watch.ts` looks at each call too:
 
@@ -394,10 +432,12 @@ What these suites do not see:
 
 - The disk Worker and programs take turns only between two calls, or where the disk Worker gives the lock back.
   Nobody comes in between inside a call in Rust, also where that gives the lock back.
-- A program can be ended between two steps only as it empties or cuts a long file.
+- A program can be ended between two steps only as it empties or cuts a long file, and the page as it makes
+  another program of one.
 - Whether the disk Worker would really hear that it is woken: only the word that it waits on is looked at.
-- Files whose contents are not in the volume yet are left out, with all cases that have some, until the core in
-  Rust makes such files. A test fails when it opens one and they are still left out.
+- Files whose contents are not in the volume yet come from a list that the core in Rust makes, as the page's
+  programs and time zones do. For a pending file in one of its folders the page still writes that row in
+  TypeScript, and nothing here does the same.
 
 ### Run the simulator for hours
 

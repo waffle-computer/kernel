@@ -1,5 +1,6 @@
 /** What has really changed in the tables when somebody has made a change, put together from its single stores. */
 import { Kind } from "../../../kernel/core.ts"
+import { NOBODY } from "../../lock/owners.ts"
 import type { Note } from "../../threads.ts"
 import { Saw } from "./plan.ts"
 
@@ -20,6 +21,9 @@ export class Committed {
   readonly moved = new Map<number, number>()
   /** By the pipe: how many bytes find room there now. */
   readonly rooms = new Map<number, number>()
+  /** Workers that have got a block for a long write, and those that don't have theirs any more. */
+  readonly lent: number[] = []
+  readonly returned: number[] = []
   /** So many more pipes have somebody, or fewer. */
   pipes = 0
   /** A pipe that nobody has says no more what it said when somebody had it. */
@@ -50,6 +54,7 @@ export class Changes {
     )
     for (const key of changed)
       this.sort(made, pipes, Math.floor(key / ROWS), key % ROWS, this.words.get(key)!)
+    for (const key of changed) if (Math.floor(key / ROWS) === Saw.LOAN) this.lends(made, key)
     made.isTakenBack = this.before.size > 0 && changed.length === 0
     for (const pipe of pipes) this.count(made, pipe)
     this.before.clear()
@@ -69,6 +74,11 @@ export class Changes {
     if (what === Saw.ROOM) made.rooms.set(row, now)
     if (what === Saw.PIPE_STATE) made.pipes += now === 0 ? -1 : 1
     if (what === Saw.HEAD || what === Saw.TAIL) pipes.add(row)
+  }
+  private lends(made: Committed, key: number): void {
+    const [before, now] = [this.was(key), this.words.get(key)!]
+    if (before !== NOBODY) made.returned.push(before)
+    if (now !== NOBODY) made.lent.push(now)
   }
   /**
    * The numbers of a pipe that is new, or that nobody has any more, say nothing about bytes. Whoever takes a row that was used before

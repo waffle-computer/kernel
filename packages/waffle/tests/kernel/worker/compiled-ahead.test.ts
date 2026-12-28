@@ -2,7 +2,7 @@
 import { afterEach, expect, mock, spyOn } from "bun:test"
 import { sourceOf } from "../../../kernel/late/source.ts"
 import { compile } from "../../../kernel/worker/compile.ts"
-import { sh } from "../../../kernel/worker/driver.ts"
+import { sh } from "./driver.ts"
 import type { Compiled, CompiledFile } from "../../../kernel/worker/program.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"

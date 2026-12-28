@@ -2,6 +2,7 @@
 import { Head, KernelRows as K, MAX_SOCKETS, ModuleRows as M } from "../../../kernel/core.ts"
 import { AT } from "../../lock/tables.ts"
 import { CallWatch } from "../calls.ts"
+import { lentTo } from "../tables.ts"
 import { Saw } from "./plan.ts"
 
 const UNDO = AT.base + Head.UNDO
@@ -55,5 +56,8 @@ export class SocketWatch extends CallWatch {
       const what = fields.get(at % words)
       if (what !== undefined) this.watching.note(what, Math.floor(at / words), old, now)
     }
+    const block = address - K.BLOCK_BASE
+    if (block < 0 || block >= AT.blocks || lentTo(old) === lentTo(now)) return
+    this.watching.note(Saw.LOAN, block, lentTo(old), lentTo(now))
   }
 }

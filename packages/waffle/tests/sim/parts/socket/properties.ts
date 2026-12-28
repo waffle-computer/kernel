@@ -30,6 +30,8 @@ export const SocketMoment = {
   RESET: "socket.reset",
   BROKEN: "socket.broken",
   END: "socket.end-of-bytes",
+  /** A long write went into an empty connection through a block of its own. */
+  THROUGH_BLOCK: "socket.write-through-a-block",
   /** A listener was closed or shut down while connections waited for it. */
   DROPPED: "socket.dropped-with-its-listener",
   /** One waited in `accept` or `connect` when somebody shut the listener down. */
@@ -41,3 +43,5 @@ export const SocketMoment = {
 } as const
 /** Somebody ended while it took a pipe that others had before. Seeds hardly ever come to that, so only a list has to. */
 export const CLEARED = "socket.ended-with-a-used-pipe-half-taken"
+/** The connection took nothing any more when a long write had filled its block. Only a list has to come to that too. */
+export const IN_VAIN = "socket.filled-a-block-in-vain"

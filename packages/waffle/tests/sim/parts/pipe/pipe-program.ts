@@ -11,11 +11,12 @@ import { Called, CallWatch } from "../calls.ts"
 import { type Host, hostOf } from "../host.ts"
 import { nameOf } from "../names.ts"
 import { LETTERS } from "../runs.ts"
-import { setWorkerOf, sceneOf } from "../scene.ts"
+import { beginsProgram, setWorkerOf, sceneOf } from "../scene.ts"
 import {
   AT,
   blockIn,
   formatTables,
+  lentTo,
   PAGES_WORKER,
   TABLES_BYTES,
   tablesFor,
@@ -25,6 +26,7 @@ import {
 } from "../tables.ts"
 import { pageReadFor, PIPE, type PipeCalls, pipeCallsFor, READ_FD, WRITE_FD } from "./calls.ts"
 import {
+  hasBegun,
   isTrying,
   letterOf,
   N,
@@ -205,6 +207,8 @@ class PipeWatch extends CallWatch {
     super.stored(address, old, now)
     const what = FIELDS.get(address)
     if (what !== undefined) this.watching.note(what, old, now)
+    if (address < K.BLOCK_BASE || address >= K.BLOCK_BASE + AT.blocks) return
+    if (lentTo(old) !== lentTo(now)) this.watching.note(Saw.LOAN, lentTo(old), lentTo(now))
   }
 }
 
@@ -221,7 +225,9 @@ export const subject: Subject<PipePlan> = {
     if (plan.writersTry) scene.neverWaits(shell, WRITE_FD)
     for (let actor = 0; actor < processesOf(plan); actor++) {
       const isPage = plan.pageReads && actor === pageOf(plan)
-      setWorkerOf(memory!, scene.fork(shell), isPage ? PAGES_WORKER : actor)
+      const slot = scene.fork(shell)
+      setWorkerOf(memory!, slot, isPage ? PAGES_WORKER : actor)
+      if (hasBegun(plan, actor)) beginsProgram(memory!, slot)
     }
     scene.close(shell, READ_FD)
     scene.close(shell, WRITE_FD)

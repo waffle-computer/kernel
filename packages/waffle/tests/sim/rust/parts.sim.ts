@@ -1,11 +1,15 @@
 import { faultsForSeeds, testFaultsInOrders, testOrders } from "../lock/order-tests.ts"
+import { familyLists } from "../parts/families/mistakes.ts"
 import { testFaults, testSeeds } from "../seed-tests.ts"
+import { SUFFIX } from "./suffix.ts"
 import { partSearchesInRust, partSuitesInRust, terminalInRust } from "./suites.ts"
 
 /** As for the core in TypeScript. */
 const SEEDS = 500
+const family = familyLists(SUFFIX)
 /** Most of these need the same list there, and the others are only planted here. */
 const ONLY_IN_ORDERS = {
+  ...family.faults,
   "only-the-first-thread-looks-at-a-signal-for-all": "every-turn-of-a-mask-change-in-rust",
   "let-in-without-a-look-for-signals": "every-turn-of-a-mask-change-in-rust",
   "called-before-the-word-changes": "every-turn-of-a-mask-change-in-rust",
@@ -24,6 +28,8 @@ const ONLY_IN_ORDERS = {
   "begins-anew-without-a-note": "every-end-of-a-new-beginning-in-rust",
   "last-piece-of-a-long-write-goes-in-as-a-whole": "every-turn-of-a-write-that-tries-in-rust",
   "long-read-that-does-not-look-again": "every-stop-of-a-read-in-place-in-rust",
+  "block-kept-after-a-write-in-vain": "every-stop-of-a-write-through-a-block-in-rust",
+  "block-given-without-a-note": "every-end-of-a-write-through-a-block-in-rust",
   "given-up-and-counted-in-two-changes": "every-end-of-a-lock-change-in-rust",
   // Seeds find some of these too, but each of the lists has one of its own.
   "connected-and-nobody-told": "every-turn-of-a-connection-in-rust",
@@ -32,15 +38,18 @@ const ONLY_IN_ORDERS = {
   "listener-at-a-name-shut-down-and-nobody-told": "every-turn-of-two-at-a-listener-in-rust",
   "listener-at-a-port-shut-down-and-nobody-told": "every-turn-of-two-at-a-listener-in-rust",
   "nobody-reads-any-more-and-the-writer-not-told": "every-turn-of-a-hang-up-in-rust",
+  "waits-for-an-empty-connection-and-asks-for-no-room": "every-turn-of-a-long-write-in-rust",
   "sends-no-more-and-the-reader-not-told": "every-turn-of-the-last-bytes-in-rust",
   "queued-without-a-note": "every-end-of-a-connect-in-rust",
   "pipe-taken-before-that-is-noted": "every-end-of-a-connect-with-used-pipes-in-rust",
   "out-of-the-queue-without-a-note": "every-end-of-an-accept-in-rust",
   "queue-forgotten-without-a-note": "every-end-of-a-listener-in-rust",
   "bytes-gone-without-a-note": "every-end-of-one-side-in-rust",
+  "block-of-a-lost-writer-stays": "every-end-of-a-long-write-in-rust",
 } as const
 /** Those that take a few seconds. */
 const SHORT_LISTS = [
+  ...family.short,
   "every-turn-of-a-mask-change-in-rust",
   "sent-while-it-is-held-back-in-rust",
   "taken-over-in-a-fast-call-in-rust",
@@ -54,6 +63,9 @@ const SHORT_LISTS = [
   "every-end-of-a-write-in-rust",
   "every-end-of-a-new-beginning-in-rust",
   "every-stop-of-a-read-in-place-in-rust",
+  "every-stop-of-a-long-read-of-a-program-in-rust",
+  "every-stop-of-a-write-through-a-block-in-rust",
+  "every-end-of-a-write-through-a-block-in-rust",
   "every-end-of-one-epoll-change-in-rust",
   "every-end-of-a-dropped-watch-in-rust",
   "every-end-of-a-wait-for-news-in-rust",
@@ -62,12 +74,14 @@ const SHORT_LISTS = [
   "every-turn-of-a-listener-that-ends-in-rust",
   "every-turn-of-two-at-a-listener-in-rust",
   "every-turn-of-a-hang-up-in-rust",
+  "every-turn-of-a-long-write-in-rust",
   "every-turn-of-the-last-bytes-in-rust",
   "every-end-of-a-connect-in-rust",
   "every-end-of-a-connect-with-used-pipes-in-rust",
   "every-end-of-an-accept-in-rust",
   "every-end-of-a-listener-in-rust",
   "every-end-of-one-side-in-rust",
+  "every-end-of-a-long-write-in-rust",
 ] as const
 
 /** The terminal has a file of its own. */

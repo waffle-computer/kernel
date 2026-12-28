@@ -16,6 +16,7 @@ import { hostOf } from "../host.ts"
 import {
   exitOf,
   isEnding,
+  isStopped,
   noteCalls,
   processWord,
   sleepWhile,
@@ -44,10 +45,10 @@ class Left {}
 
 /** Before each call, and after each wait. One that is stopped sleeps on until it goes on. */
 function checked(kernel: Kernel, slot: number): void {
-  while (kernel.isStopped(slot)) {
+  while (isStopped(kernel, slot)) {
     noteCalls(kernel, slot)
     // It may have been told to go on before that.
-    if (kernel.isStopped(slot)) untilWoken(kernel, slot)
+    if (isStopped(kernel, slot)) untilWoken(kernel, slot)
   }
   if (isEnding(kernel, slot)) throw new Left()
 }

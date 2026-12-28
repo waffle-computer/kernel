@@ -11,8 +11,17 @@ import type {
   WorkspacePresence,
 } from "../../../../../kernel/page/types/tabs.ts"
 import type { Runtime } from "../../../../../runtime.ts"
+import { VolumeLine } from "../../../../../store/disk/disk-watch.ts"
 import { codeOf, sh } from "../life/in-page.ts"
-import { inVolume, leftBy, restingDisk, until } from "../life/tools.ts"
+import {
+  hangingDisk,
+  inVolume,
+  leftBy,
+  MARK,
+  restingDisk,
+  until,
+  whenDiskHangs,
+} from "../life/tools.ts"
 import { terminalsIn } from "./terminals/in-page.ts"
 
 /** This page, and somebody who looks away from it when a test says so. No script can really hide a page. */
@@ -20,9 +29,14 @@ class Look implements PageView {
   private isAway = false
   private readonly page = pageView()!
   private readonly listeners = new Set<(sight: Sight) => void>()
+  readonly locks = navigator.locks
 
+  constructor(
+    private readonly isPhone: boolean,
+    readonly lastSaveMs?: number,
+  ) {}
   isHidden = (): boolean => this.isAway || this.page.isHidden()
-  isStoppedWhenHidden = (): boolean => true
+  isStoppedWhenHidden = (): boolean => this.isPhone
   listen(listener: (sight: Sight) => void): () => void {
     const stop = this.page.listen(listener)
     this.listeners.add(listener)
@@ -45,6 +59,8 @@ export interface Seen {
   readonly starts: number
   /** All it has been told since it joined. */
   readonly story: readonly string[]
+  /** The names of the errors that no call could answer with. */
+  readonly heard: readonly string[]
   readonly published: JsonValue | undefined
 }
 const wordOf = ({ role, wait }: WorkspacePresence["state"]): string =>
@@ -54,11 +70,13 @@ const wordOf = ({ role, wait }: WorkspacePresence["state"]): string =>
 const START_MS = 45_000
 
 let look: Look | undefined
+let lastSaveMs: number | undefined
 let disk: (() => Worker) | undefined
 let presence: WorkspacePresence | undefined
 let runtime: Runtime | undefined
 let starts = 0
 let story: string[] = []
+let heard: string[] = []
 
 const startIn =
   (volume: string, view: PageView | undefined): JoinWorkspaceOptions["start"] =>
@@ -69,6 +87,10 @@ const startIn =
       workspaceOwnership: { onBusy: "wait", signal },
       onStartupStage,
       workers: { disk },
+      onError: (error) => {
+        console.error(error)
+        heard.push((error as Error).name)
+      },
     })
     const made = view ? createRuntime(options, undefined, view) : createRuntime(options)
     // An app may do so as soon as it hears of a loss. This tab has to follow the next leader all the same, or say that it can't.
@@ -117,15 +139,38 @@ const inPage = {
   savesSlowly(restMs: number): void {
     disk = () => restingDisk(restMs)
   },
+  /** The same, and when it is left it waits up to `limitMs` for its last save. */
+  leavesSlowly(restMs: number, limitMs: number): void {
+    disk = () => restingDisk(restMs)
+    lastSaveMs = limitMs
+  },
+  /** Beside its own wait, this tab waits once more for the leader, and asks after each `ms` whether that one was stopped. */
+  async keepsAsking(volume: string, ms: number): Promise<void> {
+    const { life } = (await inPage.whoLeads(volume)) as { readonly life: string }
+    void new VolumeLine(volume, navigator.locks, ms).whenLeft(life, new AbortController().signal)
+  },
+  /** Before it joins: when it leads, its disk Worker never comes back from what `changeAndHang` has it write. */
+  hangsLater(): void {
+    disk = () => hangingDisk()
+  },
+  /** Saves one file, and is in the middle of saving another one when this is over. */
+  async changeAndHang(): Promise<void> {
+    const running = await live()
+    await sh(running, "echo saved >/work/first; sync")
+    const hangs = whenDiskHangs()
+    void sh(running, `echo ${MARK} >/work/second; sync`).catch(() => {})
+    await hangs
+  },
   /** `isPhone`: the test can hide it, and it then gives its volume to others. */
   join(volume: string, isPhone: boolean): void {
-    look = isPhone ? new Look() : undefined
+    look = isPhone || lastSaveMs !== undefined ? new Look(isPhone, lastSaveMs) : undefined
     const start = startIn(volume, look)
     presence = look
       ? new Presence({ start }, { ...surroundingsOf(volume), view: look })
       : joinWorkspace(volume, { start })
     starts = 0
     story = []
+    heard = []
     presence.onChange = (state) => void story.push(wordOf(state))
   },
   seen(): Seen {
@@ -136,6 +181,7 @@ const inPage = {
       error: error && (error.code ?? error.message),
       starts,
       story,
+      heard,
       published: view?.state,
     }
   },

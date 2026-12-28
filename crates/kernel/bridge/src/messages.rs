@@ -3,7 +3,8 @@
 use crate::program::{LONGEST_CALL, Pieces, Span};
 use crate::sockets::{NamePlace, no_place, socket_type, staged_address};
 use crate::streams::{
-    EndsWith, Moved, READ_AT_ONCE, WRITE_AT_ONCE, read_pieces, tries_for, write_pieces,
+    EndsWith, Moved, READ_AT_ONCE, Stream, WRITE_AT_ONCE, read_pieces, tries_for, tries_to_read,
+    write_pieces,
 };
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Tried, let_go_of_files};
@@ -227,9 +228,17 @@ fn send_bytes(fd: i32, from: Span, bytes: u32, flags: i32, done: u32) -> Here<u3
     let mut tries = tries_for(bytes > WRITE_AT_ONCE)
         .saying(late_if(flags & message::DONTWAIT != 0))
         .behind(done);
-    let moved = write_pieces(&mut tries, Pieces::one(from), bytes, |_, wanted, how| {
-        kernel::push(caller(), fd, wanted, how)
+    let stream = Some(Stream {
+        fd,
+        is_socket: true,
     });
+    let moved = write_pieces(
+        &mut tries,
+        stream,
+        Pieces::one(from),
+        bytes,
+        |_, wanted, how| kernel::push(caller(), fd, wanted, how),
+    );
     tries.spend(moved.bytes);
     let is_broken = moved.is_broken() && moved.bytes == 0;
     if is_broken && flags & message::NOSIGNAL == 0 {
@@ -302,25 +311,32 @@ fn send_one(fd: i32, mut pieces: Pieces, total: u32, to: u32, saying: u32) -> He
 /// release it at the end, even if the datagram takes only one step.
 const KEPT: u32 = step::AGAIN | step::MORE;
 #[inline(always)]
-fn moved(result: Here<u32>) -> Moved {
+fn moved(result: Here<u32>) -> Option<Moved> {
     let (bytes, end) = match result {
         Some(Ok(bytes)) => (bytes, Some(Ok(()))),
         // Running a signal handler releases even a kept file. If it replaced the
         // descriptor, let the original file call start over after the handler.
-        Some(Err(error)) if error.is(Errno::ENOTSOCK) || error.is(Errno::EPROTOTYPE) => (0, None),
+        Some(Err(error)) if error.is(Errno::ENOTSOCK) || error.is(Errno::EPROTOTYPE) => {
+            return None;
+        }
         Some(Err(error)) => (0, Some(Err(error))),
         None => (0, None),
     };
-    Moved {
+    Some(Moved {
         bytes,
         end,
         has_to_save: false,
-    }
+    })
 }
 /// Write the caller's list as a single datagram.
 #[inline(always)]
 pub fn write_one(fd: i32, list: Pieces, total: u32) -> Moved {
-    moved(send_one(fd, list, total, TO_PEER, KEPT).map(|sent| sent.map(|()| total)))
+    let sent = send_one(fd, list, total, TO_PEER, KEPT);
+    moved(sent.map(|result| result.map(|()| total))).unwrap_or(Moved {
+        bytes: 0,
+        end: None,
+        has_to_save: false,
+    })
 }
 
 // Receiving
@@ -492,13 +508,18 @@ fn receive_bytes(fd: i32, into: Span, bytes: u32, flags: i32, done: u32) -> Here
     } else {
         (EndsWith::Less, 0)
     };
-    let mut tries = tries_for(bytes > READ_AT_ONCE)
+    let list = Pieces::one(into);
+    let mut tries = tries_to_read(&list, bytes)
         .saying(how_of(flags) | all)
         .behind(done);
-    let list = Pieces::one(into);
-    let moved = read_pieces(&mut tries, list, bytes, ends_with, |done, wanted, how| {
-        kernel::peek(caller(), fd, wanted, how, done)
-    });
+    let moved = read_pieces(
+        &mut tries,
+        Some(fd),
+        list,
+        bytes,
+        ends_with,
+        |done, wanted, how| kernel::peek(caller(), fd, wanted, how, done),
+    );
     tries.spend(moved.bytes);
     let Some(end) = moved.end else {
         // Whoever only looks begins anew.
@@ -566,6 +587,7 @@ fn receive_one(fd: i32, pieces: Pieces, total: u32, saying: u32) -> Here<Came> {
 }
 /// Only the part of the datagram that fits the list counts for a read.
 #[inline(always)]
-pub fn read_one(fd: i32, list: Pieces, total: u32) -> Moved {
-    moved(receive_one(fd, list, total, KEPT).map(|read| read.map(|came| came.length.min(total))))
+pub fn read_one(fd: i32, list: Pieces, total: u32) -> Option<Moved> {
+    let read = receive_one(fd, list, total, KEPT);
+    moved(read.map(|result| result.map(|came| came.length.min(total))))
 }

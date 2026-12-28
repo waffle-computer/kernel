@@ -73,14 +73,26 @@ const CORE = "kernel/core/"
  * Rust or are only for those that do. A new file is one of them until it is added here.
  */
 const WITHOUT_RUST = new Set(
-  ["area.ts", "core-from.ts", "handling.ts", "long-times.ts", "shared-numbers.ts", "source.ts"].map(
-    (file) => `${CORE}${file}`,
-  ),
+  [
+    "area.ts",
+    "core-from.ts",
+    "facts.ts",
+    "handling.ts",
+    "long-times.ts",
+    "shared-numbers.ts",
+    "source.ts",
+  ].map((file) => `${CORE}${file}`),
 )
 
-test("neither the page nor a Worker has the JavaScript for the core in Rust, which nobody asks for", async () => {
+test("pages and Workers omit the test harness and the unused Rust core", async () => {
   for (const entry of ["index.ts", ...KERNEL_WORKERS]) {
-    const ofTheCore = (await inputsOf(entry)).filter((path) => path.startsWith(CORE))
+    const inputs = await inputsOf(entry)
+    expect(inputs, entry).not.toContain("kernel/worker/driver.ts")
+    const fixtures = inputs.filter(
+      (path) => path.startsWith("tests/") || path.startsWith("../../lab/"),
+    )
+    expect(fixtures, entry).toEqual([])
+    const ofTheCore = inputs.filter((path) => path.startsWith(CORE))
     // Every one of them has the numbers. Without any, the test would look in the wrong place.
     expect(ofTheCore, entry).toContain(`${CORE}shared-numbers.ts`)
     expect(

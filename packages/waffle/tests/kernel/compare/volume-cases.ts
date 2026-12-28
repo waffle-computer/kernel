@@ -4,6 +4,7 @@ import type { RustCore } from "../../../kernel/core/core.ts"
 import { FIRST_VOLUME, Volumes } from "../core.ts"
 import {
   type Cases,
+  joined,
   CREATE,
   CWD,
   MEMORY,
@@ -75,7 +76,6 @@ const NAMES: Cases = {
   },
   // Its name leads to an open file that no path has.
   "the room of a pipe by its name in /proc": {
-    notInRust: true,
     prepare: (p) => {
       mountProc(p)
       pipe(p)
@@ -169,4 +169,4 @@ const WRONG: Cases = {
   },
 }
 
-export const VOLUME_CASES: Cases = { ...NAMES, ...OPEN, ...WRONG }
+export const VOLUME_CASES: Cases = joined(NAMES, OPEN, WRONG)

@@ -66,9 +66,9 @@ export class Installer {
     this.parts = page.started.then((started) => {
       const { files, image, bring, placeCopies, packedProblem, compileAhead, openLanes } = started
       const users = new Users(started)
-      const places = new Places(files, image)
+      const places = new Places(files.inRust?.placesOf(files) ?? files, image)
       const forKernel = { image, bring, placeCopies, packedProblem, compileAhead, openLanes }
-      return { ...forKernel, later: page.later, places, users }
+      return { ...forKernel, remember: started.remember, later: page.later, places, users }
     })
     // Whoever installs something hears of a failed start.
     this.parts.catch(() => {})

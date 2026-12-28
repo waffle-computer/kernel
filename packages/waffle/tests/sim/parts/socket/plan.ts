@@ -120,8 +120,10 @@ export enum Saw {
   ROOM = FIRST_OF_PART + 7,
   /** 0 when nobody has the row of the socket. */
   SOCKET_STATE = FIRST_OF_PART + 8,
+  /** Which Worker has this block on loan for a long write, or `NOBODY`. */
+  LOAN = FIRST_OF_PART + 9,
   /** The change is made. Before that it can still be taken back. */
-  COMMIT = FIRST_OF_PART + 9,
+  COMMIT = FIRST_OF_PART + 10,
 }
 
 export const letterOf = (writer: number, count: number): number =>

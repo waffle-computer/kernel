@@ -1,6 +1,6 @@
 /** The new kernel in Bun: its tables, its files and all programs in one thread. It has no disk. */
 import { bootWith } from "../check.ts"
-import { type ExitStatus, sh } from "../../../kernel/worker/driver.ts"
+import { type ExitStatus, sh } from "../worker/driver.ts"
 import { auditFiles, Kernel, PAGE_OWNER, PageInRust, programsLeft } from "../core.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { AsRoot } from "../../../kernel/page/own/as-root.ts"
@@ -70,6 +70,8 @@ export class NewInBun implements Machine {
   private hasPython = false
   /** Kernels from before whose programs did not end. They still take time from this thread. */
   private readonly unended: Kernel[] = []
+  /** So many processes are there before any program. With the core in Rust the page has one for its files, and keeps it. */
+  private kept = 0
   constructor(
     private readonly programs: Programs,
     private readonly fileOf: (id: string) => string,
@@ -85,6 +87,7 @@ export class NewInBun implements Machine {
     const { files, screens } = pageOf(this.host)
     await addNameFiles(new AsRoot(files))
     this.screens = screens
+    this.kept = this.host.kernel.counts().processes
     this.scene = await besideHost(this.host)
     if (this.hasPython) await this.addPython()
   }
@@ -139,7 +142,7 @@ export class NewInBun implements Machine {
     return talk
   }
   async left(): Promise<readonly string[]> {
-    const { processes } = this.host.kernel.counts()
+    const processes = this.host.kernel.counts().processes - this.kept
     const before = this.unended.reduce((sum, kernel) => sum + programsLeft(kernel), 0)
     return (processes === 0 ? [] : [`${processes} processes go on`]).concat(
       before === 0 ? [] : [`${before} processes go on in a kernel from before`],

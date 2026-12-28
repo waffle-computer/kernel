@@ -1,4 +1,5 @@
 /** The kernel as everybody reaches it here. Nobody uses more than its tables. */
+import { NOBODY } from "../lock/owners.ts"
 import { AT, formatTables, TABLES_BYTES } from "../lock/tables.ts"
 import {
   F,
@@ -10,10 +11,11 @@ import {
   MAX_WORKERS,
   P,
   PAGE_OWNER,
+  Signal,
   sleep,
   WOULD_BLOCK,
 } from "../../kernel/core.ts"
-import { onlyReads, useRust, useRustInPage } from "../rust/core.ts"
+import { leave, onlyReads, useRust, useRustInPage } from "../rust/core.ts"
 import type { Context } from "../threads.ts"
 
 export { AT, formatTables, TABLES_BYTES }
@@ -53,9 +55,14 @@ export function tablesForPage({ memories, wasm }: Omit<Actor, "me">): WithFiles 
   onlyReads(files)
   return tables
 }
-/** The calls that take the lock by themselves. What they need beside the tables is only for files. */
-export const fastCallsOf = ({ kernel, files }: WithFiles): ReturnType<typeof makeFast> =>
-  makeFast(kernel, files, {} as Parameters<typeof makeFast>[2])
+/**
+ * The calls that take the lock by themselves, past the guard of `onlyWaits`. A page on Rust has a store as well, so it is refused
+ * here. What they need beside the tables is only for files.
+ */
+export function fastCallsOf({ kernel, files }: WithFiles): ReturnType<typeof makeFast> {
+  if (kernel.pageCore) leave("a fast call of the page")
+  return makeFast(kernel, files, {} as Parameters<typeof makeFast>[2])
+}
 export const rowOf = (slot: number): number => KernelRows.PROC_BASE + slot * P.WORDS
 /** Words of the tables, where their layout says that they are. */
 export interface HasWords {
@@ -65,9 +72,22 @@ export interface HasWords {
 export const wordsOf = (memory: SharedArrayBuffer): HasWords => ({ words: new Int32Array(memory) })
 export const processWord = ({ words }: HasWords, slot: number, field: number): number =>
   Atomics.load(words, rowOf(slot) + field)
+/** The kernel names a Worker that has a block, behind the processes and the pipes. */
+const FIRST_BORROWER = 1 + KernelRows.MOST_PROCS + KernelRows.MOST_PIPES
+/** The Worker that has a block with this owner on loan for a long write, or `NOBODY`. Only the core in Rust lends them. */
+export function lentTo(owner: number): number {
+  const worker = owner - FIRST_BORROWER
+  return worker >= 0 && worker < MAX_WORKERS ? worker : NOBODY
+}
+/** A stop belongs to the whole process. A thread that must leave immediately ignores it. */
+export function isStopped(kernel: HasWords, slot: number): boolean {
+  const kill = processWord(kernel, slot, P.Kill)
+  if (kill === Signal.KILL || kill === KernelRows.LEAVING) return false
+  return processWord(kernel, processWord(kernel, slot, P.Home), P.Stopped) !== 0
+}
 /** It has to leave its program. When it is stopped, only once it goes on. */
-export const isEnding = (kernel: Kernel, slot: number): boolean =>
-  processWord(kernel, slot, P.Kill) !== 0 && !kernel.isStopped(slot)
+export const isEnding = (kernel: HasWords, slot: number): boolean =>
+  processWord(kernel, slot, P.Kill) !== 0 && !isStopped(kernel, slot)
 /** What its parent will hear of its end. */
 export const exitOf = (kernel: HasWords, slot: number): number =>
   processWord(kernel, processWord(kernel, slot, P.Home), P.Exit) - 1
