@@ -8,17 +8,22 @@ import {
   Shut,
   SocketType,
 } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
+import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { Socket } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import type { SocketLook } from "../../../kernel/core/host-calls.ts"
+import type { Bound, SocketLook, SocketName } from "../../../kernel/core/host-calls.ts"
 import { BYTES_AT_ONCE } from "../../../kernel/core/page.ts"
-import { type Arrived, SocketsInRust } from "../../../kernel/core/sockets-in-rust.ts"
-import { Errno, NONE, P } from "../core.ts"
+import { PageFilesInRust } from "../../../kernel/core/page-files-in-rust.ts"
+import { SocketsInRust } from "../../../kernel/core/sockets-in-rust.ts"
+import type { Arrived } from "../../../kernel/sockets/tables.ts"
+import { Errno, NONE, P, Ready, USER } from "../core.ts"
 import type { Cases, Findings } from "./findings.ts"
 import { socketWord } from "./gateways.ts"
+import { NAME, Page as LatePage, PATH } from "./late-page.ts"
 import { coreOf, pageBeside, pageProcess } from "./page-world.ts"
 import { BUFFER } from "./program.ts"
 import { net, netWith } from "./programs.ts"
-import { inet, RESULT, VALUE } from "./socket-steps.ts"
+import { inet, putAddress, RESULT, unix, VALUE } from "./socket-steps.ts"
+import { socketsOf } from "./sockets.ts"
 import { onWakes, Talker } from "./talker.ts"
 
 const PORT = 5000
@@ -29,6 +34,9 @@ const FAR = inet(80, [93, 184, 216, 34])
 const HERE = { domain: Domain.INET4, port: PORT }
 const STREAM = { domain: Domain.INET4, type: SocketType.STREAM }
 const DATAGRAMS = { domain: Domain.INET4, type: SocketType.DGRAM }
+export const LOCAL = { domain: Domain.UNIX, type: SocketType.STREAM }
+/** A name in `/open` for a service of the page. */
+export const SERVICE: SocketName = { name: "service", uid: 0, gid: 0 }
 /** The user that Linux names when it doesn't know one. */
 const NOBODY = 65_534
 /** On, and no time at all. */
@@ -53,13 +61,16 @@ export const pattern = (bytes: number): Uint8Array<ArrayBuffer> =>
 /** The number of the server that this descriptor is. For a service it is the one of its file. */
 const serverAt = ({ world: { kernel } }: Hand, slot: number, fd: number): number =>
   socketWord(kernel, slot, fd, Socket.Inode)
-const serverOf = (h: Hand, fd: number): number => serverAt(h, h.task.slot, fd)
+const serverOf = (h: Hand, fd: number): { readonly number: number } => ({
+  number: serverAt(h, h.task.slot, fd),
+})
 export const isSame = (one: unknown, other: Uint8Array): boolean =>
   one instanceof Uint8Array && Buffer.compare(one, other) === 0
 
 export class Meeting {
   readonly h = new Hand(false)
   readonly slot = pageProcess(this.h.world)
+  readonly core = coreOf(pageBeside(this.h.world))
   readonly program: Talker
   readonly page: SocketsInRust
   constructor(
@@ -67,7 +78,7 @@ export class Meeting {
     Page = SocketsInRust,
   ) {
     this.program = new Talker(f, this.h)
-    this.page = new Page(coreOf(pageBeside(this.h.world)), this.slot)
+    this.page = new Page(this.core, this.slot, socketsOf(this.h.world.kernel))
   }
   /** A socket of the page. */
   open(kind: { domain: Domain; type: SocketType }, isListener: boolean): number {
@@ -97,7 +108,7 @@ export class Meeting {
     return facts
   }
   /** What the page reads, or what it hears in place of bytes. */
-  reads(fd: number, most: number): Uint8Array | number | undefined {
+  reads(fd: number, most: number): Uint8Array | number {
     return this.page.read(fd, most)
   }
   received(fd: number, most: number): Arrived {
@@ -139,6 +150,18 @@ export class Meeting {
 }
 
 export const PAGE_SOCKET_CASES: Cases = {
+  "a program binding a socket asks the page before creating the name"(f) {
+    const page = new LatePage()
+    const { program } = page
+    f.equal("socket", program.net("socket", Domain.UNIX, SocketType.STREAM, 0, RESULT), 0)
+    const fd = program.view.getUint32(RESULT, true)
+    page.act = (question) => void page.answer(question, Errno.NOENT)
+    const address = putAddress(program.place.memory!, unix(PATH))
+    f.equal("bind", program.net("bind", fd, ...address), 0)
+    page.hasAsked(f, NAME)
+    f.equal("the name is there", program.stat(PATH), 0)
+    f.equal("close the socket", program.close(fd), 0)
+  },
   "bytes go both ways between the page and a program's server"(f) {
     const meeting = new Meeting(f)
     const { h, page } = meeting
@@ -229,7 +252,8 @@ export const PAGE_SOCKET_CASES: Cases = {
     const { h, page, program } = meeting
     const server = serverOf(h, program.listener(inet(PORT)))
     const refused = meeting.open(STREAM, false)
-    f.equal("another server", page.dial(refused, HERE, server + 1), -NetErrno.CONNREFUSED)
+    const another = { number: server.number + 1 }
+    f.equal("another server", page.dial(refused, HERE, another), -NetErrno.CONNREFUSED)
     const none = { ...HERE, port: PORT + 1 }
     f.equal("no server", page.dial(refused, none, server), -NetErrno.CONNREFUSED)
     f.equal("the server", page.dial(meeting.open(STREAM, false), HERE, server), 0)
@@ -290,7 +314,7 @@ export const PAGE_SOCKET_CASES: Cases = {
       const came = meeting.received(fd, most)
       const bytes = Math.min(100, most)
       f.isTrue(`datagram ${byte}`, isSame(came.bytes, new Uint8Array(bytes).fill(byte)))
-      f.equal(`whether ${byte} is whole`, came.isWhole, bytes === 100)
+      f.equal(`original length of ${byte}`, came.length, 100)
       f.equal(`the gateway of ${byte}`, came.gateway, GATEWAY)
       f.equal(`the answer to ${byte}`, page.send(fd, pattern(50), came), 50)
       f.isTrue(`what the program gets for ${byte}`, isSame(meeting.takes(own, 100), pattern(50)))
@@ -298,14 +322,32 @@ export const PAGE_SOCKET_CASES: Cases = {
     const lost = { ...HERE, port: PORT + 1 }
     f.equal("to nobody", page.send(fd, pattern(1), lost), 1)
     // Behind the page's room is that of others.
-    f.equal("one that is too long", page.send(fd, pattern(BYTES_AT_ONCE + 1), lost), undefined)
-    f.equal("room for one that is", page.receive(fd, BYTES_AT_ONCE + 1), undefined)
+    const tooLong = page.send(fd, pattern(BYTES_AT_ONCE + 1), lost)
+    f.equal("one that is too long", tooLong, -NetErrno.MSGSIZE)
+    f.equal("room for more", page.receive(fd, BYTES_AT_ONCE + 1), -Errno.AGAIN)
+    f.equal("whether somebody has this port", page.isSending(PORT), true)
+    f.equal("whether somebody has the next one", page.isSending(PORT + 1), false)
+    f.isWhole(h)
+  },
+  "the page truncates a datagram to its buffer even when asked for more"(f) {
+    const meeting = new Meeting(f)
+    const { h, page, program } = meeting
+    const fd = meeting.open(DATAGRAMS, true)
+    f.equal("the page's bind", page.bind(fd, PORT), 0)
+    const own = program.socket(Domain.INET4, SocketType.DGRAM)
+    const size = BYTES_AT_ONCE + 1
+    const byte = 7
+    f.equal("send one extra byte", program.sendTo(own, inet(PORT), byte, size), 0)
+    const came = meeting.received(fd, size)
+    f.isTrue("the part that fits", isSame(came.bytes, new Uint8Array(BYTES_AT_ONCE).fill(byte)))
+    f.equal("the original length", came.length, size)
+    f.equal("the rest was discarded", page.receive(fd, size), -Errno.AGAIN)
     f.isWhole(h)
   },
   "a datagram that comes after the look has its sender too"(f) {
     let arrive = (): void => {}
     class Later extends SocketsInRust {
-      override look(fd: number): SocketLook | number | undefined {
+      override look(fd: number): SocketLook | number {
         const seen = super.look(fd)
         arrive()
         return seen
@@ -382,17 +424,59 @@ export const PAGE_SOCKET_CASES: Cases = {
       f.isWhole(h)
     }
   },
-  "a service has the name of one file"(f) {
+  "a service has the name of one file, and programs reach it there"(f) {
     const meeting = new Meeting(f)
-    const { h, page } = meeting
-    const name = new TextEncoder().encode("service")
-    const service = meeting.open({ domain: Domain.UNIX, type: SocketType.STREAM }, true)
-    f.equal("its name", page.bindToFile(service, name, 77), 0)
-    f.equal("another one", page.bindToFile(service, name, 78), -Errno.INVAL)
-    f.equal("the number of its file", serverAt(h, meeting.slot, service), 77)
+    const { core, h, page, program, slot } = meeting
+    const { root } = h.world
+    const files = new PageFilesInRust(core)
+    const bind = (fd: number, name: SocketName): Bound =>
+      files.bindSocket({ slot, fd }, h.world.rowOf("/open"), name)
+    const service = meeting.open(LOCAL, true)
+    const { answer, inode } = bind(service, SERVICE)
+    f.equal("its name", answer, 0)
+    f.equal("the number of its file", serverAt(h, slot, service), inode)
+    const { uid, gid, mode } = root.look("/open/service")
+    f.equal("whose file it is, and for whom", [uid, gid, mode].join(), [0, 0, 0o600].join())
+    f.equal("one more name", bind(service, { ...SERVICE, name: "more" }).answer, -Errno.INVAL)
+    f.equal("a file with that name", root.isThere("/open/more"), false)
     f.equal("listen", page.listen(service, 1), 0)
-    const other = meeting.open(STREAM, true)
-    f.equal("one of the internet", page.bindToFile(other, name, 78), -Errno.INVAL)
+    const client = program.socket(Domain.UNIX)
+    f.equal("a program's connect", program.connect(client, unix("/open/service")), 0)
+    f.isTrue("nobody has come", page.accept(service) >= 0)
+    const other = meeting.open(LOCAL, true)
+    f.equal("the same name", bind(other, SERVICE).answer, -NetErrno.ADDRINUSE)
+    const ofUser = { name: "theirs", uid: USER, gid: USER }
+    const kept = files.bindSocket({ slot, fd: other }, h.world.rowOf("/open/e"), ofUser)
+    f.equal("one of somebody who may make none there", kept.answer, -Errno.ACCES)
+    // Programs ask the page for a name that is missing there. The page doesn't ask itself for one that it is about to make.
+    h.world.root.awaitNames("/open")
+    const late = bind(meeting.open(LOCAL, true), { ...SERVICE, name: "late" })
+    f.equal("one where names come later", late.answer, 0)
+    f.isTrue("the number of its file", late.inode !== 0 && late.inode !== inode)
+    const internet = bind(meeting.open(STREAM, true), { ...SERVICE, name: "internet" })
+    f.equal("one of the internet", internet.answer, -NetErrno.AFNOSUPPORT)
+    f.isWhole(h)
+  },
+  "news is told until there is no more, and then the next one wakes the page"(f) {
+    const meeting = new Meeting(f)
+    const { h, page, program } = meeting
+    const told: number[] = []
+    const news = (): number | undefined => page.news((fd) => told.push(fd))
+    f.isTrue("no news", page.openNews() >= 0)
+    const listener = meeting.listens(MANY)
+    f.equal("a watch", page.watch(listener, Ctl.ADD, Ready.In | EpollBit.ET), 0)
+    f.equal("nothing yet", news(), 0)
+    const comes = (): void => {
+      const client = program.socket()
+      f.equal("the program's connect", program.connect(client, inet(PORT)), 0)
+    }
+    meeting.wakes("the first one", comes)
+    f.equal("how many", news(), 1)
+    // The page has not asked again, and hears of this one all the same.
+    meeting.wakes("the second one", comes)
+    f.equal("how many then", news(), 1)
+    f.equal("of whom", told.join(), [listener, listener].join())
+    f.equal("a watch of nothing", page.watch(50, Ctl.ADD, Ready.In), -Errno.BADF)
     f.isWhole(h)
   },
   "a descriptor that is none, and one that is no socket"(f) {
@@ -407,7 +491,7 @@ export const PAGE_SOCKET_CASES: Cases = {
       f.equal(`listen ${fd}`, page.listen(fd, 1), -errno)
       f.equal(`gateway ${fd}`, page.openGateway(fd), -errno)
       f.equal(`settle ${fd}`, page.settle(fd, 0), -errno)
-      f.equal(`dial ${fd}`, page.dial(fd, HERE, 1), -errno)
+      f.equal(`dial ${fd}`, page.dial(fd, HERE, { number: 1 }), -errno)
       f.equal(`accept ${fd}`, page.accept(fd), -errno)
     }
     f.equal("read 50", page.read(50, 1), -Errno.BADF)
@@ -424,8 +508,7 @@ export interface SocketStop {
   readonly several?: boolean
 }
 /** Descriptor 0 of the program is the server. */
-const dial = (page: SocketsInRust, h: Hand): number | undefined =>
-  page.dial(0, HERE, serverOf(h, 0))
+const dial = (page: SocketsInRust, h: Hand): number => page.dial(0, HERE, serverOf(h, 0))
 function besideServer(page: SocketsInRust, h: Hand): void {
   net(h, "socket", Domain.INET4, SocketType.STREAM, 0, RESULT)
   netWith(h, "bind", 0, inet(PORT))

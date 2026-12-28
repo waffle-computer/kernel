@@ -202,7 +202,7 @@ impl Order {
 
 /// How the page follows a path here. Where a name is missing it finds out which one, and in what directory.
 #[derive(Clone, Copy)]
-struct Finding;
+pub struct Finding;
 impl Rule for Finding {
     #[inline(always)]
     fn top(self, is_link: bool) -> Result<InodeId, Errno> {
