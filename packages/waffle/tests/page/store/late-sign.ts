@@ -9,14 +9,14 @@ class LateRequest {
   onerror = (): void => {}
   onupgradeneeded = (): void => {}
   /** Has the answers of a real one from now on. */
-  follow(request: IDBOpenDBRequest, delayMs = 0): void {
+  follow(request: IDBOpenDBRequest, release?: Promise<void>): void {
     request.onupgradeneeded = () => {
       this.result = request.result
       this.onupgradeneeded()
     }
     request.onsuccess = () => {
       this.result = request.result
-      if (delayMs) setTimeout(() => this.onsuccess(), delayMs)
+      if (release) void release.then(() => this.onsuccess())
       else this.onsuccess()
     }
     request.onerror = () => {
@@ -32,7 +32,7 @@ export interface HeldSign {
   show(): void
 }
 /** The page waits to ask until show(). The Worker asks immediately and delays just the answer. */
-export function holdSign(delayMs?: number): HeldSign {
+export function holdSign(release?: Promise<void>): HeldSign {
   let askedAt: number | undefined
   const open = indexedDB.open.bind(indexedDB)
   const late = new LateRequest()
@@ -40,7 +40,7 @@ export function holdSign(delayMs?: number): HeldSign {
     if (name !== SITE_SIGN) return open(name, version)
     indexedDB.open = open
     askedAt = performance.now()
-    if (delayMs !== undefined) late.follow(open(name, version), delayMs)
+    if (release) late.follow(open(name, version), release)
     return late as unknown as IDBOpenDBRequest
   }
   return {

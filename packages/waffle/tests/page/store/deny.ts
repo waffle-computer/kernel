@@ -37,8 +37,10 @@ void gate.then((all) => (given = all))
 let sign: SiteSign | undefined
 function observeSign(): void {
   const find = SiteSign.find
-  SiteSign.find = async (...args) => {
-    sign = await find(...args)
+  // Keep the same factory alive until the Worker asks. WebKit can otherwise replace the patched object.
+  const databases = indexedDB
+  SiteSign.find = async (site = databases, mostMs) => {
+    sign = await find(site, mostMs)
     return sign
   }
 }
@@ -179,8 +181,14 @@ function countReads(): void {
     return length
   }
 }
-/** WebKit needs up to four seconds on a computer with too much to do. */
+/** Hold the answer through startup, even when starting takes longer than the delay. */
 const SIGN_MS = 4000
+async function releaseAfterStop(): Promise<void> {
+  const { gate: port } = await gate
+  await new Promise<void>((resolve) => {
+    port.onmessage = () => setTimeout(resolve, SIGN_MS)
+  })
+}
 const directories = FileSystemDirectoryHandle.prototype
 const troubles: Readonly<Record<Trouble, () => void>> = {
   [Trouble.NO_DIRECTORY]: () => failLookup(DENIED),
@@ -230,7 +238,7 @@ const troubles: Readonly<Record<Trouble, () => void>> = {
   [Trouble.PAUSE_CLOSE]: pauseInClose,
   [Trouble.LATE_SIGN]: () => {
     observeSign()
-    holdSign(SIGN_MS)
+    holdSign(releaseAfterStop())
     pauseInClose()
   },
 }

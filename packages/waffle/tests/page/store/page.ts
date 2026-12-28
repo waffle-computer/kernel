@@ -174,6 +174,7 @@ const ops = {
   /** Once the browser has ended this page's connection to the site's sign, as it does in a clear. */
   hearsClear: (): Promise<void> => signEnded.promise,
   async stop(): Promise<Told | null> {
+    if (trouble === Trouble.LATE_SIGN) gate!.gate.postMessage(undefined)
     return told(() => runtime!.dispose())
   },
   async write(path: string, text: string): Promise<void> {
