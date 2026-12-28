@@ -129,6 +129,7 @@ export class HandoffStorage implements SiteStorage {
     private readonly limitMs: number,
     private readonly tellStage: TellStage,
     private readonly sign?: SiteSign,
+    private readonly onRetry?: () => void,
   ) {
     this.refused = new Promise((_, reject) => (this.refuse = reject))
     this.refused.catch(() => {})
@@ -160,6 +161,7 @@ export class HandoffStorage implements SiteStorage {
         if (performance.now() >= end)
           return this.giveUp(isNew ? restartNeeded(error, file) : stillHeld(error, file))
         if (!isNew) this.tellOnce(error, file)
+        this.onRetry?.()
       }
       await new Promise((resolve) => setTimeout(resolve, HANDOFF_LOOK_MS))
       await stopIfCleared(this.sign)
@@ -217,9 +219,13 @@ export interface OwnVolume<File = VolumeFile> {
 }
 const siteStorage = (): SiteStorage => navigator.storage as unknown as SiteStorage
 
+interface OpenPatience extends Patience {
+  /** A refused handle is an answer. The page may be waiting for proof that the Worker is still working. */
+  readonly onRetry?: () => void
+}
 type OpenVolume<File> = (
   name: string,
-  patience: Patience,
+  patience: OpenPatience,
   tellStage: TellStage,
   lock?: VolumeLock,
   site?: SiteStorage,
@@ -259,7 +265,7 @@ async function openWith<File>(
   open: OpenFile<File>,
   look: Partial<FirstLook>,
   name: string,
-  patience: Patience,
+  patience: OpenPatience,
   tellStage: TellStage,
   lock = lockOf(name),
   site = siteStorage(),
@@ -275,7 +281,13 @@ async function openWith<File>(
   const sign = await look.sign
   // The one before may still have the file open. A wait that nobody is told of, as in an erasure, is over in a moment.
   if (hasWaited) await stopIfCleared(sign)
-  const storage = new HandoffStorage(site, patience.handoffTimeoutMs, tellStage, sign)
+  const storage = new HandoffStorage(
+    site,
+    patience.handoffTimeoutMs,
+    tellStage,
+    sign,
+    patience.onRetry,
+  )
   const opening = open(name, storage.within(before), storage, sign)
   const file = await Promise.race([opening, storage.refused]).catch((error: unknown) => {
     throw explained(error, name)

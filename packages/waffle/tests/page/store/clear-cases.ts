@@ -25,6 +25,8 @@ const TOO_LATE: ReadonlySet<Trouble> = new Set([
   Trouble.PAUSE_FILE,
   Trouble.PAUSE_OPEN,
 ])
+/** From this version on, listing through a stale directory no longer deletes the new files. */
+const FIXED_CHROMIUM = 161
 const LOOK_MS = 20
 /** The page is busy so long, in tasks of this length. */
 const BUSY_MS = 4000
@@ -167,7 +169,7 @@ async function clearedDuring(
   await (await withVolume(t, volume)).close()
   const old = await openPage(t)
   const starting = old.call("start", volume, place)
-  await old.call("reached")
+  const signed = await old.call("reached")
   for (let i = 0; i < clears; i++) await clear(t)
   const fresh = await openPage(t)
   const opening = fresh.call("start", volume)
@@ -188,7 +190,15 @@ async function clearedDuring(
   else await stopped(old)
   await old.close()
   if (lost) {
-    t.check("a start that can notice the clear costs no files", TOO_LATE.has(place), lost)
+    // A known sign must stop the old Worker after the listing, even on affected versions.
+    const vulnerable =
+      place === Trouble.PAUSE_NAMED &&
+      signed === false &&
+      lost.code === LOST &&
+      t.engine === Engine.Chromium &&
+      Number.parseInt(t.context.browser()?.version() ?? "", 10) < FIXED_CHROMIUM
+    const expected = TOO_LATE.has(place) || vulnerable
+    t.check("a start that can notice the clear costs no files", expected, lost)
     return expectCured(t, next, volume, lost)
   }
   if (isFirst) {

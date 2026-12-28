@@ -532,8 +532,9 @@ export class System {
     return this.remotes.size + this.burying.size - (this.remotes.has(LANES) ? 1 : 0)
   }
   private watchSite(): Promise<void> {
+    const { own } = this
     const { w } = this.files
-    return watchSite(w, this.watchEnd.signal, undefined, () => this.own?.endCleared(w))
+    return watchSite(w, this.watchEnd.signal, undefined, () => own?.endCleared(w), own?.sign)
   }
   /** Resolves when the disk Worker has ended, or has said that it does nothing any more. */
   private whenGone(own: OwnDisk | undefined): Promise<void> {

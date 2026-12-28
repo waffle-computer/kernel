@@ -23,6 +23,8 @@ const PROGRAM = "/work/sync-write"
 const WRITTEN = "/work/written"
 /** Less than a start waits for a file, and more than its first tries take. */
 const HELD_MS = 1500
+/** Firefox can take more than ten seconds to close the setup file under load. */
+const SLOW_CLOSE_MS = 30_000
 
 /** What a volume can suffer, and how it is put right again if that is possible. */
 interface Ill {
@@ -66,7 +68,8 @@ const starts = CURABLE.concat(DAMAGED, NEWER).flatMap((ill): PageCase[] => [
   {
     name: `a start on a volume ${ill.about} fails and changes nothing`,
     async work(t, volume) {
-      const page = await withVolume(t, volume)
+      const closeMs = ill.trouble === Trouble.LOOKUP_ABORTED ? SLOW_CLOSE_MS : undefined
+      const page = await withVolume(t, volume, closeMs)
       const { call } = page
       if (ill !== HELD) await ill.before?.(page, volume)
       const sum = await call("order", Deed.SUM, volume)

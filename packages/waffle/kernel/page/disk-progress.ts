@@ -4,11 +4,11 @@ import type { OpenFile } from "../../store/disk/disk-loop.ts"
 import { isLetGo } from "../../store/disk/disk-hold.ts"
 import { TELL_EVERY_MS } from "./disk-messages.ts"
 
-/** Tells while the page waits for the file, and only then. */
-export function progressTeller(w: Int32Array, tell: () => void): () => void {
+/** The page waits throughout an erasure (no shared store), and only during a last save otherwise. */
+export function progressTeller(w: Int32Array | undefined, tell: () => void): () => void {
   let last = -Infinity
   return () => {
-    if (!isLetGo(w)) return
+    if (w && !isLetGo(w)) return
     const now = performance.now()
     if (now - last < TELL_EVERY_MS) return
     last = now
@@ -31,6 +31,9 @@ export class ToldFile implements OpenFile {
   }
   get looking(): Promise<void> | undefined {
     return this.file.looking
+  }
+  get signComing(): Promise<void> | undefined {
+    return this.file.signComing
   }
   read(into: Uint8Array, options: { at: number }): number {
     return this.finished(() => this.readNow(into, options))
