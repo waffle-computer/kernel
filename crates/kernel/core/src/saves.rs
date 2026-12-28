@@ -7,13 +7,20 @@ use abi::{LongAnswer, Numbered, Refusal, Reply, Stop};
 use ground::edit::Edit;
 use ground::ids::Node;
 use ground::lock::{self, Outside, Quiet};
+use ground::packed::Packed;
 use ground::tables::global;
 use ground::tables::store::head;
 
 /// Asks for that with an open file. The answer is 0 when there is nothing to wait for, and otherwise what [`saved`] has to hear.
 #[unsafe(no_mangle)]
 pub extern "C" fn save(caller: u32, fd: i32) -> LongAnswer {
-    match is_open_for_disk(Caller::of(caller), fd) {
+    let me = Caller::of(caller);
+    let is_for_disk = if me.is_alone() {
+        is_open_for_disk(me, fd)
+    } else {
+        look_locked(caller, fd).unpack()
+    };
+    match is_for_disk {
         Ok(true) => ask(caller),
         Ok(false) => Ok::<_, Refusal>(NOTHING).into(),
         Err(refusal) => Err::<u64, _>(refusal).into(),
@@ -33,6 +40,14 @@ pub extern "C" fn saved(caller: u32, ticket: i32) -> Reply {
 
 const NOTHING: u64 = 0;
 
+/// Another thread could close the file in the middle of the look, and then the row may be that of a file in memory.
+#[inline(never)]
+fn look_locked(caller: u32, fd: i32) -> Packed<Result<bool, Refusal>> {
+    let (me, mut outside) = begin(caller);
+    Packed::new(lock::with(&mut outside, me.worker, |_| {
+        is_open_for_disk(me, fd)
+    }))
+}
 /// Whether the file is in the volume that a disk can have. The others are only in memory, and nobody can save what is in `/proc`.
 #[inline(always)]
 fn is_open_for_disk(me: Caller, fd: i32) -> Result<bool, Refusal> {

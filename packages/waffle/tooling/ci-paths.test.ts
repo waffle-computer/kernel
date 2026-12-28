@@ -805,12 +805,11 @@ test("shared workflow inputs select the gates that consume them", () => {
       expect(selected(name, path), `${name}: ${path}`).toBe(true)
   }
   expect(selected("program_sdk", "tools/program-wasi-command.ts")).toBe(true)
-  for (const runner of [
-    "tools/program-wasi-kernel.ts",
-    "tools/program-wasi-kernel.test.ts",
-    "tools/fixtures/threaded-generator.c",
-  ])
+  for (const runner of ["tools/program-wasi-kernel.ts", "tools/program-wasi-kernel.test.ts"])
     expect(selected("program_sdk", runner), runner).toBe(true)
+  const generator = "packages/waffle/tests/kernel/page/api/streams/threaded-generator.c"
+  for (const job of ["program_sdk", "browser", "kernel_core"])
+    expect(selected(job, generator), job).toBe(true)
 })
 
 const release = record(
