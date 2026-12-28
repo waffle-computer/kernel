@@ -69,11 +69,12 @@ test("whoever takes a page without the lock never finds more than there is, at e
     take()
   })
   const { slot } = mine
-  /** `change` in one Worker, while the other one tries to get a page at every step. */
+  /** `change` in one Worker, while the other one tries to get a page at every step, and once more after it. */
   const beside = (change: () => void): number => {
     seen.taken = 0
     take = () => void (seen.taken += Number(second.reserveMemory(1, room.all)))
     change()
+    take()
     take = () => {}
     return seen.taken
   }

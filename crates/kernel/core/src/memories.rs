@@ -290,7 +290,10 @@ fn keep(locked: Locked, me: Caller, needs: Needs, tables: u32, room: Room) -> bo
     let (size, had) = if is_unused {
         (0, 0)
     } else {
-        (row.size().get(), row.maximum().get().wrapping_add(needs.spare))
+        (
+            row.size().get(),
+            row.maximum().get().wrapping_add(needs.spare),
+        )
     };
     let maximum = if size == 0 {
         needs.most
@@ -302,9 +305,9 @@ fn keep(locked: Locked, me: Caller, needs: Needs, tables: u32, room: Room) -> bo
         return false;
     }
     let counts = size.max(needs.pages).saturating_add(tables);
-    let had = another.map_or(0, |another| another.row().counts().get());
-    let had = row.counts().get().saturating_add(had);
-    take_room(me, counts.saturating_sub(had), room, || {
+    let theirs = another.map_or(0, |another| another.row().counts().get());
+    let counted = row.counts().get().saturating_add(theirs);
+    take_room(me, counts.saturating_sub(counted), room, || {
         if let Some(new) = Fresh::of(locked.quiet(), memory) {
             new.clear(locked.quiet());
         }
