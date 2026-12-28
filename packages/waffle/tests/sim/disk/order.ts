@@ -296,11 +296,11 @@ class LooseVolume {
     const known = !isMissing && wasFlushed ? knownReasons(lacks) : []
     for (const reason of known) world.sometimes(reason)
     const isHurt = lacks && lacks.size > 0
-    // Commits that are missing are another reason to say it. Then the last one may lack nothing that anybody needs.
+    // A later gap cannot excuse a late time when the last retained commit itself lacks contents.
     const isTime =
       since === heardSince ||
       (isHurt !== false && isTimeBefore(since, match.row.slice(0, match.index + 1), 0)) ||
-      ((!isHurt || hasTrace) && isTimeOf(since, match.row, isLike))
+      (!isHurt && isTimeOf(since, match.row, isLike))
     const isRight =
       this.expect(
         TELLS,

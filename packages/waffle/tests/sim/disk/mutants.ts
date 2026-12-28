@@ -37,8 +37,7 @@ export const shortVolumeRefused: SuiteMutant = {
   replace: "file.getSize() % SEGMENT === 0\n",
   caughtBy: OrderCheck.OPENS,
 }
-const LAST_IS_WHOLE =
-  "    contentsLeft([group]).every((run) => contentsAt(file, run) !== undefined)\n"
+const LAST_IS_WHOLE = "    return contentsLeft([group]).every(isPresent)\n  }\n"
 /**
  * As repairs of `Known.PAGES_TO_COME` and `Known.PAGES_WITHOUT_NAME` that go too far, so that a real loss is not told. Random
  * runs hardly ever get there: about one of 4,000 seeds has a file there at all whose contents are still being brought.
@@ -56,7 +55,8 @@ export const lastCommitMutants: readonly SuiteMutant[] = [
     name: LastCommitFault.ANY_TO_COME,
     file: VOLUME,
     find: LAST_IS_WHOLE,
-    replace: `    hasSource() || contentsLeft([group]).every((run) => contentsAt(file, run) !== undefined)
+    replace: `    return hasSource() || contentsLeft([group]).every(isPresent)
+  }
   const hasSource = (): boolean => {
     let isThere = false
     index.tree.scan(0, 0, 0, (_file, kind) => {
@@ -72,10 +72,11 @@ export const lastCommitMutants: readonly SuiteMutant[] = [
     name: LastCommitFault.ASKED_TOO_EARLY,
     file: VOLUME,
     find: LAST_IS_WHOLE,
-    replace: `    pagesOf(group).every(
+    replace: `    return pagesOf(group).every(
       ([number, run]) =>
-        index.tree.find(number, ${Item.TEXT}, 0) || contentsAt(file, run) !== undefined,
+        index.tree.find(number, ${Item.TEXT}, 0) || isPresent(run),
     )
+  }
   const pagesOf = (group: Int32Array): [number, Run][] => {
     const last = new Index(Tree.inMemory())
     last.apply(group, { placed: () => {}, freed: () => {} })
@@ -90,8 +91,8 @@ export const lastCommitMutants: readonly SuiteMutant[] = [
     name: LastCommitFault.ANY_WITHOUT_NAME,
     file: VOLUME,
     find: LAST_IS_WHOLE,
-    replace: `    index.orphans().length > 0 ||
-    contentsLeft([group]).every((run) => contentsAt(file, run) !== undefined)
+    replace: `    return index.orphans().length > 0 || contentsLeft([group]).every(isPresent)
+  }
 `,
     caughtBy: OrderCheck.TELLS,
   },
@@ -428,6 +429,7 @@ export const mutants: readonly DiskDefect[] = [
     file: DISK,
     find: "    return this.claim() && this.flush() && this.flushUntil(() => this.root.isConfirmed)\n",
     replace: "    return this.claim() && this.flush()\n",
+    // Both warnings give the same time. The missing saved change is the first violation.
     caughtBy: DiskCheck.STATE,
     foundIn: "newest-record-unread-after-a-doubt",
   },
@@ -437,6 +439,7 @@ export const mutants: readonly DiskDefect[] = [
     file: ROOT,
     find: "    return this.isConfirming ? this.isSettled : this.isNewestSafe\n",
     replace: "    return this.isNewestSafe\n",
+    // The warning time is correct. Reading the overwritten contents exposes the loss.
     caughtBy: DiskCheck.STATE,
     foundIn: "newest-record-unread-after-a-doubt-and-a-save",
   },
@@ -444,8 +447,8 @@ export const mutants: readonly DiskDefect[] = [
     // The page hears that only what is newer than the changes that are missing may be missing.
     name: "newest-gap-tells-a-later-time",
     file: VOLUME,
-    find: "  const since = found.isHurt ? beforeLast : index.latest.slice()\n",
-    replace: "  const since = index.latest.slice()\n",
+    find: "  const since = found.isHurt ? beforeLast : latest\n",
+    replace: "  const since = latest\n",
     caughtBy: DiskCheck.OPENS,
     foundIn: "log-arrives-alone-after-a-doubt-in-a-volume-with-a-loss",
     alsoIn: ["own-commit-stays-unreadable"],

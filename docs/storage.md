@@ -151,9 +151,14 @@ So a power cut never leaves a new site that can't start, and a volume that was s
 is never begun anew. When only its records are gone, the contents of its files are still in there, but a
 rescue needs a whole record too, so there is no call yet that gets them out.
 
-When saved changes are missing, the runtime that opens the workspace tells its page through `onError`. The
-message begins with "the disk has lost" or "the disk may have lost". In a
-[joined workspace](#workspace-presence) that is the leader's runtime, and the followers hear nothing.
+The runtime reports a loss it finds at startup through `onError`. The warning gives the time before the
+first change it found missing or in doubt. A `since` value of `0` means there is no known earlier save.
+Other files can still be intact. Startup checks the contents of the last commit it reads from the log.
+If it skips that commit, it also checks the one before it. Damage to older contents may surface only
+when a file is read.
+
+The message begins with "the disk has lost" or "the disk may have lost". In a
+[joined workspace](#workspace-presence) only the leader's runtime reports it.
 
 ## Erase a corrupt named root
 

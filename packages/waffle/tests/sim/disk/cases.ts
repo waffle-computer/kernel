@@ -397,6 +397,17 @@ const onLooseDisk = (...faults: readonly Fault[]): DiskInput => ({
   ...scenario(CHROMIUM, turn([write, sync, chmod, sync, chmod, sync], { faults, probes: 1 })),
   loose: APART,
 })
+/** Overwrite existing files so that creation and the write cannot have the same time in the model. */
+export const lossBesideGap: DiskInput = {
+  ...scenario(
+    CHROMIUM,
+    turn([write, other, third, fourth, sync]),
+    turn(chmodAndSync(APART).concat(rest, other, sync, rest, third, sync, rest, fourth, sync), {
+      probes: 1,
+    }),
+  ),
+  loose: 2,
+}
 /** A new volume, and one whose second root record arrives only in part at first. */
 export const newVolume = onLooseDisk()
 export const newVolumeTorn = onLooseDisk(tears(1, WITH_MARK))

@@ -77,7 +77,7 @@ export interface Volume {
   readonly loss: Loss | undefined
   /**
    * Something may be missing of which nothing tells, because the device cannot read a place that would. This is the time of the
-   * latest change that is left. No record says so: the first save goes over that place.
+   * last change before the doubtful commit, or before the gap if the last commit's contents could all be read.
    */
   readonly doubt: Int32Array | undefined
   /** There is a `doubt`, or something else that another look may find. */

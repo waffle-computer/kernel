@@ -17,7 +17,7 @@ export interface Loss {
   readonly place: LogPlace
   /** The highest group that anything in the file told of. */
   readonly seen: number
-  /** Everything that was changed until then is there. 0 when nobody knows of such a time. Changes after that can be missing. */
+  /** Time before the first missing change the mount detected, or 0 if unknown. Earlier file contents may be unchecked. */
   readonly since: Int32Array
   readonly later: Later
 }
