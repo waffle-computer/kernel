@@ -104,7 +104,8 @@ function newCore(kernel: Kernel, wasm: WasmContext): RustCore {
  *
  * `whenFree` only retries. `takeFrom` drains wakes through Rust. `loseDisk` repairs and frees the disk Worker's lock
  * without acquiring it. The page's store has another view of the lock, guarded by `onlyReads` below. The fast calls in
- * `combined/core/fast.ts` use compareExchange directly, but need a store that Rust workers never get.
+ * `combined/core/fast.ts` use compareExchange directly, but need a store that Rust workers never get. `fastCallsOf` refuses
+ * them to a page, which has one.
  */
 export function onlyWaits(kernel: Kernel): void {
   const { mutex } = kernel

@@ -51,7 +51,7 @@ const familiesInRust = inRust(families, RustFaults.FAMILIES)
 const maskInRust = inRust(mask, RustFaults.MASK)
 const fastCallsInRust = inRust(
   fastCalls,
-  RustFaults.FAST.concat(InTypeScript.FAST, InTypeScript.DISMISS),
+  RustFaults.FAST.concat(InTypeScript.FAST, InTypeScript.PAGE_FAST, InTypeScript.DISMISS),
 )
 const pipeInRust: typeof pipe = {
   ...inRust(pipe, RustFaults.PIPE.concat(InTypeScript.PIPE)),

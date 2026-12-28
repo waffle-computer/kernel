@@ -1,4 +1,4 @@
-/** These faults change the suite programs and are outside the Rust module. Each must trip the mutex guard. */
+/** These faults change the suite programs and are outside the Rust module. Each must trip a guard. */
 import { join } from "node:path"
 import { ThreadProperty } from "../engine.ts"
 import { fault, Source } from "../lock/changes.ts"
@@ -48,6 +48,15 @@ export const InTypeScript = {
     join(PARTS, "fast", "fast-program.ts"),
     "(wasm ? freeDeleted(kernel, LAST_LOCK_MS) : files.reapLater())",
     "files.lock.whenTaken(() => files.end())",
+  ),
+  PAGE_FAST: guarded(
+    "page-closes-with-a-fast-call-in-typescript",
+    "a fast call of the page",
+    join(PARTS, "fast", "fast-program.ts"),
+    "  if (plan.givesUp) return giveUp(tables, context)\n",
+    `  fastCallsFor(tables, PAGES_ROW).close(COPY)
+  if (plan.givesUp) return giveUp(tables, context)
+`,
   ),
   DISMISS: guarded(
     "page-dismisses-workers-in-typescript",

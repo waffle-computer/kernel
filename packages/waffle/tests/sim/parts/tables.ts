@@ -14,7 +14,7 @@ import {
   sleep,
   WOULD_BLOCK,
 } from "../../kernel/core.ts"
-import { onlyReads, useRust, useRustInPage } from "../rust/core.ts"
+import { leave, onlyReads, useRust, useRustInPage } from "../rust/core.ts"
 import type { Context } from "../threads.ts"
 
 export { AT, formatTables, TABLES_BYTES }
@@ -54,9 +54,14 @@ export function tablesForPage({ memories, wasm }: Omit<Actor, "me">): WithFiles 
   onlyReads(files)
   return tables
 }
-/** The calls that take the lock by themselves. What they need beside the tables is only for files. */
-export const fastCallsOf = ({ kernel, files }: WithFiles): ReturnType<typeof makeFast> =>
-  makeFast(kernel, files, {} as Parameters<typeof makeFast>[2])
+/**
+ * The calls that take the lock by themselves, past the guard of `onlyWaits`. A page on Rust has a store as well, so it is refused
+ * here. What they need beside the tables is only for files.
+ */
+export function fastCallsOf({ kernel, files }: WithFiles): ReturnType<typeof makeFast> {
+  if (kernel.pageCore) leave("a fast call of the page")
+  return makeFast(kernel, files, {} as Parameters<typeof makeFast>[2])
+}
 export const rowOf = (slot: number): number => KernelRows.PROC_BASE + slot * P.WORDS
 /** Words of the tables, where their layout says that they are. */
 export interface HasWords {

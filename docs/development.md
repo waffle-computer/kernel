@@ -342,7 +342,8 @@ the calls for which the same number means something else.
 On a page or Worker using Rust, including a waiter in `lock-turns-in-rust`, the guard lets TypeScript
 take the mutex only while `awaitLock` waits for it. A nonblocking attempt, a takeover or a read under the
 lock fails the run too. A page that has given up its system may skip a pending change without taking the
-lock. Direct writes to shared memory bypass these checks.
+lock. The fast calls in TypeScript take the lock past the guard, so `fastCallsOf` refuses them to a page on Rust.
+Direct writes to shared memory bypass these checks.
 
 A run that finds nothing says less there than the words "the core passes" would:
 
