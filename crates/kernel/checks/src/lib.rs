@@ -113,6 +113,24 @@ fn begins(pair: &Pair, seen: &Seen) -> (i32, i32) {
     seen.times.put(seen.times.get().wrapping_add(1));
     (first, second)
 }
+/// Names that come, as the disk Worker brings them: readers without the lock see an odd number meanwhile. It changes no word of the
+/// pair, and notes what it finds there as [`change_pair`] does.
+///
+/// # Safety
+///
+/// As for [`change_pair`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn change_names(worker: u32, pair: u32, seen: u32) -> Answer {
+    let (worker, mut outside) = begin(worker);
+    // SAFETY: by the contract of this function both are there, and any bits are a value of their words.
+    let (pair, seen) = unsafe { (&*(pair as *const Pair), &*(seen as *const Seen)) };
+    edit(&mut outside, worker, move |edit| {
+        begins(pair, seen);
+        edit.open_names(Names::Come, InodeId::ROOT, InodeId::ROOT);
+        Ok::<(), Refusal>(())
+    })
+    .into()
+}
 /// The same change as [`change_pair`], and in it the Worker closes two files that it has open for itself. 0 stands for none. A file
 /// that has no name is left to be freed after it.
 ///
@@ -171,6 +189,26 @@ pub unsafe extern "C" fn break_pair(worker: u32, pair: u32, seen: u32) -> Answer
         let (first, _) = begins(pair, seen);
         locked.set(&pair.first, first.wrapping_add(1));
         ground::trap()
+    })
+    .into()
+}
+/// Copies words of the tables to where this Worker looks for them, all in one moment: nobody changes them meanwhile.
+///
+/// # Safety
+///
+/// The caller must ensure that so many words begin at `from` and at `into` in the tables, and that only this Worker uses those at
+/// `into`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn copy_words(worker: u32, from: u32, into: u32, words: u32) -> Answer {
+    let (worker, mut outside) = begin(worker);
+    let (from, into) = (from as *const Word<i32>, into as *const Own<i32>);
+    lock::with(&mut outside, worker, move |_| -> Result<(), Refusal> {
+        for index in 0..words as usize {
+            // SAFETY: by the contract of this function both are there, and any bits are a value of these words.
+            let (from, into) = unsafe { (&*from.add(index), &*into.add(index)) };
+            into.put(from.get());
+        }
+        Ok(())
     })
     .into()
 }

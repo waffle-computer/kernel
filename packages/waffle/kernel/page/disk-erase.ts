@@ -4,15 +4,11 @@ import { SiteCleared } from "../../store/disk/disk-file.ts"
 import type { OpenFile } from "../../store/disk/disk-loop.ts"
 import { Errno } from "../../vfs/errno.ts"
 import { VfsErrorCode as Code } from "../../vfs/shared/error-code.ts"
-import { kernelLayout, newMemory } from "../core.ts"
 import { Busy } from "./disk-messages.ts"
-import { mountVolume } from "./disk-mount.ts"
+import { insistOnOpening } from "./disk-mount.ts"
 import type { openThere } from "./disk-open.ts"
 import { ToldFile } from "./disk-progress.ts"
 import { DiskRefusal } from "./disk-trouble.ts"
-
-/** The volume opens in tables of its own, in which nobody works. */
-const SMALL = { processes: 32, pipes: 16, blocks: 32, pages: 64 }
 
 /** A volume's file for whoever only looks. When opening the volume changes the length of the file, that is only said to have happened. */
 class LookedAt extends ToldFile {
@@ -49,9 +45,8 @@ async function insistOnDamage(
   programs: readonly string[],
   moved: () => void,
 ): Promise<void> {
-  const at = kernelLayout(SMALL)
   try {
-    await mountVolume(newMemory(at), at, new LookedAt(file, moved), programs)
+    await insistOnOpening(new LookedAt(file, moved), programs)
   } catch (error) {
     if (error instanceof VolumeError && error.trouble === Trouble.DAMAGED) return
     throw error

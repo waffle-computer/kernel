@@ -15,12 +15,12 @@ import { lifeLock } from "../../../store/disk/disk-watch.ts"
 import {
   DISK_OWNER,
   Durable,
+  formatFiles,
   Head,
   HOME,
   LOCK_OWNER,
   loseDisk,
   PAGE,
-  SharedStore,
 } from "../core.ts"
 import { sourceOf } from "../core/source.ts"
 import { PlayedLocks, PlayedWorker } from "./played.ts"
@@ -250,7 +250,7 @@ test("a disk Worker that stays silent is replaced, and never hears that it may t
   // Another page has the volume for longer than a silent Worker would get.
   await Bun.sleep(4 * LIMIT_MS)
   expect(disks.map(({ told }) => told.slice(1))).toEqual([[], [GO_AHEAD]])
-  SharedStore.format(setup.memory, setup.at, false)
+  formatFiles(setup.memory, setup.at, Durable.NO)
   disk.says({ ready: 1, lostSince: undefined })
   ;(await started(workers, 1)).says(READY)
   const system = await booting
@@ -398,7 +398,7 @@ test("a disk Worker that ends after it has mounted the volume ends the start, an
   const word = wordOf(boot({ volume: "one", saveLimitMs: 4 * PATIENT_MS }))
   const disk = await started(disks, 1)
   const { setup, end } = lives(disk)
-  SharedStore.format(setup.memory, setup.at, false)
+  formatFiles(setup.memory, setup.at, Durable.NO)
   disk.says({ ready: 1, lostSince: undefined })
   await started(workers, 1)
   end()
@@ -414,7 +414,7 @@ function mounted(isStuck = false) {
   let lose = (): void => {}
   const startDisk = async ({ memory, at, life }: DiskSetup): Promise<Worker> => {
     void locks.request(lifeLock(life), {}, () => promise)
-    SharedStore.format(memory, at, false)
+    formatFiles(memory, at, Durable.NO)
     words = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
     if (isStuck) stick()
     lose = () => {

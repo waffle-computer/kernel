@@ -17,7 +17,7 @@ export const chosenCore: Pick<SystemOptions, "core"> = isInRust()
         async loadModules(moduleOf, at, areas, gates) {
           // Even a page with one real Worker needs room for the programs beside it.
           const workers = Math.max(areas.workers, AREAS.workers)
-          const modules = await inRust.loadModules(moduleOf, at, { workers }, gates)
+          const modules = await inRust.loadModules(moduleOf, at, { ...areas, workers }, gates)
           memories.set(wordsOf(modules), modules)
           return modules
         },

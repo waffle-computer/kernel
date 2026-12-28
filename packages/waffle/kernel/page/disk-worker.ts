@@ -11,7 +11,7 @@ import { holdLife } from "../../store/disk/disk-watch.ts"
 import { FileInMemory } from "../../store/disk/memory-file.ts"
 import { openInMemory } from "../../store/disk/volume.ts"
 import { type GiveBack, isTaken } from "../../store/disk/web-locks.ts"
-import { DISK_OWNER, Kernel } from "../core.ts"
+import { DISK_OWNER, type DiskParts, Kernel } from "../core.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
 import { eraseVolume } from "./disk-erase.ts"
 import type {
@@ -24,6 +24,7 @@ import type {
 } from "./disk-messages.ts"
 import { foundIn, mountVolume } from "./disk-mount.ts"
 import { lookFirst, openOwn, openThere, takeAgain } from "./disk-open.ts"
+import { partsOf } from "../core/disk/parts.ts"
 import { progressTeller, ToldFile } from "./disk-progress.ts"
 import { diskSleep, keepSaving, STORE_OWNER } from "./disk-sleep.ts"
 import { troubleOf } from "./disk-trouble.ts"
@@ -34,6 +35,8 @@ const post = (message: FromDisk): void => postMessage(message)
 const tellStage: TellStage = (stage, detail) => post({ stage, detail })
 
 type Setup = OwnDiskSetup | MemorySetup
+/** Once the page has said go ahead. */
+type Begin = () => Promise<DiskParts>
 const going = Promise.withResolvers<void>()
 addEventListener("message", ({ data }: MessageEvent<Setup | EraseSetup | GoAhead>) => {
   if ("goAhead" in data) going.resolve()
@@ -41,24 +44,30 @@ addEventListener("message", ({ data }: MessageEvent<Setup | EraseSetup | GoAhead
   else void serve(data)
 })
 async function serve(setup: Setup): Promise<void> {
-  const { version, memory, at, life, pageLock, bell } = setup
+  const { version, memory, at, life, pageLock, bell, core } = setup
   if (version !== TABLES_VERSION) return post({ otherBuild: true })
-  let kernel: Kernel | undefined
+  let parts: DiskParts | undefined
   try {
     const look = setup.name === undefined ? undefined : await lookFirst()
     if (!(await isTaken(navigator.locks, pageLock))) return post({ otherLocks: true })
-    const tables = new Kernel(memory, at, DISK_OWNER, bell)
-    kernel = tables
+    const kernel = new Kernel(memory, at, DISK_OWNER, bell)
+    // A page that has given this Worker up may have another one with the same place in the tables.
+    const begin = async (): Promise<DiskParts> => {
+      await going.promise
+      return (parts = partsOf(core, kernel))
+    }
     await holdLife(life)
     post({ here: true })
-    if (setup.name === undefined) await serveMemory(setup, tables)
-    else {
-      if (look) void tellSign(look)
-      await serveVolume(setup, tables, look)
-    }
+    if (look) void tellSign(look)
+    if (setup.name === undefined) await serveMemory(setup, kernel, begin)
+    else await serveVolume(setup, kernel, begin, look)
   } catch (error) {
-    kernel?.wakeDiskWaiters()
-    post({ trouble: troubleOf(error) })
+    try {
+      parts?.answered()
+    } finally {
+      // From then on this Worker touches nothing any more.
+      post({ trouble: troubleOf(error) })
+    }
   }
 }
 async function tellSign(look: FirstLook): Promise<void> {
@@ -68,19 +77,20 @@ async function tellSign(look: FirstLook): Promise<void> {
 async function serveVolume(
   setup: OwnDiskSetup,
   kernel: Kernel,
+  begin: Begin,
   look: FirstLook | undefined,
 ): Promise<void> {
   const { memory, at, name, checkpointAt, memoryPages, patience, programs } = setup
   const { file: opened, giveBack } = await openOwn(look)(name, patience, tellStage)
-  await going.promise
+  const { make, answered } = await begin()
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   opened.isStopped = () => isStopped(w)
   const tellMoved = progressTeller(w, () => post({ moved: true }))
   const file = new ToldFile(opened, tellMoved)
   const started = performance.now()
-  const disk = await mountVolume(memory, at, file, programs, memoryPages)
+  const disk = await mountVolume(memory, at, file, programs, memoryPages, make)
   if (checkpointAt) disk.checkpointAt = checkpointAt
-  disk.onAnswered = () => kernel.wakeDiskWaiters()
+  disk.onAnswered = answered
   disk.lock.onDropped = kernel.mutex.onDropped
   disk.onDoubt = () => post({ inDoubtSince: lostSince(w)! })
   const isInDoubt = disk.loss === undefined
@@ -93,12 +103,13 @@ async function serveVolume(
 async function serveMemory(
   { memory, at, memoryPages }: MemorySetup,
   kernel: Kernel,
+  begin: Begin,
 ): Promise<void> {
-  await going.promise
+  const { make, answered } = await begin()
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   const file = new FileInMemory()
-  const disk = openInMemory(memory, at, STORE_OWNER, file, memoryPages)
-  disk.onAnswered = () => kernel.wakeDiskWaiters()
+  const disk = openInMemory(memory, at, STORE_OWNER, file, memoryPages, make)
+  disk.onAnswered = answered
   disk.lock.onDropped = kernel.mutex.onDropped
   post({ ready: 0, lostSince: undefined })
   // The page gives everything up, and nobody takes the file back. It ends this Worker, which must not sleep then: Chromium

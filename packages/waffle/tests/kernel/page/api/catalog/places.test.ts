@@ -1,7 +1,7 @@
 /** The files of programs, when somebody else changes the same ones between two steps of the page. */
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { SystemImage } from "../../../../../kernel/late/system-image.ts"
-import { type PlaceFiles, Places } from "../../../../../kernel/page/api/catalog/places.ts"
+import { Places } from "../../../../../kernel/page/api/catalog/places.ts"
 import { ProgramConflictError } from "../../../../../kernel/page/types/programs.ts"
 import type { Beside } from "../../beside.ts"
 import { endWorlds, failureOf, World } from "./world.ts"
@@ -21,21 +21,13 @@ const SECOND = contents(2, 8)
 async function placesWith(meanwhile: (beside: Beside) => void) {
   const world = new World()
   await world.runtime.programs.ready
-  const { files, beside } = world
-  const between: PlaceFiles = {
-    actFor: (uid, gid) => files.actFor(uid, gid),
-    isImageFile: (path) => files.isImageFile(path),
-    makeDirs: (path) => files.makeDirs(path),
-    patient: (work) => files.patient(work),
-    stat: (...given) => files.stat(...given),
-    unlink: (...given) => files.unlink(...given),
-    imageFile(...given) {
-      meanwhile(beside)
-      return files.imageFile(...given)
-    },
-  }
+  const between = world.placeFiles({ install: () => meanwhile(world.beside) })
   const image = new SystemImage(NO_PROGRAMS)
-  return { world, places: new Places(between, image), before: new Places(files, image) }
+  return {
+    world,
+    places: new Places(between, image),
+    before: new Places(world.placeFiles(), image),
+  }
 }
 
 test("a program's file that is removed at this moment doesn't come back", async () => {

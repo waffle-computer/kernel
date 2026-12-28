@@ -21,11 +21,12 @@ import {
 } from "../../../../vfs/runtime-error.ts"
 import {
   DiskHold,
+  Durable,
   FileState,
+  formatFiles,
   Head,
   kernelLayout,
   newMemory,
-  SharedStore,
   StoreErrno as Errno,
 } from "../../core.ts"
 import { LoopFile } from "../../../store/disk-day.ts"
@@ -51,7 +52,7 @@ const reasonOf = (work: Promise<unknown>): Promise<unknown> =>
 const at = kernelLayout()
 function words(): Int32Array {
   const memory = newMemory(at)
-  SharedStore.format(memory, at, false)
+  formatFiles(memory, at, Durable.NO)
   return new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
 }
 

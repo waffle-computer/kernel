@@ -10,7 +10,7 @@ import { SharedMemoryAdmissionError, SharedMemoryLedger } from "../../../memory/
 import { lifeLock } from "../../../store/disk/disk-watch.ts"
 import type { Locks } from "../../../store/disk/web-locks.ts"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-worker.ts"
-import { Head, type Kernel, SharedStore } from "../core.ts"
+import { Durable, formatFiles, Head, type Kernel } from "../core.ts"
 import { buildOf, Core } from "../core/builds.ts"
 import { coreFile, isInRust } from "../core/files.ts"
 import { chooseForFile } from "../scene.ts"
@@ -170,7 +170,7 @@ function begin({ isBroken = false, ...options }: Played = {}) {
       startDisk: async ({ memory, at, life: name }) => {
         steps.push(Step.DISK)
         void played.request(lifeLock(name), {}, () => life.promise)
-        SharedStore.format(memory, at, false)
+        formatFiles(memory, at, Durable.NO)
         return new PlayedWorker() as unknown as Worker
       },
     }),

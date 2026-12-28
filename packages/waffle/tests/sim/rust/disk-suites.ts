@@ -1,8 +1,8 @@
-/** The disk suites whose programs have the kernel's core in Rust. The disk Worker's part is in TypeScript, as in a page. */
+/** The disk suites with the kernel's core in Rust, for the programs and for what the disk Worker does in the tables. */
 import { join } from "node:path"
 import type { CaseName } from "../disk/cases.ts"
 import type { DiskDefect } from "../disk/mutants.ts"
-import { coreFile, tableFile } from "../disk/sources.ts"
+import { coreFile, kernelFile, tableFile } from "../disk/sources.ts"
 import {
   buildVariants,
   diskSuite,
@@ -15,19 +15,29 @@ import {
 import type { Mutant, SuiteMutant } from "../engine.ts"
 import { coreOfPage, isInRust } from "./build.ts"
 import { RustCheck } from "./call-watch.ts"
-import { diskFaultsInCalls } from "./disk-faults.ts"
+import { diskFaultsInCalls, pageFaults } from "./disk-faults.ts"
 import { RUST_CHANGES, RustFaults } from "./planted.ts"
 import { SUFFIX } from "./suffix.ts"
 import type * as volumeProgram from "./volume-program.ts"
 
 const PROGRAM = join(import.meta.dir, "volume-program.ts")
 
-/** The calls of programs in TypeScript. Nothing here makes one there. */
-const CALLS: ReadonlySet<string> = new Set([
+/** The core in TypeScript. Nothing here makes a call there. */
+const CORE: ReadonlySet<string> = new Set([
+  tableFile("changes.ts"),
+  tableFile("names.ts"),
+  tableFile("page-cache.ts"),
+  tableFile("records.ts"),
   tableFile("shared-store.ts"),
   coreFile("combined", "files.ts"),
 ])
-export const isForRust = (mutant: SuiteMutant): boolean => !CALLS.has(mutant.file)
+const FORGETS_NAMES: Mutant = {
+  name: "forgets-names-in-rust",
+  file: kernelFile("core", "disk", "names.ts"),
+  find: "inodes: Math.floor(inodes / FEW), entries: Math.floor(dentries / FEW) })",
+  replace: "inodes, entries: dentries })",
+}
+export const isForRust = (mutant: SuiteMutant): boolean => !CORE.has(mutant.file)
 const inRust = (suite: DiskSuite): DiskSuite => ({
   ...suite,
   name: suite.name + SUFFIX,
@@ -38,7 +48,12 @@ const inRust = (suite: DiskSuite): DiskSuite => ({
 async function prepare({ changes }: DiskSuite, mutant?: Mutant) {
   const isInCore = mutant !== undefined && isInRust(mutant)
   const [programs, core] = await Promise.all([
-    buildVariants<typeof volumeProgram>(PROGRAM, changes, isInCore ? undefined : mutant),
+    buildVariants<typeof volumeProgram>(
+      PROGRAM,
+      changes,
+      isInCore ? undefined : mutant,
+      FORGETS_NAMES,
+    ),
     coreOfPage(isInCore ? RUST_CHANGES.concat(mutant) : RUST_CHANGES),
   ])
   const { fingerprint, run } = preparedWith(programs, ({ useRust }, world) =>
@@ -50,7 +65,9 @@ async function prepare({ changes }: DiskSuite, mutant?: Mutant) {
 /** With the faults of the core too. */
 export const diskInRust: DiskSuite = {
   ...inRust(diskSuite),
-  mutants: diskSuite.mutants.filter(isForRust).concat(RustFaults.DISK, diskFaultsInCalls),
+  mutants: diskSuite.mutants
+    .filter(isForRust)
+    .concat(RustFaults.DISK, pageFaults, diskFaultsInCalls),
 }
 export const promptInRust = inRust(promptSuite)
 export const orderInRust = inRust(orderSuite)

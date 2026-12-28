@@ -40,8 +40,15 @@ export interface CommandOptions {
   readonly args?: readonly string[]
   readonly cwd?: string
   readonly env?: Readonly<Record<string, string>>
-  /** A stream stays locked after the command ends, so each command needs its own. */
-  readonly stdin?: Uint8Array | ReadableStream<Uint8Array> | "closed"
+  /**
+   * A stream stays locked after the command ends, so each command needs its own.
+   * A factory opens the stream once, when a program first reads or checks the pipe for readable data.
+   */
+  readonly stdin?:
+    | Uint8Array
+    | ReadableStream<Uint8Array>
+    | (() => ReadableStream<Uint8Array>)
+    | "closed"
   readonly stdout?: CommandOutputOptions | "closed"
   readonly stderr?: CommandOutputOptions | "closed"
   readonly deadlineMs?: number

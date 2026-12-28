@@ -4,7 +4,7 @@ import type { StorageErrorDetail } from "../../vfs/runtime-error.ts"
 import type { VfsErrorCode } from "../../vfs/shared/error-code.ts"
 import type { RuntimeStartupStage } from "../../vfs/shared/startup-stage.ts"
 import type { Sign } from "../../store/disk/site-sign.ts"
-import type { BellOf, KernelLayout } from "../core.ts"
+import type { BellOf, CoreModules, KernelLayout } from "../core.ts"
 
 interface Setup {
   /** The page's `TABLES_VERSION`. */
@@ -18,6 +18,8 @@ interface Setup {
   /** All files in memory may have so many pages together, in the cache and with this Worker. */
   readonly memoryPages: number
   readonly bell?: BellOf | undefined
+  /** The core in Rust, where the page has it. */
+  readonly core?: CoreModules | undefined
 }
 /** What a start needs in the volume beside the names that all of them need. */
 export interface NeededNames {

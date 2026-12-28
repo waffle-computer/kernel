@@ -14,7 +14,7 @@ import {
 import { AT } from "../lock/tables.ts"
 import { CONTENTS, MISSING, NAMELESS, PROGRAM, type WorkerFiles } from "../lock/lives/files.ts"
 import type { WasmContext } from "../threads.ts"
-import { offeredBy } from "./core.ts"
+import { type Look, lookInRust, offeredBy } from "./core.ts"
 import { ProgramInRust, stagePath } from "./program.ts"
 import { type Removes, removesOf } from "./removes.ts"
 
@@ -48,6 +48,7 @@ interface Host {
 export class FilesInRust implements WorkerFiles {
   private readonly core: HostCalls
   private readonly removes: Removes
+  private readonly look: Look
   private host: Host | undefined
   /**
    * What it still has to close, as far as it knows: a call that breaks down after its change doesn't say what it has opened. Each stays
@@ -57,10 +58,11 @@ export class FilesInRust implements WorkerFiles {
   private readonly descriptors = new Set<number>()
   constructor(
     private readonly kernel: Kernel,
-    { memory }: WasmContext,
+    wasm: WasmContext,
   ) {
     this.core = kernel.core!
-    this.removes = removesOf(offeredBy(kernel), memory)
+    this.removes = removesOf(offeredBy(this.core), wasm.memory)
+    this.look = lookInRust(kernel, wasm)
   }
   private get own(): Host {
     if (this.host) return this.host
@@ -80,13 +82,9 @@ export class FilesInRust implements WorkerFiles {
   }
   /** Somebody else may have this number by now. Whoever opens a handle notes that in several steps, so only the lock tells. */
   private hasOpen(handle: number): boolean {
-    const { kernel } = this
-    const row = AT.base + AT.handle + handle * H.WORDS
+    const words = this.look(AT.base + AT.handle + handle * H.WORDS, H.WORDS)
     // The number of a row and one more. The rows of Workers come after those of open files.
-    const owner = MAX_FILES + kernel.worker + 1
-    return kernel.update(
-      () => kernel.words[row + H.INODE] !== 0 && kernel.words[row + H.OWNER] === owner,
-    )
+    return words[H.INODE] !== 0 && words[H.OWNER] === MAX_FILES + this.kernel.worker + 1
   }
   /** After a call that broke down while it closed this. */
   private closeAgain(fd: number): void {

@@ -1,4 +1,3 @@
-import { loseDisk, type Layout } from "../../kernel/core.ts"
 import { type Databases, isThere } from "../database.ts"
 import { LIMIT_MS, patiently } from "../patience.ts"
 import { doubtFile } from "./disk-hold.ts"
@@ -236,25 +235,6 @@ async function takeFrom(
     await Promise.all(taking.map((name) => locks.request(name, { steal: true }, () => undefined)))
     return
   }
-}
-
-/**
- * For the page, or any Worker that never blocks: wait in line behind disk Worker `disk`. Start it once that Worker is
- * ready, and end it with the signal before stopping the Worker on purpose.
- */
-export function watchDisk(
-  life: string,
-  w: Int32Array,
-  at: Layout,
-  disk: number,
-  signal: AbortSignal,
-): void {
-  whenReleased(navigator.locks, lifeLock(life), signal).then(
-    () => loseDisk(w, at, disk),
-    (error: unknown) => {
-      if (!signal.aborted) throw error
-    },
-  )
 }
 
 /**

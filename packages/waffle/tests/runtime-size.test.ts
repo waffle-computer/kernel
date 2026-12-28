@@ -69,16 +69,19 @@ test("a page that loads the runtime loads no program Worker, sound, media or lin
 
 const CORE = "kernel/core/"
 /**
- * The files of `kernel/core/` that every page and Worker may have: numbers, sizes and small helpers. The others call the core in
- * Rust or are only for those that do. A new file is one of them until it is added here.
+ * The files of `kernel/core/` that every page and Worker may have: numbers, sizes, small helpers, and `disk/parts.ts`, which gives the
+ * disk Worker its parts in TypeScript when nobody asks for Rust. The others call the core in Rust or are only for those that do. A new
+ * file is one of them until it is added here.
  */
 const WITHOUT_RUST = new Set(
   [
     "area.ts",
     "core-from.ts",
+    "disk/parts.ts",
     "facts.ts",
     "handling.ts",
     "long-times.ts",
+    "new-files.ts",
     "shared-numbers.ts",
     "source.ts",
   ].map((file) => `${CORE}${file}`),

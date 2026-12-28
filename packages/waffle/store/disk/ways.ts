@@ -1,9 +1,7 @@
 /** Reads what lies on the way to a path in a tree on disk. */
-import { FileType, ROOT_INO, Saved, SavedName } from "../../kernel/core.ts"
-import { Damaged } from "./damage.ts"
-import { findName } from "./emptied.ts"
-import { type Index, readInode } from "./index.ts"
-import { Item } from "./items.ts"
+import { FileType, ROOT_INO } from "../../kernel/core.ts"
+import type { Index } from "./index.ts"
+import { linkBytes, readNames, type SavedEntry, typeOf } from "./saved-names.ts"
 
 /** A name that somebody will look for. */
 export interface Wanted {
@@ -12,99 +10,66 @@ export interface Wanted {
   readonly follows: boolean
 }
 
-const [DOT, SLASH] = [46, 47]
 /** As in the kernel. */
 const LINKS_MOST = 40
 
 /**
  * Fails where the disk doesn't have, or doesn't give, a node that the kernel reads on the way to one of these names. A name that isn't
  * there is no failure. All names of a folder come into memory together, each with its inode and what a link says. So each folder on the
- * way needs all of that. The tree has to be as the kernel will find it, with everything done that a start changes.
+ * way needs all of that. The tree has to be as the kernel will find it, with everything done that a start changes. Answers the folders,
+ * and those that lead to others come first.
  */
-export function readWays(index: Index, wanted: readonly Wanted[]): void {
+export function readWays(index: Index, wanted: readonly Wanted[]): readonly number[] {
   const ways = new Ways(index)
   const encoder = new TextEncoder()
-  for (const { path, follows } of wanted) ways.go(encoder.encode(path), follows)
+  for (const { path, follows } of wanted) ways.go(textOf(encoder.encode(path)), follows)
+  return Array.from(ways.folders.keys())
 }
 
 class Ways {
-  private readonly read = new Set<number>()
+  readonly folders = new Map<number, ReadonlyMap<string, SavedEntry>>()
   constructor(private readonly index: Index) {}
 
-  go(path: Uint8Array, follows: boolean): void {
-    const steps = stepsOf(path).toReversed()
-    let [folder, links] = [ROOT_INO, 0]
-    for (let step = steps.pop(); step; step = steps.pop()) {
-      if (isDots(step, 1)) continue
-      if (isDots(step, 2)) {
-        folder = this.above(folder)
+  go(path: string, follows: boolean): void {
+    const steps = path.split("/")
+    /** Where it is, and what is above that. */
+    let way = [ROOT_INO]
+    let links = 0
+    while (steps.length > 0) {
+      const step = steps.shift()!
+      if (step === "" || step === ".") continue
+      if (step === "..") {
+        way = way.slice(0, Math.max(1, way.length - 1))
         continue
       }
-      const named = this.find(folder, step)
-      if (named?.type === FileType.DIR) {
-        folder = named.file
+      const entry = this.namesOf(way.at(-1)!).get(step)
+      if (!entry) return
+      const type = typeOf(entry.inode)
+      if (type === FileType.DIR) {
+        way.push(entry.file)
         continue
       }
       const isEnd = steps.length === 0 && !follows
-      if (named?.type !== FileType.LINK || isEnd || ++links > LINKS_MOST) return
-      const target = this.textOf(named.file)
-      if (target[0] === SLASH) folder = ROOT_INO
-      steps.push(...stepsOf(target).toReversed())
+      if (type !== FileType.LINK || isEnd || ++links > LINKS_MOST) return
+      const { buffer, byteOffset } = entry.text
+      const target = textOf(new Uint8Array(buffer, byteOffset, linkBytes(entry.inode)))
+      if (target.startsWith("/")) way = [ROOT_INO]
+      steps.unshift(...target.split("/"))
     }
   }
 
-  private above(folder: number): number {
-    if (folder === ROOT_INO) return ROOT_INO
-    return readInode(this.index.tree, folder)![Saved.PARENT]!
-  }
-  /** Nothing when there is no such name. */
-  private find(folder: number, name: Uint8Array): { file: number; type: number } | undefined {
-    this.readFolder(folder)
-    return findName(this.index, name, folder)
-  }
-
-  private readFolder(folder: number): void {
-    if (this.read.has(folder)) return
-    this.read.add(folder)
-    const { tree } = this.index
-    const files: number[] = []
-    tree.scanFile(folder, Item.NAME, 0, (_, kind, _cookie, words, at) => {
-      if (kind !== Item.NAME) return false
-      files.push(words[at + SavedName.CHILD]!)
-      return true
-    })
-    for (const file of files) {
-      if (!tree.find(file, Item.INODE, 0)) throw new Damaged(`file ${file}, which has a name`)
-      // The places of its first pages come with the inode, and stand behind the text.
-      tree.scanFile(file, Item.INODE, 0, (_, kind) => kind < Item.BLOCKS)
-    }
-  }
-
-  /** What a link says. */
-  private textOf(link: number): Uint8Array {
-    const { tree } = this.index
-    const size = readInode(tree, link)![Saved.SIZE]!
-    const words: number[] = []
-    tree.scanFile(link, Item.TEXT, 0, (_, kind, _piece, from, at, length) => {
-      if (kind !== Item.TEXT) return false
-      words.push(...from.subarray(at, at + length))
-      return true
-    })
-    return new Uint8Array(Int32Array.from(words).buffer).subarray(0, size)
+  private namesOf(folder: number): ReadonlyMap<string, SavedEntry> {
+    const known = this.folders.get(folder)
+    if (known) return known
+    const names = new Map(
+      readNames(this.index, folder).map((entry) => {
+        const { buffer, byteOffset } = entry.name
+        return [textOf(new Uint8Array(buffer, byteOffset, entry.length)), entry]
+      }),
+    )
+    this.folders.set(folder, names)
+    return names
   }
 }
-
-const isDots = (step: Uint8Array, count: number): boolean =>
-  step.length === count && step.every((byte) => byte === DOT)
-
-/** The names in a path. */
-function stepsOf(path: Uint8Array): Uint8Array[] {
-  const steps: Uint8Array[] = []
-  for (let from = 0; from < path.length;) {
-    const next = path.indexOf(SLASH, from)
-    const end = next < 0 ? path.length : next
-    if (end > from) steps.push(path.subarray(from, end))
-    from = end + 1
-  }
-  return steps
-}
+/** One character for each byte, so that two names are never the same text. Names needn't be UTF-8. */
+const textOf = (bytes: Uint8Array): string => new TextDecoder("latin1").decode(bytes)

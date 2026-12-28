@@ -2,15 +2,15 @@
  * What the disk Worker does in the tables, with the core in Rust. TypeScript says when and what, reads and writes the file, and has
  * the tree and the log. Each call of the module here is one stretch for which it needs the lock.
  */
-import type { MakeHelpers } from "../../store/disk/helpers.ts"
-import type { Changes, Copy } from "../core.ts"
-import { AREA, FREE_ROWS, PAGES_EXPECTED, PAGES_GONE, TAKEN_PART } from "./area.ts"
-import type { RustCore } from "./core.ts"
-import { type FreeRows, NamesInRust } from "./disk-names.ts"
-import { MemoryInRust } from "./disk-memory.ts"
-import { PagesInRust } from "./disk-pages.ts"
-import { Answer } from "./shared-numbers.ts"
-import { areaOf } from "./tables.ts"
+import type { MakeHelpers } from "../../../store/disk/helpers.ts"
+import type { Changes, Copy } from "../../core.ts"
+import { AREA, FREE_ROWS, PAGES_EXPECTED, PAGES_GONE, TAKEN_PART } from "../area.ts"
+import type { RustCore } from "../core.ts"
+import { type FreeRows, NamesInRust } from "./names.ts"
+import { MemoryInRust } from "./memory.ts"
+import { PagesInRust } from "./pages.ts"
+import { Answer } from "../shared-numbers.ts"
+import { areaOf } from "../tables.ts"
 
 const WORD_BYTES = Int32Array.BYTES_PER_ELEMENT
 const STAGE_WORDS = AREA.DISK_STAGE_BYTES / WORD_BYTES
