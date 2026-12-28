@@ -165,6 +165,7 @@ const nexts = {
   "another file": (h: Hand) => h.open(NEXT.path),
   "a file that it may only write": (h: Hand) => openFor(h, NEXT.path, Access.Write),
   "a pipe": pipeOf,
+  "a pidfd": (h: Hand) => new EventProgram(h).pidfd(h.task.pid) ?? -1,
   "the same device, which it may only write": (h: Hand) => openFor(h, ZEROS, Access.Write),
   "a directory that is only a name": (h: Hand) => h.open(FOLDER, { flags: Open.PATH }),
 } as const
@@ -242,6 +243,7 @@ const races: readonly Race[] = [
   { use: zerosFromPlace, ...THE_SAME_DEVICE },
   { use: ofFolder, ...ANOTHER, ...WRITTEN },
   { use: ofPipe, ...ANOTHER_AT_PLACE, ...WRITTEN },
+  { use: ofPipe, next: "a pidfd", after: failed(Errno.INVAL), foreigner: "an epoll" },
   { use: ofEpoll, ...ANOTHER },
   { use: nothing, next: "another file", after: failed(0), ...WRITTEN },
   { use: nothing, next: "another file", after: failed(0), foreigner: "a directory" },

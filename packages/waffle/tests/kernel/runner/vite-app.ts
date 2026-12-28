@@ -4,6 +4,7 @@ import { dirname, join } from "node:path"
 import runtimeManifest from "../../../package.json" with { type: "json" }
 import { startOwned } from "../../../scripts/owned-command.ts"
 import { runtimeArchive } from "../../../scripts/runtime-archive.ts"
+import { checkWorkerEntries } from "./worker-entries.ts"
 
 const SOURCE = join(import.meta.dir, "../vite-app")
 const VITE = ["node", "node_modules/vite/bin/vite.js"]
@@ -52,6 +53,11 @@ export async function buildViteApp(folder: string): Promise<void> {
   await Bun.write(join(app, "package.json"), JSON.stringify(manifest))
   await inApp(app, ["bun", "install", "--no-progress", "--ignore-scripts"])
   await Promise.all([inApp(app, VITE.concat("build")), linkApp(folder)])
+  const dist = join(app, "dist")
+  const scripts = new Map<string, string>()
+  for await (const file of new Bun.Glob("**/*.js").scan(dist))
+    scripts.set(file, await Bun.file(join(dist, file)).text())
+  checkWorkerEntries(scripts)
 }
 async function linkApp(folder: string): Promise<void> {
   const [app, linked, runtime] = [appIn(folder), linkedAppIn(folder), join(folder, "runtime")]

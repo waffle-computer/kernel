@@ -115,6 +115,9 @@ fn ask_to_read(
         _ if is_list => Ok(0),
         Some(FileKind::Inotify) => notices::read(outside, me.number(), fd, 0, step).unpack(),
         Some(FileKind::Directory) => Err(Errno::EISDIR.into()),
+        Some(FileKind::Event | FileKind::Timer | FileKind::Epoll | FileKind::Process) => {
+            Err(Errno::EINVAL.into())
+        }
         _ => Ok(0),
     }
 }
@@ -186,7 +189,6 @@ fn refuse_locked(
             Errno::EINVAL => matches!(Behind::of(kind), Behind::Epoll | Behind::Process),
             // What `O_PATH` opened may not be read, and that comes first.
             Errno::EISDIR => may_read(file) && kind == Some(FileKind::Directory),
-            Errno::ESPIPE => Behind::of(kind).stored_or(errno) == Err(errno.into()),
             _ => !may_read(file),
         };
         Err(if is_so {
@@ -279,17 +281,27 @@ fn read_at_no_place(
     bytes: u32,
     step: Step,
 ) -> Result<u32, Stop> {
-    match kind {
-        Some(FileKind::Device) => read_a_device(outside, me, look, fd, bytes, step),
-        Some(FileKind::Directory) => read_directory(outside, me, look, fd, step),
-        _ if !may_read(look.file) => look.refuse(outside, me, fd, step, Errno::EBADF),
-        _ => match Behind::of(kind).stored_or(Errno::ESPIPE) {
-            Err(Refusal::Errno(errno)) => look.refuse(outside, me, fd, step, errno),
-            Err(refusal) => Err(refusal.into()),
-            // The others have places, and don't come here.
-            Ok(()) => Err(ANOTHER_BY_NOW.into()),
-        },
+    if kind == Some(FileKind::Device) {
+        return read_a_device(outside, me, look, fd, bytes, step);
     }
+    if kind == Some(FileKind::Directory) {
+        return read_directory(outside, me, look, fd, step);
+    }
+    // A pidfd and an epoll both refuse read, but only the pidfd refuses pread with EINVAL.
+    let kind = if look.is_alone {
+        if !may_read(look.file) {
+            return Err(Errno::EBADF.into());
+        }
+        kind
+    } else {
+        kind_to_read_locked(outside, me.number(), fd, step).unpack()?
+    };
+    if kind == Some(FileKind::Process) {
+        return Err(Errno::EINVAL.into());
+    }
+    Behind::of(kind).stored_or(Errno::ESPIPE)?;
+    // A sibling put a file with positions there. Begin again with that file.
+    Err(ANOTHER_BY_NOW.into())
 }
 #[inline(always)]
 fn read_at_place(

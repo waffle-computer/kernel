@@ -46,6 +46,8 @@ export interface Wanted {
   /** What the disk is kept in, when the test looks at it. */
   readonly file?: MemoryFile
   readonly pages?: number
+  /** For how many files there is room. */
+  readonly rows?: number
   readonly options?: RuntimeOptions
   /** The contents of `/bin/tool`, a program of the system image. */
   readonly tool?: Uint8Array<ArrayBuffer>
@@ -115,10 +117,11 @@ export async function fileRuntime({
   disk = Disk.NONE,
   file,
   pages = SIZES.pages,
+  rows,
   options = {},
   tool,
 }: Wanted = {}): Promise<FileRuntime> {
-  const at = kernelLayout({ ...SIZES, pages })
+  const at = kernelLayout({ ...SIZES, pages, rows })
   const { memory, core: modules } = memoryFor(at)
   const endDisk = startDisk({ memory, at }, { disk, file, pages, budget: budgetIn(options) })
   const kernel = new Kernel(memory, at, PAGE_OWNER)

@@ -1610,7 +1610,7 @@ WaitIdResult (20 bytes, or 32 with WUSAGE, little-endian)
 offset  0: i32 si_pid     child logical PID, or 0 when WNOHANG finds no ready child
 offset  4: i32 si_code    CLD_EXITED (1), CLD_KILLED (2), CLD_STOPPED (5), CLD_CONTINUED (6), or 0
 offset  8: i32 si_status  exit code (0..255), signal number, or 127/126 for START_FAILED
-offset 12: i32 si_uid     0
+offset 12: i32 si_uid     child real UID, or 0 when si_pid == 0
 offset 16: i32 si_signo   SIGCHLD (17), or 0 when si_pid == 0
 offset 24: u64 cpu_time   with WUSAGE, nanoseconds used by the child and the children it waited for
 
@@ -2576,8 +2576,9 @@ stop cancel every active timer handle.
   `RIGHT_FD_READ | RIGHT_FD_WRITE | RIGHT_FD_FILESTAT_GET | RIGHT_FD_FDSTAT_SET_FLAGS | RIGHT_POLL_FD_READWRITE`,
   support `dup`/`fork`/`exec`/`SCM_RIGHTS` inheritance, and appear in `/proc/<pid>/fd/N` as
   `anon_inode:[eventfd]`, `anon_inode:[timerfd]`, `anon_inode:[signalfd]`, and
-  `anon_inode:[eventpoll]`. `fd_seek` fails with `ESPIPE` for each of them and for a descriptor of
-  `inotify`, where `lseek` on Linux answers 0.
+  `anon_inode:[eventpoll]`. With `SEEK_SET`, `SEEK_CUR` or `SEEK_END`, `fd_seek` returns position
+  zero on `eventfd`, `timerfd` and `epoll` descriptors. On `signalfd` and `inotify` descriptors,
+  Waffle returns `ESPIPE` where Linux returns zero. An invalid origin returns `EINVAL`.
   Its cells are initialized once, when it is published; adoption by the supervisor takes them
   as they are, so a signal sent to the child after publication stays pending.
 

@@ -15,7 +15,7 @@ export const familyFaults = [
     "    tell_parent(me, row, ChildNews::Continued, Signal::CONT);\n",
   ),
   fault(...Fault.WAKE, ENDS, "    wake_threads(me, parent);\n", ""),
-  fault(...Fault.STATUS, ENDS, "status.number()", "0"),
+  fault(...Fault.STATUS, ENDS, "child.status.number()", "0"),
   fault(...Fault.COLLECT, ENDS, "!wait.keeps", "false"),
   fault(...Fault.PID, ENDS, "row.pid().is(pid)", "true"),
   fault(...Fault.IGNORE, ENDS, "above.ignored().get().has(Signal::CHLD)", "false"),

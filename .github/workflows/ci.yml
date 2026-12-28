@@ -559,8 +559,9 @@ jobs:
               - "packages/waffle/{index,support}.ts"
               - "packages/waffle/browser/display/**"
               - "packages/waffle/browser/worker/source.ts"
-              # The name server that those of the page's sockets ask.
+              # The name server that those of the page's sockets ask, and the client that a page has for its relay.
               - "packages/waffle-relay/conformance/lab/dns.ts"
+              - "packages/waffle-relay/src/**"
               - "tools/waffle-sim/**"
               - "tools/{program-*,tar-gz,wasi-libc-install,wasm-function-imports}.ts"
               # What the page's API and its tests need besides.
@@ -1802,7 +1803,7 @@ jobs:
         env:
           LAB_SCRATCH: ${{ runner.temp }}
         run: |
-          LAB_CORE=rust bun tooling/test-stall/reporter.ts ./tests/kernel/worker ./tests/kernel/apps ./tests/kernel/page ./tests/kernel/sockets ./tests/kernel/preview ./tests/kernel/graphics ./tests/page/programs/packages.test.ts --parallel=4
+          LAB_CORE=rust bun tooling/test-stall/reporter.ts ./tests/kernel/worker ./tests/kernel/apps ./tests/kernel/page ./tests/kernel/sockets ./tests/kernel/preview ./tests/kernel/graphics ./tests/page --parallel=4
           LAB_CORE=rust-checked bun tooling/test-stall/reporter.ts ./tests/kernel/worker ./tests/kernel/apps ./tests/kernel/abi/emptied-file.test.ts --parallel=4
       # The browser comes after those tests, because some of them start any browser that is there.
       - uses: actions/cache/restore@v4
