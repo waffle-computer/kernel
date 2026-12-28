@@ -31,6 +31,8 @@ export interface Place {
 }
 interface Covered extends Place {
   readonly version: number
+  /** The newest state by then. That commit has nothing that came later. */
+  readonly latest: number
 }
 
 /**
@@ -68,7 +70,7 @@ export class History<State> {
   /** An `fsync` asked at `version` answered that all is saved. */
   confirm(version: number, place: Place): void {
     this.confirmedAt = Math.max(this.confirmedAt, version)
-    this.covered = this.covered.concat({ version, ...place })
+    this.covered = this.covered.concat({ version, latest: this.latest, ...place })
   }
   /** The same `fsync`s answered here, as far as both have the same states. */
   confirmLike(other: History<State>): void {
@@ -86,6 +88,13 @@ export class History<State> {
   /** The last one that was saved with a commit before this one. */
   savedBefore(commit: number): number {
     return this.lastWith(({ group }) => group < commit)
+  }
+  /** Each state that may be the last one without this commit, when `version` has all of that. */
+  statesBefore(commit: number, version: number): readonly number[] {
+    const least = this.savedBefore(commit)
+    const known = this.covered.filter(({ group }) => group === commit - 1)
+    const most = Math.min(version - 1, ...known.map(({ latest }) => latest))
+    return Array.from({ length: Math.max(1, most - least + 1) }, (_, index) => least + index)
   }
   private lastWith(isMeant: (place: Place) => boolean): number {
     return Math.max(0, ...this.covered.filter(isMeant).map(({ version }) => version))
@@ -175,6 +184,8 @@ export class History<State> {
   goBackTo(version: number, changed: readonly Span[]): void {
     this.adopted = { version, changed }
     this.versions.length = version + 1
-    this.covered = this.covered.filter((place) => place.version <= version)
+    this.covered = this.covered
+      .filter((place) => place.version <= version)
+      .map((place) => ({ ...place, latest: Math.min(place.latest, version) }))
   }
 }

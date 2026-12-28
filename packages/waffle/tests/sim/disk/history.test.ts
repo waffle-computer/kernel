@@ -68,6 +68,27 @@ test("only states from the last `fsync` on can be what a mount shows", () => {
   expect(looksEmpty()).toEqual([4])
 })
 
+test("a commit has nothing from before the `fsync` that was answered with the commit before", () => {
+  const past = pastOf(
+    makes("/a", 10, 1),
+    makes("/b", 20, 2),
+    makes("/c", 30, 3),
+    makes("/d", 40, 4),
+  )
+  // Nobody knows here where the commit begins.
+  expect(past.statesBefore(2, 4)).toEqual([0, 1, 2, 3])
+  const early = pastOf(makes("/a", 10, 1), makes("/b", 20, 2))
+  // The second file came while the `fsync` for the first one was still on its way.
+  early.confirm(1, { flush: 1, group: 1 })
+  early.add("later", early.stateAt(2))
+  early.add("last", early.stateAt(2))
+  expect(early.statesBefore(2, 4)).toEqual([1, 2])
+  // There was one more commit in between.
+  expect(early.statesBefore(3, 4)).toEqual([1, 2, 3])
+  early.goBackTo(1, [])
+  expect(early.statesBefore(2, 1)).toEqual([1])
+})
+
 test("a state with other facts than a mount shows is none that it can be", () => {
   const past = pastOf(makes("/a", 10, 1), removes("/a"), makes("/a", 30, 2))
   const facts = new Map([["/a", at(30, 2)]])

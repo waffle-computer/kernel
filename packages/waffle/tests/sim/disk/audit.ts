@@ -87,7 +87,7 @@ export function audit(
   const same = isAllowed ? past.fitting(...asked) : [version].filter((one) => one >= 0)
   const latest = Math.max(newest, dateOf(clock))
   const changed = spansOf(past, same, latest)
-  const before = spansOf(past, statesBefore(past, group, version), latest)
+  const before = spansOf(past, past.statesBefore(group, version), latest)
   // When the page has heard of a doubt with the time of an older gap, a mount that shows the same names and contents as then can tell of
   // the newer one. Another commit can look like that too.
   const shown = past.upTo(version).at(-1)?.picture
@@ -133,12 +133,6 @@ export function audit(
   return { version, oldest, group, lostSince, gapAt, changed, before, places, unseen }
 }
 
-/** The states that may be the last one before this commit, when `version` has all of that. Nobody knows here where the commit begins. */
-function statesBefore(past: Past, group: number, version: number): readonly number[] {
-  const least = past.savedBefore(group)
-  const count = Math.max(1, version - least)
-  return Array.from({ length: count }, (_, index) => least + index)
-}
 /**
  * Until when all changes are there for certain, as the page may hear it. Those of the last commit are not when contents of it are missing
  * and the mount could see that. `unseen`: blocks that the device has not given to it.
