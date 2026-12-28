@@ -24,6 +24,7 @@ import {
 import { MountOver } from "../../../../store/disk/disk-loop.ts"
 import type { Databases } from "../../../../store/database.ts"
 import { type Sign, type SignBook, SiteSign } from "../../../../store/disk/site-sign.ts"
+import { keepForGoingBack } from "../../../store/disk/kept-pages.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { FileState } from "../../core.ts"
 
@@ -80,6 +81,27 @@ test("the browser's locks say at once that a volume is free, or that somebody ha
     await second
   )()
   expect([told, locks.heldNames()]).toEqual([["lock-waiting"], []])
+})
+test("two that wait both get the volume of a kept page that ends when the second one comes", async () => {
+  const locks = new FakeLocks()
+  const taking = (page: string) =>
+    takeVolume(
+      lockOf(VOLUME, locks.manager(page)),
+      { onBusy: Busy.Wait, reloadGraceMs: 0 },
+      () => {},
+    )
+  await taking("kept")
+  const first = taking("first")
+  await locks.whenQueued(`volume:${VOLUME}`)
+  keepForGoingBack(locks, ["kept"])
+  const second = taking("second")
+  await (
+    await first
+  )()
+  await (
+    await second
+  )()
+  expect(locks.heldNames()).toEqual([])
 })
 test("a free volume is taken, and nobody is told of a wait", async () => {
   const { told, tell } = toldStages()

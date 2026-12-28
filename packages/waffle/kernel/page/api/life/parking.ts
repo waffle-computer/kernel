@@ -16,6 +16,8 @@ import {
   tellSeen,
   tellStopped,
 } from "../../../../store/disk/disk-hold.ts"
+import { holdStopped } from "../../../../store/disk/stopped-lock.ts"
+import type { Locks } from "../../../../store/disk/web-locks.ts"
 import { FileState, Head } from "../../../core.ts"
 import { changeOrLook } from "../../../events/page-waits.ts"
 import { leaveVolume, waitForStop } from "../../leave.ts"
@@ -51,6 +53,8 @@ export interface PageView {
   readonly lastSaveMs?: number
   /** And so long one that is about to be stopped may wait until its volume's lock is free. */
   readonly lockMs?: number
+  /** With these it says that it was stopped with its volume. */
+  readonly locks?: Locks
   /** Answers how to end it. */
   listen(listener: (sight: Sight) => void): () => void
 }
@@ -69,10 +73,13 @@ export class Parking {
   private isAway = false
   private isEnding = false
   private isOver = false
+  /** Ends what the page says while it is stopped with its volume. */
+  private goesOn: (() => void) | undefined
 
   constructor(
     private readonly view: PageView,
     park: Park,
+    private readonly volume: string,
   ) {
     this.parksWhenHidden =
       park === Park.Hidden || (park === Park.Auto && this.view.isStoppedWhenHidden())
@@ -103,6 +110,7 @@ export class Parking {
   stop(): void {
     this.isOver = true
     this.stopListening()
+    this.goesOn?.()
     // For `tellBack`, which would look once more.
     if (this.w) Atomics.notify(this.w, Head.FILE_STATE)
   }
@@ -144,10 +152,15 @@ export class Parking {
   private halt(): void {
     if (!this.w) return
     tellStopped(this.w, true)
-    if (this.isAway) waitForStop(this.w, this.view.lockMs)
+    if (!this.isAway || waitForStop(this.w, this.view.lockMs)) return
+    const { locks } = this.view
+    // From here on others may have the browser end this page. Its last save has had its time, and what is missing is noted.
+    if (locks) this.goesOn ??= holdStopped(this.volume, locks)
   }
   /** One that has given its volume away takes it back only when somebody looks at it. */
   private goOn(): void {
+    this.goesOn?.()
+    this.goesOn = undefined
     if (this.w) tellStopped(this.w, false)
   }
   private comeBack(): void {
@@ -185,6 +198,7 @@ export function pageView(): PageView | undefined {
     isHidden: () => document.visibilityState === "hidden",
     isStoppedWhenHidden: () =>
       CSS.supports("-webkit-touch-callout", "none") || matchMedia("(any-hover: none)").matches,
+    locks: navigator.locks,
     listen(listener) {
       const over = new AbortController()
       const { signal } = over
