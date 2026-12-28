@@ -14,12 +14,17 @@ const LIMIT_MS = 60_000
 const PAGES = 16_384
 /** More than the page may have files open with the core in Rust. */
 const DEEPER = 1_500
-/** The top, the 32 lowest directories, one more for a moment, and the folder itself. */
-const MOST_OPEN = 35
+const DEEP_PATH = Array.from({ length: DEEPER }, () => "d").join("/")
+/** After so many steps of the first removal comes a second one: at once, on the way down, near the bottom and on the way up. */
+const LATER = [0, 1000, 8_900, 12_000] as const
+/** The 32 lowest directories, one more for a moment, and the folder itself. */
+const MOST_OPEN = 34
 
 const TREE = "/tmp/tree"
 const [OTHER, OUT] = ["/tmp/other", "/tmp/out"] as const
 const LEVELS = 40
+const MANY_LEVELS = 400
+const MOST_TIMES = 30
 /** The directory so many levels below the top. */
 const at = (level: number): string =>
   [TREE].concat(Array.from({ length: level }, (_, above) => `${above + 1}`)).join("/")
@@ -85,8 +90,7 @@ for (const [way, remove] of Object.entries(WAYS)) {
     `${way} takes a tree away that is deeper than the page may have files open`,
     async () => {
       const all = await start({ pages: PAGES })
-      const names = Array.from({ length: DEEPER }, () => "d").join("/")
-      await all.filesystem.mkdirp(`${TREE}/${names}`)
+      await all.filesystem.mkdirp(`${TREE}/${DEEP_PATH}`)
       const before = all.open()
       let most = 0
       aroundSteps(all.files, (step) => {
@@ -139,6 +143,40 @@ for (const [way, remove] of Object.entries(WAYS)) {
     expect(await remove(all)).toBe(true)
     expect(system.stat(TREE)).toBe(-StoreErrno.NOENT)
   })
+  test(`${way} goes on however often somebody removes the directories above`, async () => {
+    const all = await start()
+    const { system } = all.beside
+    for (let level = 0; level <= MANY_LEVELS; level++) expect(system.mkdir(at(level))).toBe(0)
+    let [lowest, times] = [MANY_LEVELS, 0]
+    aroundSteps(all.files, (step) => {
+      // The page has removed the lowest one and is in the next one. That goes, and so do all that the page has open, and one more.
+      if (lowest > MOST_OPEN && system.stat(at(lowest)) === -StoreErrno.NOENT) {
+        for (let left = MOST_OPEN; left > 0; left--) expect(system.rmdir(at(--lowest))).toBe(0)
+        lowest--
+        times++
+      }
+      return step()
+    })
+    expect(await remove(all)).toBe(true)
+    expect(system.stat(TREE)).toBe(-StoreErrno.NOENT)
+    expect(times).toBeGreaterThan(10)
+  })
+  test(`${way} ends although somebody puts new directories there each time`, async () => {
+    const all = await deepTree()
+    const { system } = all.beside
+    let times = 0
+    aroundSteps(all.files, (step) => {
+      const isBelow = system.stat(at(BELOW + 1)) === -StoreErrno.NOENT
+      if (isBelow && times < MOST_TIMES && system.rename(at(BELOW), `${OUT}${times}`) === 0) {
+        for (let level = BELOW; level <= LEVELS; level++) expect(system.mkdir(at(level))).toBe(0)
+        times++
+      }
+      return step()
+    })
+    expect(await errnoOf(remove(all))).toBe(Errno.ENOTEMPTY)
+    expect(times).toBeGreaterThan(1)
+    expect(times).toBeLessThan(MOST_TIMES)
+  })
   test(`${way} takes nothing out of a volume that comes to a directory above`, async () => {
     const all = await deepTree()
     const { root, system } = all.beside
@@ -149,11 +187,28 @@ for (const [way, remove] of Object.entries(WAYS)) {
     expect(await errnoOf(remove(all))).toBe(Errno.EBUSY)
     expect(system.stat(`${at(ABOVE)}/file`)).toMatchObject({ size: 4 })
   })
-  test(`${way} can come twice at the same time`, async () => {
-    const all = await deepTree()
-    const answers = await Promise.all([errnoOf(remove(all)), errnoOf(remove(all))])
-    expect(answers).toContainEqual({ answer: true })
-    for (const answer of answers) expect(answer).toMatchObject({ answer: expect.any(Boolean) })
-    expect(all.beside.system.stat(TREE)).toBe(-StoreErrno.NOENT)
-  })
+  test(
+    `${way} can come twice at the same time`,
+    async () => {
+      for (const later of LATER) {
+        const all = await start({ pages: PAGES })
+        await all.filesystem.mkdirp(`${TREE}/${DEEP_PATH}`)
+        const answers = [errnoOf(remove(all))]
+        let steps = 0
+        aroundSteps(all.files, (step) => {
+          if (steps++ === later) answers.push(errnoOf(remove(all)))
+          return step()
+        })
+        await answers[0]
+        const said = await Promise.all(answers)
+        expect([later, said.length]).toEqual([later, 2])
+        expect(said).toContainEqual({ answer: true })
+        for (const each of said)
+          expect([later, each]).toEqual([later, { answer: expect.any(Boolean) }])
+        expect(all.beside.system.stat(TREE)).toBe(-StoreErrno.NOENT)
+        await endAll()
+      }
+    },
+    LIMIT_MS,
+  )
 }

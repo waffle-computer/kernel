@@ -12,13 +12,17 @@ import { failure, must, type Steps } from "./steps.ts"
 
 /** Somebody who fills a directory all the time cannot keep the page busy forever. */
 const TRIES = 5
-/**
- * So many are open beside the top. In a tree that is not deeper, the way back can't be lost, also when somebody else removes the same
- * one meanwhile.
- */
+/** So many stay open. In a tree that is not deeper, the way back can't be lost, whatever somebody else does meanwhile. */
 const MOST_OPEN = 32
 export const TO_EMPTY = OpenFlag.READ | OpenFlag.DIRECTORY | OpenFlag.NOFOLLOW
 const UP = ".."
+/** Nothing has the name by now, or something else. The next look at the directory above finds what. */
+const REPLACED: ReadonlySet<number> = new Set([
+  StoreErrno.NOENT,
+  StoreErrno.ISDIR,
+  StoreErrno.NOTDIR,
+  StoreErrno.LOOP,
+])
 
 /** What goes, by its name. Each call is one hold of the lock, and an errno is below zero. */
 export interface Doomed {
@@ -42,6 +46,9 @@ interface Level {
 export class Emptying {
   /** From the top down, each one in the one before it. */
   private readonly levels: Level[] = []
+  private tries = 0
+  /** The highest place where the way back was lost. */
+  private lostAt = Infinity
 
   constructor(
     private readonly steps: Steps,
@@ -51,12 +58,12 @@ export class Emptying {
   /** True only when the top was removed here. False when nothing has its name in the end, because it can be somewhere else then. */
   async run(): Promise<boolean> {
     const { top } = this
-    for (let tries = 0; ; tries++) {
+    for (; ; this.tries++) {
       const errno = await top.remove()
       if (errno === 0) return true
       if (errno === -StoreErrno.NOENT) return false
       // Somebody can have put something into it since it was emptied.
-      if (errno !== -StoreErrno.NOTEMPTY || tries === TRIES) throw failure(-errno, top.name)
+      if (errno !== -StoreErrno.NOTEMPTY || this.tries === TRIES) throw failure(-errno, top.name)
       await this.empty(await top.open())
     }
   }
@@ -78,9 +85,7 @@ export class Emptying {
       if (level.tries++ === TRIES) throw failure(-errno, child.name)
       return this.enter(await this.open(level, child.name), child.name)
     }
-    // When something else has the name by now, the next look at the directory finds it.
-    const isOther = errno === -StoreErrno.ISDIR || errno === -StoreErrno.NOTDIR
-    if (errno !== 0 && errno !== -StoreErrno.NOENT && !isOther) throw failure(-errno, child.name)
+    if (errno !== 0 && !REPLACED.has(-errno)) throw failure(-errno, child.name)
     level.next++
     level.tries = 0
   }
@@ -89,42 +94,47 @@ export class Emptying {
    * end. Here they are for the next try, and so is a directory that nothing leads to now, because it can be back by then.
    */
   private async enter(handle: number, name: string): Promise<void> {
-    if (handle === -StoreErrno.NOENT) return
+    if (REPLACED.has(-handle)) return
     const level: Level = { name, at: must(handle, name), names: [], next: 0, tries: 0 }
     this.levels.push(level)
     must(await this.steps.mayEmpty(handle), name)
     level.names = await namesIn(this.steps, handle, name)
     await this.closeHigher()
   }
-  /** The top stays open. Who has lost the way begins there again. */
   private async closeHigher(): Promise<void> {
-    const place = this.levels.length - 1 - MOST_OPEN
-    const level = this.levels[place]
-    if (place <= 0 || !level || typeof level.at !== "number") return
+    const level = this.levels.at(-1 - MOST_OPEN)
+    if (typeof level?.at !== "number") return
     const seen = await this.steps.statOpen(level.at, level.name)
     await this.close([level])
     level.at = seen
   }
-  /** Up to the directory above. There the name of this one is still the next one, so that it goes too. */
+  /** Up to the directory above. There the name of this one is still the next one, so that it goes too. Who has lost the way begins again. */
   private async leave(): Promise<void> {
     const { levels } = this
     const above = levels.at(-2)
     const hasWay = !above || typeof above.at === "number" || (await this.reopen(above, above.at))
-    await this.close(levels.splice(hasWay ? -1 : 1))
+    if (!hasWay) this.loseWay()
+    await this.close(levels.splice(hasWay ? -1 : 0))
   }
   /**
-   * False when the lowest directory is in another one by now, because somebody has moved something. A new directory can have the row of
-   * the old one, but no volume gives a number twice.
+   * The next try counts as the first one when the way was never lost so high up. Somebody else removes the tree too then, and that comes
+   * to an end.
+   */
+  private loseWay(): void {
+    const { length } = this.levels
+    if (length >= this.lostAt) return
+    this.lostAt = length
+    this.tries = 0
+  }
+  /**
+   * False when the lowest directory is in another one by now, because somebody has moved it, or in none. A new directory can have the row
+   * of the old one, but no volume gives a number twice.
    */
   private async reopen(above: Level, seen: FileFacts): Promise<boolean> {
     const { steps } = this
     const handle = await this.open(this.levels.at(-1)!, UP)
-    if (handle === -StoreErrno.NOENT) return false
     above.at = must(handle, above.name)
-    if (!isSameFile(await steps.statOpen(handle, above.name), seen)) return false
-    // One can have come meanwhile, as for any other directory that was just opened.
-    must(await steps.mayEmpty(handle), above.name)
-    return true
+    return isSameFile(await steps.statOpen(handle, above.name), seen)
   }
 
   private open(from: Level, name: string): Promise<number> {
