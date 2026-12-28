@@ -73,7 +73,7 @@ function oldFolder(file: MemoryFile): { readonly old: number; readonly block: nu
   return { old, block: leavesOf(disk).find(({ files }) => files.includes(old))!.block }
 }
 /** The old `/tmp` has no name from then on, and nobody would ever free what it has when its own entry doesn't say so. */
-test("the old /tmp is freed also when the device gives its inode only the second time", async () => {
+test("the old /tmp is freed also when the device gives its inode only after some tries", async () => {
   // Its inode is behind those of other files once a start has given it away.
   const used = usedAgain(await volume(), (programs) => {
     put(programs, "/tmp/first")
@@ -84,7 +84,8 @@ test("the old /tmp is freed also when the device gives its inode only the second
     put(programs, "/tmp/second")
   })
   const { old, block } = oldFolder(whole)
-  for (const times of [1, Infinity]) {
+  // One look can ask for it twice: with the nodes beside it, and alone.
+  for (const times of [1, 2, 3, 4, Infinity]) {
     const file = Object.assign(badAt(whole, block), { times })
     const programs = await start(file, IMAGE)
     expectMine(programs)
