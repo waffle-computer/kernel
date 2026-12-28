@@ -198,7 +198,8 @@ fn put_file(edit: Edit, stage: &'static Bytes, given: Given, directory: InodeId)
     marked.fill(new.field(Inode::modified), from.long(saved::MTIME) as i64);
     marked.fill(new.field(Inode::changed), from.long(saved::CTIME) as i64);
     marked.fill(new.field(Inode::volume), store::FIRST_VOLUME);
-    marked.fill(new.field(Inode::file), given.file as i32 | store::ON_DISK);
+    // An interrupted load must restore the number the free row had before it.
+    edit.set(row.file(), given.file as i32 | store::ON_DISK);
     marked.fill(new.field(Inode::cut), store::NO_CUT as u32);
     if row.mode().get().is(FileType::Dir) {
         let count = from.word(saved::COUNT);

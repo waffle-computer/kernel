@@ -1288,6 +1288,12 @@ const single: Readonly<Record<string, Stop>> = {
   "truncate of a file that takes several steps": {
     prepare: (h) => fillFarApart(h, "/open/a"),
     call: (h) => truncate(h, "/open/a", 1),
+    // After recovery the host ends the interrupted program, even when its Worker goes on.
+    afterStop({ kernel, tasks }) {
+      const { slot } = tasks[0]!
+      if (kernel.proc(slot, P.Cuts) !== 0) kernel.end(slot, 0)
+      return []
+    },
     several: true,
   },
   "open that empties a file in several steps, in a thread": {
