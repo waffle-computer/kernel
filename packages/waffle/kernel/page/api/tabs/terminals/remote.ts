@@ -42,7 +42,7 @@ export class Remote implements RemoteTerminal {
   private keys = 0
   private room: PromiseWithResolvers<void> | undefined
   private isOver = false
-  /** The last answer, awaiting confirmation that the leader accepted Leave. */
+  /** The last answer, awaiting confirmation from the leader. */
   private final: readonly TerminalFrame[] | undefined
 
   constructor(
@@ -103,7 +103,7 @@ export class Remote implements RemoteTerminal {
     if (!final) return this.enqueue(frames)
     // A suspended page can receive a final answer after the leader has already retired it.
     this.final = frames
-    if (this.copy !== undefined) this.say({ kind: ViewerSays.Leave, copy: this.copy })
+    if (this.copy !== undefined) this.say({ kind: ViewerSays.Received, copy: this.copy })
   }
   finish(): void {
     if (!this.final) return
@@ -211,7 +211,7 @@ export class Remote implements RemoteTerminal {
   close(): void {
     if (this.isOver) return
     const { copy } = this
-    if (copy !== undefined && !this.final) this.say({ kind: ViewerSays.Leave, copy })
+    if (copy !== undefined) this.say({ kind: ViewerSays.Leave, copy })
     this.end()
     this.onClose()
   }

@@ -127,7 +127,7 @@ test.each([false, true])("a silent view expires, final answer in flight %p", asy
   if (pending) expect(await pending).toMatchObject({ errno: Errno.EACCES })
   await expect(reader.read()).rejects.toMatchObject({ errno: Errno.EACCES })
   await expect(remote.writable()).rejects.toMatchObject({ errno: Errno.EPIPE })
-  if (inFlight) await until(() => a.heard.includes(ViewerSays.Leave), "late acknowledgement")
+  if (inFlight) await until(() => a.heard.includes(ViewerSays.Received), "late receipt")
   const next = shareTerminal(new PlayedTerminal())
   grant(a, true, shared, next)
   await has(b, 1)
@@ -135,4 +135,67 @@ test.each([false, true])("a silent view expires, final answer in flight %p", asy
   next.local.close()
   await next.settled
   expect(a.heard.includes(ViewerSays.Leave)).toBe(true)
+})
+
+/** Pause only the return trip of the leader's confirmation. */
+async function heldConfirmation() {
+  const bench = await line()
+  const { a, b, shared } = bench
+  const remote = only(b)
+  const reader = remote.output.getReader()
+  const posted = (kind: string) =>
+    site.channels.traffic.some(({ message }) => (message as { kind: string }).kind === kind)
+  site.channels.hold(a)
+  shared.local.close()
+  await until(() => posted(ViewerSays.Want), "the view asks for final output")
+  site.channels.hold(b)
+  site.channels.release(a)
+  await until(() => posted(LeaderSays.Frames), "the leader sends the final answer")
+  site.channels.hold(a)
+  site.channels.release(b)
+  await until(() => b.heard.includes(LeaderSays.Frames), "the view receives the final answer")
+  site.channels.hold(b)
+  site.channels.release(a)
+  await until(() => posted(LeaderSays.Finished), "the leader confirms the final answer")
+  return { ...bench, remote, reader }
+}
+
+test("the share waits for a held confirmation and the view enqueues before settlement", async () => {
+  const { b, shared, reader, settled } = await heldConfirmation()
+  const read = reader.read()
+  expect(settled()).toBe(false)
+  site.channels.release(b)
+  await shared.settled
+  expect(b.heard).toContain(LeaderSays.Finished)
+  expect((await read).value?.bytes).toEqual(bytesOf("last"))
+  expect((await reader.read()).done).toBe(true)
+})
+
+test.each(["close", "leave", "hide"] as const)(
+  "unread output survives %s immediately after settlement",
+  async (action) => {
+    const { a, b, shared, remote, reader } = await heldConfirmation()
+    const after = shared.settled.then(async () => {
+      if (action === "close") remote.close()
+      if (action === "leave") await a.presence.leave()
+      if (action === "hide") {
+        b.hide()
+        b.show()
+      }
+    })
+    site.channels.release(b)
+    await after
+    expect((await reader.read()).value?.bytes).toEqual(bytesOf("last"))
+    expect((await reader.read()).done).toBe(true)
+  },
+)
+
+test("a held confirmation sent before expiry still delivers final output", async () => {
+  const { b, shared, reader, clock } = await heldConfirmation()
+  expect(clock.expire).toBeDefined()
+  clock.expire!()
+  await shared.settled
+  site.channels.release(b)
+  expect((await reader.read()).value?.bytes).toEqual(bytesOf("last"))
+  expect((await reader.read()).done).toBe(true)
 })

@@ -75,10 +75,11 @@ presence.lease?.serve(() => ({ terminals: [{ terminal: shell, writable: true }] 
 - `scrollbackBytes` (default 64 KiB, at most 16 MiB) is how much recent output is kept for a view that
   comes later. Once a view has shown the terminal, at least 1 MiB is kept.
 - Keep an ended terminal in the grant list until `await shell.settled` resolves. The promise
-  never rejects. It resolves at EOF if no views are attached. Otherwise it waits until each
-  view has accepted the final answer into its stream or detached. The leader withdraws any
-  remaining grants ten seconds after EOF, including those of paused pages. The deadline
-  starts at EOF and is separate from the view's capture timer.
+  never rejects. It resolves at EOF if no views are attached. Otherwise it waits for each
+  view to queue the final frames in its stream or detach. The app can read the frames later.
+  Ten seconds after EOF the leader stops waiting. A view that resumes after the deadline
+  can still receive its final frames if the leader already sent confirmation. Without that
+  confirmation it loses its grant. This deadline is separate from the capture timer.
 - Closing `local` closes the terminal. A view's `close()` detaches only that view. The view gets the
   terminal again with the next `serve`, or when its page has been hidden and is shown again.
 
@@ -206,8 +207,9 @@ and `writable()` rejects. The stream already tells the reader how to finish.
   also closes the stream without discarding queued frames.
 - If the leader revokes the grant or changes its permissions, the stream fails with
   `VfsErrnoError` and `errno === Errno.EACCES`. This includes leaving an ended terminal
-  out of a grant list before the view has taken its final answer, and missing the
-  ten-second deadline. A suspended page learns of the withdrawal when it resumes.
+  out of a grant list before the leader confirms the final answer, or reaching the
+  ten-second deadline without confirmation. A suspended page learns of the withdrawal
+  when it resumes.
 - If the leader leaves or loses its lease, the stream fails with `Errno.EPIPE`.
 
 Both errors discard unread frames and reject `reader.closed` right away, even while

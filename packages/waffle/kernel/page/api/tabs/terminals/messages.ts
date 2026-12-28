@@ -11,6 +11,8 @@ export const ViewerSays = Object.freeze({
   Want: "want",
   Type: "type",
   Size: "size",
+  /** The final answer arrived. Ask the leader to confirm it is still valid. */
+  Received: "received",
   /** It shows this terminal no more. When it shows nothing any more, it only gives its lock back. */
   Leave: "leave",
 } as const)
@@ -61,6 +63,7 @@ export type FromViewer =
   | Want
   | ({ readonly kind: typeof ViewerSays.Type; readonly bytes: Uint8Array } & Copy)
   | ({ readonly kind: typeof ViewerSays.Size } & Size & Copy)
+  | ({ readonly kind: typeof ViewerSays.Received } & Copy)
   | ({ readonly kind: typeof ViewerSays.Leave } & Copy)
 export type FromLeader =
   | { readonly kind: typeof LeaderSays.Terminals; readonly terminals: readonly Granted[] }

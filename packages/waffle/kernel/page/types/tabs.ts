@@ -194,9 +194,9 @@ export interface SharedTerminal {
   readonly id: string
   readonly title: string
   /**
-   * Resolves once the terminal has ended and every view has accepted its final answer or
-   * detached. A view still waiting ten seconds after the end loses its grant. Never rejects.
-   * Keep the grant unchanged until this resolves to let views receive the last output.
+   * Resolves when every view has queued the final frames or detached, or ten seconds
+   * after EOF. A confirmation sent before the deadline stays valid. Other outstanding
+   * copies lose their grants. Keep the grant unchanged until this resolves. Never rejects.
    */
   readonly settled: Promise<void>
   /**
@@ -243,7 +243,7 @@ export interface RuntimeView {
   readonly filesystem?: RootedFilesystem
   /**
    * The terminals this view may use now. An ended terminal omitted from the leader's grants
-   * before this view takes its final answer counts as revoked.
+   * before the leader confirms this view's final answer counts as revoked.
    */
   readonly terminals: readonly RemoteTerminal[]
   readonly surfaces: readonly SurfaceView[]

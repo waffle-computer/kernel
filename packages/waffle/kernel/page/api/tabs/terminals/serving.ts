@@ -79,10 +79,8 @@ class Viewer {
     if (message.kind === ViewerSays.Want) copy.want(message)
     else if (message.kind === ViewerSays.Type) copy.type(message.bytes)
     else if (message.kind === ViewerSays.Size) copy.resize(message)
-    else {
-      if (copy.shared.isOver) this.say({ kind: LeaderSays.Finished, copy: copy.number })
-      this.drop(copy)
-    }
+    else if (message.kind === ViewerSays.Received) copy.confirm()
+    else this.drop(copy)
   }
   end(): void {
     this.onEnd()
