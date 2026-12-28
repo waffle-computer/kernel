@@ -20,6 +20,10 @@ const AMPLE = 1 << 17
 const KEPT = 2000
 const STOPPED_MS = 20
 const TIMEOUT_MS = 60_000
+/** Arguments that each round leaves on the stack in addition. */
+const FILLING_STEP = 128
+/** The status of a program that its full stack has ended. */
+const CUT_OFF = 128 + Signal.SEGV
 
 // Each argument takes eight bytes. Descend 64 KiB only when twice that fits, leaving room
 // for the Worker's own stack check even as the engine changes the size of its frames.
@@ -37,9 +41,17 @@ function nearLimit(wait: () => Promise<void>): Promise<void> {
   return Reflect.apply(deeper, undefined, PADDING).waiting
 }
 
+/** Calls `wait` below `filling`, which stays on the stack until it answers. */
+function onTop(filling: readonly undefined[], wait: () => Promise<void>): Promise<void> {
+  const held = () => ({ waiting: wait() })
+  return Reflect.apply(held, undefined, filling).waiting
+}
+
 class Narrow extends SuspendHost {
   /** Happens just before the next program waits on a nearly full stack. */
   comes: (() => void) | undefined
+  /** Takes even more of that stack. */
+  filling: readonly undefined[] = []
   /** Jobs taken and waits begun before that stack unwound. */
   readonly onStack: { taken: number; suspends: number }[] = []
   /** Happens when a program is about to be compiled that takes long. */
@@ -55,7 +67,14 @@ class Narrow extends SuspendHost {
     this.comes = undefined
     comes()
     const { taken, suspends } = this.counters
-    const waiting = nearLimit(() => super.wait(p))
+    let waiting: Promise<void>
+    try {
+      waiting = nearLimit(() => onTop(this.filling, () => super.wait(p)))
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error
+      // No room even to begin that wait, so `onStack` doesn't get it.
+      return super.wait(p)
+    }
     this.onStack.push({
       taken: this.counters.taken - taken,
       suspends: this.counters.suspends - suspends,
@@ -228,3 +247,25 @@ testReleased("a program that gets its memory at once begins without a deadline",
   expect(count).toBe(1)
   expect(new Set(host.deadlines)).toEqual(new Set([Infinity]))
 })
+// How much room a wait needs changes when the engine compiles it. So this measures nothing and tries every depth.
+testReleased(
+  "whatever room is left, a program without enough of it to wait takes no job",
+  async () => {
+    const { host } = await withSender()
+    const outcomes = new Set<string>()
+    let began = true
+    for (let length = 0; began; length += FILLING_STEP) {
+      host.filling = Array.from({ length }, () => undefined)
+      const { out, status } = await sh(host, `dash -c "echo ran" & wait "$!"`)
+      // The job is not lost, even when the shell that was to wait for it is.
+      expect(out).toBe("ran\n")
+      const [wait] = host.onStack.splice(0)
+      began = wait !== undefined
+      if (wait) outcomes.add(`took ${wait.taken}, ended with ${status}`)
+    }
+    // Some had the room and some did not, or this has tried nothing.
+    expect(outcomes).toEqual(new Set(["took 1, ended with 0", `took 0, ended with ${CUT_OFF}`]))
+    expect(host.kernel.audit()).toEqual([])
+  },
+  TIMEOUT_MS,
+)
