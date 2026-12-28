@@ -131,14 +131,20 @@ const start: StartMachine = async (...given) => {
 }
 const ops = {
   /** Without a volume, its files are in memory. */
-  start(volume?: string, wrong?: Trouble, hasTrees = false): Promise<Told | null> {
+  start(
+    volume?: string,
+    wrong?: Trouble,
+    hasTrees = false,
+    shutdownTimeoutMs?: number,
+  ): Promise<Told | null> {
     trouble = wrong
     areTreesWritten = hasTrees
     atGate = Promise.withResolvers()
     // Tabs share these volumes, and each waits until the one before it has ended.
     const saved = { storage: "opfs", onBusy: "wait" } as const
     // A runtime gives up a disk that doesn't answer once this is over, and says the same then as after a clear.
-    const patience = wrong && NEVER_CLOSES.has(wrong) ? { shutdownTimeoutMs: NEVER_MS } : {}
+    if (wrong && NEVER_CLOSES.has(wrong)) shutdownTimeoutMs = NEVER_MS
+    const patience = shutdownTimeoutMs === undefined ? {} : { shutdownTimeoutMs }
     const filesystem = volume === undefined ? {} : { ...saved, ...patience, name: volume }
     const started = createRuntime({ files: FILES, filesystem }, start)
     runtime = started
