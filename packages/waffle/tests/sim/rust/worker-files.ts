@@ -138,7 +138,7 @@ export class FilesInRust implements WorkerFiles {
   }
   async openAndClose(): Promise<void> {
     const { program } = this.own
-    const handle = program.openProgram(PROGRAM)
+    const handle = program.openProgram(PROGRAM, true)
     if (isFull(handle)) return
     // A call that broke down may have closed one with this number, and `closeKept` hasn't looked since. This one is still in use.
     this.nameless.delete(handle)

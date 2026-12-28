@@ -42,6 +42,7 @@ import { WakeListener } from "./wake-listener.ts"
 
 /** WebKit runs no timer in a Worker while port messages keep coming, so this often a turn goes through a timer. */
 const TIMER_TURN_MS = 50
+const ALL_SIGNALS = -1
 /** One checkpoint is 4,096 loop turns or calls of the program. */
 const BREATH_CHECKPOINTS = 64
 const BREATH_BYTES = 1024
@@ -831,7 +832,10 @@ export class SuspendHost extends Host {
     const isOver = proc.over !== undefined || this.captured(image)
     if (!exit || isOver || proc.next || proc.moved || proc.slot !== proc.home)
       return this.left(image, undefined)
-    if (!this.calls.wouldHoldBack(proc)) return this.left(image, undefined)
+    const held = this.core
+      ? this.core.holdsBack(proc.slot, ALL_SIGNALS)
+      : this.calls.wouldHoldBack(proc)
+    if (!held) return this.left(image, undefined)
     Jspi.promising(exit)(0).catch((error: unknown) => this.go(this.left(image, error)))
     return undefined
   }

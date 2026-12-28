@@ -106,32 +106,37 @@ test("nobody is woken when a thread blocks a signal that has not come", () => {
   expect(wakesOf(all, third)).toBe(before)
 })
 
+/** The bridge uses the same Rust predicate for a wait as the Worker uses on return. */
+function holdsBack({ kernel, slot }: Thread, mask = -1): boolean {
+  if (kernel.core) return kernel.core.holdsBack(slot, mask)
+  return kernel.wouldHoldBack(slot, mask)
+}
 test("a wait holds signals back when its mask lets none of those through that are due", () => {
   const all = caught()
   const { slot, kernel } = all.second
   dispose(all, USR2, SignalMode.HANDLE)
-  expect(kernel.wouldHoldBack(slot, -1)).toBe(false)
+  expect(holdsBack(all.second, -1)).toBe(false)
   send(all, USR1)
-  expect(kernel.wouldHoldBack(slot, bits(USR1))).toBe(true)
-  expect(kernel.wouldHoldBack(slot, 0)).toBe(false)
+  expect(holdsBack(all.second, bits(USR1))).toBe(true)
+  expect(holdsBack(all.second, 0)).toBe(false)
   send(all, USR2)
-  expect(kernel.wouldHoldBack(slot, bits(USR1))).toBe(false)
-  expect(kernel.wouldHoldBack(slot, bits(USR1, USR2))).toBe(true)
+  expect(holdsBack(all.second, bits(USR1))).toBe(false)
+  expect(holdsBack(all.second, bits(USR1, USR2))).toBe(true)
   kernel.critical(slot, 1)
-  expect(kernel.wouldHoldBack(slot, -1)).toBe(false)
+  expect(holdsBack(all.second, -1)).toBe(false)
 })
 test("nothing is held back while the process is stopped, whatever the mask is", () => {
   const all = caught()
   const { slot, kernel } = all.second
-  expect(kernel.wouldHoldBack(slot)).toBe(false)
+  expect(holdsBack(all.second)).toBe(false)
   send(all, USR1)
   send(all, STOP)
   expect(kernel.deliverable(slot)).toBe(false)
-  expect(kernel.wouldHoldBack(slot)).toBe(true)
-  expect(kernel.wouldHoldBack(slot, 0)).toBe(true)
+  expect(holdsBack(all.second)).toBe(true)
+  expect(holdsBack(all.second, 0)).toBe(true)
   send(all, CONT)
   expect(kernel.deliverable(slot)).toBe(true)
-  expect(kernel.wouldHoldBack(slot, 0)).toBe(false)
+  expect(holdsBack(all.second, 0)).toBe(false)
 })
 test("a signal is seen also when the process goes on in the middle of that look", () => {
   const all = caught()

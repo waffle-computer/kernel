@@ -1,0 +1,139 @@
+/** A Worker may compile a file for later without a process. A real start always comes first. */
+import { expect, test } from "bun:test"
+import { PAGE } from "../../../kernel/worker/program.ts"
+import { whenStepped } from "../../../kernel/worker/stepped.ts"
+import { ownCore, type AnyRustCore, type OwnCore } from "../apps/own-core.ts"
+import { bootWith } from "../check.ts"
+import { Errno, NO_THREAD, type RustCore, Unfinished } from "../core.ts"
+import { Core, coreNamed } from "../core/builds.ts"
+import { ALL_STEPS_HANG_MS, openFiles, sceneOf } from "../scene.ts"
+import { build } from "./module.ts"
+
+const chosen = coreNamed(process.env.LAB_CORE)
+const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+const checked = test.skipIf(chosen !== Core.CHECKED)
+const PATH = "/tool"
+const program = (pages: number) => build({ functions: [{ code: [], export: "_start" }], pages })
+const PROGRAM = program(1)
+
+async function ready(bytes: Uint8Array = PROGRAM, options: Parameters<typeof bootWith>[3] = {}) {
+  const shared: string[] = []
+  const host = await bootWith([], () => "", undefined, {
+    ...options,
+    pages: 256,
+    fileRows: 128,
+    shareFile: ({ key }) => void shared.push(key),
+  })
+  const scene = await sceneOf(host)
+  scene.root.put(PATH, bytes, 0o755)
+  const before = openFiles(scene)
+  return { host, scene, shared, before }
+}
+
+/** Change the file after the last byte was read, before the Worker is able to use it. */
+function afterRead(change: () => void): OwnCore {
+  return ownCore(
+    (Base: AnyRustCore) =>
+      class extends Base {
+        override readProgram(...given: Parameters<RustCore["readProgram"]>) {
+          const count = super.readProgram(...given)
+          if (count && count > 0 && given[0] === NO_THREAD) change()
+          return count
+        }
+      },
+  )
+}
+
+inRust("the last byte and the version have to belong to the same file contents", async () => {
+  let changed = false
+  const replace = afterRead(() => {
+    if (changed) return
+    changed = true
+    scene.root.put(PATH, program(2), 0o755)
+  })
+  const { host, scene, shared, before } = await ready(PROGRAM, replace)
+  await host.compileAhead(PATH)
+  expect(changed).toBe(true)
+  expect(shared).toEqual([])
+  expect(openFiles(scene)).toBe(before)
+  await host.compileAhead(PATH)
+  expect(shared).toHaveLength(1)
+})
+
+inRust("a busy lock makes the Worker drop the hint even if it is free next turn", async () => {
+  const { host, scene, shared, before } = await ready()
+  const attempt = scene.kernel.update(() => host.compileAhead(PATH))
+  await attempt
+  expect(shared).toEqual([])
+  expect(openFiles(scene)).toBe(before)
+  await host.compileAhead(PATH)
+  expect(shared).toHaveLength(1)
+})
+
+inRust("a full handle table costs no hold and the same file can be compiled later", async () => {
+  const { host, scene, shared, before } = await ready()
+  const { core } = scene.kernel
+  if (!core) throw new Error("missing Rust core")
+  const slot = scene.tasks[0]!.slot
+  const handles: number[] = []
+  const by = new Unfinished(slot)
+  const held = host.kernel.memoryHeld()
+  for (;;) {
+    const opened = core.openProgram(slot, PATH, by)
+    if (typeof opened !== "object") {
+      expect(opened).toBe(-Errno.NFILE)
+      break
+    }
+    handles.push(opened.handle)
+  }
+  try {
+    await host.compileAhead(PATH)
+    expect(shared).toEqual([])
+    expect(host.kernel.memoryHeld()).toBe(held)
+  } finally {
+    for (const handle of handles) core.forgetProgram(slot, handle)
+  }
+  expect(openFiles(scene)).toBe(before)
+  await host.compileAhead(PATH)
+  expect(shared).toHaveLength(1)
+})
+
+/** Copy the tables at the cut, then let the operation finish. Recover only what the lost Worker had published by that step. */
+checked(
+  "a Worker lost at any step of reading ahead leaves no handle or memory",
+  async () => {
+    // A transient refusal leaves no compiled module or permanent failure for the next iteration.
+    const bytes = build({
+      functions: [{ code: [], export: "_start" }],
+      pages: 1,
+      customs: [["padding", new Uint8Array(PAGE)]],
+    })
+    const { host, scene, before } = await ready(bytes, {
+      compile: () => Promise.reject(new RangeError("out of memory")),
+      diagnostic: () => {},
+    })
+    const { words, worker } = host.kernel
+    const start = words.slice()
+    const lost = new Int32Array(words.length)
+    let hadBoth = false
+    for (let step = 0; ; step++) {
+      words.set(start)
+      let left = step
+      whenStepped(() => {
+        if (left-- === 0) lost.set(words)
+      })
+      try {
+        await host.compileAhead(PATH)
+      } finally {
+        whenStepped(undefined)
+      }
+      if (left >= 0) break
+      words.set(lost)
+      hadBoth ||= openFiles(scene) > before && scene.kernel.memoryHeld() > 0
+      await scene.kernel.recover(worker)
+      expect([step, openFiles(scene), scene.kernel.memoryHeld()]).toEqual([step, before, 0])
+    }
+    expect(hadBoth).toBe(true)
+  },
+  ALL_STEPS_HANG_MS,
+)

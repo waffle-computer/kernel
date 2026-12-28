@@ -3,12 +3,14 @@ import { afterEach, expect, mock, spyOn } from "bun:test"
 import { sourceOf } from "../../../kernel/late/source.ts"
 import { compile } from "../../../kernel/worker/compile.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
+import { I32 } from "../../../kernel/worker/wasm-code.ts"
 import type { Compiled, CompiledFile } from "../../../kernel/worker/program.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
 import { nsAt } from "../../../store/time.ts"
 import { bootWith } from "../check.ts"
 import { Access, FileSystem, InodeField, keyOf, NONE, ProgramFiles } from "../core.ts"
+import { CheckedCore } from "../core/checked.ts"
 import { RELEASE } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
 import { sceneOf } from "../scene.ts"
@@ -18,6 +20,11 @@ import { build } from "./module.ts"
 const PATH = "/tmp/tool"
 const SYNTAX_ERROR = 2
 const STRANGER = build({ functions: [{ code: [], export: "_start" }], pages: 1 })
+const RETURNING = build({
+  imports: [{ module: "wasi_snapshot_preview1", name: "proc_exit", params: [I32], results: [] }],
+  functions: [{ code: [], export: "_start" }],
+  pages: 1,
+})
 
 afterEach(() => mock.restore())
 /** A Worker that notes what it compiles beside its shell, and what it tells the others. Its first compiles end with `failures`. */
@@ -72,13 +79,16 @@ testReleased(
   "its first start finds it compiled, and other Workers hear which file it is",
   async () => {
     const { host, compiled, told, run } = await worker()
-    await put(host, STRANGER)
+    await put(host, RETURNING)
     await host.compileAhead(PATH)
     expect(compiled).toEqual([NONE])
     expect(told).toHaveLength(1)
     expect(await run(PATH)).toEqual({ out: "", status: 0 })
     expect(compiled).toEqual([NONE])
     expect(host.kernel.audit()).toEqual([])
+    // The module returns from _start. The Worker checks for a handler before it accepts that return.
+    if (host.core instanceof CheckedCore)
+      expect(host.core.tally.calls.holds_back?.taken).toBeGreaterThan(0)
   },
 )
 testReleased("a Worker that heard of it reads and compiles nothing", async () => {

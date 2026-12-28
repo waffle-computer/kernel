@@ -27,7 +27,7 @@ export interface ProgramExports {
   /** How a long write into a file begins. */
   take_pages(caller: number, fd: number, place: number, bytes: number, how: number): bigint
   /** For the Worker itself. Both answer where in memory they have written what they know, or a negative errno. */
-  open_program(caller: number, pathBytes: number): number
+  open_program(caller: number, pathBytes: number, ahead: number): number
   opened_program(caller: number, handle: number): number
   /** The second number says whether there is more to do. */
   truncate(caller: number, fd: number, size: bigint, how: number): bigint
@@ -127,9 +127,11 @@ export class ProgramInRust {
    * The Worker opens a file for itself, to start it. By which handle, or a negative errno. `HostCalls` also reads how long the file
    * is, in a way that the simulator doesn't have for shared memory.
    */
-  openProgram(path: string): number {
+  openProgram(path: string, ahead = false): number {
     const { calls, caller, core } = this
-    return this.handleAt(this.onceFree(() => calls.open_program(caller, stagePath(core, path))))
+    return this.handleAt(
+      this.onceFree(() => calls.open_program(caller, stagePath(core, path), Number(ahead))),
+    )
   }
   /** Looks at it again. */
   openedProgram(handle: number): number {
