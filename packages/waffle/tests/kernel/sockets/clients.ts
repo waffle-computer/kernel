@@ -3,14 +3,15 @@ import { inet } from "../core/socket-steps.ts"
 import {
   Ctl,
   Domain,
+  Durable,
   Errno,
+  formatFiles,
   Kernel,
   type KernelLayout,
   NetErrno,
   P,
   PAGE_OWNER,
   Ready,
-  SharedStore,
   SocketType,
   type Task,
 } from "../core.ts"
@@ -31,7 +32,7 @@ export const everywhere = (port: number): Uint8Array => inet(port, [0, 0, 0, 0])
 /** Tables with nobody but the page, and whoever comes beside it. */
 export function newPage(at: KernelLayout) {
   const { memory, core: modules } = memoryFor(at)
-  SharedStore.format(memory, at, false)
+  formatFiles(memory, at, Durable.NO)
   const page = new Kernel(memory, at, PAGE_OWNER)
   // As `System` has it.
   page.mutex.mayPark = false

@@ -9,13 +9,13 @@ import {
   DiskState,
   Durable,
   FIRST_VOLUME,
+  formatFiles,
   Head,
   type Layout,
   LoadField,
   LoadState,
   MEMORY_PAGES,
   MountField,
-  SharedStore,
   StoreErrno as Errno,
   mountRow,
 } from "../core.ts"
@@ -38,9 +38,8 @@ export const memoryLimit = ({ memoryPages = MEMORY_PAGES }): number =>
 
 /** Makes an empty file system. All files, also those of mounted volumes, may have `pages` pages. Before anybody else sees the memory. */
 export function formatInMemory(memory: SharedArrayBuffer, at: Layout, pages: number): void {
-  SharedStore.format(memory, at, false)
+  formatFiles(memory, at, Durable.WORKER)
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
-  w[Head.DURABLE] = Durable.WORKER
   // The Worker keeps these up to date once it is there.
   w[Head.DISK_BLOCKS] = w[Head.DISK_FREE] = w[Head.DISK_AVAILABLE] = pages
   w[mountRow(FIRST_VOLUME) + MountField.LIMIT] = pages

@@ -96,7 +96,38 @@ const failing = async (
     })
     .then(() => "it went on", messageOf)
 
+/** Run the SDK fixture against each core. FIONREAD alone cannot distinguish an empty pipe from EOF. */
+async function deferred({ runtime }: Place, method: string, text: string): Promise<unknown> {
+  let opened = 0
+  const stdin = () => {
+    opened++
+    return new ReadableStream<Uint8Array>({
+      start(controller) {
+        if (text) controller.enqueue(encoder.encode(text))
+        controller.close()
+      },
+    })
+  }
+  const { exit, stdout } = await runtime.run("/usr/bin/threaded-generator", [method], { stdin })
+  return [exit, textOf(stdout.bytes), opened]
+}
+
 export const streamCases: readonly PageCase[] = [
+  {
+    name: "a deferred input opens on a request for the unread byte count",
+    right: [EXITED, "h", 1],
+    got: (place) => deferred(place, "--unread", "hello"),
+  },
+  ...["--nonblock", "--poll", "--select", "--epoll"].map((method) => ({
+    name: `a deferred input gives a byte and EOF with ${method}`,
+    right: [
+      [EXITED, "h", 1],
+      [EXITED, "end\n", 1],
+    ],
+    async got(place: Place) {
+      return [await deferred(place, method, "hello"), await deferred(place, method, "")]
+    },
+  })),
   {
     name: "yes | head ends",
     right: { out: "y\ny\ny\n", err: "", exit: EXITED },

@@ -61,7 +61,7 @@ export class FilesInRust implements WorkerFiles {
     wasm: WasmContext,
   ) {
     this.core = kernel.core!
-    this.removes = removesOf(offeredBy(kernel), wasm.memory)
+    this.removes = removesOf(offeredBy(this.core), wasm.memory)
     this.look = lookInRust(kernel, wasm)
   }
   private get own(): Host {

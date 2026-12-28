@@ -1347,6 +1347,8 @@ export const cases = {
   ),
   /** A program waits for a page of a file, and another one writes over that page while the disk reads the old one. */
   "page-changes-while-it-comes": waiting([later(same, 2)]),
+  /** The same, one pause of the disk Worker earlier. The core in Rust takes the lock less often, and reads there. */
+  "page-changes-as-soon-as-it-is-expected": waiting([later(same, 1)]),
   /** The same, and the file's place in the table goes to another file. */
   "file-goes-while-its-page-comes": waiting([later(unlink, 2), meanwhile(third)]),
   /** The last page of a long file, so a map comes from the tree first. The file gets a new map before that one is there. */

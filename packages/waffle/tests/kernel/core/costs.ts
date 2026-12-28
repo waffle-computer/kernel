@@ -23,14 +23,15 @@ import { Ioctl, PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios
 import { makePlace } from "../../../kernel/worker/program.ts"
 import {
   CombinedCalls,
+  Durable,
   Files,
   fiveCalls,
+  formatFiles,
   Job,
   Kernel,
   kernelLayout,
   newMemory,
   P,
-  SharedStore,
   Task,
   THREAD_OVER,
   W,
@@ -109,7 +110,7 @@ async function newKernel(core: Core, bytesOf: BytesOf): Promise<CombinedCalls> {
       ? undefined
       : await loadModules(modulesFrom(buildOf(core, bytesOf)), at, AREAS)
   const memory = modules ? wordsOf(modules) : newMemory(at)
-  SharedStore.format(memory, at, false)
+  formatFiles(memory, at, Durable.NO)
   const kernel = new Kernel(memory, at, WORKER)
   if (modules) kernel.core = new RustCore(modules, kernel)
   const image = new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) })

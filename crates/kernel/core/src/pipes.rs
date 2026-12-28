@@ -45,6 +45,26 @@ fn ring(pipe: PipeId) -> &'static Bytes {
 
 // What `poll` asks
 
+/// Even a reader that never joins a wait list can ask the page to open a deferred source.
+fn ask_for_input(locked: Locked, row: &Pipe) -> bool {
+    let Some(slot) = row.source().get() else {
+        return false;
+    };
+    locked.set(row.source(), None);
+    locked.wake(slot);
+    true
+}
+
+/// What a reader can take now, for both readiness checks and FIONREAD.
+pub fn readable(locked: Locked, pipe: PipeId) -> u32 {
+    let row = pipe.row();
+    let bytes = held(row);
+    if bytes == 0 && !row.writers().is(0) {
+        ask_for_input(locked, row);
+    }
+    bytes
+}
+
 #[inline(always)]
 pub fn has_bytes(pipe: PipeId) -> bool {
     held(pipe.row()) != 0
@@ -128,6 +148,10 @@ pub fn read(
             if is_over {
                 return Ok(0);
             }
+            // Even on EAGAIN the request stands. Nothing else has changed in this step.
+            if ask_for_input(locked, row) {
+                locked.savepoint();
+            }
             let seen = wait_if_it_may(locked, me, file, row.read_wait())?;
             return Err(Stop::NotYet(seen));
         }
@@ -149,7 +173,7 @@ pub fn take_out(
     let row = pipe.row();
     let mut count = there.min(bytes);
     if count > STAGE_BYTES {
-        if step.is_in_place() && may_be_shown(caller) {
+        if step.is_in_place() && may_be_shown(me.quiet(), caller) {
             return show(me, pipe, count);
         }
         count = STAGE_BYTES;
@@ -184,8 +208,8 @@ fn overtake(me: Locked, row: &Pipe) {
 /// When somebody else empties the pipe while the caller copies, its room may go to others, and the copy has bytes of those. The caller
 /// throws them away. So it is shown only to one that nobody watches meanwhile: the page, or a program that is alone in its memory.
 #[inline(always)]
-fn may_be_shown(caller: Caller) -> bool {
-    caller.worker == Owner::PAGE || has_memory_alone(caller)
+fn may_be_shown(quiet: Quiet, caller: Caller) -> bool {
+    caller.worker == Owner::PAGE || has_memory_alone(quiet, caller)
 }
 /// Puts onto the stage where the next `count` bytes of a pipe are, as `layout::shown` says, and answers `count`. They stay in the
 /// pipe until `finish_read`, so the caller copies them without the lock. Nobody writes there before that, because a writer only

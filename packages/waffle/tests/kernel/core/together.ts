@@ -37,11 +37,13 @@ import { correctBlocks } from "../blocks.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import {
   DIRECT_PAGES,
+  Durable,
   Errno,
   F,
   FILE_BASE,
   FileKind,
   FOLLOW,
+  formatFiles,
   Futex,
   G,
   Head,
@@ -58,7 +60,6 @@ import {
   PROC_BASE,
   ProcState,
   QUEUE_BASE,
-  SharedStore,
   signaled,
   Task,
   THREAD_OVER,
@@ -459,7 +460,7 @@ export class Side {
   ) {
     const at = kernelLayout({ pages: CACHE_PAGES, processes: PROCESSES })
     const memory = tablesFor(at)
-    if (!move) SharedStore.format(memory, at, habits.isDurable)
+    if (!move) formatFiles(memory, at, habits.isDurable ? Durable.DISK : Durable.NO)
     this.neighbour = move?.(this, memory, at)
     this.workers = WORKERS.map((worker) => this.addWorker(memory, at, worker))
     const [first] = this.workers as [World, World]

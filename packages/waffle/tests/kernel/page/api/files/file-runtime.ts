@@ -23,6 +23,7 @@ import {
   type PageInRust,
 } from "../../../core.ts"
 import type { MemoryFile } from "../../../../store/memory-file.ts"
+import { diskSide } from "../../../disk-side.ts"
 import { NearDisk } from "../../../late/near-disk.ts"
 import { Beside } from "../../beside.ts"
 import { memoryFor, pageCore } from "../memory.ts"
@@ -76,10 +77,9 @@ async function toolImage(tool: Uint8Array<ArrayBuffer> | undefined): Promise<Sys
 /** What a page without a volume has: its files may take `pages`, and a Worker, played here, keeps what has no room. Answers how to end it. */
 function keepInMemory(memory: SharedArrayBuffer, at: KernelLayout, pages: number): () => void {
   formatInMemory(memory, at, pages)
-  const disk = openInMemory(memory, at, DISK_OWNER + 1, new FileInMemory(), pages)
-  const kernel = new Kernel(memory, at, DISK_OWNER)
-  disk.onAnswered = () => kernel.wakeDiskWaiters()
-  disk.lock.onDropped = kernel.mutex.onDropped
+  const { make, wakes } = diskSide(memory, at)
+  const file = new FileInMemory()
+  const disk = wakes(openInMemory(memory, at, DISK_OWNER + 1, file, pages, make))
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   let hasEnded = false
   const turn = (): void => {
