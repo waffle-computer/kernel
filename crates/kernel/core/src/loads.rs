@@ -2,7 +2,7 @@
 //! Worker answers and wakes whoever waits. Then the call is made again, and looks at the file anew.
 use crate::calls::{ANOTHER_BY_NOW, Caller};
 use crate::held::{Step, hold, opened};
-use crate::needs::why;
+use crate::needs::{Need, why};
 use crate::pages::Halt;
 use crate::reads::Reader;
 use crate::waits::wait_on;
@@ -67,7 +67,8 @@ fn ask_and_wait(
         ask(locked, me, fd, step, first, count)
     });
     let seen = match asked {
-        Ok(seen) => seen,
+        Ok(Some(seen)) => seen,
+        Ok(None) => return Packed::new(Need::Previous.note(me.area()).into()),
         Err(refusal) => return Packed::new(refusal.into()),
     };
     head().disk_wake().without_lock().wake();
@@ -84,7 +85,7 @@ fn ask(
     step: Step,
     first: u32,
     count: u32,
-) -> Result<Seen, Refusal> {
+) -> Result<Option<Seen>, Refusal> {
     let file = opened(me, fd, step)?;
     // Before the hold, a different kind may have taken the descriptor. It may have no handle at all.
     if !file.row().kind().is(FileKind::Regular) {
@@ -102,6 +103,11 @@ fn ask(
     if is_disk_gone() {
         return Err(Errno::EIO.into());
     }
+    // An older request still owns this row. Wait through the path that discards its answer, even if it arrives before we sleep.
+    if state == Some(LoadState::Asked) && !has_waited(me, step) {
+        hold(locked, me, file);
+        return Ok(None);
+    }
     if state != Some(LoadState::Asked) {
         let count = worth_asking(answered_for(me, step, reader.inode), first, count);
         put_question(row, Some(reader.inode), first, count);
@@ -111,7 +117,7 @@ fn ask(
         }
     }
     hold(locked, me, file);
-    Ok(wait_on(locked, me.slot, global::disk_wait()))
+    Ok(Some(wait_on(locked, me.slot, global::disk_wait())))
 }
 /// The count for a page that has left again before the call saw all of its pages. The disk Worker brings one page for it.
 const ALONE: u32 = 0;

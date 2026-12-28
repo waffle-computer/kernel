@@ -714,6 +714,7 @@ const cases: Cases = {
       const row = fileRow(h, own)
       const other = new Program(h)
       other.by = childOf(h, h.task)
+      other.onPark = () => cold.serve()
       const at = h.world.at.inode + row * Inode.WORDS
       core.afterFirstStep(() => {
         near.forget()
@@ -1132,17 +1133,28 @@ const cases: Cases = {
         if (there > 0) cold.gives("what is there", () => readAt(h, fd, 0, there * PAGE_BYTES), 0)
       }
       begins()
-      let left = new Int32Array()
+      const left = new Int32Array(LoadField.WORDS)
       cold.gives(`${what}, of the first thread`, call, there > 0 ? 0 : Errno.IO, () => {
         cold.answer(-Errno.IO)
-        left = words.slice(question, question + LoadField.WORDS)
+        left.set(words.subarray(question, question + LoadField.WORDS))
       })
       begins()
       // The first one is ended while it waits, and so it doesn't take the answer away.
       words.set(left, question)
       cold.gives(what, call, 0)
       f.isTrue(`${what}: it asked the disk nothing`, cold.parks > 0)
-      if (brings !== undefined) f.equal(`${what}: bytes`, moved(h), brings * PAGE_BYTES)
+      if (brings === undefined) continue
+      f.equal(`${what}: bytes`, moved(h), brings * PAGE_BYTES)
+      // The old request can also finish while the next read waits for the row to become available.
+      begins()
+      words.set(left, question)
+      words[question + LoadField.STATE] = LoadState.ASKED
+      cold.gives(`${what} after a late error`, call, 0, () => {
+        if (cold.parks === 1) return cold.answer(-Errno.IO)
+        cold.serve()
+      })
+      f.isTrue(`${what}: it never asked for its own pages`, cold.parks > 1)
+      f.equal(`${what}: bytes after a late error`, moved(h), brings * PAGE_BYTES)
     }
     f.isWhole(h)
   },

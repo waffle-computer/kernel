@@ -2,4 +2,4 @@
 "@waffle-os/runtime": patch
 ---
 
-With the kernel's core in Rust, `truncate` of a long file always cuts it to the end, also when another program renames or deletes the file meanwhile.
+The Rust kernel keeps `truncate` on the same file across renames and cache eviction attempts, even when the open file table is full.

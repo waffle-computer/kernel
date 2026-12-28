@@ -27,11 +27,14 @@ pub enum Need {
     Pages(InodeId, u32, u32),
     /// So many free pages, or with 0 whatever rows it can get.
     Room(u32),
+    /// Wait for the previous user of the load row to get its answer.
+    Previous,
     /// The disk is full, so it has to be tried again.
     Save,
 }
 /// Beside the numbers for `Load::first`. No row ever has it.
 const SAVE: i32 = i32::MIN;
+const PREVIOUS: i32 = SAVE + 1;
 impl Need {
     /// Notes it, and says so.
     #[inline(always)]
@@ -41,6 +44,7 @@ impl Need {
             Need::Page(inode, page) => (Some(inode), page as i32, 1),
             Need::Pages(inode, first, count) => (Some(inode), first as i32, count),
             Need::Room(pages) => (None, store::LOAD_ROOM, pages),
+            Need::Previous => (None, PREVIOUS, 0),
             Need::Save => (None, SAVE, 0),
         };
         area.need_of().put(of);
@@ -126,6 +130,9 @@ fn saved(ticket: i32) -> u64 {
 /// question. When a save that it asked for could not be made, the call says why.
 #[inline(always)]
 fn unanswered(me: Caller, row: &Load, area: &Area, first: i32) -> Result<Option<u64>, Refusal> {
+    if first == PREVIOUS {
+        return Ok(Some(LEFT_OVER));
+    }
     if first != SAVE {
         let is_asked = row.state().load() == Some(LoadState::Asked);
         return Ok(is_asked.then_some(LEFT_OVER));
