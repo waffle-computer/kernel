@@ -7,7 +7,7 @@ use crate::abi::stored::{Bits, Stored};
 use crate::abi::{Numbered, Refusal, Stop};
 use crate::edit::tell_disk;
 use crate::host;
-use crate::ids::{FileId, InotifyId, Owner, Slot, WorkerId};
+use crate::ids::{FileId, InotifyId, Owner, Slot, TerminalId, WorkerId};
 use crate::layout::store;
 use crate::rows::Cut;
 use crate::tables::files::{InFolder, mask_words};
@@ -120,6 +120,13 @@ pub unsafe fn take_over(_: &mut Outside, worker: Owner, gone: Owner) -> Option<i
     tell_disk();
     held.savepoint();
     count_recovered(held.changes(), settled);
+    // Only a lock holder can have taken a batch of terminal notes and stopped
+    // before serving them. Restore them before releasing the recovered lock.
+    for terminal in TerminalId::first(TerminalId::MOST) {
+        if terminal.row().is_used().get() {
+            terminal.note(held.changes());
+        }
+    }
     held.finish();
     Some(settled)
 }

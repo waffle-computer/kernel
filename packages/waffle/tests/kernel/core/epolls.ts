@@ -23,7 +23,7 @@ import {
   Shut,
   SocketType,
 } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
-import { Disposition, Errno, F, P, Signal } from "../core.ts"
+import { Disposition, Errno, F, G, P, Signal } from "../core.ts"
 import { OTHER, stopClock } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { Core, coreNamed } from "./builds.ts"
@@ -32,6 +32,7 @@ import { EDGE, EventProgram, inMs, ONCE, setOf } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
 import { reachesOthersBy, settle } from "./gateways.ts"
+import { makeTerminal, openSide, typesUnseen } from "./page-terminals.ts"
 import { toRead, toWrite } from "./polling.ts"
 import { ANSWERS, Asleep, BUFFER } from "./program.ts"
 import { kill, openAs, Rights } from "./programs.ts"
@@ -53,6 +54,7 @@ const [SHORT_MS, LONG_MS] = [20, 100_000]
 const RAN_AND_RESTARTS = 1 | 2
 /** The TypeScript core tells the same room at each wait, for as long as there is some. */
 const ROOM_ON_TERMINAL = "room on a terminal is told once for each change"
+const LOST_NOTE = "a terminal key survives a Worker lost while serving the input note"
 const BROADCAST = "a signalfd gets one edge per pending signal from a broadcast or a child"
 const CALLS = ["epoll_create1", "epoll_ctl", "epoll_pwait"] as const
 
@@ -290,7 +292,7 @@ const cases: Readonly<Record<string, Case>> = {
     tells(f, program, epoll, "nothing", "")
     isGood(f, h)
   },
-  [ROOM_ON_TERMINAL](f) {
+  async [ROOM_ON_TERMINAL](f) {
     const [h, program] = programOf()
     const [master, slave] = program.terminal(PtyFlag.NOCTTY)
     f.equal("no lines and no echo", program.ioctl(slave, Ioctl.TCSETS, raw(1, 0)), 0)
@@ -310,8 +312,31 @@ const cases: Readonly<Record<string, Case>> = {
     tellsOnce("it was taken", "out")
     program.writeText(master, "x")
     tellsOnce("a key", "in+out")
+    await h.world.kernel.recover(OTHER)
+    for (const epoll of [both, room]) tells(f, program, epoll, "an unrelated Worker ends", "")
+    program.writeText(master, "z")
+    tellsOnce("another key before the first was read", "in+out")
     program.close(master)
     tellsOnce("nobody looks any more", "in+out+err+hup", `${slave} out+err+hup`)
+    isGood(f, h)
+  },
+  async [LOST_NOTE](f) {
+    const [h, program] = programOf()
+    const { kernel } = h.world
+    const terminal = makeTerminal(kernel)
+    const slave = openSide(kernel, h.task.slot, terminal, false)
+    const epoll = program.epoll()!
+    f.equal("no lines and no echo", program.ioctl(slave, Ioctl.TCSETS, raw(1, 0)), 0)
+    program.watch(epoll, slave, Ready.In | EDGE)
+    tells(f, program, epoll, "no key yet", "")
+    h.other.kernel.mutex.take()
+    typesUnseen(kernel, terminal, Uint8Array.of(65))
+    // The lost Worker took the batch under the lock and never processed the key.
+    f.equal("a note for this terminal", Atomics.exchange(kernel.words, G.Notes, 0), 1 << terminal)
+    const { heldLock } = await kernel.recover(OTHER)
+    f.isTrue("the Worker held the lock", heldLock)
+    tells(f, program, epoll, "the pending key", `${slave} in`)
+    reads(f, program, slave, 1)
     isGood(f, h)
   },
   "room in a pipe"(f) {
@@ -891,5 +916,5 @@ stopClock()
 const core = coreNamed(process.env.LAB_CORE)
 await chooseCore(core, coreFile)
 // The TypeScript sender cannot broadcast to all other processes.
-const onlyInRust = new Set([ROOM_ON_TERMINAL, BROADCAST])
+const onlyInRust = new Set([ROOM_ON_TERMINAL, LOST_NOTE, BROADCAST])
 await runCases(cases, (name) => core === Core.TYPESCRIPT && onlyInRust.has(name))
