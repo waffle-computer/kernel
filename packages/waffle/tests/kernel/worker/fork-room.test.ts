@@ -211,7 +211,7 @@ test.each(SCARCE)("it goes on although its child could not start another program
     const { room, engine, parent, child, program, lend, number, memories } = scene
     lend(parent, child)
     engine.refuses = refuses
-    expect(room.toBecome(child, { ...program } as Program, child, { ...AT })).not.toBe(0)
+    expect(room.toBecome(child, { ...program } as Program, child, { ...AT })).toBe(BLOCK)
     engine.refuses = Refuses.Nothing
     // The child goes on where it was, and then it waits.
     expect(memories()).toEqual([NONE, number, NONE])
@@ -274,7 +274,7 @@ test("a child that starts another program with threads gets what was kept, and i
   lend(parent, child)
   const first = { ...program.first, pages: 2 * USUAL, most: 2 * USUAL }
   const tooLarge = { ...program, first } as Program
-  expect(room.toBecome(child, tooLarge, child, { ...AT })).not.toBe(0)
+  expect(room.toBecome(child, tooLarge, child, { ...AT })).toBe(BLOCK)
   expect(memories()).toEqual([NONE, number, NONE])
   expect(kept()).toBe(KEPT)
   expect(room.toBecome(child, program, child, { ...AT })).toBe(0)

@@ -1,6 +1,16 @@
 /** Shared memories for tests that make no real ones. */
-import type { HostCalls } from "../../kernel/core/host-calls.ts"
-import { Kernel, type MemoryLimits, type MemoryNeeds, type MemoryRoom, MemoryState, NONE, P, W, WORKER_BASE } from "./core.ts"
+import { HostCalls } from "../../kernel/core/host-calls.ts"
+import {
+  type Kernel,
+  type MemoryLimits,
+  type MemoryNeeds,
+  type MemoryRoom,
+  MemoryState,
+  NONE,
+  P,
+  W,
+  WORKER_BASE,
+} from "./core.ts"
 
 /** More than any test needs. */
 export const ALL_ROOM: MemoryRoom = { shared: 2 ** 30, all: 2 ** 30 }
@@ -30,14 +40,18 @@ function counted(kernel: Kernel, word: W.Pages | W.Memories, change: number): nu
   const pages = word === W.Pages
   const reply = pages ? host.countMemory(change) : host.countMemories(change)
   const actual = counter(kernel, word)
-  if (reply === undefined) throw new Error(`the host did not count the ${pages ? "pages" : "memories"}`)
+  if (reply === undefined)
+    throw new Error(`the host did not count the ${pages ? "pages" : "memories"}`)
   if (reply !== expected || actual !== expected)
-    throw new Error(`Worker ${kernel.worker} expected ${expected}, received ${reply}, holds ${actual}`)
+    throw new Error(
+      `Worker ${kernel.worker} expected ${expected}, received ${reply}, holds ${actual}`,
+    )
   return reply
 }
 
 export const countPages = (kernel: Kernel, pages: number): number => counted(kernel, W.Pages, pages)
-export const countMemories = (kernel: Kernel, change: number): number => counted(kernel, W.Memories, change)
+export const countMemories = (kernel: Kernel, change: number): number =>
+  counted(kernel, W.Memories, change)
 
 function decision(value: boolean, what: string): boolean {
   if (typeof value !== "boolean") throw new Error(`the host did not answer the ${what} request`)
@@ -50,11 +64,11 @@ class Reservations {
   private readonly tables: Kernel | undefined
 
   constructor(given: Kernel | HostCalls) {
-    this.tables = given instanceof Kernel ? given : undefined
+    this.tables = given instanceof HostCalls ? undefined : given
     this.host = this.tables?.core ?? given
   }
   protected completed(reply: true | void, what: string): void {
-    if (!(this.host instanceof Kernel) && reply !== true)
+    if (this.host instanceof HostCalls && reply !== true)
       throw new Error(`the host did not ${what}`)
   }
 
@@ -72,7 +86,8 @@ class Reservations {
   /** The setup depends on this reservation, or deliberately tries a refusal. */
   expectKept(slot: number, wanted: MemoryNeeds, room: MemoryRoom, expected = true): boolean {
     const kept = this.keepMemory(slot, wanted, room)
-    if (kept !== expected) throw new Error(`reservation for ${slot}: expected ${expected}, got ${kept}`)
+    if (kept !== expected)
+      throw new Error(`reservation for ${slot}: expected ${expected}, got ${kept}`)
     return kept
   }
 
@@ -89,8 +104,11 @@ class Reservations {
     this.completed(this.host.useMemory(slot), "begin in the memory")
     if (!this.tables || kept === undefined || kept === NONE) return
     const home = this.tables.proc(slot, P.Home)
-    if (this.tables.memoryOf(home) !== kept || this.tables.keptFor(home) !== NONE ||
-        this.tables.memoryAt(kept).state !== MemoryState.Used)
+    if (
+      this.tables.memoryOf(home) !== kept ||
+      this.tables.keptFor(home) !== NONE ||
+      this.tables.memoryAt(kept).state !== MemoryState.Used
+    )
       throw new Error(`process ${home} did not begin in memory ${kept}`)
   }
 }
@@ -104,24 +122,28 @@ class WorkerMemory extends Reservations {
     const before = counter(this.kernel, W.Pages)
     const taken = decision(this.host.reserveMemory(pages, most), "page reservation")
     const after = counter(this.kernel, W.Pages)
-    if (after !== before + (taken ? pages : 0)) throw new Error(`a reservation changed ${before} to ${after}`)
+    if (after !== before + (taken ? pages : 0))
+      throw new Error(`a reservation changed ${before} to ${after}`)
     return taken
   }
 
   releaseMemory(slot: number): void {
     const home = this.kernel.proc(slot, P.Home)
     this.completed(this.host.releaseMemory(slot), "release the memory")
-    if (this.kernel.memoryOf(home) !== NONE) throw new Error(`process ${home} still owns its memory`)
+    if (this.kernel.memoryOf(home) !== NONE)
+      throw new Error(`process ${home} still owns its memory`)
   }
 
   giveUpMemory(slot: number): void {
     this.completed(this.host.giveUpMemory(slot), "give up the reservation")
-    if (this.kernel.keptFor(slot) !== NONE) throw new Error(`process ${slot} still has its reservation`)
+    if (this.kernel.keptFor(slot) !== NONE)
+      throw new Error(`process ${slot} still has its reservation`)
   }
 
   passKept(from: number, to: number): void {
     const kept = this.kernel.keptFor(from)
-    if (kept === NONE || this.kernel.keptFor(to) !== NONE) throw new Error("invalid reservation handoff")
+    if (kept === NONE || this.kernel.keptFor(to) !== NONE)
+      throw new Error("invalid reservation handoff")
     this.completed(this.host.passKept(from, to), "pass the reservation")
     if (this.kernel.keptFor(from) !== NONE || this.kernel.keptFor(to) !== kept)
       throw new Error(`process ${to} did not receive the reservation`)
@@ -129,14 +151,20 @@ class WorkerMemory extends Reservations {
 
   setMemoryPages(memory: number, pages: number): void {
     this.completed(this.host.setMemoryPages(memory, pages), "set the page count")
-    if (this.kernel.memoryPages(memory) !== pages) throw new Error(`memory ${memory} has the wrong size`)
+    if (this.kernel.memoryPages(memory) !== pages)
+      throw new Error(`memory ${memory} has the wrong size`)
   }
 }
 
 export const memoryCalls = (kernel: Kernel): WorkerMemory => new WorkerMemory(kernel)
 
 /** The process of `slot` runs in a new memory from now on. Whether there was room for one. */
-export function beginInMemory(kernel: Kernel | HostCalls, slot: number, most: number, pages = 1): boolean {
+export function beginInMemory(
+  kernel: Kernel | HostCalls,
+  slot: number,
+  most: number,
+  pages = 1,
+): boolean {
   const calls = new Reservations(kernel)
   if (!calls.keepMemory(slot, needs({ pages, most }), ALL_ROOM)) return false
   calls.madeMemory(slot, pages)

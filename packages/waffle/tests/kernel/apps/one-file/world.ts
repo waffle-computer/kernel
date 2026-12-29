@@ -1,13 +1,13 @@
 /** Starts of programs, with somebody else who does something at one of their steps. */
 import { appCount } from "../trees.ts"
 import { expect } from "bun:test"
-import { Open } from "../../../../kernel/abi/wire.ts"
+import { ChildCode, Open } from "../../../../kernel/abi/wire.ts"
 import { admit } from "../../../../kernel/worker/admission/admit.ts"
 import { compile } from "../../../../kernel/worker/compile.ts"
 import { type HostOptions, Spread } from "../../../../kernel/worker/options.ts"
 import { SuspendHost } from "../../../../kernel/worker/suspend-host.ts"
 import { bootWith, usualCore } from "../../check.ts"
-import { Files, Kernel, NONE, type RustCore, startErrnoOf } from "../../core.ts"
+import { codeOf, Files, Kernel, NONE, type RustCore, startErrnoOf } from "../../core.ts"
 import { openFiles, sceneOf } from "../../scene.ts"
 import { type AnyRustCore, type OwnCore, ownCore } from "../own-core.ts"
 import { type Page, pageOn } from "../page.ts"
@@ -197,6 +197,7 @@ export async function world({ isApart = false, ...options }: Options = {}): Prom
   const run: World["run"] = async (...given) => {
     const status = await runStatus(...given)
     if (status === NONE) return NONE
+    expect(codeOf(status)).toBe(ChildCode.EXITED)
     return startErrnoOf(status) || status >> 8
   }
   // The programs that start others are compiled then, and take no steps for that.

@@ -60,7 +60,8 @@ class Greedy {
     const calls = memoryCalls(this.kernel)
     this.halving((pages) => calls.reserveMemory(pages, this.limits.all))
     const taken = this.kernel.memoryHeld() + this.kernel.sharedHeld()
-    if (taken < this.limits.all) throw new Error(`the competing Worker left ${this.limits.all - taken} pages free`)
+    if (taken < this.limits.all)
+      throw new Error(`the competing Worker left ${this.limits.all - taken} pages free`)
   }
   private hasIn(slot: number): number {
     const number = this.kernel.keptFor(slot)

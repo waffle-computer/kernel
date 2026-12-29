@@ -26,7 +26,8 @@ test.each(KILLED)(
       end = await runStatus(dir, path, (pid) => endApp(kernel, pid, Signal.KILL), step)
       if (end === signaled(Signal.KILL)) killed++
       // At its last steps it can still end by itself first, or hear that it gets no child.
-      if (startErrnoOf(end) !== Errno.AGAIN) expect([signaled(Signal.KILL), exited(LOOKED_AT), exited(Errno.AGAIN), NONE]).toContain(end)
+      if (startErrnoOf(end) !== Errno.AGAIN)
+        expect([signaled(Signal.KILL), exited(LOOKED_AT), exited(Errno.AGAIN), NONE]).toContain(end)
       expect(await run(dir, `${dir}/one`, NOTHING, 0)).toBe(LOOKED_AT)
       await clear(other, dir)
       await isClean()

@@ -4,14 +4,14 @@
  */
 import { countMemories, countPages } from "../given-memory.ts"
 import { expect, test } from "bun:test"
-import { sh } from "./driver.ts"
+import { ENV, run, sh } from "./driver.ts"
 import { MEMORY } from "../../../kernel/worker/instances/memory-budget.ts"
 import { NoRoom } from "../../../kernel/worker/instances/refusal.ts"
 import { Slots } from "../../../kernel/worker/instances/slots.ts"
 import { type Image, type Program, sizeOf } from "../../../kernel/worker/program.ts"
 import { I32, Misc, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { bootReleased, bootWith, releasedPrograms } from "../check.ts"
-import { Task } from "../core.ts"
+import { Signal, Task } from "../core.ts"
 import { RELEASE } from "../places.ts"
 import { testInRust, testInTypeScript, testReleased } from "../program-tests.ts"
 import { besideHost, sceneOf } from "../scene.ts"
@@ -283,7 +283,14 @@ testInRust("none are made while a program waits for room, or after it has found 
   // Others have left enough for empty ones, but not for `bash`.
   const others = memory.pages - 4
   countPages(host.kernel, others)
-  expect((await sh(host, "", { argv: ["/usr/bin/bash", "-c", ":"] })).status).not.toBe(0)
+  const exit = await run(host, {
+    argv: ["/usr/bin/bash", "-c", ":"],
+    env: ENV,
+    cwd: "/work",
+    stdout() {},
+    stderr() {},
+  })
+  expect(exit.signal).toBe(Signal.KILL)
   expect(host.counters.starved).toBeGreaterThan(0)
   expect(await afterwards(host)).toEqual({ ahead: 2, held: 0 })
   countPages(host.kernel, -others)

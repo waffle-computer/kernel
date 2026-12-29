@@ -537,6 +537,7 @@ test.each([
   async (_, plan) => {
     const { start, ended, kernel } = await open(plan)
     const pid = start(LANE)
+    expect(appCount(kernel, pid)).toBe(1)
     const [who, status] = await ended()
     expect([who, startErrnoOf(status)]).toEqual([pid, Errno.AGAIN])
     expect(appCount(kernel, pid)).toBe(0)

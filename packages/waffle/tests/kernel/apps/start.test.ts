@@ -114,6 +114,7 @@ test.each<[string, string, Partial<StartRequest>, number]>([
   async (_, path, more, code) => {
     const { start, ended, kernel, host } = await open()
     const pid = start(path, more)
+    expect(appCount(kernel, pid)).toBe(1)
     expect(await ended()).toEqual([pid, exited(code)])
     expect(appCount(kernel, pid)).toBe(0)
     expect(auditKernel(kernel)).toEqual([])
@@ -152,6 +153,7 @@ test.each<Failing>([
   async (...[, path, errno, more, options]) => {
     const { start, ended, kernel } = await open(options)
     const pid = start(path, more)
+    expect(appCount(kernel, pid)).toBe(1)
     const [over, status] = await ended()
     expect([over, startErrnoOf(status)]).toEqual([pid, errno])
     expect(appCount(kernel, pid)).toBe(0)
@@ -177,6 +179,7 @@ test(
   async () => {
     const { start, ended, kernel } = await open({ Host: BreaksOnce })
     const pid = start("/work/seven")
+    expect(appCount(kernel, pid)).toBe(1)
     const [over, status] = await ended()
     expect([over, startErrnoOf(status)]).toEqual([pid, Errno.IO])
     expect(appCount(kernel, pid)).toBe(0)

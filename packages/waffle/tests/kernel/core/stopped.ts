@@ -1637,10 +1637,15 @@ const single: Readonly<Record<string, Stop>> = {
   },
   "keep room where there is none": {
     call: ({ world: { kernel }, task }) =>
-      memoryCalls(kernel).expectKept(task.slot, needs({ pages: 7, tables: 2 }), {
-        ...ALL_ROOM,
-        all: 8,
-      }, false),
+      memoryCalls(kernel).expectKept(
+        task.slot,
+        needs({ pages: 7, tables: 2 }),
+        {
+          ...ALL_ROOM,
+          all: 8,
+        },
+        false,
+      ),
     quiet: true,
   },
   "keep a free memory": {
