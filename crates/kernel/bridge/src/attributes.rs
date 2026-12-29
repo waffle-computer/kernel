@@ -135,7 +135,7 @@ pub extern "C" fn fd_filestat_get(fd: i32, out: u32) -> Done {
     turns(0);
     // It has no path and so never waits for names. After a wait `fd` would be where a path began, which isn't a descriptor here.
     let answer = told::<SHORT_STAT_BYTES>(fd, out, |fd| {
-        crate::onward::on_file(fd, || registers::fstat(fd))
+        crate::onward::on_file(fd, registers::fstat(fd))
     });
     match answer {
         Some(answer) => finish(CALL, 0, errno_of(answer)),
@@ -151,7 +151,7 @@ pub extern "C" fn fd_filestat_ext(fd: i32, out: u32, size: u32) -> Done {
         return finish(CALL, 0, Errno::EINVAL as i32);
     }
     let answer = told::<BYTES>(fd, out, |fd| {
-        crate::onward::on_file(fd, || registers::fstat(fd))
+        crate::onward::on_file(fd, registers::fstat(fd))
     });
     match answer {
         Some(answer) => finish(CALL, 0, errno_of(answer)),
@@ -193,7 +193,7 @@ pub extern "C" fn path_filestat_set_mode(
 pub extern "C" fn fd_filestat_set_mode(fd: i32, mode: i32) -> Done {
     const CALL: Call = Call::SetModeOpen;
     turns(0);
-    match once_free(|| crate::onward::on_file(fd, || kernel::chmod_open(caller(), fd, mode))) {
+    match once_free(|| crate::onward::on_file(fd, kernel::chmod_open(caller(), fd, mode))) {
         Some(set) => finish(CALL, 0, errno_of(set)),
         None => elsewhere(CALL, 0, 0, || slow::fd_filestat_set_mode(fd, mode)),
     }
@@ -206,9 +206,10 @@ pub extern "C" fn fd_filestat_set_times(fd: i32, accessed: i64, modified: i64, w
     const CALL: Call = Call::SetTimesOpen;
     turns(0);
     let set = once_free(|| {
-        crate::onward::on_file(fd, || {
-            kernel::set_times(caller(), fd, which, accessed, modified)
-        })
+        crate::onward::on_file(
+            fd,
+            kernel::set_times(caller(), fd, which, accessed, modified),
+        )
     });
     match set {
         Some(set) => finish(CALL, 0, errno_of(set)),

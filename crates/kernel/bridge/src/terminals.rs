@@ -65,7 +65,7 @@ fn control(fd: i32, asked: u32, arg: i32) -> Here<u32> {
         if let Some(from) = from {
             put(0, from);
         }
-        crate::onward::on_file(fd, || kernel::set_terminal(caller(), fd, asked, known, how))
+        crate::onward::on_file(fd, kernel::set_terminal(caller(), fd, asked, known, how))
     })?;
     let bytes = match answered {
         Ok(bytes) if bytes > 0 && asked != request::TIOCGPTPEER => bytes,

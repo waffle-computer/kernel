@@ -48,7 +48,7 @@ fn save(ask: impl Fn() -> LongAnswer) -> Here<u32> {
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_sync")]
 pub extern "C" fn fd_sync(fd: i32) -> Done {
     turns(0);
-    match save(|| crate::onward::on_file(fd, || kernel::save(caller(), fd))) {
+    match save(|| crate::onward::on_file(fd, kernel::save(caller(), fd))) {
         Some(saved) => finish(Call::Save, 0, errno_of(saved)),
         None => elsewhere(Call::Save, 0, 0, || slow::fd_sync(fd)),
     }
@@ -56,7 +56,7 @@ pub extern "C" fn fd_sync(fd: i32) -> Done {
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_datasync")]
 pub extern "C" fn fd_datasync(fd: i32) -> Done {
     turns(0);
-    match save(|| crate::onward::on_file(fd, || kernel::save(caller(), fd))) {
+    match save(|| crate::onward::on_file(fd, kernel::save(caller(), fd))) {
         Some(saved) => finish(Call::SaveData, 0, errno_of(saved)),
         None => elsewhere(Call::SaveData, 0, 0, || slow::fd_datasync(fd)),
     }

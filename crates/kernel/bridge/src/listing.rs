@@ -56,7 +56,7 @@ fn list(fd: i32, to: u32, room: u32, mut cookie: i64, out: u32) -> Here<u32> {
     let mut starts = Starts::at(fd);
     loop {
         let listed = starts.find(|fd, _| {
-            crate::onward::on_file(fd, || kernel::list(caller(), fd, cookie, room - done)).result()
+            crate::onward::on_file(fd, kernel::list(caller(), fd, cookie, room - done)).result()
         })?;
         let (next, bytes) = match listed {
             Ok(listed) => ((listed >> u32::BITS) as i64, listed as u32),
