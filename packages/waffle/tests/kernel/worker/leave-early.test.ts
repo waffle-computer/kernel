@@ -1,4 +1,5 @@
 /** A forked process whose next program is not compiled yet: its parent goes on in the instance that they share. */
+import { setMemoryLimit } from "../given-memory.ts"
 import { expect } from "bun:test"
 import { compile } from "../../../kernel/worker/compile.ts"
 import { sh } from "./driver.ts"
@@ -62,7 +63,7 @@ async function run(script: string, { prepare, instead, hasRoomThen, isFull }: Gi
         ? instead(signal)
         : compile(id, source, admission, checked, signal),
   })
-  if (isFull) host.kernel.limitMemories(0)
+  if (isFull) setMemoryLimit(host.kernel, 0)
   prepare?.(host)
   const { out, status } = await sh(host, script)
   expect(auditKernel(host.kernel)).toEqual([])

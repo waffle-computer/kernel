@@ -14,7 +14,7 @@ import { type Image, PAGE, type Program, type Snapshot } from "../../../kernel/w
 import { reservedFor } from "../../../kernel/worker/settled.ts"
 import { makeMemory, SharedImages } from "../../../kernel/worker/shared-images.ts"
 import { PROGRAM_MAX_MEMORY_PAGES as USUAL } from "../../../memory/shared-memory-limits.ts"
-import { giveMemory, needs } from "../given-memory.ts"
+import { giveMemory, needs, memoryCalls, setMemoryLimit } from "../given-memory.ts"
 import { makeWorld, newTask, newWorker, OTHER, USERS } from "../world.ts"
 
 export const [PAGES, TABLES] = [10, 1]
@@ -65,7 +65,7 @@ class Greedy {
   }
   private keep(slot: number, pages: number): boolean {
     const most = Math.max(1, Math.min(USUAL, this.kernel.memoryLeft(SPARE) - SPARE))
-    return this.kernel.keepMemory(
+    return memoryCalls(this.kernel).keepMemory(
       slot,
       needs({ useful: -1, pages, most, spare: SPARE }),
       this.limits,
@@ -124,14 +124,14 @@ export function begin(given: Given = {}) {
   /** Another program leaves a memory that everybody knows. */
   const leaves = (pages: number): void => {
     beside.learnMemory(made(other, pages))
-    kernel.releaseMemory(other.slot)
+    memoryCalls(kernel).releaseMemory(other.slot)
   }
   if (left !== undefined) leaves(left)
   if (given.rows !== undefined) {
     const free = MAX_MEMORIES - (left === undefined ? 1 : 2)
     for (const { slot } of others.splice(given.rows - free)) giveMemory(kernel, slot, 1)
   }
-  if (given.room !== undefined) kernel.limitMemories(usedOf(kernel) + given.room)
+  if (given.room !== undefined) setMemoryLimit(kernel, usedOf(kernel) + given.room)
   const first = isLarge ? LARGE : { pages: 1 }
   const program = { name: "threads", shared: true, first, tables: TABLES } as Program
   const place = { guest: { all: { length: has * PAGE } } }

@@ -9,7 +9,7 @@ import { Job, MAX_MEMORIES, MemoryState, NONE, Task, THREAD_OVER } from "../../.
 import { PAGE, type Program } from "../../../kernel/worker/program.ts"
 import { reservedFor } from "../../../kernel/worker/settled.ts"
 import { PROGRAM_MAX_MEMORY_PAGES as USUAL } from "../../../memory/shared-memory-limits.ts"
-import { ALL_ROOM, needs } from "../given-memory.ts"
+import { ALL_ROOM, needs, memoryCalls, setMemoryLimit } from "../given-memory.ts"
 import { chooseForFile } from "../scene.ts"
 import { begin, type Given, LARGE, ONE, PAGES, Refuses, TABLES } from "./fork-scene.ts"
 import { auditKernel } from "../audit/kernel.ts"
@@ -228,7 +228,7 @@ test("a page that lets them have less by now takes nothing back that is kept", (
   const scene = begin({ room: ONE })
   const { kernel, parent, child, lend } = scene
   expect(lend(parent, child)).toBe(true)
-  kernel.limitMemories(0)
+  setMemoryLimit(kernel, 0)
   goesOn(scene, parent)
   expect(lend(parent, child)).toBe(false)
   expect(kernel.memoryOf(parent.slot)).not.toBe(NONE)
@@ -284,7 +284,7 @@ test("a memory grows only by what is counted for it, and what the engine refuses
   // There is room for that, but the engine lets it have only `ONE`.
   expect(() => grow(ONE + 1)).toThrow()
   expect(sizes()).toEqual([PAGES, PAGES, PAGES])
-  expect(kernel.keepMemory(other.slot, needs({ pages: ONE - PAGES }), ALL_ROOM)).toBe(true)
+  expect(memoryCalls(kernel).keepMemory(other.slot, needs({ pages: ONE - PAGES }), ALL_ROOM)).toBe(true)
   expect(() => grow(PAGES + 2)).toThrow()
   expect(sizes()).toEqual([PAGES, PAGES, ONE])
   expect(grow(PAGES + 1)).toBe(PAGES)

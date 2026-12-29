@@ -16,7 +16,7 @@ import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { HEADER_BYTES, I32, Kind, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { bootReleased } from "../check.ts"
 import { type Kernel, NONE, Task } from "../core.ts"
-import { giveMemory } from "../given-memory.ts"
+import { giveMemory, countPages } from "../given-memory.ts"
 import { testInRust, testReleased } from "../program-tests.ts"
 import { chooseForFile, resize, sceneOf } from "../scene.ts"
 import { makeWorld } from "../world.ts"
@@ -318,10 +318,10 @@ testReleased("a program gets its memory only when the page has counted it", asyn
   expect(host.counters.starved).toBe(0)
   memory.pages = initial
   // Another program has one of these pages, and keeps it.
-  host.kernel.countMemory(1)
+  countPages(host.kernel, 1)
   expect(await clear()).not.toBe(0)
   expect(host.counters.starved).toBeGreaterThan(0)
-  host.kernel.countMemory(-1)
+  countPages(host.kernel, -1)
   expect(made).toBe(0)
   isRight(host)
   expect(await clear()).toBe(0)

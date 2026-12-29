@@ -1,4 +1,5 @@
 /** Git has threads and forks. Its parent hears from the kernel when there is no memory in which it could go on beside its child. */
+import { countPages, setMemoryLimit } from "../given-memory.ts"
 import { expect } from "bun:test"
 import { sh } from "./driver.ts"
 import { NONE, type Task } from "../../../kernel/core.ts"
@@ -17,9 +18,9 @@ const GIT = "git -c alias.child='!echo child' child"
 class Shrinking extends SuspendHost {
   override forkReserve(p: Task): number {
     if (!p.image!.program.shared) return super.forkReserve(p)
-    this.kernel.limitMemories(2 * ONE)
+    setMemoryLimit(this.kernel, 2 * ONE)
     const errno = super.forkReserve(p)
-    this.kernel.limitMemories(0)
+    setMemoryLimit(this.kernel, 0)
     return errno
   }
 }
@@ -33,15 +34,15 @@ class Growing extends SuspendHost {
     const pages = pagesOf(image) + 1
     shared.grow(image.number, pages)
     kernel.setMemoryPages(image.number, pages)
-    kernel.countMemory(PLENTY)
+    countPages(kernel, PLENTY)
     super.lend(image)
-    kernel.countMemory(-PLENTY)
+    countPages(kernel, -PLENTY)
   }
 }
 /** What a child of git says, three times, on a page with so much `room` for shared memories. */
 async function forks(room: number, Host = SuspendHost) {
   const host = await bootReleased({ diagnostic: () => {}, Host })
-  host.kernel.limitMemories(room)
+  setMemoryLimit(host.kernel, room)
   const { out, err } = await sh(host, `${GIT}; echo $?; ${GIT}; echo $?; ${GIT}; echo $?`)
   expect(auditKernel(host.kernel)).toEqual([])
   expect(host.kernel.sharedHeld()).toBe(host.kernel.sharedMade())
@@ -53,7 +54,7 @@ testReleased(
   async () => {
     const calm = { spread: Spread.NONE, sliceMs: Infinity }
     const host = await bootReleased({ diagnostic: () => {}, ...calm })
-    host.kernel.limitMemories(2 * ONE)
+    setMemoryLimit(host.kernel, 2 * ONE)
     const { out, err } = await sh(host, "echo a | git -c alias.child='!cat' child")
     expect({ out, err }).toEqual({ out: "a\n", err: "" })
     // Git has never needed a second one.
@@ -78,7 +79,7 @@ testReleased(
     ]) {
       const crowded = { Host: Counting, spread: Spread.CROWDED }
       const host = (await bootReleased({ diagnostic: () => {}, ...crowded })) as Counting
-      host.kernel.limitMemories(memories * ONE)
+      setMemoryLimit(host.kernel, memories * ONE)
       // Without it nobody waits in the queue.
       host.kernel.room = 1
       const { out } = await sh(host, `while :; do :; done & ${GIT}; kill $!; wait`)

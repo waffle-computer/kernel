@@ -1,5 +1,5 @@
 /** Shared memories for tests that make no real ones. */
-import { type Kernel, type MemoryLimits, type MemoryNeeds, type MemoryRoom, NONE } from "./core.ts"
+import { G, type Kernel, type MemoryLimits, type MemoryNeeds, type MemoryRoom, NONE } from "./core.ts"
 
 /** More than any test needs. */
 export const ALL_ROOM: MemoryRoom = { shared: 2 ** 30, all: 2 ** 30 }
@@ -32,4 +32,32 @@ export function beginInMemory(
 }
 /** The same, and answers its number, or `NONE`. */
 export const giveMemory = (kernel: Kernel, slot: number, most: number, pages = 1): number =>
-  beginInMemory(kernel, slot, most, pages) ? kernel.memoryOf(slot) : NONE
+  beginInMemory(memoryCalls(kernel), slot, most, pages) ? kernel.memoryOf(slot) : NONE
+
+
+type MemoryCalls = Pick<Kernel, "keepMemory" | "madeMemory" | "useMemory" | "releaseMemory">
+
+/** Use the same host that serves the program, including while a test interrupts a change. */
+export function memoryCalls(kernel: Kernel): MemoryCalls {
+  return kernel.core ?? kernel
+}
+
+/** Both counters are updated without the lock. An unanswered call is not a count. */
+export function countPages(kernel: Kernel, pages: number): number {
+  const count = (kernel.core ?? kernel).countMemory(pages)
+  if (count === undefined) throw new Error("the host did not count the pages")
+  return count
+}
+
+export function countMemories(kernel: Kernel, change: number): number {
+  const count = (kernel.core ?? kernel).countMemories(change)
+  if (count === undefined) throw new Error("the host did not count the memories")
+  return count
+}
+
+/** The page stores one more than its limit in a signed word. Zero means no limit. */
+const MOST_PAGES = 0x7fff_fffe
+export function setMemoryLimit(kernel: Pick<Kernel, "words">, pages: number): void {
+  const limited = Math.max(0, Math.min(pages, MOST_PAGES))
+  Atomics.store(kernel.words, G.MemoryLimit, limited + 1)
+}

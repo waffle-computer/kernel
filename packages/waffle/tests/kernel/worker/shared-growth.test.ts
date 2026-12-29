@@ -5,7 +5,7 @@ import { MemoryBudget } from "../../../kernel/worker/instances/memory-budget.ts"
 import { PAGE, Program } from "../../../kernel/worker/program.ts"
 import { makeMemory, SharedImages, wantedBy } from "../../../kernel/worker/shared-images.ts"
 import { PROGRAM_MAX_MEMORY_PAGES as USUAL } from "../../../memory/shared-memory-limits.ts"
-import { giveMemory, GROWTH_LIMITS } from "../given-memory.ts"
+import { giveMemory, GROWTH_LIMITS, memoryCalls } from "../given-memory.ts"
 import { chooseForFile } from "../scene.ts"
 import { makeWorld, newWorker, OTHER } from "../world.ts"
 
@@ -33,7 +33,7 @@ test.each([Job.Resume, Job.ResumeWhole])(
     const number = giveMemory(kernel, ended.slot, USUAL, FIRST)
     const known = { number, memory: makeMemory(FIRST, USUAL), most: USUAL }
     mine.learn(known)
-    kernel.releaseMemory(ended.slot)
+    memoryCalls(kernel).releaseMemory(ended.slot)
     expect(mine.keep(parent.slot, wantedBy(program, FIRST))).toBeUndefined()
     kernel.passKept(parent.slot, child.slot)
     beside.begin()

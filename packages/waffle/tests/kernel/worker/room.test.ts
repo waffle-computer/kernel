@@ -11,7 +11,7 @@ import { PAGE, type Program } from "../../../kernel/worker/program.ts"
 import { SharedImages, wantedBy } from "../../../kernel/worker/shared-images.ts"
 import { Slots } from "../../../kernel/worker/instances/slots.ts"
 import { ForRoom, type Kernel, type Task } from "../core.ts"
-import { giveMemory } from "../given-memory.ts"
+import { giveMemory, countPages } from "../given-memory.ts"
 import { chooseForFile } from "../scene.ts"
 import { makeWorld, newWorker, OTHER } from "../world.ts"
 
@@ -31,7 +31,7 @@ interface Worker {
 function worker(kernel: Kernel): Worker {
   const made: Worker = { kernel, kept: 0, asked: 0 }
   kernel.onStarving = () => {
-    kernel.countMemory(-made.kept)
+    countPages(kernel, -made.kept)
     made.kept = 0
     made.asked++
   }
@@ -50,7 +50,7 @@ function scene(shared = 0) {
   })
   const p = tasks[0]!
   if (shared > 0) giveMemory(kernel, tasks[1]!.slot, shared, shared)
-  mine.kernel.countMemory(LARGE)
+  countPages(mine.kernel, LARGE)
   const fork = (): number => {
     p.deadline = Infinity
     p.needsRoom = ForRoom.NO
@@ -62,7 +62,7 @@ type Scene = ReturnType<typeof scene>
 const [NONE, FOR_NOW, FOR_GOOD] = ["none", "for now", "for good"]
 const keeps = (one: Worker): void => {
   one.kept = KEPT
-  one.kernel.countMemory(KEPT)
+  countPages(one.kernel, KEPT)
 }
 const waits = ({ p, fork }: Scene): void => {
   const isFirst = p.rounds === undefined
@@ -97,7 +97,7 @@ test("then it waits for the others, and each of them gives up once", () => {
 test("it hears that there is no room once nobody has given up anything", async () => {
   const all = scene()
   const { mine, other, p, fork } = all
-  other.kernel.countMemory(LARGE)
+  countPages(other.kernel, LARGE)
   waits(all)
   await untilOver(all)
   expect(fork()).toBe(-ENOMEM)
@@ -109,7 +109,7 @@ test("what its own Worker keeps only since it asked is given up as well", async 
   const all = scene()
   const { mine, other, fork } = all
   // A program that runs, and ends while the fork waits.
-  mine.kernel.countMemory(KEPT)
+  countPages(mine.kernel, KEPT)
   waits(all)
   mine.kept = KEPT
   await untilOver(all)
@@ -119,11 +119,11 @@ test("what its own Worker keeps only since it asked is given up as well", async 
 test("as long as the others give up something it asks again, but not for ever", async () => {
   const all = scene()
   const { mine, other, fork } = all
-  other.kernel.countMemory(LARGE)
+  countPages(other.kernel, LARGE)
   for (let round = 0; round < ROOM_TRIES; round++) {
     waits(all)
     await untilOver(all)
-    other.kernel.countMemory(-1)
+    countPages(other.kernel, -1)
   }
   expect(fork()).toBe(-ENOMEM)
   expect(mine.asked).toBe(ROOM_TRIES + 1)
@@ -147,11 +147,11 @@ test("what doesn't fit is never counted, not even for a moment, so others get wh
 })
 test("an empty memory for later without room is never counted either", () => {
   const { mine, other, budget } = scene()
-  other.kernel.countMemory(ALL - LARGE)
+  countPages(other.kernel, ALL - LARGE)
   const counts = spyOn(mine.kernel, "reserveMemory")
   expect(budget.empty(undefined, 1)).toBeUndefined()
   expect(counts).not.toHaveBeenCalled()
-  other.kernel.countMemory(-1)
+  countPages(other.kernel, -1)
   expect(budget.empty(undefined, 1)).toBeInstanceOf(WebAssembly.Memory)
   expect(mine.kernel.memoryHeld()).toBe(ALL)
 })
@@ -184,11 +184,11 @@ test("an engine without memory may have some after each round, though nobody has
 })
 test("whoever would end waits longer, and then others may have ended", async () => {
   const { other, budget, p } = scene()
-  other.kernel.countMemory(LARGE)
+  countPages(other.kernel, LARGE)
   const goOn = (): number => budget.room(p, p, () => budget.refusal(LARGE), true)
   expect(await rounds(p, goOn, ROOM_TRIES + 1)).toBe(ROOM_TRIES + 1)
   expect(p.rounds?.left).toBe(LAST_TRIES - ROOM_TRIES - 1)
-  other.kernel.countMemory(-LARGE)
+  countPages(other.kernel, -LARGE)
   expect(goOn()).toBe(0)
 })
 test("whatever else is wrong is no reason to wait", () => {
@@ -206,7 +206,7 @@ test("memories that threads share count for everybody", async () => {
 })
 test("nobody waits when only they are in the way, because no engine gives one back", () => {
   const { mine, budget, p, fork } = scene(ALL - LARGE + 1)
-  mine.kernel.countMemory(-LARGE)
+  countPages(mine.kernel, -LARGE)
   expect(fork()).toBe(-ENOMEM)
   expect(budget.hold(p, { rounds: undefined }, LARGE * PAGE)).toBe(-ENOMEM)
   expect(mine.asked).toBe(0)
@@ -222,14 +222,14 @@ function shares({ mine, budget, p }: Scene, pages: number): string {
 }
 test("one more of them is refused for good when they have all that they may", () => {
   const all = scene(SHARED - 1)
-  all.mine.kernel.countMemory(-LARGE)
+  countPages(all.mine.kernel, -LARGE)
   expect([shares(all, 1), shares(all, 2)]).toEqual([NONE, FOR_GOOD])
   expect(all.mine.kernel.memoryHeld()).toBe(0)
 })
 test("one of them may go in later when a program is in the way", () => {
   const all = scene(KEPT)
   expect(shares(all, LARGE)).toBe(FOR_NOW)
-  all.mine.kernel.countMemory(-LARGE)
+  countPages(all.mine.kernel, -LARGE)
   expect(shares(all, LARGE)).toBe(NONE)
 })
 

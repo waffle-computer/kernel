@@ -1,4 +1,5 @@
 /** Programs from files in a page that has little memory left. */
+import { countPages } from "../../given-memory.ts"
 import { describe, expect, test } from "bun:test"
 import { ENOMEM } from "../../../../kernel/abi/wire.ts"
 import { compile } from "../../../../kernel/worker/compile.ts"
@@ -58,7 +59,7 @@ test.each([
     expect(endOf((await page.ended())[1])).toBe(0)
     expect(slots.held).toBe(KEPT)
     const { kernel: others } = await besideHost(host, ELSEWHERE)
-    others.countMemory(LIMITS.pages - KEPT - free)
+    countPages(others, LIMITS.pages - KEPT - free)
     page.start("/work/small")
     expect(endOf((await page.ended())[1])).toBe(LOOKED_AT)
   },
@@ -116,7 +117,7 @@ describe.each(NEXT)("%s", (_what, next, path) => {
         next: next(pages),
       })
       const { kernel: others } = await besideHost(host, ELSEWHERE)
-      others.countMemory(LIMITS.pages - OWN - FREE)
+      countPages(others, LIMITS.pages - OWN - FREE)
       page.start("/work/first", { cwd: "/work" })
       expect(endOf((await page.ended())[1])).toBe(end)
     },
@@ -134,7 +135,7 @@ test(
     })
     const { kernel } = host
     const { kernel: others } = await besideHost(host, ELSEWHERE)
-    others.countMemory(LIMITS.pages - OWN - FREE)
+    countPages(others, LIMITS.pages - OWN - FREE)
     const { starve } = kernel
     // Somebody else waits for nearly as much, and gets it as soon as it is free while this Worker waits.
     kernel.starve = (...given) => {
@@ -172,7 +173,7 @@ describe.each(["next", IN_IMAGE])(
         expect(host.kernel.sharedHeld()).toBe(had)
         // Beside the first program there would be no room for what the memory lacks, not even for a small one.
         const { kernel: others } = await besideHost(host, ELSEWHERE)
-        others.countMemory(FOR_LARGE - wanted + tooMuch)
+        countPages(others, FOR_LARGE - wanted + tooMuch)
         page.start("/work/first", { cwd: "/work" })
         expect(endOf((await page.ended())[1])).toBe(end)
       },

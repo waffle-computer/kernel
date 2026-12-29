@@ -1,4 +1,5 @@
 /** Programs in a folder of the computer, when there is little memory left. They wait for it like programs of the store. */
+import { countPages } from "../../../../given-memory.ts"
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { writeFileSync } from "node:fs"
 import { ENOMEM } from "../../../../../../kernel/abi/wire.ts"
@@ -74,7 +75,7 @@ function whenWaiting({ hosts }: Scene, work: () => void): void {
 }
 /** The others take all that is left, now or once the second Worker gets the program. */
 function takeRest({ hosts, others }: Scene, isApart: boolean): void {
-  const take = (): void => void others.countMemory(LIMITS.pages - others.memoryHeld())
+  const take = (): void => void countPages(others, LIMITS.pages - others.memoryHeld())
   if (!isApart) return take()
   const { kernel } = hosts[1]!
   const { takeJob } = kernel
@@ -100,7 +101,7 @@ describe.each([
       let waits = 0
       whenWaiting(all, () => {
         waits++
-        all.others.countMemory(-LIMITS.pages / 2)
+        countPages(all.others, -LIMITS.pages / 2)
       })
       takeRest(all, isApart)
       all.page.start(PROGRAM)
@@ -129,7 +130,7 @@ describe.each([
       expect(seen).toEqual([isRead ? before : during])
       await until(() => openIn(tree).length === before.length)
       expect(openIn(tree)).toEqual(before)
-      others.countMemory(-others.memoryHeld())
+      countPages(others, -others.memoryHeld())
       await countIsRight(hosts)
     },
     HANG_MS,
@@ -145,7 +146,7 @@ test.each([
     const all = await scene(ending(LOOKED_AT, KIB, { pages: own + free + tooMuch }))
     all.root.mkdir("/work")
     all.root.put(FIRST, execs(PROGRAM, { pages: own }), RUNNABLE)
-    all.others.countMemory(LIMITS.pages - own - free)
+    countPages(all.others, LIMITS.pages - own - free)
     const before = openIn(tree)
     all.page.start(FIRST)
     expect(endOf((await all.page.ended())[1])).toBe(end)
