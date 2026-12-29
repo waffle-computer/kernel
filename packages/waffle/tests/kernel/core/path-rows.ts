@@ -25,7 +25,7 @@ export class PathRows extends FileRows {
   private user = 0
 
   constructor(private readonly world: World) {
-    super(world.files)
+    super({ w: world.store, at: world.at, memory: world.kernel.memory })
   }
 
   /** Rights needs a whole path as root, including links in earlier components. */

@@ -6,6 +6,7 @@ import { pageAt } from "../audit/map.ts"
 import type { Tables } from "../audit/tables.ts"
 import {
   DentryField as D,
+  fileAt,
   Head,
   InodeField as I,
   MountField,
@@ -18,6 +19,7 @@ import {
   type PageLoader,
   ROOT_INO,
   Time,
+  TYPE_SHIFT,
   type StoreStat,
   WORD_BYTES,
 } from "../core.ts"
@@ -52,8 +54,9 @@ class Tree {
     rows.fill(row, found)
     this.lines.push(`${path || "/"}: ${this.factsOf(found)}${this.contentsOf(found)}`)
     if (found.type !== FileType.DIR || path === "/proc") return
-    if (this.seen.has(keyOf(found.volume, found.ino))) throw new Error(`two paths to directory ${path}`)
-    this.seen.add(keyOf(found.volume, found.ino))
+    const key = keyOf(found.volume, found.ino)
+    if (this.seen.has(key)) throw new Error(`two paths to directory ${path}`)
+    this.seen.add(key)
     if (rows.inode(row, I.ABSENT)) {
       const answer = this.disk?.names(row)
       if (answer !== 0) throw new Error(`cannot load names of ${path}: ${answer}`)
@@ -109,7 +112,7 @@ class Tree {
     if (page !== undefined && page >= 0) return page
     const answer = this.disk?.load(row, index, 1)
     const loaded = current()
-    if (answer !== 0 || loaded === undefined || !(loaded >= 0))
+    if (answer !== 0 || loaded === undefined || !Number.isInteger(loaded) || loaded < 0)
       throw new Error(`cannot load page ${index} of ${row}: ${answer}`)
     return loaded
   }
@@ -123,12 +126,11 @@ export function timesIn({ files }: { readonly files: Tables }): ReadonlyMap<numb
   for (let row = 1; row < w[Head.INODE_HIGH]!; row++) {
     const r = at.inode + row * I.WORDS
     if (w[r + I.MODE] === 0) continue
-    const isDirectory = w[r + I.MODE]! >>> 16 === FileType.DIR
+    const isDirectory = w[r + I.MODE]! >>> TYPE_SHIFT === FileType.DIR
     const pair = (field: number): string => `${w[r + field]}.${w[r + field + 1]}`
     const contents = isDirectory ? "0.0" : pair(I.CONTENTS)
-    const number = w[r + I.FILE]! & 0x7fff_ffff
     all.set(
-      keyOf(w[r + I.VOLUME]!, number),
+      keyOf(w[r + I.VOLUME]!, fileAt(w, at, row)),
       [pair(I.ATIME), pair(I.MTIME), pair(I.CTIME), contents].join(" "),
     )
   }

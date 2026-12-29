@@ -1,27 +1,35 @@
 /**
- * Volumes come and go, in Rust and in TypeScript, each on the same tables, with files in them and programs that use those. What is
- * done and where is random. In a process: `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/volumes.ts [SEEDS]`.
+ * Mounts and unmounts among programs that use the same paths. Check each result and the table
+ * changes against the recorded history, then check what a program sees and what remains.
+ * Additional seeds still check visibility, metadata, accounting, and the table invariants.
+ * In a process: `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/volumes.ts [SEEDS]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
-import type { RustCore } from "../../../kernel/core/core.ts"
 import {
   FIRST_VOLUME,
   Head,
+  InodeField,
+  ModeFlag,
   MountField,
+  mountRow,
   MountState,
-} from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { mountRow, volumesOf } from "../../../kernel/core-ts/files/src/shared/mounts.ts"
-import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
-import { copyOf, differences, restore, tablesOf } from "../compared-tables.ts"
+  PERMISSIONS,
+  type RustCore,
+  volumesOf,
+} from "../core.ts"
+import { changes, OrderAnswers } from "./order-answers.ts"
+import { copyOf, tablesOf } from "../compared-tables.ts"
 import { AT_CWD, broken, clock, LONG, stopClock } from "../world.ts"
 import { coreFile } from "./files.ts"
 import { Program } from "./program.ts"
 import { Dice } from "./dice.ts"
 import { checkStores, saveReached, strayStores } from "./store-check.ts"
 import { chooseCore } from "./version.ts"
+import { sweep, unmount } from "./volume-calls.ts"
 
-const SEEDS = Number(process.argv[2] ?? 60)
+const RECORDED = 60
+const SEEDS = Number(process.argv[2] ?? RECORDED)
 const STEPS = 60
 const PLACES = [
   "/open/d",
@@ -47,17 +55,16 @@ const ODD = [
 const NAMES = ["a", "b", LONG, `${LONG}2`, "sub", "sub/one", "sub/two", "deep", "deep/er"]
 
 const wrong: string[] = []
+const answers = new OrderAnswers(new URL("./answers/volumes.txt", import.meta.url), wrong, RECORDED)
 const seen = new Map<string, number>()
 
 class Scene {
   private readonly h = new Hand(false)
-  private readonly core = this.h.world.kernel.core as RustCore | undefined
-  private readonly typescript = new Volumes(this.h.world.files)
-  private readonly rust = new Volumes(this.h.world.files, this.core)
+  private readonly core = this.h.world.kernel.core as RustCore
   private readonly program = new Program(this.h)
   private readonly open: number[] = []
   constructor(private readonly dice: Dice) {
-    this.h.world.files.makeDirs("/proc")
+    this.h.world.root.mkdir("/proc")
   }
   private place(): string {
     const { dice } = this
@@ -68,26 +75,18 @@ class Scene {
     const { program } = this
     return program.stat(path) === 0 ? program.facts.file : undefined
   }
-  /** Both do it, each on the same tables. */
-  private both(kind: string, path: string, more: string, act: (volumes: Volumes) => number): void {
+  private check(kind: string, path: string, more: string, act: () => number): void {
     const what = `${kind} ${path.slice(0, 40)}${more}`
     const { world } = this.h
     const live = tablesOf(world)
     const before = copyOf(live)
-    // The page mounts as root without a process for /proc/self.
-    world.files.actFor(0, 0)
-    const want = act(this.typescript)
-    const after = copyOf(live)
-    restore(live, before)
-    const isPlace = PLACES.includes(path)
-    const seenBefore = isPlace ? this.sees(path) : undefined
-    const got = act(this.rust)
-    if (seenBefore !== undefined && (this.sees(path) === seenBefore) === got >= 0)
+    const seenBefore = PLACES.includes(path) ? this.sees(path) : undefined
+    const got = act()
+    answers.check(what, `${kind} ${got} ${changes(before, live)}`)
+    if (seenBefore !== undefined && (this.sees(path) === seenBefore) === (got >= 0))
       wrong.push(`${what}: ${got}, and a program that has been there sees ${seenBefore}`)
-    const told = `${kind} ${want < 0 ? want : "done"}`
+    const told = `${kind} ${got < 0 ? got : "done"}`
     seen.set(told, (seen.get(told) ?? 0) + 1)
-    if (got !== want) wrong.push(`${what}: ${got} instead of ${want}`)
-    for (const text of differences(after, live, true).slice(0, 5)) wrong.push(`${what}: ${text}`)
   }
   private mount(): void {
     const { dice } = this
@@ -96,17 +95,29 @@ class Scene {
     const pages = dice.rarely(2) ? undefined : dice.below(20)
     const mode = dice.rarely(3) ? 0o1777 : undefined
     const hasOwnRoom = dice.rarely(3)
-    const options = {
-      computed,
-      hasOwnRoom,
-      ...(pages !== undefined && { pages }),
-      ...(mode && { mode }),
-    }
-    const more = ` ${JSON.stringify(options)}`
-    this.both("mount", path, more, (volumes) => volumes.mount(path, options))
+    const more = ` ${JSON.stringify({ computed, hasOwnRoom, pages, mode })}`
+    const max = this.h.world.store[mountRow(FIRST_VOLUME) + MountField.LIMIT]!
+    const flags = (mode ?? 0o755) | (computed ? ModeFlag.NAMES_COMPUTED : 0)
+    const limit = computed ? 0 : (pages ?? max)
+    this.check("mount", path, more, () => {
+      sweep(this.core)
+      const volume = this.core.tryMount(path, flags, limit, hasOwnRoom)
+      if (volume > FIRST_VOLUME) this.mounted(volume, flags, limit, hasOwnRoom)
+      return volume
+    })
+  }
+  /** Also applies to seeds beyond those with written answers. */
+  private mounted(volume: number, flags: number, limit: number, own: boolean): void {
+    const { store, at } = this.h.world
+    const row = mountRow(volume)
+    const root = at.inode + store[row + MountField.ROOT]! * InodeField.WORDS
+    const mode = store[root + InodeField.MODE]! & (PERMISSIONS | ModeFlag.NAMES_COMPUTED)
+    if (mode !== flags) wrong.push(`volume ${volume}: mode ${mode} instead of ${flags}`)
+    if (store[row + MountField.LIMIT] !== limit || store[row + MountField.OWN_ROOM] !== Number(own))
+      wrong.push(`volume ${volume}: expected ${limit} pages, own room ${own}`)
   }
   private unmount(path = this.place()): void {
-    this.both("unmount", path, "", (volumes) => volumes.unmount(path))
+    this.check("unmount", path, "", () => unmount(this.core, path))
   }
   /** A file or a directory somewhere in a volume, perhaps. */
   private make(): void {
@@ -157,9 +168,11 @@ const begun = performance.now()
 for (let seed = 1; seed <= SEEDS; seed++) {
   clock.now += seed
   const before = wrong.length
+  answers.begin(seed)
   new Scene(new Dice(seed)).play()
   if (wrong.length > before) wrong.push(`(seed ${seed})`)
 }
+answers.end()
 await saveReached()
 const bad = wrong.concat(Array.from(strayStores))
 const kinds = Array.from(seen, ([kind, count]) => `${kind}: ${count}`)

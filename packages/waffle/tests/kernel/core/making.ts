@@ -1,41 +1,42 @@
 /**
- * What a system begins with: the core makes a list of files, and TypeScript does the same with one call after another, each on the
- * same tables. What is there before is random, and so are the lists. Then the same list again changes nothing, and one that is
+ * The file trees made by lists of orders on disk and in memory. Check the answers recorded from the
+ * one-at-a-time implementation, then make the list again and check for changes. A list that is
  * stopped before any store is made again to its end. `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/making.ts [SEEDS]`.
- * A second number says with which seed it begins.
+ * A second number says which seed to begin with. Seeds after the recorded ones still check
+ * batches against individual orders, invariants, and the effect of repeating each batch.
  */
 import { dirname } from "node:path"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Fate, tryAll } from "../../../../../lab/combined/core/stops.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
-import type { RustCore } from "../../../kernel/core/core.ts"
 import { listOf } from "../../../kernel/core/install/image-in-rust.ts"
 import { type Made, makePart } from "../../../kernel/core/making-in-rust.ts"
 import { Making, ORDER, type Order, partsOf } from "../../../kernel/core/making.ts"
-import {
-  InodeField,
-  MountField,
-  PAGE,
-  STEP_PAGES,
-} from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { SIZE_MOST } from "../../../kernel/core-ts/files/src/shared/shared-store.ts"
-import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
-import { HOME } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import { NearDisk } from "../late/near-disk.ts"
-import { installNow, SystemImage } from "../../../kernel/late/system-image.ts"
+import { SystemImage } from "../../../kernel/late/system-image.ts"
 import {
   Device,
+  HandleField,
   Head,
+  HOME,
+  InodeField,
   isDirty,
+  MAX_FILES,
+  ModeFlag,
+  MountField,
   mountRow,
-  newStat,
+  NO_PROGRAM,
+  PAGE,
   PAGE_OWNER,
   type PageLoader,
-  ROOT_INO,
+  type RustCore,
+  SIZE_MOST,
   SOURCE_WORDS,
+  STEP_PAGES,
   StoreErrno,
+  Unfinished,
   USER,
 } from "../core.ts"
 import { copyOf, differences, restore, type Tables, tablesOf } from "../compared-tables.ts"
@@ -44,12 +45,15 @@ import { areAtOdds } from "./at-odds.ts"
 import { Dice } from "./dice.ts"
 import { coreFile } from "./files.ts"
 import { whenFull } from "./full-tables.ts"
-import { InTypeScript } from "./made-in-typescript.ts"
+import { changes, OrderAnswers, treeDigest } from "./order-answers.ts"
+import { PathRows } from "./path-rows.ts"
 import { checkStores, saveReached, strayStores } from "./store-check.ts"
 import { chooseCore } from "./version.ts"
+import { unmount } from "./volume-calls.ts"
 import { timesIn, treeOf, unlike } from "./whole-tree.ts"
 
-const SEEDS = Number(process.argv[2] ?? 40)
+const RECORDED = 40
+const SEEDS = Number(process.argv[2] ?? RECORDED)
 const FIRST = Number(process.argv[3] ?? 1)
 const STEPS = 60
 const LATER = 1000
@@ -58,6 +62,7 @@ const MOST_AGAIN = 5
 /** With so much that is wrong no other system is made. */
 const MOST_WRONG = 25
 const wrong: string[] = []
+const answers = new OrderAnswers(new URL("./answers/making.txt", import.meta.url), wrong, RECORDED)
 const seen = new Map<string, number>()
 const coreOf = ({ kernel }: World): RustCore => kernel.core as RustCore
 
@@ -72,9 +77,10 @@ function makeAll(core: RustCore, orders: readonly Order[]): Made {
   }
   return { answer: 0, at: before }
 }
-function makeInTypeScript(typescript: InTypeScript, orders: readonly Order[]): Made {
+/** A list can span parts. Compare with one order per call on the same starting tables. */
+function separately(world: World, orders: readonly Order[]): Made {
   for (const [at, order] of orders.entries()) {
-    const answer = typescript.make(order)
+    const answer = world.tryMaking(order)
     if (answer !== 0) return { answer, at }
   }
   return { answer: 0, at: orders.length }
@@ -83,7 +89,7 @@ function makeInTypeScript(typescript: InTypeScript, orders: readonly Order[]): M
 const sourceOf = (first: number): Int32Array => new Int32Array(SOURCE_WORDS).fill(first)
 const KINDS = Object.entries(Making)
 const nameOf = (order: Order): string => KINDS.find(([, kind]) => kind === order.kind)![0]
-/** Where both make one change of it, so that the tables are the same word for word. */
+/** Orders made as one change by both cores also have a written digest of their table changes. */
 function isOneChange(order: Order): boolean {
   switch (order.kind) {
     case Making.DIRECTORY:
@@ -94,7 +100,7 @@ function isOneChange(order: Order): boolean {
       return !order.isOurs
     case Making.LATER:
       return !order.isOfImage
-    // TypeScript opens the directory to see whether it is empty, which leaves its mark on the open files.
+    // The reference opened the directory to check whether it was empty.
     case Making.MOUNT:
       return !order.namesCome && !order.ifEmpty
     case Making.ATTRIBUTES:
@@ -208,24 +214,16 @@ class Orders {
   }
 }
 
-/**
- * How the two differ after a list. Rust gives a file a new page for its new bytes, and the old one is not free before the disk Worker
- * has seen that. So the free pages don't count when some were replaced.
- */
-function unlikeAfter(
-  orders: readonly Order[],
-  want: readonly string[],
-  got: readonly string[],
-): readonly string[] {
+/** A replacement may keep the old page until the next disk commit. */
+function comparableTree(orders: readonly Order[], tree: readonly string[]): readonly string[] {
   const replaces = orders.some((order) => order.kind === Making.TEXT && order.replaces)
-  return unlike(want, got).filter((line) => !(replaces && /: pages left/.test(line)))
+  return replaces ? tree.filter((line) => !line.startsWith("pages left:")) : tree
 }
 
 /** One system in which lists are made, while programs use it. */
 class Scene {
   private readonly h: Hand
   private readonly live: Tables
-  private readonly typescript: InTypeScript
   private readonly orders: Orders
   constructor(
     private readonly dice: Dice,
@@ -234,33 +232,34 @@ class Scene {
     this.h = new Hand(durable)
     const { world } = this.h
     this.live = tablesOf(world)
-    this.typescript = new InTypeScript(world.files, new Volumes(world.files))
     this.orders = new Orders(dice)
   }
-  /** Both make it, each on the same tables. */
-  both(what: string, orders: readonly Order[]): void {
-    const { live, h, typescript } = this
+  /** Check where the list stopped and everything made up to that point. */
+  check(what: string, orders: readonly Order[]): void {
+    const { live, h } = this
     const { world } = h
+    const core = coreOf(world)
     const say = (text: string): void => void wrong.push(`${what}: ${text}`)
-    // What nobody can reach any more goes first. Rust leaves that to the next call of a program.
-    world.files.reap()
+    core.reap()
     const old = timesIn(world)
     const before = copyOf(live)
     clock.now += LATER
-    const want = makeInTypeScript(typescript, orders)
-    const after = copyOf(live)
-    const wanted = treeOf(world, old)
-    restore(live, before)
-    const got = makeAll(coreOf(world), orders)
-    const made = copyOf(live)
+    const individual = orders.length > 1
+      ? { made: separately(world, orders), state: copyOf(live) }
+      : undefined
+    if (individual) restore(live, before)
+    const got = makeAll(core, orders)
+    if (individual) {
+      const { made: single, state } = individual
+      if (single.answer !== got.answer || single.at !== got.at)
+        say(`${got.answer} at ${got.at} as a list, ${single.answer} at ${single.at} separately`)
+      for (const text of differences(state, live, true)) say(text)
+    }
+    const kind = orders.length === 1 ? nameOf(orders[0]!) : "LIST"
+    const words = orders.every(isOneChange) ? changes(before, this.live) : "."
+    const tree = comparableTree(orders, treeOf(world, old))
+    answers.check(what, `${kind} ${got.answer} ${got.at} ${treeDigest(tree)} ${words}`)
     count(orders, got)
-    if (got.answer !== want.answer || got.at !== want.at)
-      say(`${got.answer} at ${got.at} instead of ${want.answer} at ${want.at}`)
-    const parting = orders[Math.min(got.at, want.at)]
-    if (parting && orders.length > 1 && got.at !== want.at) say(`they part at ${told(parting)}`)
-    for (const text of unlikeAfter(orders, wanted, treeOf(world, old)).slice(0, 6)) say(text)
-    if (orders.every(isOneChange))
-      for (const text of differences(after, made, true).slice(0, 5)) say(text)
     for (const text of broken(world)) say(text)
     this.again(say, orders, got)
   }
@@ -283,17 +282,17 @@ class Scene {
       if (changed.length === 0) return
       last = made
     }
-    if (areAtOdds(this.h.world.files, orders.slice(0, last.at + 1))) changed = this.onceMore(orders)
+    if (areAtOdds(this.h.world, orders.slice(0, last.at + 1))) changed = this.onceMore(orders)
     for (const text of changed.slice(0, 5)) say(text)
   }
   /** How the files differ when the list is made once more, whatever times they have. */
   private onceMore(orders: readonly Order[]): readonly string[] {
     const { world } = this.h
-    const now = (): readonly string[] => treeOf(world, timesIn(world))
+    const now = (): readonly string[] => comparableTree(orders, treeOf(world, timesIn(world)))
     const before = now()
     clock.now += LATER
     makeAll(coreOf(world), orders)
-    return unlikeAfter(orders, before, now()).map((text) => `once more, ${text}`)
+    return unlike(before, now()).map((text) => `once more, ${text}`)
   }
   /** What programs do meanwhile. */
   private use(): void {
@@ -306,7 +305,7 @@ class Scene {
     if (act === 2) return void by.unlink(h.task, AT_CWD, path)
     if (act === 3) return void by.rmdir(h.task, AT_CWD, dice.of(FOLDERS))
     if (act === 4) return void by.unlink(h.task, AT_CWD, dice.of(FOLDERS))
-    if (act === 5) return void new Volumes(h.world.files).unmount(dice.of(FOLDERS))
+    if (act === 5) return void unmount(coreOf(h.world), dice.of(FOLDERS))
     const fd = h.open(path, { flags: Open.CREAT, write: true })
     if (fd < 0) return
     by.write(h.task, fd, new Uint8Array(dice.below(3) * 5000).fill(7))
@@ -319,11 +318,11 @@ class Scene {
       if (dice.rarely(6)) {
         const list = Array.from({ length: 2 + dice.below(70) }, () => orders.next())
         // One that can't be made ends the list.
-        this.both(`a list of ${list.length}`, list)
+        this.check(`a list of ${list.length}`, list)
         continue
       }
       const order = orders.next()
-      this.both(told(order), [order])
+      this.check(told(order), [order])
     }
   }
 }
@@ -338,7 +337,7 @@ const told = (order: Order): string =>
 /** What random lists seldom come to, one after the other in the same system. */
 function seldom(): void {
   const scene = new Scene(new Dice(1), false)
-  const make = (order: Order): void => scene.both(told(order), [order])
+  const make = (order: Order): void => scene.check(told(order), [order])
   // The page is no process.
   const own = "/proc/self"
   make({ kind: Making.DIRECTORY, path: "/proc" })
@@ -372,7 +371,7 @@ function seldom(): void {
   })
   make(toZone("UTC"))
   make(toZone("Asia/Jerusalem"))
-  scene.both("two texts for a link", [toZone("UTC"), toZone("Asia/Tokyo")])
+  scene.check("two texts for a link", [toZone("UTC"), toZone("Asia/Tokyo")])
   // What is new right below `/` is root's all the same.
   make({ kind: Making.ATTRIBUTES, path: "/", owner: { uid: USER, gid: USER } })
   make({ kind: Making.DIRECTORY, path: "/run/inner" })
@@ -390,23 +389,23 @@ const image = (first: number, size: number): SystemImage =>
     })),
     bytes: new SharedArrayBuffer(size + PROGRAMS.length),
   })
-/** A system as it begins, on an empty volume, with everything there, and with another image. */
-/** What the page does itself: programs of an older image go that this one doesn't have. */
-function dropFormer({ files }: World, orders: readonly Order[]): void {
-  const paths = orders.flatMap((order) => (order.kind === Making.LATER ? [order.path] : []))
-  for (const directory of new Set(paths.map((path) => dirname(path)))) {
-    const names = files.namesIn(directory)
-    if (typeof names === "number") throw new Error(`${directory}: ${names}`)
-    const former = names
-      .map((name) => `${directory}/${name}`)
-      .filter((path) => !paths.includes(path))
-    for (const path of former) files.dropImageFile(path, () => false)
+/** The test image replaces every program that used to be under these names. */
+function dropFormer(world: World, orders: readonly Order[]): void {
+  const rows = new PathRows(world)
+  const paths = new Set(orders.flatMap((order) => (order.kind === Making.LATER ? [order.path] : [])))
+  for (const directory of new Set(Array.from(paths, (path) => dirname(path)))) {
+    for (const {name} of world.root.names(directory)) {
+      const path = `${directory}/${name}`
+      if (paths.has(path)) continue
+      const { row, aux } = rows.look(path, false)
+      if (aux && rows.hasFlag(row, ModeFlag.OF_IMAGE) && world.root.unlink(path) !== 0)
+        wrong.push(`could not drop ${path}`)
+    }
   }
 }
+/** A system as it begins, on an empty volume, with everything there, and with another image. */
 function starts(durable: boolean): void {
-  const h = new Hand(durable)
-  const { world } = h
-  const live = tablesOf(world)
+  const { world } = new Hand(durable)
   for (const [what, programs] of Object.entries({
     "the first start": image(100, 7000),
     "the second start": image(100, 7000),
@@ -415,20 +414,15 @@ function starts(durable: boolean): void {
   })) {
     const orders = listOf(programs)
     const old = timesIn(world)
-    const before = copyOf(live)
     clock.now += LATER
-    installNow(world.files, programs)
-    const wanted = treeOf(world, old)
-    restore(live, before)
     const { answer, at } = makeAll(coreOf(world), orders)
     if (answer !== 0) wrong.push(`${what}: ${answer} at ${told(orders[at]!)}`)
     dropFormer(world, orders)
-    const isThere = what !== "the first start"
-    // A device that is there keeps its owner and its mode, also when nobody has changed them. TypeScript gives them again.
-    const isLeft = (line: string): boolean =>
-      isThere && /: \/dev\/(tty|ptmx|pts\/ptmx): /.test(line)
-    const all = unlike(wanted, treeOf(world, old)).filter((line) => !isLeft(line))
-    for (const text of all.concat(broken(world)).slice(0, 8)) wrong.push(`${what}: ${text}`)
+    // Reinstalling a device used to set its mode and owner again, changing its times.
+    const tree = treeOf(world, old).filter((line) =>
+      what === "the first start" || !/^\/dev\/(tty|ptmx|pts\/ptmx): /.test(line))
+    answers.check(what, `IMAGE ${answer} ${at} ${treeDigest(tree)} .`)
+    for (const text of broken(world)) wrong.push(`${what}: ${text}`)
   }
 }
 
@@ -469,6 +463,17 @@ function contentsIn(tree: readonly string[]): ReadonlyMap<string, string> {
 const treeWithoutOpens = (world: World, old: ReturnType<typeof timesIn>): readonly string[] =>
   treeOf(world, old).map((line) => line.replace(/, opens \d+/, ""))
 
+/** After a stop a Worker may have a handle without a descriptor. */
+function keptByWorker({ store, at, kernel }: World): number[] {
+  const kept: number[] = []
+  for (let handle = 1; handle < store[Head.HANDLE_HIGH]!; handle++) {
+    const row = at.handle + handle * HandleField.WORDS
+    if (store[row + HandleField.INODE] && store[row + HandleField.OWNER] === MAX_FILES + kernel.worker + 1)
+      kept.push(handle)
+  }
+  return kept
+}
+
 function stops(durable: boolean, fate: Fate): void {
   let old: ReturnType<typeof timesIn> = new Map()
   let unstopped: Unstopped | undefined
@@ -492,7 +497,7 @@ function stops(durable: boolean, fate: Fate): void {
       return torn.concat(
         more,
         unlike(tree, treeWithoutOpens(judge, old)),
-        broken(judge, judge.files.orphansOf(judge.kernel.worker)),
+        broken(judge, keptByWorker(judge)),
       )
     },
   )
@@ -531,7 +536,7 @@ const LEAST_WAITS = 5
 function makeBeside({ disk }: NearDisk, world: World, order: Order): number {
   const core = coreOf(world)
   const { ask_disk: ask } = core.kernel as unknown as AsksDisk
-  const { w } = world.files
+  const w = world.store
   for (let waits = 0; ; waits++) {
     const { answer } = makePart(core, partsOf([order])[0]!)
     if (answer === 0) return waits
@@ -560,8 +565,8 @@ function cold(): void {
     treeOf(of, old, bring)
       .filter((line) => line.startsWith("/"))
       .map((line) => line.replace(/, (saved|to save)/, ""))
-  const bring = disk.loader
-  filesOf(world, new Map(), bring)
+  const loader = disk.loader
+  filesOf(world, new Map(), loader)
   const [old, oldWarm] = [timesIn(world), timesIn(warm)]
   clock.now += LATER
   makeAll(coreOf(warm), orders)
@@ -573,7 +578,7 @@ function cold(): void {
   for (const what of ["with a disk", "with a disk, again"]) {
     waits = 0
     for (const order of orders) make(order)
-    for (const text of unlike(filesOf(warm, oldWarm), filesOf(world, old, bring)).slice(0, 8))
+    for (const text of unlike(filesOf(warm, oldWarm), filesOf(world, old, loader)).slice(0, 8))
       wrong.push(`${what}: ${text}`)
     wrong.push(...broken(world).map((text) => `${what}: ${text}`))
     if (waits < LEAST_WAITS) wrong.push(`${what}: it waited only ${waits} times`)
@@ -583,7 +588,7 @@ function cold(): void {
   for (const order of start) make(order)
   for (const order of start) {
     make(order)
-    if (isDirty(world.files.w)) wrong.push(`${told(order)}, again: the disk has something to save`)
+    if (isDirty(world.store)) wrong.push(`${told(order)}, again: the disk has something to save`)
   }
   near.end()
 }
@@ -614,7 +619,7 @@ function fullTables(): void {
   near.disk.commit()
   for (const order of Object.values(lists).flat()) {
     makeBeside(near, world, order)
-    if (isDirty(world.files.w)) wrong.push(`${told(order)} was not there any more`)
+    if (isDirty(world.store)) wrong.push(`${told(order)} was not there any more`)
   }
   wrong.push(...broken(world).map((text) => `more files than rows: ${text}`))
   near.end()
@@ -625,7 +630,6 @@ const LARGE_PAGES = STEP_PAGES + 44
 function largeProgram(size: number): void {
   const what = `${LARGE_PAGES} pages, and then ${size} bytes`
   const world = makeWorld(true, 2 * LARGE_PAGES)
-  const { files } = world
   const program = (first: number, bytes: number): Order => ({
     kind: Making.LATER,
     path: "/bin/large",
@@ -636,24 +640,24 @@ function largeProgram(size: number): void {
   })
   const bytes = new Uint8Array(LARGE_PAGES * PAGE).fill(7)
   makeAll(coreOf(world), [program(1, bytes.length)])
-  const filled = files.fillContents(world.rowOf("/bin/large"), sourceOf(1), bytes)
+  const file = world.root.look("/bin/large")
+  const by = new Unfinished(world.tasks[0]!.slot)
+  by.filling = { row: world.rowOf(file), file: file.ino, program: NO_PROGRAM, first: 0 }
+  const filled = coreOf(world).bring(by, { source: sourceOf(1), bytes })
   if (filled !== 0) wrong.push(`${what}: ${filled} for its bytes`)
-  const live = tablesOf(world)
-  const [old, before] = [timesIn(world), copyOf(live)]
+  const old = timesIn(world)
   clock.now += LATER
-  makeInTypeScript(new InTypeScript(files, new Volumes(files)), [program(2, size)])
-  const wanted = treeOf(world, old)
-  restore(live, before)
   const { answer } = makeAll(coreOf(world), [program(2, size)])
   if (answer !== 0) wrong.push(`${what}: ${answer}`)
-  const other = unlike(wanted, treeOf(world, old)).concat(broken(world))
+  answers.check(what, `LARGE ${answer} 1 ${treeDigest(treeOf(world, old))} .`)
+  const other = broken(world)
   wrong.push(...other.slice(0, 8).map((text) => `${what}: ${text}`))
 }
 
 /** A text over another one in a volume in memory. The file has one page before and after it. */
 function textOverText(): void {
   const { world } = new Hand(false)
-  const volume = new Volumes(world.files).mount("/open", { pages: 8 })
+  const volume = coreOf(world).tryMount("/open", 0o755, 8)
   for (const byte of [1, 2]) {
     const bytes = new Uint8Array(100).fill(byte)
     const order = { kind: Making.TEXT, path: "/open/text", mode: 0o644, bytes, replaces: true }
@@ -675,8 +679,8 @@ function brokenLink(): void {
     { kind: Making.DIRECTORY, path: "/none/x" },
     { kind: Making.DIRECTORY, path: "/broken/x", isNeeded: true },
   ])
-  const names = String(world.files.namesIn("/none"))
-  if (answer !== -StoreErrno.NOENT || at !== 1 || names !== ".,..,x")
+  const names = world.root.names("/none").map(({name})=>name).join()
+  if (answer !== -StoreErrno.NOENT || at !== 1 || names !== "x")
     wrong.push(`behind a broken link: ${answer} at ${at}, and /none has ${names}`)
 }
 
@@ -709,7 +713,7 @@ function brokenLists(): void {
     const at = Array.from(orders.keys())[1]!
     change(new Int32Array(bytes.buffer, at, ORDER.WORDS))
     const made = makePart(coreOf(world), part!)
-    const isFirstThere = world.files.stat(ROOT_INO, "/open/first", true, newStat()) === 0
+    const isFirstThere = world.root.isThere("/open/first")
     if (made.answer !== -errno || made.at !== at || !isFirstThere)
       wrong.push(`${what}: ${made.answer} at ${made.at} and not ${-errno} at ${at}`)
     wrong.push(...broken(world).map((text) => `${what}: ${text}`))
@@ -721,6 +725,7 @@ stopClock()
 await chooseCore(process.env.LAB_CORE, coreFile)
 await checkStores(process.env.LAB_CORE)
 const begun = performance.now()
+answers.begin("start")
 for (const durable of [false, true]) starts(durable)
 cold()
 wrong.push(...whenFull())
@@ -733,11 +738,13 @@ for (const size of [9, (LARGE_PAGES - STEP_PAGES) * PAGE]) largeProgram(size)
 for (let seed = FIRST; seed < FIRST + SEEDS && wrong.length < MOST_WRONG; seed++) {
   clock.now += seed
   const before = wrong.length
+  answers.begin(seed)
   new Scene(new Dice(seed), seed % 2 === 0).play()
   if (wrong.length > before) wrong.push(`(seed ${seed})`)
 }
 if (process.env.LAB_CORE === "rust-checked")
   for (const fate of Object.values(Fate)) for (const durable of [false, true]) stops(durable, fate)
+answers.end()
 await saveReached()
 const bad = wrong.concat(Array.from(strayStores))
 const kinds = Array.from(seen, ([kind, times]) => `${kind}: ${times}`)

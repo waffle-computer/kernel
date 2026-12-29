@@ -1,6 +1,6 @@
 /** Whether a list contradicts itself, for the test that makes each list more than once. */
 import { Making, type Order } from "../../../kernel/core/making.ts"
-import { type Files, newStat, ROOT_INO } from "../core.ts"
+import type { World } from "../world.ts"
 
 /** What an order gives to a file that is there already, and nothing where it says nothing about that. */
 function givenBy(order: Order): Readonly<Record<string, string | number | undefined>> {
@@ -27,13 +27,12 @@ const OF_NAMES: ReadonlySet<Order["kind"]> = new Set([Making.LINK, Making.LATER]
  * Whether two of these orders give the same file something else. However often such a list is made, each of the two changes what the
  * other has made. The list has just been made, so the paths lead to the files that they are about.
  */
-export function areAtOdds(files: Files, orders: readonly Order[]): boolean {
-  const found = newStat()
+export function areAtOdds({root}: World, orders: readonly Order[]): boolean {
   const givenTo = (order: Order): readonly (readonly [string, string | number])[] => {
-    files.actFor(0, 0)
-    if (files.stat(ROOT_INO, order.path, !OF_NAMES.has(order.kind), found) !== 0) return []
+    const found = root.stat(order.path, !OF_NAMES.has(order.kind))
+    if (typeof found === "number") return []
     return Object.entries(givenBy(order)).flatMap(([what, value]) =>
-      value === undefined ? [] : [[`${what} of ${found.volume}:${found.ino}`, value]],
+      value === undefined ? [] : [[`${what} of ${found.dev}:${found.ino}`, value]],
     )
   }
   const known = new Map<string, string | number>()

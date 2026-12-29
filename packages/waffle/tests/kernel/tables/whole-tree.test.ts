@@ -15,6 +15,7 @@ test("a tree sees a changed byte on an indirect page, even when no file time has
   root.put(path, bytes)
   const old = timesIn(world)
   const before = treeOf(world, old)
+  expect(before.find((line) => line.startsWith(`${path}: `))).toEndWith(`, ${Bun.hash(bytes)}`)
   const row = at.inode + world.rowOf(path) * InodeField.WORDS
   const page = pageAt(world.files, row, 8)!
   expect(page).toBeGreaterThan(0)
