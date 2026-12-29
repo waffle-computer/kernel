@@ -24,7 +24,7 @@ import { asText } from "./proc-scene.ts"
 const MS_PER_SECOND = 1000
 const UNITS_PER_TICK = 1000
 const TICKS_PER_SECOND = 100
-// Both cores convert to seconds first. This loses a tick at some boundaries, e.g. 2030 ms.
+// Converting to seconds first loses a tick at boundaries such as 2030 ms.
 const ticksOf = (ms: number): number => Math.floor((ms * TICKS_PER_SECOND) / MS_PER_SECOND)
 const WASM_PAGE = 65536
 const FIRST_PTY = 0x8800
