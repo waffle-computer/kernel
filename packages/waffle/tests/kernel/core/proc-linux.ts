@@ -722,6 +722,16 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("a child that is over", ran("self/stat"), `0,${63 * HOUR_OF_TICKS}`)
     f.isWhole(look.h)
   },
+  "whole CPU ticks at millisecond boundaries"(f) {
+    const look = new Look(f)
+    const { words } = look.h.world
+    for (const ms of [2029, 2030, 4020, 4_000_000_000]) {
+      words[WORKER_BASE + OTHER * W.WORDS + W.Ran] = ms
+      const busy = Number(/^cpu {2}(\d+)/.exec(look.text("/proc/stat"))![1])
+      f.equal(`${ms} ms`, busy, Math.floor(ms / MS_PER_TICK))
+    }
+    f.isWhole(look.h)
+  },
   "the processors and the load go on after 49 days of all Workers together"(f) {
     const look = new Look(f)
     const { words } = look.h.world
