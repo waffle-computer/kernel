@@ -1,5 +1,5 @@
 /** Start programs from outside, feed them and collect what they print. It is a process like any other. */
-import { createHost, endProcess, forkProcess } from "../processes.ts"
+import { createHost, endProcess, forkProcess, setProcessWord } from "../processes.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import {
   ROOT_INO,
@@ -189,9 +189,9 @@ export async function run(runner: Runner, launch: Launch): Promise<ExitStatus> {
     if (isFirst && kernel.beFirst(child) < 0)
       throw new Error("this system has a process number 1 already")
     const pid = kernel.proc(child, P.Pid)
-    kernel.setProc(child, P.Group, pid)
+    setProcessWord(kernel, child, P.Group, pid)
     if (terminal) {
-      kernel.setProc(child, P.Terminal, terminalAt + 1)
+      setProcessWord(kernel, child, P.Terminal, terminalAt + 1)
       kernel.setTerminalWord(terminalAt, T.Foreground, pid)
       terminal.onReady(new Terminal(calls, slot, terminalAt))
     }

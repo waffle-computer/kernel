@@ -9,6 +9,7 @@ import { Errno, P, W, WORKER_BASE } from "../core.ts"
 import type { Cases } from "./findings.ts"
 import { childOf, secondThread } from "./relatives.ts"
 import { still } from "./still-clock.ts"
+import { setProcessWord } from "../processes.ts"
 
 const NO_ADVICE = 6
 const A_MINUTE_MS = 60_000
@@ -172,7 +173,7 @@ export const smallCases: Cases = {
     const program = new Program(h.world, false)
     const child = childOf(h, h.task)
     const uid = USERS[OWNER]!.uid
-    h.world.kernel.setProc(child.slot, P.Uid, uid)
+    setProcessWord(h.world.kernel, child.slot, P.Uid, uid)
     const check = (options: number, expected: number): void => {
       f.equal("wait", program.call("waitid", WaitId.PID, child.pid, options), 0)
       f.equal("si_uid at byte 12", program.word(3), expected)
