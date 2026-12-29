@@ -35,6 +35,7 @@ import {
   VALUE,
 } from "./socket-steps.ts"
 import { locksAll } from "./programs.ts"
+import { socketState } from "./socket-state.ts"
 import { handles, interrupt, onWaits, onWakes, Talker, two } from "./talker.ts"
 
 const PORT = 5000
@@ -129,6 +130,7 @@ const ofBoth = (name: string, run: (f: Findings, domain: Domain) => void): Cases
   Object.fromEntries(KINDS.map(([domain, kind]) => [`${name}, ${kind}`, (f) => run(f, domain)]))
 
 export const socketCases: Cases = {
+  ...socketState,
   "TCP discards a long write after the peer shuts both directions and stays open"(f) {
     const [h, writer, peer] = two(f)
     const [one, there] = ends(writer, Domain.INET4)

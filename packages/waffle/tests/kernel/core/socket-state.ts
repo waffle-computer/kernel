@@ -1,0 +1,178 @@
+/** A socket belongs to the open file. Threads and descriptors can come and go while it is connecting. */
+import { Hand } from "../../../../../lab/combined/core/cases.ts"
+import { SocketOption, TypeFlag } from "../../../kernel/abi/socket-wire.ts"
+import { Clock, FdFlag, FT_SOCKET, SetTime } from "../../../kernel/abi/wire.ts"
+import { Domain, Errno, NetErrno, Shut, SocketType } from "../core.ts"
+import { type Cases, isInRust } from "./findings.ts"
+import { inTime, toRead, toWrite } from "./polling.ts"
+import { setTimesOpen, umask, unlink } from "./programs.ts"
+import { childOf } from "./relatives.ts"
+import { inet, unix } from "./socket-steps.ts"
+import { still } from "./still-clock.ts"
+import { onWakes, Talker, two } from "./talker.ts"
+
+const HERE = inet(5010)
+const ELSEWHERE = inet(5011)
+const QUICK = SocketType.STREAM | TypeFlag.NONBLOCK
+const NOW = inTime(Clock.MONOTONIC, 0)
+const BYTE = 0x37
+const DEADLINE = 1000
+const PATH = "/open/endpoint"
+
+function full(server: Talker): number {
+  const listener = server.listener(HERE, 0)
+  server.f.equal("fill the queue", server.connect(server.socket(), HERE), 0)
+  return listener
+}
+
+function pending(client: Talker): number {
+  const fd = client.socket(Domain.INET4, QUICK)
+  client.f.equal("start connecting", client.connect(fd, HERE), NetErrno.INPROGRESS)
+  return fd
+}
+
+function poll({ f, program }: Talker, fd: number, expected: string): void {
+  f.equal("poll", program.poll(toRead(fd), toWrite(fd), NOW), 0)
+  f.equal("readiness", program.heard, expected)
+}
+
+function fresh({ f, program }: Talker, fd: number): void {
+  f.equal("fstat of a fresh socket", program.fstat(fd), 0)
+  f.equal("kind", program.facts.type, FT_SOCKET)
+  f.equal("initial mode", program.facts.mode, 0o777)
+  f.equal("initial atime", program.fileTimes.accessed, 0n)
+  f.equal("initial mtime", program.fileTimes.modified, 0n)
+  f.equal("initial ctime", program.fileTimes.changed, 0n)
+}
+
+export const socketState: Cases = {
+  "socket state belongs to the connecting socket even while its listener closes"(f) {
+    const [h, client, server] = two(f)
+    const listener = full(server)
+    const fd = client.socket()
+    const copy = h.world.five.dup(fd, 0, 0)
+    const waits = onWakes(client, () => {
+      f.equal("late flag", h.world.by.setFlags(server.program.by!, copy, FdFlag.NONBLOCK), 0)
+      poll(server, copy, "3 time")
+      f.equal("another connect", server.connect(copy, HERE), NetErrno.ALREADY)
+      f.equal("close", server.program.close(listener), 0)
+      f.equal("before the waiter resumes", server.connect(copy, HERE), NetErrno.ALREADY)
+      server.listener(HERE)
+    })
+    f.equal("direct refusal", client.connect(fd, HERE), NetErrno.CONNREFUSED)
+    f.equal("one wait", waits(), 1)
+    f.equal("no deferred refusal", client.option(copy, SocketOption.ERROR), 0)
+    f.equal("retry on the new listener", client.connect(copy, HERE), 0)
+    f.isWhole(h)
+  },
+  "socket state survives the send deadline and completes without another connect"(f) {
+    const [h, client, server] = two(f)
+    const listener = full(server)
+    const fd = client.socket()
+    client.limit(fd, SocketOption.SNDTIMEO, DEADLINE)
+    const saved = still.now
+    let now = saved()
+    still.now = () => now
+    client.program.onPark = () => void (now += DEADLINE)
+    try {
+      f.equal("deadline", client.connect(fd, HERE), NetErrno.INPROGRESS)
+    } finally {
+      still.now = saved
+    }
+    f.equal("no error", client.option(fd, SocketOption.ERROR), 0)
+    poll(client, fd, "3 time")
+    f.equal("make room", server.accept(listener), 0)
+    poll(client, fd, "2 out")
+    f.equal("send", client.send(fd, BYTE, 1), 0)
+    f.equal("accept that connection", server.accept(listener), 0)
+    server.receives(server.told, BYTE, 1)
+    f.equal("first report", client.connect(fd, HERE), 0)
+    f.equal("already connected", client.connect(fd, HERE), NetErrno.ISCONN)
+    f.isWhole(h)
+  },
+  "socket state on a full TCP listener survives a fork and reports refusal once"(f) {
+    const h = new Hand(false)
+    const server = new Talker(f, h)
+    const listener = full(server)
+    const fd = pending(server)
+    const child = new Talker(f, h, childOf(h, h.task))
+    f.equal("close original", server.program.close(fd), 0)
+    f.equal("no new destination", child.connect(fd, ELSEWHERE), NetErrno.ALREADY)
+    f.equal("peer unknown", child.name(fd, "getpeername"), NetErrno.NOTCONN)
+    f.equal("no error yet", child.option(fd, SocketOption.ERROR), 0)
+    server.must("shutdown", listener, Shut.READ)
+    server.must("listen", listener, 3)
+    poll(child, fd, "1 in+err+hup, 2 out+err+hup")
+    f.equal("refusal", child.option(fd, SocketOption.ERROR), NetErrno.CONNREFUSED)
+    f.equal("consumed", child.option(fd, SocketOption.ERROR), 0)
+    f.equal("reset", child.connect(fd, HERE), NetErrno.CONNABORTED)
+    f.equal("new connection", child.connect(fd, HERE), 0)
+    f.isWhole(h)
+  },
+  "socket state preserves arrival order across cancellation and a larger backlog"(f) {
+    const h = new Hand(false)
+    const server = new Talker(f, h)
+    const listener = full(server)
+    const first = pending(server)
+    const middle = pending(server)
+    const last = pending(server)
+    f.equal("withdraw one", server.program.close(middle), 0)
+    server.must("listen", listener, 1)
+    poll(server, first, "2 out")
+    poll(server, last, "3 time")
+    f.equal("original", server.accept(listener), 0)
+    poll(server, last, "2 out")
+    for (const fd of [first, last]) {
+      f.equal("client sends", server.send(fd, fd, 1), 0)
+      f.equal("server accepts", server.accept(listener), 0)
+      server.receives(server.told, fd, 1)
+    }
+    poll(server, listener, "3 time")
+    f.isWhole(h)
+  },
+  "socket state on a bound descriptor stays apart from its path"(f) {
+    const h = new Hand(false)
+    const server = new Talker(f, h)
+    const { program } = server
+    const fd = server.socket(Domain.UNIX)
+    fresh(server, fd)
+    f.equal("before bind", program.fchmod(fd, 0o660), 0)
+    umask(h, 0o027)
+    server.bind(fd, unix(PATH))
+    const copy = h.world.five.dup(fd, 0, 0)
+    f.equal("through the copy", program.fchmod(copy, 0o610), 0)
+    f.equal("set the times", setTimesOpen(h, copy), 0)
+    f.equal("path", program.stat(PATH), 0)
+    f.equal("mode at bind less umask", program.facts.mode, 0o640)
+    f.isTrue("path has its own times", program.fileTimes.modified !== 9_876_543_210_987n)
+    f.equal("change the path", program.chmod(PATH, 0o700), 0)
+    f.equal("unlink", unlink(h, PATH), 0)
+    f.equal("original", program.fstat(fd), 0)
+    f.equal("mode after unlink", program.facts.mode, 0o610)
+    f.equal("atime", program.fileTimes.accessed, 1_234_567_890_123n)
+    f.equal("mtime", program.fileTimes.modified, 9_876_543_210_987n)
+    f.isTrue("ctime was set", program.fileTimes.changed > 0n)
+    isInRust(f, h, "fd_filestat_set_mode", "fd_filestat_set_times")
+    f.isWhole(h)
+  },
+  "socket state starts fresh on accept and row reuse"(f) {
+    const h = new Hand(false)
+    const server = new Talker(f, h)
+    const { program } = server
+    const listener = server.listener(HERE)
+    f.equal("listener mode", program.fchmod(listener, 0o620), 0)
+    f.equal("listener times", setTimesOpen(h, listener), 0)
+    f.equal("client", server.connect(server.socket(), HERE), 0)
+    f.equal("accept", server.accept(listener), 0)
+    const accepted = server.told
+    fresh(server, accepted)
+    f.equal("accepted mode", program.fchmod(accepted, 0), 0)
+    f.equal("only atime", setTimesOpen(h, accepted, SetTime.ATIME), 0)
+    f.equal("fstat", program.fstat(accepted), 0)
+    f.equal("mode zero", program.facts.mode, 0)
+    f.equal("mtime unchanged", program.fileTimes.modified, 0n)
+    f.equal("close", program.close(accepted), 0)
+    fresh(server, server.socket(Domain.INET4, SocketType.DGRAM))
+    f.isWhole(h)
+  },
+}
