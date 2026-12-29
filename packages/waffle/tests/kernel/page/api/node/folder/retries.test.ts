@@ -164,7 +164,7 @@ function hasThreads({ kernel, seat }: World): void {
   seat.proc.threaded = true
 }
 /** Replace the descriptor as the kernel takes the lock again, after the host supplied the range. */
-function replaceAfterRange(fd: number): void {
+function replaceAfterRange(fd: number, after?: () => void): void {
   const { kernel } = world
   hasThreads(world)
   const rust = kernel.core
@@ -174,7 +174,10 @@ function replaceAfterRange(fd: number): void {
     const answer = locked(name, ...args)
     if (name !== "outside_open") return answer
     rust.locked = locked
-    world.meanwhile = () => replace(fd, "/open/target", Access.Write, Open.CREAT)
+    world.meanwhile = () => {
+      replace(fd, "/open/target", Access.Write, Open.CREAT)
+      after?.()
+    }
     return answer
   }
 }
@@ -187,14 +190,20 @@ for (const whence of [Whence.CUR, Whence.END]) {
       const replacement = open(world, "/open/target", Access.Write, Open.CREAT)
       const program = new Program(world, false)
       const start = whence === Whence.END ? INSIDE.length : 0
-      const lock = (at: number, how: number) =>
-        program.call("fd_lock", at, how, LockMode.WRITE, Whence.SET, start, 1)
-      expect(lock(replacement, SetLock.PROCESS)).toBe(0)
-      replaceAfterRange(fd)
+      const original = open(world, `${FOLDER}/file`, Access.Write)
+      const concurrent = new Program(other, false)
+      const lock = (caller: Program, at: number, how: number) =>
+        caller.call("fd_lock", at, how, LockMode.WRITE, Whence.SET, start, 1)
+      expect(lock(program, replacement, SetLock.PROCESS)).toBe(0)
+      replaceAfterRange(fd, () => {
+        // Closing fd released every process lock on the original file. Lock its byte again.
+        expect(lock(concurrent, original, SetLock.PROCESS)).toBe(0)
+        expect(lock(concurrent, original, SetLock.FILE)).toBe(EAGAIN)
+      })
       expect(program.call("fd_lock", fd, SetLock.PROCESS, LockMode.NONE, whence, 0, 1)).toBe(0)
       expect(kernel.proc(seat.proc.slot, P.Uses)).toBe(0)
-      // An OFD lock on the replacement still conflicts with its process lock.
-      expect(lock(fd, SetLock.FILE)).toBe(EAGAIN)
+      expect(lock(program, original, SetLock.FILE)).toBe(0)
+      expect(lock(program, fd, SetLock.FILE)).toBe(EAGAIN)
     },
   )
   test.if(core === Core.CHECKED || core === Core.LOADS)(
