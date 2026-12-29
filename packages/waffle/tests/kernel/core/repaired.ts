@@ -5,6 +5,7 @@
  */
 // First, because it takes the place of the browser's clock.
 import "./still-clock.ts"
+import { setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open, Resource, Signal, SignalMode, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { FROM_THREAD } from "../../../kernel/core-ts/combined/calls.ts"
@@ -351,7 +352,7 @@ const cases: Cases = {
     const second = thread(h, child, true)
     kernel.ran(child.slot, 300)
     kernel.ran(second, 20)
-    kernel.setProc(child.slot, P.CpuChildren, 1)
+    setProcessWord(kernel, child.slot, P.CpuChildren, 1)
     const tells = (what: string, event: WaitOption): void => {
       const options = event | WaitOption.NOHANG | WaitOption.WUSAGE
       f.equal(`the wait for ${what}`, program.waitid(WaitId.PID, child.pid, options), 0)
@@ -724,10 +725,10 @@ const cases: Cases = {
     kernel.setsid(h.task.slot)
     const [, slave] = program.terminal(PtyFlag.WRONLY)
     f.equal("after it was opened", terminal(), 0)
-    kernel.setProc(h.task.slot, P.Uid, USERS[OWNER]!.uid)
+    setProcessWord(kernel, h.task.slot, P.Uid, USERS[OWNER]!.uid)
     f.equal("TIOCSCTTY", program.ioctl(slave, Ioctl.TIOCSCTTY, 0), -Errno.PERM)
     f.equal("after that", terminal(), 0)
-    kernel.setProc(h.task.slot, P.Uid, USERS[0]!.uid)
+    setProcessWord(kernel, h.task.slot, P.Uid, USERS[0]!.uid)
     f.equal("TIOCSCTTY of root", program.ioctl(slave, Ioctl.TIOCSCTTY, 0), 0)
     f.equal("the terminal of root's session", terminal(), 1)
     f.isWhole(h)

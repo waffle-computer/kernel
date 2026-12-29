@@ -1,5 +1,5 @@
 /** The Workers for programs that bring JavaScript along: when a page has them, and what it tells them. All of its Workers are played. */
-import { createHost, startFor } from "../processes.ts"
+import { createHost, startFor, setProcessWord } from "../processes.ts"
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import type { PageAdapter } from "../../../kernel/lane/adapters.ts"
 import type { ConnectedProgram } from "../../../kernel/page/types/programs.ts"
@@ -403,7 +403,7 @@ async function connecting(more: (program: ConnectedProgram) => void = () => {}) 
   const { kernel } = booted.system
   const host = createHost(kernel, PAGE_OWNER)
   // Its children leave no zombies.
-  kernel.setProc(host, P.NoChildWait, 1)
+  setProcessWord(kernel, host, P.NoChildWait, 1)
   /** A process goes on until somebody ends it. Which Worker has its program is all the same here. */
   const spawn = (parent = host): number => kernel.proc(kernel.fork(parent), P.Pid)
   const pid = spawn()

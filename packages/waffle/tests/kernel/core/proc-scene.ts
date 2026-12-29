@@ -1,4 +1,5 @@
 /** Many processes, threads and numbers for the tests of `/proc`, all by chance. */
+import { setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Signal } from "../../../kernel/abi/wire.ts"
 import { C } from "../../../kernel/core-ts/late/commands.ts"
@@ -45,7 +46,7 @@ export class Scene {
     for (let count = dice.below(8); count > 0; count--) {
       const slot = kernel.fork(dice.of(parents).slot)
       const child = new Task(slot, kernel.proc(slot, P.Pid))
-      kernel.setProc(slot, P.Worker, OTHER)
+      setProcessWord(kernel, slot, P.Worker, OTHER)
       parents.push(child)
     }
     for (const { slot } of parents)
@@ -60,15 +61,15 @@ export class Scene {
     const { kernel, words } = this.h.world
     for (const row of this.rows()) {
       for (const field of [P.Cpu, P.CpuPast, P.CpuChildren, P.Pages, P.Group, P.Session])
-        kernel.setProc(row, field, dice.number())
+        setProcessWord(kernel, row, field, dice.number())
       for (const field of [P.Uid, P.Gid])
-        kernel.setProc(row, field, dice.rarely(5) ? -dice.number() : dice.number())
-      kernel.setProc(row, P.Active, dice.below(2))
+        setProcessWord(kernel, row, field, dice.rarely(5) ? -dice.number() : dice.number())
+      setProcessWord(kernel, row, P.Active, dice.below(2))
       // One in three was woken and hasn't gone on yet.
       if (dice.rarely(2))
         kernel.fallsAsleep(row, kernel.proc(row, P.Wake) - (dice.rarely(3) ? 1 : 0))
-      kernel.setProc(row, P.Terminal, dice.below(3) * (1 + dice.below(MAX_TERMINALS)))
-      if (kernel.proc(row, P.Terminal) > MAX_TERMINALS) kernel.setProc(row, P.Terminal, -NOBODY)
+      setProcessWord(kernel, row, P.Terminal, dice.below(3) * (1 + dice.below(MAX_TERMINALS)))
+      if (kernel.proc(row, P.Terminal) > MAX_TERMINALS) setProcessWord(kernel, row, P.Terminal, -NOBODY)
       this.command(row)
     }
     for (let index = 0; index < MAX_TERMINALS; index++)

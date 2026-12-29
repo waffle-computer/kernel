@@ -3,7 +3,7 @@
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/proc-linux.ts [CASE...]`.
  */
 import { still } from "./still-clock.ts"
-import { createHost } from "../processes.ts"
+import { createHost, setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open, WaitId, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
 import { ENAMETOOLONG } from "../../../kernel/core-ts/abi/wire.ts"
@@ -276,7 +276,7 @@ const cases: Readonly<Record<string, Case>> = {
   "a link counts before anybody asks who may follow it"(f) {
     const look = new Look(f)
     const child = look.child()
-    look.h.world.kernel.setProc(look.h.task.slot, P.Uid, SOMEBODY)
+    setProcessWord(look.h.world.kernel, look.h.task.slot, P.Uid, SOMEBODY)
     const stat = (times: number): number | undefined =>
       look.program.stat(`${"/proc/self/root".repeat(times)}/proc/${child.pid}/root`)
     f.equal("the last of 39", stat(19), Errno.ACCES)
@@ -287,7 +287,7 @@ const cases: Readonly<Record<string, Case>> = {
     const look = new Look(f)
     const child = look.child()
     const { kernel } = look.h.world
-    kernel.setProc(look.h.task.slot, P.Uid, SOMEBODY)
+    setProcessWord(kernel, look.h.task.slot, P.Uid, SOMEBODY)
     f.equal("the open files of root", chdir(look.h, `/proc/${child.pid}/fd`), Errno.ACCES)
     f.equal("the process", chdir(look.h, `/proc/${child.pid}`), 0)
     f.equal("a list of the files", look.h.open(`/proc/${child.pid}/fd`), -Errno.ACCES)
@@ -299,13 +299,13 @@ const cases: Readonly<Record<string, Case>> = {
     const child = look.child()
     const own = "/proc/self/comm"
     const others = `/proc/${child.pid}`
-    h.world.kernel.setProc(h.task.slot, P.Uid, SOMEBODY)
+    setProcessWord(h.world.kernel, h.task.slot, P.Uid, SOMEBODY)
     f.equal("its own name", program.access(own, May.READ | May.WRITE), 0)
     f.equal("run it", program.access(own, May.RUN), Errno.ACCES)
     f.equal("the name of another one", program.access(`${others}/comm`, May.READ), 0)
     f.equal("write it", program.access(`${others}/comm`, May.WRITE), Errno.ACCES)
     f.equal("the files of another one", program.access(`${others}/fd`, May.READ), Errno.ACCES)
-    h.world.kernel.setProc(h.task.slot, P.Uid, 0)
+    setProcessWord(h.world.kernel, h.task.slot, P.Uid, 0)
     f.equal("root lists the files", program.access(`${others}/fd`, May.READ | May.RUN), 0)
     f.equal("root runs what nobody can run", program.access(own, May.RUN), Errno.ACCES)
     f.isWhole(h)
@@ -313,7 +313,7 @@ const cases: Readonly<Record<string, Case>> = {
   "access through the link of a pipe asks for the pipe"(f) {
     const look = new Look(f)
     const { h, program } = look
-    h.world.kernel.setProc(h.task.slot, P.Uid, SOMEBODY)
+    setProcessWord(h.world.kernel, h.task.slot, P.Uid, SOMEBODY)
     f.equal("pipe", program.pipe(), 0)
     const [end, other] = [0, 4].map((at) => program.view.getInt32(OUT + at, true))
     // The input and the output of the process.

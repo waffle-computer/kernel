@@ -1,4 +1,5 @@
 /** A page and a Worker on the same tables, without programs. The test says what a server there does, one call at a time. */
+import { setProcessWord } from "../processes.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
 import type { PageInRust } from "../../../kernel/core/page-in-rust.ts"
 import { listeningIn } from "../../../kernel/sockets/listening.ts"
@@ -47,7 +48,7 @@ export class Place {
   /** A process that counts as a program's. */
   process(parent?: Process): Process {
     const process = new Process(this.beside)
-    if (parent) this.worker.setProc(process.slot, P.Parent, parent.slot)
+    if (parent) setProcessWord(this.worker, process.slot, P.Parent, parent.slot)
     return process
   }
 }

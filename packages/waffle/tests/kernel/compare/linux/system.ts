@@ -70,6 +70,7 @@ class LinuxProgram extends Program {
   constructor(
     private readonly sandbox: Sandbox,
     world: World,
+    override readonly setProcessWord: Program["setProcessWord"],
   ) {
     super(world, false)
   }
@@ -124,7 +125,7 @@ class LinuxKernel {
     const answer = this.sandbox.call(callerOf(this.taskIn(slot)), Sys.EXIT_GROUP, code)
     if (answer !== LEFT) throw new Error(`the program is still there: ${String(answer)}`)
   }
-  readonly setProc = (slot: number, field: number, value: number): void => {
+  readonly setProcessWord = (slot: number, field: P, value: number): void => {
     const task = this.taskIn(slot)
     if (field === P.Uid) {
       if (this.sandbox.call(callerOf(task), Sys.SETRESUID, value, value, value) !== 0n)
@@ -198,7 +199,7 @@ export class LinuxSystem {
       return task
     }
     const kernel = new LinuxKernel(sandbox, observer, taskIn)
-    const program: LinuxProgram = new LinuxProgram(sandbox, worldOf(tasks, observer, kernel))
+    const program: LinuxProgram = new LinuxProgram(sandbox, worldOf(tasks, observer, kernel), kernel.setProcessWord)
     for (const task of tasks)
       if (program.as(task).call("chdir", "/open") !== 0) throw new Error("no /open")
     program.as(0)

@@ -180,7 +180,7 @@ function waitsForNext(p: Program, task: Child): void {
     const second = thread(p)
     const job = { kind: Job.Exec, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
     kernel.replace(second, job, { path: "/bin/next", args: new Uint8Array(3), name: "next" })
-    kernel.setProc(task.slot, P.Worker, CONDEMNED)
+    p.setProcessWord(task.slot, P.Worker, CONDEMNED)
     kernel.condemn(CONDEMNED)
     kernel.end(second, 0)
   })
@@ -220,7 +220,7 @@ const OPENING: Cases = {
   "make a terminal without a free descriptor": {
     prepare: (p) => {
       open(p, "/etc")
-      p.kernel.setProc(p.task.slot, P.FileLimit, 1)
+      p.setProcessWord(p.task.slot, P.FileLimit, 1)
     },
     call: (p) => openMaster(p),
   },
@@ -289,7 +289,7 @@ const OPENING: Cases = {
     prepare: (p) => {
       openMaster(p)
       ioctl(p, MASTER, Ioctl.TIOCSPTLCK, wordOf(0))
-      p.kernel.setProc(p.task.slot, P.FileLimit, 1)
+      p.setProcessWord(p.task.slot, P.FileLimit, 1)
     },
     call: (p) => openPeer(p, MASTER),
   },

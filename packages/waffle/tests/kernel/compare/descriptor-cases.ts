@@ -254,7 +254,7 @@ const COPIES: Cases = {
   "copy one when no number is free": {
     prepare: (p) => {
       open(p, "/etc")
-      p.kernel.setProc(p.task.slot, P.FileLimit, 1)
+      p.setProcessWord(p.task.slot, P.FileLimit, 1)
     },
     call: (p) => copy(p, 0, 0),
   },
