@@ -77,6 +77,7 @@ export {
   MapPage,
   LOCK_OWNER,
   LOCK_WAITERS,
+  MAX_VOLUMES,
   MAX_WORKERS as MOST_STORE_OWNERS,
   ModeFlag,
   NAME_LENGTH,

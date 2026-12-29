@@ -459,6 +459,10 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
 }
 /** Another script stops in the middle of these. */
 const STOPPED_BY: Readonly<Record<string, string>> = {
+  memfd_create: "page.ts stops creation before and after each store",
+  add_seals: "page.ts stops the change of seals",
+  allocate: "page.ts stops allocation across the first indirect page",
+  finish_memfd: "page.ts stops the transfer to a read-only descriptor",
   abandon: "second-module.ts, because a call that was cut off comes before it",
   release_retired: "page/retired-lock.test.ts pauses while a waiter takes the lock",
   make_all: "making.ts, with a list that has every kind of order",
@@ -466,6 +470,7 @@ const STOPPED_BY: Readonly<Record<string, string>> = {
 }
 /** These change nothing that another Worker relies on. */
 const CHANGE_NOTHING: Readonly<Record<string, string>> = {
+  get_seals: "it only reads",
   getcwd: "it only looks",
   facts_of: "it only looks",
   facts_of_open: "it only looks",

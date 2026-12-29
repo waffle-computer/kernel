@@ -36,6 +36,7 @@ import { Talk } from "./talk.ts"
 import { auditKernel } from "../audit/kernel.ts"
 import { auditFiles } from "../audit/files.ts"
 import { auditFeatures } from "../audit/features.ts"
+import { mountSharedMemory } from "./shared-memory.ts"
 
 /** 32 MiB, because nothing can go to a disk. Python's modules take 15 of them, and a case has to have room beside them. */
 const PAGES = 8192
@@ -87,6 +88,7 @@ export class NewInBun implements Machine {
       fileRows: FILE_ROWS,
     })
     const { files, screens } = pageOf(this.host)
+    await mountSharedMemory(files)
     await addNameFiles(new AsRoot(files))
     this.screens = screens
     this.kept = this.host.kernel.counts().processes

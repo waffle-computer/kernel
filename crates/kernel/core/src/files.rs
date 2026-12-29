@@ -238,6 +238,7 @@ impl Opening {
                 // An empty one is written anew too: programs look at its time.
                 if wanted.has(flag::TRUNC) && inode.row().mode().get().is(FileType::File) {
                     is_emptied = true;
+                    crate::memory_files::seals::allow_size(edit.quiet(), inode, 0.0)?;
                     left = empty(edit, inode, ms, Some(me.process));
                 }
                 (inode, name)
@@ -353,7 +354,7 @@ pub fn fill(
 /// in a register, so this finds it once more.
 #[inline(never)]
 #[expect(clippy::too_many_arguments, reason = "each of them is one register")]
-fn open_known(
+pub fn open_known(
     edit: Edit,
     process: &'static Process,
     fd: Fd,

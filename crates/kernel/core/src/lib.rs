@@ -49,6 +49,7 @@ mod long_writes;
 mod making;
 mod masks;
 mod memories;
+mod memory_files;
 mod memory_groups;
 mod missed;
 mod mounts;

@@ -46,6 +46,7 @@ const WASI: Readonly<Record<string, string>> = {
   proc_exit: "i",
   sched_yield: "",
   fd_advise: "i I I i",
+  fd_allocate: "i I I",
   clock_res_get: "i *8",
 }
 const FS: Readonly<Record<string, string>> = {
@@ -68,6 +69,7 @@ const FS: Readonly<Record<string, string>> = {
   fd_filestat_set_mode: "i i",
   path_truncate: "i s I",
   fd_add_seals: "i i",
+  memfd_create: "s i *4",
   fd_flock: "i i",
   fd_get_seals: "i *4",
   fd_lock: "i i i i I I *24",

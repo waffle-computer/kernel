@@ -45,6 +45,8 @@ export const BYTES_AT_ONCE = AREA.STAGE_BYTES
 /** The imports of a program that the page uses, by the names of the contract. All others are there too: whoever needs one adds its line. */
 export interface PageCalls {
   readonly runtime_fs: {
+    memfd_create(name: number, bytes: number, flags: number, out: number): number
+    fd_get_seals(fd: number, out: number): number
     path_filestat_ext(
       directory: number,
       flags: number,

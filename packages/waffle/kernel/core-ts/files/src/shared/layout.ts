@@ -307,6 +307,8 @@ export const PERMISSIONS = 0xfff
 export enum ModeFlag {
   /** On a directory: a name that is not here may still come. */
   NAMES_COME = 0x8000,
+  /** On a regular file: look in memoryObjects first. Never saved. */
+  MEMORY_OBJECT = NAMES_COME,
   /** On a directory: what is not here may be computed. Only the root of such a volume is an inode. */
   NAMES_COMPUTED = 0x4000,
   /** On a file: the page made it for a program of its own, and nobody has written to it since. So the page may change it, whether its contents are here or not. */

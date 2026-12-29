@@ -5,6 +5,7 @@ import { notYet } from "./not-yet.ts"
 const cases: readonly Case[] = [
   {
     name: "seals: neither shorter nor longer",
+    fails: { typescript: "memfd_create is missing" },
     script: "seals size; echo status $?",
     out: lines(
       "no shorter: EPERM",
@@ -59,6 +60,7 @@ const cases: readonly Case[] = [
   },
   {
     name: "seals: who may add one, and the last one",
+    fails: { typescript: "memfd_create is missing" },
     script: "seals rules; echo status $?",
     out: lines(
       "add through one for reading: EPERM",
@@ -73,6 +75,7 @@ const cases: readonly Case[] = [
   },
   {
     name: "seals: files that take none",
+    fails: { typescript: "/dev/shm is missing" },
     script: "seals elsewhere; echo status $?",
     out: lines(
       "a file in /dev/shm: 1, EPERM",
@@ -138,4 +141,4 @@ const cases: readonly Case[] = [
     ),
   },
 ]
-export default cases.map(notYet)
+export default cases.map((one) => (one.fails ? one : notYet(one)))

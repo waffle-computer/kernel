@@ -127,6 +127,7 @@ pub mod proc {
     pub const TTY_CALL: u32 = 304;
     pub const CLOSING: u32 = 308;
     pub const ASLEEP: u32 = 312;
+    pub const FUTEX_IN: u32 = 316;
     pub const TAKEN: u32 = 320;
     pub const LIMITS: u32 = 324;
     pub const EXEC_CPU: u32 = 328;
@@ -780,6 +781,7 @@ pub mod open_flag {
 }
 pub mod mode_flag {
     pub const NAMES_COME: i32 = 32768;
+    pub const MEMORY_OBJECT: i32 = 32768;
     pub const NAMES_COMPUTED: i32 = 16384;
     pub const OF_IMAGE: i32 = 8192;
     pub const OUTSIDE: i32 = 4096;

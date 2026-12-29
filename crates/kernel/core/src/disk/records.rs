@@ -1,7 +1,7 @@
 //! What a save writes down about names and files, in the words of the log: see `Record` in `records.ts`. Each record is a final
 //! state, and not a step. Files are named by their numbers, and names by the number of their directory and a cookie.
 use super::WORD;
-use abi::layout::{FileType, disk_list, log_record, saved, saved_name, store};
+use abi::layout::{FileType, disk_list, log_record, mode_flag, saved, saved_name, store};
 use ground::bytes::Bytes;
 use ground::edit::Edit;
 use ground::ids::{EntryId, InodeId, VolumeId};
@@ -237,7 +237,13 @@ impl Text {
 fn put_saved(to: &Bytes, row: &Inode) -> u32 {
     let mode = row.mode().get();
     let size = row.size().get() as u64;
-    to.put_word(saved::MODE, mode.bits());
+    // On a directory the same bit tells the page it can supply missing names.
+    let saved_mode = if mode.is(FileType::File) {
+        mode.without(mode_flag::MEMORY_OBJECT)
+    } else {
+        mode
+    };
+    to.put_word(saved::MODE, saved_mode.bits());
     to.put_word(saved::NLINK, row.links().get());
     to.put_word(saved::SIZE, size as u32);
     to.put_long(saved::ATIME, row.accessed().get() as u64);

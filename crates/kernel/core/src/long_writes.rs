@@ -67,6 +67,7 @@ fn take(
             return Err(no_room(edit, volume, 0));
         }
         let start = start_of(handle.row(), inode, spot);
+        crate::memory_files::seals::allow_write(edit.quiet(), inode, start + wanted as f64)?;
         let from = page_offset(start, page_index(start));
         let most = most_pages() * PAGE_BYTES;
         // The next step begins with a page then.
@@ -289,6 +290,7 @@ impl Write {
             return Ok(Written::All(bytes));
         }
         let from = page_offset(start, page_index(start));
+        crate::memory_files::seals::allow_write(edit.quiet(), inode, start + bytes as f64)?;
         let fits = fitting(start, bytes);
         if fits == 0 {
             return Err(Errno::EFBIG.into());

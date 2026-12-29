@@ -727,7 +727,7 @@ const cases: readonly Case[] = first.concat(
       name: "the link of a file in memory has its name",
       script: "fd-links in-memory",
       out: lines("memfd: /memfd:probe (deleted)", "a name that is no text stays as it is: 1"),
-      fails: { new: "`memfd_create` is not there yet" },
+      fails: { typescript: "`memfd_create` is not there yet" },
     },
     {
       name: "the link of a terminal has its name in `/dev`",
@@ -836,7 +836,7 @@ const cases: readonly Case[] = first.concat(
         "mapped again: later",
         "without its descriptor: Later",
       ),
-      fails: { new: "`memfd_create` is not there yet" },
+      fails: { new: "shared mappings are missing" },
     },
     {
       name: "and when it starts another program",
@@ -849,7 +849,7 @@ const cases: readonly Case[] = first.concat(
         "mapped again: later",
         "without its descriptor: Later",
       ),
-      fails: { new: "`memfd_create` is not there yet" },
+      fails: { new: "shared mappings are missing" },
     },
     {
       name: "the same for a file of `shm_open`",
@@ -862,7 +862,7 @@ const cases: readonly Case[] = first.concat(
         "mapped again: later",
         "without its descriptor: Later",
       ),
-      fails: { new: "there is no `/dev/shm` yet" },
+      fails: { new: "shared mappings are missing" },
     },
     {
       name: "a file in memory that is sealed against growing keeps its size",
@@ -878,7 +878,7 @@ const cases: readonly Case[] = first.concat(
         "the size is 6",
         "a smaller one is allowed: ok",
       ),
-      fails: { new: "`memfd_create` is not there yet" },
+      fails: { typescript: "`memfd_create` is not there yet" },
     },
   ],
 )

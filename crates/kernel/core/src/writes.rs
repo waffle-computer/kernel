@@ -449,6 +449,7 @@ fn write_from(
     }
     let size = row.size().get();
     let start = start_of(handle, inode, spot);
+    crate::memory_files::seals::allow_write(edit.quiet(), inode, start + from.len() as f64)?;
     let count = fitting(start, from.len());
     if count == 0 {
         return Err(Errno::EFBIG.into());
@@ -691,6 +692,7 @@ pub fn size_of_file(size: i64) -> Result<f64, Errno> {
 #[inline(always)]
 pub fn resize(edit: Edit, by: &Process, inode: InodeId, size: f64, ms: f64) -> Result<bool, Halt> {
     let row = inode.row();
+    crate::memory_files::seals::allow_size(edit.quiet(), inode, size)?;
     if size == 0.0 {
         return Ok(empty(edit, inode, ms, Some(by)) > 0);
     }

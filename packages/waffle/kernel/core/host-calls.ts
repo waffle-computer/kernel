@@ -137,6 +137,7 @@ export interface Bound {
 }
 /** What the module offers to the Worker around it. */
 export interface KernelExports {
+  finish_memfd(caller: number, fd: number): number
   fork(caller: number, now: number): number
   spawn_child(caller: number, now: number, ...start: ChildWords): number
   end(caller: number, status: number, now: number): number
@@ -379,6 +380,10 @@ export abstract class HostCalls {
   }
   private get steps(): InSteps {
     return this.kernel as unknown as InSteps
+  }
+  /** Seal the private descriptor and reduce its rights before handing it to a listener. */
+  finishMemfd(slot: number, fd: number): number | undefined {
+    return this.call("finish_memfd", this.caller(slot), fd)
   }
   caller(slot: number): number {
     return slot | (this.worker << Caller.SLOT_BITS)

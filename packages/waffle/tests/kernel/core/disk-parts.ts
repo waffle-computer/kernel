@@ -5,9 +5,20 @@
  */
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { DiskCore, type Listed } from "../../../kernel/core/disk/disk.ts"
-import { eachRecord } from "../../../kernel/core-ts/files/src/shared/records.ts"
+import { eachRecord, Saved } from "../../../kernel/core-ts/files/src/shared/records.ts"
 import { endDisk, repair } from "../../../../../lab/combined/core/stops.ts"
-import { Changes, type Copy, DISK_OWNER, END, Head, PageField, PageState } from "../core.ts"
+import {
+  Changes,
+  type Copy,
+  DISK_OWNER,
+  END,
+  Head,
+  fileAt,
+  InodeField,
+  ModeFlag,
+  PageField,
+  PageState,
+} from "../core.ts"
 import {
   clearOldLinks,
   copyInto,
@@ -77,6 +88,35 @@ function heldIn({ h }: Volume): Map<number, number> {
   return new Map(Array.from(states.entries()).filter(([, state]) => (state & PageState.HELD) !== 0))
 }
 const cases: Cases = {
+  "a memory object stays off disk while its directory keeps the same bit"(f) {
+    const volume = new Volume()
+    const { h, core } = volume
+    const { store, at } = h.world
+    mkdir(h, "/later")
+    h.open("/later/mapped", CREATE)
+    const expected = new Map<number, number>()
+    for (const path of ["/later", "/later/mapped"]) {
+      const row = h.world.rowOf(path)
+      const field = at.inode + row * InodeField.WORDS + InodeField.MODE
+      const mode = store[field]!
+      store[field] = mode | ModeFlag.MEMORY_OBJECT
+      expected.set(fileAt(store, at, row), path === "/later" ? mode | ModeFlag.NAMES_COME : mode)
+    }
+    const before = takenInTypeScript(copyOf(volume.tables))
+    for (const records of [before.records, takeAll(core).records]) {
+      const found = new Map<number, number>()
+      for (const words of records)
+        eachRecord(words, {
+          inode: (id, _cut, from, start) => void found.set(id, from[start + Saved.MODE]!),
+          drop() {},
+          unname() {},
+          name() {},
+          text() {},
+          placed() {},
+        })
+      for (const [file, mode] of expected) f.equal("saved mode", found.get(file), mode)
+    }
+  },
   "all parts together take what TypeScript takes at once"(f) {
     const volume = new Volume().fill()
     f.equal("the save before", volume.disk.commit(), 0)

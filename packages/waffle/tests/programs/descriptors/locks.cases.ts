@@ -255,7 +255,7 @@ const cases: readonly Case[] = first.concat(ofEachKind, [
     name: "an open that fails to truncate a sealed file keeps the locks",
     script: "lock-ends sealed",
     out: lines("B write: EAGAIN", "open with O_TRUNC: EPERM", "B write: EAGAIN"),
-    fails: { new: "`memfd_create` is not there yet" },
+    fails: { typescript: "`memfd_create` is not there yet" },
   },
   {
     name: "a process that a signal ended has no locks any more when its parent hears of it",

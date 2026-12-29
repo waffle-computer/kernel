@@ -8,6 +8,7 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Fate, isWake, type Stop, tryAll } from "../../../../../lab/combined/core/stops.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
+import { Memfd } from "../../../kernel/core/regions.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { ActsAs } from "../../../kernel/core/shared-numbers.ts"
@@ -120,10 +121,14 @@ import { auditWatches } from "../audit/watches.ts"
 
 /** More calls of a program that the page can make. */
 interface Calls extends PageCalls {
+  readonly runtime_fs: PageCalls["runtime_fs"] & {
+    fd_add_seals(fd: number, seals: number): number
+  }
   readonly runtime_proc: PageCalls["runtime_proc"] & {
     pipe2(out: number, flags: number): number
   }
   readonly wasi_snapshot_preview1: PageCalls["wasi_snapshot_preview1"] & {
+    fd_allocate(fd: number, offset: bigint, length: bigint): number
     fd_write(fd: number, pieces: number, count: number, out: number): number
   }
 }
@@ -169,6 +174,13 @@ class Page {
     const answer = this.ask(call)
     if (answer === undefined) throw new Error("not in Rust")
     return answer
+  }
+  makeMemfd(): number {
+    const { core } = this
+    const bytes = core.putPath("file for the page")
+    return this.make(({ runtime_fs }) =>
+      runtime_fs.memfd_create(core.path, bytes, Memfd.ALLOW_SEALING, core.answer),
+    )
   }
   open(path: string, flags = 0, writes = false): number {
     const fd = this.openIfItMay(path, flags, writes)
@@ -679,6 +691,7 @@ const stops: Readonly<Record<string, Stop>> = {
 
 /** These stop a call in the middle, which only the build for tests can. */
 const NEEDS_STEPS = new Set([
+  "a page memfd interrupted at each store",
   "another one goes on where the page stopped",
   "the page goes on where its call was cut off",
   "a write that finds the lock taken after a part says how much went in",
@@ -959,9 +972,86 @@ async function emptyWhileSomebodySwaps(
   return { bytes: h.world.root.look(OF_SYSTEM).size, swaps }
 }
 
+const withMemfd = before((page) => works(page.makeMemfd()))
+const memoryStops: Readonly<Record<string, Stop>> = {
+  "create a memfd": { prepare: makeSlot, call: onPage((page) => works(page.makeMemfd())) },
+  "add a seal": {
+    prepare: withMemfd,
+    call: onPage(({ core, slot }) =>
+      core.make(slot, (calls) => (calls as Calls).runtime_fs.fd_add_seals(0, 2)),
+    ),
+  },
+  "allocate pages of a memfd": {
+    prepare: withMemfd,
+    call: onPage(({ core, slot }) =>
+      core.make(slot, (calls) =>
+        (calls as Calls).wasi_snapshot_preview1.fd_allocate(0, 0n, 32769n),
+      ),
+    ),
+  },
+  "seal a page descriptor": {
+    prepare: withMemfd,
+    call: onPage(({ core, slot }) =>
+      core.make(slot, (_, host, process) => host.finishMemfd(process, 0)!),
+    ),
+  },
+  "close the last memfd": {
+    prepare: withMemfd,
+    call: onPage((page) => page.close(0)),
+    several: true,
+  },
+}
 const cases: Readonly<Record<string, Case>> = {
+  "a page memfd allocation over the tmpfs limit leaves size and space unchanged"(f) {
+    const h = new Hand(false)
+    const { world } = h
+    const page = pageOf(world, pageProcess(world))
+    const path = "/open/reserved"
+    world.root.mount("/open", 70, 0o777)
+    const fd = page.open(path, Open.CREAT, true)
+    f.isTrue("new file", fd >= 0)
+    const before = h.head(Head.PAGES_LEFT)
+    const result = page.core.make(page.slot, (calls) =>
+      (calls as Calls).wasi_snapshot_preview1.fd_allocate(fd, 0n, BigInt(80 * PAGE)),
+    )
+    f.equal("insufficient room", result, Errno.NOSPC)
+    f.equal("no partial length", world.root.look(path).size, 0)
+    f.equal("no pages lost", h.head(Head.PAGES_LEFT), before)
+    f.equal("close", page.close(fd), 0)
+    f.isWhole(h)
+  },
+  "a page memfd interrupted at each store"(f) {
+    for (const [name, stop] of Object.entries(memoryStops)) {
+      const tried = tryAll(name, { ...stop, worker: PAGE_OWNER }, false, Fate.ENDS, () => [])
+      f.wrong.push(...tried.bad)
+      f.isTrue(name, tried.steps > 0)
+      const cuts = goOnAfterEach((what, ...both) => f.equal(name + " " + what, ...both), stop)
+      f.isTrue(name, cuts > 0)
+      console.log(name, tried.steps, cuts)
+    }
+  },
   ...PAGE_SOCKET_CASES,
   ...PAGE_PIPE_CASES,
+  async "a page memfd starts at zero and only permits reads"(f) {
+    const { world } = new Hand(false)
+    const page = pageOf(world, PAGE_ITSELF)
+    const { core, files } = page
+    const step = async (work: () => number): Promise<number> => work()
+    const bytes = new Uint8Array(BYTES_AT_ONCE + 3).fill(7)
+    const name = new TextEncoder().encode("transfer")
+    const fd = await files.createMemfd(bytes, name, step)
+    f.isTrue("created", fd >= 0)
+    f.equal("read from zero", page.read(fd), BYTES_AT_ONCE)
+    f.equal("first byte", core.bytes[core.data], bytes[0])
+    f.equal("tail", page.read(fd), 3)
+    f.equal("write", page.write(fd, 1), -Errno.BADF)
+    const errno = core.make(PAGE_ITSELF, ({ runtime_fs }) =>
+      runtime_fs.fd_get_seals(fd, core.answer),
+    )
+    f.equal("get seals", errno, 0)
+    f.equal("seal, shrink, grow and write", core.view.getUint32(core.answer, true), 15)
+    f.equal("close", page.close(fd), 0)
+  },
   "stat says the same to the page as to a program"(f) {
     const { world } = new Hand(false)
     world.root.mkfifo(NAMED_PIPE, 0o644)

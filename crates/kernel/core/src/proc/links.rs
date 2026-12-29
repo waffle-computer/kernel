@@ -138,6 +138,11 @@ fn say_file(
     opened: OpenedBy,
     called: Option<Called>,
 ) -> Result<(), Unsaid> {
+    if let Node::Stored(inode) = node
+        && crate::memory_files::say_name(quiet, inode, text)
+    {
+        return Ok(());
+    }
     let said = match node {
         Node::Stored(file) if !file.row().mode().get().is(FileType::Dir) => {
             match name_now(quiet, file, opened, called)? {

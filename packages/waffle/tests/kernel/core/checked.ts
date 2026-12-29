@@ -123,6 +123,10 @@ export const CALLS = [
   "fd_prestat_get",
   "fd_prestat_dir_name",
   "children_cpu_time",
+  "memfd_create",
+  "fd_get_seals",
+  "fd_add_seals",
+  "fd_allocate",
 ] as const
 export interface Counted {
   /** Answered without JavaScript. */

@@ -263,6 +263,8 @@ export enum P {
   Closing = 77,
   /** The wake word with which it went to sleep, see `asleepAt`, or 0 while it runs or waits for its turn. Only `/proc` asks. */
   Asleep = 78,
+  /** The memory file of a shared futex, plus one. Zero for a private wait. */
+  FutexIn = 79,
   /** The signal that a thread has taken for its process until the handler begins, or 0. When it leaves before, the next program gets it. */
   Taken = 80,
   /** Which of its limits the process has set, a bit each. The others are as every process begins with them. */
@@ -483,7 +485,16 @@ export enum M {
    * tables. In one word, because those who add these up take no lock, and what is kept becomes a part of the memory meanwhile.
    */
   Counts = 8,
-  WORDS = 9,
+  /** The current turn, the two words of its thread counts, and whether a writer was lost. */
+  Turn = 9,
+  In = 10,
+  InNext = 11,
+  Torn = 12,
+  /** Where the program keeps its store notes. */
+  Notes = 13,
+  /** Its first mapping, plus one. */
+  Maps = 14,
+  WORDS = 16,
 }
 export enum MemoryState {
   None = 0,
