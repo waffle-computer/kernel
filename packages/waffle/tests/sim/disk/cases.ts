@@ -498,6 +498,19 @@ export const lossBesideGap: DiskInput = {
   ),
   loose: 2,
 }
+/**
+ * The first commit is left out, and the first one after that is on its way when its tab ends. The last tab saves that again. No root record
+ * after that arrives whole, though each says that the commit was saved.
+ */
+export const savedInPart: DiskInput = {
+  ...scenario(
+    CHROMIUM,
+    turn([write, sync], { ...killedAtFlushOf(Aim.LOG), ...losing(Aim.CONTENTS) }),
+    turn([other, sync], killedAtFlushOf(Aim.LOG)),
+    turn([sync], { ...HIDDEN, faults: [tears(1, WITH_MARK, { times: FOREVER })], probes: 1 }),
+  ),
+  loose: APART,
+}
 /** A new volume, and one whose second root record arrives only in part at first. */
 export const newVolume = onLooseDisk()
 export const newVolumeTorn = onLooseDisk(tears(1, WITH_MARK))

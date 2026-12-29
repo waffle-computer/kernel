@@ -16,7 +16,7 @@ import { Damaged } from "../../../store/disk/damage.ts"
 import { VolumeFile, type SiteStorage } from "../../../store/disk/disk-file.ts"
 import type { OpenFile } from "../../../store/disk/disk-loop.ts"
 import { Index } from "../../../store/disk/index.ts"
-import { leadsToSame, R, readRoots } from "../../../store/disk/root.ts"
+import { findRoots, leadsToSame, R, readRoots } from "../../../store/disk/root.ts"
 import { ROOT_BLOCKS } from "../../../store/disk/space.ts"
 import { Tree } from "../../../store/disk/tree.ts"
 import { coreInTypescript } from "./calls-in-typescript.ts"
@@ -646,12 +646,13 @@ export function traces(file: OpenFile): {
   readonly hasTwoTrees: boolean
   readonly isNameless: boolean
 } {
-  const roots = readRoots(file)
+  const { whole: roots, saved: torn = 0 } = findRoots(file)
   const [root] = roots
   if (!root) return { highest: 0, saved: 0, hasTwoTrees: false, isNameless: hasContents(file) }
   return {
     highest: Math.max(0, ...pieces(file, root).map(({ group }) => group)),
-    saved: Math.max(...roots.map((record) => record[R.LOG_SAVED]!)),
+    // A part of a record can be all that says that a commit is missing.
+    saved: Math.max(torn, ...roots.map((record) => record[R.LOG_SAVED]!)),
     hasTwoTrees: roots.length > 1 && !leadsToSame(roots[0]!, roots[1]!),
     isNameless: false,
   }
