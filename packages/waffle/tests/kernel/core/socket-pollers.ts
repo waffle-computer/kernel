@@ -20,17 +20,16 @@ export function capacity({ h }: Talker): number {
 /** Verify every wake word before returning the last process to poll again. */
 export function polling({ f, h }: Talker, questions: readonly Asked[]): () => Talker {
   const { kernel, tasks } = h.world
-  const waiting = []
   const perWord = KernelRows.MOST_PROCS / KernelRows.MASK_WORDS
   // Only the observers inherit the sockets. The intervening processes need no open files.
   const empty = tasks[2]!
-  for (let i = 0; i < KernelRows.MASK_WORDS; i++) {
+  const waiting = Array.from({ length: KernelRows.MASK_WORDS }, (_, i) => {
     for (let n = 1; i > 0 && n < perWord; n++) childOf(h, empty)
     const child = childOf(h, h.task)
     const observer = new Talker(f, h, child)
     f.equal("poll sleeps", observer.program.poll(...questions), undefined)
-    waiting.push({ slot: child.slot, wake: kernel.proc(child.slot, P.Wake), observer })
-  }
+    return { slot: child.slot, wake: kernel.proc(child.slot, P.Wake), observer }
+  })
   return () => {
     for (const { slot, wake } of waiting)
       f.isTrue(`process ${slot} is awake`, kernel.proc(slot, P.Wake) !== wake)
