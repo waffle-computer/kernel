@@ -23,8 +23,8 @@ use ground::text::Text;
 
 mod allocate;
 mod rollback;
-mod space;
 pub mod seals;
+mod space;
 
 /// No mount point or per-mount limit. Pages count against the shared tmpfs limit.
 pub const ANONYMOUS: i32 = store::MAX_VOLUMES;
