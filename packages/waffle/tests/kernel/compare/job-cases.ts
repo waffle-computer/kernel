@@ -1,5 +1,5 @@
 /** What a Worker asks the kernel for when it hands over a process or a thread, takes one, or begins another program. */
-import { addProgram, beginWorker, demandWorker, finishJob, nextJob, roomForWorkers, setIdle, setRoom, setSpare } from "../worker-jobs.ts"
+import { dispatchJob, giveJob, addProgram, beginWorker, demandWorker, finishJob, nextJob, roomForWorkers, setIdle, setRoom, setSpare } from "../worker-jobs.ts"
 import { Signal, SignalMode } from "../../../kernel/abi/wire.ts"
 import { FOREIGN } from "../../../kernel/late/vouched.ts"
 import {
@@ -83,7 +83,7 @@ function begins(p: Program, ...kinds: readonly Job[]): void {
   for (const kind of kinds) addProgram(p.kernel, PROGRAM, kind)
 }
 const send = (p: Program, request: JobRequest, queue = true): unknown =>
-  p.kernel.dispatchJob(p.task.slot, request, queue)
+  dispatchJob(p.kernel, p.task.slot, request, queue)
 /** Blocks for the caller. Answers the job that has its data there. */
 function withData(p: Program, bytes: number, kind = Job.Exec): JobRequest {
   const block = p.kernel.reserve(p.task.slot, bytes)
@@ -160,10 +160,10 @@ const JOBS: Cases = {
   },
   "give a process whose program was a file to a certain Worker": {
     prepare: (p) => runsFile(p.world, p.task.slot),
-    call: (p) => p.kernel.giveJob(p.task.slot, OTHER, START),
+    call: (p) => giveJob(p.kernel, p.task.slot, OTHER, START),
   },
   "give a process to a certain Worker": {
-    call: (p) => p.kernel.giveJob(p.task.slot, OTHER, START),
+    call: (p) => giveJob(p.kernel, p.task.slot, OTHER, START),
   },
   "learn programs": {
     call: (p) => {
@@ -173,7 +173,7 @@ const JOBS: Cases = {
     },
   },
   "take a process that was given to this Worker": {
-    prepare: (p) => p.kernel.giveJob(childOf(p).slot, WORKER, START),
+    prepare: (p) => giveJob(p.kernel, childOf(p).slot, WORKER, START),
     call: (p) => [nextJob(p.kernel, false), nextJob(p.kernel, true)].join(),
   },
   "take the process that has waited longest": {
@@ -227,7 +227,7 @@ const JOBS: Cases = {
     call: (p) => nextJob(p.kernel),
   },
   "finish a job": {
-    prepare: (p) => p.kernel.giveJob(p.task.slot, WORKER, withData(p, 2 * BLOCK_BYTES)),
+    prepare: (p) => giveJob(p.kernel, p.task.slot, WORKER, withData(p, 2 * BLOCK_BYTES)),
     call: (p) => finishJob(p.kernel, p.task.slot),
   },
   "reserve blocks": { call: (p) => p.kernel.reserve(p.task.slot, 2 * BLOCK_BYTES + 1) },
@@ -601,8 +601,9 @@ const PAGES: Cases = {
     prepare: comes,
     call: ({ kernel, task }) => {
       beginWorker(kernel)
-      kernel.setLoad(3)
-      kernel.setActive(2)
+      const host = kernel.core ?? kernel
+      host.setLoad(3)
+      host.setActive(2)
       setSpare(kernel, true)
       kernel.setRunning(task.slot, true)
       demandWorker(kernel)
@@ -659,7 +660,8 @@ const PAGES: Cases = {
     isInPieces: true,
     call: ({ kernel }) => {
       setRoom(kernel, 5)
-      kernel.allow(OTHER, 77)
+      const host = kernel.core ?? kernel
+      host.allow(OTHER, 77)
       return roomForWorkers(kernel)
     },
   },

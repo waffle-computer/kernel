@@ -63,8 +63,9 @@ function lives(p: Program): void {
   kernel.keepMemory(lost.slot, needs({ pages: 2, most: SOME_PAGES }), ALL_ROOM)
   kernel.madeMemory(lost.slot, 2)
   if (kernel.reserve(lost.slot, 2 * BLOCK_BYTES) === NONE) throw new Error("no blocks")
-  kernel.setLoad(SOME_PROCESSES)
-  kernel.setActive(SOME_PROCESSES)
+  const host = kernel.core ?? kernel
+  host.setLoad(SOME_PROCESSES)
+  host.setActive(SOME_PROCESSES)
   setSpare(kernel, true)
   kernel.countMemory(SOME_PAGES)
 }

@@ -1,8 +1,9 @@
 import { afterAll, expect, test } from "bun:test"
 import { G, Job, NONE, P, W, WORKER_BASE, WorkerState } from "../core.ts"
 import { chooseForFile } from "../scene.ts"
-import { addProgram, setIdle, beginWorker, demandWorker, finishJob, nextJob, queuedJobs, roomForWorkers, setRoom, setSpare } from "../worker-jobs.ts"
-import { makeWorld } from "../world.ts"
+import { START } from "../core/relatives.ts"
+import { giveJob, dispatchJob, addProgram, setIdle, beginWorker, demandWorker, finishJob, nextJob, queuedJobs, roomForWorkers, setRoom, setSpare } from "../worker-jobs.ts"
+import { makeWorld, newWorker, OTHER } from "../world.ts"
 
 await chooseForFile(afterAll)
 
@@ -57,4 +58,32 @@ test("a busy Worker takes its registered thread job and clears the job on comple
   finishJob(kernel, slot)
   expect(kernel.proc(slot, P.Job)).toBe(Job.None)
   expect(nextJob(kernel)).toBe(NONE)
+})
+
+test("a job addressed to one Worker bypasses the queue", () => {
+  const { kernel, at, tasks, seat } = makeWorld()
+  const other = newWorker(kernel.memory, at, OTHER, tasks).kernel
+  beginWorker(other)
+  const { slot } = seat.proc
+  giveJob(kernel, slot, OTHER, START)
+  expect(queuedJobs(kernel)).toBe(0)
+  expect(nextJob(other, false)).toBe(slot)
+  expect(kernel.proc(slot, P.Worker)).toBe(OTHER)
+  expect(other.takeJob(slot).kind).toBe(Job.Exec)
+  finishJob(other, slot)
+  expect(kernel.proc(slot, P.Job)).toBe(Job.None)
+})
+
+test("a job that needs an idle Worker waits only when queuing is allowed", () => {
+  const { kernel, seat } = makeWorld()
+  const { slot } = seat.proc
+  expect(dispatchJob(kernel, slot, START, false)).toBe(false)
+  expect(queuedJobs(kernel)).toBe(0)
+  expect(dispatchJob(kernel, slot, START, true)).toBe(true)
+  expect(queuedJobs(kernel)).toBe(1)
+  beginWorker(kernel)
+  addProgram(kernel, START.module, START.kind)
+  expect(nextJob(kernel)).toBe(slot)
+  expect(queuedJobs(kernel)).toBe(0)
+  finishJob(kernel, slot)
 })

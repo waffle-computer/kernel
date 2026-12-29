@@ -1,5 +1,5 @@
 /** Two Workers with the same tables. Only a Worker that has heard of a memory can use it. */
-import { addProgram, beginWorker, nextJob, queuedJobs } from "../worker-jobs.ts"
+import { dispatchJob, addProgram, beginWorker, nextJob, queuedJobs } from "../worker-jobs.ts"
 import { afterAll, expect, test } from "bun:test"
 import { Job, type Kernel, type Task } from "../../../kernel/core.ts"
 import { MemoryBudget } from "../../../kernel/worker/instances/memory-budget.ts"
@@ -42,12 +42,12 @@ test.each([Job.Resume, Job.ResumeWhole])(
     const job = { kind, module: PROGRAM, block: 0, bytes: 0, value: 0, arena: 0, from: 0 }
     // The page may never deliver the message. The sender can still run the process here.
     for (const queue of [false, true]) {
-      expect(kernel.dispatchJob(child.slot, job, queue)).toBe(false)
+      expect(dispatchJob(kernel, child.slot, job, queue)).toBe(false)
       expect(queuedJobs(kernel)).toBe(0)
       expect(mine.memoryFor(program, child.slot, FIRST).memory.number).toBe(number)
     }
     other.learn(known)
-    expect(kernel.dispatchJob(child.slot, job, true)).toBe(true)
+    expect(dispatchJob(kernel, child.slot, job, true)).toBe(true)
     expect(nextJob(beside)).toBe(child.slot)
     expect(other.memoryFor(program, child.slot, FIRST).memory.number).toBe(number)
   },

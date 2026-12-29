@@ -3,7 +3,7 @@
  * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core, and
  * of a Worker that goes on after such a call, as when a stack is full.
  */
-import { addProgram, beginWorker, finishJob, nextJob, setIdle } from "../worker-jobs.ts"
+import { giveJob, addProgram, beginWorker, finishJob, nextJob, setIdle } from "../worker-jobs.ts"
 import { setProcessWord } from "../processes.ts"
 import { ALL_ROOM, giveMemory, GROWTH_LIMITS, needs } from "../given-memory.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
@@ -1562,7 +1562,7 @@ const single: Readonly<Record<string, Stop>> = {
   },
   "give a process to another Worker": {
     prepare: aChild,
-    call: (h) => h.world.kernel.giveJob(LAST.at, OTHER, START),
+    call: (h) => giveJob(h.world.kernel, LAST.at, OTHER, START),
     wakes: true,
   },
   "give a process whose program was a file to another Worker": {
@@ -1570,14 +1570,14 @@ const single: Readonly<Record<string, Stop>> = {
       aChild(h)
       runsFile(h.world, LAST.at)
     },
-    call: (h) => h.world.kernel.giveJob(LAST.at, OTHER, START),
+    call: (h) => giveJob(h.world.kernel, LAST.at, OTHER, START),
     wakes: true,
   },
   "take a process": {
     prepare: (h) => {
       aChild(h)
       beginWorker(h.world.kernel)
-      h.world.kernel.giveJob(LAST.at, WORKER, START)
+      giveJob(h.world.kernel, LAST.at, WORKER, START)
     },
     call: (h) => nextJob(h.world.kernel),
   },
@@ -1586,7 +1586,7 @@ const single: Readonly<Record<string, Stop>> = {
       const { kernel } = h.world
       aChild(h)
       const [block, bytes] = [kernel.reserve(LAST.at, 2 * BLOCK_BYTES), 2 * BLOCK_BYTES]
-      kernel.giveJob(LAST.at, WORKER, { ...START, block, bytes })
+      giveJob(kernel, LAST.at, WORKER, { ...START, block, bytes })
     },
     call: (h) => finishJob(h.world.kernel, LAST.at),
   },

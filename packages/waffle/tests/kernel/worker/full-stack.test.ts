@@ -2,7 +2,7 @@
  * What another Worker or the page sends begins on the stack of a program that is about to wait here, and that can be nearly
  * full. If the new one has to wait itself before it runs, nobody would hear what fails in there, or it would end with `ENOMEM`.
  */
-import { addProgram, beginWorker, setIdle } from "../worker-jobs.ts"
+import { giveJob, addProgram, beginWorker, setIdle } from "../worker-jobs.ts"
 import { expect } from "bun:test"
 import { sh } from "./driver.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
@@ -142,7 +142,7 @@ async function withSender(arrives = (_slot: number): void => {}) {
   kernel.dispatchJob = (slot, job, queue) => {
     if (!dispatchJob.call(kernel, slot, job, queue)) return false
     host.comes = () => {
-      other.giveJob(slot, kernel.worker, job)
+      giveJob(other, slot, kernel.worker, job)
       setIdle(other, true)
       arrives(slot)
     }

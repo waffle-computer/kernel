@@ -1,5 +1,5 @@
 /** The Workers for programs that bring JavaScript along: when a page has them, and what it tells them. All of its Workers are played. */
-import { beginWorker, demandWorker, nextJob, roomForWorkers, setSpare } from "../worker-jobs.ts"
+import { giveJob, beginWorker, demandWorker, nextJob, roomForWorkers, setSpare } from "../worker-jobs.ts"
 import { createHost, startFor, setProcessWord } from "../processes.ts"
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import type { PageAdapter } from "../../../kernel/lane/adapters.ts"
@@ -294,7 +294,7 @@ function giveAndKill({ kernel, memory, at }: System): boolean {
   expect(pid).toBeGreaterThan(0)
   const slot = nextJob(first)
   expect(slot).toBeGreaterThanOrEqual(0)
-  first.giveJob(slot, LANES, first.takeJob(slot))
+  giveJob(first, slot, LANES, first.takeJob(slot))
   kernel.kill(pid, Signal.KILL)
   return kernel.dyingIn(LANES) === pid
 }

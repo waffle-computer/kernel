@@ -1,5 +1,6 @@
 /** Workers that a test plays on the program's own tables. */
-import { G, type Job, type Kernel, NONE } from "./core.ts"
+import { JobFor } from "../../kernel/core/shared-numbers.ts"
+import { G, type Job, type JobRequest, type Kernel, NONE } from "./core.ts"
 
 export function beginWorker(kernel: Kernel): void {
   const { core } = kernel
@@ -47,3 +48,18 @@ export function setRoom(kernel: Kernel, room: number): void {
 }
 export const roomForWorkers = ({ words }: Kernel): number => Atomics.load(words, G.Room)
 export const queuedJobs = ({ words }: Kernel): number => Atomics.load(words, G.Queued)
+
+/** A job for this Worker in particular cannot wait in the general queue. */
+export function giveJob(kernel: Kernel, slot: number, worker: number, job: JobRequest): void {
+  const { core } = kernel
+  if (!core) return kernel.giveJob(slot, worker, job)
+  if (core.sendJob(slot, worker, job) !== true) throw new Error(`no job for Worker ${worker}`)
+}
+
+export function dispatchJob(kernel: Kernel, slot: number, job: JobRequest, queue: boolean): boolean {
+  const { core } = kernel
+  if (!core) return kernel.dispatchJob(slot, job, queue)
+  const sent = core.sendJob(slot, queue ? JobFor.ANYBODY : JobFor.IDLE, job)
+  if (typeof sent !== "boolean") throw new Error("the host did not answer the job request")
+  return sent
+}
