@@ -3,6 +3,7 @@
  * broken in memory. Whoever finds that, the app hears once which row it is, and each call that waits or comes later says the same.
  * Nothing is saved from then on, nothing of the runtime is left on the page, and the next one finds what was saved before.
  */
+import type { Machine, StartMachine } from "../../../../../kernel/page/api/page.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import { BrokenWord } from "../../../../../kernel/core/shared-numbers.ts"
 import {
@@ -56,6 +57,8 @@ const NOBODY = 0x7fffffff
 const SOME_PROCESSES = 8
 const LETTERS_COUNT = 1000
 
+type Files = Machine["files"]
+
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 /** What a call says that has to fail. */
 const refusal = (call: Promise<unknown>): Promise<string> =>
@@ -63,19 +66,23 @@ const refusal = (call: Promise<unknown>): Promise<string> =>
 
 const isFoundBySave = (finder: Finder): boolean =>
   finder === Finder.DISK || finder === Finder.LAST_SAVE
-/** Breaks a row, and answers what the app has to hear of it. The lock is held. */
-function breakRow({ files }: Place, finder: Finder): string {
-  const { w, at, memory } = files
+const rowOf = ({ at }: Files, entry: number): number => (entry - at.dentry) / D.WORDS
+/** Breaks the row of a name so that the next save takes it first. Answers what the app has to hear of it. The lock is held. */
+function breakSave(files: Files, entry: number): string {
+  const { w } = files
+  const row = rowOf(files, entry)
+  w[entry + D.PARENT] = 0
+  w[entry + D.DIRTY] = w[Head.DIRTY_DENTRIES]!
+  w[Head.DIRTY_DENTRIES] = row
+  return `Broken kernel table: dirty entry without parent at row ${row}`
+}
+/** The same for each finder. */
+function breakRow(files: Files, finder: Finder): string {
+  const { w, memory } = files
   const rows = new FileRows(files)
   const entry = rows.entryIn(w[rows.entryIn(ROOT_INO, "work") + D.CHILD]!, NAME)
-  const row = (entry - at.dentry) / D.WORDS
-  if (isFoundBySave(finder)) {
-    // The next save takes it first.
-    w[entry + D.PARENT] = 0
-    w[entry + D.DIRTY] = w[Head.DIRTY_DENTRIES]!
-    w[Head.DIRTY_DENTRIES] = row
-    return `Broken kernel table: dirty entry without parent at row ${row}`
-  }
+  if (isFoundBySave(finder)) return breakSave(files, entry)
+  const row = rowOf(files, entry)
   w[entry + D.CHILD] = 0
   if (finder === Finder.GONE) leaveWithLock(new Int32Array(memory), w, row)
   return `Broken kernel table: entry without child at row ${row}`
@@ -88,10 +95,10 @@ function leaveWithLock(words: Int32Array, w: Int32Array, row: number): void {
   const owner = HOME + 1
   Atomics.store(w, Head.LOCK, ownerWord(owner, w[Head.RETIRED + owner]!))
 }
-function broken(place: Place, finder: Finder): Promise<string> {
-  const { lock } = place.files
+function broken(files: Files, finder: Finder): Promise<string> {
+  const { lock } = files
   return lock.whenTaken(() => {
-    const reason = breakRow(place, finder)
+    const reason = breakRow(files, finder)
     if (finder !== Finder.GONE) lock.drop()
     return reason
   })
@@ -206,7 +213,7 @@ async function goThrough(place: Place, finder: Finder, begin: Begin): Promise<vo
   await filesystem.writeFileDurable(SAVED, CONTENTS)
   const waiting = await begin(runtime)
   await filesystem.writeFile(UNSAVED, CONTENTS)
-  const reason = await broken(place, finder)
+  const reason = await broken(place.files, finder)
   const words = new Int32Array(place.files.memory)
   await find(place, waiting, finder, reason)
   if (!(await until(() => runtime.disposed))) throw new Error("the runtime goes on")
@@ -251,15 +258,52 @@ async function live(options: RuntimeOptions, finder: Finder, begin: Begin): Prom
     URL.revokeObjectURL(adapter)
   }
 }
-const brokenIn = (system: string, begin: Begin, finder: Finder): PageCase => ({
-  name: `a broken table ${system}, ${finder}`,
+/** The system is there, and the start goes on. Then a row breaks, and the disk Worker finds it and ends. */
+function breakInStart(start: StartMachine, hear: (reason: string) => void): StartMachine {
+  return async (...given) => {
+    const machine = await start(...given)
+    const { files } = machine
+    const { lock, memory } = files
+    const reason = await lock.whenTaken(() => {
+      const said = breakSave(files, new FileRows(files).entryIn(ROOT_INO, "etc"))
+      lock.drop()
+      return said
+    })
+    hear(reason)
+    files.askSync()
+    const words = new Int32Array(memory)
+    if (!(await until(() => Atomics.load(words, G.Broken) !== BrokenWord.NONE)))
+      throw new Error("the disk Worker has found nothing")
+    return machine
+  }
+}
+/** The start fails with it, and the volume is not lost. */
+async function startInVain(options: RuntimeOptions): Promise<void> {
+  const heard: string[] = []
+  let reason = "no row is broken"
+  const start = breakInStart(Place.start, (found) => (reason = found))
+  const onError = (error: unknown): void => void heard.push(message(error))
+  const { runtime } = new Place({ ...options, onError }, start)
+  const { filesystem } = runtime
+  filesystem.onOwnershipLost = (loss) => void heard.push(`lost: ${loss.message}`)
+  mustBe("the start", await refusal(filesystem.ready()), reason)
+  mustBe("dispose()", await refusal(runtime.dispose()), reason)
+  mustBe("what the app has heard", heard.join(), reason)
+  mustBe("whether the volume is lost", filesystem.ownershipLost, false)
+}
+const save = (options: RuntimeOptions): Promise<unknown> =>
+  withRuntime(options, ({ filesystem }) => filesystem.writeFileDurable(SAVED, CONTENTS))
+
+/** `use` leaves nothing in the page, and what was saved before is still there. */
+const brokenCase = (name: string, use: (options: RuntimeOptions) => Promise<void>): PageCase => ({
+  name: `a broken table ${name}`,
   right: { left: {}, uncaught: [], saved: CONTENTS },
   async got(before) {
     await before.runtime.dispose()
     const options = inVolume("broken-table")
     const uncaught = new Uncaught()
     try {
-      const left = await leftBy(() => live(options, finder, begin))
+      const left = await leftBy(() => use(options))
       const saved = await withRuntime(options, ({ filesystem }) => filesystem.readText(SAVED))
       return { left, uncaught: uncaught.heard, saved }
     } finally {
@@ -270,7 +314,16 @@ const brokenIn = (system: string, begin: Begin, finder: Finder): PageCase => ({
 
 /** Only the core in Rust looks for broken tables. */
 export const brokenCases: readonly PageCase[] = pageCore.core
-  ? Object.entries(SYSTEMS).flatMap(([system, begin]) =>
-      Object.values(Finder).map((finder) => brokenIn(system, begin, finder)),
-    )
+  ? Object.entries(SYSTEMS)
+      .flatMap(([system, begin]) =>
+        Object.values(Finder).map((finder) =>
+          brokenCase(`${system}, ${finder}`, (options) => live(options, finder, begin)),
+        ),
+      )
+      .concat(
+        brokenCase(`in a start, ${Finder.DISK}`, async (options) => {
+          await save(options)
+          await startInVain(options)
+        }),
+      )
   : []

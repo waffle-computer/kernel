@@ -152,15 +152,16 @@ async function begin(
 }
 /** What `work` answers. When it fails, the machine is stopped, and why it failed is what the calls tell. */
 async function orStopped<T>(
-  { files, stop }: Machine,
+  { kernel, files, stop }: Machine,
   { ending, life }: Pick<Page, "ending" | "life">,
   work: () => Promise<T>,
 ): Promise<T> {
   try {
     return await work()
   } catch (error) {
-    // The disk Worker marks its end before the page hears of it, and nobody tells the page any more once the machine stops.
-    if (hasLostVolume(files)) life.ownership.lose(lossOf(files.w))
+    // The disk Worker marks its end before the page hears of it, and nobody tells the page any more once the machine stops. When it has
+    // ended because of a broken table, the volume is not lost.
+    if (!kernel.broken.found() && hasLostVolume(files)) life.ownership.lose(lossOf(files.w))
     // What goes wrong here is for `dispose()`, which asks for that end again.
     await stop().catch(() => ending.onClose(async () => void (await stop())))
     throw error
