@@ -79,7 +79,7 @@ function texts(disk: Mounted["disk"]): number[] {
   return files
 }
 
-function fill({store,disk}: Mounted, path: string, first: number, bytes = BYTES, source = OLD) {
+function fill({ store, disk }: Mounted, path: string, first: number, bytes = BYTES, source = OLD) {
   const { row, ino } = fileAt(store, path, source, bytes.length)
   const { rust } = new OwnPage(newWorker(store.memory, store.at, WORKER, []))
   for (;;) {
@@ -93,11 +93,9 @@ function fill({store,disk}: Mounted, path: string, first: number, bytes = BYTES,
   }
 }
 
-function empty(store: Programs, path: string, atOpen: boolean) {
-  const flags = atOpen ? OpenFlag.WRITE | OpenFlag.TRUNC : OpenFlag.WRITE
-  const fd = store.open(path, flags, 0)
+function empty(store: Programs, path: string) {
+  const fd = store.open(path, OpenFlag.WRITE | OpenFlag.TRUNC, 0)
   expect(fd).toBeGreaterThan(0)
-  if (!atOpen) expect(store.truncate(fd, 0)).toBe(0)
   fileAt(store, path, undefined, 0)
   expect(store.close(fd)).toBe(0)
 }
@@ -152,7 +150,7 @@ for (const tree of [false, true]) {
       for (const ino of files.slice(0, 2))
         expect(disk.index.tree.find(ino, Item.BLOCKS, 0)).toBe(true)
       expect(fill(partial, "/arrives", PREFIX)).toBe(0)
-      empty(store, "/emptied", false)
+      empty(store, "/emptied")
       expectRemoved(store, "/removed")
       const after = reopen(partial, tree)
       const half = fileAt(after.store, "/half", OLD, BYTES.length)
@@ -198,25 +196,46 @@ test("rescuing a missing source record preserves its neighbours", () => {
   fileAt(left.store, "/good/tool", OLD, 50)
 })
 
-test("truncation clears a pending source even when the size is already zero", () => {
+test("opening with truncation clears a source even when the size is already zero", () => {
   const { store } = open(new MemoryFile())
   for (const size of [0, 2_000_000]) {
-    for (const atOpen of [false, true]) {
-      const path = `/pending-${size}-${atOpen}`
-      // Only an image needs a source when there are no bytes to fetch.
-      expect(imageFile(store, path, OLD, size)).toBe(0)
-      fileAt(store, path, OLD, size)
-      empty(store, path, atOpen)
-    }
+    const path = `/pending-${size}`
+    // Only an image needs a source when there are no bytes to fetch.
+    expect(imageFile(store, path, OLD, size)).toBe(0)
+    fileAt(store, path, OLD, size)
+    empty(store, path)
   }
   expect(check(store)).toEqual([])
 })
 
 test.skipIf(core === Core.TYPESCRIPT)(
+  "descriptor truncation clears a renewed image even when its size is already zero",
+  () => {
+    const tab = open(new MemoryFile())
+    const { store } = tab
+    for (const size of [0, 2_000_000]) {
+      const path = `/updated-${size}`
+      // An ordinary open would first bring the bytes. Hold the descriptor across the image change.
+      expect(imageFile(store, path, OLD, 0)).toBe(0)
+      expect(fill(tab, path, 0, new Uint8Array(0))).toBe(0)
+      fileAt(store, path, undefined, 0)
+      const fd = store.open(path, OpenFlag.WRITE, 0)
+      expect(fd).toBeGreaterThan(0)
+      expect(imageFile(store, path, NEW, size)).toBe(0)
+      fileAt(store, path, NEW, size)
+      expect(store.truncate(fd, 0)).toBe(0)
+      fileAt(store, path, undefined, 0)
+      expect(store.close(fd)).toBe(0)
+    }
+    expect(check(store)).toEqual([])
+  },
+)
+
+test.skipIf(core === Core.TYPESCRIPT)(
   "regrowth after renewal or truncation cannot expose a partial fill",
   () => {
     const tab = open(new MemoryFile())
-    const {store} = tab
+    const { store } = tab
     for (const path of ["/other", "/emptied"]) {
       expect(imageFile(store, path, OLD, BYTES.length)).toBe(0)
       expect(fill(tab, path, 0)).toBe(PREFIX)
@@ -225,7 +244,7 @@ test.skipIf(core === Core.TYPESCRIPT)(
     const prefix = programOf(100, 27)
     expect(imageFile(store, "/other", NEW, prefix.length)).toBe(0)
     expect(fill(tab, "/other", 0, prefix, NEW)).toBe(0)
-    empty(store, "/emptied", true)
+    empty(store, "/emptied")
     for (const path of ["/other", "/emptied"]) {
       const fd = store.open(path, OpenFlag.WRITE, 0)
       expect(fd).toBeGreaterThan(0)
@@ -245,7 +264,7 @@ test("distinct pending sources return with repeatedly evicted names", () => {
   const dirs = 40
   const perDir = 30
   const files = dirs * perDir
-  const side = diskSide(store.memory,store.at)
+  const side = diskSide(store.memory, store.at)
   const path = (i: number) => `/d${Math.floor(i / perDir)}/f${i}`
   const source = (i: number) => OLD.map((word) => word * (i + 1))
   for (let d = 0; d < dirs; d++) expect(store.mkdir("/d" + d, 0o755)).toBe(0)
