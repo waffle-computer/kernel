@@ -10,7 +10,7 @@ import {
   type SharedMemoryPlatform,
 } from "../../../memory/platform.ts"
 import { SharedMemoryAdmissionError, SharedMemoryLedger } from "../../../memory/reservations.ts"
-import { kernelLayout, newMemory } from "../core.ts"
+import { kernelLayout } from "../core.ts"
 import { chooseForFile } from "../scene.ts"
 import { PlayedWorker } from "./played.ts"
 import { makeWorld } from "../world.ts"
@@ -29,7 +29,7 @@ test("tables and what Workers have made count until all of them are gone", () =>
   const { ledger, counted } = countedOn()
   const at = kernelLayout()
   const tables = counted.makeTables(at)
-  expect(tables.byteLength).toBe(newMemory(at).byteLength)
+  expect(tables.byteLength).toBe(at.base * Int32Array.BYTES_PER_ELEMENT + at.bytes)
   counted.addWasm((256 * MIB) / PAGE)
   expect(reserved(ledger)).toBe(tables.byteLength + 256 * MIB)
   // The runtime is over, but its Workers may still be there.
