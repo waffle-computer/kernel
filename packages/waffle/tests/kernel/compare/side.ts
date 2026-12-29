@@ -1,4 +1,5 @@
 /** A system with one version of the kernel's core, in which a case is tried. */
+import { setProcessWord } from "../processes.ts"
 import {
   BLOCK_BASE,
   BLOCK_BYTES,
@@ -306,7 +307,7 @@ export class Side {
   private leaveAlone(): void {
     const { kernel, tasks } = this.program.world
     kernel.beFirst(0)
-    for (const { slot } of tasks) kernel.setProc(slot, P.Worker, OTHER)
+    for (const { slot } of tasks) setProcessWord(kernel, slot, P.Worker, OTHER)
     const child = this.program.fork(WORKER)
     if (typeof child === "number") throw new Error(`no child: ${child}`)
     this.program.children.length = 0

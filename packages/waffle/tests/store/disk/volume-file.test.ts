@@ -1,5 +1,6 @@
 import { expect, setSystemTime, spyOn, test } from "bun:test"
 import {
+  type Directory,
   HandleLost,
   SiteCleared,
   VolumeFile,
@@ -383,6 +384,101 @@ test("whoever waited for the volume through a clear does not open it", async () 
   storage.site++
   await expect(VolumeFile.open("main", root, storage)).rejects.toThrow(SiteCleared)
   expect(storage.calls).toEqual([])
+})
+
+/** What tells a start of the clear. */
+const TELLERS = [
+  { by: "its old sign", madeAt: () => 0, isMoved: false },
+  { by: "the folder, beside a young sign", madeAt: () => Date.now(), isMoved: true },
+  { by: "the folder alone", madeAt: undefined, isMoved: true },
+]
+/** The next call of `root` for a file goes to the browser after a clear, and after a new tab has saved something. */
+function clearBeforeFile(storage: FakeStorage, root: Directory, clear: () => void): void {
+  const { getFileHandle } = root
+  spyOn(root, "getFileHandle").mockImplementationOnce(async (name, options) => {
+    clear()
+    storage.files.clear()
+    const next = await open(storage)
+    next.write(new Uint8Array([1, 2, 3]), { at: 0 })
+    next.close()
+    return getFileHandle.call(root, name, options)
+  })
+}
+/** What was there before the clear. Browsers make a known file under its old name then. */
+const BEFORE: readonly { readonly of: string; readonly old: Sizes }[] = [
+  { of: "a new volume", old: {} },
+  { of: "a volume that was there", old: { "main.1": 5 } },
+]
+const LATE_STARTS = TELLERS.flatMap((teller) => BEFORE.map((before) => ({ ...before, ...teller })))
+test.each(LATE_STARTS)(
+  "a start of $of that makes its file after a clear hears of it by $by, and the new tab's file is the volume",
+  async ({ old, madeAt, isMoved }) => {
+    const storage = storageWith(old)
+    const root = await VolumeFile.root(storage)
+    const played = madeAt && playedSign(madeAt())
+    clearBeforeFile(storage, root, () => (isMoved ? void storage.site++ : played!.clears()))
+    await expect(VolumeFile.open("main", root, storage, played?.sign)).rejects.toThrow(SiteCleared)
+    // The old one's is still there, and empty.
+    expect(Array.from(storage.files.values(), (file) => file.getSize())).toEqual([3, 0])
+    // The Worker takes the handle with it. Closing it here can hang in Chromium.
+    expect(storage.opened).toBe(1)
+    for (const again of [await open(storage), (await find(storage))!])
+      expect(again.getSize()).toBe(3)
+  },
+)
+test("an unreadable size fails the open and releases the handle for another try", async () => {
+  const storage = storageWith({ "main.1": 5 })
+  const failure = new DOMException("size unavailable", "NotReadableError")
+  spyOn(storage.files.get("main.1")!, "getSize").mockImplementationOnce(() => {
+    throw failure
+  })
+  await expect(open(storage)).rejects.toBe(failure)
+  expect(storage.opened).toBe(0)
+  expect((await open(storage)).getSize()).toBe(5)
+})
+test("a start that opens a file with something in it doesn't look once more for a clear", async () => {
+  const storage = storageWith({ "main.1": 5 })
+  const root = await VolumeFile.root(storage)
+  const { sign } = playedSign()
+  const looks = spyOn(sign, "isKept")
+  await VolumeFile.open("main", root, storage, sign)
+  const usual = looks.mock.calls.length
+  storage.files.get("main.1")!.truncate(0)
+  await VolumeFile.open("main", root, storage, sign)
+  expect(looks.mock.calls.length - usual).toBe(usual + 1)
+})
+/** The bytes in each of a volume's files, by their names and in the order of the folder. */
+type Sizes = Readonly<Record<string, number>>
+function storageWith(sizes: Sizes): FakeStorage {
+  const storage = new FakeStorage()
+  for (const [name, size] of Object.entries(sizes)) {
+    const file = new MemoryFile()
+    file.write(new Uint8Array(size).fill(1), { at: 0 })
+    storage.files.set(name, file)
+  }
+  return storage
+}
+test("an empty file of a volume counts only when there is no other", async () => {
+  const mixed: readonly Sizes[] = [
+    { "main.1": 0, "main.2": 3, "main.3": 0 },
+    { "main.1": 3, "main.2": 0 },
+  ]
+  for (const sizes of mixed) {
+    const storage = storageWith(sizes)
+    expect((await open(storage)).getSize()).toBe(3)
+    expect((await find(storage))!.getSize()).toBe(3)
+    expect(storage.files.size).toBe(Object.keys(sizes).length)
+  }
+  const empty = storageWith({ "main.1": 0, "main.2": 0 })
+  expect((await open(empty)).getSize()).toBe(0)
+  expect(empty.files.size).toBe(2)
+})
+test("of two files with something in them a start chooses none, and both stay", async () => {
+  const storage = storageWith({ "main.1": 3, "main.2": 4, "mainly.1": 5 })
+  for (const opening of [open, find])
+    await expect(opening(storage)).rejects.toThrow("more than one file with data: main.1, main.2")
+  expect(await isVolumeThere("main", storage)).toBe(true)
+  expect(storage.files.size).toBe(3)
 })
 
 test("a clear that waits for the file to be closed gets it closed, and then the volume is gone", async () => {

@@ -3,7 +3,7 @@
  * another one, so any number of them can wait here.
  */
 import { BLOCK, GONE, type StringBlock } from "../abi/calls.ts"
-import { EAGAIN } from "../abi/wire.ts"
+import { EAGAIN, ENOMEM } from "../abi/wire.ts"
 import type { StartedAs } from "./start-request.ts"
 import {
   type Entrance,
@@ -16,6 +16,7 @@ import {
   alarmOf,
   type Files,
   ForRoom,
+  G,
   type Kernel,
   HOME,
   Job,
@@ -114,6 +115,8 @@ export class SuspendHost extends Host {
   private timerTurn = performance.now()
   private readonly turns = new Turns(() => this.turn())
   private readonly listener: WakeListener
+  /** How many Workers had ended when this one last looked at what they have left in the queue. */
+  private deathsSeen = 0
   private checkpoints = 0
   protected breath: ArrayBuffer | undefined
 
@@ -527,6 +530,11 @@ export class SuspendHost extends Host {
         if (p && this.kernel.proc(slot, P.Wake) !== p.seen) this.wake(p)
       })
     }
+    const deaths = Atomics.load(this.kernel.words, G.Deaths)
+    if (deaths !== this.deathsSeen) {
+      this.inheritQueue()
+      this.deathsSeen = deaths
+    }
     if (isCalled || (this.active === 0 && this.kernel.queued > 0)) this.takeJobs()
   }
   private takeJobs(): void {
@@ -633,6 +641,37 @@ export class SuspendHost extends Host {
     const image = start(result === BLOCK ? 0 : -result)
     if (image) this.enter(image)
     else this.suspended()
+  }
+  protected bringFor(
+    p: Task,
+    program: Program,
+    kind: Job,
+    start: (errno: number) => Image | undefined,
+  ): undefined {
+    this.apart(async () => {
+      const image = start(await this.brought(p, program, kind))
+      if (image) this.enter(image)
+      else this.suspended()
+    })
+  }
+  /** 0 once `program` is here, also with its copies if a forked process is to go on in them, or when somebody has ended `p`. Else why not. */
+  private async brought(p: Task, program: Program, kind: Job): Promise<number> {
+    const { path: executable } = this.kernel.commands.of(p.home)
+    const request = { executable, argv: p.argv, environ: p.environ }
+    const isForked = kind === Job.Resume || kind === Job.ResumeWhole
+    try {
+      const result = await this.repeat(p, () => this.findAgain(p, program, request))
+      if (result !== 0) return result === BLOCK ? 0 : -result
+      const isWhole = !isForked || (await this.bringCopies(p, program))
+      return isWhole || this.calls.gone(p) ? 0 : ENOMEM
+    } catch (error) {
+      return -this.brokenOff(error)
+    } finally {
+      this.endStart(p)
+    }
+  }
+  protected goOnSaved(program: Program, saved: Snapshot): void {
+    queueMicrotask(() => this.moveIn(program, [saved]))
   }
   protected launchWithRoom(p: Task, program: Program, at: Waiting): undefined {
     const start = (errno: number): void => {

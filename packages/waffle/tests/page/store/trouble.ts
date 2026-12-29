@@ -29,6 +29,8 @@ export const Trouble = {
   PAUSE_NAMED: "pause after the name of a file",
   PAUSE_FILE: "pause at the file",
   PAUSE_OPEN: "pause when the file is opened",
+  PAUSE_OPENED: "pause after the file opens with a known sign",
+  PAUSE_OPENED_LATE: "pause after the file opens with a late sign",
   /** It stops once the browser has refused the file, because somebody else has it open. */
   PAUSE_HELD: "pause when the file is held",
   /** It stands still in a call for the file, where it hears nothing. */
