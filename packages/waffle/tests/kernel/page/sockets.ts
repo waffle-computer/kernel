@@ -125,6 +125,7 @@ export const socketsInUse = (kernel: Pick<Kernel, "words">): number => inUse(ker
 /** How many of them wait for connections, or have another end. */
 export function socketsAtWork(kernel: Pick<Kernel, "words">): number {
   const isAtWork = (at: number): boolean =>
-    socketField(kernel, at, Socket.State) === SocketState.LISTENING || socketField(kernel, at, Socket.Peer) !== 0
+    socketField(kernel, at, Socket.State) === SocketState.LISTENING ||
+    socketField(kernel, at, Socket.Peer) !== 0
   return inUse(kernel).filter(isAtWork).length
 }

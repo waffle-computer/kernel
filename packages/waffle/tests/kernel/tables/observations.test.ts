@@ -3,8 +3,22 @@ import { awaitsContents, fillIdentity } from "../audit/late-files.ts"
 import { isOpen, terminalWord } from "../audit/terminal-rows.ts"
 import { listenersOf } from "../audit/sockets.ts"
 import {
-  COMPUTED, FileType, FIRST_VOLUME, InodeField as I, kernelLayout, MAX_SOCKETS, ON_DISK,
-  Socket, SOCKET_BASE, SocketState, TYPE_SHIFT, stepPages, MAX_TERMINALS, T, TERMINAL_BASE, TerminalRow,
+  COMPUTED,
+  FileType,
+  FIRST_VOLUME,
+  InodeField as I,
+  kernelLayout,
+  MAX_SOCKETS,
+  ON_DISK,
+  Socket,
+  SOCKET_BASE,
+  SocketState,
+  TYPE_SHIFT,
+  stepPages,
+  MAX_TERMINALS,
+  T,
+  TERMINAL_BASE,
+  TerminalRow,
 } from "../core.ts"
 import { socketsAtWork, socketsInUse } from "../page/sockets.ts"
 
@@ -47,7 +61,10 @@ test("two listeners on one port stay distinct, and only a listener with a port i
   set(3, Socket.State, SocketState.CONNECTED)
   set(3, Socket.Peer, 1)
   set(4, Socket.Peer, 1)
-  expect(listenersOf(tables)).toEqual([{ port: 80, number: 21 }, { port: 80, number: 19 }])
+  expect(listenersOf(tables)).toEqual([
+    { port: 80, number: 21 },
+    { port: 80, number: 19 },
+  ])
   expect(socketsInUse(tables)).toBe(5)
   expect(socketsAtWork(tables)).toBe(4)
 })

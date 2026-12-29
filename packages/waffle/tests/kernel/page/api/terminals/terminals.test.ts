@@ -582,6 +582,5 @@ test("a command with terminal: true that nobody stops has the output of all who 
 })
 
 const openIn = (kernel: Made["worker"]): number => {
-  return Array.from({ length: MAX_TERMINALS }, (_, at) => isOpen(kernel, at)).filter(Boolean)
-    .length
+  return Array.from({ length: MAX_TERMINALS }, (_, at) => isOpen(kernel, at)).filter(Boolean).length
 }
