@@ -18,7 +18,7 @@ export function startFor(kernel: Kernel, slot: number, request: Uint8Array, firs
 }
 
 /** The module already knows its Worker. The comparison host takes the number separately. */
-export function createHost(
+export function tryCreateHost(
   kernel: Kernel,
   worker = kernel.worker,
   uid = ROOT_UID,
@@ -27,6 +27,13 @@ export function createHost(
   const { core } = kernel
   if (core) return core.createHost(uid, gid)
   return kernel.createHost(worker, uid, gid)
+}
+
+/** A fixture must have a real slot before it reads a row or constructs a task. */
+export function createHost(...given: Parameters<typeof tryCreateHost>): number {
+  const slot = tryCreateHost(...given)
+  if (slot < 0) throw new Error(`no process: ${slot}`)
+  return slot
 }
 
 /** Only for staging a row while its process is idle. A live change must go through the core. */
@@ -43,7 +50,6 @@ export function setProcessWord(
 /** A root process with a program's limits. The caller gives it its working directory. */
 export function programTask(kernel: Kernel, worker = kernel.worker): Task {
   const slot = createHost(kernel, worker)
-  if (slot < 0) throw new Error(`no process: ${slot}`)
   setProcessWord(kernel, slot, P.IsPage, 0)
   return new Task(slot, kernel.proc(slot, P.Pid))
 }
