@@ -86,10 +86,9 @@ export class Pending {
     private readonly supplier: Supplier,
     private readonly fill: Fill,
     /** The same tables through the core in Rust, in a system that has it. */
-    inRust?: QuestionsInRust | undefined,
+    inRust: QuestionsInRust | undefined = files.inRust?.questions,
   ) {
-    const { questions } = files
-    this.waiting = new Waiting(kernel, questions, inRust)
+    this.waiting = new Waiting(kernel, inRust ?? files.questions)
   }
 
   /** A process waits for something. All that want the same share one download. */

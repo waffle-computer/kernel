@@ -3,6 +3,8 @@ import { Errno } from "../core-ts/combined/kernel/layout.ts"
 import { ROOT_INO } from "../core-ts/files/src/store.ts"
 import { type Descriptor, FilesInRust } from "./files-in-rust.ts"
 import type { Bound, SocketName } from "./host-calls.ts"
+import { QuestionsInRust } from "./questions-in-rust.ts"
+import { PageFileRows } from "./page-file-rows.ts"
 import { ImageInRust } from "./install/image-in-rust.ts"
 import { ListsInRust, type Patient } from "./lists-in-rust.ts"
 import { LocksInRust } from "./locks-in-rust.ts"
@@ -16,6 +18,8 @@ import { SystemInRust } from "./install/system-in-rust.ts"
 type Later = Pick<LaterOrder, "mode" | "size" | "source">
 
 export class PageFilesInRust extends FilesInRust {
+  readonly rows: PageFileRows
+  readonly questions: QuestionsInRust
   /** For `installImage`. */
   readonly image: ImageInRust
   readonly mounts: MountsInRust
@@ -25,6 +29,8 @@ export class PageFilesInRust extends FilesInRust {
 
   constructor(core: PageCore, slot = PAGE_ITSELF) {
     super(core, slot)
+    this.rows = new PageFileRows(core.kernel)
+    this.questions = new QuestionsInRust(core)
     this.lists = new ListsInRust(core)
     this.image = new ImageInRust(core, this, this.lists)
     this.mounts = new MountsInRust(core, this)
