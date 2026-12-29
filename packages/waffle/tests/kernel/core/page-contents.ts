@@ -7,8 +7,26 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { Access, Open, Whence } from "../../../kernel/abi/wire.ts"
 import { ActsAs } from "../../../kernel/core/shared-numbers.ts"
-import { DIRECT_PAGES, Errno, FileType, Head, OpenFlag, ROOT_INO, type StoreStat } from "../core.ts"
-import { answering, AT_CWD, makeWorld, newWorker, OTHER, type World } from "../world.ts"
+import {
+  DIRECT_PAGES,
+  DISK_OWNER,
+  Errno,
+  FileType,
+  Head,
+  OpenFlag,
+  ROOT_INO,
+  type StoreStat,
+} from "../core.ts"
+import { TimedCore } from "./checked.ts"
+import {
+  answering,
+  AT_CWD,
+  keepInMemory,
+  makeWorld,
+  newWorker,
+  OTHER,
+  type World,
+} from "../world.ts"
 import { coreFile } from "./files.ts"
 import { ColdFile } from "./cold-file.ts"
 import { answerAll, type Cases, type Findings, runCases } from "./findings.ts"
@@ -177,6 +195,53 @@ function untilTaken(f: Findings, call: () => number | undefined): number | undef
 }
 
 const cases: Cases = {
+  "a write uses the room left by a close that lost the lock to the disk"(f) {
+    // A short write, a long write, and a deletion that needs two cleanup steps and a map.
+    for (const [pages, limit, shared] of [
+      [1, 1, false],
+      [5, 5, false],
+      [300, 301, false],
+      [1, 1, true],
+      [5, 5, true],
+    ] as const) {
+      const h = new Hand(true).with(makeWorld(true, PAGES))
+      const { root, kernel, at, tasks, store } = h.world
+      const { mutex } = newWorker(kernel.memory, at, DISK_OWNER, tasks).kernel
+      root.mount("/open", limit)
+      // With no saved workspace, two mounts and the root share the budget.
+      if (shared) {
+        root.mount("/list", limit)
+        keepInMemory(h.world, limit)
+      }
+      const file = new OpenFile(f, h.world, undefined, shared ? "/list/next" : NAME)
+      const { core, rust } = file.page
+      const gone = "/open/gone"
+      const acts = ActsAs.Itself
+      const handle = rust.open(gone, RW, 0o644, { acts })!
+      f.isTrue("opened the temporary file", handle > 0)
+      const bytes = bytesOf(OLD, pages * PAGE)
+      for (let offset = 0; offset < bytes.length; offset += LONGEST) {
+        const part = bytes.subarray(offset, offset + LONGEST)
+        f.equal("fill the volume", rust.write(handle, part, offset), part.length)
+      }
+      f.equal("over budget", rust.write(handle, bytesOf(OLD, 1), bytes.length), -Errno.NOSPC)
+      f.equal("remove the failed creation", rust.unlink(gone, { acts }), 0)
+      f.equal("still open", rust.write(handle, bytesOf(NEW, 1), bytes.length), -Errno.NOSPC)
+      const clock = core.needed
+      if (!(clock instanceof TimedCore)) throw new Error("missing the clock of the page")
+      // The reaper reads the clock after close commits and before it takes the lock.
+      clock.beforeTime = () => mutex.take()
+      f.equal("last close", rust.close(handle), 0)
+      clock.beforeTime = undefined
+      f.isTrue("the disk interrupted cleanup", mutex.held() && store[Head.DYING] !== 0)
+      mutex.drop()
+      const next = bytesOf(NEW, pages * PAGE)
+      file.write(next, 0)
+      f.isTrue("the new contents", isSame(file.contents(), next))
+      f.equal("no extra room", rust.write(file.handle, bytesOf(NEW, 1), next.length), -Errno.NOSPC)
+      f.isWhole(h)
+    }
+  },
   "writes, reads and cuts by chance are as with a plain array"(f) {
     const dice = new Dice(Number(process.env.SEED ?? 1))
     const h = worldWith()
