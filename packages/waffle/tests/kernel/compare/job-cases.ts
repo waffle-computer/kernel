@@ -39,7 +39,16 @@ import {
   thread,
 } from "./case.ts"
 import type { Program } from "./program.ts"
-import { ALL_ROOM, giveMemory, GROWTH_LIMITS, needs } from "../given-memory.ts"
+import {
+  ALL_ROOM,
+  giveMemory,
+  tryGiveMemory,
+  GROWTH_LIMITS,
+  needs,
+  countMemories,
+  countPages,
+  memoryCalls,
+} from "../given-memory.ts"
 
 const NEXT = { path: "/bin/next", args: new TextEncoder().encode("next\0now\0"), name: "next" }
 const [PROGRAM, SECOND_PROGRAM] = [0, 77] as const
@@ -520,7 +529,7 @@ function freeMemories(p: Program, count: number, sizes: readonly number[] = []):
   for (let i = 0; i < count; i++) {
     const number = giveMemory(p.kernel, p.task.slot, SOME_PAGES + i, sizes[i])
     if (i === 0) other.kernel.learnMemory(number)
-    p.kernel.releaseMemory(p.task.slot)
+    memoryCalls(p.kernel).releaseMemory(p.task.slot)
   }
 }
 /** So many pages the engine may add to each. */
@@ -532,7 +541,7 @@ function rowOf({ kernel }: Program, memory: number): string {
 }
 /** Keeps a memory for the process, and answers which one and what the table says of it then. */
 function keeps(p: Program, wanted: Partial<MemoryNeeds> = {}, room: MemoryRoom = ALL_ROOM): string {
-  const isKept = p.kernel.keepMemory(p.task.slot, needs(wanted), room)
+  const isKept = memoryCalls(p.kernel).keepMemory(p.task.slot, needs(wanted), room)
   const kept = p.kernel.keptFor(p.task.slot)
   return `${isKept} ${kept}${kept === NONE ? "" : ` ${rowOf(p, kept)}`}`
 }
@@ -547,27 +556,27 @@ const REST = 300
 const PAGES: Cases = {
   "count what the programs of a Worker have": {
     isInPieces: true,
-    prepare: (p) => comes(p).kernel.countMemory(SOME_PAGES),
+    prepare: (p) => countPages(comes(p).kernel, SOME_PAGES),
     call: (p) => {
-      const counts = [REST, -1].map((pages) => p.kernel.countMemory(pages))
+      const counts = [REST, -1].map((pages) => countPages(p.kernel, pages))
       return counts.concat(p.kernel.memoryHeld()).join()
     },
   },
   "count how many memories they are": {
     isInPieces: true,
-    prepare: (p) => comes(p).kernel.countMemories(3),
+    prepare: (p) => countMemories(comes(p).kernel, 3),
     call: (p) => {
-      const counts = [2, -1].map((change) => p.kernel.countMemories(change))
+      const counts = [2, -1].map((change) => countMemories(p.kernel, change))
       return counts.concat(p.kernel.memoriesHeld()).join()
     },
   },
   "reserve pages until there are none left": {
     isInPieces: true,
-    prepare: (p) => comes(p).kernel.countMemory(SOME_PAGES),
+    prepare: (p) => countPages(comes(p).kernel, SOME_PAGES),
     call: (p) => {
       const most = SOME_PAGES + REST
       return [REST - 1, 2, 1, 1]
-        .map((pages) => p.kernel.reserveMemory(pages, most))
+        .map((pages) => memoryCalls(p.kernel).reserveMemory(pages, most))
         .concat(p.kernel.memoryHeld() === most)
         .join()
     },
@@ -576,7 +585,7 @@ const PAGES: Cases = {
     isInPieces: true,
     prepare: (p) => giveMemory(p.kernel, p.task.slot, SOME_PAGES),
     call: (p) => {
-      p.kernel.setMemoryPages(0, 7)
+      memoryCalls(p.kernel).setMemoryPages(0, 7)
       const grown = [3, SOME_PAGES, SOME_PAGES - 10, 1].map((pages) =>
         p.kernel.growMemory(0, pages, () => {}),
       )
@@ -687,7 +696,7 @@ const MEMORIES: Cases = {
   },
   "one memory too many": {
     prepare: (p) => freeMemories(p, MAX_MEMORIES),
-    call: (p) => giveMemory(p.kernel, p.task.slot, SOME_PAGES),
+    call: (p) => tryGiveMemory(p.kernel, p.task.slot, SOME_PAGES),
   },
   "keep the first free memory": {
     prepare: (p) => freeMemories(p, 3),
@@ -726,7 +735,7 @@ const MEMORIES: Cases = {
       const other = comes(p)
       const child = childOf(p)
       giveMemory(other.kernel, child.slot, SOME_PAGES)
-      other.kernel.releaseMemory(child.slot)
+      memoryCalls(other.kernel).releaseMemory(child.slot)
     },
     call: (p) => keeps(p, { useful: 1, preferred: 1 }),
   },
@@ -743,9 +752,13 @@ const MEMORIES: Cases = {
   },
   "keep a memory that is there in place of one that nobody has made": {
     prepare: (p) => {
-      p.kernel.keepMemory(p.task.slot, needs({ pages: 9, most: 9, tables: 1 }), ALL_ROOM)
+      memoryCalls(p.kernel).expectKept(
+        p.task.slot,
+        needs({ pages: 9, most: 9, tables: 1 }),
+        ALL_ROOM,
+      )
       giveMemory(p.kernel, childOf(p).slot, SOME_PAGES, 4)
-      p.kernel.releaseMemory(p.children[0]!.slot)
+      memoryCalls(p.kernel).releaseMemory(p.children[0]!.slot)
     },
     call: (p) => {
       const room = { shared: 14, all: 14 }
@@ -771,7 +784,7 @@ const MEMORIES: Cases = {
   "keep as much as all programs may have, and not more": {
     prepare: (p) => {
       freeMemories(p, 2, [3, 4])
-      comes(p).kernel.countMemory(20)
+      countPages(comes(p).kernel, 20)
     },
     call: (p) =>
       [36, 37]
@@ -801,51 +814,56 @@ const MEMORIES: Cases = {
   },
   "make a memory that was kept, and begin there": {
     prepare: (p) =>
-      p.kernel.keepMemory(p.task.slot, needs({ pages: 7, most: 9, tables: 3 }), ALL_ROOM),
+      memoryCalls(p.kernel).expectKept(
+        p.task.slot,
+        needs({ pages: 7, most: 9, tables: 3 }),
+        ALL_ROOM,
+      ),
     call: (p) => {
-      p.kernel.madeMemory(p.task.slot, 7)
+      memoryCalls(p.kernel).madeMemory(p.task.slot, 7)
       const made = rowOf(p, 0)
-      p.kernel.useMemory(p.task.slot)
+      memoryCalls(p.kernel).useMemory(p.task.slot)
       return `${made} ${rowOf(p, 0)} ${p.kernel.memoryOf(p.task.slot)} ${p.kernel.keptFor(p.task.slot)}`
     },
   },
   "make and begin what nobody has kept": {
     call: (p) => {
-      p.kernel.madeMemory(p.task.slot, 7)
-      p.kernel.useMemory(p.task.slot)
+      memoryCalls(p.kernel).madeMemory(p.task.slot, 7)
+      memoryCalls(p.kernel).useMemory(p.task.slot)
       return `${rowOf(p, 0)} ${p.kernel.memoryOf(p.task.slot)}`
     },
   },
   "give up what was kept": {
     prepare: (p) => {
       freeMemories(p, 1, [5])
-      p.kernel.keepMemory(childOf(p).slot, needs({ useful: 1, pages: 7 }), ALL_ROOM)
-      p.kernel.keepMemory(p.task.slot, needs(), ALL_ROOM)
+      memoryCalls(p.kernel).expectKept(childOf(p).slot, needs({ useful: 1, pages: 7 }), ALL_ROOM)
+      memoryCalls(p.kernel).expectKept(p.task.slot, needs(), ALL_ROOM)
     },
     call: (p) => {
-      p.kernel.giveUpMemory(p.children[0]!.slot)
-      p.kernel.giveUpMemory(p.task.slot)
+      memoryCalls(p.kernel).giveUpMemory(p.children[0]!.slot)
+      memoryCalls(p.kernel).giveUpMemory(p.task.slot)
       return `${rowOf(p, 0)} ${rowOf(p, 1)} ${p.kernel.sharedHeld()}`
     },
   },
   "end with something that was kept": {
-    prepare: (p) => p.kernel.keepMemory(childOf(p).slot, needs({ pages: 7 }), ALL_ROOM),
+    prepare: (p) =>
+      memoryCalls(p.kernel).expectKept(childOf(p).slot, needs({ pages: 7 }), ALL_ROOM),
     call: (p) => {
       p.kernel.end(p.children[0]!.slot, 0)
       return rowOf(p, 0)
     },
   },
   "hand on what was kept": {
-    prepare: (p) => p.kernel.keepMemory(p.task.slot, needs({ pages: 7 }), ALL_ROOM),
+    prepare: (p) => memoryCalls(p.kernel).expectKept(p.task.slot, needs({ pages: 7 }), ALL_ROOM),
     call: (p) => {
       const child = childOf(p)
-      p.kernel.passKept(p.task.slot, child.slot)
+      memoryCalls(p.kernel).passKept(p.task.slot, child.slot)
       return `${p.kernel.keptFor(p.task.slot)} ${p.kernel.keptFor(child.slot)}`
     },
   },
   "get a memory back, and need no other": {
     prepare: (p) => {
-      p.kernel.keepMemory(p.task.slot, needs({ pages: 7 }), ALL_ROOM)
+      memoryCalls(p.kernel).expectKept(p.task.slot, needs({ pages: 7 }), ALL_ROOM)
       giveMemory(p.kernel, childOf(p).slot, SOME_PAGES)
     },
     call: (p) => {
@@ -866,7 +884,11 @@ const MEMORIES: Cases = {
   "count a memory before it grows as large as was kept": {
     prepare: (p) => {
       freeMemories(p, 1, [5])
-      p.kernel.keepMemory(p.task.slot, needs({ useful: 1, pages: 7, tables: 2 }), ALL_ROOM)
+      memoryCalls(p.kernel).expectKept(
+        p.task.slot,
+        needs({ useful: 1, pages: 7, tables: 2 }),
+        ALL_ROOM,
+      )
     },
     call: (p) => {
       const isCounted = p.kernel.countGrowth(0, 2, { ...GROWTH_LIMITS, shared: 0, pages: 0 })
@@ -898,8 +920,10 @@ const MEMORIES: Cases = {
   },
   "give a memory back, as a thread": {
     prepare: (p) => [second(p), giveMemory(p.kernel, p.task.slot, SOME_PAGES)],
-    call: (p) => p.kernel.releaseMemory(p.kernel.threadOf(p.task.slot, 2)),
+    call: (p) => void memoryCalls(p.kernel).releaseMemory(p.kernel.threadOf(p.task.slot, 2)),
   },
-  "give back a memory that nobody has": { call: (p) => p.kernel.releaseMemory(p.task.slot) },
+  "give back a memory that nobody has": {
+    call: (p) => void memoryCalls(p.kernel).releaseMemory(p.task.slot),
+  },
 }
 export const JOB_CASES: Cases = joined(JOBS, THREADS, EXEC, PAGES, MEMORIES)

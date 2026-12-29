@@ -1,4 +1,6 @@
 /** Programs from files in a page that has little memory left. */
+import { countPages, memoryCalls } from "../../given-memory.ts"
+import { endApp } from "../trees.ts"
 import { describe, expect, test } from "bun:test"
 import { ENOMEM } from "../../../../kernel/abi/wire.ts"
 import { compile } from "../../../../kernel/worker/compile.ts"
@@ -7,7 +9,7 @@ import type { HostOptions } from "../../../../kernel/worker/options.ts"
 import { SuspendHost } from "../../../../kernel/worker/suspend-host.ts"
 import { rewriteInterruptsOwned } from "../../../../interrupt/rewriter-internal.ts"
 import { bootWith } from "../../check.ts"
-import { endApp, Signal, startErrnoOf } from "../../core.ts"
+import { Signal, startErrnoOf } from "../../core.ts"
 import { Op } from "../../../../kernel/worker/wasm-code.ts"
 import { besideHost, sceneOf } from "../../scene.ts"
 import { build, call, constant } from "../../worker/module.ts"
@@ -58,7 +60,7 @@ test.each([
     expect(endOf((await page.ended())[1])).toBe(0)
     expect(slots.held).toBe(KEPT)
     const { kernel: others } = await besideHost(host, ELSEWHERE)
-    others.countMemory(LIMITS.pages - KEPT - free)
+    countPages(others, LIMITS.pages - KEPT - free)
     page.start("/work/small")
     expect(endOf((await page.ended())[1])).toBe(LOOKED_AT)
   },
@@ -116,7 +118,7 @@ describe.each(NEXT)("%s", (_what, next, path) => {
         next: next(pages),
       })
       const { kernel: others } = await besideHost(host, ELSEWHERE)
-      others.countMemory(LIMITS.pages - OWN - FREE)
+      countPages(others, LIMITS.pages - OWN - FREE)
       page.start("/work/first", { cwd: "/work" })
       expect(endOf((await page.ended())[1])).toBe(end)
     },
@@ -134,15 +136,18 @@ test(
     })
     const { kernel } = host
     const { kernel: others } = await besideHost(host, ELSEWHERE)
-    others.countMemory(LIMITS.pages - OWN - FREE)
+    countPages(others, LIMITS.pages - OWN - FREE)
     const { starve } = kernel
+    const attempts: boolean[] = []
     // Somebody else waits for nearly as much, and gets it as soon as it is free while this Worker waits.
     kernel.starve = (...given) => {
       starve.apply(kernel, given)
-      others.reserveMemory(OWN + 1, LIMITS.pages)
+      attempts.push(memoryCalls(others).reserveMemory(OWN + 1, LIMITS.pages))
     }
-    page.start("/work/first", { cwd: "/work" })
-    expect(endOf((await page.ended())[1])).toBe(LOOKED_AT)
+    const pid = page.start("/work/first", { cwd: "/work" })
+    const [who, status] = await page.ended()
+    expect([who, endOf(status)]).toEqual([pid, LOOKED_AT])
+    expect(attempts).toContain(false)
   },
   HANG_MS,
 )
@@ -172,7 +177,7 @@ describe.each(["next", IN_IMAGE])(
         expect(host.kernel.sharedHeld()).toBe(had)
         // Beside the first program there would be no room for what the memory lacks, not even for a small one.
         const { kernel: others } = await besideHost(host, ELSEWHERE)
-        others.countMemory(FOR_LARGE - wanted + tooMuch)
+        countPages(others, FOR_LARGE - wanted + tooMuch)
         page.start("/work/first", { cwd: "/work" })
         expect(endOf((await page.ended())[1])).toBe(end)
       },
@@ -259,11 +264,11 @@ test(
   async () => {
     const { page, pids, fail, tries, isRight } = await twoWait()
     const [first, other] = pids
-    endApp(page.kernel, first, Signal.STOP)
+    expect(endApp(page.kernel, first, Signal.STOP)).toBe(0)
     fail()
     const [pid, status] = await page.ended()
     expect([pid, endOf(status)]).toEqual([other, ENOMEM])
-    endApp(page.kernel, first, Signal.CONT)
+    expect(endApp(page.kernel, first, Signal.CONT)).toBe(0)
     const [last, end] = await page.ended()
     expect([last, endOf(end)]).toEqual([first, LOOKED_AT])
     expect(tries()).toBe(2)
