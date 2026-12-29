@@ -5,6 +5,7 @@ import { fillWaiting } from "../../../kernel/late/filled.ts"
 import { PAGE } from "../../../kernel/worker/program.ts"
 import { whenStepped } from "../../../kernel/worker/stepped.ts"
 import { ownCore, type AnyRustCore, type OwnCore } from "../apps/own-core.ts"
+import { LockKeeper } from "../lock-keeper.ts"
 import { bootWith } from "../check.ts"
 import {
   COLD_MAP,
@@ -76,9 +77,20 @@ inRust("the last byte and the version have to belong to the same file contents",
   expect(shared).toHaveLength(1)
 })
 
+/** Hold the lock without beginning a store transaction or changing a process. */
+function whileBusy<T>({ kernel }: World, work: () => T): T {
+  const other = new LockKeeper(kernel, kernel.worker)
+  other.take()
+  try {
+    return work()
+  } finally {
+    other.drop()
+  }
+}
+
 inRust("a busy lock makes the Worker drop the hint even if it is free next turn", async () => {
   const { host, scene, shared, before } = await ready()
-  const attempt = scene.kernel.update(() => host.compileAhead(PATH))
+  const attempt = whileBusy(scene, () => host.compileAhead(PATH))
   await attempt
   expect(shared).toEqual([])
   expect(openFiles(scene)).toBe(before)
@@ -91,13 +103,13 @@ inRust("a hint drops a busy open or version check inside the reader", async () =
   const core = host.core!
   const open = () => core.openProgram(NO_THREAD, PATH, new Unfinished(NO_THREAD))
   host.kernel.awaitLock = refuseParking
-  expect(scene.kernel.update(open)).toBe(-Errno.AGAIN)
+  expect(whileBusy(scene, open)).toBe(-Errno.AGAIN)
   expect(openFiles(scene)).toBe(before)
   const file = open()
   if (typeof file !== "object") throw new Error(`open failed: ${file}`)
   try {
     const check = () => core.openedProgram(NO_THREAD, file.handle)
-    expect(scene.kernel.update(check)).toBe(-Errno.AGAIN)
+    expect(whileBusy(scene, check)).toBe(-Errno.AGAIN)
     expect(check()).toEqual(file)
   } finally {
     await core.forgetAhead(file.handle, host.files.lock)
@@ -136,7 +148,7 @@ function refuseParking(): never {
 inRust("a hint gives the Worker another turn to close its file after a busy check", async () => {
   let released = false
   const rival = afterRead(() => {
-    const { mutex } = scene.kernel
+    const mutex = new LockKeeper(scene.kernel, scene.kernel.worker)
     if (!mutex.tryTake()) throw new Error("the lock was already taken")
     setTimeout(() => {
       mutex.drop()
@@ -157,14 +169,15 @@ inRust(
   async () => {
     const rival = afterRead(() => scene.root.unlink(PATH))
     const { host, scene, before } = await ready(PROGRAM, rival)
-    const { mutex } = scene.kernel
+    const mutex = new LockKeeper(scene.kernel, scene.kernel.worker)
     const core = host.core!
     const whole = core.whole.bind(core)
     let taken = false
     core.whole = <T>(work: () => T): T => {
       const result = whole(work)
       if (!taken && scene.store[Head.DYING] !== 0) {
-        taken = mutex.tryTake()
+        mutex.take()
+        taken = true
         queueMicrotask(() => mutex.drop())
       }
       return result
@@ -240,6 +253,7 @@ inRust("a full handle table costs no hold and the same file can be compiled late
       expect(opened).toBe(-Errno.NFILE)
       break
     }
+    expect(opened.handle).toBeGreaterThanOrEqual(0)
     handles.push(opened.handle)
   }
   try {
@@ -247,14 +261,15 @@ inRust("a full handle table costs no hold and the same file can be compiled late
     expect(shared).toEqual([])
     expect(host.kernel.memoryHeld()).toBe(held)
     // A real start must still be able to open the file while a hint would be reading it.
-    core.forgetProgram(slot, handles.pop()!)
+    expect(handles.length).toBeGreaterThan(0)
+    expect(core.forgetProgram(slot, handles.pop()!)).toBe(0)
     await host.compileAhead(PATH)
     expect(shared).toEqual([])
     const last = core.openProgram(slot, PATH, by)
     if (typeof last !== "object") throw new Error(`last handle unavailable: ${last}`)
     handles.push(last.handle)
   } finally {
-    for (const handle of handles) core.forgetProgram(slot, handle)
+    for (const handle of handles) expect(core.forgetProgram(slot, handle)).toBe(0)
   }
   expect(openFiles(scene)).toBe(before)
   await host.compileAhead(PATH)

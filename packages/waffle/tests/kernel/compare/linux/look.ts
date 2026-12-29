@@ -7,7 +7,7 @@ import { endOf } from "./calls.ts"
 import { namesIn, timeIn } from "./results.ts"
 import { At, O, Seek, Stat, Sys } from "./numbers.ts"
 import { MOST, type Observer } from "./observer.ts"
-import { OBSERVER, type Sandbox } from "./sandbox.ts"
+import { type Caller, OBSERVER, type Sandbox } from "./sandbox.ts"
 import { callerOf, type LinuxSystem } from "./system.ts"
 
 const Type = {
@@ -150,6 +150,28 @@ const FEW = (1n << BigInt(MAX_SIGNAL)) - 1n
 const bitsOf = (mask: bigint): number =>
   (Number(mask & FEW) << 1) | Number((mask >> BigInt(LIBC_CANCEL - 1)) & 1n)
 
+type SignalSource = Pick<Sandbox, "isFree" | "awaitReady" | "proc" | "handledBy">
+
+/** Linux blocks the delivered signal before entering ran() in caller.c. A reply from
+ * that process proves it has recorded the signal and restored the program's mask.
+ * Never put another request behind a blocked call or send one to a stopped process. */
+export function signalsOf(sandbox: SignalSource, caller: Caller, status: Status): Said {
+  const blocked = BigInt(`0x${status.SigBlk}`)
+  const caught = BigInt(`0x${status.SigCgt}`)
+  if ((blocked & caught) !== 0n && sandbox.isFree(caller)) {
+    sandbox.awaitReady(caller.process)
+    status = linesOf(sandbox.proc(caller.pid, "status"))
+  }
+  const said: Record<string, string> = {}
+  for (const [name, line] of SIGNAL_LINES) {
+    // Waffle programs take a signal for which they have a handler only later.
+    const handled = name === "shared" ? sandbox.handledBy(caller.process) : 0
+    const mask = bitsOf(BigInt(`0x${status[line]}`)) | handled
+    if (mask !== 0) said[name] = signalsIn(mask)
+  }
+  return said
+}
+
 class LinuxProcesses {
   readonly all = new Map<string, Said>()
   /** Descriptors that were told, for those that lead to the same open file. */
@@ -175,7 +197,8 @@ class LinuxProcesses {
     }
   }
   private about(task: Task): Said {
-    const { pid } = callerOf(task)
+    const caller = callerOf(task)
+    const { pid } = caller
     const status = linesOf(this.sandbox.proc(pid, "status"))
     const isOver = this.sandbox.isOver(pid)
     const said: Record<string, string> = {
@@ -186,13 +209,7 @@ class LinuxProcesses {
     if (isOver) return said
     const umask = octal(Number.parseInt(status.Umask!, 8), 0)
     if (umask !== undefined) said.umask = umask
-    for (const [name, line] of SIGNAL_LINES) {
-      const mask =
-        bitsOf(BigInt(`0x${status[line]}`)) |
-        // The programs of Waffle take a signal for which they have a handler only later.
-        (name === "shared" ? this.sandbox.handledBy(task.slot) : 0)
-      if (mask !== 0) said[name] = signalsIn(mask)
-    }
+    Object.assign(said, signalsOf(this.sandbox, caller, status))
     said["works in"] = this.placeOf(pid, "cwd")
     return said
   }

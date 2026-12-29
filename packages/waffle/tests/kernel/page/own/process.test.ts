@@ -1,5 +1,5 @@
 /** The page's own process: its programs and pipes, also when somebody else has the lock between two steps of a call. */
-import { createHost } from "../../processes.ts"
+import { createHost, endProcess } from "../../processes.ts"
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import type { Program, StartPlan } from "../../../../kernel/page/own/process.ts"
 import { PipesInRust } from "../../../../kernel/core/pipes-in-rust.ts"
@@ -94,7 +94,7 @@ function afterCopy(): Rival {
   return rival
 }
 /** No Worker is here to run the program, so this plays the one that does. */
-const endedBy = (pid: number, signal: number): void => other.end(other.find(pid), signal)
+const endedBy = (pid: number, signal: number): void => endProcess(other, other.find(pid), signal)
 const bytesOf = (count: number): Uint8Array<ArrayBuffer> =>
   Uint8Array.from({ length: count }, (_, at) => at % 251)
 const onePipe = async (): Promise<readonly [number, number]> => (await page.process.pipes(1))[0]!
