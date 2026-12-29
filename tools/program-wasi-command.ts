@@ -474,6 +474,7 @@ export function commandProcessImports(
     fd_dup: noSupport,
     pipe2: noSupport,
     clock_nanosleep: noSystem,
+    children_cpu_time: unsupported,
     process_id: () => EMULATED_PID,
     parent_process_id: noSystem,
     thread_id: noSystem,

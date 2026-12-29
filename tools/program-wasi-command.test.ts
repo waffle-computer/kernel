@@ -85,6 +85,7 @@ test("the command harness answers every kernel import libc.a and waffle-process.
     assert.ok(imports.length > 0, "expected libc.a to link runtime_proc imports")
     const memory = () => new WebAssembly.Memory({ initial: 1 })
     const answered = commandProcessImports(memory)
+    assert.equal(answered.children_cpu_time(), ENOSYS)
     assert.deepEqual(
       imports.filter((name) => !Object.hasOwn(answered, name)),
       [],
