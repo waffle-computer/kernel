@@ -176,7 +176,7 @@ export class Folder {
    * stricter than what the folder allows.
    */
   reach(walk: Walker, path: string, end: End, links = this.start.links): number {
-    this.files.actFor(ROOT, ROOT)
+    if (!this.files.inRust) this.files.actFor(ROOT, ROOT)
     const errno = this.check()
     if (errno < 0) return errno
     return walk.to({ ...this.start, links, moved: this.moved }, path, end)

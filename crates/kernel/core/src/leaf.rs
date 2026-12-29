@@ -75,23 +75,23 @@ impl Leaf {
             has_slash: end < bytes,
         })
     }
-    /// The directory, for a call that changes names. Nobody can change any in `/proc`, see `why_not`.
+    /// Only stored names can change. For an existing entry in /proc the caller supplies the error.
     #[inline(always)]
     pub fn in_store(
         self,
         quiet: Quiet,
         question: Question,
-        there: Errno,
+        there: impl FnOnce(ProcId, ProcId) -> Errno,
     ) -> Result<InodeId, Refusal> {
         match self.parent {
             Node::Stored(inode) => Ok(inode),
-            Node::Computed(_) => Err(self.why_not(quiet, question, there)),
+            Node::Computed(parent) => Err(there(parent, self.proc_file(quiet, question)?).into()),
         }
     }
-    /// Why nothing happens to a name in `/proc`: `there` when it exists, or why it doesn't. `question` has led here, and its path is
-    /// still laid out.
+    /// Look up a name in a computed directory without following the final link. A slash may
+    /// require a directory, but the caller decides when that check takes precedence.
     #[inline(always)]
-    pub fn why_not(self, quiet: Quiet, question: Question, there: Errno) -> Refusal {
+    pub fn proc_file(self, quiet: Quiet, question: Question) -> Result<ProcId, Refusal> {
         let Question {
             area,
             who: Who { uid, gid },
@@ -102,7 +102,10 @@ impl Leaf {
         let looks = thread.home().get();
         count_links_anew(area);
         let walked = walk_all(quiet, area, looks, uid, gid, start, self.end, false);
-        walked.unpack().err().unwrap_or(there.into())
+        match walked.unpack()?.named() {
+            Node::Computed(file) => Ok(file),
+            Node::Stored(_) => Err(Errno::EPERM.into()),
+        }
     }
 }
 impl Last {
