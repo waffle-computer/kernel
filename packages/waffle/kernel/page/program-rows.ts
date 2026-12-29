@@ -6,9 +6,10 @@ import { fetchJson, type Load } from "./runtime-files.ts"
 export async function programRows(
   load: Load,
   manifest: string | undefined,
+  get = fetchJson,
 ): Promise<readonly ProgramRow[]> {
   if (manifest === undefined) return []
-  const { programs } = (await load(fetchJson, manifest)) as { programs: readonly ProgramRow[] }
+  const { programs } = (await load(get, manifest)) as { programs: readonly ProgramRow[] }
   return programs.map(({ copies, ...row }) =>
     copies ? { ...row, copies: copies.map((address) => besides(manifest, address)) } : row,
   )

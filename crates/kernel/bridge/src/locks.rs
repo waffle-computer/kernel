@@ -159,6 +159,9 @@ pub extern "C" fn fd_lock(
                 return finish(Call::Lock, 0, tell(out, found != 0));
             }
             Some(done) => return finish(Call::Lock, 0, errno_of(done)),
+            // Only a range relative to a mounted file needs the host. Retry with the original
+            // whence when the file changed before it could supply that range.
+            None if !crate::onward::found(fd) => continue,
             None => missed(Call::Lock, 0, 0),
         }
         let result = slow::fd_lock(fd, command, mode, whence, start, length, out);

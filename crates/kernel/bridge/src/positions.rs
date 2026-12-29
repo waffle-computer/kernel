@@ -40,7 +40,8 @@ fn seek(fd: i32, offset: i64, whence: i32, out: u32) -> Here<()> {
     let Some(out) = Span::of(out, size_of::<u64>() as u32) else {
         return bad_address();
     };
-    let position = once_free_long(|| kernel::seek(caller(), fd, offset, whence))?;
+    let position =
+        once_free_long(|| crate::onward::on_file(fd, kernel::seek(caller(), fd, offset, whence)))?;
     Some(position.map(|position| out.put_long::<0>(position)))
 }
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_seek")]
@@ -87,7 +88,10 @@ pub fn empty(fd: i32) {
 #[inline(always)]
 fn cut(tries: &mut Tries, fd: i32, size: i64) -> Here<()> {
     loop {
-        match tries.after(kernel::truncate(caller(), fd, size, tries.how())) {
+        match tries.after(crate::onward::on_file(
+            fd,
+            kernel::truncate(caller(), fd, size, tries.how()),
+        )) {
             // It moves no bytes.
             Tried::Done(MORE) => tries.goes_on(0),
             Tried::Done(_) => return Some(Ok(())),

@@ -144,12 +144,12 @@ export class End {
     const least = bytes > PIPE_BUF || isLater ? 1 : bytes
     if (room < least) return WAIT
     const count = Math.min(bytes, room, most)
+    if (!isLocal && peer.hasEnded && peer.isDeaf)
+      return says(count, () => {
+        this.isReset(Errno.PIPE)
+        peer.isReset(NetErrno.CONNRESET)
+      })
     return { comes: Comes.MOVES, bytes: count, change: () => sent(count) }
-  }
-  /** The other side is one of the internet and has shut down both ways itself, see `SocketKnown.LATE_BYTES`. */
-  get isTooLate(): boolean {
-    const { peer } = this
-    return peer !== undefined && !peer.isLocal && peer.hasEnded && peer.isDeaf
   }
   /** Whether there is too little room to call a writer that sleeps. It isn't called for a few bytes. */
   isShort(bytes: number): boolean {
@@ -159,17 +159,10 @@ export class End {
 
   // The end
 
-  /** Linux says `ENOTCONN` then, see `SocketKnown.SHUT_AFTER_RESET`. */
-  get wasReset(): boolean {
-    return this.stage === Stage.RESET
-  }
-  shutdown(how: Shut, works: () => void): Result {
+  shutdown(how: Shut): Result {
     const isGone = !this.isLocal && this.hasEnded && this.isOver
-    if (isGone || !(this.stage === Stage.CONNECTED || this.wasReset)) return says(-NetErrno.NOTCONN)
-    return says(0, () => {
-      works()
-      this.shut(how)
-    })
+    if (isGone || this.stage !== Stage.CONNECTED) return says(-NetErrno.NOTCONN)
+    return says(0, () => this.shut(how))
   }
   private shut(how: Shut): void {
     const { peer } = this

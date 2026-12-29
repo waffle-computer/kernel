@@ -5,6 +5,7 @@ import type { GetModule } from "../../core/source.ts"
 import type { Desk, Gone } from "../../graphics/messages.ts"
 import type { ImageEntry, SystemImage } from "../../late/system-image.ts"
 import type { CountedMemory } from "../memory/counted-memory.ts"
+import type { fetchJson } from "../runtime-files.ts"
 import type { MakeWorker } from "../first-workers.ts"
 import type { Lanes } from "../lanes.ts"
 import type { Directories } from "../own/directories.ts"
@@ -91,7 +92,9 @@ export interface Life extends Stages {
   /** Gives those that have begun already. Without it, each one begins when it is wanted. */
   readonly makeWorker?: MakeWorker
   /** The same for the core in Rust. */
-  readonly getModule?: GetModule
+  readonly getModule?: GetModule | undefined
+  /** Gets the program list that the page has already asked for. */
+  readonly getManifest?: typeof fetchJson | undefined
 }
 /** `onError` hears of what no call can answer with. `supplies` knows the contents of files that come later. */
 export type StartMachine = (

@@ -42,10 +42,12 @@ export class Changes {
   symlink(at: Named, text: string): number {
     return this.refusesNew(at) || this.computer.symlink(text, at.over.file, nameOf(at))
   }
-  link(from: Named, to: Named): number {
+  /** A stored destination has an error of its own. Resolve the source before reporting it. */
+  link(from: Named, to: Named | number): number {
     const isDirectory = this.isDirectoryAt(from)
     if (typeof isDirectory === "number") return isDirectory
     if (from.hasSlash && !isDirectory) return -ENOTDIR
+    if (typeof to === "number") return to
     const errno = this.refusesNew(to)
     if (errno !== 0) return errno
     if (isDirectory) return -EPERM
