@@ -57,7 +57,10 @@ function records(mib: number, hasCounter: boolean): number {
     if (hasCounter && !isTaken(counter, 0)) break
   }
   expect(check(store).concat(checkDisk(store, disk))).toEqual([])
-  const after = mounted(file.crashed(() => false), SIZES).store
+  const after = mounted(
+    file.crashed(() => false),
+    SIZES,
+  ).store
   const h = after.open("/record", OpenFlag.READ, 0)
   expect(h).toBeGreaterThan(0)
   for (let i = 0; i < count; i++) {
@@ -140,7 +143,10 @@ class Programs {
   checkSaved(): void {
     expect(check(this.store).concat(checkDisk(this.store, this.disk))).toEqual([])
     expectSync(this.store)
-    const after = mounted(this.file.crashed(() => false), SIZES).store
+    const after = mounted(
+      this.file.crashed(() => false),
+      SIZES,
+    ).store
     for (const [path, pages] of this.files) expectPages(after, path, pages)
   }
 }
