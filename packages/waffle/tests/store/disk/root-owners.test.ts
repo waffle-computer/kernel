@@ -157,7 +157,11 @@ class Turns {
     }
     expect(answer).toBe(owner.disk.isRefused ? -Errno.NOSPC : 0)
     this.tears = 0
-    if (answer === 0) this.saved.push(...owner.unsaved.splice(0))
+    if (answer !== 0 || owner.unsaved.length === 0) return
+    // Another operation in the same turn could save these files before the next owner looks.
+    const { store } = reopen(readVolume(this.file.crashed(() => false)))
+    for (const n of owner.unsaved) expectPages(store, `/f${n}`, [n])
+    this.saved.push(...owner.unsaved.splice(0))
   }
   private make({ store, disk, unsaved }: Owner): void {
     const n = ++this.made

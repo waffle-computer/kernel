@@ -224,6 +224,7 @@ test("each owner that writes or syncs leaves its mark once, and one that only re
       expected = i
     }
     expectSync(store)
+    expect(valueOf(volume(file.crashed(() => false)).store, "/a")).toBe(expected)
     expect(marks.has(markOf())).toBe(false)
     marks.add(markOf())
     expectSync(store)

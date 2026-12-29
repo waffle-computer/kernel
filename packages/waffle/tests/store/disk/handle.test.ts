@@ -887,8 +887,8 @@ test("while the page has no time to let the file grow, programs go on with the r
       put(store, "/while busy", i, 4)
       yield* sync(system)
       wasBusy.push(file.isBusy)
+      expect(valueOf(afterCrash(file.memory), "/while busy", 4)).toBe(i)
     }
-    expect(valueOf(afterCrash(file.memory), "/while busy", 4)).toBe(8)
     file.isBusy = false
     // Not until `isTight` says no: with nothing left to write, that can be so before the answer has come.
     const latest = performance.now() + BUSY_MS
@@ -905,7 +905,9 @@ function* isAnswered({ store, w }: System, change: () => void): Generator<void, 
   change()
   const want = store.askSync()
   for (let i = 0; i < 100 && Atomics.load(w, Head.SYNC_DONE) !== want; i++) yield
-  return Atomics.load(w, Head.SYNC_DONE) === want
+  if (Atomics.load(w, Head.SYNC_DONE) !== want) return false
+  expect(store.waitSync(want)).toBe(0)
+  return true
 }
 const LARGE = 20
 
@@ -916,7 +918,10 @@ test("while the page has no time, only what surely fits into the file is saved, 
     yield* untilBusy(system, file)
     const size = file.memory.getSize()
     let saved = 0
-    while (yield* isAnswered(system, () => put(store, `/more ${saved}`, saved + 1, LARGE))) saved++
+    while (yield* isAnswered(system, () => put(store, `/more ${saved}`, saved + 1, LARGE))) {
+      expect(valueOf(afterCrash(file.memory), `/more ${saved}`, LARGE)).toBe(saved + 1)
+      saved++
+    }
     expect(saved).toBeGreaterThan(0)
     // Whoever asks for room could make the file grow too.
     const load = Head.LOADS + LoadField.WORDS
@@ -943,8 +948,10 @@ test("while the page has no time, whoever may add nothing more waits for it, and
   const program = function* (system: System): Generator<void> {
     const { store, w } = system
     yield* untilBusy(system, file)
-    for (let i = 0; w[Head.FULL] === 0; i++)
+    for (let i = 0; w[Head.FULL] === 0; i++) {
       expect(yield* isAnswered(system, () => put(store, `/more ${i}`, 1, LARGE))).toBe(true)
+      expect(valueOf(afterCrash(file.memory), `/more ${i}`, LARGE)).toBe(1)
+    }
     // A program that finds this asks with a sync, and takes the disk for full when it finds the same after a few answers.
     expect(yield* isAnswered(system, () => {})).toBe(false)
     expect(file.isBusy).toBe(true)
@@ -1897,6 +1904,7 @@ test("a doubt also ends the syncs that were done while the page had no time", as
     const { store, w } = system
     yield* untilBusy(system, file)
     expect(yield* isAnswered(system, () => put(store, "/before", 1))).toBe(true)
+    expect(valueOf(afterCrash(file.memory), "/before")).toBe(1)
     doubtFile(w)
     const { flushes } = file
     expect(yield* isAnswered(system, () => put(store, "/after", 2))).toBe(false)
@@ -1915,6 +1923,7 @@ test("a sync that was being saved when the doubt came is not done, also while th
     const { store, w } = system
     yield* untilBusy(system, file)
     expect(yield* isAnswered(system, () => put(store, "/before", 1))).toBe(true)
+    expect(valueOf(afterCrash(file.memory), "/before")).toBe(1)
     const flush = file.flush.bind(file)
     spyOn(file, "flush").mockImplementationOnce(() => {
       flush()
@@ -2044,7 +2053,8 @@ test("many changed pages are written without a flush. When the disk does not tak
     expect(Math.max(...naps.slice(slept))).toBeGreaterThan(100)
     memory.isDiskFull = false
     yield* sync(system)
-    expect([valueOf(store, "/b", many), valueOf(store, "/c", many)]).toEqual([2, 3])
+    const after = afterCrash(memory)
+    expect([valueOf(after, "/b", many), valueOf(after, "/c", many)]).toEqual([2, 3])
   })
   expect(how).toBe(FINISHED)
 })

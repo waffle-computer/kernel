@@ -1,6 +1,6 @@
 /** Repeated mounts after power cuts. Only the last mount is live. Use mounted() for tabs that coexist. */
 import type { Volume } from "../../../store/disk/disk.ts"
-import { showVolume } from "../../../store/disk/volume.ts"
+import { readVolume, showVolume } from "../../../store/disk/volume.ts"
 import { expect } from "bun:test"
 import { Open } from "../../../kernel/abi/wire.ts"
 import { Ended, Program } from "../../kernel/compare/program.ts"
@@ -16,6 +16,7 @@ import {
   tablesFor,
   WORKER,
 } from "../../kernel/world.ts"
+import type { MemoryFile } from "../memory-file.ts"
 import type { Mounted, Sizes } from "../mounted.ts"
 import { Programs } from "../programs.ts"
 
@@ -49,4 +50,10 @@ export function reopens({ pages, inodes }: Sizes): (volume: Volume) => Mounted {
     const world = newWorkerWith(guest, memory, at, WORKER, [])
     return { store: new Programs(world, disk), disk }
   }
+}
+
+/** Inspect a successful save before another attempt can repair it. Each call replaces the preceding snapshot. */
+export function flushedReader(sizes: Sizes): (file: MemoryFile) => Programs {
+  const reopen = reopens(sizes)
+  return (file) => reopen(readVolume(file.crashed(() => false))).store
 }

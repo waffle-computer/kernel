@@ -20,6 +20,8 @@ import {
 } from "../core.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
+import { flushedReader } from "../../store/disk/reopens.ts"
+import { sizeOf, valueOf } from "../../store/one-value.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import { PageFiles } from "../../../kernel/page/page-files.ts"
 import { System } from "../../../kernel/page/system.ts"
@@ -39,6 +41,7 @@ const LARGE = 8 * 2 ** 20
 /** Long enough for a small save, also on a busy computer. */
 const SAVE_LIMIT_MS = 3000
 
+const flushed = flushedReader({ inodes: 256, pages: 256 })
 const NOTHING = new Uint8Array()
 const ONE = new Uint8Array([1])
 
@@ -125,6 +128,9 @@ test.each([0, Errno.NOSPC])(
     // The name has left its list, though it may not be on the disk.
     expect(isDirty(w)).toBe(false)
     expect(await answer).toBe(errno === 0)
+    const after = flushed(file)
+    expect(valueOf(after, "/kept")).toBe(1)
+    expect(sizeOf(after, "/last")).toBe(errno === 0 ? 0 : -Errno.NOENT)
   },
 )
 /** The last save is done, and another tab can have the volume. */
@@ -134,12 +140,16 @@ async function awaySystem(errno: number) {
   beside.root.put("/kept", ONE)
   beside.root.put("/large", new Uint8Array(LARGE))
   expect(disk.commit()).toBe(0)
+  expect(sizeOf(flushed(opened.file), "/large")).toBe(LARGE)
   const checkFreed = removeLarge(opened)
   file.isDiskFull = errno !== 0
   letGo(files.w)
   expect(Math.abs(disk.commit())).toBe(errno)
   expect(isDirty(files.w)).toBe(false)
   setFileState(files.w, FileState.CLOSED)
+  const after = flushed(file)
+  expect(valueOf(after, "/kept")).toBe(1)
+  expect(sizeOf(after, "/large")).toBe(errno === 0 ? -Errno.NOENT : LARGE)
   return { ...opened, checkFreed }
 }
 test.each([
@@ -187,6 +197,7 @@ test("a large file that was just deleted is freed before the last save, not afte
   const { w } = files
   beside.root.put("/large", new Uint8Array(LARGE))
   expect(disk.commit()).toBe(0)
+  expect(sizeOf(flushed(opened.file), "/large")).toBe(LARGE)
   const checkFreed = removeLarge(opened)
   const answer = system.stop()
   await isToldToClose(w)
@@ -196,6 +207,7 @@ test("a large file that was just deleted is freed before the last save, not afte
   await files.reapLater()
   setFileState(w, FileState.CLOSED)
   expect(await answer).toBe(true)
+  expect(sizeOf(flushed(opened.file), "/large")).toBe(-Errno.NOENT)
 })
 
 const Moment = {
@@ -211,6 +223,7 @@ test.each(Object.values(Moment))(
     const { w } = files
     beside.root.put("/large", new Uint8Array(LARGE))
     expect(disk.commit()).toBe(0)
+    expect(sizeOf(flushed(opened.file), "/large")).toBe(LARGE)
     const checkFreed = removeLarge(opened)
     beside.root.put("/last", ONE)
     // It is cut off before it gives the lock back, and does nothing after that.
@@ -234,6 +247,9 @@ test.each(Object.values(Moment))(
     setFileState(w, FileState.CLOSED)
     expect(await answer).toBe(true)
     expect(await call).toBe(-Errno.NOENT)
+    const after = flushed(opened.file)
+    expect(sizeOf(after, "/large")).toBe(-Errno.NOENT)
+    expect(valueOf(after, "/last")).toBe(1)
     expect(w[Head.LOCK]).toBe(0)
   },
 )

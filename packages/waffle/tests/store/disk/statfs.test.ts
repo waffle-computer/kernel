@@ -236,7 +236,7 @@ test("nobody waits for the browser's answer about the room, and it is heard alth
     await until(() => w[Head.SYNC_DONE] === ticket || hasSlept)
     expect(hasSlept).toBe(false)
     expect(store.waitSync(ticket)).toBe(0)
-    expectPages(store, path, [7])
+    expectPages(mounted(file.crashed(() => false), SIZES).store, path, [7])
   }
   file.answer.resolve(64 * MIB)
   expect(await ended).toBe(ASLEEP)

@@ -154,6 +154,7 @@ function crashesOf({ store, disk, file }: Volume): MemoryFile[] {
   }
   expect(store.sync()).toBe(0)
   file.flush = MemoryFile.prototype.flush
+  expect(pagesOf(volume(file.crashed(() => false)).store, "/c")).toEqual(pages(C, 4))
   return crashes
 }
 
@@ -232,9 +233,11 @@ test.each(Object.values(Trouble))(
     expect(next.store.unlink("/fill")).toBe(0)
     put(next.store, "/d", 6, C)
     expect(next.store.sync()).toBe(0)
+    expect(pagesOf(volume(file.crashed(() => false)).store, "/d")).toEqual(pages(C, 6))
     flushes(next)
     put(next.store, "/e", 7, C)
     expect(next.store.sync()).toBe(0)
+    expect(pagesOf(volume(file.crashed(() => false)).store, "/e")).toEqual(pages(C, 7))
     expect(holding(file, before, 6).length + holding(file, before, 7).length).toBeGreaterThan(0)
   },
 )

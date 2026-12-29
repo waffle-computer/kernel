@@ -6,7 +6,7 @@ import { type DiskFile, HandleLost } from "../../../store/disk/disk-file.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
-import { expectSyncWait } from "./reopens.ts"
+import { expectSyncWait, flushedReader } from "./reopens.ts"
 import { mounted } from "../mounted.ts"
 import type { Programs } from "../programs.ts"
 import { expectRemoved, expectSync, pageValue, putPages } from "./checked.ts"
@@ -18,6 +18,7 @@ await chooseForFile(afterAll)
  * opens the volume does, and a sync there says that it is saved. The first one must not come back and wipe it.
  */
 const SIZES = { inodes: 1024, pages: 256 }
+const flushed = flushedReader(SIZES)
 const CHUNK_MAGIC = 0x4b4e_4843
 
 /** One tab's open file. */
@@ -193,6 +194,7 @@ test("a sync that cannot write the mark says so, and the next one tries again", 
   expectSync(two.store, -Errno.NOSPC)
   two.file.refuses = undefined
   expectSync(two.store)
+  expect(pageValue(flushed(memory), "/a")).toBe(1)
   expect(one.disk.isStillMine()).toBe(false)
 })
 
@@ -244,6 +246,7 @@ function savedAndNotRead(): { one: Tab; ticket: number } {
   put(one, "/a", 1)
   const ticket = one.store.askSync()
   expect(one.disk.commit()).toBe(0)
+  expect(pageValue(flushed(one.file.memory), "/a")).toBe(1)
   put(one, "/b", 2)
   return { one, ticket }
 }
@@ -260,6 +263,7 @@ test("a sync that went well says so, also when a save that nobody asked for is r
   expectSync(one.store, -Errno.NOSPC)
   one.file.refuses = undefined
   expectSync(one.store)
+  expect(pageValue(flushed(one.file.memory), "/b")).toBe(2)
 })
 
 test("a write that is refused because the file has ended is no full disk for anybody", () => {
@@ -280,6 +284,7 @@ test("a write that is refused because the file has ended is no full disk for any
   put(one, "/c", 3)
   expect(asked).toBeGreaterThan(0)
   expect(one.store.waitSync(later)).toBe(0)
+  expect(pageValue(flushed(one.file.memory), "/b")).toBe(2)
 })
 
 test("the same when only the mark of a sync was refused and nothing else waits", () => {
@@ -292,6 +297,9 @@ test("the same when only the mark of a sync was refused and nothing else waits",
   two.file.refuses = undefined
   expectSyncWait(two.store, true)
   put(two, "/c", 3)
-  two.disk.commit()
+  expect(two.disk.commit()).toBe(0)
   expect(two.store.waitSync(ticket)).toBe(0)
+  const saved = flushed(memory)
+  expect(pageValue(saved, "/new-0")).toBe(7)
+  expect(pageValue(saved, "/c")).toBe(3)
 })

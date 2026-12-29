@@ -92,6 +92,10 @@ function torn(commits: number, taken?: number): Kept {
 const valuesOf = ({ store }: Volume): number[] =>
   ["/a", "/b", "/c"].map((path) => valueOf(store, path))
 const reopen = reopens(SIZES)
+function expectSaved(file: MemoryFile, path: string, value: number): void {
+  const { store } = reopen(readVolume(file.crashed(() => false)))
+  expect(valueOf(store, path)).toBe(value)
+}
 const opensWith = (file: MemoryFile, values: readonly number[]): void => {
   for (const keeps of [true, false]) {
     const after = reopen(readVolume(file.crashed(() => keeps)))
@@ -203,7 +207,8 @@ test("a new volume opens when its very first record was cut after any byte, and 
     const file = cutRecord(first, bytes)
     const { store } = volume(file)
     put(store, "/b", 2)
-    expect([bytes, store.sync(), valueOf(volume(file).store, "/b")]).toEqual([bytes, 0, 2])
+    expectSync(store)
+    expectSaved(file, "/b", 2)
   }
   // Its last byte is a zero, like what the file has there without it.
   expect(valueOf(volume(cutRecord(used, ROOT_BYTES - 1)).store, "/a")).toBe(1)
@@ -325,6 +330,7 @@ test.each([1, 2])(
     const other = volume(file)
     put(other.store, "/d", 4)
     expectSync(other.store)
+    expectSaved(file, "/d", 4)
     expect(disk.isStillMine()).toBe(false)
   },
 )
@@ -341,6 +347,7 @@ test.each(THEIRS)(
       for (let i = 1; i <= theirs; i++) {
         put(other.store, "/d", i)
         expectSync(other.store)
+        expectSaved(file, "/d", i)
       }
       // The next commit after opening the file again always writes a root record.
       expect(other.disk.isStillMine()).toBe(true)
@@ -348,8 +355,11 @@ test.each(THEIRS)(
       put(other.store, "/e", 5)
       // When all of it is there although the write threw, a second try can find that.
       const answer = other.store.sync()
-      if (cut === ROOT_BYTES && answer === 0) expect(other.disk.isRefused).toBe(false)
-      else expect(answer).toBe(-Errno.NOSPC)
+      if (answer === 0) {
+        expect(cut).toBe(ROOT_BYTES)
+        expect(other.disk.isRefused).toBe(false)
+        expectSaved(file, "/e", 5)
+      } else expect(answer).toBe(-Errno.NOSPC)
       file.write = MemoryFile.prototype.write
 
       expect(disk.isStillMine()).toBe(false)
@@ -461,12 +471,14 @@ test.each(COMMITS)(
       expectSync(store)
     }
     for (let turn = 0; turn < 4; turn++) {
-      put(store, "/c", 3)
+      const value = 3 + turn
+      put(store, "/c", value)
       tearRoots(file)
       // A previous commit can leave an up-to-date root, so a sync may need no root write.
       for (let i = 0; i < 3; i++) {
         const answer = store.sync()
         expect(answer).toBe(disk.isRefused ? -Errno.NOSPC : 0)
+        if (answer === 0) expectSaved(file, "/c", value)
       }
       file.write = MemoryFile.prototype.write
       const after = volume(file.crashed(() => true))
@@ -475,8 +487,8 @@ test.each(COMMITS)(
       expect(checkDisk(after.store, after.disk)).toEqual([])
       if (!disk.isStillMine()) ({ store, disk } = volume(file))
     }
-    put(store, "/c", 4)
+    put(store, "/c", 8)
     expectSync(store)
-    expect(valueOf(volume(file.crashed(() => false)).store, "/c")).toBe(4)
+    expectSaved(file, "/c", 8)
   },
 )

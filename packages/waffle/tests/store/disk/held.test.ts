@@ -10,7 +10,7 @@ import { MemoryFile } from "../memory-file.ts"
 import { mounted, type Mounted as Opened } from "../mounted.ts"
 import { isContents, isLog, isRoot, Recorder, type Write } from "../recorder.ts"
 import { readVolume } from "../../../store/disk/volume.ts"
-import { reopens } from "./reopens.ts"
+import { flushedReader, reopens } from "./reopens.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import type { Programs } from "../programs.ts"
 import { expectRemoved, expectSync, removeIfPresent, writeSome } from "./checked.ts"
@@ -20,6 +20,7 @@ await chooseForFile(afterAll)
 /** Blocks that a commit gave up are written over only when the commits that name them cannot be the last ones left any more. */
 
 const SIZES = { inodes: 256, pages: 1024 }
+const flushed = flushedReader(SIZES)
 const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
 const volume = (file: MemoryFile, sizes = SIZES): Opened => mounted(file, sizes)
 /** 0, or why not all of it could be written. */
@@ -109,6 +110,7 @@ function busy(draw: Draw, file = new Recorder(), from = 1, rounds = 16): History
       expected[index] = i
     }
     expectSync(opened.store)
+    expect(seen(flushed(file))).toEqual(expected)
     note()
     opened.disk.checkpointAt = draw(3) === 0 ? 0 : 1 << 30
     for (let steps = draw(6); steps > 0 && opened.disk.step(); steps--) note()
@@ -738,7 +740,7 @@ function deleteDuringSync(moment: number): boolean {
   expectSync(store)
   if (flushes < moment) return false
   expectSync(store)
-  const after = volume(file)
+  const after = volume(file.crashed(() => false))
   expect([moment, look(after.store, "/f7", MIB)]).toEqual([moment, -Errno.NOENT])
   allRight(after)
   return true

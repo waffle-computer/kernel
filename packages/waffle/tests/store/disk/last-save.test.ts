@@ -151,7 +151,7 @@ async function deletedAfter({
     giveLockBack: nothing,
   })
   await expect(loop).rejects.toThrow(FINISHED)
-  const again = mounted(data, SIZES).store
+  const again = mounted(data.crashed(() => false), SIZES).store
   for (let i = 0; i <= DELETED; i++)
     expect(again.open(`/old${i}`, OpenFlag.READ, 0)).toBe(-Errno.NOENT)
   const kept = Array.from({ length: Math.max(original, seen.replaced) }, (_, i) =>

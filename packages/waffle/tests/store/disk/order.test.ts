@@ -79,6 +79,7 @@ function commits(count: number): Commits {
   const times = [0]
   for (let i = 1; i <= count; i++) {
     save(store, `/f${i}`, i)
+    expect(look(reopen(readVolume(file.crashed(() => false))).store, `/f${i}`)).toBe(i)
     flushOf.push(file.steps.length - 2)
     times.push(Date.now())
     while (Date.now() === times[i]);
@@ -309,6 +310,7 @@ test("after a gap the volume goes on, no later mount finds it again, and the com
     while (opened.disk.step());
     opened.disk.checkpointAt = 1 << 30
     save(opened.store, "/last", mounts + 1)
+    expect(look(reopen(readVolume(left.crashed(() => false))).store, "/last")).toBe(mounts + 1)
     expect(lookAll(opened.store, 6)).toEqual([1, 2].concat(Array(4).fill(-Errno.NOENT)))
     allRight(opened)
     left = copyOf(left)
