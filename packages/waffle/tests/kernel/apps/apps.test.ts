@@ -1,4 +1,5 @@
 /** Commands as trees: their start in one step, their end, and their numbers. The tables only, no program runs. */
+import { createHost, startFor } from "../processes.ts"
 import { afterAll, beforeEach, expect, test } from "bun:test"
 import { packStart, type StartRequest, unpackStart } from "../../../kernel/worker/start-request.ts"
 import { ChildCode, Signal, SignalMode } from "../../../kernel/abi/wire.ts"
@@ -20,7 +21,6 @@ import {
   ProcState,
   Start,
   startErrnoOf,
-  startFor,
   Task,
   valueOf,
   WaitFor,
@@ -48,7 +48,7 @@ const RUNNER = 4
 const worker = stepped(RUNNER)
 /** Another Worker, which recovers what one has left. */
 const { kernel: other } = newWorker(world.kernel.memory, at, OTHER, tasks)
-const self = page.createHost(PAGE_OWNER)
+const self = createHost(page, PAGE_OWNER)
 const taskOf = (slot: number): Task => new Task(slot, page.proc(slot, P.Pid))
 world.by.chdir(taskOf(self), "/")
 const [read, write] = world.by.pipe(taskOf(self))

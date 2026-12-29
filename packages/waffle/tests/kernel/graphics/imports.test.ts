@@ -1,4 +1,5 @@
 /** The calls for the graphics card come in a file of their own, which a program waits for. What runs while one of them waits. */
+import { createHost } from "../processes.ts"
 import { afterAll, expect, test } from "bun:test"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import {
@@ -27,7 +28,7 @@ const RAN = 1
 const { kernel, guest, calls: kernelCalls } = makeWorld()
 
 /** What the call `open` of a new process answers. Its flags are wrong, so the real one answers at once. */
-function opener(slot = kernel.createHost(WORKER)) {
+function opener(slot = createHost(kernel, WORKER)) {
   const seat = newSeat({ slot, pid: slot } as Task)
   const { call } = gpuImports(seat, guest, kernelCalls)["runtime_gpu.open"] as BlockingImport
   return { slot, open: () => call(NO_FLAG, 0, 0, 0, 0) }
@@ -65,7 +66,7 @@ test("a program hears that the file didn't come, and the next call asks for it a
 /** Makes the call `name` for a program with a signal that is due, and answers in which order things happened. */
 async function withSignal(kind: "placement" | "parked", name: string, args: readonly unknown[]) {
   const did: string[] = []
-  const slot = kernel.createHost(WORKER)
+  const slot = createHost(kernel, WORKER)
   const seat = newSeat({ slot, pid: slot, deadline: Infinity } as Task)
   seat.dispatch = () => {
     did.push("handler")
@@ -119,7 +120,7 @@ test("what a large program gives to the card and gets from it may be above 2 GiB
   large.bind(new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true }))
   page.postWith(() => {})
   const answer = (name: string, args: readonly unknown[]): unknown => {
-    const slot = kernel.createHost(WORKER)
+    const slot = createHost(kernel, WORKER)
     const seat = newSeat({ slot, pid: slot } as Task)
     const spec = gpuImports(seat, large, kernelCalls)[`runtime_gpu.${name}`] as BlockingImport
     return (spec.call as (...args: readonly unknown[]) => unknown)(...args)

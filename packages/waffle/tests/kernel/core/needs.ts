@@ -3,6 +3,7 @@
  * which answers where a program would sleep. In a process of its own:
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/needs.ts [CASE...]`.
  */
+import { handleOf as handleOfRow } from "../audit/files.ts"
 import { BLOCK, type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { HEAD_BYTES } from "../../../kernel/abi/exec-request.ts"
 import { TypeFlag } from "../../../kernel/abi/socket-wire.ts"
@@ -474,7 +475,7 @@ const PAGES_AT_ONCE = 64
 /** No case here waits as often. */
 const TOO_OFTEN = 400
 function positionOf({ task, world: { files, kernel } }: Hand, fd: number): number {
-  const handle = kernel.handleOf(kernel.file(task.slot, fd))
+  const handle = handleOfRow(kernel.words, kernel.file(task.slot, fd))
   const at = files.at.handle + handle * HandleField.WORDS + HandleField.POSITION
   return new Float64Array(files.w.buffer, files.w.byteOffset)[at >> 1]!
 }

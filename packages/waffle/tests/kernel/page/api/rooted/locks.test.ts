@@ -1,4 +1,5 @@
 /** Locks of the page: among its own open files, and between them and those of programs. */
+import { endProcess } from "../../../processes.ts"
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { Whence } from "../../../../../kernel/abi/wire.ts"
 import type { LockRequest, OpenFile } from "../../../../../kernel/page/types/rooted.ts"
@@ -242,7 +243,7 @@ test("a lock needs one more process, and the page can ask again when there was n
   const last = fill(beside)
   // With Rust a file belongs to that process from the start, so opening it is what fails.
   expect(await errnoOf(ask())).toBe(isInRust() ? Errno.EAGAIN : Errno.ENOLCK)
-  beside.world.kernel.end(last.slot, 0)
+  endProcess(beside.world.kernel, last.slot, 0)
   expect(await errnoOf(ask())).toEqual(DONE)
 })
 test("a file that the page only reads or lists for a moment drops no range", async () => {
