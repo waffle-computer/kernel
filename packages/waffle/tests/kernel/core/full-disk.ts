@@ -3,6 +3,7 @@
  * page. Whoever waits for it has to go on, also while the disk stays full.
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/full-disk.ts [SEED [MILLISECONDS]]`
  */
+import { setProcessWord } from "../processes.ts"
 import { positiveCount } from "./counts.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
@@ -246,7 +247,7 @@ async function main(seed: number, ms: number): Promise<boolean> {
   world.make(FURNITURE)
   const tasks = Array.from({ length: PROGRAMS }, () => newTask(world, USERS[0]!))
   const workers = tasks.map(({ slot, pid }, i) => {
-    world.kernel.setProc(slot, P.Worker, i + 1)
+    setProcessWord(world.kernel, slot, P.Worker, i + 1)
     return begin({ tables, at, told, worker: i + 1, task: { slot, pid }, seed })
   })
   await Promise.all(workers.map((worker) => hear(worker)))

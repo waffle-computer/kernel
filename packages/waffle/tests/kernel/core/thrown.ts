@@ -4,6 +4,7 @@
  * Any other, such as that of a full stack, ends the program, and the next one of the Worker finds nothing of it. In a process of
  * its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/thrown.ts [CASE...]`.
  */
+import { setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { abandonCall } from "../../../../../lab/combined/core/stops.ts"
 import { Message } from "../../../kernel/abi/socket-wire.ts"
@@ -298,8 +299,8 @@ function leaderOf(h: Hand): number {
   h.as(LEADER).open("/etc/passwd")
   const { slot, pid } = h.task
   const terminal = kernel.update(() => terminals.create(Master.PAGE, 24, 80))
-  for (const field of [P.Session, P.Group]) kernel.setProc(slot, field, pid)
-  kernel.setProc(slot, P.IsPage, 0)
+  for (const field of [P.Session, P.Group]) setProcessWord(kernel, slot, field, pid)
+  setProcessWord(kernel, slot, P.IsPage, 0)
   kernel.update(() => kernel.giveTerminal!(slot, terminal))
   thread(h, h.task, false)
   kernel.end(slot, THREAD_OVER)

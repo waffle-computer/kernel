@@ -1,4 +1,5 @@
 /** What the disk Worker does in the tables, for `stopped.ts`, which ends it at each of the steps. Only with the core in Rust. */
+import { setProcessWord } from "../processes.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
@@ -482,7 +483,7 @@ export const DISK_STOPS: Readonly<Record<string, Stop>> = {
   "the disk has answered": {
     prepare: (h) => {
       awaitDisk(h)
-      h.world.kernel.setProc(h.task.slot, P.Worker, OTHER)
+      setProcessWord(h.world.kernel, h.task.slot, P.Worker, OTHER)
     },
     call: (h) => coreOf(h.world).answered(),
     wakes: true,

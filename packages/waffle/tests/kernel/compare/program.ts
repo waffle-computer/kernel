@@ -240,6 +240,10 @@ export class Program<In extends InWorld = World> {
   moved(): Uint8Array {
     return this.bytes.slice(BUFFER, BUFFER + this.word())
   }
+  /** Stage a fixture before the next call. Linux has no process table to edit. */
+  setProcessWord(slot: number, field: P, value: number): void {
+    setProcessWord(this.kernel, slot, field, value)
+  }
   /** A child of the caller, in the Worker of the other programs. It is answered as a number when there is none. */
   fork(worker = OTHER): Task | number {
     return this.born(forkProcess(this.kernel, this.task.slot), worker)
@@ -256,7 +260,7 @@ export class Program<In extends InWorld = World> {
     const { kernel } = this
     if (slot < 0) return slot
     const child = new Task(slot, kernel.proc(slot, P.Pid))
-    setProcessWord(kernel, slot, P.Worker, worker)
+    this.setProcessWord(slot, P.Worker, worker)
     this.children.push(child)
     return child
   }
