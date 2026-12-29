@@ -1,4 +1,5 @@
 /** A mounted descriptor changes while the bridge is asking which file to use. */
+import { setProcessWord } from "../../../../processes.ts"
 import "../../../../../../kernel/core-install.ts"
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import { writeFileSync } from "node:fs"
@@ -125,7 +126,7 @@ test.if(core === Core.CHECKED || core === Core.LOADS)(
     const inode = at.inode + world.rowOf(cold) * InodeField.WORDS
     files.w[inode + InodeField.ABSENT] = 1
     files.w[inode + InodeField.COUNT] = 1
-    kernel.setProc(seat.proc.home, P.Threads, 1)
+    setProcessWord(kernel, seat.proc.home, P.Threads, 1)
     seat.proc.threaded = true
     const rust = kernel.core as RustCore
     const locked = rust.locked.bind(rust)

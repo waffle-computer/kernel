@@ -4,6 +4,7 @@
  * between, and none comes twice. In a process of its own:
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/long-reads.ts [CASE...]`.
  */
+import { setProcessWord } from "../processes.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Message } from "../../../kernel/abi/socket-wire.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
@@ -151,7 +152,7 @@ const ONLOOKERS: Readonly<Record<string, Onlooker>> = {
     const { kernel } = h.world
     giveMemory(kernel, h.task.slot, MEMORY)
     const { slot } = secondThread(h)
-    kernel.setProc(slot, P.Worker, GONE)
+    setProcessWord(kernel, slot, P.Worker, GONE)
     kernel.condemn(GONE)
     return h.task
   },
