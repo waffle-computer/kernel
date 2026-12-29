@@ -1,6 +1,4 @@
 /** The disk Worker that a page has for itself: how it starts, what it says, and how the page ends it once everything is saved. */
-import { DiskAccess } from "./own/disk-access.ts"
-import type { Locks } from "../../store/disk/web-locks.ts"
 import { createModuleWorker, type WorkerSource } from "../../browser/worker/source.ts"
 import {
   fileState,
@@ -19,6 +17,7 @@ import { FileState, Head } from "../core.ts"
 import { waitOnPage } from "../events/page-waits.ts"
 import { errorOf, SavesLost } from "./disk-errors.ts"
 import { reasonOf } from "../worker/script/error.ts"
+import type { CountedMemory } from "./memory/counted-memory.ts"
 import type { MakeWorker } from "./first-workers.ts"
 import {
   type DiskTrouble,
@@ -45,8 +44,7 @@ const CLOSE_MS = 1000
 export interface DiskHooks {
   readonly source: WorkerSource
   readonly makeWorker?: MakeWorker | undefined
-  readonly access?: DiskAccess | undefined
-  readonly locks?: Locks | undefined
+  readonly counted?: CountedMemory | undefined
   readonly tellStage: TellStage
   readonly onError: (error: Error) => void
   /** Ends the wait for the volume, and with it the Worker. */
@@ -106,37 +104,25 @@ export class OwnDisk {
     const over = new AbortController()
     const stop = (): void => disk.opened.reject(signal?.reason)
     signal?.addEventListener("abort", stop, { once: true })
-    let access: DiskAccess | undefined
     try {
-      if ("core" in setup && setup.core && setup.name !== undefined) {
-        access =
-          hooks.access?.worker === disk.worker
-            ? hooks.access
-            : new DiskAccess(disk.worker, setup.life, hooks.locks ?? navigator.locks)
-        if (!access.confirmed) await disk.waitForAccess(access)
-        signal?.throwIfAborted()
-      }
       disk.worker.postMessage(setup)
+      if ("core" in setup && setup.core && setup.name !== undefined) hooks.counted?.sentToDisk(disk.worker)
       const speaking = Promise.race([disk.here.promise, disk.opened.promise])
       await within(speaking, "the disk Worker", hooks.startLimit)
       hooks.onGoAhead?.(disk.sign)
       disk.worker.postMessage({ goAhead: true } satisfies GoAhead)
+      hooks.counted?.diskTookOver(disk.worker)
       void disk.watch(over.signal)
       if ("erase" in setup) await disk.waitForErasure()
       else await disk.opened.promise
       return disk
     } catch (error) {
-      access?.end()
       await disk.end()
       throw error
     } finally {
       signal?.removeEventListener("abort", stop)
       over.abort()
     }
-  }
-  private async waitForAccess(access: DiskAccess): Promise<void> {
-    const waiting = Promise.race([access.allowed, this.opened.promise])
-    if (!(await within(waiting, "the disk Worker", this.hooks.startLimit))) throw OTHER_LOCKS
   }
   /** A mount can wait for another tab indefinitely. An erasure refuses a busy volume. */
   private async waitForErasure(): Promise<void> {
@@ -209,7 +195,8 @@ export class OwnDisk {
     return (this.ending ??= this.leave())
   }
   private async leave(): Promise<void> {
-    this.worker.terminate()
+    if (this.hooks.counted) this.hooks.counted.endDisk(this.worker)
+    else this.worker.terminate()
     // It sleeps when it has let go, and Chromium needs two seconds to end one that sleeps.
     if (!this.hasLetGo) await this.stuck.free()
   }

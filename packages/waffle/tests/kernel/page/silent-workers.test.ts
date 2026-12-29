@@ -23,7 +23,7 @@ import {
   PAGE,
 } from "../core.ts"
 import { sourceOf } from "../core/source.ts"
-import { diskSetup, PlayedLocks, PlayedWorker } from "./played.ts"
+import { PlayedLocks, PlayedWorker } from "./played.ts"
 import { besideOf, chosenCore, workerOf } from "./systems.ts"
 import { chooseForFile } from "../scene.ts"
 
@@ -235,9 +235,10 @@ test("a core that never comes ends the start too, and leaves no memory behind", 
 })
 
 /** The disk Worker takes its lock, says so, and has it until the test ends it. */
-async function lives(disk: ToldWorker) {
+function lives(disk: ToldWorker): { readonly setup: DiskSetup; readonly end: () => void } {
+  const setup = disk.told[0] as DiskSetup
   const { promise, resolve } = Promise.withResolvers<void>()
-  const setup = await diskSetup(disk, locks, promise)
+  void locks.request(lifeLock(setup.life), {}, () => promise)
   disk.says(HERE)
   return { setup, end: resolve }
 }
@@ -245,7 +246,7 @@ test("a disk Worker that stays silent is replaced, and never hears that it may t
   const booting = boot({ volume: "one" })
   const disk = await started(disks, 2)
   expect(endedOf(disks)).toEqual([true, false])
-  const { setup, end } = await lives(disk)
+  const { setup, end } = lives(disk)
   // Another page has the volume for longer than a silent Worker would get.
   await Bun.sleep(4 * LIMIT_MS)
   expect(disks.map(({ told }) => told.slice(1))).toEqual([[], [GO_AHEAD]])
@@ -270,7 +271,7 @@ test("a silent Worker for files in memory is replaced too, and never hears that 
   const system = await needingDisk()
   const disk = await started(disks, 2)
   expect(endedOf(disks)).toEqual([true, false])
-  const { end } = await lives(disk)
+  const { end } = lives(disk)
   await Bun.sleep(4 * LIMIT_MS)
   expect(disks.map(({ told }) => told.slice(1))).toEqual([[], [GO_AHEAD]])
   disk.says({ ready: 1, lostSince: undefined })
@@ -288,7 +289,7 @@ test.each([
   async (_, answer) => {
     const system = await needingDisk()
     const disk = await started(disks, 1)
-    const { end } = await lives(disk)
+    const { end } = lives(disk)
     while (disk.told.length < 2) await Bun.sleep(1)
     const { w } = system.files
     Atomics.store(w, Head.LOCK, STORE_OWNER)
@@ -312,7 +313,7 @@ test.each([
     const told: unknown[] = []
     const system = await needingDisk({ onError: (error) => told.push(error) })
     const disk = await started(disks, 1)
-    const { end } = await lives(disk)
+    const { end } = lives(disk)
     while (disk.told.length < 2) await Bun.sleep(1)
     if (answer) disk.says(answer)
     await Bun.sleep(1)
@@ -366,7 +367,7 @@ test.each([
   const told: unknown[] = []
   const system = await needingDisk({ onError: (error) => told.push(error) })
   const disk = await started(disks, 1)
-  const { end } = await lives(disk)
+  const { end } = lives(disk)
   while (disk.told.length < 2) await Bun.sleep(1)
   disk.says(answer)
   await Bun.sleep(1)
@@ -383,7 +384,7 @@ test("a disk Worker that ends while it waits for the volume ends the start, as a
   const booting = boot({ volume: "one" })
   booting.catch(() => {})
   const disk = await started(disks, 1)
-  const { end } = await lives(disk)
+  const { end } = lives(disk)
   await Bun.sleep(QUIET_MS)
   end()
   await expect(booting).rejects.toMatchObject({
@@ -396,7 +397,7 @@ test("a disk Worker that ends while it waits for the volume ends the start, as a
 test("a disk Worker that ends after it has mounted the volume ends the start, and nobody waits for its last save", async () => {
   const word = wordOf(boot({ volume: "one", saveLimitMs: 4 * PATIENT_MS }))
   const disk = await started(disks, 1)
-  const { setup, end } = await lives(disk)
+  const { setup, end } = lives(disk)
   formatFiles(setup.memory, setup.at, Durable.NO)
   disk.says({ ready: 1, lostSince: undefined })
   await started(workers, 1)

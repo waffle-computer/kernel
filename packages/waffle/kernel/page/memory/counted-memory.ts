@@ -4,15 +4,19 @@
  */
 import { bytes, pages } from "../../../memory/platform.ts"
 import type { RuntimeReservations } from "../../../memory/reservations.ts"
+import type { DiskDropped, DropDisk } from "../disk-messages.ts"
 import type { KernelLayout } from "../../core.ts"
 
 const LABEL = "control"
+/** Stop a silent Worker, but never use the timeout as proof that its memory is free. */
+const DROP_LIMIT_MS = 1000
 
 export class CountedMemory {
   private readonly made: SharedArrayBuffer[] = []
   private isUsed = false
   private isOver = false
-  private firstDisk: (() => Promise<void>) | undefined
+  private pending?: Set<Worker>
+  private diskHasLock = false
 
   constructor(readonly ledger: RuntimeReservations) {}
 
@@ -45,20 +49,43 @@ export class CountedMemory {
   private mustGoOn(): void {
     if (this.isOver) throw new Error("this runtime's memory was given back")
   }
-  /** A speculative disk can outlive a failed download or be replaced before the system takes it. */
-  keepForDisk(whenGone: () => Promise<void>): void {
+  /** Preparation and setup can send the same memory to the same Worker. A replacement is another receiver. */
+  sentToDisk(worker: Worker): void {
     this.mustGoOn()
-    this.firstDisk ??= whenGone
+    this.pending ??= new Set()
+    this.pending.add(worker)
   }
-  /** The system has ended. If the first disk cannot be observed, keep its memory charged. */
-  end(): void {
+  /** From go-ahead the system observes the disk's lifetime lock like those of the other Workers. */
+  diskTookOver(worker: Worker): void {
+    if (this.pending?.delete(worker)) this.diskHasLock = true
+  }
+  /** Before go-ahead only a reply can return the charge. A missing reply must not delay disposal. */
+  endDisk(worker: Worker): void {
+    if (!this.pending?.has(worker)) return worker.terminate()
+    const stop = (): void => {
+      clearTimeout(limit)
+      worker.onmessage = null
+      worker.terminate()
+    }
+    const limit = setTimeout(stop, DROP_LIMIT_MS)
+    worker.onerror = null
+    worker.onmessage = ({ data }: MessageEvent<DiskDropped>) => {
+      if (!data?.dropped) return
+      stop()
+      if (this.pending?.delete(worker) && this.isOver && !this.pending.size && !this.diskHasLock) this.release()
+    }
+    try {
+      worker.postMessage({ drop: true } satisfies DropDisk)
+    } catch {
+      stop()
+    }
+  }
+  /** The system is over. An unobservable holder keeps its charge. */
+  end(locksReleased = true): void {
     if (this.isOver) return
     this.isOver = true
-    if (!this.firstDisk) return this.release()
-    void this.firstDisk().then(
-      () => this.release(),
-      () => {},
-    )
+    if (locksReleased) this.diskHasLock = false
+    if (!this.pending?.size && !this.diskHasLock) this.release()
   }
   private release(): void {
     for (const buffer of this.made.splice(0)) this.ledger.release(LABEL, buffer)

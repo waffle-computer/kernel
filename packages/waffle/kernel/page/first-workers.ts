@@ -2,25 +2,20 @@
  * The first Workers load their scripts while the page starts. Until claimed they may be ended at any time.
  * The disk Worker may also link its module, without writing to the tables.
  */
-import type { DiskAccess } from "./own/disk-access.ts"
+import type { CountedMemory } from "./memory/counted-memory.ts"
 import type { PrepareDisk } from "./disk-messages.ts"
 import { createModuleWorker, type WorkerSource } from "../../browser/worker/source.ts"
 
 /** Answers a Worker from this source that nobody else has. */
 export interface MakeWorker {
   (source: WorkerSource): Worker
-  prepareDisk?(source: WorkerSource, start: (worker: Worker) => DiskAccess): FirstDisk | undefined
-}
-/** Sends only to the Worker that was asked to take the lifetime lock. */
-export interface FirstDisk {
-  readonly access: DiskAccess
-  send(setup: PrepareDisk): boolean
+  prepareDisk?(source: WorkerSource, setup: PrepareDisk, counted?: CountedMemory): void
 }
 interface First {
   readonly source: WorkerSource
   readonly worker: Worker
+  counted?: CountedMemory | undefined
   readonly onFailure: (event: Event) => void
-  access?: DiskAccess
 }
 
 export class FirstWorkers {
@@ -46,28 +41,15 @@ export class FirstWorkers {
   private waitingFor(source: WorkerSource): First | undefined {
     return Array.from(this.waiting).find((one) => one.source === source)
   }
-  private send(first: First, message: PrepareDisk): boolean {
-    try {
-      first.worker.postMessage(message)
-      return true
-    } catch {
-      this.endOne(first)
-      return false
-    }
-  }
-  private prepareDisk(
-    source: WorkerSource,
-    start: (worker: Worker) => DiskAccess,
-  ): FirstDisk | undefined {
+  private prepareDisk(source: WorkerSource, setup: PrepareDisk, counted?: CountedMemory): void {
     const first = this.waitingFor(source)
-    if (!first) return undefined
+    if (!first) return
     try {
-      const access = start(first.worker)
-      first.access = access
-      return { access, send: (setup) => this.waiting.has(first) && this.send(first, setup) }
+      first.worker.postMessage(setup)
+      counted?.sentToDisk(first.worker)
+      first.counted = counted
     } catch {
       this.endOne(first)
-      return undefined
     }
   }
   readonly make: MakeWorker = Object.assign(this.claim.bind(this), {
@@ -85,8 +67,8 @@ export class FirstWorkers {
   }
   private endOne(first: First): void {
     this.leave(first)
-    first.access?.end()
-    first.worker.terminate()
+    if (first.counted) first.counted.endDisk(first.worker)
+    else first.worker.terminate()
   }
   private leave(first: First): void {
     this.waiting.delete(first)

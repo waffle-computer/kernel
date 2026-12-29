@@ -1,7 +1,5 @@
 /** What a page has of its browser, for a system that runs without one. */
 import { spyOn } from "bun:test"
-import { lifeLock } from "../../../store/disk/disk-watch.ts"
-import type { DiskSetup, LookForDisk } from "../../../kernel/page/disk-messages.ts"
 import type { WorkerSetup } from "../../../kernel/worker/join.ts"
 import type { Locks } from "../../../store/disk/web-locks.ts"
 import { FakeLocks } from "../../../../../tools/waffle-sim/origin/locks.ts"
@@ -93,27 +91,6 @@ export function playSite(answer: () => Promise<Response>): () => void {
   )
   return () => fetches.mockRestore()
 }
-/** A saved volume can announce the disk lock before it sends the tables. */
-export async function diskSetup(
-  worker: PlayedWorker & { readonly told: unknown[] },
-  locks: Locks,
-  life: Promise<void>,
-): Promise<DiskSetup> {
-  while (!worker.told.length) await Bun.sleep(1)
-  const message = worker.told[0] as LookForDisk | DiskSetup
-  if ("look" in message) {
-    worker.told.shift()
-    void locks.request(lifeLock(message.look), {}, () => {
-      worker.dispatchEvent(new MessageEvent("message", { data: { waiting: true } }))
-      return life
-    })
-    while (!worker.told.length) await Bun.sleep(1)
-    return worker.told[0] as DiskSetup
-  }
-  void locks.request(lifeLock(message.life), {}, () => life)
-  return message
-}
-
 /** The site has no programs. Answers how to end that. */
 export const playNoPrograms = (): (() => void) =>
   playSite(async () => Response.json({ programs: [] }))

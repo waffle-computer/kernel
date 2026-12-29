@@ -15,18 +15,18 @@ import { DISK_OWNER, diskFrom, type DiskParts, Kernel, wordsOf } from "../../cor
 import { TABLES_VERSION } from "../../tables-version.ts"
 import { eraseVolume } from "../disk-erase.ts"
 import type {
-  DiskWaiting,
+  DiskDropped,
+  DropDisk,
   EraseSetup,
   FromDisk,
   GoAhead,
-  LookForDisk,
   MemorySetup,
   OwnDiskSetup,
   PrepareDisk,
   TellStage,
 } from "../disk-messages.ts"
 import { foundIn, mountVolume } from "../disk-mount.ts"
-import { lookFirst, openOwn, openThere, takeAgain } from "../disk-open.ts"
+import { lookFirst, openOwn, openThere, type OwnVolume, takeAgain } from "../disk-open.ts"
 import { partsOf } from "../../core/disk/parts.ts"
 import { progressTeller, ToldFile } from "../disk-progress.ts"
 import { diskSleep, keepSaving, STORE_OWNER } from "../disk-sleep.ts"
@@ -36,19 +36,11 @@ const post = (message: FromDisk): void => postMessage(message)
 const tellStage: TellStage = (stage, detail) => post({ stage, detail })
 
 type Setup = OwnDiskSetup | MemorySetup
-/** Once the page has said go ahead. */
-type Begin = () => Promise<DiskParts>
 const going = Promise.withResolvers<void>()
-let looking: Promise<FirstLook> | undefined
-
-/** Get the root before this Worker's first Web Lock. Setup reuses both. */
-async function lookAndHold(life: string): Promise<FirstLook> {
-  const look = await lookFirst()
-  await holdLife(life)
-  postMessage({ waiting: true } satisfies DiskWaiting)
-  return look
-}
-let first: { readonly kernel: Kernel; readonly begin: () => DiskParts } | undefined
+/** Until go-ahead, no asynchronous wait may keep a copy of these references. */
+let pending: Setup | undefined
+let first: { readonly kernel: Kernel; readonly begin?: () => DiskParts } | undefined
+let taken = false
 
 /** This Worker serves one start. Until go-ahead another Worker may replace it and use the same area. */
 function prepare({ version, prepare: core, at, bell }: PrepareDisk): void {
@@ -61,39 +53,54 @@ function prepare({ version, prepare: core, at, bell }: PrepareDisk): void {
     // A failed speculation is retried with the actual setup, where the page can hear the error.
   }
 }
-type ToDisk = Setup | EraseSetup | GoAhead | LookForDisk | PrepareDisk
+type ToDisk = Setup | EraseSetup | GoAhead | PrepareDisk | DropDisk
 export const receiveDisk = ({ data }: MessageEvent<ToDisk>) => {
-  if ("look" in data) {
-    if (data.version !== TABLES_VERSION) return post({ otherBuild: true })
-    looking = lookAndHold(data.look)
-    looking.catch((error: unknown) => post({ trouble: troubleOf(error) }))
-    return
+  if ("prepare" in data) return prepare(data)
+  if ("erase" in data) return void erase(data)
+  if ("goAhead" in data) {
+    taken = true
+    return going.resolve()
   }
-  if ("prepare" in data) prepare(data)
-  else if ("goAhead" in data) going.resolve()
-  else if ("erase" in data) void erase(data)
-  else void serve(data)
+  if ("drop" in data) {
+    if (taken) return
+    first = undefined
+    pending = undefined
+    postMessage({ dropped: true } satisfies DiskDropped)
+    return close()
+  }
+  if (data.version !== TABLES_VERSION) return post({ otherBuild: true })
+  pending = data
+  const volume = data.name === undefined ? undefined : { name: data.name, patience: data.patience }
+  void serve(data.life, data.pageLock, volume)
 }
-async function serve(setup: Setup): Promise<void> {
-  const { version, memory, at, life, pageLock, bell, core } = setup
-  if (version !== TABLES_VERSION) return post({ otherBuild: true })
+
+async function serve(
+  life: string,
+  pageLock: string,
+  volume: Pick<OwnDiskSetup, "name" | "patience"> | undefined,
+): Promise<void> {
   let parts: DiskParts | undefined
   try {
-    const look = setup.name === undefined ? undefined : await (looking ?? lookFirst())
+    const look = volume && await lookFirst()
+    if (!pending) return
     if (!(await isTaken(navigator.locks, pageLock))) return post({ otherLocks: true })
-    const linked = first
-    first = undefined
-    const kernel = linked?.kernel ?? new Kernel(memory, at, DISK_OWNER, bell)
-    // A page that has given this Worker up may have another one with the same place in the tables.
-    const begin = async (): Promise<DiskParts> => {
-      await going.promise
-      return (parts = linked ? linked.begin() : partsOf(core, kernel))
-    }
-    if (!looking) await holdLife(life)
+    if (!pending) return
+    first ??= { kernel: new Kernel(pending.memory, pending.at, DISK_OWNER, pending.bell) }
+    await holdLife(life)
+    if (!pending) return
     post({ here: true })
     if (look) void tellSign(look)
-    if (setup.name === undefined) await serveMemory(setup, kernel, begin)
-    else await serveVolume(setup, kernel, begin, look)
+    const opened = volume && await openOwn(look)(volume.name, volume.patience, tellStage)
+    // A page that has given this Worker up may have another one with the same place in the tables.
+    await going.promise
+    if (!pending || !first) return
+    const setup = pending
+    const { kernel, begin } = first
+    pending = undefined
+    first = undefined
+    parts = begin ? begin() : partsOf(setup.core, kernel)
+    if (setup.name === undefined) await serveMemory(setup, kernel, parts)
+    else await serveVolume(setup, kernel, parts, opened!)
   } catch (error) {
     try {
       parts?.answered()
@@ -110,12 +117,10 @@ async function tellSign(look: FirstLook): Promise<void> {
 async function serveVolume(
   setup: OwnDiskSetup,
   kernel: Kernel,
-  begin: Begin,
-  look: FirstLook | undefined,
+  { make, answered }: DiskParts,
+  { file: opened, giveBack }: OwnVolume,
 ): Promise<void> {
-  const { memory, at, name, checkpointAt, memoryPages, patience, programs } = setup
-  const { file: opened, giveBack } = await openOwn(look)(name, patience, tellStage)
-  const { make, answered } = await begin()
+  const { memory, at, name, checkpointAt, memoryPages, programs } = setup
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   opened.isStopped = () => isStopped(w)
   const tellMoved = progressTeller(w, () => post({ moved: true }))
@@ -136,9 +141,8 @@ async function serveVolume(
 async function serveMemory(
   { memory, at, memoryPages }: MemorySetup,
   kernel: Kernel,
-  begin: Begin,
+  { make, answered }: DiskParts,
 ): Promise<void> {
-  const { make, answered } = await begin()
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   const file = new FileInMemory()
   const disk = openInMemory(memory, at, STORE_OWNER, file, memoryPages, make)

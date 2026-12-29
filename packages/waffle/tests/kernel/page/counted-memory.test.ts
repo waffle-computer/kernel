@@ -12,6 +12,7 @@ import {
 import { SharedMemoryAdmissionError, SharedMemoryLedger } from "../../../memory/reservations.ts"
 import { kernelLayout, newMemory } from "../core.ts"
 import { chooseForFile } from "../scene.ts"
+import { PlayedWorker } from "./played.ts"
 import { makeWorld } from "../world.ts"
 
 await chooseForFile(afterAll)
@@ -49,16 +50,52 @@ test("a page that may not have so much says so before anything is made", () => {
   expect(() => counted.makeTables(at)).toThrow(SharedMemoryAdmissionError)
   expect(reserved(ledger)).toBe(0)
 })
-test("an unobservable disk still counts after disposal", async () => {
+test("an unobservable disk still counts after disposal", () => {
   const { ledger, counted } = countedOn(atMost(PAGE))
   counted.addWasm(1)
-  const denied = new DOMException("no lock service", "SecurityError")
-  counted.keepForDisk(() => Promise.reject(denied))
-  counted.end()
-  await Promise.resolve()
+  const disk = new PlayedWorker() as unknown as Worker
+  counted.sentToDisk(disk)
+  counted.diskTookOver(disk)
+  counted.end(false)
   counted.end()
   expect(reserved(ledger)).toBe(PAGE)
 })
+
+test("a discarded disk and its replacement must each return their own charge", () => {
+  const { ledger, counted } = countedOn(atMost(PAGE))
+  counted.addWasm(1)
+  const first = new PlayedWorker()
+  const next = new PlayedWorker()
+  for (const disk of [first, next]) {
+    const worker = disk as unknown as Worker
+    counted.sentToDisk(worker)
+    counted.sentToDisk(worker)
+    counted.endDisk(worker)
+  }
+  counted.end()
+  next.onmessage!({ data: { dropped: true } })
+  expect(reserved(ledger)).toBe(PAGE)
+  first.onmessage!({ data: { dropped: true } })
+  expect(reserved(ledger)).toBe(0)
+})
+
+test("a Worker that cannot be asked to drop its references keeps the reservation", () => {
+  class Silent extends PlayedWorker {
+    override postMessage(): void {
+      throw new Error("already gone")
+    }
+  }
+  const { ledger, counted } = countedOn(atMost(PAGE))
+  const disk = new Silent()
+  const worker = disk as unknown as Worker
+  counted.addWasm(1)
+  counted.sentToDisk(worker)
+  counted.endDisk(worker)
+  counted.end()
+  expect(disk.isEnded).toBe(true)
+  expect(reserved(ledger)).toBe(PAGE)
+})
+
 test("a runtime that never began leaves nothing, and a second end changes nothing", () => {
   const { ledger, counted } = countedOn()
   counted.endUnused()

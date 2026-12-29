@@ -21,19 +21,17 @@ interface Setup {
   /** The core in Rust, where the page has it. */
   readonly core?: CoreModules | undefined
 }
-/** Ask for the root and lifetime lock without sending any shared memory. */
-export interface LookForDisk {
-  readonly look: string
-  readonly version: number
-}
-/** The first Worker owns its lifetime lock. The page still checks that it sees the same locks. */
-export interface DiskWaiting {
-  readonly waiting: true
-}
 /** The first disk Worker may link the core while the programs download. It has no volume or permission to write yet. */
 export interface PrepareDisk extends Pick<Setup, "at" | "bell"> {
   readonly prepare: CoreModules
   readonly version: number
+}
+/** An unclaimed disk discards its shared inputs before answering. */
+export interface DropDisk {
+  readonly drop: true
+}
+export interface DiskDropped {
+  readonly dropped: true
 }
 /** What a start needs in the volume beside the names that all of them need. */
 export interface NeededNames {

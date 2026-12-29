@@ -1,5 +1,4 @@
 /** Run the real receiver through preparation, setup and go-ahead, counting its actual Wasm instances. */
-import type { OwnDiskSetup, PrepareDisk } from "../../../../../kernel/page/disk-messages.ts"
 import type { PageCase } from "../case.ts"
 import { pageCore } from "../../../hosts/page-core.ts"
 import { inVolume, withRuntime } from "./tools.ts"
@@ -14,17 +13,6 @@ function observedDisk(url: string, seen: string[]): Worker {
     event.stopImmediatePropagation()
     seen.push(event.data)
   })
-  // A slow Worker can miss the speculative send. Give the receiver the same input before setup in that case.
-  const send = worker.postMessage.bind(worker)
-  let prepared = false
-  worker.postMessage = (message: OwnDiskSetup | PrepareDisk) => {
-    if ("prepare" in message) prepared = true
-    if (!prepared && "core" in message && message.core) {
-      const { version, core, at, bell } = message
-      send({ version, prepare: core, at, bell } satisfies PrepareDisk)
-    }
-    send(message)
-  }
   return worker
 }
 
