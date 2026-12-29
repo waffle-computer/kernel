@@ -1276,7 +1276,11 @@ const single: Readonly<Record<string, Stop>> = {
       const fd = openAt(h, "/open/a", 0)
       if (!h.world.kernel.core) return
       const reply = inRust(h, ({ take_pages }, caller) => take_pages(caller, fd, 0, LONG_WRITE, 0))
-      if (typeof reply !== "bigint" || answerOf(reply) !== Answer.DONE || valueOf(reply) !== LONG_WRITE)
+      if (
+        typeof reply !== "bigint" ||
+        answerOf(reply) !== Answer.DONE ||
+        valueOf(reply) !== LONG_WRITE
+      )
         throw new Error(`could not stage a long write: ${reply}`)
       if (h.head(Head.HELD + h.world.kernel.worker) === 0) throw new Error("no pages were held")
     },

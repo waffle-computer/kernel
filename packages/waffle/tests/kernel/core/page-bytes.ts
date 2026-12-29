@@ -98,6 +98,7 @@ class System extends Page {
     return this.h.head(Head.HELD + this.h.world.kernel.worker)
   }
   stageCopy(bytes: number): void {
+    if (this.held !== 0) throw new Error("pages were held before the copy")
     const taken = this.step("take_to_fill", 0)
     if (taken !== bytes || this.held === 0) throw new Error(`staged ${taken} of ${bytes} bytes`)
   }
@@ -444,9 +445,10 @@ const cases: Record<string, Case> = {
   "a copy that nobody ends goes with the file"(f) {
     const page = new System()
     const before = page.pagesLeft
-    page.beginCopy()
+    const next = page.beginCopy()
     f.equal("unlink", page.own.root.unlink(TOOL), 0)
-    f.equal("the next step", page.step("take_to_fill", STEP_PAGES), 0)
+    f.equal("the next step", page.step("take_to_fill", next), 0)
+    f.equal("held after unlink", page.held, 0)
     f.isWhole(page.h)
     f.isTrue(`pages kept: ${before - page.pagesLeft}`, before <= page.pagesLeft)
   },
@@ -480,8 +482,9 @@ const cases: Record<string, Case> = {
       f.isWhole(page.h)
     }
     const page = new System(PAGE + 1)
-    f.equal("take for another file", page.step("take_to_fill", 0, page.file + 1), 0)
     const before = page.pagesLeft
+    f.equal("take for another file", page.step("take_to_fill", 0, page.file + 1), 0)
+    f.equal("no pages taken", page.pagesLeft, before)
     page.stageCopy(PAGE + 1)
     f.equal("fill of another file", page.step("fill", 0, page.file + 1), 0)
     f.equal("the Worker gave up its pages", page.held, 0)

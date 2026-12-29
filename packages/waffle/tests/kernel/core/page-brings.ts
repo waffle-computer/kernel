@@ -20,6 +20,7 @@ import {
   NO_PROGRAM,
   NO_THREAD,
   OpenFlag,
+  PAGE_OWNER,
   ROOT_INO,
   Unfinished,
 } from "../core.ts"
@@ -128,7 +129,8 @@ class Waiting {
       if (count === 0) break
       done += count
     }
-    if ((await other.patient(() => other.close(handle))) !== 0) throw new Error("could not close the file")
+    if ((await other.patient(() => other.close(handle))) !== 0)
+      throw new Error("could not close the file")
     return into.subarray(0, done)
   }
   async isRight(f: Findings): Promise<void> {
@@ -235,6 +237,7 @@ const cases: Record<string, Case> = {
     f.equal("close after truncate", other.close(handle), 0)
     f.equal("no longer waiting", it.isWaiting, false)
     f.equal("the next step", it.step(first), 0)
+    f.equal("pages held by the page", it.other.w[Head.HELD + PAGE_OWNER], 0)
     f.equal("bytes", (await it.contents()).length, 0)
     f.equal("free pages", it.pagesLeft, before)
     f.isWhole(it.h)

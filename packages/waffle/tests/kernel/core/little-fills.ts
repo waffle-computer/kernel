@@ -129,7 +129,8 @@ class Scene {
       rust.over()
       if (next < 0) return { steps, errno: next }
       if (next === 0 && this.isElsewhere) throw new Error("the file still waits after the copy")
-      if (next !== 0 && !(first < next && next < this.pages)) throw new Error(`invalid next page: ${next}`)
+      if (next !== 0 && !(first < next && next < this.pages))
+        throw new Error(`invalid next page: ${next}`)
       steps.push((next || this.pages) - first)
       if (next === 0) break
       first = next
