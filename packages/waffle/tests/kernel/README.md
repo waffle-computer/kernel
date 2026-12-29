@@ -190,6 +190,35 @@ git diff -- tests/kernel/core/answers/{making,volumes}.txt
 
 The writer runs each operation on the same starting tables in TypeScript and Rust. It compares the results, tree lines and applicable word changes before writing either file. Any disagreement stops the command. The tests themselves only read the answers.
 
+### Recorded paths under `/proc`
+
+Run the following commands from `packages/waffle` with `LAB_CORE_MODULES` set as above.
+The first replays all 60 seeds and reports every changed step, including its request,
+answer and any changed words. It exits with a failure if it finds differences. The
+second also prints a particular step even if it still matches. Seeds start at one
+and steps at zero.
+
+```sh
+bun tests/kernel/core/write-proc-answers.ts
+bun tests/kernel/core/write-proc-answers.ts --show 1 235
+```
+
+Each line of `core/answers/proc-names.txt` holds one seed. A `!` marks a step that
+restores the tables after checking the result. The writer keeps these decisions.
+It needs the existing file and refuses to replace it if the step count changes.
+A digest cannot show the old answer. Run the same `--show` command on the previous
+commit with its own built modules to read it.
+
+Check the reported changes against the explicit cases in `proc-linux.ts`,
+`proc-paths.ts` and `proc-links.ts` and against Linux where possible. Once the
+new results are understood, write them and check that replay agrees.
+
+```sh
+bun tests/kernel/core/write-proc-answers.ts --write
+git diff -- tests/kernel/core/answers/proc-names.txt
+LAB_CORE=rust bun tests/kernel/core/proc-names.ts
+```
+
 ## Random programs
 
 The ordinary and instrumented Rust builds run the same programs. The tests compare the two worlds as they run. For the first 1,000 steps of each recorded seed, they also check the calls, results, handled signals and wakeups against a digest every 100 steps. A failure names the seed and the interval, starting at step zero.
