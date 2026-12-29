@@ -645,6 +645,8 @@ const cases: Cases = {
       ["/open/d/./", NEW, EXIST],
       ["/open/d", NEW, EXIST],
       ["/open/new/", NEW, ISDIR],
+      ["/open/new/", Open.CREAT | Open.TRUNC, ISDIR],
+      ["/open/d/", Open.CREAT | Open.TRUNC, ISDIR],
       ["/open/.", Open.CREAT, ISDIR],
       ["/open/way", 0, LOOP],
       ["/open/way", FOLDER, NOTDIR],
