@@ -1172,8 +1172,8 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("its parent hears of it", wait(h), 0)
     f.equal("the file", page.files.textOf(open), -Errno.SRCH)
     f.equal("the program", h.world.by.read(h.task, fd, new Uint8Array(100)), -Errno.SRCH)
-    f.equal("another file", page.files.textOf(openIn(h, "/etc/passwd")), undefined)
-    f.equal("no file", page.files.textOf(0), undefined)
+    f.equal("another file", page.files.textOf(openIn(h, "/etc/passwd")), -Errno.BADF)
+    f.equal("no file", page.files.textOf(0), -Errno.BADF)
     f.isWhole(h)
   },
   "the page has no process of its own for mounts through /proc/self"(f) {
