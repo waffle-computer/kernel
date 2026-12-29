@@ -13,7 +13,8 @@ export function pageAt(
   const entry = (map: number, index: number): number | undefined => {
     if (map < 0) return undefined
     if (map === 0) return 0
-    return w[at.page + map * PAGE_WORDS + index]
+    // An out-of-range pointer is invalid. Only a map on disk can hide an entry.
+    return w[at.page + map * PAGE_WORDS + index] ?? Number.NaN
   }
   if (page < DIRECT_PAGES) return w[row + InodeField.DIRECT + page]
   const near = page - DIRECT_PAGES
