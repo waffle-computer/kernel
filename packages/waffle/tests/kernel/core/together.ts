@@ -3,6 +3,7 @@
  * Compare tables every 16 steps and at the end, apart from queue times and disk bookkeeping.
  * For the default seeds, recorded intervals also check dispatch, outputs and sampled table state.
  */
+import { addProgram, beginWorker, finishJob, giveJob, nextJob, setIdle } from "../worker-jobs.ts"
 import { TOGETHER as recorded } from "./answers/together.ts"
 import {
   Dispatches,
@@ -285,9 +286,9 @@ export class Side {
     eventsOf(world)
     world.kernel.onWake = (slot) => void this.woken.add(slot)
     // Threads and forks that this Worker may take.
-    for (const kind of [Job.Thread, Job.Resume]) world.kernel.addModule(0, kind)
-    world.kernel.begin()
-    world.kernel.setIdle(false)
+    for (const kind of [Job.Thread, Job.Resume]) addProgram(world.kernel, 0, kind)
+    beginWorker(world.kernel)
+    setIdle(world.kernel, false)
     return world
   }
   private tick({ calls, kernel }: World, p: Task): number {
@@ -503,7 +504,7 @@ export class Side {
     let home = worker
     if (moves) {
       home = this.workers.find((other) => other !== worker)!
-      kernel.giveJob(child, WORKERS[this.workers.indexOf(home)]!, {
+      giveJob(kernel, child, WORKERS[this.workers.indexOf(home)]!, {
         kind: Job.Resume,
         module: 0,
         block: 0,
@@ -519,10 +520,10 @@ export class Side {
   /** `worker` runs what was given to it or waits in the queue. */
   take(worker: World): number {
     const { kernel } = worker
-    const slot = kernel.nextJob()
+    const slot = nextJob(kernel)
     if (slot === NONE) return slot
     kernel.takeJob(slot)
-    kernel.finishJob(slot)
+    finishJob(kernel, slot)
     const home = kernel.homeOf(slot)
     this.add(new Task(slot, kernel.proc(home, P.Pid), home, kernel.proc(slot, P.Thread)), worker)
     this.countThreads(kernel)
