@@ -124,7 +124,6 @@ async function startedRuns(
   const starts = `${path}/starts`
   // From here on `starts` itself is compiled, and has its Worker.
   await page.sh(`${starts} nothing`)
-  // The shell goes on as `starts`. To fork, it could need its copies from the page, which waits for it.
   if (!(await page.call<boolean>("beginAndLose", `${starts} echo hello`, "echo")))
     return "it did not come into the queue"
   const isOver = await isSoon(async () => (await page.call<string>("printed")).includes("status"))

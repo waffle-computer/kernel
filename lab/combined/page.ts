@@ -111,17 +111,21 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
     return printed
   },
   /**
-   * Like `begin`, and ends the Worker for lanes once that has put the program `name` into the queue. The page has no turn in
-   * between, so it never gets the message with what that Worker has compiled. False when nothing came into the queue.
+   * Like `begin`, and ends the Worker for lanes once that has put the program `name` into the queue. The message with what it has
+   * compiled gets lost, as it does when the browser drops it with the Worker. False when nothing came into the queue.
    */
   async beginAndLose(script: string, name: string) {
-    const { kernel, image } = system!
+    const { kernel, image, remotes } = system!
     const module = image.entries.findIndex((entry) => entry.name === name)
+    const { worker } = remotes.get(LANES)!
+    const receive = worker.onmessage!
+    worker.onmessage = (event: MessageEvent<{ readonly compiled?: { readonly id: number } }>) => {
+      if (event.data.compiled?.id !== module) receive.call(worker, event)
+    }
     const isQueued = (_: unknown, slot: number): boolean => kernel.proc(slot, P.State) === ProcState.Ready && kernel.proc(slot, P.JobModule) === module
-    // Whoever has the lock may not be done with it.
-    const isThere = (): boolean => !kernel.mutex.holder && Array.from({ length: kernel.procHigh }, isQueued).includes(true)
+    const isThere = (): boolean => Array.from({ length: kernel.procHigh }, isQueued).includes(true)
     void ops.begin!(script as never)
-    for (const end = performance.now() + QUEUED_WITHIN_MS; !isThere();) if (performance.now() > end) return false
+    for (const end = performance.now() + QUEUED_WITHIN_MS; !isThere(); await new Promise((resolve) => setTimeout(resolve, 1))) if (performance.now() > end) return false
     await system!.kill(LANES, false)
     return true
   },
