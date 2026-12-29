@@ -9,7 +9,7 @@ import { AT_CWD, newWorker, OTHER } from "../../kernel/world.ts"
 import { Program } from "../../kernel/compare/program.ts"
 import { programTask } from "../../kernel/processes.ts"
 import type { Programs } from "../programs.ts"
-import { expectPages, expectSync, removeIfPresent, writeSome } from "./checked.ts"
+import { expectRemoved, expectPages, expectSync, removeIfPresent, writeSome } from "./checked.ts"
 
 await chooseForFile(afterAll)
 
@@ -54,7 +54,7 @@ test("a file takes its blocks as soon as it is written, and gives them back as s
   const taken = before.free - roomOf(store).free
   expect(taken).toBeGreaterThanOrEqual(FILE_PAGES)
   expect(taken).toBeLessThan(FILE_PAGES + 4)
-  expect(store.unlink("/a")).toBe(0)
+  expectRemoved(store, "/a")
   expectSync(store)
   expect(roomOf(store).free - before.free).toBeGreaterThanOrEqual(-3)
   expect(roomOf(store).blocks).toBe(before.blocks)
@@ -98,7 +98,7 @@ test("when the browser refuses a larger file, the disk is as large as the file i
   expect(errno).toBe(-StoreErrno.NOSPC)
   expect(roomOf(store).available).toBe(0)
   file.limit = Infinity
-  expect(store.unlink("/0")).toBe(0)
+  expectRemoved(store, "/0")
   expectSync(store)
   for (let i = 0; i < 60; i++) {
     expect(write(store, `/more ${i}`, FILE_PAGES)).toBe(FILE_PAGES)

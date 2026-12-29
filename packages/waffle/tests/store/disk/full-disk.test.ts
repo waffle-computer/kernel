@@ -1,6 +1,6 @@
 /** What the disk Worker does on a disk that takes nothing more: when it tries again, and what a power cut shows meanwhile. */
 import { afterAll, expect, spyOn, test } from "bun:test"
-import { Head, layoutOf, PAGE, StoreErrno as Errno } from "../../kernel/core.ts"
+import { Head, layoutOf, newStat, PAGE, PERMISSIONS, StoreErrno as Errno } from "../../kernel/core.ts"
 import { Answers } from "../../../store/disk/answers.ts"
 import { Retries } from "../../../store/disk/retries.ts"
 import { type Day, type DayProgram, liveDay, LoopFile, synced, afterPowerCut } from "../disk-day.ts"
@@ -8,7 +8,7 @@ import { MemoryFile } from "../memory-file.ts"
 import { mounted } from "../mounted.ts"
 import { put, valueOf } from "../one-value.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
-import { expectSync } from "./checked.ts"
+import { expectRemoved, expectSync } from "./checked.ts"
 
 await chooseForFile(afterAll)
 
@@ -92,7 +92,7 @@ test.each(Object.entries(FULL_DEVICES))(
     full.say = say
     await longFull(function* (day, file) {
       expect(day.unsaved.at(-1)).toBe(errno)
-      expect(day.store.unlink("/old")).toBe(0)
+      expectRemoved(day.store, "/old")
       file.isDiskFull = false
       yield QUIET_MS + 1
       expect(isSaved(day, "/new", 2)).toBe(true)
@@ -103,7 +103,7 @@ test.each(Object.entries(FULL_DEVICES))(
 test("a file that is deleted on a full disk makes room at once for what waits", async () => {
   await longFull(function* (day, file) {
     // The disk has room because the file is gone, and nobody says so.
-    expect(day.store.unlink("/old")).toBe(0)
+    expectRemoved(day.store, "/old")
     file.isDiskFull = false
     yield QUIET_MS - 1
     expect(isSaved(day, "/new", 2)).toBe(false)
@@ -113,10 +113,17 @@ test("a file that is deleted on a full disk makes room at once for what waits", 
   })
 })
 
+function changeMode({ store }: Day, mode: number): void {
+  expect(store.chmod("/other", mode)).toBe(0)
+  const stat = newStat()
+  expect(store.stat("/other", false, stat)).toBe(0)
+  expect(stat.mode & PERMISSIONS).toBe(mode)
+}
+
 test("a disk that stays full is asked once for each pause in what programs change, and not in between", async () => {
   await longFull(function* (day, file) {
     const { store } = day
-    expect(store.unlink("/old")).toBe(0)
+    expectRemoved(store, "/old")
     yield QUIET_MS + 1
     const once = file.tries.length
     expect(once).toBeGreaterThan(0)
@@ -126,7 +133,7 @@ test("a disk that stays full is asked once for each pause in what programs chang
     // Without a pause, it is asked every 5 s.
     const end = day.now() + 20 * SECOND_MS
     for (let mode = 0; day.now() < end; mode ^= 1) {
-      expect(store.chmod("/other", 0o600 + mode)).toBe(0)
+      changeMode(day, 0o600 + mode)
       yield 10
     }
     expect(file.tries.length).toBeGreaterThan(once)
@@ -140,12 +147,11 @@ test("a disk that stays full is asked once for each pause in what programs chang
 
 test("a disk that takes long to refuse is kept busy a tenth of the time at most", async () => {
   await longFull(function* (day, file) {
-    const { store } = day
     file.slowMs = 100
     const from = day.now()
     // After each of these pauses a try is due.
     for (let mode = 0; day.now() < from + 100 * SECOND_MS; mode ^= 1) {
-      expect(store.chmod("/other", 0o600 + mode)).toBe(0)
+      changeMode(day, 0o600 + mode)
       yield 2 * QUIET_MS
     }
     const busyMs = file.tries.length * file.slowMs
@@ -261,7 +267,7 @@ test("with enough free blocks nobody flushes for those of a deleted file", async
     // Until room for deletions is set aside, which takes flushes too.
     yield 5 * SECOND_MS
     expect(file.flushedAt.length).toBeGreaterThan(1)
-    expect(store.unlink("/old")).toBe(0)
+    expectRemoved(store, "/old")
     expect(yield* synced(day)).toBe(0)
     file.flushedAt.length = 0
     yield LONG_MS
@@ -292,11 +298,11 @@ async function muchDeleted(
     // So that there is just room again, and nothing is refused.
     const first = 8
     expect(count).toBeGreaterThan(2 * first)
-    for (let i = 0; i < first; i++) expect(store.unlink(`/${i}`)).toBe(0)
+    for (let i = 0; i < first; i++) expectRemoved(store, `/${i}`)
     yield 5 * SECOND_MS
     expect(day.w[Head.FULL]).toBe(0)
     file.flushedAt.length = 0
-    for (let i = first; i < count; i++) expect(store.unlink(`/${i}`)).toBe(0)
+    for (let i = first; i < count; i++) expectRemoved(store, `/${i}`)
     expect(yield* synced(day)).toBe(0)
     expect(file.flushedAt.length).toBe(1)
     file.flushedAt.length = 0

@@ -9,7 +9,7 @@ import { makeNewer } from "../newer-record.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { mounted } from "../mounted.ts"
 import type { Programs } from "../programs.ts"
-import { expectSync, expectTrouble, putPages } from "./checked.ts"
+import { expectRemoved, expectSync, expectTrouble, putPages } from "./checked.ts"
 
 await chooseForFile(afterAll)
 
@@ -113,7 +113,7 @@ test("a commit that a mount left out does not come back when the same contents a
     expectSync(store)
     return left
   }
-  expect(first.store.unlink("/b")).toBe(0)
+  expectRemoved(first.store, "/b")
   put(first.store, "/a", 2)
   const [chunkOnly] = cut(file, first.store, isLog)
   const second = volume(chunkOnly!)

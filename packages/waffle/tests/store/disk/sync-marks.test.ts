@@ -9,7 +9,7 @@ import { chooseForFile } from "../../kernel/scene.ts"
 import { expectSyncWait } from "./reopens.ts"
 import { mounted } from "../mounted.ts"
 import type { Programs } from "../programs.ts"
-import { expectSync, pageValue, putPages } from "./checked.ts"
+import { expectRemoved, expectSync, pageValue, putPages } from "./checked.ts"
 
 await chooseForFile(afterAll)
 
@@ -137,7 +137,7 @@ test.each(CASES)(
 
 test("the same when writing it was refused and more has changed since", () => {
   const { memory, one } = threw(1, 1, full)
-  expect(one.store.unlink("/new-0")).toBe(0)
+  expectRemoved(one.store, "/new-0")
   one.file.refuses = full
   expect(one.disk.commit()).toBe(-Errno.NOSPC)
   const two = tab(memory)
@@ -257,7 +257,7 @@ test("a sync that went well says so, also when a save that nobody asked for is r
   expect(one.store.waitSync(ticket)).toBe(0)
   // What is not saved is not called saved.
   expectSyncWait(one.store, true)
-  expect(one.store.sync()).toBe(-Errno.NOSPC)
+  expectSync(one.store, -Errno.NOSPC)
   one.file.refuses = undefined
   expectSync(one.store)
 })

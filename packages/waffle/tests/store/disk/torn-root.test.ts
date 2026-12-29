@@ -14,7 +14,13 @@ import { reopens } from "./reopens.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { mounted } from "../mounted.ts"
 import type { Programs } from "../programs.ts"
-import { createFile, expectSync, expectTrouble, pageValue as valueOf, putPages as put } from "./checked.ts"
+import {
+  createFile,
+  expectSync,
+  expectTrouble,
+  pageValue as valueOf,
+  putPages as put,
+} from "./checked.ts"
 
 await chooseForFile(afterAll)
 
@@ -204,7 +210,8 @@ test("a new volume opens when its very first record was cut after any byte, and 
   for (let bytes = 1; bytes < ROOT_BYTES - 1; bytes++) {
     const damaged = cutRecord(used, bytes)
     const before = damaged.bytesAt(0, damaged.getSize())
-    expectTrouble(() => volume(damaged), Trouble.FOREIGN, Trouble.DAMAGED)
+    const identified = bytes >= R.VERSION * Int32Array.BYTES_PER_ELEMENT
+    expectTrouble(() => volume(damaged), identified ? Trouble.DAMAGED : Trouble.FOREIGN)
     expect(damaged.bytesAt(0, damaged.getSize())).toEqual(before)
   }
 })
@@ -225,7 +232,7 @@ test("the second tab of a volume can tear the newest record without harm, also w
   }
   const second = volume(file)
   put(second.store, "/b", 2)
-  expect(second.store.sync()).toBe(-Errno.NOSPC)
+  expectSync(second.store, -Errno.NOSPC)
   for (let end = commit + 1; end < file.steps.length; end++) {
     for (let missing = Math.max(0, end - APART); missing <= end; missing++) {
       const left = volume(file.after((step) => step <= end && step !== missing))

@@ -9,7 +9,7 @@ import { MemoryFile } from "../memory-file.ts"
 import { mounted } from "../mounted.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import type { Programs as VolumePrograms } from "../programs.ts"
-import { expectPages, expectSync, writeSome } from "./checked.ts"
+import { expectRemoved, expectPages, expectSync, writeSome } from "./checked.ts"
 
 await chooseForFile(afterAll)
 
@@ -120,7 +120,7 @@ class Programs {
     if (random(400) === 0 && accepted(this.store.sync(), 0)) this.reopen()
   }
   private delete(path: string): void {
-    if (this.files.delete(path)) expect(this.store.unlink(path)).toBe(0)
+    if (this.files.delete(path)) expectRemoved(this.store, path)
   }
   private write(path: string): void {
     const { random, store } = this

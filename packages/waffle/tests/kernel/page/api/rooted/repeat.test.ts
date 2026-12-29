@@ -170,11 +170,14 @@ test("a record that cannot be taken back does not say that all went well", async
     refusedInRust = isInRust
     return -StoreErrno.IO
   })
-  const refused = root.replaceFile("a", bytesOf(BODY), durable(operation))
-  expect(await errnoOf(refused)).toBe(Errno.ENOSPC)
-  restore()
-  expect(refusedInRust).toBe(!!files.inRust)
-  file.isDiskFull = false
+  try {
+    const refused = root.replaceFile("a", bytesOf(BODY), durable(operation))
+    expect(await errnoOf(refused)).toBe(Errno.ENOSPC)
+    expect(refusedInRust).toBe(Boolean(files.inRust))
+  } finally {
+    restore()
+    file.isDiskFull = false
+  }
   await root.sync()
   const next = await afterCrash(file)
   const again = await next.filesystem.root("/")

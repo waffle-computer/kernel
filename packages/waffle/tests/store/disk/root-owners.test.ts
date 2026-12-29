@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from "bun:test"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
-import { StoreErrno as Errno } from "../../kernel/core.ts"
+import { PAGE, StoreErrno as Errno } from "../../kernel/core.ts"
 import { APART } from "../../../store/disk/flushes.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { readVolume } from "../../../store/disk/volume.ts"

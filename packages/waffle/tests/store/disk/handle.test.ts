@@ -44,7 +44,7 @@ import { tablesFor } from "../../kernel/world.ts"
 import { expectSyncWait, reopens } from "./reopens.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import type { Programs } from "../programs.ts"
-import { removeIfPresent } from "./checked.ts"
+import { expectRemoved, removeIfPresent } from "./checked.ts"
 
 await chooseForFile(afterAll)
 
@@ -242,7 +242,7 @@ const busy = (file: EndingFile, rounds = ROUNDS): Program =>
     const { store, disk } = system
     for (let i = 0; i < rounds; i++) {
       put(store, `/f${i % 5}`, i + 1)
-      if (i % 4 === 3 && i > 3) expect(store.unlink(`/f${(i + 1) % 5}`)).toBe(0)
+      if (i % 4 === 3 && i > 3) expectRemoved(store, `/f${(i + 1) % 5}`)
       yield* sync(system)
       if (file.isNew) expect(valueOf(afterCrash(file.memory), `/f${i % 5}`)).toBe(i + 1)
     }
@@ -1163,7 +1163,7 @@ function endLost(gone: number): MemoryFile {
     put(store, `/${i}`, 1, 240)
     disk.save()
   }
-  for (let i = 0; i < gone; i++) expect(store.unlink(`/${i}`)).toBe(0)
+  for (let i = 0; i < gone; i++) expectRemoved(store, `/${i}`)
   for (let i = 0; i < 12; i++) {
     put(store, "/last", i, 1)
     disk.save()

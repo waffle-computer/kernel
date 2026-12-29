@@ -3,8 +3,9 @@ import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { expect } from "bun:test"
 import { newStat, OpenFlag, PAGE, StoreErrno as Errno } from "../../kernel/core.ts"
 import { VolumeError, type Trouble } from "../../../store/disk/damage.ts"
-import { put } from "../one-value.ts"
 import type { Programs } from "../programs.ts"
+
+const CREATE = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
 
 export function expectSync(store: Programs, answer = 0): void {
   expect(store.sync()).toBe(answer)
@@ -39,25 +40,38 @@ export function expectPages(store: Programs, path: string, values: readonly numb
   expect(store.size(handle)).toBe(values.length * PAGE)
   const page = new Uint8Array(PAGE)
   for (const [index, value] of values.entries()) {
+    page.fill(~value)
     expect(store.read(handle, page, index * PAGE)).toBe(PAGE)
     expect(page.every((byte) => byte === value)).toBe(true)
   }
   expect(store.close(handle)).toBe(0)
 }
 
+function fill(store: Programs, handle: number, path: string, value: number, pages: number): void {
+  const bytes = new Uint8Array(pages * PAGE).fill(value)
+  expect(store.write(handle, bytes, 0)).toBe(bytes.length)
+  expect(store.close(handle)).toBe(0)
+  expectPages(
+    store,
+    path,
+    Array.from({ length: pages }, () => value),
+  )
+}
+
 /** A new file or a replacement of the same size. */
 export function putPages(store: Programs, path: string, value: number, pages = 1): void {
-  expect(put(store, path, value, pages)).toBe(pages * PAGE)
-  expectPages(store, path, Array.from({ length: pages }, () => value))
+  const handle = store.open(path, CREATE, 0o644)
+  expect(handle).toBeGreaterThan(0)
+  fill(store, handle, path, value, pages)
 }
 
 /** A prefix can be too short even to identify the format. An unrelated exception is never damage. */
-export function expectTrouble(mount: () => unknown, ...allowed: Trouble[]): void {
+export function expectTrouble(mount: () => unknown, wanted: Trouble): void {
   try {
     mount()
   } catch (error) {
     if (!(error instanceof VolumeError)) throw error
-    expect(allowed).toContain(error.trouble)
+    expect(error.trouble).toBe(wanted)
     return
   }
   throw new Error("the volume opened")
@@ -79,7 +93,7 @@ export function pageValue(store: Programs, path: string): number {
 /** A previous torn write can block new names. A retry may also make room during open. */
 export function createFile(store: Programs, disk: SharedDisk, path: string): number | undefined {
   const wasFull = disk.isRefusing
-  const handle = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ, 0o644)
+  const handle = store.open(path, CREATE, 0o644)
   if (handle === -Errno.NOSPC) {
     expect(wasFull).toBe(true)
     expect(disk.isRefusing).toBe(true)
@@ -90,11 +104,14 @@ export function createFile(store: Programs, disk: SharedDisk, path: string): num
   return handle
 }
 
-export function createPage(store: Programs, disk: SharedDisk, path: string, value: number): boolean {
+export function createPage(
+  store: Programs,
+  disk: SharedDisk,
+  path: string,
+  value: number,
+): boolean {
   const handle = createFile(store, disk, path)
   if (handle === undefined) return false
-  expect(store.write(handle, new Uint8Array(PAGE).fill(value), 0)).toBe(PAGE)
-  expect(store.close(handle)).toBe(0)
-  expectPages(store, path, [value])
+  fill(store, handle, path, value, 1)
   return true
 }

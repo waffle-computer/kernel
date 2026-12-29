@@ -331,11 +331,13 @@ test("a directory is removed also when names change while the page looks for mou
       expect(beside.system.mkdir("/work/other")).toBe(0)
     }
   }
+  const withRival = (work: () => number) => patient(() => contend(work))
   const { mayEmpty } = Steps.prototype
-  const look = spyOn(Steps.prototype, "mayEmpty").mockImplementationOnce(function (this: Steps, handle) {
-    const attempt = spyOn(files, "patient").mockImplementationOnce((work) =>
-      patient(() => contend(work)),
-    )
+  const look = spyOn(Steps.prototype, "mayEmpty").mockImplementationOnce(function (
+    this: Steps,
+    handle,
+  ) {
+    const attempt = spyOn(files, "patient").mockImplementationOnce(withRival)
     try {
       return mayEmpty.call(this, handle)
     } finally {

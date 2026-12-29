@@ -1,6 +1,15 @@
 /** A long write takes the lock again and again. Whoever waits for the lock has it in between, however long they take to come. */
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
-import { ActsAs, Head, LOCK_WAITERS, newStat, OpenFlag, PAGE_WAITS, ROOT_INO, SharedLock } from "../core.ts"
+import {
+  ActsAs,
+  Head,
+  LOCK_WAITERS,
+  newStat,
+  OpenFlag,
+  PAGE_WAITS,
+  ROOT_INO,
+  SharedLock,
+} from "../core.ts"
 import type { WatchBatch } from "../../../kernel/page/watch-batch.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
 import { Errno, isVfsErrnoError } from "../../../vfs/errno.ts"
@@ -53,35 +62,37 @@ function failToTake({ tables, inRust }: PageStore): () => void {
 const errnoIn = (error: unknown): unknown => (isVfsErrnoError(error) ? error.errno : error)
 const pageWaits = (words: Int32Array): boolean =>
   (Atomics.load(words, Head.TURNS) & PAGE_WAITS) !== 0
-test.each<[what: string, use: (files: PageStore["files"]) => Promise<unknown>]>([
+type Use = (files: PageStore["files"]) => Promise<number | void>
+test.each<[what: string, use: Use]>([
   ["for a change of its own", ({ lock }) => lock.whenTaken(() => lock.drop())],
   [
     "for a file call",
-    (files) => {
+    async (files) => {
       const { inRust } = files
       const open = (): number => {
         if (!inRust) return files.open(ROOT_INO, "/new", OpenFlag.CREAT, 0o600)
         return inRust.sure(inRust.open("/new", OpenFlag.CREAT, 0o600, { acts: ActsAs.Itself }))
       }
-      return files.patient(open).then(async (handle) => {
-        expect(handle).toBeGreaterThan(0)
-        if (inRust) expect(inRust.descriptorOf(handle)).toBeDefined()
-        const file = newStat()
-        expect(await files.patient(() => files.fstat(handle, file))).toBe(0)
-        expect(file.ino).toBeGreaterThan(0)
-        expect(await files.patient(() => files.close(handle))).toBe(0)
-      })
+      const handle = await files.patient(open)
+      expect(handle).toBeGreaterThan(0)
+      if (inRust) expect(inRust.descriptorOf(handle)).toBeDefined()
+      return handle
     },
   ],
 ])(
   "a page, which never sleeps, has the lock %s before a long write is done",
   async (_, use) => {
-    const [{ files, words }, had] = [pageStore(), shared(1)]
+    const [{ files, words, beside }, had] = [pageStore(), shared(1)]
     const steps = play({ side: Side.Writer, owner: WRITER, words, had })
     while (files.lock.holder === 0) await Bun.sleep(1)
-    await use(files)
+    const opened = await use(files)
     Atomics.store(had, 0, 1)
     expect(await steps).toBeLessThan(STEPS)
+    if (opened === undefined) return
+    const file = newStat()
+    expect(files.fstat(opened, file)).toBe(0)
+    expect(file.ino).toBe(beside.root.look("/new").ino)
+    expect(files.close(opened)).toBe(0)
   },
   HANG_MS,
 )

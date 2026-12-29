@@ -102,7 +102,7 @@ function busy(draw: Draw, file = new Recorder(), from = 1, rounds = 16): History
     const path = `/f${index}`
     if (draw(5) === 0) {
       const absent = expected[index] === -Errno.NOENT
-      expect(opened.store.unlink(path)).toBe(absent ? -Errno.NOENT : 0)
+      expectRemoved(opened.store, path, absent ? -Errno.NOENT : 0)
       expected[index] = -Errno.NOENT
     } else {
       expect(put(opened.store, path, i)).toBe(0)
@@ -209,7 +209,7 @@ test("on a full disk, what is deleted gives room to the very next call", () => {
   const { store, disk, file, made } = full(24)
   expect(made).toBeGreaterThan(2 * ENOUGH)
   for (let round = 0; round < 6; round++) {
-    for (let i = 0; i < ENOUGH; i++) expect(store.unlink(`/f${i}`)).toBe(0)
+    for (let i = 0; i < ENOUGH; i++) expectRemoved(store, `/f${i}`)
     for (let i = 0; i < ENOUGH; i++) expect(put(store, `/f${i}`, i + 1, MIB)).toBe(0)
     expectSync(store)
     allRight({ store, disk })
@@ -222,7 +222,7 @@ test("on a full disk, what is deleted gives room to the very next call", () => {
 
 test("the same when it is so much that the disk does not wait for a program to ask", () => {
   const { store, disk, made } = full(100)
-  for (let i = 1; i < made; i++) expect(store.unlink(`/f${i}`)).toBe(0)
+  for (let i = 1; i < made; i++) expectRemoved(store, `/f${i}`)
   expect(put(store, "/next", 7, MIB)).toBe(0)
   expectSync(store)
   allRight({ store, disk })
@@ -233,7 +233,7 @@ test("nothing is refused for lack of room while blocks are held back", () => {
   let refused = 0
   for (let i = 0; i < 400; i++) {
     const path = `/f${i % 7}`
-    if (i % 3 === 0) removeIfPresent(store, path)
+    if (i % 3 === 0) expectRemoved(store, path)
     const errno = put(store, path, 1, 1 + (i % 5) * 128)
     if (errno === 0) continue
     refused++
@@ -260,7 +260,7 @@ test("a long log makes room before a full disk refuses anything", () => {
   expect(disk.log.segments.length).toBe(2)
   // All but the pages in memory, and four segments for the log.
   expect(made).toBeGreaterThan(24 - SIZES.pages / MIB - 4 - 2)
-  expect(store.unlink(`/f${made}`)).toBe(0)
+  expectRemoved(store, `/f${made}`)
   expectSync(store)
   allRight({ store, disk })
 })
@@ -290,7 +290,7 @@ test("a write that the disk refuses is tried again, once the tree before this on
 
 test("a volume that was full and is opened again has the room of what was deleted last", () => {
   const { store, file } = full(24)
-  for (let i = 0; i < ENOUGH; i++) expect(store.unlink(`/f${i}`)).toBe(0)
+  for (let i = 0; i < ENOUGH; i++) expectRemoved(store, `/f${i}`)
   expectSync(store)
   const next = volume(file)
   for (let i = 0; i < ENOUGH - 1; i++) expect(put(next.store, `/g${i}`, i + 1, MIB)).toBe(0)
@@ -300,7 +300,7 @@ test("a volume that was full and is opened again has the room of what was delete
 
 test("a tab that only reads flushes once, also when the last commits of a full volume gave something up", () => {
   const { store, file } = full(24)
-  for (let i = 0; i < ENOUGH; i++) expect(store.unlink(`/f${i}`)).toBe(0)
+  for (let i = 0; i < ENOUGH; i++) expectRemoved(store, `/f${i}`)
   expectSync(store)
   for (let tab = 0; tab < 3; tab++) {
     const { flushes } = file
@@ -310,21 +310,21 @@ test("a tab that only reads flushes once, also when the last commits of a full v
   }
   // The room is there for whoever wants to write.
   const next = volume(file)
-  expect([put(next.store, "/new", 1, 1), next.store.sync()]).toEqual([0, 0])
+  save(next.store, "/new", 1)
 })
 
 test.each([0, 1, 20])(
   "a full volume from which much was deleted last takes the first write of the next tab, after %i turns without one",
   (turns) => {
     const { store, file } = full(24)
-    for (let i = 0; i < ENOUGH; i++) expect(store.unlink(`/f${i}`)).toBe(0)
+    for (let i = 0; i < ENOUGH; i++) expectRemoved(store, `/f${i}`)
     expectSync(store)
     const next = volume(file)
     for (let turn = 0; turn < turns; turn++) {
       next.disk.step()
       next.disk.save()
     }
-    expect([put(next.store, "/new", 1), next.store.sync()]).toEqual([0, 0])
+    save(next.store, "/new", 1)
     allRight(next)
   },
 )
@@ -357,7 +357,7 @@ test("a file that is written and deleted again and again leaves no more than a f
     for (let part = 0; part < 6; part++)
       expect(put(store, `/large${part}`, round + 1, 4 * MIB)).toBe(0)
     if (round % 2 === 0) expectSync(store)
-    for (let part = 0; part < 6; part++) expect(store.unlink(`/large${part}`)).toBe(0)
+    for (let part = 0; part < 6; part++) expectRemoved(store, `/large${part}`)
     expectSync(store)
     most = Math.max(most, disk.volume.held.count)
   }
@@ -372,9 +372,9 @@ test("blocks that were free, because the file has been made shorter since, are n
   const { store, disk } = volume(file)
   // Many more than what is set aside for deletions, which the file keeps. The last ones are few enough to be held back.
   for (let i = 0; i < 80; i++) save(store, `/f${i}`, 1, MIB)
-  for (let i = 0; i < 50; i++) expect(store.unlink(`/f${i}`)).toBe(0)
+  for (let i = 0; i < 50; i++) expectRemoved(store, `/f${i}`)
   expectSync(store)
-  for (let i = 50; i < 80; i++) expect(store.unlink(`/f${i}`)).toBe(0)
+  for (let i = 50; i < 80; i++) expectRemoved(store, `/f${i}`)
   expectSync(store)
   const long = file.getSize()
   // Each time the file is open again, there is a flush and no new commit.
@@ -499,7 +499,7 @@ function withoutNewTree(): { file: MemoryFile; tree: number } {
   const from = first.steps.length - 1
   save(store, "/new", 20)
   // The next owner's first record says that all of it was saved.
-  expect(volume(first).store.sync()).toBe(0)
+  expectSync(volume(first).store)
   const second = new Recorder(first.after((step, write) => step < from || !isContents(write)))
   save(volume(second).store, "/old", 2)
   const tree = readRoot(second)![R.TREE]! * PAGE
@@ -592,7 +592,7 @@ test("the same when the crash has left a file without a name, which only the nex
   const { store } = volume(first)
   const h = store.open("/open", NEW, 0o644)
   expect(store.write(h, new Uint8Array(PAGE).fill(1), 0)).toBe(PAGE)
-  expect(store.unlink("/open")).toBe(0)
+  expectRemoved(store, "/open")
   save(store, "/old", 1)
   const missing = first.steps.length - 1
   for (let i = 2; i < 5; i++) save(store, "/new", i)
@@ -708,7 +708,7 @@ test("after a gap, a flush that fails while blocks are held back is the last thi
     return Recorder.prototype.write.call(file, bytes, options)
   }
   expect(put(next.store, "/d", 5)).toBe(0)
-  expect(next.store.sync()).toBe(-Errno.IO)
+  expectSync(next.store, -Errno.IO)
   expect([next.store.w[Head.FAILED] !== 0, late]).toEqual([true, []])
 })
 
@@ -717,7 +717,8 @@ function fullWithGap(): Recorder {
   const file = new Recorder()
   const { store } = full(24, file)
   const flushes = ["/f1", "/f2", "/f3", "/f4"].map((path) => {
-    expect([store.unlink(path), store.sync()]).toEqual([0, 0])
+    expectRemoved(store, path)
+    expectSync(store)
     return file.steps.length - 2
   })
   const left = new Recorder(file.after((step, write) => step !== flushes[2] || !isLog(write)))
@@ -732,7 +733,7 @@ function deleteDuringSync(moment: number): boolean {
   let flushes = 0
   file.flush = () => {
     Recorder.prototype.flush.call(file)
-    if (++flushes === moment) store.unlink("/f7")
+    if (++flushes === moment) expectRemoved(store, "/f7")
   }
   expectSync(store)
   if (flushes < moment) return false
@@ -757,7 +758,9 @@ function withLogInOldSegment(file: MemoryFile, opened: number): Opened {
   const { store, disk } = volume(file)
   save(store, "/large", 1, 600)
   for (let i = 0; disk.log.place.at !== SEGMENT - PAGE; i++) save(store, "/small", i % 200)
-  expect([store.unlink("/large"), store.sync(), disk.log.place.at]).toEqual([0, 0, 0])
+  expectRemoved(store, "/large")
+  expectSync(store)
+  expect(disk.log.place.at).toBe(0)
   for (let i = 0; i < opened; i++) {
     expect(disk.isStillMine()).toBe(true)
     disk.save()

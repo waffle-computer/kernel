@@ -24,7 +24,13 @@ const DELETED = 16
 const FINISHED = "the program has finished"
 
 /** How many pages the file took. */
-function put(store: Programs, path: string, pages: number, value = 7, mayRefuseOpen = false): number {
+function put(
+  store: Programs,
+  path: string,
+  pages: number,
+  value = 7,
+  mayRefuseOpen = false,
+): number {
   const h = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
   if (mayRefuseOpen && h === -Errno.NOSPC) return 0
   expect(h).toBeGreaterThan(0)
