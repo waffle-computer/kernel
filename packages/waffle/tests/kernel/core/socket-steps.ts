@@ -36,19 +36,6 @@ export const SOCKET_IMPORTS = {
   shutdown: [NET, "shutdown", "ii"],
 } as const
 export type SocketName = keyof typeof SOCKET_IMPORTS
-/** The TypeScript core comes back from these at once, also when a handler is due. */
-export const NEVER_WAIT = [
-  "socket",
-  "socketpair",
-  "bind",
-  "listen",
-  "getsockname",
-  "getpeername",
-  "getsockopt",
-  "setsockopt",
-  "shutdown",
-] as const satisfies readonly SocketName[]
-
 /** Results of a message, then an address with its length before it, and the value of an option. */
 export const [RESULT, FLAGS, COUNT, LENGTH, ADDRESS, VALUE] = [
   256, 260, 264, 268, 272, 352,
@@ -94,7 +81,7 @@ export interface SocketStep {
   readonly prepare?: (memory: WebAssembly.Memory) => void
 }
 const [ANY_PORT, ONE, OTHER, NOBODY] = [0, 5000, 5001, 5999] as const
-/** For IPv6 alone. Where both families meet, TypeScript has faults, see `left-out.ts`. */
+/** Separate ports for IPv6 listeners. */
 const [SIX, OTHER_SIX] = [6000, 6001] as const
 const FAR = [10, 0, 0, 1] as const
 /** Mostly those that somebody else in the same few programs uses. */
@@ -177,8 +164,8 @@ const RECEIVE_FLAGS = [
 const VALUES = [[0], [1], [1, 0], [1, 5], [0, 0]] as const
 
 /**
- * A step with whatever is behind `fd`. `most` bytes go out at once: in TypeScript a write of which a part is out goes on after some
- * handlers. Nobody sets a time limit here, because each side has a clock of its own.
+ * A step with whatever is behind `fd`. At most `most` bytes go out at once.
+ * Nobody sets a time limit here, because each side has a clock of its own.
  */
 export function socketStep(dice: Rolls, fd: number, most: number, from: number): SocketStep {
   const quick = dice.rarely(3) ? TypeFlag.NONBLOCK : 0
