@@ -96,7 +96,18 @@ function lostChangesOf(
 async function boot(
   given: Surroundings & Pick<SystemOptions, "supplier">,
   onError: (error: unknown) => void,
-  { name, plan, ownership, tellStage, memory, signal, lastCalls, makeWorker, getModule }: Life,
+  {
+    name,
+    plan,
+    ownership,
+    tellStage,
+    memory,
+    signal,
+    lastCalls,
+    makeWorker,
+    getModule,
+    getManifest,
+  }: Life,
 ): Promise<System> {
   try {
     return await System.boot({
@@ -111,6 +122,7 @@ async function boot(
       signal,
       makeWorker,
       getModule,
+      getManifest,
       counted: memory,
       onLost: (loss) => ownership.lose(loss),
       onError,
