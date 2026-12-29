@@ -9,7 +9,7 @@ import type { Kernel } from "../../core.ts"
 import type { CountedMemory } from "./counted-memory.ts"
 
 export class PageAllowance {
-  /** What Workers have told of, in pages. */
+  /** Pages the kernel and the ledger both count. */
   private told = 0
 
   constructor(
@@ -25,7 +25,13 @@ export class PageAllowance {
   }
   /** A Worker has made a memory that may become so large. Throws when something else has taken the room meanwhile. */
   count(pages: number): void {
+    // The ledger publishes synchronously. A refusal leaves only the kernel counting these pages.
     this.told += pages
-    this.counted?.add(pages * PAGE_BYTES)
+    try {
+      this.counted?.add(pages * PAGE_BYTES)
+    } catch (error) {
+      this.told -= pages
+      throw error
+    }
   }
 }
