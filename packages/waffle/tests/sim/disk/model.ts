@@ -1,5 +1,5 @@
 import type { Loss } from "./doubt.ts"
-import { BLOCK } from "./medium.ts"
+import { BLOCK } from "./whole-roots.ts"
 import { canonicalEntry, EntryType, pictureOf, type Entry } from "./picture.ts"
 import type { Facts, Place } from "./volume-program.ts"
 
@@ -113,7 +113,7 @@ const PERMISSIONS = 0o777
 const OF_IMAGE = 0x2000
 const LINK_MODE = 0o777
 
-function parentOf(path: string): string {
+export function parentOf(path: string): string {
   return path.slice(0, path.lastIndexOf("/"))
 }
 
@@ -141,6 +141,8 @@ export class Model {
   private kept = 0
   /** The time of the latest change. */
   private newest = 0n
+  /** The volume has said the time of the very last change. */
+  private isNewestSaid = false
   constructor(private readonly known: Known = { lastNode: 0, numbers: new Map() }) {}
 
   copy(): Model {
@@ -149,6 +151,7 @@ export class Model {
     for (const [path, number] of this.names) other.names.set(path, number)
     other.kept = this.kept
     other.newest = this.newest
+    other.isNewestSaid = this.isNewestSaid
     return other
   }
 
@@ -249,6 +252,7 @@ export class Model {
   }
 
   private add(path: string, node: Node): void {
+    this.isNewestSaid = false
     this.known.lastNode += 1
     this.nodes.set(this.known.lastNode, node)
     this.names.set(path, this.known.lastNode)
@@ -329,6 +333,7 @@ export class Model {
     const number = this.numberOf(path)
     // New contents are in other blocks.
     const fresh = part.bytes ? { blocks: undefined, isHurt: undefined } : {}
+    this.isNewestSaid = false
     this.nodes.set(number, { ...this.nodes.get(number)!, areFactsNew: false, ...fresh, ...part })
   }
 
@@ -367,6 +372,10 @@ export class Model {
   get changedAt(): bigint {
     return this.newest
   }
+  /** That is the time of the very last change. Otherwise it was made at that time or later. */
+  get isTimeKnown(): boolean {
+    return this.isNewestSaid
+  }
   /** The contents of each file that has some in the volume. Whoever writes to a file makes new ones, whatever they are. */
   contents(): ReadonlyMap<string, Uint8Array> {
     const files = Array.from(
@@ -386,7 +395,9 @@ export class Model {
 
   /** A mount shows what `earlier` looked like too, and nobody knows which it is. So later times than those may be lost. */
   mayBe(earlier: Model): void {
-    if (earlier.newest < this.newest) this.newest = earlier.newest
+    if (earlier.newest >= this.newest) return
+    this.newest = earlier.newest
+    this.isNewestSaid = false
   }
 
   /** What the volume says about `path` after a change. Returns what is wrong with that. */
@@ -399,8 +410,17 @@ export class Model {
     const wrong = this.wrongIn(path, node, facts)
     const known = { facts, factsFor: node.bytes, areFactsNew: true, hasNewTimes: false }
     this.nodes.set(number, { ...node, ...known })
-    if (facts.changed > this.newest) this.newest = facts.changed
+    if (facts.changed > this.newest) {
+      this.newest = facts.changed
+      this.isNewestSaid = true
+    }
     return wrong
+  }
+  /** Something that has changed too says when: the directory of a file that is gone, or a file without a name. */
+  learnTime(changed: bigint): void {
+    if (changed < this.newest) return
+    this.newest = changed
+    this.isNewestSaid = true
   }
   private wrongIn(
     path: string,
@@ -494,10 +514,19 @@ export class Model {
     const blocks = this.nodes.get(this.names.get(path) ?? 0)?.blocks
     return pages.length > 0 && pages.every((page) => disk.doubtOf(blocks?.get(page) ?? 0)?.isGone)
   }
-  /** What a mount shows that lacks this, or nothing when some of it has to be there. */
-  pictureWithout(lacking: Lacking, disk: Disk): string | undefined {
-    const mayBe = Array.from(lacking).every(([path, pages]) => this.mayLack(path, pages, disk))
+  /** What a mount shows that lacks this, or nothing when some of it has to be there. `heard`: what the page must have heard of. */
+  pictureWithout(lacking: Lacking, disk: Disk, heard = lacking): string | undefined {
+    const mayBe = Array.from(heard).every(([path, pages]) => this.mayLack(path, pages, disk))
     return mayBe ? this.picture(lacking) : undefined
+  }
+  /** A mount shows this page, and the disk has never had it. Returns what it would have. */
+  withoutPage(path: string, page: number): Uint8Array {
+    const number = this.numberOf(path)
+    const node = this.nodes.get(number)!
+    this.nodes.set(number, { ...node, isHurt: true })
+    const bytes = new Uint8Array(BLOCK)
+    bytes.set(node.bytes.subarray(page * BLOCK, (page + 1) * BLOCK))
+    return bytes
   }
 
   /** Everything a program can see, in one text. */

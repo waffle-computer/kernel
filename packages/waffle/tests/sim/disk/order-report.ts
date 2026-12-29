@@ -2,9 +2,7 @@ import { wrongAgainst } from "./harm.ts"
 import type { Medium } from "./medium.ts"
 import type { State } from "./states.ts"
 import type { FoundEntry } from "./volume-program.ts"
-import { ROOT_BYTES } from "./whole-roots.ts"
-
-const BLOCK = 4096
+import { BLOCK, ROOT_BYTES } from "./whole-roots.ts"
 
 /** The first words of both root records, with their numbers and marks. */
 export function rootsOf(medium: Medium): string {
