@@ -65,9 +65,7 @@ export class Neighbourhood {
     const wrong: string[] = []
     const neighbour = sh(host, SCRIPT, OWNER)
     await pause(QUIET_MS)
-    const asked = this.live()
-    const ran = run(host, script)
-    makeStranger(host.kernel, asked)
+    const ran = run(host, script, { user: STRANGER })
     const result = await within(ran, limitMs)
     if (result === NOT_DONE) {
       this.stop()
@@ -129,15 +127,6 @@ export const liveIn = (kernel: Kernel): number[] =>
   Array.from({ length: kernel.procHigh }, (_, slot) => slot).filter((slot) =>
     [ProcState.Running, ProcState.Ready].includes(kernel.proc(slot, P.State)),
   )
-/** What has just been started is another user, who may only change `/work`, `/tmp` and its home. It does not run yet. */
-export function makeStranger(kernel: Kernel, others: readonly number[]): void {
-  for (const slot of liveIn(kernel)) {
-    if (others.includes(slot) || kernel.proc(slot, P.Parent) < 0) continue
-    kernel.setProc(slot, P.Uid, STRANGER)
-    kernel.setProc(slot, P.Gid, STRANGER)
-  }
-}
-
 export const pause = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms))
 export async function within<T>(work: Promise<T>, ms: number): Promise<T | typeof NOT_DONE> {

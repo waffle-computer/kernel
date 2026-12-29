@@ -1,9 +1,5 @@
 /** Starts of programs, with somebody else who does something at one of their steps. */
 import { expect } from "bun:test"
-import { Pending, type Supplier } from "../../../../kernel/late/pending.ts"
-import { fillOnPage } from "../../../../kernel/page/own/fill-on-page.ts"
-import { LastCalls } from "../../../../kernel/page/own/last-calls.ts"
-import { PageFiles } from "../../../../kernel/page/page-files.ts"
 import { Open } from "../../../../kernel/abi/wire.ts"
 import { admit } from "../../../../kernel/worker/admission/admit.ts"
 import { compile } from "../../../../kernel/worker/compile.ts"
@@ -28,18 +24,6 @@ import { type Done, OtherProcess, patient, WAITS, whole } from "./other-process.
 import { ending, execs, LARGE, LOOKED_AT, ONE, OTHER, spawns, SYSTEM, TWO } from "./programs.ts"
 import { auditKernel } from "../../audit/kernel.ts"
 import { auditFiles } from "../../audit/files.ts"
-
-/** A page holds the file while its bytes arrive and answers through the same core as its Workers. */
-export function loading(
-  { host, kernel, pageCore }: Page,
-  contents: NonNullable<Supplier["contents"]>,
-) {
-  const files = new PageFiles(kernel.memory, kernel.at, new LastCalls(0), pageCore?.files)
-  const fill = fillOnPage(files)
-  const pending = new Pending(kernel, files, { contents }, fill, pageCore?.questions)
-  host.files.questions.tell = (question) => pending.ask(question)
-  return fill
-}
 
 export const HANG_MS = 120_000
 const MOST_LOOKS = 10_000

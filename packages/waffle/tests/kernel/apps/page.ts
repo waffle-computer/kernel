@@ -1,4 +1,8 @@
 /** A page beside a real Worker, in one thread: it starts commands and hears how they end. */
+import { Pending, type Supplier } from "../../../kernel/late/pending.ts"
+import { fillOnPage } from "../../../kernel/page/own/fill-on-page.ts"
+import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
+import { PageFiles } from "../../../kernel/page/page-files.ts"
 import { createHost, startFor } from "../processes.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { packStart, type StartRequest } from "../../../kernel/worker/start-request.ts"
@@ -52,4 +56,16 @@ export async function pageOn(host: SuspendHost): Promise<Page> {
       return [status[0]!, status[1]!]
     },
   }
+}
+
+/** A page holds the file while its bytes arrive and answers through the same core as its Workers. */
+export function loading(
+  { host, kernel, pageCore }: Page,
+  contents: NonNullable<Supplier["contents"]>,
+) {
+  const files = new PageFiles(kernel.memory, kernel.at, new LastCalls(0), pageCore?.files)
+  const fill = fillOnPage(files)
+  const pending = new Pending(kernel, files, { contents }, fill, pageCore?.questions)
+  host.files.questions.tell = (question) => pending.ask(question)
+  return fill
 }

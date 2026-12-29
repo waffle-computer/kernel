@@ -1,7 +1,5 @@
 /** A page and a Worker on the same tables, without programs. The test says what a server there does, one call at a time. */
 import { addedTo } from "../../../kernel/core-install.ts"
-import { endProcess } from "../processes.ts"
-import { WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import type { PageInRust } from "../../../kernel/core/page-in-rust.ts"
 import { listeningIn } from "../../../kernel/sockets/listening.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
@@ -58,7 +56,7 @@ export class Process {
   readonly sockets: Sockets
   constructor(
     private readonly beside: Beside,
-    readonly task = beside.newProcess(),
+    private readonly task = beside.newProcess(),
   ) {
     this.sockets = new Sockets(beside.world, task)
   }
@@ -87,10 +85,7 @@ export class Process {
     this.beside.world.by.close(this.task, fd)
   }
   end(): void {
-    endProcess(this.kernel, this.slot, 0)
-  }
-  reap(child: Process): number {
-    return this.beside.world.by.call(this.task, "waitid", WaitId.PID, child.pid, WaitOption.EXITED)
+    this.kernel.end(this.slot, 0)
   }
 }
 

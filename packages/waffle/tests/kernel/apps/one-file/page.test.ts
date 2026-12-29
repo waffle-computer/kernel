@@ -5,10 +5,11 @@ import { isSameSource, sourceOf } from "../../../../kernel/late/source.ts"
 import { Errno, InodeField, NONE, SOURCE_WORDS } from "../../core.ts"
 import { sceneOf } from "../../scene.ts"
 import type { World as Scene } from "../../world.ts"
+import { loading } from "../page.ts"
 import { clear, later, put } from "./changes.ts"
 import { patient } from "./other-process.ts"
 import { ending, LOOKED_AT, ONE, OTHER, SYSTEM, TWO } from "./programs.ts"
-import { COMMAND, EXECS, HANG_MS, loading, NOTHING, SPAWNS, type World, world } from "./world.ts"
+import { COMMAND, EXECS, HANG_MS, NOTHING, SPAWNS, type World, world } from "./world.ts"
 
 const SYSTEM_BYTES = ending(SYSTEM)
 /** What the page says of a program before it has loaded it. */

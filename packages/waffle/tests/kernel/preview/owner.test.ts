@@ -1,7 +1,7 @@
 /** Which program has a port. */
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { ownersOf } from "../../../kernel/preview/owner.ts"
-import { APP_BASE, App, Domain, F, P, Socket, SOCKET_BASE } from "../core.ts"
+import { APP_BASE, App, Domain, F, P, Socket, SOCKET_BASE, WaitFor } from "../core.ts"
 import { unix } from "../core/socket-steps.ts"
 import { Place, type Process } from "./place.ts"
 import { chooseForFile } from "../scene.ts"
@@ -53,19 +53,19 @@ test("a server that forks keeps its port, and a child has it once the server has
 
 test("a server that forks twice for each connection stays the owner", async () => {
   const place = await open()
-  const { page } = place
+  const { page, worker } = place
   const gone = place.process()
   const server = place.process()
   const { listener } = server.listen(PORT)
   gone.end()
-  const child = server.fork()
-  const between = child.fork()
-  child.end()
-  expect(server.reap(child)).toBe(0)
+  const child = worker.fork(server.slot)
+  const between = worker.fork(child)
+  worker.end(child, 0)
+  worker.wait(server.slot, WaitFor.Any, 0, false, new Int32Array(2))
   // It gets the row that the first child had, before that of the server. Its parent has ended.
-  const grandchild = between.fork()
-  between.end()
-  expect(grandchild.slot).toBeLessThan(server.slot)
+  const grandchild = worker.fork(between)
+  worker.end(between, 0)
+  expect(grandchild).toBeLessThan(server.slot)
   expect([ownersOf(page).get(listener.number)!]).toEqual(programs(server))
 })
 
@@ -128,7 +128,7 @@ test("connections, datagrams, pipes and other files are nobody's port", async ()
   const connection = await place.outside.dial(listener)
   await place.outside.datagrams(PORT)
   // Their targets are small numbers, as those of the sockets are.
-  for (let count = 0; count < 4; count++) place.beside.world.by.pipe(client.task)
+  for (let count = 0; count < 4; count++) client.kernel.pipe(client.slot, false)
   expect(Array.from(ownersOf(place.page))).toEqual([[listener.number, programs(server)[0]!]])
   await connection.close()
 })

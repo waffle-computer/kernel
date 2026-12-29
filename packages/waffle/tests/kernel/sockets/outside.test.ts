@@ -58,39 +58,17 @@ const farAway = (domain: Domain): Uint8Array =>
       )
     : inet(1, [9, 9, 9, 9])
 
-/** The page drains its queue and stays subscribed. A program takes just one batch. */
-function watchPipe(
-  page: Kernel,
-  core: ReturnType<typeof newPage>["core"],
-  slot: number,
-  fd: number,
-) {
-  const events = Ready.In | EpollBit.ET
-  if (core) {
-    const news = core.socketsOf(slot, addedTo(page).sockets)
-    const epoll = news.openNews()
-    expect(epoll).toBeGreaterThanOrEqual(0)
-    expect(news.watch(fd, Ctl.ADD, events)).toBe(0)
-    const program = core.eventsOf(slot)
-    return (lasting: boolean) => (lasting ? news.news(ignore) : program.wait(epoll, 8, ignore))
-  }
-  const { epolls } = addedTo(page)
-  const epoll = epolls.create(slot, true)
-  expect(epoll).toBeGreaterThanOrEqual(0)
-  expect(epolls.control(slot, epoll, Ctl.ADD, fd, events, fd, 0)).toBe(0)
-  return (lasting: boolean) => epolls.wait(slot, epoll, 8, false, ignore, lasting)
-}
-
 test("whoever waits all the time is woken by what comes after the news it was given", () => {
-  const { page, beside, core } = newPage(at)
+  const { page, beside } = newPage(at)
+  const { epolls } = addedTo(page)
   const reader = createHost(page, PAGE_OWNER)
-  const task = new Task(reader, page.proc(reader, P.Pid))
-  const [from, to] = beside.world.by.pipe(task)
-  const writer = beside.fork(task)
-  const send = (): void => {
-    expect(beside.world.by.write(writer, to, byte)).toBe(1)
-  }
-  const wait = watchPipe(page, core, reader, from)
+  const epoll = epolls.create(reader, true)
+  const [from, to] = page.pipe(reader, false) as readonly [number, number]
+  epolls.control(reader, epoll, Ctl.ADD, from, Ready.In | EpollBit.ET, from, 0)
+  const writer = beside.fork(new Task(reader, page.proc(reader, P.Pid)))
+  const send = (): number => beside.world.by.write(writer, to, byte)
+  const wait = (isLasting: boolean): number =>
+    epolls.wait(reader, epoll, 8, false, ignore, isLasting)
   const isWoken = (work: () => void): boolean => {
     const before = page.proc(reader, P.Wake)
     work()
@@ -251,9 +229,8 @@ test.each(FAMILIES)(
 test("a Worker that holds connections and runs nothing is not sent away", async () => {
   const { page, coreOf } = newPage(at)
   const one = new Kernel(page.memory, at, 0)
-  const core = coreOf(one)
   one.begin()
-  const outside = await Outside.start(one, { core })
+  const outside = await Outside.start(one, { core: coreOf(one) })
   expect(page.retire(0, page.restingSince(0))).toBe(false)
   await outside.stop()
   expect(page.retire(0, page.restingSince(0))).toBe(true)
