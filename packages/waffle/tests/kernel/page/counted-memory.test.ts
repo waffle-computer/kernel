@@ -79,7 +79,7 @@ test("a discarded disk and its replacement must each return their own charge", (
   expect(reserved(ledger)).toBe(0)
 })
 
-test("a Worker that cannot be asked to drop its references keeps the reservation", () => {
+test("a Worker that never had setup needs no lock check when it cannot be asked to drop", () => {
   class Silent extends PlayedWorker {
     override postMessage(): void {
       throw new Error("already gone")
@@ -93,7 +93,46 @@ test("a Worker that cannot be asked to drop its references keeps the reservation
   counted.endDisk(worker)
   counted.end()
   expect(disk.isEnded).toBe(true)
+  expect(reserved(ledger)).toBe(0)
+})
+
+function silentDisk() {
+  const { ledger, counted } = countedOn(atMost(PAGE))
+  const disk = new PlayedWorker()
+  const worker = disk as unknown as Worker
+  const checking = Promise.withResolvers<AbortSignal>()
+  const gone = Promise.withResolvers<void>()
+  counted.addWasm(1)
+  counted.sentToDisk(worker)
+  counted.endDisk(worker, (over) => {
+    checking.resolve(over)
+    return gone.promise
+  })
+  counted.end()
+  return { ledger, disk, checking: checking.promise, gone }
+}
+
+test("a silent disk keeps its charge until termination and release of its lock", async () => {
+  const { ledger, disk, checking, gone } = silentDisk()
+  expect(disk.isEnded).toBe(false)
+  await checking
+  expect(disk.isEnded).toBe(true)
   expect(reserved(ledger)).toBe(PAGE)
+  gone.resolve()
+  await gone.promise
+  expect(reserved(ledger)).toBe(0)
+})
+
+test("a late disk reply releases the charge and cancels the wait for its lock", async () => {
+  const { ledger, disk, checking, gone } = silentDisk()
+  const signal = await checking
+  expect(signal.aborted).toBe(false)
+  disk.onmessage!({ data: { dropped: true } })
+  expect(signal.aborted).toBe(true)
+  expect(reserved(ledger)).toBe(0)
+  gone.resolve()
+  await gone.promise
+  expect(ledger.snapshot().holders).toEqual([])
 })
 
 test("a runtime that never began leaves nothing, and a second end changes nothing", () => {

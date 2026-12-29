@@ -8,7 +8,7 @@ import type { DiskDropped, DropDisk } from "../disk-messages.ts"
 import type { KernelLayout } from "../../core.ts"
 
 const LABEL = "control"
-/** Stop a silent Worker, but never use the timeout as proof that its memory is free. */
+/** How long a disk has to answer before the page ends it and checks its lifetime lock. */
 const DROP_LIMIT_MS = 1000
 
 export class CountedMemory {
@@ -58,25 +58,37 @@ export class CountedMemory {
   diskTookOver(worker: Worker): void {
     if (this.pending.delete(worker)) this.diskHasLock = true
   }
-  /** Before go-ahead only a reply can return the charge. A missing reply must not delay disposal. */
-  endDisk(worker: Worker): void {
+  /** Before go-ahead a reply returns the references. Only a Worker that got setup could hold a lock. */
+  endDisk(worker: Worker, whenGone?: (over: AbortSignal) => Promise<void>): void {
     if (!this.pending.has(worker)) return worker.terminate()
-    const stop = (): void => {
+    let checking: AbortController | undefined
+    const released = (): void => {
+      if (!this.pending.delete(worker)) return
       clearTimeout(limit)
       worker.onmessage = null
-      worker.terminate()
+      if (checking) checking.abort()
+      else worker.terminate()
+      this.releaseIfOver()
     }
-    const limit = setTimeout(stop, DROP_LIMIT_MS)
+    const stop = (): void => {
+      if (!whenGone) return released()
+      checking = new AbortController()
+      worker.terminate()
+      // A late reply still counts, even when the browser can't answer about the lock.
+      void whenGone(checking.signal).then(released, () => {})
+    }
+    // A busy page can run an overdue timer ahead of an answer already in its queue.
+    let limit = setTimeout(() => {
+      limit = setTimeout(stop)
+    }, DROP_LIMIT_MS)
     worker.onerror = null
     worker.onmessage = ({ data }: MessageEvent<DiskDropped>) => {
-      if (!data?.dropped) return
-      stop()
-      if (this.pending.delete(worker) && this.isOver && !this.pending.size && !this.diskHasLock)
-        this.release()
+      if (data?.dropped) released()
     }
     try {
       worker.postMessage({ drop: true } satisfies DropDisk)
     } catch {
+      clearTimeout(limit)
       stop()
     }
   }
@@ -85,9 +97,10 @@ export class CountedMemory {
     if (this.isOver) return
     this.isOver = true
     if (locksReleased) this.diskHasLock = false
-    if (!this.pending.size && !this.diskHasLock) this.release()
+    this.releaseIfOver()
   }
-  private release(): void {
+  private releaseIfOver(): void {
+    if (!this.isOver || this.pending.size || this.diskHasLock) return
     for (const buffer of this.made.splice(0)) this.ledger.release(LABEL, buffer)
     this.ledger.dispose()
   }

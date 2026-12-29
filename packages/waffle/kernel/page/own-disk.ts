@@ -53,7 +53,7 @@ export interface DiskHooks {
   readonly onGoAhead?: ((sign: Promise<Sign>) => void) | undefined
   /** For its first word. The volume may be taken for much longer. */
   readonly startLimit?: StartLimit
-  /** Settled when the Worker is gone. It has said that it is there before. The signal ends the wait. */
+  /** Wait for the lifetime lock after the Worker has spoken or the page has ended it. */
   readonly whenGone: (over: AbortSignal) => Promise<void>
   /** A test plays the browser. */
   readonly stuck?: StuckVolume
@@ -105,9 +105,9 @@ export class OwnDisk {
     const stop = (): void => disk.opened.reject(signal?.reason)
     signal?.addEventListener("abort", stop, { once: true })
     try {
-      disk.worker.postMessage(setup)
       if ("core" in setup && setup.core && setup.name !== undefined)
         hooks.counted?.sentToDisk(disk.worker)
+      disk.worker.postMessage(setup)
       const speaking = Promise.race([disk.here.promise, disk.opened.promise])
       await within(speaking, "the disk Worker", hooks.startLimit)
       hooks.onGoAhead?.(disk.sign)
@@ -196,7 +196,7 @@ export class OwnDisk {
     return (this.ending ??= this.leave())
   }
   private async leave(): Promise<void> {
-    if (this.hooks.counted) this.hooks.counted.endDisk(this.worker)
+    if (this.hooks.counted) this.hooks.counted.endDisk(this.worker, this.hooks.whenGone)
     else this.worker.terminate()
     // It sleeps when it has let go, and Chromium needs two seconds to end one that sleeps.
     if (!this.hasLetGo) await this.stuck.free()

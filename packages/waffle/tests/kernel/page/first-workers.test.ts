@@ -225,6 +225,27 @@ test.skipIf(!isInRust())("only a waiting disk Worker gets the core before its se
   expect(from(DISK)).toHaveLength(1)
 })
 
+test.skipIf(!isInRust())("a late preparation cannot send tables already given back", async () => {
+  const first = new FirstWorkers()
+  first.begin(diskSource)
+  const disk = from(DISK)[0]!
+  const at = kernelLayout()
+  const prepare = (await modulesFor(Core.RUST, coreFile, at))!
+  const platform = declareSharedMemoryPlatform({
+    kind: "bounded",
+    budgetBytes: bytes(budget),
+    counts: { fixedBuffer: true, sharedMemory: true, privateMemory: false },
+  })
+  const ledger = new SharedMemoryLedger(platform)
+  const counted = new CountedMemory(ledger.openRuntime(platform))
+  counted.add(budget)
+  counted.end()
+  first.make.prepareDisk!(diskSource, { version: TABLES_VERSION, at, prepare }, counted)
+  expect(disk.linked).toHaveLength(0)
+  expect(disk.isEnded).toBe(true)
+  expect(ledger.snapshot().reservedBytes).toBe(0)
+})
+
 test.skipIf(!isInRust())("a failed early send replaces only the disk Worker", async () => {
   const first = new FirstWorkers()
   first.begin(diskSource)

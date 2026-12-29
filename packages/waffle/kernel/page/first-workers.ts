@@ -45,9 +45,9 @@ export class FirstWorkers {
     const first = this.waitingFor(source)
     if (!first) return
     try {
-      first.worker.postMessage(setup)
       counted?.sentToDisk(first.worker)
       first.counted = counted
+      first.worker.postMessage(setup)
     } catch {
       this.endOne(first)
     }
