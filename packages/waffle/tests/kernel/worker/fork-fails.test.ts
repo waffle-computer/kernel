@@ -11,6 +11,7 @@ import { bootReleased } from "../check.ts"
 import { Doing, Job } from "../core.ts"
 import { testReleased } from "../program-tests.ts"
 import { besideHost } from "../scene.ts"
+import { auditKernel } from "../audit/kernel.ts"
 
 const KILLED = 137
 /** The status of a program that a fault of its own has ended. */
@@ -57,7 +58,7 @@ async function bootOne(
 /** Nothing of the fork is left, and whoever comes next in this Worker finds it as before. */
 async function goesOn(host: SuspendHost): Promise<void> {
   expect((await sh(host, "(echo next) | cat; echo $?")).out).toBe("next\n0\n")
-  expect(host.kernel.audit()).toEqual([])
+  expect(auditKernel(host.kernel)).toEqual([])
   // All memory that the tables count now is that of kept instances.
   expect(host.kernel.memoryHeld()).toBe(host.slots.held)
 }

@@ -15,6 +15,7 @@ import { chooseForFile, testSteps } from "../../../../scene.ts"
 import { AT_CWD, broken, GONE, makeWorld, newWorker, OTHER, type World } from "../../../../world.ts"
 import { joins, mountIn } from "./in-world.ts"
 import { computerWith, filesIn, openIn, Tree } from "./tree.ts"
+import { auditKernel } from "../../../../audit/kernel.ts"
 
 await chooseForFile(afterAll)
 const THREAD = 1
@@ -218,7 +219,7 @@ class Scene {
     by.close(seat.proc, waitersFd)
     const left = openIn(tree).join()
     if (left !== tree.top || table.hasFiles) said.push(`left: ${left}`)
-    return said.concat(kernel.audit())
+    return said.concat(auditKernel(kernel))
   }
   closeOther(fd: number): void {
     const { by, seat } = this.other

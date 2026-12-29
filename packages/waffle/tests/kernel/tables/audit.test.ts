@@ -1,10 +1,10 @@
 import { afterAll, expect, test } from "bun:test"
-import {
-  auditFiles, F, FILE_BASE, G, HandleField, M, MEMORY_BASE, P, PROC_BASE,
-} from "../core.ts"
+import { F, FILE_BASE, G, HandleField, M, MEMORY_BASE, P, PROC_BASE } from "../core.ts"
 import { chooseForFile } from "../scene.ts"
 import { holderOf } from "../lock-keeper.ts"
 import { makeWorld } from "../world.ts"
+import { auditKernel, auditLive, auditNow } from "../audit/kernel.ts"
+import { auditFiles } from "../audit/files.ts"
 
 await chooseForFile(afterAll)
 
@@ -12,14 +12,14 @@ test("the audit recounts threads, memory users, app members and queued processes
   const { kernel, tasks, words } = makeWorld()
   const { slot } = tasks[0]!
   const row = PROC_BASE + slot * P.WORDS
-  expect(kernel.audit()).toEqual([])
+  expect(auditKernel(kernel)).toEqual([])
   words[row + P.Threads] = 1
   words[row + P.Waiters] = 1
   words[row + P.KeptMemory] = 1
   words[MEMORY_BASE + M.Size] = 1
   words[row + P.App] = 1
   words[G.Queued] = 1
-  expect(kernel.audit()).toEqual([
+  expect(auditKernel(kernel)).toEqual([
     `process ${slot}: 1 threads noted, 0 listed, 0 there`,
     `process ${slot}: 1 waiters noted, 0 there`,
     "memory 0: used 0, 1 processes have it",
@@ -39,7 +39,7 @@ test("a directory must have both a reference and a matching store handle", () =>
   expect(handle).toBeGreaterThan(0)
   expect(auditFiles(kernel, files)).toEqual([])
   words[row + F.Refs]!++
-  expect(kernel.audit()).toEqual([`file ${file}: 2 refs noted, 1 held`])
+  expect(auditKernel(kernel)).toEqual([`file ${file}: 2 refs noted, 1 held`])
   words[row + F.Target] = 0
   expect(auditFiles(kernel, files)).toEqual([
     `handle ${handle} of file ${ino} names row ${file}, which is Directory`,
@@ -52,8 +52,8 @@ test("the live checks see the same wrong block count and give the lock back", as
   const count = words[G.Blocks]!
   words[G.Blocks]!++
   const wrong = [`${count + 1} blocks noted, ${count} taken`]
-  expect(kernel.auditNow()).toEqual(wrong)
+  expect(auditNow(kernel)).toEqual(wrong)
   expect(holderOf(kernel)).toBe(0)
-  expect(await kernel.auditLive()).toEqual(wrong)
+  expect(await auditLive(kernel)).toEqual(wrong)
   expect(holderOf(kernel)).toBe(0)
 })

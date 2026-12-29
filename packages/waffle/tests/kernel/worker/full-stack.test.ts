@@ -12,6 +12,7 @@ import { bootReleased } from "../check.ts"
 import { Job, NONE, P, Signal, type Task } from "../core.ts"
 import { testReleased } from "../program-tests.ts"
 import { besideHost } from "../scene.ts"
+import { auditKernel } from "../audit/kernel.ts"
 
 /** Too large to be compiled at once. */
 const LARGE = ["bash", "cat", "cp", "cut"]
@@ -152,7 +153,7 @@ async function withSender(arrives = (_slot: number): void => {}) {
     // The job arrived on the padded stack. Only shells already running may wait there.
     expect(host.onStack.splice(0)).toEqual([{ taken: 1, suspends: shells }])
     expect(kernel.isIdle(kernel.worker, dash, Job.Exec)).toBe(true)
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
   }
   return { host, other, memory, waitFor }
 }
@@ -238,7 +239,7 @@ testReleased(
     expect(status).toBe(0)
     expect((await page.ended())[1]).toBe(0)
     expect(host.onStack).toEqual([{ taken: 1, suspends: 1 }])
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
     expect(count).toBe(2)
   },
   TIMEOUT_MS,
@@ -284,7 +285,7 @@ testReleased(
     }
     // Some had the room and some did not, or this has tried nothing.
     expect(outcomes).toEqual(new Set(["took 1, ended with 0", `took 0, ended with ${CUT_OFF}`]))
-    expect(host.kernel.audit()).toEqual([])
+    expect(auditKernel(host.kernel)).toEqual([])
   },
   TIMEOUT_MS,
 )

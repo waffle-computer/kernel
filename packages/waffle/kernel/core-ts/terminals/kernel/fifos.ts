@@ -124,13 +124,6 @@ export class Fifos implements FileType {
   private eachOpen(on: (file: number) => void): void {
     for (let file = 0; file < MAX_FILES; file++) if (this.kernel.fileWord(file, F.Kind) === (Kind.FIFO as number)) on(file)
   }
-  countEnds(readers: Int32Array, writers: Int32Array): void {
-    this.eachOpen((file) => {
-      const access = this.accessOf(file)
-      if (access & Access.Read) readers[this.pipeOf(file)]!++
-      if (access & Access.Write) writers[this.pipeOf(file)]!++
-    })
-  }
   /** What is wrong with the table. */
   audit(): string[] {
     const wrong: string[] = []

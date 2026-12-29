@@ -7,7 +7,6 @@ import { System } from "../../../kernel/page/system.ts"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-worker.ts"
 import {
   Access,
-  auditFiles,
   Change,
   Ctl,
   Domain,
@@ -34,6 +33,8 @@ import { Command, Flock, ProgramCalls } from "./program-calls.ts"
 import { Sockets } from "./sockets.ts"
 import { chosenCore } from "./systems.ts"
 import { chooseForFile } from "../scene.ts"
+import { auditKernel } from "../audit/kernel.ts"
+import { auditFiles } from "../audit/files.ts"
 
 await chooseForFile(afterAll)
 
@@ -155,7 +156,9 @@ function expectClean({ kernel, files }: System): void {
 }
 function auditAll(kernel: Kernel): string[] {
   const { terminals, epolls, fifos, locks, watches } = addedTo(kernel)
-  return [kernel, terminals, epolls, fifos, locks, watches].flatMap((table) => table?.audit() ?? [])
+  return auditKernel(kernel).concat(
+    [terminals, epolls, fifos, locks, watches].flatMap((table) => table?.audit() ?? []),
+  )
 }
 
 for (const [name, way] of Object.entries(WAYS))

@@ -23,6 +23,7 @@ import { Image, standsFor } from "../core/image.ts"
 import { ALL_STEPS_HANG_MS, besideHost, openFiles, sceneOf } from "../scene.ts"
 import type { World } from "../world.ts"
 import { build } from "./module.ts"
+import { auditKernel } from "../audit/kernel.ts"
 
 const chosen = coreNamed(process.env.LAB_CORE)
 const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
@@ -148,7 +149,7 @@ inRust("a hint gives the Worker another turn to close its file after a busy chec
   expect(released).toBe(true)
   expect(shared).toEqual([])
   expect(openFiles(scene)).toBe(before)
-  expect(host.kernel.audit()).toEqual([])
+  expect(auditKernel(host.kernel)).toEqual([])
 })
 
 inRust(
@@ -173,7 +174,7 @@ inRust(
     expect(taken).toBe(true)
     expect(scene.store[Head.DYING]).toBe(0)
     expect(openFiles(scene)).toBe(before)
-    expect(host.kernel.audit()).toEqual([])
+    expect(auditKernel(host.kernel)).toEqual([])
   },
 )
 

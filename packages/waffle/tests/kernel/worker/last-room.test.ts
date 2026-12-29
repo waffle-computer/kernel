@@ -11,6 +11,7 @@ import {
 import { ALL_ROOM, giveMemory, GROWTH_LIMITS, needs } from "../given-memory.ts"
 import { chooseForFile } from "../scene.ts"
 import { answering, GONE, makeWorld, newTask, newWorker, OTHER, USERS } from "../world.ts"
+import { auditKernel } from "../audit/kernel.ts"
 
 await chooseForFile(afterAll)
 
@@ -57,7 +58,7 @@ test.each(Object.entries(SCARCE))(
     expect(keep(second, others)).toBe(true)
     expect(keep(first, mine)).toBe(false)
     expect(kernel.keptFor(mine.slot)).toBe(NONE)
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
   },
 )
 /** One keeps a memory, and at its step number `at` the other one asks for a page, without the lock. Whether each got it. */
@@ -133,5 +134,5 @@ test("what a lost Worker kept is free only when that can't write there any more"
   expect(got()).toBe(1)
   await kernel.recover(GONE)
   expect(got()).toBe(0)
-  expect(kernel.audit()).toEqual([])
+  expect(auditKernel(kernel)).toEqual([])
 })

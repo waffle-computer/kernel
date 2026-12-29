@@ -28,6 +28,7 @@ import {
 import { copyOf, differences, restore, tablesOf } from "../compared-tables.ts"
 import { chooseForFile, testSteps } from "../scene.ts"
 import { broken, makeWorld, newWorker, OTHER } from "../world.ts"
+import { auditKernel } from "../audit/kernel.ts"
 
 await chooseForFile(afterAll)
 
@@ -335,7 +336,7 @@ test("a Worker that ends takes its processes out of their trees", async () => {
   expect(appCount(page, app)).toBe(0)
   expect(wakes()).toBeGreaterThan(before)
   await other.recover(RUNNER)
-  expect(page.audit()).toEqual([])
+  expect(auditKernel(page)).toEqual([])
 })
 
 test("why a program never began is in its status, and its parent sees the code of a shell", () => {

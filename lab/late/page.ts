@@ -12,6 +12,7 @@ import { sourceOf } from "./source.ts"
 import { ending } from "../../packages/waffle/tests/kernel/apps/one-file/programs.ts"
 import { lateStorm } from "./storm.ts"
 import { runVolumeCase, VOLUME_CASES } from "./volume-cases.ts"
+import { auditSystem } from "../../packages/waffle/tests/kernel/audit/kernel.ts"
 
 const LIMIT_MS = 15_000
 const LATE = "/later"
@@ -28,7 +29,7 @@ function machineOf(running: System): Machine {
     running: () => running.pending.running,
     mount: (path, options) => running.call("mount", [path, options]),
     unmount: (path) => running.call("unmount", [path]),
-    audit: async () => (await running.audit()).concat(await auditStore(running.files)),
+    audit: async () => (await auditSystem(running)).concat(await auditStore(running.files)),
   }
 }
 /** The shelf is asked once for each file. This tells it also of the others that wait for the same. */
@@ -72,7 +73,7 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   },
   volumes: async (word = "") => each(VOLUME_CASES.filter(([name]) => name.includes(word)).map((one) => [one[0], () => runVolumeCase(shelf.machine, one)])),
   numbers: async () => system!.diskNumbers(),
-  audit: async () => (await system!.audit()).concat(await auditStore(system!.files)),
+  audit: async () => (await auditSystem(system!)).concat(await auditStore(system!.files)),
   /** Writes a program that ends with `status`. The page vouches for one with a `receipt`. The test doesn't send the bytes, because for 4 MiB that can take longer than the whole case may. */
   ending: async (path: string, status: number, { size, receipt }: { size?: number; receipt?: boolean } = {}) => {
     const bytes = ending(status, size)
