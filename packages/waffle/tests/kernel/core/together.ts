@@ -707,13 +707,6 @@ export type Choose = (dice: Dice, side: Side, slot: number, index: number) => St
 export interface Subject {
   readonly habitsOf: (seed: number) => Habits
   readonly choose: Choose
-  /**
-   * Asked before each step of the reference build. The answer says after the step whether it has come to a place where the two
-   * differ on purpose. They have nothing in common then, and the seed is over.
-   */
-  readonly watch?: (side: Side) => () => boolean
-  /** Some calls change a row in TypeScript before they fail, and leave words in it that nobody looks at. */
-  readonly failsLate?: boolean
   /** Moves in beside the programs of a system, and makes the volume for their files. */
   readonly move?: (side: Side, memory: SharedArrayBuffer, at: KernelLayout) => Neighbour
   /** What the neighbour does now and then, while no program calls. The programs in `free` could call in the middle of it. */
@@ -1243,7 +1236,6 @@ function compareSteps(
   sides: readonly [Side, Side],
   before: readonly (readonly number[])[],
   tables: boolean,
-  failsLate: boolean,
 ): string[] {
   const [one, two] = sides
   const wrong = sides.flatMap(({ name, wrong }) => wrong.map((text) => `${name}: ${text}`))
@@ -1270,9 +1262,8 @@ function compareSteps(
     if (differs) wrong.push(`the memory of ${slot} after ${doing}(${args.join()}), ${differs}`)
   }
   if (!tables) return wrong
-  const isLoose = failsLate || one.habits.talks
   return wrong.concat(
-    differences(one.comparable(), two.comparable(), isLoose),
+    differences(one.comparable(), two.comparable()),
     sides.flatMap(({ name, workers: [first] }) =>
       broken(first!)
         .concat(auditEpolls(first!.kernel), auditWatches(first!.kernel))
@@ -1303,7 +1294,7 @@ interface Builds {
 }
 
 async function run(
-  { habitsOf, choose: stepOf, watch, failsLate = false, move, between }: Subject,
+  { habitsOf, choose: stepOf, move, between }: Subject,
   seed: number,
   steps: number,
   every: number,
@@ -1356,7 +1347,6 @@ async function run(
       return result(i, [`free are ${free.join()} and ${freeToo.join()}`])
     const before = sides.map((side) => side.wakeWords())
     const stopping = other.stopping()
-    const isApart = watch?.(other)
     if (free.length === 0 && stopping.length === 0) {
       // Everybody waits or is stopped. Something from outside happens.
       for (const side of sides) side.killSome(i % 2)
@@ -1378,12 +1368,8 @@ async function run(
       if (answers[0] !== answers[1]) return result(i, ["the results differ"])
     }
     for (const side of sides) await side.goOn()
-    if (isApart?.()) {
-      kinds["seeds that ended early"] = 1
-      break
-    }
     const tables = i >= from && (i % every === 0 || i === steps - 1)
-    const wrong = compareSteps(sides, before, tables, failsLate)
+    const wrong = compareSteps(sides, before, tables)
     if (wrong.length > 0)
       return result(
         i,

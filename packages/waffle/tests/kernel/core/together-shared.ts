@@ -164,5 +164,4 @@ function choose(dice: Dice, side: Side, slot: number, index: number): Step {
 export const SHARED: Subject = {
   habitsOf: (seed) => ({ ...habitsOf(seed), filesWait: seed % 5 === 0 }),
   choose,
-  failsLate: true,
 }
