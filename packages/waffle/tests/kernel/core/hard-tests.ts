@@ -67,6 +67,7 @@ const KINDS =
   "between, elsewhere, walks, noted, stopped, cut-off, together, shared, files, disk or terminals"
 if (!run) throw new Error(`${KINDS}?`)
 const { text, bad: found } = await run()
+if (!text && found.length === 0) throw new Error(`no cases selected for ${kind}`)
 await saveReached()
 const bad = found.concat(Array.from(strayStores))
 console.log(bad.length === 0 ? `ok: ${text}` : `WRONG\n${bad.slice(0, 60).join("\n")}\n${text}`)
