@@ -96,7 +96,8 @@ function processRules(kernel: KernelTables, say: Say): void {
 function signalRules(at: (field: P) => number, who: string, say: Say): void {
   // A thread that is over holds off everything, so that no signal is left with it. The row of the first one stays.
   const isOver = at(P.Thread) === 0
-  if (isOver && at(P.Blocked) !== ALL_BLOCKED) say(Rule.P9, `${who} is over and still takes signals`)
+  if (isOver && at(P.Blocked) !== ALL_BLOCKED)
+    say(Rule.P9, `${who} is over and still takes signals`)
   const blocked = isOver ? 0 : at(P.Blocked)
   if (((blocked | at(P.Ignored) | at(P.Caught)) & UNCATCHABLE) !== 0)
     say(Rule.P9, `${who} holds off a signal that nobody can`)
@@ -190,7 +191,8 @@ function terminalRules(kernel: KernelTables, say: Say): void {
     if (!isTerminal(words, terminal)) continue
     for (const field of [T.Input, T.Output]) {
       const pipe = words[TERMINAL_BASE + terminal * T.WORDS + field]!
-      if (!isPipe(kernel, pipe)) say(Rule.T2, `terminal ${terminal} uses pipe ${pipe}, which is free`)
+      if (!isPipe(kernel, pipe))
+        say(Rule.T2, `terminal ${terminal} uses pipe ${pipe}, which is free`)
     }
   }
 }
