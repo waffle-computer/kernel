@@ -73,8 +73,8 @@ export interface Machine {
   readonly folders?: HostFolders | undefined
   /** Starts what programs with an adapter need, unless it is there. */
   readonly openLanes: () => Promise<Pick<Lanes, "adapt">>
-  /** Answers whether all files were saved. */
-  readonly stop: () => Promise<boolean>
+  /** True if all files were saved, otherwise what kept the page from confirming it. */
+  readonly stop: () => Promise<true | string>
 }
 /** What a start is told about the life that begins with it. */
 export interface Life extends Stages {

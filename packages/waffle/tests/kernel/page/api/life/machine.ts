@@ -28,7 +28,7 @@ export interface TestMachine extends Machine {
 }
 /** `stop` says at the end whether all files were saved. */
 export function machineOf(
-  stop: () => Promise<boolean> = () => Promise.resolve(true),
+  stop: Machine["stop"] = async () => true,
   lastCalls = NO_END,
 ): TestMachine {
   const at = kernelLayout(SIZES)

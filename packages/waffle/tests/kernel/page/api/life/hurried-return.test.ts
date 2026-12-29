@@ -7,11 +7,19 @@ import { FakeLocks } from "../../../../../../../tools/waffle-sim/origin/locks.ts
 import { type PageView, Parking, Sight } from "../../../../../kernel/page/api/life/parking.ts"
 import { Fate, hearOfVolume } from "../../../../../kernel/page/api/life/volume-news.ts"
 import { takeAgain, type VolumeLock } from "../../../../../kernel/page/disk-open.ts"
-import { fileState, isAway, isClosed, letGo } from "../../../../../store/disk/disk-hold.ts"
+import {
+  fileState,
+  isAway,
+  isClosed,
+  letGo,
+  letGoOnceSaved,
+} from "../../../../../store/disk/disk-hold.ts"
 import { isAllSaved } from "../../../../../kernel/page/own-disk.ts"
 import { type OpenFile, runDisk } from "../../../../../store/disk/disk-loop.ts"
 import { openVolume } from "../../../../../store/disk/volume.ts"
 import { type GiveBack, holdLock, isTaken } from "../../../../../store/disk/web-locks.ts"
+import { flushedReader } from "../../../../store/disk/reopens.ts"
+import { valueOf } from "../../../../store/one-value.ts"
 import { MemoryFile } from "../../../../store/memory-file.ts"
 import { DISK_OWNER, FileState, Head, kernelLayout, PAGE, ROOT_INO } from "../../../core.ts"
 import { Beside } from "../../beside.ts"
@@ -68,6 +76,7 @@ class Tab {
   pageHasTime: Promise<void> = Promise.resolve()
   readonly at = kernelLayout(SIZES)
   private readonly memory = memoryFor(this.at).memory
+  readonly data = new MemoryFile()
   private readonly file = this.openFile()
   private readonly disk = openVolume(
     this.memory,
@@ -92,7 +101,7 @@ class Tab {
     )
   }
   private openFile(): OpenFile {
-    const data = new MemoryFile()
+    const { data } = this
     return {
       isLost: false,
       read: data.read.bind(data),
@@ -122,8 +131,8 @@ class Tab {
   get holder(): string | undefined {
     return this.locks.holder(LOCK)
   }
-  write(): void {
-    expect(this.beside.system.write("/new", new Uint8Array(PAGE).fill(1))).toBe(PAGE)
+  write(value = 1): void {
+    expect(this.beside.system.write("/new", new Uint8Array(PAGE).fill(value))).toBe(PAGE)
   }
   /** Somebody else gets the volume. Answers how that one gives it back. */
   takenByAnother(): () => void {
@@ -468,6 +477,28 @@ test.each<{ way: string; isSeen: boolean; leaves: (tab: Tab) => void }>([
     expect(tab.story.at(-1)).toBe("file closed")
   },
 )
+test("a shutdown requested just before a hidden tab closes its file gets its own save", async () => {
+  const tab = new Tab()
+  let saved: boolean | undefined
+  const end = (): void => {
+    tab.eyes.see(Sight.Visible)
+    tab.write(2)
+    letGoOnceSaved(tab.w)
+  }
+  await tab.live(
+    (function* () {
+      tab.write()
+      whenSaying(FileState.CLOSING, "before", end)
+      tab.eyes.see(Sight.Hidden)
+      yield
+      expect([tab.state, tab.holder]).toEqual(["CLOSED", undefined])
+      saved = isAllSaved(tab)
+    })(),
+  )
+  const reopen = flushedReader({ inodes: SIZES.rows, pages: SIZES.pages })
+  expect([saved, valueOf(reopen(tab.data), "/new")]).toEqual([true, 2])
+})
+
 test("what a tab changes while its file closes is not taken for saved, and is saved once it has its file back", async () => {
   const tab = new Tab()
   await tab.live(

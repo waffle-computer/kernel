@@ -2,18 +2,18 @@
 import { createModuleWorker, type WorkerSource } from "../../browser/worker/source.ts"
 import {
   fileState,
-  isClosed,
+  hadLastSave,
   isComingBack,
   isVolumeFree,
   letGo,
   letGoOnceSaved,
   setFileState,
 } from "../../store/disk/disk-hold.ts"
-import { NO_ERROR } from "../../store/disk/head-values.ts"
+import { Failed, NO_ERROR } from "../../store/disk/head-values.ts"
 import type { Sign } from "../../store/disk/site-sign.ts"
 import { hasUnsaved, isAllKept, type StoreWords } from "../../store/disk/unsaved.ts"
 import { Errno, VfsErrnoError } from "../../vfs/errno.ts"
-import { FileState, Head } from "../core.ts"
+import { Doing, FileState, G, Head } from "../core.ts"
 import { waitOnPage } from "../events/page-waits.ts"
 import { errorOf, SavesLost } from "./disk-errors.ts"
 import { reasonOf } from "../worker/script/error.ts"
@@ -216,13 +216,15 @@ export class OwnDisk {
   }
   private async saveLast(store: StoreWords, limitMs: number): Promise<boolean> {
     const { w } = store
-    const wasClosed = hadLastSave(w)
+    const wasClosed = hadLastSave(fileState(w))
     // The file closes also when the disk has refused its last save, and only a save that a sync waited for leaves its error. A volume
     // that doesn't come back puts one of its own there.
     const wasSaved = Atomics.load(w, Head.SYNC_ERRNO) === NO_ERROR
-    await this.whileIn(w, isComingBack, this.untilQuiet(limitMs))
-    if (wasClosed && !isOpen(w)) return wasSaved && !hasUnsaved(store)
-    await this.saveAndClose(w, limitMs)
+    const returning = (state: FileState): boolean => isComingBack(w, state)
+    const state = await this.whileIn(w, returning, this.untilQuiet(limitMs))
+    if (wasClosed && !isOpen(state)) return wasSaved && !hasUnsaved(store)
+    // A close that was already under way can use up the whole wait for the file to come back.
+    if (!returning(state)) await this.saveAndClose(w, limitMs)
     const isSavedNow = isAllSaved(store)
     if (this.trouble || fileState(w) !== FileState.CLOSING) return isSavedNow
     // A file that never finishes closing may be gone, with all that was saved.
@@ -243,6 +245,24 @@ export class OwnDisk {
     const closeEnd = performance.now() + closeMs
     await this.whileIn(w, isOpen, () => Math.max(untilQuiet(), closeEnd))
   }
+  /** Read before the page ends the Worker itself. Only the Worker knows which storage call has not returned. */
+  failure(w: Int32Array, words: Int32Array): string {
+    if (this.trouble) return this.trouble.message
+    if (this.isGone) return "The disk Worker ended before it confirmed the save."
+    if (Atomics.load(w, Head.FAILED) === Failed.IN_DOUBT) return "The final flush failed."
+    if (Atomics.load(w, Head.SYNC_ERRNO) !== NO_ERROR) return "The disk refused the last save."
+    const state = fileState(w)
+    if (state === FileState.CLOSING)
+      return "The page could not confirm the file while it was closing."
+    if (isComingBack(w, state)) return "The page was waiting to get the volume back."
+    if (state !== FileState.OPEN) return "The volume closed with unsaved changes."
+    const doing = Atomics.load(words, G.DiskDoing)
+    if (doing === Doing.Flush) return "The page was waiting for a disk flush."
+    if (doing === Doing.Write) return "The disk Worker was writing the volume."
+    if (doing === Doing.Load) return "The disk Worker was reading the volume."
+    if (doing === Doing.Sleep) return "The disk Worker was asleep."
+    return "The disk Worker did not confirm the last save."
+  }
   private get isWorking(): boolean {
     return !this.trouble && !this.isGone
   }
@@ -253,13 +273,15 @@ export class OwnDisk {
   }
   private async whileIn(
     w: Int32Array,
-    isSo: (w: Int32Array) => boolean,
+    isSo: (state: FileState) => boolean,
     end: () => number,
-  ): Promise<void> {
-    while (isSo(w) && this.isWorking) {
+  ): Promise<FileState> {
+    for (;;) {
+      const seen = fileState(w)
+      if (!this.isWorking || !isSo(seen)) return seen
       const left = end() - performance.now()
-      if (left <= 0) return
-      await fileChange(w, Math.min(left, LOOK_MS))
+      if (left <= 0) return seen
+      await fileChange(w, seen, Math.min(left, LOOK_MS))
     }
   }
 }
@@ -269,16 +291,15 @@ export class OwnDisk {
  * before that counts as unsaved.
  */
 export function isAllSaved(store: StoreWords): boolean {
-  if (fileState(store.w) === FileState.CHANGED) return !hasUnsaved(store)
-  return hadLastSave(store.w) && isAllKept(store)
+  const state = fileState(store.w)
+  if (state === FileState.CHANGED) return !hasUnsaved(store)
+  return hadLastSave(state) && isAllKept(store)
 }
-const isOpen = (w: Int32Array): boolean =>
-  fileState(w) === FileState.OPEN || fileState(w) === FileState.CLOSING
-/** The disk Worker says that it closes the file only once its last save is done. */
-const hadLastSave = (w: Int32Array): boolean => isClosed(w) || fileState(w) === FileState.CLOSING
+const isOpen = (state: FileState): boolean =>
+  state === FileState.OPEN || state === FileState.CLOSING
 
-async function fileChange(w: Int32Array, limitMs: number): Promise<void> {
-  const waiting = waitOnPage(w, Head.FILE_STATE, fileState(w), limitMs)
+async function fileChange(w: Int32Array, seen: FileState, limitMs: number): Promise<void> {
+  const waiting = waitOnPage(w, Head.FILE_STATE, seen, limitMs)
   if (!waiting.async) return
   const { promise, resolve } = Promise.withResolvers<void>()
   const timer = setTimeout(resolve, limitMs)

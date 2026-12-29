@@ -153,7 +153,7 @@ export async function fileRuntime({
     stop: async () => {
       const isSaved = disk === Disk.NONE || (await saved(files))
       endDisk()
-      return isSaved
+      return isSaved || "The disk did not save the files."
     },
   })
   return {

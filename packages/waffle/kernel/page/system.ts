@@ -1104,6 +1104,12 @@ export class System {
   }
   /** It was given up without the lock, which nobody gives back any more. A disk Worker that somebody else brought may wait for it for good, so its owner has to end it. */
   isCutShort = false
+  /** On a failed stop, before teardown makes even a healthy Worker look lost. */
+  private diskFailure: string | undefined
+  get saveFailure(): string {
+    if (this.isCutShort) return "The page could not get the final kernel lock."
+    return this.diskFailure ?? "The last save was not confirmed."
+  }
   /** Whatever a program still asks for, no Worker is started for it. */
   private get isEnding(): boolean {
     return this.stopped || this.options.signal?.aborted === true
@@ -1164,7 +1170,9 @@ export class System {
     const { saveLimitMs = SAVE_LIMIT_MS } = this.options
     if (!own) return isAllSaved(files)
     await this.finishReaping()
-    return own.close(files, saveLimitMs, this.diskGone)
+    const saved = await own.close(files, saveLimitMs, this.diskGone)
+    if (!saved) this.diskFailure = own.failure(files.w, this.kernel.words)
+    return saved
   }
   /**
    * Deleted files are freed in steps, and each step is a change. What the last save doesn't have of that is left to whoever

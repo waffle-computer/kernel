@@ -10,7 +10,7 @@ import { OTHER_LOCKS } from "../../../../kernel/page/own-disk.ts"
 import type { StuckVolume } from "../../../../kernel/page/stuck-volume.ts"
 import { Trouble, VolumeError } from "../../../../store/disk/damage.ts"
 import { SiteCleared } from "../../../../store/disk/disk-file.ts"
-import { letGo, setFileState, takeBack } from "../../../../store/disk/disk-hold.ts"
+import { isComingBack, letGo, setFileState, takeBack } from "../../../../store/disk/disk-hold.ts"
 import { MountOver, type OpenFile } from "../../../../store/disk/disk-loop.ts"
 import { Errno as PageErrno, VfsErrnoError } from "../../../../vfs/errno.ts"
 import {
@@ -235,6 +235,7 @@ test.each([
   const disk = await startMounted({ stuck: { ...FREE, isThere } })
   setFileState(w, FileState.CLOSING)
   expect(await disk.close({ w, at }, 20)).toBe(false)
+  expect(disk.failure(w, new Int32Array(w.buffer))).toContain("closing")
 })
 /** Notes each time that a page wants to let others have the volume whether its Worker was told to end by then. */
 function noteFree(worker: QuietWorker) {
@@ -348,8 +349,9 @@ test("so has a disk whose every call is short, when the page may wait for no lon
 /** So much of a long limit is kept for the close. */
 const CLOSE_MS = 1000
 /** Plays the time for the end of a page. `isWaitingAt` goes to a moment, and answers whether the page waits then. */
-async function closeInPlayedTime(limitMs: number) {
+async function closeInPlayedTime(limitMs: number, first = FileState.OPEN) {
   const w = words()
+  setFileState(w, first)
   const disk = await mountedDisk()
   let ms = 0
   const clock = spyOn(performance, "now").mockImplementation(() => ms)
@@ -393,6 +395,16 @@ test.each([FileState.OPEN, FileState.CLOSING])(
     expect(await closing).toBe(state === FileState.CLOSING)
   },
 )
+test("a close that blocks the return of a volume gets only one inactivity limit", async () => {
+  using played = await closeInPlayedTime(NEVER, FileState.CLOSING)
+  try {
+    expect(await played.isWaitingAt(NEVER / 2)).toBe(true)
+    expect(await played.isWaitingAt(NEVER)).toBe(false)
+    expect(await played.closing).toBe(true)
+  } finally {
+    setFileState(played.w, FileState.CLOSED)
+  }
+})
 test("a disk that fails at the end is not waited for", async () => {
   const w = words()
   const worker = new QuietWorker()
@@ -472,6 +484,7 @@ test.each([
     setFileState(w, last)
     gone.resolve()
     expect(await closing).toBe(isSaved)
+    if (!isSaved) expect(disk.failure(w, new Int32Array(w.buffer))).toContain("disk Worker ended")
   },
 )
 test.each([0, Errno.NOSPC])(
@@ -485,6 +498,39 @@ test.each([0, Errno.NOSPC])(
     expect(await disk.close({ w, at }, NEVER)).toBe(errno === 0)
   },
 )
+/** Finish the close just after the page reads the file state, before it decides whether to wait. */
+function closeAfterLook(w: Int32Array, when: () => boolean) {
+  const load = Atomics.load.bind(Atomics)
+  const observe = (words: Int32Array, at: number): number => {
+    const seen = load(words, at)
+    if (words === w && at === Head.FILE_STATE && when()) {
+      spy.mockRestore()
+      setFileState(w, FileState.CLOSED)
+    }
+    return seen
+  }
+  const spy = spyOn(Atomics, "load").mockImplementation(observe as typeof Atomics.load)
+  return { [Symbol.dispose]: () => spy.mockRestore() }
+}
+test("the page still waits for its volume if the file finishes closing as it looks", () => {
+  const w = words()
+  setFileState(w, FileState.CLOSING)
+  takeBack(w)
+  using _close = closeAfterLook(w, () => true)
+  expect(isComingBack(w)).toBe(true)
+  expect(w[Head.FILE_STATE]).toBe(FileState.CLOSED)
+})
+test("a close between the last look and the wait needs no further wake or timer", async () => {
+  const w = words()
+  const disk = await mountedDisk()
+  using time = playTime()
+  using _close = closeAfterLook(w, () => w[Head.DISK_HOLD] === DiskHold.ONCE_SAVED)
+  const saved = disk.close({ w, at }, NEVER)
+  await time.pass(0)
+  expect(w[Head.FILE_STATE]).toBe(FileState.CLOSED)
+  expect(await Promise.race([saved, Promise.resolve("still waiting")])).toBe(true)
+})
+
 /** The page has asked for its volume again, and then its runtime ends. */
 async function endWhileComingBack(from: FileState, limitMs = NEVER) {
   const w = words()

@@ -132,7 +132,7 @@ export const endCases: readonly PageCase[] = [
         for (let file = 0; file < FILES; file++)
           await runtime.filesystem.writeFile(`/work/${file}`, encoder.encode(MARK))
         const started = performance.now()
-        const ended = await codeOf(runtime.dispose())
+        const ended = await runtime.dispose().catch(String)
         said.push(performance.now() - started > LIMIT_MS, ended)
         said.push(await saved("save-slow", `grep -l '${MARK}' /work/* | wc -l`))
       })
