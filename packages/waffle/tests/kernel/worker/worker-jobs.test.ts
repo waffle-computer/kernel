@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test"
 import { G, Job, NONE, P, W, WORKER_BASE, WorkerState } from "../core.ts"
 import { chooseForFile } from "../scene.ts"
 import { START } from "../core/relatives.ts"
-import { giveJob, dispatchJob, addProgram, setIdle, beginWorker, demandWorker, finishJob, nextJob, queuedJobs, roomForWorkers, setRoom, setSpare } from "../worker-jobs.ts"
+import { setLoad, setActive, allowWorker, giveJob, dispatchJob, addProgram, setIdle, beginWorker, demandWorker, finishJob, nextJob, queuedJobs, roomForWorkers, setRoom, setSpare } from "../worker-jobs.ts"
 import { makeWorld, newWorker, OTHER } from "../world.ts"
 
 await chooseForFile(afterAll)
@@ -12,8 +12,16 @@ test("a Worker may find an empty queue but cannot finish the missing job", () =>
   beginWorker(kernel)
   const slot = nextJob(kernel)
   expect(slot).toBe(NONE)
-  expect(() => finishJob(kernel, slot)).toThrow("no job for this Worker")
-  expect(queuedJobs(kernel)).toBe(0)
+  try {
+    finishJob(kernel, slot)
+  } catch (error) {
+    if (!(error instanceof Error)) throw error
+    expect(error.constructor).toBe(Error)
+    expect(error.message).toBe("no job for this Worker")
+    expect(queuedJobs(kernel)).toBe(0)
+    return
+  }
+  throw new Error("finished a job that never arrived")
 })
 
 test("a request for a spare Worker leaves the other Worker rows alone", () => {
@@ -24,6 +32,12 @@ test("a request for a spare Worker leaves the other Worker rows alone", () => {
   const state = words[next + W.State]
   beginWorker(kernel)
   expect(words[here + W.State]).toBe(WorkerState.Idle)
+  setLoad(kernel, 5)
+  setActive(kernel, 3)
+  allowWorker(kernel, OTHER, 77)
+  expect(words[here + W.Load]).toBe(5)
+  expect(words[here + W.Active]).toBe(3)
+  expect(words[WORKER_BASE + OTHER * W.WORDS + W.Birth]).toBe(77)
   setRoom(kernel, 2)
   setSpare(kernel, true)
   const before = Atomics.load(words, G.Demand)

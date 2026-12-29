@@ -3,7 +3,7 @@
  * several changes in Rust. Whoever finds it cut short buries that Worker again, and `ends` in `core/stopped.ts` shows that nothing
  * is lost by that.
  */
-import { setSpare } from "../worker-jobs.ts"
+import { setLoad, setActive, setSpare } from "../worker-jobs.ts"
 import { ALL_ROOM, giveMemory, needs } from "../given-memory.ts"
 import {
   BLOCK_BYTES,
@@ -63,9 +63,8 @@ function lives(p: Program): void {
   kernel.keepMemory(lost.slot, needs({ pages: 2, most: SOME_PAGES }), ALL_ROOM)
   kernel.madeMemory(lost.slot, 2)
   if (kernel.reserve(lost.slot, 2 * BLOCK_BYTES) === NONE) throw new Error("no blocks")
-  const host = kernel.core ?? kernel
-  host.setLoad(SOME_PROCESSES)
-  host.setActive(SOME_PROCESSES)
+  setLoad(kernel, SOME_PROCESSES)
+  setActive(kernel, SOME_PROCESSES)
   setSpare(kernel, true)
   kernel.countMemory(SOME_PAGES)
 }

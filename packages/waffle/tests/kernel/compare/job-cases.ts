@@ -1,5 +1,5 @@
 /** What a Worker asks the kernel for when it hands over a process or a thread, takes one, or begins another program. */
-import { dispatchJob, giveJob, addProgram, beginWorker, demandWorker, finishJob, nextJob, roomForWorkers, setIdle, setRoom, setSpare } from "../worker-jobs.ts"
+import { setLoad, setActive, allowWorker, dispatchJob, giveJob, addProgram, beginWorker, demandWorker, finishJob, nextJob, roomForWorkers, setIdle, setRoom, setSpare } from "../worker-jobs.ts"
 import { Signal, SignalMode } from "../../../kernel/abi/wire.ts"
 import { FOREIGN } from "../../../kernel/late/vouched.ts"
 import {
@@ -82,7 +82,7 @@ function begins(p: Program, ...kinds: readonly Job[]): void {
   beginWorker(p.kernel)
   for (const kind of kinds) addProgram(p.kernel, PROGRAM, kind)
 }
-const send = (p: Program, request: JobRequest, queue = true): unknown =>
+const send = (p: Program, request: JobRequest, queue = true): boolean =>
   dispatchJob(p.kernel, p.task.slot, request, queue)
 /** Blocks for the caller. Answers the job that has its data there. */
 function withData(p: Program, bytes: number, kind = Job.Exec): JobRequest {
@@ -94,7 +94,9 @@ function withData(p: Program, bytes: number, kind = Job.Exec): JobRequest {
 function queue(p: Program, count: number, more: number, request = START): void {
   for (let i = 0; i < count; i++) {
     const child = childOf(p)
-    as(p, child, () => send(p, request))
+    as(p, child, () => {
+      if (!send(p, request)) throw new Error("the child did not get a job")
+    })
     p.world.words[QUEUE_BASE + child.slot]! -= i * more
   }
 }
@@ -601,9 +603,8 @@ const PAGES: Cases = {
     prepare: comes,
     call: ({ kernel, task }) => {
       beginWorker(kernel)
-      const host = kernel.core ?? kernel
-      host.setLoad(3)
-      host.setActive(2)
+      setLoad(kernel, 3)
+      setActive(kernel, 2)
       setSpare(kernel, true)
       kernel.setRunning(task.slot, true)
       demandWorker(kernel)
@@ -660,8 +661,7 @@ const PAGES: Cases = {
     isInPieces: true,
     call: ({ kernel }) => {
       setRoom(kernel, 5)
-      const host = kernel.core ?? kernel
-      host.allow(OTHER, 77)
+      allowWorker(kernel, OTHER, 77)
       return roomForWorkers(kernel)
     },
   },
