@@ -15,6 +15,7 @@ import {
 import { Damaged } from "./damage.ts"
 import { SharedDisk } from "./disk.ts"
 import type { DiskFile } from "./disk-file.ts"
+import type { MakeHelpers } from "./helpers.ts"
 import { Held } from "./held.ts"
 import { firstPageOf, Index } from "./index.ts"
 import { eachPlace, Item } from "./items.ts"
@@ -65,6 +66,7 @@ export function rescueVolume(
   at: Layout,
   owner: number,
   file: DiskFile,
+  make: MakeHelpers,
 ): Rescued {
   const fixed = fixedFile(file)
   const words = readRoot(fixed)
@@ -94,7 +96,7 @@ export function rescueVolume(
   )
   missing.isLogCut = hasGap
   markLost(index.tree, holes, words[R.NEXT_FILE]!)
-  return show(memory, at, owner, fixed, words, index, missing)
+  return show(memory, at, owner, fixed, words, index, missing, make)
 }
 
 /**
@@ -107,6 +109,7 @@ export function rescueLater(
   at: Layout,
   owner: number,
   file: DiskFile,
+  make: MakeHelpers,
 ): Rescued | undefined {
   const fixed = fixedFile(file)
   const roots = findRoots(fixed)
@@ -123,7 +126,7 @@ export function rescueLater(
     isLogCut: true,
     namesWithoutFile: 0,
     filesWithoutName: 0,
-  })
+  }, make)
 }
 
 /**
@@ -164,6 +167,7 @@ function show(
   root: Int32Array,
   index: Index,
   missing: Missing,
+  make: MakeHelpers,
 ): Rescued {
   mend(index, missing)
   formatFiles(memory, at, Durable.DISK)
@@ -191,7 +195,7 @@ function show(
     clear: Clear.ON_REPEAT,
     highest: 0,
     repeat: readOnly,
-  })
+  }, 0, make)
   failForGood(w)
   return { disk, missing }
 }

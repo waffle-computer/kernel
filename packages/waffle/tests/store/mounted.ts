@@ -56,7 +56,7 @@ export function looksWith(sizes: Sizes, emptied?: Emptied): (file: DiskFile) => 
 export function rescued(file: DiskFile, sizes: Sizes): Rescued & { readonly store: Programs } {
   const at = layoutFor(sizes)
   const memory = tablesFor(at)
-  const volume = rescueVolume(memory, at, DISK, file)
+  const volume = rescueVolume(memory, at, DISK, file, diskSide(memory, at).make)
   return { ...volume, store: new Programs(newWorker(memory, at, WORKER, []), volume.disk) }
 }
 /** Programs in another Worker, on the same tables. No disk answers them. */
