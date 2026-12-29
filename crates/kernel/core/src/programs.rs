@@ -14,7 +14,7 @@ use crate::reads::read_behind;
 use abi::layout::{Errno, FileKind, FileType, Wants, may, open_flag, store};
 use abi::{Answer, Refusal, Small};
 use ground::edit::{Edit, edit};
-use ground::free::{Free, has_free};
+use ground::free::{Free, Listed, has_free};
 use ground::host;
 use ground::ids::{HandleId, InodeId, Node};
 use ground::lock::{self, Outside, Quiet};
@@ -135,10 +135,12 @@ pub extern "C" fn opened_program(caller: u32, handle: i32) -> Loaded {
 }
 #[inline(always)]
 fn opened(handle: i32) -> Result<(HandleId, InodeId), Refusal> {
-    let handle = HandleId::from_word(handle).ok_or(Errno::EBADF)?;
+    let handle = HandleId::from_word(handle)
+        .filter(|id| id.number() < HandleId::count())
+        .ok_or(Errno::EBADF)?;
     match handle.row().node().get().ok_or(Errno::EBADF)? {
         Node::Stored(inode) => Ok((handle, inode)),
-        Node::Computed(_) => Err(Refusal::NotHere),
+        Node::Computed(_) => Err(Errno::EBADF.into()),
     }
 }
 /// How many bytes are on the stage, which has room for fewer than 2³¹.
