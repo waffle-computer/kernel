@@ -5,6 +5,7 @@
  * A second number says which seed to begin with. Seeds after the recorded ones still check
  * batches against individual orders, invariants, and the effect of repeating each batch.
  */
+import { positiveCount } from "./counts.ts"
 import { dirname } from "node:path"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Fate, tryAll } from "../../../../../lab/combined/core/stops.ts"
@@ -53,10 +54,9 @@ import { unmount } from "./volume-calls.ts"
 import { timesIn, treeOf, unlike } from "./whole-tree.ts"
 
 const RECORDED = 40
-const SEEDS = Number(process.argv[2] ?? RECORDED)
-if (!Number.isSafeInteger(SEEDS) || SEEDS < 1) throw new Error("expected a positive seed count")
-const FIRST = Number(process.argv[3] ?? 1)
-if (!Number.isSafeInteger(FIRST) || FIRST < 1) throw new Error("expected a positive first seed")
+const SEEDS = positiveCount(process.argv[2] ?? RECORDED, "seed count")
+const FIRST = positiveCount(process.argv[3] ?? 1, "first seed")
+if (!Number.isSafeInteger(FIRST + (SEEDS - 1))) throw new Error("invalid last seed")
 const STEPS = 60
 const LATER = 1000
 /** So often a list with a mount is made again until it changes nothing. */

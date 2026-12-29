@@ -19,9 +19,10 @@ function insistOnNone(modules: CoreModules | undefined): undefined {
 export const coreFrom = (
   modules: CoreModules | undefined,
 ): ((around: Around) => RustCore) | undefined => insistOnNone(modules)
-/** The same for the disk Worker. */
+/** Linking a disk instance does not touch the tables. Call the result only once the Worker may use its area. */
 export const diskFrom = (
   modules: CoreModules | undefined,
-): ((around: Around) => DiskParts) | undefined => insistOnNone(modules)
+  _around: Around,
+): (() => DiskParts) | undefined => insistOnNone(modules)
 /** What the Worker of the lanes needs beside that. */
 export const LaneCore: typeof InRust | undefined = undefined

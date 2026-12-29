@@ -1,4 +1,5 @@
 /** A program with threads for which there is no memory: nothing of it runs or stays, and the next one gets what another one has left. */
+import { createHost } from "../processes.ts"
 import { afterEach, expect, spyOn } from "bun:test"
 import { DASH, sh, type Terminal } from "./driver.ts"
 import { reservedFor } from "../../../kernel/worker/settled.ts"
@@ -45,7 +46,7 @@ function countInstances(): () => number {
 /** Other programs have all the shared memories that there may be, but one. */
 function fillTable(kernel: Kernel): void {
   for (let number = 1; number < MAX_MEMORIES; number++)
-    expect(giveMemory(kernel, kernel.createHost(OTHER), USUAL)).not.toBe(NONE)
+    expect(giveMemory(kernel, createHost(kernel, OTHER), USUAL)).not.toBe(NONE)
 }
 const rowsOf = (kernel: Kernel) =>
   Array.from({ length: MAX_MEMORIES }, (_, number) => kernel.memoryAt(number))

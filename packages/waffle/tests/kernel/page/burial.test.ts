@@ -1,4 +1,5 @@
 /** How the page ends a Worker. One thread plays all Workers. */
+import { createHost } from "../processes.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { DISK_OWNER, G, Head, LoadField, LoadState, P, ProcState, StoreErrno } from "../core.ts"
 import { Undertaker } from "../../../kernel/page/burial.ts"
@@ -36,7 +37,7 @@ function burying(lastCalls?: LastCalls) {
 
 test("a Worker ends by itself in the middle of a change, just before the page wants to end it: the page doesn't wait for its lock", async () => {
   const { page, files, there, lock, undertaker } = burying()
-  const slot = there.createHost(OTHER)
+  const slot = createHost(there, OTHER)
   const before = page.words[G.Blocks]!
   lock.take()
   lock.cutOff(G.Blocks, UNFINISHED)

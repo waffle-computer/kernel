@@ -1,4 +1,5 @@
 /** A program without code. What it passes to the kernel is put into its memory, and its imports are called one by one. */
+import { forkProcess, setProcessWord } from "../processes.ts"
 import type { Calls } from "../../../kernel/abi/calls.ts"
 import { causeOf, clearSeat, parkPlacement } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
@@ -241,18 +242,21 @@ export class Program<In extends InWorld = World> {
   }
   /** A child of the caller, in the Worker of the other programs. It is answered as a number when there is none. */
   fork(worker = OTHER): Task | number {
-    return this.born(this.kernel.fork(this.task.slot), worker)
+    return this.born(forkProcess(this.kernel, this.task.slot), worker)
   }
   /** A child for `posix_spawn`, which is as after `fork` where `start` says nothing else. */
   spawn(start: Partial<ChildStart>): Task | number {
     const same = { beginsSession: false, group: undefined, mask: undefined, defaults: 0 }
-    return this.born(this.kernel.spawnChild(this.task.slot, { ...same, ...start }), OTHER)
+    return this.born(
+      (this.kernel.core ?? this.kernel).spawnChild(this.task.slot, { ...same, ...start }),
+      OTHER,
+    )
   }
   private born(slot: number, worker: number): Task | number {
     const { kernel } = this
     if (slot < 0) return slot
     const child = new Task(slot, kernel.proc(slot, P.Pid))
-    kernel.setProc(slot, P.Worker, worker)
+    setProcessWord(kernel, slot, P.Worker, worker)
     this.children.push(child)
     return child
   }

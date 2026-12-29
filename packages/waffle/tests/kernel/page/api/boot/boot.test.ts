@@ -1,4 +1,5 @@
 /** The start and the end of a booted system on real tables, whose programs are functions here. */
+import { endProcess, forkProcess } from "../../../processes.ts"
 import { afterAll, expect, test } from "bun:test"
 import type { Runtime } from "../../../../../runtime.ts"
 import { Errno, G, P, PROC_BASE } from "../../../core.ts"
@@ -21,9 +22,9 @@ test("process number 1 has that number from its first moment on, and the next pr
     [INIT]: async ({ slot }) => {
       const row = PROC_BASE + slot * P.WORDS
       for (const word of [P.Pid, P.Group, P.Session]) seen.push(worker.words[row + word]!)
-      const child = worker.fork(slot)
+      const child = forkProcess(worker, slot)
       seen.push(worker.proc(child, P.Pid))
-      worker.end(child, 0)
+      endProcess(worker, child, 0)
       return 0
     },
   })

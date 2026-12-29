@@ -2,6 +2,7 @@
  * A process with three threads, of which one runs another program while all of them leave the old one. One thread plays the page and
  * all Workers, so each case has exactly one order.
  */
+import { createHost, forkProcess } from "../processes.ts"
 import { giveMemory } from "../given-memory.ts"
 import { expect } from "bun:test"
 import {
@@ -86,8 +87,8 @@ export function scene() {
   }
   const starter = begin(STARTER, Job.Exec)
   starter.setIdle(false)
-  const parent = starter.createHost(STARTER)
-  const slot = starter.fork(parent)
+  const parent = createHost(starter, STARTER)
+  const slot = forkProcess(starter, parent)
   const home = begin(FIRST, Job.Exec)
   // Else it gets the next program too.
   home.setIdle(false)
@@ -106,7 +107,7 @@ export function scene() {
   const second = addThread(SECOND)
   const third = addThread(THIRD)
   const next = begin(NEXT, Job.Exec)
-  const self = page.createHost(PAGE_OWNER)
+  const self = createHost(page, PAGE_OWNER)
   const pid = page.proc(slot, P.Pid)
   return { page, self, starter, parent, next, slot, pid, first, second, third }
 }

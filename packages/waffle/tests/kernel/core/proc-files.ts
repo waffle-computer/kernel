@@ -3,6 +3,7 @@
  * their numbers are random. In a process: `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/proc-files.ts [SEEDS]`.
  */
 import { realNow, still } from "./still-clock.ts"
+import { positiveCount } from "./counts.ts"
 import { ENTRIES, Entry } from "../../../kernel/core-ts/late/proc.ts"
 import { machineAnswer, processText } from "./proc-answers.ts"
 import { C, NAME_BYTES } from "../../../kernel/core-ts/late/commands.ts"
@@ -30,7 +31,7 @@ import { checkStores, saveReached, strayStores } from "./store-check.ts"
 import { chooseCore } from "./version.ts"
 import { auditKernel } from "../audit/kernel.ts"
 
-const SEEDS = Number(process.argv[2] ?? 60)
+const SEEDS = positiveCount(process.argv[2] ?? 60, "seed count")
 const NAME_ROOM = NAME_BYTES + 1
 const UNTOUCHED = 0xee
 const CHANGING = 1

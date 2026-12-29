@@ -3,6 +3,7 @@
  * their names do there, in Rust and in TypeScript, on the same tables. The paths, the processes and who asks are random. In a process:
  * `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/proc-names.ts [SEEDS]`.
  */
+import { positiveCount } from "./counts.ts"
 import { parkPlacement } from "../../../kernel/abi/placement.ts"
 import { FdFlag, Open, SetTime, Whence } from "../../../kernel/abi/wire.ts"
 import type { Calls } from "../../../kernel/abi/calls.ts"
@@ -24,7 +25,7 @@ import { asText, NOBODY, Scene } from "./proc-scene.ts"
 import { checkStores, saveReached, strayStores } from "./store-check.ts"
 import { chooseCore } from "./version.ts"
 
-const SEEDS = Number(process.argv[2] ?? 60)
+const SEEDS = positiveCount(process.argv[2] ?? 60, "seed count")
 const PATHS = 200
 const LISTS = 10
 const OPENS = 20

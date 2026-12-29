@@ -17,6 +17,7 @@ import { FileState, Head } from "../core.ts"
 import { waitOnPage } from "../events/page-waits.ts"
 import { errorOf, SavesLost } from "./disk-errors.ts"
 import { reasonOf } from "../worker/script/error.ts"
+import type { CountedMemory } from "./memory/counted-memory.ts"
 import type { MakeWorker } from "./first-workers.ts"
 import {
   type DiskTrouble,
@@ -43,6 +44,7 @@ const CLOSE_MS = 1000
 export interface DiskHooks {
   readonly source: WorkerSource
   readonly makeWorker?: MakeWorker | undefined
+  readonly counted?: CountedMemory | undefined
   readonly tellStage: TellStage
   readonly onError: (error: Error) => void
   /** Ends the wait for the volume, and with it the Worker. */
@@ -51,7 +53,7 @@ export interface DiskHooks {
   readonly onGoAhead?: ((sign: Promise<Sign>) => void) | undefined
   /** For its first word. The volume may be taken for much longer. */
   readonly startLimit?: StartLimit
-  /** Settled when the Worker is gone. It has said that it is there before. The signal ends the wait. */
+  /** Wait for the lifetime lock after the Worker has spoken or the page has ended it. */
   readonly whenGone: (over: AbortSignal) => Promise<void>
   /** A test plays the browser. */
   readonly stuck?: StuckVolume
@@ -103,11 +105,14 @@ export class OwnDisk {
     const stop = (): void => disk.opened.reject(signal?.reason)
     signal?.addEventListener("abort", stop, { once: true })
     try {
+      if ("core" in setup && setup.core && setup.name !== undefined)
+        hooks.counted?.sentToDisk(disk.worker)
       disk.worker.postMessage(setup)
       const speaking = Promise.race([disk.here.promise, disk.opened.promise])
       await within(speaking, "the disk Worker", hooks.startLimit)
       hooks.onGoAhead?.(disk.sign)
       disk.worker.postMessage({ goAhead: true } satisfies GoAhead)
+      hooks.counted?.diskTookOver(disk.worker)
       void disk.watch(over.signal)
       if ("erase" in setup) await disk.waitForErasure()
       else await disk.opened.promise
@@ -191,7 +196,8 @@ export class OwnDisk {
     return (this.ending ??= this.leave())
   }
   private async leave(): Promise<void> {
-    this.worker.terminate()
+    if (this.hooks.counted) this.hooks.counted.endDisk(this.worker, this.hooks.whenGone)
+    else this.worker.terminate()
     // It sleeps when it has let go, and Chromium needs two seconds to end one that sleeps.
     if (!this.hasLetGo) await this.stuck.free()
   }

@@ -1,4 +1,5 @@
 /** Programs beside the page, on the same tables: what they change, and what they see. Nothing of it is there before a test asks for it. */
+import { forkProcess, setProcessWord } from "../processes.ts"
 import { FdFlag, Open } from "../../../kernel/abi/wire.ts"
 import type { Order } from "../../../kernel/core/making.ts"
 import { AT_CWD, Callers, type Root, type Seen } from "../callers.ts"
@@ -184,7 +185,7 @@ export class Beside {
   /** A child with the same files. */
   fork(parent: Task): Task {
     const { kernel } = this.world
-    const slot = kernel.fork(parent.slot)
+    const slot = forkProcess(kernel, parent.slot)
     if (slot < 0) throw new Error(`no child: ${slot}`)
     return this.keep(new Task(slot, kernel.proc(slot, P.Pid)))
   }
@@ -240,7 +241,7 @@ export class Beside {
     return this.keep(newTask(this.world, user))
   }
   private keep(task: Task): Task {
-    this.tables.kernel.setProc(task.slot, P.Worker, WORKER)
+    setProcessWord(this.tables.kernel, task.slot, P.Worker, WORKER)
     this.tasks.push(task)
     return task
   }
