@@ -158,7 +158,8 @@ pub extern "C" fn finish_open_for(waiter: u32, child: u32, closes_with_exec: u32
     let child = Caller::of(child);
     lock::with(&mut outside, waiter.worker, |locked| {
         let kept = child.thread.uses();
-        let file = kept.get().ok_or(Refusal::NotHere)?;
+        // A child has no handler that could restart the open. The parent needs an errno.
+        let file = kept.get().ok_or(Errno::EBADF)?;
         meet(locked, waiter.slot, file)?;
         let fd = bind(locked, child, file, closes_with_exec != 0)?;
         drop_use(locked, child.thread, kept);
