@@ -7,7 +7,16 @@ import { compile } from "../../../../kernel/worker/compile.ts"
 import { type HostOptions, Spread } from "../../../../kernel/worker/options.ts"
 import { SuspendHost } from "../../../../kernel/worker/suspend-host.ts"
 import { bootWith, usualCore } from "../../check.ts"
-import { codeOf, Files, Kernel, NONE, type RustCore, startErrnoOf } from "../../core.ts"
+import {
+  codeOf,
+  Files,
+  Kernel,
+  NONE,
+  type RustCore,
+  Signal,
+  signaled,
+  startErrnoOf,
+} from "../../core.ts"
 import { openFiles, sceneOf } from "../../scene.ts"
 import { type AnyRustCore, type OwnCore, ownCore } from "../own-core.ts"
 import { type Page, pageOn } from "../page.ts"
@@ -144,6 +153,8 @@ export const compileChecked: HostOptions["compile"] = async (id, source, checked
 /** Somebody does something in the middle of a start of the program `pid`. */
 type Deed = (pid: number) => Done
 export const NOTHING: Deed = () => 0
+/** Distinct from a program that exits with the signal number, including the parent in spawns. */
+export const KILLED = -Signal.KILL
 export interface World extends Page {
   readonly other: OtherProcess
   /**
@@ -197,6 +208,7 @@ export async function world({ isApart = false, ...options }: Options = {}): Prom
   const run: World["run"] = async (...given) => {
     const status = await runStatus(...given)
     if (status === NONE) return NONE
+    if (status === signaled(Signal.KILL)) return KILLED
     expect(codeOf(status)).toBe(ChildCode.EXITED)
     return startErrnoOf(status) || status >> 8
   }

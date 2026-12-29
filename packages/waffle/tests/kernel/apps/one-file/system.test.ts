@@ -25,7 +25,7 @@ test(
     const pid = start("/work/copy")
     await isAsked
     expect(endApp(kernel, pid, Signal.KILL)).toBe(0)
-    expect(await ended()).toEqual([pid, Signal.KILL])
+    expect(await ended()).toEqual([pid, signaled(Signal.KILL)])
     expect(compared).toBe(1)
 
     start("/work/copy")
