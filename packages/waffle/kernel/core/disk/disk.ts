@@ -122,8 +122,9 @@ export class DiskCore {
     })
   }
 
-  /** Wakes everybody who waits for the disk. */
+  /** Wakes everybody who waits for the disk. With broken tables the page ends them, and this Worker changes nothing any more. */
   answered(): void {
+    if (this.core.around.broken?.found()) return
     this.made(() => this.calls.disk_answered(this.caller))
   }
 

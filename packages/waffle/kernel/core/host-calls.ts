@@ -10,6 +10,7 @@ import type {
 } from "../core-ts/combined/kernel/kernel.ts"
 import { WaitResult } from "../core-ts/combined/kernel/kernel.ts"
 import { Errno, FIRST_UMASK, HOME, type Job, NONE } from "../core-ts/combined/kernel/layout.ts"
+import type { BrokenTables } from "./broken-tables.ts"
 import { sharedNow } from "../../store/clock.ts"
 import { nsAt } from "../../store/time.ts"
 import { NAME_BYTES, type Runs } from "../core-ts/late/commands.ts"
@@ -366,6 +367,8 @@ export abstract class HostCalls {
     readonly mutex?: { readonly mayPark: boolean } | undefined
     /** The file store, which notes things about a change that it is making. */
     readonly handles?: { forgetChange(): void } | undefined
+    /** Why the call was cut off, when it was because the tables are broken. */
+    readonly broken?: Pick<BrokenTables, "found" | "mustBeWhole"> | undefined
   }
 
   private get calls(): KernelExports {
@@ -582,12 +585,15 @@ export abstract class HostCalls {
   /**
    * Comes after each call that was cut off, as by a full stack: takes back what it left half done, and gives the lock back, for
    * which others may wait. It may run out of stack too. Then the lock stays with this Worker, whose next call repairs it.
+   *
+   * It throws when the call has found a broken table: this Worker makes no more calls then.
    */
   abandon(): void {
     // Before the lock is given back, because then this Worker does what the page has left for it, and that is a change of its own.
     this.around.handles?.forgetChange()
     // Whose call it was makes no difference.
     this.withoutLock("abandon", this.caller(0))
+    this.around.broken?.mustBeWhole()
   }
   /** Makes a call that takes no lock. */
   withoutLock<Name extends keyof WithoutLock>(

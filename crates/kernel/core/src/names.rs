@@ -6,7 +6,7 @@ use crate::create::{make_named, runs_as_group};
 use crate::entries::{NewEntry, free_pieces, may_add, may_change, rows_of, take_away};
 use crate::files::{find_goal, is_leaving};
 use crate::inodes::{Times, dirty_inode, hand_back, is_kept, lacks_room, no_room, touch_directory};
-use crate::leaf::{Last, Leaf, entry_by, entry_of};
+use crate::leaf::{Last, Leaf, child_of, entry_by, entry_of};
 use crate::notices::{By, keep_last_name, tell, tell_gone};
 use crate::outside;
 use crate::path::{Ending, Everywhere, Name, Rule, Who, count_links_from};
@@ -243,10 +243,6 @@ pub fn new_name_by(
     }
 }
 #[inline(always)]
-fn child_of(entry: EntryId) -> Result<InodeId, Refusal> {
-    entry.row().child().get().ok_or(Refusal::NotHere)
-}
-#[inline(always)]
 fn is_directory(inode: InodeId) -> bool {
     inode.row().mode().get().is(FileType::Dir)
 }
@@ -419,12 +415,13 @@ fn move_name(
             return Err(Errno::EBUSY.into());
         };
         let entry = entry?;
-        let inode = child_of(entry)?;
+        let inode = child_of(entry);
         if to.row().links().is(0) {
             return Err(Errno::ENOENT.into());
         }
+        #[expect(clippy::manual_map, reason = "with `map` this call would need a stack")]
         let over = match entry_of(edit, to, name)? {
-            Some(there) => Some((there, child_of(there)?)),
+            Some(there) => Some((there, child_of(there))),
             None => None,
         };
         // What Linux asks, in its order. First whether one of them is somewhere in the other.
@@ -603,7 +600,7 @@ fn remove_name(
         };
         let parent = leaf.in_store(edit.quiet(), question, Errno::EPERM)?;
         let entry = entry_of(edit, parent, name)?.ok_or(Errno::ENOENT)?;
-        let inode = child_of(entry)?;
+        let inode = child_of(entry);
         if leaf.has_slash && !wants_directory {
             // Only a directory has such a name, and this call removes none.
             let errno = if is_directory(inode) {
