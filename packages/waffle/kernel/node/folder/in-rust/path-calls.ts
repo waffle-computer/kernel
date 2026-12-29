@@ -9,7 +9,9 @@ import { Stat } from "../../../abi/calls.ts"
 import {
   accessOfRights,
   Access,
+  EEXIST,
   EFAULT,
+  ENOENT,
   EXDEV,
   Open,
   pickTime,
@@ -21,7 +23,7 @@ import { changeMode, changeTimes, cutAt } from "../attributes.ts"
 import type { Changes } from "../changes.ts"
 import { Arrived } from "../core.ts"
 import type { HeldFiles } from "../files.ts"
-import { directoryOf, type Named, split, withLast } from "../last-names.ts"
+import { directoryOf, DOTS, type Named, split, withLast } from "../last-names.ts"
 import { accessOf, roomOf, statOf, textOfLink } from "../names.ts"
 import { openOften, type Opening } from "../opening.ts"
 import { type Inside, Left, type Paths } from "../paths.ts"
@@ -196,15 +198,24 @@ function changesOf(program: Called, folder: Folder): Calls {
     const at = core.arrivedAt(program.begin(), SINGLE)
     return at ? said(named(SINGLE, at, use)) : SLOW
   }
-  /** The same with two paths. What is wrong with the first one comes first, and then they have to lead to the same disk. */
-  function two(use: (from: Named, to: Named | number) => number): number {
+  /** Linux checks the last name before comparing mounts for link, but only its parent for rename. */
+  function linkFromStore({ over, name }: Named): number {
+    if (DOTS.has(name)) return -EEXIST
+    const seen = computer.lookAt(over.file, name)
+    if (typeof seen !== "number") return -EEXIST
+    return seen === -ENOENT ? -EXDEV : seen
+  }
+  function two(
+    use: (from: Named, to: Named | number) => number,
+    fromStore: (to: Named) => number,
+  ): number {
     const slot = program.begin()
     const from = core.arrivedAt(slot, FIRST)
     const to = core.arrivedAt(slot, SECOND)
     if (from && to)
       return said(named(FIRST, from, (one) => named(SECOND, to, (other) => use(one, other))))
     if (from) return said(named(FIRST, from, (one) => use(one, -(core.wrongSecond || EXDEV))))
-    return to ? said(named(SECOND, to, () => -EXDEV)) : SLOW
+    return to ? said(named(SECOND, to, fromStore)) : SLOW
   }
   function symlink(text: number, bytes: number): number {
     return one((at) => {
@@ -234,11 +245,15 @@ function changesOf(program: Called, folder: Folder): Calls {
     "wasi_snapshot_preview1.path_remove_directory": ["iii", () => one((at) => changes.rmdir(at))],
     "wasi_snapshot_preview1.path_link": [
       "iiiiiii",
-      () => two((from, to) => changes.link(from, to)),
+      () => two((from, to) => changes.link(from, to), linkFromStore),
     ],
     "wasi_snapshot_preview1.path_rename": [
       "iiiiii",
-      () => two((from, to) => (typeof to === "number" ? to : changes.rename(from, to))),
+      () =>
+        two(
+          (from, to) => (typeof to === "number" ? to : changes.rename(from, to)),
+          () => -EXDEV,
+        ),
     ],
     "runtime_fs.path_filestat_set_mode": [
       "iiiii",
