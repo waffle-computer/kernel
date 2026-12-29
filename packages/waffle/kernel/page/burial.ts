@@ -63,7 +63,9 @@ export class Undertaker {
     target.worker.terminate()
     while (!gone) {
       if (this.isOver) return unburied(overMs)
-      kernel.mutex.releaseFor(number + 1)
+      const { core } = kernel
+      if (core) core.releaseFor(number)
+      else kernel.mutex.releaseFor(number + 1)
       const pauseMs = pauseAfter(performance.now() - started)
       await Promise.race([target.gone, new Promise((resolve) => setTimeout(resolve, pauseMs))])
     }

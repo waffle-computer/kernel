@@ -295,6 +295,7 @@ export interface WithoutLock {
   holds_back(caller: number, bits: number): number
   is_brought_alone(caller: number, what: bigint): number
   abandon(caller: number): undefined
+  release_retired(caller: number, gone: number): undefined
   count_memory(caller: number, pages: number): number
   count_memories(caller: number, change: number): number
   reserve_memory(caller: number, pages: number, most: number): number
@@ -681,6 +682,10 @@ export abstract class HostCalls {
     return this.freeing("condemn", this.caller(0), gone, sharedNow()) === undefined
       ? undefined
       : true
+  }
+  /** After condemnation, while the page still waits for the Worker to stop. */
+  releaseFor(gone: number): void {
+    this.withoutLock("release_retired", this.caller(0), gone)
   }
   /** Only for a Worker that has stopped for good. How many words it left half done, or `undefined` when it didn't have the lock. */
   takeOver(gone: number): number | undefined {
