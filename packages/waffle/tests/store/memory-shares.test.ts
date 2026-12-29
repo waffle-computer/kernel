@@ -107,34 +107,37 @@ test("a pending file needs a slot beyond its name and gives it back on truncatio
   counts(world, 3, SLOTS)
 })
 
-test.skipIf(core === Core.TYPESCRIPT)("an empty fill returns just the source slot for the next image", () => {
-  const world = beside()
-  const { root, at, store: w } = world
-  const path = MEMORY + "/image"
-  const source = new Int32Array(SOURCE_WORDS).fill(12)
-  const install = (size: number) =>
-    world.tryMaking({ kind: Making.LATER, path, mode: 0o755, source, size, isOfImage: true })
-  expect(install(0)).toBe(0)
-  const row = world.rowOf(path)
-  expect(sourceOf({ at, w }, row)).toEqual(source)
-  for (let i = 3; i < SLOTS; i++) expect(root.link(FILE, MEMORY + "/" + i)).toBe(0)
-  counts(world, 3, SLOTS)
-  const { rust } = new OwnPage(world)
-  // Files on a mounted volume have negative identities in a fill request.
-  const filling = { row, file: -root.look(path).ino, program: NO_PROGRAM, first: 0 }
-  expect(rust.fill(filling, { bytes: new Uint8Array(0), source })).toBe(0)
-  rust.over()
-  expect(sourceOf({ at, w }, row)).toBeUndefined()
-  counts(world, 3, SLOTS - 1)
-  expect(root.link(FILE, MEMORY + "/last")).toBe(0)
-  counts(world, 3, SLOTS)
-  expect(install(PAGE)).toBe(FULL)
-  expect(root.look(path).size).toBe(0)
-  expect(sourceOf({ at, w }, row)).toBeUndefined()
-  counts(world, 3, SLOTS)
-  expect(root.unlink(MEMORY + "/last")).toBe(0)
-  expect(install(PAGE)).toBe(0)
-  expect(root.look(path).size).toBe(PAGE)
-  expect(sourceOf({ at, w }, row)).toEqual(source)
-  counts(world, 3, SLOTS)
-})
+test.skipIf(core === Core.TYPESCRIPT)(
+  "an empty fill returns just the source slot for the next image",
+  () => {
+    const world = beside()
+    const { root, at, store: w } = world
+    const path = MEMORY + "/image"
+    const source = new Int32Array(SOURCE_WORDS).fill(12)
+    const install = (size: number) =>
+      world.tryMaking({ kind: Making.LATER, path, mode: 0o755, source, size, isOfImage: true })
+    expect(install(0)).toBe(0)
+    const row = world.rowOf(path)
+    expect(sourceOf({ at, w }, row)).toEqual(source)
+    for (let i = 3; i < SLOTS; i++) expect(root.link(FILE, MEMORY + "/" + i)).toBe(0)
+    counts(world, 3, SLOTS)
+    const { rust } = new OwnPage(world)
+    // Files on a mounted volume have negative identities in a fill request.
+    const filling = { row, file: -root.look(path).ino, program: NO_PROGRAM, first: 0 }
+    expect(rust.fill(filling, { bytes: new Uint8Array(0), source })).toBe(0)
+    rust.over()
+    expect(sourceOf({ at, w }, row)).toBeUndefined()
+    counts(world, 3, SLOTS - 1)
+    expect(root.link(FILE, MEMORY + "/last")).toBe(0)
+    counts(world, 3, SLOTS)
+    expect(install(PAGE)).toBe(FULL)
+    expect(root.look(path).size).toBe(0)
+    expect(sourceOf({ at, w }, row)).toBeUndefined()
+    counts(world, 3, SLOTS)
+    expect(root.unlink(MEMORY + "/last")).toBe(0)
+    expect(install(PAGE)).toBe(0)
+    expect(root.look(path).size).toBe(PAGE)
+    expect(sourceOf({ at, w }, row)).toEqual(source)
+    counts(world, 3, SLOTS)
+  },
+)
