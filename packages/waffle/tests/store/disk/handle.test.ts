@@ -137,17 +137,12 @@ function randomFrom(seed: number): (end: number) => number {
   }
 }
 
-// A visit and a crash check can occur while a program is still running. Each has its own backing.
-const running = reopens(SIZES)
+// Only synchronous crash checks and visits reuse their tables. A live loop can leave a browser answer pending.
 const visiting = reopens(SIZES)
 const checking = reopens(SIZES)
 
 /** With all names in memory, because a program here cannot wait in the middle of a call. */
-async function opened(
-  file: OpenFile,
-  sizes = SIZES,
-): Promise<{ disk: SharedDisk; store: Programs }> {
-  const open = sizes === SIZES ? running : reopens(sizes)
+async function opened(file: OpenFile, open = reopens(SIZES)) {
   const { disk, store } = await readWithRetries(file, open)
   expect(disk.loader.names(ROOT_INO)).toBe(0)
   store.loader = undefined
@@ -156,6 +151,7 @@ async function opened(
 }
 interface RunOptions extends Partial<Pick<DiskJob, "onUnsaved" | "takeLock">> {
   readonly sizes?: Sizes
+  readonly open?: ReturnType<typeof reopens>
   /** What a program does before the disk Worker's first turn. In its first pause it writes the last commit once more. */
   readonly before?: (store: Programs) => void
 }
@@ -166,9 +162,9 @@ async function run(
   file: OpenFile,
   program: Program,
   checkpointAt = 1 << 30,
-  { sizes = SIZES, before, ...more }: RunOptions = {},
+  { sizes = SIZES, open = reopens(sizes), before, ...more }: RunOptions = {},
 ): Promise<string> {
-  const { disk, store } = await opened(file, sizes)
+  const { disk, store } = await opened(file, open)
   disk.checkpointAt = checkpointAt
   const { w, at } = store
   const locks: string[] = []
@@ -230,6 +226,11 @@ function afterCrash(memory: MemoryFile): Programs {
   return store
 }
 
+/** The cut sweeps use immediate browser replies. Only these runs can reuse backing after the loop ends. */
+const cutTables = reopens(SIZES)
+const replay = (file: EndingFile, program: Program, checkpointAt?: number): Promise<string> =>
+  run(file, program, checkpointAt, { open: cutTables })
+
 const ROUNDS = 12
 /** So many that a tree is written, both root records lead to it, and the old one is given up. */
 const ROUNDS_OF_A_TREE = 20
@@ -264,7 +265,7 @@ async function tablesOf(file: OpenFile): Promise<Buffer> {
 
 test("a file that ends at any call while its volume is being opened is opened again, and nothing of the first try is left", async () => {
   const before = new EndingFile(new MemoryFile())
-  expect(await run(before, busy(before, ROUNDS_OF_A_TREE), 1 << 13)).toBe(FINISHED)
+  expect(await replay(before, busy(before, ROUNDS_OF_A_TREE), 1 << 13)).toBe(FINISHED)
   const used = (): MemoryFile => before.memory.crashed(() => true)
   const whole = new EndingFile(used())
   const tables = await tablesOf(whole)
@@ -282,7 +283,7 @@ test("a new volume opens although its file ends at any call meanwhile", async ()
   for (let i = 2; i < 2 * calls; i++) {
     const file = new EndingFile(new MemoryFile(), (call) => call === i >> 1)
     file.endsLate = i % 2 === 1
-    expect([i, await run(file, busy(file)), file.reopened]).toEqual([i, FINISHED, 1])
+    expect([i, await replay(file, busy(file)), file.reopened]).toEqual([i, FINISHED, 1])
   }
 })
 
@@ -299,7 +300,7 @@ test.each([false, true])(
   "a handle that ends at any call is opened again, and every answered sync is on disk. The next one has to write all again: %p",
   async (forgets) => {
     const whole = new EndingFile(new MemoryFile())
-    expect(await run(whole, busy(whole, ROUNDS_OF_A_TREE), 1 << 14)).toBe(FINISHED)
+    expect(await replay(whole, busy(whole, ROUNDS_OF_A_TREE), 1 << 14)).toBe(FINISHED)
     expect(whole.calls).toBeGreaterThan(50)
     for (let i = 2 * (await firstCall()); i <= 2 * whole.calls + 1; i++) {
       const end = i >> 1
@@ -307,7 +308,7 @@ test.each([false, true])(
       file.endsLate = i % 2 === 1
       file.forgets = forgets
       file.isRepeat = true
-      expect(await run(file, busy(file, ROUNDS_OF_A_TREE), 1 << 14)).toBe(FINISHED)
+      expect(await replay(file, busy(file, ROUNDS_OF_A_TREE), 1 << 14)).toBe(FINISHED)
       expect(file.reopened).toBe(1)
     }
   },
@@ -320,16 +321,16 @@ test(
     const [rounds, checkpointAt] = [4, 1 << 12]
     // Somebody had it before, so that the first commit writes a mark.
     const before = new EndingFile(new MemoryFile())
-    await run(before, busy(before, rounds), checkpointAt)
+    await replay(before, busy(before, rounds), checkpointAt)
     const used = (): MemoryFile => before.memory.crashed(() => true)
     const whole = new EndingFile(used())
-    await run(whole, busy(whole, rounds), checkpointAt)
+    await replay(whole, busy(whole, rounds), checkpointAt)
     for (let end = await firstCall(used()); end <= whole.calls; end++) {
       for (let later = 3; later <= 14; later++) {
         const file = new EndingFile(used(), (call) => call === end || call === end + later)
         file.isRepeat = true
         file.endsLate = (end + later) % 2 === 0
-        expect([end, later, await run(file, busy(file, rounds), checkpointAt)]).toEqual([
+        expect([end, later, await replay(file, busy(file, rounds), checkpointAt)]).toEqual([
           end,
           later,
           FINISHED,
@@ -344,13 +345,13 @@ test("a handle that ends again and again does not stop the volume", async () => 
   const first = await firstCall()
   for (const every of [23, 29, 31]) {
     const file = new EndingFile(new MemoryFile(), (call) => call >= first && call % every === 0)
-    expect(await run(file, busy(file), 1 << 14)).toBe(FINISHED)
+    expect(await replay(file, busy(file), 1 << 14)).toBe(FINISHED)
     expect(file.reopened).toBeGreaterThan(1)
   }
 })
 test("nor one whose owner looks into each segment before its first save, and never comes to the last with one handle", async () => {
   const before = new EndingFile(new MemoryFile())
-  await run(before, busy(before), 1 << 14)
+  await replay(before, busy(before), 1 << 14)
   const segments = 40
   const used = (): MemoryFile => {
     const file = before.memory.crashed(() => true)
@@ -360,20 +361,20 @@ test("nor one whose owner looks into each segment before its first save, and nev
   const first = await firstCall(used())
   for (const every of [segments + 1, segments + 3, segments + 7]) {
     const file = new EndingFile(used(), (call) => call >= first && call % every === 0)
-    expect(await run(file, busy(file), 1 << 14)).toBe(FINISHED)
+    expect(await replay(file, busy(file), 1 << 14)).toBe(FINISHED)
     expect(file.reopened).toBeGreaterThan(1)
   }
 })
 
 test("whatever a failed flush forgot is written again, or not used", async () => {
   const whole = new EndingFile(new MemoryFile())
-  expect(await run(whole, busy(whole), 1 << 13)).toBe(FINISHED)
+  expect(await replay(whole, busy(whole), 1 << 13)).toBe(FINISHED)
   expect(whole.flushes).toBeGreaterThan(12)
   for (let fails = 1; fails <= whole.flushes; fails++) {
     const file = new EndingFile(new MemoryFile())
     file.failsAt = (flush) => flush === fails
     file.isRepeat = true
-    expect(await run(file, busy(file), 1 << 13)).toBe(FINISHED)
+    expect(await replay(file, busy(file), 1 << 13)).toBe(FINISHED)
     expect(file.reopened).toBe(1)
   }
 })
@@ -397,7 +398,7 @@ test(
   "a tab that only looks changes nothing for the one that comes back, whenever its file ended",
   async () => {
     const whole = new EndingFile(new MemoryFile())
-    await run(whole, busy(whole, ROUNDS_OF_A_TREE), 1 << 13)
+    await replay(whole, busy(whole, ROUNDS_OF_A_TREE), 1 << 13)
     let visits = 0
     for (let end = await firstCall(); end <= whole.calls; end++) {
       const file = new EndingFile(new MemoryFile(), (call) => call === end)
@@ -408,7 +409,7 @@ test(
         visit(file.memory, 0)
         visits++
       }
-      expect(await run(file, busy(file, ROUNDS_OF_A_TREE), 1 << 13)).toBe(FINISHED)
+      expect(await replay(file, busy(file, ROUNDS_OF_A_TREE), 1 << 13)).toBe(FINISHED)
     }
     expect(visits).toBeGreaterThan(50)
   },
@@ -417,7 +418,7 @@ test(
 
 test("a tab that ends in its first commit is noticed, or has changed nothing", async () => {
   const whole = new EndingFile(new MemoryFile())
-  await run(whole, busy(whole), 1 << 13)
+  await replay(whole, busy(whole), 1 << 13)
   const all = visit(whole.memory, 7).calls
   let unnoticed = 0
   for (let end = await firstCall(); end <= whole.calls; end += 3) {
@@ -431,7 +432,7 @@ test("a tab that ends in its first commit is noticed, or has changed nothing", a
         visit(file.memory, 7, theirs)
         mark = markOf() === before ? "same" : "new"
       }
-      const how = await run(
+      const how = await replay(
         file,
         function* (system) {
           try {
@@ -643,6 +644,30 @@ test("a file that ends in the commit that makes room for a page says nothing abo
     expect(file.reopened).toBe(2)
   })
   expect(how).toBe(FINISHED)
+})
+
+test("a browser reply after the disk loop ends cannot put the next volume in doubt", async () => {
+  const file = new EndingFile(new MemoryFile())
+  const reply = Promise.withResolvers<boolean>()
+  let asked = false
+  file.isCurrent = () => {
+    asked = true
+    return reply.promise
+  }
+  try {
+    const how = await run(file, function* ({ w }) {
+      doubtFile(w)
+      while (!asked) yield
+    })
+    expect(how).toBe(FINISHED)
+    const { store } = await opened(new EndingFile(new MemoryFile()))
+    expect(isInDoubt(store.w)).toBe(false)
+    reply.resolve(true)
+    await reply.promise
+    expect(isInDoubt(store.w)).toBe(false)
+  } finally {
+    reply.resolve(false)
+  }
 })
 
 test("the last save before the file is given up does not wait for the browser, which may wait for the page", async () => {
