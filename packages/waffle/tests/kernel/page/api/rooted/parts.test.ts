@@ -53,19 +53,22 @@ test("whoever waits for a lock hears at once that nobody wants it, and the locks
   // Every wake-up of the system is lost.
   const locks = new FileLocks(kernel, files, { watch: () => () => {} })
   const folder = await Folder.open(steps, "/", { links: Links.FOLLOWED, keepsName: false })
-  const slot = await locks.process()
-  const open = async (): Promise<OpenedFile> => {
+  const open = async () => {
+    const slot = await locks.process()
     const how = { flags: FLAGS, mustBeNew: false, follow: true, empty: false }
     const { handle } = await openIn(folder, "data", how, slot)
-    return new OpenedFile(
+    const file = new OpenedFile(
       { steps, saving, imageBytes: () => new Uint8Array(), bringContents: async () => false },
       handle,
       "data",
       FLAGS,
       false,
     )
+    return { slot, file }
   }
-  const [one, other] = await Promise.all([open(), open()])
+  const [{ slot, file: one }, { slot: second, file: other }] = await Promise.all([open(), open()])
+  expect(second).toBe(slot)
+  if (all.core) expect(slot).toBeGreaterThanOrEqual(0)
   const order = (closed: AbortSignal, signal?: AbortSignal): LockOrder => ({
     kind: LockKind.FLOCK,
     mode: LockMode.WRITE,

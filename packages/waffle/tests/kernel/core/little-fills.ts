@@ -128,6 +128,8 @@ class Scene {
       }
       rust.over()
       if (next < 0) return { steps, errno: next }
+      if (next === 0 && this.isElsewhere) throw new Error("the file still waits after the copy")
+      if (next !== 0 && !(first < next && next < this.pages)) throw new Error(`invalid next page: ${next}`)
       steps.push((next || this.pages) - first)
       if (next === 0) break
       first = next
@@ -197,7 +199,9 @@ const cases: Readonly<Record<string, Case>> = {
         const scene = new Scene(f, PAGES, isLimited ? { limit: PAGES + 1 } : {})
         if (!isLimited) scene.leaves(PAGES + 1 + LEAST)
         const what = `cut off after ${cutAfter} steps, ${isLimited ? "a volume" : "the memory"} is full`
-        f.equal(`${what}: the first copy`, scene.copy(cutAfter).steps.length, cutAfter)
+        const partial = scene.copy(cutAfter)
+        if (partial.errno !== 0 || partial.steps.length !== cutAfter || !scene.isElsewhere)
+          throw new Error(`${what}: no partial copy`)
         const { steps, errno } = scene.copy()
         f.equal(`${what}: the copy`, errno, 0)
         f.equal(

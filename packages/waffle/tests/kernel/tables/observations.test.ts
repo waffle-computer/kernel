@@ -55,6 +55,8 @@ test("two listeners on one port stay distinct, and only a listener with a port i
   const set = (row: number, field: Socket, value: number): void => {
     words[SOCKET_BASE + row * Socket.WORDS + field] = value
   }
+  const counts = () => [socketsInUse(tables), socketsAtWork(tables)]
+  expect(counts()).toEqual([0, 0])
   const last = MAX_SOCKETS - 1
   for (const row of [0, 1, last]) set(row, Socket.State, SocketState.LISTENING)
   set(0, Socket.Port, 80)
@@ -63,18 +65,30 @@ test("two listeners on one port stay distinct, and only a listener with a port i
   set(last, Socket.Inode, 19)
   set(2, Socket.State, SocketState.NEW)
   set(2, Socket.Port, 81)
-  set(3, Socket.State, SocketState.CONNECTED)
+  expect(counts()).toEqual([4, 3])
+  set(3, Socket.State, SocketState.CONNECTING)
   set(3, Socket.Peer, 1)
+  expect(counts()).toEqual([5, 4])
+  set(3, Socket.Peer, 0)
+  set(3, Socket.State, SocketState.REFUSED)
+  expect(counts()).toEqual([5, 3])
+  set(3, Socket.State, SocketState.DEAD)
+  expect(counts()).toEqual([5, 3])
+  set(4, Socket.State, SocketState.CONNECTED)
   set(4, Socket.Peer, 1)
+  expect(counts()).toEqual([6, 4])
+  set(4, Socket.Peer, 0)
+  expect(counts()).toEqual([6, 3])
+  set(4, Socket.State, SocketState.FREE)
+  set(4, Socket.Peer, 1)
+  expect(counts()).toEqual([5, 3])
   expect(listenersOf(tables)).toEqual([
     { port: 80, number: 21 },
     { port: 80, number: 19 },
   ])
-  expect(socketsInUse(tables)).toBe(5)
-  expect(socketsAtWork(tables)).toBe(4)
 })
 
-test("a short write takes whole pages up to the cache share or the limit", () => {
+test("the TypeScript store limits a short write to its share of whole pages", () => {
   expect(stepPages({ ...at, pages: 256 })).toBe(16)
   expect(stepPages({ ...at, pages: 1023 })).toBe(63)
   expect(stepPages({ ...at, pages: 1024 })).toBe(64)
@@ -87,9 +101,14 @@ test("the last terminal is open with input ended while the preceding row is free
   const row = TERMINAL_BASE + last * T.WORDS
   const tables = { words }
   words[row + T.State] = 1
+  expect(isOpen(tables, last)).toBe(true)
+  expect(terminalWord(tables, last, TerminalRow.InputOver)).toBe(0)
   words[row + TerminalRow.InputOver] = 1
   expect(isOpen(tables, last)).toBe(true)
   expect(isOpen(tables, last - 1)).toBe(false)
   expect(terminalWord(tables, last, TerminalRow.InputOver)).toBe(1)
   expect(terminalWord(tables, last - 1, TerminalRow.InputOver)).toBe(0)
+  words[row + T.State] = 0
+  expect(isOpen(tables, last)).toBe(false)
+  expect(terminalWord(tables, last, TerminalRow.InputOver)).toBe(1)
 })

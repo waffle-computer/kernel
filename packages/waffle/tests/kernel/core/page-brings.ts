@@ -118,11 +118,17 @@ class Waiting {
   async contents(): Promise<Uint8Array> {
     const { other } = this
     const handle = await other.patient(() => other.open(ROOT_INO, PATH, OpenFlag.READ, 0))
+    if (!(handle > 0)) throw new Error(`no file to read: ${handle}`)
     const into = new Uint8Array(this.bytes.length + PAGE)
     let done = 0
-    for (let count = 1; count > 0; done += count)
-      count = await other.patient(() => other.read(handle, into.subarray(done), done))
-    await other.patient(() => other.close(handle))
+    for (;;) {
+      const count = await other.patient(() => other.read(handle, into.subarray(done), done))
+      if (!Number.isInteger(count) || count < 0 || count > into.length - done)
+        throw new Error(`invalid read count: ${count}`)
+      if (count === 0) break
+      done += count
+    }
+    if ((await other.patient(() => other.close(handle))) !== 0) throw new Error("could not close the file")
     return into.subarray(0, done)
   }
   async isRight(f: Findings): Promise<void> {
@@ -156,7 +162,7 @@ const cases: Record<string, Case> = {
     f.equal("no row", files.hold(0, standsFor(FIRST)), 0)
     const handle = files.hold(it.row, standsFor(FIRST))
     f.isTrue(`the handle: ${handle}`, handle > 0)
-    it.other.unlink(ROOT_INO, PATH)
+    f.equal("unlink", it.other.unlink(ROOT_INO, PATH), 0)
     f.equal("its row", files.inoOf(handle), it.row)
     f.equal("the fill", await it.filled(), 0)
     const stat = newStat()
@@ -219,13 +225,18 @@ const cases: Record<string, Case> = {
   },
   async "a file that is emptied between two steps stays empty"(f) {
     const it = new Waiting()
+    const before = it.pagesLeft
     const first = it.step(0)
+    if (first !== STEP_PAGES || it.pagesLeft >= before || !it.isWaiting)
+      throw new Error(`no first step before truncate: ${first}`)
     const { other } = it
     const handle = other.open(ROOT_INO, PATH, OpenFlag.WRITE | OpenFlag.TRUNC, 0)
-    f.isTrue("it is open", handle > 0)
-    other.close(handle)
+    if (!(handle > 0)) throw new Error(`could not truncate: ${handle}`)
+    f.equal("close after truncate", other.close(handle), 0)
+    f.equal("no longer waiting", it.isWaiting, false)
     f.equal("the next step", it.step(first), 0)
     f.equal("bytes", (await it.contents()).length, 0)
+    f.equal("free pages", it.pagesLeft, before)
     f.isWhole(it.h)
   },
   async "a Worker waits until the disk has made room"(f) {
@@ -263,7 +274,7 @@ const cases: Record<string, Case> = {
     f.equal("a Worker", await it.filled(), -Errno.NOSPC)
     f.equal("it waits", it.isWaiting, true)
     f.isWhole(it.h)
-    it.other.unlink(ROOT_INO, PATH)
+    f.equal("unlink", it.other.unlink(ROOT_INO, PATH), 0)
     f.isTrue("the pages are free again", it.pagesLeft >= before)
     f.isWhole(it.h)
   },

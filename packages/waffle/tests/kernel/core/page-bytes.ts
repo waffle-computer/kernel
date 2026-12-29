@@ -51,7 +51,7 @@ class System extends Page {
     this.image = new Image([programOf(size, 0), programOf(sizeOfOther, 1)])
     this.image.giveTo(this.h.world)
     this.install(0)
-    this.row = this.look(TOOL).ino
+    this.row = this.look(TOOL).row
   }
   /** The file is this program from now on. */
   install(program: number): void {
@@ -294,7 +294,7 @@ const cases: Record<string, Case> = {
     page.promise()
     for (const path of [TOOL, PATH]) {
       f.equal(`open of ${path}`, page.program.open(path, Rights.NONE, 0, Open.PATH), 0)
-      const isElsewhere = page.rows.sourceSlot(page.look(path).ino) !== 0
+      const isElsewhere = page.rows.sourceSlot(page.look(path).row) !== 0
       f.equal(`the contents of ${path} are elsewhere`, isElsewhere, true)
     }
     f.equal("looks into the image", page.image.shown, 0)
@@ -310,7 +310,7 @@ const cases: Record<string, Case> = {
       page.promise()
       page.act = (question) => {
         f.equal(`${what}: the lock meanwhile`, page.h.world.files.lock.holder, 0)
-        f.equal(`${what}: which file`, question.ino, page.look(PATH).ino)
+        f.equal(`${what}: which file`, question.ino, page.look(PATH).row)
         f.equal(
           `${what}: what stands for it`,
           question.source!.join(),
@@ -378,7 +378,7 @@ const cases: Record<string, Case> = {
   "a copy counts only with its last step"(f) {
     const page = new System()
     const before = page.pagesLeft
-    const next = page.fillStep(0)
+    const next = page.beginCopy()
     f.equal("the next step", next, STEP_PAGES)
     f.equal("its contents are elsewhere", page.isElsewhere, true)
     f.isWhole(page.h)
@@ -401,7 +401,7 @@ const cases: Record<string, Case> = {
       const page = new System(LONG, sizeOfOther)
       const own = new OwnPage(page.h.world)
       const { row, file } = page
-      let first = page.fillStep(0)
+      let first = page.beginCopy()
       page.install(1)
       if (latest === 0) page.install(0)
       const bytes = page.image.programs[latest]!
@@ -433,7 +433,7 @@ const cases: Record<string, Case> = {
   "a copy that nobody ends goes with the file"(f) {
     const page = new System()
     const before = page.pagesLeft
-    page.fillStep(0)
+    page.beginCopy()
     f.equal("unlink", page.own.root.unlink(TOOL), 0)
     f.equal("the next step", page.step("take_to_fill", STEP_PAGES), 0)
     f.isWhole(page.h)
@@ -441,11 +441,12 @@ const cases: Record<string, Case> = {
   },
   "two copy the same program, and the second one gives its pages back"(f) {
     const page = new System(PAGE + 1)
-    f.equal("take", page.step("take_to_fill", 0), PAGE + 1)
+    page.stageCopy(PAGE + 1)
     const { files } = page.own
     f.equal("the other", files.fillContents(page.row, standsFor(0), page.image.programs[0]!), 0)
     const before = page.pagesLeft
     f.equal("fill", page.step("fill", 0), 0)
+    f.equal("held after the second copy", page.held, 0)
     f.equal("pages given back", page.pagesLeft - before, 2)
     isSame(f, "read", page.readFile(), page.image.programs[0]!)
     f.isWhole(page.h)
@@ -454,22 +455,26 @@ const cases: Record<string, Case> = {
     const happens: Readonly<Record<string, (page: System) => void>> = {
       "is another program": (page) => page.install(1),
       "is empty": (page) => page.empty(TOOL),
-      "is gone": (page) => void page.own.root.unlink(TOOL),
+      "is gone": (page) => f.equal("unlink", page.own.root.unlink(TOOL), 0),
     }
     for (const [what, act] of Object.entries(happens)) {
       const page = new System(PAGE + 1)
       const { file } = page
       const before = page.pagesLeft
-      page.step("take_to_fill", 0)
+      page.stageCopy(PAGE + 1)
       act(page)
       f.equal(`fill when it ${what}`, page.step("fill", 0, file), 0)
+      f.equal(`held when it ${what}`, page.held, 0)
       f.isTrue(`pages kept when it ${what}`, before <= page.pagesLeft)
       f.isWhole(page.h)
     }
     const page = new System(PAGE + 1)
     f.equal("take for another file", page.step("take_to_fill", 0, page.file + 1), 0)
-    page.step("take_to_fill", 0)
+    const before = page.pagesLeft
+    page.stageCopy(PAGE + 1)
     f.equal("fill of another file", page.step("fill", 0, page.file + 1), 0)
+    f.equal("the Worker gave up its pages", page.held, 0)
+    f.equal("free pages after a different file", page.pagesLeft, before)
     f.equal("its contents are elsewhere", page.isElsewhere, true)
     f.isWhole(page.h)
   },

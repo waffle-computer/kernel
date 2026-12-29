@@ -16,6 +16,8 @@ import {
   WaitOption,
   Whence,
 } from "../../../kernel/abi/wire.ts"
+import { answerOf, valueOf } from "../../../kernel/core/reply.ts"
+import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { areaOf } from "../../../kernel/core/tables.ts"
 import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
@@ -188,6 +190,7 @@ class Stopped extends Error {}
 const TIMER_BYTES = 8
 /** More than goes over the stage. */
 const LONG_WRITE = 20_000
+const INTERRUPTED_WRITE = "what an exception has left of a long write"
 const LONG_MS = 1e9
 /** How large a core dump may be: a limit that is only remembered. */
 const CORE = 4
@@ -289,17 +292,17 @@ function openAt(h: Hand, path: string, place: number, flags = 0): number {
 }
 /** The calls of the Rust module that a program doesn't make by itself. */
 interface Halves {
-  take_pages(caller: number, fd: number, place: number, bytes: number, how: number): number
+  take_pages(caller: number, fd: number, place: number, bytes: number, how: number): bigint
   give_pages_back(caller: number): number
   take_to_fill(caller: number, ...filling: Filling): number
   fill(caller: number, ...filling: Filling): number
 }
 /** A row and the number of its file, a program counted from 1, and a page of it. */
 type Filling = readonly [row: number, file: number, program: number, first: number]
-function inRust(
+function inRust<T>(
   { world, task }: Hand,
-  act: (halves: Halves, caller: number) => number,
-): number | undefined {
+  act: (halves: Halves, caller: number) => T,
+): T | undefined {
   const core = world.kernel.core as RustCore | undefined
   if (core) return act(core.kernel as unknown as Halves, core.caller(task.slot))
 }
@@ -324,7 +327,7 @@ enum CopyStep {
 }
 const copies = (name: CopyStep, discarded = false): ((h: Hand) => void) =>
   withImage((h) => {
-    const row = h.look(TOOL).ino
+    const row = h.world.rowOf(h.look(TOOL))
     const rows = new PageFileRows(h.world.kernel)
     const file = rows.identityOf(row)
     const result = inRust(h, (core, caller) => core[name](caller, row, file, 1, 0))
@@ -377,7 +380,7 @@ function aColdDirectory(h: Hand): void {
   const { files, at } = h.world
   mkdir(h, "/open/cold")
   if (!h.durable) return
-  const row = at.inode + h.look("/open/cold").ino * InodeField.WORDS
+  const row = at.inode + h.world.rowOf(h.look("/open/cold")) * InodeField.WORDS
   files.w[row + InodeField.ABSENT] = 1
   files.w[row + InodeField.COUNT] = 1
 }
@@ -1268,19 +1271,33 @@ const single: Readonly<Record<string, Stop>> = {
     several: true,
   },
   // TypeScript takes no pages before it has the bytes.
-  "what an exception has left of a long write": {
+  [INTERRUPTED_WRITE]: {
     prepare: (h) => {
-      openAt(h, "/open/a", 0)
-      inRust(h, ({ take_pages }, caller) => take_pages(caller, 0, 0, LONG_WRITE, 0))
+      const fd = openAt(h, "/open/a", 0)
+      if (!h.world.kernel.core) return
+      const reply = inRust(h, ({ take_pages }, caller) => take_pages(caller, fd, 0, LONG_WRITE, 0))
+      if (typeof reply !== "bigint" || answerOf(reply) !== Answer.DONE || valueOf(reply) !== LONG_WRITE)
+        throw new Error(`could not stage a long write: ${reply}`)
+      if (h.head(Head.HELD + h.world.kernel.worker) === 0) throw new Error("no pages were held")
     },
-    call: (h) => void inRust(h, ({ give_pages_back }, caller) => give_pages_back(caller)),
-    quiet: true,
+    call: (h) => {
+      if (!h.world.kernel.core) return
+      const result = inRust(h, ({ give_pages_back }, caller) => give_pages_back(caller))
+      if (result !== Answer.DONE || h.head(Head.HELD + h.world.kernel.worker) !== 0)
+        throw new Error(`did not give the pages back: ${result}`)
+    },
   },
   "keep a file that waits for the page": {
     prepare: installs(0),
     call: (h) => {
-      const core = h.world.kernel.core as RustCore
-      core.keepWaiting(h.task.slot, h.look(TOOL).ino, standsFor(0))
+      const { kernel } = h.world
+      const row = h.world.rowOf(h.look(TOOL))
+      const core = kernel.core as RustCore
+      const kept = core.keepWaiting(h.task.slot, row, standsFor(0))
+      if (!Number.isInteger(kept) || kept <= 0) throw new Error(`no waiting file: ${kept}`)
+      const file = kernel.file(h.task.slot, kept - 1)
+      if (file < 0 || new PageFileRows(kernel).rowOf(kernel.fileWord(file, F.Target)) !== row)
+        throw new Error("the descriptor does not hold the waiting file")
     },
   },
   "take pages for a program that somebody changes": {
@@ -2408,7 +2425,7 @@ const READS_PROC = [
   "read the load of the machine",
   "read it for the page",
 ]
-const IN_NO_STEP = new Set(READS_PROC.concat("list", SOCKETS_ONLY_IN_RUST))
+const IN_NO_STEP = new Set(READS_PROC.concat("list", INTERRUPTED_WRITE, SOCKETS_ONLY_IN_RUST))
 /**
  * In TypeScript the page makes several calls for it, or these calls are none of their own, and the disk Worker changes the tables in no
  * steps.
