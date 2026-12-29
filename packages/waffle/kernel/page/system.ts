@@ -233,6 +233,7 @@ interface PageSide {
 }
 /** What a start knows before it has loaded anything. */
 interface Ground extends Pick<SystemOptions, "onError"> {
+  readonly volume: string | undefined
   readonly at: KernelLayout
   readonly areas: Areas
   readonly bell: BellOf
@@ -250,13 +251,13 @@ function kernelOn(memory: SharedArrayBuffer, at: KernelLayout, bell: BellOf): Ke
 async function whileProgramsCome(
   source: CoreSource,
   moduleOf: ModuleOf,
-  { at, areas, bell, onError = console.error }: Ground,
+  { at, areas, bell, volume, onError = console.error }: Ground,
   gates: Gates,
 ): Promise<PageSide> {
   const modules = await source.loadModules(moduleOf, at, areas, gates)
   const kernel = kernelOn(wordsOf(modules), at, bell)
   const core = new source.PageInRust(kernel, modules, onError)
-  core.makeReady()
+  if (!volume) core.makeReady()
   return { kernel, core, modules }
 }
 /** One that a Worker has made itself has all copies, so it is worth more than a file of the build. */
@@ -393,7 +394,7 @@ export class System {
   }
   private static async begin(options: FullOptions): Promise<System> {
     const { signal, counted, core: source, onError = console.error } = options
-    const { firstPrograms } = options
+    const { firstPrograms, volume } = options
     signal?.throwIfAborted()
     const at = kernelLayout(options)
     // Asked once, because developer tools can change what the browser says. A Worker above that number would have no area.
@@ -417,7 +418,7 @@ export class System {
             whileProgramsCome(
               source,
               modulesOf(source, load, options.getModule),
-              { at, areas, bell, onError },
+              { at, areas, bell, volume, onError },
               { asked: asked.promise, admit: (bytes) => admit(bytes, over) },
             ),
         ]),
@@ -446,7 +447,10 @@ export class System {
       await unlessAborted(pageLock.held, signal)
       const host = inRust ? { ...options.host, core: inRust.modules } : options.host
       const withCore = { ...options, ...(host && { host }) }
-      const { own, brought } = await openFiles(memory, at, image, withCore, pageLock, bell)
+      const opening = openFiles(memory, at, image, withCore, pageLock, bell)
+      // While the disk Worker opens the volume, the page thread is free of program downloads.
+      if (volume) page.core?.makeReady()
+      const { own, brought } = await opening
       const chosen = { ...withCore, workers }
       system = new System(page, at, image, chosen, pageLock, own, brought, bell, allowance)
       for (const [program, { copies }] of rows.entries())
