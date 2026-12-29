@@ -40,6 +40,7 @@ import { inet, unix } from "./socket-steps.ts"
 import { onWakes, Talker } from "./talker.ts"
 import { chooseCore } from "./version.ts"
 import { raw } from "./with-terminals.ts"
+import { auditEpolls } from "../audit/epolls.ts"
 
 const PIPE_BYTES = 65536
 const PORT = 5000
@@ -62,7 +63,7 @@ function programOf(): readonly [h: Hand, program: EventProgram] {
 }
 function isGood(f: Findings, h: Hand): void {
   f.isWhole(h)
-  f.equal("the rows of epoll", eventsOf(h.world).epolls.audit().join("; "), "")
+  f.equal("the rows of epoll", auditEpolls(h.world.kernel).join("; "), "")
   isInRust(f, h, ...CALLS, "fd_close")
 }
 /** What an `epoll` tells now. */
@@ -785,7 +786,7 @@ const cases: Readonly<Record<string, Case>> = {
     tells(f, program, other, "the other one", "3 out+err, 5 in+out")
     for (const fd of [write, timer, event]) f.equal(`close ${fd}`, program.close(fd), 0)
     tells(f, program, other, "nothing is left", "")
-    f.equal("its watches", eventsOf(h.world).epolls.audit().length, 0)
+    f.equal("its watches", auditEpolls(h.world.kernel).length, 0)
     f.isWhole(h)
   },
   "a copy takes the place of a watched file"(f) {

@@ -8,7 +8,6 @@ import { addNameFiles } from "../../../kernel/page/own/name-files.ts"
 import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
 import { PageFiles } from "../../../kernel/page/page-files.ts"
 import { addedTo, watchesFor } from "../../../kernel/core-install.ts"
-import { auditAdded } from "../../../kernel/core-ts/terminals/install.ts"
 import { Screens } from "../../../../../lab/terminals/screen.ts"
 import { openSession } from "../../../../../lab/terminals/session.ts"
 import type { Terminal } from "../../programs/case.ts"
@@ -36,6 +35,7 @@ import { pythonModules } from "./python.ts"
 import { Talk } from "./talk.ts"
 import { auditKernel } from "../audit/kernel.ts"
 import { auditFiles } from "../audit/files.ts"
+import { auditFeatures } from "../audit/features.ts"
 
 /** 32 MiB, because nothing can go to a disk. Python's modules take 15 of them, and a case has to have room beside them. */
 const PAGES = 8192
@@ -152,7 +152,7 @@ export class NewInBun implements Machine {
   }
   async audit(): Promise<readonly string[]> {
     const { kernel, files } = this.host
-    return auditFiles(kernel, files).concat(auditKernel(kernel), auditAdded(kernel)).map(String)
+    return auditFiles(kernel, files).concat(auditKernel(kernel), auditFeatures(kernel)).map(String)
   }
   private whereabouts(): string {
     const { host } = this

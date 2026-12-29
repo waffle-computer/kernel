@@ -94,7 +94,7 @@ import {
   worldOn,
 } from "../world.ts"
 import { works } from "./event-stops.ts"
-import { eventsOf } from "./eventful.ts"
+import "./eventful.ts"
 import { NearDisk } from "../late/near-disk.ts"
 import { TimedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
@@ -117,6 +117,8 @@ import { chooseCore, memories } from "./version.ts"
 import { isOpen, terminalWord } from "./page-terminals.ts"
 import { socketsOf } from "./sockets.ts"
 import { terminalsOf } from "./with-terminals.ts"
+import { auditEpolls } from "../audit/epolls.ts"
+import { auditWatches } from "../audit/watches.ts"
 
 /** More calls of a program that the page can make. */
 interface Calls extends PageCalls {
@@ -929,7 +931,7 @@ class TwoWatchers {
   }
   isWhole(): void {
     this.f.isWhole(this.h)
-    this.f.equal("the watches", eventsOf(this.h.world).files.audit().join("; "), "")
+    this.f.equal("the watches", auditWatches(this.h.world.kernel).join("; "), "")
     this.f.equal("what still says whom to wake", wakesLeft(this.h.world), 0)
   }
 }
@@ -1263,7 +1265,7 @@ const cases: Readonly<Record<string, Case>> = {
         { ...stop, worker: PAGE_OWNER },
         durable,
         Fate.ENDS,
-        (world) => eventsOf(world).files.audit().concat(eventsOf(world).epolls.audit()),
+        (world) => auditWatches(world.kernel).concat(auditEpolls(world.kernel)),
       )
       f.wrong.push(...bad)
       f.isTrue(`${name}: nothing to stop at`, steps > 0)
@@ -1350,7 +1352,7 @@ const cases: Readonly<Record<string, Case>> = {
     page.close(WRITE)
     tells("at the end", [READ, Ready.In | Ready.Hup])
     f.isWhole(h)
-    f.equal("the rows of epoll", eventsOf(page.world).epolls.audit().join("; "), "")
+    f.equal("the rows of epoll", auditEpolls(page.world.kernel).join("; "), "")
   },
   "many news of an epoll come in more than one call"(f) {
     const h = new Hand(false)

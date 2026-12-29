@@ -5,7 +5,7 @@ import { namesOf } from "./names.ts"
 import { checkHighWater, checkPages } from "./pages.ts"
 import { MOST_PROBLEMS, type Tables } from "./tables.ts"
 
-interface Locked extends Tables {
+export interface Locked extends Tables {
   /** Needed where other Workers may change them meanwhile. */
   readonly lock?: { take(): void; drop(): void }
 }

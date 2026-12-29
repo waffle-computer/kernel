@@ -16,6 +16,7 @@ import { addFifoCalls, fifoImports } from "../../../kernel/core-ts/terminals/fif
 import { Fifos } from "../../../kernel/core-ts/terminals/kernel/fifos.ts"
 import { Locks } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { lockImports } from "../../../kernel/core-ts/terminals/lock-calls.ts"
+import { auditFifos, auditLocks } from "../audit/features.ts"
 
 type World = Hand["world"]
 interface Added {
@@ -35,8 +36,11 @@ modules.imports.push((seat, guest, calls) => {
 })
 /** What is wrong with the tables of both, with the mark up to which a signal looks for a `signalfd`, and what a thread keeps after its call. */
 export function auditAdded(kernel: World["kernel"]): readonly string[] {
-  const { fifos, locks } = addedTo(kernel)
-  return fifos.audit().concat(locks.audit(), auditSignalFiles(kernel.words), auditCuts(kernel))
+  return auditFifos(kernel).concat(
+    auditLocks(kernel),
+    auditSignalFiles(kernel.words),
+    auditCuts(kernel),
+  )
 }
 function auditCuts({ words, at }: World["kernel"]): readonly string[] {
   const wrong: string[] = []
@@ -67,13 +71,7 @@ export function dropOldNotes(words: Int32Array, processes: number): void {
   }
 }
 
-/** What `flock` can ask for. */
-export enum Flock {
-  SHARED = 1,
-  EXCLUSIVE = 2,
-  NONBLOCK = 4,
-  UNLOCK = 8,
-}
+export { Flock } from "../core.ts"
 /** What `fd_lock` can ask for: about the locks of a process, and about those of an open file. */
 export enum Command {
   GET = 0,
