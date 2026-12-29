@@ -142,8 +142,11 @@ export class Callers {
       const piece = bytes.subarray(done, done + PIECE_BYTES)
       const errno = this.call(by, "fd_write", fd, this.program.pieceOf(piece))
       if (errno < 0) return done || errno
-      done += this.program.word()
-      if (done === bytes.length || this.program.word() < piece.length) return done
+      const count = this.program.word()
+      if (count < 0 || count > piece.length)
+        throw new Error(`invalid write count ${count} for ${piece.length} bytes`)
+      done += count
+      if (done === bytes.length || count < piece.length) return done
     }
   }
   read(by: Task, fd: number, into: Uint8Array): number {
