@@ -4,7 +4,7 @@ import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import type { Runtime } from "../../../../../runtime.ts"
 import { VfsErrorCode } from "../../../../../vfs/shared/error-code.ts"
 import { DASH, ENV, type PageCase, sleep } from "../case.ts"
-import { failStarts, reasons } from "./failing-starts.ts"
+import { failedStartLimitMs, failStarts, reasons, startStep } from "./failing-starts.ts"
 import { codeOf, sh } from "./in-page.ts"
 import {
   encoder,
@@ -118,11 +118,12 @@ export const endCases: readonly PageCase[] = [
   },
   {
     name: "a start that fails once it has the volume gives it back, so the next one on this page has it at once",
-    right: [reasons, ["old\n", "old\n", "old\n"], {}],
+    right: [reasons, reasons.map(() => "old\n"), {}],
+    limitMs: failedStartLimitMs,
     async got(place) {
       await place.runtime.dispose()
       const volume = "end-failed-start"
-      await withOldFile(volume)
+      await startStep("preparing the volume", withOldFile(volume))
       const options = inVolume(volume, {
         workspaceOwnership: { onBusy: "error", reloadGraceMs: 0 },
       })
