@@ -2,6 +2,7 @@
  * What went wrong once where the core in Rust ends and something else begins: a program's memory, the JavaScript around it, and
  * the answers between them. In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/borders.ts [CASE...]`.
  */
+import { setProcessWord } from "../processes.ts"
 import { Worker } from "node:worker_threads"
 import { type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { SLOW } from "../../../kernel/abi/gate.ts"
@@ -741,7 +742,7 @@ const cases: Readonly<Record<string, Case>> = {
     const { kernel, words } = h.world
     const process = childOf(h, h.task)
     const second = thread(h, process, true)
-    kernel.setProc(second, P.Worker, OTHER)
+    setProcessWord(kernel, second, P.Worker, OTHER)
     kernel.replace(second, START, NEXT)
     kernel.end(process.slot, 0)
     f.equal("while the other thread runs", kernel.proc(process.slot, P.State), ProcState.Running)
@@ -958,7 +959,7 @@ const cases: Readonly<Record<string, Case>> = {
   "fork of a thread that was told to end"(f) {
     const h = new Hand(false)
     const { kernel } = h.world
-    kernel.setProc(h.task.slot, P.Kill, Signal.KILL)
+    setProcessWord(kernel, h.task.slot, P.Kill, Signal.KILL)
     const before = processes(h)
     f.equal("fork", kernel.fork(h.task.slot), -Errno.AGAIN)
     f.equal("processes", processes(h), before)
@@ -1002,7 +1003,7 @@ const cases: Readonly<Record<string, Case>> = {
       const { kernel } = h.world
       const [parent, child] = [new Program(h), childOf(h, h.task)]
       const second = thread(h, child, true)
-      kernel.setProc(second, P.Worker, GONE)
+      setProcessWord(kernel, second, P.Worker, GONE)
       kernel.setRunning(second, true)
       const isHolding = what !== "the program was told to stop"
       if (isHolding) f.isTrue(`${what}: it is the only one`, kernel.holdThreads(child.slot))
@@ -1025,9 +1026,9 @@ const cases: Readonly<Record<string, Case>> = {
     const child = childOf(h, h.task)
     const second = thread(h, child, true)
     const CPU = 7
-    kernel.setProc(second, P.Cpu, CPU)
-    kernel.setProc(second, P.Active, 1)
-    kernel.setProc(child.slot, P.NextThread, 0)
+    setProcessWord(kernel, second, P.Cpu, CPU)
+    setProcessWord(kernel, second, P.Active, 1)
+    setProcessWord(kernel, child.slot, P.NextThread, 0)
     let threw = false
     try {
       kernel.end(second, THREAD_OVER)
@@ -1042,7 +1043,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("whether the thread still runs", kernel.proc(second, P.Active), 1)
     f.equal("CPU time of threads that are over", kernel.proc(child.slot, P.CpuPast), 0)
     f.equal("threads that are left", kernel.proc(child.slot, P.Threads), 1)
-    kernel.setProc(child.slot, P.NextThread, second + 1)
+    setProcessWord(kernel, child.slot, P.NextThread, second + 1)
     kernel.end(second, THREAD_OVER)
     f.equal("CPU time after its end", kernel.proc(child.slot, P.CpuPast), CPU)
     f.equal("threads after its end", kernel.proc(child.slot, P.Threads), 0)
@@ -1061,9 +1062,9 @@ const cases: Readonly<Record<string, Case>> = {
     kernel.setpgid(h.task.slot, parent.slot, parent.pid)
     kernel.dispose(parent.slot, Signal.CHLD, Disposition.Handle, false)
     // It has just let in what was held back, and hasn't looked yet.
-    kernel.setProc(parent.slot, P.Blocked, -1)
+    setProcessWord(kernel, parent.slot, P.Blocked, -1)
     kernel.kill(parent.pid, Signal.TSTP)
-    kernel.setProc(parent.slot, P.Blocked, 0)
+    setProcessWord(kernel, parent.slot, P.Blocked, 0)
     kernel.setRunning(parent.slot, true)
     kernel.end(child.slot, 0)
     f.equal("what stops it", kernel.proc(parent.slot, P.Stopped), Signal.TSTP)
@@ -1245,8 +1246,8 @@ const cases: Readonly<Record<string, Case>> = {
       }
       writer.place.seat.dispatch = () => {
         handled++
-        kernel.setProc(slot, P.Pending, 0)
-        kernel.setProc(slot, P.Shared, 0)
+        setProcessWord(kernel, slot, P.Pending, 0)
+        setProcessWord(kernel, slot, P.Shared, 0)
         f.equal("a file that the thread keeps in the handler", kernel.proc(slot, P.Uses), 0)
         if (jumps) throw JUMP
         writeMuch()
@@ -1294,7 +1295,7 @@ const cases: Readonly<Record<string, Case>> = {
     const { slot } = (other.by = childOf(h, h.task, WORKER))
     thread(h, h.task, true)
     f.equal("a file", program.open("/open/a", Rights.READ), 0)
-    kernel.setProc(h.task.slot, P.FileLimit, 2)
+    setProcessWord(kernel, h.task.slot, P.FileLimit, 2)
     let locks = 0
     const take = (): void => {
       h.world.meanwhile = ++locks < 2 ? take : undefined

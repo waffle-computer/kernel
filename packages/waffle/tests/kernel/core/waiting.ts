@@ -2,6 +2,7 @@
  * How a call waits: what ends its wait, what becomes of its open file, and the signal handlers that are due when it is over.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/waiting.ts [CASE...]`.
  */
+import { setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { BLOCK, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { newBroken } from "../../../kernel/abi/gate.ts"
@@ -2235,7 +2236,7 @@ const cases: Readonly<Record<string, Case>> = {
     const [program, second, other] = [new Program(h), new Program(h), new Program(h)]
     other.by = childOf(h, h.task, WORKER)
     second.by = secondThread(h)
-    h.world.kernel.setProc(h.task.slot, P.FileLimit, 1)
+    setProcessWord(h.world.kernel, h.task.slot, P.FileLimit, 1)
     onFirstWait(program, () => {
       f.equal("another file", second.open(LOCKED, Rights.READ), 0)
       f.equal("the other end", other.open(FIFO, Rights.WRITE), 0)
@@ -2832,7 +2833,7 @@ const cases: Readonly<Record<string, Case>> = {
     const { slot } = secondThread(h)
     const child = new Program(h)
     child.by = childOf(h, h.task, WORKER)
-    kernel.setProc(h.task.slot, P.Worker, OTHER)
+    setProcessWord(kernel, h.task.slot, P.Worker, OTHER)
     kernel.condemn(OTHER)
     f.equal("a child closes its copy", child.close(0), 0)
     const tries = (): number | undefined => other.flock(0, Flock.EXCLUSIVE | Flock.NONBLOCK)

@@ -1,4 +1,5 @@
 /** What a program's change of the folder does when the computer refuses it, or when somebody else changes the same thing meanwhile. */
+import { setProcessWord } from "../../../../processes.ts"
 import "../../../../../../kernel/core-install.ts"
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import * as fs from "node:fs"
@@ -225,8 +226,8 @@ test("somebody who may not write a file can't empty it, nor learn names where he
   const { proc } = seat
   fs.chmodSync(tree.at("file"), 0o644)
   fs.chmodSync(tree.at("a"), 0o766)
-  kernel.setProc(proc.home, P.Uid, STRANGER)
-  kernel.setProc(proc.home, P.Gid, STRANGER)
+  setProcessWord(kernel, proc.home, P.Uid, STRANGER)
+  setProcessWord(kernel, proc.home, P.Gid, STRANGER)
   expect(openFile("file", { oflags: Open.TRUNC, access: Access.Read })).toBe(-EACCES)
   expect(textAt("file")).toBe(INSIDE)
   const unlink = (path: string): number => by.unlink(proc, AT_CWD, `${FOLDER}/${path}`)
@@ -343,7 +344,7 @@ test("a process that can have no more descriptors makes no file and empties none
   const { kernel, seat } = world
   const first = openFile("file")
   const held = openIn(tree)
-  kernel.setProc(seat.proc.home, P.FileLimit, first + 1)
+  setProcessWord(kernel, seat.proc.home, P.FileLimit, first + 1)
   expect(openFile("new", { oflags: Open.CREAT })).toBe(-EMFILE)
   expect(openFile("a/file", { oflags: Open.TRUNC })).toBe(-EMFILE)
   expect([fs.existsSync(tree.at("new")), textAt("a/file")]).toEqual([false, INSIDE])

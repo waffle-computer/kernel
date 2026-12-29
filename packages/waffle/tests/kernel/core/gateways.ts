@@ -1,4 +1,5 @@
 /** The way to other computers, which the page holds, and the rows of sockets. In the core that this kernel has. */
+import { setProcessWord } from "../processes.ts"
 import { Socket, SOCKET_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { F, type Kernel, P } from "../core.ts"
 import { socketsOf } from "./sockets.ts"
@@ -10,7 +11,7 @@ export function openGateway(kernel: Kernel, slot: number, fd: number): number {
 }
 /** The same, and this process reaches other computers by it. */
 export const reachesOthersBy = (kernel: Kernel, slot: number, fd: number): void =>
-  kernel.setProc(slot, P.Gateway, openGateway(kernel, slot, fd))
+  setProcessWord(kernel, slot, P.Gateway, openGateway(kernel, slot, fd))
 /** The other computer has answered the connection that the gateway has accepted as `fd`. */
 export function settle(kernel: Kernel, slot: number, fd: number, errno: number): number {
   if (kernel.core) return kernel.core.settle(slot, fd, errno)
