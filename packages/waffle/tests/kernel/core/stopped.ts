@@ -3,6 +3,7 @@
  * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core, and
  * of a Worker that goes on after such a call, as when a stack is full.
  */
+import { fillIdentity } from "../audit/late-files.ts"
 import { ALL_ROOM, giveMemory, GROWTH_LIMITS, needs } from "../given-memory.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
 import {
@@ -315,7 +316,7 @@ function withImage<T>(call: (h: Hand) => T): (h: Hand) => T {
 const copies = (name: "take_to_fill" | "fill"): ((h: Hand) => void) =>
   withImage((h) => {
     const row = h.look(TOOL).ino
-    const file = h.world.files.identityOf(row)
+    const file = fillIdentity(h.world.files, row)
     inRust(h, (core, caller) => core[name](caller, row, file, 1, 0))
   })
 /** Without a disk there is nothing to save, and so nothing to wait for. */

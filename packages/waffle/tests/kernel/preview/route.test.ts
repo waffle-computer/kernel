@@ -3,7 +3,7 @@ import { heapStats } from "bun:jsc"
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { getEventListeners } from "node:events"
 import type { PreviewRequest, ResponseHead } from "../../../browser/net/http1.ts"
-import { addedTo } from "../../../kernel/core-install.ts"
+import { listenersOf } from "../audit/sockets.ts"
 import { routeTo } from "../../../kernel/preview/route.ts"
 import type { RuntimeNetworkListenerRoute } from "../../../kernel/page/types/network.ts"
 import type { PreviewConnection } from "../../../preview/connection.ts"
@@ -252,7 +252,7 @@ test("of two listeners on one port, the route of one never leads to the other", 
   await settle()
   sockets.connect(fd, far)
   expect(sockets.listen(fd, 1)).toBe(0)
-  expect(addedTo(place.worker).sockets.listeners().length).toBe(2)
+  expect(listenersOf(place.worker).length).toBe(2)
 
   const heard = new Heard()
   const route = routeTo(place.outside, wanted.listener)

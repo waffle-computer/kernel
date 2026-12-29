@@ -2,6 +2,7 @@
  * Files whose contents are elsewhere: a program of the system image, or what the page brings when somebody wants it. The test is the
  * page and has the image. In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/page-bytes.ts [CASE...]`.
  */
+import { awaitsContents, fillIdentity } from "../audit/late-files.ts"
 import { FdFlag, Open, Whence } from "../../../kernel/abi/wire.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { Making } from "../../../kernel/core/making.ts"
@@ -61,7 +62,7 @@ class System extends Page {
     if (errno !== 0) throw new Error(`it is not empty: ${errno}`)
   }
   get isElsewhere(): boolean {
-    return this.own.files.isElsewhere(this.row)
+    return awaitsContents(this.own.files, this.row)
   }
   get pagesLeft(): number {
     return this.own.files.w[Head.PAGES_LEFT]!
@@ -90,7 +91,7 @@ class System extends Page {
     return Number(this.calls[name]!(this.caller, this.row, file, 1, first))
   }
   get file(): number {
-    return this.own.files.identityOf(this.row)
+    return fillIdentity(this.own.files, this.row)
   }
   /** Copies one step, and answers the page where the next one begins. */
   fillStep(first: number): number {
@@ -292,7 +293,7 @@ const cases: Record<string, Case> = {
     page.promise()
     for (const path of [TOOL, PATH]) {
       f.equal(`open of ${path}`, page.program.open(path, Rights.NONE, 0, Open.PATH), 0)
-      const isElsewhere = page.own.files.isElsewhere(page.look(path).ino)
+      const isElsewhere = awaitsContents(page.own.files, page.look(path).ino)
       f.equal(`the contents of ${path} are elsewhere`, isElsewhere, true)
     }
     f.equal("looks into the image", page.image.shown, 0)
@@ -501,7 +502,7 @@ const cases: Record<string, Case> = {
       f.equal(`room for ${room}: open to write`, program.open(path, Rights.BOTH), errno)
       // What fits of a copy that finds no room stays with the file until somebody ends it, or empties the file.
       counts("the copy", room)
-      const isElsewhere = own.files.isElsewhere(own.rowOf(path))
+      const isElsewhere = awaitsContents(own.files, own.rowOf(path))
       f.equal(`room for ${room}: its contents are elsewhere`, isElsewhere, errno !== 0)
       if (errno !== 0) {
         f.equal("make it empty", program.truncate(path, 0), 0)

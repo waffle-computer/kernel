@@ -3,6 +3,7 @@
  * in. Both wait for the disk when there is little room. In a process of its own:
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/page-brings.ts [CASE...]`.
  */
+import { awaitsContents, fillIdentity } from "../audit/late-files.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { Waiter } from "../../../kernel/core-ts/late/askings.ts"
@@ -83,7 +84,7 @@ class Waiting {
     this.row = stat.row
   }
   get isWaiting(): boolean {
-    return this.other.isElsewhere(this.row)
+    return awaitsContents(this.other, this.row)
   }
   get pagesLeft(): number {
     return this.other.w[Head.PAGES_LEFT]!
@@ -98,7 +99,7 @@ class Waiting {
     const { kernel, files } = this.world
     const { row, bytes } = this
     const by = new Unfinished(NO_THREAD)
-    by.filling = { row, file: this.other.identityOf(row), program: NO_PROGRAM, first: 0 }
+    by.filling = { row, file: fillIdentity(this.other, row), program: NO_PROGRAM, first: 0 }
     const attempt = (): number => kernel.core!.bring(by, { bytes, source: standsFor(FIRST) })
     files.waiter = Waiter.OWN
     f.equal("it waits for the disk", attempt(), BLOCK)
@@ -108,7 +109,7 @@ class Waiting {
     return files.patient(attempt)
   }
   /** One step of the page. */
-  step(first: number, bytes = this.bytes, file = this.other.identityOf(this.row)): number {
+  step(first: number, bytes = this.bytes, file = fillIdentity(this.other, this.row)): number {
     const filling = { row: this.row, file, program: NO_PROGRAM, first }
     const next = this.page.rust.fill(filling, { bytes, source: standsFor(FIRST) })
     if (next === undefined) throw new Error("it isn't in Rust")
@@ -209,7 +210,7 @@ const cases: Record<string, Case> = {
     const before = it.pagesLeft
     f.equal("others", await it.filled(it.bytes, OTHERS), 0)
     f.equal("too few", await it.filled(it.bytes.subarray(1)), -Errno.IO)
-    f.equal("another file", it.step(0, it.bytes, it.other.identityOf(it.row) + 1), 0)
+    f.equal("another file", it.step(0, it.bytes, fillIdentity(it.other, it.row) + 1), 0)
     f.equal("too few, by the page", it.step(0, it.bytes.subarray(1)), -Errno.IO)
     f.equal("it waits", it.isWaiting, true)
     f.equal("pages taken", before - it.pagesLeft, 0)

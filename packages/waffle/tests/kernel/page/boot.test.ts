@@ -1,4 +1,5 @@
 /** A start that is given up in the middle, with real tables. The disk Worker, the program Workers and the browser's locks are played. */
+import { fillIdentity } from "../audit/late-files.ts"
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { Durable, formatFiles, Head, HOME, kernelLayout, PAGE, ROOT_INO } from "../core.ts"
 import { makeBell } from "../../../kernel/lane/layout.ts"
@@ -227,7 +228,7 @@ test("a Worker that asks for a file while the system ends starts no download", a
   const system = await startedSystem({ supplier: { name } })
   const { memory, at, files } = system
   const words = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
-  const asked = { slot: 1, ino: ROOT_INO, what: files.identityOf(ROOT_INO), name: "late" }
+  const asked = { slot: 1, ino: ROOT_INO, what: fillIdentity(files, ROOT_INO), name: "late" }
   // Somebody is in the middle of a change, so the Workers are still there for a moment.
   Atomics.store(words, Head.LOCK, STUCK)
   const stopping = system.stop()
