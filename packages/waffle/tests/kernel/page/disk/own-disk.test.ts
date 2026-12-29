@@ -499,35 +499,34 @@ test.each([0, Errno.NOSPC])(
   },
 )
 /** Finish the close just after the page reads the file state, before it decides whether to wait. */
-function closeAfterLook(w: Int32Array, when: () => boolean) {
+function closeAfterLook(first: FileState, when: (w: Int32Array) => boolean) {
+  const w = words()
+  setFileState(w, first)
   const load = Atomics.load.bind(Atomics)
   const observe = (words: Int32Array, at: number): number => {
     const seen = load(words, at)
-    if (words === w && at === Head.FILE_STATE && when()) {
+    if (words === w && at === Head.FILE_STATE && when(w)) {
       spy.mockRestore()
       setFileState(w, FileState.CLOSED)
     }
     return seen
   }
   const spy = spyOn(Atomics, "load").mockImplementation(observe as typeof Atomics.load)
-  return { [Symbol.dispose]: () => spy.mockRestore() }
+  return { w, [Symbol.dispose]: () => spy.mockRestore() }
 }
 test("the page still waits for its volume if the file finishes closing as it looks", () => {
-  const w = words()
-  setFileState(w, FileState.CLOSING)
-  takeBack(w)
-  using _close = closeAfterLook(w, () => true)
-  expect(isComingBack(w)).toBe(true)
-  expect(w[Head.FILE_STATE]).toBe(FileState.CLOSED)
+  using close = closeAfterLook(FileState.CLOSING, () => true)
+  takeBack(close.w)
+  expect(isComingBack(close.w)).toBe(true)
+  expect(close.w[Head.FILE_STATE]).toBe(FileState.CLOSED)
 })
 test("a close between the last look and the wait needs no further wake or timer", async () => {
-  const w = words()
   const disk = await mountedDisk()
   using time = playTime()
-  using _close = closeAfterLook(w, () => w[Head.DISK_HOLD] === DiskHold.ONCE_SAVED)
-  const saved = disk.close({ w, at }, NEVER)
+  using close = closeAfterLook(FileState.OPEN, (w) => w[Head.DISK_HOLD] === DiskHold.ONCE_SAVED)
+  const saved = disk.close({ w: close.w, at }, NEVER)
   await time.pass(0)
-  expect(w[Head.FILE_STATE]).toBe(FileState.CLOSED)
+  expect(close.w[Head.FILE_STATE]).toBe(FileState.CLOSED)
   expect(await Promise.race([saved, Promise.resolve("still waiting")])).toBe(true)
 })
 
