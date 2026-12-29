@@ -1,11 +1,10 @@
 /** A page whose disk Worker says that it is over, in a browser that keeps the Worker's Web Lock for ever. */
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
-import type { DiskSetup, FromDisk } from "../../../../kernel/page/disk-messages.ts"
+import type { FromDisk } from "../../../../kernel/page/disk-messages.ts"
 import type { OwnerLoss } from "../../../../vfs/runtime-error.ts"
 import { System } from "../../../../kernel/page/system.ts"
-import { lifeLock } from "../../../../store/disk/disk-watch.ts"
 import { Durable, formatFiles, Head, PAGE } from "../../core.ts"
-import { PlayedLocks, PlayedWorker, playNoPrograms } from "../played.ts"
+import { diskSetup, PlayedLocks, PlayedWorker, playNoPrograms } from "../played.ts"
 import { besideOf, chosenCore } from "../systems.ts"
 import { chooseForFile } from "../../scene.ts"
 
@@ -34,12 +33,6 @@ class Maker {
     return worker as unknown as Worker
   }
 }
-/** What it is told first comes a moment after it was made. */
-async function setupOf(worker: ToldWorker): Promise<DiskSetup> {
-  while (worker.told.length === 0) await Bun.sleep(1)
-  return worker.told[0] as DiskSetup
-}
-
 let restore: () => void
 beforeEach(() => {
   restore = playNoPrograms()
@@ -62,8 +55,7 @@ test(
         lost.resolve({ loss, isEnded: disk.isEnded, mark: system.files.w[Head.DISK_GONE]! }),
     })
     const disk = await disks.made
-    const { memory, at, life } = await setupOf(disk)
-    void locks.request(lifeLock(life), {}, () => new Promise(() => {}))
+    const { memory, at } = await diskSetup(disk, locks, new Promise(() => {}))
     disk.says({ here: true })
     formatFiles(memory, at, Durable.NO)
     disk.says({ ready: 1, lostSince: undefined })
@@ -100,8 +92,7 @@ test(
     const system = await booting
     besideOf(system).root.put("/large", new Uint8Array((PAGES / 2) * PAGE))
     const disk = await disks.made
-    const { life } = await setupOf(disk)
-    void locks.request(lifeLock(life), {}, () => new Promise(() => {}))
+    await diskSetup(disk, locks, new Promise(() => {}))
     disk.says({ here: true })
     disk.says({ ready: 0, lostSince: undefined })
     // So that the page has heard it.
