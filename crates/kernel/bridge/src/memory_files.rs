@@ -1,9 +1,10 @@
 //! Memory files and allocation. The raw name never passes through a string decoder.
-use crate::program::Span;
+use crate::program::{Span, take_long};
 use crate::turns::{Call, Done, caller, finish, turns};
 use crate::waits::{Handled, Tried, Tries};
 use crate::{errno_of, once_free};
 use abi::Failure;
+use abi::allocation::{ADDED, CONTENTS, NEEDED, NEW_MAPS};
 use abi::layout::region;
 use abi::layout::{Errno, step};
 
@@ -22,7 +23,17 @@ mod kernel {
             length: i64,
             before: u32,
             how: u32,
+            needed: u64,
+            contents: i64,
         ) -> Reply;
+        pub safe fn undo_allocation(
+            caller: u32,
+            fd: i32,
+            from: u32,
+            contents: i64,
+            added: u64,
+            maps: u32,
+        ) -> Answer;
     }
 }
 
@@ -76,17 +87,39 @@ pub extern "C" fn fd_allocate(fd: i32, offset: i64, length: i64) -> Done {
 fn allocate(fd: i32, offset: i64, length: i64) -> Result<(), Failure> {
     let mut tries = Tries::new(Handled::GoesOn).saying(step::MORE);
     let mut before = 0;
-    loop {
-        let reply = kernel::allocate(caller(), fd, offset, length, before, tries.how());
+    let mut needed = 0;
+    let mut contents = 0;
+    let mut added = 0;
+    let mut maps = 0;
+    let failure = loop {
+        let reply = kernel::allocate(
+            caller(),
+            fd,
+            offset,
+            length,
+            before,
+            tries.how(),
+            needed,
+            contents,
+        );
         match tries.after(reply) {
             Tried::Done(0) => return Ok(()),
             Tried::Done(next) => {
                 before = next;
+                needed = take_long(NEEDED);
+                contents = take_long(CONTENTS) as i64;
+                added = take_long(ADDED);
+                maps = take_long(NEW_MAPS) as u32;
                 tries.goes_on(0);
             }
             Tried::Again => {}
-            Tried::Failed(failure) => return Err(failure),
-            Tried::NotHere => return Err(Errno::ENOSYS.into()),
+            Tried::Failed(failure) => break failure,
+            Tried::NotHere => break Errno::ENOSYS.into(),
         }
+    };
+    if added != 0 {
+        // Keep the file until cleanup ends, even if another thread closed fd.
+        let _ = once_free(|| kernel::undo_allocation(caller(), fd, before, contents, added, maps));
     }
+    Err(failure)
 }

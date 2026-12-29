@@ -53,7 +53,7 @@ pub extern "C" fn truncate_at(
         // Others may have changed the file since the first step. All of this call comes before that, so it only takes more away, and it
         // is over when there is nothing to take.
         let row = inode.row();
-        let is_over = is_later && (!row.aux().is(0) || row.size().get() <= size);
+        let is_over = is_later && (!row.aux().is(0) || row.size().get() < size);
         let is_more_left = !is_over && cut(edit, me, inode, size, ms)?;
         if !is_more_left {
             tell_cut(edit, me, given, inode);

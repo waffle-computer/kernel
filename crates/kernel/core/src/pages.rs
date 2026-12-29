@@ -18,8 +18,10 @@ use ground::tables::store::{Inode, PAGE_BYTES, PAGE_WORDS, Place, head, mount, p
 use ground::word::{Named, Word};
 
 pub const DIRECT: u32 = store::DIRECT_PAGES as u32;
+/// The first page addressed through two levels of the map.
+pub const DOUBLE: u32 = DIRECT + PAGE_WORDS;
 /// The largest file: as many pages as the map can name.
-pub const LARGEST: f64 = (DIRECT + PAGE_WORDS + PAGE_WORDS * PAGE_WORDS) as f64 * PAGE_BYTES as f64;
+pub const LARGEST: f64 = (DOUBLE + PAGE_WORDS * PAGE_WORDS) as f64 * PAGE_BYTES as f64;
 
 /// The page that this place of a file is on.
 #[inline(always)]
@@ -97,7 +99,7 @@ impl Way {
 }
 /// The first page whose number is on the same page of the map as that of `index`.
 #[inline(always)]
-fn first_of_map(index: u32) -> u32 {
+pub fn first_of_map(index: u32) -> u32 {
     match Way::to(index) {
         Way::Direct(_) => 0,
         Way::First(at) | Way::Other(_, at) => index - at,
@@ -369,6 +371,11 @@ fn take_page(
 fn first_mount_maps() -> &'static Word<i32> {
     mount(store::FIRST_VOLUME).maps()
 }
+/// How many more maps the memory volumes can keep in the shared cache.
+#[inline(always)]
+pub fn maps_left() -> i32 {
+    page_count() as i32 / store::MEMORY_PARTS - first_mount_maps().get()
+}
 /// Whether the pages of a volume count only in its own row. It has the system's own files, which take nothing from what all others
 /// may have together.
 #[inline(always)]
@@ -384,7 +391,7 @@ fn is_volume_full(volume: i32, is_map: bool) -> bool {
     };
     volume != ANONYMOUS && is_over(volume)
         || !has_own_room(volume) && is_over(store::FIRST_VOLUME)
-        || is_map && first_mount_maps().get() >= page_count() as i32 / store::MEMORY_PARTS
+        || is_map && maps_left() <= 0
 }
 /// How many pages more the files of a volume may have. On the disk nobody knows before.
 #[inline(always)]
@@ -665,12 +672,41 @@ pub fn cut_pages(edit: Edit, inode: InodeId, end: u32, keep: u32) -> u32 {
     drop_maps(edit, inode, left);
     left
 }
+/// A stopped allocation can leave zero pages in a map beyond EOF. Look
+/// at most at the outer map and its last resident leaf. Do not spend a
+/// normal truncate's scan budget on the unused tail of the address space.
+#[inline(always)]
+fn allocated_end(row: &Inode, end: u32) -> u32 {
+    let (mut map, mut first) = (row.indirect().get(), DIRECT);
+    if let Place::In(maps) = row.double().get() {
+        let start = end.saturating_sub(DOUBLE) / PAGE_WORDS;
+        let resident = |&at: &u32| matches!(maps.map().at(at).get(), Place::In(_));
+        if let Some(at) = (start..PAGE_WORDS).rev().find(resident) {
+            map = maps.map().at(at).get();
+            first = DOUBLE + at * PAGE_WORDS;
+        }
+    }
+    match map {
+        Place::In(leaf) => leaf_end(leaf, first, end),
+        Place::Hole | Place::OnDisk => end,
+    }
+}
+/// Even if the last leaf is now empty, earlier ones may still hold pages.
+#[inline(never)]
+fn leaf_end(leaf: PageId, first: u32, end: u32) -> u32 {
+    for at in (end.saturating_sub(first)..PAGE_WORDS).rev() {
+        if !leaf.map().at(at).is(Place::Hole) {
+            return first + at + 1;
+        }
+    }
+    end.max(first)
+}
 /// Holes cost next to nothing: a program can make a file of 4 GiB with one call.
 #[inline(never)]
 fn free_down(edit: Edit, inode: InodeId, end: u32, keep: u32) -> u32 {
     let row = inode.row();
     let mut freed = 0;
-    let mut index = end;
+    let mut index = allocated_end(row, end);
     for _ in 0..store::STEP_LOOKS {
         if index <= keep || freed == store::STEP_PAGES {
             break;
@@ -695,20 +731,18 @@ fn free_down(edit: Edit, inode: InodeId, end: u32, keep: u32) -> u32 {
         }
         freed += 1;
     }
-    // A file that grows has nothing past its end.
     index.max(keep)
 }
 /// Frees the pages of the map that name none of the first `keep` pages.
 #[inline(never)]
 fn drop_maps(edit: Edit, inode: InodeId, keep: u32) {
-    const BEHIND_FIRST: u32 = DIRECT + PAGE_WORDS;
     let row = inode.row();
     if let Place::In(maps) = row.double().get() {
-        for at in keep.saturating_sub(BEHIND_FIRST).div_ceil(PAGE_WORDS)..PAGE_WORDS {
+        for at in keep.saturating_sub(DOUBLE).div_ceil(PAGE_WORDS)..PAGE_WORDS {
             drop_map(edit, maps.map().at(at));
         }
     }
-    if keep <= BEHIND_FIRST {
+    if keep <= DOUBLE {
         drop_map(edit, row.double());
     }
     if keep <= DIRECT {
@@ -716,7 +750,7 @@ fn drop_maps(edit: Edit, inode: InodeId, keep: u32) {
     }
 }
 #[inline(always)]
-fn drop_map(edit: Edit, map: &Word<Place>) {
+pub fn drop_map(edit: Edit, map: &Word<Place>) {
     let place = map.get();
     if place == Place::Hole {
         return;

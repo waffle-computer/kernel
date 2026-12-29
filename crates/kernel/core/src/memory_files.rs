@@ -22,6 +22,8 @@ use ground::tables::store::Inode;
 use ground::text::Text;
 
 mod allocate;
+mod rollback;
+mod space;
 pub mod seals;
 
 /// No mount point or per-mount limit. Pages count against the shared tmpfs limit.

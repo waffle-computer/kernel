@@ -653,7 +653,7 @@ fn cut_on(edit: Edit, me: Caller, file: FileId, size: f64, ms: f64) -> Result<bo
         return Err(Refusal::NotHere.into());
     };
     let row = inode.row();
-    let has_more = row.aux().is(0) && row.size().get() > size;
+    let has_more = row.aux().is(0) && row.size().get() >= size;
     let is_more_left = has_more && resize(edit, me.process, inode, size, ms)?;
     if !is_more_left {
         tell_open(*edit, told::WRITTEN, inode, handle);
@@ -714,8 +714,8 @@ pub fn resize(edit: Edit, by: &Process, inode: InodeId, size: f64, ms: f64) -> R
         }
     }
     let is_more_left = left > wanted;
-    let size = if is_more_left {
-        left as f64 * PAGE_BYTES as f64
+    let size = if is_more_left && size < old {
+        old.min(left as f64 * PAGE_BYTES as f64)
     } else {
         size
     };
@@ -735,8 +735,9 @@ pub fn empty(edit: Edit, inode: InodeId, ms: f64, by: Option<&Process>) -> u32 {
 /// Discard old pages while keeping the source installed by an image update.
 #[inline(always)]
 pub fn clear_pages(edit: Edit, inode: InodeId, ms: f64, by: Option<&Process>) -> u32 {
-    let left = cut_pages(edit, inode, pages_of(inode.row().size().get()), 0);
-    let size = left as f64 * PAGE_BYTES as f64;
+    let old = inode.row().size().get();
+    let left = cut_pages(edit, inode, pages_of(old), 0);
+    let size = old.min(left as f64 * PAGE_BYTES as f64);
     touch_file(edit, inode, size, Times::take(edit.quiet(), ms), by);
     left
 }

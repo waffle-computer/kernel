@@ -460,6 +460,18 @@ With `storage: "memory"`, all files of a runtime are in the page's memory and en
 - **Nothing is saved.** `sync()` and `fsync` have nothing to wait for and succeed at once. After the
   loss of the Worker they fail with `EIO`. Each tab has files of its own, and a hidden page keeps them.
 
+### Reserving space in a file
+
+The Rust kernel counts missing pages before `posix_fallocate` reserves space, including holes
+inside the current file. If the range cannot fit, the call returns `ENOSPC` without taking any
+pages. A failed call never increases the file size or overwrites existing data.
+
+Unlike Linux tmpfs, Waffle can keep some pages charged after a failed call. If another file takes
+the remaining space between batches, Waffle returns the pages it can still identify as untouched
+additions from the last batch. Earlier batches can stay charged. A write to the same file or a
+stopped caller can also leave pages charged. Truncating the file releases pages beyond the new
+end. Removing the file releases the rest once the last reference closes.
+
 ## Park a hidden page
 
 Mobile browsers freeze or discard hidden pages, and a frozen page cannot close its OPFS handles. So

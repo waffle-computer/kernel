@@ -4,6 +4,7 @@
 //! Inside a module a call gives a `Result`. [`Answer`] and [`Reply`] are what becomes of it between two modules.
 #![no_std]
 
+pub mod allocation;
 pub mod child;
 pub mod fdstat;
 #[allow(dead_code)]
