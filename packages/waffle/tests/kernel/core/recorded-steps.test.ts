@@ -77,15 +77,20 @@ inRust("a seed starts at the same time after a different seed", async () => {
 
 inRust("a save shows only the calls dispatched, including the fallback stats", async () => {
   const events: string[] = []
-  const { bad } = await run({
-    ...BESIDE_DISK,
-    note(_seed, _first, expected, digest, rows) {
-      expect(digest).toBe(expected)
-      for (const row of rows) events.push(JSON.parse(row)[0])
+  const { bad } = await run(
+    {
+      ...BESIDE_DISK,
+      note(_seed, _first, expected, digest, rows) {
+        expect(digest).toBe(expected)
+        for (const row of rows) events.push(JSON.parse(row)[0])
+      },
     },
-  }, 3)
+    3,
+  )
   expect(bad).toEqual([])
-  expect(events[13]).toBe("disk commit(1); 3 fchdir(2); 0 stat(-2,1,512,11,4096,96) /none/loop1; 1 stat(2,1,512,9,4096,96) /open/d/d; 2 truncate(8,512,9,4222966) /open/d/e")
+  expect(events[13]).toBe(
+    "disk commit(1); 3 fchdir(2); 0 stat(-2,1,512,11,4096,96) /none/loop1; 1 stat(2,1,512,9,4096,96) /open/d/d; 2 truncate(8,512,9,4222966) /open/d/e",
+  )
   expect(events[34]).toBe("2 stat(-2,0,512,6,4096,96) /dev/a")
   expect(events[35]).toBe("disk commit(1)")
 })

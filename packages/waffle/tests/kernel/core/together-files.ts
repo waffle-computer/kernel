@@ -205,7 +205,8 @@ const isEmpty = (side: Side, now: Now, follows: boolean): boolean => {
   const { directory, path } = now
   const found = new Stat()
   const errno = look(side, now, (calls, task) => calls.stat(task, directory, path, follows, found))
-  return errno === BLOCK || (errno === 0 && found.size === 0)
+  // A cache miss says nothing about the size. Let open fetch the name with its original flags.
+  return errno === 0 && found.size === 0
 }
 /** Rust gives a directory another one above it only for somebody who may write to it, as Linux does. TypeScript doesn't ask. */
 const mayMove = (side: Side, now: Now, directory: number, path: string): boolean => {
