@@ -2,7 +2,8 @@
  * A process with three threads, of which one runs another program while all of them leave the old one. One thread plays the page and
  * all Workers, so each case has exactly one order.
  */
-import { createHost, forkProcess } from "../processes.ts"
+import { signalFrom } from "./children.ts"
+import { createHost, endProcess, forkProcess } from "../processes.ts"
 import { giveMemory } from "../given-memory.ts"
 import { expect } from "bun:test"
 import {
@@ -89,18 +90,25 @@ export function scene() {
   starter.setIdle(false)
   const parent = createHost(starter, STARTER)
   const slot = forkProcess(starter, parent)
+  expect(slot).toBeGreaterThanOrEqual(0)
   const home = begin(FIRST, Job.Exec)
   // Else it gets the next program too.
   home.setIdle(false)
-  starter.giveJob(slot, FIRST, start(Job.Exec))
+  const job = start(Job.Exec)
+  if (starter.core) expect(starter.core.sendJob(slot, FIRST, job)).toBe(true)
+  else starter.giveJob(slot, FIRST, job)
   const first: Thread = { slot: home.nextJob(), kernel: home }
+  expect(first.slot).toBe(slot)
   home.finishJob(slot)
   const shared = giveMemory(home, slot, SOME_PAGES)
   const addThread = (worker: number): Thread => {
     const kernel = begin(worker, Job.Thread)
     kernel.learnMemory(shared)
-    expect(home.spawnThread(slot, PROGRAM, 0)).toBeGreaterThan(0)
+    const tid = home.spawnThread(slot, PROGRAM, 0)
+    expect(tid).toBeGreaterThan(0)
     const thread = { slot: kernel.nextJob(), kernel }
+    expect(thread.slot).toBeGreaterThanOrEqual(0)
+    expect(kernel.proc(thread.slot, P.Thread)).toBe(tid)
     kernel.finishJob(thread.slot)
     return thread
   }
@@ -109,6 +117,7 @@ export function scene() {
   const next = begin(NEXT, Job.Exec)
   const self = createHost(page, PAGE_OWNER)
   const pid = page.proc(slot, P.Pid)
+  expect(pid).toBeGreaterThan(0)
   return { page, self, starter, parent, next, slot, pid, first, second, third }
 }
 export type Scene = ReturnType<typeof scene>
@@ -145,21 +154,21 @@ export function callAs(
 export const retire = (all: Scene, thread: Thread): Answer =>
   new Program(placeOf(all, thread), true).leave()
 /** The process that started the program sends it a signal. */
-export const send = ({ starter, parent, pid }: Scene, signal: number): number =>
-  starter.kill(pid, signal, parent)
+export const send = ({ starter, parent, pid }: Scene, signal: number): void =>
+  signalFrom(starter, parent, pid, signal)
 /** The same, from the process of the page. */
-export const sendFromPage = ({ page, self, pid }: Scene, signal: number): number =>
-  page.kill(pid, signal, self)
+export const sendFromPage = ({ page, self, pid }: Scene, signal: number): void =>
+  signalFrom(page, self, pid, signal)
 /** The C library puts the signals of a thread off for good, and then the thread ends. */
 export function endByItself({ slot, kernel }: Thread): void {
   kernel.critical(slot, 1)
-  kernel.end(slot, THREAD_OVER)
+  endProcess(kernel, slot, THREAD_OVER)
 }
 /** What its Worker does once it sees that the thread has to go. */
 export function leave({ slot, kernel }: Thread): void {
   const why = kernel.proc(slot, P.Kill)
   expect(why).not.toBe(0)
-  kernel.end(slot, why === LEAVING ? kernel.exitOf(slot) : signaled(why))
+  endProcess(kernel, slot, why === LEAVING ? kernel.exitOf(slot) : signaled(why))
 }
 
 /** Where the program has a mask. */
@@ -220,7 +229,7 @@ export function outcome({ page, next, slot, parent }: Scene): string {
     expect(next.nextJob()).toBe(slot)
     next.finishJob(slot)
     const kill = page.proc(slot, P.Kill)
-    if (kill !== 0) next.end(slot, signaled(kill))
+    if (kill !== 0) endProcess(next, slot, signaled(kill))
   }
   expect(auditKernel(page)).toEqual([])
   if (page.proc(slot, P.State) === ProcState.Zombie) {
@@ -229,8 +238,21 @@ export function outcome({ page, next, slot, parent }: Scene): string {
   }
   const stopped = page.proc(slot, P.Stopped)
   if (stopped) expect(valueOf(page.proc(parent, P.ChildStatus))).toBe(stopped)
-  const waiting = page.waitingSignals(slot)
+  const waiting = pending(page, slot)
   return runs(waiting, page.proc(slot, P.Blocked), stopped ? `is stopped by ${stopped}` : "runs")
+}
+
+/** At these checkpoints the program is running. Inspect both queues, including signals that it blocks. */
+export function pending(kernel: Kernel, slot: number): number {
+  const home = kernel.homeOf(slot)
+  expect(kernel.proc(home, P.After)).toBe(Job.None)
+  return kernel.proc(slot, P.Pending) | kernel.proc(home, P.Shared)
+}
+
+/** A stopped process never runs a handler. A mask blocking everything would defer every due handler. */
+export function deliverable({ kernel, slot }: Thread): boolean {
+  if (!kernel.core) return kernel.deliverable(slot)
+  return !kernel.isStopped(slot) && kernel.core.holdsBack(slot, -1)
 }
 
 export const Who = { First: "first", Second: "second", Third: "third" } as const
@@ -312,17 +334,18 @@ export function endedAt(
 ): boolean {
   const { wordsThen } = systemHere()
   let left = step
+  const interruption = new Error("its Worker ends here")
   let isEnded = false
   steps.set(worker, () => {
     if (--left !== 0) return
     isEnded = true
     wordsThen.set(words)
-    throw new Error("its Worker ends here")
+    throw interruption
   })
   try {
     act()
   } catch (error) {
-    if (!isEnded) throw error
+    if (error !== interruption) throw error
   } finally {
     steps.delete(worker)
   }
