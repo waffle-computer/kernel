@@ -64,6 +64,19 @@ function pauseAt<Name extends string>(owner: Record<Name, Later>, method: Name):
     return usual.apply(this, args)
   }
 }
+/** Hold the handle across a clear, before the Worker can check its size. */
+function pauseOnceOpen(late: boolean): void {
+  observeSign()
+  if (late) holdSign(new Promise(() => {}))
+  const { prototype } = FileSystemFileHandle
+  const { createSyncAccessHandle } = prototype
+  prototype.createSyncAccessHandle = async function () {
+    const handle = await createSyncAccessHandle.call(this)
+    if (!late) await sign?.found
+    await pause()
+    return handle
+  }
+}
 /** What the browser says of the first file that it refuses comes late. */
 function pauseAtRefusal(): void {
   const { prototype } = FileSystemFileHandle
@@ -232,6 +245,8 @@ const troubles: Readonly<Record<Trouble, () => void>> = {
   },
   [Trouble.PAUSE_FILE]: () => pauseAt(directories, "getFileHandle"),
   [Trouble.PAUSE_OPEN]: () => pauseAt(FileSystemFileHandle.prototype, "createSyncAccessHandle"),
+  [Trouble.PAUSE_OPENED]: () => pauseOnceOpen(false),
+  [Trouble.PAUSE_OPENED_LATE]: () => pauseOnceOpen(true),
   [Trouble.PAUSE_HELD]: pauseAtRefusal,
   [Trouble.PAUSE_READ]: pauseInRead,
   [Trouble.PAUSE_SAVE]: pauseInSave,

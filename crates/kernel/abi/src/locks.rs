@@ -13,3 +13,7 @@ pub const ASKS: i32 = 3;
 
 /// How long the answer to `Get` is: the mode and the process, the first byte, and how many.
 pub const RECORD_BYTES: u32 = 24;
+
+/// A relative range needs the host, and the calling thread has kept the mounted file.
+/// Other successful replies say whether there is a conflicting lock (0 or 1).
+pub const KEPT_FOR_RANGE: u32 = 2;

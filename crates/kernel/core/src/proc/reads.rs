@@ -11,6 +11,7 @@ use abi::layout::{Errno, FileKind, ProcEntry};
 use abi::times::Moment;
 use abi::{Answer, Refusal, Reply, Stop};
 use ground::bytes::Bytes;
+use ground::free::Listed;
 use ground::host;
 use ground::ids::{BlockId, FileId, HandleId, Node, ProcId};
 use ground::lock::{self, Locked, Outside};
@@ -35,13 +36,13 @@ fn node_in(
         return Err(Errno::EBADF.into());
     }
     let handle = row.handle().get().ok_or(Refusal::NotHere)?.row();
-    Ok((handle, computed_in(handle)?))
+    Ok((handle, computed_in(handle).ok_or(Refusal::NotHere)?))
 }
 #[inline(always)]
-fn computed_in(handle: &Handle) -> Result<ProcId, Refusal> {
-    match handle.node().get() {
-        Some(Node::Computed(file)) => Ok(file),
-        _ => Err(Refusal::NotHere),
+fn computed_in(handle: &Handle) -> Option<ProcId> {
+    match handle.node().get()? {
+        Node::Computed(file) => Some(file),
+        Node::Stored(_) => None,
     }
 }
 
@@ -179,8 +180,11 @@ pub extern "C" fn whole_text(caller: u32, handle: i32) -> Answer {
     let (me, mut outside) = begin(caller);
     let now = host::moment(&outside);
     lock::with(&mut outside, me.worker, |locked| {
-        let handle = HandleId::from_word(handle).ok_or(Refusal::NotHere)?;
-        text_on_stage(locked, computed_in(handle.row())?, now).unpack()
+        let file = HandleId::from_word(handle)
+            .filter(|id| id.number() < HandleId::count())
+            .and_then(|id| computed_in(id.row()))
+            .ok_or(Errno::EBADF)?;
+        text_on_stage(locked, file, now).unpack()
     })
     .into()
 }

@@ -7,7 +7,7 @@ use crate::abi::stored::{Bits, Stored};
 use crate::abi::{Numbered, Refusal, Stop};
 use crate::edit::tell_disk;
 use crate::host;
-use crate::ids::{FileId, InotifyId, Owner, Slot, WorkerId};
+use crate::ids::{FileId, InotifyId, Owner, Slot, TerminalId, WorkerId};
 use crate::layout::store;
 use crate::rows::Cut;
 use crate::tables::files::{InFolder, mask_words};
@@ -120,10 +120,22 @@ pub unsafe fn take_over(_: &mut Outside, worker: Owner, gone: Owner) -> Option<i
     tell_disk();
     held.savepoint();
     count_recovered(held.changes(), settled);
+    note_terminals(held.changes());
     held.finish();
     Some(settled)
 }
 
+/// A change was cut off, and only the lock's holder makes one. It may have taken the notes about terminals and served none, or
+/// have changed a terminal and told nobody: output is shown only after the change that counts. Which terminal that was is not
+/// known, so whoever gives this lock back looks after all of them.
+#[inline(never)]
+fn note_terminals(locked: Locked) {
+    for terminal in TerminalId::first(TerminalId::MOST) {
+        if terminal.row().is_used().get() {
+            terminal.note(locked);
+        }
+    }
+}
 /// For whoever wants to know how often this was needed.
 #[inline(always)]
 fn count_recovered(me: Locked, settled: i32) {
@@ -146,6 +158,8 @@ pub fn abandon(_: &mut Outside, worker: Owner) {
         // It may have been a call in TypeScript, which says that it is at work.
         head().at_work().put(0);
         settle();
+        // `unlock` gives it back.
+        note_terminals(ManuallyDrop::new(Held { worker }).changes());
         // The change may have been over, and only the disk not told yet.
         tell_disk();
         unlock();
