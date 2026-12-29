@@ -11,14 +11,21 @@ export function signalFrom(kernel: Kernel, from: number, pid: number, signal: nu
   )
 }
 
+/** A lost Worker must be stopped by the same core that scheduled its tasks. */
+export function condemn(kernel: Kernel, worker: number): void {
+  const { core } = kernel
+  if (!core) return kernel.condemn(worker)
+  required({ kernel, forNotes: core }, "stop a Worker", (rust) => rust.condemn(worker))
+}
+
 /** The page collects exits. A parent watching job control also asks for stops and continuations. */
 export function childNews(kernel: Kernel, parent: number, events = WaitEvent.Ended) {
   const { core } = kernel
-  const out = new Int32Array(2)
+  const out = core ? undefined : new Int32Array(2)
   const exitsOnly = events === WaitEvent.Ended
   const how = (events << WaitHow.EVENTS_SHIFT) | (exitsOnly ? 0 : WaitHow.RETURNS)
   return (): readonly [pid: number, status: number] => {
-    if (!core) {
+    if (out) {
       const errno = kernel.wait(parent, WaitFor.Any, 0, exitsOnly, out, false, events)
       if (errno === Answer.NOT_YET) return [0, 0]
       if (errno < 0) throw new Error(`waiting for a child: ${errno}`)

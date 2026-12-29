@@ -1,4 +1,5 @@
 /** The Worker for lanes is told to stop just when the wait of a program there is over, and its call wants the lock again. */
+import { condemn } from "../worker/children.ts"
 import { afterEach, expect, test } from "bun:test"
 import { SignalMode } from "../../../kernel/abi/wire.ts"
 import { Reply } from "../../../kernel/lane/layout.ts"
@@ -51,7 +52,7 @@ test(
       // `condemn` itself sets this mark once it has the lock, but the call may get the lock before it.
       kernel.mutex.retire(LANES + 1)
     })
-    kernel.condemn(LANES)
+    condemn(kernel, LANES)
     // It is awake, and still in the same wait.
     expect({ isWaiting, ...waitThen }).toEqual({ isWaiting: true, isSuspended: true, asleep: 0 })
     const said = await Promise.race([why, Bun.sleep(NEVER_MS).then(() => "it goes on")])

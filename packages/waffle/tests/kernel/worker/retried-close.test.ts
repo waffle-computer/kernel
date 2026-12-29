@@ -46,10 +46,12 @@ async function overlap(afterRelease: boolean): Promise<readonly number[]> {
     return close(...given)
   }
   // The hint opens in a microtask between exec and the failed command's cleanup.
-  const { workIn } = host.calls
+  const chdir = core.chdir.bind(core)
   const hint = Promise.withResolvers<void>()
-  host.calls.workIn = (...given) => {
-    const result = workIn.call(host.calls, ...given)
+  core.chdir = (...given) => {
+    const result = chdir(...given)
+    if (result !== 0) return result
+    core.chdir = chdir
     queueMicrotask(() => hint.resolve(host.compileAhead(GOOD)))
     return result
   }

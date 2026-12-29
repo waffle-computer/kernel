@@ -1,5 +1,6 @@
 /** When the parent of a stopped program hears of it: once none of its threads runs, so nothing comes from it afterwards. */
-import { childNews, signalFrom } from "./children.ts"
+import { Core } from "../core/builds.ts"
+import { childNews, condemn, signalFrom } from "./children.ts"
 import { createHost, endProcess, forkProcess } from "../processes.ts"
 import { giveMemory } from "../given-memory.ts"
 import { afterAll, expect, test } from "bun:test"
@@ -23,7 +24,7 @@ import { I32, Op } from "../../../kernel/worker/wasm-code.ts"
 import { SECOND, scene, send, type Thread } from "./exec-scene.ts"
 import { build, call, constant, DROP } from "./module.ts"
 
-await chooseForFile(afterAll)
+const selected = await chooseForFile(afterAll)
 
 const PROGRAM = 3
 const SOME_PAGES = 10
@@ -48,6 +49,21 @@ function stopScene() {
   }
   return { page, first, second, third, news, signal, runs, pauses }
 }
+
+test.skipIf(selected === Core.TYPESCRIPT)(
+  "an unfinished host operation cannot fall through to another core",
+  () => {
+    const { page, self, pid } = scene()
+    const { core } = page
+    if (!core) throw new Error("missing Rust host")
+    core.kill = () => undefined
+    core.wait = () => undefined
+    core.condemn = () => undefined
+    expect(() => signalFrom(page, self, pid, Signal.STOP)).toThrow("Rust could not signal a child")
+    expect(childNews(page, self)).toThrow("Rust could not wait for a child")
+    expect(() => condemn(page, SECOND)).toThrow("Rust could not stop a Worker")
+  },
+)
 
 test("a program of which no thread runs has stopped at once", () => {
   const { news, signal } = stopScene()
@@ -85,7 +101,7 @@ test("a program that loses the Worker of a running thread has ended, and not sto
   const { page, first, second, third, news, signal, runs } = stopScene()
   runs(second)
   signal(Signal.STOP)
-  page.condemn(SECOND)
+  condemn(page, SECOND)
   expect(news()).toBe(0)
   for (const { kernel, slot } of [first, third]) endProcess(kernel, slot, signaled(Signal.KILL))
   expect(news()).toBe(signaled(Signal.KILL))

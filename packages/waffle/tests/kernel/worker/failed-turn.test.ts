@@ -1,4 +1,6 @@
 /** Something in a Worker's own loop throws. No program is to blame, and all of them go on. */
+import { condemn } from "./children.ts"
+import { LockKeeper } from "../lock-keeper.ts"
 import { createHost } from "../processes.ts"
 import { afterEach, expect, spyOn, test } from "bun:test"
 import { newSeat } from "../../../kernel/abi/placement.ts"
@@ -16,13 +18,10 @@ import {
   PAGE_OWNER,
   Task,
   kernelLayout,
-  newMemory,
-  wordsOf,
   Durable,
   formatFiles,
 } from "../core.ts"
-import { coreNamed, modulesFor } from "../core/builds.ts"
-import { coreFile } from "../core/files.ts"
+import { memoryFor } from "../page/api/memory.ts"
 import { testReleased } from "../program-tests.ts"
 import { besideHost } from "../scene.ts"
 import { auditKernel } from "../audit/kernel.ts"
@@ -82,20 +81,19 @@ afterEach(() => {
   looks.length = 0
 })
 /** A Worker without programs. */
-async function emptyHost<Made extends SuspendHost>(
+function emptyHost<Made extends SuspendHost>(
   Host: new (...given: ConstructorParameters<typeof SuspendHost>) => Made,
   options: Partial<HostOptions> = {},
-): Promise<Made> {
+): Made {
   const at = kernelLayout({ pages: 256, processes: 64 })
-  const core = await modulesFor(coreNamed(process.env.LAB_CORE), coreFile, at)
-  const memory = core ? wordsOf(core) : newMemory(at)
+  const { core, memory } = memoryFor(at)
   formatFiles(memory, at, Durable.NO)
   const kernel = new Kernel(memory, at, 1)
   const nothing = { entries: [], bytes: new SharedArrayBuffer(0) }
   const notHere = (): never => {
     throw new Error("there is no program")
   }
-  return new Host(kernel, new Files(memory, at, 1), new SystemImage(nothing), {
+  return new Host(kernel, new Files(memory, at, kernel.worker + 1), new SystemImage(nothing), {
     compile: notHere,
     companion: notHere,
     core: core && ((around) => usualCore(core, around)),
@@ -111,14 +109,14 @@ function failLooks({ kernel }: SuspendHost, fault: () => Error): void {
 /** Makes the page. The Worker is told to stop when the answer is called. */
 async function pageOf(host: SuspendHost): Promise<() => void> {
   const { kernel } = await besideHost(host, PAGE_OWNER)
-  return () => kernel.condemn(host.kernel.worker)
+  return () => condemn(kernel, host.kernel.worker)
 }
 /**
  * It has nothing to do, on a clock that stands still. That is the clock of all hosts in this file, so a test that waited for anything
  * from here on could find a look of another one among its own.
  */
 async function idleHost(fault: () => Error) {
-  const host = await emptyHost(SuspendHost)
+  const host = emptyHost(SuspendHost)
   const tellToStop = await pageOf(host)
   spied = spies.map((spy) => spy())
   host.open()
@@ -149,7 +147,7 @@ test("a Worker that was told to stop looks no more", async () => {
   expect(looks.length).toBe(0)
 })
 test("a call that wants the lock after its Worker was told to stop changes nothing, and gives the lock back", async () => {
-  const host = await emptyHost(SuspendHost)
+  const host = emptyHost(SuspendHost)
   const { kernel } = host
   const tellToStop = await pageOf(host)
   tellToStop()
@@ -175,7 +173,7 @@ test.each([
   "a Worker that was told to stop does nothing for a program whose call was cut off, when the error %s and %s has the lock",
   async (_, whose, cause) => {
     const said: string[] = []
-    const host = await emptyHost(Told, { diagnostic: (text) => void said.push(text) })
+    const host = emptyHost(Told, { diagnostic: (text) => void said.push(text) })
     const { kernel, files } = host
     const tellToStop = await pageOf(host)
     const seat = newSeat(new Task(0, 1))
@@ -184,16 +182,21 @@ test.each([
     const image = { place: { seat } } as unknown as Image
     tellToStop()
     // It may have been cut off after it had won the lock once more. The page frees that.
-    const other = new Kernel(kernel.memory, kernel.at, kernel.worker + 1)
-    const words = { [ITSELF]: kernel.mutex.mine, [NOBODY]: 0, [OTHER]: other.mutex.mine }
-    files.w[Head.LOCK] = words[whose]
+    const holder = whose === OTHER ? kernel.worker + 1 : kernel.worker
+    const lock = new LockKeeper(kernel, holder)
+    if (whose !== NOBODY) expect(lock.winOnceMore()).toBe(true)
+    const before = files.w[Head.LOCK]
     const hear = (): void => host.hearsOf(image, new WebAssembly.RuntimeError("unreachable"))
-    expect(hear).toThrow(Condemned)
-    expect({ over: seat.proc.over, lock: files.w[Head.LOCK], said }).toEqual({
-      over: undefined,
-      lock: words[whose],
-      said: [],
-    })
+    try {
+      expect(hear).toThrow(Condemned)
+      expect({ over: seat.proc.over, lock: files.w[Head.LOCK], said }).toEqual({
+        over: undefined,
+        lock: before,
+        said: [],
+      })
+    } finally {
+      if (whose !== NOBODY) lock.drop()
+    }
   },
 )
 
@@ -210,13 +213,13 @@ class Steps extends SuspendHost {
   }
 }
 /** The turns that it has asked for come when the test wants them. */
-async function steps() {
+function steps() {
   const turns: (() => void)[] = []
   const askTurn = (turn: () => void): void => void turns.push(turn)
-  return { turns, host: await emptyHost(Steps, { askTurn, sliceMs: -1 }) }
+  return { turns, host: emptyHost(Steps, { askTurn, sliceMs: -1 }) }
 }
-test("whoever waits behind a step that fails gets a turn, also when nobody else asks for one", async () => {
-  const { turns, host } = await steps()
+test("whoever waits behind a step that fails gets a turn, also when nobody else asks for one", () => {
+  const { turns, host } = steps()
   const ran: string[] = []
   host.add(() => {
     throw new Error(FAULT)
@@ -227,8 +230,8 @@ test("whoever waits behind a step that fails gets a turn, also when nobody else 
   turns.shift()!()
   expect(ran).toEqual(["the other one"])
 })
-test("the same when the look before the steps fails", async () => {
-  const { turns, host } = await steps()
+test("the same when the look before the steps fails", () => {
+  const { turns, host } = steps()
   const ran: string[] = []
   host.add(() => ran.push("the only one"))
   failLooks(host, () => new Error(FAULT))

@@ -7,8 +7,9 @@ import "../../../kernel/core-install.ts"
 import type { Root } from "../callers.ts"
 import { bootReleased } from "../check.ts"
 import { type Result, sh } from "./driver.ts"
+import { LockKeeper } from "../lock-keeper.ts"
 import { brokenRulesLocked } from "../audit/rules.ts"
-import { type Kernel, P, ProcState, ROOT_UID, Signal } from "../core.ts"
+import { type Kernel, P, ProcState, ROOT_UID, Signal, USER } from "../core.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { sceneOf } from "../scene.ts"
 import type { World } from "../world.ts"
@@ -18,7 +19,6 @@ const FILE_BYTES = 9000
 const QUIET_MS = 15
 /** For those that must not notice anything. On a busy computer they take long too. */
 const HANG_MS = 20_000
-const STRANGER = 1000
 /** The neighbour and the shell afterwards are the owner's. */
 export const OWNER = { user: ROOT_UID }
 export const NOT_DONE: unique symbol = Symbol("not done")
@@ -46,7 +46,7 @@ export class Neighbourhood {
     root.put("/neighbour/gate", new Uint8Array(1))
     root.put(GO, new Uint8Array(1))
     for (const path of ["/work", "/tmp", "/home/user"])
-      root.mkdir(path, undefined, { uid: STRANGER, gid: STRANGER })
+      root.mkdir(path, undefined, { uid: USER, gid: USER })
     const { out } = await sh(host, SCRIPT, OWNER)
     root.unlink(GO)
     return new Neighbourhood(host, scene, out, patterns)
@@ -65,7 +65,7 @@ export class Neighbourhood {
     const wrong: string[] = []
     const neighbour = sh(host, SCRIPT, OWNER)
     await pause(QUIET_MS)
-    const ran = run(host, script, { user: STRANGER })
+    const ran = run(host, script, { user: USER })
     const result = await within(ran, limitMs)
     if (result === NOT_DONE) {
       this.stop()
@@ -100,8 +100,14 @@ export class Neighbourhood {
       host: { kernel, files },
       patterns,
     } = this
-    kernel.mutex.take()
-    const wrong = brokenRulesLocked(kernel, files)
+    const lock = new LockKeeper(kernel, kernel.worker)
+    lock.take()
+    const wrong = brokenRulesLocked(kernel, {
+      memory: kernel.memory,
+      at: kernel.at,
+      w: files.w,
+      lock,
+    })
     for (const [i, bytes] of patterns.entries())
       if (!Buffer.from(this.root.read(`/neighbour/f${i}`)).equals(bytes))
         wrong.push(`the neighbour's file f${i} has changed`)
@@ -112,7 +118,7 @@ export class Neighbourhood {
   }
   /** The neighbour starts programs too, so the user tells them apart. */
   private strangers(): number[] {
-    return this.live().filter((slot) => this.host.kernel.proc(slot, P.Uid) === STRANGER)
+    return this.live().filter((slot) => this.host.kernel.proc(slot, P.Uid) === USER)
   }
   private stop(): void {
     for (const slot of this.strangers()) kill(this.scene, slot)

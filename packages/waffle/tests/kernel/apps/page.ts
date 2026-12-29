@@ -6,12 +6,10 @@ import { PageFiles } from "../../../kernel/page/page-files.ts"
 import { createHost, startFor } from "../processes.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { packStart, type StartRequest } from "../../../kernel/worker/start-request.ts"
-import { Kernel, NONE, P, PAGE_OWNER, type PageInRust, Signal, Task } from "../core.ts"
+import { Kernel, NONE, P, PAGE_OWNER, type PageInRust, Signal, Task, USER } from "../core.ts"
 import { pageCore } from "../page/api/memory.ts"
 import { childNews, signalFrom } from "../worker/children.ts"
 import { sceneOf } from "../scene.ts"
-
-const USER = 1000
 
 export interface Page {
   readonly host: SuspendHost
@@ -29,7 +27,7 @@ export interface Page {
 export async function pageOn(host: SuspendHost): Promise<Page> {
   const { memory, at } = host.kernel
   const kernel = new Kernel(memory, at, PAGE_OWNER)
-  kernel.mutex.mayPark = false
+  // This synchronous test host can wait for the lane Worker that shares its tables.
   const core = pageCore(kernel, host.core?.modules)
   const self = createHost(kernel, PAGE_OWNER)
   const { by } = await sceneOf(host)

@@ -2,6 +2,7 @@
  * A signal comes before a thread runs another program, or while the threads of its process leave the old one, or after that. What
  * must come out is what Linux does.
  */
+import { condemn } from "./children.ts"
 import { endProcess } from "../processes.ts"
 import { afterAll, expect, test } from "bun:test"
 import { SignalMode } from "../../../kernel/abi/wire.ts"
@@ -286,7 +287,7 @@ test("the Worker of the first thread is ended during an exec, and a signal comes
     leave(second)
     leave(third)
     sendAt("before")
-    page.condemn(FIRST)
+    condemn(page, FIRST)
     sendAt("meanwhile")
     await page.recover(FIRST)
     sendAt("after")

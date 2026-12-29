@@ -90,6 +90,7 @@ export function scene() {
   starter.setIdle(false)
   const parent = createHost(starter, STARTER)
   const slot = forkProcess(starter, parent)
+  expect(slot).toBeGreaterThanOrEqual(0)
   const home = begin(FIRST, Job.Exec)
   // Else it gets the next program too.
   home.setIdle(false)
@@ -240,13 +241,15 @@ export function outcome({ page, next, slot, parent }: Scene): string {
 
 /** At these checkpoints the program is running. Inspect both queues, including signals that it blocks. */
 export function pending(kernel: Kernel, slot: number): number {
-  return kernel.proc(slot, P.Pending) | kernel.proc(kernel.homeOf(slot), P.Shared)
+  const home = kernel.homeOf(slot)
+  expect(kernel.proc(home, P.After)).toBe(Job.None)
+  return kernel.proc(slot, P.Pending) | kernel.proc(home, P.Shared)
 }
 
 /** A stopped process never runs a handler. A mask blocking everything would defer every due handler. */
 export function deliverable({ kernel, slot }: Thread): boolean {
   if (!kernel.core) return kernel.deliverable(slot)
-  return !kernel.isStopped(slot) && kernel.core.holdsBack(slot, -1)
+  return kernel.proc(kernel.homeOf(slot), P.Stopped) === 0 && kernel.core.holdsBack(slot, -1)
 }
 
 export const Who = { First: "first", Second: "second", Third: "third" } as const

@@ -2,6 +2,7 @@
  * The leader of a session that alone has both ends of its terminal. When it ends, the last end that types goes, and that sends
  * SIGHUP to the leader: the process that is just ending. As on Linux, it ends once and with its own status.
  */
+import { condemn } from "./children.ts"
 import { endProcess } from "../processes.ts"
 import { afterAll, expect, test } from "bun:test"
 import {
@@ -149,7 +150,7 @@ test("a Worker is told to stop, and is gone only when all others have left", asy
     for (const stopped of order.slice(1)) {
       const all = leader()
       exit(all[order[0]!])
-      all.page.condemn(WORKERS[stopped])
+      condemn(all.page, WORKERS[stopped])
       for (const who of order.slice(1).filter((one) => one !== stopped)) leave(all[who])
       await all.page.recover(WORKERS[stopped])
       expect(endOf(all)).toBe(STATUS)
@@ -205,7 +206,7 @@ const LEFT_ALONE: Readonly<Record<string, (all: Scene) => void>> = {
   },
   "a next program that waits for a Worker which was told to stop": ({ page, second, third }) => {
     exec(second)
-    page.condemn(WORKERS.first)
+    condemn(page, WORKERS.first)
     for (const thread of [second, third]) leave(thread)
   },
 }

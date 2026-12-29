@@ -1,4 +1,5 @@
 /** The next program begins with the signal mask of the thread that called exec, whatever the other threads and their Workers do meanwhile. */
+import { condemn } from "./children.ts"
 import { afterAll, expect, test } from "bun:test"
 import { Condemned, MaskChange, Signal } from "../core.ts"
 import { ALL_STEPS_HANG_MS, chooseForFile, testSteps } from "../scene.ts"
@@ -121,7 +122,7 @@ for (const how of [MaskChange.Block, MaskChange.Unblock]) {
           exec(second)
           leave(second)
           leave(third)
-          page.condemn(FIRST)
+          condemn(page, FIRST)
         }
         isInside = false
         const stopInside = (): void => {
