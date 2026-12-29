@@ -16,6 +16,7 @@ import {
   kernelLayout,
   newMemory,
   PAGE_OWNER,
+  type PageLoader,
   PageInRust,
   SOURCE_WORDS,
   StoreErrno,
@@ -78,7 +79,7 @@ function pageOn(volume?: MemoryFile) {
   }
   /** Lines about files alone. What waits for the disk or stays in memory is different with each. */
   const tree = (): readonly string[] =>
-    linesOf(files, near && ((): void => void near!.disk.serveLoads()))
+    linesOf(files, near?.disk.loader)
   return { memory, kernel, files, tree, close, core, beside: new Beside(memory, AT) }
 }
 /** `work` comes before each step of the page, also before one that is done again. */
@@ -90,7 +91,7 @@ function atEachStep(files: PageFiles, work: () => void): void {
       return step()
     })
 }
-const linesOf = (files: Files, bring?: () => void): readonly string[] =>
+const linesOf = (files: Files, bring?: PageLoader): readonly string[] =>
   treeOf({ files }, new Map(), bring)
     .filter((line) => line.startsWith("/"))
     .map((line) => line.replace(/, (saved|to save)/, ""))

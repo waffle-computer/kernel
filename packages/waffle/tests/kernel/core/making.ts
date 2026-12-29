@@ -32,6 +32,7 @@ import {
   mountRow,
   newStat,
   PAGE_OWNER,
+  type PageLoader,
   ROOT_INO,
   SOURCE_WORDS,
   StoreErrno,
@@ -555,11 +556,11 @@ function cold(): void {
   const warm = new Hand(true).world
   const orders = listOf(image(100, 7000)).concat(STOPPED)
   /** What is in the tables beside the files is different with a disk, and so is what it has to save. */
-  const filesOf = (of: World, old: ReturnType<typeof timesIn>, bring?: () => void): string[] =>
+  const filesOf = (of: World, old: ReturnType<typeof timesIn>, bring?: PageLoader): string[] =>
     treeOf(of, old, bring)
       .filter((line) => line.startsWith("/"))
       .map((line) => line.replace(/, (saved|to save)/, ""))
-  const bring = (): void => void disk.serveLoads()
+  const bring = disk.loader
   filesOf(world, new Map(), bring)
   const [old, oldWarm] = [timesIn(world), timesIn(warm)]
   clock.now += LATER
