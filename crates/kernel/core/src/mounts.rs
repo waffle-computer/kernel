@@ -104,8 +104,12 @@ pub fn hide(
         return Err(Errno::ENOTSUP.into());
     }
     let hidden = covered.row();
+    // A process can still name this directory through /proc after rmdir. Its parent may have been reused.
+    if hidden.links().is(0) {
+        return Err(Errno::ENOENT.into());
+    }
     let above = hidden.parent().get().ok_or(Refusal::NotHere)?;
-    let name = name_in(above, covered).ok_or(Refusal::NotHere)?;
+    let name = name_in(above, covered).ok_or_else(|| missing_name(covered))?;
     let root = NewInode::plan(edit, volume.index() as i32)?;
 
     // Its readers wait from here on.
@@ -133,6 +137,18 @@ pub fn hide(
     edit.set(row.own_room(), room.own_room);
     edit.set(row.state(), MountState::Mounted);
     Ok(volume)
+}
+/// A process can also hold the directory hidden by a mount. Any other linked directory must have a name.
+#[inline(always)]
+fn missing_name(covered: InodeId) -> Refusal {
+    let hides = |volume: VolumeId| {
+        let row = volume.row();
+        row.state().is(MountState::Mounted) && row.covered().is(Some(covered))
+    };
+    if VolumeId::used().any(hides) {
+        return Errno::EBUSY.into();
+    }
+    Refusal::NotHere
 }
 /// The directory at the path on the stage. The page can say beside the call which directory it has seen there. Then no other one
 /// will do. Without a path it is the one that the page says there itself, also when no path leads to it, because another volume hides it.
