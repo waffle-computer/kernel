@@ -64,7 +64,10 @@ class Scene {
   private readonly core = this.h.world.kernel.core as RustCore
   private readonly program = new Program(this.h)
   private readonly open: number[] = []
-  constructor(private readonly dice: Dice, private readonly answers: OrderAnswers) {
+  constructor(
+    private readonly dice: Dice,
+    private readonly answers: OrderAnswers,
+  ) {
     this.h.world.root.mkdir("/proc")
   }
   private place(): string {
@@ -87,8 +90,9 @@ class Scene {
       result: `${kind} ${answer}`,
       words: changes(before, live),
     })
-    this.answers.compare(live, (other) =>
-      observe(options ? other.mount(world, path, options) : other.unmount(world, path)),
+    this.answers.compare(
+      live,
+      (other) => observe(options ? other.mount(world, path, options) : other.unmount(world, path)),
       before,
     )
     const seenBefore = PLACES.includes(path) ? this.sees(path) : undefined
@@ -120,12 +124,16 @@ class Scene {
     const max = this.h.world.store[mountRow(FIRST_VOLUME) + MountField.LIMIT]!
     const flags = (mode ?? 0o755) | (computed ? ModeFlag.NAMES_COMPUTED : 0)
     const limit = computed ? 0 : (pages ?? max)
-    this.check(path, () => {
-      sweep(this.core)
-      const volume = this.core.tryMount(path, flags, limit, hasOwnRoom)
-      if (volume > FIRST_VOLUME) this.mounted(volume, flags, limit, hasOwnRoom)
-      return volume
-    }, options)
+    this.check(
+      path,
+      () => {
+        sweep(this.core)
+        const volume = this.core.tryMount(path, flags, limit, hasOwnRoom)
+        if (volume > FIRST_VOLUME) this.mounted(volume, flags, limit, hasOwnRoom)
+        return volume
+      },
+      options,
+    )
   }
   /** Also applies to seeds beyond those with written answers. */
   private mounted(volume: number, flags: number, limit: number, own: boolean): void {
@@ -183,30 +191,35 @@ class Scene {
 }
 
 export async function runVolumes(writer?: OrderWriter): Promise<void> {
-const answers = new OrderAnswers(new URL("./answers/volumes.txt", import.meta.url), wrong, RECORDED, writer)
-stopClock()
-await chooseCore(process.env.LAB_CORE, coreFile)
-await checkStores(process.env.LAB_CORE)
-const begun = performance.now()
-for (let seed = 1; seed <= SEEDS; seed++) {
-  clock.now += seed
-  const before = wrong.length
-  answers.begin(seed)
-  new Scene(new Dice(seed), answers).play()
-  if (wrong.length > before) wrong.push(`(seed ${seed})`)
-}
-answers.end()
-await saveReached()
-const bad = wrong.concat(Array.from(strayStores))
-const kinds = Array.from(seen, ([kind, count]) => `${kind}: ${count}`)
-  .toSorted()
-  .join(", ")
-const took = Math.round(performance.now() - begun)
-console.log(
-  bad.length === 0
-    ? `ok: ${SEEDS} systems, ${took} ms. ${kinds}`
-    : `WRONG\n${bad.slice(0, 40).join("\n")}\n${kinds}`,
-)
-if (bad.length) throw new Error("volumes failed")
+  const answers = new OrderAnswers(
+    new URL("./answers/volumes.txt", import.meta.url),
+    wrong,
+    RECORDED,
+    writer,
+  )
+  stopClock()
+  await chooseCore(process.env.LAB_CORE, coreFile)
+  await checkStores(process.env.LAB_CORE)
+  const begun = performance.now()
+  for (let seed = 1; seed <= SEEDS; seed++) {
+    clock.now += seed
+    const before = wrong.length
+    answers.begin(seed)
+    new Scene(new Dice(seed), answers).play()
+    if (wrong.length > before) wrong.push(`(seed ${seed})`)
+  }
+  answers.end()
+  await saveReached()
+  const bad = wrong.concat(Array.from(strayStores))
+  const kinds = Array.from(seen, ([kind, count]) => `${kind}: ${count}`)
+    .toSorted()
+    .join(", ")
+  const took = Math.round(performance.now() - begun)
+  console.log(
+    bad.length === 0
+      ? `ok: ${SEEDS} systems, ${took} ms. ${kinds}`
+      : `WRONG\n${bad.slice(0, 40).join("\n")}\n${kinds}`,
+  )
+  if (bad.length) throw new Error("volumes failed")
 }
 if (import.meta.main) await runVolumes()

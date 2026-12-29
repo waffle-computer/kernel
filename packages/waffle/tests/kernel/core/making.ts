@@ -669,7 +669,7 @@ function largeProgram(size: number, answers: OrderAnswers): void {
   const old = timesIn(world)
   clock.now += LATER
   const orders = [program(2, size)]
-  const observe = ({answer, at}: Made) => ({
+  const observe = ({ answer, at }: Made) => ({
     result: `LARGE ${answer} ${at}`,
     tree: treeOf(world, old),
   })
@@ -752,48 +752,53 @@ function brokenLists(): void {
 type Change = (head: Int32Array) => void
 
 export async function runMaking(writer?: OrderWriter): Promise<void> {
-const answers = new OrderAnswers(new URL("./answers/making.txt", import.meta.url), wrong, RECORDED, writer)
-stopClock()
-// Table changes include inode times. A seed must start at the same instant when replayed alone.
-const beginning = clock.now
-await chooseCore(process.env.LAB_CORE, coreFile)
-await checkStores(process.env.LAB_CORE)
-const begun = performance.now()
-answers.begin("start")
-for (const durable of [false, true]) starts(durable, answers)
-cold()
-wrong.push(...whenFull())
-fullTables()
-brokenLists()
-brokenLink()
-seldom(answers)
-textOverText()
-for (const size of [9, (LARGE_PAGES - STEP_PAGES) * PAGE]) largeProgram(size, answers)
-for (let seed = FIRST; seed < FIRST + SEEDS && wrong.length < MOST_WRONG; seed++) {
-  clock.now = beginning + seed
-  const before = wrong.length
-  answers.begin(seed)
-  new Scene(new Dice(seed), seed % 2 === 0, answers).play()
-  if (wrong.length > before) wrong.push(`(seed ${seed})`)
-}
-if (process.env.LAB_CORE === "rust-checked") {
-  for (const fate of Object.values(Fate)) {
-    stops(false, fate)
-    stops(true, fate)
+  const answers = new OrderAnswers(
+    new URL("./answers/making.txt", import.meta.url),
+    wrong,
+    RECORDED,
+    writer,
+  )
+  stopClock()
+  // Table changes include inode times. A seed must start at the same instant when replayed alone.
+  const beginning = clock.now
+  await chooseCore(process.env.LAB_CORE, coreFile)
+  await checkStores(process.env.LAB_CORE)
+  const begun = performance.now()
+  answers.begin("start")
+  for (const durable of [false, true]) starts(durable, answers)
+  cold()
+  wrong.push(...whenFull())
+  fullTables()
+  brokenLists()
+  brokenLink()
+  seldom(answers)
+  textOverText()
+  for (const size of [9, (LARGE_PAGES - STEP_PAGES) * PAGE]) largeProgram(size, answers)
+  for (let seed = FIRST; seed < FIRST + SEEDS && wrong.length < MOST_WRONG; seed++) {
+    clock.now = beginning + seed
+    const before = wrong.length
+    answers.begin(seed)
+    new Scene(new Dice(seed), seed % 2 === 0, answers).play()
+    if (wrong.length > before) wrong.push(`(seed ${seed})`)
   }
-}
-answers.end()
-await saveReached()
-const bad = wrong.concat(Array.from(strayStores))
-const kinds = Array.from(seen, ([kind, times]) => `${kind}: ${times}`)
-  .toSorted()
-  .join(", ")
-const took = Math.round(performance.now() - begun)
-console.log(
-  bad.length === 0
-    ? `ok: ${SEEDS} systems, ${took} ms. ${kinds}`
-    : `WRONG\n${bad.slice(0, 40).join("\n")}\n${kinds}`,
-)
-if (bad.length) throw new Error("making failed")
+  if (process.env.LAB_CORE === "rust-checked") {
+    for (const fate of Object.values(Fate)) {
+      stops(false, fate)
+      stops(true, fate)
+    }
+  }
+  answers.end()
+  await saveReached()
+  const bad = wrong.concat(Array.from(strayStores))
+  const kinds = Array.from(seen, ([kind, times]) => `${kind}: ${times}`)
+    .toSorted()
+    .join(", ")
+  const took = Math.round(performance.now() - begun)
+  console.log(
+    bad.length === 0
+      ? `ok: ${SEEDS} systems, ${took} ms. ${kinds}`
+      : `WRONG\n${bad.slice(0, 40).join("\n")}\n${kinds}`,
+  )
+  if (bad.length) throw new Error("making failed")
 }
 if (import.meta.main) await runMaking()

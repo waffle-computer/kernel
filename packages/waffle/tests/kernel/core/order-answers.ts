@@ -35,10 +35,10 @@ interface Observation {
 
 /** All changed words that matter to the comparison, including their positions and old values. */
 export function changes(before: Tables, after: Tables): string[] {
-  return differentWords(before, after, true, Infinity).map(({text}) => text)
+  return differentWords(before, after, true, Infinity).map(({ text }) => text)
 }
 
-function summary({result, tree, words}: Observation): string {
+function summary({ result, tree, words }: Observation): string {
   const lines = tree ? " " + digestOfText(tree.toSorted().join("\n")) : ""
   if (!words) return `${result}${lines} ${NOT_COMPARED}`
   const delta = words.length ? digestOfText(words.join("\n")) : NO_CHANGES
@@ -56,7 +56,9 @@ function compareResults(where: string, got: Observation, want: Observation): voi
   const tree = unlike(want.tree ?? [], got.tree ?? [])
   if (!words.length && !tree.length && summary(want) === summary(got)) return
   const difference = words.concat(tree).slice(0, EXAMPLES).join("\n")
-  throw new Error(`cores disagree at ${where}: ${summary(got)} instead of ${summary(want)}\n${difference}`)
+  throw new Error(
+    `cores disagree at ${where}: ${summary(got)} instead of ${summary(want)}\n${difference}`,
+  )
 }
 
 export class OrderAnswers {
@@ -117,7 +119,9 @@ export class OrderAnswers {
     }
     if (this.writer) this.lines.push(`${this.group} ${index} ${answer}`)
     if (this.current && this.current[index] !== answer)
-      this.wrong.push(`${where}: ${answer} instead of ${this.current[index]}\n${details(got, this.previous)}`)
+      this.wrong.push(
+        `${where}: ${answer} instead of ${this.current[index]}\n${details(got, this.previous)}`,
+      )
     this.previous = got.tree ?? []
   }
   end(): void {
