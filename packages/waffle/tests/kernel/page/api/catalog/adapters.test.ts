@@ -8,7 +8,8 @@ import {
   ProgramConflictError,
   type ProgramDefinition,
 } from "../../../../../kernel/page/types/programs.ts"
-import { newStat, ROOT_INO, versionOf } from "../../../core.ts"
+import { PathRows } from "../../../core/path-rows.ts"
+import { newStat, StoreErrno, versionOf } from "../../../core.ts"
 import { chooseForFile } from "../../../scene.ts"
 import {
   bytesOf,
@@ -59,11 +60,21 @@ async function registerAgain(world: World, more: Partial<WithBytes> = {}): Promi
   })
   return release!
 }
+/** Observe the actual fill step, before it can change the file. */
+function beforeFill({ files }: World, inspect: () => number | void): void {
+  const { inRust } = files
+  if (inRust) {
+    const fill = inRust.fill.bind(inRust)
+    inRust.fill = (...given) => inspect() ?? fill(...given)
+    return
+  }
+  const fill = files.fillContents.bind(files)
+  files.fillContents = (...given) => inspect() ?? fill(...given)
+}
+
 /** The number of the adapter of what a path leads to. */
-function adapterOf({ files, image }: World, path: string): number {
-  files.actFor(0, 0)
-  const stat = newStat()
-  if (files.stat(ROOT_INO, path, true, stat) < 0) throw new Error(`${path} is not there`)
+function adapterOf({ beside, image }: World, path: string): number {
+  const stat = new PathRows(beside.world).look(path, true)
   return image.adapted.of({ ...stat, version: versionOf(stat) })
 }
 
@@ -93,11 +104,9 @@ test("a program's file has its adapter before it has its contents", async () => 
   const world = open()
   register(world)
   const seen: number[] = []
-  const { fillContents } = world.files
-  world.files.fillContents = (...file) => {
+  beforeFill(world, () => {
     seen.push(adapterOf(world, TOOL))
-    return fillContents.apply(world.files, file)
-  }
+  })
   expect(await world.print(TOOL)).toBe(TOOL)
   // The page and the Worker may both bring them.
   expect(new Set(seen)).toEqual(new Set([FIRST]))
@@ -195,19 +204,15 @@ test("the release of an adapter leaves the programs that have it as they are", a
 })
 test("a load that fails after its file had the adapter leaves one that counts", async () => {
   const world = open()
-  const { files } = world
-  const { fillContents } = files
-  const stats: ReturnType<typeof newStat>[] = []
-  const EIO = -29
-  files.fillContents = (...file) => {
-    const stat = newStat()
-    files.stat(ROOT_INO, TOOL, true, stat)
-    stats.push(stat)
-    return stats.length === 1 ? EIO : fillContents.apply(files, file)
-  }
+  const seen: number[] = []
+  beforeFill(world, () => {
+    seen.push(adapterOf(world, TOOL))
+    if (seen.length === 1) return -StoreErrno.IO
+  })
   register(world)
-  expect(await world.exit(TOOL)).toMatchObject({ kind: "start-failed" })
+  expect(await world.exit(TOOL)).toMatchObject(REFUSED)
   expect(await world.print(TOOL)).toBe(TOOL)
+  expect(seen.slice(0, 2)).toEqual([FIRST, FIRST])
   expect(adapterOf(world, TOOL)).toBe(FIRST)
 })
 test("without the Worker that starts them, such a program can't be loaded, and the next start tries again", async () => {

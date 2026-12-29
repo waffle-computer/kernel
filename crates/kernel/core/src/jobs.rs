@@ -4,7 +4,7 @@ use crate::calls::begin;
 use crate::ends::drop_from;
 use crate::memories::{has_bit, has_memory, memory_of, put_bit};
 use crate::pipes::allocate;
-use abi::layout::{Job, ProcessState, WorkerState, job_for};
+use abi::layout::{Errno, Job, ProcessState, WorkerState, job_for};
 use abi::times::Moment;
 use abi::{Answer, Numbered, Refusal};
 use core::cmp::Reverse;
@@ -28,7 +28,7 @@ pub struct Request {
     pub from: i32,
 }
 impl Request {
-    /// As JavaScript puts it. `NotHere` for a kind that nobody knows.
+    /// Decode the host's job before any of its resources change hands.
     #[inline(always)]
     pub fn new(
         kind: i32,
@@ -40,7 +40,7 @@ impl Request {
         from: i32,
     ) -> Result<Request, Refusal> {
         Ok(Request {
-            kind: Job::from_number(kind).ok_or(Refusal::NotHere)?,
+            kind: Job::from_number(kind).ok_or(Errno::EINVAL)?,
             program: program_of(program),
             block: BlockId::at(block),
             bytes,
@@ -226,11 +226,13 @@ fn job_memory(row: &Process, kind: Job, from: i32) -> Option<MemoryId> {
 #[unsafe(no_mangle)]
 pub extern "C" fn add_program(caller: u32, program: u32, kind: i32) -> Answer {
     let (me, mut outside) = begin(caller);
+    let Some(kind) = Job::from_number(kind) else {
+        return Refusal::Errno(Errno::EINVAL).into();
+    };
     lock::with(&mut outside, me.worker, |locked| {
-        let kind = Job::from_number(kind).ok_or(Refusal::NotHere)?;
         let known = programs(me.worker.as_worker(), kind);
         put_bit(locked, known, ProgramId::at(program).index(), true);
-        Ok(())
+        Ok::<_, Refusal>(())
     })
     .into()
 }
