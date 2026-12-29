@@ -268,14 +268,14 @@ const JOBS: Cases = {
   "reserve blocks that are kept for the page": {
     prepare: (p) => {
       takeBlocks(p)
-      p.kernel.setProc(p.task.slot, P.IsPage, 1)
+      p.setProcessWord(p.task.slot, P.IsPage, 1)
     },
     call: (p) => p.kernel.reserve(p.task.slot, 1),
   },
   "reserve blocks for the first program of the page": {
     prepare: (p) => {
       takeBlocks(p)
-      p.kernel.setProc(p.task.slot, P.IsPage, 1)
+      p.setProcessWord(p.task.slot, P.IsPage, 1)
       childOf(p)
     },
     call: (p) => p.kernel.reserve(p.children[0]!.slot, 1),
@@ -507,7 +507,7 @@ const EXEC: Cases = {
       const { slot } = second(p)
       p.kernel.replace(p.task.slot, START, NEXT)
       p.kernel.end(p.task.slot, 0)
-      p.kernel.setProc(slot, P.Cpu, 11)
+      p.setProcessWord(slot, P.Cpu, 11)
     },
     call: (p) => p.kernel.end(p.kernel.nextThread(p.task.slot), 0),
   },
@@ -621,7 +621,7 @@ const PAGES: Cases = {
   },
   "how long a program has run, and how much memory it has": {
     isInPieces: true,
-    prepare: ({ kernel, task }) => kernel.setProc(task.slot, P.LongTimes, OTHER_TIMES),
+    prepare: (p) => p.setProcessWord(p.task.slot, P.LongTimes, OTHER_TIMES),
     call: ({ kernel, task }) => {
       const times = [250, 251, 7 * HOUR, 40 * HOUR, 41 * HOUR].map((units, index) => {
         kernel.ran(task.slot, units, 0.4, index === 1 ? undefined : index + 1)

@@ -1,5 +1,6 @@
 /** A thread that is stopped by force in the middle of what a program does with a folder: the others get what it had. */
 // Locks are part of the whole kernel only.
+import { setProcessWord } from "../../../../processes.ts"
 import "../../../../../../kernel/core-install.ts"
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { Open } from "../../../../../../kernel/abi/wire.ts"
@@ -95,8 +96,8 @@ class Scene {
         return computer.close(file)
       },
     })
-    kernel.setProc(owner.slot, P.Worker, GONE)
-    kernel.setProc(waiter.slot, P.Worker, OTHER)
+    setProcessWord(kernel, owner.slot, P.Worker, GONE)
+    setProcessWord(kernel, waiter.slot, P.Worker, OTHER)
     this.fd = openFile(world, owner, "file", Open.CLOEXEC)
     world.by.chdir(owner, `${FOLDER}/a`)
     world.seat.proc = owner

@@ -4,6 +4,7 @@
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/proc-itself.ts [CASE...]`.
  */
 import { still } from "./still-clock.ts"
+import { setProcessWord } from "../processes.ts"
 import { ENXIO, FdFlag, Open, RIGHT_READ, RIGHT_WRITE, SetTime } from "../../../kernel/abi/wire.ts"
 import { Device } from "../../../kernel/core-ts/combined/devices.ts"
 import { Head } from "../../../kernel/core-ts/files/src/shared/layout.ts"
@@ -377,7 +378,7 @@ const cases: Readonly<Record<string, Case>> = {
   "a full table makes no end"(f) {
     const all = new Itself(f)
     const { h, program, reads, writes } = all
-    h.world.kernel.setProc(h.task.slot, P.FileLimit, Math.max(reads, writes) + 1)
+    setProcessWord(h.world.kernel, h.task.slot, P.FileLimit, Math.max(reads, writes) + 1)
     f.equal("open", all.open(nameOf(reads), RIGHT_WRITE), -Errno.MFILE)
     f.equal("close", program.close(writes), 0)
     program.list([BUFFER, 1])

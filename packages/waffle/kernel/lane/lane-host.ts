@@ -907,6 +907,12 @@ export class LaneHost extends Host {
   protected compileFor(): never {
     return this.enter()
   }
+  protected bringFor(): never {
+    return this.enter()
+  }
+  protected goOnSaved(): never {
+    return this.enter()
+  }
   protected launchWithRoom(): never {
     return this.enter()
   }

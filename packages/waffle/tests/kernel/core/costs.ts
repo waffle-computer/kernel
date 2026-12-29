@@ -3,6 +3,7 @@
  * engine can put aside where there is one, as in a page. `suites/costs.ts` puts both versions of the core beside each other in
  * any engine, and `two-builds.ts` two builds of the one in Rust.
  */
+import { setProcessWord } from "../processes.ts"
 import type { Calls } from "../../../kernel/abi/calls.ts"
 import { Jspi, newSeat, parkPlacement } from "../../../kernel/abi/placement.ts"
 import {
@@ -576,7 +577,7 @@ function throughOwnPipe(program: Program, bytes: number, before = 0): Turns {
 }
 function childOf({ kernel }: CombinedCalls, parent: Task): Task {
   const slot = kernel.fork(parent.slot)
-  kernel.setProc(slot, P.Worker, WORKER)
+  setProcessWord(kernel, slot, P.Worker, WORKER)
   return new Task(slot, kernel.proc(slot, P.Pid))
 }
 /** A process with two threads. */
@@ -617,7 +618,7 @@ function worldOf(calls: CombinedCalls): World {
   world.root.mkdir("/open")
   tasks.push(newTask(world, USERS[0]!))
   // As every program that somebody has started. A child that has only been forked reads from pipes in another way.
-  kernel.setProc(tasks[0]!.slot, P.Executed, 1)
+  setProcessWord(kernel, tasks[0]!.slot, P.Executed, 1)
   return world
 }
 

@@ -2,6 +2,7 @@
  * A call of a program that is cut off in the middle of a change. The program ends by it, also one that catches all that can be
  * caught, and nothing of the call is left: others get the lock at once, and the next call finds nothing that this one has noted.
  */
+import { setProcessWord } from "../processes.ts"
 import { expect, test as anyTest } from "bun:test"
 import { ENOENT } from "../../../kernel/abi/wire.ts"
 import { DASH, ENV, run, sh, type Terminal } from "./driver.ts"
@@ -287,7 +288,7 @@ test("a program that breaks down while it starts another one leaves those alone 
     calls.spawnChild = spawnChild
     // Another child, which has a job here that this Worker has not taken yet.
     sent = kernel.fork(p.slot)
-    kernel.setProc(sent, P.Job, Job.Exec)
+    setProcessWord(kernel, sent, P.Job, Job.Exec)
     made = spawnChild.call(calls, p, request)
     return fault()
   }
@@ -295,7 +296,7 @@ test("a program that breaks down while it starts another one leaves those alone 
     kernel.forgetChild = forgetChild
     ended.push(slot)
     // There is no program for that job, so nobody may take it.
-    kernel.setProc(sent, P.Job, Job.None)
+    setProcessWord(kernel, sent, P.Job, Job.None)
     kernel.forgetChild(slot)
   }
   expect(await runIt(host, () => {})).toEqual(BROKEN)
