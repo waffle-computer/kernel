@@ -25,7 +25,6 @@ export {
 } from "../../kernel/core-ts/combined/core/five.ts"
 export {
   asleepAt,
-  BLOCK_BASE,
   BLOCK_BYTES,
   COMMAND_BASE,
   COMMAND_WORDS,
@@ -35,7 +34,6 @@ export {
   KEPT_BLOCKS,
   M,
   MAX_FDS,
-  MAX_FILES,
   MAX_MEMORIES,
   MAX_THREADS,
   MEMORY_BASE,
@@ -44,7 +42,6 @@ export {
   QUEUE_BASE,
   ROOT_UID,
   SMALL_PIPE_BYTES,
-  TERMINAL_BASE,
   W,
   WORD_BYTES,
   WORKER_BASE,
@@ -64,7 +61,6 @@ export {
   DentryFlag,
   END,
   HAS_SOURCE,
-  HandleField,
   INLINE_NAME_WORDS,
   IS_RETIRED,
   isStaying,
@@ -163,7 +159,8 @@ export {
   PtyFlag,
   TermiosWord,
 } from "../../kernel/core-ts/terminals/kernel/termios.ts"
-export { MAX_SOCKETS, SOCKET_BASE } from "../../kernel/core-ts/terminals/kernel/rows.ts"
+export { MAX_SOCKETS } from "../../kernel/core-ts/terminals/kernel/rows.ts"
+export { BLOCK_BASE, HandleField, MAX_FILES, SOCKET_BASE, TERMINAL_BASE } from "./core/row-layout.ts"
 
 /** What `flock` can ask for. */
 export enum Flock {

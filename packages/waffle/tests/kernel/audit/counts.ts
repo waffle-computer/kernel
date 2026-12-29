@@ -1,16 +1,6 @@
 /** Resources still in use, including those of a process that has not yet been collected. */
-import {
-  BLOCK_BASE,
-  F,
-  FILE_BASE,
-  FileKind,
-  I,
-  Kind,
-  MAX_FILES,
-  P,
-  PIPE_BASE,
-  PROC_BASE,
-} from "../core.ts"
+import { F, FILE_BASE, FileKind, I, Kind, P, PIPE_BASE, PROC_BASE } from "../core.ts"
+import { BLOCK_BASE, MAX_FILES } from "../core/row-layout.ts"
 import type { KernelTables } from "./processes.ts"
 
 function openFiles(words: Int32Array, afterKind?: (file: number) => void): number {
