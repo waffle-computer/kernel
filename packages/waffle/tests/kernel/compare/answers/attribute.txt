@@ -133,6 +133,12 @@ change the mode of somebody else's open file
 change the mode of a name that is open
   fd_filestat_set_mode → EBADF
 
+change the mode of a named FIFO
+  fd_filestat_set_mode → 0
+  /open/fifo: mode 0644 → 0640, changed then → now
+  with a disk:
+    + tells the disk that something has changed
+
 change the mode of a pipe
   fd_filestat_set_mode → 0
 
@@ -256,6 +262,12 @@ set the times of nothing to what is given and to now
   fd_filestat_set_times → EINVAL
   answers 28,28
   no Linux has checked this: times that no program there can ask for
+
+set the times of a named FIFO
+  fd_filestat_set_times → 0
+  /open/fifo: read then → -1234567890123, written then → 9876543210987, changed then → now
+  with a disk:
+    + tells the disk that something has changed
 
 set the times of a pipe
   fd_filestat_set_times → 0

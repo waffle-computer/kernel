@@ -1,5 +1,7 @@
 import { afterAll, expect, test } from "bun:test"
-import { check, checkDisk, PAGE, StoreErrno as Errno, OpenFlag } from "../../kernel/core.ts"
+import { check } from "../../kernel/audit/store.ts"
+import { checkDisk } from "../../kernel/audit/disk.ts"
+import { PAGE, StoreErrno as Errno, OpenFlag } from "../../kernel/core.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { ROOT_BLOCKS, SEGMENT, SEGMENT_BLOCKS, Space } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"

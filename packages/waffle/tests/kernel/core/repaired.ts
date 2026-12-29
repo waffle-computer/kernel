@@ -68,6 +68,7 @@ import { childOf, NEXT, secondThread, START, thread } from "./relatives.ts"
 import { smallCases } from "./repaired-calls.ts"
 import { fileCases } from "./repaired-files.ts"
 import { socketCases } from "./repaired-sockets.ts"
+import { waitCases } from "./repaired-waits.ts"
 import "./timers.ts"
 import "./with-terminals.ts"
 import { chooseCore } from "./version.ts"
@@ -888,7 +889,7 @@ const cases: Cases = {
 const chosen = coreNamed(process.env.LAB_CORE)
 stopClock()
 await chooseCore(chosen, coreFile)
-const all = { ...cases, ...smallCases, ...fileCases, ...socketCases }
+const all = { ...cases, ...smallCases, ...fileCases, ...socketCases, ...waitCases }
 await runCases(chosen === Core.TYPESCRIPT ? turned(all) : all, () => false)
 
 /** The same cases, each of which has to fail. */

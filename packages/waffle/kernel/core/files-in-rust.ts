@@ -159,10 +159,9 @@ export class FilesInRust {
     if (typeof facts !== "object") return this.core.sure(facts)
     return facts.stat ? 0 : -Errno.NOENT
   }
-  /** Takes a name away when it is still the one of this file, and nobody has changed that. Otherwise `BLOCK`, so that the page looks again. */
+  /** Keep a replacement or a file somebody has written to. A change of mode alone need not make the page look again. */
   unlinkSeen(path: string, stat: Stat): number {
-    const asSeen = { acts: ActsAs.Itself, expected: stat, unchanged: stat, changed: stat }
-    return orAgain(this.core.sure(this.unlink(path, asSeen)))
+    return orAgain(this.core.sure(this.unlink(path, whileAs(stat))))
   }
   /** All that a file of `/proc` says, or a negative errno. `handle` is what the page has open there, with a look at its rights. */
   textOf(handle: number): Uint8Array<ArrayBuffer> | number | undefined {

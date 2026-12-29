@@ -279,6 +279,8 @@ export enum P {
   KeptMemory = 90,
   /** The inode that a `truncate` by name of this thread cuts in several steps, or 0. It counts as open meanwhile. Only the core in Rust does that. */
   Cuts = 91,
+  /** The wait list of this thread's blocking file call in Rust, or zero between calls. */
+  WaitList = 92,
   /**
    * Behind the others, so that a process that has few open files needs no more than the start of its row. A multiple of 16, for the
    * processor's cache, and so is the length: otherwise two processes in different Workers would write to one cache line. Between

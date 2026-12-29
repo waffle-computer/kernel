@@ -23,7 +23,7 @@ use crate::signals::{
 };
 use crate::sockets;
 use crate::terminals;
-use crate::waits::wait_alone;
+use crate::waits::{self, wait_alone};
 use crate::watches::drop_all_of;
 use abi::layout::{
     ChildNews, Errno, FileKind, Job, Life, LongTime, Over, ProcessState, WaitFor, wait_event,
@@ -228,7 +228,7 @@ pub fn leave(me: Locked, slot: Slot, status: Status, now: Moment) {
     if is_over && row.exit().is(None) {
         me.set(row.exit(), Some(status));
     }
-    terminals::end_call(me, slot);
+    waits::end_call(me, slot);
     drop_use(me, row, row.uses());
     drop_use(me, row, row.uses_too());
     end_cut(me, row);

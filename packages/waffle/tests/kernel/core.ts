@@ -51,7 +51,7 @@ export {
   WorkerState,
 } from "../../kernel/core-ts/combined/kernel/layout.ts"
 export { beganIn, begin, FIRST_PROCESS_LOAD } from "../../kernel/core-ts/combined/kernel/memory.ts"
-export { check, checkDisk } from "../../../../lab/files/src/shared/check.ts"
+export { hasOwnRoom, volumeIn } from "../../kernel/core-ts/files/src/shared/mounts.ts"
 export {
   AskField,
   COLD_MAP,
@@ -62,7 +62,11 @@ export {
   END,
   HAS_SOURCE,
   HandleField,
+  INLINE_NAME_WORDS,
   IS_RETIRED,
+  isStaying,
+  LONGEST_NAME,
+  OVERFLOW_WORDS,
   InodeField,
   LAST_COOKIE,
   LAST_FILE,
@@ -97,7 +101,7 @@ export { leftInMemory } from "../../kernel/core-ts/files/src/shared/disk-state.t
 export { LOCK_MISUSED, LockMisused, LockTaken } from "../../kernel/core-ts/files/src/shared/lock.ts"
 export { MORE, stepPages } from "../../kernel/core-ts/files/src/shared/shared-store.ts"
 export { after as afterSteps, Mishap } from "../../../../lab/combined/core/mishap.ts"
-export { brokenRules, brokenRulesLocked } from "../../../../lab/isolation/rules.ts"
+export { newRules } from "../../../../lab/isolation/rules.ts"
 export { Disposition } from "../../kernel/core-ts/combined/kernel/kernel.ts"
 export { Waiter } from "../../kernel/core-ts/late/askings.ts"
 export { Questions } from "../../kernel/core-ts/late/questions.ts"

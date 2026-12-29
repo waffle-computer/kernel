@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { answerOf } from "../../../kernel/core/reply.ts"
-import { brokenRules, Errno, MaskChange } from "../../kernel/core.ts"
+import { brokenRules } from "../../kernel/audit/rules.ts"
+import { Errno, MaskChange } from "../../kernel/core.ts"
 import { aloneOf } from "../engine.ts"
 import { setWorkerOf } from "../parts/scene.ts"
 import { formatTables, PAGES_WORKER, tablesForPage } from "../parts/tables.ts"

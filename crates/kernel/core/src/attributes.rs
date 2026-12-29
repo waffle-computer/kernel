@@ -170,9 +170,21 @@ pub fn node_behind(file: &File) -> Result<Node, Refusal> {
 }
 /// The same for whoever changes more than its bytes, with the handle, which knows by which name the file was found.
 #[inline(always)]
-fn opened_inode(file: &File) -> Result<(HandleId, InodeId), Refusal> {
-    let handle = file.handle().get().ok_or(Refusal::NotHere)?;
-    Ok((handle, changeable(node_behind(file)?)?))
+fn opened_inode(
+    file: &File,
+    behind: Behind,
+    otherwise: Errno,
+) -> Result<(HandleId, InodeId), Refusal> {
+    // A FIFO keeps the handle for its name separately from the pipe that carries its bytes.
+    let word = if let Behind::Fifo = behind {
+        file.name()
+    } else {
+        behind.stored_or(otherwise)?;
+        file.handle()
+    };
+    let handle = word.get().ok_or(Refusal::NotHere)?;
+    let node = handle.row().node().get().ok_or(Refusal::NotHere)?;
+    Ok((handle, changeable(node)?))
 }
 #[inline(always)]
 pub fn node_on(handle: &Word<OrZero<HandleId>>) -> Result<Node, Refusal> {
@@ -283,8 +295,7 @@ pub extern "C" fn chmod_open(caller: u32, fd: i32, mode: u32) -> Answer {
         if let Behind::Pipe(_) | Behind::Tty | Behind::Master = behind {
             return set_nameless_mode(*edit, who, file, mode, ms);
         }
-        behind.stored_or(Errno::ESPIPE)?;
-        let (handle, inode) = opened_inode(file)?;
+        let (handle, inode) = opened_inode(file, behind, Errno::ESPIPE)?;
         set_mode(edit, who, inode, mode, ms)?;
         tell_open(*edit, told::ATTRIBUTES, inode, handle);
         Ok(())
@@ -405,8 +416,7 @@ pub extern "C" fn set_times(
         if let Behind::Pipe(_) = behind {
             return give_pipe_times(*edit, Who::of(me.process), file, new, ms);
         }
-        behind.stored_or(Errno::EBADF)?;
-        let (handle, inode) = opened_inode(file)?;
+        let (handle, inode) = opened_inode(file, behind, Errno::EBADF)?;
         give_times(edit, Who::of(me.process), inode, new, ms)?;
         tell_open(*edit, new.change(), inode, handle);
         Ok(())

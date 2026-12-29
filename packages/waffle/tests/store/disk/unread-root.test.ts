@@ -1,5 +1,6 @@
 import { afterAll, expect, test } from "bun:test"
-import { checkDisk, OpenFlag, PAGE } from "../../kernel/core.ts"
+import { checkDisk } from "../../kernel/audit/disk.ts"
+import { OpenFlag, PAGE } from "../../kernel/core.ts"
 import { HandleLost, Unreadable } from "../../../store/disk/disk-file.ts"
 import { leadsToSame, R, readRoots } from "../../../store/disk/root.ts"
 import { BadFile } from "../bad-file.ts"

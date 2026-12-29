@@ -74,6 +74,7 @@ export class StoredContents implements Contents {
     private readonly slot: number,
     readonly facts: ProgramFacts,
     private readonly by: Unfinished,
+    private readonly core?: Pick<RustCore, "stillOpenBy">,
   ) {}
   get key(): string {
     return this.facts.key
@@ -107,7 +108,9 @@ export class StoredContents implements Contents {
     return this.files.keep(slot, this.facts.handle)
   }
   close(): void {
-    this.files.close(this.slot, this.facts.handle)
+    const { handle } = this.facts
+    if (this.core && !this.core.stillOpenBy(handle, this.by)) return
+    this.files.close(this.slot, handle)
   }
 }
 /** Programs in files that are not in the store, such as those in a folder of the computer in Node. */
@@ -278,7 +281,7 @@ async function compileInRust(
     if (!opened) return undefined
     return await compileOpen(compiler, aheadOf(core, opened, by))
   } finally {
-    if (opened) core.forgetProgram(NO_THREAD, opened.handle)
+    if (opened) await core.forgetAhead(opened.handle, compiler.files.lock)
   }
 }
 function aheadOf(core: RustCore, { handle, key, size }: ProgramFacts, by: Unfinished): Ahead {

@@ -13,6 +13,11 @@ const cases: readonly ScriptCase[] = [
     ),
   },
   {
+    name: "a copy between large folders can open the source and destination together",
+    script: "listing large",
+    out: lines("destination with source open: 256 names"),
+  },
+  {
     name: "a listing goes on from a place that it gave",
     script: "listing places",
     out: lines("9 and 2993 make all: 1", "the same from that place: 1"),

@@ -1,5 +1,6 @@
 import { afterAll, expect, test } from "bun:test"
-import { checkDisk, OpenFlag, PAGE, StoreErrno as Errno } from "../../kernel/core.ts"
+import { checkDisk } from "../../kernel/audit/disk.ts"
+import { OpenFlag, PAGE, StoreErrno as Errno } from "../../kernel/core.ts"
 import { Damaged } from "../../../store/disk/damage.ts"
 import { HandleLost } from "../../../store/disk/disk-file.ts"
 import { MemoryFile } from "../memory-file.ts"

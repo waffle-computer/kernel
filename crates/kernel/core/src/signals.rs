@@ -3,7 +3,7 @@
 use crate::ends::{dismiss, finish_when_left};
 use crate::groups::{Group, is_orphaned};
 use crate::signal_files;
-use crate::terminals::end_call;
+use crate::waits::end_call;
 use abi::layout::{ChildNews, Job, Over, ProcessState};
 use ground::ids::Slot;
 use ground::lock::{Locked, Quiet};
