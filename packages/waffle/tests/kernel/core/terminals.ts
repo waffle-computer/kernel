@@ -1,4 +1,5 @@
 /** The calls on terminals of a program without code, and what stops in the middle of them. */
+import { setProcessWord } from "../processes.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
 import { Signal } from "../../../kernel/core-ts/combined/kernel/layout.ts"
@@ -57,7 +58,7 @@ function inChild(h: Hand, act: () => void): Task {
   const { kernel, seat } = h.world
   const slot = kernel.fork(h.task.slot)
   if (slot < 0) throw new Error(`fork: ${slot}`)
-  kernel.setProc(slot, P.Worker, OTHER)
+  setProcessWord(kernel, slot, P.Worker, OTHER)
   const { task } = h
   const child = new Task(slot, kernel.proc(slot, P.Pid))
   seat.proc = child

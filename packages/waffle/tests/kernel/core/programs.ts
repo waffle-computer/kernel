@@ -1,4 +1,5 @@
 /** The calls of a program, for the small kernels of `../world.ts`, which have none. */
+import { setProcessWord } from "../processes.ts"
 import type { Calls } from "../../../kernel/abi/calls.ts"
 import { causeOf, parkPlacement, type Placement, type Seat } from "../../../kernel/abi/placement.ts"
 import { TypeFlag } from "../../../kernel/abi/socket-wire.ts"
@@ -122,7 +123,7 @@ export function joinApp(
   words[APP_BASE + App.First] = app
   words[APP_BASE + App.Owner] = owner
   words[APP_BASE + App.Left] = 1
-  kernel.setProc(task.slot, P.App, 1)
+  setProcessWord(kernel, task.slot, P.App, 1)
 }
 
 /** What happens where a program would sleep. Its call goes on afterwards. Without it, the call is over for the test. */

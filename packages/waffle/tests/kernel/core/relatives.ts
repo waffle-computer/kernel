@@ -1,4 +1,5 @@
 /** Other processes and threads for the cases. A Worker of a page needs these too, so nothing here asks for Bun or Node. */
+import { setProcessWord } from "../processes.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Job, P, Task } from "../core.ts"
 
@@ -10,7 +11,7 @@ export const childOf = (h: Hand, task: Task, worker?: number): Task => {
   const { kernel } = h.world
   const slot = kernel.fork(task.slot)
   if (slot < 0) throw new Error(`fork: ${slot}`)
-  if (worker !== undefined) kernel.setProc(slot, P.Worker, worker)
+  if (worker !== undefined) setProcessWord(kernel, slot, P.Worker, worker)
   return new Task(slot, kernel.proc(slot, P.Pid))
 }
 /** Another thread of a process, which has begun when it `runs`. Answers its row. */

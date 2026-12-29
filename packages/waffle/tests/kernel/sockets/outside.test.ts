@@ -1,5 +1,5 @@
 /** What the page is told of connections that it holds. */
-import { createHost } from "../processes.ts"
+import { createHost, setProcessWord } from "../processes.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { DnsRcode, DnsType, nameQuery, responseRcode } from "../../../browser/net/dns-message.ts"
 import { NetConnectError } from "../../../browser/net/outbound.ts"
@@ -343,12 +343,12 @@ test("a listener goes on after its process had no descriptor left, and answers t
   const over = outside.acceptAll(listener, ({ fd }) => void taken.push(fd)).catch(String)
   dial()
   await until(() => taken.length === 1)
-  page.setProc(outside.slot, P.FileLimit, taken[0]! + 1)
+  setProcessWord(page, outside.slot, P.FileLimit, taken[0]! + 1)
   dial()
   dial()
   await Bun.sleep(30)
   expect(taken.length).toBe(1)
-  page.setProc(outside.slot, P.FileLimit, 0)
+  setProcessWord(page, outside.slot, P.FileLimit, 0)
   await until(() => taken.length === 3)
   await listener.close()
   expect(await over).toBe("Error: errno 8")
