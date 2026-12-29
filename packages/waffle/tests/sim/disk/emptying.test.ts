@@ -2,8 +2,6 @@
  * One program fills a long file whose contents are elsewhere, and another one empties it. Both go in steps. Whoever looks
  * in between may see the file as it was before, a part of it from the start on, or an empty one, but never a hole.
  */
-import { awaitsContents } from "../../kernel/audit/late-files.ts"
-import { stepPages } from "./step.ts"
 import { expect, test } from "bun:test"
 import { BLOCK as WAIT } from "../../../kernel/abi/calls.ts"
 import { check } from "../../kernel/audit/store.ts"
@@ -14,6 +12,7 @@ import {
   PAGE,
   STEP_PAGES,
   SharedLock,
+  stepPages,
   newStat,
   OpenFlag,
   ROOT_INO,
@@ -60,7 +59,7 @@ class Filler extends Files {
   /** One that opens the file looks what it needs each time, and goes on where it was. */
   goOn(row: number, steps: number): void {
     this.budget = steps
-    while (this.budget > 0 && awaitsContents(this, row)) {
+    while (this.budget > 0 && this.isElsewhere(row)) {
       const result = this.fillContents(row, SOURCE, BYTES)
       if (result === WAIT) break
       expect(result).toBe(0)
@@ -114,7 +113,7 @@ function expectNoHole(bytes: Uint8Array | undefined): void {
 /** As the kernel shortens a file by its path: first its contents come, unless nothing will be left of them. */
 function shorten(files: Files, row: number, size: number): void {
   const handle = files.open(ROOT_INO, PATH, OpenFlag.WRITE, 0)
-  if (awaitsContents(files, row) && size > 0) expect(files.fillContents(row, SOURCE, BYTES)).toBe(0)
+  if (files.isElsewhere(row) && size > 0) expect(files.fillContents(row, SOURCE, BYTES)).toBe(0)
   expect(files.truncate(handle, size)).toBe(0)
   files.close(handle)
 }

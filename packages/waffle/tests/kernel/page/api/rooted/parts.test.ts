@@ -94,7 +94,7 @@ test("whoever waits for a lock hears at once that nobody wants it, and the locks
     await locks.stop()
     if (ended) {
       expect(ended).toHaveBeenCalledTimes(1)
-      expect(ended.mock.results[0]!.value).toBeDefined()
+      expect(typeof ended.mock.results[0]!.value).toBe("boolean")
     }
   } finally {
     ended?.mockRestore()

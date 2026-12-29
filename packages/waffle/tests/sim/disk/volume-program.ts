@@ -1,4 +1,3 @@
-import { stepPages } from "./step.ts"
 import {
   FileType,
   Head,
@@ -10,6 +9,7 @@ import {
   type StoreStat as Stat,
   Time,
   checksum,
+  stepPages,
 } from "../../kernel/core.ts"
 import { nsAt } from "../../../store/time.ts"
 import { Damaged } from "../../../store/disk/damage.ts"

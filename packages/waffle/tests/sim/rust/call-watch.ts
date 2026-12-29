@@ -1,4 +1,3 @@
-import { stepPages } from "../disk/step.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import {
   DiskState,
@@ -7,6 +6,7 @@ import {
   type KernelLayout,
   LoadField,
   LoadState,
+  stepPages,
   StoreErrno as Errno,
 } from "../../kernel/core.ts"
 import { Ended, type Tables } from "../disk/calls.ts"

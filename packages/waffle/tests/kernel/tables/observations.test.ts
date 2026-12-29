@@ -1,10 +1,9 @@
-import { stepPages } from "../../sim/disk/step.ts"
 import { expect, test } from "bun:test"
 import { awaitsContents, fillIdentity } from "../audit/late-files.ts"
 import { listenersOf } from "../audit/sockets.ts"
 import {
   COMPUTED, FileType, FIRST_VOLUME, InodeField as I, kernelLayout, MAX_SOCKETS, ON_DISK,
-  Socket, SOCKET_BASE, SocketState, TYPE_SHIFT,
+  Socket, SOCKET_BASE, SocketState, TYPE_SHIFT, stepPages,
 } from "../core.ts"
 import { socketsAtWork, socketsInUse } from "../page/sockets.ts"
 
@@ -53,8 +52,8 @@ test("two listeners on one port stay distinct, and only a listener with a port i
 })
 
 test("a short write takes whole pages up to the cache share or the limit", () => {
-  expect(stepPages({ pages: 256 })).toBe(16)
-  expect(stepPages({ pages: 1023 })).toBe(63)
-  expect(stepPages({ pages: 1024 })).toBe(64)
-  expect(stepPages({ pages: 2048 })).toBe(64)
+  expect(stepPages({ ...at, pages: 256 })).toBe(16)
+  expect(stepPages({ ...at, pages: 1023 })).toBe(63)
+  expect(stepPages({ ...at, pages: 1024 })).toBe(64)
+  expect(stepPages({ ...at, pages: 2048 })).toBe(64)
 })
