@@ -10,9 +10,12 @@ import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { bootReleased } from "../check.ts"
 import { Doing, G, Job } from "../core.ts"
 import { testReleased } from "../program-tests.ts"
-import { besideHost } from "../scene.ts"
+import { ALL_STEPS_HANG_MS, besideHost } from "../scene.ts"
 import { auditKernel } from "../audit/kernel.ts"
 
+// These forks exhaust every retry while checked Rust pauses on each store. Keep the refusal in place until the guest exits.
+const noRoomTest = (name: string, work: () => Promise<void>): void =>
+  testReleased(name, work, ALL_STEPS_HANG_MS)
 const KILLED = 137
 /** The status of a program that a fault of its own has ended. */
 const FAULT = 1
@@ -92,7 +95,7 @@ testReleased("a parent that finds no room for an instance of its own waits for o
   })
   await goesOn(host)
 })
-testReleased("a parent for which there is never room ends after a while", async () => {
+noRoomTest("a parent for which there is never room ends after a while", async () => {
   const host = await bootOne()
   let copies = 0
   const { refused } = refuseCopies(() => ++copies > 1, Infinity)
@@ -106,7 +109,7 @@ testReleased("a parent for which there is never room ends after a while", async 
   engine.doing = doing
   await goesOn(host)
 })
-testReleased("an instance that was only kept doesn't mean that there is memory again", async () => {
+noRoomTest("an instance that was only kept doesn't mean that there is memory again", async () => {
   // On a busy computer the script below can need three shells. Those of the last two that end are kept, with their copies.
   const host = await bootOne({ kept: { slots: 2, pages: 480, grown: 32 } })
   await sh(host, "(sleep 0.05; :); :")
@@ -153,7 +156,7 @@ async function homeIsIdle(host: SuspendHost): Promise<void> {
 }
 /** It computes for more than one slice. */
 const COMPUTES = "(i=0; while [ $i -lt 30000 ]; do i=$((i+1)); done); echo parent"
-testReleased("an engine that has given a memory again may have none the next time", async () => {
+noRoomTest("an engine that has given a memory again may have none the next time", async () => {
   const host = await bootOne()
   takeAllButOne(host)
   // Nobody knew before.
@@ -269,7 +272,7 @@ class GivingUp extends SuspendHost {
     super.bury(...given)
   }
 }
-testReleased("one for which there is never room ends, and its parent hears of it", async () => {
+noRoomTest("one for which there is never room ends, and its parent hears of it", async () => {
   const host = (await bootOne({ spread: Spread.CROWDED, Host: GivingUp })) as GivingUp
   // Nobody else is taken from the queue while the first one waits.
   const { refused } = refuseCopies(() => host.counters.taken === 1 && !host.hasGivenUp, Infinity)
