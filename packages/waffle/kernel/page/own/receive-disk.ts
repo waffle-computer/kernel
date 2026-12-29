@@ -44,7 +44,7 @@ function prepare({ version, prepare: core, at, bell }: PrepareDisk): void {
   if (version !== TABLES_VERSION) return
   try {
     const kernel = new Kernel(wordsOf(core), at, DISK_OWNER, bell)
-    const begin = diskFrom(core)?.(kernel)
+    const begin = diskFrom(core, kernel)
     if (begin) first = { kernel, begin }
   } catch {
     // A failed speculation is retried with the actual setup, where the page can hear the error.

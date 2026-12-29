@@ -317,7 +317,10 @@ describe.if(isInRust())("with the core in Rust", () => {
   })
   test("a page that couldn't make its instance says so once it needs it", async () => {
     const opening = Promise.withResolvers<void>()
-    const { start, giveModule, giveLock, endDisk, held } = begin({ isBroken: true, opening: opening.promise })
+    const { start, giveModule, giveLock, endDisk, held } = begin({
+      isBroken: true,
+      opening: opening.promise,
+    })
     await askedForPrograms()
     await giveModule()
     await until(() => steps.includes(Step.TABLES))

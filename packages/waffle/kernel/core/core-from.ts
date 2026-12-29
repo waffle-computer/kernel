@@ -22,6 +22,7 @@ export const coreFrom = (
 /** Linking a disk instance does not touch the tables. Call the result only once the Worker may use its area. */
 export const diskFrom = (
   modules: CoreModules | undefined,
-): ((around: Around) => () => DiskParts) | undefined => insistOnNone(modules)
+  _around: Around,
+): (() => DiskParts) | undefined => insistOnNone(modules)
 /** What the Worker of the lanes needs beside that. */
 export const LaneCore: typeof InRust | undefined = undefined

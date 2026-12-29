@@ -7,7 +7,7 @@ import type { StartMachine } from "../../../kernel/page/api/page.ts"
 import { createRuntime, startWith } from "../../../kernel/page/api/start.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { areaOf } from "../../../kernel/core/tables.ts"
-import type { DiskSetup, PrepareDisk } from "../../../kernel/page/disk-messages.ts"
+import type { DiskSetup } from "../../../kernel/page/disk-messages.ts"
 import { FirstWorkers } from "../../../kernel/page/first-workers.ts"
 import { sourcesOf } from "../../../kernel/page/sources.ts"
 import { System } from "../../../kernel/page/system.ts"
@@ -39,7 +39,8 @@ const READY = { ready: true }
 /** Keeps where it is from and what the page has told it. */
 class StartedWorker extends PlayedWorker {
   readonly told: unknown[] = []
-  readonly linked: PrepareDisk[] = []
+  readonly linked: unknown[] = []
+  refuseModule = false
   private readonly gone = Promise.withResolvers<void>()
   constructor(readonly from: string) {
     super()
@@ -48,7 +49,8 @@ class StartedWorker extends PlayedWorker {
   override postMessage(message?: unknown): void {
     super.postMessage(message)
     if (typeof message === "object" && message !== null && "prepare" in message) {
-      this.linked.push(message as PrepareDisk)
+      if (this.refuseModule) throw new DOMException("cannot copy the module", "DataCloneError")
+      this.linked.push(message.prepare)
       return
     }
     this.told.push(message)
@@ -179,7 +181,7 @@ test("both Workers begin before the page has loaded what starts them, and the st
   const disk = await told(DISK)
   const { core, at } = disk.lives()
   expect(disk.linked).toHaveLength(isInRust() ? 1 : 0)
-  if (core) expect(disk.linked[0]!.prepare).toBe(core)
+  if (core) expect(disk.linked[0]).toBe(core)
   // What this one does in the tables, it does in the language of the programs' Workers. There is room for that.
   expect(core !== undefined).toBe(isInRust())
   if (core) expect(areaOf(core, at, DISK_OWNER)).toHaveLength(AREA.BYTES)
@@ -199,13 +201,26 @@ test.skipIf(!isInRust())("only a waiting disk Worker gets the core before its se
   const modules = (await modulesFor(Core.RUST, coreFile, at))!
   const setup = { version: TABLES_VERSION, at, prepare: modules }
   first.make.prepareDisk?.(diskSource, setup)
-  expect(disk.linked).toEqual([setup])
+  expect(disk.linked).toEqual([modules])
   expect(disk.told).toEqual([])
   first.end()
   expect(disk.isEnded).toBe(true)
   first.make.prepareDisk?.(diskSource, setup)
   expect(disk.linked).toHaveLength(1)
   expect(from(DISK)).toHaveLength(1)
+})
+
+test.skipIf(!isInRust())("a failed early send replaces only the disk Worker", async () => {
+  const { word } = begin()
+  from(DISK)[0]!.refuseModule = true
+  const next = await told(DISK, 2)
+  expect(next.linked).toEqual([])
+  expect(next.lives().core).toBeDefined()
+  next.mounts()
+  await finish()
+  expect(await word).toBe("ready")
+  expect(endedOf(DISK)).toEqual([true, false])
+  expect(endedOf(PROGRAM)).toEqual([false])
 })
 
 test("files in memory need no disk Worker, so none begins", async () => {

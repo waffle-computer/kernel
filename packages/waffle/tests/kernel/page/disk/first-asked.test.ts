@@ -31,24 +31,29 @@ test("a disk Worker has the site's folder before it asks for its first lock", as
   expect(said).toEqual([Noted.FOLDER, Noted.ANSWER, Noted.LOCK, { otherLocks: true }])
 })
 
-test.skipIf(!isInRust())("linking the disk leaves its area to its current owner and skips the bridge", async () => {
-  const at = kernelLayout()
-  const modules = (await modulesFor(Core.RUST, coreFile, at))!
-  const kernel = new Kernel(wordsOf(modules), at, DISK_OWNER)
-  let reads = 0
-  const start = diskFrom({
-    ...modules,
-    get bridge() {
-      reads++
-      return modules.bridge
-    },
-  })
-  const area = areaOf(modules, at, DISK_OWNER)
-  const previous = 0xa5
-  area.fill(previous)
-  const begin = start!(kernel)
-  expect(area.every((value) => value === previous)).toBe(true)
-  expect(begin().make).toBeFunction()
-  expect(area.every((value) => value === 0)).toBe(true)
-  expect(reads).toBe(0)
-})
+test.skipIf(!isInRust())(
+  "linking the disk leaves its area to its current owner and skips the bridge",
+  async () => {
+    const at = kernelLayout()
+    const modules = (await modulesFor(Core.RUST, coreFile, at))!
+    const kernel = new Kernel(wordsOf(modules), at, DISK_OWNER)
+    let reads = 0
+    const area = areaOf(modules, at, DISK_OWNER)
+    const previous = 0xa5
+    area.fill(previous)
+    const begin = diskFrom(
+      {
+        ...modules,
+        get bridge() {
+          reads++
+          return modules.bridge
+        },
+      },
+      kernel,
+    )!
+    expect(area.every((value) => value === previous)).toBe(true)
+    expect(begin().make).toBeFunction()
+    expect(area.every((value) => value === 0)).toBe(true)
+    expect(reads).toBe(0)
+  },
+)
