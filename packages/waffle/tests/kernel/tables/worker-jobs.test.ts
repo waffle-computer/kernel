@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from "bun:test"
-import { G, NONE, W, WORKER_BASE, WorkerState } from "../core.ts"
+import { G, Job, NONE, P, W, WORKER_BASE, WorkerState } from "../core.ts"
 import { chooseForFile } from "../scene.ts"
-import { beginWorker, demandWorker, finishJob, nextJob, queuedJobs, roomForWorkers, setRoom, setSpare } from "../worker-jobs.ts"
+import { addProgram, setIdle, beginWorker, demandWorker, finishJob, nextJob, queuedJobs, roomForWorkers, setRoom, setSpare } from "../worker-jobs.ts"
 import { makeWorld } from "../world.ts"
 
 await chooseForFile(afterAll)
@@ -34,4 +34,27 @@ test("a request for a spare Worker leaves the other Worker rows alone", () => {
   setSpare(kernel, false)
   expect(words[here + W.Spare]).toBe(0)
   expect(words[next + W.State]).toBe(state)
+})
+
+test("a busy Worker takes its registered thread job and clears the job on completion", () => {
+  const { kernel, seat } = makeWorld()
+  const { worker, words } = kernel
+  const row = WORKER_BASE + worker * W.WORDS
+  const program = 7
+  const argument = 42
+  addProgram(kernel, program, Job.Thread)
+  beginWorker(kernel)
+  setIdle(kernel, false)
+  expect(words[row + W.State]).toBe(WorkerState.Busy)
+  const home = seat.proc.slot
+  const thread = (kernel.core ?? kernel).spawnThread(home, program, argument, 0n)
+  expect(thread).toBeGreaterThan(0)
+  const slot = nextJob(kernel)
+  expect(slot).toBeGreaterThanOrEqual(0)
+  expect(kernel.proc(slot, P.Home)).toBe(home)
+  expect(kernel.proc(slot, P.Thread)).toBe(thread)
+  expect(kernel.takeJob(slot)).toMatchObject({ kind: Job.Thread, module: program, value: argument })
+  finishJob(kernel, slot)
+  expect(kernel.proc(slot, P.Job)).toBe(Job.None)
+  expect(nextJob(kernel)).toBe(NONE)
 })

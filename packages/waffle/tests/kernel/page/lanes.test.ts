@@ -291,7 +291,9 @@ function giveAndKill({ kernel, memory, at }: System): boolean {
     descriptors: [NONE, NONE, NONE],
   })
   const pid = startFor(kernel, createHost(kernel, PAGE_OWNER), start)
+  expect(pid).toBeGreaterThan(0)
   const slot = nextJob(first)
+  expect(slot).toBeGreaterThanOrEqual(0)
   first.giveJob(slot, LANES, first.takeJob(slot))
   kernel.kill(pid, Signal.KILL)
   return kernel.dyingIn(LANES) === pid

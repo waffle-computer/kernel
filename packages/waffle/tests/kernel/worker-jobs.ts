@@ -17,8 +17,12 @@ export function setIdle(kernel: Kernel, idle: boolean): void {
 }
 
 /** A Worker can look for work without finding any. A fixture that finishes a job must have one. */
-export const nextJob = (kernel: Kernel, mayQueue = true): number =>
-  (kernel.core ?? kernel).nextJob(mayQueue)
+export function nextJob(kernel: Kernel, mayQueue = true): number {
+  const slot = (kernel.core ?? kernel).nextJob(mayQueue)
+  if (!Number.isInteger(slot) || slot < NONE || slot >= kernel.at.processes)
+    throw new Error(`invalid job slot: ${slot}`)
+  return slot
+}
 
 export function finishJob(kernel: Kernel, slot: number): void {
   if (slot === NONE) throw new Error("no job for this Worker")
