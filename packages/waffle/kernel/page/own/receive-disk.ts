@@ -81,7 +81,7 @@ async function serve(
 ): Promise<void> {
   let parts: DiskParts | undefined
   try {
-    const look = volume && await lookFirst()
+    const look = volume && (await lookFirst())
     if (!pending) return
     if (!(await isTaken(navigator.locks, pageLock))) return post({ otherLocks: true })
     if (!pending) return
@@ -90,7 +90,7 @@ async function serve(
     if (!pending) return
     post({ here: true })
     if (look) void tellSign(look)
-    const opened = volume && await openOwn(look)(volume.name, volume.patience, tellStage)
+    const opened = volume && (await openOwn(look)(volume.name, volume.patience, tellStage))
     // A page that has given this Worker up may have another one with the same place in the tables.
     await going.promise
     if (!pending || !first) return

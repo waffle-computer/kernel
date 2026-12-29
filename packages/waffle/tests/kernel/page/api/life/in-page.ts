@@ -218,7 +218,10 @@ const inPage = {
     const answered = Promise.withResolvers<void>()
     LockManager.prototype.request = function (this: LockManager, ...given: never[]) {
       const result = (request as (...args: never[]) => Promise<unknown>).apply(this, given)
-      void result.then(() => answered.resolve(), () => answered.resolve())
+      void result.then(
+        () => answered.resolve(),
+        () => answered.resolve(),
+      )
       return result
     } as typeof request
     holdLoading()

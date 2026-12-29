@@ -260,7 +260,11 @@ async function whileProgramsCome(
   const core = new source.PageInRust(kernel, modules, onError)
   if (!volume) core.makeReady()
   else if (!startDisk)
-    makeWorker?.prepareDisk?.(sources.disk, { version: TABLES_VERSION, prepare: modules, at, bell }, options.counted)
+    makeWorker?.prepareDisk?.(
+      sources.disk,
+      { version: TABLES_VERSION, prepare: modules, at, bell },
+      options.counted,
+    )
   return { kernel, core, modules }
 }
 /** One that a Worker has made itself has all copies, so it is worth more than a file of the build. */

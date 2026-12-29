@@ -307,17 +307,20 @@ diskCase("a discarded first disk keeps its charge until it confirms release", ()
   failedDownload(true),
 )
 
-diskCase("a first disk canceled after setup returns its references before termination", async () => {
-  const { runtime, word } = begin()
-  const disk = await told(DISK)
-  expect(disk.linked).toHaveLength(1)
-  const ending = runtime.dispose()
-  await expect(word).resolves.toBe("Runtime is disposed")
-  await ending.catch(() => {})
-  expect(disk.askedToDrop).toBe(true)
-  expect(disk.isEnded).toBe(true)
-  expect(locks.held.size).toBe(0)
-})
+diskCase(
+  "a first disk canceled after setup returns its references before termination",
+  async () => {
+    const { runtime, word } = begin()
+    const disk = await told(DISK)
+    expect(disk.linked).toHaveLength(1)
+    const ending = runtime.dispose()
+    await expect(word).resolves.toBe("Runtime is disposed")
+    await ending.catch(() => {})
+    expect(disk.askedToDrop).toBe(true)
+    expect(disk.isEnded).toBe(true)
+    expect(locks.held.size).toBe(0)
+  },
+)
 
 test("files in memory need no disk Worker, so none begins", async () => {
   const { word } = begin({})

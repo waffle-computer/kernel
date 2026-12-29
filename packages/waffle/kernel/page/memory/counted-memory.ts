@@ -15,7 +15,7 @@ export class CountedMemory {
   private readonly made: SharedArrayBuffer[] = []
   private isUsed = false
   private isOver = false
-  private pending?: Set<Worker>
+  private readonly pending = new Set<Worker>()
   private diskHasLock = false
 
   constructor(readonly ledger: RuntimeReservations) {}
@@ -52,16 +52,15 @@ export class CountedMemory {
   /** Preparation and setup can send the same memory to the same Worker. A replacement is another receiver. */
   sentToDisk(worker: Worker): void {
     this.mustGoOn()
-    this.pending ??= new Set()
     this.pending.add(worker)
   }
   /** From go-ahead the system observes the disk's lifetime lock like those of the other Workers. */
   diskTookOver(worker: Worker): void {
-    if (this.pending?.delete(worker)) this.diskHasLock = true
+    if (this.pending.delete(worker)) this.diskHasLock = true
   }
   /** Before go-ahead only a reply can return the charge. A missing reply must not delay disposal. */
   endDisk(worker: Worker): void {
-    if (!this.pending?.has(worker)) return worker.terminate()
+    if (!this.pending.has(worker)) return worker.terminate()
     const stop = (): void => {
       clearTimeout(limit)
       worker.onmessage = null
@@ -72,7 +71,8 @@ export class CountedMemory {
     worker.onmessage = ({ data }: MessageEvent<DiskDropped>) => {
       if (!data?.dropped) return
       stop()
-      if (this.pending?.delete(worker) && this.isOver && !this.pending.size && !this.diskHasLock) this.release()
+      if (this.pending.delete(worker) && this.isOver && !this.pending.size && !this.diskHasLock)
+        this.release()
     }
     try {
       worker.postMessage({ drop: true } satisfies DropDisk)
@@ -85,7 +85,7 @@ export class CountedMemory {
     if (this.isOver) return
     this.isOver = true
     if (locksReleased) this.diskHasLock = false
-    if (!this.pending?.size && !this.diskHasLock) this.release()
+    if (!this.pending.size && !this.diskHasLock) this.release()
   }
   private release(): void {
     for (const buffer of this.made.splice(0)) this.ledger.release(LABEL, buffer)
