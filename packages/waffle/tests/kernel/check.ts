@@ -1,5 +1,5 @@
 /** Run shell commands on the joined kernel under Bun, in one Worker without a disk, and compare their output. */
-import { countsOf } from "audit/counts.ts"
+import { countsOf } from "./audit/counts.ts"
 import { readFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
