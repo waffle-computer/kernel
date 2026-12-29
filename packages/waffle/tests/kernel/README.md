@@ -221,7 +221,9 @@ LAB_CORE=rust bun tests/kernel/core/proc-names.ts
 
 ## Random programs
 
-The ordinary and instrumented Rust builds run the same programs. The tests compare the two worlds as they run. For the first 1,000 steps of each recorded seed, they also check the calls, results, handled signals and wakeups against a digest every 100 steps. A failure names the seed and the interval, starting at step zero.
+The ordinary and instrumented Rust builds start each seed at the same fixed time. After each step the tests compare the calls dispatched, replies, handled signals, wakeups and complete memories of the surviving programs. They compare the tables and run consistency checks every 16 steps, starting at step zero, and at the end of the run.
+
+For the 200 recorded seeds, one digest covers each complete interval of 100 steps through step 999. Other seeds and longer runs keep the live comparisons. A shorter replay checks every complete recorded interval it reaches. A failure names the seed and interval.
 
 Use the modules built above. From `packages/waffle`, inspect a seed in `together`, `files`, `shared`, `terminals` or `disk`. For example, this shows the rename at step 874 of disk seed 3.
 
@@ -229,7 +231,11 @@ Use the modules built above. From `packages/waffle`, inspect a seed in `together
 bun tests/kernel/core/hard-tests.ts histories --show disk 3
 ```
 
-Each step shows the action, its return value, each process with its reply and handled signals, and the slots whose wake words moved. Run the same command on the earlier revision with its modules to see the old answers. A digest alone cannot recover them.
+Each step shows the calls that ran, the host result, the programs' replies and handled signals, the slots whose wake words moved, guest memory digests by slot and the table digests. A save lists only the calls its write callback actually ran. Use the same command on an earlier revision with its modules to see its answers. A digest alone cannot recover them.
+
+The memory digest covers the whole guest buffer after a call starts or resumes, including output written before a wait. The live comparison also checks idle guests. The record samples kernel, file store and file watch words on the regular 16-step schedule and at step 999. Extra table checks during diagnosis do not change the record.
+
+The table comparison and history ignore queue timestamps, command start times, lock diagnostics and even sequence counters. The disk cases also ignore timing counters, unused name bytes, free rows and completed load requests. The disk test reopens saved volumes and checks file data and metadata. Ordinary data blocks and pipe contents outside the tables are checked through the calls that read them. See `compared-tables.ts` and `core/beside-disk.ts` for the fields and `core/recorded-steps.test.ts` for examples.
 
 Run the first command below to print every changed interval across all 200 seeds. After checking the changes against the corresponding examples, use the second command to replace `core/answers/together.ts`. Both commands compare the builds. A disagreement prevents the write.
 

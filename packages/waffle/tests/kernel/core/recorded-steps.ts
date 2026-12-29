@@ -1,7 +1,6 @@
-/** One seed per line and one digest for every 100 steps, including the calls, their
- * answers, signals handled and wake words that moved. Both builds also compare live
- * memories and tables. See terminal-waits.ts for stopped foreground groups and
- * beside-disk.ts for the independent checks after reopening a volume.
+/** One seed per line and one digest for each 100 steps, including dispatches, answers,
+ * handled signals, wakeups, guest outputs and regular samples of the compared tables.
+ * See recorded-steps.test.ts for examples and beside-disk.ts for checks after reopening a volume.
  */
 import { comparedWords, type Tables } from "../compared-tables.ts"
 import { digestOfText, digestOfWords } from "../compare/look/bytes.ts"
@@ -31,13 +30,22 @@ export class Dispatches {
     this.touched.clear()
   }
 
-  call(slot: number, name: string, args: readonly number[], detail: string, memory: WebAssembly.Memory): void {
+  call(
+    slot: number,
+    name: string,
+    args: readonly number[],
+    detail: string,
+    memory: WebAssembly.Memory,
+  ): void {
     this.calls.push(`${slot} ${name}(${args.join()})${detail ? " " + detail : ""}`)
     this.touched.set(slot, memory)
   }
 
   outputs(): readonly (readonly [number, string])[] {
-    return Array.from(this.touched, ([slot, memory]) => [slot, digestOfWords(new Int32Array(memory.buffer))] as const)
+    return Array.from(
+      this.touched,
+      ([slot, memory]) => [slot, digestOfWords(new Int32Array(memory.buffer))] as const,
+    )
   }
 }
 

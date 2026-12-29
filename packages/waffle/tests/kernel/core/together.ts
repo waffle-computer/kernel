@@ -4,7 +4,13 @@
  * For the default seeds, recorded intervals also check dispatch, outputs and sampled table state.
  */
 import { TOGETHER as recorded } from "./answers/together.ts"
-import { Dispatches, RecordedSteps, RECORDED_STEPS, type History, type NoteInterval } from "./recorded-steps.ts"
+import {
+  Dispatches,
+  RecordedSteps,
+  RECORDED_STEPS,
+  type History,
+  type NoteInterval,
+} from "./recorded-steps.ts"
 import { BLOCK, type Calls, GONE } from "../../../kernel/abi/calls.ts"
 import { wrapped } from "../../../kernel/abi/gate.ts"
 import { causeOf, Jspi, jspiPlacement } from "../../../kernel/abi/placement.ts"
@@ -1148,18 +1154,23 @@ export function stepOf(dice: Dice, side: Side, slot: number, index: number): Ste
         run: (at) => {
           const bytes = new Uint8Array(at.runners.get(slot)!.place.memory!.buffer)
           for (let i = 0; i < path.length; i++) bytes[PATH + i] = path.charCodeAt(i)
-          return at.call(slot, "open", [
-            AT_CWD,
-            FOLLOW,
-            PATH,
-            path.length,
-            path.includes("new") ? Open.CREAT : 0,
-            path === "/open" ? 0x2 : 0x42,
-            0,
-            0,
-            0o666,
-            OUT,
-          ], path)
+          return at.call(
+            slot,
+            "open",
+            [
+              AT_CWD,
+              FOLLOW,
+              PATH,
+              path.length,
+              path.includes("new") ? Open.CREAT : 0,
+              path === "/open" ? 0x2 : 0x42,
+              0,
+              0,
+              0o666,
+              OUT,
+            ],
+            path,
+          )
         },
       }
     }
@@ -1257,8 +1268,13 @@ function compareSteps(
       .toSorted()
       .join("\n"),
   ) as [string, string]
-  if (one.dispatched.calls.length !== two.dispatched.calls.length || one.dispatched.calls.some((call, index) => call !== two.dispatched.calls[index]))
-    wrong.push(`dispatched ${one.dispatched.calls.join("; ")} and ${two.dispatched.calls.join("; ")}`)
+  if (
+    one.dispatched.calls.length !== two.dispatched.calls.length ||
+    one.dispatched.calls.some((call, index) => call !== two.dispatched.calls[index])
+  )
+    wrong.push(
+      `dispatched ${one.dispatched.calls.join("; ")} and ${two.dispatched.calls.join("; ")}`,
+    )
   if (a !== b) wrong.push(`the answers differ:\n${a}\nand\n${b}`)
   const [moved, movedToo] = sides.map((side, i) =>
     side
@@ -1283,6 +1299,28 @@ function compareSteps(
         .map((text) => `${name}: ${text}`),
     ),
   )
+}
+
+interface Observation {
+  readonly index: number
+  readonly action: string
+  readonly answer: Answer
+  readonly record: RecordedSteps | undefined
+  readonly compareTables: boolean
+}
+
+/** A diagnostic rerun checks extra steps. Only the regular samples belong in the history. */
+function checkStep(
+  sides: readonly [Side, Side],
+  before: readonly (readonly number[])[],
+  { index, action, answer, record, compareTables }: Observation,
+): string[] {
+  const sample = index % COMPARE_EVERY === 0 || index === RECORDED_STEPS - 1
+  const tables = compareTables || (sample && record) ? sides[1].comparable() : undefined
+  const wrong = compareSteps(sides, before, compareTables ? tables : undefined)
+  const change = record?.check(action, answer, sides[1], before[1]!, sample ? tables : undefined)
+  if (change) wrong.push(change)
+  return wrong
 }
 
 interface Result {
@@ -1397,12 +1435,13 @@ async function run(
       if (answers[0] !== answers[1]) return result(i, ["the results differ"])
     }
     for (const side of sides) await side.goOn()
-    const sample = i % COMPARE_EVERY === 0 || i === RECORDED_STEPS - 1
-    const check = i >= from && (i % every === 0 || i === steps - 1)
-    const tables = check || (sample && record) ? rust.comparable() : undefined
-    const wrong = compareSteps(sides, before, check ? tables : undefined)
-    const change = record?.check(action, resultOfStep, rust, before[1]!, sample ? tables : undefined)
-    if (change) wrong.push(change)
+    const wrong = checkStep(sides, before, {
+      index: i,
+      action,
+      answer: resultOfStep,
+      record,
+      compareTables: i >= from && (i % every === 0 || i === steps - 1),
+    })
     if (wrong.length > 0)
       return result(
         i,
