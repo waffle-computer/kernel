@@ -15,9 +15,6 @@
 
 #define IMPORT(name) __attribute__((import_module("runtime_proc"), import_name(name)))
 IMPORT("spawn") extern int32_t process_spawn(const char *request, uint32_t length);
-IMPORT("job_of") extern int32_t process_job_of(int32_t pid);
-IMPORT("wait_job") extern int32_t process_wait_job(int32_t job, int32_t flags, uint32_t *status);
-
 // The pid every FIFO pipe's ends are held under in its root's pipe registry. The build passes
 // it in as `-DFIFO_HOLDER`. No process has it.
 #ifndef FIFO_HOLDER
@@ -57,14 +54,12 @@ static int32_t spawn_spinner(const char *self) {
   return process_spawn(request, (uint32_t)length);
 }
 
-static uint32_t wait_status(int32_t pid, uint32_t *code) {
-  uint32_t status[2] = {0, 0};
-  int32_t job = process_job_of(pid);
-  int32_t result;
-  do result = process_wait_job(job, 0, status);
-  while (result == -EINTR);
-  *code = status[1];
-  return result == 0 ? status[0] : UINT32_MAX;
+static int termination_signal(pid_t pid) {
+  int status;
+  while (waitpid(pid, &status, 0) < 0) {
+    if (errno != EINTR) return -1;
+  }
+  return WIFSIGNALED(status) ? WTERMSIG(status) : 0;
 }
 
 int main(int argc, char **argv) {
@@ -139,8 +134,7 @@ int main(int argc, char **argv) {
   if (moved == 0) setpgid(child, child);
   CHECK(getpgid(child) == child);
   CHECK(kill(-child, SIGTERM) == 0);
-  uint32_t code = 0;
-  CHECK(wait_status(child, &code) == 1 && code == SIGTERM);
+  CHECK(termination_signal(child) == SIGTERM);
   CHECK(kill(-child, 0) == -1 && errno == ESRCH);
 
   // A second child moved into its own group dies from killpg(pgid, SIGTERM).
@@ -148,8 +142,7 @@ int main(int argc, char **argv) {
   CHECK(second > 0);
   CHECK(setpgid(second, second) == 0);
   CHECK(killpg(second, SIGTERM) == 0);
-  code = 0;
-  CHECK(wait_status(second, &code) == 1 && code == SIGTERM);
+  CHECK(termination_signal(second) == SIGTERM);
   CHECK(killpg(second, 0) == -1 && errno == ESRCH);
 
   CHECK(close(fifo) == 0);

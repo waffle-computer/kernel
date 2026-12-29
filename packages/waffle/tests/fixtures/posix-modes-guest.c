@@ -27,6 +27,7 @@
 #if defined(__wasi__) && !defined(POSIX_MODES_PLAIN)
 #define _WASI_EMULATED_MMAN
 #include <sys/mman.h>
+#include <sys/wait.h>
 #include <wasi/libc-find-relpath.h>
 #endif
 
@@ -1023,10 +1024,6 @@ static void plain_case(const char *dir) {
 #if defined(__wasi__) && !defined(POSIX_MODES_PLAIN)
 __attribute__((import_module("runtime_proc"), import_name("spawn")))
 extern int32_t waffle_spawn(const char *json, uint32_t length);
-__attribute__((import_module("runtime_proc"), import_name("job_of")))
-extern int32_t waffle_job_of(int32_t pid);
-__attribute__((import_module("runtime_proc"), import_name("wait_job")))
-extern int32_t waffle_wait_job(int32_t job, int32_t flags, uint64_t *out);
 __attribute__((import_module("runtime_proc"), import_name("exec")))
 extern int32_t waffle_exec(const char *json, uint32_t length);
 __attribute__((import_module("runtime_fs"), import_name("path_filestat_set_mode")))
@@ -1169,12 +1166,12 @@ static void spawn_reporter(const char *self, const char *dir, const char *label,
     printf("FAIL spawn %d\n", pid);
     exit(1);
   }
-  uint64_t status = 1;
-  int32_t job = waffle_job_of(pid);
-  while (waffle_wait_job(job, 0, &status) == -27) {
+  int status;
+  while (waitpid(pid, &status, 0) < 0) {
+    if (errno != EINTR) fail("waitpid");
   }
-  if (status != 0) {
-    printf("FAIL child status %llu\n", (unsigned long long)status);
+  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+    printf("FAIL child status %d\n", status);
     exit(1);
   }
 }

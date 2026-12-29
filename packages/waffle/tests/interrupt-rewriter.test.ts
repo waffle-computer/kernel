@@ -50,7 +50,7 @@ function instance(
   expect(WebAssembly.validate(bytes)).toBe(true)
   return new WebAssembly.Instance(new WebAssembly.Module(bytes), {
     ...imports,
-    runtime_proc: { interrupted: () => 0, __waffle_fatal: interrupted },
+    runtime_proc: { __waffle_fatal: interrupted },
   })
 }
 function run(guest: WebAssembly.Instance, ...args: number[]) {
@@ -475,26 +475,19 @@ test("admits exact runtime_proc imports and rejects forged or malformed imports"
     ["spawn", type([0x7f, 0x7f], [0x7f])],
     ["exec", type([0x7f, 0x7f], [0x7f])],
     ["spawn_error", type([0x7f, 0x7f, 0x7f], [0x7f])],
-    ["job_of", type([0x7f], [0x7f])],
     ["waitid", type([0x7f, 0x7f, 0x7f, 0x7f], [0x7f])],
     ["release_start_status", type([0x7f], [0x7f])],
-    ["wait_job", type([0x7f, 0x7f, 0x7f], [0x7f])],
     ["children_cpu_time", type([0x7f], [0x7f])],
     ["kill", type([0x7f, 0x7f], [0x7f])],
-    ["kill_job", type([0x7f, 0x7f], [0x7f])],
     ["probe_process", type([0x7f], [0x7f])],
-    ["pipe", type([0x7f], [0x7f])],
     ["pipe2", type([0x7f, 0x7f], [0x7f])],
     ["dup", type([0x7f], [0x7f])],
     ["fd_dup", type([0x7f, 0x7f, 0x7f], [0x7f])],
     ["fd_cloexec", type([0x7f, 0x7f], [0x7f])],
     ["fill_stdio", type([0x7f], [0x7f])],
-    ["inherited_fd", type([0x7f], [0x7f])],
     ["read", type([0x7f, 0x7f, 0x7f], [0x7f])],
     ["write", type([0x7f, 0x7f, 0x7f], [0x7f])],
-    ["poll", type([0x7f, 0x7f, 0x7f, 0x7f], [0x7f])],
     ["ppoll", type([0x7f, 0x7f, 0x7f, 0x7f, 0x7f], [0x7f])],
-    ["interrupted", type([], [0x7f])],
     ["signal", type([0x7f, 0x7f], [0x7f])],
   ] as const
   const output = rewriteInterrupts(
@@ -533,13 +526,13 @@ test("admits exact runtime_proc imports and rejects forged or malformed imports"
   )
 })
 
-test("existing handled interrupted stays separate from fatal checkpoints", () => {
+test("claiming a handled signal stays separate from fatal checkpoints", () => {
   const bytes = binary(
-    types(type([], [0x7f]), type()),
-    section(2, vec([name("runtime_proc").concat(name("interrupted"), [0, 0])])),
+    types(type([0x7f], [0x7f]), type()),
+    section(2, vec([name("runtime_proc").concat(name("claim_signal"), [0, 0])])),
     funcs(1),
     exports(["run", 0, 1]),
-    code([0x10, 0, 0x1a, 0x03, 0x40, 0x0c, 0, 0x0b, 0x0b]),
+    code([0x41, 0, 0x10, 0, 0x1a, 0x03, 0x40, 0x0c, 0, 0x0b, 0x0b]),
   )
   let handled = 0
   let fatal = 0
@@ -547,7 +540,7 @@ test("existing handled interrupted stays separate from fatal checkpoints", () =>
     new WebAssembly.Module(rewriteInterrupts(bytes, { interval: 2 })),
     {
       runtime_proc: {
-        interrupted: () => {
+        claim_signal: () => {
           handled++
           return 0
         },

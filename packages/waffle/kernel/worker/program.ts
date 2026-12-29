@@ -123,8 +123,6 @@ export class Program {
   source: Uint8Array | undefined
   /** Processes that wait until that is done. */
   waiting: number[] = []
-  /** It asks which descriptors it began with. */
-  asksInherited = false
   /** Whether it has all of its copies. */
   get isWhole(): boolean {
     return this.companions.length >= (this.fork?.files ?? 1)
@@ -236,7 +234,6 @@ export function adopt(
   { module, first, again, shared, long, tables, fork, outside, source }: Compiled,
 ): void {
   program.wanted = wantedBy(module)
-  program.asksInherited = program.wanted.some(({ name }) => name === "inherited_fd")
   program.first = first
   program.again = again
   program.shared = shared

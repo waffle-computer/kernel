@@ -22,7 +22,6 @@ import {
   type Kernel,
   exited,
   F,
-  FD_PREOPEN,
   FileKind,
   Job,
   LEAVING,
@@ -447,15 +446,14 @@ export abstract class Host implements Lifecycle {
     const errno = this.room.toGoOn(p, program, at)
     if (errno === BLOCK) return this.launchWithRoom(p, program, at)
     if (errno !== 0) return this.notLaunched(p, -errno)
-    return this.startIn(this.room.take(p, program)!, p, program)
+    return this.startIn(this.room.take(p, program)!, p)
   }
   /** Starts the program that `p` has become in `image`. */
-  private startIn(image: Image, p: Task, program: Program): Image {
+  private startIn(image: Image, p: Task): Image {
     p.next = undefined
     image.start = image.main
     this.occupy(image, p)
     hasBegun(this.kernel, p.slot)
-    if (program.asksInherited) p.inherited = this.openIn(p.home)
     return image
   }
   /** `Room.toGoOn` has just answered `BLOCK` for `p`. Starts it once there is room for its program, or ends it when none comes. */
@@ -467,12 +465,6 @@ export abstract class Host implements Lifecycle {
     p.next = undefined
     p.over = isBeginning(this.kernel, p.slot) ? notStarted(errno) : signaled(Signal.KILL)
     this.finish(p)
-  }
-  private openIn(slot: number): number[] {
-    const words = Array.from({ length: this.kernel.fdHigh(slot) }, (_, fd) =>
-      this.kernel.fdWord(slot, fd),
-    )
-    return words.flatMap((word, fd) => (word && !(word & FD_PREOPEN) ? [fd] : []))
   }
 
   // Threads

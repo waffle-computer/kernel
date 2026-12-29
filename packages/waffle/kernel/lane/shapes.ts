@@ -129,18 +129,9 @@ const PROC: Readonly<Record<string, string>> = {
   // The commands of docs/host-abi.md take at most a `termios` of 60 bytes.
   tty_ioctl: "i i *60",
   waitid: "i i i *32",
-  exec_access: "s s",
-  inherited_fd: "i",
-  interrupted: "",
   itimer_get: "i *32",
   itimer_set: "i *32 *32",
-  job_of: "i",
-  kill_job: "i i",
-  pipe: "*8",
-  // The released programs wait for one thing at a time.
-  poll: "*16 i i *16",
   signal_pending: "*8",
-  wait_job: "i i *8",
   epoll_create1: "i",
   epoll_ctl: "i i i *16",
   epoll_pwait: "i b16@5 I *8 *4",

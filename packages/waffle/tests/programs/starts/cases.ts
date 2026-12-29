@@ -5,6 +5,17 @@ const FILES = { "one.txt": "a\nb\nc\n", "two.txt": "a\nB\nc\n" }
 
 const cases: readonly Case[] = [
   {
+    name: "env replaces the child of xargs and passes its status back",
+    script: `echo arg | xargs env A='two words' sh -c 'echo "$A" "$1"; exit 3' sh; echo $?`,
+    out: lines("two words arg", 123),
+  },
+  {
+    name: "which skips directories and non-executable files in PATH",
+    files: { "dir/tool/file": "", "plain/tool": "text", "bin/tool": "#!/bin/sh\nexit 1\n" },
+    script: "PATH=$PWD/dir:$PWD/plain:$PWD/bin:$PATH which tool",
+    out: lines("/work/bin/tool"),
+  },
+  {
     name: "xargs gives each command so many arguments",
     script: "seq 1 5 | xargs -n 2 echo and",
     out: lines("and 1 2", "and 3 4", "and 5"),

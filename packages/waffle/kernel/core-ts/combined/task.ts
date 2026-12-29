@@ -79,8 +79,6 @@ export class Task {
   deadline = Infinity
   /** When it has to ring the alarm of its process, on the same clock, see `alarmOf`. */
   alarm = Infinity
-  /** The descriptors its program began with, for one that asks. */
-  inherited: readonly number[] = []
   /** It gave way at a loop check, and goes on after a turn of the event loop. */
   yielding = false
   /** Its Worker had no time left for it, or it has used up its slice. So many checkpoints it passes the next time, whether there is time or not. */

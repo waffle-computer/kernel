@@ -2,12 +2,11 @@
 #include <errno.h>
 #include <signal.h>
 #include <stdint.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #define IMPORT(name) __attribute__((import_module("runtime_proc"), import_name(#name)))
 IMPORT(spawn) int spawn_member(const char *, int);
-IMPORT(job_of) int job_of(int);
-IMPORT(wait_job) int wait_job(int, int, int32_t *);
 IMPORT(getpid) int execution_handle(void);
 IMPORT(kill) int send_signal(int, int);
 
@@ -34,9 +33,9 @@ int main(int argc, char **argv) {
       "\"fds\":[{\"parent\":2,\"child\":2}]}";
   int pid = spawn_member(request, sizeof request - 1);
   assert(pid > 0);
-  int32_t result[2];
-  assert(wait_job(job_of(pid), 0, result) == 0);
-  assert(result[0] == 0 && result[1] == 0);
+  int status;
+  assert(waitpid(pid, &status, 0) == pid);
+  assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
   assert(raise(SIGINT) == 0);
   return 0;
 }

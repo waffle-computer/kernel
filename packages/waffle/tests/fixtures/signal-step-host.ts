@@ -32,8 +32,7 @@ const runtimeProc: Record<string, (...args: number[]) => number> = {
   // This case spawns and execs nothing.
   spawn: () => -ENOSYS,
   exec: () => -ENOSYS,
-  job_of: () => -ENOSYS,
-  wait_job: () => -ENOSYS,
+  waitid: () => -ENOSYS,
   signal: signals.signal,
   signal_mask: signals.signal_mask,
   signal_pending: signals.signal_pending,

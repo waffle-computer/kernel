@@ -211,9 +211,6 @@ export class CombinedCalls implements Calls<Task>, Beside {
   private ring(p: Task): void {
     if (performance.now() >= p.alarm) p.alarm = ringAlarm(this.kernel, p.slot)
   }
-  inherited(p: Task): readonly number[] {
-    return p.inherited
-  }
   /** Never while the kernel calls a program's helpers: no handler may run there, and nothing can suspend. */
   deliverable(p: Task): boolean {
     return !host.calling && this.kernel.deliverable(p.slot)

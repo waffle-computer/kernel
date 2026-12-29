@@ -34,7 +34,6 @@ import {
   resultOf,
   writeStat,
 } from "./results.ts"
-import { releasedImports } from "./today/released.ts"
 import { LEAVE } from "./trap.ts"
 import {
   Access,
@@ -176,17 +175,10 @@ const SELDOM_WAIT = new Set([
 ])
 /** Handlers run at once, and the call goes on after them. Only a wait for the page can end, see `ruleNow`. */
 export const GOES_ON: SeldomWaits = { restart: Restart.NOINTR, interrupted: () => EINTR }
-/** It asks whether a file may run, and ends as `exec` would while that file is on its way. */
-const EXEC_ACCESS = "exec_access"
-const LIKE_EXEC: SeldomWaits = { restart: Restart.DOWNLOAD, interrupted: () => -EINTR }
-const waitsOf = (name: string): SeldomWaits | undefined => {
-  if (name === EXEC_ACCESS) return LIKE_EXEC
-  return SELDOM_WAIT.has(name) ? GOES_ON : undefined
-}
 /** Stubs with fewer arguments than the guest passes. */
 const UNMETERED = new Set(["fd_get_seals", "fd_add_seals", "start_status", "release_start_status"])
 /** Both `path_open` and `path_open_mode` carry more arguments than a waiting call may have. */
-export type AnyImport = (...args: never[]) => unknown
+type AnyImport = (...args: never[]) => unknown
 
 /**
  * The imports a program asks for, bound to `seat` and `guest`. Nothing here keeps state of its own,
@@ -1024,10 +1016,8 @@ export function makeImports<P>(
   const metered = (name: string, call: WebAssembly.ImportValue): WebAssembly.ImportValue => {
     if (UNMETERED.has(name)) return call
     const signature = WIDE[name] ?? "i".repeat((call as (...args: never[]) => unknown).length)
-    return placement.plain(seat, call, signature, waitsOf(name))
+    return placement.plain(seat, call, signature, SELDOM_WAIT.has(name) ? GOES_ON : undefined)
   }
-  /** Made only for a program that still has them. */
-  let old: ReturnType<typeof releasedImports> | undefined
   // The names are the program's own. In a plain object, `__proto__` would lead to what all objects of this Worker share.
   const imports = Object.create(null) as Record<string, Record<string, WebAssembly.ImportValue>>
   for (const { module, name } of wanted) {
@@ -1036,10 +1026,8 @@ export function makeImports<P>(
       string,
       WebAssembly.ImportValue
     >)
-    const known = blocking[key] ?? plain[key]
-    if (!known) old ??= releasedImports(seat, guest, calls)
-    const spec = blocking[key] ?? old?.blocking[key]
-    const direct = plain[key] ?? old?.plain[key]
+    const spec = blocking[key]
+    const direct = plain[key]
     if (spec) space[name] = blockingImport(placement, seat, spec)
     else if (direct) space[name] = metered(name, direct as WebAssembly.ImportValue)
     else if (module === "runtime_proc") space[name] = () => -ENOSYS

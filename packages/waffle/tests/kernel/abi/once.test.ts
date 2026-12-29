@@ -346,7 +346,6 @@ const PATHS: readonly (readonly [
     (scene, path) => [scene.call(`${FS}.inotify_init1`, 0), ...path("/open"), 0xfff],
     1,
   ],
-  [`${PROC}.exec_access`, (_, path) => [...path("tool"), ...path("/bin")]],
 ]
 test("each call with a path uses the one that was there", () => {
   for (const [name, args, result = 0] of PATHS) {
@@ -366,8 +365,7 @@ test("of a path longer than any may be no more is read than of the longest, and 
     let paths = 0
     const given = args(scene, () => [++paths * 0x2000, 0x10000])
     const answer = Math.abs(scene.call(name, ...given))
-    // This one says only whether there is such a file.
-    if (!name.endsWith("exec_access")) expect([name, answer]).toEqual([name, NAMETOOLONG])
+    expect([name, answer]).toEqual([name, NAMETOOLONG])
     expect([name, scene.guest.noticed <= paths * PATH_MAX]).toEqual([name, true])
   }
 })
@@ -558,7 +556,6 @@ const RECORDS: readonly (readonly [
     (s) => [s.call(`${PROC}.epoll_create1`, 0), OUT, 4, -1n, s.longs(0n), OUT + 500],
     BLOCK,
   ],
-  [`${PROC}.poll`, (s) => [s.words(6, 1, 0, 0), 1, 0, OUT], 1],
 ]
 test("each call with a record uses the one that was there", () => {
   for (const [name, args, result = 0] of RECORDS) {
