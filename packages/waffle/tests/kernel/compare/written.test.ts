@@ -262,7 +262,8 @@ test("no reason counts for a call that Linux hasn't made, or for another one", a
   }
 })
 
-const umask = (p: Program, mask: number): void => p.kernel.setProc(p.task.slot, P.Umask, mask)
+const umask = (p: Program, mask: number): void =>
+  setProcessWord(p.kernel, p.task.slot, P.Umask, mask)
 /** What `written` says of the case with `call` in place of its own, in each of its halves. */
 async function found(
   name: string,
@@ -351,7 +352,7 @@ const FAULTS: Readonly<Record<string, Fault>> = {
     (p) => {
       const answer = callOf("send a signal")(p)
       const [child] = p.children
-      p.kernel.setProc(child!.slot, P.Wake, p.kernel.proc(child!.slot, P.Wake) - 1)
+      setProcessWord(p.kernel, child!.slot, P.Wake, p.kernel.proc(child!.slot, P.Wake) - 1)
       return answer
     },
     /^after, woken: nothing new, /,
@@ -404,7 +405,7 @@ const FAULTS: Readonly<Record<string, Fault>> = {
   "a word that means nothing now": [
     "make a pipe",
     (p) => {
-      p.kernel.setProc(p.task.slot, P.SavedMask, OTHER_MASK)
+      setProcessWord(p.kernel, p.task.slot, P.SavedMask, OTHER_MASK)
       return pipe.call(p)
     },
     /^after, processes: (.*\n)+ {2}process \d+ SavedMask 0: 0 → 63$/m,
@@ -480,7 +481,7 @@ const FAULTS: Readonly<Record<string, Fault>> = {
   "tables that break a rule": [
     "make a pipe",
     (p) => {
-      p.kernel.setProc(p.task.slot, P.Session, OTHER_MASK)
+      setProcessWord(p.kernel, p.task.slot, P.Session, OTHER_MASK)
       return pipe.call(p)
     },
     /./,

@@ -98,7 +98,7 @@ function runsElsewhereToo(p: Program): void {
   const [, theirs] = childIn(p)
   pipe(theirs)
   open(theirs, "/open/a")
-  p.kernel.setProc(thread(theirs), P.Worker, WORKER)
+  p.setProcessWord(thread(theirs), P.Worker, WORKER)
 }
 /** It has let go of a file for the last one who had it, and was stopped before the file closed. */
 function letsGo(p: Program, fd: number): void {

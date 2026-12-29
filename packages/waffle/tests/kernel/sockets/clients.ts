@@ -1,4 +1,5 @@
 /** A page, and programs beside it that use its network with the calls of their libc. One thread plays all of them. */
+import { setProcessWord } from "../processes.ts"
 import { inet } from "../core/socket-steps.ts"
 import {
   Ctl,
@@ -51,7 +52,7 @@ export class Client {
     readonly task: Task = beside.newProcess(),
   ) {
     const { world } = beside
-    world.kernel.setProc(task.slot, P.Gateway, gateway)
+    setProcessWord(world.kernel, task.slot, P.Gateway, gateway)
     this.calls = new ProgramCalls(world, task)
     this.sockets = new Sockets(world, task)
   }

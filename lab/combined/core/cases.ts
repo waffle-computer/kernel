@@ -1,5 +1,6 @@
 /** One case for each thing the five calls must get right, with the answer written down. */
 import { countsOf } from "../../../packages/waffle/tests/kernel/audit/counts.ts"
+import { setProcessWord } from "../../../packages/waffle/tests/kernel/processes.ts"
 import { EACCES, EBADF, EFAULT, EINVAL, EISDIR, ENAMETOOLONG, ENOENT, ENOTDIR, ENXIO, FdFlag, FT_CHAR, FT_DIR, Open, Signal } from "../../../packages/waffle/kernel/core-ts/abi/wire.ts"
 import { HandleField as H, Head, InodeField as I } from "../../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
 import { Errno as StoreErrno, FileType, ROOT_INO } from "../../../packages/waffle/kernel/core-ts/files/src/store.ts"
@@ -308,7 +309,7 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
     h.equal("dup onto one", h.world.five.dup(3, 5, DupFlag.EXACT), 5)
     h.equal("close", h.world.five.close(9), 0)
     h.equal("the free one", h.open("/etc"), 9)
-    h.as(OWNER).world.kernel.setProc(h.task.slot, P.FileLimit, 2)
+    setProcessWord(h.as(OWNER).world.kernel, h.task.slot, P.FileLimit, 2)
     h.equal("under a limit", h.open("/etc"), 0)
     h.equal("under a limit", h.open("/etc"), 1)
     h.equal("at the limit", h.open("/etc"), -MFILE)
@@ -678,9 +679,9 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
     h.root("chdir", (by) => by.chdir(h.world.tasks[OWNER]!, "/home/u"))
     h.equal("after chdir", h.look("file").size, 9000)
     h.equal("as another user", h.as(STRANGER).stat("/home/u/file"), -EACCES)
-    h.world.kernel.setProc(h.task.slot, P.Gid, 100)
+    setProcessWord(h.world.kernel, h.task.slot, P.Gid, 100)
     h.equal("in another group", h.stat("/home/u/file"), 0)
-    h.world.kernel.setProc(h.task.slot, P.Gid, 200)
+    setProcessWord(h.world.kernel, h.task.slot, P.Gid, 200)
     h.equal("and back", h.stat("/home/u/file"), -EACCES)
     h.root("unlink", (by) => by.unlink(h.task, AT_CWD, "/home/u/file"))
   },

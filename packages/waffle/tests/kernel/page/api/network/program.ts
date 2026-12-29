@@ -1,4 +1,5 @@
 /** A program's end of a socket, on the same tables as the page. This thread plays it, so a test decides when it does something. */
+import { setProcessWord } from "../../../processes.ts"
 import { unix } from "../../../core/socket-steps.ts"
 import { Domain, P, type Task } from "../../../core.ts"
 import type { Beside } from "../../beside.ts"
@@ -22,8 +23,8 @@ export class Program {
   }
   runAs(uid: number, gid: number): void {
     const { kernel } = this.beside.world
-    kernel.setProc(this.task.slot, P.Uid, uid)
-    kernel.setProc(this.task.slot, P.Gid, gid)
+    setProcessWord(kernel, this.task.slot, P.Uid, uid)
+    setProcessWord(kernel, this.task.slot, P.Gid, gid)
   }
   /** As if it called `exec`. */
   exec(): void {
