@@ -94,10 +94,21 @@ class System extends Page {
   get file(): number {
     return this.rows.identityOf(this.row)
   }
-  /** Copies one step, and answers the page where the next one begins. */
-  fillStep(first: number): number {
-    if (this.step("take_to_fill", first) <= 0) throw new Error("nothing to fill")
-    return this.step("fill", first)
+  get held(): number {
+    return this.h.head(Head.HELD + this.h.world.kernel.worker)
+  }
+  stageCopy(bytes: number): void {
+    const taken = this.step("take_to_fill", 0)
+    if (taken !== bytes || this.held === 0) throw new Error(`staged ${taken} of ${bytes} bytes`)
+  }
+  /** The long program must still need a second step when the file is changed. */
+  beginCopy(): number {
+    const before = this.pagesLeft
+    this.stageCopy(STEP_PAGES * PAGE)
+    const next = this.step("fill", 0)
+    if (next !== STEP_PAGES || !this.isElsewhere || this.held !== 0 || this.pagesLeft >= before)
+      throw new Error(`no partial copy at page ${next}`)
+    return next
   }
 }
 function isSame(f: Findings, what: string, got: Uint8Array, want: Uint8Array): void {
