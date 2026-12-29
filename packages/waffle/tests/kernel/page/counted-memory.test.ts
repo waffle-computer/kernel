@@ -10,7 +10,7 @@ import {
   type SharedMemoryPlatform,
 } from "../../../memory/platform.ts"
 import { SharedMemoryAdmissionError, SharedMemoryLedger } from "../../../memory/reservations.ts"
-import { kernelLayout, newMemory } from "../core.ts"
+import { kernelLayout, newMemory, NONE } from "../core.ts"
 import { chooseForFile } from "../scene.ts"
 import { PlayedWorker } from "./played.ts"
 import { makeWorld } from "../world.ts"
@@ -156,7 +156,13 @@ function workers() {
     makes(most: number): (() => void) | undefined {
       const slot = slots.next().value!
       const isKept = memoryCalls(kernel).keepMemory(slot, needs({ most }), ALL_ROOM)
-      return isKept ? () => memoryCalls(kernel).giveUpMemory(slot) : undefined
+      expect(typeof isKept).toBe("boolean")
+      if (!isKept) return undefined
+      expect(kernel.keptFor(slot)).toBeGreaterThanOrEqual(0)
+      return () => {
+        memoryCalls(kernel).giveUpMemory(slot)
+        expect(kernel.keptFor(slot)).toBe(NONE)
+      }
     },
   }
 }

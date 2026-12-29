@@ -101,8 +101,10 @@ test("nobody finds the pages of a kept memory while it is made, used and given b
   ask = (): void => void (found += Number(memoryCalls(second).reserveMemory(1, all)))
   memoryCalls(first).madeMemory(slot, PAGES)
   memoryCalls(first).useMemory(slot)
+  expect(kernel.memoryOf(slot)).toBe(0)
   expect(first.countGrowth(0, 1, { ...GROWTH_LIMITS, pages: all })).toBe(false)
   memoryCalls(first).releaseMemory(slot)
+  expect(kernel.memoryOf(slot)).toBe(NONE)
   ask()
   expect(found).toBe(0)
   expect([kernel.memoryHeld(), kernel.sharedHeld()]).toEqual([0, PAGES])
@@ -111,9 +113,10 @@ test("a memory that grows gets the last page, or the other one does", () => {
   const all = PAGES + 1
   for (const isFirst of [true, false]) {
     const { kernel, first, second, mine, keep } = scene({ room: { ...ALL_ROOM, all } })
-    keep(first, mine)
+    expect(keep(first, mine)).toBe(true)
     memoryCalls(first).madeMemory(mine.slot, PAGES)
     memoryCalls(first).useMemory(mine.slot)
+    expect(kernel.memoryOf(mine.slot)).toBe(0)
     if (!isFirst) expect(memoryCalls(second).reserveMemory(1, all)).toBe(true)
     expect(first.countGrowth(0, 1, { ...GROWTH_LIMITS, pages: all })).toBe(isFirst)
     expect(memoryCalls(second).reserveMemory(1, all)).toBe(false)
@@ -126,13 +129,15 @@ test("what a lost Worker kept is free only when that can't write there any more"
   const lost = newWorker(kernel.memory, at, GONE, tasks)
   const { slot } = newTask(lost, USERS[0]!)
   const room = needs({ pages: PAGES, most: MOST })
-  memoryCalls(lost.kernel).keepMemory(slot, room, ALL_ROOM)
+  expect(memoryCalls(lost.kernel).keepMemory(slot, room, ALL_ROOM)).toBe(true)
   memoryCalls(lost.kernel).madeMemory(slot, PAGES)
+  expect(kernel.memoryAt(0).size).toBe(PAGES)
   kernel.learnMemory(0)
   const mine = tasks[0]!.slot
   const got = (): number => {
     memoryCalls(kernel).giveUpMemory(mine)
-    memoryCalls(kernel).keepMemory(mine, { ...room, useful: 1 }, ALL_ROOM)
+    expect(kernel.keptFor(mine)).toBe(NONE)
+    expect(memoryCalls(kernel).keepMemory(mine, { ...room, useful: 1 }, ALL_ROOM)).toBe(true)
     return kernel.keptFor(mine)
   }
   expect(got()).toBe(1)

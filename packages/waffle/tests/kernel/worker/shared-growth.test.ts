@@ -36,6 +36,7 @@ test.each([Job.Resume, Job.ResumeWhole])(
     memoryCalls(kernel).releaseMemory(ended.slot)
     expect(mine.keep(parent.slot, wantedBy(program, FIRST))).toBeUndefined()
     memoryCalls(kernel).passKept(parent.slot, child.slot)
+    expect(kernel.keptFor(child.slot)).toBe(number)
     beside.begin()
     beside.addModule(PROGRAM, kind)
     const job = { kind, module: PROGRAM, block: 0, bytes: 0, value: 0, arena: 0, from: 0 }
@@ -70,6 +71,7 @@ function growing(limit = GROWTH_LIMITS) {
   mine.learn({ number, memory, most: USUAL })
   other.learn({ number, memory, most: USUAL })
   memoryCalls(kernel).setMemoryPages(number, FIRST)
+  expect(kernel.memoryPages(number)).toBe(FIRST)
   const sizes = () => [
     memory.buffer.byteLength / PAGE,
     kernel.memoryAt(number).size,

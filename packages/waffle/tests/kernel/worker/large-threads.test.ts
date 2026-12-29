@@ -224,6 +224,7 @@ testReleased("a memory that another Worker has left is worth a short wait", asyn
   } = await sceneOf(host)
   const number = giveMemory(other, root!.slot, USUAL)
   memoryCalls(other).releaseMemory(root!.slot)
+  expect(other.memoryAt(number).state).toBe(MemoryState.Free)
   host.kernel.limitMemories(0)
   // Nobody tells of it, so the start fails in the end.
   expect(await run("small")).toBe(NOT_STARTED)
