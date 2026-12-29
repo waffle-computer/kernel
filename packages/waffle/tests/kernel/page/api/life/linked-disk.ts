@@ -10,6 +10,9 @@ const ASKED = "root requested"
 const ROOT = "root available"
 const LOCK = "first lock requested"
 
+const scriptURL = (script: string): string =>
+  URL.createObjectURL(new Blob([script], { type: "text/javascript" }))
+
 function observedDisk(url: string, seen: string[]): Worker {
   const worker = new Worker(url, { type: "module" })
   worker.addEventListener("message", (event) => {
@@ -25,7 +28,14 @@ const linkedDisk: PageCase = {
   right: pageCore.core ? [LINKED, PREPARED, SETUP, ASKED, ROOT, LOCK] : [SETUP, ASKED, ROOT, LOCK],
   async got(place) {
     await place.runtime.dispose()
+    // Register before the receiver. A Worker can run listeners in registration order even with capture.
+    const setup = scriptURL(`
+      addEventListener("message", ({data}) => {
+        if ("pageLock" in data) postMessage(${JSON.stringify(SETUP)})
+      })
+    `)
     const script = `
+      import ${JSON.stringify(setup)}
       import ${JSON.stringify(new URL("/disk-worker.js", location.href).href)}
       WebAssembly.Instance = class extends WebAssembly.Instance {
         constructor(...args) {
@@ -36,9 +46,6 @@ const linkedDisk: PageCase = {
       addEventListener("message", ({data}) => {
         if ("prepare" in data) postMessage(${JSON.stringify(PREPARED)})
       })
-      addEventListener("message", ({data}) => {
-        if ("pageLock" in data) postMessage(${JSON.stringify(SETUP)})
-      }, true)
       const { getDirectory } = StorageManager.prototype
       StorageManager.prototype.getDirectory = async function (...args) {
         StorageManager.prototype.getDirectory = getDirectory
@@ -54,7 +61,7 @@ const linkedDisk: PageCase = {
         return request.apply(this, args)
       }
     `
-    const url = URL.createObjectURL(new Blob([script], { type: "text/javascript" }))
+    const url = scriptURL(script)
     const seen: string[] = []
     try {
       const disk = (): Worker => observedDisk(url, seen)
@@ -63,6 +70,7 @@ const linkedDisk: PageCase = {
       return seen
     } finally {
       URL.revokeObjectURL(url)
+      URL.revokeObjectURL(setup)
     }
   },
 }
