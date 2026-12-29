@@ -1,5 +1,6 @@
 /** What a person does at a shell. Every case runs on a terminal of its own, in Bun and in browsers. */
 import type { ExitStatus } from "../combined/driver.ts"
+import type { Lookup } from "./file-checks.ts"
 import { NETWORK_CASES } from "./network-cases.ts"
 import type { Outside } from "./outside.ts"
 import type { WatchBatch, WatchOptions } from "./page-watch.ts"
@@ -18,11 +19,12 @@ export interface Place {
   watch(path: string, options: WatchOptions): Promise<() => Promise<void>>
   /** Has the page hold the other ends of connections. */
   outside(): Promise<Outside>
-  /** What the page itself learns about a file: from TypeScript, and from the core in Rust if the kernel has it. */
+  prepareLookups(): Promise<readonly Lookup[]>
+  /** What the page and a program on the same tables learn about a file. */
   facts(
     path: string,
     follow: boolean,
-  ): Promise<{ readonly typescript: string; readonly rust?: string }>
+  ): Promise<{ readonly page: string; readonly expected: string }>
 }
 export type Case = (place: Place) => Promise<void>
 
@@ -37,13 +39,13 @@ function same(got: unknown, wanted: unknown): void {
   if (JSON.stringify(got) !== JSON.stringify(wanted))
     throw new Error(`got ${JSON.stringify(got)}, wanted ${JSON.stringify(wanted)}`)
 }
-const TERMINAL = "/dev/tty"
-/**
- * The facts of a file that both cores tell alike. Only Rust says for the name of a terminal what it says for a descriptor of it, which
- * has another number and file system, the first two facts. `tests/kernel/core/terminal-names.ts` has the cases for it.
- */
-const sharedFacts = (path: string, facts: string): string =>
-  path === TERMINAL ? facts.split(" ").slice(2).join(" ") : facts
+async function checkLookup(place: Place, { path, entry, followed }: Lookup): Promise<void> {
+  for (const follow of [true, false]) {
+    const { page, expected } = await place.facts(path, follow)
+    same(`${path} ${page}`, `${path} ${expected}`)
+    same(`${path} ${page}`, `${path} ${follow ? followed : entry}`)
+  }
+}
 /** The lines that are only a number. */
 const numbers = (text: string): string[] =>
   text.split("\n").filter((line) => /^(?:\x1b\[\w+|\r)*\d+\r?$/.test(line))
@@ -401,30 +403,14 @@ export const CASES: Record<string, Case> = {
     for (const end of ends) await end()
   },
   "the page asks about files while programs make some": async (place) => {
-    const paths = [
-      "/",
-      "/tmp",
-      "/etc/passwd",
-      "/etc/passwd/",
-      "/etc/none",
-      "/usr/bin/dash",
-      "/dev/null",
-      TERMINAL,
-      "/tmp/asked/link",
-      "/tmp/asked/none",
-    ]
-    await place.sh(
-      "mkdir -p /tmp/asked/busy; ln -s /etc/passwd /tmp/asked/link; ln -s none /tmp/asked/none",
-    )
+    const paths = await place.prepareLookups()
+    same(paths.length, 10)
+    for (const path of paths) await checkLookup(place, path)
     const busy = place.sh(
-      "i=0; while [ $i -lt 400 ]; do mkdir /tmp/asked/busy/$i; rmdir /tmp/asked/busy/$i; i=$((i + 1)); done; echo made",
+      "set -e; i=0; while [ $i -lt 400 ]; do mkdir /tmp/asked/busy/$i; rm -r /tmp/asked/busy/$i; i=$((i + 1)); done; echo made",
     )
     for (let round = 0; round < 20; round++) {
-      for (const path of paths)
-        for (const follow of [true, false]) {
-          const { typescript, rust = typescript } = await place.facts(path, follow)
-          same(`${path} ${sharedFacts(path, rust)}`, `${path} ${sharedFacts(path, typescript)}`)
-        }
+      for (const path of paths) await checkLookup(place, path)
       await sleep(5)
     }
     same(await busy, "made\n")
