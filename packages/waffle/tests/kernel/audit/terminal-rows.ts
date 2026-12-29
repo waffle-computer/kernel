@@ -1,5 +1,6 @@
 /** The terminal fields that the page can inspect before or after a call. */
-import { type Kernel, T, TERMINAL_BASE } from "../core.ts"
+import { type Kernel, T } from "../core.ts"
+import { TERMINAL_BASE } from "../core/row-layout.ts"
 
 type Tables = Pick<Kernel, "words">
 
