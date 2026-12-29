@@ -164,14 +164,14 @@ export class RustCore extends HostCalls {
     readonly modules: CoreModules,
     public around: Around,
     sim: Imports = {},
+    // The disk can link its instance before it has permission to clear its area.
+    area = areaOf(modules, around.at, around.worker).fill(0),
   ) {
     super()
     const { at, worker } = around
     this.worker = worker
     this.words = new Int32Array(modules.tables.buffer)
     this.questions = new Questions(this.words.subarray(at.base))
-    // An earlier Worker with this number may have been ended while it wrote down a path.
-    const area = areaOf(modules, at, worker).fill(0)
     this.stage = area.subarray(AREA.STAGE, AREA.STAGE + AREA.STAGE_BYTES)
     this.staged = new Part(this.stage)
     this.tables = new Uint8Array(modules.tables.buffer)

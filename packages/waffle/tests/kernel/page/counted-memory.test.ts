@@ -12,6 +12,7 @@ import {
 import { SharedMemoryAdmissionError, SharedMemoryLedger } from "../../../memory/reservations.ts"
 import { kernelLayout, newMemory } from "../core.ts"
 import { chooseForFile } from "../scene.ts"
+import { PlayedWorker } from "./played.ts"
 import { makeWorld } from "../world.ts"
 
 await chooseForFile(afterAll)
@@ -49,6 +50,91 @@ test("a page that may not have so much says so before anything is made", () => {
   expect(() => counted.makeTables(at)).toThrow(SharedMemoryAdmissionError)
   expect(reserved(ledger)).toBe(0)
 })
+test("an unobservable disk still counts after disposal", () => {
+  const { ledger, counted } = countedOn(atMost(PAGE))
+  counted.addWasm(1)
+  const disk = new PlayedWorker() as unknown as Worker
+  counted.sentToDisk(disk)
+  counted.diskTookOver(disk)
+  counted.end(false)
+  counted.end()
+  expect(reserved(ledger)).toBe(PAGE)
+})
+
+test("a discarded disk and its replacement must each return their own charge", () => {
+  const { ledger, counted } = countedOn(atMost(PAGE))
+  counted.addWasm(1)
+  const first = new PlayedWorker()
+  const next = new PlayedWorker()
+  for (const disk of [first, next]) {
+    const worker = disk as unknown as Worker
+    counted.sentToDisk(worker)
+    counted.sentToDisk(worker)
+    counted.endDisk(worker)
+  }
+  counted.end()
+  next.onmessage!({ data: { dropped: true } })
+  expect(reserved(ledger)).toBe(PAGE)
+  first.onmessage!({ data: { dropped: true } })
+  expect(reserved(ledger)).toBe(0)
+})
+
+test("a Worker that never had setup needs no lock check when it cannot be asked to drop", () => {
+  class Silent extends PlayedWorker {
+    override postMessage(): void {
+      throw new Error("already gone")
+    }
+  }
+  const { ledger, counted } = countedOn(atMost(PAGE))
+  const disk = new Silent()
+  const worker = disk as unknown as Worker
+  counted.addWasm(1)
+  counted.sentToDisk(worker)
+  counted.endDisk(worker)
+  counted.end()
+  expect(disk.isEnded).toBe(true)
+  expect(reserved(ledger)).toBe(0)
+})
+
+function silentDisk() {
+  const { ledger, counted } = countedOn(atMost(PAGE))
+  const disk = new PlayedWorker()
+  const worker = disk as unknown as Worker
+  const checking = Promise.withResolvers<AbortSignal>()
+  const gone = Promise.withResolvers<void>()
+  counted.addWasm(1)
+  counted.sentToDisk(worker)
+  counted.endDisk(worker, (over) => {
+    checking.resolve(over)
+    return gone.promise
+  })
+  counted.end()
+  return { ledger, disk, checking: checking.promise, gone }
+}
+
+test("a silent disk keeps its charge until termination and release of its lock", async () => {
+  const { ledger, disk, checking, gone } = silentDisk()
+  expect(disk.isEnded).toBe(false)
+  await checking
+  expect(disk.isEnded).toBe(true)
+  expect(reserved(ledger)).toBe(PAGE)
+  gone.resolve()
+  await gone.promise
+  expect(reserved(ledger)).toBe(0)
+})
+
+test("a late disk reply releases the charge and cancels the wait for its lock", async () => {
+  const { ledger, disk, checking, gone } = silentDisk()
+  const signal = await checking
+  expect(signal.aborted).toBe(false)
+  disk.onmessage!({ data: { dropped: true } })
+  expect(signal.aborted).toBe(true)
+  expect(reserved(ledger)).toBe(0)
+  gone.resolve()
+  await gone.promise
+  expect(ledger.snapshot().holders).toEqual([])
+})
+
 test("a runtime that never began leaves nothing, and a second end changes nothing", () => {
   const { ledger, counted } = countedOn()
   counted.endUnused()
