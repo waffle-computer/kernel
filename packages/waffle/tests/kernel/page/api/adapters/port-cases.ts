@@ -2,7 +2,7 @@
 import { startWith } from "../../../../../kernel/page/api/start.ts"
 import { startSystem } from "../../../../../kernel/page/own/machine.ts"
 import type { ConnectedProgram } from "../../../../../kernel/page/types/programs.ts"
-import { isTaken, type Locks } from "../../../../../store/disk/web-locks.ts"
+import type { Locks } from "../../../../../store/disk/web-locks.ts"
 import { ADAPTERS } from "../../../adapters/folder.ts"
 import { STOPPED } from "../boot/tools.ts"
 import { ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
@@ -112,6 +112,7 @@ const STRANGER = `for (let to = 1; to < 200; to++) os.port.postMessage({ to, pid
 interface Said {
   readonly stops?: Int32Array
   readonly otherLocks?: true
+  readonly lives?: true
 }
 /** What became of one Worker, as a case that hangs tells it. */
 const Stage = {
@@ -120,12 +121,14 @@ const Stage = {
   Looks: "looks for the page's lock, which is away",
   Looked: "has looked in vain, and the page is to have its lock again",
   Over: "has looked in vain, and the page has its lock again",
+  Found: "has found the page's lock, which should have been away",
   EndedSilent: "was ended before it said anything",
   EndedLooking: "was ended before it had looked",
 } as const
+type AfterLook = typeof Stage.Looked | typeof Stage.Found
 interface Theft {
   readonly begins: Promise<Int32Array>
-  readonly looks: Promise<void>
+  readonly looks: Promise<AfterLook>
   /** The page has ended it. */
   readonly ended: Promise<void>
   stage: (typeof Stage)[keyof typeof Stage]
@@ -142,6 +145,8 @@ class Thefts {
   private isStopped = false
   /** Settled when the page may ask for it. */
   private away = Promise.resolve()
+  /** The page has it again. */
+  private back = (): void => {}
   /** One after the other. The page has its lock when it is settled. */
   private last = Promise.resolve()
   private readonly script = moduleOf(
@@ -153,8 +158,13 @@ class Thefts {
       options: LockOptions,
       use: (lock: Lock | null) => T,
     ): Promise<Awaited<T>> => {
-      if (name === this.name && !options.ifAvailable) await this.away
-      return navigator.locks.request(name, options, use)
+      if (name !== this.name || options.ifAvailable)
+        return navigator.locks.request(name, options, use)
+      await this.away
+      return navigator.locks.request(name, options, (lock) => {
+        this.back()
+        return use(lock)
+      })
     },
   }
   readonly start = startWith(async () => ({
@@ -164,6 +174,10 @@ class Thefts {
   /** So many Workers have looked in vain. */
   get looked(): number {
     return this.count(Stage.Looked) + this.count(Stage.Over)
+  }
+  /** So many found the lock although it was stolen for them. */
+  get found(): number {
+    return this.count(Stage.Found)
   }
   /** So many said nothing until the page gave them up. WebKit made such a one in CI, and nobody knows why. */
   get silent(): number {
@@ -175,7 +189,7 @@ class Thefts {
   readonly runner = (): Worker => {
     const worker = new Worker(this.script, { type: "module" })
     const begins = Promise.withResolvers<Int32Array>()
-    const looks = Promise.withResolvers<void>()
+    const looks = Promise.withResolvers<AfterLook>()
     const ended = Promise.withResolvers<void>()
     const theft: Theft = {
       begins: begins.promise,
@@ -185,8 +199,9 @@ class Thefts {
     }
     this.thefts.push(theft)
     worker.addEventListener("message", (event: MessageEvent<Said | undefined>) => {
-      const { stops, otherLocks } = event.data ?? {}
-      if (otherLocks) looks.resolve()
+      const { stops, otherLocks, lives } = event.data ?? {}
+      if (otherLocks) looks.resolve(Stage.Looked)
+      if (lives) looks.resolve(Stage.Found)
       if (!stops) return
       // The kernel doesn't know this message.
       event.stopImmediatePropagation()
@@ -207,15 +222,17 @@ class Thefts {
     // From one that was ended nothing comes any more, and the next one must not wait for it.
     const stops = await Promise.race([begins, ended])
     if (!stops || this.isStopped) return
-    const hasLooked = Promise.race([looks.then(() => true), ended.then(() => false)])
+    const hasLooked = Promise.race([looks, ended.then(() => Stage.EndedLooking)])
     this.away = hasLooked.then(() => {})
+    // Asking whether somebody has it is not enough: a browser says so too while the page only waits for it behind somebody who looks.
+    const isBack = new Promise<void>((resolve) => (this.back = resolve))
     // Whoever steals it gives it back at once, so it is free.
     await navigator.locks.request(this.name, { steal: true }, () => {})
     theft.stage = Stage.Looks
     Atomics.store(stops, 0, 1)
     Atomics.notify(stops, 0)
-    theft.stage = (await hasLooked) ? Stage.Looked : Stage.EndedLooking
-    while (!this.isStopped && !(await isTaken(navigator.locks, this.name))) await sleep(1)
+    theft.stage = await hasLooked
+    await isBack
     if (theft.stage === Stage.Looked) theft.stage = Stage.Over
   }
   /** Also for the Worker that waits for the next program. */
@@ -330,7 +347,7 @@ const startCases: readonly PageCase[] = [
         }
         step = "the Worker for the next program"
         await thefts.over()
-        return [said, thefts.looked >= THEFTS, heard]
+        return [said, thefts.looked >= THEFTS && thefts.found === 0, heard]
       }
       try {
         return await inTime(work(), THEFTS_MS, () => `${step} did not end: ${thefts.describe()}`)
