@@ -22,7 +22,7 @@ pub use names::{
     TerminalName, behind, may_use, say_name, set_mode, set_open_mode, tell_named, tell_open,
     tell_rights,
 };
-pub use notes::note_all;
+pub use notes::recover_page;
 pub use open::{close_slave, open_named};
 pub use sessions::{control, for_new_session, hang_up as close_master, leader_ends};
 pub use slave::{can_print, can_read, end_call, is_hung_up, wait_to_print};

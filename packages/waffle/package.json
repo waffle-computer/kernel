@@ -241,8 +241,8 @@
     "@vitest/browser-webdriverio": "5.0.0",
     "github-slugger": "2.0.0",
     "oxc-parser": "0.163.0",
-    "playwright": "^1.65.2",
-    "playwright-core": "1.65.2",
+    "playwright": "^1.66.1",
+    "playwright-core": "1.66.1",
     "typescript": "^7.0.2",
     "typescript-api": "npm:typescript@6.0.3",
     "undici": "6.29.1",
@@ -252,7 +252,7 @@
     "webdriverio": "9.29.1"
   },
   "peerDependencies": {
-    "playwright": "^1.65.2"
+    "playwright": "^1.66.1"
   },
   "peerDependenciesMeta": {
     "playwright": {

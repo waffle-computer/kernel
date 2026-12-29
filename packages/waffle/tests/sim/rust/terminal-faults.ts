@@ -220,7 +220,7 @@ const ofInput = [
     "page-not-told-again-when-a-worker-ends",
     GOES_ON,
     NOTES,
-    "    if terminal.row().master().is(Master::Page) {\n        terminal.show(locked);\n        locked.wake_screen();\n    }\n",
+    "        terminal.show(locked);\n        locked.wake_screen();\n",
     "",
   ),
   // The keys that nobody has looked at go with the terminal. Here the others show too much.
@@ -362,12 +362,13 @@ const ofPrograms = [
   ),
 ]
 const ofTheRow = [
+  // Burial finds a size that the page asked for, so what stays behind here is on the screen.
   fault(
     "notes-of-the-page-forgotten-when-a-worker-ends",
-    SETTINGS,
-    NOTES,
-    "            terminal.note(locked);\n            show_page_again(locked, terminal);\n",
-    "            show_page_again(locked, terminal);\n",
+    SCREEN,
+    LOCK,
+    "            terminal.note(locked);\n",
+    "",
   ),
   // No call asks any more whether typed keys could end somebody. So this is a write that always leaves them to TypeScript.
   fault(
