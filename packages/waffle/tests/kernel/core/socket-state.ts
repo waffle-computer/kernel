@@ -4,6 +4,7 @@ import { SocketOption, TypeFlag } from "../../../kernel/abi/socket-wire.ts"
 import { Clock, FdFlag, FT_SOCKET, SetTime } from "../../../kernel/abi/wire.ts"
 import { Domain, Errno, NetErrno, P, Shut, SocketType } from "../core.ts"
 import { USERS } from "../world.ts"
+import { connectOrders } from "./connect-orders.ts"
 import { type Cases, isInRust } from "./findings.ts"
 import { inTime, toRead, toWrite } from "./polling.ts"
 import { setTimesOpen, umask, unlink } from "./programs.ts"
@@ -41,6 +42,7 @@ function fresh({ f, program }: Talker, fd: number): void {
 
 export const socketState: Cases = {
   ...waitingConnects,
+  ...connectOrders,
   "socket state belongs to the connecting socket even while its listener closes"(f) {
     const [h, client, server] = two(f)
     const listener = full(server)

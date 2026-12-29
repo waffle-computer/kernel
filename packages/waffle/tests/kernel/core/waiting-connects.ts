@@ -54,7 +54,7 @@ function shutdownPending(f: Findings, how: Shut): void {
 }
 
 /** Hold a real guest call suspended until this thread's turn to resume. */
-async function blocked({ h }: Talker, by: Task, fd: number): Promise<() => Promise<number>> {
+export async function blocked({ h }: Talker, by: Task, fd: number): Promise<() => Promise<number>> {
   const sleeping = Promise.withResolvers<void>()
   const awake = Promise.withResolvers<void>()
   let parked = false
@@ -75,35 +75,6 @@ async function blocked({ h }: Talker, by: Task, fd: number): Promise<() => Promi
     awake.resolve()
     return result
   }
-}
-
-async function concurrent(f: Findings, refused: boolean, laterFirst: boolean): Promise<void> {
-  const [h, client, server] = two(f)
-  const listener = full(server)
-  const fd = client.socket()
-  const copy = h.world.five.dup(fd, 0, 0)
-  const second = secondThread(h)
-  const firstCall = await blocked(client, h.task, fd)
-  const secondCall = await blocked(client, second, copy)
-  const resume = [firstCall, secondCall]
-  if (laterFirst) resume.reverse()
-  if (refused) {
-    f.equal("close", server.program.close(listener), 0)
-    const replacement = server.listener(HERE)
-    f.equal("first wake gets refusal", await resume[0]!(), NetErrno.CONNREFUSED)
-    f.equal("second wake lost that connection", await resume[1]!(), Errno.PIPE)
-    f.equal("poll replacement", server.program.poll(toRead(replacement), NOW), 0)
-    f.equal("no connection to the replacement", server.program.heard, "2 time")
-    f.equal("fresh attempt", client.connect(fd, HERE), 0)
-  } else {
-    f.equal("accept original", server.accept(listener), 0)
-    f.equal("first wake", await resume[0]!(), 0)
-    f.equal("second wake", await resume[1]!(), 0)
-    f.equal("next call", client.connect(fd, HERE), NetErrno.ISCONN)
-    f.equal("accept shared client", server.accept(listener), 0)
-  }
-  f.equal("no outstanding error", client.option(fd, SocketOption.ERROR), 0)
-  f.isWhole(h)
 }
 
 /** Advance to the deadline the call actually gave the host, including clock rounding. */
@@ -163,8 +134,4 @@ export const waitingConnects: Cases = {
   },
   "waiting connect interrupted by a handler": (f) => afterCallerLeaves(f, false),
   "waiting connect survives thread exit and slot reuse": (f) => afterCallerLeaves(f, true),
-  "waiting connect succeeds in arrival order": (f) => concurrent(f, false, false),
-  "waiting connect succeeds in reverse order": (f) => concurrent(f, false, true),
-  "waiting connect refused in arrival order": (f) => concurrent(f, true, false),
-  "waiting connect refused in reverse order": (f) => concurrent(f, true, true),
 }
