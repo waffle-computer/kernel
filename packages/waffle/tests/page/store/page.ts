@@ -18,6 +18,8 @@ const FILES = "/"
 const DISK_WORKER = new URL("/disk-worker.js", location.href).href
 const NEVER_CLOSES: ReadonlySet<Trouble> = new Set([Trouble.PAUSE_CLOSE, Trouble.LATE_SIGN])
 const PAUSES = new Set<Trouble>(PLACES)
+  .add(Trouble.PAUSE_OPENED)
+  .add(Trouble.PAUSE_OPENED_LATE)
   .add(Trouble.PAUSE_HELD)
   .add(Trouble.PAUSE_READ)
   .add(Trouble.PAUSE_SAVE)
