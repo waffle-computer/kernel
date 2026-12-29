@@ -179,6 +179,23 @@ function replaceAfterRange(fd: number): void {
 }
 for (const whence of [Whence.CUR, Whence.END]) {
   test.if(core === Core.CHECKED || core === Core.LOADS)(
+    `a relative unlock succeeds after another thread replaces the descriptor at whence ${whence}`,
+    () => {
+      const { kernel, seat } = world
+      const fd = open(world, `${FOLDER}/file`, Access.Write)
+      const replacement = open(world, "/open/target", Access.Write, Open.CREAT)
+      const program = new Program(world, false)
+      const lock = (at: number, how: number) =>
+        program.call("fd_lock", at, how, LockMode.WRITE, Whence.SET, 0, 0)
+      expect(lock(replacement, SetLock.PROCESS)).toBe(0)
+      replaceAfterRange(fd)
+      expect(program.call("fd_lock", fd, SetLock.PROCESS, LockMode.NONE, whence, 0, 1)).toBe(0)
+      expect(kernel.proc(seat.proc.slot, P.Uses)).toBe(0)
+      // An OFD lock on the replacement still conflicts with its process lock.
+      expect(lock(fd, SetLock.FILE)).toBe(EAGAIN)
+    },
+  )
+  test.if(core === Core.CHECKED || core === Core.LOADS)(
     `a relative lock stays on the mounted file after the host resolves whence ${whence}`,
     () => {
       const { kernel, seat } = world
