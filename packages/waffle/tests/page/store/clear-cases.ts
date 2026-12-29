@@ -297,6 +297,40 @@ export async function clearWhileStill(t: Tabs, old: StorePage): Promise<void> {
   await old.call("go")
   await clearing
 }
+/** Only Chromium gives a new tab its own volume lock while the old Worker still has the file open. */
+async function saveBeforeResume(t: Tabs, old: StorePage, volume: string): Promise<StorePage> {
+  await clear(t)
+  const fresh = await openPage(t)
+  const failed = await fresh.call("start", volume)
+  if (failed) throw new Error(failed.message)
+  await fresh.call("write", FILE, NEW)
+  await old.call("go")
+  return fresh
+}
+const afterOpen = (place: Trouble, beside: boolean): PageCase => ({
+  name: `a clear just after the file opens (${place}, ${beside ? "a new tab saves" : "alone"}) ends the start with OWNER_LOST`,
+  ...(beside ? { engines: [Engine.Chromium] } : {}),
+  async work(t, volume) {
+    const old = await openPage(t)
+    const starting = old.call("start", volume, place)
+    const signed = await old.call("reached")
+    t.check("the Worker has the expected sign", signed === (place === Trouble.PAUSE_OPENED), signed)
+    const fresh = beside ? await saveBeforeResume(t, old, volume) : undefined
+    if (!fresh) await clearWhileStill(t, old)
+    const failed = await starting
+    t.check("the old start reports the clear", failed?.code === LOST, failed)
+    await old.close()
+    if (!fresh) return expectUsable(t, await startedOrCleared(t, await openPage(t), volume), volume)
+    const lost = await fresh.call("stop")
+    if (!lost) return expectNew(t, volume)
+    t.check(
+      "only older Chromium can lose the new files",
+      deletesNewFiles(t) && lost.code === LOST,
+      lost,
+    )
+    await expectCured(t, fresh, volume)
+  },
+})
 /** Chromium can stay for good inside the call that closes a file from before a clear. */
 const inErasure: PageCase = {
   name: "eraseCorrupt ends when the site is cleared while it reads the volume, and removes nothing",
@@ -359,6 +393,10 @@ const busy: PageCase = {
   },
 }
 export const CLEAR_CASES: readonly PageCase[] = during.concat(
+  [Trouble.PAUSE_OPENED, Trouble.PAUSE_OPENED_LATE].flatMap((place) => [
+    afterOpen(place, false),
+    afterOpen(place, true),
+  ]),
   broken,
   live,
   betweenTries,
