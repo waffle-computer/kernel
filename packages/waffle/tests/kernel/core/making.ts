@@ -45,7 +45,7 @@ import { areAtOdds } from "./at-odds.ts"
 import { Dice } from "./dice.ts"
 import { coreFile } from "./files.ts"
 import { whenFull } from "./full-tables.ts"
-import { changes, OrderAnswers, treeDigest } from "./order-answers.ts"
+import { changes, NOT_COMPARED, OrderAnswers, treeDigest } from "./order-answers.ts"
 import { PathRows } from "./path-rows.ts"
 import { checkStores, saveReached, strayStores } from "./store-check.ts"
 import { chooseCore } from "./version.ts"
@@ -256,7 +256,7 @@ class Scene {
       for (const text of differences(state, live, true)) say(text)
     }
     const kind = orders.length === 1 ? nameOf(orders[0]!) : "LIST"
-    const words = orders.every(isOneChange) ? changes(before, this.live) : "."
+    const words = orders.every(isOneChange) ? changes(before, live) : NOT_COMPARED
     const tree = comparableTree(orders, treeOf(world, old))
     answers.check(what, `${kind} ${got.answer} ${got.at} ${treeDigest(tree)} ${words}`)
     count(orders, got)
@@ -421,7 +421,7 @@ function starts(durable: boolean): void {
     // Reinstalling a device used to set its mode and owner again, changing its times.
     const tree = treeOf(world, old).filter((line) =>
       what === "the first start" || !/^\/dev\/(tty|ptmx|pts\/ptmx): /.test(line))
-    answers.check(what, `IMAGE ${answer} ${at} ${treeDigest(tree)} .`)
+    answers.check(what, `IMAGE ${answer} ${at} ${treeDigest(tree)} ${NOT_COMPARED}`)
     for (const text of broken(world)) wrong.push(`${what}: ${text}`)
   }
 }
@@ -644,12 +644,15 @@ function largeProgram(size: number): void {
   const by = new Unfinished(world.tasks[0]!.slot)
   by.filling = { row: world.rowOf(file), file: file.ino, program: NO_PROGRAM, first: 0 }
   const filled = coreOf(world).bring(by, { source: sourceOf(1), bytes })
-  if (filled !== 0) wrong.push(`${what}: ${filled} for its bytes`)
+  // A stale request also returns success. The replacement must start with every page present.
+  const installed = treeOf(world, new Map()).find((line) => line.startsWith("/bin/large: "))
+  if (filled !== 0 || !installed?.endsWith(`, ${Bun.hash(bytes)}`))
+    wrong.push(`${what}: filling returned ${filled} and left ${installed}`)
   const old = timesIn(world)
   clock.now += LATER
-  const { answer } = makeAll(coreOf(world), [program(2, size)])
+  const { answer, at } = makeAll(coreOf(world), [program(2, size)])
   if (answer !== 0) wrong.push(`${what}: ${answer}`)
-  answers.check(what, `LARGE ${answer} 1 ${treeDigest(treeOf(world, old))} .`)
+  answers.check(what, `LARGE ${answer} ${at} ${treeDigest(treeOf(world, old))} ${NOT_COMPARED}`)
   const other = broken(world)
   wrong.push(...other.slice(0, 8).map((text) => `${what}: ${text}`))
 }

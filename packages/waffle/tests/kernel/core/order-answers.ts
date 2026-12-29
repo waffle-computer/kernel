@@ -1,16 +1,21 @@
 /**
  * Recorded results of the old one-at-a-time implementation. One line per operation, grouped by
  * seed. The first group of making.txt covers the fixed cases before the random histories.
- * A failure must name its order, even when what came before left the same tree.
+ * Making records the operation, result, stop index, tree digest and table delta. Volumes record
+ * the operation, result and delta. A dot omits the delta where the installer had extra steps.
+ * A dash means every compared word stayed the same. Tests only read these answers.
  */
 import { readFileSync } from "node:fs"
 import { differentWords, type Tables } from "../compared-tables.ts"
 import { digestOfText } from "../compare/look/bytes.ts"
 
+export const NO_CHANGES = "-"
+export const NOT_COMPARED = "."
+
 /** All changed words that matter to the comparison, including their positions and old values. */
 export function changes(before: Tables, after: Tables): string {
   const words = differentWords(before, after, true, Infinity)
-  return words.length ? digestOfText(words.map(({ text }) => text).join("\n")) : "-"
+  return words.length ? digestOfText(words.map(({ text }) => text).join("\n")) : NO_CHANGES
 }
 
 export const treeDigest = (lines: readonly string[]): string =>

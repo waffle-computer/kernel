@@ -18,7 +18,7 @@ import {
   type RustCore,
   volumesOf,
 } from "../core.ts"
-import { changes, OrderAnswers } from "./order-answers.ts"
+import { changes, NO_CHANGES, OrderAnswers } from "./order-answers.ts"
 import { copyOf, tablesOf } from "../compared-tables.ts"
 import { AT_CWD, broken, clock, LONG, stopClock } from "../world.ts"
 import { coreFile } from "./files.ts"
@@ -82,9 +82,14 @@ class Scene {
     const before = copyOf(live)
     const seenBefore = PLACES.includes(path) ? this.sees(path) : undefined
     const got = act()
-    answers.check(what, `${kind} ${got} ${changes(before, live)}`)
-    if (seenBefore !== undefined && (this.sees(path) === seenBefore) === (got >= 0))
-      wrong.push(`${what}: ${got}, and a program that has been there sees ${seenBefore}`)
+    const delta = changes(before, live)
+    answers.check(what, `${kind} ${got} ${delta}`)
+    if (got < 0 && delta !== NO_CHANGES) wrong.push(`${what}: refusal ${got} changed the tables`)
+    if (seenBefore !== undefined) {
+      const after = this.sees(path)
+      if (after === undefined || (after === seenBefore) === (got >= 0))
+        wrong.push(`${what}: ${got}, a program saw ${seenBefore} and now sees ${after}`)
+    }
     const told = `${kind} ${got < 0 ? got : "done"}`
     seen.set(told, (seen.get(told) ?? 0) + 1)
   }
