@@ -1,5 +1,6 @@
 /** Programs that bring JavaScript along, in a real browser: what gets their adapter, and what never does. */
 import type { AdapterOptions } from "../../../../../kernel/page/types/programs.ts"
+import { Steps } from "../../../../../kernel/page/own/files/steps.ts"
 import { ROOT_INO } from "../../../core.ts"
 import { type PageCase, type Place, sleep, textOf } from "../case.ts"
 import { builtProgram, until, Watch, withOptions } from "../catalog/cases.ts"
@@ -37,6 +38,18 @@ export const moduleOf = (text: string): string =>
   URL.createObjectURL(new Blob([text], { type: "text/javascript" }))
 export const bytesAt = async (url: string): Promise<Uint8Array> =>
   new Uint8Array(await (await fetch(url)).arrayBuffer())
+
+const BIN_TOOL = "/work/bin/tool"
+const HARD_LINK = "/work/bin/hard"
+const SYMBOLIC_LINK = "/work/bin/node"
+function linkTool({ files }: Place): Promise<number> {
+  return new Steps(files).step(
+    HARD_LINK,
+    () => files.link(ROOT_INO, BIN_TOOL, ROOT_INO, HARD_LINK),
+    undefined,
+    (rust, acts) => rust.link(BIN_TOOL, HARD_LINK, { acts }),
+  )
+}
 
 /** Registers `tool` so that whatever starts with its adapter can be told by its status. */
 function mark({ runtime }: Place, path = TOOL, url = moduleOf(MARKING)): () => void {
@@ -113,13 +126,17 @@ const startCases: readonly PageCase[] = [
     right: `${MARK} ${MARK} ${MARK} 0\n`,
     async got(place) {
       await place.sh("mkdir /work/bin")
-      mark(place, "/work/bin/tool")
+      mark(place, BIN_TOOL)
       // The file is there when a command starts, and has no contents yet.
       await place.sh(":")
-      await place.inFiles((files) => files.symlink("tool", ROOT_INO, "/work/bin/node"))
-      await place.inFiles((files) =>
-        files.link(ROOT_INO, "/work/bin/tool", ROOT_INO, "/work/bin/hard"),
+      const { files } = place
+      await new Steps(files).step(
+        SYMBOLIC_LINK,
+        () => files.symlink("tool", ROOT_INO, SYMBOLIC_LINK),
+        undefined,
+        (rust, acts) => rust.symlink("tool", SYMBOLIC_LINK, { acts }),
       )
+      await linkTool(place)
       const { out, err } = await place.sh(
         `cd /work/bin; all=
         for name in tool node hard; do ./$name > /dev/null; all="$all $?"; done
@@ -280,11 +297,9 @@ const endCases: readonly PageCase[] = [
     right: ["0\n"],
     async got(place) {
       await place.sh("mkdir /work/bin")
-      const release = mark(place, "/work/bin/tool")
-      await place.sh("/work/bin/tool")
-      await place.inFiles((files) =>
-        files.link(ROOT_INO, "/work/bin/tool", ROOT_INO, "/work/bin/hard"),
-      )
+      const release = mark(place, BIN_TOOL)
+      await place.sh(BIN_TOOL)
+      await linkTool(place)
       release()
       await sleep(SETTLE_MS)
       return [await outOf(place, "/work/bin/hard > /dev/null; echo $?")]
