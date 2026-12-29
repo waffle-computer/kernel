@@ -1,6 +1,8 @@
 /** On a device that is full, what was in `/tmp` makes room also for the very first save of the next tab. */
 import { afterAll, expect, spyOn, test } from "bun:test"
-import { check, checkDisk, PAGE, StoreErrno, USER } from "../../kernel/core.ts"
+import { check } from "../../kernel/audit/store.ts"
+import { checkDisk } from "../../kernel/audit/disk.ts"
+import { PAGE, StoreErrno, USER } from "../../kernel/core.ts"
 import { LOG_FIRST } from "../../../store/disk/disk.ts"
 import { ROOT_BLOCKS, SEGMENT_BLOCKS, Space } from "../../../store/disk/space.ts"
 import {

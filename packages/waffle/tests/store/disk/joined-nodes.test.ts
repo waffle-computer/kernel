@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test"
-import { check } from "../../kernel/core.ts"
+import { check } from "../../kernel/audit/store.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import {
   FIRST,

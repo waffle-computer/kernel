@@ -4,11 +4,11 @@
  */
 import { expect, test } from "bun:test"
 import { BLOCK as WAIT } from "../../../kernel/abi/calls.ts"
+import { check } from "../../kernel/audit/store.ts"
 import {
   Files,
   kernelLayout,
   newMemory,
-  check,
   PAGE,
   STEP_PAGES,
   SharedLock,

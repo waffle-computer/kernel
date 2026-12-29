@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from "bun:test"
+import { check } from "../../kernel/audit/store.ts"
+import { checkDisk } from "../../kernel/audit/disk.ts"
 import {
-  check,
-  checkDisk,
   COLD_MAP,
   DIRECT_PAGES,
   Head,

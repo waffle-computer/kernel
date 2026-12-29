@@ -1,5 +1,5 @@
 import type { Files } from "../../packages/waffle/kernel/core.ts"
-import { check } from "../files/src/shared/check.ts"
+import { check } from "../../packages/waffle/tests/kernel/audit/store.ts"
 
 const LOCK_MS = 5000
 
