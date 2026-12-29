@@ -362,13 +362,13 @@ const ofPrograms = [
   ),
 ]
 const ofTheRow = [
-  // Lose the resize request with the note. Otherwise burial finds the pending size again.
+  // Burial finds a size that the page asked for, so what stays behind here is on the screen.
   fault(
     "notes-of-the-page-forgotten-when-a-worker-ends",
-    SETTINGS,
+    SCREEN,
     LOCK,
     "            terminal.note(held.changes());\n",
-    "            terminal.row().asked_size().without_lock().store(0);\n",
+    "",
   ),
   // No call asks any more whether typed keys could end somebody. So this is a write that always leaves them to TypeScript.
   fault(

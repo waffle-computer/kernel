@@ -1,10 +1,12 @@
 /** A mounted descriptor changes while the bridge is asking which file to use. */
 import "../../../../../../kernel/core-install.ts"
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
+import { writeFileSync } from "node:fs"
 import { EAGAIN } from "../../../../../../core/control/errno.ts"
 import { BLOCK } from "../../../../../../kernel/abi/calls.ts"
 import { ENDLESS } from "../../../../../../kernel/abi/placement.ts"
-import { EBADF, Open, Whence } from "../../../../../../kernel/abi/wire.ts"
+import { EBADF, EIO, Open, Whence } from "../../../../../../kernel/abi/wire.ts"
+import { computer } from "../../../../../../kernel/node/folder/computer.ts"
 import { Program } from "../../../../compare/program.ts"
 import { Core } from "../../../../core/builds.ts"
 import { FOLDER } from "../../../../core/outside.ts"
@@ -29,12 +31,14 @@ const core = await chooseForFile(afterAll)
 let tree: Tree
 let world: World
 let other: World
+let look: typeof computer.look
 
 beforeEach(() => {
   tree = new Tree()
   world = makeWorld(true)
   other = newWorker(world.kernel.memory, world.at, OTHER, world.tasks)
-  mountIn([world, other], tree, {})
+  look = computer.look
+  mountIn([world, other], tree, { look: (file) => look(file) })
 })
 afterEach(() => tree.remove())
 
@@ -153,11 +157,15 @@ test.if(core === Core.CHECKED || core === Core.LOADS)(
 )
 
 const SetLock = { PROCESS: 1, FILE: 4 } as const
-/** Replace the descriptor as the kernel takes the lock again, after the host supplied the range. */
-function replaceAfterRange(fd: number): void {
-  const { kernel, seat } = world
+/** Only then does a call keep a file that it waits for. */
+function hasThreads({ kernel, seat }: World): void {
   kernel.setProc(seat.proc.home, P.Threads, 1)
   seat.proc.threaded = true
+}
+/** Replace the descriptor as the kernel takes the lock again, after the host supplied the range. */
+function replaceAfterRange(fd: number): void {
+  const { kernel } = world
+  hasThreads(world)
   const rust = kernel.core
   if (!rust) throw new Error("a mounted range needs the Rust core")
   const locked = rust.locked.bind(rust)
@@ -215,3 +223,59 @@ test.if(core === Core.CHECKED || core === Core.LOADS)(
     expect(atEnd()).toBe(0)
   },
 )
+
+const LONGER = "a much longer text"
+/** Replace the descriptor by a longer file after the call has kept its own, and before the host is asked for the range. */
+function replaceBeforeRange(fd: number): void {
+  hasThreads(world)
+  writeFileSync(tree.at("longer"), LONGER)
+  // The first lock keeps the file. The next one is for the question of the host.
+  world.meanwhile = () => {
+    world.meanwhile = () => replace(fd, `${FOLDER}/longer`, Access.Write, 0)
+  }
+}
+/** Locks one byte, counted from the end of the file. */
+const lockAtEnd = (fd: number, how: number) =>
+  new Program(world, false).call("fd_lock", fd, how, LockMode.WRITE, Whence.END, 0, 1)
+
+test.if(core === Core.CHECKED || core === Core.LOADS)(
+  "the host is asked for the end of the file that the lock keeps",
+  () => {
+    const { by, kernel, seat } = world
+    const path = `${FOLDER}/file`
+    const fd = open(world, path, Access.Write)
+    expect(by.dup(seat.proc, fd, 0, false, false)).toBeGreaterThan(fd)
+    const another = open(world, path, Access.Write)
+    replaceBeforeRange(fd)
+    expect(lockAtEnd(fd, SetLock.FILE)).toBe(0)
+    expect(world.meanwhile).toBeUndefined()
+    expect(kernel.proc(seat.proc.slot, P.Uses)).toBe(0)
+    const program = new Program(world, false)
+    const lockAt = (start: number) =>
+      program.call("fd_lock", another, SetLock.PROCESS, LockMode.WRITE, Whence.SET, start, 1)
+    expect([lockAt(INSIDE.length), lockAt(LONGER.length)]).toEqual([EAGAIN, 0])
+  },
+)
+
+test.if(core === Core.CHECKED || core === Core.LOADS)(
+  "a lock of the process ends when its descriptor is replaced before the host is asked",
+  () => {
+    const { kernel, seat } = world
+    const fd = open(world, `${FOLDER}/file`, Access.Write)
+    replaceBeforeRange(fd)
+    expect(lockAtEnd(fd, SetLock.PROCESS)).toBe(EBADF)
+    expect(world.meanwhile).toBeUndefined()
+    expect(kernel.proc(seat.proc.slot, P.Uses)).toBe(0)
+  },
+)
+
+test.if(core !== Core.TYPESCRIPT)("a relative lock lets its file go when the host fails", () => {
+  const { kernel, seat } = world
+  const fd = open(world, `${FOLDER}/file`, Access.Write)
+  hasThreads(world)
+  look = () => -EIO
+  expect(lockAtEnd(fd, SetLock.PROCESS)).toBe(EIO)
+  expect(kernel.proc(seat.proc.slot, P.Uses)).toBe(0)
+  look = computer.look
+  expect(lockAtEnd(fd, SetLock.PROCESS)).toBe(0)
+})
