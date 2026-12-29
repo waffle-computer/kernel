@@ -27,6 +27,12 @@ function limited(mib: number): MemoryFile {
 function open(store: VolumePrograms, path: string): number {
   return store.open(path, OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ, 0o644)
 }
+/** One page fits in a single call. A full volume is the only reason to stop writing. */
+function accepted(result: number, wanted: number): boolean {
+  if (result === -Errno.NOSPC) return false
+  expect(result).toBe(wanted)
+  return true
+}
 /** Blocks that contents could still get, beside those that must stay free for unsaved pages and the next tree with its map. */
 function roomLeft({ volume }: SharedDisk): number {
   const { segments, contents } = volume.space
@@ -43,7 +49,7 @@ function records(mib: number, hasCounter: boolean): number {
   const page = new Uint8Array(PAGE)
   let count = 0
   const isTaken = (h: number, at: number): boolean =>
-    store.write(h, page.fill(count % 251), at) === PAGE && store.sync() === 0
+    accepted(store.write(h, page.fill(count % 251), at), PAGE) && accepted(store.sync(), 0)
   while (isTaken(record, count * PAGE)) {
     count++
     while (disk.step());
@@ -110,7 +116,7 @@ class Programs {
     else this.write(path)
     this.hear(this.store.sync())
     if (random(3) > 0) while (this.disk.step());
-    if (random(400) === 0 && this.store.sync() === 0) this.reopen()
+    if (random(400) === 0 && accepted(this.store.sync(), 0)) this.reopen()
   }
   private delete(path: string): void {
     if (this.files.delete(path)) expect(this.store.unlink(path)).toBe(0)
@@ -216,8 +222,9 @@ test("a file that can't grow is not asked again for every block, and used as bef
 test("on a full volume a new tree is written only when that gives something back", () => {
   const { store, disk } = mounted(limited(MIB), SIZES)
   const big = open(store, "/big")
+  expect(big).toBeGreaterThan(0)
   const page = new Uint8Array(PAGE).fill(1)
-  for (let i = 0; store.write(big, page, i * PAGE) === PAGE && store.sync() === 0;) i++
+  for (let i = 0; accepted(store.write(big, page, i * PAGE), PAGE) && accepted(store.sync(), 0);) i++
   expect(disk.isRefusing).toBe(true)
   const { checkpoints } = disk
   for (let i = 0; i < 2 * SEGMENT_BLOCKS; i++) {
@@ -242,12 +249,13 @@ test("while a volume takes more, all pages in memory and a tree in which everyth
   const h = open(store, "/big")
   expect(h).toBeGreaterThan(0)
   const page = new Uint8Array(PAGE).fill(1)
-  for (let i = 0; store.write(h, page, i * PAGE) === PAGE && !disk.isRefusing; i++) {
+  for (let i = 0; accepted(store.write(h, page, i * PAGE), PAGE) && !disk.isRefusing; i++) {
     expect(store.sync()).toBe(0)
     if (!disk.isRefusing)
       expect(space.free).toBeGreaterThan(sizes.pages + index.tree.nodes + mapBlocksFor(MIB))
     while (disk.step());
   }
+  expect(disk.isRefusing).toBe(true)
   for (const name of names) expect(store.chmod(name, 0o600)).toBe(0)
   expect(store.sync()).toBe(0)
   while (disk.step());
