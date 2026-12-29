@@ -6,7 +6,7 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { repair } from "../../../../../lab/combined/core/stops.ts"
-import { Open, Whence } from "../../../kernel/abi/wire.ts"
+import { FdFlag, Open, Whence } from "../../../kernel/abi/wire.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import { Changes, type Copy } from "../../../kernel/core-ts/files/src/shared/changes.ts"
 import {
@@ -548,6 +548,25 @@ const cases: Cases = {
           )
         team.compare(`${way}, ${what}`)
       }
+  },
+  "a pwrite starts its copy again when another process sets O_APPEND"(f) {
+    const team = new Team(f, new Hand(false))
+    const { h, model, one, two, position } = team
+    team.byOne(long(Way.POSITION, 5000, 0, OLD))
+    const write = long(Way.PLACE, 50_000, 100)
+    let copies = 0
+    whileCopying(
+      () => team.write(one, write),
+      () => {
+        if (++copies !== 1) return
+        f.equal("changed flags", h.other.calls.setFlags(two.by!, position, FdFlag.APPEND), 0)
+      },
+    )
+    f.equal("copies of the same step", copies, 2)
+    model.put(model.bytes.length, write.bytes)
+    team.compare("appended at the new place")
+    f.equal("pages still held", heldBy(h, WORKER), 0)
+    isInRust(f, h, "fd_pwrite")
   },
   "a longer write goes on in Rust when somebody begins to watch files"(f) {
     const LENGTH = 2 * STEP + 3000
