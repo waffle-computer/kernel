@@ -3,6 +3,7 @@
  * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core, and
  * of a Worker that goes on after such a call, as when a stack is full.
  */
+import { addProgram, beginWorker, finishJob, nextJob, setIdle } from "../worker-jobs.ts"
 import { setProcessWord } from "../processes.ts"
 import { ALL_ROOM, giveMemory, GROWTH_LIMITS, needs } from "../given-memory.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
@@ -206,17 +207,17 @@ function child(h: Hand, worker: number = OTHER): Task {
 }
 function thread(h: Hand, runs: boolean): number {
   const { kernel } = h.world
-  kernel.addModule(0, Job.Thread)
-  kernel.begin()
-  kernel.setIdle(false)
+  addProgram(kernel, 0, Job.Thread)
+  beginWorker(kernel)
+  setIdle(kernel, false)
   const { slot } = h.task
   const number = kernel.spawnThread(slot, 0, 0)
   if (number < 0) throw new Error(`a thread: ${number}`)
   h.task.threaded = true
   if (!runs) return NONE
-  const at = kernel.nextJob()
+  const at = nextJob(kernel)
   if (at === NONE) throw new Error("nobody took the thread")
-  kernel.finishJob(at)
+  finishJob(kernel, at)
   return at
 }
 function as(h: Hand, task: Task): Hand {
@@ -1575,10 +1576,10 @@ const single: Readonly<Record<string, Stop>> = {
   "take a process": {
     prepare: (h) => {
       aChild(h)
-      h.world.kernel.begin()
+      beginWorker(h.world.kernel)
       h.world.kernel.giveJob(LAST.at, WORKER, START)
     },
-    call: (h) => h.world.kernel.nextJob(),
+    call: (h) => nextJob(h.world.kernel),
   },
   "finish a job": {
     prepare: (h) => {
@@ -1587,9 +1588,9 @@ const single: Readonly<Record<string, Stop>> = {
       const [block, bytes] = [kernel.reserve(LAST.at, 2 * BLOCK_BYTES), 2 * BLOCK_BYTES]
       kernel.giveJob(LAST.at, WORKER, { ...START, block, bytes })
     },
-    call: (h) => h.world.kernel.finishJob(LAST.at),
+    call: (h) => finishJob(h.world.kernel, LAST.at),
   },
-  "learn a program": { call: (h) => h.world.kernel.addModule(77, Job.Exec) },
+  "learn a program": { call: (h) => addProgram(h.world.kernel, 77, Job.Exec) },
   "reserve blocks": { call: (h) => h.world.kernel.reserve(h.task.slot, 3 * BLOCK_BYTES) },
   "give blocks back": {
     prepare: (h) => void h.world.kernel.reserve(h.task.slot, 3 * BLOCK_BYTES),

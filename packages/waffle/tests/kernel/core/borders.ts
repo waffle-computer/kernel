@@ -2,6 +2,7 @@
  * What went wrong once where the core in Rust ends and something else begins: a program's memory, the JavaScript around it, and
  * the answers between them. In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/borders.ts [CASE...]`.
  */
+import { setIdle } from "../worker-jobs.ts"
 import { setProcessWord } from "../processes.ts"
 import { Worker } from "node:worker_threads"
 import { type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
@@ -638,7 +639,7 @@ const cases: Readonly<Record<string, Case>> = {
     // As deep as what a page does then.
     const resumed = (): void => {
       kernel.setActive(1)
-      kernel.setIdle(false)
+      setIdle(kernel, false)
     }
     const wake = (): void => {
       if (kernel.isStopped(slot)) return

@@ -1,4 +1,5 @@
 /** What a case is, and the calls that many of them make. */
+import { addProgram, beginWorker, finishJob, nextJob, setIdle } from "../worker-jobs.ts"
 import { FdFlag, Open, type SignalMode, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import {
   DupFlag,
@@ -169,16 +170,16 @@ export function as(p: Program, caller: Parameters<Program["as"]>[0], call: () =>
 /** Another thread of the caller. Answers its row, or `NONE` for one that no Worker has begun. */
 export function thread(p: Program, isBegun = true): number {
   const { kernel, task } = p
-  kernel.addModule(0, Job.Thread)
-  kernel.begin()
-  kernel.setIdle(false)
+  addProgram(kernel, 0, Job.Thread)
+  beginWorker(kernel)
+  setIdle(kernel, false)
   const number = kernel.spawnThread(task.slot, 0, 0)
   if (number < 0) throw new Error(`no thread: ${number}`)
   task.threaded = true
   if (!isBegun) return NONE
-  const slot = kernel.nextJob()
+  const slot = nextJob(kernel)
   if (slot === NONE) throw new Error("nobody took the thread")
-  kernel.finishJob(slot)
+  finishJob(kernel, slot)
   return slot
 }
 /** Files in this directory are only in memory. */

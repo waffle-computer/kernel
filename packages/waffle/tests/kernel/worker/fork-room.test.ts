@@ -2,6 +2,7 @@
  * What a program with threads hears when it forks. Its child has its memory, and as soon as that waits the parent needs another one.
  * It can hear that there is none only before, so what it needs is kept until then.
  */
+import { addProgram, beginWorker, finishJob, nextJob } from "../worker-jobs.ts"
 import { afterAll, expect, test } from "bun:test"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { ENOMEM } from "../../../kernel/abi/wire.ts"
@@ -103,13 +104,13 @@ test("what its parent needs is kept while the child has the memory, each time", 
 })
 test("a thread that exits leaves the memory kept for another thread's fork", () => {
   const { kernel, room, parent, image, child, greedy } = begin({ rows: 1 })
-  kernel.begin()
+  beginWorker(kernel)
   const program = 0
-  kernel.addModule(program, Job.Thread)
+  addProgram(kernel, program, Job.Thread)
   const id = kernel.spawnThread(parent.slot, program, 0)
   expect(id).toBeGreaterThan(0)
-  const thread = new Task(kernel.nextJob(), parent.pid, parent.home, id)
-  kernel.finishJob(thread.slot)
+  const thread = new Task(nextJob(kernel), parent.pid, parent.home, id)
+  finishJob(kernel, thread.slot)
   expect(room.toFork(parent, image, true)).toBe(FORKED)
   thread.over = THREAD_OVER
   room.drop(thread)

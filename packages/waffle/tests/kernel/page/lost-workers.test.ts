@@ -1,4 +1,5 @@
 /** A Worker that the browser has ended without a word. The tables are real, and the Workers and the browser's locks are played. */
+import { beginWorker, demandWorker } from "../worker-jobs.ts"
 import { createHost } from "../processes.ts"
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { Making } from "../../../kernel/core/making.ts"
@@ -105,7 +106,7 @@ test("a call to the first Worker fails when the browser ends it, and the next on
 test("a Worker that ends with the kernel's lock in its hand gives it back, and its programs end", async () => {
   await boot()
   const inside = workerOf(system, SECOND)
-  inside.begin()
+  beginWorker(inside)
   const slot = createHost(inside, SECOND)
   new LockKeeper(system, SECOND).take()
   workers[SECOND]!.vanish()
@@ -122,7 +123,7 @@ test("what was kept for forks in it is free again", async () => {
     [SECOND, 10],
   ] as const) {
     const inside = workerOf(system, number)
-    inside.begin()
+    beginWorker(inside)
     expect(inside.keepMemory(createHost(inside, number), needs({ pages }), ALL_ROOM)).toBe(true)
   }
   expect(kernel.sharedHeld()).toBe(17)
@@ -274,7 +275,7 @@ class Losses {
   /** The page looks at what it has to do now and then, and always when somebody asks for a Worker. */
   private async look(): Promise<void> {
     const { looks } = this.clock
-    system.kernel.demandWorker()
+    demandWorker(system.kernel)
     await until(() => this.clock.looks > looks)
   }
   /** Until the page is done with the last one of this number, which `end` ends. */

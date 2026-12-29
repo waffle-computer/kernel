@@ -1,4 +1,5 @@
 /** Git has threads and forks. Its parent hears from the kernel when there is no memory in which it could go on beside its child. */
+import { setRoom } from "../worker-jobs.ts"
 import { expect } from "bun:test"
 import { sh } from "./driver.ts"
 import { NONE, type Task } from "../../../kernel/core.ts"
@@ -80,7 +81,7 @@ testReleased(
       const host = (await bootReleased({ diagnostic: () => {}, ...crowded })) as Counting
       host.kernel.limitMemories(memories * ONE)
       // Without it nobody waits in the queue.
-      host.kernel.room = 1
+      setRoom(host.kernel, 1)
       const { out } = await sh(host, `while :; do :; done & ${GIT}; kill $!; wait`)
       expect({ out, sent: host.sent }).toEqual({ out: said, sent })
     }

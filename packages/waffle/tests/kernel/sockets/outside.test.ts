@@ -1,4 +1,5 @@
 /** What the page is told of connections that it holds. */
+import { beginWorker } from "../worker-jobs.ts"
 import { createHost, setProcessWord } from "../processes.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { DnsRcode, DnsType, nameQuery, responseRcode } from "../../../browser/net/dns-message.ts"
@@ -229,8 +230,9 @@ test.each(FAMILIES)(
 test("a Worker that holds connections and runs nothing is not sent away", async () => {
   const { page, coreOf } = newPage(at)
   const one = new Kernel(page.memory, at, 0)
-  one.begin()
-  const outside = await Outside.start(one, { core: coreOf(one) })
+  const core = coreOf(one)
+  beginWorker(one)
+  const outside = await Outside.start(one, { core })
   expect(page.retire(0, page.restingSince(0))).toBe(false)
   await outside.stop()
   expect(page.retire(0, page.restingSince(0))).toBe(true)

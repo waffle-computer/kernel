@@ -1,4 +1,5 @@
 /** The time that a program has run, which `times` and `getrusage` tell. One thread plays all Workers. */
+import { addProgram, beginWorker, nextJob } from "../worker-jobs.ts"
 import { setProcessWord } from "../processes.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { bootReleased } from "../check.ts"
@@ -30,8 +31,8 @@ function scene() {
   const { kernel, files, calls, at, tasks, seat } = here
   const there = newWorker(kernel.words.buffer as SharedArrayBuffer, at, OTHER, tasks)
   for (const each of [kernel, there.kernel]) {
-    each.addModule(MODULE, Job.Exec)
-    each.begin()
+    addProgram(each, MODULE, Job.Exec)
+    beginWorker(each)
   }
   const program = tasks[0]!
   seat.proc = program
@@ -61,7 +62,7 @@ test("a program that another Worker starts: the time so far is there before that
   }
   expect(host.send(program, { id: MODULE })).toBe(true)
   expect(counted()).toBeGreaterThanOrEqual(RAN_MS * UNITS_PER_MS)
-  expect([there.kernel, here.kernel].map((kernel) => kernel.nextJob())).toContain(program.slot)
+  expect([there.kernel, here.kernel].map((kernel) => nextJob(kernel))).toContain(program.slot)
   there.kernel.ran(program.slot, 1)
   host.vacate(image)
   expect(counted()).toBe(1)

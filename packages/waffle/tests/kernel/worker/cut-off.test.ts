@@ -2,6 +2,7 @@
  * A call of a program that is cut off in the middle of a change. The program ends by it, also one that catches all that can be
  * caught, and nothing of the call is left: others get the lock at once, and the next call finds nothing that this one has noted.
  */
+import { addProgram, beginWorker } from "../worker-jobs.ts"
 import { setProcessWord } from "../processes.ts"
 import { expect, test as anyTest } from "bun:test"
 import { ENOENT } from "../../../kernel/abi/wire.ts"
@@ -513,9 +514,9 @@ test("a child that another Worker has already goes on there without its parent",
   // Another Worker takes only a program that it has, and those are the image's.
   root.symlink(DASH, QUIET)
   const other = (await besideHost(host, kernel.worker + 1)).kernel
-  other.begin()
+  beginWorker(other)
   const dash = image.entries.findIndex(({ name }) => name === "dash")
-  other.addModule(dash, Job.Exec)
+  addProgram(other, dash, Job.Exec)
   let child = NONE
   const { dispatchJob } = kernel
   kernel.dispatchJob = (slot, job, queue) => {

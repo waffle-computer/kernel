@@ -1,4 +1,5 @@
 /** Commands as trees: their start in one step, their end, and their numbers. The tables only, no program runs. */
+import { beginWorker, finishJob, nextJob } from "../worker-jobs.ts"
 import { createHost, startFor } from "../processes.ts"
 import { afterAll, beforeEach, expect, test } from "bun:test"
 import { packStart, type StartRequest, unpackStart } from "../../../kernel/worker/start-request.ts"
@@ -79,12 +80,12 @@ const start = (more: Partial<StartRequest> = {}): number =>
   startFor(page, self, packStart({ ...REQUEST, ...more }))
 /** The process of a Worker that takes the next one from the queue. */
 function take(): number {
-  const slot = worker.nextJob()
-  worker.finishJob(slot)
+  const slot = nextJob(worker)
+  finishJob(worker, slot)
   return slot
 }
 function begin(more: Partial<StartRequest> = {}): { app: number; slot: number } {
-  worker.begin()
+  beginWorker(worker)
   const app = start(more)
   return { app, slot: take() }
 }
@@ -230,7 +231,7 @@ test("a start asks for another Worker only when none is free", () => {
   const demand = words[G.Demand]!
   start()
   expect(words[G.Demand]).toBe(demand + 1)
-  worker.begin()
+  beginWorker(worker)
   start()
   expect(words[G.Demand]).toBe(demand + 1)
 })

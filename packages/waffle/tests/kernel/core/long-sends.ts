@@ -4,6 +4,7 @@
  * step is there at once or nothing of it. In a process of its own:
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/long-sends.ts [CASE...]`.
  */
+import { beginWorker, setIdle } from "../worker-jobs.ts"
 import { Message } from "../../../kernel/abi/socket-wire.ts"
 import { Signal } from "../../../kernel/abi/wire.ts"
 import { Disposition } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
@@ -114,8 +115,8 @@ function losesIn(pair: Pair, act: () => void): void {
 }
 /** The Worker of the child has begun, and a program runs in it. */
 function worksIn({ there: { kernel } }: Pair): void {
-  kernel.begin()
-  kernel.setIdle(false)
+  beginWorker(kernel)
+  setIdle(kernel, false)
 }
 /** The block that the Worker of the child has got last. */
 const lentTo = ({ there }: Pair): number => wordOnStage(there.kernel.core as RustCore, Shown.TAIL)
@@ -548,9 +549,9 @@ const cases: Cases = {
       losesIn(pair, () => {})
       const kept = keptFor(lentTo(pair))
       saysLive(pair, "before its program ends", "")
-      kernel.setIdle(true)
+      setIdle(kernel, true)
       saysLive(pair, "while it rests", kept)
-      kernel.setIdle(false)
+      setIdle(kernel, false)
       // Its number is given out again, and nobody has buried it.
       coreOf(pair).revive(OTHER)
       saysLive(pair, "before the next one has begun", kept)

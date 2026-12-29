@@ -1,4 +1,5 @@
 /** How the page ends a Worker. One thread plays all Workers. */
+import { beginWorker } from "../worker-jobs.ts"
 import { createHost } from "../processes.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { DISK_OWNER, G, Head, LoadField, LoadState, P, ProcState, StoreErrno } from "../core.ts"
@@ -23,7 +24,7 @@ function burying(lastCalls?: LastCalls) {
   const { page, files, beside } = pageStore(lastCalls)
   const worker = workerOn(page.memory, page.at, OTHER, [])
   const { kernel: there } = worker
-  there.begin()
+  beginWorker(there)
   return {
     page,
     files,

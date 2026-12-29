@@ -1,4 +1,5 @@
 /** The code of the page's calls about files and programs comes later than what a first prompt needs. */
+import { beginWorker, finishJob, nextJob } from "../../worker-jobs.ts"
 import { afterAll, afterEach, expect, mock, test } from "bun:test"
 import { installPrograms } from "../../../../kernel/page/api/catalog.ts"
 import type { Download, LaterCode } from "../../../../kernel/page/api/later.ts"
@@ -11,6 +12,7 @@ import {
 } from "../../../../kernel/page/types/programs.ts"
 import { Errno } from "../../../../vfs/errno.ts"
 import { exited, NONE } from "../../core.ts"
+import { endProcess } from "../../processes.ts"
 import { workerOn } from "../beside.ts"
 import { failureOf, one, until } from "./catalog/world.ts"
 import { atOnce, begin, endPages, failOnce, NOT_LOADED, settled, source } from "./later-page.ts"
@@ -52,11 +54,11 @@ test("a program that ends without a word is enough too", async () => {
   await settled()
   expect(download).toHaveBeenCalledTimes(0)
   const { kernel: worker } = workerOn(kernel.memory, kernel.at, WORKER, [])
-  worker.begin()
-  const slot = worker.nextJob()
-  worker.takeJob(slot)
-  worker.finishJob(slot)
-  worker.end(slot, exited(0))
+  beginWorker(worker)
+  const slot = nextJob(worker)
+  expect(slot).not.toBe(NONE)
+  finishJob(worker, slot)
+  endProcess(worker, slot, exited(0))
   await until(() => download.mock.calls.length > 0)
 })
 test("nothing asks for it once the runtime ends", async () => {

@@ -1,4 +1,5 @@
 /** A start whose server or Workers stay silent. The tables are real, and all Workers, locks and answers of the server are played. */
+import { demandWorker, setSpare } from "../worker-jobs.ts"
 import { afterAll, afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test"
 import { CORE_FILE } from "../../../kernel/core/source.ts"
 import type { DiskSetup } from "../../../kernel/page/disk-messages.ts"
@@ -173,8 +174,8 @@ test("a later Worker that stays silent is ended, and the next one that programs 
   const system = await booting
   const clocks = spyOn(globalThis, "setInterval")
   const asking = workerOf(system, HOME)
-  asking.needsSpare = true
-  asking.demandWorker()
+  setSpare(asking, true)
+  demandWorker(asking)
   const next = await started(workers, 4)
   const looks = new Set(clocks.mock.calls.map(([, ms]) => ms))
   clocks.mockRestore()

@@ -1,4 +1,5 @@
 /** What a system says to its programs about Workers that may still come. Real tables, and Workers that the test speaks for. */
+import { demandWorker, roomForWorkers, setSpare } from "../worker-jobs.ts"
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import { System } from "../../../kernel/page/system.ts"
 import { HOME } from "../core.ts"
@@ -38,18 +39,18 @@ test("after a start that failed, programs hear when they can ask for a Worker ag
   const system = await booting
   // The first Worker wants another one beside it.
   const asking = workerOf(system, HOME)
-  asking.needsSpare = true
-  asking.demandWorker()
+  setSpare(asking, true)
+  demandWorker(asking)
   const second = await arrival(2)
-  expect(system.kernel.room).toBe(1)
+  expect(roomForWorkers(system.kernel)).toBe(1)
   second.onerror!({ message: "" })
   while (failures.length === 0) await Bun.sleep(1)
-  expect(system.kernel.room).toBe(0)
+  expect(roomForWorkers(system.kernel)).toBe(0)
   // Nobody asks for a Worker that can't come.
-  asking.needsSpare = false
-  while (system.kernel.room === 0) await Bun.sleep(1)
-  asking.needsSpare = true
-  asking.demandWorker()
+  setSpare(asking, false)
+  while (roomForWorkers(system.kernel) === 0) await Bun.sleep(1)
+  setSpare(asking, true)
+  demandWorker(asking)
   await arrival(3)
   await system.stop()
   expect(workers.map(({ isEnded }) => isEnded)).toEqual([true, true, true])

@@ -1,4 +1,5 @@
 /** What the page asks for: its own process, the programs that it starts, the first process of a system, and the end of it all. */
+import { addProgram, beginWorker } from "../worker-jobs.ts"
 import { tryCreateHost, startFor } from "../processes.ts"
 import { RebootCommand } from "../../../core/control/boot-types.ts"
 import { Signal } from "../../../kernel/abi/wire.ts"
@@ -225,8 +226,8 @@ const APPS: Cases = {
     prepare: (p) => {
       page(p)
       const { kernel } = newWorker(p.kernel.memory, p.world.at, OTHER, p.world.tasks)
-      kernel.begin()
-      kernel.addModule(0, Job.Begin)
+      beginWorker(kernel)
+      addProgram(kernel, 0, Job.Begin)
     },
     call: (p) => start(p),
   },
