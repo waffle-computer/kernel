@@ -1,6 +1,7 @@
 /** Both callers are asleep on one TCP handshake. Only the order of resumption changes. */
 import { SocketOption } from "../../../kernel/abi/socket-wire.ts"
 import { FdFlag } from "../../../kernel/abi/wire.ts"
+import { countsOf } from "../audit/counts.ts"
 import { auditEpolls } from "../audit/epolls.ts"
 import { Errno, NetErrno, Ready, Shut } from "../core.ts"
 import { eventsOf } from "./eventful.ts"
@@ -92,10 +93,13 @@ function watched(f: Findings, copies: number): void {
   const program = new EventProgram(h)
   program.by = server.program.by
   const epolls = Array.from({ length: 8 }, () => program.epoll()!)
+  const pipes = countsOf(h.world.kernel).pipes
   const waits = onWakes(client, () => {
+    f.equal("pending pair", countsOf(h.world.kernel).pipes, pipes + 2)
     for (const epoll of epolls)
       for (const copy of fds) f.equal("watch", program.watch(epoll, copy, Ready.Out | EDGE), 0)
     server.must("shutdown", fds[0]!, Shut.WRITE)
+    f.equal("both pipes released before accept", countsOf(h.world.kernel).pipes, pipes)
     f.equal("accept the original", server.accept(listener), 0)
   })
   f.equal("direct reset", client.connect(fd, HERE), NetErrno.CONNRESET)
