@@ -85,6 +85,7 @@ export {
   OverflowField,
   PAGE_WAITS,
   PAGE_WORDS,
+  PERMISSIONS,
   PLACES_LOST_LEAST,
   PageField,
   PageState,
