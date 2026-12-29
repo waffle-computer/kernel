@@ -345,7 +345,11 @@ diskCase("giving up the first disk discards a late lifetime check", async () => 
   const checking = Promise.withResolvers<LockOptions>()
   const finish = Promise.withResolvers<void>()
   const held: Locks = {
-    async request<T>(_name: string, how: LockOptions, use: (lock: Lock | null) => T) {
+    async request<T>(
+      _name: string,
+      how: LockOptions,
+      use: (lock: Lock | null) => T,
+    ): Promise<Awaited<T>> {
       checking.resolve(how)
       await finish.promise
       return await use(null)
