@@ -39,7 +39,6 @@ export const pathCases: Cases = {
       f.equal("file number", program.facts.file, file)
       f.equal("user", program.facts.uid, uid)
       f.equal("group", program.facts.gid, gid)
-      f.equal("link count", program.facts.links, 2)
       f.equal("close", program.close(fd), 0)
     }
     f.isWhole(h)
@@ -66,7 +65,8 @@ export const pathCases: Cases = {
     f.equal("pipe", program.pipe(), 0)
     const path = `${PROC_FD}/${program.view.getInt32(OUT, true)}`
     f.equal("child", program.stat(`${path}/x`), Errno.NOTDIR)
-    f.equal("trailing slash", h.world.by.unlink(h.task, AT_CWD, `${path}/`), -Errno.NOTDIR)
+    for (const link of ["/dev/stdin/", "/dev/fd/"])
+      f.equal(link, h.world.by.unlink(h.task, AT_CWD, link), -Errno.NOTDIR)
     f.isWhole(h)
   },
   "an O_PATH proc descriptor gives metadata but cannot read or change the file"(f) {

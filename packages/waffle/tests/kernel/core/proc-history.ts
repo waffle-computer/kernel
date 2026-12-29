@@ -34,7 +34,9 @@ export class History {
     const index = this.step++
     const previous = this.expected?.[index]
     const reset = previous?.startsWith(RESTORE) ?? false
-    const digest = digestOfText(JSON.stringify([this.seed, index, pid, request, answer, words, reset]))
+    const digest = digestOfText(
+      JSON.stringify([this.seed, index, pid, request, answer, words, reset]),
+    )
     const step = reset ? RESTORE + digest : digest
     if (!this.expected) this.lines.push(step)
     else if (step !== previous) {
