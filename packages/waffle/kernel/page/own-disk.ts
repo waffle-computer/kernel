@@ -1,5 +1,5 @@
 /** The disk Worker that a page has for itself: how it starts, what it says, and how the page ends it once everything is saved. */
-import { DiskAccess } from "./disk-access.ts"
+import { DiskAccess } from "./own/disk-access.ts"
 import type { Locks } from "../../store/disk/web-locks.ts"
 import { createModuleWorker, type WorkerSource } from "../../browser/worker/source.ts"
 import {

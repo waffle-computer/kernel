@@ -2,7 +2,7 @@
  * The first Workers load their scripts while the page starts. Until claimed they may be ended at any time.
  * The disk Worker may also link its module, without writing to the tables.
  */
-import type { DiskAccess } from "./disk-access.ts"
+import type { DiskAccess } from "./own/disk-access.ts"
 import type { PrepareDisk } from "./disk-messages.ts"
 import { createModuleWorker, type WorkerSource } from "../../browser/worker/source.ts"
 

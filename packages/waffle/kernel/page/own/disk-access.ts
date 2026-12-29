@@ -1,11 +1,11 @@
 /** No shared bytes can go to the first disk until the page can observe its lifetime. */
-import { errorOf } from "./disk-errors.ts"
-import { OtherBuild } from "./needs-reload.ts"
-import { lifeLock } from "../../store/disk/disk-watch.ts"
-import type { Locks } from "../../store/disk/web-locks.ts"
-import { unlessAborted } from "../late/aborts.ts"
-import { TABLES_VERSION } from "../tables-version.ts"
-import type { DiskWaiting, FromDisk, LookForDisk } from "./disk-messages.ts"
+import { errorOf } from "../disk-errors.ts"
+import { OtherBuild } from "../needs-reload.ts"
+import { lifeLock } from "../../../store/disk/disk-watch.ts"
+import type { Locks } from "../../../store/disk/web-locks.ts"
+import { unlessAborted } from "../../late/aborts.ts"
+import { TABLES_VERSION } from "../../tables-version.ts"
+import type { DiskWaiting, FromDisk, LookForDisk } from "../disk-messages.ts"
 
 export class DiskAccess {
   private readonly over = new AbortController()

@@ -12,7 +12,7 @@ import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
 import { makeBell } from "../../../kernel/lane/layout.ts"
 import { bytes, declareSharedMemoryPlatform } from "../../../memory/platform.ts"
 import { SharedMemoryAdmissionError, SharedMemoryLedger } from "../../../memory/reservations.ts"
-import { DiskAccess } from "../../../kernel/page/disk-access.ts"
+import { DiskAccess } from "../../../kernel/page/own/disk-access.ts"
 import { FirstWorkers } from "../../../kernel/page/first-workers.ts"
 import { sourcesOf } from "../../../kernel/page/sources.ts"
 import { System } from "../../../kernel/page/system.ts"
@@ -231,7 +231,7 @@ test.skipIf(!isInRust())("only a waiting disk Worker gets the core before its se
   expect(await access.allowed).toBe(true)
   expect(send(setup)).toBe(true)
   expect(disk.linked).toEqual([modules])
-  expect(disk.told).toEqual([])
+  expect(disk.told.length).toBe(0)
   first.end()
   expect(disk.isEnded).toBe(true)
   expect(send(setup)).toBe(false)
@@ -289,7 +289,7 @@ const budget = tableSize + makeBell().byteLength
 test.skipIf(!isInRust())("a disk never gets a bell that would exceed the budget", async () => {
   const { disk, start, ledger } = blockedStart(tableSize)
   await expect(start).rejects.toBeInstanceOf(SharedMemoryAdmissionError)
-  expect(disk.linked).toEqual([])
+  expect(disk.linked.length).toBe(0)
   expect(ledger.snapshot().reservedBytes).toBe(0)
 })
 
@@ -331,8 +331,8 @@ diskCase(
     const disk = from(DISK)[0]!
     disk.waitForRoot = root.promise
     await until(() => disk.onmessage !== null)
-    expect(disk.linked).toEqual([])
-    expect(disk.told).toEqual([])
+    expect(disk.linked.length).toBe(0)
+    expect(disk.told.length).toBe(0)
     await runtime.dispose().catch(() => {})
     root.resolve()
     expect(await word).toBe("Runtime is disposed")
