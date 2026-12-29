@@ -1,9 +1,10 @@
 /** `/etc/machine-id` and the time zones, as programs find them. */
-import { volumesFor } from "../../../core/volume-calls.ts"
+import { requiredVolumes } from "../../../core/volume-calls.ts"
 import { afterAll, expect, test } from "bun:test"
 import { readZoneTzif } from "../../../../../core/tz/loader.ts"
 import type { ZoneEntry } from "../../../../../core/tz/lookup.ts"
 import { BLOCK } from "../../../../../kernel/abi/calls.ts"
+import { KernelError } from "../../../../../kernel/page/own/kernel-error.ts"
 import { AsRoot } from "../../../../../kernel/page/own/as-root.ts"
 import { LastCalls } from "../../../../../kernel/page/own/last-calls.ts"
 import { MACHINE_ID, nameMachine } from "../../../../../kernel/page/own/machine-id.ts"
@@ -106,9 +107,11 @@ test("the files for names are there, and what somebody else has put in their pla
 })
 test("a start that was cut short leaves no half of a file for names", async () => {
   const { files, beside } = machineOf()
-  const volume = volumesFor(beside.world).mount("/etc", { pages: 0 })
+  const volume = requiredVolumes(beside.world).mount("/etc", { pages: 0 })
   expect(volume).toBeGreaterThan(0)
-  await expect(addNameFiles(new AsRoot(files))).rejects.toMatchObject({ errno: Errno.NOSPC })
+  const adding = addNameFiles(new AsRoot(files))
+  await expect(adding).rejects.toBeInstanceOf(KernelError)
+  await expect(adding).rejects.toMatchObject({ errno: Errno.NOSPC })
   expect(beside.root.isThere("/etc/hosts")).toBe(false)
   files.w[mountRow(volume) + MountField.LIMIT] = 64
   await addNameFiles(new AsRoot(files))
@@ -165,7 +168,7 @@ test("a page in another zone changes the link that a page has made", async () =>
   const { files, beside } = machineOf()
   await zonesIn(files)
   // The next page has the same volume, but nothing of what was mounted in it.
-  expect(volumesFor(beside.world).unmount(ZONES)).toBe(0)
+  expect(requiredVolumes(beside.world).unmount(ZONES)).toBe(0)
   await zonesIn(files, "Europe/Paris")
   expect(beside.root.readlink(LOCALTIME)).toBe(`${ZONES}/Europe/Paris`)
 })

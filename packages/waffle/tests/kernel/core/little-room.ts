@@ -3,7 +3,7 @@
  * volume that has as many pages as it may, and then the part that fits is written, as on Linux. All of it in Rust, and in a
  * process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/little-room.ts [CASE...]`.
  */
-import { volumesFor } from "./volume-calls.ts"
+import { requiredVolumes } from "./volume-calls.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { repair } from "../../../../../lab/combined/core/stops.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
@@ -88,8 +88,7 @@ class Scene {
     this.near = disks[0]!
     this.h = new Hand(false).with(world)
     this.volume =
-      limit === undefined ? FIRST_VOLUME : volumesFor(world).mount("/open", { pages: limit })
-    f.isTrue(`a volume: ${this.volume}`, this.volume >= FIRST_VOLUME)
+      limit === undefined ? FIRST_VOLUME : requiredVolumes(world).mount("/open", { pages: limit })
     this.memory = Math.ceil(bytes / WASM_PAGE) + 1
     this.program = this.programIn(this.h)
     const open = (appends: boolean): number =>

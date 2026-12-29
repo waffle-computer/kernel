@@ -5,7 +5,7 @@ import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { boot } from "../apps/one-file/world.ts"
 import { ownCore } from "../apps/own-core.ts"
 import { isInRust } from "../core/files.ts"
-import { volumesFor } from "../core/volume-calls.ts"
+import { requiredVolumes, volumesFor } from "../core/volume-calls.ts"
 
 await chooseForFile(afterAll)
 
@@ -28,23 +28,35 @@ const unswept = ownCore(
       }
     },
 )
+function refusedWith(work: () => number, message: string): void {
+  try {
+    work()
+  } catch (error) {
+    if (!(error instanceof Error)) throw error
+    expect(error.constructor).toBe(Error)
+    expect(error.message).toBe(message)
+    return
+  }
+  throw new Error("the request unexpectedly succeeded")
+}
+
 const inRust = test.skipIf(!isInRust())
 inRust("a refused mount cannot be retried in the other implementation", async () => {
   const volumes = volumesFor(await boot(refused))
-  expect(() => volumes.mount("/etc")).toThrow("the core did not mount /etc")
+  refusedWith(() => volumes.mount("/etc"), "the core did not mount /etc")
 })
 inRust("a refused unmount cannot be retried in the other implementation", async () => {
   const volumes = volumesFor(await boot(refused))
-  expect(() => volumes.unmount("/etc")).toThrow("the core did not unmount /etc")
+  refusedWith(() => volumes.unmount("/etc"), "the core did not unmount /etc")
 })
 inRust("a mount waits for the selected core to finish sweeping", async () => {
   const volumes = volumesFor(await boot(unswept))
-  expect(() => volumes.mount("/etc")).toThrow("sweeping volumes")
+  refusedWith(() => volumes.mount("/etc"), "sweeping volumes: undefined")
 })
 
 test("mounting hides a name and removing the volume brings it back", () => {
   const world = makeWorld()
-  const volumes = volumesFor(world)
+  const volumes = requiredVolumes(world)
   const folder = "/open/mount"
   const before = `${folder}/covered`
   const after = `${folder}/mounted`

@@ -3,7 +3,7 @@
  * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core, and
  * of a Worker that goes on after such a call, as when a stack is full.
  */
-import { volumesFor } from "./volume-calls.ts"
+import { requiredVolumes } from "./volume-calls.ts"
 import { setProcessWord } from "../processes.ts"
 import { ALL_ROOM, giveMemory, GROWTH_LIMITS, needs } from "../given-memory.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
@@ -1029,20 +1029,20 @@ const single: Readonly<Record<string, Stop>> = {
     prepare: (h) => h.addProc(),
     call: (h) => h.open("/proc/self/stat"),
   },
-  "mount a volume": { call: (h) => volumesFor(h.world).mount("/open/d") },
+  "mount a volume": { call: (h) => requiredVolumes(h.world).mount("/open/d") },
   "mount /proc": {
     prepare: (h) => h.world.root.mkdir("/proc"),
-    call: (h) => volumesFor(h.world).mount("/proc", { computed: true }),
+    call: (h) => requiredVolumes(h.world).mount("/proc", { computed: true }),
   },
   // Its files go in changes of their own.
   "unmount a volume with files": {
     prepare: (h) => {
-      volumesFor(h.world).mount("/open/d")
+      requiredVolumes(h.world).mount("/open/d")
       for (const path of ["/open/d/one", "/open/d/one/two", `/open/d/${LONG}2`]) mkdir(h, path)
       fill(h, h.open("/open/d/one/file", { flags: Open.CREAT, write: true }), 9000)
       h.world.five.close(0)
     },
-    call: (h) => volumesFor(h.world).unmount("/open/d"),
+    call: (h) => requiredVolumes(h.world).unmount("/open/d"),
     several: true,
   },
   // It also notes how long the machine has had nothing to do, and that depends on when it is tried.

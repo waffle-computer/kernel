@@ -1,7 +1,6 @@
 /** `statfs` and `fstatfs`: the kind of file system that a file is on, and how much room there is. */
-import { volumesFor } from "../core/volume-calls.ts"
+import { requiredVolumes } from "../core/volume-calls.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
-import { FIRST_VOLUME } from "../core.ts"
 import {
   type Cases,
   joined,
@@ -27,10 +26,9 @@ const statfs = (p: Program, path: string, { dir = CWD, follow = 1 } = {}): Answe
   p.call("path_statfs", dir, follow, path, BYTES)
 const fstatfs = (p: Program, fd: number): Answer => p.call("fd_statfs", fd, BYTES)
 function mountProc({ world }: Program): void {
-  const volumes = volumesFor(world)
+  const volumes = requiredVolumes(world)
   world.root.mkdir(PROC)
-  const volume = volumes.mount(PROC, { computed: true })
-  if (volume <= FIRST_VOLUME) throw new Error(`no volume: ${volume}`)
+  volumes.mount(PROC, { computed: true })
 }
 
 const NAMES: Cases = {

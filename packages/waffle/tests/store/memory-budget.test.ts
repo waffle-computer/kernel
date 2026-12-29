@@ -1,5 +1,5 @@
 /** All files in memory have a budget together, whatever volume they are in. Only the system's own files have a room beside it. */
-import { type Mounts, volumesFor } from "../kernel/core/volume-calls.ts"
+import { type Mounts, requiredVolumes } from "../kernel/core/volume-calls.ts"
 import { afterAll, expect, test } from "bun:test"
 import { Making } from "../../kernel/core/making.ts"
 import { openVolume } from "../../store/disk/volume.ts"
@@ -56,7 +56,7 @@ function inBudget(memoryPages: number, wanted: Readonly<Record<string, Wanted>>)
   }
   return {
     store,
-    volumes: volumesFor(world),
+    volumes: requiredVolumes(world),
     mount,
     taken: () => store.w[mountRow(FIRST_VOLUME) + MountField.PAGES]!,
   }

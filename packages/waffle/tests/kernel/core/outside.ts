@@ -2,7 +2,7 @@
  * What the walk of the kernel's core has to answer when a path leads into a directory whose files are not in the tables, such as a
  * folder of the computer in Node: where it left the tables, and what is left of the path. Whoever knows those files goes on there.
  */
-import { volumesFor } from "./volume-calls.ts"
+import { requiredVolumes } from "./volume-calls.ts"
 import { ENOTSUP, FT_DIR } from "../../../kernel/abi/wire.ts"
 import { Ready } from "../../../kernel/core.ts"
 import { Making } from "../../../kernel/core/making.ts"
@@ -19,7 +19,6 @@ import {
   Access,
   F,
   FILE_ACCESS,
-  FIRST_VOLUME,
   MountField,
   mountRow,
   type Kernel,
@@ -129,10 +128,9 @@ export function mountProc(root: Root): void {
 }
 /** The inode of the folder. */
 export function mountOutside(world: Pick<World, "files" | "kernel">): number {
-  const volumes = volumesFor(world)
+  const volumes = requiredVolumes(world)
   if (!world.kernel.core) world.files.actFor(0, 0)
   const volume = volumes.mount(FOLDER, { outside: true })
-  if (volume <= FIRST_VOLUME) throw new Error(`no folder: ${volume}`)
   return world.files.w[mountRow(volume) + MountField.ROOT]!
 }
 /** What is open there, and for whom. */
