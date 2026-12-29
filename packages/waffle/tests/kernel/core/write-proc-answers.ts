@@ -13,7 +13,14 @@ const step = Number(stepText)
 const show = option === SHOW && args.length === 3
 const write = option === WRITE && args.length === 1
 if (args.length && !write && !show) throw new Error("expected --write or --show SEED STEP")
-if (show && (!Number.isInteger(seed) || seed < 1 || seed > RECORDED || !Number.isSafeInteger(step) || step < 0))
+if (
+  show &&
+  (!Number.isInteger(seed) ||
+    seed < 1 ||
+    seed > RECORDED ||
+    !Number.isSafeInteger(step) ||
+    step < 0)
+)
   throw new Error("expected a recorded seed and a nonnegative step")
 
 let changes = 0

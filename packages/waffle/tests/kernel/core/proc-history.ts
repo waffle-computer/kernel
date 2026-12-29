@@ -59,7 +59,9 @@ export class History {
 
   end(): void {
     if (this.expected && this.expected.length !== this.step)
-      throw new Error(`seed ${this.seed}, step ${this.step}: missing step, expected ${this.expected.length} steps`)
+      throw new Error(
+        `seed ${this.seed}, step ${this.step}: missing step, expected ${this.expected.length} steps`,
+      )
     const show = this.proposal?.show
     if (show?.seed === this.seed && show.step >= this.step)
       throw new Error(`seed ${show.seed}, step ${show.step}: no such step`)
