@@ -5,10 +5,10 @@ import { newSeat, type Seat } from "../../kernel/abi/placement.ts"
 import { Guest } from "../../kernel/abi/wire.ts"
 import type { SharedDisk } from "../../store/disk/disk.ts"
 import { inTypeScript, type MakeHelpers } from "../../store/disk/helpers.ts"
+import { check } from "./audit/store.ts"
 import {
   beganIn,
   bucketOf,
-  check,
   freeSlot,
   DentryField as D,
   DentryFlag,

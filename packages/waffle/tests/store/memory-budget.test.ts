@@ -3,8 +3,8 @@ import { afterAll, expect, test } from "bun:test"
 import type { RustCore } from "../../kernel/core/core.ts"
 import { Making } from "../../kernel/core/making.ts"
 import { openVolume } from "../../store/disk/volume.ts"
+import { check } from "../kernel/audit/store.ts"
 import {
-  check,
   DISK_OWNER,
   FIRST_VOLUME,
   kernelLayout,

@@ -1,5 +1,5 @@
 /** Kills Workers at random moments while shells run commands and change files, and checks everything afterwards. */
-import { check } from "../files/src/shared/check.ts"
+import { check } from "../../packages/waffle/tests/kernel/audit/store.ts"
 import type { Burial } from "./burial.ts"
 import { Mishap, stuckAt } from "./core/mishap.ts"
 import type { Result } from "./driver.ts"

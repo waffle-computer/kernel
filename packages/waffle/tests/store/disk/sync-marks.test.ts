@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
+import { checkDisk } from "../../kernel/audit/disk.ts"
 import {
-  checkDisk,
   Head,
   layoutOf,
   PAGE,

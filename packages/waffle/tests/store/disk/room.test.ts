@@ -1,5 +1,6 @@
 import { afterAll, expect, test } from "bun:test"
-import { check, Head, PAGE, newStat, OpenFlag } from "../../kernel/core.ts"
+import { check } from "../../kernel/audit/store.ts"
+import { Head, PAGE, newStat, OpenFlag } from "../../kernel/core.ts"
 import { Core } from "../../kernel/core/builds.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
