@@ -17,6 +17,7 @@ import {
   Whence,
 } from "../../../kernel/abi/wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
+import { areaOf } from "../../../kernel/core/tables.ts"
 import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import {
@@ -321,7 +322,7 @@ enum CopyStep {
   Take = "take_to_fill",
   Fill = "fill",
 }
-const copies = (name: CopyStep): ((h: Hand) => void) =>
+const copies = (name: CopyStep, discarded = false): ((h: Hand) => void) =>
   withImage((h) => {
     const row = h.look(TOOL).ino
     const file = fillIdentity(h.world.files, row)
@@ -330,9 +331,36 @@ const copies = (name: CopyStep): ((h: Hand) => void) =>
     const held = h.head(Head.HELD + h.world.kernel.worker) !== 0
     if (result !== (taking ? IMAGE.programs[0]!.length : 0) || held !== taking)
       throw new Error(`${name} returned ${result}, pages held: ${held}`)
-    if (awaitsContents(h.world.files, row) !== taking)
+    if (awaitsContents(h.world.files, row) !== (taking || discarded))
       throw new Error(`unexpected program contents after ${name}`)
   })
+
+function copyArea({ world: { kernel, at } }: Hand): Uint8Array {
+  const core = kernel.core as RustCore
+  return areaOf(core.modules, at, kernel.worker)
+}
+
+/** Each replay makes a new Worker and clears its private area. Carry over the first call's
+ * source, length and copied byte count so the second call can commit the pages. */
+function copyProgram(): Stop {
+  let wanted: Uint8Array
+  let copied: Uint8Array
+  return {
+    prepare(h) {
+      installs(0)(h)
+      copies(CopyStep.Take)(h)
+      const area = copyArea(h)
+      wanted = area.slice(AREA.WANTED, AREA.CLOSED)
+      copied = area.slice(AREA.COPIED, AREA.COPY_TO)
+    },
+    call(h) {
+      const area = copyArea(h)
+      area.set(wanted, AREA.WANTED)
+      area.set(copied, AREA.COPIED)
+      copies(CopyStep.Fill)(h)
+    },
+  }
+}
 /** Without a disk there is nothing to save, and so nothing to wait for. */
 const savesOr = (h: Hand, call: () => number): unknown => (h.durable ? waits(call) : call())
 /** One step looks at so many places of the maps of a file, and nearly all of these are holes. */
@@ -1259,12 +1287,13 @@ const single: Readonly<Record<string, Stop>> = {
     call: copies(CopyStep.Take),
     several: true,
   },
-  "copy a program into its file": {
+  "copy a program into its file": copyProgram(),
+  "give back the pages of a copy whose source is gone": {
     prepare: (h) => {
       installs(0)(h)
       copies(CopyStep.Take)(h)
     },
-    call: copies(CopyStep.Fill),
+    call: copies(CopyStep.Fill, true),
   },
   "open a program of several steps to change it": {
     prepare: installs(1),
@@ -2390,6 +2419,7 @@ const ONLY_IN_RUST = new Set([
   "the page's process begins in the root directory",
   "take pages for a program that somebody changes",
   "copy a program into its file",
+  "give back the pages of a copy whose source is gone",
   "open a program of several steps to change it",
   "read a program where it is",
   "read a program that somebody has changed",
