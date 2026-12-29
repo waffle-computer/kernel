@@ -184,6 +184,7 @@ function begin({ isBroken = false, memoryOnly, opening, ...options }: Played = {
     refuseLock: lock.reject,
     endDisk: life.resolve,
     words: () => words,
+    held: played.held,
     async giveModule() {
       steps.push(Step.MODULE)
       module.resolve(kernelModule)
@@ -315,18 +316,47 @@ describe.if(isInRust())("with the core in Rust", () => {
     expect({ troubles, unheard }).toEqual({ troubles: [], unheard: [] })
   })
   test("a page that couldn't make its instance says so once it needs it", async () => {
-    const { start, giveModule, giveLock, endDisk } = begin({ isBroken: true })
+    const opening = Promise.withResolvers<void>()
+    const { start, giveModule, giveLock, endDisk, held } = begin({ isBroken: true, opening: opening.promise })
     await askedForPrograms()
     await giveModule()
     await until(() => steps.includes(Step.TABLES))
     expect(troubles).toEqual([])
     givePrograms()
     giveLock()
+    await until(() => steps.includes(Step.DISK))
+    expect(steps).toContain(Step.CORE)
+    expect(troubles).toEqual([])
+    opening.resolve()
     await until(() => troubles.length > 0)
     expect(troubles[0]).toBe(noInstance)
     endDisk()
     await start
+    await turn()
+    expect(held.size).toBe(0)
+    expect(unheard).toEqual([])
   })
+
+  test.each([false, true])(
+    "an open failure releases the page lock, even if the instance also failed (%s)",
+    async (isBroken) => {
+      const opening = Promise.withResolvers<void>()
+      const { start, giveModule, giveLock, held } = begin({ isBroken, opening: opening.promise })
+      await askedForPrograms()
+      await giveModule()
+      givePrograms()
+      giveLock()
+      await until(() => steps.includes(Step.DISK))
+      expect(steps).toContain(Step.CORE)
+      expect(held.size).toBeGreaterThan(0)
+      const refused = new Error("cannot open the volume")
+      opening.reject(refused)
+      expect(await start).toBe(refused)
+      await turn()
+      expect(held.size).toBe(0)
+      expect({ workers, troubles, unheard }).toEqual({ workers: [], troubles: [], unheard: [] })
+    },
+  )
 
   /** Memory of which the page may have so much. */
   function memoryOf(budget: number) {
