@@ -103,12 +103,12 @@ export class Sandbox {
     }
     return sandbox
   }
-  /** The first reply confirms that the process has reached its request loop. */
-  private awaitReady(process: number): void {
+  /** A reply proves this idle process has reached its request loop after startup or a handler. */
+  awaitReady(process: number): void {
     const request = new BigInt64Array(REQUEST_WORDS)
     request[0] = BigInt(Sys.GETPID)
     writeSync(this.requests[process]!, new Uint8Array(request.buffer))
-    this.waitForReply(process, "the sandbox for Linux doesn't begin")
+    this.waitForReply(process, `Linux process ${process} did not reach its request loop`)
   }
   /** The observer has no second program that could wake it. Read its outstanding reply
    * without interrupting or reissuing a call that may already have changed the files.
