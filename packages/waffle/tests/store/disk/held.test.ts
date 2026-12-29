@@ -1,13 +1,7 @@
 import { afterAll, expect, test } from "bun:test"
 import { check } from "../../kernel/audit/store.ts"
 import { checkDisk } from "../../kernel/audit/disk.ts"
-import {
-  Head,
-  LossState,
-  OpenFlag,
-  PAGE,
-  StoreErrno as Errno,
-} from "../../kernel/core.ts"
+import { Head, LossState, OpenFlag, PAGE, StoreErrno as Errno } from "../../kernel/core.ts"
 import { HandleLost } from "../../../store/disk/disk-file.ts"
 import { APART } from "../../../store/disk/flushes.ts"
 import { R, readRoot, readRoots } from "../../../store/disk/root.ts"

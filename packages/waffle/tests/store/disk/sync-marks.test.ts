@@ -1,11 +1,6 @@
 import { afterAll, expect, test } from "bun:test"
 import { checkDisk } from "../../kernel/audit/disk.ts"
-import {
-  Head,
-  PAGE,
-  StoreErrno as Errno,
-  OpenFlag,
-} from "../../kernel/core.ts"
+import { Head, PAGE, StoreErrno as Errno, OpenFlag } from "../../kernel/core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { type DiskFile, HandleLost } from "../../../store/disk/disk-file.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
