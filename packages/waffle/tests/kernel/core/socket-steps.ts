@@ -36,19 +36,6 @@ export const SOCKET_IMPORTS = {
   shutdown: [NET, "shutdown", "ii"],
 } as const
 export type SocketName = keyof typeof SOCKET_IMPORTS
-/** The TypeScript core comes back from these at once, also when a handler is due. */
-export const NEVER_WAIT = [
-  "socket",
-  "socketpair",
-  "bind",
-  "listen",
-  "getsockname",
-  "getpeername",
-  "getsockopt",
-  "setsockopt",
-  "shutdown",
-] as const satisfies readonly SocketName[]
-
 /** Results of a message, then an address with its length before it, and the value of an option. */
 export const [RESULT, FLAGS, COUNT, LENGTH, ADDRESS, VALUE] = [
   256, 260, 264, 268, 272, 352,

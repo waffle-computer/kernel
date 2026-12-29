@@ -6,7 +6,6 @@ import { LONGEST_ADDRESS, OptionLevel, SocketOption } from "../../../kernel/abi/
 import { Kind } from "../../../kernel/core-ts/terminals/kernel/kinds.ts"
 import {
   Domain,
-  NetErrno,
   Option,
   Shut,
   type Sockets,
@@ -18,7 +17,6 @@ import {
   LONGEST_DATAGRAM6,
   MAX_SOCKETS,
   Socket,
-  SOCKET_BASE,
 } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { I as Pipe, PIPE_BASE } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { BLOCK_BYTES, F, type Kernel, NONE, P } from "../core.ts"
@@ -195,74 +193,8 @@ export function argumentsFor(
   const uid = kernel.proc(kernel.homeOf(slot), P.Uid)
   const call: Call = { uid, kernel, sockets, socket: sockets.socketOf(file), args, memory }
   if (differs!(call)) return undefined
-  // A queue for N connections takes N in TypeScript, and one more on Linux.
-  if (name === "listen" && !kernel.core) return [args[0]!, args[1]! + 1]
   // Only Rust knows the name of a client that isn't a file.
   if (name === "accept4" && domainOf(call) === Domain.UNIX)
     return [args[0]!, 0, 0, ...args.slice(3)]
   return args
-}
-
-/** TypeScript forgets that a reset has ended a send with a part of its bytes. Now the next call hears of it on both. */
-export function remind(forgetful: Kernel, other: Kernel): void {
-  const [sockets, theirs] = [socketsOf(forgetful), socketsOf(other)]
-  for (let socket = 0; socket < MAX_SOCKETS; socket++) {
-    const error = theirs.get(socket, Socket.Error)
-    const isForgotten =
-      error === (NetErrno.CONNRESET as number) && !sockets.get(socket, Socket.Error)
-    if (!isForgotten) continue
-    const word = SOCKET_BASE + socket * Socket.WORDS + Socket.Error
-    forgetful.update(() => forgetful.set(word, error))
-  }
-}
-/**
- * TypeScript doesn't wake everybody when a socket is shut down, when the other side resets it, or when nobody takes its datagram:
- * not who waits to send, and not who polls only for errors. This wakes them, before those that were woken go on.
- */
-export class Forgotten {
-  private readonly shut = new Int32Array(MAX_SOCKETS)
-  private readonly errors = new Int32Array(MAX_SOCKETS)
-  private readonly outgoing = new Int32Array(MAX_SOCKETS)
-  constructor(
-    private readonly kernel: Kernel,
-    private readonly sockets = socketsOf(kernel),
-  ) {}
-  /** How each socket is now. */
-  look(): void {
-    for (let socket = 0; socket < MAX_SOCKETS; socket++) this.lookAt(socket)
-  }
-  private lookAt(socket: number): void {
-    this.shut[socket] = this.isFree(socket) ? 0 : this.sockets.get(socket, Socket.Shut)
-    this.errors[socket] = this.isFree(socket) ? 0 : this.sockets.get(socket, Socket.Error)
-    this.outgoing[socket] = this.isFree(socket) ? 0 : this.sockets.get(socket, Socket.Out)
-  }
-  wake(): void {
-    for (let socket = 0; socket < MAX_SOCKETS; socket++) {
-      if (this.isFree(socket)) continue
-      const error = this.sockets.get(socket, Socket.Error)
-      const isShut = this.sockets.get(socket, Socket.Shut) !== this.shut[socket]
-      if (isShut || (error !== 0 && error !== this.errors[socket])) this.wakeAll(socket)
-    }
-    this.look()
-  }
-  private isFree(socket: number): boolean {
-    return this.sockets.get(socket, Socket.State) === (SocketState.FREE as number)
-  }
-  private wakeAll(socket: number): void {
-    const { kernel, sockets } = this
-    const [from, to] = [sockets.get(socket, Socket.In), this.outgoing[socket]!]
-    const isMute = (sockets.get(socket, Socket.Shut) & Shut.WRITE) !== 0
-    const lists = [from && listOf(from, Pipe.ReadWait), isMute && to && listOf(to, Pipe.WriteWait)]
-    kernel.update(() => {
-      for (const list of lists) if (list) kernel.wakeWaiters(list)
-      return 0
-    })
-  }
-}
-/** A list of the pipe that a socket names so. */
-const listOf = (named: number, list: Pipe): number => PIPE_BASE + (named - 1) * Pipe.WORDS + list
-/** TypeScript never sets this word, because it can't tell it. */
-export function forgetLingers(words: Int32Array): void {
-  for (let socket = 0; socket < MAX_SOCKETS; socket++)
-    words[SOCKET_BASE + socket * Socket.WORDS + Socket.Linger] = 0
 }

@@ -1,11 +1,11 @@
 /**
- * The same random programs on two systems at once, one with the TypeScript core and one with the Rust core. After each step
+ * The same random programs on the ordinary and instrumented Rust builds. After each step
  * the answers, the programs' memories, who waits, whose wake word moved and all tables must be the same. Each system has two
  * Workers with programs, and a call that has to wait really suspends its program.
  */
 import { BLOCK, type Calls, GONE } from "../../../kernel/abi/calls.ts"
 import { wrapped } from "../../../kernel/abi/gate.ts"
-import { causeOf, Jspi, jspiPlacement, Restart } from "../../../kernel/abi/placement.ts"
+import { causeOf, Jspi, jspiPlacement } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { Sub } from "../../../kernel/abi/poll-wire.ts"
 import {
@@ -18,14 +18,6 @@ import {
   WaitOption,
 } from "../../../kernel/abi/wire.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import {
-  BLOCK_BASE,
-  FD_FILE,
-  I as Pipe,
-  MOST_BLOCKS,
-  MOST_PIPES,
-  PIPE_BASE,
-} from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { Flag, TIMER_BYTES, TimerFlag } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { Kind } from "../../../kernel/core-ts/terminals/kernel/kinds.ts"
@@ -33,20 +25,18 @@ import { AREA } from "../../../kernel/core/area.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
-import { correctBlocks } from "../blocks.ts"
+import { Core } from "./builds.ts"
+import { chooseCore } from "./version.ts"
+import { endProcess, forkProcess } from "../processes.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import {
-  DIRECT_PAGES,
+  type BytesOf,
   Durable,
-  Errno,
   F,
-  FILE_BASE,
   FileKind,
   FOLLOW,
   formatFiles,
-  Futex,
   G,
-  Head,
   Job,
   type KernelLayout,
   kernelLayout,
@@ -54,35 +44,15 @@ import {
   MaskChange,
   NONE,
   P,
-  PAGE as FILE_PAGE,
-  PAGE_WORDS,
   PIPE_BUF,
-  PROC_BASE,
   ProcState,
   QUEUE_BASE,
   signaled,
   Task,
   THREAD_OVER,
-  W,
-  WORKER_BASE,
 } from "../core.ts"
+import { copyOf, differences, nextDifference, type Tables, tablesOf } from "../compared-tables.ts"
 import {
-  clearBehindEnds,
-  clearFreeHandles,
-  clearOpenedNames,
-  clearPipeDefaults,
-  clearTerminalModes,
-  clearOldLinks,
-  copyOf,
-  differences,
-  joinWaiting,
-  nextDifference,
-  type Tables,
-  tablesOf,
-  unusedPages,
-} from "../compared-tables.ts"
-import {
-  answering,
   AT_CWD,
   broken,
   clock,
@@ -97,26 +67,16 @@ import {
   USERS,
   type World,
 } from "../world.ts"
-import { auditAdded, dropOldNotes, makeFifo } from "./added.ts"
+import { auditAdded, makeFifo } from "./added.ts"
 import { CheckedCore } from "./checked.ts"
 import { eventsOf } from "./eventful.ts"
 import { type Asked, inTime, putQuestions } from "./polling.ts"
 import { watchStep } from "./watch-step.ts"
-import {
-  MAX_TIMERS,
-  MAX_WATCHES,
-  Network,
-  NETWORK_BASE,
-  Timer,
-  TIMER_BASE,
-  Watch,
-  WATCH_BASE,
-} from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import { argumentsFor, Forgotten, forgetLingers, remind } from "./left-out.ts"
-import { NEVER_WAIT, SOCKET_IMPORTS, socketStep } from "./socket-steps.ts"
+import { MAX_WATCHES, Watch, WATCH_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
+import { argumentsFor } from "./left-out.ts"
+import { SOCKET_IMPORTS, socketStep } from "./socket-steps.ts"
 import "./sockets.ts"
 import { Dice } from "./dice.ts"
-import { dropNotedEnds } from "../how-it-ends.ts"
 import { auditEpolls } from "../audit/epolls.ts"
 import { auditWatches } from "../audit/watches.ts"
 
@@ -126,7 +86,7 @@ const CACHE_PAGES = 512
 export const PAGE = 65536
 /** More than a pipe holds. */
 export const GUEST_PAGES = 4
-/** At `OPENED` an `open` of a FIFO tells the descriptor. TypeScript does so before the other end is there, so nobody compares it. */
+/** An open call puts its descriptor at `OPENED`, including one that waited for another FIFO user. */
 export const [IOVS, OUT, TIME, OPENED, PATH, QUESTIONS, ANSWERS, BUFFER] = [
   0, 256, 384, 488, 512, 1024, 2048, 4096,
 ] as const
@@ -206,38 +166,6 @@ const IMPORTS = {
 const THREADS = { module: "wasi", name: "thread-spawn" }
 export type Name = keyof typeof IMPORTS
 const NAMES = Object.keys(IMPORTS) as Name[]
-/** After these the TypeScript core comes back at once. In Rust no call does so while something waits for the program: a handler, a stop or its end. */
-const COMES_BACK_AT_ONCE: ReadonlySet<Name> = new Set<Name>(
-  (
-    [
-      "close",
-      "flags",
-      "open",
-      "pipe",
-      "dup",
-      "eventfd",
-      "timer",
-      "set",
-      "signalfd",
-      "epoll",
-      "watch",
-      "pid",
-      "parent",
-      "group",
-      "session",
-      "setpgid",
-      "setsid",
-      "thread",
-      "inotify",
-      "observe",
-      "forget",
-      "follow",
-      "openMaster",
-      "openPeer",
-    ] as readonly Name[]
-  ).concat(NEVER_WAIT),
-)
-const SENDS: ReadonlySet<Name> = new Set(["write", "send", "sendto", "sendmsg"])
 /**
  * These wake others and then wait, in one change. A thread that a signal took out of an earlier wait is still on that list, so it
  * can wake itself. Its new wait is over at once then, and it looks once more.
@@ -276,21 +204,13 @@ interface Runner {
   readonly place: Place
   readonly worker: World
   readonly calls: Readonly<Record<Name, (...args: number[]) => Promise<number>>>
-  /** Does what waits for the program. */
-  readonly settle: () => Promise<number>
   /** A call that is not over. */
   busy: boolean
-  /** And has waited. */
-  hasWaited: boolean
   /** Which that was, or the last one. */
   doing?: Name
   args: readonly number[]
-  /** What `needlessIn` found when it began. */
-  needless: readonly number[]
   /** How its last call ended. */
   said: string
-  /** Only that its next call fails is compared, and not with which errno. */
-  anyErrno: boolean
   /** A call of its threw, and that ends a program. */
   hasFailed: boolean
   /** Handlers that ran. */
@@ -299,138 +219,6 @@ interface Runner {
 
 /** What is told of a call in which a program has left, because it had to stop. */
 const LEFT = "left"
-/**
- * While the `open` of a FIFO waits, its descriptor is there in TypeScript already. In Rust, as on Linux, only the call has the open
- * file until then. This makes `words` say so too, for a program without threads.
- */
-function takeHalfOpen(words: Int32Array, { task, place, busy, doing, said }: Runner): void {
-  const fd = place.seat.progress - 1
-  if (!(busy || said === LEFT) || doing !== "open" || fd < 0) return
-  const row = PROC_BASE + task.slot * P.WORDS
-  words[row + P.Uses] = words[row + P.Fds + fd]! & FD_FILE
-  words[row + P.Fds + fd] = 0
-}
-
-/** Which argument says where a call puts what is known of a file, and where the three times are in that. */
-const TIMES_AT: Partial<Record<Name, number>> = { stat: 4, fstat: 1 }
-const TIMES = [40, 48, 56] as const
-const NS_PER_MS = 1_000_000n
-/** And where the length and the blocks are. */
-const [LENGTH, BLOCKS] = [32, 80] as const
-/**
- * Where names are on disk on one side only. A call that waits for them takes the time again, and that one is later, so only the
- * milliseconds agree. And while the map of a file is on disk, it counts as if it had no holes.
- */
-function levelStat({ place, args }: Runner, name: Name): void {
-  const argument = TIMES_AT[name]
-  if (argument === undefined) return
-  const memory = new DataView(place.memory!.buffer, args[argument])
-  for (const at of TIMES) {
-    const time = memory.getBigInt64(at, true)
-    memory.setBigInt64(at, time - (time % NS_PER_MS), true)
-  }
-  if (memory.getBigInt64(LENGTH, true) > DIRECT_PAGES * FILE_PAGE)
-    memory.setBigInt64(BLOCKS, 0n, true)
-}
-
-const REFUSE_EMPTY_READ = new Set<number>([Kind.EVENT, Kind.TIMER, Kind.EPOLL, Kind.PROCESS])
-/** TypeScript reports zero bytes on these descriptors. Linux leaves the count alone and returns EINVAL. */
-function countBeforeEmptyRead(
-  { task, place, worker: { kernel } }: Runner,
-  args: readonly number[],
-): number | undefined {
-  if (args[1] !== IOVS || args[2] !== 1 || args[3] !== OUT) return
-  const view = new DataView(place.memory!.buffer)
-  if (view.getUint32(IOVS + 4, true) !== 0) return
-  const file = kernel.file(task.slot, args[0]!)
-  if (file === NONE || !REFUSE_EMPTY_READ.has(kernel.fileWord(file, F.Kind))) return
-  return view.getUint32(OUT, true)
-}
-
-const SLASH = 0x2f
-/** The paths of each call: which argument says where the path is, and which one where it starts. `chdir` has none for that. */
-const PATHS_OF: Readonly<
-  Partial<Record<Name, readonly (readonly [path: number, from?: number])[]>>
-> = {
-  open: [[2, 0]],
-  stat: [[2, 0]],
-  chdir: [[0]],
-  mkdir: [[1, 0]],
-  mkfifo: [[1, 0]],
-  rmdir: [[1, 0]],
-  unlink: [[1, 0]],
-  symlink: [[3, 2]],
-  link: [
-    [2, 0],
-    [5, 4],
-  ],
-  rename: [
-    [1, 0],
-    [4, 3],
-  ],
-  chmod: [[1, 0]],
-  utimensat: [[2, 0]],
-  access: [[1, 0]],
-  readlink: [[1, 0]],
-  truncate: [[1, 0]],
-}
-/**
- * The open directories that a call is given and doesn't need, because its path starts at the root, and no other path of it starts
- * there. As in the tables, one more than their rows.
- */
-function needlessIn(
-  { task, place, worker: { kernel } }: Runner,
-  name: Name,
-  args: readonly number[],
-): number[] {
-  const bytes = new Uint8Array(place.memory!.buffer)
-  const startOf = (from: number | undefined): number =>
-    from === undefined || args[from] === AT_CWD
-      ? kernel.proc(task.home, P.Cwd)
-      : kernel.file(task.slot, args[from]!) + 1
-  const starts = PATHS_OF[name] ?? []
-  const [needed, needless] = [false, true].map((isWhole) =>
-    starts
-      .filter(([path]) => (bytes[args[path]!] === SLASH) === isWhole)
-      .map(([, from]) => startOf(from)),
-  ) as [number[], number[]]
-  return needless.filter((file) => !needed.includes(file))
-}
-/**
- * A call that waits may keep those too: Rust always does, and TypeScript only for an `open`. Both keep what the call needs, but Rust
- * keeps it twice when both paths start there.
- */
-function dropNeedless(words: Int32Array, { task, needless }: Runner): void {
-  const row = PROC_BASE + task.slot * P.WORDS
-  // Only Rust records which list this call joined. Compare the actual wake and answer on both.
-  words[row + P.WaitList] = 0
-  const kept: number[] = []
-  for (const word of [words[row + P.Uses]!, words[row + P.UsesToo]!]) {
-    if (word === 0) continue
-    const refs = FILE_BASE + (word - 1) * F.WORDS + F.Refs
-    // When nobody else has it any more, only one of the two may have closed it, and that shows.
-    const isDropped = (needless.includes(word) || kept.includes(word)) && words[refs]! >= 2
-    if (isDropped) words[refs]!--
-    else kept.push(word)
-  }
-  words[row + P.Uses] = kept[0] ?? 0
-  words[row + P.UsesToo] = kept[1] ?? 0
-}
-
-/**
- * When a process ends that has the last use of several deleted files, TypeScript frees each while it still has the lock, and Rust
- * all of them after that, the last one first. Which numbers the next files get follows from the order. So here TypeScript waits
- * until then too.
- */
-function freesAfterwards({ files }: World): void {
-  const settle = files.settle.bind(files)
-  files.settle = () => {
-    const { mayReap } = files
-    files.mayReap = false
-    settle()
-    files.mayReap ||= mayReap
-  }
-}
 /** Something beside the programs of a system that works on the same tables, such as a disk. */
 export interface Neighbour {
   /** Does what programs wait for. */
@@ -450,10 +238,6 @@ export class Side {
   readonly waiting = new Map<number, () => void>()
   readonly woken = new Set<number>()
   readonly wrong: string[] = []
-  /** Somebody's send has waited and is over since the last look. */
-  hasSentLate = false
-  /** Of the core in TypeScript, when its programs talk. */
-  readonly forgotten?: Forgotten
   readonly tables: Tables
   /** The memories that its programs have now. */
   private readonly lent = new Set<WebAssembly.Memory>()
@@ -485,13 +269,11 @@ export class Side {
     // The first one gets another number by that.
     kernel.beFirst(0)
     for (const slot of slots) this.add(new Task(slot, kernel.proc(slot, P.Pid)), first)
-    if (habits.talks && !kernel.core) this.forgotten = new Forgotten(kernel)
   }
   private addWorker(memory: SharedArrayBuffer, at: World["at"], worker: number): World {
     const lifecycle: Lifecycle = { ...idle, tick: (p) => this.tick(world, p) }
     const world = newWorkerWith(unused, memory, at, worker, [], undefined, lifecycle)
     eventsOf(world)
-    freesAfterwards(world)
     world.kernel.onWake = (slot) => void this.woken.add(slot)
     // Threads and forks that this Worker may take.
     for (const kind of [Job.Thread, Job.Resume]) world.kernel.addModule(0, kind)
@@ -538,21 +320,10 @@ export class Side {
       place,
       worker,
       busy: false,
-      hasWaited: false,
       args: [],
-      needless: [],
       said: "",
-      anyErrno: false,
       hasFailed: false,
       handled: [],
-      settle: Jspi.promising(
-        placement.blocking(place.seat, {
-          arity: 0,
-          restart: Restart.NOINTR,
-          interrupted: () => 0,
-          call: () => (calls.gone(task) ? GONE : 0),
-        }),
-      ),
       calls: Object.fromEntries(
         NAMES.map((name) => [
           name,
@@ -573,7 +344,7 @@ export class Side {
       runner.handled.push(signal)
       return signal % 2 === 1 ? 1 | 2 : 1
     }
-    if (!kernel.core) this.users.set(task.pid, kernel.proc(task.home, P.Uid))
+    this.users.set(task.pid, kernel.proc(task.home, P.Uid))
     this.runners.set(task.slot, runner)
     return runner
   }
@@ -581,7 +352,6 @@ export class Side {
     const hasMoved = kernel.proc(slot, P.Wake) !== kernel.parkedAt
     this.woken.delete(slot)
     const runner = this.runners.get(slot)!
-    runner.hasWaited = true
     const { doing } = runner
     if (hasMoved && doing && WAKE_THEMSELVES.has(doing)) this.woken.add(slot)
     else if (hasMoved) this.wrong.push(`${slot} waits for a word that has moved`)
@@ -608,54 +378,39 @@ export class Side {
       .map(({ task }) => task.slot)
       .toSorted((a, b) => a - b)
   }
-  /** TypeScript always writes zero for si_uid. Compare Rust with the user recorded when the child started. */
-  private correctWait(memory: WebAssembly.Memory, out: number): void {
+  /** A child may have left the tables by the time waitid reports its user. */
+  private checkWait(memory: WebAssembly.Memory, out: number): void {
     const info = new DataView(memory.buffer, out)
     const pid = info.getInt32(0, true)
     if (pid === 0) return
     const uid = this.users.get(pid)
     if (uid === undefined) return void this.wrong.push(`wait reported unknown child ${pid}`)
-    info.setInt32(12, uid, true)
+    const actual = info.getInt32(12, true)
+    if (actual !== uid)
+      this.wrong.push(`wait reported uid ${actual} for child ${pid}, expected ${uid}`)
   }
   /** Make a call, up to where it waits. */
   async call(slot: number, name: Name, args: readonly number[]): Promise<void> {
     const runner = this.runners.get(slot)!
     const { kernel } = runner.worker
-    const { anyErrno } = runner
-    runner.anyErrno = false
     const own = this.habits.talks
       ? argumentsFor(kernel, slot, runner.place.memory!, name, args)
       : args
     if (!own) return void (runner.said = "left out")
     runner.busy = true
-    runner.hasWaited = false
     runner.doing = name
     runner.args = args
-    runner.needless = needlessIn(runner, name, args)
     runner.said = ""
     const given = Array.from(IMPORTS[name][2], (type, i) =>
       type === "I" ? BigInt(own[i]!) : own[i]!,
     )
     const over = (said: string): void => {
       runner.busy = false
-      this.hasSentLate ||= runner.hasWaited && SENDS.has(name)
-      runner.said = anyErrno && Number(said) > 0 ? "an errno" : said
-      if (this.habits.namesAreAway && said === "0") levelStat(runner, name)
+      runner.said = said
     }
-    const isOver = kernel.core !== undefined || !COMES_BACK_AT_ONCE.has(name)
-    const count = !kernel.core && name === "read" ? countBeforeEmptyRead(runner, own) : undefined
-    const call = runner.calls[name](...(given as number[]))
-    const whole = isOver ? call : call.then((result) => runner.settle().then(() => result))
-    whole.then(
+    runner.calls[name](...(given as number[])).then(
       (result) => {
-        const { files } = runner.worker
-        const { memory } = runner.place
-        if (count !== undefined && result === 0) {
-          new DataView(memory!.buffer).setUint32(OUT, count, true)
-          return over(String(Errno.INVAL))
-        }
-        if (!kernel.core) correctBlocks(files, memory!, IMPORTS[name][1], own, result)
-        if (!kernel.core && name === "wait" && result === 0) this.correctWait(memory!, own[3]!)
+        if (name === "wait" && result === 0) this.checkWait(runner.place.memory!, own[3]!)
         over(String(result))
       },
       (error) => {
@@ -675,7 +430,6 @@ export class Side {
   /** Everybody who was woken goes on, one after the other, until nobody can. */
   async goOn(): Promise<void> {
     for (let turn = 0; turn < MOST_TURNS; turn++) {
-      this.forgotten?.wake()
       this.neighbour?.serve()
       for (const { kernel } of this.workers) kernel.takeWoken((slot) => void this.woken.add(slot))
       const slot = Array.from(this.waiting.keys())
@@ -722,17 +476,15 @@ export class Side {
       place,
       busy,
     } = runner
-    // The first file that closes is also the last one that somebody gets again.
-    takeHalfOpen(this.tables.kernel, runner)
     this.runners.delete(slot)
     this.woken.delete(slot)
-    kernel.end(slot, status)
+    endProcess(kernel, slot, status)
     if (!busy) this.takeBack(place.memory!)
   }
   fork(slot: number, moves: boolean): number {
     const { worker } = this.runners.get(slot)!
     const { kernel } = worker
-    const child = kernel.fork(slot)
+    const child = forkProcess(kernel, slot)
     if (child < 0) return child
     let home = worker
     if (moves) {
@@ -849,80 +601,13 @@ export class Side {
     const words = Array.from({ length: PROCESSES }, (_, slot) => kernel.proc(slot, P.Wake))
     return words.concat(kernel.words[G.ScreenWake]!)
   }
-  private changes = 0
-  /** As far as both must agree. How often somebody was woken is not part of that, and neither are the bells of the Workers. */
+  /** Disk timing is measured by the host. Program and kernel state must agree across builds. */
   comparable(): Tables {
     const tables = copyOf(this.tables)
-    const { kernel: words } = tables
-    // Nor how many turns there were at the words that threads wait for. Rust takes none when the word has changed already. Who has
-    // waited longest shows in who is woken.
-    for (let slot = 0; slot < PROCESSES; slot++) {
-      const row = PROC_BASE + slot * P.WORDS
-      for (const field of [P.Wake, P.TtyUntil, P.TtyUntil + 1, P.TtyCall, P.Turns, P.FutexTurn])
-        words[row + field] = 0
-      if (words[row + P.Futex] !== Futex.Waiting) words[row + P.FutexAt] = 0
-    }
-    for (const worker of WORKERS) words[WORKER_BASE + worker * W.WORDS + W.Wake] = 0
-    for (const runner of this.runners.values()) {
-      takeHalfOpen(words, runner)
-      if (this.waiting.has(runner.task.slot)) dropNeedless(words, runner)
-    }
-    // It also drops the note of an open file that waits for a process, whose number is below 0. TypeScript has no such notes.
-    dropOldNotes(words, PROCESSES)
-    dropNotedEnds(words, PROCESSES)
-    // The time of day.
-    words.fill(0, QUEUE_BASE, QUEUE_BASE + PROCESSES)
-    for (const word of [G.OverWake, G.ScreenWake, G.Demand]) words[word] = 0
-    if (this.habits.talks) {
-      forgetBlocks(words)
-      forgetLingers(words)
-      // When several listeners end at once, Rust tells the page once.
-      words[NETWORK_BASE + Network.Listeners] = 0
-    }
-    joinWaiting(tables)
-    forgetPlaces(words)
-    countTimers(words)
-    for (const page of unusedPages(tables)) tables.store.fill(0, page, page + PAGE_WORDS)
-    clearBehindEnds(tables)
-    clearFreeHandles(tables)
-    clearOpenedNames(tables)
-    clearPipeDefaults(tables)
-    clearTerminalModes(words)
-    clearOldLinks(tables)
-    // TypeScript frees a file in a change of its own, after the one that takes its last name. So only whether something changed is the same.
-    const changes = tables.store[Head.CHANGES]!
-    tables.store[Head.CHANGES] = Number(changes !== this.changes)
-    this.changes = changes
+    tables.kernel.fill(0, QUEUE_BASE, QUEUE_BASE + PROCESSES)
     this.neighbour?.clear(tables)
     return tables
   }
-}
-
-/** Where the bytes of a pipe lie. Rust begins a ring anew for a long write when nothing is in it. How many there are stays. */
-function forgetPlaces(words: Int32Array): void {
-  for (let pipe = 0; pipe < MOST_PIPES; pipe++) {
-    const row = PIPE_BASE + pipe * Pipe.WORDS
-    words[row + Pipe.Head]! -= words[row + Pipe.Tail]!
-    words[row + Pipe.Tail] = 0
-  }
-}
-/** In Rust a timer that is due says only that, until somebody reads it. In TypeScript whoever looks counts it. Here each is due once. */
-function countTimers(words: Int32Array): void {
-  const TOLD = 1 << 30
-  for (let timer = 0; timer < MAX_TIMERS; timer++) {
-    const row = TIMER_BASE + timer * Timer.WORDS
-    if (words[row + Timer.Ticks] !== TOLD) continue
-    words[row + Timer.Ticks] = 1
-    words.fill(0, row + Timer.Due, row + Timer.Due + 2)
-  }
-}
-/** Rust collects a large datagram in a pipe of its own, so others get other blocks meanwhile. Whether each has one stays. */
-function forgetBlocks(words: Int32Array): void {
-  for (let pipe = 0; pipe < MOST_PIPES; pipe++) {
-    const word = PIPE_BASE + pipe * Pipe.WORDS + Pipe.Block
-    words[word] = Math.min(words[word]!, 0)
-  }
-  words.fill(0, BLOCK_BASE, BLOCK_BASE + MOST_BLOCKS)
 }
 
 // ---- What the programs do ----
@@ -1023,7 +708,7 @@ export interface Subject {
   readonly habitsOf: (seed: number) => Habits
   readonly choose: Choose
   /**
-   * Asked before each step, of the side in TypeScript. The answer says after the step whether it has come to a place where the two
+   * Asked before each step of the reference build. The answer says after the step whether it has come to a place where the two
    * differ on purpose. They have nothing in common then, and the seed is over.
    */
   readonly watch?: (side: Side) => () => boolean
@@ -1549,23 +1234,10 @@ function firstDifference(one: Place, two: Place): string | undefined {
     Int32Array,
     Int32Array,
   ]
-  const opened = OPENED / Int32Array.BYTES_PER_ELEMENT
-  const first = nextDifference(a, b, 0, a.length)
-  const at = first === opened ? nextDifference(a, b, opened + 1, a.length) : first
+  const at = nextDifference(a, b, 0, a.length)
   if (at === a.length) return undefined
   const [left, right] = [a, b].map((words) => words[at]!.toString(16))
   return `at ${at * Int32Array.BYTES_PER_ELEMENT}: ${left} and ${right}`
-}
-/**
- * On a full disk both wait for a save. When that fails, Rust says why, and TypeScript looks at everything again first, so it may
- * tell what has changed meanwhile.
- */
-function levelFull([one, two]: readonly [Side, Side]): void {
-  for (const [slot, { said, hasWaited }] of two.runners) {
-    const other = one.runners.get(slot)
-    const isFull = hasWaited && other?.hasWaited === true && said === String(Errno.NOSPC)
-    if (isFull && Number(other.said) > 0) other.said = said
-  }
 }
 function compareSteps(
   sides: readonly [Side, Side],
@@ -1575,7 +1247,6 @@ function compareSteps(
 ): string[] {
   const [one, two] = sides
   const wrong = sides.flatMap(({ name, wrong }) => wrong.map((text) => `${name}: ${text}`))
-  if (one.habits.isDurable) levelFull(sides)
   const [a, b] = sides.map((side) =>
     Array.from(
       side.runners,
@@ -1592,9 +1263,7 @@ function compareSteps(
       .filter(Boolean)
       .join(),
   ) as [string, string]
-  const areAlike = one.habits.namesAreAway !== true
-  if (areAlike && moved !== movedToo)
-    wrong.push(`woken were ${moved || "none"} and ${movedToo || "none"}`)
+  if (moved !== movedToo) wrong.push(`woken were ${moved || "none"} and ${movedToo || "none"}`)
   for (const [slot, { place, doing, args }] of one.runners) {
     const other = two.runners.get(slot)?.place
     const differs = other && firstDifference(place, other)
@@ -1603,7 +1272,7 @@ function compareSteps(
   if (!tables) return wrong
   const isLoose = failsLate || one.habits.talks
   return wrong.concat(
-    areAlike ? differences(one.comparable(), two.comparable(), isLoose) : [],
+    differences(one.comparable(), two.comparable(), isLoose),
     sides.flatMap(({ name, workers: [first] }) =>
       broken(first!)
         .concat(auditEpolls(first!.kernel), auditWatches(first!.kernel))
@@ -1628,23 +1297,30 @@ function outcomeOf(side: Side, slot: number, answer: Answer): string {
   const state = stateOf(side, slot)
   return state === "waits" ? state : String(answer ?? state)
 }
+interface Builds {
+  readonly core: Core
+  readonly bytesOf: BytesOf
+}
+
 async function run(
   { habitsOf, choose: stepOf, watch, failsLate = false, move, between }: Subject,
   seed: number,
   steps: number,
   every: number,
   from: number,
-  choose: () => Promise<void>,
+  builds: Builds,
   tells: boolean,
 ): Promise<Result> {
   const dice = new Dice(seed)
-  const usual = { ...answering }
+  const { core, bytesOf } = builds
+  if (core === Core.TYPESCRIPT) throw new Error("the random programs require a Rust build")
   const habits = habitsOf(seed)
-  const typescript = new Side("TypeScript", habits, move)
-  await choose()
-  const rust = new Side("Rust", habits, move)
-  Object.assign(answering, usual)
-  const sides = [typescript, rust] as const
+  const reference = core === Core.RUST ? Core.CHECKED : Core.RUST
+  await chooseCore(reference, bytesOf)
+  const other = new Side(reference, habits, move)
+  await chooseCore(core, bytesOf)
+  const rust = new Side(core, habits, move)
+  const sides = [other, rust] as const
   const said: string[] = []
   /** The last step of each process. */
   const last = new Map<number, string>()
@@ -1679,8 +1355,8 @@ async function run(
     if (free.join() !== freeToo.join())
       return result(i, [`free are ${free.join()} and ${freeToo.join()}`])
     const before = sides.map((side) => side.wakeWords())
-    const stopping = typescript.stopping()
-    const isApart = watch?.(typescript)
+    const stopping = other.stopping()
+    const isApart = watch?.(other)
     if (free.length === 0 && stopping.length === 0) {
       // Everybody waits or is stopped. Something from outside happens.
       for (const side of sides) side.killSome(i % 2)
@@ -1690,21 +1366,18 @@ async function run(
       const slot = dice.of(stops ? stopping : free)
       const makes = habits.talks && !dice.rarely(3) ? talkStep : stepOf
       const step =
-        between?.(dice, typescript, free, i) ??
-        (stops ? stopAt(slot) : running(slot, makes(dice, typescript, slot, i)))
+        between?.(dice, other, free, i) ??
+        (stops ? stopAt(slot) : running(slot, makes(dice, other, slot, i)))
       const answers: Answer[] = []
       for (const side of sides) answers.push(await step.run(side))
       const became = sides.map((side, j) => `${String(answers[j] ?? "")} ${stateOf(side, slot)}`)
       said.push(`${i}: ${slot} ${step.text} = ${became.join(" and ")}`)
       last.set(slot, said.at(-1)!)
-      const kind = `${/^\w+/.exec(step.text)![0]} ${outcomeOf(typescript, slot, answers[0]!)}`
+      const kind = `${/^\w+/.exec(step.text)![0]} ${outcomeOf(other, slot, answers[0]!)}`
       kinds[kind] = (kinds[kind] ?? 0) + 1
       if (answers[0] !== answers[1]) return result(i, ["the results differ"])
     }
     for (const side of sides) await side.goOn()
-    if (typescript.hasSentLate) remind(typescript.workers[0]!.kernel, rust.workers[0]!.kernel)
-    typescript.hasSentLate = false
-    typescript.forgotten?.look()
     if (isApart?.()) {
       kinds["seeds that ended early"] = 1
       break
@@ -1714,21 +1387,21 @@ async function run(
     if (wrong.length > 0)
       return result(
         i,
-        tells ? wrong.concat(typescript.workers[0]!.kernel.describe(), typescript.rows()) : wrong,
+        tells ? wrong.concat(other.workers[0]!.kernel.describe(), other.rows()) : wrong,
       )
     // The first process has ended, and everything with it.
-    if (typescript.runners.size === 0) break
+    if (other.runners.size === 0) break
   }
   return result(steps, [])
 }
 
 export const PROCESSES_AND_PIPES: Subject = { habitsOf, choose: stepOf }
-/** So many seeds from `first` on. `choose` puts the Rust core in the place of the one in TypeScript. */
+/** Compare each seed with the other build. Repeat a failing interval with a table check at every step. */
 export async function together(
   first: number,
   count: number,
   steps: number,
-  choose: () => Promise<void>,
+  builds: Builds,
   tells = false,
   subject = PROCESSES_AND_PIPES,
 ): Promise<PartResult> {
@@ -1736,10 +1409,10 @@ export async function together(
   const bad: string[] = []
   let inRust = ""
   for (let seed = first; seed < first + count; seed++) {
-    let tried = await run(subject, seed, steps, COMPARE_EVERY, 0, choose, tells)
+    let tried = await run(subject, seed, steps, COMPARE_EVERY, 0, builds, tells)
     if (tried.bad.length > 0) {
       const from = tried.steps - COMPARE_EVERY
-      const again = await run(subject, seed, tried.steps + 1, 1, from, choose, tells)
+      const again = await run(subject, seed, tried.steps + 1, 1, from, builds, tells)
       if (again.bad.length > 0) tried = again
       bad.push(...tried.bad)
     }
@@ -1752,7 +1425,7 @@ export async function together(
     .slice(0, MOST_KINDS)
     .map(([kind, times]) => `${kind}: ${times}`)
   return {
-    text: `${count} random programs with ${steps} steps on both. Answers: ${most.join(", ")}${tells ? `\nthe last one:\n${inRust}` : ""}`,
+    text: `${count} random programs with ${steps} steps on two Rust builds. Answers: ${most.join(", ")}${tells ? `\nthe last one:\n${inRust}` : ""}`,
     bad,
   }
 }

@@ -314,7 +314,6 @@ class Disk implements Neighbour {
   /** Names that are saved leave memory, with their files. They come back in the next step, or when a program asks. */
   letNamesGo(): number {
     const { namesAreAway } = this.side.habits
-    if (namesAreAway && this.side.name === "TypeScript") return 0
     const before = this.disk.names.evicted
     this.namesGo(this.disk)
     const count = this.disk.names.evicted - before

@@ -7,7 +7,7 @@ import { positiveCount } from "./counts.ts"
 import { stopClock } from "../world.ts"
 import { BESIDE_DISK, done } from "./beside-disk.ts"
 import { between } from "./between.ts"
-import { Core } from "./builds.ts"
+import { coreNamed } from "./builds.ts"
 import { elsewhere } from "./elsewhere.ts"
 import { coreFile } from "./files.ts"
 import { noted } from "./noted.ts"
@@ -22,7 +22,7 @@ import { walks } from "./walks.ts"
 
 const [kind = "", ...rest] = process.argv.slice(2)
 const [a, b, c] = rest.map(Number)
-const choose = (): Promise<void> => chooseCore(process.env.LAB_CORE, coreFile)
+const builds = { core: coreNamed(process.env.LAB_CORE), bytesOf: coreFile }
 stopClock()
 const RANDOM = ["together", "shared", "files", "disk", "terminals"]
 const first = a ?? 1
@@ -40,9 +40,7 @@ if (["elsewhere", "stopped", "cut-off"].includes(kind)) {
   const of = positiveCount(b ?? 1, "share count")
   if (!Number.isSafeInteger(share) || share < 0 || share >= of) throw new Error("invalid share")
 }
-// Those have TypeScript beside the other core, which `together` chooses itself.
-if (RANDOM.includes(kind)) await chooseCore(Core.TYPESCRIPT, coreFile)
-else await choose()
+if (!RANDOM.includes(kind)) await chooseCore(builds.core, coreFile)
 const onLoads = ["between", "elsewhere", "walks"]
 if (!onLoads.includes(kind)) await checkStores(process.env.LAB_CORE)
 const run = {
@@ -52,16 +50,16 @@ const run = {
   noted,
   stopped: () => stopped(a ?? 0, b ?? 1, rest[2]),
   "cut-off": () => cutOff(a ?? 0, b ?? 1, rest[2]),
-  together: () => together(first, count, steps, choose, true),
-  shared: () => together(first, count, steps, choose, true, SHARED),
-  files: () => together(first, count, steps, choose, true, FILES),
+  together: () => together(first, count, steps, builds, true),
+  shared: () => together(first, count, steps, builds, true, SHARED),
+  files: () => together(first, count, steps, builds, true, FILES),
   disk: async () => {
-    const { text, bad } = await together(first, count, steps, choose, true, BESIDE_DISK)
+    const { text, bad } = await together(first, count, steps, builds, true, BESIDE_DISK)
     const never = Object.entries(done).filter(([, times]) => times === 0)
     const missing = never.map(([what]) => `it never came to that: ${what}`)
     return { text: `beside a disk (${JSON.stringify(done)}) ${text}`, bad: bad.concat(missing) }
   },
-  terminals: () => together(first, count, steps, choose, true, TERMINALS),
+  terminals: () => together(first, count, steps, builds, true, TERMINALS),
 }[kind]
 const KINDS =
   "between, elsewhere, walks, noted, stopped, cut-off, together, shared, files, disk or terminals"

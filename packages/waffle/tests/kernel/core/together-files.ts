@@ -216,14 +216,6 @@ const mayMove = (side: Side, now: Now, directory: number, path: string): boolean
   const needed = found.uid === uid ? 0o200 : 0o022
   return errno !== 0 || uid === 0 || found.type !== FileType.DIR || (found.mode & needed) === needed
 }
-/** Of several things that are wrong, Rust tells the one that Linux tells, so this only says that there is one. */
-const withAnyErrno = (step: Step, slot: number): Step => ({
-  ...step,
-  run(at) {
-    at.runners.get(slot)!.anyErrno = true
-    return step.run(at)
-  },
-})
 const LONG_WITH_SLASH = /[^/]{256}\/+$/
 /**
  * With these flags Rust answers as Linux does, and TypeScript with another error, or later: a directory cannot be new, a link that
@@ -437,8 +429,7 @@ const withTwoPaths =
     const args = [[directory], flags, [OTHER, from.length], to].flat()
     const step = call(now, name, args, `${from}, ${path}`, putTexts(path, from))
     if (isLink) return step
-    const move = withAnyErrno(step, now.slot)
-    return either(move, stat(now), (at) => mayMove(at, now, directory, from))
+    return either(step, stat(now), (at) => mayMove(at, now, directory, from))
   }
 const chdir: Make = (now) =>
   call(now, "chdir", [PATH, now.path.length], now.path, putText(now.path))
