@@ -24,9 +24,9 @@ export class Look {
     this.h.world.kernel.beFirst(0)
   }
   /** A child in another Worker, which has begun a program. */
-  child(): Task {
+  child(command = LOOK): Task {
     const child = childOf(this.h, this.h.task, OTHER)
-    this.h.world.kernel.commands.runs(child.slot, LOOK)
+    this.h.world.kernel.commands.runs(child.slot, command)
     return child
   }
   end(child: Task): void {

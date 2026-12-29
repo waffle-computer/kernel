@@ -74,8 +74,9 @@ testReleased(
       },
     })
     const last = new TextEncoder().encode('{"waffle":"prepared"}')
-    host.files.makeDirs("/work")
-    await host.files.put("/work/copy", withSection(large(1 << 18), "waffle.start", last), 0o755)
+    const { root } = await sceneOf(host)
+    root.mkdir("/work")
+    root.put("/work/copy", withSection(large(1 << 18), "waffle.start", last), 0o755)
     const heardAfter = async (): Promise<number> => {
       await sh(host, "/work/copy 2>/dev/null")
       return problems.length
