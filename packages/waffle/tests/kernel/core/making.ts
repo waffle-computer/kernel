@@ -45,7 +45,7 @@ import { areAtOdds } from "./at-odds.ts"
 import { Dice } from "./dice.ts"
 import { coreFile } from "./files.ts"
 import { whenFull } from "./full-tables.ts"
-import { changes, NOT_COMPARED, OrderAnswers, treeDigest } from "./order-answers.ts"
+import { changes, OrderAnswers, type OrderWriter } from "./order-answers.ts"
 import { PathRows } from "./path-rows.ts"
 import { checkStores, saveReached, strayStores } from "./store-check.ts"
 import { chooseCore } from "./version.ts"
@@ -54,7 +54,9 @@ import { timesIn, treeOf, unlike } from "./whole-tree.ts"
 
 const RECORDED = 40
 const SEEDS = Number(process.argv[2] ?? RECORDED)
+if (!Number.isSafeInteger(SEEDS) || SEEDS < 1) throw new Error("expected a positive seed count")
 const FIRST = Number(process.argv[3] ?? 1)
+if (!Number.isSafeInteger(FIRST) || FIRST < 1) throw new Error("expected a positive first seed")
 const STEPS = 60
 const LATER = 1000
 /** So often a list with a mount is made again until it changes nothing. */
@@ -62,7 +64,6 @@ const MOST_AGAIN = 5
 /** With so much that is wrong no other system is made. */
 const MOST_WRONG = 25
 const wrong: string[] = []
-const answers = new OrderAnswers(new URL("./answers/making.txt", import.meta.url), wrong, RECORDED)
 const seen = new Map<string, number>()
 const coreOf = ({ kernel }: World): RustCore => kernel.core as RustCore
 
@@ -228,6 +229,7 @@ class Scene {
   constructor(
     private readonly dice: Dice,
     durable: boolean,
+    private readonly answers: OrderAnswers,
   ) {
     this.h = new Hand(durable)
     const { world } = this.h
@@ -236,7 +238,7 @@ class Scene {
   }
   /** Check where the list stopped and everything made up to that point. */
   check(what: string, orders: readonly Order[]): void {
-    const { live, h } = this
+    const { live, h, answers } = this
     const { world } = h
     const core = coreOf(world)
     const say = (text: string): void => void wrong.push(`${what}: ${text}`)
@@ -244,6 +246,13 @@ class Scene {
     const old = timesIn(world)
     const before = copyOf(live)
     clock.now += LATER
+    const kind = orders.length === 1 ? nameOf(orders[0]!) : "LIST"
+    const observe = ({ answer, at }: Made) => ({
+      result: `${kind} ${answer} ${at}`,
+      words: orders.every(isOneChange) ? changes(before, live) : undefined,
+      tree: comparableTree(orders, treeOf(world, old)),
+    })
+    answers.compare(live, (other) => observe(other.make(world, orders)), before)
     const individual =
       orders.length > 1 ? { made: separately(world, orders), state: copyOf(live) } : undefined
     if (individual) restore(live, before)
@@ -254,10 +263,7 @@ class Scene {
         say(`${got.answer} at ${got.at} as a list, ${single.answer} at ${single.at} separately`)
       for (const text of differences(state, live, true)) say(text)
     }
-    const kind = orders.length === 1 ? nameOf(orders[0]!) : "LIST"
-    const words = orders.every(isOneChange) ? changes(before, live) : NOT_COMPARED
-    const tree = comparableTree(orders, treeOf(world, old))
-    answers.check(what, `${kind} ${got.answer} ${got.at} ${treeDigest(tree)} ${words}`)
+    answers.check(what, observe(got))
     count(orders, got)
     for (const text of broken(world)) say(text)
     this.again(say, orders, got)
@@ -334,8 +340,8 @@ const told = (order: Order): string =>
   JSON.stringify({ ...order, kind: nameOf(order), bytes: undefined }).slice(0, 200)
 
 /** What random lists seldom come to, one after the other in the same system. */
-function seldom(): void {
-  const scene = new Scene(new Dice(1), false)
+function seldom(answers: OrderAnswers): void {
+  const scene = new Scene(new Dice(1), false, answers)
   const make = (order: Order): void => scene.check(told(order), [order])
   // The page is no process.
   const own = "/proc/self"
@@ -405,7 +411,7 @@ function dropFormer(world: World, orders: readonly Order[]): void {
   }
 }
 /** A system as it begins, on an empty volume, with everything there, and with another image. */
-function starts(durable: boolean): void {
+function starts(durable: boolean, answers: OrderAnswers): void {
   const { world } = new Hand(durable)
   for (const [what, programs] of Object.entries({
     "the first start": image(100, 7000),
@@ -416,14 +422,21 @@ function starts(durable: boolean): void {
     const orders = listOf(programs)
     const old = timesIn(world)
     clock.now += LATER
+    // Reinstalling a device used to set its mode and owner again, changing its times.
+    const observe = (answer: number, at: number) => ({
+      result: `IMAGE ${answer} ${at}`,
+      tree: treeOf(world, old).filter(
+        (line) => what === "the first start" || !/^\/dev\/(tty|ptmx|pts\/ptmx): /.test(line),
+      ),
+    })
+    answers.compare(tablesOf(world), (other) => {
+      other.install(world, programs)
+      return observe(0, orders.length)
+    })
     const { answer, at } = makeAll(coreOf(world), orders)
     if (answer !== 0) wrong.push(`${what}: ${answer} at ${told(orders[at]!)}`)
     dropFormer(world, orders)
-    // Reinstalling a device used to set its mode and owner again, changing its times.
-    const tree = treeOf(world, old).filter(
-      (line) => what === "the first start" || !/^\/dev\/(tty|ptmx|pts\/ptmx): /.test(line),
-    )
-    answers.check(what, `IMAGE ${answer} ${at} ${treeDigest(tree)} ${NOT_COMPARED}`)
+    answers.check(what, observe(answer, at))
     for (const text of broken(world)) wrong.push(`${what}: ${text}`)
   }
 }
@@ -632,7 +645,7 @@ function fullTables(): void {
 
 const LARGE_PAGES = STEP_PAGES + 44
 /** A program whose bytes are here has more pages than one step takes away. The new one may be as long as what that leaves. */
-function largeProgram(size: number): void {
+function largeProgram(size: number, answers: OrderAnswers): void {
   const what = `${LARGE_PAGES} pages, and then ${size} bytes`
   const world = makeWorld(true, 2 * LARGE_PAGES)
   const program = (first: number, bytes: number): Order => ({
@@ -655,9 +668,15 @@ function largeProgram(size: number): void {
     wrong.push(`${what}: filling returned ${filled} and left ${installed}`)
   const old = timesIn(world)
   clock.now += LATER
-  const { answer, at } = makeAll(coreOf(world), [program(2, size)])
-  if (answer !== 0) wrong.push(`${what}: ${answer}`)
-  answers.check(what, `LARGE ${answer} ${at} ${treeDigest(treeOf(world, old))} ${NOT_COMPARED}`)
+  const orders = [program(2, size)]
+  const observe = ({answer, at}: Made) => ({
+    result: `LARGE ${answer} ${at}`,
+    tree: treeOf(world, old),
+  })
+  answers.compare(tablesOf(world), (other) => observe(other.make(world, orders)))
+  const made = makeAll(coreOf(world), orders)
+  if (made.answer !== 0) wrong.push(`${what}: ${made.answer}`)
+  answers.check(what, observe(made))
   const other = broken(world)
   wrong.push(...other.slice(0, 8).map((text) => `${what}: ${text}`))
 }
@@ -732,6 +751,8 @@ function brokenLists(): void {
 }
 type Change = (head: Int32Array) => void
 
+export async function runMaking(writer?: OrderWriter): Promise<void> {
+const answers = new OrderAnswers(new URL("./answers/making.txt", import.meta.url), wrong, RECORDED, writer)
 stopClock()
 // Table changes include inode times. A seed must start at the same instant when replayed alone.
 const beginning = clock.now
@@ -739,24 +760,28 @@ await chooseCore(process.env.LAB_CORE, coreFile)
 await checkStores(process.env.LAB_CORE)
 const begun = performance.now()
 answers.begin("start")
-for (const durable of [false, true]) starts(durable)
+for (const durable of [false, true]) starts(durable, answers)
 cold()
 wrong.push(...whenFull())
 fullTables()
 brokenLists()
 brokenLink()
-seldom()
+seldom(answers)
 textOverText()
-for (const size of [9, (LARGE_PAGES - STEP_PAGES) * PAGE]) largeProgram(size)
+for (const size of [9, (LARGE_PAGES - STEP_PAGES) * PAGE]) largeProgram(size, answers)
 for (let seed = FIRST; seed < FIRST + SEEDS && wrong.length < MOST_WRONG; seed++) {
   clock.now = beginning + seed
   const before = wrong.length
   answers.begin(seed)
-  new Scene(new Dice(seed), seed % 2 === 0).play()
+  new Scene(new Dice(seed), seed % 2 === 0, answers).play()
   if (wrong.length > before) wrong.push(`(seed ${seed})`)
 }
-if (process.env.LAB_CORE === "rust-checked")
-  for (const fate of Object.values(Fate)) for (const durable of [false, true]) stops(durable, fate)
+if (process.env.LAB_CORE === "rust-checked") {
+  for (const fate of Object.values(Fate)) {
+    stops(false, fate)
+    stops(true, fate)
+  }
+}
 answers.end()
 await saveReached()
 const bad = wrong.concat(Array.from(strayStores))
@@ -769,4 +794,6 @@ console.log(
     ? `ok: ${SEEDS} systems, ${took} ms. ${kinds}`
     : `WRONG\n${bad.slice(0, 40).join("\n")}\n${kinds}`,
 )
-process.exit(bad.length === 0 ? 0 : 1)
+if (bad.length) throw new Error("making failed")
+}
+if (import.meta.main) await runMaking()
