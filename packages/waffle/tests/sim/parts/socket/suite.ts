@@ -5,7 +5,6 @@ import { type Dice, ThreadProperty, type ThreadSuite } from "../../engine.ts"
 import { CHANGES, checks } from "../../lock/changes.ts"
 import { AT } from "../../lock/tables.ts"
 import { PartProperty } from "../rules.ts"
-import { SocketKnown } from "./known.ts"
 import { Shut } from "./model.ts"
 import {
   actorsOf,
@@ -117,7 +116,7 @@ export const socket: ThreadSuite<SocketPlan> = {
     Object.values(PartProperty),
     Object.values(ThreadProperty),
   ),
-  sometimes: Object.values<string>(SocketMoment).concat(Object.values(SocketKnown)),
+  sometimes: Object.values<string>(SocketMoment),
   mutants: [],
   changes: CHANGES,
   globals: checks,

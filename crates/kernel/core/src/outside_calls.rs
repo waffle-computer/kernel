@@ -45,12 +45,11 @@ pub extern "C" fn outside_over(caller: u32) {
         left(area, side).directory().put(None);
     }
 }
-/// Whether the file at `fd` is in a folder of the computer. Then it is what the first record is about.
+/// A listing that waited for names can refer to its kept directory instead of the
+/// original descriptor. Resolve it just as the listing does, even after a replacement.
 #[unsafe(no_mangle)]
 pub extern "C" fn outside_open(caller: u32, fd: i32) -> Answer {
-    tell_open(caller, |me| {
-        Ok(me.descriptor(fd).ok_or(Errno::EBADF)?.file())
-    })
+    tell_open(caller, |me| me.directory(fd).ok_or(Errno::EBADF))
 }
 /// The same for the open file in this row.
 #[unsafe(no_mangle)]
