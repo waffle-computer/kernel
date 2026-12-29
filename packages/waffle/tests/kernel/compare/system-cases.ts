@@ -1,11 +1,10 @@
 /** What the page asks for: its own process, the programs that it starts, the first process of a system, and the end of it all. */
+import { appCount, endApp } from "../apps/trees.ts"
 import { tryCreateHost, startFor } from "../processes.ts"
 import { RebootCommand } from "../../../core/control/boot-types.ts"
 import { Signal } from "../../../kernel/abi/wire.ts"
 import { packStart, type StartRequest } from "../../../kernel/worker/start-request.ts"
 import {
-  appCount,
-  endApp,
   FD_PREOPEN,
   G,
   hasBegun,

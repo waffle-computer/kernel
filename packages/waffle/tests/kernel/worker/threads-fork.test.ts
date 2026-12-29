@@ -1,4 +1,5 @@
 /** Git has threads and forks. Its parent hears from the kernel when there is no memory in which it could go on beside its child. */
+import { countPages, memoryCalls } from "../given-memory.ts"
 import { expect } from "bun:test"
 import { sh } from "./driver.ts"
 import { NONE, type Task } from "../../../kernel/core.ts"
@@ -32,10 +33,10 @@ class Growing extends SuspendHost {
     if (image.number === NONE) return super.lend(image)
     const pages = pagesOf(image) + 1
     shared.grow(image.number, pages)
-    kernel.setMemoryPages(image.number, pages)
-    kernel.countMemory(PLENTY)
+    memoryCalls(kernel).setMemoryPages(image.number, pages)
+    countPages(kernel, PLENTY)
     super.lend(image)
-    kernel.countMemory(-PLENTY)
+    countPages(kernel, -PLENTY)
   }
 }
 /** What a child of git says, three times, on a page with so much `room` for shared memories. */

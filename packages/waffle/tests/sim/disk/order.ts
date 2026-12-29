@@ -2,6 +2,7 @@ import { NUMBERS_LEFT_OUT } from "../../../store/disk/segment-log.ts"
 import { linesOf, type AuditOptions } from "./audit.ts"
 import { OrderCheck, OrderWitness } from "./checks.ts"
 import { describeSurvivors } from "./device.ts"
+import { forgottenOf } from "./forgotten-numbers.ts"
 import { wrongAgainst } from "./harm.ts"
 import { Known } from "./known.ts"
 import { knownReasons, lackingIn, Lacks } from "./last-commit.ts"
@@ -89,14 +90,18 @@ class LooseVolume {
   private heardSince: number | undefined
   /** It has to hear that again. */
   private hasToHear = false
-  /** The commits after a gap that can be read, by their numbers. */
-  private later: readonly number[] = []
+  /** There are commits after a gap that can be read. */
+  private hasLater = false
   /** What was written here. Commits after a gap can have it. */
   private readonly written: Commit[] = []
   /** The numbers of commits that only took names out of the old folder. */
   private readonly withoutFile = new Set<number>()
   /** What programs before that have called the files of commits that are missing now. */
   private readonly taken = new Set<number>()
+  /** The numbers in the commits after a gap that can be read now. */
+  private laterFiles: ReadonlySet<number> = new Set()
+  /** Those of `taken` that nothing on the disk told of after a power cut, which is `Known.NUMBERS_FORGOTTEN`. */
+  private readonly forgotten = new Set<number>()
   /** Contents that could not be read once. */
   private readonly unreadable = new Set<unknown>()
   /** What each look found, for a message. */
@@ -316,16 +321,20 @@ class LooseVolume {
     return isRight
   }
   /** The commits after a gap stay until somebody says that they know. */
-  private keepsLater({ volume: { later } }: Look, { row, index, isBack }: Match): boolean {
-    const { world, program, written, taken } = this
+  private keepsLater({ volume }: Look, { row, index, isBack }: Match): boolean {
+    const { later } = volume
+    const { world, program, medium, options, written, taken, forgotten } = this
     const { LATER } = OrderCheck
-    const areKept = later.length > 0 || this.later.length === 0 || isBack
-    this.later = later
+    const areKept = later.length > 0 || !this.hasLater || isBack
+    this.hasLater = later.length > 0
+    this.laterFiles = volume.laterFiles
     if (!this.expect(LATER, areKept, "commits after a gap are gone, and nobody has said so"))
       return false
     if (later.length === 0) return true
     world.sometimes(OrderWitness.RESCUED)
-    for (const number of row.slice(index + 1).flatMap((state) => state.numbers())) taken.add(number)
+    const missing = row.slice(index + 1).flatMap((state) => state.numbers())
+    for (const number of missing) taken.add(number)
+    for (const number of forgottenOf(program, medium, options, missing)) forgotten.add(number)
     const rescued = program.mount({ ...this.copy, isLater: true }).survey()
     const old = linesOf(program, program.oldEntries())
     const lines = written.map(({ line }) => line).concat(old)
@@ -360,7 +369,7 @@ class LooseVolume {
   }
   /** What the commits after a gap show, or nothing when there are none. */
   private laterLines(): string {
-    if (this.later.length === 0) return ""
+    if (!this.hasLater) return ""
     const found = this.program.mount({ ...this.copy, isLater: true }).survey()
     const unread = found.filter(({ errno }) => errno !== 0).map(({ path }) => path)
     return this.linesOf(found).concat(unread).join("\n")
@@ -387,7 +396,7 @@ class LooseVolume {
     const before = states.latest
     const isNew = !before.lines.some((line) => line.startsWith(`${path} `))
     const why = (): string => `${path} has number ${number}\n${this.trail.join("\n")}`
-    const isFree = !isNew || !this.isTaken(number)
+    const isFree = !isNew || this.isFree(number)
     if (!this.expect(OrderCheck.GIVES, isFree, "a new file is called like a missing one", why))
       return false
     volume.rest()
@@ -404,11 +413,14 @@ class LooseVolume {
     states.add(state, flushes)
     return true
   }
-  /** Whether the volume has called another file that, in a commit that can still be read. */
-  private isTaken(number: number): boolean {
-    const { taken, written, later } = this
-    return (
-      taken.has(number) || written.some((one) => one.number === number && later.includes(one.group))
-    )
+
+  /** Whether a new file may have this number. */
+  private isFree(number: number): boolean {
+    const { world, laterFiles, taken, forgotten } = this
+    if (laterFiles.has(number)) return false
+    if (!taken.has(number)) return true
+    if (!forgotten.has(number)) return false
+    world.sometimes(Known.NUMBERS_FORGOTTEN)
+    return true
   }
 }

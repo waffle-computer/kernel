@@ -271,7 +271,7 @@ export class Replacing {
     const reached = folder.reach(walk, order.path, order.follow ? End.FILE : End.NAME)
     const errno = reached < 0 ? reached : admit(order, walk)
     if (errno < 0) return errno
-    files.actFor(ROOT, ROOT)
+    if (!files.inRust) files.actFor(ROOT, ROOT)
     return area.look(file)
   }
   private get changes(): number {
