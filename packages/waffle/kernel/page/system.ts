@@ -406,8 +406,7 @@ export class System {
     }
   }
   private static async begin(options: FullOptions): Promise<System> {
-    const { signal, counted, core: source, onError = console.error } = options
-    const { firstPrograms, volume } = options
+    const { signal, counted, core: source, firstPrograms, volume } = options
     signal?.throwIfAborted()
     const at = kernelLayout(options)
     // Asked once, because developer tools can change what the browser says. A Worker above that number would have no area.
@@ -473,8 +472,7 @@ export class System {
       page.kernel.broken.mustBeWhole()
     } catch (error) {
       const broken = page.kernel.broken.found()
-      // What goes wrong there doesn't hide why the start failed.
-      if (system) await system.stop().catch(onError)
+      if (system) await system.stopFailedStart()
       else void endMemory(options, [lifeLock(pageLock.name)])
       pageLock.release()
       throw broken ?? error
@@ -496,7 +494,7 @@ export class System {
     } catch (error) {
       // The disk Worker marks its end before this page hears of it, and the stop that follows would keep it from being told. That
       // stop also ends the wait for the lock, which somebody may keep for good.
-      if (hasLostVolume(this.files)) void this.tellDiskLost()
+      if (hasLostVolume(this.files)) this.tellDiskLost().catch(unlessTold)
       throw error
     }
   }
@@ -837,14 +835,24 @@ export class System {
    */
   async kill(number: number, mark = true): Promise<Burial> {
     const remote = this.remotes.get(number)!
-    const { worker, lockName } = remote
+    const { worker } = remote
     this.remotes.delete(number)
-    this.forkFiles.forget(worker)
-    this.sayRoom()
-    this.fail(new Error(`Worker ${number} was ended`), number)
     this.burying.add(number)
+    this.forkFiles.forget(worker)
+    this.fail(new Error(`Worker ${number} was ended`), number)
     remote.settle(true)
     if (number === LANES) this.lanes?.stop()
+    try {
+      return await this.bury(remote, mark)
+    } catch (error) {
+      // As when a table is broken. The end of the system ends only the Workers in the list, and this one has left that.
+      worker.terminate()
+      throw error
+    }
+  }
+  /** What needs the tables, and the lock. */
+  private async bury({ worker, number, lockName }: Remote, mark: boolean): Promise<Burial> {
+    this.sayRoom()
     // A Worker looks at this once it has its lock. So whoever finds the lock free from here on has the proof: the Worker
     // is gone, or it never began and won't.
     this.kernel.allow(number, NO_BIRTH)
@@ -900,11 +908,11 @@ export class System {
     if (!this.starts.isPossible || this.isEnding) return
     // The pause after a failed start may just have ended. Until programs hear of that, they share Workers and ask for none.
     this.sayRoom()
-    if (this.lacks(LANES)) void this.startOrPause(LANES)
+    if (this.lacks(LANES)) this.startOrPause(LANES).catch(unlessTold)
     const free = this.limit - this.count
     const needed = Math.max(Number(this.lacks(HOME)), this.kernel.missingWorkers(this.starting))
     const missing = Math.min(free, needed)
-    for (let i = 0; i < missing; i++) void this.startOne()
+    for (let i = 0; i < missing; i++) this.startOne().catch(unlessTold)
   }
   /** Also when no program waits for it. */
   private lacks(number: number): boolean {
@@ -1126,7 +1134,10 @@ export class System {
   private get isEnding(): boolean {
     return this.stopped || this.options.signal?.aborted === true
   }
-  /** Each Worker for programs is ended before anybody hears of it, also one that has the lock. The disk Worker saves nothing more by itself. */
+  /**
+   * Each Worker for programs is ended before anybody hears of it, also one that has the lock. One that is being ended already goes with
+   * the next look of `kill`. The disk Worker saves nothing more by itself.
+   */
   private endBroken(error: Error): void {
     this.endAtOnce(true)
     this.stop().catch(unlessTold)
@@ -1139,6 +1150,11 @@ export class System {
    */
   stop(): Promise<boolean> {
     return (this.stopping ??= this.giveUp())
+  }
+  /** What goes wrong there doesn't hide why the start failed. */
+  async stopFailedStart(): Promise<void> {
+    const { onError = console.error } = this.options
+    await this.stop().catch(unlessTold).catch(onError)
   }
   private async giveUp(): Promise<boolean> {
     try {

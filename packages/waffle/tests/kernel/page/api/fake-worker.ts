@@ -9,6 +9,7 @@ import type { PageAdapter } from "../../../../kernel/lane/adapters.ts"
 import { SystemImage } from "../../../../kernel/late/system-image.ts"
 import type { PageView } from "../../../../kernel/page/api/life/parking.ts"
 import type { Machine } from "../../../../kernel/page/api/page.ts"
+import { brokenTable } from "../../../../kernel/page/own/broken-table.ts"
 import { Making, type Order } from "../../../../kernel/core/making.ts"
 import { PageFiles } from "../../../../kernel/page/page-files.ts"
 import { packedProblem } from "../../../../kernel/worker/packed.ts"
@@ -342,8 +343,9 @@ export function makeRuntime(
   const files = new PageFiles(memory, at, lastCalls, core?.files)
   const own = workerOn(memory, at, WORKER, [])
   own.make(FOLDERS.concat(Object.keys(programs).map(programAt)))
-  // As in `System`: a page may not sleep.
+  // As in `System`: a page may not sleep, and it says which table is broken.
   kernel.mutex.mayPark = false
+  kernel.broken.errorOf = brokenTable
   const image = new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) })
   const worker = FakeWorker.start(own, { ...programs, ...later })
   const sent: number[] = []

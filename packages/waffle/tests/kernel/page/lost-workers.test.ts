@@ -2,15 +2,16 @@
 import { createHost } from "../processes.ts"
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { Making } from "../../../kernel/core/making.ts"
-import { BrokenWord } from "../../../kernel/core/shared-numbers.ts"
 import { makeLane } from "../../../kernel/lane/layout.ts"
+import { Processes } from "../../../kernel/lane/processes.ts"
 import { OtherBuild, OtherLocks } from "../../../kernel/page/needs-reload.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import type { Locks } from "../../../store/disk/web-locks.ts"
 import { isInRust } from "../core/files.ts"
-import { G, HOME, LANES, P, ProcState } from "../core.ts"
+import { HOME, LANES, P, ProcState } from "../core.ts"
 import { ALL_ROOM, needs } from "../given-memory.ts"
 import { holderOf, LockKeeper } from "../lock-keeper.ts"
+import { BROKEN, noteBroken, uncaughtIn } from "./broken-note.ts"
 import { PlayedClock, PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
 import { besideOf, chosenCore, workerOf } from "./systems.ts"
 import { chooseForFile } from "../scene.ts"
@@ -116,16 +117,14 @@ test("a Worker that ends with the kernel's lock in its hand gives it back, and i
   expect(await auditSystem(system)).toEqual([])
   expect(failures).toEqual([lost(SECOND)])
 })
-/** `ground::Place`, and any row. */
-const [ENTRY_WITHOUT_CHILD, ROW] = [1, 7] as const
-const BROKEN = `Broken kernel table: entry without child at row ${ROW}`
 /** The second Worker finds a broken table and is gone with the lock. It has only left a note and woken the page. */
 function findBroken(): void {
-  const { words, broken } = workerOf(system, SECOND)
+  const inside = workerOf(system, SECOND)
   new LockKeeper(system, SECOND).take()
-  words[G.Broken] = (ROW << BrokenWord.PLACE_BITS) | ENTRY_WITHOUT_CHILD
-  broken.found()
+  noteBroken(inside)
+  inside.broken.found()
 }
+const ended = (): boolean[] => workers.map(({ isEnded }) => isEnded)
 // Only the core in Rust looks for that.
 const testInRust = test.skipIf(!isInRust())
 testInRust(
@@ -157,6 +156,79 @@ testInRust("a page that can start no Worker any more hears of a broken table too
   await until(() => failures.includes(`Error: ${BROKEN}`))
   expect(await system.stop()).toBe(false)
 })
+testInRust(
+  "a Worker that waits to be ended ends too when whoever has the lock has found a broken table",
+  async () => {
+    await boot()
+    new LockKeeper(system, SECOND).take()
+    const killing = system.kill(HOME).catch(String)
+    await Bun.sleep(QUIET_MS)
+    expect(ended()).toEqual([false, false])
+    noteBroken(system.kernel)
+    expect(await killing).toBe(`Error: ${BROKEN}`)
+    expect({ ended: ended(), failures }).toEqual({
+      ended: [true, true],
+      failures: [`Error: ${BROKEN}`],
+    })
+  },
+)
+testInRust(
+  "it ends also when the page finds that only as it begins to end it, and whoever waits for its answer hears of the end",
+  async () => {
+    await boot()
+    const call = answered()
+    noteBroken(system.kernel)
+    expect(await system.kill(HOME).catch(String)).toBe(`Error: ${BROKEN}`)
+    expect(await call).toBe("Worker 0 was ended")
+    expect({ ended: ended(), failures }).toEqual({
+      ended: [true, true],
+      failures: [`Error: ${BROKEN}`],
+    })
+  },
+)
+testInRust(
+  "the page kills a program behind a lane, and only the app hears that a table is broken",
+  async () => {
+    await boot()
+    const inside = workerOf(system, SECOND)
+    inside.begin()
+    const pid = system.kernel.proc(createHost(inside, SECOND), P.Pid)
+    const processes = new Processes(system.kernel, new AbortController().signal)
+    new LockKeeper(system, SECOND).take()
+    const uncaught = await uncaughtIn(async () => {
+      processes.kill(processes.of(pid))
+      noteBroken(system.kernel)
+      await until(() => failures.length > 0)
+    })
+    expect({ uncaught, failures }).toEqual({ uncaught: [], failures: [`Error: ${BROKEN}`] })
+  },
+)
+testInRust.each([
+  ["the first Worker", HOME, 0],
+  ["the Worker that answers lanes", LANES, 2],
+])(
+  "%s can't be started again, and only the app hears that a table is broken",
+  async (_who, number, place) => {
+    await boot({ withLanes: true })
+    workers[place]!.vanish()
+    await until(() => workers.length === 4)
+    // The Worker that finds it comes just after this page has looked for the last time.
+    const { kernel } = system
+    const allow = kernel.allow.bind(kernel)
+    spyOn(kernel, "allow").mockImplementationOnce((...given) => {
+      allow(...given)
+      noteBroken(kernel)
+    })
+    const uncaught = await uncaughtIn(async () => {
+      workers[3]!.onerror!({ message: "no script" })
+      await until(() => failures.includes(`Error: ${BROKEN}`))
+    })
+    expect({ uncaught, failures }).toEqual({
+      uncaught: [],
+      failures: [lost(number), `Error: ${BROKEN}`],
+    })
+  },
+)
 test("what was kept for forks in it is free again", async () => {
   await boot()
   const { kernel } = system

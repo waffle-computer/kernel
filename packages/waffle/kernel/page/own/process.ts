@@ -27,6 +27,7 @@ import {
   ROOT_INO,
   startLocked,
   type UnderLock,
+  unlessTold,
   USER,
   WaitFor,
   WOULD_BLOCK,
@@ -147,7 +148,7 @@ export class PageProcess {
     const rust = typeof made === "number" ? undefined : made
     if (slot < 0) throw new KernelError(-slot, "no room for the page's process")
     const process = new PageProcess(kernel, files, image, slot, rust, notices, ending, core)
-    const stop = (): void => void process.stop()
+    const stop = (): void => void process.stop().catch(unlessTold)
     signal.addEventListener("abort", stop)
     try {
       await process.settleIn()
