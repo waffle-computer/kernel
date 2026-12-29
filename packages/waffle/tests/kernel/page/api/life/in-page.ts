@@ -9,6 +9,7 @@ import { holdLock } from "../../../../../store/disk/web-locks.ts"
 import { Errno, type ErrnoCode, isVfsErrnoError } from "../../../../../vfs/errno.ts"
 import { ADAPTERS } from "../../../adapters/folder.ts"
 import { DASH, ENV, sleep, textOf } from "../case.ts"
+import { holdPrograms } from "./held-programs.ts"
 import { holdSign } from "./held-sign.ts"
 import { OVER, type Over } from "./over.ts"
 
@@ -140,8 +141,6 @@ const FINDERS: Readonly<Record<string, (runtime: Runtime) => Promise<unknown>>> 
 const CONNECTED = "/usr/bin/connected"
 /** So long after a clear, new Workers have other Web Locks in Chromium. */
 const CLEARED_MS = 1000
-/** When startup waits for the programs before asking for a lock there will be no answer. */
-const EARLY_LOCK_MS = 2000
 /** One Worker waits from before the clear. */
 const STARTS = 3
 
@@ -150,19 +149,6 @@ let left: WeakRef<object> | undefined
 
 let runtime: Runtime | undefined
 let giveBack = (): void => {}
-let goOn = (): void => {}
-/** From now on this page gets no file, until `goOn`. */
-function holdLoading(): void {
-  const { fetch } = globalThis
-  const going = Promise.withResolvers<void>()
-  const late = (...given: Parameters<typeof fetch>): Promise<Response> =>
-    going.promise.then(() => fetch(...given))
-  globalThis.fetch = late as typeof fetch
-  goOn = () => {
-    globalThis.fetch = fetch
-    going.resolve()
-  }
-}
 const live = (): Runtime => {
   if (!runtime) throw new Error("nothing was begun")
   return runtime
@@ -171,6 +157,10 @@ const live = (): Runtime => {
 const storageTrouble = async (): Promise<string | undefined> => {
   const root = await navigator.storage.getDirectory()
   return codeOf(root.getDirectoryHandle(`probe-${crypto.randomUUID()}`, { create: true }))
+}
+/** Some cases leave their runtime open for the final observation. Close it before checking the ledger. */
+export async function finishRuntime(): Promise<void> {
+  if (runtime) await codeOf(runtime.dispose())
 }
 const inPage = {
   createRuntime,
@@ -214,28 +204,16 @@ const inPage = {
       return has.call(this, name).finally(entry.resolve)
     }
     const { fetch } = globalThis
-    const { request } = LockManager.prototype
-    const answered = Promise.withResolvers<void>()
-    LockManager.prototype.request = function (this: LockManager, ...given: never[]) {
-      const result = (request as (...args: never[]) => Promise<unknown>).apply(this, given)
-      void result.then(
-        () => answered.resolve(),
-        () => answered.resolve(),
-      )
-      return result
-    } as typeof request
-    holdLoading()
+    const programs = holdPrograms(options)
     let failure: Promise<string | undefined>
     try {
-      failure = inPage.begin(options)
-      // Let an early lock bind the page to the old site before the clear.
-      await entry.promise
-      await Promise.race([answered.promise, sleep(EARLY_LOCK_MS)])
+      failure = inPage.begin(programs.options)
+      // An early lock used to be answered before the disk could finish preparation.
+      await Promise.all([entry.promise, programs.held])
       await fetch(path)
     } finally {
       CacheStorage.prototype.has = has
-      LockManager.prototype.request = request
-      goOn()
+      programs.end()
     }
     const why = await failure
     return [why, why === undefined && (await sh(live(), "echo hi"))]

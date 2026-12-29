@@ -1,6 +1,7 @@
 /** Run the real disk receiver through preparation and setup, and through a canceled download. */
 import type { PageCase } from "../case.ts"
 import { pageCore } from "../../../hosts/page-core.ts"
+import { holdPrograms } from "./held-programs.ts"
 import { inVolume, leftBy, until, withRuntime } from "./tools.ts"
 
 const LINKED = "disk instance linked"
@@ -75,34 +76,37 @@ const linkedDisk: PageCase = {
   },
 }
 
-/** Leave the page immediately after sending its first shared bytes, before it asks for a volume. */
+/** The release timer will be due when the page next gets to hear the Worker's answer. */
+const BUSY_MS = 1300
+function busyPage(): void {
+  for (const end = performance.now() + BUSY_MS; performance.now() < end;);
+}
+
+async function giveUp(onDrop?: () => void): Promise<readonly unknown[]> {
+  let returned = false
+  const left = await leftBy(async () => {
+    const programs = holdPrograms(inVolume("life-gave-up"), onDrop)
+    try {
+      await withRuntime(programs.options, (runtime) =>
+        Promise.race([programs.held, runtime.filesystem.ready()]),
+      )
+      returned = await until(programs.returned)
+    } finally {
+      programs.end()
+    }
+  })
+  return [returned, left]
+}
+
 const droppedDisk: PageCase = {
   name: "the first disk returns shared memory when the page gives up during downloads",
-  right: [true, {}],
+  right: [
+    [true, {}],
+    [true, {}],
+  ],
   async got(place) {
     await place.runtime.dispose()
-    const sent = Promise.withResolvers<void>()
-    let returned = false
-    const disk = (): Worker => {
-      const worker = new Worker("/disk-worker.js", { type: "module" })
-      const send = worker.postMessage.bind(worker)
-      worker.postMessage = (message: object) => {
-        send(message)
-        if ("prepare" in message) sent.resolve()
-      }
-      worker.addEventListener("message", ({ data }) => {
-        if (data.dropped) returned = true
-      })
-      return worker
-    }
-    const left = await leftBy(async () => {
-      const options = inVolume("life-gave-up", { workers: { disk } })
-      await withRuntime(options, (runtime) =>
-        Promise.race([sent.promise, runtime.filesystem.ready()]),
-      )
-      await until(() => returned)
-    })
-    return [returned, left]
+    return [await giveUp(), await giveUp(busyPage)]
   },
 }
 
