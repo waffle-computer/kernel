@@ -2,4 +2,4 @@
 "@waffle-os/runtime": patch
 ---
 
-In WebKit, the engine of Safari, a page can no longer crash when the runtime ends a Worker for programs or for the display in the very moment in which a message waits there. It has only been seen in tests whose Workers had more messages than the runtime's own. Programs that run JavaScript were safe before.
+Works around a crash of WebKit, the engine of Safari. It could end the whole page when the runtime ended a Worker that was computing while a message waited in a channel of its own. It has only been seen in tests, whose Workers had more such messages than the runtime's own. Programs that run JavaScript were safe before.

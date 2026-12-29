@@ -6,51 +6,95 @@ import type { Runtime } from "../../../../../runtime.ts"
 import { addScripts } from "../adapters/cases.ts"
 import { ENV, type PageCase } from "../case.ts"
 import { sh } from "./in-page.ts"
+import { until } from "./tools.ts"
 
 const JS = "/usr/bin/js"
 const TIMES = 3
 /** These have the line that prevents it. The Workers for programs with JavaScript read every global, see `kernel/lane/realm.ts`. */
 const PROTECTED = ["/worker.js", "/lane-worker.js", "/display-worker.js"]
-const COMPUTES = "computes"
+/** What a Worker counts in memory that the page can see: its steps, and the messages that it has begun with. */
+const Count = { Steps: 0, Heard: 1, COUNT: 2 } as const
+const BYTES = Count.COUNT * Int32Array.BYTES_PER_ELEMENT
+/** Until a Worker has begun, and how long one that computes may take for a step on a busy computer. */
+const BEGIN_MS = 30_000
+const STEP_MS = 5_000
+
 /** Computes for ever after the first of three messages that come in one turn. The work has to follow an `await`. */
 const computing = (say: string): string => `
+  const counts = new Int32Array(new SharedArrayBuffer(${BYTES}))
   const { port1, port2 } = new MessageChannel()
   port1.onmessage = async () => {
+    Atomics.add(counts, ${Count.Heard}, 1)
     await undefined
-    ${say}("${COMPUTES}")
-    for (;;);
+    for (;;) Atomics.add(counts, ${Count.Steps}, 1)
   }
-  for (let i = 0; i < 3; i++) port2.postMessage(i)`
+  for (let i = 0; i < 3; i++) port2.postMessage(i)
+  ${say}(counts)`
+
+/** What the page knows of a Worker. */
+interface Seen {
+  counts?: Int32Array
+  /** Whoever should compute has ended or failed instead. */
+  isOver?: boolean
+}
+/**
+ * Answers in the turn in which the page has seen a step, with the other messages still waiting. So whoever ends the Worker then ends one
+ * that computes.
+ */
+async function untilComputing(seen: Seen): Promise<void> {
+  const steps = (): number => (seen.counts ? Atomics.load(seen.counts, Count.Steps) : 0)
+  await until(() => seen.isOver === true || steps() !== 0, BEGIN_MS)
+  const before = steps()
+  const end = performance.now() + STEP_MS
+  while (!seen.isOver && steps() === before && performance.now() < end);
+  if (seen.isOver || steps() === before) throw new Error(`nothing computes after ${before} steps`)
+  const heard = Atomics.load(seen.counts!, Count.Heard)
+  if (heard !== 1) throw new Error(`${heard} messages were heard, and the others should wait`)
+}
 
 /** Ends a Worker that has loaded this file of the runtime. */
 async function endOne(path: string): Promise<void> {
   const text = `import "${new URL(path, location.href).href}"\n${computing("postMessage")}`
   const url = URL.createObjectURL(new Blob([text], { type: "text/javascript" }))
   const worker = new Worker(url, { type: "module" })
-  await new Promise<void>((resolve, reject) => {
-    worker.addEventListener("message", ({ data }) => data === COMPUTES && resolve())
-    worker.addEventListener("error", ({ message }) => reject(new Error(`${path}: ${message}`)))
-  })
-  worker.terminate()
-  URL.revokeObjectURL(url)
+  const seen: Seen = {}
+  worker.addEventListener("message", ({ data }) => (seen.counts = data))
+  worker.addEventListener("error", () => (seen.isOver = true))
+  try {
+    await untilComputing(seen)
+  } finally {
+    worker.terminate()
+    URL.revokeObjectURL(url)
+  }
 }
-async function killOne(runtime: Runtime, script: string): Promise<void> {
-  const says = Promise.withResolvers<void>()
-  const onChunk = (): undefined => void says.resolve()
-  const command = runtime.spawn(JS, ["-e", script], { env: ENV, stdout: { onChunk } })
-  await Promise.race([says.promise, command.result])
-  await command.kill()
+/** Answers how the program ended. */
+async function killOne(runtime: Runtime, seen: Seen, script: string): Promise<string> {
+  const command = runtime.spawn(JS, ["-e", script], { env: ENV })
+  command.result.then(
+    () => (seen.isOver = true),
+    () => (seen.isOver = true),
+  )
+  await untilComputing(seen)
+  const { exit } = await command.kill()
+  return `${exit?.kind} ${exit?.code}`
 }
 
 const killCase: PageCase = {
   name: "a page lives on when it kills programs that compute while messages wait in them",
-  right: "lives\n",
+  right: [Array(TIMES).fill("signaled 9"), "lives\n"],
   async got(place) {
     const { runtime } = place
-    await addScripts(place, JS)
-    const script = `${computing("os.write")}\nreturn new Promise(() => {})`
-    for (let i = 0; i < TIMES; i++) await killOne(runtime, script)
-    return sh(runtime, "echo lives")
+    let seen: Seen = {}
+    await addScripts(place, JS, {
+      connect: ({ port }) => (port.onmessage = ({ data }) => (seen.counts = data)),
+    })
+    const script = `${computing("os.port.postMessage")}\nreturn new Promise(() => {})`
+    const ends: string[] = []
+    for (let i = 0; i < TIMES; i++) {
+      seen = {}
+      ends.push(await killOne(runtime, seen, script))
+    }
+    return [ends, await sh(runtime, "echo lives")]
   },
 }
 const endCase = (path: string): PageCase => ({
