@@ -33,7 +33,9 @@ test("a delayed Linux observer reply is read without issuing a second call", () 
 
 test("a Linux observer that exited cannot answer the call", () => {
   const { observer, sent, finished } = observerWith(LEFT)
-  expect(() => observer.tried(Sys.GETPID, [])).toThrow(`Linux observer exited during call ${Sys.GETPID}`)
+  expect(() => observer.tried(Sys.GETPID, [])).toThrow(
+    `Linux observer exited during call ${Sys.GETPID}`,
+  )
   expect(sent).toEqual([Sys.GETPID])
   expect(finished).toEqual([])
 })

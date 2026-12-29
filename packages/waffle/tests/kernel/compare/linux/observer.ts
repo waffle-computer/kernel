@@ -14,7 +14,10 @@ export class Observer {
   /** Where a call may write up to `MOST` bytes. */
   readonly out: number
   constructor(
-    private readonly sandbox: Pick<Sandbox, "addressOf" | "put" | "get" | "call" | "finishObserver">,
+    private readonly sandbox: Pick<
+      Sandbox,
+      "addressOf" | "put" | "get" | "call" | "finishObserver"
+    >,
   ) {
     this.out = sandbox.addressOf(OBSERVER.process, FAR)
   }
