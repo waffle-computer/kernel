@@ -99,7 +99,9 @@ export async function withBreakable<T>(
   const start: StartMachine = async (...given) =>
     (machine = await (breaker.start ?? startMachine)(...given))
   const runsIn = (number: number): number => {
-    const { kernel } = machine!
+    // A Worker can report ready before start returns. No program can run until then.
+    if (machine === undefined) return 0
+    const { kernel } = machine
     return Array.from({ length: kernel.procHigh }, (_, slot) => slot).filter(
       (slot) =>
         kernel.proc(slot, P.State) === ProcState.Running && kernel.proc(slot, P.Worker) === number,
@@ -151,7 +153,7 @@ async function runInEach(
 }
 /** A broadcast sent before the Worker listens would be lost. */
 async function tellBusyWorker({ ready, runsIn, tell }: Breakable, order: Order): Promise<void> {
-  if (!(await until(() => ready() > 0 && runsIn(0) > 0))) throw new Error("no program in Worker 0")
+  if (!(await until(() => runsIn(0) > 0 && ready() > 0))) throw new Error("no program in Worker 0")
   tell(0, order)
 }
 const pair = (runtime: Runtime) => [spawn(runtime, WAIT), spawn(runtime, WAIT)]

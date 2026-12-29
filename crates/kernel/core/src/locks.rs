@@ -188,10 +188,12 @@ pub extern "C" fn lock(
             }
             (LockAsk::Set, Some(_)) => Ok(Err(Errno::EAGAIN)),
             (LockAsk::SetWait, Some(holder)) => wait_for(locked, me, file, wanted, holder),
-            // Another thread may have closed the descriptor while this one waited. That has cost the process its locks on the
-            // file, and nothing would take this one away.
+            // A concurrent close released the process's locks. Like Linux fcntl_setlk, check the descriptor
+            // before adding a new lock, but let an unlock finish on the file we kept.
             (LockAsk::Set | LockAsk::SetWait, None)
-                if wanted.kind == LockKind::Process && !stands_for(me, fd, file) =>
+                if wanted.kind == LockKind::Process
+                    && wanted.mode != LockMode::None
+                    && !stands_for(me, fd, file) =>
             {
                 Ok(Err(Errno::EBADF))
             }
