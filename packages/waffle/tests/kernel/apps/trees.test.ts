@@ -24,7 +24,10 @@ function refused(call: () => number, what: string): void {
     call()
   } catch (error) {
     expect(error).toBeInstanceOf(KernelError)
-    expect(error).toMatchObject({ errno: Errno.IO, message: `Rust could not ${what}: errno ${Errno.IO}` })
+    expect(error).toMatchObject({
+      errno: Errno.IO,
+      message: `Rust could not ${what}: errno ${Errno.IO}`,
+    })
     return
   }
   throw new Error(`the host did not refuse to ${what}`)

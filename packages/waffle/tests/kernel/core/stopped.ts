@@ -4,13 +4,7 @@
  * of a Worker that goes on after such a call, as when a stack is full.
  */
 import { setProcessWord } from "../processes.ts"
-import {
-  ALL_ROOM,
-  giveMemory,
-  GROWTH_LIMITS,
-  needs,
-  memoryCalls,
-} from "../given-memory.ts"
+import { ALL_ROOM, giveMemory, GROWTH_LIMITS, needs, memoryCalls } from "../given-memory.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
 import {
   EINTR,

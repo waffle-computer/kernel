@@ -1,11 +1,5 @@
 /** Shared memories for tests that make no real ones. */
-import {
-  type Kernel,
-  type MemoryLimits,
-  type MemoryNeeds,
-  type MemoryRoom,
-  NONE,
-} from "./core.ts"
+import { type Kernel, type MemoryLimits, type MemoryNeeds, type MemoryRoom, NONE } from "./core.ts"
 
 /** More than any test needs. */
 export const ALL_ROOM: MemoryRoom = { shared: 2 ** 30, all: 2 ** 30 }
