@@ -8,7 +8,7 @@ import { FIRST_DATE } from "./states.ts"
  */
 interface KnownFault {
   readonly property: string
-  readonly isIt: (detail: string) => boolean
+  readonly isIt: (detail: string, cause: string) => boolean
   readonly points: readonly string[]
 }
 
@@ -37,6 +37,18 @@ const FIFTH_READ_FAILS: Steps = {
   "torn-after-mark": "4",
   "torn-twice": "4",
   "torn-power": "4",
+}
+/** The second look at the first root record fails. */
+const FOURTH_READ_FAILS: Steps = {
+  broken: "3",
+  "broken-power": "3",
+  full: "3",
+  "full-long": "3",
+  "torn-in-mark": "3",
+  "torn-after-mark": "3",
+  "torn-twice": "3",
+  "torn-power": "3",
+  "torn-hide": "3",
 }
 /** The tab that leaves the commit out ends before it has saved one of its own, or hides before that. */
 const ENDS_BEFORE_ITS_COMMIT: Steps = {
@@ -124,7 +136,27 @@ const earlierTimeUntold = (ms: number, ...points: readonly (readonly string[])[]
   points: points.flat(),
 })
 
+/** The same warning before and after the block changes hands. Each time only its current file gives EIO. */
+const lateOnReusedBlock = (turn: number, ms: number, path: string): KnownFault => ({
+  property: DiskCheck.OPENS,
+  isIt: (detail, cause) =>
+    cause === "a volume does not open" &&
+    detail === `it says that changes since ${FIRST_DATE + ms} are missing\n${path}: errno 29`,
+  points: pointsOf(WITH_POWER_CUT_OR_HIDDEN, `block-that-is-gone-is-used-again/${turn}`),
+})
+
 const FAULTS: readonly KnownFault[] = [
+  lateOnReusedBlock(1, 0, "/a"),
+  lateOnReusedBlock(3, 1016, "/c"),
+  {
+    // Read 3 fails. The mount forgets the fragment it saw on the first read and treats it as another writer's on reopen.
+    property: DiskCheck.GOES_ON,
+    isIt: (detail, cause) =>
+      cause === "a mount ends though nobody else was there" &&
+      detail ===
+        "Error: somebody else has written to this volume, or a root record is there in part",
+    points: pointsOf(FOURTH_READ_FAILS, "old-piece-of-a-root-record/1"),
+  },
   numberComesBack(
     "/z",
     pointsOf(FIFTH_READ_FAILS, "wipe-is-lost/1", "wipe-is-not-flushed/1"),
@@ -224,4 +256,4 @@ const KNOWN: ReadonlyMap<string, KnownFault> = new Map(
 )
 export const knownAt = (point: string): KnownFault | undefined => KNOWN.get(point)
 export const isKnown = (fault: KnownFault, { violation }: RunReport): boolean =>
-  violation?.property === fault.property && fault.isIt(violation.detail)
+  violation?.property === fault.property && fault.isIt(violation.detail, violation.cause)
