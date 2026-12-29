@@ -4,8 +4,8 @@
  * file of `/proc` set its times, and here that goes only for links. And it remembers which mode the link of a closed descriptor had.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/proc-links.ts [CASE...]`.
  */
-import { endProcess, setProcessWord } from "../processes.ts"
 import { still } from "./still-clock.ts"
+import { endProcess, setProcessWord } from "../processes.ts"
 import {
   ENOTSUP,
   FT_SYMLINK,

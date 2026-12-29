@@ -2,8 +2,8 @@
  * What Linux says in `/proc` and TypeScript did not. In a process of its own:
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/proc-linux.ts [CASE...]`.
  */
-import { createHost } from "../processes.ts"
 import { still } from "./still-clock.ts"
+import { createHost } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open, WaitId, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
 import { ENAMETOOLONG } from "../../../kernel/core-ts/abi/wire.ts"

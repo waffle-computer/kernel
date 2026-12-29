@@ -2,8 +2,8 @@
  * Check whole and partial reads of `/proc` and writes to `comm` against the process tables. The processes, threads and
  * their numbers are random. In a process: `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/proc-files.ts [SEEDS]`.
  */
-import { positiveCount } from "./counts.ts"
 import { realNow, still } from "./still-clock.ts"
+import { positiveCount } from "./counts.ts"
 import { ENTRIES, Entry } from "../../../kernel/core-ts/late/proc.ts"
 import { machineAnswer, processText } from "./proc-answers.ts"
 import { C, NAME_BYTES } from "../../../kernel/core-ts/late/commands.ts"

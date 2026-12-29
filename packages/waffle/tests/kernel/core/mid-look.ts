@@ -4,8 +4,8 @@
  * over. `walks.ts` and `between.ts` do the same with whole changes. The build that pauses before loads too stops a look everywhere:
  * `LAB_CORE=rust-loads bun packages/waffle/tests/kernel/core/mid-look.ts [TIMES]`, with `SEED`.
  */
-import { positiveCount } from "./counts.ts"
 import { Doomed, inRust, inTypeScript } from "./lost.ts"
+import { positiveCount } from "./counts.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import { Head } from "../core.ts"
