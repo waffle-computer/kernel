@@ -5,7 +5,7 @@
  * those go on who waited for this end, and waits until somebody has opened the other one.
  */
 import { type FileType, type Kernel, Ready } from "../../combined/kernel/kernel.ts"
-import { Access, Errno, F, FILE_ACCESS, FILE_BASE, FileKind, I, MAX_FILES, NONE, PIPE_BASE, PIPE_BUF } from "../../combined/kernel/layout.ts"
+import { Access, Errno, F, FILE_ACCESS, FILE_BASE, FileKind, I, NONE, PIPE_BASE, PIPE_BUF } from "../../combined/kernel/layout.ts"
 import { Kind, NONBLOCK } from "./kinds.ts"
 import { Fifo, FIFO_BASE, MAX_FIFOS } from "./rows.ts"
 
@@ -119,20 +119,5 @@ export class Fifos implements FileType {
     const access = this.accessOf(file)
     if (access & Access.Read) on(pipeRow(this.pipeOf(file)) + I.ReadWait)
     if (access & Access.Write) this.kernel.watchRoom(this.pipeOf(file), on)
-  }
-
-  private eachOpen(on: (file: number) => void): void {
-    for (let file = 0; file < MAX_FILES; file++) if (this.kernel.fileWord(file, F.Kind) === (Kind.FIFO as number)) on(file)
-  }
-  /** What is wrong with the table. */
-  audit(): string[] {
-    const wrong: string[] = []
-    const used = new Set<number>()
-    this.eachOpen((file) => void used.add(this.kernel.fileWord(file, F.Target)))
-    for (let fifo = 0; fifo < MAX_FIFOS; fifo++) {
-      const isTaken = this.get(fifo, Fifo.Inode) !== 0
-      if (isTaken !== used.has(fifo)) wrong.push(`FIFO ${fifo} is ${isTaken ? "kept" : "free"}, but ${used.has(fifo) ? "somebody" : "nobody"} has it open`)
-    }
-    return wrong
   }
 }

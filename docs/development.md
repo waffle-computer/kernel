@@ -275,7 +275,7 @@ The first two are about a `read` with a least count and a time limit:
 
 The same lock checks apply to these suites. At the end of each run, `brokenRules` in
 `packages/waffle/tests/kernel/audit/rules.ts` combines the kernel and file checks with the
-additional rules in `lab/isolation/rules.ts`. `test:sim` runs the short lists of orders and
+additional rules in `packages/waffle/tests/kernel/audit/isolation.ts`. `test:sim` runs the short lists of orders and
 `sim:long` runs them all.
 
 The commands above run these suites too, for example `bun run sim --suite lock-turns --seed 0x40`.

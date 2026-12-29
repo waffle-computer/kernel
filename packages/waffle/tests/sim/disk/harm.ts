@@ -6,8 +6,8 @@ import { wrongInRescue } from "./rescued.ts"
 import { type World } from "../engine.ts"
 import type { VolumeProgram } from "./tab.ts"
 import type { FoundEntry, MountOptions, Piece } from "./volume-program.ts"
+import { BLOCK } from "./whole-roots.ts"
 
-const BLOCK = 4096
 /** The two root records. The volume has to be whole with either of them. */
 const ROOT_BLOCKS = 2
 

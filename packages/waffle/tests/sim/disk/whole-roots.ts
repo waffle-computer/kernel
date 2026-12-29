@@ -1,6 +1,7 @@
 /** A volume keeps its root records at the front of its first two pages. */
 export const ROOT_BYTES = 128
-const BLOCK = 4096
+/** A block of the volume is as long as a page of the operating system. */
+export const BLOCK = 4096
 /** Its first two words. Here once more on purpose, so that another format cannot pass unseen. */
 const ROOT_MAGIC = [0x6666_6157, 0x5346_656c] as const
 

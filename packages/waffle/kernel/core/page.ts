@@ -369,6 +369,9 @@ export class PageCore {
     return {
       wait,
       wait_once: wait,
+      transfer: never,
+      wait_again: never,
+      renew: never,
       wait_on: wait,
       may_sleep: (() => 0) as WebAssembly.ImportValue,
       // It has no signal handlers.

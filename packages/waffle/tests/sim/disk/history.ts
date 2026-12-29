@@ -1,4 +1,5 @@
 import { difference } from "./picture.ts"
+import type { Span } from "./states.ts"
 
 /** What a mount showed, held against everything the volume may show. */
 export const Outcome = {
@@ -30,6 +31,8 @@ export interface Place {
 }
 interface Covered extends Place {
   readonly version: number
+  /** The newest state by then. That commit has nothing that came later. */
+  readonly latest: number
 }
 
 /**
@@ -43,6 +46,12 @@ export class History<State> {
   private covered: readonly Covered[] = []
   /** Since when a mount has said that saved changes are missing, and was right. It says so until somebody has seen it. */
   lostSince: number | undefined
+  /** The same of the last loss that somebody has seen. */
+  seenSince: number | undefined
+  /** The disk itself says so, for a mount that goes by the commit with this number. Then every mount has to say it that has this one. */
+  gapAt: number | undefined
+  /** The versions from which mounts have gone on, and when each was made. */
+  private adopted: ReadonlyMap<number, readonly Span[]> = new Map()
 
   constructor(picture: string, state: State) {
     this.versions = [{ picture, state }]
@@ -63,7 +72,7 @@ export class History<State> {
   /** An `fsync` asked at `version` answered that all is saved. */
   confirm(version: number, place: Place): void {
     this.confirmedAt = Math.max(this.confirmedAt, version)
-    this.covered = this.covered.concat({ version, ...place })
+    this.covered = this.covered.concat({ version, latest: this.latest, ...place })
   }
   /** The same `fsync`s answered here, as far as both have the same states. */
   confirmLike(other: History<State>): void {
@@ -81,6 +90,13 @@ export class History<State> {
   /** The last one that was saved with a commit before this one. */
   savedBefore(commit: number): number {
     return this.lastWith(({ group }) => group < commit)
+  }
+  /** Each state that may be the last one without this commit, when `version` has all of that. */
+  statesBefore(commit: number, version: number): readonly number[] {
+    const least = this.savedBefore(commit)
+    const known = this.covered.filter(({ group }) => group === commit - 1)
+    const most = Math.min(version - 1, ...known.map(({ latest }) => latest))
+    return Array.from({ length: Math.max(1, most - least + 1) }, (_, index) => least + index)
   }
   private lastWith(isMeant: (place: Place) => boolean): number {
     return Math.max(0, ...this.covered.filter(isMeant).map(({ version }) => version))
@@ -120,12 +136,17 @@ export class History<State> {
     return { outcome, version, detail }
   }
 
-  /** The oldest state that a mount may show and that looks the same. */
-  oldestLike(version: number): State {
-    const { picture } = this.versions[version]!
-    return this.versions.find(
-      (known, index) => index >= this.confirmedAt && known.picture === picture,
-    )!.state
+  /** Every state that a mount may show and that fits, as `judge` takes them, oldest first. */
+  fitting(
+    picture: string,
+    misses: (state: State) => string | undefined,
+    looksOf: (known: Version<State>) => string | undefined,
+  ): readonly number[] {
+    const isIt = (known: Version<State>): boolean =>
+      looksOf(known) === picture && misses(known.state) === undefined
+    return this.versions.flatMap((known, version) =>
+      version >= this.confirmedAt && isIt(known) ? [version] : [],
+    )
   }
 
   pictureAt(version: number): string {
@@ -145,7 +166,15 @@ export class History<State> {
     other.confirmedAt = this.confirmedAt
     other.covered = this.covered
     other.lostSince = this.lostSince
+    other.seenSince = this.seenSince
+    other.gapAt = this.gapAt
+    other.adopted = this.adopted
     return other
+  }
+
+  /** When this version may have been made, if a mount had to find that out. */
+  timesOf(version: number): readonly Span[] | undefined {
+    return this.adopted.get(version)
   }
 
   /** How many of the oldest states both have. */
@@ -154,9 +183,13 @@ export class History<State> {
     return parted < 0 ? this.versions.length : parted
   }
 
-  /** The volume goes on from `version`. What came after it never happened. */
-  goBackTo(version: number): void {
+  /** A mount shows `version`, and the volume goes on from there. What came after it never happened. `changed`: when it may have been made. */
+  goBackTo(version: number, changed: readonly Span[]): void {
+    const older = Array.from(this.adopted).filter(([one]) => one < version)
+    this.adopted = new Map(older.concat([[version, changed]]))
     this.versions.length = version + 1
-    this.covered = this.covered.filter((place) => place.version <= version)
+    this.covered = this.covered
+      .filter((place) => place.version <= version)
+      .map((place) => ({ ...place, latest: Math.min(place.latest, version) }))
   }
 }

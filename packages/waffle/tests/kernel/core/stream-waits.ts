@@ -1,0 +1,298 @@
+/** A transfer that repeatedly fills or drains a ring while its caller stays suspended. */
+import { BLOCK } from "../../../kernel/abi/calls.ts"
+import { Message, SocketOption } from "../../../kernel/abi/socket-wire.ts"
+import { LEAVE } from "../../../kernel/abi/trap.ts"
+import { Disposition } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import type { RustCore } from "../../../kernel/core/core.ts"
+import { BLOCK_BYTES, DupFlag, G, P, Signal, THREAD_OVER } from "../core.ts"
+import { OTHER, stopClock } from "../world.ts"
+import { coreNamed } from "./builds.ts"
+import { coreFile } from "./files.ts"
+import { type Cases, type Findings, holdsTime, onWaits, runCases } from "./findings.ts"
+import { BUFFER, OUT, Program } from "./program.ts"
+import { secondThread } from "./relatives.ts"
+import { Talker } from "./talker.ts"
+import {
+  Kind,
+  KINDS,
+  Lost,
+  MEMORY,
+  MUCH,
+  newEnds,
+  Pair,
+  stream,
+  whileLowering,
+} from "./two-ends.ts"
+import { chooseCore } from "./version.ts"
+
+const ROOM = BLOCK_BYTES
+const TAIL = MUCH - 2 * ROOM
+const RAN_AND_RESTARTS = 3
+const LIMIT_MS = 1000
+
+function prepare(writer: Program): void {
+  writer.bytes.set(stream(0, MUCH), BUFFER)
+  writer.list([BUFFER, MUCH])
+}
+
+function drain(pair: Pair): void {
+  pair.reads("while waiting", ROOM, ROOM)
+}
+
+function promisedWriter({ h, there, two }: Pair): Program {
+  const { world } = h
+  const writer = new Program(h.with(there), MEMORY, undefined, true)
+  h.with(world)
+  writer.by = two.by
+  prepare(writer)
+  return writer
+}
+
+async function promisedWrite(f: Findings, kind: Kind): Promise<void> {
+  const pair = new Pair(f, kind)
+  const writer = promisedWriter(pair)
+  const waits = onWaits(
+    writer,
+    () => {
+      // Moving the list during the wait must not redirect a piece that was already started.
+      writer.list([BUFFER, 1])
+      drain(pair)
+    },
+    () => {
+      f.equal("one promise remembers the second block", writer.place.seat.progress, ROOM)
+      drain(pair)
+    },
+  )
+  f.equal(kind, await writer.promised("fd_write", pair.to), 0)
+  f.equal("all of the original piece", writer.moved, MUCH)
+  f.equal("two waits", waits(), 2)
+  f.equal("nothing carried to the next call", writer.place.seat.progress, 0)
+  pair.reads("tail", TAIL)
+  pair.isEmpty("through the promise")
+}
+
+function interruptedWrite(f: Findings, kind: Kind, blocks: 1 | 2): void {
+  const pair = new Pair(f, kind)
+  const { two, h, to } = pair
+  const { kernel } = h.world
+  const { pid, slot } = two.by!
+  kernel.dispose(slot, Signal.INT, Disposition.Handle, false)
+  let handled = 0
+  two.place.seat.dispatch = () => {
+    if (kernel.claimSignal(slot) !== Signal.INT) return 0
+    handled++
+    return RAN_AND_RESTARTS
+  }
+  prepare(two)
+  const signal = (): void => f.equal("the signal", kernel.kill(pid, Signal.INT), 0)
+  const waits = blocks === 1 ? onWaits(two, signal) : onWaits(two, () => drain(pair), signal)
+  f.equal("partial write", two.write(to), 0)
+  f.equal("even with SA_RESTART", handled, 1)
+  f.equal("the completed prefix", two.moved, blocks * ROOM)
+  f.equal("no wait after the signal", waits(), blocks)
+  drain(pair)
+  pair.isEmpty("interrupted")
+}
+
+async function yieldsWithRoom(f: Findings, kind: Kind): Promise<void> {
+  const pair = new Pair(f, kind)
+  const writer = promisedWriter(pair)
+  // The reader keeps up. Only the end of the writer's turn can delay the tail.
+  pair.there.calls.tick = () => {
+    drain(pair)
+    return BLOCK
+  }
+  const waits = onWaits(
+    writer,
+    () => {
+      drain(pair)
+      writer.budget.value = 1
+    },
+    {
+      unheard: () => {
+        f.equal("two blocks already read", pair.came, 2 * ROOM)
+        f.equal("one block in this promise", writer.place.seat.progress, ROOM)
+      },
+    },
+  )
+  f.equal(kind, await writer.promised("fd_write", pair.to), 0)
+  f.equal("one full ring and one yield", waits(), 2)
+  f.equal("all bytes written", writer.moved, MUCH)
+  pair.reads("after the yield", TAIL)
+  pair.isEmpty("after the yield")
+}
+
+function losesWorker(f: Findings, kind: Kind): void {
+  const pair = new Pair(f, kind)
+  const { h, two, to } = pair
+  const { kernel, words } = h.world
+  const core = kernel.core as RustCore
+  prepare(two)
+  onWaits(two, () => drain(pair))
+  const stop = (copy: number): void => {
+    if (copy === 2) throw new Lost()
+  }
+  try {
+    whileLowering(() => two.write(to), stop)
+    throw new Error("the writer did not stop in its second copy")
+  } catch (error) {
+    if (!(error instanceof Lost)) throw error
+  }
+  f.equal("the loan and the ring", words[G.Blocks], 2)
+  core.bury(OTHER)
+  while (core.reapStep()) {}
+  f.equal("only the ring after burial", words[G.Blocks], 1)
+  pair.isEmpty("the unfinished copy never arrived")
+}
+
+const cases: Cases = {
+  async "one promise holds the checked piece across two wakes"(f) {
+    for (const kind of KINDS) await promisedWrite(f, kind)
+  },
+  "a handler in the first wait returns just the initial block"(f) {
+    for (const kind of KINDS) interruptedWrite(f, kind, 1)
+  },
+  "a handler after a resumed block returns the whole prefix"(f) {
+    for (const kind of KINDS) interruptedWrite(f, kind, 2)
+  },
+  async "a writer yields before the tail even when the ring has room"(f) {
+    for (const kind of KINDS) await yieldsWithRoom(f, kind)
+  },
+  "a stopped writer continues with the right bytes and turn budget"(f) {
+    const pair = new Pair(f, Kind.PIPE)
+    const { h, two, to } = pair
+    const { kernel } = h.world
+    const { slot, pid } = two.by!
+    prepare(two)
+    const waits = onWaits(
+      two,
+      () => {
+        kernel.kill(pid, Signal.STOP)
+        f.isTrue("the writer stopped", kernel.isStopped(slot))
+        drain(pair)
+        kernel.kill(pid, Signal.CONT)
+        two.budget.value = 1
+      },
+      () => {
+        f.isTrue("the exhausted budget was refilled", two.budget.value > 1)
+        drain(pair)
+      },
+    )
+    f.equal("write after SIGCONT", two.write(to), 0)
+    f.equal("two wakes", waits(), 2)
+    f.equal("the count", two.moved, MUCH)
+    pair.reads("after SIGCONT", TAIL)
+    pair.isEmpty("after SIGCONT")
+  },
+  "an exit during the second wait never starts another copy"(f) {
+    const pair = new Pair(f, Kind.PIPE)
+    const { two, to, h } = pair
+    prepare(two)
+    onWaits(
+      two,
+      () => drain(pair),
+      () => h.world.kernel.kill(two.by!.pid, Signal.KILL),
+    )
+    try {
+      two.write(to)
+      throw new Error("the writer returned")
+    } catch (error) {
+      if (error !== LEAVE) throw error
+    }
+    f.equal("no count written on exit", two.moved, undefined)
+    drain(pair)
+    pair.isEmpty("after exit")
+  },
+  "closing the reader after a wake sends SIGPIPE and preserves the count"(f) {
+    const pair = new Pair(f, Kind.PIPE)
+    const { h, one, two, to, from } = pair
+    h.world.kernel.dispose(two.by!.slot, Signal.PIPE, Disposition.Handle, false)
+    f.equal("only the other end reads", two.close(from), 0)
+    prepare(two)
+    onWaits(
+      two,
+      () => drain(pair),
+      () => f.equal("last reader", one.close(from), 0),
+    )
+    f.equal("the write", two.write(to), 0)
+    f.equal("before the close", two.moved, 2 * ROOM)
+    f.equal("the signal", two.claimSignal(), Signal.PIPE)
+    f.isWhole(h)
+  },
+  "a Worker lost on reentry keeps its unpublished loan until burial"(f) {
+    for (const kind of KINDS) losesWorker(f, kind)
+  },
+  "a replaced descriptor and the last sibling leaving cannot retarget a retry"(f) {
+    const pair = new Pair(f, Kind.PIPE)
+    const { one, two, h, from, to } = pair
+    const other = new Program(h)
+    const [, replacement] = newEnds(one, Kind.PIPE)
+    other.by = secondThread(h)
+    prepare(one)
+    const read = (): void => pair.reads("original pipe", ROOM, ROOM, two)
+    onWaits(one, read, () => {
+      f.equal("dup", other.dup(replacement, to, DupFlag.EXACT), to)
+      f.equal("end", other.endThread(), 0)
+      h.world.kernel.end(other.by!.slot, THREAD_OVER)
+      read()
+    })
+    f.equal("write", one.write(to), 0)
+    f.equal("full count", one.moved, MUCH)
+    pair.reads("the original pipe's tail", TAIL, TAIL, two)
+    f.equal("no held file", h.world.kernel.proc(h.task.slot, P.Uses), 0)
+    f.equal("close", one.close(from), 0)
+    f.isWhole(h)
+  },
+  "WAITALL consumes each resumed part once and stops at EOF"(f) {
+    for (const close of [false, true]) {
+      const pair = new Pair(f, Kind.SOCKET)
+      const { one, two, from, to } = pair
+      one.close(to)
+      pair.sends(ROOM)
+      onWaits(
+        one,
+        () => pair.sends(ROOM),
+        () => {
+          if (close) return void two.close(to)
+          pair.sends(TAIL)
+        },
+      )
+      f.equal("recv", one.net("recv", from, BUFFER, MUCH, Message.WAITALL, OUT), 0)
+      f.equal("all that came", one.moved, pair.sent)
+      pair.holds("WAITALL", one, pair.sent, [[BUFFER, pair.sent]])
+      f.isWhole(pair.h)
+    }
+  },
+  "a WAITALL timeout keeps the first absolute deadline across wakes"(f) {
+    const pair = new Pair(f, Kind.SOCKET)
+    const { one, from, h } = pair
+    new Talker(f, h).limit(from, SocketOption.RCVTIMEO, LIMIT_MS)
+    pair.sends(ROOM)
+    holdsTime((clock) => {
+      let first = 0
+      const waits = onWaits(
+        one,
+        () => {
+          first = h.task.deadline
+          clock.at += LIMIT_MS / 2
+          pair.sends(ROOM)
+        },
+        {
+          unheard: () => {
+            f.equal("same deadline", h.task.deadline, first)
+            clock.at = first
+          },
+        },
+      )
+      f.equal("recv", one.net("recv", from, BUFFER, MUCH, Message.WAITALL, OUT), 0)
+      f.equal("no extended timer", waits(), 2)
+    })
+    f.equal("prefix before the deadline", one.moved, 2 * ROOM)
+    pair.holds("timeout", one, pair.sent, [[BUFFER, pair.sent]])
+    pair.isEmpty("timeout")
+  },
+}
+
+stopClock()
+await chooseCore(coreNamed(process.env.LAB_CORE), coreFile)
+await runCases(cases, () => false)

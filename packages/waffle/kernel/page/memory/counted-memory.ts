@@ -2,7 +2,7 @@
  * The shared memory of one system in the page's ledger. An engine may keep shared memory as long as any Worker has it, so it counts
  * until the browser says that all Workers of the system are gone, also when the runtime ended long before.
  */
-import { bytes } from "../../../memory/platform.ts"
+import { bytes, pages } from "../../../memory/platform.ts"
 import type { RuntimeReservations } from "../../../memory/reservations.ts"
 import type { KernelLayout } from "../../core.ts"
 
@@ -27,15 +27,18 @@ export class CountedMemory {
     this.isUsed = true
     return buffer
   }
-  /**
-   * For memory that somebody else makes. A memory that can grow counts with the most that it may have, because Safari takes all of
-   * it at once. Answers how to give it back before the end, when no Worker uses it any more.
-   */
+  /** For a fixed buffer that somebody else makes. Release it early only when no Worker uses it any more. */
   add(length: number): () => void {
     this.mustGoOn()
     const kept = this.ledger.reserveBuffers([{ kind: "fixed-buffer", length: bytes(length) }])
     this.isUsed = true
     return () => kept.release()
+  }
+  /** The Rust tables and shared program memories stay until the last Worker exits. Safari reserves the whole maximum. */
+  addWasm(maximum: number): void {
+    this.mustGoOn()
+    this.ledger.reserveBuffers([{ kind: "growable", maximumPages: pages(maximum) }])
+    this.isUsed = true
   }
   /** What came later would count for good. */
   private mustGoOn(): void {

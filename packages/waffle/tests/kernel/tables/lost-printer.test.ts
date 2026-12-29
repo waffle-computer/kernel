@@ -15,6 +15,7 @@ import {
 } from "../core.ts"
 import { EndingKernel } from "../ending-kernel.ts"
 import { chooseForFile } from "../scene.ts"
+import { auditTerminals } from "../audit/terminals.ts"
 
 await chooseForFile(afterAll, Core.TYPESCRIPT)
 
@@ -57,6 +58,6 @@ test.each(["some of the room", "all of the room"])(
     expect(seen).toBe(text.length)
     expect(printToo("y")).toBe(1)
     expect(screen.look(terminal, into)).toBe(1)
-    expect(screen.audit()).toEqual([])
+    expect(auditTerminals(page)).toEqual([])
   },
 )

@@ -60,6 +60,8 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["long-reads", Core.RUST],
   ["long-sends", Core.CHECKED],
   ["long-sends", Core.RUST],
+  ["stream-waits", Core.CHECKED],
+  ["stream-waits", Core.RUST],
   ["long-writes", Core.CHECKED],
   ["long-writes", Core.RUST],
   ["little-room", Core.CHECKED],

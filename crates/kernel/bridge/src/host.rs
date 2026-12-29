@@ -12,6 +12,13 @@ unsafe extern "C" {
     safe fn wait_and_end(seen: Seen, until: f64, is_for_child: bool, is_again: bool) -> i32;
     #[link_name = "wait_on"]
     safe fn wait_and_go_on(seen: Seen, until: f64, is_for_child: bool, is_again: bool) -> i32;
+    #[cfg(not(feature = "lane"))]
+    pub safe fn transfer(fd: i32, at: u32, left: u32, how: u32, socket: bool) -> i32;
+    #[cfg(not(feature = "lane"))]
+    pub safe fn wait_again(seen: Seen, until: f64);
+    /// Refill the turn budget without suspending a second Wasm stack. True when the promise should yield.
+    #[cfg(not(feature = "lane"))]
+    pub safe fn renew() -> bool;
     #[link_name = "called"]
     safe fn run_due_handlers() -> i32;
     /// A lane runs a handler before changing its mask, then restores the room on the waiting stack.

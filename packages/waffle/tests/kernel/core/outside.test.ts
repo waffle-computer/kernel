@@ -38,6 +38,8 @@ import {
 } from "./outside.ts"
 
 const core = await chooseForFile(afterAll)
+// Linux checks whether a pipe can seek before checking access. TypeScript checks access first.
+const WRONG_PIPE_END = core === Core.TYPESCRIPT ? EBADF : ESPIPE
 const FD = 3
 /** By which locks know the file there. */
 const FILE = 9
@@ -196,7 +198,7 @@ test("a read at a place asks the kind of the file, once nothing else is wrong", 
   expect(program.write(writes, 10)).toBe(0)
   const answers = (position: number): unknown =>
     [reads, writes, FD, nobodyHas].map((fd) => program.readAt(fd, position, 4))
-  expect(answers(0)).toEqual([ESPIPE, EBADF, ESPIPE, EBADF])
+  expect(answers(0)).toEqual([ESPIPE, WRONG_PIPE_END, ESPIPE, EBADF])
   expect(answers(-1)).toEqual([EINVAL, EINVAL, EINVAL, EINVAL])
 
   const asked: number[][] = []
@@ -211,7 +213,7 @@ test("a read at a place asks the kind of the file, once nothing else is wrong", 
   }
   expect(answers(-1)).toEqual([EINVAL, EINVAL, EINVAL, EINVAL])
   expect(asked).toEqual([])
-  expect(answers(5)).toEqual([ESPIPE, EBADF, 0, EBADF])
+  expect(answers(5)).toEqual([ESPIPE, WRONG_PIPE_END, 0, EBADF])
   expect(asked).toEqual([[places.fd, 4, 5]])
   expect(program.readAt(FD, 9, 2)).toBe(0)
   expect(Array.from(program.moved())).toEqual([9, 9])
@@ -224,7 +226,7 @@ test("so does a write at a place", () => {
   openInFolder(world, folder, { fd: own, access: Access.Read | Access.Write })
   const answers = (position: number): unknown =>
     [reads, writes, FD, own, nobodyHas].map((fd) => program.writeAt(fd, position, 4))
-  expect(answers(0)).toEqual([EBADF, ESPIPE, EBADF, ESPIPE, EBADF])
+  expect(answers(0)).toEqual([WRONG_PIPE_END, ESPIPE, EBADF, ESPIPE, EBADF])
   const asked: [bytes: number[], position: number][] = []
   let room = 7
   calls.added[Kind.FOLDER] = {
@@ -240,7 +242,7 @@ test("so does a write at a place", () => {
   }
   expect(answers(-1)).toEqual([EINVAL, EINVAL, EINVAL, EINVAL, EINVAL])
   expect(asked).toEqual([])
-  expect(answers(5)).toEqual([EBADF, ESPIPE, EBADF, 0, EBADF])
+  expect(answers(5)).toEqual([WRONG_PIPE_END, ESPIPE, EBADF, 0, EBADF])
   expect(program.writeAt(own, 9, 4)).toBe(0)
   // The second one gets no more in than there is room, and asks once more for the rest.
   const [bytes] = asked[0]!

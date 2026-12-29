@@ -224,19 +224,6 @@ export class Locks implements DescriptorLocks {
     this.kernel.set(at, value | 0)
     this.kernel.set(at + 1, Math.floor(value / HIGH))
   }
-  audit(): string[] {
-    const { words } = this.kernel
-    let count = 0
-    const wrong: string[] = []
-    for (let row = LOCK_BASE; row < LOCK_BASE + MAX_LOCKS * L.WORDS; row += L.WORDS) {
-      if (words[row + L.Kind] === 0) continue
-      count++
-      const isGone = words[row + L.Kind] === (LockKind.PROCESS as number) ? this.kernel.find(words[row + L.Owner]!) < 0 : this.kernel.fileWord(words[row + L.Owner]!, F.Kind) === 0
-      if (isGone) wrong.push(`a lock on ${words[row + L.Inode]} is of nobody`)
-    }
-    if (count !== words[G.Locks]) wrong.push(`${count} locks, ${words[G.Locks]} noted`)
-    return wrong
-  }
 }
 const waitOf = (slot: number): number => LOCK_WAIT_BASE + slot * Q.WORDS
 const listOf = (inode: number): number => LOCK_WAIT_BASE + MOST_PROCS * Q.WORDS + ((inode >>> 0) % LOCK_LISTS) * LIST_WORDS

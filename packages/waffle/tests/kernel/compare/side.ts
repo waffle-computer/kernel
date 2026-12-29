@@ -52,7 +52,7 @@ import {
   type Tables,
   tablesOf,
 } from "../compared-tables.ts"
-import { addedTo } from "../../../kernel/core-install.ts"
+import "../../../kernel/core-install.ts"
 import {
   type Answering,
   answering,
@@ -69,6 +69,7 @@ import {
 import { type Case, prepareWith } from "./case.ts"
 import { dropNotedEnds } from "../how-it-ends.ts"
 import { Ended, Program } from "./program.ts"
+import { auditFeatures } from "../audit/features.ts"
 
 export interface Version {
   readonly name: string
@@ -380,10 +381,7 @@ export class Side {
   }
   /** The rules for the tables of the modules beside the kernel. */
   private brokenBeside(): readonly string[] {
-    const { terminals, epolls, locks, fifos, watches } = addedTo(this.judge.kernel)
-    return [terminals, epolls, locks, fifos, watches]
-      .flatMap((module) => module?.audit() ?? [])
-      .concat(wrongStays(this.live))
+    return auditFeatures(this.judge.kernel).concat(wrongStays(this.live))
   }
   private wakeWords(): readonly number[] {
     const { kernel, at } = this.program.world
