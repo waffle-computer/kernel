@@ -1,8 +1,8 @@
 /** A saved volume begins with an empty `/tmp`. What was in the old one is freed in steps, wherever the page ends meanwhile. */
 import { afterAll, expect, test } from "bun:test"
+import { check } from "../../kernel/audit/store.ts"
+import { checkDisk } from "../../kernel/audit/disk.ts"
 import {
-  check,
-  checkDisk,
   FileType,
   Head,
   newStat,

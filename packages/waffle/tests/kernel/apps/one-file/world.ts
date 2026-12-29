@@ -8,7 +8,6 @@ import { SuspendHost } from "../../../../kernel/worker/suspend-host.ts"
 import { bootWith, usualCore } from "../../check.ts"
 import {
   appCount,
-  auditFiles,
   Files,
   Kernel,
   NONE,
@@ -23,6 +22,8 @@ import { type Page, pageOn } from "../page.ts"
 import { type Change, clear, put, RUNNABLE } from "./changes.ts"
 import { type Done, OtherProcess, patient, WAITS, whole } from "./other-process.ts"
 import { ending, execs, LARGE, LOOKED_AT, ONE, OTHER, spawns, SYSTEM, TWO } from "./programs.ts"
+import { auditKernel } from "../../audit/kernel.ts"
+import { auditFiles } from "../../audit/files.ts"
 
 export const HANG_MS = 120_000
 const MOST_LOOKS = 10_000
@@ -202,7 +203,10 @@ export async function world({ isApart = false, ...options }: Options = {}): Prom
     expect(await run("/work/before", `/work/${name}`, NOTHING, 0)).toBe(end)
   const opened = openFiles(scene)
   const isClean = async (): Promise<void> => {
-    const wrong = auditFiles(host.kernel, files).concat(host.kernel.audit(), page.kernel.audit())
+    const wrong = auditFiles(host.kernel, files).concat(
+      auditKernel(host.kernel),
+      auditKernel(page.kernel),
+    )
     expect(wrong).toEqual([])
     expect(openFiles(scene)).toBe(opened)
     await countIsRight(hosts)

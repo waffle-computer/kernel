@@ -1,16 +1,6 @@
 /** How the page ends a Worker. One thread plays all Workers. */
 import { afterAll, expect, spyOn, test } from "bun:test"
-import {
-  auditFiles,
-  DISK_OWNER,
-  G,
-  Head,
-  LoadField,
-  LoadState,
-  P,
-  ProcState,
-  StoreErrno,
-} from "../core.ts"
+import { DISK_OWNER, G, Head, LoadField, LoadState, P, ProcState, StoreErrno } from "../core.ts"
 import { Undertaker } from "../../../kernel/page/burial.ts"
 import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
 import { isInRust } from "../core/files.ts"
@@ -19,6 +9,8 @@ import { opensProgram, OTHER, takesPages } from "../world.ts"
 import { workerOn } from "./beside.ts"
 import { pageStore } from "./page-store.ts"
 import { chooseForFile } from "../scene.ts"
+import { auditKernel } from "../audit/kernel.ts"
+import { auditFiles } from "../audit/files.ts"
 
 await chooseForFile(afterAll)
 
@@ -60,7 +52,7 @@ test("a Worker ends by itself in the middle of a change, just before the page wa
   expect(page.words[G.Blocks]).toBe(before)
   expect(holderOf(page)).toBe(0)
   expect(page.proc(slot, P.State)).not.toBe(ProcState.Running)
-  expect(page.audit().concat(auditFiles(page, files))).toEqual([])
+  expect(auditKernel(page).concat(auditFiles(page, files))).toEqual([])
 })
 
 /** The Worker has a program open for itself. Somebody else takes the lock just before the page can close it. */
@@ -120,7 +112,7 @@ test("a file that a lost Worker had open for itself is closed, however long anot
     wait.mockRestore()
   }
   expect(files.orphansOf(OTHER)).toEqual([])
-  expect(page.audit().concat(auditFiles(page, files))).toEqual([])
+  expect(auditKernel(page).concat(auditFiles(page, files))).toEqual([])
 })
 
 test("pages that a lost Worker has taken for a long write are free again", async () => {
@@ -159,7 +151,7 @@ test("the disk Worker ends in the middle of a change: that is undone, and whoeve
   expect(w[question + LoadField.STATE]).toBe(LoadState.DONE)
   expect(w[question + LoadField.ERRNO]).toBe(-StoreErrno.IO)
   await losing
-  expect(page.audit().concat(auditFiles(page, files))).toEqual([])
+  expect(auditKernel(page).concat(auditFiles(page, files))).toEqual([])
 })
 
 // In TypeScript the disk Worker keeps nothing for itself while it doesn't have the lock.
@@ -185,7 +177,7 @@ test.skipIf(!isInRust())(
     }
     expect(w[Head.HELD + DISK_OWNER]).toBe(0)
     expect(w[Head.PAGES_LEFT]).toBe(left)
-    expect(page.audit().concat(auditFiles(page, files))).toEqual([])
+    expect(auditKernel(page).concat(auditFiles(page, files))).toEqual([])
   },
 )
 

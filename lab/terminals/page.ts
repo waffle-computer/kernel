@@ -16,6 +16,7 @@ import type { SessionPlan } from "./session.ts"
 import { PageWatches, WatchBatchKind } from "./page-watch.ts"
 import { commands, frames, hold, type KeyPlan, keys, release } from "./measures.ts"
 import { PROMPT, Talk } from "./talk.ts"
+import { auditSystem } from "../../packages/waffle/tests/kernel/audit/kernel.ts"
 
 const screensOf = new WeakMap<System, Screens>()
 /** Settled when the files about names are there. */
@@ -176,5 +177,5 @@ Object.assign(ops, {
     return (await untilOver(program)).replace("open\r\n", "").replace("outside: right\r\n", "")
   },
   audits: async (): Promise<string[]> =>
-    (await current().audit()).concat(await current().call<string[]>("terminalAudit", [])),
+    (await auditSystem(current())).concat(await current().call<string[]>("terminalAudit", [])),
 })

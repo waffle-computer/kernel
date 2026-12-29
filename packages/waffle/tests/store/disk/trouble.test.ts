@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from "bun:test"
+import { check } from "../../kernel/audit/store.ts"
 import {
-  check,
   DIRECT_PAGES,
   PAGE,
   PAGE_WORDS,

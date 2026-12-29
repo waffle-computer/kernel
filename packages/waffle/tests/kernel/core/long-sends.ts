@@ -45,6 +45,7 @@ import {
   whileLowering as whileCopying,
 } from "./two-ends.ts"
 import { chooseCore } from "./version.ts"
+import { auditKernel, auditNow } from "../audit/kernel.ts"
 
 /** The stage of a Worker holds so many, and a pipe so many. */
 const [AT_ONCE, ROOM] = [8192, BLOCK_BYTES]
@@ -121,7 +122,7 @@ const lentTo = ({ there }: Pair): number => wordOnStage(there.kernel.core as Rus
 const keptFor = (block: number): string => `block ${block} kept for a live Worker`
 /** What somebody else finds wrong in the tables, who has the lock while others keep working. */
 function saysLive({ h, f, kind }: Pair, when: string, wrong: string): void {
-  f.equal(`${kind}, ${when}: a look`, h.world.kernel.auditNow().join("; "), wrong)
+  f.equal(`${kind}, ${when}: a look`, auditNow(h.world.kernel).join("; "), wrong)
 }
 
 /** Two threads of a program, and two pipes or connections. The first one is at `KEPT` too. */
@@ -511,7 +512,7 @@ const cases: Cases = {
         () => pair.sends(LONG),
         () => {
           saysLive(pair, "in the middle", "")
-          f.equal(`${kind}: a quiet kernel`, kernel.audit().join("; "), keptFor(lentTo(pair)))
+          f.equal(`${kind}: a quiet kernel`, auditKernel(kernel).join("; "), keptFor(lentTo(pair)))
         },
       )
       f.equal(`${kind}: the copies`, copies, 1)

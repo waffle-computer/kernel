@@ -24,6 +24,7 @@ import { coreNamed, modulesFor } from "../core/builds.ts"
 import { coreFile } from "../core/files.ts"
 import { testReleased } from "../program-tests.ts"
 import { besideHost } from "../scene.ts"
+import { auditKernel } from "../audit/kernel.ts"
 
 const FAULT = "says the test"
 const FAILURES = 5
@@ -61,7 +62,7 @@ testReleased(
     const host = await boot()
     const { out } = await sh(host, `(${FORKS}) & (${FORKS}) & (${FORKS}) & wait; echo all`)
     expect({ out, caught: seen.caught }).toEqual({ out: "300\n300\n300\nall\n", caught: FAILURES })
-    expect(host.kernel.audit()).toEqual([])
+    expect(auditKernel(host.kernel)).toEqual([])
   },
   HANG_MS,
 )

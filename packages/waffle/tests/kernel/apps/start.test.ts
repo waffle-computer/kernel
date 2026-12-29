@@ -20,6 +20,7 @@ import { SCRATCH } from "../places.ts"
 import { resize, sceneOf } from "../scene.ts"
 import { type Page, pageOn } from "./page.ts"
 import { build, call, constant, DROP, type Import } from "../worker/module.ts"
+import { auditKernel } from "../audit/kernel.ts"
 
 const HANG_MS = 20_000
 const RUNNABLE = 0o755
@@ -114,8 +115,8 @@ test.each<[string, string, Partial<StartRequest>, number]>([
     const pid = start(path, more)
     expect(await ended()).toEqual([pid, exited(code)])
     expect(appCount(kernel, pid)).toBe(0)
-    expect(kernel.audit()).toEqual([])
-    expect(host.kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
+    expect(auditKernel(host.kernel)).toEqual([])
   },
   HANG_MS,
 )
@@ -153,7 +154,7 @@ test.each<Failing>([
     const [over, status] = await ended()
     expect([over, startErrnoOf(status)]).toEqual([pid, errno])
     expect(appCount(kernel, pid)).toBe(0)
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
     // The next one begins as if nothing had been.
     const next = start("/work/seven")
     if (!options) expect(await ended()).toEqual([next, exited(7)])
@@ -178,7 +179,7 @@ test(
     const [over, status] = await ended()
     expect([over, startErrnoOf(status)]).toEqual([pid, Errno.IO])
     expect(appCount(kernel, pid)).toBe(0)
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
     const next = start("/work/seven")
     expect(await ended()).toEqual([next, exited(7)])
   },
@@ -194,7 +195,7 @@ test(
     await isAsked
     expect(endApp(kernel, pid, Signal.KILL)).toBe(0)
     expect(await ended()).toEqual([pid, Signal.KILL])
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
   },
   HANG_MS,
 )
@@ -204,7 +205,7 @@ test(
     const { start, ended, kernel } = await open()
     const pid = start("/work/goes-on")
     expect(await ended()).toEqual([pid, exited(0)])
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
   },
   HANG_MS,
 )
@@ -227,7 +228,7 @@ test(
     expect(appCount(kernel, busy)).toBe(1)
     expect(endApp(kernel, busy, Signal.KILL)).toBe(0)
     expect(await ended()).toEqual([busy, Signal.KILL])
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
     // The Worker counts nobody any more, so it can rest.
     expect(host.describe()).toEndWith("0 active, 0 compute, 0 wait for a turn, 0 for the tables")
   },

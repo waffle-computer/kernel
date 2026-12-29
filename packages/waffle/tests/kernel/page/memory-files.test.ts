@@ -13,8 +13,8 @@ import { PageFiles } from "../../../kernel/page/page-files.ts"
 import { WorkerStarts } from "../../../kernel/worker-starts.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import { Programs } from "../../store/programs.ts"
+import { check } from "../audit/store.ts"
 import {
-  check,
   DISK_OWNER,
   Head,
   Kernel,

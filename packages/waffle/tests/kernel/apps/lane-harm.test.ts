@@ -4,6 +4,7 @@ import { Signal, SignalMode } from "../../../kernel/abi/wire.ts"
 import { Bell, Handled, Reply, Special } from "../../../kernel/lane/layout.ts"
 import { exited, signaled } from "../core.ts"
 import type { Writes } from "./bell-writer.ts"
+import { auditKernel } from "../audit/kernel.ts"
 import {
   openPrograms,
   type Program,
@@ -98,7 +99,7 @@ test(
       depth++
     expect(depth).toBeLessThan(TOO_MANY)
     expect(await ended()).toEqual([program.pid, signaled(Signal.SEGV)])
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
   },
   HANG_MS,
 )
@@ -148,7 +149,7 @@ test(
     expect(await program.returns()).toBe(Reply.Done)
     expect(await program.call(Special.Ended, 0, STATUS)).toBe(Reply.Gone)
     expect(await ended()).toEqual([program.pid, exited(STATUS)])
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
   },
   HANG_MS,
 )
@@ -164,7 +165,7 @@ test(
     expect(await one.call(Special.Handled, Handled.RAN)).toBe(Reply.Gone)
     expect((await ended())[0]).toBe(one.pid)
     expect(await other.call(SIGNAL, 0, 0)).toBe(Reply.Done)
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
   },
   HANG_MS,
 )
@@ -190,7 +191,7 @@ for (const [what, prepare] of Object.entries(LOST))
       await prepare(program)
       told.send({ lost: program.runner, hasLived: true })
       expect(await ended()).toEqual([program.pid, signaled(Signal.KILL)])
-      expect(kernel.audit()).toEqual([])
+      expect(auditKernel(kernel)).toEqual([])
     },
     HANG_MS,
   )
@@ -203,7 +204,7 @@ test(
     const program = await begin(1)
     expect(await program.call(Special.Ended, 0, STATUS)).toBe(Reply.Gone)
     expect(await ended()).toEqual([program.pid, exited(STATUS)])
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
   },
   HANG_MS,
 )
@@ -225,7 +226,7 @@ test(
     const program = await begin(next + 1)
     expect(await program.call(Special.Ended, 0, STATUS)).toBe(Reply.Gone)
     expect(await ended()).toEqual([program.pid, exited(STATUS)])
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
   },
   HANG_MS,
 )

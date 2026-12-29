@@ -1,13 +1,12 @@
 /**
  * Rules of the shared tables that no other check covers. Each line it answers begins with the rule's number. Together with
- * `Kernel.audit`, `auditFiles` and the store's `check` this is all we know that must hold.
+ * `auditKernel`, `auditFiles` and the store's `check` this is all we know that must hold.
  */
-import { auditFiles, type Files, FileType, type Kernel, OpenFlag } from "../../packages/waffle/kernel/core.ts"
+import { type Files, FileType, type Kernel, OpenFlag } from "../../packages/waffle/kernel/core.ts"
 import {
   Access, BLOCK_BASE, BLOCK_BYTES, F, FD_CLOEXEC, FD_FILE, FD_PREOPEN, FILE_ACCESS, FILE_BASE, FILE_PATH_ONLY, FileKind, FIRST_PID, G, I, isStored, Job, LAST_PID, LEAVING, MAX_FDS, MAX_FILES,
   MAX_SIGNAL, MAX_TERMINALS, MAX_WORKERS, NONE, P, PIPE_BASE, PROC_BASE, ProcState, Signal, SMALL_PIPE_BYTES, T, TERMINAL_BASE, W, WORKER_BASE, WorkerState,
 } from "../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
-import { check } from "../files/src/shared/check.ts"
 import {
   BUCKET_NAMES, DentryField as D, DIRECT_PAGES, HandleField as H, Head, InodeField as N, IS_RETIRED, LoadField, LoadState, LONGEST_NAME, LONGEST_PATH, MapPage, NAME_LENGTH, PAGE, PAGE_WORDS, PageField as Q, UNDO_PAIRS,
 } from "../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
@@ -265,14 +264,4 @@ export function newRules(kernel: Kernel, files: Files, quiet: boolean): string[]
   inodeRules(files, say)
   requestRules(files, say)
   return broken
-}
-
-/** Every rule, on a system where no program runs. */
-export function brokenRules(kernel: Kernel, files: Files): string[] {
-  return kernel.audit().concat(auditFiles(kernel, files), check(files), newRules(kernel, files, true))
-}
-
-/** Every rule that also holds while programs run. The caller has the lock, and has it no more afterwards. */
-export function brokenRulesLocked(kernel: Kernel, files: Files): string[] {
-  return kernel.audit(true).concat(newRules(kernel, files, false), check(files))
 }

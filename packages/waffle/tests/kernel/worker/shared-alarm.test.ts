@@ -12,6 +12,7 @@ import {
   setAlarm,
 } from "../core.ts"
 import { chooseForFile } from "../scene.ts"
+import { auditKernel } from "../audit/kernel.ts"
 import {
   ORDERS,
   PROGRAM,
@@ -70,7 +71,7 @@ test("another thread reads the alarm, sets it anew and stops it", () => {
     expect(read(thread)).toEqual(nothing())
     expect(at(thread)).toBe(Infinity)
   }
-  expect(page.audit()).toEqual([])
+  expect(auditKernel(page)).toEqual([])
 })
 
 test("only the thread that has set it last rings it", () => {
@@ -147,7 +148,7 @@ test("when threads end by themselves, one of those that go on sees to it, and wa
     set(all[setter], LONG_MS)
     endsAlone(all, order[0]!, order.slice(1))
     endsAlone(all, order[1]!, order.slice(2))
-    expect(all.page.audit()).toEqual([])
+    expect(auditKernel(all.page)).toEqual([])
   }
 })
 

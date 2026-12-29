@@ -21,6 +21,7 @@ import type { Beside } from "../page/beside.ts"
 import { Names } from "../page/api/network/names.ts"
 import { Client, everywhere, here, type Line, newPage } from "./clients.ts"
 import { chooseForFile } from "../scene.ts"
+import { auditKernel } from "../audit/kernel.ts"
 
 await chooseForFile(afterAll)
 
@@ -347,5 +348,5 @@ test("no program gets the port, whichever address it asks for", () => {
     }),
   )
   expect(bound).toEqual(bound.map(() => -Errno.ACCES))
-  expect(kernel.audit()).toEqual([])
+  expect(auditKernel(kernel)).toEqual([])
 })

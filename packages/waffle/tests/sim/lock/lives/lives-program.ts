@@ -7,8 +7,8 @@ import { addFeatures } from "../../../../kernel/features.ts"
 import { Undertaker } from "../../../../kernel/page/burial.ts"
 import { LastCalls } from "../../../../kernel/page/own/last-calls.ts"
 import { PageFiles } from "../../../../kernel/page/page-files.ts"
+import { check as checkFiles } from "../../../kernel/audit/store.ts"
 import {
-  check as checkFiles,
   Condemned,
   DISK_OWNER,
   Files,
@@ -52,6 +52,7 @@ import {
 } from "./plan.ts"
 import { check } from "./rules.ts"
 import { handleAt, isGuarded } from "./words.ts"
+import { auditKernel } from "../../../kernel/audit/kernel.ts"
 
 /** What a Worker does, by its own row. It says itself that it has begun, and the page that it is gone. */
 const isState = (address: number): boolean => {
@@ -490,9 +491,9 @@ export const subject: Subject<LivesPlan> = {
       losesHandles: alone !== undefined,
       kept: () => (alone ? openIn : keptIn)(memory!),
       audit: () =>
-        kernel
-          .audit()
-          .concat(w[Head.LOCK] === 0 ? checkFiles(new Files(memory!, AT, PAGE_OWNER + 1)) : []),
+        auditKernel(kernel).concat(
+          w[Head.LOCK] === 0 ? checkFiles(new Files(memory!, AT, PAGE_OWNER + 1)) : [],
+        ),
     })
   },
   nameOf: (_memory, address) => namePair(address) ?? nameOf(address),
