@@ -28,7 +28,7 @@ import type { RustCore } from "../../../kernel/core/core.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import { Core } from "./builds.ts"
-import { chooseCore } from "./version.ts"
+import { prepareCore } from "./version.ts"
 import { endProcess, forkProcess } from "../processes.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import {
@@ -1296,25 +1296,34 @@ interface Builds {
   readonly bytesOf: BytesOf
 }
 
+type MakeSides = (habits: Habits, move: Subject["move"]) => readonly [Side, Side]
+
+async function prepareSides({ core, bytesOf }: Builds): Promise<MakeSides> {
+  if (core === Core.TYPESCRIPT) throw new Error("the random programs require a Rust build")
+  const reference = core === Core.RUST ? Core.CHECKED : Core.RUST
+  const selectReference = await prepareCore(reference, bytesOf)
+  const selectCore = await prepareCore(core, bytesOf)
+  return (habits, move) => {
+    selectReference()
+    const other = new Side(reference, habits, move)
+    selectCore()
+    return [other, new Side(core, habits, move)]
+  }
+}
+
 async function run(
   { recorded: histories, habitsOf, choose: stepOf, move, between }: Subject,
   seed: number,
   steps: number,
   every: number,
   from: number,
-  builds: Builds,
+  makeSides: MakeSides,
   tells: boolean,
 ): Promise<Result> {
   const dice = new Dice(seed)
-  const { core, bytesOf } = builds
-  if (core === Core.TYPESCRIPT) throw new Error("the random programs require a Rust build")
   const habits = habitsOf(seed)
-  const reference = core === Core.RUST ? Core.CHECKED : Core.RUST
-  await chooseCore(reference, bytesOf)
-  const other = new Side(reference, habits, move)
-  await chooseCore(core, bytesOf)
-  const rust = new Side(core, habits, move)
-  const sides = [other, rust] as const
+  const sides = makeSides(habits, move)
+  const [other, rust] = sides
   const history = histories[seed - 1]
   const record = history && new RecordedSteps(history)
   const said: string[] = []
@@ -1402,14 +1411,15 @@ export async function together(
   tells = false,
   subject = PROCESSES_AND_PIPES,
 ): Promise<PartResult> {
+  const makeSides = await prepareSides(builds)
   const kinds: Record<string, number> = {}
   const bad: string[] = []
   let inRust = ""
   for (let seed = first; seed < first + count; seed++) {
-    let tried = await run(subject, seed, steps, COMPARE_EVERY, 0, builds, tells)
+    let tried = await run(subject, seed, steps, COMPARE_EVERY, 0, makeSides, tells)
     if (tried.bad.length > 0) {
       const from = tried.steps - COMPARE_EVERY
-      const again = await run(subject, seed, tried.steps + 1, 1, from, builds, tells)
+      const again = await run(subject, seed, tried.steps + 1, 1, from, makeSides, tells)
       if (again.bad.length > 0) tried = again
       bad.push(...tried.bad)
     }
