@@ -55,17 +55,16 @@ function shutdownPending(f: Findings, how: Shut): void {
 
 /** Hold a real guest call suspended until this thread's turn to resume. */
 async function blocked({ h }: Talker, by: Task, fd: number): Promise<() => Promise<number>> {
-  const program = new Program(h, 8, undefined, true)
-  program.by = by
   const sleeping = Promise.withResolvers<void>()
   const awake = Promise.withResolvers<void>()
   let parked = false
-  program.onPark = () => {
+  const program = new Program(h, 8, undefined, () => {
     if (parked) throw new Error("connect waited again after completion")
     parked = true
     sleeping.resolve()
     return awake.promise
-  }
+  })
+  program.by = by
   const result = program.promisedConnect(fd, ...putAddress(program.place.memory!, HERE))
   await Promise.race([sleeping.promise, result])
   if (!parked) throw new Error("connect did not wait")
