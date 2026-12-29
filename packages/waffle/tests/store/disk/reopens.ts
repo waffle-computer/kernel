@@ -7,7 +7,15 @@ import { Ended, Program } from "../../kernel/compare/program.ts"
 import { programTask } from "../../kernel/processes.ts"
 import { Access, begin, DISK_OWNER, Head, kernelLayout } from "../../kernel/core.ts"
 import { diskSide } from "../../kernel/disk-side.ts"
-import { AT_CWD, newProgramMemory, newWorker, newWorkerWith, OTHER, tablesFor, WORKER } from "../../kernel/world.ts"
+import {
+  AT_CWD,
+  newProgramMemory,
+  newWorker,
+  newWorkerWith,
+  OTHER,
+  tablesFor,
+  WORKER,
+} from "../../kernel/world.ts"
 import type { Mounted, Sizes } from "../mounted.ts"
 import { Programs } from "../programs.ts"
 

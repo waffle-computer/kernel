@@ -224,7 +224,9 @@ test("on a full volume a new tree is written only when that gives something back
   const big = open(store, "/big")
   expect(big).toBeGreaterThan(0)
   const page = new Uint8Array(PAGE).fill(1)
-  for (let i = 0; accepted(store.write(big, page, i * PAGE), PAGE) && accepted(store.sync(), 0);) i++
+  for (let i = 0; accepted(store.write(big, page, i * PAGE), PAGE); i++) {
+    if (!accepted(store.sync(), 0)) break
+  }
   expect(disk.isRefusing).toBe(true)
   const { checkpoints } = disk
   for (let i = 0; i < 2 * SEGMENT_BLOCKS; i++) {

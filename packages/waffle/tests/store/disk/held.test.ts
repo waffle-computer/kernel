@@ -190,7 +190,7 @@ function full(mib: number, file = new MemoryFile()): Opened & { file: MemoryFile
   file.limit = mib * SEGMENT
   const opened = volume(file)
   let made = 0
-  for (;; made++) {
+  for (; ; made++) {
     const errno = put(opened.store, `/f${made}`, made + 1, MIB)
     if (errno === 0) continue
     expect(errno).toBe(-Errno.NOSPC)
