@@ -185,8 +185,9 @@ for (const whence of [Whence.CUR, Whence.END]) {
       const fd = open(world, `${FOLDER}/file`, Access.Write)
       const replacement = open(world, "/open/target", Access.Write, Open.CREAT)
       const program = new Program(world, false)
+      const start = whence === Whence.END ? INSIDE.length : 0
       const lock = (at: number, how: number) =>
-        program.call("fd_lock", at, how, LockMode.WRITE, Whence.SET, 0, 0)
+        program.call("fd_lock", at, how, LockMode.WRITE, Whence.SET, start, 1)
       expect(lock(replacement, SetLock.PROCESS)).toBe(0)
       replaceAfterRange(fd)
       expect(program.call("fd_lock", fd, SetLock.PROCESS, LockMode.NONE, whence, 0, 1)).toBe(0)
