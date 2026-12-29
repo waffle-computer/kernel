@@ -13,6 +13,9 @@ use crate::{Here, again, errno_of, host, once_free, once_free_long};
 use abi::layout::{Errno, area, kernel as limits, moved, step, wire};
 use abi::{Answer, Reply, TO_SAVE};
 
+#[cfg(not(feature = "lane"))]
+mod transfers;
+
 mod kernel {
     use abi::{Answer, LongAnswer, Reply};
     // SAFETY: the kernel's module offers functions with these types. They take numbers.
@@ -407,7 +410,28 @@ pub fn read_pieces(
     let mut brought = Span::NONE;
     let end = loop {
         let wanted = total - done;
-        let came = match tries.after(read(done, wanted, tries.how())) {
+        let reply = read(done, wanted, tries.how());
+        #[cfg(not(feature = "lane"))]
+        if ends_with == EndsWith::Nothing
+            && let Some(fd) = stream
+            && let Some(end) = transfers::continue_in_host(
+                tries,
+                Stream {
+                    fd,
+                    is_socket: true,
+                },
+                &mut pieces,
+                &mut done,
+                wanted,
+                reply,
+            )
+        {
+            if end {
+                break Some(Ok(()));
+            }
+            continue;
+        }
+        let came = match tries.after(reply) {
             Tried::Done(came) => came,
             Tried::Again => continue,
             Tried::Failed(failure) => break Some(Err(failure)),
@@ -686,8 +710,8 @@ pub struct Stream {
 }
 /// A write goes on until everything is out. Up to `PIPE_BUF` bytes go out together, however many pieces they are in.
 ///
-/// Those to a `stream` go through a block of their own while more is left than the stage holds and nothing is in the pipe, see
-/// `through_block`. Once something is, they go over the stage until the call has to wait.
+/// A long step into an empty stream can borrow a block. If the pipe already contains bytes, use the stage
+/// until the call has to wait. A promise that has taken on the rest of a piece can finish its short tail too.
 #[inline(always)]
 pub fn write_pieces(
     tries: &mut Tries,
@@ -707,7 +731,15 @@ pub fn write_pieces(
             && may_be_empty
             && left > area::STAGE_BYTES
         {
-            let gone = match through_block(tries, stream, &mut pieces, left) {
+            let reply =
+                kernel::take_block(caller(), stream.fd, left, tries.how(), stream.is_socket);
+            #[cfg(not(feature = "lane"))]
+            match transfers::continue_in_host(tries, stream, &mut pieces, &mut done, left, reply) {
+                Some(true) => break Some(Ok(())),
+                Some(false) => continue,
+                None => {}
+            }
+            let gone = match through_block(tries, stream, &mut pieces, reply) {
                 Tried::Done(gone) => gone,
                 Tried::Again => continue,
                 Tried::Failed(failure) => break Some(Err(failure)),
@@ -767,21 +799,28 @@ pub fn write_pieces(
 /// A step of a long write to a pipe that is empty, or will be when it has waited. The kernel lends a block to this Worker, JavaScript
 /// copies the bytes into it while nobody has the lock, and then the pipe takes it. Done with 0 when the step has to go over the stage.
 #[inline(always)]
-fn through_block(tries: &mut Tries, stream: Stream, pieces: &mut Pieces, left: u32) -> Tried {
-    let Stream { fd, is_socket } = stream;
-    let lent = tries.after(kernel::take_block(
-        caller(),
-        fd,
-        left,
-        tries.how(),
-        is_socket,
-    ));
+fn through_block(tries: &mut Tries, stream: Stream, pieces: &mut Pieces, reply: Reply) -> Tried {
+    let fd = stream.fd;
+    let lent = tries.after(reply);
     let Tried::Done(room) = lent else {
         return lent;
     };
     if room == 0 {
         return Tried::Done(0);
     }
+    if let Some(filled) = publish(fd, pieces, room) {
+        return Tried::Done(filled);
+    }
+    // A writer won the race or the reader left. A call that has not begun must drop the file before it
+    // looks up the descriptor again. Otherwise later steps could go back to the old file after a dup.
+    if !tries.has_begun() {
+        let_go_of_files();
+    }
+    Tried::Done(0)
+}
+
+#[inline(always)]
+fn publish(fd: i32, pieces: &mut Pieces, room: u32) -> Option<u32> {
     let mut ahead = *pieces;
     let block = Lent::last();
     let filled = ahead.lower(block, room);
@@ -789,12 +828,7 @@ fn through_block(tries: &mut Tries, stream: Stream, pieces: &mut Pieces, left: u
     let finish = || kernel::finish_write(caller(), fd, block.block, filled, step::AGAIN);
     if matches!(once_free(finish), Some(Ok(1))) {
         *pieces = ahead;
-        return Tried::Done(filled);
+        return Some(filled);
     }
-    // Somebody else has written meanwhile, or nobody reads any more. A call that has not begun looks its descriptor up anew, as after a
-    // handler. Or the next step would be in the file that another thread has put there, and those after it in the one it has kept.
-    if !tries.has_begun() {
-        let_go_of_files();
-    }
-    Tried::Done(0)
+    None
 }

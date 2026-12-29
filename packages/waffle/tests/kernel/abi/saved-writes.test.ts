@@ -41,6 +41,7 @@ class Scene {
         return placed
       },
       charge() {},
+      renew: () => 0,
       budget: new WebAssembly.Global({ value: "i32", mutable: true }, 0),
       pause: () => 0 as never,
     }
