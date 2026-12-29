@@ -197,13 +197,13 @@ function changesOf(program: Called, folder: Folder): Calls {
     return at ? said(named(SINGLE, at, use)) : SLOW
   }
   /** The same with two paths. What is wrong with the first one comes first, and then they have to lead to the same disk. */
-  function two(use: (from: Named, to: Named) => number): number {
+  function two(use: (from: Named, to: Named | number) => number): number {
     const slot = program.begin()
     const from = core.arrivedAt(slot, FIRST)
     const to = core.arrivedAt(slot, SECOND)
     if (from && to)
       return said(named(FIRST, from, (one) => named(SECOND, to, (other) => use(one, other))))
-    if (from) return said(named(FIRST, from, () => -(core.wrongSecond || EXDEV)))
+    if (from) return said(named(FIRST, from, (one) => use(one, -(core.wrongSecond || EXDEV))))
     return to ? said(named(SECOND, to, () => -EXDEV)) : SLOW
   }
   function symlink(text: number, bytes: number): number {
@@ -238,7 +238,7 @@ function changesOf(program: Called, folder: Folder): Calls {
     ],
     "wasi_snapshot_preview1.path_rename": [
       "iiiiii",
-      () => two((from, to) => changes.rename(from, to)),
+      () => two((from, to) => (typeof to === "number" ? to : changes.rename(from, to))),
     ],
     "runtime_fs.path_filestat_set_mode": [
       "iiiii",

@@ -326,13 +326,8 @@ fn end_directions(me: Locked, row: &Socket, how: Shut) -> Result<(), Errno> {
         return Err(Errno::ENOTCONN);
     }
     me.set(row.shut(), row.shut().get().and(how));
-    if how.has(Shut::WRITE)
-        && let Some(pipe) = row.outgoing().get()
-    {
-        me.set(row.outgoing(), None);
-        close_end(me, pipe, End::Write);
-        // Another thread may wait in `send` until there is room.
-        wake_waiters(me, pipe.row().write_wait());
+    if how.has(Shut::WRITE) {
+        finish_sending(me, row);
     }
     wake_all(me, row);
     // Whoever writes to a local socket that doesn't read any more hears of it at once.
@@ -344,12 +339,22 @@ fn end_directions(me: Locked, row: &Socket, how: Shut) -> Result<(), Errno> {
     }
     Ok(())
 }
-/// Both sides of a connection of the internet have sent their last bytes. Linux has forgotten it by then, also when there is
-/// something left to read.
+
+#[inline(always)]
+fn finish_sending(me: Locked, row: &Socket) {
+    if let Some(pipe) = row.outgoing().get() {
+        me.set(row.outgoing(), None);
+        close_end(me, pipe, End::Write);
+        // Another thread may wait in `send` until there is room.
+        wake_waiters(me, pipe.row().write_wait());
+    }
+}
+/// A reset stops writes but leaves the outgoing pipe attached until close. Even after the pending
+/// error has been consumed, shutdown sees the same end as it does after both FINs.
 #[inline(always)]
 fn is_over(row: &Socket) -> bool {
     !row.domain().is(Domain::Unix)
-        && row.outgoing().get().is_none()
+        && row.shut().get().has(Shut::WRITE)
         && row.incoming().get().is_none_or(pipes::is_over)
 }
 /// Nobody will read what this one sends. What it has sent stays there.

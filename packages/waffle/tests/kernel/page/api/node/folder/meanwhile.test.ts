@@ -1,6 +1,15 @@
 /** What a call answers when somebody else changes, in the middle of it, what it is about. */
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
-import { EBADF, EIO, ENOENT, FdFlag, Open } from "../../../../../../kernel/abi/wire.ts"
+import { writeFileSync } from "node:fs"
+import {
+  EBADF,
+  EEXIST,
+  EIO,
+  ENOENT,
+  EXDEV,
+  FdFlag,
+  Open,
+} from "../../../../../../kernel/abi/wire.ts"
 import { computer } from "../../../../../../kernel/node/folder/computer.ts"
 import { HeldFiles } from "../../../../../../kernel/node/folder/files.ts"
 import { CoreInRust } from "../../../../../../kernel/node/folder/in-rust/core.ts"
@@ -24,7 +33,7 @@ import {
 import { chooseForFile } from "../../../../scene.ts"
 import { AT_CWD, broken, makeWorld, newWorker, OTHER, type World } from "../../../../world.ts"
 import { mountIn } from "./in-world.ts"
-import { openIn, Tree } from "./tree.ts"
+import { INSIDE, openIn, Tree } from "./tree.ts"
 import { auditKernel } from "../../../../audit/kernel.ts"
 
 const core = await chooseForFile(afterAll)
@@ -273,5 +282,69 @@ test.if(core !== Core.TYPESCRIPT)(
     const { by, seat } = world
     meanwhile = () => putsDirectoryInPlace("/next")
     expect(by.stat(seat.proc, AT_CWD, `${FOLDER}/../etc`, true)).toBe(-ENOENT)
+  },
+)
+/** Change the descriptor after Rust asked for the host, before the host looks it up. */
+function beforeLookup(what: "outside_open" | "outside_cwd", change: () => void): void {
+  const rust = world.kernel.core as RustCore
+  const locked = rust.locked.bind(rust)
+  rust.locked = (name, ...args) => {
+    if (name === what) {
+      rust.locked = locked
+      change()
+    }
+    return locked(name, ...args)
+  }
+}
+function unexpectedCall(): never {
+  throw new Error("the call went back to the TypeScript core")
+}
+test.if(core !== Core.TYPESCRIPT)("a read after OUTSIDE sees a closed descriptor", () => {
+  const fd = openFile(world, "file")
+  const program = new Program(world, false)
+  world.calls.read = unexpectedCall
+  beforeLookup("outside_open", () => expect(other.by.close(other.seat.proc, fd)).toBe(0))
+  expect(program.read(fd, INSIDE.length)).toBe(EBADF)
+})
+test.if(core !== Core.TYPESCRIPT)("a read after OUTSIDE sees a stored file", () => {
+  const fd = openFile(world, "file")
+  const program = new Program(world, false)
+  world.calls.read = unexpectedCall
+  beforeLookup("outside_open", () => putsInPlace(fd, "/open/b"))
+  expect(program.read(fd, INSIDE.length)).toBe(0)
+  expect(Array.from(program.moved())).toEqual([1])
+})
+test.if(core !== Core.TYPESCRIPT)("a read after OUTSIDE sees a different mounted file", () => {
+  const replacement = "new"
+  writeFileSync(tree.at("a/file"), replacement)
+  const fd = openFile(world, "file")
+  const program = new Program(world, false)
+  world.calls.read = unexpectedCall
+  beforeLookup("outside_open", () => {
+    expect(other.by.close(other.seat.proc, fd)).toBe(0)
+    expect(openFile(other, "a/file")).toBe(fd)
+  })
+  expect(program.read(fd, INSIDE.length)).toBe(0)
+  expect(Buffer.from(program.moved()).toString()).toBe(replacement)
+})
+test.if(core !== Core.TYPESCRIPT)("getcwd after OUTSIDE sees a move to a stored directory", () => {
+  expect(enter(world, "a/b")).toBe(0)
+  world.calls.getcwd = unexpectedCall
+  beforeLookup("outside_cwd", () => expect(other.by.chdir(other.seat.proc, "/open")).toBe(0))
+  expect(cwdOf(world)).toBe("/open")
+})
+test.if(core !== Core.TYPESCRIPT)(
+  "a link out of a mounted folder checks both names in order",
+  () => {
+    const program = new Program(world, false)
+    const link = (from: string, to: string) =>
+      program.call("path_link", AT_CWD, 0, `${FOLDER}/${from}`, AT_CWD, to)
+    expect([
+      link("missing", "/open/unused"),
+      link("missing", "/open"),
+      link("file", "/open"),
+    ]).toEqual([ENOENT, ENOENT, EEXIST])
+    expect(link("file", "/open/unused")).toBe(EXDEV)
+    expect(program.call("path_rename", AT_CWD, `${FOLDER}/missing`, AT_CWD, "/open")).toBe(EXDEV)
   },
 )
