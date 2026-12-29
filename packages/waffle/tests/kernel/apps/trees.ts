@@ -7,7 +7,9 @@ import { required } from "../../../kernel/core/starting-in-rust.ts"
 export function endApp(kernel: Kernel, app: number, signal: number): number {
   const { core } = kernel
   if (!core) return signalTree(kernel, app, signal)
-  return required({ kernel, forNotes: core }, "signal program tree", (rust) => rust.endApp(app, signal))
+  return required({ kernel, forNotes: core }, "signal program tree", (rust) =>
+    rust.endApp(app, signal),
+  )
 }
 
 export function appCount(kernel: Kernel, app: number): number {
