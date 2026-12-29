@@ -140,6 +140,8 @@ const FINDERS: Readonly<Record<string, (runtime: Runtime) => Promise<unknown>>> 
 const CONNECTED = "/usr/bin/connected"
 /** So long after a clear, new Workers have other Web Locks in Chromium. */
 const CLEARED_MS = 1000
+/** When startup waits for the programs before asking for a lock there will be no answer. */
+const EARLY_LOCK_MS = 2000
 /** One Worker waits from before the clear. */
 const STARTS = 3
 
@@ -212,13 +214,26 @@ const inPage = {
       return has.call(this, name).finally(entry.resolve)
     }
     const { fetch } = globalThis
+    const { request } = LockManager.prototype
+    const answered = Promise.withResolvers<void>()
+    LockManager.prototype.request = function (this: LockManager, ...given: never[]) {
+      const result = (request as (...args: never[]) => Promise<unknown>).apply(this, given)
+      void result.then(() => answered.resolve(), () => answered.resolve())
+      return result
+    } as typeof request
     holdLoading()
-    const failure = inPage.begin(options)
-    // The browser has the site on its list by then.
-    await entry.promise
-    CacheStorage.prototype.has = has
-    await fetch(path)
-    goOn()
+    let failure: Promise<string | undefined>
+    try {
+      failure = inPage.begin(options)
+      // Let an early lock bind the page to the old site before the clear.
+      await entry.promise
+      await Promise.race([answered.promise, sleep(EARLY_LOCK_MS)])
+      await fetch(path)
+    } finally {
+      CacheStorage.prototype.has = has
+      LockManager.prototype.request = request
+      goOn()
+    }
     const why = await failure
     return [why, why === undefined && (await sh(live(), "echo hi"))]
   },
