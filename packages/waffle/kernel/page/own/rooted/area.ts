@@ -31,7 +31,7 @@ const NAME = ".waffle-replace"
 const Kind = { FILE: "s", RECORD: "r" } as const
 /** Says that there have been more records than are here. */
 const FORGOTTEN = "forgotten"
-/** The oldest record goes when there is another one. */
+/** Only files that got their names count. */
 const MOST_RECORDS = 256
 const Mode = { OWN: 0o700, OTHERS: 0o077, CREATED: 0o777, REST: 0o7000 } as const
 const DIRECTORY = OpenFlag.READ | OpenFlag.DIRECTORY | OpenFlag.NOFOLLOW
@@ -94,11 +94,19 @@ async function openAt(steps: Steps, root: number, name: string): Promise<number 
   return must(handle, name) || openAt(steps, root, name)
 }
 
+/** One record can remain after a failed cleanup. A refused stage still belongs to its caller. */
+type Refused = { readonly id: string; readonly file: string; keepFile: boolean }
+
 export class Area {
   private readonly records = new Map<string, Receipt>()
   private last = 0
-  /** Whether there may have been a record that is not here. */
-  hasForgotten = false
+  private marked = false
+  /** The ID of an expired receipt, or a refused request whose record must go before its file. */
+  private cleanup: string | Refused | undefined
+
+  get hasForgotten(): boolean {
+    return this.marked || typeof this.cleanup === "string"
+  }
 
   private constructor(
     private readonly steps: Steps,
@@ -148,9 +156,11 @@ export class Area {
     }
     for (const name of waiting) await this.remove(name)
     done.sort(([, one], [, other]) => one.order - other.order)
-    for (const [id, receipt] of done) this.records.set(id, receipt)
-    this.last = done.at(-1)?.[1].order ?? 0
-    this.hasForgotten = names.includes(FORGOTTEN)
+    this.marked = names.includes(FORGOTTEN)
+    for (const [id, receipt] of done) {
+      this.keep(id, receipt)
+      if (this.cleanup) await this.clean()
+    }
   }
   private async names(): Promise<string[]> {
     const { files } = this.steps
@@ -242,18 +252,9 @@ export class Area {
   get(id: string): Receipt | undefined {
     return this.records.get(id)
   }
-  /** One for which there is room. It counts once it is written and its file has moved. */
-  async newReceipt(request: string, file: string): Promise<Omit<Receipt, "version">> {
-    if (this.records.size >= MOST_RECORDS) await this.forgetOldest()
-    return { order: ++this.last, request, file }
-  }
-  private async forgetOldest(): Promise<void> {
-    const [oldest] = this.records.keys()
-    if (!this.hasForgotten)
-      await this.steps.step(FORGOTTEN, () => this.symlink(FORGOTTEN, FORGOTTEN))
-    this.hasForgotten = true
-    this.records.delete(oldest!)
-    await this.remove(Kind.RECORD + oldest!)
+  /** Only one replacement in this volume can be between its record and its move. */
+  newReceipt(request: string, file: string): Omit<Receipt, "version"> {
+    return { order: this.last + 1, request, file }
   }
   /** Inside a hold of the lock, as root. */
   write(id: string, receipt: Receipt): number {
@@ -263,8 +264,36 @@ export class Area {
   async takeBack(id: string): Promise<void> {
     await this.remove(Kind.RECORD + id)
   }
-  /** Its file has the name. */
+  /** The move commits the answer, even if removing the oldest record has to wait. */
   keep(id: string, receipt: Receipt): void {
+    this.last = receipt.order
     this.records.set(id, receipt)
+    if (this.records.size <= MOST_RECORDS) return
+    const [oldest] = this.records.keys()
+    this.records.delete(oldest!)
+    this.cleanup = oldest
+  }
+  refuse(id: string, file: string, keepFile: boolean): void {
+    this.cleanup = { id, file, keepFile }
+  }
+  /** An aborted stage may still be the evidence that its move failed. */
+  async release(file: string): Promise<void> {
+    const pending = this.cleanup
+    if (typeof pending !== "object" || pending.file !== file) return this.remove(file)
+    pending.keepFile = false
+  }
+  /** Finish this before admitting another record. A crash before the unlink must still report expiration. */
+  async clean(): Promise<void> {
+    const pending = this.cleanup
+    if (!pending) return
+    if (typeof pending === "string") {
+      if (!this.marked) await this.steps.step(FORGOTTEN, () => this.symlink(FORGOTTEN, FORGOTTEN))
+      this.marked = true
+      await this.remove(Kind.RECORD + pending)
+    } else {
+      await this.takeBack(pending.id)
+      if (!pending.keepFile) await this.remove(pending.file)
+    }
+    this.cleanup = undefined
   }
 }

@@ -79,7 +79,7 @@ export class Stage implements Candidate {
     if (this.phase === Phase.OVER) return
     this.phase = Phase.OVER
     await this.file.close()
-    await this.area.remove(this.name)
+    await this.area.release(this.name)
   }
 
   /** Made once, by the first request. After that the file may have its name, and then programs can write to it. */
@@ -100,7 +100,7 @@ export class Stage implements Candidate {
     return Promise.resolve(this.name)
   }
   /** Whoever has it may try something else. */
-  async refused(): Promise<void> {}
+  readonly keepOnRefusal = true
   used(): Promise<void> {
     return this.close()
   }
@@ -108,16 +108,9 @@ export class Stage implements Candidate {
 
 /** Something that is made only when it is needed, and taken back when nothing came of it. */
 abstract class Made implements Candidate {
-  private name: string | undefined
+  readonly keepOnRefusal = false
   abstract print(): Promise<string>
-  protected abstract make(area: Area): Promise<string>
-
-  async wait(area: Area): Promise<string> {
-    return (this.name = await this.make(area))
-  }
-  async refused(area: Area): Promise<void> {
-    if (this.name) await area.remove(this.name)
-  }
+  abstract wait(area: Area): Promise<string>
   async used(): Promise<void> {}
 }
 export class Contents extends Made {
@@ -133,7 +126,7 @@ export class Contents extends Made {
     const piece = async (at: number, length: number) => bytes.subarray(at, at + length)
     return printOf(mode, await digestOf(bytes.length, piece))
   }
-  protected async make(area: Area): Promise<string> {
+  async wait(area: Area): Promise<string> {
     const { name, handle } = await area.createFile(this.mode)
     const file = new OpenedFile(this.parts, handle, name, FLAGS, false)
     try {
@@ -154,7 +147,7 @@ export class LinkTo extends Made {
   async print(): Promise<string> {
     return `link ${this.target}`
   }
-  protected make(area: Area): Promise<string> {
+  wait(area: Area): Promise<string> {
     return area.createLink(this.target)
   }
 }

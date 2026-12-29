@@ -9,7 +9,18 @@ import { type Files, Head, StoreErrno } from "../../../core.ts"
 import { MemoryFile } from "../../../../store/memory-file.ts"
 import { around } from "../files/around.ts"
 import { Disk, errnoOf, type FileRuntime } from "../files/file-runtime.ts"
-import { afterCrash, bytesOf, durable, endAll, names, read, stageOf, start, visible, waiting } from "./product.ts"
+import {
+  afterCrash,
+  bytesOf,
+  durable,
+  endAll,
+  names,
+  read,
+  stageOf,
+  start,
+  visible,
+  waiting,
+} from "./product.ts"
 import { chooseForFile } from "../../../scene.ts"
 
 await chooseForFile(afterAll)

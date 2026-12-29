@@ -93,7 +93,13 @@ export const imagesCases: readonly PageCase[] = [
         const stale = await errnoOf(select(root, "two", "later", original))
         const unchanged = JSON.stringify(await selected(root)) === JSON.stringify(current)
         const recorded = JSON.stringify(replay) === JSON.stringify(forward)
-        return [current.id, recorded, stale, await nameIn(own), unchanged && (await bothOf(root)) === untouched]
+        return [
+          current.id,
+          recorded,
+          stale,
+          await nameIn(own),
+          unchanged && (await bothOf(root)) === untouched,
+        ]
       })
       return { ...told, ...after, again }
     },

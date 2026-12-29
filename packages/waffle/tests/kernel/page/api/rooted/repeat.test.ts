@@ -160,34 +160,34 @@ test("on a full disk nothing changes, and there is nothing that a repeat could a
 })
 for (const staged of [false, true])
   test(`a record that cannot be taken back stays uncommitted with ${staged ? "a stage" : "bytes"}`, async () => {
-  const file = new MemoryFile()
-  const { all, root } = await begin(file)
-  const { files } = all
-  const stage = staged ? await stageOf(root, BODY) : undefined
-  file.isDiskFull = true
-  let refusedInRust: boolean | undefined
-  const restore = around(files, "unlink", (call, { given, isInRust }) => {
-    const name = given[isInRust ? 0 : 1]
-    if (typeof name !== "string" || !name.startsWith("r")) return call()
-    refusedInRust = isInRust
-    return -StoreErrno.IO
+    const file = new MemoryFile()
+    const { all, root } = await begin(file)
+    const { files } = all
+    const stage = staged ? await stageOf(root, BODY) : undefined
+    file.isDiskFull = true
+    let refusedInRust: boolean | undefined
+    const restore = around(files, "unlink", (call, { given, isInRust }) => {
+      const name = given[isInRust ? 0 : 1]
+      if (typeof name !== "string" || !name.startsWith("r")) return call()
+      refusedInRust = isInRust
+      return -StoreErrno.IO
+    })
+    try {
+      const refused = root.replaceFile("a", stage ?? bytesOf(BODY), durable(operation))
+      expect(await errnoOf(refused)).toBe(Errno.ENOSPC)
+      expect(refusedInRust).toBe(Boolean(files.inRust))
+    } finally {
+      restore()
+      file.isDiskFull = false
+    }
+    await stage?.abort()
+    await root.sync()
+    const next = await afterCrash(file)
+    const again = await next.filesystem.root("/")
+    expect(await again.reconcile(operation)).toEqual({ status: "not-committed" })
+    expect(await errnoOf(again.stat("a"))).toBe(Errno.ENOENT)
+    expect(waiting(next)).toEqual([])
   })
-  try {
-    const refused = root.replaceFile("a", stage ?? bytesOf(BODY), durable(operation))
-    expect(await errnoOf(refused)).toBe(Errno.ENOSPC)
-    expect(refusedInRust).toBe(Boolean(files.inRust))
-  } finally {
-    restore()
-    file.isDiskFull = false
-  }
-  await stage?.abort()
-  await root.sync()
-  const next = await afterCrash(file)
-  const again = await next.filesystem.root("/")
-  expect(await again.reconcile(operation)).toEqual({ status: "not-committed" })
-  expect(await errnoOf(again.stat("a"))).toBe(Errno.ENOENT)
-  expect(waiting(next)).toEqual([])
-})
 test("a durable repeat that finds no room can be tried again with its stage", async () => {
   const file = new MemoryFile()
   const { all, root } = await begin(file)

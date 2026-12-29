@@ -51,8 +51,8 @@ export interface Candidate {
   print(): Promise<string>
   /** Its name in the area, where it waits from then on. */
   wait(area: Area): Promise<string>
-  /** The request was not carried out. */
-  refused(area: Area): Promise<void>
+  /** A caller can reuse its own stage if the request was refused. */
+  readonly keepOnRefusal: boolean
   /** The request is done, by this one or by an earlier one like it. */
   used(area: Area): Promise<void>
 }
@@ -104,8 +104,8 @@ export class Replacing {
   private readonly steps: Steps
   /** By the numbers of their volumes. */
   private readonly areas = new Map<number, Promise<Area>>()
-  /** What runs for an operation, so that a second request for it waits for the first one. */
-  private readonly running = new Map<string, Promise<unknown>>()
+  /** Repeats wait for the same operation. New publications also take turns in their volume. */
+  private readonly running = new Map<string | Area, Promise<unknown>>()
   /** The changes that were counted for a receipt. Only this session knows them. */
   private readonly mutations = new WeakMap<Receipt, number>()
 
@@ -141,7 +141,11 @@ export class Replacing {
       const old = area.get(id)
       if (old && old.request !== request)
         throw new VfsErrnoError(Errno.EINVAL, "The operation was used for another request")
-      const receipt = old ?? (await this.carryOut({ area, folder, order, id }, request, candidate))
+      const receipt =
+        old ??
+        (await this.inTurn(area, () =>
+          this.carryOut({ area, folder, order, id }, request, candidate),
+        ))
       const saved = order.isDurable ? await this.session.saving.all() : undefined
       await candidate.used(area)
       const mutation = this.mutations.get(receipt) ?? this.changes
@@ -158,7 +162,7 @@ export class Replacing {
       return { version: receipt.version, saved: await this.session.saving.all() }
     })
   }
-  private async inTurn<T>(key: string, work: () => Promise<T>): Promise<T> {
+  private async inTurn<T>(key: string | Area, work: () => Promise<T>): Promise<T> {
     const before = this.running.get(key)
     const own = before ? before.then(work, work) : work()
     this.running.set(key, own)
@@ -174,26 +178,26 @@ export class Replacing {
     request: string,
     candidate: Candidate,
   ): Promise<Receipt> {
-    const { area } = from
+    const { area, id } = from
+    await area.clean()
+    const file = await candidate.wait(area)
+    let receipt: Receipt
     try {
-      const job: Job = { ...from, file: await candidate.wait(area) }
-      const receipt = await this.tryOut(job, request)
-      area.keep(job.id, receipt)
-      return receipt
+      receipt = await this.tryOut({ ...from, file }, request)
     } catch (error) {
-      await this.takeBack(area, from.id, candidate).catch(() => {})
+      area.refuse(id, file, candidate.keepOnRefusal)
+      await area.clean().catch(() => {})
       throw error
     }
-  }
-  /** The record goes first, and its file only when that has worked. A record without its file says that all went well. */
-  private async takeBack(area: Area, id: string, candidate: Candidate): Promise<void> {
-    await area.takeBack(id)
-    await candidate.refused(area)
+    // A failed cleanup cannot undo a move. Retry it before the next publication or on restart.
+    area.keep(id, receipt)
+    await area.clean().catch(() => {})
+    return receipt
   }
   private async tryOut(job: Job, request: string): Promise<Receipt> {
     const { area, file, id, order } = job
     for (let tries = 0; tries < TRIES; tries++) {
-      const receipt = await this.announce(job, await area.newReceipt(request, file))
+      const receipt = await this.announce(job, area.newReceipt(request, file))
       if (receipt && (await this.move(job, receipt))) return receipt
       if (receipt) await area.takeBack(id)
     }

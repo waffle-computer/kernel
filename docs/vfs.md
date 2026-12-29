@@ -261,13 +261,15 @@ A replacement can have conditions, which are checked in the same step:
 
 With `durability: "durable"` the call is done when the disk has the change. Files in memory fail with `ENOTSUP`.
 
-`operation` is a name that the caller makes up for the request. A caller that does not know whether a request got through, for
-example after a crash, makes it again with the same `operation`. Each volume remembers its last 256 operations. For those, the
-request is done once and gets the first answer, and another request with that `operation` fails with `EINVAL`.
+`operation` names a request. If the page closes before you get an answer, repeat the request with the same `operation`.
+Each volume remembers the last 256 replacements that gave a file or symlink its new name, in the order of those moves.
+A refused request takes no slot. A repeat returns the recorded version without changing the file or renewing the slot.
+You can ask for durability on a repeat. Changing the destination, contents or conditions for a remembered
+`operation` fails with `EINVAL`.
 
-A request with an older `operation` counts as a new one. It is done again, without an error, and puts its old contents back over
-newer ones. Conditions prevent that: with `ifVersion` such a request fails with `ESTALE`, and with `exclusive` it fails with
-`EEXIST` as long as the name is taken.
+A replacement counts once the move succeeds, even if the final save fails. After a crash, the volume remembers the
+moves that reached disk. Once an operation expires, repeating it runs the request again and can overwrite newer contents.
+Use `ifVersion` to reject a changed file with `ESTALE`, or `exclusive` to reject a name that is taken with `EEXIST`.
 
 `reconcile(operation)` only asks. It answers `committed` with a receipt, `not-committed`, or `unknown` when the volume may have
 forgotten the operation. Files in memory remember their operations only until the runtime ends, and `reconcile` answers
