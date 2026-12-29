@@ -6,6 +6,7 @@ type Part = keyof typeof PARTS
 
 const TITLES: Readonly<Record<Part, string>> = {
   chmod: "modes are set by path, by descriptor and in a folder",
+  "spawn-umask": "spawn inherits the mask and exec preserves it",
   umask: "each way to make a file or a folder takes the mask",
   mkstemp: "a file for a while has a name of its own and is private",
   identity: "the user has a number, a name and a home",

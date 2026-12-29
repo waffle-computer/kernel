@@ -628,8 +628,6 @@ Original Waffle code:
 
 - `libc-bottom-half/sources/waffle-process.c` (added by `process-descriptors.patch`): extends `kill(pid_t, int)` to route `pid == 0` and `pid < -1` through `runtime_proc.kill_group` (returning `ENOSYS` for `-1` and `ESRCH` for `INT_MIN`), dispatches fatal/handled self-group signals before returning, and adds `killpg`, `setsid`, `setpgid`, `getpgid`, `getsid` and `getpgrp` over `runtime_proc`.
 
-`packages/waffle/tests/fixtures/process-groups-guest.c` is original test code.
-
 ## Shared libc TTY and PTY support
 
 `waffle-computer/wasi-libc` (`waffle` branch, `tty`, pinned by `packages/waffle/scripts/wasi-libc.json`) builds on `process-groups` against [`WebAssembly/wasi-libc`](https://github.com/WebAssembly/wasi-libc/tree/1b72a152edb329d7b8400d03d5db85ede3dd13ac) at revision `1b72a152edb329d7b8400d03d5db85ede3dd13ac` (Apache-2.0 with LLVM Exception / MIT; musl files MIT).

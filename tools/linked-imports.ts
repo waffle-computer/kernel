@@ -100,14 +100,6 @@ const kernelContracts: readonly LinkedImportContract[] = [
     },
   ],
   [
-    ["signal-members"],
-    {
-      runtime_proc: "claim_signal getpid kill signal signal_mask spawn waitid",
-      wasi_snapshot_preview1:
-        "args_get args_sizes_get fd_fdstat_get fd_seek fd_write poll_oneoff proc_exit",
-    },
-  ],
-  [
     ["signal-pthreads"],
     {
       runtime_proc: "claim_signal signal signal_mask",
@@ -127,16 +119,6 @@ const kernelContracts: readonly LinkedImportContract[] = [
         "claim_signal clock_nanosleep dup exec fd_cloexec fd_dup kill kill_group parent_process_id pipe2 prlimit probe_process process_id signal signal_mask signal_pending spawn waitid",
       wasi_snapshot_preview1:
         "args_get args_sizes_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_filestat_get fd_prestat_dir_name fd_prestat_get fd_read fd_seek fd_write path_open path_unlink_file poll_oneoff proc_exit",
-    },
-  ],
-  [
-    ["process-groups"],
-    {
-      runtime_fs: "cwd_route getcwd path_mkfifo path_open_mode",
-      runtime_proc:
-        "claim_signal clock_nanosleep getpgid getsid kill kill_group probe_process process_id setpgid setsid signal signal_mask spawn waitid",
-      wasi_snapshot_preview1:
-        "args_get args_sizes_get fd_close fd_fdstat_get fd_prestat_dir_name fd_prestat_get fd_read fd_seek fd_write path_open path_unlink_file poll_oneoff proc_exit",
     },
   ],
   [

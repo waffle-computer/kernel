@@ -5,6 +5,11 @@ const FILES = { "one.txt": "a\nb\nc\n", "two.txt": "a\nB\nc\n" }
 
 const cases: readonly Case[] = [
   {
+    name: "env keeps its process ID when it runs a command",
+    script: `exec env EXPECTED=$$ sh -c 'test "$$" = "$EXPECTED" && echo same'`,
+    out: lines("same"),
+  },
+  {
     name: "env replaces the child of xargs and passes its status back",
     script: `echo arg | xargs env A='two words' sh -c 'echo "$A" "$1"; exit 3' sh; echo $?`,
     out: lines("two words arg", 123),
