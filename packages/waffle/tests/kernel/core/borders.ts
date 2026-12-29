@@ -53,7 +53,6 @@ import {
   STEP_LOOKS,
   Head,
   IS_RETIRED,
-  ONE_TURN,
   STEP_PAGES,
 } from "../../../kernel/tables/store.ts"
 import { Flag, Ctl } from "../../../kernel/tables/events.ts"
@@ -1152,34 +1151,28 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("waits for the lock", waits, 1)
     f.isWhole(h)
   },
-  "a call that had to wait for the lock has its turn before that counts"(f) {
+  "a call waits once for a retired lock holder and then makes progress"(f) {
     const h = new Hand(false)
     const { kernel, words, at } = h.world
     const program = new Program(h)
     program.pipe()
     program.list([BUFFER, 5])
-    const fromBase = [Head.LOCK, Head.TURNS, Head.RETIRED + OTHER + 1] as const
-    const [lock, turns, retired] = fromBase.map((word) => at.base + word) as [
-      number,
-      number,
-      number,
-    ]
+    const lock = at.base + Head.LOCK
+    const retired = at.base + Head.RETIRED + OTHER + 1
     // Who has the lock was told to stop. JavaScript finds that out only after it has tried to get the lock like any other.
     words[lock] = OTHER + 1
     words[retired]! |= IS_RETIRED
-    const [update, before] = [kernel.update.bind(kernel), words[turns]!]
+    const update = kernel.update.bind(kernel)
     let waits = 0
     kernel.update = (change) => {
       const result = update(change)
       waits++
-      f.equal("turns while it waits", words[turns]! - before, 0)
       return result
     }
     f.equal("write", program.write(1), 0)
     f.equal("waits for the lock", waits, 1)
-    f.equal("turns after it", words[turns]! - before, ONE_TURN)
     f.equal("read", program.read(0), 0)
-    f.equal("turns after a call that did not wait", words[turns]! - before, ONE_TURN)
+    f.equal("no second wait", waits, 1)
     words[retired]! &= ~IS_RETIRED
     f.isWhole(h)
   },
@@ -1937,7 +1930,7 @@ const NEEDS_RUST: ReadonlySet<string> = new Set([
   "a long write that threw leaves a file, and the next one goes to another pipe",
   "a SIGPIPE handler of a process with threads writes much to another pipe",
   "somebody has the lock when a read comes",
-  "a call that had to wait for the lock has its turn before that counts",
+  "a call waits once for a retired lock holder and then makes progress",
   "another thread changes the descriptor between two steps",
   "another thread takes the last descriptor before an open of a FIFO gets it",
   "another thread puts a file in the place of the one that a read of several steps is at",

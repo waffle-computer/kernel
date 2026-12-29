@@ -430,17 +430,9 @@ export class Kernel extends Tables {
     settle(this.words, this.at)
   }
 
-  /**
-   * For a call in Rust that has found the lock taken: waits until it is free, and repairs what an earlier call has left. The call
-   * takes the lock by itself then, and counts its turn when it has given it back.
-   */
+  /** Wait for a busy lock and settle any earlier update that this Worker left open. */
   awaitLock(): void {
-    this.mutex.countsTurns = false
-    try {
-      this.update(() => {})
-    } finally {
-      this.mutex.countsTurns = true
-    }
+    this.update(() => {})
   }
   /** Runs one update. A throw inside, such as a guest's exhausted stack, changes nothing. */
   update<T>(change: () => T): T {

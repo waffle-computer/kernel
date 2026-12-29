@@ -163,9 +163,6 @@ pub fn abandon(_: &mut Outside, worker: Owner) {
         // The change may have been over, and only the disk not told yet.
         tell_disk();
         unlock();
-    } else {
-        // The page doesn't wait for the lock, but breaks off its call. Whoever never had the lock has had no turn.
-        worker.area().has_waited().put(false);
     }
     wake_marked(worker);
 }
@@ -494,10 +491,6 @@ fn wake_all(worker: Owner) {
     if !area.wakes_beside().is(0) {
         wake_beside(worker);
     }
-    if area.has_waited().get() {
-        count_turn();
-        area.has_waited().put(false);
-    }
     if !area.closed().is(None) {
         tell_closed(worker);
     }
@@ -642,7 +635,7 @@ fn owner_word(worker: Owner, life: i32) -> i32 {
 #[inline(always)]
 fn take(worker: Owner) -> bool {
     let mine = owner_word(worker, life(worker));
-    if !head().lock().exchange(0, mine) && !spin(worker, mine) {
+    if !head().lock().exchange(0, mine) && !spin(mine) {
         return false;
     }
     may_keep(worker, mine)
@@ -658,24 +651,12 @@ fn may_keep(worker: Owner, mine: i32) -> bool {
     true
 }
 #[inline(never)]
-fn spin(worker: Owner, mine: i32) -> bool {
+fn spin(mine: i32) -> bool {
     let lock = head().lock();
     if is_owned_as(mine) {
         return false;
     }
-    if (0..SPINS).any(|_| lock.load() == 0 && lock.exchange(0, mine)) {
-        return true;
-    }
-    // JavaScript waits now, and then the call is made again. Whoever gives the lock back looks at the second mark.
-    let area = worker.area();
-    area.has_waited().put(true);
-    area.has_wakes().put(true);
-    false
-}
-/// Somebody who had to wait for the lock has had it. A Worker that takes it again and again steps aside until then.
-#[inline(always)]
-fn count_turn() {
-    head().turns().wake_by(store::ONE_TURN);
+    (0..SPINS).any(|_| lock.load() == 0 && lock.exchange(0, mine))
 }
 /// After retiring a Worker under the lock, the page can release a lock it won just before
 /// checking retirement. It cannot have started a change. A waiter may have taken over since.

@@ -123,8 +123,6 @@ export enum Head {
   LOSS_SINCE = 332,
   /** 1 once this mount has flushed a mark of its own. Until then a sync asks the disk Worker, also when nothing has changed. */
   MARKED = 334,
-  /** Goes up by `ONE_TURN` whenever somebody has the lock who had to wait for it. With `PAGE_WAITS`, a page has asked for it. */
-  TURNS = 335,
   /** In blocks of 4 KiB, as of the last commit: what the volume's file can hold, what of that is free, and what programs can fill. */
   DISK_BLOCKS = 336,
   DISK_FREE = 337,
@@ -477,9 +475,6 @@ export enum PageState {
 /** The lock word: who has it, and this bit when somebody may be asleep on it. */
 export const LOCK_WAITERS = 1 << 30
 export const LOCK_OWNER = LOCK_WAITERS - 1
-/** In `Head.TURNS`. */
-export const PAGE_WAITS = 1
-export const ONE_TURN = 2
 /** Who has it is a Worker's number, and how often that number was given to another Worker. */
 export const TURN_SHIFT = 8
 export const LOCK_NUMBER = (1 << TURN_SHIFT) - 1
@@ -512,8 +507,6 @@ export const STEP_PAGES = 256
 export const WRITE_PAGES = 64
 /** The same where the bytes are copied before the lock is taken. Up to so many pages a write is one change. */
 export const LONG_WRITE_PAGES = 1024
-/** After copying so many bytes under the lock, whoever waits for it goes first. */
-export const LONG_COPY = 1 << 16
 /** Places in its map that one step looks at, when most of them are holes. */
 export const STEP_LOOKS = 16384
 

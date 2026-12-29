@@ -56,10 +56,8 @@ const ANY_WAKES = WAKES_WATCHERS + (MAX_INOTIFY / 32) * 4
 const POSITION = Math.ceil((ANY_WAKES + 4) / 8) * 8
 /** How long the text on the stage is. */
 const TEXT_END = POSITION + 8
-/** Whether a call has found the lock taken. */
-const HAS_WAITED = TEXT_END + 4
 /** How much text of links was read that no program has paid for yet. */
-const LINKED = HAS_WAITED + 4
+const LINKED = TEXT_END + 4
 /** How many links the path of a call has led through. */
 const LINKS = LINKED + 4
 /** The texts that wait while a link behind which they go on is read, two words each. No path follows more than 40 links. */
@@ -293,7 +291,6 @@ export const AREA = {
   ANY_WAKES,
   POSITION,
   TEXT_END,
-  HAS_WAITED,
   LINKED,
   LINKS,
   TRAIL,

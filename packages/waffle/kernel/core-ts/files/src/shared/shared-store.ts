@@ -4,7 +4,7 @@ import { type DirSink, LockKind, type Store } from "../store.ts"
 import { Errno, FileType, OpenFlag, ROOT_INO, SOURCE_WORDS, type Stat, Time, May } from "../../../../tables/files.ts"
 import { highOf, lowOf, putNs, TIME_NOW } from "../../../../../store/time.ts"
 import type { ComputedFiles } from "./computed.ts"
-import { BUCKET_NAMES, COLD_MAP, COMPUTED, DentryField as D, DentryFlag, DIRECT_PAGES, DiskState, Durable, FIRST_VOLUME, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, type Layout, fileAt, FIRST_COOKIE, HAS_SOURCE, LAST_COOKIE, LAST_FILE, LONG_COPY, LONGEST_PATH, MapPage, MEMORY_SHARE, ModeFlag, MOST_LINK_TEXT, MountField, NAME_LENGTH, OVERFLOW_WORDS, OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, PERMISSIONS, PLACES_LOST_LEAST, ROOM_TRIES, STEP_LOOKS, STEP_PAGES, UNDO_PAIRS, WRITE_PAGES } from "../../../../tables/store.ts"
+import { BUCKET_NAMES, COLD_MAP, COMPUTED, DentryField as D, DentryFlag, DIRECT_PAGES, DiskState, Durable, FIRST_VOLUME, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, type Layout, fileAt, FIRST_COOKIE, HAS_SOURCE, LAST_COOKIE, LAST_FILE, LONGEST_PATH, MapPage, MEMORY_SHARE, ModeFlag, MOST_LINK_TEXT, MountField, NAME_LENGTH, OVERFLOW_WORDS, OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, PERMISSIONS, PLACES_LOST_LEAST, ROOM_TRIES, STEP_LOOKS, STEP_PAGES, UNDO_PAIRS, WRITE_PAGES } from "../../../../tables/store.ts"
 import { isDirty, isInDoubt, isSaved, type Room } from "../../../../tables/disk.ts"
 import { leftInMemory, roomOf } from "./disk-state.ts"
 import { SharedLock } from "./lock.ts"
@@ -1280,7 +1280,6 @@ export class SharedStore implements Store {
    */
   reap(): void {
     while (this.mayReap && this.lock.mayPark) {
-      this.lock.stepAside()
       this.enter()
       this.reapLocked()
     }
@@ -1303,10 +1302,9 @@ export class SharedStore implements Store {
     this.finish()
     this.mayReap = this.w[Head.DYING] !== 0
   }
-  /** End one of several steps, and let those who wait for the lock have it first. */
+  /** Release the lock between steps. */
   pauseStep(): number {
     this.end()
-    this.lock.stepAside()
     return MORE
   }
 
@@ -1449,17 +1447,8 @@ export class SharedStore implements Store {
   }
 
   private writeWithRoom(handle: number, from: Uint8Array, position: number): number {
-    return this.stepAsideAfter(this.withRoom(this.handleInode(handle), this.writeStep, handle, from, position))
+    return this.withRoom(this.handleInode(handle), this.writeStep, handle, from, position)
   }
-  /**
-   * After `bytes` were copied under the lock, which is free now. Several who do that all the time would take the lock
-   * from each other, and from somebody who only wants to read a key. Answers `bytes`.
-   */
-  stepAsideAfter(bytes: number): number {
-    if (bytes >= LONG_COPY) this.lock.stepAside()
-    return bytes
-  }
-
   /**
    * Try a change again once what it needs is there. A page, inode or name that waits for the disk is not free yet,
    * and a page that was saved can leave memory: with none left, ask the disk Worker, which does both. A page that is

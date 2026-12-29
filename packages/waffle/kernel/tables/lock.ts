@@ -1,4 +1,4 @@
-import { Head, IS_RETIRED, LOCK_NUMBER, LOCK_WAITERS, ONE_TURN, PAGE_WAITS } from "./store.ts"
+import { Head, IS_RETIRED, LOCK_NUMBER, LOCK_WAITERS } from "./store.ts"
 import { nextTurn, sleep } from "./sleep.ts"
 /** So long a page looks again whenever it has nothing else to do. Whoever still has the lock then may have been ended with it. */
 const EAGER_MS = 10
@@ -43,7 +43,6 @@ interface Sleeper {
 
 interface PageWait {
   nextLook(begin: number): Promise<void>
-  endLooking(): void
   again<T>(work: () => T | undefined): Promise<T>
 }
 
@@ -67,43 +66,24 @@ export async function whenFree<T>(
   return done.answer
 }
 
-/** For a page that has found the lock taken: does `work` again until that answers something. Meanwhile a long write steps aside for it. */
+/** For a page that has found the lock taken: does `work` again until that answers something. */
 export async function again<T>(page: PageWait, work: () => T | undefined): Promise<T> {
   const begin = performance.now()
-  try {
-    for (;;) {
-      await page.nextLook(begin)
-      const result = work()
-      if (result !== undefined) return result
-    }
-  } finally {
-    // Also when `work` throws, or a writer steps aside for a page that doesn't come.
-    page.endLooking()
+  for (;;) {
+    await page.nextLook(begin)
+    const result = work()
+    if (result !== undefined) return result
   }
 }
 
 /** A page has found the lock taken, also when it looked first, at `begin`. This ends when it should look again. */
 export function nextLook(words: Int32Array, begin: number): Promise<void> {
-  Atomics.or(words, Head.TURNS, PAGE_WAITS)
   noteWaiter(words)
   if (performance.now() - begin < EAGER_MS) return nextTurn()
   return new Promise((resolve) => setTimeout(resolve))
 }
 
-/** After `nextLook` the page has had the lock, or it doesn't want it any more. */
-export function endLooking(words: Int32Array, countsTurns: boolean): void {
-  Atomics.and(words, Head.TURNS, ~PAGE_WAITS)
-  countTurn(words, countsTurns)
-}
-
-/** This one had to wait, and has the lock now. Whoever has stepped aside can go on. */
-export function countTurn(words: Int32Array, countsTurns: boolean): void {
-  if (!countsTurns) return
-  Atomics.add(words, Head.TURNS, ONE_TURN)
-  Atomics.notify(words, Head.TURNS)
-}
-
-/** Tell the holder that somebody waits, so that it steps aside between two steps. Answers the word, or 0 when it has just changed. */
+/** Mark the lock so that its holder wakes a waiter. Zero means it changed meanwhile. */
 export function noteWaiter(w: Int32Array): number {
   const seen = Atomics.load(w, Head.LOCK)
   if (seen === 0) return 0
