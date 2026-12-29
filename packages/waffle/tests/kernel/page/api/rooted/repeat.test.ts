@@ -158,10 +158,12 @@ test("on a full disk nothing changes, and there is nothing that a repeat could a
   await ask("other bytes")
   expect(await read(root, "a")).toBe("other bytes")
 })
-test("a record that cannot be taken back does not say that all went well", async () => {
+for (const staged of [false, true])
+  test(`a record that cannot be taken back stays uncommitted with ${staged ? "a stage" : "bytes"}`, async () => {
   const file = new MemoryFile()
   const { all, root } = await begin(file)
   const { files } = all
+  const stage = staged ? await stageOf(root, BODY) : undefined
   file.isDiskFull = true
   let refusedInRust: boolean | undefined
   const restore = around(files, "unlink", (call, { given, isInRust }) => {
@@ -171,13 +173,14 @@ test("a record that cannot be taken back does not say that all went well", async
     return -StoreErrno.IO
   })
   try {
-    const refused = root.replaceFile("a", bytesOf(BODY), durable(operation))
+    const refused = root.replaceFile("a", stage ?? bytesOf(BODY), durable(operation))
     expect(await errnoOf(refused)).toBe(Errno.ENOSPC)
     expect(refusedInRust).toBe(Boolean(files.inRust))
   } finally {
     restore()
     file.isDiskFull = false
   }
+  await stage?.abort()
   await root.sync()
   const next = await afterCrash(file)
   const again = await next.filesystem.root("/")
