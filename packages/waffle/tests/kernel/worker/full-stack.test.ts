@@ -3,6 +3,7 @@
  * full. If the new one has to wait itself before it runs, nobody would hear what fails in there, or it would end with `ENOMEM`.
  */
 import { giveJob, addProgram, beginWorker, setIdle } from "../worker-jobs.ts"
+import { countPages } from "../given-memory.ts"
 import { expect } from "bun:test"
 import { sh } from "./driver.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
@@ -164,7 +165,7 @@ testReleased(
   async () => {
     let released = 0
     const { host, other, memory, waitFor } = await withSender(() => {
-      other.countMemory(KEPT)
+      countPages(other, KEPT)
       // Shells that have ended leave theirs for the next ones.
       host.slots.makeRoom()
       memory.pages = host.kernel.memoryHeld()
@@ -172,7 +173,7 @@ testReleased(
       queueMicrotask(() => other.helpStarving())
     })
     other.onStarving = () => {
-      other.countMemory(-KEPT)
+      countPages(other, -KEPT)
       released++
     }
     await waitFor(":")
@@ -247,7 +248,7 @@ testReleased(
 )
 testReleased("a program that gets its memory at once begins without a deadline", async () => {
   const { host, other, memory, waitFor } = await withSender(() => {
-    other.countMemory(KEPT)
+    countPages(other, KEPT)
     host.slots.makeRoom()
     memory.pages = host.kernel.memoryHeld()
   })
@@ -256,7 +257,7 @@ testReleased("a program that gets its memory at once begins without a deadline",
   let count = 0
   kernel.starve = (all) => {
     starve.call(kernel, all)
-    if (count++ === 0) other.countMemory(-KEPT)
+    if (count++ === 0) countPages(other, -KEPT)
   }
   await waitFor(":")
   expect(count).toBe(1)

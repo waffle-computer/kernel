@@ -1,5 +1,6 @@
 /** How the page ends a Worker. One thread plays all Workers. */
 import { beginWorker } from "../worker-jobs.ts"
+import { orphansOf } from "../audit/handles.ts"
 import { createHost } from "../processes.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { DISK_OWNER, G, Head, LoadField, LoadState, P, ProcState, StoreErrno } from "../core.ts"
@@ -62,7 +63,7 @@ function withOpenFile(lastCalls?: LastCalls) {
   const { page, files, worker, beside, undertaker } = burying(lastCalls)
   beside.root.put("/tool", new Uint8Array(), 0o755)
   opensProgram(worker, "/tool")
-  const orphans = files.orphansOf(OTHER)
+  const orphans = orphansOf(files, OTHER)
   expect(orphans).toHaveLength(1)
   const holder = new LockKeeper(page, OTHER + 1)
   const { core } = page
@@ -113,7 +114,7 @@ test("a file that a lost Worker had open for itself is closed, however long anot
     clock.mockRestore()
     wait.mockRestore()
   }
-  expect(files.orphansOf(OTHER)).toEqual([])
+  expect(orphansOf(files, OTHER)).toEqual([])
   expect(auditKernel(page).concat(auditFiles(page, files))).toEqual([])
 })
 

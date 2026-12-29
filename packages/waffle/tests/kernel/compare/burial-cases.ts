@@ -4,7 +4,8 @@
  * is lost by that.
  */
 import { setLoad, setActive, setSpare } from "../worker-jobs.ts"
-import { ALL_ROOM, giveMemory, needs } from "../given-memory.ts"
+import { orphansOf } from "../audit/handles.ts"
+import { ALL_ROOM, giveMemory, needs, countPages, memoryCalls } from "../given-memory.ts"
 import {
   BLOCK_BYTES,
   Durable,
@@ -60,13 +61,13 @@ function lives(p: Program): void {
   for (const kind of [LockKind.PROCESS, LockKind.FLOCK]) lockAll(p, lost, OWN_FILE, kind)
   const { kernel } = theirs
   giveMemory(kernel, lost.slot, SOME_PAGES)
-  kernel.keepMemory(lost.slot, needs({ pages: 2, most: SOME_PAGES }), ALL_ROOM)
-  kernel.madeMemory(lost.slot, 2)
+  memoryCalls(kernel).expectKept(lost.slot, needs({ pages: 2, most: SOME_PAGES }), ALL_ROOM)
+  memoryCalls(kernel).madeMemory(lost.slot, 2)
   if (kernel.reserve(lost.slot, 2 * BLOCK_BYTES) === NONE) throw new Error("no blocks")
   setLoad(kernel, SOME_PROCESSES)
   setActive(kernel, SOME_PROCESSES)
   setSpare(kernel, true)
-  kernel.countMemory(SOME_PAGES)
+  countPages(kernel, SOME_PAGES)
 }
 /** Its program is to begin another one, whose arguments are in the blocks. The first thread has still to leave. */
 function goesOn(p: Program): void {
@@ -191,7 +192,7 @@ export const BURIAL_CASES: Cases = {
     isInPieces: true,
     buries: GONE,
     prepare: hasForItself,
-    call: async (p) => [await bury(p), p.world.files.orphansOf(GONE).length].join(),
+    call: async (p) => [await bury(p), orphansOf(p.world.files, GONE).length].join(),
   },
   "give the number of a Worker to a new one": {
     isInPieces: true,

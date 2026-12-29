@@ -1,4 +1,6 @@
 /** A runtime on real tables, whose Worker is played by this thread. Its programs are functions. */
+import { endProcess, forkProcess } from "../../processes.ts"
+import { fillOnPage } from "../../../../kernel/page/own/fill-on-page.ts"
 import { unpackStart } from "../../../../kernel/worker/start-request.ts"
 import { BLOCK, type ExecRequest, type StringBlock } from "../../../../kernel/abi/calls.ts"
 import { HEAD_BYTES, interpreterOf } from "../../../../kernel/abi/exec-request.ts"
@@ -76,6 +78,7 @@ class Killed extends Error {}
 class FakeWorker {
   private isOver = false
   readonly started: string[] = []
+  forkAnswer: number | undefined
   /** Puts the contents into a file that waits for them. A real Worker asks the page for that. */
   bring: Machine["bring"] = () => Promise.resolve(-Errno.IO)
   private readonly kernel: Kernel
@@ -199,11 +202,11 @@ class FakeWorker {
   private async play(slot: number, behaviour: () => Promise<number>): Promise<void> {
     const { kernel } = this
     try {
-      kernel.end(slot, await behaviour())
+      endProcess(kernel, slot, await behaviour())
     } catch (error) {
       // The second one comes from a call that a program makes without waiting for its answer.
       if (!(error instanceof Killed || isLeaving(error))) throw error
-      if (!this.isOver) kernel.end(slot, signaled(kernel.proc(slot, P.Kill)))
+      if (!this.isOver) endProcess(kernel, slot, signaled(kernel.proc(slot, P.Kill)))
     }
   }
   private programOf(slot: number, argv: readonly string[], env: readonly string[]): FakeProgram {
@@ -239,7 +242,8 @@ class FakeWorker {
         try {
           return await this.sleep(slot)
         } finally {
-          const child = kernel.fork(slot)
+          const child = forkProcess(kernel, slot)
+          this.forkAnswer = child
           if (child >= 0) void this.play(child, () => this.sleep(child))
         }
       },
@@ -285,6 +289,7 @@ export interface Made {
   readonly remembered: readonly string[]
   /** Paths of the programs that have begun. */
   readonly started: readonly string[]
+  readonly forkAnswer: number | undefined
   readonly lanes: FakeLanes
   /** For a test that keeps the lock for good. A real Worker would sleep then, and this one is on the thread of the test. */
   stopWorker(): void
@@ -347,13 +352,14 @@ export function makeRuntime(
   const image = new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) })
   const worker = FakeWorker.start(own, { ...programs, ...later })
   const sent: number[] = []
+  const fill = fillOnPage(files)
   const pending = new Pending(
     kernel,
     files,
     supplies,
     (ino, source, bytes) => {
       sent.push(bytes.buffer.byteLength)
-      return files.patient(() => files.fillContents(ino, source, bytes))
+      return fill(ino, source, bytes)
     },
     core?.questions,
   )
@@ -400,6 +406,9 @@ export function makeRuntime(
     placed,
     remembered,
     started: worker.started,
+    get forkAnswer() {
+      return worker.forkAnswer
+    },
     lanes,
     stopWorker: () => worker.stop(),
     loseWorkspace: () =>

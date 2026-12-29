@@ -876,8 +876,9 @@ pub extern "C" fn leave_position(caller: u32, fd: i32, whole: f64, end: f64, how
     lock::with(&mut outside, me.worker, |locked| {
         let file = opened(me, fd, Step(how))?;
         let kind = file.row().kind();
+        // The descriptor has changed since the transfer. There is no position to give back.
         if !kind.is(FileKind::Regular) && !kind.is(FileKind::Image) {
-            return Err(Refusal::NotHere);
+            return Ok(());
         }
         let position = Reader::checked(locked.quiet(), file)?.position;
         if position.get() == whole {

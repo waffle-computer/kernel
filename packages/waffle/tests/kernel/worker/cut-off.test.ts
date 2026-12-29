@@ -3,6 +3,7 @@
  * caught, and nothing of the call is left: others get the lock at once, and the next call finds nothing that this one has noted.
  */
 import { addProgram, beginWorker } from "../worker-jobs.ts"
+import { orphansOf } from "../audit/handles.ts"
 import { setProcessWord } from "../processes.ts"
 import { expect, test as anyTest } from "bun:test"
 import { ENOENT } from "../../../kernel/abi/wire.ts"
@@ -333,7 +334,7 @@ testInTypeScript("a call that breaks down between two steps no longer keeps the 
   const { files, kernel } = host
   await put(host, EMPTIES)
   await fill(host)
-  const kept = (): number => files.orphansOf(kernel.worker).length
+  const kept = (): number => orphansOf(files, kernel.worker).length
   const before = kept()
   let during = 0
   const { emptyRest } = files

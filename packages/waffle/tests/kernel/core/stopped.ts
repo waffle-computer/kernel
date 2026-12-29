@@ -5,7 +5,7 @@
  */
 import { giveJob, addProgram, beginWorker, finishJob, nextJob, setIdle } from "../worker-jobs.ts"
 import { setProcessWord } from "../processes.ts"
-import { ALL_ROOM, giveMemory, GROWTH_LIMITS, needs } from "../given-memory.ts"
+import { ALL_ROOM, giveMemory, GROWTH_LIMITS, needs, memoryCalls } from "../given-memory.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
 import {
   EINTR,
@@ -384,7 +384,7 @@ function aChild(h: Hand): void {
 }
 /** Room for a memory that nobody has made. */
 function keepsOne({ world: { kernel }, task }: Hand): void {
-  kernel.keepMemory(task.slot, needs({ pages: 7, most: 100, tables: 2 }), ALL_ROOM)
+  memoryCalls(kernel).expectKept(task.slot, needs({ pages: 7, most: 100, tables: 2 }), ALL_ROOM)
 }
 /** What is made in one step. */
 const single: Readonly<Record<string, Stop>> = {
@@ -1634,42 +1634,50 @@ const single: Readonly<Record<string, Stop>> = {
   "forget a child": { prepare: aChild, call: (h) => h.world.kernel.forgetChild(LAST.at) },
   "keep room for a memory": {
     call: ({ world: { kernel }, task }) =>
-      kernel.keepMemory(task.slot, needs({ pages: 7, tables: 2 }), ALL_ROOM),
+      memoryCalls(kernel).expectKept(task.slot, needs({ pages: 7, tables: 2 }), ALL_ROOM),
   },
   "keep room where there is none": {
     call: ({ world: { kernel }, task }) =>
-      kernel.keepMemory(task.slot, needs({ pages: 7, tables: 2 }), { ...ALL_ROOM, all: 8 }),
+      memoryCalls(kernel).expectKept(
+        task.slot,
+        needs({ pages: 7, tables: 2 }),
+        {
+          ...ALL_ROOM,
+          all: 8,
+        },
+        false,
+      ),
     quiet: true,
   },
   "keep a free memory": {
     prepare: (h) => {
       giveMemory(h.world.kernel, h.task.slot, 100)
-      h.world.kernel.releaseMemory(h.task.slot)
+      memoryCalls(h.world.kernel).releaseMemory(h.task.slot)
     },
     call: ({ world: { kernel }, task }) =>
-      kernel.keepMemory(task.slot, needs({ useful: 1, pages: 7 }), ALL_ROOM),
+      memoryCalls(kernel).expectKept(task.slot, needs({ useful: 1, pages: 7 }), ALL_ROOM),
   },
   "a memory that this Worker has made": {
     prepare: keepsOne,
-    call: (h) => h.world.kernel.madeMemory(h.task.slot, 7),
+    call: (h) => void memoryCalls(h.world.kernel).madeMemory(h.task.slot, 7),
   },
   "begin in the memory that was kept": {
     prepare: (h) => {
       keepsOne(h)
-      h.world.kernel.madeMemory(h.task.slot, 7)
+      memoryCalls(h.world.kernel).madeMemory(h.task.slot, 7)
     },
-    call: (h) => h.world.kernel.useMemory(h.task.slot),
+    call: (h) => void memoryCalls(h.world.kernel).useMemory(h.task.slot),
   },
   "give up what was kept": {
     prepare: keepsOne,
-    call: (h) => h.world.kernel.giveUpMemory(h.task.slot),
+    call: (h) => void memoryCalls(h.world.kernel).giveUpMemory(h.task.slot),
   },
   "hand on what was kept": {
     prepare: (h) => {
       aChild(h)
       keepsOne(h)
     },
-    call: (h) => h.world.kernel.passKept(h.task.slot, LAST.at),
+    call: (h) => void memoryCalls(h.world.kernel).passKept(h.task.slot, LAST.at),
   },
   "count a memory before it grows": {
     prepare: (h) => void giveMemory(h.world.kernel, h.task.slot, 100),
@@ -1681,7 +1689,7 @@ const single: Readonly<Record<string, Stop>> = {
   },
   "give a memory back": {
     prepare: (h) => void giveMemory(h.world.kernel, h.task.slot, 100),
-    call: (h) => h.world.kernel.releaseMemory(h.task.slot),
+    call: (h) => void memoryCalls(h.world.kernel).releaseMemory(h.task.slot),
   },
   "learn a memory": {
     prepare: ({ task, world: { at, kernel, tasks } }) => {

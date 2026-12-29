@@ -4,6 +4,7 @@
  * The same is asked of a Worker that goes on after a call which was cut off, and there nobody else has to do anything. Its next
  * call finds nothing that the one before has noted in it.
  */
+import { orphansOf } from "../../../packages/waffle/tests/kernel/audit/handles.ts"
 import { Open, Signal } from "../../../packages/waffle/kernel/core-ts/abi/wire.ts"
 import { DiskState, Head } from "../../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
 import { Disposition } from "../../../packages/waffle/kernel/core-ts/combined/kernel/kernel.ts"
@@ -29,7 +30,6 @@ import {
   closeAlone,
   closeOrphans,
   openAlone,
-  orphansOf,
   putDown,
 } from "../../../packages/waffle/tests/kernel/in-typescript.ts"
 import {
@@ -395,7 +395,7 @@ export function tryAll(
     doomed.kernel.close(tasks[GROUP]!.slot, next)
     // The core in Rust makes that change by itself. What TypeScript has noted shows only when it closes something too.
     closeAlone(doomed, handle)
-    const wrong = broken(judge, orphansOf(judge, OTHER))
+    const wrong = broken(judge, orphansOf(judge.files, OTHER))
     // It follows no paths. What its calls are given is where others remember where one led.
     if (worker === DISK_OWNER) return wrong
     return view(doomed) === view(judge)
@@ -415,7 +415,7 @@ export function tryAll(
     else finish?.(judge)
     closeOrphans(judge, worker)
     for (const text of afterStop?.(judge, before) ?? []) say(text)
-    const theirs = orphansOf(judge, OTHER)
+    const theirs = orphansOf(judge.files, OTHER)
     if (!halfway) for (const text of broken(judge, theirs).concat(look(judge))) say(text)
     // One that goes on wakes whoever its change was going to wake, also when the change is taken back. They look, and sleep again.
     const wakesInVain = goesOn && wakes
