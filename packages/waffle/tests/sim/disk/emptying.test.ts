@@ -122,6 +122,31 @@ function each(there: number, use: (world: World, pace: number, name: string) => 
   }
 }
 
+function interruptEmptying(there: number, last: number): void {
+  let interrupted = 0
+  each(there, ({ empties, fills, row, look }, pace) => {
+    let steps = 0
+    empties.afterStep = () => {
+      fills.goOn(row, pace)
+      if (++steps === last) throw new Ended()
+    }
+    try {
+      empty(empties)
+    } catch (error) {
+      if (!(error instanceof Ended)) throw error
+      interrupted++
+    }
+    expectNoHole(look())
+    // Whoever wants the file then finds what is left, or all of it.
+    fills.goOn(row, 2 * FILL_STEPS)
+    const bytes = look()
+    expect(bytes).toBeDefined()
+    expectNoHole(bytes)
+  })
+  // Short files may finish before this step, but some must reach it.
+  expect(interrupted).toBeGreaterThan(0)
+}
+
 for (const there of [0, FILL_STEPS - 1]) {
   test(`both come to an end, and the file is empty, with ${there} steps from before`, () => {
     each(there, ({ empties, fills, row, look }, pace, name) => {
@@ -137,28 +162,11 @@ for (const there of [0, FILL_STEPS - 1]) {
     })
   })
 
-  test(`the one that empties ends after a step, with ${there} steps from before`, () => {
-    each(there, ({ empties, fills, row, look }, pace) => {
-      for (const last of [1, 2]) {
-        let steps = 0
-        empties.afterStep = () => {
-          fills.goOn(row, pace)
-          if (++steps === last) throw new Ended()
-        }
-        try {
-          empty(empties)
-        } catch (error) {
-          if (!(error instanceof Ended)) throw error
-        }
-        expectNoHole(look())
-      }
-      // Whoever wants the file then finds what is left, or all of it.
-      fills.goOn(row, 2 * FILL_STEPS)
-      const bytes = look()
-      expect(bytes).toBeDefined()
-      expectNoHole(bytes)
+  for (const last of [1, 2]) {
+    test(`emptying ends after step ${last}, with ${there} steps from before`, () => {
+      interruptEmptying(there, last)
     })
-  })
+  }
 }
 
 test("one that shortens the file to a part meets one that empties it, and one that fills it", () => {
