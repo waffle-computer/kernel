@@ -40,7 +40,7 @@ export function auditFiles(
   for (let handle = 1; handle < w[Head.HANDLE_HIGH]!; handle++) {
     const h = at.handle + handle * H.WORDS
     const ino = w[h + H.INODE]!
-    if (!ino || own.includes(handle)) continue
+    if (ino === 0 || own.includes(handle)) continue
     const row = w[h + H.OWNER]! - 1
     if (handleOfRow.has(row))
       wrong.push(`row ${row} has handles ${handleOfRow.get(row)} and ${handle}`)
