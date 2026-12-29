@@ -1,7 +1,7 @@
 /** The page of the prototype, with terminals. */
 import { addedTo, watchesFor } from "../../packages/waffle/kernel/core-install.ts"
 import { current, ops, type System } from "../combined/page.ts"
-import type { ExitStatus } from "../combined/driver.ts"
+import type { ExitStatus, Result } from "../combined/driver.ts"
 import { newStat, ROOT_INO } from "../../packages/waffle/kernel/core.ts"
 import { W, WORKER_BASE } from "../../packages/waffle/tests/kernel/core.ts"
 import { ownFacts } from "../../packages/waffle/tests/kernel/core/page-facts.ts"
@@ -67,13 +67,14 @@ export const place: Place = {
   },
   async sh(script) {
     await named.get(screens())
-    return (await current().call<{ out: string }>("sh", [script])).out
+    const { out, err, status } = await current().call<Result>("sh", [script])
+    if (status !== 0) throw new Error(`${script} exited with ${status}: ${err}`)
+    return out
   },
   watch: (path, options) => (screens(), pageWatches!).watch(path, options),
   outside: () => Outside.start(current().kernel),
   async prepareLookups() {
-    const ready = await place.sh("mkdir -p /tmp/asked/busy && echo data >/tmp/asked/file && echo ready")
-    if (ready !== "ready\n") throw new Error(`could not prepare the files: ${ready}`)
+    await place.sh("mkdir -p /tmp/asked/busy && echo data >/tmp/asked/file")
     const system = current()
     await system.call("makeLinks", [])
     return fileChecks(system.files, system.files.inRust !== undefined)
