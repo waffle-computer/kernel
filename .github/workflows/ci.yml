@@ -1130,7 +1130,7 @@ jobs:
           - { engine: chromium, name: Chromium, kernel: chromium new --side-by-side 3 }
           - { engine: firefox, name: Firefox, kernel: firefox new --side-by-side 3 }
           - { engine: webkit, name: WebKit and Bun, kernel: "webkit,bun new --side-by-side 2 --share 2/2" }
-    # Playwright 1.65.2 browsers are proven on Ubuntu 24.04; move the pin deliberately with a green run.
+    # Keep Ubuntu 24.04 for the browsers bundled with Playwright 1.66.1.
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.artifacts.outputs.browser == 'true'
@@ -1241,7 +1241,7 @@ jobs:
   browser-webkit:
     name: Browser (WebKit, reporter and C toolchain)
     needs: artifacts
-    # Playwright 1.65.2 browsers are proven on Ubuntu 24.04; move the pin deliberately with a green run.
+    # Keep Ubuntu 24.04 for the browsers bundled with Playwright 1.66.1.
     runs-on: ubuntu-24.04
     # Runner-pool cost guard; storage has case/phase hang guards. A slow runner takes up to 1.4 times as long as others.
     timeout-minutes: 45

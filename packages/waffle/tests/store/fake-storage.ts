@@ -93,7 +93,10 @@ class FakeDirectory implements Directory {
     if (!create && !this.storage.files.has(name))
       throw new DOMException("no such file", "NotFoundError")
     if (!this.storage.files.has(name)) this.storage.files.set(name, new MemoryFile())
-    return { createSyncAccessHandle: async () => this.storage.handle(name) }
+    return {
+      createSyncAccessHandle: async () => this.storage.handle(name),
+      getFile: async () => ({ size: this.storage.files.get(name)!.getSize() }),
+    }
   }
   async removeEntry(name: string): Promise<void> {
     this.storage.calls.push("remove")
