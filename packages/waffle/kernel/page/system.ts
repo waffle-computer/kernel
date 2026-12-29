@@ -232,8 +232,8 @@ interface PageSide {
   readonly modules?: CoreModules
 }
 /** What a start knows before it has loaded anything. */
-interface Ground extends Pick<SystemOptions, "onError"> {
-  readonly volume: string | undefined
+interface Ground {
+  readonly options: FullOptions
   readonly at: KernelLayout
   readonly areas: Areas
   readonly bell: BellOf
@@ -251,13 +251,16 @@ function kernelOn(memory: SharedArrayBuffer, at: KernelLayout, bell: BellOf): Ke
 async function whileProgramsCome(
   source: CoreSource,
   moduleOf: ModuleOf,
-  { at, areas, bell, volume, onError = console.error }: Ground,
+  { at, areas, bell, options }: Ground,
   gates: Gates,
 ): Promise<PageSide> {
+  const { volume, onError = console.error, makeWorker, sources, startDisk } = options
   const modules = await source.loadModules(moduleOf, at, areas, gates)
   const kernel = kernelOn(wordsOf(modules), at, bell)
   const core = new source.PageInRust(kernel, modules, onError)
   if (!volume) core.makeReady()
+  else if (!startDisk)
+    makeWorker?.prepareDisk?.(sources.disk, { version: TABLES_VERSION, prepare: modules, at, bell })
   return { kernel, core, modules }
 }
 /** One that a Worker has made itself has all copies, so it is worth more than a file of the build. */
@@ -418,7 +421,7 @@ export class System {
             whileProgramsCome(
               source,
               modulesOf(source, load, options.getModule),
-              { at, areas, bell, volume, onError },
+              { at, areas, bell, options },
               { asked: asked.promise, admit: (bytes) => admit(bytes, over) },
             ),
         ]),

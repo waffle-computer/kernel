@@ -11,7 +11,7 @@ import { holdLife } from "../../../store/disk/disk-watch.ts"
 import { FileInMemory } from "../../../store/disk/memory-file.ts"
 import { openInMemory } from "../../../store/disk/volume.ts"
 import { type GiveBack, isTaken } from "../../../store/disk/web-locks.ts"
-import { DISK_OWNER, type DiskParts, Kernel } from "../../core.ts"
+import { DISK_OWNER, diskFrom, type DiskParts, Kernel, wordsOf } from "../../core.ts"
 import { TABLES_VERSION } from "../../tables-version.ts"
 import { eraseVolume } from "../disk-erase.ts"
 import type {
@@ -20,6 +20,7 @@ import type {
   GoAhead,
   MemorySetup,
   OwnDiskSetup,
+  PrepareDisk,
   TellStage,
 } from "../disk-messages.ts"
 import { foundIn, mountVolume } from "../disk-mount.ts"
@@ -36,8 +37,22 @@ type Setup = OwnDiskSetup | MemorySetup
 /** Once the page has said go ahead. */
 type Begin = () => Promise<DiskParts>
 const going = Promise.withResolvers<void>()
-export const receiveDisk = ({ data }: MessageEvent<Setup | EraseSetup | GoAhead>) => {
-  if ("goAhead" in data) going.resolve()
+let first: { readonly kernel: Kernel; readonly begin: () => DiskParts } | undefined
+
+/** This Worker serves one start. Until go-ahead another Worker may replace it and use the same area. */
+function prepare({ version, prepare: core, at, bell }: PrepareDisk): void {
+  if (version !== TABLES_VERSION) return
+  try {
+    const kernel = new Kernel(wordsOf(core), at, DISK_OWNER, bell)
+    const begin = diskFrom(core)?.(kernel)
+    if (begin) first = { kernel, begin }
+  } catch {
+    // A failed speculation is retried with the actual setup, where the page can hear the error.
+  }
+}
+export const receiveDisk = ({ data }: MessageEvent<Setup | EraseSetup | GoAhead | PrepareDisk>) => {
+  if ("prepare" in data) prepare(data)
+  else if ("goAhead" in data) going.resolve()
   else if ("erase" in data) void erase(data)
   else void serve(data)
 }
@@ -48,11 +63,13 @@ async function serve(setup: Setup): Promise<void> {
   try {
     const look = setup.name === undefined ? undefined : await lookFirst()
     if (!(await isTaken(navigator.locks, pageLock))) return post({ otherLocks: true })
-    const kernel = new Kernel(memory, at, DISK_OWNER, bell)
+    const linked = first
+    first = undefined
+    const kernel = linked?.kernel ?? new Kernel(memory, at, DISK_OWNER, bell)
     // A page that has given this Worker up may have another one with the same place in the tables.
     const begin = async (): Promise<DiskParts> => {
       await going.promise
-      return (parts = partsOf(core, kernel))
+      return (parts = linked ? linked.begin() : partsOf(core, kernel))
     }
     await holdLife(life)
     post({ here: true })

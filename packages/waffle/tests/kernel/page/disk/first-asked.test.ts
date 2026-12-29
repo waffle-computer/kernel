@@ -1,6 +1,7 @@
 /** What a disk Worker asks the browser for before anything else. Its script is the real one. */
 import { afterEach, expect, test } from "bun:test"
 import type { DiskSetup, FromDisk } from "../../../../kernel/page/disk-messages.ts"
+import { areaOf } from "../../../../kernel/core/tables.ts"
 import { TABLES_VERSION } from "../../../../kernel/tables-version.ts"
 import { Noted } from "./noting-disk-worker.ts"
 import { DISK_OWNER, Kernel, kernelLayout, wordsOf } from "../../core.ts"
@@ -30,7 +31,7 @@ test("a disk Worker has the site's folder before it asks for its first lock", as
   expect(said).toEqual([Noted.FOLDER, Noted.ANSWER, Noted.LOCK, { otherLocks: true }])
 })
 
-test.skipIf(!isInRust())("the disk starts without inspecting the program bridge", async () => {
+test.skipIf(!isInRust())("linking the disk leaves its area to its current owner and skips the bridge", async () => {
   const at = kernelLayout()
   const modules = (await modulesFor(Core.RUST, coreFile, at))!
   const kernel = new Kernel(wordsOf(modules), at, DISK_OWNER)
@@ -42,6 +43,12 @@ test.skipIf(!isInRust())("the disk starts without inspecting the program bridge"
       return modules.bridge
     },
   })
-  expect(start?.(kernel)).toBeDefined()
+  const area = areaOf(modules, at, DISK_OWNER)
+  const previous = 0xa5
+  area.fill(previous)
+  const begin = start!(kernel)
+  expect(area.every((value) => value === previous)).toBe(true)
+  expect(begin().make).toBeFunction()
+  expect(area.every((value) => value === 0)).toBe(true)
   expect(reads).toBe(0)
 })
