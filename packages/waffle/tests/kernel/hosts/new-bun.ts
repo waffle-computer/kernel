@@ -1,5 +1,5 @@
 /** The new kernel in Bun: its tables, its files and all programs in one thread. It has no disk. */
-import { bootWith } from "../check.ts"
+import { bootWith, usualCore } from "../check.ts"
 import { type ExitStatus, sh } from "../worker/driver.ts"
 import { Kernel, PAGE_OWNER, PageInRust, programsLeft } from "../core.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
@@ -57,7 +57,8 @@ function pageOf({ kernel: { memory, at }, core }: SuspendHost): {
 } {
   const kernel = new Kernel(memory, at, PAGE_OWNER)
   kernel.mutex.mayPark = false
-  const inRust = core && new PageInRust(kernel, core.modules, fail)
+  const inRust =
+    core && new PageInRust(kernel, core.modules, fail, () => usualCore(core.modules, kernel))
   kernel.pageCore = inRust
   const files = new PageFiles(memory, at, new LastCalls(0), inRust?.files)
   watchesFor(kernel, files)
