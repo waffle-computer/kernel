@@ -65,7 +65,11 @@ interface Seen {
  * A nearly full volume is saved a last time, with much to write, and its file is closed and taken back. Then files are deleted,
  * and that has to be saved.
  */
-async function deletedAfter({ pages = SIZES.pages, duringLastFlush, whileClosed }: Course): Promise<Seen> {
+async function deletedAfter({
+  pages = SIZES.pages,
+  duringLastFlush,
+  whileClosed,
+}: Course): Promise<Seen> {
   const data = nearlyFull()
   const file = {
     isLost: false,
@@ -88,7 +92,8 @@ async function deletedAfter({ pages = SIZES.pages, duringLastFlush, whileClosed 
     data.flush()
     if (!isLetGo(w)) return
     seen.lastFlushes++
-    duringLastFlush?.(store)
+    // The disk can flush the new change again before closing. The other program writes only once.
+    if (seen.lastFlushes === 1) duringLastFlush?.(store)
   }
   file.isCurrent = async () => {
     if (isLetGo(w)) seen.lastQuestions++
@@ -148,6 +153,7 @@ async function deletedAfter({ pages = SIZES.pages, duringLastFlush, whileClosed 
 function addAll(store: Programs): void {
   for (let i = 0; put(store, `/more${i}`, 20) === 20; i++);
 }
+
 test("a deletion can be saved after programs have asked for room while the file was closed", async () => {
   const { lastFlushes, lastQuestions, asked, saved } = await deletedAfter({ whileClosed: addAll })
   expect([lastFlushes, lastQuestions, saved]).toEqual([1, 0, 7])
@@ -169,5 +175,6 @@ test("a deletion can be saved after a program has written during the last flush 
     pages,
     duringLastFlush: (store) => expect(put(store, "/new", pages, 8)).toBeGreaterThan(0),
   })
-  expect([lastFlushes, saved]).toEqual([1, 8])
+  expect([1, 2]).toContain(lastFlushes)
+  expect(saved).toBe(8)
 })
