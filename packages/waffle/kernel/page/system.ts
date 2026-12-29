@@ -232,7 +232,8 @@ interface PageSide {
   readonly modules?: CoreModules
 }
 /** What a start knows before it has loaded anything. */
-interface Ground extends Pick<SystemOptions, "onError"> {
+interface Ground {
+  readonly options: FullOptions
   readonly at: KernelLayout
   readonly areas: Areas
   readonly bell: BellOf
@@ -250,13 +251,20 @@ function kernelOn(memory: SharedArrayBuffer, at: KernelLayout, bell: BellOf): Ke
 async function whileProgramsCome(
   source: CoreSource,
   moduleOf: ModuleOf,
-  { at, areas, bell, onError = console.error }: Ground,
+  { at, areas, bell, options }: Ground,
   gates: Gates,
 ): Promise<PageSide> {
+  const { volume, onError = console.error, makeWorker, sources, startDisk } = options
   const modules = await source.loadModules(moduleOf, at, areas, gates)
   const kernel = kernelOn(wordsOf(modules), at, bell)
   const core = new source.PageInRust(kernel, modules, onError)
-  core.makeReady()
+  if (!volume) core.makeReady()
+  else if (!startDisk)
+    makeWorker?.prepareDisk?.(
+      sources.disk,
+      { version: TABLES_VERSION, prepare: modules, at, bell },
+      options.counted,
+    )
   return { kernel, core, modules }
 }
 /** One that a Worker has made itself has all copies, so it is worth more than a file of the build. */
@@ -393,7 +401,7 @@ export class System {
   }
   private static async begin(options: FullOptions): Promise<System> {
     const { signal, counted, core: source, onError = console.error } = options
-    const { firstPrograms } = options
+    const { firstPrograms, volume } = options
     signal?.throwIfAborted()
     const at = kernelLayout(options)
     // Asked once, because developer tools can change what the browser says. A Worker above that number would have no area.
@@ -407,6 +415,7 @@ export class System {
     const admit = (bytes: number, over: AbortSignal): void => {
       over.throwIfAborted()
       counted?.addWasm(bytes / PAGE_BYTES)
+      counted?.add(bell.words.byteLength)
     }
     // Side by side: after the programs, the page would wait for the core for as long as it takes to fetch and compile it.
     const [{ rows, image }, inRust] = await loading(
@@ -417,13 +426,13 @@ export class System {
             whileProgramsCome(
               source,
               modulesOf(source, load, options.getModule),
-              { at, areas, bell, onError },
+              { at, areas, bell, options },
               { asked: asked.promise, admit: (bytes) => admit(bytes, over) },
             ),
         ]),
       options,
     ).catch((error: unknown) => {
-      // No Worker has any of it yet.
+      // The first disk may still hold the tables. Its release is independent of this failure.
       counted?.end()
       throw error
     })
@@ -440,13 +449,16 @@ export class System {
         bytes.byteLength +
           (vouched?.byteLength ?? 0) +
           (adapted?.byteLength ?? 0) +
-          bell.words.byteLength,
+          (inRust ? 0 : bell.words.byteLength),
       )
       const allowance = new PageAllowance(counted, page.kernel)
       await unlessAborted(pageLock.held, signal)
       const host = inRust ? { ...options.host, core: inRust.modules } : options.host
       const withCore = { ...options, ...(host && { host }) }
-      const { own, brought } = await openFiles(memory, at, image, withCore, pageLock, bell)
+      const opening = openFiles(memory, at, image, withCore, pageLock, bell)
+      // While the disk Worker opens the volume, the page thread is free of program downloads.
+      if (volume) page.core?.makeReady()
+      const { own, brought } = await opening
       const chosen = { ...withCore, workers }
       system = new System(page, at, image, chosen, pageLock, own, brought, bell, allowance)
       for (const [program, { copies }] of rows.entries())
@@ -1188,9 +1200,8 @@ async function endMemory(
   names: Iterable<string>,
 ): Promise<void> {
   if (!counted) return
-  // Where the browser refuses these locks, no Worker has got one either.
-  await Promise.allSettled(Array.from(names, (name) => whenReleased(locks, name)))
-  counted.end()
+  const exits = await Promise.allSettled(Array.from(names, (name) => whenReleased(locks, name)))
+  counted.end(exits.every(({ status }) => status === "fulfilled"))
 }
 interface OpenFiles {
   /** Only a page's own one is ended by its system. */

@@ -4,7 +4,9 @@ import { TABLES_VERSION } from "../../../kernel/tables-version.ts"
 import type { LifeOfPage, Step } from "../page/api/life/in-page.ts"
 import type { LosingPage, Times, Told } from "../page/api/life/losing.ts"
 import type { Over } from "../page/api/life/over.ts"
+import type { DiskChecks } from "../../page/page-life/disk.ts"
 import type { ClearedEnd } from "../../page/page-life/cleared-end.ts"
+import { guestOf } from "../runner/guests.ts"
 import { Engine, When } from "../runner/names.ts"
 import { CLEAR, TestPage } from "../runner/page.ts"
 import { planned } from "../runner/plan.ts"
@@ -49,6 +51,7 @@ interface InPage {
   readonly life: LifeOfPage
   readonly losing: LosingPage
   readonly clearedEnd: ClearedEnd
+  readonly diskChecks: DiskChecks
   kept?: string
 }
 
@@ -87,6 +90,9 @@ interface Bench {
   readonly server: Server
 }
 /** These run in the page. */
+const afterCase = (): Promise<number> => (globalThis as unknown as InPage).diskChecks.afterCase()
+const threaded = (name: string): Promise<readonly unknown[]> =>
+  (globalThis as unknown as InPage).diskChecks.threaded(name)
 const begin = (options: Parameters<LifeOfPage["begin"]>[0]): Promise<string | undefined> =>
   (globalThis as unknown as InPage).life.begin(options)
 const beginAcrossClear = ([options, path]: readonly [
@@ -280,18 +286,25 @@ const secondIsHeld = (bench: Bench): Promise<string | undefined> =>
     return unlike([stopped, await tab.evaluate(end, undefined)], ["kill", undefined])
   })
 /** The page gives it 20 seconds. */
-const firstIsSilent =
-  (path: string) =>
-  async ({ tab }: Bench): Promise<string | undefined> => {
-    await silenceFirst(tab, path)
-    const why = await tab.evaluate(begin, SAVED)
-    const wasSilent = await tab.evaluate(isSilenced, undefined)
-    const said = await tab.evaluate(say, "echo hi")
-    return unlike(
-      [why, wasSilent, said, await tab.evaluate(end, undefined)],
-      [undefined, true, "hi\n", undefined],
-    )
-  }
+async function silentProgram({ tab }: Bench): Promise<string | undefined> {
+  await silenceFirst(tab, PROGRAMS)
+  const why = await tab.evaluate(begin, SAVED)
+  const wasSilent = await tab.evaluate(isSilenced, undefined)
+  const said = await tab.evaluate(say, "echo hi")
+  return unlike(
+    [why, wasSilent, said, await tab.evaluate(end, undefined)],
+    [undefined, true, "hi\n", undefined],
+  )
+}
+/** The first disk is replaced. Its charge must not keep a second runtime from starting threads. */
+async function silentDisk({ tab }: Bench): Promise<string | undefined> {
+  await silenceFirst(tab, DISK)
+  const first = await tab.evaluate(threaded, "life")
+  const wasSilent = await tab.evaluate(isSilenced, undefined)
+  const next = await tab.evaluate(threaded, "again")
+  const right = ["hi\n4000\n", 0]
+  return unlike([first, wasSilent, next], [right, true, right])
+}
 /** The start says what it waited for, and the page can try again. */
 const neverComes =
   (path: string, named = path) =>
@@ -686,8 +699,8 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
     { name: "a start that is refused because another page has the volume", work: volumeIsTaken },
     { name: "a program is killed while the second Worker doesn't come", work: secondIsHeld },
     { name: "a second Worker that fails once is asked for again", work: secondFailsOnce },
-    { name: "a first Worker for programs that stays silent", work: firstIsSilent(PROGRAMS) },
-    { name: "a disk Worker that stays silent", work: firstIsSilent(DISK) },
+    { name: "a first Worker for programs that stays silent", work: silentProgram },
+    { name: "a disk Worker that stays silent", work: silentDisk },
     { name: "a server that never answers", work: neverComes(MANIFEST) },
     { name: "a server that never sends what starts the Workers", work: neverComes(MACHINE, PAGE) },
     {
@@ -819,7 +832,15 @@ async function casesIn(run: TestRun, isPlain: boolean, cases: readonly LifeCase[
   for (const { name, work } of cases) {
     server.behave()
     await tab.reload()
-    await run.test(name, () => work({ run, tab, server }), { limitMs: LIMIT_MS })
+    await run.test(
+      name,
+      async () => {
+        const wrong = await work({ run, tab, server })
+        const left = await tab.evaluate(afterCase, undefined)
+        return wrong ?? (left ? `${left} shared bytes still charged after disposal` : undefined)
+      },
+      { limitMs: LIMIT_MS },
+    )
   }
 }
 const suite: Suite = {
@@ -831,6 +852,7 @@ const suite: Suite = {
   limitMs: 15 * MINUTE_MS,
   when: When.Change,
   site: () => Site.Calls,
+  guests: () => [guestOf(join(import.meta.dir, "../page/api/catalog/counting-threads.c"))],
   run: pageLife,
 }
 export default suite
