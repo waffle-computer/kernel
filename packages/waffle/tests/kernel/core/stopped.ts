@@ -3,7 +3,7 @@
  * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core, and
  * of a Worker that goes on after such a call, as when a stack is full.
  */
-import { fillIdentity } from "../audit/late-files.ts"
+import { awaitsContents, fillIdentity } from "../audit/late-files.ts"
 import { setProcessWord } from "../processes.ts"
 import { ALL_ROOM, giveMemory, GROWTH_LIMITS, needs } from "../given-memory.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
@@ -295,9 +295,12 @@ interface Halves {
 }
 /** A row and the number of its file, a program counted from 1, and a page of it. */
 type Filling = readonly [row: number, file: number, program: number, first: number]
-function inRust({ world, task }: Hand, act: (halves: Halves, caller: number) => number): void {
+function inRust(
+  { world, task }: Hand,
+  act: (halves: Halves, caller: number) => number,
+): number | undefined {
   const core = world.kernel.core as RustCore | undefined
-  if (core) act(core.kernel as unknown as Halves, core.caller(task.slot))
+  if (core) return act(core.kernel as unknown as Halves, core.caller(task.slot))
 }
 const TOOL = "/open/tool"
 /** The first one is copied in one step, and the second one takes several. */
@@ -314,11 +317,21 @@ function withImage<T>(call: (h: Hand) => T): (h: Hand) => T {
   }
 }
 /** One of the two calls that copy the first program into its file. */
-const copies = (name: "take_to_fill" | "fill"): ((h: Hand) => void) =>
+enum CopyStep {
+  Take = "take_to_fill",
+  Fill = "fill",
+}
+const copies = (name: CopyStep): ((h: Hand) => void) =>
   withImage((h) => {
     const row = h.look(TOOL).ino
     const file = fillIdentity(h.world.files, row)
-    inRust(h, (core, caller) => core[name](caller, row, file, 1, 0))
+    const result = inRust(h, (core, caller) => core[name](caller, row, file, 1, 0))
+    const taking = name === CopyStep.Take
+    const held = h.head(Head.HELD + h.world.kernel.worker) !== 0
+    if (result !== (taking ? IMAGE.programs[0]!.length : 0) || held !== taking)
+      throw new Error(`${name} returned ${result}, pages held: ${held}`)
+    if (awaitsContents(h.world.files, row) !== taking)
+      throw new Error(`unexpected program contents after ${name}`)
   })
 /** Without a disk there is nothing to save, and so nothing to wait for. */
 const savesOr = (h: Hand, call: () => number): unknown => (h.durable ? waits(call) : call())
@@ -1231,7 +1244,7 @@ const single: Readonly<Record<string, Stop>> = {
       openAt(h, "/open/a", 0)
       inRust(h, ({ take_pages }, caller) => take_pages(caller, 0, 0, LONG_WRITE, 0))
     },
-    call: (h) => inRust(h, ({ give_pages_back }, caller) => give_pages_back(caller)),
+    call: (h) => void inRust(h, ({ give_pages_back }, caller) => give_pages_back(caller)),
     quiet: true,
   },
   "keep a file that waits for the page": {
@@ -1243,15 +1256,15 @@ const single: Readonly<Record<string, Stop>> = {
   },
   "take pages for a program that somebody changes": {
     prepare: installs(0),
-    call: copies("take_to_fill"),
+    call: copies(CopyStep.Take),
     several: true,
   },
   "copy a program into its file": {
     prepare: (h) => {
       installs(0)(h)
-      copies("take_to_fill")(h)
+      copies(CopyStep.Take)(h)
     },
-    call: copies("fill"),
+    call: copies(CopyStep.Fill),
   },
   "open a program of several steps to change it": {
     prepare: installs(1),
