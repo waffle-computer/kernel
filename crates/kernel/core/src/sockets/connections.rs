@@ -276,11 +276,19 @@ impl Try {
         if !may_wait(self.me, self.file, row.wait()) {
             return Errno::EALREADY.into();
         }
-        // Its own time limit ended the wait. The connection may still come.
-        if self.step.is_late() {
-            return Errno::EINPROGRESS.into();
+        if !self.step.is_late() {
+            return self.wait(me, row, row);
         }
-        self.wait(me, row, row)
+        // Linux remembers whether this call started the handshake, even if both calls
+        // have a send deadline. A later call on the same thread is a new attempt.
+        if row.pending_on().get().is_some() {
+            if !row.connector().is(Some(self.me.slot)) {
+                return Errno::EALREADY.into();
+            }
+            me.set(row.connector(), None);
+            me.savepoint();
+        }
+        Errno::EINPROGRESS.into()
     }
     /// Nobody listens there. As on Linux, where the answer comes only after a `connect` that does not wait has returned.
     #[inline(always)]

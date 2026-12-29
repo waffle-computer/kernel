@@ -2,12 +2,13 @@
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { SocketOption, TypeFlag } from "../../../kernel/abi/socket-wire.ts"
 import { Clock, FdFlag, FT_SOCKET, SetTime } from "../../../kernel/abi/wire.ts"
-import { Domain, Errno, KernelRows, NetErrno, P, Shut, SocketType } from "../core.ts"
+import { Domain, Errno, NetErrno, P, Shut, SocketType } from "../core.ts"
 import { USERS } from "../world.ts"
 import { type Cases, isInRust } from "./findings.ts"
 import { inTime, toRead, toWrite } from "./polling.ts"
 import { setTimesOpen, umask, unlink } from "./programs.ts"
 import { childOf } from "./relatives.ts"
+import { capacity, crowded, polling } from "./socket-pollers.ts"
 import { inet, unix } from "./socket-steps.ts"
 import { still } from "./still-clock.ts"
 import { onWakes, Talker, two } from "./talker.ts"
@@ -77,6 +78,7 @@ export const socketState: Cases = {
     client.program.onPark = () => void (now += DEADLINE)
     try {
       f.equal("deadline", client.connect(fd, HERE), NetErrno.INPROGRESS)
+      f.equal("another deadline", client.connect(fd, HERE), NetErrno.ALREADY)
     } finally {
       still.now = saved
     }
@@ -133,23 +135,49 @@ export const socketState: Cases = {
   },
   "socket state reserves pairs without blocking another process from accepting"(f) {
     const h = new Hand(false)
-    const crowded = new Talker(f, h)
+    const busy = new Talker(f, h)
     const other = new Talker(f, h, h.world.tasks[1]!)
     const separate = other.listener(ELSEWHERE)
     f.equal("another server has a client", other.connect(other.socket(), ELSEWHERE), 0)
-    const listener = full(crowded)
-    const pairs = (h.world.at.pipes - KernelRows.Kept.Pipes) / 2
-    const clients = Array.from({ length: pairs - 2 }, () => pending(crowded))
-    const next = crowded.socket(Domain.INET4, QUICK)
-    f.equal("no pair left", crowded.connect(next, HERE), Errno.NFILE)
+    const listener = full(busy)
+    const pairs = capacity(busy)
+    const clients = Array.from({ length: pairs - 2 }, () => pending(busy))
+    const next = busy.socket(Domain.INET4, QUICK)
+    f.equal("no pair left", busy.connect(next, HERE), Errno.NFILE)
     f.equal("the other accept needs no new pair", other.accept(separate), 0)
-    f.equal("room at the first listener", crowded.accept(listener), 0)
-    poll(crowded, clients[0]!, "2 out")
-    f.equal("cancel the last request", crowded.program.close(clients.pop()!), 0)
-    f.equal("reuse the freed pair", crowded.connect(next, HERE), NetErrno.INPROGRESS)
-    f.equal("close the full listener", crowded.program.close(listener), 0)
-    f.equal("admitted", crowded.option(clients.shift()!, SocketOption.ERROR), NetErrno.CONNRESET)
-    f.equal("still pending", crowded.option(next, SocketOption.ERROR), NetErrno.CONNREFUSED)
+    f.equal("room at the first listener", busy.accept(listener), 0)
+    poll(busy, clients[0]!, "2 out")
+    f.equal("cancel the last request", busy.program.close(clients.pop()!), 0)
+    f.equal("reuse the freed pair", busy.connect(next, HERE), NetErrno.INPROGRESS)
+    f.equal("close the full listener", busy.program.close(listener), 0)
+    f.equal("admitted", busy.option(clients.shift()!, SocketOption.ERROR), NetErrno.CONNRESET)
+    f.equal("still pending", busy.option(next, SocketOption.ERROR), NetErrno.CONNREFUSED)
+    f.isWhole(h)
+  },
+  "socket state wakes every polling process on a large backlog change"(f) {
+    const client = crowded(f)
+    const { h } = client
+    const server = new Talker(f, h, h.world.tasks[1]!)
+    const listener = full(server)
+    const pairs = capacity(client)
+    const clients = Array.from({ length: pairs - 1 }, () => pending(client))
+    const awake = polling(client, clients.map(toWrite))
+    server.must("listen", listener, pairs)
+    const observer = awake()
+    const last = clients.at(-1)!
+    poll(observer, last, "2 out")
+    for (let n = 0; n < pairs; n++) f.equal("accept", server.accept(listener), 0)
+    const peer = server.told
+    const send = (): void => f.equal("send", server.send(peer, BYTE, 1), 0)
+    // The earlier poll could leave a bit here. The same thread can arm it again.
+    onWakes(observer, send)
+    f.equal("poll for input", observer.program.poll(toRead(last)), 0)
+    f.equal("readable", observer.program.heard, "1 in")
+    observer.receives(last, BYTE, 1)
+    const wake = (): number => h.world.kernel.proc(observer.program.by!.slot, P.Wake)
+    const before = wake()
+    send()
+    f.equal("ordinary wake cleared the bit", wake(), before)
     f.isWhole(h)
   },
   "socket state on a bound descriptor stays apart from its path"(f) {
@@ -180,7 +208,7 @@ export const socketState: Cases = {
   "socket state checks ownership and write permission through an inherited descriptor"(f) {
     const h = new Hand(false)
     h.addProc()
-    const owner = new Talker(f, h)
+    const owner = new Talker(f, h, h.task)
     const [fd, peer] = owner.pair()
     const child = childOf(h, h.task)
     const link = `/proc/self/fd/${fd}`
