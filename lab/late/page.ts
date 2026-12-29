@@ -32,7 +32,11 @@ function machineOf(running: System): Machine {
   }
 }
 /** The shelf is asked once for each file. This tells it also of the others that wait for the same. */
-function tellWhoWaits(pending: Pending): void {
+function observeDownloads(pending: Pending): void {
+  const look = pending.look.bind(pending)
+  pending.look = () => {
+    if (!shelf.lookAfterWrite) look()
+  }
   const ask = pending.ask.bind(pending)
   pending.ask = (question) => {
     ask(question)
@@ -61,7 +65,7 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
     await system?.stop()
     system = await System.boot({ guests: GUEST_NAMES.concat("late"), supplier: shelf, ...pageCore, ...options })
     shelf.machine = machineOf(system)
-    tellWhoWaits(system.pending)
+    observeDownloads(system.pending)
     // A volume from before may have it already.
     for (const directory of [LATE, "/work"]) await system.call("giveDir", [directory])
     await system.call("awaitNames", [LATE])
