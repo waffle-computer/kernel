@@ -7,7 +7,6 @@ import { theirFacts } from "../../packages/waffle/tests/kernel/core/page-facts.t
 import { LINKS } from "./file-checks.ts"
 import { endProcess, programTask } from "../../packages/waffle/tests/kernel/processes.ts"
 import { ops, running } from "../combined/worker.ts"
-import type { SuspendHost } from "../combined/suspend-host.ts"
 import type { ExitStatus } from "../combined/driver.ts"
 import { gatewayThrough, type Held } from "./held.ts"
 import { openSession, type Session, type SessionPlan } from "./session.ts"
@@ -40,7 +39,7 @@ Object.assign(ops, {
   },
   async openSession(plan: SessionPlan): Promise<{ terminal: number; pid: number }> {
     const { host, kernel } = running()
-    const session = await openSession(host as SuspendHost, addedTo(kernel).terminals, plan)
+    const session = await openSession(host, addedTo(kernel).terminals, plan)
     sessions.set(session.pid, session)
     return { terminal: session.terminal, pid: session.pid }
   },
@@ -50,6 +49,12 @@ Object.assign(ops, {
   holdOutside: (held: Held): Promise<number> => gatewayThrough(running().kernel, held),
   async terminalAudit(): Promise<string[]> {
     const { kernel } = running()
-    return kernel.update(() => auditFeatures(kernel))
+    // As in auditNow, settle an interrupted update without committing a new one.
+    kernel.take()
+    try {
+      return auditFeatures(kernel)
+    } finally {
+      kernel.mutex.drop()
+    }
   },
 })
