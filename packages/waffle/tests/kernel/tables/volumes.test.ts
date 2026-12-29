@@ -1,9 +1,13 @@
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
+import { chooseForFile } from "../scene.ts"
+import { makeWorld } from "../world.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { boot } from "../apps/one-file/world.ts"
 import { ownCore } from "../apps/own-core.ts"
 import { isInRust } from "../core/files.ts"
 import { volumesFor } from "../core/volume-calls.ts"
+
+await chooseForFile(afterAll)
 
 const refused = ownCore(
   (Base) =>
@@ -36,4 +40,22 @@ inRust("a refused unmount cannot be retried in the other implementation", async 
 inRust("a mount waits for the selected core to finish sweeping", async () => {
   const volumes = volumesFor(await boot(unswept))
   expect(() => volumes.mount("/etc")).toThrow("sweeping volumes")
+})
+
+test("mounting hides a name and removing the volume brings it back", () => {
+  const world = makeWorld()
+  const volumes = volumesFor(world)
+  const folder = "/open/mount"
+  const before = `${folder}/covered`
+  const after = `${folder}/mounted`
+  world.root.mkdir(folder)
+  world.root.mkdir(before)
+  expect(world.root.isThere(before)).toBe(true)
+  expect(volumes.mount(folder)).toBeGreaterThan(0)
+  expect(world.root.isThere(before)).toBe(false)
+  world.root.mkdir(after)
+  expect(world.root.isThere(after)).toBe(true)
+  expect(volumes.unmount(folder)).toBe(0)
+  expect(world.root.isThere(after)).toBe(false)
+  expect(world.root.isThere(before)).toBe(true)
 })
