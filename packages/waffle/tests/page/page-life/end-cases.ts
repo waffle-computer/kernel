@@ -122,8 +122,10 @@ export const endCases: readonly PageCase[] = [
     async got(place) {
       await place.runtime.dispose()
       const said: unknown[] = []
+      let elapsed = 0
+      const step = (): void => void (elapsed += SLOW_MS)
       const options: RuntimeOptions = {
-        workers: { disk: () => slowDisk(SLOW_MS) },
+        workers: { disk: () => slowDisk(SLOW_MS, step) },
         filesystem: { shutdownTimeoutMs: LIMIT_MS },
       }
       const left = await leftBy(async () => {
@@ -131,9 +133,18 @@ export const endCases: readonly PageCase[] = [
         await sh(runtime, "sync")
         for (let file = 0; file < FILES; file++)
           await runtime.filesystem.writeFile(`/work/${file}`, encoder.encode(MARK))
+        // One real flush can exceed the limit by itself. Advance the page clock only for the
+        // injected pauses. The Worker's actual progress messages still have to extend the wait.
+        const { now } = performance
         const started = performance.now()
-        const ended = await runtime.dispose().catch(String)
-        said.push(performance.now() - started > LIMIT_MS, ended)
+        elapsed = 0
+        performance.now = () => started + elapsed
+        try {
+          const ended = await runtime.dispose().catch(String)
+          said.push(elapsed > LIMIT_MS, ended)
+        } finally {
+          performance.now = now
+        }
         said.push(await saved("save-slow", `grep -l '${MARK}' /work/* | wc -l`))
       })
       return said.concat(left)
