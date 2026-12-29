@@ -16,7 +16,7 @@ use crate::calls::{Caller, begin};
 use crate::files::{bind, new_file, note_maker};
 use crate::held::{Step, opened};
 use crate::pipes::{self, End, Ends, close_end, held, new_pipe_within};
-use crate::waits::{MOST_BESIDE_WAKES, give_up_after, wait_if_it_may, wake_waiters};
+use crate::waits::{give_up_after, wait_if_it_may, wake_waiters};
 use abi::layout::socket_flag;
 use abi::layout::{Domain, Errno, FileKind, SocketState, SocketType, access, fd_flag, kernel};
 use abi::times::{Handled, Limit, Milliseconds};
@@ -30,10 +30,12 @@ use ground::tables::processes::Process;
 use ground::tables::sockets::{Marks, Shut, Socket};
 use ground::word::Word;
 
-// The end of a listener ends all connections that wait for it, and each writes down up to so many words. Two pipes belong to one.
-// All of that has to fit beside the wakes.
-const WORDS_TO_END: i32 = 16;
-const _: () = assert!(MOST_BESIDE_WAKES >= WORDS_TO_END * kernel::MOST_PIPES / 2);
+// Each queued child has two pipes. Without a peer it can release both pipes and their blocks
+// (two counts, two states, two pairs of block fields, one socket state). With a peer it can
+// release at most one pipe and also record the reset. Leave two words per pair for the call
+// around the queue. The wait lists and watches are counted separately in waits.rs.
+const WORDS_PER_PAIR: i32 = 10;
+pub const LISTENER_CHANGE: i32 = (WORDS_PER_PAIR + 2) * (kernel::MOST_PIPES / 2);
 
 /// How many bytes a call has put onto the stage for the program.
 #[derive(Clone, Copy)]

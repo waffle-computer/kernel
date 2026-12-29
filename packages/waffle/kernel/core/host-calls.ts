@@ -44,6 +44,11 @@ const wordsOf = (job: JobRequest): JobWords => [
   job.arena,
   job.from,
 ]
+/** A negative reply rejects the host's request. Returning false could send the job through TypeScript. */
+function jobAnswer(answer: number): number {
+  if (answer < 0) throw new RangeError(`Invalid job kind (errno ${-answer})`)
+  return answer
+}
 /** With whom and with what a program of the page begins. `NONE` stands for no terminal, and for a descriptor that is closed. */
 export interface StartedWith {
   readonly uid: number
@@ -960,10 +965,12 @@ export abstract class HostCalls {
   }
   /** Gives the process to the Worker `to`, or as `JobFor` says. Answers whether it goes. */
   sendJob(slot: number, to: number, job: JobRequest): boolean {
-    const goes = this.ask("send_job", this.caller(slot), to, sharedNow(), ...wordsOf(job)) !== 0
+    const goes = jobAnswer(
+      this.ask("send_job", this.caller(slot), to, sharedNow(), ...wordsOf(job)),
+    )
     // The program before may have been a file that has been deleted since. Here and below.
     this.reap()
-    return goes
+    return goes !== 0
   }
   /** The row of a process that this Worker shall go on with, or -1. */
   nextJob(mayQueue: boolean): number {
@@ -973,7 +980,8 @@ export abstract class HostCalls {
     return this.do("finish_job", this.caller(slot))
   }
   addProgram(program: number, kind: Job): true {
-    return this.do("add_program", this.caller(0), program, kind)
+    jobAnswer(this.ask("add_program", this.caller(0), program, kind))
+    return true
   }
   /** The first of the blocks that hold so many bytes, or -1. */
   reserve(slot: number, bytes: number): number {
@@ -984,7 +992,9 @@ export abstract class HostCalls {
   }
   /** The process goes on with another program when all of its threads have left this one, in the Worker `only` or with -1 in any. */
   replace(slot: number, only: number, job: JobRequest, runs: Runs): true {
-    this.do("replace", this.caller(slot), only, ...wordsOf(job), ...this.stageName(runs))
+    jobAnswer(
+      this.ask("replace", this.caller(slot), only, ...wordsOf(job), ...this.stageName(runs)),
+    )
     this.reap()
     return true
   }
