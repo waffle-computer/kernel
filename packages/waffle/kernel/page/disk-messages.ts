@@ -21,6 +21,18 @@ interface Setup {
   /** The core in Rust, where the page has it. */
   readonly core?: CoreModules | undefined
 }
+/** The first disk Worker may link the core while the programs download. It has no volume or permission to write yet. */
+export interface PrepareDisk extends Pick<Setup, "at" | "bell"> {
+  readonly prepare: CoreModules
+  readonly version: number
+}
+/** An unclaimed disk discards its shared inputs before answering. */
+export interface DropDisk {
+  readonly drop: true
+}
+export interface DiskDropped {
+  readonly dropped: true
+}
 /** What a start needs in the volume beside the names that all of them need. */
 export interface NeededNames {
   /** A program in each folder into which the page puts some. */
