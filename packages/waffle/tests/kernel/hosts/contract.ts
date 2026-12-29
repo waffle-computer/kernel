@@ -1,6 +1,7 @@
 /** One part of the contract test in this process or Worker, with one version of the core. */
 import { PARTS, type PartResult, runPart } from "../../../../../lab/combined/core/parts.ts"
 import type { BytesOf } from "../core.ts"
+import { invalidArguments } from "../core/invalid-arguments.ts"
 import { between } from "../core/between.ts"
 import { Core } from "../core/builds.ts"
 import { elsewhere } from "../core/elsewhere.ts"
@@ -20,6 +21,7 @@ export interface Part {
   readonly part: string
 }
 const Kind = {
+  Arguments: "invalid arguments",
   Noted: "noted",
   Between: "between",
   Elsewhere: "elsewhere",
@@ -49,9 +51,10 @@ const spread = (kind: string, among = SHARES): string[] =>
 /** What each version is tried with. The build that a page gets has no place where it could be stopped. */
 const TRIED: Readonly<Record<Core, readonly string[]>> = {
   [Core.TYPESCRIPT]: PARTS.concat(spread(Kind.Stopped), spread(Kind.CutOff)),
-  [Core.RUST]: PARTS.filter((part) => !part.startsWith("stops")).concat(Kind.Noted),
+  [Core.RUST]: PARTS.filter((part) => !part.startsWith("stops")).concat(Kind.Noted, Kind.Arguments),
   [Core.CHECKED]: PARTS.concat(
     Kind.Noted,
+    Kind.Arguments,
     [Kind.Stopped, Kind.CutOff, Kind.Together, Kind.Files, Kind.Terminals].flatMap((kind) =>
       spread(kind),
     ),
@@ -78,6 +81,7 @@ export async function tryPart({ core, part }: Part, bytesOf: BytesOf): Promise<P
     return together(share * SEEDS + 1, SEEDS, STEPS, choose, false, SUBJECTS.get(kind))
   }
   await chooseCore(core, bytesOf)
+  if (part === Kind.Arguments) return invalidArguments()
   if (kind === Kind.Noted) return noted()
   if (kind === Kind.Between) return between()
   if (kind === Kind.Elsewhere) return elsewhere(share, SHARES)
