@@ -41,7 +41,7 @@ const LOOKS = 12
 const [NAP_MS, SETTLED_MS] = [0.25, 3] as const
 /** Most calls are over before somebody could sleep. */
 const QUICK_TRIES = 20
-const BEGINS_MS = 10_000
+const REPLY_LIMIT_MS = 10_000
 
 const napping = new Int32Array(new SharedArrayBuffer(4))
 export const nap = (ms: number): void => void Atomics.wait(napping, 0, 0, ms)
@@ -108,11 +108,23 @@ export class Sandbox {
     const request = new BigInt64Array(REQUEST_WORDS)
     request[0] = BigInt(Sys.GETPID)
     writeSync(this.requests[process]!, new Uint8Array(request.buffer))
-    const end = Date.now() + BEGINS_MS
-    while (!this.hasAnswered(process, new BigInt64Array(1))) {
-      if (Date.now() > end) throw new Error("the sandbox for Linux doesn't begin")
+    this.waitForReply(process, "the sandbox for Linux doesn't begin")
+  }
+  /** The observer has no second program that could wake it. Read its outstanding reply
+   * without interrupting or reissuing a call that may already have changed the files.
+   */
+  finishObserver(number: number): bigint {
+    this.waiting.delete(OBSERVER.process)
+    return this.waitForReply(OBSERVER.process, `Linux observer did not answer call ${number}`)
+  }
+  private waitForReply(process: number, failure: string): bigint {
+    const end = performance.now() + REPLY_LIMIT_MS
+    const answer = new BigInt64Array(1)
+    while (!this.hasAnswered(process, answer)) {
+      if (performance.now() > end) throw new Error(failure)
       nap(NAP_MS)
     }
+    return answer[0]!
   }
   async close(): Promise<void> {
     this.child.kill("SIGKILL")
@@ -150,7 +162,7 @@ export class Sandbox {
       if (this.hasAnswered(process, answer)) return answer[0]!
       nap(NAP_MS)
       const state = this.stateOf(pid, number)
-      if (state === "over") return LEFT
+      if (state === "over") return this.hasAnswered(process, answer) ? answer[0]! : LEFT
       looks = state === "asleep" ? looks + 1 : 0
     }
     this.waiting.add(process)
@@ -177,7 +189,9 @@ export class Sandbox {
       return Number(now) === number && (number !== Sys.READ || !this.isIdle(outside))
         ? "asleep"
         : "at work"
-    } catch {
+    } catch (error) {
+      // /proc can lose the sleeping syscall between the state and syscall reads.
+      if ((error as NodeJS.ErrnoException).code === "EAGAIN") return "at work"
       return "over"
     }
   }

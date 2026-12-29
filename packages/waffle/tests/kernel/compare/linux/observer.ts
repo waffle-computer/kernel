@@ -1,7 +1,7 @@
 /** The calls of number 1 of a sandbox, for what the test itself has to make or to know. */
 import { Call } from "./call.ts"
 import { At, O, Sys } from "./numbers.ts"
-import { OBSERVER, type Sandbox } from "./sandbox.ts"
+import { LEFT, OBSERVER, type Sandbox, WAITS } from "./sandbox.ts"
 
 /** Where it gets results, behind the texts that it passes. */
 const FAR = 65536
@@ -13,7 +13,9 @@ type Arg = number | null
 export class Observer {
   /** Where a call may write up to `MOST` bytes. */
   readonly out: number
-  constructor(private readonly sandbox: Sandbox) {
+  constructor(
+    private readonly sandbox: Pick<Sandbox, "addressOf" | "put" | "get" | "call" | "finishObserver">,
+  ) {
     this.out = sandbox.addressOf(OBSERVER.process, FAR)
   }
   /** What the call has returned. This one has to work. */
@@ -28,7 +30,9 @@ export class Observer {
       call.give(Uint8Array.from(`${text}\0`, (letter) => letter.charCodeAt(0))),
     )
     const all = args.map((arg) => arg ?? places.shift()!)
-    return Number(this.sandbox.call(OBSERVER, number, ...all))
+    const answer = this.sandbox.call(OBSERVER, number, ...all)
+    if (answer === LEFT) throw new Error(`Linux observer exited during call ${number}`)
+    return Number(answer === WAITS ? this.sandbox.finishObserver(number) : answer)
   }
   /** What the last call wrote to `out`. */
   told(length: number): Uint8Array {
