@@ -49,7 +49,7 @@ withKind()
 /** The first two descriptors of the caller are in the folder, and so is its directory. */
 function isInFolder(h: Hand, fdFlags = 0): void {
   const { world } = h
-  const folder = mountOutside(world.files)
+  const folder = mountOutside(world)
   openInFolder(world, folder, { ticket: PLACE })
   openInFolder(world, folder, { fd: 0, ticket: FIRST, fdFlags })
   openInFolder(world, folder, { fd: 1, ticket: SECOND, fdFlags })

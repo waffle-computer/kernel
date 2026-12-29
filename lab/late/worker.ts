@@ -1,5 +1,6 @@
 /** A Worker whose page brings files late. */
-import { type MountOptions, Volumes } from "../../packages/waffle/kernel/core.ts"
+import { volumesFor } from "../../packages/waffle/tests/kernel/core/volume-calls.ts"
+import type { MountOptions } from "../../packages/waffle/kernel/core.ts"
 import { ops, running } from "../combined/worker.ts"
 
 Object.assign(ops, {
@@ -13,11 +14,11 @@ Object.assign(ops, {
   },
   mount(path: string, options?: MountOptions) {
     const { files, host } = running()
-    return files.patient(() => new Volumes(files, host.core).mount(path, options))
+    return files.patient(() => volumesFor(host).mount(path, options))
   },
   unmount(path: string) {
     const { files, host } = running()
-    return files.patient(() => new Volumes(files, host.core).unmount(path))
+    return files.patient(() => volumesFor(host).unmount(path))
   },
   giveDir(path: string): Promise<number> {
     const { files } = running()

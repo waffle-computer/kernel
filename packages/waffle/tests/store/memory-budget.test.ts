@@ -1,6 +1,6 @@
 /** All files in memory have a budget together, whatever volume they are in. Only the system's own files have a room beside it. */
+import { type Mounts, volumesFor } from "../kernel/core/volume-calls.ts"
 import { afterAll, expect, test } from "bun:test"
-import type { RustCore } from "../../kernel/core/core.ts"
 import { Making } from "../../kernel/core/making.ts"
 import { openVolume } from "../../store/disk/volume.ts"
 import { check } from "../kernel/audit/store.ts"
@@ -13,7 +13,6 @@ import {
   OpenFlag,
   PAGE,
   StoreErrno,
-  Volumes,
 } from "../kernel/core.ts"
 import { diskSide } from "../kernel/disk-side.ts"
 import { chooseForFile } from "../kernel/scene.ts"
@@ -35,7 +34,7 @@ interface Wanted {
 }
 interface Budget {
   readonly store: Programs
-  readonly volumes: Volumes
+  readonly volumes: Mounts
   mount(path: string, wanted: Wanted): void
   /** So many pages count for all files in memory together. */
   taken(): number
@@ -57,7 +56,7 @@ function inBudget(memoryPages: number, wanted: Readonly<Record<string, Wanted>>)
   }
   return {
     store,
-    volumes: new Volumes(world.files, world.kernel.core as RustCore | undefined),
+    volumes: volumesFor(world),
     mount,
     taken: () => store.w[mountRow(FIRST_VOLUME) + MountField.PAGES]!,
   }

@@ -1,4 +1,5 @@
 /** `/etc/machine-id` and the time zones, as programs find them. */
+import { volumesFor } from "../../../core/volume-calls.ts"
 import { afterAll, expect, test } from "bun:test"
 import { readZoneTzif } from "../../../../../core/tz/loader.ts"
 import type { ZoneEntry } from "../../../../../core/tz/lookup.ts"
@@ -10,7 +11,7 @@ import { addNameFiles } from "../../../../../kernel/page/own/name-files.ts"
 import { Supplies } from "../../../../../kernel/page/own/supplies.ts"
 import { LOCALTIME, ZONES, Zones } from "../../../../../kernel/page/own/zones.ts"
 import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
-import { MountField, mountRow, StoreErrno as Errno, Volumes } from "../../../core.ts"
+import { MountField, mountRow, StoreErrno as Errno } from "../../../core.ts"
 import type { Beside } from "../../beside.ts"
 import { machineOf } from "./machine.ts"
 import { chooseForFile } from "../../../scene.ts"
@@ -105,7 +106,8 @@ test("the files for names are there, and what somebody else has put in their pla
 })
 test("a start that was cut short leaves no half of a file for names", async () => {
   const { files, beside } = machineOf()
-  const volume = new Volumes(files).mount("/etc", { pages: 0 })
+  const volume = volumesFor(beside.world).mount("/etc", { pages: 0 })
+  expect(volume).toBeGreaterThan(0)
   await expect(addNameFiles(new AsRoot(files))).rejects.toMatchObject({ errno: Errno.NOSPC })
   expect(beside.root.isThere("/etc/hosts")).toBe(false)
   files.w[mountRow(volume) + MountField.LIMIT] = 64
@@ -163,7 +165,7 @@ test("a page in another zone changes the link that a page has made", async () =>
   const { files, beside } = machineOf()
   await zonesIn(files)
   // The next page has the same volume, but nothing of what was mounted in it.
-  expect(new Volumes(files).unmount(ZONES)).toBe(0)
+  expect(volumesFor(beside.world).unmount(ZONES)).toBe(0)
   await zonesIn(files, "Europe/Paris")
   expect(beside.root.readlink(LOCALTIME)).toBe(`${ZONES}/Europe/Paris`)
 })

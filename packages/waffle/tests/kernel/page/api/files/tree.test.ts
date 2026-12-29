@@ -1,7 +1,8 @@
 /** Listing, looking up, moving and removing files. */
+import { volumesFor } from "../../../core/volume-calls.ts"
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { Errno } from "../../../../../vfs/errno.ts"
-import { FileSystem, Volumes } from "../../../core.ts"
+import { FileSystem } from "../../../core.ts"
 import { onceAfter, onceBefore } from "./around.ts"
 import { Disk, errnoOf, fileRuntime, type FileRuntime, type Wanted } from "./file-runtime.ts"
 import { chooseForFile } from "../../../scene.ts"
@@ -178,8 +179,8 @@ test("what cannot go away says why, and nothing of it goes", async () => {
   expect(await filesystem.stat("/work/tree/file")).toBeDefined()
 })
 test("nothing of a tree goes as long as a folder of the computer is mounted in it", async () => {
-  const { filesystem, files } = await start()
-  const volumes = new Volumes(files)
+  const { filesystem, beside } = await start()
+  const volumes = volumesFor(beside.world)
   await filesystem.writeFile("/work/tree/file", "x")
   await filesystem.mkdirp("/work/tree/inner/folder")
   expect(volumes.mount("/work/tree/inner/folder", { outside: true })).toBeGreaterThan(0)

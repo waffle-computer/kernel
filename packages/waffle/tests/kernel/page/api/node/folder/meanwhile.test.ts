@@ -1,4 +1,5 @@
 /** What a call answers when somebody else changes, in the middle of it, what it is about. */
+import { volumesFor } from "../../../../core/volume-calls.ts"
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import { writeFileSync } from "node:fs"
 import {
@@ -28,7 +29,6 @@ import {
   P,
   ROOT_INO,
   type RustCore,
-  Volumes,
 } from "../../../../core.ts"
 import { chooseForFile } from "../../../../scene.ts"
 import { AT_CWD, broken, makeWorld, newWorker, OTHER, type World } from "../../../../world.ts"
@@ -93,7 +93,7 @@ function putsDirectoryInPlace(path: string): void {
   const { by, files, seat } = other
   files.find(ROOT_INO, FOLDER, true)
   const { directory } = files.paths.outside
-  expect(new Volumes(world.files).unmount(FOLDER)).toBe(0)
+  expect(volumesFor(world).unmount(FOLDER)).toBe(0)
   let made = -1
   for (let i = 0; i < MOST_NEW && made !== directory; i++) {
     expect(by.mkdir(seat.proc, AT_CWD, `${path}${i}`, 0o777)).toBe(0)
@@ -238,7 +238,7 @@ test.if(core !== Core.TYPESCRIPT)(
 test("a file isn't opened when its folder was unmounted before the program had it", () => {
   let unmounted = -1
   const before = openIn(tree).length
-  meanwhile = () => void (unmounted = new Volumes(world.files).unmount(FOLDER))
+  meanwhile = () => void (unmounted = volumesFor(world).unmount(FOLDER))
   expect(openFile(world, "file")).toBe(-ENOENT)
   expect(unmounted).toBe(0)
   expect(openIn(tree).length).toBe(before)
@@ -261,7 +261,7 @@ for (const [what, call] of Object.entries(WITH_PATH))
       rust.spend = (calls) => {
         rust.spend = spend
         spend(calls)
-        expect(new Volumes(other.files).unmount(FOLDER)).toBe(0)
+        expect(volumesFor(other).unmount(FOLDER)).toBe(0)
         table.shut()
         const { by, seat } = other
         const fd = by.open(seat.proc, AT_CWD, path, true, Open.CREAT, Access.Read, 0, 0o644)

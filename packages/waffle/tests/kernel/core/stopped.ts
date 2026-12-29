@@ -3,6 +3,7 @@
  * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core, and
  * of a Worker that goes on after such a call, as when a stack is full.
  */
+import { volumesFor } from "./volume-calls.ts"
 import { ALL_ROOM, giveMemory, GROWTH_LIMITS, needs } from "../given-memory.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
 import {
@@ -33,7 +34,6 @@ import {
   STEP_LOOKS,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { Network, NETWORK_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
@@ -349,8 +349,6 @@ function worksWhereNamesCome(h: Hand): void {
   chdir(h, NAMES_COME)
   thread(h, true)
 }
-const volumes = ({ world: { files, kernel } }: Hand): Volumes =>
-  new Volumes(files, kernel.core as RustCore | undefined)
 /** A file of `/proc` that is the same at every try. */
 function aText(h: Hand): void {
   h.addProc()
@@ -1030,20 +1028,20 @@ const single: Readonly<Record<string, Stop>> = {
     prepare: (h) => h.addProc(),
     call: (h) => h.open("/proc/self/stat"),
   },
-  "mount a volume": { call: (h) => volumes(h).mount("/open/d") },
+  "mount a volume": { call: (h) => volumesFor(h.world).mount("/open/d") },
   "mount /proc": {
     prepare: (h) => h.world.root.mkdir("/proc"),
-    call: (h) => volumes(h).mount("/proc", { computed: true }),
+    call: (h) => volumesFor(h.world).mount("/proc", { computed: true }),
   },
   // Its files go in changes of their own.
   "unmount a volume with files": {
     prepare: (h) => {
-      volumes(h).mount("/open/d")
+      volumesFor(h.world).mount("/open/d")
       for (const path of ["/open/d/one", "/open/d/one/two", `/open/d/${LONG}2`]) mkdir(h, path)
       fill(h, h.open("/open/d/one/file", { flags: Open.CREAT, write: true }), 9000)
       h.world.five.close(0)
     },
-    call: (h) => volumes(h).unmount("/open/d"),
+    call: (h) => volumesFor(h.world).unmount("/open/d"),
     several: true,
   },
   // It also notes how long the machine has had nothing to do, and that depends on when it is tried.
