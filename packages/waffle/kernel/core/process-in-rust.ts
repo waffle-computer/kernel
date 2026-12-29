@@ -1,11 +1,11 @@
 /** The process that owns the page's pipes and starts its programs. Each change takes its lock in Rust. */
 import { WaitEvent, WaitFor } from "../core-ts/combined/kernel/kernel.ts"
-import { USER } from "../core-ts/combined/kernel/layout.ts"
+import { USER, WOULD_BLOCK } from "../core-ts/combined/kernel/layout.ts"
 import { EventsInRust } from "./events-in-rust.ts"
 import type { PipePair } from "./host-calls.ts"
 import type { PageCore } from "./page.ts"
 import { PipesInRust } from "./pipes-in-rust.ts"
-import { WaitHow } from "./shared-numbers.ts"
+import { InputDemand, WaitHow } from "./shared-numbers.ts"
 import { required, StartingInRust } from "./starting-in-rust.ts"
 
 const WAIT_FOR_EXIT = WaitEvent.Ended << WaitHow.EVENTS_SHIFT
@@ -31,8 +31,23 @@ export class ProcessInRust {
   starting(request: Uint8Array, first: boolean): StartingInRust {
     return new StartingInRust(this.core, this.slot, request, first)
   }
-  makePipes(count: number): readonly PipePair[] | number {
-    return required(this.core, "make pipes", (rust) => rust.pipes(this.slot, count))
+  makePipes(count: number, deferred: boolean): readonly PipePair[] | number {
+    return required(this.core, "make pipes", (rust) => rust.pipes(this.slot, count, deferred))
+  }
+  inputWanted(fd: number): boolean | typeof WOULD_BLOCK {
+    const demand = required(this.core, "check input demand", (rust) =>
+      rust.inputDemand(this.slot, fd),
+    )
+    switch (demand) {
+      case InputDemand.Gone:
+        return false
+      case InputDemand.Waiting:
+        return WOULD_BLOCK
+      case InputDemand.Wanted:
+        return true
+      default:
+        throw new RangeError(`Invalid input demand ${demand}`)
+    }
   }
   read(fd: number, most: number): Uint8Array<ArrayBuffer> | number {
     return required(this.core, "read pipe", () => this.pipes.read(fd, most))

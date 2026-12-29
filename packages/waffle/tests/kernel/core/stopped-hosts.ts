@@ -244,7 +244,9 @@ const PAGES: Readonly<Record<string, Stop>> = {
   },
   "several pipes of the page": {
     prepare: (h) => setProcessWord(h.world.kernel, h.task.slot, P.IsPage, 1),
-    call: (h) => h.world.kernel.pipes(h.task.slot, 3),
+    // Rust arms the first pipe in the same change that allocates the batch.
+    call: ({ world: { kernel }, task }) =>
+      kernel.core ? kernel.core.pipes(task.slot, 3, true) : kernel.pipes(task.slot, 3),
   },
   "end a Worker that rests": {
     prepare: ({ world: { words } }) => {

@@ -3,7 +3,8 @@ import { startFor } from "../processes.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { EventsInRust } from "../../../kernel/core/events-in-rust.ts"
 import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
-import { Answer } from "../../../kernel/core/shared-numbers.ts"
+import { Answer, InputDemand } from "../../../kernel/core/shared-numbers.ts"
+import { openStreams } from "../../../kernel/page/api/streams.ts"
 import { Notices } from "../../../kernel/page/own/notices.ts"
 import { PageProcess, type StartPlan } from "../../../kernel/page/own/process.ts"
 import { Errno, G, NONE, P, PageInRust, Start } from "../core.ts"
@@ -278,5 +279,95 @@ withPage("an unanswered count cannot report that a program tree has ended", asyn
     await expect(program.left).rejects.toThrow(/count/)
   } finally {
     counted.mockRestore()
+  }
+})
+
+withPage(
+  "a deferred input waits and opens without a TypeScript update",
+  async ({ process, kernel, core }) => {
+    const update = spyOn(kernel, "update")
+    const demand = spyOn(core!.ready!, "inputDemand")
+    const bytes = Uint8Array.of(7)
+    const stdin = () =>
+      new ReadableStream<Uint8Array>({
+        start(source) {
+          source.enqueue(bytes)
+          source.close()
+        },
+      })
+    try {
+      const streams = await openStreams(process, { stdin })
+      const over = Promise.withResolvers<void>()
+      const carried = streams.carry(over.promise)
+      expect(demand.mock.results[0]?.value).toBe(InputDemand.Waiting)
+      expect(await process.take(streams.given[0], 1)).toEqual(bytes)
+      expect(demand.mock.results.at(-1)?.value).toBe(InputDemand.Wanted)
+      expect(await process.take(streams.given[0], 1)).toBeUndefined()
+      await streams.handedOver()
+      over.resolve()
+      await carried
+      await streams.close()
+      expect(update).not.toHaveBeenCalled()
+    } finally {
+      demand.mockRestore()
+      update.mockRestore()
+    }
+  },
+)
+
+withPage(
+  "only stdin waits for demand and the last reader can leave first",
+  async ({ process, core }) => {
+    const pairs = await process.pipes(2, true)
+    const [read, write] = pairs[0]!
+    const output = pairs[1]![1]
+    const demand = spyOn(core!.ready!, "inputDemand")
+    try {
+      const open = () => false
+      const waiting = process.whenReading(write, open)
+      expect(demand.mock.results[0]?.value).toBe(InputDemand.Waiting)
+      expect(await process.whenReading(output, open)).toBe(true)
+      await process.close(read)
+      process.goOn()
+      expect(await waiting).toBe(false)
+      expect(demand.mock.results.at(-1)?.value).toBe(InputDemand.Gone)
+    } finally {
+      demand.mockRestore()
+    }
+  },
+)
+
+withPage(
+  "a cancelled input never asks about the next pipe with its number",
+  async ({ process, core }) => {
+    const [read, write] = (await process.pipes(1, true))[0]!
+    let closed = false
+    const waiting = process.whenReading(write, () => closed)
+    closed = true
+    await process.close(read)
+    await process.close(write)
+    const [, next] = (await process.pipes(1))[0]!
+    expect(next).toBe(write)
+    const demand = spyOn(core!.ready!, "inputDemand")
+    try {
+      process.goOn()
+      expect(await waiting).toBe(false)
+      expect(demand).not.toHaveBeenCalled()
+      expect(await process.whenReading(next, () => false)).toBe(true)
+      expect(demand).toHaveBeenCalled()
+    } finally {
+      demand.mockRestore()
+    }
+  },
+)
+
+withPage("a refused demand check cannot open a source in TypeScript", async ({ process, core }) => {
+  const [, write] = (await process.pipes(1, true))[0]!
+  const refused = spyOn(core!.ready!, "inputDemand").mockReturnValueOnce(Answer.NOT_HERE)
+  try {
+    await expect(process.whenReading(write, () => false)).rejects.toMatchObject({ errno: Errno.IO })
+    expect(refused).toHaveBeenCalled()
+  } finally {
+    refused.mockRestore()
   }
 })

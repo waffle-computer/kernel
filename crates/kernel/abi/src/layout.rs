@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all that the page, its Workers and the core have to agree about. Each of them has to say the same one.
-pub const VERSION: i32 = -1982264543;
+pub const VERSION: i32 = 154176677;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -1734,6 +1734,11 @@ pub mod claimed {
 pub mod pipe_ends {
     pub const READS: u32 = 65535;
     pub const WRITES_SHIFT: u32 = 16;
+}
+crate::numbered! { InputDemand
+    Gone = 0,
+    Waiting = 1,
+    Wanted = 2,
 }
 pub mod wait_how {
     pub const RETURNS: i32 = 1;
