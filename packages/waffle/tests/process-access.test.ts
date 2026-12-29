@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test"
+import { InterruptProfile } from "../core/interrupt-profile.ts"
 import { inspectDefaultLauncherAbi } from "../core/preview1-abi.js"
 import { rewriteInterrupts } from "../interrupt/rewriter.js"
+import { loadWafflify } from "../interrupt/wafflify-prepare.ts"
 import { wantedBy } from "../kernel/abi/wanted.ts"
 import { I32 } from "../kernel/worker/wasm-code.ts"
 import { build } from "./kernel/worker/module.ts"
@@ -13,6 +15,7 @@ function program(name: string, arity: number): Uint8Array<ArrayBuffer> {
   })
 }
 
+const prepare = await loadWafflify()
 const retired = {
   exec_access: 4,
   inherited_fd: 1,
@@ -33,6 +36,7 @@ for (const [name, arity] of Object.entries(retired)) {
       reason: `unsupported import runtime_proc.${name}`,
     })
     expect(() => rewriteInterrupts(bytes)).toThrow(`unsupported runtime_proc import ${name}`)
+    expect(() => prepare(bytes, InterruptProfile.Ordinary)).toThrow(name)
     expect(() => wantedBy(module)).toThrow(`runtime_proc.${name}`)
   })
 }
@@ -43,6 +47,7 @@ test("the same program can use the child and descriptor calls", () => {
     const bytes = program(name, arity)
     expect(inspectDefaultLauncherAbi(bytes, { rewritten: false }).valid).toBe(true)
     expect(() => rewriteInterrupts(bytes)).not.toThrow()
+    expect(() => prepare(bytes, InterruptProfile.Ordinary)).not.toThrow()
     expect(wantedBy(new WebAssembly.Module(bytes))).toEqual([{ module: "runtime_proc", name }])
   }
 })
