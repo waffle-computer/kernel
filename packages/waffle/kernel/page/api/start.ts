@@ -1,9 +1,9 @@
 /** A runtime on the new kernel, from its start to its end. It is put together from the groups' calls here, and nowhere else. */
 import type { Runtime, RuntimeOptions } from "../../../runtime.ts"
 import type { RuntimeFilesystem } from "../types/files.ts"
-import { FirstCore } from "../first-core.ts"
+import { fetchModule } from "../first-core.ts"
 import { FirstWorkers } from "../first-workers.ts"
-import { loadScript } from "../runtime-files.ts"
+import { fetchJson, FirstFiles, loadScript } from "../runtime-files.ts"
 import { makeSiteEntry } from "../site-entry.ts"
 import type { StartLimit } from "../start-limit.ts"
 import { bootOf } from "./boot.ts"
@@ -46,24 +46,26 @@ export const startWith =
   ): StartMachine =>
   async (options, onError, life, supplies) => {
     const { plan, signal, lockWaiting } = life
-    const { program, disk, core } = plan.sources
+    const { program, disk, core, manifest } = plan.sources
     const first = new FirstWorkers()
-    const firstCore = new FirstCore()
+    const files = new FirstFiles()
     // That may take for as long as a person looks at the other tab.
     void lockWaiting.then(first.end)
     // The browser may stop a page that is left before the start has ended everything else.
     signal.addEventListener("abort", first.end, { once: true })
-    signal.addEventListener("abort", firstCore.end, { once: true })
+    signal.addEventListener("abort", files.end, { once: true })
     try {
+      // All program downloads wait for this small list. Ask before the Worker scripts and the core compete with it.
+      const getManifest = manifest === undefined ? undefined : files.begin(fetchJson, manifest)
       if (plan.volume !== undefined) first.begin(disk)
       first.begin(program)
-      if (core) firstCore.begin(core())
+      const getModule = core && files.begin(fetchModule, core())
       const { startMachine } = await loadScript(get, import.meta.url, { signal, startLimit })
-      const begun = { ...life, makeWorker: first.make, getModule: firstCore.get }
+      const begun = { ...life, makeWorker: first.make, getModule, getManifest }
       return await startMachine(options, onError, begun, supplies)
     } finally {
       first.end()
-      firstCore.end()
+      files.end()
     }
   }
 const startInPage = startWith(() => import("../own/machine.ts"))
