@@ -377,7 +377,11 @@ export const TOLD_CASES: Readonly<Record<string, Case>> = {
     // Both descriptors are closed. Each user still has a working directory.
     const looks: readonly [name: string, look: Look, expected: string][] = [
       ["audit", (kernel, afterKind) => auditKernel(kernel, { afterKind }).join("; "), ""],
-      ["counts", (kernel, afterKind) => String(countsOf(kernel, afterKind).files), String(USERS.length)],
+      [
+        "counts",
+        (kernel, afterKind) => String(countsOf(kernel, afterKind).files),
+        String(USERS.length),
+      ],
     ]
     for (const [name, look, right] of looks) {
       f.equal(
