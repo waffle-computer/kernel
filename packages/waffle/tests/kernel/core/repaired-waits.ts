@@ -1,5 +1,6 @@
-/** TypeScript checks O_NONBLOCK again after a wake that did not come from the file. */
-import { Clock, FdFlag } from "../../../kernel/abi/wire.ts"
+/** TypeScript checks O_NONBLOCK again after every wake. */
+import { Clock, FdFlag, TIMER_ABSTIME } from "../../../kernel/abi/wire.ts"
+import { MaskChange } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { Disposition, Errno, P, Signal } from "../core.ts"
 import { WORKER } from "../world.ts"
@@ -7,7 +8,7 @@ import { eventsOf } from "./eventful.ts"
 import { setOf } from "./eventful-program.ts"
 import { type Cases, type Findings, isInRust, onWaits } from "./findings.ts"
 import { BUFFER } from "./program.ts"
-import { childOf } from "./relatives.ts"
+import { childOf, secondThread } from "./relatives.ts"
 import { onWaits as parks, Talker, two } from "./talker.ts"
 import { Kind, newEnds, newHand } from "./two-ends.ts"
 import { WatchProgram } from "./watching-program.ts"
@@ -58,6 +59,92 @@ const readCases: Cases = Object.fromEntries(
 
 export const waitCases: Cases = {
   ...readCases,
+  "a late flag never ends an eventfd read that another reader beat"(f) {
+    const h = newHand()
+    eventsOf(h.world)
+    const reader = new WatchProgram(h)
+    const other = new WatchProgram(h)
+    const fd = reader.eventfd(0)!
+    other.by = childOf(h, h.task, WORKER)
+    const waits = onWaits(
+      reader,
+      () => {
+        f.equal("set the flag", h.world.by.setFlags(other.by!, fd, FdFlag.NONBLOCK), 0)
+        f.equal("first write", other.add(fd, 1n), 0)
+        f.equal("first read", other.take(fd), 1n)
+      },
+      () => f.equal("second write", other.add(fd, 2n), 0),
+    )
+    f.equal("read", reader.take(fd), 2n)
+    f.equal("waits", waits(), 2)
+    f.equal("next read", reader.take(fd), Errno.AGAIN)
+    f.isWhole(h)
+  },
+  "a late flag never ends a timerfd read that another reader beat"(f) {
+    const h = newHand()
+    eventsOf(h.world)
+    const reader = new WatchProgram(h)
+    const other = new WatchProgram(h)
+    const fd = reader.timerfd(Clock.MONOTONIC)!
+    other.by = childOf(h, h.task, WORKER)
+    const expire = () =>
+      f.equal("expire", other.setTime(fd, { first: 1n, period: 0n }, TIMER_ABSTIME), 0)
+    const waits = onWaits(
+      reader,
+      () => {
+        f.equal("set the flag", h.world.by.setFlags(other.by!, fd, FdFlag.NONBLOCK), 0)
+        expire()
+        f.equal("first tick", other.take(fd), 1n)
+      },
+      expire,
+    )
+    f.equal("second tick", reader.take(fd), 1n)
+    f.equal("waits", waits(), 2)
+    f.equal("next read", reader.take(fd), Errno.AGAIN)
+    f.isWhole(h)
+  },
+  "a late flag never ends a signalfd read when another thread takes the signal"(f) {
+    const h = newHand()
+    eventsOf(h.world)
+    const reader = new WatchProgram(h)
+    const other = new WatchProgram(h)
+    const { kernel, by } = h.world
+    const fd = reader.signalfd(-1, setOf(Signal.HUP))!
+    kernel.changeMask(h.task.slot, MaskChange.Block, (1 << Signal.INT) | (1 << Signal.HUP))
+    other.by = secondThread(h)
+    const waits = onWaits(
+      reader,
+      () => {
+        f.equal("set the flag", by.setFlags(other.by!, fd, FdFlag.NONBLOCK), 0)
+        kernel.kill(h.task.pid, Signal.INT)
+        // Updating the mask wakes the file's list as well as the process.
+        f.equal("change mask", other.signalfd(fd, setOf(Signal.INT)), fd)
+        f.equal("first signal", other.takeSignals(fd), "2 0 0 0")
+      },
+      () => kernel.kill(h.task.pid, Signal.INT),
+    )
+    f.equal("second signal", reader.takeSignals(fd), "2 0 0 0")
+    f.equal("waits", waits(), 2)
+    f.equal("next read", reader.takeSignals(fd), Errno.AGAIN)
+    f.isWhole(h)
+  },
+  "a late flag never ends a socket read that another reader beat"(f) {
+    const [h, reader, other] = two(f)
+    const [one, there] = reader.pair()
+    const waits = parks(
+      reader,
+      () => {
+        f.equal("set the flag", h.world.by.setFlags(other.program.by!, one, FdFlag.NONBLOCK), 0)
+        f.equal("first send", other.send(there, 1, 1), 0)
+        other.receives(one, 1, 1)
+      },
+      () => f.equal("second send", other.send(there, 2, 1), 0),
+    )
+    reader.receives(one, 2, 1)
+    f.equal("waits", waits(), 2)
+    f.equal("next read", reader.receive(one), Errno.AGAIN)
+    f.isWhole(h)
+  },
   "a late O_NONBLOCK leaves a write waiting for room in an eventfd"(f) {
     const h = newHand()
     eventsOf(h.world)

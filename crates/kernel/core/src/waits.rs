@@ -12,7 +12,7 @@
 use crate::calls::Caller;
 use crate::held::{Step, hold};
 use crate::terminals;
-use abi::layout::{Errno, feature, kernel, store};
+use abi::layout::{Errno, FileKind, feature, kernel, store};
 use abi::times::{Handled, Limit, Milliseconds, Moment};
 use abi::{Reply, Seen, Stop};
 use ground::Cut;
@@ -31,12 +31,22 @@ pub fn wait_in(locked: Locked, me: Caller, file: FileId, list: &WaitList) -> See
     hold(locked, me, file);
     wait_on(locked, me.slot, list)
 }
-/// A page-wide wake leaves the thread on its list. Only a wake from the list itself makes a later O_NONBLOCK count.
-/// A bit left by a poll or an interrupted call does not belong to this call.
+/// A late O_NONBLOCK cannot end a wait on an unrelated wake. Linux also samples the flag only once for
+/// eventfd, timerfd, signalfd and sockets, even when a competing reader takes what woke this list.
+/// The site belongs to this call. A bit left by poll or by an interrupted call alone is never enough.
 #[inline(always)]
 pub fn may_wait(me: Caller, file: FileId, list: &WaitList) -> bool {
-    !file.row().flags().get().is_nonblocking()
-        || me.thread.wait_list().is(WaitSite::of(list)) && is_on(list, me.slot)
+    if !file.row().flags().get().is_nonblocking() {
+        return true;
+    }
+    if !me.thread.wait_list().is(WaitSite::of(list)) {
+        return false;
+    }
+    is_on(list, me.slot)
+        || matches!(
+            file.row().kind().get(),
+            Some(FileKind::Event | FileKind::Timer | FileKind::Signal | FileKind::Socket)
+        )
 }
 
 #[inline(always)]
