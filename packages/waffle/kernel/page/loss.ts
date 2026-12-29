@@ -39,7 +39,9 @@ export const hasLostVolume = ({
 }: Pick<Marked, "isLost" | "isDurable">): boolean => isLost && isDurable
 /** What is still in memory is no file of the page any more. */
 export function mustHaveVolume(files: Marked): void {
-  // Its disk Worker is gone then too, but that is not why.
+  const isLost = hasLostVolume(files)
+  // The disk Worker is gone after a broken table too, but that is no lost volume. It notes the table before its end, so this looks for
+  // the note last.
   files.mustBeWhole()
-  if (hasLostVolume(files)) throw lostError(lossOf(files.w).message)
+  if (isLost) throw lostError(lossOf(files.w).message)
 }

@@ -160,8 +160,8 @@ async function orStopped<T>(
     return await work()
   } catch (error) {
     // The disk Worker marks its end before the page hears of it, and nobody tells the page any more once the machine stops. When it has
-    // ended because of a broken table, the volume is not lost.
-    if (!kernel.broken.found() && hasLostVolume(files)) life.ownership.lose(lossOf(files.w))
+    // ended because of a broken table, the volume is not lost. It has noted that before its end, so this looks for the note last.
+    if (hasLostVolume(files) && !kernel.broken.found()) life.ownership.lose(lossOf(files.w))
     // What goes wrong here is for `dispose()`, which asks for that end again.
     await stop().catch(() => ending.onClose(async () => void (await stop())))
     throw error

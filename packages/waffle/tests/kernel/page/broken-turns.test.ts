@@ -1,6 +1,7 @@
 /** What calls of the page on files say when a table is found broken: those that wait for a turn, the lock or the disk, and later ones. */
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
+import { mustHaveVolume } from "../../../kernel/page/loss.ts"
 import { Steps } from "../../../kernel/page/own/files/steps.ts"
 import type { PageFiles } from "../../../kernel/page/page-files.ts"
 import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
@@ -55,6 +56,24 @@ function breakOther(files: PageFiles): string {
   const row = (entry - at.dentry) / DentryField.WORDS
   return `Error: Broken kernel table: entry without child at row ${row}`
 }
+
+// The disk Worker does both right after the page's first look, whichever that is: it notes the table, and then marks its end.
+test("a page that stands still between its two looks names the table, and no lost volume", () => {
+  let looks = 0
+  const isThere = (): boolean => looks++ > 0
+  const files = {
+    w: machineOf().files.w,
+    isDurable: true,
+    get isLost(): boolean {
+      return isThere()
+    },
+    mustBeWhole(): void {
+      if (isThere()) throw new Error(BROKEN)
+    },
+  }
+  expect(() => mustHaveVolume(files)).toThrow(BROKEN)
+  expect(looks).toBe(2)
+})
 
 rustOnly("a call that waits for the disk names the table, and so do those behind it", async () => {
   const { files, kernel } = machineOf()
