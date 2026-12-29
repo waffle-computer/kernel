@@ -412,9 +412,9 @@ fn move_name(
     other: Aside,
 ) -> Result<bool, Refusal> {
     let ms = host::now(outside);
-    edit(outside, me.worker, |edit| {
+    edit(outside, me.worker, move |edit| {
         let quiet = edit.quiet();
-        let first = given.by(quiet, me).and_then(|first| {
+        let first = given.by(quiet, me).and_then(move |first| {
             first.lay_out();
             Ok((first, Leaf::of(quiet, first)?))
         });
@@ -423,7 +423,8 @@ fn move_name(
             first => first?,
         };
         let found = Source::lookup(edit, source, first)?;
-        let of_second = |refusal| outside::of_second(me.area(), refusal);
+        let area = me.area();
+        let of_second = move |refusal| outside::of_second(area, refusal);
         let second = other.by(quiet, me).map_err(of_second)?;
         other.lay_out(second);
         let (from, entry) = match found {
