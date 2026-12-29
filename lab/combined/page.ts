@@ -2,7 +2,7 @@
 import { pageKey } from "../isolation/page-key.ts"
 import { whenOver } from "../../packages/waffle/kernel/page/over.ts"
 import { System, type SystemOptions } from "../../packages/waffle/kernel/page/system.ts"
-import { LANES, P } from "../../packages/waffle/kernel/core.ts"
+import { LANES, P, ProcState } from "../../packages/waffle/kernel/core.ts"
 import type { SlotCounts } from "../../packages/waffle/kernel/worker/instances/slots.ts"
 import { GUEST_NAMES } from "../../packages/waffle/tests/kernel/guest-names.ts"
 import { type BehindLanes, putBehindLanes } from "../../packages/waffle/tests/kernel/hosts/lanes.ts"
@@ -18,6 +18,8 @@ type BootOptions = Omit<SystemOptions, "host"> & { readonly host?: SystemOptions
 let system: System | undefined
 let locks: SuspendableLocks | undefined
 let printed = ""
+/** Longer than any program needs to get into the queue. */
+const QUEUED_WITHIN_MS = 5000
 /** So many processes are there before any program. With the core in Rust the page has one for its files, and keeps it. */
 let kept = 0
 /** The system that runs now. */
@@ -107,6 +109,21 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   },
   async printed() {
     return printed
+  },
+  /**
+   * Like `begin`, and ends the Worker for lanes once that has put the program `name` into the queue. The page has no turn in
+   * between, so it never gets the message with what that Worker has compiled. False when nothing came into the queue.
+   */
+  async beginAndLose(script: string, name: string) {
+    const { kernel, image } = system!
+    const module = image.entries.findIndex((entry) => entry.name === name)
+    const isQueued = (_: unknown, slot: number): boolean => kernel.proc(slot, P.State) === ProcState.Ready && kernel.proc(slot, P.JobModule) === module
+    // Whoever has the lock may not be done with it.
+    const isThere = (): boolean => !kernel.mutex.holder && Array.from({ length: kernel.procHigh }, isQueued).includes(true)
+    void ops.begin!(script as never)
+    for (const end = performance.now() + QUEUED_WITHIN_MS; !isThere();) if (performance.now() > end) return false
+    await system!.kill(LANES, false)
+    return true
   },
   /** The Worker in which a process runs. */
   async workerOf(pid: number) {
