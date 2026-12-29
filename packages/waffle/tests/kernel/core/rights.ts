@@ -33,6 +33,7 @@ import {
 import { answering, makeWorld, newWorker, OTHER, WORKER } from "../world.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, runCases } from "./findings.ts"
+import { PathRows } from "./path-rows.ts"
 import { OwnPage } from "./own-page.ts"
 import { mkdir } from "./programs.ts"
 import { grow, pathBy, TOP } from "./grown-tree.ts"
@@ -65,27 +66,21 @@ const NEEDS_STEPS = new Set([
   "a removal is over, also when somebody takes the lock before its file is freed",
 ])
 
-/** For whom the page acts, in both versions. */
+/** The page call and the policy applied to a program's observations. */
 class Both extends OwnPage {
-  private readonly rights = new Rights(this.files)
+  readonly rows = new PathRows(this.world)
+  private readonly rights = new Rights(this.rows.asRoot)
 
   /** For whom the page acts there, or which errno it gets. */
-  inTypeScript(name: string, { acts, expected }: Beside): string {
-    const { files, rights } = this
-    files.begin()
-    try {
-      files.actFor(0, 0)
-      if (expected) return userOf(rights.toTake(name, expected as FileFacts))
-      if (acts === ActsAs.Name) return userOf(rights.at([name]))
-      return userOf(acts === ActsAs.File ? rights.toChange(name) : rights.asOwner(name))
-    } finally {
-      files.abort(0)
-    }
+  expected(name: string, { acts, expected }: Beside): string {
+    const { rights } = this
+    if (expected) return userOf(rights.toTake(name, expected as FileFacts))
+    if (acts === ActsAs.Name) return userOf(rights.at([name]))
+    return userOf(acts === ActsAs.File ? rights.toChange(name) : rights.asOwner(name))
   }
   modeOf(path: string): number {
-    const stat = newStat()
-    const errno = this.files.stat(ROOT_INO, path, false, stat)
-    return errno < 0 ? errno : stat.mode & 0o7777
+    const seen = this.world.root.stat(path, false)
+    return typeof seen === "number" ? seen : seen.mode & 0o7777
   }
   inRust(name: string, beside: Beside): string {
     const { core } = this
@@ -117,17 +112,17 @@ function compare(f: Findings, both: Both, dice: Dice, said: Map<string, number>)
   for (let i = 0; i < PATHS; i++) {
     const name = `${TOP}/${pathBy(dice, 7)}`
     for (const acts of kinds) {
-      const want = both.inTypeScript(name, { acts })
+      const want = both.expected(name, { acts })
       f.equal(`${name}, ${acts}`, both.inRust(name, { acts }), want)
       said.set(`${acts}: ${want}`, (said.get(`${acts}: ${want}`) ?? 0) + 1)
     }
     const from = dice.below(2) === 0 ? name : `${TOP}/${pathBy(dice, 3)}`
     // Nobody takes `.` or `..` away.
-    if (DOTS.test(name) || both.files.stat(ROOT_INO, bare(from), false, other) < 0) continue
+    if (DOTS.test(name) || both.rows.asRoot.stat(ROOT_INO, bare(from), false, other) < 0) continue
     const beside = { acts: ActsAs.Name, expected: { ...other } }
     // The page takes away what a path means without its last slashes.
     const taken = bare(name)
-    const want = both.inTypeScript(taken, beside)
+    const want = both.expected(taken, beside)
     const got = both.inRust(taken, beside)
     // The two may differ in which errno it is.
     const isSame = want.startsWith("errno") ? got.startsWith("errno") : got === want
@@ -137,7 +132,7 @@ function compare(f: Findings, both: Both, dice: Dice, said: Map<string, number>)
 }
 
 const cases: Cases = {
-  "Rust and TypeScript say the same for paths by chance"(f) {
+  "the page acts for the expected user on paths by chance"(f) {
     const dice = new Dice(Number(process.env.SEED ?? 1))
     const said = new Map<string, number>()
     for (let i = 0; i < TREES; i++) {
@@ -368,7 +363,7 @@ const cases: Cases = {
     const [ABOVE, PLACE, OTHER_PLACE] = ["/above", "/above/place", "/other"] as const
     for (const path of [ABOVE, PLACE, OTHER_PLACE]) root.mkdir(path)
     const NO_PATH = ""
-    const now = (): number => both.files.w[Head.MOVED]!
+    const now = (): number => both.world.store[Head.MOVED]!
     const mount = (expected: StoreStat, moved = now(), mode = 0o755): number => {
       const rooted = { how: PathHow.KEEPS_NAME, moved }
       const beside = { acts: ActsAs.Itself, from: expected.row, expected, rooted }

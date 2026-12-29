@@ -1,7 +1,7 @@
 import { R } from "../../../store/disk/root.ts"
 import type { IoCall } from "./device.ts"
 import type { Medium } from "./medium.ts"
-import { recordIn, ROOT_BYTES } from "./whole-roots.ts"
+import { BLOCK, recordIn, ROOT_BYTES } from "./whole-roots.ts"
 
 /** What a write brings, or what a read finds. A case names one of these to say what it wants to hit. */
 export const Aim = {
@@ -68,7 +68,6 @@ export function touches({ at, length }: Bytes, block: number): boolean {
   return at < (block + 1) * BLOCK && at + length > block * BLOCK
 }
 
-const BLOCK = 4096
 const BLOCK_WORDS = BLOCK / 4
 /**
  * How the blocks of the format begin that say what they are. This is here once more on purpose: with another format, or a new
@@ -97,22 +96,37 @@ const PLAIN_WORDS = words(R.LOG_BLOCK, R.TREE).concat(
 )
 const KNOWN_WORDS = PLAIN_WORDS.concat(MARK_WORDS, TREE_WORDS, LOSS_WORDS)
 
+/** A piece of the log that says which contents belong to a commit. */
+export const isLog = (bytes: Uint8Array): boolean =>
+  begins(wordsOf(bytes.subarray(0, 8)), LOG_MAGIC)
+
 const wordsOf = (bytes: Uint8Array): Int32Array =>
   new Int32Array(bytes.slice(0, bytes.length - (bytes.length % 4)).buffer)
 const isEmpty = (found: Int32Array): boolean => found.every((word) => word === 0)
 const isSame = (a: Int32Array, b: Int32Array): boolean =>
   a.length === b.length && a.every((word, index) => word === b[index])
 
+/** A later write can go over a part of a page. No request is so short that less than this is left of one. */
+const RUN_LEAST = 16
+/** Two numbers in a row differ in their last bits alone, however many these are. */
+function areInARow(word: number, next: number): boolean {
+  const others = word ^ next
+  return others > 0 && others < BLOCK_WORDS * 2 && (others & (others + 1)) === 0
+}
 /**
- * What programs write has a pattern that no block of the format has, see `stamped`: each word differs from the first one in
- * its place alone. Behind the end of a file are zeros. The files of an old folder have the same word everywhere.
+ * What programs write has a pattern that no block of the format has, see `stamped`: each word differs from the one before as two
+ * numbers in a row do. Behind the end of a file are zeros. The files of an old folder have the same word everywhere.
  */
 function isContents(page: Int32Array): boolean {
-  const first = page.findIndex((word) => word !== 0)
-  if (first < 0) return true
-  const stamp = page[first]! ^ first
-  if (page.every((word, index) => word === 0 || (word ^ index) === stamp)) return true
-  return page.every((word) => word === page[0])
+  if (page.every((word) => word === page[0])) return true
+  let start = 0
+  for (let end = 1; end <= page.length; end++) {
+    const [word, next] = [page[end - 1]!, page[end]]
+    if (next !== undefined && (areInARow(word, next) || (word === 0 && next === 0))) continue
+    if (word !== 0 && end - start < RUN_LEAST) return false
+    start = end
+  }
+  return true
 }
 
 function pagesOf(all: Int32Array): readonly Int32Array[] {

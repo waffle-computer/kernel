@@ -1,25 +1,26 @@
 /** The files that a system begins with: a start makes the same ones whatever the core is written in, also after another start, or half of one. */
 import { afterAll, expect, test } from "bun:test"
+import { readFileSync } from "node:fs"
 import { Open } from "../../../kernel/abi/wire.ts"
 import { Making } from "../../../kernel/core/making.ts"
-import { installImage, installNow, SystemImage } from "../../../kernel/late/system-image.ts"
+import { installImage, SystemImage } from "../../../kernel/late/system-image.ts"
 import { PageFiles } from "../../../kernel/page/page-files.ts"
 import { Errno, isVfsErrnoError } from "../../../vfs/errno.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import {
   Access,
   Durable,
-  Files,
   formatFiles,
   Head,
   Kernel,
   kernelLayout,
-  newMemory,
   PAGE_OWNER,
+  type PageLoader,
   PageInRust,
   SOURCE_WORDS,
   StoreErrno,
 } from "../core.ts"
+import { check } from "../audit/store.ts"
 import { isInRust } from "../core/files.ts"
 import { treeOf, unlike } from "../core/whole-tree.ts"
 import { NearDisk } from "../late/near-disk.ts"
@@ -32,8 +33,7 @@ import { Beside } from "./beside.ts"
 await chooseForFile(afterAll)
 
 const AT = kernelLayout({ pages: 512, processes: 32 })
-/** Nobody else has these numbers. */
-const [KEEPER, TYPESCRIPT] = [PAGE_OWNER + 3, 1]
+const KEEPER = PAGE_OWNER + 3
 /** So many that their names take several parts of the list. */
 const NAMES = 60
 const text = new TextEncoder()
@@ -77,8 +77,12 @@ function pageOn(volume?: MemoryFile) {
     near!.end()
   }
   /** Lines about files alone. What waits for the disk or stays in memory is different with each. */
-  const tree = (): readonly string[] =>
-    linesOf(files, near && ((): void => void near!.disk.serveLoads()))
+  const tree = (): readonly string[] => {
+    const lines = linesOf(files, near?.disk.loader)
+    // A directory listing can contain names missing from the lookup buckets.
+    expect(check(files)).toEqual([])
+    return lines
+  }
   return { memory, kernel, files, tree, close, core, beside: new Beside(memory, AT) }
 }
 /** `work` comes before each step of the page, also before one that is done again. */
@@ -90,35 +94,34 @@ function atEachStep(files: PageFiles, work: () => void): void {
       return step()
     })
 }
-const linesOf = (files: Files, bring?: () => void): readonly string[] =>
-  treeOf({ files }, new Map(), bring)
+const linesOf = (files: PageFiles, disk?: PageLoader): readonly string[] =>
+  treeOf({ files }, new Map(), disk)
     .filter((line) => line.startsWith("/"))
     .map((line) => line.replace(/, (saved|to save)/, ""))
-/** What TypeScript makes of these images, one after the other, without waiting for anything. */
-function wantedOf(...images: readonly SystemImage[]): readonly string[] {
-  const memory = newMemory(AT)
-  formatFiles(memory, AT, Durable.NO)
-  const files = new Files(memory, AT, TYPESCRIPT)
-  for (const image of images) installNow(files, image)
-  return linesOf(files)
-}
+/** The complete trees from the original installer, after the first start and after its update. */
+const firstFiles = readFileSync(new URL("../core/answers/first-image.txt", import.meta.url), "utf8")
+  .trimEnd()
+  .split("\n")
+const nextFiles = readFileSync(new URL("../core/answers/next-image.txt", import.meta.url), "utf8")
+  .trimEnd()
+  .split("\n")
 const expectSame = (got: readonly string[], want: readonly string[]): void =>
   expect(unlike(want, got)).toEqual([])
 
 test("files in memory begin with the directories, the devices and all programs", async () => {
   const { files, tree } = pageOn()
   await installImage(files, FIRST)
-  expectSame(tree(), wantedOf(FIRST))
+  expectSame(tree(), firstFiles)
   expect(files.handles()).toEqual([])
 })
 
 test("a volume has the same after each start, and an update takes the programs away that it no longer has", async () => {
   const volume = new MemoryFile()
-  for (const [image, ...before] of [[FIRST], [FIRST], [NEXT, FIRST]]) {
+  for (const image of [FIRST, FIRST, NEXT]) {
     const { files, tree, close } = pageOn(volume)
-    await installImage(files, image!)
+    await installImage(files, image)
     expect(files.handles()).toEqual([])
-    expectSame(tree(), wantedOf(...before, image!))
+    expectSame(tree(), image === FIRST ? firstFiles : nextFiles)
     close()
   }
 })
@@ -193,13 +196,13 @@ test("a start goes on when others have the lock at each of its steps, and leaves
   await installImage(files, NEXT)
   expect(refused).toBeGreaterThan(1)
   expect(files.handles()).toEqual([])
-  expectSame(tree(), wantedOf(FIRST, NEXT))
+  expectSame(tree(), nextFiles)
   close()
 })
 
 test("a full disk is no reason to refuse any of it", async () => {
   const volume = new MemoryFile()
-  for (const [image, ...before] of [[FIRST], [NEXT, FIRST]]) {
+  for (const image of [FIRST, NEXT]) {
     const { files, tree, close } = pageOn(volume)
     const { w } = files
     atEachStep(files, () => {
@@ -207,8 +210,8 @@ test("a full disk is no reason to refuse any of it", async () => {
       // Nothing has changed since, so whoever needs room is refused without another look.
       w[Head.FULL_AT] = w[Head.CHANGES]!
     })
-    await installImage(files, image!)
-    expectSame(tree(), wantedOf(...before, image!))
+    await installImage(files, image)
+    expectSame(tree(), image === FIRST ? firstFiles : nextFiles)
     w[Head.FULL] = 0
     close()
   }
@@ -241,7 +244,7 @@ test("the next start makes what one that ended half way has left out", async () 
   }
   const { files, tree, close } = pageOn(volume)
   await installImage(files, NEXT)
-  expectSame(tree(), wantedOf(FIRST, NEXT))
+  expectSame(tree(), nextFiles)
   close()
 })
 

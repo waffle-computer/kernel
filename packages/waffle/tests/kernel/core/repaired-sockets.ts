@@ -7,6 +7,7 @@ import {
   SocketOption,
   TypeFlag,
 } from "../../../kernel/abi/socket-wire.ts"
+import { FdFlag } from "../../../kernel/abi/wire.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Network, NETWORK_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import {
@@ -128,6 +129,69 @@ const ofBoth = (name: string, run: (f: Findings, domain: Domain) => void): Cases
   Object.fromEntries(KINDS.map(([domain, kind]) => [`${name}, ${kind}`, (f) => run(f, domain)]))
 
 export const socketCases: Cases = {
+  "TCP discards a long write after the peer shuts both directions and stays open"(f) {
+    const [h, writer, peer] = two(f)
+    const [one, there] = ends(writer, Domain.INET4)
+    peer.must("shutdown", there, Shut.BOTH)
+    const waits = onWaits(writer)
+    f.equal("first write", writer.send(one, ONE, TOO_MUCH, Message.NOSIGNAL), 0)
+    f.isTrue("some bytes were sent", writer.told > 0)
+    f.equal("waits", waits(), 0)
+    f.equal("next write", writer.send(one, ONE, 1, Message.NOSIGNAL), Errno.PIPE)
+    f.equal("reset at receiver", peer.receive(there), NetErrno.CONNRESET)
+    peer.receives(there, ONE, 0, 0, 1)
+    f.equal("after reset", writer.net("shutdown", one, Shut.WRITE), NetErrno.NOTCONN)
+    f.isWhole(h)
+  },
+  "TCP keeps queued bytes before a write after shutdown in two steps"(f) {
+    const [h, writer, peer] = two(f)
+    const [one, there] = ends(writer, Domain.INET4)
+    peer.must("shutdown", there, Shut.READ)
+    f.equal("early", writer.send(one, ONE, 3), 0)
+    peer.must("shutdown", there, Shut.WRITE)
+    f.equal("late", writer.send(one, ONE, 1), 0)
+    peer.receives(there, ONE, 3, 0, 4)
+    f.equal("reset", peer.receive(there), NetErrno.CONNRESET)
+    f.equal("next write", writer.send(one, ONE, 1, Message.NOSIGNAL), Errno.PIPE)
+    f.isWhole(h)
+  },
+  "TCP shutdown after a close with unread bytes preserves the reset"(f) {
+    const [h, writer, peer] = two(f)
+    const [one, there] = ends(writer, Domain.INET4)
+    f.equal("unread", writer.send(one, ONE, 1), 0)
+    f.equal("close", peer.program.close(there), 0)
+    f.equal("shutdown", writer.net("shutdown", one, Shut.BOTH), NetErrno.NOTCONN)
+    f.equal("pending reset", writer.receive(one), NetErrno.CONNRESET)
+    f.equal("after consuming it", writer.net("shutdown", one, Shut.READ), NetErrno.NOTCONN)
+    f.isWhole(h)
+  },
+  "TCP shutdown after a write to a closed peer preserves EPIPE"(f) {
+    const [h, writer, peer] = two(f)
+    const [one, there] = ends(writer, Domain.INET4)
+    f.equal("close", peer.program.close(there), 0)
+    f.equal("first write", writer.send(one, ONE, 1), 0)
+    f.equal("shutdown", writer.net("shutdown", one, Shut.BOTH), NetErrno.NOTCONN)
+    f.equal("pending error", writer.option(one, SocketOption.ERROR), Errno.PIPE)
+    f.equal("after consuming it", writer.net("shutdown", one, Shut.READ), NetErrno.NOTCONN)
+    f.isWhole(h)
+  },
+  "a late flag cannot hide the refusal of a connect waiting for backlog space"(f) {
+    const [h, client, server] = two(f)
+    const listener = server.listener(HERE, 1)
+    for (const which of ["first", "second"])
+      f.equal(which, server.connect(server.socket(), HERE), 0)
+    const fd = client.socket()
+    const waits = onWakes(client, () => {
+      f.equal("set the flag", h.world.by.setFlags(server.program.by!, fd, FdFlag.NONBLOCK), 0)
+      f.equal("close", server.program.close(listener), 0)
+    })
+    f.equal("blocked connect", client.connect(fd, HERE), NetErrno.CONNREFUSED)
+    f.equal("waits", waits(), 1)
+    f.equal("no deferred error", client.option(fd, SocketOption.ERROR), 0)
+    f.equal("new connect", client.connect(fd, HERE), NetErrno.INPROGRESS)
+    f.equal("deferred error", client.option(fd, SocketOption.ERROR), NetErrno.CONNREFUSED)
+    f.isWhole(h)
+  },
   ...ofBoth("a shutdown ends a send of another thread that waits for room", (f, domain) => {
     const [h, writer, other] = two(f)
     const [one] = ends(writer, domain)

@@ -143,7 +143,7 @@ fn fdstat(fd: i32, out: u32) -> Here<()> {
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_fdstat_set_flags")]
 pub extern "C" fn fd_fdstat_set_flags(fd: i32, flags: i32) -> Done {
     turns(0);
-    match once_free(|| kernel::set_flags(caller(), fd, flags)) {
+    match once_free(|| crate::onward::on_file(fd, kernel::set_flags(caller(), fd, flags))) {
         Some(set) => finish(Call::SetFlags, 0, errno_of(set)),
         None => elsewhere(Call::SetFlags, 0, 0, || {
             slow::fd_fdstat_set_flags(fd, flags)

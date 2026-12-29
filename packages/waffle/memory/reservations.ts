@@ -244,13 +244,13 @@ export interface RuntimeReservations {
   readonly programBuffers: ProgramBufferRegistry
   buffer(label: RuntimeBufferLabel, shape: BufferShape): SharedArrayBuffer
   /**
-   * Reserves counted headroom for buffer shapes without constructing any SAB ahead of demand.
+   * Reserves buffer or shared Wasm capacity without constructing the backing ahead of demand.
    * Consuming releases the headroom and runs `attach` in one ledger transfer; releasing returns
    * unconsumed headroom immediately. Include a pending image plan to reserve the entire launch
    * in one capacity decision before its first lane is created.
    */
   reserveBuffers(
-    shapes: readonly BufferShape[],
+    shapes: readonly (BufferShape | GroupMemoryShape)[],
     options?: ReservationOrigin & { readonly plan?: ProcessPlan },
   ): AttachHeadroom
   /** Admits the data segments a filesystem root may still build, as one promise charged at its
@@ -335,7 +335,8 @@ function guestBytes(platform: SharedMemoryPlatform, guest: ProcessGuestPlan): nu
   let total = 0
   for (const memory of guest.memories) {
     const counted =
-      platform.kind === "unbounded" || memory.kind === "shared" || platform.counts.privateMemory
+      platform.kind === "unbounded" ||
+      (memory.kind === "shared" ? platform.counts.sharedMemory : platform.counts.privateMemory)
     if (counted) total += memory.maximumPages * PAGE_BYTES
   }
   return total
@@ -812,7 +813,7 @@ export class SharedMemoryLedger {
   }
   private reserveBuffers(
     runtime: symbol,
-    shapes: readonly BufferShape[],
+    shapes: readonly (BufferShape | GroupMemoryShape)[],
     options?: ReservationOrigin & { readonly plan?: ProcessPlan },
   ): AttachHeadroom {
     const plan = options?.plan

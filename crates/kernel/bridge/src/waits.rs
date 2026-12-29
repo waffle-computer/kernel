@@ -198,6 +198,35 @@ impl Tries {
         self.state = next.state();
         next.tried()
     }
+    /// Continue a partially completed stream call in one promise. The held file and the original
+    /// deadline belong to the outer call, even if a later step sees a different socket timeout.
+    #[cfg(not(feature = "lane"))]
+    #[inline(always)]
+    pub fn transfer(
+        &mut self,
+        seen: Seen,
+        reply: Reply,
+        fd: i32,
+        span: crate::program::Span,
+        socket: bool,
+    ) -> (u32, bool) {
+        self.until = until_of(self.until, self.state, reply.words().0.number());
+        self.state |= state::HAS_WAITED | state::FILE | step::AGAIN;
+        host::wait_again(seen, self.until);
+        let moved = host::transfer(
+            fd,
+            span.place(span.bytes()),
+            span.bytes(),
+            self.how(),
+            socket,
+        );
+        self.state |= late(self.until);
+        // The reentrant bridge has charged these bytes while the program was suspended.
+        let interrupted = moved < 0;
+        let bytes = if interrupted { !moved } else { moved } as u32;
+        self.paid += bytes;
+        (bytes, interrupted)
+    }
     /// Makes a call of one step until it is over. When it is not for here after all, the import that was there before begins anew.
     #[inline(always)]
     pub fn until_over(mut self, make: impl FnMut(u32) -> Reply) -> Here<u32> {
@@ -266,7 +295,7 @@ fn give_way() {
 /// Whether a call that waits until then is late by now, in the bits of `layout::step`. Time goes by while a call waits, so it asks
 /// after that, and not before every try.
 #[inline(never)]
-fn late(until: f64) -> u32 {
+pub(crate) fn late(until: f64) -> u32 {
     // Without an end nobody has to look at the clock.
     if until < f64::INFINITY && host::now() >= until {
         step::LATE
@@ -374,8 +403,8 @@ fn ends_here(state: u32) -> bool {
     state & step::LATER != 0 && !host::may_sleep()
 }
 /// Sleeps until `wakes`, or until somebody wakes the caller. The call itself is late from `until` on.
-/// Keep this and the choice of host import inside `go_on`. WebKit saves the Wasm stack at each suspension,
-/// twice per full block when a pipe's reader and writer take turns.
+/// Keep the choice of host import inside `go_on` to keep the stack WebKit saves at each suspension small.
+/// A long transfer can wait for several blocks in one suspension through `transfer`.
 #[inline(always)]
 fn wait(state: u32, until: f64, wakes: f64, seen: Seen, handled: Handled) -> Next {
     let (is_for_child, is_again) = (state & state::IS_FOR_CHILD != 0, state & step::AGAIN != 0);

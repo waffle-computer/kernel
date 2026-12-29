@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test"
-import { F, FILE_BASE, G, HandleField, M, MEMORY_BASE, P, PROC_BASE } from "../core.ts"
+import { F, FILE_BASE, G, HandleField, Head, M, MEMORY_BASE, P, PROC_BASE } from "../core.ts"
 import { chooseForFile } from "../scene.ts"
 import { holderOf } from "../lock-keeper.ts"
 import { makeWorld } from "../world.ts"
@@ -56,4 +56,12 @@ test("the live checks see the same wrong block count and give the lock back", as
   expect(holderOf(kernel)).toBe(0)
   expect(await auditLive(kernel)).toEqual(wrong)
   expect(holderOf(kernel)).toBe(0)
+})
+
+test("the audit names a handle past the end of the store", () => {
+  const { kernel, files, at, store } = makeWorld()
+  const handle = Math.ceil((store.length - at.handle) / HandleField.WORDS)
+  store[Head.HANDLE_HIGH] = handle + 1
+  const message = `handle ${handle} of file undefined names row NaN, which is Free`
+  expect(auditFiles(kernel, files)).toContain(message)
 })

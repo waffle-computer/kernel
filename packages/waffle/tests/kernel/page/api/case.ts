@@ -29,6 +29,8 @@ export interface PageCase extends Fails {
   readonly right: unknown
   /** It fills a GiB of memory, see `isLarge` in `tests/programs/case.ts`. */
   readonly isLarge?: boolean
+  /** Outer guard for a case that limits its steps separately. */
+  readonly limitMs?: number
   got(place: Place): Promise<unknown>
 }
 /** One runtime, and what it holds. */
@@ -50,15 +52,6 @@ export class Place {
       ...options,
     })
     return { out: textOf(stdout.bytes), err: textOf(stderr.bytes), exit }
-  }
-  /** What a program can do with files and the page's calls can't. There has to be a system already. */
-  async inFiles(work: (files: Machine["files"]) => number): Promise<void> {
-    const { files } = this
-    const errno = await files.patient(() => {
-      files.actFor(0, 0)
-      return work(files)
-    })
-    if (errno < 0) throw new Error(`errno ${-errno}`)
   }
   /** Processes, open files, pipes and blocks in use. */
   counts(): Counts {

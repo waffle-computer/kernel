@@ -117,6 +117,8 @@ import { NEVER_WAIT, SOCKET_IMPORTS, socketStep } from "./socket-steps.ts"
 import "./sockets.ts"
 import { Dice } from "./dice.ts"
 import { dropNotedEnds } from "../how-it-ends.ts"
+import { auditEpolls } from "../audit/epolls.ts"
+import { auditWatches } from "../audit/watches.ts"
 
 const WORKERS = [1, 2] as const
 const PROCESSES = 32
@@ -1604,7 +1606,7 @@ function compareSteps(
     areAlike ? differences(one.comparable(), two.comparable(), isLoose) : [],
     sides.flatMap(({ name, workers: [first] }) =>
       broken(first!)
-        .concat(eventsOf(first!).epolls.audit(), eventsOf(first!).files.audit())
+        .concat(auditEpolls(first!.kernel), auditWatches(first!.kernel))
         .concat(auditAdded(first!.kernel))
         .map((text) => `${name}: ${text}`),
     ),

@@ -1,6 +1,6 @@
 /**
- * What the page learns about a file in one look: the core in Rust has to tell what `own/rooted/walk.ts` and the store in TypeScript
- * tell with many calls in one hold, for paths by chance in trees by chance. In a process of its own:
+ * What the page learns about a file in one look: the core in Rust has to tell what `own/rooted/walk.ts` and the file rows
+ * tell one name at a time, for paths by chance in trees by chance. In a process of its own:
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/facts.ts [CASE...]`, with `SEED` for other trees.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
@@ -14,7 +14,7 @@ import { ActsAs, Answer, PathHow } from "../../../kernel/core/shared-numbers.ts"
 import { ModeFlag } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { CONSOLE } from "../../../kernel/devices/number.ts"
-import { devices } from "../../../kernel/late/system-image.ts"
+import { devices } from "../../../kernel/core/install/image-in-rust.ts"
 import { Rights } from "../../../kernel/page/own/files/rights.ts"
 import { End, Links, type Start, Walk } from "../../../kernel/page/own/rooted/walk.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
@@ -22,6 +22,7 @@ import { NearDisk } from "../late/near-disk.ts"
 import {
   DIRECT_PAGES,
   Errno,
+  fileAt,
   FileType,
   Head,
   InodeField,
@@ -32,7 +33,6 @@ import {
   StoreErrno,
   type StoreStat,
   USER,
-  Waiter,
 } from "../core.ts"
 import { copyOf, differences, tablesOf } from "../compared-tables.ts"
 import { AT_CWD, LONG, newWorker, OTHER, WORKER, type World, worldOn } from "../world.ts"
@@ -43,6 +43,7 @@ import { type Cases, type Findings, runCases } from "./findings.ts"
 import { bare } from "../../../kernel/page/own/files/paths.ts"
 import { hasVolumes } from "../../../kernel/page/own/files/volumes.ts"
 import { grow, type Growth, pathBy, TOP } from "./grown-tree.ts"
+import { PathRows } from "./path-rows.ts"
 import { OwnPage } from "./own-page.ts"
 import { makeForPage } from "./page-terminals.ts"
 import { Program } from "./program.ts"
@@ -66,7 +67,7 @@ const [CONSOLE_NAME, FIRST_SIDE, SECOND_SIDE] = [
   "/dev/pts/0",
   "/dev/pts/1",
 ] as const
-/** What a new terminal says of itself, besides whose it is. Its node in TypeScript belongs to root. */
+/** What a new terminal says of itself, besides whose it is. Its stored node belongs to root. */
 const OF_TERMINALS = { gid: 5, mode: 0o620 } as const
 const ALL_TEXTS = Object.values(FactsText)
 /** Every kind of answer has to come up so often. */
@@ -91,13 +92,14 @@ const lineOf = (told: Told): string =>
     : `${told}`
 
 class Looks extends OwnPage {
-  private readonly walk = new Walk(this.files)
+  readonly rows = new PathRows(this.world)
+  private readonly walk = new Walk(this.rows)
   /** For the beginning of a path. */
-  private readonly upTo = new Walk(this.files)
-  private readonly rights = new Rights(this.files)
+  private readonly upTo = new Walk(this.rows)
+  private readonly rights = new Rights(this.rows.asRoot)
 
   inRust({ start, path, end, wants }: Asking, more: Pick<AskedPath, "rooted"> = {}): Told {
-    const moved = this.files.w[Head.MOVED]!
+    const moved = this.world.store[Head.MOVED]!
     const takes = end === End.NAME ? PathHow.TAKES_NAME : 0
     const how = howOf(start, end) | takes | (start.keepsName ? PathHow.KEEPS_NAME : 0)
     const asked = { from: start.row, rooted: { how, moved }, ...more }
@@ -130,80 +132,54 @@ class Looks extends OwnPage {
   }
   /** What root's look says about the same path. */
   asRoot(path: string, end: End): number {
-    this.files.actFor(0, 0)
-    return this.files.stat(ROOT_INO, bare(path), end === End.FILE, newStat())
+    const found = this.world.root.stat(bare(path), end === End.FILE)
+    return typeof found === "number" ? found : 0
   }
   /** For whom `rights.ts` acts there: at the name, and for the file. */
   usersAt(path: string, end: End): readonly [user: number, owner: number] {
-    const { files, rights } = this
-    files.begin()
-    try {
-      files.actFor(0, 0)
-      const own = newStat()
-      const isLed =
-        end === End.FILE &&
-        files.stat(ROOT_INO, bare(path), false, own) === 0 &&
-        own.type === FileType.LINK
-      return [isLed ? USER : rights.at([path]), rights.toChange(path)]
-    } finally {
-      files.abort(0)
-    }
+    const { rights } = this
+    const own = this.world.root.stat(bare(path), false)
+    const isLed = end === End.FILE && typeof own !== "number" && own.type === FileType.LINK
+    return [isLed ? USER : rights.at([path]), rights.toChange(path)]
   }
 
-  /** The same from the store and the walk in TypeScript, all in one hold. */
-  inTypeScript(asking: Asking): Facts | number {
+  /** The world is still here, including before and after the other Worker replaces a file. */
+  expected(asking: Asking): Facts | number {
     const { start, path, end, wants } = asking
-    const { files, walk } = this
-    files.begin()
-    try {
-      // The page asks nobody for a name that is missing.
-      files.waiter = Waiter.OWN
-      files.actFor(0, 0)
-      const user = walk.to(start, path, end)
-      const isShort = user === -Errno.NOENT && walk.name !== ""
-      if (user < 0 && !isShort) return user
-      if (this.isShut()) return -Errno.ACCES
-      const [owner, mayChangeName] = [isShort ? walk.user : walk.owner(), walk.mayChangeNames()]
-      files.actFor(0, 0)
-      const { directory, directoryIno, hasSlash, isOwnName, isThere, name } = walk
-      const stat = isThere ? this.plain(walk.found) : undefined
-      const text = this.text(wants, stat)
-      if (typeof text === "number") return text
-      return {
-        stat,
-        isOfImage: stat !== undefined && this.hasFlag(stat.row, ModeFlag.OF_IMAGE),
-        directory,
-        directoryIno,
-        name,
-        nameAt: isOwnName ? this.placeOf(asking, isShort) : undefined,
-        hasSlash,
-        isShort,
-        canComeLater: this.hasFlag(directory, ModeFlag.NAMES_COME),
-        hasVolumes: wants === FactsText.VOLUMES && isDirectory(stat) && hasVolumes(files, stat.row),
-        user: walk.user,
-        owner: isThere ? owner : walk.user,
-        mayChangeName,
-        moved: files.w[Head.MOVED]!,
-        text,
-      }
-    } finally {
-      files.waiter = Waiter.NOBODY
-      files.abort(0)
+    const { rows, walk } = this
+    const user = walk.to(start, path, end)
+    const isShort = user === -Errno.NOENT && walk.name !== ""
+    if (user < 0 && !isShort) return user
+    if (walk.name === "" && !rows.maySearch(walk.directory, walk.user)) return -Errno.ACCES
+    const [owner, mayChangeName] = [isShort ? walk.user : walk.owner(), walk.mayChangeNames()]
+    const { directory, directoryIno, hasSlash, isOwnName, isThere, name } = walk
+    const stat = isThere ? walk.found : undefined
+    const text = this.text(wants, stat)
+    if (typeof text === "number") return text
+    return {
+      stat,
+      isOfImage: stat !== undefined && rows.hasFlag(stat.row, ModeFlag.OF_IMAGE),
+      directory,
+      directoryIno,
+      name,
+      nameAt: isOwnName ? this.placeOf(asking, isShort) : undefined,
+      hasSlash,
+      isShort,
+      canComeLater: rows.hasFlag(directory, ModeFlag.NAMES_COME),
+      hasVolumes: wants === FactsText.VOLUMES && isDirectory(stat) && hasVolumes(rows, stat.row),
+      user: walk.user,
+      owner: isThere ? owner : walk.user,
+      mayChangeName,
+      moved: rows.w[Head.MOVED]!,
+      text,
     }
   }
-  /** Whether the walk has ended in a directory that its user may not search. Only Rust asks for that when the path has no name there. */
-  private isShut(): boolean {
-    const { files, walk } = this
-    if (walk.user === 0 || walk.name !== "") return false
-    files.actFor(walk.user, walk.user)
-    return files.stat(walk.directory, "any", false, newStat()) === -Errno.ACCES
-  }
   private text(wants: FactsText, stat: StoreStat | undefined): string | number {
-    const { files, walk } = this
+    const { rows, walk } = this
     const isDirectory = stat?.type === FileType.DIR
-    if (wants === FactsText.PATH) return files.pathOf(isDirectory ? stat.row : walk.directory)
-    if (wants === FactsText.PLACE && isDirectory) return files.pathOf(stat.row)
-    return stat?.type === FileType.LINK ? files.readlink(walk.directory, walk.step) : ""
+    if (wants === FactsText.PATH) return rows.pathOf(isDirectory ? stat.row : walk.directory)
+    if (wants === FactsText.PLACE && isDirectory) return rows.pathOf(stat.row)
+    return stat?.type === FileType.LINK ? rows.readlink(walk.directory, walk.step) : ""
   }
   /** Where the last name that the walk has looked at begins. That is the first missing one, or else the last one of the path. */
   private placeOf({ start, path }: Asking, isShort: boolean): number {
@@ -215,37 +191,23 @@ class Looks extends OwnPage {
     }
     return (isShort ? steps.find(isMissing) : steps.at(-1))?.index ?? -1
   }
-  hasFlag(row: number, flag: ModeFlag): boolean {
-    const { at, w } = this.files
-    return (w[at.inode + row * InodeField.WORDS + InodeField.MODE]! & flag) !== 0
-  }
-  /** What stands for the contents is only right when they are elsewhere. */
-  plain(stat: StoreStat): StoreStat {
-    const isElsewhere = stat.type === FileType.FILE && stat.aux !== 0
-    const source = isElsewhere ? stat.source.slice() : newStat().source
-    return { ...stat, times: stat.times.slice(), source }
-  }
   stat(path: string): StoreStat {
-    return this.there(path, true)
-  }
-  link(path: string): StoreStat {
-    return this.there(path, false)
-  }
-  private there(path: string, follow: boolean): StoreStat {
-    const stat = newStat()
-    this.files.actFor(0, 0)
-    if (this.files.stat(ROOT_INO, path, follow, stat) !== 0) throw new Error(`${path} isn't there`)
-    return stat
+    return this.rows.look(path, true)
   }
   /** From the root of everything on, as a program follows a path. */
   everywhere(path: string, end: End = End.FILE, wants: FactsText = FactsText.LINK): Asking {
-    const start = { row: ROOT_INO, ino: this.stat("/").ino, links: Links.FOLLOWED, user: 0 }
+    const start = {
+      row: ROOT_INO,
+      ino: fileAt(this.rows.w, this.rows.at, ROOT_INO),
+      links: Links.FOLLOWED,
+      user: 0,
+    }
     return { start, path, end, wants }
   }
 }
 /** Both tell the same. */
 function same(f: Findings, looks: Looks, what: string, asking: Asking): Facts | number {
-  const [got, want] = [looks.inRust(asking), looks.inTypeScript(asking)]
+  const [got, want] = [looks.inRust(asking), looks.expected(asking)]
   f.equal(what, unlike(got, want), "")
   return want
 }
@@ -269,11 +231,10 @@ function compare(
   said: Map<string, number>,
 ): void {
   const count = (what: string): void => void said.set(what, (said.get(what) ?? 0) + 1)
-  const { files } = looks
+  const { rows } = looks
   for (let i = 0; i < PATHS && f.wrong.length < 10; i++) {
     const top = newStat()
-    files.actFor(0, 0)
-    files.stat(ROOT_INO, dice.below(3) === 0 ? `${TOP}/${pathBy(dice, 2)}` : TOP, true, top)
+    rows.asRoot.stat(ROOT_INO, dice.below(3) === 0 ? `${TOP}/${pathBy(dice, 2)}` : TOP, true, top)
     if (top.type !== FileType.DIR) continue
     const links = dice.of([Links.FOLLOWED, Links.FOLLOWED, Links.RELATIVE, Links.NONE])
     const user = dice.of([0, 0, 0, USER])
@@ -285,7 +246,7 @@ function compare(
     const end = dice.of([End.FILE, End.ITSELF, End.NAME])
     const wants = dice.of(ALL_TEXTS)
     const path = `${dice.of(["", "", "/"])}${pathBy(dice, 7, growth)}`
-    const what = `${path} from ${files.pathOf(top.row)}, ${links}, ${end}, ${start.user}, ${wants}`
+    const what = `${path} from ${rows.pathOf(top.row)}, ${links}, ${end}, ${start.user}, ${wants}`
     const told = same(f, looks, what, { start, path, end, wants })
     for (const kind of kindsOf(told)) count(kind)
     const strict = sameUsers(f, looks, `${TOP}/${path}`, end)
@@ -334,7 +295,7 @@ function kindsOf(told: Facts | number): readonly string[] {
 }
 
 const cases: Cases = {
-  "Rust tells what TypeScript tells, wherever a path leads"(f) {
+  "the page tells what the directory rows show, wherever a path leads"(f) {
     const dice = new Dice(Number(process.env.SEED ?? 1))
     const said = new Map<string, number>()
     for (let i = 0; i < TREES; i++) {
@@ -404,7 +365,7 @@ const cases: Cases = {
   "a terminal says itself whose it is, and is found again by the number of its node"(f) {
     const h = new Hand(false)
     const looks = new Looks(h.world)
-    const program = withTerminals(f, h)
+    const program = withTerminals(h)
     const { slot } = program.by!
     for (const path of [CONSOLE_NAME, "/dev/tty", "/dev/ptmx", "/dev/pts/ptmx"])
       same(f, looks, `${path} without a terminal`, looks.everywhere(path))
@@ -423,7 +384,7 @@ const cases: Cases = {
       [second, USER],
     ] as const) {
       const { path } = asking
-      const node = looks.inTypeScript(asking)
+      const node = looks.expected(asking)
       if (typeof node === "number" || !node.stat) return f.equal(path, node, "a file")
       const stat = { ...node.stat, ...OF_TERMINALS, uid }
       const told = looks.inRust(asking)
@@ -442,10 +403,9 @@ const cases: Cases = {
   "without a rooted folder the page is root only where the path leads word for word"(f) {
     const h = new Hand(false)
     const looks = new Looks(h.world)
-    const { files } = looks
-    files.actFor(0, 0)
-    f.equal("a link of root", files.symlink("/etc", ROOT_INO, "/x"), 0)
-    files.link(ROOT_INO, "/etc/passwd", ROOT_INO, "/open/planted")
+    const { root } = h.world
+    root.symlink("/etc", "/x")
+    f.equal("another name", root.link("/etc/passwd", "/open/planted"), 0)
     for (const [path, users] of Object.entries({
       "/etc/passwd": "0 0",
       "/etc/none": "0 0",
@@ -469,10 +429,9 @@ const cases: Cases = {
   "links lead the page where they lead root, also to what no program may see"(f) {
     const h = new Hand(false)
     const looks = new Looks(h.world)
-    const { files } = looks
-    files.actFor(0, 0)
-    files.mkdir(ROOT_INO, "/closed", 0o700)
-    files.putNow("/closed/file", TEXT, 0o600)
+    const { root } = h.world
+    root.mkdir("/closed", 0o700)
+    root.put("/closed/file", TEXT, 0o600)
     for (const [path, target] of Object.entries({
       "/way": "/closed",
       "/last": "/closed/file",
@@ -482,7 +441,7 @@ const cases: Cases = {
       "/short": "/closed/none/x",
       "/slash": "/closed/file/",
     }))
-      f.equal(path, files.symlink(target, ROOT_INO, path), 0)
+      root.symlink(target, path)
     const paths = [
       "/way/file",
       "/last",
@@ -589,9 +548,15 @@ const cases: Cases = {
     for (const path of ["/etc/passwd", "/etc", "/bin/tool", "/dev/null", "/home/u/file"]) {
       const fd = h.open(path)
       const stat = newStat()
-      f.equal(`${path} is open`, looks.files.fstat(looks.core.handleOf(slot, fd), stat), 0)
+      const seen = by.fstat(h.task, fd)
+      f.equal(`${path} is open`, typeof seen, "object")
+      if (typeof seen === "number") {
+        by.close(h.task, fd)
+        continue
+      }
+      looks.rows.fill(h.world.rowOf(seen), stat)
       const want: Facts = {
-        stat: looks.plain(stat),
+        stat,
         isOfImage: path === "/bin/tool",
         directory: 0,
         directoryIno: 0,
@@ -604,7 +569,7 @@ const cases: Cases = {
         user: 0,
         owner: 0,
         mayChangeName: 0,
-        moved: looks.files.w[Head.MOVED]!,
+        moved: looks.world.store[Head.MOVED]!,
         text: "",
       }
       f.equal(path, lineOf(looks.open(slot, fd, FactsText.LINK)), lineOf(want))
@@ -699,14 +664,13 @@ const cases: Cases = {
   },
   "a link that is broken tells no name that an earlier path has missed"(f) {
     const looks = new Looks(new Hand(false).world)
-    const { files } = looks
-    files.actFor(0, 0)
-    files.symlink("/etc", ROOT_INO, "/broken")
-    const { row } = looks.link("/broken")
+    const { root, store, at } = looks.world
+    root.symlink("/etc", "/broken")
+    const { row } = looks.rows.look("/broken", false)
     const missed = looks.inRust(looks.everywhere("/none/x"))
     f.isTrue("a name is missing", typeof missed === "object" && missed.isShort)
     // Its size is no number then.
-    files.w[files.at.inode + row * InodeField.WORDS + InodeField.SIZE + 1] = -1
+    store[at.inode + row * InodeField.WORDS + InodeField.SIZE + 1] = -1
     f.equal("the link", looks.inRust(looks.everywhere("/broken/x")), -Errno.NOENT)
   },
   "what only the disk has is asked for first"(f) {
@@ -731,7 +695,7 @@ const cases: Cases = {
       near.forget()
       const asking = looks.everywhere(path, End.FILE, FactsText.PATH)
       const told = patient(asking)
-      f.equal(path, lineOf(told), lineOf(looks.inTypeScript(asking)))
+      f.equal(path, lineOf(told), lineOf(looks.expected(asking)))
     }
     f.isTrue(`it waited ${waits} times`, waits > 4)
     near.end()
@@ -748,12 +712,12 @@ const cases: Cases = {
       })
       prepare(others)
       const asking = looks.everywhere("/turn/it", End.ITSELF)
-      const before = lineOf(looks.inTypeScript(asking))
+      const before = lineOf(looks.expected(asking))
       left = at
       const told = lineOf(looks.inRust(asking))
       const isDisturbed = left < 0
       left = Infinity
-      const after = lineOf(looks.inTypeScript(asking))
+      const after = lineOf(looks.expected(asking))
       f.isTrue(`at ${at}: ${told}`, told === before || told === after)
       if (!isDisturbed) return void f.isTrue(`only ${at} moments`, at > 1)
       f.isTrue("somebody has replaced it", before !== after)
@@ -761,11 +725,10 @@ const cases: Cases = {
   },
 }
 /** A program, and the names that a system has in `/dev`. */
-function withTerminals(f: Findings, h: Hand): Program {
+function withTerminals(h: Hand): Program {
   h.addProc()
-  const { files } = h.world
-  for (const [what, make] of devices(files)) f.equal(`make ${what}`, make(), 0)
-  f.equal(`make ${CONSOLE_NAME}`, files.device(CONSOLE_NAME, CONSOLE), 0)
+  h.world.make(devices())
+  h.world.root.device(CONSOLE_NAME, CONSOLE)
   const program = new Program(h)
   program.by = childOf(h, h.task, WORKER)
   return program

@@ -1,5 +1,14 @@
 import type { Past, Volume } from "./tab.ts"
-import { DIR_MODE, FILE_MODE, KEPT, type Model, needsKept, type Op, OpKind } from "./model.ts"
+import {
+  DIR_MODE,
+  FILE_MODE,
+  KEPT,
+  type Model,
+  needsKept,
+  type Op,
+  OpKind,
+  parentOf,
+} from "./model.ts"
 
 export interface WriterReport {
   /** Nothing that happens now reaches a program any more. */
@@ -148,6 +157,7 @@ export class Writer {
         return
       case OpKind.FORGET_LOSS:
         volume.forgetLoss()
+        this.past.gapAt = undefined
         return
       case OpKind.WRITE:
         this.withContents(op, (handle) => {
@@ -387,8 +397,16 @@ export class Writer {
     const facts = changed === KEPT ? undefined : this.volume.factsOf(changed)
     const wrong = facts && model.learn(changed, facts)
     if (wrong) this.report.misgiven(wrong)
+    const time = this.timeBeside(changed)
+    if (time !== undefined) model.learnTime(time)
     past.add(model.picture(), model)
     this.report.changed()
+  }
+  /** A file that is gone can't say when that was, but its directory can. */
+  private timeBeside(changed: string): bigint | undefined {
+    const { volume, kept } = this
+    if (changed !== KEPT) return volume.factsOf(parentOf(changed) || "/")?.changed
+    return kept === undefined ? undefined : volume.changedAt(kept)
   }
 
   private refused(what: string, result: number, since = this.since): void {

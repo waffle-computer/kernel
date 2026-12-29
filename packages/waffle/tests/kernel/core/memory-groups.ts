@@ -2,6 +2,7 @@
  * The table of memory groups in the core: what each call does, a Worker that ends before any of its stores, and many calls in any
  * order. `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/memory-groups.ts [FROM-TO]`, with the seeds for the last part.
  */
+import { positiveCount } from "./counts.ts"
 import { buildOf, coreNamed, Core } from "./builds.ts"
 import { CORE_FILE } from "../../../kernel/core/source.ts"
 import { coreFile } from "./files.ts"
@@ -11,7 +12,12 @@ import { stopEverywhere } from "./memory-groups/stops.ts"
 import { checkStores, saveReached, strayStores } from "./store-check.ts"
 
 const STEPS = 400
-const [from = 0, to = 200] = (process.argv[2] ?? "").split("-").filter(Boolean).map(Number)
+const range = process.argv[2] ?? "0-200"
+if (!/^\d+(-\d+)?$/.test(range)) throw new Error("expected seeds FROM-TO")
+const [first, last = "200"] = range.split("-")
+const from = Number(first)
+const to = positiveCount(last, "end of the seed range")
+if (!Number.isSafeInteger(from) || from >= to) throw new Error("expected a nonempty seed range")
 const core = coreNamed(process.env.LAB_CORE)
 if (core === Core.TYPESCRIPT) throw new Error("only the core in Rust has memory groups")
 await checkStores(core)

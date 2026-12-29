@@ -44,7 +44,7 @@ export interface Piece {
 export class Call {
   private next = 0
   constructor(
-    private readonly sandbox: Sandbox,
+    private readonly sandbox: Pick<Sandbox, "addressOf" | "put" | "get" | "call">,
     private readonly caller: Caller,
     readonly memory: Uint8Array,
   ) {}

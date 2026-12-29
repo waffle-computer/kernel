@@ -20,7 +20,7 @@ import type { KernelTables } from "./processes.ts"
 import type { Tables } from "./tables.ts"
 
 /** The owner is complemented while a folder close still needs to reach the host. */
-function handleOf(words: Int32Array, file: number): number {
+export function handleOf(words: Int32Array, file: number): number {
   const row = FILE_BASE + file * F.WORDS
   const kind = words[row + F.Kind]!
   if (kind === Kind.FIFO) return words[row + F.Aux]!
@@ -40,7 +40,7 @@ export function auditFiles(
   for (let handle = 1; handle < w[Head.HANDLE_HIGH]!; handle++) {
     const h = at.handle + handle * H.WORDS
     const ino = w[h + H.INODE]!
-    if (!ino || own.includes(handle)) continue
+    if (ino === 0 || own.includes(handle)) continue
     const row = w[h + H.OWNER]! - 1
     if (handleOfRow.has(row))
       wrong.push(`row ${row} has handles ${handleOfRow.get(row)} and ${handle}`)

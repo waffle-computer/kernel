@@ -1,4 +1,5 @@
 /** A Worker that the browser has ended without a word. The tables are real, and the Workers and the browser's locks are played. */
+import { createHost } from "../processes.ts"
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { Making } from "../../../kernel/core/making.ts"
 import { makeLane } from "../../../kernel/lane/layout.ts"
@@ -105,7 +106,7 @@ test("a Worker that ends with the kernel's lock in its hand gives it back, and i
   await boot()
   const inside = workerOf(system, SECOND)
   inside.begin()
-  const slot = inside.createHost(SECOND)
+  const slot = createHost(inside, SECOND)
   new LockKeeper(system, SECOND).take()
   workers[SECOND]!.vanish()
   await until(() => !system.remotes.has(SECOND) && holderOf(system) === 0)
@@ -122,7 +123,7 @@ test("what was kept for forks in it is free again", async () => {
   ] as const) {
     const inside = workerOf(system, number)
     inside.begin()
-    expect(inside.keepMemory(inside.createHost(number), needs({ pages }), ALL_ROOM)).toBe(true)
+    expect(inside.keepMemory(createHost(inside, number), needs({ pages }), ALL_ROOM)).toBe(true)
   }
   expect(kernel.sharedHeld()).toBe(17)
   workers[SECOND]!.vanish()

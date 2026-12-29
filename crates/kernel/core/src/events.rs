@@ -1,7 +1,7 @@
 //! `eventfd`: a number that programs add to and take away.
 use crate::calls::{ANOTHER_BY_NOW, Caller};
 use crate::held::{Step, hold, opened};
-use crate::waits::{wait_if_it_may, wake_waiters};
+use crate::waits::{end_wait, wait_if_it_may, wake_waiters};
 use abi::layout::{Errno, FileKind, object_flag};
 use abi::{Refusal, Stop};
 use ground::free::Fresh;
@@ -101,6 +101,8 @@ pub fn write(
             hold(locked, me, file);
         }
         put(locked, event, count + more);
+        // Only a successful write ends this number's wait. A competing writer may have taken its room.
+        end_wait(locked, me.slot);
         // As on Linux, a 0 is news as well for those who watch it.
         if count + more > 0 {
             wake_waiters(locked, event.read_wait());

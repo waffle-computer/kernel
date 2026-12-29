@@ -128,6 +128,9 @@ const never = (): never => {
 const NO_WAITS: Omit<Waits, "pause" | "may_sleep"> = {
   wait: never,
   wait_once: never,
+  transfer: never,
+  wait_again: never,
+  renew: never,
   wait_on: never,
   called: (() => 0) as WebAssembly.ImportValue,
   now: never,

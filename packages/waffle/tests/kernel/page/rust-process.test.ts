@@ -1,11 +1,12 @@
 /** The page keeps its process in Rust even when a particular operation cannot be answered. */
+import { startFor } from "../processes.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { EventsInRust } from "../../../kernel/core/events-in-rust.ts"
 import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { Notices } from "../../../kernel/page/own/notices.ts"
 import { PageProcess, type StartPlan } from "../../../kernel/page/own/process.ts"
-import { Errno, G, NONE, P, PageInRust, Start, startFor } from "../core.ts"
+import { Errno, G, NONE, P, PageInRust, Start } from "../core.ts"
 import { Core } from "../core/builds.ts"
 import { chooseForFile } from "../scene.ts"
 import { machineOf } from "./api/life/machine.ts"

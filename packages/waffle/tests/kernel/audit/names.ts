@@ -192,23 +192,36 @@ function restOfName(tables: Pick<Tables, "w" | "at">, row: number): ReadonlySet<
   const isLong = (w[row + D.LENGTH]! & NAME_LENGTH) > INLINE_NAME_WORDS * 4
   return slotsFrom(tables, isLong ? w[row + D.NAME]! : 0)
 }
-/** Answers what the hash of a name has to be. */
-function hasherOf({ w, at }: Pick<Tables, "w" | "at">): (dentry: number) => number {
+/** Copy one name without any bytes left over from an earlier occupant of its slots. */
+function copyName({ w, at }: Tables, row: number, name: Int32Array): number {
+  const length = Math.min(w[row + D.LENGTH]! & NAME_LENGTH, LONGEST_NAME)
+  name.fill(0)
+  if (length <= INLINE_NAME_WORDS * 4) name.set(w.subarray(row + D.NAME, row + D.WORDS))
+  else copyOverflow(w, at, w[row + D.NAME]!, name)
+  return length
+}
+
+/** The store represents a name as a string of single bytes, including any invalid text. */
+export function nameReader(store: Tables): (row: number) => string {
+  const name = new Int32Array(Math.ceil(LONGEST_NAME / Int32Array.BYTES_PER_ELEMENT))
+  const bytes = new Uint8Array(name.buffer)
+  return (row) => {
+    const length = copyName(store, row, name)
+    return String.fromCharCode(...bytes.subarray(0, length))
+  }
+}
+
+function hasherOf(store: Tables): (dentry: number) => number {
   const name = new Int32Array(Math.ceil(LONGEST_NAME / Int32Array.BYTES_PER_ELEMENT))
   const bytes = new Uint8Array(name.buffer)
   return (dentry) => {
-    const row = at.dentry + dentry * D.WORDS
-    const length = Math.min(w[row + D.LENGTH]! & NAME_LENGTH, LONGEST_NAME)
-    name.fill(0)
-    if (length <= INLINE_NAME_WORDS * 4) name.set(w.subarray(row + D.NAME, row + D.WORDS))
-    else copyOverflow(w, at, w[row + D.NAME]!, name)
-    // Behind its end a name of before may be left.
+    const length = copyName(store, store.at.dentry + dentry * D.WORDS, name)
     bytes.fill(0, length)
     return hashOf(name, length)
   }
 }
 /** Puts what the slots from `first` on have one behind the other, as far as there is room. */
-function copyOverflow(w: Int32Array, at: Layout, first: number, into: Int32Array): void {
+export function copyOverflow(w: Int32Array, at: Layout, first: number, into: Int32Array): void {
   let slot = first
   for (let done = 0; slot > 0 && done < into.length; done += OVERFLOW_WORDS) {
     const from = at.dentry + slot * D.WORDS + OverflowField.NAME

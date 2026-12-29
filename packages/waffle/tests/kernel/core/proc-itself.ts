@@ -35,6 +35,7 @@ import {
 } from "./programs.ts"
 import { childOf, secondThread } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
+import { auditWatches } from "../audit/watches.ts"
 
 const OPEN = "path_open_mode"
 /** What one step of a read brings, and more than two of them. */
@@ -342,7 +343,7 @@ const cases: Readonly<Record<string, Case>> = {
     const all = new Itself(f)
     const { h, program, reads } = all
     const { words, at } = h.world
-    const { files } = eventsOf(h.world)
+    eventsOf(h.world)
     const fd = program.inotify(Flag.NONBLOCK)!
     const paths = ["/proc/self/status", "/proc/self", nameOf(reads)]
     const numbers = [1, 2, 3]
@@ -355,7 +356,7 @@ const cases: Readonly<Record<string, Case>> = {
       each(Change.READ | Bit.ONLYDIR),
       [-Errno.NOTDIR, 2, -Errno.NOTDIR].join(),
     )
-    f.equal("the rows", files.audit().join("; "), "")
+    f.equal("the rows", auditWatches(h.world.kernel).join("; "), "")
     all.become(OTHERS, GROUP)
     f.equal(
       "a pipe of somebody else",
@@ -369,7 +370,7 @@ const cases: Readonly<Record<string, Case>> = {
     for (const number of numbers) f.equal("forget", program.forget(fd, number), 0)
     f.equal("they have gone", program.news(fd), numbers.map((one) => `${one}:8000`).join(", "))
     f.equal("nobody wants to hear", words[at.base + Head.WATCHED], 0)
-    f.equal("the rows afterwards", files.audit().join("; "), "")
+    f.equal("the rows afterwards", auditWatches(h.world.kernel).join("; "), "")
     isInRust(f, h, "inotify_add_watch", "inotify_rm_watch")
     f.isWhole(h)
   },

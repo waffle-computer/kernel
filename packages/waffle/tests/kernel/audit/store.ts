@@ -5,7 +5,7 @@ import { namesOf } from "./names.ts"
 import { checkHighWater, checkPages } from "./pages.ts"
 import { MOST_PROBLEMS, type Tables } from "./tables.ts"
 
-interface Locked extends Tables {
+export interface Locked extends Tables {
   /** Needed where other Workers may change them meanwhile. */
   readonly lock?: { take(): void; drop(): void }
 }
@@ -13,12 +13,13 @@ interface Locked extends Tables {
 export function check(tables: Locked): string[] {
   tables.lock?.take()
   try {
-    return inspect(tables)
+    return checkHeld(tables)
   } finally {
     tables.lock?.drop()
   }
 }
-function inspect(store: Tables): string[] {
+/** The caller owns the lock throughout the inspection. */
+export function checkHeld(store: Tables): string[] {
   const { w } = store
   const bad: string[] = []
   const say = (text: string): void => void (bad.length < MOST_PROBLEMS && bad.push(text))

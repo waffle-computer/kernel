@@ -5,6 +5,7 @@
  * and `rounds.ts` have to be the same there. It runs in Bun. The suite `costs` compares both versions of the core in browsers.
  * `bun packages/waffle/tests/kernel/core/two-builds.ts BEFORE AFTER [PAIRS]`
  */
+import { positiveCount } from "./counts.ts"
 import { Core } from "./builds.ts"
 import { type Times, timesOf } from "./costs.ts"
 
@@ -56,5 +57,5 @@ if (first === ONE) {
   const core = second === Core.TYPESCRIPT ? second : Core.RUST
   const times = await timesOf(core, async (path) => Bun.file(`${second}/${path}`).bytes())
   console.log(JSON.stringify(times))
-} else console.log(await twoBuilds(first, second, Number(third)))
+} else console.log(await twoBuilds(first, second, positiveCount(third, "pair count")))
 process.exit(0)

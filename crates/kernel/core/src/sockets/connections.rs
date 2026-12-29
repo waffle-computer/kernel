@@ -14,6 +14,7 @@ use abi::layout::{Domain, Errno, SocketState, SocketType, socket_wire};
 use abi::{Answer, Refusal, Reply, Stop};
 use ground::ids::{FileId, SocketId};
 use ground::lock::{self, Locked};
+use ground::tables::files::WaitSite;
 use ground::tables::sockets::{Marks, Network, Shut, Socket};
 
 /// Others may connect from now on, and so many of them wait until somebody accepts them.
@@ -267,7 +268,10 @@ impl Try {
     /// Nobody listens there. As on Linux, where the answer comes only after a `connect` that does not wait has returned.
     #[inline(always)]
     fn refuse(self, me: Locked, row: &Socket) -> Errno {
-        if !self.is_impatient() || row.domain().is(Domain::Unix) {
+        // A blocking connect can outlive the listener it waited on. Only a new nonblocking
+        // connect defers the refusal, even if the descriptor changed flags during this wait.
+        let waited = self.step.is_again() && !self.me.thread.wait_list().is(WaitSite::NONE);
+        if waited || !self.is_impatient() || row.domain().is(Domain::Unix) {
             return Errno::ECONNREFUSED;
         }
         fail(me, row, Errno::ECONNREFUSED);

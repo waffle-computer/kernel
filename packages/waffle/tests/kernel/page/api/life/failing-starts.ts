@@ -1,4 +1,5 @@
 /** Starts that fail once they have their volume, for browser cases. */
+import { within } from "../../../../../kernel/page/start-limit.ts"
 import { startMachine } from "../../../../../kernel/page/own/machine.ts"
 import { createRuntime, startWith } from "../../../../../kernel/page/api/start.ts"
 import type { StartMachine } from "../../../../../kernel/page/api/page.ts"
@@ -48,14 +49,26 @@ const STARTS: readonly ((volume: string) => Runtime)[] = [
     ),
 ]
 export const reasons = [PLANTED, PLANTED, "ENOENT"]
-/** Makes all of them, and answers why each has failed. `next` is what the page does after each. */
+/** Preparation, then one failed start and one immediate verification per failure. */
+const STEP_MS = 60_000
+export const failedStartLimitMs = (1 + 2 * STARTS.length) * STEP_MS
+export const startStep = <T>(what: string, work: Promise<T>): Promise<T> =>
+  within(work, what, { limitMs: STEP_MS })
+
+async function failureOf(runtime: Runtime): Promise<string | undefined> {
+  try {
+    return await codeOf(runtime.filesystem.ready())
+  } finally {
+    await runtime.dispose()
+  }
+}
+
+/** The time spent opening one volume never comes out of the next attempt or its check. */
 export async function failStarts(volume: string, next: () => Promise<void>): Promise<unknown[]> {
   const said: unknown[] = []
-  for (const start of STARTS) {
-    const runtime = start(volume)
-    said.push(await codeOf(runtime.filesystem.ready()))
-    await runtime.dispose()
-    await next()
+  for (const [index, start] of STARTS.entries()) {
+    said.push(await startStep(`failed start ${index + 1}`, failureOf(start(volume))))
+    await startStep(`reopen after failed start ${index + 1}`, next())
   }
   return said
 }

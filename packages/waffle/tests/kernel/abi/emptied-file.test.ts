@@ -2,6 +2,7 @@
  * A long file is emptied in several steps, and others can use the files between two of them. Then the one that a call has begun
  * with may have another name, and its name may mean another file. A call empties one file to its end, and no other one.
  */
+import { handleOf as handleOfRow } from "../audit/files.ts"
 import "../../../kernel/core-install.ts"
 import { expect, test } from "bun:test"
 import { FileActionKind } from "../../../kernel/abi/calls.ts"
@@ -170,7 +171,7 @@ function newScene(isShared = false): { world: World; other: World } {
   return { world: world.with({ five: answering.five(calls, seat, guest) }), other }
 }
 function handleOf({ kernel, seat: { proc } }: World, fd: number): number {
-  return kernel.handleOf(kernel.file(proc.slot, fd))
+  return handleOfRow(kernel.words, kernel.file(proc.slot, fd))
 }
 
 /** Makes the call with the moves in every order. How many different files it has opened, and in how many turns. */

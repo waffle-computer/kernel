@@ -57,7 +57,7 @@ export const pipeFaults = [
     WAITS,
     PIPES,
     "    me.add_hot(row.head(), count as i32);\n    wake_waiters(me, row.read_wait());\n",
-    "    me.add_hot(row.head(), count as i32);\n    if there + count >= PIPE_BUF || room - count < PIPE_BUF {\n        wake_waiters(me, row.read_wait());\n    }\n",
+    "    me.add_hot(row.head(), count as i32);\n    let now = held(row);\n    if now >= PIPE_BUF || row.bytes().get() - now < PIPE_BUF {\n        wake_waiters(me, row.read_wait());\n    }\n",
   ),
   fault(
     "writer-called-only-when-all-is-read",
@@ -264,7 +264,7 @@ export const pipeFaults = [
     "begins-anew-with-bytes-in-it",
     ORDER,
     PIPES,
-    "there == 0 && count == STAGE_BYTES",
+    "was_empty && count == STAGE_BYTES",
     "count == STAGE_BYTES",
   ),
   fault("begins-anew-with-one-end", ORDER, PIPES, "    me.set(row.head(), start);\n", ""),

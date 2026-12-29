@@ -3,9 +3,8 @@ import { R } from "../../../store/disk/root.ts"
 import { Aim, AimCounts, Aims } from "./aims.ts"
 import { IoCall } from "./device.ts"
 import { Medium } from "./medium.ts"
-import { ROOT_BYTES } from "./whole-roots.ts"
+import { BLOCK, ROOT_BYTES } from "./whole-roots.ts"
 
-const BLOCK = 4096
 const LOG_SEGMENT = 256 * BLOCK
 const bytesOf = (length: number, words: Readonly<Record<number, number>>): Uint8Array => {
   const all = new Int32Array(length / 4)
@@ -48,6 +47,18 @@ test("contents have the pattern of what programs write, up to the end of a file"
   const changed = contents(0x1000_0000)
   changed[2000]! ^= 1
   expect(aims.ofWrite(changed, 5 * BLOCK)).toBeUndefined()
+})
+
+test("several writes can have gone into one page, also from its middle on", () => {
+  const { aims } = begun()
+  const page = contents(0x1000_0000)
+  page.set(contents(0x2000_0000).subarray(0, 100), 100)
+  expect(aims.ofWrite(page, 5 * BLOCK)).toEqual([Aim.CONTENTS])
+  page.set(contents(0x3000_0000).subarray(0, BLOCK - 200), 200)
+  expect(aims.ofWrite(page, 5 * BLOCK)).toEqual([Aim.CONTENTS])
+  // So few words are left of no request.
+  page.set(contents(0x4000_0000).subarray(0, 8), 40)
+  expect(aims.ofWrite(page, 5 * BLOCK)).toBeUndefined()
 })
 
 test("the same bytes in the same place are a repeat", () => {

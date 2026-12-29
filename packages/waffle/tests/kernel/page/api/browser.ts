@@ -21,6 +21,7 @@ import { describeLastDisk, watchDisks } from "./last-disk.ts"
 import { terminalCases } from "./terminals/cases.ts"
 import { pageTests } from "./terminals/page-tests.ts"
 import { lifeCases } from "./life/cases.ts"
+import { diskCases } from "./life/linked-disk.ts"
 import { endCases } from "./life/end-cases.ts"
 import { leftCases } from "./life/left-cases.ts"
 import { lostCases } from "./life/lost-cases.ts"
@@ -42,6 +43,7 @@ import { programCases } from "../../../page/programs/cases.ts"
 import "./tabs/in-page.ts"
 // For the suite `page-life`.
 import "../../../page/page-life/cleared-end.ts"
+import "../../../page/page-life/disk.ts"
 import "../../../page/page-life/kept.ts"
 import "../../../page/page-life/stopped.ts"
 
@@ -56,7 +58,7 @@ const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   images: imagesCases,
   terminals: terminalCases.concat(pageTests),
   "start and end": startCases,
-  life: lifeCases.concat(endCases, leftCases, lostCases, nameCases, noteCases),
+  life: lifeCases.concat(diskCases, endCases, leftCases, lostCases, nameCases, noteCases),
   mounts: mountCases,
   network: networkCases,
   outside: outsideCases,
@@ -99,11 +101,12 @@ async function locksNow() {
 
 const pageCases = {
   list: () =>
-    Array.from(all, ([name, { fails, failsInTypeScript, isLarge = false }]) => ({
+    Array.from(all, ([name, { fails, failsInTypeScript, isLarge = false, limitMs }]) => ({
       name,
       fails,
       failsInTypeScript,
       isLarge,
+      limitMs,
     })),
   /** Answers what is wrong, or nothing. The volumes that the case has made are gone then. */
   async run(name: string): Promise<string | undefined> {
