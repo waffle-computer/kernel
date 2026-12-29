@@ -220,7 +220,7 @@ const ofInput = [
     "page-not-told-again-when-a-worker-ends",
     GOES_ON,
     NOTES,
-    "    if terminal.row().master().is(Master::Page) {\n        terminal.show(locked);\n        locked.wake_screen();\n    }\n",
+    "        terminal.show(locked);\n        locked.wake_screen();\n",
     "",
   ),
   // The keys that nobody has looked at go with the terminal. Here the others show too much.
@@ -362,12 +362,13 @@ const ofPrograms = [
   ),
 ]
 const ofTheRow = [
+  // Lose the resize request with the note. Otherwise burial finds the pending size again.
   fault(
     "notes-of-the-page-forgotten-when-a-worker-ends",
     SETTINGS,
-    NOTES,
-    "            terminal.note(locked);\n            show_page_again(locked, terminal);\n",
-    "            show_page_again(locked, terminal);\n",
+    LOCK,
+    "            terminal.note(held.changes());\n",
+    "            terminal.row().asked_size().without_lock().store(0);\n",
   ),
   // No call asks any more whether typed keys could end somebody. So this is a write that always leaves them to TypeScript.
   fault(
