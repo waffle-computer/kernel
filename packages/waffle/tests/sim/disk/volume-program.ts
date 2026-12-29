@@ -17,6 +17,7 @@ import { VolumeFile, type SiteStorage } from "../../../store/disk/disk-file.ts"
 import type { OpenFile } from "../../../store/disk/disk-loop.ts"
 import { Index } from "../../../store/disk/index.ts"
 import { findRoots, leadsToSame, R, readRoots } from "../../../store/disk/root.ts"
+import { NUMBERS_LEFT_OUT } from "../../../store/disk/segment-log.ts"
 import { ROOT_BLOCKS } from "../../../store/disk/space.ts"
 import { Tree } from "../../../store/disk/tree.ts"
 import { coreInTypescript } from "./calls-in-typescript.ts"
@@ -25,6 +26,7 @@ import {
   type Clock,
   DiskSide,
   emptyOld,
+  filesIn,
   type MountOptions,
   OLD,
   OLD_FOLDER,
@@ -635,6 +637,24 @@ const hasContents = (file: OpenFile): boolean =>
   wordsOf(file)
     .subarray((ROOT_BLOCKS * PAGE) / 4)
     .some((word) => word !== 0)
+
+/**
+ * The first number above those of all files that a root record tells of, or a commit that a mount can find, also behind a gap. After a
+ * gap the groups go on far above the others. Without the record of that beginning nothing leads to them.
+ */
+export function nextNumber(file: OpenFile): number {
+  const roots = readRoots(file)
+  const [root] = roots
+  if (!root) return 0
+  const most = Math.max(...roots.map((record) => record[R.LOG_GROUP]!)) + NUMBERS_LEFT_OUT / 2
+  const found = pieces(file, root).map(({ group }) => group)
+  const groups = Array.from(new Set(found)).filter((group) => group <= most)
+  const files = groups.flatMap((group) => {
+    const records = recordsOf(file, root, group)
+    return records ? Array.from(filesIn(records), (number) => number + 1) : []
+  })
+  return Math.max(...roots.map((record) => record[R.NEXT_FILE]!), ...files)
+}
 
 /**
  * What the file tells of commits, wherever it does: the highest one, and whether the two root records lead to different trees.
