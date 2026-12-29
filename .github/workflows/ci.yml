@@ -1755,6 +1755,12 @@ jobs:
         run: |
           cargo fmt --manifest-path crates/kernel/pauses/Cargo.toml -- --check
           cargo clippy --locked --manifest-path crates/kernel/pauses/Cargo.toml -- -D warnings
+      - name: Check the exchange module on shared guest memories
+        if: matrix.half == 'programs'
+        run: |
+          cargo fmt --manifest-path crates/kernel/exchange/Cargo.toml -- --check
+          cargo clippy --locked --manifest-path crates/kernel/exchange/Cargo.toml --all-targets -- -D warnings
+          cargo test --locked --manifest-path crates/kernel/exchange/Cargo.toml
       - name: Build the core and look at what came out
         run: bun packages/waffle/scripts/build-kernel.ts "$LAB_CORE_MODULES"
       # Each mount creates a Wasm memory. As in test:sim:rust, avoid a full collection when Bun runs out of fast slots.

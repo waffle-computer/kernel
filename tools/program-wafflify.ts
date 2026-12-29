@@ -145,7 +145,9 @@ export const { programProfile, preparedInstrumentationImports, wafflifyPreparati
 
 /** The instrumentation imports of the program a prepared derivation records. */
 export function preparedImportsOf(derivation: unknown): string[] {
-  return preparedInstrumentationImports(preparedReceiptOf(derivation).profile)
+  const operation = preparationStep(derivation)
+  const receipt = preparingRuntime().prepared.parsePreparedReceipt(operation.receipt)
+  return preparedInstrumentationImports(receipt.profile, operation.storeNotes === true)
 }
 
 /** What staged-program cache keys record about preparation: the tool revision and the interrupt
@@ -168,11 +170,15 @@ function record(value: unknown): Record<string, unknown> {
 
 /** The prepared receipt a first-party derivation records. */
 export function preparedReceiptOf(derivation: unknown): PreparedReceipt {
+  return preparingRuntime().prepared.parsePreparedReceipt(preparationStep(derivation).receipt)
+}
+
+function preparationStep(derivation: unknown) {
   const operations = record(derivation).operations
   assert.ok(Array.isArray(operations), "Expected a program derivation")
   const step = record(operations.at(-1))
   assert.equal(step.operation, wafflifyProcessOperation, "Expected a prepared program derivation")
-  return preparingRuntime().prepared.parsePreparedReceipt(step.receipt)
+  return step
 }
 
 /**

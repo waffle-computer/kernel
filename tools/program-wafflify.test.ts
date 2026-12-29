@@ -327,6 +327,43 @@ test("Wasm and CLI staging publish interchangeable programs, symbols and receipt
   })
 })
 
+test("a store note recipe produces the native bytes and identifies its added import", async () => {
+  const guest = guestModule({
+    initialPages: 64,
+    imports: [{ module: WasiThreads.Module, name: WasiThreads.Spawn, params: [WasmValType.I32] }],
+  })
+  const storeNotes = 65536
+  const recipe = await loadWafflifyPreparation({ storeNotes })
+  const { bytes, operation } = recipe.prepare(guest)
+  assert.equal(operation.storeNotes, true)
+  assert.equal(operation.revision, WAFFLIFY_REVISION)
+  const imports = preparedImportsOf({ operations: [operation] })
+  assert.equal(imports.at(-1), "__waffle_atomic")
+  recipe.validate({ ...operation }, bytes)
+  assert.throws(
+    () => recipe.validate({ ...operation, storeNotes: undefined }, bytes),
+    /atomic import/,
+  )
+  scratch((directory) => {
+    const source = resolve(directory, "shared.wasm")
+    const output = resolve(directory, "noted.wasm")
+    writeFileSync(source, guest)
+    execFileSync(wafflifyExecutable(), [
+      "process",
+      source,
+      "-o",
+      output,
+      "--json",
+      "--profile",
+      InterruptProfile.Supervised,
+      "--store-notes",
+      String(storeNotes),
+    ])
+    assert.deepEqual(new Uint8Array(readFileSync(output)), bytes)
+  })
+  await assert.rejects(loadWafflifyPreparation({ storeNotes: 2 ** 32 }), /reservation/)
+})
+
 test("release refuses a packed program prepared under another wafflify revision", () => {
   scratch((directory) => {
     const { receipt, optimized, strip, step } = staged(directory, cappedWasiFixture)
