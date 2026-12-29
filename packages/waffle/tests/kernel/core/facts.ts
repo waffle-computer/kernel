@@ -3,6 +3,7 @@
  * tell one name at a time, for paths by chance in trees by chance. In a process of its own:
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/facts.ts [CASE...]`, with `SEED` for other trees.
  */
+import { setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
@@ -373,7 +374,7 @@ const cases: Cases = {
     f.equal("no terminal", looks.inRust(first), -Errno.NOENT)
     f.isTrue("the page's terminal", makeForPage(h.world.kernel, slot) >= 0)
     h.world.kernel.beFirst(slot)
-    h.world.kernel.setProc(slot, P.Uid, USER)
+    setProcessWord(h.world.kernel, slot, P.Uid, USER)
     const [master, side] = program.terminal(PtyFlag.NOCTTY)
     const byName = program.open(SECOND_SIDE, 0, 0, Open.PATH)
     f.equal("only its name is open", byName, 0)

@@ -75,10 +75,7 @@ export async function tryPart({ core, part }: Part, bytesOf: BytesOf): Promise<P
   const [kind, number] = part.split(" ")
   const share = Number(number) - 1
   if (kind !== undefined && SUBJECTS.has(kind)) {
-    // It has TypeScript beside it.
-    await chooseCore(Core.TYPESCRIPT, bytesOf)
-    const choose = (): Promise<void> => chooseCore(core, bytesOf)
-    return together(share * SEEDS + 1, SEEDS, STEPS, choose, false, SUBJECTS.get(kind))
+    return together(share * SEEDS + 1, SEEDS, STEPS, { core, bytesOf }, false, SUBJECTS.get(kind))
   }
   await chooseCore(core, bytesOf)
   if (part === Kind.Arguments) return invalidArguments()

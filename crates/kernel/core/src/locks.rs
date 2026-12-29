@@ -8,10 +8,10 @@
 //! Locks go with whoever has them: those of a process with the first descriptor of the file that it closes, and those of an open
 //! file with the last one that anybody has. [`descriptor_closed`] and [`reference_dropped`] are for that.
 use crate::calls::{Caller, begin, is_stored};
-use crate::held::{Step, opened};
+use crate::held::{Step, hold, opened};
 use crate::waits::{wait_in, wake_waiters};
 use abi::layout::{Errno, FileKind, LockKind, LockMode, ProcessState, Whence};
-use abi::locks::LockAsk;
+use abi::locks::{KEPT_FOR_RANGE, LockAsk};
 use abi::{Answer, Numbered, Refusal, Reply, Stop};
 use ground::Cut;
 use ground::ids::{FileId, LockId, Node, Slot};
@@ -165,7 +165,14 @@ pub extern "C" fn lock(
             return Err(Errno::EINVAL.into());
         }
         let file = file_of(me, fd, Step(how))?;
-        let (ask, wanted) = asked.on(me, file)?;
+        let (ask, wanted) = match asked.on(me, file) {
+            // Commit the reference before the host looks up the position or size.
+            Err(Refusal::Outside) if me.has_threads() => {
+                hold(locked, me, file);
+                return Ok(Ok(KEPT_FOR_RANGE));
+            }
+            other => other?,
+        };
         if ask != LockAsk::Get {
             begin_change(locked, me, wanted);
         }

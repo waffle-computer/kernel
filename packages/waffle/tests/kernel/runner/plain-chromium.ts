@@ -6,7 +6,12 @@
  */
 import { readdir, readFile } from "node:fs/promises"
 import { join } from "node:path"
-import { type BrowserContext, chromium } from "playwright"
+import {
+  type Browser,
+  type BrowserContext,
+  chromium,
+  type ConnectOverCDPTransport,
+} from "playwright"
 import { untilObserved } from "../../../testing/page-wait.ts"
 import type { TestRun } from "./test-run.ts"
 
@@ -19,6 +24,34 @@ export interface PlainChromium {
   readonly context: BrowserContext
   readonly profile: string
 }
+/**
+ * Playwright 1.66 enables focus emulation even with noDefaults. A second session cannot
+ * undo it. Turn it off on the connection that requested it so Chromium can freeze tabs.
+ */
+async function withRealFocus(url: string): Promise<Browser> {
+  const socket = new WebSocket(url)
+  const transport: ConnectOverCDPTransport = {
+    send(message) {
+      const emulate = "method" in message && message.method === "Emulation.setFocusEmulationEnabled"
+      const command = emulate ? { ...message, params: { enabled: false } } : message
+      socket.send(JSON.stringify(command))
+    },
+    close: () => socket.close(),
+  }
+  try {
+    await new Promise<void>((resolve, reject) => {
+      socket.onopen = () => resolve()
+      socket.onerror = () => reject(new Error("Could not connect to Chromium"))
+    })
+    socket.onmessage = ({ data }: MessageEvent<string>) => transport.onmessage?.(JSON.parse(data))
+    socket.onclose = ({ reason }) => transport.onclose?.(reason)
+    return await chromium.connectOverCDP(transport, { noDefaults: true })
+  } catch (error) {
+    socket.close()
+    throw error
+  }
+}
+
 /** One for each part of a suite. */
 export async function openPlainChromium({ lifecycle, closers }: TestRun): Promise<PlainChromium> {
   const { scratch } = lifecycle
@@ -36,9 +69,7 @@ export async function openPlainChromium({ lifecycle, closers }: TestRun): Promis
     return address.length === 2
   }, "the browser's port")
   const [port, path] = address
-  const browser = await chromium.connectOverCDP(`ws://127.0.0.1:${port}${path}`, {
-    noDefaults: true,
-  })
+  const browser = await withRealFocus(`ws://127.0.0.1:${port}${path}`)
   closers.push(() => browser.close())
   const [context] = browser.contexts()
   if (!context) throw new Error("the browser has no profile of its own")
