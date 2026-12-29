@@ -31,9 +31,9 @@ pub fn wait_in(locked: Locked, me: Caller, file: FileId, list: &WaitList) -> See
     hold(locked, me, file);
     wait_on(locked, me.slot, list)
 }
-/// A late O_NONBLOCK cannot end a wait on an unrelated wake. Linux also samples the flag only once for
-/// eventfd, timerfd, signalfd and sockets, even when a competing reader takes what woke this list.
-/// The site belongs to this call. A bit left by poll or by an interrupted call alone is never enough.
+/// An unrelated wake cannot make a late O_NONBLOCK count. For sockets and event, timer and signal
+/// descriptors, even a wake from the file leaves the original blocking operation in effect. Each
+/// number written to an eventfd starts a new operation. A bit left by poll alone is never enough.
 #[inline(always)]
 pub fn may_wait(me: Caller, file: FileId, list: &WaitList) -> bool {
     if !file.row().flags().get().is_nonblocking() {
@@ -69,11 +69,16 @@ pub fn wait_if_it_may(
 /// A handler, stop or exit ends the current wait just as returning from the call does.
 #[inline(always)]
 pub fn end_call(locked: Locked, slot: Slot) {
+    end_wait(locked, slot);
+    terminals::end_call(locked, slot);
+}
+/// Forget the blocking decision without releasing the open file between parts of a call.
+#[inline(always)]
+pub fn end_wait(locked: Locked, slot: Slot) {
     let list = slot.row().wait_list();
     if !list.is(WaitSite::NONE) {
         locked.set(list, WaitSite::NONE);
     }
-    terminals::end_call(locked, slot);
 }
 #[inline(always)]
 fn is_on(list: &WaitList, slot: Slot) -> bool {

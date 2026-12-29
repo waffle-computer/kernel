@@ -145,6 +145,28 @@ export const waitCases: Cases = {
     f.equal("next read", reader.receive(one), Errno.AGAIN)
     f.isWhole(h)
   },
+  "a late flag leaves the same eventfd number waiting if another writer refills the counter"(f) {
+    const h = newHand()
+    eventsOf(h.world)
+    const writer = new WatchProgram(h)
+    const other = new WatchProgram(h)
+    other.by = secondThread(h)
+    const fd = writer.eventfd(1)!
+    const full = 2n ** 64n - 2n
+    const waits = onWaits(
+      writer,
+      () => {
+        f.equal("set the flag", h.world.by.setFlags(other.by!, fd, FdFlag.NONBLOCK), 0)
+        f.equal("first drain", other.take(fd), 1n)
+        f.equal("refill", other.add(fd, 1n), 0)
+      },
+      () => f.equal("second drain", other.take(fd), 1n),
+    )
+    f.equal("write", writer.add(fd, full), 0)
+    f.equal("waits", waits(), 2)
+    f.equal("counter", other.take(fd), full)
+    f.isWhole(h)
+  },
   "a late O_NONBLOCK leaves a write waiting for room in an eventfd"(f) {
     const h = newHand()
     eventsOf(h.world)
