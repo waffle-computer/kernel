@@ -1,8 +1,8 @@
 /** Files in memory cannot leave the tables, so beside a saved volume they may have only a part of them. */
 import { expect, test } from "bun:test"
+import { check } from "../kernel/audit/store.ts"
+import { checkDisk } from "../kernel/audit/disk.ts"
 import {
-  check,
-  checkDisk,
   Durable,
   FIRST_VOLUME,
   formatFiles,

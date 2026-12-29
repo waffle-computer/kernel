@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
+import { check } from "../../kernel/audit/store.ts"
+import { checkDisk } from "../../kernel/audit/disk.ts"
 import {
-  check,
-  checkDisk,
   HAS_SOURCE,
   Head,
   layoutOf,

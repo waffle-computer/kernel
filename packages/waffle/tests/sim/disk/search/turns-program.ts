@@ -1,5 +1,5 @@
+import { checkDisk } from "../../../kernel/audit/disk.ts"
 import {
-  checkDisk,
   Head,
   isSaved,
   OpenFlag,
