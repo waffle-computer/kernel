@@ -108,7 +108,11 @@ export const socketSearchesOf = (suite: ThreadSuite<SocketPlan>) => ({
     reaches: [Moment.EMPTY],
   }),
   "every-turn-at-a-full-queue": everyTurnOf(suite, {
-    plans: [waiting, { ...waiting, servers: [{ listens: 1, sides: [] }] }],
+    plans: [
+      waiting,
+      { ...waiting, servers: [{ listens: 1, sides: [] }] },
+      { ...waiting, isLocal: false, servers: [{ listens: 1, sides: [] }] },
+    ],
     first: CLIENT,
     other: SERVER,
     reaches: [Moment.FULL, Moment.LONGER],
@@ -144,7 +148,8 @@ export const socketSearchesOf = (suite: ThreadSuite<SocketPlan>) => ({
     reaches: [Moment.SILENT, Moment.END],
   }),
   "every-end-of-a-connect": everyEndOf(suite, {
-    plans: [connecting, connectingPort],
+    // The last client can disappear while reserving its second connection.
+    plans: [connecting, connectingPort, { ...waiting, isLocal: false, ends: CLIENT }],
     mortal: CLIENT,
     first: CLIENT,
     reaches: [Moment.UNDONE],

@@ -84,6 +84,8 @@ export class End {
   /** TCP reserves the pair while the accept queue is full. Unix waits for room before taking pipes. */
   connect(listener: Listener, isPatient: boolean, hasPipes: boolean): Result {
     if (this.waitingAt) return isPatient ? WAIT : says(-NetErrno.ALREADY)
+    // A reset can overtake the client between admission and its next look.
+    if (this.unreported && this.stage === Stage.RESET) return this.hearsOfRefusal()
     if (this.unreported) return says(0, () => void (this.unreported = false))
     if (this.stage === Stage.CONNECTED || this.stage === Stage.RESET) return says(-NetErrno.ISCONN)
     if (this.stage === Stage.REFUSED) return this.hearsOfRefusal()
@@ -115,6 +117,7 @@ export class End {
   private hearsOfRefusal(): Result {
     return says(-(this.error || NetErrno.CONNABORTED), () => {
       this.stage = Stage.NEW
+      this.unreported = this.isOver = false
       this.error = 0
       this.isDeaf = this.isMute = false
     })
