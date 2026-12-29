@@ -27,7 +27,9 @@ import {
   type Kernel,
   Kind,
   P,
-  ROOT_INO,
+  FIRST_VOLUME,
+  MountField,
+  mountRow,
   type RustCore,
 } from "../../../../core.ts"
 import { chooseForFile } from "../../../../scene.ts"
@@ -90,14 +92,15 @@ function putsInPlace(fd: number, path: string): readonly number[] {
 }
 /** Unmounts the folder. The directory that comes next at `path` has the row of the one that stood for it. */
 function putsDirectoryInPlace(path: string): void {
-  const { by, files, seat } = other
-  files.find(ROOT_INO, FOLDER, true)
-  const { directory } = files.paths.outside
+  const { by, seat, store } = other
+  // The only mount in this scene is the folder.
+  const directory = store[mountRow(FIRST_VOLUME + 1) + MountField.ROOT]!
+  expect(directory).toBeGreaterThan(0)
   expect(requiredVolumes(world).unmount(FOLDER)).toBe(0)
   let made = -1
   for (let i = 0; i < MOST_NEW && made !== directory; i++) {
     expect(by.mkdir(seat.proc, AT_CWD, `${path}${i}`, 0o777)).toBe(0)
-    made = files.find(ROOT_INO, `${path}${i}`, true)
+    made = other.rowOf(`${path}${i}`)
   }
   expect(made).toBe(directory)
 }
@@ -272,16 +275,23 @@ for (const [what, call] of Object.entries(WITH_PATH))
       expect(isUnmounted).toBe(true)
     },
   )
+function expectReplacement(call: () => unknown): void {
+  let replaced = false
+  meanwhile = () => {
+    putsDirectoryInPlace("/next")
+    replaced = true
+  }
+  expect(call()).toBe(-ENOENT)
+  expect(replaced).toBe(true)
+}
 test("a directory that comes in the place of a folder is not taken for it", () => {
-  meanwhile = () => putsDirectoryInPlace("/next")
-  expect(openFile(world, "file")).toBe(-ENOENT)
+  expectReplacement(() => openFile(world, "file"))
 })
 test.if(core !== Core.TYPESCRIPT)(
   "a path that leaves a folder goes nowhere from a directory that has come in its place",
   () => {
     const { by, seat } = world
-    meanwhile = () => putsDirectoryInPlace("/next")
-    expect(by.stat(seat.proc, AT_CWD, `${FOLDER}/../etc`, true)).toBe(-ENOENT)
+    expectReplacement(() => by.stat(seat.proc, AT_CWD, `${FOLDER}/../etc`, true))
   },
 )
 /** Change the descriptor after Rust asked for the host, before the host looks it up. */

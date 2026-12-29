@@ -1,6 +1,8 @@
 /** A program plants links where the page works, or changes the way while the page is at it. What belongs to the system stays as it is. */
-import { afterAll, afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { Errno } from "../../../../../vfs/errno.ts"
+import { Steps } from "../../../../../kernel/page/own/files/steps.ts"
+import { LockKeeper } from "../../../lock-keeper.ts"
 import { ActsAs, LockTaken, OpenFlag, ROOT_INO, StoreErrno } from "../../../core.ts"
 import type { Someone } from "../../beside.ts"
 import { around, onceAfter } from "./around.ts"
@@ -305,12 +307,48 @@ for (const [old, next] of [
     expect(await filesystem.readText("/work/file")).toBe(next)
   })
 test("a directory is removed also when names change while the page looks for mounts in it", async () => {
-  const { filesystem, files } = await start()
+  const { filesystem, files, beside } = await start()
   await filesystem.writeFile("/work/tree/file", "x")
-  const pathOf = files.pathOf.bind(files)
-  files.pathOf = () => {
-    files.pathOf = pathOf
-    throw new LockTaken("a program has it")
+  const rival = new LockKeeper(files, 1)
+  const patient = files.patient.bind(files)
+  let blocked = false
+  let retried = false
+  // Take the lock inside the first attempt. patient starts that attempt in a later microtask.
+  const contend = (work: () => number): number => {
+    if (blocked) {
+      const answer = work()
+      retried = answer === 0
+      return answer
+    }
+    rival.take()
+    try {
+      return work()
+    } catch (error) {
+      blocked = error instanceof LockTaken
+      throw error
+    } finally {
+      rival.drop()
+      expect(beside.system.mkdir("/work/other")).toBe(0)
+    }
   }
-  expect(await filesystem.remove("/work/tree")).toBe(true)
+  const withRival = (work: () => number) => patient(() => contend(work))
+  const { mayEmpty } = Steps.prototype
+  const look = spyOn(Steps.prototype, "mayEmpty").mockImplementationOnce(function (
+    this: Steps,
+    handle,
+  ) {
+    const attempt = spyOn(files, "patient").mockImplementationOnce(withRival)
+    try {
+      return mayEmpty.call(this, handle)
+    } finally {
+      attempt.mockRestore()
+    }
+  })
+  try {
+    expect(await filesystem.remove("/work/tree")).toBe(true)
+    expect([blocked, retried]).toEqual([true, true])
+    expect(beside.root.isThere("/work/other")).toBe(true)
+  } finally {
+    look.mockRestore()
+  }
 })

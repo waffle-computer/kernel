@@ -5,6 +5,7 @@ import { readZoneTzif } from "../../../../../core/tz/loader.ts"
 import type { ZoneEntry } from "../../../../../core/tz/lookup.ts"
 import { BLOCK } from "../../../../../kernel/abi/calls.ts"
 import { KernelError } from "../../../../../kernel/page/own/kernel-error.ts"
+import { fillOnPage } from "../../../../../kernel/page/own/fill-on-page.ts"
 import { AsRoot } from "../../../../../kernel/page/own/as-root.ts"
 import { LastCalls } from "../../../../../kernel/page/own/last-calls.ts"
 import { MACHINE_ID, nameMachine } from "../../../../../kernel/page/own/machine-id.ts"
@@ -15,6 +16,7 @@ import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import { MountField, mountRow, StoreErrno as Errno } from "../../../core.ts"
 import type { Beside } from "../../beside.ts"
 import { machineOf } from "./machine.ts"
+import { PathRows } from "../../../core/path-rows.ts"
 import { chooseForFile } from "../../../scene.ts"
 
 await chooseForFile(afterAll)
@@ -128,10 +130,9 @@ test("the page's zone is a link, and nothing is loaded before somebody reads a z
   expect(read).toEqual([])
   const wanted = (await readZoneTzif(TOKYO))!
   expect(beside.root.look(LOCALTIME).size).toBe(wanted.length)
-  const row = beside.world.rowOf(LOCALTIME)
-  const source = files.sourceOf(row)!
+  const { row, source } = new PathRows(beside.world).look(LOCALTIME, true)
   const bytes = await supplies.bringOf(source)!(source, new AbortController().signal)
-  expect(files.fillContents(row, source, bytes)).toBe(0)
+  expect(await fillOnPage(files)(row, source, bytes)).toBe(0)
   expect(beside.root.read(LOCALTIME)).toEqual(new Uint8Array(wanted))
   expect(read).toEqual([TOKYO])
 })
