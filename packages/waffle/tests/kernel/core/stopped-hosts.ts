@@ -1,10 +1,10 @@
 /** What a Worker asks the kernel for itself, and what the page asks, for `stopped.ts`: no program makes these calls. */
+import { createHost, startFor } from "../processes.ts"
 import { RebootCommand } from "../../../core/control/boot-types.ts"
 import { type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { Access, FdFlag } from "../../../kernel/abi/wire.ts"
 import type { ChildStart } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { App, APP_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import { startFirst } from "../../../kernel/page/own/first.ts"
 import { packStart, type StartRequest } from "../../../kernel/worker/start-request.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
@@ -22,7 +22,6 @@ import {
   ringAlarm,
   setAlarm,
   Signal,
-  startFor,
   W,
   WORKER_BASE,
   WorkerState,
@@ -238,9 +237,9 @@ const ALARMS: Readonly<Record<string, Stop>> = {
 /** The process that `prepare` made for the page. */
 let host = 0
 const PAGES: Readonly<Record<string, Stop>> = {
-  "a process of the page": { call: (h) => h.world.kernel.createHost(OTHER) },
+  "a process of the page": { call: (h) => createHost(h.world.kernel, OTHER) },
   "the page's process begins in the root directory": {
-    prepare: (h) => void (host = h.world.kernel.createHost(OTHER)),
+    prepare: (h) => void (host = createHost(h.world.kernel, OTHER)),
     call: (h) => h.world.kernel.core!.settleIn(host),
   },
   "several pipes of the page": {
@@ -283,7 +282,7 @@ const PAGES: Readonly<Record<string, Stop>> = {
   },
   "start process number 1 for the page": {
     prepare: (h) => void pipe(h),
-    call: (h) => startFor(h.world.kernel, h.task.slot, REQUEST, startFirst),
+    call: (h) => startFor(h.world.kernel, h.task.slot, REQUEST, true),
     several: true,
   },
   "signal an app": {

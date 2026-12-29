@@ -10,13 +10,13 @@ a process of the page
   answers 4
   the system: next pid 6 → 7
   process 6 is new: state runs, pid 6, group 6, worker 1, umask 022, thread 1, session 6, is page, parent none, user 0:0, began now
-  no Linux has checked this: `world.kernel.createHost`
+  no Linux has checked this: `world.kernel.core`
 
 a process of the page for a user
   answers 4
   the system: next pid 6 → 7
   process 6 is new: state runs, pid 6, group 6, worker 1, umask 022, thread 1, session 6, is page, parent none, user 1000:100, began now
-  no Linux has checked this: `world.kernel.createHost`
+  no Linux has checked this: `world.kernel.core`
 
 several pipes of the page
   answers 102030405
@@ -62,7 +62,7 @@ end a Worker that has programs
 
 a process of the page when all rows are taken
   answers -6
-  no Linux has checked this: `world.kernel.createHost`
+  no Linux has checked this: `world.kernel.core`
 
 the page signals a group
   answers 0

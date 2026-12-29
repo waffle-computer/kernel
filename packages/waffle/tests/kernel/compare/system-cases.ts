@@ -1,7 +1,7 @@
 /** What the page asks for: its own process, the programs that it starts, the first process of a system, and the end of it all. */
+import { tryCreateHost, startFor } from "../processes.ts"
 import { RebootCommand } from "../../../core/control/boot-types.ts"
 import { Signal } from "../../../kernel/abi/wire.ts"
-import { startFirst } from "../../../kernel/page/own/first.ts"
 import { packStart, type StartRequest } from "../../../kernel/worker/start-request.ts"
 import {
   appCount,
@@ -16,7 +16,6 @@ import {
   P,
   PROC_BASE,
   Signal as KernelSignal,
-  startFor,
   Task,
   W,
   WORKER_BASE,
@@ -30,7 +29,7 @@ import type { Answer, Program } from "./program.ts"
 const [NOBODY, NOT_A_SIGNAL, FIRST_TERMINAL, ROOT_FD] = [9999, 77, 0, 3] as const
 const STATUS = 5 << 8
 
-const host = (p: Program): number => p.kernel.createHost(WORKER)
+const host = (p: Program): number => tryCreateHost(p.kernel, WORKER)
 function fillAll(call: () => number): void {
   while (call() >= 0);
 }
@@ -50,7 +49,7 @@ const endResting = ({ kernel }: Program, stamp: number = SINCE): Answer =>
   Number(kernel.retire(RESTING, stamp))
 const HOSTS: Cases = {
   "a process of the page": { call: host },
-  "a process of the page for a user": { call: (p) => p.kernel.createHost(WORKER, 1000, 100) },
+  "a process of the page for a user": { call: (p) => tryCreateHost(p.kernel, WORKER, 1000, 100) },
   "several pipes of the page": { prepare: isPage, call: severalPipes },
   "no pipe of the page": { prepare: isPage, call: (p) => severalPipes(p, 0) },
   "several pipes with room for one": {
@@ -205,7 +204,7 @@ const REQUEST: StartRequest = {
 const start = (p: Program, more: Partial<StartRequest> = {}): number =>
   startFor(p.kernel, p.task.slot, packStart({ ...REQUEST, ...more }))
 const startFirstWith = (p: Program, more: Partial<StartRequest> = {}): number =>
-  startFor(p.kernel, p.task.slot, packStart({ ...REQUEST, ...more }), startFirst)
+  startFor(p.kernel, p.task.slot, packStart({ ...REQUEST, ...more }), true)
 const startsFirst = (p: Program): number => startFirstWith(p)
 /** An app of three processes. Answers its number. */
 function app(p: Program): number {

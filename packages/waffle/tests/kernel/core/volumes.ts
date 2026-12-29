@@ -4,6 +4,7 @@
  * Additional seeds still check visibility, metadata, accounting, and the table invariants.
  * In a process: `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/volumes.ts [SEEDS]`.
  */
+import { positiveCount } from "./counts.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import {
@@ -30,8 +31,7 @@ import { chooseCore } from "./version.ts"
 import { sweep, unmount } from "./volume-calls.ts"
 
 const RECORDED = 60
-const SEEDS = Number(process.argv[2] ?? RECORDED)
-if (!Number.isSafeInteger(SEEDS) || SEEDS < 1) throw new Error("expected a positive seed count")
+const SEEDS = positiveCount(process.argv[2] ?? RECORDED, "seed count")
 const STEPS = 60
 const PLACES = [
   "/open/d",

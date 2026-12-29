@@ -1,4 +1,5 @@
 /** The page's own process: its programs and pipes, also when somebody else has the lock between two steps of a call. */
+import { createHost } from "../../processes.ts"
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import type { Program, StartPlan } from "../../../../kernel/page/own/process.ts"
 import { PipesInRust } from "../../../../kernel/core/pipes-in-rust.ts"
@@ -264,7 +265,7 @@ test("somebody has the lock between two steps of the start of process number 1",
 })
 test("the page gives everything up: every Worker is told to stop, and whoever sleeps is woken", () => {
   const { kernel } = page
-  const wakeAt = PROC_BASE + other.createHost(OTHER) * P.WORDS + P.Wake
+  const wakeAt = PROC_BASE + createHost(other, OTHER) * P.WORDS + P.Wake
   const before = kernel.words[wakeAt]
   kernel.dismissAll()
   expect(kernel.words[wakeAt]).not.toBe(before)
