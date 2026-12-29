@@ -76,7 +76,7 @@ import {
 import { LockKeeper } from "../lock-keeper.ts"
 import { copyOf, differences, restore, tablesOf } from "../compared-tables.ts"
 import { Program } from "../compare/program.ts"
-import { ownFacts, storedFile, theirFacts } from "./page-facts.ts"
+import { ownFacts, storedFacts, storedFile, theirFacts } from "./page-facts.ts"
 import { FileRows } from "./file-rows.ts"
 import {
   answering,
@@ -973,10 +973,19 @@ const cases: Readonly<Record<string, Case>> = {
       ["/etc/passwd/x", -Errno.NOTDIR],
       ["/etc/../etc/passwd/", -Errno.NOTDIR],
     ])
-    for (const path of ["/", "/tmp", "/etc/passwd", "/etc/shadow", NAMED_PIPE, "/dev/tty", "/dev/null", "/bin/tool"]) {
+    for (const path of [
+      "/",
+      "/tmp",
+      "/etc/passwd",
+      "/etc/shadow",
+      NAMED_PIPE,
+      "/dev/tty",
+      "/dev/null",
+      "/bin/tool",
+    ]) {
       const file = storedFile(rows, path)
       if (!file) throw new Error(`missing fixture: ${path}`)
-      fixed.set(path, ownFacts(file))
+      fixed.set(path, storedFacts(file, true))
     }
     const pages = world.tasks.map((task, i) => ({
       task,

@@ -1,7 +1,7 @@
 /** Read the stable paths before the shell starts changing the directory below busy. */
 import { Errno, FileType } from "../../packages/waffle/tests/kernel/core.ts"
 import type { Tables } from "../../packages/waffle/tests/kernel/audit/tables.ts"
-import { ownFacts, storedFile } from "../../packages/waffle/tests/kernel/core/page-facts.ts"
+import { ownFacts, storedFacts, storedFile } from "../../packages/waffle/tests/kernel/core/page-facts.ts"
 import { FileRows } from "../../packages/waffle/tests/kernel/core/file-rows.ts"
 
 export const LINKS = [
@@ -16,12 +16,12 @@ export interface Lookup {
 const MISSING = `errno ${Errno.NOENT}`
 const NOT_DIRECTORY = `errno ${Errno.NOTDIR}`
 
-export function fileChecks(files: Tables): Lookup[] {
+export function fileChecks(files: Tables, inRust: boolean): Lookup[] {
   const rows = new FileRows(files)
   const plain = (path: string): Lookup => {
     const file = storedFile(rows, path)
     if (!file || file.type === FileType.LINK) throw new Error(`missing file or unexpected link at ${path}`)
-    const entry = ownFacts(file)
+    const entry = storedFacts(file, inRust)
     return { path, entry, followed: entry }
   }
   const link = ({ path, target }: (typeof LINKS)[number], followed: string): Lookup => {

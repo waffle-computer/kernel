@@ -76,7 +76,7 @@ export const place: Place = {
     if (ready !== "ready\n") throw new Error(`could not prepare the files: ${ready}`)
     const system = current()
     await system.call("makeLinks", [])
-    return fileChecks(system.files)
+    return fileChecks(system.files, system.files.inRust !== undefined)
   },
   async facts(path, follow) {
     const system = current()

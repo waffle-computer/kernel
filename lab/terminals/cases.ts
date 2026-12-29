@@ -404,9 +404,10 @@ export const CASES: Record<string, Case> = {
   },
   "the page asks about files while programs make some": async (place) => {
     const paths = await place.prepareLookups()
+    same(paths.length, 10)
     for (const path of paths) await checkLookup(place, path)
     const busy = place.sh(
-      "i=0; while [ $i -lt 400 ]; do mkdir /tmp/asked/busy/$i; rmdir /tmp/asked/busy/$i; i=$((i + 1)); done; echo made",
+      "set -e; i=0; while [ $i -lt 400 ]; do mkdir /tmp/asked/busy/$i; rmdir /tmp/asked/busy/$i; i=$((i + 1)); done; echo made",
     )
     for (let round = 0; round < 20; round++) {
       for (const path of paths) await checkLookup(place, path)
