@@ -1007,7 +1007,10 @@ export abstract class Host implements Lifecycle {
     // The Worker that answers lanes compiles it.
     if (start.hasAdapter) return this.startApart(p, start, program)
     const early = this.earlyImage(p, program)
-    if (early) return checkImports(early) || this.become(p, start, program)
+    if (early) {
+      program.importsAllowed ??= checkImports(early) === 0
+      return program.importsAllowed ? this.become(p, start, program) : -ENOEXEC
+    }
     const waits = this.prepared(p, start, program)
     if (waits !== 0) return waits
     const next = start.program!
@@ -1106,13 +1109,15 @@ export abstract class Host implements Lifecycle {
     // The next program goes on with the time that this thread has run until now.
     this.stopClock(p)
     // Whatever can fail comes before the old program is gone. Another Worker reads a program from the file that this one has open.
-    const errno = program.id === NONE ? file!.contents.keep(p.slot) : 0
+    // Even for a known module the lane needs the open file to identify its adapter.
+    const module = hasAdapter ? NONE : program.id
+    const errno = module === NONE ? file!.contents.keep(p.slot) : 0
     if (errno < 0) return errno
     const path = this.absolute(p, executable)
     // The Worker of a program with an adapter can't take it from the tables, where the core in Rust keeps the path of the file.
     const strings = pack(argv, environ, hasAdapter ? path : "")
     // Until the process has the file and these, they belong to the thread that asks, and end with its Worker.
-    const job = this.request(p, p.slot, program, START, strings)
+    const job = this.request(p, p.slot, module, START, strings)
     if (!job) {
       kernel.releaseFiles(p.slot)
       return -ENOMEM
@@ -1224,7 +1229,7 @@ export abstract class Host implements Lifecycle {
       this.missed()
       return false
     }
-    const request = this.request(p, p.slot, program, job, payload)
+    const request = this.request(p, p.slot, program.id, job, payload)
     if (!request) return false
     this.standStill(p)
     const moved = kernel.dispatchJob(p.slot, request, queue)
@@ -1236,7 +1241,7 @@ export abstract class Host implements Lifecycle {
   private request(
     p: Task,
     owner: number,
-    { id: module }: Program,
+    module: number,
     job: JobKind,
     payload: Uint8Array,
   ): JobRequest | undefined {

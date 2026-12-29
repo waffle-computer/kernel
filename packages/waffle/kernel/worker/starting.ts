@@ -19,7 +19,7 @@ import {
 import { NO_ADAPTER } from "../late/adapted.ts"
 import type { MemoryBudget } from "./instances/memory-budget.ts"
 import type { KnownPrograms } from "./known-programs.ts"
-import { Program } from "./program.ts"
+import type { Program } from "./program.ts"
 import {
   type Contents,
   isWasm,
@@ -48,13 +48,25 @@ export function checkImports(bytes: Uint8Array, size = bytes.length): number {
   }
 }
 
+/** Adoption checks imports too. A failure for lack of memory or another temporary cause says nothing. */
+function checkedImports(program: Program): boolean | undefined {
+  if (program.module) return true
+  if (program.failure === ENOEXEC) return false
+  return program.importsAllowed
+}
+
 /** An adapter belongs to this open file version. Read through the imports, leaving the code to the lane. */
-function checkAdapter(file: ProgramFile, head: Uint8Array, waiter: Task): number {
+function checkAdapter(program: Program, file: ProgramFile, head: Uint8Array, waiter: Task): number {
   const { size } = file.contents
   let bytes = head
   for (;;) {
     const need = checkImports(bytes, size)
-    if (need <= 0) return file.contents.check() || need
+    if (need <= 0) {
+      const errno = file.contents.check()
+      if (errno !== 0) return errno
+      program.importsAllowed = need === 0
+      return need
+    }
     const more = file.read(Math.max(need, bytes.length * 2), waiter)
     if (typeof more === "number") return more
     if (more.length < need) return file.contents.check() || -ENOEXEC
@@ -225,15 +237,18 @@ export class ProgramFinder {
   private examine(p: Task, start: Starting, file: ProgramFile): number {
     const { pending } = file.contents
     if (pending) return this.arrived(p, start, pending)
-    const head = file.read(HEAD_BYTES, this.calls.caller ?? p)
+    const adapted = start.hasAdapter ? this.programs.in(file.key) : undefined
+    if (adapted) {
+      const allowed = checkedImports(adapted)
+      if (allowed !== undefined)
+        return file.contents.check() || (allowed ? start.finds(adapted) : -ENOEXEC)
+    }
+    const waiter = this.calls.caller ?? p
+    const head = file.read(HEAD_BYTES, waiter)
     if (typeof head === "number") return head
     if (!isWasm(head)) return start.interpret(head)
-    // The Worker that answers lanes compiles it, and gets its file. So it has no number here, whatever it is.
-    if (start.hasAdapter)
-      return (
-        checkAdapter(file, head, this.calls.caller ?? p) || start.finds(new Program(file.key, NONE))
-      )
-    return start.finds(this.programs.in(file.key))
+    if (!adapted) return start.finds(this.programs.in(file.key))
+    return checkAdapter(adapted, file, head, waiter) || start.finds(adapted)
   }
   /** Looks at the open file again, until its contents are there or it is one of the image. */
   private arrived(p: Task, start: Starting, contents: StoredContents): number {
@@ -241,11 +256,13 @@ export class ProgramFinder {
     if (typeof now === "number") return now
     const known = this.inImage(now)
     if (known !== NONE) {
-      if (!start.hasAdapter) return start.finds(this.programs.of(known))
-      return (
-        checkImports(this.calls.image.bytesOf(known)) ||
-        start.finds(new Program(contents.key, NONE))
-      )
+      const program = this.programs.of(known)
+      if (!start.hasAdapter) return start.finds(program)
+      const allowed = checkedImports(program)
+      if (allowed !== undefined) return allowed ? start.finds(program) : -ENOEXEC
+      program.importsAllowed = checkImports(this.calls.image.bytesOf(known)) === 0
+      if (!program.importsAllowed) return -ENOEXEC
+      return start.finds(program)
     }
     if (now.source) return this.files.bring(now.handle, start.by) ?? this.whole(p, now.row)
     return start.opens(this.stored(p, now, start.by))

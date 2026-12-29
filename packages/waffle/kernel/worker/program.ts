@@ -85,6 +85,8 @@ export interface Place {
 /** A compiled program. */
 export class Program {
   module: WebAssembly.Module | undefined
+  /** Whether the imports of this version passed inspection before a handoff to another Worker. */
+  importsAllowed: boolean | undefined
   wanted: readonly GuestImport[] = []
   fork: ForkParts | undefined
   /** The copies of its functions that a forked process goes on in. The first come when it first forks. */
