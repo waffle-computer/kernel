@@ -55,8 +55,7 @@ function checkOwners(tables: KernelTables, owned: Int32Array, wrong: string[]): 
       else own++
       watch = words[at + W.Next]!
     }
-    if (watch && seen === MAX_FILE_WATCHES)
-      wrong.push(`inotify ${inotify} has a cyclic list`)
+    if (watch && seen === MAX_FILE_WATCHES) wrong.push(`inotify ${inotify} has a cyclic list`)
     if (own !== owned[inotify])
       wrong.push(`inotify ${inotify} has ${own} watches, ${owned[inotify]} are its`)
   }
