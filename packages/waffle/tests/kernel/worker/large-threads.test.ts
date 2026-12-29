@@ -1,5 +1,5 @@
 /** A program with threads that begins with more than 256 MiB may have what it declares. All others share the usual memories. */
-import { giveMemory, memoryCalls, setMemoryLimit } from "../given-memory.ts"
+import { giveMemory, memoryCalls } from "../given-memory.ts"
 import { afterEach, expect, spyOn } from "bun:test"
 import { Op } from "../../../kernel/worker/wasm-code.ts"
 import { sh } from "./driver.ts"
@@ -181,7 +181,7 @@ testReleased("when there is not even room for that, it does not start, and other
 async function limitedTo(pages: number, programs: Programs) {
   const all = await hostWith(programs)
   const { kernel } = all.host
-  setMemoryLimit(kernel, pages)
+  kernel.limitMemories(pages)
   return { ...all, left: () => kernel.memoryLeft(reservedFor(0)) }
 }
 testReleased("no memory is made that the page has no room for", async () => {
@@ -224,7 +224,7 @@ testReleased("a memory that another Worker has left is worth a short wait", asyn
   } = await sceneOf(host)
   const number = giveMemory(other, root!.slot, USUAL)
   memoryCalls(other).releaseMemory(root!.slot)
-  setMemoryLimit(host.kernel, 0)
+  host.kernel.limitMemories(0)
   // Nobody tells of it, so the start fails in the end.
   expect(await run("small")).toBe(NOT_STARTED)
   const started = run("small")

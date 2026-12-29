@@ -14,8 +14,6 @@ import {
   GROWTH_LIMITS,
   needs,
   memoryCalls,
-  setMemoryLimit,
-  giveUpKept,
 } from "../given-memory.ts"
 import { chooseForFile } from "../scene.ts"
 import { answering, GONE, makeWorld, newTask, newWorker, OTHER, USERS } from "../world.ts"
@@ -42,7 +40,7 @@ function scene({ room = ALL_ROOM, limit, used = 0 }: Scarce, step = (): void => 
   const world = makeWorld()
   const { kernel, at, tasks } = world
   for (let i = 0; i < used; i++) giveMemory(kernel, newTask(world, USERS[0]!).slot, 1)
-  if (limit !== undefined) setMemoryLimit(kernel, limit)
+  if (limit !== undefined) kernel.limitMemories(limit)
   const { kernel: first } = newWorker(kernel.memory, at, kernel.worker, tasks, step)
   const { kernel: second } = newWorker(kernel.memory, at, OTHER, tasks)
   const [mine, others] = tasks as [Task, Task]
@@ -62,7 +60,7 @@ test.each(Object.entries(SCARCE))(
     expect(keep(second, others)).toBe(false)
     expect(memoriesOf(kernel)).toEqual(before)
     expect([kernel.memoryHeld(), kernel.keptFor(others.slot)]).toEqual([0, NONE])
-    giveUpKept(first, mine.slot)
+    memoryCalls(first).giveUpMemory(mine.slot)
     expect(keep(second, others)).toBe(true)
     expect(keep(first, mine)).toBe(false)
     expect(kernel.keptFor(mine.slot)).toBe(NONE)
@@ -133,7 +131,7 @@ test("what a lost Worker kept is free only when that can't write there any more"
   kernel.learnMemory(0)
   const mine = tasks[0]!.slot
   const got = (): number => {
-    giveUpKept(kernel, mine)
+    memoryCalls(kernel).giveUpMemory(mine)
     memoryCalls(kernel).keepMemory(mine, { ...room, useful: 1 }, ALL_ROOM)
     return kernel.keptFor(mine)
   }

@@ -261,11 +261,11 @@ test(
   async () => {
     const { page, pids, fail, tries, isRight } = await twoWait()
     const [first, other] = pids
-    endApp(page.kernel, first, Signal.STOP)
+    expect(endApp(page.kernel, first, Signal.STOP)).toBe(0)
     fail()
     const [pid, status] = await page.ended()
     expect([pid, endOf(status)]).toEqual([other, ENOMEM])
-    endApp(page.kernel, first, Signal.CONT)
+    expect(endApp(page.kernel, first, Signal.CONT)).toBe(0)
     const [last, end] = await page.ended()
     expect([last, endOf(end)]).toEqual([first, LOOKED_AT])
     expect(tries()).toBe(2)

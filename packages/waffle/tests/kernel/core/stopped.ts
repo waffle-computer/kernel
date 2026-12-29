@@ -10,8 +10,6 @@ import {
   GROWTH_LIMITS,
   needs,
   memoryCalls,
-  passKept,
-  giveUpKept,
 } from "../given-memory.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
 import {
@@ -1672,14 +1670,14 @@ const single: Readonly<Record<string, Stop>> = {
   },
   "give up what was kept": {
     prepare: keepsOne,
-    call: (h) => giveUpKept(h.world.kernel, h.task.slot),
+    call: (h) => void memoryCalls(h.world.kernel).giveUpMemory(h.task.slot),
   },
   "hand on what was kept": {
     prepare: (h) => {
       aChild(h)
       keepsOne(h)
     },
-    call: (h) => passKept(h.world.kernel, h.task.slot, LAST.at),
+    call: (h) => void memoryCalls(h.world.kernel).passKept(h.task.slot, LAST.at),
   },
   "count a memory before it grows": {
     prepare: (h) => void giveMemory(h.world.kernel, h.task.slot, 100),

@@ -24,7 +24,7 @@ test(
 
     const pid = start("/work/copy")
     await isAsked
-    endApp(kernel, pid, Signal.KILL)
+    expect(endApp(kernel, pid, Signal.KILL)).toBe(0)
     expect(await ended()).toEqual([pid, Signal.KILL])
     expect(compared).toBe(1)
 
@@ -70,7 +70,7 @@ async function withKilledCopy(dir: string): Promise<World> {
   root.put(`${dir}/one`, ending(SYSTEM), RUNNABLE)
   const pid = start("l", { cwd: dir })
   await isAsked
-  endApp(kernel, pid, Signal.KILL)
+  expect(endApp(kernel, pid, Signal.KILL)).toBe(0)
   expect(await ended()).toEqual([pid, signaled(Signal.KILL)])
   isSlow = false
   return made

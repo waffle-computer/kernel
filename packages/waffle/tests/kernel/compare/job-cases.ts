@@ -42,14 +42,12 @@ import type { Program } from "./program.ts"
 import {
   ALL_ROOM,
   giveMemory,
+  tryGiveMemory,
   GROWTH_LIMITS,
   needs,
   countMemories,
   countPages,
   memoryCalls,
-  setMemoryLimit,
-  passKept,
-  giveUpKept,
 } from "../given-memory.ts"
 
 const NEXT = { path: "/bin/next", args: new TextEncoder().encode("next\0now\0"), name: "next" }
@@ -698,7 +696,7 @@ const MEMORIES: Cases = {
   },
   "one memory too many": {
     prepare: (p) => freeMemories(p, MAX_MEMORIES),
-    call: (p) => giveMemory(p.kernel, p.task.slot, SOME_PAGES),
+    call: (p) => tryGiveMemory(p.kernel, p.task.slot, SOME_PAGES),
   },
   "keep the first free memory": {
     prepare: (p) => freeMemories(p, 3),
@@ -800,7 +798,7 @@ const MEMORIES: Cases = {
       const first = 2 * SOME_PAGES + 1 + 2 * SPARE
       return [first + 49 + SPARE, first + 50 + SPARE, first + 50 + SPARE, first + 51 + SPARE]
         .map((limit, at) => {
-          setMemoryLimit(p.kernel, limit)
+          p.kernel.limitMemories(limit)
           return keeps(p, { most: at < 2 ? 50 : 51, spare: SPARE })
         })
         .concat(`${p.kernel.memoryLeft(SPARE)}`)
@@ -810,7 +808,7 @@ const MEMORIES: Cases = {
   "keep a memory that is there when the page allows nothing": {
     prepare: (p) => {
       freeMemories(p, 1, [5])
-      setMemoryLimit(p.kernel, 0)
+      p.kernel.limitMemories(0)
     },
     call: (p) => [keeps(p, { useful: 1, pages: 7 }), keeps(p)].join(" "),
   },
@@ -842,8 +840,8 @@ const MEMORIES: Cases = {
       memoryCalls(p.kernel).keepMemory(p.task.slot, needs(), ALL_ROOM)
     },
     call: (p) => {
-      giveUpKept(p.kernel, p.children[0]!.slot)
-      giveUpKept(p.kernel, p.task.slot)
+      memoryCalls(p.kernel).giveUpMemory(p.children[0]!.slot)
+      memoryCalls(p.kernel).giveUpMemory(p.task.slot)
       return `${rowOf(p, 0)} ${rowOf(p, 1)} ${p.kernel.sharedHeld()}`
     },
   },
@@ -859,7 +857,7 @@ const MEMORIES: Cases = {
     prepare: (p) => memoryCalls(p.kernel).keepMemory(p.task.slot, needs({ pages: 7 }), ALL_ROOM),
     call: (p) => {
       const child = childOf(p)
-      passKept(p.kernel, p.task.slot, child.slot)
+      memoryCalls(p.kernel).passKept(p.task.slot, child.slot)
       return `${p.kernel.keptFor(p.task.slot)} ${p.kernel.keptFor(child.slot)}`
     },
   },

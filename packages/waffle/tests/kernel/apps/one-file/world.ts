@@ -181,6 +181,8 @@ export async function world({ isApart = false, ...options }: Options = {}): Prom
       result = deed(pid)
     }
     pid = page.start(path, { cwd: dir })
+    expect(pid).toBeGreaterThan(0)
+    expect(appCount(page.kernel, pid)).toBe(1)
     const [, status] = await page.ended()
     while (appCount(page.kernel, pid) > 0) await Bun.sleep(1)
     between = () => {}

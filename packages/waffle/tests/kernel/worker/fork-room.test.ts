@@ -9,7 +9,7 @@ import { Job, MAX_MEMORIES, MemoryState, NONE, Task, THREAD_OVER } from "../../.
 import { PAGE, type Program } from "../../../kernel/worker/program.ts"
 import { reservedFor } from "../../../kernel/worker/settled.ts"
 import { PROGRAM_MAX_MEMORY_PAGES as USUAL } from "../../../memory/shared-memory-limits.ts"
-import { ALL_ROOM, needs, memoryCalls, setMemoryLimit } from "../given-memory.ts"
+import { ALL_ROOM, needs, memoryCalls } from "../given-memory.ts"
 import { chooseForFile } from "../scene.ts"
 import { begin, type Given, LARGE, ONE, PAGES, Refuses, TABLES } from "./fork-scene.ts"
 import { auditKernel } from "../audit/kernel.ts"
@@ -228,7 +228,7 @@ test("a page that lets them have less by now takes nothing back that is kept", (
   const scene = begin({ room: ONE })
   const { kernel, parent, child, lend } = scene
   expect(lend(parent, child)).toBe(true)
-  setMemoryLimit(kernel, 0)
+  kernel.limitMemories(0)
   goesOn(scene, parent)
   expect(lend(parent, child)).toBe(false)
   expect(kernel.memoryOf(parent.slot)).not.toBe(NONE)

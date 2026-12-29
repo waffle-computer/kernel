@@ -14,7 +14,7 @@ import { type Image, PAGE, type Program, type Snapshot } from "../../../kernel/w
 import { reservedFor } from "../../../kernel/worker/settled.ts"
 import { makeMemory, SharedImages } from "../../../kernel/worker/shared-images.ts"
 import { PROGRAM_MAX_MEMORY_PAGES as USUAL } from "../../../memory/shared-memory-limits.ts"
-import { giveMemory, needs, memoryCalls, setMemoryLimit } from "../given-memory.ts"
+import { giveMemory, needs, memoryCalls } from "../given-memory.ts"
 import { makeWorld, newTask, newWorker, OTHER, USERS } from "../world.ts"
 
 export const [PAGES, TABLES] = [10, 1]
@@ -131,7 +131,7 @@ export function begin(given: Given = {}) {
     const free = MAX_MEMORIES - (left === undefined ? 1 : 2)
     for (const { slot } of others.splice(given.rows - free)) giveMemory(kernel, slot, 1)
   }
-  if (given.room !== undefined) setMemoryLimit(kernel, usedOf(kernel) + given.room)
+  if (given.room !== undefined) kernel.limitMemories(usedOf(kernel) + given.room)
   const first = isLarge ? LARGE : { pages: 1 }
   const program = { name: "threads", shared: true, first, tables: TABLES } as Program
   const place = { guest: { all: { length: has * PAGE } } }

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
-import { Signal } from "../core.ts"
+import { KernelError } from "../../../kernel/page/own/kernel-error.ts"
+import { Errno, Signal } from "../core.ts"
 import { isInRust } from "../core/files.ts"
 import { boot } from "./one-file/world.ts"
 import { ownCore } from "./own-core.ts"
@@ -18,15 +19,26 @@ const unfinished = ownCore(
     },
 )
 
+function refused(call: () => number, what: string): void {
+  try {
+    call()
+  } catch (error) {
+    expect(error).toBeInstanceOf(KernelError)
+    expect(error).toMatchObject({ errno: Errno.IO, message: `Rust could not ${what}: errno ${Errno.IO}` })
+    return
+  }
+  throw new Error(`the host did not refuse to ${what}`)
+}
+
 test.skipIf(!isInRust())(
   "an unfinished request to signal an app is never tried on another core",
   async () => {
     const { kernel } = await boot(unfinished)
-    expect(() => endApp(kernel, 1, Signal.KILL)).toThrow("Rust could not signal program tree")
+    refused(() => endApp(kernel, 1, Signal.KILL), "signal program tree")
   },
 )
 
 test.skipIf(!isInRust())("a refused count cannot stand for the size of an app", async () => {
   const { kernel } = await boot(unfinished)
-  expect(() => appCount(kernel, 1)).toThrow("Rust could not count program tree")
+  refused(() => appCount(kernel, 1), "count program tree")
 })

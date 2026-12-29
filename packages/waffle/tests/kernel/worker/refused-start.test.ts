@@ -7,7 +7,7 @@ import { PROGRAM_MAX_MEMORY_PAGES as USUAL } from "../../../memory/shared-memory
 import { bootReleased } from "../check.ts"
 import { brokenRules } from "../audit/rules.ts"
 import { type Kernel, MAX_MEMORIES, MemoryState, NONE } from "../core.ts"
-import { giveMemory, setMemoryLimit } from "../given-memory.ts"
+import { giveMemory } from "../given-memory.ts"
 import { testReleased } from "../program-tests.ts"
 import { sceneOf } from "../scene.ts"
 import { OTHER } from "../world.ts"
@@ -63,7 +63,7 @@ function countsOf(kernel: Kernel): unknown {
   }
 }
 const LIMITS: readonly (readonly [string, (kernel: Kernel) => void])[] = [
-  ["the page has no room for its memory", (kernel) => setMemoryLimit(kernel, reservedFor(USUAL))],
+  ["the page has no room for its memory", (kernel) => kernel.limitMemories(reservedFor(USUAL))],
   ["there are as many memories as there can be", fillTable],
 ]
 testReleased.each(LIMITS)("when %s, it never begins, and the next one does", async (_, fill) => {

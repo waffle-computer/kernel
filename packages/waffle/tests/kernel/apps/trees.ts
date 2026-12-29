@@ -15,5 +15,7 @@ export function endApp(kernel: Kernel, app: number, signal: number): number {
 export function appCount(kernel: Kernel, app: number): number {
   const { core } = kernel
   if (!core) return count(kernel, app)
-  return required({ kernel, forNotes: core }, "count program tree", (rust) => rust.appCount(app))
+  const left = required({ kernel, forNotes: core }, "count program tree", (rust) => rust.appCount(app))
+  if (left < 0) throw new Error(`an app cannot have ${left} processes`)
+  return left
 }
