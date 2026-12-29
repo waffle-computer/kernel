@@ -10,6 +10,7 @@ import { Message } from "../../../kernel/abi/socket-wire.ts"
 import { FdFlag } from "../../../kernel/abi/wire.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
+import { PAGE_ITSELF } from "../../../kernel/core/page.ts"
 import { truncatePath } from "../../../kernel/core-ts/combined/more-calls.ts"
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { brokenTable } from "../../../kernel/page/own/broken-table.ts"
@@ -34,6 +35,7 @@ import { Core, coreNamed } from "./builds.ts"
 import { FileRows } from "./file-rows.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, runCases } from "./findings.ts"
+import { coreOf } from "./page-world.ts"
 import { BUFFER, isLeft, JUMP, Program } from "./program.ts"
 import { childOf, secondThread, thread } from "./relatives.ts"
 import { inet } from "./socket-steps.ts"
@@ -382,6 +384,14 @@ function findBroken(h: Hand, name: string): number {
   throw new Error("rename returned to the program")
 }
 
+/** What it throws. */
+function messageOf(act: () => unknown): string {
+  try {
+    return `nothing, and answers ${act()}`
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error)
+  }
+}
 function isToldToLeave(act: () => void): boolean {
   try {
     act()
@@ -408,7 +418,17 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("what the page finds", broken.found(), broken.error)
     f.equal("who has the lock then", kernel.mutex.holder, holder)
     f.equal("why the system is over", words[G.Over], Over.STOPPED)
-    f.equal("what it heard", heard.join(), `Broken kernel table: entry without child at row ${row}`)
+    const place = `Broken kernel table: entry without child at row ${row}`
+    f.equal("what it heard", heard.join(), place)
+    // The lock never comes back, so a call that asked for it would wait for good.
+    const page = coreOf(h.other)
+    const made: string[] = []
+    const calls: Readonly<Record<string, () => unknown>> = {
+      "a program's call for the page": () => page.make(PAGE_ITSELF, () => made.push("the first")),
+      "a call of its own": () => page.ask(() => made.push("the second")),
+    }
+    for (const [what, call] of Object.entries(calls)) f.equal(what, messageOf(call), place)
+    f.equal("the calls that were made", made.join(), "")
   },
   ...Object.fromEntries(
     Object.entries(NEXT).map(([next, act]): [string, Case] => [

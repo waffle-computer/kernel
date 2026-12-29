@@ -1129,8 +1129,7 @@ export class System {
   /** Each Worker for programs is ended before anybody hears of it, also one that has the lock. The disk Worker saves nothing more by itself. */
   private endBroken(error: Error): void {
     this.endAtOnce(true)
-    // An end that has begun can be what finds it. That one looks by itself whether it may go on.
-    if (!this.stopped) this.stop().catch(unlessTold)
+    this.stop().catch(unlessTold)
     this.options.onBroken?.(error)
     this.tellFailure(error)
   }

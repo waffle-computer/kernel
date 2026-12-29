@@ -2,11 +2,13 @@
 import { createHost } from "../processes.ts"
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { Making } from "../../../kernel/core/making.ts"
+import { BrokenWord } from "../../../kernel/core/shared-numbers.ts"
 import { makeLane } from "../../../kernel/lane/layout.ts"
 import { OtherBuild, OtherLocks } from "../../../kernel/page/needs-reload.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import type { Locks } from "../../../store/disk/web-locks.ts"
-import { HOME, LANES, P, ProcState } from "../core.ts"
+import { isInRust } from "../core/files.ts"
+import { G, HOME, LANES, P, ProcState } from "../core.ts"
 import { ALL_ROOM, needs } from "../given-memory.ts"
 import { holderOf, LockKeeper } from "../lock-keeper.ts"
 import { PlayedClock, PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
@@ -113,6 +115,44 @@ test("a Worker that ends with the kernel's lock in its hand gives it back, and i
   expect(system.kernel.proc(slot, P.State)).not.toBe(ProcState.Running)
   expect(await auditSystem(system)).toEqual([])
   expect(failures).toEqual([lost(SECOND)])
+})
+/** `ground::Place`, and any row. */
+const [ENTRY_WITHOUT_CHILD, ROW] = [1, 7] as const
+const BROKEN = `Broken kernel table: entry without child at row ${ROW}`
+/** The second Worker finds a broken table and is gone with the lock. It has only left a note and woken the page. */
+function findBroken(): void {
+  const { words, broken } = workerOf(system, SECOND)
+  new LockKeeper(system, SECOND).take()
+  words[G.Broken] = (ROW << BrokenWord.PLACE_BITS) | ENTRY_WITHOUT_CHILD
+  broken.found()
+}
+// Only the core in Rust looks for that.
+const testInRust = test.skipIf(!isInRust())
+testInRust("a Worker is gone with the lock after it has found a broken table, and the page ends the system without the lock", async () => {
+  const broken: string[] = []
+  await boot({ onBroken: ({ message }) => broken.push(message) })
+  findBroken()
+  await until(() => failures.length > 0)
+  expect(workers.map(({ isEnded }) => isEnded)).toEqual([true, true])
+  // It says that something may be unsaved.
+  expect(await system.stop()).toBe(false)
+  expect(await answered()).toBe(BROKEN)
+  expect({ broken, failures, holder: holderOf(system) }).toEqual({
+    broken: [BROKEN],
+    failures: [`Error: ${BROKEN}`],
+    holder: SECOND + 1,
+  })
+})
+testInRust("a page that can start no Worker any more hears of a broken table too", async () => {
+  const reloads: string[] = []
+  await boot({ onNeedsReload: ({ message }) => reloads.push(message) })
+  workers[HOME]!.vanish()
+  await until(() => workers.length === 3)
+  workers[2]!.onmessage!({ data: { otherBuild: true } })
+  await until(() => reloads.length > 0)
+  findBroken()
+  await until(() => failures.includes(`Error: ${BROKEN}`))
+  expect(await system.stop()).toBe(false)
 })
 test("what was kept for forks in it is free again", async () => {
   await boot()
