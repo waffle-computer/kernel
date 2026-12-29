@@ -4,7 +4,6 @@
  */
 export { ENXIO } from "./core-ts/abi/wire.ts"
 export { movesAtPlace } from "./core-ts/combined/at-place.ts"
-export { auditFiles } from "./core-ts/combined/audit.ts"
 export { CombinedCalls, type FileCalls, type Lifecycle } from "./core-ts/combined/calls.ts"
 export { SIGNATURES, fiveCalls } from "./core-ts/combined/core/five.ts"
 export { Device, FileSystem } from "./core-ts/combined/devices.ts"

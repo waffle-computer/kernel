@@ -11,6 +11,7 @@ import { holderOf, LockKeeper } from "../lock-keeper.ts"
 import { PlayedClock, PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
 import { besideOf, chosenCore, workerOf } from "./systems.ts"
 import { chooseForFile } from "../scene.ts"
+import { auditSystem } from "../audit/kernel.ts"
 
 await chooseForFile(afterAll)
 
@@ -109,7 +110,7 @@ test("a Worker that ends with the kernel's lock in its hand gives it back, and i
   workers[SECOND]!.vanish()
   await until(() => !system.remotes.has(SECOND) && holderOf(system) === 0)
   expect(system.kernel.proc(slot, P.State)).not.toBe(ProcState.Running)
-  expect(await system.audit()).toEqual([])
+  expect(await auditSystem(system)).toEqual([])
   expect(failures).toEqual([lost(SECOND)])
 })
 test("what was kept for forks in it is free again", async () => {
@@ -127,7 +128,7 @@ test("what was kept for forks in it is free again", async () => {
   workers[SECOND]!.vanish()
   await until(() => kernel.sharedHeld() !== 17)
   expect(kernel.sharedHeld()).toBe(7)
-  expect(await system.audit()).toEqual([])
+  expect(await auditSystem(system)).toEqual([])
 })
 test("the Worker that answers lanes is started again when the browser ends it", async () => {
   await boot({ withLanes: true })

@@ -15,6 +15,7 @@ import { RELEASE } from "../places.ts"
 import { testInRust, testInTypeScript, testReleased } from "../program-tests.ts"
 import { besideHost, sceneOf } from "../scene.ts"
 import { build, call, constant, DROP } from "./module.ts"
+import { auditKernel } from "../audit/kernel.ts"
 
 /** A child has its parent's memory for as long as it likes. After a time the parent would get another one, and that would be counted. */
 const NO_LIMIT = {
@@ -48,7 +49,7 @@ testInRust("the eighth program begins in the memory of the first that has ended"
   expect(host.slots.counts.checked).toBeGreaterThan(0)
   host.slots.makeRoom()
   expect([host.kernel.memoryHeld(), host.kernel.memoriesHeld()]).toEqual([0, 0])
-  expect(host.kernel.audit()).toEqual([])
+  expect(auditKernel(host.kernel)).toEqual([])
   // The Worker has none now, so the next ones make theirs.
   expect(await memories(host, "clear")).toEqual({ made: 2, passedOn: 0 })
 })
@@ -187,7 +188,7 @@ for (const checked of [true, false])
       expect(host.kernel.memoryHeld()).toBe(host.slots.held)
       host.slots.makeRoom()
       expect(host.kernel.memoryHeld()).toBe(0)
-      expect(host.kernel.audit()).toEqual([])
+      expect(auditKernel(host.kernel)).toEqual([])
     },
   )
 testReleased("a script with few programs makes each of them once", async () => {
@@ -209,7 +210,7 @@ async function full(): Promise<Host> {
 function isRight({ kernel, slots, counters }: Host): void {
   expect(counters.starved).toBeGreaterThan(0)
   expect(kernel.memoryHeld()).toBe(slots.held)
-  expect(kernel.audit()).toEqual([])
+  expect(auditKernel(kernel)).toEqual([])
 }
 testReleased("memories that wait for the next program go before a start fails", async () => {
   const host = await full()
@@ -310,7 +311,7 @@ testInRust("a saved program without room begins in no empty memory", async () =>
   // Only `clear` still has one.
   expect(kernel.memoriesHeld()).toBe(1)
   expect(kernel.memoryHeld()).toBe(slots.held)
-  expect(kernel.audit()).toEqual([])
+  expect(auditKernel(kernel)).toEqual([])
 })
 for (const over of [0, 1])
   testInRust(
@@ -334,7 +335,7 @@ for (const over of [0, 1])
       }
       expect(slots.counts).toMatchObject({ made: 2 - over, passedOn: 1 })
       expect([kernel.memoriesHeld(), kernel.memoryHeld(), slots.held]).toEqual([0, 0, 0])
-      expect(kernel.audit()).toEqual([])
+      expect(auditKernel(kernel)).toEqual([])
     },
   )
 test("a memory in which no program has begun is collected when somebody needs the room", () => {

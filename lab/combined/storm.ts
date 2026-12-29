@@ -8,6 +8,7 @@ import { W, WORKER_BASE } from "../../packages/waffle/tests/kernel/core.ts"
 import { Doing, HOME, P, ProcState } from "../../packages/waffle/kernel/core.ts"
 import type { System } from "./page.ts"
 import { whoWaits } from "../../packages/waffle/tests/kernel/who-waits.ts"
+import { auditLive, auditSystem } from "../../packages/waffle/tests/kernel/audit/kernel.ts"
 
 export interface StormPlan {
   readonly seconds: number
@@ -92,7 +93,7 @@ export async function storm(system: System, { seconds, mark, restMs, side, insid
     const began = performance.now()
     note(await system.kill(number, marked))
     console.log(`kill ${counts.kills} took ${(performance.now() - began).toFixed(1)} ms`)
-    for (const wrong of await system.kernel.auditLive()) failures.push(`after kill ${counts.kills}: ${wrong}`)
+    for (const wrong of await auditLive(system.kernel)) failures.push(`after kill ${counts.kills}: ${wrong}`)
     // The page may have started one for somebody who needed it.
     if (!system.remotes.has(number)) await system.start(number)
   }
@@ -121,7 +122,7 @@ export async function storm(system: System, { seconds, mark, restMs, side, insid
   await sleep(50)
   const after = system.kernel.counts()
   if (JSON.stringify(after) !== JSON.stringify(before)) failures.push(`left behind ${JSON.stringify(after)}, before ${JSON.stringify(before)}`)
-  failures.push(...(await system.audit()))
+  failures.push(...(await auditSystem(system)))
   failures.push(...((await system.files.whenTaken(() => check(system.files), 1000)) ?? ["the lock stays taken"]))
   const at = (list: number[], share: number): number => Number((list.toSorted((a, b) => a - b)[Math.floor(list.length * share)] ?? NaN).toFixed(2))
   return { ...counts, overMs: [at(overMs, 0.5), at(overMs, 0.95), at(overMs, 1 - 1e-9)], goneMs: [at(goneMs, 0.5), at(goneMs, 0.95), at(goneMs, 1 - 1e-9)], failures: failures.slice(0, 12) }

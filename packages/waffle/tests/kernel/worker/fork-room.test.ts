@@ -12,6 +12,7 @@ import { PROGRAM_MAX_MEMORY_PAGES as USUAL } from "../../../memory/shared-memory
 import { ALL_ROOM, needs } from "../given-memory.ts"
 import { chooseForFile } from "../scene.ts"
 import { begin, type Given, LARGE, ONE, PAGES, Refuses, TABLES } from "./fork-scene.ts"
+import { auditKernel } from "../audit/kernel.ts"
 
 await chooseForFile(afterAll)
 
@@ -39,7 +40,7 @@ async function answers(given: Given): Promise<number[]> {
     const { kernel, parent } = scene
     const answer = await forkOf(scene, isApart)
     expect(kernel.keptFor(parent.slot) !== NONE).toBe(answer === FORKED)
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
     all.push(answer)
   }
   return all
@@ -85,7 +86,7 @@ test("one after the other can fork until there are no more memories, and nobody 
   }
   expect(forks).toBe(MAX_MEMORIES - 1)
   expect(kernel.memoryOf(parent.slot)).toBe(MAX_MEMORIES - 1)
-  expect(kernel.audit()).toEqual([])
+  expect(auditKernel(kernel)).toEqual([])
 })
 
 test("what its parent needs is kept while the child has the memory, each time", () => {
@@ -160,7 +161,7 @@ function goesOn({ kernel, room, program, pages }: Scene, proc: Task): void {
   const number = room.take(proc, program, pages)?.number
   expect(number).toBeDefined()
   expect(kernel.memoryOf(proc.slot)).toBe(number!)
-  expect(kernel.audit()).toEqual([])
+  expect(auditKernel(kernel)).toEqual([])
 }
 /** It has heard that it can fork, and from now on another Worker takes all that anybody gives back, between any two calls. */
 function forkBeside(given: Given): Scene {
@@ -220,7 +221,7 @@ test("one that can't fork has all that it had, and nobody loses a memory", () =>
     expect(memories()).toEqual(before)
     expect([kept(), kernel.sharedHeld()]).toEqual(taken)
     expect(kernel.keptFor(parent.slot)).toBe(NONE)
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
   }
 })
 test("a page that lets them have less by now takes nothing back that is kept", () => {

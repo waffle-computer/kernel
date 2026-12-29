@@ -1,7 +1,6 @@
 /// <reference lib="webworker" />
 /** The Worker of the browser runners: the kernel's own, and what only tests ask of it. */
 import { type Launch, type Result, sh } from "./driver.ts"
-import { auditFiles } from "../../packages/waffle/kernel/core.ts"
 import { ops, receive, running, serve } from "../../packages/waffle/kernel/worker/receive.ts"
 import type { ToWorker } from "../../packages/waffle/kernel/worker/messages.ts"
 import { CASES } from "../../packages/waffle/tests/kernel/cases/shell-cases.ts"
@@ -15,6 +14,8 @@ import { type Ahead, firstLine } from "./first-line.ts"
 import { idleShells, prompts } from "./prompt.ts"
 import { resetCost } from "./reset-cost.ts"
 import { timeline } from "./timeline.ts"
+import { auditNow } from "../../packages/waffle/tests/kernel/audit/kernel.ts"
+import { auditFiles } from "../../packages/waffle/tests/kernel/audit/files.ts"
 
 export { ops, running }
 
@@ -54,7 +55,7 @@ Object.assign(ops, {
   counts: () => running().kernel.counts(),
   audit() {
     const { kernel, files } = running()
-    return kernel.auditNow().concat(auditFiles(kernel, files))
+    return auditNow(kernel).concat(auditFiles(kernel, files))
   },
   diagnostics,
   memories: () => running().host.slots.counts,

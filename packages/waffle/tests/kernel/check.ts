@@ -9,7 +9,6 @@ import {
   type BellOf,
   type CoreModules,
   RustCore,
-  auditFiles,
   Files,
   Kernel,
   type KernelLayout,
@@ -43,6 +42,8 @@ import { SuspendHost } from "../../kernel/worker/suspend-host.ts"
 import { installImage, loadImage, SystemImage } from "../../kernel/late/system-image.ts"
 import type { ProgramRow } from "../../kernel/late/start-names.ts"
 import { VFORK_CASES } from "./cases/vfork-cases.ts"
+import { auditKernel } from "./audit/kernel.ts"
+import { auditFiles } from "./audit/files.ts"
 
 /** A disk may be slow, and that is no hang. */
 const HANG_MS = 60_000
@@ -208,7 +209,7 @@ export async function runCases(
     lines.length = 0
     const got = await sh(host, script)
     clearTimeout(hang)
-    const wrong = auditFiles(host.kernel, host.files).concat(host.kernel.audit())
+    const wrong = auditFiles(host.kernel, host.files).concat(auditKernel(host.kernel))
     if (out === undefined) console.log(JSON.stringify(got))
     if (wrong.length === 0 && (out === undefined || (got.out === out && got.status === status)))
       continue
