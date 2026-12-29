@@ -3,6 +3,7 @@
  * It can hear that there is none only before, so what it needs is kept until then.
  */
 import { afterAll, expect, test } from "bun:test"
+import { NoRoom } from "../../../kernel/worker/instances/refusal.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { ENOMEM } from "../../../kernel/abi/wire.ts"
 import { Job, MAX_MEMORIES, MemoryState, NONE, Task, THREAD_OVER } from "../../../kernel/core.ts"
@@ -101,6 +102,14 @@ test("what its parent needs is kept while the child has the memory, each time", 
     expect([left(), kept()]).toEqual([ONE, 0])
   }
 })
+test("the competing Worker takes the last shared page and the remaining ordinary pages", () => {
+  const { kernel, greedy } = begin({ shared: PAGES + 1, all: PAGES + 3 })
+  expect([kernel.sharedHeld(), kernel.memoryHeld()]).toEqual([PAGES, 0])
+  greedy.isAwake = true
+  greedy.takeAll()
+  expect([kernel.sharedHeld(), kernel.memoryHeld()]).toEqual([PAGES + 1, 2])
+})
+
 test("a thread that exits leaves the memory kept for another thread's fork", () => {
   const { kernel, room, parent, image, child, greedy } = begin({ rows: 1 })
   kernel.begin()
@@ -282,12 +291,21 @@ test("a memory grows only by what is counted for it, and what the engine refuses
     kernel.sharedHeld(),
   ]
   // There is room for that, but the engine lets it have only `ONE`.
-  expect(() => grow(ONE + 1)).toThrow()
+  const refusedBy = (pages: number): unknown => {
+    try {
+      grow(pages)
+    } catch (error) {
+      if (!(error instanceof Error)) throw error
+      return error.constructor
+    }
+    throw new Error(`growth to ${pages} pages succeeded`)
+  }
+  expect(refusedBy(ONE + 1)).toBe(RangeError)
   expect(sizes()).toEqual([PAGES, PAGES, PAGES])
   expect(memoryCalls(kernel).keepMemory(other.slot, needs({ pages: ONE - PAGES }), ALL_ROOM)).toBe(
     true,
   )
-  expect(() => grow(PAGES + 2)).toThrow()
+  expect(refusedBy(PAGES + 2)).toBe(NoRoom)
   expect(sizes()).toEqual([PAGES, PAGES, ONE])
   expect(grow(PAGES + 1)).toBe(PAGES)
   expect(sizes()).toEqual([PAGES + 1, PAGES + 1, ONE + 1])

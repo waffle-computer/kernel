@@ -59,7 +59,7 @@ function lives(p: Program): void {
   for (const kind of [LockKind.PROCESS, LockKind.FLOCK]) lockAll(p, lost, OWN_FILE, kind)
   const { kernel } = theirs
   giveMemory(kernel, lost.slot, SOME_PAGES)
-  memoryCalls(kernel).keepMemory(lost.slot, needs({ pages: 2, most: SOME_PAGES }), ALL_ROOM)
+  memoryCalls(kernel).expectKept(lost.slot, needs({ pages: 2, most: SOME_PAGES }), ALL_ROOM)
   memoryCalls(kernel).madeMemory(lost.slot, 2)
   if (kernel.reserve(lost.slot, 2 * BLOCK_BYTES) === NONE) throw new Error("no blocks")
   kernel.setLoad(SOME_PROCESSES)

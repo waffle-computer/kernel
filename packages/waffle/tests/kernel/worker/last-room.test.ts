@@ -78,12 +78,17 @@ function together(at: number) {
 }
 test("one keeps the last pages, and at each of its steps another one asks for a page without the lock", () => {
   let steps = 0
+  const winners = new Set<boolean>()
   for (; ; steps++) {
     const { isKept, isTaken, wasAsked, held } = together(steps)
     expect([isKept, held]).toEqual(isTaken ? [false, 1] : [true, PAGES])
+    winners.add(isTaken)
     if (!wasAsked) break
   }
-  if (answering.isStepped) expect(steps).toBeGreaterThan(1)
+  if (answering.isStepped) {
+    expect(steps).toBeGreaterThan(1)
+    expect(winners).toEqual(new Set([true, false]))
+  }
 })
 test("nobody finds the pages of a kept memory while it is made, used and given back", () => {
   const all = PAGES

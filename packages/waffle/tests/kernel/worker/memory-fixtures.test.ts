@@ -42,7 +42,8 @@ test("a reserved memory is made, used and released by its process", () => {
   const { slot } = seat.proc
   const memory = giveMemory(kernel, slot, 9, 3)
   expect(kernel.keptFor(slot)).toBe(NONE)
-  expect(kernel.memoryOf(slot)).toBe(memory)
+  expect(memory).toBe(0)
+  expect(kernel.memoryOf(slot)).toBe(0)
   expect(kernel.memoryAt(memory)).toMatchObject({ state: MemoryState.Used, size: 3, most: 9 })
   const calls = memoryCalls(kernel)
   calls.setMemoryPages(memory, 4)
@@ -61,6 +62,18 @@ test("a reservation at the limit leaves no room for another page", () => {
   expect(kernel.memoryHeld()).toBe(3)
 })
 
+function missing(call: () => number, message: string): void {
+  try {
+    call()
+  } catch (error) {
+    if (!(error instanceof Error)) throw error
+    expect(error.constructor).toBe(Error)
+    expect(error.message).toBe(message)
+    return
+  }
+  throw new Error("the missing reply was accepted")
+}
+
 test.skipIf(!isInRust())(
   "a missing reply cannot update the counters through the other core",
   () => {
@@ -68,8 +81,8 @@ test.skipIf(!isInRust())(
     const pages = spyOn(kernel.core!, "countMemory").mockReturnValue(undefined)
     const memories = spyOn(kernel.core!, "countMemories").mockReturnValue(undefined)
     try {
-      expect(() => countPages(kernel, 3)).toThrow("the host did not count the pages")
-      expect(() => countMemories(kernel, 1)).toThrow("the host did not count the memories")
+      missing(() => countPages(kernel, 3), "the host did not count the pages")
+      missing(() => countMemories(kernel, 1), "the host did not count the memories")
       expect(kernel.memoryHeld()).toBe(0)
       expect(kernel.memoriesHeld()).toBe(0)
     } finally {
@@ -85,6 +98,14 @@ test("a reservation only moves to an empty slot, and never from an empty one", (
   const second = tasks[1]!.slot
   const calls = memoryCalls(kernel)
   const kept = () => [kernel.keptFor(first), kernel.keptFor(second)]
+  const moved = kernel.core && spyOn(kernel.core, "passKept")
+  try {
+    kernel.passKept(first, second)
+    if (moved) expect(moved).not.toHaveBeenCalled()
+    expect(kept()).toEqual([NONE, NONE])
+  } finally {
+    moved?.mockRestore()
+  }
   expect(calls.keepMemory(second, needs(), ALL_ROOM)).toBe(true)
   const other = kernel.keptFor(second)
   expect(other).not.toBe(NONE)

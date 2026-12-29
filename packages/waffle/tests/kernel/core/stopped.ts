@@ -383,7 +383,7 @@ function aChild(h: Hand): void {
 }
 /** Room for a memory that nobody has made. */
 function keepsOne({ world: { kernel }, task }: Hand): void {
-  memoryCalls(kernel).keepMemory(task.slot, needs({ pages: 7, most: 100, tables: 2 }), ALL_ROOM)
+  memoryCalls(kernel).expectKept(task.slot, needs({ pages: 7, most: 100, tables: 2 }), ALL_ROOM)
 }
 /** What is made in one step. */
 const single: Readonly<Record<string, Stop>> = {
@@ -1633,14 +1633,14 @@ const single: Readonly<Record<string, Stop>> = {
   "forget a child": { prepare: aChild, call: (h) => h.world.kernel.forgetChild(LAST.at) },
   "keep room for a memory": {
     call: ({ world: { kernel }, task }) =>
-      memoryCalls(kernel).keepMemory(task.slot, needs({ pages: 7, tables: 2 }), ALL_ROOM),
+      memoryCalls(kernel).expectKept(task.slot, needs({ pages: 7, tables: 2 }), ALL_ROOM),
   },
   "keep room where there is none": {
     call: ({ world: { kernel }, task }) =>
-      memoryCalls(kernel).keepMemory(task.slot, needs({ pages: 7, tables: 2 }), {
+      memoryCalls(kernel).expectKept(task.slot, needs({ pages: 7, tables: 2 }), {
         ...ALL_ROOM,
         all: 8,
-      }),
+      }, false),
     quiet: true,
   },
   "keep a free memory": {
@@ -1649,7 +1649,7 @@ const single: Readonly<Record<string, Stop>> = {
       memoryCalls(h.world.kernel).releaseMemory(h.task.slot)
     },
     call: ({ world: { kernel }, task }) =>
-      memoryCalls(kernel).keepMemory(task.slot, needs({ useful: 1, pages: 7 }), ALL_ROOM),
+      memoryCalls(kernel).expectKept(task.slot, needs({ useful: 1, pages: 7 }), ALL_ROOM),
   },
   "a memory that this Worker has made": {
     prepare: keepsOne,

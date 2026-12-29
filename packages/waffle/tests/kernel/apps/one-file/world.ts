@@ -7,7 +7,7 @@ import { compile } from "../../../../kernel/worker/compile.ts"
 import { type HostOptions, Spread } from "../../../../kernel/worker/options.ts"
 import { SuspendHost } from "../../../../kernel/worker/suspend-host.ts"
 import { bootWith, usualCore } from "../../check.ts"
-import { Files, Kernel, NONE, type RustCore, Signal, signaled, startErrnoOf } from "../../core.ts"
+import { Files, Kernel, NONE, type RustCore, startErrnoOf } from "../../core.ts"
 import { openFiles, sceneOf } from "../../scene.ts"
 import { type AnyRustCore, type OwnCore, ownCore } from "../own-core.ts"
 import { type Page, pageOn } from "../page.ts"
@@ -151,6 +151,8 @@ export interface World extends Page {
    * steps.
    */
   run(dir: string, path: string, deed: Deed, step: number): Promise<number>
+  /** The wait status before an exit code or a start error is extracted. */
+  runStatus(dir: string, path: string, deed: Deed, step: number): Promise<number>
   /** Nothing is left of the programs that have ended, and no file is open or counts but those that were at the beginning. */
   isClean(): Promise<void>
 }
@@ -173,7 +175,7 @@ export async function world({ isApart = false, ...options }: Options = {}): Prom
   for (const [name, bytes] of STARTERS)
     await whole(() => other.write(`/work/${name}`, Open.CREAT, bytes, RUNNABLE))
   const page = await pageOn(host)
-  const run = async (dir: string, path: string, deed: Deed, step: number): Promise<number> => {
+  const runStatus: World["runStatus"] = async (dir, path, deed, step) => {
     let [left, pid] = [step, NONE]
     let result: Done = WAITS
     between = () => {
@@ -183,13 +185,19 @@ export async function world({ isApart = false, ...options }: Options = {}): Prom
     pid = page.start(path, { cwd: dir })
     expect(pid).toBeGreaterThan(0)
     expect(appCount(page.kernel, pid)).toBe(1)
-    const [, status] = await page.ended()
+    const [who, status] = await page.ended()
+    expect(who).toBe(pid)
     while (appCount(page.kernel, pid) > 0) await Bun.sleep(1)
     between = () => {}
     if (left >= 0) return NONE
     if (result === WAITS) result = await patient(() => deed(pid))
     expect(result).toBeGreaterThanOrEqual(0)
-    return startErrnoOf(status) || (status === signaled(Signal.KILL) ? Signal.KILL : status >> 8)
+    return status
+  }
+  const run: World["run"] = async (...given) => {
+    const status = await runStatus(...given)
+    if (status === NONE) return NONE
+    return startErrnoOf(status) || status >> 8
   }
   // The programs that start others are compiled then, and take no steps for that.
   await put(other, "/work/before")
@@ -205,7 +213,7 @@ export async function world({ isApart = false, ...options }: Options = {}): Prom
     expect(openFiles(scene)).toBe(opened)
     await countIsRight(hosts)
   }
-  return { ...page, other, run, isClean }
+  return { ...page, other, run, runStatus, isClean }
 }
 
 /** Programs that start another one, and how that ends. */

@@ -138,13 +138,16 @@ test(
     const { kernel: others } = await besideHost(host, ELSEWHERE)
     countPages(others, LIMITS.pages - OWN - FREE)
     const { starve } = kernel
+    const attempts: boolean[] = []
     // Somebody else waits for nearly as much, and gets it as soon as it is free while this Worker waits.
     kernel.starve = (...given) => {
       starve.apply(kernel, given)
-      memoryCalls(others).reserveMemory(OWN + 1, LIMITS.pages)
+      attempts.push(memoryCalls(others).reserveMemory(OWN + 1, LIMITS.pages))
     }
-    page.start("/work/first", { cwd: "/work" })
-    expect(endOf((await page.ended())[1])).toBe(LOOKED_AT)
+    const pid = page.start("/work/first", { cwd: "/work" })
+    const [who, status] = await page.ended()
+    expect([who, endOf(status)]).toEqual([pid, LOOKED_AT])
+    expect(attempts).toContain(false)
   },
   HANG_MS,
 )

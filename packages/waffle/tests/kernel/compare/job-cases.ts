@@ -752,7 +752,7 @@ const MEMORIES: Cases = {
   },
   "keep a memory that is there in place of one that nobody has made": {
     prepare: (p) => {
-      memoryCalls(p.kernel).keepMemory(
+      memoryCalls(p.kernel).expectKept(
         p.task.slot,
         needs({ pages: 9, most: 9, tables: 1 }),
         ALL_ROOM,
@@ -814,7 +814,7 @@ const MEMORIES: Cases = {
   },
   "make a memory that was kept, and begin there": {
     prepare: (p) =>
-      memoryCalls(p.kernel).keepMemory(
+      memoryCalls(p.kernel).expectKept(
         p.task.slot,
         needs({ pages: 7, most: 9, tables: 3 }),
         ALL_ROOM,
@@ -836,8 +836,8 @@ const MEMORIES: Cases = {
   "give up what was kept": {
     prepare: (p) => {
       freeMemories(p, 1, [5])
-      memoryCalls(p.kernel).keepMemory(childOf(p).slot, needs({ useful: 1, pages: 7 }), ALL_ROOM)
-      memoryCalls(p.kernel).keepMemory(p.task.slot, needs(), ALL_ROOM)
+      memoryCalls(p.kernel).expectKept(childOf(p).slot, needs({ useful: 1, pages: 7 }), ALL_ROOM)
+      memoryCalls(p.kernel).expectKept(p.task.slot, needs(), ALL_ROOM)
     },
     call: (p) => {
       memoryCalls(p.kernel).giveUpMemory(p.children[0]!.slot)
@@ -847,14 +847,14 @@ const MEMORIES: Cases = {
   },
   "end with something that was kept": {
     prepare: (p) =>
-      memoryCalls(p.kernel).keepMemory(childOf(p).slot, needs({ pages: 7 }), ALL_ROOM),
+      memoryCalls(p.kernel).expectKept(childOf(p).slot, needs({ pages: 7 }), ALL_ROOM),
     call: (p) => {
       p.kernel.end(p.children[0]!.slot, 0)
       return rowOf(p, 0)
     },
   },
   "hand on what was kept": {
-    prepare: (p) => memoryCalls(p.kernel).keepMemory(p.task.slot, needs({ pages: 7 }), ALL_ROOM),
+    prepare: (p) => memoryCalls(p.kernel).expectKept(p.task.slot, needs({ pages: 7 }), ALL_ROOM),
     call: (p) => {
       const child = childOf(p)
       memoryCalls(p.kernel).passKept(p.task.slot, child.slot)
@@ -863,7 +863,7 @@ const MEMORIES: Cases = {
   },
   "get a memory back, and need no other": {
     prepare: (p) => {
-      memoryCalls(p.kernel).keepMemory(p.task.slot, needs({ pages: 7 }), ALL_ROOM)
+      memoryCalls(p.kernel).expectKept(p.task.slot, needs({ pages: 7 }), ALL_ROOM)
       giveMemory(p.kernel, childOf(p).slot, SOME_PAGES)
     },
     call: (p) => {
@@ -884,7 +884,7 @@ const MEMORIES: Cases = {
   "count a memory before it grows as large as was kept": {
     prepare: (p) => {
       freeMemories(p, 1, [5])
-      memoryCalls(p.kernel).keepMemory(
+      memoryCalls(p.kernel).expectKept(
         p.task.slot,
         needs({ useful: 1, pages: 7, tables: 2 }),
         ALL_ROOM,
