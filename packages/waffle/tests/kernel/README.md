@@ -166,6 +166,30 @@ The command says for each case what it has changed. Read that, or the diff: is e
 
 **Linux is the measure.** The suite `on-linux` makes the same calls on the Linux of your computer, as programs in a place where they have only the files of the test, and compares every answer, file, process and descriptor that both can tell. It needs a C compiler, `setpriv`, `unshare` and `newuidmap`, which some systems have in a package called `uidmap`. It needs no core. More than half of the cases run there. The others need what Linux doesn't have or the sandbox can't do, such as a lost Worker, a thread or `fd_statfs`. A case for which Linux does something else says why, with `unlikeLinux: "…"`, and its answer says it too. The suite fails when that reason is missing, and when it is no longer needed. Where Linux doesn't do the same each time, `linuxVaries` names what may differ: how many bytes a terminal takes at most, or which entries of a directory a list may have that goes on from a place or has no room for all. Those have to be there whole, each once and with its own type and length. Linux has to make the same calls wherever a case has a reason, and nothing else may differ. What only one of the two can tell is in `compare/linux/in-common.ts`, each with its reason, and a part of an answer that is not listed there counts as a difference.
 
+## File orders and mounts
+
+Run these commands from `packages/waffle`. Choose an empty directory for the built modules.
+
+```sh
+export LAB_CORE_MODULES="$PWD/.build/order-core"
+bun scripts/build-kernel.ts "$LAB_CORE_MODULES"
+LAB_CORE=rust bun tests/kernel/core/making.ts
+LAB_CORE=rust bun tests/kernel/core/volumes.ts
+```
+
+Each line in `core/answers/making.txt` gives the seed, step, kind of order, result, stop index, tree digest and digest of the changed table words. The fixed cases use `start` as their seed. `volumes.txt` records the seed, step, operation, result and table digest. A dash means no word changed. A dot marks an order whose implementations take different intermediate steps, so only the result and tree are compared.
+
+The first 40 seeds for orders and 60 for mounts have recorded answers. Later seeds still run the other checks. To replay seed 21 alone, run `LAB_CORE=rust bun tests/kernel/core/making.ts 1 21`. A mismatch reports the seed and step and shows changes to the words or tree.
+
+After an intentional change to the results or table layout, regenerate both histories and inspect the diff.
+
+```sh
+bun tests/kernel/core/write-order-answers.ts
+git diff -- tests/kernel/core/answers/{making,volumes}.txt
+```
+
+The writer runs each operation on the same starting tables in TypeScript and Rust. It compares the results, tree lines and applicable word changes before writing either file. Any disagreement stops the command. The tests themselves only read the answers.
+
 ## Safari
 
 `safari` as the engine runs the same suites in the real browser, one part at a time and only on the new kernel. Today's doesn't start there under WebDriver. `tabs`, `takeover`, `crash` and `faults` need Playwright and are left out. Only the browser has to be on a Mac. The runner, the builds and the pages can stay on another computer, with a tunnel between them.

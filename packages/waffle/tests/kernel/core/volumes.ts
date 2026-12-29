@@ -15,10 +15,11 @@ import {
   mountRow,
   MountState,
   PERMISSIONS,
+  type MountOptions,
   type RustCore,
   volumesOf,
 } from "../core.ts"
-import { changes, NO_CHANGES, OrderAnswers } from "./order-answers.ts"
+import { changes, OrderAnswers, type OrderWriter } from "./order-answers.ts"
 import { copyOf, tablesOf } from "../compared-tables.ts"
 import { AT_CWD, broken, clock, LONG, stopClock } from "../world.ts"
 import { coreFile } from "./files.ts"
@@ -30,6 +31,7 @@ import { sweep, unmount } from "./volume-calls.ts"
 
 const RECORDED = 60
 const SEEDS = Number(process.argv[2] ?? RECORDED)
+if (!Number.isSafeInteger(SEEDS) || SEEDS < 1) throw new Error("expected a positive seed count")
 const STEPS = 60
 const PLACES = [
   "/open/d",
@@ -55,7 +57,6 @@ const ODD = [
 const NAMES = ["a", "b", LONG, `${LONG}2`, "sub", "sub/one", "sub/two", "deep", "deep/er"]
 
 const wrong: string[] = []
-const answers = new OrderAnswers(new URL("./answers/volumes.txt", import.meta.url), wrong, RECORDED)
 const seen = new Map<string, number>()
 
 class Scene {
@@ -63,7 +64,10 @@ class Scene {
   private readonly core = this.h.world.kernel.core as RustCore
   private readonly program = new Program(this.h)
   private readonly open: number[] = []
-  constructor(private readonly dice: Dice) {
+  constructor(
+    private readonly dice: Dice,
+    private readonly answers: OrderAnswers,
+  ) {
     this.h.world.root.mkdir("/proc")
   }
   private place(): string {
@@ -75,16 +79,27 @@ class Scene {
     const { program } = this
     return program.stat(path) === 0 ? program.facts.file : undefined
   }
-  private check(kind: string, path: string, more: string, act: () => number): void {
+  private check(path: string, act: () => number, options?: MountOptions): void {
+    const kind = options ? "mount" : "unmount"
+    const more = options ? " " + JSON.stringify(options) : ""
     const what = `${kind} ${path.slice(0, 40)}${more}`
     const { world } = this.h
     const live = tablesOf(world)
     const before = copyOf(live)
+    const observe = (answer: number) => ({
+      result: `${kind} ${answer}`,
+      words: changes(before, live),
+    })
+    this.answers.compare(
+      live,
+      (other) => observe(options ? other.mount(world, path, options) : other.unmount(world, path)),
+      before,
+    )
     const seenBefore = PLACES.includes(path) ? this.sees(path) : undefined
     const got = act()
-    const delta = changes(before, live)
-    answers.check(what, `${kind} ${got} ${delta}`)
-    if (got < 0 && delta !== NO_CHANGES) wrong.push(`${what}: refusal ${got} changed the tables`)
+    const result = observe(got)
+    this.answers.check(what, result)
+    if (got < 0 && result.words.length) wrong.push(`${what}: refusal ${got} changed the tables`)
     if (seenBefore !== undefined) {
       const after = this.sees(path)
       if (after === undefined || (after === seenBefore) === got >= 0)
@@ -100,16 +115,25 @@ class Scene {
     const pages = dice.rarely(2) ? undefined : dice.below(20)
     const mode = dice.rarely(3) ? 0o1777 : undefined
     const hasOwnRoom = dice.rarely(3)
-    const more = ` ${JSON.stringify({ computed, hasOwnRoom, pages, mode })}`
+    const options = {
+      computed,
+      hasOwnRoom,
+      ...(pages !== undefined && { pages }),
+      ...(mode !== undefined && { mode }),
+    }
     const max = this.h.world.store[mountRow(FIRST_VOLUME) + MountField.LIMIT]!
     const flags = (mode ?? 0o755) | (computed ? ModeFlag.NAMES_COMPUTED : 0)
     const limit = computed ? 0 : (pages ?? max)
-    this.check("mount", path, more, () => {
-      sweep(this.core)
-      const volume = this.core.tryMount(path, flags, limit, hasOwnRoom)
-      if (volume > FIRST_VOLUME) this.mounted(volume, flags, limit, hasOwnRoom)
-      return volume
-    })
+    this.check(
+      path,
+      () => {
+        sweep(this.core)
+        const volume = this.core.tryMount(path, flags, limit, hasOwnRoom)
+        if (volume > FIRST_VOLUME) this.mounted(volume, flags, limit, hasOwnRoom)
+        return volume
+      },
+      options,
+    )
   }
   /** Also applies to seeds beyond those with written answers. */
   private mounted(volume: number, flags: number, limit: number, own: boolean): void {
@@ -122,7 +146,7 @@ class Scene {
       wrong.push(`volume ${volume}: expected ${limit} pages, own room ${own}`)
   }
   private unmount(path = this.place()): void {
-    this.check("unmount", path, "", () => unmount(this.core, path))
+    this.check(path, () => unmount(this.core, path))
   }
   /** A file or a directory somewhere in a volume, perhaps. */
   private make(): void {
@@ -166,27 +190,36 @@ class Scene {
   }
 }
 
-stopClock()
-await chooseCore(process.env.LAB_CORE, coreFile)
-await checkStores(process.env.LAB_CORE)
-const begun = performance.now()
-for (let seed = 1; seed <= SEEDS; seed++) {
-  clock.now += seed
-  const before = wrong.length
-  answers.begin(seed)
-  new Scene(new Dice(seed)).play()
-  if (wrong.length > before) wrong.push(`(seed ${seed})`)
+export async function runVolumes(writer?: OrderWriter): Promise<void> {
+  const answers = new OrderAnswers(
+    new URL("./answers/volumes.txt", import.meta.url),
+    wrong,
+    RECORDED,
+    writer,
+  )
+  stopClock()
+  await chooseCore(process.env.LAB_CORE, coreFile)
+  await checkStores(process.env.LAB_CORE)
+  const begun = performance.now()
+  for (let seed = 1; seed <= SEEDS; seed++) {
+    clock.now += seed
+    const before = wrong.length
+    answers.begin(seed)
+    new Scene(new Dice(seed), answers).play()
+    if (wrong.length > before) wrong.push(`(seed ${seed})`)
+  }
+  answers.end()
+  await saveReached()
+  const bad = wrong.concat(Array.from(strayStores))
+  const kinds = Array.from(seen, ([kind, count]) => `${kind}: ${count}`)
+    .toSorted()
+    .join(", ")
+  const took = Math.round(performance.now() - begun)
+  console.log(
+    bad.length === 0
+      ? `ok: ${SEEDS} systems, ${took} ms. ${kinds}`
+      : `WRONG\n${bad.slice(0, 40).join("\n")}\n${kinds}`,
+  )
+  if (bad.length) throw new Error("volumes failed")
 }
-answers.end()
-await saveReached()
-const bad = wrong.concat(Array.from(strayStores))
-const kinds = Array.from(seen, ([kind, count]) => `${kind}: ${count}`)
-  .toSorted()
-  .join(", ")
-const took = Math.round(performance.now() - begun)
-console.log(
-  bad.length === 0
-    ? `ok: ${SEEDS} systems, ${took} ms. ${kinds}`
-    : `WRONG\n${bad.slice(0, 40).join("\n")}\n${kinds}`,
-)
-process.exit(bad.length === 0 ? 0 : 1)
+if (import.meta.main) await runVolumes()

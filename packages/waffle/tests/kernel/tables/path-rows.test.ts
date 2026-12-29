@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from "bun:test"
 import { Rights } from "../../../kernel/page/own/files/rights.ts"
 import { End, Walk } from "../../../kernel/page/own/rooted/walk.ts"
-import { Errno, newStat, ROOT_INO, StoreErrno, USER } from "../core.ts"
+import { Errno, InodeField, newStat, ROOT_INO, StoreErrno, USER } from "../core.ts"
 import { PathRows } from "../core/path-rows.ts"
 import { startAt } from "../core/rooted-starts.ts"
 import { chooseForFile } from "../scene.ts"
@@ -67,4 +67,14 @@ test("the reference walk checks search rights in the parent and distinguishes th
   expect(rows.stat(parent, "one", false, newStat())).toBe(-Errno.ACCES)
   root.give("/closed", { uid: USER, gid: USER })
   expect(rows.stat(parent, "one", false, newStat())).toBe(0)
+})
+
+test("a missing name cannot be confirmed until the disk has supplied the directory", () => {
+  const world = makeWorld()
+  const rows = new PathRows(world)
+  const directory = world.rowOf("/open")
+  const look = () => rows.stat(directory, "none", false, newStat())
+  expect(look()).toBe(-Errno.NOENT)
+  world.store[world.at.inode + directory * InodeField.WORDS + InodeField.ABSENT] = 1
+  expect(look).toThrow("not loaded")
 })
