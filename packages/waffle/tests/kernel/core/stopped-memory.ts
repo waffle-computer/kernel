@@ -1,9 +1,10 @@
 import { expect } from "bun:test"
 import { type Hand } from "../../../../../lab/combined/core/cases.ts"
-import { tryAll } from "../../../../../lab/combined/core/stops.ts"
+import { Fate, tryAll } from "../../../../../lab/combined/core/stops.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
-import { Head, RustCore } from "../core.ts"
-import { clock, stopClock, type World } from "../world.ts"
+import { restore, tablesOf } from "../compared-tables.ts"
+import { Head, NONE, RustCore, StoreErrno } from "../core.ts"
+import { broken, clock, stopClock, type World } from "../world.ts"
 import { link, rename, symlink, unlink } from "./programs.ts"
 import { unmount } from "./volume-calls.ts"
 
@@ -28,7 +29,7 @@ function prepare({ world }: Hand): void {
   expect(counts(world)).toEqual([4, 7])
 }
 
-function remove({ world }: Hand): number {
+function remove(world: World): number {
   const { core } = world.kernel
   if (!(core instanceof RustCore)) throw new Error("no Rust core to unmount the volume")
   return unmount(core, DIR)
@@ -47,11 +48,28 @@ export const changes: Readonly<Record<string, Change>> = {
   "replace a long name": { call: (h) => rename(h, FILE, OLD), after: [3, 6] },
   "unlink a long name": { call: (h) => unlink(h, OLD), after: [3, 4] },
   "unlink a symlink": { call: (h) => unlink(h, LINK), after: [3, 4] },
-  "unmount the volume": { call: remove, after: [0, 0], several: true },
+  "unmount the volume": { call: (h) => remove(h.world), after: [0, 0], several: true },
 }
 
-/** tryAll audits both counters against the live rows at each stop, including while an unmount is freeing its files. */
-export function stopChange(name: string, change: Change): void {
+/** tryAll has independently recounted the live rows. Use a separate Worker and tables so its comparison still sees the interrupted state. */
+function reclaim(next: World, judge: World): string[] {
+  restore(tablesOf(next), tablesOf(judge))
+  // A completed create can leave its descriptor with the process.
+  const root = next.tasks[0]!
+  if (next.kernel.file(root.slot, 0) !== NONE) {
+    const closed = next.by.close(root, 0)
+    if (closed !== 0) return [`close after create: ${closed}`]
+  }
+  // If the directory is already back on the saved volume, only the sweep remains.
+  const detached = next.root.look(DIR).dev === next.root.look("/").dev
+  const answer = remove(next)
+  if (answer !== (detached ? -StoreErrno.INVAL : 0)) return [`unmount after recovery: ${answer}`]
+  const left = counts(next)
+  if (left.some(Boolean)) return [`after unmount, still charged ${left}`]
+  return broken(next)
+}
+
+export function stopChange(name: string, change: Change, next: World): void {
   const saved = clock.now
   const start = stopClock()
   try {
@@ -66,6 +84,8 @@ export function stopChange(name: string, change: Change): void {
         several: change.several ?? false,
       },
       true,
+      Fate.ENDS,
+      (judge) => reclaim(next, judge),
     )
     expect(bad).toEqual([])
     expect(steps).toBeGreaterThan(0)

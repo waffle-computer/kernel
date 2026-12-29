@@ -31,11 +31,16 @@ export interface Mounted {
   readonly disk: SharedDisk
 }
 /** The volume in `file` as a new page has it, with the disk Worker's part in the same thread. `emptied` and `needs` as for `openVolume`. */
-export function mounted(file: DiskFile, sizes: Sizes, emptied?: Emptied, needs?: Needs): Mounted {
+export function mounted(
+  file: DiskFile,
+  sizes: Sizes & { readonly memoryPages?: number },
+  emptied?: Emptied,
+  needs?: Needs,
+): Mounted {
   const at = layoutFor(sizes)
   const memory = tablesFor(at)
   const { make } = diskSide(memory, at)
-  const disk = openVolume(memory, at, DISK, file, undefined, emptied, make, needs)
+  const disk = openVolume(memory, at, DISK, file, sizes.memoryPages, emptied, make, needs)
   return { store: new Programs(newWorker(memory, at, WORKER, []), disk), disk }
 }
 /**

@@ -36,13 +36,22 @@ function counts(world: World, inodes: number, slots: number): void {
   expect(broken(world)).toEqual([])
 }
 
-function room(world: World, free: number): void {
+function room(world: World, free: number, total = INODES, path = MEMORY): void {
   const program = new Program(world, false)
-  expect(program.call("path_statfs", AT_CWD, FOLLOW, MEMORY, STATFS_BYTES)).toBe(0)
+  expect(program.call("path_statfs", AT_CWD, FOLLOW, path, STATFS_BYTES)).toBe(0)
   const view = new DataView(program.memory.buffer, program.out)
-  expect(view.getBigUint64(Statfs.FILES, true)).toBe(BigInt(INODES))
+  expect(view.getBigUint64(Statfs.FILES, true)).toBe(BigInt(total))
   expect(view.getBigUint64(Statfs.FREE_FILES, true)).toBe(BigInt(free))
 }
+
+test("statfs reports no file limit on disk or when memory has the tables to itself", () => {
+  room(beside(), 0, 0, "/")
+  const world = makeWorld(false, 256, 32, ROWS)
+  world.root.mount(MEMORY)
+  for (let i = 0; i < INODES; i++) world.root.put(MEMORY + "/" + i, new Uint8Array(0))
+  counts(world, INODES + 1, INODES)
+  room(world, 0, 0)
+})
 
 test("statfs counts the space returned by a replacement when both tables are full", () => {
   const world = beside()
