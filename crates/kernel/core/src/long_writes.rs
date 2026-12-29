@@ -197,7 +197,7 @@ fn write(
     let mut has_moved = false;
     let mut most = u32::MAX;
     let halt = loop {
-        let written = write_edit::<false, _>(outside, me.worker, ms, |edit| {
+        let written = write_edit::<false, _>(outside, me.worker, |edit| {
             let Some(first) = first_held(*edit, me.worker) else {
                 return Ok(Written::All(0));
             };

@@ -293,7 +293,7 @@ fn write_file(
     step: Step,
 ) -> Reply {
     let ms = host::now(outside);
-    let written = write_edit::<true, _>(outside, me.worker, ms, |edit| {
+    let written = write_edit::<true, _>(outside, me.worker, |edit| {
         let target = target_of(me, fd, step)?;
         let from = me.area().stage().part(0, bytes);
         let count = write_from(edit, me, target.handle, target.inode, spot, from, ms)?;
@@ -316,7 +316,6 @@ fn write_file(
 pub fn write_edit<const HOT: bool, T>(
     outside: &mut Outside,
     worker: Owner,
-    ms: f64,
     write: impl Fn(Edit) -> Result<T, Stopped>,
 ) -> Result<T, Stopped> {
     loop {
@@ -337,6 +336,7 @@ pub fn write_edit<const HOT: bool, T>(
         }
         // The failed edit has rolled back. Each batch gives the lock back, and
         // a busy lock follows the same path as a busy write. No disk I/O.
+        let ms = host::now(outside);
         while edit(outside, worker, |edit| {
             Ok::<_, Refusal>(reap_apart(edit, ms))
         })? {}
