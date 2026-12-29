@@ -1,4 +1,5 @@
 /** Programs in many Workers read files that come late, while files are replaced, downloads fail and Workers are ended. */
+import { countsOf } from "../../packages/waffle/tests/kernel/audit/counts.ts"
 import type { Result } from "../combined/driver.ts"
 import { HOME, StoreErrno as Errno } from "../../packages/waffle/kernel/core.ts"
 import type { System } from "../combined/page.ts"
@@ -43,7 +44,7 @@ export async function lateStorm(system: System, shelf: Shelf, seconds: number) {
   if (out !== "first\n") failures.push(`the first file: ${JSON.stringify(out)}`)
   shelf.clear()
   shelf.delayMs = DELAY_MS
-  const before = system.kernel.counts()
+  const before = countsOf(system.kernel)
   const pathOf = (at: number): string => `/work/s/${at}`
   const place = async (at: number): Promise<void> => {
     // A name of its own: the command that moves the last one may have been ended.
@@ -142,7 +143,7 @@ export async function lateStorm(system: System, shelf: Shelf, seconds: number) {
   await Promise.all(Array.from({ length: READERS }, reading).concat(replacing(), killing(), mounting())).catch((error: unknown) => failures.push(String((error as Error).stack ?? error)))
   counts.asked = shelf.asked.length
   counts.aborted = shelf.aborted.length
-  for (let i = 0; i < 300 && (system.kernel.counts().processes > before.processes || system.pending.running > 0); i++) await pause(10)
+  for (let i = 0; i < 300 && (countsOf(system.kernel).processes > before.processes || system.pending.running > 0); i++) await pause(10)
   if (system.pending.running > 0) failures.push(`${system.pending.running} downloads that nobody waits for`)
   // Whatever happened, a file that is still pending can be had.
   for (const [id, bytes] of shelf.bytes) if (typeof bytes === "number") shelf.bytes.set(id, textOf(id))
@@ -150,7 +151,7 @@ export async function lateStorm(system: System, shelf: Shelf, seconds: number) {
   const errno = await system.call<number>("unmount", [VOLUME])
   if (errno < 0 && errno !== -Errno.INVAL) failures.push(`unmount at the end: ${errno}`)
   await shell(HOME, "rm -rf /work/*")
-  const after = system.kernel.counts()
+  const after = countsOf(system.kernel)
   if (JSON.stringify(after) !== JSON.stringify(before)) failures.push(`left behind ${JSON.stringify(after)}, before ${JSON.stringify(before)}`)
   failures.push(...(await auditSystem(system)), ...(await auditStore(system.files)))
   return { ...counts, failures: failures.slice(0, 12) }
