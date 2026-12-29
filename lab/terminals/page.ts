@@ -2,9 +2,9 @@
 import { addedTo, watchesFor } from "../../packages/waffle/kernel/core-install.ts"
 import { current, ops, type System } from "../combined/page.ts"
 import type { ExitStatus } from "../combined/driver.ts"
-import { newStat, ROOT_INO, type StoreStat as Stat, Time } from "../../packages/waffle/kernel/core.ts"
+import { newStat, ROOT_INO } from "../../packages/waffle/kernel/core.ts"
 import { W, WORKER_BASE } from "../../packages/waffle/tests/kernel/core.ts"
-import { pageCore } from "../../packages/waffle/tests/kernel/hosts/page-core.ts"
+import { ownFacts } from "../../packages/waffle/tests/kernel/core/page-facts.ts"
 import { type Place, runCases, type Verdict } from "./cases.ts"
 import { AsRoot } from "../../packages/waffle/kernel/page/own/as-root.ts"
 import { addNameFiles } from "../../packages/waffle/kernel/page/own/name-files.ts"
@@ -38,18 +38,14 @@ export function screens(): Screens {
   screensOf.set(system, known)
   return known
 }
-async function told(files: System["files"], ask: (into: Stat) => number): Promise<string> {
+async function told(files: System["files"], path: string, follow: boolean): Promise<string> {
   const into = newStat()
   const errno = await files.patient(() => {
+    if (files.inRust) return files.inRust.sure(files.inRust.stat(path, follow, into))
     files.actFor(0, 0)
-    return ask(into)
+    return files.stat(ROOT_INO, path, follow, into)
   })
-  const { ino, volume, type, mode, uid, gid, nlink, size, times } = into
-  // The last time is the store's own version of the contents. No program learns that, so Rust doesn't tell it.
-  const known = times.subarray(0, Time.CONTENTS)
-  return errno < 0
-    ? `errno ${-errno}`
-    : [ino, volume, type, mode, uid, gid, nlink, size, ...known].join(" ")
+  return errno < 0 ? `errno ${-errno}` : ownFacts(into)
 }
 export const place: Place = {
   async open(argv, env = ENV, gateway = 0) {
@@ -76,13 +72,9 @@ export const place: Place = {
   outside: () => Outside.start(current().kernel),
   async facts(path, follow) {
     const system = current()
-    const { files } = system
-    const typescript = await told(files, (into) => files.stat(ROOT_INO, path, follow, into))
-    if (!pageCore.core) return { typescript }
-    return {
-      typescript,
-      rust: await told(files, (into) => system.files.inRust!.stat(path, follow, into)!),
-    }
+    const page = await told(system.files, path, follow)
+    const expected = await system.call<string>("programFacts", [path, follow])
+    return { page, expected }
   },
 }
 const idle: Talk[] = []

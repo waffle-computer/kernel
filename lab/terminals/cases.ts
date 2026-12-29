@@ -18,11 +18,11 @@ export interface Place {
   watch(path: string, options: WatchOptions): Promise<() => Promise<void>>
   /** Has the page hold the other ends of connections. */
   outside(): Promise<Outside>
-  /** What the page itself learns about a file: from TypeScript, and from the core in Rust if the kernel has it. */
+  /** What the page and a program on the same tables learn about a file. */
   facts(
     path: string,
     follow: boolean,
-  ): Promise<{ readonly typescript: string; readonly rust?: string }>
+  ): Promise<{ readonly page: string; readonly expected: string }>
 }
 export type Case = (place: Place) => Promise<void>
 
@@ -38,12 +38,6 @@ function same(got: unknown, wanted: unknown): void {
     throw new Error(`got ${JSON.stringify(got)}, wanted ${JSON.stringify(wanted)}`)
 }
 const TERMINAL = "/dev/tty"
-/**
- * The facts of a file that both cores tell alike. Only Rust says for the name of a terminal what it says for a descriptor of it, which
- * has another number and file system, the first two facts. `tests/kernel/core/terminal-names.ts` has the cases for it.
- */
-const sharedFacts = (path: string, facts: string): string =>
-  path === TERMINAL ? facts.split(" ").slice(2).join(" ") : facts
 /** The lines that are only a number. */
 const numbers = (text: string): string[] =>
   text.split("\n").filter((line) => /^(?:\x1b\[\w+|\r)*\d+\r?$/.test(line))
@@ -422,8 +416,8 @@ export const CASES: Record<string, Case> = {
     for (let round = 0; round < 20; round++) {
       for (const path of paths)
         for (const follow of [true, false]) {
-          const { typescript, rust = typescript } = await place.facts(path, follow)
-          same(`${path} ${sharedFacts(path, rust)}`, `${path} ${sharedFacts(path, typescript)}`)
+          const { page, expected } = await place.facts(path, follow)
+          same(`${path} ${page}`, `${path} ${expected}`)
         }
       await sleep(5)
     }
