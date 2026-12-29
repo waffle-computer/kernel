@@ -2,13 +2,13 @@
 import { expect, test } from "bun:test"
 import { ETXTBSY } from "../../../../kernel/abi/wire.ts"
 import { isSameSource, sourceOf } from "../../../../kernel/late/source.ts"
-import { Errno, NONE, Signal } from "../../core.ts"
+import { Errno, NONE } from "../../core.ts"
 import { sceneOf } from "../../scene.ts"
 import { loading } from "../page.ts"
 import { clear, later, put } from "./changes.ts"
 import { patient } from "./other-process.ts"
 import { LOOKED_AT, ONE, OTHER, TWO } from "./programs.ts"
-import { EXECS, HANG_MS, NOTHING, world } from "./world.ts"
+import { EXECS, HANG_MS, KILLED, NOTHING, world } from "./world.ts"
 
 const [, PATH] = EXECS
 test(
@@ -38,9 +38,9 @@ test(
       await isClean()
     }
     // Never a mixture of both. In the Worker that gets it, no call is left that could say why it can't run.
-    const known: readonly number[] = [LOOKED_AT, OTHER, ETXTBSY, Errno.NOEXEC, Signal.KILL]
+    const known: readonly number[] = [LOOKED_AT, OTHER, ETXTBSY, Errno.NOEXEC, KILLED]
     expect(Array.from(ends).filter((end) => !known.includes(end))).toEqual([])
-    expect(ends).toContain(Signal.KILL)
+    expect(ends).toContain(KILLED)
   },
   HANG_MS,
 )
