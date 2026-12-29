@@ -9,7 +9,7 @@ import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import type { Locks } from "../../../store/disk/web-locks.ts"
 import { isInRust } from "../core/files.ts"
 import { HOME, LANES, P, ProcState } from "../core.ts"
-import { ALL_ROOM, needs } from "../given-memory.ts"
+import { ALL_ROOM, needs, memoryCalls } from "../given-memory.ts"
 import { holderOf, LockKeeper } from "../lock-keeper.ts"
 import { BROKEN, noteBroken, uncaughtIn } from "./broken-note.ts"
 import { PlayedClock, PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
@@ -238,7 +238,9 @@ test("what was kept for forks in it is free again", async () => {
   ] as const) {
     const inside = workerOf(system, number)
     inside.begin()
-    expect(inside.keepMemory(createHost(inside, number), needs({ pages }), ALL_ROOM)).toBe(true)
+    expect(
+      memoryCalls(inside).keepMemory(createHost(inside, number), needs({ pages }), ALL_ROOM),
+    ).toBe(true)
   }
   expect(kernel.sharedHeld()).toBe(17)
   workers[SECOND]!.vanish()

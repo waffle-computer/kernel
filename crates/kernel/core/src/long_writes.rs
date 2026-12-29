@@ -21,7 +21,7 @@ use crate::pages::{
 use crate::reads::NO_FILE;
 use crate::writes::{
     Spot, Stopped, Target, clear_past_end, fitting, is_appending, start_of, target_of,
-    wait_to_write,
+    wait_to_write, write_edit,
 };
 use abi::layout::{Errno, FileKind, page_state, store, told};
 use abi::{Answer, Refusal, Reply, Stop};
@@ -197,7 +197,7 @@ fn write(
     let mut has_moved = false;
     let mut most = u32::MAX;
     let halt = loop {
-        let written = edit(outside, me.worker, |edit| {
+        let written = write_edit::<false, _>(outside, me.worker, |edit| {
             let Some(first) = first_held(*edit, me.worker) else {
                 return Ok(Written::All(0));
             };
