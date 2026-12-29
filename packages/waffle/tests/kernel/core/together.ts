@@ -400,6 +400,8 @@ function needlessIn(
  */
 function dropNeedless(words: Int32Array, { task, needless }: Runner): void {
   const row = PROC_BASE + task.slot * P.WORDS
+  // Only Rust records which list this call joined. Compare the actual wake and answer on both.
+  words[row + P.WaitList] = 0
   const kept: number[] = []
   for (const word of [words[row + P.Uses]!, words[row + P.UsesToo]!]) {
     if (word === 0) continue

@@ -7,6 +7,7 @@ import {
   joined,
   CREATE,
   CWD,
+  fifo,
   MEMORY,
   mountMemory,
   open,
@@ -31,10 +32,6 @@ function mountProc({ world: { files, kernel } }: Program): void {
     computed: true,
   })
   if (volume <= FIRST_VOLUME) throw new Error(`no volume: ${volume}`)
-}
-function fifo(p: Program): void {
-  p.call("path_mkfifo", CWD, "/open/fifo", 0o666)
-  open(p, "/open/fifo", { rights: CREATE.rights })
 }
 
 const NAMES: Cases = {

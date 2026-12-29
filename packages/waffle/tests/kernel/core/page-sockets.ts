@@ -1,6 +1,7 @@
 /** The page's sockets in Rust and a program that talks to them, for `page.ts`. */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
+import { FdFlag } from "../../../kernel/abi/wire.ts"
 import { OptionLevel, SocketOption, TypeFlag } from "../../../kernel/abi/socket-wire.ts"
 import {
   Domain,
@@ -25,6 +26,7 @@ import { net, netWith } from "./programs.ts"
 import { inet, putAddress, RESULT, unix, VALUE } from "./socket-steps.ts"
 import { socketsOf } from "./sockets.ts"
 import { onWakes, Talker } from "./talker.ts"
+import { secondThread } from "./relatives.ts"
 
 const PORT = 5000
 /** How often the program has begun a new one. */
@@ -419,8 +421,17 @@ export const PAGE_SOCKET_CASES: Cases = {
       const { h, page, program } = meeting
       const gateway = meeting.open(STREAM, true)
       h.world.kernel.setProc(h.task.slot, P.Gateway, here(page.openGateway(gateway)))
-      onWakes(program, () => void page.settle(here(page.accept(gateway)), errno))
-      f.equal("the program's connect", program.connect(program.socket(), FAR), errno)
+      const fd = program.socket()
+      const other = secondThread(h)
+      onWakes(
+        program,
+        () => {
+          f.equal("set O_NONBLOCK", h.world.by.setFlags(other, fd, FdFlag.NONBLOCK), 0)
+          h.world.kernel.starve(false)
+        },
+        () => void page.settle(here(page.accept(gateway)), errno),
+      )
+      f.equal("the program's connect", program.connect(fd, FAR), errno)
       f.isWhole(h)
     }
   },

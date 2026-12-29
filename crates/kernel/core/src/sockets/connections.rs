@@ -8,7 +8,7 @@ use super::{
 use crate::calls::{AT_CWD, Caller, begin};
 use crate::held::Step;
 use crate::pipes::{End, close_end, new_pipe_within};
-use crate::waits::wake_waiters;
+use crate::waits::{may_wait, wake_waiters};
 use crate::watches::follow;
 use abi::layout::{Domain, Errno, SocketState, SocketType, socket_wire};
 use abi::{Answer, Refusal, Reply, Stop};
@@ -255,7 +255,7 @@ impl Try {
     }
     #[inline(always)]
     fn wait_for_answer(self, me: Locked, row: &Socket) -> Stop {
-        if self.file.row().flags().get().is_nonblocking() {
+        if !may_wait(self.me, self.file, row.wait()) {
             return Errno::EALREADY.into();
         }
         // Its own time limit ended the wait. The connection may still come.
@@ -375,8 +375,7 @@ pub extern "C" fn accept(caller: u32, fd: i32, ways: i32, how: u32) -> Reply {
         }
         let Some(first) = row.first().get() else {
             // On Linux too only a call that could wait hears that nobody will come.
-            let may_wait = !file.row().flags().get().is_nonblocking();
-            if may_wait && row.shut().get().has(Shut::READ) {
+            if row.shut().get().has(Shut::READ) && may_wait(me, file, row.wait()) {
                 return Err(Errno::EINVAL.into());
             }
             let limit = row.receive_limit();

@@ -101,6 +101,8 @@ const PROCESS = fieldsOf(
     "Asleep",
     "TtyUntil",
     "TtyCall",
+    // The list already reports its waiters. Its byte address is private to the Rust tables.
+    "WaitList",
     "JobBlock",
     "JobArena",
     "JobFrom",

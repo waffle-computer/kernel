@@ -101,7 +101,8 @@ const ROWS = 512
 const COUNTERS = [G.OverWake, G.Demand, G.LocksRecovered, G.UpdatesUndone, G.WordsUndone]
 
 /** How often a thread was woken, and what its call on a terminal keeps for the next step. TypeScript keeps that in the Worker. */
-const OF_A_THREAD = [P.Wake, P.TtyUntil, P.TtyUntil + 1, P.TtyCall]
+// Only Rust remembers which list the call joined. TypeScript rechecks O_NONBLOCK on unrelated wakes.
+const OF_A_THREAD = [P.Wake, P.TtyUntil, P.TtyUntil + 1, P.TtyCall, P.WaitList]
 
 /**
  * The tables without what the versions need not have in common: how often somebody was woken, the time of day, where a thread has waited
