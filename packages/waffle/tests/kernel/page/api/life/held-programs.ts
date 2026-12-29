@@ -38,9 +38,10 @@ export function holdPrograms(options: RuntimeOptions, onDrop?: () => void) {
   const resume = Promise.withResolvers<void>()
   const linked = Promise.withResolvers<void>()
   const needsDisk = pageCore.core && options.filesystem?.storage === "opfs"
-  const watch = needsDisk && watchDisk(linked.resolve, onDrop)
+  const watch = needsDisk ? watchDisk(linked.resolve, onDrop) : undefined
   const late = (...given: Parameters<typeof fetch>): Promise<Response> => {
-    const path = String(given[0])
+    const [source] = given
+    const path = source instanceof Request ? source.url : String(source)
     if (!path.endsWith(".wasm") || path.endsWith(CORE_FILE)) return fetch(...given)
     asked.resolve()
     return resume.promise.then(() => fetch(...given))
@@ -49,11 +50,11 @@ export function holdPrograms(options: RuntimeOptions, onDrop?: () => void) {
   return {
     options: watch ? { ...options, workers: { disk: watch.disk } } : options,
     held: Promise.all([asked.promise, watch && linked.promise]),
-    returned: () => !!watch && watch.returned(),
+    returned: () => watch?.returned() ?? false,
     end() {
       globalThis.fetch = fetch
       resume.resolve()
-      if (watch) watch.end()
+      watch?.end()
     },
   }
 }
