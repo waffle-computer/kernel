@@ -78,10 +78,16 @@ export class PageFiles extends Files {
     const { inRust } = this
     return inRust?.descriptorOf(handle) && inRust.sure(call(inRust))
   }
+  /** Throws why no file can be used any more, when the kernel's tables are broken. */
+  mustBeWhole(): void {
+    this.inRust?.mustBeWhole()
+  }
   /** The calls in Rust that a step makes hear when it is over, and `patient` when one of them has asked the disk for something new. */
   private stepOf(rust: FilesInRust, step: () => number): () => number {
     let asked = 0
     return () => {
+      // Also for a step that only waits, as for the disk Worker, which is ended then.
+      rust.mustBeWhole()
       const result = step()
       if (result !== BLOCK) rust.over()
       else if (rust.asked !== asked) this.asked++

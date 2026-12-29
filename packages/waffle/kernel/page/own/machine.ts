@@ -107,6 +107,7 @@ async function boot(
     makeWorker,
     getModule,
     getManifest,
+    onBroken,
   }: Life,
 ): Promise<System> {
   try {
@@ -126,6 +127,7 @@ async function boot(
       counted: memory,
       onLost: (loss) => ownership.lose(loss),
       onError,
+      onBroken,
       onNeedsReload: onError,
     })
   } catch (cause) {

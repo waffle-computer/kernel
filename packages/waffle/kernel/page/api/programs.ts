@@ -81,7 +81,8 @@ class Command implements RunningCommand {
         ? undefined
         : setTimeout(() => this.stop(StopRequest.DEADLINE), deadlineMs)
     const { promise: disposed, reject } = Promise.withResolvers<never>()
-    const giveUp = (): void => reject(new Error("Runtime was disposed while running a command"))
+    const giveUp = (): void =>
+      reject(page.ending.failure ?? new Error("Runtime was disposed while running a command"))
     const { signal } = page.ending
     signal.addEventListener("abort", giveUp)
     this.result = Promise.race([this.go(), disposed]).finally(() => {

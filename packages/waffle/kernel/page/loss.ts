@@ -28,13 +28,18 @@ export function lossOf(w: Int32Array, trouble?: DiskTrouble): OwnerLoss {
 export const lostError = (message: string): VfsError =>
   new VfsError(VfsErrorCode.OwnerLost, OPFS_VFS, message)
 
-type Marked = Pick<PageFiles, "isLost" | "isDurable" | "w">
+type Marked = Pick<PageFiles, "isLost" | "isDurable" | "mustBeWhole" | "w">
 /**
  * The end of the disk Worker is marked here before the page hears of it. Files that were only in memory are nobody's workspace, so
  * their calls fail as with any broken disk.
  */
-export const hasLostVolume = ({ isLost, isDurable }: Marked): boolean => isLost && isDurable
+export const hasLostVolume = ({
+  isLost,
+  isDurable,
+}: Pick<Marked, "isLost" | "isDurable">): boolean => isLost && isDurable
 /** What is still in memory is no file of the page any more. */
 export function mustHaveVolume(files: Marked): void {
+  // Its disk Worker is gone then too, but that is not why.
+  files.mustBeWhole()
   if (hasLostVolume(files)) throw lostError(lossOf(files.w).message)
 }

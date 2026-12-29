@@ -5,6 +5,7 @@
  */
 import { packStart, type StartRequest } from "../../worker/start-request.ts"
 import {
+  BrokenTable,
   Access,
   appCount,
   CombinedCalls,
@@ -177,8 +178,10 @@ export class PageProcess {
     this.isStopped = true
     this.leave()
     this.goOn()
-    this.giveUp(isOver())
     const { kernel, slot, rust } = this
+    const broken = kernel.broken.found()
+    this.giveUp(broken ?? isOver())
+    if (broken) return
     // When somebody keeps the lock, the system ends without this too.
     await kernel.whenFree(() => (rust ? rust.end() : kernel.end(slot, 0)), LOCK_LIMIT_MS)
   }
@@ -263,12 +266,19 @@ export class PageProcess {
   /** Kills all programs of the system, whoever started them. */
   async endPrograms(): Promise<void> {
     const { kernel, rust } = this
+    const broken = kernel.broken.found()
+    if (broken) return this.forgetPrograms(broken)
     const isDone = await kernel.whenFree(() => {
       if (rust) rust.endPrograms()
       else kernel.endEverybody()
       return true
     }, LOCK_LIMIT_MS)
     if (!isDone) throw isKept()
+  }
+  /** They have ended with their Workers, and no table says how. Whoever waits for one, or for a pipe, hears why. */
+  private forgetPrograms(why: Error): void {
+    this.giveUp(why)
+    this.goOn()
   }
 
   // Pipes
@@ -428,6 +438,7 @@ export class PageProcess {
     for (;;) {
       const seen = Atomics.load(this.words, this.wakeAt)
       const { wakes } = this
+      this.kernel.broken.mustBeWhole()
       const result = await this.call(work)
       if (result !== WOULD_BLOCK) return result
       // `goOn` wakes those who wait already, and may have been called since the look.
@@ -448,6 +459,7 @@ export class PageProcess {
     this.collect().catch((error: unknown) => {
       // The end came while it waited for the lock.
       if (this.isStopped) return
+      if (error instanceof BrokenTable) return this.forgetPrograms(error)
       if (this.rust && error instanceof KernelError) return this.giveUp(error)
       throw error
     })

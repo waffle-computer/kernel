@@ -73,6 +73,11 @@ export function live(
     memory,
     lastCalls,
     ending: ending.signal,
+    onBroken(error) {
+      ending.failure = error
+      // The app has heard of it. Whoever calls it too gets the same promise.
+      api.dispose().catch(() => {})
+    },
     signal: waited.signal,
   }
   const supplies = new Supplies()
@@ -100,7 +105,8 @@ export function live(
     directories,
     installed: started,
   }
-  return { page, api: apiOf(page, leavePage, parking) }
+  const api = apiOf(page, leavePage, parking)
+  return { page, api }
 }
 
 /** The page's list of all shared memory, which outlives a runtime. */
