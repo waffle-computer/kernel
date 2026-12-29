@@ -1,14 +1,20 @@
 /**
- * The Workers that every start needs. They load their scripts while the page still loads what speaks to them. Nobody has told them
- * anything yet, so they have nothing of the system, and one that nobody wants can end at any time.
+ * The first Workers load their scripts while the page starts. Until claimed they may be ended at any time.
+ * The disk Worker may also link its module, without writing to the tables.
  */
+import type { CountedMemory } from "./memory/counted-memory.ts"
+import type { PrepareDisk } from "./disk-messages.ts"
 import { createModuleWorker, type WorkerSource } from "../../browser/worker/source.ts"
 
 /** Answers a Worker from this source that nobody else has. */
-export type MakeWorker = (source: WorkerSource) => Worker
+export interface MakeWorker {
+  (source: WorkerSource): Worker
+  prepareDisk?(source: WorkerSource, setup: PrepareDisk, counted?: CountedMemory): void
+}
 interface First {
   readonly source: WorkerSource
   readonly worker: Worker
+  counted?: CountedMemory | undefined
   readonly onFailure: (event: Event) => void
 }
 
@@ -32,8 +38,25 @@ export class FirstWorkers {
     worker.addEventListener("error", onFailure)
     this.waiting.add(first)
   }
-  readonly make: MakeWorker = (source) => {
-    const first = Array.from(this.waiting).find((one) => one.source === source)
+  private waitingFor(source: WorkerSource): First | undefined {
+    return Array.from(this.waiting).find((one) => one.source === source)
+  }
+  private prepareDisk(source: WorkerSource, setup: PrepareDisk, counted?: CountedMemory): void {
+    const first = this.waitingFor(source)
+    if (!first) return
+    try {
+      counted?.sentToDisk(first.worker)
+      first.counted = counted
+      first.worker.postMessage(setup)
+    } catch {
+      this.endOne(first)
+    }
+  }
+  readonly make: MakeWorker = Object.assign(this.claim.bind(this), {
+    prepareDisk: this.prepareDisk.bind(this),
+  })
+  private claim(source: WorkerSource): Worker {
+    const first = this.waitingFor(source)
     if (!first) return createModuleWorker(source)
     this.leave(first)
     return first.worker
@@ -44,7 +67,8 @@ export class FirstWorkers {
   }
   private endOne(first: First): void {
     this.leave(first)
-    first.worker.terminate()
+    if (first.counted) first.counted.endDisk(first.worker)
+    else first.worker.terminate()
   }
   private leave(first: First): void {
     this.waiting.delete(first)

@@ -3,6 +3,7 @@
  * page. Whoever waits for it has to go on, also while the disk stays full.
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/full-disk.ts [SEED [MILLISECONDS]]`
  */
+import { positiveCount } from "./counts.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import { type OpenFile, runDisk } from "../../../store/disk/disk-loop.ts"
@@ -271,7 +272,9 @@ async function main(seed: number, ms: number): Promise<boolean> {
   return all.every(({ parks, full, stuck }) => stuck === undefined && parks > 0 && full > 0)
 }
 if (Bun.isMainThread) {
-  const [seed = 1, ms = 4000] = process.argv.slice(2).map(Number)
+  const seed = Number(process.argv[2] ?? 1)
+  if (!Number.isSafeInteger(seed)) throw new Error("expected an integer seed")
+  const ms = positiveCount(process.argv[3] ?? 4000, "duration in milliseconds")
   process.exit((await main(seed, ms)) ? 0 : 1)
 }
 addEventListener("message", ({ data }: MessageEvent<Setup | ProgramSetup>) => {

@@ -221,7 +221,7 @@ function hasherOf(store: Tables): (dentry: number) => number {
   }
 }
 /** Puts what the slots from `first` on have one behind the other, as far as there is room. */
-function copyOverflow(w: Int32Array, at: Layout, first: number, into: Int32Array): void {
+export function copyOverflow(w: Int32Array, at: Layout, first: number, into: Int32Array): void {
   let slot = first
   for (let done = 0; slot > 0 && done < into.length; done += OVERFLOW_WORDS) {
     const from = at.dentry + slot * D.WORDS + OverflowField.NAME

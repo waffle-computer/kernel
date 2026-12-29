@@ -162,7 +162,7 @@ export const socketFaults: readonly SuiteMutant[] = [
     "    me.set(socket.shut(), Shut::BOTH);\n    me.set(socket.error(), Some(Errno::EPIPE));\n",
     "",
   ),
-  // These two stand beside what is known, see `parts/socket/known.ts`. Here both sides have ended, or one only reads no more.
+  // Here both sides have ended, or one only reads no more.
   fault(
     "shut-down-although-both-sides-have-ended",
     ANSWERS,

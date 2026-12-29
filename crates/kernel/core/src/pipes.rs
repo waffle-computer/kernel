@@ -296,6 +296,22 @@ pub fn write(
 /// them when it has to be `whole`.
 #[inline(always)]
 pub fn put_in(me: Locked, pipe: PipeId, bytes: u32, whole: bool) -> Option<u32> {
+    let (count, was_empty) = fits(me, pipe, bytes, whole)?;
+    let row = pipe.row();
+    if was_empty && count == STAGE_BYTES {
+        start_over(me, row);
+    }
+    let stage = me.worker().area().stage();
+    let (first, rest) = parts(pipe, row.head().get(), count);
+    first.take(stage.part(0, first.len()));
+    rest.take(stage.part(first.len(), rest.len()));
+    me.add_hot(row.head(), count as i32);
+    wake_waiters(me, row.read_wait());
+    Some(count)
+}
+/// How many bytes fit after any growth, and whether the ring was empty before this write.
+#[inline(always)]
+pub fn fits(me: Locked, pipe: PipeId, bytes: u32, whole: bool) -> Option<(u32, bool)> {
     let row = pipe.row();
     let there = held(row);
     if bytes > row.bytes().get() - there {
@@ -306,17 +322,7 @@ pub fn put_in(me: Locked, pipe: PipeId, bytes: u32, whole: bool) -> Option<u32> 
     if room < least {
         return None;
     }
-    let count = room.min(bytes);
-    if there == 0 && count == STAGE_BYTES {
-        start_over(me, row);
-    }
-    let stage = me.worker().area().stage();
-    let (first, rest) = parts(pipe, row.head().get(), count);
-    first.take(stage.part(0, first.len()));
-    rest.take(stage.part(first.len(), rest.len()));
-    me.add_hot(row.head(), count as i32);
-    wake_waiters(me, row.read_wait());
-    Some(count)
+    Some((room.min(bytes), there == 0))
 }
 /// A pipe with nothing in it goes on where its ring begins, for a write that is long. So all of that can be there in one piece, and
 /// a long read copies it at once.

@@ -4,14 +4,19 @@
  */
 import { bytes, pages } from "../../../memory/platform.ts"
 import type { RuntimeReservations } from "../../../memory/reservations.ts"
+import type { DiskDropped, DropDisk } from "../disk-messages.ts"
 import type { KernelLayout } from "../../core.ts"
 
 const LABEL = "control"
+/** How long a disk has to answer before the page ends it and checks its lifetime lock. */
+const DROP_LIMIT_MS = 1000
 
 export class CountedMemory {
   private readonly made: SharedArrayBuffer[] = []
   private isUsed = false
   private isOver = false
+  private readonly pending = new Set<Worker>()
+  private diskHasLock = false
 
   constructor(readonly ledger: RuntimeReservations) {}
 
@@ -44,10 +49,58 @@ export class CountedMemory {
   private mustGoOn(): void {
     if (this.isOver) throw new Error("this runtime's memory was given back")
   }
-  /** Nobody has any of it any more. */
-  end(): void {
+  /** Preparation and setup can send the same memory to the same Worker. A replacement is another receiver. */
+  sentToDisk(worker: Worker): void {
+    this.mustGoOn()
+    this.pending.add(worker)
+  }
+  /** From go-ahead the system observes the disk's lifetime lock like those of the other Workers. */
+  diskTookOver(worker: Worker): void {
+    if (this.pending.delete(worker)) this.diskHasLock = true
+  }
+  /** Before go-ahead a reply returns the references. Only a Worker that got setup could hold a lock. */
+  endDisk(worker: Worker, whenGone?: (over: AbortSignal) => Promise<void>): void {
+    if (!this.pending.has(worker)) return worker.terminate()
+    let checking: AbortController | undefined
+    const released = (): void => {
+      if (!this.pending.delete(worker)) return
+      clearTimeout(limit)
+      worker.onmessage = null
+      if (checking) checking.abort()
+      else worker.terminate()
+      this.releaseIfOver()
+    }
+    const stop = (): void => {
+      if (!whenGone) return released()
+      checking = new AbortController()
+      worker.terminate()
+      // A late reply still counts, even when the browser can't answer about the lock.
+      void whenGone(checking.signal).then(released, () => {})
+    }
+    // A busy page can run an overdue timer ahead of an answer already in its queue.
+    let limit = setTimeout(() => {
+      limit = setTimeout(stop)
+    }, DROP_LIMIT_MS)
+    worker.onerror = null
+    worker.onmessage = ({ data }: MessageEvent<DiskDropped>) => {
+      if (data?.dropped) released()
+    }
+    try {
+      worker.postMessage({ drop: true } satisfies DropDisk)
+    } catch {
+      clearTimeout(limit)
+      stop()
+    }
+  }
+  /** The system is over. An unobservable holder keeps its charge. */
+  end(locksReleased = true): void {
     if (this.isOver) return
     this.isOver = true
+    if (locksReleased) this.diskHasLock = false
+    this.releaseIfOver()
+  }
+  private releaseIfOver(): void {
+    if (!this.isOver || this.pending.size || this.diskHasLock) return
     for (const buffer of this.made.splice(0)) this.ledger.release(LABEL, buffer)
     this.ledger.dispose()
   }

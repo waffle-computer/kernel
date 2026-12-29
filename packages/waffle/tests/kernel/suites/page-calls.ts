@@ -156,20 +156,22 @@ async function pageCalls(run: TestRun): Promise<void> {
   )
   const inPage = listed.map((one) => ({
     name: one.name,
+    limitMs: one.limitMs ?? HANG_MS,
     known: knownIn(one),
     isLarge: one.isLarge,
     work: () => tab.evaluate(runInPage, one.name),
   }))
   const programs = (await olderPrograms()).map((program) => ({
     name: `run: ${program.name}`,
+    limitMs: HANG_MS,
     known: undefined,
     isLarge: false,
     work: () => check(tab, program),
   }))
   const all = inPage.concat(programs)
-  for (const { name, work, known } of run.choose(partOf(run, all))) {
+  for (const { name, work, known, limitMs } of run.choose(partOf(run, all))) {
     await run.test(name, work, {
-      limitMs: HANG_MS,
+      limitMs,
       known,
       describe: () => tab.describe(describeInPage),
       recover: () => startAnew(tab),

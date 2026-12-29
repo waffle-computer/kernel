@@ -1,4 +1,5 @@
 /** Start programs from outside, feed them and collect what they print. It is a process like any other. */
+import { createHost, endProcess, forkProcess } from "../processes.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import {
   ROOT_INO,
@@ -124,12 +125,9 @@ export async function run(runner: Runner, launch: Launch): Promise<ExitStatus> {
     isFirst = false,
     user = USER,
   } = launch
-  const slot = kernel.createHost(kernel.worker)
-  if (slot < 0) throw new Error("no room for another process")
+  const slot = createHost(kernel, kernel.worker, user, user)
   const me = new Task(slot, kernel.proc(slot, P.Pid))
   me.outside = true
-  kernel.setProc(slot, P.Uid, user)
-  kernel.setProc(slot, P.Gid, user)
   try {
     const failed = await files.patient(() => calls.enter(slot, ROOT_INO, cwd))
     if (failed < 0) throw new Error(`${cwd}: ${failed}`)
@@ -186,7 +184,7 @@ export async function run(runner: Runner, launch: Launch): Promise<ExitStatus> {
     for (const [from, target] of gifts) kernel.dup(slot, from, target, true, false)
     if (!terminal && !stdin) calls.openIn(me, ROOT_INO, "/dev/null", true, 0, Access.Read, 0, 0)
     calls.openIn(me, ROOT_INO, "/", true, 0, Access.Read, 0, 0, FD_PREOPEN)
-    const child = kernel.fork(slot)
+    const child = forkProcess(kernel, slot)
     if (child < 0) throw new Error("no room for another process")
     if (isFirst && kernel.beFirst(child) < 0)
       throw new Error("this system has a process number 1 already")
@@ -206,7 +204,7 @@ export async function run(runner: Runner, launch: Launch): Promise<ExitStatus> {
     return { code: (status >> 8) & 0xff, signal: status & 0x7f }
   } finally {
     calls.atOnce.delete(slot)
-    kernel.end(slot, 0)
+    endProcess(kernel, slot, 0)
   }
 }
 /**

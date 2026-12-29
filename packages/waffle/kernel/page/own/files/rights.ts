@@ -29,7 +29,7 @@ export class Rights {
   private readonly parent = newStat()
   private readonly own = newStat()
 
-  constructor(private readonly files: Files) {}
+  constructor(private readonly files: Pick<Files, "stat" | "pathOf">) {}
 
   /** To change these names, and not what they stand for. */
   at(names: readonly string[]): number {

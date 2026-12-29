@@ -337,10 +337,9 @@ make the same call on the model. So they know what the call has to answer, which
 which bytes a reader has to find, and who sleeps although its call could go on. A long `write` into an empty
 connection goes through a block of its own if it can get one, as in a program, and the rules know how many
 bytes go in with either kind of step. `parts/socket/orders.ts` lets two of the processes come in the middle of
-each other's calls, or ends one before each of its accesses. At a port the kernel does three things differently
-from Linux, and the model follows the kernel there. One is on purpose: a `connect` with `O_NONBLOCK` connects at
-once, and answers `EAGAIN` while the queue is full. Linux answers `EINPROGRESS` both times. The other two are
-not, and `parts/socket/known.ts` names them. A run fails once the kernel does one of the three as Linux does.
+each other's calls, or ends one before each of its accesses. The model follows the kernel for nonblocking TCP connections.
+A connection completes immediately when the listener has room and returns `EAGAIN` while the queue is full.
+Linux returns `EINPROGRESS` in both cases.
 
 In `lock-lives-in-rust` Workers use files in another way. They open and free them with the calls of a process,
 which take more accesses, so its plans cut such a call off later. A call that breaks down after its change

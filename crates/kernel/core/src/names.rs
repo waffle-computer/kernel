@@ -171,8 +171,14 @@ impl Aside {
     }
     /// The first path leads into a folder of the computer.
     #[inline(always)]
-    fn by_outside(self, quiet: Quiet, me: Caller) -> Refusal {
-        by_outside(quiet, me.number(), self.given.directory, self.given.bytes)
+    fn by_outside(self, edit: Edit, me: Caller, link: bool) -> Refusal {
+        by_outside(
+            edit,
+            me.number(),
+            self.given.directory,
+            self.given.bytes,
+            link,
+        )
     }
     /// Puts it where a walk reads it. What the first path named must be found by then.
     #[inline(always)]
@@ -184,7 +190,8 @@ impl Aside {
 }
 /// The first path of a call leads into a folder of the computer. The second one is followed all the same, up to its last name.
 #[inline(never)]
-fn by_outside(quiet: Quiet, caller: u32, directory: i32, bytes: u32) -> Refusal {
+fn by_outside(edit: Edit, caller: u32, directory: i32, bytes: u32, link: bool) -> Refusal {
+    let quiet = edit.quiet();
     let me = Caller::of(caller);
     let (area, aside) = (me.area(), me.area().aside());
     let [first, second] = [Side::First, Side::Second].map(|side| area.path(side));
@@ -198,6 +205,10 @@ fn by_outside(quiet: Quiet, caller: u32, directory: i32, bytes: u32) -> Refusal 
         let question = asked?;
         first.take(second.part(0, question.bytes));
         count_links_from(area, question.passed);
+        // A link needs a vacant destination. Rename compares the two mounts before the last names.
+        if link {
+            return new_name(edit, question, false).map(|_| ());
+        }
         Leaf::of(quiet, question).map(|_| ())
     })
 }
@@ -307,7 +318,7 @@ fn add_name(outside: &mut Outside, me: Caller, given: Given, other: Aside) -> Re
         let quiet = edit.quiet();
         let found = given.by(quiet, me);
         let found = match found.and_then(|first| find_goal(quiet, first)) {
-            Err(Refusal::Outside) => return Err(other.by_outside(quiet, me)),
+            Err(Refusal::Outside) => return Err(other.by_outside(edit, me, true)),
             found => found?,
         };
         // What is wrong with the first path is told before anything about the second, as on Linux.
@@ -379,7 +390,7 @@ fn move_name(
             Ok((first, Leaf::of(quiet, first)?))
         });
         let (first, source) = match first {
-            Err(Refusal::Outside) => return Err(other.by_outside(quiet, me)),
+            Err(Refusal::Outside) => return Err(other.by_outside(edit, me, false)),
             first => first?,
         };
         let entry = match (source.last, source.parent) {

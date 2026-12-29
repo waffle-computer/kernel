@@ -1,4 +1,5 @@
 /** When the parent of a stopped program hears of it: once none of its threads runs, so nothing comes from it afterwards. */
+import { createHost } from "../processes.ts"
 import { giveMemory } from "../given-memory.ts"
 import { afterAll, expect, test } from "bun:test"
 import { bootReleased, bootWith } from "../check.ts"
@@ -103,7 +104,7 @@ interface Inside {
 async function bareHost() {
   const host = await bootWith([], () => "")
   const { kernel } = host
-  const parent = kernel.createHost(0)
+  const parent = createHost(kernel, 0)
   const slot = kernel.fork(parent)
   const p = new Task(slot, kernel.proc(slot, P.Pid))
   const out = new Int32Array(2)

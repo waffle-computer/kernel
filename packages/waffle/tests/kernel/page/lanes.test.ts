@@ -1,4 +1,5 @@
 /** The Workers for programs that bring JavaScript along: when a page has them, and what it tells them. All of its Workers are played. */
+import { createHost, startFor } from "../processes.ts"
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import type { PageAdapter } from "../../../kernel/lane/adapters.ts"
 import type { ConnectedProgram } from "../../../kernel/page/types/programs.ts"
@@ -30,7 +31,6 @@ import {
   PAGE_OWNER,
   ProcState,
   Signal,
-  startFor,
   versionOf,
 } from "../core.ts"
 import { buildOf, Core } from "../core/builds.ts"
@@ -286,7 +286,7 @@ function giveAndKill({ kernel, memory, at }: System): boolean {
     gid: 0,
     descriptors: [NONE, NONE, NONE],
   })
-  const pid = startFor(kernel, kernel.createHost(PAGE_OWNER), start)
+  const pid = startFor(kernel, createHost(kernel, PAGE_OWNER), start)
   const slot = first.nextJob()
   first.giveJob(slot, LANES, first.takeJob(slot))
   kernel.kill(pid, Signal.KILL)
@@ -401,7 +401,7 @@ async function connecting(more: (program: ConnectedProgram) => void = () => {}) 
   lanes.adapt(file(2), { ...BUN, connect })
 
   const { kernel } = booted.system
-  const host = kernel.createHost(PAGE_OWNER)
+  const host = createHost(kernel, PAGE_OWNER)
   // Its children leave no zombies.
   kernel.setProc(host, P.NoChildWait, 1)
   /** A process goes on until somebody ends it. Which Worker has its program is all the same here. */
