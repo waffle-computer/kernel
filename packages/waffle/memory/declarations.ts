@@ -149,7 +149,10 @@ export function acceptsImports(
     if (end > size) return false
     if (id === WasmSection.Import) {
       if (end > prefix.length) return end
-      return acceptsSection(new Reader(reader.take(length)), accepts)
+      // Some browsers cannot decode names from a shared system image. Copy just the import section once.
+      const imports = reader.take(length)
+      const local = imports.buffer instanceof ArrayBuffer ? imports : new Uint8Array(imports)
+      return acceptsSection(new Reader(local), accepts)
     }
     reader.position = end
   }
