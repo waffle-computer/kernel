@@ -1,4 +1,5 @@
 /** The calls of `eventfd`, `timerfd`, `signalfd` and `epoll` for `stopped.ts`, which ends the Worker at each of their steps. */
+import { setProcessWord } from "../processes.ts"
 import { TypeFlag } from "../../../kernel/abi/socket-wire.ts"
 import { Clock, FdFlag, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { BLOCK_BYTES } from "../../../kernel/core-ts/combined/kernel/layout.ts"
@@ -112,7 +113,7 @@ export const eventStops: Readonly<Record<string, Stop>> = {
   "make an epoll": { call: (h) => works(programOf(h).epoll(Flag.CLOEXEC)) },
   // The new object is given back.
   "make an eventfd without a descriptor": {
-    prepare: (h) => h.world.kernel.setProc(h.task.slot, P.FileLimit, 0),
+    prepare: (h) => setProcessWord(h.world.kernel, h.task.slot, P.FileLimit, 0),
     call: (h) => programOf(h).eventfd(3),
     quiet: true,
   },
