@@ -2,6 +2,7 @@
  * The leader of a session that alone has both ends of its terminal. When it ends, the last end that types goes, and that sends
  * SIGHUP to the leader: the process that is just ending. As on Linux, it ends once and with its own status.
  */
+import { endProcess } from "../processes.ts"
 import { afterAll, expect, test } from "bun:test"
 import {
   Access,
@@ -82,7 +83,7 @@ function endOf({ page, slot, parent }: Scene): number {
   expect(page.proc(parent, P.ChildStatus)).toBe(page.proc(slot, P.Status))
   return page.proc(slot, P.Status)
 }
-const exit = ({ slot, kernel }: Scene[Who]): void => kernel.end(slot, STATUS)
+const exit = ({ slot, kernel }: Scene[Who]): void => endProcess(kernel, slot, STATUS)
 
 test("one thread ends the process, and the threads leave in any order", () => {
   for (const [caller, ...others] of ORDERS) {
@@ -197,10 +198,10 @@ for (const [name, { prepare, expected }] of Object.entries(EXECS)) {
 /** How a process has nobody left who could end it later, so that a signal does it at once. */
 const LEFT_ALONE: Readonly<Record<string, (all: Scene) => void>> = {
   "threads that nobody has begun": ({ first, second, third }) => {
-    for (const { slot, kernel } of [second, third]) kernel.end(slot, THREAD_OVER)
+    for (const { slot, kernel } of [second, third]) endProcess(kernel, slot, THREAD_OVER)
     for (const { kernel } of [second, third]) kernel.setIdle(false)
     expect(first.kernel.spawnThread(first.slot, PROGRAM, 0)).toBeGreaterThan(0)
-    first.kernel.end(first.slot, THREAD_OVER)
+    endProcess(first.kernel, first.slot, THREAD_OVER)
   },
   "a next program that waits for a Worker which was told to stop": ({ page, second, third }) => {
     exec(second)
@@ -216,7 +217,7 @@ for (const [what, leaveAlone] of Object.entries(LEFT_ALONE))
     leaveAlone(all)
     expect(page.proc(slot, P.State)).toBe(ProcState.Running)
     expect(auditKernel(page)).toEqual([])
-    starter.close(parent, fd)
+    expect(callAs(all, { kernel: starter, slot: parent }, "fd_close", fd)).toBe(0)
     expect(endOf(all)).toBe(HUP)
     await page.recover(WORKERS.first)
     expect(endOf(all)).toBe(HUP)
@@ -225,7 +226,7 @@ for (const [what, leaveAlone] of Object.entries(LEFT_ALONE))
 test("a thread that has left can't leave again, and that doesn't keep the lock", () => {
   const all = scene()
   const { page, first, second } = all
-  second.kernel.end(second.slot, THREAD_OVER)
+  endProcess(second.kernel, second.slot, THREAD_OVER)
   // Without an answer the core in TypeScript would look for the thread for ever.
   const { nextThread } = second.kernel
   let looks = 0
@@ -233,7 +234,7 @@ test("a thread that has left can't leave again, and that doesn't keep the lock",
     if (++looks > page.at.processes) throw new Error("it looks for ever")
     return nextThread.call(second.kernel, slot)
   }
-  expect(() => second.kernel.end(second.slot, THREAD_OVER)).toThrow()
+  expect(() => endProcess(second.kernel, second.slot, THREAD_OVER)).toThrow()
   expect(looks).toBeLessThanOrEqual(page.at.processes)
   expect(page.mutex.holder).toBe(0)
   expect(auditKernel(page)).toEqual([])

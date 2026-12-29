@@ -2,6 +2,7 @@
  * A signal comes before a thread runs another program, or while the threads of its process leave the old one, or after that. What
  * must come out is what Linux does.
  */
+import { endProcess } from "../processes.ts"
 import { afterAll, expect, test } from "bun:test"
 import { SignalMode } from "../../../kernel/abi/wire.ts"
 import { Ended, Program } from "../compare/program.ts"
@@ -21,6 +22,7 @@ import {
   always,
   bits,
   callAs,
+  deliverable,
   dispose,
   endByItself,
   ended,
@@ -29,6 +31,7 @@ import {
   mask,
   maskAll,
   outcome,
+  pending,
   play,
   runs,
   scene,
@@ -181,7 +184,7 @@ const NO_TIME = new Uint8Array(16)
 /** What a thread does that has not learned yet that it has to leave. */
 const LAST_CALLS: Readonly<Record<string, (all: Scene, thread: Thread) => void>> = {
   "runs the handlers that are due": (_, { kernel, slot }) => {
-    expect(kernel.deliverable(slot)).toBe(false)
+    expect(deliverable({ kernel, slot })).toBe(false)
     expect(kernel.claimSignal(slot)).toBe(0)
   },
   "asks with sigtimedwait": (all, thread) =>
@@ -243,8 +246,8 @@ test("a signal that a thread has taken goes back for a next program only", () =>
   mask(all.third, TERM)
   expect(sendFromPage(all, TERM)).toBe(0)
   expect(first.kernel.claimSignal(first.slot)).toBe(TERM)
-  first.kernel.end(first.slot, THREAD_OVER)
-  expect(page.waitingSignals(slot)).toBe(0)
+  endProcess(first.kernel, first.slot, THREAD_OVER)
+  expect(pending(page, slot)).toBe(0)
 })
 
 test("the first thread has ended by itself before another one calls exec", () => {

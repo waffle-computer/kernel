@@ -1,5 +1,6 @@
 /** When the parent of a stopped program hears of it: once none of its threads runs, so nothing comes from it afterwards. */
-import { createHost } from "../processes.ts"
+import { childNews, signalFrom } from "./children.ts"
+import { createHost, endProcess, forkProcess } from "../processes.ts"
 import { giveMemory } from "../given-memory.ts"
 import { afterAll, expect, test } from "bun:test"
 import { bootReleased, bootWith } from "../check.ts"
@@ -11,7 +12,6 @@ import {
   THREAD_OVER,
   Task,
   WaitEvent,
-  WaitFor,
   signaled,
   stoppedBy,
 } from "../core.ts"
@@ -36,11 +36,8 @@ const STOPPED = stoppedBy(Signal.STOP)
 function stopScene() {
   const all = scene()
   const { page, starter, parent, slot, first, second, third } = all
-  const out = new Int32Array(2)
-  const news = (): number => {
-    starter.wait(parent, WaitFor.Any, 0, false, out, false, ANY_NEWS)
-    return out[1]!
-  }
+  const collect = childNews(starter, parent, ANY_NEWS)
+  const news = (): number => collect()[1]
   const signal = (number: number): void => {
     expect(send(all, number)).toBe(0)
   }
@@ -73,7 +70,7 @@ test("a thread that ends is no longer waited for", () => {
   runs(second)
   signal(Signal.STOP)
   expect(news()).toBe(0)
-  second.kernel.end(second.slot, THREAD_OVER)
+  endProcess(second.kernel, second.slot, THREAD_OVER)
   expect(news()).toBe(STOPPED)
 })
 test("a program that goes on before all of it has stopped has only gone on", () => {
@@ -90,7 +87,7 @@ test("a program that loses the Worker of a running thread has ended, and not sto
   signal(Signal.STOP)
   page.condemn(SECOND)
   expect(news()).toBe(0)
-  for (const { kernel, slot } of [first, third]) kernel.end(slot, signaled(Signal.KILL))
+  for (const { kernel, slot } of [first, third]) endProcess(kernel, slot, signaled(Signal.KILL))
   expect(news()).toBe(signaled(Signal.KILL))
 })
 
@@ -105,17 +102,15 @@ async function bareHost() {
   const host = await bootWith([], () => "")
   const { kernel } = host
   const parent = createHost(kernel, 0)
-  const slot = kernel.fork(parent)
+  const slot = forkProcess(kernel, parent)
+  expect(slot).toBeGreaterThanOrEqual(0)
   const p = new Task(slot, kernel.proc(slot, P.Pid))
-  const out = new Int32Array(2)
-  const news = (): number => {
-    kernel.wait(parent, WaitFor.Any, 0, false, out, false, ANY_NEWS)
-    return out[1]!
-  }
+  const collect = childNews(kernel, parent, ANY_NEWS)
+  const news = (): number => collect()[1]
   const inside = host as unknown as Inside
   inside.resumed()
   const signal = (number: number): void => {
-    expect(kernel.kill(p.pid, number, parent)).toBe(0)
+    expect(signalFrom(kernel, parent, p.pid, number)).toBe(0)
   }
   return { host, kernel, p, news, signal, inside }
 }

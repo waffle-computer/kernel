@@ -1,4 +1,5 @@
 /** The alarm belongs to the process: every thread can set, read and stop it, and it outlives the thread that has set it. As on Linux. */
+import { endProcess, forkProcess } from "../processes.ts"
 import { afterAll, expect, test } from "bun:test"
 import {
   type AlarmSetting,
@@ -24,6 +25,7 @@ import {
   leave,
   mask,
   outcome,
+  pending,
   runs,
   scene,
 } from "./exec-scene.ts"
@@ -84,9 +86,9 @@ test("only the thread that has set it last rings it", () => {
   set(second, SOON_MS)
   expect(keepers(all)).toEqual([Who.Second])
   expect(ringOnceDue(first)).toBe(Infinity)
-  expect(page.waitingSignals(slot)).toBe(0)
+  expect(pending(page, slot)).toBe(0)
   expect(ringOnceDue(second)).toBe(Infinity)
-  expect(page.waitingSignals(slot)).toBe(1 << ALRM)
+  expect(pending(page, slot)).toBe(1 << ALRM)
   expect(read(first)).toEqual(nothing())
 })
 test("one that isn't due doesn't ring", () => {
@@ -94,7 +96,7 @@ test("one that isn't due doesn't ring", () => {
   set(first, LONG_MS)
   expect(ringAlarm(first.kernel, first.slot)).toBe(at(first))
   expect(read(first).left).toBeGreaterThan(0)
-  expect(page.waitingSignals(slot)).toBe(0)
+  expect(pending(page, slot)).toBe(0)
   expect(page.proc(slot, P.Kill)).toBe(0)
 })
 test("one that rings again and again stays set", () => {
@@ -135,7 +137,7 @@ function endsAlone(all: Scene, who: Who, left: readonly Who[]): void {
   const wakeOf = (one: Who): number => all.page.proc(all[one].slot, P.Wake)
   const wakes = new Map(left.map((one) => [one, wakeOf(one)]))
   const before = left.find((one) => at(all[one]) !== Infinity)
-  all[who].kernel.end(all[who].slot, THREAD_OVER)
+  endProcess(all[who].kernel, all[who].slot, THREAD_OVER)
   const after = left.filter((one) => at(all[one]) !== Infinity)
   expect(after).toHaveLength(1)
   const [keeper] = after as [Who]
@@ -171,10 +173,10 @@ test("one that still waits for a Worker doesn't get it while another one runs", 
     const { first, second, third, page, slot } = all
     third.kernel.setIdle(false)
     const threads = states.map((state) => spawn(all, state))
-    for (const thread of [second, third]) thread.kernel.end(thread.slot, THREAD_OVER)
+    for (const thread of [second, third]) endProcess(thread.kernel, thread.slot, THREAD_OVER)
     expect(threads.map((thread) => page.proc(thread, P.State))).toEqual(states)
     set(first, LONG_MS)
-    first.kernel.end(first.slot, THREAD_OVER)
+    endProcess(first.kernel, first.slot, THREAD_OVER)
     expect(page.proc(slot, P.AlarmBy) - 1).toBe(threads[states.indexOf(Running)]!)
   }
 })
@@ -203,12 +205,12 @@ test("one that is due while the threads leave ends the next program, which has n
   all.next.finishJob(all.slot)
   ringOnceDue({ slot: all.slot, kernel: all.next })
   expect(all.page.proc(all.slot, P.Kill)).toBe(ALRM)
-  all.next.end(all.slot, ALRM)
+  endProcess(all.next, all.slot, ALRM)
   expect(ended(all.page.proc(all.slot, P.Status))).toBe(ended(ALRM))
 })
 test("a child doesn't get it", () => {
   const { first } = scene()
   set(first, LONG_MS)
-  const child = first.kernel.fork(first.slot)
+  const child = forkProcess(first.kernel, first.slot)
   expect(read({ slot: child, kernel: first.kernel })).toEqual(nothing())
 })
