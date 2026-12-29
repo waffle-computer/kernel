@@ -20,6 +20,7 @@ import { auditKernel } from "../audit/kernel.ts"
 
 const PATH = "/tmp/tool"
 const SYNTAX_ERROR = 2
+const TRAPPED = 1
 const STRANGER = build({ functions: [{ code: [], export: "_start" }], pages: 1 })
 const RETURNING = build({
   imports: [{ module: "wasi_snapshot_preview1", name: "proc_exit", params: [I32], results: [] }],
@@ -169,7 +170,7 @@ testReleased("other contents are another program", async () => {
   await put(host, STRANGER)
   await host.compileAhead(PATH)
   await put(host, build({ functions: [{ code: [0], export: "_start" }], pages: 1 }))
-  expect((await run(PATH)).status).not.toBe(0)
+  expect(await run(PATH)).toEqual({ out: "", status: TRAPPED })
   expect(compiled).toEqual([NONE, NONE])
 })
 testReleased("what somebody writes to while it is read is not taken for a program", async () => {
@@ -242,21 +243,21 @@ testReleased("contents, not names, decide what is compiled", async () => {
   ) as [Uint8Array, Uint8Array]
   const HARD = "/tmp/hard"
   /** Runs it after this Worker has heard once more of all that was compiled so far. */
-  const runs = async (path = PATH): Promise<boolean> => {
+  const statusOf = async (path = PATH): Promise<number> => {
     for (const file of told) host.learnFile(file)
-    return (await run(path)).status === 0
+    return (await run(path)).status
   }
   await put(host, good)
   await host.compileAhead(PATH)
   expect(root.link(PATH, HARD)).toBe(0)
-  expect([await runs(), await runs(HARD)]).toEqual([true, true])
+  expect([await statusOf(), await statusOf(HARD)]).toEqual([0, 0])
   expect(writeOver(scene, HARD, bad)).toBe(bad.length)
-  expect(await runs()).toBe(false)
+  expect(await statusOf()).toBe(TRAPPED)
   expect(writeOver(scene, PATH, good)).toBe(good.length)
-  expect(await runs()).toBe(true)
+  expect(await statusOf()).toBe(0)
   root.put("/tmp/new", bad, 0o755)
   expect(root.rename("/tmp/new", PATH)).toBe(0)
-  expect([await runs(), await runs(HARD)]).toEqual([false, true])
+  expect([await statusOf(), await statusOf(HARD)]).toEqual([TRAPPED, 0])
 })
 testReleased("a file that nobody may run stays so when it is compiled ahead", async () => {
   const { host, run } = await worker()

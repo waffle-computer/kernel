@@ -27,6 +27,17 @@ import { besideHost } from "../scene.ts"
 import { auditKernel } from "../audit/kernel.ts"
 
 const FAULT = "says the test"
+const injected = new Error(FAULT)
+function expectInjected(call: () => void): void {
+  try {
+    call()
+  } catch (error) {
+    expect(error).toBe(injected)
+    return
+  }
+  throw new Error("The injected failure was lost")
+}
+
 const FAILURES = 5
 const HANG_MS = 30_000
 /** Forks so often that it uses up many slices, and then takes its next step in a turn. */
@@ -39,14 +50,15 @@ function failing() {
   class Failing extends SuspendHost {
     protected override enter(image: Image): void {
       super.enter(image)
-      if (isInTurn && seen.caught < FAILURES) throw new Error(FAULT)
+      if (isInTurn && seen.caught < FAILURES) throw injected
     }
   }
   const take = (turn: () => void): void => {
     isInTurn = true
     try {
       turn()
-    } catch {
+    } catch (error) {
+      if (error !== injected) throw error
       seen.caught++
     } finally {
       isInTurn = false
@@ -60,7 +72,8 @@ testReleased(
   async () => {
     const { seen, boot } = failing()
     const host = await boot()
-    const { out } = await sh(host, `(${FORKS}) & (${FORKS}) & (${FORKS}) & wait; echo all`)
+    const { out, status } = await sh(host, `(${FORKS}) & (${FORKS}) & (${FORKS}) & wait; echo all`)
+    expect(status).toBe(0)
     expect({ out, caught: seen.caught }).toEqual({ out: "300\n300\n300\nall\n", caught: FAILURES })
     expect(auditKernel(host.kernel)).toEqual([])
   },
@@ -100,10 +113,10 @@ function emptyHost<Made extends SuspendHost>(
     ...options,
   })
 }
-/** Each look at a call from another Worker fails with `fault`. */
-function failLooks({ kernel }: SuspendHost, fault: () => Error): void {
+/** Each look at a call from another Worker throws the injected error. */
+function failLooks({ kernel }: SuspendHost): void {
   kernel.helpStarving = () => {
-    throw fault()
+    throw injected
   }
 }
 /** Makes the page. The Worker is told to stop when the answer is called. */
@@ -115,35 +128,36 @@ async function pageOf(host: SuspendHost): Promise<() => void> {
  * It has nothing to do, on a clock that stands still. That is the clock of all hosts in this file, so a test that waited for anything
  * from here on could find a look of another one among its own.
  */
-async function idleHost(fault: () => Error) {
+async function idleHost() {
   const host = emptyHost(SuspendHost)
   const tellToStop = await pageOf(host)
   spied = spies.map((spy) => spy())
   host.open()
-  failLooks(host, fault)
+  failLooks(host)
   return { host, tellToStop }
 }
 /** Somebody wakes the Worker. */
 const call = ({ kernel }: SuspendHost): unknown => Atomics.add(kernel.words, kernel.workerWakeAt, 1)
 /** Somebody wakes the Worker, and then both of its looks come: one for the wake, and one after some time. */
-function wake(host: SuspendHost, fault: string): void {
+function wake(host: SuspendHost): void {
   for (const look of looks.splice(0)) {
     call(host)
-    expect(look).toThrow(fault)
+    expectInjected(look)
   }
 }
 test("a look that fails is followed by the next one", async () => {
-  const { host } = await idleHost(() => new Error(FAULT))
+  const { host } = await idleHost()
   for (let round = 0; round < 3; round++) {
     expect(looks.length).toBe(2)
-    wake(host, FAULT)
+    wake(host)
   }
   host.stop()
 })
 test("a Worker that was told to stop looks no more", async () => {
-  const { host, tellToStop } = await idleHost(() => new Error(FAULT))
+  const { host, tellToStop } = await idleHost()
+  expect(looks.length).toBe(2)
   tellToStop()
-  wake(host, FAULT)
+  wake(host)
   expect(looks.length).toBe(0)
 })
 test("a call that wants the lock after its Worker was told to stop changes nothing, and gives the lock back", async () => {
@@ -222,10 +236,10 @@ test("whoever waits behind a step that fails gets a turn, also when nobody else 
   const { turns, host } = steps()
   const ran: string[] = []
   host.add(() => {
-    throw new Error(FAULT)
+    throw injected
   })
   host.add(() => ran.push("the other one"))
-  expect(turns.shift()!).toThrow(FAULT)
+  expectInjected(turns.shift()!)
   expect({ ran, turns: turns.length }).toEqual({ ran: [], turns: 1 })
   turns.shift()!()
   expect(ran).toEqual(["the other one"])
@@ -234,9 +248,9 @@ test("the same when the look before the steps fails", () => {
   const { turns, host } = steps()
   const ran: string[] = []
   host.add(() => ran.push("the only one"))
-  failLooks(host, () => new Error(FAULT))
+  failLooks(host)
   call(host)
-  expect(turns.shift()!).toThrow(FAULT)
+  expectInjected(turns.shift()!)
   expect({ ran, turns: turns.length }).toEqual({ ran: [], turns: 1 })
   // Nobody has called again, so nothing fails now.
   turns.shift()!()

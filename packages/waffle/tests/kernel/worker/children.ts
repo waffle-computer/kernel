@@ -1,21 +1,25 @@
 /** Process calls made by the test host. An unfinished Rust call must never run a second time in TypeScript. */
+import { expect } from "bun:test"
 import { Answer, WaitHow } from "../../../kernel/core/shared-numbers.ts"
 import { required } from "../../../kernel/core/starting-in-rust.ts"
 import { type Kernel, WaitEvent, WaitFor } from "../core.ts"
 
-export function signalFrom(kernel: Kernel, from: number, pid: number, signal: number): number {
+export function signalFrom(kernel: Kernel, from: number, pid: number, signal: number): void {
   const { core } = kernel
-  if (!core) return kernel.kill(pid, signal, from)
-  return required({ kernel, forNotes: core }, "signal a child", (rust) =>
-    rust.kill(from, pid, signal),
-  )
+  expect(pid).toBeGreaterThan(0)
+  const result = core
+    ? required({ kernel, forNotes: core }, "signal a child", (rust) => rust.kill(from, pid, signal))
+    : kernel.kill(pid, signal, from)
+  expect(result).toBe(0)
 }
 
 /** A lost Worker must be stopped by the same core that scheduled its tasks. */
 export function condemn(kernel: Kernel, worker: number): void {
   const { core } = kernel
   if (!core) return kernel.condemn(worker)
-  required({ kernel, forNotes: core }, "stop a Worker", (rust) => rust.condemn(worker))
+  expect(
+    required({ kernel, forNotes: core }, "stop a Worker", (rust) => rust.condemn(worker)),
+  ).toBe(true)
 }
 
 /** The page collects exits. A parent watching job control also asks for stops and continuations. */
@@ -36,8 +40,10 @@ export function childNews(kernel: Kernel, parent: number, events = WaitEvent.End
       "wait for a child",
       (rust) => rust.wait(parent, WaitFor.Any, 0, how),
     )
-    if (answer === Answer.NOT_YET) return [0, 0]
-    if (answer < 0) throw new Error(`waiting for a child: ${answer}`)
+    if (exitsOnly && answer === Answer.NOT_YET) return [0, 0]
+    expect(answer).toBe(Answer.DONE)
+    if (exitsOnly || status !== 0) expect(value).toBeGreaterThan(0)
+    else expect(value).toBeGreaterThanOrEqual(0)
     return [value, status]
   }
 }

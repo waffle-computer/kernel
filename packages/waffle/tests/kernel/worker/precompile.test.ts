@@ -253,6 +253,7 @@ inRust("a full handle table costs no hold and the same file can be compiled late
       expect(opened).toBe(-Errno.NFILE)
       break
     }
+    expect(opened.handle).toBeGreaterThanOrEqual(0)
     handles.push(opened.handle)
   }
   try {
@@ -260,6 +261,7 @@ inRust("a full handle table costs no hold and the same file can be compiled late
     expect(shared).toEqual([])
     expect(host.kernel.memoryHeld()).toBe(held)
     // A real start must still be able to open the file while a hint would be reading it.
+    expect(handles.length).toBeGreaterThan(0)
     expect(core.forgetProgram(slot, handles.pop()!)).toBe(0)
     await host.compileAhead(PATH)
     expect(shared).toEqual([])

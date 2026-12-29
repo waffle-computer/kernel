@@ -7,7 +7,7 @@ import { sceneOf } from "../../scene.ts"
 import type { World as Scene } from "../../world.ts"
 import { loading } from "../page.ts"
 import { clear, later, put } from "./changes.ts"
-import { patient } from "./other-process.ts"
+import { whole } from "./other-process.ts"
 import { ending, LOOKED_AT, ONE, OTHER, SYSTEM, TWO } from "./programs.ts"
 import { COMMAND, EXECS, HANG_MS, NOTHING, SPAWNS, type World, world } from "./world.ts"
 
@@ -48,8 +48,9 @@ async function pageWorld(loaded: Uint8Array): Promise<PageWorld> {
   const folder = async ({ source, size }: Known = UNKNOWN): Promise<string> => {
     dir = `/work/page-${count++}`
     await put(other, dir)
-    await patient(() => other.unlink(`${dir}/one`))
+    await whole(() => other.unlink(`${dir}/one`))
     scene.make([later(`${dir}/one`, source, size)])
+    expect(isElsewhere(scene, `${dir}/one`)).toBe(true)
     return dir
   }
   return { ...made, fill, scene, folder }

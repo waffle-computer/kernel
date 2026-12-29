@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { Errno, startErrnoOf } from "../core.ts"
 import { pageOn } from "../apps/page.ts"
 import { bootWith } from "../check.ts"
 import { Core, coreNamed } from "../core/builds.ts"
@@ -55,12 +56,15 @@ async function overlap(afterRelease: boolean): Promise<readonly number[]> {
     hint = Promise.resolve().then(() => host.compileAhead(GOOD))
     return result
   }
-  expect(page.start(BAD)).toBeGreaterThan(0)
-  await page.ended()
+  const pid = page.start(BAD)
+  expect(pid).toBeGreaterThan(0)
+  const [over, status] = await page.ended()
+  expect([over, startErrnoOf(status)]).toEqual([pid, Errno.NOMEM])
   if (!hint) throw new Error("the Rust chdir did not schedule the hint")
   await hint
   expect(interrupted).toBe(true)
   expect(opened).toHaveLength(2)
+  for (const handle of opened) expect(handle).toBeGreaterThanOrEqual(0)
   expect(openFiles(scene)).toBe(before)
   expect(shared).toHaveLength(1)
   return opened

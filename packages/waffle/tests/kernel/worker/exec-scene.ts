@@ -104,9 +104,11 @@ export function scene() {
   const addThread = (worker: number): Thread => {
     const kernel = begin(worker, Job.Thread)
     kernel.learnMemory(shared)
-    expect(home.spawnThread(slot, PROGRAM, 0)).toBeGreaterThan(0)
+    const tid = home.spawnThread(slot, PROGRAM, 0)
+    expect(tid).toBeGreaterThan(0)
     const thread = { slot: kernel.nextJob(), kernel }
     expect(thread.slot).toBeGreaterThanOrEqual(0)
+    expect(kernel.proc(thread.slot, P.Thread)).toBe(tid)
     kernel.finishJob(thread.slot)
     return thread
   }
@@ -115,6 +117,7 @@ export function scene() {
   const next = begin(NEXT, Job.Exec)
   const self = createHost(page, PAGE_OWNER)
   const pid = page.proc(slot, P.Pid)
+  expect(pid).toBeGreaterThan(0)
   return { page, self, starter, parent, next, slot, pid, first, second, third }
 }
 export type Scene = ReturnType<typeof scene>
@@ -151,10 +154,10 @@ export function callAs(
 export const retire = (all: Scene, thread: Thread): Answer =>
   new Program(placeOf(all, thread), true).leave()
 /** The process that started the program sends it a signal. */
-export const send = ({ starter, parent, pid }: Scene, signal: number): number =>
+export const send = ({ starter, parent, pid }: Scene, signal: number): void =>
   signalFrom(starter, parent, pid, signal)
 /** The same, from the process of the page. */
-export const sendFromPage = ({ page, self, pid }: Scene, signal: number): number =>
+export const sendFromPage = ({ page, self, pid }: Scene, signal: number): void =>
   signalFrom(page, self, pid, signal)
 /** The C library puts the signals of a thread off for good, and then the thread ends. */
 export function endByItself({ slot, kernel }: Thread): void {
@@ -249,7 +252,7 @@ export function pending(kernel: Kernel, slot: number): number {
 /** A stopped process never runs a handler. A mask blocking everything would defer every due handler. */
 export function deliverable({ kernel, slot }: Thread): boolean {
   if (!kernel.core) return kernel.deliverable(slot)
-  return kernel.proc(kernel.homeOf(slot), P.Stopped) === 0 && kernel.core.holdsBack(slot, -1)
+  return !kernel.isStopped(slot) && kernel.core.holdsBack(slot, -1)
 }
 
 export const Who = { First: "first", Second: "second", Third: "third" } as const
@@ -331,17 +334,18 @@ export function endedAt(
 ): boolean {
   const { wordsThen } = systemHere()
   let left = step
+  const interruption = new Error("its Worker ends here")
   let isEnded = false
   steps.set(worker, () => {
     if (--left !== 0) return
     isEnded = true
     wordsThen.set(words)
-    throw new Error("its Worker ends here")
+    throw interruption
   })
   try {
     act()
   } catch (error) {
-    if (!isEnded) throw error
+    if (error !== interruption) throw error
   } finally {
     steps.delete(worker)
   }

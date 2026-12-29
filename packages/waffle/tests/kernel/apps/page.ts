@@ -48,7 +48,7 @@ export async function pageOn(host: SuspendHost): Promise<Page> {
     self,
     start: (path, more = {}) =>
       startFor(kernel, self, packStart({ path, argv: [path], ...usual, ...more })),
-    kill: (pid, signal = Signal.KILL) => void signalFrom(kernel, self, pid, signal),
+    kill: (pid, signal = Signal.KILL) => signalFrom(kernel, self, pid, signal),
     ended: async () => {
       for (;;) {
         const result = collect()

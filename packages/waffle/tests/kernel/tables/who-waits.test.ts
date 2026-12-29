@@ -50,6 +50,7 @@ test("the line of an open FIFO says whether anybody has come to its other end", 
     `${name}, Read: saved threshold 0, opens now 0, nobody has come to the other end`,
   ])
   const writer = open(Access.Write)
+  expect(writer).toBeGreaterThanOrEqual(0)
   const reads = `${name}, Read: saved threshold 0, opens now 1, the condition to go on is met`
   expect(whoWaits(world.kernel)).toEqual([
     reads,

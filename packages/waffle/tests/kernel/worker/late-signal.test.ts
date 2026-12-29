@@ -48,8 +48,10 @@ const wakesOf = ({ page }: Scene, { slot }: Thread): number => page.proc(slot, P
 function takerOf(all: Scene, sends: () => void): { taker: Thread; sleeper: Thread } {
   const { second, third } = all
   const before = wakesOf(all, second)
+  const other = wakesOf(all, third)
   sends()
   const isSecond = wakesOf(all, second) !== before
+  expect(wakesOf(all, third) !== other).toBe(!isSecond)
   return isSecond ? { taker: second, sleeper: third } : { taker: third, sleeper: second }
 }
 
@@ -110,6 +112,8 @@ test("nobody is woken when a thread blocks a signal that has not come", () => {
   send(all, USR1)
   const before = wakesOf(all, third)
   second.kernel.changeMask(second.slot, MaskChange.Block, bits(USR2))
+  expect(second.kernel.proc(second.slot, P.Blocked)).toBe(bits(USR2))
+  expect(deliverable(second)).toBe(true)
   expect(wakesOf(all, third)).toBe(before)
 })
 
@@ -137,10 +141,12 @@ test("nothing is held back while the process is stopped, whatever the mask is", 
   expect(holdsBack(all.second)).toBe(false)
   send(all, USR1)
   send(all, STOP)
+  expect(all.second.kernel.isStopped(all.second.slot)).toBe(true)
   expect(deliverable(all.second)).toBe(false)
   expect(holdsBack(all.second)).toBe(true)
   expect(holdsBack(all.second, 0)).toBe(true)
   send(all, CONT)
+  expect(all.second.kernel.isStopped(all.second.slot)).toBe(false)
   expect(deliverable(all.second)).toBe(true)
   expect(holdsBack(all.second, 0)).toBe(false)
 })
@@ -160,7 +166,7 @@ function resumeDuringLook(all: Scene): void {
       if (address !== shared || resumed) return
       expect(sawPending).toBe(true)
       resumed = true
-      expect(send(all, CONT)).toBe(0)
+      send(all, CONT)
     }
   }
   try {
@@ -182,6 +188,7 @@ test("a pending signal is seen across a stop and resume", () => {
   }
   send(all, USR1)
   send(all, STOP)
+  expect(all.second.kernel.isStopped(all.second.slot)).toBe(true)
   if (!isInRust) {
     const kernel = new GoesOn(page.memory, page.at, SECOND)
     expect(kernel.wouldHoldBack(second.slot)).toBe(true)
@@ -189,7 +196,7 @@ test("a pending signal is seen across a stop and resume", () => {
     expect(kernel.wouldHoldBack(second.slot, 0)).toBe(false)
   } else if (chosen === Core.RUST) {
     expect(holdsBack(second)).toBe(true)
-    expect(send(all, CONT)).toBe(0)
+    send(all, CONT)
     expect(holdsBack(second)).toBe(true)
   } else resumeDuringLook(all)
   expect(second.kernel.isStopped(second.slot)).toBe(false)

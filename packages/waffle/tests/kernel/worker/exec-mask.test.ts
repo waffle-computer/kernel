@@ -75,7 +75,8 @@ for (const [name, change] of Object.entries(CHANGES))
       maskAfter(order, change, true),
       maskAfter(order, change, false),
     ])
-    expect(seen).toEqual(seen.map(() => runs(bits(USR2), bits(USR2))))
+    expect(seen).toHaveLength(12)
+    for (const result of seen) expect(result).toBe(runs(bits(USR2), bits(USR2)))
   })
 
 /** The first thread changes its mask, and `happens` comes at the given step of that. False when there are fewer. */

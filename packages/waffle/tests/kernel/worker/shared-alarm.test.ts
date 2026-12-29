@@ -165,8 +165,11 @@ test("when threads end by themselves, one of those that go on sees to it, and wa
 /** A new thread, which one Worker takes or which waits for one. */
 function spawn({ first, second, page }: Scene, state: ProcState): number {
   second.kernel.setIdle(state === ProcState.Running)
-  expect(first.kernel.spawnThread(first.slot, PROGRAM, 0)).toBeGreaterThan(0)
+  const tid = first.kernel.spawnThread(first.slot, PROGRAM, 0)
+  expect(tid).toBeGreaterThan(0)
   const slot = first.kernel.nextThread(first.slot)
+  expect(slot).toBeGreaterThanOrEqual(0)
+  expect(page.proc(slot, P.Thread)).toBe(tid)
   expect(page.proc(slot, P.State)).toBe(state)
   return slot
 }
@@ -199,6 +202,7 @@ test("it goes on with the next program, whoever has set it, calls exec and leave
     for (const who of order) leave(all[who])
     expect(outcome(all)).toBe(runs())
     const program = { slot: all.slot, kernel: all.next }
+    expect(at(program)).toBeLessThan(Infinity)
     expect(at(program)).toBeGreaterThan(performance.now())
     expect(read(program).every).toBe(250)
   }
@@ -219,6 +223,7 @@ test("one that is due while the threads leave ends the next program, which has n
 test("a child doesn't get it", () => {
   const { first } = scene()
   set(first, LONG_MS)
+  expect(read(first).left).toBeGreaterThan(0)
   const child = forkProcess(first.kernel, first.slot)
   expect(child).toBeGreaterThanOrEqual(0)
   expect(first.kernel.proc(child, P.Parent)).toBe(first.slot)

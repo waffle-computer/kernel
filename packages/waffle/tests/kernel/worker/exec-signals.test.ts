@@ -22,7 +22,7 @@ import {
   Who,
   always,
   bits,
-  callAs,
+  placeOf,
   deliverable,
   dispose,
   endByItself,
@@ -131,7 +131,7 @@ for (const [sender, sends] of Object.entries(senders))
   for (const { name, signals, expected, prepare } of SIGNALS)
     test(`during an exec with threads, ${sender} sends ${name}`, () => {
       const happens = (all: Scene): void => {
-        for (const signal of signals) expect(sends(all, signal)).toBe(0)
+        for (const signal of signals) sends(all, signal)
       }
       const result = typeof expected === "string" ? always(expected) : expected
       expect(play(result, happens, prepare, TIMES, Who.Second)).toEqual([])
@@ -156,7 +156,7 @@ test("a signal for one thread: what waits for the caller goes on with it, what w
 test("a signal that waited for a handler of the caller ends the next program", () => {
   const catches: Prepare = (all) => dispose(all, USR1, SignalMode.HANDLE)
   const tell = ({ second: { kernel, slot } }: Scene): void =>
-    void kernel.tell(slot, kernel.proc(slot, P.Thread), USR1)
+    void expect(kernel.tell(slot, kernel.proc(slot, P.Thread), USR1)).toBe(0)
   expect(play(always(ended(USR1)), tell, catches, [-1])).toEqual([])
 })
 
@@ -165,7 +165,7 @@ test("a signal waits for the next program, and a thread that leaves lets it in: 
   const { second, third } = all
   mask(second, TERM)
   exec(second)
-  expect(sendFromPage(all, TERM)).toBe(0)
+  sendFromPage(all, TERM)
   mask(third)
   for (const thread of [second, third, all.first]) leave(thread)
   expect(outcome(all)).toBe(runs(bits(TERM), bits(TERM)))
@@ -188,10 +188,10 @@ const LAST_CALLS: Readonly<Record<string, (all: Scene, thread: Thread) => void>>
     expect(deliverable({ kernel, slot })).toBe(false)
     expect(kernel.claimSignal(slot)).toBe(0)
   },
-  "asks with sigtimedwait": (all, thread) =>
-    void expect(() =>
-      callAs(all, thread, "sigtimedwait", setOf(TERM), undefined, null, NO_TIME),
-    ).toThrow(Ended.LEFT),
+  "asks with sigtimedwait": (all, thread) => {
+    const program = new Program(placeOf(all, thread), false)
+    expect(program.call("sigtimedwait", setOf(TERM), undefined, null, NO_TIME)).toBe(Ended.LEFT)
+  },
 }
 for (const [name, call] of Object.entries(LAST_CALLS))
   test(`a thread that leaves ${name}, and gets no signal of the next program`, () => {
@@ -213,7 +213,7 @@ test("a thread has taken a signal and has to leave before the handler begins: th
     const all = caught()
     const { first, second, third } = all
     if (isHeld) mask(second, TERM)
-    expect(sendFromPage(all, TERM)).toBe(0)
+    sendFromPage(all, TERM)
     expect(first.kernel.claimSignal(first.slot)).toBe(TERM)
     exec(second)
     for (const thread of [first, third, second]) leave(thread)
@@ -245,7 +245,7 @@ test("a signal that a thread has taken goes back for a next program only", () =>
   const { first, slot, page } = all
   mask(all.second, TERM)
   mask(all.third, TERM)
-  expect(sendFromPage(all, TERM)).toBe(0)
+  sendFromPage(all, TERM)
   expect(first.kernel.claimSignal(first.slot)).toBe(TERM)
   endProcess(first.kernel, first.slot, THREAD_OVER)
   expect(pending(page, slot)).toBe(0)

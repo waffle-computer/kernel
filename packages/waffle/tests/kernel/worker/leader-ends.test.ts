@@ -58,6 +58,7 @@ function giveTerminal(all: Scene, typist: Thread, flags = 0): number {
   const { page, first, slot, pid } = all
   expect(callAs(all, typist, "tty_openpt", flags)).toBe(0)
   const fd = page.fdHigh(typist.slot) - 1
+  expect(fd).toBeGreaterThanOrEqual(0)
   expect(callAs(all, typist, "tty_ioctl", fd, Ioctl.TIOCSPTLCK, UNLOCKED)).toBe(0)
   const terminal = page.fileWord(page.file(typist.slot, fd), F.Target)
   expect(callAs(all, first, "setsid")).toBe(pid)
@@ -236,8 +237,17 @@ test("a thread that has left can't leave again, and that doesn't keep the lock",
     return nextThread.call(second.kernel, slot)
   }
   const again = () => endProcess(second.kernel, second.slot, THREAD_OVER)
-  if (second.kernel.core) expect(again).toThrow(WebAssembly.RuntimeError)
-  else expect(again).toThrow(`thread ${second.slot} is not in the list of process ${first.slot}`)
+  const rust = second.kernel.core
+  try {
+    again()
+    throw new Error("The thread left twice")
+  } catch (error) {
+    expect(error).toBeInstanceOf(rust ? WebAssembly.RuntimeError : Error)
+    const reason = rust
+      ? expect.stringMatching(/^Unreachable code should not be executed(?: \(evaluating .*\))?$/)
+      : `thread ${second.slot} is not in the list of process ${first.slot}`
+    expect(error).toMatchObject({ message: reason })
+  }
   expect(looks).toBeLessThanOrEqual(page.at.processes)
   expect(page.mutex.holder).toBe(0)
   expect(auditKernel(page)).toEqual([])

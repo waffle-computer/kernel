@@ -23,8 +23,10 @@ test(
     const { kernel } = host
     const program = await lanes.begin(0)
     expect(await program.call(SIGNAL, USR1, SignalMode.HANDLE)).toBe(Reply.Done)
-    const why = broken.catch((error: Error) => error.message)
+    const why = broken.catch((error: unknown) => error)
+    expect(program.pid).toBeGreaterThan(0)
     const slot = kernel.find(program.pid)
+    expect(slot).toBeGreaterThanOrEqual(0)
     /** Whether the program is in its wait, and what `/proc` would say of its sleep. */
     const wait = () => ({
       isSuspended: kernel.proc(slot, P.Suspended) === 1,
@@ -56,7 +58,12 @@ test(
     // It is awake, and still in the same wait.
     expect({ isWaiting, ...waitThen }).toEqual({ isWaiting: true, isSuspended: true, asleep: 0 })
     const said = await Promise.race([why, Bun.sleep(NEVER_MS).then(() => "it goes on")])
-    expect(said).toContain("told to stop")
+    expect(said).toBeInstanceOf(Error)
+    // Bun sends a source excerpt and a stack around the actual Worker error.
+    expect(said).toMatchObject({
+      name: "Error",
+      message: expect.stringMatching(/^error: this Worker was told to stop$/m),
+    })
   },
   HANG_MS,
 )

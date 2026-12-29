@@ -47,7 +47,9 @@ export class Neighbourhood {
     root.put(GO, new Uint8Array(1))
     for (const path of ["/work", "/tmp", "/home/user"])
       root.mkdir(path, undefined, { uid: USER, gid: USER })
-    const { out } = await sh(host, SCRIPT, OWNER)
+    const { out, status } = await sh(host, SCRIPT, OWNER)
+    if (status !== 0 || !/^(?:[a-f0-9]{64}  -\n){2}end 0\n$/.test(out))
+      throw new Error(`The neighbour's control run failed: ${status}, ${out}`)
     root.unlink(GO)
     return new Neighbourhood(host, scene, out, patterns)
   }
@@ -78,7 +80,7 @@ export class Neighbourhood {
     const told = await within(neighbour, HANG_MS)
     this.root.unlink(GO)
     if (told === NOT_DONE) wrong.push("the neighbour does not end")
-    else if (told.out !== this.expected)
+    else if (told.status !== 0 || told.out !== this.expected)
       wrong.push(
         `the neighbour says ${JSON.stringify(told.out.slice(0, 200))}, status ${told.status}, ${told.err.slice(0, 100)}`,
       )
@@ -86,7 +88,7 @@ export class Neighbourhood {
       sh(host, "echo a | cat; mkdir -p /root/q && rm -r /root/q && echo fine", OWNER),
       HANG_MS,
     )
-    if (shell === NOT_DONE || shell.out !== "a\nfine\n")
+    if (shell === NOT_DONE || shell.status !== 0 || shell.out !== "a\nfine\n")
       wrong.push(
         `a new shell says ${shell === NOT_DONE ? "nothing" : JSON.stringify([shell.out, shell.err, shell.status])}`,
       )
@@ -127,7 +129,10 @@ export class Neighbourhood {
 
 /** Root ends the program in this row. */
 export function kill({ kernel, by, tasks: [root] }: World, slot: number): void {
-  by.call(root!, "kill", kernel.proc(slot, P.Pid), Signal.KILL)
+  const pid = kernel.proc(slot, P.Pid)
+  if (pid <= 0) throw new Error(`No program in slot ${slot}`)
+  const result = by.call(root!, "kill", pid, Signal.KILL)
+  if (result !== 0) throw new Error(`Cannot kill ${pid}: ${result}`)
 }
 export const liveIn = (kernel: Kernel): number[] =>
   Array.from({ length: kernel.procHigh }, (_, slot) => slot).filter((slot) =>
