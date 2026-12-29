@@ -2058,16 +2058,10 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(cold.h)
   },
   async "a step of the page hears what the disk can't bring, whichever of its calls has asked"(f) {
-    /** Counts what `patient` hears of. */
-    class Counting extends PageFiles {
-      get asks(): number {
-        return this.asked
-      }
-    }
     const cold = new ColdPage()
     const { files: rust, core } = cold.page
     const { kernel, at } = cold.h.world
-    const files = new Counting(kernel.memory, at, new LastCalls(0), rust)
+    const files = new PageFiles(kernel.memory, at, new LastCalls(0), rust)
     // Nobody has anything in these directories in use, so their names can leave.
     const [FIRST, DIRECTORY] = ["/home/u/pub/deep", "/home/u/pub/more"]
     const SECOND = `${DIRECTORY}/file`
@@ -2085,15 +2079,16 @@ const cases: Readonly<Record<string, Case>> = {
       const result = first === 0 ? rust.stat(SECOND, false, newStat())! : first
       if (result !== BLOCK) return result
       questions++
+      f.equal("requests in this step before the disk answers", core.asked, questions)
       if (first === BLOCK || errno === 0) cold.near.disk.serveLoads()
       else cold.answer(errno)
       return BLOCK
     }
     f.equal("the look that the disk fails", await files.patient(look(-Errno.IO)), -Errno.IO)
     f.isTrue("it had to ask for both", questions > 1)
-    f.equal("questions that it knows of", files.asks, questions)
     f.equal("the question afterwards", cold.question, LoadState.NONE)
     f.equal("how often it has asked, for the next step", core.asked, 0)
+    questions = 0
     f.equal("the next look", await files.patient(look(0)), 0)
     f.isWhole(cold.h)
   },
