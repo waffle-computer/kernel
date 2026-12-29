@@ -1,6 +1,7 @@
 /** A program that is killed in the middle of a start. */
+import { endApp } from "../trees.ts"
 import { expect, test } from "bun:test"
-import { endApp, Errno, NONE, Signal } from "../../core.ts"
+import { Errno, NONE, Signal } from "../../core.ts"
 import { clear, put } from "./changes.ts"
 import { LOOKED_AT } from "./programs.ts"
 import { COMMAND, EXECS, HANG_MS, NOTHING, type Options, SPAWNS_SCRIPT, world } from "./world.ts"

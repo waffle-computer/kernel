@@ -1,4 +1,5 @@
 /** The first program of a command, started by a real Worker: what it finds, and why it could not begin. */
+import { appCount, endApp } from "./trees.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import type { StartRequest } from "../../../kernel/worker/start-request.ts"
@@ -15,7 +16,7 @@ import {
   VOID,
 } from "../../../kernel/worker/wasm-code.ts"
 import { bootWith } from "../check.ts"
-import { appCount, endApp, Errno, exited, Signal, startErrnoOf } from "../core.ts"
+import { Errno, exited, Signal, startErrnoOf } from "../core.ts"
 import { SCRATCH } from "../places.ts"
 import { resize, sceneOf } from "../scene.ts"
 import { type Page, pageOn } from "./page.ts"
