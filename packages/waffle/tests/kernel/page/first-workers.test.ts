@@ -274,30 +274,34 @@ test.skipIf(!isInRust())("a disk never gets a bell that would exceed the budget"
   expect(ledger.snapshot().reservedBytes).toBe(0)
 })
 
-test.skipIf(!isInRust()).each([false, true])(
-  "a rejected download keeps the tables charged until the first disk ends, discarded %s",
-  async (discarded) => {
-    const { disk, files, start, ledger, platform } = blockedStart(budget)
-    const next = new CountedMemory(ledger.openRuntime(platform))
-    disk.delayEnd = true
-    try {
-      await until(() => disk.linked.length > 0)
-      expect(ledger.snapshot().reservedBytes).toBe(budget)
-      if (discarded) disk.fails()
-      const missing = new Error("a missing program")
-      files.reject(missing)
-      await expect(start).rejects.toBe(missing)
-      expect(disk.isEnded).toBe(true)
-      expect(() => next.add(budget)).toThrow(SharedMemoryAdmissionError)
-      disk.release()
-      await until(() => ledger.snapshot().reservedBytes === 0)
-      next.add(budget)
-      expect(ledger.snapshot().reservedBytes).toBe(budget)
-    } finally {
-      disk.release()
-      next.end()
-    }
-  },
+async function failedDownload(discarded: boolean): Promise<void> {
+  const { disk, files, start, ledger, platform } = blockedStart(budget)
+  const next = new CountedMemory(ledger.openRuntime(platform))
+  disk.delayEnd = true
+  try {
+    await until(() => disk.linked.length > 0)
+    expect(ledger.snapshot().reservedBytes).toBe(budget)
+    if (discarded) disk.fails()
+    const missing = new Error("a missing program")
+    files.reject(missing)
+    await expect(start).rejects.toBe(missing)
+    expect(disk.isEnded).toBe(true)
+    expect(() => next.add(budget)).toThrow(SharedMemoryAdmissionError)
+    disk.release()
+    await until(() => ledger.snapshot().reservedBytes === 0)
+    next.add(budget)
+    expect(ledger.snapshot().reservedBytes).toBe(budget)
+  } finally {
+    disk.release()
+    next.end()
+  }
+}
+const diskCase = test.skipIf(!isInRust())
+diskCase("a rejected download keeps the tables charged until the first disk ends", () =>
+  failedDownload(false),
+)
+diskCase("a discarded first disk keeps its charge until it actually ends", () =>
+  failedDownload(true),
 )
 
 test("files in memory need no disk Worker, so none begins", async () => {

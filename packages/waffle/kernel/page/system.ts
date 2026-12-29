@@ -248,7 +248,10 @@ function kernelOn(memory: SharedArrayBuffer, at: KernelLayout, bell: BellOf): Ke
   return kernel
 }
 /** Send only while downloads are still in progress and the page can see this Worker's lock. */
-async function linkDisk({ options, name, send, over, at, bell }: Ground, modules: CoreModules): Promise<void> {
+async function linkDisk(
+  { options, name, send, over, at, bell }: Ground,
+  modules: CoreModules,
+): Promise<void> {
   if (!send) return
   const locks = options.locks ?? navigator.locks
   const key = lifeLock(name)
@@ -418,9 +421,13 @@ export class System {
     const areas = { workers: Math.max(workers, options.warm ?? FEWEST), hasDisk: true }
     // The Workers get the bell before there is a program with an adapter: a later message could miss one that computes or sleeps.
     const bell = { worker: LANES, words: new Int32Array(makeBell()) }
-    const send = source && volume && !options.startDisk
-      ? options.makeWorker?.prepareDisk?.(options.sources.disk, { version: TABLES_VERSION, look: name })
-      : undefined
+    const send =
+      source && volume && !options.startDisk
+        ? options.makeWorker?.prepareDisk?.(options.sources.disk, {
+            version: TABLES_VERSION,
+            look: name,
+          })
+        : undefined
     const asked = Promise.withResolvers<void>()
     if (firstPrograms) asked.resolve()
     const admit = (bytes: number, over: AbortSignal): void => {

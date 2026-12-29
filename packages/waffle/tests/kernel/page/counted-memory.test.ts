@@ -49,6 +49,16 @@ test("a page that may not have so much says so before anything is made", () => {
   expect(() => counted.makeTables(at)).toThrow(SharedMemoryAdmissionError)
   expect(reserved(ledger)).toBe(0)
 })
+test("an unobservable disk still counts after disposal", async () => {
+  const { ledger, counted } = countedOn(atMost(PAGE))
+  counted.addWasm(1)
+  const denied = new DOMException("no lock service", "SecurityError")
+  counted.keepForDisk(() => Promise.reject(denied))
+  counted.end()
+  await Promise.resolve()
+  counted.end()
+  expect(reserved(ledger)).toBe(PAGE)
+})
 test("a runtime that never began leaves nothing, and a second end changes nothing", () => {
   const { ledger, counted } = countedOn()
   counted.endUnused()
