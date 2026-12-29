@@ -5,6 +5,7 @@ import { exited, Signal } from "../core.ts"
 import { build, call, constant, DROP } from "../worker/module.ts"
 import { givesWorkers, type Lanes, openLanes } from "./lane-page.ts"
 import { spawns } from "./one-file/programs.ts"
+import { auditKernel } from "../audit/kernel.ts"
 
 const HANG_MS = 20_000
 /** So long that the child runs by then, and its parent waits. */
@@ -49,7 +50,7 @@ test(
     lanes = await openLanes(programs, Object.keys(programs), givesWorkers(workers))
     const pid = lanes.start("/usr/bin/waits")
     expect(await lanes.ended()).toEqual([pid, exited(Signal.ALRM)])
-    expect(lanes.kernel.audit()).toEqual([])
+    expect(auditKernel(lanes.kernel)).toEqual([])
   },
   HANG_MS,
 )

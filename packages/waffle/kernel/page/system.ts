@@ -1,7 +1,6 @@
 /** The page: makes the shared memory, starts Workers when they are wanted, and ends them. */
 import {
   Head,
-  auditFiles,
   type BellOf,
   Kernel,
   DISK_OWNER,
@@ -1071,10 +1070,6 @@ export class System {
     })
   }
 
-  /** What is wrong with the tables, looked at while nobody changes them. */
-  async audit(): Promise<string[]> {
-    return (await this.kernel.auditLive()).concat(auditFiles(this.kernel, this.files))
-  }
   /** How large each shared memory of programs is, in MiB. They never get smaller. */
   sharedMemories(): number[] {
     return this.memories.map(({ memory }) => {

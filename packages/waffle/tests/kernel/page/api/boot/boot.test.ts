@@ -6,6 +6,7 @@ import { makeRuntime } from "../fake-worker.ts"
 import { startLater } from "../start-later.ts"
 import { messageOf } from "../terminals/looking.ts"
 import { chooseForFile } from "../../../scene.ts"
+import { auditKernel } from "../../../audit/kernel.ts"
 
 await chooseForFile(afterAll)
 
@@ -39,7 +40,7 @@ test("a start that the kernel refuses leaves no process number 1", async () => {
   expect(worker.words[G.First]).toBe(0)
   // Number 1 stays for the next one that asks.
   expect(worker.words[G.NextPid]).toBeGreaterThan(1)
-  expect(worker.audit()).toEqual([])
+  expect(auditKernel(worker)).toEqual([])
   await runtime.dispose()
 })
 test("the end of the runtime ends the system, and its result says so", async () => {
@@ -51,7 +52,7 @@ test("the end of the runtime ends the system, and its result says so", async () 
   expect(await system.result).toEqual(STOPPED)
   expect(await system.forceStop()).toEqual(STOPPED)
   expect((await system.console.output.getReader().read()).done).toBe(true)
-  expect(worker.audit()).toEqual([])
+  expect(auditKernel(worker)).toEqual([])
 })
 test("a runtime that ends before it has started boots nothing", async () => {
   const { runtime, reject } = startLater({})

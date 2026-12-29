@@ -10,7 +10,7 @@ import { settle } from "../../files/src/shared/undo.ts"
 import { Commands } from "../../late/commands.ts"
 import { modules } from "../modules.ts"
 import { passAlarmOn } from "./alarms.ts"
-import { appOf, auditApps, joinApp, leaveApp } from "./apps.ts"
+import { appOf, joinApp, leaveApp } from "./apps.ts"
 import { CONTINUED, SENT, stoppedBy } from "./child-status.ts"
 import { afterEnd, beFirst, endEverybody, forceStop, heirOf, isSpared, reboot, signalEverybody } from "./first.ts"
 import { leaveGroups, release, resume, STOPS, setpgid, setsid, signalGroup, standsStill, stop } from "./jobs.ts"
@@ -53,7 +53,6 @@ import {
   MASK_WORDS,
   MAX_FDS,
   MAX_FILES,
-  PAGE_OWNER,
   MAX_MEMORIES,
   MOST_PIPES,
   MOST_PROCS,
@@ -81,7 +80,6 @@ import {
   T,
   TERMINAL_BASE,
   TERMIOS_WORDS,
-  TEXT_TAG,
   THREAD_OVER,
   W,
   WORKER_BASE,
@@ -329,8 +327,6 @@ export class Kernel {
   soonest = Infinity
   /** Counts the changes that ask files whether they are ready. */
   asking = 0
-  /** Adds the ends of pipes that modules hold, for the check of the tables. */
-  onAudit: ((readers: Int32Array, writers: Int32Array) => void) | undefined
   /** An update of an ended Worker was taken back. What follows from the tables has to be worked out again. The lock is held. */
   onRecovered: (() => void) | undefined
   /** This thread doesn't go on with the call that it is in: it has left, or its process is stopped. The lock is held. */
@@ -403,7 +399,8 @@ export class Kernel {
     this.chaos?.()
   }
 
-  private take(): void {
+  /** Take the lock and settle any interrupted update before reading the tables. */
+  take(): void {
     if (!this.mutex.take()) return
     // An update of ours threw and even its undo ran out of stack, or this is the page, which took the lock ahead.
     // The update may have been over but for the wakes, so they stay for the end of the next one. To wake somebody for nothing does no harm.
@@ -3494,21 +3491,6 @@ export class Kernel {
     return count
   }
 
-  // Checks for the tests
-
-  /** Checks the tables while others keep working: under the lock no update is half done. */
-  auditLive(): Promise<string[]> {
-    return this.whenTaken(() => this.audit(true))
-  }
-
-  /** The same for an agent that may sleep. */
-  auditNow(): string[] {
-    this.take()
-    const wrong = this.audit(true)
-    this.mutex.drop()
-    return wrong
-  }
-
   /** Makes a dead Worker's number usable again. */
   async revive(worker: number, isPointless?: () => boolean): Promise<void> {
     // With the lock free it is all done when this returns, whichever core does it.
@@ -3521,140 +3503,9 @@ export class Kernel {
     }, Infinity, isPointless)
   }
 
-  /** Every count recomputed from what refers to it. Unlocked, call it only on a quiet kernel. */
-  audit(locked = false): string[] {
-    const { words } = this
-    const wrong: string[] = []
-    const refs = new Int32Array(MAX_FILES)
-    const live = (slot: number) => words[PROC_BASE + slot * P.WORDS + P.State] !== ProcState.Free
-    for (let slot = 0; slot < this.at.processes; slot++) {
-      const holder = words[rowOf(slot) + P.HeldBy]! - 1
-      if (holder !== NONE && words[WORKER_BASE + holder * W.WORDS + W.State] !== WorkerState.Dead) wrong.push(`process ${slot} kept for a live Worker`)
-      if (!live(slot) && holder === NONE) continue
-      if (live(slot) && slot >= this.procHigh) wrong.push(`process ${slot} is above all`)
-      for (let fd = 0; fd < MAX_FDS; fd++) {
-        if (this.file(slot, fd) >= 0) refs[this.file(slot, fd)]!++
-        if (fd >= words[PROC_BASE + slot * P.WORDS + P.FdHigh]! && this.fdWord(slot, fd) !== 0) wrong.push(`process ${slot} has descriptor ${fd} above all`)
-      }
-      if (words[PROC_BASE + slot * P.WORDS + P.Cwd]) refs[words[PROC_BASE + slot * P.WORDS + P.Cwd]! - 1]!++
-      for (const use of [P.Uses, P.UsesToo, P.Program, P.Closing]) if (words[rowOf(slot) + use]) refs[words[rowOf(slot) + use]! - 1]!++
-    }
-    this.auditThreads(wrong)
-    auditApps(this, wrong)
-    const readers = new Int32Array(this.at.pipes)
-    const writers = new Int32Array(this.at.pipes)
-    for (let file = 0; file < MAX_FILES; file++) {
-      const kind: FileKind = this.fileWord(file, F.Kind)
-      const expected = kind === FileKind.Free ? 0 : this.fileWord(file, F.Refs)
-      if (this.isUntold(file, kind)) this.auditUntold(file, wrong)
-      else if (kind !== FileKind.Free && expected === 0) wrong.push(`file ${file}: open, and nobody has it`)
-      if (refs[file] !== expected) wrong.push(`file ${file}: ${expected} refs noted, ${refs[file]} held`)
-      if (kind === FileKind.PipeRead) readers[this.fileWord(file, F.Target)]!++
-      if (kind === FileKind.PipeWrite) writers[this.fileWord(file, F.Target)]!++
-    }
-    this.onAudit?.(readers, writers)
-    const owned = new Int32Array(this.at.blocks)
-    for (let pipe = 0; pipe < this.at.pipes; pipe++) {
-      const row = PIPE_BASE + pipe * I.WORDS
-      if (!words[row + I.State]) {
-        if (readers[pipe]! + writers[pipe]! > 0) wrong.push(`pipe ${pipe} is free but has open ends`)
-        continue
-      }
-      const block = words[row + I.Block]!
-      if (block !== NONE) owned[block] = PIPE_TAG + pipe
-      if (words[row + I.Bytes] !== (block === NONE ? SMALL_PIPE_BYTES : BLOCK_BYTES)) wrong.push(`pipe ${pipe} has ${words[row + I.Bytes]} bytes`)
-      if (words[row + I.Readers] !== readers[pipe] || words[row + I.Writers] !== writers[pipe])
-        wrong.push(`pipe ${pipe}: ${words[row + I.Readers]}/${words[row + I.Writers]} noted, ${readers[pipe]}/${writers[pipe]} held`)
-    }
-    if (this.counts().blocks !== words[G.Blocks]) wrong.push(`${words[G.Blocks]} blocks noted, ${this.counts().blocks} taken`)
-    for (let block = 0; block < this.at.blocks; block++) {
-      const tag = words[BLOCK_BASE + block]!
-      if (tag >= TEXT_TAG) {
-        const row = FILE_BASE + (tag - TEXT_TAG) * F.WORDS
-        if (words[row + F.Kind] !== FileKind.Computed || words[row + F.Aux] !== block + 1) wrong.push(`block ${block} has the text of a file that is closed`)
-        continue
-      }
-      // Those of Workers have a look of their own, see `auditLent`, and those of modules one in their module.
-      if (tag >= QUARANTINE_TAG) continue
-      if (tag > 0 && tag <= MOST_PROCS) {
-        if (!live(tag - 1)) wrong.push(`block ${block} belongs to a process that is gone`)
-        continue
-      }
-      if (tag !== owned[block]) wrong.push(`block ${block}: tag ${tag}, expected ${owned[block]}`)
-    }
-    this.auditLent(locked, wrong)
-    let queued = 0
-    for (let slot = 0; slot < this.at.processes; slot++) if (this.proc(slot, P.State) === ProcState.Ready) queued++
-    if (queued !== words[G.Queued]) wrong.push(`${words[G.Queued]} processes in the queue noted, ${queued} there`)
-    if (words[this.count]) wrong.push(`${words[this.count]} words left in the undo log`)
-    if (this.mutex.holder && !locked) wrong.push(`lock held: ${this.mutex.holder}`)
-    return wrong
-  }
-
-  /**
-   * The blocks that Workers have. One that was told to stop keeps all that it may still write into, until `recover`. One that
-   * lives gets a block for a step of a long write and copies the bytes into it without the lock, see `lent.rs`. So a look while
-   * others keep working may find one there, and a quiet kernel has none.
-   */
-  private auditLent(locked: boolean, wrong: string[]): void {
-    const borrowers = new Set<number>()
-    for (let block = 0; block < this.at.blocks; block++) {
-      const tag = this.words[BLOCK_BASE + block]!
-      if (tag < QUARANTINE_TAG || tag >= MODULE_TAG) continue
-      const worker = tag - QUARANTINE_TAG
-      if (this.words[WORKER_BASE + worker * W.WORDS + W.State] === WorkerState.Dead) continue
-      if (!locked || !this.mayBorrow(worker)) wrong.push(`block ${block} kept for a live Worker`)
-      else if (borrowers.has(worker)) wrong.push(`block ${block} is one more lent to Worker ${worker}`)
-      borrowers.add(worker)
-    }
-  }
-  /** Whether a program may run in this Worker now. None does before it has begun, nor while it rests. */
-  private mayBorrow(worker: number): boolean {
-    return this.words[WORKER_BASE + worker * W.WORDS + W.State] !== WorkerState.Off && this.restingSince(worker) === NONE
-  }
-
-  private auditThreads(wrong: string[]): void {
-    const { words } = this
-    const threads = new Int32Array(this.at.processes)
-    const waiters = new Int32Array(this.at.processes)
-    const users = new Int32Array(MAX_MEMORIES)
-    for (let slot = 0; slot < this.at.processes; slot++) {
-      const row = rowOf(slot)
-      if (words[row + P.State] === ProcState.Free) continue
-      const home = words[row + P.Home]!
-      if (home !== slot) threads[home]!++
-      if (words[row + P.Futex] === Futex.Waiting) waiters[home]!++
-      if (words[row + P.Memory]) users[words[row + P.Memory]! - 1]!++
-      if (words[row + P.KeptMemory]) users[words[row + P.KeptMemory]! - 1]!++
-    }
-    for (let slot = 0; slot < this.at.processes; slot++) {
-      const row = rowOf(slot)
-      if (words[row + P.State] === ProcState.Free) {
-        if (threads[slot]) wrong.push(`process ${slot} is gone and has ${threads[slot]} threads`)
-        continue
-      }
-      if (words[row + P.Home] !== slot) continue
-      let listed = 0
-      for (let thread = this.nextThread(slot); thread !== NONE && listed <= MAX_THREADS; thread = this.nextThread(thread)) listed++
-      if (words[row + P.Threads] !== threads[slot] || listed !== threads[slot]) wrong.push(`process ${slot}: ${words[row + P.Threads]} threads noted, ${listed} listed, ${threads[slot]} there`)
-      if (words[row + P.Waiters] !== waiters[slot]) wrong.push(`process ${slot}: ${words[row + P.Waiters]} waiters noted, ${waiters[slot]} there`)
-    }
-    for (let memory = 0; memory < MAX_MEMORIES; memory++) {
-      const { state, size, counts } = this.memoryAt(memory)
-      const used = state === MemoryState.Used || state === MemoryState.Kept ? 1 : 0
-      if (used !== users[memory]) wrong.push(`memory ${memory}: used ${used}, ${users[memory]} processes have it`)
-      if (counts < size || (counts > size && state !== MemoryState.Kept)) wrong.push(`memory ${memory}: ${counts} pages count, and it has ${size}`)
-      if (size !== 0 && state === MemoryState.None) wrong.push(`memory ${memory}: ${size} pages, and nobody has made it`)
-    }
-  }
-
   /** `kind` is what the row said. Its Worker may make it free at any time, without the lock, so nobody looks for that twice. */
   private isUntold(file: number, kind: FileKind): boolean {
     return this.types[kind]?.isUntold?.(file) ?? false
-  }
-  /** Somebody is to tell the host, or whoever buries that Worker. One that is told to stop is dead here long before it is buried. */
-  private auditUntold(file: number, wrong: string[]): void {
-    if (~this.fileWord(file, F.Own) > PAGE_OWNER) wrong.push(`file ${file}: closed, and nobody tells the host`)
   }
   /** What is in use. An open file that nobody has any more is not, also when its row isn't free yet. */
   counts(): { processes: number; files: number; pipes: number; blocks: number } {

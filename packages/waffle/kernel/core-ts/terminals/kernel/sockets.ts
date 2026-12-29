@@ -250,15 +250,6 @@ export class Sockets implements FileType {
     if (pipe && this.get(socket, K.Type) === SocketType.DGRAM) this.kernel.closeEnd(pipe - 1, FileKind.PipeWrite)
     if (this.get(socket, K.Out)) this.kernel.closeEnd(this.get(socket, K.Out) - 1, FileKind.PipeWrite)
   }
-  countEnds(readers: Int32Array, writers: Int32Array): void {
-    for (let socket = 0; socket < MAX_SOCKETS; socket++) {
-      if (!this.get(socket, K.State)) continue
-      const [from, to] = [this.get(socket, K.In), this.get(socket, K.Out)]
-      if (from) readers[from - 1]!++
-      if (from && this.get(socket, K.Type) === SocketType.DGRAM) writers[from - 1]!++
-      if (to) writers[to - 1]!++
-    }
-  }
 
   // Names
 

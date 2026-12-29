@@ -52,6 +52,7 @@ import {
 } from "./plan.ts"
 import { check } from "./rules.ts"
 import { handleAt, isGuarded } from "./words.ts"
+import { auditKernel } from "../../../kernel/audit/kernel.ts"
 
 /** What a Worker does, by its own row. It says itself that it has begun, and the page that it is gone. */
 const isState = (address: number): boolean => {
@@ -490,9 +491,9 @@ export const subject: Subject<LivesPlan> = {
       losesHandles: alone !== undefined,
       kept: () => (alone ? openIn : keptIn)(memory!),
       audit: () =>
-        kernel
-          .audit()
-          .concat(w[Head.LOCK] === 0 ? checkFiles(new Files(memory!, AT, PAGE_OWNER + 1)) : []),
+        auditKernel(kernel).concat(
+          w[Head.LOCK] === 0 ? checkFiles(new Files(memory!, AT, PAGE_OWNER + 1)) : [],
+        ),
     })
   },
   nameOf: (_memory, address) => namePair(address) ?? nameOf(address),

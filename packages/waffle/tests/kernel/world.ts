@@ -26,7 +26,6 @@ import {
   mountRow,
   ROOT_INO,
   SOURCE_WORDS,
-  auditFiles,
   type BellOf,
   CombinedCalls,
   type Lifecycle,
@@ -54,6 +53,8 @@ import { Callers, Root, type Seen } from "./callers.ts"
 import { makerInTypeScript, takeOverInTypeScript } from "./in-typescript.ts"
 import { Core, coreNamed } from "./core/builds.ts"
 import { WORKER } from "./workers.ts"
+import { auditKernel } from "./audit/kernel.ts"
+import { auditFiles } from "./audit/files.ts"
 
 export { AT_CWD } from "./callers.ts"
 export { GONE, OTHER, WORKER } from "./workers.ts"
@@ -605,7 +606,7 @@ export const audits: ((world: Audited) => readonly string[])[] = []
 export function broken(world: Audited, own: readonly number[] = []): string[] {
   const { kernel, files } = world
   const more = audits.flatMap((audit) => audit(world))
-  return kernel.audit().concat(auditFiles(kernel, files, own), check(files), more)
+  return auditKernel(kernel).concat(auditFiles(kernel, files, own), check(files), more)
 }
 /**
  * As on a page without storage: the disk Worker keeps everything itself, a few pages already, and all files together may get so

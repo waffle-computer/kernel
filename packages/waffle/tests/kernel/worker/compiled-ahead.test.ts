@@ -16,6 +16,7 @@ import { testReleased } from "../program-tests.ts"
 import { sceneOf } from "../scene.ts"
 import { AT_CWD, type World } from "../world.ts"
 import { build } from "./module.ts"
+import { auditKernel } from "../audit/kernel.ts"
 
 const PATH = "/tmp/tool"
 const SYNTAX_ERROR = 2
@@ -85,7 +86,7 @@ testReleased(
     expect(told).toHaveLength(1)
     expect(await run(PATH)).toEqual({ out: "", status: 0 })
     expect(compiled).toEqual([NONE])
-    expect(host.kernel.audit()).toEqual([])
+    expect(auditKernel(host.kernel)).toEqual([])
     // The module returns from _start. The Worker checks for a handler before it accepts that return.
     if (host.core instanceof CheckedCore)
       expect(host.core.tally.calls.holds_back?.taken).toBeGreaterThan(0)

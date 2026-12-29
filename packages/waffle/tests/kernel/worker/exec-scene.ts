@@ -27,6 +27,7 @@ import "../../../kernel/core-install.ts"
 import { SLOW } from "../../../kernel/abi/gate.ts"
 import type { SignalMode } from "../../../kernel/abi/wire.ts"
 import { type Answer, type Given, Program } from "../compare/program.ts"
+import { auditKernel } from "../audit/kernel.ts"
 
 /** Numbers of Workers. The last one starts the next program. */
 export const [STARTER, FIRST, SECOND, THIRD, NEXT] = [1, 2, 3, 4, 5] as const
@@ -220,7 +221,7 @@ export function outcome({ page, next, slot, parent }: Scene): string {
     const kill = page.proc(slot, P.Kill)
     if (kill !== 0) next.end(slot, signaled(kill))
   }
-  expect(page.audit()).toEqual([])
+  expect(auditKernel(page)).toEqual([])
   if (page.proc(slot, P.State) === ProcState.Zombie) {
     expect(page.proc(parent, P.ChildStatus)).toBe(page.proc(slot, P.Status))
     return ended(page.proc(slot, P.Status))

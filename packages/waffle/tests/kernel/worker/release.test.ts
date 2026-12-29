@@ -8,6 +8,7 @@ import { ENV, sh } from "./driver.ts"
 import { WAFFLIFY } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
 import { sceneOf } from "../scene.ts"
+import { auditKernel } from "../audit/kernel.ts"
 
 async function run(
   shell: string,
@@ -18,7 +19,7 @@ async function run(
     argv: [`/usr/bin/${shell}`, "-c", script],
     env: ENV,
   })
-  expect(host.kernel.audit()).toEqual([])
+  expect(auditKernel(host.kernel)).toEqual([])
   return { out, err, status }
 }
 const same = (name: string, shell: string, script: string, out: string): void =>
@@ -82,7 +83,7 @@ testReleased("output is handed over at once when somebody takes times from it", 
     ["after\n", true],
   ]
   expect<unknown>(await Promise.all(all)).toEqual([right, right])
-  expect(host.kernel.audit()).toEqual([])
+  expect(auditKernel(host.kernel)).toEqual([])
 })
 testReleased(
   "only a fork asks for the module with a program's copies, and one that did not come is asked for again",
@@ -111,6 +112,6 @@ testReleased(
     const before = asked
     expect((await bash("echo $(echo c)")).out).toBe("c\n")
     expect(asked).toBe(before)
-    expect(host.kernel.audit()).toEqual([])
+    expect(auditKernel(host.kernel)).toEqual([])
   },
 )
