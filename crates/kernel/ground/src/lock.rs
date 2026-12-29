@@ -677,6 +677,16 @@ fn spin(worker: Owner, mine: i32) -> bool {
 fn count_turn() {
     head().turns().wake_by(store::ONE_TURN);
 }
+/// After retiring a Worker under the lock, the page can release a lock it won just before
+/// checking retirement. It cannot have started a change. A waiter may have taken over since.
+#[inline(always)]
+pub fn release_retired(worker: WorkerId) {
+    let owner = Owner::from(worker);
+    let retired = life(owner);
+    if retired & store::IS_RETIRED != 0 {
+        release_for(owner_word(owner, retired));
+    }
+}
 /// This Worker was told to stop. Somebody may have taken the lock from it already, and then it is theirs.
 #[cold]
 #[inline(never)]

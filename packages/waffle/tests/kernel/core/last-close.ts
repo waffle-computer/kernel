@@ -2,6 +2,7 @@
  * What `stopped.ts` tries with the last use of a file that goes with it: nothing names it any more, or its names have left memory. The
  * call that closes it only puts it on a list, and what the file has is freed after that, in steps.
  */
+import { orphansOf } from "../audit/handles.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
@@ -276,7 +277,7 @@ export const LAST_CLOSE_CASES: Readonly<Record<string, Case>> = {
     h.unlink("/bin/tool")
     await kernel.recover(GONE)
     f.equal("files that wait to be freed", files.w[Head.DYING]!, 0)
-    f.equal("files of the lost Worker", files.orphansOf(GONE).length, 0)
+    f.equal("files of the lost Worker", orphansOf(files, GONE).length, 0)
     f.isWhole(h)
   },
   "a thread waits at a deleted FIFO that another one closes, and the end of its read frees it"(f) {

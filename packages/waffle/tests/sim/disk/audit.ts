@@ -3,7 +3,7 @@ import { Outcome, type Version } from "./history.ts"
 import type { Past, VolumeProgram } from "./tab.ts"
 import type { Loss } from "./doubt.ts"
 import type { Medium } from "./medium.ts"
-import type { LeftOut } from "./left-out-commit.ts"
+import type { LeftOut, Rejected } from "./left-out-commit.ts"
 import type { Lacking, Model } from "./model.ts"
 import { canonicalEntry, EntryType, pictureOf } from "./picture.ts"
 import { plainFile } from "./plain-file.ts"
@@ -24,6 +24,7 @@ export interface AuditOptions {
   /** Those of them in which the disk does not have what the last commit has written there. */
   readonly unseen?: ReadonlySet<number>
   readonly leftOut?: LeftOut | undefined
+  readonly rejected?: Rejected | undefined
 }
 const NO_BLOCKS: ReadonlySet<number> = new Set()
 

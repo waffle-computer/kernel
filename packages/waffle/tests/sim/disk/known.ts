@@ -20,4 +20,10 @@ export const Known = {
    * the volume gives its pages away.
    */
   PAGES_WITHOUT_NAME: "known.pages-without-name",
+  /**
+   * A start that leaves out a commit gives new files numbers far above the others, and wipes that commit. Only the commits with new files
+   * say so afterwards. When a disk that keeps no order loses those and has a later one, the next start finds a gap, leaves out the
+   * same numbers, and calls new files like the missing ones. See `forgotten-numbers.ts`.
+   */
+  NUMBERS_FORGOTTEN: "known.numbers-forgotten",
 } as const

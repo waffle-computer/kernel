@@ -1,6 +1,7 @@
 /** What a Worker asks the kernel for itself, and what the page asks, for `stopped.ts`: no program makes these calls. */
 import { closePreparedProgram, openedProgram } from "../program-files.ts"
 import { programsFor } from "../../../kernel/worker/starting.ts"
+import { endApp } from "../apps/trees.ts"
 import { createHost, startFor, setProcessWord } from "../processes.ts"
 import { RebootCommand } from "../../../core/control/boot-types.ts"
 import { type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
@@ -12,7 +13,6 @@ import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
 import {
   Disposition,
-  endApp,
   hasBegun,
   LibcOpen,
   MaskChange,

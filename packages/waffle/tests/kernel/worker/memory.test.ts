@@ -1,4 +1,5 @@
 /** All programs of a page have one amount of memory together. Who takes it all must not keep a shell from starting something. */
+import { countPages } from "../given-memory.ts"
 import { afterEach, expect, spyOn } from "bun:test"
 import { holderAmong, RetentionProbe } from "../../precise-retainers.ts"
 import { bootReleased as bootIt, bootWith, releasedPrograms } from "../check.ts"
@@ -219,12 +220,12 @@ testReleased("a shell forks when what its Worker only keeps is in the way", asyn
  */
 async function keeping(host: SuspendHost, pages: number, step = pages) {
   const kernel = (await besideHost(host, 1)).kernel
-  kernel.countMemory(pages)
+  countPages(kernel, pages)
   const looks = setInterval(() => kernel.helpStarving(), 1)
   const kept = { pages, [Symbol.dispose]: () => clearInterval(looks) }
   kernel.onStarving = () => {
     const given = Math.min(step, kept.pages)
-    kernel.countMemory(-given)
+    countPages(kernel, -given)
     kept.pages -= given
   }
   return kept
@@ -421,14 +422,14 @@ testReleased(
     const p = new Task(0, 1)
     const [left, fits] = [400, 300]
     const taken = LIMITS.pages - kernel.memoryHeld() - left
-    kernel.countMemory(taken)
+    countPages(kernel, taken)
     const { made } = slots.counts
     expect(() => instances.get(program, p, left + 1)).toThrow(NoRoom)
     expect(slots.counts.made).toBe(made)
     const image = instances.get(program, p, fits)
     expect(sizeOf(image)).toBe(fits)
     instances.give(image)
-    kernel.countMemory(-taken)
+    countPages(kernel, -taken)
     isRight(host)
   },
 )

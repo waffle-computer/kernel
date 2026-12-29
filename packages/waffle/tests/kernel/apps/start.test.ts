@@ -1,4 +1,5 @@
 /** The first program of a command, started by a real Worker: what it finds, and why it could not begin. */
+import { appCount, endApp } from "./trees.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import type { StartRequest } from "../../../kernel/worker/start-request.ts"
@@ -15,7 +16,7 @@ import {
   VOID,
 } from "../../../kernel/worker/wasm-code.ts"
 import { bootWith } from "../check.ts"
-import { appCount, endApp, Errno, exited, Signal, startErrnoOf } from "../core.ts"
+import { Errno, exited, Signal, startErrnoOf } from "../core.ts"
 import { SCRATCH } from "../places.ts"
 import { resize, sceneOf } from "../scene.ts"
 import { type Page, pageOn } from "./page.ts"
@@ -113,6 +114,7 @@ test.each<[string, string, Partial<StartRequest>, number]>([
   async (_, path, more, code) => {
     const { start, ended, kernel, host } = await open()
     const pid = start(path, more)
+    expect(appCount(kernel, pid)).toBe(1)
     expect(await ended()).toEqual([pid, exited(code)])
     expect(appCount(kernel, pid)).toBe(0)
     expect(auditKernel(kernel)).toEqual([])
@@ -151,6 +153,7 @@ test.each<Failing>([
   async (...[, path, errno, more, options]) => {
     const { start, ended, kernel } = await open(options)
     const pid = start(path, more)
+    expect(appCount(kernel, pid)).toBe(1)
     const [over, status] = await ended()
     expect([over, startErrnoOf(status)]).toEqual([pid, errno])
     expect(appCount(kernel, pid)).toBe(0)
@@ -176,6 +179,7 @@ test(
   async () => {
     const { start, ended, kernel } = await open({ Host: BreaksOnce })
     const pid = start("/work/seven")
+    expect(appCount(kernel, pid)).toBe(1)
     const [over, status] = await ended()
     expect([over, startErrnoOf(status)]).toEqual([pid, Errno.IO])
     expect(appCount(kernel, pid)).toBe(0)

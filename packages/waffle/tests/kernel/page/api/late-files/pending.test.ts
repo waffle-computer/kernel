@@ -1,4 +1,5 @@
 /** Files whose contents come when a program opens them, as a product brings them. */
+import { handlesOf } from "../../../audit/handles.ts"
 import { afterAll, afterEach, expect, mock, spyOn, test } from "bun:test"
 import { Pending } from "../../../../../kernel/late/pending.ts"
 import { serve } from "../../../../../kernel/page/own/late/serving.ts"
@@ -193,7 +194,7 @@ test("whoever holds a file without a name waits for one download, however long i
   const row = beside.world.rowOf("/tool")
   const looks = spyOn(pending, "look")
   const reading = program("hold", "/tool")
-  await soon(() => pageFiles.handles().some(({ ino }) => ino === row))
+  await soon(() => handlesOf(pageFiles).some(({ ino }) => ino === row))
   await root.unlink("tool")
   await soon(() => signals.length === 1)
   const before = looks.mock.calls.length
