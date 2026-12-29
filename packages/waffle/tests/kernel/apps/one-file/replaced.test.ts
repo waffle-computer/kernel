@@ -1,10 +1,10 @@
 /** Another Worker starts a program while the page replaces it by one whose contents come later. */
 import { expect, test } from "bun:test"
 import { ETXTBSY } from "../../../../kernel/abi/wire.ts"
-import { Pending } from "../../../../kernel/late/pending.ts"
 import { isSameSource, sourceOf } from "../../../../kernel/late/source.ts"
-import { Errno, Files, NONE, PAGE_OWNER, Signal } from "../../core.ts"
+import { Errno, NONE, Signal } from "../../core.ts"
 import { sceneOf } from "../../scene.ts"
+import { loading } from "../page.ts"
 import { clear, later, put } from "./changes.ts"
 import { patient } from "./other-process.ts"
 import { LOOKED_AT, ONE, OTHER, TWO } from "./programs.ts"
@@ -15,15 +15,11 @@ test(
   "whatever that start came to, the next one runs the new program",
   async () => {
     const [first, second] = [await sourceOf(ONE), await sourceOf(TWO)]
-    const { host, run, other, isClean } = await world({ isApart: true })
-    const { files, kernel } = host
+    const made = await world({ isApart: true })
+    const { host, run, other, isClean } = made
     const scene = await sceneOf(host)
-    const page = new Files(kernel.memory, kernel.at, PAGE_OWNER + 1)
     const contents = async (source: Int32Array) => (isSameSource(source, first) ? ONE : TWO)
-    const pending = new Pending(kernel, page, { contents }, (ino, source, bytes) =>
-      page.patient(() => page.fillContents(ino, source, bytes)),
-    )
-    files.questions.tell = (question) => pending.ask(question)
+    loading(made, contents)
 
     const ends = new Set<number>()
     for (let step = 0, end = 0; end !== NONE; step++) {

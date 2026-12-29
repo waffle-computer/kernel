@@ -1,17 +1,21 @@
 /** When the parent of a stopped program hears of it: once none of its threads runs, so nothing comes from it afterwards. */
-import { createHost } from "../processes.ts"
+import { KernelError } from "../../../kernel/page/own/kernel-error.ts"
+import { Core } from "../core/builds.ts"
+import { childNews, condemn, signalFrom } from "./children.ts"
+import { createHost, endProcess, forkProcess } from "../processes.ts"
 import { giveMemory } from "../given-memory.ts"
 import { afterAll, expect, test } from "bun:test"
 import { bootReleased, bootWith } from "../check.ts"
 import {
   CONTINUED,
+  Errno,
+  type Kernel,
   Job,
   P,
   Signal,
   THREAD_OVER,
   Task,
   WaitEvent,
-  WaitFor,
   signaled,
   stoppedBy,
 } from "../core.ts"
@@ -23,7 +27,7 @@ import { I32, Op } from "../../../kernel/worker/wasm-code.ts"
 import { SECOND, scene, send, type Thread } from "./exec-scene.ts"
 import { build, call, constant, DROP } from "./module.ts"
 
-await chooseForFile(afterAll)
+const selected = await chooseForFile(afterAll)
 
 const PROGRAM = 3
 const SOME_PAGES = 10
@@ -32,17 +36,36 @@ const MOST_LOOKS = 5
 const ANY_NEWS = WaitEvent.Ended | WaitEvent.Stopped | WaitEvent.Continued
 const STOPPED = stoppedBy(Signal.STOP)
 
+/** A child event names this process. A poll with no event returns two zeroes. */
+function newsFor(kernel: Kernel, parent: number, pid: number) {
+  expect(pid).toBeGreaterThan(0)
+  const collect = childNews(kernel, parent, ANY_NEWS)
+  return (...statuses: number[]): void => {
+    for (const status of statuses) expect(collect()).toEqual([status === 0 ? 0 : pid, status])
+  }
+}
+
+function missingReply(what: string, call: () => unknown): void {
+  try {
+    call()
+  } catch (error) {
+    expect(error).toBeInstanceOf(KernelError)
+    expect(error).toMatchObject({
+      errno: Errno.IO,
+      message: `Rust could not ${what}: errno ${Errno.IO}`,
+    })
+    return
+  }
+  throw new Error(`No error for a missing reply to ${what}`)
+}
+
 /** One thread plays all Workers, so everything has one order. No thread runs yet. */
 function stopScene() {
   const all = scene()
   const { page, starter, parent, slot, first, second, third } = all
-  const out = new Int32Array(2)
-  const news = (): number => {
-    starter.wait(parent, WaitFor.Any, 0, false, out, false, ANY_NEWS)
-    return out[1]!
-  }
+  const news = newsFor(starter, parent, all.pid)
   const signal = (number: number): void => {
-    expect(send(all, number)).toBe(0)
+    send(all, number)
   }
   const runs = (thread: Thread): void => thread.kernel.setRunning(thread.slot, true)
   const pauses = (thread: Thread): void => {
@@ -52,29 +75,44 @@ function stopScene() {
   return { page, first, second, third, news, signal, runs, pauses }
 }
 
+test.skipIf(selected === Core.TYPESCRIPT)(
+  "an unfinished host operation cannot fall through to another core",
+  () => {
+    const { page, self, pid } = scene()
+    const { core } = page
+    if (!core) throw new Error("missing Rust host")
+    core.kill = () => undefined
+    core.wait = () => undefined
+    core.condemn = () => undefined
+    missingReply("signal a child", () => signalFrom(page, self, pid, Signal.STOP))
+    missingReply("wait for a child", childNews(page, self))
+    missingReply("stop a Worker", () => condemn(page, SECOND))
+  },
+)
+
 test("a program of which no thread runs has stopped at once", () => {
   const { news, signal } = stopScene()
   signal(Signal.STOP)
-  expect([news(), news()]).toEqual([STOPPED, 0])
+  news(STOPPED, 0)
 })
 test("the last thread that runs says that the program has stopped", () => {
   const { first, second, news, signal, runs, pauses } = stopScene()
   runs(first)
   runs(second)
   signal(Signal.STOP)
-  expect(news()).toBe(0)
+  news(0)
   pauses(first)
-  expect(news()).toBe(0)
+  news(0)
   pauses(second)
-  expect([news(), news()]).toEqual([STOPPED, 0])
+  news(STOPPED, 0)
 })
 test("a thread that ends is no longer waited for", () => {
   const { second, news, signal, runs } = stopScene()
   runs(second)
   signal(Signal.STOP)
-  expect(news()).toBe(0)
-  second.kernel.end(second.slot, THREAD_OVER)
-  expect(news()).toBe(STOPPED)
+  news(0)
+  endProcess(second.kernel, second.slot, THREAD_OVER)
+  news(STOPPED)
 })
 test("a program that goes on before all of it has stopped has only gone on", () => {
   const { first, news, signal, runs, pauses } = stopScene()
@@ -82,16 +120,16 @@ test("a program that goes on before all of it has stopped has only gone on", () 
   signal(Signal.STOP)
   signal(Signal.CONT)
   pauses(first)
-  expect([news(), news()]).toEqual([CONTINUED, 0])
+  news(CONTINUED, 0)
 })
 test("a program that loses the Worker of a running thread has ended, and not stopped", () => {
   const { page, first, second, third, news, signal, runs } = stopScene()
   runs(second)
   signal(Signal.STOP)
-  page.condemn(SECOND)
-  expect(news()).toBe(0)
-  for (const { kernel, slot } of [first, third]) kernel.end(slot, signaled(Signal.KILL))
-  expect(news()).toBe(signaled(Signal.KILL))
+  condemn(page, SECOND)
+  news(0)
+  for (const { kernel, slot } of [first, third]) endProcess(kernel, slot, signaled(Signal.KILL))
+  news(signaled(Signal.KILL))
 })
 
 /** What a Worker does with a program that waits, without any program. */
@@ -105,17 +143,14 @@ async function bareHost() {
   const host = await bootWith([], () => "")
   const { kernel } = host
   const parent = createHost(kernel, 0)
-  const slot = kernel.fork(parent)
+  const slot = forkProcess(kernel, parent)
+  expect(slot).toBeGreaterThanOrEqual(0)
   const p = new Task(slot, kernel.proc(slot, P.Pid))
-  const out = new Int32Array(2)
-  const news = (): number => {
-    kernel.wait(parent, WaitFor.Any, 0, false, out, false, ANY_NEWS)
-    return out[1]!
-  }
+  const news = newsFor(kernel, parent, p.pid)
   const inside = host as unknown as Inside
   inside.resumed()
   const signal = (number: number): void => {
-    expect(kernel.kill(p.pid, number, parent)).toBe(0)
+    signalFrom(kernel, parent, p.pid, number)
   }
   return { host, kernel, p, news, signal, inside }
 }
@@ -124,9 +159,9 @@ test("a program that is stopped before it begins, or gets its turn back, doesn't
   // Its Worker has just taken it up.
   kernel.setRunning(p.slot, true)
   signal(Signal.STOP)
-  expect(news()).toBe(0)
+  news(0)
   expect(inside.mayRun(p)).toBe(false)
-  expect([news(), news()]).toEqual([STOPPED, 0])
+  news(STOPPED, 0)
   signal(Signal.CONT)
   expect(inside.mayRun(p)).toBe(true)
 })
@@ -136,12 +171,12 @@ test("a program that waits only for its turn has not stopped yet", async () => {
   p.yielding = true
   const turn = inside.pause(p)
   signal(Signal.STOP)
-  expect(news()).toBe(0)
+  news(0)
   await turn
-  expect(news()).toBe(0)
+  news(0)
   // At its next check it waits for SIGCONT.
   void inside.pause(p)
-  expect([news(), news()]).toEqual([STOPPED, 0])
+  news(STOPPED, 0)
 })
 test("a thread that forks sleeps until the others stand still", async () => {
   const { host, kernel, p, inside } = await bareHost()
@@ -153,6 +188,7 @@ test("a thread that forks sleeps until the others stand still", async () => {
   other.learnMemory(kernel.memoryOf(p.slot))
   expect(kernel.spawnThread(p.slot, PROGRAM, 0)).toBeGreaterThan(0)
   const thread = other.nextJob()
+  expect(thread).toBeGreaterThanOrEqual(0)
   other.finishJob(thread)
   other.setRunning(thread, true)
   p.threaded = true
@@ -257,7 +293,8 @@ testReleased(
     root.put("/usr/bin/writer", writer, 0o755)
     root.put("/usr/bin/stopper", stopper, 0o755)
     for (let round = 0; round < ROUNDS; round++) {
-      const { out } = await sh(host, "(while :; do :; done) & writer & exec stopper")
+      const { out, status } = await sh(host, "(while :; do :; done) & writer & exec stopper")
+      expect(status).toBe(0)
       expect(out).toMatch(/^v+\|$/)
     }
   },

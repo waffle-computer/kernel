@@ -11,10 +11,10 @@ use ground::word::Named;
 #[unsafe(no_mangle)]
 pub extern "C" fn dispose(caller: u32, signal: i32, mode: i32) -> Answer {
     let (me, mut outside) = begin(caller);
-    let how = Disposition::from_number(mode & signal_mode::MASK);
-    how.ok_or(Refusal::NotHere)
-        .and_then(|how| dispose_of(&mut outside, me, signal, how, mode))
-        .into()
+    let Some(how) = Disposition::from_number(mode & signal_mode::MASK) else {
+        return Refusal::Errno(Errno::EINVAL).into();
+    };
+    dispose_of(&mut outside, me, signal, how, mode & !signal_mode::MASK).into()
 }
 #[inline(always)]
 fn dispose_of(
@@ -22,7 +22,7 @@ fn dispose_of(
     me: Caller,
     signal: i32,
     how: Disposition,
-    mode: i32,
+    child_flags: i32,
 ) -> Result<(), Refusal> {
     let signal = Signal::from_word(signal)
         .filter(|&signal| !UNCATCHABLE.has(signal))
@@ -42,8 +42,14 @@ fn dispose_of(
         locked.set(row.caught(), caught);
         locked.set(row.ignored(), ignored);
         if signal == Signal::CHLD {
-            locked.set(row.no_child_wait(), mode & signal_mode::NO_CHILD_WAIT != 0);
-            locked.set(row.no_child_stop(), mode & signal_mode::NO_CHILD_STOP != 0);
+            locked.set(
+                row.no_child_wait(),
+                child_flags & signal_mode::NO_CHILD_WAIT != 0,
+            );
+            locked.set(
+                row.no_child_stop(),
+                child_flags & signal_mode::NO_CHILD_STOP != 0,
+            );
         }
         let home = me.thread.home().get();
         // As on Linux: what does nothing from now on doesn't wait any longer, even where a thread holds it back.
