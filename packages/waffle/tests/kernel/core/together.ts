@@ -3,6 +3,8 @@
  * the answers, the programs' memories, who waits, whose wake word moved and all tables must be the same. Each system has two
  * Workers with programs, and a call that has to wait really suspends its program.
  */
+import { TOGETHER as recorded } from "./answers/together.ts"
+import { RecordedSteps, type History } from "./recorded-steps.ts"
 import { BLOCK, type Calls, GONE } from "../../../kernel/abi/calls.ts"
 import { wrapped } from "../../../kernel/abi/gate.ts"
 import { causeOf, Jspi, jspiPlacement } from "../../../kernel/abi/placement.ts"
@@ -705,6 +707,7 @@ export interface Habits {
 export type Choose = (dice: Dice, side: Side, slot: number, index: number) => Step
 /** What the random programs are about. */
 export interface Subject {
+  readonly recorded: readonly History[]
   readonly habitsOf: (seed: number) => Habits
   readonly choose: Choose
   /** Moves in beside the programs of a system, and makes the volume for their files. */
@@ -1294,7 +1297,7 @@ interface Builds {
 }
 
 async function run(
-  { habitsOf, choose: stepOf, move, between }: Subject,
+  { recorded: histories, habitsOf, choose: stepOf, move, between }: Subject,
   seed: number,
   steps: number,
   every: number,
@@ -1312,6 +1315,8 @@ async function run(
   await chooseCore(core, bytesOf)
   const rust = new Side(core, habits, move)
   const sides = [other, rust] as const
+  const history = histories[seed - 1]
+  const record = history && new RecordedSteps(history)
   const said: string[] = []
   /** The last step of each process. */
   const last = new Map<number, string>()
@@ -1346,6 +1351,8 @@ async function run(
     if (free.join() !== freeToo.join())
       return result(i, [`free are ${free.join()} and ${freeToo.join()}`])
     const before = sides.map((side) => side.wakeWords())
+    let action = "kill"
+    let resultOfStep: Answer = undefined
     const stopping = other.stopping()
     if (free.length === 0 && stopping.length === 0) {
       // Everybody waits or is stopped. Something from outside happens.
@@ -1360,8 +1367,10 @@ async function run(
         (stops ? stopAt(slot) : running(slot, makes(dice, other, slot, i)))
       const answers: Answer[] = []
       for (const side of sides) answers.push(await step.run(side))
+      action = `${slot} ${step.text}`
+      resultOfStep = answers[1]
       const became = sides.map((side, j) => `${String(answers[j] ?? "")} ${stateOf(side, slot)}`)
-      said.push(`${i}: ${slot} ${step.text} = ${became.join(" and ")}`)
+      said.push(`${i}: ${action} = ${became.join(" and ")}`)
       last.set(slot, said.at(-1)!)
       const kind = `${/^\w+/.exec(step.text)![0]} ${outcomeOf(other, slot, answers[0]!)}`
       kinds[kind] = (kinds[kind] ?? 0) + 1
@@ -1370,6 +1379,8 @@ async function run(
     for (const side of sides) await side.goOn()
     const tables = i >= from && (i % every === 0 || i === steps - 1)
     const wrong = compareSteps(sides, before, tables)
+    const change = record?.check(action, resultOfStep, rust, before[1]!)
+    if (change) wrong.push(change)
     if (wrong.length > 0)
       return result(
         i,
@@ -1381,7 +1392,7 @@ async function run(
   return result(steps, [])
 }
 
-export const PROCESSES_AND_PIPES: Subject = { habitsOf, choose: stepOf }
+export const PROCESSES_AND_PIPES: Subject = { recorded, habitsOf, choose: stepOf }
 /** Compare each seed with the other build. Repeat a failing interval with a table check at every step. */
 export async function together(
   first: number,

@@ -483,6 +483,12 @@ const cases: Cases = {
     f.equal("what isn't open", setTimesOpen(h, NOTHING_OPEN, 0), 0)
     f.isWhole(h)
   },
+  "a directory cannot be renamed within a parent the caller can search but cannot write"(f) {
+    const h = new Hand(false)
+    f.equal("mkdir", mkdir(h.as(ROOT), "/search/self"), 0)
+    f.equal("rename", rename(h.as(OWNER), "/search/self", "/search/l2"), Errno.ACCES)
+    f.isWhole(h)
+  },
   "a directory gets another one above it only from who may write to it"(f) {
     const h = new Hand(false)
     h.as(OWNER)

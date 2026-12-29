@@ -1,4 +1,5 @@
 /** Random programs that work with terminals, for `together.ts`. */
+import { TERMINALS as recorded } from "./answers/together.ts"
 import { Signal } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { Kind } from "../../../kernel/core-ts/terminals/kernel/kinds.ts"
 import {
@@ -338,6 +339,7 @@ const stepOf: Choose = (dice, side, slot, index) => {
   }
 }
 export const TERMINALS: Subject = {
+  recorded,
   habitsOf: (seed) => ({ ...PROCESSES_AND_PIPES.habitsOf(seed), watches: false, talks: false }),
   choose: stepOf,
 }

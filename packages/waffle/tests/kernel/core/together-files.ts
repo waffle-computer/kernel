@@ -1,4 +1,5 @@
 /** Random programs that work with files and names, for `together.ts`. */
+import { FILES as recorded } from "./answers/together.ts"
 import { BLOCK, Stat } from "../../../kernel/abi/calls.ts"
 import { FdFlag, Open, SetTime, Whence } from "../../../kernel/abi/wire.ts"
 import { type Room, RoomKind, roomOf } from "../../../kernel/core-ts/files/src/shared/disk-state.ts"
@@ -212,7 +213,7 @@ const mayMove = (side: Side, now: Now, directory: number, path: string): boolean
   const uid = worker.kernel.proc(task.home, P.Uid)
   const found = new Stat()
   const errno = look(side, now, (calls) => calls.stat(task, directory, path, false, found))
-  if (errno === BLOCK) return false
+  // A name may have left the cache. Let the rename itself bring it back.
   const needed = found.uid === uid ? 0o200 : 0o022
   return errno !== 0 || uid === 0 || found.type !== FileType.DIR || (found.mode & needed) === needed
 }
@@ -513,4 +514,4 @@ const habitsOf = (seed: number): Habits => ({
   isDurable: seed % 2 === 0,
   ...(seed % 3 === 0 ? { volume: VOLUMES[(seed / 3) % VOLUMES.length] } : {}),
 })
-export const FILES: Subject = { habitsOf, choose }
+export const FILES: Subject = { recorded, habitsOf, choose }

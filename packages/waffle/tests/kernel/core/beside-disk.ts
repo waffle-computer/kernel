@@ -3,6 +3,7 @@
  * also in the middle of what programs do. After a save, whoever opens the volume anew has to find all files as they are. Only in
  * Bun, where programs and a disk can share a thread.
  */
+import { DISK as recorded } from "./answers/together.ts"
 import { FileType, newStat, OpenFlag, ROOT_INO } from "../../../kernel/core-ts/files/src/store.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
@@ -406,6 +407,7 @@ function between(dice: Dice, side: Side, free: readonly number[], index: number)
 }
 
 export const BESIDE_DISK: Subject = {
+  recorded,
   habitsOf: (seed) => ({
     hasThreads: seed % 2 === 1,
     hasHandlers: false,
