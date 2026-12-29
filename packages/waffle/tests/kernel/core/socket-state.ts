@@ -96,6 +96,44 @@ export const socketState: Cases = {
     f.equal("new connection", child.connect(fd, HERE), 0)
     f.isWhole(h)
   },
+  "waiting connect sees a reset after admission before the caller wakes"(f) {
+    const [h, client, server] = two(f)
+    const listener = full(server)
+    const fd = client.socket()
+    const waits = onWakes(client, () => {
+      f.equal("make room", server.accept(listener), 0)
+      f.equal("reset the admitted client", server.program.close(listener), 0)
+      server.listener(HERE)
+    })
+    f.equal("connect", client.connect(fd, HERE), NetErrno.CONNRESET)
+    f.equal("one sleep", waits(), 1)
+    f.equal("no deferred reset", client.option(fd, SocketOption.ERROR), 0)
+    f.equal("no peer", client.name(fd, "getpeername"), NetErrno.NOTCONN)
+    f.equal("new attempt", client.connect(fd, HERE), 0)
+    f.equal("only one success", client.connect(fd, HERE), NetErrno.ISCONN)
+    f.isWhole(h)
+  },
+  "waiting connect reports a reset after admission through SO_ERROR or connect"(f) {
+    for (const ask of [true, false]) {
+      const [h, client, server] = two(f)
+      const listener = full(server)
+      const fd = pending(client)
+      f.equal("make room", server.accept(listener), 0)
+      f.equal("reset the admitted client", server.program.close(listener), 0)
+      f.equal("no peer", client.name(fd, "getpeername"), NetErrno.NOTCONN)
+      poll(client, fd, "1 in+err+hup, 2 out+err+hup")
+      if (ask) {
+        f.equal("deferred reset", client.option(fd, SocketOption.ERROR), NetErrno.CONNRESET)
+        f.equal("already taken", client.option(fd, SocketOption.ERROR), 0)
+        poll(client, fd, "1 in+hup, 2 out+hup")
+      }
+      const expected = ask ? NetErrno.CONNABORTED : NetErrno.CONNRESET
+      f.equal("next connect", client.connect(fd, HERE), expected)
+      f.equal("no more errors", client.option(fd, SocketOption.ERROR), 0)
+      poll(client, fd, "1 hup, 2 out+hup")
+      f.isWhole(h)
+    }
+  },
   "socket state preserves arrival order across cancellation and a larger backlog"(f) {
     const h = new Hand(false)
     const server = new Talker(f, h)
