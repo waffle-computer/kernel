@@ -52,6 +52,8 @@ export class Saving {
       const isTooLate = files.lastCalls.waiting(w)
       for (;;) {
         const seen = Atomics.load(w, Head.SYNC_DONE)
+        // Nobody answers any more once a table is broken.
+        files.mustBeWhole()
         if (files.isLost) throw failure(StoreErrno.IO, "/")
         if (((seen - ticket) | 0) >= 0) break
         if (isTooLate(true)) throw canceled()
