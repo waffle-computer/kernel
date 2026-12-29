@@ -47,7 +47,7 @@ pub extern "C" fn chdir(path: u32, bytes: u32) -> Done {
 pub extern "C" fn fchdir(fd: i32) -> Done {
     const CALL: Call = Call::GoToOpen;
     turns(0);
-    match once_free(|| kernel::fchdir(caller(), fd)) {
+    match once_free(|| crate::onward::on_file(fd, kernel::fchdir(caller(), fd))) {
         Some(gone) => {
             reap();
             finish(CALL, 0, errno_of(gone))

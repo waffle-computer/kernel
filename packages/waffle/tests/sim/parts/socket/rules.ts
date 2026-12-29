@@ -13,7 +13,6 @@ import { Called } from "../calls.ts"
 import { PartRules } from "../rules.ts"
 import { joined, type Run, textOf } from "../runs.ts"
 import { Changes } from "./changes.ts"
-import { SocketKnown } from "./known.ts"
 import { Comes, type End, Listener, type Result } from "./model.ts"
 import { Call, GIVES_FILE, Party } from "./party.ts"
 import { actorsOf, N, pageOf, Saw, type SocketPlan } from "./plan.ts"
@@ -166,15 +165,11 @@ class Story {
     )
   }
   private callOf({ actor, kind, a, b, d }: Note, party: Party): Call | undefined {
-    const { listener, plan, rules } = this
+    const { listener, plan } = this
     const { end, tries } = party
     const { listenerTries } = plan
     const sent = (length: number): void => {
-      if (end!.isTooLate) rules.sometimes(SocketKnown.LATE_BYTES)
       end!.peer!.inbox.put([{ writer: actor, first: d, length }])
-    }
-    const shut = (): void => {
-      if (end!.wasReset) rules.sometimes(SocketKnown.SHUT_AFTER_RESET)
     }
     const accepted = (child: End): void => void (party.end = child)
     switch (kind) {
@@ -194,7 +189,7 @@ class Story {
       case N.READS:
         return new Call(kind, tries, () => end!.read(a, (runs) => void this.due.set(actor, runs)))
       case N.SHUTS:
-        return new Call(kind, false, () => end!.shutdown(a, shut))
+        return new Call(kind, false, () => end!.shutdown(a))
       case N.LISTENS:
         return new Call(kind, false, () => listener.listen(a))
       case N.STOPS:

@@ -38,19 +38,26 @@ const LAST_BYTE = 2n ** 63n - 1n
 /** The question of `ioctl` how many bytes there are to read. */
 const FIONREAD = 0x541b
 
-export function fileCalls(program: Called, folder: Folder): Calls {
-  const { core } = folder
-  /** Makes a call, if that is on a file of the folder. */
-  const on = (fd: number, call: (at: HeldBy) => number): number => {
-    const at = core.heldAt(program.begin(), fd)
+export function fileCalls(program: Called, folder: Folder) {
+  // Only the bridge can distinguish OUTSIDE from other calls left to the original import.
+  // Take the ticket once and consume it before the call can run another one.
+  let pending: HeldBy | undefined
+  function openFile(fd: number): boolean {
+    pending = folder.core.heldAt(program.begin(), fd)
+    return pending !== undefined
+  }
+  const on: On = (_fd, call) => {
+    const at = pending
+    pending = undefined
     return at ? call(at) : SLOW
   }
-  return {
+  const calls: Calls = {
     ...moves(program, folder, on),
     ...looks(program, folder, on),
     ...changes(folder, on),
     ...directories(program, folder, on),
   }
+  return { calls, openFile }
 }
 type On = (fd: number, call: (at: HeldBy) => number) => number
 
@@ -305,7 +312,7 @@ function directories(program: Called, folder: Folder, on: On): Calls {
   /** The path of the directory in which the process works. */
   function workingIn(to: number, room: number, out: number): number {
     const path = pathOfWorkingIn(folder, program.begin())
-    if (path === undefined) return SLOW
+    if (path === undefined) return GoesOn.ANEW
     return typeof path === "number" ? -path : tellPath(path, to >>> 0, room >>> 0, out)
   }
   /** The program learns how long it is also when it has no room for that. */
