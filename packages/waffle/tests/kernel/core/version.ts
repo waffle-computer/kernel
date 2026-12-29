@@ -70,8 +70,22 @@ export const COUNTS = [G.LocksRecovered, G.UpdatesUndone, G.WordsUndone] as cons
 export async function chooseCore(chosen: string | undefined, bytesOf: BytesOf): Promise<void> {
   const core = coreNamed(chosen)
   if (core === Core.TYPESCRIPT) return void Object.assign(answering, unchosen, { isChosen: true })
+  const select = await prepareCore(core, bytesOf)
+  select()
+}
+
+/** A group can alternate builds without recompiling them. Select before making
+ * each world, including its disk. Worlds never share tables or instances.
+ */
+export async function prepareCore(
+  core: Exclude<Core, typeof Core.TYPESCRIPT>,
+  bytesOf: BytesOf,
+): Promise<() => void> {
   const modules = await compileCore(modulesFrom(buildOf(core, bytesOf)))
-  const isStepped = core !== Core.RUST
+  return () => selectCore(modules, core !== Core.RUST)
+}
+
+function selectCore(modules: Awaited<ReturnType<typeof compileCore>>, isStepped: boolean): void {
   answering.isStepped = isStepped
   chosenModules = { modules, isStepped }
   answering.isRepaired = true

@@ -3,6 +3,7 @@
  * also in the middle of what programs do. After a save, whoever opens the volume anew has to find all files as they are. Only in
  * Bun, where programs and a disk can share a thread.
  */
+import { DISK as recorded } from "./answers/together.ts"
 import { FileType, newStat, OpenFlag, ROOT_INO } from "../../../kernel/core-ts/files/src/store.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
@@ -276,8 +277,9 @@ class Disk implements Neighbour {
     const made: Promise<unknown>[] = []
     const act = (): void => {
       for (const [slot, step] of calls) {
+        if (!side.runners.has(slot)) continue
         done["calls in a save"]++
-        if (side.runners.has(slot)) made.push(Promise.resolve(step.run(side)))
+        made.push(Promise.resolve(side.dispatch(slot, step)))
       }
     }
     // On a full disk a call may wait for the next save, and one that waits for names first would come too late for this one.
@@ -285,7 +287,9 @@ class Disk implements Neighbour {
     this.inTheMiddle = { left, act }
     let said = 0
     // The disk Worker puts something down only when nobody waits for a save.
-    if (isPutDown && !this.isAsked) disk.putDown()
+    const partial = isPutDown && !this.isAsked
+    side.dispatched.calls.push(`disk ${partial ? "putDown" : "commit"}(${left})`)
+    if (partial) disk.putDown()
     else said = disk.commit()
     this.inTheMiddle = undefined
     // It looks again before it sleeps.
@@ -314,7 +318,6 @@ class Disk implements Neighbour {
   /** Names that are saved leave memory, with their files. They come back in the next step, or when a program asks. */
   letNamesGo(): number {
     const { namesAreAway } = this.side.habits
-    if (namesAreAway && this.side.name === "TypeScript") return 0
     const before = this.disk.names.evicted
     this.namesGo(this.disk)
     const count = this.disk.names.evicted - before
@@ -387,9 +390,8 @@ function saveWhile(dice: Dice, side: Side, free: readonly number[], index: numbe
   const calls = callers.map((slot, i) => [slot, FILES.choose(dice, side, slot, index + i)] as const)
   const left = dice.below(3)
   const isPutDown = dice.rarely(3)
-  const texts = calls.map(([slot, { text }]) => `${slot} ${text}`)
   return {
-    text: `save${isPutDown ? " a part" : ""}, and before write ${left} ${texts.join("; ")}`,
+    text: "save",
     run: (at) => diskOf(at).saveWhile(calls, left, isPutDown),
   }
 }
@@ -407,6 +409,7 @@ function between(dice: Dice, side: Side, free: readonly number[], index: number)
 }
 
 export const BESIDE_DISK: Subject = {
+  recorded,
   habitsOf: (seed) => ({
     hasThreads: seed % 2 === 1,
     hasHandlers: false,
