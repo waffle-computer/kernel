@@ -317,7 +317,7 @@ describe.if(isInRust())("with the core in Rust", () => {
     const platform = declareSharedMemoryPlatform({
       kind: "bounded",
       budgetBytes: bytes(budget),
-      counts: { fixedBuffer: true, sharedMemory: true, privateMemory: false },
+      counts: { fixedBuffer: false, sharedMemory: true, privateMemory: false },
     })
     const ledger = new SharedMemoryLedger(platform)
     const reserved = (): number => ledger.snapshot().reservedBytes
