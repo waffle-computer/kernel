@@ -143,10 +143,7 @@ class Search {
   }
   private async hold(row: number): Promise<Held | undefined> {
     const { files, steps } = this.folder
-    const handle = await steps.step(HERE, () => {
-      const source = files.sourceOf(row)
-      return source ? files.hold(row, source) : NO_HANDLE
-    })
+    const handle = await steps.step(HERE, () => files.holdPending(row))
     if (handle === NO_HANDLE) return undefined
     let isRight = false
     try {

@@ -168,7 +168,7 @@ export class Steps {
     const { files } = this
     const acts = user === ROOT ? ActsAs.Itself : ActsAs.User
     return this.either(acts, inRust, () => {
-      files.actFor(user, user)
+      if (!files.inRust) files.actFor(user, user)
       return work()
     })
   }
