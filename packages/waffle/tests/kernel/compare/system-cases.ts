@@ -1,5 +1,5 @@
 /** What the page asks for: its own process, the programs that it starts, the first process of a system, and the end of it all. */
-import { createHost, startFor } from "../processes.ts"
+import { tryCreateHost, startFor } from "../processes.ts"
 import { RebootCommand } from "../../../core/control/boot-types.ts"
 import { Signal } from "../../../kernel/abi/wire.ts"
 import { packStart, type StartRequest } from "../../../kernel/worker/start-request.ts"
@@ -29,7 +29,7 @@ import type { Answer, Program } from "./program.ts"
 const [NOBODY, NOT_A_SIGNAL, FIRST_TERMINAL, ROOT_FD] = [9999, 77, 0, 3] as const
 const STATUS = 5 << 8
 
-const host = (p: Program): number => createHost(p.kernel, WORKER)
+const host = (p: Program): number => tryCreateHost(p.kernel, WORKER)
 function fillAll(call: () => number): void {
   while (call() >= 0);
 }
@@ -49,7 +49,7 @@ const endResting = ({ kernel }: Program, stamp: number = SINCE): Answer =>
   Number(kernel.retire(RESTING, stamp))
 const HOSTS: Cases = {
   "a process of the page": { call: host },
-  "a process of the page for a user": { call: (p) => createHost(p.kernel, WORKER, 1000, 100) },
+  "a process of the page for a user": { call: (p) => tryCreateHost(p.kernel, WORKER, 1000, 100) },
   "several pipes of the page": { prepare: isPage, call: severalPipes },
   "no pipe of the page": { prepare: isPage, call: (p) => severalPipes(p, 0) },
   "several pipes with room for one": {

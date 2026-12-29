@@ -1,5 +1,5 @@
 /** What a page can still do with a runtime that did not start. */
-import { createHost } from "../../kernel/processes.ts"
+import { tryCreateHost } from "../../kernel/processes.ts"
 import { afterAll, afterEach, expect, test } from "bun:test"
 import type { StartMachine } from "../../../kernel/page/api/page.ts"
 import { createRuntime } from "../../../kernel/page/api/start.ts"
@@ -19,7 +19,7 @@ const crowded =
   (stop: () => Promise<boolean>): StartMachine =>
   async () => {
     const machine = machineOf(stop)
-    while (createHost(machine.kernel, PAGE_OWNER) >= 0);
+    while (tryCreateHost(machine.kernel, PAGE_OWNER) >= 0);
     return machine
   }
 const made: Made[] = []
