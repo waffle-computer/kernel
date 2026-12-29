@@ -12,6 +12,9 @@ use crate::{Here, again, host, once_free};
 use abi::layout::{Errno, SocketType, answer, area, feature, message, step, wire};
 use abi::{Answer, Failure, RefusalOf};
 
+#[cfg(not(feature = "lane"))]
+pub(super) use kernel::peek;
+
 mod kernel {
     use abi::{Answer, Reply};
     // SAFETY: the kernel's module offers functions with these types. They take numbers.

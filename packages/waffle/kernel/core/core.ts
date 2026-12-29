@@ -15,7 +15,7 @@ import { THROWN } from "../abi/module-shape.ts"
 import { Part } from "./part.ts"
 import { Answer, Caller } from "./shared-numbers.ts"
 import { addressesOf, areaOf, HeldPages, type Tables } from "./tables.ts"
-import { type ResumeWrite, type Waits, waitsOf } from "./waits.ts"
+import { type ResumeTransfer, type Waits, waitsOf } from "./waits.ts"
 
 /** Compiled once by the page and sent to every Worker, with the memory that has the tables. */
 export interface CoreModules extends Tables {
@@ -38,6 +38,7 @@ interface BridgeExports {
   readonly current: WebAssembly.Global<"i32">
   readonly known: WebAssembly.Global<"i64">
   readonly wake: Wake
+  readonly resume_transfer: ResumeTransfer
 }
 export type Imports = Record<string, Record<string, WebAssembly.ImportValue>>
 
@@ -45,11 +46,13 @@ export type Imports = Record<string, Record<string, WebAssembly.ImportValue>>
 export class Beside {
   /** Wakes threads of the program that wait for a word of its memory. A Wasm function, for the program's own table. */
   readonly wake: Wake
+  readonly resumeTransfer: ResumeTransfer
   constructor(
     private readonly globals: BridgeExports,
     private readonly core: RustCore,
   ) {
     this.wake = globals.wake
+    this.resumeTransfer = globals.resume_transfer
   }
   /**
    * From now on this process calls. Nothing that a program can reach sets it. Its program may be smaller than the one before it in
@@ -415,21 +418,18 @@ export class RustCore extends HostCalls {
     )
     const slot = (): number => (exports.current as WebAssembly.Global).value & Caller.SLOT
     this.inFolder?.(slow, { memory, pages, slot, broken })
-    let resume: ResumeWrite
-    const writing = waits.writing?.((fd, at, left, socket) => resume(fd, at, left, socket))
     const { exports } = new WebAssembly.Instance(
       isShared ? this.modules.sharedBridge : this.modules.bridge,
       {
         program: { memory, pages },
         kernel: this.kernel,
         stage: this.copies(memory),
-        host: { ...waits, write_more: writing ?? missing, wait_again: waits.wait_again ?? missing },
+        host: waits,
         slow,
         turns: { budget, broken, [THROWN[1]]: JS_TAG },
         ...this.test(memory),
       },
     )
-    resume = exports.resume_write as ResumeWrite
     for (const { whole, from, name } of wanted)
       if (from?.[name] && (isShared || !WAITS.has(name))) from[name] = exports[whole]!
     return new Beside(exports as unknown as BridgeExports, this)

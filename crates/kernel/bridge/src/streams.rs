@@ -13,6 +13,9 @@ use crate::{Here, again, errno_of, host, once_free, once_free_long};
 use abi::layout::{Errno, area, kernel as limits, moved, step, wire};
 use abi::{Answer, Reply, TO_SAVE};
 
+#[cfg(not(feature = "lane"))]
+mod transfers;
+
 mod kernel {
     use abi::{Answer, LongAnswer, Reply};
     // SAFETY: the kernel's module offers functions with these types. They take numbers.
@@ -407,7 +410,28 @@ pub fn read_pieces(
     let mut brought = Span::NONE;
     let end = loop {
         let wanted = total - done;
-        let came = match tries.after(read(done, wanted, tries.how())) {
+        let reply = read(done, wanted, tries.how());
+        #[cfg(not(feature = "lane"))]
+        if ends_with == EndsWith::Nothing
+            && let Some(fd) = stream
+            && let Some(end) = transfers::continue_in_host(
+                tries,
+                Stream {
+                    fd,
+                    is_socket: true,
+                },
+                &mut pieces,
+                &mut done,
+                wanted,
+                reply,
+            )
+        {
+            if end {
+                break Some(Ok(()));
+            }
+            continue;
+        }
+        let came = match tries.after(reply) {
             Tried::Done(came) => came,
             Tried::Again => continue,
             Tried::Failed(failure) => break Some(Err(failure)),
@@ -686,8 +710,8 @@ pub struct Stream {
 }
 /// A write goes on until everything is out. Up to `PIPE_BUF` bytes go out together, however many pieces they are in.
 ///
-/// Those to a `stream` go through a block of their own while more is left than the stage holds and nothing is in the pipe, see
-/// `through_block`. Once something is, they go over the stage until the call has to wait.
+/// A long step into an empty stream can borrow a block. If the pipe already contains bytes, use the stage
+/// until the call has to wait. A promise that has taken on the rest of a piece can finish its short tail too.
 #[inline(always)]
 pub fn write_pieces(
     tries: &mut Tries,
@@ -707,7 +731,15 @@ pub fn write_pieces(
             && may_be_empty
             && left > area::STAGE_BYTES
         {
-            let gone = match through_block(tries, stream, &mut pieces, left) {
+            let reply =
+                kernel::take_block(caller(), stream.fd, left, tries.how(), stream.is_socket);
+            #[cfg(not(feature = "lane"))]
+            match transfers::continue_in_host(tries, stream, &mut pieces, &mut done, left, reply) {
+                Some(true) => break Some(Ok(())),
+                Some(false) => continue,
+                None => {}
+            }
+            let gone = match through_block(tries, stream, &mut pieces, reply) {
                 Tried::Done(gone) => gone,
                 Tried::Again => continue,
                 Tried::Failed(failure) => break Some(Err(failure)),
@@ -767,26 +799,8 @@ pub fn write_pieces(
 /// A step of a long write to a pipe that is empty, or will be when it has waited. The kernel lends a block to this Worker, JavaScript
 /// copies the bytes into it while nobody has the lock, and then the pipe takes it. Done with 0 when the step has to go over the stage.
 #[inline(always)]
-fn through_block(tries: &mut Tries, stream: Stream, pieces: &mut Pieces, left: u32) -> Tried {
-    let Stream { fd, is_socket } = stream;
-    let reply = kernel::take_block(caller(), fd, left, tries.how(), is_socket);
-    #[cfg(not(feature = "lane"))]
-    if tries.how() & step::LATER != 0
-        && left > limits::BLOCK_BYTES as u32
-        && let Err(abi::StopOf::NotYet(seen)) = reply.result()
-        && let Some(from) = pieces.remaining(left)
-        && host::may_sleep()
-    {
-        let moved = host::write_more(seen, fd, from.place(left), left, is_socket);
-        if moved > 0 {
-            pieces.skip(moved as u32);
-            return Tried::Done(moved as u32);
-        }
-        if moved < 0 {
-            return Tried::Failed(Errno::EINTR.into());
-        }
-        return Tried::Again;
-    }
+fn through_block(tries: &mut Tries, stream: Stream, pieces: &mut Pieces, reply: Reply) -> Tried {
+    let fd = stream.fd;
     let lent = tries.after(reply);
     let Tried::Done(room) = lent else {
         return lent;
@@ -797,7 +811,8 @@ fn through_block(tries: &mut Tries, stream: Stream, pieces: &mut Pieces, left: u
     if let Some(filled) = publish(fd, pieces, room) {
         return Tried::Done(filled);
     }
-    // Another writer won. A call that has not begun looks the descriptor up again.
+    // A writer won the race or the reader left. A call that has not begun must drop the file before it
+    // looks up the descriptor again. Otherwise later steps could go back to the old file after a dup.
     if !tries.has_begun() {
         let_go_of_files();
     }
@@ -816,38 +831,4 @@ fn publish(fd: i32, pieces: &mut Pieces, room: u32) -> Option<u32> {
         return Some(filled);
     }
     None
-}
-
-/// A wake in the promise. A negative result means the complement of the progress so far and another sleep.
-#[cfg(not(feature = "lane"))]
-#[unsafe(no_mangle)]
-pub extern "C" fn resume_write(fd: i32, at: u32, bytes: u32, is_socket: bool) -> i32 {
-    let Some(from) = Span::of(at, bytes) else {
-        return 0;
-    };
-    let mut pieces = Pieces::one(from);
-    let mut done = 0;
-    let how = step::MORE | step::LATER | step::AGAIN;
-    while bytes - done > area::STAGE_BYTES {
-        let reply = kernel::take_block(caller(), fd, bytes - done, how, is_socket);
-        let room = match reply.result() {
-            Err(abi::StopOf::NotYet(seen)) => return park(seen, done),
-            Ok(room) if room > 0 => room,
-            _ => break,
-        };
-        let Some(n) = publish(fd, &mut pieces, room) else {
-            break;
-        };
-        done += n;
-        if crate::turns::is_used_up_by(done) {
-            break;
-        }
-    }
-    done as i32
-}
-#[cfg(not(feature = "lane"))]
-#[inline(always)]
-fn park(seen: abi::Seen, done: u32) -> i32 {
-    host::wait_again(seen);
-    !(done as i32)
 }

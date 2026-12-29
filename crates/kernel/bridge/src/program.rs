@@ -564,10 +564,11 @@ impl Pieces {
             current: bytes,
         }
     }
-    /// The rest of this call when it is in the piece already checked by the caller.
+    /// The checked suffix of this piece. A wake must not read the list again to find it.
+    #[cfg(not(feature = "lane"))]
     #[inline(always)]
-    pub fn remaining(&self, left: u32) -> Option<Span> {
-        (self.current.bytes >= left).then(|| self.current.first(left))
+    pub fn remaining(&self, left: u32) -> Span {
+        self.current.first(left)
     }
     /// The next bytes that are together, `most` of them or fewer, and none at the end. A piece that another thread has put outside
     /// the memory since `of` looked ends the list.

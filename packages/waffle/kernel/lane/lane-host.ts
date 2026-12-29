@@ -302,6 +302,7 @@ export class LaneHost extends Host {
         ) as WebAssembly.ImportValue,
       // Its program has a Worker of its own, so nobody else waits for it.
       charge() {},
+      renew: () => 0,
       budget: new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS),
       pause: () => {
         throw new Error("the Worker of a program does this")

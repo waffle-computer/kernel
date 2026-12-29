@@ -1,23 +1,39 @@
 /** What a call that is made in Rust needs JavaScript for: putting the program's stack aside until its wake word moves, and running its signal handlers. */
 import { ofShared, ofWall } from "../../store/clock.ts"
 import { BLOCK, GONE } from "../abi/calls.ts"
-import { NO_DEADLINE, type BlockingImport, type Placement, Restart, type Seat } from "../abi/placement.ts"
+import {
+  NO_DEADLINE,
+  type BlockingImport,
+  type Placement,
+  Restart,
+  type Seat,
+} from "../abi/placement.ts"
 import { EINTR } from "../abi/wire.ts"
 import type { CombinedCalls } from "../core-ts/combined/calls.ts"
 import { alarmOf } from "../core-ts/combined/kernel/alarms.ts"
 import type { Task } from "../core-ts/combined/task.ts"
 import { handles } from "./handling.ts"
 
+/** Synchronous reentry into the bridge, from the promise that owns this transfer. */
+export type ResumeTransfer = (
+  fd: number,
+  at: number,
+  left: number,
+  how: number,
+  socket: number,
+  until: number,
+  before: number,
+) => number
+
 /** Imports of the module beside a program, see `host` in `crates/kernel/bridge/src/host.rs`. */
-export type ResumeWrite = (fd: number, from: number, left: number, socket: number) => number
-export type Waits = {
-  readonly writing?: (resume: ResumeWrite) => WebAssembly.ImportValue
-  readonly wait_again?: WebAssembly.ImportValue
-} & Readonly<
+export type Waits = Readonly<
   Record<
     | "wait"
     | "wait_once"
     | "wait_on"
+    | "transfer"
+    | "wait_again"
+    | "renew"
     | "called"
     | "now"
     | "of_shared"
@@ -50,7 +66,36 @@ export function handlerCheck(seat: Seat<Task>, calls: CombinedCalls): BlockingIm
     settled: (result, _restarts, _a, _b, cancelled) => (cancelled ? EINTR : result),
   }
 }
-export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Placement<Task>): Waits {
+/** A handled signal ends a partially completed transfer, even with SA_RESTART.
+ * Return the complemented count as an unsigned number so that it cannot be mistaken
+ * for BLOCK or GONE before Wasm converts it back to an i32. */
+function transfer(seat: Seat<Task>, resume: ResumeTransfer): BlockingImport {
+  return {
+    arity: 5,
+    restart: Restart.NOHAND,
+    interrupted: () => ~seat.progress >>> 0,
+    // After the last wake the bridge releases the file and writes the count before it runs handlers.
+    isQuiet: () => seat.deadline === NO_DEADLINE,
+    call(fd, at, bytes, how, socket) {
+      if (seat.deadline === NO_DEADLINE) {
+        seat.deadline = seat.proc.deadline
+        return BLOCK
+      }
+      const done = seat.progress
+      const step = resume(fd, at + done, bytes - done, how, socket, seat.deadline, done)
+      if (step >= 0) return done + step
+      seat.progress += ~step
+      return BLOCK
+    },
+  }
+}
+
+export function waitsOf(
+  seat: Seat<Task>,
+  calls: CombinedCalls,
+  placement: Placement<Task>,
+  resume: ResumeTransfer,
+): Waits {
   const letGo = (): void => calls.kernel.releaseFiles(seat.proc.slot)
   // A wait is a part of the program's call and not its end, so it is an import that seldom waits: that one leaves alone what the
   // call has noted. Asked first, it has to wait. Asked again, the wait is over, and the program makes its call once more. After an
@@ -89,25 +134,13 @@ export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Place
     return result === GONE ? GONE : -result
   }
   return {
-    writing: (resume) => placement.blocking(seat, {
-      arity: 5,
-      restart: Restart.NOHAND,
-      interrupted: () => seat.progress || -1,
-      call(seen, fd, at, leftBytes, socket) {
-        if (seat.deadline === NO_DEADLINE) {
-          seat.deadline = seat.proc.deadline = Infinity
-          calls.kernel.parkedAt = seen
-          seat.proc.forChild = false
-          return BLOCK
-        }
-        const result = resume(fd, at + seat.progress, leftBytes - seat.progress, socket)
-        if (result >= 0) return seat.progress + result
-        seat.progress += ~result
-        seat.proc.deadline = Infinity
-        return BLOCK
-      },
-    }),
-    wait_again: ((seen: number) => {calls.kernel.parkedAt = seen}) as WebAssembly.ImportValue,
+    transfer: placement.blocking(seat, transfer(seat, resume)),
+    wait_again: ((seen: number, until: number) => {
+      calls.kernel.parkedAt = seen
+      seat.proc.deadline = until
+      seat.proc.forChild = false
+    }) as WebAssembly.ImportValue,
+    renew: (() => Number(placement.renew(seat) === BLOCK)) as WebAssembly.ImportValue,
     wait: wait(Restart.SYS),
     wait_once: wait(Restart.NOHAND),
     wait_on: wait(Restart.NOINTR),
