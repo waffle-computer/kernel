@@ -6,8 +6,12 @@ import { type PageView, Sight } from "../../../kernel/page/api/life/parking.ts"
 import type { StartMachine } from "../../../kernel/page/api/page.ts"
 import { createRuntime, startWith } from "../../../kernel/page/api/start.ts"
 import { AREA } from "../../../kernel/core/area.ts"
-import { areaOf } from "../../../kernel/core/tables.ts"
+import { areaOf, tableBytes } from "../../../kernel/core/tables.ts"
 import type { DiskSetup } from "../../../kernel/page/disk-messages.ts"
+import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
+import { makeBell } from "../../../kernel/lane/layout.ts"
+import { bytes, declareSharedMemoryPlatform } from "../../../memory/platform.ts"
+import { SharedMemoryAdmissionError, SharedMemoryLedger } from "../../../memory/reservations.ts"
 import { FirstWorkers } from "../../../kernel/page/first-workers.ts"
 import { sourcesOf } from "../../../kernel/page/sources.ts"
 import { System } from "../../../kernel/page/system.ts"
@@ -17,7 +21,7 @@ import { lifeLock } from "../../../store/disk/disk-watch.ts"
 import { VfsErrorCode } from "../../../vfs/shared/error-code.ts"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-worker.ts"
 import { TABLES_VERSION } from "../../../kernel/tables-version.ts"
-import { Core, modulesFor } from "../core/builds.ts"
+import { AREAS, Core, modulesFor } from "../core/builds.ts"
 import { coreFile, isInRust } from "../core/files.ts"
 import { DISK_OWNER, Durable, formatFiles, kernelLayout } from "../core.ts"
 import { PlayedLocks, PlayedWorker, playNoPrograms, playSite } from "./played.ts"
@@ -41,6 +45,8 @@ class StartedWorker extends PlayedWorker {
   readonly told: unknown[] = []
   readonly linked: unknown[] = []
   refuseModule = false
+  delayEnd = false
+  private looking = false
   private readonly gone = Promise.withResolvers<void>()
   constructor(readonly from: string) {
     super()
@@ -48,6 +54,11 @@ class StartedWorker extends PlayedWorker {
   }
   override postMessage(message?: unknown): void {
     super.postMessage(message)
+    if (typeof message === "object" && message !== null && "look" in message) {
+      this.looking = true
+      void locks.request(lifeLock(String(message.look)), {}, () => this.gone.promise)
+      return
+    }
     if (typeof message === "object" && message !== null && "prepare" in message) {
       if (this.refuseModule) throw new DOMException("cannot copy the module", "DataCloneError")
       this.linked.push(message.prepare)
@@ -57,6 +68,9 @@ class StartedWorker extends PlayedWorker {
   }
   override terminate(): void {
     super.terminate()
+    if (!this.delayEnd) this.release()
+  }
+  release(): void {
     this.gone.resolve()
   }
   says(data: unknown): void {
@@ -72,7 +86,7 @@ class StartedWorker extends PlayedWorker {
   /** A disk Worker has a lock as long as it lives, and says that it is there. */
   lives(): DiskSetup {
     const setup = this.told[0] as DiskSetup
-    void locks.request(lifeLock(setup.life), {}, () => this.gone.promise)
+    if (!this.looking) void locks.request(lifeLock(setup.life), {}, () => this.gone.promise)
     this.says({ here: true })
     return setup
   }
@@ -180,8 +194,7 @@ test("both Workers begin before the page has loaded what starts them, and the st
   loading.resolve({ startMachine })
   const disk = await told(DISK)
   const { core, at } = disk.lives()
-  expect(disk.linked).toHaveLength(isInRust() ? 1 : 0)
-  if (core) expect(disk.linked[0]).toBe(core)
+  if (disk.linked.length) expect(disk.linked).toEqual([core])
   // What this one does in the tables, it does in the language of the programs' Workers. There is room for that.
   expect(core !== undefined).toBe(isInRust())
   if (core) expect(areaOf(core, at, DISK_OWNER)).toHaveLength(AREA.BYTES)
@@ -200,28 +213,92 @@ test.skipIf(!isInRust())("only a waiting disk Worker gets the core before its se
   const at = kernelLayout()
   const modules = (await modulesFor(Core.RUST, coreFile, at))!
   const setup = { version: TABLES_VERSION, at, prepare: modules }
-  first.make.prepareDisk?.(diskSource, setup)
+  const send = first.make.prepareDisk!(diskSource, { version: TABLES_VERSION, look: "first" })!
+  expect(send(setup)).toBe(true)
   expect(disk.linked).toEqual([modules])
   expect(disk.told).toEqual([])
   first.end()
   expect(disk.isEnded).toBe(true)
-  first.make.prepareDisk?.(diskSource, setup)
+  expect(send(setup)).toBe(false)
   expect(disk.linked).toHaveLength(1)
   expect(from(DISK)).toHaveLength(1)
 })
 
 test.skipIf(!isInRust())("a failed early send replaces only the disk Worker", async () => {
-  const { word } = begin()
-  from(DISK)[0]!.refuseModule = true
-  const next = await told(DISK, 2)
-  expect(next.linked).toEqual([])
-  expect(next.lives().core).toBeDefined()
-  next.mounts()
-  await finish()
-  expect(await word).toBe("ready")
+  const first = new FirstWorkers()
+  first.begin(diskSource)
+  first.begin(program)
+  const disk = from(DISK)[0]!
+  disk.refuseModule = true
+  const at = kernelLayout()
+  const modules = (await modulesFor(Core.RUST, coreFile, at))!
+  const send = first.make.prepareDisk!(diskSource, { version: TABLES_VERSION, look: "first" })!
+  expect(send({ version: TABLES_VERSION, at, prepare: modules })).toBe(false)
+  const next = first.make(diskSource)
   expect(endedOf(DISK)).toEqual([true, false])
   expect(endedOf(PROGRAM)).toEqual([false])
+  first.end()
+  next.terminate()
 })
+
+function blockedStart(budget: number) {
+  const platform = declareSharedMemoryPlatform({
+    kind: "bounded",
+    budgetBytes: bytes(budget),
+    counts: { fixedBuffer: true, sharedMemory: true, privateMemory: false },
+  })
+  const ledger = new SharedMemoryLedger(platform)
+  const counted = new CountedMemory(ledger.openRuntime(platform))
+  const first = new FirstWorkers()
+  first.begin(diskSource)
+  const disk = from(DISK)[0]!
+  const files = Promise.withResolvers<never>()
+  const start = System.boot({
+    ...chosenCore,
+    volume: "saved",
+    name: "first",
+    locks,
+    counted,
+    makeWorker: first.make,
+    firstPrograms: () => files.promise,
+  }).finally(first.end)
+  return { disk, files, start, ledger, platform }
+}
+
+const tableSize = tableBytes(kernelLayout(), AREAS)
+const budget = tableSize + makeBell().byteLength
+test.skipIf(!isInRust())("a disk never gets a bell that would exceed the budget", async () => {
+  const { disk, start, ledger } = blockedStart(tableSize)
+  await expect(start).rejects.toBeInstanceOf(SharedMemoryAdmissionError)
+  expect(disk.linked).toEqual([])
+  expect(ledger.snapshot().reservedBytes).toBe(0)
+})
+
+test.skipIf(!isInRust()).each([false, true])(
+  "a rejected download keeps the tables charged until the first disk ends, discarded %s",
+  async (discarded) => {
+    const { disk, files, start, ledger, platform } = blockedStart(budget)
+    const next = new CountedMemory(ledger.openRuntime(platform))
+    disk.delayEnd = true
+    try {
+      await until(() => disk.linked.length > 0)
+      expect(ledger.snapshot().reservedBytes).toBe(budget)
+      if (discarded) disk.fails()
+      const missing = new Error("a missing program")
+      files.reject(missing)
+      await expect(start).rejects.toBe(missing)
+      expect(disk.isEnded).toBe(true)
+      expect(() => next.add(budget)).toThrow(SharedMemoryAdmissionError)
+      disk.release()
+      await until(() => ledger.snapshot().reservedBytes === 0)
+      next.add(budget)
+      expect(ledger.snapshot().reservedBytes).toBe(budget)
+    } finally {
+      disk.release()
+      next.end()
+    }
+  },
+)
 
 test("files in memory need no disk Worker, so none begins", async () => {
   const { word } = begin({})

@@ -12,6 +12,7 @@ export class CountedMemory {
   private readonly made: SharedArrayBuffer[] = []
   private isUsed = false
   private isOver = false
+  private firstDisk: (() => Promise<void>) | undefined
 
   constructor(readonly ledger: RuntimeReservations) {}
 
@@ -44,10 +45,22 @@ export class CountedMemory {
   private mustGoOn(): void {
     if (this.isOver) throw new Error("this runtime's memory was given back")
   }
-  /** Nobody has any of it any more. */
+  /** A speculative disk can outlive a failed download or be replaced before the system takes it. */
+  keepForDisk(whenGone: () => Promise<void>): void {
+    this.mustGoOn()
+    this.firstDisk = whenGone
+  }
+  /** The system has ended. If the first disk cannot be observed, keep its memory charged. */
   end(): void {
     if (this.isOver) return
     this.isOver = true
+    if (!this.firstDisk) return this.release()
+    void this.firstDisk().then(
+      () => this.release(),
+      () => {},
+    )
+  }
+  private release(): void {
     for (const buffer of this.made.splice(0)) this.ledger.release(LABEL, buffer)
     this.ledger.dispose()
   }

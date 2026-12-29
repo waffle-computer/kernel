@@ -18,6 +18,7 @@ import type {
   EraseSetup,
   FromDisk,
   GoAhead,
+  LookForDisk,
   MemorySetup,
   OwnDiskSetup,
   PrepareDisk,
@@ -37,6 +38,14 @@ type Setup = OwnDiskSetup | MemorySetup
 /** Once the page has said go ahead. */
 type Begin = () => Promise<DiskParts>
 const going = Promise.withResolvers<void>()
+let looking: Promise<FirstLook> | undefined
+
+/** Get the root before this Worker's first Web Lock. Setup reuses both. */
+async function lookAndHold(life: string): Promise<FirstLook> {
+  const look = await lookFirst()
+  await holdLife(life)
+  return look
+}
 let first: { readonly kernel: Kernel; readonly begin: () => DiskParts } | undefined
 
 /** This Worker serves one start. Until go-ahead another Worker may replace it and use the same area. */
@@ -50,7 +59,15 @@ function prepare({ version, prepare: core, at, bell }: PrepareDisk): void {
     // A failed speculation is retried with the actual setup, where the page can hear the error.
   }
 }
-export const receiveDisk = ({ data }: MessageEvent<Setup | EraseSetup | GoAhead | PrepareDisk>) => {
+type ToDisk = Setup | EraseSetup | GoAhead | LookForDisk | PrepareDisk
+export const receiveDisk = ({ data }: MessageEvent<ToDisk>) => {
+  if ("look" in data) {
+    if (data.version !== TABLES_VERSION) return
+    looking = lookAndHold(data.look)
+    // A start that proceeds hears the error in serve.
+    looking.catch(() => {})
+    return
+  }
   if ("prepare" in data) prepare(data)
   else if ("goAhead" in data) going.resolve()
   else if ("erase" in data) void erase(data)
@@ -61,7 +78,7 @@ async function serve(setup: Setup): Promise<void> {
   if (version !== TABLES_VERSION) return post({ otherBuild: true })
   let parts: DiskParts | undefined
   try {
-    const look = setup.name === undefined ? undefined : await lookFirst()
+    const look = setup.name === undefined ? undefined : await (looking ?? lookFirst())
     if (!(await isTaken(navigator.locks, pageLock))) return post({ otherLocks: true })
     const linked = first
     first = undefined
@@ -71,7 +88,7 @@ async function serve(setup: Setup): Promise<void> {
       await going.promise
       return (parts = linked ? linked.begin() : partsOf(core, kernel))
     }
-    await holdLife(life)
+    if (!looking) await holdLife(life)
     post({ here: true })
     if (look) void tellSign(look)
     if (setup.name === undefined) await serveMemory(setup, kernel, begin)

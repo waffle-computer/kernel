@@ -34,12 +34,12 @@ import {
 } from "../lane/messages.ts"
 import { reservedFor } from "../worker/settled.ts"
 import type { KnownMemory } from "../worker/shared-images.ts"
-import { KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
+import { isTaken, KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
 import { type Burial, Undertaker } from "./burial.ts"
 import { EBADF, ENODEV } from "../abi/wire.ts"
 import { Ask, type Desk, type Gone, type GraphicsRequest } from "../graphics/messages.ts"
 import { ForkFiles } from "./fork-files.ts"
-import type { MakeWorker } from "./first-workers.ts"
+import type { MakeWorker, SendCore } from "./first-workers.ts"
 import { Remembered, siteBook } from "./own/remembered.ts"
 import { type Sources, sourcesOf } from "./sources.ts"
 import { CompiledFiles } from "./compiled-files.ts"
@@ -234,6 +234,9 @@ interface PageSide {
 /** What a start knows before it has loaded anything. */
 interface Ground {
   readonly options: FullOptions
+  readonly name: string
+  readonly send: SendCore | undefined
+  readonly over: AbortSignal
   readonly at: KernelLayout
   readonly areas: Areas
   readonly bell: BellOf
@@ -244,6 +247,15 @@ function kernelOn(memory: SharedArrayBuffer, at: KernelLayout, bell: BellOf): Ke
   kernel.mutex.mayPark = false
   return kernel
 }
+/** Send only while downloads are still in progress and the page can see this Worker's lock. */
+async function linkDisk({ options, name, send, over, at, bell }: Ground, modules: CoreModules): Promise<void> {
+  if (!send) return
+  const locks = options.locks ?? navigator.locks
+  const key = lifeLock(name)
+  if (!(await isTaken(locks, key)) || over.aborted) return
+  if (send({ version: TABLES_VERSION, prepare: modules, at, bell }))
+    options.counted?.keepForDisk(() => whenReleased(locks, key))
+}
 /**
  * All that a start with the core in Rust can do while its programs come. It works on tables that nobody else has yet, and asks for no
  * lock and no volume.
@@ -251,16 +263,16 @@ function kernelOn(memory: SharedArrayBuffer, at: KernelLayout, bell: BellOf): Ke
 async function whileProgramsCome(
   source: CoreSource,
   moduleOf: ModuleOf,
-  { at, areas, bell, options }: Ground,
+  ground: Ground,
   gates: Gates,
 ): Promise<PageSide> {
-  const { volume, onError = console.error, makeWorker, sources, startDisk } = options
+  const { at, areas, bell, options } = ground
+  const { volume, onError = console.error } = options
   const modules = await source.loadModules(moduleOf, at, areas, gates)
   const kernel = kernelOn(wordsOf(modules), at, bell)
   const core = new source.PageInRust(kernel, modules, onError)
   if (!volume) core.makeReady()
-  else if (!startDisk)
-    makeWorker?.prepareDisk?.(sources.disk, { version: TABLES_VERSION, prepare: modules, at, bell })
+  else if (ground.send) void linkDisk(ground, modules).catch(() => {})
   return { kernel, core, modules }
 }
 /** One that a Worker has made itself has all copies, so it is worth more than a file of the build. */
@@ -397,7 +409,7 @@ export class System {
   }
   private static async begin(options: FullOptions): Promise<System> {
     const { signal, counted, core: source, onError = console.error } = options
-    const { firstPrograms, volume } = options
+    const { firstPrograms, volume, name = `page-${Math.random()}` } = options
     signal?.throwIfAborted()
     const at = kernelLayout(options)
     // Asked once, because developer tools can change what the browser says. A Worker above that number would have no area.
@@ -406,11 +418,15 @@ export class System {
     const areas = { workers: Math.max(workers, options.warm ?? FEWEST), hasDisk: true }
     // The Workers get the bell before there is a program with an adapter: a later message could miss one that computes or sleeps.
     const bell = { worker: LANES, words: new Int32Array(makeBell()) }
+    const send = source && volume && !options.startDisk
+      ? options.makeWorker?.prepareDisk?.(options.sources.disk, { version: TABLES_VERSION, look: name })
+      : undefined
     const asked = Promise.withResolvers<void>()
     if (firstPrograms) asked.resolve()
     const admit = (bytes: number, over: AbortSignal): void => {
       over.throwIfAborted()
       counted?.addWasm(bytes / PAGE_BYTES)
+      counted?.add(bell.words.byteLength)
     }
     // Side by side: after the programs, the page would wait for the core for as long as it takes to fetch and compile it.
     const [{ rows, image }, inRust] = await loading(
@@ -421,13 +437,13 @@ export class System {
             whileProgramsCome(
               source,
               modulesOf(source, load, options.getModule),
-              { at, areas, bell, options },
+              { at, areas, bell, options, name, send, over },
               { asked: asked.promise, admit: (bytes) => admit(bytes, over) },
             ),
         ]),
       options,
     ).catch((error: unknown) => {
-      // No Worker has any of it yet.
+      // CountedMemory also waits for any disk Worker that received the tables.
       counted?.end()
       throw error
     })
@@ -435,7 +451,6 @@ export class System {
       kernel: kernelOn(counted?.makeTables(at) ?? newMemory(at), at, bell),
     }
     const { memory } = page.kernel
-    const { name = `page-${Math.random()}` } = options
     const pageLock = new KeptLock(options.locks ?? navigator.locks, name)
     let system: System | undefined
     try {
@@ -444,7 +459,7 @@ export class System {
         bytes.byteLength +
           (vouched?.byteLength ?? 0) +
           (adapted?.byteLength ?? 0) +
-          bell.words.byteLength,
+          (inRust ? 0 : bell.words.byteLength),
       )
       const allowance = new PageAllowance(counted, page.kernel)
       await unlessAborted(pageLock.held, signal)

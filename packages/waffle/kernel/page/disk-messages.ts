@@ -21,6 +21,11 @@ interface Setup {
   /** The core in Rust, where the page has it. */
   readonly core?: CoreModules | undefined
 }
+/** Ask for the root and lifetime lock without sending any shared memory. */
+export interface LookForDisk {
+  readonly look: string
+  readonly version: number
+}
 /** The first disk Worker may link the core while the programs download. It has no volume or permission to write yet. */
 export interface PrepareDisk extends Pick<Setup, "at" | "bell"> {
   readonly prepare: CoreModules
