@@ -709,6 +709,18 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h)
   },
+  "a fresh terminal call clears the wait left by an exception"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const [, slave] = program.terminal(PtyFlag.NOCTTY)
+    const list = () => h.world.kernel.proc(h.task.slot, P.WaitList)
+    f.equal("the read breaks off in a wait", program.readText(slave), "waits")
+    if (h.world.kernel.core) f.isTrue("the read left its wait", list() !== 0)
+    // A short write doesn't need to keep a file or call let_go on return.
+    f.equal("new write", program.writeText(slave, "x"), 0)
+    f.equal("wait after the write", list(), 0)
+    f.isWhole(h)
+  },
   "an exception ends a long write, and others may print once the thread uses a terminal"(f) {
     const h = new Hand(false)
     const [one, two] = [new Program(h), new Program(h)]

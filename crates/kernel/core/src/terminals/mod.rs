@@ -50,12 +50,11 @@ fn side_of(file: FileId) -> Result<Side, Refusal> {
     }
 }
 
-/// The open file of a call. An exception may have ended an earlier one of the thread, and nobody has said so. That one's turn to print
-/// ends here at the latest.
+/// A fresh call ends any wait or turn to print left behind by an exception.
 #[inline(always)]
 fn begun_on(locked: Locked, me: Caller, fd: i32, step: Step) -> Result<FileId, Refusal> {
     if !step.goes_on() {
-        end_call(locked, me.slot);
+        crate::waits::end_call(locked, me.slot);
     }
     opened(me, fd, step)
 }
