@@ -10,6 +10,7 @@ use crate::leaf::{Last, Leaf, entry_by, entry_of};
 use crate::notices::{By, keep_last_name, tell, tell_gone};
 use crate::outside;
 use crate::path::{Ending, Everywhere, Name, Rule, Who, count_links_from};
+use crate::proc;
 use crate::shares::count_rows;
 use crate::stat::{Head64, Question};
 use crate::writes::empty;
@@ -235,7 +236,7 @@ pub fn new_name_by(
     let Last::Name(name) = leaf.last else {
         return Err(Errno::EEXIST.into());
     };
-    let parent = leaf.in_store(edit.quiet(), question, Errno::EEXIST)?;
+    let parent = leaf.in_store(edit.quiet(), question, |_, _| Errno::EEXIST)?;
     match entry_by(rule, edit.worker().area(), parent, name)? {
         Some(_) => Err(Errno::EEXIST.into()),
         None if leaf.has_slash && !of_directory => Err(Errno::ENOENT.into()),
@@ -374,6 +375,34 @@ fn may_name_again(who: Who, inode: InodeId) -> bool {
 
 // Moving
 
+/// The destination overwrites the source path. Keep the lookup result until both parents
+/// are known, since a change of mount takes precedence over an error in the final name.
+enum Source {
+    Stored(InodeId, Result<EntryId, Refusal>),
+    Computed(Result<bool, Refusal>),
+}
+impl Source {
+    #[inline(always)]
+    fn lookup(edit: Edit, source: Leaf, first: Question) -> Result<Self, Refusal> {
+        let Node::Stored(from) = source.parent else {
+            let directory = match source.last {
+                Last::Name(_) => source.is_proc_directory(edit.quiet(), first),
+                _ => Err(Errno::EBUSY.into()),
+            };
+            return Ok(Self::Computed(directory));
+        };
+        let entry = match source.last {
+            Last::Name(name) => match entry_of(edit, from, name) {
+                Ok(entry) => entry.ok_or(Refusal::Errno(Errno::ENOENT)),
+                Err(Refusal::Errno(errno)) => Err(errno.into()),
+                Err(elsewhere) => return Err(elsewhere),
+            },
+            _ => Err(Errno::EBUSY.into()),
+        };
+        Ok(Self::Stored(from, entry))
+    }
+}
+
 /// Whether something is left for [`reap`].
 #[inline(always)]
 fn move_name(
@@ -393,22 +422,16 @@ fn move_name(
             Err(Refusal::Outside) => return Err(other.by_outside(edit, me, false)),
             first => first?,
         };
-        let entry = match (source.last, source.parent) {
-            (Last::Nothing | Last::Here | Last::Above, _) => Err(Errno::EBUSY.into()),
-            (Last::Name(name), Node::Stored(from)) => match entry_of(edit, from, name) {
-                Ok(entry) => entry.ok_or(Refusal::Errno(Errno::ENOENT)),
-                Err(Refusal::Errno(errno)) => Err(errno.into()),
-                Err(elsewhere) => return Err(elsewhere),
-            },
-            (Last::Name(_), Node::Computed(_)) => Err(source.why_not(quiet, first, Errno::EPERM)),
-        };
-        // As in `add_name`. What is wrong with the first name comes after both directories.
+        let found = Source::lookup(edit, source, first)?;
         let of_second = |refusal| outside::of_second(me.area(), refusal);
         let second = other.by(quiet, me).map_err(of_second)?;
         other.lay_out(second);
-        let Node::Stored(from) = source.parent else {
-            let first = entry.err().unwrap_or(Errno::EPERM.into());
-            return Err(of_second(why_not_moved(quiet, second, first)));
+        let (from, entry) = match found {
+            Source::Stored(from, entry) => (from, entry),
+            Source::Computed(directory) => {
+                return why_not_moved(quiet, second, directory, source.has_slash)
+                    .map_err(of_second);
+            }
         };
         let target = Leaf::of(quiet, second).map_err(of_second)?;
         let to = match target.parent {
@@ -558,28 +581,40 @@ pub fn may_take(who: Who, directory: InodeId, inode: InodeId) -> Result<(), Errn
     }
 }
 
-/// Why a name in `/proc` doesn't move to where `second` leads, whose path is laid out. `first` says what is wrong with that name
-/// itself: `EPERM` when nothing is.
+/// As for stored names, a slash on either side of a rename requires the source to be a directory.
 #[inline(always)]
-fn why_not_moved(quiet: Quiet, second: Question, first: Refusal) -> Refusal {
-    let target = match Leaf::of(quiet, second) {
-        Ok(target) => target,
-        Err(refusal) => return refusal,
-    };
+fn why_not_moved(
+    quiet: Quiet,
+    second: Question,
+    directory: Result<bool, Refusal>,
+    source_slash: bool,
+) -> Result<bool, Refusal> {
+    let target = Leaf::of(quiet, second)?;
     let Node::Computed(_) = target.parent else {
-        return Errno::EXDEV.into();
+        return Err(Errno::EXDEV.into());
     };
     let Last::Name(_) = target.last else {
-        return Errno::EBUSY.into();
+        return Err(Errno::EBUSY.into());
     };
-    if first == Refusal::Errno(Errno::EPERM) {
-        target.why_not(quiet, second, Errno::EPERM)
-    } else {
-        first
+    let directory = directory?;
+    target.is_proc_directory(quiet, second)?;
+    if (source_slash || target.has_slash) && !directory {
+        return Err(Errno::ENOTDIR.into());
     }
+    Err(Errno::EPERM.into())
 }
 
 // Removing
+
+/// A slash requires a directory, and unlink cannot remove one.
+#[inline(always)]
+fn unlink_slash(directory: bool) -> Errno {
+    if directory {
+        Errno::EISDIR
+    } else {
+        Errno::ENOTDIR
+    }
+}
 
 /// Whether something is left for [`reap`].
 #[inline(always)]
@@ -601,17 +636,18 @@ fn remove_name(
             Last::Here => return Err(Errno::EINVAL.into()),
             Last::Above => return Err(Errno::ENOTEMPTY.into()),
         };
-        let parent = leaf.in_store(edit.quiet(), question, Errno::EPERM)?;
+        let parent = leaf.in_store(edit.quiet(), question, |parent, directory| {
+            let looks = question.thread.home().get();
+            match (wants_directory, leaf.has_slash) {
+                (true, _) => proc::rmdir_error(edit.quiet(), parent, question.who.uid, looks),
+                (false, true) => unlink_slash(directory),
+                (false, false) => Errno::EPERM,
+            }
+        })?;
         let entry = entry_of(edit, parent, name)?.ok_or(Errno::ENOENT)?;
         let inode = child_of(entry)?;
         if leaf.has_slash && !wants_directory {
-            // Only a directory has such a name, and this call removes none.
-            let errno = if is_directory(inode) {
-                Errno::EISDIR
-            } else {
-                Errno::ENOTDIR
-            };
-            return Err(errno.into());
+            return Err(unlink_slash(is_directory(inode)).into());
         }
         may_take(question.who, parent, inode)?;
         has_type(inode, wants_directory)?;

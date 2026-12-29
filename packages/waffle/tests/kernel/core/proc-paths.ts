@@ -65,8 +65,47 @@ export const pathCases: Cases = {
     f.equal("pipe", program.pipe(), 0)
     const path = `${PROC_FD}/${program.view.getInt32(OUT, true)}`
     f.equal("child", program.stat(`${path}/x`), Errno.NOTDIR)
-    for (const link of ["/dev/stdin/", "/dev/fd/"])
+    for (const link of ["/dev/stdin/", "/dev/fd/", `${path}/`])
       f.equal(link, h.world.by.unlink(h.task, AT_CWD, link), -Errno.NOTDIR)
+    f.isWhole(h)
+  },
+  "rmdir sees the descriptor link itself, even for an open directory"(f) {
+    const look = new Look(f)
+    const { h } = look
+    const path = `${PROC_FD}/${look.open("/open")}`
+    const rmdir = (name: string) => h.world.by.rmdir(h.task, AT_CWD, name)
+    f.equal("without slash", rmdir(path), -Errno.NOTDIR)
+    f.equal("with slash", rmdir(`${path}/`), -Errno.NOTDIR)
+    f.equal("unlink the link", h.world.by.unlink(h.task, AT_CWD, `${path}/`), -Errno.NOTDIR)
+    f.equal("unlink the directory", h.world.by.unlink(h.task, AT_CWD, `${PROC_FD}/`), -Errno.ISDIR)
+    f.equal("missing", rmdir(`${PROC_FD}/missing/`), -Errno.NOENT)
+    f.isWhole(h)
+  },
+  "rmdir checks permission before the type of a descriptor link in another process"(f) {
+    const look = new Look(f)
+    const { h, program } = look
+    h.as(OWNER)
+    f.equal("pipe", program.pipe(), 0)
+    const fd = program.view.getInt32(OUT, true)
+    const child = look.child()
+    const path = `/proc/${child.pid}/fd/${fd}/`
+    f.equal("child", h.world.by.rmdir(h.task, AT_CWD, path), -Errno.ACCES)
+    f.equal("own", h.world.by.rmdir(h.task, AT_CWD, `${PROC_FD}/${fd}/`), -Errno.NOTDIR)
+    look.ends(child)
+    f.isWhole(h)
+  },
+  "rename checks the mounts before a slash on either descriptor link"(f) {
+    const { h, program } = new Look(f)
+    f.equal("pipe", program.pipe(), 0)
+    const from = `${PROC_FD}/${program.view.getInt32(OUT, true)}`
+    const to = `${PROC_FD}/${program.view.getInt32(OUT + 4, true)}`
+    const rename = (a: string, b: string) => program.rename(AT_CWD, a, AT_CWD, b)
+    f.equal("source slash", rename(`${from}/`, to), Errno.NOTDIR)
+    f.equal("target slash", rename(from, `${to}/`), Errno.NOTDIR)
+    f.equal("missing target", rename(`${from}/`, `${PROC_FD}/missing`), Errno.NOENT)
+    f.equal("another mount", rename(`${from}/`, "/open/new"), StoreErrno.XDEV)
+    f.equal("link from", program.link(`${from}/`, "/open/new"), Errno.NOTDIR)
+    f.equal("link to", program.link("/open/a", `${to}/`), Errno.EXIST)
     f.isWhole(h)
   },
   "an O_PATH proc descriptor gives metadata but cannot read or change the file"(f) {

@@ -207,6 +207,21 @@ pub fn may_search(quiet: Quiet, uid: Uid, directory: ProcId) -> Result<(), Errno
         Err(Errno::EACCES)
     }
 }
+/// Linux proc_fd_permission lets a thread change its own fd directory. Only then does
+/// rmdir check the type of the entry, which is a link even for an open directory.
+#[inline(always)]
+pub fn rmdir_error(quiet: Quiet, parent: ProcId, uid: Uid, looks: Slot) -> Errno {
+    let Some(directory) = Subject::of(parent) else {
+        return Errno::ENOENT;
+    };
+    if directory.entry() != ProcEntry::Fds {
+        return Errno::EPERM;
+    }
+    if uid == Uid::ROOT || directory.home(quiet) == Some(looks) {
+        return Errno::ENOTDIR;
+    }
+    Errno::EACCES
+}
 /// The link of a descriptor says what that may do. `home` is the process that it is about.
 #[inline(always)]
 pub fn mode_of(subject: Subject, home: Option<Slot>) -> Mode {
