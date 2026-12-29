@@ -12,6 +12,7 @@ import {
 import type { FromWorker } from "../../../../../kernel/worker/messages.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
+import { until as eventually } from "../life/tools.ts"
 import { openBeside } from "../life/in-page.ts"
 import { fails, ioError, isCutOff, isRight, startTwice } from "./first-load.ts"
 
@@ -358,6 +359,21 @@ const preparedCases: readonly PageCase[] = [
 ]
 const loadedCases: readonly PageCase[] = [
   {
+    name: "registration creates an executable and release removes its unchanged file",
+    right: [false, "/work/hello\n", true],
+    async got({ runtime }) {
+      const path = "/work/hello"
+      const exists = async (): Promise<boolean> => Boolean(await runtime.filesystem.stat(path))
+      const before = await exists()
+      const source = async () => new Uint8Array(await (await fetch(TOOL_URL)).arrayBuffer())
+      const release = runtime.registerProgram(path, { source })
+      const { stdout } = await runtime.run(path)
+      release()
+      const removed = await eventually(async () => !(await exists()))
+      return [before, textOf(stdout.bytes), removed]
+    },
+  },
+  {
     name: "a program from the page's options runs, and is loaded once for all of its names",
     right: ["/usr/bin/tool a\n", "/usr/bin/tool b\n/opt/tools/other c\n", 1, "loaded"],
     got: (place) => {
@@ -577,6 +593,28 @@ const loadedCases: readonly PageCase[] = [
         after = (await place.sh("command -v tool || echo gone")).out
       })
       return early.concat(seen.releases, after, left)
+    },
+  },
+  {
+    name: "a removal waits for a script whose interpreter is a link",
+    right: [false, true],
+    async got({ runtime }) {
+      await (await runtime.filesystem.root("/work")).symlink("/usr/bin/dash", "shell")
+      const text = "echo up\nwhile sleep 0.05; do :; done\n"
+      const installation = await installPrograms(runtime, [
+        script("/usr/bin/stays", "/work/shell", text),
+      ])
+      let said = ""
+      const stdout = { onChunk: (bytes: Uint8Array) => void (said += textOf(bytes)) }
+      const running = runtime.spawn("/usr/bin/stays", [], { env: ENV, stdout })
+      await until(() => said !== "")
+      let isGone = false
+      const gone = installation.dispose().then(() => (isGone = true))
+      await sleep(SETTLE_MS)
+      const early = isGone
+      await running.kill()
+      await gone
+      return [early, isGone]
     },
   },
   {

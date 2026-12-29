@@ -1,6 +1,6 @@
 import { checksum, PAGE } from "../../kernel/core.ts"
-import { Damaged, Trouble, VolumeError } from "./damage.ts"
-import { type DiskFile, readAt, Unreadable } from "./disk-file.ts"
+import { Damaged, Outdated, Trouble, VolumeError } from "./damage.ts"
+import { type DiskFile, LOOKS_MOST, readAt, Unreadable } from "./disk-file.ts"
 import { APART, isRecordThereFrom, isThereFrom } from "./flushes.ts"
 import { hasGroupAbove } from "./segment-log.ts"
 import { SEGMENT, writeAll } from "./space.ts"
@@ -117,12 +117,13 @@ interface Place {
 }
 /** The same for a file in which the device cannot read one of them, or both. */
 const placesOf = (file: DiskFile): Place[] => PLACES.map((at) => placeAt(file, at))
-function placeAt(file: DiskFile, at: number): Place {
+function placeAt(file: DiskFile, at: number, looks = 1): Place {
   try {
     const words = wordsAt(file, at)
     return { words, state: judge(words) }
   } catch (error) {
     if (!(error instanceof Unreadable)) throw error
+    if (looks > 1) return placeAt(file, at, looks - 1)
     return { words: new Int32Array(ROOT_WORDS), state: Slot.UNREAD, unread: error }
   }
 }
@@ -138,6 +139,8 @@ export interface Roots {
   readonly whole: readonly Int32Array[]
   /** Why there may be another one. */
   readonly unread?: Unreadable
+  /** What is left of a record that isn't whole says that so many commits were saved, see `savedByPart`. */
+  readonly saved?: number
 }
 /** The same, and whether the device could read both places. */
 export function findRoots(file: DiskFile): Roots {
@@ -148,7 +151,11 @@ export function findRoots(file: DiskFile): Roots {
   const whole = places.filter(({ state }) => state === Slot.WHOLE).map(({ words }) => words)
   const unread = places.find((place) => place.unread)?.unread
   if (whole.length > 0)
-    return { whole: whole.toSorted((a, b) => b[R.GENERATION]! - a[R.GENERATION]!), unread }
+    return {
+      whole: whole.toSorted((a, b) => b[R.GENERATION]! - a[R.GENERATION]!),
+      unread,
+      saved: savedByPart(places),
+    }
   // Before anything is said of a file that may have a record: a new volume would go over it.
   if (unread) throw unread
   // The second record is written with the first commit. Without a trace of it, the first one never got as far as being saved.
@@ -166,6 +173,15 @@ export function findRoots(file: DiskFile): Roots {
   }
   if (has(Slot.TORN)) throw new Damaged("both root records")
   throw new VolumeError(Trouble.FOREIGN, "this file is not a volume")
+}
+
+/**
+ * A write that is cut off leaves a place with words of two records, or bytes of two in one word. Both told of commits that were saved, and
+ * no such mixture of their two numbers is above the higher one. So a place with a part of a record still tells of commits that are
+ * missing. After a start by the older tree, the first save goes over the only record that does.
+ */
+function savedByPart(places: readonly Place[]): number {
+  return places.find(({ state }) => state === Slot.TORN)?.words[R.LOG_SAVED] ?? 0
 }
 
 /**
@@ -408,6 +424,26 @@ export class Root {
     }
     if (this.left > 0 || !this.isSafe(place)) return
     for (const then of this.settled.splice(0)) then()
+  }
+
+  /**
+   * Before anything goes over a record that the mount could not read: the device is asked for it as often as for any other block. When
+   * it is newer than all that the mount knew, nobody has looked at what it leads to. Then it stays, and this throws. Only what we have
+   * tried to write there ourselves is no news: it can have got there although the write threw.
+   */
+  mustBeNewest(): void {
+    const { attempt } = this
+    const newest = this.record?.[R.GENERATION] ?? 0
+    for (const [place, known] of this.there.entries()) {
+      // The device can have given it when the mount had already gone by the other one.
+      const { words, state } = known
+        ? { words: known, state: judge(known) }
+        : placeAt(this.file, place * PAGE, LOOKS_MOST)
+      if (attempt && isSame(words, attempt)) continue
+      const isNewer = state === Slot.WHOLE && words[R.GENERATION]! > newest
+      if (isNewer || state === Slot.NEWER)
+        throw new Outdated("a root record that could not be read is newer than this mount")
+    }
   }
 
   /**

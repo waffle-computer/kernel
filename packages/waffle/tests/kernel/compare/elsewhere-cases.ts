@@ -1,20 +1,30 @@
 /**
- * Calls that lead into a directory whose files are not in the tables. Rust leaves each of them to whoever knows those files, but for
- * those that only ask what the tables say of an open file, and for its end.
+ * Calls that lead into a directory whose files are not in the tables. Whoever knows those files makes them, but for those that only ask what
+ * the tables say of an open file, and for its end.
  */
-import { FdFlag, SetTime, Whence } from "../../../kernel/abi/wire.ts"
+import { ENOTSUP, SetTime, Whence } from "../../../kernel/abi/wire.ts"
 import { Access, Ctl, Ioctl, LockMode, STAT_BYTES } from "../core.ts"
-import { FOLDER, mountOutside, mountProc, openInFolder, withKind } from "../core/outside.ts"
-import { childOf, type Cases, close, CREATE, CWD, dup2, neverWaits, open, stat } from "./case.ts"
+import {
+  FOLDER,
+  mountOutside,
+  mountProc,
+  openInFolder,
+  refuseThere,
+  withKind,
+} from "../core/outside.ts"
+import { childOf, type Cases, close, CREATE, CWD, dup2, joined, open, stat } from "./case.ts"
 import type { Answer, Program } from "./program.ts"
 
 const ROOM = 100
+/** By which locks know the file that is open. */
+const NUMBER = 7
 /** The next free descriptor after 0, and 16 bytes of `struct epoll_event`. */
 const EPOLL = 1
 const EVENT = new Uint8Array(16)
-/** `LOCK_EX`, and a lock of a process that `fd_lock` takes at once. */
-const EXCLUSIVE = 2
-const TAKE = 1
+/** What `flock` can do. */
+const Flock = { EXCLUSIVE: 2, UNLOCK: 8 } as const
+/** What `fd_lock` can do: ask who has a lock, and take one at once for the process or for the open file. */
+const Lock = { ASK: 0, TAKE: 1, TAKE_FOR_FILE: 4 } as const
 /** What `fd_statfs` tells. */
 const ROOM_BYTES = 88
 /** More than one call moves at once. */
@@ -30,11 +40,12 @@ function amongThem({ world }: Program): void {
   mountProc(world.root)
   const folder = mountOutside(world.files)
   openInFolder(world, folder)
-  openInFolder(world, folder, 0)
+  openInFolder(world, folder, { fd: 0, number: NUMBER })
 }
 /** What is open as 0 is there, to read and write. */
 function writable({ world }: Program): void {
-  openInFolder(world, mountOutside(world.files), 0, Access.Read | Access.Write)
+  const access = Access.Read | Access.Write
+  openInFolder(world, mountOutside(world.files), { fd: 0, access, number: NUMBER })
 }
 /** An `epoll` is open as well. */
 function watching(p: Program): void {
@@ -43,6 +54,10 @@ function watching(p: Program): void {
   if (epoll !== EPOLL) throw new Error(`epoll_create1: ${epoll}`)
 }
 const mounted = (p: Program): unknown => mountOutside(p.world.files)
+const rename = (p: Program, from: string, to: string): Answer =>
+  p.call("path_rename", CWD, from, CWD, to)
+const link = (p: Program, from: string, to: string): Answer =>
+  p.call("path_link", CWD, 0, from, CWD, to)
 const readlink = (p: Program, path: string): Answer => p.call("path_readlink", CWD, path, ROOM)
 /** Asks once about descriptor 0. */
 function poll(p: Program, awaited: number): Answer {
@@ -51,6 +66,10 @@ function poll(p: Program, awaited: number): Answer {
   return p.call("poll_oneoff", question, 1)
 }
 
+/**
+ * Rust asks whoever knows the files for these, who refuses here. TypeScript answers whatever it can say without anybody who knows them, so only
+ * the tables are compared: all of them stay as they were.
+ */
 const CALLS: Cases = {
   "look at a directory whose files are elsewhere": {
     prepare: mounted,
@@ -92,10 +111,6 @@ const CALLS: Cases = {
     prepare: amongThem,
     call: (p) => p.call("fd_filestat_ext", 0, STAT_BYTES),
   },
-  "ask for the flags of an open file that is elsewhere": {
-    prepare: amongThem,
-    call: (p) => p.call("fd_fdstat_get", 0),
-  },
   "read a file that is elsewhere": { prepare: amongThem, call: (p) => p.read(0, 10) },
   "read at a place in a file that is elsewhere": {
     prepare: amongThem,
@@ -104,6 +119,10 @@ const CALLS: Cases = {
   "read a long piece of a file that is elsewhere": {
     prepare: amongThem,
     call: (p) => p.read(0, LONG),
+  },
+  "read nothing from a file that is elsewhere": {
+    prepare: amongThem,
+    call: (p) => p.read(0, 0),
   },
   "read a file that is elsewhere into two pieces": {
     prepare: amongThem,
@@ -114,22 +133,6 @@ const CALLS: Cases = {
     prepare: writable,
     call: (p) => p.writeAt(0, 3, 10),
   },
-  "let a file that is elsewhere append": {
-    prepare: writable,
-    call: (p) => p.call("fd_fdstat_set_flags", 0, FdFlag.APPEND),
-  },
-  "never wait for a file that is elsewhere": {
-    prepare: amongThem,
-    call: (p) => neverWaits(p, 0),
-  },
-  "lock a file that is elsewhere": {
-    prepare: writable,
-    call: (p) => p.call("fd_flock", 0, EXCLUSIVE),
-  },
-  "lock a part of a file that is elsewhere": {
-    prepare: amongThem,
-    call: (p) => p.call("fd_lock", 0, TAKE, LockMode.READ, Whence.SET, 0, 1),
-  },
   "make an open file that is elsewhere longer": {
     prepare: writable,
     call: (p) => p.call("fd_filestat_set_size", 0, 10),
@@ -137,6 +140,30 @@ const CALLS: Cases = {
   "make a file that is elsewhere longer": {
     prepare: mounted,
     call: (p) => p.call("path_truncate", CWD, `${FOLDER}/a`, 10),
+  },
+  "rename a file that is elsewhere": {
+    prepare: mounted,
+    call: (p) => rename(p, `${FOLDER}/a`, "/open/new"),
+  },
+  "rename a file to a name that is elsewhere": {
+    prepare: mounted,
+    call: (p) => rename(p, "/open/a", `${FOLDER}/new`),
+  },
+  "rename a file from one name that is elsewhere to another one": {
+    prepare: mounted,
+    call: (p) => rename(p, `${FOLDER}/a`, `${FOLDER}/b/new`),
+  },
+  "rename a file that is elsewhere to a name in a directory that isn't there": {
+    prepare: mounted,
+    call: (p) => rename(p, `${FOLDER}/a`, "/open/nowhere/new"),
+  },
+  "give a file that is elsewhere a second name": {
+    prepare: mounted,
+    call: (p) => link(p, `${FOLDER}/a`, "/open/new"),
+  },
+  "give a file a second name that is elsewhere": {
+    prepare: mounted,
+    call: (p) => link(p, "/open/a", `${FOLDER}/new`),
   },
   "ask a file that is elsewhere how much there is to read": {
     prepare: amongThem,
@@ -174,14 +201,6 @@ const CALLS: Cases = {
     prepare: amongThem,
     call: (p) => p.call("tty_ioctl", 0, Ioctl.TCGETS),
   },
-  "poll a file that is elsewhere, to read": {
-    prepare: amongThem,
-    call: (p) => poll(p, Awaited.READ),
-  },
-  "poll a file that is elsewhere, to write": {
-    prepare: amongThem,
-    call: (p) => poll(p, Awaited.WRITE),
-  },
   "save a file that is elsewhere": {
     prepare: amongThem,
     call: (p) => p.call("fd_sync", 0),
@@ -194,6 +213,17 @@ const CALLS: Cases = {
     prepare: amongThem,
     call: (p) => p.call("fd_filestat_set_mode", 0, 0o600),
   },
+}
+/** What the tables say is enough for these. */
+const IN_TABLES: Cases = {
+  "poll a file that is elsewhere, to read": {
+    prepare: amongThem,
+    call: (p) => poll(p, Awaited.READ),
+  },
+  "poll a file that is elsewhere, to write": {
+    prepare: amongThem,
+    call: (p) => poll(p, Awaited.WRITE),
+  },
   "watch a file that is elsewhere": {
     prepare: watching,
     call: (p) => p.call("epoll_ctl", EPOLL, Ctl.ADD, 0, EVENT),
@@ -201,13 +231,6 @@ const CALLS: Cases = {
   "watch a file that is elsewhere no more": {
     prepare: watching,
     call: (p) => p.call("epoll_ctl", EPOLL, Ctl.DEL, 0, EVENT),
-  },
-}
-/** What the tables say is enough for these. */
-const IN_TABLES: Cases = {
-  "read nothing from a file that is elsewhere": {
-    prepare: amongThem,
-    call: (p) => p.read(0, 0),
   },
   "write a file that is elsewhere and open to read": {
     prepare: amongThem,
@@ -233,13 +256,44 @@ const IN_TABLES: Cases = {
     prepare: amongThem,
     call: (p) => childOf(p).pid,
   },
-  "leave a directory that is elsewhere": {
+}
+/** The tables say by which number locks know the file. */
+const LOCKS: Cases = {
+  "lock a file that is elsewhere": {
+    prepare: writable,
+    call: (p) => p.call("fd_flock", 0, Flock.EXCLUSIVE),
+  },
+  "lock a part of a file that is elsewhere": {
     prepare: amongThem,
-    call: (p) => p.call("chdir", "/"),
+    call: (p) => p.call("fd_lock", 0, Lock.TAKE, LockMode.READ, Whence.SET, 0, 1),
+  },
+  "lock a part of a file that is elsewhere for the open file": {
+    prepare: writable,
+    call: (p) => p.call("fd_lock", 0, Lock.TAKE_FOR_FILE, LockMode.WRITE, Whence.SET, 0, 0),
+  },
+  "ask who has a lock on a file that is elsewhere": {
+    prepare(p) {
+      amongThem(p)
+      p.call("fd_lock", 0, Lock.TAKE_FOR_FILE, LockMode.READ, Whence.SET, 3, 0)
+    },
+    call: (p) => p.call("fd_lock", 0, Lock.ASK, LockMode.WRITE, Whence.SET, 0, 0),
+  },
+  "give up the lock on a file that is elsewhere": {
+    prepare(p) {
+      writable(p)
+      p.call("fd_flock", 0, Flock.EXCLUSIVE)
+    },
+    call: (p) => p.call("fd_flock", 0, Flock.UNLOCK),
   },
 }
 /** What stands for them in the tables goes without anybody who knows the files. */
 const ENDS: Cases = {
+  // Rust tells whoever knows the file after the change, and the row is free only then. `core/told.ts` has every stop in between.
+  "leave a directory that is elsewhere": {
+    isInPieces: true,
+    prepare: amongThem,
+    call: (p) => p.call("chdir", "/"),
+  },
   // Rust empties the descriptor first, and the row of the process says that the rest is still to be done.
   "close a file that is elsewhere": {
     isInPieces: true,
@@ -260,10 +314,23 @@ const ENDS: Cases = {
     call: (p) => p.kernel.end(p.task.slot, 0),
   },
 }
-export const ELSEWHERE_CASES: Cases = {
-  ...Object.fromEntries(
-    Object.entries(CALLS).map(([name, each]) => [name, { ...each, notInRust: true }]),
+export const ELSEWHERE_CASES: Cases = joined(
+  Object.fromEntries(
+    Object.entries(CALLS).map(([name, each]) => [
+      name,
+      {
+        ...each,
+        call(p: Program): unknown {
+          refuseThere(p.world)
+          const answer = each.call(p)
+          p.bytes.fill(0)
+          const isRefused = answer === ENOTSUP || answer === -ENOTSUP
+          return p.kernel.core && !isRefused ? `it isn't asked: ${String(answer)}` : undefined
+        },
+      },
+    ]),
   ),
-  ...IN_TABLES,
-  ...ENDS,
-}
+  IN_TABLES,
+  LOCKS,
+  ENDS,
+)

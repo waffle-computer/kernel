@@ -2,7 +2,8 @@
 import { afterAll, expect, test } from "bun:test"
 import { Head, InodeField, isDirty, OpenFlag } from "../../kernel/core.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
-import { hasUnsaved } from "../../../store/disk/unsaved.ts"
+import { hasUnsaved, lastChange } from "../../../store/disk/unsaved.ts"
+import { FailingFile, Unflushed } from "../failing-file.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { mounted } from "../mounted.ts"
 import type { Programs } from "../programs.ts"
@@ -18,14 +19,13 @@ function put(store: Programs, path: string): number {
   return handle
 }
 /** All of it is saved: `/kept`, and a file that is still open and was deleted. */
-function saved() {
-  const file = new MemoryFile()
-  const { store } = mounted(file, SIZES)
+function saved(file = new MemoryFile()) {
+  const { store, disk } = mounted(file, SIZES)
   store.close(put(store, "/kept"))
   const nameless = put(store, "/gone")
   expect(store.unlink("/gone")).toBe(0)
   expect(store.sync()).toBe(0)
-  return { store, nameless, file }
+  return { store, disk, nameless, file }
 }
 type Later = (store: Programs, nameless: number) => unknown
 
@@ -68,6 +68,39 @@ test("what the disk has refused is unsaved, though it is in no list any more", (
   expect(store.sync()).toBeLessThan(0)
   expect(isDirty(w)).toBe(false)
   expect(hasUnsaved({ w, at })).toBe(true)
+})
+test("what a failed flush was for counts as unsaved, though it is in no list any more, and may be there", () => {
+  const file = new FailingFile()
+  const { store } = saved(file)
+  const { w, at } = store
+  const look = () => {
+    const { time, saved, mayBeThere } = lastChange({ w, at }, "tmp")
+    return { hasUnsaved: hasUnsaved({ w, at }), isUnsaved: time > saved, mayBeThere }
+  }
+  expect(look()).toEqual({ hasUnsaved: false, isUnsaved: false, mayBeThere: false })
+  expect(store.chmod("/kept", 0o600)).toBe(0)
+  expect(look()).toEqual({ hasUnsaved: true, isUnsaved: true, mayBeThere: false })
+  file.failSoon(Unflushed.THERE)
+  expect(store.sync()).toBeLessThan(0)
+  expect(isDirty(w)).toBe(false)
+  expect(look()).toEqual({ hasUnsaved: true, isUnsaved: true, mayBeThere: true })
+  // Nobody saves this any more.
+  expect(store.unlink("/kept")).toBe(0)
+  expect(look()).toEqual({ hasUnsaved: true, isUnsaved: true, mayBeThere: false })
+})
+test("what is in no commit yet when a flush fails can't be there", () => {
+  const file = new FailingFile()
+  const { store, disk } = saved(file)
+  const { w, at } = store
+  expect(store.chmod("/kept", 0o600)).toBe(0)
+  disk.putDown()
+  // Somebody has had the volume meanwhile, so a flush comes before the next commit.
+  expect(disk.isStillMine()).toBe(true)
+  file.failSoon(Unflushed.THERE)
+  expect(store.sync()).toBeLessThan(0)
+  expect(isDirty(w)).toBe(false)
+  const { time, saved: known, mayBeThere } = lastChange({ w, at }, "tmp")
+  expect([time > known, mayBeThere]).toEqual([true, false])
 })
 test("a list that is being changed just now holds nobody up, and counts as unsaved", () => {
   const { store, nameless } = saved()

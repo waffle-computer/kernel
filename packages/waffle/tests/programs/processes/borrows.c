@@ -4,31 +4,16 @@
 enum { BLOCK = 300000, FRAME = 3000, OLD = 0x5a, OF_CHILD = 0x11, OF_FORKED = 0x22, LATER_MS = 300 };
 
 #ifdef __wasi__
-/* The library has no `vfork` yet, so this is what one does. */
-enum { ENTER_VFORK = 6 | 0x400, LEAVE = 8 };
-#define CALL(module, name) __attribute__((import_module(module), import_name(name)))
-CALL("runtime_proc", "signal") extern int32_t proc_signal(int32_t signal, int32_t mode);
-CALL("runtime_proc", "fork_reserve") extern int32_t proc_fork_reserve(void);
-CALL("runtime_proc", "fork_resume") extern int32_t proc_fork_resume(void);
-/* Both have their names from the library, whose `fork` uses them too. A program may have this import only once. */
-CALL("wafflify", "suspend") extern int32_t __wafflify_suspend(int32_t arena, int32_t length);
-extern unsigned char __waffle_fork_arena[1 << 16];
+#include "../kernel-vfork.h"
 
 /* With its frame the parent has more on the stack than its child, which goes on without it. */
 __attribute__((noinline)) static pid_t borrow(void) {
   volatile unsigned char frame[FRAME];
   for (int at = 0; at < FRAME; at++) frame[at] = OLD;
-  proc_signal(0, ENTER_VFORK);
-  int32_t result = proc_fork_reserve();
-  if (result >= 0) {
-    __wafflify_suspend((int32_t)(uintptr_t)__waffle_fork_arena, sizeof __waffle_fork_arena);
-    result = proc_fork_resume();
-  }
-  proc_signal(0, LEAVE);
+  pid_t child = kernel_vfork();
   for (int at = 0; at < FRAME; at++)
     if (frame[at] != OLD) _exit(FAULT);
-  errno = result < 0 ? -result : 0;
-  return result < 0 ? -1 : result;
+  return child;
 }
 #else
 #define borrow vfork

@@ -1,12 +1,13 @@
 /** All programs of a page have one amount of memory together. Who takes it all must not keep a shell from starting something. */
-import { expect, spyOn } from "bun:test"
-import { bootReleased, bootWith, releasedPrograms } from "../check.ts"
+import { afterEach, expect, spyOn } from "bun:test"
+import { holderAmong, RetentionProbe } from "../../precise-retainers.ts"
+import { bootReleased as bootIt, bootWith, releasedPrograms } from "../check.ts"
 import { packed } from "../packed.ts"
 import { RELEASE } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
 import { ENOMEM } from "../../../kernel/abi/wire.ts"
 import { besideHost, sceneOf } from "../scene.ts"
-import { sh } from "../../../kernel/worker/driver.ts"
+import { sh } from "./driver.ts"
 import { brokenRules, Task } from "../core.ts"
 import { sizeOf, spareMemory } from "../../../kernel/worker/program.ts"
 import { EMPTY_TABLE, MOST_ENTRIES } from "../../../kernel/worker/long-work.ts"
@@ -22,11 +23,27 @@ import { growsShared, threaded } from "./threaded.ts"
 const LIMITS: MemoryLimits = { pages: 6144, spare: 2048, small: 256, shared: 1024 }
 const STEP = 256
 const REST_MS = 300
+/** The timer for that runs longer than its test. */
+const RESTS_LONG = { slots: 12, pages: 480, grown: 32, restMs: 600_000 }
 const FULL = 33
 /** So often a loop asks for what it never gets. */
 const REFUSALS = 100
 
 const EXIT = { module: "wasi_snapshot_preview1", name: "proc_exit", params: [I32], results: [] }
+
+const opened: SuspendHost[] = []
+/** The host stops after its test. Until then its timer and its wait for other Workers keep it, with the memories of its programs. */
+async function stopsLater(booting: Promise<SuspendHost>): Promise<SuspendHost> {
+  const host = await booting
+  opened.push(host)
+  return host
+}
+const bootReleased = (more?: Parameters<typeof bootIt>[0]): Promise<SuspendHost> =>
+  stopsLater(bootIt(more))
+const stopHosts = (): void => {
+  for (const host of opened.splice(0)) host.stop()
+}
+afterEach(stopHosts)
 
 /** Until it gets no more. */
 const never = [Op.LOOP, VOID].concat(
@@ -95,6 +112,22 @@ const isRight = ({ kernel, slots, files }: SuspendHost): void => {
   expect(brokenRules(kernel, files)).toEqual([])
   expect(kernel.memoryHeld()).toBe(slots.held)
 }
+
+testReleased(
+  "nothing keeps a host that has stopped, nor the memories of its programs",
+  async () => {
+    const once = async (): Promise<RetentionProbe> => {
+      const host = await bootReleased({ kept: RESTS_LONG })
+      await sh(host, "echo a | cat")
+      return new RetentionProbe(host)
+    }
+    const probe = await once()
+    stopHosts()
+    // The newest host counts the buffer that all hosts of a process share.
+    await bootReleased()
+    expect(await holderAmong([probe])).toBeUndefined()
+  },
+)
 
 testReleased(
   "what programs had is given back, also after forks, traps and signals",
@@ -284,11 +317,11 @@ testReleased("one with threads asks only for what its shared memory lacks", asyn
   root.put("/work/first", leaves(0, had), 0o755)
   root.put("/work/next", leaves(3, all), 0o755)
   expect(await sh(host, "/work/first")).toMatchObject({ status: 0, err: "" })
-  expect(host.shared.held).toBe(had)
+  expect(host.kernel.sharedHeld()).toBe(had)
   using kept = await keeping(host, other)
   const { status, err } = await sh(host, "exec /work/next")
   expect({ status, err, kept: kept.pages }).toEqual({ status: 3, err: "", kept: 0 })
-  expect(host.shared.held).toBe(all)
+  expect(host.kernel.sharedHeld()).toBe(all)
   isRight(host)
 })
 testReleased("and so does a fork", async () => {
@@ -416,11 +449,11 @@ testReleased("an instance whose first bytes find no room gives its memory back",
     path: "/usr/bin/seven",
     aliases: [],
   })
-  const host = await bootWith(
-    rows,
-    (id) => (id === "seven" ? bytes : `${RELEASE}/${id}.wasm`),
-    undefined,
-    { memory: LIMITS, diagnostic: () => {} },
+  const host = await stopsLater(
+    bootWith(rows, (id) => (id === "seven" ? bytes : `${RELEASE}/${id}.wasm`), undefined, {
+      memory: LIMITS,
+      diagnostic: () => {},
+    }),
   )
   const { firstBytes } = host.instances
   host.instances.firstBytes = (image) => {
@@ -528,18 +561,18 @@ testReleased(
     const host = await withPrograms({ rest: growOnce(LIMITS.pages - LIMITS.spare - 600) })
     const { root } = await sceneOf(host)
     root.put("/work/shared", growsShared(STEP), 0o755)
-    const { kernel, shared, slots } = host
+    const { kernel, slots } = host
     const status = async (script: string): Promise<string> =>
       (await sh(host, `${script}; echo $?`)).out
     expect(await status("/work/rest")).toBe("0\n")
     // It begins with one page, so a fourth step would be too much.
     expect(await status("/work/shared")).toBe(`${Math.floor((LIMITS.shared - 1) / STEP)}\n`)
-    expect(shared.held).toBe(1 + 3 * STEP)
+    expect(kernel.sharedHeld()).toBe(1 + 3 * STEP)
     expect(kernel.memoryHeld()).toBe(slots.held)
     expect(await status("/work/rest")).toBe(`${FULL}\n`)
     // The next one gets the same memory, which is as large already.
     expect(await status("/work/shared")).toBe("3\n")
-    expect(shared.held).toBe(1 + 3 * STEP)
+    expect(kernel.sharedHeld()).toBe(1 + 3 * STEP)
     expect(brokenRules(kernel, host.files)).toEqual([])
   },
   60_000,
@@ -553,7 +586,7 @@ testReleased(
     expect((await sh(host, "/work/shared 2>/dev/null; echo $?")).out).toBe("126\n")
     // Nobody was asked to give something up for it.
     expect(host.counters.starved).toBe(0)
-    expect(host.shared.held).toBe(0)
+    expect(host.kernel.sharedHeld()).toBe(0)
   },
   60_000,
 )

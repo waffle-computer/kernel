@@ -1,4 +1,5 @@
 /** When the parent of a stopped program hears of it: once none of its threads runs, so nothing comes from it afterwards. */
+import { giveMemory } from "../given-memory.ts"
 import { afterAll, expect, test } from "bun:test"
 import { bootReleased, bootWith } from "../check.ts"
 import {
@@ -15,7 +16,7 @@ import {
 } from "../core.ts"
 import { testReleased } from "../program-tests.ts"
 import { chooseForFile, besideHost, sceneOf } from "../scene.ts"
-import { sh } from "../../../kernel/worker/driver.ts"
+import { sh } from "./driver.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
 import { I32, Op } from "../../../kernel/worker/wasm-code.ts"
 import { SECOND, scene, send, type Thread } from "./exec-scene.ts"
@@ -143,7 +144,7 @@ test("a program that waits only for its turn has not stopped yet", async () => {
 })
 test("a thread that forks sleeps until the others stand still", async () => {
   const { host, kernel, p, inside } = await bareHost()
-  kernel.addMemory(p.slot, SOME_PAGES)
+  giveMemory(kernel, p.slot, SOME_PAGES)
   // The second thread runs in another Worker.
   const other = (await besideHost(host, 1)).kernel
   other.begin()

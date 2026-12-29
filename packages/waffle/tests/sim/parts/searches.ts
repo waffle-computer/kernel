@@ -2,8 +2,13 @@
 import type { Search } from "../lock/scripted.ts"
 import { epollSearchesOf } from "./epoll/orders.ts"
 import { epoll } from "./epoll/suite.ts"
+import { familyLists } from "./families/mistakes.ts"
+import { familySearchesOf } from "./families/orders.ts"
+import { families } from "./families/suite.ts"
 import { fastSearchesOf } from "./fast/orders.ts"
 import { fastCalls } from "./fast/suite.ts"
+import { fifoSearchesOf } from "./fifo/orders.ts"
+import { fifo } from "./fifo/suite.ts"
 import { fileLockSearches } from "./file-locks/orders.ts"
 import { keptFileSearchesOf } from "./kept-files/orders.ts"
 import { keptFiles } from "./kept-files/suite.ts"
@@ -15,18 +20,22 @@ import { TerminalProperty } from "./terminal/properties.ts"
 import { terminal } from "./terminal/suite.ts"
 
 export const partSearches = {
+  ...familySearchesOf(families),
   ...maskSearchesOf(mask),
   ...fastSearchesOf(fastCalls),
   ...pipeSearches,
   ...epollSearchesOf(epoll),
+  ...fifoSearchesOf(fifo),
   ...fileLockSearches,
   ...keptFileSearchesOf(keptFiles),
   ...terminalSearchesOf(terminal),
 } satisfies Readonly<Record<string, Search>>
 type Name = keyof typeof partSearches
+const family = familyLists("")
 
 /** Those that take about ten seconds at the most. Together with the seeds they come to all rare states. */
 export const SHORT_LISTS: readonly Name[] = [
+  ...family.short,
   "every-turn-of-a-mask-change",
   "sent-while-it-is-held-back",
   "taken-over-in-a-fast-call",
@@ -39,6 +48,9 @@ export const SHORT_LISTS: readonly Name[] = [
   "every-end-of-one-epoll-change",
   "every-end-of-a-dropped-watch",
   "every-end-of-a-wait-for-news",
+  "short-visits-to-a-fifo",
+  "every-turn-of-a-fifo-open",
+  "every-end-of-a-fifo-open",
   "every-turn-of-two-file-locks",
   "every-turn-of-a-kept-file",
   "a-writer-that-sees-to-the-page",
@@ -52,6 +64,8 @@ export const SHORT_LISTS: readonly Name[] = [
   "input-thrown-away-during-a-read",
   "a-line-during-a-read",
   "a-read-out-of-time",
+  "a-key-just-after-a-read-has-taken-some",
+  "a-read-out-of-time-that-waits-for-the-lock",
   "every-end-of-a-shell",
 ]
 /**
@@ -64,6 +78,7 @@ export const ALSO_IN_ORDERS = {
   property: TerminalProperty.STOPS,
 } as const
 export const ONLY_IN_ORDERS = {
+  ...family.faults,
   "only-the-first-thread-looks-at-a-signal-for-all": "every-turn-of-a-mask-change",
   "let-in-without-a-look-for-signals": "every-turn-of-a-mask-change",
   "called-before-the-word-changes": "every-turn-of-a-mask-change",
@@ -77,6 +92,9 @@ export const ONLY_IN_ORDERS = {
   "more-room-without-a-note": "every-end-of-a-write",
   "added-watch-counted-without-a-note": "every-end-of-one-epoll-change",
   "one-shot-used-up-without-a-note": "every-end-of-a-wait-for-news",
+  "fifo-asleep-after-a-visit": "every-turn-of-a-fifo-open",
+  "fifo-open-counted-without-a-note": "every-end-of-a-fifo-open",
+  "fifo-recovery-never-finishes": "every-end-of-a-fifo-open",
   "wait-remembered-after-it-is-over": "every-turn-of-two-file-locks",
   "nobody-looks-again-after-a-death": "every-end-of-a-lock-change",
   "row-used-again-without-a-note": "every-end-of-a-lock-change",

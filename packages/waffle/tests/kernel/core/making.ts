@@ -9,6 +9,7 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Fate, tryAll } from "../../../../../lab/combined/core/stops.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
+import { listOf } from "../../../kernel/core/install/image-in-rust.ts"
 import { type Made, makePart } from "../../../kernel/core/making-in-rust.ts"
 import { Making, ORDER, type Order, partsOf } from "../../../kernel/core/making.ts"
 import {
@@ -23,18 +24,14 @@ import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { HOME } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import { NearDisk } from "../late/near-disk.ts"
-import { DEVICE_LINKS, installNow, SystemImage } from "../../../kernel/late/system-image.ts"
-import { OPEN_DIRS, TEMPORARY } from "../../../kernel/late/start-names.ts"
+import { installNow, SystemImage } from "../../../kernel/late/system-image.ts"
 import {
   Device,
   Head,
   isDirty,
-  MAX_TERMINALS,
   mountRow,
   newStat,
   PAGE_OWNER,
-  PTMX,
-  PTY_MAJOR,
   ROOT_INO,
   SOURCE_WORDS,
   StoreErrno,
@@ -358,6 +355,7 @@ function seldom(): void {
   make({ kind: Making.LATER, path: "/srv/a/", mode: 0o755, size: 1, source, isOfImage: true })
   make({ kind: Making.TEXT, path: "/srv/a/", mode: 0o644, bytes })
   make({ kind: Making.DIRECTORY, path: "/srv/a/" })
+  make({ kind: Making.TEXT, path: "/srv/a/", mode: 0o644, bytes, replaces: true })
   make({ kind: Making.DEVICE, path: "/srv/a/", device: 9, mode: 0o666 })
   make({ kind: Making.DEVICE, path: "/srv/b", device: 9, mode: 0o666 })
   make({ kind: Making.TEXT, path: "/srv/b/", mode: 0o644, bytes, replaces: true })
@@ -391,63 +389,6 @@ const image = (first: number, size: number): SystemImage =>
     })),
     bytes: new SharedArrayBuffer(size + PROGRAMS.length),
   })
-/** The list of `installNow`. */
-function startOf({ entries }: SystemImage): readonly Order[] {
-  const directory = (path: string): Order => ({ kind: Making.DIRECTORY, path })
-  const device = (path: string, number: number, mode = 0o666, gid?: number): Order => ({
-    kind: Making.DEVICE,
-    path,
-    device: number,
-    mode,
-    ...(gid !== undefined && { owner: { uid: 0, gid } }),
-  })
-  const mount = (path: string, pages: number, isComputed: boolean): Order => ({
-    kind: Making.MOUNT,
-    path,
-    mode: 0o755,
-    pages,
-    isComputed,
-  })
-  const { NULL, ZERO, FULL, RANDOM, URANDOM, TTY } = Device
-  const usual = Object.entries({
-    null: NULL,
-    zero: ZERO,
-    full: FULL,
-    random: RANDOM,
-    urandom: URANDOM,
-  })
-  const [TTY_GROUP, DEVICE_PAGES] = [5, 64]
-  return [
-    directory("/dev"),
-    directory("/proc"),
-    ...OPEN_DIRS.map((path): Order => ({
-      kind: Making.DIRECTORY,
-      path,
-      isNeeded: true,
-      owner: { uid: USER, gid: USER },
-    })),
-    { kind: Making.ATTRIBUTES, path: TEMPORARY.path, mode: TEMPORARY.mode },
-    mount("/dev", DEVICE_PAGES, false),
-    mount("/proc", 0, true),
-    ...usual.map(([name, number]) => device(`/dev/${name}`, number)),
-    ...Object.entries(DEVICE_LINKS).map(([name, target]): Order => ({
-      kind: Making.LINK,
-      path: `/dev/${name}`,
-      target,
-    })),
-    device("/dev/ptmx", PTMX, 0o666, TTY_GROUP),
-    device("/dev/tty", TTY, 0o666, TTY_GROUP),
-    directory("/dev/pts"),
-    device("/dev/pts/ptmx", PTMX, 0),
-    ...Array.from({ length: MAX_TERMINALS }, (_, i) => device(`/dev/pts/${i}`, PTY_MAJOR + i)),
-    ...entries.flatMap(({ paths, source, size }) =>
-      paths.flatMap((path): Order[] => [
-        { kind: Making.DIRECTORY, path: path.slice(0, path.lastIndexOf("/")), isNeeded: true },
-        { kind: Making.LATER, path, mode: 0o755, size, source, isOfImage: true },
-      ]),
-    ),
-  ]
-}
 /** A system as it begins, on an empty volume, with everything there, and with another image. */
 /** What the page does itself: programs of an older image go that this one doesn't have. */
 function dropFormer({ files }: World, orders: readonly Order[]): void {
@@ -469,8 +410,9 @@ function starts(durable: boolean): void {
     "the first start": image(100, 7000),
     "the second start": image(100, 7000),
     "another image": image(200, 9000),
+    "an image that begins with an empty program": image(300, 0),
   })) {
-    const orders = startOf(programs)
+    const orders = listOf(programs)
     const old = timesIn(world)
     const before = copyOf(live)
     clock.now += LATER
@@ -611,7 +553,7 @@ function cold(): void {
   const near = disks[0]!
   const { disk } = near
   const warm = new Hand(true).world
-  const orders = startOf(image(100, 7000)).concat(STOPPED)
+  const orders = listOf(image(100, 7000)).concat(STOPPED)
   /** What is in the tables beside the files is different with a disk, and so is what it has to save. */
   const filesOf = (of: World, old: ReturnType<typeof timesIn>, bring?: () => void): string[] =>
     treeOf(of, old, bring)
@@ -635,7 +577,7 @@ function cold(): void {
     wrong.push(...broken(world).map((text) => `${what}: ${text}`))
     if (waits < LEAST_WAITS) wrong.push(`${what}: it waited only ${waits} times`)
   }
-  const start = startOf(image(100, 7000))
+  const start = listOf(image(100, 7000))
   // The other orders have changed some of it.
   for (const order of start) make(order)
   for (const order of start) {

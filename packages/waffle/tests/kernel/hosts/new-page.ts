@@ -1,5 +1,5 @@
 /** The new kernel in a page. */
-import type { ExitStatus, Result } from "../../../kernel/worker/driver.ts"
+import type { ExitStatus, Result } from "../worker/driver.ts"
 import { current, ops } from "../../../../../lab/combined/page.ts"
 import { CASES, runCases } from "../../../../../lab/terminals/cases.ts"
 import { place, screens } from "../../../../../lab/terminals/page.ts"
@@ -74,7 +74,7 @@ class NewMachine implements Machine {
     return talk
   }
   async left(): Promise<readonly string[]> {
-    const { processes } = await current().call<{ processes: number }>("counts", [])
+    const processes = await ops.processesLeft!()
     return processes === 0 ? [] : [`${processes} processes go on`]
   }
   audit = (): Promise<readonly string[]> => current().audit()

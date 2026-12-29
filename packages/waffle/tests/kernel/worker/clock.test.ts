@@ -5,13 +5,14 @@ import { bytesOf, EXIT, SPAWN, text, times, WAITID, WRITE } from "../foreign/cod
 import { testReleased } from "../program-tests.ts"
 import { chooseForFile, sceneOf } from "../scene.ts"
 import { WaitOption } from "../../../kernel/abi/wire.ts"
-import { sh } from "../../../kernel/worker/driver.ts"
+import { sh } from "./driver.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
 import { I32 } from "../../../kernel/worker/wasm-code.ts"
 import { build, call, constant, DROP } from "./module.ts"
 import { makeWorld, newWorker, OTHER } from "../world.ts"
 import { Host } from "../../../kernel/worker/host.ts"
 import { Job, P, ProcState, type Task } from "../core.ts"
+import type { Image } from "../../../kernel/worker/program.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 
 await chooseForFile(afterAll)
@@ -44,7 +45,7 @@ function scene() {
     options: {},
     mayQueue: () => true,
     missed: () => {},
-    room: { drop: () => {} },
+    room: { leave: () => {} },
     instances: { give: () => {} },
   }
   const counted = (): number => kernel.proc(program.slot, P.Cpu)
@@ -196,4 +197,28 @@ testReleased("a program that starts others has all the time that it has computed
 })
 testReleased("all the time that programs have computed is counted, and each once", async () => {
   expect(await counted(true)).toEqual([0, 2 * ROUNDS * TICK_MS])
+})
+testReleased("a driver that waits before the first program runs has used no CPU time", async () => {
+  let now = RAN_MS
+  class SlowStart extends SuspendHost {
+    protected override enter(image: Image): void {
+      // Setting up the first program took the whole slice. Its driver waits before any program has stopped.
+      if (this.counters.turns === 0) now += TICK_MS
+      super.enter(image)
+    }
+  }
+  const host = await bootReleased({ Host: SlowStart, sliceMs: 1 })
+  const clock = spyOn(performance, "now").mockImplementation(() => now)
+  try {
+    const stdout = (): void => {
+      now += TICK_MS
+    }
+    const { status } = await sh(host, "echo", { stdout, atOnce: true })
+    expect(status).toBe(0)
+    expect(host.counters.turns).toBeGreaterThan(0)
+    expect(host.kernel.ranIn(host.kernel.worker)).toBe(TICK_MS)
+  } finally {
+    clock.mockRestore()
+    host.stop()
+  }
 })

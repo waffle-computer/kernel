@@ -3,19 +3,24 @@
 use crate::calls::{Caller, begin, can_be_path};
 use crate::create::{Maker, NewInode};
 use crate::entries::take_away;
-use crate::files::{find_node, open_nodes};
+use crate::files::open_nodes;
 use crate::inodes::{Times, dirty_inode};
+use crate::making::find_for_page;
 use crate::names::{let_die, lose_name, reap_apart};
-use crate::path::Who;
-use crate::stat::{Head64, Question};
+use crate::outside;
+use crate::path::{Who, skip_slashes};
+use crate::rights::expect;
+use crate::rooted::keeps_name;
+use crate::signals::rows_in_use;
 use crate::whole_path::name_in;
 use abi::layout::{Errno, FileType, MountState, mode_flag};
 use abi::{Answer, Refusal, Small};
+use ground::Cut;
 use ground::edit::{Edit, Names, edit};
 use ground::host;
-use ground::ids::{EntryId, InodeId, Node, VolumeId};
+use ground::ids::{EntryId, InodeId, Node, Slot, VolumeId};
 use ground::lock::{Outside, Quiet};
-use ground::tables::processes::{Gid, Uid};
+use ground::tables::area::{Area, Side};
 use ground::tables::store::{Mode, head};
 use ground::word::Named;
 
@@ -33,9 +38,9 @@ pub struct Room {
     pub pages: u32,
     pub own_room: u32,
 }
-/// Mounts a new, empty volume on a directory. The answer is its number. `mode` can have `NAMES_COMPUTED`, for `/proc`, and `pages` is
-/// how many its files may fill. When `own_room` is 1, these don't count for what all files in memory may have together. The path is
-/// on the stage, and begins at the root.
+/// Mounts a new, empty volume on a directory. The answer is its number. `mode` can have `NAMES_COMPUTED`, for `/proc`, or `OUTSIDE`, for
+/// a folder of the computer, and `pages` is how many its files may fill. When `own_room` is 1, these don't count for what all files in
+/// memory may have together. The path is on the stage, and begins at the root.
 #[unsafe(no_mangle)]
 pub extern "C" fn mount(caller: u32, mode: u32, pages: u32, own_room: u32, bytes: u32) -> Answer {
     let (me, mut outside) = begin(caller);
@@ -47,9 +52,10 @@ pub extern "C" fn mount(caller: u32, mode: u32, pages: u32, own_room: u32, bytes
 pub extern "C" fn unmount(caller: u32, bytes: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     edit(&mut outside, me.worker, |edit| {
-        let question = asked(me, bytes)?;
-        let root = directory_at(edit.quiet(), question)?;
-        let volume = mounted_at(root).ok_or(Errno::EINVAL)?;
+        let root = directory_at(edit.quiet(), me, bytes)?;
+        // One that is ending still has its root, but no name leads there any more.
+        let is_mounted = |volume: &VolumeId| volume.row().state().is(MountState::Mounted);
+        let volume = mounted_at(root).filter(is_mounted).ok_or(Errno::EINVAL)?;
         if is_busy(edit.quiet(), volume) {
             return Err(Errno::EBUSY.into());
         }
@@ -62,25 +68,6 @@ pub extern "C" fn unmount(caller: u32, bytes: u32) -> Answer {
     })
     .into()
 }
-/// The path on the stage. Only the page mounts, and it may go everywhere.
-#[inline(always)]
-fn asked(me: Caller, bytes: u32) -> Result<Question, Errno> {
-    can_be_path(bytes)?;
-    let who = Who {
-        uid: Uid::ROOT,
-        gid: Gid::ROOT,
-    };
-    Ok(Question {
-        area: me.area(),
-        who,
-        thread: me.thread,
-        start: Node::ROOT,
-        bytes,
-        follow: true,
-        path: Head64::at(me.area().staged(0)).cut(bytes),
-    })
-}
-
 #[inline(always)]
 fn mount_on(
     outside: &mut Outside,
@@ -91,7 +78,7 @@ fn mount_on(
 ) -> Result<Number, Refusal> {
     let ms = host::now(outside);
     edit(outside, me.worker, |edit| {
-        let covered = directory_at(edit.quiet(), asked(me, bytes)?)?;
+        let covered = directory_at(edit.quiet(), me, bytes)?;
         let volume = hide(edit, covered, mode, room, ms)?;
         Ok(Number(volume.index()))
     })
@@ -147,9 +134,39 @@ pub fn hide(
     edit.set(row.state(), MountState::Mounted);
     Ok(volume)
 }
+/// The directory at the path on the stage. The page can say beside the call which directory it has seen there. Then no other one
+/// will do. Without a path it is the one that the page says there itself, also when no path leads to it, because another volume hides it.
 #[inline(always)]
-fn directory_at(quiet: Quiet, question: Question) -> Result<InodeId, Refusal> {
-    as_directory(find_node(quiet, question)?)
+fn directory_at(quiet: Quiet, me: Caller, bytes: u32) -> Result<InodeId, Refusal> {
+    let asked = me.area().asked().at(0);
+    let node = match asked.from().get().filter(|_| bytes == 0) {
+        Some(seen) => {
+            keeps_name(asked)?;
+            seen
+        }
+        None => {
+            can_be_path(bytes)?;
+            match find_for_page(quiet, me, bytes, true) {
+                Err(Refusal::Outside) => Node::Stored(folder_at(me.area())?),
+                found => found?,
+            }
+        }
+    };
+    // Its row may have another file by now, or none.
+    if let Node::Stored(inode) = node {
+        expect(asked, Some(inode))?;
+    }
+    as_directory(node)
+}
+/// The path has led to a folder of the computer. The directory that stands for it is in the tables, and nothing can be mounted in it.
+#[inline(always)]
+fn folder_at(area: &Area) -> Result<InodeId, Errno> {
+    let left = outside::left(area, Side::First);
+    let rest = area.path(Side::Second).part(0, left.unread().get());
+    if skip_slashes(rest, 0, rest.len()) < rest.len() {
+        return Err(Errno::ENOTSUP);
+    }
+    left.directory().get().ok_or(Errno::ENOTSUP)
 }
 /// What can have a volume mounted on it.
 #[inline(always)]
@@ -184,7 +201,7 @@ fn lead(edit: Edit, name: EntryId, to: InodeId) {
     edit.open_names(Names::Move, to, to);
     edit.set(name.row().child(), Some(to));
 }
-/// Something in it is open or somebody's directory, or another volume is mounted in it.
+/// Something in it is open or somebody's directory, a `truncate` hasn't come to its end there, or another volume is mounted in it.
 #[inline(always)]
 fn is_busy(quiet: Quiet, volume: VolumeId) -> bool {
     let is_computed = VolumeId::computed().is_some_and(|(computed, _)| computed == volume);
@@ -192,7 +209,14 @@ fn is_busy(quiet: Quiet, volume: VolumeId) -> bool {
         Node::Stored(inode) => is_in(inode, volume),
         Node::Computed(_) => is_computed,
     });
+    let is_cut = |slot: Slot| {
+        slot.row()
+            .cuts()
+            .get()
+            .is_some_and(|inode| is_in(inode, volume))
+    };
     is_open
+        || rows_in_use(quiet).any(is_cut)
         || VolumeId::used().any(|other| {
             let name = other.row().name().get();
             let directory = name.and_then(|name| name.row().parent().get());

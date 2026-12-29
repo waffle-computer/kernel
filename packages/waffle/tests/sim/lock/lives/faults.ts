@@ -25,6 +25,21 @@ export const winsTheLockAgain = fault(
     }
 `,
 )
+/**
+ * Beside the exception for a system that was given up. There the lock may stay taken only by a Worker that was told to stop before it
+ * won, and that is gone or whose call was cut off with the lock. This one ends in good order.
+ */
+export const takesTheLockAtItsEnd = fault(
+  "told-to-stop-and-takes-the-lock-at-its-end",
+  FREE,
+  LIVES,
+  "    tables.kernel.chaos = undefined\n    tidied(tables, context)\n",
+  `    tables.kernel.chaos = undefined
+    tidied(tables, context)
+    const { mutex } = tables.kernel
+    if (isTold) Atomics.compareExchange(mutex.words, Head.LOCK, 0, mutex.mine)
+`,
+)
 
 export const faults = [
   // As the lock was before the change "Never let two Workers have the kernel's lock when one of them is ended".
@@ -75,7 +90,8 @@ export const faults = [
     "    for (let worker = 0; worker < MAX_WORKERS; worker++) this.mutex.retire(worker + 1)\n",
     "    for (let worker = 2; worker < MAX_WORKERS; worker++) this.mutex.retire(worker + 1)\n",
   ),
-  // Beside the exception for a system that was given up: there only one that is gone may leave the lock taken.
+  // Beside the exception for a system that was given up. There the lock may stay taken only by a Worker that was told to stop before it
+  // won, and that is gone or whose call was cut off with the lock. Nobody has told the page to stop.
   fault(
     "page-gives-up-and-keeps-the-lock",
     FREE,
@@ -159,6 +175,7 @@ export const faults = [
     "    this.onRetired()\n",
   ),
   winsTheLockAgain,
+  takesTheLockAtItsEnd,
   fault(
     "told-to-stop-and-keeps-what-it-had-left",
     ALONE,

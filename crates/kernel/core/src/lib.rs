@@ -17,6 +17,7 @@ mod commands;
 mod create;
 mod cuts;
 mod descriptors;
+mod disk;
 mod ends;
 mod entries;
 mod epoll;
@@ -38,6 +39,7 @@ mod ioctl;
 mod jobs;
 mod kill;
 mod leaf;
+mod lent;
 mod limits;
 mod listing;
 mod loads;
@@ -54,6 +56,8 @@ mod names;
 mod needs;
 mod notices;
 mod objects;
+mod outside;
+mod outside_calls;
 mod pages;
 mod path;
 mod pipes;
@@ -224,13 +228,13 @@ core::arch::global_asm!(
     "end_function",
     ".export_name take, take",
 );
-// `wait` answers four numbers, see `ends.rs`. The last one is a long one.
+// `wait` answers five numbers, see `ends.rs`. The last one is a long one.
 core::arch::global_asm!(
     ".functype wait_into (i32, i32, i32, i32) -> (i32)",
     ".globl wait",
     ".type wait, @function",
     "wait:",
-    ".functype wait (i32, i32, i32, i32) -> (i32, i32, i32, i64)",
+    ".functype wait (i32, i32, i32, i32) -> (i32, i32, i32, i32, i64)",
     "local.get 0",
     "local.get 1",
     "local.get 2",
@@ -243,11 +247,13 @@ core::arch::global_asm!(
     "local.get 0",
     "i32.load 8",
     "local.get 0",
+    "i32.load 12",
+    "local.get 0",
     "i64.load 16",
     "end_function",
     ".export_name wait, wait",
 );
-// So does `open_publication`, see `memory_groups/areas.rs`.
+// `open_publication` answers four words, see `memory_groups/areas.rs`.
 core::arch::global_asm!(
     ".functype open_publication_into (i32, i32, i32) -> (i32)",
     ".globl open_publication",

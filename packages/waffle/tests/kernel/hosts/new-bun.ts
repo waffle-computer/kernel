@@ -1,6 +1,6 @@
 /** The new kernel in Bun: its tables, its files and all programs in one thread. It has no disk. */
 import { bootWith } from "../check.ts"
-import { type ExitStatus, sh } from "../../../kernel/worker/driver.ts"
+import { type ExitStatus, sh } from "../worker/driver.ts"
 import { auditFiles, Kernel, PAGE_OWNER, PageInRust, programsLeft } from "../core.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { AsRoot } from "../../../kernel/page/own/as-root.ts"
@@ -13,6 +13,7 @@ import { Screens } from "../../../../../lab/terminals/screen.ts"
 import { openSession } from "../../../../../lab/terminals/session.ts"
 import type { Terminal } from "../../programs/case.ts"
 import { beginRoot, besideHost, endRoot } from "../scene.ts"
+import { whoWaits } from "../who-waits.ts"
 import type { World } from "../world.ts"
 import {
   beginWith,
@@ -58,8 +59,7 @@ function pageOf({ kernel: { memory, at }, core }: SuspendHost): {
   kernel.pageCore = inRust
   const files = new PageFiles(memory, at, new LastCalls(0), inRust?.files)
   watchesFor(kernel, files)
-  const { terminals } = addedTo(kernel)
-  return { files, screens: new Screens(inRust?.terminalsOf(terminals) ?? terminals) }
+  return { files, screens: new Screens(inRust?.terminals ?? addedTo(kernel).terminals) }
 }
 
 export class NewInBun implements Machine {
@@ -70,6 +70,8 @@ export class NewInBun implements Machine {
   private hasPython = false
   /** Kernels from before whose programs did not end. They still take time from this thread. */
   private readonly unended: Kernel[] = []
+  /** So many processes are there before any program. With the core in Rust the page has one for its files, and keeps it. */
+  private kept = 0
   constructor(
     private readonly programs: Programs,
     private readonly fileOf: (id: string) => string,
@@ -85,6 +87,7 @@ export class NewInBun implements Machine {
     const { files, screens } = pageOf(this.host)
     await addNameFiles(new AsRoot(files))
     this.screens = screens
+    this.kept = this.host.kernel.counts().processes
     this.scene = await besideHost(this.host)
     if (this.hasPython) await this.addPython()
   }
@@ -121,7 +124,7 @@ export class NewInBun implements Machine {
     const { host } = this
     const ran = await inTime(sh(host, "", launchOf(run)), run.limitMs)
     if (ran) return ran
-    const where = host.describe()
+    const where = this.whereabouts()
     await this.boot()
     return { out: "", err: `it did not end in ${run.limitMs} ms: ${where}`, status: HUNG }
   }
@@ -139,7 +142,7 @@ export class NewInBun implements Machine {
     return talk
   }
   async left(): Promise<readonly string[]> {
-    const { processes } = this.host.kernel.counts()
+    const processes = this.host.kernel.counts().processes - this.kept
     const before = this.unended.reduce((sum, kernel) => sum + programsLeft(kernel), 0)
     return (processes === 0 ? [] : [`${processes} processes go on`]).concat(
       before === 0 ? [] : [`${before} processes go on in a kernel from before`],
@@ -149,6 +152,10 @@ export class NewInBun implements Machine {
     const { kernel, files } = this.host
     return auditFiles(kernel, files).concat(kernel.audit(), auditAdded(kernel)).map(String)
   }
-  describe = async (): Promise<string> => this.host.describe()
+  private whereabouts(): string {
+    const { host } = this
+    return [host.describe()].concat(whoWaits(host.kernel)).join("\n")
+  }
+  describe = async (): Promise<string> => this.whereabouts()
   async dispose(): Promise<void> {}
 }

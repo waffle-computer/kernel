@@ -77,7 +77,7 @@ pub extern "C" fn fdstat(caller: u32, fd: i32) -> Answer {
         .into();
     }
     // Another thread may close it, and then somebody else gets the rows that this reads.
-    if me.has_threads() {
+    if !me.is_alone() {
         return lock::with(&mut outside, me.worker, |_| fdstat_of(me, fd)).into();
     }
     fdstat_of(me, fd).into()
@@ -86,11 +86,13 @@ pub extern "C" fn fdstat(caller: u32, fd: i32) -> Answer {
 fn fdstat_of(me: Caller, fd: i32) -> Result<FdStat, Refusal> {
     let file = me.descriptor(fd).ok_or(Errno::EBADF)?.file().row();
     let kind = file.kind().get();
-    let has_position = matches!(Behind::of(kind), Behind::Store);
-    let kind = if has_position {
-        type_of_stored(file)?
-    } else {
-        type_of(kind.ok_or(Refusal::NotHere)?)?
+    let behind = Behind::of(kind);
+    let has_position = matches!(behind, Behind::Store | Behind::Folder);
+    let kind = match behind {
+        Behind::Store => type_of_stored(file)?,
+        // The host has said so when the file was opened.
+        Behind::Folder => file.in_folder().get().kind(),
+        _ => type_of(kind.ok_or(Refusal::NotHere)?)?,
     };
     let flags = file.flags().get();
     Ok(FdStat {
@@ -134,8 +136,8 @@ fn type_of(kind: FileKind) -> Result<i32, Refusal> {
         | FileKind::Epoll
         | FileKind::Fifo
         | FileKind::Inotify
-        | FileKind::Process => wire::FT_UNKNOWN,
-        FileKind::Folder => return Err(Refusal::NotHere),
+        | FileKind::Process
+        | FileKind::Folder => wire::FT_UNKNOWN,
     })
 }
 /// `fcntl(F_SETFL)`. Everybody who shares the open file has the new flags.
@@ -151,9 +153,9 @@ pub extern "C" fn set_flags(caller: u32, fd: i32, flags: i32) -> Answer {
 #[inline(always)]
 fn set_flags_of(me: Locked, file: &File, flags: i32) -> Result<(), Refusal> {
     let behind = Behind::of(file.kind().get());
-    // The computer has to know them too.
+    // The computer has to know them first.
     if matches!(behind, Behind::Folder) {
-        return Err(Refusal::NotHere);
+        return Err(Refusal::Outside);
     }
     // The store looks there when it writes.
     if matches!(behind, Behind::Store) {
@@ -163,10 +165,18 @@ fn set_flags_of(me: Locked, file: &File, flags: i32) -> Result<(), Refusal> {
         let append = if appends { open_flag::APPEND } else { 0 };
         me.set(handle.flags(), others | append);
     }
+    change_flags(me, file, flags);
+    Ok(())
+}
+/// Those of them that a program can change.
+#[inline(always)]
+pub fn change_flags(me: Locked, file: &File, flags: i32) {
     let old = file.flags().get();
     let kept = old.flags() & !wire::CHANGEABLE_FLAGS;
-    me.set(file.flags(), old.with(kept | flags));
-    Ok(())
+    me.set(
+        file.flags(),
+        old.with(kept | flags & wire::CHANGEABLE_FLAGS),
+    );
 }
 
 /// Puts the open file at another number, and closes what is there.

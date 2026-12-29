@@ -3,7 +3,8 @@ import { Actor, ActorKilledError, type ActorWorld } from "./actor.ts"
 import { digestOf } from "./canonical.ts"
 import { TransferablePort, type ClonedMessage } from "./clone.ts"
 import type { Decisions, RecordedPick } from "./decisions.ts"
-import { errorCause } from "./errors.ts"
+import { withPlainAborts } from "./engine-errors.ts"
+import { errorCause, firstLineOf } from "./errors.ts"
 import { EventQueue, TICKS_PER_MS, type SimEvent, type Tick } from "./events.ts"
 import { globalsFor, type BrowserGlobals } from "./globals.ts"
 import type { ActorWork } from "./host.ts"
@@ -11,6 +12,7 @@ import { Channels, SimMessagePort } from "./ports.ts"
 import type { Program } from "./program.ts"
 import { PropertyLedger, WorldProperty } from "./properties.ts"
 import { RandomStream, type Seed } from "./random.ts"
+import { withStacksOfPrograms } from "./stacks.ts"
 import { timerQueue } from "./time.ts"
 import { Verdict, type TraceWriter } from "./trace.ts"
 import { WaiterTable } from "./waits.ts"
@@ -70,6 +72,7 @@ function hostTurn(): Promise<void> {
  * of the seed and the code. Run one world at a time in a process: microtasks are shared.
  */
 export class World implements ActorWorld {
+  private static running = false
   readonly properties = new PropertyLedger()
   readonly channels = new Channels((message) => this.describeMessage(message))
   readonly waiters = new WaiterTable()
@@ -287,16 +290,19 @@ export class World implements ActorWorld {
 
   failed(actor: Actor, error: unknown): void {
     if (error instanceof HostEscapeError || !actor.alive) return
+    const message = errorCause(error)
+    const cause = firstLineOf(message)
     this.properties.always(
       WorldProperty.NO_UNHANDLED_ERROR,
       false,
-      `${actor.id}: ${errorCause(error)}`,
-      `during event ${this.turn?.event.id ?? "none"}`,
+      `${actor.id}: ${cause}`,
+      `during event ${this.turn?.event.id ?? "none"}${message.slice(cause.length)}`,
     )
   }
 
   /** Run `scenario` to its end, or to the first violation. */
   async run(scenario: () => Promise<void>): Promise<Verdict> {
+    if (World.running) throw new Error("A World is already running in this process")
     this.add(this.scenario, {
       kind: "scenario",
       queue: this.scenario.callQueue,
@@ -307,8 +313,9 @@ export class World implements ActorWorld {
         )
       },
     })
+    World.running = true
     try {
-      const verdict = await this.runEvents()
+      const verdict = await withStacksOfPrograms(() => withPlainAborts(() => this.runEvents()))
       const { violation } = this.properties
       this.options.trace.end({
         end: verdict,
@@ -319,6 +326,7 @@ export class World implements ActorWorld {
       })
       return verdict
     } finally {
+      World.running = false
       for (const actor of this.actors) actor.end()
     }
   }

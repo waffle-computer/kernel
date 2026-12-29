@@ -2,6 +2,7 @@
  * A process with three threads, of which one runs another program while all of them leave the old one. One thread plays the page and
  * all Workers, so each case has exactly one order.
  */
+import { giveMemory } from "../given-memory.ts"
 import { expect } from "bun:test"
 import {
   Job,
@@ -12,13 +13,14 @@ import {
   P,
   PAGE_OWNER,
   ProcState,
-  SharedStore,
   THREAD_OVER,
   Task,
   begin as beginSystem,
   kernelLayout,
   signaled,
   valueOf,
+  Durable,
+  formatFiles,
 } from "../core.ts"
 import { newWorker, tablesFor, type World } from "../world.ts"
 import "../../../kernel/core-install.ts"
@@ -72,7 +74,7 @@ export function scene() {
   const { memory, words } = systemHere()
   words.fill(0)
   beginSystem(memory)
-  SharedStore.format(memory, at, false)
+  formatFiles(memory, at, Durable.NO)
   const page = newKernel(PAGE_OWNER)
   page.mutex.mayPark = false
   const begin = (worker: number, kind: Job): Kernel => {
@@ -91,7 +93,7 @@ export function scene() {
   starter.giveJob(slot, FIRST, start(Job.Exec))
   const first: Thread = { slot: home.nextJob(), kernel: home }
   home.finishJob(slot)
-  const shared = home.addMemory(slot, SOME_PAGES)
+  const shared = giveMemory(home, slot, SOME_PAGES)
   const addThread = (worker: number): Thread => {
     const kernel = begin(worker, Job.Thread)
     kernel.learnMemory(shared)

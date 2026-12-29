@@ -1,0 +1,161 @@
+# Written by `bun tests/kernel/compare/write-answers.ts`. Read each line that it has changed: is it what the case should show?
+
+the room of a file
+  path_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 64, free 50, of them for programs 50, files 0, free files 0
+  with a disk:
+    - path_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 64, free 50, of them for programs 50, files 0, free files 0
+    + path_statfs → 0, kind 0x46464157, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 0, free 0, of them for programs 0, files 0, free files 0
+  no Linux has checked this: `path_statfs`
+
+the room of a directory below an open one
+  path_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 64, free 50, of them for programs 50, files 0, free files 0
+  with a disk:
+    - path_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 64, free 50, of them for programs 50, files 0, free files 0
+    + path_statfs → 0, kind 0x46464157, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 0, free 0, of them for programs 0, files 0, free files 0
+  no Linux has checked this: `path_statfs`
+
+the room after a write
+  path_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 64, free 47, of them for programs 47, files 0, free files 0
+  with a disk:
+    - path_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 64, free 47, of them for programs 47, files 0, free files 0
+    + path_statfs → 0, kind 0x46464157, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 0, free 0, of them for programs 0, files 0, free files 0
+  no Linux has checked this: `path_statfs`
+
+the room of a volume in memory
+  path_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 16, free 14, of them for programs 14, files 0, free files 0
+  with a disk:
+    - path_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 16, free 14, of them for programs 14, files 0, free files 0
+    + path_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 16, free 14, of them for programs 14, files 256, free files 254
+  no Linux has checked this: `path_statfs`
+
+the room of /proc
+  path_statfs → 0, kind 0x9fa0, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 0, free 0, of them for programs 0, files 0, free files 0
+  no Linux has checked this: `world.files`
+
+the room of a file of /proc
+  path_statfs → 0, kind 0x9fa0, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 0, free 0, of them for programs 0, files 0, free files 0
+  no Linux has checked this: `world.files`
+
+the room of an open file by its name in /proc
+  path_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 64, free 50, of them for programs 50, files 0, free files 0
+  with a disk:
+    - path_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 64, free 50, of them for programs 50, files 0, free files 0
+    + path_statfs → 0, kind 0x46464157, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 0, free 0, of them for programs 0, files 0, free files 0
+  no Linux has checked this: `world.files`
+
+the room of a link in /proc
+  path_statfs → 0, kind 0x9fa0, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 0, free 0, of them for programs 0, files 0, free files 0
+  no Linux has checked this: `world.files`
+
+the room of a pipe by its name in /proc
+  path_statfs → 0, kind 0x50495045, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 0, free 0, of them for programs 0, files 0, free files 0
+  no Linux has checked this: `world.files`
+
+the room of a link
+  path_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 64, free 50, of them for programs 50, files 0, free files 0
+  with a disk:
+    - path_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 64, free 50, of them for programs 50, files 0, free files 0
+    + path_statfs → 0, kind 0x46464157, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 0, free 0, of them for programs 0, files 0, free files 0
+  no Linux has checked this: `path_statfs`
+
+the room of a link that leads nowhere
+  path_statfs → ENOENT
+  path_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 64, free 50, of them for programs 50, files 0, free files 0
+  answers 44,0
+  with a disk:
+    - path_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 64, free 50, of them for programs 50, files 0, free files 0
+    + path_statfs → 0, kind 0x46464157, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 0, free 0, of them for programs 0, files 0, free files 0
+  no Linux has checked this: `path_statfs`
+
+the room of what is not there
+  path_statfs → ENOENT
+  path_statfs → ENOTDIR
+  path_statfs → ENOENT
+  path_statfs → EBADF
+  answers 44,54,44,8
+  no Linux has checked this: `path_statfs`
+
+the room behind a directory that nobody else may enter
+  path_statfs → EACCES
+  no Linux has checked this: `path_statfs`
+
+the room of an open file
+  fd_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 64, free 50, of them for programs 50, files 0, free files 0
+  with a disk:
+    - fd_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 64, free 50, of them for programs 50, files 0, free files 0
+    + fd_statfs → 0, kind 0x46464157, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 0, free 0, of them for programs 0, files 0, free files 0
+  no Linux has checked this: `fd_statfs`
+
+the room of a file that has no name
+  fd_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 64, free 50, of them for programs 50, files 0, free files 0
+  with a disk:
+    - fd_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 64, free 50, of them for programs 50, files 0, free files 0
+    + fd_statfs → 0, kind 0x46464157, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 0, free 0, of them for programs 0, files 0, free files 0
+  no Linux has checked this: `fd_statfs`
+
+the room of a file that is only a name
+  fd_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 64, free 50, of them for programs 50, files 0, free files 0
+  with a disk:
+    - fd_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 64, free 50, of them for programs 50, files 0, free files 0
+    + fd_statfs → 0, kind 0x46464157, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 0, free 0, of them for programs 0, files 0, free files 0
+  no Linux has checked this: `fd_statfs`
+
+the room of an open file in memory
+  fd_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 16, free 16, of them for programs 16, files 0, free files 0
+  with a disk:
+    - fd_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 16, free 16, of them for programs 16, files 0, free files 0
+    + fd_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 16, free 16, of them for programs 16, files 256, free files 254
+  no Linux has checked this: `fd_statfs`
+
+the room of an open file of /proc
+  fd_statfs → 0, kind 0x9fa0, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 0, free 0, of them for programs 0, files 0, free files 0
+  no Linux has checked this: `world.files`
+
+the room of a device
+  fd_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 64, free 50, of them for programs 50, files 0, free files 0
+  with a disk:
+    - fd_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 64, free 50, of them for programs 50, files 0, free files 0
+    + fd_statfs → 0, kind 0x46464157, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 0, free 0, of them for programs 0, files 0, free files 0
+  no Linux has checked this: `fd_statfs`
+
+the room of a pipe
+  fd_statfs → 0, kind 0x50495045, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 0, free 0, of them for programs 0, files 0, free files 0 (2 times)
+  answers 0,0
+  no Linux has checked this: `fd_statfs`
+
+the room of a FIFO
+  fd_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 64, free 50, of them for programs 50, files 0, free files 0
+  with a disk:
+    - fd_statfs → 0, kind 0x1021994, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 64, free 50, of them for programs 50, files 0, free files 0
+    + fd_statfs → 0, kind 0x46464157, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 0, free 0, of them for programs 0, files 0, free files 0
+  no Linux has checked this: `fd_statfs`
+
+the room of a terminal
+  fd_statfs → 0, kind 0x1cd1, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 0, free 0, of them for programs 0, files 0, free files 0
+  no Linux has checked this: `fd_statfs`
+
+the room of an epoll
+  fd_statfs → 0, kind 0x9041934, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 0, free 0, of them for programs 0, files 0, free files 0
+  no Linux has checked this: `epoll_create1`
+
+the room of an eventfd
+  fd_statfs → 0, kind 0x9041934, of blocks of 4096, names up to 255, pieces of 4096, flags 32, blocks 0, free 0, of them for programs 0, files 0, free files 0
+  no Linux has checked this: `eventfd`
+
+the room of what is not open
+  fd_statfs → EBADF (3 times)
+  answers 8,8,8
+  no Linux has checked this: `fd_statfs`
+
+the room for a record of another size
+  fd_statfs → EINVAL
+  path_statfs → EINVAL
+  fd_statfs → EINVAL
+  answers 28,28,28
+  no Linux has checked this: `fd_statfs`
+
+the room for a record outside
+  fd_statfs → EFAULT (2 times)
+  path_statfs → EFAULT
+  answers 21,21,21
+  no Linux has checked this: `fd_statfs`

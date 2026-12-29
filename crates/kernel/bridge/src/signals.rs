@@ -6,8 +6,8 @@ use crate::turns::{
     Call, Done, caller, elsewhere, finish, mask_turns, missed, returns, returns_quietly, taken,
     turns,
 };
-use crate::waits::{Handled, Tries};
-use crate::{Here, host, once_free, or_negative, registers};
+use crate::waits::{Handled, Tries, deadline};
+use crate::{Here, again, host, once_free, or_negative, registers};
 use abi::Numbered;
 use abi::child::became;
 use abi::layout::{
@@ -43,8 +43,6 @@ mod slow {
         pub safe fn sigsuspend(mask: u32, bytes: u32) -> i32;
         #[link_name = "runtime_proc.sigtimedwait"]
         pub safe fn sigtimedwait(set: u32, signal: u32, info: u32, time: u32) -> i32;
-        #[link_name = "runtime_proc.claim_signal"]
-        pub safe fn claim_signal(info: u32) -> i32;
         #[link_name = "runtime_proc.signal"]
         pub safe fn signal(signal: i32, mode: i32) -> i32;
     }
@@ -111,6 +109,28 @@ const READ_ONLY: i32 = -1;
 /// a signal where it is, as the C library does while it has a lock of its own.
 const LOOKS: u32 = 3;
 
+enum MaskUse {
+    Change,
+    Wait,
+}
+
+/// A plain lane call starts again on a stack that can wait for the handler. Cancellation
+/// prevents a new wait, but the program's own mask change must still take effect.
+#[inline(always)]
+fn before_mask(purpose: MaskUse) -> Result<(), Errno> {
+    if again::hands_on(0) {
+        return Err(Errno::EINTR);
+    }
+    #[cfg(feature = "lane")]
+    let result = host::before_mask();
+    #[cfg(not(feature = "lane"))]
+    let result = host::run_handlers();
+    if matches!(purpose, MaskUse::Wait) && result != wire::SUCCESS {
+        return Err(Errno::EINTR);
+    }
+    Ok(())
+}
+
 /// `set` and `old` are 0 when the program has none.
 #[inline(always)]
 fn change(how: i32, set: u32, old: u32) -> Here<u32> {
@@ -127,10 +147,14 @@ fn change(how: i32, set: u32, old: u32) -> Here<u32> {
         }
     };
     let mut changed = kernel::mask(caller(), change, bits).result();
-    if changed.is_err() {
+    if matches!(changed, Err(StopOf::Refused(RefusalOf::Busy))) {
         changed = change_locked(how & wire::NO_DISPATCH == 0, change, set).result();
     }
-    let before = changed.ok()?;
+    let before = match changed {
+        Ok(before) => before,
+        Err(StopOf::Refused(RefusalOf::Errno(failure))) => return Some(Err(failure)),
+        Err(_) => return None,
+    };
     if old != 0 {
         out.put_long::<0>(for_program(before));
     }
@@ -143,21 +167,17 @@ fn change(how: i32, set: u32, old: u32) -> Here<u32> {
 fn change_locked(may_handle: bool, change: i32, set: u32) -> Reply {
     let mut left = if may_handle { LOOKS } else { 0 };
     while left > 0 && has_come() {
-        // A lane runs handlers only when a call is over.
-        if cfg!(feature = "lane") {
-            return not_here();
+        if let Err(errno) = before_mask(MaskUse::Change) {
+            return Err::<u32, Errno>(errno).into();
         }
-        host::run_handlers();
         left -= 1;
     }
     let Some(bits) = mask_at(set) else {
         return not_here();
     };
     let before = kernel::mask(caller(), READ_ONLY, 0);
-    match once_free(|| kernel::set_mask(caller(), change, bits)) {
-        Some(Ok(_)) => before,
-        _ => not_here(),
-    }
+    let changed = once_free(|| kernel::set_mask(caller(), change, bits));
+    crate::replied(changed.map(|result| result.map(|_| before)))
 }
 #[inline(always)]
 fn not_here() -> Reply {
@@ -189,11 +209,9 @@ impl Masked {
             if left == 0 || !kernel::holds_back(caller(), mask) {
                 return Some(Ok(Masked::with(Some(mask))));
             }
-            // A lane runs handlers only when a call is over.
-            if cfg!(feature = "lane") {
-                return None;
+            if let Err(errno) = before_mask(MaskUse::Wait) {
+                return Some(Err(errno.into()));
             }
-            host::run_handlers();
             left -= 1;
         }
     }
@@ -275,7 +293,7 @@ fn take(set: u32, signal: u32, info: u32, time: u32) -> Here<u32> {
         let Some(time) = milliseconds(time) else {
             return Some(Err(Errno::EINVAL.into()));
         };
-        tries = tries.until(host::now() + time);
+        tries = tries.until(deadline(host::now() + time, time));
     }
     let mut sender = (0, 0);
     let taken = tries.until_over(|how| {
@@ -298,32 +316,29 @@ fn take(set: u32, signal: u32, info: u32, time: u32) -> Here<u32> {
 /// before it returns.
 #[unsafe(export_name = "runtime_proc.claim_signal")]
 pub extern "C" fn claim_signal(info: u32) -> Done {
-    let claimed = claim(info);
-    if claimed.is_some() {
-        taken(Call::ClaimSignal);
-    } else {
-        missed(Call::ClaimSignal, 0, 0);
-    }
-    returns_quietly(claimed.unwrap_or_else(|| slow::claim_signal(info)))
-}
-#[inline(always)]
-fn claim(info: u32) -> Option<i32> {
     mask_turns();
-    let info = Span::of(info, INFO_BYTES)?;
+    taken(Call::ClaimSignal);
+    let Some(info) = Span::of(info, INFO_BYTES) else {
+        return returns_quietly(-(Errno::EFAULT as i32));
+    };
     loop {
         let (reply, pid, status) = registers::take_signal(0, step::HANDLES);
         match reply.result() {
             // None is due.
-            Ok(0) => return Some(0),
+            Ok(0) => return returns_quietly(0),
             Ok(taken) => {
                 let taken = taken - 1;
                 tell(info, taken, (pid, status));
                 let signal = taken & claimed::SIGNAL;
                 host::handles(signal as i32);
-                return Some(from_tables(signal));
+                return returns_quietly(from_tables(signal));
             }
             Err(StopOf::Refused(RefusalOf::Busy)) => host::wait_for_lock(),
-            Err(_) => return None,
+            Err(StopOf::Refused(RefusalOf::Errno(failure))) => {
+                return returns_quietly(-failure.number());
+            }
+            // HANDLES never parks or asks the host for data, even when no signal is due.
+            Err(_) => core::arch::wasm32::unreachable(),
         }
     }
 }

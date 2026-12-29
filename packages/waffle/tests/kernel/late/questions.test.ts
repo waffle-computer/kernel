@@ -1,6 +1,7 @@
 /** What a process asks the page while signal handlers of it ask too. */
 import { afterAll, expect, test } from "bun:test"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
+import type { PageCore } from "../../../kernel/core/page.ts"
 import { QuestionsInRust } from "../../../kernel/core/questions-in-rust.ts"
 import { Waiting, type Waiter } from "../../../kernel/late/waiting.ts"
 import { Core } from "../core/builds.ts"
@@ -17,28 +18,34 @@ const [OUTER, INNER, DEEPER] = [11, 12, 13] as const
 const NO_NAME = 0
 const LOST = -StoreErrno.IO
 
-function scene() {
+interface Scene {
+  /** Whether the page has its own instance of the core in Rust. */
+  readonly isReady?: () => boolean
+}
+function scene({ isReady = () => true }: Scene = {}) {
   const world = makeWorld()
   const questions = new Questions(world.store)
   const words: Partial<Record<P, number>> = { [P.State]: ProcState.Running, [P.Pid]: PID }
-  let woken = 0
+  const before = world.kernel.proc(SLOT, P.Wake)
   const kernel = {
     proc: (_slot: number, field: P) => words[field] ?? 0,
-    wakeProcess: () => void woken++,
+    wakeProcess: (slot: number) => world.kernel.wakeProcess(slot),
   } as unknown as Kernel
   // The process asks in the same way on both cores, and the page answers with its own.
-  const answers =
-    core === Core.TYPESCRIPT
-      ? questions
-      : new QuestionsInRust(new OwnPage(world).core).beside(questions)
-  const waiting = new Waiting(kernel, answers)
+  const inRust = (): QuestionsInRust => {
+    const page = new OwnPage(world).core
+    const ask: PageCore["ask"] = (call) => (isReady() ? page.ask(call) : undefined)
+    return new QuestionsInRust({ ask })
+  }
+  const answers = core === Core.TYPESCRIPT ? undefined : inRust()
+  const waiting = new Waiting(kernel, questions, answers)
   const waiters = new Map<number, Waiter>()
   questions.tell = (question: Question) => void waiters.set(question.what, waiting.of(question))
   return {
     questions,
     waiting,
     words,
-    woken: () => woken,
+    woken: () => world.kernel.proc(SLOT, P.Wake) - before,
     ask: (what: number) => questions.ask(SLOT, 1, what, NO_NAME, {}),
     waits: (what: number) => waiting.has(waiters.get(what)!),
     answer: (what: number, errno: number) => waiting.answer(waiters.get(what)!, errno),
@@ -172,4 +179,16 @@ test("a process looks again after an answer without an errno", () => {
   answer(OUTER, 0)
   expect(ask(OUTER)).toBe(BLOCK)
   expect(waits(OUTER)).toBe(true)
+})
+
+test.skipIf(core === Core.TYPESCRIPT)("an answer waits until the page has its core", () => {
+  let isReady = false
+  const { waiting, ask, answer, waits, woken } = scene({ isReady: () => isReady })
+  expect(ask(OUTER)).toBe(BLOCK)
+  answer(OUTER, LOST)
+  waiting.answerAgain()
+  expect([waits(OUTER), woken(), ask(OUTER)]).toEqual([true, 0, BLOCK])
+  isReady = true
+  waiting.answerAgain()
+  expect([ask(OUTER), woken()]).toEqual([LOST, 1])
 })

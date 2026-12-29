@@ -14,7 +14,7 @@ import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
 import { LANES } from "../../../kernel/core.ts"
 import { packStart } from "../../../kernel/worker/start-request.ts"
 import { SystemImage } from "../../../kernel/late/system-image.ts"
-import { CountedMemory } from "../../../kernel/page/counted-memory.ts"
+import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import { declareSharedMemoryPlatform } from "../../../memory/platform.ts"
 import { SharedMemoryLedger } from "../../../memory/reservations.ts"
@@ -36,6 +36,7 @@ import {
 import { buildOf, Core } from "../core/builds.ts"
 import { coreFile, isInRust } from "../core/files.ts"
 import { sourceOf } from "../core/source.ts"
+import { chosenCore } from "./systems.ts"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-worker.ts"
 import { PlayedClock, PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
 
@@ -116,6 +117,7 @@ async function boot(options: Pick<SystemOptions, "core"> = {}) {
   const locks = new PlayedLocks()
   const reloads: string[] = []
   system = await System.boot({
+    ...chosenCore,
     locks,
     counted: new CountedMemory(ledger.openRuntime(platform)),
     onError: (error) => void errors.push(String(error)),
@@ -141,6 +143,7 @@ function file(ino: number) {
 
 test("a page starts the Worker that answers with the first program that needs it, and only one", async () => {
   const { system } = await boot()
+  expect(Boolean(system.core)).toBe(isInRust())
   expect(those(LANE_WORKER)).toEqual([])
   const [one, other] = await Promise.all([system.openLanes(), system.openLanes()])
   expect(one).toBe(other)

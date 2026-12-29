@@ -4,7 +4,7 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Message, TypeFlag } from "../../../kernel/abi/socket-wire.ts"
-import { Clock, FdFlag } from "../../../kernel/abi/wire.ts"
+import { ChildCode, Clock, FdFlag } from "../../../kernel/abi/wire.ts"
 import {
   FD_CLOEXEC,
   FILE_BASE,
@@ -52,6 +52,7 @@ const [SHORT_MS, LONG_MS] = [20, 100_000]
 const RAN_AND_RESTARTS = 1 | 2
 /** The TypeScript core tells the same room at each wait, for as long as there is some. */
 const ROOM_ON_TERMINAL = "room on a terminal is told once for each change"
+const BROADCAST = "a signalfd gets one edge per pending signal from a broadcast or a child"
 const CALLS = ["epoll_create1", "epoll_ctl", "epoll_pwait"] as const
 
 function programOf(): readonly [h: Hand, program: EventProgram] {
@@ -615,23 +616,59 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the signal", program.told, "3 in")
     isGood(f, h)
   },
-  // TypeScript still sends some of them, as when it ends a child, and tells no `epoll`. Whoever asks again and again hears of it.
-  "a signal that the core in TypeScript sends"(f) {
+  "a signal from the host reaches a signalfd"(f) {
     const [h, program] = programOf()
     const { kernel } = h.world
     const epoll = program.epoll()!
     const signals = program.signalfd(-1, setOf(Signal.INT))!
     kernel.changeMask(h.task.slot, MaskChange.Block, 1 << Signal.INT)
-    program.watch(epoll, signals)
+    // The TypeScript sender never records the edge. Its level watch still sees the signal.
+    const edge = kernel.core ? EDGE : 0
+    program.watch(epoll, signals, Ready.In | edge)
     tells(f, program, epoll, "nothing", "")
-    kernel.kill(h.task.pid, Signal.INT)
+    const absent = 30_000
+    f.equal("no such process", kernel.kill(absent, Signal.INT), -Errno.SRCH)
+    if (kernel.core) {
+      const stale = kernel.core.signalProcess(h.task.pid, Signal.INT, h.task.slot + 1)
+      f.equal("a reused pid", stale, -Errno.SRCH)
+      tells(f, program, epoll, "nothing for the new process", "")
+    }
+    f.equal("send", kernel.kill(h.task.pid, Signal.INT), 0)
     tells(f, program, epoll, "a signal", "1 in")
-    tells(f, program, epoll, "as long as it waits", "1 in")
+    tells(f, program, epoll, "only level repeats", edge ? "" : "1 in")
     f.equal("read it", program.takeSignals(signals), "2 0 0 0")
     tells(f, program, epoll, "it is taken", "")
     onWaits(program, () => void kernel.kill(h.task.pid, Signal.INT))
     f.equal("a wait for a signal", program.wait(epoll, -1), 0)
     f.equal("the signal", program.told, "1 in")
+    isGood(f, h)
+  },
+  [BROADCAST](f) {
+    const [h, program] = programOf()
+    const { kernel } = h.world
+    const sender = h.task.slot
+    kernel.beFirst(sender)
+    h.as(1)
+    const epoll = program.epoll()!
+    const signals = program.signalfd(-1, setOf(Signal.INT, Signal.CHLD), Flag.NONBLOCK)!
+    kernel.changeMask(h.task.slot, MaskChange.Block, (1 << Signal.INT) | (1 << Signal.CHLD))
+    f.equal("watch", program.watch(epoll, signals, Ready.In | EDGE), 0)
+    tells(f, program, epoll, "nothing pending", "")
+    const everybody = -1
+    f.equal("broadcast", kernel.kill(everybody, Signal.INT, sender), 0)
+    tells(f, program, epoll, "the broadcast", "1 in")
+    f.equal("broadcast again", kernel.kill(everybody, Signal.INT, sender), 0)
+    tells(f, program, epoll, "the same signal is still pending", "")
+    const child = childOf(h, h.task)
+    kernel.end(child.slot, 0)
+    tells(f, program, epoll, "a different signal while still readable", "1 in")
+    tells(f, program, epoll, "no repeat", "")
+    f.equal(
+      "both signals",
+      program.takeSignals(signals),
+      `2 0 0 0, 17 ${ChildCode.EXITED} ${child.pid} 0`,
+    )
+    tells(f, program, epoll, "drained", "")
     isGood(f, h)
   },
   "a timer is due again while its watch changes"(f) {
@@ -852,4 +889,6 @@ const cases: Readonly<Record<string, Case>> = {
 stopClock()
 const core = coreNamed(process.env.LAB_CORE)
 await chooseCore(core, coreFile)
-await runCases(cases, (name) => core === Core.TYPESCRIPT && name === ROOM_ON_TERMINAL)
+// The TypeScript sender cannot broadcast to all other processes.
+const onlyInRust = new Set([ROOM_ON_TERMINAL, BROADCAST])
+await runCases(cases, (name) => core === Core.TYPESCRIPT && onlyInRust.has(name))

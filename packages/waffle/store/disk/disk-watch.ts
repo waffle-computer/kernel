@@ -1,8 +1,8 @@
-import { loseDisk, type Layout } from "../../kernel/core.ts"
 import { type Databases, isThere } from "../database.ts"
 import { LIMIT_MS, patiently } from "../patience.ts"
 import { doubtFile } from "./disk-hold.ts"
 import { openSign, readSign, type Sign, SITE_SIGN, youthLeft } from "./site-sign.ts"
+import { ASK_AGAIN_MS, askForStopped } from "./stopped-lock.ts"
 import {
   answered,
   type GiveBack,
@@ -60,10 +60,16 @@ export async function holdVolume(
   unwanted?: AbortSignal,
   locks: AllLocks = navigator.locks,
   late?: AbortSignal,
+  askAgainMs = ASK_AGAIN_MS,
 ): Promise<GiveBack> {
-  for (;;) {
-    const giveBack = await holdUnlessTaken(volume, unwanted, locks, late)
-    if (giveBack) return giveBack
+  const stopAsking = askForStopped(volume, locks, askAgainMs)
+  try {
+    for (;;) {
+      const giveBack = await holdUnlessTaken(volume, unwanted, locks, late)
+      if (giveBack) return giveBack
+    }
+  } finally {
+    stopAsking()
   }
 }
 /** Undefined when a page has taken the volume away again. It meant its own disk Worker, which had the volume before. */
@@ -74,6 +80,9 @@ async function holdUnlessTaken(
   late = new AbortController().signal,
 ): Promise<GiveBack | undefined> {
   // Asked for first, so they are there before anybody sees who has the volume. The turn goes last, because pages look when it is over.
+  // The first request may end a page that Chromium keeps for going back. Whoever has waited longer gets that page's other locks then, but
+  // not the one in question. So that one must not be the volume's. Nothing else may be asked for right before it either: then Chromium
+  // comes to the volume before it has ended the page, and the volume's lock is in question too.
   const over = new AbortController()
   const beside = [ownerLock(volume), TURN + crypto.randomUUID()].map((name) =>
     holdLock(locks, name, over.signal).catch(() => undefined),
@@ -152,12 +161,21 @@ export class VolumeLine {
   constructor(
     private readonly volume: string,
     private readonly locks: AllLocks = navigator.locks,
+    private readonly askAgainMs = ASK_AGAIN_MS,
   ) {}
+  async whenLeft(life: string, signal: AbortSignal): Promise<void> {
+    const stopAsking = askForStopped(this.volume, this.locks, this.askAgainMs)
+    try {
+      await this.whenNotWith(life, signal)
+    } finally {
+      stopAsking()
+    }
+  }
   /**
    * That Worker can have the volume once more by the time a busy page hears that its turn is over, and then the page waits on. It asks
    * who has the volume only when it has to, see `hasVolumeOwner`.
    */
-  async whenLeft(life: string, signal: AbortSignal): Promise<void> {
+  private async whenNotWith(life: string, signal: AbortSignal): Promise<void> {
     const { volume, locks } = this
     for (;;) {
       if (this.turn?.life === life) {
@@ -220,25 +238,6 @@ async function takeFrom(
 }
 
 /**
- * For the page, or any Worker that never blocks: wait in line behind disk Worker `disk`. Start it once that Worker is
- * ready, and end it with the signal before stopping the Worker on purpose.
- */
-export function watchDisk(
-  life: string,
-  w: Int32Array,
-  at: Layout,
-  disk: number,
-  signal: AbortSignal,
-): void {
-  whenReleased(navigator.locks, lifeLock(life), signal).then(
-    () => loseDisk(w, at, disk),
-    (error: unknown) => {
-      if (!signal.aborted) throw error
-    },
-  )
-}
-
-/**
  * Has the disk Worker look now, and once more when a clear that may have been under way as the site's sign was made is over. Gives back
  * what ends the wait for that.
  */
@@ -269,6 +268,9 @@ export interface SignNews {
  * The page begins with this only once the volume is open. What came before that, nobody has told the Worker, so it looks once then,
  * and once more when the sign is old enough to be trusted, see `youthLeft`.
  *
+ * `known` is the sign that the disk Worker has found, which can come later. When a clear ends the page's first look, the next one makes
+ * a new sign, and only the Worker still knows the one before.
+ *
  * Nobody may ask for the site's folder here. Fails if databases fail. Ends with the signal.
  */
 export async function watchSite(
@@ -276,8 +278,9 @@ export async function watchSite(
   signal: AbortSignal,
   databases: Databases = indexedDB,
   onCleared = (): void => {},
+  known?: Promise<Sign>,
 ): Promise<void> {
-  const sign = await watchSign({ doubt: () => doubtFile(w), onCleared }, signal, databases)
+  const sign = await watchSign({ doubt: () => doubtFile(w), onCleared }, signal, databases, known)
   const stop = doubtUntilOld(w, sign)
   if (signal.aborted) stop()
   else signal.addEventListener("abort", stop)
@@ -287,6 +290,7 @@ export async function watchSign(
   { doubt, onCleared }: SignNews,
   signal: AbortSignal,
   databases: Databases = indexedDB,
+  known?: Promise<Sign>,
 ): Promise<Sign> {
   /** Firefox answers nothing of this while it clears, and goes on with that only once the disk Worker has woken up. */
   const wakingDisk = <T>(answer: Promise<T>): Promise<T> => {
@@ -336,5 +340,13 @@ export async function watchSign(
     return patiently(open, { isAnswer })
   }
   // A clear ends a look that is under way.
-  return open().catch(() => openAgain())
+  const sign = await open().catch(() => openAgain())
+  void known?.then(async ({ text }) => {
+    if (text === sign.text) return
+    // The site was cleared between the two looks, whoever has looked first.
+    doubt()
+    await pause(SURE_MS)
+    if (!signal.aborted) onCleared()
+  })
+  return sign
 }

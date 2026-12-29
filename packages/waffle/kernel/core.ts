@@ -18,13 +18,11 @@ export {
 } from "./core-ts/combined/kernel/alarms.ts"
 export {
   Start,
-  Starting,
   appCount,
   appOf,
   endApp,
   hasBegun,
   isBeginning,
-  startFor,
   startLocked,
 } from "./core-ts/combined/kernel/apps.ts"
 export {
@@ -41,6 +39,10 @@ export {
   type JobRequest,
   Kernel,
   MaskChange,
+  type MemoryLimits,
+  type MemoryNeeds,
+  type MemoryRoom,
+  type MemoryRow,
   Ready,
   WaitFor,
   WaitResult,
@@ -67,6 +69,8 @@ export {
   MAX_PROGRAMS,
   MAX_SIGNAL,
   MAX_TERMINALS,
+  MAX_MEMORIES,
+  MemoryState,
   MAX_WORKERS,
   NO_BIRTH,
   NONE,
@@ -126,6 +130,7 @@ export {
   RoomKind,
 } from "./core-ts/files/src/shared/disk-state.ts"
 export {
+  DIRECT_PAGES,
   DentryField,
   DentryFlag,
   DiskHold,
@@ -183,6 +188,7 @@ export { type PageLoader, SharedStore } from "./core-ts/files/src/shared/shared-
 export { nextTurn, sleep } from "./core-ts/files/src/shared/sleep.ts"
 export { Change } from "./core-ts/files/src/shared/witness.ts"
 export {
+  type DirSink,
   Errno as StoreErrno,
   FileType,
   OpenFlag,
@@ -192,22 +198,28 @@ export {
   Time,
   newStat,
 } from "./core-ts/files/src/store.ts"
-export type { Around, Beside, CoreModules, RustCore } from "./core/core.ts"
-export { coreFrom, LaneCore } from "./core/core-from.ts"
+export type { Around, Beside, CoreModules, Joined, RustCore } from "./core/core.ts"
+export { coreFrom, diskFrom, type DiskParts, LaneCore } from "./core/core-from.ts"
+export { formatFiles, putRoot, ROOT_MODE } from "./core/new-files.ts"
 export { type BytesOf, type CoreSource, wordsOf } from "./core/source.ts"
+export type { ProcessInRust } from "./core/process-in-rust.ts"
 export type { PageInRust } from "./core/page-in-rust.ts"
 export type { LaneCore as LanesInRust } from "./core/lane-core.ts"
 export type { FileFacts, FilesInRust } from "./core/files-in-rust.ts"
+export type { PageFilesInRust } from "./core/page-files-in-rust.ts"
+export type { Patient, Refused } from "./core/lists-in-rust.ts"
 export type { WatchesInRust } from "./core/watches-in-rust.ts"
 export type { EventsInRust } from "./core/events-in-rust.ts"
 export type { QuestionsInRust } from "./core/questions-in-rust.ts"
 export { ActsAs, PathHow } from "./core/shared-numbers.ts"
+export type { Facts as FileDetails } from "./core/facts-in-rust.ts"
+export { FactsText } from "./core/facts.ts"
 export type { AskedPath, Beside as SaidBeside } from "./core/page.ts"
 export { LONGEST_PATH } from "./core/area.ts"
 export { TIME_UNITS } from "./core/long-times.ts"
 export type { PipesInRust } from "./core/pipes-in-rust.ts"
 export type { PipePair } from "./core/host-calls.ts"
-export type { LocksInRust, RangeRequest } from "./core/locks-in-rust.ts"
+export type { RangeRequest } from "./core/locks-in-rust.ts"
 export type { TerminalsInRust } from "./core/terminals-in-rust.ts"
 export { Waiter } from "./core-ts/late/askings.ts"
 export { Proc } from "./core-ts/late/proc.ts"

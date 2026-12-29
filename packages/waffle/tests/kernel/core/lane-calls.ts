@@ -6,7 +6,7 @@
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/lane-calls.ts [CASE...]`
  */
 import { GONE } from "../../../kernel/abi/calls.ts"
-import { endLeft } from "../../../kernel/abi/placement.ts"
+import { endLeft, NO_RESTART } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import {
   EAGAIN,
@@ -33,7 +33,7 @@ import { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { Ioctl, PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
-import { compileForLanes, loadModules } from "../../../kernel/core/load.ts"
+import { compileForLanes, loadModules, modulesFrom } from "../../../kernel/core/load.ts"
 import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
 import { laneRoomOf } from "../../../kernel/core/tables.ts"
 import { WINDOW_BYTES } from "../../../kernel/lane/layout.ts"
@@ -60,16 +60,17 @@ import { Command, FIFO, Flock, makeFifo } from "./added.ts"
 import { TimedCore } from "./checked.ts"
 import { AREAS } from "./builds.ts"
 import { coreFile } from "./files.ts"
+import { ColdFile } from "./cold-file.ts"
 import {
   answerAll,
   askedFor,
   type Case,
   type Cases,
-  ColdFile,
   type Findings,
   hearOf,
   runCases,
 } from "./findings.ts"
+import { putQuestions, toRead } from "./polling.ts"
 import { Program } from "./program.ts"
 import { makeFarApart, moved, socketPair } from "./programs.ts"
 import { secondThread } from "./relatives.ts"
@@ -299,12 +300,14 @@ const cases: Cases = {
       files.push(file)
       return bytesOf(file)
     }
-    const { tables, workers } = await loadModules(asked, at, AREAS)
+    // Without the area of the disk Worker, which comes behind.
+    const areas = { workers: AREAS.workers }
+    const { tables, workers } = await loadModules(modulesFrom(asked), at, areas)
     f.equal("files for a start", files.join(), CORE_FILE)
     const spare = tables.buffer.byteLength - laneRoomOf(at, workers)
     f.isTrue(`${spare} bytes are for lanes`, spare >= WINDOW_BYTES)
     f.isTrue(`${spare} bytes are not one page too many`, spare < WINDOW_BYTES + WASM_PAGE)
-    await compileForLanes(asked)
+    await compileForLanes(modulesFrom(asked))
     f.equal("files with lanes", files.join(), `${CORE_FILE},${LANES_FILE}`)
   },
   "every call names only what can be copied"(f) {
@@ -704,6 +707,67 @@ const cases: Cases = {
     f.isTrue("what there is to know", areOf(first.bytes.subarray(INFO, INFO + 24), 0))
     f.equal("calls in TypeScript", lanes.missed.join(), "")
   },
+  async "a lane runs a pending handler before a mask change or a masked wait"(f) {
+    for (const name of ["signal_mask", "ppoll", "epoll_pwait", "sigsuspend"] as const) {
+      const { lanes, first, second, disturb } = two()
+      const epoll = first.now(PROC, "epoll_create1", 0)
+      let ran = 0
+      first.handle(Signal.HUP, () => {
+        ran++
+        disturb()
+        if (name === "sigsuspend") first.handle(Signal.INT, () => void ran++)
+      })
+      first.view.setBigUint64(MASK, bit(Signal.HUP), true)
+      first.bytes.fill(0, LIST, LIST + 48)
+      const args = {
+        signal_mask: [MaskChange.Set, MASK, OUT],
+        ppoll: [LIST, BUFFER, 1, OUT, MASK],
+        epoll_pwait: [epoll, BUFFER, 1, 0n, MASK, OUT],
+        sigsuspend: [MASK, 8],
+      } satisfies Record<string, Args>
+      await second.kill(first.pid, Signal.HUP)
+      const waiting = first.call(PROC, name, ...args[name])
+      if (name === "sigsuspend") {
+        await lanes.settle()
+        await second.kill(first.pid, Signal.INT)
+      }
+      f.equal(name, await lanes.through(waiting), name === "sigsuspend" ? -EINTR : 0)
+      f.equal("handlers", ran, name === "sigsuspend" ? 2 : 1)
+      f.equal("calls in TypeScript", lanes.missed.join(), "")
+      await first.mask(MaskChange.Block, 0n, OUT)
+      f.equal(
+        "mask afterwards",
+        first.view.getBigUint64(OUT, true),
+        name === "signal_mask" ? bit(Signal.HUP) : 0n,
+      )
+    }
+  },
+  async "cancellation before a masked lane wait ends it but a mask change still runs"(f) {
+    for (const name of ["sigsuspend", "ppoll", "epoll_pwait", "signal_mask"] as const) {
+      const { lanes, first, second, reads } = two()
+      const epoll = first.now(PROC, "epoll_create1", 0)
+      let ran = 0
+      first.handle(Signal.HUP, () => void ran++, RAN | NO_RESTART)
+      first.view.setBigUint64(MASK, bit(Signal.HUP), true)
+      putQuestions(first.view, LIST, [toRead(reads)])
+      const args = {
+        sigsuspend: [MASK, 8],
+        ppoll: [LIST, BUFFER, 1, OUT, MASK],
+        epoll_pwait: [epoll, BUFFER, 1, -1n, MASK, OUT],
+        signal_mask: [MaskChange.Set, MASK, OUT],
+      } satisfies Record<string, Args>
+      await second.kill(first.pid, Signal.HUP)
+      const result = first.call(PROC, name, ...args[name])
+      await lanes.settle()
+      const changes = name === "signal_mask"
+      f.equal(name, await Promise.race([result, "parked"]), changes ? 0 : -EINTR)
+      f.equal("handler count", ran, 1)
+      if (changes) f.equal("mask before the change", first.view.getBigUint64(OUT, true), 0n)
+      f.equal("calls in TypeScript", lanes.missed.join(), "")
+      const blocked = lanes.h.world.kernel.proc(first.seat.proc.slot, P.Blocked)
+      f.equal("mask after cancellation", blocked, changes ? 1 << Signal.HUP : 0)
+    }
+  },
   async "sigsuspend lets a signal in and puts the mask back"(f) {
     const { lanes, first, second, disturb } = two()
     let ran = 0
@@ -1051,7 +1115,7 @@ const cases: Cases = {
     }
     f.isTrue(`it waited with up to ${waits} pages`, waits > 0 && waits < MOST_LEFT)
   },
-  // JavaScript makes a call from its start, so it can't go on with this one.
+  // A broken inode cannot change kind on retry. A prefix already delivered still counts.
   async "a read that can't go on here ends with its part"(f) {
     const { lanes, first } = two(new Lanes(true))
     const all = longFile(lanes)
@@ -1067,8 +1131,8 @@ const cases: Cases = {
     f.equal("tell", first.now(WASI, "fd_tell", fd, OUT), 0)
     f.equal("the position", first.view.getBigUint64(OUT, true), BigInt(STEP))
     f.equal("calls in TypeScript so far", lanes.missed.join(), "")
-    f.equal("the next read", await lanes.through(first.read(fd, 10)), ENOSYS)
-    f.equal("and that one is in TypeScript", lanes.missed.join(), `${WASI}.fd_read`)
+    f.equal("the next read", await lanes.through(first.read(fd, 10)), Errno.BADF)
+    f.equal("both reads stay in Rust", lanes.missed.join(), "")
     giveBack()
     f.isWhole(lanes.h)
   },

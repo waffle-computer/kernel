@@ -6,7 +6,7 @@
 import { execFileSync } from "node:child_process"
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join, relative, sep } from "node:path"
-import { compileCore } from "../../../kernel/core/load.ts"
+import { compileCore, modulesFrom } from "../../../kernel/core/load.ts"
 import { CORE_FILE } from "../../../kernel/core/source.ts"
 import { newTables } from "../../../kernel/core/tables.ts"
 import { buildPauses, compile, coreForPage, KERNEL } from "../../../scripts/build-kernel.ts"
@@ -56,7 +56,7 @@ function replaceIn(all: Sources, name: string, path: string, find: string, repla
 const pathOf = (file: string): string => relative(CRATES, file)
 
 /** The name that a `let` gives, and to what. */
-const LET = /^(\s*let \w+ = )([^;]*);\n$/
+const LET = /^(\s*let (?:mut )?\w+ = )([^;]*);\n$/
 /** The right code and the wrong one, and the choice between them. */
 function choice({ name, file, find, replace }: Mutant, number: number): string {
   const at = pathOf(file).startsWith("ground") ? "crate::at" : "ground::at"
@@ -68,7 +68,8 @@ function choice({ name, file, find, replace }: Mutant, number: number): string {
   // Only once there: the compiler doesn't inline a function that has two callers, and its answer would need a stack.
   if (replace.startsWith(find))
     return `{ let right = ${find}; if ${isWrong} { right${replace.slice(find.length)} } else { right } }`
-  return `(if ${isWrong} { ${replace} } else { ${find} })`
+  // A block groups the expression even where rustc warns about parentheses.
+  return `{ let use_fault = ${isWrong}; if use_fault { ${replace} } else { ${find} } }`
 }
 function plantAll(all: Sources): void {
   // The name says which one counts.
@@ -171,7 +172,7 @@ export async function coreOfPage(
 ): Promise<BuiltCore & Pick<WasmParts, "fingerprint">> {
   const [all, planted] = changed(changes)
   const folder = builtFrom(all)
-  const modules = await compileCore((file) => Bun.file(join(folder, file)).bytes())
+  const modules = await compileCore(modulesFrom((file) => Bun.file(join(folder, file)).bytes()))
   return { modules, planted, fingerprint: `${hashOf(all)} ${planted}` }
 }
 

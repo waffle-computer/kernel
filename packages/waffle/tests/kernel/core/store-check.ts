@@ -83,6 +83,8 @@ const WITHOUT_LOCK: Reasons = {
   "lock::release_for": "the lock itself",
   "lock::take_over": "the lock itself",
   "lock::wake_all": "words that only wake others",
+  "lock::tell_closed":
+    "a closed row that only the Worker writes that tells the host of it, until it is free",
   "lock::wake_beside": "the same",
   "lock::wake_watchers": "the same",
   "lock::wake_everybody": "the same",
@@ -132,6 +134,9 @@ const FILLS: Reasons = {
   "reads::mark_used": "a hint for the disk Worker",
   "loads::put_question": "the question for the disk Worker, which is the thread's own",
   "pages::take_page": "a hint for the disk Worker, on a page that no file names yet",
+  "disk::cache::let_go": "the same hint",
+  "disk::cache::pages_arrived": "the same",
+  "disk::aside::aside_arrived": "the same",
   "inodes::take": "a time that nobody may get again, even if the change is undone",
   "held_pages::add": "the row of a page that no file has",
   "held_pages::take_again": "which file had a page that no file has now",
@@ -160,6 +165,7 @@ const FILLS_BYTES: Reasons = {
   "pages::made_within": "a page that no file names yet",
   "pages::find_page_to_write": "the same",
   "making::fill": "the same",
+  "disk::cache::put_map": "the same",
   "writes::copy_in":
     "a page that no file named before, or the only one of a write, which may be cut short",
   "writes::clear_past_end": "bytes past the end of a file, which mean nothing",

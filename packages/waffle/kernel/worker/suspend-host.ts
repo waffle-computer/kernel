@@ -42,6 +42,7 @@ import { WakeListener } from "./wake-listener.ts"
 
 /** WebKit runs no timer in a Worker while port messages keep coming, so this often a turn goes through a timer. */
 const TIMER_TURN_MS = 50
+const ALL_SIGNALS = -1
 /** One checkpoint is 4,096 loop turns or calls of the program. */
 const BREATH_CHECKPOINTS = 64
 const BREATH_BYTES = 1024
@@ -102,7 +103,7 @@ export class SuspendHost extends Host {
   private active = 0
   /** When the last one of them began to wait, and whether a timer looks at that. */
   private idleSince = 0
-  private resting = false
+  private restTimer: ReturnType<typeof setTimeout> | undefined
   /** It will look whether there is time to put instances back. */
   private tidying = false
   private turnStart = performance.now()
@@ -142,6 +143,7 @@ export class SuspendHost extends Host {
   stop(): void {
     this.listener.close()
     this.turns.close()
+    clearTimeout(this.restTimer)
   }
 
   override describe(): string {
@@ -334,7 +336,8 @@ export class SuspendHost extends Host {
   // Waiting
 
   wait(p: Task): Promise<void> {
-    this.stopClock(p)
+    // A driver runs no program. Its first wait can come before any program has stopped its clock.
+    if (!p.outside) this.stopClock(p)
     return p.threaded ? this.stand(p) : this.pause(p)
   }
   /** The same for one of several threads. It goes on only when no other one copies their memory. */
@@ -456,10 +459,9 @@ export class SuspendHost extends Host {
   }
   /** One timer for all pauses: a script makes thousands of them, and nearly all are short. */
   private restLater(ms: number): void {
-    if (this.resting) return
-    this.resting = true
-    setTimeout(() => {
-      this.resting = false
+    if (this.restTimer !== undefined) return
+    this.restTimer = setTimeout(() => {
+      this.restTimer = undefined
       if (this.active > 0) return
       const left = this.idleSince + this.slots.restMs - performance.now()
       if (left > 0) this.restLater(left)
@@ -831,7 +833,10 @@ export class SuspendHost extends Host {
     const isOver = proc.over !== undefined || this.captured(image)
     if (!exit || isOver || proc.next || proc.moved || proc.slot !== proc.home)
       return this.left(image, undefined)
-    if (!this.calls.wouldHoldBack(proc)) return this.left(image, undefined)
+    const held = this.core
+      ? this.core.holdsBack(proc.slot, ALL_SIGNALS)
+      : this.calls.wouldHoldBack(proc)
+    if (!held) return this.left(image, undefined)
     Jspi.promising(exit)(0).catch((error: unknown) => this.go(this.left(image, error)))
     return undefined
   }

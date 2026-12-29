@@ -5,7 +5,7 @@
 import { MessageChannelConstructor } from "../../proc/intrinsics/channels.ts"
 import { BLOCK, GONE, type StringBlock } from "../abi/calls.ts"
 import { LEAVE } from "../abi/trap.ts"
-import { EAGAIN, ENOEXEC, Signal } from "../abi/wire.ts"
+import { EAGAIN, ENOEXEC, ENOMEM, Signal } from "../abi/wire.ts"
 import {
   type BlockingImport,
   causeOf,
@@ -392,7 +392,12 @@ export class LaneHost extends Host {
   lose({ lost: number, hasLived }: RunnerLost): void {
     const lost = this.runners.find((runner) => runner.number === number)
     if (!lost) return
-    if (hasLived && lost.task) return void this.kernel.kill(lost.task.pid, Signal.KILL)
+    if (hasLived && lost.task) {
+      const { pid, home } = lost.task
+      const { core } = this.kernel
+      if (core) return void core.signalProcess(pid, Signal.KILL, home)
+      return void this.kernel.kill(pid, Signal.KILL)
+    }
     this.runners.splice(this.runners.indexOf(lost), 1)
     if (hasLived) {
       this.supplies.get(lost.adapter)?.starts.lost(undefined)
@@ -585,6 +590,12 @@ export class LaneHost extends Host {
   }
   private refused(runner: Runner, p: Task): void {
     const { words, lane, path, adapter } = runner
+    if (words[L.Import] === Special.NoMemory) {
+      if (this.calls.gone(p)) return this.leave(runner, LEAVE)
+      if (!isBeginning(this.kernel, p.slot)) return this.done(runner, CANNOT_START)
+      p.over = notStarted(ENOMEM)
+      return this.leave(runner, LEAVE)
+    }
     const length = Math.min(words[L.Args]!, REASON_BYTES)
     const text = new Uint8Array(lane.window).slice(WINDOW_START, WINDOW_START + length)
     const why = new TextDecoder().decode(text)

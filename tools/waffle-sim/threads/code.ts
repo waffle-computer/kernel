@@ -4,6 +4,7 @@ import {
   bundle,
   fingerprintOf,
   freeNames,
+  loadProgramModule,
   type Mutant,
   parseProgram,
   type ProgramGlobals,
@@ -43,14 +44,7 @@ export interface Loaded {
   /** Every call evaluates the program anew. */
   boot(globals: ProgramGlobals): { readonly subject: Subject<unknown> }
 }
-export async function loadCode(text: string): Promise<Loaded> {
-  const url = URL.createObjectURL(new Blob([text], { type: "text/javascript" }))
-  try {
-    return (await import(url)) as Loaded
-  } finally {
-    URL.revokeObjectURL(url)
-  }
-}
+export const loadCode = (text: string): Promise<Loaded> => loadProgramModule<Loaded>(text)
 /** For the setup, the checks and the trace: they run while nobody else does, so their accesses are no steps. */
 export const outsiderOf = ({ names, boot }: Loaded, added: readonly string[]): Subject<unknown> =>
   boot(globalsFor(names, false, Object.fromEntries(added.map((name) => [name, undefined])))).subject

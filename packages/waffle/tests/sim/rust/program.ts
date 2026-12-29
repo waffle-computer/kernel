@@ -6,7 +6,7 @@ import type { HostCalls } from "../../../kernel/core/host-calls.ts"
 import { Whence } from "../../../kernel/abi/wire.ts"
 import { PROGRAM } from "../../../kernel/core/area.ts"
 import { answerOf, valueOf } from "../../../kernel/core/reply.ts"
-import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
+import { Answer, Claimed, Shown, Step } from "../../../kernel/core/shared-numbers.ts"
 import {
   type Ctl,
   EPOLL_EVENT_BYTES,
@@ -17,15 +17,22 @@ import {
   PIPE_BUF,
 } from "../../kernel/core.ts"
 import { untilWoken } from "../parts/tables.ts"
+import { onceFree } from "./core.ts"
 
 /** What `bridge` calls for a program. The answer has two numbers in it, see `answerOf`. */
 export interface ProgramExports {
   read(caller: number, fd: number, bytes: number, how: number): bigint
+  /** Takes out what a long read has shown, and answers 1, or 0 when somebody else has read it meanwhile. */
+  finish_read(caller: number, fd: number, tail: number, bytes: number, how: number): number
   write(caller: number, fd: number, place: number, bytes: number, how: number): bigint
+  /** Lends a block for a long write into an empty pipe, and answers for how many bytes. 0 when they go over the stage. */
+  take_block(caller: number, fd: number, bytes: number, how: number, forSockets: number): bigint
+  /** Gives it to the pipe, and answers 1, or 0 when somebody else has written meanwhile. */
+  finish_write(caller: number, fd: number, block: number, bytes: number, how: number): number
   /** How a long write into a file begins. */
   take_pages(caller: number, fd: number, place: number, bytes: number, how: number): bigint
   /** For the Worker itself. Both answer where in memory they have written what they know, or a negative errno. */
-  open_program(caller: number, pathBytes: number): number
+  open_program(caller: number, pathBytes: number, ahead: number): number
   opened_program(caller: number, handle: number): number
   /** The second number says whether there is more to do. */
   truncate(caller: number, fd: number, size: bigint, how: number): bigint
@@ -59,6 +66,8 @@ export interface ProgramExports {
   /** Answers 0 or 1. */
   is_called(caller: number): number
   pause(caller: number, how: number): bigint
+  /** Where in memory it has written its answer: two numbers as in a reply, and then who has sent the signal. */
+  take_signal_into(caller: number, signals: number, how: number): number
   kill(caller: number, pid: number, signal: number): number
 }
 const UPPER_HALF = 32n
@@ -95,10 +104,12 @@ function isNoFile(answer: number): void {
 }
 
 export class ProgramInRust {
-  private readonly core: HostCalls
-  private readonly calls: ProgramExports
+  protected readonly core: HostCalls
+  protected readonly calls: ProgramExports
   /** The thread may still have the open file of its call, or a note that it waits for a lock. */
   private isKept = false
+  /** A step of the write has waited, so the next one goes on with the same call. */
+  private hasWaited = false
   constructor(
     private readonly kernel: Kernel,
     private readonly slot: number,
@@ -108,36 +119,34 @@ export class ProgramInRust {
     this.core = kernel.core!
     this.calls = this.core.kernel as unknown as ProgramExports
   }
-  private get caller(): number {
+  protected get caller(): number {
     return this.core.caller(this.slot)
   }
   /** Makes a call that waits for nothing but the lock. */
-  private onceFree(make: () => number): number {
-    for (;;) {
-      const answer = make()
-      if (answer !== Answer.BUSY) return answer
-      this.kernel.awaitLock()
-    }
+  protected onceFree(make: () => number): number {
+    return onceFree(this.kernel, make)
   }
   /**
    * The Worker opens a file for itself, to start it. By which handle, or a negative errno. `HostCalls` also reads how long the file
    * is, in a way that the simulator doesn't have for shared memory.
    */
-  openProgram(path: string): number {
+  openProgram(path: string, ahead = false): number {
     const { calls, caller, core } = this
-    return this.handleAt(this.onceFree(() => calls.open_program(caller, stagePath(core, path))))
+    const open = () => calls.open_program(caller, stagePath(core, path), Number(ahead))
+    return this.handleAt(ahead ? core.ahead(open) : this.onceFree(open))
   }
   /** Looks at it again. */
-  openedProgram(handle: number): number {
+  openedProgram(handle: number, ahead: boolean): number {
     const { calls, caller } = this
-    return this.handleAt(this.onceFree(() => calls.opened_program(caller, handle)))
+    const check = () => calls.opened_program(caller, handle)
+    return this.handleAt(ahead ? this.core.ahead(check) : this.onceFree(check))
   }
   private handleAt(address: number): number {
     if (address < 0) return address
     return this.kernel.words[address / Int32Array.BYTES_PER_ELEMENT + PROGRAM.HANDLE]!
   }
   /** Makes one step of a call until it is over. Its answer, or an errno below 0. */
-  private step(how: number, make: (how: number) => bigint): number {
+  protected step(how: number, make: (how: number) => bigint): number {
     this.isKept ||= (how & Step.MORE) !== 0
     for (let now = how; ;) {
       const reply = make(now)
@@ -152,12 +161,13 @@ export class ProgramInRust {
       untilWoken(this.kernel, this.slot)
       this.woken()
       this.isKept = true
+      this.hasWaited = true
       now |= Step.AGAIN
     }
   }
   /** Every call ends with this. */
-  private over(answer: number): number {
-    if (this.isKept) this.kernel.releaseFiles(this.slot)
+  protected over(answer: number): number {
+    if (this.isKept) this.core.releaseFiles(this.slot)
     this.isKept = false
     return answer
   }
@@ -165,19 +175,43 @@ export class ProgramInRust {
   /** A long one takes several steps, and only the first of them waits. */
   read(fd: number, into: Uint8Array): number {
     const { core, calls, caller } = this
-    const length = into.length > core.stage.length ? Step.MORE : Step.WHOLE
+    let length: number = into.length > core.stage.length ? Step.MORE | Step.IN_PLACE : Step.WHOLE
     let done = 0
     for (;;) {
       const wanted = into.length - done
-      const how = done > 0 ? length | Step.LATER : length
-      const came = this.step(how, (now) => calls.read(caller, fd, wanted, now))
+      let how = done > 0 ? length | Step.LATER : length
+      const came = this.step(how, (now) => {
+        how = now
+        return calls.read(caller, fd, wanted, now)
+      })
       if (came < 0) return this.over(done > 0 ? done : came)
-      into.set(core.stage.subarray(0, came), done)
+      const isShown = came > core.stage.length
+      if (isShown && !this.takeShown(fd, into.subarray(done), came, how)) {
+        length = Step.MORE
+        continue
+      }
+      if (!isShown) into.set(core.stage.subarray(0, came), done)
       const isLong = came === core.stage.length && wanted > came
       if (done === 0 && isLong) isNoFile(Number(calls.rest(caller)))
       done += came
-      if (came < Math.min(wanted, core.stage.length) || done === into.length) return this.over(done)
+      if (isShown || came < Math.min(wanted, core.stage.length) || done === into.length)
+        return this.over(done)
     }
+  }
+  /** Copies what a step has shown without the lock, and takes it out. False when somebody else has read there meanwhile. */
+  private takeShown(fd: number, into: Uint8Array, bytes: number, how: number): boolean {
+    const { calls, caller, kernel } = this
+    const { buffer } = kernel.words
+    const [tail, first, firstBytes, rest] = this.shown()
+    into.set(new Uint8Array(buffer, first, firstBytes))
+    into.set(new Uint8Array(buffer, rest, bytes - firstBytes), firstBytes)
+    return this.onceFree(() => calls.finish_read(caller, fd, tail, bytes, how)) > 0
+  }
+  private shown(): readonly [tail: number, first: number, firstBytes: number, rest: number] {
+    const { words } = this.kernel
+    const from = this.core.stage.byteOffset / Int32Array.BYTES_PER_ELEMENT
+    const at = (which: number): number => words[from + which]! >>> 0
+    return [at(Shown.TAIL), at(Shown.FIRST), at(Shown.FIRST_BYTES), at(Shown.REST)]
   }
   /** One step of a write that has put `sent` of its bytes in already. Whoever makes it says with `endWrite` that it is over. */
   write(fd: number, bytes: Uint8Array, sent: number): number {
@@ -188,10 +222,28 @@ export class ProgramInRust {
       isNoFile(answerOf(calls.take_pages(caller, fd, AT_POSITION, bytes.length, length)))
     // When the stage is full, the core hears of all that is still to come.
     const wanted = left.length === core.stage.length ? bytes.length - sent : left.length
-    return this.step(sent > 0 ? length | Step.LATER : length, (now) => {
+    const how = sent > 0 ? length | Step.LATER : length
+    this.hasWaited = false
+    if (wanted > left.length) {
+      const gone = this.throughBlock(fd, bytes.subarray(sent), how)
+      if (gone !== 0) return gone
+    }
+    return this.step(this.hasWaited ? how | Step.AGAIN : how, (now) => {
       core.stage.set(left)
       return calls.write(caller, fd, AT_POSITION, wanted, now)
     })
+  }
+  /** The same through a block, when the pipe is empty or will be after a wait. 0 when that is not so, and then nothing went. */
+  private throughBlock(fd: number, bytes: Uint8Array, how: number): number {
+    const { calls, caller, kernel } = this
+    const room = this.step(how, (now) => calls.take_block(caller, fd, bytes.length, now, 0))
+    if (room <= 0) return room
+    const [block, place] = this.shown()
+    new Uint8Array(kernel.words.buffer, place, room).set(bytes.subarray(0, room))
+    const gone = this.onceFree(() => calls.finish_write(caller, fd, block, room, Step.AGAIN))
+    if (gone > 0) return room
+    if (!this.hasWaited && (how & Step.LATER) === 0) this.core.releaseFiles(this.slot)
+    return 0
   }
   endWrite(): void {
     this.over(0)
@@ -278,6 +330,24 @@ export class ProgramInRust {
   untilCalled(): void {
     this.kernel.parkedAt = valueOf(this.calls.pause(this.caller, 0)) | 0
     if (!this.isCalled()) untilWoken(this.kernel, this.slot)
+  }
+  /** As `sigwait` waits: takes the next of these signals, although the thread holds it back. Answers the signal. */
+  waitFor(signals: number): number {
+    const { kernel, calls, caller, slot } = this
+    for (;;) {
+      const at = calls.take_signal_into(caller, signals, 0) / Int32Array.BYTES_PER_ELEMENT
+      const [answer, value] = [kernel.words[at]!, kernel.words[at + 1]!]
+      // 0 would stand for none.
+      if (answer === Answer.DONE) return (value - 1) & Claimed.SIGNAL
+      if (answer === Answer.BUSY) {
+        kernel.awaitLock()
+        continue
+      }
+      if (answer !== Answer.NOT_YET)
+        throw new Error(`the core in Rust answers ${answer} to a wait for a signal`)
+      kernel.parkedAt = value
+      untilWoken(kernel, slot)
+    }
   }
   kill(pid: number, signal: number): number {
     return this.onceFree(() => this.calls.kill(this.caller, pid, signal))

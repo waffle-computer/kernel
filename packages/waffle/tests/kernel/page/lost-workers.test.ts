@@ -6,6 +6,7 @@ import { OtherBuild, OtherLocks } from "../../../kernel/page/needs-reload.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import type { Locks } from "../../../store/disk/web-locks.ts"
 import { HOME, LANES, P, ProcState } from "../core.ts"
+import { ALL_ROOM, needs } from "../given-memory.ts"
 import { holderOf, LockKeeper } from "../lock-keeper.ts"
 import { PlayedClock, PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
 import { besideOf, chosenCore, workerOf } from "./systems.ts"
@@ -78,7 +79,7 @@ const lost = (number: number): string =>
   `Error: Worker ${number} has ended by itself, and its programs with it`
 /** What a call to the first Worker comes to. */
 const answered = (): Promise<string> =>
-  system.call("describe", []).then(
+  system.call("compileAhead", ["/bin/tool"]).then(
     () => "an answer",
     (error: Error) => error.message,
   )
@@ -110,6 +111,23 @@ test("a Worker that ends with the kernel's lock in its hand gives it back, and i
   expect(system.kernel.proc(slot, P.State)).not.toBe(ProcState.Running)
   expect(await system.audit()).toEqual([])
   expect(failures).toEqual([lost(SECOND)])
+})
+test("what was kept for forks in it is free again", async () => {
+  await boot()
+  const { kernel } = system
+  for (const [number, pages] of [
+    [HOME, 7],
+    [SECOND, 10],
+  ] as const) {
+    const inside = workerOf(system, number)
+    inside.begin()
+    expect(inside.keepMemory(inside.createHost(number), needs({ pages }), ALL_ROOM)).toBe(true)
+  }
+  expect(kernel.sharedHeld()).toBe(17)
+  workers[SECOND]!.vanish()
+  await until(() => kernel.sharedHeld() !== 17)
+  expect(kernel.sharedHeld()).toBe(7)
+  expect(await system.audit()).toEqual([])
 })
 test("the Worker that answers lanes is started again when the browser ends it", async () => {
   await boot({ withLanes: true })

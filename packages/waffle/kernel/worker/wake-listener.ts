@@ -16,7 +16,7 @@ export class WakeListener {
   private stopped = false
   /** `onWake` runs at the start of a turn and calls `changed` itself. When it throws, this goes on all the same. */
   constructor(
-    private readonly kernel: Kernel,
+    private readonly kernel: Pick<Kernel, "words" | "workerWake" | "workerWakeAt">,
     private readonly onWake: () => void,
   ) {
     this.seen = kernel.workerWake
@@ -28,6 +28,8 @@ export class WakeListener {
   close(): void {
     this.stopped = true
     clearTimeout(this.timer)
+    // Until somebody wakes this Worker, its wait would keep the tables and the memories of all its programs.
+    Atomics.notify(this.kernel.words, this.kernel.workerWakeAt)
   }
   /** Whether somebody has woken a process here and nobody has looked yet. */
   get called(): boolean {
@@ -54,6 +56,7 @@ export class WakeListener {
     const { words, workerWakeAt } = this.kernel
     const waiting = Atomics.waitAsync(words, workerWakeAt, this.seen)
     const again = (): void => {
+      if (this.stopped) return
       try {
         this.onWake()
       } finally {

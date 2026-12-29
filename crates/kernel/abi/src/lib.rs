@@ -108,6 +108,9 @@ pub enum RefusalOf<E> {
     /// The page may bring a name that is missing. The call has changed nothing. Whoever made it asks the page, waits, and makes it
     /// again.
     FromPage,
+    /// The call is about a file in a folder of the computer, and whoever has mounted that makes it. For a path, the Worker's area says
+    /// where it goes on.
+    Outside,
     /// This call is not made in Rust, or not for this case. It exists as long as the TypeScript core stands beside this one.
     NotHere,
     /// Somebody else has the lock for longer than it takes to look a few times, or this Worker has a change open that a trap cut
@@ -130,6 +133,7 @@ impl Refusal {
         match self {
             Refusal::Errno(errno) => -(errno as i32),
             Refusal::FromPage => answer::FROM_PAGE,
+            Refusal::Outside => answer::OUTSIDE,
             Refusal::NotHere => answer::NOT_HERE,
             Refusal::Busy => answer::BUSY,
             Refusal::Needs => answer::NEEDS,
@@ -210,6 +214,7 @@ impl Answer {
             answer::BUSY => Err(RefusalOf::Busy),
             answer::FROM_PAGE => Err(RefusalOf::FromPage),
             answer::NEEDS => Err(RefusalOf::Needs),
+            answer::OUTSIDE => Err(RefusalOf::Outside),
             answer::NOT_HERE => Err(RefusalOf::NotHere),
             _ => Err(RefusalOf::Errno(Failure(self.0.wrapping_neg()))),
         }
@@ -266,6 +271,12 @@ impl Small for () {
     }
 }
 impl Small for layout::Disposition {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        self as u32
+    }
+}
+impl Small for layout::Leaving {
     #[inline(always)]
     fn small(self) -> u32 {
         self as u32
@@ -438,3 +449,6 @@ pub const REGISTERS: u32 = 64;
 /// Beside the length of a path that has all of its bytes on the stage. Then those in registers mean nothing. The part beside the
 /// program can't load 64 bytes at once when the program's memory ends before that.
 pub const ON_STAGE: u32 = 1 << 31;
+/// In the place of all that. The path goes on where the last try has left a folder of the computer, and the host has said in the Worker's
+/// area how, see `left` in `layout`. No path of a program is sent like this.
+pub const LED: u32 = ON_STAGE;

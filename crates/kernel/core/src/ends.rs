@@ -2,6 +2,7 @@
 use crate::alarms::pass_alarm_on;
 use crate::apps::leave_app;
 use crate::calls::{Behind, Caller, begin, is_stored};
+use crate::cuts::end_cut;
 use crate::epoll;
 use crate::exec::go_on;
 use crate::fifos;
@@ -11,9 +12,9 @@ use crate::futexes::stop_waiting;
 use crate::groups::leave_groups;
 use crate::locks;
 use crate::long_times::{add_time, time_of};
-use crate::memories::free_memory;
+use crate::memories::{free_kept, free_memory};
 use crate::memory_groups::{self, Writer};
-use crate::names::closed_last;
+use crate::names::use_less;
 use crate::notices;
 use crate::pipes::close_end;
 use crate::process_files::{self, tell_of_life};
@@ -22,7 +23,7 @@ use crate::signals::{
 };
 use crate::sockets;
 use crate::terminals;
-use crate::waits::wait_alone;
+use crate::waits::{self, wait_alone};
 use crate::watches::drop_all_of;
 use abi::layout::{
     ChildNews, Errno, FileKind, Job, Life, LongTime, Over, ProcessState, WaitFor, wait_event,
@@ -36,7 +37,7 @@ use ground::lock::{self, Locked, Outside, Quiet};
 use ground::tables::area::Loaded;
 use ground::tables::files::{BlockOwner, Descriptor, KeptText};
 use ground::tables::global;
-use ground::tables::processes::{Lives, Pid, Process, Reason, Signal, SignalSet, Status};
+use ground::tables::processes::{Lives, Pid, Process, Reason, Signal, SignalSet, Status, Uid};
 use ground::tables::store::head;
 use ground::word::{OrZero, Word};
 
@@ -113,8 +114,13 @@ fn close_file(me: Locked, file: FileId, behind: Behind) {
         | Behind::Tty
         | Behind::Master
         | Behind::Socket
-        | Behind::Fifo
-        | Behind::Folder => {}
+        | Behind::Fifo => {}
+        // What stands for the folder in the tables goes. The host has the file itself, and its row is not free before it has heard.
+        Behind::Folder => {
+            release_handle(me, row.handle().get());
+            lock::tell_later(me, file);
+            return me.fill(global::file_hint(), file);
+        }
         // The first has gone above, and nobody has an open file of a kind that there isn't.
         Behind::Store | Behind::Elsewhere => ground::trap(),
     }
@@ -126,8 +132,6 @@ fn close_file(me: Locked, file: FileId, behind: Behind) {
             fifos::closed(me, file);
             release_handle(me, row.name().get());
         }
-        // What stands for the folder in the tables. Nobody here can close the file of the computer.
-        Behind::Folder => release_handle(me, row.handle().get()),
         Behind::Tty => terminals::close_slave(me, row.terminal().get()),
         Behind::Master => terminals::close_master(me, row.terminal().get()),
         _ => {}
@@ -204,10 +208,7 @@ pub fn release_handle(me: Locked, handle: Option<HandleId>) {
     let opened = handle.row().node();
     if let Some(Node::Stored(inode)) = opened.get() {
         notices::tell_closing(me, handle, inode);
-        me.add(inode.row().opens(), -1);
-        if inode.row().opens().is(0) {
-            closed_last(me, inode);
-        }
+        use_less(me, inode);
     }
     me.set(opened, None);
     me.set(handle.row().next(), head().handle_free().get());
@@ -227,9 +228,10 @@ pub fn leave(me: Locked, slot: Slot, status: Status, now: Moment) {
     if is_over && row.exit().is(None) {
         me.set(row.exit(), Some(status));
     }
-    terminals::end_call(me, slot);
+    waits::end_call(me, slot);
     drop_use(me, row, row.uses());
     drop_use(me, row, row.uses_too());
+    end_cut(me, row);
     // Its process may go on with another program, and that waits for nobody.
     locks::stop_waiting(me, slot);
     if is_over {
@@ -402,6 +404,7 @@ pub fn end_process(me: Locked, slot: Slot, status: Status) {
     me.savepoint();
     me.set(row.job(), Job::None);
     free_memory(me, slot);
+    free_kept(me, slot);
     // Blocks for a job, or reserved for one that was never handed over.
     free_blocks(me, slot);
     me.savepoint();
@@ -608,10 +611,10 @@ impl Which {
 struct Child {
     pid: Pid,
     status: Status,
+    uid: Uid,
     time: u64,
 }
-/// The two words of a [`Reply`] with the child's number, then its status and its [`time_with_children`]. All are 0 when there is
-/// none yet.
+/// The [`Reply`] with the child's number, then its status, real uid and [`time_with_children`]. With no event all are 0.
 #[unsafe(no_mangle)]
 pub extern "C" fn wait_into(caller: u32, which: i32, id: i32, how: i32) -> Loaded {
     let (me, mut outside) = begin(caller);
@@ -622,15 +625,16 @@ pub extern "C" fn wait_into(caller: u32, which: i32, id: i32, how: i32) -> Loade
         Pid(id),
         Wait::from_number(how),
     );
-    let (pid, status, time) = match result {
-        Ok(Some(Child { pid, status, time })) => (pid.0, status.number(), time),
-        Ok(None) | Err(_) => (0, 0, 0),
+    let (pid, status, uid, time) = match result {
+        Ok(Some(child)) => (child.pid.0, child.status.number(), child.uid.0, child.time),
+        Ok(None) | Err(_) => (0, 0, 0, 0),
     };
     let (answer, value) = Reply::from(result.map(|_| pid as u32)).words();
     let reply = me.area().reply();
     reply.at(0).put(answer.number());
     reply.at(1).put(value as i32);
     reply.at(2).put(status);
+    reply.at(3).put(uid);
     me.area().child_time().put(time);
     reply.into()
 }
@@ -677,6 +681,7 @@ fn wait_for(
             let child = Child {
                 pid: row.pid().get(),
                 status,
+                uid: row.uid().get(),
                 time: time_with_children(locked.quiet(), slot),
             };
             if !wait.keeps {

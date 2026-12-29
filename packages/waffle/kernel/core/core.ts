@@ -13,7 +13,7 @@ import { AREA, WANTED_NAME } from "./area.ts"
 import { type Contents, HostCalls, isOutOfStack } from "./host-calls.ts"
 import { THROWN } from "../abi/module-shape.ts"
 import { Part } from "./part.ts"
-import { Answer } from "./shared-numbers.ts"
+import { Answer, Caller } from "./shared-numbers.ts"
 import { addressesOf, areaOf, HeldPages, type Tables } from "./tables.ts"
 import { type Waits, waitsOf } from "./waits.ts"
 
@@ -23,6 +23,15 @@ export interface CoreModules extends Tables {
   readonly bridge: WebAssembly.Module
   /** The same code for a program whose threads share its memory: a module has to say which kind it wants. */
   readonly sharedBridge: WebAssembly.Module
+}
+/** A program that `beside` puts its calls in front of. */
+export interface Joined {
+  readonly memory: WebAssembly.Memory
+  /** So many pages of the memory the program counts as its own. */
+  readonly pages: () => number
+  /** The process or thread that makes a call right now. */
+  readonly slot: () => number
+  readonly broken: Broken
 }
 type Wake = (address: number, count: number, offset: number) => number
 interface BridgeExports {
@@ -78,6 +87,11 @@ export interface Around {
   readonly worker: number
   /** A process of this Worker may go on. */
   readonly onWake?: ((slot: number) => void) | undefined
+  /**
+   * Nobody has the file in a folder of the computer any more that has this ticket. It may be told twice. Answers 0, or a negative errno
+   * when the computer has lost something of the file.
+   */
+  readonly onClosedInFolder?: ((ticket: number) => number) | undefined
   /** What the Worker for programs without the tables sleeps on, in a system that has one. */
   readonly bell?: { readonly words: Int32Array } | undefined
   /** The page has left something for whoever has the lock next. */
@@ -122,11 +136,14 @@ export class RustCore extends HostCalls {
   /** What the module offers. Programs reach only what the part beside them passes on. */
   readonly kernel: WebAssembly.Exports
   readonly worker: number
-  private readonly offered: readonly Offered[]
+  private bridgeCalls: readonly Offered[] | undefined
   /** Where this Worker's calls put bytes on their way between a program and the tables. */
   readonly stage: Uint8Array
   /** What a call takes from there. */
   readonly staged: Part
+  /** What a long read takes from its pipe. */
+  private readonly shown: Part
+  private readonly tables: Uint8Array
   protected readonly words: Int32Array
   /** Where the bytes of a long write go. */
   readonly held: HeldPages
@@ -148,11 +165,12 @@ export class RustCore extends HostCalls {
     this.worker = worker
     this.words = new Int32Array(modules.tables.buffer)
     this.questions = new Questions(this.words.subarray(at.base))
-    this.offered = offeredBy(modules.bridge)
     // An earlier Worker with this number may have been ended while it wrote down a path.
     const area = areaOf(modules, at, worker).fill(0)
     this.stage = area.subarray(AREA.STAGE, AREA.STAGE + AREA.STAGE_BYTES)
     this.staged = new Part(this.stage)
+    this.tables = new Uint8Array(modules.tables.buffer)
+    this.shown = new Part(this.tables)
     this.held = new HeldPages(area, at)
     this.wanted = new Int32Array(area.buffer, area.byteOffset + AREA.WANTED, WANTED_NAME.WORDS)
     const host = {
@@ -180,6 +198,7 @@ export class RustCore extends HostCalls {
         return all.length
       },
       asked_over: (slot: number) => this.questions.withdraw(slot),
+      closed: (ticket: number) => this.around.onClosedInFolder?.(ticket) ?? 0,
       spend: (calls: number) => this.spend(calls),
       random: (bytes: number) => this.random(bytes),
     }
@@ -192,6 +211,10 @@ export class RustCore extends HostCalls {
     // One from another build, such as an old one in a cache, would write into the wrong words.
     if (this.atOnce.version() !== TABLES_VERSION)
       throw new Error("the kernel's module was built for other tables")
+  }
+  /** The page and programs use the bridge. The disk Worker only calls the kernel. */
+  get offered(): readonly Offered[] {
+    return (this.bridgeCalls ??= offeredBy(this.modules.bridge))
   }
   protected now(): number {
     return Date.now()
@@ -281,7 +304,7 @@ export class RustCore extends HostCalls {
     return String.fromCharCode(...new Uint8Array(this.modules.tables.buffer, from, length))
   }
   /** A call has done the work of so many more. */
-  private spend(calls: number): void {
+  spend(calls: number): void {
     if (this.budget) this.budget.value -= calls
   }
   /** For the devices of random bytes. The browser fills no shared memory. */
@@ -296,9 +319,20 @@ export class RustCore extends HostCalls {
     this.atOnce.file_over(this.caller(slot))
   }
   /**
-   * Copies between the stage and a program's memory, for calls that move much, and from there into the pages that a long write
-   * has taken. Nobody has the lock then. The part beside the program has looked that the bytes are in the memory, and the stage
-   * ends where it ends.
+   * Copies bytes that a read has shown, from this place in the tables. They are still in their pipe, and nobody has the lock, so
+   * they can be those of others by now. Only a program that is alone in its memory gets here.
+   */
+  lift(from: number, program: Uint8Array, to: number, bytes: number): void {
+    program.set(this.shown.of(from, bytes), to)
+  }
+  /** Copies bytes of a program into the block that a write has got for them. Nobody else looks at it yet. */
+  lower(from: Uint8Array, to: number): void {
+    this.tables.set(from, to)
+  }
+  /**
+   * Copies between the stage and a program's memory, for calls that move much, from there into the pages or the block that a long
+   * write has taken, and from a pipe to the program for a long read. Nobody has the lock then. The part beside the program has looked
+   * that the bytes are in the memory, and the stage ends where it ends.
    */
   private copies(memory: WebAssembly.Memory): Imports[string] {
     const { stage, staged, held } = this
@@ -323,14 +357,34 @@ export class RustCore extends HostCalls {
       program.set(staged.of(offset, bytes), from)
     }
     const pour = (from: number, bytes: number): void => held.add(partAt(from, bytes))
+    const lift = (from: number, to: number, bytes: number): void => {
+      const at = to >>> 0
+      reach(at + bytes)
+      this.lift(from >>> 0, program, at, bytes)
+    }
+    const lower = (from: number, to: number, bytes: number): void =>
+      this.lower(partAt(from, bytes), to >>> 0)
+    const clear = (to: number, bytes: number): void => {
+      const from = to >>> 0
+      reach(from + bytes)
+      program.fill(0, from, from + bytes)
+    }
     return {
       fill: fill as WebAssembly.ImportValue,
       empty: empty as WebAssembly.ImportValue,
       pour: pour as WebAssembly.ImportValue,
+      lift: lift as WebAssembly.ImportValue,
+      lower: lower as WebAssembly.ImportValue,
+      clear: clear as WebAssembly.ImportValue,
     }
   }
   /** How a program that sleeps in its calls waits, for `beside`. */
   readonly waitsOf = waitsOf
+  /**
+   * Makes the calls in a folder of the computer, where there can be one. It gets all that the part beside a program calls when the kernel
+   * doesn't make a call, by `MODULE.NAME`, and may put something in front.
+   */
+  inFolder: ((slow: Imports[string], program: Joined) => void) | undefined
   /** What the part beside a program imports for a test. */
   protected test(_memory: WebAssembly.Memory): Imports {
     return {}
@@ -359,6 +413,8 @@ export class RustCore extends HostCalls {
     const slow = Object.fromEntries(
       wanted.map(({ whole, from, name }) => [whole, from?.[name] ?? missing]),
     )
+    const slot = (): number => (exports.current as WebAssembly.Global).value & Caller.SLOT
+    this.inFolder?.(slow, { memory, pages, slot, broken })
     const { exports } = new WebAssembly.Instance(
       isShared ? this.modules.sharedBridge : this.modules.bridge,
       {

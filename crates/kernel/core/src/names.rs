@@ -4,11 +4,12 @@ use crate::attributes::owns;
 use crate::calls::{Caller, Given, begin, can_be_path, with_paths};
 use crate::create::{make_named, runs_as_group};
 use crate::entries::{NewEntry, free_pieces, may_add, may_change, rows_of, take_away};
-use crate::files::{find_node, is_leaving};
+use crate::files::{find_goal, is_leaving};
 use crate::inodes::{Times, dirty_inode, hand_back, is_kept, lacks_room, no_room, touch_directory};
-use crate::leaf::{Last, Leaf, entry_of};
+use crate::leaf::{Last, Leaf, entry_by, entry_of};
 use crate::notices::{By, keep_last_name, tell, tell_gone};
-use crate::path::{Name, Who, count_links_anew};
+use crate::outside;
+use crate::path::{Ending, Everywhere, Name, Rule, Who, count_links_from};
 use crate::shares::count_rows;
 use crate::stat::{Head64, Question};
 use crate::writes::empty;
@@ -168,13 +169,37 @@ impl Aside {
     fn by(self, quiet: Quiet, me: Caller) -> Result<Question, Refusal> {
         self.given.by(quiet, me)
     }
+    /// The first path leads into a folder of the computer.
+    #[inline(always)]
+    fn by_outside(self, quiet: Quiet, me: Caller) -> Refusal {
+        by_outside(quiet, me.number(), self.given.directory, self.given.bytes)
+    }
     /// Puts it where a walk reads it. What the first path named must be found by then.
     #[inline(always)]
     fn lay_out(self, question: Question) {
         let text = self.area.aside().part(0, question.bytes);
         self.area.path(Side::First).take(text);
-        count_links_anew(self.area);
+        count_links_from(self.area, question.passed);
     }
+}
+/// The first path of a call leads into a folder of the computer. The second one is followed all the same, up to its last name.
+#[inline(never)]
+fn by_outside(quiet: Quiet, caller: u32, directory: i32, bytes: u32) -> Refusal {
+    let me = Caller::of(caller);
+    let (area, aside) = (me.area(), me.area().aside());
+    let [first, second] = [Side::First, Side::Second].map(|side| area.path(side));
+    outside::of_both(area, |rest| {
+        let asked = Given::beside(area, directory, bytes).by(quiet, me);
+        // What is left of the first path takes the place of this one.
+        if let Ok(question) = asked {
+            second.take(aside.part(0, question.bytes));
+        }
+        aside.take(first.part(0, rest));
+        let question = asked?;
+        first.take(second.part(0, question.bytes));
+        count_links_from(area, question.passed);
+        Leaf::of(quiet, question).map(|_| ())
+    })
 }
 
 /// The directory for a new name and the name, which nobody has there yet. The path is laid out already. Only the name of a new
@@ -185,12 +210,22 @@ pub fn new_name(
     question: Question,
     of_directory: bool,
 ) -> Result<(InodeId, Name<'static>), Refusal> {
+    new_name_by(Everywhere, edit, question, of_directory)
+}
+/// The same for whoever has this rule, which says what it means that there is no such name yet.
+#[inline(always)]
+pub fn new_name_by(
+    rule: impl Rule,
+    edit: Edit,
+    question: Question,
+    of_directory: bool,
+) -> Result<(InodeId, Name<'static>), Refusal> {
     let leaf = Leaf::of(edit.quiet(), question)?;
     let Last::Name(name) = leaf.last else {
         return Err(Errno::EEXIST.into());
     };
     let parent = leaf.in_store(edit.quiet(), question, Errno::EEXIST)?;
-    match entry_of(edit, parent, name)? {
+    match entry_by(rule, edit.worker().area(), parent, name)? {
         Some(_) => Err(Errno::EEXIST.into()),
         None if leaf.has_slash && !of_directory => Err(Errno::ENOENT.into()),
         None => Ok((parent, name)),
@@ -270,13 +305,18 @@ fn add_name(outside: &mut Outside, me: Caller, given: Given, other: Aside) -> Re
     let ms = host::now(outside);
     edit(outside, me.worker, |edit| {
         let quiet = edit.quiet();
-        let found = find_node(quiet, given.by(quiet, me)?)?;
+        let found = given.by(quiet, me);
+        let found = match found.and_then(|first| find_goal(quiet, first)) {
+            Err(Refusal::Outside) => return Err(other.by_outside(quiet, me)),
+            found => found?,
+        };
         // What is wrong with the first path is told before anything about the second, as on Linux.
-        let second = other.by(quiet, me)?;
+        let of_second = |refusal| outside::of_second(me.area(), refusal);
+        let second = other.by(quiet, me).map_err(of_second)?;
         other.lay_out(second);
-        let (parent, name) = new_name(edit, second, false)?;
-        let inode = match found {
-            Node::Stored(inode) if is_same_volume(inode, parent) => inode,
+        let (parent, name) = new_name(edit, second, false).map_err(of_second)?;
+        let inode = match found.ending() {
+            Ending::File(Node::Stored(inode)) if is_same_volume(inode, parent) => inode,
             _ => return Err(Errno::EXDEV.into()),
         };
         if !may_name_again(second.who, inode) {
@@ -334,9 +374,14 @@ fn move_name(
     let ms = host::now(outside);
     edit(outside, me.worker, |edit| {
         let quiet = edit.quiet();
-        let first = given.by(quiet, me)?;
-        first.lay_out();
-        let source = Leaf::of(quiet, first)?;
+        let first = given.by(quiet, me).and_then(|first| {
+            first.lay_out();
+            Ok((first, Leaf::of(quiet, first)?))
+        });
+        let (first, source) = match first {
+            Err(Refusal::Outside) => return Err(other.by_outside(quiet, me)),
+            first => first?,
+        };
         let entry = match (source.last, source.parent) {
             (Last::Nothing | Last::Here | Last::Above, _) => Err(Errno::EBUSY.into()),
             (Last::Name(name), Node::Stored(from)) => match entry_of(edit, from, name) {
@@ -347,13 +392,14 @@ fn move_name(
             (Last::Name(_), Node::Computed(_)) => Err(source.why_not(quiet, first, Errno::EPERM)),
         };
         // As in `add_name`. What is wrong with the first name comes after both directories.
-        let second = other.by(quiet, me)?;
+        let of_second = |refusal| outside::of_second(me.area(), refusal);
+        let second = other.by(quiet, me).map_err(of_second)?;
         other.lay_out(second);
         let Node::Stored(from) = source.parent else {
             let first = entry.err().unwrap_or(Errno::EPERM.into());
-            return Err(why_not_moved(quiet, second, first));
+            return Err(of_second(why_not_moved(quiet, second, first)));
         };
-        let target = Leaf::of(quiet, second)?;
+        let target = Leaf::of(quiet, second).map_err(of_second)?;
         let to = match target.parent {
             Node::Stored(to) if is_same_volume(from, to) => to,
             _ => return Err(Errno::EXDEV.into()),
@@ -447,7 +493,7 @@ fn tell_of_move(me: Locked, inode: InodeId, from: EntryId, to: EntryId) {
 }
 /// Whether a directory is another one, or somewhere below it.
 #[inline(never)]
-fn is_within(directory: InodeId, other: InodeId) -> bool {
+pub fn is_within(directory: InodeId, other: InodeId) -> bool {
     let mut at = directory;
     while at != other {
         if at == InodeId::ROOT {
@@ -619,9 +665,18 @@ pub fn let_die(me: Locked, inode: InodeId) {
     me.set(inode.row().next_dying(), head().dying().get());
     me.set(head().dying(), Some(inode));
 }
+/// One less has this one open, or keeps it for its call.
+#[inline(always)]
+pub fn use_less(me: Locked, inode: InodeId) {
+    let opens = inode.row().opens();
+    me.add(opens, -1);
+    if opens.is(0) {
+        closed_last(me, inode);
+    }
+}
 /// Nobody has this one open any more. What it has is freed after this change, by [`reap`], because it may be a lot.
 #[inline(always)]
-pub fn closed_last(me: Locked, inode: InodeId) {
+fn closed_last(me: Locked, inode: InodeId) {
     let row = inode.row();
     if row.links().is(0) {
         let_die(me, inode);
@@ -689,6 +744,11 @@ fn forget(edit: Edit, inode: InodeId) {
         return dirty_inode(edit, inode);
     }
     count_rows::<InodeId>(edit, volume, -1);
-    edit.set(row.next_free(), head().inode_free().get());
+    free_inode(edit, inode);
+}
+/// Its row can be another file's.
+#[inline(always)]
+pub fn free_inode(edit: Edit, inode: InodeId) {
+    edit.set(inode.row().next_free(), head().inode_free().get());
     edit.set(head().inode_free(), Some(inode));
 }

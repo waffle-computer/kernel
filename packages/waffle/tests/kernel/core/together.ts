@@ -36,10 +36,14 @@ import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import { correctBlocks } from "../blocks.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import {
+  DIRECT_PAGES,
+  Durable,
+  Errno,
   F,
   FILE_BASE,
   FileKind,
   FOLLOW,
+  formatFiles,
   Futex,
   G,
   Head,
@@ -50,12 +54,12 @@ import {
   MaskChange,
   NONE,
   P,
+  PAGE as FILE_PAGE,
   PAGE_WORDS,
   PIPE_BUF,
   PROC_BASE,
   ProcState,
   QUEUE_BASE,
-  SharedStore,
   signaled,
   Task,
   THREAD_OVER,
@@ -66,6 +70,7 @@ import {
   clearBehindEnds,
   clearFreeHandles,
   clearOpenedNames,
+  clearPipeDefaults,
   clearTerminalModes,
   clearOldLinks,
   copyOf,
@@ -282,6 +287,8 @@ interface Runner {
   needless: readonly number[]
   /** How its last call ended. */
   said: string
+  /** Only that its next call fails is compared, and not with which errno. */
+  anyErrno: boolean
   /** A call of its threw, and that ends a program. */
   hasFailed: boolean
   /** Handlers that ran. */
@@ -300,6 +307,42 @@ function takeHalfOpen(words: Int32Array, { task, place, busy, doing, said }: Run
   const row = PROC_BASE + task.slot * P.WORDS
   words[row + P.Uses] = words[row + P.Fds + fd]! & FD_FILE
   words[row + P.Fds + fd] = 0
+}
+
+/** Which argument says where a call puts what is known of a file, and where the three times are in that. */
+const TIMES_AT: Partial<Record<Name, number>> = { stat: 4, fstat: 1 }
+const TIMES = [40, 48, 56] as const
+const NS_PER_MS = 1_000_000n
+/** And where the length and the blocks are. */
+const [LENGTH, BLOCKS] = [32, 80] as const
+/**
+ * Where names are on disk on one side only. A call that waits for them takes the time again, and that one is later, so only the
+ * milliseconds agree. And while the map of a file is on disk, it counts as if it had no holes.
+ */
+function levelStat({ place, args }: Runner, name: Name): void {
+  const argument = TIMES_AT[name]
+  if (argument === undefined) return
+  const memory = new DataView(place.memory!.buffer, args[argument])
+  for (const at of TIMES) {
+    const time = memory.getBigInt64(at, true)
+    memory.setBigInt64(at, time - (time % NS_PER_MS), true)
+  }
+  if (memory.getBigInt64(LENGTH, true) > DIRECT_PAGES * FILE_PAGE)
+    memory.setBigInt64(BLOCKS, 0n, true)
+}
+
+const REFUSE_EMPTY_READ = new Set<number>([Kind.EVENT, Kind.TIMER, Kind.EPOLL, Kind.PROCESS])
+/** TypeScript reports zero bytes on these descriptors. Linux leaves the count alone and returns EINVAL. */
+function countBeforeEmptyRead(
+  { task, place, worker: { kernel } }: Runner,
+  args: readonly number[],
+): number | undefined {
+  if (args[1] !== IOVS || args[2] !== 1 || args[3] !== OUT) return
+  const view = new DataView(place.memory!.buffer)
+  if (view.getUint32(IOVS + 4, true) !== 0) return
+  const file = kernel.file(task.slot, args[0]!)
+  if (file === NONE || !REFUSE_EMPTY_READ.has(kernel.fileWord(file, F.Kind))) return
+  return view.getUint32(OUT, true)
 }
 
 const SLASH = 0x2f
@@ -329,32 +372,44 @@ const PATHS_OF: Readonly<
   readlink: [[1, 0]],
   truncate: [[1, 0]],
 }
-/** The open directories that a call is given and doesn't need, because its path starts at the root. As in the tables, one more than their rows. */
+/**
+ * The open directories that a call is given and doesn't need, because its path starts at the root, and no other path of it starts
+ * there. As in the tables, one more than their rows.
+ */
 function needlessIn(
   { task, place, worker: { kernel } }: Runner,
   name: Name,
   args: readonly number[],
 ): number[] {
   const bytes = new Uint8Array(place.memory!.buffer)
-  return (PATHS_OF[name] ?? [])
-    .filter(([path]) => bytes[args[path]!] === SLASH)
-    .map(([, from]) =>
-      from === undefined || args[from] === AT_CWD
-        ? kernel.proc(task.home, P.Cwd)
-        : kernel.file(task.slot, args[from]!) + 1,
-    )
+  const startOf = (from: number | undefined): number =>
+    from === undefined || args[from] === AT_CWD
+      ? kernel.proc(task.home, P.Cwd)
+      : kernel.file(task.slot, args[from]!) + 1
+  const starts = PATHS_OF[name] ?? []
+  const [needed, needless] = [false, true].map((isWhole) =>
+    starts
+      .filter(([path]) => (bytes[args[path]!] === SLASH) === isWhole)
+      .map(([, from]) => startOf(from)),
+  ) as [number[], number[]]
+  return needless.filter((file) => !needed.includes(file))
 }
-/** A call that waits may keep those too: Rust always does, and TypeScript only for an `open`. Both keep what the call needs. */
+/**
+ * A call that waits may keep those too: Rust always does, and TypeScript only for an `open`. Both keep what the call needs, but Rust
+ * keeps it twice when both paths start there.
+ */
 function dropNeedless(words: Int32Array, { task, needless }: Runner): void {
   const row = PROC_BASE + task.slot * P.WORDS
-  const kept = [words[row + P.Uses]!, words[row + P.UsesToo]!].filter((word) => word !== 0)
-  for (const word of needless) {
-    const at = kept.indexOf(word)
+  // Only Rust records which list this call joined. Compare the actual wake and answer on both.
+  words[row + P.WaitList] = 0
+  const kept: number[] = []
+  for (const word of [words[row + P.Uses]!, words[row + P.UsesToo]!]) {
+    if (word === 0) continue
     const refs = FILE_BASE + (word - 1) * F.WORDS + F.Refs
     // When nobody else has it any more, only one of the two may have closed it, and that shows.
-    if (at < 0 || words[refs]! < 2) continue
-    kept.splice(at, 1)
-    words[refs]!--
+    const isDropped = (needless.includes(word) || kept.includes(word)) && words[refs]! >= 2
+    if (isDropped) words[refs]!--
+    else kept.push(word)
   }
   words[row + P.Uses] = kept[0] ?? 0
   words[row + P.UsesToo] = kept[1] ?? 0
@@ -387,6 +442,8 @@ export interface Neighbour {
 export class Side {
   readonly workers: readonly World[]
   readonly runners = new Map<number, Runner>()
+  /** A child can be collected after its runner is gone, even by a different parent. */
+  private readonly users = new Map<number, number>()
   /** Programs that wait, and what lets them go on. */
   readonly waiting = new Map<number, () => void>()
   readonly woken = new Set<number>()
@@ -406,7 +463,7 @@ export class Side {
   ) {
     const at = kernelLayout({ pages: CACHE_PAGES, processes: PROCESSES })
     const memory = tablesFor(at)
-    if (!move) SharedStore.format(memory, at, habits.isDurable)
+    if (!move) formatFiles(memory, at, habits.isDurable ? Durable.DISK : Durable.NO)
     this.neighbour = move?.(this, memory, at)
     this.workers = WORKERS.map((worker) => this.addWorker(memory, at, worker))
     const [first] = this.workers as [World, World]
@@ -415,8 +472,10 @@ export class Side {
     first.root.put(LONGER.path, LONGER.bytes, LONGER.mode)
     makeFifo(first)
     const { volume } = habits
-    if (volume)
-      first.make([{ kind: Making.MOUNT, path: volume.at, mode: 0o755, pages: volume.pages ?? 0 }])
+    if (volume) {
+      const { at: path, pages = 0, mode = 0o755 } = volume
+      first.make([{ kind: Making.MOUNT, path, mode, pages }])
+    }
     inOneMoment(first)
     this.tables = tablesOf(first)
     const { kernel } = first
@@ -481,6 +540,7 @@ export class Side {
       args: [],
       needless: [],
       said: "",
+      anyErrno: false,
       hasFailed: false,
       handled: [],
       settle: Jspi.promising(
@@ -511,6 +571,7 @@ export class Side {
       runner.handled.push(signal)
       return signal % 2 === 1 ? 1 | 2 : 1
     }
+    if (!kernel.core) this.users.set(task.pid, kernel.proc(task.home, P.Uid))
     this.runners.set(task.slot, runner)
     return runner
   }
@@ -545,10 +606,21 @@ export class Side {
       .map(({ task }) => task.slot)
       .toSorted((a, b) => a - b)
   }
+  /** TypeScript always writes zero for si_uid. Compare Rust with the user recorded when the child started. */
+  private correctWait(memory: WebAssembly.Memory, out: number): void {
+    const info = new DataView(memory.buffer, out)
+    const pid = info.getInt32(0, true)
+    if (pid === 0) return
+    const uid = this.users.get(pid)
+    if (uid === undefined) return void this.wrong.push(`wait reported unknown child ${pid}`)
+    info.setInt32(12, uid, true)
+  }
   /** Make a call, up to where it waits. */
   async call(slot: number, name: Name, args: readonly number[]): Promise<void> {
     const runner = this.runners.get(slot)!
     const { kernel } = runner.worker
+    const { anyErrno } = runner
+    runner.anyErrno = false
     const own = this.habits.talks
       ? argumentsFor(kernel, slot, runner.place.memory!, name, args)
       : args
@@ -565,16 +637,23 @@ export class Side {
     const over = (said: string): void => {
       runner.busy = false
       this.hasSentLate ||= runner.hasWaited && SENDS.has(name)
-      runner.said = said
+      runner.said = anyErrno && Number(said) > 0 ? "an errno" : said
+      if (this.habits.namesAreAway && said === "0") levelStat(runner, name)
     }
     const isOver = kernel.core !== undefined || !COMES_BACK_AT_ONCE.has(name)
+    const count = !kernel.core && name === "read" ? countBeforeEmptyRead(runner, own) : undefined
     const call = runner.calls[name](...(given as number[]))
     const whole = isOver ? call : call.then((result) => runner.settle().then(() => result))
     whole.then(
       (result) => {
         const { files } = runner.worker
         const { memory } = runner.place
+        if (count !== undefined && result === 0) {
+          new DataView(memory!.buffer).setUint32(OUT, count, true)
+          return over(String(Errno.INVAL))
+        }
         if (!kernel.core) correctBlocks(files, memory!, IMPORTS[name][1], own, result)
+        if (!kernel.core && name === "wait" && result === 0) this.correctWait(memory!, own[3]!)
         over(String(result))
       },
       (error) => {
@@ -805,6 +884,7 @@ export class Side {
     clearBehindEnds(tables)
     clearFreeHandles(tables)
     clearOpenedNames(tables)
+    clearPipeDefaults(tables)
     clearTerminalModes(words)
     clearOldLinks(tables)
     // TypeScript frees a file in a change of its own, after the one that takes its last name. So only whether something changed is the same.
@@ -926,8 +1006,13 @@ export interface Habits {
   readonly isDurable: boolean
   /** Open files wait for bytes and processes don't. When both do, Rust finds circles that TypeScript doesn't. */
   readonly filesWait?: boolean
-  /** Another volume, and how many pages it may have. */
-  readonly volume?: { readonly at: string; readonly pages?: number }
+  /**
+   * In Rust names leave memory, and stay away until a program asks. Then the tables differ, and so does who waits for the disk. The
+   * answers have to be the same.
+   */
+  readonly namesAreAway?: boolean
+  /** Another volume, how many pages it may have, and who may make files there. Without a word only the first user. */
+  readonly volume?: { readonly at: string; readonly pages?: number; readonly mode?: number }
 }
 /** Chooses what the process `slot` does next. */
 export type Choose = (dice: Dice, side: Side, slot: number, index: number) => Step
@@ -1469,6 +1554,17 @@ function firstDifference(one: Place, two: Place): string | undefined {
   const [left, right] = [a, b].map((words) => words[at]!.toString(16))
   return `at ${at * Int32Array.BYTES_PER_ELEMENT}: ${left} and ${right}`
 }
+/**
+ * On a full disk both wait for a save. When that fails, Rust says why, and TypeScript looks at everything again first, so it may
+ * tell what has changed meanwhile.
+ */
+function levelFull([one, two]: readonly [Side, Side]): void {
+  for (const [slot, { said, hasWaited }] of two.runners) {
+    const other = one.runners.get(slot)
+    const isFull = hasWaited && other?.hasWaited === true && said === String(Errno.NOSPC)
+    if (isFull && Number(other.said) > 0) other.said = said
+  }
+}
 function compareSteps(
   sides: readonly [Side, Side],
   before: readonly (readonly number[])[],
@@ -1477,6 +1573,7 @@ function compareSteps(
 ): string[] {
   const [one, two] = sides
   const wrong = sides.flatMap(({ name, wrong }) => wrong.map((text) => `${name}: ${text}`))
+  if (one.habits.isDurable) levelFull(sides)
   const [a, b] = sides.map((side) =>
     Array.from(
       side.runners,
@@ -1493,15 +1590,18 @@ function compareSteps(
       .filter(Boolean)
       .join(),
   ) as [string, string]
-  if (moved !== movedToo) wrong.push(`woken were ${moved || "none"} and ${movedToo || "none"}`)
+  const areAlike = one.habits.namesAreAway !== true
+  if (areAlike && moved !== movedToo)
+    wrong.push(`woken were ${moved || "none"} and ${movedToo || "none"}`)
   for (const [slot, { place, doing, args }] of one.runners) {
     const other = two.runners.get(slot)?.place
     const differs = other && firstDifference(place, other)
     if (differs) wrong.push(`the memory of ${slot} after ${doing}(${args.join()}), ${differs}`)
   }
   if (!tables) return wrong
+  const isLoose = failsLate || one.habits.talks
   return wrong.concat(
-    differences(one.comparable(), two.comparable(), failsLate || one.habits.talks),
+    areAlike ? differences(one.comparable(), two.comparable(), isLoose) : [],
     sides.flatMap(({ name, workers: [first] }) =>
       broken(first!)
         .concat(eventsOf(first!).epolls.audit(), eventsOf(first!).files.audit())

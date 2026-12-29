@@ -3,8 +3,11 @@ import type { MemoryDeclaration } from "../../../memory/declarations.ts"
 import { pages } from "../../../memory/platform.ts"
 import type { ProcessPlan } from "../../../memory/reservations.ts"
 import type { Runtime, RuntimeOptions } from "../../../runtime.ts"
+import {
+  admittedMaximumPages,
+  PROGRAM_MAX_MEMORY_PAGES,
+} from "../../../memory/shared-memory-limits.ts"
 import { reservedFor } from "../../worker/settled.ts"
-import { MOST_PAGES } from "../../worker/shared-images.ts"
 import type { Page } from "./page.ts"
 
 /** It needs nothing of the kernel. */
@@ -24,9 +27,19 @@ export function errorsOf({ onError = console.error }: RuntimeOptions): (error: u
   }
 }
 
-/** Programs with threads get memories of one size, whatever they declare, so that the next program can use them too. */
-const asMade = (memory: MemoryDeclaration): MemoryDeclaration =>
-  memory.kind === "shared" ? { ...memory, maximumPages: pages(reservedFor(MOST_PAGES)) } : memory
+/**
+ * Programs with threads get memories of one size, whatever they declare, so that the next program can use them too. Only one that
+ * begins with more than that gets what it declares.
+ */
+function asMade(memory: MemoryDeclaration): MemoryDeclaration {
+  if (memory.kind !== "shared") return memory
+  const { initialPages, maximumPages } = memory
+  const most = admittedMaximumPages(initialPages, maximumPages) ?? maximumPages
+  return {
+    ...memory,
+    maximumPages: pages(reservedFor(Math.max(most, PROGRAM_MAX_MEMORY_PAGES))),
+  }
+}
 /** What the kernel would count for this program. It makes no buffers for the controls of a single one. */
 function asCounted(plan: ProcessPlan): ProcessPlan {
   const { guest } = plan

@@ -83,6 +83,22 @@ static void changing(void) {
   }
   printf("%d of 500 that stayed came once, %d came more often\n", once, more);
 }
+/* Copying a documentation tree keeps the source file open while creating its counterpart. */
+static void large(void) {
+  enum { ITEMS = 256 };
+  MUST(chdir("/tmp") == 0);
+  fill("src", MANY);
+  fill("src/items", ITEMS);
+  fill("dst", MANY);
+  int source = open("src/items/entry-0000", O_RDONLY);
+  MUST(source >= 0);
+  fill("dst/items", ITEMS);
+  DIR *folder = opendir("dst/items");
+  MUST(folder);
+  printf("destination with source open: %d names\n", reads(folder, MOST) - 2);
+  MUST(closedir(folder) == 0);
+  MUST(close(source) == 0);
+}
 /* The C library for our kernel has other numbers for the kinds. */
 static int type_of(mode_t mode) {
   if (S_ISDIR(mode)) return DT_DIR;
@@ -185,5 +201,5 @@ static void devices(void) {
   lstats("/dev/pts/ptmx");
 }
 
-SCENES({"every-name", every_name}, {"places", places}, {"changing", changing}, {"inodes", inodes},
-       {"number-again", number_again}, {"moved", moved}, {"gone", gone}, {"devices", devices})
+SCENES({"every-name", every_name}, {"places", places}, {"changing", changing}, {"large", large},
+       {"inodes", inodes}, {"number-again", number_again}, {"moved", moved}, {"gone", gone}, {"devices", devices})

@@ -191,7 +191,10 @@ export class CombinedCalls implements Calls<Task>, Beside {
     this.proc = new Proc(kernel, files)
     this.proc.nameOfOpen = (file) => this.added[kernel.fileWord(file, F.Kind)]?.name?.(file)
     files.computed = this.proc
-    files.onWait = (slot) => void kernel.waitForDisk(slot)
+    files.onWait = (slot) => {
+      kernel.waitForDisk(slot)
+      return kernel.parkedAt
+    }
     files.questions.note = (slot) => void kernel.blockUntil(slot)
     for (const add of modules.calls) add(this)
   }
@@ -729,7 +732,10 @@ export class CombinedCalls implements Calls<Task>, Beside {
     const added = this.added[kind]
     if (added?.ioctl) return added.ioctl(p, file, request, arg, view)
     if (request === (Ioctl.FIONREAD as number)) {
-      const unread = kind === FileKind.PipeRead || kind === FileKind.PipeWrite ? kernel.held(kernel.fileWord(file, F.Target)) : added?.unread?.(file)
+      let unread: number | undefined
+      if (kind === FileKind.PipeRead) unread = kernel.change(kernel, kernel.readable, kernel.fileWord(file, F.Target))
+      else if (kind === FileKind.PipeWrite) unread = kernel.held(kernel.fileWord(file, F.Target))
+      else unread = added?.unread?.(file)
       if (unread === undefined) return -ENOTTY
       if (arg + 4 > view.byteLength) return -EFAULT
       view.setInt32(arg, unread, true)
@@ -1009,7 +1015,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
         for (let fd = action.fd; fd < this.kernel.fdHigh(p.home); fd++) this.close(p, fd)
         return 0
       case FileActionKind.DUP2:
-        if (action.source === action.fd) return this.cloexec(p, action.fd, 0)
+        if (action.source === action.fd) return this.kernel.core?.clearCloseOnExec(p.slot, action.fd) ?? this.cloexec(p, action.fd, 0)
         return this.dup(p, action.source, action.fd, true, false)
       case FileActionKind.CHDIR:
         return this.workIn(p, action.path, by)

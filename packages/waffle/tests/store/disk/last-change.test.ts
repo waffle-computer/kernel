@@ -2,11 +2,12 @@
 import { afterAll, afterEach, expect, setSystemTime, test } from "bun:test"
 import { Head, newStat, OpenFlag, ROOT_INO, Time } from "../../kernel/core.ts"
 import { Making } from "../../../kernel/core/making.ts"
+import { HandleLost } from "../../../store/disk/disk-file.ts"
 import type { Emptied } from "../../../store/disk/emptied.ts"
-import { lastChange } from "../../../store/disk/unsaved.ts"
+import { hasUnsaved, lastChange } from "../../../store/disk/unsaved.ts"
 import { nsAt } from "../../../store/time.ts"
 import { MemoryFile } from "../memory-file.ts"
-import { type Mounted, mounted, type Sizes } from "../mounted.ts"
+import { looksWith, type Mounted, mounted, type Sizes } from "../mounted.ts"
 import type { Programs } from "../programs.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 
@@ -24,10 +25,13 @@ afterEach(() => void setSystemTime())
 
 const wordsOf = ({ store }: Mounted) => ({ w: store.w, at: store.at })
 const inMemory = (tab: Mounted): bigint => lastChange(wordsOf(tab), EMPTIED.name).time
+const savedIn = (tab: Mounted): bigint => lastChange(wordsOf(tab), EMPTIED.name).saved
+const onceSaved = (tab: Mounted): bigint => lastChange(wordsOf(tab), EMPTIED.name).onceSaved
+const isUnsaved = (tab: Mounted): boolean => inMemory(tab) > savedIn(tab)
 const onDisk = ({ disk }: Mounted): bigint => nsAt(disk.index.latest, 0)
 /** As a page finds it that opens the volume now. */
-const foundIn = (file: MemoryFile): bigint =>
-  mounted(new MemoryFile(file), SIZES, EMPTIED).disk.volume.latest
+const look = looksWith(SIZES, EMPTIED)
+const foundIn = (file: MemoryFile): bigint => look(new MemoryFile(file)).latest
 
 function put(store: Programs, path: string, at = 0): number {
   const handle = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
@@ -72,9 +76,24 @@ function saved(file = new MemoryFile()): Mounted & { readonly file: MemoryFile }
   expect(store.make(MEMORY)).toBe(0)
   return { ...tab, file }
 }
+test("emptying /tmp before the first save cannot hide later changes when the clock goes back", () => {
+  setSystemTime(NOON)
+  const { file } = saved()
+  const before = foundIn(file)
+  setSystemTime(NOON + DAY_MS)
+  const tab = mounted(file, SIZES, EMPTIED)
+  expect(tab.disk.step()).toBe(true)
+  expect(foundIn(file)).toBe(before)
+  expect(savedIn(tab)).toBeGreaterThan(before)
+  setSystemTime(NOON)
+  expect(put(tab.store, "/later")).toBe(ONE.length)
+  expect(isUnsaved(tab)).toBe(true)
+})
+
 /** Nothing is missing on the disk, neither for this page nor for the next one. */
 function expectSaved(tab: Mounted, file: MemoryFile): void {
-  expect(lastChange(wordsOf(tab), EMPTIED.name).isUnsaved).toBe(false)
+  expect(isUnsaved(tab)).toBe(false)
+  expect(savedIn(tab)).toBe(foundIn(file))
   expect(onDisk(tab)).toBeGreaterThanOrEqual(inMemory(tab))
   expect(foundIn(file)).toBe(onDisk(tab))
 }
@@ -130,8 +149,51 @@ test("a change that the disk has refused is not on it, though it is in no list a
   expect(store.unlink("/a/file")).toBe(0)
   expect(store.sync()).toBeLessThan(0)
   expect(inMemory(tab)).toBeGreaterThan(foundIn(file))
-  expect(lastChange(wordsOf(tab), EMPTIED.name).isUnsaved).toBe(true)
+  expect(isUnsaved(tab)).toBe(true)
   file.isDiskFull = false
+  expect(store.sync()).toBe(0)
+  expectSaved(tab, file)
+})
+test.each([true, false])(
+  "a disk that refuses what is only in `/tmp` still has all the rest. It has saved something from there before: %p",
+  (hasSaved) => {
+    const tab = saved()
+    const { store, file } = tab
+    expect(store.unlink("/a/file")).toBe(0)
+    expect(store.sync()).toBe(0)
+    if (hasSaved) put(store, "/tmp/saved")
+    expect(store.sync()).toBe(0)
+    put(store, "/tmp/more")
+    file.isDiskFull = true
+    expect(store.sync()).toBeLessThan(0)
+    expect(hasUnsaved(wordsOf(tab))).toBe(true)
+    expect(isUnsaved(tab)).toBe(false)
+    expect(store.unlink("/b/file")).toBe(0)
+    expect(isUnsaved(tab)).toBe(true)
+    expect(store.sync()).toBeLessThan(0)
+    expect(isUnsaved(tab)).toBe(true)
+  },
+)
+
+/** Its handle ends in the next flush. What was written stays, because the system has it. */
+class EndingFile extends MemoryFile {
+  isEnding = false
+  override flush(): void {
+    if (!this.isEnding) return super.flush()
+    this.isEnding = false
+    throw new HandleLost("ended")
+  }
+}
+test("a commit is saved once it is flushed again, after the file has ended in its flush", () => {
+  const file = new EndingFile()
+  const tab = saved(file)
+  const { store, disk } = tab
+  put(store, "/a/more")
+  file.isEnding = true
+  store.sync()
+  expect([file.isEnding, isUnsaved(tab)]).toEqual([false, true])
+  expect(disk.isStillMine()).toBe(true)
+  // Nothing has changed since, so there is no other commit.
   expect(store.sync()).toBe(0)
   expectSaved(tab, file)
 })
@@ -191,20 +253,22 @@ test.each(Array.from({ length: 20 }, (_, i) => i + 1))("a history, seed %p", (se
     // Each later than all that the disk has, or the page would think that it is there.
     if (isChanged) {
       expect(inMemory(tab)).toBeGreaterThan(found)
-      expect(lastChange(wordsOf(tab), EMPTIED.name).isUnsaved).toBe(true)
+      expect(isUnsaved(tab)).toBe(true)
     }
     if (random(4) === 0) {
+      const expected = onceSaved(tab)
       expect(tab.store.sync()).toBe(0)
       // A visit that has changed nothing writes nothing, so the file doesn't have the time at which it has emptied `/tmp`.
       if (hasWritten) expectSaved(tab, file)
-      else expect(foundIn(file)).toBe(found)
-      found = foundIn(file)
+      found = hasWritten ? expected : found
+      expect(foundIn(file)).toBe(found)
       isChanged = false
     }
     if (random(20) !== 0) continue
     // Another visit. What wasn't saved is gone.
     file = new MemoryFile(file)
     tab = mounted(file, SIZES, EMPTIED)
+    expect(savedIn(tab)).toBe(foundIn(file))
     tab.disk.loader.names(ROOT_INO)
     expect(tab.store.make(MEMORY)).toBe(0)
     latest = latestOf(tab.store)

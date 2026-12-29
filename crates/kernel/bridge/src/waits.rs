@@ -26,6 +26,18 @@ mod kernel {
     }
 }
 
+/// A program reads milliseconds since 1970, where a double steps by 1/4096 ms today.
+/// Allow for rounding at both ends of a timed wait. A zero duration still only polls.
+#[inline(always)]
+pub fn deadline(until: f64, time: f64) -> f64 {
+    const CLOCK_ROUNDING_MS: f64 = 1.0 / 2048.0;
+    if time > 0.0 {
+        until + CLOCK_ROUNDING_MS
+    } else {
+        until
+    }
+}
+
 /// What a try came to.
 pub enum Tried {
     Done(u32),
@@ -47,25 +59,25 @@ pub struct Tries {
 }
 /// What there is to know about a call between two tries. In one register, because [`go_on`] takes it and gives it back.
 mod state {
+    use abi::layout::step;
+
     /// The bits of `layout::step`.
-    pub const HOW: u32 = 0x1ff;
-    /// What there is to do when the call is over: let go of the open file that its thread keeps for it, and of its question to
-    /// the disk.
-    pub const FILE: u32 = 1 << 9;
-    pub const QUESTION: u32 = 1 << 10;
-    pub const LEFT: u32 = FILE | QUESTION;
+    pub const HOW: u32 = FILE - 1;
+    /// Release the open file and discard the disk reply when the call ends.
+    pub const FILE: u32 = 1 << 11;
+    pub const LEFT: u32 = FILE | step::DISK;
     /// Every handler ends it, and not only one without `SA_RESTART`.
-    pub const ENDS: u32 = 1 << 11;
-    pub const IS_FOR_CHILD: u32 = 1 << 12;
+    pub const ENDS: u32 = 1 << 12;
+    pub const IS_FOR_CHILD: u32 = 1 << 13;
     /// The call has begun to wait. Its limit counts as it was then, and is in `until` since.
-    pub const HAS_WAITED: u32 = 1 << 13;
+    pub const HAS_WAITED: u32 = 1 << 14;
     /// No handler ends it, unless it says [`ENDS`] later.
-    pub const GOES_ON: u32 = 1 << 14;
+    pub const GOES_ON: u32 = 1 << 15;
     /// From here on is how often it has needed names or room from the disk since it has moved something.
     pub const ONE_NEED: u32 = 1 << 16;
 }
-// The highest bit of `layout::step` that a program's call has. The one above it is for the page, which makes its calls without this.
-const _: () = assert!(step::SPLIT <= state::HOW);
+// The highest bit of `layout::step`.
+const _: () = assert!(step::DISK <= state::HOW);
 impl Drop for Tries {
     #[inline(always)]
     fn drop(&mut self) {
@@ -113,6 +125,12 @@ impl Tries {
             self.state |= state::FILE;
         }
         self
+    }
+    /// Somebody else reads the same bytes. From now on each step takes what it brings at once, over the stage, so the call gets
+    /// somewhere however often that one comes first.
+    #[inline(always)]
+    pub fn over_the_stage(&mut self) {
+        self.state &= !step::IN_PLACE;
     }
     /// The call has moved so many bytes by now and goes on, and they are its answer when a handler has run. A read also ends with
     /// them where it would wait. A write waits until everything is out. What the call has begun with them is over with it. When it
@@ -270,7 +288,8 @@ fn until_of(until: f64, state: u32, said: i32) -> f64 {
     if !is_limited || state & state::HAS_WAITED != 0 {
         return until;
     }
-    until.min(host::now() + kernel::limit(caller()).0)
+    let time = kernel::limit(caller()).0;
+    until.min(deadline(host::now() + time, time))
 }
 
 /// The new `state` of a call, and above that what its try came to: 0 when it has to be made again, an errno, or that it is not for
@@ -315,7 +334,7 @@ fn handled(state: u32) -> Handled {
 fn go_on(state: u32, until: f64, reply: Reply) -> Next {
     match reply.result() {
         Ok(_) => Next::new(state, AGAIN),
-        Err(StopOf::Refused(RefusalOf::NotHere | RefusalOf::FromPage)) => {
+        Err(StopOf::Refused(RefusalOf::NotHere | RefusalOf::Outside | RefusalOf::FromPage)) => {
             Next::new(state, answer::NOT_HERE)
         }
         Err(StopOf::Refused(RefusalOf::Errno(failure))) => Next::new(state, failure.number()),
@@ -335,7 +354,7 @@ fn go_on(state: u32, until: f64, reply: Reply) -> Next {
         ),
         // As often as it takes. Pages can push each other out of memory, but not for ever.
         Err(StopOf::FromDisk(seen)) => {
-            wait(state | state::QUESTION, until, until, seen, Handled::GoesOn)
+            wait(state | step::DISK, until, until, seen, Handled::GoesOn)
         }
         Err(StopOf::Refused(RefusalOf::Busy)) => {
             host::wait_for_lock();
@@ -355,7 +374,9 @@ fn ends_here(state: u32) -> bool {
     state & step::LATER != 0 && !host::may_sleep()
 }
 /// Sleeps until `wakes`, or until somebody wakes the caller. The call itself is late from `until` on.
-#[inline(never)]
+/// Keep this and the choice of host import inside `go_on`. WebKit saves the Wasm stack at each suspension,
+/// twice per full block when a pipe's reader and writer take turns.
+#[inline(always)]
 fn wait(state: u32, until: f64, wakes: f64, seen: Seen, handled: Handled) -> Next {
     let (is_for_child, is_again) = (state & state::IS_FOR_CHILD != 0, state & step::AGAIN != 0);
     let state = state | step::AGAIN | state::FILE;
@@ -366,7 +387,7 @@ fn wait(state: u32, until: f64, wakes: f64, seen: Seen, handled: Handled) -> Nex
 }
 #[inline(never)]
 fn clear_up(what: u32) {
-    if what & state::QUESTION != 0 {
+    if what & step::DISK != 0 {
         kernel::file_over(caller());
     }
     if what & state::FILE != 0 {

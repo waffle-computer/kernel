@@ -121,14 +121,14 @@ export const inVolume = (name: string, more: RuntimeOptions = {}): RuntimeOption
   filesystem: { storage: "opfs", name, ...more.filesystem },
 })
 /** What a changed disk Worker says when it hangs. */
-const HANGS = "hangs"
+export const HANGS = "hangs"
 const hanging = new EventTarget()
 /**
  * The real disk Worker, with something changed before it opens a file. It belongs to the page whose `Made` this is. It says `HANGS` as
  * any Worker speaks to its page, which comes in every case: Chromium can lose what is said on a `BroadcastChannel` that the page has
  * just opened.
  */
-function changedDisk(change: string, Made = Worker): Worker {
+export function changedDisk(change: string, Made = Worker): Worker {
   const script = `
     import ${JSON.stringify(new URL("/disk-worker.js", location.href).href)}
     const { prototype } = FileSystemSyncAccessHandle
@@ -172,7 +172,15 @@ export const slowDisk = (): Worker =>
       }
       return write.call(this, from, options)
     }`)
-/** The same, but in its own time that costs nothing: its clock stands still until it closes the file. */
+/** Rests for so long after each write, so every save takes long although no write does. */
+export const restingDisk = (restMs: number): Worker =>
+  changedDisk(`
+    prototype.write = function (from, options) {
+      const count = write.call(this, from, options)
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${restMs})
+      return count
+    }`)
+/** The same as `slowDisk`, but in its own time that costs nothing: its clock stands still until it closes the file. */
 export const timelessDisk = (): Worker =>
   changedDisk(`
     const { now } = performance
@@ -226,6 +234,19 @@ export const fullDisk = (): Worker =>
       if (isFull) throw new DOMException("full", "QuotaExceededError")
       return write.call(this, from, options)
     }`)
+/** Fails in the flush after the marked text. `keeps`: the file has everything that was written for that flush, and else nothing of it. */
+export const failingDisk = (keeps: boolean): Worker =>
+  changedDisk(`
+    const { flush } = prototype
+    let isMet = false
+    prototype.write = function (from, options) {
+      isMet ||= isMarked(from)
+      return isMet && !${keeps} ? from.byteLength : write.call(this, from, options)
+    }
+    prototype.flush = function () {
+      if (isMet) throw new DOMException("the device fails", "UnknownError")
+      return flush.call(this)
+    }`)
 /** Nobody has the volume, so the page has given it away. */
 export const isVolumeFree = async (name: string): Promise<boolean> =>
   !(await heldLocks()).includes(volumeLock(name))
@@ -241,6 +262,8 @@ export class Eyes implements PageView {
   private listener: (sight: Sight) => void = () => {}
   isHidden = (): boolean => false
   isStoppedWhenHidden = (): boolean => true
+  /** So long it waits for the last save when it is left. */
+  constructor(readonly lastSaveMs?: number) {}
   listen(listener: (sight: Sight) => void): () => void {
     this.listener = listener
     return () => (this.listener = () => {})

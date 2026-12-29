@@ -5,7 +5,7 @@
 import type { JsonValue } from "../../types/tabs.ts"
 
 /** Tabs with another number understand only who leads. The tabs of the kernel before this one had 1 to 3. */
-export const REVISION = 5
+export const REVISION = 6
 
 export const Say = Object.freeze({
   /** Asks who leads. */

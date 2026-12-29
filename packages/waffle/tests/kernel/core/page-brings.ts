@@ -8,17 +8,19 @@ import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { Waiter } from "../../../kernel/core-ts/late/askings.ts"
 import { fillWaiting } from "../../../kernel/late/filled.ts"
 import {
+  Durable,
   Errno,
   FIRST_PROCESS_LOAD,
+  formatFiles,
   Head,
   LoadField,
   LoadState,
+  MAX_FDS,
   newStat,
   NO_PROGRAM,
   NO_THREAD,
   OpenFlag,
   ROOT_INO,
-  SharedStore,
   Unfinished,
 } from "../core.ts"
 import { NearDisk } from "../late/near-disk.ts"
@@ -35,8 +37,6 @@ const PATH = "/open/late"
 const [PAGES, STEP_PAGES] = [256, 16]
 const LONG = 3 * STEP_PAGES * PAGE + 100
 const LONGER_THAN_MEMORY = 2 * PAGES * PAGE + 5
-/** More than a process can have open. */
-const MANY = 1100
 const [FIRST, OTHERS] = [0, 1]
 /** How long a Worker may take until it asks the disk. */
 const PATIENCE_MS = 10_000
@@ -65,7 +65,7 @@ class Waiting {
     const world = worldOn(
       (memory, at) => {
         if (kept === Kept.ON_DISK) near = new NearDisk(memory, at, false)
-        else SharedStore.format(memory, at, false)
+        else formatFiles(memory, at, Durable.NO)
       },
       { pages: PAGES },
     )
@@ -168,12 +168,18 @@ const cases: Record<string, Case> = {
     f.equal("the row afterwards", it.other.typeOf(it.row), 0)
     f.isWhole(it.h)
   },
-  "the page keeps more files than a process can have"(f) {
+  "the page can hold a pending file again after freeing a descriptor"(f) {
     const it = new Waiting()
     const { files } = it.page
-    const handles = Array.from({ length: MANY }, () => files.hold(it.row, standsFor(FIRST)))
-    f.equal("handles", new Set(handles.filter((handle) => handle > 0)).size, MANY)
-    f.equal("ends", handles.filter((handle) => files.close(handle) === 0).length, MANY)
+    const hold = (): number => files.hold(it.row, standsFor(FIRST))
+    const handles = Array.from({ length: MAX_FDS }, hold)
+    f.equal("distinct handles", new Set(handles.filter((handle) => handle > 0)).size, MAX_FDS)
+    f.equal("one too many", hold(), -Errno.MFILE)
+    f.equal("free one descriptor", files.close(handles.pop()!), 0)
+    const next = hold()
+    f.isTrue("a new hold fits", next > 0)
+    handles.push(next)
+    for (const handle of handles) f.equal("release", files.close(handle), 0)
     f.isWhole(it.h)
   },
   async "the page puts contents into a file step by step"(f) {

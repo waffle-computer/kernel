@@ -17,11 +17,11 @@ import {
   type Answering,
   type Calls,
   Ended,
-  type LateCalls,
   type ProgramCore,
   type Save,
   type Tables,
 } from "./calls.ts"
+import { inTypeScript } from "../../../store/disk/helpers.ts"
 import { volumeLayout } from "./sizes.ts"
 
 /** The number by which the lock knows the programs. */
@@ -44,8 +44,7 @@ interface AwaitedPage {
   readonly first: number
 }
 
-class CallsInTypescript implements Calls, LateCalls {
-  readonly late: LateCalls = this
+class CallsInTypescript implements Calls {
   readonly renewsEmpty = false
   private readonly store: Files
   private readonly w: Int32Array
@@ -213,5 +212,9 @@ class CallsInTypescript implements Calls, LateCalls {
 export const coreInTypescript: ProgramCore = (pages) => {
   const at = volumeLayout(pages)
   const tables = { memory: new SharedArrayBuffer(at.bytes), at }
-  return { ...tables, callsWith: (disk) => new CallsInTypescript(tables, disk) }
+  return {
+    ...tables,
+    diskParts: () => ({ make: inTypeScript, answered: () => {} }),
+    callsWith: (disk) => new CallsInTypescript(tables, disk),
+  }
 }

@@ -20,7 +20,7 @@ import { leadsToSame, R, readRoots } from "../../../store/disk/root.ts"
 import { ROOT_BLOCKS } from "../../../store/disk/space.ts"
 import { Tree } from "../../../store/disk/tree.ts"
 import { coreInTypescript } from "./calls-in-typescript.ts"
-import { type Calls, Ended, type LateCalls, type ProgramCore } from "./calls.ts"
+import { type Calls, Ended, type ProgramCore } from "./calls.ts"
 import {
   type Clock,
   DiskSide,
@@ -66,6 +66,14 @@ export interface FoundEntry {
   readonly facts: Facts
   /** Its contents are not in the volume. */
   readonly elsewhere?: Elsewhere
+  /** The pages that cannot be read, when somebody has asked for the rest. See `readable`. */
+  readonly lacks?: readonly number[]
+}
+/** A page of a file, and the block that it is in. */
+export interface Place {
+  readonly path: string
+  readonly page: number
+  readonly block: number
 }
 /** Eight words that stand for contents, like their SHA-256. Some are 0, also the last one. */
 function hashWords(stamp: number): Int32Array {
@@ -110,6 +118,7 @@ export class Volume extends DiskSide {
     this.rows = new FileRows(tables)
     this.calls = tables.callsWith(this)
     this.disk.onAnswered = () => {
+      this.wakeWaiters()
       this.answerSyncs()
       this.calls.answered(() => this.onPage())
     }
@@ -174,33 +183,24 @@ export class Volume extends DiskSide {
   openEmptied(path: string, mode: number): number {
     return this.calls.open(path, FOR_CHANGES | OpenFlag.TRUNC, mode)
   }
-  /** There are files whose contents are not in the volume. A core that cannot make them yet has none. */
-  get hasLate(): boolean {
-    return this.calls.late !== undefined
-  }
   /** See `Calls`. */
   get renewsEmpty(): boolean {
     return this.calls.renewsEmpty
   }
-  private get late(): LateCalls {
-    const { late } = this.calls
-    if (!late) throw new Error("this core makes no files whose contents are elsewhere")
-    return late
-  }
   /** A program of the system image: `stamp` stands for its contents, which are not in the volume. */
   install(path: string, stamp: number, size: number): number {
-    return this.late.install(path, hashWords(stamp), size)
+    return this.calls.install(path, hashWords(stamp), size)
   }
   /** A new file whose contents come later. */
   pend(path: string, stamp: number, size: number): number {
-    return this.late.pend(path, hashWords(stamp), size)
+    return this.calls.pend(path, hashWords(stamp), size)
   }
   /**
    * Bring the contents of an open file, or nothing when it has them. With only the first ones of all `bytes` it is as if
    * whoever brings them ended on the way: the last step then answers `IO`, and those before it are done.
    */
   fill(handle: number, bytes: Uint8Array): number {
-    return this.late.fill(handle, bytes)
+    return this.calls.fill(handle, bytes)
   }
   /** What `fill` answers when `bytes` are not all of the contents. */
   isPart(result: number): boolean {
@@ -282,6 +282,32 @@ export class Volume extends DiskSide {
       got += more
     }
     return bytes.subarray(0, got)
+  }
+
+  /** The same entry with all that can be read of it, page by page. */
+  readable(entry: FoundEntry): FoundEntry {
+    const handle = entry.type === FileType.FILE ? this.calls.open(entry.path, OpenFlag.READ, 0) : -1
+    if (handle < 0) return { ...entry, lacks: [] }
+    const bytes = new Uint8Array(this.rows.sizeOf(handle))
+    const lacks: number[] = []
+    for (let page = 0; page * PAGE < bytes.length; page++) {
+      const into = bytes.subarray(page * PAGE, (page + 1) * PAGE)
+      if (this.calls.read(handle, into, page * PAGE) !== into.length) lacks.push(page)
+    }
+    this.calls.close(handle)
+    return { ...entry, bytes, lacks }
+  }
+
+  /** Which pages of these files are in these blocks. */
+  placesOf(found: readonly FoundEntry[], blocks: ReadonlySet<number>): readonly Place[] {
+    const places: Place[] = []
+    if (blocks.size === 0) return places
+    const paths = new Map(found.map(({ path, facts }) => [facts.number, path]))
+    this.disk.index.eachBlock((file, page, block) => {
+      const path = paths.get(file)
+      if (path !== undefined && blocks.has(block)) places.push({ path, page, block })
+    })
+    return places
   }
 
   // ---- What the volume shows ----
@@ -459,16 +485,15 @@ function recordsOf(file: OpenFile, root: Int32Array, group: number): Int32Array 
   return words.slice(CHUNK.HEAD, CHUNK.HEAD + words[CHUNK.BYTES]! / 4)
 }
 /**
- * The files, by their numbers, that lack a page which this commit has written for them. None when a root record leads to a
- * tree with the commit in it, because no mount has to look at its pages then. A commit in several pieces is not looked at
- * either, so nothing is claimed or excused for it.
+ * The files, by their numbers, that lack a page which this commit has written for them. Undefined when nobody can say: a root record
+ * leads to a tree with the commit in it, so not every mount looks at its pages, or the commit has several pieces.
  */
-export function filesHurtIn(file: OpenFile, group: number): ReadonlySet<number> {
+export function filesHurtIn(file: OpenFile, group: number): ReadonlySet<number> | undefined {
   const hurt = new Set<number>()
   const roots = readRoots(file)
-  if (roots.length === 0 || roots.some((root) => root[R.LOG_GROUP]! >= group)) return hurt
+  if (roots.length === 0 || roots.some((root) => root[R.LOG_GROUP]! >= group)) return undefined
   const records = recordsOf(file, roots[0]!, group)
-  if (!records) return hurt
+  if (!records) return undefined
   const index = new Index(Tree.inMemory())
   index.apply(records, { placed: () => {}, freed: () => {} })
   const words = wordsOf(file)

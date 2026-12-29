@@ -4,8 +4,7 @@
 //! [`lists_of`] which lists somebody has to be on to hear when that may have changed. Whoever changes such a file calls
 //! [`wake_waiters`](crate::waits::wake_waiters) for these lists. What the answers rest on is in the file of the feature.
 //!
-//! Rust knows every kind there is. For a file in a folder of the computer, [`Behind::Folder`], and for one that is closed,
-//! [`Behind::Elsewhere`], TypeScript makes the whole call.
+//! Rust knows every kind there is. For a file that is closed, [`Behind::Elsewhere`], TypeScript makes the whole call.
 use crate::calls::{Behind, Caller};
 use crate::pipes::{self, End};
 use crate::waits::look_again_at;
@@ -150,11 +149,17 @@ fn readiness_of(
     let reads = Ready::READ.only_if(want.reads());
     let writes = Ready::WRITE.only_if(want.writes());
     Ok(match Behind::of(row.kind().get()) {
-        Behind::Store => reads.and(writes),
+        Behind::Store | Behind::Folder => reads.and(writes),
         Behind::Pipe(End::Read) => {
             let pipe = row.pipe().get();
+            // A later timer can restart the pass. Undo restores the source but cannot recall its wake,
+            // so get the clock before asking for deferred input.
+            if want.reads() && !pipe.row().source().is(None) {
+                now.moment()?;
+            }
+            let has_bytes = want.reads() && pipes::readable(locked, pipe) != 0;
             let is_over = Ready::HANGUP.only_if(pipes::is_over(pipe));
-            reads.only_if(pipes::has_bytes(pipe)).and(is_over)
+            reads.only_if(has_bytes).and(is_over)
         }
         Behind::Pipe(End::Write) => {
             let pipe = row.pipe().get();
@@ -200,7 +205,7 @@ fn readiness_of(
         Behind::Socket => sockets::readiness(locked, row.socket().get(), want),
         Behind::Watching => reads.only_if(notices::can_read(row.inotify().get())),
         Behind::Process => process_files::readiness(row.process().get(), reads),
-        Behind::Folder | Behind::Elsewhere => return Err(Unsaid::Elsewhere),
+        Behind::Elsewhere => return Err(Unsaid::Elsewhere),
     })
 }
 
@@ -213,7 +218,7 @@ pub fn lists_of(locked: Locked, file: FileId, want: Want, known: Ready) -> Resul
     let row = file.row();
     let only = |list: &'static WaitList| [Some(list), None];
     Ok(match Behind::of(row.kind().get()) {
-        Behind::Store => [None, None],
+        Behind::Store | Behind::Folder => [None, None],
         Behind::Pipe(End::Read) => only(row.pipe().get().row().read_wait()),
         Behind::Pipe(End::Write) => only(pipes::wait_for_room(locked, row.pipe().get())),
         Behind::Fifo => fifos::lists_of(locked, row),
@@ -243,6 +248,6 @@ pub fn lists_of(locked: Locked, file: FileId, want: Want, known: Ready) -> Resul
         Behind::Socket => sockets::lists_of(locked, row.socket().get(), want),
         Behind::Watching => only(row.inotify().get().row().wait()),
         Behind::Process => only(row.process().get().row().wait()),
-        Behind::Folder | Behind::Elsewhere => return Err(Unsaid::Elsewhere),
+        Behind::Elsewhere => return Err(Unsaid::Elsewhere),
     })
 }

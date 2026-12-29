@@ -1,12 +1,12 @@
 //! Pages that are only on disk. A call asks for them as TypeScript does it, in the row that each thread has for that. The disk
 //! Worker answers and wakes whoever waits. Then the call is made again, and looks at the file anew.
-use crate::calls::Caller;
+use crate::calls::{ANOTHER_BY_NOW, Caller};
 use crate::held::{Step, hold, opened};
-use crate::needs::why;
+use crate::needs::{Need, wake_disk, why};
 use crate::pages::Halt;
 use crate::reads::Reader;
 use crate::waits::wait_on;
-use abi::layout::{Errno, FileKind, LoadState};
+use abi::layout::{Errno, FileKind, LoadState, step};
 use abi::{Refusal, Seen, Stop};
 use core::cmp::Ordering;
 use ground::ids::{InodeId, Owner};
@@ -67,10 +67,11 @@ fn ask_and_wait(
         ask(locked, me, fd, step, first, count)
     });
     let seen = match asked {
-        Ok(seen) => seen,
+        Ok(Some(seen)) => seen,
+        Ok(None) => return Packed::new(Need::Previous.note(me.area()).into()),
         Err(refusal) => return Packed::new(refusal.into()),
     };
-    head().disk_wake().without_lock().wake();
+    wake_disk();
     // It may have answered before it could see who waits, and then it wakes nobody.
     let is_asked = me.slot.load().state().load() == Some(LoadState::Asked);
     Packed::new(Stop::FromDisk(if is_asked { seen } else { seen.over() }))
@@ -84,15 +85,21 @@ fn ask(
     step: Step,
     first: u32,
     count: u32,
-) -> Result<Seen, Refusal> {
+) -> Result<Option<Seen>, Refusal> {
     let file = opened(me, fd, step)?;
-    let reader = Reader::of(file)?;
-    if !file.row().kind().is(FileKind::Regular) || !reader.is_file() {
-        return Err(Refusal::NotHere);
+    // Before the hold, a different kind may have taken the descriptor. It may have no handle at all.
+    if !file.row().kind().is(FileKind::Regular) {
+        return Err(ANOTHER_BY_NOW);
+    }
+    let reader = Reader::checked(locked.quiet(), file)?;
+    if !reader.is_file() {
+        return Err(Errno::EBADF.into());
     }
     let row = me.slot.load();
     let state = row.state().load();
-    refused(row, Some(reader.inode), first)?;
+    if has_waited(me, step) {
+        refused(row, Some(reader.inode), first)?;
+    }
     if is_disk_gone() {
         return Err(Errno::EIO.into());
     }
@@ -105,7 +112,11 @@ fn ask(
         }
     }
     hold(locked, me, file);
-    Ok(wait_on(locked, me.slot, global::disk_wait()))
+    // Keeping the file and joining the wait list must commit together. For a previous user's request the bridge waits through
+    // is_brought, which discards that answer even if it arrives before the next try.
+    let seen = wait_on(locked, me.slot, global::disk_wait());
+    let previous = state == Some(LoadState::Asked) && !has_waited(me, step);
+    Ok((!previous).then_some(seen))
 }
 /// The count for a page that has left again before the call saw all of its pages. The disk Worker brings one page for it.
 const ALONE: u32 = 0;
@@ -123,14 +134,18 @@ fn worth_asking(answered: Option<&Load>, first: u32, count: u32) -> u32 {
         Ordering::Less => ALONE,
     }
 }
+/// Only a wait for pages makes a reply ours. A save also sets AGAIN. A lane that starts over on a stack that can wait
+/// treats a request left by its first try like any other previous request. The page retries without passing step bits.
+#[inline(always)]
+fn has_waited(me: Caller, step: Step) -> bool {
+    step.0 & step::DISK != 0 || me.worker == Owner::PAGE
+}
 /// What the disk has brought last for this call, when that was of this file.
 #[inline(always)]
 fn answered_for(me: Caller, step: Step, inode: InodeId) -> Option<&'static Load> {
-    // The page makes its call from the start again, and doesn't say so.
-    let has_waited = step.is_again() || me.worker == Owner::PAGE;
     let row = me.slot.load();
     let is_done = row.state().load() == Some(LoadState::Done) && row.inode().is(Some(inode));
-    (has_waited && is_done).then_some(row)
+    (has_waited(me, step) && is_done).then_some(row)
 }
 /// Whether a step that begins at the page `begin` ends before `page`, which is only on disk, instead of waiting for it. Only when one of
 /// its pages has left while the call waited for another. With hardly any room they would push each other out for ever. That one has
@@ -142,8 +157,8 @@ pub fn ends_before(me: Caller, step: Step, inode: InodeId, begin: u32, page: u32
 }
 /// Whether the disk cannot bring this page for the call: it has tried, or it is gone.
 #[inline(always)]
-pub fn is_lost(me: Caller, inode: InodeId, page: u32) -> bool {
-    is_disk_gone() || refused(me.slot.load(), Some(inode), page).is_err()
+pub fn is_lost(me: Caller, step: Step, inode: InodeId, page: u32) -> bool {
+    is_disk_gone() || has_waited(me, step) && refused(me.slot.load(), Some(inode), page).is_err()
 }
 /// Whether an earlier try of this call has asked the same, and the disk could not bring it.
 #[inline(always)]

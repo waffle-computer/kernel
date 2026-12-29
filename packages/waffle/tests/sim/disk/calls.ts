@@ -1,5 +1,5 @@
 /** What a program on the volume calls, whichever of the kernel's cores is behind it. */
-import type { KernelLayout, StoreStat as Stat } from "../../kernel/core.ts"
+import type { DiskParts, KernelLayout, StoreStat as Stat } from "../../kernel/core.ts"
 
 /** Where one volume is in memory. */
 export interface Tables {
@@ -24,7 +24,7 @@ export interface Save {
 }
 
 /** Calls for files whose contents are not in the volume. */
-export interface LateCalls {
+interface LateCalls {
   /** A program of the system image. `hash` stands for its contents. */
   install(path: string, hash: Int32Array, size: number): number
   /** A new file whose contents come later. */
@@ -37,7 +37,7 @@ export interface LateCalls {
  * Each answers what it has found or made, or -errno. One that has to wait for the disk Worker answers `-AGAIN` and is made again
  * later, from its start.
  */
-export interface Calls {
+export interface Calls extends LateCalls {
   open(path: string, flags: number, mode: number): number
   close(handle: number): number
   /** Can bring fewer bytes than there are, and none only at the end. */
@@ -58,8 +58,6 @@ export interface Calls {
   symlink(target: string, path: string): number
   /** Whether a file that is empty already gets new times when it is opened to be emptied, as on Linux. */
   readonly renewsEmpty: boolean
-  /** Without it, this core has no such files yet. */
-  readonly late: LateCalls | undefined
 
   /** `fsync` */
   save(): Save
@@ -78,6 +76,11 @@ export class Ended extends Error {}
 
 /** New tables, by one of the kernel's cores. */
 export interface CoreTables extends Tables {
+  /**
+   * What the disk Worker does in them. Rust gives the lock back inside a call, so it says each time that others can have it. For
+   * TypeScript, `SharedLock` does that.
+   */
+  diskParts(onUnlocked: () => void): DiskParts
   callsWith(disk: Answering): Calls
 }
 /** Makes them for a volume with a cache of so many pages. */

@@ -1,30 +1,57 @@
 /** What a call answers when somebody else changes, in the middle of it, what it is about. */
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
-import { EBADF, ENOENT, Open } from "../../../../../../kernel/abi/wire.ts"
+import { EBADF, EIO, ENOENT, FdFlag, Open } from "../../../../../../kernel/abi/wire.ts"
 import { computer } from "../../../../../../kernel/node/folder/computer.ts"
+import { HeldFiles } from "../../../../../../kernel/node/folder/files.ts"
+import { CoreInRust } from "../../../../../../kernel/node/folder/in-rust/core.ts"
+import { folderOf } from "../../../../../../kernel/node/folder/install.ts"
+import type { Table } from "../../../../../../kernel/node/folder/table.ts"
+import { open } from "../../../../compare/case.ts"
 import { Program } from "../../../../compare/program.ts"
 import { FOLDER } from "../../../../core/outside.ts"
-import { Access, Kind, P, Volumes } from "../../../../core.ts"
+import { Core } from "../../../../core/builds.ts"
+import {
+  Access,
+  F,
+  FOLLOW,
+  type Kernel,
+  Kind,
+  P,
+  ROOT_INO,
+  type RustCore,
+  Volumes,
+} from "../../../../core.ts"
 import { chooseForFile } from "../../../../scene.ts"
-import { AT_CWD, makeWorld, newWorker, OTHER, type World } from "../../../../world.ts"
+import { AT_CWD, broken, makeWorld, newWorker, OTHER, type World } from "../../../../world.ts"
 import { mountIn } from "./in-world.ts"
 import { openIn, Tree } from "./tree.ts"
 
-await chooseForFile(afterAll)
+const core = await chooseForFile(afterAll)
 const PATH_BYTES = 4096
+/** More than there are free rows before that of the folder. */
+const MOST_NEW = 100
 let tree: Tree
+/** What the threads share of the folder. */
+let table: Table
 let world: World
 /** Another Worker with a thread of the same process. */
 let other: World
 /** Done once, when the computer is asked the next time what a file is. */
 let meanwhile: (() => void) | undefined
+/** The same when it opens the next one for a program. It can answer an errno instead. */
+let whileOpening: (() => number | undefined) | undefined
 
 beforeEach(() => {
   tree = new Tree()
   world = makeWorld()
   other = newWorker(world.kernel.memory, world.at, OTHER, world.tasks)
-  meanwhile = undefined
-  mountIn([world, other], tree, {
+  meanwhile = whileOpening = undefined
+  table = mountIn([world, other], tree, {
+    openData(file, flags) {
+      const work = whileOpening
+      whileOpening = undefined
+      return work?.() ?? computer.openData(file, flags)
+    },
     look(file) {
       const work = meanwhile
       meanwhile = undefined
@@ -37,8 +64,60 @@ afterEach(() => tree.remove())
 
 const enter = ({ by, seat }: World, path: string): number =>
   by.chdir(seat.proc, `${FOLDER}/${path}`)
-const openFile = ({ by, seat }: World, path: string): number =>
-  by.open(seat.proc, AT_CWD, `${FOLDER}/${path}`, true, 0, Access.Read, 0, 0)
+const openFile = ({ by, seat }: World, path: string, access = Access.Read): number =>
+  by.open(seat.proc, AT_CWD, `${FOLDER}/${path}`, true, 0, access, 0, 0)
+/** All that the kernel knows of an open file. */
+const rowOf = (kernel: Kernel, file: number): readonly number[] =>
+  Array.from({ length: F.WORDS }, (_, word) => kernel.fileWord(file, word))
+/** Another thread closes the file at `fd` and opens `path`, which gets its descriptor and its row. Answers what the kernel knows of it. */
+function putsInPlace(fd: number, path: string): readonly number[] {
+  const { by, kernel, seat } = other
+  const row = kernel.file(seat.proc.home, fd)
+  expect(by.close(seat.proc, fd)).toBe(0)
+  const next = by.open(seat.proc, AT_CWD, path, true, Open.CREAT, Access.Read, 0, 0o644)
+  expect([next, kernel.file(seat.proc.home, next)]).toEqual([fd, row])
+  return rowOf(kernel, row)
+}
+/** Unmounts the folder. The directory that comes next at `path` has the row of the one that stood for it. */
+function putsDirectoryInPlace(path: string): void {
+  const { by, files, seat } = other
+  files.find(ROOT_INO, FOLDER, true)
+  const { directory } = files.paths.outside
+  expect(new Volumes(world.files).unmount(FOLDER)).toBe(0)
+  let made = -1
+  for (let i = 0; i < MOST_NEW && made !== directory; i++) {
+    expect(by.mkdir(seat.proc, AT_CWD, `${path}${i}`, 0o777)).toBe(0)
+    made = files.find(ROOT_INO, `${path}${i}`, true)
+  }
+  expect(made).toBe(directory)
+}
+
+interface OnFile {
+  read(into: Uint8Array): number
+  readAt(into: Uint8Array): number
+  name(): string
+}
+/** Calls on an open file, as the kernel goes on with them once it has seen of which kind that file is. */
+function callsOn({ calls, kernel, seat: { proc } }: World, fd: number): OnFile {
+  const core = kernel.core as RustCore | undefined
+  if (core) {
+    const inRust = new CoreInRust(core)
+    const files = new HeldFiles(folderOf(kernel), inRust)
+    const { held, where } = inRust.heldAt(proc.slot, fd)!
+    return {
+      read: (into) => files.read(held, into),
+      readAt: (into) => files.readAt(held, into, 0),
+      name: () => files.shownName(held.ticket, where),
+    }
+  }
+  const row = kernel.file(proc.home, fd)
+  const { read, readAt, name } = calls.added[Kind.FOLDER]!
+  return {
+    read: (into) => read(proc, row, into, false),
+    readAt: (into) => readAt!(proc, row, into, 0),
+    name: () => name!(row),
+  }
+}
 
 /** In a memory of its own, because other calls run in the middle of this one. */
 function cwdOf(caller: World): string {
@@ -64,19 +143,88 @@ test("the path of the working directory is never that of another open file", () 
   expect(opened).toBe(left)
 })
 test("a call for a file is EBADF when its row has just become another file's", () => {
-  const { by, calls, kernel, seat } = world
+  const { by, kernel, seat } = world
   const { proc } = seat
   const fd = openFile(world, "file")
   const row = kernel.file(proc.home, fd)
+  const { read, readAt, name } = callsOn(world, fd)
   expect(by.close(proc, fd)).toBe(0)
   const next = by.open(proc, AT_CWD, "/new", true, Open.CREAT, Access.Read, 0, 0o644)
   expect(kernel.file(proc.home, next)).toBe(row)
-  // So the kernel goes on when it has looked at the kind of the file before that.
-  const { read, readAt, name } = calls.added[Kind.FOLDER]!
   const into = new Uint8Array(1)
-  expect([read(proc, row, into, false), readAt!(proc, row, into, 0)]).toEqual([-EBADF, -EBADF])
-  expect(name!(row)).toBe("(unreachable)")
+  expect([read(into), readAt(into)]).toEqual([-EBADF, -EBADF])
+  expect(name()).toBe("(unreachable)")
 })
+/** What the other thread opens there. A file of the folder has a number of its own, by which locks know it. */
+const NEXT = { "a file of the tables": "/new", "another file of the folder": `${FOLDER}/a/file` }
+for (const [what, path] of Object.entries(NEXT))
+  for (const isOpened of [true, false])
+    test(`a descriptor that is closed while its file ${isOpened ? "is being" : "can't be"} opened can be that of ${what} by then`, () => {
+      const { by, kernel, seat } = world
+      const { proc } = seat
+      // The next one gets the same descriptor.
+      const fd = openFile(world, "file")
+      expect(by.close(proc, fd)).toBe(0)
+      const before = openIn(tree)
+      let next: readonly number[] = []
+      whileOpening = () => {
+        next = putsInPlace(fd, path)
+        return isOpened ? undefined : -EIO
+      }
+      expect(openFile(world, "file")).toBe(isOpened ? fd : -EIO)
+      expect(rowOf(kernel, kernel.file(proc.home, fd))).toEqual(next)
+      expect(broken(world).concat(kernel.audit())).toEqual([])
+      expect(by.close(proc, fd)).toBe(0)
+      expect(openIn(tree)).toEqual(before)
+    })
+// The core in Rust looks and closes in one call, and `core/outside-changes.ts` stops that at every step.
+test.if(core === Core.TYPESCRIPT)(
+  "a descriptor of a file that can't be opened may be closed right before it is taken back",
+  () => {
+    const { by, kernel, seat } = world
+    const { proc } = seat
+    const fd = openFile(world, "file")
+    expect(by.close(proc, fd)).toBe(0)
+    let next: readonly number[] = []
+    whileOpening = () => {
+      const { lock } = kernel
+      kernel.lock = () => {
+        kernel.lock = lock
+        next = putsInPlace(fd, "/new")
+        kernel.lock()
+      }
+      return -EIO
+    }
+    expect(openFile(world, "file")).toBe(-EIO)
+    expect(next.length).toBeGreaterThan(0)
+    expect(rowOf(kernel, kernel.file(proc.home, fd))).toEqual(next)
+    expect(broken(world).concat(kernel.audit())).toEqual([])
+  },
+)
+test("a file that can't be opened has no descriptor", () => {
+  const before = openFile(world, "file")
+  const count = openIn(tree).length
+  whileOpening = () => -EIO
+  expect(openFile(world, "file")).toBe(-EIO)
+  expect(openIn(tree).length).toBe(count)
+  // The next one gets what that one would have had.
+  expect(openFile(world, "file")).toBe(before + 1)
+})
+test.if(core !== Core.TYPESCRIPT)(
+  "fcntl changes no other file that gets the descriptor meanwhile",
+  () => {
+    const { by, kernel, seat } = world
+    const { proc } = seat
+    const fd = openFile(world, "file", Access.Write)
+    let next: readonly number[] = []
+    whileOpening = () => {
+      next = putsInPlace(fd, "/new")
+      return undefined
+    }
+    expect(by.setFlags(proc, fd, FdFlag.APPEND)).toBe(-EBADF)
+    expect(rowOf(kernel, kernel.file(proc.home, fd))).toEqual(next)
+  },
+)
 test("a file isn't opened when its folder was unmounted before the program had it", () => {
   let unmounted = -1
   const before = openIn(tree).length
@@ -85,3 +233,44 @@ test("a file isn't opened when its folder was unmounted before the program had i
   expect(unmounted).toBe(0)
   expect(openIn(tree).length).toBe(before)
 })
+/** Calls with a path. Each goes on in the folder in its own way. */
+const WITH_PATH: Readonly<Record<string, (program: Program, path: string) => unknown>> = {
+  "a look": (program, path) => program.call("path_access", AT_CWD, path, 0, FOLLOW),
+  "an open": open,
+  "a new name": (program, path) => program.call("path_rename", AT_CWD, path, AT_CWD, `${path}r`),
+}
+for (const [what, call] of Object.entries(WITH_PATH))
+  test.if(core !== Core.TYPESCRIPT)(
+    `${what} finds the file that is there by now when the folder is unmounted before it gets in`,
+    () => {
+      const path = `${FOLDER}/late`
+      const rust = world.kernel.core as RustCore
+      const spend = rust.spend.bind(rust)
+      let isUnmounted = false
+      // The core has just said that the path leads into the folder.
+      rust.spend = (calls) => {
+        rust.spend = spend
+        spend(calls)
+        expect(new Volumes(other.files).unmount(FOLDER)).toBe(0)
+        table.shut()
+        const { by, seat } = other
+        const fd = by.open(seat.proc, AT_CWD, path, true, Open.CREAT, Access.Read, 0, 0o644)
+        expect(by.close(seat.proc, fd)).toBe(0)
+        isUnmounted = true
+      }
+      expect(call(new Program(world, false), path)).toBe(0)
+      expect(isUnmounted).toBe(true)
+    },
+  )
+test("a directory that comes in the place of a folder is not taken for it", () => {
+  meanwhile = () => putsDirectoryInPlace("/next")
+  expect(openFile(world, "file")).toBe(-ENOENT)
+})
+test.if(core !== Core.TYPESCRIPT)(
+  "a path that leaves a folder goes nowhere from a directory that has come in its place",
+  () => {
+    const { by, seat } = world
+    meanwhile = () => putsDirectoryInPlace("/next")
+    expect(by.stat(seat.proc, AT_CWD, `${FOLDER}/../etc`, true)).toBe(-ENOENT)
+  },
+)

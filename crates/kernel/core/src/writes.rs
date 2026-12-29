@@ -1,16 +1,16 @@
 //! `write`, and the writing of files. The bytes are on the Worker's stage, and go into the file as one change. So who reads
-//! meanwhile sees all of them or none, and somebody who is cut short leaves the file as it was. Only when its pages push each other
-//! out of memory there are several changes, see [`ends_before`]. A longer write is in `long_writes`.
+//! meanwhile sees all of them or none, and somebody who is cut short leaves the file as it was. A longer write is in `long_writes`.
 use crate::asks::source_of;
 use crate::calls::{ANOTHER_BY_NOW, Behind, Caller, begin};
 use crate::entries::free_pieces;
 use crate::held::{Step, keep, opened};
 use crate::inodes::{Times, is_kept, lacks_room, no_room, touch_file};
 use crate::loads::{ends_before, stop_of};
+use crate::needs::Need;
 use crate::notices::tell_open;
 use crate::pages::{
-    Extent, Halt, LARGEST, Spared, cut_pages, give_back, page_index, page_offset, page_to_write,
-    pages_of, place_of,
+    Extent, Halt, LARGEST, MAPS_OF_A_STEP, Spared, cut_pages, give_back, page_index, page_offset,
+    page_to_write, pages_of, place_of, small_step,
 };
 use crate::rights::expect_open;
 use crate::{events, pipes, proc, sockets, terminals};
@@ -20,11 +20,12 @@ use ground::bytes::Bytes;
 use ground::edit::{Edit, edit, edit_hot};
 use ground::host;
 use ground::ids::{EntryId, FileId, HandleId, InodeId, Node, Owner, PageId};
-use ground::lock::{Ending, Outside};
+use ground::lock::{self, Ending, Outside};
+use ground::packed::Packed;
 use ground::tables::area::STAGE_BYTES;
 use ground::tables::files::File;
 use ground::tables::processes::Process;
-use ground::tables::store::{Handle, PAGE_BYTES, Place};
+use ground::tables::store::{Handle, PAGE_BYTES, Place, head, page_count};
 use ground::word::Named;
 
 /// The first `bytes` of the stage go out, or as many as there is room for. More than the stage holds means that it is full, and
@@ -34,6 +35,7 @@ use ground::word::Named;
 pub extern "C" fn write(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
     let (step, spot) = (Step(how), Spot(place));
+    let is_alone = me.is_alone();
     let file = match opened(me, fd, step) {
         Ok(file) => file,
         Err(refusal) => return Err::<u32, Refusal>(refusal).into(),
@@ -43,6 +45,10 @@ pub extern "C" fn write(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) 
     if kind == Some(FileKind::Regular) && bytes <= STAGE_BYTES {
         return write_file(&mut outside, me, fd, spot, bytes, step);
     }
+    let own = is_alone.then_some(file);
+    if kind == Some(FileKind::Device) {
+        return write_device(&mut outside, me, own, fd, bytes, step).into();
+    }
     // Its place counts for nothing: a program can only write the name of a process, and that is always the whole name.
     if kind == Some(FileKind::Computed) {
         return proc::write(caller, fd, bytes.min(STAGE_BYTES), step);
@@ -51,7 +57,8 @@ pub extern "C" fn write(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) 
     if is_terminal && spot.is_position() {
         return terminals::write(caller, fd, bytes, step);
     }
-    write_elsewhere(&mut outside, me, file, fd, spot, bytes, step).into()
+    let look = Look { kind, own };
+    write_elsewhere(&mut outside, me, look, fd, spot, bytes, step).into()
 }
 /// Where a write goes. It stays one number until somebody needs to know: with an `Option` from the start, the compiler makes two
 /// copies of all that follows, and what the change under the lock needs goes over a stack.
@@ -75,28 +82,31 @@ impl Spot {
         }
     }
 }
+/// What `write` found at its descriptor without the lock.
+#[derive(Clone, Copy)]
+struct Look {
+    kind: Option<FileKind>,
+    /// No other thread was there before the look, so this file stays there for the whole call.
+    own: Option<FileId>,
+}
 /// What is no file of the store.
 #[inline(always)]
 fn write_elsewhere(
     outside: &mut Outside,
     me: Caller,
-    file: FileId,
+    look: Look,
     fd: i32,
     spot: Spot,
     bytes: u32,
     step: Step,
 ) -> Result<u32, Stop> {
-    let row = file.row();
-    let kind = row.kind().get();
-    // All that the call has left goes at once. After a step of its own, the rest could go to what another thread puts here.
-    if kind == Some(FileKind::Device) {
-        return Ok(write_device(row, bytes)?);
-    }
+    let kind = look.kind;
     if kind == Some(FileKind::Regular) {
         return Err(Refusal::NotHere.into());
     }
     if !spot.is_position() {
-        return Err(without_places(row).into());
+        expect_still(outside, me.number(), look, fd, spot, step).unpack()?;
+        return Err(Refusal::NotHere.into());
     }
     let staged = bytes.min(STAGE_BYTES);
     match Behind::of(kind) {
@@ -104,6 +114,7 @@ fn write_elsewhere(
         // This one has to know all that is left: a datagram goes as a whole, and what nobody reads any more is lost at once.
         Behind::Socket => sockets::write(outside, me.number(), fd, bytes, step).unpack(),
         Behind::Timer | Behind::Signals | Behind::Epoll | Behind::Process => {
+            expect_still(outside, me.number(), look, fd, spot, step).unpack()?;
             Err(Errno::EINVAL.into())
         }
         _ => pipes::write(outside, me, fd, staged, step),
@@ -121,18 +132,19 @@ pub extern "C" fn write_nothing(
 ) -> Reply {
     let (me, mut outside) = begin(caller);
     let step = Step(how);
-    let row = match open_to_write(me, fd, Spot(place), step) {
-        Ok(row) => row,
+    let Look { kind, own } = match open_to_write(&mut outside, me, fd, Spot(place), step) {
+        Ok(look) => look,
         Err(refusal) => return Err::<u32, Refusal>(refusal).into(),
     };
-    if is_list {
+    if is_list || kind == Some(FileKind::Regular) {
         return Ok::<u32, Refusal>(0).into();
     }
-    let kind = row.kind().get();
     match Behind::of(kind) {
         // The name of a process is empty then.
         Behind::Store if kind == Some(FileKind::Computed) => proc::write(caller, fd, 0, step),
-        Behind::Store if kind == Some(FileKind::Device) => write_device(row, 0).into(),
+        Behind::Store if kind == Some(FileKind::Device) => {
+            write_device(&mut outside, me, own, fd, 0, step).into()
+        }
         // It may have no other side any more, or this program may not print now.
         Behind::Tty => terminals::write(caller, fd, 0, step),
         Behind::Socket => sockets::write(&mut outside, caller, fd, 0, step)
@@ -147,34 +159,120 @@ pub extern "C" fn write_nothing(
         | Behind::Epoll
         | Behind::Watching
         | Behind::Process => Err::<u32, Refusal>(Errno::EINVAL.into()).into(),
-        Behind::Terminal | Behind::Folder => Err::<u32, Refusal>(Refusal::NotHere).into(),
+        Behind::Folder => Err::<u32, Refusal>(Refusal::Outside).into(),
+        Behind::Terminal => Err::<u32, Refusal>(Refusal::NotHere).into(),
         Behind::Elsewhere => Err::<u32, Refusal>(ANOTHER_BY_NOW).into(),
     }
 }
-/// The open file, if a program may write there.
+/// What kind of file is open there, if a program may write it.
+///
+/// Another thread may close the file at any moment, and then its row is somebody else's. So only a program without one looks without the
+/// lock. The call has asked for that before its first look, see [`Caller::is_alone`].
 #[inline(always)]
-fn open_to_write(me: Caller, fd: i32, spot: Spot, step: Step) -> Result<&'static File, Refusal> {
-    let row = opened(me, fd, step)?.row();
+fn open_to_write(
+    outside: &mut Outside,
+    me: Caller,
+    fd: i32,
+    spot: Spot,
+    step: Step,
+) -> Result<Look, Refusal> {
+    if me.is_alone() {
+        let file = opened(me, fd, step)?;
+        return Ok(Look {
+            kind: kind_to_write(file, spot)?,
+            own: Some(file),
+        });
+    }
+    let kind = kind_to_write_locked(outside, me.number(), fd, spot, step).unpack()?;
+    Ok(Look { kind, own: None })
+}
+#[inline(never)]
+fn kind_to_write_locked(
+    outside: &mut Outside,
+    caller: u32,
+    fd: i32,
+    spot: Spot,
+    step: Step,
+) -> Packed<Result<Option<FileKind>, Refusal>> {
+    let me = Caller::of(caller);
+    Packed::new(lock::with(outside, me.worker, |_| {
+        kind_to_write(opened(me, fd, step)?, spot)
+    }))
+}
+#[inline(always)]
+fn kind_to_write(file: FileId, spot: Spot) -> Result<Option<FileKind>, Refusal> {
+    let row = file.row();
     if !row.flags().get().may_write() {
+        // Neither an anonymous pipe nor a named FIFO has positions, even at the end that cannot write.
+        if !spot.is_position()
+            && matches!(row.kind().get(), Some(FileKind::PipeRead | FileKind::Fifo))
+        {
+            return Err(Errno::ESPIPE.into());
+        }
         return Err(Errno::EBADF.into());
     }
+    let kind = row.kind().get();
     if !spot.is_position() {
-        Behind::of(row.kind().get()).stored_or(Errno::ESPIPE)?;
+        Behind::of(kind).stored_or(Errno::ESPIPE)?;
     }
-    Ok(row)
+    Ok(kind)
 }
-/// What `pwrite` hears of something that has no positions.
+/// Before `write` refuses what it found, a look as that of [`open_to_write`]. It has a refusal of its own for what may not be
+/// written, or has no places for `pwrite`. When something of another kind is there by now, the call begins anew.
+#[inline(never)]
+fn expect_still(
+    outside: &mut Outside,
+    caller: u32,
+    look: Look,
+    fd: i32,
+    spot: Spot,
+    step: Step,
+) -> Packed<Result<(), Refusal>> {
+    let now = match look.own {
+        Some(file) => kind_to_write(file, spot),
+        None => kind_to_write_locked(outside, caller, fd, spot, step).unpack(),
+    };
+    Packed::new(match now {
+        Ok(kind) if kind == look.kind => Ok(()),
+        Ok(_) => Err(ANOTHER_BY_NOW),
+        Err(refusal) => Err(refusal),
+    })
+}
+/// Bytes for a device are gone. With other threads we look again under the lock: those for a file that another thread put there would
+/// be lost.
 #[inline(always)]
-fn without_places(row: &File) -> Refusal {
-    if !row.flags().get().may_write() {
-        return Errno::EBADF.into();
+fn write_device(
+    outside: &mut Outside,
+    me: Caller,
+    own: Option<FileId>,
+    fd: i32,
+    bytes: u32,
+    step: Step,
+) -> Result<u32, Refusal> {
+    if let Some(file) = own {
+        return drop_bytes(file.row(), bytes);
     }
-    let is_stored = Behind::of(row.kind().get()).stored_or(Errno::ESPIPE);
-    is_stored.err().unwrap_or(Refusal::NotHere)
+    drop_bytes_locked(outside, me.number(), fd, bytes, step).unpack()
 }
-/// Bytes for a device are gone.
+#[inline(never)]
+fn drop_bytes_locked(
+    outside: &mut Outside,
+    caller: u32,
+    fd: i32,
+    bytes: u32,
+    step: Step,
+) -> Packed<Result<u32, Refusal>> {
+    let me = Caller::of(caller);
+    Packed::new(lock::with(outside, me.worker, |_| {
+        let row = opened(me, fd, step)?.row();
+        if !row.kind().is(FileKind::Device) {
+            return Err(ANOTHER_BY_NOW);
+        }
+        drop_bytes(row, bytes)
+    }))
+}
 #[inline(always)]
-fn write_device(row: &File, bytes: u32) -> Result<u32, Refusal> {
+fn drop_bytes(row: &File, bytes: u32) -> Result<u32, Refusal> {
     if !row.flags().get().may_write() {
         return Err(Errno::EBADF.into());
     }
@@ -208,26 +306,46 @@ fn write_file(
         Err(Stopped::Room(fewer)) => return write(me.number(), fd, spot.0, fewer, step.0),
         Err(Stopped::Halt(halt)) => halt,
     };
+    Err::<u32, Stop>(wait_to_write(halt, outside, me, fd, spot, step)).into()
+}
+/// A read can return the prefix it has seen. A writer must keep both ends of a
+/// partial overwrite together, or another writer can get between them.
+#[inline(always)]
+pub fn wait_to_write(
+    halt: Halt,
+    outside: &mut Outside,
+    me: Caller,
+    fd: i32,
+    spot: Spot,
+    step: Step,
+) -> Stop {
     if let Halt::Cold(page) = halt
-        && let Some(start) = begins_before(me, fd, spot, step, page)
-        && up_to(page, start) < bytes
+        && let Ok(target) = target_of(me, fd, step)
     {
-        return write(me.number(), fd, spot.0, up_to(page, start), step.0);
+        let inode = target.inode;
+        let start = start_of(target.handle.row(), inode, spot);
+        let first = page_index(start);
+        if ends_before(me, step, inode, first, page) {
+            let need = need_both_ends(inode, first, page);
+            return stop_of(need.note(me.area()).into(), outside, me, fd, step);
+        }
     }
-    Err::<u32, Stop>(stop_of(halt, outside, me, fd, step)).into()
+    stop_of(halt, outside, me, fd, step)
 }
-/// So many bytes there are from `start` to this page.
+/// The two ends have already displaced each other. A memory volume can bring
+/// a short step in one load. Separate loads need room above the cache's eviction
+/// threshold for the first page and its maps before asking for the next.
 #[inline(always)]
-pub fn up_to(page: u32, start: f64) -> u32 {
-    (page as f64 * PAGE_BYTES as f64 - start) as u32
-}
-/// This page of a write is only on disk. Where the write begins, if the pages in front of it are to be written alone, as for reads: see
-/// [`ends_before`]. The others come with the next step.
-#[inline(always)]
-pub fn begins_before(me: Caller, fd: i32, spot: Spot, step: Step, page: u32) -> Option<f64> {
-    let Target { handle, inode, .. } = target_of(me, fd, step).ok()?;
-    let start = start_of(handle.row(), inode, spot);
-    ends_before(me, step, inode, page_index(start), page).then_some(start)
+fn need_both_ends(inode: InodeId, first: u32, last: u32) -> Need {
+    let count = last - first + 1;
+    if !is_kept(inode.row().volume().get()) && count <= small_step() {
+        return Need::Pages(inode, first, count);
+    }
+    let room = (page_count() >> 2) + MAPS_OF_A_STEP + 1;
+    if head().pages_left().get() < room as i32 {
+        return Need::Room(room);
+    }
+    Need::Page(inode, last)
 }
 /// With `O_APPEND` it is the end of the file.
 #[inline(always)]
@@ -290,7 +408,7 @@ impl Target {
 pub fn target_of(me: Caller, fd: i32, step: Step) -> Result<Target, Refusal> {
     let row = opened(me, fd, step)?.row();
     if !row.kind().is(FileKind::Regular) {
-        return Err(Refusal::NotHere);
+        return Err(ANOTHER_BY_NOW);
     }
     if !row.flags().get().may_write() {
         return Err(Errno::EBADF.into());

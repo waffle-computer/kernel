@@ -23,6 +23,7 @@ import {
   Resource,
   RIGHT_READ,
   RIGHT_WRITE,
+  SetTime,
   SignalMode,
   WaitId,
   WaitOption,
@@ -42,10 +43,12 @@ import { Kind, type Part, SHAPES } from "../../../kernel/lane/shapes.ts"
 import { buildPauses, watchLanes } from "../../../scripts/build-kernel.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Change, Errno, FD_PREOPEN, MaskChange, P, PROC_BASE, Ready, Signal } from "../core.ts"
+import { LockKeeper } from "../lock-keeper.ts"
 import { AT_CWD } from "../world.ts"
 import { Command } from "./added.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, runCases } from "./findings.ts"
+import { mountProc } from "./outside.ts"
 import { copyCrates, CRATES, REPOSITORY } from "./planted.ts"
 import { atMoment, inTime, putQuestions, toRead } from "./polling.ts"
 import { makeFarApart } from "./programs.ts"
@@ -107,6 +110,9 @@ const MOVES = ["fd_read", "fd_write", "fd_pread", "fd_pwrite"].map((name) => `${
 const WRITES = ["fd_write", "fd_pwrite"].map((name) => `${WASI}.${name}`)
 const LIST_NAMES = `${WASI}.fd_readdir`
 const READ = `${WASI}.fd_read`
+/** The calls that look for something by its path, and a path that nobody follows without the lock. */
+const goesByPath = (call: string): boolean => call.includes(".path_") || call === `${FS}.chdir`
+const THROUGH_PROC = "/proc/self/cwd/a"
 /** Those that may do a part before they wait. */
 const MESSAGES = [`${NET}.send`, `${NET}.recv`]
 /** No open files go with a message yet, so nobody looks where they are. */
@@ -275,6 +281,11 @@ class Room {
   private behind = 0
   /** What is left of the waits that somebody ends, see `Right.wakes`. */
   private wakes = 0
+  /** Another Worker, which takes the kernel's lock before a call when `isInTheWay`, and gives it back once the call waits for it. */
+  private readonly keeper = new LockKeeper(this.h.world.kernel, this.h.other.kernel.worker)
+  private isInTheWay = false
+  private hasLock = false
+  private hasWaited = false
   /** Runs before the module loads something from the list of pieces. */
   private beforeList: () => void = () => {}
   private readonly file = this.openLong()
@@ -477,6 +488,7 @@ class Room {
           "let_go",
           "handles",
           "hands_on",
+          "before_mask",
           "go_on_from",
           "alarm_is_set",
         ].map((name) => [name, () => 0]),
@@ -489,9 +501,18 @@ class Room {
       now: () => 0,
       of_shared: (moment: number) => moment,
       of_wall: (moment: number) => moment,
-      wait_for_lock: () => this.core.around.awaitLock(),
+      wait_for_lock: () => {
+        if (!this.hasLock) return this.core.around.awaitLock()
+        this.letGo()
+        this.hasWaited = true
+      },
     }
     return answers as unknown as Imports[string]
+  }
+
+  private letGo(): void {
+    if (this.hasLock) this.keeper.drop()
+    this.hasLock = false
   }
 
   // The calls as they are right
@@ -525,11 +546,17 @@ class Room {
       this.mask(Signal.INT)
       send(Signal.INT)()
     }
+    // A pending handler makes the bridge read the mask again when the room is restored.
+    const pending = (): void => {
+      this.view.setBigUint64(INFO, 1n << BigInt(Signal.INT - 1), true)
+      send(Signal.INT)()
+    }
     const link = (): void => void this.path(FIRST, "/l1")
     const change = [epoll, Ctl.MOD, event, EVENT] as const
     // A call with another address has asked for something else.
     const hear = (): void => void this.exports[`${PROC}.epoll_ctl`]!(...change)
-    const times = [0n, 0n, 0] as const
+    // A call that changes neither time looks at nothing.
+    const times = [0n, 0n, SetTime.ATIME] as const
     const folder = this.path(THIRD, "/open")
     const enterFolder = (): void => void this.exports[`${FS}.chdir`]!(...this.path(THIRD, "/open"))
     const { datagrams, master } = this.sockets
@@ -601,23 +628,29 @@ class Room {
       claim_signal: { args: [OUT], before: send(Signal.INT) },
       clock_nanosleep: { args: [Clock.MONOTONIC, 0, NUMBERS, OUT] },
       epoll_ctl: { args: change },
-      epoll_pwait: { args: [epoll, BUFFER, 1, 0n, NUMBERS + 8, OUT], before: hear },
+      epoll_pwait: [
+        { args: [epoll, BUFFER, 1, 0n, NUMBERS + 8, OUT], before: hear },
+        { args: [epoll, BUFFER, 1, 0n, INFO, OUT], before: pending },
+      ],
       itimer_get: { args: [REAL_TIMER, OUT] },
       itimer_set: { args: [REAL_TIMER, NUMBERS, OUT] },
+      pipe: { args: [OUT] },
       pipe2: { args: [OUT, 0] },
       ppoll: [
         { args: [...poll, NUMBERS + 8] },
+        { args: [...poll, INFO], before: pending },
         { args: [...isOver, NUMBERS + 8] },
         { args: [...waits, NUMBERS + 8], wakes: 1 },
       ],
       prlimit: { args: [0, Resource.PROCESSES, NEXT, OUT] },
       signal_mask: [
         { args: [MaskChange.Block, NUMBERS + 8, OUT] },
+        { args: [MaskChange.Block, INFO, OUT], before: pending },
         { args: [MaskChange.Set, NUMBERS + 8, OUT], before: holdBack },
       ],
       signal_pending: { args: [OUT] },
       signalfd: { args: [-1, NUMBERS + 8, 0] },
-      sigsuspend: { args: [NUMBERS + 8, 8] },
+      sigsuspend: [{ args: [NUMBERS + 8, 8] }, { args: [INFO, 8], before: pending }],
       sigtimedwait: { args: [INFO, OUT, BUFFER, NUMBERS], before: send(Signal.HUP) },
       timerfd_gettime: { args: [timer, OUT] },
       timerfd_settime: { args: [timer, 0, NUMBERS, OUT] },
@@ -750,6 +783,9 @@ class Room {
     before?.()
     this.done = this.behind
     this.wakes = wakes
+    this.hasWaited = false
+    if (this.isInTheWay) this.keeper.take()
+    this.hasLock = this.isInTheWay
     let answer: number | undefined
     try {
       answer = this.exports[call]!(...args)
@@ -757,6 +793,7 @@ class Room {
       // Without the limit an address may lie outside of all memory. The pause before it has told that.
       if (!this.strays.has(this.now)) this.errors.push(`${call}(${args}): ${String(error)}`)
     }
+    this.letGo()
     this.forget()
     return answer
   }
@@ -898,6 +935,17 @@ class Room {
       this.errors.push(`${call} does not say that it read 0`)
     return this.now
   }
+  /** A call that gets the lock only for its second try. The module takes the paths from the program once more for that. */
+  private triedAgain(call: string): void {
+    const texts = SHAPES.get(call)!.parts.filter(({ kind }) => kind === Kind.Input)
+    let { args } = this.rightsOf(call)[0]!
+    for (const { at, count } of texts) args = args.with(at, THIRD).with(count, THROUGH_PROC.length)
+    const before = (): void => void this.path(THIRD, THROUGH_PROC)
+    this.isInTheWay = true
+    for (const address of this.all(call, { args, before }))
+      if (!this.hasWaited) this.errors.push(`${address}: the call does not wait for the lock`)
+    this.isInTheWay = false
+  }
   private rightsOf(call: string): readonly Right[] {
     return [this.rights[call] ?? []].flat()
   }
@@ -927,6 +975,9 @@ class Room {
     for (const call of MESSAGES) this.inParts(call)
     addresses.add(this.cutShort(LIST_NAMES))
     addresses.add(this.emptied(READ))
+    this.way = SHORT_WAY
+    mountProc(this.h.world.root)
+    for (const call of calls.filter(goesByPath)) this.triedAgain(call)
     for (const call of this.undone) this.errors.push(`${call}: its answer is copied over`)
     const { bytes, sites, strays, errors, reached } = this
     const isAround = (_: number, at: number): boolean => at < START || at >= START + WINDOW_BYTES
@@ -971,8 +1022,8 @@ const cases: Cases = {
     const { strays, unreached, addresses, errors } = await seenWith(LIMIT)
     f.isTrue(`only ${addresses.length} addresses`, addresses.length > MOVES.length)
     for (const [call, stray] of strays) f.wrong.push(`${call}: ${stray}`)
-    f.equal("loads and stores that no call has reached", unreached.join("; "), "")
-    f.equal("errors", errors.slice(0, 10).join("; "), "")
+    for (const site of unreached) f.wrong.push(`no call reached ${site}`)
+    for (const error of errors.slice(0, 10)) f.wrong.push(error)
   },
   "without the limit": isCaught("at as u64 + bytes as u64 <= u64::MAX"),
   "with a limit whose sum wraps": isCaught("at.wrapping_add(bytes) <= WINDOW_BYTES"),

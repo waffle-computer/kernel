@@ -32,7 +32,7 @@ pub fn whole(opened: u32) -> Option<Result<u32, Failure>> {
     match finish(closes_with_exec as u32).result() {
         Ok(fd) => Some(Ok(fd)),
         Err(RefusalOf::Errno(failure)) => Some(Err(failure)),
-        Err(RefusalOf::NotHere) => None,
+        Err(RefusalOf::NotHere | RefusalOf::Outside) => None,
         // `finish` waits for all of these itself.
         Err(RefusalOf::Busy | RefusalOf::FromPage | RefusalOf::Needs) => None,
     }

@@ -5,10 +5,28 @@
 import { expect } from "bun:test"
 import { FakeLocks } from "../../../../../../tools/waffle-sim/origin/locks.ts"
 import { EMPTIED, foundIn } from "../../../../kernel/page/disk-mount.ts"
-import { LostChanges, type NoteStorage } from "../../../../kernel/page/own/lost-changes.ts"
+import {
+  LostChanges,
+  type LostChangesOptions,
+  type NoteStorage,
+} from "../../../../kernel/page/own/lost-changes.ts"
 import { letGo, setFileState, takeBack } from "../../../../store/disk/disk-hold.ts"
 import { lifeLock } from "../../../../store/disk/disk-watch.ts"
-import { FileState, newStat, OpenFlag, PAGE, ROOT_INO } from "../../core.ts"
+import { Flag } from "../../../../store/disk/head-values.ts"
+import { isAllKept } from "../../../../store/disk/unsaved.ts"
+import { Making } from "../../../../kernel/core/making.ts"
+import { STORE_OWNER } from "../../../../kernel/page/disk-sleep.ts"
+import {
+  FileState,
+  Head,
+  isDirty,
+  loseDisk,
+  newStat,
+  OpenFlag,
+  PAGE,
+  ROOT_INO,
+} from "../../core.ts"
+import { type DayProgram, liveDayOf, type LoopFile } from "../../../store/disk-day.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { mounted, type Sizes } from "../../../store/mounted.ts"
 import { put } from "../../../store/one-value.ts"
@@ -22,6 +40,10 @@ export class PlayedStorage implements NoteStorage {
   /** The calls that throw. */
   refused: readonly (keyof NoteStorage)[] = []
   calls = 0
+  /** Is called before something is written. Another page can be quicker, and whoever writes doesn't see that any more. */
+  beforeWriting: (key: string) => void = () => {}
+  /** Is called after each change. The browser can end a page there, and this is what it leaves. */
+  onChange: () => void = () => {}
   private allow(call: keyof NoteStorage): void {
     this.calls++
     if (this.refused.includes(call)) throw new DOMException("no", "QuotaExceededError")
@@ -40,17 +62,22 @@ export class PlayedStorage implements NoteStorage {
   }
   setItem(key: string, value: string): void {
     this.allow("setItem")
+    this.beforeWriting(key)
     this.entries.set(key, value)
+    this.onChange()
   }
   removeItem(key: string): void {
     this.allow("removeItem")
     this.entries.delete(key)
+    this.onChange()
   }
 }
 export interface Opening {
   readonly name?: string
   readonly storage?: () => NoteStorage | null
   readonly file?: MemoryFile
+  /** What happens while the page writes a note, after it has looked what is unsaved. */
+  readonly whileNoting?: (page: Page) => void
 }
 export class Site {
   readonly storage = new PlayedStorage()
@@ -73,12 +100,17 @@ export class Site {
     return page
   }
 }
+/** Whether somebody who opens the volume now finds that file. */
+export const isInVolume = (file: MemoryFile, path: string): boolean =>
+  mounted(new MemoryFile(file), SIZES, EMPTIED).store.open(path, OpenFlag.READ, 0) >= 0
+
 export class Page {
   readonly told: unknown[] = []
   readonly changes: LostChanges
   readonly isAlive: Promise<void>
   private readonly tab
   private die = (): void => {}
+  private readonly loss = new AbortController()
   /** The browser's word that another page has written something. */
   hear: (key: string) => void = () => {}
 
@@ -86,7 +118,7 @@ export class Page {
     private readonly site: Site,
     life: string,
     readonly file: MemoryFile,
-    { name = NAME, storage = () => site.storage }: Opening,
+    { name = NAME, storage = () => site.storage, whileNoting }: Opening,
   ) {
     this.tab = mounted(file, SIZES, EMPTIED)
     this.tab.disk.loader.names(ROOT_INO)
@@ -95,11 +127,22 @@ export class Page {
       void site.locks.request(lifeLock(life), {}, keep)
     }).then(() => {})
     const { store, disk } = this.tab
+    const found = foundIn(disk)
+    const noting = (): string => {
+      whileNoting?.(this)
+      return found.id
+    }
     this.changes = new LostChanges({
       files: store,
-      found: foundIn(disk),
+      found: {
+        ...found,
+        get id() {
+          return noting()
+        },
+      },
       volume: encodeURIComponent(name),
       life,
+      told: this.loss.signal,
       onError: (error) => void this.told.push(error),
       locks: site.locks,
       storage,
@@ -107,6 +150,9 @@ export class Page {
         this.hear = (key) => void (over.aborted || hear(key))
       },
     })
+  }
+  get files(): LostChangesOptions["files"] {
+    return this.tab.store
   }
   get w(): Int32Array {
     return this.tab.store.w
@@ -134,6 +180,20 @@ export class Page {
     expect(store.stat(path, true, stat)).toBe(0)
     return disk.index.blockOf(stat.ino, 0)
   }
+  /** A volume that nobody saves. */
+  mountMemory(path: string): void {
+    const { store } = this.tab
+    expect(store.mkdir(path, 0o755)).toBe(0)
+    expect(store.make({ kind: Making.MOUNT, path, mode: 0o755, pages: 32 })).toBe(0)
+  }
+  /** Writes into a file whose name is gone. The program that has it open may close it then. */
+  writeNameless(path: string, isClosed: boolean): void {
+    const { store } = this.tab
+    const file = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+    expect(store.unlink(path)).toBe(0)
+    expect(store.write(file, new Uint8Array(1), 0)).toBe(1)
+    if (isClosed) store.close(file)
+  }
   remove(path: string): void {
     expect(this.tab.store.unlink(path)).toBe(0)
   }
@@ -142,6 +202,22 @@ export class Page {
   }
   save(): void {
     expect(this.tab.store.sync()).toBe(0)
+  }
+  /** False when the disk fails in it. */
+  trySave(): boolean {
+    return this.tab.store.sync() === 0
+  }
+  /** Its disk Worker writes what has changed. No commit names that yet, unless it is the first that this page writes. */
+  writeAhead(): void {
+    this.tab.disk.putDown()
+  }
+  /** Something has changed that is in no commit. */
+  get hasUncommitted(): boolean {
+    return isDirty(this.w) || this.tab.disk.isGathering
+  }
+  /** Its disk Worker works on `file` until the program is over. It ends before that when this mount can't go on. */
+  work(file: LoopFile, program: DayProgram): Promise<void> {
+    return liveDayOf(this.tab, file, program)
   }
   /** Others can have the volume now. */
   giveAway(state = FileState.CLOSED): void {
@@ -152,6 +228,24 @@ export class Page {
     takeBack(this.w)
     setFileState(this.w, FileState.OPEN)
   }
+  /** Its disk Worker is about to end, as `runDisk` does it. It says why, unless it is an error that it did not expect. */
+  beginDiskEnd(why: FileState): void {
+    const { w } = this.files
+    if (!isAllKept(this.files)) Atomics.store(w, Head.COMMITTING, Flag.UP)
+    if (why !== FileState.OPEN) setFileState(w, why)
+  }
+  endDisk(why: FileState = FileState.OPEN): void {
+    this.beginDiskEnd(why)
+    loseDisk(this.w, this.files.at, STORE_OWNER)
+  }
+  /** Its app hears that the volume is lost. */
+  tellApp(): void {
+    this.loss.abort()
+  }
+  /** What its disk Worker asks once the file is open again. */
+  isStillMine(): boolean {
+    return this.tab.disk.isStillMine()
+  }
   /** The disk Worker lives a little longer than the page. */
   async end(): Promise<void> {
     this.changes.end()
@@ -159,7 +253,7 @@ export class Page {
     await Bun.sleep(0)
   }
   async close(): Promise<void> {
-    this.changes.left()
+    this.changes.leaveNote()
     await this.end()
   }
   /** Another page has a note for this one. */

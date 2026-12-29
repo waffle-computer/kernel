@@ -4,8 +4,10 @@ import type { RustCore } from "../../../kernel/core/core.ts"
 import { FIRST_VOLUME, Volumes } from "../core.ts"
 import {
   type Cases,
+  joined,
   CREATE,
   CWD,
+  fifo,
   MEMORY,
   mountMemory,
   open,
@@ -30,10 +32,6 @@ function mountProc({ world: { files, kernel } }: Program): void {
     computed: true,
   })
   if (volume <= FIRST_VOLUME) throw new Error(`no volume: ${volume}`)
-}
-function fifo(p: Program): void {
-  p.call("path_mkfifo", CWD, "/open/fifo", 0o666)
-  open(p, "/open/fifo", { rights: CREATE.rights })
 }
 
 const NAMES: Cases = {
@@ -75,7 +73,6 @@ const NAMES: Cases = {
   },
   // Its name leads to an open file that no path has.
   "the room of a pipe by its name in /proc": {
-    notInRust: true,
     prepare: (p) => {
       mountProc(p)
       pipe(p)
@@ -169,4 +166,4 @@ const WRONG: Cases = {
   },
 }
 
-export const VOLUME_CASES: Cases = { ...NAMES, ...OPEN, ...WRONG }
+export const VOLUME_CASES: Cases = joined(NAMES, OPEN, WRONG)

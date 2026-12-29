@@ -12,13 +12,38 @@ import {
   FOLLOW,
   STAT_BYTES,
 } from "../../../packages/waffle/kernel/core-ts/combined/core/five.ts"
-import { P, W } from "../../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
+import { DISK_OWNER, P, W } from "../../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
+import { loseDisk } from "../../../packages/waffle/kernel/core-ts/files/src/shared/disk-state.ts"
 import { Network } from "../../../packages/waffle/kernel/core-ts/terminals/kernel/rows.ts"
 import type { RustCore } from "../../../packages/waffle/kernel/core/core.ts"
 import { Hand } from "./cases.ts"
-import { copyInto, copyOf, differences, restore, type Tables, tablesOf } from "../../../packages/waffle/tests/kernel/compared-tables.ts"
-import { closeAlone, closeOrphans, openAlone, orphansOf, putDown } from "../../../packages/waffle/tests/kernel/in-typescript.ts"
-import { allWritten, answering, AT_CWD, broken, clock, LONG, newWorker, OTHER, WORKER, type World } from "./world.ts"
+import {
+  copyInto,
+  copyOf,
+  differences,
+  restore,
+  type Tables,
+  tablesOf,
+} from "../../../packages/waffle/tests/kernel/compared-tables.ts"
+import {
+  closeAlone,
+  closeOrphans,
+  openAlone,
+  orphansOf,
+  putDown,
+} from "../../../packages/waffle/tests/kernel/in-typescript.ts"
+import {
+  allWritten,
+  answering,
+  AT_CWD,
+  broken,
+  clock,
+  LONG,
+  newWorker,
+  OTHER,
+  WORKER,
+  type World,
+} from "./world.ts"
 
 class Stopped extends Error {}
 /** What becomes of the Worker whose call is cut off. */
@@ -33,6 +58,8 @@ const NOW = THEN + 1_000_000_001
 export interface Stop {
   prepare?(h: Hand): void
   call(h: Hand): unknown
+  /** Finish the interrupted call and check its rows once the lock is free. */
+  afterStop?(judge: World, before: Tables): readonly string[]
   /** It is several changes, each whole in itself. Then the tables only have to be right. */
   readonly several?: boolean
   /** It changes nothing in the tables. */
@@ -43,6 +70,11 @@ export interface Stop {
   readonly wakes?: boolean
   /** The number of the one that ends, when it isn't a Worker for programs. */
   readonly worker?: number
+  /**
+   * The disk Worker is in the middle of what takes it several calls: pages are frozen, or names or files belong to nobody for a while.
+   * The tables are right again once it is said to be gone.
+   */
+  readonly halfway?: boolean
   /** What is still to be done after one that goes on, before the tables are right. */
   finish?(judge: World): void
 }
@@ -113,8 +145,7 @@ const stops: Readonly<Record<string, Stop>> = {
   "make a link": { call: (h) => h.world.by.symlink(h.task, LONG, AT_CWD, "/open/link") },
   "remove a link": { call: (h) => h.world.by.unlink(h.task, AT_CWD, "/l1"), several: true },
   "give a file another name": {
-    call: (h) =>
-      h.world.by.link(h.task, AT_CWD, "/home/u/file", false, AT_CWD, `/open/${LONG}2`),
+    call: (h) => h.world.by.link(h.task, AT_CWD, "/home/u/file", false, AT_CWD, `/open/${LONG}2`),
   },
   "remove a file": {
     call: (h) => h.world.by.unlink(h.task, AT_CWD, "/home/u/file"),
@@ -268,6 +299,13 @@ interface Tried {
 export const repair = {
   with: (judge: World, gone: number): void => answering.takeOver(judge, gone),
 }
+/** As the page does when the disk Worker is gone. */
+export function endDisk({ files, kernel }: World): void {
+  loseDisk(files.w, files.at, DISK_OWNER + 1)
+  const core = kernel.core as RustCore | undefined
+  if (core) return void core.loseDisk()
+  while (files.freeHeld(DISK_OWNER));
+}
 /** What the disk Worker has to save. */
 const isListed = (now: Tables, before: Tables): boolean =>
   [Head.DIRTY_INODES, Head.DIRTY_DENTRIES, Head.DIRTY_PAGES].some(
@@ -284,7 +322,9 @@ export function tryAll(
   {
     prepare,
     call,
+    afterStop,
     several = false,
+    halfway = false,
     quiet = false,
     inPlace = false,
     wakes = false,
@@ -356,6 +396,8 @@ export function tryAll(
     // The core in Rust makes that change by itself. What TypeScript has noted shows only when it closes something too.
     closeAlone(doomed, handle)
     const wrong = broken(judge, orphansOf(judge, OTHER))
+    // It follows no paths. What its calls are given is where others remember where one led.
+    if (worker === DISK_OWNER) return wrong
     return view(doomed) === view(judge)
       ? wrong
       : wrong.concat("it remembers something that is not so")
@@ -372,8 +414,9 @@ export function tryAll(
     if (judge.lockHolder === worker + 1) repair.with(judge, worker)
     else finish?.(judge)
     closeOrphans(judge, worker)
+    for (const text of afterStop?.(judge, before) ?? []) say(text)
     const theirs = orphansOf(judge, OTHER)
-    for (const text of broken(judge, theirs).concat(look(judge))) say(text)
+    if (!halfway) for (const text of broken(judge, theirs).concat(look(judge))) say(text)
     // One that goes on wakes whoever its change was going to wake, also when the change is taken back. They look, and sleep again.
     const wakesInVain = goesOn && wakes
     const notOld = differences(live, before, true).filter(
@@ -391,6 +434,11 @@ export function tryAll(
         if (!woken.has(word)) say(`nobody is woken: ${word}`)
     }
     if (view(witness) !== view(judge)) say("another Worker remembers something that is not so")
+    if (worker === DISK_OWNER) {
+      endDisk(judge)
+      for (const text of broken(judge, theirs).concat(look(judge)))
+        say(`and the disk lost: ${text}`)
+    }
     if (
       before.store[Head.DISK_IDLE] === DiskState.IDLE &&
       live.store[Head.DISK_IDLE] === DiskState.IDLE &&
@@ -401,6 +449,7 @@ export function tryAll(
   }
   if (
     durable &&
+    worker !== DISK_OWNER &&
     after.store[Head.CHANGES] === before.store[Head.CHANGES] &&
     isListed(after, before)
   )

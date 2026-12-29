@@ -90,7 +90,9 @@ test("what a file is opened for is all that it can be used for", async () => {
   const place = await root.open("a", { access: "path" })
   expect(await errnoOf(place.read(new Uint8Array(1)))).toBe(Errno.EBADF)
   expect((await place.stat()).size).toBe(3n)
-  await Promise.all([reader.close(), writer.close(), place.close()])
+  const itself = await root.open("link", { access: "path", noFollow: true })
+  expect(await itself.stat()).toMatchObject({ kind: "symlink", size: 1n })
+  await Promise.all([reader, writer, place, itself].map((file) => file.close()))
 
   const refused = [
     [root.open("missing", { access: "read" }), Errno.ENOENT],
@@ -224,4 +226,14 @@ test("a whole file is read once more when it changes meanwhile, and not for ever
   changes = 10
   expect(await errnoOf(root.readFile("a"))).toBe(Errno.ESTALE)
   files.read = readStore
+})
+
+test("a short first step of a long write reserves only the bytes it writes", async () => {
+  const { filesystem } = await start({ disk: Disk.CALM, pages: 512 })
+  const root = await filesystem.root("/")
+  const file = await root.open("split", { access: "readwrite", create: true })
+  const data = new Uint8Array(256 * 1024).fill(1)
+  expect(await file.write(data)).toBe(data.length)
+  expect(await file.seek(0n, "current")).toBe(BigInt(data.length))
+  expect((await root.readFile("split")).bytes).toEqual(data)
 })

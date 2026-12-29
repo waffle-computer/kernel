@@ -384,6 +384,8 @@ row! {
         disk_state: Word<DiskState> = DISK_IDLE;
         disk_wake: Word<i32> = DISK_WAKE;
         is_disk_gone: Word<bool> = DISK_GONE;
+        /// No further save can succeed, even if the disk Worker can still serve reads.
+        has_failed: Word<bool> = FAILED;
         /// How often somebody has asked for everything to be saved, and up to which of these the disk Worker has done that.
         sync_want: Word<i32> = SYNC_WANT;
         sync_done: Word<i32> = SYNC_DONE;
@@ -411,6 +413,12 @@ row! {
         places_lost: Word<i32> = PLACES_LOST;
         /// The first page that each Worker has taken for a long write, see `held_pages`.
         held: [Word<OrZero<PageId>>; Owner::MOST.next_power_of_two() as usize] = HELD;
+        /// The names of a directory that have come from the disk so far. No path leads to them yet, but they have rows, so each of these
+        /// words is written down before it changes. Should the disk Worker be lost, somebody else can give them back.
+        coming_first: Word<OrZero<EntryId>> = COMING_FIRST;
+        coming_last: Word<OrZero<EntryId>> = COMING_LAST;
+        /// Its names are all on its list, and are now put where a lookup finds them.
+        coming_in: Word<OrZero<InodeId>> = COMING_IN;
         mounts: [Mount; store::MAX_VOLUMES as usize] = MOUNTS;
         next_file: Word<i32> = NEXT_FILE;
         next_memory_file: Word<u32> = NEXT_MEMORY_FILE;

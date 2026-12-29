@@ -7,25 +7,35 @@ import { type ErrnoCode, Errno, isVfsErrnoError, VfsErrnoError } from "../../../
 import { BLOCK } from "../../../abi/calls.ts"
 import {
   ActsAs,
+  Errno as KernelErrno,
   type FileFacts,
-  type FilesInRust,
+  type PageFilesInRust,
   FileType,
   newStat,
   OpenFlag,
   OUTSIDE,
+  type Refused,
   ROOT_INO,
+  type SaidBeside,
   StoreErrno,
   type StoreStat,
   Time,
   USER,
 } from "../../../core.ts"
+import { Answer } from "../../../core/shared-numbers.ts"
 import { mustHaveVolume } from "../../loss.ts"
 import type { PageFiles } from "../../page-files.ts"
 import { canceled } from "../last-calls.ts"
 import { fromStore } from "./paths.ts"
 import { isSameFile, Rights, ROOT } from "./rights.ts"
+import { hasVolumes } from "./volumes.ts"
 
-const FAILURES: ReadonlyMap<number, readonly [ErrnoCode, string]> = new Map([
+type Failure = readonly [ErrnoCode, string]
+const IN_FOLDER: Failure = [
+  Errno.ENOTSUP,
+  "In a folder of the computer, which only programs can use",
+]
+const FAILURES: ReadonlyMap<number, Failure> = new Map<number, Failure>([
   [StoreErrno.ACCES, [Errno.EACCES, "Permission denied"]],
   [StoreErrno.AGAIN, [Errno.EAGAIN, "The file is not as expected"]],
   [StoreErrno.BADF, [Errno.EBADF, "Not an open file"]],
@@ -36,6 +46,7 @@ const FAILURES: ReadonlyMap<number, readonly [ErrnoCode, string]> = new Map([
   [StoreErrno.IO, [Errno.EIO, "The disk failed"]],
   [StoreErrno.ISDIR, [Errno.EISDIR, "Is a directory"]],
   [StoreErrno.LOOP, [Errno.ELOOP, "Too many symbolic links"]],
+  [KernelErrno.MFILE, [Errno.EMFILE, "The page has too many open files"]],
   [StoreErrno.NAMETOOLONG, [Errno.ENAMETOOLONG, "File name too long"]],
   [StoreErrno.NFILE, [Errno.ENFILE, "Too many open files in the system"]],
   [StoreErrno.NOENT, [Errno.ENOENT, "No such file or directory"]],
@@ -47,9 +58,11 @@ const FAILURES: ReadonlyMap<number, readonly [ErrnoCode, string]> = new Map([
   [StoreErrno.NOTSUP, [Errno.ENOTSUP, "Not supported"]],
   [StoreErrno.PERM, [Errno.EPERM, "Operation not permitted"]],
   [StoreErrno.XDEV, [Errno.EXDEV, "On another file system"]],
-  // No page can have such a folder, and in Node and Bun only programs get into it so far.
-  [-OUTSIDE, [Errno.ENOTSUP, "In a folder of the computer, which only programs can use"]],
-] as const)
+  // No page can have such a folder, and in Node and Bun only programs get into it so far. The core in Rust has a number of its own
+  // for it, which comes when the page asks what is at a path.
+  [-OUTSIDE, IN_FOLDER],
+  [-Answer.OUTSIDE, IN_FOLDER],
+])
 /** The error of the page for one of the store. `name` is the path as the store has it. */
 export function failure(errno: number, name: string): VfsErrnoError {
   const [code, words] = FAILURES.get(errno) ?? [Errno.EIO, `Unknown error ${errno} of the store`]
@@ -95,10 +108,10 @@ export const isSame = (one: StoreStat, other: StoreStat): boolean =>
   one.times[Time.CONTENTS + 1] === other.times[Time.CONTENTS + 1]
 
 /** Somebody who changes the way to a file all the time cannot keep the page busy forever. */
-const TRIES = 5
+const TRIES = 100
 
-/** The same change as one call in Rust, which looks for whom it acts. `undefined` when it is not for Rust. */
-export type InRust = (files: FilesInRust, acts: ActsAs) => number | undefined
+/** The same as one call in Rust, which looks for whom it acts. `undefined` when it can't be made, see `PageCore.sure`. */
+export type InRust = (files: PageFilesInRust, acts: ActsAs) => number | undefined
 
 export class Steps {
   private readonly running = new Set<Promise<unknown>>()
@@ -159,6 +172,15 @@ export class Steps {
       return work()
     })
   }
+  /** As the one of the files, for what the core in Rust makes in several steps. */
+  patient(work: () => number): Promise<number> {
+    return this.attempt(work)
+  }
+  /** Throws what that core can't make. */
+  async made(making: Promise<Refused | undefined>): Promise<void> {
+    const refused = await making
+    if (refused) throw failure(-refused.errno, refused.path)
+  }
   private either(
     acts: ActsAs,
     inRust: InRust | undefined,
@@ -166,8 +188,9 @@ export class Steps {
   ): Promise<number> {
     const { files } = this
     const { inRust: rust } = files
+    // What has none is only for the folders that somebody has open.
     if (!inRust || !rust) return files.patient(inTypeScript)
-    return files.patient(() => inRust(rust, acts) ?? inTypeScript())
+    return files.patient(() => rust.sure(inRust(rust, acts)))
   }
   /** The same, but an errno is thrown. `name` says what it was about. */
   async step(name: string, work: () => number, user = ROOT, inRust?: InRust): Promise<number> {
@@ -182,27 +205,25 @@ export class Steps {
     return this.attempt(() => this.hold(look, change))
   }
   /**
-   * The same when Rust can make the change. The page looks first, and Rust looks once more in the call that makes it, which answers
-   * `EAGAIN` when the page has to look anew. When that goes on for too long, the page does all of it in one hold.
+   * The same in the core that the system has. Each call of Rust is a hold of its own. So the one that makes the change looks once
+   * more, and answers `EAGAIN` when it finds something else than the page has seen. Then the page looks anew.
    */
   async lookAndChange(
     look: () => number,
     change: () => number,
-    inRust?: (files: FilesInRust) => number | undefined,
+    inRust: (files: PageFilesInRust) => number | undefined,
   ): Promise<number> {
-    const { inRust: rust } = this.files
-    let isInRust = inRust !== undefined && rust !== undefined
-    for (let tries = 0; isInRust && tries < TRIES; tries++) {
-      const errno = await this.inOneHold(look, () => 0)
-      if (errno < 0) return errno
-      const result = await this.files.patient(() => {
-        const answer = inRust!(rust!)
-        isInRust = answer !== undefined
-        return answer ?? 0
-      })
-      if (isInRust && result !== -StoreErrno.AGAIN) return result
+    const { files } = this
+    const { inRust: rust } = files
+    if (!rust) return this.inOneHold(look, change)
+    const step = (): number => {
+      const user = look()
+      return user < 0 ? user : rust.sure(inRust(rust))
     }
-    return this.inOneHold(look, change)
+    let result = await files.patient(step)
+    for (let tries = 1; result === -StoreErrno.AGAIN && tries < TRIES; tries++)
+      result = await files.patient(step)
+    return result
   }
   private hold(look: () => number, change: () => number): number {
     const { files } = this
@@ -235,6 +256,24 @@ export class Steps {
   changeNames(names: readonly string[], change: () => number, inRust?: InRust): Promise<number> {
     return this.changeAs(ActsAs.Name, () => this.rights.at(names), change, inRust)
   }
+  /** Changes a name while it is the one of this directory. `AGAIN` when it is another one's by now, and `NOENT` only when it is nobody's. */
+  changeNameOf(
+    name: string,
+    directory: FileFacts,
+    change: () => number,
+    inRust: (files: PageFilesInRust, beside: SaidBeside) => number | undefined,
+  ): Promise<number> {
+    const now = newStat()
+    const look = (): number => {
+      const user = this.rights.at([name])
+      const errno = user < 0 ? user : this.files.stat(ROOT_INO, name, false, now)
+      if (errno < 0) return errno
+      return isSameFile(now, directory) ? user : -StoreErrno.AGAIN
+    }
+    return this.changeAs(ActsAs.Name, look, change, (rust, acts) =>
+      inRust(rust, { acts, expected: directory }),
+    )
+  }
   /** Changes the file that has this name. */
   changeFile(name: string, change: () => number, inRust?: InRust): Promise<number> {
     return this.changeAs(ActsAs.File, () => this.rights.toChange(name), change, inRust)
@@ -242,6 +281,20 @@ export class Steps {
   /** Changes an open file while it still is as somebody saw it. */
   changeOpen(unchanged: Unchanged, change: () => number, inRust?: InRust): Promise<number> {
     return this.changeAs(ActsAs.Itself, () => this.isStill(unchanged), change, inRust)
+  }
+  /**
+   * 0, or `BUSY` when a volume is mounted in this open directory. Whoever empties directories asks it of each one that it has opened,
+   * before anything in there goes. What the name was before says nothing: it can lead to another directory or into a new volume by now.
+   */
+  mayEmpty(handle: number): Promise<number> {
+    const { files } = this
+    const look = (): number => (hasVolumes(files, files.inoOf(handle)) ? -StoreErrno.BUSY : ROOT)
+    return this.changeAs(
+      ActsAs.Itself,
+      look,
+      () => 0,
+      (rust) => rust.mayEmpty(handle),
+    )
   }
   /** Takes a name away when it is still the one of this file, and with `unchanged` only if that still has these contents. */
   takeAway(name: string, file: FileFacts, unchanged?: Unchanged): Promise<number> {
@@ -274,8 +327,9 @@ export class Steps {
     const look = (): number => this.rights.asOwner(name)
     return must(await this.changeAs(ActsAs.Owned, look, work, inRust), name)
   }
-  /** What root has made for the page belongs to the programs' user from now on, if it still has this name. */
+  /** What root has made for the page belongs to the programs' user from now on, if it still has this name. Rust makes it for that one. */
   async giveAway(name: string, made: FileFacts): Promise<void> {
+    if (this.files.inRust) return
     const chown = (): number => this.files.chown(ROOT_INO, name, USER, USER)
     must(await this.inOneHold(() => this.rights.toTake(name, made), chown), name)
   }
@@ -290,29 +344,34 @@ export class Steps {
     return (await this.find(ROOT_INO, name, follow))?.stat
   }
   find(from: number, name: string, follow: boolean): Promise<Found | undefined> {
-    return this.findBy(this.files.inRust, from, name, follow)
+    return this.findBy(name, { from, isFollowed: follow, isWhole: false })
   }
-  /** Rust doesn't tell what stands for contents that are elsewhere. */
   findWhole(from: number, name: string, follow: boolean): Promise<FoundWhole | undefined> {
-    return this.findBy(undefined, from, name, follow)
+    return this.findBy(name, { from, isFollowed: follow, isWhole: true })
   }
   private async findBy(
-    inRust: FilesInRust | undefined,
-    from: number,
     name: string,
-    follow: boolean,
+    how: Parameters<PageFilesInRust["find"]>[1],
   ): Promise<FoundWhole | undefined> {
     const { files } = this
-    const stat = newStat()
+    let stat = newStat()
     let target = ""
-    const errno = await this.attempt(() => {
-      const missing = inRust?.stat(name, follow, stat, from) ?? files.stat(from, name, follow, stat)
+    const inTypeScript = (): number => {
+      const { from, isFollowed } = how
+      const missing = files.stat(from, name, isFollowed, stat)
       if (missing < 0 || stat.type !== FileType.LINK) return missing
-      const text = inRust?.readlink(name, from) ?? files.readlink(from, name)
+      const text = files.readlink(from, name)
       if (typeof text === "number") return text
       target = text
       return 0
-    })
+    }
+    const inRust: InRust = (rust) => {
+      const seen = rust.find(name, how)
+      if (typeof seen !== "object") return seen
+      ;({ stat, text: target } = seen)
+      return 0
+    }
+    const errno = await this.attempt(inTypeScript, ROOT, inRust)
     if (errno === -StoreErrno.NOENT) return undefined
     if (errno < 0) throw failure(-errno, name)
     return stat.type === FileType.LINK ? { stat, target: fromStore(target) } : { stat }
@@ -346,12 +405,8 @@ export class Steps {
     try {
       return await use(handle)
     } finally {
-      await this.step(
-        name,
-        () => this.files.close(handle),
-        ROOT,
-        (rust) => rust.close(handle),
-      )
+      // Whoever has opened it closes it.
+      await this.step(name, () => this.files.close(handle))
     }
   }
   /**

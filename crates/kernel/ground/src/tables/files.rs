@@ -1,14 +1,17 @@
 //! Open files, pipes and terminals, and the lists of who waits for them.
-use crate::abi::layout::{FileKind, access, fd_flag, file, kernel, notices, pipe, wire};
+use crate::abi::layout::{
+    FileKind, access, fd_flag, file, folder_file, kernel, notices, pipe, wire,
+};
 use crate::abi::stored::Stored;
 use crate::at;
 use crate::bytes::Bytes;
 use crate::ids::{
-    BlockId, EpollId, EventId, FifoId, FileId, HandleId, InotifyId, PipeId, ProcessFileId,
+    BlockId, EpollId, EventId, FifoId, FileId, HandleId, InotifyId, Owner, PipeId, ProcessFileId,
     SignalFileId, Slot, SocketId, TerminalId, TimerId, WatchId, WorkerId,
 };
 use crate::rows::{Field, piece, row, row_at};
 use crate::tables::processes::{Gid, Uid};
+use crate::tables::store::Mode;
 use crate::word::{Named, OrMinusOne, OrZero, Word};
 use core::num::NonZeroU32;
 
@@ -34,14 +37,20 @@ row! {
         inotify: Word<InotifyId> = TARGET;
         process: Word<ProcessFileId> = TARGET;
         fifo: Word<FifoId> = TARGET;
+        /// Of a file in a folder that nobody has any more: the next one of which its Worker has not told the host yet.
+        next_closed: Word<OrZero<FileId>> = TARGET;
         /// A device number, or 0.
         aux: Word<i32> = AUX;
         /// Of a file of `/proc`.
         text: Word<KeptText> = AUX;
+        /// By what the host knows a file in a folder of the computer.
+        ticket: Word<i32> = AUX;
         /// The handle on the name of a FIFO.
         name: Word<OrZero<HandleId>> = AUX;
         /// How often the other end of a FIFO had been opened when this one was. Whoever finds another number there has met somebody.
         others: Word<u32> = OWN;
+        /// Of a file in a folder of the computer.
+        in_folder: Word<InFolder> = OWN;
         /// Who made it. Only a pipe and a socket have this, in the place of `aux` and `others`.
         uid: Word<Uid> = UID;
         gid: Word<Gid> = GID;
@@ -60,6 +69,40 @@ impl FileId {
     #[inline(always)]
     pub fn next(self) -> FileId {
         FileId::at(self.index() + 1)
+    }
+}
+/// What the host says of a file in a folder of the computer: its type, and by which number locks know it. Once nobody has the file, this
+/// says who tells the host so, and that is below 0.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct InFolder(i32);
+crate::abi::stored_as! { InFolder: i32, |bits: i32| InFolder(bits), |said: InFolder| said.0; }
+impl InFolder {
+    /// `kind` is the type. The number is 0 when locks don't know the file.
+    #[inline(always)]
+    pub fn new(kind: i32, number: u32) -> InFolder {
+        InFolder((kind as u32 & folder_file::TYPE | number << folder_file::NUMBER_SHIFT) as i32)
+    }
+    /// The type of the file, as Preview 1 counts them.
+    #[inline(always)]
+    pub fn kind(self) -> i32 {
+        self.0 & folder_file::TYPE as i32
+    }
+    /// The same for everybody who has the file open, and for no other file that is open. Nothing while the computer is still opening it,
+    /// and when no descriptor leads to it.
+    #[inline(always)]
+    pub fn number(self) -> Option<NonZeroU32> {
+        NonZeroU32::new(self.0 as u32 >> folder_file::NUMBER_SHIFT)
+    }
+    /// Nobody has the file any more, and this one tells the host.
+    #[inline(always)]
+    pub fn told_by(teller: Owner) -> InFolder {
+        InFolder(!(teller.index() as i32))
+    }
+    /// The same, whoever tells the host. The row is free once it has heard.
+    #[inline(always)]
+    pub fn is_untold(self) -> bool {
+        self.0 < 0
     }
 }
 /// How a file was opened: what the program may do with it, and flags that `fcntl` changes.
@@ -215,6 +258,21 @@ pub struct WaitList {
 const _: () = assert!(size_of::<WaitList>() == kernel::LIST_WORDS as usize * WORD as usize);
 // SAFETY: words, without anything between them.
 unsafe impl Field for WaitList {}
+
+/// An opaque identity for a list in the shared tables. Never used to form a reference.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct WaitSite(i32);
+crate::abi::stored_as! { WaitSite: i32, WaitSite, |site: WaitSite| site.0; }
+impl WaitSite {
+    pub const NONE: Self = Self(0);
+
+    #[inline(always)]
+    pub fn of(list: &WaitList) -> Self {
+        Self(list.watch.place() as i32)
+    }
+}
+
 /// How many words of a list this page uses.
 #[inline(always)]
 pub fn mask_words() -> u32 {
@@ -222,7 +280,7 @@ pub fn mask_words() -> u32 {
 }
 
 row! {
-    Pipe at pipe, pipe::WORDS, aligned 4 {
+    Pipe at pipe, pipe::WORDS, aligned 8 {
         is_used: Word<bool> = STATE;
         readers: Word<u32> = READERS;
         writers: Word<u32> = WRITERS;
@@ -235,10 +293,20 @@ row! {
         bytes: Word<u32> = BYTES;
         /// The least room that a waiting writer needs, or 0 when none waits.
         need: Word<u32> = NEED;
+        /// Who has seen last where the bytes are and is copying them now, if nobody has taken any out since. See `pipes::show`.
+        shown: Word<OrZero<Owner>> = SHOWN;
+        /// Who opens a deferred source when a reader first asks for input.
+        source: Word<OrZero<Slot>> = SOURCE;
         read_wait: WaitList = READ_WAIT;
         write_wait: WaitList = WRITE_WAIT;
+        /// Only anonymous pipes. A named FIFO has its own inode.
+        accessed: Word<i64> = ACCESSED;
+        modified: Word<i64> = MODIFIED;
+        changed: Word<i64> = CHANGED;
+        mode: Word<Mode> = MODE;
     }
 }
+const _: () = assert!(kernel::PIPE_BASE % 2 == 0);
 impl PipeId {
     #[inline(always)]
     pub fn row(self) -> &'static Pipe {

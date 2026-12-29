@@ -17,7 +17,6 @@ import {
   PROC_BASE,
   Signal as KernelSignal,
   startFor,
-  Starting,
   Task,
   W,
   WORKER_BASE,
@@ -25,7 +24,7 @@ import {
 } from "../core.ts"
 import { makeTerminal } from "../core/page-terminals.ts"
 import { newWorker, OTHER, WORKER } from "../world.ts"
-import { as, type Cases, childOf, mask, open, pipe } from "./case.ts"
+import { as, type Cases, joined, childOf, mask, open, pipe } from "./case.ts"
 import type { Answer, Program } from "./program.ts"
 
 const [NOBODY, NOT_A_SIGNAL, FIRST_TERMINAL, ROOT_FD] = [9999, 77, 0, 3] as const
@@ -206,7 +205,7 @@ const REQUEST: StartRequest = {
 const start = (p: Program, more: Partial<StartRequest> = {}): number =>
   startFor(p.kernel, p.task.slot, packStart({ ...REQUEST, ...more }))
 const startFirstWith = (p: Program, more: Partial<StartRequest> = {}): number =>
-  new Starting(p.kernel, p.task.slot, packStart({ ...REQUEST, ...more }), startFirst).begin()
+  startFor(p.kernel, p.task.slot, packStart({ ...REQUEST, ...more }), startFirst)
 const startsFirst = (p: Program): number => startFirstWith(p)
 /** An app of three processes. Answers its number. */
 function app(p: Program): number {
@@ -370,4 +369,4 @@ const INFO: Cases = {
   },
 }
 
-export const SYSTEM_CASES: Cases = { ...INFO, ...HOSTS, ...GROUPS, ...SYSTEMS, ...APPS }
+export const SYSTEM_CASES: Cases = joined(INFO, HOSTS, GROUPS, SYSTEMS, APPS)

@@ -6,7 +6,7 @@ import type { RuntimeStartupStage } from "../../../../../vfs/shared/startup-stag
 import type { Runtime } from "../../../../../runtime.ts"
 import type { PageCase } from "../case.ts"
 import { describeLastDisk } from "../last-disk.ts"
-import { codeOf, ownVolume, sh, volumeLock } from "./in-page.ts"
+import { codeOf, openBeside, ownVolume, sh, volumeLock } from "./in-page.ts"
 import {
   encoder,
   Eyes,
@@ -42,6 +42,21 @@ async function leaveAt(moment: RuntimeStartupStage): Promise<unknown[]> {
     return [how, await until(() => isVolumeFree(volume))]
   }
   return withRuntime(options, work, undefined, eyes)
+}
+
+/** Report the same observation that ended the wait, including the actual lines on failure. */
+async function describeClosedDisk(): Promise<string> {
+  let lines: readonly string[] = []
+  const closed = await until(() => {
+    lines = describeLastDisk()
+    return lines[0]!.includes("file CLOSED")
+  })
+  const volume = lines[0]!
+  const worker = lines.at(-1)!
+  if (!closed) throw new Error(`Timed out waiting for CLOSED. Got ${volume} and ${worker}`)
+  if (!worker.startsWith("disk Worker: doing "))
+    throw new Error(`Missing disk Worker activity. Got ${volume} and ${worker}`)
+  return volume.split(", ", 3).join(", ")
 }
 
 export const leftCases: readonly PageCase[] = [
@@ -145,6 +160,37 @@ export const leftCases: readonly PageCase[] = [
     },
   },
   {
+    name: "a page that is stopped during its last save gives its volume away without it, and saves the rest once it is back",
+    right: [true, "lost\n", MARK],
+    async got(place) {
+      await place.runtime.dispose()
+      const volume = "life-stopped"
+      const eyes = new Eyes(0)
+      return withRuntime(
+        inVolume(volume, { workers: { disk: slowDisk } }),
+        async (runtime) => {
+          await sh(runtime, "sync")
+          const saving = whenDiskHangs()
+          await runtime.filesystem.writeFile("/work/marked", encoder.encode(MARK))
+          await saving
+          eyes.see(Sight.Left)
+          eyes.see(Sight.Stopped)
+          const isFree = await until(() => isVolumeFree(volume))
+          const other = await openBeside()
+          await other.life.begin(inVolume(volume))
+          const found = await other.life.sh("cat /work/marked 2>/dev/null || echo lost")
+          await other.life.end()
+          other.close()
+          eyes.see(Sight.Resumed)
+          eyes.see(Sight.Restored)
+          return [isFree, found, await sh(runtime, "sync; cat /work/marked")]
+        },
+        undefined,
+        eyes,
+      )
+    },
+  },
+  {
     name: "what is written while a hidden page saves for the last time is saved too, before others get its volume",
     right: [true, undefined, MARK, "late"],
     async got(place) {
@@ -175,7 +221,7 @@ export const leftCases: readonly PageCase[] = [
   },
   {
     name: "what the runner hears of a case that hangs names the volume of its own runtime, and what its disk Worker does",
-    right: ["volume life-described: file CLOSED, hold HEARD, DISK_GONE 0", true],
+    right: "volume life-described: file CLOSED, hold HEARD, DISK_GONE 0",
     async got(place) {
       await place.runtime.dispose()
       const volume = "life-described"
@@ -185,10 +231,7 @@ export const leftCases: readonly PageCase[] = [
         async ({ filesystem }) => {
           await filesystem.ready()
           eyes.see(Sight.Hidden)
-          const ofVolume = (): string => describeLastDisk()[0]!
-          await until(() => ofVolume().includes("CLOSED"))
-          const ofDisk = describeLastDisk().at(-1)!
-          return [ofVolume().split(", ", 3).join(", "), ofDisk.startsWith("disk Worker: doing ")]
+          return describeClosedDisk()
         },
         undefined,
         eyes,

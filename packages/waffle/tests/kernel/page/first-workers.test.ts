@@ -5,6 +5,8 @@ import { SystemImage } from "../../../kernel/late/system-image.ts"
 import { type PageView, Sight } from "../../../kernel/page/api/life/parking.ts"
 import type { StartMachine } from "../../../kernel/page/api/page.ts"
 import { createRuntime, startWith } from "../../../kernel/page/api/start.ts"
+import { AREA } from "../../../kernel/core/area.ts"
+import { areaOf } from "../../../kernel/core/tables.ts"
 import type { DiskSetup } from "../../../kernel/page/disk-messages.ts"
 import { FirstWorkers } from "../../../kernel/page/first-workers.ts"
 import { sourcesOf } from "../../../kernel/page/sources.ts"
@@ -14,7 +16,8 @@ import type { RuntimeOptions } from "../../../runtime.ts"
 import { lifeLock } from "../../../store/disk/disk-watch.ts"
 import { VfsErrorCode } from "../../../vfs/shared/error-code.ts"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-worker.ts"
-import { SharedStore } from "../core.ts"
+import { isInRust } from "../core/files.ts"
+import { DISK_OWNER, Durable, formatFiles } from "../core.ts"
 import { PlayedLocks, PlayedWorker, playNoPrograms, playSite } from "./played.ts"
 import { chosenCore } from "./systems.ts"
 import { chooseForFile } from "../scene.ts"
@@ -66,7 +69,7 @@ class StartedWorker extends PlayedWorker {
   }
   mounts(): void {
     const { memory, at } = this.told[0] as DiskSetup
-    SharedStore.format(memory, at, false)
+    formatFiles(memory, at, Durable.NO)
     this.says({ ready: 1, lostSince: undefined })
   }
 }
@@ -129,6 +132,7 @@ const startMachine: StartMachine = async (_options, onError, life) => {
     serveGraphics: () => {},
     dropGraphics: () => {},
     compileAhead: (path) => system.compileAhead(path),
+    remember: (program) => system.remembered?.note([program]),
     openLanes: () => system.openLanes(),
     packedProblem,
     stop: () => system.stop(),
@@ -165,7 +169,10 @@ test("both Workers begin before the page has loaded what starts them, and the st
   expect(workers.map((worker) => worker.from)).toEqual([DISK, PROGRAM])
   loading.resolve({ startMachine })
   const disk = await told(DISK)
-  disk.lives()
+  const { core, at } = disk.lives()
+  // What this one does in the tables, it does in the language of the programs' Workers. There is room for that.
+  expect(core !== undefined).toBe(isInRust())
+  if (core) expect(areaOf(core, at, DISK_OWNER)).toHaveLength(AREA.BYTES)
   disk.mounts()
   await finish()
   expect(await word).toBe("ready")

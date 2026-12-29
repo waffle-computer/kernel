@@ -4,7 +4,7 @@
  */
 import { expect, test as anyTest } from "bun:test"
 import { ENOENT } from "../../../kernel/abi/wire.ts"
-import { DASH, ENV, run, sh, type Terminal } from "../../../kernel/worker/driver.ts"
+import { DASH, ENV, run, sh, type Terminal } from "./driver.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
 import { whenStepped } from "../../../kernel/worker/stepped.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
@@ -27,7 +27,7 @@ import {
 } from "../core.ts"
 import { Core, coreNamed } from "../core/builds.ts"
 import { testReleased as test } from "../program-tests.ts"
-import { besideHost, sceneOf } from "../scene.ts"
+import { ALL_STEPS_HANG_MS, besideHost, sceneOf } from "../scene.ts"
 import { broken } from "../world.ts"
 import {
   catching,
@@ -184,9 +184,10 @@ async function cutOff(round: Round, { before, after }: Around = {}): Promise<voi
 }
 const nameOf = (name: string): string =>
   `a program that ${name} ends by an error in a call, and nothing of the call is left`
-for (const [name, round] of Object.entries(ROUNDS)) testSteps(nameOf(name), () => cutOff(round))
+for (const [name, round] of Object.entries(ROUNDS))
+  testSteps(nameOf(name), () => cutOff(round), ALL_STEPS_HANG_MS)
 for (const [name, round] of Object.entries(ROUNDS_IN_RUST))
-  testInRust(nameOf(name), () => cutOff(round))
+  testInRust(nameOf(name), () => cutOff(round), ALL_STEPS_HANG_MS)
 testInRust(
   "a program that empties a file ends by an error in a call, after a whole step",
   async () => {

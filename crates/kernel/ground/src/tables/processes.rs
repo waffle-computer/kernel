@@ -1,6 +1,6 @@
 //! Processes and threads, and the Workers that run them. Each thread has a row. That of the first is the row of its process, and
 //! has what all of them share.
-use super::files::Descriptor;
+use super::files::{Descriptor, WaitSite};
 use super::memory_groups::{Loss, RunnerId};
 use super::terminals::AtTerminal;
 use crate::abi::Small;
@@ -14,7 +14,7 @@ use crate::abi::times::{Milliseconds, Moment};
 use crate::at;
 use crate::bytes::Bytes;
 use crate::ids::{
-    AppId, BlockId, Fd, FileId, MemoryId, Owner, ProgramId, Slot, TerminalId, WorkerId,
+    AppId, BlockId, Fd, FileId, InodeId, MemoryId, Owner, ProgramId, Slot, TerminalId, WorkerId,
 };
 use crate::rows::{Field, piece, row, row_at};
 use crate::word::{Named, OneMore, OrMinusOne, OrNever, OrZero, Word};
@@ -104,6 +104,8 @@ row! {
         /// The thread that waits until no other one runs.
         still: Word<OrZero<Slot>> = STILL;
         memory: Word<OrZero<MemoryId>> = MEMORY;
+        /// The one in which it goes on or begins its next program. That one is `Kept` until then.
+        kept_memory: Word<OrZero<MemoryId>> = KEPT_MEMORY;
         pages: Word<u32> = PAGES;
         /// Whether it waits for a word of its memory, for which, and in which turn it came.
         futex: Word<Futex> = FUTEX;
@@ -121,6 +123,9 @@ row! {
         /// The open file of a call that has several steps, and a second one.
         uses: Word<OrZero<FileId>> = USES;
         uses_too: Word<OrZero<FileId>> = USES_TOO;
+        /// The file of a `truncate` by name that has several steps.
+        cuts: Word<OrZero<InodeId>> = CUTS;
+        wait_list: Word<WaitSite> = WAIT_LIST;
         /// What a call of the thread at a terminal has begun, and when a `read` there gives up.
         at_terminal: Word<AtTerminal> = TTY_CALL;
         reads_until: Word<OrNever> = TTY_UNTIL;
@@ -562,6 +567,9 @@ row! {
         known: Workers = KNOWN;
         /// Workers that were told to stop and may still write into it.
         lost: Workers = LOST;
+        /// How many pages the memory itself has, or 0 until a Worker has made it, and how many count for it.
+        size: Word<u32> = SIZE;
+        counts: Word<u32> = COUNTS;
     }
 }
 pub type Workers = [Word<u32>; (kernel::MAX_WORKERS as u32 / u32::BITS) as usize];

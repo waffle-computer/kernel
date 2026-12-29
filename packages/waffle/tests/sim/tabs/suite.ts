@@ -1,12 +1,13 @@
 /** Two to four tabs that share a workspace, while people and the browser do to them whatever they like. */
 import { join } from "node:path"
-import { buildProgram, type Mutant, type Suite, type World } from "../engine.ts"
+import { buildProgram, type Mutant, type Suite, TICKS_PER_MS, type World } from "../engine.ts"
 import { openTab, perform, type TabsInput, tabsInput } from "./acts.ts"
 import { mutants } from "./mutants.ts"
 import { TabsRule, TabsWitness } from "./names.ts"
 import { type DiskProgram, type Programs, Site } from "./site.ts"
 import { pageFile, storeFile } from "./sources.ts"
 import type { PageProgram } from "./tab.ts"
+import { TIMES_MS } from "./times.ts"
 
 const DISK_LOOP = storeFile("disk-loop.ts")
 const DISK_OPEN = pageFile("disk-open.ts")
@@ -34,8 +35,7 @@ const AWAITS: readonly Mutant[] = [
 const STANDS_STILL: Mutant = {
   name: "stands-still",
   file: pageFile("leave.ts"),
-  find: `  const limit = performance.now() + limitMs
-  // A page's own thread may not wait in any other way.
+  find: `  // A page's own thread may not wait in any other way.
   while (mayKeepVolume(w) && performance.now() < limit);
 `,
   replace: "  navigator.standStill(() => mayKeepVolume(w), limitMs)\n",
@@ -67,11 +67,12 @@ const LEFT_OUT: readonly Mutant[] = [
     replace: `${NOT_HERE},\n`,
   },
 ]
+const REVISION_PREFIX = "export const REVISION = "
 const NEWER: Mutant = {
   name: "newer-messages",
   file: pageFile("api/tabs/messages.ts"),
-  find: "export const REVISION = 5\n",
-  replace: "export const REVISION = 6\n",
+  find: REVISION_PREFIX,
+  replace: `${REVISION_PREFIX}1 + `,
 }
 
 const PAGE = join(import.meta.dir, "page-program.ts")
@@ -129,7 +130,7 @@ export const tabsSuite: Suite<TabsInput> = {
   input: tabsInput,
   always: Object.values(TabsRule),
   sometimes: Object.values(TabsWitness),
-  delays: [0, 100, 2_000, 15_000],
+  delays: TIMES_MS.delay.map((ms) => ms * TICKS_PER_MS),
   mutants,
   async prepare(mutant) {
     const { fingerprint, ...programs } = await build(mutant)

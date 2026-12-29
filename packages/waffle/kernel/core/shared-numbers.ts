@@ -21,6 +21,11 @@ export const Answer = {
   LIMITED_ONCE: -0x1_0004,
   /** A name or the contents of a file are missing, and the page may bring them, see `asks.rs` of the core. The call has changed nothing. */
   FROM_PAGE: -0x1_0005,
+  /**
+   * The call is about a file in a folder of the computer, so whoever has mounted that makes it. For a path, `LEFT` of the area says where
+   * it goes on. The call has changed nothing.
+   */
+  OUTSIDE: -0x1_0006,
   /** This Worker could not get the lock at once, or something of an earlier call has to be repaired first. */
   BUSY: -(2 ** 31) + 1,
   /** The disk Worker has to bring something first. `ask_disk` says for what to wait then. */
@@ -52,8 +57,31 @@ export const Step = {
   ALL: 128,
   /** The first piece that a program writes isn't eight bytes long, so it is no number for an `eventfd`, which takes each piece alone. */
   SPLIT: 256,
-  /** Of a long read it hears where the bytes are, as `Shown` says, and copies them itself. They are read once `finish_read` says so. No program can say this. */
+  /** Of a long read it hears where the bytes are, as `Shown` says, and copies them itself. They are read once `finish_read` says so. */
   IN_PLACE: 512,
+  /** This call asked the disk for pages and will consume the reply in the thread's load row. */
+  DISK: 1024,
+} as const
+
+/** The lists of the disk Worker on which a row belongs once its file is saved, see `NameCache`. A bit each. */
+export const DiskList = {
+  /** The file is gone, so it is on none any more. */
+  NONE: 0,
+  /** A directory whose names are in memory. */
+  WHOLE: 1,
+  /** A file with several names, which can be in directories that are not. */
+  SHARED: 2,
+  /** A file of which no name is. */
+  LOOSE: 4,
+} as const
+
+/** What has become of a directory whose names were to leave memory, or of a file. */
+export const Leaving = {
+  /** Something of it is in use, or not saved. */
+  Stays: 0,
+  Gone: 1,
+  /** There is nothing of it that could leave. */
+  NotHere: 2,
 } as const
 
 /** What a read with `IN_PLACE` puts onto the stage when it has more bytes than that holds, in words. */
@@ -190,6 +218,22 @@ export const PathHow = {
   /** The name is given to something else or goes away. One where another volume begins is busy. */
   TAKES_NAME: 256,
 } as const
+
+/**
+ * What `F.Own` says of a file in a folder of the computer: its type, and above that the number by which locks know the file. It is the
+ * same for everybody who has that file open. It is 0 until the computer has opened the file, and also when no descriptor leads to it, as
+ * for the directory in which a process works. The host gives it, see `kernel/node/folder/table.ts`.
+ */
+export const FolderFile = { TYPE: 0xf, NUMBER_SHIFT: 4 } as const
+/** Where the core names a file in a folder of the computer, and there is none. */
+export const NO_TICKET = -1
+
+/**
+ * What the host answers instead of an errno when a call with a path is to be made once more, because the path has left the folder again.
+ * One bit is added for each path that goes on there: the rest of it is in `LEFT` of the area. Without a bit the call begins anew, with the
+ * paths of the program.
+ */
+export const GoesOn = { ANEW: -0x2_0000, FIRST_PATH: 1, SECOND_PATH: 2 } as const
 
 /** What it hears when it isn't root there. Nothing has changed, and it can do the same as the programs' user. */
 export const PageErrno = { NOTCAPABLE: 76 } as const

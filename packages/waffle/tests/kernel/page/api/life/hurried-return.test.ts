@@ -16,6 +16,7 @@ import { MemoryFile } from "../../../../store/memory-file.ts"
 import { DISK_OWNER, FileState, Head, kernelLayout, PAGE, ROOT_INO } from "../../../core.ts"
 import { Beside } from "../../beside.ts"
 import { memoryFor } from "../memory.ts"
+import { diskSide } from "../../../disk-side.ts"
 import { chooseForFile } from "../../../scene.ts"
 
 await chooseForFile(afterAll)
@@ -68,14 +69,22 @@ class Tab {
   readonly at = kernelLayout(SIZES)
   private readonly memory = memoryFor(this.at).memory
   private readonly file = this.openFile()
-  private readonly disk = openVolume(this.memory, this.at, DISK, this.file)
+  private readonly disk = openVolume(
+    this.memory,
+    this.at,
+    DISK,
+    this.file,
+    undefined,
+    undefined,
+    diskSide(this.memory, this.at).make,
+  )
 
   constructor() {
     this.beside = new Beside(this.memory, this.at)
     this.w = new Int32Array(this.memory, this.at.base * Int32Array.BYTES_PER_ELEMENT)
     // No program here waits for them.
     this.disk.loader.names(ROOT_INO)
-    const parking = new Parking(this.eyes, "auto")
+    const parking = new Parking(this.eyes, "auto", "shared")
     parking.opened({ files: this })
     ends.push(
       () => parking.stop(),

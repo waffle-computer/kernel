@@ -3,7 +3,7 @@ import type { NumberedAdapter } from "../../../kernel/lane/adapters.ts"
 import { Bell, makeBell } from "../../../kernel/lane/layout.ts"
 import type { RefusedStart, RunnerInit, Starting } from "../../../kernel/lane/messages.ts"
 import { LANES } from "../../../kernel/core.ts"
-import { compileForLanes } from "../../../kernel/core/load.ts"
+import { compileForLanes, modulesFrom } from "../../../kernel/core/load.ts"
 import { loadImage, SystemImage } from "../../../kernel/late/system-image.ts"
 import type { Vouched } from "../../../kernel/late/vouched.ts"
 import { tellClock } from "../../../kernel/worker/page-clock.ts"
@@ -78,7 +78,9 @@ export const givesWorkers = (workers: Worker[]): Plan => ({
 /** Undefined for TypeScript, which needs nothing. */
 async function moduleForLanes(): Promise<WebAssembly.Module | undefined> {
   const core = coreNamed(process.env.LAB_CORE)
-  return core === Core.TYPESCRIPT ? undefined : compileForLanes(buildOf(core, coreFile))
+  return core === Core.TYPESCRIPT
+    ? undefined
+    : compileForLanes(modulesFrom(buildOf(core, coreFile)))
 }
 /** `lanes` are those of the `programs` that run behind a lane. */
 export async function openLanes(

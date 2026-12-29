@@ -2,11 +2,14 @@
 import { wrapped } from "../../../kernel/abi/gate.ts"
 import { causeOf, ENDLESS, type Seat } from "../../../kernel/abi/placement.ts"
 import type { Guest } from "../../../kernel/abi/wire.ts"
-import { type CoreModules, type Imports, type RustCore } from "../../../kernel/core/core.ts"
+import { type CoreModules, type Imports, RustCore } from "../../../kernel/core/core.ts"
 import type { BytesOf } from "../../../kernel/core/source.ts"
+import { DiskCore, inRust } from "../../../kernel/core/disk/disk.ts"
+import type { FreeRows } from "../../../kernel/core/disk/names.ts"
+import type { PagesInRust } from "../../../kernel/core/disk/pages.ts"
 import { makePart } from "../../../kernel/core/making-in-rust.ts"
 import { type Order, partsOf } from "../../../kernel/core/making.ts"
-import { compileCore } from "../../../kernel/core/load.ts"
+import { compileCore, modulesFrom } from "../../../kernel/core/load.ts"
 import { newTables, type Tables } from "../../../kernel/core/tables.ts"
 import type { Waits } from "../../../kernel/core/waits.ts"
 import {
@@ -15,15 +18,16 @@ import {
   type FiveCalls,
   G,
   Head,
+  type Kernel,
   type KernelLayout,
   PAGE_OWNER,
   SIGNATURES,
   type Task,
 } from "../core.ts"
-import { answering, SteppedFiles } from "../world.ts"
+import { answering, cacheOf, MOST_ROWS, SteppedFiles } from "../world.ts"
 import { AREAS, buildOf, Core, coreNamed } from "./builds.ts"
 import { CheckedCore, type Tally, TimedCore } from "./checked.ts"
-import { type Sim, transparent } from "./sim.ts"
+import { type Sim, stoppable, transparent } from "./sim.ts"
 
 /** The imports that a program would have, by the names of the contract. */
 const IMPORTS = {
@@ -49,6 +53,14 @@ function asProgram(signature: string, args: readonly number[]): readonly unknown
 export const memories = new WeakMap<SharedArrayBuffer, Tables>()
 /** What the calls needed, in the build for tests. */
 export const tallies: Tally[] = []
+/** How many calls the core has answered since `tallies` was empty. */
+export const answered = (): number => tallies.reduce((sum, { taken }) => sum + taken, 0)
+interface MakesRoom {
+  makeRoom(wanted: FreeRows, keep?: number): boolean
+}
+let chosenModules:
+  | { readonly modules: Awaited<ReturnType<typeof compileCore>>; readonly isStepped: boolean }
+  | undefined
 const unchosen = { ...answering }
 /** For the next one in this process, who has to choose again. */
 export const forgetCore = (): void => void Object.assign(answering, unchosen)
@@ -58,9 +70,10 @@ export const COUNTS = [G.LocksRecovered, G.UpdatesUndone, G.WordsUndone] as cons
 export async function chooseCore(chosen: string | undefined, bytesOf: BytesOf): Promise<void> {
   const core = coreNamed(chosen)
   if (core === Core.TYPESCRIPT) return void Object.assign(answering, unchosen, { isChosen: true })
-  const modules = await compileCore(buildOf(core, bytesOf))
+  const modules = await compileCore(modulesFrom(buildOf(core, bytesOf)))
   const isStepped = core !== Core.RUST
   answering.isStepped = isStepped
+  chosenModules = { modules, isStepped }
   answering.isRepaired = true
   answering.isChosen = true
   answering.tables = (at) => {
@@ -68,6 +81,19 @@ export async function chooseCore(chosen: string | undefined, bytesOf: BytesOf): 
     const words = tables.tables.buffer as unknown as SharedArrayBuffer
     memories.set(words, tables)
     return words
+  }
+  answering.disk = (kernel) => {
+    const core = new DiskCore(diskCore(kernel))
+    return {
+      make: inRust(core),
+      answered: () => core.answered(),
+      letGo: (disk, page) => void cacheOf<PagesInRust>(disk).letGo(page - 1, 1, kernel.at.pages),
+      namesGo: (disk) =>
+        void (disk.names as unknown as MakesRoom).makeRoom({
+          inodes: MOST_ROWS,
+          entries: MOST_ROWS,
+        }),
+    }
   }
   answering.maker =
     ({ kernel }) =>
@@ -127,7 +153,7 @@ export interface InWorker {
   readonly kernel: { readonly at: KernelLayout; readonly worker: number }
 }
 /** Runs `step` at every pause, and `beforeLock` when the module is about to take the lock. */
-function stoppable(all: CoreModules, calls: CombinedCalls, step: () => void): Sim {
+function withLockPause(all: CoreModules, calls: CombinedCalls, step: () => void): Sim {
   const { tables } = all
   const { files, kernel } = calls
   const look = watch.stores?.(all, calls)
@@ -139,25 +165,20 @@ function stoppable(all: CoreModules, calls: CombinedCalls, step: () => void): Si
     if (address >> 2 === lock && words[lock] === 0 && files instanceof SteppedFiles)
       files.beforeLock()
   }
-  /** A Worker may also end when a part of the bytes is there. The module then moves all of them, those too. */
-  const bytes = new Uint8Array(tables.buffer)
-  const copy = (site: number, to: number, from: number, length: number): void => {
-    look?.(site, to)
-    step()
-    const half = length >>> 1
-    // Where the two places overlap, the module would find bytes that have moved already.
-    const before = Math.abs(to - from) < length ? bytes.slice(to, to + half) : undefined
-    bytes.copyWithin(to, from, from + half)
-    step()
-    if (before) bytes.set(before, to)
-  }
-  const fill = (site: number, to: number, value: number, length: number): void => {
-    look?.(site, to)
-    step()
-    bytes.fill(value, to, to + (length >>> 1))
+  return { ...stoppable(tables, step, look), pause }
+}
+/** The core of a disk Worker, where the core is in Rust. A test may look at its stores too. The checked build calls `step` at each. */
+export function diskCore(kernel: Kernel, step: () => void = () => {}): RustCore {
+  if (!chosenModules) throw new Error("the core is in TypeScript")
+  const modules = { ...chosenModules.modules, ...memories.get(kernel.memory)! }
+  if (!chosenModules.isStepped) return new RustCore(modules, kernel)
+  const look = watch.stores?.(modules, { kernel })
+  const sim = transparent(modules.tables, () => {})
+  const pause = (site: number, address: number): void => {
+    look?.(site, address)
     step()
   }
-  return { ...transparent(tables, step), pause, copy, fill }
+  return new CheckedCore(modules, kernel, undefined, { ...sim, pause })
 }
 function besideWorld(
   modules: CoreModules,
@@ -169,7 +190,7 @@ function besideWorld(
 ): FiveCalls {
   const { kernel } = calls
   const core = isChecked
-    ? new CheckedCore(modules, kernel, step, stoppable(modules, calls, step))
+    ? new CheckedCore(modules, kernel, step, withLockPause(modules, calls, step))
     : new TimedCore(modules, kernel)
   if (core instanceof CheckedCore) tallies.push(core.tally)
   kernel.core = core

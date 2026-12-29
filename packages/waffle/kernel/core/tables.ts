@@ -1,5 +1,6 @@
 /** The kernel's tables in a Wasm memory, for a core that is a Wasm module. The page and the disk Worker see the same bytes. */
 import {
+  DISK_OWNER,
   G,
   LANES,
   MOST_PROCS,
@@ -30,6 +31,8 @@ const upTo = (value: number, unit: number): number => Math.ceil(value / unit) * 
 export interface Areas {
   /** Workers for programs that there can be at the same time. Their numbers are below this. */
   readonly workers: number
+  /** The disk Worker has an instance too. */
+  readonly hasDisk?: boolean
 }
 export interface Tables extends Areas {
   readonly tables: WebAssembly.Memory
@@ -45,9 +48,16 @@ const lanesAreaOf = (at: KernelLayout, workers: number): number =>
 /** And its room for the calls of all lanes, which is as large as the window of one. */
 export const laneRoomOf = (at: KernelLayout, workers: number): number =>
   lanesAreaOf(at, workers) + AREA.BYTES
-function areaAt(at: KernelLayout, workers: number, worker: number): number {
+/** The disk Worker's area is behind all that programs and the page need. */
+const diskAreaOf = (at: KernelLayout, workers: number): number =>
+  upTo(laneRoomOf(at, workers) + WINDOW_BYTES, ALIGNED)
+/** The table of the shared memories comes last, when there is one. */
+const groupsOf = (at: KernelLayout, { workers, hasDisk }: Areas): number =>
+  diskAreaOf(at, workers) + (hasDisk ? AREA.BYTES : 0)
+function areaAt(at: KernelLayout, { workers, hasDisk }: Areas, worker: number): number {
   if (worker === PAGE_OWNER) return areasOf(at)
   if (worker === LANES) return lanesAreaOf(at, workers)
+  if (worker === DISK_OWNER && hasDisk) return diskAreaOf(at, workers)
   if (worker < workers) return workerAreasOf(at) + worker * AREA.BYTES
   throw new RangeError(
     `the tables have areas for ${workers} Workers, and none for number ${worker}`,
@@ -68,23 +78,27 @@ function reachOf(at: KernelLayout): number {
   const stays = bytesAt(at, stayWord(at, maskOf(at.inodes)) + 1)
   return Math.max(processes, stays, ...ends)
 }
+function tablePages(at: KernelLayout, areas: Areas, groups?: GroupTable): number {
+  const end = groupsOf(at, areas)
+  return Math.ceil(Math.max(end + (groups ? groupTableBytes(groups) : 0), reachOf(at)) / PAGE)
+}
+/** How much `newTables` takes. */
+export const tableBytes = (at: KernelLayout, areas: Areas): number => tablePages(at, areas) * PAGE
 /**
  * What the lanes need is behind the areas of the Workers. Any page can get a program behind a lane later, and by then all Workers have
  * this memory. So it is there from the start: Safari takes all that a shared memory may grow to at once, so a later one would save
  * nothing. With `groups`, programs can share a memory, and their table is last.
  */
-export function newTables(at: KernelLayout, { workers }: Areas, groups?: GroupTable): Tables {
-  const end = upTo(laneRoomOf(at, workers) + WINDOW_BYTES, ALIGNED)
-  const bytes = Math.max(end + (groups ? groupTableBytes(groups) : 0), reachOf(at))
-  const pages = Math.ceil(bytes / PAGE)
+export function newTables(at: KernelLayout, areas: Areas, groups?: GroupTable): Tables {
+  const pages = tablePages(at, areas, groups)
   const tables = new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true })
   begin(tables.buffer as unknown as SharedArrayBuffer)
-  if (groups) formatGroups(new Int32Array(tables.buffer), end, groups)
-  return { tables, workers }
+  if (groups) formatGroups(new Int32Array(tables.buffer), groupsOf(at, areas), groups)
+  return { tables, ...areas }
 }
 /** The bytes that belong to the module of one Worker or of the page. */
-export const areaOf = ({ tables, workers }: Tables, at: KernelLayout, worker: number): Uint8Array =>
-  new Uint8Array(tables.buffer, areaAt(at, workers, worker), AREA.BYTES)
+export const areaOf = (tables: Tables, at: KernelLayout, worker: number): Uint8Array =>
+  new Uint8Array(tables.tables.buffer, areaAt(at, tables, worker), AREA.BYTES)
 
 /**
  * The pages that one Worker's module has taken for a long write. The bytes of the program go there while nobody has the lock, and
@@ -137,10 +151,11 @@ export class HeldPages {
 
 /** What the module is told with its instance in `worker`, see `crates/kernel/ground/src/at.rs`. */
 export function addressesOf(
-  { tables, workers }: Tables,
+  areas: Tables,
   at: KernelLayout,
   worker: number,
 ): Record<string, number> {
+  const { tables } = areas
   const bytes = (words: number): number => bytesAt(at, words)
   if (reachOf(at) > tables.buffer.byteLength)
     throw new RangeError("a torn number of a row could lead out of the tables")
@@ -154,7 +169,7 @@ export function addressesOf(
     handles: bytes(at.handle),
     stays: bytes(at.stays),
     areas: areasOf(at),
-    area: areaAt(at, workers, worker),
+    area: areaAt(at, areas, worker),
     bucket_mask: at.bucketMask,
     inode_mask: maskOf(at.inodes),
     dentry_mask: maskOf(at.dentries),

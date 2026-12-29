@@ -27,14 +27,15 @@ const FIRST_FIT: Mutant = {
   replace: "    this.hand = ROOT_BLOCKS\n",
 }
 
-/** Let every directory and every node of the tree leave memory after a commit if it can, and commit often. Only time may depend on what is there. */
-const FORGETFUL: readonly Mutant[] = [
-  {
-    name: "forgets-names",
-    file: tableFile("names.ts"),
-    find: "    this.makeRoom(this.at.inodes >> 3, this.at.dentries >> 3, 0)\n",
-    replace: "    this.makeRoom(this.at.inodes, this.at.dentries, 0)\n",
-  },
+/** Every directory leaves memory after a commit if it can. */
+const FORGETS_NAMES: Mutant = {
+  name: "forgets-names",
+  file: tableFile("names.ts"),
+  find: "    this.makeRoom(this.at.inodes >> 3, this.at.dentries >> 3, 0)\n",
+  replace: "    this.makeRoom(this.at.inodes, this.at.dentries, 0)\n",
+}
+/** So does every node of the tree, and there are many commits. Only time may depend on what is there. */
+const FORGETS_NODES: readonly Mutant[] = [
   {
     name: "forgets-nodes",
     file: diskFile("disk.ts"),
@@ -58,15 +59,22 @@ export const LOCK_CHECKS: Mutant = {
   replace: "const isChecked = true\n",
 }
 
-const VARIANTS = [[], [FIRST_FIT], FORGETFUL, [FIRST_FIT].concat(FORGETFUL)] as const
-/** The program in `entry` with these changes, in each of the variants that an input can ask for. */
+function variants(forgetsNames: Mutant): readonly (readonly Mutant[])[] {
+  const forgetful = [forgetsNames].concat(FORGETS_NODES)
+  return [[], [FIRST_FIT], forgetful, [FIRST_FIT].concat(forgetful)]
+}
+/**
+ * The program in `entry` with these changes, in each of the variants that an input can ask for. `forgetsNames` is `FORGETS_NAMES` for
+ * the disk Worker that the program has.
+ */
 export const buildVariants = <Exports extends VolumeProgram>(
   entry: string,
   changes: readonly Mutant[],
   mutant?: Mutant,
+  forgetsNames = FORGETS_NAMES,
 ): Promise<readonly Program<Exports>[]> =>
   Promise.all(
-    VARIANTS.map((variant) =>
+    variants(forgetsNames).map((variant) =>
       buildProgram<Exports>(entry, LOCK_CHECKS, ...changes, ...variant, mutant),
     ),
   )
@@ -121,14 +129,31 @@ export const promptSuite = diskSuiteWith("disk-prompt", {
 })
 
 /** The same volume on a disk that promises nothing about the order of its last flushes. */
-const orderSuiteWith = (name: string, looseMost?: number): DiskSuite => ({
-  ...diskSuiteWith(name),
+const orderSuiteWith = (
+  name: string,
+  looseMost?: number,
+  ...changes: readonly Mutant[]
+): DiskSuite => ({
+  ...diskSuiteWith(name, ...changes),
   input: orderInput(looseMost),
   always: Object.values(OrderCheck),
   sometimes: Object.values(OrderWitness),
   mutants: orderMutants,
 })
 export const orderSuite = orderSuiteWith("disk-order")
+const SPACE = diskFile("space.ts")
+/** The file gets shorter with only a few empty segments, or it would take many megabytes to see that. */
+export const shortSuite = orderSuiteWith(
+  "disk-order-short",
+  undefined,
+  {
+    name: "keeps-little",
+    file: SPACE,
+    find: " + SPARE + AHEAD + ASIDE\n    if (",
+    replace: " + SPARE\n    if (",
+  },
+  { name: "cuts-soon", file: SPACE, find: "Math.max(8, this.segments >> 1)", replace: "1" },
+)
 /** With more flushes at risk than the format is made for. What it finds is known, see `rates.ts`. */
 export const looseSuites: readonly Suite<DiskInput>[] = [8, 16].map((most) =>
   orderSuiteWith(`disk-order-${most}`, most),

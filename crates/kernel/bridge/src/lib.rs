@@ -45,6 +45,7 @@ mod locks;
 mod messages;
 mod names;
 mod notices;
+mod onward;
 mod paths;
 mod polls;
 mod positions;
@@ -65,6 +66,7 @@ mod waits;
 
 use abi::layout::answer;
 use abi::{Answer, Failure, LongAnswer, RefusalOf, Reply};
+use onward::Led;
 use program::Path;
 use starts::Starts;
 
@@ -93,8 +95,8 @@ fn until_free<T>(mut call: impl FnMut() -> Result<T, RefusalOf<Failure>>) -> Her
         match call() {
             Ok(value) => return Some(Ok(value)),
             Err(RefusalOf::Errno(failure)) => return Some(Err(failure)),
-            // Calls with a path have `Starts` for that.
-            Err(RefusalOf::NotHere | RefusalOf::FromPage) => return None,
+            // Calls with a path have `Starts` for the last one.
+            Err(RefusalOf::NotHere | RefusalOf::Outside | RefusalOf::FromPage) => return None,
             Err(RefusalOf::Busy) => host::wait_for_lock(),
             Err(RefusalOf::Needs) => {
                 if let Err(failure) = disk::bring(asked) {
@@ -105,22 +107,15 @@ fn until_free<T>(mut call: impl FnMut() -> Result<T, RefusalOf<Failure>>) -> Her
         }
     }
 }
-/// A call with one path, which starts at `directory` when it is relative.
+/// A call with one path, which starts at `directory` when it is relative, or goes on where `led` says.
 #[inline(always)]
 fn with_path(
+    mut led: Led,
     directory: i32,
-    path: u32,
-    bytes: u32,
+    path: Path,
     call: impl Fn(i32, Path) -> Answer,
 ) -> Here<u32> {
-    turns::turns(bytes);
-    let Some(path) = Path::of(path, bytes) else {
-        return program::bad_address();
-    };
-    Starts::at(directory).find(|directory, _| {
-        path.send();
-        call(directory, path).result()
-    })
+    Starts::at(directory).find(|directory, _| call(directory, led.first(path)).result())
 }
 /// The errno of a call that has nothing else to tell, as Preview 1 returns it.
 #[inline(always)]

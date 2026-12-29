@@ -1,9 +1,12 @@
 /** Calls on pipes, signals and processes. */
 import { Signal, SignalMode, WaitOption } from "../../../kernel/abi/wire.ts"
+import { Making, type Order } from "../../../kernel/core/making.ts"
 import { type ChildStart, Disposition, G, Job, MaskChange, P, Task, THREAD_OVER } from "../core.ts"
 import {
   as,
+  CANCEL,
   type Cases,
+  joined,
   childOf,
   close,
   isOwn,
@@ -20,6 +23,11 @@ import {
   wait,
 } from "./case.ts"
 import type { Program } from "./program.ts"
+
+/** Why Linux answers otherwise. */
+const MORE_SIGNALS = "there are signals from 32 on too"
+const NUMBER_1 = "there always is a number 1"
+const TO_ALL = "Waffle has this call only in a system with a number 1"
 
 const STATUS = 5 << 8
 const LAST_NUMBER = 32_767
@@ -139,6 +147,7 @@ const PIPES: Cases = {
     call: (p) => p.write(1, 100),
   },
   "write into a full pipe without waiting": {
+    unlikeLinux: "a pipe is full there when all of its pages are in use",
     prepare: (p) => {
       pipe(p)
       neverWaits(p, 1)
@@ -267,14 +276,29 @@ function almostOver(p: Program, path = "/open/a"): void {
     end(p, THREAD_OVER)
   })
 }
+/** Its names are worked out, and no file in it has room of its own. */
+const PROC: Order = {
+  kind: Making.MOUNT,
+  path: "/proc",
+  mode: 0o555,
+  pages: 0,
+  isComputed: true,
+}
 const KILLS: Cases = {
   "send a signal": { prepare: childOf, call: send(Signal.TERM) },
   "ask whether a child is there": { prepare: childOf, call: send(0) },
-  "send a signal that there is not": { prepare: childOf, call: send(32) },
+  "send a signal that there is not": {
+    unlikeLinux: MORE_SIGNALS,
+    prepare: childOf,
+    call: send(32),
+  },
   "send a signal below 0": { prepare: childOf, call: send(-1) },
   "send a signal to nobody": { call: (p) => kill(p, NOBODY, Signal.TERM) },
   "send a signal to a number below 0": { call: (p) => kill(p, -7, Signal.TERM) },
-  "send a signal to number 1, which is not there": { call: (p) => kill(p, 1, Signal.TERM) },
+  "send a signal to number 1, which is not there": {
+    unlikeLinux: NUMBER_1,
+    call: (p) => kill(p, 1, Signal.TERM),
+  },
   "ask for number 1, which is not there": { call: (p) => kill(p, 1, 0) },
   "send oneself a signal": { call: (p) => kill(p, 0, Signal.TERM) },
   "send oneself a signal that is held back": {
@@ -320,7 +344,12 @@ const KILLS: Cases = {
     call: send(Signal.TERM),
   },
   "end a program whose last thread has not begun, with a file of /proc": {
-    prepare: (p) => almostOver(p, "/proc/uptime"),
+    isInPieces: true,
+    prepare: (p) => {
+      p.world.root.mkdir(PROC.path)
+      p.world.root.make(PROC)
+      almostOver(p, "/proc/uptime")
+    },
     call: send(Signal.TERM),
   },
   "stop a program before its next one": {
@@ -347,7 +376,10 @@ const KILLS: Cases = {
     prepare: (p) => ownedBy(p, childOf(p), 1000),
     call: child((p) => kill(p, p.world.tasks[ROOT]!.pid, Signal.TERM)),
   },
-  "send everybody a signal without a number 1": { call: (p) => kill(p, EVERYBODY, Signal.TERM) },
+  "send everybody a signal without a number 1": {
+    unlikeLinux: TO_ALL,
+    call: (p) => kill(p, EVERYBODY, Signal.TERM),
+  },
   "send everybody a signal": {
     prepare: (p) => p.kernel.beFirst(p.world.tasks[STRANGER]!.slot),
     call: (p) => kill(p, EVERYBODY, Signal.TERM),
@@ -364,7 +396,11 @@ const KILLS: Cases = {
   "send a group a signal": { isInPieces: true, prepare: group, call: sendAll(Signal.TERM) },
   "stop a group": { isInPieces: true, prepare: group, call: sendAll(Signal.STOP) },
   "ask whether a group is there": { prepare: group, call: sendAll(0) },
-  "send a group a signal that there is not": { prepare: group, call: sendAll(32) },
+  "send a group a signal that there is not": {
+    unlikeLinux: MORE_SIGNALS,
+    prepare: group,
+    call: sendAll(32),
+  },
   "send the own group a signal": {
     prepare: group,
     call: (p) => p.call("kill_group", 0, Signal.TERM),
@@ -400,7 +436,6 @@ const KILLS: Cases = {
   "ask for nobody": { call: (p) => p.call("probe_process", NOBODY) },
 }
 
-const CANCEL = 33
 /** The caller has held back SIGINT, and one has come. */
 function heldBack(p: Program): void {
   mask(p, MaskChange.Block, Signal.INT)
@@ -678,6 +713,8 @@ const PROCESSES: Cases = {
     prepare: (p) => p.kernel.kill(p.task.pid, Signal.KILL),
     call: forked,
   },
+  // These children belong to root. TypeScript always writes uid 0 and ignores unknown option bits.
+  // `core/repaired-calls.ts` checks both differences against Linux.
   "wait for one that has ended": {
     prepare: (p) => p.kernel.end(childOf(p).slot, STATUS),
     call: (p) => wait(p),
@@ -842,15 +879,15 @@ const ENDS: Cases = {
   },
 }
 
-export const PROCESS_CASES: Cases = {
-  ...SPAWNS,
-  ...PIPES,
-  ...SIGNALS,
-  ...KILLS,
-  ...HANDLERS,
-  ...THREADS,
-  ...FUTEXES,
-  ...GROUPS,
-  ...PROCESSES,
-  ...ENDS,
-}
+export const PROCESS_CASES: Cases = joined(
+  SPAWNS,
+  PIPES,
+  SIGNALS,
+  KILLS,
+  HANDLERS,
+  THREADS,
+  FUTEXES,
+  GROUPS,
+  PROCESSES,
+  ENDS,
+)

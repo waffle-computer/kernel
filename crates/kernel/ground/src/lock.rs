@@ -2,14 +2,15 @@
 //!
 //! [`with`] takes it for the time of a closure, [`crate::edit::edit`] for one that changes files, and [`crate::change::commit`]
 //! for a change that is made as a whole. Nobody else gets it. What the closure gets is the proof that the lock is taken, and functions that need the lock ask for that.
+use crate::abi::layout::FileKind;
 use crate::abi::stored::{Bits, Stored};
-use crate::abi::{Refusal, Stop};
+use crate::abi::{Numbered, Refusal, Stop};
 use crate::edit::tell_disk;
 use crate::host;
-use crate::ids::{InotifyId, Owner, Slot, WorkerId};
+use crate::ids::{FileId, InotifyId, Owner, Slot, WorkerId};
 use crate::layout::store;
 use crate::rows::Cut;
-use crate::tables::files::mask_words;
+use crate::tables::files::{InFolder, mask_words};
 use crate::tables::global;
 use crate::tables::processes::Lives;
 use crate::tables::sockets::Network;
@@ -178,6 +179,22 @@ impl Held {
         } else {
             None
         }
+    }
+    /// The lock that this Worker has kept with [`Held::keep`], or else as [`Held::take_rarely`]. A call that was cut off leaves it
+    /// behind too, and then the change of that is still on the list.
+    #[inline(always)]
+    pub(crate) fn take_kept(outside: &mut Outside, worker: Owner) -> Option<Held> {
+        if is_owned_as(owner_word(worker, life(worker))) && head().undo().is(0) {
+            Some(Held { worker })
+        } else {
+            Held::take_rarely(outside, worker)
+        }
+    }
+    /// The lock stays with this Worker when its call is over. The tables are whole here.
+    #[inline(always)]
+    pub(crate) fn keep(self) {
+        self.savepoint();
+        let _ = ManuallyDrop::new(self);
     }
     /// Gives the lock back, with the changes or without them.
     #[inline(always)]
@@ -467,7 +484,40 @@ fn wake_all(worker: Owner) {
         count_turn();
         area.has_waited().put(false);
     }
+    if !area.closed().is(None) {
+        tell_closed(worker);
+    }
     area.has_wakes().put(false);
+}
+/// Nobody has this file in a folder of the computer any more, but the host has a descriptor of it. It hears so once the lock is given
+/// back, because it may take long to close a file. Until then the row is not free.
+///
+/// Every way in which a file is closed comes here, and none has to think of the host. If this Worker ends before it has told, whoever
+/// buries it takes its files over with this.
+#[inline(never)]
+pub fn tell_later(me: Locked, file: FileId) {
+    let row = file.row();
+    let area = me.worker().area();
+    me.set(row.next_closed(), area.closed().get());
+    me.set(row.in_folder(), InFolder::told_by(me.worker()));
+    me.set(area.closed(), Some(file));
+    area.has_wakes().put(true);
+}
+/// Each row is free after the host has heard of it, and somebody else may have it at once. When JavaScript is cut short here, as by a
+/// full stack, that file is still the first of them, and the host hears of it once more.
+#[inline(never)]
+fn tell_closed(worker: Owner) {
+    let area = worker.area();
+    let first = area.closed();
+    while let Some(file) = first.get() {
+        let row = file.row();
+        if let Some(errno) = host::closed(row.ticket().get()) {
+            area.close_errno().put(errno.number());
+        }
+        first.put(row.next_closed().get());
+        // Nobody else writes this row, with or without the lock, until this word says that it is free.
+        row.kind().store(FileKind::Free);
+    }
 }
 #[inline(never)]
 fn wake_beside(worker: Owner) {

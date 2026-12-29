@@ -14,6 +14,8 @@ export interface Giving {
   /** Hands the ticket to the kernel. Answers the program's descriptor, or a negative errno. */
   readonly give: (ticket: number) => number
   readonly open: () => Opened | number
+  /** The file is open now, and has this number. */
+  readonly isOpen: (ticket: number, number: number) => void
   /** Nothing was opened after all, so the kernel has to forget the ticket behind this descriptor. */
   readonly takeBack: (fd: number, ticket: number) => void
 }
@@ -37,8 +39,10 @@ export class OpenFiles {
   private mounted: Mounted | undefined
   /** Which mount that is. */
   private ticket = NONE
-  /** Rows of files that programs have closed while the kernel's lock was held. */
-  private readonly closing: number[] = []
+  /** Tickets of files that programs have closed while the kernel's lock was held. */
+  private readonly dropped: number[] = []
+  /** What the computer has said about the files that the present call closes: 0, or a negative errno. */
+  private errno = 0
 
   constructor(
     /** Only asked when nobody has said it with `share`, and there is a folder. */
@@ -115,10 +119,6 @@ export class OpenFiles {
     if (!table.setOther(row, other)) this.computer.close(other)
     return 0
   }
-  /** The number by which locks know the file of this ticket, which the kernel has. See `Table.lockOf`. */
-  lockOf(ticket: number): number {
-    return this.shared.table.lockOf(ticket)
-  }
   /** Notes a number with an open file, for whoever uses it later, also in another thread. */
   mark(row: number, mark: number): void {
     this.shared.table.mark(row, mark)
@@ -132,8 +132,8 @@ export class OpenFiles {
     turn.countedOut()
     this.closeFiles(table.leave(row))
   }
-  private closeFiles(files: readonly number[]): void {
-    for (const file of files) this.computer.close(file)
+  private closeFiles(files: readonly number[]): number {
+    return this.shared.turn.closes(files, (file) => this.computer.close(file))
   }
   private lookAtMount(): Mounted | number {
     const { table } = this.shared
@@ -154,7 +154,7 @@ export class OpenFiles {
 
   /**
    * Opens a file with `from` and hands its ticket to `to`, which gives it to the kernel. When either fails, nothing stays open. Answers
-   * what `to` does, or a negative errno.
+   * what `to` does, or a negative errno. No descriptor leads to such a file, so nobody can lock it, and it gets no number.
    */
   open(from: () => number, seen: Seen, to: (ticket: number) => number, isShut = false): number {
     return this.begin((ticket, row) => {
@@ -162,8 +162,10 @@ export class OpenFiles {
       if (file < 0) return file
       const { table, thread } = this.shared
       table.set(row, { file, seen, isShut })
-      table.give(row, thread)
-      return to(ticket)
+      const result = to(ticket)
+      // Not before the kernel has it. Until then only this thread knows of it, and whoever ends the thread gives it back.
+      if (result >= 0) table.give(row, thread)
+      return result
     })
   }
   /** The same for a file that no program gets. It is open until `close`, or until this thread ends. Answers its ticket. */
@@ -179,7 +181,7 @@ export class OpenFiles {
    * Opens a file for a program, the other way round: the kernel has the ticket before the file is opened. So a program that can have no
    * more descriptors makes no new file and empties none. Answers the descriptor, or a negative errno.
    */
-  openFor({ give, open, takeBack }: Giving): number {
+  openFor({ give, open, isOpen, takeBack }: Giving): number {
     return this.begin((ticket, row) => {
       const fd = give(ticket)
       if (fd < 0) return fd
@@ -190,7 +192,9 @@ export class OpenFiles {
         return opened
       }
       table.set(row, opened)
+      table.giveNumber(row, opened.seen, thread)
       table.give(row, thread)
+      isOpen(ticket, table.numberOf(row))
       return fd
     })
   }
@@ -212,24 +216,36 @@ export class OpenFiles {
       }
     })
   }
-  /** Whoever has it from `openOwn` doesn't need it any more. */
-  close(ticket: number): void {
-    this.closeLater(ticket)
-    this.closeNow()
+  /**
+   * Nobody needs this file any more. Answers 0, or a negative errno when the computer has lost something of it. Nobody hears that when
+   * another thread is still in a call with the file, and closes it after that.
+   */
+  close(ticket: number): number {
+    return this.closing(() => {
+      this.closeLater(ticket)
+      this.closeNow()
+      return 0
+    })
   }
-  /** The last descriptor that programs had of it is gone. The kernel's lock is held, and the computer may take long to close a file. */
+  /** The same for a file that `work` closes. Answers what `work` does, unless that is 0. */
+  closing(work: () => number): number {
+    this.errno = 0
+    return work() || this.errno
+  }
+  /**
+   * The last descriptor that programs had of it is gone. With the core in TypeScript the kernel's lock is held here, and the computer may
+   * take long to close a file.
+   */
   closeLater(ticket: number): void {
     const { table, thread } = this.shared
-    const row = table.dropFor(ticket, thread)
-    if (row !== NONE) this.closing.push(row)
+    if (table.dropLater(ticket, thread)) this.dropped.push(ticket)
   }
   /** After the lock was given back. */
   closeNow(): void {
-    const { closing } = this
-    if (closing.length === 0) return
-    const { table, turn } = this.shared
-    turn.duringIfAllowed(() => {
-      while (closing.length > 0) this.closeFiles(table.leaveDropped(closing.pop()!))
+    if (this.dropped.length === 0) return
+    this.shared.turn.duringIfAllowed(() => {
+      while (this.dropped.length > 0)
+        this.errno = this.closeFiles(this.shared.table.drop(this.dropped.pop()!)) || this.errno
     })
   }
 }

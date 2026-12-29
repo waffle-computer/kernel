@@ -2,10 +2,10 @@
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { Ioctl, PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
-import { CWD } from "../compare/case.ts"
+import { CWD, OWNER } from "../compare/case.ts"
 import { Program } from "../compare/program.ts"
-import { clock } from "../world.ts"
-import { Errno, W, WORKER_BASE } from "../core.ts"
+import { clock, USERS } from "../world.ts"
+import { Errno, P, W, WORKER_BASE } from "../core.ts"
 import type { Cases } from "./findings.ts"
 import { childOf, secondThread } from "./relatives.ts"
 import { still } from "./still-clock.ts"
@@ -113,6 +113,33 @@ export const smallCases: Cases = {
     }
     f.isWhole(h)
   },
+  "`setitimer` preserves a single microsecond and saturates at the Linux time limit"(f) {
+    const h = new Hand(false)
+    const program = new Program(h.world, false)
+    const maxSeconds = 2n ** 63n - 1n
+    const next = setting([maxSeconds, 0n], [1n, 1n])
+    f.equal("arm it", program.call("itimer_set", REAL, next), 0)
+    f.equal("read it", program.call("itimer_get", REAL), 0)
+    const view = new DataView(program.memory.buffer)
+    const part = (index: number): bigint =>
+      view.getBigInt64(program.out + index * BigInt64Array.BYTES_PER_ELEMENT, true)
+    f.equal("interval seconds", part(0), 1n)
+    f.equal("interval microseconds", part(1), 1n)
+    const limit = maxSeconds / 1000n
+    const remaining = part(2) * 1_000_000n + part(3)
+    f.isTrue("the remaining time fits", remaining > 0n && remaining <= limit)
+    f.isTrue("microseconds are normalized", part(3) >= 0n && part(3) < 1_000_000n)
+    // In milliseconds this interval converts back to just under 1,024,003 microseconds.
+    const rounded = setting([LONG, 0n], [1n, 24_003n])
+    f.equal("set the fractional interval", program.call("itimer_set", REAL, rounded), 0)
+    const longest = setting([LONG, 0n], [maxSeconds, 0n])
+    f.equal("set the longest interval", program.call("itimer_set", REAL, longest), 0)
+    f.equal("previous interval seconds", part(0), 1n)
+    f.equal("previous interval microseconds", part(1), 24_003n)
+    f.equal("read the old interval", program.call("itimer_set", REAL, null), 0)
+    f.equal("longest interval", part(0) * 1_000_000n + part(1), limit)
+    f.isWhole(h)
+  },
   "`setitimer` without a new time stops the alarm"(f) {
     const h = new Hand(false)
     const program = new Program(h.world, false)
@@ -126,6 +153,34 @@ export const smallCases: Cases = {
       "it is still set",
       left.every((byte) => byte === 0),
     )
+    f.isWhole(h)
+  },
+  "waitid refuses an unknown option before looking for children"(f) {
+    const h = new Hand(false)
+    const program = new Program(h.world, false)
+    const options = WaitOption.EXITED | WaitOption.NOHANG | 0x40
+    f.equal("no children", program.call("waitid", WaitId.ALL, 0, options), -Errno.INVAL)
+    const child = childOf(h, h.task)
+    h.world.kernel.end(child.slot, 0)
+    f.equal("ready child", program.call("waitid", WaitId.ALL, 0, options), -Errno.INVAL)
+    f.equal("still ready", program.call("waitid", WaitId.ALL, 0, WaitOption.EXITED), 0)
+    f.equal("child", program.word(), child.pid)
+    f.isWhole(h)
+  },
+  "waitid reports the child's real uid when peeking and collecting"(f) {
+    const h = new Hand(false)
+    const program = new Program(h.world, false)
+    const child = childOf(h, h.task)
+    const uid = USERS[OWNER]!.uid
+    h.world.kernel.setProc(child.slot, P.Uid, uid)
+    const check = (options: number, expected: number): void => {
+      f.equal("wait", program.call("waitid", WaitId.PID, child.pid, options), 0)
+      f.equal("si_uid at byte 12", program.word(3), expected)
+    }
+    check(WaitOption.EXITED | WaitOption.NOHANG, 0)
+    h.world.kernel.end(child.slot, 0)
+    check(WaitOption.EXITED | WaitOption.NOWAIT, uid)
+    check(WaitOption.EXITED | WaitOption.WUSAGE, uid)
     f.isWhole(h)
   },
   "`children_cpu_time` tells the time of all children that somebody has waited for"(f) {

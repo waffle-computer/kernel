@@ -3,7 +3,7 @@
  * one that has run only once goes to the next new one. Only with the core in Rust.
  */
 import { expect, test } from "bun:test"
-import { sh } from "../../../kernel/worker/driver.ts"
+import { sh } from "./driver.ts"
 import { MEMORY } from "../../../kernel/worker/instances/memory-budget.ts"
 import { NoRoom } from "../../../kernel/worker/instances/refusal.ts"
 import { Slots } from "../../../kernel/worker/instances/slots.ts"

@@ -52,6 +52,8 @@ export const FactsHave = {
   SHORT: 16,
   /** The page can still bring names into the directory. Of a file that it says nothing about, this may be one. */
   NAMES_COME: 32,
+  /** The directory that is found is the top of a mounted volume, or there is one below it. Only with `FactsText.VOLUMES`. */
+  VOLUMES: 64,
 } as const
 
 /** What the page wants to have as the text. */
@@ -60,5 +62,9 @@ export const FactsText = {
   LINK: 0,
   /** The path of the directory that is found, or else of the one that the name is in, from the root of everything on. */
   PATH: 1,
+  /** The path of the directory that is found. For anything else as `LINK`. */
+  PLACE: 2,
+  /** As `LINK`, and of a directory whether there are volumes in it, see `FactsHave.VOLUMES`. */
+  VOLUMES: 3,
 } as const
 export type FactsText = (typeof FactsText)[keyof typeof FactsText]

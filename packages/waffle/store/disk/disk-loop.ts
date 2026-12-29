@@ -15,6 +15,7 @@ import {
   type PageLoader,
   sleep,
 } from "../../kernel/core.ts"
+import { Outdated } from "./damage.ts"
 import type { SharedDisk } from "./disk.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
 import {
@@ -24,6 +25,7 @@ import {
   isHidden,
   isLetGo,
   isOnceSaved,
+  isStopped,
   setFileState,
 } from "./disk-hold.ts"
 import { Flag } from "./head-values.ts"
@@ -61,11 +63,15 @@ export type DiskSleep = (wake: number, limitMs: number) => void
 /** What the loop needs of a volume's file beyond its bytes. */
 export interface OpenFile extends DiskFile {
   readonly isLost: boolean
+  /** It was closed only because the browser stops the page. That says nothing about the device. */
+  readonly wasStopped?: boolean
   /**
    * There while the browser may still have something to say about a clear of the site's data: until it has first told how to know one, or
    * never will, and for a while after a question about the file that it didn't answer. Then it is settled, and gone.
    */
   readonly looking?: Promise<void> | undefined
+  /** There while nobody knows the site's sign yet, but the browser may still tell it. Then it is settled, and gone. */
+  readonly signComing?: Promise<void> | undefined
   /** Whether the site's data is still there. May be asked at any time, also while the file is closed. */
   isSiteKept(): Promise<boolean>
   isCurrent(): Promise<boolean>
@@ -159,6 +165,7 @@ class DiskLoop {
     // Read before anything is looked at, so that whatever comes after the look ends the sleep.
     const wake = Atomics.load(w, Head.DISK_WAKE)
     try {
+      if (file.isLost && isStopped(w)) return await this.waitStopped(wake)
       if (file.isLost) {
         await this.openAgain()
         await this.commit()
@@ -167,12 +174,26 @@ class DiskLoop {
       // Else the next turn opens it again. Until then nothing can be read, and that is no place's fault.
       if (!file.isLost) await this.workOrLetGo(wake)
     } catch (error) {
+      if (error instanceof Outdated) throw new MountOver(FileState.CHANGED, error.message)
       // The next turn opens the file again. Whoever waits goes on waiting.
       if (!(error instanceof HandleLost)) throw error
     }
+    // The browser may stop a page in the middle of as many saves as it likes. The page can also go on already.
+    if (file.isLost && file.wasStopped) return
     this.losses = file.isLost ? this.losses + 1 : 0
     if (this.losses > LOSSES_MOST)
       throw new MountOver(FileState.BROKEN, "the volume's file ends again and again")
+  }
+
+  /**
+   * The file was closed because the browser stops the page. If the page has given its volume to others, they can have it now. Else the
+   * lock stays here, and the file is opened again once the page goes on. No sync is answered before that.
+   */
+  private async waitStopped(wake: number): Promise<void> {
+    const { w } = this.job
+    if (!isLetGo(w) || isOnceSaved(w)) return void (await this.wokenOrLate(wake))
+    hearLetGo(w)
+    await this.stayAway()
   }
 
   /** Until there is an answer about the room, this Worker sleeps in a way that lets it hear one. Nobody waits for it. */
@@ -337,6 +358,10 @@ class DiskLoop {
     if (isCurrent) return this.settle(doubts)
     if (!file.isLost) throw new MountOver(FileState.CLEARED, CLEARED)
   }
+  private async askOnceSigned(): Promise<void> {
+    await this.job.file.signComing
+    await this.ask()
+  }
   /** The same while the file is closed. A Worker without a file may not ask for the site's folder, so only its sign tells. */
   private async askSign(): Promise<void> {
     const { w, file } = this.job
@@ -408,7 +433,7 @@ class DiskLoop {
    * the disk did not take the last save: another tab may be the one in which somebody makes room.
    */
   private async letGo(wake: number): Promise<void> {
-    const { w, disk, file, giveLockBack } = this.job
+    const { w, disk, file } = this.job
     hearLetGo(w)
     const began = performance.now()
     await this.commit(true)
@@ -423,12 +448,20 @@ class DiskLoop {
       await this.wokenOrLate(wake)
       return
     }
+    // Only a saved file can wait for the sign. A clear can trap this Worker in close, and then only the page can notice it.
+    if (file.signComing && this.hasTime)
+      return void (await this.answerUnless(() => !this.hasTime, this.askOnceSigned()))
     // A page that is left lets go once more for that.
     if (!isHeard(w)) return
     // One that says nothing more gets one more save, and never a third one: a program may go on writing for ever, and others wait for
     // the file.
     if (this.isWorthAnother(began)) await this.commit(true)
     if (file.isLost || !isHeard(w)) return
+    await this.stayAway()
+  }
+  /** Closes the file and gives the lock back until the page wants both. */
+  private async stayAway(): Promise<void> {
+    const { w, disk, file, giveLockBack } = this.job
     // WebKit closes it only when the page has time, and a page that is left has none before it knows this.
     setFileState(w, FileState.CLOSING)
     // Said first, looked second. A page that wants the file back asks for it first and looks second. So either it sees that it has
@@ -448,11 +481,20 @@ class DiskLoop {
     for (;;) {
       const wake = Atomics.load(w, Head.DISK_WAKE)
       if (!this.isGivenUp) return
+      this.answerForGood()
       this.listenForChange()
       // Firefox finishes a clear only when each Worker that has used the site's folder has answered it, with or without an open file.
       if (isInDoubt(w)) await this.askSign()
       else await this.restInReach(wake, Infinity)
     }
+  }
+  /** A store that has failed saves nothing any more. Who asks hears that now, and not only when somebody looks at the page again. */
+  private answerForGood(): void {
+    const { w, disk } = this.job
+    const want = Atomics.load(w, Head.SYNC_WANT)
+    if (Atomics.load(w, Head.FAILED) === Flag.DOWN || want === Atomics.load(w, Head.SYNC_DONE))
+      return
+    disk.answer(want)
   }
   /** The first change from here on wakes this Worker, because somebody has to hear of it. No later one does. */
   private listenForChange(): void {
@@ -502,6 +544,7 @@ class DiskLoop {
     for (;;) {
       const wake = Atomics.load(w, Head.DISK_WAKE)
       if (this.isGivenUp) return undefined
+      this.answerForGood()
       this.listenForChange()
       this.tellUnsaved()
       const answer = await Promise.race([opened, this.wokenOrLate(wake, LOOK_IN_LINE_MS)])

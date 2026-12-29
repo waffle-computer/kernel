@@ -1,7 +1,7 @@
 //! `clock_nanosleep`.
 use crate::program::{Span, bad_address};
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
-use crate::waits::{Handled, Tries};
+use crate::waits::{Handled, Tries, deadline};
 use crate::{Here, host, or_negative};
 use abi::Numbered;
 use abi::layout::{Clock, Errno, wire};
@@ -65,12 +65,16 @@ fn sleep(clock: i32, flags: i32, time: u32, left: u32) -> Here<u32> {
     let Some(time) = milliseconds(time) else {
         return Some(Err(Errno::EINVAL.into()));
     };
+    if time == 0.0 {
+        return Some(Ok(0));
+    }
     let until = if is_absolute {
         moment_of(clock, time)
     } else {
         host::now() + time
     };
-    let tries = Tries::new(Handled::Ends).until(until);
+    // Only the wait needs the allowance. An interrupted sleep reports the original time left.
+    let tries = Tries::new(Handled::Ends).until(deadline(until, time));
     let slept = tries.until_over(|how| kernel::pause(caller(), how))?;
     let is_cut = slept.is_err_and(|failure| failure.is(Errno::EINTR));
     if let Some(left) = left.unless_at_zero().filter(|_| is_cut && !is_absolute) {

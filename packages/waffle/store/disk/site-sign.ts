@@ -11,7 +11,7 @@ import { answerOf, type Databases, isThere, readKey } from "../database.ts"
 import { patiently, within } from "../patience.ts"
 
 /** A start waits this long for the first answer. A page whose databases fail or stay silent starts this much later. */
-const FIRST_LOOK_MS = 500
+export const FIRST_LOOK_MS = 500
 /** Whoever asks about the file waits so much longer for it, and then the site's folder has to tell. */
 const LATE_MS = 1000
 /** A clear can take seconds. If nothing is known by then, databases are what fails. */
@@ -45,7 +45,7 @@ export interface SignBook {
 export type OpenBook = () => Promise<SignBook | undefined>
 
 /** A database of its own. */
-export const SITE_SIGN = "site-sign"
+export const SITE_SIGN = "waffle-site-sign"
 /** Makes it where there is none. */
 export function openSign(databases: Databases): Promise<IDBDatabase> {
   const opening = databases.open(SITE_SIGN)
@@ -77,6 +77,14 @@ export class SiteSign {
    * with the first answer, and in a clear that can't be told from other trouble here. Firefox doesn't finish that one before.
    */
   looking: Promise<void> | undefined
+  private readonly finding = Promise.withResolvers<Sign>()
+  /** The first sign, however late it comes. */
+  readonly found = this.finding.promise
+  /**
+   * There while the first answer can still come, and settled after that. A busy browser can take seconds for it. One that has failed
+   * once gets only `LATE_MS` more, because databases may be what never works here.
+   */
+  coming: Promise<void> | undefined
   private waitsUntil = 0
   private listensUntil = 0
   /** `open` is for another look, once the browser has ended the connection. */
@@ -84,7 +92,9 @@ export class SiteSign {
     private readonly open: OpenBook,
     private known?: KnownSign,
     private readonly mostMs = CLEAR_MOST_MS,
-  ) {}
+  ) {
+    if (known) this.finding.resolve(known.sign)
+  }
   /**
    * Nothing where there are no databases. A start doesn't wait for ones that need long. The look goes on then, and until it has found
    * the sign nothing speaks for a clear here.
@@ -103,11 +113,27 @@ export class SiteSign {
   }
   private async lookFirst(open: OpenBook): Promise<void> {
     this.waitsUntil = performance.now() + FIRST_LOOK_MS + LATE_MS
-    const finding = readPatiently(this.mostMs, open).then(({ book, sign }) => {
-      if (book && sign) this.known = { book, sign }
+    const over = Promise.withResolvers<void>()
+    this.coming = over.promise
+    const giveUp = (): void => {
+      this.coming = undefined
+      over.resolve()
+    }
+    let late: ReturnType<typeof setTimeout> | undefined
+    const reading = (): Promise<Found> =>
+      readBook(open).catch((error: unknown) => {
+        late ??= setTimeout(giveUp, LATE_MS)
+        throw error
+      })
+    const finding = patiently(reading, { limitMs: this.mostMs }).then(({ book, sign }) => {
+      if (!book || !sign) return
+      this.known = { book, sign }
+      this.finding.resolve(sign)
     })
     // An answer that comes even later still counts.
     await within(this.mostMs, finding)
+    clearTimeout(late)
+    giveUp()
     this.waitsUntil = 0
     await this.listen()
   }

@@ -13,7 +13,6 @@ import {
   only,
   PlayedTerminal,
   Reader,
-  RESET,
   twoTabs,
 } from "./played-terminal.ts"
 
@@ -48,7 +47,7 @@ test("both tabs see what the terminal prints, and both type into it", async () =
   await until(() => terminal.typed === "ls\n", "the keys of the other tab")
   expect(shared.local.write(bytesOf("pwd\n"))).toBe(4)
   expect(terminal.typed).toBe("ls\npwd\n")
-  expect([local.text, remote.text]).toEqual(["$ ", `${RESET}$ `])
+  expect([local.text, remote.text]).toEqual(["$ ", `$ `])
 })
 test("a tab that comes later sees what was printed before, and then what comes", async () => {
   const all = site()
@@ -62,7 +61,7 @@ test("a tab that comes later sees what was printed before, and then what comes",
   await late.sees("before\n")
   terminal.print("after\n")
   await late.sees("after\n")
-  expect(late.pieces).toEqual([`${RESET}before\n`, "after\n"])
+  expect(late.pieces).toEqual([`before\n`, "after\n"])
 })
 test("looking changes no size, and whoever typed last decides it", async () => {
   const all = site()
@@ -255,9 +254,9 @@ test("two reads at once get each byte once, also when the tab was busy", async (
   const second = reader.read()
   await quiet()
   all.channels.release(b)
-  expect((await first).value).toEqual(bytesOf("one\n"))
+  expect((await first).value?.bytes).toEqual(bytesOf("one\n"))
   terminal.print("two\n")
-  expect((await second).value).toEqual(bytesOf("two\n"))
+  expect((await second).value?.bytes).toEqual(bytesOf("two\n"))
   const both = [reader.read(), reader.read()]
   await quiet()
   for (const text of ["three\n", "four\n"]) {
@@ -266,7 +265,7 @@ test("two reads at once get each byte once, also when the tab was busy", async (
     await quiet()
   }
   const got = await Promise.all(both)
-  expect(got.map(({ value }) => value)).toEqual([bytesOf("three\n"), bytesOf("four\n")])
+  expect(got.map(({ value }) => value?.bytes)).toEqual([bytesOf("three\n"), bytesOf("four\n")])
 })
 test("the first tab never waits for a slow one, which starts anew once when it has missed too much", async () => {
   const { b, terminal, shared } = await twoTabs(site())
@@ -385,7 +384,7 @@ test("a tab that has everything keeps its screen when the terminal ends", async 
   await quiet()
   terminal.close()
   await output.isOver()
-  expect(output.text).toBe(`${RESET}last\n`)
+  expect(output.text).toBe(`last\n`)
 })
 test("a slow tab still gets the rest when the terminal has ended", async () => {
   const { b, terminal, shared } = await twoTabs(site())
@@ -400,7 +399,7 @@ test("a slow tab still gets the rest when the terminal has ended", async () => {
   await local.sees("three\n")
   terminal.close()
   await has(b, 0)
-  expect((await reader.read()).value).toEqual(bytesOf("two\nthree\n"))
+  expect((await reader.read()).value?.bytes).toEqual(bytesOf("two\nthree\n"))
   expect((await reader.read()).done).toBe(true)
 })
 test("a tab that has not looked before the terminal ended gets the end of the output", async () => {
@@ -413,7 +412,7 @@ test("a tab that has not looked before the terminal ended gets the end of the ou
   await has(b, 0)
   const output = new Reader(remote.output)
   await output.isOver()
-  expect(output.pieces).toEqual([`${RESET}last\n`])
+  expect(output.pieces).toEqual([`last\n`])
 })
 test("a page that closes its terminal ends it for the others, also when it reads no more", async () => {
   const { a, b, shared } = await twoTabs(site())

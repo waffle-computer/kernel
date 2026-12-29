@@ -17,20 +17,21 @@ import {
 } from "../../../kernel/abi/wire.ts"
 import { RustCore } from "../../../kernel/core/core.ts"
 import { type BytesOf, wordsOf } from "../../../kernel/core/source.ts"
-import { loadModules } from "../../../kernel/core/load.ts"
+import { loadModules, modulesFrom } from "../../../kernel/core/load.ts"
 import { SystemImage } from "../../../kernel/late/system-image.ts"
 import { Ioctl, PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { makePlace } from "../../../kernel/worker/program.ts"
 import {
   CombinedCalls,
+  Durable,
   Files,
   fiveCalls,
+  formatFiles,
   Job,
   Kernel,
   kernelLayout,
   newMemory,
   P,
-  SharedStore,
   Task,
   THREAD_OVER,
   W,
@@ -105,9 +106,11 @@ const DEEP = "/open/one/two/three/four"
 async function newKernel(core: Core, bytesOf: BytesOf): Promise<CombinedCalls> {
   const at = kernelLayout({ pages: PAGES, processes: PROCESSES })
   const modules =
-    core === Core.TYPESCRIPT ? undefined : await loadModules(buildOf(core, bytesOf), at, AREAS)
+    core === Core.TYPESCRIPT
+      ? undefined
+      : await loadModules(modulesFrom(buildOf(core, bytesOf)), at, AREAS)
   const memory = modules ? wordsOf(modules) : newMemory(at)
-  SharedStore.format(memory, at, false)
+  formatFiles(memory, at, Durable.NO)
   const kernel = new Kernel(memory, at, WORKER)
   if (modules) kernel.core = new RustCore(modules, kernel)
   const image = new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) })
@@ -613,6 +616,8 @@ function worldOf(calls: CombinedCalls): World {
   })
   world.root.mkdir("/open")
   tasks.push(newTask(world, USERS[0]!))
+  // As every program that somebody has started. A child that has only been forked reads from pipes in another way.
+  kernel.setProc(tasks[0]!.slot, P.Executed, 1)
   return world
 }
 

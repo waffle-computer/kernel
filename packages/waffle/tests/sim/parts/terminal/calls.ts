@@ -88,6 +88,6 @@ export function terminalCallsFor(
   again: () => void,
   writer?: Writer,
 ): TerminalCalls {
-  if (kernel.core) return new AtTerminalInRust(kernel, slot, FD, again)
+  if (!terminals) return new AtTerminalInRust(kernel, slot, FD, again)
   return new InTypeScript(kernel, terminals, slot, writer)
 }

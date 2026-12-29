@@ -8,8 +8,8 @@ export interface FastCalls {
   /** 0, or an errno. */
   close(fd: number): number
 }
-export function fastCallsFor(tables: Tables, slot: number, isInRust: boolean): FastCalls {
-  if (isInRust) return new ProgramInRust(tables.kernel, slot)
-  const { dup, close } = fastCallsOf(tables)
+export function fastCallsFor({ kernel, files }: Tables, slot: number): FastCalls {
+  if (!files) return new ProgramInRust(kernel, slot)
+  const { dup, close } = fastCallsOf({ kernel, files })
   return { dup: (fd, target) => dup(slot, fd, target, 0), close: (fd) => close(slot, fd) }
 }

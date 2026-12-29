@@ -28,10 +28,92 @@ async function toldAfter<T>(
   return { first: all[0]!, second: all[1]!, left }
 }
 const nothing = (): undefined => undefined
+/** By then a hidden page has written its note, if it writes one. */
+const NOTED_MS = 500
 /** More than a `Date` can hold. */
 const NO_TIME = 1e300
 
-export const noteCases: readonly PageCase[] = [
+const LOST = { heard: ["lost the last change of life-failed-flush"], found: FIRST }
+const KEPT = { heard: [], found: FIRST + SECOND }
+/** Nobody can say what a flush that has failed left on the disk. The next page sees it. */
+const failedFlushes = [
+  {
+    disk: "failsWithoutIt",
+    tells: "tells a loss, because the disk doesn't have it",
+    first: LOST,
+    second: { ...LOST, heard: [] },
+  },
+  {
+    disk: "failsAndHasIt",
+    tells: "tells nothing, because the disk has it",
+    first: KEPT,
+    second: KEPT,
+  },
+] as const
+const failedFlushCases = failedFlushes.map(({ disk, tells, first, second }): PageCase => ({
+  name: `the page after one whose last flush has failed ${tells}`,
+  right: { first, second, left: {} },
+  got: (place) =>
+    toldAfter(
+      place,
+      "life-failed-flush",
+      (page) => page.changeAndFail("life-failed-flush", disk),
+      (times) => times,
+    ),
+}))
+
+/** Nothing in such a page hears that it ends, as on a phone. */
+const endedWhileHidden = (["hanging", "full"] as const).map((disk): PageCase => {
+  const volume = `life-hidden-${disk}`
+  return {
+    name: `a hidden page that the browser ends without a word is told of too, when its disk is ${disk}`,
+    right: {
+      first: { heard: [`lost the last change of ${volume}`], found: FIRST },
+      second: { heard: [], found: FIRST },
+      left: {},
+    },
+    got: (place) =>
+      toldAfter(
+        place,
+        volume,
+        async (page) => {
+          const eyes = new Eyes()
+          const times = await page.change(volume, disk, eyes)
+          eyes.see(Sight.Hidden)
+          return times
+        },
+        (times) => times,
+      ),
+  }
+})
+
+/** The next start throws that away, so it is no loss. */
+const refusedTemporary = (["ended without a word", "left"] as const).map((end): PageCase => ({
+  name: `a hidden page whose full disk refuses only what is in /tmp has lost nothing. It is ${end}`,
+  right: { first: { heard: [], found: FIRST }, second: { heard: [], found: FIRST }, left: {} },
+  got: (place) => {
+    const volume = `life-full-${end === "left" ? "left" : "ended"}`
+    return toldAfter(
+      place,
+      volume,
+      async (page) => {
+        const eyes = new Eyes()
+        const runtime = await page.start(volume, "full", eyes)
+        await sh(runtime, "echo saved >/work/first; sync")
+        await sh(runtime, `echo ${SECOND.trim()} >/tmp/scratch`)
+        eyes.see(Sight.Hidden)
+        await until(() => isVolumeFree(volume))
+        // It notes what the last save has left out a moment after that.
+        await until(() => notesOf(volume).length > 0, NOTED_MS)
+        if (end === "left") eyes.see(Sight.Left)
+      },
+      nothing,
+    )
+  },
+}))
+const hiddenCases = endedWhileHidden.concat(refusedTemporary)
+
+export const noteCases: readonly PageCase[] = failedFlushCases.concat(hiddenCases, [
   {
     name: "the page after one that was closed before the disk had its last change says so, once",
     right: {
@@ -64,6 +146,28 @@ export const noteCases: readonly PageCase[] = [
       ]
       const isRight = right.some((one) => JSON.stringify(one) === JSON.stringify(first))
       return [isRight || first, second.heard, left]
+    },
+  },
+  {
+    // On a busy computer everything can be saved before the page is hidden, and then it notes nothing.
+    name: "a hidden page has no note left once everything is saved",
+    right: [true, { heard: [], found: FIRST + SECOND }],
+    async got({ runtime }) {
+      await runtime.dispose()
+      const volume = "life-hidden-slow"
+      const other = await openBeside()
+      const eyes = new Eyes()
+      const times = await losingIn(other.window).change(volume, "slow", eyes)
+      eyes.see(Sight.Hidden)
+      await until(() => isVolumeFree(volume))
+      const isGone = await until(() => notesOf(volume).length === 0)
+      other.close()
+      const next = new NextPage(volume, times)
+      try {
+        return [isGone, await next.told()]
+      } finally {
+        await next.runtime.dispose()
+      }
     },
   },
   {
@@ -174,4 +278,4 @@ export const noteCases: readonly PageCase[] = [
       }
     },
   },
-]
+])

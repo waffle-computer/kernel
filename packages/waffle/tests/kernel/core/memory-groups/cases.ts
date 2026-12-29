@@ -7,12 +7,13 @@ import {
   MOST_LOSSES,
   MOST_TIMES,
 } from "../../../../kernel/core/memory-groups.ts"
-import { SpawnHow } from "../../../../kernel/core/shared-numbers.ts"
+import { SpawnHow, Step } from "../../../../kernel/core/shared-numbers.ts"
 import { WaitResult } from "../../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Errno, MemoryState } from "../../../../kernel/core-ts/combined/kernel/layout.ts"
 import { G, Job, M, MAX_MEMORIES, P, Signal } from "../../core.ts"
 import { MEMORY_PAGES, Play, STRIDE_PAGES } from "./play.ts"
 import { HOST, memoryWord, rowAt, rowsOf, rowWord } from "./table.ts"
+import { AREA } from "../../../../kernel/core/area.ts"
 import { FIRST, halvesOf, MEMBERS, NOW, ROWS, SECOND, Workers } from "./workers.ts"
 
 type Equal = (what: string, got: unknown, want: unknown) => void
@@ -20,6 +21,7 @@ type Case = (play: Play, equal: Equal, code: WebAssembly.Module) => void
 /** Processes of the first Worker, and one of the second. */
 export const [ONE, TWO, THREE, FAR] = [0, 1, 2, 4] as const
 const KIB = 1024
+const { STAGE_BYTES } = AREA
 /** Places that programs wait for. */
 export const WORD = 64
 const OTHER_WORD = 128
@@ -57,7 +59,7 @@ export const CASES: Readonly<Record<string, Case>> = {
     equal("a process", host.spawn_child(agent, NOW, 0, 0, 0, 0), ONE)
     workers.put(ONE, P.Worker, FIRST)
     const [calls, caller] = workers.by(ONE)
-    const memory = calls.add_memory(caller, MEMORY_PAGES) - 1
+    const memory = workers.giveMemory(ONE, MEMORY_PAGES)
     equal("open_group", calls.open_group(caller), -NOSYS)
     equal("grow_pages", calls.grow_pages(caller, 1), -SRCH)
     equal("attach_area", calls.attach_area(caller, 40), -SRCH)
@@ -78,11 +80,29 @@ export const CASES: Readonly<Record<string, Case>> = {
   "a program with threads is in no group"(play, equal) {
     play.start(ONE)
     const [calls, caller] = play.workers.by(ONE)
-    const memory = calls.add_memory(caller, MEMORY_PAGES) - 1
+    const memory = play.workers.giveMemory(ONE, MEMORY_PAGES)
     equal("grow_pages", calls.grow_pages(caller, 1), -SRCH)
     play.join(ONE, TWO)
     play.over(ONE)
     equal("its memory", play.workers.stateOf(memory), MemoryState.Free)
+  },
+  "the kernel shows its bytes to no member, because others see its memory"(play, equal) {
+    play.start(ONE)
+    const [calls, caller] = play.workers.by(ONE)
+    play.workers.put(ONE, P.Executed, 1)
+    const [from, to] = [0, 1]
+    equal("a pipe", calls.pipe(caller, 0) >= 0, true)
+    for (let step = 0; step < 4; step++)
+      equal(
+        "a write",
+        halvesOf(calls.write(caller, to, -1, STAGE_BYTES, Step.MORE))[1],
+        STAGE_BYTES,
+      )
+    const read = (): number =>
+      halvesOf(calls.read(caller, from, 4 * STAGE_BYTES, Step.MORE | Step.IN_PLACE))[1]
+    equal("alone", read(), 4 * STAGE_BYTES)
+    play.begin(ONE)
+    equal("in a group", read(), STAGE_BYTES)
   },
   "so many members and no more"(play, equal) {
     play.begin(ONE)
@@ -505,7 +525,7 @@ export const CASES: Readonly<Record<string, Case>> = {
   "a program with threads counts its own waiters"(play, equal) {
     play.start(ONE)
     const [calls, caller] = play.workers.by(ONE)
-    const memory = calls.add_memory(caller, MEMORY_PAGES) - 1
+    const memory = play.workers.giveMemory(ONE, MEMORY_PAGES)
     const { words } = play.workers
     const counted = (): string =>
       [play.workers.of(ONE, P.Waiters), rowAt(words, memory).words[GroupRow.Waiters]].join()
@@ -552,7 +572,7 @@ export const CASES: Readonly<Record<string, Case>> = {
   "how much of a memory there can be"(play, equal) {
     play.start(ONE)
     const [calls, caller] = play.workers.by(ONE)
-    const memory = calls.add_memory(caller, 65536) - 1
+    const memory = play.workers.giveMemory(ONE, 65536)
     calls.open_group(caller)
     play.books.enter(ONE, memory)
     equal("nearly all", calls.place_pages(caller, 1, 65535), KIB)

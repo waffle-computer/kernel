@@ -3,10 +3,20 @@
  * only in a program that the page vouches for.
  */
 import { type PreparedIdentity, WAFFLIFY_REVISION } from "../../core/wasi/prepared-receipt.ts"
+import { PROGRAM_MAX_MEMORY_PAGES } from "../../memory/shared-memory-limits.ts"
 import { type FirstMemory, MEMORY_IMPORT, type OutsideMemory } from "./first-memory.ts"
 import { isPacked, PACKED_END } from "./prepare/packed-end.ts"
 import type { ForkParts } from "./program.ts"
-import { Cursor, HAS_MAXIMUM, Kind, limits, Section, sections } from "./wasm-code.ts"
+import {
+  Cursor,
+  HAS_MAXIMUM,
+  Kind,
+  limits,
+  name,
+  Section,
+  sections,
+  sectionsOfStranger,
+} from "./wasm-code.ts"
 
 /** Of what `pack` makes of a program. Another one may mean other things, so each kernel runs only its own. A new one needs a new `waffleHostInterface`, see `docs/host-abi.md`. */
 export const PACK_VERSION = 3
@@ -51,19 +61,46 @@ export const isPackedModule = (module: WebAssembly.Module): boolean =>
 export const packedOf = (module: WebAssembly.Module): Packed =>
   JSON.parse(textOf(WebAssembly.Module.customSections(module, SECTION)[0])) as Packed
 
-/** What a program was built for is not this kernel. It has to be built again, and until then it can't run. */
-export class OtherVersion extends WebAssembly.CompileError {
-  override readonly name = "OtherVersion"
+/** Why a packed program can't run here, for a person who can do something about it. */
+export class PackedError extends WebAssembly.CompileError {
+  override readonly name = "PackedError"
 }
+const BUILD_AGAIN = "Build it again with this runtime's tools."
 /** What a person has to know about a packed program that is older or newer than this kernel, or undefined when it fits. */
-export function versionProblem({ version, tool }: Packed): string | undefined {
-  if (version === PACK_VERSION && tool === WAFFLIFY_REVISION) return undefined
-  return (
-    `was prepared for another version of this runtime (format ${version}, wafflify revision ${tool}; this ` +
-    `runtime runs format ${PACK_VERSION}, wafflify revision ${WAFFLIFY_REVISION}). Build it again with this runtime's tools.`
-  )
+export function versionProblem({ version, tool, shared, first }: Packed): string | undefined {
+  if (version !== PACK_VERSION || tool !== WAFFLIFY_REVISION)
+    return (
+      `was prepared for another version of this runtime (format ${version}, wafflify revision ${tool}; this ` +
+      `runtime runs format ${PACK_VERSION}, wafflify revision ${WAFFLIFY_REVISION}). ${BUILD_AGAIN}`
+    )
+  // Earlier tools of the same revision left that out, because no such program could start.
+  const isOpen = shared && first.pages > PROGRAM_MAX_MEMORY_PAGES && first.most === undefined
+  return isOpen
+    ? `begins with ${first.pages} pages of shared memory, and does not say how many it may have. ${BUILD_AGAIN}`
+    : undefined
 }
-/** The same as `packedOf`, before it is compiled. */
+const OLD_STRANGER =
+  "A program in the workspace was prepared for another version of this runtime, so it can't run here. Install it again."
+const UNKNOWN_STRANGER =
+  "A prepared program in the workspace can't run, because this page has no receipt for it. " +
+  "Install it again, or give its receipt to the page in `preparedReceipts`."
+/** How the last section of a packed program begins, and how it begins when it is for this kernel. */
+const START = textOf(new Uint8Array(name(SECTION)))
+const START_OF_OURS = `${START}{"version":${PACK_VERSION},"tool":${WAFFLIFY_REVISION},`
+/**
+ * What a person has to know when the kernel refuses this file, which no page has vouched for, and which says that a build has
+ * packed it. Such a file can say what it likes, and be of any size. So nothing else depends on this, no words of the file are in
+ * the text, and only these few bytes of the section are read.
+ */
+export function strangerProblem(source: Uint8Array): string | undefined {
+  if (!isPacked(source)) return undefined
+  const last = sectionsOfStranger(source)?.at(-1)
+  if (last?.id !== Section.CUSTOM || last.end !== source.length) return undefined
+  const start = textOf(source.subarray(last.from, last.from + START_OF_OURS.length))
+  if (!start.startsWith(START)) return undefined
+  return start === START_OF_OURS ? UNKNOWN_STRANGER : OLD_STRANGER
+}
+/** The same as `packedOf`, before it is compiled. The page has to vouch for the file. */
 export function packedIn(source: Uint8Array): Packed {
   const { id, from, end } = sections(source).at(-1)!
   const cursor = new Cursor(source, from)

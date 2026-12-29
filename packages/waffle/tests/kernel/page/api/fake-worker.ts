@@ -4,6 +4,7 @@ import { BLOCK, type ExecRequest, type StringBlock } from "../../../../kernel/ab
 import { HEAD_BYTES, interpreterOf } from "../../../../kernel/abi/exec-request.ts"
 import { addedTo } from "../../../../kernel/core-install.ts"
 import { CannotBring, Pending } from "../../../../kernel/late/pending.ts"
+import { hexOf } from "../../../../kernel/late/source.ts"
 import type { PageAdapter } from "../../../../kernel/lane/adapters.ts"
 import { SystemImage } from "../../../../kernel/late/system-image.ts"
 import type { PageView } from "../../../../kernel/page/api/life/parking.ts"
@@ -14,8 +15,10 @@ import { packedProblem } from "../../../../kernel/worker/packed.ts"
 import { isWasm } from "../../../../kernel/worker/program-file.ts"
 import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
 import {
+  Durable,
   Errno,
   exited,
+  formatFiles,
   hasBegun,
   Kernel,
   type KernelLayout,
@@ -25,7 +28,6 @@ import {
   P,
   PAGE_OWNER,
   ProgramFiles,
-  SharedStore,
   signaled,
   Task,
   Unfinished,
@@ -279,6 +281,8 @@ export interface Made {
   readonly pending: Pending
   /** Where the page says that files of copies for `fork` are, by the number of the program. */
   readonly placed: readonly (readonly [number, readonly string[]])[]
+  /** The hashes of the programs that later pages will know. */
+  readonly remembered: readonly string[]
   /** Paths of the programs that have begun. */
   readonly started: readonly string[]
   readonly lanes: FakeLanes
@@ -331,7 +335,7 @@ export function makeRuntime(
 ): Made {
   const at = kernelLayout(SIZES)
   const { memory, core: modules } = memoryFor(at)
-  SharedStore.format(memory, at, false)
+  formatFiles(memory, at, Durable.NO)
   const kernel = new Kernel(memory, at, PAGE_OWNER)
   const { runtime, life, lastCalls, supplies, resolve, reject } = startLater(options, SEEN)
   const core = pageCore(kernel, modules)
@@ -359,6 +363,7 @@ export function makeRuntime(
   const lanes = new FakeLanes(image)
   const compiled: string[] = []
   const placed: (readonly [number, readonly string[]])[] = []
+  const remembered: string[] = []
   const machine: Machine = {
     kernel,
     files,
@@ -374,6 +379,7 @@ export function makeRuntime(
       await Bun.sleep(1)
     },
     placeCopies: (...given) => void placed.push(given),
+    remember: ({ source }) => void remembered.push(hexOf(source)),
     packedProblem,
     stop: () => {
       pending.stop()
@@ -392,6 +398,7 @@ export function makeRuntime(
     sent,
     pending,
     placed,
+    remembered,
     started: worker.started,
     lanes,
     stopWorker: () => worker.stop(),

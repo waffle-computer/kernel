@@ -1,4 +1,4 @@
-import { Errno, FileType, ROOT_INO, SOURCE_WORDS } from "../store.ts"
+import { Errno, FileType, SOURCE_WORDS } from "../store.ts"
 import { freePage, freeSlot, type Locked } from "./changes.ts"
 import { HandleLost } from "./disk-file.ts"
 import { eachPlace, type Index, Item } from "./index.ts"
@@ -103,20 +103,6 @@ export class NameCache {
 
   // ---- From disk ----
 
-  /** Before anybody else sees the memory: put the top directory there, without its names. */
-  static mount(index: Index, memory: SharedArrayBuffer, at: Layout): void {
-    const w = new Int32Array(memory, at.base * 4)
-    const f = new Float64Array(memory, at.base * 4)
-    const { tree } = index
-    // Also when nothing is left of the volume: the files that are gone had numbers too.
-    w[Head.NEXT_FILE] = index.nextFile
-    if (!tree.find(ROOT_INO, Item.INODE, 0)) return
-    const r = at.inode + ROOT_INO * I.WORDS
-    takeInode(tree.words, tree.at, tree.length, w, f, r, ROOT_INO)
-    w[r + I.PARENT] = ROOT_INO
-    w.set(index.latest, Head.LATEST)
-  }
-
   /** Bring the names of the directory in `row` into memory, with the inodes they lead to. 0, or -errno. */
   bring(row: number): number {
     const file = fileAt(this.w, this.at, row)
@@ -148,8 +134,8 @@ export class NameCache {
   }
   private readNames(directory: number): Entry[] {
     const entries: Entry[] = []
-    this.index.tree.scan(directory, Item.NAME, 0, (file, kind, cookie, words, at, length) => {
-      if (file !== directory || kind !== Item.NAME) return false
+    this.index.tree.scanFile(directory, Item.NAME, 0, (_, kind, cookie, words, at, length) => {
+      if (kind !== Item.NAME) return false
       entries.push({ file: words[at + SavedName.CHILD]!, cookie, length: words[at + SavedName.LENGTH]! & NAME_BYTES, name: words.slice(at + SavedName.NAME, at + length), text: undefined })
       return true
     })
@@ -159,8 +145,8 @@ export class NameCache {
   private readInode(entry: Entry, m: Int32Array, f: Float64Array, r: number): boolean {
     const texts: Int32Array[] = []
     let isFound = false
-    this.index.tree.scan(entry.file, Item.INODE, 0, (file, kind, arg, words, at, length) => {
-      if (file !== entry.file || kind > Item.BLOCKS) return false
+    this.index.tree.scanFile(entry.file, Item.INODE, 0, (file, kind, arg, words, at, length) => {
+      if (kind > Item.BLOCKS) return false
       if (kind === Item.INODE) {
         isFound = true
         takeInode(words, at, length, m, f, r, file)

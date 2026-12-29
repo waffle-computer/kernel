@@ -3,7 +3,8 @@ import type { ErrnoCode } from "../../vfs/errno.ts"
 import type { StorageErrorDetail } from "../../vfs/runtime-error.ts"
 import type { VfsErrorCode } from "../../vfs/shared/error-code.ts"
 import type { RuntimeStartupStage } from "../../vfs/shared/startup-stage.ts"
-import type { BellOf, KernelLayout } from "../core.ts"
+import type { Sign } from "../../store/disk/site-sign.ts"
+import type { BellOf, CoreModules, KernelLayout } from "../core.ts"
 
 interface Setup {
   /** The page's `TABLES_VERSION`. */
@@ -17,9 +18,16 @@ interface Setup {
   /** All files in memory may have so many pages together, in the cache and with this Worker. */
   readonly memoryPages: number
   readonly bell?: BellOf | undefined
+  /** The core in Rust, where the page has it. */
+  readonly core?: CoreModules | undefined
+}
+/** What a start needs in the volume beside the names that all of them need. */
+export interface NeededNames {
+  /** A program in each folder into which the page puts some. */
+  readonly programs: readonly string[]
 }
 /** Whoever gives a system its disk Worker gets this for it. */
-export interface DiskSetup extends Setup {
+export interface DiskSetup extends Setup, NeededNames {
   /** The volume, which is one file. */
   readonly name: string
   readonly checkpointAt?: number
@@ -40,12 +48,7 @@ export interface Patience {
   /** And so long for its file, once it has the volume. */
   readonly handoffTimeoutMs: number
 }
-/** What a start needs in the volume beside the names that all of them need. */
-export interface NeededNames {
-  /** A program in each folder into which the page puts some. */
-  readonly programs: readonly string[]
-}
-export interface OwnDiskSetup extends DiskSetup, NeededNames {
+export interface OwnDiskSetup extends DiskSetup {
   readonly patience: Patience
 }
 
@@ -95,6 +98,8 @@ export type FromDisk =
       readonly isInDoubt?: boolean
       readonly found?: FoundVolume
     }
+  /** The site's sign, once this Worker has found it. That can be after the volume is ready. The page compares it with its own. */
+  | { readonly sign: Sign }
   /** As `lostSince` with a doubt, when that shows only after the volume is ready. */
   | { readonly inDoubtSince: number }
   | { readonly erased: true }

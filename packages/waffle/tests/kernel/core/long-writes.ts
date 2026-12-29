@@ -8,7 +8,6 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { repair } from "../../../../../lab/combined/core/stops.ts"
 import { Open, Whence } from "../../../kernel/abi/wire.ts"
 import { Making } from "../../../kernel/core/making.ts"
-import { HeldPages } from "../../../kernel/core/tables.ts"
 import { Changes, type Copy } from "../../../kernel/core-ts/files/src/shared/changes.ts"
 import {
   END,
@@ -25,15 +24,16 @@ import { AT_CWD, keepInMemory, makeWorld, newWorker, OTHER, stopClock, WORKER } 
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { CheckedCore } from "./checked.ts"
+import { ColdFile } from "./cold-file.ts"
 import {
   answerAll,
   type Cases,
-  ColdFile,
   type Findings,
   hearOf,
   isInRust,
   onWaits,
   runCases,
+  whileCopying,
 } from "./findings.ts"
 import { BUFFER, type Piece, Program } from "./program.ts"
 import { childOf, thread } from "./relatives.ts"
@@ -50,19 +50,6 @@ const MOST_TOLD = 12
 const STEP = 16 * PAGE
 const [OLD, NEW, THEIRS, GONE] = [0x4f, 0x4e, 0x54, 0xee] as const
 
-/** Does `work`, and `onCopy` each time when more bytes are in pages that no file has yet. */
-function whileCopying(work: () => void, onCopy: () => void): void {
-  const { add } = HeldPages.prototype
-  HeldPages.prototype.add = function (this: HeldPages, bytes: Uint8Array) {
-    add.call(this, bytes)
-    onCopy()
-  }
-  try {
-    work()
-  } finally {
-    HeldPages.prototype.add = add
-  }
-}
 /**
  * Runs `act` in the middle of `write`. When there are several copies, it is after the one with the number `which`. Answers whether
  * it came to that.
@@ -670,34 +657,40 @@ const cases: Cases = {
     team.compare("afterwards")
     disk.check(PATH)
   },
-  "a long write goes on when its first page and its last one push each other out of memory"(f) {
-    const team = new Team(f, new Hand(true))
-    const { h, one } = team
-    const disk = new Disk(f, h)
-    team.byOne(long(Way.POSITION, 40_000, 0, OLD))
-    disk.take()
-    disk.finish()
-    const [first, last] = [new ColdFile(h, PATH, 0), new ColdFile(h, PATH, 5)]
-    const waits = onWaits(
-      one,
-      () => first.answer(),
-      () => {
-        first.leave()
-        last.answer()
-      },
-      () => {
-        last.leave()
-        first.answer()
-      },
-      () => {
-        f.isTrue("what comes before the last page is written by now", !first.isBack)
-        last.answer()
-      },
-    )
-    team.byOne(long(Way.PLACE, 20_000, 1000))
-    f.equal("waits", waits(), 4)
-    team.compare("afterwards")
-    disk.check(PATH)
+  "a write stays one change when its first and last pages push each other out"(f) {
+    for (const length of [PAGE, 20_000]) {
+      const team = new Team(f, new Hand(true))
+      const { h, one } = team
+      const disk = new Disk(f, h)
+      team.byOne(long(Way.POSITION, 40_000, 0, OLD))
+      disk.take()
+      disk.finish()
+      const from = 1000
+      const first = new ColdFile(h, PATH)
+      const last = new ColdFile(h, PATH, Math.floor((from + length - 1) / PAGE))
+      const before = h.head(Head.CHANGES)
+      const waits = onWaits(
+        one,
+        () => first.answer(),
+        () => {
+          first.leave()
+          last.answer()
+        },
+        () => {
+          last.leave()
+          first.answer()
+        },
+        () => {
+          f.isTrue(`${length} bytes: the first page is unchanged`, first.isBack)
+          last.answer()
+        },
+      )
+      team.byOne(long(Way.PLACE, length, from))
+      f.equal("waits", waits(), 4)
+      f.equal(`${length} bytes: changes`, h.head(Head.CHANGES) - before, 1)
+      team.compare("afterwards")
+      disk.check(PATH)
+    }
   },
   "an exception in the middle leaves the file as it was, and the pages go to the next write or back"(
     f,

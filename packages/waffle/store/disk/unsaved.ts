@@ -1,7 +1,7 @@
 /** Whether anything would be lost if a store's memory went now. */
 import { END, FIRST_VOLUME, Head, InodeField, type Layout } from "../../kernel/core.ts"
 import { settledNsAt } from "../time.ts"
-import { Flag, NO_ERROR } from "./head-values.ts"
+import { Failed, Flag, NO_ERROR } from "./head-values.ts"
 import { onlyBelow } from "./only-below.ts"
 
 /** In `InodeField.DIRTY`: the list of changed inodes doesn't have this one. */
@@ -29,9 +29,14 @@ export function hasUnsaved({ w, at }: StoreWords): boolean {
     if (left === 0 || w[inode + InodeField.NLINK] !== 0) return true
     ino = Atomics.load(w, inode + InodeField.DIRTY)
   }
-  // Last, because a save says that it goes on before it empties the list. One that failed still says so when the mount is over.
-  return Atomics.load(w, Head.COMMITTING) !== Flag.DOWN
+  // Last, because a save says that it goes on before it empties the list. One that was refused still says so when the mount is over.
+  return isOnItsWay(w) || isCommitInDoubt(w)
 }
+/** A save goes on, or the disk has refused it. */
+const isOnItsWay = (w: Int32Array): boolean => Atomics.load(w, Head.COMMITTING) !== Flag.DOWN
+/** Asked after `isOnItsWay`: a save whose flush fails says this before it says that it is over. */
+const isCommitInDoubt = (w: Int32Array): boolean =>
+  Atomics.load(w, Head.FAILED) === (Failed.IN_DOUBT as number)
 
 /** Nothing is unsaved, and the disk has refused nothing. A name that the last save could not write is in no list any more. */
 export const isAllKept = (store: StoreWords): boolean =>
@@ -40,8 +45,15 @@ export const isAllKept = (store: StoreWords): boolean =>
 export interface LastChange {
   /** In nanoseconds since 1970, and 0 when there is none. No two changes have the same. */
   readonly time: bigint
-  /** A save that goes on, or that the disk has refused, may have it or not. */
-  readonly isUnsaved: boolean
+  /** The time of the latest change that the disk is known to have. */
+  readonly saved: bigint
+  /**
+   * The time that the volume would have if a save took everything now that isn't `saved`. `emptied` counts too, and so does a file that is
+   * open without a name. Whoever else writes to the volume gives it another one.
+   */
+  readonly onceSaved: bigint
+  /** A commit has it, but a flush has failed for good. Whoever opens the volume next sees whether the disk has that commit. */
+  readonly mayBeThere: boolean
 }
 /**
  * The latest change of a file or directory that has a name in the saved volume. Each one is later than all before it, whatever the
@@ -50,21 +62,28 @@ export interface LastChange {
  *
  * What is only below the folder `emptied` of the top directory doesn't count, because the next start throws it away.
  *
- * It takes no lock, as `hasUnsaved`. A change that goes on meanwhile may count or not.
+ * It takes no lock, as `hasUnsaved`. A change that goes on meanwhile may count or not, and so may a save.
  */
 export function lastChange(store: StoreWords, emptied: string): LastChange {
   const { w, at } = store
   const isThrownAway = onlyBelow(store, emptied)
   let time = 0n
+  let onceSaved = 0n
   let isDirty = false
   for (let ino = 0; ino < at.inodes; ino++) {
     const inode = at.inode + ino * InodeField.WORDS
-    if (w[inode + InodeField.MODE] === 0 || w[inode + InodeField.NLINK] === 0) continue
-    if (w[inode + InodeField.VOLUME] !== FIRST_VOLUME) continue
+    if (w[inode + InodeField.MODE] === 0 || w[inode + InodeField.VOLUME] !== FIRST_VOLUME) continue
     const changed = settledNsAt(w, inode + InodeField.CTIME)
-    if (changed <= time || isThrownAway(ino)) continue
+    if (changed > onceSaved) onceSaved = changed
+    if (changed <= time || w[inode + InodeField.NLINK] === 0 || isThrownAway(ino)) continue
     time = changed
     isDirty = Atomics.load(w, inode + InodeField.DIRTY) !== NOT_LISTED
   }
-  return { time, isUnsaved: isDirty || Atomics.load(w, Head.COMMITTING) !== Flag.DOWN }
+  return {
+    time,
+    // Asked last, so that a save which ends meanwhile counts.
+    saved: settledNsAt(w, Head.LATEST_SAVED),
+    onceSaved,
+    mayBeThere: !isDirty && isCommitInDoubt(w),
+  }
 }

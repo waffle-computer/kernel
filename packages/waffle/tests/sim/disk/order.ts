@@ -10,7 +10,7 @@ import { hasOnlyTornRoot } from "./new-volume.ts"
 import { pagesOf, rootsOf, type Shown, whyNone } from "./order-report.ts"
 import { plainFile } from "./plain-file.ts"
 import { type Commit, leftOutOfRescue, wrongInRescue } from "./rescued.ts"
-import { isTimeOf, type Match, type State, States } from "./states.ts"
+import { isTimeBefore, isTimeOf, type Match, type State, States } from "./states.ts"
 import { type World } from "../engine.ts"
 import type { Volume, VolumeProgram } from "./tab.ts"
 import type { Facts, FoundEntry, MountOptions } from "./volume-program.ts"
@@ -112,6 +112,12 @@ class LooseVolume {
     private readonly pick: Pick,
   ) {
     this.states = new States(options.past, medium.certainFlushes)
+    // Of the contents that were on the disk for certain, only what the page has heard of before may be missing.
+    for (const { state } of options.past.upTo(options.past.latest))
+      for (const [path, told] of state.toldOf(medium)) {
+        this.unreadable.add(state.contents().get(path))
+        this.heardSince = told
+      }
   }
 
   /** False when something is wrong, or nothing more can be said. */
@@ -169,7 +175,7 @@ class LooseVolume {
         return undefined
       }
       const why = (): string =>
-        `${String(error)}\nstates ${states.all.length}, saved ${states.confirmed}\n${this.cut}\n${rootsOf(medium)}`
+        `states ${states.all.length}, saved ${states.confirmed}\n${this.cut}\n${rootsOf(medium)}\n${String(error)}`
       this.expect(OrderCheck.OPENS, false, "a volume does not open after flushes out of order", why)
       return undefined
     }
@@ -178,7 +184,9 @@ class LooseVolume {
     const shown = { lines: new Set(this.linesOf(found)), unread }
     const traces = program.traces(plainFile(medium.copy()))
     const isLike = ({ lines }: State): boolean =>
-      wrongAgainst(lines, shown.lines, unread) === undefined
+      wrongAgainst(lines, shown.lines, unread) === undefined &&
+      // A file that cannot be read has its name all the same.
+      unread.every((path) => lines.some((line) => line.startsWith(`${path} `)))
     return { volume, found, shown, traces, isLike }
   }
 
@@ -241,7 +249,7 @@ class LooseVolume {
     return `since ${volume.lostSince}, told before ${this.heardSince}, opened ${volume.group}, saw ${traces.highest}, saved ${traces.saved}\n${this.cut}`
   }
 
-  private lacks({ volume, found }: Look): ReadonlySet<Lacks> {
+  private lacks({ volume, found }: Look): ReadonlySet<Lacks> | undefined {
     return lackingIn(this.program, this.medium, volume.group, found)
   }
 
@@ -259,7 +267,7 @@ class LooseVolume {
     const isHurt =
       shown.unread.length > 0 &&
       traces.saved >= volume.group &&
-      this.lacks(look).has(Lacks.CONTENTS)
+      this.lacks(look)?.has(Lacks.CONTENTS)
     const isRight = (!hasToHear || match.isBack) && !(isLost && isKnown) && !isHurt
     const cause = "changes are missing, and nobody is told"
     const isExpected = this.expect(OrderCheck.TELLS, isRight, cause, () => this.whyTold(look))
@@ -284,9 +292,17 @@ class LooseVolume {
       match.index < states.confirmed
     // Only a flush that had returned makes a mount say so. A commit behind this one proves that too.
     const wasFlushed = traces.saved >= volume.group || traces.highest > volume.group
-    const known = !isMissing && wasFlushed ? knownReasons(this.lacks(look)) : []
+    const lacks = this.lacks(look)
+    const known = !isMissing && wasFlushed ? knownReasons(lacks) : []
     for (const reason of known) world.sometimes(reason)
-    const isTime = since === heardSince || isTimeOf(since, match, isLike)
+    const isHurt = lacks && lacks.size > 0
+    // A later gap alone can explain the warning if all missing pages belong to unnamed files
+    // or to files whose contents are still being brought.
+    const mayNameGap = hasTrace && knownReasons(lacks).length > 0
+    const isTime =
+      since === heardSince ||
+      (isHurt !== false && isTimeBefore(since, match.row.slice(0, match.index + 1), 0)) ||
+      ((!isHurt || mayNameGap) && isTimeOf(since, match.row, isLike))
     const isRight =
       this.expect(
         TELLS,

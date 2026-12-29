@@ -7,7 +7,7 @@ import {
 import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
 import { OPFS_VFS, VfsError, VfsErrorCode } from "../../../../vfs/runtime-error.ts"
 import { RuntimeStartupStage as Stage } from "../../../../vfs/shared/startup-stage.ts"
-import { CountedMemory } from "../../counted-memory.ts"
+import { CountedMemory } from "../../memory/counted-memory.ts"
 import { hasLostVolume, lossOf, mustHaveVolume } from "../../loss.ts"
 import { Ending } from "../../own/ending.ts"
 import { LastCalls } from "../../own/last-calls.ts"
@@ -54,14 +54,22 @@ export function live(
   const memory = new CountedMemory(openLedger(options))
   const ending = new Ending()
   // Files in memory are of no use to anybody else.
-  const parking = view && plan.volume !== undefined ? new Parking(view, plan.park) : undefined
-  const waited = waitedFor(ending.signal, plan.signal, parking?.gaveUp)
+  const { volume, park } = plan
+  const parking = view && volume !== undefined ? new Parking(view, park, volume) : undefined
+  let waited: ReturnType<typeof waitedFor>
+  try {
+    waited = waitedFor(ending.signal, plan.signal, parking?.gaveUp)
+  } catch (error) {
+    parking?.stop()
+    memory.endUnused()
+    throw error
+  }
   const lastCalls = new LastCalls(plan.shutdownTimeoutMs, ending.signal, waited.signal)
   const life: Life = {
     name: `page-${crypto.randomUUID()}`,
     plan,
     ownership: new Ownership(),
-    ...stagesOf(options, ending.signal),
+    ...stagesOf(plan.onStartupStage, ending.signal),
     memory,
     lastCalls,
     ending: ending.signal,
@@ -82,7 +90,6 @@ export function live(
   }
   const directories = sharedDirectories(afterFileCalls, ending)
   const page: Page = {
-    options,
     ending,
     started,
     life,
@@ -163,13 +170,17 @@ function waitedFor(
   const all = signals.filter((signal) => signal !== undefined)
   const waited = new AbortController()
   const stop = (): void => waited.abort(all.find(({ aborted }) => aborted)?.reason)
-  for (const signal of all) signal.addEventListener("abort", stop)
-  if (all.some(({ aborted }) => aborted)) stop()
-  return {
-    signal: waited.signal,
-    leave: () => {
-      for (const signal of all) signal.removeEventListener("abort", stop)
-    },
+  const leave = (): void => {
+    for (const signal of all) signal.removeEventListener("abort", stop)
+  }
+  try {
+    for (const signal of all) signal.addEventListener("abort", stop)
+    const ended = all.find(({ aborted }) => aborted)
+    if (ended) waited.abort(ended.reason)
+    return { signal: waited.signal, leave }
+  } catch (error) {
+    leave()
+    throw error
   }
 }
 

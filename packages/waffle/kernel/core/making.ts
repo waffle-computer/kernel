@@ -40,10 +40,12 @@ export const MakingHow = {
   IS_OURS: 64,
   /** The file is a program of the system. An older one becomes this one, as long as nobody else has written to it. */
   OF_IMAGE: 128,
-  /** A file that is there gets these bytes when it has others. */
+  /** A file that is there gets these bytes when it has others. Nothing else than a file or a device may be there. */
   REPLACES: 256,
   /** The pages of this volume don't count for what all of them may have. */
   OWN_ROOM: 512,
+  /** Only where the page has looked. It says beside the call where the path begins and what it has seen there. */
+  AS_SEEN: 1024,
 } as const
 
 /** The words of an order. Its path comes behind them, and then its text. The next order begins at a multiple of eight bytes. */
@@ -81,6 +83,7 @@ export interface DirectoryOrder extends Attributes {
 }
 export interface AttributesOrder extends Attributes {
   readonly kind: typeof Making.ATTRIBUTES
+  readonly asSeen?: boolean
 }
 export interface DeviceOrder {
   readonly kind: typeof Making.DEVICE
@@ -103,6 +106,8 @@ export interface LaterOrder {
   readonly size: number
   readonly source: Int32Array
   readonly isOfImage?: boolean
+  /** It belongs to whom the page acts for then, and otherwise to whoever has the directory. */
+  readonly asSeen?: boolean
 }
 export interface TextOrder {
   readonly kind: typeof Making.TEXT
@@ -158,22 +163,23 @@ const wordsAsBytes = ({ buffer, byteOffset, byteLength }: Int32Array): Uint8Arra
 const bits = (...given: readonly (readonly [bit: number, holds: unknown])[]): number =>
   given.reduce((sum, [bit, holds]) => (holds ? sum | bit : sum), 0)
 
-const attributes = ({ owner, mode, namesCome }: Attributes, isNeeded = false): Written => ({
-  how: bits(
-    [MakingHow.GIVES_OWNER, owner],
-    [MakingHow.GIVES_MODE, mode !== undefined],
-    [MakingHow.NAMES_COME, namesCome],
-    [MakingHow.IS_NEEDED, isNeeded],
-  ),
+const attributes = ({ owner, mode, namesCome }: Attributes, more = 0): Written => ({
+  how:
+    more |
+    bits(
+      [MakingHow.GIVES_OWNER, owner],
+      [MakingHow.GIVES_MODE, mode !== undefined],
+      [MakingHow.NAMES_COME, namesCome],
+    ),
   mode: mode ?? 0,
   owner,
 })
 function written(order: Order): Written {
   switch (order.kind) {
     case Making.DIRECTORY:
-      return attributes(order, order.isNeeded)
+      return attributes(order, bits([MakingHow.IS_NEEDED, order.isNeeded]))
     case Making.ATTRIBUTES:
-      return attributes(order)
+      return attributes(order, bits([MakingHow.AS_SEEN, order.asSeen]))
     case Making.DEVICE:
       return {
         how: bits([MakingHow.GIVES_OWNER, order.owner]),
@@ -185,11 +191,11 @@ function written(order: Order): Written {
       return { how: bits([MakingHow.IS_OURS, order.isOurs]), text: bytesOf(order.target) }
     case Making.LATER:
       return {
-        how: bits([MakingHow.OF_IMAGE, order.isOfImage]),
+        how: bits([MakingHow.OF_IMAGE, order.isOfImage], [MakingHow.AS_SEEN, order.asSeen]),
         mode: order.mode,
         size: order.size,
-        // Nothing has to come for an empty file.
-        text: order.size > 0 ? wordsAsBytes(order.source) : NOTHING,
+        // Even an empty program needs its source to identify the image it belongs to.
+        text: order.isOfImage || order.size > 0 ? wordsAsBytes(order.source) : NOTHING,
       }
     case Making.TEXT:
       return {

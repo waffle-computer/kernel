@@ -75,6 +75,8 @@ export enum G {
   FileHint = 18,
   /** When the system began, as `sharedNow` counts, a double. The wall clock can be set, so nobody may measure from that. */
   Began = 20,
+  /** How many pages the memories of programs with threads may become together, plus one, or 0 without a limit. The page changes it. */
+  MemoryLimit = 22,
   /** How many blocks are taken. */
   Blocks = 25,
   /** Where to look first for a free pipe. It may be wrong. */
@@ -273,6 +275,12 @@ export enum P {
   Version = 86,
   /** For a process: how often it was stopped. Both cores count that, but only calls of the core in Rust look at it, see `CombinedCalls.stops`. */
   Stops = 89,
+  /** For a process: the shared memory in which it goes on or begins its next program, as a row number plus one, see `MemoryState.Kept`. */
+  KeptMemory = 90,
+  /** The inode that a `truncate` by name of this thread cuts in several steps, or 0. It counts as open meanwhile. Only the core in Rust does that. */
+  Cuts = 91,
+  /** The wait list of this thread's blocking file call in Rust, or zero between calls. */
+  WaitList = 92,
   /**
    * Behind the others, so that a process that has few open files needs no more than the start of its row. A multiple of 16, for the
    * processor's cache, and so is the length: otherwise two processes in different Workers would write to one cache line. Between
@@ -321,7 +329,7 @@ export enum Job {
   Thread = 3,
   /** `Resume` for a stack that may need any copy of the program's functions, not only the usual ones. */
   ResumeWhole = 4,
-  /** Start what a request of the page names, see `startFor`. Whoever takes it looks the program up, as `exec` does. */
+  /** Start what a request of the page names, see `startLocked`. Whoever takes it looks the program up, as `exec` does. */
   Begin = 5,
 }
 
@@ -330,13 +338,19 @@ export enum F {
   Kind = 0,
   Refs = 1,
   Flags = 2,
-  /** What it is open on: a pipe, a terminal, or a handle of the file store. */
+  /**
+   * What it is open on: a pipe, a terminal, or a handle of the file store. For a file in a folder of the computer that nobody has any
+   * more, the next one of which its Worker has not told the host yet, plus one.
+   */
   Target = 3,
   /** A device number, or the number of a program in the system image plus one. */
   Aux = 4,
   /** How many lasting watches there are on it. */
   Watches = 5,
-  /** For the module that looks after this kind of file. */
+  /**
+   * For the module that looks after this kind of file. A file in a folder of the computer has what `FolderFile` says, and once nobody
+   * has it any more, `~` of the Worker that has to tell the host so. Its row is free after that.
+   */
   Own = 6,
   /** A number that no other open file had or will have, for one that had to be told from the others, and otherwise 0. */
   Mark = 7,
@@ -379,10 +393,22 @@ export enum I {
   Bytes = 6,
   /** The least room that a waiting writer needs, or 0 when none waits. */
   Need = 7,
+  /**
+   * Who is copying bytes from here without the lock, one more than its number, or 0. Whoever takes bytes out meanwhile makes it 0.
+   * Only the core in Rust reads that way.
+   */
+  Shown = 8,
+  /** One plus the slot that opens a deferred source on the first request, or zero. */
+  Source = 9,
   /** Who waits for bytes, and for room. */
-  ReadWait = 8,
+  ReadWait = Source + 1,
   WriteWait = ReadWait + LIST_WORDS,
-  WORDS = WriteWait + LIST_WORDS,
+  /** Both open ends of an anonymous pipe have the same times and mode. Times take two aligned words each. */
+  Accessed = WriteWait + LIST_WORDS,
+  Modified = Accessed + 2,
+  Changed = Modified + 2,
+  Mode = Changed + 2,
+  WORDS = Mode + 2,
 }
 
 /** A terminal: two pipes to whoever draws it, and what `ioctl` reads and writes. */
@@ -450,12 +476,24 @@ export enum M {
   Known = 3,
   /** Workers that were told to stop and may still write into it, one bit each. */
   Lost = 5,
-  WORDS = 8,
+  /** How many pages the memory itself has, or 0 until a Worker has made it. The few that `settled.ts` adds in WebKit are not among them. */
+  Size = 7,
+  /**
+   * How many pages count for it, for all that may take memory: `Size`, and what is kept for whoever gets it, with the pages of its
+   * tables. In one word, because those who add these up take no lock, and what is kept becomes a part of the memory meanwhile.
+   */
+  Counts = 8,
+  WORDS = 9,
 }
 export enum MemoryState {
   None = 0,
   Free = 1,
   Used = 2,
+  /**
+   * It belongs to a process that has no program in it yet, see `P.KeptMemory`. All that it needs there counts already, so nobody else
+   * can take that. Often no Worker has made the memory yet: no engine surely gives one back, and most of these are not needed.
+   */
+  Kept = 3,
 }
 
 /** Where a Worker is, for a report about one that never comes back. Only the engine calls that can take long. */

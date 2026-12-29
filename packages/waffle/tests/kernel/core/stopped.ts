@@ -3,6 +3,7 @@
  * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core, and
  * of a Worker that goes on after such a call, as when a stack is full.
  */
+import { ALL_ROOM, giveMemory, GROWTH_LIMITS, needs } from "../given-memory.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
 import {
   EINTR,
@@ -20,9 +21,10 @@ import {
   FILE_ACCESS,
   LAST_PID,
   MAX_WORKERS,
+  MOST_BLOCKS,
+  MOST_PIPES,
 } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import {
-  COLD_MAP,
   DiskState,
   IS_RETIRED,
   InodeField,
@@ -47,14 +49,17 @@ import {
   tryAll,
 } from "../../../../../lab/combined/core/stops.ts"
 import {
+  BLOCK_BASE,
   BLOCK_BYTES,
   Device,
+  DISK_OWNER,
   Disposition,
   F,
   G,
   Head,
   Job,
   KEPT_BLOCKS,
+  MOST_PROCS,
   NONE,
   P,
   Proc,
@@ -78,6 +83,7 @@ import {
 import {
   broken,
   clock,
+  endInterruptedCut,
   GONE,
   LONG,
   newWorker,
@@ -150,6 +156,8 @@ import {
   write,
 } from "./programs.ts"
 import { dropNotedEnds, withOwnEnd } from "../how-it-ends.ts"
+import { OUTSIDE_STOPS } from "./outside-changes.ts"
+import { TOLD_ENDS, TOLD_STOPS } from "./told.ts"
 import { eventStops, followed, watchAll } from "./event-stops.ts"
 import { Image, programOf, standsFor } from "./image.ts"
 import { MASTER, terminal, TERMINAL_ENDS, TERMINAL_STOPS } from "./terminals.ts"
@@ -162,6 +170,7 @@ import {
   SOCKETS_KEEP_FIRST,
   SOCKETS_ONLY_IN_RUST,
 } from "./stopped-sockets.ts"
+import { awaitDisk, DISK_STOPS } from "./stopped-disk.ts"
 import { EDGE, EventProgram, setOf } from "./eventful-program.ts"
 import { GATEWAY_STOPS } from "./stopped-gateways.ts"
 import { Timing } from "./timers.ts"
@@ -326,16 +335,10 @@ function aColdDirectory(h: Hand): void {
   files.w[row + InodeField.ABSENT] = 1
   files.w[row + InodeField.COUNT] = 1
 }
-/** The first process waits for a page of its file that only the disk has, and is woken without it. */
+/** The first process waits for the disk, and is woken without what it needs. */
 function askDisk(h: Hand): void {
-  const { files, kernel, by } = h.world
-  h.open("/open/a", { write: true })
-  // It has no page of before, which nobody would free.
-  for (const size of [0, 2 * PAGE]) by.truncate(h.task, 0, size)
-  const row = files.at.inode + h.look("/open/a").ino * InodeField.WORDS
-  files.w[row + InodeField.DIRECT] = COLD_MAP
-  waits(() => read(h, 0, 100))
-  kernel.wakeDiskWaiters()
+  awaitDisk(h)
+  h.world.kernel.wakeDiskWaiters()
 }
 /** One of its two threads makes the next call, in a directory whose names the page brings. */
 function worksWhereNamesCome(h: Hand): void {
@@ -375,11 +378,18 @@ function aChild(h: Hand): void {
   LAST.at = slot
   LAST.pid = pid
 }
+/** Room for a memory that nobody has made. */
+function keepsOne({ world: { kernel }, task }: Hand): void {
+  kernel.keepMemory(task.slot, needs({ pages: 7, most: 100, tables: 2 }), ALL_ROOM)
+}
 /** What is made in one step. */
 const single: Readonly<Record<string, Stop>> = {
   ...SOCKET_STOPS,
   ...GATEWAY_STOPS,
+  ...DISK_STOPS,
   ...LAST_CLOSES,
+  ...TOLD_STOPS,
+  ...OUTSIDE_STOPS,
   fork: { call: (h) => h.world.kernel.fork(h.task.slot) },
   "fork with open files": {
     prepare: (h) => {
@@ -465,6 +475,25 @@ const single: Readonly<Record<string, Stop>> = {
       thread(h, true)
     },
     call: (h) => waits(() => write(h, 1, 100)),
+  },
+  "long write in a thread that waits for room": {
+    prepare: (h) => {
+      pipe(h)
+      write(h, 1, BLOCK_BYTES)
+      thread(h, true)
+    },
+    call: (h) => waits(() => write(h, 1, 20_000)),
+  },
+  "long write into a pipe with a block, for somebody who waits": {
+    prepare: (h) => {
+      pipe(h)
+      write(h, 1, BLOCK_BYTES)
+      read(h, 0, BLOCK_BYTES)
+      going(h, () => waits(() => read(h, 0, 100)), child(h))
+    },
+    call: (h) => write(h, 1, 20_000),
+    several: true,
+    wakes: true,
   },
   "read in a thread that has to wait": {
     prepare: (h) => {
@@ -816,6 +845,18 @@ const single: Readonly<Record<string, Stop>> = {
     },
     call: (h) => read(h, 0, 16_384),
     several: true,
+  },
+  "long read that makes room for somebody who waits": {
+    prepare: (h) => {
+      pipe(h)
+      write(h, 1, BLOCK_BYTES)
+      going(h, () => waits(() => write(h, 1, 100)), child(h))
+      // The kernel shows its bytes only to a program that isn't in the memory of its parent.
+      h.world.kernel.setProc(h.task.slot, P.Executed, 1)
+    },
+    call: (h) => read(h, 0, BLOCK_BYTES),
+    several: true,
+    wakes: true,
   },
   "read a file": { prepare: (h) => void h.open("/etc/passwd"), call: (h) => read(h, 0, 5000) },
   "read a hole": {
@@ -1255,6 +1296,10 @@ const single: Readonly<Record<string, Stop>> = {
   "truncate of a file that takes several steps": {
     prepare: (h) => fillFarApart(h, "/open/a"),
     call: (h) => truncate(h, "/open/a", 1),
+    afterStop({ kernel, tasks }) {
+      endInterruptedCut(kernel, tasks[0]!.slot)
+      return []
+    },
     several: true,
   },
   "open that empties a file in several steps, in a thread": {
@@ -1583,31 +1628,67 @@ const single: Readonly<Record<string, Stop>> = {
     wakes: true,
   },
   "forget a child": { prepare: aChild, call: (h) => h.world.kernel.forgetChild(LAST.at) },
-  "a memory that this Worker has made": {
-    several: true,
-    call: (h) => h.world.kernel.addMemory(h.task.slot, 100),
+  "keep room for a memory": {
+    call: ({ world: { kernel }, task }) =>
+      kernel.keepMemory(task.slot, needs({ pages: 7, tables: 2 }), ALL_ROOM),
   },
-  "give a memory back": {
-    prepare: (h) => void h.world.kernel.addMemory(h.task.slot, 100),
-    call: (h) => h.world.kernel.releaseMemory(h.task.slot),
+  "keep room where there is none": {
+    call: ({ world: { kernel }, task }) =>
+      kernel.keepMemory(task.slot, needs({ pages: 7, tables: 2 }), { ...ALL_ROOM, all: 8 }),
+    quiet: true,
   },
-  "take a free memory": {
+  "keep a free memory": {
     prepare: (h) => {
-      h.world.kernel.addMemory(h.task.slot, 100)
+      giveMemory(h.world.kernel, h.task.slot, 100)
       h.world.kernel.releaseMemory(h.task.slot)
     },
-    call: (h) => h.world.kernel.takeMemory(h.task.slot, 0),
+    call: ({ world: { kernel }, task }) =>
+      kernel.keepMemory(task.slot, needs({ useful: 1, pages: 7 }), ALL_ROOM),
+  },
+  "a memory that this Worker has made": {
+    prepare: keepsOne,
+    call: (h) => h.world.kernel.madeMemory(h.task.slot, 7),
+  },
+  "begin in the memory that was kept": {
+    prepare: (h) => {
+      keepsOne(h)
+      h.world.kernel.madeMemory(h.task.slot, 7)
+    },
+    call: (h) => h.world.kernel.useMemory(h.task.slot),
+  },
+  "give up what was kept": {
+    prepare: keepsOne,
+    call: (h) => h.world.kernel.giveUpMemory(h.task.slot),
+  },
+  "hand on what was kept": {
+    prepare: (h) => {
+      aChild(h)
+      keepsOne(h)
+    },
+    call: (h) => h.world.kernel.passKept(h.task.slot, LAST.at),
+  },
+  "count a memory before it grows": {
+    prepare: (h) => void giveMemory(h.world.kernel, h.task.slot, 100),
+    call: (h) => h.world.kernel.countGrowth(0, 6, GROWTH_LIMITS),
+  },
+  "a memory did not grow": {
+    prepare: (h) => void giveMemory(h.world.kernel, h.task.slot, 100, 7),
+    call: (h) => h.world.kernel.undoGrowth(0, 2),
+  },
+  "give a memory back": {
+    prepare: (h) => void giveMemory(h.world.kernel, h.task.slot, 100),
+    call: (h) => h.world.kernel.releaseMemory(h.task.slot),
   },
   "learn a memory": {
     prepare: ({ task, world: { at, kernel, tasks } }) => {
-      newWorker(kernel.memory, at, OTHER, tasks).kernel.addMemory(task.slot, 100)
+      giveMemory(newWorker(kernel.memory, at, OTHER, tasks).kernel, task.slot, 100)
     },
     call: (h) => h.world.kernel.learnMemory(0),
   },
   "lend a memory to a child": {
     prepare: (h) => {
       aChild(h)
-      h.world.kernel.addMemory(h.task.slot, 100)
+      giveMemory(h.world.kernel, h.task.slot, 100)
     },
     call: (h) => h.world.kernel.passMemory(h.task.slot, LAST.at),
   },
@@ -1682,7 +1763,7 @@ function hasAnother(h: Hand): void {
       h.world.five.dup(2, 9, 0)
       hasDeleted(h, "/home/u/file")
       thread(h, true)
-      kernel.addMemory(lost.slot, 100)
+      giveMemory(kernel, lost.slot, 100)
       child(h)
     },
     lost,
@@ -1714,6 +1795,7 @@ function hearsOfSignals(h: Hand): readonly string[] {
 const ends: Readonly<Record<string, End>> = {
   ...SOCKET_ENDS,
   ...WATCH_ENDS,
+  ...TOLD_ENDS,
   exit: {},
   "tell another Worker to stop, and be lost": {
     prepare: hasAnother,
@@ -1951,7 +2033,7 @@ const ends: Readonly<Record<string, End>> = {
     prepare: (h) => {
       const { kernel } = h.world
       const { slot } = h.task
-      kernel.addMemory(slot, 100)
+      giveMemory(kernel, slot, 100)
       if (kernel.reserve(slot, 3 * BLOCK_BYTES) === NONE) throw new Error("no blocks")
       const program = kernel.file(slot, h.open("/etc/passwd"))
       kernel.setProc(slot, P.Program, program + 1)
@@ -2190,6 +2272,7 @@ async function tryEnd(
 /** TypeScript keeps the open file of a thread's call in a change of its own, before the one that moves it or puts the thread on the list. */
 const KEEPS_FIRST = [
   "write in a thread that has to wait",
+  "long write in a thread that waits for room",
   "read in a thread that has to wait",
   "read in a thread that waits for the disk",
   "read of a timer that has to wait",
@@ -2271,8 +2354,12 @@ const READS_PROC = [
   "read it for the page",
 ]
 const IN_NO_STEP = new Set(READS_PROC.concat("list", SOCKETS_ONLY_IN_RUST))
-/** In TypeScript the page makes several calls for it, or these calls are none of their own. */
+/**
+ * In TypeScript the page makes several calls for it, or these calls are none of their own, and the disk Worker changes the tables in no
+ * steps.
+ */
 const ONLY_IN_RUST = new Set([
+  ...Object.keys(DISK_STOPS),
   "take the name of a process away",
   "keep a file that waits for the page",
   "the page's process begins in the root directory",
@@ -2293,6 +2380,17 @@ repair.with = (judge, gone) => {
   undo(judge, gone)
   eventsOf(judge)
   finishClosed(judge)
+  takeBlockBack(judge)
+}
+/** How the kernel names a Worker that has a block, behind the processes and the pipes. */
+const LENT_TO_WORKER = 1 + MOST_PROCS + MOST_PIPES + WORKER
+/** A long write can end between its steps, with a block that is lent to its Worker. That comes back when the Worker or its program ends. */
+function takeBlockBack({ kernel }: World): void {
+  const { words } = kernel
+  const at = words.subarray(BLOCK_BASE, BLOCK_BASE + MOST_BLOCKS).indexOf(LENT_TO_WORKER)
+  if (at < 0) return
+  words[BLOCK_BASE + at] = 0
+  words[G.Blocks]!--
 }
 
 /**
@@ -2328,8 +2426,10 @@ export async function stopped(
     const stop = single[name]!
     const several = stop.several ?? (!isInRust && IN_TWO_CHANGES.has(name))
     const quiet = stop.quiet ?? (!isInRust && IN_NO_STEP.has(name))
-    const finish = !isInRust && CLOSES_LATER.has(name) ? finishClosed : undefined
-    for (const durable of [false, true]) {
+    const finishInTypeScript = CLOSES_LATER.has(name) ? finishClosed : undefined
+    const finish = isInRust ? takeBlockBack : finishInTypeScript
+    // The disk Worker has nothing to do without a disk.
+    for (const durable of stop.worker === DISK_OWNER ? [true] : [false, true]) {
       const tried = tryAll(name, { ...stop, several, quiet, finish }, durable, fate, (world) =>
         eventsOf(world)
           .epolls.audit()

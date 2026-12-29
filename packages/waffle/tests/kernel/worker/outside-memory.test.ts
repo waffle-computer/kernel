@@ -4,7 +4,7 @@ import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
 import { admitted } from "../../../kernel/worker/admission/admitted.ts"
 import { ENOMEM } from "../../../kernel/abi/wire.ts"
 import type { Admission } from "../../../kernel/worker/compile.ts"
-import { sh } from "../../../kernel/worker/driver.ts"
+import { sh } from "./driver.ts"
 import { EMPTY_TABLE, ENTRY_BYTES, MOST_ENTRIES } from "../../../kernel/worker/long-work.ts"
 import {
   type Held,
@@ -16,6 +16,7 @@ import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { HEADER_BYTES, I32, Kind, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { bootReleased } from "../check.ts"
 import { type Kernel, NONE, Task } from "../core.ts"
+import { giveMemory } from "../given-memory.ts"
 import { testInRust, testReleased } from "../program-tests.ts"
 import { chooseForFile, resize, sceneOf } from "../scene.ts"
 import { makeWorld } from "../world.ts"
@@ -162,18 +163,12 @@ test("a program that calls a function it does not have is refused, although the 
   ).toThrow("not a valid module")
 })
 
-/** `others` says how many pages the shared memories have. */
+/** `share` gives a program with threads a memory with so many pages. */
 const budget = (checked: boolean) => {
-  const others = { pages: 0 }
-  const { kernel } = makeWorld()
-  const limited = new MemoryBudget(
-    kernel,
-    () => others.pages,
-    () => {},
-    LIMITS,
-    checked,
-  )
-  return { kernel, budget: limited, others }
+  const { kernel, tasks } = makeWorld()
+  const limited = new MemoryBudget(kernel, () => {}, LIMITS, checked)
+  const share = (pages: number): number => giveMemory(kernel, tasks[0]!.slot, pages, pages)
+  return { kernel, budget: limited, share }
 }
 /** Answers how many pages the programs have, and how many memories. */
 const heldIn = (kernel: Kernel) => (): readonly number[] => [
@@ -199,7 +194,7 @@ test("an instance whose memory is not as large as it was counted is not used", (
   expect(held()).toEqual([0, 0])
 })
 test("an empty memory counts until its program is gone, and there is none without room", () => {
-  const { kernel, budget: counted, others } = budget(true)
+  const { kernel, budget: counted, share } = budget(true)
   const held = heldIn(kernel)
   const memory = counted.empty(100, 1)!
   expect(held()).toEqual([1, 1])
@@ -210,7 +205,7 @@ test("an empty memory counts until its program is gone, and there is none withou
   // An engine makes none that may grow so far.
   expect(counted.empty(PAGE + 1, 1)).toBeUndefined()
   // Those of programs with threads have taken everything.
-  others.pages = LIMITS.pages
+  share(LIMITS.pages)
   expect(counted.empty(100, 1)).toBeUndefined()
   expect(held()).toEqual([0, 0])
 })

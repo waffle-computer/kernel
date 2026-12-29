@@ -52,7 +52,7 @@ export enum Head {
   DISK_GONE = 42,
   /** The longest the disk Worker has held the lock, in microseconds. */
   LOCK_MAX_US = 43,
-  /** 1 once a flush has failed, or the disk Worker is gone: nothing will be saved any more. */
+  /** Not 0 once a flush has failed, or the disk Worker is gone: nothing will be saved any more. See `Failed` in `store/disk/`. */
   FAILED = 44,
   /** The longest flush, in microseconds. */
   FLUSH_MAX_US = 45,
@@ -69,6 +69,8 @@ export enum Head {
    * that led somewhere still leads there for the same user. New names leave it alone. In a cache line of its own.
    */
   MOVED = 48,
+  /** The time of the latest change that the volume has on the disk, two words: as it was opened, and then after each commit. See `LATEST`. */
+  LATEST_SAVED = 60,
   /** Of which kinds of change somebody wants to hear, as bits of `Change`, or 0. Whoever looks up a path has this line in its cache. */
   WATCHED = 62,
   /**
@@ -82,6 +84,8 @@ export enum Head {
   FILE_DOUBTS = 322,
   /** Directories whose names have come from disk, and have left memory. */
   NAMES_IN = 323, NAMES_OUT = 324,
+  /** 1 from when the browser is about to stop the page and its Workers until it lets them go on. Nothing is written to the volume then. */
+  PAGE_STOPPED = 325,
   /** The time of the last change, two words. The next one is later, even when the clock was put back. Under the lock. */
   LATEST = 326,
   /** The number of the last question that a process asked the page, see `AskField`. */
@@ -114,6 +118,11 @@ export enum Head {
   PAGE_HIDDEN = 348,
   /** 1 once somebody has looked at the page of this volume. */
   SEEN = 349,
+  /**
+   * The first and the last of the names that the disk Worker is bringing into memory, where that is in Rust. No path leads to them yet. Then
+   * their directory, from when they are on its list until a lookup finds all of them. Should the disk Worker be lost, others end this.
+   */
+  COMING_FIRST = 350, COMING_LAST = 351, COMING_IN = 340,
   /** A row per volume beside the first one, see `MountField`. A volume's number is that of its row. The first row counts the pages of all others. */
   MOUNTS = 352,
   /**
@@ -469,5 +478,5 @@ export function layoutOf(sizes: Sizes, base = 0): Layout {
   const page = Math.ceil(end / PAGE_WORDS) * PAGE_WORDS
   return { ...sizes, base, undo, buckets: hash, bucketMask: buckets - 1, inode, dentry, handle, stays, pageTable, page, bytes: (page + sizes.pages * PAGE_WORDS) * 4 }
 }
-/** Room for the board's tree and one copy, with a 16 MiB page cache. */
-export const LAB_SIZES: Sizes = { inodes: 4096, dentries: 8192, handles: 4096, pages: 4096 }
+/** A directory in use needs all its entries and those of its ancestors in memory together. */
+export const LAB_SIZES: Sizes = { inodes: 8192, dentries: 16_384, handles: 4096, pages: 4096 }

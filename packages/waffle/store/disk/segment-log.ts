@@ -168,15 +168,22 @@ export class SegmentLog {
 
   /**
    * Go on in a segment of its own, and touch nothing that lies behind the last group. A new tree has to lead there. `seen`
-   * is the highest number that anything in the file says. The segment can have groups of an earlier try that no root
-   * record ever led to. Those must not follow the new ones either.
+   * is the highest number that anything in the file says.
+   *
+   * The segment can have groups of an earlier try that no root record leads to any more, and the device may not give them now. Those
+   * must not follow the new ones. So the first group follows a random number, which no older one names. And no older one should have a
+   * number that a mount would take for a later group. The earlier try left out as many numbers as this one, so twice as many are
+   * enough for one try that can't be read. After several of them an older group can have a higher number. It still doesn't count, but
+   * a start can take it for the sign of a loss that there wasn't.
    */
   startOver(seen: number): void {
     if (this.here.group > seen) return
     const segment = this.space.takeSegment()
     this.segments.push(segment)
-    const group = Math.max(seen, highestIn(this.space.file, this.id, segment)) + NUMBERS_LEFT_OUT
-    this.here = { segment, at: 0, group, sum: 0, ...UNWRITTEN, written: this.here.written }
+    const { highest, isSure } = numbersIn(this.space.file, this.id, segment)
+    const group = Math.max(seen, highest) + (isSure ? 1 : 2) * NUMBERS_LEFT_OUT
+    const sum = crypto.getRandomValues(new Int32Array(1))[0]!
+    this.here = { segment, at: 0, group, sum, ...UNWRITTEN, written: this.here.written }
     this.before = this.place
   }
 
@@ -231,7 +238,12 @@ export class SegmentLog {
     const w = this.words
     w.set([0, CHUNK_MAGIC, this.id[0], group, piece, (used - Chunk.WORDS) * 4, flags, next, sum])
     w[Chunk.SUM] = checksum(w, Chunk.MAGIC, used, this.id[1])
-    this.space.writeAt(this.chunk.subarray(0, used * 4), segment * SEGMENT + at)
+    // Whole blocks. When the device can't read what was there, it can't change a part of it either.
+    const end = Math.ceil(used / PAGE_WORDS) * PAGE_WORDS
+    this.space.writeAt(
+      this.chunk.fill(0, used * 4, end * 4).subarray(0, end * 4),
+      segment * SEGMENT + at,
+    )
     this.here = after(this.here, used * 4, group, w[Chunk.SUM]!)
   }
 
@@ -310,20 +322,20 @@ export class SegmentLog {
     reader.lookFurther()
     const { group } = reader.here
     // Only one group can be on its way to the disk at a time. So one that is further on proves that the next one is missing.
-    reader.hasGap = saved > group || reader.later.seen > group + 1
+    reader.isCut = saved > group || reader.later.seen > group + 1
     if (!last) return reader
     const isHurt = !isWhole(last)
     const wasFlushed = saved >= group || reader.later.seen > group
     if (!isHurt || wasFlushed) {
       apply(last)
-      reader.isOnlyHurt = isHurt && !reader.hasGap
-      reader.hasGap ||= isHurt
+      reader.isHurt = isHurt
       return reader
     }
+    reader.leftOut = { number: group, words: last }
     reader.stepBack()
     if (!before || isWhole(before)) return reader
     // Only the group that is left out proves that the one before it was saved. Without it, that one would be left out next.
-    reader.hasGap = true
+    reader.isHurt = true
     reader.lookFurther()
     return reader
   }
@@ -347,10 +359,12 @@ interface Piece {
 
 export class Reader {
   here: Position
-  /** Something is missing that was saved once: groups behind this place, or contents of the last one before it. */
-  hasGap = false
-  /** That is so only because of those contents. As far as this log tells, no group is missing. */
-  isOnlyHurt = false
+  /** Groups behind this place are missing that were saved once. */
+  isCut = false
+  /** The last group before it counts, and contents of it are missing. */
+  isHurt = false
+  /** The last group had a whole log entry but lacked contents, so this mount went back one commit. */
+  leftOut: Group | undefined
   later: Later = { groups: [], segments: new Set(), seen: 0 }
   /** See `Search`. */
   unsure: readonly number[] = []
@@ -373,6 +387,10 @@ export class Reader {
     this.segments = [place.segment]
     this.here = this.back = { ...place, ...UNWRITTEN }
     this.before = place
+  }
+  /** Something is missing that was saved once. */
+  get hasGap(): boolean {
+    return this.isCut || this.isHurt
   }
 
   /** The words of the next group, if all of it is there. */
@@ -542,15 +560,21 @@ export function laterGroups(
   return { groups, segments, seen, unread, unsure }
 }
 
-/** The highest number of any group that has a chunk in this segment, or 0. */
-function highestIn(file: DiskFile, id: LogId, segment: number): number {
+/** The highest number of any group that has a chunk in this segment, or 0. Not `isSure` when the device doesn't give all of them. */
+function numbersIn(
+  file: DiskFile,
+  id: LogId,
+  segment: number,
+): { readonly highest: number; readonly isSure: boolean } {
   const reader = new Reader(file, id, { segment, at: 0, group: 0, sum: 0 })
   let highest = 0
+  let isSure = true
   for (let at = 0; at < SEGMENT; at += PAGE) {
     const words = reader.chunkAt(segment, at)
+    if (words instanceof Unreadable) isSure = false
     if (words instanceof Int32Array) highest = Math.max(highest, words[Chunk.GROUP]!)
   }
-  return highest
+  return { highest, isSure }
 }
 
 /**

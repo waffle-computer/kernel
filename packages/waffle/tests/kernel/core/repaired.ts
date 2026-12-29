@@ -36,6 +36,7 @@ import {
   Unfinished,
 } from "../core.ts"
 import { AT_CWD, LONG, stopClock, USERS, WORKER } from "../world.ts"
+import { FIFO, makeFifo } from "./added.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
 import { EventProgram, setOf } from "./eventful-program.ts"
@@ -67,6 +68,7 @@ import { childOf, NEXT, secondThread, START, thread } from "./relatives.ts"
 import { smallCases } from "./repaired-calls.ts"
 import { fileCases } from "./repaired-files.ts"
 import { socketCases } from "./repaired-sockets.ts"
+import { waitCases } from "./repaired-waits.ts"
 import "./timers.ts"
 import "./with-terminals.ts"
 import { chooseCore } from "./version.ts"
@@ -317,6 +319,16 @@ const cases: Cases = {
     f.equal("what waits without SIGCHLD", waitsFor(h, task), maskOf(Signal.TERM))
     f.isWhole(h)
   },
+  "a thread cannot change its mask after thread_exit"(f) {
+    const h = new Hand(false)
+    const other = secondThread(h)
+    const program = new Program(h)
+    program.by = other
+    as(h, other, () => f.equal("retire", threadExit(h), 0))
+    f.equal("let signals in", program.mask(MaskChange.Set, 0n), -Errno.SRCH)
+    f.equal("all signals stay blocked", h.world.kernel.proc(other.slot, P.Blocked), -1)
+    f.isWhole(h)
+  },
   "a thread that has made its last call leaves its place to another one"(f) {
     const h = new Hand(false)
     const { task, world } = h
@@ -429,6 +441,15 @@ const cases: Cases = {
     const own = `${Signal.TERM} ${FROM_THREAD} ${task.pid} 0`
     f.equal("room for one", program.takeSignals(fd, SIGNAL_RECORD), own)
     f.equal("the one of the process", program.takeSignals(fd), `${Signal.INT} 0 0 0`)
+    f.isWhole(h)
+  },
+  "opening a FIFO with O_TRUNC does not modify it"(f) {
+    const [h, program] = watching()
+    makeFifo(h.world)
+    const fd = program.inotify(Flag.NONBLOCK)!
+    f.equal("watch the directory", program.observe(fd, "/open", ALL_CHANGES), 1)
+    f.equal("open the FIFO", program.open(FIFO, Rights.BOTH, 0, Open.TRUNC), 0)
+    f.equal("only the open", program.news(fd), "1:20 fifo")
     f.isWhole(h)
   },
   "a watch may name no change at all, but no bit that nobody knows"(f) {
@@ -868,7 +889,7 @@ const cases: Cases = {
 const chosen = coreNamed(process.env.LAB_CORE)
 stopClock()
 await chooseCore(chosen, coreFile)
-const all = { ...cases, ...smallCases, ...fileCases, ...socketCases }
+const all = { ...cases, ...smallCases, ...fileCases, ...socketCases, ...waitCases }
 await runCases(chosen === Core.TYPESCRIPT ? turned(all) : all, () => false)
 
 /** The same cases, each of which has to fail. */

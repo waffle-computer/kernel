@@ -7,10 +7,11 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { Access, Open, Whence } from "../../../kernel/abi/wire.ts"
 import { ActsAs } from "../../../kernel/core/shared-numbers.ts"
-import { DIRECT_PAGES, Errno, Head, OpenFlag, ROOT_INO, type StoreStat } from "../core.ts"
+import { DIRECT_PAGES, Errno, FileType, Head, OpenFlag, ROOT_INO, type StoreStat } from "../core.ts"
 import { answering, AT_CWD, makeWorld, newWorker, OTHER, type World } from "../world.ts"
 import { coreFile } from "./files.ts"
-import { answerAll, type Cases, ColdFile, type Findings, runCases } from "./findings.ts"
+import { ColdFile } from "./cold-file.ts"
+import { answerAll, type Cases, type Findings, runCases } from "./findings.ts"
 import { OwnPage } from "./own-page.ts"
 import { Dice } from "./dice.ts"
 import { chooseCore } from "./version.ts"
@@ -392,6 +393,39 @@ const cases: Cases = {
     f.isTrue("the bytes", isSame(into, bytes))
     f.isWhole(h)
   },
+  "a page overwrite can continue when both ends displace each other"(f) {
+    const h = worldWith(64)
+    const file = new OpenFile(f, h.world)
+    const { rust } = file.page
+    // Four pages fit in a short step. Starting inside one brings a fifth into play.
+    const bytes = bytesOf(NEW, 4 * PAGE)
+    const at = 100
+    const expected = bytesOf(OLD, 5 * PAGE)
+    file.write(expected, 0)
+    const first = new ColdFile(h, NAME)
+    const last = new ColdFile(h, NAME, 4)
+    const write = () => rust.write(file.handle, bytes, at)
+    f.equal("wait for the first page", write(), BLOCK)
+    first.comeBack()
+    answerAll(h)
+    f.equal("wait for the last page", write(), BLOCK)
+    first.leave()
+    last.comeBack()
+    answerAll(h)
+    f.equal("bring the first page back alone", write(), BLOCK)
+    last.leave()
+    first.comeBack()
+    answerAll(h)
+    const done = write()
+    last.comeBack()
+    rust.over()
+    f.isTrue(`the page can make progress: ${done}`, isDone(done) && done > 0)
+    if (!isDone(done)) return
+    file.write(bytes.subarray(done), at + done)
+    expected.set(bytes, at)
+    f.isTrue("the overwrite and both untouched ends", isSame(file.contents(), expected))
+    f.isWhole(h)
+  },
   "what the disk could not bring is asked for again by the next read"(f) {
     const h = worldWith()
     const file = new OpenFile(f, h.world)
@@ -430,7 +464,11 @@ const cases: Cases = {
       const flags = OpenFlag.READ | OpenFlag.DIRECTORY
       const handle = page.rust.open(name, flags, 0, { acts: ActsAs.Itself })!
       const got: string[] = []
-      const errno = page.rust.readdir(handle, (...entry) => void got.push(entry.join()))
+      const errno = page.rust.readdir(
+        handle,
+        0,
+        (...entry) => got.push(entry.slice(0, 3).join()) > 0,
+      )
       f.equal(`${name}: the list`, errno, 0)
       const fd = h.open(name)
       const listed = by.list(task, fd)
@@ -438,7 +476,8 @@ const cases: Cases = {
       const want =
         typeof listed === "number"
           ? []
-          : listed.map((each) => [each.name, each.ino, each.type].join())
+          : // Programs hear of no type for a FIFO.
+            listed.map((each) => [each.name, each.ino, each.type || FileType.FIFO].join())
       const at = want.findIndex((entry, index) => entry !== got[index])
       f.equal(`${name}: entry ${at}`, got[at], want[at])
       f.equal(`${name}: how many`, got.length, want.length)
@@ -481,7 +520,7 @@ const cases: Cases = {
     f.equal("a cut", rust.truncate(handle, 0), undefined)
     f.equal(
       "a list",
-      rust.readdir(handle, () => {}),
+      rust.readdir(handle, 0, () => true),
       undefined,
     )
     f.equal("a close", rust.close(handle), undefined)

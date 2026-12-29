@@ -10,14 +10,18 @@ import {
   fileState,
   isComingBack,
   isDiskGone,
+  isVolumeFree,
   letGo,
   takeBack,
   tellHidden,
   tellSeen,
+  tellStopped,
 } from "../../../../store/disk/disk-hold.ts"
+import { holdStopped } from "../../../../store/disk/stopped-lock.ts"
+import type { Locks } from "../../../../store/disk/web-locks.ts"
 import { FileState, Head } from "../../../core.ts"
 import { changeOrLook } from "../../../events/page-waits.ts"
-import { leaveVolume } from "../../leave.ts"
+import { leaveVolume, waitForStop } from "../../leave.ts"
 import type { Machine } from "../page.ts"
 import { Park } from "./options.ts"
 import { Fate, tellOfVolume } from "./volume-news.ts"
@@ -27,6 +31,13 @@ export const Sight = Object.freeze({
   Visible: "visible",
   /** The page is left. The browser may keep it for a person who goes back. */
   Left: "left",
+  /**
+   * The browser is about to stop the page and its Workers wherever they are, because it keeps a page that was left, or for a tab in the
+   * background. Only Chromium says so.
+   */
+  Stopped: "stopped",
+  /** They go on. Nobody has to look at the page for that. */
+  Resumed: "resumed",
   /** Somebody went back to a page that the browser had kept. */
   Restored: "restored",
   /** Its window is used again. The browser's own menus can have cleared the site's data meanwhile, and that hides no page. */
@@ -41,6 +52,10 @@ export interface PageView {
   isStoppedWhenHidden(): boolean
   /** So long a page that is left may wait for its last save. Without it, as long as a person who goes on hardly notices. */
   readonly lastSaveMs?: number
+  /** And so long one that is about to be stopped may wait until its volume's lock is free. */
+  readonly lockMs?: number
+  /** With these it says that it was stopped with its volume. */
+  readonly locks?: Locks
   /** Answers how to end it. */
   listen(listener: (sight: Sight) => void): () => void
 }
@@ -59,10 +74,13 @@ export class Parking {
   private isAway = false
   private isEnding = false
   private isOver = false
+  /** Ends what the page says while it is stopped with its volume. */
+  private goesOn: (() => void) | undefined
 
   constructor(
     private readonly view: PageView,
     park: Park,
+    private readonly volume: string,
   ) {
     this.parksWhenHidden =
       park === Park.Hidden || (park === Park.Auto && this.view.isStoppedWhenHidden())
@@ -93,6 +111,7 @@ export class Parking {
   stop(): void {
     this.isOver = true
     this.stopListening()
+    this.goesOn?.()
     // For `tellBack`, which would look once more.
     if (this.w) Atomics.notify(this.w, Head.FILE_STATE)
   }
@@ -101,6 +120,8 @@ export class Parking {
     if (this.w) tellHidden(this.w, this.view.isHidden())
     if (sight === Sight.Left) return this.leave()
     if (sight === Sight.Hidden) return this.hide()
+    if (sight === Sight.Stopped) return this.halt()
+    if (sight === Sight.Resumed) return this.goOn()
     if (this.isEnding) return
     if (sight === Sight.Focused) return this.doubt()
     this.comeBack()
@@ -112,7 +133,19 @@ export class Parking {
     // A phone may stop this page now, and never let it go on.
     this.lostChanges?.look()
     letGo(this.w)
+    // Before the app hears of it. That can take its time over it, and the browser can end the page meanwhile.
+    void this.noteUntilClosed(this.w)
     if (!this.isEnding) tellOfVolume({ fate: Fate.Away })
+  }
+  /** Notes what isn't saved yet, and once the file is closed, what the last save has left out. */
+  private async noteUntilClosed(w: Int32Array): Promise<void> {
+    const { lostChanges } = this
+    if (!lostChanges) return
+    lostChanges.leaveNote()
+    const isWaiting = (): boolean =>
+      this.isAway && !this.isOver && !isVolumeFree(w) && !isDiskGone(w)
+    while (isWaiting()) await changeOrLook(w, Head.FILE_STATE, fileState(w), LOOK_MS)
+    if (this.isAway && !this.isOver) lostChanges.leaveNote()
   }
   private giveUp(): void {
     // Its end ends the start too, and has told of itself.
@@ -124,9 +157,25 @@ export class Parking {
     // The browser may keep the page, with a volume that nobody else can have then.
     if (!this.w) return this.giveUp()
     this.isAway = true
-    leaveVolume(this.w, this.view.lastSaveMs)
-    this.lostChanges?.left()
+    const note = (): void => this.lostChanges?.leaveNote()
+    leaveVolume(this.w, note, this.view.lastSaveMs)
+    note()
     tellOfVolume({ fate: Fate.Away })
+  }
+  /** One that keeps its volume when it is hidden also keeps the lock now, and nobody waits for its file. */
+  private halt(): void {
+    if (!this.w) return
+    tellStopped(this.w, true)
+    if (!this.isAway || waitForStop(this.w, this.view.lockMs)) return
+    const { locks } = this.view
+    // From here on others may have the browser end this page. Its last save has had its time, and what is missing is noted.
+    if (locks) this.goesOn ??= holdStopped(this.volume, locks)
+  }
+  /** One that has given its volume away takes it back only when somebody looks at it. */
+  private goOn(): void {
+    this.goesOn?.()
+    this.goesOn = undefined
+    if (this.w) tellStopped(this.w, false)
   }
   private comeBack(): void {
     if (!this.w) return
@@ -163,26 +212,43 @@ export function pageView(): PageView | undefined {
     isHidden: () => document.visibilityState === "hidden",
     isStoppedWhenHidden: () =>
       CSS.supports("-webkit-touch-callout", "none") || matchMedia("(any-hover: none)").matches,
+    locks: navigator.locks,
     listen(listener) {
       const over = new AbortController()
+      const { signal } = over
       // A script on the page may send such events too, and they mean nothing.
-      const on = (
-        from: EventTarget,
-        name: string,
-        sightOf: (event: Event) => Sight | undefined,
-      ) => {
-        const hear = (event: Event): void => {
+      const tell =
+        (sightOf: (event: Event) => Sight | undefined) =>
+        (event: Event): void => {
           const sight = event.isTrusted ? sightOf(event) : undefined
           if (sight) listener(sight)
         }
-        from.addEventListener(name, hear, { signal: over.signal })
-      }
-      on(document, "visibilitychange", () =>
-        document.visibilityState === "hidden" ? Sight.Hidden : Sight.Visible,
+      const seen = (): Sight =>
+        document.visibilityState === "hidden" ? Sight.Hidden : Sight.Visible
+      const shown = (event: Event) => (isRestored(event) ? Sight.Restored : undefined)
+      // Called on the page itself, because packing lets a module name the event `freeze` only there.
+      document.addEventListener("visibilitychange", tell(seen), { signal })
+      document.addEventListener(
+        "freeze",
+        tell(() => Sight.Stopped),
+        { signal },
       )
-      on(globalThis, "pagehide", () => Sight.Left)
-      on(globalThis, "pageshow", (event) => (isRestored(event) ? Sight.Restored : undefined))
-      on(globalThis, "focus", () => Sight.Focused)
+      document.addEventListener(
+        "resume",
+        tell(() => Sight.Resumed),
+        { signal },
+      )
+      globalThis.addEventListener(
+        "pagehide",
+        tell(() => Sight.Left),
+        { signal },
+      )
+      globalThis.addEventListener("pageshow", tell(shown), { signal })
+      globalThis.addEventListener(
+        "focus",
+        tell(() => Sight.Focused),
+        { signal },
+      )
       return () => over.abort()
     },
   }

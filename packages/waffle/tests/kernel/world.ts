@@ -3,6 +3,8 @@ import { GONE as HAS_LEFT } from "../../kernel/abi/calls.ts"
 import { SLOW } from "../../kernel/abi/gate.ts"
 import { newSeat, type Seat } from "../../kernel/abi/placement.ts"
 import { Guest } from "../../kernel/abi/wire.ts"
+import type { SharedDisk } from "../../store/disk/disk.ts"
+import { inTypeScript, type MakeHelpers } from "../../store/disk/helpers.ts"
 import {
   beganIn,
   bucketOf,
@@ -22,7 +24,6 @@ import {
   PageState,
   ON_DISK,
   mountRow,
-  SharedStore,
   ROOT_INO,
   SOURCE_WORDS,
   auditFiles,
@@ -45,6 +46,7 @@ import {
   Task,
   fiveCalls,
   type FiveCalls,
+  formatFiles,
 } from "./core.ts"
 import { SystemImage } from "../../kernel/late/system-image.ts"
 import { Making, type Order } from "../../kernel/core/making.ts"
@@ -222,6 +224,29 @@ export interface Answering {
   maker: (world: Pick<World, "kernel" | "files">) => Maker
   /** Takes the lock from a lost Worker, when it had that, and takes its half change back. */
   takeOver: (world: World, gone: number) => void
+  /** What a disk Worker with these tables does in them. */
+  disk: (kernel: Kernel) => DiskSide
+}
+interface Evicting {
+  evict(page: number): void
+}
+const NO_ROW = 0
+/** More than any table has. A module takes no larger number, and the disk Worker adds some to it. */
+export const MOST_ROWS = 2 ** 30
+interface MakesRoom {
+  makeRoom(rows: number, slots: number, keep: number): boolean
+}
+/** Nobody but a test names a single page. */
+export const cacheOf = <Cache>(disk: SharedDisk): Cache =>
+  (disk as unknown as { readonly cache: Cache }).cache
+export interface DiskSide {
+  readonly make: MakeHelpers
+  /** The disk has answered, and whoever waits for it looks again. */
+  readonly answered: () => void
+  /** This page leaves memory if it can. One that was used since the last time has another chance. */
+  readonly letGo: (disk: SharedDisk, page: number) => void
+  /** All names leave memory that can. */
+  readonly namesGo: (disk: SharedDisk) => void
 }
 type Maker = (order: Order) => number
 export const answering: Answering = {
@@ -232,6 +257,13 @@ export const answering: Answering = {
   isStepped: true,
   isRepaired: false,
   isChosen: false,
+  disk: (kernel) => ({
+    make: inTypeScript,
+    answered: () => kernel.wakeDiskWaiters(),
+    letGo: (disk, page) => disk.locked(() => cacheOf<Evicting>(disk).evict(page)),
+    namesGo: (disk) =>
+      void (disk.names as unknown as MakesRoom).makeRoom(MOST_ROWS, MOST_ROWS, NO_ROW),
+  }),
 }
 
 export const idle: Lifecycle = {
@@ -325,10 +357,12 @@ export function takesPages(
   const { w } = files
   for (let taken = 0; taken < count; taken++) {
     const again = w[Head.PAGE_AGAIN]!
-    const page = again || w[Head.PAGE_HIGH]!++
+    const free = again === 0 ? w[Head.PAGE_FREE]! : 0
+    const page = again || free || w[Head.PAGE_HIGH]!++
     const row = at.pageTable + page * PageField.WORDS
     if (again === 0) w[Head.PAGES_LEFT]!--
     else w[Head.PAGE_AGAIN] = w[row + PageField.AGAIN]!
+    if (free !== 0) w[Head.PAGE_FREE] = w[row + PageField.NEXT]!
     w[row + PageField.STATE] = PageState.HELD | (again === 0 ? 0 : PageState.DIRTY)
     w[row + PageField.INODE] = 0
     w[row + PageField.AGAIN] = w[Head.HELD + worker]!
@@ -375,10 +409,15 @@ export function newWorkerWith(
   })
 }
 /** `durable`: changes are noted for a disk Worker, though there is none. */
-export function makeWorld(durable = false, pages = CACHE_PAGES, processes = FEW_PROCESSES): World {
+export function makeWorld(
+  durable = false,
+  pages = CACHE_PAGES,
+  processes = FEW_PROCESSES,
+  rows?: number,
+): World {
   const format = (memory: SharedArrayBuffer, at: KernelLayout): void =>
-    SharedStore.format(memory, at, durable)
-  return worldOn(format, { pages, processes })
+    formatFiles(memory, at, durable ? Durable.DISK : Durable.NO)
+  return worldOn(format, { pages, processes, rows })
 }
 /** `open` gets the tables ready for files. It may put a disk behind them. */
 export function worldOn(
@@ -555,6 +594,11 @@ interface Audited {
   readonly kernel: Kernel
   readonly files: Files
 }
+/** After recovering the lock, the host ends the program that was interrupted between steps of a truncate. */
+export function endInterruptedCut(kernel: Kernel, slot: number): void {
+  if (kernel.proc(slot, P.Cuts) !== 0) kernel.end(slot, 0)
+}
+
 /** What else a test file wants to have looked at in every world. */
 export const audits: ((world: Audited) => readonly string[])[] = []
 /** `own` are the handles that a Worker has for itself. */

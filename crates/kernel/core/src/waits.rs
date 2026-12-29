@@ -11,15 +11,16 @@
 //! looks at everything anew. It stays on its list when something else woke it, and then it is woken once in vain.
 use crate::calls::Caller;
 use crate::held::{Step, hold};
+use crate::terminals;
 use abi::layout::{Errno, feature, kernel, store};
 use abi::times::{Handled, Limit, Milliseconds, Moment};
 use abi::{Reply, Seen, Stop};
 use ground::Cut;
 use ground::free::Neighbours;
-use ground::ids::{FileId, Slot, WatchId};
+use ground::ids::{FileId, Owner, Slot, WatchId};
 use ground::lock::{Locked, bit_of};
 use ground::tables::events::Epoll;
-use ground::tables::files::{WaitList, mask_words};
+use ground::tables::files::{WaitList, WaitSite, mask_words};
 
 // Waiting
 
@@ -30,7 +31,14 @@ pub fn wait_in(locked: Locked, me: Caller, file: FileId, list: &WaitList) -> See
     hold(locked, me, file);
     wait_on(locked, me.slot, list)
 }
-/// The same for a file that may be open with `O_NONBLOCK`. Then the call doesn't wait.
+/// A page-wide wake leaves the thread on its list. Only a wake from the list itself makes a later O_NONBLOCK count.
+/// A bit left by a poll or an interrupted call does not belong to this call.
+#[inline(always)]
+pub fn may_wait(me: Caller, file: FileId, list: &WaitList) -> bool {
+    !file.row().flags().get().is_nonblocking()
+        || me.thread.wait_list().is(WaitSite::of(list)) && is_on(list, me.slot)
+}
+
 #[inline(always)]
 pub fn wait_if_it_may(
     locked: Locked,
@@ -38,10 +46,36 @@ pub fn wait_if_it_may(
     file: FileId,
     list: &WaitList,
 ) -> Result<Seen, Errno> {
-    if file.row().flags().get().is_nonblocking() {
+    if !may_wait(me, file, list) {
         return Err(Errno::EAGAIN);
     }
+    // The page returns BLOCK or a partial count. It never resumes this call and cannot wait for the lock to clear it.
+    if me.worker != Owner::PAGE {
+        locked.set(me.thread.wait_list(), WaitSite::of(list));
+    }
     Ok(wait_in(locked, me, file, list))
+}
+
+/// A handler, stop or exit ends the current wait just as returning from the call does.
+#[inline(always)]
+pub fn end_call(locked: Locked, slot: Slot) {
+    let list = slot.row().wait_list();
+    if !list.is(WaitSite::NONE) {
+        locked.set(list, WaitSite::NONE);
+    }
+    terminals::end_call(locked, slot);
+}
+#[inline(always)]
+fn is_on(list: &WaitList, slot: Slot) -> bool {
+    list.waiting.at(slot.index() / u32::BITS).get() & bit_of(slot) != 0
+}
+/// The call has got something, so its next wait is a new one.
+#[inline(always)]
+pub fn wait_no_more(locked: Locked, slot: Slot, list: &WaitList) {
+    if is_on(list, slot) {
+        let word = list.waiting.at(slot.index() / u32::BITS);
+        locked.set_hot(word, word.get() & !bit_of(slot));
+    }
 }
 /// Puts a thread on a list, and answers its wake word as it is now. Whoever wakes it from here on changes that.
 #[inline(always)]

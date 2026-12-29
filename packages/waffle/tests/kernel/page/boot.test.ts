@@ -1,10 +1,10 @@
 /** A start that is given up in the middle, with real tables. The disk Worker, the program Workers and the browser's locks are played. */
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
-import { Head, HOME, kernelLayout, PAGE, ROOT_INO, SharedStore } from "../core.ts"
+import { Durable, formatFiles, Head, HOME, kernelLayout, PAGE, ROOT_INO } from "../core.ts"
 import { makeBell } from "../../../kernel/lane/layout.ts"
 import { makeAdapted } from "../../../kernel/late/adapted.ts"
 import { makeVouched } from "../../../kernel/late/vouched.ts"
-import { CountedMemory } from "../../../kernel/page/counted-memory.ts"
+import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import { bytes, declareSharedMemoryPlatform } from "../../../memory/platform.ts"
 import { SharedMemoryAdmissionError, SharedMemoryLedger } from "../../../memory/reservations.ts"
@@ -55,7 +55,7 @@ async function waitingStart(warm?: number) {
     warm,
     locks,
     startDisk: async (setup) => {
-      SharedStore.format(setup.memory, setup.at, false)
+      formatFiles(setup.memory, setup.at, Durable.NO)
       words = new Int32Array(setup.memory, setup.at.base * Int32Array.BYTES_PER_ELEMENT)
       void locks.request(lifeLock(setup.life), {}, () => life.promise)
       return new PlayedWorker() as unknown as Worker
@@ -172,6 +172,13 @@ test("a start without memory for its programs gives back what it had for the tab
     expect(reserved()).toBe(0)
   }
   fetches.mockRestore()
+})
+test("a start without room for what tells the Workers how much they may have gives all back", async () => {
+  const { counted, reserved } = memoryFor(-1)
+  const booting = System.boot({ ...chosenCore, locks: new PlayedLocks(), counted: counted() })
+  const refused = await booting.catch((error: unknown) => error)
+  expect(refused).toBeInstanceOf(SharedMemoryAdmissionError)
+  await until(() => reserved() === 0)
 })
 test("a start that ends before the browser gave the page its lock leaves none", async () => {
   const slowMs = 5

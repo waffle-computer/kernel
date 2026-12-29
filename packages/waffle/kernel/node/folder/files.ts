@@ -1,181 +1,219 @@
 /** Calls on files of the folder that a program has open. */
+import type { Stat } from "../../abi/calls.ts"
 import {
-  Access,
   EBADF,
   EINVAL,
   EISDIR,
   ENOENT,
   ENOTDIR,
+  FdFlag,
   FT_DIR,
   FT_UNKNOWN,
+  SAVING_FLAGS,
   Whence,
 } from "../../abi/wire.ts"
+import { FILE_ACCESS, type Room } from "../../core.ts"
+import { changeMode, changeTimes, type NewTime } from "./attributes.ts"
+import { AT_END, type Computer, type Seen } from "./computer.ts"
 import {
-  type CombinedCalls,
-  F,
-  FILE_ACCESS,
-  FILE_FLAGS,
-  type Kernel,
-  type KernelFileType,
-  Kind,
-  P,
-  Ready,
-} from "../../core.ts"
-import type { Seen } from "./computer.ts"
+  type Core,
+  type Held,
+  isAppending,
+  isDirectory,
+  isPathOnly,
+  isWritten,
+  type Where,
+} from "./core.ts"
 import { firstAfter, Listings, Place } from "./listing.ts"
 import { placeOf, roomIn } from "./names.ts"
 import type { Mounted, OpenFiles } from "./open-files.ts"
-import { NO_TICKET, type Paths } from "./paths.ts"
-import { isDirectory, isPathOnly } from "./rows.ts"
 import { describe, inodeOf, shownType } from "./stat.ts"
 import type { Entry } from "./walk.ts"
-import { writesFor } from "./written.ts"
+import { flagsFor } from "./written.ts"
 
 /** Where Linux says that a file is that no path leads to. */
-const UNREACHABLE = "(unreachable)"
+export const UNREACHABLE = "(unreachable)"
 /** libc takes that for "look yourself". */
 const NO_INODE = 0
+/** Takes a name with its inode, its type and its place. False when it has no room for it. */
+export type Sink = (name: string, inode: number, type: number, place: number) => boolean
 
-/** What the kernel has to know of such files, in every thread and for the page. */
-export const kindFor = (kernel: Kernel, open: OpenFiles): KernelFileType => ({
-  // As for all files with contents: nobody ever waits for them.
-  readiness: (_, want) =>
-    (want & Access.READ ? Ready.In : 0) | (want & Access.WRITE ? Ready.Out : 0),
-  watch: () => {},
-  closed: (file) => open.closeLater(kernel.fileWord(file, F.Aux)),
-  handleOf: (file) => kernel.fileWord(file, F.Target),
-  inodeOf: (file) => open.lockOf(kernel.fileWord(file, F.Aux)),
-})
-
-export function addFiles(calls: CombinedCalls, paths: Paths, open: OpenFiles): void {
-  const { files, kernel } = calls
-  const { computer } = open
-  const listings = new Listings()
-  const directoryOf = (file: number): number => files.inoOf(kernel.fileWord(file, F.Target))
-
-  calls.added[Kind.FOLDER] = {
-    type: FT_UNKNOWN,
-    read(_, file, into) {
-      if (isDirectory(kernel, file)) return -EISDIR
-      let count = 0
-      const end = open.move(paths.ticketOf(file), (row, position) => {
-        count = computer.read(open.fileOf(row), into, position)
-        return count < 0 ? count : position + count
-      })
-      return end === undefined ? -EBADF : Math.min(end, count)
-    },
-    readAt(_, file, into, position) {
-      if (isDirectory(kernel, file)) return -EISDIR
-      calls.moves(into.length)
-      const count = open.using(paths.ticketOf(file), (row) =>
-        computer.read(open.fileOf(row), into, position),
-      )
-      return count ?? -EBADF
-    },
-    ...writesFor(calls, paths, open),
-    name(file) {
-      const name = nameOf(file)
-      return typeof name === "string" ? name : UNREACHABLE
-    },
+/** Each answers a negative errno when it can't be. */
+export class HeldFiles {
+  private readonly listings = new Listings()
+  constructor(
+    private readonly open: OpenFiles,
+    private readonly core: Core,
+  ) {}
+  private get computer(): Computer {
+    return this.open.computer
   }
 
-  const statRow = calls.statRow.bind(calls)
-  calls.statRow = (file, out) => {
-    const ticket = paths.ticketOf(file)
-    if (ticket === NO_TICKET) return statRow(file, out)
-    const errno = open.withFile(ticket, ({ seen }, mounted) =>
-      describe(seen, placeOf(calls, { mounted, directory: directoryOf(file) }), out),
-    )
-    return errno ?? -EBADF
+  // Contents
+
+  read(held: Held, into: Uint8Array): number {
+    if (isDirectory(held)) return -EISDIR
+    let count = 0
+    const end = this.open.move(held.ticket, (row, position) => {
+      count = this.computer.read(this.open.fileOf(row), into, position)
+      return count < 0 ? count : position + count
+    })
+    return end === undefined ? -EBADF : Math.min(end, count)
   }
-  const roomOfRow = calls.roomOfRow.bind(calls)
-  calls.roomOfRow = (file, out) => {
-    const ticket = paths.ticketOf(file)
-    if (ticket === NO_TICKET) return roomOfRow(file, out)
-    const errno = open.withFile(ticket, ({ file }, { as }) =>
-      roomIn(computer.spaceOf(file), as, out),
-    )
-    return errno ?? -EBADF
+  readAt(held: Held, into: Uint8Array, position: number): number {
+    if (isDirectory(held)) return -EISDIR
+    const read = (row: number): number => this.computer.read(this.open.fileOf(row), into, position)
+    return this.open.using(held.ticket, read) ?? -EBADF
   }
-  const fdstat = calls.fdstat.bind(calls)
-  calls.fdstat = (p, fd, out) => {
-    const file = calls.fileOf(p, fd)
-    if (paths.ticketOf(file) === NO_TICKET) return fdstat(p, fd, out)
-    const flags = kernel.fileWord(file, F.Flags)
-    out.type = kernel.fileWord(file, F.Own)
-    out.hasPosition = true
-    out.flags = flags & FILE_FLAGS
-    out.access = (flags >> FILE_ACCESS) & (Access.READ | Access.WRITE)
-    return 0
+  write(held: Held, from: Uint8Array): number {
+    if (from.length === 0) return 0
+    const { computer, open } = this
+    const isAtEnd = isAppending(held)
+    let count = 0
+    const end = open.move(held.ticket, (row, position) => {
+      const to = open.fileFor(row, isAtEnd)
+      count = computer.write(to, from, isAtEnd ? AT_END : position)
+      if (count < 0) return count
+      return isAtEnd ? this.endOf(to, position + count) : position + count
+    })
+    return end === undefined ? -EBADF : count
   }
-  const seek = calls.seek.bind(calls)
-  calls.seek = (p, fd, offset, whence) => {
-    const file = calls.fileOf(p, fd)
-    const ticket = paths.ticketOf(file)
-    if (ticket === NO_TICKET) return seek(p, fd, offset, whence)
-    if (isPathOnly(kernel, file)) return -EBADF
-    const to = open.move(ticket, (row, position) => {
-      const from = baseOf(whence, position, () => computer.look(open.fileOf(row)))
+  /** Where a write to the end has ended. Others may have written behind it by now, and then that is only near. */
+  private endOf(file: number, otherwise: number): number {
+    const seen = this.computer.look(file)
+    return typeof seen === "number" ? otherwise : Number(seen.size)
+  }
+  writeAt(held: Held, from: Uint8Array, position: number): number {
+    // As on Linux, a file that is open for writing at the end is written there whatever the place.
+    const isAtEnd = isAppending(held)
+    const { computer, open } = this
+    const write = (row: number): number =>
+      computer.write(open.fileFor(row, isAtEnd), from, isAtEnd ? AT_END : position)
+    return open.using(held.ticket, write) ?? -EBADF
+  }
+  truncate(held: Held, size: number): number {
+    if (isPathOnly(held)) return -EBADF
+    if (!isWritten(held)) return -EINVAL
+    const cut = (row: number): number => this.computer.cut(this.open.fileOf(row), size)
+    return this.open.using(held.ticket, cut) ?? -EBADF
+  }
+  save(held: Held): number {
+    if (isPathOnly(held)) return -EBADF
+    const save = (row: number): number => this.computer.save(this.open.fileOf(row))
+    const errno = this.open.using(held.ticket, save) ?? -EBADF
+    // The descriptor is there, so it is one that only names the file. Nothing was written through it.
+    return errno === -EBADF ? 0 : errno
+  }
+  /** The new position. */
+  seek(held: Held, offset: number, whence: number): number {
+    if (isPathOnly(held)) return -EBADF
+    const to = this.open.move(held.ticket, (row, position) => {
+      const from = this.baseOf(whence, position, row)
       if (from < 0) return from
       return Number.isSafeInteger(from + offset) && from + offset >= 0 ? from + offset : -EINVAL
     })
     return to ?? -EBADF
   }
-  const list = calls.list.bind(calls)
-  calls.list = (p, fd, cookie, sink) => {
-    const file = calls.fileOf(p, fd)
-    const ticket = paths.ticketOf(file)
-    if (ticket === NO_TICKET) return list(p, fd, cookie, sink)
-    if (isPathOnly(kernel, file)) return -EBADF
-    if (!isDirectory(kernel, file)) return -ENOTDIR
-    return open.withFile(ticket, (entry) => listIn(ticket, entry, cookie, sink)) ?? -EBADF
+  /** The position, or where the file ends, as `whence` says. It moves nothing. */
+  placeAt({ ticket }: Held, whence: number): number {
+    let place = -EBADF
+    this.open.move(ticket, (row, position) => {
+      place = this.baseOf(whence, position, row)
+      return position
+    })
+    return place
   }
-  type Sink = Parameters<typeof list>[3]
-  function listIn(ticket: number, entry: Entry, cookie: number, sink: Sink): number {
+  private baseOf(whence: number, position: number, row: number): number {
+    if (whence === Whence.SET) return 0
+    if (whence === Whence.CUR) return position
+    if (whence !== Whence.END) return -EINVAL
+    const seen: Seen | number = this.computer.look(this.open.fileOf(row))
+    return typeof seen === "number" ? seen : Number(seen.size)
+  }
+  /** Before the kernel changes the flags. The descriptor has to be there before the flag says that it is used. */
+  prepareFlags(held: Held, flags: number): number {
+    if (!isWritten(held)) return 0
+    const isAtEnd = (flags & FdFlag.APPEND) !== 0
+    const next = (held.flags & SAVING_FLAGS) | (flags & FdFlag.APPEND)
+    const wanted = flagsFor(held.flags >> FILE_ACCESS, next)
+    return this.open.using(held.ticket, (row) => this.open.makeFor(row, isAtEnd, wanted)) ?? -EBADF
+  }
+
+  // What it is
+
+  stat({ ticket }: Held, { device }: Where, out: Stat): number {
+    const tell = ({ seen }: Entry, mounted: Mounted): number =>
+      describe(seen, placeOf({ mounted, device }), out)
+    return this.open.withFile(ticket, tell) ?? -EBADF
+  }
+  room({ ticket }: Held, out: Room): number {
+    const tell = ({ file }: Entry, { as }: Mounted): number =>
+      roomIn(this.computer.spaceOf(file), as, out)
+    return this.open.withFile(ticket, tell) ?? -EBADF
+  }
+  chmod(held: Held, { caller }: Where, mode: number): number {
+    if (isPathOnly(held)) return -EBADF
+    const change = (end: Entry, mounted: Mounted): number =>
+      changeMode(this.computer, { end, mounted, caller }, mode)
+    return this.open.withFile(held.ticket, change) ?? -EBADF
+  }
+  setTimes(held: Held, { caller }: Where, atime: NewTime, mtime: NewTime): number {
+    if (isPathOnly(held)) return -EBADF
+    const change = (end: Entry, mounted: Mounted): number =>
+      changeTimes(this.computer, { end, mounted, caller }, atime, mtime)
+    return this.open.withFile(held.ticket, change) ?? -EBADF
+  }
+
+  // Directories
+
+  list(held: Held, cookie: number, sink: Sink): number {
+    if (isPathOnly(held)) return -EBADF
+    if (!isDirectory(held)) return -ENOTDIR
+    const { ticket } = held
+    return this.open.withFile(ticket, (entry) => this.listIn(ticket, entry, cookie, sink)) ?? -EBADF
+  }
+  private listIn(ticket: number, entry: Entry, cookie: number, sink: Sink): number {
     const names = (): readonly string[] | number =>
-      entry.isShut ? [] : computer.namesIn(entry.file)
-    const listing = listings.of(ticket, cookie, names)
+      entry.isShut ? [] : this.computer.namesIn(entry.file)
+    const listing = this.listings.of(ticket, cookie, names)
     if (typeof listing === "number") return listing
     const own = inodeOf(entry.seen)
     if (cookie < Place.SELF && !sink(".", own, FT_DIR, Place.SELF)) return 0
     if (cookie < Place.ABOVE && !sink("..", NO_INODE, FT_DIR, Place.ABOVE)) return 0
     for (let i = firstAfter(listing, cookie); i < listing.names.length; i++)
-      if (!tellName(entry, listing.names[i]!, listing.places[i]!, sink)) return 0
+      if (!this.tellName(entry, listing.names[i]!, listing.places[i]!, sink)) return 0
     return 0
   }
-  function tellName({ file, seen }: Entry, name: string, place: number, sink: Sink): boolean {
-    const child = computer.lookAt(file, name)
+  private tellName({ file, seen }: Entry, name: string, place: number, sink: Sink): boolean {
+    const child = this.computer.lookAt(file, name)
     if (child === -ENOENT) return true
     // Another file system has numbers of its own, and it can be one that programs may not know of.
     if (typeof child === "number" || child.dev !== seen.dev)
       return sink(name, NO_INODE, FT_UNKNOWN, place)
     return sink(name, inodeOf(child), shownType(child), place)
   }
-  const getcwd = calls.getcwd.bind(calls)
-  calls.getcwd = (p) => {
-    for (;;) {
-      const file = kernel.proc(p.home, P.Cwd) - 1
-      const ticket = paths.ticketOf(file)
-      if (ticket === NO_TICKET) return getcwd(p)
-      const path = workingIn(file, ticket)
-      // Another thread may have left the directory meanwhile, and then the row can be somebody else's file.
-      if (kernel.proc(p.home, P.Cwd) - 1 === file && paths.ticketOf(file) === ticket) return path
-    }
-  }
-  function workingIn(file: number, ticket: number): string | number {
-    const errno = open.withFile(ticket, ({ seen }) => (seen.nlink === 0n ? -ENOENT : 0))
-    return errno === 0 ? nameOf(file) : (errno ?? -ENOENT)
+  /** The path of the directory in which a process works. */
+  workingIn(ticket: number, where: Pick<Where, "slot" | "directory">): string | number {
+    const isThere = ({ seen }: Entry): number => (seen.nlink === 0n ? -ENOENT : 0)
+    const errno = this.open.withFile(ticket, isThere)
+    return errno === 0 ? this.nameOf(ticket, where) : (errno ?? -ENOENT)
   }
   /** The path of an open file for programs. */
-  function nameOf(file: number): string | number {
-    const place = files.pathOf(directoryOf(file))
+  nameOf(ticket: number, where: Pick<Where, "slot" | "directory">): string | number {
+    const place = this.core.pathOf(where)
     if (typeof place === "number") return place
-    const below = open.withFile(paths.ticketOf(file), belowTop)
+    const below = this.open.withFile(ticket, (entry, mounted) => this.belowTop(entry, mounted))
     if (typeof below === "string") return place + below
     return below ?? -ENOENT
   }
+  /** What a link of `/proc` says about it. */
+  shownName(ticket: number, where: Pick<Where, "slot" | "directory">): string {
+    const name = this.nameOf(ticket, where)
+    return typeof name === "string" ? name : UNREACHABLE
+  }
   /** The path of a file from the folder on. Somebody can rename both meanwhile, so the folder's own path is read twice. */
-  function belowTop({ file }: Entry, { folder }: Mounted): string | number {
+  private belowTop({ file }: Entry, { folder }: Mounted): string | number {
+    const { computer } = this
     for (;;) {
       const top = computer.pathOf(folder.top)
       const path = computer.pathOf(file)
@@ -187,11 +225,4 @@ export function addFiles(calls: CombinedCalls, paths: Paths, open: OpenFiles): v
       return path.startsWith(`${from}/`) ? path.slice(from.length) : -ENOENT
     }
   }
-}
-function baseOf(whence: number, position: number, look: () => Seen | number): number {
-  if (whence === Whence.SET) return 0
-  if (whence === Whence.CUR) return position
-  if (whence !== Whence.END) return -EINVAL
-  const seen = look()
-  return typeof seen === "number" ? seen : Number(seen.size)
 }

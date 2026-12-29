@@ -5,6 +5,7 @@ import { type BunPlugin, Glob } from "bun"
 import { ADAPTERS } from "../adapters/folder.ts"
 import { Kernel } from "./names.ts"
 import { copyCore } from "../core/files.ts"
+import { LANES_FILE } from "../../../kernel/core/source.ts"
 import { FOLDER_FOR_PAGES } from "../core/builds.ts"
 import { LAB, PACKAGE } from "./places.ts"
 import { buildTodaySite } from "./today.ts"
@@ -50,7 +51,7 @@ const newEntries = (more: Entries): Entries => ({
   "disk-worker.js": join(TERMINALS, "disk-worker.ts"),
   "admission-worker.js": join(LAB, "combined/admission-worker.ts"),
   "lane-worker.js": join(LAB, "threads/lane/worker.ts"),
-  "runner.js": join(LAB, "threads/lane/runner.ts"),
+  "runner.js": join(PACKAGE, "kernel/lane/runner.ts"),
   ...ADAPTER_FILES,
   ...more,
 })
@@ -105,8 +106,9 @@ const LATER: Partial<Record<Site, readonly string[]>> = {
 
 /** `lock.ts` then looks whether the lock is used rightly. Builds for timings leave it out, as what ships does. */
 const CHECKED = { LOCK_CHECKS: "true" }
-const MODULES = "core"
-/** `hosts/page-core-in-rust.ts` gets the core from there. */
+/** Beside the page, with all builds. */
+export const MODULES = "core"
+/** `hosts/core-place.ts` has it. */
 export const CORE_PLACE = `/${MODULES}/${FOLDER_FOR_PAGES}`
 export const WITH_RUST = { CORE_PLACE: JSON.stringify(CORE_PLACE) }
 export interface SiteOptions {
@@ -120,29 +122,35 @@ export async function buildSite(
   { isChecked = false, modules }: SiteOptions = {},
 ): Promise<void> {
   if (site === Site.Today) return buildTodaySite(out)
-  const entries = Object.entries(ENTRIES[site]())
   // The core page chooses between builds itself, without a system.
   const getsRust = modules !== undefined && site !== Site.Core
   const define = { ...(isChecked && CHECKED), ...(getsRust && WITH_RUST) }
-  const laterIn = (name: string): readonly string[] | undefined =>
-    name === "page.js" ? LATER[site] : undefined
-  const plugins = getsRust ? COMMON.concat(coreOfSite) : COMMON
-  await Promise.all(
-    entries.map(([name, source]) =>
-      bundle(source, join(out, name), { define, plugins, later: laterIn(name) }),
-    ),
-  )
+  await buildScripts(site, out, { define, plugins: getsRust ? COMMON.concat(coreOfSite) : COMMON })
   await cp(join(PACKAGE, "interrupt/wafflify.wasm"), join(out, "wafflify.wasm"))
   if (site === Site.Core) return copyCore(join(out, MODULES), modules)
   if (!getsRust) return
   await copyCore(join(out, MODULES), modules)
   await mustAskForRust(out)
 }
+/** The page and its Workers, without the Wasm modules beside them. */
+export async function buildScripts(
+  site: Exclude<Site, typeof Site.Today>,
+  out: string,
+  { define = {}, plugins = COMMON }: Partial<Pick<Bundling, "define" | "plugins">> = {},
+): Promise<void> {
+  const laterIn = (name: string): readonly string[] | undefined =>
+    name === "page.js" ? LATER[site] : undefined
+  await Promise.all(
+    Object.entries(ENTRIES[site]()).map(([name, source]) =>
+      bundle(source, join(out, name), { define, plugins, later: laterIn(name) }),
+    ),
+  )
+}
 /** A page that knows nothing of the core in Rust would have the other one, and nobody would notice. */
 export async function mustAskForRust(out: string): Promise<void> {
-  // Any of them, because the page may be split.
+  // Any of them, because the page may be split. Only what loads that core has the name of this file.
   for await (const file of new Glob("*.js").scan(out))
-    if ((await Bun.file(join(out, file)).text()).includes(CORE_PLACE)) return
+    if ((await Bun.file(join(out, file)).text()).includes(LANES_FILE)) return
   throw new Error(`${out}: this page can't have the core in Rust`)
 }
 
@@ -170,21 +178,21 @@ const filesAtRoot: BunPlugin = {
   },
 }
 const COMMON: readonly BunPlugin[] = [receipts, testsInPage, filesAtRoot]
-/** What asks for the core in Rust, in the place of what asks for none. */
-export const coreOfSite: BunPlugin = {
-  name: "the core of the site",
+/** What asks for the core in Rust, in the place of what asks for none. `system` is the file for whoever starts it as in a product. */
+export const coreInRust = (system: string): BunPlugin => ({
+  name: "the core in Rust",
   setup(build) {
-    // Where a page starts the system as in a product.
-    const system = { path: join(HOSTS, "system.ts") }
+    const started = { path: join(HOSTS, system) }
     build.onResolve({ filter: /^\.\.\/system\.ts$/ }, ({ importer }) =>
-      importer === MACHINE ? system : undefined,
+      importer === MACHINE ? started : undefined,
     )
     const page = { path: join(HOSTS, "page-core-in-rust.ts") }
     build.onResolve({ filter: /\/page-core\.ts$/ }, () => page)
     const worker = { path: join(HOSTS, "core-from-in-rust.ts") }
     build.onResolve({ filter: /\/core-from\.ts$/ }, () => worker)
   },
-}
+})
+export const coreOfSite = coreInRust("system.ts")
 interface Bundling {
   readonly define: Readonly<Record<string, string>>
   readonly plugins: readonly BunPlugin[]

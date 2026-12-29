@@ -1,10 +1,13 @@
 /** The kernel's tables with files and nothing else, and a disk in the same thread. There is no Worker, so there are no programs. */
+import { fillOnPage } from "../kernel/page/own/fill-on-page.ts"
 import { SystemImage } from "../kernel/late/system-image.ts"
 import type { Machine } from "../kernel/page/api/page.ts"
 import type { LastCalls } from "../kernel/page/own/last-calls.ts"
 import { PageFiles } from "../kernel/page/page-files.ts"
 import { addedTo } from "../kernel/core-install.ts"
 import {
+  Durable,
+  formatFiles,
   DISK_OWNER,
   DiskState,
   Head,
@@ -16,7 +19,6 @@ import {
   PAGE,
   PAGE_OWNER,
   ROOT_INO,
-  SharedStore,
   StoreErrno,
   USER,
 } from "../kernel/core.ts"
@@ -102,6 +104,7 @@ export function memoryMachine(isOnDisk: boolean, maxBytes: number, lastCalls: La
   const files = new PageFiles(memory, at, lastCalls)
   files.actFor(0, 0)
   files.chown(ROOT_INO, "/", USER, USER)
+  const fill = fillOnPage(files)
   void disk?.run()
   return {
     kernel,
@@ -110,9 +113,12 @@ export function memoryMachine(isOnDisk: boolean, maxBytes: number, lastCalls: La
     watches: () => addedTo(kernel).watches,
     serveGraphics: () => {},
     dropGraphics: () => {},
-    bring: () => Promise.resolve(-StoreErrno.IO),
+    // The folder holds the file through this call. There is no supplier for a file without staged bytes.
+    bring: (row, source, _signal, given) =>
+      given ? fill(row, source, given.bytes) : Promise.resolve(-StoreErrno.IO),
     compileAhead: () => Promise.resolve(),
     placeCopies: () => {},
+    remember: () => {},
     packedProblem: () => undefined,
     openLanes: () => Promise.reject(new Error("no program can start here")),
     stop: () => {
@@ -123,7 +129,7 @@ export function memoryMachine(isOnDisk: boolean, maxBytes: number, lastCalls: La
 }
 /** A small budget has fewer pages than the smallest store. The first ones are nobody's then. */
 function formatFor(memory: SharedArrayBuffer, at: KernelLayout, most: number): void {
-  SharedStore.format(memory, at, false)
+  formatFiles(memory, at, Durable.NO)
   if (at.pages > FEWEST_PAGES || most >= FEWEST_PAGES) return
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   w[Head.PAGE_HIGH] = at.pages - most

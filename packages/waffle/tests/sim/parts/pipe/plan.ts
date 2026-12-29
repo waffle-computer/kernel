@@ -41,6 +41,9 @@ export const isTrying = (plan: PipePlan, actor: number): boolean =>
   (actor < readerOf(plan, 0) ? plan.writersTry : plan.readersTry) ?? false
 export const pageOf = (plan: PipePlan): number =>
   plan.pageReads ? borrowerOf(plan) - 1 : undertakerOf(plan)
+/** With several readers, the first one has begun no program. So nobody shows it bytes, and its long reads take several steps. */
+export const hasBegun = (plan: PipePlan, actor: number): boolean =>
+  plan.reads.length === 1 || actor !== readerOf(plan, 0)
 export const actorsOf = (plan: PipePlan): number =>
   processesOf(plan) + Number(plan.ends !== undefined)
 
@@ -80,6 +83,8 @@ export enum Saw {
   BYTES = FIRST_OF_PART + 4,
   /** How many open files for writing there are. All processes here share one. */
   WRITERS = FIRST_OF_PART + 5,
+  /** Which Worker has a block on loan for a long write, or `NOBODY`. Only the core in Rust lends them. */
+  LOAN = FIRST_OF_PART + 6,
 }
 
 export const letterOf = (writer: number, count: number): number =>

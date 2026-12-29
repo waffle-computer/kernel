@@ -1,9 +1,9 @@
 import { ALONE, Change, OF_OPEN_FILES, type Witness } from "./witness.ts"
-import { DirSink, Errno, FileType, LockKind, OpenFlag, ROOT_INO, SOURCE_WORDS, Stat, Store, Time } from "../store.ts"
+import { type DirSink, Errno, FileType, LockKind, OpenFlag, ROOT_INO, SOURCE_WORDS, type Stat, type Store, Time } from "../store.ts"
 import { highOf, lowOf, putNs, TIME_NOW } from "../time.ts"
 import type { ComputedFiles } from "./computed.ts"
 import {
-  BUCKET_NAMES, COLD_MAP, COMPUTED, DentryField as D, DentryFlag, DIRECT_PAGES, DiskState, Durable, END, FIRST_VOLUME, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, Layout,
+  BUCKET_NAMES, COLD_MAP, COMPUTED, DentryField as D, DentryFlag, DIRECT_PAGES, DiskState, Durable, FIRST_VOLUME, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, type Layout,
   fileAt, FIRST_COOKIE, HAS_SOURCE, LAST_COOKIE, LAST_FILE, LONG_COPY, LONGEST_PATH, MapPage, MEMORY_SHARE, ModeFlag, MOST_LINK_TEXT, MountField, NAME_LENGTH, OVERFLOW_WORDS,
   OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, PERMISSIONS, PLACES_LOST_LEAST, ROOM_TRIES, STEP_LOOKS, STEP_PAGES, UNDO_PAIRS, WRITE_PAGES,
 } from "./layout.ts"
@@ -180,31 +180,6 @@ export class SharedStore implements Store {
   }
   get uid(): number {
     return this.paths.who[Who.UID]!
-  }
-
-  /** Make an empty file system. Before any other Worker sees the memory. */
-  static format(memory: SharedArrayBuffer, at: Layout, durable: boolean): void {
-    const w = new Int32Array(memory, at.base * 4)
-    w[Head.PAGE_AT] = at.page
-    w[Head.PAGES] = at.pages
-    w[Head.INODE_HIGH] = ROOT_INO + 1
-    w[Head.NEXT_FILE] = ROOT_INO + 1
-    w[Head.DENTRY_HIGH] = 1
-    w[Head.PAGE_HIGH] = 1
-    w[Head.HANDLE_HIGH] = 1
-    w[Head.PAGES_LEFT] = at.pages - 1
-    w[Head.DIRTY_INODES] = w[Head.DIRTY_DENTRIES] = w[Head.DIRTY_PAGES] = END
-    w[Head.DURABLE] = durable ? Durable.DISK : Durable.NO
-    w[mountRow(FIRST_VOLUME) + MountField.LIMIT] = Math.floor(at.pages * MEMORY_SHARE)
-    w[Head.DISK_IDLE] = DiskState.AWAKE
-    const root = at.inode + ROOT_INO * I.WORDS
-    w[root + I.MODE] = (FileType.DIR << 16) | 0o755
-    w[root + I.NLINK] = 2
-    w[root + I.PARENT] = ROOT_INO
-    w[root + I.COOKIE] = FIRST_COOKIE
-    w[root + I.FILE] = ROOT_INO
-    const now = Date.now()
-    for (const time of [root + I.ATIME, root + I.MTIME, root + I.CTIME, Head.LATEST]) w.set([lowOf(now), highOf(now)], time)
   }
 
   // ---- The operation frame ----

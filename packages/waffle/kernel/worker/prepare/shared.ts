@@ -1,5 +1,9 @@
 /** What `prepare.ts` does for a program with threads, whose memory is not its own. */
 import {
+  admittedMaximumPages,
+  PROGRAM_MAX_MEMORY_PAGES,
+} from "../../../memory/shared-memory-limits.ts"
+import {
   Additions,
   afterStart,
   CLEAR_TYPE,
@@ -73,6 +77,9 @@ export function prepareShared(
   const code = module.part(Section.CODE)
   if (!code || module.part(Section.MEMORY)) fail("it needs one memory")
   if (!(imported.flags & SHARED)) fail("an imported memory that is not shared")
+  const { initial: pages, most: declared = 0 } = imported
+  const most = admittedMaximumPages(pages, declared)
+  if (most === undefined) fail(`a shared memory that begins with ${pages} pages`)
   // The kernel would call it outside of any process.
   if (strict && exportedFunction(module, START) !== undefined) fail(`an export named ${START}`)
   const table = module.count(Section.TABLE, Kind.TABLE)
@@ -129,12 +136,18 @@ export function prepareShared(
   if (tables) module.replace(Section.TABLE, tables.section.concat(new Uint8Array(calls)))
   else module.append(Section.TABLE, calls)
   if (extra) module.append(Section.GLOBAL, ...extra.globals.map(({ first }) => counter(first)))
-  const pages = imported.initial
   // Without an answer there may be some, and where they are is known only when an instance is made.
   const { length } = firstMemory(module, pages) ?? { length: 1 }
   return {
     pieces: module.pieces,
-    first: { pages, from: 0, bytes: new Uint8Array(0), length },
+    first: {
+      pages,
+      // The import takes any memory from here on, and says no more what the program has declared.
+      ...(most > PROGRAM_MAX_MEMORY_PAGES && { most }),
+      from: 0,
+      bytes: new Uint8Array(0),
+      length,
+    },
     outside: undefined,
     // Bytes that the engine itself puts into the memory would be missing in the next run.
     again: !functions.lasting && length === 0,

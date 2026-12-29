@@ -1,14 +1,5 @@
 import type { Past, Volume } from "./tab.ts"
-import {
-  DIR_MODE,
-  FILE_MODE,
-  KEPT,
-  makesLate,
-  type Model,
-  needsKept,
-  type Op,
-  OpKind,
-} from "./model.ts"
+import { DIR_MODE, FILE_MODE, KEPT, type Model, needsKept, type Op, OpKind } from "./model.ts"
 
 export interface WriterReport {
   /** Nothing that happens now reaches a program any more. */
@@ -26,8 +17,9 @@ export interface WriterReport {
   misread(what: string): void
   /** A number or a time that the volume gave a file breaks a promise. */
   misgiven(what: string): void
-  /** An `fsync` answered 0. */
+  /** An `fsync` answered 0, or an error. */
   saved(): void
+  notSaved(result: number): void
 }
 
 const NOTHING_CHANGED = 0
@@ -61,6 +53,7 @@ function describe({ kind, path, to, at, length, ms, busy, isCutOff }: Op): strin
     case OpKind.REST:
       return `${during}${kind} ${ms} ms`
     case OpKind.SYNC:
+    case OpKind.FORGET_LOSS:
       return `${during}${kind}`
     case OpKind.UNLINK:
     case OpKind.SYMLINK:
@@ -138,8 +131,7 @@ export class Writer {
   }
 
   private canMake(op: Op): boolean {
-    if (needsKept(op)) return this.kept !== undefined
-    return !makesLate(op) || this.volume.hasLate
+    return !needsKept(op) || this.kept !== undefined
   }
 
   private get since(): number {
@@ -153,6 +145,9 @@ export class Writer {
     switch (kind) {
       case OpKind.SYNC:
         this.sync()
+        return
+      case OpKind.FORGET_LOSS:
+        volume.forgetLoss()
         return
       case OpKind.WRITE:
         this.withContents(op, (handle) => {
@@ -409,6 +404,7 @@ export class Writer {
       if (this.report.isOver()) return
       if (result < 0) {
         this.refused("sync", result, since)
+        this.report.notSaved(result)
         return
       }
       this.report.note(`sync of state ${latest} answers 0`)

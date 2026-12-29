@@ -13,7 +13,7 @@ import {
   STEP_LOOKS,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Change } from "../../../kernel/core-ts/files/src/shared/witness.ts"
-import { FdFlag, Open, SetTime } from "../../../kernel/abi/wire.ts"
+import { ENOTSUP, FdFlag, Open, SetTime } from "../../../kernel/abi/wire.ts"
 import { ROOT_INO } from "../../../kernel/core-ts/files/src/store.ts"
 import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import {
@@ -37,6 +37,7 @@ import { Core, coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
+import { FOLDER, mountOutside } from "./outside.ts"
 import { toRead } from "./polling.ts"
 import { BUFFER } from "./program.ts"
 import {
@@ -163,6 +164,15 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("nothing for a stranger", program.inotify(), 0)
     f.equal("a secret", program.observe(0, "/etc/shadow", READ), -Errno.ACCES)
     isGood(f, h, "inotify_init1", "inotify_rm_watch", "fd_read")
+  },
+  "nobody watches a folder of the computer, and nobody but the kernel has to know that"(f) {
+    const [h, program] = programOf()
+    mountOutside(h.world.files)
+    const fd = program.inotify(Flag.NONBLOCK)!
+    for (const path of [FOLDER, `${FOLDER}/a`])
+      f.equal(path, program.observe(fd, path, ALL_CHANGES), -ENOTSUP)
+    f.equal("the directory in which it is", program.observe(fd, "/open", ALL_CHANGES), 1)
+    isGood(f, h, "inotify_add_watch")
   },
   "what happens in a directory"(f) {
     const [h, program] = programOf()

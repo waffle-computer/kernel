@@ -12,6 +12,7 @@ import { bootEndCases } from "./boot/end-cases.ts"
 import { catalogCases } from "./catalog/cases.ts"
 import { copiesCases } from "./catalog/copies-cases.ts"
 import { partsCases } from "./catalog/parts-cases.ts"
+import { rememberedCases } from "./catalog/remembered-cases.ts"
 import { commandCases } from "./commands/cases.ts"
 import { filesCases } from "./files/cases.ts"
 import { lateFileCases } from "./late-files/cases.ts"
@@ -29,6 +30,7 @@ import { mountCases } from "./mounts/cases.ts"
 import { networkCases } from "./network/cases.ts"
 import { outsideCases } from "../../../page/network/cases.ts"
 import { observeCases } from "./observe/cases.ts"
+import { refusedCases } from "./observe/refused-cases.ts"
 import { pageFilesCases } from "./page-files/cases.ts"
 import { signalCases } from "./page-files/signal-cases.ts"
 import { rootedCases } from "./rooted/cases.ts"
@@ -40,11 +42,13 @@ import { programCases } from "../../../page/programs/cases.ts"
 import "./tabs/in-page.ts"
 // For the suite `page-life`.
 import "../../../page/page-life/cleared-end.ts"
+import "../../../page/page-life/kept.ts"
+import "../../../page/page-life/stopped.ts"
 
 const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   adapters: adapterCases.concat(portCases, aheadCases),
   boot: bootCases.concat(bootEndCases),
-  catalog: catalogCases.concat(partsCases, copiesCases),
+  catalog: catalogCases.concat(partsCases, copiesCases, rememberedCases),
   commands: commandCases,
   files: filesCases,
   "late-files": lateFileCases,
@@ -56,7 +60,7 @@ const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   mounts: mountCases,
   network: networkCases,
   outside: outsideCases,
-  observe: observeCases,
+  observe: observeCases.concat(refusedCases),
   "page files": pageFilesCases.concat(signalCases),
   programs: programCases,
   rooted: rootedCases,
@@ -94,9 +98,13 @@ async function locksNow() {
 }
 
 const pageCases = {
-  /** `fails` is the reason why the kernel fails it. */
   list: () =>
-    Array.from(all, ([name, { fails, isLarge = false }]) => ({ name, known: fails, isLarge })),
+    Array.from(all, ([name, { fails, failsInTypeScript, isLarge = false }]) => ({
+      name,
+      fails,
+      failsInTypeScript,
+      isLarge,
+    })),
   /** Answers what is wrong, or nothing. The volumes that the case has made are gone then. */
   async run(name: string): Promise<string | undefined> {
     const { right, got } = all.get(name)!

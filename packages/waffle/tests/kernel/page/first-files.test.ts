@@ -1,0 +1,336 @@
+/** The files that a system begins with: a start makes the same ones whatever the core is written in, also after another start, or half of one. */
+import { afterAll, expect, test } from "bun:test"
+import { Open } from "../../../kernel/abi/wire.ts"
+import { Making } from "../../../kernel/core/making.ts"
+import { installImage, installNow, SystemImage } from "../../../kernel/late/system-image.ts"
+import { PageFiles } from "../../../kernel/page/page-files.ts"
+import { Errno, isVfsErrnoError } from "../../../vfs/errno.ts"
+import { MemoryFile } from "../../store/memory-file.ts"
+import {
+  Access,
+  Durable,
+  Files,
+  formatFiles,
+  Head,
+  Kernel,
+  kernelLayout,
+  newMemory,
+  PAGE_OWNER,
+  PageInRust,
+  SOURCE_WORDS,
+  StoreErrno,
+} from "../core.ts"
+import { isInRust } from "../core/files.ts"
+import { treeOf, unlike } from "../core/whole-tree.ts"
+import { NearDisk } from "../late/near-disk.ts"
+import { LockKeeper } from "../lock-keeper.ts"
+import { chooseForFile } from "../scene.ts"
+import { memoryFor, pageCore } from "./api/memory.ts"
+import { NO_END } from "./api/start-later.ts"
+import { Beside } from "./beside.ts"
+
+await chooseForFile(afterAll)
+
+const AT = kernelLayout({ pages: 512, processes: 32 })
+/** Nobody else has these numbers. */
+const [KEEPER, TYPESCRIPT] = [PAGE_OWNER + 3, 1]
+/** So many that their names take several parts of the list. */
+const NAMES = 60
+const text = new TextEncoder()
+const testInRust = test.skipIf(!isInRust())
+
+/** A system with these programs, each at a path in `/usr/bin` and one in `/bin`. `version` says which bytes they have. */
+const imageOf = (names: readonly string[], version: number): SystemImage =>
+  new SystemImage({
+    entries: names.map((name, i) => ({
+      name,
+      source: new Int32Array(SOURCE_WORDS).fill(version * 1000 + i),
+      paths: [`/usr/bin/${name}`, `/bin/${name}`],
+      at: 0,
+      size: version * 1000 + i,
+    })),
+    bytes: new SharedArrayBuffer(1),
+  })
+const MANY = Array.from({ length: NAMES }, (_, i) => `a-program-with-a-long-name-${i}`)
+const FIRST = imageOf(MANY.concat("sh", "cat"), 1)
+/** An update has other bytes, one program more, and most of the old ones no longer. */
+const NEXT = imageOf(MANY.slice(40).concat("sh", "ls"), 2)
+
+const ends: (() => void)[] = []
+afterAll(() => {
+  for (const end of ends.splice(0)) end()
+})
+/** The page of a new system whose files are in this volume, or only in memory. */
+function pageOn(volume?: MemoryFile) {
+  const { memory, core } = memoryFor(AT)
+  let near: NearDisk | undefined
+  if (volume) {
+    near = new NearDisk(memory, AT, true, volume)
+    ends.push(() => near!.end())
+  } else formatFiles(memory, AT, Durable.NO)
+  const kernel = new Kernel(memory, AT, PAGE_OWNER)
+  kernel.mutex.mayPark = false
+  const files = new PageFiles(memory, AT, NO_END, pageCore(kernel, core)?.files)
+  /** Saves all and ends the disk Worker, as a page that is closed. */
+  const close = (): void => {
+    near!.forget()
+    near!.end()
+  }
+  /** Lines about files alone. What waits for the disk or stays in memory is different with each. */
+  const tree = (): readonly string[] =>
+    linesOf(files, near && ((): void => void near!.disk.serveLoads()))
+  return { memory, kernel, files, tree, close, core, beside: new Beside(memory, AT) }
+}
+/** `work` comes before each step of the page, also before one that is done again. */
+function atEachStep(files: PageFiles, work: () => void): void {
+  const patient = files.patient.bind(files)
+  files.patient = (step) =>
+    patient(() => {
+      work()
+      return step()
+    })
+}
+const linesOf = (files: Files, bring?: () => void): readonly string[] =>
+  treeOf({ files }, new Map(), bring)
+    .filter((line) => line.startsWith("/"))
+    .map((line) => line.replace(/, (saved|to save)/, ""))
+/** What TypeScript makes of these images, one after the other, without waiting for anything. */
+function wantedOf(...images: readonly SystemImage[]): readonly string[] {
+  const memory = newMemory(AT)
+  formatFiles(memory, AT, Durable.NO)
+  const files = new Files(memory, AT, TYPESCRIPT)
+  for (const image of images) installNow(files, image)
+  return linesOf(files)
+}
+const expectSame = (got: readonly string[], want: readonly string[]): void =>
+  expect(unlike(want, got)).toEqual([])
+
+test("files in memory begin with the directories, the devices and all programs", async () => {
+  const { files, tree } = pageOn()
+  await installImage(files, FIRST)
+  expectSame(tree(), wantedOf(FIRST))
+  expect(files.handles()).toEqual([])
+})
+
+test("a volume has the same after each start, and an update takes the programs away that it no longer has", async () => {
+  const volume = new MemoryFile()
+  for (const [image, ...before] of [[FIRST], [FIRST], [NEXT, FIRST]]) {
+    const { files, tree, close } = pageOn(volume)
+    await installImage(files, image!)
+    expect(files.handles()).toEqual([])
+    expectSame(tree(), wantedOf(...before, image!))
+    close()
+  }
+})
+
+test("an update leaves what somebody has put in the place of a program, and names of others", async () => {
+  const volume = new MemoryFile()
+  const first = pageOn(volume)
+  await installImage(first.files, FIRST)
+  first.close()
+
+  const second = pageOn(volume)
+  await installImage(second.files, FIRST)
+  const bytes = text.encode("#!/bin/sh\n")
+  second.beside.make([
+    { kind: Making.TEXT, path: "/usr/bin/mine", mode: 0o755, bytes },
+    { kind: Making.LINK, path: "/usr/bin/link", target: "cat" },
+  ])
+  const { system } = second.beside
+  // One of the image with other bytes is a program of its own from then on.
+  for (const name of ["cat", "sh"]) {
+    expect(system.unlink(`/usr/bin/${name}`)).toBe(0)
+    expect(system.write(`/usr/bin/${name}`, bytes)).toBe(bytes.length)
+  }
+  second.close()
+
+  const third = pageOn(volume)
+  await installImage(third.files, NEXT)
+  const names = third
+    .tree()
+    .map((line) => line.slice(0, line.indexOf(":")))
+    .filter((path) => path.startsWith("/usr/bin/") || path.startsWith("/bin/"))
+  const own = ["/usr/bin/mine", "/usr/bin/link", "/usr/bin/cat"]
+  const wanted = NEXT.entries.flatMap(({ paths }) => paths).concat(own)
+  expect(names.toSorted()).toEqual(wanted.toSorted())
+  const { system: reader } = third.beside
+  for (const name of ["cat", "sh", "mine"])
+    expect(reader.stat(`/usr/bin/${name}`)).toMatchObject({ size: bytes.length })
+  third.close()
+})
+
+test("a start goes on when others have the lock at each of its steps, and leaves nothing open", async () => {
+  const volume = new MemoryFile()
+  const first = pageOn(volume)
+  await installImage(first.files, FIRST)
+  first.close()
+  const { files, tree, close } = pageOn(volume)
+  const others = new LockKeeper(files, KEEPER)
+  // Only for as long as `work` takes, because the disk is in this thread too, and waits for the lock without an end.
+  const whileKept = <T>(work: () => T): T => {
+    others.take()
+    try {
+      return work()
+    } finally {
+      others.drop()
+    }
+  }
+  const [patient, readdir] = [files.patient.bind(files), files.readdir.bind(files)]
+  let refused = 0
+  files.patient = (work) => {
+    let tries = 0
+    return patient(() => {
+      if (tries++ > 0) return work()
+      refused++
+      return whileKept(work)
+    })
+  }
+  // In TypeScript the directory was opened in the same step.
+  files.readdir = (...given) => {
+    files.readdir = readdir
+    return whileKept(() => readdir(...given))
+  }
+  await installImage(files, NEXT)
+  expect(refused).toBeGreaterThan(1)
+  expect(files.handles()).toEqual([])
+  expectSame(tree(), wantedOf(FIRST, NEXT))
+  close()
+})
+
+test("a full disk is no reason to refuse any of it", async () => {
+  const volume = new MemoryFile()
+  for (const [image, ...before] of [[FIRST], [NEXT, FIRST]]) {
+    const { files, tree, close } = pageOn(volume)
+    const { w } = files
+    atEachStep(files, () => {
+      w[Head.FULL] = StoreErrno.NOSPC
+      // Nothing has changed since, so whoever needs room is refused without another look.
+      w[Head.FULL_AT] = w[Head.CHANGES]!
+    })
+    await installImage(files, image!)
+    expectSame(tree(), wantedOf(...before, image!))
+    w[Head.FULL] = 0
+    close()
+  }
+})
+
+test("a start that is given up while others keep the lock makes nothing more", async () => {
+  const { files, tree } = pageOn()
+  const before = tree()
+  const others = new LockKeeper(files, KEEPER)
+  others.take()
+  const over = new AbortController()
+  const installing = installImage(files, FIRST, over.signal)
+  over.abort(new Error("nobody wants it"))
+  others.drop()
+  await expect(installing).rejects.toThrow("nobody wants it")
+  expectSame(tree(), before)
+})
+
+test("the next start makes what one that ended half way has left out", async () => {
+  const volume = new MemoryFile()
+  for (const steps of [1, 2, 3, 4]) {
+    const { files, close } = pageOn(volume)
+    const over = new AbortController()
+    let left = steps
+    atEachStep(files, () => {
+      if (left-- === 0) over.abort(new Error("over"))
+    })
+    await installImage(files, steps % 2 === 0 ? NEXT : FIRST, over.signal).catch(() => {})
+    close()
+  }
+  const { files, tree, close } = pageOn(volume)
+  await installImage(files, NEXT)
+  expectSame(tree(), wantedOf(FIRST, NEXT))
+  close()
+})
+
+test("a start says where a file is in the way of its programs", async () => {
+  const { files, beside } = pageOn()
+  expect(beside.system.write("/usr", text.encode("a file"))).toBe(6)
+  await expect(installImage(files, FIRST)).rejects.toThrow(
+    new RegExp(`^/usr/bin.*: ${-StoreErrno.NOTDIR}$`),
+  )
+})
+
+test("a start makes the directory that a link names, and puts the programs there", async () => {
+  const volume = new MemoryFile()
+  const first = pageOn(volume)
+  await installImage(first.files, FIRST)
+  expect(first.beside.system.symlink("/moved/tools", "/opt")).toBe(0)
+  first.close()
+  const { files, beside, close } = pageOn(volume)
+  const [entry] = FIRST.entries
+  const image = new SystemImage({
+    entries: [{ ...entry!, paths: ["/opt/tool"] }],
+    bytes: new SharedArrayBuffer(1),
+  })
+  await installImage(files, image)
+  expect(beside.system.stat("/moved/tools/tool")).toMatchObject({ size: entry!.size })
+  close()
+})
+
+testInRust("with the core in Rust nothing of it is made in TypeScript", async () => {
+  const { files } = pageOn(new MemoryFile())
+  const used = new Set<string>()
+  /** What the page has beside the core: when to do a step again, and whether files are saved. */
+  const seen = new Proxy(files, {
+    get(target, key) {
+      used.add(String(key))
+      const value: unknown = Reflect.get(target, key)
+      return typeof value === "function" ? value.bind(target) : value
+    },
+  })
+  await installImage(seen, FIRST)
+  await installImage(seen, NEXT)
+  expect(Array.from(used).toSorted()).toEqual(["inRust", "isDurable", "patient"])
+})
+
+testInRust("what somebody writes to a former program after the look at it stays", async () => {
+  const { files, beside, close } = pageOn(new MemoryFile())
+  await installImage(files, FIRST)
+  const { system } = beside
+  const inRust = files.inRust!
+  const look = inRust.look.bind(inRust)
+  const bytes = text.encode("no program of the system")
+  // Nothing of the program itself, which nobody can bring here.
+  const replace = (path: string): void => {
+    const fd = system.open(path, { how: Open.TRUNC, access: Access.Write })
+    expect(system.writeTo(fd, bytes)).toBe(bytes.length)
+    expect(system.close(fd)).toBe(0)
+  }
+  let looks = 0
+  inRust.look = (path) => {
+    const facts = look(path)
+    if (path === "/usr/bin/cat" && typeof facts === "object" && looks++ === 0) replace(path)
+    return facts
+  }
+  await installImage(files, NEXT)
+  expect(looks).toBe(2)
+  expect(system.stat("/usr/bin/cat")).toMatchObject({ size: bytes.length })
+  close()
+})
+
+testInRust.each([
+  [new RangeError("no memory"), Errno.ENOMEM],
+  [new Error("the kernel's module was built for other tables"), Errno.EIO],
+])("a start without its core fails: %s", async (cause, errno) => {
+  const { memory, core } = memoryFor(AT)
+  formatFiles(memory, AT, Durable.NO)
+  const kernel = new Kernel(memory, AT, PAGE_OWNER)
+  kernel.mutex.mayPark = false
+  const heard: unknown[] = []
+  const inRust = new PageInRust(
+    kernel,
+    core!,
+    (error) => heard.push(error),
+    () => {
+      throw cause
+    },
+  )
+  const files = new PageFiles(memory, AT, NO_END, inRust.files)
+  const error: unknown = await installImage(files, FIRST).catch((thrown: unknown) => thrown)
+  expect(isVfsErrnoError(error) && error.errno).toBe(errno)
+  expect(error).toMatchObject({ cause })
+  expect(heard).toEqual([cause])
+})

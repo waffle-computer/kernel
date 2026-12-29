@@ -12,6 +12,7 @@ import { rootedOf } from "../../../../kernel/page/api/rooted.ts"
 import { openStreams } from "../../../../kernel/page/api/streams.ts"
 import { terminalsOf } from "../../../../kernel/page/api/terminals.ts"
 import { windowsOf } from "../../../../kernel/page/api/windows.ts"
+import { openDisplay } from "../../../../kernel/page/api/windows/open.ts"
 import type { CommandOptions } from "../../../../kernel/page/types/commands.ts"
 import { ProgramConflictError } from "../../../../kernel/page/types/programs.ts"
 import { endWorlds, failureOf, one, WASM, World } from "./catalog/world.ts"
@@ -65,7 +66,8 @@ const kinds: Readonly<Record<string, (world: Made) => Promise<boolean>>> = {
     }),
   "a command whose output looks like a terminal's": (world) =>
     finds(world, () => spawn(world.page, { terminal: true })),
-  "a system": (world) => finds(world, () => bootOf(world.page).boot(TOOL)),
+  "a system": (world) =>
+    finds(world, () => bootOf(world.page, windowsOf(world.page).programs).boot(TOOL)),
   "filesystem.root()": ({ page }) => works(rootedOf(page).root(FOLDER)),
   "a directory's handle": ({ page }) => works(foldersOf(page).directoryHandle(FOLDER)),
   "an installation": async ({ catalog }) =>
@@ -155,4 +157,13 @@ test("a command doesn't wait for what the app itself still has to do for a file"
   await installPrograms(runtime, [one("tool", { source })])
   await runtime.filesystem.readFile("/bin/tool")
   expect(ran).toBe(1)
+})
+test("boot checks a revoked session before claiming the runtime", async () => {
+  const { page } = begin(atOnce)
+  const windows = openDisplay(page)
+  const graphics = windows.display.createGraphicsSession(() => {})
+  graphics.revoke()
+  const { boot } = bootOf(page, windows)
+  await expect(boot(TOOL, { graphics })).rejects.toThrow("Revoked graphics session")
+  expect(page.use.hasBegun).toBe(false)
 })

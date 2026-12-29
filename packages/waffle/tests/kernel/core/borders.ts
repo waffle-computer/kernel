@@ -33,7 +33,8 @@ import {
   MAX_WATCHES,
 } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { Bell, makeBell } from "../../../kernel/lane/layout.ts"
-import { LANES } from "../../../kernel/core.ts"
+import { LANES, Over } from "../../../kernel/core.ts"
+import { Processes } from "../../../kernel/lane/processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import {
   Access,
@@ -83,13 +84,16 @@ import {
   WORKER,
 } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
-import { TimedCore } from "./checked.ts"
+import { CheckedCore, TimedCore } from "./checked.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { eventsOf } from "./eventful.ts"
-import { type Case, ColdFile, fileRow, type Findings, runCases } from "./findings.ts"
+import { ColdFile } from "./cold-file.ts"
+import { type Case, fileRow, type Findings, runCases } from "./findings.ts"
 import { Image, programOf } from "./image.ts"
 import { LAST_CLOSE_CASES } from "./last-close.ts"
+import { OUTSIDE_CASES } from "./outside-changes.ts"
+import { IS_FREE_MEANWHILE, TOLD_CASES } from "./told.ts"
 import { childOf, NEXT, START, thread } from "./relatives.ts"
 import { Asleep, BUFFER, isLeft, JUMP, type Piece, Program, threadsMemory } from "./program.ts"
 import {
@@ -133,6 +137,8 @@ const FIRST_COPY = 10
 const RAN_AND_RESTARTS = 1 | 2
 const chosen = coreNamed(process.env.LAB_CORE)
 const isRust = chosen !== Core.TYPESCRIPT
+const AFTER_THREADS =
+  "descriptor lookups keep taking the lock after the last sibling leaves until exec"
 const LOST_AT_END = "a Worker is lost while a program ends, and its parent hears how it ended"
 
 class Lost extends Error {}
@@ -427,9 +433,9 @@ function swappedAfterOneStep(
   return answer
 }
 /** A new file with so many holes that one step doesn't get to its start. Its descriptor. */
-function longFile(f: Findings, h: Hand, path: string): number {
+function longFile(f: Findings, h: Hand, path: string, looks = STEP_LOOKS): number {
   const fd = h.open(path, { flags: Open.CREAT, write: true })
-  for (let at = 0; at <= STEP_LOOKS + PAGE_WORDS; at += PAGE_WORDS) {
+  for (let at = 0; at <= looks + PAGE_WORDS; at += PAGE_WORDS) {
     h.world.by.seek(h.task, fd, at * PAGE, Whence.SET)
     f.equal("write", fill(h, fd, 1), 0)
   }
@@ -505,6 +511,8 @@ function movedMeanwhile(f: Findings, when: number, size: number, cut: Cut): void
 
 const cases: Readonly<Record<string, Case>> = {
   ...LAST_CLOSE_CASES,
+  ...TOLD_CASES,
+  ...OUTSIDE_CASES,
   "a length of 2 GiB and more"(f) {
     const lengths = [2 * GIB, 2 * GIB + 1, 4 * GIB - Errno.PIPE, 4 * GIB + WOULD_BLOCK]
     for (const bytes of lengths) {
@@ -689,7 +697,7 @@ const cases: Readonly<Record<string, Case>> = {
   "an update is through, and the stack is too full to give the lock back"(f) {
     const h = new Hand(false)
     const { kernel } = h.world
-    const { slot, pid } = h.task
+    const { slot } = h.task
     const { mutex } = kernel
     kernel.dispose(slot, Signal.INT, Disposition.Handle, false)
     let heard = 0
@@ -704,7 +712,8 @@ const cases: Readonly<Record<string, Case>> = {
     }
     let threw = false
     try {
-      kernel.kill(pid, Signal.INT)
+      // Exercise the JavaScript lock release directly. Host kill now takes the Rust lock.
+      kernel.update(() => kernel.sendLocked(slot, Signal.INT))
     } catch {
       threw = true
     }
@@ -740,6 +749,40 @@ const cases: Readonly<Record<string, Case>> = {
     kernel.condemn(OTHER)
     f.equal("then", kernel.proc(process.slot, P.State), ProcState.Ready)
     f.isTrue("the page hears of that", words[G.Demand] !== demand)
+    f.isWhole(h)
+  },
+  [AFTER_THREADS](f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const program = new Program(h)
+    const fd = h.open("/open/a")
+    program.from = h.open("/open")
+    const look = (when: string, locks: boolean): void => {
+      const check = (name: string, call: () => number | undefined): void => {
+        let locked = false
+        h.world.meanwhile = () => {
+          locked = true
+        }
+        f.equal(`${when}, ${name}`, call(), 0)
+        h.world.meanwhile = undefined
+        f.equal(`${when}, ${name} takes the lock`, locked, locks)
+      }
+      check("fstat", () => program.fstat(fd))
+      check("fdstat", () => program.fdstat(fd))
+      check("relative stat", () => program.stat("a"))
+    }
+    look("before the first sibling", false)
+    const sibling = thread(h, h.task, true)
+    look("with a sibling", true)
+    kernel.end(sibling, THREAD_OVER)
+    look("after its exit", true)
+    const child = childOf(h, h.task)
+    program.by = child
+    look("after fork", true)
+    kernel.prepareExec(child.slot)
+    look("after exec", false)
+    program.by = h.task
+    look("in the parent", true)
     f.isWhole(h)
   },
   async [LOST_AT_END](f) {
@@ -865,6 +908,24 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the row", next.slot, child.slot)
     f.equal("in a row that had one", alarm(h, next.slot).left, 0)
     f.isTrue("the parent has none any more", alarm(h, slot).left > 0)
+    f.isWhole(h)
+  },
+  "the page ends the system only through the port of its first process"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const { slot } = h.task
+    f.equal("be first", kernel.beFirst(slot), 0)
+    const pid = kernel.proc(slot, P.Pid)
+    const ports = new Processes(kernel, new AbortController().signal)
+    const first = ports.of(pid)
+    if (kernel.core) {
+      const stale = kernel.core.signalProcess(pid, Signal.KILL, slot + 1, true)
+      f.equal("a stale port", stale, -Errno.SRCH)
+    }
+    f.equal("a runner cannot stop the system", kernel.kill(pid, Signal.KILL), 0)
+    f.equal("still running", kernel.words[G.Over], Over.NO)
+    ports.kill(first)
+    f.equal("the page can", kernel.words[G.Over], Over.STOPPED)
     f.isWhole(h)
   },
   "a spawned child that may not have its group is not there"(f) {
@@ -1311,26 +1372,59 @@ const cases: Readonly<Record<string, Case>> = {
   "another file gets the name of the one that open empties in several steps"(f) {
     for (let when = 1; when <= 4; when++) renamedMeanwhile(f, when, 0, emptied)
   },
-  "a file goes while it is cut in several steps, and another one gets its row"(f) {
+  // The thread keeps it, as on Linux. So nobody else gets its row before the call is over.
+  "a file that is deleted while it is cut in several steps goes after the last one"(f) {
     const own = "/open/own"
-    for (const other of ["/open/other", own]) {
+    const meanwhile = {
+      "nobody takes its name": (h: Hand) => makeOutside(h, "/open/other", LONG),
+      "another file takes its name": (h: Hand) => makeOutside(h, own, LONG),
+      "its program ends": ({ world, task }: Hand) => {
+        world.kernel.end(task.slot, 0)
+        f.equal("the thread released the file at exit", world.kernel.proc(task.slot, P.Cuts), 0)
+      },
+    }
+    for (const [what, act] of Object.entries(meanwhile)) {
       const h = new Hand(false)
-      const { five, kernel } = h.world
+      const { five, kernel, files, at } = h.world
       five.close(longFile(f, h, own))
-      const row = fileRow(h, own)
-      const { ino, size } = h.look(own)
+      const row = at.inode + fileRow(h, own) * InodeField.WORDS
       if (!(kernel.core instanceof TimedCore)) throw new Error("no clock for the cut")
       kernel.core.afterFirstStep(() => {
         h.unlink(own)
-        makeOutside(h, other, size)
+        f.isTrue(`${what}: it goes too early`, files.w[row + InodeField.MODE] !== 0)
+        act(h)
       })
-      f.equal("cut", truncate(h, own, 1), 0)
-      f.equal("the row of the other one", fileRow(h, other), row)
-      const there = h.look(other)
-      f.isTrue("the file was never replaced", there.ino !== ino)
-      f.equal("its size", there.size, size)
+      f.equal(`${what}: cut`, truncate(h, own, 1), 0)
+      f.equal(`${what}: what its row has then`, files.w[row + InodeField.MODE], 0)
+      f.equal(`${what}: what the thread keeps`, kernel.proc(h.task.slot, P.Cuts), 0)
       f.isWhole(h)
     }
+  },
+  "a truncate holds a deleted file once across three steps and frees its pages"(f) {
+    const h = new Hand(false)
+    const { kernel, five, at, store } = h.world
+    const { core } = kernel
+    if (!(core instanceof TimedCore)) throw new Error("no clock for the cut")
+    const path = "/open/long"
+    const free = store[Head.PAGES_LEFT]
+    five.close(longFile(f, h, path, 2 * STEP_LOOKS))
+    const inode = fileRow(h, path)
+    const row = at.inode + inode * InodeField.WORDS
+    const holds: number[] = []
+    core.afterFirstStep(() => {
+      h.unlink(path)
+      holds.push(store[row + InodeField.OPENS]!)
+      core.beforeTime = () => {
+        core.beforeTime = undefined
+        holds.push(store[row + InodeField.OPENS]!)
+        f.equal("still held before the third step", kernel.proc(h.task.slot, P.Cuts), inode)
+      }
+    })
+    f.equal("truncate", truncate(h, path, 1), 0)
+    f.equal("holds after each of the first two steps", holds.join(), "1,1")
+    f.equal("the row is free", store[row + InodeField.MODE], 0)
+    f.equal("all pages are back", store[Head.PAGES_LEFT], free)
+    f.isWhole(h)
   },
   "a file cut shorter between steps stays short"(f) {
     const h = new Hand(false)
@@ -1382,6 +1476,23 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("keep part of the image file", truncate(h, short, PAGE), 0)
     f.equal("size after cutting", h.look(short).size, PAGE)
     f.isTrue("it never brought the image", image.shown > 0)
+    f.isWhole(h)
+  },
+  "dup2 of the same descriptor in a spawn clears only the child flag"(f) {
+    const h = new Hand(false)
+    const { calls, kernel } = h.world
+    const fd = h.open("/open/a", { flags: Open.CLOEXEC })
+    const child = childOf(h, h.task)
+    const same = (fd: number): number =>
+      calls.act(child, { kind: FileActionKind.DUP2, source: fd, fd }, new Unfinished(h.task.slot))
+    const file = kernel.file(h.task.slot, fd)
+    f.equal("same number", same(fd), 0)
+    f.equal("same file", kernel.file(child.slot, fd), file)
+    f.equal("child", calls.cloexec(child, fd, 2), 0)
+    f.equal("parent", calls.cloexec(h.task, fd, 2), 1)
+    f.equal("closed", same(fd + 1), -Errno.BADF)
+    if (kernel.core instanceof CheckedCore)
+      f.equal("both actions in Rust", kernel.core.tally.calls.close_with_exec?.taken, 2)
     f.isWhole(h)
   },
   // Not in the comparison: TypeScript keeps the file by a second handle meanwhile, so the rows have other numbers after it.
@@ -1809,12 +1920,14 @@ const NEEDS_STEPS: ReadonlySet<string> = new Set([
   "another thread puts a file in the place of the one that open empties in several steps",
   "a file gets other contents from the page while it is cut in several steps",
   "somebody changes a file for as long as stat looks without the lock",
+  AFTER_THREADS,
   LOST_AT_END,
 ])
 const NEEDS_RUST: ReadonlySet<string> = new Set([
   "a file is cut by its name when no more files can be open",
+  "a truncate holds a deleted file once across three steps and frees its pages",
   "a file cut shorter between steps stays short",
-  "a file goes while it is cut in several steps, and another one gets its row",
+  "a file that is deleted while it is cut in several steps goes after the last one",
   "the disk answers before a read is on the list of those who wait",
   "somebody may be sending a signal while a program blocks it",
   "another thread changes a word when a thread waits for it, but hasn't looked yet",
@@ -1830,14 +1943,18 @@ const NEEDS_RUST: ReadonlySet<string> = new Set([
   "another thread puts a file in the place of the one that open empties in several steps",
   "a call that threw leaves a file, and the next one cuts a long one",
   "a file gets other contents from the page while it is cut in several steps",
+  AFTER_THREADS,
   LOST_AT_END,
   "a signal has told a program to end, and then nothing stops it",
   ...Object.keys(LAST_CLOSE_CASES),
+  ...Object.keys(TOLD_CASES),
+  ...Object.keys(OUTSIDE_CASES),
 ])
 
 stopClock()
 await chooseCore(chosen, coreFile)
 const isLeftOut = (name: string): boolean =>
   (!isRust && (NOT_IN_TYPESCRIPT.has(name) || NEEDS_RUST.has(name))) ||
-  (NEEDS_STEPS.has(name) && !answering.isStepped)
+  (NEEDS_STEPS.has(name) && !answering.isStepped) ||
+  (name === IS_FREE_MEANWHILE && chosen !== Core.LOADS)
 await runCases(cases, isLeftOut)
