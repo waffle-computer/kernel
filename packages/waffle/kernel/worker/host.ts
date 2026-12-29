@@ -78,7 +78,7 @@ import {
 import { pack, packState, unpack, unpackState } from "./hand-over.ts"
 import { compileAhead, type Lent, type ProgramFile, worked } from "./program-file.ts"
 import { KnownPrograms } from "./known-programs.ts"
-import { ProgramFinder, Starting } from "./starting.ts"
+import { checkImports, ProgramFinder, Starting } from "./starting.ts"
 import { Instances } from "./instances/instances.ts"
 import type { MemoryBudget, Waiting } from "./instances/memory-budget.ts"
 import { reasonOf } from "./instances/refusal.ts"
@@ -1006,7 +1006,8 @@ export abstract class Host implements Lifecycle {
   private startFound(p: Task, start: Starting, program: Program): number {
     // The Worker that answers lanes compiles it.
     if (start.hasAdapter) return this.startApart(p, start, program)
-    if (this.leavesEarly(p, program)) return this.become(p, start, program)
+    const early = this.earlyImage(p, program)
+    if (early) return checkImports(early) || this.become(p, start, program)
     const waits = this.prepared(p, start, program)
     if (waits !== 0) return waits
     const next = start.program!
@@ -1067,17 +1068,16 @@ export abstract class Host implements Lifecycle {
     return GONE
   }
   /**
-   * Whether `p` leaves the instance that its parent has lent it before its next program is compiled. The parent goes on in
-   * there at once then. It would need a second instance otherwise, and a memory for it. Only for programs of the image, which
-   * can be compiled. For any other file `exec` may still have to answer that it can't.
+   * Only a cold program of the system image may take over before compilation. Its bytes are here, so we can
+   * check its imports before the parent gets the instance back. A file elsewhere may still fail to load.
    */
-  private leavesEarly(p: Task, program: Program): boolean {
+  private earlyImage(p: Task, program: Program): Uint8Array | undefined {
     const isInImage = program.id !== NONE && program.id < this.image.entries.length
-    if (program.module || program.failure || !isInImage) return false
-    // How much memory it needs is known only then, and nobody could tell it that there is none.
-    if (!this.room.isAmpleFor(p)) return false
-    if (this.kernel.hasThreads(p.slot) || !p.image || p.image.lenders.length === 0) return false
-    return this.compilesLater(this.image.bytesOf(program.id))
+    if (program.module || program.failure || !isInImage) return undefined
+    if (!this.room.isAmpleFor(p)) return undefined
+    if (this.kernel.hasThreads(p.slot) || !p.image || p.image.lenders.length === 0) return undefined
+    const source = this.image.bytesOf(program.id)
+    return this.compilesLater(source) ? source : undefined
   }
   /** Whether a process can be there without an instance while its program is compiled, and whether that takes long. */
   protected compilesLater(_bytes: Uint8Array): boolean {

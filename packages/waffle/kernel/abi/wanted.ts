@@ -14,12 +14,15 @@ const RETIRED = new Set([
   "poll",
 ])
 
+export const allowedImport = (module: string, name: string): boolean =>
+  module !== WasmImportModule.RuntimeProc || !RETIRED.has(name)
+
 /** The function imports in the program's own order, shared by both ends of a lane. */
 export function wantedBy(program: WebAssembly.Module): GuestImport[] {
   const wanted: GuestImport[] = []
   for (const { module, name, kind } of WebAssembly.Module.imports(program)) {
     if (kind !== "function") continue
-    if (module === WasmImportModule.RuntimeProc && RETIRED.has(name))
+    if (!allowedImport(module, name))
       throw new WebAssembly.CompileError(`unsupported import ${module}.${name}`)
     wanted.push({ module, name })
   }

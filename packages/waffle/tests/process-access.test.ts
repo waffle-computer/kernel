@@ -4,6 +4,11 @@ import { inspectDefaultLauncherAbi } from "../core/preview1-abi.js"
 import { rewriteInterrupts } from "../interrupt/rewriter.js"
 import { loadWafflify } from "../interrupt/wafflify-prepare.ts"
 import { wantedBy } from "../kernel/abi/wanted.ts"
+import { compileCore, compileForLanes, modulesFrom } from "../kernel/core/load.ts"
+import { buildOf, Core, coreNamed } from "./kernel/core/builds.ts"
+import { coreFile } from "./kernel/core/files.ts"
+import { ENOEXEC } from "../kernel/abi/wire.ts"
+import { checkImports } from "../kernel/worker/starting.ts"
 import { I32 } from "../kernel/worker/wasm-code.ts"
 import { build } from "./kernel/worker/module.ts"
 
@@ -30,6 +35,7 @@ const retired = {
 for (const [name, arity] of Object.entries(retired)) {
   test(`source and prepared programs cannot import runtime_proc.${name}`, () => {
     const bytes = program(name, arity)
+    expect(checkImports(bytes)).toBe(-ENOEXEC)
     const module = new WebAssembly.Module(bytes)
     expect(inspectDefaultLauncherAbi(bytes, { rewritten: false })).toMatchObject({
       valid: false,
@@ -45,6 +51,7 @@ test("the same program can use the child and descriptor calls", () => {
   const current = { spawn: 2, waitid: 4, pipe2: 2, ppoll: 5, claim_signal: 1 }
   for (const [name, arity] of Object.entries(current)) {
     const bytes = program(name, arity)
+    expect(checkImports(bytes)).toBe(0)
     expect(inspectDefaultLauncherAbi(bytes, { rewritten: false }).valid).toBe(true)
     expect(() => rewriteInterrupts(bytes)).not.toThrow()
     expect(() => prepare(bytes, InterruptProfile.Ordinary)).not.toThrow()
@@ -59,4 +66,38 @@ test("old access requests are refused", () => {
     expect(inspectDefaultLauncherAbi(bytes, { rewritten: false }).valid).toBe(false)
     expect(() => rewriteInterrupts(bytes)).toThrow(WebAssembly.CompileError)
   }
+})
+
+test("the bridges for private memory, shared memory and lanes expose only current process calls", async () => {
+  const core = coreNamed(process.env.LAB_CORE)
+  const modules = modulesFrom(
+    core === Core.TYPESCRIPT
+      ? (file) => Bun.file(new URL(`../kernel/core/${file}`, import.meta.url)).bytes()
+      : buildOf(core, coreFile),
+  )
+  const { bridge, sharedBridge } = await compileCore(modules)
+  const lanes = await compileForLanes(modules)
+  const refused = Object.keys(retired).map((name) => `runtime_proc.${name}`)
+  for (const module of [bridge, sharedBridge, lanes]) {
+    const names = WebAssembly.Module.exports(module).map(({ name }) => name)
+    expect(names).toContain("runtime_proc.pipe2")
+    expect(names.filter((name) => refused.includes(name))).toEqual([])
+  }
+})
+
+test("the prefix check accepts an adapter's own poll and detects a truncated import", () => {
+  const bytes = build({
+    shared: true,
+    most: 5,
+    imports: [{ module: "adapter", name: "poll", params: [], results: [] }],
+    functions: [{ export: "_start", code: [] }],
+  })
+  const offset = Buffer.from(bytes).indexOf("poll")
+  expect(offset).toBeGreaterThan(0)
+  const head = bytes.subarray(0, offset)
+  expect(checkImports(head)).toBe(-ENOEXEC)
+  const need = checkImports(head, bytes.length)
+  expect(need).toBeGreaterThan(offset)
+  expect(need).toBeLessThan(bytes.length)
+  expect(checkImports(bytes.subarray(0, need), bytes.length)).toBe(0)
 })

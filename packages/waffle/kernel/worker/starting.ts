@@ -1,4 +1,7 @@
 /** From the name of a program to its file, and to what is in there. */
+import { acceptsImports } from "../../memory/declarations.ts"
+import { SharedMemoryAdmissionError } from "../../memory/shared-memory-refusal.js"
+import { allowedImport } from "../abi/wanted.ts"
 import { BLOCK, type ExecRequest } from "../abi/calls.ts"
 import { HEAD_BYTES, interpreterArguments, interpreterOf } from "../abi/exec-request.ts"
 import { EACCES, ELOOP, ENOENT, ENOEXEC, ENOTDIR } from "../abi/wire.ts"
@@ -27,6 +30,37 @@ import {
 
 /** How often one script may name another as its interpreter, as on Linux. */
 const MAX_SCRIPTS = 5
+
+/** Before a caller gives up its instance, even when another Worker compiles the program. */
+export function checkImports(bytes: Uint8Array, size = bytes.length): number {
+  try {
+    const result = acceptsImports(bytes, size, allowedImport)
+    if (typeof result === "number") return result
+    return result ? 0 : -ENOEXEC
+  } catch (error) {
+    if (
+      error instanceof WebAssembly.CompileError ||
+      error instanceof SharedMemoryAdmissionError ||
+      error instanceof TypeError
+    )
+      return -ENOEXEC
+    throw error
+  }
+}
+
+/** An adapter belongs to this open file version. Read through the imports, leaving the code to the lane. */
+function checkAdapter(file: ProgramFile, head: Uint8Array, waiter: Task): number {
+  const { size } = file.contents
+  let bytes = head
+  for (;;) {
+    const need = checkImports(bytes, size)
+    if (need <= 0) return file.contents.check() || need
+    const more = file.read(Math.max(need, bytes.length * 2), waiter)
+    if (typeof more === "number") return more
+    if (more.length < need) return file.contents.check() || -ENOEXEC
+    bytes = more
+  }
+}
 
 /** What a call that starts a program has found out. When it has to wait it is made again, and goes on from here. */
 export class Starting {
@@ -195,7 +229,10 @@ export class ProgramFinder {
     if (typeof head === "number") return head
     if (!isWasm(head)) return start.interpret(head)
     // The Worker that answers lanes compiles it, and gets its file. So it has no number here, whatever it is.
-    if (start.hasAdapter) return start.finds(new Program(file.key, NONE))
+    if (start.hasAdapter)
+      return (
+        checkAdapter(file, head, this.calls.caller ?? p) || start.finds(new Program(file.key, NONE))
+      )
     return start.finds(this.programs.in(file.key))
   }
   /** Looks at the open file again, until its contents are there or it is one of the image. */
@@ -203,10 +240,13 @@ export class ProgramFinder {
     const now = contents.now()
     if (typeof now === "number") return now
     const known = this.inImage(now)
-    if (known !== NONE)
-      return start.finds(
-        start.hasAdapter ? new Program(contents.key, NONE) : this.programs.of(known),
+    if (known !== NONE) {
+      if (!start.hasAdapter) return start.finds(this.programs.of(known))
+      return (
+        checkImports(this.calls.image.bytesOf(known)) ||
+        start.finds(new Program(contents.key, NONE))
       )
+    }
     if (now.source) return this.files.bring(now.handle, start.by) ?? this.whole(p, now.row)
     return start.opens(this.stored(p, now, start.by))
   }

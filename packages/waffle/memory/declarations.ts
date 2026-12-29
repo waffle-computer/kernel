@@ -95,19 +95,23 @@ function memory(reader: Reader, origin: MemoryDeclaration["origin"]): MemoryDecl
 function imported(reader: Reader, result: MemoryDeclaration[]): void {
   reader.name()
   reader.name()
-  switch (reader.byte()) {
+  descriptor(reader, reader.byte(), result)
+}
+function descriptor(reader: Reader, kind: number, result?: MemoryDeclaration[]): void {
+  switch (kind) {
     case WasmImportKind.Function:
       reader.u32()
       return
     case WasmImportKind.Table:
-      reader.byte()
+      skipValueType(reader)
       limits(reader, false)
       return
     case WasmImportKind.Memory:
-      result.push(memory(reader, "imported"))
+      if (result) result.push(memory(reader, "imported"))
+      else limits(reader, true)
       return
     case WasmImportKind.Global:
-      reader.byte()
+      skipValueType(reader)
       reader.byte()
       return
     case WasmImportKind.Tag:
@@ -118,9 +122,56 @@ function imported(reader: Reader, result: MemoryDeclaration[]): void {
       throw new WebAssembly.CompileError("Unsupported import declaration")
   }
 }
+function skipValueType(reader: Reader): void {
+  const type = reader.byte()
+  if (type === WasmValType.Ref || type === WasmValType.RefNull) reader.u32()
+}
+
+const PREAMBLE_BYTES = 8
+/** A section id and at most five bytes for its u32 length. */
+const SECTION_HEADER_BYTES = 6
+
+/** Check a prefix before compilation. A number asks for that many bytes of the file, including the prefix. */
+export function acceptsImports(
+  prefix: Uint8Array,
+  size: number,
+  accepts: (module: string, name: string) => boolean,
+): boolean | number {
+  const reader = new Reader(prefix)
+  reader.take(PREAMBLE_BYTES)
+  while (reader.position < size) {
+    const next = reader.position + SECTION_HEADER_BYTES
+    if (next > prefix.length && prefix.length < size) return Math.min(next, size)
+    const id = reader.byte()
+    if (id > WasmSection.Import) return true
+    const length = reader.u32()
+    const end = reader.position + length
+    if (end > size) return false
+    if (id === WasmSection.Import) {
+      if (end > prefix.length) return end
+      return acceptsSection(new Reader(reader.take(length)), accepts)
+    }
+    reader.position = end
+  }
+  return true
+}
+function acceptsSection(
+  reader: Reader,
+  accepts: (module: string, name: string) => boolean,
+): boolean {
+  for (let remaining = reader.u32(); remaining > 0; remaining--) {
+    const module = text(reader)
+    const name = text(reader)
+    const kind = reader.byte()
+    if (kind === WasmImportKind.Function && !accepts(module, name)) return false
+    descriptor(reader, kind)
+  }
+  return reader.position === reader.data.length
+}
+
 export function parseModuleMemory(data: Uint8Array): readonly MemoryDeclaration[] {
   const reader = new Reader(data)
-  const header = reader.take(8)
+  const header = reader.take(PREAMBLE_BYTES)
   if (
     header[0] !== 0 ||
     header[1] !== 97 ||
@@ -215,10 +266,9 @@ export function sharedMemoryModuleDeclaration(
 }
 type Signature = { parameters: number[]; results: number[] }
 type ThreadFunctionImport = { module: string; name: string; type: number }
+const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
 function text(reader: Reader): string {
-  return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
-    reader.take(reader.u32()),
-  )
+  return decoder.decode(reader.take(reader.u32()))
 }
 function signature(reader: Reader): Signature {
   if (reader.byte() !== 0x60) throw new WebAssembly.CompileError("Unsupported thread function type")
@@ -241,7 +291,7 @@ function matchesSignature(
 }
 function threadSections(data: Uint8Array): Map<number, Uint8Array> | undefined {
   const reader = new Reader(data)
-  reader.take(8)
+  reader.take(PREAMBLE_BYTES)
   const sections = new Map<number, Uint8Array>()
   while (reader.position < data.length) {
     const id = reader.byte()
@@ -430,8 +480,7 @@ function staticImports(data: Uint8Array | undefined, threaded: boolean) {
     } else if (kind === WasmImportKind.Memory) {
       memories.push({ module, name, declaration: memory(imports, "imported") })
     } else if (!threaded && kind === WasmImportKind.Global) {
-      const valueType = imports.byte()
-      if (valueType === WasmValType.Ref || valueType === WasmValType.RefNull) imports.u32()
+      skipValueType(imports)
       const mutable = imports.byte()
       if (mutable !== 0) return undefined
       globals++
