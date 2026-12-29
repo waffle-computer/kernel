@@ -2,6 +2,8 @@
  * Do the shared tables say what the model says? This reads the words themselves and none of the calls, so that a mistake
  * in one of them cannot hide behind the same mistake in another.
  */
+import { handlesOf } from "../../../packages/waffle/tests/kernel/audit/handles.ts"
+import { countsOf } from "../../../packages/waffle/tests/kernel/audit/counts.ts"
 import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, ON_DISK, OVERFLOW_WORDS, OverflowField as O, PageField, PageState } from "../../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
 import { FileType, ROOT_INO, SOURCE_WORDS } from "../../../packages/waffle/kernel/core-ts/files/src/store.ts"
 import { F, FD_CLOEXEC, FD_FILE, FILE_ACCESS, FILE_FLAGS, FILE_PATH_ONLY, isStored, MAX_FDS, P } from "../../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
@@ -144,8 +146,8 @@ export class Match {
       equal(`row ${row}: appends`, (flags & FILE_FLAGS & FdFlag.APPEND) !== 0, file.appends)
       equal(`row ${row}: position`, files.position(handleOf(`row ${row}`, row, file.node)), file.position)
     }
-    equal("rows in use", kernel.counts().files, rows.size + processes.length)
-    equal("handles in use", files.handles().length, rows.size + processes.length)
+    equal("rows in use", countsOf(kernel).files, rows.size + processes.length)
+    equal("handles in use", handlesOf(files).length, rows.size + processes.length)
     equal("files that share a row", found.size, new Set(found.values()).size)
 
     const f = new Float64Array(files.memory, at.base * Int32Array.BYTES_PER_ELEMENT)

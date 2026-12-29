@@ -4,6 +4,7 @@
  * Any other, such as that of a full stack, ends the program, and the next one of the Worker finds nothing of it. In a process of
  * its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/thrown.ts [CASE...]`.
  */
+import { handlesOf } from "../audit/handles.ts"
 import { setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { abandonCall } from "../../../../../lab/combined/core/stops.ts"
@@ -486,7 +487,7 @@ const cases: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     const { files, kernel } = h.world
     const doomed = new Program(h)
-    const before = files.handles().length
+    const before = handlesOf(files).length
     const fd = fileOf(h, doomed, OWN)
     h.unlink("/open/a")
     const victim = childOf(h, h.task, WORKER)
@@ -504,9 +505,9 @@ const cases: Readonly<Record<string, Case>> = {
       }),
     )
     f.isTrue("the call has kept its file", kernel.proc(victim.slot, P.Uses) !== 0)
-    f.equal("open files before the end", files.handles().length, before + 1)
+    f.equal("open files before the end", handlesOf(files).length, before + 1)
     bury(f, h, victim.slot, other.slot)
-    f.equal("open files after it", files.handles().length, before)
+    f.equal("open files after it", handlesOf(files).length, before)
     f.equal("files that wait to be freed", files.w[Head.DYING]!, 0)
   },
   ...Object.fromEntries(

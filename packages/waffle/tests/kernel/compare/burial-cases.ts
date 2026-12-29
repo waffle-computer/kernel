@@ -3,6 +3,7 @@
  * several changes in Rust. Whoever finds it cut short buries that Worker again, and `ends` in `core/stopped.ts` shows that nothing
  * is lost by that.
  */
+import { orphansOf } from "../audit/handles.ts"
 import { ALL_ROOM, giveMemory, needs, countPages, memoryCalls } from "../given-memory.ts"
 import {
   BLOCK_BYTES,
@@ -190,7 +191,7 @@ export const BURIAL_CASES: Cases = {
     isInPieces: true,
     buries: GONE,
     prepare: hasForItself,
-    call: async (p) => [await bury(p), p.world.files.orphansOf(GONE).length].join(),
+    call: async (p) => [await bury(p), orphansOf(p.world.files, GONE).length].join(),
   },
   "give the number of a Worker to a new one": {
     isInPieces: true,

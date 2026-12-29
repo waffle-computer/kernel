@@ -1,4 +1,5 @@
 /** `runtime.mounts` and the file systems that a runtime starts with. */
+import { diskLost } from "../../../audit/handles.ts"
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { MountKind } from "../../../../../kernel/page/api/mounts/options.ts"
 import { NotBuiltYet } from "../../../../../kernel/page/api/not-built.ts"
@@ -415,5 +416,5 @@ test("mounts can come and go as long as the disk is slow", async () => {
   expect(await filesystem.readText("/work/dir/other")).toBe("above")
   await mounts.unmount(info.id)
   expect(await filesystem.readText("/work/dir/file")).toBe("below")
-  expect(files.isLost).toBe(false)
+  expect(diskLost(files)).toBe(false)
 })

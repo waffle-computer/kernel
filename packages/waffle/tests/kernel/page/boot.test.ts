@@ -1,4 +1,5 @@
 /** A start that is given up in the middle, with real tables. The disk Worker, the program Workers and the browser's locks are played. */
+import { diskLost } from "../audit/handles.ts"
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import {
   DISK_OWNER,
@@ -176,7 +177,7 @@ test("a page without a volume loses nothing when the script of its disk Worker d
   await until(() => workers.length === 3)
   expect(workers.map(({ isEnded }) => isEnded)).toEqual([false, true, false])
   expect(told.map(String).join()).toContain("disk Worker")
-  expect(system.files.isLost).toBe(false)
+  expect(diskLost(system.files)).toBe(false)
   besideOf(system).root.put("/small", new Uint8Array(1))
   await system.stop()
   expect(told).toHaveLength(1)
