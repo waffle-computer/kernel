@@ -7,6 +7,7 @@ import {
   SocketOption,
   TypeFlag,
 } from "../../../kernel/abi/socket-wire.ts"
+import { FdFlag } from "../../../kernel/abi/wire.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Network, NETWORK_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import {
@@ -172,6 +173,23 @@ export const socketCases: Cases = {
     f.equal("shutdown", writer.net("shutdown", one, Shut.BOTH), NetErrno.NOTCONN)
     f.equal("pending error", writer.option(one, SocketOption.ERROR), Errno.PIPE)
     f.equal("after consuming it", writer.net("shutdown", one, Shut.READ), NetErrno.NOTCONN)
+    f.isWhole(h)
+  },
+  "a late flag cannot hide the refusal of a connect waiting for backlog space"(f) {
+    const [h, client, server] = two(f)
+    const listener = server.listener(HERE, 1)
+    for (const which of ["first", "second"])
+      f.equal(which, server.connect(server.socket(), HERE), 0)
+    const fd = client.socket()
+    const waits = onWakes(client, () => {
+      f.equal("set the flag", h.world.by.setFlags(server.program.by!, fd, FdFlag.NONBLOCK), 0)
+      f.equal("close", server.program.close(listener), 0)
+    })
+    f.equal("blocked connect", client.connect(fd, HERE), NetErrno.CONNREFUSED)
+    f.equal("waits", waits(), 1)
+    f.equal("no deferred error", client.option(fd, SocketOption.ERROR), 0)
+    f.equal("new connect", client.connect(fd, HERE), NetErrno.INPROGRESS)
+    f.equal("deferred error", client.option(fd, SocketOption.ERROR), NetErrno.CONNREFUSED)
     f.isWhole(h)
   },
   ...ofBoth("a shutdown ends a send of another thread that waits for room", (f, domain) => {
