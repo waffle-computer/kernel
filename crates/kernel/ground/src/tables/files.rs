@@ -259,13 +259,37 @@ const _: () = assert!(size_of::<WaitList>() == kernel::LIST_WORDS as usize * WOR
 // SAFETY: words, without anything between them.
 unsafe impl Field for WaitList {}
 
-/// An opaque identity for a list in the shared tables. Never used to form a reference.
+/// A blocking call's wait site. A list address is compared for equality only.
+/// A pending TCP connect identifies its socket by the bounded row number.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct WaitSite(i32);
 crate::abi::stored_as! { WaitSite: i32, WaitSite, |site: WaitSite| site.0; }
 impl WaitSite {
     pub const NONE: Self = Self(0);
+    // Ordinary sites are word aligned. A local connect waits on the socket's list,
+    // but unlike a send on that list it has a claim on this handshake's result.
+    const CONNECT: u32 = 1;
+    pub const DISCONNECTED: Self = Self(2);
+
+    #[inline(always)]
+    pub fn connect(socket: SocketId) -> Self {
+        Self((socket.index() * WORD + Self::CONNECT) as i32)
+    }
+
+    #[inline(always)]
+    pub fn connecting(self) -> Option<SocketId> {
+        let bits = self.0 as u32;
+        (bits % WORD == Self::CONNECT).then(|| SocketId::at(bits / WORD))
+    }
+
+    #[inline(always)]
+    pub fn waits_on(self, list: &WaitList) -> bool {
+        self == Self::of(list)
+            || self
+                .connecting()
+                .is_some_and(|socket| Self::of(socket.row().wait()) == Self::of(list))
+    }
 
     #[inline(always)]
     pub fn of(list: &WaitList) -> Self {

@@ -175,6 +175,26 @@ export const socketCases: Cases = {
     watcher.tells("only once", "")
     f.isWhole(h)
   },
+  "waiting connect wakes epoll once on shutdown and still reports a later admission"(f) {
+    const h = new Hand(false)
+    const client = new Talker(f, h)
+    const watcher = new Watcher(client)
+    const listener = client.listener(HERE, 0)
+    f.equal("fill", client.connect(client.socket(), HERE), 0)
+    const fd = client.socket(Domain.INET4, SocketType.STREAM | TypeFlag.NONBLOCK)
+    f.equal("pending", client.connect(fd, HERE), NetErrno.INPROGRESS)
+    watcher.watch(fd, Ready.Out | EDGE)
+    watcher.tells("before cancellation", "")
+    client.must("shutdown", fd, Shut.BOTH)
+    watcher.tells("after cancellation", `${fd} out+err+hup`)
+    watcher.tells("no second edge", "")
+    f.equal("retry", client.connect(fd, HERE), NetErrno.INPROGRESS)
+    f.equal("the new attempt has no old reset", client.option(fd, SocketOption.ERROR), 0)
+    watcher.tells("while waiting again", "")
+    f.equal("room", client.accept(listener), 0)
+    watcher.tells("after the retry", `${fd} out`)
+    f.isWhole(h)
+  },
   "close wakes all pollers of a crowded listener"(f) {
     endCrowded(f, (server, listener) => f.equal("close", server.program.close(listener), 0))
   },

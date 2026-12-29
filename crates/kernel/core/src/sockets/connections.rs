@@ -8,12 +8,12 @@ use super::{
 };
 use crate::calls::{AT_CWD, Caller, begin};
 use crate::held::Step;
-use crate::pipes::{End, close_end, new_pipe_within};
+use crate::pipes::new_pipe_within;
 use crate::waits::{may_wait, wake_waiters};
 use crate::watches::follow;
 use abi::layout::{Domain, Errno, SocketState, SocketType, socket_wire};
 use abi::{Answer, Refusal, Reply, Stop};
-use ground::ids::{FileId, SocketId};
+use ground::ids::{FileId, Owner, SocketId};
 use ground::lock::{self, Locked};
 use ground::tables::files::WaitSite;
 use ground::tables::sockets::{Marks, Network, Shut, Socket};
@@ -128,6 +128,11 @@ impl Try {
     #[inline(always)]
     fn connect(self, me: Locked, socket: SocketId) -> Result<(), Stop> {
         let row = socket.row();
+        let site = self.me.thread.wait_list().get();
+        if self.step.is_again() && site == WaitSite::DISCONNECTED {
+            // Another connect may already have started on this descriptor.
+            return Err(pending::disconnected(me, row).into());
+        }
         let address = match parse(me.worker(), self.bytes).unpack() {
             Err(Errno::EAFNOSUPPORT) if row.kind().is(SocketType::Dgram) && self.is_to_nobody() => {
                 let marks = row.marks().get().without(Marks::PEER_IPV4);
@@ -153,12 +158,13 @@ impl Try {
             talk_to(me, row, address);
             return Ok(());
         }
+        let slept = self.step.is_again() && site == WaitSite::connect(socket);
         match row.state().get() {
             Some(SocketState::New) if row.marks().get().has(address.heard_by()) => {}
             Some(SocketState::New) => return Err(Errno::ENETUNREACH.into()),
-            Some(SocketState::Connecting) => return Err(self.wait_for_answer(me, row)),
-            Some(SocketState::Connected) => return Ok(hear_of_connection(me, row)?),
-            Some(SocketState::Refused) => return Err(self.hear_of_refusal(me, row)),
+            Some(SocketState::Connecting) => return Err(self.wait_for_answer(me, socket)),
+            Some(SocketState::Connected) => return Ok(hear_of_connection(me, row, slept)?),
+            Some(SocketState::Refused) => return Err(self.hear_of_refusal(me, socket, slept)),
             Some(SocketState::Listening) if !address.is_unix() => {
                 return Err(Errno::EISCONN.into());
             }
@@ -216,6 +222,10 @@ impl Try {
         if is_out {
             names::set_name(me, row, host);
         }
+        // A new TCP handshake supersedes an unread reset from shutdown.
+        if row.error().is(Some(Errno::ECONNRESET)) {
+            me.set(row.error(), None);
+        }
         connect_to(me, socket, child, back, forth, None);
         connect_to(me, child, socket, forth, back, Some(self.me.process));
         if !address.is_unix() {
@@ -258,7 +268,7 @@ impl Try {
         if full {
             me.set(row.connector(), Some(self.me.slot));
         }
-        Err(self.wait(me, row, row))
+        Err(self.await_connection(me, socket))
     }
     /// It doesn't wait, or no longer.
     #[inline(always)]
@@ -272,21 +282,27 @@ impl Try {
         wait(me, self.me, self.file, self.step, list, own.send_limit())
     }
     #[inline(always)]
-    fn wait_for_answer(self, me: Locked, row: &Socket) -> Stop {
+    fn await_connection(self, me: Locked, socket: SocketId) -> Stop {
+        let row = socket.row();
+        let stop = self.wait(me, row, row);
+        if self.me.worker != Owner::PAGE && row.pending_on().get().is_some() {
+            me.set(self.me.thread.wait_list(), WaitSite::connect(socket));
+        }
+        stop
+    }
+    #[inline(always)]
+    fn wait_for_answer(self, me: Locked, socket: SocketId) -> Stop {
+        let row = socket.row();
         if !may_wait(self.me, self.file, row.wait()) {
             return Errno::EALREADY.into();
         }
         if !self.step.is_late() {
-            return self.wait(me, row, row);
+            return self.await_connection(me, socket);
         }
         // Linux remembers whether this call started the handshake, even if both calls
         // have a send deadline. A later call on the same thread is a new attempt.
-        if row.pending_on().get().is_some() {
-            if !row.connector().is(Some(self.me.slot)) {
-                return Errno::EALREADY.into();
-            }
-            me.set(row.connector(), None);
-            me.savepoint();
+        if row.pending_on().get().is_some() && !row.connector().is(Some(self.me.slot)) {
+            return Errno::EALREADY.into();
         }
         Errno::EINPROGRESS.into()
     }
@@ -305,32 +321,16 @@ impl Try {
     }
     /// The socket is as new afterwards.
     #[inline(always)]
-    fn hear_of_refusal(self, me: Locked, row: &Socket) -> Stop {
-        // Closing a full listener wakes the original connect. A different caller cannot take its
-        // reply between wake and retry. A signal, deadline or lost Worker ends that wait site.
-        if let Some(owner) = row.connector().get() {
-            if owner != self.me.slot && owner.row().wait_list().is(WaitSite::of(row.wait())) {
-                return Errno::EALREADY.into();
-            }
-            me.set(row.connector(), None);
+    fn hear_of_refusal(self, me: Locked, socket: SocketId, slept: bool) -> Stop {
+        let row = socket.row();
+        // A fresh nonblocking attempt must not take the reply owed to a sleeping call.
+        if !slept && row.connector().get().is_some() {
+            return Errno::EALREADY.into();
         }
         let error = row.error().get().unwrap_or(Errno::ECONNABORTED);
-        let (from, to) = (row.incoming().get(), row.outgoing().get());
         me.set(row.error(), None);
-        me.set(row.shut(), Shut::NONE);
-        me.set(row.incoming(), None);
-        me.set(row.outgoing(), None);
-        me.set(row.peer_port(), 0);
-        me.set(row.name_length(), 0);
-        me.set(row.state(), SocketState::New);
-        if let Err(errno) = follow(me, self.file) {
+        if let Err(errno) = pending::disconnect(me, self.file, socket) {
             return errno.into();
-        }
-        if let Some(pipe) = from {
-            close_end(me, pipe, End::Read);
-        }
-        if let Some(pipe) = to {
-            close_end(me, pipe, End::Write);
         }
         me.savepoint();
         error.into()
@@ -346,14 +346,15 @@ fn talk_to(me: Locked, row: &Socket, address: names::Address) {
         marks.set_to(Marks::PEER_IPV4, address.is_ipv4()),
     );
 }
-/// The first `connect` that finds the connection made has made it, as on Linux.
+/// Every connect already asleep on this attempt succeeds. A later call can hear success only once.
 #[inline(always)]
-fn hear_of_connection(me: Locked, row: &Socket) -> Result<(), Errno> {
+fn hear_of_connection(me: Locked, row: &Socket, slept: bool) -> Result<(), Errno> {
     let marks = row.marks().get();
-    if !marks.has(Marks::FRESH) {
+    if marks.has(Marks::FRESH) {
+        me.set(row.marks(), marks.without(Marks::FRESH));
+    } else if !slept {
         return Err(Errno::EISCONN);
     }
-    me.set(row.marks(), marks.without(Marks::FRESH));
     Ok(())
 }
 /// It listens, and nobody has shut it down.

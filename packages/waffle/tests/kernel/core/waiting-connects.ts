@@ -1,14 +1,23 @@
 /** One TCP handshake can outlive its caller and have more than one waiter. */
 import { SocketOption, TypeFlag } from "../../../kernel/abi/socket-wire.ts"
 import { Clock } from "../../../kernel/abi/wire.ts"
-import { Domain, Errno, NetErrno, P, Shut, Signal, SocketType, type Task, THREAD_OVER } from "../core.ts"
-import type { Cases, Findings } from "./findings.ts"
+import {
+  Domain,
+  Errno,
+  NetErrno,
+  P,
+  Shut,
+  Signal,
+  SocketType,
+  type Task,
+  THREAD_OVER,
+} from "../core.ts"
+import { type Cases, type Findings, holdsTime } from "./findings.ts"
 import { inTime, toRead, toWrite } from "./polling.ts"
 import { Program } from "./program.ts"
 import { secondThread } from "./relatives.ts"
 import { inet, putAddress } from "./socket-steps.ts"
-import { still } from "./still-clock.ts"
-import { handles, interrupt, onWakes, Talker, two } from "./talker.ts"
+import { handles, interrupt, onWaits, onWakes, Talker, two } from "./talker.ts"
 
 export const HERE = inet(5010)
 const NOW = inTime(Clock.MONOTONIC, 0)
@@ -98,6 +107,17 @@ async function concurrent(f: Findings, refused: boolean, laterFirst: boolean): P
   f.isWhole(h)
 }
 
+/** Advance to the deadline the call actually gave the host, including clock rounding. */
+export function expires(client: Talker, fd: number, expected: NetErrno): void {
+  client.limit(fd, SocketOption.SNDTIMEO, DEADLINE)
+  const caller = client.program.by ?? client.h.task
+  holdsTime((clock) => {
+    const waits = onWaits(client, () => void (clock.at = caller.deadline))
+    client.f.equal("connect at the deadline", client.connect(fd, HERE), expected)
+    client.f.equal("one deadline", waits(), 1)
+  })
+}
+
 function afterCallerLeaves(f: Findings, exits: boolean): void {
   const [h, first, other] = two(f)
   const listener = full(first)
@@ -116,16 +136,7 @@ function afterCallerLeaves(f: Findings, exits: boolean): void {
     f.equal("interrupted", first.connect(fd, HERE), Errno.INTR)
     f.equal("one handler", handled(), 1)
   }
-  retry.limit(fd, SocketOption.SNDTIMEO, DEADLINE)
-  const saved = still.now
-  let now = saved()
-  still.now = () => now
-  retry.program.onPark = () => void (now += DEADLINE)
-  try {
-    f.equal("new caller's deadline", retry.connect(fd, HERE), NetErrno.ALREADY)
-  } finally {
-    still.now = saved
-  }
+  expires(retry, fd, NetErrno.ALREADY)
   f.equal("accept original", first.accept(listener), 0)
   f.equal("the handshake survived", retry.name(fd, "getpeername"), HERE.join())
   f.equal("accept the pending client", first.accept(listener), 0)
@@ -133,9 +144,12 @@ function afterCallerLeaves(f: Findings, exits: boolean): void {
 }
 
 export const waitingConnects: Cases = {
-  "waiting connect ends on a duplicated client's read shutdown": (f) => shutdownPending(f, Shut.READ),
-  "waiting connect ends on a duplicated client's write shutdown": (f) => shutdownPending(f, Shut.WRITE),
-  "waiting connect ends on a duplicated client's full shutdown": (f) => shutdownPending(f, Shut.BOTH),
+  "waiting connect ends on a duplicated client's read shutdown": (f) =>
+    shutdownPending(f, Shut.READ),
+  "waiting connect ends on a duplicated client's write shutdown": (f) =>
+    shutdownPending(f, Shut.WRITE),
+  "waiting connect ends on a duplicated client's full shutdown": (f) =>
+    shutdownPending(f, Shut.BOTH),
   "waiting connect sees a reset when another thread shuts down the client"(f) {
     const [h, client, server] = two(f)
     const listener = full(server)

@@ -785,10 +785,14 @@ does. A failed event is marked too: a closed descriptor is `NVAL` and one withou
   `EINVAL`, as in `inet_shutdown`.
   A blocking connect returns the refusal directly and leaves the socket unconnected.
   In the Rust core, a full loopback TCP backlog leaves the connection pending. A nonblocking
-  connect or a blocking connect whose send timeout expires returns `EINPROGRESS`. A second
-  nonblocking connect returns `EALREADY` while the connection is pending. The socket becomes
-  writable when the listener has room. Closing the listener refuses pending connections with
-  `ECONNREFUSED`. A full Unix socket backlog still gives a nonblocking caller `EAGAIN`.
+  connect or the first send timeout returns `EINPROGRESS`. A later nonblocking connect or a
+  later call that reaches its send timeout returns `EALREADY`, even if a signal interrupted
+  the original call. The socket becomes writable when the listener has room. All connects
+  already waiting on that socket succeed. Closing the listener refuses a pending connection.
+  One waiting call gets `ECONNREFUSED` and the others get `EPIPE`. Shutting down either
+  direction of the pending client cancels its connection. It reports `OUT | ERR | HUP` until
+  a waiting call or the first read of `SO_ERROR` takes `ECONNRESET`.
+  A full Unix socket backlog still gives a nonblocking caller `EAGAIN`.
   The TypeScript core also returns `EAGAIN` on a full TCP backlog or a send timeout there.
   A connecting socket reports nothing, and a listening socket only `IN`, while a connection waits.
   A datagram socket is `IN` while a datagram waits or once its receives are shut, `OUT` while it

@@ -1,13 +1,17 @@
 //! Local TCP clients that found the accept queue full. The listener owns a second queue of reserved children.
 //! A client keeps the same pipes and wait lists when it moves into the accept queue, even after its caller has left.
 use super::connections::enqueue;
-use super::{connected, end};
+use super::{connected, end, told, wake_all};
+use crate::pipes::{End, close_end};
+use crate::signals::rows_in_use;
+use crate::watches::follow;
 use abi::layout::{Errno, SocketState};
-use ground::ids::SocketId;
+use ground::ids::{FileId, SocketId};
 use ground::lock::Locked;
-use ground::tables::sockets::Socket;
+use ground::tables::files::WaitSite;
+use ground::tables::sockets::{Shut, Socket};
 
-/// The child has no descriptor and cannot yet be accepted. Only the two closes and admission remove it.
+/// The child has no descriptor and cannot yet be accepted. It leaves on cancellation, refusal or admission.
 #[inline(always)]
 pub fn reserve(me: Locked, listener: SocketId, child: SocketId, client: &Socket) {
     let row = listener.row();
@@ -48,7 +52,7 @@ pub fn admit(me: Locked, listener: &Socket) -> Result<(), Errno> {
     Ok(())
 }
 
-/// Last reference to the client. Remove its child from this listener before either socket can be reused.
+/// Last reference or shutdown of the client. Remove its child from this listener before either socket can be reused.
 #[inline(never)]
 pub fn cancel(me: Locked, client: &Socket, listener: SocketId) {
     let row = listener.row();
@@ -88,4 +92,62 @@ pub fn refuse(me: Locked, row: &Socket) {
         next = child.row().next().get();
         end(me, child.row(), true);
     }
+}
+
+/// Shutdown of a TCP client waiting for room disconnects it in either direction.
+#[inline(always)]
+pub fn shutdown(
+    me: Locked,
+    file: FileId,
+    socket: SocketId,
+    listener: SocketId,
+) -> Result<(), Errno> {
+    let row = socket.row();
+    cancel(me, row, listener);
+    me.set(row.pending_on(), None);
+    me.set(row.error(), Some(Errno::ECONNRESET));
+    wake_all(me, row);
+    disconnect(me, file, socket)
+}
+
+/// The first blocked call gets the reset if SO_ERROR has not taken it. An old
+/// waiter can never start a new handshake or consume a later connection's result.
+#[inline(always)]
+pub fn disconnected(me: Locked, row: &Socket) -> Errno {
+    if row.state().is(SocketState::New) && row.error().is(Some(Errno::ECONNRESET)) {
+        return told(me, row, Errno::ECONNRESET);
+    }
+    Errno::EPIPE
+}
+
+/// A refusal was taken, or the client shut down. Retire the other calls before
+/// making the socket available for another connection, even to the same port.
+#[inline(never)]
+pub fn disconnect(me: Locked, file: FileId, socket: SocketId) -> Result<(), Errno> {
+    let row = socket.row();
+    let (from, to) = (row.incoming().get(), row.outgoing().get());
+    if from.is_some() {
+        let waiting = WaitSite::connect(socket);
+        for slot in rows_in_use(me.quiet()) {
+            let site = slot.row().wait_list();
+            if site.is(waiting) {
+                me.set(site, WaitSite::DISCONNECTED);
+            }
+        }
+    }
+    me.set(row.connector(), None);
+    me.set(row.shut(), Shut::NONE);
+    me.set(row.incoming(), None);
+    me.set(row.outgoing(), None);
+    me.set(row.peer_port(), 0);
+    me.set(row.name_length(), 0);
+    me.set(row.state(), SocketState::New);
+    follow(me, file)?;
+    if let Some(pipe) = from {
+        close_end(me, pipe, End::Read);
+    }
+    if let Some(pipe) = to {
+        close_end(me, pipe, End::Write);
+    }
+    Ok(())
 }

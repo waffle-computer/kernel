@@ -293,9 +293,13 @@ fn give(me: Locked, caller: u32, socket: SocketId, ways: Ways) -> Packed<Result<
 /// One or both directions of a connection are over.
 #[unsafe(no_mangle)]
 pub extern "C" fn shutdown(caller: u32, fd: i32, how: i32) -> Answer {
-    with_socket(caller, fd, |me, _, socket| {
+    with_socket(caller, fd, |me, who, socket| {
         let how = Shut::from_program(how).ok_or(Errno::EINVAL)?;
         let row = socket.row();
+        if let Some(listener) = row.pending_on().get() {
+            let file = opened(who, fd, AT_ONCE)?;
+            return pending::shutdown(me, file, socket, listener).map_err(Refusal::from);
+        }
         if row.state().is(SocketState::Listening) {
             end_listening(me, row, how);
             return Ok(());

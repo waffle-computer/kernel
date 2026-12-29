@@ -8,17 +8,15 @@ import { type Cases, isInRust } from "./findings.ts"
 import { inTime, toRead, toWrite } from "./polling.ts"
 import { setTimesOpen, umask, unlink } from "./programs.ts"
 import { childOf } from "./relatives.ts"
-import { full, HERE, waitingConnects } from "./waiting-connects.ts"
+import { expires, full, HERE, waitingConnects } from "./waiting-connects.ts"
 import { capacity, crowded, polling } from "./socket-pollers.ts"
 import { inet, unix } from "./socket-steps.ts"
-import { still } from "./still-clock.ts"
 import { onWakes, Talker, two } from "./talker.ts"
 
 const ELSEWHERE = inet(5011)
 const QUICK = SocketType.STREAM | TypeFlag.NONBLOCK
 const NOW = inTime(Clock.MONOTONIC, 0)
 const BYTE = 0x37
-const DEADLINE = 1000
 const PATH = "/open/endpoint"
 
 function pending(client: Talker): number {
@@ -66,17 +64,8 @@ export const socketState: Cases = {
     const [h, client, server] = two(f)
     const listener = full(server)
     const fd = client.socket()
-    client.limit(fd, SocketOption.SNDTIMEO, DEADLINE)
-    const saved = still.now
-    let now = saved()
-    still.now = () => now
-    client.program.onPark = () => void (now += DEADLINE)
-    try {
-      f.equal("deadline", client.connect(fd, HERE), NetErrno.INPROGRESS)
-      f.equal("another deadline", client.connect(fd, HERE), NetErrno.ALREADY)
-    } finally {
-      still.now = saved
-    }
+    expires(client, fd, NetErrno.INPROGRESS)
+    expires(client, fd, NetErrno.ALREADY)
     f.equal("no error", client.option(fd, SocketOption.ERROR), 0)
     poll(client, fd, "3 time")
     f.equal("make room", server.accept(listener), 0)
