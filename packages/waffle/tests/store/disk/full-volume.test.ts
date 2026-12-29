@@ -39,6 +39,7 @@ function records(mib: number, hasCounter: boolean): number {
   const file = limited(mib)
   const { store, disk } = mounted(file, SIZES)
   const [record, counter] = [open(store, "/record"), open(store, "/counter")]
+  expect(Math.min(record, counter)).toBeGreaterThan(0)
   const page = new Uint8Array(PAGE)
   let count = 0
   const isTaken = (h: number, at: number): boolean =>
@@ -50,7 +51,8 @@ function records(mib: number, hasCounter: boolean): number {
   }
   expect(check(store).concat(checkDisk(store, disk))).toEqual([])
   const after = mounted(file, SIZES).store
-  const h = open(after, "/record")
+  const h = after.open("/record", OpenFlag.READ, 0)
+  expect(h).toBeGreaterThan(0)
   for (let i = 0; i < count; i++) {
     expect(after.read(h, page, i * PAGE)).toBe(PAGE)
     expect([i, page[0], page[PAGE - 1]]).toEqual([i, i % 251, i % 251])
@@ -122,10 +124,12 @@ class Programs {
     const at = random(3) > 0 ? pages.length : random(pages.length + 1)
     const value = 1 + random(250)
     const wanted = (1 + random(this.most)) * PAGE
-    const wrote = Math.max(0, store.write(h, new Uint8Array(wanted).fill(value), at * PAGE))
+    const wrote = store.write(h, new Uint8Array(wanted).fill(value), at * PAGE)
+    expect(store.close(h)).toBe(0)
+    if (wrote < 0) return this.hear(wrote)
+    expect(wrote % PAGE).toBe(0)
     for (let i = 0; i < wrote / PAGE; i++) pages[at + i] = value
     if (wrote < wanted) this.hear(-Errno.NOSPC)
-    store.close(h)
   }
   checkSaved(): void {
     expect(check(this.store).concat(checkDisk(this.store, this.disk))).toEqual([])
@@ -133,7 +137,9 @@ class Programs {
     this.reopen()
     const page = new Uint8Array(PAGE)
     for (const [path, pages] of this.files) {
-      const h = open(this.store, path)
+      const h = this.store.open(path, OpenFlag.READ, 0)
+      expect(h).toBeGreaterThan(0)
+      expect(this.store.size(h)).toBe(pages.length * PAGE)
       const found = pages.map((_, i) =>
         this.store.read(h, page, i * PAGE) === PAGE ? page[0] : -1,
       )
@@ -227,13 +233,14 @@ test("while a volume takes more, all pages in memory and a tree in which everyth
   const sizes = { inodes: 4096, pages: 256 }
   const { store, disk } = mounted(limited(MIB), sizes)
   const names = Array.from({ length: 3900 }, (_, i) => `/a-name-of-some-length-${i}`)
-  for (const name of names) store.close(open(store, name))
+  for (const name of names) expect(store.close(open(store, name))).toBe(0)
   expect(store.sync()).toBe(0)
   disk.checkpointAt = 1
   while (disk.step());
   const { space, index } = disk.volume
   expect(index.tree.nodes).toBeGreaterThan(150)
   const h = open(store, "/big")
+  expect(h).toBeGreaterThan(0)
   const page = new Uint8Array(PAGE).fill(1)
   for (let i = 0; store.write(h, page, i * PAGE) === PAGE && !disk.isRefusing; i++) {
     expect(store.sync()).toBe(0)

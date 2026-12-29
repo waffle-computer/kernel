@@ -32,28 +32,32 @@ const roomOf = (store: Programs) => store.room("/")
 /** Write `pages` pages. The number of those that were taken. */
 function write(store: Programs, path: string, pages: number): number {
   const h = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
-  if (h < 0) return 0
+  if (h === -StoreErrno.NOSPC) return 0
+  expect(h).toBeGreaterThan(0)
   const count = store.write(h, new Uint8Array(pages * PAGE).fill(7), 0)
-  store.close(h)
-  return Math.max(0, count) / PAGE
+  expect(store.close(h)).toBe(0)
+  if (count === -StoreErrno.NOSPC) return 0
+  expect(count).toBeGreaterThanOrEqual(0)
+  expect(count % PAGE).toBe(0)
+  return count / PAGE
 }
 
 test("a file takes its blocks as soon as it is written, and gives them back as soon as its end is saved", () => {
   const { store, disk } = mounted(new MemoryFile(), SIZES)
   disk.learnRoom(100 * MIB)
-  write(store, "/first", 1)
-  store.sync()
+  expect(write(store, "/first", 1)).toBe(1)
+  expect(store.sync()).toBe(0)
   const before = roomOf(store)
   expect(typeOfRoot(store)).toBe(DISK_MAGIC)
   expect(before.blocks * PAGE).toBe(disk.space.segments * MIB + 100 * MIB)
-  write(store, "/a", FILE_PAGES)
+  expect(write(store, "/a", FILE_PAGES)).toBe(FILE_PAGES)
   expect(before.free - roomOf(store).free).toBe(FILE_PAGES)
-  store.sync()
+  expect(store.sync()).toBe(0)
   const taken = before.free - roomOf(store).free
   expect(taken).toBeGreaterThanOrEqual(FILE_PAGES)
   expect(taken).toBeLessThan(FILE_PAGES + 4)
-  store.unlink("/a")
-  store.sync()
+  expect(store.unlink("/a")).toBe(0)
+  expect(store.sync()).toBe(0)
   expect(roomOf(store).free - before.free).toBeGreaterThanOrEqual(-3)
   expect(roomOf(store).blocks).toBe(before.blocks)
 })
@@ -63,8 +67,8 @@ test("programs can fill what is said to be available, and are refused when nothi
   const { store, disk } = mounted(file, SIZES)
   file.limit = 24 * MIB
   disk.learnRoom(file.limit - file.getSize())
-  write(store, "/first", 1)
-  store.sync()
+  expect(write(store, "/first", 1)).toBe(1)
+  expect(store.sync()).toBe(0)
   let promised = roomOf(store).available
   expect(promised).toBeGreaterThan(8 * 256)
   for (let i = 0; ; i++) {
@@ -73,7 +77,10 @@ test("programs can fill what is said to be available, and are refused when nothi
     expect(free).toBeLessThanOrEqual(blocks)
     const count = write(store, `/${i}`, FILE_PAGES)
     promised -= count
-    if (count < FILE_PAGES || store.sync() !== 0) break
+    if (count < FILE_PAGES) break
+    const result = store.sync()
+    if (result === -StoreErrno.NOSPC) break
+    expect(result).toBe(0)
   }
   expect(promised).toBeLessThanOrEqual(0)
   const { available, blocks } = roomOf(store)
@@ -90,13 +97,14 @@ test("when the browser refuses a larger file, the disk is as large as the file i
   for (let i = 0; errno === 0; i++)
     errno = write(store, `/${i}`, FILE_PAGES) < FILE_PAGES ? -StoreErrno.NOSPC : store.sync()
   expect(roomOf(store).blocks * PAGE).toBe(file.getSize())
+  expect(errno).toBe(-StoreErrno.NOSPC)
   expect(roomOf(store).available).toBe(0)
   file.limit = Infinity
-  store.unlink("/0")
-  store.sync()
+  expect(store.unlink("/0")).toBe(0)
+  expect(store.sync()).toBe(0)
   for (let i = 0; i < 60; i++) {
-    write(store, `/more ${i}`, FILE_PAGES)
-    store.sync()
+    expect(write(store, `/more ${i}`, FILE_PAGES)).toBe(FILE_PAGES)
+    expect(store.sync()).toBe(0)
   }
   expect(roomOf(store).blocks * PAGE).toBe(file.getSize())
   expect(roomOf(store).blocks).toBe(disk.space.segments * 256)

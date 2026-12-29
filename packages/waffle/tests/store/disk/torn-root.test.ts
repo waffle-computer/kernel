@@ -39,7 +39,7 @@ function valueOf(store: Programs, path: string): number {
   const h = store.open(path, OpenFlag.READ, 0)
   if (h < 0) return h
   const into = new Uint8Array(PAGE)
-  store.read(h, into, 0)
+  expect(store.read(h, into, 0)).toBe(PAGE)
   store.close(h)
   return into[0]!
 }

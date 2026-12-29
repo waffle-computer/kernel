@@ -40,7 +40,7 @@ function valueOf(store: Programs, path: string): number {
   const h = store.open(path, OpenFlag.READ, 0)
   if (h < 0) return h
   const into = new Uint8Array(PAGE)
-  store.read(h, into, 0)
+  expect(store.read(h, into, 0)).toBe(PAGE)
   store.close(h)
   return into[0]!
 }
@@ -166,6 +166,7 @@ class Turns {
     const h = store.open(`/f${n}`, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
     // As long as the disk refuses, nothing new can be made.
     if (h === -Errno.NOSPC) return
+    expect(h).toBeGreaterThan(0)
     expect(store.write(h, new Uint8Array(PAGE).fill(n), 0)).toBe(PAGE)
     store.close(h)
     unsaved.push(n)

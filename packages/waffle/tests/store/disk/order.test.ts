@@ -600,6 +600,7 @@ test.each([[[2300]], [[1100, 1100]], [[750, 750, 750]]])(
     // A kernel has two directory slots per inode. Long links need 65,536 slots here.
     const large = { inodes: 32_768, pages: 256 }
     const { store, disk } = mounted(file, large)
+    const mountCut = reopens(large)
     for (let i = 0; i <= APART; i++) save(store, `/before${i}`, 1)
     const first = file.steps.length - 1
     for (const [i, kib] of sizes.entries()) saveLinks(store, `links${i}`, kib)
@@ -610,7 +611,7 @@ test.each([[[2300]], [[1100, 1100]], [[750, 750, 750]]])(
     for (const { end, from, to } of runsOfMissing(first, file.steps.length - 1)) {
       const isMissing = (step: number): boolean => step >= from && step <= to
       if (!commits.some(isMissing) || !commits.some((step) => step > to && step <= end)) continue
-      const disk = readVolume(file.after((step) => step <= end && !isMissing(step)))
+      const { disk } = mountCut(readVolume(file.after((step) => step <= end && !isMissing(step))))
       expect([end, from, to, disk.loss !== undefined]).toEqual([end, from, to, true])
       count++
     }
@@ -933,11 +934,12 @@ function contentsBelow(store: Programs, path: string): number[] {
   const names: string[] = []
   const h = store.open(path, OpenFlag.READ | OpenFlag.DIRECTORY, 0)
   expect(h).toBeGreaterThan(0)
-  store.readdir(h, 0, (name, _ino, type) => {
+  const errno = store.readdir(h, 0, (name, _ino, type) => {
     names.push(type === FileType.DIR ? `${path}${name}/` : `${path}${name}`)
     return true
   })
-  store.close(h)
+  expect(store.close(h)).toBe(0)
+  expect(errno).toBe(0)
   return names
     .filter((name) => !name.endsWith("./"))
     .flatMap((name) => (name.endsWith("/") ? contentsBelow(store, name) : look(store, name)))

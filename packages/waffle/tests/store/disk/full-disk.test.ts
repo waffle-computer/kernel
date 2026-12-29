@@ -53,11 +53,11 @@ async function longFull(
     file.now = day.now
     file.spend = day.spend
     const { store } = day
-    put(store, "/old", 1, 20)
-    put(store, "/other", 1, 20)
+    expect(put(store, "/old", 1, 20)).toBe(20 * PAGE)
+    expect(put(store, "/other", 1, 20)).toBe(20 * PAGE)
     expect(yield* synced(day)).toBe(0)
     file.isDiskFull = true
-    put(store, "/new", 2, 8)
+    expect(put(store, "/new", 2, 8)).toBe(8 * PAGE)
     for (let ms = 0; ms < LONG_MS; ms += SECOND_MS) yield SECOND_MS
     file.tries.length = 0
     yield* goOn(day, file)
@@ -156,10 +156,10 @@ test("programs that ask in vain do not put off the next try", async () => {
   const file = new FullFile()
   await liveDay(file, function* (day) {
     const { store } = day
-    put(store, "/old", 1)
+    expect(put(store, "/old", 1)).toBe(PAGE)
     expect(yield* synced(day)).toBe(0)
     file.isDiskFull = true
-    put(store, "/new", 2)
+    expect(put(store, "/new", 2)).toBe(PAGE)
     for (let i = 0; i < 20; i++) {
       expect(yield* synced(day)).toBe(-Errno.NOSPC)
       yield 10
@@ -230,12 +230,12 @@ test("as long as the disk refuses a file's contents, a power cut shows what was 
     file.left = file.most
     return store.sync()
   }
-  put(store, "/settings", 1)
-  for (let i = 0; i < 8; i++) put(store, `/${i}`, 1)
+  expect(put(store, "/settings", 1)).toBe(PAGE)
+  for (let i = 0; i < 8; i++) expect(put(store, `/${i}`, 1)).toBe(PAGE)
   expect(sync()).toBe(0)
   // The usual way to write a file anew. All records would fit, and the contents do not.
   file.most = 20
-  put(store, "/settings.new", 2, 40)
+  expect(put(store, "/settings.new", 2, 40)).toBe(40 * PAGE)
   expect(sync()).toBe(-Errno.NOSPC)
   expect(store.rename("/settings.new", "/settings")).toBe(0)
   for (let i = 0; i < 40; i++) {
@@ -254,7 +254,7 @@ test("with enough free blocks nobody flushes for those of a deleted file", async
   await liveDay(file, function* (day) {
     file.now = day.now
     const { store } = day
-    put(store, "/old", 1, 20)
+    expect(put(store, "/old", 1, 20)).toBe(20 * PAGE)
     expect(yield* synced(day)).toBe(0)
     // Until room for deletions is set aside, which takes flushes too.
     yield 5 * SECOND_MS
@@ -275,7 +275,7 @@ async function muchDeleted(
   await liveDay(file, function* (day) {
     file.now = day.now
     const { store } = day
-    put(store, "/keep", 1)
+    expect(put(store, "/keep", 1)).toBe(PAGE)
     expect(yield* synced(day)).toBe(0)
     file.limit = 12 * MIB
     let count = 0
@@ -327,7 +327,7 @@ test("a disk that takes nothing is asked once for what was deleted, and after a 
     yield 10 * SECOND_MS
     // Nothing waits to be saved, so that is enough until programs change something.
     expect(file.tries.length).toBe(1)
-    put(store, "/new", 2)
+    expect(put(store, "/new", 2)).toBe(PAGE)
     expect(yield* synced(day)).toBe(-Errno.NOSPC)
     file.tries.length = 0
     yield LONG_MS
@@ -346,7 +346,7 @@ test("programs hear of all that a flush ahead has freed", () => {
   const w = store.w
   let freed = 0
   for (let round = 0; round < 10; round++) {
-    put(store, `/${round % 3}`, round + 1, 5)
+    expect(put(store, `/${round % 3}`, round + 1, 5)).toBe(5 * PAGE)
     expect(store.sync()).toBe(0)
     while (disk.step());
     for (let i = 0; i < 5; i++) {

@@ -25,10 +25,15 @@ const FINISHED = "the program has finished"
 /** How many pages the file took. */
 function put(store: Programs, path: string, pages: number): number {
   const h = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
-  if (h < 0) return 0
+  if (h === -Errno.NOSPC) return 0
+  expect(h).toBeGreaterThan(0)
   const page = new Uint8Array(PAGE).fill(7)
   let done = 0
-  while (done < pages && store.write(h, page, done * PAGE) === PAGE) done++
+  for (; done < pages; done++) {
+    const written = store.write(h, page, done * PAGE)
+    if (written === -Errno.NOSPC) break
+    expect(written).toBe(PAGE)
+  }
   store.close(h)
   return done
 }
@@ -101,7 +106,7 @@ async function deletedAfter({ duringLastFlush, whileClosed }: Course): Promise<S
     // The first save after an opening makes more flushes. These tests are about a later one.
     expect(store.chmod(`/old${DELETED + 1}`, 0o600)).toBe(0)
     expect(yield* sync()).toBe(0)
-    put(store, "/new", SIZES.pages)
+    expect(put(store, "/new", SIZES.pages)).toBeGreaterThan(0)
     // Its blocks are free only some flushes later, and the last save doesn't wait for that.
     expect(store.unlink(`/old${DELETED}`)).toBe(0)
     letGo(w)
@@ -135,7 +140,9 @@ function addAll(store: Programs): void {
   for (let i = 0; put(store, `/more${i}`, 20) === 20; i++);
 }
 /** That needs no more room in memory, but new blocks on the disk. */
-const writeAgain = (store: Programs): void => void put(store, "/new", SIZES.pages)
+const writeAgain = (store: Programs): void => {
+  expect(put(store, "/new", SIZES.pages)).toBeGreaterThan(0)
+}
 
 test("a deletion can be saved after programs have written while the file was closed", async () => {
   const { lastFlushes, lastQuestions, asked } = await deletedAfter({ whileClosed: addAll })

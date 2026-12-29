@@ -10,7 +10,7 @@ import {
   LOAD_ROOM,
   LoadField,
   LoadState,
-  layoutOf,
+  kernelLayout,
   DISK_OWNER,
   PAGE,
   failForGood,
@@ -39,7 +39,9 @@ import { readVolume, readWithRetries, showVolume } from "../../../store/disk/vol
 import { EndingFile } from "../ending-file.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { mounted } from "../mounted.ts"
-import { isClean, reopens } from "./reopens.ts"
+import { diskSide } from "../../kernel/disk-side.ts"
+import { tablesFor } from "../../kernel/world.ts"
+import { expectSyncWait, reopens } from "./reopens.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import type { Programs } from "../programs.ts"
 
@@ -257,10 +259,12 @@ async function firstCall(memory = new MemoryFile()): Promise<number> {
 
 /** What is in memory once the volume in `file` is open. So many pages have to fit on the disk that the file has to grow. */
 async function tablesOf(file: OpenFile): Promise<Buffer> {
-  const at = layoutOf({ ...SIZES, pages: 2048 })
-  const memory = new SharedArrayBuffer(at.bytes)
-  await readWithRetries(file, (volume) => showVolume(memory, at, DISK, volume, 100))
-  return Buffer.from(memory)
+  const at = kernelLayout({ rows: SIZES.inodes, pages: 2048, processes: 32, pipes: 16, blocks: 32 })
+  const memory = tablesFor(at)
+  const { make } = diskSide(memory, at)
+  // Retry in the same tables. Only the store, not the kernel clock or the disk's scratch, must match.
+  await readWithRetries(file, (volume) => showVolume(memory, at, DISK, volume, 100, make))
+  return Buffer.from(memory, at.base * Int32Array.BYTES_PER_ELEMENT, at.bytes)
 }
 
 test("a file that ends at any call while its volume is being opened is opened again, and nothing of the first try is left", async () => {
@@ -1925,11 +1929,11 @@ test("while the file is in doubt a program hears only from the disk Worker that 
     const { store, w } = system
     put(store, "/a", 1)
     yield* sync(system)
-    expect(isClean(store)).toBe(true)
+    expectSyncWait(store, false)
     doubtFile(w)
-    expect(isClean(store)).toBe(false)
+    expectSyncWait(store, true)
     yield* sync(system)
-    expect(isClean(store)).toBe(true)
+    expectSyncWait(store, false)
   })
   expect(how).toBe(FINISHED)
 })

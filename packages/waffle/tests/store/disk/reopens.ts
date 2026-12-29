@@ -1,15 +1,30 @@
 /** Repeated mounts after power cuts. Only the last mount is live. Use mounted() for tabs that coexist. */
 import type { Volume } from "../../../store/disk/disk.ts"
 import { showVolume } from "../../../store/disk/volume.ts"
-import { begin, DISK_OWNER, Head, isInDoubt, isSaved, kernelLayout } from "../../kernel/core.ts"
+import { expect } from "bun:test"
+import { Open } from "../../../kernel/abi/wire.ts"
+import { Ended, Program } from "../../kernel/compare/program.ts"
+import { programTask } from "../../kernel/processes.ts"
+import { Access, begin, DISK_OWNER, Head, kernelLayout } from "../../kernel/core.ts"
 import { diskSide } from "../../kernel/disk-side.ts"
-import { newProgramMemory, newWorkerWith, tablesFor, WORKER } from "../../kernel/world.ts"
+import { AT_CWD, newProgramMemory, newWorker, newWorkerWith, OTHER, tablesFor, WORKER } from "../../kernel/world.ts"
 import type { Mounted, Sizes } from "../mounted.ts"
 import { Programs } from "../programs.ts"
 
-/** Read between turns, before another save can overwrite the answer to an outstanding request. */
-export const isClean = ({ w }: Programs): boolean =>
-  isSaved(w) && w[Head.MARKED] !== 0 && !isInDoubt(w)
+/** Run fd_sync between turns on a snapshot so its request cannot answer or supersede a pending ticket. */
+export function expectSyncWait({ memory, at }: Programs, waits: boolean): void {
+  const copy = tablesFor(at)
+  new Uint8Array(copy).set(new Uint8Array(memory))
+  const world = newWorker(copy, at, OTHER, [])
+  const task = programTask(world.kernel)
+  const fd = world.by.open(task, AT_CWD, "/", true, Open.DIRECTORY, Access.Read, 0, 0)
+  expect(fd).toBeGreaterThanOrEqual(0)
+  const program = new Program(world, false).as(task)
+  const before = world.store[Head.SYNC_WANT]!
+  const answer = program.call("fd_sync", fd)
+  expect(answer).toBe(waits ? Ended.WAITS : 0)
+  expect(world.store[Head.SYNC_WANT]! - before).toBe(waits ? 1 : 0)
+}
 
 /** Keep the two Wasm memories across cuts. Start each mount with empty tables, a new disk and a new process. */
 export function reopens({ pages, inodes }: Sizes): (volume: Volume) => Mounted {

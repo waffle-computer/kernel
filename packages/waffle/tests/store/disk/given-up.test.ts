@@ -45,6 +45,8 @@ function pagesOf(store: Programs, path: string): number[] {
   if (h < 0) return [h]
   const into = new Uint8Array(C * PAGE)
   const count = store.read(h, into, 0) / PAGE
+  expect(count).toBeGreaterThanOrEqual(0)
+  expect(Number.isInteger(count)).toBe(true)
   store.close(h)
   return Array.from({ length: count }, (_, i) => {
     const page = into.subarray(i * PAGE, (i + 1) * PAGE)
@@ -68,6 +70,7 @@ const WAYS: Record<string, { giveUp(store: Programs): void; left: number[] }> = 
   "the file is cut": {
     giveUp: (store) => {
       const h = store.open("/b", OpenFlag.WRITE, 0)
+      expect(h).toBeGreaterThan(0)
       expect(store.truncate(h, PAGE)).toBe(0)
       store.close(h)
     },

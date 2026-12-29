@@ -3,6 +3,8 @@ import { afterAll, expect, test } from "bun:test"
 import { fileState, letGo, setFileState } from "../../../store/disk/disk-hold.ts"
 import {
   isDirty,
+  InodeField,
+  fileAt,
   ActsAs,
   DiskHold,
   FileState,
@@ -84,9 +86,23 @@ function unlink(files: PageFiles, path: string): number {
   return files.unlink(ROOT_INO, path)
 }
 /** With the lock uncontended Rust finishes freeing the file in unlink. The TypeScript page defers the remaining steps. */
-function removeLarge(files: PageFiles): void {
+function removeLarge({ files, beside }: Opened): () => void {
+  const { w, at } = files
+  const large = beside.root.look("/large")
+  expect(large.size).toBe(LARGE)
+  const row = beside.world.rowOf(large)
+  const mode = at.inode + row * InodeField.WORDS + InodeField.MODE
+  const checkFreed = (): void => {
+    expect(w[Head.DYING]).toBe(0)
+    // A later creation can already have reused the row.
+    expect(w[mode] === 0 || fileAt(w, at, row) !== large.ino).toBe(true)
+  }
   expect(Math.abs(unlink(files, "/large"))).toBe(0)
-  expect(files.w[Head.DYING] !== 0).toBe(!files.inRust)
+  expect(beside.root.stat("/large", false)).toBe(-Errno.NOENT)
+  expect(w[Head.DYING] !== 0).toBe(!files.inRust)
+  if (files.inRust) expect(w[mode]).toBe(0)
+  else expect(w[Head.DYING]).toBe(row)
+  return checkFreed
 }
 const isToldToClose = async (w: Int32Array): Promise<void> => {
   while (Atomics.load(w, Head.DISK_HOLD) === DiskHold.KEEP) await Bun.sleep(1)
@@ -118,13 +134,13 @@ async function awaySystem(errno: number) {
   beside.root.put("/kept", ONE)
   beside.root.put("/large", new Uint8Array(LARGE))
   expect(disk.commit()).toBe(0)
-  removeLarge(files)
+  const checkFreed = removeLarge(opened)
   file.isDiskFull = errno !== 0
   letGo(files.w)
   expect(Math.abs(disk.commit())).toBe(errno)
   expect(isDirty(files.w)).toBe(false)
   setFileState(files.w, FileState.CLOSED)
-  return opened
+  return { ...opened, checkFreed }
 }
 test.each([
   { what: "nothing", later: () => {}, errno: 0, isSaved: true },
@@ -160,19 +176,21 @@ test.each([
     await later(opened)
     expect(await system.stop()).toBe(isSaved)
     // Only deferred cleanup or a later program change can dirty the tables again.
-    expect(files.w[Head.DYING]).toBe(0)
+    opened.checkFreed()
     const changed = !isSaved && errno === 0
     expect(isDirty(files.w)).toBe(!files.inRust || changed)
   },
 )
 test("a large file that was just deleted is freed before the last save, not after it", async () => {
-  const { system, files, disk, beside } = await openSystem()
+  const opened = await openSystem()
+  const { system, files, disk, beside } = opened
   const { w } = files
   beside.root.put("/large", new Uint8Array(LARGE))
   expect(disk.commit()).toBe(0)
-  removeLarge(files)
+  const checkFreed = removeLarge(opened)
   const answer = system.stop()
   await isToldToClose(w)
+  checkFreed()
   expect(disk.commit()).toBe(0)
   // The rest of it, if there is any, is a change that nobody saves any more.
   await files.reapLater()
@@ -188,11 +206,12 @@ const Moment = {
 test.each(Object.values(Moment))(
   "a Worker that was told to stop keeps the lock %s: all is saved, and an open call of the page is answered",
   async (moment) => {
-    const { system, files, disk, page, beside } = await openSystem()
+    const opened = await openSystem()
+    const { system, files, disk, page, beside } = opened
     const { w } = files
     beside.root.put("/large", new Uint8Array(LARGE))
     expect(disk.commit()).toBe(0)
-    removeLarge(files)
+    const checkFreed = removeLarge(opened)
     beside.root.put("/last", ONE)
     // It is cut off before it gives the lock back, and does nothing after that.
     const worker = new LockKeeper(page, HOME)
@@ -209,7 +228,7 @@ test.each(Object.values(Moment))(
     const answer = system.stop()
     if (moment === Moment.REAPING) stopNow()
     await isToldToClose(w)
-    expect(w[Head.DYING]).toBe(0)
+    checkFreed()
     if (moment === Moment.SAVE) stopNow()
     expect(disk.commit()).toBe(0)
     setFileState(w, FileState.CLOSED)

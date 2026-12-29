@@ -28,7 +28,8 @@ function put(store: Programs, path: string, value: number, pages = 1): number {
   const bytes = new Uint8Array(pages * PAGE).fill(value)
   const wrote = store.write(h, bytes, 0)
   store.close(h)
-  return wrote === bytes.length ? 0 : Math.min(wrote, -Errno.NOSPC)
+  if (wrote < 0) return wrote
+  return wrote === bytes.length ? 0 : -Errno.NOSPC
 }
 function save(store: Programs, path: string, value: number, pages = 1): void {
   expect([put(store, path, value, pages), store.sync()]).toEqual([0, 0])
@@ -50,7 +51,7 @@ test("a commit stays whole when of all writes since only the contents of the las
   const file = new Recorder()
   const first = volume(file)
   save(first.store, "/changed", 1)
-  put(first.store, "/old", 2)
+  expect(put(first.store, "/old", 2)).toBe(0)
   save(first.store, "/changed", 3)
   // Each tab writes the last commit once more and flushes it, and leaves.
   for (let tab = 0; tab < 3; tab++) volume(file).disk.save()
@@ -82,9 +83,12 @@ interface History {
 /** Writes the same few files again and again, now and then with a new tree, a deleted file, or a new mount. The values go up from `from`. */
 function busy(draw: Draw, file = new Recorder(), from = 1, rounds = 16): History {
   let opened = volume(file)
-  const states = [[seen(opened.store)]]
+  // A second cut starts with the files that survived the first, including any unreadable contents.
+  const expected = from === 1 ? FILES.map(() => -Errno.NOENT) : seen(opened.store)
+  const states = [[expected.slice()]]
   const note = (): void => {
-    const now = seen(opened.store)
+    expect(seen(opened.store)).toEqual(expected)
+    const now = expected.slice()
     const before = states.at(-1)!
     // Any of the flushes since the last look can be the one that has saved the change.
     while (states.length < file.steps.length - 1) states.push(before.concat([now]))
@@ -92,9 +96,16 @@ function busy(draw: Draw, file = new Recorder(), from = 1, rounds = 16): History
   }
   note()
   for (let i = from; i < from + rounds; i++) {
-    const path = `/f${draw(FILES.length)}`
-    if (draw(5) === 0) opened.store.unlink(path)
-    else put(opened.store, path, i)
+    const index = draw(FILES.length)
+    const path = `/f${index}`
+    if (draw(5) === 0) {
+      const absent = expected[index] === -Errno.NOENT
+      expect(opened.store.unlink(path)).toBe(absent ? -Errno.NOENT : 0)
+      expected[index] = -Errno.NOENT
+    } else {
+      expect(put(opened.store, path, i)).toBe(0)
+      expected[index] = i
+    }
     expect(opened.store.sync()).toBe(0)
     note()
     opened.disk.checkpointAt = draw(3) === 0 ? 0 : 1 << 30
@@ -179,7 +190,12 @@ function full(mib: number, file = new MemoryFile()): Opened & { file: MemoryFile
   file.limit = mib * SEGMENT
   const opened = volume(file)
   let made = 0
-  while (put(opened.store, `/f${made}`, made + 1, MIB) === 0) made++
+  for (;; made++) {
+    const errno = put(opened.store, `/f${made}`, made + 1, MIB)
+    if (errno === 0) continue
+    expect(errno).toBe(-Errno.NOSPC)
+    break
+  }
   opened.store.unlink(`/f${made}`)
   expect(opened.store.sync()).toBe(0)
   return { ...opened, file, made }
@@ -267,7 +283,7 @@ test("a write that the disk refuses is tried again, once the tree before this on
 
 test("a volume that was full and is opened again has the room of what was deleted last", () => {
   const { store, file } = full(24)
-  for (let i = 0; i < ENOUGH; i++) store.unlink(`/f${i}`)
+  for (let i = 0; i < ENOUGH; i++) expect(store.unlink(`/f${i}`)).toBe(0)
   expect(store.sync()).toBe(0)
   const next = volume(file)
   for (let i = 0; i < ENOUGH - 1; i++) expect(put(next.store, `/g${i}`, i + 1, MIB)).toBe(0)
@@ -277,7 +293,7 @@ test("a volume that was full and is opened again has the room of what was delete
 
 test("a tab that only reads flushes once, also when the last commits of a full volume gave something up", () => {
   const { store, file } = full(24)
-  for (let i = 0; i < ENOUGH; i++) store.unlink(`/f${i}`)
+  for (let i = 0; i < ENOUGH; i++) expect(store.unlink(`/f${i}`)).toBe(0)
   expect(store.sync()).toBe(0)
   for (let tab = 0; tab < 3; tab++) {
     const { flushes } = file
@@ -294,7 +310,7 @@ test.each([0, 1, 20])(
   "a full volume from which much was deleted last takes the first write of the next tab, after %i turns without one",
   (turns) => {
     const { store, file } = full(24)
-    for (let i = 0; i < ENOUGH; i++) store.unlink(`/f${i}`)
+    for (let i = 0; i < ENOUGH; i++) expect(store.unlink(`/f${i}`)).toBe(0)
     expect(store.sync()).toBe(0)
     const next = volume(file)
     for (let turn = 0; turn < turns; turn++) {
@@ -333,7 +349,7 @@ test("a file that is written and deleted again and again leaves no more than a f
     for (let part = 0; part < 6; part++)
       expect(put(store, `/large${part}`, round + 1, 4 * MIB)).toBe(0)
     if (round % 2 === 0) expect(store.sync()).toBe(0)
-    for (let part = 0; part < 6; part++) store.unlink(`/large${part}`)
+    for (let part = 0; part < 6; part++) expect(store.unlink(`/large${part}`)).toBe(0)
     expect(store.sync()).toBe(0)
     most = Math.max(most, disk.volume.held.count)
   }
@@ -348,9 +364,9 @@ test("blocks that were free, because the file has been made shorter since, are n
   const { store, disk } = volume(file)
   // Many more than what is set aside for deletions, which the file keeps. The last ones are few enough to be held back.
   for (let i = 0; i < 80; i++) save(store, `/f${i}`, 1, MIB)
-  for (let i = 0; i < 50; i++) store.unlink(`/f${i}`)
+  for (let i = 0; i < 50; i++) expect(store.unlink(`/f${i}`)).toBe(0)
   expect(store.sync()).toBe(0)
-  for (let i = 50; i < 80; i++) store.unlink(`/f${i}`)
+  for (let i = 50; i < 80; i++) expect(store.unlink(`/f${i}`)).toBe(0)
   expect(store.sync()).toBe(0)
   const long = file.getSize()
   // Each time the file is open again, there is a flush and no new commit.
@@ -371,7 +387,7 @@ test("when more flushes are missing than blocks are held back for, the page is t
   const file = new Recorder()
   const { store } = volume(file)
   save(store, "/a", 1)
-  put(store, "/old", 2)
+  expect(put(store, "/old", 2)).toBe(0)
   save(store, "/a", 3)
   const saved = file.steps.length - 1
   for (let i = 0; i < 3 * APART; i++) save(store, "/a", 10 + i)
@@ -423,7 +439,7 @@ test.each([1, 2, 3, 4, 5].flatMap((end) => [1, 2, 3].map((seed) => [end, seed] a
     }
     const wipes = volume(file)
     expect(seen(wipes.store)).toEqual([1, 2, -Errno.NOENT])
-    put(wipes.store, "/new", 1)
+    expect(put(wipes.store, "/new", 1)).toBe(0)
     wipes.disk.save()
     expect(flushes).toBe(end)
     file.flush = Recorder.prototype.flush
@@ -538,7 +554,7 @@ test.each(ENDS)(
       ["/c", 7],
       ["/d", 8],
     ] as const) {
-      put(store, path, value)
+      expect(put(store, path, value)).toBe(0)
       disk.save(true)
       if (!isEnded) continue
       isEnded = false
@@ -683,7 +699,7 @@ test("after a gap, a flush that fails while blocks are held back is the last thi
     if (isBroken) late.push(options.at)
     return Recorder.prototype.write.call(file, bytes, options)
   }
-  put(next.store, "/d", 5)
+  expect(put(next.store, "/d", 5)).toBe(0)
   expect(next.store.sync()).toBe(-Errno.IO)
   expect([next.store.w[Head.FAILED] !== 0, late]).toEqual([true, []])
 })

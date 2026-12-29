@@ -6,7 +6,7 @@ import { type DiskFile, HandleLost } from "../../../store/disk/disk-file.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
-import { isClean } from "./reopens.ts"
+import { expectSyncWait } from "./reopens.ts"
 import { mounted } from "../mounted.ts"
 import type { Programs } from "../programs.ts"
 
@@ -79,7 +79,7 @@ function valueOf({ store }: Tab, path: string): number {
   const h = store.open(path, OpenFlag.READ, 0)
   if (h < 0) return h
   const into = new Uint8Array(PAGE)
-  store.read(h, into, 0)
+  expect(store.read(h, into, 0)).toBe(PAGE)
   store.close(h)
   return into[0]!
 }
@@ -262,7 +262,7 @@ test("a sync that went well says so, also when a save that nobody asked for is r
   one.disk.answer(ticket)
   expect(one.store.waitSync(ticket)).toBe(0)
   // What is not saved is not called saved.
-  expect(isClean(one.store)).toBe(false)
+  expectSyncWait(one.store, true)
   expect(one.store.sync()).toBe(-Errno.NOSPC)
   one.file.refuses = undefined
   expect(one.store.sync()).toBe(0)
@@ -275,7 +275,7 @@ test("a write that is refused because the file has ended is no full disk for any
   const later = one.store.askSync()
   one.disk.save(true)
   expect(one.store.waitSync(ticket)).toBe(0)
-  expect(isClean(one.store)).toBe(false)
+  expectSyncWait(one.store, true)
   one.file.refuses = undefined
   // A call that finds the disk full asks again, and does not take that for an answer.
   let asked = 0
@@ -296,7 +296,7 @@ test("the same when only the mark of a sync was refused and nothing else waits",
   two.file.refuses = full
   two.disk.save(true)
   two.file.refuses = undefined
-  expect(isClean(two.store)).toBe(false)
+  expectSyncWait(two.store, true)
   put(two, "/c", 3)
   two.disk.commit()
   expect(two.store.waitSync(ticket)).toBe(0)
