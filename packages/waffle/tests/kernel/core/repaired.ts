@@ -5,6 +5,7 @@
  */
 // First, because it takes the place of the browser's clock.
 import "./still-clock.ts"
+import { programFilesFor } from "../program-files.ts"
 import { setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open, Resource, Signal, SignalMode, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
@@ -30,7 +31,6 @@ import {
   MAX_THREADS,
   NONE,
   P,
-  ProgramFiles,
   StoreErrno,
   Task,
   THREAD_OVER,
@@ -794,7 +794,7 @@ const cases: Cases = {
     const n = new Named(f, false)
     const { h } = n
     const { calls, kernel } = h.world
-    const programs = new ProgramFiles(calls)
+    const programs = programFilesFor(calls)
     h.chmod(FIRST_NAME, 0o755)
     const found = programs.open(h.task, SECOND_NAME, new Unfinished(h.task.slot))
     if (typeof found === "number") throw new Error(`no program: ${found}`)

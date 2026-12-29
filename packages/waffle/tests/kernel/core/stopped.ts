@@ -1773,7 +1773,7 @@ function hasAnother(h: Hand): void {
   )
   kernel.close(h.task.slot, 1)
   const theirs = newWorker(kernel.memory, at, GONE, tasks)
-  opensProgram(theirs, "/bin/tool")
+  opensProgram(theirs, "/bin/tool", h.task)
   h.unlink("/bin/tool")
   takesPages(theirs, GONE, 3)
   going(h, () => waits(() => read(h, 0, 100)), h.task)

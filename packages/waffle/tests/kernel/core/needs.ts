@@ -3,6 +3,7 @@
  * which answers where a program would sleep. In a process of its own:
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/needs.ts [CASE...]`.
  */
+import { programFilesFor } from "../program-files.ts"
 import { handleOf as handleOfRow } from "../audit/files.ts"
 import { BLOCK, type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { HEAD_BYTES } from "../../../kernel/abi/exec-request.ts"
@@ -42,7 +43,6 @@ import {
   type Sizes,
   Task,
   type ProgramFacts,
-  ProgramFiles,
   THREAD_OVER,
   Unfinished,
 } from "../core.ts"
@@ -1723,7 +1723,7 @@ const cases: Cases = {
     const { cold, path } = crowded(f, pages, FEW_LEFT, false, source)
     const { h } = cold
     const { task, world } = h
-    const files = new ProgramFiles(world.calls)
+    const files = programFilesFor(world.calls)
     const by = new Unfinished(task.slot)
     const open = () => files.open(task, path, by)
     const budget = new MemoryBudget(world.kernel, () => {})
@@ -1751,7 +1751,7 @@ const cases: Cases = {
     const cold = new Cold(f)
     const { h, near } = cold
     const { task, world } = h
-    const programs = new ProgramFiles(world.calls)
+    const programs = programFilesFor(world.calls)
     const by = new Unfinished(task.slot)
     const path = "/home/u/pub/program"
     const content = Uint8Array.from({ length: 40 * PAGE_BYTES - 5 }, (_, i) => i % 251)

@@ -2,12 +2,12 @@
  * Files whose contents are elsewhere: a program of the system image, or what the page brings when somebody wants it. The test is the
  * page and has the image. In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/page-bytes.ts [CASE...]`.
  */
+import { programFilesFor } from "../program-files.ts"
 import { FdFlag, Open, Whence } from "../../../kernel/abi/wire.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { truncatePath } from "../../../kernel/core-ts/combined/more-calls.ts"
-import { ProgramFiles } from "../../../kernel/core-ts/combined/program-files.ts"
 import { Unfinished } from "../../../kernel/core-ts/combined/unfinished.ts"
 import {
   Disposition,
@@ -533,7 +533,7 @@ const cases: Record<string, Case> = {
     const page = new System()
     page.promise()
     const { task, world } = page.h
-    const files = new ProgramFiles(world.calls)
+    const files = programFilesFor(world.calls)
     const tool = files.open(task, TOOL, new Unfinished(task.slot))
     if (typeof tool === "number") throw new Error(`open: ${tool}`)
     f.equal("what stands for it", tool.source!.join(), standsFor(0).join())

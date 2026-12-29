@@ -1,4 +1,5 @@
 /** The cases of `repaired.ts` about files: how much room they take, and what a caller may ask about them. */
+import { programFilesFor } from "../program-files.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Clock, ENXIO, FdFlag, Open } from "../../../kernel/abi/wire.ts"
 import { NO_STRINGS } from "../../../kernel/abi/exec-request.ts"
@@ -123,7 +124,7 @@ export const fileCases: Cases = {
       if (error !== files.interruption) throw error
     }
     f.isTrue("the interrupted start still has the file", start.file !== undefined)
-    const next = new ProgramFiles(other.calls)
+    const next = programFilesFor(other.calls)
     const theirs = other.tasks[1]!
     const reused = next.open(theirs, executable, new Unfinished(theirs.slot))
     if (typeof reused === "number") throw new Error(`second open failed with ${reused}`)

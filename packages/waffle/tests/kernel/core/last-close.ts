@@ -272,7 +272,7 @@ export const LAST_CLOSE_CASES: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     const { kernel, files, at, tasks } = h.world
     hasLost(h)
-    opensProgram(newWorker(kernel.memory, at, GONE, tasks), "/bin/tool")
+    opensProgram(newWorker(kernel.memory, at, GONE, tasks), "/bin/tool", h.task)
     h.unlink("/bin/tool")
     await kernel.recover(GONE)
     f.equal("files that wait to be freed", files.w[Head.DYING]!, 0)

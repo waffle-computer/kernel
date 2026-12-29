@@ -1,4 +1,5 @@
 /** What a Worker asks the kernel for itself, and what the page asks, for `stopped.ts`: no program makes these calls. */
+import { programFilesFor } from "../program-files.ts"
 import { createHost, startFor, setProcessWord } from "../processes.ts"
 import { RebootCommand } from "../../../core/control/boot-types.ts"
 import { type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
@@ -17,7 +18,6 @@ import {
   NONE,
   P,
   type ProgramFacts,
-  ProgramFiles,
   ProcState,
   ringAlarm,
   setAlarm,
@@ -89,11 +89,12 @@ const OPENS: Readonly<Record<string, Stop>> = {
   },
 }
 const PROGRAM = "/open/program"
-const programFiles = (h: Hand): ProgramFiles => new ProgramFiles(h.world.calls)
+const programFiles = (h: Hand) => programFilesFor(h.world.calls)
 /** Somebody has had it open before. So the handle that the call takes and gives back is on the list of free ones already. */
 function putProgram(h: Hand): void {
   h.world.root.put(PROGRAM, new Uint8Array(100), 0o755)
-  h.world.by.close(h.task, h.open(PROGRAM))
+  const fd = h.open(PROGRAM)
+  if (fd < 0 || h.world.by.close(h.task, fd) !== 0) throw new Error("cannot prepare a closed handle")
 }
 const openProgram = (h: Hand): ProgramFacts | number =>
   programFiles(h).open(h.task, PROGRAM, new Unfinished(h.task.slot))

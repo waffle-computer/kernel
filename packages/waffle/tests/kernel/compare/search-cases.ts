@@ -1,5 +1,6 @@
 /** How a start finds the file of a program, and how its Worker reads that. JavaScript makes these calls, and no program does. */
-import { P, type ProgramFacts, ProgramFiles, Unfinished } from "../core.ts"
+import { programFilesFor } from "../program-files.ts"
+import { P, type ProgramFacts, Unfinished } from "../core.ts"
 import { type Cases, OWNER, STRANGER, unlink } from "./case.ts"
 import type { Program } from "./program.ts"
 
@@ -9,7 +10,7 @@ const SIZE = 20_000
 const LONGEST = 4095
 const NOT_OPEN = 77
 
-const filesOf = ({ world: { calls } }: Program): ProgramFiles => new ProgramFiles(calls)
+const filesOf = ({ world: { calls } }: Program) => programFilesFor(calls)
 const by = ({ task: { slot } }: Program): Unfinished => new Unfinished(slot)
 const makes = (mode: number, path = PATH, uid = 0) => {
   return ({ world: { root } }: Program): void => {

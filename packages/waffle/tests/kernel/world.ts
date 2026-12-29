@@ -1,4 +1,5 @@
 /** A small kernel without programs, on which the five calls can be tried. */
+import { openForWorker, programFilesFor } from "./program-files.ts"
 import { endProcess, programTask, setProcessWord } from "./processes.ts"
 import { GONE as HAS_LEFT } from "../../kernel/abi/calls.ts"
 import { SLOW } from "../../kernel/abi/gate.ts"
@@ -37,13 +38,13 @@ import {
   Locks,
   OpenFlag,
   P,
-  ProgramFiles,
+  Unfinished,
   type KernelLayout,
   type Sizes,
   FileSystem,
   kernelLayout,
   newMemory,
-  type Task,
+  Task,
   fiveCalls,
   type FiveCalls,
   formatFiles,
@@ -342,7 +343,17 @@ export function newWorker(
   return newWorkerWith(own, memory, at, worker, tasks, step, lifecycle, bell)
 }
 /** The Worker is about to start the program at `path`, so it has that file open itself. */
-export function opensProgram({ files }: Pick<World, "files">, path: string): void {
+export function opensProgram({ kernel, files, calls }: World, path: string, task?: Task): void {
+  if (task) {
+    const opened = programFilesFor(calls).open(task, path, new Unfinished(task.slot))
+    if (typeof opened === "number") throw new Error(`no program: ${opened}`)
+    return
+  }
+  if (kernel.core) {
+    const opened = openForWorker(kernel.core, path)
+    if (typeof opened === "number") throw new Error(`no file for the Worker: ${opened}`)
+    return
+  }
   files.actFor(0, 0)
   const handle = files.open(ROOT_INO, path, OpenFlag.PATH, 0)
   if (handle < 0) throw new Error(`no program: ${handle}`)
@@ -477,12 +488,16 @@ export function newTask({ kernel, by }: Pick<World, "kernel" | "by">, { uid, gid
 }
 
 /** The call of the thread `slot` keeps the file of a program, as a start does for another Worker. Answers 0, or why it can't. */
-export function keepProgram({ calls, files }: World, slot: number): number {
-  calls.actFor(slot)
-  const opened = files.open(ROOT_INO, "/bin/tool", OpenFlag.PATH, 0)
-  const errno = new ProgramFiles(calls).keep(slot, opened)
-  files.close(opened)
-  return errno
+export function keepProgram({ calls, kernel }: World, slot: number): number {
+  const programs = programFilesFor(calls)
+  const task = new Task(slot, kernel.proc(slot, P.Pid), kernel.proc(slot, P.Home))
+  const opened = programs.open(task, "/bin/tool", new Unfinished(slot))
+  if (typeof opened === "number") throw new Error(`no program: ${opened}`)
+  try {
+    return programs.keep(slot, opened.handle)
+  } finally {
+    programs.close(slot, opened.handle)
+  }
 }
 /** The program that `slot` runs is a file, which stays open for it. */
 export function runsFile(world: World, slot: number): void {

@@ -4,11 +4,11 @@
  * steps of a long read. In a process of its own:
  * `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/unsettled.ts [CASE...]`.
  */
+import { programFilesFor } from "../program-files.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open, RIGHT_READ } from "../../../kernel/abi/wire.ts"
 import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
 import { Device } from "../../../kernel/core-ts/combined/devices.ts"
-import { ProgramFiles } from "../../../kernel/core-ts/combined/program-files.ts"
 import type { Runs } from "../../../kernel/core-ts/late/commands.ts"
 import { Unfinished } from "../../../kernel/core-ts/combined/unfinished.ts"
 import { Errno, Head, InodeField } from "../core.ts"
@@ -118,9 +118,8 @@ const cases: Cases = {
   "the file of a program": (f) =>
     meets(f, (h) => {
       f.equal("chmod", chmod(h, PATH, 0o755), 0)
-      const core = h.world.kernel.core!
       const { slot } = h.task
-      const programs = new ProgramFiles(h.world.calls)
+      const programs = programFilesFor(h.world.calls)
       const by = new Unfinished(slot)
       const openIt = (): number => {
         const facts = programs.open(h.task, PATH, by)
@@ -130,10 +129,10 @@ const cases: Cases = {
       const handles = [openIt(), openIt()]
       return () => {
         const [into, handle] = [new Uint8Array(BYTES + 1), handles.pop()!]
-        const count = core.readProgram(slot, handle, into, 0, by)
-        f.isTrue("it is read in Rust", count !== undefined)
+        const count = programs.read(slot, handle, into, 0, by)
+        if (count < 0) throw new Error(`program read: ${count}`)
         programs.close(slot, handle)
-        return into.slice(0, count ?? 0)
+        return into.slice(0, count)
       }
     }),
   "a device whose descriptor stands for another file": (f) =>
