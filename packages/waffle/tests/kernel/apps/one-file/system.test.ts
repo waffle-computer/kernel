@@ -1,6 +1,7 @@
 /** Programs of the system, and copies of them, which nobody has compiled yet. */
+import { endApp } from "../trees.ts"
 import { expect, test } from "bun:test"
-import { endApp, NONE, Signal, signaled } from "../../core.ts"
+import { NONE, Signal, signaled } from "../../core.ts"
 import { sceneOf } from "../../scene.ts"
 import { pageOn } from "../page.ts"
 import { moves, put, RUNNABLE } from "./changes.ts"
@@ -23,8 +24,8 @@ test(
 
     const pid = start("/work/copy")
     await isAsked
-    endApp(kernel, pid, Signal.KILL)
-    expect(await ended()).toEqual([pid, Signal.KILL])
+    expect(endApp(kernel, pid, Signal.KILL)).toBe(0)
+    expect(await ended()).toEqual([pid, signaled(Signal.KILL)])
     expect(compared).toBe(1)
 
     start("/work/copy")
@@ -69,7 +70,7 @@ async function withKilledCopy(dir: string): Promise<World> {
   root.put(`${dir}/one`, ending(SYSTEM), RUNNABLE)
   const pid = start("l", { cwd: dir })
   await isAsked
-  endApp(kernel, pid, Signal.KILL)
+  expect(endApp(kernel, pid, Signal.KILL)).toBe(0)
   expect(await ended()).toEqual([pid, signaled(Signal.KILL)])
   isSlow = false
   return made

@@ -4,7 +4,7 @@ import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
 import { admitted } from "../../../kernel/worker/admission/admitted.ts"
 import { ENOMEM } from "../../../kernel/abi/wire.ts"
 import type { Admission } from "../../../kernel/worker/compile.ts"
-import { sh } from "./driver.ts"
+import { ENV, run, sh } from "./driver.ts"
 import { EMPTY_TABLE, ENTRY_BYTES, MOST_ENTRIES } from "../../../kernel/worker/long-work.ts"
 import {
   type Held,
@@ -15,8 +15,8 @@ import { type Image, PAGE, Program } from "../../../kernel/worker/program.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { HEADER_BYTES, I32, Kind, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { bootReleased } from "../check.ts"
-import { type Kernel, NONE, Task } from "../core.ts"
-import { giveMemory } from "../given-memory.ts"
+import { type Kernel, NONE, Signal, Task } from "../core.ts"
+import { giveMemory, countPages } from "../given-memory.ts"
 import { testInRust, testReleased } from "../program-tests.ts"
 import { chooseForFile, resize, sceneOf } from "../scene.ts"
 import { makeWorld } from "../world.ts"
@@ -297,9 +297,9 @@ testReleased(
 testReleased("a program gets its memory only when the page has counted it", async () => {
   const memory = { ...LIMITS, spare: 0 }
   const host = await bootReleased({ memory, checked: true })
-  const clear = async (): Promise<number> =>
-    (await sh(host, "", { argv: ["/usr/bin/clear"] })).status
-  expect(await clear()).toBe(0)
+  const clear = () =>
+    run(host, { argv: ["/usr/bin/clear"], env: ENV, cwd: "/work", stdout() {}, stderr() {} })
+  expect(await clear()).toEqual({ code: 0, signal: 0 })
   const program = host.programs.of(host.image.entries.findIndex(({ name }) => name === "clear"))
   const { initial, maximum } = program.outside!
   let made = 0
@@ -314,17 +314,17 @@ testReleased("a program gets its memory only when the page has counted it", asyn
   host.slots.makeRoom()
   // That can never be enough, so nobody is asked for room.
   memory.pages = initial - 1
-  expect(await clear()).not.toBe(0)
+  expect((await clear()).signal).toBe(Signal.KILL)
   expect(host.counters.starved).toBe(0)
   memory.pages = initial
   // Another program has one of these pages, and keeps it.
-  host.kernel.countMemory(1)
-  expect(await clear()).not.toBe(0)
+  countPages(host.kernel, 1)
+  expect((await clear()).signal).toBe(Signal.KILL)
   expect(host.counters.starved).toBeGreaterThan(0)
-  host.kernel.countMemory(-1)
+  countPages(host.kernel, -1)
   expect(made).toBe(0)
   isRight(host)
-  expect(await clear()).toBe(0)
+  expect(await clear()).toEqual({ code: 0, signal: 0 })
   expect(made).toBe(1)
   isRight(host)
 })

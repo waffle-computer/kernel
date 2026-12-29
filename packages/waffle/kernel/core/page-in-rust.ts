@@ -4,7 +4,6 @@ import { PageCore } from "./page.ts"
 import { PageFilesInRust } from "./page-files-in-rust.ts"
 import { ProcessInRust } from "./process-in-rust.ts"
 import { PipesInRust } from "./pipes-in-rust.ts"
-import { QuestionsInRust } from "./questions-in-rust.ts"
 import { SocketsInRust } from "./sockets-in-rust.ts"
 import { TerminalsInRust } from "./terminals-in-rust.ts"
 import { WatchesInRust } from "./watches-in-rust.ts"
@@ -12,7 +11,7 @@ import type { Sockets } from "../core-ts/terminals/kernel/sockets.ts"
 
 export class PageInRust extends PageCore {
   readonly files = new PageFilesInRust(this)
-  readonly questions = new QuestionsInRust(this)
+  readonly questions = this.files.questions
   readonly watches = new WatchesInRust(this)
   /** Of the process that has the descriptors. */
   pipesOf(slot: number): PipesInRust {

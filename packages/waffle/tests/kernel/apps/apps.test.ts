@@ -1,12 +1,11 @@
 /** Commands as trees: their start in one step, their end, and their numbers. The tables only, no program runs. */
+import { appCount, endApp } from "./trees.ts"
 import { createHost, startFor } from "../processes.ts"
 import { afterAll, beforeEach, expect, test } from "bun:test"
 import { packStart, type StartRequest, unpackStart } from "../../../kernel/worker/start-request.ts"
 import { ChildCode, Signal, SignalMode } from "../../../kernel/abi/wire.ts"
 import {
-  appCount,
   codeOf,
-  endApp,
   Errno,
   exited,
   FD_PREOPEN,
