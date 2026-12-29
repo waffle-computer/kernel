@@ -47,6 +47,7 @@ class Files {
     const value = 1 + this.random(255)
     const path = `/${Math.floor(page / FILE_PAGES)}`
     const h = this.store.open(path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+    expect(h).toBeGreaterThan(0)
     const at = (page % FILE_PAGES) * PAGE
     if (this.store.write(h, new Uint8Array(PAGE).fill(value), at) !== PAGE)
       throw new Error(`page ${page} was not taken`)
@@ -79,7 +80,8 @@ class Files {
     for (let page = 0; page < found.length; page++) {
       const h = store.open(`/${Math.floor(page / FILE_PAGES)}`, OpenFlag.READ, 0)
       if (h === -StoreErrno.NOENT) continue
-      if (h < 0) throw new Error(`open page ${page}: ${h}`)
+      expect(h).toBeGreaterThan(0)
+      into.fill(0)
       const count = store.read(h, into, (page % FILE_PAGES) * PAGE)
       expect(store.close(h)).toBe(0)
       if (count === 0) continue
@@ -225,9 +227,12 @@ test("a save that needs room asks for it, however short ago the disk did not let
 function deleteLarge(file: MemoryFile, store: Programs, disk: SharedDisk): void {
   const size = file.getSize()
   expect(store.unlink("/large")).toBe(0)
+  expect(store.open("/large", OpenFlag.READ, 0)).toBe(-StoreErrno.NOENT)
   for (let i = 0; file.getSize() >= size; i++) {
     if (i > 100) throw new Error("the file never got shorter")
-    expect(store.close(store.open(`/${i}`, OpenFlag.CREAT | OpenFlag.WRITE, 0o644))).toBe(0)
+    const created = store.open(`/${i}`, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+    expect(created).toBeGreaterThan(0)
+    expect(store.close(created)).toBe(0)
     disk.save()
     while (disk.step());
   }
@@ -235,10 +240,12 @@ function deleteLarge(file: MemoryFile, store: Programs, disk: SharedDisk): void 
 test("a file that got shorter does not have to grow again for the next save", () => {
   const { file, disk, store } = new Files(6)
   const h = store.open("/large", OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+  expect(h).toBeGreaterThan(0)
   for (let page = 0; page < LARGE_PAGES; page++) {
     expect(store.write(h, new Uint8Array(PAGE).fill(1), page * PAGE)).toBe(PAGE)
     if (page % 500 === 499) disk.save()
   }
+  expect(store.size(h)).toBe(LARGE_PAGES * PAGE)
   expect(store.close(h)).toBe(0)
   disk.save()
   deleteLarge(file, store, disk)
@@ -263,11 +270,14 @@ test("a volume with very many names keeps room for its next tree when its file g
   // More than the segments that stay free beside what is promised.
   expect(disk.volume.index.tree.nodes).toBeGreaterThan(6 * SEGMENT_BLOCKS)
   const h = store.open("/large", create, 0o644)
+  expect(h).toBeGreaterThan(0)
   const piece = new Uint8Array(100 * PAGE).fill(1)
-  for (let i = 0; i < 200; i++) {
+  const pieces = 200
+  for (let i = 0; i < pieces; i++) {
     expect(store.write(h, piece, i * piece.length)).toBe(piece.length)
     save()
   }
+  expect(store.size(h)).toBe(pieces * piece.length)
   expect(store.close(h)).toBe(0)
   deleteLarge(file, store, disk)
   expect(disk.isTight).toBe(false)

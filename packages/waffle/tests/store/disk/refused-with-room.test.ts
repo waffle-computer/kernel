@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test"
-import { OpenFlag, PAGE } from "../../kernel/core.ts"
+import { OpenFlag, PAGE, StoreErrno } from "../../kernel/core.ts"
 import { SEGMENT, SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
@@ -30,7 +30,11 @@ test.each([
   const left = (): number =>
     (space.segments - 4) * SEGMENT_BLOCKS - space.contents - SIZES.pages - index.tree.nodes - 8
   const save = (): void => expect(store.sync()).toBe(0)
-  for (let i = 0; i < FILES; i++) expect(store.close(store.open(name(0, i), NEW, 0o644))).toBe(0)
+  for (let i = 0; i < FILES; i++) {
+    const fd = store.open(name(0, i), NEW, 0o644)
+    expect(fd).toBeGreaterThan(0)
+    expect(store.close(fd)).toBe(0)
+  }
   save()
   const big = store.open("/big", NEW, 0o644)
   expect(big).toBeGreaterThan(0)
@@ -39,6 +43,7 @@ test.each([
     const wrote = store.write(big, new Uint8Array(count * PAGE).fill(1), pages * PAGE)
     expect(wrote).toBe(count * PAGE)
     pages += count
+    expect(store.size(big)).toBe(pages * PAGE)
   }
   disk.checkpointAt = 0
   for (let i = 0; i < 6; i++) {
@@ -63,4 +68,19 @@ test.each([
   add(1)
   save()
   expect(store.close(big)).toBe(0)
+
+  const { store: saved } = mounted(file.crashed(() => false), SIZES)
+  for (const i of [0, FILES - 1]) {
+    expect(saved.open(name(0, i), OpenFlag.READ, 0)).toBe(-StoreErrno.NOENT)
+    const fd = saved.open(name(1, i), OpenFlag.READ, 0)
+    expect(fd).toBeGreaterThan(0)
+    expect(saved.close(fd)).toBe(0)
+  }
+  const fd = saved.open("/big", OpenFlag.READ, 0)
+  expect(fd).toBeGreaterThan(0)
+  expect(saved.size(fd)).toBe(pages * PAGE)
+  const last = new Uint8Array(PAGE)
+  expect(saved.read(fd, last, (pages - 1) * PAGE)).toBe(PAGE)
+  expect(last.every((byte) => byte === 1)).toBe(true)
+  expect(saved.close(fd)).toBe(0)
 })
