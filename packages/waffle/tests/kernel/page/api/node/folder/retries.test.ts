@@ -195,12 +195,15 @@ for (const whence of [Whence.CUR, Whence.END]) {
       const lock = (caller: Program, at: number, how: number) =>
         caller.call("fd_lock", at, how, LockMode.WRITE, Whence.SET, start, 1)
       expect(lock(program, replacement, SetLock.PROCESS)).toBe(0)
+      let replaced = false
       replaceAfterRange(fd, () => {
         // Closing fd released every process lock on the original file. Lock its byte again.
         expect(lock(concurrent, original, SetLock.PROCESS)).toBe(0)
         expect(lock(concurrent, original, SetLock.FILE)).toBe(EAGAIN)
+        replaced = true
       })
       expect(program.call("fd_lock", fd, SetLock.PROCESS, LockMode.NONE, whence, 0, 1)).toBe(0)
+      expect(replaced).toBe(true)
       expect(kernel.proc(seat.proc.slot, P.Uses)).toBe(0)
       expect(lock(program, original, SetLock.FILE)).toBe(0)
       expect(lock(program, fd, SetLock.FILE)).toBe(EAGAIN)
