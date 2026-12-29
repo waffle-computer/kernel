@@ -173,7 +173,10 @@ for (const staged of [false, true])
       return -StoreErrno.IO
     })
     try {
-      const refused = root.replaceFile("a", stage ?? bytesOf(BODY), durable(operation))
+      const options = durable(operation)
+      const refused = stage
+        ? root.replaceFile("a", stage, options)
+        : root.replaceFile("a", bytesOf(BODY), options)
       expect(await errnoOf(refused)).toBe(Errno.ENOSPC)
       expect(refusedInRust).toBe(Boolean(files.inRust))
     } finally {

@@ -169,7 +169,7 @@ test("requests one after another each have their own answer after a crash", asyn
 
 const LIMIT = 256
 const AREA = ".waffle-replace"
-const expired = { status: "unknown", reason: "expired" }
+const expired = { status: "unknown", reason: "expired" } as const
 async function full(file: MemoryFile) {
   const all = await start({ disk: Disk.CALM, file })
   const root = await all.filesystem.root("/")
