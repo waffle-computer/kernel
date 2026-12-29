@@ -500,7 +500,7 @@ export const watchAt = (
   word % BLOCK_WORDS,
 ]
 /** What is in the tables of a system, and which words mean nothing in them. `used` and `pages`: so many words of watches and pages are looked at. */
-function rulesFor(
+export function rulesFor(
   tables: Tables,
   used = watchWords(tables.kernel),
   pages = tables.store[Head.PAGE_HIGH]!,
