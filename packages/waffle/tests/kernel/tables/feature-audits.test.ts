@@ -97,37 +97,37 @@ test("isolation checks report a missing parent and a forbidden directory entry",
 })
 
 test("the epoll audit terminates when a ready watch points to itself", () => {
-  const {kernel,words}=makeWorld()
-  words[R.EPOLL_BASE+R.Epoll.State]=1
-  words[R.EPOLL_BASE+R.Epoll.FirstReady]=1
-  words[R.WATCH_BASE+R.Watch.IsReady]=1
-  words[R.WATCH_BASE+R.Watch.NextReady]=1
-  words[R.WATCH_BASE+R.Watch.PreviousReady]=1
+  const { kernel, words } = makeWorld()
+  words[R.EPOLL_BASE + R.Epoll.State] = 1
+  words[R.EPOLL_BASE + R.Epoll.FirstReady] = 1
+  words[R.WATCH_BASE + R.Watch.IsReady] = 1
+  words[R.WATCH_BASE + R.Watch.NextReady] = 1
+  words[R.WATCH_BASE + R.Watch.PreviousReady] = 1
   expect(auditEpolls(kernel)).toContain("epoll 0 has a cyclic ready list")
 })
 
 test("a watch can leave its file before its owner, and an owner cycle is reported", () => {
-  const {kernel,words,at}=makeWorld()
-  const row=at.blockBytes/WORD_BYTES
-  words[R.WATCHING_BASE+R.Watching.Blocks]=1
-  words[R.WATCHING_BASE+R.Watching.Count]=1
-  words[R.INOTIFY_BASE+R.Inotify.State]=InotifyState.DESCRIPTOR
-  words[R.INOTIFY_BASE+R.Inotify.Watches]=1
-  words[row+R.FileWatch.Owner]=1
+  const { kernel, words, at } = makeWorld()
+  const row = at.blockBytes / WORD_BYTES
+  words[R.WATCHING_BASE + R.Watching.Blocks] = 1
+  words[R.WATCHING_BASE + R.Watching.Count] = 1
+  words[R.INOTIFY_BASE + R.Inotify.State] = InotifyState.DESCRIPTOR
+  words[R.INOTIFY_BASE + R.Inotify.Watches] = 1
+  words[row + R.FileWatch.Owner] = 1
   expect(auditWatches(kernel)).toEqual([])
-  words[row+R.FileWatch.Next]=1
+  words[row + R.FileWatch.Next] = 1
   expect(auditWatches(kernel)).toContain("inotify 0 has a cyclic list")
 })
 
 test("the simulator reads the same isolation diagnostics without a kernel, and the live check returns the lock", () => {
-  const {kernel,files,at,words,tasks}=makeWorld()
-  const slot=tasks[0]!.slot
-  words[PROC_BASE+slot*P.WORDS+P.Critical]=-1
-  const wrong=brokenRulesIn(kernel.memory,at)
-  expect(wrong).toEqual(brokenRules(kernel,files))
-  const message=`P9: process row ${slot} is to end by 0, depth -1`
+  const { kernel, files, at, words, tasks } = makeWorld()
+  const slot = tasks[0]!.slot
+  words[PROC_BASE + slot * P.WORDS + P.Critical] = -1
+  const wrong = brokenRulesIn(kernel.memory, at)
+  expect(wrong).toEqual(brokenRules(kernel, files))
+  const message = `P9: process row ${slot} is to end by 0, depth -1`
   expect(wrong).toContain(message)
   kernel.mutex.take()
-  expect(brokenRulesLocked(kernel,files)).toContain(message)
+  expect(brokenRulesLocked(kernel, files)).toContain(message)
   expect(holderOf(kernel)).toBe(0)
 })

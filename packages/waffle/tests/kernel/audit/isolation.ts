@@ -41,6 +41,8 @@ import { LAST_OWNER, Rule, type Say, within } from "./rule.ts"
 import { fileIsolation } from "./file-isolation.ts"
 
 const MOST = 40
+const IN_USE = 1
+const ALL_BLOCKED = -1
 const UNCATCHABLE = (1 << Signal.KILL) | (1 << Signal.STOP)
 const FD_BITS = FD_FILE | FD_CLOEXEC | FD_PREOPEN
 function lockRules({ w }: Tables, say: Say): void {
@@ -94,7 +96,7 @@ function processRules(kernel: KernelTables, say: Say): void {
 function signalRules(at: (field: P) => number, who: string, say: Say): void {
   // A thread that is over holds off everything, so that no signal is left with it. The row of the first one stays.
   const isOver = at(P.Thread) === 0
-  if (isOver && at(P.Blocked) !== -1) say(Rule.P9, `${who} is over and still takes signals`)
+  if (isOver && at(P.Blocked) !== ALL_BLOCKED) say(Rule.P9, `${who} is over and still takes signals`)
   const blocked = isOver ? 0 : at(P.Blocked)
   if (((blocked | at(P.Ignored) | at(P.Caught)) & UNCATCHABLE) !== 0)
     say(Rule.P9, `${who} holds off a signal that nobody can`)
@@ -143,10 +145,13 @@ function jobRules({ at: sizes, words }: KernelTables, slot: number, say: Say): v
 }
 
 const isTerminal = (words: Int32Array, terminal: number): boolean =>
-  within(terminal, MAX_TERMINALS) && words[TERMINAL_BASE + terminal * T.WORDS + T.State] === 1
+  within(terminal, MAX_TERMINALS) && words[TERMINAL_BASE + terminal * T.WORDS + T.State] === IN_USE
+
+const isPipe = ({ words, at }: KernelTables, pipe: number): boolean =>
+  within(pipe, at.pipes) && words[PIPE_BASE + pipe * I.WORDS + I.State] === IN_USE
 
 function fileRules(kernel: KernelTables, say: Say): void {
-  const { at: sizes, words } = kernel
+  const { words } = kernel
   for (let file = 0; file < MAX_FILES; file++) {
     const at = (field: F): number => words[FILE_BASE + file * F.WORDS + field]!
     const kind = at(F.Kind)
@@ -155,14 +160,8 @@ function fileRules(kernel: KernelTables, say: Say): void {
     const isUntold = kind === Kind.FOLDER && at(F.Own) < 0
     if (at(F.Refs) < 1 && !isUntold)
       say(Rule.F2, `file row ${file} (${FileKind[kind]}) is open and nothing refers to it`)
-    const isPipe = kind === FileKind.PipeRead || kind === FileKind.PipeWrite
-    if (
-      isPipe &&
-      !(
-        within(at(F.Target), sizes.pipes) &&
-        words[PIPE_BASE + at(F.Target) * I.WORDS + I.State] === 1
-      )
-    )
+    const end = kind === FileKind.PipeRead || kind === FileKind.PipeWrite
+    if (end && !isPipe(kernel, at(F.Target)))
       say(Rule.F3, `file row ${file} is an end of pipe ${at(F.Target)}, which is free`)
     if (kind === FileKind.Terminal && !isTerminal(words, at(F.Target)))
       say(Rule.F3, `file row ${file} is terminal ${at(F.Target)}, which is free`)
@@ -185,13 +184,13 @@ function pipeRules({ at: sizes, words }: KernelTables, say: Say): void {
     if (held < 0 || held > bytes) say(Rule.I3, `pipe ${pipe} holds ${held} of ${bytes} bytes`)
   }
 }
-function terminalRules({ at: sizes, words }: KernelTables, say: Say): void {
+function terminalRules(kernel: KernelTables, say: Say): void {
+  const { words } = kernel
   for (let terminal = 0; terminal < MAX_TERMINALS; terminal++) {
     if (!isTerminal(words, terminal)) continue
     for (const field of [T.Input, T.Output]) {
       const pipe = words[TERMINAL_BASE + terminal * T.WORDS + field]!
-      if (!within(pipe, sizes.pipes) || words[PIPE_BASE + pipe * I.WORDS + I.State] !== 1)
-        say(Rule.T2, `terminal ${terminal} uses pipe ${pipe}, which is free`)
+      if (!isPipe(kernel, pipe)) say(Rule.T2, `terminal ${terminal} uses pipe ${pipe}, which is free`)
     }
   }
 }
