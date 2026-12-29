@@ -63,12 +63,12 @@ for (const [what, command] of [
         sliceMs: SLICE_MS,
         lentSliceMs: LENT_SLICE_MS,
       })
-      const [before, after, ...more] = await jobTimes(
+      const times = await jobTimes(
         host,
         `${command}; ${ENDLESS} echo; ${command}; echo; kill $!; wait $! || :`,
       )
-      expect(more).toEqual([])
-      expect(after).toBe(before!)
+      expect(times).toHaveLength(2)
+      expect(times[1]).toBe(times[0]!)
     },
   )
 }
