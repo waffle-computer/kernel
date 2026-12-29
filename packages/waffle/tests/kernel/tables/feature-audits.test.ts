@@ -1,8 +1,15 @@
 import { afterAll, expect, test } from "bun:test"
+import { isolationRules } from "../audit/isolation.ts"
 import { holderOf } from "../lock-keeper.ts"
 import { brokenRules, brokenRulesIn, brokenRulesLocked } from "../audit/rules.ts"
 import {
+  Change,
   DentryField as D,
+  F,
+  FILE_BASE,
+  Kind,
+  stayBit,
+  stayWord,
   Head,
   InodeField as I,
   InotifyState,
@@ -129,5 +136,53 @@ test("the simulator reads the same isolation diagnostics without a kernel, and t
   expect(wrong).toContain(message)
   kernel.mutex.take()
   expect(brokenRulesLocked(kernel, files)).toContain(message)
+  expect(holderOf(kernel)).toBe(0)
+})
+
+test("an inotify cannot replace its last watch with a link outside the tables", () => {
+  const world = makeWorld()
+  const { kernel, words, at, store } = world
+  const first = at.blockBytes / WORD_BYTES
+  const last = first + R.FileWatch.WORDS
+  const ino = world.rowOf("/home")
+  words[R.WATCHING_BASE + R.Watching.Blocks] = 1
+  words[R.WATCHING_BASE + R.Watching.Count] = 2
+  words[R.INOTIFY_BASE + R.Inotify.State] = InotifyState.DESCRIPTOR
+  words[R.INOTIFY_BASE + R.Inotify.Watches] = 1
+  words[first + R.FileWatch.Owner] = 1
+  words[first + R.FileWatch.Next] = 2
+  words[last + R.FileWatch.Owner] = 1
+  words[last + R.FileWatch.Inode] = ino
+  words[R.WATCH_LIST_BASE + (ino & (R.WATCH_LISTS - 1))] = 2
+  store[stayWord(at, ino)]! |= stayBit(ino)
+  store[Head.WATCHED] = Change.GONE
+  expect(auditWatches(kernel)).toEqual([])
+  words[first + R.FileWatch.Next] = -2147483648
+  expect(auditWatches(kernel)).toContain("inotify 0 does not own watch -2147483648")
+})
+
+test("F1 accepts every module file kind and reports a gap in the kind numbers", () => {
+  const { kernel, files, words } = makeWorld()
+  const unknown = (): string[] =>
+    isolationRules(kernel, files, true).filter((line) => line.startsWith("F1:"))
+  for (const kind of Object.values(Kind)) {
+    if (typeof kind !== "number") continue
+    words[FILE_BASE + F.Kind] = kind
+    expect(unknown()).toEqual([])
+  }
+  words[FILE_BASE + F.Kind] = 3
+  expect(unknown()).toEqual(["F1: file row 0 is of kind 3"])
+})
+
+test("a live audit that throws still gives the lock back", () => {
+  const { kernel, files, at } = makeWorld()
+  const unreadable = {
+    at,
+    get words(): Int32Array {
+      throw new Error("cannot read the kernel")
+    },
+  }
+  kernel.mutex.take()
+  expect(() => brokenRulesLocked(unreadable, files)).toThrow("cannot read the kernel")
   expect(holderOf(kernel)).toBe(0)
 })
