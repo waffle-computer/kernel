@@ -1,4 +1,5 @@
 /** A process with a pipe, for the tests of what the links of its descriptors in `/proc` lead to. */
+import { setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { P } from "../core.ts"
 import type { Findings } from "./findings.ts"
@@ -26,7 +27,7 @@ export class Piped {
   }
   become(uid: number, gid: number): void {
     const { kernel } = this.h.world
-    kernel.setProc(this.h.task.slot, P.Uid, uid)
-    kernel.setProc(this.h.task.slot, P.Gid, gid)
+    setProcessWord(kernel, this.h.task.slot, P.Uid, uid)
+    setProcessWord(kernel, this.h.task.slot, P.Gid, gid)
   }
 }

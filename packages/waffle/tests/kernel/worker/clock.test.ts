@@ -1,4 +1,5 @@
 /** The time that a program has run, which `times` and `getrusage` tell. One thread plays all Workers. */
+import { setProcessWord } from "../processes.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { bootReleased } from "../check.ts"
 import { bytesOf, EXIT, SPAWN, text, times, WAITID, WRITE } from "../foreign/code.ts"
@@ -95,7 +96,7 @@ test("a time of days is told right, and also while its thread goes on counting",
     tell(hours)
     // Who reads can have the word of one moment and the byte beside it of another.
     for (const other of [Math.max(hours - 2, 0), hours + 2]) {
-      kernel.setProc(slot, P.Cpu, other * UNITS_PER_HOUR)
+      setProcessWord(kernel, slot, P.Cpu, other * UNITS_PER_HOUR)
       tell(other)
     }
   }

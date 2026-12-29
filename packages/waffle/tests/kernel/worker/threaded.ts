@@ -233,22 +233,35 @@ export const writesFar = (more: Partial<Shape> = {}): Uint8Array<ArrayBuffer> =>
 /** Has more pages. Its status is what it finds there. */
 export const readsFar = (more: Partial<Shape> = {}): Uint8Array<ArrayBuffer> =>
   threaded({ main: exit(read(FAR)), thread: [], pages: 10, ...more })
+const EXECS: Import = {
+  module: "runtime_proc",
+  name: "exec",
+  params: [I32, I32],
+  results: [I32],
+}
+const goOn = constant(64).concat(constant(12), call(2), DROP, exit(constant(NO_THREAD)))
+/** What `goOn` needs in the memory. */
+const requestFor = (path: string): NonNullable<Shape["data"]> => [
+  { at: 64, bytes: words(128, 96, 104) },
+  { at: 96, bytes: words(128, 0, 0) },
+  { at: 128, bytes: new TextEncoder().encode(`${path}\0`) },
+]
 /** Goes on as the program at `path`. */
 export const goesOnAs = (path: string, more: Partial<Shape> = {}): Uint8Array<ArrayBuffer> =>
   threaded({
     ...more,
-    imports: [
-      EXIT,
-      SPAWN,
-      { module: "runtime_proc", name: "exec", params: [I32, I32], results: [I32] },
-    ],
-    main: constant(64).concat(constant(12), call(2), DROP, exit(constant(NO_THREAD))),
+    imports: [EXIT, SPAWN, EXECS],
+    main: goOn,
     thread: [],
-    data: [
-      { at: 64, bytes: words(128, 96, 104) },
-      { at: 96, bytes: words(128, 0, 0) },
-      { at: 128, bytes: new TextEncoder().encode(`${path}\0`) },
-    ],
+    data: requestFor(path),
+  })
+/** The same once its second thread has begun, which then waits for good. */
+export const goesOnBeside = (path: string): Uint8Array<ArrayBuffer> =>
+  threaded({
+    imports: [EXIT, SPAWN, EXECS],
+    main: spawnOrExit(1).concat(waitUntil(BEGUN, 1, 0), goOn),
+    thread: add(BEGUN, constant(1)).concat(wake(BEGUN), waitUntil(SUM, 1, 0)),
+    data: requestFor(path),
   })
 const SET_SIZE: Import = {
   module: WASI,

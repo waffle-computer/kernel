@@ -92,7 +92,7 @@ const SPAWNS: Cases = {
   "spawn a child that holds nothing back": { prepare: hasSignals, call: spawned({ mask: 0 }) },
   "spawn a child with a session": { call: spawned({ beginsSession: true }) },
   "spawn a child with a session, without the terminal of its parent": {
-    prepare: (p) => p.kernel.setProc(p.task.slot, P.Terminal, FIRST_TERMINAL + 1),
+    prepare: (p) => p.setProcessWord(p.task.slot, P.Terminal, FIRST_TERMINAL + 1),
     call: spawned({ beginsSession: true }),
   },
   "spawn a child that has the name of its parent": {
@@ -258,7 +258,7 @@ function group(p: Program, count = 3): void {
   for (let i = 0; i < count; i++) p.call("setpgid", childOf(p).pid, p.children[0]!.pid)
 }
 const ownedBy = (p: Program, { slot }: Program["task"], user: number): void =>
-  p.kernel.setProc(slot, P.Uid, user)
+  p.setProcessWord(slot, P.Uid, user)
 /** What the first child does. */
 const child =
   (call: (p: Program) => unknown) =>
@@ -662,7 +662,7 @@ const GROUPS: Cases = {
     call: (p) => moved(p, p.children[0]!.pid, p.task.pid),
   },
   "a child that runs a program of its own": {
-    prepare: (p) => p.kernel.setProc(childOf(p).slot, P.Executed, 1),
+    prepare: (p) => p.setProcessWord(childOf(p).slot, P.Executed, 1),
     call: (p) => moved(p, p.children[0]!.pid, 0),
   },
   "the leader of a session in another group": { call: (p) => moved(p, 0, 0) },
