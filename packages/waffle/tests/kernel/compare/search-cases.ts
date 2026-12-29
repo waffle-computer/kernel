@@ -1,5 +1,6 @@
 /** How a start finds the file of a program, and how its Worker reads that. JavaScript makes these calls, and no program does. */
-import { programFilesFor } from "../program-files.ts"
+import { closePreparedProgram, openedProgram } from "../program-files.ts"
+import { programsFor } from "../../../kernel/worker/starting.ts"
 import { P, type ProgramFacts, Unfinished } from "../core.ts"
 import { type Cases, OWNER, STRANGER, unlink } from "./case.ts"
 import type { Program } from "./program.ts"
@@ -10,7 +11,7 @@ const SIZE = 20_000
 const LONGEST = 4095
 const NOT_OPEN = 77
 
-const filesOf = ({ world: { calls } }: Program) => programFilesFor(calls)
+const filesOf = ({ world: { calls } }: Program) => programsFor(calls)
 const by = ({ task: { slot } }: Program): Unfinished => new Unfinished(slot)
 const makes = (mode: number, path = PATH, uid = 0) => {
   return ({ world: { root } }: Program): void => {
@@ -35,8 +36,7 @@ function dates({ world: { root } }: Program): void {
 let handle = 0
 function hasOpen(p: Program): void {
   makes(0o755)(p)
-  const facts = filesOf(p).open(p.task, PATH, by(p))
-  if (typeof facts === "number") throw new Error(`no program: ${facts}`)
+  const facts = openedProgram(p.world.calls, filesOf(p).open(p.task, PATH, by(p)))
   handle = facts.handle
 }
 const reads = (from: number, length: number) => (p: Program) => {
@@ -45,6 +45,7 @@ const reads = (from: number, length: number) => (p: Program) => {
   let at = 0
   for (let n = 1; n > 0 && at < length; at += n) {
     n = files.read(p.task.slot, handle, into.subarray(at), from + at, by(p))
+    if (!Number.isInteger(n) || n > length - at) throw new Error(`invalid read count: ${n}`)
     if (n < 0) return n
   }
   return `${at}: ${into.join()}`
@@ -143,13 +144,13 @@ export const SEARCH_CASES: Cases = {
   },
   "close an open program": {
     prepare: hasOpen,
-    call: (p) => filesOf(p).close(p.task.slot, handle),
+    call: (p) => closePreparedProgram(p.world.calls, p.task.slot, handle),
   },
   "close an open program without a name": {
     prepare: (p) => {
       hasOpen(p)
       unlink(p, PATH)
     },
-    call: (p) => filesOf(p).close(p.task.slot, handle),
+    call: (p) => closePreparedProgram(p.world.calls, p.task.slot, handle),
   },
 }

@@ -1,6 +1,7 @@
 import { afterAll, expect, test } from "bun:test"
 import { Errno, P, Unfinished } from "../core.ts"
-import { programFilesFor } from "../program-files.ts"
+import { openedProgram } from "../program-files.ts"
+import { programsFor } from "../../../kernel/worker/starting.ts"
 import { chooseForFile } from "../scene.ts"
 import { makeWorld } from "../world.ts"
 
@@ -11,15 +12,14 @@ test("a Worker reads the opened executable and keeps its file after closing the 
   const path = "/open/program"
   const bytes = Uint8Array.of(4, 8, 15, 16, 23, 42)
   root.put(path, bytes, 0o755)
-  const files = programFilesFor(calls)
+  const files = programsFor(calls)
   const task = seat.proc
   const { slot } = task
   const by = new Unfinished(slot)
   const found = files.find(task, path, by)
-  if (typeof found === "number") throw new Error(`no executable: ${found}`)
+  if (!found || typeof found === "number") throw new Error(`no executable: ${found}`)
   expect(found.size).toBe(bytes.length)
-  const opened = files.open(task, path, by)
-  if (typeof opened === "number") throw new Error(`no program: ${opened}`)
+  const opened = openedProgram(calls, files.open(task, path, by))
   expect(opened.handle).toBeGreaterThan(0)
   expect(opened.key).toBe(found.key)
   expect(files.now(slot, opened.handle)).toMatchObject({ key: found.key, size: bytes.length })
@@ -30,7 +30,12 @@ test("a Worker reads the opened executable and keeps its file after closing the 
   expect(files.keep(slot, opened.handle)).toBe(0)
   const kept = kernel.proc(slot, P.Uses)
   expect(kept).toBeGreaterThan(0)
-  files.close(slot, opened.handle)
+  // Rust tracks the particular start. A later one can have the very same handle.
+  if (kernel.core) {
+    files.close(slot, opened.handle, new Unfinished(slot))
+    expect(files.now(slot, opened.handle)).toMatchObject({ key: found.key, size: bytes.length })
+  }
+  files.close(slot, opened.handle, by)
   expect(files.now(slot, opened.handle)).toBe(-Errno.BADF)
   expect(kernel.proc(slot, P.Uses)).toBe(kept)
 })

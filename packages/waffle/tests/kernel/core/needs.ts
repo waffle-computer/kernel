@@ -3,7 +3,7 @@
  * which answers where a program would sleep. In a process of its own:
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/needs.ts [CASE...]`.
  */
-import { programFilesFor } from "../program-files.ts"
+import { programsFor } from "../../../kernel/worker/starting.ts"
 import { handleOf as handleOfRow } from "../audit/files.ts"
 import { BLOCK, type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { HEAD_BYTES } from "../../../kernel/abi/exec-request.ts"
@@ -1723,7 +1723,7 @@ const cases: Cases = {
     const { cold, path } = crowded(f, pages, FEW_LEFT, false, source)
     const { h } = cold
     const { task, world } = h
-    const files = programFilesFor(world.calls)
+    const files = programsFor(world.calls)
     const by = new Unfinished(task.slot)
     const open = () => files.open(task, path, by)
     const budget = new MemoryBudget(world.kernel, () => {})
@@ -1751,7 +1751,7 @@ const cases: Cases = {
     const cold = new Cold(f)
     const { h, near } = cold
     const { task, world } = h
-    const programs = programFilesFor(world.calls)
+    const programs = programsFor(world.calls)
     const by = new Unfinished(task.slot)
     const path = "/home/u/pub/program"
     const content = Uint8Array.from({ length: 40 * PAGE_BYTES - 5 }, (_, i) => i % 251)
@@ -1779,6 +1779,7 @@ const cases: Cases = {
       let at = 0
       for (let n = 1; n > 0; at += n) {
         n = untilDone(f, h, () => programs.read(task.slot, handle, into.subarray(at), at, by))
+        if (!Number.isInteger(n) || n > into.length - at) throw new Error(`invalid read count: ${n}`)
         if (n < 0) return n
       }
       return at
@@ -1788,7 +1789,7 @@ const cases: Cases = {
     f.isTrue(`the disk brings few pages at once: ${cold.parks}`, cold.parks <= 4)
     near.forget()
     cold.gives("one that the disk can't bring", reads, -Errno.IO, () => cold.answer(-Errno.IO))
-    programs.close(task.slot, handle)
+    programs.close(task.slot, handle, by)
     f.isWhole(h)
   },
   "a parent waits for what the disk has to bring before its child has its files and its directory"(

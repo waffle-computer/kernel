@@ -5,7 +5,8 @@
  */
 // First, because it takes the place of the browser's clock.
 import "./still-clock.ts"
-import { programFilesFor } from "../program-files.ts"
+import { openedProgram } from "../program-files.ts"
+import { programsFor } from "../../../kernel/worker/starting.ts"
 import { setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open, Resource, Signal, SignalMode, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
@@ -794,15 +795,15 @@ const cases: Cases = {
     const n = new Named(f, false)
     const { h } = n
     const { calls, kernel } = h.world
-    const programs = programFilesFor(calls)
+    const programs = programsFor(calls)
     h.chmod(FIRST_NAME, 0o755)
-    const found = programs.open(h.task, SECOND_NAME, new Unfinished(h.task.slot))
-    if (typeof found === "number") throw new Error(`no program: ${found}`)
+    const by = new Unfinished(h.task.slot)
+    const found = openedProgram(calls, programs.open(h.task, SECOND_NAME, by))
     n.isOf("the open one", found.handle, SECOND_NAME)
     n.does("keep", programs.keep(h.task.slot, found.handle))
     const kept = kernel.fileWord(kernel.proc(h.task.slot, P.Uses) - 1, F.Target)
     n.isOf("the one that is kept", kept, SECOND_NAME)
-    programs.close(h.task.slot, found.handle)
+    programs.close(h.task.slot, found.handle, by)
     n.does("rename", rename(h, SECOND_NAME, "/open/moved"))
     n.isOf("after a rename", kept, "/open/moved")
     kernel.releaseFiles(h.task.slot)

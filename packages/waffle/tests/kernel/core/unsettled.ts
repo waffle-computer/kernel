@@ -4,7 +4,8 @@
  * steps of a long read. In a process of its own:
  * `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/unsettled.ts [CASE...]`.
  */
-import { programFilesFor } from "../program-files.ts"
+import { openedProgram } from "../program-files.ts"
+import { programsFor } from "../../../kernel/worker/starting.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open, RIGHT_READ } from "../../../kernel/abi/wire.ts"
 import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
@@ -119,19 +120,18 @@ const cases: Cases = {
     meets(f, (h) => {
       f.equal("chmod", chmod(h, PATH, 0o755), 0)
       const { slot } = h.task
-      const programs = programFilesFor(h.world.calls)
+      const programs = programsFor(h.world.calls)
       const by = new Unfinished(slot)
       const openIt = (): number => {
-        const facts = programs.open(h.task, PATH, by)
-        if (typeof facts === "number") throw new Error(`no program: ${facts}`)
+        const facts = openedProgram(h.world.calls, programs.open(h.task, PATH, by))
         return facts.handle
       }
       const handles = [openIt(), openIt()]
       return () => {
         const [into, handle] = [new Uint8Array(BYTES + 1), handles.pop()!]
         const count = programs.read(slot, handle, into, 0, by)
-        if (count < 0) throw new Error(`program read: ${count}`)
-        programs.close(slot, handle)
+        if (!Number.isInteger(count) || count < 0 || count > into.length) throw new Error(`program read: ${count}`)
+        programs.close(slot, handle, by)
         return into.slice(0, count)
       }
     }),
