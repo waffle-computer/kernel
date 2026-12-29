@@ -1,4 +1,5 @@
 /** Random programs that share FIFOs, and files with locks on them, for `together.ts`. */
+import { SHARED as recorded } from "./answers/together.ts"
 import { FdFlag, Whence } from "../../../kernel/abi/wire.ts"
 import { F, isStored } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { LockMode, NO_END } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
@@ -77,7 +78,7 @@ const withPath = (
   text: `${name}(${path}, ${after.join()})`,
   run: (at) => {
     const bytes = new Uint8Array(at.runners.get(slot)!.place.memory!.buffer)
-    return at.call(slot, name, before.concat(PATH, putText(bytes, PATH, path), after))
+    return at.call(slot, name, before.concat(PATH, putText(bytes, PATH, path), after), path)
   },
 })
 const open = (slot: number, path: string, rights: number, fdFlags: number): Step =>
@@ -162,7 +163,7 @@ function choose(dice: Dice, side: Side, slot: number, index: number): Step {
   }
 }
 export const SHARED: Subject = {
+  recorded,
   habitsOf: (seed) => ({ ...habitsOf(seed), filesWait: seed % 5 === 0 }),
   choose,
-  failsLate: true,
 }

@@ -366,7 +366,7 @@ function alarmSet(p: Program): string {
 /** It should have rung long ago. */
 function overdue(p: Program, how: Parameters<typeof alarm>[1] = {}): void {
   alarm(p, how)
-  for (const half of [P.AlarmAt, P.AlarmAt + 1]) p.kernel.setProc(p.task.home, half, 0)
+  for (const half of [P.AlarmAt, P.AlarmAt + 1]) p.setProcessWord(p.task.home, half, 0)
 }
 /** The clocks of `setitimer`. */
 enum Timer {
