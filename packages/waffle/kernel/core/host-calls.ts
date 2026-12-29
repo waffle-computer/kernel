@@ -830,13 +830,7 @@ export abstract class HostCalls {
       handle: words[at + PROGRAM.HANDLE]!,
     }
   }
-  readProgram(
-    slot: number,
-    handle: number,
-    into: Uint8Array,
-    at: number,
-    by: Unfinished,
-  ): number {
+  readProgram(slot: number, handle: number, into: Uint8Array, at: number, by: Unfinished): number {
     const ahead = slot === NO_THREAD
     const caller = this.caller(ahead ? HOME : slot)
     const count = this.whenThere(by, () => {
