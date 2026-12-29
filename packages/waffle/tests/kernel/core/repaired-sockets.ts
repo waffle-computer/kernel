@@ -36,6 +36,7 @@ import {
 } from "./socket-steps.ts"
 import { locksAll } from "./programs.ts"
 import { socketState } from "./socket-state.ts"
+import { capacity, crowded, polling } from "./socket-pollers.ts"
 import { handles, interrupt, onWaits, onWakes, Talker, two } from "./talker.ts"
 
 const PORT = 5000
@@ -129,6 +130,32 @@ function atOnePort(talker: Talker): readonly [number, number] {
 const ofBoth = (name: string, run: (f: Findings, domain: Domain) => void): Cases =>
   Object.fromEntries(KINDS.map(([domain, kind]) => [`${name}, ${kind}`, (f) => run(f, domain)]))
 
+/** A single close can wake a different process in every word of every queued client's list. */
+function endCrowded(f: Findings, finish: (server: Talker, listener: number) => void): void {
+  const client = crowded(f)
+  const { h } = client
+  const server = new Talker(f, h, h.world.tasks[1]!)
+  const listener = server.listener(HERE, capacity(client))
+  const fds = Array.from({ length: capacity(client) }, () => {
+    const fd = client.socket()
+    f.equal("connect", client.connect(fd, HERE), 0)
+    return fd
+  })
+  const awake = polling(client, fds.map(toRead))
+  const watcher = new Watcher(client)
+  const last = fds.at(-1)!
+  watcher.watch(last, Ready.In | EDGE)
+  watcher.tells("before close", "")
+  finish(server, listener)
+  const { program } = awake()
+  f.equal("poll the same socket again", program.poll(toRead(last)), 0)
+  f.equal("the reset is visible", program.heard, "1 in+err+hup")
+  watcher.tells("the reset", `${last} in+err+hup`)
+  watcher.tells("no second edge", "")
+  f.equal("read again", client.receive(last), NetErrno.CONNRESET)
+  f.isWhole(h)
+}
+
 export const socketCases: Cases = {
   ...socketState,
   "socket state signals an edge only after TCP gets backlog space"(f) {
@@ -146,6 +173,12 @@ export const socketCases: Cases = {
     watcher.tells("on admission", `${fd} out`)
     watcher.tells("only once", "")
     f.isWhole(h)
+  },
+  "close wakes all pollers of a crowded listener"(f) {
+    endCrowded(f, (server, listener) => f.equal("close", server.program.close(listener), 0))
+  },
+  "shutdown wakes all pollers of a crowded listener"(f) {
+    endCrowded(f, (server, listener) => server.must("shutdown", listener, Shut.READ))
   },
   "TCP discards a long write after the peer shuts both directions and stays open"(f) {
     const [h, writer, peer] = two(f)
