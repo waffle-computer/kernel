@@ -1,0 +1,99 @@
+/: 600755, 0:0, 9, 0, volume 0, opens 0, new/new/new/none
+/bin/a-program-with-a-long-name-40: 1020755, 0:0, 1, 2000, volume 0, opens 0, new/new/new/new, stands for 2000 2000 2000 2000 2000 2000 2000 2000
+/bin/a-program-with-a-long-name-41: 1020755, 0:0, 1, 2001, volume 0, opens 0, new/new/new/new, stands for 2001 2001 2001 2001 2001 2001 2001 2001
+/bin/a-program-with-a-long-name-42: 1020755, 0:0, 1, 2002, volume 0, opens 0, new/new/new/new, stands for 2002 2002 2002 2002 2002 2002 2002 2002
+/bin/a-program-with-a-long-name-43: 1020755, 0:0, 1, 2003, volume 0, opens 0, new/new/new/new, stands for 2003 2003 2003 2003 2003 2003 2003 2003
+/bin/a-program-with-a-long-name-44: 1020755, 0:0, 1, 2004, volume 0, opens 0, new/new/new/new, stands for 2004 2004 2004 2004 2004 2004 2004 2004
+/bin/a-program-with-a-long-name-45: 1020755, 0:0, 1, 2005, volume 0, opens 0, new/new/new/new, stands for 2005 2005 2005 2005 2005 2005 2005 2005
+/bin/a-program-with-a-long-name-46: 1020755, 0:0, 1, 2006, volume 0, opens 0, new/new/new/new, stands for 2006 2006 2006 2006 2006 2006 2006 2006
+/bin/a-program-with-a-long-name-47: 1020755, 0:0, 1, 2007, volume 0, opens 0, new/new/new/new, stands for 2007 2007 2007 2007 2007 2007 2007 2007
+/bin/a-program-with-a-long-name-48: 1020755, 0:0, 1, 2008, volume 0, opens 0, new/new/new/new, stands for 2008 2008 2008 2008 2008 2008 2008 2008
+/bin/a-program-with-a-long-name-49: 1020755, 0:0, 1, 2009, volume 0, opens 0, new/new/new/new, stands for 2009 2009 2009 2009 2009 2009 2009 2009
+/bin/a-program-with-a-long-name-50: 1020755, 0:0, 1, 2010, volume 0, opens 0, new/new/new/new, stands for 2010 2010 2010 2010 2010 2010 2010 2010
+/bin/a-program-with-a-long-name-51: 1020755, 0:0, 1, 2011, volume 0, opens 0, new/new/new/new, stands for 2011 2011 2011 2011 2011 2011 2011 2011
+/bin/a-program-with-a-long-name-52: 1020755, 0:0, 1, 2012, volume 0, opens 0, new/new/new/new, stands for 2012 2012 2012 2012 2012 2012 2012 2012
+/bin/a-program-with-a-long-name-53: 1020755, 0:0, 1, 2013, volume 0, opens 0, new/new/new/new, stands for 2013 2013 2013 2013 2013 2013 2013 2013
+/bin/a-program-with-a-long-name-54: 1020755, 0:0, 1, 2014, volume 0, opens 0, new/new/new/new, stands for 2014 2014 2014 2014 2014 2014 2014 2014
+/bin/a-program-with-a-long-name-55: 1020755, 0:0, 1, 2015, volume 0, opens 0, new/new/new/new, stands for 2015 2015 2015 2015 2015 2015 2015 2015
+/bin/a-program-with-a-long-name-56: 1020755, 0:0, 1, 2016, volume 0, opens 0, new/new/new/new, stands for 2016 2016 2016 2016 2016 2016 2016 2016
+/bin/a-program-with-a-long-name-57: 1020755, 0:0, 1, 2017, volume 0, opens 0, new/new/new/new, stands for 2017 2017 2017 2017 2017 2017 2017 2017
+/bin/a-program-with-a-long-name-58: 1020755, 0:0, 1, 2018, volume 0, opens 0, new/new/new/new, stands for 2018 2018 2018 2018 2018 2018 2018 2018
+/bin/a-program-with-a-long-name-59: 1020755, 0:0, 1, 2019, volume 0, opens 0, new/new/new/new, stands for 2019 2019 2019 2019 2019 2019 2019 2019
+/bin/ls: 1020755, 0:0, 1, 2021, volume 0, opens 0, new/new/new/new, stands for 2021 2021 2021 2021 2021 2021 2021 2021
+/bin/sh: 1020755, 0:0, 1, 2020, volume 0, opens 0, new/new/new/new, stands for 2020 2020 2020 2020 2020 2020 2020 2020
+/bin: 600755, 0:0, 2, 0, volume 0, opens 0, new/new/new/none
+/dev/fd: 1600777, 0:0, 1, 13, volume 1, opens 0, new/new/new/new -> /proc/self/fd
+/dev/full: 400666, 0:0, 1, 0, volume 1, opens 0, new/new/new/new, device 263
+/dev/null: 400666, 0:0, 1, 0, volume 1, opens 0, new/new/new/new, device 259
+/dev/ptmx: 400666, 0:5, 1, 0, volume 1, opens 0, new/new/new/new, device 1282
+/dev/pts/0: 400666, 0:0, 1, 0, volume 1, opens 0, new/new/new/new, device 34816
+/dev/pts/10: 400666, 0:0, 1, 0, volume 1, opens 0, new/new/new/new, device 34826
+/dev/pts/11: 400666, 0:0, 1, 0, volume 1, opens 0, new/new/new/new, device 34827
+/dev/pts/12: 400666, 0:0, 1, 0, volume 1, opens 0, new/new/new/new, device 34828
+/dev/pts/13: 400666, 0:0, 1, 0, volume 1, opens 0, new/new/new/new, device 34829
+/dev/pts/14: 400666, 0:0, 1, 0, volume 1, opens 0, new/new/new/new, device 34830
+/dev/pts/15: 400666, 0:0, 1, 0, volume 1, opens 0, new/new/new/new, device 34831
+/dev/pts/16: 400666, 0:0, 1, 0, volume 1, opens 0, new/new/new/new, device 34832
+/dev/pts/17: 400666, 0:0, 1, 0, volume 1, opens 0, new/new/new/new, device 34833
+/dev/pts/18: 400666, 0:0, 1, 0, volume 1, opens 0, new/new/new/new, device 34834
+/dev/pts/19: 400666, 0:0, 1, 0, volume 1, opens 0, new/new/new/new, device 34835
+/dev/pts/1: 400666, 0:0, 1, 0, volume 1, opens 0, new/new/new/new, device 34817
+/dev/pts/20: 400666, 0:0, 1, 0, volume 1, opens 0, new/new/new/new, device 34836
+/dev/pts/21: 400666, 0:0, 1, 0, volume 1, opens 0, new/new/new/new, device 34837
+/dev/pts/22: 400666, 0:0, 1, 0, volume 1, opens 0, new/new/new/new, device 34838
+/dev/pts/23: 400666, 0:0, 1, 0, volume 1, opens 0, new/new/new/new, device 34839
+/dev/pts/24: 400666, 0:0, 1, 0, volume 1, opens 0, new/new/new/new, device 34840
+/dev/pts/25: 400666, 0:0, 1, 0, volume 1, opens 0, new/new/new/new, device 34841
+/dev/pts/26: 400666, 0:0, 1, 0, volume 1, opens 0, new/new/new/new, device 34842
+/dev/pts/27: 400666, 0:0, 1, 0, volume 1, opens 0, new/new/new/new, device 34843
+/dev/pts/28: 400666, 0:0, 1, 0, volume 1, opens 0, new/new/new/new, device 34844
+/dev/pts/29: 400666, 0:0, 1, 0, volume 1, opens 0, new/new/new/new, device 34845
+/dev/pts/2: 400666, 0:0, 1, 0, volume 1, opens 0, new/new/new/new, device 34818
+/dev/pts/30: 400666, 0:0, 1, 0, volume 1, opens 0, new/new/new/new, device 34846
+/dev/pts/31: 400666, 0:0, 1, 0, volume 1, opens 0, new/new/new/new, device 34847
+/dev/pts/3: 400666, 0:0, 1, 0, volume 1, opens 0, new/new/new/new, device 34819
+/dev/pts/4: 400666, 0:0, 1, 0, volume 1, opens 0, new/new/new/new, device 34820
+/dev/pts/5: 400666, 0:0, 1, 0, volume 1, opens 0, new/new/new/new, device 34821
+/dev/pts/6: 400666, 0:0, 1, 0, volume 1, opens 0, new/new/new/new, device 34822
+/dev/pts/7: 400666, 0:0, 1, 0, volume 1, opens 0, new/new/new/new, device 34823
+/dev/pts/8: 400666, 0:0, 1, 0, volume 1, opens 0, new/new/new/new, device 34824
+/dev/pts/9: 400666, 0:0, 1, 0, volume 1, opens 0, new/new/new/new, device 34825
+/dev/pts/ptmx: 400000, 0:0, 1, 0, volume 1, opens 0, new/new/new/new, device 1282
+/dev/pts: 600755, 0:0, 2, 0, volume 1, opens 0, new/new/new/none
+/dev/random: 400666, 0:0, 1, 0, volume 1, opens 0, new/new/new/new, device 264
+/dev/stderr: 1600777, 0:0, 1, 15, volume 1, opens 0, new/new/new/new -> /proc/self/fd/2
+/dev/stdin: 1600777, 0:0, 1, 15, volume 1, opens 0, new/new/new/new -> /proc/self/fd/0
+/dev/stdout: 1600777, 0:0, 1, 15, volume 1, opens 0, new/new/new/new -> /proc/self/fd/1
+/dev/tty: 400666, 0:5, 1, 0, volume 1, opens 0, new/new/new/new, device 1280
+/dev/urandom: 400666, 0:0, 1, 0, volume 1, opens 0, new/new/new/new, device 265
+/dev/zero: 400666, 0:0, 1, 0, volume 1, opens 0, new/new/new/new, device 261
+/dev: 600755, 0:0, 3, 0, volume 1, opens 1, new/new/new/none
+/home/user: 600755, 1000:1000, 2, 0, volume 0, opens 0, new/new/new/none
+/home: 600755, 0:0, 3, 0, volume 0, opens 0, new/new/new/none
+/proc: 640755, 0:0, 2, 0, volume 2, opens 1, new/new/new/none
+/tmp: 601777, 1000:1000, 2, 0, volume 0, opens 0, new/new/new/none
+/usr/bin/a-program-with-a-long-name-40: 1020755, 0:0, 1, 2000, volume 0, opens 0, new/new/new/new, stands for 2000 2000 2000 2000 2000 2000 2000 2000
+/usr/bin/a-program-with-a-long-name-41: 1020755, 0:0, 1, 2001, volume 0, opens 0, new/new/new/new, stands for 2001 2001 2001 2001 2001 2001 2001 2001
+/usr/bin/a-program-with-a-long-name-42: 1020755, 0:0, 1, 2002, volume 0, opens 0, new/new/new/new, stands for 2002 2002 2002 2002 2002 2002 2002 2002
+/usr/bin/a-program-with-a-long-name-43: 1020755, 0:0, 1, 2003, volume 0, opens 0, new/new/new/new, stands for 2003 2003 2003 2003 2003 2003 2003 2003
+/usr/bin/a-program-with-a-long-name-44: 1020755, 0:0, 1, 2004, volume 0, opens 0, new/new/new/new, stands for 2004 2004 2004 2004 2004 2004 2004 2004
+/usr/bin/a-program-with-a-long-name-45: 1020755, 0:0, 1, 2005, volume 0, opens 0, new/new/new/new, stands for 2005 2005 2005 2005 2005 2005 2005 2005
+/usr/bin/a-program-with-a-long-name-46: 1020755, 0:0, 1, 2006, volume 0, opens 0, new/new/new/new, stands for 2006 2006 2006 2006 2006 2006 2006 2006
+/usr/bin/a-program-with-a-long-name-47: 1020755, 0:0, 1, 2007, volume 0, opens 0, new/new/new/new, stands for 2007 2007 2007 2007 2007 2007 2007 2007
+/usr/bin/a-program-with-a-long-name-48: 1020755, 0:0, 1, 2008, volume 0, opens 0, new/new/new/new, stands for 2008 2008 2008 2008 2008 2008 2008 2008
+/usr/bin/a-program-with-a-long-name-49: 1020755, 0:0, 1, 2009, volume 0, opens 0, new/new/new/new, stands for 2009 2009 2009 2009 2009 2009 2009 2009
+/usr/bin/a-program-with-a-long-name-50: 1020755, 0:0, 1, 2010, volume 0, opens 0, new/new/new/new, stands for 2010 2010 2010 2010 2010 2010 2010 2010
+/usr/bin/a-program-with-a-long-name-51: 1020755, 0:0, 1, 2011, volume 0, opens 0, new/new/new/new, stands for 2011 2011 2011 2011 2011 2011 2011 2011
+/usr/bin/a-program-with-a-long-name-52: 1020755, 0:0, 1, 2012, volume 0, opens 0, new/new/new/new, stands for 2012 2012 2012 2012 2012 2012 2012 2012
+/usr/bin/a-program-with-a-long-name-53: 1020755, 0:0, 1, 2013, volume 0, opens 0, new/new/new/new, stands for 2013 2013 2013 2013 2013 2013 2013 2013
+/usr/bin/a-program-with-a-long-name-54: 1020755, 0:0, 1, 2014, volume 0, opens 0, new/new/new/new, stands for 2014 2014 2014 2014 2014 2014 2014 2014
+/usr/bin/a-program-with-a-long-name-55: 1020755, 0:0, 1, 2015, volume 0, opens 0, new/new/new/new, stands for 2015 2015 2015 2015 2015 2015 2015 2015
+/usr/bin/a-program-with-a-long-name-56: 1020755, 0:0, 1, 2016, volume 0, opens 0, new/new/new/new, stands for 2016 2016 2016 2016 2016 2016 2016 2016
+/usr/bin/a-program-with-a-long-name-57: 1020755, 0:0, 1, 2017, volume 0, opens 0, new/new/new/new, stands for 2017 2017 2017 2017 2017 2017 2017 2017
+/usr/bin/a-program-with-a-long-name-58: 1020755, 0:0, 1, 2018, volume 0, opens 0, new/new/new/new, stands for 2018 2018 2018 2018 2018 2018 2018 2018
+/usr/bin/a-program-with-a-long-name-59: 1020755, 0:0, 1, 2019, volume 0, opens 0, new/new/new/new, stands for 2019 2019 2019 2019 2019 2019 2019 2019
+/usr/bin/ls: 1020755, 0:0, 1, 2021, volume 0, opens 0, new/new/new/new, stands for 2021 2021 2021 2021 2021 2021 2021 2021
+/usr/bin/sh: 1020755, 0:0, 1, 2020, volume 0, opens 0, new/new/new/new, stands for 2020 2020 2020 2020 2020 2020 2020 2020
+/usr/bin: 600755, 0:0, 2, 0, volume 0, opens 0, new/new/new/none
+/usr: 600755, 0:0, 3, 0, volume 0, opens 0, new/new/new/none
+/work: 600755, 1000:1000, 2, 0, volume 0, opens 0, new/new/new/none

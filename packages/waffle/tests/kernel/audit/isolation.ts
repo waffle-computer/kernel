@@ -157,10 +157,11 @@ function fileRules(kernel: KernelTables, say: Say): void {
     const at = (field: F): number => words[FILE_BASE + file * F.WORDS + field]!
     const kind = at(F.Kind)
     if (kind === FileKind.Free) continue
-    if (FileKind[kind] === undefined) say(Rule.F1, `file row ${file} is of kind ${kind}`)
+    const name = FileKind[kind] ?? Kind[kind]
+    if (name === undefined) say(Rule.F1, `file row ${file} is of kind ${kind}`)
     const isUntold = kind === Kind.FOLDER && at(F.Own) < 0
     if (at(F.Refs) < 1 && !isUntold)
-      say(Rule.F2, `file row ${file} (${FileKind[kind]}) is open and nothing refers to it`)
+      say(Rule.F2, `file row ${file} (${name ?? kind}) is open and nothing refers to it`)
     const end = kind === FileKind.PipeRead || kind === FileKind.PipeWrite
     if (end && !isPipe(kernel, at(F.Target)))
       say(Rule.F3, `file row ${file} is an end of pipe ${at(F.Target)}, which is free`)

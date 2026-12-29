@@ -85,6 +85,7 @@ export {
   OverflowField,
   PAGE_WAITS,
   PAGE_WORDS,
+  PERMISSIONS,
   PLACES_LOST_LEAST,
   PageField,
   PageState,
@@ -102,7 +103,7 @@ export { freePage, freeSlot } from "../../kernel/core-ts/files/src/shared/change
 export { bucketOf, hashOf } from "../../kernel/core-ts/files/src/shared/name-hash.ts"
 export { leftInMemory } from "../../kernel/core-ts/files/src/shared/disk-state.ts"
 export { LOCK_MISUSED, LockMisused, LockTaken } from "../../kernel/core-ts/files/src/shared/lock.ts"
-export { MORE, stepPages } from "../../kernel/core-ts/files/src/shared/shared-store.ts"
+export { MORE, SIZE_MOST, stepPages } from "../../kernel/core-ts/files/src/shared/shared-store.ts"
 export { after as afterSteps, Mishap } from "../../../../lab/combined/core/mishap.ts"
 export { Disposition } from "../../kernel/core-ts/combined/kernel/kernel.ts"
 export { Waiter } from "../../kernel/core-ts/late/askings.ts"

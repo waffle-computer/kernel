@@ -76,6 +76,10 @@ interface Level {
   readonly isSafe: boolean
 }
 
+type Entries = Pick<Files, "actFor" | "stat" | "pathOf" | "readlink"> & {
+  readonly paths: Pick<Files["paths"], "isComputed">
+}
+
 export class Walk implements Walker {
   private levels: Level[] = []
   /** The names that are still to come, the next one last. */
@@ -94,7 +98,7 @@ export class Walk implements Walker {
   hasSlash = false
   user = ROOT
 
-  constructor(private readonly files: Files) {}
+  constructor(private readonly files: Entries) {}
 
   to(from: Start, path: string, end: End): number {
     const errno = this.begin(from, path)

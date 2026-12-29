@@ -13,7 +13,7 @@ import {
  * Whether the directory in this row is the top of a mounted volume, or has one below it. By the rows and not by the paths, because a
  * volume can hide a directory that has the same path as one of its own. For whoever has the lock.
  */
-export function hasVolumes({ at, w }: Files, row: number): boolean {
+export function hasVolumes({ at, w }: Pick<Files, "at" | "w">, row: number): boolean {
   const parentOf = (directory: number): number =>
     w[at.inode + directory * InodeField.WORDS + InodeField.PARENT]!
   const isIn = (volume: number): boolean => {
