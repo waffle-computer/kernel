@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test"
 import { awaitsContents, fillIdentity } from "../audit/late-files.ts"
+import { isOpen, terminalWord } from "../audit/terminal-rows.ts"
 import { listenersOf } from "../audit/sockets.ts"
 import {
   COMPUTED, FileType, FIRST_VOLUME, InodeField as I, kernelLayout, MAX_SOCKETS, ON_DISK,
-  Socket, SOCKET_BASE, SocketState, TYPE_SHIFT, stepPages,
+  Socket, SOCKET_BASE, SocketState, TYPE_SHIFT, stepPages, MAX_TERMINALS, T, TERMINAL_BASE, TerminalRow,
 } from "../core.ts"
 import { socketsAtWork, socketsInUse } from "../page/sockets.ts"
 
@@ -56,4 +57,17 @@ test("a short write takes whole pages up to the cache share or the limit", () =>
   expect(stepPages({ ...at, pages: 1023 })).toBe(63)
   expect(stepPages({ ...at, pages: 1024 })).toBe(64)
   expect(stepPages({ ...at, pages: 2048 })).toBe(64)
+})
+
+test("the last terminal is open with input ended while the preceding row is free", () => {
+  const words = new Int32Array(TERMINAL_BASE + MAX_TERMINALS * T.WORDS)
+  const last = MAX_TERMINALS - 1
+  const row = TERMINAL_BASE + last * T.WORDS
+  const tables = { words }
+  words[row + T.State] = 1
+  words[row + TerminalRow.InputOver] = 1
+  expect(isOpen(tables, last)).toBe(true)
+  expect(isOpen(tables, last - 1)).toBe(false)
+  expect(terminalWord(tables, last, TerminalRow.InputOver)).toBe(1)
+  expect(terminalWord(tables, last - 1, TerminalRow.InputOver)).toBe(0)
 })

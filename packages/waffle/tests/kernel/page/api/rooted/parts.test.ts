@@ -6,13 +6,13 @@ import { FileLocks, type LockOrder } from "../../../../../kernel/page/own/rooted
 import { OpenedFile, openIn } from "../../../../../kernel/page/own/rooted/opened.ts"
 import { Session } from "../../../../../kernel/page/own/rooted/session.ts"
 import { Links } from "../../../../../kernel/page/own/rooted/walk.ts"
-import { Errno } from "../../../../../vfs/errno.ts"
+import { Errno, VfsErrnoError } from "../../../../../vfs/errno.ts"
 import { LockKind, LockMode, OpenFlag } from "../../../core.ts"
-import { errnoOf } from "../files/file-runtime.ts"
+import { Core } from "../../../core/builds.ts"
 import { abortable, endAll, processes, start } from "./product.ts"
 import { chooseForFile } from "../../../scene.ts"
 
-await chooseForFile(afterAll)
+const selected = await chooseForFile(afterAll)
 
 afterEach(endAll)
 
@@ -33,9 +33,18 @@ test("the end waits for what somebody closes just now", async () => {
   expect(isClosed).toBe(true)
   await closing
 })
+
+function lockError(work: Promise<void>) {
+  return work.catch((error: unknown) => {
+    if (!(error instanceof VfsErrnoError)) throw error
+    return error.errno
+  })
+}
+
 test("whoever waits for a lock hears at once that nobody wants it, and the locks' process ends", async () => {
   const all = await start()
   const { filesystem, files, kernel } = all
+  expect(all.core !== undefined).toBe(selected !== Core.TYPESCRIPT)
   await filesystem.writeFile("/data", "0123456789")
   kernel.handles = files
   const before = processes(all)
@@ -44,9 +53,10 @@ test("whoever waits for a lock hears at once that nobody wants it, and the locks
   // Every wake-up of the system is lost.
   const locks = new FileLocks(kernel, files, { watch: () => () => {} })
   const folder = await Folder.open(steps, "/", { links: Links.FOLLOWED, keepsName: false })
+  const slot = await locks.process()
   const open = async (): Promise<OpenedFile> => {
     const how = { flags: FLAGS, mustBeNew: false, follow: true, empty: false }
-    const { handle } = await openIn(folder, "data", how, await locks.process())
+    const { handle } = await openIn(folder, "data", how, slot)
     return new OpenedFile(
       { steps, saving, imageBytes: () => new Uint8Array(), bringContents: async () => false },
       handle,
@@ -71,18 +81,18 @@ test("whoever waits for a lock hears at once that nobody wants it, and the locks
   expect(processes(all)).toBe(before + 1)
 
   const { signal, abort } = abortable()
-  const unwanted = errnoOf(locks.change(other, order(never, signal)))
+  const unwanted = lockError(locks.change(other, order(never, signal)))
   await Bun.sleep(5)
   abort()
   expect(await unwanted).toBe(Errno.EINTR)
 
   const file = abortable()
-  const closed = errnoOf(locks.change(other, order(file.signal)))
+  const closed = lockError(locks.change(other, order(file.signal)))
   await Bun.sleep(5)
   file.abort()
   expect(await closed).toBe(Errno.EBADF)
 
-  const last = errnoOf(locks.change(other, order(never)))
+  const last = lockError(locks.change(other, order(never)))
   await Bun.sleep(5)
   locks.interrupt()
   expect(await last).toBe(Errno.EINTR)
@@ -94,7 +104,8 @@ test("whoever waits for a lock hears at once that nobody wants it, and the locks
     await locks.stop()
     if (ended) {
       expect(ended).toHaveBeenCalledTimes(1)
-      expect(typeof ended.mock.results[0]!.value).toBe("boolean")
+      expect(ended).toHaveBeenCalledWith(slot, 0)
+      expect(ended.mock.results[0]!.value).toBe(false)
     }
   } finally {
     ended?.mockRestore()
