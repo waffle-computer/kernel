@@ -13,6 +13,7 @@ import { EndingKernel } from "../ending-kernel.ts"
 import { memoryFor, pageCore } from "./api/memory.ts"
 import { Core } from "../core/builds.ts"
 import { chooseForFile } from "../scene.ts"
+import { auditTerminals } from "../audit/terminals.ts"
 
 // This tries objects that only the core in TypeScript has. The file goes with that one.
 await chooseForFile(afterAll, Core.TYPESCRIPT)
@@ -42,5 +43,5 @@ test("a key is echoed although the Worker that was about to do that has ended", 
   await page.recover(LOST)
   screen.serveNotes()
   expect(screen.look(terminal, new Uint8Array(COLUMNS))).toBe(1)
-  expect(screen.audit()).toEqual([])
+  expect(auditTerminals(page)).toEqual([])
 })

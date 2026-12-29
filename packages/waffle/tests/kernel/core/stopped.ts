@@ -177,6 +177,8 @@ import { Timing } from "./timers.ts"
 import { WATCH_ENDS, watchStops } from "./watch-stops.ts"
 import { Watching } from "./watching.ts"
 import { WatchProgram } from "./watching-program.ts"
+import { auditEpolls } from "../audit/epolls.ts"
+import { auditWatches } from "../audit/watches.ts"
 
 class Stopped extends Error {}
 
@@ -2431,9 +2433,7 @@ export async function stopped(
     // The disk Worker has nothing to do without a disk.
     for (const durable of stop.worker === DISK_OWNER ? [true] : [false, true]) {
       const tried = tryAll(name, { ...stop, several, quiet, finish }, durable, fate, (world) =>
-        eventsOf(world)
-          .epolls.audit()
-          .concat(eventsOf(world).files.audit(), auditAdded(world.kernel)),
+        auditEpolls(world.kernel).concat(auditWatches(world.kernel), auditAdded(world.kernel)),
       )
       said.push(
         `${name}${durable ? " (on disk)" : ""}: ${tried.steps} steps, ${tried.old} old, ${tried.done} done`,

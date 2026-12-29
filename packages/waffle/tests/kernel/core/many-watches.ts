@@ -18,6 +18,7 @@ import { BUFFER } from "./program.ts"
 import { mkdir } from "./programs.ts"
 import { chooseCore } from "./version.ts"
 import { WatchProgram } from "./watching-program.ts"
+import { auditWatches } from "../audit/watches.ts"
 
 const OVERFLOW = `-1:${Bit.OVERFLOW.toString(16)}`
 const LONGEST_READ = 8192
@@ -29,7 +30,7 @@ function programOf(): readonly [h: Hand, program: WatchProgram] {
 }
 function isGood(f: Findings, h: Hand): void {
   f.isWhole(h)
-  f.equal("the rows of inotify", eventsOf(h.world).files.audit().join("; "), "")
+  f.equal("the rows of inotify", auditWatches(h.world.kernel).join("; "), "")
   isInRust(f, h, "inotify_init1", "inotify_add_watch", "fd_read", "fd_close")
 }
 /** How many files have to stay in memory, although nobody may have them open. */

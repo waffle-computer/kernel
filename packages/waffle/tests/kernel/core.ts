@@ -54,6 +54,9 @@ export { beganIn, begin, FIRST_PROCESS_LOAD } from "../../kernel/core-ts/combine
 export { hasOwnRoom, volumeIn } from "../../kernel/core-ts/files/src/shared/mounts.ts"
 export {
   AskField,
+  BUCKET_NAMES,
+  UNDO_PAIRS,
+  LONGEST_PATH as STORE_PATH_LIMIT,
   COLD_MAP,
   DIRECT_PAGES,
   COMPUTED,
@@ -101,7 +104,6 @@ export { leftInMemory } from "../../kernel/core-ts/files/src/shared/disk-state.t
 export { LOCK_MISUSED, LockMisused, LockTaken } from "../../kernel/core-ts/files/src/shared/lock.ts"
 export { MORE, stepPages } from "../../kernel/core-ts/files/src/shared/shared-store.ts"
 export { after as afterSteps, Mishap } from "../../../../lab/combined/core/mishap.ts"
-export { newRules } from "../../../../lab/isolation/rules.ts"
 export { Disposition } from "../../kernel/core-ts/combined/kernel/kernel.ts"
 export { Waiter } from "../../kernel/core-ts/late/askings.ts"
 export { Questions } from "../../kernel/core-ts/late/questions.ts"
@@ -132,7 +134,12 @@ export {
   SocketState,
   SocketType,
 } from "../../kernel/core-ts/terminals/kernel/sockets.ts"
-export { EVENTS_TAG, ROWS_TAG } from "../../kernel/core-ts/terminals/kernel/watches.ts"
+export {
+  ALL_CHANGES,
+  MAX_FILE_WATCHES,
+  EVENTS_TAG,
+  ROWS_TAG,
+} from "../../kernel/core-ts/terminals/kernel/watches.ts"
 export * as KernelRows from "../../kernel/core-ts/combined/kernel/layout.ts"
 export * as ModuleRows from "../../kernel/core-ts/terminals/kernel/rows.ts"
 export {
@@ -140,6 +147,7 @@ export {
   PTY_MAJOR,
   Terminals,
   Y as TerminalRow,
+  TtyCall,
 } from "../../kernel/core-ts/terminals/kernel/tty.ts"
 export {
   Cc,
@@ -172,4 +180,12 @@ export function startFor(
   const pid = starting.begin()
   if (starting.isHalfDone) starting.giveUp()
   return pid
+}
+
+/** What `flock` can ask for. */
+export enum Flock {
+  SHARED = 1,
+  EXCLUSIVE = 2,
+  NONBLOCK = 4,
+  UNLOCK = 8,
 }

@@ -6,6 +6,7 @@ import { Access, Ctl, P, Ready, TimerClock, WOULD_BLOCK } from "../core.ts"
 import { makeWorld, newTask, USERS } from "../world.ts"
 import { Core } from "../core/builds.ts"
 import { chooseForFile } from "../scene.ts"
+import { auditEpolls } from "../audit/epolls.ts"
 
 // This tries objects and calls that only the core in TypeScript has. The file goes with that one.
 await chooseForFile(afterAll, Core.TYPESCRIPT)
@@ -34,13 +35,13 @@ function setUp() {
   const copyOf = (fd: number): number => kernel.dup(slot, fd, 0, false, false)
   const poll = (fds: readonly number[], now = true): number =>
     kernel.poll(slot, fds.map(toRead), now)
-  return { kernel, timers, epolls, slot, newEvent, newEpoll, watch, add, take, copyOf, poll }
+  return { kernel, timers, slot, newEvent, newEpoll, watch, add, take, copyOf, poll }
 }
 const toRead = (fd: number) => ({ fd, want: Access.Read, revents: 0 })
 
 test("very many watches lose their news at once, and each has some again", () => {
   const COPIES = 250
-  const { kernel, epolls, slot, newEvent, newEpoll, watch, add, take, copyOf, poll } = setUp()
+  const { kernel, slot, newEvent, newEpoll, watch, add, take, copyOf, poll } = setUp()
   const counters = [newEvent(), newEvent(), newEvent(), newEvent()]
   const both = [newEpoll(), newEpoll()]
   for (const counter of counters) {
@@ -51,7 +52,7 @@ test("very many watches lose their news at once, and each has some again", () =>
   expect(poll(both)).toBe(both.length)
   for (const counter of counters) take(counter)
   expect(poll(both)).toBe(0)
-  expect(epolls.audit()).toEqual([])
+  expect(auditEpolls(kernel)).toEqual([])
   for (const counter of counters) {
     expect(poll(both, false)).toBe(WOULD_BLOCK)
     const before = kernel.proc(slot, P.Wake)
@@ -61,7 +62,7 @@ test("very many watches lose their news at once, and each has some again", () =>
     take(counter)
   }
   expect(poll(both)).toBe(0)
-  expect(epolls.audit()).toEqual([])
+  expect(auditEpolls(kernel)).toEqual([])
 })
 
 test("a timer is due for all of one poll or for none of it", () => {

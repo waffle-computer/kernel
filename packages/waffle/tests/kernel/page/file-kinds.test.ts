@@ -1,7 +1,7 @@
 /** The page has every kind of open file that a Worker can have: it closes them for one that ends, and tells programs of changes. */
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import { FdFlag, Open, Whence } from "../../../kernel/abi/wire.ts"
-import { addedTo } from "../../../kernel/core-install.ts"
+import "../../../kernel/core-install.ts"
 import { PageStore } from "../../../kernel/page/own/store.ts"
 import { System } from "../../../kernel/page/system.ts"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-worker.ts"
@@ -16,7 +16,6 @@ import {
   FileKind,
   Flag,
   Ioctl,
-  type Kernel,
   Kind,
   LockMode,
   MAX_FILES,
@@ -35,6 +34,7 @@ import { chosenCore } from "./systems.ts"
 import { chooseForFile } from "../scene.ts"
 import { auditKernel } from "../audit/kernel.ts"
 import { auditFiles } from "../audit/files.ts"
+import { auditFeatures } from "../audit/features.ts"
 
 await chooseForFile(afterAll)
 
@@ -152,15 +152,8 @@ function expectClean({ kernel, files }: System): void {
   const isOpen = (file: number): boolean =>
     kernel.words[FILE_BASE + file * F.WORDS + F.Kind] !== FileKind.Free
   expect(Array.from({ length: MAX_FILES }, (_, file) => file).filter(isOpen)).toEqual([])
-  expect(auditAll(kernel).concat(auditFiles(kernel, files))).toEqual([])
+  expect(auditKernel(kernel).concat(auditFeatures(kernel), auditFiles(kernel, files))).toEqual([])
 }
-function auditAll(kernel: Kernel): string[] {
-  const { terminals, epolls, fifos, locks, watches } = addedTo(kernel)
-  return auditKernel(kernel).concat(
-    [terminals, epolls, fifos, locks, watches].flatMap((table) => table?.audit() ?? []),
-  )
-}
-
 for (const [name, way] of Object.entries(WAYS))
   test(`the page ends a Worker whose program has a file of the kind ${name} open`, async () => {
     const { system, worker, program } = await scene()

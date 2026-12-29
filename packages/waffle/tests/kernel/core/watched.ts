@@ -62,6 +62,7 @@ import {
 import { childOf, secondThread } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
 import { WatchProgram } from "./watching-program.ts"
+import { auditWatches } from "../audit/watches.ts"
 
 const NO_FOLLOW = 0
 const NO_SUCH_FD = 40
@@ -81,7 +82,7 @@ function programOf(): readonly [h: Hand, program: WatchProgram] {
 /** The tables hold together, and Rust has made these calls. */
 function isGood(f: Findings, h: Hand, ...names: readonly string[]): void {
   f.isWhole(h)
-  f.equal("the rows of inotify", eventsOf(h.world).files.audit().join("; "), "")
+  f.equal("the rows of inotify", auditWatches(h.world.kernel).join("; "), "")
   isInRust(f, h, ...(names.length > 0 ? names : CALLS))
 }
 /** What is told now. */

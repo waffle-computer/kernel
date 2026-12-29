@@ -343,36 +343,6 @@ export class Epolls implements FileType {
   watch(file: number, _want: number, on: (list: number) => void): void {
     on(rowOf(this.kernel.fileWord(file, F.Target)) + E.Wait)
   }
-
-  /** What is wrong with the rows, for tests. */
-  audit(): string[] {
-    const { words } = this.kernel
-    const wrong: string[] = []
-    const counts = new Int32Array(MAX_EPOLLS)
-    this.each((watch, row) => {
-      const epoll = words[row + W.Epoll]! - 1
-      counts[epoll]!++
-      if (!words[rowOf(epoll) + E.State]) wrong.push(`watch ${watch} of a closed epoll`)
-      if (!words[FILE_BASE + words[row + W.File]! * F.WORDS + F.Kind]) wrong.push(`watch ${watch} on a closed file`)
-      for (let link = 0; link < LINKS; link++) {
-        const at = row + W.Links + link * Link.WORDS
-        const head = words[at + Link.Head]!
-        if (head === 0) continue
-        const previous = words[at + Link.Previous]!
-        if (words[previous ? this.linkOn(previous, head) + Link.Next : head] !== watch) wrong.push(`watch ${watch} is not on its list`)
-      }
-    })
-    for (let epoll = 0; epoll < MAX_EPOLLS; epoll++) {
-      const row = rowOf(epoll)
-      if (!words[row + E.State]) continue
-      if (words[row + E.Count] !== counts[epoll]) wrong.push(`epoll ${epoll} counts ${words[row + E.Count]} of ${counts[epoll]}`)
-      let last = 0
-      for (let watch = words[row + E.FirstReady]!; watch; last = watch, watch = words[watchAt(watch) + W.NextReady]!)
-        if (words[watchAt(watch) + W.PreviousReady] !== last || !words[watchAt(watch) + W.IsReady]) wrong.push(`epoll ${epoll} has a broken list`)
-      if (words[row + E.LastReady] !== last) wrong.push(`epoll ${epoll} ends in the wrong place`)
-    }
-    return wrong
-  }
 }
 /** Bits that say how to tell, not what. */
 const SETTINGS = EpollBit.ET | EpollBit.ONESHOT | EpollBit.EXCLUSIVE

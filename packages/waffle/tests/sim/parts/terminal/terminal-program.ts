@@ -2,13 +2,10 @@
 import { PAGE_BYTES } from "../../../../memory/wasm-pages.ts"
 import {
   Head,
-  Kernel,
   KernelRows as K,
   LineWord as L,
   P,
-  PAGE_OWNER,
   TerminalRow,
-  Terminals,
   TermiosWord,
 } from "../../../kernel/core.ts"
 import { Seen } from "../../lock/watch.ts"
@@ -22,6 +19,7 @@ import { runProgram, runSender, runShell } from "./programs.ts"
 import { check } from "./rules.ts"
 import { furnish } from "./scene.ts"
 import { ROW, tablesOf } from "./tables.ts"
+import { auditTerminals } from "../../../kernel/audit/terminals.ts"
 
 const { G, T } = K
 /** How many words the running change has noted. At 0 all of it counts, or was undone. */
@@ -83,8 +81,7 @@ export const subject: Subject<TerminalPlan> = {
   },
   watch: (watching) => new TerminalWatch(watching),
   check(rules, { plan, memories: [memory], notes }, alone) {
-    const kernel = new Kernel(memory!, AT, PAGE_OWNER)
-    const { words } = kernel
+    const words = new Int32Array(memory!)
     check(rules, notes, plan, memory!, {
       front: firstFront(plan, alone),
       left: {
@@ -95,7 +92,7 @@ export const subject: Subject<TerminalPlan> = {
         notes: words[G.Notes]!,
         terminals: words[ROW + T.State]!,
       },
-      wrong: new Terminals(kernel).audit(),
+      wrong: auditTerminals({ words, at: AT }),
     })
   },
   nameOf: (_memory, address) => nameOf(address),
