@@ -73,7 +73,7 @@ function start(given: LaneStart): void {
   const { coreOf } = ownCore(isStuck ? stuck(kernel) : (Usual) => Usual)
   host = new LaneHost(
     kernel,
-    isStuck ? new StuckFiles(kernel, at) : new Files(memory, at, LANES + 1),
+    isStuck && !core ? new StuckFiles(kernel, at) : new Files(memory, at, LANES + 1),
     new SystemImage(image),
     {
       spare: 1,

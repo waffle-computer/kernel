@@ -248,9 +248,12 @@ export const commandCases: readonly PageCase[] = [
     name: "a command and its tree are nobody else's",
     right: [exited(0), "hello"],
     async got(place) {
-      const other = place.runtime.run("/usr/bin/cat", [], { stdin: late("hello", 500) })
+      const input = Promise.withResolvers<string>()
+      const other = place.runtime.spawn("/usr/bin/cat", [], { stdin: late(input.promise) })
+      await other.pid
       await killed(await onceItRuns(place, TREE, ["row"]))
-      const { exit, stdout } = await other
+      input.resolve("hello")
+      const { exit, stdout } = await other.result
       return [exit, textOf(stdout.bytes)]
     },
   },
@@ -287,12 +290,11 @@ export const commandCases: readonly PageCase[] = [
     },
   },
 ]
-/** An input that comes only after `ms`. */
-function late(text: string, ms: number): ReadableStream<Uint8Array> {
+/** Keeps the command waiting for input until the case supplies it. */
+function late(text: Promise<string>): ReadableStream<Uint8Array> {
   return new ReadableStream({
     async start(controller) {
-      await sleep(ms)
-      controller.enqueue(encoder.encode(text))
+      controller.enqueue(encoder.encode(await text))
       controller.close()
     },
   })
