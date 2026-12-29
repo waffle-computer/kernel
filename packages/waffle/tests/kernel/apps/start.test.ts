@@ -1,6 +1,6 @@
 /** The first program of a command, started by a real Worker: what it finds, and why it could not begin. */
 import { appCount, endApp } from "./trees.ts"
-import { afterAll, expect, spyOn, test } from "bun:test"
+import { afterAll, expect, onTestFinished, spyOn, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import type { StartRequest } from "../../../kernel/worker/start-request.ts"
 import type { HostOptions } from "../../../kernel/worker/options.ts"
@@ -82,6 +82,7 @@ async function open(options: Parameters<typeof bootWith>[3] = {}): Promise<Page>
     undefined,
     { diagnostic: () => {}, ...options },
   )
+  onTestFinished(() => host.stop())
   const scene = await sceneOf(host)
   const { root } = scene
   root.mkdir("/work/deep")
