@@ -18,6 +18,7 @@ import { sourcesOf } from "../../../kernel/page/sources.ts"
 import { System } from "../../../kernel/page/system.ts"
 import { packedProblem } from "../../../kernel/worker/packed.ts"
 import type { RuntimeOptions } from "../../../runtime.ts"
+import type { Locks } from "../../../store/disk/web-locks.ts"
 import { lifeLock } from "../../../store/disk/disk-watch.ts"
 import { VfsErrorCode } from "../../../vfs/shared/error-code.ts"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-worker.ts"
@@ -47,6 +48,7 @@ class StartedWorker extends PlayedWorker {
   readonly linked: unknown[] = []
   refuseModule = false
   delayEnd = false
+  waitForRoot?: Promise<void>
   private looking = false
   private readonly gone = Promise.withResolvers<void>()
   constructor(readonly from: string) {
@@ -57,10 +59,7 @@ class StartedWorker extends PlayedWorker {
     super.postMessage(message)
     if (typeof message === "object" && message !== null && "look" in message) {
       this.looking = true
-      void locks.request(lifeLock(String(message.look)), {}, () => {
-        this.dispatchEvent(new MessageEvent("message", { data: { waiting: true } }))
-        return this.gone.promise
-      })
+      void this.look(String(message.look))
       return
     }
     if (typeof message === "object" && message !== null && "prepare" in message) {
@@ -69,6 +68,14 @@ class StartedWorker extends PlayedWorker {
       return
     }
     this.told.push(message)
+  }
+  private async look(name: string): Promise<void> {
+    await this.waitForRoot
+    if (this.isEnded) return
+    await locks.request(lifeLock(name), {}, () => {
+      this.dispatchEvent(new MessageEvent("message", { data: { waiting: true } }))
+      return this.gone.promise
+    })
   }
   override terminate(): void {
     super.terminate()
@@ -217,7 +224,10 @@ test.skipIf(!isInRust())("only a waiting disk Worker gets the core before its se
   const at = kernelLayout()
   const modules = (await modulesFor(Core.RUST, coreFile, at))!
   const setup = { version: TABLES_VERSION, at, prepare: modules }
-  const { access, send } = first.make.prepareDisk!(diskSource, (worker) => new DiskAccess(worker, "first", locks))!
+  const { access, send } = first.make.prepareDisk!(
+    diskSource,
+    (worker) => new DiskAccess(worker, "first", locks),
+  )!
   expect(await access.allowed).toBe(true)
   expect(send(setup)).toBe(true)
   expect(disk.linked).toEqual([modules])
@@ -237,7 +247,10 @@ test.skipIf(!isInRust())("a failed early send replaces only the disk Worker", as
   disk.refuseModule = true
   const at = kernelLayout()
   const modules = (await modulesFor(Core.RUST, coreFile, at))!
-  const { access, send } = first.make.prepareDisk!(diskSource, (worker) => new DiskAccess(worker, "first", locks))!
+  const { access, send } = first.make.prepareDisk!(
+    diskSource,
+    (worker) => new DiskAccess(worker, "first", locks),
+  )!
   expect(await access.allowed).toBe(true)
   expect(send({ version: TABLES_VERSION, at, prepare: modules })).toBe(false)
   const next = first.make(diskSource)
@@ -309,6 +322,41 @@ diskCase("a rejected download keeps the tables charged until the first disk ends
 diskCase("a discarded first disk keeps its charge until it actually ends", () =>
   failedDownload(true),
 )
+
+diskCase("a slow first disk gets no shared memory with ordinary setup before its lock", async () => {
+  const root = Promise.withResolvers<void>()
+  const { runtime, word } = begin()
+  const disk = from(DISK)[0]!
+  disk.waitForRoot = root.promise
+  await until(() => disk.onmessage !== null)
+  expect(disk.linked).toEqual([])
+  expect(disk.told).toEqual([])
+  await runtime.dispose().catch(() => {})
+  root.resolve()
+  expect(await word).toBe("Runtime is disposed")
+  expect(disk.isEnded).toBe(true)
+  expect(locks.held.size).toBe(0)
+})
+
+diskCase("giving up the first disk cancels a pending lifetime check", async () => {
+  const checking = Promise.withResolvers<AbortSignal>()
+  const held: Locks = {
+    request: (_name, { signal }) => {
+      if (!signal) throw new Error("the lifetime check must be cancelable")
+      checking.resolve(signal)
+      return new Promise<never>((_, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true })
+      })
+    },
+  }
+  const first = new FirstWorkers()
+  first.begin(diskSource)
+  const { access } = first.make.prepareDisk!(diskSource, (worker) => new DiskAccess(worker, "first", held))!
+  const signal = await checking.promise
+  first.end()
+  expect(signal.aborted).toBe(true)
+  await expect(access.allowed).rejects.toBe(signal.reason)
+})
 
 test("files in memory need no disk Worker, so none begins", async () => {
   const { word } = begin({})

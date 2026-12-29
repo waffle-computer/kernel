@@ -109,11 +109,11 @@ export class OwnDisk {
     let access: DiskAccess | undefined
     try {
       if ("core" in setup && setup.core && setup.name !== undefined) {
-        access = hooks.access?.worker === disk.worker
-          ? hooks.access
-          : new DiskAccess(disk.worker, setup.life, hooks.locks ?? navigator.locks)
-        const waiting = Promise.race([access.allowed, disk.opened.promise])
-        if (!(await within(waiting, "the disk Worker", hooks.startLimit))) throw OTHER_LOCKS
+        access =
+          hooks.access?.worker === disk.worker
+            ? hooks.access
+            : new DiskAccess(disk.worker, setup.life, hooks.locks ?? navigator.locks)
+        if (!access.confirmed) await disk.waitForAccess(access)
         signal?.throwIfAborted()
       }
       disk.worker.postMessage(setup)
@@ -133,6 +133,10 @@ export class OwnDisk {
       signal?.removeEventListener("abort", stop)
       over.abort()
     }
+  }
+  private async waitForAccess(access: DiskAccess): Promise<void> {
+    const waiting = Promise.race([access.allowed, this.opened.promise])
+    if (!(await within(waiting, "the disk Worker", this.hooks.startLimit))) throw OTHER_LOCKS
   }
   /** A mount can wait for another tab indefinitely. An erasure refuses a busy volume. */
   private async waitForErasure(): Promise<void> {

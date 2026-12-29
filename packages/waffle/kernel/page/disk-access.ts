@@ -10,6 +10,11 @@ export class DiskAccess {
   private readonly over = new AbortController()
   private readonly waiting = Promise.withResolvers<boolean>()
   readonly allowed: Promise<boolean>
+  private seen = false
+  /** A confirmed Worker can get setup synchronously, before the page starts its own instance. */
+  get confirmed(): boolean {
+    return this.seen
+  }
 
   constructor(
     readonly worker: Worker,
@@ -30,7 +35,7 @@ export class DiskAccess {
     this.allowed = this.waiting.promise.then(async (held) => {
       if (!held || signal.aborted) return false
       const how = { mode: "shared", ifAvailable: true, signal } as const
-      return locks.request(lifeLock(life), how, (lock) => lock === null)
+      return locks.request(lifeLock(life), how, (lock) => (this.seen = lock === null))
     })
     // Setup reports any failure unless this Worker was already given up.
     this.allowed.catch(() => {})

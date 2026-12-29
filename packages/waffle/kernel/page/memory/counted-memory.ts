@@ -48,7 +48,7 @@ export class CountedMemory {
   /** A speculative disk can outlive a failed download or be replaced before the system takes it. */
   keepForDisk(whenGone: () => Promise<void>): void {
     this.mustGoOn()
-    this.firstDisk = whenGone
+    this.firstDisk ??= whenGone
   }
   /** The system has ended. If the first disk cannot be observed, keep its memory charged. */
   end(): void {

@@ -55,7 +55,10 @@ export class FirstWorkers {
       return false
     }
   }
-  private prepareDisk(source: WorkerSource, start: (worker: Worker) => DiskAccess): FirstDisk | undefined {
+  private prepareDisk(
+    source: WorkerSource,
+    start: (worker: Worker) => DiskAccess,
+  ): FirstDisk | undefined {
     const first = this.waitingFor(source)
     if (!first) return undefined
     try {

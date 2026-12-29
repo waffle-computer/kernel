@@ -254,10 +254,11 @@ async function linkDisk(
   modules: CoreModules,
 ): Promise<void> {
   if (!firstDisk || !(await firstDisk.access.allowed) || over.aborted) return
-  const locks = options.locks ?? navigator.locks
-  const key = lifeLock(name)
   if (firstDisk.send({ version: TABLES_VERSION, prepare: modules, at, bell }))
-    options.counted?.keepForDisk(() => whenReleased(locks, key))
+    keepForDisk(options, name)
+}
+function keepForDisk({ locks = navigator.locks, counted }: FullOptions, name: string): void {
+  counted?.keepForDisk(() => whenReleased(locks, lifeLock(name)))
 }
 /**
  * The page initializes the tables before sending them to the first disk Worker. Opening the volume still waits for the programs.
@@ -422,7 +423,10 @@ export class System {
     const bell = { worker: LANES, words: new Int32Array(makeBell()) }
     const firstDisk =
       source && volume && !options.startDisk
-        ? options.makeWorker?.prepareDisk?.(options.sources.disk, (worker) => new DiskAccess(worker, name, options.locks ?? navigator.locks))
+        ? options.makeWorker?.prepareDisk?.(
+            options.sources.disk,
+            (worker) => new DiskAccess(worker, name, options.locks ?? navigator.locks),
+          )
         : undefined
     const asked = Promise.withResolvers<void>()
     if (firstPrograms) asked.resolve()
@@ -1252,6 +1256,7 @@ async function openFiles(
     programs: oneInEach(entries.flatMap(({ paths }) => paths)),
   }
   if (options.startDisk) return { brought: await options.startDisk(setup) }
+  if (setup.core) keepForDisk(options, pageLock.name)
   const { patience = PATIENT } = options
   const start = { ...options, source: options.sources.disk, access: firstDisk?.access }
   const own = await startOwnDisk({ ...setup, patience }, pageLock, start)
