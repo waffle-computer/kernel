@@ -23,7 +23,7 @@ import {
   Task,
   THREAD_OVER,
 } from "../core.ts"
-import { GONE, newWorker, OTHER, type World, WORKER } from "../world.ts"
+import { GONE, newWorker, OTHER, USERS, type World, WORKER } from "../world.ts"
 import type { Case, Findings } from "./findings.ts"
 import { addKind, mountOutside, openInFolder, told, withKind } from "./outside.ts"
 import { chdir } from "./programs.ts"
@@ -374,13 +374,17 @@ export const TOLD_CASES: Readonly<Record<string, Case>> = {
   "a look at the tables finds nothing wrong when the row of a closed file is free in the middle of it"(
     f,
   ) {
-    // Of the working directory and two descriptors, only the directory is still open.
+    // Both descriptors are closed. Each user still has a working directory.
     const looks: readonly [name: string, look: Look, expected: string][] = [
       ["audit", (kernel, afterKind) => auditKernel(kernel, { afterKind }).join("; "), ""],
-      ["counts", (kernel, afterKind) => String(countsOf(kernel, afterKind).files), "1"],
+      ["counts", (kernel, afterKind) => String(countsOf(kernel, afterKind).files), String(USERS.length)],
     ]
     for (const [name, look, right] of looks) {
-      f.equal(`${name}, before the row is free`, look(bothClosed().h.world.kernel, () => {}), right)
+      f.equal(
+        `${name}, before the row is free`,
+        look(bothClosed().h.world.kernel, () => {}),
+        right,
+      )
       let nth = 0
       for (let seen = looksBeside(nth, look); seen !== undefined; seen = looksBeside(++nth, look))
         f.equal(`${name}, with the row free after load ${nth}`, seen, right)
