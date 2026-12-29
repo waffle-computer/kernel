@@ -59,22 +59,23 @@ const ENDS_BEFORE_ITS_COMMIT: Steps = {
   "torn-hide": "10 12 14 28 30 32 34 36 38 40 42 44 46 49-59",
   hide: "10-59",
   "hide-look": "10-59",
-  "hide-visit": "10-59",
   "hide-visit-dies": "10-59",
 }
 
+/** The same, and the next new file is one of the program that visits. */
+const HIDES_FOR_A_VISITOR: Steps = { "hide-visit": "10-59" }
+
 /**
  * A mount can't read a block, so it shows a new file of a commit that was never saved. A later mount leaves that commit out and wipes it,
- * and ends before it has saved a commit of its own. Then nothing tells of the file any more, and the next new one gets the same number.
+ * and ends before it has saved a commit of its own. Then nothing tells of the file any more, and the next new one, which is at this path,
+ * gets the same number.
  */
-const NUMBER_COMES_BACK: KnownFault = {
+const numberComesBack = (path: string, ...points: readonly (readonly string[])[]): KnownFault => ({
   property: DiskCheck.GIVES,
-  isIt: (detail) => /^\/z has number \d+, which another file had$/.test(detail),
-  points: pointsOf(FIFTH_READ_FAILS, "wipe-is-lost/1", "wipe-is-not-flushed/1").concat(
-    pointsOf({ ...FIFTH_READ_FAILS, "moved-fault-0": "4" }, "wipe-is-forgotten/1"),
-    pointsOf(ENDS_BEFORE_ITS_COMMIT, "rejected-commit-cannot-be-read-once/2"),
-  ),
-}
+  isIt: (detail) =>
+    detail.startsWith(`${path} has number `) && detail.endsWith(", which another file had"),
+  points: points.flat(),
+})
 
 /** The start of a mount can't read one of the two root records. */
 const SECOND_READ_FAILS: Steps = {
@@ -124,7 +125,13 @@ const earlierTimeUntold = (ms: number, ...points: readonly (readonly string[])[]
 })
 
 const FAULTS: readonly KnownFault[] = [
-  NUMBER_COMES_BACK,
+  numberComesBack(
+    "/z",
+    pointsOf(FIFTH_READ_FAILS, "wipe-is-lost/1", "wipe-is-not-flushed/1"),
+    pointsOf({ ...FIFTH_READ_FAILS, "moved-fault-0": "4" }, "wipe-is-forgotten/1"),
+    pointsOf(ENDS_BEFORE_ITS_COMMIT, "rejected-commit-cannot-be-read-once/2"),
+  ),
+  numberComesBack("/v", pointsOf(HIDES_FOR_A_VISITOR, "rejected-commit-cannot-be-read-once/2")),
   earlierTimeUntold(
     0,
     pointsOf(
