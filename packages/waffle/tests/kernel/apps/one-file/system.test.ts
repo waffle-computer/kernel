@@ -1,6 +1,7 @@
 /** Programs of the system, and copies of them, which nobody has compiled yet. */
+import { endApp } from "../trees.ts"
 import { expect, test } from "bun:test"
-import { endApp, NONE, Signal, signaled } from "../../core.ts"
+import { NONE, Signal, signaled } from "../../core.ts"
 import { sceneOf } from "../../scene.ts"
 import { pageOn } from "../page.ts"
 import { moves, put, RUNNABLE } from "./changes.ts"

@@ -1,5 +1,6 @@
 /** Programs in a folder of the computer, when there is little memory left. They wait for it like programs of the store. */
 import { countPages } from "../../../../given-memory.ts"
+import { endApp } from "../../../../apps/trees.ts"
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { writeFileSync } from "node:fs"
 import { ENOMEM } from "../../../../../../kernel/abi/wire.ts"
@@ -18,7 +19,7 @@ import {
 import { type Page, pageOn } from "../../../../apps/page.ts"
 import type { Root } from "../../../../callers.ts"
 import { FOLDER, mountOutside } from "../../../../core/outside.ts"
-import { endApp, Kernel, Signal, startErrnoOf } from "../../../../core.ts"
+import { Kernel, Signal, startErrnoOf } from "../../../../core.ts"
 import { sceneOf } from "../../../../scene.ts"
 import { until } from "../../life/tools.ts"
 import { programsOf } from "./in-world.ts"
