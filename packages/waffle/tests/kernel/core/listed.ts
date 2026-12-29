@@ -462,6 +462,7 @@ const STOPPED_BY: Readonly<Record<string, string>> = {
   memfd_create: "page.ts stops creation before and after each store",
   add_seals: "page.ts stops the change of seals",
   allocate: "page.ts stops allocation across the first indirect page",
+  undo_allocation: "page.ts stops rollback after a competing write",
   finish_memfd: "page.ts stops the transfer to a read-only descriptor",
   abandon: "second-module.ts, because a call that was cut off comes before it",
   release_retired: "page/retired-lock.test.ts pauses while a waiter takes the lock",

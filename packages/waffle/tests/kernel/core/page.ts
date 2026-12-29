@@ -97,6 +97,7 @@ import { NearDisk } from "../late/near-disk.ts"
 import { TimedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, runCases } from "./findings.ts"
+import { allocationCases } from "./page-allocation.ts"
 import { PAGE_PIPE_CASES } from "./page-pipes.ts"
 import { LOCAL, PAGE_SOCKET_CASES, PAGE_SOCKET_STOPS, SERVICE } from "./page-sockets.ts"
 import { coreOf, fail, pageBeside, pageProcess } from "./page-world.ts"
@@ -174,6 +175,11 @@ class Page {
     const answer = this.ask(call)
     if (answer === undefined) throw new Error("not in Rust")
     return answer
+  }
+  allocate(fd: number, offset: number, length: number): number | undefined {
+    return this.core.make(this.slot, (calls) =>
+      (calls as Calls).wasi_snapshot_preview1.fd_allocate(fd, BigInt(offset), BigInt(length)),
+    )
   }
   makeMemfd(): number {
     const { core } = this
@@ -989,6 +995,27 @@ const memoryStops: Readonly<Record<string, Stop>> = {
       ),
     ),
   },
+  "undo a batch after losing room to another file": {
+    prepare: before((page, h) => {
+      h.world.root.mount("/open", 18, 0o777)
+      works(page.open("/open/first", Open.CREAT, true))
+      works(h.open("/open/second", { flags: Open.CREAT, write: true }))
+    }),
+    call: (h) => {
+      const page = new Page(h.world, slot)
+      const { core } = h.world.kernel
+      if (!(core instanceof TimedCore)) throw new Error("missing allocation clock")
+      core.afterFirstStep(() => {
+        const world = h.world
+        const errno = writes(h.with(h.other), 0, 1)
+        h.with(world)
+        if (errno !== 0) throw new Error(`competing write: ${errno}`)
+      })
+      const errno = page.allocate(0, 0, 17 * PAGE)
+      if (errno !== Errno.NOSPC) throw new Error(`allocation: ${errno}`)
+    },
+    several: true,
+  },
   "seal a page descriptor": {
     prepare: withMemfd,
     call: onPage(({ core, slot }) =>
@@ -1011,9 +1038,7 @@ const cases: Readonly<Record<string, Case>> = {
     const fd = page.open(path, Open.CREAT, true)
     f.isTrue("new file", fd >= 0)
     const before = h.head(Head.PAGES_LEFT)
-    const result = page.core.make(page.slot, (calls) =>
-      (calls as Calls).wasi_snapshot_preview1.fd_allocate(fd, 0n, BigInt(80 * PAGE)),
-    )
+    const result = page.allocate(fd, 0, 80 * PAGE)
     f.equal("insufficient room", result, Errno.NOSPC)
     f.equal("no partial length", world.root.look(path).size, 0)
     f.equal("no pages lost", h.head(Head.PAGES_LEFT), before)
@@ -1030,6 +1055,7 @@ const cases: Readonly<Record<string, Case>> = {
       console.log(name, tried.steps, cuts)
     }
   },
+  ...allocationCases((world) => pageOf(world, pageProcess(world))),
   ...PAGE_SOCKET_CASES,
   ...PAGE_PIPE_CASES,
   async "a page memfd starts at zero and only permits reads"(f) {
@@ -2104,6 +2130,6 @@ const cases: Readonly<Record<string, Case>> = {
 
 stopClock()
 await chooseCore(process.env.LAB_CORE, coreFile)
-if (NEEDS_STEPS.size !== 5 || Array.from(NEEDS_STEPS).some((name) => !Object.hasOwn(cases, name)))
-  throw new Error("only the five named interruption cases can be left out")
+if (NEEDS_STEPS.size !== 6 || Array.from(NEEDS_STEPS).some((name) => !Object.hasOwn(cases, name)))
+  throw new Error("only the six named interruption cases can be left out")
 await runCases(cases, (name) => NEEDS_STEPS.has(name) && !answering.isStepped)

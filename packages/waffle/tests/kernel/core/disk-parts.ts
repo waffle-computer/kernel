@@ -12,6 +12,7 @@ import {
   type Copy,
   DISK_OWNER,
   END,
+  Errno,
   Head,
   fileAt,
   InodeField,
@@ -34,7 +35,7 @@ import { Core, coreNamed } from "./builds.ts"
 import { CREATE, differ, isSaved, lines, PAGE, Volume } from "./disk-volume.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, runCases, whileCopying } from "./findings.ts"
-import { bytesOf, fillAt, mkdir, readAt, resize, rmdir, unlink } from "./programs.ts"
+import { bytesOf, fillAt, mkdir, readAt, resize, rmdir, stat, unlink } from "./programs.ts"
 import { chooseCore } from "./version.ts"
 
 /** After so many parts nobody else gets the lock until the last one is done. */
@@ -92,16 +93,19 @@ const cases: Cases = {
     const volume = new Volume()
     const { h, core } = volume
     const { store, at } = h.world
-    mkdir(h, "/later")
-    h.open("/later/mapped", CREATE)
+    f.equal("make directory", mkdir(h, "/later"), 0)
+    f.isTrue("make file", h.open("/later/mapped", CREATE) >= 0)
+    h.world.root.awaitNames("/later")
     const expected = new Map<number, number>()
     for (const path of ["/later", "/later/mapped"]) {
       const row = h.world.rowOf(path)
       const field = at.inode + row * InodeField.WORDS + InodeField.MODE
       const mode = store[field]!
-      store[field] = mode | ModeFlag.MEMORY_OBJECT
+      // Only the future mapping code can mark an ordinary saved file.
+      if (path === "/later/mapped") store[field] = mode | ModeFlag.MEMORY_OBJECT
       expected.set(fileAt(store, at, row), path === "/later" ? mode | ModeFlag.NAMES_COME : mode)
     }
+    f.equal("a marked file has no children", stat(h, "/later/mapped/child"), Errno.NOTDIR)
     const before = takenInTypeScript(copyOf(volume.tables))
     for (const records of [before.records, takeAll(core).records]) {
       const found = new Map<number, number>()
