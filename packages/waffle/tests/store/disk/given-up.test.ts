@@ -2,7 +2,6 @@ import { afterAll, expect, test } from "bun:test"
 import { checkDisk } from "../../kernel/audit/disk.ts"
 import {
   PAGE,
-  type StoreSizes as Sizes,
   StoreErrno as Errno,
   newStat,
   OpenFlag,
@@ -14,17 +13,16 @@ import { SEGMENT } from "../../../store/disk/space.ts"
 import { MemoryFile, SECTOR } from "../memory-file.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { mounted } from "../mounted.ts"
-import { type Programs } from "../programs.ts"
+import type { Programs } from "../programs.ts"
 
 await chooseForFile(afterAll)
-
 
 /**
  * A commit that did not get into the log goes into the next group together with later changes. That group can name a
  * block and give it up itself. The block is free some flushes after the group is saved, although the last group in the
  * log can still name it then.
  */
-const SIZES: Sizes = { inodes: 256, dentries: 512, handles: 32, pages: 1024 }
+const SIZES = { inodes: 256, pages: 1024 }
 /** Pages of `/a` and `/b`. With `/fill`, they take the whole first segment. What `/b` gives up is worth filling again. */
 const [A, B] = [3, 80]
 const FILL = SEGMENT / PAGE - 2 - A - B

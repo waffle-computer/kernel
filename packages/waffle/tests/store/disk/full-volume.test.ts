@@ -1,26 +1,20 @@
 import { afterAll, expect, test } from "bun:test"
 import { check } from "../../kernel/audit/store.ts"
 import { checkDisk } from "../../kernel/audit/disk.ts"
-import {
-  OpenFlag,
-  PAGE,
-  StoreErrno as Errno,
-  type StoreSizes as Sizes,
-} from "../../kernel/core.ts"
+import { OpenFlag, PAGE, StoreErrno as Errno } from "../../kernel/core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { NotWritten, SEGMENT, SEGMENT_BLOCKS, Space } from "../../../store/disk/space.ts"
 import { mapBlocksFor } from "../../../store/disk/space-map.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { mounted } from "../mounted.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
-import { type Programs as VolumePrograms } from "../programs.ts"
+import type { Programs as VolumePrograms } from "../programs.ts"
 
 await chooseForFile(afterAll)
 
-
 /** A volume whose file can't grow any more takes changes until only what is promised is still free, wherever that lies. */
 
-const SIZES: Sizes = { inodes: 256, dentries: 512, handles: 32, pages: 256 }
+const SIZES = { inodes: 256, pages: 256 }
 /** Whole segments that only the log may have: the one it is in, the next one, and two for while a tree is on its way. */
 const FOR_LOG = 4
 const HANG_MS = 60_000
@@ -230,7 +224,7 @@ test("on a full volume a new tree is written only when that gives something back
 })
 
 test("while a volume takes more, all pages in memory and a tree in which everything is new still fit", () => {
-  const sizes: Sizes = { inodes: 4096, dentries: 8192, handles: 32, pages: 256 }
+  const sizes = { inodes: 4096, pages: 256 }
   const { store, disk } = mounted(limited(MIB), sizes)
   const names = Array.from({ length: 3900 }, (_, i) => `/a-name-of-some-length-${i}`)
   for (const name of names) store.close(open(store, name))

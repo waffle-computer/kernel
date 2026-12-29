@@ -2,10 +2,7 @@ import { afterAll, expect, test } from "bun:test"
 import { checkDisk } from "../../kernel/audit/disk.ts"
 import {
   Head,
-  isSaved,
-  isInDoubt,
   PAGE,
-  type StoreSizes as Sizes,
   StoreErrno as Errno,
   OpenFlag,
 } from "../../kernel/core.ts"
@@ -14,18 +11,17 @@ import { type DiskFile, HandleLost } from "../../../store/disk/disk-file.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
+import { isClean } from "./reopens.ts"
 import { mounted } from "../mounted.ts"
-import { type Programs } from "../programs.ts"
+import type { Programs } from "../programs.ts"
 
 await chooseForFile(afterAll)
-
 
 /**
  * A write to the log can throw although all of it is in the file. Its owner doesn't count that commit. Another tab that
  * opens the volume does, and a sync there says that it is saved. The first one must not come back and wipe it.
  */
-const isClean = ({ w }: Programs): boolean => isSaved(w) && w[Head.MARKED] !== 0 && !isInDoubt(w)
-const SIZES: Sizes = { inodes: 1024, dentries: 2048, handles: 32, pages: 256 }
+const SIZES = { inodes: 1024, pages: 256 }
 const CHUNK_MAGIC = 0x4b4e_4843
 
 /** One tab's open file. */
@@ -220,15 +216,13 @@ test("a tab that only reads writes nothing, also when its tables and pages have 
     for (let i = 0; i < 60; i++) put(one, `${directory}/${i}`, 1)
   }
   expect(one.store.sync()).toBe(0)
-  const two = tab(memory, { ...SIZES, inodes: 256, dentries: 512 })
+  const two = tab(memory, { ...SIZES, inodes: 256 })
   two.disk.save()
   const { writes } = two.file
   for (const directory of directories)
     for (let i = 0; i < 60; i++) expect(valueOf(two, `${directory}/${i}`)).toBe(1)
   // An open file keeps its directory in memory, so at some point there is no room for the next one.
-  const opened = directories.map((directory) =>
-    two.store.open(`${directory}/0`, OpenFlag.READ, 0),
-  )
+  const opened = directories.map((directory) => two.store.open(`${directory}/0`, OpenFlag.READ, 0))
   expect(opened).toContain(-Errno.NOMEM)
   two.disk.save()
   expect(two.file.writes).toBe(writes)

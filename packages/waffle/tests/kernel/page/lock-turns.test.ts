@@ -1,14 +1,6 @@
 /** A long write takes the lock again and again. Whoever waits for the lock has it in between, however long they take to come. */
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
-import {
-  ActsAs,
-  Head,
-  LOCK_WAITERS,
-  OpenFlag,
-  PAGE_WAITS,
-  ROOT_INO,
-  SharedLock,
-} from "../core.ts"
+import { ActsAs, Head, LOCK_WAITERS, OpenFlag, PAGE_WAITS, ROOT_INO, SharedLock } from "../core.ts"
 import type { WatchBatch } from "../../../kernel/page/watch-batch.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
 import { Errno, isVfsErrnoError } from "../../../vfs/errno.ts"

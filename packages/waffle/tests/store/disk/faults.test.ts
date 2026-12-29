@@ -1,10 +1,5 @@
 import { afterAll, expect, test } from "bun:test"
-import {
-  PAGE,
-  type StoreSizes as Sizes,
-  StoreErrno as Errno,
-  OpenFlag,
-} from "../../kernel/core.ts"
+import { PAGE, StoreErrno as Errno, OpenFlag } from "../../kernel/core.ts"
 import { Trouble, type VolumeError } from "../../../store/disk/damage.ts"
 import { APART } from "../../../store/disk/flushes.ts"
 import { R, readRoot } from "../../../store/disk/root.ts"
@@ -13,12 +8,11 @@ import { MemoryFile } from "../memory-file.ts"
 import { makeNewer } from "../newer-record.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { mounted } from "../mounted.ts"
-import { type Programs } from "../programs.ts"
+import type { Programs } from "../programs.ts"
 
 await chooseForFile(afterAll)
 
-
-const SIZES: Sizes = { inodes: 256, dentries: 512, handles: 32, pages: 256 }
+const SIZES = { inodes: 256, pages: 256 }
 const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
 function volume(file: MemoryFile) {
   return mounted(file, SIZES)

@@ -25,7 +25,12 @@ const MANY_PAGES = 100
 const CACHE_PAGES = 512
 
 /** Asks for a zone as a program does, and brings its contents as the page does. Answers what is wrong, or nothing. */
-async function wrongWith({ files, filesystem }: FileRuntime, zones: Zones, supplies: Supplies, id: string) {
+async function wrongWith(
+  { files, filesystem }: FileRuntime,
+  zones: Zones,
+  supplies: Supplies,
+  id: string,
+) {
   const path = `${ZONES}/${id}`
   const folders = id.split("/").slice(0, -1)
   for (let depth = 1; depth <= folders.length; depth++)
@@ -41,9 +46,7 @@ async function wrongWith({ files, filesystem }: FileRuntime, zones: Zones, suppl
   if (filled !== 0) return `${id}: ${filled}`
   const wanted = await readZoneEntryTzif(lookupZoneEntry(id)!)
   const found = await filesystem.readFile(path, { maxBytes: MOST_BYTES })
-  return found && Buffer.compare(found, wanted) === 0
-    ? undefined
-    : `${id}: other contents`
+  return found && Buffer.compare(found, wanted) === 0 ? undefined : `${id}: other contents`
 }
 async function wrongZones(all: FileRuntime, ids: readonly string[]): Promise<string[]> {
   const supplies = new Supplies()

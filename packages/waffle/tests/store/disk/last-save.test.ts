@@ -6,19 +6,17 @@ import {
   PAGE,
   ROOT_INO,
   StoreErrno as Errno,
-  type StoreSizes as Sizes,
 } from "../../kernel/core.ts"
 import { fileState, isLetGo, letGo, takeBack } from "../../../store/disk/disk-hold.ts"
 import { runDisk } from "../../../store/disk/disk-loop.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { mounted } from "../mounted.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
-import { type Programs } from "../programs.ts"
+import type { Programs } from "../programs.ts"
 
 await chooseForFile(afterAll)
 
-
-const SIZES: Sizes = { inodes: 256, dentries: 512, handles: 32, pages: 1024 }
+const SIZES = { inodes: 256, pages: 1024 }
 const LIMIT = 16 << 20
 const OLD_PAGES = 40
 const DELETED = 16

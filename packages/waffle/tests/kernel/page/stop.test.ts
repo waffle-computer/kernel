@@ -83,10 +83,10 @@ function unlink(files: PageFiles, path: string): number {
   files.actFor(0, 0)
   return files.unlink(ROOT_INO, path)
 }
-/** The page deletes the large file, and frees it later. What a program deletes, that one frees itself. */
+/** With the lock uncontended Rust finishes freeing the file in unlink. The TypeScript page defers the remaining steps. */
 function removeLarge(files: PageFiles): void {
   expect(Math.abs(unlink(files, "/large"))).toBe(0)
-  expect(files.w[Head.DYING]).not.toBe(0)
+  expect(files.w[Head.DYING] !== 0).toBe(!files.inRust)
 }
 const isToldToClose = async (w: Int32Array): Promise<void> => {
   while (Atomics.load(w, Head.DISK_HOLD) === DiskHold.KEEP) await Bun.sleep(1)
@@ -122,6 +122,7 @@ async function awaySystem(errno: number) {
   file.isDiskFull = errno !== 0
   letGo(files.w)
   expect(Math.abs(disk.commit())).toBe(errno)
+  expect(isDirty(files.w)).toBe(false)
   setFileState(files.w, FileState.CLOSED)
   return opened
 }
@@ -158,9 +159,10 @@ test.each([
     const { system, files } = opened
     await later(opened)
     expect(await system.stop()).toBe(isSaved)
-    // The file is freed by then, and that is a change like any other.
+    // Only deferred cleanup or a later program change can dirty the tables again.
     expect(files.w[Head.DYING]).toBe(0)
-    expect(isDirty(files.w)).toBe(true)
+    const changed = !isSaved && errno === 0
+    expect(isDirty(files.w)).toBe(!files.inRust || changed)
   },
 )
 test("a large file that was just deleted is freed before the last save, not after it", async () => {

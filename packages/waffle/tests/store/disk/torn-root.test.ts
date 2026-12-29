@@ -3,7 +3,6 @@ import { checkDisk } from "../../kernel/audit/disk.ts"
 import {
   checksum,
   PAGE,
-  type StoreSizes as Sizes,
   StoreErrno as Errno,
   OpenFlag,
 } from "../../kernel/core.ts"
@@ -18,17 +17,16 @@ import { readVolume } from "../../../store/disk/volume.ts"
 import { reopens } from "./reopens.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { mounted } from "../mounted.ts"
-import { type Programs } from "../programs.ts"
+import type { Programs } from "../programs.ts"
 
 await chooseForFile(afterAll)
-
 
 /**
  * An owner writes its first root records over the newest one. A disk without room may take a part of such a write only,
  * and the newest record is torn then. Whoever opens the file again and finds a part of a record opens the volume anew. That
  * may cost what was not saved yet, and nothing else: one of the two records is always whole and leads to all that was saved.
  */
-const SIZES: Sizes = { inodes: 256, dentries: 512, handles: 32, pages: 256 }
+const SIZES = { inodes: 256, pages: 256 }
 const PLACES = 2 * PAGE
 interface Volume {
   store: Programs

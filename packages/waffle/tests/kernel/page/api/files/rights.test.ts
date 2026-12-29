@@ -311,7 +311,10 @@ test("a directory is removed also when names change while the page looks for mou
   await filesystem.writeFile("/work/tree/file", "x")
   const rival = new LockKeeper(files, 1)
   const { mayEmpty } = Steps.prototype
-  const look = spyOn(Steps.prototype, "mayEmpty").mockImplementationOnce(function (this: Steps, handle) {
+  const look = spyOn(Steps.prototype, "mayEmpty").mockImplementationOnce(function (
+    this: Steps,
+    handle,
+  ) {
     rival.take()
     try {
       return mayEmpty.call(this, handle)

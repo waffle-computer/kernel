@@ -5,7 +5,6 @@ import {
   DiskHold,
   FileState,
   Head,
-  isSaved,
   isInDoubt,
   InodeField,
   LOAD_ROOM,
@@ -40,18 +39,16 @@ import { readVolume, readWithRetries, showVolume } from "../../../store/disk/vol
 import { EndingFile } from "../ending-file.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { mounted } from "../mounted.ts"
-import { reopens } from "./reopens.ts"
+import { isClean, reopens } from "./reopens.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
-import { Programs } from "../programs.ts"
+import type { Programs } from "../programs.ts"
 
 await chooseForFile(afterAll)
-
 
 /** Only a limit for a test that hangs. A full machine needs a minute for what takes 19 s otherwise. */
 const HANG_MS = 200_000
 
 const DISK = DISK_OWNER + 1
-const isClean = ({ w }: Programs): boolean => isSaved(w) && w[Head.MARKED] !== 0 && !isInDoubt(w)
 const SIZES: Sizes = { inodes: 256, dentries: 512, handles: 32, pages: 256 }
 const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
 

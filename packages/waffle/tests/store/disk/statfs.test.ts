@@ -1,12 +1,5 @@
 import { afterAll, expect, test } from "bun:test"
-import {
-  Head,
-  OpenFlag,
-  PAGE,
-  FOLLOW,
-  ROOT_INO,
-  StoreErrno,
-} from "../../kernel/core.ts"
+import { Head, OpenFlag, PAGE, FOLLOW, ROOT_INO, StoreErrno } from "../../kernel/core.ts"
 import { type OpenFile, runDisk } from "../../../store/disk/disk-loop.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { mounted } from "../mounted.ts"
@@ -15,12 +8,11 @@ import { STATFS_BYTES } from "../../../kernel/abi/room.ts"
 import { AT_CWD, newWorker, OTHER } from "../../kernel/world.ts"
 import { Program } from "../../kernel/compare/program.ts"
 import { programTask } from "../../kernel/processes.ts"
-import { type Programs } from "../programs.ts"
+import type { Programs } from "../programs.ts"
 
 await chooseForFile(afterAll)
 
-
-const SIZES = { inodes: 256, dentries: 512, handles: 32, pages: 256 }
+const SIZES = { inodes: 256, pages: 256 }
 const MIB = 2 ** 20
 const SEGMENT = MIB
 const FILE_PAGES = 64
@@ -132,7 +124,9 @@ test("once a file has grown after it could not, the browser is asked again how m
   const { w, at } = store
   expect(disk.loader.names(ROOT_INO)).toBe(0)
   store.loader = undefined
-  store.onSync = () => { throw new Error("the disk is busy") }
+  store.onSync = () => {
+    throw new Error("the disk is busy")
+  }
   function* sync(): Generator<void, boolean> {
     const ticket = store.askSync()
     while (w[Head.SYNC_DONE] !== ticket) yield
@@ -206,7 +200,9 @@ test("nobody waits for the browser's answer about the room, and it is heard alth
   const { w, at } = store
   expect(disk.loader.names(ROOT_INO)).toBe(0)
   store.loader = undefined
-  store.onSync = () => { throw new Error("the disk is busy") }
+  store.onSync = () => {
+    throw new Error("the disk is busy")
+  }
   let hasSlept = false
   const loop = runDisk({
     w,

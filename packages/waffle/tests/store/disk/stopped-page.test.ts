@@ -20,12 +20,11 @@ import { mounted } from "../mounted.ts"
 import { put, valueOf } from "../one-value.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
-import { type Programs } from "../programs.ts"
+import type { Programs } from "../programs.ts"
 
 await chooseForFile(afterAll)
 
-
-const SIZES = { inodes: 256, dentries: 512, handles: 32, pages: 2048 }
+const SIZES = { inodes: 256, pages: 2048 }
 /** Together 3 MiB, which go to the file in more than one piece. */
 const paths = Array.from({ length: 12 }, (_, i) => `/file${i}`)
 const PAGES = 64
@@ -99,10 +98,12 @@ class Scene {
     // As the disk Worker has it.
     const file = new ToldFile(opened, () => {})
     const { store, disk } = mounted(file, SIZES)
-  const { w, at } = store
-  expect(disk.loader.names(ROOT_INO)).toBe(0)
-  store.loader = undefined
-  store.onSync = () => { throw new Error("the disk is busy") }
+    const { w, at } = store
+    expect(disk.loader.names(ROOT_INO)).toBe(0)
+    store.loader = undefined
+    store.onSync = () => {
+      throw new Error("the disk is busy")
+    }
     opened.isStopped = () => isStopped(w)
     const run = (program: Generator<void>, locks: string[]): Promise<string> => {
       const sleep = (): void => {

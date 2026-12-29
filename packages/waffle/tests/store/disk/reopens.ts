@@ -1,11 +1,15 @@
 /** Repeated mounts after power cuts. Only the last mount is live. Use mounted() for tabs that coexist. */
 import type { Volume } from "../../../store/disk/disk.ts"
 import { showVolume } from "../../../store/disk/volume.ts"
-import { begin, DISK_OWNER, kernelLayout } from "../../kernel/core.ts"
+import { begin, DISK_OWNER, Head, isInDoubt, isSaved, kernelLayout } from "../../kernel/core.ts"
 import { diskSide } from "../../kernel/disk-side.ts"
 import { newProgramMemory, newWorkerWith, tablesFor, WORKER } from "../../kernel/world.ts"
 import type { Mounted, Sizes } from "../mounted.ts"
 import { Programs } from "../programs.ts"
+
+/** Read between turns, before another save can overwrite the answer to an outstanding request. */
+export const isClean = ({ w }: Programs): boolean =>
+  isSaved(w) && w[Head.MARKED] !== 0 && !isInDoubt(w)
 
 /** Keep the two Wasm memories across cuts. Start each mount with empty tables, a new disk and a new process. */
 export function reopens({ pages, inodes }: Sizes): (volume: Volume) => Mounted {

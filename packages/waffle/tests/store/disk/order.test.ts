@@ -8,7 +8,6 @@ import {
   DISK_OWNER,
   LossState,
   PAGE,
-  type StoreSizes as Sizes,
   StoreErrno as Errno,
   newStat,
   OpenFlag,
@@ -30,10 +29,9 @@ import { Programs } from "../programs.ts"
 
 await chooseForFile(afterAll)
 
-
 /** What a mount finds when flushes that had returned did not reach the disk, or not in their order. */
 
-const SIZES: Sizes = { inodes: 512, dentries: 1024, handles: 32, pages: 256 }
+const SIZES = { inodes: 512, pages: 256 }
 const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
 const reopen = reopens(SIZES)
 const volume = (file: MemoryFile): Mounted => mounted(file, SIZES)
@@ -590,8 +588,7 @@ function* runsOfMissing(
 }
 /** A commit with so many KiB of log. What a link says is in there. */
 function saveLinks(store: Programs, name: string, kib: number): void {
-  for (let i = 0; i < kib / 4; i++)
-    expect(store.symlink("x".repeat(4000), `/${name}-${i}`)).toBe(0)
+  for (let i = 0; i < kib / 4; i++) expect(store.symlink("x".repeat(4000), `/${name}-${i}`)).toBe(0)
   expect(store.sync()).toBe(0)
 }
 

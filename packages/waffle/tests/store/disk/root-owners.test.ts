@@ -1,28 +1,22 @@
 import { afterAll, expect, test } from "bun:test"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
-import {
-  PAGE,
-  type StoreSizes as Sizes,
-  StoreErrno as Errno,
-  OpenFlag,
-} from "../../kernel/core.ts"
+import { PAGE, StoreErrno as Errno, OpenFlag } from "../../kernel/core.ts"
 import { APART } from "../../../store/disk/flushes.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { readVolume } from "../../../store/disk/volume.ts"
 import { reopens } from "./reopens.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { mounted as mount } from "../mounted.ts"
-import { type Programs } from "../programs.ts"
+import type { Programs } from "../programs.ts"
 
 await chooseForFile(afterAll)
-
 
 /**
  * Some owners take turns with one volume, and any write of a root record can throw with only its first bytes in the file.
  * Whatever a sync called saved must be there for whoever opens the volume next. An owner may only be told that somebody
  * else has written to it if somebody has, or if a root record is there in part.
  */
-const SIZES: Sizes = { inodes: 256, dentries: 512, handles: 32, pages: 256 }
+const SIZES = { inodes: 256, pages: 256 }
 const PLACES = 2 * PAGE
 const ROOT_BYTES = 128
 /** A write ends here as often as at any other byte: right before the mark, inside it, and right after it. */

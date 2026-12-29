@@ -7,7 +7,6 @@ import {
   OpenFlag,
   PAGE,
   StoreErrno as Errno,
-  type StoreSizes as Sizes,
 } from "../../kernel/core.ts"
 import { HandleLost } from "../../../store/disk/disk-file.ts"
 import { APART } from "../../../store/disk/flushes.ts"
@@ -19,14 +18,13 @@ import { isContents, isLog, isRoot, Recorder, type Write } from "../recorder.ts"
 import { readVolume } from "../../../store/disk/volume.ts"
 import { reopens } from "./reopens.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
-import { type Programs } from "../programs.ts"
+import type { Programs } from "../programs.ts"
 
 await chooseForFile(afterAll)
 
-
 /** Blocks that a commit gave up are written over only when the commits that name them cannot be the last ones left any more. */
 
-const SIZES: Sizes = { inodes: 256, dentries: 512, handles: 32, pages: 1024 }
+const SIZES = { inodes: 256, pages: 1024 }
 const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
 const volume = (file: MemoryFile, sizes = SIZES): Opened => mounted(file, sizes)
 /** 0, or why not all of it could be written. */
