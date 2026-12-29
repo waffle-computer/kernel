@@ -6,7 +6,12 @@
  */
 import { readdir, readFile } from "node:fs/promises"
 import { join } from "node:path"
-import { type Browser, type BrowserContext, chromium, type ConnectOverCDPTransport } from "playwright"
+import {
+  type Browser,
+  type BrowserContext,
+  chromium,
+  type ConnectOverCDPTransport,
+} from "playwright"
 import { untilObserved } from "../../../testing/page-wait.ts"
 import type { TestRun } from "./test-run.ts"
 
