@@ -420,11 +420,22 @@ test.each(LATE_STARTS)(
     await expect(VolumeFile.open("main", root, storage, played?.sign)).rejects.toThrow(SiteCleared)
     // The old one's is still there, and empty.
     expect(Array.from(storage.files.values(), (file) => file.getSize())).toEqual([3, 0])
-    expect(storage.opened).toBe(0)
+    // The Worker takes the handle with it. Closing it here can hang in Chromium.
+    expect(storage.opened).toBe(1)
     for (const again of [await open(storage), (await find(storage))!])
       expect(again.getSize()).toBe(3)
   },
 )
+test("an unreadable size fails the open and releases the handle for another try", async () => {
+  const storage = storageWith({ "main.1": 5 })
+  const failure = new DOMException("size unavailable", "NotReadableError")
+  spyOn(storage.files.get("main.1")!, "getSize").mockImplementationOnce(() => {
+    throw failure
+  })
+  await expect(open(storage)).rejects.toBe(failure)
+  expect(storage.opened).toBe(0)
+  expect((await open(storage)).getSize()).toBe(5)
+})
 test("a start that opens a file with something in it doesn't look once more for a clear", async () => {
   const storage = storageWith({ "main.1": 5 })
   const root = await VolumeFile.root(storage)

@@ -242,8 +242,10 @@ export class VolumeFile implements DiskFile {
       if (file.getSize() === 0) await stopIfMoved(storage, root, sign)
       return file
     } catch (error) {
-      // Firefox finishes a clear only then.
-      file.close()
+      // The mount retries a lost handle by opening the same file again.
+      if (error instanceof HandleLost) return file
+      // After a clear Chromium can hang in close(). The Worker ends then, but it can retry other errors.
+      if (!(error instanceof SiteCleared)) file.close()
       throw error
     }
   }

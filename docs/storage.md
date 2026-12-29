@@ -810,6 +810,8 @@ and compares the folder too while `waffle-site-sign` can't tell. After a clear i
 empty file stays, because a new tab may have started to use it. A start that finds several files of a workspace opens
 the one that isn't empty. When more than one has data it can't know which is right, so the open and
 `eraseCorrupt` fail with `EIO`, name the files and change none of them.
+Close the site's tabs, back up the named files outside the site, then move the unwanted ones out of the
+OPFS root before reopening the workspace.
 
 Chromium has another fault that 161 still shows. When the site is cleared while a sync handle is open, the
 call that closes that handle may never return, and its Worker hears nothing any more. `eraseCorrupt` looks at
