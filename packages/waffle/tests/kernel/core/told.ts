@@ -3,6 +3,7 @@
  * the lock is given back, however the file is closed, and also when the Worker that closes it ends at any step. Until then its row is not
  * free, and nobody takes that for a mistake.
  */
+import { countsOf } from "../audit/counts.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
 import { EBADF, EDQUOT, EIO } from "../../../kernel/abi/wire.ts"
@@ -249,14 +250,14 @@ export const TOLD_CASES: Readonly<Record<string, Case>> = {
       const h = new Hand(false)
       const { kernel } = h.world
       prepare(h)
-      const after = kernel.counts().files - hears.length + opens
+      const after = countsOf(kernel).files - hears.length + opens
       const heard: number[] = []
       addKind(kernel, (ticket) => {
         heard.push(ticket)
         const what = `when the host hears of ${ticket}, after ${name}`
         isRight(f, what, kernel)
         f.isTrue(`its row is not free ${what}`, rowsOf(kernel).untold > 0)
-        f.equal(`open files ${what}`, kernel.counts().files, after)
+        f.equal(`open files ${what}`, countsOf(kernel).files, after)
       })
       close(h, kernel.core!)
       f.equal(`what the host hears after ${name}`, inOrder(heard), inOrder(hears))
@@ -376,7 +377,7 @@ export const TOLD_CASES: Readonly<Record<string, Case>> = {
   ) {
     const looks: Readonly<Record<string, Look>> = {
       audit: (kernel, afterKind) => auditKernel(kernel, { afterKind }).join("; "),
-      counts: (kernel) => String(kernel.counts().files),
+      counts: (kernel) => String(countsOf(kernel).files),
     }
     for (const [name, look] of Object.entries(looks)) {
       const right = look(bothClosed().h.world.kernel, () => {})

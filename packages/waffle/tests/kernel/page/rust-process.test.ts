@@ -1,4 +1,5 @@
 /** The page keeps its process in Rust even when a particular operation cannot be answered. */
+import { countsOf } from "../audit/counts.ts"
 import { startFor } from "../processes.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { EventsInRust } from "../../../kernel/core/events-in-rust.ts"
@@ -36,7 +37,7 @@ inRust("a missing module cannot leave the page a TypeScript process", async () =
     },
   )
   kernel.pageCore = missing
-  const before = kernel.counts()
+  const before = countsOf(kernel)
   try {
     const opening = PageProcess.open(
       kernel,
@@ -47,7 +48,7 @@ inRust("a missing module cannot leave the page a TypeScript process", async () =
       missing,
     )
     await expect(opening).rejects.toThrow(/process/)
-    expect(kernel.counts()).toEqual(before)
+    expect(countsOf(kernel)).toEqual(before)
   } finally {
     notices.stop()
   }
@@ -57,7 +58,7 @@ inRust("a refused root setup ends the page's process", async () => {
   const { kernel, files, image, core } = machineOf()
   const notices = new Notices(kernel.words)
   const settled = spyOn(core!.ready!, "settleIn").mockReturnValueOnce(Answer.NOT_HERE)
-  const before = kernel.counts()
+  const before = countsOf(kernel)
   try {
     const opening = PageProcess.open(
       kernel,
@@ -68,7 +69,7 @@ inRust("a refused root setup ends the page's process", async () => {
       core,
     )
     await expect(opening).rejects.toMatchObject({ errno: Errno.IO })
-    expect(kernel.counts()).toEqual(before)
+    expect(countsOf(kernel)).toEqual(before)
   } finally {
     settled.mockRestore()
     notices.stop()

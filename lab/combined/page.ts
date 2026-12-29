@@ -1,4 +1,5 @@
 /** The page of the browser runners: one system at a time, and what only tests ask of it. */
+import { countsOf } from "../../packages/waffle/tests/kernel/audit/counts.ts"
 import { pageKey } from "../isolation/page-key.ts"
 import { whenOver } from "../../packages/waffle/kernel/page/over.ts"
 import { System, type SystemOptions } from "../../packages/waffle/kernel/page/system.ts"
@@ -29,7 +30,7 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
     const started = performance.now()
     locks = new SuspendableLocks()
     system = await System.boot({ guests: GUEST_NAMES, locks, onNeedsReload: ({ message }) => console.error(message), ...pageCore, ...options, host })
-    kept = system.kernel.counts().processes
+    kept = countsOf(system.kernel).processes
     await putBehindLanes(system, { lanes, adapters })
     return performance.now() - started
   },

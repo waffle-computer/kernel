@@ -1,4 +1,5 @@
 /** Run shell commands on the joined kernel under Bun, in one Worker without a disk, and compare their output. */
+import { countsOf } from "audit/counts.ts"
 import { readFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -231,7 +232,7 @@ export async function runCases(
   console.log(
     `${cases.length - bad} of ${cases.length} right`,
     JSON.stringify(host.counters),
-    JSON.stringify(host.kernel.counts()),
+    JSON.stringify(countsOf(host.kernel)),
   )
   return bad
 }

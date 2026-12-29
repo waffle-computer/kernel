@@ -1,6 +1,7 @@
 /** More commands at once than the tables have room for. */
+import { countsOf } from "../../../audit/counts.ts"
+import type { KernelTables } from "../../../audit/processes.ts"
 import { afterAll, expect, test } from "bun:test"
-import { Kernel, PAGE_OWNER } from "../../../core.ts"
 import { makeRuntime } from "../fake-worker.ts"
 import { openStreams } from "../../../../../kernel/page/api/streams.ts"
 import { openPage } from "./page-process.ts"
@@ -11,17 +12,17 @@ await chooseForFile(afterAll)
 const COMMANDS = 300
 
 test("of many commands at once, as many run as there is room for", async () => {
-  let look!: Kernel
+  let look!: KernelTables
   let rows = 0
   const programs = { "/bin/sleep": ({ sleep }: { sleep(): Promise<never> }) => sleep() }
   const { runtime, started } = makeRuntime(programs, {}, (memory, at) => {
-    look = new Kernel(memory, at, PAGE_OWNER)
+    look = { words: new Int32Array(memory), at }
     rows = at.processes
     return Promise.resolve()
   })
   try {
     await runtime.filesystem.ready()
-    const before = look.counts()
+    const before = countsOf(look)
     const room = rows - before.processes
     const refused: string[] = []
     const commands = Array.from({ length: COMMANDS }, () => runtime.spawn("/bin/sleep"))
@@ -33,7 +34,7 @@ test("of many commands at once, as many run as there is room for", async () => {
     expect(started).toHaveLength(room)
     expect(refused).toEqual(Array.from({ length: COMMANDS - room }, () => "EAGAIN"))
     await Promise.all(commands.map((command) => command.kill()))
-    while (!Bun.deepEquals(look.counts(), before)) await Bun.sleep(1)
+    while (!Bun.deepEquals(countsOf(look), before)) await Bun.sleep(1)
   } finally {
     await runtime.dispose()
   }
