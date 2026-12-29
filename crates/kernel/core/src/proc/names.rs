@@ -207,6 +207,67 @@ pub fn may_search(quiet: Quiet, uid: Uid, directory: ProcId) -> Result<(), Errno
         Err(Errno::EACCES)
     }
 }
+/// Linux proc_fd_permission allows a process through the write check on its own fd
+/// directory. The operation still has to check the entry type and whether proc supports it.
+#[inline(never)]
+pub fn may_change_names(quiet: Quiet, parent: ProcId, looks: Slot) -> Result<(), Errno> {
+    let uid = looks.row().uid().get();
+    let directory = Subject::of(parent).ok_or(Errno::ENOENT)?;
+    match directory.entry() {
+        ProcEntry::Fds if uid == Uid::ROOT || directory.home(quiet) == Some(looks) => Ok(()),
+        ProcEntry::Process | ProcEntry::Task => Err(Errno::EPERM),
+        _ if uid != Uid::ROOT => Err(Errno::EACCES),
+        _ => Err(Errno::EPERM),
+    }
+}
+
+/// A rename in proc can succeed only when both names already refer to the same entry.
+/// Keep this decision separate from the stored rename so both builds stay stackless.
+#[inline(never)]
+pub fn rename(
+    quiet: Quiet,
+    from: ProcId,
+    source: ProcId,
+    to: ProcId,
+    target: ProcId,
+    has_slash: bool,
+    looks: Slot,
+) -> Result<(), Errno> {
+    if is_within(quiet, to, source) {
+        return Err(Errno::EINVAL);
+    }
+    if is_within(quiet, from, target) {
+        return Err(Errno::ENOTEMPTY);
+    }
+    if has_slash && !is_directory(source) {
+        return Err(Errno::ENOTDIR);
+    }
+    if source == target {
+        return Ok(());
+    }
+    may_change_names(quiet, from, looks)?;
+    may_change_names(quiet, to, looks)?;
+    Err(Errno::EPERM)
+}
+
+/// Walk the computed parents, including a thread's path through its task directory.
+/// The fixed proc hierarchy bounds the walk, regardless of the input path.
+#[inline(never)]
+fn is_within(quiet: Quiet, parent: ProcId, ancestor: ProcId) -> bool {
+    let Some(mut at) = Subject::of(parent) else {
+        return false;
+    };
+    for _ in 0..shapes::depth_of(at.entry()) {
+        if at.file() == Some(ancestor) {
+            return true;
+        }
+        let Some(above) = at.directory(quiet) else {
+            return false;
+        };
+        at = above;
+    }
+    false
+}
 /// The link of a descriptor says what that may do. `home` is the process that it is about.
 #[inline(always)]
 pub fn mode_of(subject: Subject, home: Option<Slot>) -> Mode {
