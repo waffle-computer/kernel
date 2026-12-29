@@ -13,11 +13,12 @@ import {
 } from "../core.ts"
 import type { KernelTables } from "./processes.ts"
 
-function openFiles(words: Int32Array): number {
+function openFiles(words: Int32Array, afterKind?: (file: number) => void): number {
   let files = 0
   for (let file = 0; file < MAX_FILES; file++) {
     const row = FILE_BASE + file * F.WORDS
     const kind = words[row + F.Kind]!
+    afterKind?.(file)
     if (kind === FileKind.Free) continue
     // A folder whose close is waiting to reach the host has no descriptor any more.
     if (kind === Kind.FOLDER && words[row + F.Own]! < 0) continue
@@ -26,7 +27,7 @@ function openFiles(words: Int32Array): number {
   return files
 }
 
-export function countsOf({ words, at }: KernelTables) {
+export function countsOf({ words, at }: KernelTables, afterKind?: (file: number) => void) {
   const used = (start: number, stride: number, rows: number): number => {
     let count = 0
     for (let row = 0; row < rows; row++) if (words[start + row * stride]) count++
@@ -34,7 +35,7 @@ export function countsOf({ words, at }: KernelTables) {
   }
   return {
     processes: used(PROC_BASE + P.State, P.WORDS, at.processes),
-    files: openFiles(words),
+    files: openFiles(words, afterKind),
     pipes: used(PIPE_BASE + I.State, I.WORDS, at.pipes),
     blocks: used(BLOCK_BASE, 1, at.blocks),
   }

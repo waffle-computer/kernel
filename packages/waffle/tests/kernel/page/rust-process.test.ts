@@ -5,6 +5,7 @@ import { afterAll, expect, spyOn, test } from "bun:test"
 import { EventsInRust } from "../../../kernel/core/events-in-rust.ts"
 import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
+import { KernelError } from "../../../kernel/page/own/kernel-error.ts"
 import { Notices } from "../../../kernel/page/own/notices.ts"
 import { PageProcess, type StartPlan } from "../../../kernel/page/own/process.ts"
 import { Errno, G, NONE, P, PageInRust, Start } from "../core.ts"
@@ -47,7 +48,11 @@ inRust("a missing module cannot leave the page a TypeScript process", async () =
       { signal, ending: signal },
       missing,
     )
-    await expect(opening).rejects.toThrow(/process/)
+    await expect(opening).rejects.toBeInstanceOf(KernelError)
+    await expect(opening).rejects.toMatchObject({
+      errno: Errno.NOMEM,
+      message: `no instance to create page process: errno ${Errno.NOMEM}`,
+    })
     expect(countsOf(kernel)).toEqual(before)
   } finally {
     notices.stop()
@@ -68,6 +73,7 @@ inRust("a refused root setup ends the page's process", async () => {
       { signal, ending: signal },
       core,
     )
+    await expect(opening).rejects.toBeInstanceOf(KernelError)
     await expect(opening).rejects.toMatchObject({ errno: Errno.IO })
     expect(countsOf(kernel)).toEqual(before)
   } finally {

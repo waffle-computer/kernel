@@ -57,7 +57,10 @@ test("a start leaves no file open", async () => {
   await contended(async ({ runtime, files }) => {
     await runtime.filesystem.ready()
     const before = handlesOf(files).length
-    for (let start = 0; start < STARTS; start++) await runtime.run("/bin/cat")
+    for (let start = 0; start < STARTS; start++) {
+      const { exit } = await runtime.run("/bin/cat")
+      expect(exit).toEqual({ kind: "exited", code: 0, status: 0 })
+    }
     expect(handlesOf(files).length).toBe(before)
   })
 }, 60_000)

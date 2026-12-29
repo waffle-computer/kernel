@@ -1,4 +1,6 @@
 /** More commands at once than the tables have room for. */
+import { KernelError } from "../../../../../kernel/page/own/kernel-error.ts"
+import { Errno, MAX_FDS } from "../../../core.ts"
 import { countsOf } from "../../../audit/counts.ts"
 import type { KernelTables } from "../../../audit/processes.ts"
 import { afterAll, expect, test } from "bun:test"
@@ -42,19 +44,18 @@ test("of many commands at once, as many run as there is room for", async () => {
 test("a command that finds room for only some of its pipes takes none", async () => {
   const page = await openPage()
   try {
-    // The page can have 1024 descriptors, and one of these takes six.
-    for (;;) {
-      const before = page.counts()
-      const opened = await openStreams(page.process, {}).then(
-        () => true,
-        () => false,
-      )
-      if (opened) continue
-      expect(page.counts()).toEqual(before)
-      break
-    }
-    // There is still room for one pipe.
+    // Three pipes take six descriptors. The next command would only get some of them.
+    const commands = Math.floor(MAX_FDS / 6)
+    const start = page.counts()
+    for (let i = 0; i < commands; i++) await openStreams(page.process, {})
+    const before = page.counts()
+    expect(before.pipes).toBe(start.pipes + commands * 3)
+    const refused = openStreams(page.process, {})
+    await expect(refused).rejects.toBeInstanceOf(KernelError)
+    await expect(refused).rejects.toMatchObject({ errno: Errno.MFILE })
+    expect(page.counts()).toEqual(before)
     await openStreams(page.process, { stdin: "closed", stdout: "closed" })
+    expect(page.counts().pipes).toBe(before.pipes + 1)
   } finally {
     await page.stop()
   }
