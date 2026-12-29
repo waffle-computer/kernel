@@ -37,7 +37,7 @@ export class Call {
     const { answer, isLeftOut, seen, tries } = this
     if (answer !== undefined || !seen || isLeftOut) return answer
     if (seen.comes === Comes.WAITS) return tries ? TURNED_AWAY : undefined
-    if (seen.comes === Comes.MOVES) return undefined
+    if (seen.comes === Comes.MOVES || seen.comes === Comes.JOINS) return undefined
     seen.change()
     return seen.answer
   }

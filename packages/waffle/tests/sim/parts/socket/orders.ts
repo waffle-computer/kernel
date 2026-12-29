@@ -157,7 +157,9 @@ export const socketSearchesOf = (suite: ThreadSuite<SocketPlan>) => ({
     reaches: [Moment.UNDONE, CLEARED],
   }),
   "every-end-of-an-accept": everyEndOf(suite, {
-    plans: [accepting, acceptingPort],
+    // In the last plan the client fills the queue, closes and blocks on a second connect.
+    // Lose the accepting Worker at every access, including between admission and wake.
+    plans: [accepting, acceptingPort, { ...waiting, isLocal: false, ends: SERVER }],
     mortal: SERVER,
     first: 2,
     reaches: [Moment.UNDONE],

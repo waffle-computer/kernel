@@ -2,7 +2,8 @@
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { SocketOption, TypeFlag } from "../../../kernel/abi/socket-wire.ts"
 import { Clock, FdFlag, FT_SOCKET, SetTime } from "../../../kernel/abi/wire.ts"
-import { Domain, Errno, NetErrno, Shut, SocketType } from "../core.ts"
+import { Domain, Errno, KernelRows, NetErrno, P, Shut, SocketType } from "../core.ts"
+import { USERS } from "../world.ts"
 import { type Cases, isInRust } from "./findings.ts"
 import { inTime, toRead, toWrite } from "./polling.ts"
 import { setTimesOpen, umask, unlink } from "./programs.ts"
@@ -130,6 +131,27 @@ export const socketState: Cases = {
     poll(server, listener, "3 time")
     f.isWhole(h)
   },
+  "socket state reserves pairs without blocking another process from accepting"(f) {
+    const h = new Hand(false)
+    const crowded = new Talker(f, h)
+    const other = new Talker(f, h, h.world.tasks[1]!)
+    const separate = other.listener(ELSEWHERE)
+    f.equal("another server has a client", other.connect(other.socket(), ELSEWHERE), 0)
+    const listener = full(crowded)
+    const pairs = (h.world.at.pipes - KernelRows.Kept.Pipes) / 2
+    const clients = Array.from({ length: pairs - 2 }, () => pending(crowded))
+    const next = crowded.socket(Domain.INET4, QUICK)
+    f.equal("no pair left", crowded.connect(next, HERE), Errno.NFILE)
+    f.equal("the other accept needs no new pair", other.accept(separate), 0)
+    f.equal("room at the first listener", crowded.accept(listener), 0)
+    poll(crowded, clients[0]!, "2 out")
+    f.equal("cancel the last request", crowded.program.close(clients.pop()!), 0)
+    f.equal("reuse the freed pair", crowded.connect(next, HERE), NetErrno.INPROGRESS)
+    f.equal("close the full listener", crowded.program.close(listener), 0)
+    f.equal("admitted", crowded.option(clients.shift()!, SocketOption.ERROR), NetErrno.CONNRESET)
+    f.equal("still pending", crowded.option(next, SocketOption.ERROR), NetErrno.CONNREFUSED)
+    f.isWhole(h)
+  },
   "socket state on a bound descriptor stays apart from its path"(f) {
     const h = new Hand(false)
     const server = new Talker(f, h)
@@ -153,6 +175,31 @@ export const socketState: Cases = {
     f.equal("mtime", program.fileTimes.modified, 9_876_543_210_987n)
     f.isTrue("ctime was set", program.fileTimes.changed > 0n)
     isInRust(f, h, "fd_filestat_set_mode", "fd_filestat_set_times")
+    f.isWhole(h)
+  },
+  "socket state checks ownership and write permission through an inherited descriptor"(f) {
+    const h = new Hand(false)
+    h.addProc()
+    const owner = new Talker(f, h)
+    const [fd, peer] = owner.pair()
+    const child = childOf(h, h.task)
+    const link = `/proc/self/fd/${fd}`
+    const other = new Talker(f, h, child)
+    const { uid, gid } = USERS[1]!
+    h.world.kernel.setProc(child.slot, P.Uid, uid)
+    h.world.kernel.setProc(child.slot, P.Gid, gid)
+    f.equal("owner via proc", owner.program.chmod(link, 0o600), 0)
+    f.equal("shared mode", other.program.fstat(fd), 0)
+    f.equal("owner only", other.program.facts.mode, 0o600)
+    f.equal("different owner", other.program.fchmod(fd, 0o660), Errno.PERM)
+    const now = SetTime.ATIME_NOW | SetTime.MTIME_NOW
+    h.world.seat.proc = child
+    f.equal("explicit times", setTimesOpen(h, fd), Errno.PERM)
+    f.equal("current times", setTimesOpen(h, fd, now), Errno.ACCES)
+    f.equal("other endpoint is writable", setTimesOpen(h, peer, now), 0)
+    f.equal("other end", owner.program.fstat(peer), 0)
+    f.isTrue("both times advanced", owner.program.fileTimes.accessed > 0n)
+    f.equal("same time", owner.program.fileTimes.accessed, owner.program.fileTimes.modified)
     f.isWhole(h)
   },
   "socket state starts fresh on accept and row reuse"(f) {

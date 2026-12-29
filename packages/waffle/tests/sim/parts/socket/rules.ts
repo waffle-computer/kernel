@@ -210,7 +210,8 @@ class Story {
       `actor ${actor} heard ${a} ${should}, in ${N[does]} at step ${step}`,
     )
     const heard = a === -Errno.AGAIN ? TURNED_AWAY.get(does) : HEARD.get(a)
-    if (heard !== undefined) this.rules.sometimes(heard)
+    // A reserved pair can also return EINPROGRESS. Only a deferred refusal counts here.
+    if (heard !== undefined && call.seen?.comes !== Comes.JOINS) this.rules.sometimes(heard)
     if (does === N.WRITES) this.hasNoLoan(actor, step, party)
     if (does !== N.READS) return
     if (a === 0) this.rules.sometimes(Moment.END)

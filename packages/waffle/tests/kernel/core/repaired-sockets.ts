@@ -131,6 +131,22 @@ const ofBoth = (name: string, run: (f: Findings, domain: Domain) => void): Cases
 
 export const socketCases: Cases = {
   ...socketState,
+  "socket state signals an edge only after TCP gets backlog space"(f) {
+    const h = new Hand(false)
+    const client = new Talker(f, h)
+    const watcher = new Watcher(client)
+    const listener = client.listener(HERE, 0)
+    f.equal("fill", client.connect(client.socket(), HERE), 0)
+    const fd = client.socket(Domain.INET4, SocketType.STREAM | TypeFlag.NONBLOCK)
+    watcher.watch(fd, Ready.Out | EDGE)
+    watcher.look()
+    f.equal("pending", client.connect(fd, HERE), NetErrno.INPROGRESS)
+    watcher.tells("before admission", "")
+    f.equal("room", client.accept(listener), 0)
+    watcher.tells("on admission", `${fd} out`)
+    watcher.tells("only once", "")
+    f.isWhole(h)
+  },
   "TCP discards a long write after the peer shuts both directions and stays open"(f) {
     const [h, writer, peer] = two(f)
     const [one, there] = ends(writer, Domain.INET4)

@@ -783,9 +783,13 @@ does. A failed event is marked too: a closed descriptor is `NVAL` and one withou
   read of `SO_ERROR`. It neither binds the socket nor consumes the refusal. An intervening shutdown
   returns `ENOTCONN`, preserves the pending error and makes later connects and listens fail with
   `EINVAL`, as in `inet_shutdown`.
-  A blocking connect returns the refusal directly and leaves the socket unconnected. A full
-  loopback backlog refuses immediately without a pending error. A retry can connect as soon as
-  the listener has room.
+  A blocking connect returns the refusal directly and leaves the socket unconnected.
+  In the Rust core, a full loopback TCP backlog leaves the connection pending. A nonblocking
+  connect or a blocking connect whose send timeout expires returns `EINPROGRESS`. A second
+  nonblocking connect returns `EALREADY` while the connection is pending. The socket becomes
+  writable when the listener has room. Closing the listener refuses pending connections with
+  `ECONNREFUSED`. A full Unix socket backlog still gives a nonblocking caller `EAGAIN`.
+  The TypeScript core also returns `EAGAIN` on a full TCP backlog or a send timeout there.
   A connecting socket reports nothing, and a listening socket only `IN`, while a connection waits.
   A datagram socket is `IN` while a datagram waits or once its receives are shut, `OUT` while it
   can send, `HUP` once both directions are shut, and `ERR` while an error waits, which does not
@@ -4410,6 +4414,12 @@ is `1` (`STREAM`) or `2` (`DGRAM`) with optional `SOCK_CLOEXEC` (`0x2000`) and `
 (`1`), `MSG_WAITALL` (`2`), `MSG_TRUNC` (`0x20`, datagram receives only), `MSG_DONTWAIT` (`0x40`),
 and `MSG_NOSIGNAL` (`0x4000`). Unsupported flags return `EOPNOTSUPP`. `AF_UNIX` datagram sockets
 and `socketpair(AF_UNIX, SOCK_DGRAM)` return `EOPNOTSUPP`.
+
+In the Rust core, `fstat` on a socket starts with mode `0777` and zero access, modification and
+change times. Duplicates and inherited descriptors share changes made with `fchmod` and
+`futimens`. A Unix socket path starts with the socket's mode filtered by the process umask.
+Subsequent changes to the path and the socket are independent. An accepted socket gets its
+own initial mode and times.
 
 The message imports use the address and length rules of `sendto` and `recvfrom`.
 `fds_ptr` addresses an array of little-endian u32 descriptors. Counts and capacities
