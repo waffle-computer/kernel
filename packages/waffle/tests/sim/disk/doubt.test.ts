@@ -86,6 +86,20 @@ test("contents that never got to the disk may be missing only once the page has 
   expect(mayLack(life, "/a", 0)).toBe(false)
 })
 
+test("a mount that goes by the commit again has to tell of the block anew, but not one after the next power cut", () => {
+  const life = afterFailedFlush()
+  const { medium, state } = life
+  medium.tell(LOST, SINCE, SHOWN)
+  cutPower(life)
+  medium.miss(LOST, contents(0))
+  medium.miss(LOST, state.withoutPage("/a", 0))
+  expect(medium.missing.map(({ block }) => block)).toEqual([LOST])
+  expect(mayLack(life, "/a", 0)).toBe(false)
+  cutPower(life)
+  expect(mayLack(life, "/a", 0)).toBe(true)
+  expect(medium.doubtOf(LOST)).toMatchObject({ told: SINCE, shown: SHOWN })
+})
+
 test("a block that is written again counts as saved once a flush has returned, whatever the page has heard", () => {
   const life = afterFailedFlush()
   const { medium, state } = life

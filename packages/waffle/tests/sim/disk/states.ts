@@ -3,7 +3,8 @@ import type { Clock } from "./volume-program.ts"
 
 const NS_PER_MS = 1_000_000n
 const msOf = (ns: bigint): number => Number(ns / NS_PER_MS)
-const FIRST_DATE = Date.UTC(2026, 0, 1)
+/** What the clock says at the start of every run. */
+export const FIRST_DATE = Date.UTC(2026, 0, 1)
 /** What a program calls the present moment, in ms since 1970. */
 export const dateOf = ({ now, ahead }: Clock): number => Math.floor(FIRST_DATE + now + ahead)
 

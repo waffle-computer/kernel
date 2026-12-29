@@ -570,6 +570,16 @@ export function gapAfter(file: OpenFile, group: number): Gap {
   return isSaved ? Gap.COMMITS : Gap.NONE
 }
 
+/**
+ * The device refuses all of this commit's contents that are missing, and no root record says yet that anything is. `refused`: what a mount
+ * can't read. So it can't know. The next one that can read them has to tell.
+ */
+export function isGapUnseen(file: OpenFile, group: number, refused: ReadonlySet<number>): boolean {
+  if (gapAfter(file, group) !== Gap.CONTENTS) return false
+  if (readRoots(file).some((root) => root[R.LOST_BLOCK] !== 0)) return false
+  return hurtIn(file, group)!.every(({ block }) => refused.has(block))
+}
+
 /** A commit that counts only because a root record says so: some of its contents are missing. */
 interface OnlyConfirmed {
   /** The last commit before it. A mount without that record goes on from there. */

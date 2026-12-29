@@ -16,6 +16,8 @@ export interface Loss {
   readonly shown?: string
   /** The power went, and took it. Nobody may have heard of that yet, when a mount goes by a commit without knowing that this is missing. */
   readonly isGone: boolean
+  /** What the page had heard of it before such a mount. That one has to tell of it anew, but a power cut can bring back what was then. */
+  readonly before?: Loss | undefined
 }
 
 /** What is somewhere in this block. */
@@ -53,7 +55,9 @@ export class Losses {
   }
   /** A power cut has taken it before any mount could find it. */
   miss(block: number, bytes: Uint8Array): void {
-    this.records.set(block, { block, bytes, isGone: true })
+    const loss = this.records.get(block)
+    const before = loss?.told === undefined ? loss?.before : loss
+    this.records.set(block, { block, bytes, isGone: true, before })
   }
   /** The page hears of it. */
   tell(block: number, told: number, shown: string): void {
@@ -78,8 +82,9 @@ export class Losses {
   /** The power went. A block that nobody was told of is no loss that a mount may show. */
   cut(there: BytesOf): void {
     for (const loss of this.all) {
-      if (loss.told === undefined || has(there, loss)) this.records.delete(loss.block)
-      else this.records.set(loss.block, { ...loss, isGone: true })
+      const heard = loss.told === undefined ? loss.before : loss
+      if (heard === undefined || has(there, loss)) this.records.delete(loss.block)
+      else this.records.set(loss.block, { ...heard, isGone: true })
     }
   }
 }

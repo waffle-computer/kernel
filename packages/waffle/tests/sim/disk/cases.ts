@@ -120,6 +120,8 @@ const neverGiven = (block: number): Fault =>
 /** The same, but only the first time. Then the mount can see that the contents are not there. */
 const notGivenOnce = (block: number): Fault =>
   faultAt({ ...at(IoCall.READ, Aim.NOTHING, 1), block })
+/** Nor when the mount asks a second time. */
+const notGivenTwice = (block: number): Fault => ({ ...notGivenOnce(block), times: 2 })
 /** Of the last commit only the log arrives. */
 const onlyLastLog: Partial<Turn> = {
   ...bringing(Aim.LOG),
@@ -1153,6 +1155,33 @@ export const cases = {
     ...onlyOneConfirms,
     turn([sync], { ...confirmingStaysUnread, stop: at(IoCall.FLUSH, Aim.RECORD_AGAIN) }),
     turn([sync], { ...powerCut(), stop: at(IoCall.FLUSH, Aim.RECORD_AGAIN) }),
+  ),
+  /**
+   * A mount tells that contents of the last commit are missing, and ends before it has written that down. For a moment the next one can't
+   * read the block that this commit lacks, so it can't know that. No `fsync` may answer 0 there, and the mount after it has to tell.
+   */
+  "missing-contents-cannot-be-read-once": scenario(
+    FIREFOX,
+    turn([write, sync, write, sync], { faults: [flushFails(Aim.LOG, 1)] }),
+    lastRecordIsLeft,
+    turn([sync], WRITES_NOTHING),
+    turn([sync, mkdir, sync], { faults: [notGivenTwice(NEXT_CONTENTS)] }),
+    turn([sync]),
+  ),
+  /**
+   * Here the tab has written its own record, and is stopped before it wipes the commit. For a moment the next one can't read the block that
+   * this commit lacks, so it goes by it again. The power takes the new record back, and the page hears the same time again.
+   */
+  "left-out-commit-comes-back-when-its-contents-cannot-be-read": scenario(
+    FIREFOX,
+    ...onlyOneConfirms,
+    turn([sync], { ...confirmingStaysUnread, stop: at(IoCall.FLUSH, Aim.MARK) }),
+    turn([sync], {
+      ...powerCut(),
+      stop: at(IoCall.WRITE, Aim.RECORD_AGAIN),
+      // Read together with the block behind it, which is there.
+      faults: [faultAt({ ...at(IoCall.READ, Aim.CONTENTS), block: NEXT_CONTENTS }, { times: 2 })],
+    }),
   ),
   /**
    * Again just one record says that the last commit counts, and a second program asks for an `fsync` while the first one waits for the

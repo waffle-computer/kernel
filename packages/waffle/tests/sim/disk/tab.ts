@@ -336,8 +336,9 @@ export class Tab {
     this.found = { ...found, lostSince: past.lostSince }
   }
   /**
-   * Contents of the last commit are missing, so this mount leaves it out. Until its log is wiped for certain, a later mount can find it
-   * again, also when this one is stopped before it has found out. The first mount that leaves it out has all states up to that commit.
+   * Contents of the last commit are missing, and no root record that this mount can read says that it counts. So this mount leaves it out.
+   * Until its log is wiped for certain, a later mount can find it again, also when this one is stopped before it has found out. The first
+   * mount that leaves it out has all states up to that commit.
    */
   private keepRejected(before: Medium): void {
     const { session, program, found } = this
@@ -401,6 +402,7 @@ export class Tab {
     const there = blocksOf(before, commit.blocks)
     session.leftOut = { told: lostSince, commit: { ...there, past, version: found.version } }
     this.found = shown
+    this.keepRejected(before)
   }
   private fail(): never {
     this.device.isOver = true

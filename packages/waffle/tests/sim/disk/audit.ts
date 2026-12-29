@@ -136,7 +136,9 @@ export function audit(
   const newGapAt = gap === program.Gap.NONE || reads !== undefined ? undefined : group
   const isKept = past.gapAt !== undefined && past.gapAt <= group
   const gapAt = isKept ? past.gapAt : newGapAt
-  const isTold = gapAt === undefined || lostSince !== undefined
+  const isUnseen = (): boolean =>
+    program.isGapUnseen(plainFile(medium), group, refused ?? NO_BLOCKS)
+  const isTold = gapAt === undefined || lostSince !== undefined || isUnseen()
   const silent = "what was saved is missing for certain, and the page hears nothing"
   world.always(DiskCheck.REPLIES, isTold, silent, `group ${group}`)
   if (!isTold) return undefined
