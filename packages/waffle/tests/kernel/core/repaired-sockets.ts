@@ -36,7 +36,7 @@ import {
 } from "./socket-steps.ts"
 import { locksAll } from "./programs.ts"
 import { socketState } from "./socket-state.ts"
-import { capacity, crowded, polling } from "./socket-pollers.ts"
+import { capacity, crowded, polling, resetDuringRead } from "./socket-pollers.ts"
 import { handles, interrupt, onWaits, onWakes, Talker, two } from "./talker.ts"
 
 const PORT = 5000
@@ -146,7 +146,8 @@ function endCrowded(f: Findings, finish: (server: Talker, listener: number) => v
   const last = fds.at(-1)!
   watcher.watch(last, Ready.In | EDGE)
   watcher.tells("before close", "")
-  finish(server, listener)
+  // By the penultimate socket the eager clears are exhausted. Leave the final reset for epoll.
+  resetDuringRead(client, fds.at(-2)!, () => finish(server, listener))
   const { program } = awake()
   f.equal("poll the same socket again", program.poll(toRead(last)), 0)
   f.equal("the reset is visible", program.heard, "1 in+err+hup")
