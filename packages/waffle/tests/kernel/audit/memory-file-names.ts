@@ -6,22 +6,11 @@ import {
   MemoryObject,
   MemoryObjectKind,
 } from "../../../kernel/core/regions.ts"
-import {
-  DentryField,
-  Head,
-  InodeField,
-  MAX_VOLUMES,
-  ModeFlag,
-  OverflowField,
-} from "../core.ts"
+import { DentryField, Head, InodeField, MAX_VOLUMES, ModeFlag, OverflowField } from "../core.ts"
 import type { Say, Tables } from "./tables.ts"
 
 /** Returns how many name slots to charge to tmpfs. A store on its own has no kernel tables. */
-export function memoryFileNames(
-  { memory, at, w }: Tables,
-  slots: Set<number>,
-  say: Say,
-): number {
+export function memoryFileNames({ memory, at, w }: Tables, slots: Set<number>, say: Say): number {
   if (at.base < MEMORY_MAP_BASE) return 0
   const kernel = new Int32Array(memory, 0, at.base)
   const before = slots.size
@@ -50,7 +39,11 @@ export function memoryFileNames(
   }
   for (let file = 1; file < w[Head.INODE_HIGH]!; file++) {
     const inode = at.inode + file * InodeField.WORDS
-    if (w[inode + InodeField.MODE] && w[inode + InodeField.VOLUME] === MAX_VOLUMES && !files.has(file))
+    if (
+      w[inode + InodeField.MODE] &&
+      w[inode + InodeField.VOLUME] === MAX_VOLUMES &&
+      !files.has(file)
+    )
       say(`anonymous inode ${file} has no memory object`)
   }
   return slots.size - before

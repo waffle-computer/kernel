@@ -96,7 +96,9 @@ function recount(
       `${w[mountRow(FIRST_VOLUME) + MountField.MAPS]} maps of files in memory counted, there are ${maps}`,
     )
   // The first row counts the pages of all others, except of those that have their own room.
-  const common = volumesOf(w).filter((volume) => !hasOwnRoom(w, volume)).concat(MAX_VOLUMES)
+  const common = volumesOf(w)
+    .filter((volume) => !hasOwnRoom(w, volume))
+    .concat(MAX_VOLUMES)
   used.set(
     FIRST_VOLUME,
     common.reduce((sum, volume) => sum + (used.get(volume) ?? 0), 0),
