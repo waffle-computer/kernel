@@ -99,6 +99,19 @@ function requestStop(stopped: Stop, reason: string): void {
   stopped.reason = reason
 }
 
+/** Report a launcher exit only while the guard is still our parent. */
+export function parentExit(
+  guard: number,
+  launcher: number,
+  readParent = parentOf,
+): string | undefined {
+  const guardExited = "its guard exited"
+  if (readParent(process.pid) !== guard) return guardExited
+  if (readParent(guard) === launcher) return undefined
+  // The guard may have disappeared between the two reads.
+  return readParent(process.pid) === guard ? "its launcher exited" : guardExited
+}
+
 function monitorSuite(
   pid: number,
   command: readonly string[],
@@ -112,8 +125,8 @@ function monitorSuite(
   let forwarded = false
   let expired = false
   return setInterval(() => {
-    if (parentOf(process.pid) !== guard) requestStop(stopped, "its guard exited")
-    else if (parentOf(guard) !== launcher) requestStop(stopped, "its launcher exited")
+    const reason = parentExit(guard, launcher)
+    if (reason) requestStop(stopped, reason)
     if (Date.now() - started >= budget) requestStop(stopped, `its ${budget} ms deadline passed`)
     if (stopped.at === undefined) return
     if (!forwarded) {
@@ -242,17 +255,19 @@ async function guardRun(args: string[]): Promise<number> {
   }
 }
 
-// Both generations register before spawning. Linux does not inherit this flag.
-if (libc.symbols.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) !== 0)
-  throw Error("Cannot own detached browser descendants")
-const args = process.argv.slice(2)
-if (args[0] === MONITOR) {
-  const [, guard, launcher, grace, ...command] = args
-  process.exitCode = await supervise(command, Number(grace), Number(guard), Number(launcher))
-} else {
-  const graceMs = Number(args[0])
-  if (!Number.isFinite(graceMs) || graceMs <= 0)
-    throw Error("Expected positive browser cleanup grace in milliseconds")
-  if (args.length < 2) throw Error("Missing browser suite command")
-  process.exitCode = await guardRun(args)
+if (import.meta.main) {
+  // Both generations register before spawning. Linux does not inherit this flag.
+  if (libc.symbols.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) !== 0)
+    throw Error("Cannot own detached browser descendants")
+  const args = process.argv.slice(2)
+  if (args[0] === MONITOR) {
+    const [, guard, launcher, grace, ...command] = args
+    process.exitCode = await supervise(command, Number(grace), Number(guard), Number(launcher))
+  } else {
+    const graceMs = Number(args[0])
+    if (!Number.isFinite(graceMs) || graceMs <= 0)
+      throw Error("Expected positive browser cleanup grace in milliseconds")
+    if (args.length < 2) throw Error("Missing browser suite command")
+    process.exitCode = await guardRun(args)
+  }
 }
