@@ -141,7 +141,7 @@ export interface BlockingImport {
     b: number,
     cancelled: boolean,
   ) => number
-  /** With this first argument no handler runs before the call has returned, also when one is due and the call waits. */
+  /** Defer handlers at this check. The answer can change between a wait and the end of the call. */
   readonly isQuiet?: (a: number) => boolean
   /** How many i32 arguments the import has. */
   readonly arity: number

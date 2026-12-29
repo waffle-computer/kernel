@@ -1,4 +1,5 @@
 /** A transfer that repeatedly fills or drains a ring while its caller stays suspended. */
+import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { Message, SocketOption } from "../../../kernel/abi/socket-wire.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { Disposition } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
@@ -38,14 +39,18 @@ function drain(pair: Pair): void {
   pair.reads("while waiting", ROOM, ROOM)
 }
 
-async function promisedWrite(f: Findings, kind: Kind): Promise<void> {
-  const pair = new Pair(f, kind)
-  const { h, there, to, two } = pair
+function promisedWriter({ h, there, two }: Pair): Program {
   const { world } = h
   const writer = new Program(h.with(there), MEMORY, undefined, true)
   h.with(world)
   writer.by = two.by
   prepare(writer)
+  return writer
+}
+
+async function promisedWrite(f: Findings, kind: Kind): Promise<void> {
+  const pair = new Pair(f, kind)
+  const writer = promisedWriter(pair)
   const waits = onWaits(
     writer,
     () => {
@@ -58,7 +63,7 @@ async function promisedWrite(f: Findings, kind: Kind): Promise<void> {
       drain(pair)
     },
   )
-  f.equal(kind, await writer.promised("fd_write", to), 0)
+  f.equal(kind, await writer.promised("fd_write", pair.to), 0)
   f.equal("all of the original piece", writer.moved, MUCH)
   f.equal("two waits", waits(), 2)
   f.equal("nothing carried to the next call", writer.place.seat.progress, 0)
@@ -66,7 +71,7 @@ async function promisedWrite(f: Findings, kind: Kind): Promise<void> {
   pair.isEmpty("through the promise")
 }
 
-function interruptedWrite(f: Findings, kind: Kind): void {
+function interruptedWrite(f: Findings, kind: Kind, blocks: 1 | 2): void {
   const pair = new Pair(f, kind)
   const { two, h, to } = pair
   const { kernel } = h.world
@@ -79,19 +84,42 @@ function interruptedWrite(f: Findings, kind: Kind): void {
     return RAN_AND_RESTARTS
   }
   prepare(two)
-  const waits = onWaits(
-    two,
-    () => drain(pair),
-    () => {
-      f.equal("the signal", kernel.kill(pid, Signal.INT), 0)
-    },
-  )
+  const signal = (): void => f.equal("the signal", kernel.kill(pid, Signal.INT), 0)
+  const waits = blocks === 1 ? onWaits(two, signal) : onWaits(two, () => drain(pair), signal)
   f.equal("partial write", two.write(to), 0)
   f.equal("even with SA_RESTART", handled, 1)
-  f.equal("the first two blocks", two.moved, 2 * ROOM)
-  f.equal("no third wait", waits(), 2)
+  f.equal("the completed prefix", two.moved, blocks * ROOM)
+  f.equal("no wait after the signal", waits(), blocks)
   drain(pair)
   pair.isEmpty("interrupted")
+}
+
+async function yieldsWithRoom(f: Findings, kind: Kind): Promise<void> {
+  const pair = new Pair(f, kind)
+  const writer = promisedWriter(pair)
+  // The reader keeps up. Only the end of the writer's turn can delay the tail.
+  pair.there.calls.tick = () => {
+    drain(pair)
+    return BLOCK
+  }
+  const waits = onWaits(
+    writer,
+    () => {
+      drain(pair)
+      writer.budget.value = 1
+    },
+    {
+      unheard: () => {
+        f.equal("two blocks already read", pair.came, 2 * ROOM)
+        f.equal("one block in this promise", writer.place.seat.progress, ROOM)
+      },
+    },
+  )
+  f.equal(kind, await writer.promised("fd_write", pair.to), 0)
+  f.equal("one full ring and one yield", waits(), 2)
+  f.equal("all bytes written", writer.moved, MUCH)
+  pair.reads("after the yield", TAIL)
+  pair.isEmpty("after the yield")
 }
 
 function losesWorker(f: Findings, kind: Kind): void {
@@ -121,8 +149,14 @@ const cases: Cases = {
   async "one promise holds the checked piece across two wakes"(f) {
     for (const kind of KINDS) await promisedWrite(f, kind)
   },
+  "a handler in the first wait returns just the initial block"(f) {
+    for (const kind of KINDS) interruptedWrite(f, kind, 1)
+  },
   "a handler after a resumed block returns the whole prefix"(f) {
-    for (const kind of KINDS) interruptedWrite(f, kind)
+    for (const kind of KINDS) interruptedWrite(f, kind, 2)
+  },
+  async "a writer yields before the tail even when the ring has room"(f) {
+    for (const kind of KINDS) await yieldsWithRoom(f, kind)
   },
   "a stopped writer continues with the right bytes and turn budget"(f) {
     const pair = new Pair(f, Kind.PIPE)

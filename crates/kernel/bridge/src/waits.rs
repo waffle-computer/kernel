@@ -403,8 +403,8 @@ fn ends_here(state: u32) -> bool {
     state & step::LATER != 0 && !host::may_sleep()
 }
 /// Sleeps until `wakes`, or until somebody wakes the caller. The call itself is late from `until` on.
-/// Keep this and the choice of host import inside `go_on`. WebKit saves the Wasm stack at each suspension,
-/// twice per full block when a pipe's reader and writer take turns.
+/// Keep the choice of host import inside `go_on` to keep the stack WebKit saves at each suspension small.
+/// A long transfer can wait for several blocks in one suspension through `transfer`.
 #[inline(always)]
 fn wait(state: u32, until: f64, wakes: f64, seen: Seen, handled: Handled) -> Next {
     let (is_for_child, is_again) = (state & state::IS_FOR_CHILD != 0, state & step::AGAIN != 0);
