@@ -105,6 +105,9 @@ test("the command harness answers every kernel import libc.a and waffle-process.
       [],
       "runtime_fs imports a command can link but the harness does not answer",
     )
+    assert.equal(filesystem.inotify_init1(), -ENOSYS)
+    assert.equal(filesystem.inotify_add_watch(), -ENOSYS)
+    assert.equal(filesystem.inotify_rm_watch(), -ENOSYS)
     const timers = imports.filter((name) => TIMER_IMPORTS.includes(name))
     assert.deepEqual(timers.toSorted(), TIMER_IMPORTS.toSorted(), "libc.a's timer imports")
     for (const name of timers) {
