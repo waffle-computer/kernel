@@ -358,8 +358,8 @@ test.each([
   for (; errno === 0; count++) errno = await make(`${dir}/${count}`)
   expect(errno).toBe(-StoreErrno.NOSPC)
   // The devices count too.
-  expect(count).toBeGreaterThan(1900)
-  expect(count).toBeLessThan(2048)
+  expect(count).toBeGreaterThan(3900)
+  expect(count).toBeLessThan(4096)
   expect(await errnoOf(filesystem.writeFile("/dev/shm/a", "x"))).toBe(Errno.ENOSPC)
   await filesystem.writeFile("/work/new", "x")
   expect((await filesystem.listFiles("/work")).length).toBe(301)

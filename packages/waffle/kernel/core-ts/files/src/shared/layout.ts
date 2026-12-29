@@ -478,5 +478,5 @@ export function layoutOf(sizes: Sizes, base = 0): Layout {
   const page = Math.ceil(end / PAGE_WORDS) * PAGE_WORDS
   return { ...sizes, base, undo, buckets: hash, bucketMask: buckets - 1, inode, dentry, handle, stays, pageTable, page, bytes: (page + sizes.pages * PAGE_WORDS) * 4 }
 }
-/** Room for the board's tree and one copy, with a 16 MiB page cache. */
-export const LAB_SIZES: Sizes = { inodes: 4096, dentries: 8192, handles: 4096, pages: 4096 }
+/** A directory in use needs all its entries and those of its ancestors in memory together. */
+export const LAB_SIZES: Sizes = { inodes: 8192, dentries: 16_384, handles: 4096, pages: 4096 }

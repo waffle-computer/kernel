@@ -10,6 +10,15 @@ const LARGE = 40 << 20
 const SETTLE_LOOKS = 100
 const LOOK_MS = 20
 const encoder = new TextEncoder()
+/** Two folders of a large package beside an open file, and then a folder with more names than both. */
+const MANY_NAMES = `
+fill() { i=0; while [ $i -lt $1 ]; do : >$2/f$i || exit; i=$((i+1)); done; }
+seen() { ls $1 | wc -l; }
+mkdir -p one up/in other
+fill 1900 up; fill 1900 up/in; seen up/in
+fill 300 other; exec 3<other/f0; seen up/in; seen up
+exec 3<&-; seen up/in
+fill 4200 one; seen one`
 
 /** A workspace that no other case has. */
 export const saved = (more: RuntimeOptions["filesystem"] = {}): RuntimeOptions => ({
@@ -173,6 +182,17 @@ export const filesCases: readonly PageCase[] = [
       const errno = await errnoOf(filesystem.writeFile("/work/file", much))
       const isSame = (await digest(await filesystem.readFile("/work/file"))) === (await digest(old))
       return [errno, isSame, await errnoOf(filesystem.writeFile("/work/other", old))]
+    },
+  },
+  {
+    name: "saved folders with thousands of names can be read, also while a file beside them is open",
+    right: ["1900\n1900\n1901\n1900\n4200\n", ""],
+    async got({ runtime }) {
+      await runtime.dispose()
+      return inOwn(saved(), async (own) => {
+        const { out, err } = await own.sh(MANY_NAMES, { cwd: "/work" })
+        return [out, err]
+      })
     },
   },
   {

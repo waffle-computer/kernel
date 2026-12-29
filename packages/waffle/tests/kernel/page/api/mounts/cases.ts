@@ -13,7 +13,7 @@ const ZONES = ["Asia/Tokyo", "America/New_York", "Europe/Paris", "UTC"]
 const ZONE_BYTES = "213\n1744\n1105\n111\n"
 /** What `fills-mount` says, and then what a saved file has. */
 const FULL = [
-  "2048 files at the most: No space left on device\nas many as were free, then 0\n",
+  "4096 files at the most: No space left on device\nas many as were free, then 0\n",
   "saved\n",
 ]
 

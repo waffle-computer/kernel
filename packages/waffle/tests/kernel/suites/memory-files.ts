@@ -158,7 +158,7 @@ const STORM = [
   ["f=l$$; seq 1 400000 | cat >$f; cat $f | cksum; rm $f", "2852415605 2688895\n"],
   ["d=c$$; cp -r /tree $d & wait; find $d -type f | wc -l; rm -r $d", "40\n"],
 ] as const
-/** The shared tables have 4,096 rows for files, and of the larger files each needs a page for the list of its pages. */
+/** The shared tables have 8,192 rows for files, and of the larger files each needs a page for the list of its pages. */
 const MANY = [
   [50_000, 700],
   [10_000, 32_768],
