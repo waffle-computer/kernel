@@ -39,6 +39,18 @@ export const heard: Partial<Record<CaseName, readonly Heard[]>> = {
   "one-of-two-alike-comes-back": [SAVED, FAILED, DOUBT, SAVED, DOUBT, SAVED, DOUBT, SAVED, DOUBT],
   "saved-block-stays-unreadable": [SAVED, SAVED, SAVED, SAVED],
   "own-block-stays-unreadable": [SAVED, FAILED, FAILED, SAVED, SAVED],
+  "own-block-stays-unreadable-after-the-log-came-again": [SAVED, FAILED, FAILED, SAVED, SAVED],
+  "own-block-is-forgotten-after-the-log-came-again": [SAVED, FAILED, FAILED, SAVED, SAVED],
+  // The second time that is a mount which goes back to an older commit.
+  "newest-record-unread-when-only-that-one-confirms": [
+    SAVED,
+    FAILED,
+    DOUBT,
+    DOUBT,
+    SAVED,
+    SAVED,
+    SAVED,
+  ],
   // Here the block belongs to the last commit after the power cut too, so each mount says it.
   "own-commit-stays-unreadable": [SAVED, FAILED, FAILED, DOUBT, SAVED, DOUBT, SAVED, DOUBT],
   // Between the two doubts only the first `fsync` answers 0, and none says that the file of the first one is gone.

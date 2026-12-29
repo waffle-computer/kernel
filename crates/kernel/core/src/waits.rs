@@ -12,7 +12,7 @@
 use crate::calls::Caller;
 use crate::held::{Step, hold};
 use crate::terminals;
-use abi::layout::{Errno, feature, kernel, store};
+use abi::layout::{Errno, FileKind, feature, kernel, store};
 use abi::times::{Handled, Limit, Milliseconds, Moment};
 use abi::{Reply, Seen, Stop};
 use ground::Cut;
@@ -31,12 +31,22 @@ pub fn wait_in(locked: Locked, me: Caller, file: FileId, list: &WaitList) -> See
     hold(locked, me, file);
     wait_on(locked, me.slot, list)
 }
-/// A page-wide wake leaves the thread on its list. Only a wake from the list itself makes a later O_NONBLOCK count.
-/// A bit left by a poll or an interrupted call does not belong to this call.
+/// An unrelated wake cannot make a late O_NONBLOCK count. For sockets and event, timer and signal
+/// descriptors, even a wake from the file leaves the original blocking operation in effect. Each
+/// number written to an eventfd starts a new operation. A bit left by poll alone is never enough.
 #[inline(always)]
 pub fn may_wait(me: Caller, file: FileId, list: &WaitList) -> bool {
-    !file.row().flags().get().is_nonblocking()
-        || me.thread.wait_list().is(WaitSite::of(list)) && is_on(list, me.slot)
+    if !file.row().flags().get().is_nonblocking() {
+        return true;
+    }
+    if !me.thread.wait_list().is(WaitSite::of(list)) {
+        return false;
+    }
+    is_on(list, me.slot)
+        || matches!(
+            file.row().kind().get(),
+            Some(FileKind::Event | FileKind::Timer | FileKind::Signal | FileKind::Socket)
+        )
 }
 
 #[inline(always)]
@@ -59,11 +69,16 @@ pub fn wait_if_it_may(
 /// A handler, stop or exit ends the current wait just as returning from the call does.
 #[inline(always)]
 pub fn end_call(locked: Locked, slot: Slot) {
+    end_wait(locked, slot);
+    terminals::end_call(locked, slot);
+}
+/// Forget the blocking decision without releasing the open file between parts of a call.
+#[inline(always)]
+pub fn end_wait(locked: Locked, slot: Slot) {
     let list = slot.row().wait_list();
     if !list.is(WaitSite::NONE) {
         locked.set(list, WaitSite::NONE);
     }
-    terminals::end_call(locked, slot);
 }
 #[inline(always)]
 fn is_on(list: &WaitList, slot: Slot) -> bool {

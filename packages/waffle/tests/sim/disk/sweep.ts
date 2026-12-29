@@ -2,6 +2,7 @@ import { parseArgs } from "node:util"
 import { prepareSubject, type RunReport } from "../engine.ts"
 import { caseNames, cases, type CaseName } from "./cases.ts"
 import { chosenDefects } from "./defects.ts"
+import { isKnown, knownAt } from "./known-points.ts"
 import { turnsBefore, type DiskInput } from "./scenario.ts"
 import { diskSuite, diskSuiteWith } from "./suite.ts"
 import { pointOf, sweptTurns, type SweptTurn } from "./sweep-points.ts"
@@ -34,6 +35,9 @@ const HARMS_MOST = 12
 /** Steps between two calls of the device also count for another program's calls. */
 const CALL_EVENT = "call"
 
+/** With a planted fault, or with other rules for blocks and names, the steps are others. */
+const mayBeKnown = values.with === undefined && !values.packed && !values.forgetful
+
 const started = performance.now()
 const isOver = (): boolean => performance.now() - started > Number(values.seconds) * 1000
 const code = values.with ?? "as it is"
@@ -61,11 +65,13 @@ class Findings {
   private readonly steps = new Map<string, number[]>()
   points = 0
 
-  add(place: string, step: number, { verdict, violation }: RunReport): void {
+  add(place: string, step: number, report: RunReport): void {
     this.points += 1
-    if (verdict === "passed") return
+    const { verdict, violation } = report
+    const known = mayBeKnown ? knownAt(`${place}/${step}`) : undefined
+    if (known ? isKnown(known, report) : verdict === "passed") return
     const what = violation ? `${violation.property}: ${violation.cause}` : verdict
-    const key = `${place}  ${what}`
+    const key = `${place}  ${known ? "not as it is known to be, " : ""}${what}`
     this.steps.set(key, (this.steps.get(key) ?? []).concat(step))
   }
 

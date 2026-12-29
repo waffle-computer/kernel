@@ -89,6 +89,13 @@ export const ROWS: readonly Row[] = [
     turnsToday: 4,
     body: "echo hello | cat | cat | wc -c >/dev/null",
   },
+  {
+    name: "pipe round trip",
+    stage: Stage.Warm,
+    turns: 10_000,
+    turnsToday: 1000,
+    body: (turns) => `pipe-turns ${turns}`,
+  },
   { name: "fork in a shell", stage: Stage.Warm, turns: 200, turnsToday: 4, body: "(:)" },
   {
     name: `cp -r, ${FILES} files`,
@@ -176,9 +183,10 @@ export const ROWS: readonly Row[] = [
 export const WARMING = { times: 12, turns: 100, turnsToday: 2, body: "clear >/dev/null" } as const
 
 export const GUESTS: readonly Guest[] = [
+  { name: "pipe-turns", source: `${import.meta.dir}/pipe-turns.c` },
   { name: "file-calls", source: `${import.meta.dir}/file-calls.c` },
 ]
 /** A page starts with only these programs, so that its start is the kernel's and not theirs. */
 export const PROGRAMS: ReadonlySet<string> = new Set(
-  "dash clear cat wc cp rm mkdir grep git file-calls".split(" "),
+  "dash clear cat wc cp rm mkdir grep git file-calls pipe-turns".split(" "),
 )

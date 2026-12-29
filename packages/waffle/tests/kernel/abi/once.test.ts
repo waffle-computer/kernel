@@ -39,6 +39,7 @@ const direct: Placement<Task> = {
   blocking: ({ broken }, { call, arity, signature = "i".repeat(arity) }) =>
     wrapped(signature, call as unknown as WebAssembly.ImportValue, broken),
   charge() {},
+  renew: () => 0,
   budget: new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS),
   pause: () => 0 as never,
 }
