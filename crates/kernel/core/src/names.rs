@@ -614,22 +614,16 @@ impl ProcSource {
         };
         let source = self.file?;
         let other = target.proc_file(quiet, second)?;
-        if proc::is_within(quiet, to, source) {
-            return Err(Errno::EINVAL.into());
-        }
-        if proc::is_within(quiet, self.parent, other) {
-            return Err(Errno::ENOTEMPTY.into());
-        }
-        if (self.has_slash || target.has_slash) && !proc::is_directory(source) {
-            return Err(Errno::ENOTDIR.into());
-        }
-        if source == other {
-            return Ok(false);
-        }
-        let looks = second.thread.home().get();
-        proc::may_change_names(quiet, self.parent, second.who.uid, looks)?;
-        proc::may_change_names(quiet, to, second.who.uid, looks)?;
-        Err(Errno::EPERM.into())
+        proc::rename(
+            quiet,
+            self.parent,
+            source,
+            to,
+            other,
+            self.has_slash || target.has_slash,
+            second.thread.home().get(),
+        )?;
+        Ok(false)
     }
 }
 
@@ -658,7 +652,7 @@ fn proc_removal(
         return unlink_slash(proc::is_directory(file));
     }
     let looks = question.thread.home().get();
-    match proc::may_change_names(quiet, parent, question.who.uid, looks) {
+    match proc::may_change_names(quiet, parent, looks) {
         Err(errno) => errno,
         Ok(()) if wants_directory => Errno::ENOTDIR,
         Ok(()) => Errno::EPERM,
