@@ -113,7 +113,7 @@ export class Contents {
   }
   private isComputed(handle: number): boolean {
     const { files } = this
-    return files.paths.isComputed(files.inoOf(handle))
+    return files.isComputed(files.inoOf(handle))
   }
   /** A file of `/proc` is made when somebody reads it, and says before that its size is 0. */
   private async readComputed(handle: number, name: string): Promise<Uint8Array<ArrayBuffer>> {

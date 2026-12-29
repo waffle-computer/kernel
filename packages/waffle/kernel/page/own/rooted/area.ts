@@ -110,7 +110,7 @@ export class Area {
   static async open(steps: Steps, volume: number): Promise<Area> {
     const root = rootOf(steps.files, volume)
     // What the kernel makes up has no room for anybody's files.
-    if (steps.files.paths.isComputed(root)) throw failure(StoreErrno.NOTSUP, NAME)
+    if (steps.files.isComputed(root)) throw failure(StoreErrno.NOTSUP, NAME)
     // Programs may change the root of some volumes, such as `/tmp`. None of those is there after the page.
     const handle =
       (await openAt(steps, root, NAME)) ?? (await openAt(steps, root, `${NAME}-${anyName()}`))
