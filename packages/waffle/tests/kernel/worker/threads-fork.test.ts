@@ -9,6 +9,7 @@ import { PROGRAM_MAX_MEMORY_PAGES as USUAL } from "../../../memory/shared-memory
 import { Spread } from "../../../kernel/worker/options.ts"
 import { bootReleased } from "../check.ts"
 import { testReleased } from "../program-tests.ts"
+import { auditKernel } from "../audit/kernel.ts"
 
 const ONE = reservedFor(USUAL)
 const GIT = "git -c alias.child='!echo child' child"
@@ -42,7 +43,7 @@ async function forks(room: number, Host = SuspendHost) {
   const host = await bootReleased({ diagnostic: () => {}, Host })
   host.kernel.limitMemories(room)
   const { out, err } = await sh(host, `${GIT}; echo $?; ${GIT}; echo $?; ${GIT}; echo $?`)
-  expect(host.kernel.audit()).toEqual([])
+  expect(auditKernel(host.kernel)).toEqual([])
   expect(host.kernel.sharedHeld()).toBe(host.kernel.sharedMade())
   expect(host.shared.counts.memories).toBeLessThanOrEqual(Math.floor(room / ONE))
   return { out, err }

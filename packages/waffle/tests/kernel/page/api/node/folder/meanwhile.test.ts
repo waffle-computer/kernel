@@ -25,6 +25,7 @@ import { chooseForFile } from "../../../../scene.ts"
 import { AT_CWD, broken, makeWorld, newWorker, OTHER, type World } from "../../../../world.ts"
 import { mountIn } from "./in-world.ts"
 import { openIn, Tree } from "./tree.ts"
+import { auditKernel } from "../../../../audit/kernel.ts"
 
 const core = await chooseForFile(afterAll)
 const PATH_BYTES = 4096
@@ -173,7 +174,7 @@ for (const [what, path] of Object.entries(NEXT))
       }
       expect(openFile(world, "file")).toBe(isOpened ? fd : -EIO)
       expect(rowOf(kernel, kernel.file(proc.home, fd))).toEqual(next)
-      expect(broken(world).concat(kernel.audit())).toEqual([])
+      expect(broken(world).concat(auditKernel(kernel))).toEqual([])
       expect(by.close(proc, fd)).toBe(0)
       expect(openIn(tree)).toEqual(before)
     })
@@ -198,7 +199,7 @@ test.if(core === Core.TYPESCRIPT)(
     expect(openFile(world, "file")).toBe(-EIO)
     expect(next.length).toBeGreaterThan(0)
     expect(rowOf(kernel, kernel.file(proc.home, fd))).toEqual(next)
-    expect(broken(world).concat(kernel.audit())).toEqual([])
+    expect(broken(world).concat(auditKernel(kernel))).toEqual([])
   },
 )
 test("a file that can't be opened has no descriptor", () => {

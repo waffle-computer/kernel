@@ -29,6 +29,7 @@ import { build } from "../worker/module.ts"
 import { ADAPTER, type Lanes, type LanesOptions, openLanes, type Plan } from "./lane-page.ts"
 import { ending, execs, OTHER } from "./one-file/programs.ts"
 import { type AnyRustCore, ownCore } from "./own-core.ts"
+import { auditKernel } from "../audit/kernel.ts"
 
 const HANG_MS = 20_000
 const CANNOT_START = 126
@@ -132,7 +133,7 @@ test(
     const [who, status] = await ended()
     expect([who, startErrnoOf(status)]).toEqual([pid, Errno.NOMEM])
     expect(refused).toEqual([])
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
   },
   HANG_MS,
 )
@@ -144,7 +145,7 @@ test(
     const [who, status] = await ended()
     expect([who, startErrnoOf(status)]).toEqual([pid, Errno.NOEXEC])
     expect(refused).toEqual([{ program: LANE, adapter: ADAPTER.number, why: REASON }])
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
   },
   HANG_MS,
 )
@@ -167,7 +168,7 @@ test(
     const pid = start("/goes-on")
     expect(await ended()).toEqual([pid, exited(CANNOT_START)])
     expect(refused.map(({ why }) => why)).toEqual([REASON])
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
   },
   HANG_MS,
 )
@@ -193,7 +194,7 @@ test(
       running = start(LANE)
       expect(await ended()).toEqual([running, signaled(Signal.KILL)])
     }
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
   },
   HANG_MS,
 )
@@ -208,7 +209,7 @@ test(
     kill(pid)
     expect(await ended()).toEqual([pid, signaled(Signal.KILL)])
     expect(kernel.memoryHeld()).toBe(before)
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
   },
   HANG_MS,
 )
@@ -358,7 +359,7 @@ test(
     await Bun.sleep(SETTLE_MS)
     // No other Worker came to wait for a program that can't come.
     expect([seen, made, gone]).toEqual([[ADAPTER.url], [0, 1], [ADAPTER.number]])
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
   },
   HANG_MS,
 )
@@ -446,7 +447,7 @@ test(
     await untilCompiled(kernel, pid)
     send({ lost: 1, hasLived: false })
     expect(await ended()).toEqual([pid, exited(SEVEN)])
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
   },
   HANG_MS,
 )
@@ -524,7 +525,7 @@ test(
     })
     const [who, status] = await ended()
     expect([who, startErrnoOf(status)]).toEqual([pid, Errno.NOEXEC])
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
   },
   HANG_MS,
 )
@@ -539,7 +540,7 @@ test.each([
     const [who, status] = await ended()
     expect([who, startErrnoOf(status)]).toEqual([pid, Errno.AGAIN])
     expect(appCount(kernel, pid)).toBe(0)
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
   },
   HANG_MS,
 )
@@ -552,7 +553,7 @@ test.each([
     const { start, ended, kernel } = await open(plan)
     const pid = start("/goes-on")
     expect(await ended()).toEqual([pid, exited(CANNOT_START)])
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
   },
   HANG_MS,
 )
@@ -589,7 +590,7 @@ test(
     kill(pid)
     expect(await ended()).toEqual([pid, signaled(Signal.KILL)])
     expect(await newsUntil(0)).toEqual([expect.objectContaining({ pid }), 0])
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
   },
   HANG_MS,
 )
@@ -612,7 +613,7 @@ test(
     host.kernel.kill(pid, Signal.KILL, self)
     expect(await ended()).toEqual([pid, signaled(Signal.KILL)])
     expect(await newsUntil(0)).toEqual([expect.objectContaining({ pid }), 0])
-    expect(host.kernel.audit()).toEqual([])
+    expect(auditKernel(host.kernel)).toEqual([])
   },
   HANG_MS,
 )

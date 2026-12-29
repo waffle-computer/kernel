@@ -169,21 +169,3 @@ export function hasBegun(kernel: Kernel, slot: number): void {
   if (!isBeginning(kernel, slot)) return
   if (!kernel.core?.hasBegun(slot)) kernel.update(() => kernel.set(rowFor(kernel, slot) + App.Begins, 0))
 }
-
-/** Every count worked out again from the processes. */
-export function auditApps(kernel: Kernel, wrong: string[]): void {
-  const { words } = kernel
-  const members = new Int32Array(MAX_APPS)
-  for (let slot = 0; slot < kernel.at.processes; slot++) {
-    const app = words[rowOf(slot) + P.App]! - 1
-    if (app === NONE) continue
-    const state: ProcState = words[rowOf(slot) + P.State]!
-    if (state === ProcState.Running || state === ProcState.Ready) members[app]!++
-    else wrong.push(`process ${slot} is over or gone and still in app ${app}`)
-  }
-  for (let app = 0; app < MAX_APPS; app++) {
-    const left = words[appRow(app) + App.First] === 0 ? 0 : words[appRow(app) + App.Left]!
-    if (left !== members[app]) wrong.push(`app ${app}: ${left} processes noted, ${members[app]} there`)
-    if (words[appRow(app) + App.First] !== 0 && left === 0) wrong.push(`app ${app} has nobody left and is not free`)
-  }
-}

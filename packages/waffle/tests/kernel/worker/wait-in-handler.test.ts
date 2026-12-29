@@ -12,6 +12,7 @@ import { Disposition, Signal, type Task, WaitResult } from "../core.ts"
 import { makeWorld, type World } from "../world.ts"
 import { Core } from "../core/builds.ts"
 import { chooseForFile } from "../scene.ts"
+import { auditKernel } from "../audit/kernel.ts"
 
 // This tries objects and calls that only the core in TypeScript has. The file goes with that one.
 await chooseForFile(afterAll, Core.TYPESCRIPT)
@@ -97,7 +98,7 @@ for (const [how, place] of Object.entries(PLACEMENTS)) {
     expect(await wait(OUTER, 0)).toBe(WaitResult.Woken)
     expect(inner).toBe(WaitResult.Woken)
     expect(whenAsleep).toEqual([])
-    expect(world.kernel.audit()).toEqual([])
+    expect(auditKernel(world.kernel)).toEqual([])
   }
   test(`a thread ${how} is woken where its handler waits, and nowhere else`, () =>
     isWokenWhere(false))

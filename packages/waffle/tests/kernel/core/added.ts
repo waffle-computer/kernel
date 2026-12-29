@@ -16,7 +16,6 @@ import { addFifoCalls, fifoImports } from "../../../kernel/core-ts/terminals/fif
 import { Fifos } from "../../../kernel/core-ts/terminals/kernel/fifos.ts"
 import { Locks } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { lockImports } from "../../../kernel/core-ts/terminals/lock-calls.ts"
-import { alsoCount } from "./count-ends.ts"
 
 type World = Hand["world"]
 interface Added {
@@ -28,7 +27,6 @@ const addedTo = (kernel: World["kernel"]): Added => known.get(kernel)!
 modules.kernel.push((kernel) => {
   const added = { fifos: new Fifos(kernel), locks: new Locks(kernel) }
   known.set(kernel, added)
-  alsoCount(kernel, added.fifos)
 })
 modules.calls.push((calls) => addFifoCalls(calls, addedTo(calls.kernel).fifos))
 modules.imports.push((seat, guest, calls) => {

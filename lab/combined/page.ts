@@ -10,6 +10,7 @@ import { pageCore } from "../../packages/waffle/tests/kernel/hosts/page-core.ts"
 import { whereabouts } from "../../packages/waffle/tests/kernel/who-waits.ts"
 import { type StormPlan, storm } from "./storm.ts"
 import { SuspendableLocks } from "./suspendable-locks.ts"
+import { auditSystem } from "../../packages/waffle/tests/kernel/audit/kernel.ts"
 
 export * from "../../packages/waffle/kernel/page/system.ts"
 
@@ -87,7 +88,7 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
     return system!.sharedMemories()
   },
   async pageAudit() {
-    return system!.audit()
+    return auditSystem(system!)
   },
   /** How many pages of 64 KiB count for the programs of all Workers together. */
   async memoryHeld() {
