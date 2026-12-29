@@ -5,7 +5,7 @@ import { MemoryBudget } from "../../../kernel/worker/instances/memory-budget.ts"
 import { PAGE, Program } from "../../../kernel/worker/program.ts"
 import { makeMemory, SharedImages, wantedBy } from "../../../kernel/worker/shared-images.ts"
 import { PROGRAM_MAX_MEMORY_PAGES as USUAL } from "../../../memory/shared-memory-limits.ts"
-import { giveMemory, GROWTH_LIMITS, memoryCalls } from "../given-memory.ts"
+import { giveMemory, GROWTH_LIMITS, memoryCalls, passKept } from "../given-memory.ts"
 import { chooseForFile } from "../scene.ts"
 import { makeWorld, newWorker, OTHER } from "../world.ts"
 
@@ -35,7 +35,7 @@ test.each([Job.Resume, Job.ResumeWhole])(
     mine.learn(known)
     memoryCalls(kernel).releaseMemory(ended.slot)
     expect(mine.keep(parent.slot, wantedBy(program, FIRST))).toBeUndefined()
-    kernel.passKept(parent.slot, child.slot)
+    passKept(kernel, parent.slot, child.slot)
     beside.begin()
     beside.addModule(PROGRAM, kind)
     const job = { kind, module: PROGRAM, block: 0, bytes: 0, value: 0, arena: 0, from: 0 }
@@ -69,7 +69,7 @@ function growing(limit = GROWTH_LIMITS) {
   const number = giveMemory(kernel, tasks[0]!.slot, USUAL, FIRST)
   mine.learn({ number, memory, most: USUAL })
   other.learn({ number, memory, most: USUAL })
-  kernel.setMemoryPages(number, FIRST)
+  memoryCalls(kernel).setMemoryPages(number, FIRST)
   const sizes = () => [
     memory.buffer.byteLength / PAGE,
     kernel.memoryAt(number).size,

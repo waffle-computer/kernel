@@ -57,7 +57,7 @@ class Greedy {
     for (const { slot } of this.tasks) if (this.kernel.keptFor(slot) === NONE) this.keep(slot, 1)
     const [first] = this.tasks as [Task]
     this.halving((pages) => this.keep(first.slot, this.hasIn(first.slot) + pages))
-    this.halving((pages) => this.kernel.reserveMemory(pages, this.limits.all))
+    this.halving((pages) => memoryCalls(this.kernel).reserveMemory(pages, this.limits.all))
   }
   private hasIn(slot: number): number {
     const number = this.kernel.keptFor(slot)

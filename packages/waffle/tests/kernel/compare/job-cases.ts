@@ -39,7 +39,7 @@ import {
   thread,
 } from "./case.ts"
 import type { Program } from "./program.ts"
-import { ALL_ROOM, giveMemory, GROWTH_LIMITS, needs, countMemories, countPages, memoryCalls, setMemoryLimit } from "../given-memory.ts"
+import { ALL_ROOM, giveMemory, GROWTH_LIMITS, needs, countMemories, countPages, memoryCalls, setMemoryLimit, passKept, giveUpKept } from "../given-memory.ts"
 
 const NEXT = { path: "/bin/next", args: new TextEncoder().encode("next\0now\0"), name: "next" }
 const [PROGRAM, SECOND_PROGRAM] = [0, 77] as const
@@ -567,7 +567,7 @@ const PAGES: Cases = {
     call: (p) => {
       const most = SOME_PAGES + REST
       return [REST - 1, 2, 1, 1]
-        .map((pages) => p.kernel.reserveMemory(pages, most))
+        .map((pages) => memoryCalls(p.kernel).reserveMemory(pages, most))
         .concat(p.kernel.memoryHeld() === most)
         .join()
     },
@@ -576,7 +576,7 @@ const PAGES: Cases = {
     isInPieces: true,
     prepare: (p) => giveMemory(p.kernel, p.task.slot, SOME_PAGES),
     call: (p) => {
-      p.kernel.setMemoryPages(0, 7)
+      memoryCalls(p.kernel).setMemoryPages(0, 7)
       const grown = [3, SOME_PAGES, SOME_PAGES - 10, 1].map((pages) =>
         p.kernel.growMemory(0, pages, () => {}),
       )
@@ -823,8 +823,8 @@ const MEMORIES: Cases = {
       memoryCalls(p.kernel).keepMemory(p.task.slot, needs(), ALL_ROOM)
     },
     call: (p) => {
-      p.kernel.giveUpMemory(p.children[0]!.slot)
-      p.kernel.giveUpMemory(p.task.slot)
+      giveUpKept(p.kernel, p.children[0]!.slot)
+      giveUpKept(p.kernel, p.task.slot)
       return `${rowOf(p, 0)} ${rowOf(p, 1)} ${p.kernel.sharedHeld()}`
     },
   },
@@ -839,7 +839,7 @@ const MEMORIES: Cases = {
     prepare: (p) => memoryCalls(p.kernel).keepMemory(p.task.slot, needs({ pages: 7 }), ALL_ROOM),
     call: (p) => {
       const child = childOf(p)
-      p.kernel.passKept(p.task.slot, child.slot)
+      passKept(p.kernel, p.task.slot, child.slot)
       return `${p.kernel.keptFor(p.task.slot)} ${p.kernel.keptFor(child.slot)}`
     },
   },

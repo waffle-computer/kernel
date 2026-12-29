@@ -8,7 +8,7 @@ import {
   NONE,
   type Task,
 } from "../../../kernel/core.ts"
-import { ALL_ROOM, giveMemory, GROWTH_LIMITS, needs, memoryCalls, setMemoryLimit } from "../given-memory.ts"
+import { ALL_ROOM, giveMemory, GROWTH_LIMITS, needs, memoryCalls, setMemoryLimit, giveUpKept } from "../given-memory.ts"
 import { chooseForFile } from "../scene.ts"
 import { answering, GONE, makeWorld, newTask, newWorker, OTHER, USERS } from "../world.ts"
 import { auditKernel } from "../audit/kernel.ts"
@@ -54,7 +54,7 @@ test.each(Object.entries(SCARCE))(
     expect(keep(second, others)).toBe(false)
     expect(memoriesOf(kernel)).toEqual(before)
     expect([kernel.memoryHeld(), kernel.keptFor(others.slot)]).toEqual([0, NONE])
-    first.giveUpMemory(mine.slot)
+    giveUpKept(first, mine.slot)
     expect(keep(second, others)).toBe(true)
     expect(keep(first, mine)).toBe(false)
     expect(kernel.keptFor(mine.slot)).toBe(NONE)
@@ -69,11 +69,11 @@ function together(at: number) {
   const all = PAGES
   const { kernel, first, second, mine, keep } = scene({ room: { ...ALL_ROOM, all } }, () => ask())
   ask = (): void => {
-    if (left-- === 0) isTaken = second.reserveMemory(1, all)
+    if (left-- === 0) isTaken = memoryCalls(second).reserveMemory(1, all)
   }
   const isKept = keep(first, mine)
   const wasAsked = left < 0
-  if (!wasAsked) isTaken = second.reserveMemory(1, all)
+  if (!wasAsked) isTaken = memoryCalls(second).reserveMemory(1, all)
   return { isKept, isTaken, wasAsked, held: kernel.memoryHeld() + kernel.sharedHeld() }
 }
 test("one keeps the last pages, and at each of its steps another one asks for a page without the lock", () => {
@@ -92,7 +92,7 @@ test("nobody finds the pages of a kept memory while it is made, used and given b
   const { kernel, first, second, mine, keep } = scene({ room: { ...ALL_ROOM, all } }, () => ask())
   const { slot } = mine
   expect(keep(first, mine)).toBe(true)
-  ask = (): void => void (found += Number(second.reserveMemory(1, all)))
+  ask = (): void => void (found += Number(memoryCalls(second).reserveMemory(1, all)))
   memoryCalls(first).madeMemory(slot, PAGES)
   memoryCalls(first).useMemory(slot)
   expect(first.countGrowth(0, 1, { ...GROWTH_LIMITS, pages: all })).toBe(false)
@@ -108,9 +108,9 @@ test("a memory that grows gets the last page, or the other one does", () => {
     keep(first, mine)
     memoryCalls(first).madeMemory(mine.slot, PAGES)
     memoryCalls(first).useMemory(mine.slot)
-    if (!isFirst) expect(second.reserveMemory(1, all)).toBe(true)
+    if (!isFirst) expect(memoryCalls(second).reserveMemory(1, all)).toBe(true)
     expect(first.countGrowth(0, 1, { ...GROWTH_LIMITS, pages: all })).toBe(isFirst)
-    expect(second.reserveMemory(1, all)).toBe(false)
+    expect(memoryCalls(second).reserveMemory(1, all)).toBe(false)
     expect(kernel.memoryAt(0).size).toBe(isFirst ? all : PAGES)
   }
 })
@@ -125,7 +125,7 @@ test("what a lost Worker kept is free only when that can't write there any more"
   kernel.learnMemory(0)
   const mine = tasks[0]!.slot
   const got = (): number => {
-    kernel.giveUpMemory(mine)
+    giveUpKept(kernel, mine)
     memoryCalls(kernel).keepMemory(mine, { ...room, useful: 1 }, ALL_ROOM)
     return kernel.keptFor(mine)
   }

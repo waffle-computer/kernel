@@ -2,7 +2,7 @@
 import { afterAll, expect, test } from "bun:test"
 import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
 import { PageAllowance } from "../../../kernel/page/memory/page-allowance.ts"
-import { ALL_ROOM, needs, memoryCalls } from "../given-memory.ts"
+import { ALL_ROOM, needs, memoryCalls, giveUpKept } from "../given-memory.ts"
 import {
   bytes,
   declareSharedMemoryPlatform,
@@ -156,7 +156,7 @@ function workers() {
     makes(most: number): (() => void) | undefined {
       const slot = slots.next().value!
       const isKept = memoryCalls(kernel).keepMemory(slot, needs({ most }), ALL_ROOM)
-      return isKept ? () => kernel.giveUpMemory(slot) : undefined
+      return isKept ? () => giveUpKept(kernel, slot) : undefined
     },
   }
 }

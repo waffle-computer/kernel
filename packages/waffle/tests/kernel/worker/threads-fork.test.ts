@@ -1,5 +1,5 @@
 /** Git has threads and forks. Its parent hears from the kernel when there is no memory in which it could go on beside its child. */
-import { countPages, setMemoryLimit } from "../given-memory.ts"
+import { countPages, setMemoryLimit, memoryCalls } from "../given-memory.ts"
 import { expect } from "bun:test"
 import { sh } from "./driver.ts"
 import { NONE, type Task } from "../../../kernel/core.ts"
@@ -33,7 +33,7 @@ class Growing extends SuspendHost {
     if (image.number === NONE) return super.lend(image)
     const pages = pagesOf(image) + 1
     shared.grow(image.number, pages)
-    kernel.setMemoryPages(image.number, pages)
+    memoryCalls(kernel).setMemoryPages(image.number, pages)
     countPages(kernel, PLENTY)
     super.lend(image)
     countPages(kernel, -PLENTY)

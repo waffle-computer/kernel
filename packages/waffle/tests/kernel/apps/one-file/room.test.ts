@@ -1,5 +1,5 @@
 /** Programs from files in a page that has little memory left. */
-import { countPages } from "../../given-memory.ts"
+import { countPages, memoryCalls } from "../../given-memory.ts"
 import { endApp } from "../trees.ts"
 import { describe, expect, test } from "bun:test"
 import { ENOMEM } from "../../../../kernel/abi/wire.ts"
@@ -141,7 +141,7 @@ test(
     // Somebody else waits for nearly as much, and gets it as soon as it is free while this Worker waits.
     kernel.starve = (...given) => {
       starve.apply(kernel, given)
-      others.reserveMemory(OWN + 1, LIMITS.pages)
+      memoryCalls(others).reserveMemory(OWN + 1, LIMITS.pages)
     }
     page.start("/work/first", { cwd: "/work" })
     expect(endOf((await page.ended())[1])).toBe(LOOKED_AT)

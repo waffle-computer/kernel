@@ -35,11 +35,21 @@ export const giveMemory = (kernel: Kernel, slot: number, most: number, pages = 1
   beginInMemory(memoryCalls(kernel), slot, most, pages) ? kernel.memoryOf(slot) : NONE
 
 
-type MemoryCalls = Pick<Kernel, "keepMemory" | "madeMemory" | "useMemory" | "releaseMemory">
+type MemoryCalls = Pick<Kernel, "keepMemory" | "madeMemory" | "useMemory" | "releaseMemory" | "giveUpMemory" | "passKept" | "reserveMemory" | "setMemoryPages">
 
 /** Use the same host that serves the program, including while a test interrupts a change. */
 export function memoryCalls(kernel: Kernel): MemoryCalls {
   return kernel.core ?? kernel
+}
+
+/** The host checks both slots before asking Rust to move the reservation. */
+export function passKept(kernel: Kernel, from: number, to: number): void {
+  if (kernel.keptFor(from) === NONE || kernel.keptFor(to) !== NONE) return
+  memoryCalls(kernel).passKept(from, to)
+}
+
+export function giveUpKept(kernel: Kernel, slot: number): void {
+  if (kernel.keptFor(slot) !== NONE) memoryCalls(kernel).giveUpMemory(slot)
 }
 
 /** Both counters are updated without the lock. An unanswered call is not a count. */

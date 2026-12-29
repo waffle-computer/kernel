@@ -1,7 +1,7 @@
 /** The shared memories that a program with threads has left, which the next one on another Worker takes. */
 import { createHost } from "../processes.ts"
 import { afterAll, expect, test } from "bun:test"
-import { ALL_ROOM, giveMemory, needs, memoryCalls } from "../given-memory.ts"
+import { ALL_ROOM, giveMemory, needs, memoryCalls, giveUpKept } from "../given-memory.ts"
 import { newTables } from "../../../kernel/core/tables.ts"
 import {
   Durable,
@@ -43,7 +43,7 @@ test.each([0, 1, 31, 32, 63])("Worker %i takes a memory that another one has mad
   kernel.learnMemory(number)
   const slot = createHost(kernel, worker)
   const kept = (): number => {
-    kernel.giveUpMemory(slot)
+    giveUpKept(kernel, slot)
     expect(memoryCalls(kernel).keepMemory(slot, needs({ useful: 1 << number }), ALL_ROOM)).toBe(true)
     return kernel.keptFor(slot)
   }

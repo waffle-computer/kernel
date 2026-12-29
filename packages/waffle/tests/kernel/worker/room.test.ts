@@ -11,7 +11,7 @@ import { PAGE, type Program } from "../../../kernel/worker/program.ts"
 import { SharedImages, wantedBy } from "../../../kernel/worker/shared-images.ts"
 import { Slots } from "../../../kernel/worker/instances/slots.ts"
 import { ForRoom, type Kernel, type Task } from "../core.ts"
-import { giveMemory, countPages } from "../given-memory.ts"
+import { giveMemory, countPages, giveUpKept } from "../given-memory.ts"
 import { chooseForFile } from "../scene.ts"
 import { makeWorld, newWorker, OTHER } from "../world.ts"
 
@@ -216,7 +216,7 @@ function shares({ mine, budget, p }: Scene, pages: number): string {
   const images = new SharedImages(mine.kernel, budget, {})
   const program = { shared: true, first: { pages }, tables: 0 } as Program
   const why = images.keep(p.slot, wantedBy(program))
-  mine.kernel.giveUpMemory(p.slot)
+  giveUpKept(mine.kernel, p.slot)
   if (why) return why.isForGood ? FOR_GOOD : FOR_NOW
   return NONE
 }

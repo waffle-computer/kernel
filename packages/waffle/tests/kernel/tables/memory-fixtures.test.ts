@@ -1,6 +1,7 @@
 import { afterAll, expect, spyOn, test } from "bun:test"
+import { NONE } from "../core.ts"
 import { isInRust } from "../core/files.ts"
-import { countMemories, countPages, setMemoryLimit } from "../given-memory.ts"
+import { ALL_ROOM, countMemories, countPages, giveUpKept, memoryCalls, needs, passKept, setMemoryLimit } from "../given-memory.ts"
 import { chooseForFile } from "../scene.ts"
 import { makeWorld } from "../world.ts"
 
@@ -40,4 +41,28 @@ test.skipIf(!isInRust())("a missing reply cannot update the counters through the
     pages.mockRestore()
     memories.mockRestore()
   }
+})
+
+test("a reservation only moves to an empty slot, and never from an empty one", () => {
+  const { kernel, tasks } = makeWorld()
+  const first = tasks[0]!.slot
+  const second = tasks[1]!.slot
+  const calls = memoryCalls(kernel)
+  const kept = () => [kernel.keptFor(first), kernel.keptFor(second)]
+  expect(calls.keepMemory(second, needs(), ALL_ROOM)).toBe(true)
+  const other = kernel.keptFor(second)
+  expect(other).not.toBe(NONE)
+  passKept(kernel, first, second)
+  expect(kept()).toEqual([NONE, other])
+  expect(calls.keepMemory(first, needs(), ALL_ROOM)).toBe(true)
+  const own = kernel.keptFor(first)
+  expect(own).not.toBe(NONE)
+  passKept(kernel, first, second)
+  expect(kept()).toEqual([own, other])
+  giveUpKept(kernel, second)
+  passKept(kernel, first, second)
+  expect(kept()).toEqual([NONE, own])
+  giveUpKept(kernel, second)
+  giveUpKept(kernel, second)
+  expect(kept()).toEqual([NONE, NONE])
 })
