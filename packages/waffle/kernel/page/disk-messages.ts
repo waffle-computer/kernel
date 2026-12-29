@@ -26,6 +26,10 @@ export interface LookForDisk {
   readonly look: string
   readonly version: number
 }
+/** The first Worker owns its lifetime lock. The page still checks that it sees the same locks. */
+export interface DiskWaiting {
+  readonly waiting: true
+}
 /** The first disk Worker may link the core while the programs download. It has no volume or permission to write yet. */
 export interface PrepareDisk extends Pick<Setup, "at" | "bell"> {
   readonly prepare: CoreModules

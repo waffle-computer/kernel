@@ -12,6 +12,7 @@ import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
 import { makeBell } from "../../../kernel/lane/layout.ts"
 import { bytes, declareSharedMemoryPlatform } from "../../../memory/platform.ts"
 import { SharedMemoryAdmissionError, SharedMemoryLedger } from "../../../memory/reservations.ts"
+import { DiskAccess } from "../../../kernel/page/disk-access.ts"
 import { FirstWorkers } from "../../../kernel/page/first-workers.ts"
 import { sourcesOf } from "../../../kernel/page/sources.ts"
 import { System } from "../../../kernel/page/system.ts"
@@ -56,7 +57,10 @@ class StartedWorker extends PlayedWorker {
     super.postMessage(message)
     if (typeof message === "object" && message !== null && "look" in message) {
       this.looking = true
-      void locks.request(lifeLock(String(message.look)), {}, () => this.gone.promise)
+      void locks.request(lifeLock(String(message.look)), {}, () => {
+        this.dispatchEvent(new MessageEvent("message", { data: { waiting: true } }))
+        return this.gone.promise
+      })
       return
     }
     if (typeof message === "object" && message !== null && "prepare" in message) {
@@ -213,7 +217,8 @@ test.skipIf(!isInRust())("only a waiting disk Worker gets the core before its se
   const at = kernelLayout()
   const modules = (await modulesFor(Core.RUST, coreFile, at))!
   const setup = { version: TABLES_VERSION, at, prepare: modules }
-  const send = first.make.prepareDisk!(diskSource, { version: TABLES_VERSION, look: "first" })!
+  const { access, send } = first.make.prepareDisk!(diskSource, (worker) => new DiskAccess(worker, "first", locks))!
+  expect(await access.allowed).toBe(true)
   expect(send(setup)).toBe(true)
   expect(disk.linked).toEqual([modules])
   expect(disk.told).toEqual([])
@@ -232,7 +237,8 @@ test.skipIf(!isInRust())("a failed early send replaces only the disk Worker", as
   disk.refuseModule = true
   const at = kernelLayout()
   const modules = (await modulesFor(Core.RUST, coreFile, at))!
-  const send = first.make.prepareDisk!(diskSource, { version: TABLES_VERSION, look: "first" })!
+  const { access, send } = first.make.prepareDisk!(diskSource, (worker) => new DiskAccess(worker, "first", locks))!
+  expect(await access.allowed).toBe(true)
   expect(send({ version: TABLES_VERSION, at, prepare: modules })).toBe(false)
   const next = first.make(diskSource)
   expect(endedOf(DISK)).toEqual([true, false])

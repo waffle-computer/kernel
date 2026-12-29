@@ -34,12 +34,13 @@ import {
 } from "../lane/messages.ts"
 import { reservedFor } from "../worker/settled.ts"
 import type { KnownMemory } from "../worker/shared-images.ts"
-import { isTaken, KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
+import { KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
 import { type Burial, Undertaker } from "./burial.ts"
 import { EBADF, ENODEV } from "../abi/wire.ts"
 import { Ask, type Desk, type Gone, type GraphicsRequest } from "../graphics/messages.ts"
 import { ForkFiles } from "./fork-files.ts"
-import type { MakeWorker, SendCore } from "./first-workers.ts"
+import { DiskAccess } from "./disk-access.ts"
+import type { FirstDisk, MakeWorker } from "./first-workers.ts"
 import { Remembered, siteBook } from "./own/remembered.ts"
 import { type Sources, sourcesOf } from "./sources.ts"
 import { CompiledFiles } from "./compiled-files.ts"
@@ -235,7 +236,7 @@ interface PageSide {
 interface Ground {
   readonly options: FullOptions
   readonly name: string
-  readonly send: SendCore | undefined
+  readonly firstDisk: FirstDisk | undefined
   readonly over: AbortSignal
   readonly at: KernelLayout
   readonly areas: Areas
@@ -249,19 +250,17 @@ function kernelOn(memory: SharedArrayBuffer, at: KernelLayout, bell: BellOf): Ke
 }
 /** Send only while downloads are still in progress and the page can see this Worker's lock. */
 async function linkDisk(
-  { options, name, send, over, at, bell }: Ground,
+  { options, name, firstDisk, over, at, bell }: Ground,
   modules: CoreModules,
 ): Promise<void> {
-  if (!send) return
+  if (!firstDisk || !(await firstDisk.access.allowed) || over.aborted) return
   const locks = options.locks ?? navigator.locks
   const key = lifeLock(name)
-  if (!(await isTaken(locks, key)) || over.aborted) return
-  if (send({ version: TABLES_VERSION, prepare: modules, at, bell }))
+  if (firstDisk.send({ version: TABLES_VERSION, prepare: modules, at, bell }))
     options.counted?.keepForDisk(() => whenReleased(locks, key))
 }
 /**
- * All that a start with the core in Rust can do while its programs come. It works on tables that nobody else has yet, and asks for no
- * lock and no volume.
+ * The page initializes the tables before sending them to the first disk Worker. Opening the volume still waits for the programs.
  */
 async function whileProgramsCome(
   source: CoreSource,
@@ -275,7 +274,7 @@ async function whileProgramsCome(
   const kernel = kernelOn(wordsOf(modules), at, bell)
   const core = new source.PageInRust(kernel, modules, onError)
   if (!volume) core.makeReady()
-  else if (ground.send) void linkDisk(ground, modules).catch(() => {})
+  else if (ground.firstDisk) void linkDisk(ground, modules).catch(() => {})
   return { kernel, core, modules }
 }
 /** One that a Worker has made itself has all copies, so it is worth more than a file of the build. */
@@ -421,12 +420,9 @@ export class System {
     const areas = { workers: Math.max(workers, options.warm ?? FEWEST), hasDisk: true }
     // The Workers get the bell before there is a program with an adapter: a later message could miss one that computes or sleeps.
     const bell = { worker: LANES, words: new Int32Array(makeBell()) }
-    const send =
+    const firstDisk =
       source && volume && !options.startDisk
-        ? options.makeWorker?.prepareDisk?.(options.sources.disk, {
-            version: TABLES_VERSION,
-            look: name,
-          })
+        ? options.makeWorker?.prepareDisk?.(options.sources.disk, (worker) => new DiskAccess(worker, name, options.locks ?? navigator.locks))
         : undefined
     const asked = Promise.withResolvers<void>()
     if (firstPrograms) asked.resolve()
@@ -444,7 +440,7 @@ export class System {
             whileProgramsCome(
               source,
               modulesOf(source, load, options.getModule),
-              { at, areas, bell, options, name, send, over },
+              { at, areas, bell, options, name, firstDisk, over },
               { asked: asked.promise, admit: (bytes) => admit(bytes, over) },
             ),
         ]),
@@ -472,7 +468,7 @@ export class System {
       await unlessAborted(pageLock.held, signal)
       const host = inRust ? { ...options.host, core: inRust.modules } : options.host
       const withCore = { ...options, ...(host && { host }) }
-      const opening = openFiles(memory, at, image, withCore, pageLock, bell)
+      const opening = openFiles(memory, at, image, withCore, pageLock, bell, firstDisk)
       // While the disk Worker opens the volume, the page thread is free of program downloads.
       if (volume) page.core?.makeReady()
       const { own, brought } = await opening
@@ -1234,6 +1230,7 @@ async function openFiles(
   options: FullOptions,
   pageLock: KeptLock,
   bell: BellOf,
+  firstDisk: FirstDisk | undefined,
 ): Promise<OpenFiles> {
   const { volume, checkpointAt } = options
   const memoryPages = memoryLimit(options)
@@ -1256,7 +1253,7 @@ async function openFiles(
   }
   if (options.startDisk) return { brought: await options.startDisk(setup) }
   const { patience = PATIENT } = options
-  const start = { ...options, source: options.sources.disk }
+  const start = { ...options, source: options.sources.disk, access: firstDisk?.access }
   const own = await startOwnDisk({ ...setup, patience }, pageLock, start)
   return { own }
 }

@@ -2,20 +2,25 @@
  * The first Workers load their scripts while the page starts. Until claimed they may be ended at any time.
  * The disk Worker may also link its module, without writing to the tables.
  */
-import type { LookForDisk, PrepareDisk } from "./disk-messages.ts"
+import type { DiskAccess } from "./disk-access.ts"
+import type { PrepareDisk } from "./disk-messages.ts"
 import { createModuleWorker, type WorkerSource } from "../../browser/worker/source.ts"
 
 /** Answers a Worker from this source that nobody else has. */
 export interface MakeWorker {
   (source: WorkerSource): Worker
-  prepareDisk?(source: WorkerSource, look: LookForDisk): SendCore | undefined
+  prepareDisk?(source: WorkerSource, start: (worker: Worker) => DiskAccess): FirstDisk | undefined
 }
 /** Sends only to the Worker that was asked to take the lifetime lock. */
-export type SendCore = (setup: PrepareDisk) => boolean
+export interface FirstDisk {
+  readonly access: DiskAccess
+  send(setup: PrepareDisk): boolean
+}
 interface First {
   readonly source: WorkerSource
   readonly worker: Worker
   readonly onFailure: (event: Event) => void
+  access?: DiskAccess
 }
 
 export class FirstWorkers {
@@ -41,7 +46,7 @@ export class FirstWorkers {
   private waitingFor(source: WorkerSource): First | undefined {
     return Array.from(this.waiting).find((one) => one.source === source)
   }
-  private send(first: First, message: LookForDisk | PrepareDisk): boolean {
+  private send(first: First, message: PrepareDisk): boolean {
     try {
       first.worker.postMessage(message)
       return true
@@ -50,10 +55,17 @@ export class FirstWorkers {
       return false
     }
   }
-  private prepareDisk(source: WorkerSource, look: LookForDisk): SendCore | undefined {
+  private prepareDisk(source: WorkerSource, start: (worker: Worker) => DiskAccess): FirstDisk | undefined {
     const first = this.waitingFor(source)
-    if (!first || !this.send(first, look)) return undefined
-    return (setup) => this.waiting.has(first) && this.send(first, setup)
+    if (!first) return undefined
+    try {
+      const access = start(first.worker)
+      first.access = access
+      return { access, send: (setup) => this.waiting.has(first) && this.send(first, setup) }
+    } catch {
+      this.endOne(first)
+      return undefined
+    }
   }
   readonly make: MakeWorker = Object.assign(this.claim.bind(this), {
     prepareDisk: this.prepareDisk.bind(this),
@@ -70,6 +82,7 @@ export class FirstWorkers {
   }
   private endOne(first: First): void {
     this.leave(first)
+    first.access?.end()
     first.worker.terminate()
   }
   private leave(first: First): void {

@@ -15,6 +15,7 @@ import { DISK_OWNER, diskFrom, type DiskParts, Kernel, wordsOf } from "../../cor
 import { TABLES_VERSION } from "../../tables-version.ts"
 import { eraseVolume } from "../disk-erase.ts"
 import type {
+  DiskWaiting,
   EraseSetup,
   FromDisk,
   GoAhead,
@@ -44,6 +45,7 @@ let looking: Promise<FirstLook> | undefined
 async function lookAndHold(life: string): Promise<FirstLook> {
   const look = await lookFirst()
   await holdLife(life)
+  postMessage({ waiting: true } satisfies DiskWaiting)
   return look
 }
 let first: { readonly kernel: Kernel; readonly begin: () => DiskParts } | undefined
@@ -62,10 +64,9 @@ function prepare({ version, prepare: core, at, bell }: PrepareDisk): void {
 type ToDisk = Setup | EraseSetup | GoAhead | LookForDisk | PrepareDisk
 export const receiveDisk = ({ data }: MessageEvent<ToDisk>) => {
   if ("look" in data) {
-    if (data.version !== TABLES_VERSION) return
+    if (data.version !== TABLES_VERSION) return post({ otherBuild: true })
     looking = lookAndHold(data.look)
-    // A start that proceeds hears the error in serve.
-    looking.catch(() => {})
+    looking.catch((error: unknown) => post({ trouble: troubleOf(error) }))
     return
   }
   if ("prepare" in data) prepare(data)

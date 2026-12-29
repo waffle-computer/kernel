@@ -1,4 +1,6 @@
 /** The disk Worker that a page has for itself: how it starts, what it says, and how the page ends it once everything is saved. */
+import { DiskAccess } from "./disk-access.ts"
+import type { Locks } from "../../store/disk/web-locks.ts"
 import { createModuleWorker, type WorkerSource } from "../../browser/worker/source.ts"
 import {
   fileState,
@@ -43,6 +45,8 @@ const CLOSE_MS = 1000
 export interface DiskHooks {
   readonly source: WorkerSource
   readonly makeWorker?: MakeWorker | undefined
+  readonly access?: DiskAccess | undefined
+  readonly locks?: Locks | undefined
   readonly tellStage: TellStage
   readonly onError: (error: Error) => void
   /** Ends the wait for the volume, and with it the Worker. */
@@ -102,7 +106,16 @@ export class OwnDisk {
     const over = new AbortController()
     const stop = (): void => disk.opened.reject(signal?.reason)
     signal?.addEventListener("abort", stop, { once: true })
+    let access: DiskAccess | undefined
     try {
+      if ("core" in setup && setup.core && setup.name !== undefined) {
+        access = hooks.access?.worker === disk.worker
+          ? hooks.access
+          : new DiskAccess(disk.worker, setup.life, hooks.locks ?? navigator.locks)
+        const waiting = Promise.race([access.allowed, disk.opened.promise])
+        if (!(await within(waiting, "the disk Worker", hooks.startLimit))) throw OTHER_LOCKS
+        signal?.throwIfAborted()
+      }
       disk.worker.postMessage(setup)
       const speaking = Promise.race([disk.here.promise, disk.opened.promise])
       await within(speaking, "the disk Worker", hooks.startLimit)
@@ -113,6 +126,7 @@ export class OwnDisk {
       else await disk.opened.promise
       return disk
     } catch (error) {
+      access?.end()
       await disk.end()
       throw error
     } finally {
