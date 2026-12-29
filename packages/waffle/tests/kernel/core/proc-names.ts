@@ -293,7 +293,7 @@ class Names extends Scene {
   }
   private compare(attempt: Attempt): void {
     const answer = this.call(attempt)
-    if (this.history.check(this.h.task.pid, attempt.name, show(attempt), answer))
+    if (this.history.check(this.h.task.pid, show(attempt), answer))
       throw new Error(`read-only call with rollback: ${show(attempt)}`)
   }
   private act(attempt: Attempt): void {
@@ -305,7 +305,7 @@ class Names extends Scene {
     const previous = copyOf(before)
     clearOpenedNames(previous)
     clearOpenedNames(now)
-    if (history.check(h.task.pid, attempt.name, show(attempt), answer, changes(previous, now)))
+    if (history.check(h.task.pid, show(attempt), answer, changes(previous, now)))
       restore(live, before)
   }
   private listSome(): void {
