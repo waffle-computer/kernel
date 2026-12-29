@@ -103,14 +103,14 @@ export const socketState: Cases = {
     const waits = onWakes(client, () => {
       f.equal("make room", server.accept(listener), 0)
       f.equal("reset the admitted client", server.program.close(listener), 0)
-      server.listener(HERE)
     })
     f.equal("connect", client.connect(fd, HERE), NetErrno.CONNRESET)
     f.equal("one sleep", waits(), 1)
     f.equal("no deferred reset", client.option(fd, SocketOption.ERROR), 0)
     f.equal("no peer", client.name(fd, "getpeername"), NetErrno.NOTCONN)
-    f.equal("new attempt", client.connect(fd, HERE), 0)
-    f.equal("only one success", client.connect(fd, HERE), NetErrno.ISCONN)
+    server.listener(ELSEWHERE)
+    f.equal("new attempt", client.connect(fd, ELSEWHERE), 0)
+    f.equal("only one success", client.connect(fd, ELSEWHERE), NetErrno.ISCONN)
     f.isWhole(h)
   },
   "waiting connect reports a reset after admission through SO_ERROR or connect"(f) {

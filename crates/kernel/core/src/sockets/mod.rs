@@ -468,8 +468,8 @@ fn leave(me: Locked, row: &Socket, is_reset: bool) {
     } else {
         Errno::ECONNRESET
     };
-    // A reset can overtake local TCP admission. Connect must then take the
-    // failure rather than report success. Only a gateway keeps a host address.
+    // A reset can overtake local TCP admission. The next connect must take
+    // the error. A connection through a gateway keeps its remote host address.
     if other.marks().get().has(Marks::FRESH) && other.name_length().is(0) {
         return fail(me, other, error);
     }

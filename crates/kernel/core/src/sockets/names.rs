@@ -433,7 +433,9 @@ pub fn put_name(worker: Owner, socket: SocketId, of_peer: bool) -> Option<NonZer
     let port = if of_peer { row.peer_port() } else { row.port() }.get();
     if of_peer
         && !is_connected
-        && (port == 0 || state == Some(SocketState::Connecting) || row.marks().get().has(Marks::FRESH))
+        && (port == 0
+            || state == Some(SocketState::Connecting)
+            || row.marks().get().has(Marks::FRESH))
     {
         return None;
     }
