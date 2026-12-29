@@ -149,6 +149,11 @@ async function runInEach(
   }
   return { results }
 }
+/** A broadcast sent before the Worker listens would be lost. */
+async function tellBusyWorker({ ready, runsIn, tell }: Breakable, order: Order): Promise<void> {
+  if (!(await until(() => ready() > 0 && runsIn(0) > 0))) throw new Error("no program in Worker 0")
+  tell(0, order)
+}
 const pair = (runtime: Runtime) => [spawn(runtime, WAIT), spawn(runtime, WAIT)]
 /** Afterwards there are two Workers that have nothing to do. */
 async function warmTwo(runtime: Runtime, { ready }: Breakable): Promise<void> {
@@ -293,15 +298,14 @@ export const lostCases: readonly PageCase[] = [
       const heard: string[] = []
       const left = await leftBy(async () => {
         for (let round = 0; round < 4; round++)
-          await withBreakable(async (runtime, { failures, tell }) => {
+          await withBreakable(async (runtime, breakable) => {
             const busy = spawn(runtime, LOOP)
             busy.result.catch(() => {})
-            await sleep(100)
-            tell(0, Order.Close)
+            await tellBusyWorker(breakable, Order.Close)
             // The browser may be done with it, or have just begun.
             await sleep(round)
             await runtime.dispose()
-            heard.push(...failures.filter((failure) => failure !== lost(0)))
+            heard.push(...breakable.failures.filter((failure) => failure !== lost(0)))
           })
       })
       return [heard, left]
@@ -314,11 +318,11 @@ export const lostCases: readonly PageCase[] = [
       await place.runtime.dispose()
       const said: unknown[] = []
       const left = await leftBy(() =>
-        withBreakable(async (runtime, { failures, tell }) => {
+        withBreakable(async (runtime, breakable) => {
+          const { failures } = breakable
           await sh(runtime, "true")
           const busy = spawn(runtime, WAIT)
-          await sleep(100)
-          tell(0, Order.Throw)
+          await tellBusyWorker(breakable, Order.Throw)
           await until(async () => failures.length > 0)
           await sh(runtime, `echo >${GO}`)
           said.push(textOf((await busy.result).stdout.bytes), failures.length)

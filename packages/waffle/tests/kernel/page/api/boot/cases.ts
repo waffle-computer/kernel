@@ -1,6 +1,6 @@
 /** A system with a process number 1: what it is, what is left of its output, and how it ends. */
 import type { BootedSystem } from "../../../../../kernel/page/types/boot.ts"
-import { DASH, ENV, type PageCase, type Place, sleep } from "../case.ts"
+import { DASH, ENV, type PageCase, type Place } from "../case.ts"
 import { Looking, messageOf, type } from "../terminals/looking.ts"
 import { FIRST, hasPrinted, LETTERS, NOTE, STOPPED, outputOf } from "./tools.ts"
 
@@ -131,9 +131,8 @@ export const bootCases: readonly PageCase[] = [
       }
       await screen.until(PROMPT)
       const size = await say(`${FIRST} size`)
-      type(console, "sleep 100\n")
-      await screen.until("\r\n")
-      await sleep(100)
+      type(console, "sh -c 'echo ready; sleep 100'\n")
+      await screen.until("\r\nready\r\n")
       type(console, "\x03")
       await screen.until(PROMPT)
       const status = await say("echo $?")
