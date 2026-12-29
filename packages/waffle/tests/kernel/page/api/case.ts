@@ -2,11 +2,11 @@
  * A case for the page's calls, as a product would write it. It runs in a real browser, with a runtime of its own on the real
  * programs. The suite `page-calls` finds it through `browser.ts`.
  */
+import { countsOf } from "../../audit/counts.ts"
 import { startMachine } from "../../../../kernel/page/own/machine.ts"
 import type { Machine, StartMachine } from "../../../../kernel/page/api/page.ts"
 import { createRuntime, startWith } from "../../../../kernel/page/api/start.ts"
 import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
-import type { Kernel } from "../../core.ts"
 
 export const DASH = "/usr/bin/dash"
 export const ENV = { PATH: "/usr/bin:/bin" }
@@ -20,7 +20,7 @@ export interface Fails {
   /** Only with the core in TypeScript: a fault that is repaired in Rust alone. */
   readonly failsInTypeScript?: string
 }
-type Counts = ReturnType<Kernel["counts"]>
+type Counts = ReturnType<typeof countsOf>
 /** With a line for each process and Worker, because what stays behind may do so only once in a thousand times. */
 type Left = Counts & { readonly tables: readonly string[] }
 export interface PageCase extends Fails {
@@ -55,7 +55,7 @@ export class Place {
   }
   /** Processes, open files, pipes and blocks in use. */
   counts(): Counts {
-    return this.machine!.kernel.counts()
+    return countsOf(this.machine!.kernel)
   }
   /** One line per process and Worker. */
   describe(): readonly string[] {

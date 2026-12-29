@@ -1,4 +1,5 @@
 /** The files that a system begins with: a start makes the same ones whatever the core is written in, also after another start, or half of one. */
+import { handlesOf } from "../audit/handles.ts"
 import { afterAll, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { Open } from "../../../kernel/abi/wire.ts"
@@ -112,7 +113,7 @@ test("files in memory begin with the directories, the devices and all programs",
   const { files, tree } = pageOn()
   await installImage(files, FIRST)
   expectSame(tree(), firstFiles)
-  expect(files.handles()).toEqual([])
+  expect(handlesOf(files)).toEqual([])
 })
 
 test("a volume has the same after each start, and an update takes the programs away that it no longer has", async () => {
@@ -120,7 +121,7 @@ test("a volume has the same after each start, and an update takes the programs a
   for (const image of [FIRST, FIRST, NEXT]) {
     const { files, tree, close } = pageOn(volume)
     await installImage(files, image)
-    expect(files.handles()).toEqual([])
+    expect(handlesOf(files)).toEqual([])
     expectSame(tree(), image === FIRST ? firstFiles : nextFiles)
     close()
   }
@@ -195,7 +196,7 @@ test("a start goes on when others have the lock at each of its steps, and leaves
   }
   await installImage(files, NEXT)
   expect(refused).toBeGreaterThan(1)
-  expect(files.handles()).toEqual([])
+  expect(handlesOf(files)).toEqual([])
   expectSame(tree(), nextFiles)
   close()
 })

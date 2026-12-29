@@ -10,7 +10,7 @@ export const blocksOf = (medium: Medium, blocks: readonly number[]): Blocks => (
   blocks,
   bytes: medium.bytesIn(blocks),
 })
-const haveStayed = (medium: Medium, { blocks, bytes }: Blocks): boolean =>
+export const haveStayed = (medium: Medium, { blocks, bytes }: Blocks): boolean =>
   medium.bytesIn(blocks).every((now, index) => Buffer.compare(now, bytes[index]!) === 0)
 
 /** A commit that a mount has left out. Its blocks, and the one of the root record that says that it counts. */

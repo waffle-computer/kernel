@@ -1,5 +1,6 @@
 /** What the page is told of connections that it holds. */
 import { socketWord } from "../audit/sockets.ts"
+import { countsOf } from "../audit/counts.ts"
 import { createHost, setProcessWord } from "../processes.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { DnsRcode, DnsType, nameQuery, responseRcode } from "../../../browser/net/dns-message.ts"
@@ -375,7 +376,7 @@ test("a start that finds no room for its epoll set leaves no process behind", as
     ? spyOn(EventsInRust.prototype, "epoll").mockReturnValue(-Errno.NFILE)
     : spyOn(addedTo(page).epolls, "create").mockReturnValue(-Errno.NFILE)
   await expect(Outside.start(page, { core })).rejects.toThrow(`errno ${Errno.NFILE}`)
-  expect(page.counts().processes).toBe(0)
+  expect(countsOf(page).processes).toBe(0)
   full.mockRestore()
   await (await Outside.start(page, { core })).stop()
 })
