@@ -54,6 +54,7 @@ class SiteDirectory implements Directory {
         this.reach.opened()
         return this.watched(handle as unknown as DiskFile, name)
       },
+      getFile: () => this.ask(() => entry.getFile()),
     }
   }
   /** Its folder is still the site's. */
