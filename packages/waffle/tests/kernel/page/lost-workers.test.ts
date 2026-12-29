@@ -128,21 +128,24 @@ function findBroken(): void {
 }
 // Only the core in Rust looks for that.
 const testInRust = test.skipIf(!isInRust())
-testInRust("a Worker is gone with the lock after it has found a broken table, and the page ends the system without the lock", async () => {
-  const broken: string[] = []
-  await boot({ onBroken: ({ message }) => broken.push(message) })
-  findBroken()
-  await until(() => failures.length > 0)
-  expect(workers.map(({ isEnded }) => isEnded)).toEqual([true, true])
-  // It says that something may be unsaved.
-  expect(await system.stop()).toBe(false)
-  expect(await answered()).toBe(BROKEN)
-  expect({ broken, failures, holder: holderOf(system) }).toEqual({
-    broken: [BROKEN],
-    failures: [`Error: ${BROKEN}`],
-    holder: SECOND + 1,
-  })
-})
+testInRust(
+  "a Worker is gone with the lock after it has found a broken table, and the page ends the system without the lock",
+  async () => {
+    const broken: string[] = []
+    await boot({ onBroken: ({ message }) => broken.push(message) })
+    findBroken()
+    await until(() => failures.length > 0)
+    expect(workers.map(({ isEnded }) => isEnded)).toEqual([true, true])
+    // It says that something may be unsaved.
+    expect(await system.stop()).toBe(false)
+    expect(await answered()).toBe(BROKEN)
+    expect({ broken, failures, holder: holderOf(system) }).toEqual({
+      broken: [BROKEN],
+      failures: [`Error: ${BROKEN}`],
+      holder: SECOND + 1,
+    })
+  },
+)
 testInRust("a page that can start no Worker any more hears of a broken table too", async () => {
   const reloads: string[] = []
   await boot({ onNeedsReload: ({ message }) => reloads.push(message) })
