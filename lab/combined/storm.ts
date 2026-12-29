@@ -1,4 +1,5 @@
 /** Kills Workers at random moments while shells run commands and change files, and checks everything afterwards. */
+import { countsOf } from "../../packages/waffle/tests/kernel/audit/counts.ts"
 import { check } from "../../packages/waffle/tests/kernel/audit/store.ts"
 import type { Burial } from "./burial.ts"
 import { Mishap, stuckAt } from "./core/mishap.ts"
@@ -69,7 +70,7 @@ export async function storm(system: System, { seconds, mark, restMs, side, insid
   const end = performance.now() + seconds * 1000
   for (let i = 0; i < COPIES; i++) await system.call("put", [`/tree/d${i % 5}/f${i}`, new TextEncoder().encode(`file ${i}\n`.repeat(200 + i * 7))])
   await system.call("sh", ["clear >/dev/null; seq 1 3 | sort | cat | head -n 1 | wc -l; find / -name x; rm -f x; mkdir -p x; rm -r x; cp /tree/d0/f0 y; rm y; files append y x 1; rm y"])
-  const before = system.kernel.counts()
+  const before = countsOf(system.kernel)
 
   const note = ({ held, undone, overMs: over, goneMs: gone }: Burial): void => {
     counts.held += Number(held)
@@ -115,12 +116,12 @@ export async function storm(system: System, { seconds, mark, restMs, side, insid
     }
   }
   await Promise.all(Array.from({ length: side }, (_, i) => shell(i)).concat(killing))
-  for (let i = 0; i < 200 && system.kernel.counts().processes > before.processes; i++) await sleep(10)
+  for (let i = 0; i < 200 && countsOf(system.kernel).processes > before.processes; i++) await sleep(10)
   // What a killed command left behind goes, and with it the last open files.
   const last = await Promise.race([system.call<Result>("sh", ["rm -r /work/*; ls /work; clear >/dev/null; echo ok"]), sleep(HANG_MS)])
   if (!last || last.out !== "ok\n") failures.push(`afterwards: ${JSON.stringify(last)}`)
   await sleep(50)
-  const after = system.kernel.counts()
+  const after = countsOf(system.kernel)
   if (JSON.stringify(after) !== JSON.stringify(before)) failures.push(`left behind ${JSON.stringify(after)}, before ${JSON.stringify(before)}`)
   failures.push(...(await auditSystem(system)))
   failures.push(...((await system.files.whenTaken(() => check(system.files), 1000)) ?? ["the lock stays taken"]))

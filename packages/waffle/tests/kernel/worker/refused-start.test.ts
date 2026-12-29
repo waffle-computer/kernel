@@ -1,4 +1,5 @@
 /** A program with threads for which there is no memory: nothing of it runs or stays, and the next one gets what another one has left. */
+import { countsOf as resourceCounts } from "../audit/counts.ts"
 import { createHost } from "../processes.ts"
 import { afterEach, expect, spyOn } from "bun:test"
 import { DASH, sh, type Terminal } from "./driver.ts"
@@ -59,7 +60,7 @@ function countsOf(kernel: Kernel): unknown {
     rows: rowsOf(kernel),
     own: kernel.memoryHeld(),
     left: kernel.memoryLeft(reservedFor(0)),
-    ...kernel.counts(),
+    ...resourceCounts(kernel),
   }
 }
 const LIMITS: readonly (readonly [string, (kernel: Kernel) => void])[] = [

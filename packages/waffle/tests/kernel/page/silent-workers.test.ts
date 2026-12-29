@@ -1,4 +1,5 @@
 /** A start whose server or Workers stay silent. The tables are real, and all Workers, locks and answers of the server are played. */
+import { diskLost } from "../audit/handles.ts"
 import { afterAll, afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test"
 import { CORE_FILE } from "../../../kernel/core/source.ts"
 import type { DiskSetup } from "../../../kernel/page/disk-messages.ts"
@@ -374,7 +375,7 @@ test.each([
   end()
   await system.diskLost
   expect(told.map(String).join()).toContain(message)
-  expect(system.files.isLost).toBe(true)
+  expect(diskLost(system.files)).toBe(true)
   const saving = new Saving(system.files, { admitSaving: (work) => work() })
   expect(await saving.all().catch((error: VfsErrnoError) => error.errno)).toBe(Errno.EIO)
   await system.stop()
