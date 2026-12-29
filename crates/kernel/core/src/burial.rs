@@ -53,8 +53,7 @@ pub extern "C" fn bury(caller: u32, gone: u32, now: Moment) -> Answer {
     let gone = WorkerId::at(gone);
     for_everybody(caller, |locked| {
         close_orphans(locked, gone);
-        // The one that it was looking after may not be in order, and the note about that is gone.
-        terminals::note_all(locked);
+        terminals::recover_page(locked);
         locked.set(gone.row().state(), WorkerState::Dead);
         end_programs(locked, gone, false, now);
         release_rows(locked, gone, now);
