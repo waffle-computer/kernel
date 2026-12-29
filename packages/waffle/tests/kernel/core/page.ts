@@ -113,7 +113,7 @@ import { chooseCore, memories } from "./version.ts"
 import { isOpen, terminalWord } from "./page-terminals.ts"
 import { socketsOf } from "./sockets.ts"
 import { afterDrain, checkTerminal, freshTerminal } from "./terminal-rows.ts"
-import { createHost, endProcess } from "../processes.ts"
+import { createHost, endProcess, tryCreateHost } from "../processes.ts"
 import { auditEpolls } from "../audit/epolls.ts"
 import { auditWatches } from "../audit/watches.ts"
 
@@ -1084,7 +1084,7 @@ const cases: Readonly<Record<string, Case>> = {
   "without room for the page's process it is TypeScript that answers"(f) {
     const h = new Hand(false)
     const { kernel } = h.world
-    while (createHost(kernel, PAGE_OWNER) >= 0);
+    while (tryCreateHost(kernel, PAGE_OWNER) >= 0);
     const files = new FilesInRust(coreOf(h.world))
     f.equal("a look", files.stat("/etc/passwd", true, newStat()), undefined)
     f.isWhole(h)

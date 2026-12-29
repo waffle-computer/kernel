@@ -126,7 +126,6 @@ export async function run(runner: Runner, launch: Launch): Promise<ExitStatus> {
     user = USER,
   } = launch
   const slot = createHost(kernel, kernel.worker, user, user)
-  if (slot < 0) throw new Error("no room for another process")
   const me = new Task(slot, kernel.proc(slot, P.Pid))
   me.outside = true
   try {

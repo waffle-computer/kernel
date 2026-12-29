@@ -17,3 +17,10 @@ for (const script of ["proc-files", "proc-names"]) {
     }
   })
 }
+
+test("a valid share with no cases fails instead of reporting an empty result", () => {
+  const script = join(import.meta.dir, "hard-tests.ts")
+  const run = Bun.spawnSync([process.execPath, script, "elsewhere", "12", "13"])
+  expect(run.exitCode).not.toBe(0)
+  expect(run.stderr.toString()).toContain("no cases selected for elsewhere")
+})
