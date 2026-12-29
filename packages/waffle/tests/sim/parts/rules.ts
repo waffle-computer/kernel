@@ -2,7 +2,8 @@
 import { AT } from "../lock/tables.ts"
 import { LockProperty } from "../lock/properties.ts"
 import { LockRules } from "../lock/rules.ts"
-import { brokenRules, Files, Kernel, PAGE_OWNER } from "../../kernel/core.ts"
+import { brokenRules } from "../../kernel/audit/rules.ts"
+import { Files, Kernel, PAGE_OWNER } from "../../kernel/core.ts"
 import type { Note, Rules } from "../threads.ts"
 import { CALLED, Calls } from "./calls.ts"
 

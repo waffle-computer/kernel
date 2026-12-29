@@ -7,8 +7,8 @@ import { addFeatures } from "../../../../kernel/features.ts"
 import { Undertaker } from "../../../../kernel/page/burial.ts"
 import { LastCalls } from "../../../../kernel/page/own/last-calls.ts"
 import { PageFiles } from "../../../../kernel/page/page-files.ts"
+import { check as checkFiles } from "../../../kernel/audit/store.ts"
 import {
-  check as checkFiles,
   Condemned,
   DISK_OWNER,
   Files,
