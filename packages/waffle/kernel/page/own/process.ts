@@ -90,7 +90,6 @@ const NO_PROGRAM: Lifecycle = {
 }
 
 export class PageProcess {
-  private readonly calls: CombinedCalls
   private readonly words: Int32Array
   private readonly wakeAt: number
   private readonly leave: () => void
@@ -114,14 +113,12 @@ export class PageProcess {
   private constructor(
     private readonly kernel: Kernel,
     private readonly files: PageFiles,
-    image: SystemImage,
     private readonly slot: number,
     private readonly rust: ProcessInRust | undefined,
     private readonly notices: Notices,
     private readonly ending: AbortSignal,
     private readonly core: PageInRust | undefined,
   ) {
-    this.calls = new CombinedCalls(kernel, files, image, NO_PROGRAM)
     this.words = kernel.words
     this.wakeAt = PROC_BASE + slot * P.WORDS + P.Wake
     this.leave = notices.watch(this.wakeAt, () => this.look())
@@ -145,11 +142,11 @@ export class PageProcess {
     const slot = typeof made === "number" ? made : made.slot
     const rust = typeof made === "number" ? undefined : made
     if (slot < 0) throw new KernelError(-slot, "no room for the page's process")
-    const process = new PageProcess(kernel, files, image, slot, rust, notices, ending, core)
+    const process = new PageProcess(kernel, files, slot, rust, notices, ending, core)
     const stop = (): void => void process.stop()
     signal.addEventListener("abort", stop)
     try {
-      await process.settleIn()
+      await process.settleIn(image)
       return process
     } catch (error) {
       if (rust) await process.stop()
@@ -159,14 +156,21 @@ export class PageProcess {
     }
   }
   /** Programs find the root directory at the first descriptor after the usual three. */
-  private async settleIn(): Promise<void> {
+  private async settleIn(image: SystemImage): Promise<void> {
     const { rust } = this
     if (rust) return void must(await this.call(() => rust.settleIn()), "/")
+    const calls = new CombinedCalls(this.kernel, this.files, image, NO_PROGRAM)
+    const act = (work: () => number): Promise<number> =>
+      this.files.patient(() => {
+        if (this.isStopped) throw isOver()
+        calls.actFor(this.slot)
+        return work()
+      })
     const open = (path: string, flags = 0): Promise<number> =>
-      this.act(this.slot, () =>
-        this.calls.openIn({ home: this.slot }, ROOT_INO, path, true, 0, Access.Read, 0, 0, flags),
+      act(() =>
+        calls.openIn({ home: this.slot }, ROOT_INO, path, true, 0, Access.Read, 0, 0, flags),
       )
-    must(await this.act(this.slot, () => this.calls.enter(this.slot, ROOT_INO, "/")), "/")
+    must(await act(() => calls.enter(this.slot, ROOT_INO, "/")), "/")
     for (let fd = 0; fd < STANDARD; fd++) must(await open("/"), "/")
     must(await open("/", FD_PREOPEN), "/")
     for (let fd = 0; fd < STANDARD; fd++) await this.close(fd)
@@ -415,14 +419,6 @@ export class PageProcess {
   }
   /** A Worker may keep the lock for good, so whoever waits for it asks that too. */
   private readonly isPointless = (): boolean => this.isStopped
-  /** The same with the files, for the process in `slot`. */
-  private act(slot: number, work: () => number): Promise<number> {
-    return this.files.patient(() => {
-      if (this.isStopped) throw isOver()
-      this.calls.actFor(slot)
-      return work()
-    })
-  }
   /** The same for a call that may have to wait. */
   private async until<T>(work: UnderLock<T | number>): Promise<T | number> {
     for (;;) {

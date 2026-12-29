@@ -1,24 +1,23 @@
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
-import {
-  layoutOf,
-  PAGE,
-  type StoreSizes as Sizes,
-  SharedStore,
-  StoreErrno as Errno,
-  OpenFlag,
-  ROOT_INO,
-} from "../../kernel/core.ts"
+import { PAGE, StoreErrno as Errno } from "../../kernel/core.ts"
 import { APART } from "../../../store/disk/flushes.ts"
-import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../memory-file.ts"
+import { readVolume } from "../../../store/disk/volume.ts"
+import { reopens } from "./reopens.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+import { mounted as mount } from "../mounted.ts"
+import type { Programs } from "../programs.ts"
+import { createPage, expectPages } from "./checked.ts"
+
+await chooseForFile(afterAll)
 
 /**
  * Some owners take turns with one volume, and any write of a root record can throw with only its first bytes in the file.
  * Whatever a sync called saved must be there for whoever opens the volume next. An owner may only be told that somebody
  * else has written to it if somebody has, or if a root record is there in part.
  */
-const SIZES: Sizes = { inodes: 256, dentries: 512, handles: 32, pages: 256 }
+const SIZES = { inodes: 256, pages: 256 }
 const PLACES = 2 * PAGE
 const ROOT_BYTES = 128
 /** A write ends here as often as at any other byte: right before the mark, inside it, and right after it. */
@@ -27,29 +26,15 @@ const OWNERS = 3
 const TURNS = 14
 
 interface Owner {
-  readonly store: SharedStore
+  readonly store: Programs
   readonly disk: SharedDisk
   readonly unsaved: number[]
   left: number
 }
 
 function mounted(file: MemoryFile): Owner {
-  const at = layoutOf(SIZES)
-  const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, 9, file)
-  const store = new SharedStore(memory, at, 1)
-  store.onSync = () => disk.commit()
-  store.loader = disk.loader
+  const { store, disk } = mount(file, SIZES)
   return { store, disk, unsaved: [], left: 0 }
-}
-
-function valueOf(store: SharedStore, path: string): number {
-  const h = store.open(ROOT_INO, path, OpenFlag.READ, 0)
-  if (h < 0) return h
-  const into = new Uint8Array(PAGE)
-  store.read(h, into, 0)
-  store.close(h)
-  return into[0]!
 }
 
 /** The same numbers for the same seed. */
@@ -63,6 +48,7 @@ function numbers(seed: number): (below: number) => number {
   }
 }
 
+const reopen = reopens(SIZES)
 class Turns {
   readonly file = new MemoryFile()
   readonly steps: string[] = []
@@ -114,6 +100,7 @@ class Turns {
 
   run(): void {
     for (let turn = 0; turn < TURNS; turn++) this.turn(this.next(OWNERS))
+    expect(this.saved.length).toBeGreaterThan(0)
   }
 
   private turn(who: number): void {
@@ -122,9 +109,8 @@ class Turns {
     for (let i = this.next(4); i > 0; i--) this.act(owner, who)
     owner.left = this.changes
     for (const keeps of [true, false]) {
-      const { store } = mounted(this.file.crashed(() => keeps))
-      for (const n of this.saved)
-        if (valueOf(store, `/f${n}`) !== n) throw new Error(`file ${n} was saved and is not there`)
+      const { store } = reopen(readVolume(this.file.crashed(() => keeps)))
+      for (const n of this.saved) expectPages(store, `/f${n}`, [n])
     }
   }
 
@@ -158,22 +144,29 @@ class Turns {
   private act(owner: Owner, who: number): void {
     // A page that writes a new tree now and then, and a browser that rarely refuses something.
     owner.disk.checkpointAt = this.next(3) === 0 ? 0 : Infinity
-    this.tears = this.next(3) === 0 ? 1 : 0
+    const injected = this.next(3) === 0 ? 1 : 0
+    this.tears = injected
     this.wellBefore = this.next(2)
     if (this.next(3) > 0) this.make(owner)
     while (owner.disk.step());
     const answer = owner.store.sync()
     this.steps.push(`${who} syncs [${owner.unsaved.join()}]: ${answer}`)
+    if (answer !== 0) {
+      expect(injected - this.tears).toBe(1)
+      expect(answer).toBe(-Errno.NOSPC)
+    }
+    expect(answer).toBe(owner.disk.isRefused ? -Errno.NOSPC : 0)
     this.tears = 0
-    if (answer === 0) this.saved.push(...owner.unsaved.splice(0))
+    if (answer !== 0 || owner.unsaved.length === 0) return
+    // Another operation in the same turn could save these files before the next owner looks.
+    const { store } = reopen(readVolume(this.file.crashed(() => false)))
+    for (const n of owner.unsaved) expectPages(store, `/f${n}`, [n])
+    this.saved.push(...owner.unsaved.splice(0))
   }
-  private make({ store, unsaved }: Owner): void {
+  private make({ store, disk, unsaved }: Owner): void {
     const n = ++this.made
-    const h = store.open(ROOT_INO, `/f${n}`, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
-    // As long as the disk refuses, nothing new can be made.
-    if (h === -Errno.NOSPC) return
-    expect(store.write(h, new Uint8Array(PAGE).fill(n), 0)).toBe(PAGE)
-    store.close(h)
+    const path = `/f${n}`
+    if (!createPage(store, disk, path, n)) return
     unsaved.push(n)
   }
 }

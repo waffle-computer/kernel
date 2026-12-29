@@ -6,10 +6,12 @@ import {
   DISK_OWNER,
   DiskHold,
   END,
+  eachRecord,
   FileState,
   FileType,
   Head,
   Saved,
+  SavedName,
   SharedLock,
   TYPE_SHIFT,
   USER,
@@ -101,6 +103,26 @@ function open(
   }
 }
 
+/** The number of each file that these records tell of, in whatever way. */
+export function filesIn(records: Int32Array): ReadonlySet<number> {
+  const files = new Set<number>()
+  const add = (file: number): void => {
+    files.add(file)
+  }
+  eachRecord(records, {
+    drop: add,
+    unname: add,
+    inode: add,
+    name(directory, _cookie, words, at) {
+      add(directory)
+      add(words[at + SavedName.CHILD]!)
+    },
+    text: add,
+    placed: add,
+  })
+  return files
+}
+
 export class DiskSide implements Answering {
   readonly saysAllIsThere: boolean
   /** Since when saved changes are missing or may be, as the page has heard with the mount or later. */
@@ -178,6 +200,11 @@ export class DiskSide implements Answering {
   /** Commits after a gap that can still be read, by their numbers. */
   get later(): readonly number[] {
     return this.disk.loss?.later.groups.map(({ number }) => number) ?? []
+  }
+  /** The numbers of all files in those commits. Two attempts can have the same group number, so that one does not say which files are there. */
+  get laterFiles(): ReadonlySet<number> {
+    const groups = this.disk.loss?.later.groups ?? []
+    return new Set(groups.flatMap(({ words }) => Array.from(filesIn(words))))
   }
   /** The number of the root record that it goes by: the one that it has opened with, or its own last one. */
   get record(): number {
