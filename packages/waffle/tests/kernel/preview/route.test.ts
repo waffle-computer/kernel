@@ -1,4 +1,5 @@
 /** What the page and a server hear of each other, over the way that `routeTo` gives. */
+import { countsOf } from "../audit/counts.ts"
 import { setProcessWord } from "../processes.ts"
 import { heapStats } from "bun:jsc"
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
@@ -649,7 +650,7 @@ test("whoever still waits hears that the runtime has ended, once", async () => {
 
 test("nothing of 200 connections stays, however they end", async () => {
   const { place, server, route } = await begun()
-  const before = place.worker.counts()
+  const before = countsOf(place.worker)
   for (let count = 0; count < 200; count++) {
     const heard = new Heard()
     const abort = new AbortController()
@@ -665,9 +666,9 @@ test("nothing of 200 connections stays, however they end", async () => {
   await until(() => {
     // Some were given up only after they were connected.
     while (!server.hasNobody());
-    return Object.is(JSON.stringify(place.worker.counts()), JSON.stringify(before))
+    return Object.is(JSON.stringify(countsOf(place.worker)), JSON.stringify(before))
   }, "all given back").catch((error: unknown) => {
-    expect(place.worker.counts()).toEqual(before)
+    expect(countsOf(place.worker)).toEqual(before)
     throw error
   })
 })

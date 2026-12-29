@@ -1,4 +1,5 @@
 /** A command whose first program has an adapter: which file that is, and what happens when it can't run. */
+import { appCount } from "./trees.ts"
 import { afterEach, expect, test } from "bun:test"
 import { NO_STRINGS } from "../../../kernel/abi/exec-request.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
@@ -10,7 +11,6 @@ import { L, REASON_BYTES, ring, Special, Turn } from "../../../kernel/lane/layou
 import { LANES, type RustCore } from "../../../kernel/core.ts"
 import { adapt } from "../check.ts"
 import {
-  appCount,
   Errno,
   Files,
   exited,
@@ -537,6 +537,7 @@ test.each([
   async (_, plan) => {
     const { start, ended, kernel } = await open(plan)
     const pid = start(LANE)
+    expect(appCount(kernel, pid)).toBe(1)
     const [who, status] = await ended()
     expect([who, startErrnoOf(status)]).toEqual([pid, Errno.AGAIN])
     expect(appCount(kernel, pid)).toBe(0)

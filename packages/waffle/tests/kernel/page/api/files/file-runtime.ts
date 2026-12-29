@@ -1,4 +1,5 @@
 /** A runtime with the directories, devices and mounts of a real one, and no Worker: nothing but its files. */
+import { diskLost, handlesOf } from "../../../audit/handles.ts"
 import { watchesFor } from "../../../../../kernel/core-install.ts"
 import type { FileWatches } from "../../../../../kernel/core.ts"
 import { Pending } from "../../../../../kernel/late/pending.ts"
@@ -167,13 +168,13 @@ export async function fileRuntime({
     image,
     memory,
     at,
-    open: () => files.handles().length - beside.openFiles,
+    open: () => handlesOf(files).length - beside.openFiles,
   }
 }
 /** As the disk Worker does at the end. */
 async function saved(files: Files): Promise<boolean> {
   files.askSync()
-  while (isDirty(files.w) && !files.isLost) await Bun.sleep(1)
+  while (isDirty(files.w) && !diskLost(files)) await Bun.sleep(1)
   return !isDirty(files.w)
 }
 /** The Linux number of the error that `work` ends with, or what it is instead. */

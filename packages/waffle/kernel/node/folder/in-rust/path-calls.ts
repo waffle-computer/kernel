@@ -12,6 +12,7 @@ import {
   EEXIST,
   EFAULT,
   ENOENT,
+  EROFS,
   EXDEV,
   Open,
   pickTime,
@@ -199,11 +200,12 @@ function changesOf(program: Called, folder: Folder): Calls {
     return at ? said(named(SINGLE, at, use)) : SLOW
   }
   /** Linux checks the last name before comparing mounts for link, but only its parent for rename. */
-  function linkFromStore({ over, name }: Named): number {
+  function linkFromStore({ over, name, hasSlash, mounted }: Named): number {
     if (DOTS.has(name)) return -EEXIST
     const seen = computer.lookAt(over.file, name)
     if (typeof seen !== "number") return -EEXIST
-    return seen === -ENOENT ? -EXDEV : seen
+    if (seen !== -ENOENT || hasSlash) return seen
+    return mounted.as.readOnly ? -EROFS : -EXDEV
   }
   function two(
     use: (from: Named, to: Named | number) => number,
