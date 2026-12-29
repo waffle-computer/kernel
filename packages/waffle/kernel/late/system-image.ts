@@ -107,14 +107,15 @@ export async function loadImage(
       const data = all[i]!
       const source = sourceOf(data)
       const offset = at
+      const size = data.length
       view.set(data, offset)
-      at += data.length
+      at += size
       return {
         name: row.id,
         source: await source,
         paths: pathsOf(row),
         at: offset,
-        size: data.length,
+        size,
       }
     }),
   )

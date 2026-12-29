@@ -22,9 +22,10 @@ test("the image keeps the bytes submitted for hashing and the order of the progr
   const image = loadImage([FIRST, LAST], bytesOf)
   slow.resolve(earlier)
   await hashing.promise
-  // A turn after handing the bytes to the browser, the downloader can reuse them.
+  // Once hashing is underway the downloader can reuse one buffer and transfer the other.
   earlier.fill(0)
-  later.fill(0)
+  structuredClone(later.buffer, { transfer: [later.buffer] })
+  expect(later.byteLength).toBe(0)
   const built = new SystemImage(await image)
   expect(compared).toHaveBeenCalledTimes(2)
   expect(built.entries.map(({ name, at, paths }) => ({ name, at, paths }))).toEqual([

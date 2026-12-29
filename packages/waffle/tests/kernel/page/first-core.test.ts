@@ -14,6 +14,8 @@ import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-wor
 import { PlayedWorker } from "./played.ts"
 
 const MANIFEST = "https://example.test/programs/manifest.json"
+const DISK = "https://example.test/disk-worker.js"
+const PROGRAM = "https://example.test/worker.js"
 const ADDRESS = "https://example.test/kernel.wasm"
 /** A module with nothing in it. */
 const MODULE = Uint8Array.of(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0)
@@ -26,16 +28,25 @@ interface Asked {
   readonly answer: PromiseWithResolvers<Response>
 }
 const asked: Asked[] = []
+const order: string[] = []
+function workerAt(address: string): () => Worker {
+  return () => {
+    order.push(address)
+    return new Worker(address)
+  }
+}
 let coreAsked: PromiseWithResolvers<Asked>
 let fetches: Mock<typeof fetch>
 useGlobalWorkerRestore(afterEach)
 beforeEach(() => {
   asked.length = 0
+  order.length = 0
   coreAsked = Promise.withResolvers<Asked>()
   swapGlobalWorker(PlayedWorker)
   const played = (address: unknown, { signal }: RequestInit = {}): Promise<Response> => {
     const answer = Promise.withResolvers<Response>()
     const request = { address: String(address), signal: signal ?? undefined, answer }
+    order.push(request.address)
     asked.push(request)
     if (request.address === ADDRESS) coreAsked.resolve(request)
     signal?.addEventListener("abort", () => answer.reject(signal.reason))
@@ -66,10 +77,12 @@ type Start = Parameters<typeof startWith>[0]
 const starting = (get: Start, life: Life): ReturnType<StartMachine> =>
   startWith(get)({}, () => {}, life, undefined!)
 
-test("the list goes before the core and both answers reach the start once", async () => {
+test("the list goes before both Workers and the core on a saved volume", async () => {
   const scripts = Promise.withResolvers<Awaited<ReturnType<Start>>>()
   const life = lifeWith(() => ADDRESS, undefined, MANIFEST)
-  const start = starting(() => scripts.promise, life)
+  const sources = { ...life.plan.sources, disk: workerAt(DISK), program: workerAt(PROGRAM) }
+  const plan = { ...life.plan, sources, volume: "saved" }
+  const start = starting(() => scripts.promise, { ...life, plan })
   const programs = [{ id: "dash", path: "/bin/dash", aliases: [] }]
   const startMachine: StartMachine = async (_options, _onError, { getManifest, getModule }) => {
     const rows = await loading((load) => programRows(load, MANIFEST, getManifest))
@@ -77,13 +90,13 @@ test("the list goes before the core and both answers reach the start once", asyn
     expect(await (await getModule!(ADDRESS)).module).toBeInstanceOf(WebAssembly.Module)
     return undefined!
   }
-  expect(asked.map(({ address }) => address)).toEqual([MANIFEST])
+  expect(order).toEqual([MANIFEST, DISK, PROGRAM])
   asked[0]!.answer.resolve(Response.json({ programs }))
   const core = await coreAsked.promise
   core.answer.resolve(served())
   scripts.resolve({ startMachine })
   await start
-  expect(asked).toHaveLength(2)
+  expect(order).toEqual([MANIFEST, DISK, PROGRAM, ADDRESS])
 })
 test("leaving during the list cancels it and never starts the core download", async () => {
   const left = new AbortController()
