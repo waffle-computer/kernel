@@ -1,4 +1,5 @@
 import { afterAll, expect, test } from "bun:test"
+import { Making } from "../../../kernel/core/making.ts"
 import { check } from "../../kernel/audit/store.ts"
 import { checkDisk } from "../../kernel/audit/disk.ts"
 import {
@@ -73,4 +74,27 @@ test("the store audit recounts links and pages independently of the recorded tot
     `inode ${ino} nlink 2, want 1`,
     `${free + 1} pages left, want ${free}`,
   ])
+})
+
+test("the disk audit distinguishes a map past memory from a map still on disk", () => {
+  const { store, disk } = mounted(new MemoryFile(), { inodes: 128, pages: 64 })
+  const { at, w } = store
+  const path = "/m"
+  expect(store.mkdir(path, 0o755)).toBe(0)
+  expect(store.make({ kind: Making.MOUNT, path, mode: 0o755, pages: 32 })).toBe(0)
+  const fd = store.open("/m/file", OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+  expect(fd).toBeGreaterThan(0)
+  const ino = store.inoOf(fd)
+  expect(store.write(fd, Uint8Array.of(1), DIRECT_PAGES * PAGE)).toBe(1)
+  expect(store.close(fd)).toBe(0)
+  expect(store.sync()).toBe(0)
+  const pointer = at.inode + ino * I.WORDS + I.INDIRECT
+  expect(w[pointer]).toBeGreaterThan(0)
+  expect(disk.memory.places.used).toBe(0)
+  expect(checkDisk(store, disk)).toEqual([])
+
+  w[pointer] = COLD_MAP
+  expect(checkDisk(store, disk)).toEqual([])
+  w[pointer] = Math.ceil((w.length - at.page) / PAGE_WORDS)
+  expect(checkDisk(store, disk)).toEqual([`page ${DIRECT_PAGES} of ${ino} is not at place NaN`])
 })
