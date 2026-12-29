@@ -1,6 +1,6 @@
 /**
  * Rules of the shared tables that no other check covers. Each line it answers begins with the rule's number. Together with
- * `Kernel.audit`, `auditFiles` and the store's `check` this is all we know that must hold.
+ * `auditKernel`, `auditFiles` and the store's `check` this is all we know that must hold.
  */
 import { type Files, FileType, type Kernel, OpenFlag } from "../../packages/waffle/kernel/core.ts"
 import {

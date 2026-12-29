@@ -12,6 +12,7 @@ import { thread } from "../compare/case.ts"
 import { F, HandleField, NONE, P, type RustCore } from "../core.ts"
 import { chooseForFile } from "../scene.ts"
 import { makeWorld } from "../world.ts"
+import { auditKernel } from "../audit/kernel.ts"
 
 await chooseForFile(afterAll)
 
@@ -54,7 +55,7 @@ test(
     if (typeof seen === "number") throw new Error(`nobody finds the file any more: ${seen}`)
     expect(world.rowOf(seen)).toBe(row)
     expect([P.Uses, P.UsesToo].map((use) => kernel.proc(task.slot, use))).toEqual([0, 0])
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
   },
   HANG_MS,
 )

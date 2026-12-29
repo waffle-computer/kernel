@@ -1,7 +1,7 @@
 /** The new kernel in Bun: its tables, its files and all programs in one thread. It has no disk. */
 import { bootWith } from "../check.ts"
 import { type ExitStatus, sh } from "../worker/driver.ts"
-import { auditFiles, Kernel, PAGE_OWNER, PageInRust, programsLeft } from "../core.ts"
+import { Kernel, PAGE_OWNER, PageInRust, programsLeft } from "../core.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { AsRoot } from "../../../kernel/page/own/as-root.ts"
 import { addNameFiles } from "../../../kernel/page/own/name-files.ts"
@@ -34,6 +34,8 @@ import {
 import type { Programs } from "./programs.ts"
 import { pythonModules } from "./python.ts"
 import { Talk } from "./talk.ts"
+import { auditKernel } from "../audit/kernel.ts"
+import { auditFiles } from "../audit/files.ts"
 
 /** 32 MiB, because nothing can go to a disk. Python's modules take 15 of them, and a case has to have room beside them. */
 const PAGES = 8192
@@ -150,7 +152,7 @@ export class NewInBun implements Machine {
   }
   async audit(): Promise<readonly string[]> {
     const { kernel, files } = this.host
-    return auditFiles(kernel, files).concat(kernel.audit(), auditAdded(kernel)).map(String)
+    return auditFiles(kernel, files).concat(auditKernel(kernel), auditAdded(kernel)).map(String)
   }
   private whereabouts(): string {
     const { host } = this

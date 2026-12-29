@@ -22,6 +22,7 @@ import {
 import { fetchedPrograms } from "./programs.ts"
 import { pythonModules } from "./python.ts"
 import { Talk } from "./talk.ts"
+import { auditSystem } from "../audit/kernel.ts"
 
 const statusOf = ({ code, signal }: ExitStatus): number => (signal ? SIGNALLED + signal : code)
 /** What the kernel's Worker answers about a new terminal. */
@@ -77,7 +78,7 @@ class NewMachine implements Machine {
     const processes = await ops.processesLeft!()
     return processes === 0 ? [] : [`${processes} processes go on`]
   }
-  audit = (): Promise<readonly string[]> => current().audit()
+  audit = (): Promise<readonly string[]> => auditSystem(current())
   /** The runner looks at the browser's threads before anything is ended. */
   async describe(): Promise<string> {
     const where = String(await ops.whereabouts!())

@@ -8,6 +8,7 @@ import { companionOf } from "../../../kernel/worker/compile.ts"
 import { sh } from "./driver.ts"
 import type { Copies, Forking, HostOptions } from "../../../kernel/worker/options.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
+import { auditKernel } from "../audit/kernel.ts"
 
 type MakeCompanion = HostOptions["companion"]
 
@@ -54,7 +55,7 @@ testReleased(
       expect(said).toHaveLength(time)
     }
     expect(said[0]).toStartWith("dash cannot fork: CompileError")
-    expect(host.kernel.audit()).toEqual([])
+    expect(auditKernel(host.kernel)).toEqual([])
   },
 )
 testReleased("a program can fork as soon as the module for its child is right", async () => {
@@ -69,7 +70,7 @@ testReleased("a program can fork as soon as the module for its child is right", 
     status: 0,
   })
   expect({ asked, said: said.length }).toEqual({ asked: 2, said: 1 })
-  expect(host.kernel.audit()).toEqual([])
+  expect(auditKernel(host.kernel)).toEqual([])
 })
 testReleased("nobody hears of a refusal once the program that forked is killed", async () => {
   const begun = Promise.withResolvers<void>()
@@ -90,5 +91,5 @@ testReleased("nobody hears of a refusal once the program that forked is killed",
   refused.reject(new WebAssembly.CompileError("too late"))
   await Bun.sleep(0)
   expect(said).toEqual([])
-  expect(host.kernel.audit()).toEqual([])
+  expect(auditKernel(host.kernel)).toEqual([])
 })

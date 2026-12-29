@@ -4,6 +4,7 @@ import { HOME, StoreErrno as Errno } from "../../packages/waffle/kernel/core.ts"
 import type { System } from "../combined/page.ts"
 import { auditStore } from "./audit-store.ts"
 import { pause, type Shelf } from "./cases.ts"
+import { auditLive, auditSystem } from "../../packages/waffle/tests/kernel/audit/kernel.ts"
 
 const PATHS = 6
 const READERS = 6
@@ -75,7 +76,7 @@ export async function lateStorm(system: System, shelf: Shelf, seconds: number) {
       const isGone = system.kill(number, pick(2) === 0)
       ending.set(number, isGone)
       await isGone
-      for (const wrong of await system.kernel.auditLive()) failures.push(`after kill ${counts.kills}: ${wrong}`)
+      for (const wrong of await auditLive(system.kernel)) failures.push(`after kill ${counts.kills}: ${wrong}`)
       if (!system.remotes.has(number)) await system.start(number)
     }
   }
@@ -151,6 +152,6 @@ export async function lateStorm(system: System, shelf: Shelf, seconds: number) {
   await shell(HOME, "rm -rf /work/*")
   const after = system.kernel.counts()
   if (JSON.stringify(after) !== JSON.stringify(before)) failures.push(`left behind ${JSON.stringify(after)}, before ${JSON.stringify(before)}`)
-  failures.push(...(await system.audit()), ...(await auditStore(system.files)))
+  failures.push(...(await auditSystem(system)), ...(await auditStore(system.files)))
   return { ...counts, failures: failures.slice(0, 12) }
 }

@@ -7,6 +7,7 @@ import { SOURCE_WORDS } from "../core.ts"
 import { RELEASE } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
 import { sceneOf } from "../scene.ts"
+import { auditKernel } from "../audit/kernel.ts"
 
 testReleased("a Worker looks again at what it refused once the page vouches for more", async () => {
   const said: string[] = []
@@ -31,5 +32,5 @@ testReleased("a Worker looks again at what it refused once the page vouches for 
   image.vouched.add(await sourceOf(bytes), bytes.length)
   expect(await search()).toBe("alpha\n")
   expect(said).toHaveLength(2)
-  expect(host.kernel.audit()).toEqual([])
+  expect(auditKernel(host.kernel)).toEqual([])
 })

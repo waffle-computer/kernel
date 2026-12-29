@@ -3,7 +3,7 @@
  * give it back. One thread plays the page and a Worker that takes the lock whenever the page gives it back.
  */
 import { afterAll, expect, test } from "bun:test"
-import { auditFiles, G, Head, IS_RETIRED, P, ProcState } from "../core.ts"
+import { G, Head, IS_RETIRED, P, ProcState } from "../core.ts"
 import { Undertaker } from "../../../kernel/page/burial.ts"
 import { stopByForce } from "../../../kernel/page/over.ts"
 import { System } from "../../../kernel/page/system.ts"
@@ -12,6 +12,8 @@ import { chooseForFile } from "../scene.ts"
 import { newTask, USERS } from "../world.ts"
 import { workerOn } from "./beside.ts"
 import { pageStore } from "./page-store.ts"
+import { auditKernel, auditLive } from "../audit/kernel.ts"
+import { auditFiles } from "../audit/files.ts"
 
 await chooseForFile(afterAll)
 
@@ -111,7 +113,7 @@ const DEEDS: Readonly<
     isDone: ({ page, slot }) => page.proc(slot, P.State) !== ProcState.Running,
   },
   endDiskWaits: { do: ({ page }) => page.endDiskWaits() },
-  auditLive: { do: ({ page }) => page.auditLive() },
+  auditLive: { do: ({ page }) => auditLive(page) },
   reapLater: {
     do: ({ files }) => {
       files.mayReap = true
@@ -149,7 +151,7 @@ for (const [name, { do: act, isDone }] of Object.entries(DEEDS)) {
         // When the system is given up at once, no Worker gets the lock any more.
         if (isTaken || act !== DEEDS.giveUp!.do) expect(count()).toBeGreaterThan(0)
         expect(isDone?.(all) ?? true).toBe(true)
-        expect(page.audit().concat(auditFiles(page, files))).toEqual([])
+        expect(auditKernel(page).concat(auditFiles(page, files))).toEqual([])
       }
     })
   test(`${name}: the page never has the lock at the end of a turn`, async () => {

@@ -39,10 +39,6 @@ modules.kernel.push((kernel) => {
   const sockets = new Sockets(kernel)
   const fifos = new Fifos(kernel)
   known.set(kernel, { terminals: new Terminals(kernel), sockets, locks: new Locks(kernel), fifos, ...eventTables(kernel) })
-  kernel.onAudit = (readers, writers) => {
-    sockets.countEnds(readers, writers)
-    fifos.countEnds(readers, writers)
-  }
 })
 modules.calls.push((calls) => {
   // The file store has the same lock, so whoever changes a file looks at the notes of the page too.
