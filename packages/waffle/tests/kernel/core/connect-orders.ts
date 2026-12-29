@@ -8,7 +8,7 @@ import { EDGE, EventProgram } from "./eventful-program.ts"
 import type { Cases, Findings } from "./findings.ts"
 import { secondThread } from "./relatives.ts"
 import { inet } from "./socket-steps.ts"
-import { type Talker, two } from "./talker.ts"
+import { onWakes, type Talker, two } from "./talker.ts"
 import { blocked, full, HERE } from "./waiting-connects.ts"
 
 enum Change {
@@ -67,6 +67,7 @@ async function run(
   const [firstWake, secondWake] = laterFirst ? [b, a] : [a, b]
   const [first, last] = ask ? taken : ordinary
   changeAt(server, listener, copy, change)
+  if (change === Change.Refuse) server.listener(HERE)
   if (change === Change.ResetBetween) {
     f.equal("first wake", await firstWake(), first)
     f.equal("reset between wakes", server.program.close(listener), 0)
