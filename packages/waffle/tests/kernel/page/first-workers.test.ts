@@ -323,39 +323,45 @@ diskCase("a discarded first disk keeps its charge until it actually ends", () =>
   failedDownload(true),
 )
 
-diskCase("a slow first disk gets no shared memory with ordinary setup before its lock", async () => {
-  const root = Promise.withResolvers<void>()
-  const { runtime, word } = begin()
-  const disk = from(DISK)[0]!
-  disk.waitForRoot = root.promise
-  await until(() => disk.onmessage !== null)
-  expect(disk.linked).toEqual([])
-  expect(disk.told).toEqual([])
-  await runtime.dispose().catch(() => {})
-  root.resolve()
-  expect(await word).toBe("Runtime is disposed")
-  expect(disk.isEnded).toBe(true)
-  expect(locks.held.size).toBe(0)
-})
+diskCase(
+  "a slow first disk gets no shared memory with ordinary setup before its lock",
+  async () => {
+    const root = Promise.withResolvers<void>()
+    const { runtime, word } = begin()
+    const disk = from(DISK)[0]!
+    disk.waitForRoot = root.promise
+    await until(() => disk.onmessage !== null)
+    expect(disk.linked).toEqual([])
+    expect(disk.told).toEqual([])
+    await runtime.dispose().catch(() => {})
+    root.resolve()
+    expect(await word).toBe("Runtime is disposed")
+    expect(disk.isEnded).toBe(true)
+    expect(locks.held.size).toBe(0)
+  },
+)
 
-diskCase("giving up the first disk cancels a pending lifetime check", async () => {
-  const checking = Promise.withResolvers<AbortSignal>()
+diskCase("giving up the first disk discards a late lifetime check", async () => {
+  const checking = Promise.withResolvers<LockOptions>()
+  const finish = Promise.withResolvers<void>()
   const held: Locks = {
-    request: (_name, { signal }) => {
-      if (!signal) throw new Error("the lifetime check must be cancelable")
-      checking.resolve(signal)
-      return new Promise<never>((_, reject) => {
-        signal.addEventListener("abort", () => reject(signal.reason), { once: true })
-      })
+    async request<T>(_name: string, how: LockOptions, use: (lock: Lock | null) => T) {
+      checking.resolve(how)
+      await finish.promise
+      return await use(null)
     },
   }
   const first = new FirstWorkers()
   first.begin(diskSource)
-  const { access } = first.make.prepareDisk!(diskSource, (worker) => new DiskAccess(worker, "first", held))!
-  const signal = await checking.promise
+  const { access } = first.make.prepareDisk!(
+    diskSource,
+    (worker) => new DiskAccess(worker, "first", held),
+  )!
+  expect(await checking.promise).toEqual({ mode: "shared", ifAvailable: true })
   first.end()
-  expect(signal.aborted).toBe(true)
-  await expect(access.allowed).rejects.toBe(signal.reason)
+  await expect(access.allowed).rejects.toMatchObject({ name: "AbortError" })
+  finish.resolve()
+  expect(access.confirmed).toBe(false)
 })
 
 test("files in memory need no disk Worker, so none begins", async () => {
