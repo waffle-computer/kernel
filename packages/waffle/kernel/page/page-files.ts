@@ -30,11 +30,11 @@ export class PageFiles extends Files {
     super(memory, at, PAGE_OWNER + 1)
     // A page may not sleep.
     this.lock.mayPark = false
-    if (inRust) this.turns = new PageTurns(inRust, this.lock)
+    if (inRust) this.turns = new PageTurns(inRust, this)
   }
   override patient(work: () => number): Promise<number> {
-    const step = this.lastCalls.step(this.w, work)
-    return this.turns ? this.turns.run(step) : super.patient(step)
+    if (this.turns) return this.turns.run(work)
+    return super.patient(this.lastCalls.step(this.w, work))
   }
 
   override get isLost(): boolean {

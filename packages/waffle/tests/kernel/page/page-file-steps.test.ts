@@ -37,8 +37,9 @@ test("a page reads an image at its position and skips the source lookup on a cac
   }
   const stat = files.inRust && spyOn(files.inRust, "statOpen")
   try {
-    expect(await file.read(into, { offset: 0n })).toBe(into.length)
-    expect(into).toEqual(bytesOf("last "))
+    const all = new Uint8Array(12)
+    expect(await file.read(all, { offset: 0n })).toBe(all.length)
+    expect(all).toEqual(bytesOf("last  second"))
     if (stat) expect(stat).not.toHaveBeenCalled()
   } finally {
     stat?.mockRestore()
