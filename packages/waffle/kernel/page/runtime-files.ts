@@ -11,17 +11,25 @@ import {
 type Get<T> = (path: string, signal?: AbortSignal, onPiece?: () => void) => Promise<T>
 export type Load = <T>(get: Get<T>, path: string) => Promise<T>
 
-/** Downloads that start while the page still loads the script that needs them. */
+/** The program list, then the core. Both can start before the script that uses them arrives. */
 export class FirstFiles {
   private readonly over = new AbortController()
+  private previous: Promise<void> | undefined
 
   /** A failed speculative request is forgotten. Once claimed, its progress and any error go to the waiting start. */
   begin<T>(get: Get<T>, address: string): Get<T> {
     let moved = (): void => {}
-    let first: Promise<T> | undefined = get(address, this.over.signal, () => moved())
-    first.catch(() => {
-      first = undefined
-    })
+    const ask = (): Promise<T> => {
+      this.over.signal.throwIfAborted()
+      return get(address, this.over.signal, () => moved())
+    }
+    let first: Promise<T> | undefined = this.previous ? this.previous.then(ask) : ask()
+    this.previous = first.then(
+      () => {},
+      () => {
+        first = undefined
+      },
+    )
     return (path, signal, onPiece = () => {}) => {
       if (!first || path !== address) return get(path, signal, onPiece)
       const file = first

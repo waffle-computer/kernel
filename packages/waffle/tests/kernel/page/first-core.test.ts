@@ -26,14 +26,18 @@ interface Asked {
   readonly answer: PromiseWithResolvers<Response>
 }
 const asked: Asked[] = []
+let coreAsked: PromiseWithResolvers<Asked>
 let fetches: Mock<typeof fetch>
 useGlobalWorkerRestore(afterEach)
 beforeEach(() => {
   asked.length = 0
+  coreAsked = Promise.withResolvers<Asked>()
   swapGlobalWorker(PlayedWorker)
   const played = (address: unknown, { signal }: RequestInit = {}): Promise<Response> => {
     const answer = Promise.withResolvers<Response>()
-    asked.push({ address: String(address), signal: signal ?? undefined, answer })
+    const request = { address: String(address), signal: signal ?? undefined, answer }
+    asked.push(request)
+    if (request.address === ADDRESS) coreAsked.resolve(request)
     signal?.addEventListener("abort", () => answer.reject(signal.reason))
     return answer.promise
   }
@@ -73,20 +77,23 @@ test("the list goes before the core and both answers reach the start once", asyn
     expect(await (await getModule!(ADDRESS)).module).toBeInstanceOf(WebAssembly.Module)
     return undefined!
   }
-  expect(asked.map(({ address }) => address)).toEqual([MANIFEST, ADDRESS])
+  expect(asked.map(({ address }) => address)).toEqual([MANIFEST])
   asked[0]!.answer.resolve(Response.json({ programs }))
-  asked[1]!.answer.resolve(served())
+  const core = await coreAsked.promise
+  core.answer.resolve(served())
   scripts.resolve({ startMachine })
   await start
   expect(asked).toHaveLength(2)
 })
-test("leaving before the scripts arrive stops the list and the core", async () => {
+test("leaving during the list cancels it and never starts the core download", async () => {
   const left = new AbortController()
   const life = lifeWith(() => ADDRESS, left.signal, MANIFEST)
   const start = starting(() => new Promise(() => {}), life)
   left.abort(new Error(NO_SCRIPT))
   await expect(start).rejects.toThrow(NO_SCRIPT)
-  expect(asked.map(({ signal }) => signal?.aborted)).toEqual([true, true])
+  await settled()
+  expect(asked.map(({ address }) => address)).toEqual([MANIFEST])
+  expect(asked[0]!.signal?.aborted).toBe(true)
 })
 test("a page without a list still asks for the core before its scripts arrive", async () => {
   const scripts = Promise.withResolvers<Awaited<ReturnType<Start>>>()
