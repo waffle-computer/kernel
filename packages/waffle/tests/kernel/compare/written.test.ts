@@ -262,7 +262,8 @@ test("no reason counts for a call that Linux hasn't made, or for another one", a
   }
 })
 
-const umask = (p: Program, mask: number): void => setProcessWord(p.kernel, p.task.slot, P.Umask, mask)
+const umask = (p: Program, mask: number): void =>
+  setProcessWord(p.kernel, p.task.slot, P.Umask, mask)
 /** What `written` says of the case with `call` in place of its own, in each of its halves. */
 async function found(
   name: string,

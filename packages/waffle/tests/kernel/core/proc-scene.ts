@@ -69,7 +69,8 @@ export class Scene {
       if (dice.rarely(2))
         kernel.fallsAsleep(row, kernel.proc(row, P.Wake) - (dice.rarely(3) ? 1 : 0))
       setProcessWord(kernel, row, P.Terminal, dice.below(3) * (1 + dice.below(MAX_TERMINALS)))
-      if (kernel.proc(row, P.Terminal) > MAX_TERMINALS) setProcessWord(kernel, row, P.Terminal, -NOBODY)
+      if (kernel.proc(row, P.Terminal) > MAX_TERMINALS)
+        setProcessWord(kernel, row, P.Terminal, -NOBODY)
       this.command(row)
     }
     for (let index = 0; index < MAX_TERMINALS; index++)

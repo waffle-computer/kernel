@@ -96,7 +96,8 @@ export function newEnds(program: Program, kind: Kind): Ends {
   return [program.view.getInt32(OUT, true), program.view.getInt32(OUT + 4, true)]
 }
 /** It has begun a program of its own, so it isn't in the memory of its parent. */
-const hasBegun = (h: Hand, { slot }: Task): void => setProcessWord(h.world.kernel, slot, P.Executed, 1)
+const hasBegun = (h: Hand, { slot }: Task): void =>
+  setProcessWord(h.world.kernel, slot, P.Executed, 1)
 /** A system whose tables count the ends of connections too. */
 export function newHand(): Hand {
   const h = new Hand(false)

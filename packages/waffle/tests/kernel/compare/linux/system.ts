@@ -199,7 +199,11 @@ export class LinuxSystem {
       return task
     }
     const kernel = new LinuxKernel(sandbox, observer, taskIn)
-    const program: LinuxProgram = new LinuxProgram(sandbox, worldOf(tasks, observer, kernel), kernel.setProcessWord)
+    const program: LinuxProgram = new LinuxProgram(
+      sandbox,
+      worldOf(tasks, observer, kernel),
+      kernel.setProcessWord,
+    )
     for (const task of tasks)
       if (program.as(task).call("chdir", "/open") !== 0) throw new Error("no /open")
     program.as(0)
