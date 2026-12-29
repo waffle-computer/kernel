@@ -1172,8 +1172,9 @@ const MANY_PAGES: Sizes = { ...SIZES, pages: 8192 }
  * but not what may come later. That depends on where the store puts its blocks.
  */
 function tightAfter(memory: MemoryFile): number {
-  const { store, disk } = mounted(new MemoryFile(memory), MANY_PAGES)
+  // The program writes once after opening. Overwriting a previous probe can leave extra dirty pages.
   for (let pages = 128; pages < MANY_PAGES.pages >> 2; pages += 256) {
+    const { store, disk } = mounted(new MemoryFile(memory), MANY_PAGES)
     put(store, "/new", 2, pages)
     if (disk.isTight && disk.space.isEnough(0, pages)) return pages
   }
