@@ -39,7 +39,18 @@ import {
   thread,
 } from "./case.ts"
 import type { Program } from "./program.ts"
-import { ALL_ROOM, giveMemory, GROWTH_LIMITS, needs, countMemories, countPages, memoryCalls, setMemoryLimit, passKept, giveUpKept } from "../given-memory.ts"
+import {
+  ALL_ROOM,
+  giveMemory,
+  GROWTH_LIMITS,
+  needs,
+  countMemories,
+  countPages,
+  memoryCalls,
+  setMemoryLimit,
+  passKept,
+  giveUpKept,
+} from "../given-memory.ts"
 
 const NEXT = { path: "/bin/next", args: new TextEncoder().encode("next\0now\0"), name: "next" }
 const [PROGRAM, SECOND_PROGRAM] = [0, 77] as const
@@ -743,7 +754,11 @@ const MEMORIES: Cases = {
   },
   "keep a memory that is there in place of one that nobody has made": {
     prepare: (p) => {
-      memoryCalls(p.kernel).keepMemory(p.task.slot, needs({ pages: 9, most: 9, tables: 1 }), ALL_ROOM)
+      memoryCalls(p.kernel).keepMemory(
+        p.task.slot,
+        needs({ pages: 9, most: 9, tables: 1 }),
+        ALL_ROOM,
+      )
       giveMemory(p.kernel, childOf(p).slot, SOME_PAGES, 4)
       memoryCalls(p.kernel).releaseMemory(p.children[0]!.slot)
     },
@@ -801,7 +816,11 @@ const MEMORIES: Cases = {
   },
   "make a memory that was kept, and begin there": {
     prepare: (p) =>
-      memoryCalls(p.kernel).keepMemory(p.task.slot, needs({ pages: 7, most: 9, tables: 3 }), ALL_ROOM),
+      memoryCalls(p.kernel).keepMemory(
+        p.task.slot,
+        needs({ pages: 7, most: 9, tables: 3 }),
+        ALL_ROOM,
+      ),
     call: (p) => {
       memoryCalls(p.kernel).madeMemory(p.task.slot, 7)
       const made = rowOf(p, 0)
@@ -829,7 +848,8 @@ const MEMORIES: Cases = {
     },
   },
   "end with something that was kept": {
-    prepare: (p) => memoryCalls(p.kernel).keepMemory(childOf(p).slot, needs({ pages: 7 }), ALL_ROOM),
+    prepare: (p) =>
+      memoryCalls(p.kernel).keepMemory(childOf(p).slot, needs({ pages: 7 }), ALL_ROOM),
     call: (p) => {
       p.kernel.end(p.children[0]!.slot, 0)
       return rowOf(p, 0)
@@ -866,7 +886,11 @@ const MEMORIES: Cases = {
   "count a memory before it grows as large as was kept": {
     prepare: (p) => {
       freeMemories(p, 1, [5])
-      memoryCalls(p.kernel).keepMemory(p.task.slot, needs({ useful: 1, pages: 7, tables: 2 }), ALL_ROOM)
+      memoryCalls(p.kernel).keepMemory(
+        p.task.slot,
+        needs({ useful: 1, pages: 7, tables: 2 }),
+        ALL_ROOM,
+      )
     },
     call: (p) => {
       const isCounted = p.kernel.countGrowth(0, 2, { ...GROWTH_LIMITS, shared: 0, pages: 0 })
@@ -900,6 +924,8 @@ const MEMORIES: Cases = {
     prepare: (p) => [second(p), giveMemory(p.kernel, p.task.slot, SOME_PAGES)],
     call: (p) => void memoryCalls(p.kernel).releaseMemory(p.kernel.threadOf(p.task.slot, 2)),
   },
-  "give back a memory that nobody has": { call: (p) => void memoryCalls(p.kernel).releaseMemory(p.task.slot) },
+  "give back a memory that nobody has": {
+    call: (p) => void memoryCalls(p.kernel).releaseMemory(p.task.slot),
+  },
 }
 export const JOB_CASES: Cases = joined(JOBS, THREADS, EXEC, PAGES, MEMORIES)

@@ -44,7 +44,9 @@ test.each([0, 1, 31, 32, 63])("Worker %i takes a memory that another one has mad
   const slot = createHost(kernel, worker)
   const kept = (): number => {
     giveUpKept(kernel, slot)
-    expect(memoryCalls(kernel).keepMemory(slot, needs({ useful: 1 << number }), ALL_ROOM)).toBe(true)
+    expect(memoryCalls(kernel).keepMemory(slot, needs({ useful: 1 << number }), ALL_ROOM)).toBe(
+      true,
+    )
     return kernel.keptFor(slot)
   }
   // The first program is still in it.

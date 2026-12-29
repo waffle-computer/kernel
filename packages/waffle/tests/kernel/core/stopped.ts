@@ -3,7 +3,15 @@
  * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core, and
  * of a Worker that goes on after such a call, as when a stack is full.
  */
-import { ALL_ROOM, giveMemory, GROWTH_LIMITS, needs, memoryCalls, passKept, giveUpKept } from "../given-memory.ts"
+import {
+  ALL_ROOM,
+  giveMemory,
+  GROWTH_LIMITS,
+  needs,
+  memoryCalls,
+  passKept,
+  giveUpKept,
+} from "../given-memory.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
 import {
   EINTR,
@@ -1636,7 +1644,10 @@ const single: Readonly<Record<string, Stop>> = {
   },
   "keep room where there is none": {
     call: ({ world: { kernel }, task }) =>
-      memoryCalls(kernel).keepMemory(task.slot, needs({ pages: 7, tables: 2 }), { ...ALL_ROOM, all: 8 }),
+      memoryCalls(kernel).keepMemory(task.slot, needs({ pages: 7, tables: 2 }), {
+        ...ALL_ROOM,
+        all: 8,
+      }),
     quiet: true,
   },
   "keep a free memory": {

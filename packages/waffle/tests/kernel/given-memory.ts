@@ -1,5 +1,12 @@
 /** Shared memories for tests that make no real ones. */
-import { G, type Kernel, type MemoryLimits, type MemoryNeeds, type MemoryRoom, NONE } from "./core.ts"
+import {
+  G,
+  type Kernel,
+  type MemoryLimits,
+  type MemoryNeeds,
+  type MemoryRoom,
+  NONE,
+} from "./core.ts"
 
 /** More than any test needs. */
 export const ALL_ROOM: MemoryRoom = { shared: 2 ** 30, all: 2 ** 30 }
@@ -34,8 +41,17 @@ export function beginInMemory(
 export const giveMemory = (kernel: Kernel, slot: number, most: number, pages = 1): number =>
   beginInMemory(memoryCalls(kernel), slot, most, pages) ? kernel.memoryOf(slot) : NONE
 
-
-type MemoryCalls = Pick<Kernel, "keepMemory" | "madeMemory" | "useMemory" | "releaseMemory" | "giveUpMemory" | "passKept" | "reserveMemory" | "setMemoryPages">
+type MemoryCalls = Pick<
+  Kernel,
+  | "keepMemory"
+  | "madeMemory"
+  | "useMemory"
+  | "releaseMemory"
+  | "giveUpMemory"
+  | "passKept"
+  | "reserveMemory"
+  | "setMemoryPages"
+>
 
 /** Use the same host that serves the program, including while a test interrupts a change. */
 export function memoryCalls(kernel: Kernel): MemoryCalls {

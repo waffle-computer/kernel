@@ -1,7 +1,16 @@
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { NONE } from "../core.ts"
 import { isInRust } from "../core/files.ts"
-import { ALL_ROOM, countMemories, countPages, giveUpKept, memoryCalls, needs, passKept, setMemoryLimit } from "../given-memory.ts"
+import {
+  ALL_ROOM,
+  countMemories,
+  countPages,
+  giveUpKept,
+  memoryCalls,
+  needs,
+  passKept,
+  setMemoryLimit,
+} from "../given-memory.ts"
 import { chooseForFile } from "../scene.ts"
 import { makeWorld } from "../world.ts"
 
@@ -28,20 +37,23 @@ test("counting and returning the last memory and its pages can answer zero", () 
   expect(countMemories(kernel, -1)).toBe(0)
 })
 
-test.skipIf(!isInRust())("a missing reply cannot update the counters through the other core", () => {
-  const { kernel } = makeWorld()
-  const pages = spyOn(kernel.core!, "countMemory").mockReturnValue(undefined)
-  const memories = spyOn(kernel.core!, "countMemories").mockReturnValue(undefined)
-  try {
-    expect(() => countPages(kernel, 3)).toThrow("the host did not count the pages")
-    expect(() => countMemories(kernel, 1)).toThrow("the host did not count the memories")
-    expect(kernel.memoryHeld()).toBe(0)
-    expect(kernel.memoriesHeld()).toBe(0)
-  } finally {
-    pages.mockRestore()
-    memories.mockRestore()
-  }
-})
+test.skipIf(!isInRust())(
+  "a missing reply cannot update the counters through the other core",
+  () => {
+    const { kernel } = makeWorld()
+    const pages = spyOn(kernel.core!, "countMemory").mockReturnValue(undefined)
+    const memories = spyOn(kernel.core!, "countMemories").mockReturnValue(undefined)
+    try {
+      expect(() => countPages(kernel, 3)).toThrow("the host did not count the pages")
+      expect(() => countMemories(kernel, 1)).toThrow("the host did not count the memories")
+      expect(kernel.memoryHeld()).toBe(0)
+      expect(kernel.memoriesHeld()).toBe(0)
+    } finally {
+      pages.mockRestore()
+      memories.mockRestore()
+    }
+  },
+)
 
 test("a reservation only moves to an empty slot, and never from an empty one", () => {
   const { kernel, tasks } = makeWorld()

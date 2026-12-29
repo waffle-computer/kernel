@@ -284,7 +284,9 @@ test("a memory grows only by what is counted for it, and what the engine refuses
   // There is room for that, but the engine lets it have only `ONE`.
   expect(() => grow(ONE + 1)).toThrow()
   expect(sizes()).toEqual([PAGES, PAGES, PAGES])
-  expect(memoryCalls(kernel).keepMemory(other.slot, needs({ pages: ONE - PAGES }), ALL_ROOM)).toBe(true)
+  expect(memoryCalls(kernel).keepMemory(other.slot, needs({ pages: ONE - PAGES }), ALL_ROOM)).toBe(
+    true,
+  )
   expect(() => grow(PAGES + 2)).toThrow()
   expect(sizes()).toEqual([PAGES, PAGES, ONE])
   expect(grow(PAGES + 1)).toBe(PAGES)

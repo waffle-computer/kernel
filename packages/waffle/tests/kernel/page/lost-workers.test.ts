@@ -123,7 +123,9 @@ test("what was kept for forks in it is free again", async () => {
   ] as const) {
     const inside = workerOf(system, number)
     inside.begin()
-    expect(memoryCalls(inside).keepMemory(createHost(inside, number), needs({ pages }), ALL_ROOM)).toBe(true)
+    expect(
+      memoryCalls(inside).keepMemory(createHost(inside, number), needs({ pages }), ALL_ROOM),
+    ).toBe(true)
   }
   expect(kernel.sharedHeld()).toBe(17)
   workers[SECOND]!.vanish()

@@ -8,7 +8,15 @@ import {
   NONE,
   type Task,
 } from "../../../kernel/core.ts"
-import { ALL_ROOM, giveMemory, GROWTH_LIMITS, needs, memoryCalls, setMemoryLimit, giveUpKept } from "../given-memory.ts"
+import {
+  ALL_ROOM,
+  giveMemory,
+  GROWTH_LIMITS,
+  needs,
+  memoryCalls,
+  setMemoryLimit,
+  giveUpKept,
+} from "../given-memory.ts"
 import { chooseForFile } from "../scene.ts"
 import { answering, GONE, makeWorld, newTask, newWorker, OTHER, USERS } from "../world.ts"
 import { auditKernel } from "../audit/kernel.ts"
