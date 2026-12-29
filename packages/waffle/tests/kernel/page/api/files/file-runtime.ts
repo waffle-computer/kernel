@@ -58,6 +58,7 @@ export interface FileRuntime {
   readonly filesystem: Runtime["filesystem"]
   readonly life: Life | undefined
   /** The page's own, to look at. */
+  readonly kernel: Kernel
   readonly files: PageFiles
   /** Other programs, and root. */
   readonly beside: Beside
@@ -160,6 +161,7 @@ export async function fileRuntime({
     runtime,
     life,
     filesystem: runtime.filesystem,
+    kernel,
     files,
     beside,
     core,

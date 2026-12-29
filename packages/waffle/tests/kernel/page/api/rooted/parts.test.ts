@@ -1,5 +1,5 @@
 /** What no call of a product shows, because the page would find it a little later by itself. */
-import { afterAll, afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { Whence } from "../../../../../kernel/abi/wire.ts"
 import { Folder } from "../../../../../kernel/page/own/rooted/folder.ts"
 import { FileLocks, type LockOrder } from "../../../../../kernel/page/own/rooted/locks.ts"
@@ -7,7 +7,7 @@ import { OpenedFile, openIn } from "../../../../../kernel/page/own/rooted/opened
 import { Session } from "../../../../../kernel/page/own/rooted/session.ts"
 import { Links } from "../../../../../kernel/page/own/rooted/walk.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
-import { Kernel, LockKind, LockMode, OpenFlag, PAGE_OWNER } from "../../../core.ts"
+import { LockKind, LockMode, OpenFlag } from "../../../core.ts"
 import { errnoOf } from "../files/file-runtime.ts"
 import { abortable, endAll, processes, start } from "./product.ts"
 import { chooseForFile } from "../../../scene.ts"
@@ -35,10 +35,8 @@ test("the end waits for what somebody closes just now", async () => {
 })
 test("whoever waits for a lock hears at once that nobody wants it, and the locks' process ends", async () => {
   const all = await start()
-  const { filesystem, files, memory, at } = all
+  const { filesystem, files, kernel } = all
   await filesystem.writeFile("/data", "0123456789")
-  const kernel = new Kernel(memory, at, PAGE_OWNER + 4)
-  kernel.mutex.mayPark = false
   kernel.handles = files
   const before = processes(all)
   const session = new Session(files)
@@ -90,6 +88,16 @@ test("whoever waits for a lock hears at once that nobody wants it, and the locks
   expect(await last).toBe(Errno.EINTR)
   await Promise.all([one.close(), other.close(), folder.close()])
   await session.end()
-  await locks.stop()
+  // A second kernel with no page core would silently end this process in TypeScript.
+  const ended = all.core && spyOn(all.core.needed, "end")
+  try {
+    await locks.stop()
+    if (ended) {
+      expect(ended).toHaveBeenCalledTimes(1)
+      expect(ended.mock.results[0]!.value).toBeDefined()
+    }
+  } finally {
+    ended?.mockRestore()
+  }
   expect(processes(all)).toBe(before)
 })
