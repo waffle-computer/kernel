@@ -1,7 +1,7 @@
 /** What a call that is made in Rust needs JavaScript for: putting the program's stack aside until its wake word moves, and running its signal handlers. */
 import { ofShared, ofWall } from "../../store/clock.ts"
 import { BLOCK, GONE } from "../abi/calls.ts"
-import { type BlockingImport, type Placement, Restart, type Seat } from "../abi/placement.ts"
+import { NO_DEADLINE, type BlockingImport, type Placement, Restart, type Seat } from "../abi/placement.ts"
 import { EINTR } from "../abi/wire.ts"
 import type { CombinedCalls } from "../core-ts/combined/calls.ts"
 import { alarmOf } from "../core-ts/combined/kernel/alarms.ts"
@@ -9,7 +9,11 @@ import type { Task } from "../core-ts/combined/task.ts"
 import { handles } from "./handling.ts"
 
 /** Imports of the module beside a program, see `host` in `crates/kernel/bridge/src/host.rs`. */
-export type Waits = Readonly<
+export type ResumeWrite = (fd: number, from: number, left: number, socket: number) => number
+export type Waits = {
+  readonly writing?: (resume: ResumeWrite) => WebAssembly.ImportValue
+  readonly wait_again?: WebAssembly.ImportValue
+} & Readonly<
   Record<
     | "wait"
     | "wait_once"
@@ -85,6 +89,25 @@ export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Place
     return result === GONE ? GONE : -result
   }
   return {
+    writing: (resume) => placement.blocking(seat, {
+      arity: 5,
+      restart: Restart.NOHAND,
+      interrupted: () => seat.progress || -1,
+      call(seen, fd, at, leftBytes, socket) {
+        if (seat.deadline === NO_DEADLINE) {
+          seat.deadline = seat.proc.deadline = Infinity
+          calls.kernel.parkedAt = seen
+          seat.proc.forChild = false
+          return BLOCK
+        }
+        const result = resume(fd, at + seat.progress, leftBytes - seat.progress, socket)
+        if (result >= 0) return seat.progress + result
+        seat.progress += ~result
+        seat.proc.deadline = Infinity
+        return BLOCK
+      },
+    }),
+    wait_again: ((seen: number) => {calls.kernel.parkedAt = seen}) as WebAssembly.ImportValue,
     wait: wait(Restart.SYS),
     wait_once: wait(Restart.NOHAND),
     wait_on: wait(Restart.NOINTR),

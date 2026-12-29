@@ -769,19 +769,43 @@ pub fn write_pieces(
 #[inline(always)]
 fn through_block(tries: &mut Tries, stream: Stream, pieces: &mut Pieces, left: u32) -> Tried {
     let Stream { fd, is_socket } = stream;
-    let lent = tries.after(kernel::take_block(
-        caller(),
-        fd,
-        left,
-        tries.how(),
-        is_socket,
-    ));
+    let reply = kernel::take_block(caller(), fd, left, tries.how(), is_socket);
+    #[cfg(not(feature = "lane"))]
+    if tries.how() & step::LATER != 0
+        && left > limits::BLOCK_BYTES as u32
+        && let Err(abi::StopOf::NotYet(seen)) = reply.result()
+        && let Some(from) = pieces.remaining(left)
+        && host::may_sleep()
+    {
+        let moved = host::write_more(seen, fd, from.place(left), left, is_socket);
+        if moved > 0 {
+            pieces.skip(moved as u32);
+            return Tried::Done(moved as u32);
+        }
+        if moved < 0 {
+            return Tried::Failed(Errno::EINTR.into());
+        }
+        return Tried::Again;
+    }
+    let lent = tries.after(reply);
     let Tried::Done(room) = lent else {
         return lent;
     };
     if room == 0 {
         return Tried::Done(0);
     }
+    if let Some(filled) = publish(fd, pieces, room) {
+        return Tried::Done(filled);
+    }
+    // Another writer won. A call that has not begun looks the descriptor up again.
+    if !tries.has_begun() {
+        let_go_of_files();
+    }
+    Tried::Done(0)
+}
+
+#[inline(always)]
+fn publish(fd: i32, pieces: &mut Pieces, room: u32) -> Option<u32> {
     let mut ahead = *pieces;
     let block = Lent::last();
     let filled = ahead.lower(block, room);
@@ -789,12 +813,41 @@ fn through_block(tries: &mut Tries, stream: Stream, pieces: &mut Pieces, left: u
     let finish = || kernel::finish_write(caller(), fd, block.block, filled, step::AGAIN);
     if matches!(once_free(finish), Some(Ok(1))) {
         *pieces = ahead;
-        return Tried::Done(filled);
+        return Some(filled);
     }
-    // Somebody else has written meanwhile, or nobody reads any more. A call that has not begun looks its descriptor up anew, as after a
-    // handler. Or the next step would be in the file that another thread has put there, and those after it in the one it has kept.
-    if !tries.has_begun() {
-        let_go_of_files();
+    None
+}
+
+/// A wake in the promise. A negative result means the complement of the progress so far and another sleep.
+#[cfg(not(feature = "lane"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn resume_write(fd: i32, at: u32, bytes: u32, is_socket: bool) -> i32 {
+    let Some(from) = Span::of(at, bytes) else {
+        return 0;
+    };
+    let mut pieces = Pieces::one(from);
+    let mut done = 0;
+    let how = step::MORE | step::LATER | step::AGAIN;
+    while bytes - done > area::STAGE_BYTES {
+        let reply = kernel::take_block(caller(), fd, bytes - done, how, is_socket);
+        let room = match reply.result() {
+            Err(abi::StopOf::NotYet(seen)) => return park(seen, done),
+            Ok(room) if room > 0 => room,
+            _ => break,
+        };
+        let Some(n) = publish(fd, &mut pieces, room) else {
+            break;
+        };
+        done += n;
+        if crate::turns::is_used_up_by(done) {
+            break;
+        }
     }
-    Tried::Done(0)
+    done as i32
+}
+#[cfg(not(feature = "lane"))]
+#[inline(always)]
+fn park(seen: abi::Seen, done: u32) -> i32 {
+    host::wait_again(seen);
+    !(done as i32)
 }

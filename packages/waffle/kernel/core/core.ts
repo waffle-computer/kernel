@@ -15,7 +15,7 @@ import { THROWN } from "../abi/module-shape.ts"
 import { Part } from "./part.ts"
 import { Answer, Caller } from "./shared-numbers.ts"
 import { addressesOf, areaOf, HeldPages, type Tables } from "./tables.ts"
-import { type Waits, waitsOf } from "./waits.ts"
+import { type ResumeWrite, type Waits, waitsOf } from "./waits.ts"
 
 /** Compiled once by the page and sent to every Worker, with the memory that has the tables. */
 export interface CoreModules extends Tables {
@@ -415,18 +415,21 @@ export class RustCore extends HostCalls {
     )
     const slot = (): number => (exports.current as WebAssembly.Global).value & Caller.SLOT
     this.inFolder?.(slow, { memory, pages, slot, broken })
+    let resume: ResumeWrite
+    const writing = waits.writing?.((fd, at, left, socket) => resume(fd, at, left, socket))
     const { exports } = new WebAssembly.Instance(
       isShared ? this.modules.sharedBridge : this.modules.bridge,
       {
         program: { memory, pages },
         kernel: this.kernel,
         stage: this.copies(memory),
-        host: waits,
+        host: { ...waits, write_more: writing ?? missing, wait_again: waits.wait_again ?? missing },
         slow,
         turns: { budget, broken, [THROWN[1]]: JS_TAG },
         ...this.test(memory),
       },
     )
+    resume = exports.resume_write as ResumeWrite
     for (const { whole, from, name } of wanted)
       if (from?.[name] && (isShared || !WAITS.has(name))) from[name] = exports[whole]!
     return new Beside(exports as unknown as BridgeExports, this)

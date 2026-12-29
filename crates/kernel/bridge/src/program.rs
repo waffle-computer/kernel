@@ -564,6 +564,11 @@ impl Pieces {
             current: bytes,
         }
     }
+    /// The rest of this call when it is in the piece already checked by the caller.
+    #[inline(always)]
+    pub fn remaining(&self, left: u32) -> Option<Span> {
+        (self.current.bytes >= left).then(|| self.current.first(left))
+    }
     /// The next bytes that are together, `most` of them or fewer, and none at the end. A piece that another thread has put outside
     /// the memory since `of` looked ends the list.
     #[inline(always)]
