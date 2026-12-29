@@ -3,6 +3,7 @@ import { OpenFlag, PAGE, StoreErrno } from "../../kernel/core.ts"
 import { SEGMENT, SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
+import { expectPages, expectSync } from "./checked.ts"
 import { mounted, type Sizes } from "../mounted.ts"
 
 await chooseForFile(afterAll)
@@ -29,13 +30,12 @@ test.each([
   /** Blocks for contents, beside four segments, the pages in memory and a new tree with its map. */
   const left = (): number =>
     (space.segments - 4) * SEGMENT_BLOCKS - space.contents - SIZES.pages - index.tree.nodes - 8
-  const save = (): void => expect(store.sync()).toBe(0)
   for (let i = 0; i < FILES; i++) {
     const fd = store.open(name(0, i), NEW, 0o644)
     expect(fd).toBeGreaterThan(0)
     expect(store.close(fd)).toBe(0)
   }
-  save()
+  expectSync(store)
   const big = store.open("/big", NEW, 0o644)
   expect(big).toBeGreaterThan(0)
   let pages = 0
@@ -49,12 +49,12 @@ test.each([
   for (let i = 0; i < 6; i++) {
     while (disk.step());
     add(1)
-    save()
+    expectSync(store)
   }
   disk.checkpointAt = Infinity
   while (space.segments < MIB || left() > 250) {
     add(32)
-    save()
+    expectSync(store)
   }
   if (isTreeOnItsWay) {
     disk.checkpointAt = 0
@@ -63,24 +63,18 @@ test.each([
   }
   for (let i = 0; i < FILES; i++)
     expect(store.rename(name(0, i), name(1, i))).toBe(0)
-  save()
+  expectSync(store)
   expect(left()).toBeGreaterThan(200)
   add(1)
-  save()
+  expectSync(store)
   expect(store.close(big)).toBe(0)
 
   const { store: saved } = mounted(file.crashed(() => false), SIZES)
-  for (const i of [0, FILES - 1]) {
+  for (let i = 0; i < FILES; i++) {
     expect(saved.open(name(0, i), OpenFlag.READ, 0)).toBe(-StoreErrno.NOENT)
     const fd = saved.open(name(1, i), OpenFlag.READ, 0)
     expect(fd).toBeGreaterThan(0)
     expect(saved.close(fd)).toBe(0)
   }
-  const fd = saved.open("/big", OpenFlag.READ, 0)
-  expect(fd).toBeGreaterThan(0)
-  expect(saved.size(fd)).toBe(pages * PAGE)
-  const last = new Uint8Array(PAGE)
-  expect(saved.read(fd, last, (pages - 1) * PAGE)).toBe(PAGE)
-  expect(last.every((byte) => byte === 1)).toBe(true)
-  expect(saved.close(fd)).toBe(0)
+  expectPages(saved, "/big", Array<number>(pages).fill(1))
 })

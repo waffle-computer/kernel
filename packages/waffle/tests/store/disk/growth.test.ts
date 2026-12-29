@@ -4,6 +4,7 @@ import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
+import { expectPages, expectRemoved, expectSync } from "./checked.ts"
 import { mounted } from "../mounted.ts"
 import type { Programs } from "../programs.ts"
 
@@ -75,21 +76,15 @@ class Files {
       this.file.crashed(() => false),
       SIZES,
     )
-    const found = new Uint8Array(this.pages.length)
-    const into = new Uint8Array(PAGE)
-    for (let page = 0; page < found.length; page++) {
-      const h = store.open(`/${Math.floor(page / FILE_PAGES)}`, OpenFlag.READ, 0)
-      if (h === -StoreErrno.NOENT) continue
-      expect(h).toBeGreaterThan(0)
-      into.fill(0)
-      const count = store.read(h, into, (page % FILE_PAGES) * PAGE)
-      expect(store.close(h)).toBe(0)
-      if (count === 0) continue
-      expect(count).toBe(PAGE)
-      found[page] = into[0]!
-      expect(into.every((byte) => byte === into[0])).toBe(true)
+    for (let file = 0; file < FILES; file++) {
+      const path = `/${file}`
+      const first = file * FILE_PAGES
+      const values = Array.from(this.pages.subarray(first, first + FILE_PAGES))
+      // A written page always has a nonzero value. Zeros before the last one are holes.
+      values.length = values.findLastIndex((value) => value !== 0) + 1
+      if (values.length) expectPages(store, path, values)
+      else expect(store.open(path, OpenFlag.READ, 0)).toBe(-StoreErrno.NOENT)
     }
-    expect(found).toEqual(this.pages)
   }
 }
 /** What the disk Worker does before each turn. */
@@ -226,7 +221,7 @@ test("a save that needs room asks for it, however short ago the disk did not let
 /** Delete that file, and save small changes until the volume's file gets shorter. */
 function deleteLarge(file: MemoryFile, store: Programs, disk: SharedDisk): void {
   const size = file.getSize()
-  expect(store.unlink("/large")).toBe(0)
+  expectRemoved(store, "/large")
   expect(store.open("/large", OpenFlag.READ, 0)).toBe(-StoreErrno.NOENT)
   for (let i = 0; file.getSize() >= size; i++) {
     if (i > 100) throw new Error("the file never got shorter")
@@ -257,7 +252,6 @@ test("a volume with very many names keeps room for its next tree when its file g
   const file = new MemoryFile()
   const { store, disk } = mounted(file, sizes)
   const create = OpenFlag.CREAT | OpenFlag.WRITE
-  const save = (): void => expect(store.sync()).toBe(0)
   for (let i = 0; i < DIRECTORIES; i++) {
     expect(store.mkdir(`/d${i}`, 0o755)).toBe(0)
     for (let j = 0; j < NAMES_IN_EACH; j++) {
@@ -265,7 +259,7 @@ test("a volume with very many names keeps room for its next tree when its file g
       expect(h).toBeGreaterThan(0)
       expect(store.close(h)).toBe(0)
     }
-    save()
+    expectSync(store)
   }
   // More than the segments that stay free beside what is promised.
   expect(disk.volume.index.tree.nodes).toBeGreaterThan(6 * SEGMENT_BLOCKS)
@@ -275,7 +269,7 @@ test("a volume with very many names keeps room for its next tree when its file g
   const pieces = 200
   for (let i = 0; i < pieces; i++) {
     expect(store.write(h, piece, i * piece.length)).toBe(piece.length)
-    save()
+    expectSync(store)
   }
   expect(store.size(h)).toBe(pieces * piece.length)
   expect(store.close(h)).toBe(0)
