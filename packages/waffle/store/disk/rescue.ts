@@ -121,12 +121,21 @@ export function rescueLater(
     index.apply(words, NOBODY)
   }
   markLost(index.tree, [{ from: START, to: END }], Infinity)
-  return show(memory, at, owner, fixed, roots.whole[0]!, index, {
-    nodes: 0,
-    isLogCut: true,
-    namesWithoutFile: 0,
-    filesWithoutName: 0,
-  }, make)
+  return show(
+    memory,
+    at,
+    owner,
+    fixed,
+    roots.whole[0]!,
+    index,
+    {
+      nodes: 0,
+      isLogCut: true,
+      namesWithoutFile: 0,
+      filesWithoutName: 0,
+    },
+    make,
+  )
 }
 
 /**
@@ -175,27 +184,34 @@ function show(
   showRoot(index, w, at, new Words())
   const space = new Space(file)
   const place: LogPlace = { segment: 1, at: 0, group: 0, sum: 0 }
-  const disk = new SharedDisk(memory, at, owner, {
-    space,
-    index,
-    log: new SegmentLog(space, idOf(root), place),
-    root: new Root(file, root, root),
-    mapBlocks: [],
-    leftovers: new Int32Array(0),
-    nameless: [],
-    folders: [],
-    isNew: false,
-    latest: nsAt(index.latest, 0),
-    loss: undefined,
-    doubt: undefined,
-    beforeLast: index.latest,
-    kept: new Kept(space, undefined, []),
-    held: new Held(space),
-    hasGap: false,
-    clear: Clear.ON_REPEAT,
-    highest: 0,
-    repeat: readOnly,
-  }, 0, make)
+  const disk = new SharedDisk(
+    memory,
+    at,
+    owner,
+    {
+      space,
+      index,
+      log: new SegmentLog(space, idOf(root), place),
+      root: new Root(file, root, root),
+      mapBlocks: [],
+      leftovers: new Int32Array(0),
+      nameless: [],
+      folders: [],
+      isNew: false,
+      latest: nsAt(index.latest, 0),
+      loss: undefined,
+      doubt: undefined,
+      beforeLast: index.latest,
+      kept: new Kept(space, undefined, []),
+      held: new Held(space),
+      hasGap: false,
+      clear: Clear.ON_REPEAT,
+      highest: 0,
+      repeat: readOnly,
+    },
+    0,
+    make,
+  )
   failForGood(w)
   return { disk, missing }
 }
