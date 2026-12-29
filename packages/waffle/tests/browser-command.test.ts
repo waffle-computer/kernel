@@ -103,6 +103,29 @@ setInterval(() => {}, 1000);
   HANG_CAP_MS,
 )
 
+// Each row gives the parent IDs seen in one poll, in order. A missing guard has no /proc entry.
+const guard = process.pid + 1
+const launcher = guard + 1
+const adopter = launcher + 1
+const missing = -1
+for (const [name, parents, expected] of [
+  ["both alive", [guard, launcher], undefined],
+  ["guard already gone", [adopter], "its guard exited"],
+  ["guard disappears between reads", [guard, missing, adopter], "its guard exited"],
+  ["launcher exits alone", [guard, adopter, guard], "its launcher exited"],
+  ["launcher exits then guard exits before recheck", [guard, adopter, adopter], "its guard exited"],
+] as const)
+  linuxTest(`browser supervisor parent check with ${name}`, async () => {
+    const { parentExit } = await import("../scripts/browser-supervisor.ts")
+    const reads: number[] = []
+    const reason = parentExit(guard, launcher, (pid) => {
+      reads.push(pid)
+      return parents[reads.length - 1]!
+    })
+    expect(reason).toBe(expected)
+    expect(reads).toEqual([process.pid, guard, process.pid].slice(0, parents.length))
+  })
+
 type ContainedMode =
   | "normal"
   | "fast-exit"

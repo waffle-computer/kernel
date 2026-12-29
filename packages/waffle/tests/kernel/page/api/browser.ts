@@ -101,11 +101,12 @@ async function locksNow() {
 
 const pageCases = {
   list: () =>
-    Array.from(all, ([name, { fails, failsInTypeScript, isLarge = false }]) => ({
+    Array.from(all, ([name, { fails, failsInTypeScript, isLarge = false, limitMs }]) => ({
       name,
       fails,
       failsInTypeScript,
       isLarge,
+      limitMs,
     })),
   /** Answers what is wrong, or nothing. The volumes that the case has made are gone then. */
   async run(name: string): Promise<string | undefined> {

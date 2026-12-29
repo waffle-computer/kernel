@@ -13,19 +13,31 @@ const fail = (error: unknown): never => {
   throw error
 }
 
+/** The other Worker may run immediately before a hold, as well as between the core's steps. */
+class FilesOfPage extends PageFiles {
+  beforeHold: (() => void) | undefined
+  override begin(): void {
+    this.beforeHold?.()
+    super.begin()
+  }
+}
+
 export class OwnPage {
-  readonly files: PageFiles
+  readonly files: FilesOfPage
   readonly core: PageCore
   readonly rust: PageFilesInRust
   /** `step` runs at every step of what the page does. */
-  constructor(world: World, step?: () => void) {
+  constructor(
+    readonly world: World,
+    step?: () => void,
+  ) {
     const own = newWorker(world.kernel.memory, world.at, PAGE_OWNER, world.tasks, step)
     const { kernel } = own
     kernel.mutex.mayPark = own.files.lock.mayPark = false
     const core = kernel.core as RustCore
     this.core = new PageCore(kernel, core.modules, fail, () => core)
     this.rust = new PageFilesInRust(this.core)
-    this.files = new PageFiles(kernel.memory, world.at, new LastCalls(0), this.rust)
+    this.files = new FilesOfPage(kernel.memory, world.at, new LastCalls(0), this.rust)
   }
   /** All that is known of a file, also when its contents changed last. `FilesInRust.stat` leaves that out. */
   factsOf(path: string): StoreStat {

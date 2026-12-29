@@ -95,7 +95,7 @@ function tryOne(fills: readonly OrderFor[], one: OrderFor, isOnDisk: boolean): r
     equal("one more with the disk", answer, 0)
     equal("for what it asked first", first, String(LOAD_ROOM))
   }
-  const files = treeOf(world, new Map(), isOnDisk ? () => void near?.disk.serveLoads() : undefined)
+  const files = treeOf(world, new Map(), near?.disk.loader)
   const isThere = files.some((line) => line.startsWith(`${path}: `))
   equal("it is there", isThere, isOnDisk)
   near?.end()

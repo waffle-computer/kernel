@@ -29,6 +29,8 @@ export interface PageCase extends Fails {
   readonly right: unknown
   /** It fills a GiB of memory, see `isLarge` in `tests/programs/case.ts`. */
   readonly isLarge?: boolean
+  /** Outer guard for a case that limits its steps separately. */
+  readonly limitMs?: number
   got(place: Place): Promise<unknown>
 }
 /** One runtime, and what it holds. */

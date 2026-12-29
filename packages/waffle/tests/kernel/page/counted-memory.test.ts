@@ -185,6 +185,25 @@ test("Workers may take what is left of the page's limit, and it counts once", ()
   counted.add(50 * PAGE)
   expect(left()).toBe(0)
 })
+test("a refused Worker report cannot give its memory to another Worker", () => {
+  const most = 4160
+  const spare = 6
+  const { counted, ledger } = countedOn(atMost((most + spare) * PAGE))
+  const { kernel, left, makes } = workers()
+  const page = new PageAllowance(counted, kernel)
+  expect(makes(most)).toBeDefined()
+  // A fixed buffer takes the last page before the Worker reports its memory.
+  const release = counted.add((spare + 1) * PAGE)
+  expect(() => page.count(most)).toThrow(SharedMemoryAdmissionError)
+  release()
+  expect(reserved(ledger)).toBe(0)
+  expect(left()).toBe(spare)
+  expect(makes(most)).toBeUndefined()
+  expect(makes(spare)).toBeDefined()
+  page.count(spare)
+  expect(left()).toBe(0)
+  counted.end()
+})
 test("once a runtime is over its limit follows nothing any more, and the next one has all of it", () => {
   const platform = atMost(100 * PAGE)
   const { ledger, counted } = countedOn(platform)

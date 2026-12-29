@@ -2,7 +2,7 @@ import type { KernelLayout } from "../core.ts"
 import { isolationRules } from "./isolation.ts"
 import type { KernelTables } from "./processes.ts"
 import type { Tables } from "./tables.ts"
-import { check, type Locked } from "./store.ts"
+import { check, checkHeld, type Locked } from "./store.ts"
 import { auditKernel } from "./kernel.ts"
 import { auditFiles } from "./files.ts"
 
@@ -17,10 +17,14 @@ export function brokenRules(kernel: KernelTables, files: Tables): string[] {
 
 /** Every rule that also holds while programs run. The caller has the lock, and has it no more afterwards. */
 export function brokenRulesLocked(kernel: KernelTables, files: Required<Locked>): string[] {
-  return auditKernel(kernel, { locked: true }).concat(
-    isolationRules(kernel, files, false),
-    check(files),
-  )
+  try {
+    return auditKernel(kernel, { locked: true }).concat(
+      isolationRules(kernel, files, false),
+      checkHeld(files),
+    )
+  } finally {
+    files.lock.drop()
+  }
 }
 
 /** After a simulation ends there is no Worker to instantiate or lock to acquire. */

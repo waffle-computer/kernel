@@ -45,13 +45,17 @@ function checkOwners(tables: KernelTables, owned: Int32Array, wrong: string[]): 
     let seen = 0
     let watch = words[row + V.State] === InotifyState.FREE ? 0 : words[row + V.Watches]!
     while (watch && seen < MAX_FILE_WATCHES) {
-      seen++
       const at = watchAt(tables, watch)
+      if (words[at + W.Owner] !== inotify + 1) {
+        wrong.push(`inotify ${inotify} does not own watch ${watch}`)
+        break
+      }
+      seen++
       if (words[at + W.Inode] === 0) leaving++
       else own++
       watch = words[at + W.Next]!
     }
-    if (watch) wrong.push(`inotify ${inotify} has a cyclic list`)
+    if (watch && seen === MAX_FILE_WATCHES) wrong.push(`inotify ${inotify} has a cyclic list`)
     if (own !== owned[inotify])
       wrong.push(`inotify ${inotify} has ${own} watches, ${owned[inotify]} are its`)
   }
