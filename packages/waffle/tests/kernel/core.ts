@@ -160,7 +160,13 @@ export {
   TermiosWord,
 } from "../../kernel/core-ts/terminals/kernel/termios.ts"
 export { MAX_SOCKETS } from "../../kernel/core-ts/terminals/kernel/rows.ts"
-export { BLOCK_BASE, HandleField, MAX_FILES, SOCKET_BASE, TERMINAL_BASE } from "./core/row-layout.ts"
+export {
+  BLOCK_BASE,
+  HandleField,
+  MAX_FILES,
+  SOCKET_BASE,
+  TERMINAL_BASE,
+} from "./core/row-layout.ts"
 
 /** What `flock` can ask for. */
 export enum Flock {
