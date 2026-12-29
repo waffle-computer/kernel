@@ -4,7 +4,7 @@
  * `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/proc-names.ts [SEEDS]`.
  */
 import { Core, coreNamed } from "./builds.ts"
-import { History, RECORDED } from "./proc-history.ts"
+import { History, type Proposal, RECORDED } from "./proc-history.ts"
 import { changes } from "./order-answers.ts"
 import { positiveCount } from "./counts.ts"
 import { parkPlacement } from "../../../kernel/abi/placement.ts"
@@ -22,7 +22,6 @@ import { asText, NOBODY, Scene } from "./proc-scene.ts"
 import { checkStores, saveReached, strayStores } from "./store-check.ts"
 import { chooseCore } from "./version.ts"
 
-const SEEDS = positiveCount(process.argv[2] ?? RECORDED, "seed count")
 const PATHS = 200
 const LISTS = 10
 const OPENS = 20
@@ -349,32 +348,36 @@ class Names extends Scene {
   }
 }
 
-stopClock()
-const chosen = coreNamed(process.env.LAB_CORE)
-await chooseCore(chosen, coreFile)
-await checkStores(process.env.LAB_CORE)
-const begun = performance.now()
-for (let seed = 1; seed <= SEEDS; seed++) {
-  clock.now += seed
-  const before = wrong.length
-  const history = new History(seed)
-  new Names(new Dice(seed), history).play()
-  if (seed > RECORDED) {
-    await chooseCore(chosen === Core.RUST ? Core.CHECKED : Core.RUST, coreFile)
-    new Names(new Dice(seed), new History(seed, history.lines)).play()
-    await chooseCore(chosen, coreFile)
+export async function runNames(proposal?: Proposal): Promise<void> {
+  const seeds = proposal ? RECORDED : positiveCount(process.argv[2] ?? RECORDED, "seed count")
+  stopClock()
+  const chosen = coreNamed(process.env.LAB_CORE)
+  await chooseCore(chosen, coreFile)
+  await checkStores(process.env.LAB_CORE)
+  const begun = performance.now()
+  for (let seed = 1; seed <= seeds; seed++) {
+    clock.now += seed
+    const before = wrong.length
+    const history = new History(seed, undefined, proposal)
+    new Names(new Dice(seed), history).play()
+    if (seed > RECORDED) {
+      await chooseCore(chosen === Core.RUST ? Core.CHECKED : Core.RUST, coreFile)
+      new Names(new Dice(seed), new History(seed, history.lines)).play()
+      await chooseCore(chosen, coreFile)
+    }
+    if (wrong.length > before) wrong.push(`(seed ${seed})`)
   }
-  if (wrong.length > before) wrong.push(`(seed ${seed})`)
+  await saveReached()
+  const bad = wrong.concat(Array.from(strayStores))
+  const kinds = Array.from(seen, ([kind, count]) => `${kind}: ${count}`)
+    .toSorted()
+    .join("\n")
+  const took = Math.round(performance.now() - begun)
+  console.log(
+    bad.length === 0
+      ? `ok: ${seeds * PATHS} paths and ${seeds * CHANGES} changes, ${took} ms.\n${kinds}`
+      : `WRONG\n${bad.slice(0, 40).join("\n")}\n${kinds}`,
+  )
+  if (bad.length) throw new Error("proc name checks failed")
 }
-await saveReached()
-const bad = wrong.concat(Array.from(strayStores))
-const kinds = Array.from(seen, ([kind, count]) => `${kind}: ${count}`)
-  .toSorted()
-  .join("\n")
-const took = Math.round(performance.now() - begun)
-console.log(
-  bad.length === 0
-    ? `ok: ${SEEDS * PATHS} paths and ${SEEDS * CHANGES} changes, ${took} ms.\n${kinds}`
-    : `WRONG\n${bad.slice(0, 40).join("\n")}\n${kinds}`,
-)
-process.exit(bad.length === 0 ? 0 : 1)
+if (import.meta.main) await runNames()
