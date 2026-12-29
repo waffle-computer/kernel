@@ -2,6 +2,7 @@
  * A long file is emptied in several steps, and others can use the files between two of them. Then the one that a call has begun
  * with may have another name, and its name may mean another file. A call empties one file to its end, and no other one.
  */
+import { closeOrphans } from "../in-typescript.ts"
 import { handlesOf, orphansOf } from "../audit/handles.ts"
 import { handleOf as handleOfRow } from "../audit/files.ts"
 import "../../../kernel/core-install.ts"
@@ -252,7 +253,7 @@ function sizeAfterwards(judge: World, openBefore: number, nextFd: number): numbe
     files.mend()
     files.lock.drop()
   }
-  for (const handle of orphansOf(files, WORKER)) expect(files.close(handle)).toBe(0)
+  closeOrphans(judge, WORKER)
   expect(broken(judge)).toEqual([])
   const stat = newStat()
   files.actFor(0, 0)

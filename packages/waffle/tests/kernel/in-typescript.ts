@@ -2,7 +2,16 @@
 import { orphansOf } from "./audit/handles.ts"
 import type { Order } from "../../kernel/core/making.ts"
 import { InTypeScript } from "./core/made-in-typescript.ts"
-import { LockKind, LockMode, type Locks, NO_END, OpenFlag, ROOT_INO, Volumes } from "./core.ts"
+import {
+  HandleField,
+  LockKind,
+  LockMode,
+  type Locks,
+  NO_END,
+  OpenFlag,
+  ROOT_INO,
+  Volumes,
+} from "./core.ts"
 import type { World } from "./world.ts"
 
 type Files = Pick<World, "files">
@@ -25,7 +34,12 @@ export function takeOverInTypeScript({ files }: Files, gone: number): void {
 }
 /** TypeScript opens a file for a call that names it, and a Worker may have ended before it could close that. The page does the same. */
 export function closeOrphans({ files }: Files, gone: number): void {
-  for (const handle of orphansOf(files, gone)) files.close(handle)
+  for (const handle of orphansOf(files, gone)) {
+    const result = files.close(handle)
+    const row = files.at.handle + handle * HandleField.WORDS
+    if (result !== 0 || files.w[row + HandleField.INODE] !== 0)
+      throw new Error(`could not close handle ${handle} of Worker ${gone}: ${result}`)
+  }
 }
 /** A handle on a file that no descriptor has. */
 export function openAlone({ files }: Files, path: string): number {

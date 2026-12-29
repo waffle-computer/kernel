@@ -21,7 +21,8 @@ import {
 } from "../core.ts"
 import { FT_DIR, FT_FILE } from "../../../kernel/abi/wire.ts"
 import { chooseForFile, testSteps } from "../scene.ts"
-import { answering, stopClock } from "../world.ts"
+import { orphansOf } from "../audit/handles.ts"
+import { answering, opensProgram, stopClock, WORKER } from "../world.ts"
 import { differences, type Tables } from "../compared-tables.ts"
 import {
   answersFile,
@@ -330,6 +331,20 @@ const mendsWrongly: Version = {
       if (kernel.file(slot, 0) >= 0) setProcessWord(kernel, slot, P.Gid, OTHER_GROUP)
   },
 }
+test("recovery closes a Worker’s own handle and exposes a change made after recovery", async () => {
+  const side = new Side(mendsWrongly, pipe, false)
+  const { world, task } = side.program
+  const { kernel, files } = world
+  expect(side.call()).toBe(0)
+  expect(kernel.file(task.slot, 0)).toBeGreaterThanOrEqual(0)
+  opensProgram(world, "/open/a")
+  expect(orphansOf(files, WORKER)).toHaveLength(1)
+  expect(kernel.proc(task.slot, P.Gid)).toBe(0)
+  await side.mend()
+  expect(orphansOf(files, WORKER)).toEqual([])
+  expect(kernel.proc(task.slot, P.Gid)).toBe(OTHER_GROUP)
+})
+
 /** The text is what the digests alone say of it. Without `m` nothing else is said before that. */
 type Fault = readonly [name: string, call: Case["call"], RegExp, faulty?: Version]
 const FAULTS: Readonly<Record<string, Fault>> = {
