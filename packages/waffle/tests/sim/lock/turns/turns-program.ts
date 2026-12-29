@@ -1,5 +1,5 @@
 /**
- * Workers that take the lock again and again and step aside each time, others that sleep for it, and a page that asks for it,
+ * Workers that take the lock again and again, others that sleep for it, and a page that asks for it,
  * gives up, and ends one of them. Two words change together under the lock, so whoever comes in while they differ sees a
  * change that is only half done.
  */
@@ -56,19 +56,6 @@ function listened(lock: SharedLock, { note, atRisk }: Context<TurnsPlan>): Share
 }
 const lockOf = (context: Context<TurnsPlan>): SharedLock =>
   listened(new SharedLock(storeWords(context.memories[0]!), context.me + 1), context)
-function write(context: Context<TurnsPlan>): void {
-  const { plan, note } = context
-  const lock = lockOf(context)
-  for (let step = 0; step < plan.steps; step++) {
-    note(N.WANTS)
-    lock.take()
-    change(context, plan.inside)
-    lock.drop()
-    note(N.ASIDE)
-    lock.stepAside()
-    note(N.ON)
-  }
-}
 /** A change with a lock of its own. */
 function oneChange(context: Context<TurnsPlan>): () => void {
   const lock = lockOf(context)
@@ -87,11 +74,12 @@ function oneInRust(context: Context<TurnsPlan>, wasm: WasmContext): () => void {
   const pair = new PairInRust(kernel, wasm, FIRST * WORD_BYTES, seenBy(me) * WORD_BYTES)
   return () => pair.change()
 }
-function want(context: Context<TurnsPlan>): void {
-  const { plan, note, pause, wasm } = context
+function work(context: Context<TurnsPlan>): void {
+  const { plan, me, pause, wasm } = context
+  const writer = me < plan.writers
+  const changes = writer ? plan.steps : plan.times
   const changeOnce = wasm ? oneInRust(context, wasm) : oneChange(context)
-  for (let time = 0; time < plan.times; time++) {
-    note(N.WANTS)
+  for (let time = 0; time < changes; time++) {
     try {
       changeOnce()
     } catch (error) {
@@ -99,6 +87,7 @@ function want(context: Context<TurnsPlan>): void {
       if (error instanceof Condemned) return
       throw error
     }
+    if (writer) continue
     for (let rest = 0; rest < plan.rests; rest++) pause()
   }
 }
@@ -247,8 +236,7 @@ export const subject: Subject<TurnsPlan> = {
       beMainThread()
       return new Page(context).run()
     }
-    if (me < plan.writers) write(context)
-    else want(context)
+    work(context)
     if (me === plan.lost) post(page, "through")
   },
   watch: (watching) => new TurnsWatch(watching),

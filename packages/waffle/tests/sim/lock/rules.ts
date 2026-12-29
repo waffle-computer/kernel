@@ -9,9 +9,6 @@ import { For, MICROSECONDS, Seen } from "./watch.ts"
 
 /** After this whoever sleeps for the lock looks by itself. */
 const PARK = 50 * MICROSECONDS
-/** So long a writer waits at the most until a page that asked has had the lock. */
-export const ASIDE_FOR_PAGE = 10 * MICROSECONDS
-
 export class LockRules {
   readonly owners: Owners
   readonly sleepers = new Sleepers()
@@ -38,20 +35,17 @@ export class LockRules {
   leaves({ actor }: Note): void {
     this.sleepers.leaves(actor)
   }
-  private sleeps({ actor, a, b, step }: Note): void {
-    const isForLock = (a as For) === For.LOCK
-    const isLimited = b <= (isForLock ? PARK : ASIDE_FOR_PAGE)
+  private sleeps({ actor, b, step }: Note): void {
     const detail = `actor ${actor} for ${b / MICROSECONDS} ms at step ${step}`
-    if (isForLock)
-      this.rules.always(
-        LockProperty.WOKEN,
-        (this.owners.word & LOCK_WAITERS) !== 0,
-        "somebody sleeps for the lock, and it does not say so to whoever frees it",
-        detail,
-      )
+    this.rules.always(
+      LockProperty.WOKEN,
+      (this.owners.word & LOCK_WAITERS) !== 0,
+      "somebody sleeps for the lock, and it does not say so to whoever frees it",
+      detail,
+    )
     this.rules.always(
       LockProperty.LIMITED,
-      isLimited,
+      b <= PARK,
       "somebody sleeps for longer than planned, and whoever should wake it may be gone",
       detail,
     )
@@ -60,9 +54,13 @@ export class LockRules {
     const missed = this.sleepers.missed(note)
     // Whoever had it is gone. The page may learn of that only with its next look, and then it frees the lock and wakes somebody.
     if (missed === For.LOCK && this.owners.isGone(this.owners.holder)) return
-    const what = missed === For.LOCK ? "the lock was free" : "somebody had a turn"
     const detail = `actor ${note.actor} at step ${note.step}`
-    this.rules.always(LockProperty.WOKEN, missed === undefined, `nobody said that ${what}`, detail)
+    this.rules.always(
+      LockProperty.WOKEN,
+      missed === undefined,
+      "nobody said that the lock was free",
+      detail,
+    )
   }
 
   /**

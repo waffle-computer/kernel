@@ -299,7 +299,6 @@ function save(context: Context<LivesPlan>): void {
   for (let i = 0; i < times; i++) {
     if (pair) pair.changeNames()
     else changeNames(files, context)
-    lock.stepAside()
     rest(restMs)
   }
 }
