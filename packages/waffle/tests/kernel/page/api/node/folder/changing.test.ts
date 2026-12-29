@@ -20,6 +20,7 @@ import {
   ENOTEMPTY,
   ENOTSUP,
   EPERM,
+  EROFS,
   EXDEV,
   FdFlag,
   FT_DIR,
@@ -276,6 +277,23 @@ test("a slash behind a name counts also when the path leads out of the folder ag
   const answers = ["/open/not-yet/", `${FOLDER}/../not-yet/`, `${FOLDER}/../not-yet`].map(symlink)
   expect(answers).toEqual([-ENOENT, -ENOENT, 0])
 })
+for (const readOnly of [false, true]) {
+  test.if(core !== Core.TYPESCRIPT)(
+    `link from the store checks the mounted destination before crossing devices (readOnly=${readOnly})`,
+    () => {
+      table.mounted({ ...table.mountedAs, readOnly })
+      const { by, seat } = world
+      const link = (name: string) =>
+        by.link(seat.proc, AT_CWD, "/open/a", false, AT_CWD, `${FOLDER}/${name}`)
+      expect([link("unused/"), link("unused"), link("file/")]).toEqual([
+        -ENOENT,
+        readOnly ? -EROFS : -EXDEV,
+        -EEXIST,
+      ])
+      expect(fs.existsSync(tree.at("unused"))).toBe(false)
+    },
+  )
+}
 test("both paths of a call can lead out of the folder, and in again", () => {
   const { by, seat } = world
   const { proc } = seat
