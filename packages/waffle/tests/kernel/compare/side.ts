@@ -69,11 +69,14 @@ import {
 import { type Case, prepareWith } from "./case.ts"
 import { dropNotedEnds } from "../how-it-ends.ts"
 import { Ended, Program } from "./program.ts"
+import { orphansOf } from "../audit/handles.ts"
 import { auditFeatures } from "../audit/features.ts"
 
 export interface Version {
   readonly name: string
   readonly core: Answering
+  /** Faults that a test introduces after the surviving Worker has recovered the tables. */
+  readonly afterMend?: (world: World) => void
   /** How many calls it has answered itself so far. Not there for a version that never leaves one to the other. */
   readonly answered?: () => number
 }
@@ -353,7 +356,8 @@ export class Side {
     if (this.tried.isInPieces) endInterruptedCut(kernel, this.program.task.slot)
     if (this.tried.buries !== undefined) await kernel.recover(this.tried.buries)
     // TypeScript opens a file for a call that names it, and may have ended before it could close that.
-    for (const handle of files.orphansOf(WORKER)) files.close(handle)
+    for (const handle of orphansOf(files, WORKER)) files.close(handle)
+    this.version.afterMend?.(this.judge)
   }
   /** Whoever gives the lock back looks after the terminals with a note, also when the Worker ended before it could do that. */
   private takeOver(): void {
@@ -373,7 +377,7 @@ export class Side {
     words[G.Notes] = 0
     // A start has the file of its program open for its Worker, and so may one that is lost.
     const { files } = this.judge
-    const own = [WORKER, this.tried.buries ?? WORKER].flatMap((worker) => files.orphansOf(worker))
+    const own = [WORKER, this.tried.buries ?? WORKER].flatMap((worker) => orphansOf(files, worker))
     const wrong = broken(this.judge, own).concat(this.brokenBeside())
     words[G.Notes] = notes
     const isAllInRust = this.version.answered && !this.tried.notInRust

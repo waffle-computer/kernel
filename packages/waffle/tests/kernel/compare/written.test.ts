@@ -1,4 +1,5 @@
 /** The written answers are complete, and a case that does something else than what is written is found. The faults are in the case. */
+import { setProcessWord } from "../processes.ts"
 import { afterAll, describe, expect, test } from "bun:test"
 import {
   BLOCK_BYTES,
@@ -323,18 +324,9 @@ const OTHER_GROUP = 77
 /** A Worker that looks after another one also gives another group to whoever has something open as 0. */
 const mendsWrongly: Version = {
   ...version,
-  core: {
-    ...version.core,
-    maker: (world) => {
-      const { kernel, files } = world
-      const right = files.orphansOf.bind(files)
-      files.orphansOf = (worker) => {
-        for (let slot = 0; slot < kernel.at.processes; slot++)
-          if (kernel.file(slot, 0) >= 0) kernel.setProc(slot, P.Gid, OTHER_GROUP)
-        return right(worker)
-      }
-      return version.core.maker(world)
-    },
+  afterMend({ kernel }) {
+    for (let slot = 0; slot < kernel.at.processes; slot++)
+      if (kernel.file(slot, 0) >= 0) setProcessWord(kernel, slot, P.Gid, OTHER_GROUP)
   },
 }
 /** The text is what the digests alone say of it. Without `m` nothing else is said before that. */

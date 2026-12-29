@@ -1,13 +1,13 @@
+import { handlesOf } from "../../../audit/handles.ts"
 import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import { PAGE_OWNER } from "../../../core.ts"
 
 /** The page can hold a handle directly or through a descriptor. Ignore the programs' own files. */
 export function pageHandles(files: PageFiles): number {
-  let held = files.orphansOf(PAGE_OWNER).length
-  const { inRust } = files
-  if (!inRust) return held
-  for (const { handle } of files.handles()) {
-    if (inRust.descriptorOf(handle)) held++
+  let held = 0
+  for (const { handle, worker } of handlesOf(files)) {
+    if (worker === PAGE_OWNER) held++
+    if (files.inRust?.descriptorOf(handle)) held++
   }
   return held
 }

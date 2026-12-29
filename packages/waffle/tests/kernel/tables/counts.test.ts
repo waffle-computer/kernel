@@ -1,10 +1,13 @@
 import { expect, test } from "bun:test"
 import { countsOf } from "../audit/counts.ts"
+import { diskLost, handlesOf, orphansOf } from "../audit/handles.ts"
 import {
   BLOCK_BASE,
   F,
   FILE_BASE,
   FileKind,
+  HandleField as H,
+  Head,
   I,
   kernelLayout,
   Kind,
@@ -42,4 +45,28 @@ test("only a folder close waiting for the host stops counting before the row is 
   expect(files()).toBe(0)
   words[FILE_BASE + F.Kind] = FileKind.Regular
   expect(files()).toBe(1)
+})
+
+test("a Worker holds a handle directly only beyond the file rows", () => {
+  const high = 4
+  const w = new Int32Array(at.handle + high * H.WORDS)
+  const files = { w, at }
+  w[Head.HANDLE_HIGH] = high
+  const first = at.handle + H.WORDS
+  const last = at.handle + (high - 1) * H.WORDS
+  w[first + H.INODE] = 5
+  w[first + H.OWNER] = MAX_FILES
+  w[last + H.INODE] = 7
+  w[last + H.OWNER] = MAX_FILES + 1
+  expect(handlesOf(files)).toEqual([
+    { handle: 1, ino: 5, worker: undefined },
+    { handle: high - 1, ino: 7, worker: 0 },
+  ])
+  expect(orphansOf(files, 0)).toEqual([high - 1])
+  expect(orphansOf(files, 1)).toEqual([])
+  w[last + H.INODE] = 0
+  expect(orphansOf(files, 0)).toEqual([])
+  expect(diskLost(files)).toBe(false)
+  w[Head.DISK_GONE] = IN_USE
+  expect(diskLost(files)).toBe(true)
 })

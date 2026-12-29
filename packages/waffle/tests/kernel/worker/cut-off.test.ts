@@ -2,6 +2,7 @@
  * A call of a program that is cut off in the middle of a change. The program ends by it, also one that catches all that can be
  * caught, and nothing of the call is left: others get the lock at once, and the next call finds nothing that this one has noted.
  */
+import { orphansOf } from "../audit/handles.ts"
 import { expect, test as anyTest } from "bun:test"
 import { ENOENT } from "../../../kernel/abi/wire.ts"
 import { DASH, ENV, run, sh, type Terminal } from "./driver.ts"
@@ -331,7 +332,7 @@ testInTypeScript("a call that breaks down between two steps no longer keeps the 
   const { files, kernel } = host
   await put(host, EMPTIES)
   await fill(host)
-  const kept = (): number => files.orphansOf(kernel.worker).length
+  const kept = (): number => orphansOf(files, kernel.worker).length
   const before = kept()
   let during = 0
   const { emptyRest } = files
