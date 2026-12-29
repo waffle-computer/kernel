@@ -2,7 +2,8 @@
 import { afterAll, expect, test } from "bun:test"
 import "../../../kernel/core-install.ts"
 import { FdFlag } from "../../../kernel/abi/wire.ts"
-import { Access, P, WOULD_BLOCK } from "../core.ts"
+import { Ended, Program } from "../compare/program.ts"
+import { Access, F, P } from "../core.ts"
 import { chooseForFile } from "../scene.ts"
 import { whoWaits } from "../who-waits.ts"
 import { AT_CWD, makeWorld, newTask, USERS } from "../world.ts"
@@ -12,17 +13,23 @@ await chooseForFile(afterAll)
 test("a reader of an empty pipe is on its list until somebody writes", () => {
   const world = makeWorld()
   const { kernel } = world
-  const [reader, writer] = [newTask(world, USERS[0]!), newTask(world, USERS[0]!)]
+  const reader = newTask(world, USERS[0]!)
+  const [from, to] = world.by.pipe(reader)
+  const program = new Program(world, false).as(reader)
+  const writer = program.fork()
+  if (typeof writer === "number") throw new Error(`no writer: ${writer}`)
+  const pipe = kernel.fileWord(kernel.file(reader.slot, from), F.Target)
   expect(whoWaits(kernel)).toEqual([])
-  const pipe = kernel.newPipe()
-  expect(kernel.readPipe(reader.slot, pipe, false, new Uint8Array(1))).toBe(WOULD_BLOCK)
+  expect(program.read(from, 1)).toBe(Ended.WAITS)
   expect(whoWaits(kernel)).toEqual([
     `${reader.slot} on the list for bytes: pipe ${pipe}, readers 1, writers 1, head 0, tail 0`,
   ])
   const wake = kernel.proc(reader.slot, P.Wake)
-  expect(kernel.writePipe(writer.slot, pipe, false, new Uint8Array(1))).toBe(1)
+  expect(world.by.write(writer, to, Uint8Array.of(42))).toBe(1)
   expect(whoWaits(kernel)).toEqual([])
   expect(kernel.proc(reader.slot, P.Wake)).not.toBe(wake)
+  expect(program.read(from, 1)).toBe(0)
+  expect(program.moved()).toEqual(Uint8Array.of(42))
 })
 
 const PATH = "/open/fifo"

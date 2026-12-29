@@ -1,4 +1,5 @@
 /** A page, and programs beside it that use its network with the calls of their libc. One thread plays all of them. */
+import { endProcess } from "../processes.ts"
 import { inet } from "../core/socket-steps.ts"
 import {
   Ctl,
@@ -64,7 +65,7 @@ export class Client {
     return new Line(this, fd)
   }
   end(): void {
-    this.beside.world.kernel.end(this.slot, 0)
+    endProcess(this.beside.world.kernel, this.slot, 0)
   }
 }
 

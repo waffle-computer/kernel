@@ -2,13 +2,15 @@
 import { createHost, startFor } from "../processes.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { packStart, type StartRequest } from "../../../kernel/worker/start-request.ts"
-import { type Kernel, NONE, P, PAGE_OWNER, Signal, Task, WaitFor } from "../core.ts"
-import { besideHost, sceneOf } from "../scene.ts"
+import { Kernel, NONE, P, PAGE_OWNER, type PageInRust, Signal, Task, WaitFor } from "../core.ts"
+import { pageCore } from "../page/api/memory.ts"
+import { sceneOf } from "../scene.ts"
 
 const USER = 1000
 
 export interface Page {
   readonly host: SuspendHost
+  readonly pageCore: PageInRust | undefined
   readonly kernel: Kernel
   /** The row of the page among the processes. */
   readonly self: number
@@ -20,10 +22,14 @@ export interface Page {
 }
 
 export async function pageOn(host: SuspendHost): Promise<Page> {
-  const { kernel } = await besideHost(host, PAGE_OWNER)
+  const { memory, at } = host.kernel
+  const kernel = new Kernel(memory, at, PAGE_OWNER)
+  kernel.mutex.mayPark = false
+  const core = pageCore(kernel, host.core?.modules)
   const self = createHost(kernel, PAGE_OWNER)
   const { by } = await sceneOf(host)
-  by.chdir(new Task(self, kernel.proc(self, P.Pid)), "/")
+  const task = new Task(self, kernel.proc(self, P.Pid))
+  if (by.chdir(task, "/") !== 0) throw new Error("the page could not enter /")
   const status = new Int32Array(2)
   const usual = {
     env: {},
@@ -34,6 +40,7 @@ export async function pageOn(host: SuspendHost): Promise<Page> {
   } as const
   return {
     host,
+    pageCore: core,
     kernel,
     self,
     start: (path, more = {}) =>
