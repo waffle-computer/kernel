@@ -1,5 +1,5 @@
 /** Adds the folder to the core in Rust. */
-import { EBADF, Guest } from "../../../abi/wire.ts"
+import { Guest } from "../../../abi/wire.ts"
 import type { Joined, RustCore } from "../../../core.ts"
 import { Answer } from "../../../core/shared-numbers.ts"
 import { Changes } from "../changes.ts"
@@ -29,8 +29,10 @@ export function addCalls(core: RustCore, open: OpenFiles): void {
   addToHost(core, folder)
   core.inFolder = (slow, joined) => {
     const program = new Program(core, joined)
-    const calls = { ...pathCalls(program, folder), ...fileCalls(program, folder) }
+    const files = fileCalls(program, folder)
+    const calls = { ...pathCalls(program, folder), ...files.calls }
     putInFront(slow, calls, joined.broken)
+    return files.openFile
   }
 }
 
@@ -84,11 +86,12 @@ function addToHost(core: RustCore, folder: Folder): void {
     )
   const fchdir = core.fchdir.bind(core)
   core.fchdir = (slot, fd) => {
-    const answer = fchdir(slot, fd)
-    if (answer !== Answer.OUTSIDE) return answer
-    const at = own.heldAt(slot, fd)
-    // Another thread may have put something else there meanwhile.
-    return at ? enter(folder, at) : -EBADF
+    for (;;) {
+      const answer = fchdir(slot, fd)
+      if (answer !== Answer.OUTSIDE) return answer
+      const at = own.heldAt(slot, fd)
+      if (at) return enter(folder, at)
+    }
   }
   const getcwd = core.getcwd.bind(core)
   core.getcwd = (slot) => {

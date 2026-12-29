@@ -111,6 +111,7 @@ const startMachine: StartMachine = async (_options, onError, life) => {
     ...chosenCore,
     sources: plan.sources,
     makeWorker,
+    getManifest: life.getManifest,
     volume: plan.volume,
     patience: plan,
     saveLimitMs: plan.shutdownTimeoutMs,

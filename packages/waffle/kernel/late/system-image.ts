@@ -98,22 +98,27 @@ export async function loadImage(
   bytesOf: (id: string) => Promise<Uint8Array>,
 ): Promise<ImageData> {
   const all = await Promise.all(rows.map(({ id }) => bytesOf(id)))
-  const sources = await Promise.all(all.map(sourceOf))
   const bytes = new SharedArrayBuffer(all.reduce((sum, { length }) => sum + length, 0))
   const view = new Uint8Array(bytes)
   let at = 0
-  const entries = rows.map((row, i) => {
-    const entry = {
-      name: row.id,
-      source: sources[i]!,
-      paths: pathsOf(row),
-      at,
-      size: all[i]!.length,
-    }
-    view.set(all[i]!, at)
-    at += entry.size
-    return entry
-  })
+  // The browser can hash one file while the page copies it and the following files into the image.
+  const entries = await Promise.all(
+    rows.map(async (row, i) => {
+      const data = all[i]!
+      const source = sourceOf(data)
+      const offset = at
+      const size = data.length
+      view.set(data, offset)
+      at += size
+      return {
+        name: row.id,
+        source: await source,
+        paths: pathsOf(row),
+        at: offset,
+        size,
+      }
+    }),
+  )
   return { entries, bytes, vouched: makeVouched(), adapted: makeAdapted() }
 }
 

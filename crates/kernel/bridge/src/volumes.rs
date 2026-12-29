@@ -79,7 +79,7 @@ pub extern "C" fn fd_statfs(fd: i32, out: u32, size: u32) -> Done {
         Ok(out) => out,
         Err(errno) => return finish(CALL, 0, errno as i32),
     };
-    match once_free(|| kernel::fstatfs(caller(), fd)) {
+    match once_free(|| crate::onward::on_file(fd, kernel::fstatfs(caller(), fd))) {
         Some(told) => finish(CALL, 0, errno_of(told.map(|_| out_there.fill_from_stage()))),
         None => elsewhere(CALL, 0, 0, || slow::fd_statfs(fd, out, size)),
     }

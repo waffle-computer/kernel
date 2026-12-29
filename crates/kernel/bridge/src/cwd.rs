@@ -1,6 +1,6 @@
 //! `getcwd`.
 use crate::program::Span;
-use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
+use crate::turns::{Call, Done, caller, finish, missed, returns, turns};
 use crate::{Here, errno_of, once_free};
 use abi::layout::Errno;
 
@@ -26,9 +26,15 @@ const COUNT_BYTES: u32 = size_of::<u32>() as u32;
 #[unsafe(export_name = "runtime_fs.getcwd")]
 pub extern "C" fn getcwd(to: u32, room: u32, out: u32) -> Done {
     const CALL: Call = Call::WorkingDirectory;
-    match path(to, room, out) {
-        Some(told) => finish(CALL, 0, errno_of(told)),
-        None => elsewhere(CALL, 0, 0, || slow::getcwd(to, room, out)),
+    loop {
+        if let Some(told) = path(to, room, out) {
+            return finish(CALL, 0, errno_of(told));
+        }
+        missed(CALL, 0, 0);
+        let result = slow::getcwd(to, room, out);
+        if result != abi::layout::goes_on::ANEW {
+            return returns(result);
+        }
     }
 }
 /// The path has no zero behind it. The program learns its length also when there is no room, so it knows how much it needs.
