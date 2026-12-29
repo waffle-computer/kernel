@@ -28,7 +28,7 @@ const NO_PARENT: Pid = Pid(1);
 #[inline(always)]
 fn ticks(ms: f64) -> u64 {
     // A number below 0 becomes 0.
-    (ms / MS_PER_SECOND * TICKS_PER_SECOND as f64) as u64
+    (ms * TICKS_PER_SECOND as f64 / MS_PER_SECOND) as u64
 }
 /// When the root of `/proc` was made, in milliseconds on the clock that somebody may set.
 #[inline(always)]
