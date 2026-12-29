@@ -3,6 +3,7 @@
  * `LAB_CORE=rust-checked bun tests/kernel/core/hard-tests.ts noted | stopped [SHARE OF [NAME]] | cut-off [SHARE OF [NAME]] | together [FIRST_SEED COUNT STEPS]`,
  * `shared`, `files`, `disk` and `terminals` with the same as `together`, and with `rust-loads` `between`, `elsewhere [SHARE OF]` and `walks [SPREADS [NAME]]`. All others also look at each store of `rust-checked`, see `store-check.ts`.
  */
+import { positiveCount } from "./counts.ts"
 import { stopClock } from "../world.ts"
 import { BESIDE_DISK, done } from "./beside-disk.ts"
 import { between } from "./between.ts"
@@ -24,6 +25,21 @@ const [a, b, c] = rest.map(Number)
 const choose = (): Promise<void> => chooseCore(process.env.LAB_CORE, coreFile)
 stopClock()
 const RANDOM = ["together", "shared", "files", "disk", "terminals"]
+const first = a ?? 1
+const count = b ?? (kind === "disk" ? 32 : 10)
+const steps = c ?? (kind === "disk" ? 1000 : 3000)
+if (RANDOM.includes(kind)) {
+  positiveCount(count, "seed count")
+  if (!Number.isSafeInteger(first) || !Number.isSafeInteger(first + (count - 1)))
+    throw new Error("invalid seed range")
+  positiveCount(steps, "step count")
+}
+if (kind === "walks" && a !== undefined) positiveCount(a, "spread count")
+if (["elsewhere", "stopped", "cut-off"].includes(kind)) {
+  const share = a ?? 0
+  const of = positiveCount(b ?? 1, "share count")
+  if (!Number.isSafeInteger(share) || share < 0 || share >= of) throw new Error("invalid share")
+}
 // Those have TypeScript beside the other core, which `together` chooses itself.
 if (RANDOM.includes(kind)) await chooseCore(Core.TYPESCRIPT, coreFile)
 else await choose()
@@ -36,21 +52,22 @@ const run = {
   noted,
   stopped: () => stopped(a ?? 0, b ?? 1, rest[2]),
   "cut-off": () => cutOff(a ?? 0, b ?? 1, rest[2]),
-  together: () => together(a ?? 1, b ?? 10, c ?? 3000, choose, true),
-  shared: () => together(a ?? 1, b ?? 10, c ?? 3000, choose, true, SHARED),
-  files: () => together(a ?? 1, b ?? 10, c ?? 3000, choose, true, FILES),
+  together: () => together(first, count, steps, choose, true),
+  shared: () => together(first, count, steps, choose, true, SHARED),
+  files: () => together(first, count, steps, choose, true, FILES),
   disk: async () => {
-    const { text, bad } = await together(a ?? 1, b ?? 32, c ?? 1000, choose, true, BESIDE_DISK)
+    const { text, bad } = await together(first, count, steps, choose, true, BESIDE_DISK)
     const never = Object.entries(done).filter(([, times]) => times === 0)
     const missing = never.map(([what]) => `it never came to that: ${what}`)
     return { text: `beside a disk (${JSON.stringify(done)}) ${text}`, bad: bad.concat(missing) }
   },
-  terminals: () => together(a ?? 1, b ?? 10, c ?? 3000, choose, true, TERMINALS),
+  terminals: () => together(first, count, steps, choose, true, TERMINALS),
 }[kind]
 const KINDS =
   "between, elsewhere, walks, noted, stopped, cut-off, together, shared, files, disk or terminals"
 if (!run) throw new Error(`${KINDS}?`)
 const { text, bad: found } = await run()
+if (!text && found.length === 0) throw new Error(`no cases selected for ${kind}`)
 await saveReached()
 const bad = found.concat(Array.from(strayStores))
 console.log(bad.length === 0 ? `ok: ${text}` : `WRONG\n${bad.slice(0, 60).join("\n")}\n${text}`)

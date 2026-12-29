@@ -1,4 +1,5 @@
 /** A process of a real kernel that has a connection to the graphics card, and the card's end of it. No program runs. */
+import { createHost } from "../processes.ts"
 import { gpuPayloadLayout } from "../../../browser/display/generated/graphics-layout.ts"
 import {
   OPEN_CONTROL_BYTES,
@@ -25,7 +26,7 @@ const shared = (bytes: number): SharedArrayBuffer => new SharedArrayBuffer(bytes
 /** Create the process after the test has chosen its core. */
 export function connections() {
   const { kernel } = makeWorld()
-  const slot = kernel.createHost(WORKER)
+  const slot = createHost(kernel, WORKER)
   let pids = 0
   return () => connect(kernel, slot, ++pids)
 }

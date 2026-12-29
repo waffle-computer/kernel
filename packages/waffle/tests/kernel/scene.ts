@@ -2,9 +2,10 @@
  * Another Worker in the system of a host, in the same thread, with one process of root. With it a test makes the files for the
  * programs that the host runs, and looks at what they leave. It does that with calls of a program, as they do it themselves.
  */
+import { endProcess, programTask } from "./processes.ts"
 import { type afterAll, test } from "bun:test"
 import type { SuspendHost } from "../../kernel/worker/suspend-host.ts"
-import { Access, HandleField, Head, type Kernel, P, Task } from "./core.ts"
+import { Access, HandleField, Head, type Kernel } from "./core.ts"
 import { Core, coreNamed } from "./core/builds.ts"
 import { coreFile } from "./core/files.ts"
 import { chooseCore, forgetCore, memories } from "./core/version.ts"
@@ -68,17 +69,13 @@ export async function besideHost(
 /** Its process of root. Whoever needs it only for a moment ends it with `endRoot`, and may begin another one. */
 export function beginRoot(scene: World): void {
   const { kernel, tasks } = scene
-  const slot = kernel.createHost(WORKER)
-  if (slot < 0) throw new Error(`no process: ${slot}`)
-  // It stands for a program, which gets no more than one.
-  kernel.setProc(slot, P.IsPage, 0)
-  const root = new Task(slot, kernel.proc(slot, P.Pid))
+  const root = programTask(kernel)
   tasks.push(root)
   scene.seat.proc = root
   if (scene.by.chdir(root, "/") !== 0) throw new Error("no directory to work in")
 }
 export function endRoot({ kernel, tasks }: World): void {
-  for (const { slot } of tasks.splice(0)) kernel.end(slot, 0)
+  for (const { slot } of tasks.splice(0)) endProcess(kernel, slot, 0)
 }
 
 /** Gives a file so many bytes. What is new in it takes no room. */

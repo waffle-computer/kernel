@@ -2,6 +2,7 @@
  * Calls that lead into a directory whose files are not in the tables. Whoever knows those files makes them, but for those that only ask what
  * the tables say of an open file, and for its end.
  */
+import { endProcess } from "../processes.ts"
 import { ENOTSUP, SetTime, Whence } from "../../../kernel/abi/wire.ts"
 import { Access, Ctl, Ioctl, LockMode, STAT_BYTES } from "../core.ts"
 import {
@@ -311,7 +312,7 @@ const ENDS: Cases = {
   "end in a directory that is elsewhere, with a file open there": {
     isLost: true,
     prepare: amongThem,
-    call: (p) => p.kernel.end(p.task.slot, 0),
+    call: (p) => endProcess(p.kernel, p.task.slot, 0),
   },
 }
 export const ELSEWHERE_CASES: Cases = joined(

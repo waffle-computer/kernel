@@ -1,4 +1,5 @@
 /** A small kernel without programs, on which the five calls can be tried. */
+import { endProcess, programTask, setProcessWord } from "./processes.ts"
 import { GONE as HAS_LEFT } from "../../kernel/abi/calls.ts"
 import { SLOW } from "../../kernel/abi/gate.ts"
 import { newSeat, type Seat } from "../../kernel/abi/placement.ts"
@@ -42,7 +43,7 @@ import {
   FileSystem,
   kernelLayout,
   newMemory,
-  Task,
+  type Task,
   fiveCalls,
   type FiveCalls,
   formatFiles,
@@ -464,17 +465,14 @@ export function inOneMoment({ store, at }: World): void {
 
 /** A process of its own, with `/open` as its working directory. */
 export function newTask({ kernel, by }: Pick<World, "kernel" | "by">, { uid, gid }: User): Task {
-  const slot = kernel.createHost(kernel.worker)
-  if (slot < 0) throw new Error(`no process: ${slot}`)
-  // It stands for a program, which gets no more than one.
-  kernel.setProc(slot, P.IsPage, 0)
-  const task = new Task(slot, kernel.proc(slot, P.Pid))
+  const task = programTask(kernel)
+  const { slot } = task
   // The steps before may have moved or removed the first one.
   if (by.chdir(task, "/open") !== 0 && by.chdir(task, "/") !== 0)
     throw new Error("no directory to work in")
   // Root has gone there, because the user may not be allowed to.
-  kernel.setProc(slot, P.Uid, uid)
-  kernel.setProc(slot, P.Gid, gid)
+  setProcessWord(kernel, slot, P.Uid, uid)
+  setProcessWord(kernel, slot, P.Gid, gid)
   return task
 }
 
@@ -490,8 +488,8 @@ export function keepProgram({ calls, files }: World, slot: number): number {
 export function runsFile(world: World, slot: number): void {
   if (keepProgram(world, slot) !== 0) throw new Error("no program")
   const { kernel } = world
-  kernel.setProc(slot, P.Program, kernel.proc(slot, P.Uses))
-  kernel.setProc(slot, P.Uses, 0)
+  setProcessWord(kernel, slot, P.Program, kernel.proc(slot, P.Uses))
+  setProcessWord(kernel, slot, P.Uses, 0)
 }
 /**
  * The mask as a program gets it: the quick way first. In TypeScript that one answers only when nothing is left to do. Rust makes the
@@ -597,7 +595,7 @@ interface Audited {
 }
 /** After recovering the lock, the host ends the program that was interrupted between steps of a truncate. */
 export function endInterruptedCut(kernel: Kernel, slot: number): void {
-  if (kernel.proc(slot, P.Cuts) !== 0) kernel.end(slot, 0)
+  if (kernel.proc(slot, P.Cuts) !== 0) endProcess(kernel, slot, 0)
 }
 
 /** What else a test file wants to have looked at in every world. */

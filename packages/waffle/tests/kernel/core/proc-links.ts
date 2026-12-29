@@ -5,6 +5,7 @@
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/proc-links.ts [CASE...]`.
  */
 import { still } from "./still-clock.ts"
+import { endProcess, setProcessWord } from "../processes.ts"
 import {
   ENOTSUP,
   FT_SYMLINK,
@@ -139,7 +140,7 @@ const cases: Readonly<Record<string, Case>> = {
     all.isTheLink("while it runs", nameOf(fd), () => program.lstat(link))
     f.equal("the pipe itself", program.stat(link), 0)
     f.isTrue("which is no link", program.facts.type !== FT_SYMLINK)
-    h.world.kernel.end(child.slot, 0)
+    endProcess(h.world.kernel, child.slot, 0)
     all.isTheLink("after its end", nameOf(fd), () => program.fstat(fd), RIGHTS_WHEN_CLOSED)
     isAllInRust(f, h)
     f.isWhole(h)
@@ -205,7 +206,7 @@ const cases: Readonly<Record<string, Case>> = {
     all.become(USER, GROUP)
     const child = childOf(h, h.task)
     const [open, works] = [all.on(nameOf(reads, child.pid)), all.on(`/proc/${child.pid}/cwd`)]
-    h.world.kernel.setProc(child.slot, P.Uid, OTHERS)
+    setProcessWord(h.world.kernel, child.slot, P.Uid, OTHERS)
     for (const [link, now] of [
       [open, Errno.ACCES],
       [works, 0],

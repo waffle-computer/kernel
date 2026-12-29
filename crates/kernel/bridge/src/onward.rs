@@ -3,6 +3,7 @@
 //! made here once more, from there on.
 use crate::program::Path;
 use crate::turns::{Call, Done, finish, missed, returns, turns};
+use abi::Refusal;
 use abi::layout::{Errno, goes_on};
 
 /// Which paths of a call go on where they have left the folder.
@@ -87,5 +88,78 @@ pub fn through(
             Some(now) => led = led.and(now),
             None => return returns(result),
         }
+    }
+}
+
+/// If the host no longer finds a mounted file, retry the whole step. Only the caller
+/// can restore staged write or terminal input after another program gets a turn.
+#[inline(always)]
+pub fn on_file<T: OnFile>(fd: i32, answer: T) -> T {
+    if answer.in_folder() && !found(fd) {
+        return answer.retry();
+    }
+    answer
+}
+
+#[cfg(not(feature = "lane"))]
+#[inline(always)]
+pub fn found(fd: i32) -> bool {
+    // SAFETY: the host checks the descriptor and stages the open file for the following import.
+    #[link(wasm_import_module = "stage")]
+    unsafe extern "C" {
+        safe fn open_file(fd: i32) -> bool;
+    }
+    open_file(fd)
+}
+
+// A lane hands off the entire call to the host.
+#[cfg(feature = "lane")]
+#[inline(always)]
+pub fn found(_fd: i32) -> bool {
+    true
+}
+
+pub trait OnFile {
+    fn in_folder(&self) -> bool;
+    fn retry(self) -> Self;
+}
+impl OnFile for abi::Answer {
+    #[inline(always)]
+    fn in_folder(&self) -> bool {
+        self.number() == abi::layout::answer::OUTSIDE
+    }
+    #[inline(always)]
+    fn retry(self) -> Self {
+        Refusal::Busy.into()
+    }
+}
+impl OnFile for abi::Reply {
+    #[inline(always)]
+    fn in_folder(&self) -> bool {
+        self.words().0.in_folder()
+    }
+    #[inline(always)]
+    fn retry(self) -> Self {
+        Err(Refusal::Busy).into()
+    }
+}
+impl OnFile for abi::LongAnswer {
+    #[inline(always)]
+    fn in_folder(&self) -> bool {
+        matches!(self.result(), Err(abi::RefusalOf::Outside))
+    }
+    #[inline(always)]
+    fn retry(self) -> Self {
+        Err(Refusal::Busy).into()
+    }
+}
+impl OnFile for (abi::Answer, crate::registers::Found) {
+    #[inline(always)]
+    fn in_folder(&self) -> bool {
+        self.0.in_folder()
+    }
+    #[inline(always)]
+    fn retry(self) -> Self {
+        (Refusal::Busy.into(), self.1)
     }
 }

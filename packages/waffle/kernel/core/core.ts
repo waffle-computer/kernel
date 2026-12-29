@@ -80,6 +80,8 @@ export function offeredBy(bridge: WebAssembly.Module): readonly Offered[] {
 }
 /** Waits for a word of the memory. Where no thread shares it they end the program, and the imports that were there before do that. */
 const WAITS: ReadonlySet<string> = new Set(Object.values(WasmWaitImport))
+// Without a mount handler the original import owns the whole call, including open-file lookup.
+const originalLookup = (): boolean => true
 const missing = (): never => {
   throw new Error("the program does not import this")
 }
@@ -162,14 +164,14 @@ export class RustCore extends HostCalls {
     readonly modules: CoreModules,
     public around: Around,
     sim: Imports = {},
+    // The disk can link its instance before it has permission to clear its area.
+    area = areaOf(modules, around.at, around.worker).fill(0),
   ) {
     super()
     const { at, worker } = around
     this.worker = worker
     this.words = new Int32Array(modules.tables.buffer)
     this.questions = new Questions(this.words.subarray(at.base))
-    // An earlier Worker with this number may have been ended while it wrote down a path.
-    const area = areaOf(modules, at, worker).fill(0)
     this.stage = area.subarray(AREA.STAGE, AREA.STAGE + AREA.STAGE_BYTES)
     this.staged = new Part(this.stage)
     this.tables = new Uint8Array(modules.tables.buffer)
@@ -387,7 +389,9 @@ export class RustCore extends HostCalls {
    * Makes the calls in a folder of the computer, where there can be one. It gets all that the part beside a program calls when the kernel
    * doesn't make a call, by `MODULE.NAME`, and may put something in front.
    */
-  inFolder: ((slow: Imports[string], program: Joined) => void) | undefined
+  inFolder:
+    | ((slow: Imports[string], program: Joined) => ((fd: number) => boolean) | void)
+    | undefined
   /** What the part beside a program imports for a test. */
   protected test(_memory: WebAssembly.Memory): Imports {
     return {}
@@ -417,13 +421,15 @@ export class RustCore extends HostCalls {
       wanted.map(({ whole, from, name }) => [whole, from?.[name] ?? missing]),
     )
     const slot = (): number => (exports.current as WebAssembly.Global).value & Caller.SLOT
-    this.inFolder?.(slow, { memory, pages, slot, broken })
+    const stage = this.copies(memory)
+    const openFile = this.inFolder?.(slow, { memory, pages, slot, broken })
+    stage.open_file = (openFile ?? originalLookup) as WebAssembly.ImportValue
     const { exports } = new WebAssembly.Instance(
       isShared ? this.modules.sharedBridge : this.modules.bridge,
       {
         program: { memory, pages },
         kernel: this.kernel,
-        stage: this.copies(memory),
+        stage,
         host: waits,
         slow,
         turns: { budget, broken, [THROWN[1]]: JS_TAG },

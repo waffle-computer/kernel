@@ -2,6 +2,7 @@
  * What the programs of these tests do with files: a process of a small kernel, with the calls that libc makes. The disk's side is in the
  * same thread, so whoever waits for it lets it work. Handles are above 0 and errors below, and paths begin at the root.
  */
+import { programTask } from "../kernel/processes.ts"
 import { FdFlag, Open, SetTime } from "../../kernel/abi/wire.ts"
 import { Making, type Order } from "../../kernel/core/making.ts"
 import { PAGE_BYTES } from "../../memory/wasm-pages.ts"
@@ -22,11 +23,10 @@ import {
   LoadField,
   LoadState,
   OpenFlag,
-  P,
   type PageLoader,
   StoreErrno,
   type StoreStat,
-  Task,
+  type Task,
   Time,
 } from "../kernel/core.ts"
 import { WORKER, type World } from "../kernel/world.ts"
@@ -82,10 +82,7 @@ export class Programs {
     this.w = world.store
     this.onSync = disk ? () => disk.commit() : () => 0
     this.loader = disk?.loader
-    const slot = kernel.createHost(worker)
-    // It stands for a program, which gets no more than one.
-    kernel.setProc(slot, P.IsPage, 0)
-    this.task = new Task(slot, kernel.proc(slot, P.Pid))
+    this.task = programTask(kernel, worker)
     // Each Worker has its own guest, so another can call while this one waits.
     this.program = new Program<InWorld>(world, false, world.guest.memory, () => this.waits())
     this.by = new Callers(world, this.program)

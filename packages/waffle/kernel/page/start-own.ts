@@ -7,7 +7,7 @@ import { excuse } from "./needs-reload.ts"
 import { type DiskHooks, OTHER_LOCKS, OwnDisk } from "./own-disk.ts"
 import { type StartLimit, withSecond } from "./start-limit.ts"
 
-export interface DiskStart extends Pick<DiskHooks, "source" | "onGoAhead"> {
+export interface DiskStart extends Pick<DiskHooks, "source" | "onGoAhead" | "counted"> {
   readonly makeWorker?: MakeWorker | undefined
   readonly startLimit?: StartLimit
   readonly tellStage?: TellStage
@@ -44,6 +44,7 @@ async function tryStart(
     const hooks = {
       source,
       makeWorker,
+      counted: options.counted,
       tellStage,
       onError,
       signal,
