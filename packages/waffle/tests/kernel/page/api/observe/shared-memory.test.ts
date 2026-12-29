@@ -34,13 +34,13 @@ afterEach(async () => {
 })
 const endLater = (runtime: Runtime): void => void ends.push(() => runtime.dispose())
 /** A page that may make so much more than what it has. All tests of a run share its list. */
-function boundedTo(more: number) {
+function boundedTo(more: number, counts = ALL_KINDS) {
   const { reservedBytes } = pageSharedMemoryLedger(defaultSharedMemoryPlatform).snapshot()
   const budget = reservedBytes + more
   const sharedMemory = declareSharedMemoryPlatform({
     kind: "bounded",
     budgetBytes: bytes(budget),
-    counts: ALL_KINDS,
+    counts,
   })
   const { runtime, life, reject } = startLater({ sharedMemory })
   const { memory, signal } = life!
@@ -93,6 +93,11 @@ test("the count has what was made, and what is left of the limit", () => {
   expect(after.holders).toHaveLength(before.holders.length + 1)
   // Who has asked keeps what it was told.
   expect(before.reservedBytes).toBe(after.reservedBytes - 3 * MIB)
+})
+test("a fixed-buffer-only budget also excludes shared Wasm in a program check", () => {
+  const { sharedMemory } = boundedTo(PAGE_BYTES, { ...ALL_KINDS, sharedMemory: false })
+  expect(sharedMemory.check(planOf("shared", MIB))).toEqual({ kind: "admitted" })
+  expect(sharedMemory.check(planOf("private", MIB)).kind).toBe("refused")
 })
 test("a program with threads fits when the memory does that the kernel makes for it, and not the declared one", () => {
   const exact = boundedTo(THREADS_MEMORY)

@@ -17,6 +17,7 @@ import { makeWorld } from "../world.ts"
 await chooseForFile(afterAll)
 
 const MIB = 2 ** 20
+const PAGE = 65536
 function countedOn(platform: SharedMemoryPlatform = defaultSharedMemoryPlatform) {
   const ledger = new SharedMemoryLedger(platform)
   return { ledger, counted: new CountedMemory(ledger.openRuntime(platform)) }
@@ -28,7 +29,7 @@ test("tables and what Workers have made count until all of them are gone", () =>
   const at = kernelLayout()
   const tables = counted.makeTables(at)
   expect(tables.byteLength).toBe(newMemory(at).byteLength)
-  counted.add(256 * MIB)
+  counted.addWasm((256 * MIB) / PAGE)
   expect(reserved(ledger)).toBe(tables.byteLength + 256 * MIB)
   // The runtime is over, but its Workers may still be there.
   counted.endUnused()
@@ -58,7 +59,6 @@ test("a runtime that never began leaves nothing, and a second end changes nothin
   expect(reserved(ledger)).toBe(0)
 })
 
-const PAGE = 65536
 /** What stands for the kernel, and for the Workers that make memories. */
 function workers() {
   const { kernel, tasks } = makeWorld()
@@ -126,4 +126,42 @@ test("a page without a limit gives all that they ask for", () => {
     page.count(65536)
     expect(makes(2 ** 30)).toBeDefined()
   }
+})
+
+test("a shared-memory-only budget charges program maxima once and ignores control buffers", () => {
+  const platform = declareSharedMemoryPlatform({
+    kind: "bounded",
+    budgetBytes: bytes(100 * PAGE),
+    counts: { fixedBuffer: false, sharedMemory: true, privateMemory: false },
+  })
+  const { ledger, counted } = countedOn(platform)
+  const { kernel, left, makes } = workers()
+  const page = new PageAllowance(counted, kernel)
+  counted.make(PAGE)
+  counted.add(PAGE)
+  expect(reserved(ledger)).toBe(0)
+  expect(makes(60)).toBeDefined()
+  page.count(60)
+  expect(reserved(ledger)).toBe(60 * PAGE)
+  expect(left()).toBe(40)
+  expect(makes(41)).toBeUndefined()
+  counted.end()
+  expect(reserved(ledger)).toBe(0)
+})
+
+test("a fixed-buffer-only budget does not cap or charge shared Wasm", () => {
+  const platform = declareSharedMemoryPlatform({
+    kind: "bounded",
+    budgetBytes: bytes(PAGE),
+    counts: { fixedBuffer: true, sharedMemory: false, privateMemory: false },
+  })
+  const { ledger, counted } = countedOn(platform)
+  counted.make(PAGE)
+  const { kernel, makes } = workers()
+  const page = new PageAllowance(counted, kernel)
+  expect(makes(60)).toBeDefined()
+  page.count(60)
+  expect(reserved(ledger)).toBe(PAGE)
+  counted.end()
+  expect(reserved(ledger)).toBe(0)
 })

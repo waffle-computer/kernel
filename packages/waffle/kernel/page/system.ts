@@ -17,6 +17,7 @@ import {
   wordsOf,
   type Sizes,
 } from "../core.ts"
+import { PAGE_BYTES } from "../../memory/wasm-pages.ts"
 import { lifeLock, watchSite } from "../../store/disk/disk-watch.ts"
 import type { CoreModules } from "../core/core.ts"
 import type { CoreSource, GetModule, ModuleOf } from "../core/source.ts"
@@ -404,7 +405,7 @@ export class System {
     if (firstPrograms) asked.resolve()
     const admit = (bytes: number, over: AbortSignal): void => {
       over.throwIfAborted()
-      counted?.add(bytes)
+      counted?.addWasm(bytes / PAGE_BYTES)
     }
     // Side by side: after the programs, the page would wait for the core for as long as it takes to fetch and compile it.
     const [{ rows, image }, inRust] = await loading(
