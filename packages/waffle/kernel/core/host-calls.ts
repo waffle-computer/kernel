@@ -295,6 +295,7 @@ export interface WithoutLock {
   holds_back(caller: number, bits: number): number
   is_brought_alone(caller: number, what: bigint): number
   abandon(caller: number): undefined
+  release_retired(caller: number, gone: number): undefined
   count_memory(caller: number, pages: number): number
   count_memories(caller: number, change: number): number
   reserve_memory(caller: number, pages: number, most: number): number
@@ -682,6 +683,10 @@ export abstract class HostCalls {
       ? undefined
       : true
   }
+  /** After condemnation, while the page still waits for the Worker to stop. */
+  releaseFor(gone: number): void {
+    this.withoutLock("release_retired", this.caller(0), gone)
+  }
   /** Only for a Worker that has stopped for good. How many words it left half done, or `undefined` when it didn't have the lock. */
   takeOver(gone: number): number | undefined {
     const settled = this.whole(() => this.calls.take_over(this.caller(0), gone))
@@ -774,8 +779,8 @@ export abstract class HostCalls {
   settleIn(slot: number): number {
     return this.ask("settle_in", this.caller(slot))
   }
-  /** See `ProgramFiles`. All of these answer `undefined` when TypeScript has to do it. */
-  findProgram(slot: number, path: string, by: Unfinished): ProgramFacts | number | undefined {
+  /** A start and all its retries use the same core, even while a handler starts another program. */
+  findProgram(slot: number, path: string, by: Unfinished): ProgramFacts | number {
     const caller = this.caller(slot)
     return this.factsAt(
       this.whenThere(by, () => this.locked("find_program", caller, this.stagePath(path))),
@@ -794,7 +799,7 @@ export abstract class HostCalls {
   stillOpenBy(handle: number, by: Unfinished): boolean {
     return this.starts.get(handle) === by
   }
-  openProgram(slot: number, path: string, by: Unfinished): ProgramFacts | number | undefined {
+  openProgram(slot: number, path: string, by: Unfinished): ProgramFacts | number {
     const ahead = slot === NO_THREAD
     const caller = this.caller(ahead ? HOME : slot)
     const address = this.whenThere(by, () => {
@@ -808,14 +813,15 @@ export abstract class HostCalls {
     else this.starts.set(file.handle, by)
     return file
   }
-  openedProgram(slot: number, handle: number): ProgramFacts | number | undefined {
+  openedProgram(slot: number, handle: number): ProgramFacts | number {
     if (slot === NO_THREAD)
       return this.factsAt(this.ahead(() => this.calls.opened_program(this.caller(HOME), handle)))
     return this.factsAt(this.call("opened_program", this.caller(slot), handle))
   }
   /** `address` is where the module has put them, or a negative answer. */
-  private factsAt(address: number | undefined): ProgramFacts | number | undefined {
-    if (address === undefined || address < 0) return address
+  private factsAt(address: number | undefined): ProgramFacts | number {
+    if (address === undefined) return -Errno.IO
+    if (address < 0) return address
     const { words } = this
     const at = address / WORD_BYTES
     const [size] = new Float64Array(words.buffer, address + PROGRAM.LENGTH * WORD_BYTES, 1)
@@ -834,30 +840,25 @@ export abstract class HostCalls {
       handle: words[at + PROGRAM.HANDLE]!,
     }
   }
-  readProgram(
-    slot: number,
-    handle: number,
-    into: Uint8Array,
-    at: number,
-    by: Unfinished,
-  ): number | undefined {
+  readProgram(slot: number, handle: number, into: Uint8Array, at: number, by: Unfinished): number {
     const ahead = slot === NO_THREAD
     const caller = this.caller(ahead ? HOME : slot)
     const count = this.whenThere(by, () => {
       if (ahead) return this.ahead(() => this.calls.read_program(caller, handle, at, into.length))
       return this.locked("read_program", caller, handle, at, into.length)
     })
-    if (count === undefined || count < 0) return count
+    if (count === undefined) return -Errno.IO
+    if (count < 0) return count
     into.set(this.stage.subarray(0, count))
     // The next ones are another question.
     by.asked = 0
     return count
   }
-  keepProgram(slot: number, handle: number): number | undefined {
-    return this.call("keep_program", this.caller(slot), handle)
+  keepProgram(slot: number, handle: number): number {
+    return this.call("keep_program", this.caller(slot), handle) ?? -Errno.IO
   }
-  forgetProgram(slot: number, handle: number): number | undefined {
-    const answer = this.freeing("forget_program", this.caller(slot), handle)
+  forgetProgram(slot: number, handle: number): number {
+    const answer = this.freeing("forget_program", this.caller(slot), handle) ?? -Errno.IO
     this.starts.delete(handle)
     return answer
   }

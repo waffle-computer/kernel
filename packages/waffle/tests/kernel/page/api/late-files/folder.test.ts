@@ -2,7 +2,8 @@
 import { afterAll, afterEach, describe, expect, spyOn, test } from "bun:test"
 import type { PathStat, RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
-import { USER } from "../../../core.ts"
+import { FileRows } from "../../../core/file-rows.ts"
+import { newStat, USER } from "../../../core.ts"
 import { MemoryFile } from "../../../../store/memory-file.ts"
 import { Disk, errnoOf, type FileRuntime } from "../files/file-runtime.ts"
 import { afterCrash, bytesOf, endAll, read, start, waiting } from "../rooted/product.ts"
@@ -203,7 +204,9 @@ test("a free row that still has the number of a pending file is passed over", as
   ]
   expect(free).toBeLessThan(row)
   await root.unlink("first")
-  expect(files.sourceOf(free)).toBeUndefined()
+  const old = newStat()
+  new FileRows(files).fill(free, old)
+  expect(old.aux).toBe(0)
   // As after a change that was undone, whose number the next file gets in another row.
   const identityOf = files.identityOf.bind(files)
   const numbers = spyOn(files, "identityOf")
