@@ -15,17 +15,18 @@ import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { I32 } from "../../../kernel/worker/wasm-code.ts"
 import { auditKernel } from "../audit/kernel.ts"
 import { bootReleased } from "../check.ts"
-import { Files, Job, Kernel, PAGE_OWNER, USER } from "../core.ts"
+import { Files, Job, Kernel, P, PAGE_OWNER, type Task, USER } from "../core.ts"
 import { testReleased } from "../program-tests.ts"
 import { besideHost, sceneOf } from "../scene.ts"
 import { sh } from "./driver.ts"
 import { build, call, constant, DROP } from "./module.ts"
-import { joins } from "./threaded.ts"
+import { goesOnBeside, joins } from "./threaded.ts"
 
 const HANG_MS = 20_000
 const ENDING = 1
+const LATE = 2
 const SHELL = "dash"
-const TOOL = "/work/tool"
+const [TOOL, STARTER] = ["/work/tool", "/work/starter"]
 /** What `joins` ends with when it has a number: 10 from its start function, which runs only once then, and 1, 2 and 3 from its threads. */
 const JOINED = 16
 
@@ -55,12 +56,29 @@ function printing(text: string): Uint8Array<ArrayBuffer> {
 
 /** The Worker that stays. */
 class Staying extends SuspendHost {
+  /** Whether it takes anything from the queue. */
+  takes = true
+  /** No thread here goes on before this. */
+  gate = Promise.resolve()
+  /** How many times it has looked at what a Worker has left. */
+  looks = 0
+  protected override takeJob(mayQueue?: boolean): ReturnType<SuspendHost["takeJob"]> {
+    return this.takes ? super.takeJob(mayQueue) : undefined
+  }
+  override async wait(p: Task): Promise<void> {
+    await super.wait(p)
+    if (p.threaded) await this.gate
+  }
+  protected override inheritQueue(): void {
+    super.inheritQueue()
+    this.looks++
+  }
   /** Another one with the same programs, which tells nobody what it has compiled. */
-  another(Host: typeof SuspendHost, more: Partial<HostOptions>): SuspendHost {
+  another(Host: typeof SuspendHost, more: Partial<HostOptions>, worker = ENDING): SuspendHost {
     const { memory, at } = this.kernel
-    const files = new Files(memory, at, ENDING + 1)
+    const files = new Files(memory, at, worker + 1)
     const options = { ...this.options, share: () => {}, ...more }
-    const host = new Host(new Kernel(memory, at, ENDING), files, this.image, options)
+    const host = new Host(new Kernel(memory, at, worker), files, this.image, options)
     host.open()
     return host
   }
@@ -82,40 +100,67 @@ async function bootStaying(): Promise<Staying> {
   const host = (await bootReleased({ Host: Staying, diagnostic: () => {} })) as Staying
   const { root } = await sceneOf(host)
   root.mkdir("/work", undefined, { uid: USER, gid: USER })
+  root.mkfifo("/work/pipe", 0o666)
   return host
 }
-/** The page vouches for it, so it has a number. Its bytes are only in the file. */
-async function install(host: Staying, bytes: Uint8Array<ArrayBuffer>): Promise<void> {
-  host.image.vouched.add(await sourceOf(bytes), bytes.length)
+/** The page vouches for it, so it has a number, which this answers. Its bytes are only in the file. */
+async function install(
+  host: Staying,
+  bytes: Uint8Array<ArrayBuffer>,
+  path = TOOL,
+): Promise<number> {
+  const number = host.image.vouched.add(await sourceOf(bytes), bytes.length)
   const { root } = await sceneOf(host)
-  root.put(TOOL, bytes, 0o755)
+  root.put(path, bytes, 0o755)
+  return number
+}
+/** A Worker that has a turn only until it ends. Then the page cleans up after it. */
+function mortal(
+  host: Staying,
+  Host: typeof SuspendHost,
+  more: Partial<HostOptions>,
+): {
+  readonly other: SuspendHost
+  readonly end: () => void
+  readonly cleanUp: () => Promise<void>
+} {
+  let hasEnded = false
+  const askTurn = (turn: () => void): void => void setImmediate(() => hasEnded || turn())
+  const other = host.another(Host, { askTurn, ...more })
+  const end = (): void => {
+    hasEnded = true
+    other.stop()
+  }
+  const cleanUp = async (): Promise<void> => {
+    const page = await besideHost(host, PAGE_OWNER)
+    const gone = Promise.resolve()
+    await new Undertaker(page.kernel, page.files).find({ number: ENDING, gone })
+  }
+  return { other, end, cleanUp }
 }
 /**
  * What `cat` reads in the Worker that stays until nobody has the other end of its pipe any more. `script` runs in the other
- * Worker, which ends once something of it is in the queue. `meanwhile` comes right after that.
+ * Worker, which ends once something of it is in the queue. `meanwhile` comes right after that, and `afterwards` once the page
+ * has cleaned up.
  */
 async function readFrom(
   host: Staying,
   script: string,
   meanwhile: () => void = () => {},
+  afterwards: () => void = () => {},
 ): Promise<string> {
   const { kernel } = host
-  const { root } = await sceneOf(host)
-  if (!root.isThere("/work/pipe")) root.mkfifo("/work/pipe", 0o666)
-  let hasEnded = false
-  const askTurn = (turn: () => void): void => void setImmediate(() => hasEnded || turn())
-  const other = host.another(Leaving, { spread: Spread.CROWDED, askTurn })
+  const { other, end, cleanUp } = mortal(host, Leaving, { spread: Spread.CROWDED })
   // A forked process waits in the queue only when the page could add a Worker for it.
   kernel.room = 1
   const reading = sh(host, "exec cat pipe")
   // Its caller ends with it.
   void sh(other, script)
   await until(() => kernel.queued === 1)
-  hasEnded = true
-  other.stop()
+  end()
   meanwhile()
-  const page = await besideHost(host, PAGE_OWNER)
-  await new Undertaker(page.kernel, page.files).find({ number: ENDING, gone: Promise.resolve() })
+  await cleanUp()
+  afterwards()
   const { out } = await reading
   expect(kernel.queued).toBe(0)
   return out
@@ -168,5 +213,46 @@ test("a Worker that has taken over the queue also gets a program for its threads
   expect((await sh(other, TOOL)).status).toBe(JOINED)
   expect(host.counters.threads).toBeGreaterThan(0)
   other.stop()
+  await goesOn(host)
+})
+test("a Worker that starts only after the page has cleaned up takes it too", async () => {
+  const host = await bootStaying()
+  host.takes = false
+  const late: SuspendHost[] = []
+  const start = (): void => {
+    expect(host.kernel.queued).toBe(1)
+    late.push(host.another(SuspendHost, {}, LATE))
+  }
+  expect(await readFrom(host, "exec seq 3 >pipe", undefined, start)).toBe("1\n2\n3\n")
+  for (const each of late) each.stop()
+  host.takes = true
+  await goesOn(host)
+})
+test("a program whose last thread leaves only after that goes on as the next one", async () => {
+  const host = await bootStaying()
+  await install(host, printing("installed\n"))
+  const bytes = rewriteInterruptsOwned(goesOnBeside(TOOL), { profile: InterruptProfile.Supervised })
+  const starter = await install(host, bytes, STARTER)
+  const { promise, resolve } = Promise.withResolvers<void>()
+  host.gate = promise
+  const { kernel } = host
+  // The one that stays gets the second thread, but never hears of the next program.
+  const { other, end, cleanUp } = mortal(host, SuspendHost, {
+    share: (compiled) => void (compiled.id === starter && host.learn(compiled)),
+    shareMemory: (known) => host.learnMemory(known),
+  })
+  const reading = sh(host, "exec cat pipe")
+  void sh(other, `exec ${STARTER} >pipe`)
+  const waitsForThread = (_: unknown, slot: number): boolean =>
+    kernel.proc(slot, P.After) !== Job.None && kernel.proc(slot, P.FirstLeft) !== 0
+  const isWaiting = (): boolean =>
+    Array.from({ length: kernel.procHigh }, waitsForThread).includes(true)
+  await until(isWaiting)
+  end()
+  await cleanUp()
+  await until(() => host.looks > 0)
+  expect(isWaiting()).toBe(true)
+  resolve()
+  expect((await reading).out).toBe("installed\n")
   await goesOn(host)
 })
