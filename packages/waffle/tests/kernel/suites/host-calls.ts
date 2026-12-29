@@ -37,6 +37,7 @@ const LEAVE_MS = 10_000
  */
 const ONLY_IN_PAGE: readonly string[] = [
   "life: the first disk links once across preparation and opening",
+  "life: the first disk returns shared memory when the page gives up during downloads",
   "boot: a system that restarts itself finds its files again",
   "life: when a Worker ends by itself while its programs write, their files stay whole and are saved",
   "life: a file of the volume goes before the page's, which comes back once that is gone",
