@@ -20,6 +20,7 @@ import {
   SOURCE_WORDS,
   StoreErrno,
 } from "../core.ts"
+import { check } from "../audit/store.ts"
 import { isInRust } from "../core/files.ts"
 import { treeOf, unlike } from "../core/whole-tree.ts"
 import { NearDisk } from "../late/near-disk.ts"
@@ -76,7 +77,12 @@ function pageOn(volume?: MemoryFile) {
     near!.end()
   }
   /** Lines about files alone. What waits for the disk or stays in memory is different with each. */
-  const tree = (): readonly string[] => linesOf(files, near?.disk.loader)
+  const tree = (): readonly string[] => {
+    const lines = linesOf(files, near?.disk.loader)
+    // A directory listing can contain names missing from the lookup buckets.
+    expect(check(files)).toEqual([])
+    return lines
+  }
   return { memory, kernel, files, tree, close, core, beside: new Beside(memory, AT) }
 }
 /** `work` comes before each step of the page, also before one that is done again. */

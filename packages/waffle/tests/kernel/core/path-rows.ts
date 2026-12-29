@@ -95,6 +95,7 @@ export class PathRows extends FileRows {
     return entry ? this.w[entry + D.CHILD]! : 0
   }
   private find(directory: number, matches: (entry: number) => boolean): number {
+    if (this.inode(directory, I.ABSENT)) throw new Error(`names of directory ${directory} not loaded`)
     for (const entry of this.entries(directory)) if (matches(entry)) return entry
     return 0
   }
