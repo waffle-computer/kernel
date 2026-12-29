@@ -1,6 +1,14 @@
 /** What the page does before mounting a volume, and on either side of unmounting one. */
 import type { HostCalls } from "../../../kernel/core/host-calls.ts"
-import { FIRST_VOLUME, MountField, mountRow, MountState, Volumes, volumesOf } from "../core.ts"
+import {
+  FIRST_VOLUME,
+  MountField,
+  mountRow,
+  MountState,
+  Volumes,
+  volumeIn,
+  volumesOf,
+} from "../core.ts"
 import type { World } from "../world.ts"
 
 export function sweep(core: HostCalls): number {
@@ -51,6 +59,9 @@ export function requiredVolumes(world: Owner): Mounts {
       const volume = volumes.mount(path, options)
       if (volume <= FIRST_VOLUME || before.includes(volume) || state(volume) !== MountState.MOUNTED)
         throw new Error(`no new volume at ${path}: ${volume}`)
+      const root = w[mountRow(volume) + MountField.ROOT]!
+      if (root <= 0 || volumeIn(w, world.files.at, root) !== volume)
+        throw new Error(`the root of volume ${volume} at ${path} is in a different volume`)
       return volume
     },
     unmount(path) {

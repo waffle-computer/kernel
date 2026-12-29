@@ -27,7 +27,7 @@ import {
   type Kernel,
   Kind,
   P,
-  FIRST_VOLUME,
+  volumesOf,
   MountField,
   mountRow,
   type RustCore,
@@ -94,9 +94,12 @@ function putsInPlace(fd: number, path: string): readonly number[] {
 function putsDirectoryInPlace(path: string): void {
   const { by, seat, store } = other
   // The only mount in this scene is the folder.
-  const directory = store[mountRow(FIRST_VOLUME + 1) + MountField.ROOT]!
+  const mounted = volumesOf(store)
+  expect(mounted).toHaveLength(1)
+  const directory = store[mountRow(mounted[0]!) + MountField.ROOT]!
   expect(directory).toBeGreaterThan(0)
   expect(requiredVolumes(world).unmount(FOLDER)).toBe(0)
+  expect(volumesOf(store)).toEqual([])
   let made = -1
   for (let i = 0; i < MOST_NEW && made !== directory; i++) {
     expect(by.mkdir(seat.proc, AT_CWD, `${path}${i}`, 0o777)).toBe(0)

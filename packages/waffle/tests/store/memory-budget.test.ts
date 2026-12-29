@@ -10,9 +10,12 @@ import {
   kernelLayout,
   MountField,
   mountRow,
+  MountState,
+  newStat,
   OpenFlag,
   PAGE,
   StoreErrno,
+  volumeIn,
 } from "../kernel/core.ts"
 import { diskSide } from "../kernel/disk-side.ts"
 import { chooseForFile } from "../kernel/scene.ts"
@@ -61,11 +64,25 @@ function inBudget(memoryPages: number, wanted: Readonly<Record<string, Wanted>>)
     taken: () => store.w[mountRow(FIRST_VOLUME) + MountField.PAGES]!,
   }
 }
+/** The volume reached by a program through this directory. */
+function mountedAt(store: Programs, path: string): number {
+  const stat = newStat()
+  expect(store.stat(path, true, stat)).toBe(0)
+  const volume = volumeIn(store.w, store.at, stat.row)
+  expect(volume).toBeGreaterThan(FIRST_VOLUME)
+  expect(store.w[mountRow(volume) + MountField.ROOT]).toBe(stat.row)
+  return volume
+}
 /** Writes pages into a new file until there is no room, or it has `most`. Answers how many it got. */
 function fill(store: Programs, path: string, most: number): number {
   const handle = store.open(path, NEW, 0o644)
+  expect(handle).toBeGreaterThan(0)
   let pages = 0
-  while (pages < most && store.write(handle, new Uint8Array(PAGE), pages * PAGE) === PAGE) pages++
+  for (; pages < most; pages++) {
+    const written = store.write(handle, new Uint8Array(PAGE), pages * PAGE)
+    if (written === FULL) break
+    expect(written).toBe(PAGE)
+  }
   expect(store.close(handle)).toBe(0)
   return pages
 }
@@ -73,6 +90,7 @@ function fill(store: Programs, path: string, most: number): number {
 function fillPages(store: Programs, path: string): number {
   for (let count = 0; ; count++) {
     const handle = store.open(`${path}/${count}`, NEW, 0o644)
+    expect(handle).toBeGreaterThan(0)
     const written = store.write(handle, new Uint8Array(PAGE), 0)
     expect(store.close(handle)).toBe(0)
     if (written === PAGE) continue
@@ -121,8 +139,11 @@ test.each([0, 1, 12])(
     expect(store.room("/own")).toMatchObject({ free: 1 })
     expect(taken()).toBe(memoryPages)
     // Whatever is mounted next in its row is an ordinary one.
+    const own = mountedAt(store, "/own")
     expect(volumes.unmount("/own")).toBe(0)
+    expect(store.w[mountRow(own) + MountField.STATE]).toBe(MountState.FREE)
     mount("/own", { pages: OWN })
+    expect(mountedAt(store, "/own")).toBe(own)
     expect(fillPages(store, "/own")).toBe(0)
     expect(check(store)).toEqual([])
   },
@@ -133,7 +154,8 @@ test.each([12, CACHE / 2 + 12])(
   (memoryPages) => {
     const { store, volumes } = inBudget(memoryPages, {})
     expect(store.mkdir("/m", 0o755)).toBe(0)
-    expect(volumes.mount("/m")).toBeGreaterThan(FIRST_VOLUME)
+    const volume = volumes.mount("/m")
+    expect(mountedAt(store, "/m")).toBe(volume)
     expect(store.room("/m")).toMatchObject({ blocks: memoryPages, free: memoryPages })
   },
 )
