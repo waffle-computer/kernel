@@ -260,14 +260,14 @@ inRust("a full handle table costs no hold and the same file can be compiled late
     expect(shared).toEqual([])
     expect(host.kernel.memoryHeld()).toBe(held)
     // A real start must still be able to open the file while a hint would be reading it.
-    core.forgetProgram(slot, handles.pop()!)
+    expect(core.forgetProgram(slot, handles.pop()!)).toBe(0)
     await host.compileAhead(PATH)
     expect(shared).toEqual([])
     const last = core.openProgram(slot, PATH, by)
     if (typeof last !== "object") throw new Error(`last handle unavailable: ${last}`)
     handles.push(last.handle)
   } finally {
-    for (const handle of handles) core.forgetProgram(slot, handle)
+    for (const handle of handles) expect(core.forgetProgram(slot, handle)).toBe(0)
   }
   expect(openFiles(scene)).toBe(before)
   await host.compileAhead(PATH)

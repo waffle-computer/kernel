@@ -71,8 +71,9 @@ async function keyIn(host: SuspendHost): Promise<string> {
 /** Writes over the first bytes of a file. Answers how many. */
 function writeOver({ by, tasks: [root] }: World, path: string, bytes: Uint8Array): number {
   const fd = by.open(root!, AT_CWD, path, true, 0, Access.Write, 0, 0)
+  expect(fd).toBeGreaterThanOrEqual(0)
   const count = by.write(root!, fd, bytes)
-  by.close(root!, fd)
+  expect(by.close(root!, fd)).toBe(0)
   return count
 }
 

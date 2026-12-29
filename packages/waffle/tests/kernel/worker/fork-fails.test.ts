@@ -8,7 +8,7 @@ import { type HostOptions, Spread } from "../../../kernel/worker/options.ts"
 import { engine, type Image, type Program, type Snapshot } from "../../../kernel/worker/program.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { bootReleased } from "../check.ts"
-import { Doing, Job } from "../core.ts"
+import { Doing, G, Job } from "../core.ts"
 import { testReleased } from "../program-tests.ts"
 import { besideHost } from "../scene.ts"
 import { auditKernel } from "../audit/kernel.ts"
@@ -140,7 +140,9 @@ class Counting extends SuspendHost {
 /** Another Worker has found the engine out of memory. */
 async function exhausted(host: SuspendHost, worker: number): Promise<void> {
   const { kernel } = await besideHost(host, worker)
-  kernel.starve(true)
+  if (!kernel.core) return kernel.starve(true)
+  const before = kernel.words[G.Exhausted]!
+  expect(kernel.core.starve(true)).toBe((before + 1) | 0)
 }
 /** The first Worker has nothing to do, and can go on with a saved shell. */
 async function homeIsIdle(host: SuspendHost): Promise<void> {

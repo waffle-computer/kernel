@@ -47,17 +47,18 @@ async function overlap(afterRelease: boolean): Promise<readonly number[]> {
   }
   // The hint opens in a microtask between exec and the failed command's cleanup.
   const chdir = core.chdir.bind(core)
-  const hint = Promise.withResolvers<void>()
+  let hint: Promise<void> | undefined
   core.chdir = (...given) => {
     const result = chdir(...given)
     if (result !== 0) return result
     core.chdir = chdir
-    queueMicrotask(() => hint.resolve(host.compileAhead(GOOD)))
+    hint = Promise.resolve().then(() => host.compileAhead(GOOD))
     return result
   }
-  page.start(BAD)
+  expect(page.start(BAD)).toBeGreaterThan(0)
   await page.ended()
-  await hint.promise
+  if (!hint) throw new Error("the Rust chdir did not schedule the hint")
+  await hint
   expect(interrupted).toBe(true)
   expect(opened).toHaveLength(2)
   expect(openFiles(scene)).toBe(before)

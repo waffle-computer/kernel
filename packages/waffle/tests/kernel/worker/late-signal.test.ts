@@ -6,8 +6,10 @@ import { endProcess } from "../processes.ts"
 import { afterAll, expect, test } from "bun:test"
 import { SLOW } from "../../../kernel/abi/gate.ts"
 import { SignalMode } from "../../../kernel/abi/wire.ts"
-import { Kernel, MaskChange, P, THREAD_OVER } from "../core.ts"
-import { LockKeeper } from "../lock-keeper.ts"
+import { processRow } from "../audit/processes.ts"
+import { watch } from "../core/version.ts"
+import { Kernel, MaskChange, P, THREAD_OVER, WORD_BYTES } from "../core.ts"
+import { holderOf, LockKeeper } from "../lock-keeper.ts"
 import { newWorker } from "../world.ts"
 import { Core } from "../core/builds.ts"
 import { chooseForFile, testSteps } from "../scene.ts"
@@ -73,7 +75,7 @@ test("another thread is woken for a signal that comes as a wait ends, whose old 
   const all = caught()
   const sends = (): void => void send(all, USR1)
   const { taker, sleeper } = takerOf(all, sends)
-  taker.kernel.claimSignal(taker.slot)
+  expect(taker.kernel.claimSignal(taker.slot)).toBe(USR1)
   mask(taker, USR1)
   taker.kernel.suspend(taker.slot, 0)
   const before = wakesOf(all, sleeper)
@@ -142,6 +144,33 @@ test("nothing is held back while the process is stopped, whatever the mask is", 
   expect(deliverable(all.second)).toBe(true)
   expect(holdsBack(all.second, 0)).toBe(false)
 })
+/** Resume between the thread's pending read and the process's shared read, even on builds that pause on plain loads too. */
+function resumeDuringLook(all: Scene): void {
+  const { page, second, slot } = all
+  const pending = (processRow(second.slot) + P.Pending) * WORD_BYTES
+  const shared = (processRow(slot) + P.Shared) * WORD_BYTES
+  let sawPending = false
+  let resumed = false
+  const { stores } = watch
+  watch.stores = (...given) => {
+    const next = stores?.(...given)
+    return (site, address) => {
+      next?.(site, address)
+      if (address === pending) sawPending = true
+      if (address !== shared || resumed) return
+      expect(sawPending).toBe(true)
+      resumed = true
+      expect(send(all, CONT)).toBe(0)
+    }
+  }
+  try {
+    const { kernel } = newWorker(page.memory, page.at, SECOND, [])
+    expect(holdsBack({ kernel, slot: second.slot })).toBe(true)
+    expect(resumed).toBe(true)
+  } finally {
+    watch.stores = stores
+  }
+}
 test("a pending signal is seen across a stop and resume", () => {
   const all = caught()
   const { page, second } = all
@@ -162,15 +191,7 @@ test("a pending signal is seen across a stop and resume", () => {
     expect(holdsBack(second)).toBe(true)
     expect(send(all, CONT)).toBe(0)
     expect(holdsBack(second)).toBe(true)
-  } else {
-    // Checked builds pause before each atomic access. Resume between the two pending-signal reads.
-    let reads = 0
-    const { kernel } = newWorker(page.memory, page.at, SECOND, [], () => {
-      if (++reads === 2) expect(send(all, CONT)).toBe(0)
-    })
-    expect(holdsBack({ kernel, slot: second.slot })).toBe(true)
-    expect(reads).toBeGreaterThanOrEqual(2)
-  }
+  } else resumeDuringLook(all)
   expect(second.kernel.isStopped(second.slot)).toBe(false)
   expect(second.kernel.claimSignal(second.slot)).toBe(USR1)
 })
@@ -229,12 +250,16 @@ testSteps(
       seen.push(blocked())
       lock.drop()
     }
-    const { result } = quickly(all, second, 1, () => void lock.take(), giveBack)
-    // Rust has waited for the lock, and then made the change. The other core says that somebody has to.
-    if (!isInRust) giveBack()
-    expect(seen).toEqual([0])
-    expect(result).toBe(isInRust ? 0 : SLOW)
-    expect(blocked()).toBe(isInRust ? bits(USR1) : 0)
+    try {
+      const { result } = quickly(all, second, 1, () => lock.take(), giveBack)
+      // Rust waits for the lock. TypeScript asks the caller to retry.
+      if (!isInRust) giveBack()
+      expect(seen).toEqual([0])
+      expect(result).toBe(isInRust ? 0 : SLOW)
+      expect(blocked()).toBe(isInRust ? bits(USR1) : 0)
+    } finally {
+      if (holderOf(starter) === starter.worker + 1) lock.drop()
+    }
   },
 )
 testSteps("a signal that comes in the middle of that change is not lost either", () => {
@@ -243,7 +268,7 @@ testSteps("a signal that comes in the middle of that change is not lost either",
     const all = caught()
     // It lets the signal through until the change, and would be asked first.
     const { taker, sleeper } = takerOf(all, () => void send(all, USR1))
-    taker.kernel.claimSignal(taker.slot)
+    expect(taker.kernel.claimSignal(taker.slot)).toBe(USR1)
     const before = wakesOf(all, sleeper)
     const quick = quickly(all, taker, step, () => void send(all, USR1))
     isInside = quick.isInside

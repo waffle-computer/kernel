@@ -164,6 +164,7 @@ test("a thread that forks sleeps until the others stand still", async () => {
   other.learnMemory(kernel.memoryOf(p.slot))
   expect(kernel.spawnThread(p.slot, PROGRAM, 0)).toBeGreaterThan(0)
   const thread = other.nextJob()
+  expect(thread).toBeGreaterThanOrEqual(0)
   other.finishJob(thread)
   other.setRunning(thread, true)
   p.threaded = true
