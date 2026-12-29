@@ -1,7 +1,7 @@
 /** A long write takes the lock again and again. Whoever waits for the lock has it in between, however long they take to come. */
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import {
-  type Files,
+  ActsAs,
   Head,
   LOCK_WAITERS,
   OpenFlag,
@@ -61,11 +61,18 @@ function failToTake({ tables, inRust }: PageStore): () => void {
 const errnoIn = (error: unknown): unknown => (isVfsErrnoError(error) ? error.errno : error)
 const pageWaits = (words: Int32Array): boolean =>
   (Atomics.load(words, Head.TURNS) & PAGE_WAITS) !== 0
-test.each<[what: string, use: (files: Files) => Promise<unknown>]>([
+test.each<[what: string, use: (files: PageStore["files"]) => Promise<unknown>]>([
   ["for a change of its own", ({ lock }) => lock.whenTaken(() => lock.drop())],
   [
     "for a file call",
-    (files) => files.patient(() => files.open(ROOT_INO, "/new", OpenFlag.CREAT, 0o600)),
+    (files) => {
+      const { inRust } = files
+      const open = (): number => {
+        if (!inRust) return files.open(ROOT_INO, "/new", OpenFlag.CREAT, 0o600)
+        return inRust.sure(inRust.open("/new", OpenFlag.CREAT, 0o600, { acts: ActsAs.Itself }))
+      }
+      return files.patient(open).then((handle) => expect(handle).toBeGreaterThan(0))
+    },
   ],
 ])(
   "a page, which never sleeps, has the lock %s before a long write is done",

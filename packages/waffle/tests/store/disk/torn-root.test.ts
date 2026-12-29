@@ -1,23 +1,27 @@
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { checkDisk } from "../../kernel/audit/disk.ts"
 import {
   checksum,
-  layoutOf,
   PAGE,
   type StoreSizes as Sizes,
-  SharedStore,
   StoreErrno as Errno,
   OpenFlag,
-  ROOT_INO,
 } from "../../kernel/core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { HandleLost } from "../../../store/disk/disk-file.ts"
 import { APART } from "../../../store/disk/flushes.ts"
 import { firstRoot, leadsToSame, R, readRoots, Root } from "../../../store/disk/root.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
-import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { Recorder } from "../recorder.ts"
+import { readVolume } from "../../../store/disk/volume.ts"
+import { reopens } from "./reopens.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+import { mounted } from "../mounted.ts"
+import { type Programs } from "../programs.ts"
+
+await chooseForFile(afterAll)
+
 
 /**
  * An owner writes its first root records over the newest one. A disk without room may take a part of such a write only,
@@ -27,25 +31,19 @@ import { Recorder } from "../recorder.ts"
 const SIZES: Sizes = { inodes: 256, dentries: 512, handles: 32, pages: 256 }
 const PLACES = 2 * PAGE
 interface Volume {
-  store: SharedStore
+  store: Programs
   disk: SharedDisk
 }
 function volume(file: MemoryFile): Volume {
-  const at = layoutOf(SIZES)
-  const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, 9, file)
-  const store = new SharedStore(memory, at, 1)
-  store.onSync = () => disk.commit()
-  store.loader = disk.loader
-  return { store, disk }
+  return mounted(file, SIZES)
 }
-function put(store: SharedStore, path: string, value: number): void {
-  const h = store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+function put(store: Programs, path: string, value: number): void {
+  const h = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
   expect(store.write(h, new Uint8Array(PAGE).fill(value), 0)).toBe(PAGE)
   store.close(h)
 }
-function valueOf(store: SharedStore, path: string): number {
-  const h = store.open(ROOT_INO, path, OpenFlag.READ, 0)
+function valueOf(store: Programs, path: string): number {
+  const h = store.open(path, OpenFlag.READ, 0)
   if (h < 0) return h
   const into = new Uint8Array(PAGE)
   store.read(h, into, 0)
@@ -94,9 +92,10 @@ function torn(commits: number, taken?: number): Kept {
 }
 const valuesOf = ({ store }: Volume): number[] =>
   ["/a", "/b", "/c"].map((path) => valueOf(store, path))
+const reopen = reopens(SIZES)
 const opensWith = (file: MemoryFile, values: readonly number[]): void => {
   for (const keeps of [true, false]) {
-    const after = volume(file.crashed(() => keeps))
+    const after = reopen(readVolume(file.crashed(() => keeps)))
     expect(valuesOf(after)).toEqual(values.slice())
     expect(checkDisk(after.store, after.disk)).toEqual([])
   }
@@ -375,7 +374,7 @@ test.each([0, MARK_AT, ROOT_BYTES / 2])(
     const tears = (it: Volume, bytes: number): void => {
       tearRoots(file, bytes)
       // Fails when an earlier write was refused, and then that change is still waiting.
-      it.store.open(ROOT_INO, `/x${bytes}`, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+      it.store.open(`/x${bytes}`, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
       expect(it.store.sync()).toBeLessThan(0)
       file.write = MemoryFile.prototype.write
       expect(readRoots(file).length).toBeGreaterThan(0)

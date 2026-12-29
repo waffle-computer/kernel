@@ -1,17 +1,21 @@
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import {
-  layoutOf,
   PAGE,
   type StoreSizes as Sizes,
-  SharedStore,
   StoreErrno as Errno,
   OpenFlag,
-  ROOT_INO,
 } from "../../kernel/core.ts"
 import { APART } from "../../../store/disk/flushes.ts"
-import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../memory-file.ts"
+import { readVolume } from "../../../store/disk/volume.ts"
+import { reopens } from "./reopens.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+import { mounted as mount } from "../mounted.ts"
+import { type Programs } from "../programs.ts"
+
+await chooseForFile(afterAll)
+
 
 /**
  * Some owners take turns with one volume, and any write of a root record can throw with only its first bytes in the file.
@@ -27,24 +31,19 @@ const OWNERS = 3
 const TURNS = 14
 
 interface Owner {
-  readonly store: SharedStore
+  readonly store: Programs
   readonly disk: SharedDisk
   readonly unsaved: number[]
   left: number
 }
 
 function mounted(file: MemoryFile): Owner {
-  const at = layoutOf(SIZES)
-  const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, 9, file)
-  const store = new SharedStore(memory, at, 1)
-  store.onSync = () => disk.commit()
-  store.loader = disk.loader
+  const { store, disk } = mount(file, SIZES)
   return { store, disk, unsaved: [], left: 0 }
 }
 
-function valueOf(store: SharedStore, path: string): number {
-  const h = store.open(ROOT_INO, path, OpenFlag.READ, 0)
+function valueOf(store: Programs, path: string): number {
+  const h = store.open(path, OpenFlag.READ, 0)
   if (h < 0) return h
   const into = new Uint8Array(PAGE)
   store.read(h, into, 0)
@@ -63,6 +62,7 @@ function numbers(seed: number): (below: number) => number {
   }
 }
 
+const reopen = reopens(SIZES)
 class Turns {
   readonly file = new MemoryFile()
   readonly steps: string[] = []
@@ -122,7 +122,7 @@ class Turns {
     for (let i = this.next(4); i > 0; i--) this.act(owner, who)
     owner.left = this.changes
     for (const keeps of [true, false]) {
-      const { store } = mounted(this.file.crashed(() => keeps))
+      const { store } = reopen(readVolume(this.file.crashed(() => keeps)))
       for (const n of this.saved)
         if (valueOf(store, `/f${n}`) !== n) throw new Error(`file ${n} was saved and is not there`)
     }
@@ -169,7 +169,7 @@ class Turns {
   }
   private make({ store, unsaved }: Owner): void {
     const n = ++this.made
-    const h = store.open(ROOT_INO, `/f${n}`, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+    const h = store.open(`/f${n}`, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
     // As long as the disk refuses, nothing new can be made.
     if (h === -Errno.NOSPC) return
     expect(store.write(h, new Uint8Array(PAGE).fill(n), 0)).toBe(PAGE)

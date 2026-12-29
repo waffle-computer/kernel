@@ -1,25 +1,30 @@
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { checkDisk } from "../../kernel/audit/disk.ts"
 import {
   Head,
-  layoutOf,
+  isSaved,
+  isInDoubt,
   PAGE,
   type StoreSizes as Sizes,
-  SharedStore,
   StoreErrno as Errno,
   OpenFlag,
-  ROOT_INO,
 } from "../../kernel/core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { type DiskFile, HandleLost } from "../../../store/disk/disk-file.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
-import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../memory-file.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+import { mounted } from "../mounted.ts"
+import { type Programs } from "../programs.ts"
+
+await chooseForFile(afterAll)
+
 
 /**
  * A write to the log can throw although all of it is in the file. Its owner doesn't count that commit. Another tab that
  * opens the volume does, and a sync there says that it is saved. The first one must not come back and wipe it.
  */
+const isClean = ({ w }: Programs): boolean => isSaved(w) && w[Head.MARKED] !== 0 && !isInDoubt(w)
 const SIZES: Sizes = { inodes: 1024, dentries: 2048, handles: 32, pages: 256 }
 const CHUNK_MAGIC = 0x4b4e_4843
 
@@ -65,27 +70,22 @@ class Opened implements DiskFile {
   }
 }
 interface Tab {
-  readonly store: SharedStore
+  readonly store: Programs
   readonly disk: SharedDisk
   readonly file: Opened
 }
 function tab(memory: MemoryFile, sizes = SIZES): Tab {
-  const at = layoutOf(sizes)
-  const words = new SharedArrayBuffer(at.bytes)
   const file = new Opened(memory)
-  const disk = openVolume(words, at, 9, file)
-  const store = new SharedStore(words, at, 1)
-  store.onSync = () => disk.commit()
-  store.loader = disk.loader
+  const { store, disk } = mounted(file, sizes)
   return { store, disk, file }
 }
 function put({ store }: Tab, path: string, value: number): void {
-  const h = store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+  const h = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
   expect(store.write(h, new Uint8Array(PAGE).fill(value), 0)).toBe(PAGE)
   store.close(h)
 }
 function valueOf({ store }: Tab, path: string): number {
-  const h = store.open(ROOT_INO, path, OpenFlag.READ, 0)
+  const h = store.open(path, OpenFlag.READ, 0)
   if (h < 0) return h
   const into = new Uint8Array(PAGE)
   store.read(h, into, 0)
@@ -152,7 +152,7 @@ test.each(CASES)(
 
 test("the same when writing it was refused and more has changed since", () => {
   const { memory, one } = threw(1, 1, full)
-  expect(one.store.unlink(ROOT_INO, "/new-0")).toBe(0)
+  expect(one.store.unlink("/new-0")).toBe(0)
   one.file.refuses = full
   expect(one.disk.commit()).toBeLessThan(0)
   const two = tab(memory)
@@ -216,7 +216,7 @@ test("a tab that only reads writes nothing, also when its tables and pages have 
   const one = tab(memory)
   const directories = Array.from({ length: 6 }, (_, d) => `/d${d}`)
   for (const directory of directories) {
-    expect(one.store.mkdir(ROOT_INO, directory, 0o755)).toBe(0)
+    expect(one.store.mkdir(directory, 0o755)).toBe(0)
     for (let i = 0; i < 60; i++) put(one, `${directory}/${i}`, 1)
   }
   expect(one.store.sync()).toBe(0)
@@ -227,7 +227,7 @@ test("a tab that only reads writes nothing, also when its tables and pages have 
     for (let i = 0; i < 60; i++) expect(valueOf(two, `${directory}/${i}`)).toBe(1)
   // An open file keeps its directory in memory, so at some point there is no room for the next one.
   const opened = directories.map((directory) =>
-    two.store.open(ROOT_INO, `${directory}/0`, OpenFlag.READ, 0),
+    two.store.open(`${directory}/0`, OpenFlag.READ, 0),
   )
   expect(opened).toContain(-Errno.NOMEM)
   two.disk.save()
@@ -273,7 +273,7 @@ test("a sync that went well says so, also when a save that nobody asked for is r
   one.disk.answer(ticket)
   expect(one.store.waitSync(ticket)).toBe(0)
   // What is not saved is not called saved.
-  expect(one.store.isClean()).toBe(false)
+  expect(isClean(one.store)).toBe(false)
   expect(one.store.sync()).toBe(-Errno.NOSPC)
   one.file.refuses = undefined
   expect(one.store.sync()).toBe(0)
@@ -286,7 +286,7 @@ test("a write that is refused because the file has ended is no full disk for any
   const later = one.store.askSync()
   one.disk.save(true)
   expect(one.store.waitSync(ticket)).toBe(0)
-  expect(one.store.isClean()).toBe(false)
+  expect(isClean(one.store)).toBe(false)
   one.file.refuses = undefined
   // A call that finds the disk full asks again, and does not take that for an answer.
   let asked = 0
@@ -307,7 +307,7 @@ test("the same when only the mark of a sync was refused and nothing else waits",
   two.file.refuses = full
   two.disk.save(true)
   two.file.refuses = undefined
-  expect(two.store.isClean()).toBe(false)
+  expect(isClean(two.store)).toBe(false)
   put(two, "/c", 3)
   two.disk.commit()
   expect(two.store.waitSync(ticket)).toBe(0)

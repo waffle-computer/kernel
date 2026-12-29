@@ -1,41 +1,37 @@
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import {
-  layoutOf,
   PAGE,
   type StoreSizes as Sizes,
-  SharedStore,
   StoreErrno as Errno,
   OpenFlag,
-  ROOT_INO,
 } from "../../kernel/core.ts"
 import { Trouble, type VolumeError } from "../../../store/disk/damage.ts"
 import { APART } from "../../../store/disk/flushes.ts"
 import { R, readRoot } from "../../../store/disk/root.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
-import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { makeNewer } from "../newer-record.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+import { mounted } from "../mounted.ts"
+import { type Programs } from "../programs.ts"
+
+await chooseForFile(afterAll)
+
 
 const SIZES: Sizes = { inodes: 256, dentries: 512, handles: 32, pages: 256 }
 const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
-function volume(file: MemoryFile): { store: SharedStore; disk: ReturnType<typeof openVolume> } {
-  const at = layoutOf(SIZES)
-  const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, 9, file)
-  const store = new SharedStore(memory, at, 1)
-  store.onSync = () => disk.commit()
-  store.loader = disk.loader
-  return { store, disk }
+function volume(file: MemoryFile) {
+  return mounted(file, SIZES)
 }
-function put(store: SharedStore, path: string, value: number, pages = 3): void {
-  const h = store.open(ROOT_INO, path, NEW, 0o644)
+function put(store: Programs, path: string, value: number, pages = 3): void {
+  const h = store.open(path, NEW, 0o644)
   expect(h).toBeGreaterThan(0)
   expect(store.write(h, new Uint8Array(pages * PAGE).fill(value), 0)).toBe(pages * PAGE)
   store.close(h)
 }
 /** The value a file is filled with, or what is wrong with it. */
-function valueOf(store: SharedStore, path: string, pages = 3): number | string {
-  const h = store.open(ROOT_INO, path, OpenFlag.READ, 0)
+function valueOf(store: Programs, path: string, pages = 3): number | string {
+  const h = store.open(path, OpenFlag.READ, 0)
   if (h < 0) return h === -Errno.NOENT ? "none" : `open ${h}`
   const into = new Uint8Array(pages * PAGE)
   const n = store.read(h, into, 0)
@@ -115,7 +111,7 @@ test("a commit that a mount left out does not come back when the same contents a
   /** The power goes at each flush of one sync in turn. What each leaves behind. */
   const cut = (
     from: MemoryFile,
-    store: SharedStore,
+    store: Programs,
     keep: (sector: number) => boolean,
   ): MemoryFile[] => {
     const left: MemoryFile[] = []
@@ -126,7 +122,7 @@ test("a commit that a mount left out does not come back when the same contents a
     store.sync()
     return left
   }
-  expect(first.store.unlink(ROOT_INO, "/b")).toBe(0)
+  expect(first.store.unlink("/b")).toBe(0)
   put(first.store, "/a", 2)
   const [chunkOnly] = cut(file, first.store, isLog)
   const second = volume(chunkOnly!)

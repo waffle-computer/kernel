@@ -1,31 +1,32 @@
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import {
   FileState,
   Head,
-  layoutOf,
   OpenFlag,
   PAGE,
   ROOT_INO,
-  SharedStore,
   StoreErrno as Errno,
   type StoreSizes as Sizes,
 } from "../../kernel/core.ts"
 import { fileState, isLetGo, letGo, takeBack } from "../../../store/disk/disk-hold.ts"
 import { runDisk } from "../../../store/disk/disk-loop.ts"
-import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../memory-file.ts"
-import { mounted } from "../in-typescript.ts"
+import { mounted } from "../mounted.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+import { type Programs } from "../programs.ts"
+
+await chooseForFile(afterAll)
+
 
 const SIZES: Sizes = { inodes: 256, dentries: 512, handles: 32, pages: 1024 }
 const LIMIT = 16 << 20
 const OLD_PAGES = 40
 const DELETED = 16
-const DISK = 9
 const FINISHED = "the program has finished"
 
 /** How many pages the file took. */
-function put(store: SharedStore, path: string, pages: number): number {
-  const h = store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+function put(store: Programs, path: string, pages: number): number {
+  const h = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
   if (h < 0) return 0
   const page = new Uint8Array(PAGE).fill(7)
   let done = 0
@@ -45,8 +46,8 @@ function nearlyFull(): MemoryFile {
 
 interface Course {
   /** What another program does while the last flush before the file is closed runs. */
-  duringLastFlush?(store: SharedStore): void
-  whileClosed?(store: SharedStore): void
+  duringLastFlush?(store: Programs): void
+  whileClosed?(store: Programs): void
 }
 interface Seen {
   /** From when the file was given up until it was closed. The page waits as long. */
@@ -61,8 +62,6 @@ interface Seen {
  */
 async function deletedAfter({ duringLastFlush, whileClosed }: Course): Promise<Seen> {
   const data = nearlyFull()
-  const at = layoutOf(SIZES)
-  const memory = new SharedArrayBuffer(at.bytes)
   const file = {
     isLost: false,
     read: data.read.bind(data),
@@ -75,10 +74,10 @@ async function deletedAfter({ duringLastFlush, whileClosed }: Course): Promise<S
     isCurrent: async () => true,
     reopen: async () => true,
   }
-  const disk = openVolume(memory, at, DISK, file)
-  disk.loader.names(ROOT_INO)
-  const store = new SharedStore(memory, at, 1)
-  const { w } = store
+  const { store, disk } = mounted(file, SIZES)
+  const { w, at } = store
+  expect(disk.loader.names(ROOT_INO)).toBe(0)
+  store.loader = undefined
   const seen: Seen = { lastFlushes: 0, lastQuestions: 0, asked: 0 }
   file.flush = () => {
     data.flush()
@@ -102,17 +101,17 @@ async function deletedAfter({ duringLastFlush, whileClosed }: Course): Promise<S
   }
   function* program(): Generator<void> {
     // The first save after an opening makes more flushes. These tests are about a later one.
-    expect(store.chmod(ROOT_INO, `/old${DELETED + 1}`, 0o600)).toBe(0)
+    expect(store.chmod(`/old${DELETED + 1}`, 0o600)).toBe(0)
     expect(yield* sync()).toBe(0)
     put(store, "/new", SIZES.pages)
     // Its blocks are free only some flushes later, and the last save doesn't wait for that.
-    expect(store.unlink(ROOT_INO, `/old${DELETED}`)).toBe(0)
+    expect(store.unlink(`/old${DELETED}`)).toBe(0)
     letGo(w)
     while (fileState(w) !== FileState.CLOSED) yield
     whileClosed?.(store)
     takeBack(w)
     while (fileState(w) !== FileState.OPEN) yield
-    for (let i = 0; i < DELETED; i++) expect(store.unlink(ROOT_INO, `/old${i}`)).toBe(0)
+    for (let i = 0; i < DELETED; i++) expect(store.unlink(`/old${i}`)).toBe(0)
     expect(yield* sync()).toBe(0)
   }
   const steps = program()
@@ -123,7 +122,7 @@ async function deletedAfter({ duringLastFlush, whileClosed }: Course): Promise<S
   const loop = runDisk({
     w,
     at,
-    owner: DISK,
+    owner: disk.lock.owner,
     disk,
     file,
     sleep,
@@ -134,11 +133,11 @@ async function deletedAfter({ duringLastFlush, whileClosed }: Course): Promise<S
   return seen
 }
 /** Until no more is taken. */
-function addAll(store: SharedStore): void {
+function addAll(store: Programs): void {
   for (let i = 0; put(store, `/more${i}`, 20) === 20; i++);
 }
 /** That needs no more room in memory, but new blocks on the disk. */
-const writeAgain = (store: SharedStore): void => void put(store, "/new", SIZES.pages)
+const writeAgain = (store: Programs): void => void put(store, "/new", SIZES.pages)
 
 test("a deletion can be saved after programs have written while the file was closed", async () => {
   const { lastFlushes, lastQuestions, asked } = await deletedAfter({ whileClosed: addAll })

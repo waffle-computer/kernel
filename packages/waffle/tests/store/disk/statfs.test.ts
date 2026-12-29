@@ -1,21 +1,25 @@
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import {
   Head,
-  layoutOf,
   OpenFlag,
   PAGE,
-  type Room,
-  RoomKind,
+  FOLLOW,
   ROOT_INO,
-  SharedStore,
   StoreErrno,
 } from "../../kernel/core.ts"
 import { type OpenFile, runDisk } from "../../../store/disk/disk-loop.ts"
-import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../memory-file.ts"
-import { mounted } from "../in-typescript.ts"
+import { mounted } from "../mounted.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+import { STATFS_BYTES } from "../../../kernel/abi/room.ts"
+import { AT_CWD, newWorker, OTHER } from "../../kernel/world.ts"
+import { Program } from "../../kernel/compare/program.ts"
+import { programTask } from "../../kernel/processes.ts"
+import { type Programs } from "../programs.ts"
 
-const DISK = 9
+await chooseForFile(afterAll)
+
+
 const SIZES = { inodes: 256, dentries: 512, handles: 32, pages: 256 }
 const MIB = 2 ** 20
 const SEGMENT = MIB
@@ -23,21 +27,19 @@ const FILE_PAGES = 64
 /** Only a limit for a test that hangs. */
 const HANG_MS = 10_000
 
-function roomOf(store: SharedStore): Room {
-  const room: Room = {
-    kind: RoomKind.MEMORY,
-    blocks: 0,
-    free: 0,
-    available: 0,
-    files: 0,
-    freeFiles: 0,
-  }
-  store.room(0, room)
-  return room
+/** The type in struct statfs is WAFF in little endian. */
+const DISK_MAGIC = 0x46464157
+function typeOfRoot({ memory, at }: Programs): number {
+  const world = newWorker(memory, at, OTHER, [])
+  const caller = new Program(world, false).as(programTask(world.kernel))
+  expect(caller.call("path_statfs", AT_CWD, FOLLOW, "/", STATFS_BYTES)).toBe(0)
+  return caller.word()
 }
+const roomOf = (store: Programs) => store.room("/")
+
 /** Write `pages` pages. The number of those that were taken. */
-function write(store: SharedStore, path: string, pages: number): number {
-  const h = store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+function write(store: Programs, path: string, pages: number): number {
+  const h = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
   if (h < 0) return 0
   const count = store.write(h, new Uint8Array(pages * PAGE).fill(7), 0)
   store.close(h)
@@ -50,7 +52,7 @@ test("a file takes its blocks as soon as it is written, and gives them back as s
   write(store, "/first", 1)
   store.sync()
   const before = roomOf(store)
-  expect(before.kind).toBe(RoomKind.DISK)
+  expect(typeOfRoot(store)).toBe(DISK_MAGIC)
   expect(before.blocks * PAGE).toBe(disk.space.segments * MIB + 100 * MIB)
   write(store, "/a", FILE_PAGES)
   expect(before.free - roomOf(store).free).toBe(FILE_PAGES)
@@ -58,7 +60,7 @@ test("a file takes its blocks as soon as it is written, and gives them back as s
   const taken = before.free - roomOf(store).free
   expect(taken).toBeGreaterThanOrEqual(FILE_PAGES)
   expect(taken).toBeLessThan(FILE_PAGES + 4)
-  store.unlink(ROOT_INO, "/a")
+  store.unlink("/a")
   store.sync()
   expect(roomOf(store).free - before.free).toBeGreaterThanOrEqual(-3)
   expect(roomOf(store).blocks).toBe(before.blocks)
@@ -98,7 +100,7 @@ test("when the browser refuses a larger file, the disk is as large as the file i
   expect(roomOf(store).blocks * PAGE).toBe(file.getSize())
   expect(roomOf(store).available).toBe(0)
   file.limit = Infinity
-  store.unlink(ROOT_INO, "/0")
+  store.unlink("/0")
   store.sync()
   for (let i = 0; i < 60; i++) {
     write(store, `/more ${i}`, FILE_PAGES)
@@ -126,11 +128,11 @@ const FINISHED = "the program has finished"
 test("once a file has grown after it could not, the browser is asked again how much room there is", async () => {
   const file = new QuotaFile()
   file.limit = 1000 * MIB
-  const at = layoutOf(SIZES)
-  const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, DISK, file)
-  const w = new Int32Array(memory)
-  const store = new SharedStore(memory, at, 1)
+  const { store, disk } = mounted(file, SIZES)
+  const { w, at } = store
+  expect(disk.loader.names(ROOT_INO)).toBe(0)
+  store.loader = undefined
+  store.onSync = () => { throw new Error("the disk is busy") }
   function* sync(): Generator<void, boolean> {
     const ticket = store.askSync()
     while (w[Head.SYNC_DONE] !== ticket) yield
@@ -147,7 +149,7 @@ test("once a file has grown after it could not, the browser is asked again how m
     expect(roomOf(store).blocks * PAGE).toBe(file.limit)
     expect(file.asked).toBe(1)
     file.limit = 1000 * MIB
-    for (let i = 0; i < 40; i++) store.unlink(ROOT_INO, `/${i}`)
+    for (let i = 0; i < 40; i++) store.unlink(`/${i}`)
     expect(yield* sync()).toBe(true)
     // It grows more than once, and that is one question.
     const size = file.getSize()
@@ -162,7 +164,7 @@ test("once a file has grown after it could not, the browser is asked again how m
   const loop = runDisk({
     w,
     at,
-    owner: DISK,
+    owner: disk.lock.owner,
     disk,
     file,
     sleep: () => {
@@ -200,16 +202,16 @@ async function until(isTrue: () => boolean): Promise<void> {
 
 test("nobody waits for the browser's answer about the room, and it is heard although nothing happens", async () => {
   const file = new SlowFile()
-  const at = layoutOf(SIZES)
-  const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, DISK, file)
-  const w = new Int32Array(memory)
-  const store = new SharedStore(memory, at, 1)
+  const { store, disk } = mounted(file, SIZES)
+  const { w, at } = store
+  expect(disk.loader.names(ROOT_INO)).toBe(0)
+  store.loader = undefined
+  store.onSync = () => { throw new Error("the disk is busy") }
   let hasSlept = false
   const loop = runDisk({
     w,
     at,
-    owner: DISK,
+    owner: disk.lock.owner,
     disk,
     file,
     // In a browser this Worker hears nothing from here on.

@@ -1,21 +1,23 @@
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { checkDisk } from "../../kernel/audit/disk.ts"
 import {
-  layoutOf,
   PAGE,
   type StoreSizes as Sizes,
-  SharedStore,
   StoreErrno as Errno,
   newStat,
   OpenFlag,
-  ROOT_INO,
 } from "../../kernel/core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { HandleLost } from "../../../store/disk/disk-file.ts"
 import { APART } from "../../../store/disk/flushes.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
-import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile, SECTOR } from "../memory-file.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+import { mounted } from "../mounted.ts"
+import { type Programs } from "../programs.ts"
+
+await chooseForFile(afterAll)
+
 
 /**
  * A commit that did not get into the log goes into the next group together with later changes. That group can name a
@@ -29,29 +31,24 @@ const FILL = SEGMENT / PAGE - 2 - A - B
 /** Pages of `/c`: more than what is free behind the last contents. */
 const C = SEGMENT / PAGE
 interface Volume {
-  store: SharedStore
+  store: Programs
   disk: SharedDisk
   file: MemoryFile
 }
 function volume(file: MemoryFile): Volume {
-  const at = layoutOf(SIZES)
-  const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, 9, file)
-  const store = new SharedStore(memory, at, 1)
-  store.onSync = () => disk.commit()
-  store.loader = disk.loader
+  const { store, disk } = mounted(file, SIZES)
   return { store, disk, file }
 }
-function put(store: SharedStore, path: string, value: number, pages: number): void {
-  const h = store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ, 0o644)
+function put(store: Programs, path: string, value: number, pages: number): void {
+  const h = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ, 0o644)
   expect(h).toBeGreaterThan(0)
   expect(store.write(h, new Uint8Array(pages * PAGE).fill(value), 0)).toBe(pages * PAGE)
   store.close(h)
 }
 const pages = (count: number, value: number): number[] => Array.from({ length: count }, () => value)
 /** The value of each page of a file. */
-function pagesOf(store: SharedStore, path: string): number[] {
-  const h = store.open(ROOT_INO, path, OpenFlag.READ, 0)
+function pagesOf(store: Programs, path: string): number[] {
+  const h = store.open(path, OpenFlag.READ, 0)
   if (h < 0) return [h]
   const into = new Uint8Array(C * PAGE)
   const count = store.read(h, into, 0) / PAGE
@@ -61,23 +58,23 @@ function pagesOf(store: SharedStore, path: string): number[] {
     return page.every((b) => b === page[0]) ? page[0]! : NaN
   })
 }
-function inodeOf(store: SharedStore, path: string): number {
+function inodeOf(store: Programs, path: string): number {
   const stat = newStat()
-  expect(store.stat(ROOT_INO, path, true, stat)).toBe(0)
+  expect(store.stat(path, true, stat)).toBe(0)
   return stat.ino
 }
 const logAt = ({ log }: SharedDisk): number => log.place.segment * SEGMENT + log.place.at
 
 /** How the next change gives up what the refused commit wrote for `/b`, and what `/b` is after that. */
 const AGAIN = "the pages are written again"
-const WAYS: Record<string, { giveUp(store: SharedStore): void; left: number[] }> = {
+const WAYS: Record<string, { giveUp(store: Programs): void; left: number[] }> = {
   "the file is deleted": {
-    giveUp: (store) => expect(store.unlink(ROOT_INO, "/b")).toBe(0),
+    giveUp: (store) => expect(store.unlink("/b")).toBe(0),
     left: [-Errno.NOENT],
   },
   "the file is cut": {
     giveUp: (store) => {
-      const h = store.open(ROOT_INO, "/b", OpenFlag.WRITE, 0)
+      const h = store.open("/b", OpenFlag.WRITE, 0)
       expect(store.truncate(h, PAGE)).toBe(0)
       store.close(h)
     },
@@ -97,7 +94,7 @@ const PLACES = 2 * PAGE
 /** `/a` is saved. The contents of `/b` were written, but not what would have saved them. Then one group saved both that and what gave them up. */
 function gaveUp(
   trouble: Trouble,
-  giveUp: (store: SharedStore) => void,
+  giveUp: (store: Programs) => void,
 ): Volume & { before: number[]; blocks: number[] } {
   const file = new MemoryFile()
   const first = volume(file)
@@ -107,7 +104,7 @@ function gaveUp(
   // The second commit of an owner writes the root record again, after its contents.
   const it = volume(file)
   const { store, disk } = it
-  expect(store.chmod(ROOT_INO, "/a", 0o600)).toBe(0)
+  expect(store.chmod("/a", 0o600)).toBe(0)
   expect(store.sync()).toBe(0)
   put(store, "/b", 2, B)
   const chunkAt = logAt(disk)
@@ -220,8 +217,8 @@ test.each(Object.values(Trouble))(
   "a file that was deleted while a program has it open is not given up yet: %s",
   (trouble) => {
     const { file, before, blocks } = gaveUp(trouble, (store) => {
-      expect(store.open(ROOT_INO, "/b", OpenFlag.READ, 0)).toBeGreaterThan(0)
-      expect(store.unlink(ROOT_INO, "/b")).toBe(0)
+      expect(store.open("/b", OpenFlag.READ, 0)).toBeGreaterThan(0)
+      expect(store.unlink("/b")).toBe(0)
     })
     expect(blocks).toEqual([])
     // The next owner lets it go, and may use the blocks once that is saved.
@@ -236,7 +233,7 @@ test.each(Object.values(Trouble))(
       ])
       expect(checkDisk(store, disk)).toEqual([])
     }
-    expect(next.store.unlink(ROOT_INO, "/fill")).toBe(0)
+    expect(next.store.unlink("/fill")).toBe(0)
     put(next.store, "/d", 6, C)
     expect(next.store.sync()).toBe(0)
     flushes(next)

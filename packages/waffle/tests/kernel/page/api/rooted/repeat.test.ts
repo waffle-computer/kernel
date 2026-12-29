@@ -9,6 +9,7 @@ import {
 import { Errno } from "../../../../../vfs/errno.ts"
 import { MemoryFile } from "../../../../store/memory-file.ts"
 import { StoreErrno } from "../../../core.ts"
+import { around } from "../files/around.ts"
 import { Disk, errnoOf, type FileRuntime } from "../files/file-runtime.ts"
 import {
   afterCrash,
@@ -162,12 +163,17 @@ test("a record that cannot be taken back does not say that all went well", async
   const { all, root } = await begin(file)
   const { files } = all
   file.isDiskFull = true
-  const unlink = files.unlink.bind(files)
-  files.unlink = (directory, name) =>
-    name.startsWith("r") ? -StoreErrno.IO : unlink(directory, name)
+  let failed = false
+  const restore = around(files, "unlink", (call, { given, isInRust }) => {
+    const name = given[isInRust ? 0 : 1]
+    if (typeof name !== "string" || !name.startsWith("r")) return call()
+    failed = true
+    return -StoreErrno.IO
+  })
   const refused = root.replaceFile("a", bytesOf(BODY), durable(operation))
   expect(await errnoOf(refused)).toBe(Errno.ENOSPC)
-  files.unlink = unlink
+  restore()
+  expect(failed).toBe(true)
   file.isDiskFull = false
   await root.sync()
   const next = await afterCrash(file)

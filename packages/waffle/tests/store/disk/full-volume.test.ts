@@ -1,19 +1,22 @@
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { check } from "../../kernel/audit/store.ts"
 import { checkDisk } from "../../kernel/audit/disk.ts"
 import {
   OpenFlag,
   PAGE,
-  ROOT_INO,
   StoreErrno as Errno,
   type StoreSizes as Sizes,
-  type SharedStore,
 } from "../../kernel/core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { NotWritten, SEGMENT, SEGMENT_BLOCKS, Space } from "../../../store/disk/space.ts"
 import { mapBlocksFor } from "../../../store/disk/space-map.ts"
 import { MemoryFile } from "../memory-file.ts"
-import { mounted } from "../in-typescript.ts"
+import { mounted } from "../mounted.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+import { type Programs as VolumePrograms } from "../programs.ts"
+
+await chooseForFile(afterAll)
+
 
 /** A volume whose file can't grow any more takes changes until only what is promised is still free, wherever that lies. */
 
@@ -27,8 +30,8 @@ function limited(mib: number): MemoryFile {
   file.limit = mib * SEGMENT
   return file
 }
-function open(store: SharedStore, path: string): number {
-  return store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ, 0o644)
+function open(store: VolumePrograms, path: string): number {
+  return store.open(path, OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ, 0o644)
 }
 /** Blocks that contents could still get, beside those that must stay free for unsaved pages and the next tree with its map. */
 function roomLeft({ volume }: SharedDisk): number {
@@ -85,7 +88,7 @@ class Programs {
   readonly refusals: number[] = []
   private readonly random: (end: number) => number
   private readonly files = new Map<string, number[]>()
-  private store!: SharedStore
+  private store!: VolumePrograms
   private disk!: SharedDisk
   constructor(
     seed: number,
@@ -114,7 +117,7 @@ class Programs {
     if (random(400) === 0 && this.store.sync() === 0) this.reopen()
   }
   private delete(path: string): void {
-    if (this.files.delete(path)) expect(this.store.unlink(ROOT_INO, path)).toBe(0)
+    if (this.files.delete(path)) expect(this.store.unlink(path)).toBe(0)
   }
   private write(path: string): void {
     const { random, store } = this
@@ -218,7 +221,7 @@ test("on a full volume a new tree is written only when that gives something back
   expect(disk.isRefusing).toBe(true)
   const { checkpoints } = disk
   for (let i = 0; i < 2 * SEGMENT_BLOCKS; i++) {
-    expect(store.chmod(ROOT_INO, "/big", i % 2 === 0 ? 0o600 : 0o644)).toBe(0)
+    expect(store.chmod("/big", i % 2 === 0 ? 0o600 : 0o644)).toBe(0)
     expect(store.sync()).toBe(0)
     while (disk.step());
   }
@@ -244,7 +247,7 @@ test("while a volume takes more, all pages in memory and a tree in which everyth
       expect(space.free).toBeGreaterThan(sizes.pages + index.tree.nodes + mapBlocksFor(MIB))
     while (disk.step());
   }
-  for (const name of names) expect(store.chmod(ROOT_INO, name, 0o600)).toBe(0)
+  for (const name of names) expect(store.chmod(name, 0o600)).toBe(0)
   expect(store.sync()).toBe(0)
   while (disk.step());
   expect(space.empty).toBeGreaterThanOrEqual(2)

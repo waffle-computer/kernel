@@ -223,9 +223,8 @@ inRust("the page still closes files of mounted folders after releasing the lock"
 })
 
 test("a watch cannot ask the page to supply its own missing name", async () => {
-  const { files, watches, beside } = pageStore()
-  expect(beside.system.mkdir("/late")).toBe(0)
-  expect(files.awaitNames("/late")).toBe(0)
+  const { watches, beside } = pageStore()
+  beside.root.awaitNames("/late")
   try {
     await expect(watches.watch("/late/x", listener)).rejects.toThrow(
       `cannot watch /late/x: ${-Errno.NOENT}`,

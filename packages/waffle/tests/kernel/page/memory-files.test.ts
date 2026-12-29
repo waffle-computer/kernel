@@ -16,6 +16,7 @@ import { Programs } from "../../store/programs.ts"
 import { check } from "../audit/store.ts"
 import {
   DISK_OWNER,
+  Durable,
   Head,
   Kernel,
   kernelLayout,
@@ -441,7 +442,7 @@ test("nothing waits for a save, and nothing is called saved", () => {
   fill("/a", 3)
   expect(store.sync()).toBe(0)
   expect(counts()).toEqual({ asked: 0, syncs: 0 })
-  expect(filesOf(all).isDurable).toBe(false)
+  expect(filesOf(all).w[Head.DURABLE]).not.toBe(Durable.DISK)
 })
 /** What the page has of the same files. */
 function filesOf({ memory, at, core }: ReturnType<typeof world>): PageFiles {
@@ -464,7 +465,8 @@ test("the Worker is needed before the last page is gone, and not for a few", asy
   let isNeeded = false
   const starting = needed(w, at).then(() => (isNeeded = true))
   const files = filesOf(all)
-  expect(await files.patient(() => files.makeDirs("/made"))).toBe(0)
+  const places = files.inRust?.placesOf(files) ?? files
+  expect(await places.patient(() => places.makeDirs("/made"))).toBe(0)
   fill("/small", SIZES.pages / 8)
   expect(w[Head.DISK_WAKE]).toBe(0)
   await Bun.sleep(1)

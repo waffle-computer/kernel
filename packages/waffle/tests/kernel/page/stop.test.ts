@@ -3,6 +3,7 @@ import { afterAll, expect, test } from "bun:test"
 import { fileState, letGo, setFileState } from "../../../store/disk/disk-hold.ts"
 import {
   isDirty,
+  ActsAs,
   DiskHold,
   FileState,
   Head,
@@ -76,10 +77,15 @@ async function openSystem() {
   return { system, files, disk, file, page, beside: new Beside(memory, at) }
 }
 type Opened = Awaited<ReturnType<typeof openSystem>>
+function unlink(files: PageFiles, path: string): number {
+  const { inRust } = files
+  if (inRust) return inRust.sure(inRust.unlink(path, { acts: ActsAs.Itself }))
+  files.actFor(0, 0)
+  return files.unlink(ROOT_INO, path)
+}
 /** The page deletes the large file, and frees it later. What a program deletes, that one frees itself. */
 function removeLarge(files: PageFiles): void {
-  files.actFor(0, 0)
-  expect(files.unlink(ROOT_INO, "/large")).toBe(0)
+  expect(Math.abs(unlink(files, "/large"))).toBe(0)
   expect(files.w[Head.DYING]).not.toBe(0)
 }
 const isToldToClose = async (w: Int32Array): Promise<void> => {
@@ -192,7 +198,7 @@ test.each(Object.values(Moment))(
     const stopNow = (): void => {
       expect(worker.winOnceMore()).toBe(true)
       // A page's call can't take the lock from a Worker, so somebody else has to.
-      call = files.patient(() => files.unlink(ROOT_INO, "/none"))
+      call = files.patient(() => unlink(files, "/none"))
     }
     if (moment === Moment.BEFORE) {
       page.condemn(HOME)
@@ -270,7 +276,10 @@ test(
       stopStuck(false, () => {}),
       stopStuck(true, () => {}),
       // No Worker may change anything by then.
-      stopStuck(false, (files) => expect(files.makeDirs("/late")).toBe(0)),
+      stopStuck(false, (files) => {
+        const places = files.inRust?.placesOf(files) ?? files
+        expect(places.makeDirs("/late")).toBe(0)
+      }),
     ])
     expect(answers).toEqual([true, false, false])
   },

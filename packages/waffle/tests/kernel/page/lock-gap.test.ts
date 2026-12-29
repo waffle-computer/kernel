@@ -29,6 +29,8 @@ const DELAYS = [BEFORE, 0, 1, 2, 3, 5, 8]
 
 function scene() {
   const { page, files, words } = pageStore()
+  // Give the page its process before the Worker starts. Otherwise it can reuse the very slot we check after burial.
+  if (files.inRust) expect(files.inRust.isThere("/")).toBe(0)
   const undertaker = new Undertaker(page, files)
   const dead = workerOn(page.memory, page.at, DEAD, [])
   dead.kernel.begin()
@@ -75,7 +77,14 @@ function beEager({ page, files, words, eager }: Scene) {
     setTimeout(finish, HELD_MS, left)
   }
   files.lock.onDropped = page.mutex.onDropped = begin
-  return { faults, begin, count: () => changes }
+  const places = files.inRust?.placesOf(files) ?? files
+  const step = (): number => {
+    const errno = places.makeDirs("/a/b")
+    // Rust gives the lock back inside the call, without going through SharedLock.drop.
+    if (files.inRust && errno === 0) begin()
+    return errno
+  }
+  return { faults, begin, count: () => changes, make: () => places.patient(step) }
 }
 const microtasks = async (count: number): Promise<void> => {
   for (let i = 0; i < count; i++) await Promise.resolve()
@@ -87,7 +96,8 @@ const free = async ({ page }: Scene): Promise<void> => {
 test("whoever has waited for the lock has it, also when the page uses a file meanwhile", async () => {
   const { page, files } = scene()
   const waited = page.whenTaken(() => page.mutex.held())
-  expect(await files.patient(() => files.makeDirs("/a"))).toBe(0)
+  const places = files.inRust?.placesOf(files) ?? files
+  expect(await places.patient(() => places.makeDirs("/a"))).toBe(0)
   expect(await waited).toBe(true)
 })
 
@@ -135,9 +145,8 @@ for (const [name, { do: act, isDone }] of Object.entries(DEEDS)) {
       for (const delay of DELAYS) {
         const all = scene()
         const { page, files } = all
-        const { faults, begin, count } = beEager(all)
+        const { faults, begin, count, make } = beEager(all)
         if (isTaken) begin()
-        const make = (): Promise<number> => files.patient(() => files.makeDirs("/a/b"))
         const early = delay === BEFORE ? make() : undefined
         const acted = act(all)
         // Even waiting for nothing would be one microtask too many.

@@ -1,47 +1,55 @@
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { check } from "../../kernel/audit/store.ts"
 import { checkDisk } from "../../kernel/audit/disk.ts"
 import {
   FileType,
   Head,
-  layoutOf,
+  kernelLayout,
+  DISK_OWNER,
   LossState,
   PAGE,
   type StoreSizes as Sizes,
-  SharedStore,
   StoreErrno as Errno,
   newStat,
   OpenFlag,
-  ROOT_INO,
 } from "../../kernel/core.ts"
 import { HandleLost } from "../../../store/disk/disk-file.ts"
 import { forgetLoss, lostSince } from "../../../store/disk/disk-hold.ts"
+import { readVolume } from "../../../store/disk/volume.ts"
 import { rescueLater } from "../../../store/disk/rescue.ts"
 import { APART } from "../../../store/disk/flushes.ts"
 import { leadsToSame, R, readRoot, readRoots } from "../../../store/disk/root.ts"
 import { SEGMENT, SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
 import { MemoryFile, SECTOR } from "../memory-file.ts"
-import { mounted, type Mounted } from "../in-typescript.ts"
+import { mounted, type Mounted } from "../mounted.ts"
 import { isContents, isLog, isRoot, Recorder, type Write } from "../recorder.ts"
+import { reopens } from "./reopens.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+import { newWorker, tablesFor, WORKER } from "../../kernel/world.ts"
+import { Programs } from "../programs.ts"
+
+await chooseForFile(afterAll)
+
 
 /** What a mount finds when flushes that had returned did not reach the disk, or not in their order. */
 
 const SIZES: Sizes = { inodes: 512, dentries: 1024, handles: 32, pages: 256 }
 const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
+const reopen = reopens(SIZES)
 const volume = (file: MemoryFile): Mounted => mounted(file, SIZES)
-function put(store: SharedStore, path: string, value: number): void {
-  const h = store.open(ROOT_INO, path, NEW, 0o644)
+function put(store: Programs, path: string, value: number): void {
+  const h = store.open(path, NEW, 0o644)
   expect(h).toBeGreaterThan(0)
   expect(store.write(h, new Uint8Array(PAGE).fill(value), 0)).toBe(PAGE)
   store.close(h)
 }
-function save(store: SharedStore, path: string, value: number): void {
+function save(store: Programs, path: string, value: number): void {
   put(store, path, value)
   expect(store.sync()).toBe(0)
 }
 /** What the page of a file is filled with, or the error. */
-function look(store: SharedStore, path: string): number {
-  const h = store.open(ROOT_INO, path, OpenFlag.READ, 0)
+function look(store: Programs, path: string): number {
+  const h = store.open(path, OpenFlag.READ, 0)
   if (h < 0) return h
   const into = new Uint8Array(PAGE)
   const n = store.read(h, into, 0)
@@ -50,17 +58,15 @@ function look(store: SharedStore, path: string): number {
   expect([n, into.every((byte) => byte === into[0])]).toEqual([PAGE, true])
   return into[0]!
 }
-const lookAll = (store: SharedStore, count: number): number[] =>
+const lookAll = (store: Programs, count: number): number[] =>
   Array.from({ length: count }, (_, i) => look(store, `/f${i + 1}`))
 /** The commits after a gap by themselves, or undefined when there are none. */
-function laterIn(file: MemoryFile): SharedStore | undefined {
-  const at = layoutOf(SIZES)
-  const memory = new SharedArrayBuffer(at.bytes)
-  const rescued = rescueLater(memory, at, 9, file)
+function laterIn(file: MemoryFile): Programs | undefined {
+  const at = kernelLayout({ pages: SIZES.pages, rows: SIZES.inodes, processes: 32 })
+  const memory = tablesFor(at)
+  const rescued = rescueLater(memory, at, DISK_OWNER + 1, file)
   if (!rescued) return undefined
-  const store = new SharedStore(memory, at, 1)
-  store.loader = rescued.disk.loader
-  return store
+  return new Programs(newWorker(memory, at, WORKER, []), rescued.disk)
 }
 const allRight = ({ store, disk }: Mounted): void =>
   expect(check(store).concat(checkDisk(store, disk))).toEqual([])
@@ -183,7 +189,7 @@ test("a new volume that has lost its length with its root records opens empty, w
 function largeFile(file: MemoryFile, pages: number, each: number): Mounted {
   const volume = mounted(file, { ...SIZES, pages: 1024 })
   const { store } = volume
-  const h = store.open(ROOT_INO, "/large", NEW, 0o644)
+  const h = store.open("/large", NEW, 0o644)
   for (let page = 0; page < pages; page += each) {
     const bytes = new Uint8Array(Math.min(each, pages - page) * PAGE).fill(1)
     expect(store.write(h, bytes, page * PAGE)).toBe(bytes.length)
@@ -222,7 +228,7 @@ test("a large volume whose root records are gone is refused without reading it f
     while (disk.step());
     save(store, "/f", 1)
   }
-  const h = store.open(ROOT_INO, "/more", NEW, 0o644)
+  const h = store.open("/more", NEW, 0o644)
   const more = new Uint8Array(3 * SEGMENT).fill(1)
   expect(store.write(h, more, 0)).toBe(more.length)
   expect(store.sync()).toBe(0)
@@ -554,7 +560,7 @@ test("commits behind a gap are found also when the segment before them has nothi
 const covers = ({ at, bytes }: Write, block: number): boolean =>
   at <= block * PAGE && at + bytes.length > block * PAGE
 /** Write the same few files until one of them has got this block, which nothing has in use. */
-function writeUntilTaken(file: Recorder, store: SharedStore, block: number): void {
+function writeUntilTaken(file: Recorder, store: Programs, block: number): void {
   const from = file.steps.length - 1
   for (
     let i = 0;
@@ -583,9 +589,9 @@ function* runsOfMissing(
   }
 }
 /** A commit with so many KiB of log. What a link says is in there. */
-function saveLinks(store: SharedStore, name: string, kib: number): void {
+function saveLinks(store: Programs, name: string, kib: number): void {
   for (let i = 0; i < kib / 4; i++)
-    expect(store.symlink("x".repeat(4000), ROOT_INO, `/${name}-${i}`)).toBe(0)
+    expect(store.symlink("x".repeat(4000), `/${name}-${i}`)).toBe(0)
   expect(store.sync()).toBe(0)
 }
 
@@ -594,7 +600,8 @@ test.each([[[2300]], [[1100, 1100]], [[750, 750, 750]]])(
   "commits that go through a whole segment of the log and are missing do not hide those after them: %j KiB",
   (sizes) => {
     const file = new Recorder()
-    const large: Sizes = { inodes: 1024, dentries: 65_536, handles: 8, pages: 256 }
+    // A kernel has two directory slots per inode. Long links need 65,536 slots here.
+    const large = { inodes: 32_768, pages: 256 }
     const { store, disk } = mounted(file, large)
     for (let i = 0; i <= APART; i++) save(store, `/before${i}`, 1)
     const first = file.steps.length - 1
@@ -606,10 +613,7 @@ test.each([[[2300]], [[1100, 1100]], [[750, 750, 750]]])(
     for (const { end, from, to } of runsOfMissing(first, file.steps.length - 1)) {
       const isMissing = (step: number): boolean => step >= from && step <= to
       if (!commits.some(isMissing) || !commits.some((step) => step > to && step <= end)) continue
-      const { disk } = mounted(
-        file.after((step) => step <= end && !isMissing(step)),
-        large,
-      )
+      const disk = readVolume(file.after((step) => step <= end && !isMissing(step)))
       expect([end, from, to, disk.loss !== undefined]).toEqual([end, from, to, true])
       count++
     }
@@ -714,7 +718,7 @@ test("the second root record waits for more flushes than can be missing, also wh
     const { flushes } = file
     let commits = 0
     do {
-      const h = store.open(ROOT_INO, "/large", NEW, 0o644)
+      const h = store.open("/large", NEW, 0o644)
       expect(store.write(h, large.fill(++commits), 0)).toBe(large.length)
       store.close(h)
       expect(store.sync()).toBe(0)
@@ -759,7 +763,7 @@ test("a volume opens whichever of the last flushes are missing, a new one too, a
   for (const start of starts) {
     for (const left of cutsOf(busyWithTrees(start))) {
       const roots = readRoots(left)
-      const opened = volume(left)
+      const opened = reopen(readVolume(left))
       for (const value of lookAll(opened.store, 3))
         expect([1, 2, 3, 4, 5, 6, 7, 8, -Errno.IO, -Errno.NOENT]).toContain(value)
       allRight(opened)
@@ -799,7 +803,7 @@ test.each([0, 1, 2, 3])(
     // The blocks of the tree that it passed over have something else by now, and a new tree has its name in a record.
     expect(disk.checkpoints).toBeGreaterThan(0)
     for (const left of cutsOf(next)) {
-      const opened = volume(left)
+      const opened = reopen(readVolume(left))
       expect(lookAll(opened.store, 200)).toEqual(Array.from({ length: 200 }, (_, i) => i + 1))
     }
   },
@@ -864,7 +868,7 @@ test("a node of the old tree that a later commit wrote over is an error for the 
   const { store, disk } = volume(file)
   save(store, "/f1", 1)
   for (const name of ["/a", "/b"]) {
-    expect(store.mkdir(ROOT_INO, name, 0o755)).toBe(0)
+    expect(store.mkdir(name, 0o755)).toBe(0)
     for (let i = 0; i < 200; i++) put(store, `${name}/${i}`, i)
     expect(store.sync()).toBe(0)
   }
@@ -900,9 +904,9 @@ test.each([1, 3])(
   (missing) => {
     const { file, flushOf } = sixCommits()
     const left = file.after((step, write) => step !== flushOf[missing] || !isLog(write))
-    const numberOf = (store: SharedStore, path: string): number => {
+    const numberOf = (store: Programs, path: string): number => {
       const stat = newStat()
-      expect(store.stat(ROOT_INO, path, true, stat)).toBe(0)
+      expect(store.stat(path, true, stat)).toBe(0)
       return stat.ino
     }
     const last = numberOf(laterIn(left)!, "/f6")
@@ -928,9 +932,9 @@ test("a segment that the lost log had chosen, but not used, does not mix the new
 })
 
 /** What is in every file of a directory and those below it, without the errors. */
-function contentsBelow(store: SharedStore, path: string): number[] {
+function contentsBelow(store: Programs, path: string): number[] {
   const names: string[] = []
-  const h = store.open(ROOT_INO, path, OpenFlag.READ | OpenFlag.DIRECTORY, 0)
+  const h = store.open(path, OpenFlag.READ | OpenFlag.DIRECTORY, 0)
   expect(h).toBeGreaterThan(0)
   store.readdir(h, 0, (name, _ino, type) => {
     names.push(type === FileType.DIR ? `${path}${name}/` : `${path}${name}`)
