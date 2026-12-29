@@ -788,7 +788,9 @@ does. A failed event is marked too: a closed descriptor is `NVAL` and one withou
   connect or the first send timeout returns `EINPROGRESS`. A later nonblocking connect or a
   later call that reaches its send timeout returns `EALREADY`, even if a signal interrupted
   the original call. The socket becomes writable when the listener has room. All connects
-  already waiting on that socket succeed. Closing the listener refuses a pending connection.
+  already waiting on that socket succeed if it stays connected. A reset after admission but
+  before `connect` returns gives `ECONNRESET`, or `ECONNABORTED` if `SO_ERROR` already took
+  the reset. Closing the listener refuses a pending connection.
   One waiting call gets `ECONNREFUSED` and the others get `EPIPE`. Shutting down either
   direction of the pending client cancels its connection. It reports `OUT | ERR | HUP` until
   a waiting call or the first read of `SO_ERROR` takes `ECONNRESET`.

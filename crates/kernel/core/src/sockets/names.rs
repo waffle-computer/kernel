@@ -431,7 +431,10 @@ pub fn put_name(worker: Owner, socket: SocketId, of_peer: bool) -> Option<NonZer
     let state = row.state().get();
     let is_connected = state == Some(SocketState::Connected);
     let port = if of_peer { row.peer_port() } else { row.port() }.get();
-    if of_peer && !is_connected && (port == 0 || state == Some(SocketState::Connecting)) {
+    if of_peer
+        && !is_connected
+        && (port == 0 || state == Some(SocketState::Connecting) || row.marks().get().has(Marks::FRESH))
+    {
         return None;
     }
     let stage = worker.area().stage();

@@ -9,7 +9,7 @@ use abi::layout::{Errno, SocketState};
 use ground::ids::{FileId, SocketId};
 use ground::lock::Locked;
 use ground::tables::files::WaitSite;
-use ground::tables::sockets::{Shut, Socket};
+use ground::tables::sockets::{Marks, Shut, Socket};
 
 /// The child has no descriptor and cannot yet be accepted. It leaves on cancellation, refusal or admission.
 #[inline(always)]
@@ -136,6 +136,10 @@ pub fn disconnect(me: Locked, file: FileId, socket: SocketId) -> Result<(), Errn
         }
     }
     me.set(row.connector(), None);
+    let marks = row.marks().get();
+    if marks.has(Marks::FRESH) {
+        me.set(row.marks(), marks.without(Marks::FRESH));
+    }
     me.set(row.shut(), Shut::NONE);
     me.set(row.incoming(), None);
     me.set(row.outgoing(), None);

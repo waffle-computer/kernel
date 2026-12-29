@@ -36,8 +36,10 @@ use ground::word::Word;
 
 // Each queued child has two pipes. Without a peer it can release both pipes and their blocks
 // (two counts, two states, two pairs of block fields, one socket state). With a peer it can
-// release at most one pipe and also record the reset. Leave two words per pair for the call
-// around the queue. The wait lists and watches are counted separately in waits.rs.
+// release at most one pipe and record the reset, including the failed connect if admission
+// has not been reported (two counts, three pipe and block fields, two socket states, the peer,
+// shutdown and error). Leave two words per pair for the call around the queue.
+// The wait lists and watches are counted separately in waits.rs.
 const WORDS_PER_PAIR: i32 = 10;
 pub const LISTENER_CHANGE: i32 = (WORDS_PER_PAIR + 2) * (kernel::MOST_PIPES / 2);
 
@@ -466,6 +468,11 @@ fn leave(me: Locked, row: &Socket, is_reset: bool) {
     } else {
         Errno::ECONNRESET
     };
+    // A reset can overtake local TCP admission. Connect must then take the
+    // failure rather than report success. Only a gateway keeps a host address.
+    if other.marks().get().has(Marks::FRESH) && other.name_length().is(0) {
+        return fail(me, other, error);
+    }
     me.set(other.shut(), Shut::BOTH);
     me.set(other.error(), Some(error));
     wake_all(me, other);
