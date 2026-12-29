@@ -804,6 +804,13 @@ site without any working file call, in every tab:
 A restart of the browser or a second clear brings the file calls back, but no deleted file. Chromium 161
 no longer has this fault.
 
+In Chromium 161 a start whose folder is from before a clear can still make a file, and that file stands beside
+the new tab's. A start that has opened an empty file therefore looks for a clear once more before it uses the file,
+and compares the folder too while `waffle-site-sign` can't tell. After a clear it ends with `OWNER_LOST`. Its
+empty file stays, because a new tab may have started to use it. A start that finds several files of a workspace opens
+the one that isn't empty. When more than one has data it can't know which is right, so the open and
+`eraseCorrupt` fail with `EIO`, name the files and change none of them.
+
 Chromium has another fault that 161 still shows. When the site is cleared while a sync handle is open, the
 call that closes that handle may never return, and its Worker hears nothing any more. `eraseCorrupt` looks at
 `waffle-site-sign` before it closes the file, which leaves only a clear between the two. A Worker that gives its file
