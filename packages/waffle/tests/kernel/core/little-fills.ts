@@ -2,7 +2,6 @@
  * Files whose contents are elsewhere get them where there is little room. A step takes the pages that there are, and waits for the
  * disk when they are too few. In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/little-fills.ts [CASE...]`.
  */
-import { awaitsContents, fillIdentity } from "../audit/late-files.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
@@ -85,7 +84,7 @@ class Scene {
   }
   get isElsewhere(): boolean {
     const { world } = this.h
-    return awaitsContents(world.files, world.rowOf(PATH))
+    return this.page.rust.rows.sourceSlot(world.rowOf(PATH)) !== 0
   }
   /** Another file takes all pages but so many, which are enough for it to go on without a wait. */
   leaves(pages: number): void {
@@ -120,7 +119,7 @@ class Scene {
     let first = 0
     this.waits = 0
     while (steps.length < most) {
-      const filling = { row, file: fillIdentity(world.files, row), program: NO_PROGRAM, first }
+      const filling = { row, file: rust.rows.identityOf(row), program: NO_PROGRAM, first }
       const next = rust.fill(filling, what)
       if (next === undefined) throw new Error("the page has no process for it")
       if (next === BLOCK) {

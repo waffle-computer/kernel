@@ -3,7 +3,7 @@
  * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core, and
  * of a Worker that goes on after such a call, as when a stack is full.
  */
-import { awaitsContents, fillIdentity } from "../audit/late-files.ts"
+import { PageFileRows } from "../../../kernel/core/page-file-rows.ts"
 import { setProcessWord } from "../processes.ts"
 import { ALL_ROOM, giveMemory, GROWTH_LIMITS, needs, memoryCalls } from "../given-memory.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
@@ -325,13 +325,14 @@ enum CopyStep {
 const copies = (name: CopyStep, discarded = false): ((h: Hand) => void) =>
   withImage((h) => {
     const row = h.look(TOOL).ino
-    const file = fillIdentity(h.world.files, row)
+    const rows = new PageFileRows(h.world.kernel)
+    const file = rows.identityOf(row)
     const result = inRust(h, (core, caller) => core[name](caller, row, file, 1, 0))
     const taking = name === CopyStep.Take
     const held = h.head(Head.HELD + h.world.kernel.worker) !== 0
     if (result !== (taking ? IMAGE.programs[0]!.length : 0) || held !== taking)
       throw new Error(`${name} returned ${result}, pages held: ${held}`)
-    if (awaitsContents(h.world.files, row) !== (taking || discarded))
+    if ((rows.sourceSlot(row) !== 0) !== (taking || discarded))
       throw new Error(`unexpected program contents after ${name}`)
   })
 

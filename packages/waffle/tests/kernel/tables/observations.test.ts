@@ -1,5 +1,7 @@
-import { expect, test } from "bun:test"
-import { awaitsContents, fillIdentity } from "../audit/late-files.ts"
+import { afterAll, expect, test } from "bun:test"
+import { PageFileRows } from "../../../kernel/core/page-file-rows.ts"
+import { chooseForFile } from "../scene.ts"
+import { makeWorld } from "../world.ts"
 import { isOpen, terminalWord } from "../audit/terminal-rows.ts"
 import { listenersOf } from "../audit/sockets.ts"
 import {
@@ -22,26 +24,29 @@ import {
 } from "../core.ts"
 import { socketsAtWork, socketsInUse } from "../page/sockets.ts"
 
+await chooseForFile(afterAll)
+
 const at = kernelLayout({ processes: 32, pipes: 16, blocks: 32, pages: 64, rows: 64 })
 
 test("a fill keeps the file number across eviction and distinguishes a mount", () => {
-  const row = 2
+  const world = makeWorld()
+  const { w, at } = world.files
+  const rows = new PageFileRows(world.kernel)
+  const row = world.rowOf("/open/a")
   const base = at.inode + row * I.WORDS
-  const w = new Int32Array(base + I.WORDS)
-  const store = { w, at }
   w[base + I.FILE] = ON_DISK | 19
   w[base + I.VOLUME] = FIRST_VOLUME
-  expect(fillIdentity(store, row)).toBe(19)
+  expect(rows.identityOf(row)).toBe(19)
   w[base + I.VOLUME] = FIRST_VOLUME + 1
-  expect(fillIdentity(store, row)).toBe(-19)
+  expect(rows.identityOf(row)).toBe(-19)
   w[base + I.AUX] = 1
   w[base + I.MODE] = FileType.LINK << TYPE_SHIFT
-  expect(awaitsContents(store, row)).toBe(false)
+  expect(rows.sourceSlot(row)).toBe(0)
   w[base + I.MODE] = FileType.FILE << TYPE_SHIFT
-  expect(awaitsContents(store, row)).toBe(true)
+  expect(rows.sourceSlot(row)).toBe(1)
   w[base + I.AUX] = 0
-  expect(awaitsContents(store, row)).toBe(false)
-  expect(awaitsContents(store, COMPUTED)).toBe(false)
+  expect(rows.sourceSlot(row)).toBe(0)
+  expect(rows.sourceSlot(COMPUTED)).toBe(0)
 })
 
 test("two listeners on one port stay distinct, and only a listener with a port is advertised", () => {
