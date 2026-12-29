@@ -27,7 +27,7 @@ const OF_NAMES: ReadonlySet<Order["kind"]> = new Set([Making.LINK, Making.LATER]
  * Whether two of these orders give the same file something else. However often such a list is made, each of the two changes what the
  * other has made. The list has just been made, so the paths lead to the files that they are about.
  */
-export function areAtOdds({root}: World, orders: readonly Order[]): boolean {
+export function areAtOdds({ root }: World, orders: readonly Order[]): boolean {
   const givenTo = (order: Order): readonly (readonly [string, string | number])[] => {
     const found = root.stat(order.path, !OF_NAMES.has(order.kind))
     if (typeof found === "number") return []

@@ -244,9 +244,8 @@ class Scene {
     const old = timesIn(world)
     const before = copyOf(live)
     clock.now += LATER
-    const individual = orders.length > 1
-      ? { made: separately(world, orders), state: copyOf(live) }
-      : undefined
+    const individual =
+      orders.length > 1 ? { made: separately(world, orders), state: copyOf(live) } : undefined
     if (individual) restore(live, before)
     const got = makeAll(core, orders)
     if (individual) {
@@ -392,9 +391,11 @@ const image = (first: number, size: number): SystemImage =>
 /** The test image replaces every program that used to be under these names. */
 function dropFormer(world: World, orders: readonly Order[]): void {
   const rows = new PathRows(world)
-  const paths = new Set(orders.flatMap((order) => (order.kind === Making.LATER ? [order.path] : [])))
+  const paths = new Set(
+    orders.flatMap((order) => (order.kind === Making.LATER ? [order.path] : [])),
+  )
   for (const directory of new Set(Array.from(paths, (path) => dirname(path)))) {
-    for (const {name} of world.root.names(directory)) {
+    for (const { name } of world.root.names(directory)) {
       const path = `${directory}/${name}`
       if (paths.has(path)) continue
       const { row, aux } = rows.look(path, false)
@@ -419,8 +420,9 @@ function starts(durable: boolean): void {
     if (answer !== 0) wrong.push(`${what}: ${answer} at ${told(orders[at]!)}`)
     dropFormer(world, orders)
     // Reinstalling a device used to set its mode and owner again, changing its times.
-    const tree = treeOf(world, old).filter((line) =>
-      what === "the first start" || !/^\/dev\/(tty|ptmx|pts\/ptmx): /.test(line))
+    const tree = treeOf(world, old).filter(
+      (line) => what === "the first start" || !/^\/dev\/(tty|ptmx|pts\/ptmx): /.test(line),
+    )
     answers.check(what, `IMAGE ${answer} ${at} ${treeDigest(tree)} ${NOT_COMPARED}`)
     for (const text of broken(world)) wrong.push(`${what}: ${text}`)
   }
@@ -468,7 +470,10 @@ function keptByWorker({ store, at, kernel }: World): number[] {
   const kept: number[] = []
   for (let handle = 1; handle < store[Head.HANDLE_HIGH]!; handle++) {
     const row = at.handle + handle * HandleField.WORDS
-    if (store[row + HandleField.INODE] && store[row + HandleField.OWNER] === MAX_FILES + kernel.worker + 1)
+    if (
+      store[row + HandleField.INODE] &&
+      store[row + HandleField.OWNER] === MAX_FILES + kernel.worker + 1
+    )
       kept.push(handle)
   }
   return kept
@@ -682,7 +687,10 @@ function brokenLink(): void {
     { kind: Making.DIRECTORY, path: "/none/x" },
     { kind: Making.DIRECTORY, path: "/broken/x", isNeeded: true },
   ])
-  const names = world.root.names("/none").map(({name})=>name).join()
+  const names = world.root
+    .names("/none")
+    .map(({ name }) => name)
+    .join()
   if (answer !== -StoreErrno.NOENT || at !== 1 || names !== "x")
     wrong.push(`behind a broken link: ${answer} at ${at}, and /none has ${names}`)
 }
@@ -725,6 +733,8 @@ function brokenLists(): void {
 type Change = (head: Int32Array) => void
 
 stopClock()
+// Table changes include inode times. A seed must start at the same instant when replayed alone.
+const beginning = clock.now
 await chooseCore(process.env.LAB_CORE, coreFile)
 await checkStores(process.env.LAB_CORE)
 const begun = performance.now()
@@ -739,7 +749,7 @@ seldom()
 textOverText()
 for (const size of [9, (LARGE_PAGES - STEP_PAGES) * PAGE]) largeProgram(size)
 for (let seed = FIRST; seed < FIRST + SEEDS && wrong.length < MOST_WRONG; seed++) {
-  clock.now += seed
+  clock.now = beginning + seed
   const before = wrong.length
   answers.begin(seed)
   new Scene(new Dice(seed), seed % 2 === 0).play()

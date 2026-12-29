@@ -76,8 +76,7 @@ function pageOn(volume?: MemoryFile) {
     near!.end()
   }
   /** Lines about files alone. What waits for the disk or stays in memory is different with each. */
-  const tree = (): readonly string[] =>
-    linesOf(files, near?.disk.loader)
+  const tree = (): readonly string[] => linesOf(files, near?.disk.loader)
   return { memory, kernel, files, tree, close, core, beside: new Beside(memory, AT) }
 }
 /** `work` comes before each step of the page, also before one that is done again. */
@@ -94,8 +93,12 @@ const linesOf = (files: PageFiles, disk?: PageLoader): readonly string[] =>
     .filter((line) => line.startsWith("/"))
     .map((line) => line.replace(/, (saved|to save)/, ""))
 /** The complete trees from the original installer, after the first start and after its update. */
-const firstFiles = readFileSync(new URL("../core/answers/first-image.txt", import.meta.url), "utf8").trimEnd().split("\n")
-const nextFiles = readFileSync(new URL("../core/answers/next-image.txt", import.meta.url), "utf8").trimEnd().split("\n")
+const firstFiles = readFileSync(new URL("../core/answers/first-image.txt", import.meta.url), "utf8")
+  .trimEnd()
+  .split("\n")
+const nextFiles = readFileSync(new URL("../core/answers/next-image.txt", import.meta.url), "utf8")
+  .trimEnd()
+  .split("\n")
 const expectSame = (got: readonly string[], want: readonly string[]): void =>
   expect(unlike(want, got)).toEqual([])
 

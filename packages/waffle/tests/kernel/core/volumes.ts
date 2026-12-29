@@ -87,7 +87,7 @@ class Scene {
     if (got < 0 && delta !== NO_CHANGES) wrong.push(`${what}: refusal ${got} changed the tables`)
     if (seenBefore !== undefined) {
       const after = this.sees(path)
-      if (after === undefined || (after === seenBefore) === (got >= 0))
+      if (after === undefined || (after === seenBefore) === got >= 0)
         wrong.push(`${what}: ${got}, a program saw ${seenBefore} and now sees ${after}`)
     }
     const told = `${kind} ${got < 0 ? got : "done"}`
