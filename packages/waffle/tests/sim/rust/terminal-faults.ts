@@ -367,7 +367,7 @@ const ofTheRow = [
     "notes-of-the-page-forgotten-when-a-worker-ends",
     SCREEN,
     LOCK,
-    "            terminal.note(held.changes());\n",
+    "            terminal.note(locked);\n",
     "",
   ),
   // No call asks any more whether typed keys could end somebody. So this is a write that always leaves them to TypeScript.

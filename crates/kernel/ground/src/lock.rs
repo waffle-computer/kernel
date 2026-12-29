@@ -120,17 +120,22 @@ pub unsafe fn take_over(_: &mut Outside, worker: Owner, gone: Owner) -> Option<i
     tell_disk();
     held.savepoint();
     count_recovered(held.changes(), settled);
-    // Only a lock holder can have taken a batch of terminal notes and stopped
-    // before serving them. Restore them before releasing the recovered lock.
-    for terminal in TerminalId::first(TerminalId::MOST) {
-        if terminal.row().is_used().get() {
-            terminal.note(held.changes());
-        }
-    }
+    note_terminals(held.changes());
     held.finish();
     Some(settled)
 }
 
+/// A change was cut off, and only the lock's holder makes one. It may have taken the notes about terminals and served none, or
+/// have changed a terminal and told nobody: output is shown only after the change that counts. Which terminal that was is not
+/// known, so whoever gives this lock back looks after all of them.
+#[inline(never)]
+fn note_terminals(locked: Locked) {
+    for terminal in TerminalId::first(TerminalId::MOST) {
+        if terminal.row().is_used().get() {
+            terminal.note(locked);
+        }
+    }
+}
 /// For whoever wants to know how often this was needed.
 #[inline(always)]
 fn count_recovered(me: Locked, settled: i32) {
@@ -153,6 +158,8 @@ pub fn abandon(_: &mut Outside, worker: Owner) {
         // It may have been a call in TypeScript, which says that it is at work.
         head().at_work().put(0);
         settle();
+        // `unlock` gives it back.
+        note_terminals(ManuallyDrop::new(Held { worker }).changes());
         // The change may have been over, and only the disk not told yet.
         tell_disk();
         unlock();
