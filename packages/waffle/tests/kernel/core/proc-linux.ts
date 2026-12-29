@@ -2,6 +2,7 @@
  * What Linux says in `/proc` and TypeScript did not. In a process of its own:
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/proc-linux.ts [CASE...]`.
  */
+import { createHost } from "../processes.ts"
 import { still } from "./still-clock.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open, WaitId, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
@@ -660,7 +661,7 @@ const cases: Readonly<Record<string, Case>> = {
     const look = new Look(f)
     const { kernel } = look.h.world
     const [names, load] = [look.names("/proc").join(), look.text("/proc/loadavg")]
-    const slot = kernel.createHost(OTHER)
+    const slot = createHost(kernel, OTHER)
     f.isTrue(`a process of the page: ${slot}`, slot >= 0)
     const pid = kernel.proc(slot, P.Pid)
     for (const path of [`/proc/${pid}`, `/proc/${pid}/status`, `/proc/${pid}/fd`])

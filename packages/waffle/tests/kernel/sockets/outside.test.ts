@@ -1,4 +1,5 @@
 /** What the page is told of connections that it holds. */
+import { createHost } from "../processes.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { DnsRcode, DnsType, nameQuery, responseRcode } from "../../../browser/net/dns-message.ts"
 import { NetConnectError } from "../../../browser/net/outbound.ts"
@@ -60,7 +61,7 @@ const farAway = (domain: Domain): Uint8Array =>
 test("whoever waits all the time is woken by what comes after the news it was given", () => {
   const { page, beside } = newPage(at)
   const { epolls } = addedTo(page)
-  const reader = page.createHost(PAGE_OWNER)
+  const reader = createHost(page, PAGE_OWNER)
   const epoll = epolls.create(reader, true)
   const [from, to] = page.pipe(reader, false) as readonly [number, number]
   epolls.control(reader, epoll, Ctl.ADD, from, Ready.In | EpollBit.ET, from, 0)

@@ -1,4 +1,5 @@
 /** Something in a Worker's own loop throws. No program is to blame, and all of them go on. */
+import { createHost } from "../processes.ts"
 import { afterEach, expect, spyOn, test } from "bun:test"
 import { newSeat } from "../../../kernel/abi/placement.ts"
 import { SystemImage } from "../../../kernel/late/system-image.ts"
@@ -154,7 +155,7 @@ test("a call that wants the lock after its Worker was told to stop changes nothi
   tellToStop()
   const before = kernel.procHigh
   expect(kernel.mutex.holder).toBe(0)
-  expect(() => kernel.createHost(kernel.worker)).toThrow(Condemned)
+  expect(() => createHost(kernel, kernel.worker)).toThrow(Condemned)
   expect([kernel.procHigh, kernel.mutex.holder]).toEqual([before, 0])
 })
 
