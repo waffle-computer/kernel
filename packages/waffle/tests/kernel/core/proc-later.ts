@@ -4,6 +4,7 @@
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/proc-later.ts [CASE...]`.
  */
 import { still } from "./still-clock.ts"
+import { setProcessWord } from "../processes.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import {
   COMMAND_BASE,
@@ -270,8 +271,8 @@ const cases: Readonly<Record<string, Case>> = {
     look.open(PROGRAM)
     const child = look.child()
     for (const { slot } of [h.task, child]) kernel.runs(slot, runs(PROGRAM))
-    kernel.setProc(child.slot, P.Uid, USER)
-    kernel.setProc(child.slot, P.Gid, GROUP)
+    setProcessWord(kernel, child.slot, P.Uid, USER)
+    setProcessWord(kernel, child.slot, P.Gid, GROUP)
     const path = (name: string): string => `/proc/${child.pid}/${name}`
     const works = String(program.readlink("/proc/self/cwd"))
     for (const { uid, gid, looks, lists } of [
@@ -282,8 +283,8 @@ const cases: Readonly<Record<string, Case>> = {
       { uid: 0, gid: GROUP + 1, looks: 0, lists: 0 },
     ]) {
       const who = `${uid}:${gid}`
-      kernel.setProc(h.task.slot, P.Uid, uid)
-      kernel.setProc(h.task.slot, P.Gid, gid)
+      setProcessWord(kernel, h.task.slot, P.Uid, uid)
+      setProcessWord(kernel, h.task.slot, P.Gid, gid)
       for (const [name, leads] of [
         ["exe", PROGRAM],
         ["cwd", works],

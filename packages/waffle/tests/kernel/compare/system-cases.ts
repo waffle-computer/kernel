@@ -38,7 +38,7 @@ const severalPipes = (p: Program, count = 3): Answer => {
   if (typeof made === "number") return made
   return made.flat().reduce((all, fd) => all * 100 + fd, 0)
 }
-const isPage = (p: Program): void => p.kernel.setProc(p.task.slot, P.IsPage, 1)
+const isPage = (p: Program): void => p.setProcessWord(p.task.slot, P.IsPage, 1)
 /** A Worker that nobody plays has had nothing to do since the use with this number. */
 const [RESTING, SINCE] = [20, 5] as const
 function rests({ world: { words } }: Program): void {
@@ -68,7 +68,7 @@ const HOSTS: Cases = {
   "end a Worker that holds a process": {
     prepare: (p) => {
       rests(p)
-      p.kernel.setProc(childOf(p).slot, P.Worker, RESTING)
+      p.setProcessWord(childOf(p).slot, P.Worker, RESTING)
     },
     call: endResting,
   },
@@ -256,7 +256,7 @@ const APPS: Cases = {
     isInPieces: true,
     prepare: (p) => {
       page(p)
-      p.kernel.setProc(p.task.slot, P.Gateway, 5)
+      p.setProcessWord(p.task.slot, P.Gateway, 5)
     },
     call: (p) => start(p, { gateway: 77 }),
   },

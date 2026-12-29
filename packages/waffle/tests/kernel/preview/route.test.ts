@@ -1,4 +1,5 @@
 /** What the page and a server hear of each other, over the way that `routeTo` gives. */
+import { setProcessWord } from "../processes.ts"
 import { heapStats } from "bun:jsc"
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { getEventListeners } from "node:events"
@@ -239,7 +240,7 @@ test("of two listeners on one port, the route of one never leads to the other", 
   const other = place.process()
   const { sockets } = other
   const way = { connect: () => Promise.reject(new Error("no way")) }
-  place.worker.setProc(other.slot, P.Gateway, await place.outside.gateway(way))
+  setProcessWord(place.worker, other.slot, P.Gateway, await place.outside.gateway(way))
   const fd = sockets.open(Domain.INET6)
   sockets.reuse(fd)
   expect(sockets.bind(fd, inet6(PORT))).toBe(0)

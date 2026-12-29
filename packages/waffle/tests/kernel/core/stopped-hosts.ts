@@ -1,5 +1,5 @@
 /** What a Worker asks the kernel for itself, and what the page asks, for `stopped.ts`: no program makes these calls. */
-import { createHost, startFor } from "../processes.ts"
+import { createHost, startFor, setProcessWord } from "../processes.ts"
 import { RebootCommand } from "../../../core/control/boot-types.ts"
 import { type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { Access, FdFlag } from "../../../kernel/abi/wire.ts"
@@ -214,7 +214,7 @@ function isLate(h: Hand, every = 0): void {
   const { kernel } = h.world
   kernel.dispose(h.task.slot, Signal.ALRM, Disposition.Handle, false)
   setAlarmOf(h, h.task.slot, every)
-  for (const half of [P.AlarmAt, P.AlarmAt + 1]) kernel.setProc(h.task.home, half, 0)
+  for (const half of [P.AlarmAt, P.AlarmAt + 1]) setProcessWord(kernel, h.task.home, half, 0)
 }
 const ALARMS: Readonly<Record<string, Stop>> = {
   "set an alarm": { call: (h) => setAlarmOf(h, h.task.slot, 250) },
@@ -243,7 +243,7 @@ const PAGES: Readonly<Record<string, Stop>> = {
     call: (h) => h.world.kernel.core!.settleIn(host),
   },
   "several pipes of the page": {
-    prepare: (h) => h.world.kernel.setProc(h.task.slot, P.IsPage, 1),
+    prepare: (h) => setProcessWord(h.world.kernel, h.task.slot, P.IsPage, 1),
     call: (h) => h.world.kernel.pipes(h.task.slot, 3),
   },
   "end a Worker that rests": {

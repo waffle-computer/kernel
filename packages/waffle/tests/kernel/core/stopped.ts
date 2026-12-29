@@ -4,6 +4,7 @@
  * of a Worker that goes on after such a call, as when a stack is full.
  */
 import { fillIdentity } from "../audit/late-files.ts"
+import { setProcessWord } from "../processes.ts"
 import { ALL_ROOM, giveMemory, GROWTH_LIMITS, needs } from "../given-memory.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
 import {
@@ -201,7 +202,7 @@ function child(h: Hand, worker: number = OTHER): Task {
   const slot = kernel.fork(h.task.slot)
   if (slot < 0) throw new Error(`fork: ${slot}`)
   const task = new Task(slot, kernel.proc(slot, P.Pid))
-  kernel.setProc(slot, P.Worker, worker)
+  setProcessWord(kernel, slot, P.Worker, worker)
   return task
 }
 function thread(h: Hand, runs: boolean): number {
@@ -442,7 +443,7 @@ const single: Readonly<Record<string, Stop>> = {
   "pipe that closes at exec": { prepare: (h) => void h.open("/etc"), call: (h) => pipe(h, 1) },
   // One descriptor is free, so the second end takes back what the first has changed.
   "pipe that gets only one descriptor": {
-    prepare: (h) => h.world.kernel.setProc(h.task.slot, P.FileLimit, 1),
+    prepare: (h) => setProcessWord(h.world.kernel, h.task.slot, P.FileLimit, 1),
     call: (h) => pipe(h),
     quiet: true,
   },
@@ -855,7 +856,7 @@ const single: Readonly<Record<string, Stop>> = {
       write(h, 1, BLOCK_BYTES)
       going(h, () => waits(() => write(h, 1, 100)), child(h))
       // The kernel shows its bytes only to a program that isn't in the memory of its parent.
-      h.world.kernel.setProc(h.task.slot, P.Executed, 1)
+      setProcessWord(h.world.kernel, h.task.slot, P.Executed, 1)
     },
     call: (h) => read(h, 0, BLOCK_BYTES),
     several: true,
@@ -1426,16 +1427,16 @@ const single: Readonly<Record<string, Stop>> = {
     prepare: (h) => {
       const { kernel } = h.world
       kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
-      kernel.setProc(h.task.slot, P.Blocked, 1 << Signal.INT)
+      setProcessWord(kernel, h.task.slot, P.Blocked, 1 << Signal.INT)
       kernel.kill(h.task.pid, Signal.INT)
-      kernel.setProc(h.task.slot, P.Blocked, 0)
+      setProcessWord(kernel, h.task.slot, P.Blocked, 0)
     },
     call: (h) => leaves(() => signal(h, Signal.INT, SignalMode.DEFAULT)),
   },
   "send a thread a signal": {
     prepare: (h) => {
       LAST.at = thread(h, true)
-      h.world.kernel.setProc(LAST.at, P.Blocked, 1 << Signal.INT)
+      setProcessWord(h.world.kernel, LAST.at, P.Blocked, 1 << Signal.INT)
     },
     call: (h) => threadKill(h, 2, Signal.INT),
     wakes: true,
@@ -1732,9 +1733,9 @@ function grandchild(h: Hand, signal: Signal, hasThreads = false): number {
   const parent = child(h)
   kernel.setpgid(h.task.slot, parent.slot, parent.pid)
   kernel.dispose(parent.slot, Signal.CHLD, Disposition.Handle, false)
-  kernel.setProc(parent.slot, P.Blocked, -1)
+  setProcessWord(kernel, parent.slot, P.Blocked, -1)
   kernel.kill(parent.pid, signal)
-  kernel.setProc(parent.slot, P.Blocked, 0)
+  setProcessWord(kernel, parent.slot, P.Blocked, 0)
   let slot: number = NONE
   going(h, () => (slot = child(h, WORKER).slot), parent)
   if (hasThreads) going(h, () => thread(h, true), parent)
@@ -2027,7 +2028,7 @@ const ends: Readonly<Record<string, End>> = {
     prepare: (h) => {
       const parent = child(h)
       going(h, () => (LAST.at = child(h, WORKER).slot), parent)
-      h.world.kernel.setProc(parent.slot, P.Blocked, 1 << Signal.CHLD)
+      setProcessWord(h.world.kernel, parent.slot, P.Blocked, 1 << Signal.CHLD)
       goesOn(h, parent)
     },
     slot: () => LAST.at,
@@ -2039,21 +2040,21 @@ const ends: Readonly<Record<string, End>> = {
       giveMemory(kernel, slot, 100)
       if (kernel.reserve(slot, 3 * BLOCK_BYTES) === NONE) throw new Error("no blocks")
       const program = kernel.file(slot, h.open("/etc/passwd"))
-      kernel.setProc(slot, P.Program, program + 1)
-      kernel.setProc(slot, P.Fds, 0)
+      setProcessWord(kernel, slot, P.Program, program + 1)
+      setProcessWord(kernel, slot, P.Fds, 0)
     },
   },
   "exit of the first process": {
     prepare: (h) => {
       child(h)
-      h.world.kernel.setProc(0, P.Worker, WORKER)
+      setProcessWord(h.world.kernel, 0, P.Worker, WORKER)
     },
     slot: () => 0,
   },
   "exit of the first process while another goes on with a program": {
     prepare: (h) => {
       goesOn(h, child(h))
-      h.world.kernel.setProc(0, P.Worker, WORKER)
+      setProcessWord(h.world.kernel, 0, P.Worker, WORKER)
     },
     slot: () => 0,
   },
@@ -2131,7 +2132,7 @@ const ends: Readonly<Record<string, End>> = {
   // It leads a session and blocks SIGHUP, so that signal waits for the program that it goes on with.
   "leave for a program that doesn't get the master of its terminal": {
     prepare: (h) => {
-      h.world.kernel.setProc(h.task.slot, P.Blocked, 1 << Signal.HUP)
+      setProcessWord(h.world.kernel, h.task.slot, P.Blocked, 1 << Signal.HUP)
       setsid(h)
       terminal(h, 0)
       closeAtExec(h, MASTER)
@@ -2193,7 +2194,7 @@ async function tryEnd(
     tasks,
   } = hand.world
   kernel.beFirst(0)
-  for (const { slot } of tasks) kernel.setProc(slot, P.Worker, OTHER)
+  for (const { slot } of tasks) setProcessWord(kernel, slot, P.Worker, OTHER)
   const me = child(hand, WORKER)
   tasks.push(me)
   hand.world.seat.proc = me

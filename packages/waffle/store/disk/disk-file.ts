@@ -72,6 +72,8 @@ export interface SiteStorage {
 }
 interface Openable {
   createSyncAccessHandle(): Promise<DiskFile>
+  /** Also while somebody has the file open. */
+  getFile(): Promise<{ readonly size: number }>
 }
 const siteStorage = (): SiteStorage => navigator.storage as unknown as SiteStorage
 
@@ -231,8 +233,21 @@ export class VolumeFile implements DiskFile {
   ): Promise<VolumeFile> {
     const known = await pathIn(volume, root, storage, sign)
     const path = known ?? `${volume}.${crypto.randomUUID()}`
+    // Also when it is known: in Chromium 159 a look for a file that a clear has taken breaks the site's files at another moment.
     const entry = await root.getFileHandle(path, { create: true })
-    return new VolumeFile(storage, root, path, await openHandle(entry, { sign }), sign)
+    const file = new VolumeFile(storage, root, path, await openHandle(entry, { sign }), sign)
+    try {
+      // Chromium 161 also makes a file for a folder from before a clear, beside the one of a new tab. Nobody removes it, because the new
+      // tab may have found it and saved its files there. While it is empty, `findPath` passes over it.
+      if (file.getSize() === 0) await stopIfMoved(storage, root, sign)
+      return file
+    } catch (error) {
+      // The mount retries a lost handle by opening the same file again.
+      if (error instanceof HandleLost) return file
+      // After a clear Chromium can hang in close(). The Worker ends then, but it can retry other errors.
+      if (!(error instanceof SiteCleared)) file.close()
+      throw error
+    }
   }
   /** The same for a volume that is there. Never makes a file. */
   static async find(
@@ -424,8 +439,14 @@ export class VolumeFile implements DiskFile {
 
 /** Whether the site has a file for this volume now. Nobody else may be making one, so ask only with the volume's lock. */
 export const isVolumeThere = async (volume: string, storage = siteStorage()): Promise<boolean> =>
-  (await findPath(volume, await storage.getDirectory())) !== undefined
+  (await namesOf(volume, await storage.getDirectory())).length > 0
 
+/** Before an empty file counts. No start waits here for a sign that is late. The folder tells then, and beside a sign that is young. */
+async function stopIfMoved(storage: SiteStorage, root: Directory, sign?: SiteSign): Promise<void> {
+  const found = sign?.isFound ? sign : undefined
+  await stopIfCleared(found)
+  if (!found?.isOld && !(await isSameRoot(storage, root))) throw new SiteCleared()
+}
 /** Whoever waited for the lock through a clear may hold another lock than a new tab does. */
 async function pathIn(
   volume: string,
@@ -441,8 +462,26 @@ async function pathIn(
   await stopIfCleared(found)
   return path
 }
-async function findPath(volume: string, root: Directory): Promise<string | undefined> {
+async function namesOf(volume: string, root: Directory): Promise<string[]> {
   const mine = `${volume}.`
-  for await (const name of root.keys()) if (name.startsWith(mine)) return name
-  return undefined
+  const names: string[] = []
+  for await (const name of root.keys()) if (name.startsWith(mine)) names.push(name)
+  return names
+}
+async function sizeOf(name: string, root: Directory): Promise<number> {
+  const entry = (await root.getFileHandle(name)) as Openable
+  return (await entry.getFile()).size
+}
+/**
+ * A start that went on after a clear can have left an empty file beside the volume's own. Two that have something in them can both be
+ * somebody's work, so this says so and chooses none.
+ */
+async function findPath(volume: string, root: Directory): Promise<string | undefined> {
+  const names = await namesOf(volume, root)
+  if (names.length < 2) return names[0]
+  const sizes = await Promise.all(names.map((name) => sizeOf(name, root)))
+  const filled = names.filter((_, i) => sizes[i]! > 0)
+  if (filled.length > 1)
+    throw new Error(`this volume has more than one file with data: ${filled.join(", ")}`)
+  return filled[0] ?? names[0]
 }

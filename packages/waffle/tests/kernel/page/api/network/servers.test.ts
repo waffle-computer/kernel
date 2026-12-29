@@ -1,5 +1,6 @@
 /** The servers of programs, as `network()` shows them: a list that says whose they are, news of it, and a way to each. */
 import { socketField } from "../../../audit/sockets.ts"
+import { setProcessWord } from "../../../processes.ts"
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import type {
   RuntimeNetwork,
@@ -65,7 +66,7 @@ test("the list says which program has a port and which command that belongs to",
   expect(network.getListenerSnapshot()).toEqual([])
   const server = program()
   const app = 3
-  worker.setProc(server.slot, P.App, app + 1)
+  setProcessWord(worker, server.slot, P.App, app + 1)
   worker.words[APP_BASE + app * App.WORDS + App.First] = 77
   const { listener } = server.listen(PORT)
   expect(network.getListenerSnapshot()).toEqual([
