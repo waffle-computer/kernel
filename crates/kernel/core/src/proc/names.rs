@@ -207,20 +207,36 @@ pub fn may_search(quiet: Quiet, uid: Uid, directory: ProcId) -> Result<(), Errno
         Err(Errno::EACCES)
     }
 }
-/// Linux proc_fd_permission lets a thread change its own fd directory. Only then does
-/// rmdir check the type of the entry, which is a link even for an open directory.
-#[inline(always)]
-pub fn rmdir_error(quiet: Quiet, parent: ProcId, uid: Uid, looks: Slot) -> Errno {
-    let Some(directory) = Subject::of(parent) else {
-        return Errno::ENOENT;
+/// Linux proc_fd_permission allows a process through the write check on its own fd
+/// directory. The operation still has to check the entry type and whether proc supports it.
+#[inline(never)]
+pub fn may_change_names(quiet: Quiet, parent: ProcId, uid: Uid, looks: Slot) -> Result<(), Errno> {
+    let directory = Subject::of(parent).ok_or(Errno::ENOENT)?;
+    match directory.entry() {
+        ProcEntry::Fds if uid == Uid::ROOT || directory.home(quiet) == Some(looks) => Ok(()),
+        ProcEntry::Process | ProcEntry::Task => Err(Errno::EPERM),
+        _ if uid != Uid::ROOT => Err(Errno::EACCES),
+        _ => Err(Errno::EPERM),
+    }
+}
+
+/// Walk the computed parents, including a thread's path through its task directory.
+/// The fixed proc hierarchy bounds the walk, regardless of the input path.
+#[inline(never)]
+pub fn is_within(quiet: Quiet, parent: ProcId, ancestor: ProcId) -> bool {
+    let Some(mut at) = Subject::of(parent) else {
+        return false;
     };
-    if directory.entry() != ProcEntry::Fds {
-        return Errno::EPERM;
+    for _ in 0..shapes::depth_of(at.entry()) {
+        if at.file() == Some(ancestor) {
+            return true;
+        }
+        let Some(above) = at.directory(quiet) else {
+            return false;
+        };
+        at = above;
     }
-    if uid == Uid::ROOT || directory.home(quiet) == Some(looks) {
-        return Errno::ENOTDIR;
-    }
-    Errno::EACCES
+    false
 }
 /// The link of a descriptor says what that may do. `home` is the process that it is about.
 #[inline(always)]

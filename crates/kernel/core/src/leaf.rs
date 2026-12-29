@@ -81,19 +81,17 @@ impl Leaf {
         self,
         quiet: Quiet,
         question: Question,
-        there: impl FnOnce(ProcId, bool) -> Errno,
+        there: impl FnOnce(ProcId, ProcId) -> Errno,
     ) -> Result<InodeId, Refusal> {
         match self.parent {
             Node::Stored(inode) => Ok(inode),
-            Node::Computed(parent) => {
-                Err(there(parent, self.is_proc_directory(quiet, question)?).into())
-            }
+            Node::Computed(parent) => Err(there(parent, self.proc_file(quiet, question)?).into()),
         }
     }
     /// Look up a name in a computed directory without following the final link. A slash may
     /// require a directory, but the caller decides when that check takes precedence.
     #[inline(always)]
-    pub fn is_proc_directory(self, quiet: Quiet, question: Question) -> Result<bool, Refusal> {
+    pub fn proc_file(self, quiet: Quiet, question: Question) -> Result<ProcId, Refusal> {
         let Question {
             area,
             who: Who { uid, gid },
@@ -104,7 +102,10 @@ impl Leaf {
         let looks = thread.home().get();
         count_links_anew(area);
         let walked = walk_all(quiet, area, looks, uid, gid, start, self.end, false);
-        Ok(matches!(walked.unpack()?.named(), Node::Computed(file) if proc::is_directory(file)))
+        match walked.unpack()?.named() {
+            Node::Computed(file) => Ok(file),
+            Node::Stored(_) => Err(Errno::EPERM.into()),
+        }
     }
 }
 impl Last {

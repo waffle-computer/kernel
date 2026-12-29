@@ -20,7 +20,7 @@ use core::arch::wasm32::v128;
 use ground::edit::{Edit, Names, edit};
 use ground::free::Listed;
 use ground::host;
-use ground::ids::{EntryId, HandleId, InodeId, Node};
+use ground::ids::{EntryId, HandleId, InodeId, Node, ProcId};
 use ground::lock::{Locked, Outside, Quiet};
 use ground::tables::area::{Area, Side};
 use ground::tables::processes::Uid;
@@ -379,17 +379,26 @@ fn may_name_again(who: Who, inode: InodeId) -> bool {
 /// are known, since a change of mount takes precedence over an error in the final name.
 enum Source {
     Stored(InodeId, Result<EntryId, Refusal>),
-    Computed(Result<bool, Refusal>),
+    Computed(ProcSource),
+}
+struct ProcSource {
+    parent: ProcId,
+    file: Result<ProcId, Refusal>,
+    has_slash: bool,
 }
 impl Source {
     #[inline(always)]
     fn lookup(edit: Edit, source: Leaf, first: Question) -> Result<Self, Refusal> {
-        let Node::Stored(from) = source.parent else {
-            let directory = match source.last {
-                Last::Name(_) => source.is_proc_directory(edit.quiet(), first),
-                _ => Err(Errno::EBUSY.into()),
-            };
-            return Ok(Self::Computed(directory));
+        let from = match source.parent {
+            Node::Stored(from) => from,
+            Node::Computed(parent) => {
+                return Ok(Self::Computed(ProcSource::lookup(
+                    edit.quiet(),
+                    parent,
+                    source,
+                    first,
+                )));
+            }
         };
         let entry = match source.last {
             Last::Name(name) => match entry_of(edit, from, name) {
@@ -429,10 +438,7 @@ fn move_name(
         other.lay_out(second);
         let (from, entry) = match found {
             Source::Stored(from, entry) => (from, entry),
-            Source::Computed(directory) => {
-                return why_not_moved(quiet, second, directory, source.has_slash)
-                    .map_err(of_second);
-            }
+            Source::Computed(file) => return file.rename(quiet, second).map_err(of_second),
         };
         let target = Leaf::of(quiet, second).map_err(of_second)?;
         let to = match target.parent {
@@ -582,27 +588,49 @@ pub fn may_take(who: Who, directory: InodeId, inode: InodeId) -> Result<(), Errn
     }
 }
 
-/// As for stored names, a slash on either side of a rename requires the source to be a directory.
-#[inline(always)]
-fn why_not_moved(
-    quiet: Quiet,
-    second: Question,
-    directory: Result<bool, Refusal>,
-    source_slash: bool,
-) -> Result<bool, Refusal> {
-    let target = Leaf::of(quiet, second)?;
-    let Node::Computed(_) = target.parent else {
-        return Err(Errno::EXDEV.into());
-    };
-    let Last::Name(_) = target.last else {
-        return Err(Errno::EBUSY.into());
-    };
-    let directory = directory?;
-    target.is_proc_directory(quiet, second)?;
-    if (source_slash || target.has_slash) && !directory {
-        return Err(Errno::ENOTDIR.into());
+impl ProcSource {
+    #[inline(always)]
+    fn lookup(quiet: Quiet, parent: ProcId, source: Leaf, first: Question) -> Self {
+        let file = match source.last {
+            Last::Name(_) => source.proc_file(quiet, first),
+            _ => Err(Errno::EBUSY.into()),
+        };
+        Self {
+            parent,
+            file,
+            has_slash: source.has_slash,
+        }
     }
-    Err(Errno::EPERM.into())
+
+    /// As for stored names, both lookups and ancestry checks precede the trailing slash.
+    #[inline(always)]
+    fn rename(self, quiet: Quiet, second: Question) -> Result<bool, Refusal> {
+        let target = Leaf::of(quiet, second)?;
+        let Node::Computed(to) = target.parent else {
+            return Err(Errno::EXDEV.into());
+        };
+        let Last::Name(_) = target.last else {
+            return Err(Errno::EBUSY.into());
+        };
+        let source = self.file?;
+        let other = target.proc_file(quiet, second)?;
+        if proc::is_within(quiet, to, source) {
+            return Err(Errno::EINVAL.into());
+        }
+        if proc::is_within(quiet, self.parent, other) {
+            return Err(Errno::ENOTEMPTY.into());
+        }
+        if (self.has_slash || target.has_slash) && !proc::is_directory(source) {
+            return Err(Errno::ENOTDIR.into());
+        }
+        if source == other {
+            return Ok(false);
+        }
+        let looks = second.thread.home().get();
+        proc::may_change_names(quiet, self.parent, second.who.uid, looks)?;
+        proc::may_change_names(quiet, to, second.who.uid, looks)?;
+        Err(Errno::EPERM.into())
+    }
 }
 
 // Removing
@@ -614,6 +642,26 @@ fn unlink_slash(directory: bool) -> Errno {
         Errno::EISDIR
     } else {
         Errno::ENOTDIR
+    }
+}
+
+#[inline(always)]
+fn proc_removal(
+    quiet: Quiet,
+    question: Question,
+    parent: ProcId,
+    file: ProcId,
+    wants_directory: bool,
+    has_slash: bool,
+) -> Errno {
+    if !wants_directory && has_slash {
+        return unlink_slash(proc::is_directory(file));
+    }
+    let looks = question.thread.home().get();
+    match proc::may_change_names(quiet, parent, question.who.uid, looks) {
+        Err(errno) => errno,
+        Ok(()) if wants_directory => Errno::ENOTDIR,
+        Ok(()) => Errno::EPERM,
     }
 }
 
@@ -637,13 +685,15 @@ fn remove_name(
             Last::Here => return Err(Errno::EINVAL.into()),
             Last::Above => return Err(Errno::ENOTEMPTY.into()),
         };
-        let parent = leaf.in_store(edit.quiet(), question, |parent, directory| {
-            let looks = question.thread.home().get();
-            match (wants_directory, leaf.has_slash) {
-                (true, _) => proc::rmdir_error(edit.quiet(), parent, question.who.uid, looks),
-                (false, true) => unlink_slash(directory),
-                (false, false) => Errno::EPERM,
-            }
+        let parent = leaf.in_store(edit.quiet(), question, |parent, file| {
+            proc_removal(
+                edit.quiet(),
+                question,
+                parent,
+                file,
+                wants_directory,
+                leaf.has_slash,
+            )
         })?;
         let entry = entry_of(edit, parent, name)?.ok_or(Errno::ENOENT)?;
         let inode = child_of(entry)?;

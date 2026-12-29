@@ -94,6 +94,44 @@ export const pathCases: Cases = {
     look.ends(child)
     f.isWhole(h)
   },
+  "rename checks ancestry before slashes on either proc name"(f) {
+    const { h, program } = new Look(f)
+    h.as(OWNER)
+    f.equal("pipe", program.pipe(), 0)
+    const link = `${PROC_FD}/${program.view.getInt32(OUT, true)}`
+    const rename = (a: string, b: string) => program.rename(AT_CWD, a, AT_CWD, b)
+    for (const parent of [PROC_FD, `/proc/${h.task.pid}`]) {
+      f.equal("over ancestor", rename(link, parent), StoreErrno.NOTEMPTY)
+      f.equal("source slash", rename(`${link}/`, parent), StoreErrno.NOTEMPTY)
+      f.equal("target slash", rename(link, `${parent}/`), StoreErrno.NOTEMPTY)
+      f.equal("both slashes", rename(`${link}/`, `${parent}/`), StoreErrno.NOTEMPTY)
+      f.equal("into descendant", rename(parent, link), Errno.INVAL)
+      f.equal("missing descendant", rename(parent, `${PROC_FD}/missing`), Errno.NOENT)
+    }
+    f.equal("same link", rename(link, link), 0)
+    f.equal("same link with slash", rename(link, `${link}/`), Errno.NOTDIR)
+    f.equal("same directory", rename(PROC_FD, `${PROC_FD}/`), 0)
+    f.isWhole(h)
+  },
+  "permission to change proc names depends on the parent directory"(f) {
+    const look = new Look(f)
+    const { h, program } = look
+    h.as(OWNER)
+    f.equal("pipe", program.pipe(), 0)
+    const fd = program.view.getInt32(OUT, true)
+    const child = look.child()
+    const own = `${PROC_FD}/${fd}`
+    const other = `/proc/${child.pid}/fd/${fd}`
+    const rename = (a: string, b: string) => program.rename(AT_CWD, a, AT_CWD, b)
+    f.equal("into child", rename(own, other), Errno.ACCES)
+    f.equal("from child", rename(other, own), Errno.ACCES)
+    f.equal("same child link", rename(other, other), 0)
+    f.equal("slash before permission", rename(own, `${other}/`), Errno.NOTDIR)
+    for (const path of ["/proc/self", `/proc/${h.task.pid}`])
+      f.equal(path, h.world.by.rmdir(h.task, AT_CWD, path), -Errno.ACCES)
+    look.ends(child)
+    f.isWhole(h)
+  },
   "rename checks the mounts before a slash on either descriptor link"(f) {
     const { h, program } = new Look(f)
     f.equal("pipe", program.pipe(), 0)
