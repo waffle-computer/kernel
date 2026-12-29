@@ -78,7 +78,7 @@ const withPath = (
   text: `${name}(${path}, ${after.join()})`,
   run: (at) => {
     const bytes = new Uint8Array(at.runners.get(slot)!.place.memory!.buffer)
-    return at.call(slot, name, before.concat(PATH, putText(bytes, PATH, path), after))
+    return at.call(slot, name, before.concat(PATH, putText(bytes, PATH, path), after), path)
   },
 })
 const open = (slot: number, path: string, rights: number, fdFlags: number): Step =>

@@ -3,7 +3,8 @@
  * memories and tables. See terminal-waits.ts for stopped foreground groups and
  * beside-disk.ts for the independent checks after reopening a volume.
  */
-import { digestOfText } from "../compare/look/bytes.ts"
+import { comparedWords, type Tables } from "../compared-tables.ts"
+import { digestOfText, digestOfWords } from "../compare/look/bytes.ts"
 import type { Side } from "./together.ts"
 
 const INTERVAL = 100
@@ -18,6 +19,31 @@ export function histories(expected: number, records: readonly string[]): readonl
       throw new Error(`incomplete history for seed ${index + 1}`)
     return groups
   })
+}
+
+/** A program can issue a call during a disk save, or resume a call issued on an earlier turn. */
+export class Dispatches {
+  readonly calls: string[] = []
+  readonly touched = new Map<number, WebAssembly.Memory>()
+
+  clear(): void {
+    this.calls.length = 0
+    this.touched.clear()
+  }
+
+  call(slot: number, name: string, args: readonly number[], detail: string, memory: WebAssembly.Memory): void {
+    this.calls.push(`${slot} ${name}(${args.join()})${detail ? " " + detail : ""}`)
+    this.touched.set(slot, memory)
+  }
+
+  outputs(): readonly (readonly [number, string])[] {
+    return Array.from(this.touched, ([slot, memory]) => [slot, digestOfWords(new Int32Array(memory.buffer))] as const)
+  }
+}
+
+export function tableDigests(tables: Tables): readonly string[] {
+  const { kernel, store, watches } = comparedWords(tables)
+  return [digestOfWords(kernel), digestOfWords(store)].concat(watches.map(digestOfWords))
 }
 
 /** Receives one complete interval before the next one begins. */
@@ -44,6 +70,7 @@ export class RecordedSteps {
     answer: number | void,
     side: Side,
     before: readonly number[],
+    sample: Tables | undefined,
   ): string | undefined {
     if (this.count === RECORDED_STEPS) return
     const outcomes = Array.from(side.runners, ([slot, { busy, said, handled }]) => [
@@ -52,7 +79,9 @@ export class RecordedSteps {
       handled,
     ])
     const moved = side.wakeWords().flatMap((word, slot) => (word === before[slot] ? [] : [slot]))
-    this.events.push(JSON.stringify([action, answer, outcomes, moved]))
+    const outputs = side.dispatched.outputs()
+    const tables = sample && tableDigests(sample)
+    this.events.push(JSON.stringify([action, answer, outcomes, moved, outputs, tables]))
     this.count++
     if (!side.runners.size && this.count < RECORDED_STEPS)
       return `ended after ${this.count} steps, recorded ${RECORDED_STEPS}`

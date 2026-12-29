@@ -277,8 +277,9 @@ class Disk implements Neighbour {
     const made: Promise<unknown>[] = []
     const act = (): void => {
       for (const [slot, step] of calls) {
+        if (!side.runners.has(slot)) continue
         done["calls in a save"]++
-        if (side.runners.has(slot)) made.push(Promise.resolve(step.run(side)))
+        made.push(Promise.resolve(side.dispatch(slot, step)))
       }
     }
     // On a full disk a call may wait for the next save, and one that waits for names first would come too late for this one.
@@ -286,7 +287,9 @@ class Disk implements Neighbour {
     this.inTheMiddle = { left, act }
     let said = 0
     // The disk Worker puts something down only when nobody waits for a save.
-    if (isPutDown && !this.isAsked) disk.putDown()
+    const partial = isPutDown && !this.isAsked
+    side.dispatched.calls.push(`disk ${partial ? "putDown" : "commit"}(${left})`)
+    if (partial) disk.putDown()
     else said = disk.commit()
     this.inTheMiddle = undefined
     // It looks again before it sleeps.
@@ -387,9 +390,8 @@ function saveWhile(dice: Dice, side: Side, free: readonly number[], index: numbe
   const calls = callers.map((slot, i) => [slot, FILES.choose(dice, side, slot, index + i)] as const)
   const left = dice.below(3)
   const isPutDown = dice.rarely(3)
-  const texts = calls.map(([slot, { text }]) => `${slot} ${text}`)
   return {
-    text: `save${isPutDown ? " a part" : ""}, and before write ${left} ${texts.join("; ")}`,
+    text: "save",
     run: (at) => diskOf(at).saveWhile(calls, left, isPutDown),
   }
 }

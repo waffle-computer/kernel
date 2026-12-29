@@ -228,7 +228,7 @@ const stepOf: Choose = (dice, side, slot, index) => {
     run: (at) => {
       const { buffer } = at.runners.get(slot)!.place.memory!
       put(new Uint8Array(buffer), new DataView(buffer))
-      return at.call(slot, name, args)
+      return at.call(slot, name, args, said)
     },
   })
   const openMaster = (): Step => {

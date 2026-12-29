@@ -165,7 +165,7 @@ function call(
     run: (at) => {
       const { buffer } = at.runners.get(slot)!.place.memory!
       fill?.(new Uint8Array(buffer), new DataView(buffer))
-      return at.call(slot, name, args)
+      return at.call(slot, name, args, about)
     },
   }
 }
@@ -448,7 +448,7 @@ const close: Make = (now) => call(now, "close", [now.fd])
 const fork: Make = (now) => {
   if (now.side.runners.size >= MOST_RUNNERS) return close(now)
   const moves = now.dice.rarely(2)
-  return { text: "fork", run: (at) => at.fork(now.slot, moves) }
+  return { text: `fork(${moves})`, run: (at) => at.fork(now.slot, moves) }
 }
 const startThread: Make = (now) => {
   const { dice, side, slot } = now
@@ -459,7 +459,7 @@ const startThread: Make = (now) => {
 const exit: Make = (now) => {
   const { side, slot } = now
   if (slot === 0 || side.runners.size < MOST_RUNNERS) return stat(now)
-  return { text: "exit", run: (at) => at.end(slot, 0) }
+  return { text: "exit(0)", run: (at) => at.end(slot, 0) }
 }
 /** How often each is chosen. */
 const CHOICES: readonly (readonly [number, Make])[] = [

@@ -1,10 +1,10 @@
 /**
- * The same random programs on the ordinary and instrumented Rust builds. After each step
- * the answers, the programs' memories, who waits, whose wake word moved and all tables must be the same. Each system has two
- * Workers with programs, and a call that has to wait really suspends its program.
+ * Each step compares the calls, replies, guest memories, waits and wakeups of the two Rust builds.
+ * Compare tables every 16 steps and at the end, apart from queue times and disk bookkeeping.
+ * For the default seeds, recorded intervals also check dispatch, outputs and sampled table state.
  */
 import { TOGETHER as recorded } from "./answers/together.ts"
-import { RecordedSteps, type History, type NoteInterval } from "./recorded-steps.ts"
+import { Dispatches, RecordedSteps, RECORDED_STEPS, type History, type NoteInterval } from "./recorded-steps.ts"
 import { BLOCK, type Calls, GONE } from "../../../kernel/abi/calls.ts"
 import { wrapped } from "../../../kernel/abi/gate.ts"
 import { causeOf, Jspi, jspiPlacement } from "../../../kernel/abi/placement.ts"
@@ -173,6 +173,7 @@ const NAMES = Object.keys(IMPORTS) as Name[]
  */
 const WAKE_THEMSELVES: ReadonlySet<Name> = new Set<Name>(["flock", "open"])
 const COMPARE_EVERY = 16
+const START_TIME = 1_700_000_000_000
 const MOST_KINDS = 40
 /** So many turns of the job queue are more than any call here needs to get on. */
 const MOST_TURNS = 400
@@ -233,6 +234,7 @@ export interface Neighbour {
 export class Side {
   readonly workers: readonly World[]
   readonly runners = new Map<number, Runner>()
+  readonly dispatched = new Dispatches()
   /** A child can be collected after its runner is gone, even by a different parent. */
   private readonly users = new Map<number, number>()
   /** Programs that wait, and what lets them go on. */
@@ -390,9 +392,18 @@ export class Side {
     if (actual !== uid)
       this.wrong.push(`wait reported uid ${actual} for child ${pid}, expected ${uid}`)
   }
+  /** A host action that made no guest call has its own entry, including during a save. */
+  dispatch(slot: number, step: Step): ReturnType<Act> {
+    const { calls } = this.dispatched
+    const before = calls.length
+    const answer = step.run(this)
+    if (calls.length === before) calls.push(`${slot} ${step.text}`)
+    return answer
+  }
   /** Make a call, up to where it waits. */
-  async call(slot: number, name: Name, args: readonly number[]): Promise<void> {
+  async call(slot: number, name: Name, args: readonly number[], detail = ""): Promise<void> {
     const runner = this.runners.get(slot)!
+    this.dispatched.call(slot, name, args, detail, runner.place.memory!)
     runner.busy = true
     runner.doing = name
     runner.args = args
@@ -437,6 +448,7 @@ export class Side {
       this.waiting.delete(slot)
       this.woken.delete(slot)
       this.begin(slot)
+      this.dispatched.touched.set(slot, this.runners.get(slot)!.place.memory!)
       resume()
       await this.settle(this.runners.get(slot)!)
     }
@@ -1042,7 +1054,7 @@ export function stepOf(dice: Dice, side: Side, slot: number, index: number): Ste
     text: `${name}(${text})`,
     run: (at) => {
       put(new DataView(at.runners.get(slot)!.place.memory!.buffer))
-      return at.call(slot, name, args)
+      return at.call(slot, name, args, text)
     },
   })
   const through: Through = (text, act) => ({
@@ -1147,7 +1159,7 @@ export function stepOf(dice: Dice, side: Side, slot: number, index: number): Ste
             0,
             0o666,
             OUT,
-          ])
+          ], path)
         },
       }
     }
@@ -1233,7 +1245,7 @@ function firstDifference(one: Place, two: Place): string | undefined {
 function compareSteps(
   sides: readonly [Side, Side],
   before: readonly (readonly number[])[],
-  tables: boolean,
+  tables: Tables | undefined,
 ): string[] {
   const [one, two] = sides
   const wrong = sides.flatMap(({ name, wrong }) => wrong.map((text) => `${name}: ${text}`))
@@ -1245,6 +1257,8 @@ function compareSteps(
       .toSorted()
       .join("\n"),
   ) as [string, string]
+  if (one.dispatched.calls.length !== two.dispatched.calls.length || one.dispatched.calls.some((call, index) => call !== two.dispatched.calls[index]))
+    wrong.push(`dispatched ${one.dispatched.calls.join("; ")} and ${two.dispatched.calls.join("; ")}`)
   if (a !== b) wrong.push(`the answers differ:\n${a}\nand\n${b}`)
   const [moved, movedToo] = sides.map((side, i) =>
     side
@@ -1261,7 +1275,7 @@ function compareSteps(
   }
   if (!tables) return wrong
   return wrong.concat(
-    differences(one.comparable(), two.comparable()),
+    differences(one.comparable(), tables),
     sides.flatMap(({ name, workers: [first] }) =>
       broken(first!)
         .concat(auditEpolls(first!.kernel), auditWatches(first!.kernel))
@@ -1315,6 +1329,7 @@ async function run(
   makeSides: MakeSides,
   tells: boolean,
 ): Promise<Result> {
+  clock.now = START_TIME
   const dice = new Dice(seed)
   const habits = habitsOf(seed)
   const sides = makeSides(habits, move)
@@ -1355,6 +1370,7 @@ async function run(
     if (free.join() !== freeToo.join())
       return result(i, [`free are ${free.join()} and ${freeToo.join()}`])
     const before = sides.map((side) => side.wakeWords())
+    for (const side of sides) side.dispatched.clear()
     let action = "kill"
     let resultOfStep: Answer = undefined
     const stopping = other.stopping()
@@ -1370,20 +1386,22 @@ async function run(
         between?.(dice, other, free, i) ??
         (stops ? stopAt(slot) : running(slot, makes(dice, other, slot, i)))
       const answers: Answer[] = []
-      for (const side of sides) answers.push(await step.run(side))
-      action = `${slot} ${step.text}`
+      for (const side of sides) answers.push(await side.dispatch(slot, step))
+      action = rust.dispatched.calls.join("; ")
       resultOfStep = answers[1]
       const became = sides.map((side, j) => `${String(answers[j] ?? "")} ${stateOf(side, slot)}`)
       said.push(`${i}: ${action} = ${became.join(" and ")}`)
       last.set(slot, said.at(-1)!)
-      const kind = `${/^\w+/.exec(step.text)![0]} ${outcomeOf(other, slot, answers[0]!)}`
+      const kind = `${/^\S+\s+(\w+)/.exec(action)?.[1] ?? action} ${outcomeOf(other, slot, answers[0]!)}`
       kinds[kind] = (kinds[kind] ?? 0) + 1
       if (answers[0] !== answers[1]) return result(i, ["the results differ"])
     }
     for (const side of sides) await side.goOn()
-    const tables = i >= from && (i % every === 0 || i === steps - 1)
-    const wrong = compareSteps(sides, before, tables)
-    const change = record?.check(action, resultOfStep, rust, before[1]!)
+    const sample = i % COMPARE_EVERY === 0 || i === RECORDED_STEPS - 1
+    const check = i >= from && (i % every === 0 || i === steps - 1)
+    const tables = check || (sample && record) ? rust.comparable() : undefined
+    const wrong = compareSteps(sides, before, check ? tables : undefined)
+    const change = record?.check(action, resultOfStep, rust, before[1]!, sample ? tables : undefined)
     if (change) wrong.push(change)
     if (wrong.length > 0)
       return result(
