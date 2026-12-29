@@ -1,14 +1,15 @@
 //! Local TCP clients that found the accept queue full. The listener owns a second queue of reserved children.
 //! A client keeps the same pipes and wait lists when it moves into the accept queue, even after its caller has left.
 use super::connections::enqueue;
-use super::{connected, end, told, wake_all};
+use super::{connected, end};
 use crate::pipes::{End, close_end};
 use crate::signals::rows_in_use;
-use crate::watches::follow;
+use crate::waits::wake_waiters;
 use abi::layout::{Errno, SocketState};
-use ground::ids::{FileId, SocketId};
+use ground::ids::{SocketId, WatchId};
 use ground::lock::Locked;
-use ground::tables::files::WaitSite;
+use ground::tables::events::Link;
+use ground::tables::files::{WaitList, WaitSite};
 use ground::tables::sockets::{Marks, Shut, Socket};
 
 /// The child has no descriptor and cannot yet be accepted. It leaves on cancellation, refusal or admission.
@@ -44,10 +45,8 @@ pub fn admit(me: Locked, listener: &Socket) -> Result<(), Errno> {
         }
         me.set(row.next(), None);
         enqueue(me, listener, child);
-        let own = client.row();
-        me.set(own.pending_on(), None);
-        me.set(own.connector(), None);
-        connected(me, own);
+        me.set(client.row().pending_on(), None);
+        connected(me, client.row());
     }
     Ok(())
 }
@@ -94,48 +93,59 @@ pub fn refuse(me: Locked, row: &Socket) {
     }
 }
 
-/// Shutdown of a TCP client waiting for room disconnects it in either direction.
+/// The set of tagged wait sites is the attempt. Invalidate it before the socket
+/// can start another one, or when the first waiter collects a failure. There is
+/// no wrapping sequence number, and each thread belongs to at most one set.
+#[inline(never)]
+pub fn retire(me: Locked, socket: SocketId) {
+    let calls = socket.row().connectors();
+    if calls.is(0) {
+        return;
+    }
+    for slot in rows_in_use(me.quiet()) {
+        let site = slot.row().wait_list();
+        if site.get().connecting() == Some(socket) {
+            me.set(site, WaitSite::DISCONNECTED);
+        }
+    }
+    me.set(calls, 0);
+}
+
+/// A reset may come even after a sibling has observed success. A clean FIN
+/// leaves the send direction open. Reading SO_ERROR changes neither outcome.
 #[inline(always)]
-pub fn shutdown(
-    me: Locked,
-    file: FileId,
-    socket: SocketId,
-    listener: SocketId,
-) -> Result<(), Errno> {
+pub fn failed(row: &Socket) -> bool {
+    row.state().is(SocketState::New)
+        || row.state().is(SocketState::Refused)
+        || row.peer().is(None) && row.shut().is(Shut::BOTH)
+}
+
+#[inline(never)]
+pub fn take_failure(me: Locked, socket: SocketId) -> Errno {
     let row = socket.row();
+    let error = row.error().get().unwrap_or(Errno::ECONNABORTED);
+    retire(me, socket);
+    me.set(row.error(), None);
+    if !row.state().is(SocketState::New) {
+        disconnect(me, row);
+    }
+    me.savepoint();
+    error
+}
+
+/// Disconnect immediately. The failure still belongs to the current callers
+/// until one takes it or another attempt supersedes it.
+#[inline(always)]
+pub fn shutdown(me: Locked, row: &Socket, listener: SocketId) {
     cancel(me, row, listener);
     me.set(row.pending_on(), None);
     me.set(row.error(), Some(Errno::ECONNRESET));
-    wake_all(me, row);
-    disconnect(me, file, socket)
+    disconnect(me, row);
 }
 
-/// The first blocked call gets the reset if SO_ERROR has not taken it. An old
-/// waiter can never start a new handshake or consume a later connection's result.
-#[inline(always)]
-pub fn disconnected(me: Locked, row: &Socket) -> Errno {
-    if row.state().is(SocketState::New) && row.error().is(Some(Errno::ECONNRESET)) {
-        return told(me, row, Errno::ECONNRESET);
-    }
-    Errno::EPIPE
-}
-
-/// A refusal was taken, or the client shut down. Retire the other calls before
-/// making the socket available for another connection, even to the same port.
 #[inline(never)]
-pub fn disconnect(me: Locked, file: FileId, socket: SocketId) -> Result<(), Errno> {
-    let row = socket.row();
+fn disconnect(me: Locked, row: &Socket) {
     let (from, to) = (row.incoming().get(), row.outgoing().get());
-    if from.is_some() {
-        let waiting = WaitSite::connect(socket);
-        for slot in rows_in_use(me.quiet()) {
-            let site = slot.row().wait_list();
-            if site.is(waiting) {
-                me.set(site, WaitSite::DISCONNECTED);
-            }
-        }
-    }
-    me.set(row.connector(), None);
     let marks = row.marks().get();
     if marks.has(Marks::FRESH) {
         me.set(row.marks(), marks.without(Marks::FRESH));
@@ -146,12 +156,39 @@ pub fn disconnect(me: Locked, file: FileId, socket: SocketId) -> Result<(), Errn
     me.set(row.peer_port(), 0);
     me.set(row.name_length(), 0);
     me.set(row.state(), SocketState::New);
-    follow(me, file)?;
     if let Some(pipe) = from {
+        return_watches(me, pipe.row().read_wait(), row.wait());
         close_end(me, pipe, End::Read);
     }
     if let Some(pipe) = to {
         close_end(me, pipe, End::Write);
     }
-    Ok(())
+    wake_waiters(me, row.wait());
+}
+
+/// The input pipe's entire read list belongs to this socket, including the
+/// write-only watches. Transfer the chain intact and drop its optional write
+/// links. At most three undo entries per watch, even when all 2048 are used.
+#[inline(never)]
+fn return_watches(me: Locked, from: &WaitList, to: &WaitList) {
+    let mut next = from.watch.get();
+    if next.is_none() {
+        return;
+    }
+    me.set(&from.watch, None);
+    me.set(&to.watch, next);
+    for _ in 0..WatchId::MOST {
+        let Some(watch) = next else {
+            break;
+        };
+        let [read, write] = watch.row().links();
+        next = read.after.get();
+        me.set(read.list(), Link::name_of(&to.watch));
+        if let Some(head) = write.first() {
+            if head.is(Some(watch)) {
+                me.set(head, None);
+            }
+            me.set(write.list(), 0);
+        }
+    }
 }

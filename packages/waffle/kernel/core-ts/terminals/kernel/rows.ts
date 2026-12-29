@@ -123,11 +123,12 @@ export enum Socket {
   /** Reserved TCP connections waiting for room in the accept queue. Each child uses Next. */
   PendingFirst = Name + 27,
   PendingLast = PendingFirst + 1,
-  /** Which listener this client is waiting for, and which thread began the blocking call. */
+  /** Which listener holds this client's reserved child. */
   PendingOn = PendingLast + 1,
-  Connector = PendingOn + 1,
+  /** Blocking calls still waiting for the outcome of this attempt. */
+  Connectors = PendingOn + 1,
   /** The socket's own attributes. A path bound to it has a separate inode. */
-  Mode = Connector + 1,
+  Mode = Connectors + 1,
   Accessed = Mode + 1,
   Modified = Accessed + 2,
   Changed = Modified + 2,

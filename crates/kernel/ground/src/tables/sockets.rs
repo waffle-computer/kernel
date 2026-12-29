@@ -4,7 +4,7 @@ use crate::abi::layout::{
 };
 use crate::abi::stored::Stored;
 use crate::bytes::Bytes;
-use crate::ids::{PipeId, Slot, SocketId};
+use crate::ids::{PipeId, SocketId};
 use crate::rows::{piece, row, row_at};
 use crate::tables::files::WaitList;
 use crate::tables::processes::Pid;
@@ -59,8 +59,8 @@ row! {
         pending_last: Word<OrZero<SocketId>> = PENDING_LAST;
         /// The listener holding this client's reserved child, until admission or cancellation.
         pending_on: Word<OrZero<SocketId>> = PENDING_ON;
-        /// A blocking connect can still be owed a direct refusal after its listener closes.
-        connector: Word<OrZero<Slot>> = CONNECTOR;
+        /// Blocking calls that still have a claim on the current attempt.
+        connectors: Word<u32> = CONNECTORS;
         /// Independent of the inode at a bound path.
         mode: Word<Mode> = MODE;
         accessed: Word<i64> = ACCESSED;

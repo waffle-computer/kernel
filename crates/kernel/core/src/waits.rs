@@ -80,10 +80,8 @@ pub fn end_wait(locked: Locked, slot: Slot) {
     if site == WaitSite::NONE {
         return;
     }
-    if let Some(socket) = site.connecting()
-        && socket.row().connector().is(Some(slot))
-    {
-        locked.set(socket.row().connector(), None);
+    if let Some(socket) = site.connecting() {
+        locked.add(socket.row().connectors(), -1);
     }
     locked.set(list, WaitSite::NONE);
 }

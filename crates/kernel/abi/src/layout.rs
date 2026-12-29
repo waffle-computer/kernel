@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all that the page, its Workers and the core have to agree about. Each of them has to say the same one.
-pub const VERSION: i32 = 79875068;
+pub const VERSION: i32 = 527125649;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -1151,7 +1151,7 @@ pub mod socket {
     pub const PENDING_FIRST: u32 = 332;
     pub const PENDING_LAST: u32 = 336;
     pub const PENDING_ON: u32 = 340;
-    pub const CONNECTOR: u32 = 344;
+    pub const CONNECTORS: u32 = 344;
     pub const MODE: u32 = 348;
     pub const ACCESSED: u32 = 352;
     pub const MODIFIED: u32 = 360;

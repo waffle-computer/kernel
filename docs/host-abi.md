@@ -790,10 +790,13 @@ does. A failed event is marked too: a closed descriptor is `NVAL` and one withou
   the original call. The socket becomes writable when the listener has room. All connects
   already waiting on that socket succeed if it stays connected. A reset after admission but
   before `connect` returns gives `ECONNRESET`, or `ECONNABORTED` if `SO_ERROR` already took
-  the reset. Closing the listener refuses a pending connection.
-  One waiting call gets `ECONNREFUSED` and the others get `EPIPE`. Shutting down either
-  direction of the pending client cancels its connection. It reports `OUT | ERR | HUP` until
-  a waiting call or the first read of `SO_ERROR` takes `ECONNRESET`.
+  the reset. Closing the listener refuses a pending connection with `ECONNREFUSED`.
+  Shutting down either direction of the pending client cancels its connection and
+  reports `OUT | ERR | HUP` until a waiting call or `SO_ERROR` takes `ECONNRESET`.
+  The first waiting call to resume after a failure gets the error, or `ECONNABORTED`
+  if it was already taken. The other waiting calls get `EPIPE`. A new attempt also
+  ends any outstanding calls on the canceled connection with `EPIPE`, preserving
+  the new attempt's error for its own callers.
   A full Unix socket backlog still gives a nonblocking caller `EAGAIN`.
   The TypeScript core also returns `EAGAIN` on a full TCP backlog or a send timeout there.
   A connecting socket reports nothing, and a listening socket only `IN`, while a connection waits.
@@ -2568,6 +2571,7 @@ stop cancel every active timer handle.
   for `ADD`/`MOD` (`DEL` requires only descriptor hold).
   In the new kernel all programs together have room for 2,048 watches. `connect` returns `ENOBUFS`
   and changes nothing when more than 256 of them are for the socket that connects.
+  Watches added while that call waits do not prevent `shutdown` from canceling it.
   An `epoll` can itself be watched at most 32 times, by whichever other instances, and `ADD` returns
   `EINVAL` for the next one. This doesn't limit how many files an `epoll` watches. Linux has limits
   for `epoll` in `epoll` too.

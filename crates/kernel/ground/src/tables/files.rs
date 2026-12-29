@@ -270,17 +270,28 @@ impl WaitSite {
     // Ordinary sites are word aligned. A local connect waits on the socket's list,
     // but unlike a send on that list it has a claim on this handshake's result.
     const CONNECT: u32 = 1;
+    const STARTED: u32 = 3;
     pub const DISCONNECTED: Self = Self(2);
 
     #[inline(always)]
-    pub fn connect(socket: SocketId) -> Self {
-        Self((socket.index() * WORD + Self::CONNECT) as i32)
+    pub fn connect(socket: SocketId, started: bool) -> Self {
+        let tag = if started {
+            Self::STARTED
+        } else {
+            Self::CONNECT
+        };
+        Self((socket.index() * WORD + tag) as i32)
+    }
+
+    #[inline(always)]
+    pub fn started(self, socket: SocketId) -> bool {
+        self == Self::connect(socket, true)
     }
 
     #[inline(always)]
     pub fn connecting(self) -> Option<SocketId> {
         let bits = self.0 as u32;
-        (bits % WORD == Self::CONNECT).then(|| SocketId::at(bits / WORD))
+        (bits & Self::CONNECT != 0).then(|| SocketId::at(bits / WORD))
     }
 
     #[inline(always)]
