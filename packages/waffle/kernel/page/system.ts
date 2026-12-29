@@ -1,7 +1,6 @@
 /** The page: makes the shared memory, starts Workers when they are wanted, and ends them. */
 import {
   Head,
-  auditFiles,
   type BellOf,
   Kernel,
   DISK_OWNER,
@@ -18,6 +17,7 @@ import {
   wordsOf,
   type Sizes,
 } from "../core.ts"
+import { PAGE_BYTES } from "../../memory/wasm-pages.ts"
 import { lifeLock, watchSite } from "../../store/disk/disk-watch.ts"
 import type { CoreModules } from "../core/core.ts"
 import type { CoreSource, GetModule, ModuleOf } from "../core/source.ts"
@@ -406,7 +406,7 @@ export class System {
     if (firstPrograms) asked.resolve()
     const admit = (bytes: number, over: AbortSignal): void => {
       over.throwIfAborted()
-      counted?.add(bytes)
+      counted?.addWasm(bytes / PAGE_BYTES)
     }
     // Side by side: after the programs, the page would wait for the core for as long as it takes to fetch and compile it.
     const [{ rows, image }, inRust] = await loading(
@@ -1072,10 +1072,6 @@ export class System {
     })
   }
 
-  /** What is wrong with the tables, looked at while nobody changes them. */
-  async audit(): Promise<string[]> {
-    return (await this.kernel.auditLive()).concat(auditFiles(this.kernel, this.files))
-  }
   /** How large each shared memory of programs is, in MiB. They never get smaller. */
   sharedMemories(): number[] {
     return this.memories.map(({ memory }) => {

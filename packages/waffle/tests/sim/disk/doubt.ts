@@ -12,8 +12,12 @@ export interface Loss {
   readonly bytes: Uint8Array
   /** The device did not give it any more, and the page has heard that changes may be missing. Since when, in ms since 1970. */
   readonly told?: number
-  /** The power went, and took it. */
+  /** What the mount showed that the page heard it from. */
+  readonly shown?: string
+  /** The power went, and took it. Nobody may have heard of that yet, when a mount goes by a commit without knowing that this is missing. */
   readonly isGone: boolean
+  /** What the page had heard of it before such a mount. That one has to tell of it anew, but a power cut can bring back what was then. */
+  readonly before?: Loss | undefined
 }
 
 /** What is somewhere in this block. */
@@ -49,9 +53,15 @@ export class Losses {
     if (!this.records.has(block))
       this.records.set(block, { block, bytes: shown(block), isGone: false })
   }
+  /** A power cut has taken it before any mount could find it. */
+  miss(block: number, bytes: Uint8Array): void {
+    const loss = this.records.get(block)
+    const before = loss?.told === undefined ? loss?.before : loss
+    this.records.set(block, { block, bytes, isGone: true, before })
+  }
   /** The page hears of it. */
-  tell(block: number, told: number): void {
-    this.records.set(block, { ...this.records.get(block)!, told })
+  tell(block: number, told: number, shown: string): void {
+    this.records.set(block, { ...this.records.get(block)!, told, shown })
   }
 
   /** Something was written there. The same bytes can be lost once more. */
@@ -72,8 +82,9 @@ export class Losses {
   /** The power went. A block that nobody was told of is no loss that a mount may show. */
   cut(there: BytesOf): void {
     for (const loss of this.all) {
-      if (loss.told === undefined || has(there, loss)) this.records.delete(loss.block)
-      else this.records.set(loss.block, { ...loss, isGone: true })
+      const heard = loss.told === undefined ? loss.before : loss
+      if (heard === undefined || has(there, loss)) this.records.delete(loss.block)
+      else this.records.set(loss.block, { ...heard, isGone: true })
     }
   }
 }

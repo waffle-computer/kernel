@@ -1,5 +1,7 @@
 import { afterAll, expect, test } from "bun:test"
-import { check, checkDisk, Head, PAGE, StoreErrno as Errno, OpenFlag } from "../../kernel/core.ts"
+import { check } from "../../kernel/audit/store.ts"
+import { checkDisk } from "../../kernel/audit/disk.ts"
+import { Head, PAGE, StoreErrno as Errno, OpenFlag } from "../../kernel/core.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { beside, type Mounted, mounted, type Sizes } from "../mounted.ts"

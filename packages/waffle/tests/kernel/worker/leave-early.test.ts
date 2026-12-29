@@ -9,6 +9,7 @@ import type { SystemImage } from "../../../kernel/late/system-image.ts"
 import { bootReleased, releasedPrograms } from "../check.ts"
 import { RELEASE } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
+import { auditKernel } from "../audit/kernel.ts"
 
 type Instead = (signal: AbortSignal) => Promise<Compiled>
 
@@ -64,7 +65,7 @@ async function run(script: string, { prepare, instead, hasRoomThen, isFull }: Gi
   if (isFull) host.kernel.limitMemories(0)
   prepare?.(host)
   const { out, status } = await sh(host, script)
-  expect(host.kernel.audit()).toEqual([])
+  expect(auditKernel(host.kernel)).toEqual([])
   return { host, out, status }
 }
 

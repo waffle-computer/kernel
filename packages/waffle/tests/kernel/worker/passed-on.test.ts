@@ -15,6 +15,7 @@ import { RELEASE } from "../places.ts"
 import { testInRust, testInTypeScript, testReleased } from "../program-tests.ts"
 import { besideHost, sceneOf } from "../scene.ts"
 import { build, call, constant, DROP } from "./module.ts"
+import { auditKernel } from "../audit/kernel.ts"
 
 /** A child has its parent's memory for as long as it likes. After a time the parent would get another one, and that would be counted. */
 const NO_LIMIT = {
@@ -48,7 +49,7 @@ testInRust("the eighth program begins in the memory of the first that has ended"
   expect(host.slots.counts.checked).toBeGreaterThan(0)
   host.slots.makeRoom()
   expect([host.kernel.memoryHeld(), host.kernel.memoriesHeld()]).toEqual([0, 0])
-  expect(host.kernel.audit()).toEqual([])
+  expect(auditKernel(host.kernel)).toEqual([])
   // The Worker has none now, so the next ones make theirs.
   expect(await memories(host, "clear")).toEqual({ made: 2, passedOn: 0 })
 })
@@ -89,6 +90,69 @@ const EMPTY = [Op.LOOP, VOID].concat(
   [Op.BR_IF, 0, Op.END],
 )
 const FILL = constant(0).concat(constant(0x55), SIZE, Op.MISC, Misc.MEMORY_FILL, 0)
+// The warm sort grows from 21 pages to 72. Bound the memory so growth ahead cannot
+// turn that request into a larger allocation, or hide a failed grow.
+const INITIAL = 21
+const SORT_GROWTH = 51
+const TOO_LARGE = 65
+function growing(pages: number, after: readonly number[]): Uint8Array<ArrayBuffer> {
+  const code = constant(pages).concat(
+    Op.MEMORY_GROW,
+    0,
+    constant(INITIAL),
+    Op.I32_NE,
+    [Op.IF, VOID, Op.UNREACHABLE, Op.END],
+    EMPTY,
+    after,
+  )
+  return build({
+    pages: INITIAL,
+    most: INITIAL + TOO_LARGE,
+    functions: [{ locals: [I32], export: "_start", code }],
+  })
+}
+async function growingHost(): Promise<Host> {
+  // The second program only checks. Identical binaries would share the first program's instance.
+  const files = new Map([
+    ["grow", growing(SORT_GROWTH, FILL)],
+    ["other", growing(SORT_GROWTH, [])],
+    ["large", growing(TOO_LARGE, FILL)],
+  ])
+  const rows = Array.from(files.keys(), (id) => ({ id, path: `/usr/bin/${id}`, aliases: [] }))
+  return bootWith(rows, (id) => files.get(id)!)
+}
+async function runGrowing(host: Host, id: string): Promise<void> {
+  expect(await sh(host, "", { argv: [`/usr/bin/${id}`] })).toMatchObject({ status: 0, err: "" })
+}
+
+test("a grown instance starts clean on reuse, but a larger one is dropped", async () => {
+  const host = await growingHost()
+  try {
+    await runGrowing(host, "grow")
+    await runGrowing(host, "grow")
+    expect(host.slots.counts).toMatchObject({ made: 1, reused: 1, dropped: 0 })
+    await runGrowing(host, "large")
+    expect(host.slots.counts).toMatchObject({ made: 2, dropped: 1 })
+  } finally {
+    host.stop()
+  }
+})
+
+testInRust("a grown memory is empty when another program takes it", async () => {
+  const host = await growingHost()
+  // Other Workers already hold enough memories to make this Worker pass one on.
+  const others = 7
+  host.kernel.countMemories(others)
+  try {
+    await runGrowing(host, "grow")
+    await runGrowing(host, "other")
+    expect(host.slots.counts).toMatchObject({ made: 2, passedOn: 1, dropped: 0 })
+  } finally {
+    host.kernel.countMemories(-others)
+    host.stop()
+  }
+})
+
 /** Grows, looks for what somebody else has left, and leaves a full memory. Every other one has data, where the next one has none. */
 function untidy(number: number): Uint8Array<ArrayBuffer> {
   const data = number % 2 === 0 ? [] : [{ at: 0, bytes: new Uint8Array(1024).fill(9) }]
@@ -124,7 +188,7 @@ for (const checked of [true, false])
       expect(host.kernel.memoryHeld()).toBe(host.slots.held)
       host.slots.makeRoom()
       expect(host.kernel.memoryHeld()).toBe(0)
-      expect(host.kernel.audit()).toEqual([])
+      expect(auditKernel(host.kernel)).toEqual([])
     },
   )
 testReleased("a script with few programs makes each of them once", async () => {
@@ -146,7 +210,7 @@ async function full(): Promise<Host> {
 function isRight({ kernel, slots, counters }: Host): void {
   expect(counters.starved).toBeGreaterThan(0)
   expect(kernel.memoryHeld()).toBe(slots.held)
-  expect(kernel.audit()).toEqual([])
+  expect(auditKernel(kernel)).toEqual([])
 }
 testReleased("memories that wait for the next program go before a start fails", async () => {
   const host = await full()
@@ -247,7 +311,7 @@ testInRust("a saved program without room begins in no empty memory", async () =>
   // Only `clear` still has one.
   expect(kernel.memoriesHeld()).toBe(1)
   expect(kernel.memoryHeld()).toBe(slots.held)
-  expect(kernel.audit()).toEqual([])
+  expect(auditKernel(kernel)).toEqual([])
 })
 for (const over of [0, 1])
   testInRust(
@@ -271,7 +335,7 @@ for (const over of [0, 1])
       }
       expect(slots.counts).toMatchObject({ made: 2 - over, passedOn: 1 })
       expect([kernel.memoriesHeld(), kernel.memoryHeld(), slots.held]).toEqual([0, 0, 0])
-      expect(kernel.audit()).toEqual([])
+      expect(auditKernel(kernel)).toEqual([])
     },
   )
 test("a memory in which no program has begun is collected when somebody needs the room", () => {

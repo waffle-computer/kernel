@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test"
 import { answerOf } from "../../../kernel/core/reply.ts"
-import { brokenRules, Errno, MaskChange } from "../../kernel/core.ts"
+import { brokenRulesIn } from "../../kernel/audit/rules.ts"
+import { Errno, MaskChange } from "../../kernel/core.ts"
 import { aloneOf } from "../engine.ts"
 import { setWorkerOf } from "../parts/scene.ts"
-import { formatTables, PAGES_WORKER, tablesForPage } from "../parts/tables.ts"
+import { AT, formatTables, PAGES_WORKER } from "../parts/tables.ts"
 import { HANG_MS } from "../seed-tests.ts"
 import { kernelInRust } from "./build.ts"
 import { RUST_CHANGES } from "./planted.ts"
@@ -36,8 +37,7 @@ test(
     const parent = page.fork(page.host())
     setWorkerOf(memory, parent, PAGES_WORKER)
     const answers = new Retiring(WORKER, alone).afterExit(parent)
-    const { kernel, files } = tablesForPage({ memories: [memory], wasm: undefined })
-    expect(brokenRules(kernel, files)).toEqual([])
+    expect(brokenRulesIn(memory, AT)).toEqual([])
     expect(answers).toEqual([-Errno.SRCH, -Errno.SRCH])
   },
   HANG_MS,

@@ -73,6 +73,7 @@ import "./timers.ts"
 import "./with-terminals.ts"
 import { chooseCore } from "./version.ts"
 import { WatchProgram } from "./watching-program.ts"
+import { auditWatches } from "../audit/watches.ts"
 
 const FIRST_THREAD = 1
 /** Which of the first processes belong to somebody else than root, and the one that is number 1 where there is one. */
@@ -518,7 +519,7 @@ const cases: Cases = {
     told("written below the root", "2:2 open/b", nothing)
     f.equal("the end of one", program.close(all), 0)
     f.equal("the end of both", program.close(there), 0)
-    f.equal("what is wrong", eventsOf(h.world).files.audit().join("; "), "")
+    f.equal("what is wrong", auditWatches(h.world.kernel).join("; "), "")
     f.isWhole(h)
   },
   "a directory in the place of another one hears nothing of its files"(f) {

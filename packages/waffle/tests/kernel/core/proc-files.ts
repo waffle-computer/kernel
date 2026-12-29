@@ -17,6 +17,7 @@ import { asText, MOST_BYTES, NOBODY, Scene } from "./proc-scene.ts"
 import { BUFFER, Program } from "./program.ts"
 import { checkStores, saveReached, strayStores } from "./store-check.ts"
 import { chooseCore } from "./version.ts"
+import { auditKernel } from "../audit/kernel.ts"
 
 const SEEDS = Number(process.argv[2] ?? 60)
 const NAME_ROOM = 16
@@ -196,7 +197,7 @@ class Files extends Scene {
     program.list([BUFFER, 10])
     this.equal("the first piece", program.read(fd), 0)
     this.equal("blocks for the rest", words[G.Blocks], blocks + 1)
-    this.equal("what the kernel finds wrong", kernel.audit().join(), "")
+    this.equal("what the kernel finds wrong", auditKernel(kernel).join(), "")
     this.equal("close", program.close(fd), 0)
     this.equal("blocks after close", words[G.Blocks], blocks)
   }

@@ -7,7 +7,7 @@ import { CONSOLE_TERMINAL } from "../../../devices/number.ts"
 import { signalGroup, isOrphaned, sessionOfGroup } from "../../combined/kernel/jobs.ts"
 import { type FileType, type Kernel, MODULE_TAG, Ready } from "../../combined/kernel/kernel.ts"
 import {
-  Access, Errno, F, FD_CLOEXEC, FILE_ACCESS, FILE_BASE, G, Kept, LIST_WORDS, MAX_FILES, MAX_TERMINALS, NONE, P, PROC_BASE, ProcState, Signal, T, TERMINAL_BASE,
+  Access, Errno, F, FD_CLOEXEC, FILE_ACCESS, G, Kept, LIST_WORDS, MAX_TERMINALS, NONE, P, PROC_BASE, ProcState, Signal, T, TERMINAL_BASE,
 } from "../../combined/kernel/layout.ts"
 import { Kind } from "./kinds.ts"
 import { L, Line, NOTHING, RINGS } from "./line.ts"
@@ -830,30 +830,6 @@ export class Terminals implements FileType {
   private flush(terminal: number, what: Flush): void {
     if (what !== Flush.OUTPUT) this.takesKeys(terminal, this.line(terminal))
     this.line(terminal).flush(what)
-  }
-
-  /** What is wrong with the rows, for tests. The lock is held or nothing runs. */
-  audit(): string[] {
-    const { words } = this.kernel
-    const wrong: string[] = []
-    const open = new Int32Array(MAX_TERMINALS)
-    for (let row = FILE_BASE; row < FILE_BASE + MAX_FILES * F.WORDS; row += F.WORDS) if (words[row + F.Kind] === (Kind.TERMINAL as number)) open[words[row + F.Target]!]!++
-    for (let terminal = 0; terminal < MAX_TERMINALS; terminal++) {
-      if (!this.isOpen(terminal)) {
-        if (open[terminal]) wrong.push(`terminal ${terminal} is free, but ${open[terminal]} files name it`)
-        continue
-      }
-      if (this.get(terminal, Y.Slaves) !== open[terminal]) wrong.push(`terminal ${terminal}: ${this.get(terminal, Y.Slaves)} files noted, ${open[terminal]} open`)
-      const writer = this.get(terminal, Y.Writer) - 1
-      if (writer >= 0 && (words[procRow(writer) + P.State] !== ProcState.Running || this.kernel.isStopped(writer))) wrong.push(`terminal ${terminal}: row ${writer} holds up all others who write`)
-      if (writer >= 0 && this.callOf(writer) !== TtyCall.WRITES) wrong.push(`terminal ${terminal}: row ${writer} doesn't say that it writes`)
-      const reader = this.get(terminal, Y.Reader) - 1
-      if (reader >= 0 && (words[procRow(reader) + P.State] !== ProcState.Running || this.kernel.isStopped(reader))) wrong.push(`terminal ${terminal}: row ${reader} holds up all others who read`)
-      if (reader >= 0 && this.readOf(reader) === 0) wrong.push(`terminal ${terminal}: row ${reader} doesn't say that it reads`)
-      const line = this.line(terminal)
-      if (line.waiting < 0 || line.visible < 0 || line.room < 0 || line.readable < 0) wrong.push(`terminal ${terminal}: waiting ${line.waiting}, visible ${line.visible}, room ${line.room}, readable ${line.readable}`)
-    }
-    return wrong
   }
 }
 

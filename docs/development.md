@@ -273,9 +273,10 @@ The first two are about a `read` with a least count and a time limit:
   it then, so the paste goes on only when the page looks by itself. The checks let the page type late after
   such an end on this core only.
 
-They all use the kernel's lock too, and its checks hold there as well. In the end the rules in
-`lab/isolation/rules.ts` look at all tables. `test:sim` goes through the short lists, and
-`sim:long` through all of them.
+The same lock checks apply to these suites. At the end of each run, `brokenRules` in
+`packages/waffle/tests/kernel/audit/rules.ts` combines the kernel and file checks with the
+additional rules in `packages/waffle/tests/kernel/audit/isolation.ts`. `test:sim` runs the short lists of orders and
+`sim:long` runs them all.
 
 The commands above run these suites too, for example `bun run sim --suite lock-turns --seed 0x40`.
 

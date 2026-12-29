@@ -15,6 +15,7 @@ import type { Root } from "../callers.ts"
 import { sceneOf } from "../scene.ts"
 import { spin } from "./hog-programs.ts"
 import { build } from "./module.ts"
+import { auditKernel } from "../audit/kernel.ts"
 
 /** Two programs of the same size. */
 const OURS = spin(1)
@@ -103,7 +104,7 @@ testReleased(
     expect(prepared).not.toContain(NONE)
     expect(await status("/work/other; echo $?")).toBe("0\n")
     expect(prepared.filter((id) => id === NONE)).toHaveLength(1)
-    expect(host.kernel.audit()).toEqual([])
+    expect(auditKernel(host.kernel)).toEqual([])
   },
 )
 

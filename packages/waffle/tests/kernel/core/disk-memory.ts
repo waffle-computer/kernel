@@ -7,14 +7,8 @@ import { MemoryInRust } from "../../../kernel/core/disk/memory.ts"
 import type { PagesInRust } from "../../../kernel/core/disk/pages.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { endDisk } from "../../../../../lab/combined/core/stops.ts"
-import {
-  checkDisk,
-  DISK_OWNER,
-  StoreErrno as Errno,
-  Head,
-  InodeField,
-  type MemoryPlaces,
-} from "../core.ts"
+import { checkDisk } from "../audit/disk.ts"
+import { DISK_OWNER, StoreErrno as Errno, Head, InodeField, type MemoryPlaces } from "../core.ts"
 import { cacheOf, OTHER, stopClock, takesPages } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { atOnce, CREATE, isLeftOutIn, PAGE, pagesOf, Volume } from "./disk-volume.ts"

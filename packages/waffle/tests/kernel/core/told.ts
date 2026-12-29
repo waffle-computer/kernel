@@ -29,6 +29,7 @@ import { chdir } from "./programs.ts"
 import { childOf, thread } from "./relatives.ts"
 import { as } from "./stopped-sockets.ts"
 import { watch } from "./version.ts"
+import { auditKernel } from "../audit/kernel.ts"
 
 /** By what the host knows the files: the two that the caller has open, and the directory in which it works. */
 const [FIRST, SECOND, PLACE] = [11, 22, 33] as const
@@ -142,7 +143,7 @@ const inOrder = (tickets: readonly number[]): string => tickets.toSorted((a, b) 
 /** Everything that is right while the host hears of a file. */
 function isRight(f: Findings, what: string, kernel: Kernel): void {
   f.equal(`who has the lock ${what}`, kernel.mutex.holder, 0)
-  f.equal(`the tables ${what}`, kernel.audit().join("; "), "")
+  f.equal(`the tables ${what}`, auditKernel(kernel).join("; "), "")
 }
 const halfWay = (): never => {
   throw new Error("cut short while the host hears of a file")
@@ -221,18 +222,22 @@ function buriesBeside(f: Findings, nth: number): boolean {
   return true
 }
 /** The same for a look at the tables from TypeScript, after the `nth` time that it loads what kind of file the row has. */
-function looksBeside(nth: number, look: (kernel: Kernel) => string): string | undefined {
+type Look = (kernel: Kernel, afterKind: (file: number) => void) => string
+function looksBeside(nth: number, look: Look): string | undefined {
   const { h, living, row } = bothClosed()
   const { kernel } = h.world
   addKind(living.kernel, () => {})
   const load = kernel.fileWord.bind(kernel)
   let loads = 0
+  const afterKind = (file: number): void => {
+    if (file === row && loads++ === nth) living.kernel.core!.abandon()
+  }
   kernel.fileWord = (file, word) => {
     const said = load(file, word)
-    if (file === row && word === F.Kind && loads++ === nth) living.kernel.core!.abandon()
+    if (word === F.Kind) afterKind(file)
     return said
   }
-  const seen = look(kernel)
+  const seen = look(kernel, afterKind)
   return loads > nth ? seen : undefined
 }
 /** For `borders.ts`. */
@@ -324,7 +329,7 @@ export const TOLD_CASES: Readonly<Record<string, Case>> = {
     const teller = FILE_BASE + row * F.WORDS + F.Own
     const before = kernel.words[teller]!
     kernel.words[teller] = ~NOBODY
-    f.isTrue("a file of which nobody would tell is a mistake", kernel.audit().length > 0)
+    f.isTrue("a file of which nobody would tell is a mistake", auditKernel(kernel).length > 0)
     kernel.words[teller] = before
     addKind(living.kernel, hear)
     living.kernel.core!.abandon()
@@ -369,12 +374,12 @@ export const TOLD_CASES: Readonly<Record<string, Case>> = {
   "a look at the tables finds nothing wrong when the row of a closed file is free in the middle of it"(
     f,
   ) {
-    const looks: Readonly<Record<string, (kernel: Kernel) => string>> = {
-      audit: (kernel) => kernel.audit().join("; "),
+    const looks: Readonly<Record<string, Look>> = {
+      audit: (kernel, afterKind) => auditKernel(kernel, { afterKind }).join("; "),
       counts: (kernel) => String(kernel.counts().files),
     }
     for (const [name, look] of Object.entries(looks)) {
-      const right = look(bothClosed().h.world.kernel)
+      const right = look(bothClosed().h.world.kernel, () => {})
       let nth = 0
       for (let seen = looksBeside(nth, look); seen !== undefined; seen = looksBeside(++nth, look))
         f.equal(`${name}, with the row free after load ${nth}`, seen, right)

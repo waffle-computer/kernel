@@ -14,8 +14,11 @@ export class Reach {
   /** Faults and flushes until the disk Worker slept last. */
   private faults = 0
   private flushes = 0
+  private others = 0
   /** So many refused writes are made up for. */
   private overcome = 0
+  /** The same for everything but reads of contents. */
+  private othersOvercome = 0
 
   constructor(
     private readonly device: Device,
@@ -24,13 +27,19 @@ export class Reach {
 
   slept(): void {
     this.faults = this.device.faults
+    this.others = this.device.otherFaults
     this.flushes = this.medium.flushes
   }
   /** An `fsync` answered 0. When the disk was asked for that and took everything, nothing is left of the faults before. */
   saved(): void {
     const { device, medium } = this
-    if (device.faults === this.faults && medium.flushes > this.flushes)
-      this.overcome = device.refusedWrites
+    if (medium.flushes === this.flushes) return
+    if (device.faults === this.faults) this.overcome = device.refusedWrites
+    if (device.otherFaults === this.others) this.othersOvercome = this.others
+  }
+  /** Whether an `fsync` can fail for anything else than contents that the device does not give. */
+  hasOtherReason(volume: Volume): boolean {
+    return this.device.otherFaults > this.othersOvercome || this.hasLostFile(volume)
   }
 
   /** Whether one of them explains that something fails. It began after so many of them, or the last time the disk Worker slept. */

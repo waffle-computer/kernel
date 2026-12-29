@@ -50,6 +50,8 @@ export class Shelf implements Supplier {
   asked: string[] = []
   aborted: string[] = []
   delayMs = 10
+  /** A regular look between the shell's truncation and write would see an empty file. Wait for NOW instead. */
+  lookAfterWrite = false
   /** The first file comes when this is settled. */
   private held: Promise<void> | undefined
   /** How many have to wait for files until these are `begun`. */
@@ -68,6 +70,7 @@ export class Shelf implements Supplier {
     this.asked = []
     this.aborted = []
     this.delayMs = 10
+    this.lookAfterWrite = false
     this.held = undefined
     this.wanted = 1
     this.waiting = 0
@@ -111,6 +114,7 @@ export class Shelf implements Supplier {
     if (found !== undefined) await this.machine.put(path, encoder.encode(found))
   }
   private async lookAndLetCome(): Promise<void> {
+    this.lookAfterWrite = false
     for (let look = 0; look < LOOKS; look++) {
       this.machine.look()
       await pause(0)
@@ -189,7 +193,11 @@ export const CASES: readonly Case[] = [
   ["it is there, so O_EXCL fails", file, "set -C; echo new >a; echo $?", { out: "2\n", err: "/usr/bin/dash: 1: cannot create a: File exists\n", asked: [] }],
   ["removed on the way", held, `cat a & ${BEGUN}; rm a; ${STOPPED}; wait $!; echo $?`, { out: "1\n", err: "cat: a: No such file or directory\n", asked: ["1"], aborted: ["1"] }, lookUntilStopped],
   ["replaced on the way", held, `cat a & echo new >b; ${BEGUN}; late mv b a; ${STOPPED}; wait $!; cat a`, { out: "new\nnew\n", asked: ["1"], aborted: ["1"] }, lookUntilStopped],
-  ["written on the way", held, `cat a & ${BEGUN}; echo new >a; ${NOW}; wait $!; cat a`, { out: "new\nnew\n", asked: ["1"] }],
+  ["emptied on the way", held, `cat a & ${BEGUN}; : >a; ${STOPPED}; wait $! && echo new >a; cat a`, { out: "new\n", asked: ["1"], aborted: ["1"] }, lookUntilStopped],
+  ["written on the way", (s) => {
+    s.lookAfterWrite = true
+    return held(s)
+  }, `cat a & ${BEGUN}; echo new >a; ${NOW}; wait $!; cat a`, { out: "new\nnew\n", asked: ["1"] }],
   ["the program ends", held, `cat a & p=$!; ${BEGUN}; kill $p; wait $p 2>/dev/null; echo $?`, { out: "143\n", asked: ["1"], aborted: ["1"] }, lookUntilStopped],
   ["it ends and another one comes", held, `cat a & p=$!; ${BEGUN}; kill $p; ${STOPPED}; cat a`, { out: HELLO, asked: ["1", "1"], aborted: ["1"] }, lookUntilStopped],
   ["one of two ends", heldForTwo, `cat a & p=$!; cat a & ${BEGUN}; kill $p; wait $p 2>/dev/null; ${NOW}; wait`, { out: HELLO, asked: ["1"], aborted: [] }],

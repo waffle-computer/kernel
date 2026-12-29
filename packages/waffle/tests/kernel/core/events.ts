@@ -3,7 +3,7 @@
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/events.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { ChildCode, Clock } from "../../../kernel/abi/wire.ts"
+import { ChildCode, Clock, FdFlag } from "../../../kernel/abi/wire.ts"
 import { FROM_THREAD } from "../../../kernel/core-ts/combined/calls.ts"
 import { FD_CLOEXEC, FILE_FLAGS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
@@ -103,6 +103,36 @@ const chosen = coreNamed(process.env.LAB_CORE)
 const isTypeScript = chosen === Core.TYPESCRIPT
 /** TypeScript has the lock when it reads the clock, so nobody comes in between. And the module of a page has no place for a test. */
 const COUNTED_MEANWHILE = "another Worker counts a time of the timer while this one reads the clock"
+
+/** Linux writes each eventfd number separately. Only the number in progress can keep waiting. */
+function lateWrite(
+  f: Findings,
+  initial: number,
+  numbers: readonly bigint[],
+  drained: bigint,
+): void {
+  const [h, writer] = programOf()
+  const other = new EventProgram(h)
+  other.by = secondThread(h)
+  const fd = writer.eventfd(initial)!
+  const width = BigUint64Array.BYTES_PER_ELEMENT
+  const pieces = numbers.map((value, index): Piece => {
+    const at = BUFFER + index * width
+    writer.view.setBigUint64(at, value, true)
+    return [at, width]
+  })
+  writer.list(...pieces)
+  const waits = onWaits(writer, () => {
+    f.equal("set the flag", h.world.by.setFlags(other.by!, fd, FdFlag.NONBLOCK), 0)
+    f.equal("drain the counter", other.take(fd), drained)
+  })
+  f.equal("writev", writer.write(fd), 0)
+  f.equal("all but the last number", writer.moved, (numbers.length - 1) * width)
+  f.equal("waits", waits(), 1)
+  f.equal("wait site", h.world.kernel.proc(h.task.slot, P.WaitList), 0)
+  f.equal("counter", other.take(fd), MOST - 1n)
+  f.isWhole(h)
+}
 
 const cases: Readonly<Record<string, Case>> = {
   "a number that programs add to and take"(f) {
@@ -212,6 +242,12 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the most", program.take(event), MOST - 1n)
     f.isWhole(h)
     isInRust(f, h, "eventfd", "fd_write", "fd_read")
+  },
+  "a late flag after the first eventfd number waits applies to the second"(f) {
+    lateWrite(f, 1, [MOST - 1n, 1n], 1n)
+  },
+  "a late flag after the second eventfd number waits applies to the third"(f) {
+    lateWrite(f, 0, [5n, MOST - 1n, 1n], 5n)
   },
   "another file where an event was, between two numbers"(f) {
     const [h, program] = programOf()

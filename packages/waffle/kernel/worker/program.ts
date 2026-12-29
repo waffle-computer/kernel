@@ -292,7 +292,9 @@ export function makePlace(
       () => guest.pages(),
       imports,
       placement.budget,
-      core.waitsOf(seat, calls, placement),
+      core.waitsOf(seat, calls, placement, (fd, at, left, how, socket, until, before): number =>
+        beside!.resumeTransfer(fd, at, left, how, socket, until, before),
+      ),
       seat.broken,
     )
   return { seat, guest, wake, imports, pause: () => placement.pause(seat), memory, beside }

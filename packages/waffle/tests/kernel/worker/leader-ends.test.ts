@@ -18,6 +18,7 @@ import {
 import { SignalMode } from "../../../kernel/abi/wire.ts"
 import { ALL_STEPS_HANG_MS, chooseForFile, testSteps } from "../scene.ts"
 import { AT_CWD } from "../world.ts"
+import { auditKernel } from "../audit/kernel.ts"
 import {
   LAST,
   ORDERS,
@@ -76,7 +77,7 @@ function leader(flags = 0): Scene {
 /** How the process ended. Nobody has the lock then. */
 function endOf({ page, slot, parent }: Scene): number {
   expect(page.mutex.holder).toBe(0)
-  expect(page.audit()).toEqual([])
+  expect(auditKernel(page)).toEqual([])
   expect(page.proc(slot, P.State)).toBe(ProcState.Zombie)
   expect(page.proc(parent, P.ChildStatus)).toBe(page.proc(slot, P.Status))
   return page.proc(slot, P.Status)
@@ -214,7 +215,7 @@ for (const [what, leaveAlone] of Object.entries(LEFT_ALONE))
     const fd = giveTerminal(all, { slot: parent, kernel: starter })
     leaveAlone(all)
     expect(page.proc(slot, P.State)).toBe(ProcState.Running)
-    expect(page.audit()).toEqual([])
+    expect(auditKernel(page)).toEqual([])
     starter.close(parent, fd)
     expect(endOf(all)).toBe(HUP)
     await page.recover(WORKERS.first)
@@ -235,7 +236,7 @@ test("a thread that has left can't leave again, and that doesn't keep the lock",
   expect(() => second.kernel.end(second.slot, THREAD_OVER)).toThrow()
   expect(looks).toBeLessThanOrEqual(page.at.processes)
   expect(page.mutex.holder).toBe(0)
-  expect(page.audit()).toEqual([])
+  expect(auditKernel(page)).toEqual([])
   sendFromPage(all, KILL)
   for (const thread of [first, all.third]) leave(thread)
   expect(page.proc(all.slot, P.State)).toBe(ProcState.Zombie)
