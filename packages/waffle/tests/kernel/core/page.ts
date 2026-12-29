@@ -112,7 +112,7 @@ import { childOf } from "./relatives.ts"
 import { chooseCore, memories } from "./version.ts"
 import { isOpen, terminalWord } from "./page-terminals.ts"
 import { socketsOf } from "./sockets.ts"
-import { afterDrain, firstTerminal, freshTerminal } from "./terminal-rows.ts"
+import { afterDrain, checkTerminal, freshTerminal } from "./terminal-rows.ts"
 import { createHost, endProcess } from "../processes.ts"
 import { auditEpolls } from "../audit/epolls.ts"
 import { auditWatches } from "../audit/watches.ts"
@@ -1063,10 +1063,13 @@ const cases: Readonly<Record<string, Case>> = {
     for (const fd of [0, 1, 2, directory, 4]) {
       const errno = program.call("fd_prestat_get", fd)
       f.equal(`preopen ${fd}`, errno, fd === directory ? 0 : Errno.BADF)
+      if (fd === directory) f.equal("the length of the name", program.word(1), 1)
     }
     f.equal("the name", program.call("fd_prestat_dir_name", directory, 1), 0)
     f.equal("the preopened directory", program.bytes[program.out], "/".charCodeAt(0))
     f.equal("where it works", program.call("getcwd", 1), 0)
+    const length = new DataView(program.memory.buffer).getUint32(program.outs[1]!, true)
+    f.equal("the length of the working directory", length, 1)
     f.equal("the working directory", program.bytes[program.out], "/".charCodeAt(0))
     const root = by.stat(task, AT_CWD, "/", true)
     const seen = by.fstat(task, directory)
@@ -1582,8 +1585,7 @@ const cases: Readonly<Record<string, Case>> = {
       const page = pageOf(h.world, PAGE_ITSELF)
       f.equal("the first terminal", page.makeTerminal(isUnseen), FIRST)
       const expected = freshTerminal(ROWS, COLUMNS, USERS[1]!.uid, isUnseen)
-      const got = firstTerminal(h.world.words)
-      f.equal(isUnseen ? "one that nobody sees" : "one for a person", got.join(), expected.join())
+      checkTerminal(f, isUnseen ? "unseen" : "visible", h.world.words, expected)
       f.isWhole(h)
     }
   },
@@ -1608,8 +1610,7 @@ const cases: Readonly<Record<string, Case>> = {
       const pieces = page.drain()
       f.equal(`${bytes} bytes`, pieces.join(""), "a".repeat(bytes))
       f.equal("the pieces", pieces.length, Math.floor(bytes / BYTES_AT_ONCE) + 1)
-      const got = firstTerminal(h.world.words)
-      f.equal(`the terminal after ${bytes} bytes`, got.join(), expected.join())
+      checkTerminal(f, `after ${bytes} bytes`, h.world.words, expected)
       f.equal("a write afterwards", page.write(0, 1), -Errno.IO)
       f.equal("a read afterwards", page.read(0), 0)
       f.isWhole(h)

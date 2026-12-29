@@ -1,4 +1,5 @@
 /** Expected terminal rows for a fresh page without a session or any keyboard input. */
+import type { Findings } from "./findings.ts"
 import {
   defaultTermios,
   FileType,
@@ -41,13 +42,19 @@ export function freshTerminal(
   return expected
 }
 
-export function firstTerminal(words: Int32Array): Int32Array {
-  return words.slice(TERMINAL_BASE, TERMINAL_BASE + T.WORDS)
+export function checkTerminal(
+  f: Findings,
+  what: string,
+  words: Int32Array,
+  expected: Int32Array,
+): void {
+  for (const [field, value] of expected.entries())
+    f.equal(`${what}, terminal word ${field}`, words[TERMINAL_BASE + field], value)
 }
 
 /** With the slave still open, only the master and the output cursor change on drain. */
 export function afterDrain(words: Int32Array, bytes: number): Int32Array {
-  const expected = firstTerminal(words)
+  const expected = words.slice(TERMINAL_BASE, TERMINAL_BASE + T.WORDS)
   expected[TerminalRow.Master] = Master.NOBODY
   expected[T.Rules + LineWord.OutTail] = bytes
   return expected
