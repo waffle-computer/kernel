@@ -8,6 +8,7 @@
  *
  * `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/typed-over.ts`
  */
+import { setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { L, RINGS } from "../../../kernel/core-ts/terminals/kernel/line.ts"
 import { Ioctl } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
@@ -102,7 +103,7 @@ class Page {
 }
 
 kernel.beFirst(0)
-for (const { slot } of tasks) kernel.setProc(slot, P.Worker, OTHER)
+for (const { slot } of tasks) setProcessWord(kernel, slot, P.Worker, OTHER)
 // Once the first process is running, a terminal for the page leaves the console free.
 const terminal = makeTerminal(kernel)
 if (terminal < 0) throw new Error(`make terminal: ${terminal}`)
@@ -116,7 +117,7 @@ if (made(hand, "runtime_proc", "tty_ioctl", fd, Ioctl.TCSETS, SETTINGS) !== 0)
 const reader = hand.task
 const slot = kernel.fork(reader.slot)
 if (slot < 0) throw new Error(`fork: ${slot}`)
-kernel.setProc(slot, P.Worker, WORKER)
+setProcessWord(kernel, slot, P.Worker, WORKER)
 const lost = new Task(slot, kernel.proc(slot, P.Pid))
 tasks.push(lost)
 

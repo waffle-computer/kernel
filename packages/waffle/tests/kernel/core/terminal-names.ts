@@ -3,6 +3,7 @@
  * and a side has a name only while somebody has its master.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/terminal-names.ts [CASE...]`.
  */
+import { setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { FT_CHAR, Open } from "../../../kernel/abi/wire.ts"
 import { ENXIO } from "../../../kernel/core-ts/abi/wire.ts"
@@ -53,8 +54,8 @@ function isGood(f: Findings, h: Hand, ...others: readonly string[]): void {
 }
 /** From now on the program belongs to this user and group. */
 function becomes({ h, by }: Program, uid: number, gid = uid): void {
-  h.world.kernel.setProc(by!.slot, P.Uid, uid)
-  h.world.kernel.setProc(by!.slot, P.Gid, gid)
+  setProcessWord(h.world.kernel, by!.slot, P.Uid, uid)
+  setProcessWord(h.world.kernel, by!.slot, P.Gid, gid)
 }
 /** What a program can compare after `stat` or `fstat`, in one line. */
 function told(program: Program, answer: number | undefined): string {
