@@ -8,24 +8,18 @@ import { type Cases, isInRust } from "./findings.ts"
 import { inTime, toRead, toWrite } from "./polling.ts"
 import { setTimesOpen, umask, unlink } from "./programs.ts"
 import { childOf } from "./relatives.ts"
+import { full, HERE, waitingConnects } from "./waiting-connects.ts"
 import { capacity, crowded, polling } from "./socket-pollers.ts"
 import { inet, unix } from "./socket-steps.ts"
 import { still } from "./still-clock.ts"
 import { onWakes, Talker, two } from "./talker.ts"
 
-const HERE = inet(5010)
 const ELSEWHERE = inet(5011)
 const QUICK = SocketType.STREAM | TypeFlag.NONBLOCK
 const NOW = inTime(Clock.MONOTONIC, 0)
 const BYTE = 0x37
 const DEADLINE = 1000
 const PATH = "/open/endpoint"
-
-function full(server: Talker): number {
-  const listener = server.listener(HERE, 0)
-  server.f.equal("fill the queue", server.connect(server.socket(), HERE), 0)
-  return listener
-}
 
 function pending(client: Talker): number {
   const fd = client.socket(Domain.INET4, QUICK)
@@ -48,6 +42,7 @@ function fresh({ f, program }: Talker, fd: number): void {
 }
 
 export const socketState: Cases = {
+  ...waitingConnects,
   "socket state belongs to the connecting socket even while its listener closes"(f) {
     const [h, client, server] = two(f)
     const listener = full(server)
@@ -245,6 +240,7 @@ export const socketState: Cases = {
     f.equal("only atime", setTimesOpen(h, accepted, SetTime.ATIME), 0)
     f.equal("fstat", program.fstat(accepted), 0)
     f.equal("mode zero", program.facts.mode, 0)
+    f.equal("accepted atime", program.fileTimes.accessed, 1_234_567_890_123n)
     f.equal("mtime unchanged", program.fileTimes.modified, 0n)
     f.equal("close", program.close(accepted), 0)
     fresh(server, server.socket(Domain.INET4, SocketType.DGRAM))
