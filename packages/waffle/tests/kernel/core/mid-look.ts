@@ -4,6 +4,7 @@
  * over. `walks.ts` and `between.ts` do the same with whole changes. The build that pauses before loads too stops a look everywhere:
  * `LAB_CORE=rust-loads bun packages/waffle/tests/kernel/core/mid-look.ts [TIMES]`, with `SEED`.
  */
+import { positiveCount } from "./counts.ts"
 import { Doomed, inRust, inTypeScript } from "./lost.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
@@ -32,7 +33,7 @@ import { chooseCore } from "./version.ts"
 
 const [TAKER, LATE] = [OTHER + 1, OTHER + 2]
 /** How often each change meets each look. */
-const TIMES = Number(process.argv[2] ?? 20)
+const TIMES = positiveCount(process.argv[2] ?? 20, "repetition count")
 /** One change in so many is over before anybody is lost. */
 const OVER_EVERY = 9
 /** Everything is looked through once in so many times. */
