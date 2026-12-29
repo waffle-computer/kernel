@@ -152,8 +152,8 @@ export class CoreInRust implements Core {
     return at && { ...at.held, directory: at.where.directory }
   }
   private told(slot: number, answer: number): HeldBy | undefined {
-    if (answer !== IS_THERE) return undefined
     this.core.spend(ONE_CALL)
+    if (answer !== IS_THERE) return undefined
     const { facts } = this
     const record = this.records[AT.FIRST]!
     const held = {

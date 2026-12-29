@@ -238,7 +238,7 @@ pub extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
             if let Some(taken) = taken {
                 return taken.read(fd, done, how);
             }
-            let reply = kernel::read(caller(), fd, wanted, how);
+            let reply = crate::onward::on_file(fd, || kernel::read(caller(), fd, wanted, how));
             if done == 0 && (wanted > area::STAGE_BYTES || needs_more(reply)) {
                 taken = Taken::by(reply);
             }
@@ -308,7 +308,7 @@ fn read_nothing(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
     };
     let mut tries = tries_for(false);
     let moved = move_nothing(&mut tries, |how| {
-        kernel::read_nothing(caller(), fd, count != 1, how)
+        crate::onward::on_file(fd, || kernel::read_nothing(caller(), fd, count != 1, how))
     });
     settle(Call::Read, fd, out_there, tries, moved, || {
         slow::fd_read(fd, pieces, count, out)
@@ -366,7 +366,11 @@ pub extern "C" fn fd_pread(fd: i32, pieces: u32, count: u32, position: i64, out:
         list,
         total,
         EndsWith::Less,
-        |done, wanted, how| kernel::read_at(caller(), fd, from + done as f64, wanted, how),
+        |done, wanted, how| {
+            crate::onward::on_file(fd, || {
+                kernel::read_at(caller(), fd, from + done as f64, wanted, how)
+            })
+        },
     );
     settle(Call::ReadAt, fd, out_there, tries, moved, make)
 }
@@ -600,13 +604,17 @@ fn write_at(tries: &mut Tries, fd: i32, from: f64, list: Pieces, total: u32) -> 
         }
     }
     write_pieces(tries, None, list, total, |done, wanted, how| {
-        kernel::write(caller(), fd, from + done as f64, wanted, how)
+        crate::onward::on_file(fd, || {
+            kernel::write(caller(), fd, from + done as f64, wanted, how)
+        })
     })
 }
 #[inline(always)]
 fn write_nothing(tries: &mut Tries, fd: i32, place: f64, count: u32) -> Moved {
     move_nothing(tries, |how| {
-        kernel::write_nothing(caller(), fd, place, count != 1, how)
+        crate::onward::on_file(fd, || {
+            kernel::write_nothing(caller(), fd, place, count != 1, how)
+        })
     })
 }
 /// Says to the kernel that the bytes go where the position of the open file is.
@@ -619,7 +627,7 @@ fn write_at_position(tries: &mut Tries, fd: i32, pieces: Pieces, total: u32) -> 
         is_socket: false,
     });
     write_pieces(tries, stream, pieces, total, |_, wanted, how| {
-        kernel::write(caller(), fd, AT_POSITION, wanted, how)
+        crate::onward::on_file(fd, || kernel::write(caller(), fd, AT_POSITION, wanted, how))
     })
 }
 

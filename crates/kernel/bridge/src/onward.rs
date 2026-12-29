@@ -89,3 +89,62 @@ pub fn through(
         }
     }
 }
+
+/// An open file can change between the core's first look and the host's lookup under the lock.
+/// Retry only an OUTSIDE answer. Other reasons to use the original import must still reach it.
+#[inline(always)]
+pub fn on_file<T: OnFile>(fd: i32, mut ask: impl FnMut() -> T) -> T {
+    loop {
+        let answer = ask();
+        if !answer.in_folder() || found(fd) {
+            return answer;
+        }
+        turns(0);
+    }
+}
+
+#[cfg(not(feature = "lane"))]
+#[inline(always)]
+pub fn found(fd: i32) -> bool {
+    // SAFETY: the host checks the descriptor and stages the open file for the following import.
+    #[link(wasm_import_module = "stage")]
+    unsafe extern "C" {
+        safe fn open_file(fd: i32) -> bool;
+    }
+    open_file(fd)
+}
+
+// A lane hands off the entire call to the host.
+#[cfg(feature = "lane")]
+#[inline(always)]
+pub fn found(_fd: i32) -> bool {
+    true
+}
+
+pub trait OnFile {
+    fn in_folder(&self) -> bool;
+}
+impl OnFile for abi::Answer {
+    #[inline(always)]
+    fn in_folder(&self) -> bool {
+        self.number() == abi::layout::answer::OUTSIDE
+    }
+}
+impl OnFile for abi::Reply {
+    #[inline(always)]
+    fn in_folder(&self) -> bool {
+        self.words().0.in_folder()
+    }
+}
+impl OnFile for abi::LongAnswer {
+    #[inline(always)]
+    fn in_folder(&self) -> bool {
+        matches!(self.result(), Err(abi::RefusalOf::Outside))
+    }
+}
+impl OnFile for (abi::Answer, crate::registers::Found) {
+    #[inline(always)]
+    fn in_folder(&self) -> bool {
+        self.0.in_folder()
+    }
+}
