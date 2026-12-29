@@ -63,7 +63,7 @@ import { unlessAborted } from "../late/aborts.ts"
 import { LastCalls } from "./own/last-calls.ts"
 import { PageFiles } from "./page-files.ts"
 import { besides, programRows } from "./program-rows.ts"
-import { fetchBytes, type Load, loading, loadScript } from "./runtime-files.ts"
+import { fetchBytes, type fetchJson, type Load, loading, loadScript } from "./runtime-files.ts"
 import { startOwnDisk } from "./start-own.ts"
 import { excuse, NeedsReload, OtherBuild } from "./needs-reload.ts"
 import { type StartLimit, TookTooLong, within, withSecond } from "./start-limit.ts"
@@ -118,6 +118,8 @@ export interface SystemOptions extends Sizes {
   readonly makeWorker?: MakeWorker | undefined
   /** Gets the files of `core`. Some may have begun to come before the start. */
   readonly getModule?: GetModule | undefined
+  /** The program list may have begun to come with the core. */
+  readonly getManifest?: typeof fetchJson | undefined
   /** Gives the programs that are there from the start. Without it they come from the page's server. */
   readonly firstPrograms?: (() => Promise<Programs>) | undefined
   /** Where its shared memory is counted. */
@@ -206,12 +208,11 @@ export interface Programs {
 }
 async function loadPrograms(
   load: Load,
-  { manifest }: Sources,
-  guests: readonly string[],
+  { sources: { manifest }, getManifest, guests = [] }: FullOptions,
   haveAsked: () => void,
 ): Promise<Programs> {
   const added = guests.map((id): ProgramRow => ({ id, path: `/usr/bin/${id}`, aliases: [] }))
-  const rows = (await programRows(load, manifest)).concat(added)
+  const rows = (await programRows(load, manifest, getManifest)).concat(added)
   const addressOf = (id: string): string =>
     manifest === undefined || guests.includes(id) ? `/${id}.wasm` : besides(manifest, `${id}.wasm`)
   const image = loadImage(rows, (id) => load(fetchBytes, addressOf(id)))
@@ -391,7 +392,7 @@ export class System {
     }
   }
   private static async begin(options: FullOptions): Promise<System> {
-    const { signal, counted, core: source, guests = [], onError = console.error } = options
+    const { signal, counted, core: source, onError = console.error } = options
     const { firstPrograms } = options
     signal?.throwIfAborted()
     const at = kernelLayout(options)
@@ -411,7 +412,7 @@ export class System {
     const [{ rows, image }, inRust] = await loading(
       (load, over) =>
         Promise.all([
-          firstPrograms?.() ?? loadPrograms(load, options.sources, guests, asked.resolve),
+          firstPrograms?.() ?? loadPrograms(load, options, asked.resolve),
           source &&
             whileProgramsCome(
               source,

@@ -6,11 +6,16 @@ import {
 } from "../../../core/control/runtime-file-error.ts"
 import type { Life, StartMachine } from "../../../kernel/page/api/page.ts"
 import { startWith } from "../../../kernel/page/api/start.ts"
-import { FirstCore } from "../../../kernel/page/first-core.ts"
+import { fetchModule } from "../../../kernel/page/first-core.ts"
+import { programRows } from "../../../kernel/page/program-rows.ts"
+import { FirstFiles, loading } from "../../../kernel/page/runtime-files.ts"
 import { sourcesOf } from "../../../kernel/page/sources.ts"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-worker.ts"
 import { PlayedWorker } from "./played.ts"
 
+const MANIFEST = "https://example.test/programs/manifest.json"
+const DISK = "https://example.test/disk-worker.js"
+const PROGRAM = "https://example.test/worker.js"
 const ADDRESS = "https://example.test/kernel.wasm"
 /** A module with nothing in it. */
 const MODULE = Uint8Array.of(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0)
@@ -23,14 +28,27 @@ interface Asked {
   readonly answer: PromiseWithResolvers<Response>
 }
 const asked: Asked[] = []
+const order: string[] = []
+function workerAt(address: string): () => Worker {
+  return () => {
+    order.push(address)
+    return new Worker(address)
+  }
+}
+let coreAsked: PromiseWithResolvers<Asked>
 let fetches: Mock<typeof fetch>
 useGlobalWorkerRestore(afterEach)
 beforeEach(() => {
   asked.length = 0
+  order.length = 0
+  coreAsked = Promise.withResolvers<Asked>()
   swapGlobalWorker(PlayedWorker)
   const played = (address: unknown, { signal }: RequestInit = {}): Promise<Response> => {
     const answer = Promise.withResolvers<Response>()
-    asked.push({ address: String(address), signal: signal ?? undefined, answer })
+    const request = { address: String(address), signal: signal ?? undefined, answer }
+    order.push(request.address)
+    asked.push(request)
+    if (request.address === ADDRESS) coreAsked.resolve(request)
     signal?.addEventListener("abort", () => answer.reject(signal.reason))
     return answer.promise
   }
@@ -47,15 +65,50 @@ const failureOf = async (promise: Promise<unknown>): Promise<unknown> =>
   )
 
 /** As much of a life as the first files need. */
-function lifeWith(core: (() => string) | undefined, signal = new AbortController().signal): Life {
-  const plan = { sources: { ...sourcesOf("/"), core }, volume: undefined }
+function lifeWith(
+  core: (() => string) | undefined,
+  signal = new AbortController().signal,
+  manifest?: string,
+): Life {
+  const plan = { sources: { ...sourcesOf("/"), core, manifest }, volume: undefined }
   return { plan, signal, lockWaiting: new Promise(() => {}) } as unknown as Life
 }
 type Start = Parameters<typeof startWith>[0]
 const starting = (get: Start, life: Life): ReturnType<StartMachine> =>
   startWith(get)({}, () => {}, life, undefined!)
 
-test("the start asks for it before it has its scripts, and uses what came", async () => {
+test("the list goes before both Workers and the core on a saved volume", async () => {
+  const scripts = Promise.withResolvers<Awaited<ReturnType<Start>>>()
+  const life = lifeWith(() => ADDRESS, undefined, MANIFEST)
+  const sources = { ...life.plan.sources, disk: workerAt(DISK), program: workerAt(PROGRAM) }
+  const plan = { ...life.plan, sources, volume: "saved" }
+  const start = starting(() => scripts.promise, { ...life, plan })
+  const programs = [{ id: "dash", path: "/bin/dash", aliases: [] }]
+  const startMachine: StartMachine = async (_options, _onError, { getManifest, getModule }) => {
+    const rows = await loading((load) => programRows(load, MANIFEST, getManifest))
+    expect(rows).toEqual(programs)
+    expect(await (await getModule!(ADDRESS)).module).toBeInstanceOf(WebAssembly.Module)
+    return undefined!
+  }
+  expect(order).toEqual([MANIFEST, DISK, PROGRAM])
+  asked[0]!.answer.resolve(Response.json({ programs }))
+  const core = await coreAsked.promise
+  core.answer.resolve(served())
+  scripts.resolve({ startMachine })
+  await start
+  expect(order).toEqual([MANIFEST, DISK, PROGRAM, ADDRESS])
+})
+test("leaving during the list cancels it and never starts the core download", async () => {
+  const left = new AbortController()
+  const life = lifeWith(() => ADDRESS, left.signal, MANIFEST)
+  const start = starting(() => new Promise(() => {}), life)
+  left.abort(new Error(NO_SCRIPT))
+  await expect(start).rejects.toThrow(NO_SCRIPT)
+  await settled()
+  expect(asked.map(({ address }) => address)).toEqual([MANIFEST])
+  expect(asked[0]!.signal?.aborted).toBe(true)
+})
+test("a page without a list still asks for the core before its scripts arrive", async () => {
   const scripts = Promise.withResolvers<Awaited<ReturnType<Start>>>()
   let module: WebAssembly.Module | undefined
   const startMachine: StartMachine = async (_options, _onError, { getModule }) => {
@@ -73,7 +126,7 @@ test("the start asks for it before it has its scripts, and uses what came", asyn
   expect(module).toBeInstanceOf(WebAssembly.Module)
   expect(asked).toHaveLength(1)
 })
-test("a page whose core is in TypeScript asks for nothing", async () => {
+test("a page with neither a list nor a core file asks for nothing", async () => {
   await starting(async () => ({ startMachine: async () => undefined! }), lifeWith(undefined))
   expect(sourcesOf().core).toBeUndefined()
   expect(asked).toEqual([])
@@ -96,29 +149,26 @@ test("a start that fails, or that nobody waits for, stops the request", async ()
 })
 
 test("one that fails before somebody wants it is asked for again, and that one says why", async () => {
-  const first = new FirstCore()
-  first.begin(ADDRESS)
+  const get = new FirstFiles().begin(fetchModule, ADDRESS)
   asked[0]!.answer.reject(new TypeError("offline"))
   await settled()
-  const failure = failureOf(first.get(ADDRESS))
+  const failure = failureOf(get(ADDRESS))
   expect(asked).toHaveLength(2)
   asked[1]!.answer.resolve(new Response("", { status: 404 }))
   expect(await failure).toBe(Failure.REFUSED)
 })
 test("one that fails while somebody waits is not asked for twice", async () => {
-  const first = new FirstCore()
-  first.begin(ADDRESS)
-  const failure = failureOf(first.get(ADDRESS))
+  const get = new FirstFiles().begin(fetchModule, ADDRESS)
+  const failure = failureOf(get(ADDRESS))
   asked[0]!.answer.reject(new TypeError("offline"))
   expect(await failure).toBe(Failure.UNREACHABLE)
   expect(asked).toHaveLength(1)
 })
 test("whoever waits hears of the pieces that come from then on, and can stop it", async () => {
-  const first = new FirstCore()
-  first.begin(ADDRESS)
+  const get = new FirstFiles().begin(fetchModule, ADDRESS)
   let pieces = 0
   const over = new AbortController()
-  const file = first.get(ADDRESS, over.signal, () => void pieces++)
+  const file = get(ADDRESS, over.signal, () => void pieces++)
   asked[0]!.answer.resolve(served())
   await (
     await file
@@ -128,19 +178,17 @@ test("whoever waits hears of the pieces that come from then on, and can stop it"
   expect(asked[0]!.signal?.aborted).toBe(true)
 })
 test("another file is no business of the first one, and a second start asks by itself", async () => {
-  const first = new FirstCore()
-  first.begin(ADDRESS)
+  const get = new FirstFiles().begin(fetchModule, ADDRESS)
   const other = "https://example.test/kernel-lanes.wasm"
-  void first.get(other)
-  void first.get(ADDRESS)
-  void first.get(ADDRESS)
+  void get(other)
+  void get(ADDRESS)
+  void get(ADDRESS)
   expect(asked.map(({ address }) => address)).toEqual([ADDRESS, other, ADDRESS])
 })
 test("something else in the place of the module says that the page is older than the server", async () => {
-  const first = new FirstCore()
-  first.begin(ADDRESS)
+  const get = new FirstFiles().begin(fetchModule, ADDRESS)
   asked[0]!.answer.resolve(new Response("<!doctype html>"))
   await settled()
-  const { module } = await first.get(ADDRESS)
+  const { module } = await get(ADDRESS)
   expect(await failureOf(module)).toBe(Failure.OTHER_VERSION)
 })
