@@ -33,6 +33,7 @@ import { coreFile } from "./files.ts"
 import { type Case, runCases } from "./findings.ts"
 import { ARGUMENTS, LOOK, Look, ROOM } from "./proc-look.ts"
 import { asText } from "./proc-scene.ts"
+import { pathCases } from "./proc-paths.ts"
 import { BUFFER, OUT, Program } from "./program.ts"
 import {
   bytesOf,
@@ -88,6 +89,7 @@ function beforeEachPart(h: Hand, act: () => void): void {
   }
 }
 const cases: Readonly<Record<string, Case>> = {
+  ...pathCases,
   "a process that has ended has an empty cmdline"(f) {
     const look = new Look(f)
     const child = look.child()
