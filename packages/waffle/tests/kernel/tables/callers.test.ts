@@ -37,8 +37,7 @@ for (const count of [-1, 2]) {
 
 test("a complete write stops at the last byte, even at a piece boundary", () => {
   const { write } = writer()
-  for (const length of [0, PIECE, PIECE + 1])
-    expect(write(new Uint8Array(length))).toBe(length)
+  for (const length of [0, PIECE, PIECE + 1]) expect(write(new Uint8Array(length))).toBe(length)
 })
 
 test("a short final write returns the bytes that got through", () => {
