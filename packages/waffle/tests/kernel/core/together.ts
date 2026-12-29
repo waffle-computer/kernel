@@ -75,7 +75,6 @@ import { eventsOf } from "./eventful.ts"
 import { type Asked, inTime, putQuestions } from "./polling.ts"
 import { watchStep } from "./watch-step.ts"
 import { MAX_WATCHES, Watch, WATCH_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import { argumentsFor } from "./left-out.ts"
 import { SOCKET_IMPORTS, socketStep } from "./socket-steps.ts"
 import "./sockets.ts"
 import { Dice } from "./dice.ts"
@@ -394,17 +393,12 @@ export class Side {
   /** Make a call, up to where it waits. */
   async call(slot: number, name: Name, args: readonly number[]): Promise<void> {
     const runner = this.runners.get(slot)!
-    const { kernel } = runner.worker
-    const own = this.habits.talks
-      ? argumentsFor(kernel, slot, runner.place.memory!, name, args)
-      : args
-    if (!own) return void (runner.said = "left out")
     runner.busy = true
     runner.doing = name
     runner.args = args
     runner.said = ""
     const given = Array.from(IMPORTS[name][2], (type, i) =>
-      type === "I" ? BigInt(own[i]!) : own[i]!,
+      type === "I" ? BigInt(args[i]!) : args[i]!,
     )
     const over = (said: string): void => {
       runner.busy = false
@@ -412,7 +406,7 @@ export class Side {
     }
     runner.calls[name](...(given as number[])).then(
       (result) => {
-        if (name === "wait" && result === 0) this.checkWait(runner.place.memory!, own[3]!)
+        if (name === "wait" && result === 0) this.checkWait(runner.place.memory!, args[3]!)
         over(String(result))
       },
       (error) => {
