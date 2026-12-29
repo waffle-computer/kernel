@@ -105,7 +105,7 @@ export class PathRows {
       names.push(this.name(entry))
       row = parent
     }
-    return `/${names.reverse().join("/")}`
+    return `/${names.toReversed().join("/")}`
   }
   private child(directory: number, name: string): number {
     const entry = this.find(directory, (entry) => this.name(entry) === name)
