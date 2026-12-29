@@ -235,7 +235,9 @@ test("a thread that has left can't leave again, and that doesn't keep the lock",
     if (++looks > page.at.processes) throw new Error("it looks for ever")
     return nextThread.call(second.kernel, slot)
   }
-  expect(() => endProcess(second.kernel, second.slot, THREAD_OVER)).toThrow()
+  const again = () => endProcess(second.kernel, second.slot, THREAD_OVER)
+  if (second.kernel.core) expect(again).toThrow(WebAssembly.RuntimeError)
+  else expect(again).toThrow(`thread ${second.slot} is not in the list of process ${first.slot}`)
   expect(looks).toBeLessThanOrEqual(page.at.processes)
   expect(page.mutex.holder).toBe(0)
   expect(auditKernel(page)).toEqual([])

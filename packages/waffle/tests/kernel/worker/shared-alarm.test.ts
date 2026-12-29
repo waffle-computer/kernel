@@ -40,15 +40,23 @@ const EVERYBODY = Object.values(Who)
 const nothing = (): AlarmSetting => ({ left: 0, every: 0 })
 function set({ kernel, slot }: Thread, left: number, every = 0): AlarmSetting {
   const old = nothing()
-  setAlarm(kernel, slot, { left, every }, old)
+  const next = { left, every }
+  if (kernel.core) expect(kernel.core.exchangeAlarm(slot, old, next)).toBe(true)
+  else setAlarm(kernel, slot, next, old)
   return old
 }
 function read({ kernel, slot }: Thread): AlarmSetting {
   const now = nothing()
-  readAlarm(kernel, slot, now)
+  if (kernel.core) expect(kernel.core.exchangeAlarm(slot, now)).toBe(true)
+  else readAlarm(kernel, slot, now)
   return now
 }
 const at = ({ kernel, slot }: Thread): number => alarmOf(kernel, slot)
+function ring({ kernel, slot }: Thread): number {
+  if (!kernel.core) return ringAlarm(kernel, slot)
+  expect(kernel.core.ringAlarm(slot)).toBe(true)
+  return alarmOf(kernel, slot)
+}
 const keepers = (all: Scene): readonly Who[] => EVERYBODY.filter((who) => at(all[who]) !== Infinity)
 /** What is left of an alarm that is due and hasn't rung yet. */
 const DUE_MS = 1e-3
@@ -56,7 +64,7 @@ const DUE_MS = 1e-3
 function ringOnceDue(thread: Thread): number {
   const end = performance.now() + HANG_MS
   while (read(thread).left > DUE_MS) expect(performance.now()).toBeLessThan(end)
-  return ringAlarm(thread.kernel, thread.slot)
+  return ring(thread)
 }
 
 test("another thread reads the alarm, sets it anew and stops it", () => {
@@ -94,7 +102,7 @@ test("only the thread that has set it last rings it", () => {
 test("one that isn't due doesn't ring", () => {
   const { first, page, slot } = scene()
   set(first, LONG_MS)
-  expect(ringAlarm(first.kernel, first.slot)).toBe(at(first))
+  expect(ring(first)).toBe(at(first))
   expect(read(first).left).toBeGreaterThan(0)
   expect(pending(page, slot)).toBe(0)
   expect(page.proc(slot, P.Kill)).toBe(0)
@@ -119,7 +127,7 @@ test("one that rings late keeps its beat, and what it has missed doesn't follow"
     const due = at(first)
     while (performance.now() < due + LATE_MS);
     const rung = performance.now()
-    const beats = (ringAlarm(first.kernel, first.slot) - due) / every
+    const beats = (ring(first) - due) / every
     expect(beats).toBeCloseTo(Math.round(beats), ROUNDING_DIGITS)
     expect(due + beats * every).toBeGreaterThan(rung)
     expect(beats).toBeLessThanOrEqual((performance.now() - due) / every + 1)
@@ -212,5 +220,7 @@ test("a child doesn't get it", () => {
   const { first } = scene()
   set(first, LONG_MS)
   const child = forkProcess(first.kernel, first.slot)
+  expect(child).toBeGreaterThanOrEqual(0)
+  expect(first.kernel.proc(child, P.Parent)).toBe(first.slot)
   expect(read({ slot: child, kernel: first.kernel })).toEqual(nothing())
 })
