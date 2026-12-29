@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { execFileSync, spawnSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { basename, resolve } from "node:path"
-import { test } from "node:test"
+import { before, test } from "node:test"
 import { Ask, ASK } from "../packages/waffle/kernel/worker/first-memory.ts"
 import * as wasmFormat from "../packages/waffle/memory/wasm-format.ts"
 import { AskPlace, ASK_TABLE } from "./program-wasi-ask.ts"
@@ -49,6 +49,11 @@ const TIMER_IMPORTS = [
   "timer_getoverrun",
   "timer_delete",
 ]
+
+// A development sysroot needs no installation, so it does not create the scratch parent.
+before(() => {
+  mkdirSync(resolve(repoRoot, ".build"), { recursive: true })
+})
 
 test("the command harness answers every kernel import libc.a and waffle-process.o can link", () => {
   const [command, args] = wasiSysrootCommand(recipe)
@@ -570,7 +575,6 @@ int main(int argc, char **argv) {
 })
 
 test("JSON staging replaces both TypeScript references and retains validated symbols", () => {
-  mkdirSync(resolve(repoRoot, ".build"), { recursive: true })
   const scratch = mkdtempSync(resolve(repoRoot, ".build/wasi-json-"))
   try {
     const input = resolve(scratch, "named.wasm")
