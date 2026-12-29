@@ -71,6 +71,7 @@ import {
   clearFreeHandles,
   clearOpenedNames,
   clearPipeDefaults,
+  clearSocketDefaults,
   clearTerminalModes,
   clearOldLinks,
   copyOf,
@@ -887,6 +888,7 @@ export class Side {
     clearFreeHandles(tables)
     clearOpenedNames(tables)
     clearPipeDefaults(tables)
+    clearSocketDefaults(words)
     clearTerminalModes(words)
     clearOldLinks(tables)
     // TypeScript frees a file in a change of its own, after the one that takes its last name. So only whether something changed is the same.

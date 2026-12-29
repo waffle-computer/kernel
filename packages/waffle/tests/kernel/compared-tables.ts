@@ -316,6 +316,14 @@ export function clearOpenedNames({ at, store, kernel: words }: Tables): void {
     if (ino < COMPUTED && !isDirectoryIn(store, at, ino)) store[row + H.DIR_AT] = 0
   }
 }
+/** TypeScript synthesizes mode 0777. Keep all changes and the TCP queue visible. */
+export function clearSocketDefaults(words: Int32Array): void {
+  const socketMode = (FileType.SOCKET << 16) | 0o777
+  for (let socket = 0; socket < MAX_SOCKETS; socket++) {
+    const mode = SOCKET_BASE + socket * Socket.WORDS + Socket.Mode
+    if (words[mode] === socketMode) words[mode] = 0
+  }
+}
 /** TypeScript has no pipe attributes. Compare the initial values as zero, leaving later changes visible. */
 export function clearPipeDefaults({ kernel: words, at }: Pick<Tables, "kernel" | "at">): void {
   const initial = (FileType.FIFO << 16) | 0o600
@@ -382,6 +390,7 @@ const hasNoProcess = (table: Int32Array, row: number): boolean =>
   table[PROC_BASE + ((row - COMMAND_BASE) / COMMAND_WORDS) * P.WORDS + P.State] === ProcState.Free
 /** What is behind the name of a socket. */
 const isBehindName = (table: Int32Array, row: number, field: number): boolean =>
+  field < Socket.PendingFirst &&
   field >= Socket.Name + Math.ceil(table[row + Socket.NameLength]! / WORD_BYTES)
 /**
  * `Own` says who made these, whom a FIFO has met, or what a file in a folder of the computer is. In the row of any other file it is what

@@ -120,7 +120,18 @@ export enum Socket {
   /** Who waits for a connection, or for room among those that wait. */
   Wait = 23,
   Name = Wait + LIST_WORDS,
-  WORDS = Name + 27,
+  /** Reserved TCP connections waiting for room in the accept queue. Each child uses Next. */
+  PendingFirst = Name + 27,
+  PendingLast = PendingFirst + 1,
+  /** Which listener this client is waiting for, and which thread began the blocking call. */
+  PendingOn = PendingLast + 1,
+  Connector = PendingOn + 1,
+  /** The socket's own attributes. A path bound to it has a separate inode. */
+  Mode = Connector + 1,
+  Accessed = Mode + 1,
+  Modified = Accessed + 2,
+  Changed = Modified + 2,
+  WORDS = Changed + 2,
 }
 export const MAX_SOCKETS = 1024
 /** What all sockets share. */
