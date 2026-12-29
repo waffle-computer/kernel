@@ -61,15 +61,17 @@ test.each([
     disk.step()
     disk.checkpointAt = Infinity
   }
-  for (let i = 0; i < FILES; i++)
-    expect(store.rename(name(0, i), name(1, i))).toBe(0)
+  for (let i = 0; i < FILES; i++) expect(store.rename(name(0, i), name(1, i))).toBe(0)
   expectSync(store)
   expect(left()).toBeGreaterThan(200)
   add(1)
   expectSync(store)
   expect(store.close(big)).toBe(0)
 
-  const { store: saved } = mounted(file.crashed(() => false), SIZES)
+  const { store: saved } = mounted(
+    file.crashed(() => false),
+    SIZES,
+  )
   for (let i = 0; i < FILES; i++) {
     expect(saved.open(name(0, i), OpenFlag.READ, 0)).toBe(-StoreErrno.NOENT)
     const fd = saved.open(name(1, i), OpenFlag.READ, 0)
