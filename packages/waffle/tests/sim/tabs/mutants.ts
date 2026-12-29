@@ -347,7 +347,9 @@ export const mutants: readonly SuiteMutant[] = [
   {
     name: "ends-without-its-last-save",
     file: OWN_DISK,
-    find: "    await this.saveAndClose(w, limitMs)\n    const isSavedNow = isAllSaved(store)\n",
+    find: `    if (!returning(state)) await this.saveAndClose(w, limitMs)
+    const isSavedNow = isAllSaved(store)
+`,
     replace: "    const isSavedNow = true\n",
     caughtBy: Rule.SAVES_ALL,
   },
