@@ -19,11 +19,16 @@ import { TERMINALS } from "./together-terminals.ts"
 import { together } from "./together.ts"
 import { chooseCore } from "./version.ts"
 import { walks } from "./walks.ts"
+import { replayHistories } from "./write-together.ts"
 
 const [kind = "", ...rest] = process.argv.slice(2)
 const [a, b, c] = rest.map(Number)
 const builds = { core: coreNamed(process.env.LAB_CORE), bytesOf: coreFile }
 stopClock()
+if (kind === "histories") {
+  await replayHistories(rest)
+  process.exit(0)
+}
 const RANDOM = ["together", "shared", "files", "disk", "terminals"]
 const first = a ?? 1
 const count = b ?? (kind === "disk" ? 32 : 10)
@@ -62,7 +67,7 @@ const run = {
   terminals: () => together(first, count, steps, builds, true, TERMINALS),
 }[kind]
 const KINDS =
-  "between, elsewhere, walks, noted, stopped, cut-off, together, shared, files, disk or terminals"
+  "between, elsewhere, walks, noted, stopped, cut-off, together, shared, files, disk, terminals or histories"
 if (!run) throw new Error(`${KINDS}?`)
 const { text, bad: found } = await run()
 if (!text && found.length === 0) throw new Error(`no cases selected for ${kind}`)

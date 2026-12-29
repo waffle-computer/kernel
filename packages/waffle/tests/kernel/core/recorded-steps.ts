@@ -7,7 +7,7 @@ import { digestOfText } from "../compare/look/bytes.ts"
 import type { Side } from "./together.ts"
 
 const INTERVAL = 100
-const RECORDED_STEPS = 1000
+export const RECORDED_STEPS = 1000
 export type History = readonly string[]
 
 export function histories(expected: number, records: readonly string[]): readonly History[] {
@@ -20,11 +20,24 @@ export function histories(expected: number, records: readonly string[]): readonl
   })
 }
 
+/** Receives one complete interval before the next one begins. */
+export type NoteInterval = (
+  seed: number,
+  first: number,
+  expected: string,
+  digest: string,
+  events: readonly string[],
+) => void
+
 export class RecordedSteps {
   private readonly events: string[] = []
   private count = 0
 
-  constructor(private readonly history: History) {}
+  constructor(
+    private readonly history: History,
+    private readonly seed: number,
+    private readonly note?: NoteInterval,
+  ) {}
 
   check(
     action: string,
@@ -45,9 +58,10 @@ export class RecordedSteps {
       return `ended after ${this.count} steps, recorded ${RECORDED_STEPS}`
     if (this.events.length < INTERVAL) return
     const digest = digestOfText(this.events.join("\n"))
-    const expected = this.history[this.count / INTERVAL - 1]
+    const expected = this.history[this.count / INTERVAL - 1]!
+    this.note?.(this.seed, this.count - INTERVAL, expected, digest, this.events)
     this.events.length = 0
-    if (digest !== expected)
+    if (!this.note && digest !== expected)
       return `steps ${this.count - INTERVAL} to ${this.count - 1} gave ${digest}, recorded ${expected}`
   }
 }

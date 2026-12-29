@@ -190,6 +190,25 @@ git diff -- tests/kernel/core/answers/{making,volumes}.txt
 
 The writer runs each operation on the same starting tables in TypeScript and Rust. It compares the results, tree lines and applicable word changes before writing either file. Any disagreement stops the command. The tests themselves only read the answers.
 
+## Random programs
+
+The ordinary and instrumented Rust builds run the same programs. The tests compare the two worlds as they run. For the first 1,000 steps of each recorded seed, they also check the calls, results, handled signals and wakeups against a digest every 100 steps. A failure names the seed and the interval, starting at step zero.
+
+Use the modules built above. From `packages/waffle`, inspect a seed in `together`, `files`, `shared`, `terminals` or `disk`. For example, this shows the rename at step 874 of disk seed 3.
+
+```sh
+bun tests/kernel/core/hard-tests.ts histories --show disk 3
+```
+
+Each step shows the action, its return value, each process with its reply and handled signals, and the slots whose wake words moved. Run the same command on the earlier revision with its modules to see the old answers. A digest alone cannot recover them.
+
+Run the first command below to print every changed interval across all 200 seeds. After checking the changes against the corresponding examples, use the second command to replace `core/answers/together.ts`. Both commands compare the builds. A disagreement prevents the write.
+
+```sh
+bun tests/kernel/core/hard-tests.ts histories
+bun tests/kernel/core/hard-tests.ts histories --write
+```
+
 ## Safari
 
 `safari` as the engine runs the same suites in the real browser, one part at a time and only on the new kernel. Today's doesn't start there under WebDriver. `tabs`, `takeover`, `crash` and `faults` need Playwright and are left out. Only the browser has to be on a Mac. The runner, the builds and the pages can stay on another computer, with a tunnel between them.

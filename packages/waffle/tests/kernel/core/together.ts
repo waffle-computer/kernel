@@ -4,7 +4,7 @@
  * Workers with programs, and a call that has to wait really suspends its program.
  */
 import { TOGETHER as recorded } from "./answers/together.ts"
-import { RecordedSteps, type History } from "./recorded-steps.ts"
+import { RecordedSteps, type History, type NoteInterval } from "./recorded-steps.ts"
 import { BLOCK, type Calls, GONE } from "../../../kernel/abi/calls.ts"
 import { wrapped } from "../../../kernel/abi/gate.ts"
 import { causeOf, Jspi, jspiPlacement } from "../../../kernel/abi/placement.ts"
@@ -708,6 +708,7 @@ export type Choose = (dice: Dice, side: Side, slot: number, index: number) => St
 /** What the random programs are about. */
 export interface Subject {
   readonly recorded: readonly History[]
+  readonly note?: NoteInterval
   readonly habitsOf: (seed: number) => Habits
   readonly choose: Choose
   /** Moves in beside the programs of a system, and makes the volume for their files. */
@@ -1312,7 +1313,7 @@ async function prepareSides({ core, bytesOf }: Builds): Promise<MakeSides> {
 }
 
 async function run(
-  { recorded: histories, habitsOf, choose: stepOf, move, between }: Subject,
+  { recorded: histories, note, habitsOf, choose: stepOf, move, between }: Subject,
   seed: number,
   steps: number,
   every: number,
@@ -1325,7 +1326,7 @@ async function run(
   const sides = makeSides(habits, move)
   const [other, rust] = sides
   const history = histories[seed - 1]
-  const record = history && new RecordedSteps(history)
+  const record = history && new RecordedSteps(history, seed, note)
   const said: string[] = []
   /** The last step of each process. */
   const last = new Map<number, string>()
