@@ -76,7 +76,8 @@ import {
 import { LockKeeper } from "../lock-keeper.ts"
 import { copyOf, differences, restore, tablesOf } from "../compared-tables.ts"
 import { Program } from "../compare/program.ts"
-import { ownFacts, theirFacts } from "./page-facts.ts"
+import { ownFacts, storedFile, theirFacts } from "./page-facts.ts"
+import { FileRows } from "./file-rows.ts"
 import {
   answering,
   AT_CWD,
@@ -319,6 +320,7 @@ const LONGEST = `/${"d/".repeat(2047)}`
 const TOO_LONG = `${LONGEST.slice(0, 4095)}d`
 const PATHS: readonly string[] = [
   "/",
+  "/tmp",
   "//etc/./passwd",
   "/etc/../etc/passwd/",
   "/etc/passwd",
@@ -963,6 +965,19 @@ const cases: Readonly<Record<string, Case>> = {
   "stat says the same to the page as to a program"(f) {
     const { world } = new Hand(false)
     world.root.mkfifo(NAMED_PIPE, 0o644)
+    world.root.mkdir("/tmp", 0o1777)
+    const rows = new FileRows(world.files)
+    const fixed = new Map<string, string | number>([
+      ["/etc/none", -Errno.NOENT],
+      ["/etc/none/x", -Errno.NOENT],
+      ["/etc/passwd/x", -Errno.NOTDIR],
+      ["/etc/../etc/passwd/", -Errno.NOTDIR],
+    ])
+    for (const path of ["/", "/tmp", "/etc/passwd", "/etc/shadow", NAMED_PIPE, "/dev/tty", "/dev/null", "/bin/tool"]) {
+      const file = storedFile(rows, path)
+      if (!file) throw new Error(`missing fixture: ${path}`)
+      fixed.set(path, ownFacts(file))
+    }
     const pages = world.tasks.map((task, i) => ({
       task,
       page: pageOf(world, pageProcess(world, USERS[i]!)),
@@ -985,6 +1000,8 @@ const cases: Readonly<Record<string, Case>> = {
       const [mine, theirs] =
         typeof seen === "number" ? [got, seen] : [got || ownFacts(stat), theirFacts(seen)]
       f.equal(`${path.slice(0, 40)} for ${who}`, mine, theirs)
+      const expected = fixed.get(path)
+      if (expected !== undefined) f.equal(`stored ${path} for ${who}`, mine, expected)
     }
     f.equal("paths for TypeScript", Array.from(elsewhere).join(), "")
   },
@@ -1988,4 +2005,6 @@ const cases: Readonly<Record<string, Case>> = {
 
 stopClock()
 await chooseCore(process.env.LAB_CORE, coreFile)
+if (NEEDS_STEPS.size !== 5 || Array.from(NEEDS_STEPS).some((name) => !Object.hasOwn(cases, name)))
+  throw new Error("only the five named interruption cases can be left out")
 await runCases(cases, (name) => NEEDS_STEPS.has(name) && !answering.isStepped)

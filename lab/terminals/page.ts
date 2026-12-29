@@ -5,6 +5,7 @@ import type { ExitStatus } from "../combined/driver.ts"
 import { newStat, ROOT_INO } from "../../packages/waffle/kernel/core.ts"
 import { W, WORKER_BASE } from "../../packages/waffle/tests/kernel/core.ts"
 import { ownFacts } from "../../packages/waffle/tests/kernel/core/page-facts.ts"
+import { fileChecks } from "./file-checks.ts"
 import { type Place, runCases, type Verdict } from "./cases.ts"
 import { AsRoot } from "../../packages/waffle/kernel/page/own/as-root.ts"
 import { addNameFiles } from "../../packages/waffle/kernel/page/own/name-files.ts"
@@ -70,6 +71,13 @@ export const place: Place = {
   },
   watch: (path, options) => (screens(), pageWatches!).watch(path, options),
   outside: () => Outside.start(current().kernel),
+  async prepareLookups() {
+    const ready = await place.sh("mkdir -p /tmp/asked/busy && echo data >/tmp/asked/file && echo ready")
+    if (ready !== "ready\n") throw new Error(`could not prepare the files: ${ready}`)
+    const system = current()
+    await system.call("makeLinks", [])
+    return fileChecks(system.files)
+  },
   async facts(path, follow) {
     const system = current()
     const page = await told(system.files, path, follow)
