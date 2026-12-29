@@ -294,7 +294,8 @@ test("both paths of a call can lead out of the folder, and in again", () => {
   const [inside, outside, missing] = [`${back}/file`, `${around}/one`, `${around}/none`]
   for (const call of [move, link]) {
     const existing = call === link && core !== Core.TYPESCRIPT ? -EEXIST : -EXDEV
-    expect([call(inside, outside), call(outside, inside)]).toEqual([existing, -EXDEV])
+    expect([call(inside, outside), call(outside, inside)]).toEqual([existing, existing])
+    expect(call(outside, `${back}/unused`)).toBe(-EXDEV)
     expect(call(missing, outside)).toBe(-ENOENT)
   }
   // As on Linux, `rename` compares the disks of both directories before it looks for the names, and `link` looks for the first one before.
