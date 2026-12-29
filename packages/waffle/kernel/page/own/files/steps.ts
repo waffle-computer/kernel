@@ -121,7 +121,11 @@ export class Steps {
 
   readonly rights: Rights
 
-  constructor(readonly files: PageFiles) {
+  constructor(
+    readonly files: PageFiles,
+    /** A cancelled start must stop retrying its mount operations, whichever core was chosen. */
+    private readonly signal?: AbortSignal,
+  ) {
     this.rights = new Rights(files)
   }
 
@@ -164,11 +168,13 @@ export class Steps {
   }
 
   /** What `work` answers, once it need not wait. Below zero that is an errno of the store. */
+  attempt(work: () => number): Promise<number>
+  attempt(work: () => number, user: number | undefined, inRust: InRust | undefined): Promise<number>
   attempt(work: () => number, user = ROOT, inRust?: InRust): Promise<number> {
     const { files } = this
     const acts = user === ROOT ? ActsAs.Itself : ActsAs.User
     return this.either(acts, inRust, () => {
-      files.actFor(user, user)
+      if (!files.inRust) files.actFor(user, user)
       return work()
     })
   }
@@ -186,11 +192,18 @@ export class Steps {
     inRust: InRust | undefined,
     inTypeScript: () => number,
   ): Promise<number> {
-    const { files } = this
-    const { inRust: rust } = files
-    // What has none is only for the folders that somebody has open.
-    if (!inRust || !rust) return files.patient(inTypeScript)
-    return files.patient(() => rust.sure(inRust(rust, acts)))
+    const { inRust: rust } = this.files
+    if (!inRust || !rust) return this.schedule(inTypeScript)
+    return this.schedule(() => rust.sure(inRust(rust, acts)))
+  }
+  /** Check cancellation on every retry, after selecting the operation. */
+  private schedule(work: () => number): Promise<number> {
+    const { signal, files } = this
+    if (!signal) return files.patient(work)
+    return files.patient(() => {
+      signal.throwIfAborted()
+      return work()
+    })
   }
   /** The same, but an errno is thrown. `name` says what it was about. */
   async step(name: string, work: () => number, user = ROOT, inRust?: InRust): Promise<number> {
@@ -220,9 +233,9 @@ export class Steps {
       const user = look()
       return user < 0 ? user : rust.sure(inRust(rust))
     }
-    let result = await files.patient(step)
+    let result = await this.schedule(step)
     for (let tries = 1; result === -StoreErrno.AGAIN && tries < TRIES; tries++)
-      result = await files.patient(step)
+      result = await this.schedule(step)
     return result
   }
   private hold(look: () => number, change: () => number): number {
@@ -244,7 +257,7 @@ export class Steps {
     acts: ActsAs,
     look: () => number,
     change: () => number,
-    inRust?: InRust,
+    inRust: InRust,
   ): Promise<number> {
     return this.either(acts, inRust, () => {
       this.files.actFor(ROOT, ROOT)
@@ -253,7 +266,7 @@ export class Steps {
   }
 
   /** Changes names, and not what they stand for. */
-  changeNames(names: readonly string[], change: () => number, inRust?: InRust): Promise<number> {
+  changeNames(names: readonly string[], change: () => number, inRust: InRust): Promise<number> {
     return this.changeAs(ActsAs.Name, () => this.rights.at(names), change, inRust)
   }
   /** Changes a name while it is the one of this directory. `AGAIN` when it is another one's by now, and `NOENT` only when it is nobody's. */
@@ -275,11 +288,11 @@ export class Steps {
     )
   }
   /** Changes the file that has this name. */
-  changeFile(name: string, change: () => number, inRust?: InRust): Promise<number> {
+  changeFile(name: string, change: () => number, inRust: InRust): Promise<number> {
     return this.changeAs(ActsAs.File, () => this.rights.toChange(name), change, inRust)
   }
   /** Changes an open file while it still is as somebody saw it. */
-  changeOpen(unchanged: Unchanged, change: () => number, inRust?: InRust): Promise<number> {
+  changeOpen(unchanged: Unchanged, change: () => number, inRust: InRust): Promise<number> {
     return this.changeAs(ActsAs.Itself, () => this.isStill(unchanged), change, inRust)
   }
   /**
@@ -320,7 +333,7 @@ export class Steps {
    * Acts as the programs' user, so modes count. Only what belongs to the system is the page's all the same, as it is its
    * owner. For a new name, that is said of its directory.
    */
-  async asOwner(name: string, work: () => number, inRust?: InRust): Promise<number> {
+  async asOwner(name: string, work: () => number, inRust: InRust): Promise<number> {
     const result = await this.attempt(work, USER, inRust)
     if (result >= 0) return result
     if (result !== -StoreErrno.ACCES) throw failure(-result, name)

@@ -35,10 +35,10 @@ function scene({ isReady = () => true }: Scene = {}) {
   const inRust = (): QuestionsInRust => {
     const page = new OwnPage(world).core
     const ask: PageCore["ask"] = (call) => (isReady() ? page.ask(call) : undefined)
-    return new QuestionsInRust({ ask })
+    return new QuestionsInRust({ ask, kernel: page.kernel })
   }
   const answers = core === Core.TYPESCRIPT ? undefined : inRust()
-  const waiting = new Waiting(kernel, questions, answers)
+  const waiting = new Waiting(kernel, answers ?? questions)
   const waiters = new Map<number, Waiter>()
   questions.tell = (question: Question) => void waiters.set(question.what, waiting.of(question))
   return {

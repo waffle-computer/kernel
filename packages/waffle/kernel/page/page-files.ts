@@ -1,9 +1,13 @@
 /** The files as a page uses them. Whoever has a page wait for them does it here, and so no longer than the end of its runtime allows. */
-import { BLOCK } from "../abi/calls.ts"
+import { Whence } from "../abi/wire.ts"
+import { PageTurns } from "./own/page-turns.ts"
 import {
   type DirSink,
   Files,
-  type FilesInRust,
+  DiskState,
+  Durable,
+  Head,
+  StoreErrno,
   type KernelLayout,
   PAGE_OWNER,
   type PageFilesInRust,
@@ -11,7 +15,11 @@ import {
 } from "../core.ts"
 import type { LastCalls } from "./own/last-calls.ts"
 
+const DISK_PRESENT = 0
+
 export class PageFiles extends Files {
+  private readonly turns: PageTurns | undefined
+
   constructor(
     memory: SharedArrayBuffer,
     at: KernelLayout,
@@ -22,11 +30,60 @@ export class PageFiles extends Files {
     super(memory, at, PAGE_OWNER + 1)
     // A page may not sleep.
     this.lock.mayPark = false
+    if (inRust) this.turns = new PageTurns(inRust, this)
   }
   override patient(work: () => number): Promise<number> {
-    const step = this.lastCalls.step(this.w, work)
+    if (this.turns) return this.turns.run(work)
+    return super.patient(this.lastCalls.step(this.w, work))
+  }
+
+  override get isLost(): boolean {
+    return Atomics.load(this.w, Head.DISK_GONE) !== DISK_PRESENT
+  }
+  override get isDurable(): boolean {
+    return this.w[Head.DURABLE] === Durable.DISK
+  }
+  override askSync(): number {
+    const { w } = this
+    const ticket = Atomics.add(w, Head.SYNC_WANT, 1) + 1
+    Atomics.store(w, Head.DISK_IDLE, DiskState.AWAKE)
+    Atomics.add(w, Head.DISK_WAKE, 1)
+    Atomics.notify(w, Head.DISK_WAKE)
+    return ticket
+  }
+
+  override inoOf(handle: number): number {
+    return this.inRust?.rows.rowOf(handle) ?? super.inoOf(handle)
+  }
+  override identityOf(row: number): number {
+    return this.inRust?.rows.identityOf(row) ?? super.identityOf(row)
+  }
+  isComputed(row: number): boolean {
+    return this.inRust?.rows.isComputed(row) ?? this.paths.isComputed(row)
+  }
+  override isElsewhere(row: number): boolean {
+    return this.inRust ? this.inRust.rows.sourceSlot(row) !== 0 : super.isElsewhere(row)
+  }
+
+  /** A handle keeps the row. Only a positive hint needs a consistent look at the source. */
+  sourceOfOpen(handle: number): Int32Array | number | undefined {
+    const row = this.inoOf(handle)
     const { inRust } = this
-    return super.patient(inRust ? this.stepOf(inRust, step) : step)
+    if (!inRust) return this.sourceOf(row)
+    if (!inRust.rows.sourceSlot(row)) return undefined
+    const seen = inRust.statOpen(handle)
+    if (typeof seen !== "object") return seen ?? -StoreErrno.BADF
+    return seen.aux === 0 ? undefined : seen.source
+  }
+
+  /** The row might have changed since the search. Only hold decides whether it still has these contents pending. */
+  holdPending(row: number): number {
+    const { inRust } = this
+    const source = inRust ? inRust.rows.candidate(row) : this.sourceOf(row)
+    return source ? this.hold(row, source) : 0
+  }
+  override fillContents(row: number, source: Int32Array, bytes: Uint8Array): number {
+    return this.turns?.fill(row, source, bytes) ?? super.fillContents(row, source, bytes)
   }
   /** Rust keeps it as a file of the page's own process, and closes it. */
   override hold(ino: number, source: Int32Array): number {
@@ -78,16 +135,14 @@ export class PageFiles extends Files {
     const { inRust } = this
     return inRust?.descriptorOf(handle) && inRust.sure(call(inRust))
   }
-  /** The calls in Rust that a step makes hear when it is over, and `patient` when one of them has asked the disk for something new. */
-  private stepOf(rust: FilesInRust, step: () => number): () => number {
-    let asked = 0
-    return () => {
-      const result = step()
-      if (result !== BLOCK) rust.over()
-      else if (rust.asked !== asked) this.asked++
-      asked = rust.asked
-      return result
-    }
+  /** The base for a relative range must be fixed before the lock can wait. */
+  override seekBase(handle: number, whence: number): number {
+    const { inRust } = this
+    if (!inRust) return super.seekBase(handle, whence)
+    if (whence === Whence.SET) return 0
+    if (whence === Whence.CUR) return inRust.sure(inRust.seek(handle, 0, whence))
+    const seen = inRust.statOpen(handle)
+    return typeof seen === "object" ? seen.size : (seen ?? -StoreErrno.BADF)
   }
   /** What was deleted is freed after the call, which knows its answer by then. So what is left at the end is no error. */
   override async reapLater(): Promise<void> {
