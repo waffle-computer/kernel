@@ -26,6 +26,7 @@ import { reopens } from "./reopens.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { newWorker, tablesFor, WORKER } from "../../kernel/world.ts"
 import { Programs } from "../programs.ts"
+import { expectSync, putPages as put } from "./checked.ts"
 
 await chooseForFile(afterAll)
 
@@ -35,15 +36,9 @@ const SIZES = { inodes: 512, pages: 256 }
 const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
 const reopen = reopens(SIZES)
 const volume = (file: MemoryFile): Mounted => mounted(file, SIZES)
-function put(store: Programs, path: string, value: number): void {
-  const h = store.open(path, NEW, 0o644)
-  expect(h).toBeGreaterThan(0)
-  expect(store.write(h, new Uint8Array(PAGE).fill(value), 0)).toBe(PAGE)
-  store.close(h)
-}
 function save(store: Programs, path: string, value: number): void {
   put(store, path, value)
-  expect(store.sync()).toBe(0)
+  expectSync(store)
 }
 /** What the page of a file is filled with, or the error. */
 function look(store: Programs, path: string): number {
@@ -191,7 +186,7 @@ function largeFile(file: MemoryFile, pages: number, each: number): Mounted {
   for (let page = 0; page < pages; page += each) {
     const bytes = new Uint8Array(Math.min(each, pages - page) * PAGE).fill(1)
     expect(store.write(h, bytes, page * PAGE)).toBe(bytes.length)
-    expect(store.sync()).toBe(0)
+    expectSync(store)
   }
   store.close(h)
   return volume
@@ -229,7 +224,7 @@ test("a large volume whose root records are gone is refused without reading it f
   const h = store.open("/more", NEW, 0o644)
   const more = new Uint8Array(3 * SEGMENT).fill(1)
   expect(store.write(h, more, 0)).toBe(more.length)
-  expect(store.sync()).toBe(0)
+  expectSync(store)
   const left = copyOf(file)
   left.write(new Uint8Array(2 * PAGE), { at: 0 })
   let bytes = 0
@@ -458,7 +453,7 @@ test.each(["saves nothing", "asks for a sync"])(
     const file = secondGap()
     const { store, disk } = volume(file)
     expect(disk.volume.hasGap).toBe(true)
-    if (what === "asks for a sync") expect(store.sync()).toBe(0)
+    if (what === "asks for a sync") expectSync(store)
     else disk.save()
     expect(volume(file).disk.volume.hasGap).toBe(true)
   },
@@ -478,7 +473,7 @@ test("a gap that only the newest root record tells of is still one when the firs
     throw new HandleLost("the tab has ended")
   }
   put(store, "/c", 5)
-  store.sync()
+  expectSync(store)
   file.write = Recorder.prototype.write
   expect(isCut).toBe(true)
   expect(volume(file).disk.volume.hasGap).toBe(true)
@@ -494,7 +489,8 @@ test("after a second gap, a commit that never finished does not count, although 
     Recorder.prototype.flush.call(file)
   }
   put(first.store, "/c", 5)
-  first.store.sync()
+  expectSync(first.store)
+  expect(flushes).toBe(2)
   file.flush = Recorder.prototype.flush
   const { store } = volume(file)
   expect(look(store, "/a")).toBe(1)
@@ -517,7 +513,7 @@ test.each([1, 2, 3, 4, 5, 6])(
     const first = volume(file)
     for (let i = 1; flushes < ended; i++) {
       put(first.store, `/a${i}`, i)
-      first.store.sync()
+      expectSync(first.store)
     }
     file.flush = Recorder.prototype.flush
     const { store, disk } = volume(file)
@@ -589,7 +585,7 @@ function* runsOfMissing(
 /** A commit with so many KiB of log. What a link says is in there. */
 function saveLinks(store: Programs, name: string, kib: number): void {
   for (let i = 0; i < kib / 4; i++) expect(store.symlink("x".repeat(4000), `/${name}-${i}`)).toBe(0)
-  expect(store.sync()).toBe(0)
+  expectSync(store)
 }
 
 // They start somewhere in one segment, and only the one after the next has its name from nothing but them.
@@ -662,11 +658,11 @@ function withNewTree(
     disk.checkpointAt = 1 << 30
   }
   for (let i = 1; i <= files; i++) put(store, `/f${i}`, i % 251)
-  expect(store.sync()).toBe(0)
+  expectSync(store)
   write()
   for (let i = 0; i < 3 * APART; i++) save(store, "/f1", 1)
   for (let i = 1; i <= files; i += 2) put(store, `/f${i}`, (i + 7) % 251)
-  expect(store.sync()).toBe(0)
+  expectSync(store)
   const changed = file.steps.length - 2
   write()
   const tree = file.steps.length - 2
@@ -698,7 +694,7 @@ function withUnnamedTree(): Mounted & { file: MemoryFile } {
   const file = new MemoryFile()
   const { store, disk } = volume(file)
   for (let i = 1; i <= 200; i++) put(store, `/f${i}`, i)
-  expect(store.sync()).toBe(0)
+  expectSync(store)
   disk.checkpointAt = 0
   while (disk.checkpoints === 0) disk.step()
   disk.checkpointAt = 1 << 30
@@ -719,7 +715,7 @@ test("the second root record waits for more flushes than can be missing, also wh
       const h = store.open("/large", NEW, 0o644)
       expect(store.write(h, large.fill(++commits), 0)).toBe(large.length)
       store.close(h)
-      expect(store.sync()).toBe(0)
+      expectSync(store)
       if (commits === endsAfter) expect(disk.isStillMine()).toBe(true)
     } while (!leadToSame(file))
     expect(file.flushes - flushes).toBeGreaterThan(APART)
@@ -795,7 +791,7 @@ test.each([0, 1, 2, 3])(
       // Every time the file is open again, the last commit is written and flushed once more.
       for (let again = 0; i === 1 && again < flushes; again++) {
         expect(disk.isStillMine()).toBe(true)
-        expect(goesOn.sync()).toBe(0)
+        expectSync(goesOn)
       }
     }
     // The blocks of the tree that it passed over have something else by now, and a new tree has its name in a record.
@@ -868,7 +864,7 @@ test("a node of the old tree that a later commit wrote over is an error for the 
   for (const name of ["/a", "/b"]) {
     expect(store.mkdir(name, 0o755)).toBe(0)
     for (let i = 0; i < 200; i++) put(store, `${name}/${i}`, i)
-    expect(store.sync()).toBe(0)
+    expectSync(store)
   }
   const write = (): void => {
     disk.checkpointAt = 0
@@ -885,7 +881,7 @@ test("a node of the old tree that a later commit wrote over is an error for the 
   const leaf = leaves.at(-3)!
   expect(leaf).toBeGreaterThan(0)
   for (let i = 0; i < 200; i++) put(store, `/b/${i}`, i + 1)
-  expect(store.sync()).toBe(0)
+  expectSync(store)
   write()
   writeUntilTaken(file, store, leaf)
   // Of all this only what was written there has arrived.

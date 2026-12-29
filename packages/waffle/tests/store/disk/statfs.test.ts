@@ -9,6 +9,7 @@ import { AT_CWD, newWorker, OTHER } from "../../kernel/world.ts"
 import { Program } from "../../kernel/compare/program.ts"
 import { programTask } from "../../kernel/processes.ts"
 import type { Programs } from "../programs.ts"
+import { expectPages, expectSync, removeIfPresent, writeSome } from "./checked.ts"
 
 await chooseForFile(afterAll)
 
@@ -34,30 +35,27 @@ function write(store: Programs, path: string, pages: number): number {
   const h = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
   if (h === -StoreErrno.NOSPC) return 0
   expect(h).toBeGreaterThan(0)
-  const count = store.write(h, new Uint8Array(pages * PAGE).fill(7), 0)
+  const count = writeSome(store, h, new Uint8Array(pages * PAGE).fill(7))
   expect(store.close(h)).toBe(0)
-  if (count === -StoreErrno.NOSPC) return 0
-  expect(count).toBeGreaterThanOrEqual(0)
-  expect(count % PAGE).toBe(0)
-  return count / PAGE
+  return count === -StoreErrno.NOSPC ? 0 : count / PAGE
 }
 
 test("a file takes its blocks as soon as it is written, and gives them back as soon as its end is saved", () => {
   const { store, disk } = mounted(new MemoryFile(), SIZES)
   disk.learnRoom(100 * MIB)
   expect(write(store, "/first", 1)).toBe(1)
-  expect(store.sync()).toBe(0)
+  expectSync(store)
   const before = roomOf(store)
   expect(typeOfRoot(store)).toBe(DISK_MAGIC)
   expect(before.blocks * PAGE).toBe(disk.space.segments * MIB + 100 * MIB)
   expect(write(store, "/a", FILE_PAGES)).toBe(FILE_PAGES)
   expect(before.free - roomOf(store).free).toBe(FILE_PAGES)
-  expect(store.sync()).toBe(0)
+  expectSync(store)
   const taken = before.free - roomOf(store).free
   expect(taken).toBeGreaterThanOrEqual(FILE_PAGES)
   expect(taken).toBeLessThan(FILE_PAGES + 4)
   expect(store.unlink("/a")).toBe(0)
-  expect(store.sync()).toBe(0)
+  expectSync(store)
   expect(roomOf(store).free - before.free).toBeGreaterThanOrEqual(-3)
   expect(roomOf(store).blocks).toBe(before.blocks)
 })
@@ -68,7 +66,7 @@ test("programs can fill what is said to be available, and are refused when nothi
   file.limit = 24 * MIB
   disk.learnRoom(file.limit - file.getSize())
   expect(write(store, "/first", 1)).toBe(1)
-  expect(store.sync()).toBe(0)
+  expectSync(store)
   let promised = roomOf(store).available
   expect(promised).toBeGreaterThan(8 * 256)
   for (let i = 0; ; i++) {
@@ -101,10 +99,10 @@ test("when the browser refuses a larger file, the disk is as large as the file i
   expect(roomOf(store).available).toBe(0)
   file.limit = Infinity
   expect(store.unlink("/0")).toBe(0)
-  expect(store.sync()).toBe(0)
+  expectSync(store)
   for (let i = 0; i < 60; i++) {
     expect(write(store, `/more ${i}`, FILE_PAGES)).toBe(FILE_PAGES)
-    expect(store.sync()).toBe(0)
+    expectSync(store)
   }
   expect(roomOf(store).blocks * PAGE).toBe(file.getSize())
   expect(roomOf(store).blocks).toBe(disk.space.segments * 256)
@@ -138,7 +136,10 @@ test("once a file has grown after it could not, the browser is asked again how m
   function* sync(): Generator<void, boolean> {
     const ticket = store.askSync()
     while (w[Head.SYNC_DONE] !== ticket) yield
-    return w[Head.SYNC_ERRNO] === 0
+    const result = store.waitSync(ticket)
+    if (result === -StoreErrno.NOSPC) return false
+    expect(result).toBe(0)
+    return true
   }
   function* save(path: string): Generator<void, boolean> {
     return write(store, path, FILE_PAGES) === FILE_PAGES && (yield* sync())
@@ -151,7 +152,7 @@ test("once a file has grown after it could not, the browser is asked again how m
     expect(roomOf(store).blocks * PAGE).toBe(file.limit)
     expect(file.asked).toBe(1)
     file.limit = 1000 * MIB
-    for (let i = 0; i < 40; i++) store.unlink(`/${i}`)
+    for (let i = 0; i < 40; i++) removeIfPresent(store, `/${i}`)
     expect(yield* sync()).toBe(true)
     // It grows more than once, and that is one question.
     const size = file.getSize()
@@ -230,10 +231,12 @@ test("nobody waits for the browser's answer about the room, and it is heard alth
   await until(() => file.asked === 1)
   // Twice, because the question is given up after some seconds.
   for (const path of ["/a", "/b"]) {
-    write(store, path, 1)
+    expect(write(store, path, 1)).toBe(1)
     const ticket = store.askSync()
     await until(() => w[Head.SYNC_DONE] === ticket || hasSlept)
     expect(hasSlept).toBe(false)
+    expect(store.waitSync(ticket)).toBe(0)
+    expectPages(store, path, [7])
   }
   file.answer.resolve(64 * MIB)
   expect(await ended).toBe(ASLEEP)

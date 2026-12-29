@@ -3,7 +3,8 @@
  * give it back. One thread plays the page and a Worker that takes the lock whenever the page gives it back.
  */
 import { afterAll, expect, test } from "bun:test"
-import { G, Head, IS_RETIRED, P, ProcState } from "../core.ts"
+import { FileRows } from "../core/file-rows.ts"
+import { DentryField, FileType, G, Head, IS_RETIRED, newStat, P, ProcState, ROOT_INO } from "../core.ts"
 import { Undertaker } from "../../../kernel/page/burial.ts"
 import { stopByForce } from "../../../kernel/page/over.ts"
 import { System } from "../../../kernel/page/system.ts"
@@ -86,6 +87,19 @@ function beEager({ page, files, words, eager }: Scene) {
   }
   return { faults, begin, count: () => changes, make: () => places.patient(step) }
 }
+/** Even after stop, when a program cannot start, the directories must still be in the tables. */
+function expectDirectories(files: Scene["files"], names: readonly string[]): void {
+  const rows = new FileRows(files)
+  let parent = ROOT_INO
+  for (const name of names) {
+    const entry = Array.from(rows.entries(parent)).find((at) => rows.name(at) === name)
+    expect(entry).toBeDefined()
+    parent = files.w[entry! + DentryField.CHILD]!
+    const stat = newStat()
+    rows.fill(parent, stat)
+    expect(stat.type).toBe(FileType.DIR)
+  }
+}
 const microtasks = async (count: number): Promise<void> => {
   for (let i = 0; i < count; i++) await Promise.resolve()
 }
@@ -99,6 +113,7 @@ test("whoever has waited for the lock has it, also when the page uses a file mea
   const places = files.inRust?.placesOf(files) ?? files
   expect(await places.patient(() => places.makeDirs("/a"))).toBe(0)
   expect(await waited).toBe(true)
+  expectDirectories(files, ["a"])
 })
 
 /** What the page does with the lock, and what has to be true afterwards. */
@@ -157,6 +172,7 @@ for (const [name, { do: act, isDone }] of Object.entries(DEEDS)) {
         files.lock.onDropped = page.mutex.onDropped = undefined
         expect(faults).toEqual([])
         expect(await made).toBe(0)
+        expectDirectories(files, ["a", "b"])
         // When the system is given up at once, no Worker gets the lock any more.
         if (isTaken || act !== DEEDS.giveUp!.do) expect(count()).toBeGreaterThan(0)
         expect(isDone?.(all) ?? true).toBe(true)

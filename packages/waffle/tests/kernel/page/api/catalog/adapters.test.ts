@@ -210,7 +210,7 @@ test("a load that fails after its file had the adapter leaves one that counts", 
     if (seen.length === 1) return -StoreErrno.IO
   })
   register(world)
-  expect(await world.exit(TOOL)).toMatchObject({ kind: "start-failed" })
+  expect(await world.exit(TOOL)).toMatchObject(REFUSED)
   expect(await world.print(TOOL)).toBe(TOOL)
   expect(seen.slice(0, 2)).toEqual([FIRST, FIRST])
   expect(adapterOf(world, TOOL)).toBe(FIRST)

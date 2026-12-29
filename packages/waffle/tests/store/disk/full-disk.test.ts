@@ -8,6 +8,7 @@ import { MemoryFile } from "../memory-file.ts"
 import { mounted } from "../mounted.ts"
 import { put, valueOf } from "../one-value.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
+import { expectSync } from "./checked.ts"
 
 await chooseForFile(afterAll)
 
@@ -128,6 +129,7 @@ test("a disk that stays full is asked once for each pause in what programs chang
       expect(store.chmod("/other", 0o600 + mode)).toBe(0)
       yield 10
     }
+    expect(file.tries.length).toBeGreaterThan(once)
     expect(new Set(file.tries).size).toBeLessThan(7)
     // And everything is there once it has room.
     file.isDiskFull = false
@@ -279,10 +281,14 @@ async function muchDeleted(
     expect(yield* synced(day)).toBe(0)
     file.limit = 12 * MIB
     let count = 0
-    while (day.w[Head.FULL] === 0 && put(store, `/${count}`, 1, 64) > 0) {
+    while (day.w[Head.FULL] === 0) {
+      const wrote = put(store, `/${count}`, 1, 64)
+      if (wrote === -Errno.NOSPC) break
+      expect(wrote).toBe(64 * PAGE)
       expect(yield* synced(day)).toBe(0)
       count++
     }
+    expect(day.w[Head.FULL]).toBe(Errno.NOSPC)
     // So that there is just room again, and nothing is refused.
     const first = 8
     expect(count).toBeGreaterThan(2 * first)
@@ -347,7 +353,7 @@ test("programs hear of all that a flush ahead has freed", () => {
   let freed = 0
   for (let round = 0; round < 10; round++) {
     expect(put(store, `/${round % 3}`, round + 1, 5)).toBe(5 * PAGE)
-    expect(store.sync()).toBe(0)
+    expectSync(store)
     while (disk.step());
     for (let i = 0; i < 5; i++) {
       const before = Atomics.load(w, Head.DISK_FREE)

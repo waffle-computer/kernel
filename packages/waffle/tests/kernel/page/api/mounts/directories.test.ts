@@ -82,15 +82,18 @@ test.each([Disk.NONE, Disk.FORGETFUL])(
     const directories = new Directories(files)
     const number = await directories.hold("/work/old")
     const own = beside.world.rowOf("/work/old")
+    const child = beside.root.look("/work/old/file").ino
     await filesystem.move("/work/old", "/work/new")
     await filesystem.mkdirp("/work/old")
     const { inRust } = files
+    const found = newStat()
     const look = (): number => {
       const row = directories.rowOf(number)
-      if (inRust) return inRust.sure(inRust.stat("file", true, newStat(), row))
-      return files.stat(row, "file", true, newStat())
+      if (inRust) return inRust.sure(inRust.stat("file", true, found, row))
+      return files.stat(row, "file", true, found)
     }
     expect(Math.abs(await files.patient(look))).toBe(0)
+    expect(found.ino).toBe(child)
     expect(directories.rowOf(number)).toBe(own)
     expect(beside.world.rowOf("/work/new")).toBe(own)
     await filesystem.remove("/work/new")

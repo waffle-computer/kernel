@@ -10,6 +10,7 @@ import {
 import { fileState, isLetGo, letGo, takeBack } from "../../../store/disk/disk-hold.ts"
 import { runDisk } from "../../../store/disk/disk-loop.ts"
 import { MemoryFile } from "../memory-file.ts"
+import { expectPages, expectRemoved, expectSync } from "./checked.ts"
 import { mounted } from "../mounted.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import type { Programs } from "../programs.ts"
@@ -23,9 +24,9 @@ const DELETED = 16
 const FINISHED = "the program has finished"
 
 /** How many pages the file took. */
-function put(store: Programs, path: string, pages: number, value = 7): number {
+function put(store: Programs, path: string, pages: number, value = 7, mayRefuseOpen = false): number {
   const h = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
-  if (h === -Errno.NOSPC) return 0
+  if (mayRefuseOpen && h === -Errno.NOSPC) return 0
   expect(h).toBeGreaterThan(0)
   const page = new Uint8Array(PAGE).fill(value)
   let done = 0
@@ -42,15 +43,17 @@ function nearlyFull(): MemoryFile {
   const file = new MemoryFile()
   file.limit = LIMIT
   const { store, disk } = mounted(file, SIZES)
-  for (let i = 0; file.getSize() < LIMIT || disk.space.free > SIZES.pages + OLD_PAGES; i++)
-    expect([put(store, `/old${i}`, OLD_PAGES), store.sync()]).toEqual([OLD_PAGES, 0])
+  for (let i = 0; file.getSize() < LIMIT || disk.space.free > SIZES.pages + OLD_PAGES; i++) {
+    expect(put(store, `/old${i}`, OLD_PAGES)).toBe(OLD_PAGES)
+    expectSync(store)
+  }
   return file
 }
 
 interface Course {
   pages?: number
   /** What another program does while the last flush before the file is closed runs. */
-  duringLastFlush?(store: Programs): void
+  duringLastFlush?(store: Programs): number
   whileClosed?(store: Programs): void
 }
 interface Seen {
@@ -59,7 +62,7 @@ interface Seen {
   lastQuestions: number
   /** How often a program wanted to know from the disk whether there is room, while the file was closed. */
   asked: number
-  saved: number
+  replaced: number
 }
 /**
  * A nearly full volume is saved a last time, with much to write, and its file is closed and taken back. Then files are deleted,
@@ -87,13 +90,14 @@ async function deletedAfter({
   const { w, at } = store
   expect(disk.loader.names(ROOT_INO)).toBe(0)
   store.loader = undefined
-  const seen = { lastFlushes: 0, lastQuestions: 0, asked: 0 }
+  let original = 0
+  const seen = { lastFlushes: 0, lastQuestions: 0, asked: 0, replaced: 0 }
   file.flush = () => {
     data.flush()
     if (!isLetGo(w)) return
     seen.lastFlushes++
     // The disk can flush the new change again before closing. The other program writes only once.
-    if (seen.lastFlushes === 1) duringLastFlush?.(store)
+    if (seen.lastFlushes === 1 && duringLastFlush) seen.replaced = duringLastFlush(store)
   }
   file.isCurrent = async () => {
     if (isLetGo(w)) seen.lastQuestions++
@@ -113,15 +117,16 @@ async function deletedAfter({
     // The first save after an opening makes more flushes. These tests are about a later one.
     expect(store.chmod(`/old${DELETED + 1}`, 0o600)).toBe(0)
     expect(yield* sync()).toBe(0)
-    expect(put(store, "/new", pages)).toBeGreaterThan(0)
+    original = put(store, "/new", pages)
+    expect(original).toBeGreaterThan(0)
     // Its blocks are free only some flushes later, and the last save doesn't wait for that.
-    expect(store.unlink(`/old${DELETED}`)).toBe(0)
+    expectRemoved(store, `/old${DELETED}`)
     letGo(w)
     while (fileState(w) !== FileState.CLOSED) yield
     whileClosed?.(store)
     takeBack(w)
     while (fileState(w) !== FileState.OPEN) yield
-    for (let i = 0; i < DELETED; i++) expect(store.unlink(`/old${i}`)).toBe(0)
+    for (let i = 0; i < DELETED; i++) expectRemoved(store, `/old${i}`)
     expect(yield* sync()).toBe(0)
   }
   const steps = program()
@@ -141,40 +146,40 @@ async function deletedAfter({
   })
   await expect(loop).rejects.toThrow(FINISHED)
   const again = mounted(data, SIZES).store
-  expect(again.open("/old0", OpenFlag.READ, 0)).toBe(-Errno.NOENT)
-  const h = again.open("/new", OpenFlag.READ, 0)
-  expect(h).toBeGreaterThan(0)
-  const byte = new Uint8Array(1)
-  expect(again.read(h, byte, 0)).toBe(1)
-  expect(again.close(h)).toBe(0)
-  return { ...seen, saved: byte[0]! }
+  for (let i = 0; i <= DELETED; i++)
+    expect(again.open(`/old${i}`, OpenFlag.READ, 0)).toBe(-Errno.NOENT)
+  const kept = Array.from({ length: Math.max(original, seen.replaced) }, (_, i) =>
+    i < seen.replaced ? 8 : 7,
+  )
+  expectPages(again, "/new", kept)
+  return seen
 }
 /** Until no more is taken. */
 function addAll(store: Programs): void {
-  for (let i = 0; put(store, `/more${i}`, 20) === 20; i++);
+  for (let i = 0; put(store, `/more${i}`, 20, 7, true) === 20; i++);
 }
 
 test("a deletion can be saved after programs have asked for room while the file was closed", async () => {
-  const { lastFlushes, lastQuestions, asked, saved } = await deletedAfter({ whileClosed: addAll })
-  expect([lastFlushes, lastQuestions, saved]).toEqual([1, 0, 7])
+  const { lastFlushes, lastQuestions, asked } = await deletedAfter({ whileClosed: addAll })
+  expect([lastFlushes, lastQuestions]).toEqual([1, 0])
   // Nobody is told that the disk is full before it has been asked again.
   expect(asked).toBeGreaterThan(0)
 })
 
 test("the last flush refuses an overwrite that cannot be saved and still allows deletions", async () => {
-  const { lastFlushes, saved } = await deletedAfter({
-    duringLastFlush: (store) => expect(put(store, "/new", SIZES.pages, 8)).toBe(0),
+  const { lastFlushes, replaced } = await deletedAfter({
+    duringLastFlush: (store) => put(store, "/new", SIZES.pages, 8),
   })
-  expect([lastFlushes, saved]).toEqual([1, 7])
+  expect([lastFlushes, replaced]).toEqual([1, 0])
 })
 
 test("a deletion can be saved after a program has written during the last flush before", async () => {
   // With half the cache to save, the same nearly full volume has room for a second set of changes.
   const pages = SIZES.pages / 2
-  const { lastFlushes, saved } = await deletedAfter({
+  const { lastFlushes, replaced } = await deletedAfter({
     pages,
-    duringLastFlush: (store) => expect(put(store, "/new", pages, 8)).toBeGreaterThan(0),
+    duringLastFlush: (store) => put(store, "/new", pages, 8),
   })
   expect([1, 2]).toContain(lastFlushes)
-  expect(saved).toBe(8)
+  expect(replaced).toBeGreaterThan(0)
 })

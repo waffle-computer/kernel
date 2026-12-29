@@ -9,6 +9,7 @@ import { MemoryFile } from "../memory-file.ts"
 import { mounted } from "../mounted.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import type { Programs as VolumePrograms } from "../programs.ts"
+import { expectPages, expectSync, writeSome } from "./checked.ts"
 
 await chooseForFile(afterAll)
 
@@ -130,28 +131,17 @@ class Programs {
     const at = random(3) > 0 ? pages.length : random(pages.length + 1)
     const value = 1 + random(250)
     const wanted = (1 + random(this.most)) * PAGE
-    const wrote = store.write(h, new Uint8Array(wanted).fill(value), at * PAGE)
+    const wrote = writeSome(store, h, new Uint8Array(wanted).fill(value), at * PAGE)
     expect(store.close(h)).toBe(0)
     if (wrote < 0) return this.hear(wrote)
-    expect(wrote % PAGE).toBe(0)
     for (let i = 0; i < wrote / PAGE; i++) pages[at + i] = value
-    if (wrote < wanted) this.hear(-Errno.NOSPC)
+    if (wrote < wanted) this.refusals.push(roomLeft(this.disk))
   }
   checkSaved(): void {
     expect(check(this.store).concat(checkDisk(this.store, this.disk))).toEqual([])
-    expect(this.store.sync()).toBe(0)
+    expectSync(this.store)
     this.reopen()
-    const page = new Uint8Array(PAGE)
-    for (const [path, pages] of this.files) {
-      const h = this.store.open(path, OpenFlag.READ, 0)
-      expect(h).toBeGreaterThan(0)
-      expect(this.store.size(h)).toBe(pages.length * PAGE)
-      const found = pages.map((_, i) =>
-        this.store.read(h, page, i * PAGE) === PAGE ? page[0] : -1,
-      )
-      expect([path, found]).toEqual([path, pages])
-      this.store.close(h)
-    }
+    for (const [path, pages] of this.files) expectPages(this.store, path, pages)
   }
 }
 
@@ -231,7 +221,7 @@ test("on a full volume a new tree is written only when that gives something back
   const { checkpoints } = disk
   for (let i = 0; i < 2 * SEGMENT_BLOCKS; i++) {
     expect(store.chmod("/big", i % 2 === 0 ? 0o600 : 0o644)).toBe(0)
-    expect(store.sync()).toBe(0)
+    expectSync(store)
     while (disk.step());
   }
   // The log grows by a block each time.
@@ -243,7 +233,7 @@ test("while a volume takes more, all pages in memory and a tree in which everyth
   const { store, disk } = mounted(limited(MIB), sizes)
   const names = Array.from({ length: 3900 }, (_, i) => `/a-name-of-some-length-${i}`)
   for (const name of names) expect(store.close(open(store, name))).toBe(0)
-  expect(store.sync()).toBe(0)
+  expectSync(store)
   disk.checkpointAt = 1
   while (disk.step());
   const { space, index } = disk.volume
@@ -252,14 +242,14 @@ test("while a volume takes more, all pages in memory and a tree in which everyth
   expect(h).toBeGreaterThan(0)
   const page = new Uint8Array(PAGE).fill(1)
   for (let i = 0; accepted(store.write(h, page, i * PAGE), PAGE) && !disk.isRefusing; i++) {
-    expect(store.sync()).toBe(0)
+    expectSync(store)
     if (!disk.isRefusing)
       expect(space.free).toBeGreaterThan(sizes.pages + index.tree.nodes + mapBlocksFor(MIB))
     while (disk.step());
   }
   expect(disk.isRefusing).toBe(true)
   for (const name of names) expect(store.chmod(name, 0o600)).toBe(0)
-  expect(store.sync()).toBe(0)
+  expectSync(store)
   while (disk.step());
   expect(space.empty).toBeGreaterThanOrEqual(2)
   expect(check(store).concat(checkDisk(store, disk))).toEqual([])

@@ -149,6 +149,7 @@ export class Programs {
       const errno = this.by.call(this.task, name, handle, list, position + done)
       if (errno < 0) return done || errno
       const count = this.program.word()
+      if (count > bytes.length || count < 0) throw new RangeError(`${name} moved ${count} of ${bytes.length} bytes`)
       moved(done)
       done += count
       if (done === length || count < bytes.length) return done

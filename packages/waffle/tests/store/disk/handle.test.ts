@@ -44,6 +44,7 @@ import { tablesFor } from "../../kernel/world.ts"
 import { expectSyncWait, reopens } from "./reopens.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import type { Programs } from "../programs.ts"
+import { removeIfPresent } from "./checked.ts"
 
 await chooseForFile(afterAll)
 
@@ -833,10 +834,15 @@ test("the file grows between two saves and not in one, also when what is free li
       store.loader = disk.loader
       for (let round = 0; round < 600; round++) {
         const h = store.open(`/${random(80)}`, NEW, 0o644)
+        expect(h).toBeGreaterThan(0)
         const pages = new Uint8Array((1 + random(20)) * PAGE).fill(round)
-        expect(store.write(h, pages, random(60) * PAGE)).toBe(pages.length)
-        store.close(h)
-        if (random(4) === 0) store.unlink(`/${random(80)}`)
+        const offset = random(60) * PAGE
+        expect(store.write(h, pages, offset)).toBe(pages.length)
+        const back = new Uint8Array(pages.length)
+        expect(store.read(h, back, offset)).toBe(pages.length)
+        expect(back).toEqual(pages)
+        expect(store.close(h)).toBe(0)
+        if (random(4) === 0) removeIfPresent(store, `/${random(80)}`)
         yield* sync(system)
       }
     },

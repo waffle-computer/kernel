@@ -1,6 +1,6 @@
 /** A long write takes the lock again and again. Whoever waits for the lock has it in between, however long they take to come. */
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
-import { ActsAs, Head, LOCK_WAITERS, OpenFlag, PAGE_WAITS, ROOT_INO, SharedLock } from "../core.ts"
+import { ActsAs, Head, LOCK_WAITERS, newStat, OpenFlag, PAGE_WAITS, ROOT_INO, SharedLock } from "../core.ts"
 import type { WatchBatch } from "../../../kernel/page/watch-batch.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
 import { Errno, isVfsErrnoError } from "../../../vfs/errno.ts"
@@ -63,7 +63,14 @@ test.each<[what: string, use: (files: PageStore["files"]) => Promise<unknown>]>(
         if (!inRust) return files.open(ROOT_INO, "/new", OpenFlag.CREAT, 0o600)
         return inRust.sure(inRust.open("/new", OpenFlag.CREAT, 0o600, { acts: ActsAs.Itself }))
       }
-      return files.patient(open).then((handle) => expect(handle).toBeGreaterThan(0))
+      return files.patient(open).then(async (handle) => {
+        expect(handle).toBeGreaterThan(0)
+        if (inRust) expect(inRust.descriptorOf(handle)).toBeDefined()
+        const file = newStat()
+        expect(await files.patient(() => files.fstat(handle, file))).toBe(0)
+        expect(file.ino).toBeGreaterThan(0)
+        expect(await files.patient(() => files.close(handle))).toBe(0)
+      })
     },
   ],
 ])(

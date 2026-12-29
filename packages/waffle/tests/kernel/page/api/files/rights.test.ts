@@ -3,7 +3,7 @@ import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { Steps } from "../../../../../kernel/page/own/files/steps.ts"
 import { LockKeeper } from "../../../lock-keeper.ts"
-import { ActsAs, OpenFlag, ROOT_INO, StoreErrno } from "../../../core.ts"
+import { ActsAs, LockTaken, OpenFlag, ROOT_INO, StoreErrno } from "../../../core.ts"
 import type { Someone } from "../../beside.ts"
 import { around, onceAfter } from "./around.ts"
 import { errnoOf, fileRuntime, type FileRuntime } from "./file-runtime.ts"
@@ -310,22 +310,41 @@ test("a directory is removed also when names change while the page looks for mou
   const { filesystem, files, beside } = await start()
   await filesystem.writeFile("/work/tree/file", "x")
   const rival = new LockKeeper(files, 1)
-  const { mayEmpty } = Steps.prototype
-  const look = spyOn(Steps.prototype, "mayEmpty").mockImplementationOnce(function (
-    this: Steps,
-    handle,
-  ) {
+  const patient = files.patient.bind(files)
+  let blocked = false
+  let retried = false
+  // Take the lock inside the first attempt. patient starts that attempt in a later microtask.
+  const contend = (work: () => number): number => {
+    if (blocked) {
+      const answer = work()
+      retried = answer === 0
+      return answer
+    }
     rival.take()
     try {
-      return mayEmpty.call(this, handle)
+      return work()
+    } catch (error) {
+      blocked = error instanceof LockTaken
+      throw error
     } finally {
       rival.drop()
       expect(beside.system.mkdir("/work/other")).toBe(0)
     }
+  }
+  const { mayEmpty } = Steps.prototype
+  const look = spyOn(Steps.prototype, "mayEmpty").mockImplementationOnce(function (this: Steps, handle) {
+    const attempt = spyOn(files, "patient").mockImplementationOnce((work) =>
+      patient(() => contend(work)),
+    )
+    try {
+      return mayEmpty.call(this, handle)
+    } finally {
+      attempt.mockRestore()
+    }
   })
   try {
     expect(await filesystem.remove("/work/tree")).toBe(true)
-    expect(look).toHaveBeenCalled()
+    expect([blocked, retried]).toEqual([true, true])
     expect(beside.root.isThere("/work/other")).toBe(true)
   } finally {
     look.mockRestore()

@@ -78,6 +78,7 @@ class Killed extends Error {}
 class FakeWorker {
   private isOver = false
   readonly started: string[] = []
+  forkAnswer: number | undefined
   /** Puts the contents into a file that waits for them. A real Worker asks the page for that. */
   bring: Machine["bring"] = () => Promise.resolve(-Errno.IO)
   private readonly kernel: Kernel
@@ -242,6 +243,7 @@ class FakeWorker {
           return await this.sleep(slot)
         } finally {
           const child = forkProcess(kernel, slot)
+          this.forkAnswer = child
           if (child >= 0) void this.play(child, () => this.sleep(child))
         }
       },
@@ -287,6 +289,7 @@ export interface Made {
   readonly remembered: readonly string[]
   /** Paths of the programs that have begun. */
   readonly started: readonly string[]
+  readonly forkAnswer: number | undefined
   readonly lanes: FakeLanes
   /** For a test that keeps the lock for good. A real Worker would sleep then, and this one is on the thread of the test. */
   stopWorker(): void
@@ -403,6 +406,9 @@ export function makeRuntime(
     placed,
     remembered,
     started: worker.started,
+    get forkAnswer() {
+      return worker.forkAnswer
+    },
     lanes,
     stopWorker: () => worker.stop(),
     loseWorkspace: () =>

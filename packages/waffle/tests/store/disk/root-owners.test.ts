@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from "bun:test"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
-import { PAGE, StoreErrno as Errno, OpenFlag } from "../../kernel/core.ts"
+import { StoreErrno as Errno } from "../../kernel/core.ts"
 import { APART } from "../../../store/disk/flushes.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { readVolume } from "../../../store/disk/volume.ts"
@@ -8,6 +8,7 @@ import { reopens } from "./reopens.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { mounted as mount } from "../mounted.ts"
 import type { Programs } from "../programs.ts"
+import { createPage, expectPages } from "./checked.ts"
 
 await chooseForFile(afterAll)
 
@@ -34,15 +35,6 @@ interface Owner {
 function mounted(file: MemoryFile): Owner {
   const { store, disk } = mount(file, SIZES)
   return { store, disk, unsaved: [], left: 0 }
-}
-
-function valueOf(store: Programs, path: string): number {
-  const h = store.open(path, OpenFlag.READ, 0)
-  if (h < 0) return h
-  const into = new Uint8Array(PAGE)
-  expect(store.read(h, into, 0)).toBe(PAGE)
-  store.close(h)
-  return into[0]!
 }
 
 /** The same numbers for the same seed. */
@@ -108,6 +100,7 @@ class Turns {
 
   run(): void {
     for (let turn = 0; turn < TURNS; turn++) this.turn(this.next(OWNERS))
+    expect(this.saved.length).toBeGreaterThan(0)
   }
 
   private turn(who: number): void {
@@ -117,8 +110,7 @@ class Turns {
     owner.left = this.changes
     for (const keeps of [true, false]) {
       const { store } = reopen(readVolume(this.file.crashed(() => keeps)))
-      for (const n of this.saved)
-        if (valueOf(store, `/f${n}`) !== n) throw new Error(`file ${n} was saved and is not there`)
+      for (const n of this.saved) expectPages(store, `/f${n}`, [n])
     }
   }
 
@@ -152,23 +144,25 @@ class Turns {
   private act(owner: Owner, who: number): void {
     // A page that writes a new tree now and then, and a browser that rarely refuses something.
     owner.disk.checkpointAt = this.next(3) === 0 ? 0 : Infinity
-    this.tears = this.next(3) === 0 ? 1 : 0
+    const injected = this.next(3) === 0 ? 1 : 0
+    this.tears = injected
     this.wellBefore = this.next(2)
     if (this.next(3) > 0) this.make(owner)
     while (owner.disk.step());
     const answer = owner.store.sync()
     this.steps.push(`${who} syncs [${owner.unsaved.join()}]: ${answer}`)
+    if (answer !== 0) {
+      expect(injected - this.tears).toBe(1)
+      expect(answer).toBe(-Errno.NOSPC)
+    }
+    expect(answer).toBe(owner.disk.isRefused ? -Errno.NOSPC : 0)
     this.tears = 0
     if (answer === 0) this.saved.push(...owner.unsaved.splice(0))
   }
-  private make({ store, unsaved }: Owner): void {
+  private make({ store, disk, unsaved }: Owner): void {
     const n = ++this.made
-    const h = store.open(`/f${n}`, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
-    // As long as the disk refuses, nothing new can be made.
-    if (h === -Errno.NOSPC) return
-    expect(h).toBeGreaterThan(0)
-    expect(store.write(h, new Uint8Array(PAGE).fill(n), 0)).toBe(PAGE)
-    store.close(h)
+    const path = `/f${n}`
+    if (!createPage(store, disk, path, n)) return
     unsaved.push(n)
   }
 }

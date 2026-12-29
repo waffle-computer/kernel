@@ -1,7 +1,8 @@
 /** A selected Rust core must never leave an inotify queue or terminal owned by the other core. */
 import { tryCreateHost } from "../processes.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
-import { CombinedCalls, Errno, G, PageInRust, PAGE_OWNER } from "../core.ts"
+import { PathRows } from "../core/path-rows.ts"
+import { CombinedCalls, Errno, G, ModeFlag, PageInRust, PAGE_OWNER } from "../core.ts"
 import { idle } from "../world.ts"
 import { Core } from "../core/builds.ts"
 import { chooseForFile } from "../scene.ts"
@@ -224,8 +225,10 @@ inRust("the page still closes files of mounted folders after releasing the lock"
 
 test("a watch cannot ask the page to supply its own missing name", async () => {
   const { watches, beside } = pageStore()
-  beside.root.awaitNames("/late")
   try {
+    beside.root.awaitNames("/late")
+    const row = beside.world.rowOf("/late")
+    expect(new PathRows(beside.world).hasFlag(row, ModeFlag.NAMES_COME)).toBe(true)
     await expect(watches.watch("/late/x", listener)).rejects.toThrow(
       `cannot watch /late/x: ${-Errno.NOENT}`,
     )

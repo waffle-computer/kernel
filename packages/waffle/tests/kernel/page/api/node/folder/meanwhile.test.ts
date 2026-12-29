@@ -275,16 +275,23 @@ for (const [what, call] of Object.entries(WITH_PATH))
       expect(isUnmounted).toBe(true)
     },
   )
+function expectReplacement(call: () => unknown): void {
+  let replaced = false
+  meanwhile = () => {
+    putsDirectoryInPlace("/next")
+    replaced = true
+  }
+  expect(call()).toBe(-ENOENT)
+  expect(replaced).toBe(true)
+}
 test("a directory that comes in the place of a folder is not taken for it", () => {
-  meanwhile = () => putsDirectoryInPlace("/next")
-  expect(openFile(world, "file")).toBe(-ENOENT)
+  expectReplacement(() => openFile(world, "file"))
 })
 test.if(core !== Core.TYPESCRIPT)(
   "a path that leaves a folder goes nowhere from a directory that has come in its place",
   () => {
     const { by, seat } = world
-    meanwhile = () => putsDirectoryInPlace("/next")
-    expect(by.stat(seat.proc, AT_CWD, `${FOLDER}/../etc`, true)).toBe(-ENOENT)
+    expectReplacement(() => by.stat(seat.proc, AT_CWD, `${FOLDER}/../etc`, true))
   },
 )
 /** Change the descriptor after Rust asked for the host, before the host looks it up. */

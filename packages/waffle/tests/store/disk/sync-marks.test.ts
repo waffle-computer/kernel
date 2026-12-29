@@ -9,6 +9,7 @@ import { chooseForFile } from "../../kernel/scene.ts"
 import { expectSyncWait } from "./reopens.ts"
 import { mounted } from "../mounted.ts"
 import type { Programs } from "../programs.ts"
+import { expectSync, pageValue, putPages } from "./checked.ts"
 
 await chooseForFile(afterAll)
 
@@ -71,17 +72,10 @@ function tab(memory: MemoryFile, sizes = SIZES): Tab {
   return { store, disk, file }
 }
 function put({ store }: Tab, path: string, value: number): void {
-  const h = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
-  expect(store.write(h, new Uint8Array(PAGE).fill(value), 0)).toBe(PAGE)
-  store.close(h)
+  putPages(store, path, value)
 }
 function valueOf({ store }: Tab, path: string): number {
-  const h = store.open(path, OpenFlag.READ, 0)
-  if (h < 0) return h
-  const into = new Uint8Array(PAGE)
-  expect(store.read(h, into, 0)).toBe(PAGE)
-  store.close(h)
-  return into[0]!
+  return pageValue(store, path)
 }
 const ended = (): Error => new HandleLost("ended")
 const full = (): Error => new DOMException("no more room", "QuotaExceededError")
@@ -104,7 +98,7 @@ function threw(
   const one = tab(memory)
   for (let i = 1; i <= commits; i++) {
     put(one, "/a", i % 200)
-    expect(one.store.sync()).toBe(0)
+    expectSync(one.store)
   }
   for (let i = 0; i < files; i++) put(one, `/new-${i}`, 7)
   one.file.afterGroup = error
@@ -120,7 +114,7 @@ test.each(CASES)(
     const { memory, one } = threw(files, commits, ended)
     const two = tab(memory)
     expect(valueOf(two, "/new-0")).toBe(7)
-    expect(two.store.sync()).toBe(0)
+    expectSync(two.store)
     const paths = ["/a", "/new-0", `/new-${files - 1}`]
     for (const after of cuts(memory))
       expect(paths.map((path) => valueOf(after, path))).toEqual([commits % 200, 7, 7])
@@ -128,7 +122,7 @@ test.each(CASES)(
     expect(one.disk.isStillMine()).toBe(false)
     const next = tab(memory)
     put(next, "/later", 8)
-    expect(next.store.sync()).toBe(0)
+    expectSync(next.store)
     for (const after of cuts(memory)) {
       expect(paths.concat("/later").map((path) => valueOf(after, path))).toEqual([
         commits % 200,
@@ -145,10 +139,10 @@ test("the same when writing it was refused and more has changed since", () => {
   const { memory, one } = threw(1, 1, full)
   expect(one.store.unlink("/new-0")).toBe(0)
   one.file.refuses = full
-  expect(one.disk.commit()).toBeLessThan(0)
+  expect(one.disk.commit()).toBe(-Errno.NOSPC)
   const two = tab(memory)
   expect(valueOf(two, "/new-0")).toBe(7)
-  expect(two.store.sync()).toBe(0)
+  expectSync(two.store)
   one.file.refuses = undefined
   expect(one.disk.isStillMine()).toBe(false)
   for (const after of cuts(memory)) expect(valueOf(after, "/new-0")).toBe(7)
@@ -160,7 +154,7 @@ test("without a sync the other tab has promised nothing, and the first one goes 
   expect(valueOf(two, "/new-0")).toBe(7)
   two.disk.save()
   expect(one.disk.isStillMine()).toBe(true)
-  expect(one.store.sync()).toBe(0)
+  expectSync(one.store)
   for (const after of cuts(memory)) expect(valueOf(after, "/new-0")).toBe(7)
 })
 
@@ -169,21 +163,21 @@ test("only the first sync of a mount writes something when nothing has changed",
   for (const value of [1, 2]) {
     const one = tab(memory)
     put(one, "/a", value)
-    expect(one.store.sync()).toBe(0)
+    expectSync(one.store)
   }
   const two = tab(memory)
   two.disk.save()
   const { writes } = two.file
-  expect(two.store.sync()).toBe(0)
+  expectSync(two.store)
   expect(two.file.writes).toBe(writes + 1)
   const { flushes } = memory
-  for (let i = 0; i < 3; i++) expect(two.store.sync()).toBe(0)
+  for (let i = 0; i < 3; i++) expectSync(two.store)
   // Also when the disk Worker is asked all the same.
   expect(two.disk.commit()).toBe(0)
   expect([two.file.writes, memory.flushes]).toEqual([writes + 1, flushes])
   // Also after it has given the file away for a while. What it knows was saved with its own mark there.
   expect(two.disk.isStillMine()).toBe(true)
-  expect(two.store.sync()).toBe(0)
+  expectSync(two.store)
   expect(two.file.writes).toBe(writes + 1)
 })
 
@@ -191,14 +185,14 @@ test("a sync that cannot write the mark says so, and the next one tries again", 
   const memory = new MemoryFile()
   const one = tab(memory)
   put(one, "/a", 1)
-  expect(one.store.sync()).toBe(0)
+  expectSync(one.store)
   const two = tab(memory)
   two.disk.save()
   two.file.refuses = full
-  expect(two.store.sync()).toBeLessThan(0)
-  expect(two.store.sync()).toBeLessThan(0)
+  expectSync(two.store, -Errno.NOSPC)
+  expectSync(two.store, -Errno.NOSPC)
   two.file.refuses = undefined
-  expect(two.store.sync()).toBe(0)
+  expectSync(two.store)
   expect(one.disk.isStillMine()).toBe(false)
 })
 
@@ -210,7 +204,7 @@ test("a tab that only reads writes nothing, also when its tables and pages have 
     expect(one.store.mkdir(directory, 0o755)).toBe(0)
     for (let i = 0; i < 60; i++) put(one, `${directory}/${i}`, 1)
   }
-  expect(one.store.sync()).toBe(0)
+  expectSync(one.store)
   const two = tab(memory, { ...SIZES, inodes: 256 })
   two.disk.save()
   const { writes } = two.file
@@ -233,7 +227,7 @@ test("while the mark of a sync is refused, no later save says that all is well",
     two.file.refuses = full
     for (let i = 0; i < refusals; i++) two.disk.save(i === 0)
     two.disk.answer(ticket)
-    expect(two.store.w[Head.SYNC_ERRNO]).not.toBe(0)
+    expect(two.store.w[Head.SYNC_ERRNO]).toBe(Errno.NOSPC)
     two.file.refuses = undefined
     // The disk Worker tries again by itself before the program has read its answer.
     two.disk.save()
@@ -265,7 +259,7 @@ test("a sync that went well says so, also when a save that nobody asked for is r
   expectSyncWait(one.store, true)
   expect(one.store.sync()).toBe(-Errno.NOSPC)
   one.file.refuses = undefined
-  expect(one.store.sync()).toBe(0)
+  expectSync(one.store)
 })
 
 test("a write that is refused because the file has ended is no full disk for anybody", () => {

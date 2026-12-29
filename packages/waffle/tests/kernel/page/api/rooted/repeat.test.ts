@@ -163,17 +163,17 @@ test("a record that cannot be taken back does not say that all went well", async
   const { all, root } = await begin(file)
   const { files } = all
   file.isDiskFull = true
-  let failed = false
+  let refusedInRust: boolean | undefined
   const restore = around(files, "unlink", (call, { given, isInRust }) => {
     const name = given[isInRust ? 0 : 1]
     if (typeof name !== "string" || !name.startsWith("r")) return call()
-    failed = true
+    refusedInRust = isInRust
     return -StoreErrno.IO
   })
   const refused = root.replaceFile("a", bytesOf(BODY), durable(operation))
   expect(await errnoOf(refused)).toBe(Errno.ENOSPC)
   restore()
-  expect(failed).toBe(true)
+  expect(refusedInRust).toBe(!!files.inRust)
   file.isDiskFull = false
   await root.sync()
   const next = await afterCrash(file)

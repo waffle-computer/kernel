@@ -17,6 +17,7 @@ import { check } from "../audit/store.ts"
 import {
   DISK_OWNER,
   Durable,
+  FileType,
   Head,
   Kernel,
   kernelLayout,
@@ -467,6 +468,9 @@ test("the Worker is needed before the last page is gone, and not for a few", asy
   const files = filesOf(all)
   const places = files.inRust?.placesOf(files) ?? files
   expect(await places.patient(() => places.makeDirs("/made"))).toBe(0)
+  const made = newStat()
+  expect(all.store.stat("/made", false, made)).toBe(0)
+  expect(made.type).toBe(FileType.DIR)
   fill("/small", SIZES.pages / 8)
   expect(w[Head.DISK_WAKE]).toBe(0)
   await Bun.sleep(1)
