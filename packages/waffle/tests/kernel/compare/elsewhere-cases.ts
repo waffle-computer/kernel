@@ -329,7 +329,7 @@ export const ELSEWHERE_CASES: Cases = joined(
           const answer = each.call(p)
           p.bytes.fill(0)
           const isRefused = answer === ENOTSUP || answer === -ENOTSUP
-          return p.kernel.core && !isRefused ? `it isn't asked: ${String(answer)}` : undefined
+          return isRefused ? undefined : `it isn't asked: ${String(answer)}`
         },
       },
     ]),

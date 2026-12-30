@@ -22,6 +22,7 @@ export const Errno = {
   NOTDIR: 54,
   NOTEMPTY: 55,
   NOTSUP: 58,
+  NXIO: 60,
   PERM: 63,
   XDEV: 75,
 } as const

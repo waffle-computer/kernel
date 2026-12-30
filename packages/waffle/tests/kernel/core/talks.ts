@@ -725,8 +725,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("connect", talker.connect(fd, inet6(PORT)), 0)
     for (const bytes of [LITTLE, 3 * STAGE_BYTES]) {
       program.bytes.fill(ONE, BUFFER, BUFFER + bytes)
-      // In TypeScript each piece of a long write becomes a datagram.
-      const first = h.world.kernel.core === undefined ? bytes : bytes >> 1
+      const first = bytes >> 1
       program.list([BUFFER, first], [BUFFER, bytes - first])
       f.equal(`write of ${bytes}`, program.write(fd), 0)
       f.equal(`write of ${bytes}, how many`, program.moved, bytes)

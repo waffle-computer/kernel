@@ -29,82 +29,97 @@ const PROGRAM_PROBES = 16
 /** The codec ID of a notice that is not about one codec. */
 const NO_CODEC = 0
 
-/** Programs of one page, each with a video encoder. They share the memory for frames they send in parts. */
+type Host = ReturnType<typeof createInProcessMediaHost>
+type Owner = ReturnType<typeof createMediaOwner>
+
+/** A program with a video encoder. */
+async function openProgram(host: Host, owner: Owner) {
+  const grant = owner.media.grant()
+  const { shared, port } = grant.connection
+  port.postMessage({ type: "open", id: shared.id })
+  await flushMicrotasks()
+  Atomics.store(new Int32Array(shared.control, 0, 16), OpenControl.claim, OpenClaim.open)
+  const driver = new GuestMediaDriver(grant.connection)
+  /** Replies that no call took. */
+  const later: DecodedMediaReply[] = []
+  const take = (matches: (reply: DecodedMediaReply) => boolean): DecodedMediaReply | undefined => {
+    later.push(...driver.drainReplies(shared.id).replies)
+    const at = later.findIndex(matches)
+    return at < 0 ? undefined : later.splice(at, 1)[0]
+  }
+  const isNotice = (reply: DecodedMediaReply) => reply.opcode === MediaReplyOpcode.CODEC_READY
+  let codecId = 0
+  /** Sends a command and returns its answer. */
+  const call = async (
+    opcode: MediaCommandOpcode,
+    meta: Record<string, unknown>,
+  ): Promise<DecodedMediaReply> => {
+    const { requestId } = driver.sendCommand(shared.id, opcode, { codecId, ...meta })
+    host.service()!.pumpOnce()
+    await flushMicrotasks(2)
+    const answer = take((reply) => reply.requestId === requestId)
+    if (!answer) throw new Error(`Command ${opcode} got no answer`)
+    return answer
+  }
+  const opened = await call(MediaCommandOpcode.CODEC_OPEN, {
+    kind: MediaCodecKind.VIDEO_ENCODER,
+    config: CONFIG,
+  })
+  codecId = Number(opened.meta.codecId)
+  return {
+    grant,
+    call,
+    begin: async (uploadId: number, totalBytes: number) =>
+      (
+        await call(MediaCommandOpcode.BEGIN_FRAME_UPLOAD, {
+          uploadId,
+          totalBytes,
+          format: "I420",
+          codedWidth: 64,
+          codedHeight: 64,
+        })
+      ).status,
+    /** Asks whether a configuration works, without waiting for the browser's answer. */
+    probe: (count: number) => {
+      for (let i = 0; i < count; i++) {
+        driver.sendCommand(shared.id, MediaCommandOpcode.PROBE, {
+          kind: MediaCodecKind.VIDEO_ENCODER,
+          config: CONFIG,
+        })
+      }
+    },
+    abort: async (uploadId: number) =>
+      (await call(MediaCommandOpcode.ABORT_FRAME_UPLOAD, { uploadId })).status,
+    /** What a program does that only waits in `completions`: it sends nothing. */
+    waitUntilReady: async (ready = codecId) => {
+      const deadline = performance.now() + HANG_CAP_MS
+      for (;;) {
+        const notice = take(isNotice)
+        if (notice) return notice.meta.codecId === ready
+        if (performance.now() > deadline) throw new Error("Nothing woke the program")
+        await Bun.sleep(1)
+      }
+    },
+    /** `CODEC_READY` replies that come within a few turns of the service. */
+    notices: async () => {
+      for (let turn = 0; turn < 3; turn++) {
+        host.service()!.pumpOnce()
+        await flushMicrotasks(1)
+      }
+      later.push(...driver.drainReplies(shared.id).replies)
+      return later.filter(isNotice).length
+    },
+  }
+}
+
+/** Programs of one page. They share the memory for frames they send in parts. */
 async function openPrograms(count: number) {
   const codecs = createFakeCodecController()
   const credit = new PartitionedMediaCredit()
   const host = createInProcessMediaHost({ env: codecs.env, credit })
   const owner = createMediaOwner(() => {}, { workerFactory: host.workerFactory })
   const programs = []
-  for (let i = 0; i < count; i++) {
-    const grant = owner.media.grant()
-    const { shared, port } = grant.connection
-    port.postMessage({ type: "open", id: shared.id })
-    await flushMicrotasks()
-    Atomics.store(new Int32Array(shared.control, 0, 16), OpenControl.claim, OpenClaim.open)
-    const driver = new GuestMediaDriver(grant.connection)
-    /** Sends a command and returns the status of its answer. Other replies stay in `later`. */
-    const later: DecodedMediaReply[] = []
-    let codecId = 0
-    const call = async (
-      opcode: MediaCommandOpcode,
-      meta: Record<string, unknown>,
-    ): Promise<DecodedMediaReply> => {
-      const { requestId } = driver.sendCommand(shared.id, opcode, { codecId, ...meta })
-      host.service()!.pumpOnce()
-      await flushMicrotasks(2)
-      later.push(...driver.drainReplies(shared.id).replies)
-      const at = later.findIndex((reply) => reply.requestId === requestId)
-      return later.splice(at, 1)[0]!
-    }
-    const opened = await call(MediaCommandOpcode.CODEC_OPEN, {
-      kind: MediaCodecKind.VIDEO_ENCODER,
-      config: CONFIG,
-    })
-    codecId = Number(opened.meta.codecId)
-    programs.push({
-      grant,
-      begin: async (uploadId: number, totalBytes: number) =>
-        (
-          await call(MediaCommandOpcode.BEGIN_FRAME_UPLOAD, {
-            uploadId,
-            totalBytes,
-            format: "I420",
-            codedWidth: 64,
-            codedHeight: 64,
-          })
-        ).status,
-      call,
-      /** Asks whether a configuration works, without waiting for the browser's answer. */
-      probe: (count: number) => {
-        for (let i = 0; i < count; i++) {
-          driver.sendCommand(shared.id, MediaCommandOpcode.PROBE, {
-            kind: MediaCodecKind.VIDEO_ENCODER,
-            config: CONFIG,
-          })
-        }
-      },
-      abort: async (uploadId: number) =>
-        (await call(MediaCommandOpcode.ABORT_FRAME_UPLOAD, { uploadId })).status,
-      /** What a program does that only waits in `completions`: it sends nothing. */
-      waitUntilReady: async (ready = codecId) => {
-        const deadline = performance.now() + HANG_CAP_MS
-        for (;;) {
-          later.push(...driver.drainReplies(shared.id).replies)
-          const at = later.findIndex((reply) => reply.opcode === MediaReplyOpcode.CODEC_READY)
-          if (at >= 0) return later.splice(at, 1)[0]!.meta.codecId === ready
-          if (performance.now() > deadline) throw new Error("Nothing woke the program")
-          await Bun.sleep(1)
-        }
-      },
-      /** `CODEC_READY` replies that came within a few turns of the service. */
-      notices: async () => {
-        await Bun.sleep(60)
-        later.push(...driver.drainReplies(shared.id).replies)
-        return later.filter((reply) => reply.opcode === MediaReplyOpcode.CODEC_READY).length
-      },
-    })
-  }
+  for (let i = 0; i < count; i++) programs.push(await openProgram(host, owner))
   return { codecs, owner, programs }
 }
 

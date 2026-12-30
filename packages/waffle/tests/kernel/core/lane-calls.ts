@@ -28,6 +28,7 @@ import { LockMode } from "../../../kernel/tables/file-locks.ts"
 import { Ioctl, PtyFlag } from "../../../kernel/tables/termios.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
+import { BrokenWord } from "../../../kernel/core/shared-numbers.ts"
 import { compileForLanes, loadModules, modulesFrom } from "../../../kernel/core/load.ts"
 import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
 import { laneRoomOf } from "../../../kernel/core/tables.ts"
@@ -36,11 +37,12 @@ import type { Args } from "../../../kernel/lane/room.ts"
 import { Kind, SHAPES, type Shape } from "../../../kernel/lane/shapes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Change } from "../../../kernel/tables/watches.ts"
-import { Errno, F, I as Pipe, P, PIPE_BASE, Signal } from "../../../kernel/tables/layout.ts"
+import { Errno, F, G, I as Pipe, P, PIPE_BASE, Signal } from "../../../kernel/tables/layout.ts"
 import { MaskChange, Ready } from "../../../kernel/tables/process.ts"
 import { ModuleRows } from "../core.ts"
 import type { Question } from "../../../kernel/worker/task/questions.ts"
 import { AT_CWD } from "../world.ts"
+import { PLACES as BROKEN } from "../../../tooling/kernel-numbers.ts"
 import { Command, FIFO, Flock, makeFifo } from "./added.ts"
 import { TimedCore } from "./checked.ts"
 import { AREAS } from "./builds.ts"
@@ -221,15 +223,13 @@ function forgetNames(h: Hand, path: string): () => void {
   tell(1)
   return () => tell(0)
 }
-/** The file behind `fd` is of no kind, as in tables that are wrong. Answers what gives that back. */
-function takeKind({ task, world: { files, kernel } }: Hand, fd: number): () => void {
+/** The file behind `fd` is of no kind. Answers its row. */
+function takeKind({ task, world: { files, kernel } }: Hand, fd: number): number {
   const { w, at } = files
   const handle = kernel.fileWord(kernel.file(task.home, fd), F.Target)
   const ino = w[at.handle + handle * HandleField.WORDS + HandleField.INODE]!
-  const mode = at.inode + ino * InodeField.WORDS + InodeField.MODE
-  const before = w[mode]!
-  w[mode] = 0
-  return () => void (w[mode] = before)
+  w[at.inode + ino * InodeField.WORDS + InodeField.MODE] = 0
+  return ino
 }
 /** A program with a handler for HUP that makes calls itself, while a `read` waits. */
 async function readWithHandler(
@@ -1090,6 +1090,27 @@ const cases: Cases = {
   },
   // A broken inode cannot change kind on retry. A prefix already delivered still counts.
   async "a read that can't go on here ends with its part"(f) {
+    const COLD = 3
+    const { lanes, first } = two(new Lanes(true))
+    const all = longFile(lanes)
+    await first.open(LONG, RIGHT_READ)
+    const fd = first.out
+    const file = new ColdFile(lanes.h, LONG, COLD)
+    const reading = first.read(fd, all.length, BUFFER * 2)
+    await lanes.settle()
+    answerAll(lanes.h, -Errno.IO)
+    f.equal("read", await lanes.through(reading), 0)
+    f.equal("its count", first.out, COLD * PAGE)
+    f.equal("tell", first.now(WASI, "fd_tell", fd, OUT), 0)
+    f.equal("the position", first.view.getBigUint64(OUT, true), BigInt(COLD * PAGE))
+    const next = first.read(fd, 10)
+    await lanes.settle()
+    file.answer()
+    f.equal("the next read", await lanes.through(next), 0)
+    f.equal("both reads stay in Rust", lanes.missed.join(), "")
+    f.isWhole(lanes.h)
+  },
+  async "a file that is broken when a read goes on ends everybody, and says which one"(f) {
     const { lanes, first } = two(new Lanes(true))
     const all = longFile(lanes)
     await first.open(LONG, RIGHT_READ)
@@ -1097,17 +1118,12 @@ const cases: Cases = {
     const file = new ColdFile(lanes.h, LONG, 3)
     const reading = first.read(fd, all.length, BUFFER * 2)
     await lanes.settle()
-    const giveBack = takeKind(lanes.h, fd)
+    const inode = takeKind(lanes.h, fd)
     file.answer()
-    f.equal("read", await lanes.through(reading), 0)
-    f.equal("its count", first.out, STEP)
-    f.equal("tell", first.now(WASI, "fd_tell", fd, OUT), 0)
-    f.equal("the position", first.view.getBigUint64(OUT, true), BigInt(STEP))
-    f.equal("calls in TypeScript so far", lanes.missed.join(), "")
-    f.equal("the next read", await lanes.through(first.read(fd, 10)), Errno.BADF)
-    f.equal("both reads stay in Rust", lanes.missed.join(), "")
-    giveBack()
-    f.isWhole(lanes.h)
+    const end = await lanes.through(reading).then(String, (error: unknown) => error)
+    f.isTrue(`it ends with an error: ${end}`, end instanceof Error)
+    const place = (inode << BrokenWord.PLACE_BITS) | BROKEN.InodeOfWrongType
+    f.equal("the place and row", lanes.h.world.words[G.Broken], place)
   },
   // Another thread goes to another directory meanwhile.
   async "a path starts in the directory where the program was when the call began"(f) {

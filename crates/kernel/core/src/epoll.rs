@@ -158,7 +158,7 @@ pub fn has_news(locked: Locked, thread: Slot, now: Now, epoll: EpollId) -> Resul
     }
     look_at_quiet(locked, thread, now, epoll)?;
     let first = first_with_news(locked, thread, now, epoll)?;
-    tell_no_more_before(locked, epoll, first)?;
+    tell_no_more_before(locked, epoll, first);
     let has_news = first.is_some();
     with_news.put((with_news.get() & !own) | (own * has_news as u64));
     asked.put(asked.get() | own);
@@ -270,7 +270,7 @@ fn tell(locked: Locked, me: Caller, now: Now, watch: WatchId, index: u32) -> Res
         tell_again(locked, watch);
     } else {
         // It waits for the next change. A pipe has to hear that somebody wants room in it.
-        lists_of(locked, row.file().get(), events.want(), news)?;
+        lists_of(locked, row.file().get(), events.want(), news);
     }
     Ok(news.is_any() as u32)
 }

@@ -788,6 +788,7 @@ function beginOutputDownloadAlloc(
   }
   const alloc = ctx.downloadArena.serviceBeginDownloadWrite(size, slot.id)
   if (!alloc) {
+    ctx.slots.refuseRead(slot, size)
     emitReadError(
       ctx,
       requestId,
@@ -1171,9 +1172,13 @@ export function pumpSlotEncodedOutputs(ctx: CodecOpsContext, slot: MediaCodecSlo
   }
 }
 
-/** Wakes a program that waits after `EAGAIN`, also when the codec made room without any output. */
-export function announceInputRoom(ctx: CodecOpsContext, slot: MediaCodecSlot): void {
-  if (ctx.slots.takeInputReady(slot, ctx.credit.availableStagingBytes)) emitReady(ctx, slot.id)
+/** Wakes a program that waits after `EAGAIN`, whatever made the room. */
+export function announceRoom(ctx: CodecOpsContext, slot: MediaCodecSlot): void {
+  const ready = ctx.slots.takeReady(slot, {
+    stagingBytes: ctx.credit.availableStagingBytes,
+    hasDownloadRoom: (bytes) => ctx.downloadArena.serviceHasDownloadRoom(bytes),
+  })
+  if (ready) emitReady(ctx, slot.id)
 }
 
 /** Wakes a program that waits because too many probes were open. It isn't about one codec. */

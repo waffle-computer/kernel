@@ -21,3 +21,11 @@ test("a sync that waits for the disk says so when a table is found broken", asyn
   noteBroken(kernel)
   expect(await Promise.race([saving, waits(HANG_MS)])).toBe(`Error: ${BROKEN}`)
 })
+
+test("sync of files in memory reports the broken table", async () => {
+  const { files, kernel } = machineOf()
+  expect(files.isDurable).toBe(false)
+  const saving = new Saving(files, new Steps(files))
+  noteBroken(kernel)
+  expect(await saving.all().catch(String)).toBe(`Error: ${BROKEN}`)
+})

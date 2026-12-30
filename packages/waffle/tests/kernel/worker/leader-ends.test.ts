@@ -7,6 +7,7 @@ import { WorkerJobs } from "../worker-jobs.ts"
 import { condemn } from "./children.ts"
 import { endProcess } from "../processes.ts"
 import { afterAll, expect, test } from "bun:test"
+import { BrokenWord } from "../../../kernel/core/shared-numbers.ts"
 import {
   Access,
   F,
@@ -248,12 +249,13 @@ test("a thread that has left can't leave again, and that doesn't keep the lock",
   const { page, first, second } = all
   const again = (): void => endProcess(second.kernel, second.slot, THREAD_OVER)
   again()
-  // It reads the list in Rust, which has no hook and no text of its own.
+  expect(page.proc(second.slot, P.State)).toBe(ProcState.Free)
   // Only once: another try would give back a lock that this one has kept.
   const error = thrownBy(again)
   expect(page.mutex.holder).toBe(0)
   expect(error).toBeInstanceOf(WebAssembly.RuntimeError)
   expect((error as Error).message).toBe(TRAP)
+  expect(page.words[G.Broken]).toBe(BrokenWord.NONE)
   expect(auditKernel(page)).toEqual([])
   sendFromPage(all, KILL)
   for (const thread of [first, all.third]) leave(thread)

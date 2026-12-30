@@ -56,8 +56,7 @@ export interface FileRuntime {
   /** Other programs, and root. */
   readonly beside: Beside
   /** What the page asks for changes. */
-  /** Nothing when all of it is in TypeScript. */
-  readonly core: PageInRust | undefined
+  readonly core: PageInRust
   readonly image: SystemImage
   readonly memory: SharedArrayBuffer
   readonly at: KernelLayout

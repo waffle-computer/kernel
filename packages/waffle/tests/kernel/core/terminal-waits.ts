@@ -764,7 +764,7 @@ const cases: Readonly<Record<string, Case>> = {
     const [, slave] = program.terminal(PtyFlag.NOCTTY)
     const list = () => h.world.kernel.proc(h.task.slot, P.WaitList)
     f.equal("the read breaks off in a wait", program.readText(slave), "waits")
-    if (h.world.kernel.core) f.isTrue("the read left its wait", list() !== 0)
+    f.isTrue("the read left its wait", list() !== 0)
     // A short write doesn't need to keep a file or call let_go on return.
     f.equal("new write", program.writeText(slave, "x"), 0)
     f.equal("wait after the write", list(), 0)

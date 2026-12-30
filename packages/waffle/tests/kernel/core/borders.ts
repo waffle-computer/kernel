@@ -62,6 +62,7 @@ import { alarmOf, type AlarmSetting } from "../../../kernel/tables/alarms.ts"
 import { Change } from "../../../kernel/tables/watches.ts"
 import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { copyInto, copyOf, type Tables, tablesOf } from "../compared-tables.ts"
+import { PLACES } from "../../../tooling/kernel-numbers.ts"
 import {
   answering,
   AT_CWD,
@@ -77,6 +78,7 @@ import {
   type World,
 } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
+import { stopped } from "./broken.ts"
 import { CheckedCore, TimedCore } from "./checked.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
@@ -992,10 +994,8 @@ const cases: Readonly<Record<string, Case>> = {
     const pid = kernel.proc(slot, P.Pid)
     const ports = new Processes(kernel, new AbortController().signal)
     const first = ports.of(pid)
-    if (kernel.core) {
-      const stale = kernel.core.signalProcess(pid, Signal.KILL, slot + 1, true)
-      f.equal("a stale port", stale, -Errno.SRCH)
-    }
+    const stale = kernel.core!.signalProcess(pid, Signal.KILL, slot + 1, true)
+    f.equal("a stale port", stale, -Errno.SRCH)
     f.equal("a runner cannot stop the system", h.world.signals.kill(pid, Signal.KILL), 0)
     f.equal("still running", kernel.words[G.Over], Over.NO)
     ports.kill(first)
@@ -1102,27 +1102,8 @@ const cases: Readonly<Record<string, Case>> = {
     setProcessWord(kernel, second, P.Cpu, CPU)
     setProcessWord(kernel, second, P.Active, 1)
     setProcessWord(kernel, child.slot, P.NextThread, 0)
-    let threw = false
-    try {
-      endProcess(kernel, second, THREAD_OVER)
-    } catch (error) {
-      if (kernel.core && !(error instanceof WebAssembly.RuntimeError)) throw error
-      threw = true
-    }
-    f.isTrue("its end throws, and nobody looks for it for ever", threw)
-    const waits = atLockWait(h.other.kernel, () => {})
-    const made = h.other.by.mkdir(h.task, AT_CWD, "/open/more", 0o755)
-    f.equal("a change of another Worker", made, 0)
-    f.isTrue("it is not there", h.world.root.isThere("/open/more"))
-    f.equal("how often that one waits for the lock", waits(), 0)
-    f.equal("whether the thread still runs", kernel.proc(second, P.Active), 1)
-    f.equal("CPU time of threads that are over", kernel.proc(child.slot, P.CpuPast), 0)
-    f.equal("threads that are left", kernel.proc(child.slot, P.Threads), 1)
-    setProcessWord(kernel, child.slot, P.NextThread, second + 1)
-    endProcess(kernel, second, THREAD_OVER)
-    f.equal("CPU time after its end", kernel.proc(child.slot, P.CpuPast), CPU)
-    f.equal("threads after its end", kernel.proc(child.slot, P.Threads), 0)
-    f.isWhole(h)
+    const end = (): void => endProcess(kernel, second, THREAD_OVER)
+    stopped(f, h, PLACES.ThreadOutsideItsProcess, second, end)
   },
   "the end of a child stops a program that runs"(f) {
     const h = new Hand(false)

@@ -998,6 +998,8 @@ export class System {
     const { core, counted, runners: spare, laneSpins: spins, onError = console.error } = options
     const { adapted } = new SystemImage(this.image)
     const cache = this.laneCache
+    const { signal } = this.ended
+    const how = { signal, startLimit }
     const own = {
       source: options.sources.runner,
       counted,
@@ -1005,21 +1007,22 @@ export class System {
       pageLock,
       startLimit: options.startLimit,
       onNeedsReload: (error: unknown) => this.tellFailure(error),
-      ended: this.ended.signal,
+      ended: signal,
     }
     try {
       const get = () => import("./lanes.ts")
-      const getModule: GetModule = (address, signal, onPiece) =>
-        core.getModule(address, signal, onPiece, cache)
+      const getModule: GetModule = (address, over, onPiece) =>
+        core.getModule(address, over, onPiece, cache)
       const [{ Lanes }, module] = await Promise.all([
-        loadScript(get, import.meta.url, { startLimit }),
-        loading((load) => compileForLanes(modulesOf(core, load, getModule)), { startLimit }),
+        loadScript(get, import.meta.url, how),
+        loading((load) => compileForLanes(modulesOf(core, load, getModule)), how),
       ])
       return new Lanes({ ...own, kernel, bell, adapted, module, spare, spins, onError })
     } catch (error) {
+      if (this.isEnding) throw this.givenUp
       // Outside a page the file was there, and only its compile failed.
       const failure = loadFailure(core, error, LANES_FILE)
-      if (!this.isEnding) this.tellFailure(failure)
+      this.tellFailure(failure)
       throw failure
     }
   }

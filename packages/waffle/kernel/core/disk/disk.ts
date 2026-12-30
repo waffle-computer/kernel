@@ -143,7 +143,7 @@ export class DiskCore {
   frozen(): Copy[] {
     const copies: Copy[] = []
     for (let next = this.said[TAKEN_PART.FROZEN]!; next !== 0;) {
-      const count = this.calls.frozen_pages(this.caller, next)
+      const count = this.made(() => this.calls.frozen_pages(this.caller, next))
       if (copies.length + count > this.pages) throw new Error("more pages to write than there are")
       for (let at = 0; at < count * FROZEN; at += FROZEN) {
         const [page, file, index] = this.stage.subarray(at, at + FROZEN) as unknown as PageWords

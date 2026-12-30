@@ -9,6 +9,7 @@ use crate::ids::{
     BlockId, EpollId, EventId, FifoId, FileId, HandleId, InotifyId, Owner, PipeId, ProcessFileId,
     SignalFileId, Slot, SocketId, TerminalId, TimerId, WatchId, WorkerId,
 };
+use crate::lock::Quiet;
 use crate::rows::{Field, piece, row, row_at};
 use crate::tables::processes::{Gid, Uid};
 use crate::tables::store::Mode;
@@ -20,6 +21,7 @@ const WORD: u32 = 4;
 row! {
     /// An open file. Several descriptors may share it, also of several processes.
     File at file, file::WORDS, aligned 4 {
+        /// A speculative read can see a free row or an undecodable word.
         kind: Word<FileKind> = KIND;
         refs: Word<u32> = REFS;
         flags: Word<FileFlags> = FLAGS;
@@ -56,6 +58,38 @@ row! {
         /// How many want to hear of it as long as it is open.
         watches: Word<u32> = WATCHES;
         mark: Word<i32> = MARK;
+    }
+}
+impl File {
+    /// Only for a file that is open for certain: under the lock, or one that the caller keeps.
+    #[cold]
+    #[inline(never)]
+    pub fn broken(&self, place: crate::Place) -> ! {
+        let base = kernel::FILE_BASE as u32 * WORD;
+        let index = (self as *const File as u32 - base) / size_of::<File>() as u32;
+        crate::broken(place, index)
+    }
+    /// With the lock a descriptor leads to an open file. Without it another Worker may end the process and close its files.
+    #[inline(always)]
+    pub fn open_kind(&self, _: Quiet) -> FileKind {
+        match self.kind().get() {
+            None | Some(FileKind::Free) => self.broken(crate::Place::InvalidOpenFileKind),
+            Some(kind) => kind,
+        }
+    }
+    /// A file of the store keeps its handle for as long as it is open.
+    #[inline(always)]
+    pub fn open_handle(&self, _: Quiet) -> HandleId {
+        self.handle()
+            .get()
+            .unwrap_or_else(|| self.broken(crate::Place::FileWithoutHandle))
+    }
+    /// A FIFO keeps its name separately from the pipe that carries its bytes.
+    #[inline(always)]
+    pub fn fifo_name(&self, _: Quiet) -> HandleId {
+        self.name()
+            .get()
+            .unwrap_or_else(|| self.broken(crate::Place::FileWithoutHandle))
     }
 }
 impl FileId {

@@ -687,13 +687,11 @@ const cases: Readonly<Record<string, Case>> = {
     // Of another file, because the same news twice in a row are one record and would wake nobody anyway.
     readsFile(f, program, h.open("/open/b"))
     f.equal("the next one doesn't", wakes(), before + 1)
-    // The page may not sleep. It asks again, and nothing is lost meanwhile. The comparison host would wait here for ever.
-    if (kernel.core) {
-      const lock = new LockKeeper(kernel, OTHER)
-      lock.take()
-      f.equal("another Worker has the lock", take(), undefined)
-      lock.drop()
-    }
+    // The page may not sleep. It asks again, and nothing is lost meanwhile.
+    const lock = new LockKeeper(kernel, OTHER)
+    lock.take()
+    f.equal("another Worker has the lock", take(), undefined)
+    lock.drop()
     const bytes = EVENT_BYTES + 16
     f.equal("two records", take(), 2 * bytes)
     for (const [index, name] of ["a", "b"].entries()) {

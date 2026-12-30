@@ -1,6 +1,7 @@
 /** Why one of the runtime's own files can't be used, as an app hears it. */
-import { afterAll, expect, mock, test } from "bun:test"
+import { afterAll, expect, mock, spyOn, test } from "bun:test"
 import { fetchBytes, fetchJson, loading, loadScript } from "../../../kernel/page/runtime-files.ts"
+import { NotedClocks } from "./played.ts"
 
 /** The whole slow file takes much longer than the limit. */
 const STARTS = { startLimit: { limitMs: 200 } }
@@ -155,6 +156,73 @@ test("what a start does with files that are there, such as compiling them, may t
     return right
   }, STARTS)
   expect(await start).toEqual({ is: "right" })
+})
+test("a start that is given up during something that nobody can stop, such as a hash, leaves no clock behind", async () => {
+  const waiting = new AbortController()
+  const reason = new Error("the page has something better to do")
+  const [begun, held] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+  const clocks = new NotedClocks()
+  const start = reasonOf(
+    loading(
+      async (load) => {
+        await load(fetchJson, urlOf("/right.json"))
+        begun.resolve()
+        await held.promise
+      },
+      { signal: waiting.signal },
+    ),
+  )
+  await begun.promise
+  waiting.abort(reason)
+  const said = await start
+  const { made, left } = clocks
+  clocks.end()
+  held.resolve()
+  expect(said).toBe(reason)
+  expect(made).toBe(1)
+  expect(left).toBe(0)
+})
+/** How many listeners somebody has added to this signal and not taken away. */
+function listenersOf(signal: AbortSignal): () => number {
+  const [adds, removes] = [spyOn(signal, "addEventListener"), spyOn(signal, "removeEventListener")]
+  return () => adds.mock.calls.length - removes.mock.calls.length
+}
+test.each(["takes too long", "is given up"])(
+  "an import that %s leaves nothing behind on this page, although nobody can stop it",
+  async (how) => {
+    const waiting = new AbortController()
+    const reason = new Error("the page has something better to do")
+    const listeners = listenersOf(waiting.signal)
+    const held = Promise.withResolvers<void>()
+    const stop = mock(() => {})
+    const clocks = new NotedClocks()
+    const isLate = how === "takes too long"
+    const again = (): Promise<unknown> =>
+      reasonOf(
+        loadScript(() => held.promise, urlOf("/right.js"), {
+          signal: waiting.signal,
+          startLimit: { limitMs: isLate ? 40 : 60_000 },
+          requestsTo: () => ({ urls: [], stop }),
+        }),
+      )
+    const tries = isLate ? [await again(), await again()] : [again()]
+    if (!isLate) waiting.abort(reason)
+    const said = await Promise.all(tries)
+    const { made, left } = clocks
+    clocks.end()
+    const seen = { made, left, listeners: listeners(), stops: stop.mock.calls.length }
+    held.resolve()
+    expect(seen).toEqual({ made: said.length, left: 0, listeners: 0, stops: said.length })
+    if (isLate) expect(said).toMatchObject([{ reason: "unreachable" }, { reason: "unreachable" }])
+    else expect(said).toEqual([reason])
+  },
+)
+test("nothing is loaded for somebody who has given up before", async () => {
+  const get = mock(async () => "the script")
+  const reason = new Error("the page has something better to do")
+  const signal = AbortSignal.abort(reason)
+  expect(await reasonOf(loadScript(get, urlOf("/right.js"), { signal }))).toBe(reason)
+  expect(get).toHaveBeenCalledTimes(0)
 })
 test("a start that is given up says why, and ends its requests", async () => {
   const waiting = new AbortController()

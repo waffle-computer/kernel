@@ -716,11 +716,9 @@ const cases: Readonly<Record<string, Case>> = {
     tells(f, program, epoll, "nothing", "")
     const absent = 30_000
     f.equal("no such process", h.world.signals.trySignal(absent, Signal.INT), -Errno.SRCH)
-    if (kernel.core) {
-      const stale = kernel.core.signalProcess(h.task.pid, Signal.INT, h.task.slot + 1)
-      f.equal("a reused pid", stale, -Errno.SRCH)
-      tells(f, program, epoll, "nothing for the new process", "")
-    }
+    const stale = kernel.core!.signalProcess(h.task.pid, Signal.INT, h.task.slot + 1)
+    f.equal("a reused pid", stale, -Errno.SRCH)
+    tells(f, program, epoll, "nothing for the new process", "")
     f.equal("send", h.world.signals.kill(h.task.pid, Signal.INT), 0)
     tells(f, program, epoll, "a signal", "1 in")
     tells(f, program, epoll, "only level repeats", "")

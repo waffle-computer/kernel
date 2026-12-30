@@ -88,6 +88,8 @@ test("an adapter needs a name and an address, and a program one that is there", 
   const { runtime } = world
   expect(() => runtime.registerAdapter("", URL_OF_BUN)).toThrow(TypeError)
   expect(() => runtime.registerAdapter("bun", "no address")).toThrow(TypeError)
+  const launcher = (() => {}) as unknown as string
+  expect(() => runtime.registerAdapter("bun", launcher)).toThrow("needs the address of its module")
   expect(() => register(world)).toThrow("Unknown adapter: bun")
   // So the name is free.
   expect(await world.mode(TOOL)).toBeUndefined()

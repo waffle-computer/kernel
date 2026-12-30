@@ -34,6 +34,7 @@ const IS_OTHER: ReadonlySet<number> = new Set([
   StoreErrno.ISDIR,
   StoreErrno.LOOP,
   StoreErrno.NOENT,
+  StoreErrno.NXIO,
 ])
 const areEqual = (one: Uint8Array, other: Uint8Array): boolean =>
   one.length === other.length && one.every((byte, at) => byte === other[at])
@@ -65,9 +66,14 @@ export class Contents {
   ): Promise<Uint8Array<ArrayBuffer> | Elsewhere | undefined> {
     const name = toStore(path)
     const { steps } = this
-    const handle = await orMissing(steps.asOwner(name, steps.opens(name, OpenFlag.READ)))
-    if (handle === undefined) return undefined
-    return steps.using(handle, name, () => this.readOpen(handle, name, most))
+    try {
+      const handle = await orMissing(steps.asOwner(name, steps.opens(name, OpenFlag.READ)))
+      if (handle === undefined) return undefined
+      return await steps.using(handle, name, () => this.readOpen(handle, name, most))
+    } catch (error) {
+      if (isErrno(error, Errno.ENXIO)) return new Uint8Array(0)
+      throw error
+    }
   }
   private async readOpen(
     handle: number,
@@ -150,7 +156,7 @@ export class Contents {
       const { steps } = this
       const opening = steps.asOwner(name, steps.opens(name, flags))
       const handle = await opening.catch((error: unknown) => {
-        const isOther = isErrno(error, Errno.EISDIR, Errno.ELOOP, Errno.ENOENT)
+        const isOther = isErrno(error, Errno.EISDIR, Errno.ELOOP, Errno.ENOENT, Errno.ENXIO)
         throw isOther ? failure(StoreErrno.AGAIN, name) : error
       })
       await steps.using(handle, name, async () => {
@@ -198,6 +204,7 @@ export class Contents {
       const handle = await steps.asOwner(name, open)
       return { handle, isNew }
     } catch (error) {
+      if (isErrno(error, Errno.ENXIO)) throw failure(StoreErrno.NOTSUP, name)
       const isThere = exclusive && isErrno(error, Errno.EISDIR) && (await steps.look(name, true))
       throw isThere ? failure(StoreErrno.EXIST, name) : error
     }

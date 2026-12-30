@@ -31,11 +31,9 @@ test("a Worker reads the opened executable and keeps its file after closing the 
   expect(files.keep(slot, opened.handle)).toBe(0)
   const kept = kernel.proc(slot, P.Uses)
   expect(kept).toBeGreaterThan(0)
-  // Rust tracks the particular start. A later one can have the very same handle.
-  if (kernel.core) {
-    files.close(slot, opened.handle, new Unfinished(slot))
-    expect(files.now(slot, opened.handle)).toMatchObject({ key: found.key, size: bytes.length })
-  }
+  // The core tracks the particular start. A later one can have the very same handle.
+  files.close(slot, opened.handle, new Unfinished(slot))
+  expect(files.now(slot, opened.handle)).toMatchObject({ key: found.key, size: bytes.length })
   files.close(slot, opened.handle, by)
   expect(files.now(slot, opened.handle)).toBe(-Errno.BADF)
   expect(kernel.proc(slot, P.Uses)).toBe(kept)
