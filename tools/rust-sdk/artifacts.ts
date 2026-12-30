@@ -7,6 +7,7 @@ import { WASI_THREADS_TARGET } from "../wasi-libc-install.ts"
 import { cargo, type Project } from "./cargo.ts"
 
 const event = { artifact: "compiler-artifact", finished: "build-finished" } as const
+const buildScriptTrace = /^\[\S+ \d+\.\d+\.\d+(?:[-+][\w.+-]+)?\] /
 interface Message {
   reason: string
   executable?: string | null
@@ -42,13 +43,18 @@ export async function compile(
   requiredImports?: readonly string[],
 ) {
   const { json } = project.options.diagnostics
+  const report = project.diagnostics ?? process.stderr.write.bind(process.stderr)
   const paths = new Set<string>()
   const decoder = new TextDecoder()
   let partial = ""
   let success = ""
   function consume(line: string) {
-    const message: Message = JSON.parse(line)
     assert.ok(!success, "Unexpected event after Cargo success")
+    if (buildScriptTrace.test(line)) {
+      report(line + "\n")
+      return
+    }
+    const message: Message = JSON.parse(line)
     if (message.reason === event.finished && message.success) {
       success = line
       return
