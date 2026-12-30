@@ -27,7 +27,7 @@ afterEach(async () => {
 
 /** A program has made a terminal, which is nobody's yet. Answers its name. */
 function freeTerminal({ beside }: FileRuntime): string {
-  const { world, root } = beside
+  const { world } = beside
   const maker = new ProgramCalls(world, beside.newProcess())
   expect(maker.call("tty_openpt", PtyFlag.NOCTTY)).toBe(0)
   const master = maker.word()
