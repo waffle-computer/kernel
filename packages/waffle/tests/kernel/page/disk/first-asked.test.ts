@@ -10,7 +10,6 @@ import { wordsOf } from "../../core.ts"
 import { kernelLayout } from "../../../../kernel/tables/memory.ts"
 import { MEMORY_PAGES } from "../../../../kernel/tables/store.ts"
 import { PagesInRust } from "../../../../kernel/core/disk/pages.ts"
-import { STORE_OWNER } from "../../../../kernel/page/disk-sleep.ts"
 import { FileInMemory } from "../../../../store/disk/memory-file.ts"
 import { openInMemory } from "../../../../store/disk/volume.ts"
 import { Core, modulesFor } from "../../core/builds.ts"
@@ -61,7 +60,7 @@ test("linking the disk leaves its area to its current owner and skips the bridge
   expect(area.every((value) => value === previous)).toBe(true)
   const { make } = begin()
   expect(area.every((value) => value === 0)).toBe(true)
-  const disk = openInMemory(memory, at, STORE_OWNER, new FileInMemory(), MEMORY_PAGES, make)
+  const disk = openInMemory(memory, at, new FileInMemory(), MEMORY_PAGES, make)
   expect(cacheOf(disk)).toBeInstanceOf(PagesInRust)
   // Simulate a note left while the disk had the lock. Even a terminal closed since then must have its bit cleared.
   kernel.take()

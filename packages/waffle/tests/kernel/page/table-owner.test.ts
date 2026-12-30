@@ -206,13 +206,12 @@ function saveWithKeys(broken: boolean) {
   })
   const { make, answered } = diskFrom(host.modules, disk, { sim: { ...sim } })!()
   let changes!: Helpers["changes"]
-  const volume = openInMemory(memory, at, disk.mutex.owner, new FileInMemory(), 8192, (given) => {
+  const volume = openInMemory(memory, at, new FileInMemory(), 8192, (given) => {
     const helpers = make(given)
     changes = helpers.changes
     return helpers
   })
   volume.onAnswered = answered
-  volume.lock.onDropped = disk.mutex.onDropped
   expect(madeInRust(host, { kind: Making.DIRECTORY, path: "/work" })).toBe(0)
   const store = words.subarray(at.base)
   const row = store[Head.DIRTY_DENTRIES]!

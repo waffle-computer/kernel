@@ -4,7 +4,7 @@ import { OpenFlag, ROOT_INO, Errno as StoreErrno } from "../../../kernel/tables/
 import { FOLLOW } from "../../../kernel/abi/file-calls.ts"
 import { type OpenFile, runDisk } from "../../../store/disk/disk-loop.ts"
 import { MemoryFile } from "../memory-file.ts"
-import { mounted } from "../mounted.ts"
+import { DISK, mounted } from "../mounted.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { STATFS_BYTES } from "../../../kernel/abi/room.ts"
 import { AT_CWD, newWorker, OTHER } from "../../kernel/world.ts"
@@ -169,7 +169,7 @@ test("once a file has grown after it could not, the browser is asked again how m
   const loop = runDisk({
     w,
     at,
-    owner: disk.lock.owner,
+    owner: DISK,
     disk,
     file,
     sleep: () => {
@@ -218,7 +218,7 @@ test("nobody waits for the browser's answer about the room, and it is heard alth
   const loop = runDisk({
     w,
     at,
-    owner: disk.lock.owner,
+    owner: DISK,
     disk,
     file,
     // In a browser this Worker hears nothing from here on.

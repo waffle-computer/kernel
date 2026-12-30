@@ -101,7 +101,7 @@ async function serve({ late, ...volume }: LastSave): Promise<void> {
   const w = new Int32Array(memory).subarray(at.base)
   const file = new LateFile(w)
   const side = diskSide(memory, at)
-  const disk = side.wakes(openVolume(memory, at, DISK, file, undefined, undefined, side.make))
+  const disk = side.wakes(openVolume(memory, at, file, undefined, undefined, side.make))
   // All names in memory, because the page can't wait for them.
   disk.loader.names(ROOT_INO)
   const program = programsOf(volume, OTHER)

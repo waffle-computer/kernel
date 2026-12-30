@@ -12,7 +12,6 @@ import { fillOnPage } from "../../../../../kernel/page/own/fill-on-page.ts"
 import { FileInMemory } from "../../../../../store/disk/memory-file.ts"
 import { openInMemory } from "../../../../../store/disk/volume.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
-import { DISK_OWNER } from "../../../../../kernel/tables/layout.ts"
 import { Head, PAGE } from "../../../../../kernel/tables/store.ts"
 import { isDirty } from "../../../../../kernel/tables/disk.ts"
 import type { PageInRust } from "../../../core.ts"
@@ -76,7 +75,7 @@ function keepInMemory(memory: SharedArrayBuffer, at: KernelLayout, pages: number
   formatInMemory(memory, at, pages)
   const { make, wakes } = diskSide(memory, at)
   const file = new FileInMemory()
-  const disk = wakes(openInMemory(memory, at, DISK_OWNER + 1, file, pages, make))
+  const disk = wakes(openInMemory(memory, at, file, pages, make))
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   let hasEnded = false
   const turn = (): void => {

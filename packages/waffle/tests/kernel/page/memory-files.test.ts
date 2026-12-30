@@ -66,7 +66,7 @@ function world(file = new FileInMemory(), limit = LIMIT, sizes = SIZES) {
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   let disk: ReturnType<typeof openInMemory> | undefined
   const { make } = diskSide(memory, at)
-  const keeper = () => (disk ??= openInMemory(memory, at, KEEPER, file, limit, make))
+  const keeper = () => (disk ??= openInMemory(memory, at, file, limit, make))
   let asked = 0
   const answer = (): void => {
     asked++

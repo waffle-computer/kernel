@@ -14,7 +14,6 @@ import { USER } from "../tables/layout.ts"
 import { OPEN_DIRS, TEMPORARY } from "../late/start-names.ts"
 import type { DiskSetup, FoundVolume } from "./disk-messages.ts"
 import type { ToldFile } from "./disk-progress.ts"
-import { STORE_OWNER } from "./disk-sleep.ts"
 
 /** What a start gives away of a saved volume. */
 export const EMPTIED = { name: TEMPORARY.path.slice(1), mode: TEMPORARY.mode, owner: USER }
@@ -55,7 +54,7 @@ export async function openForStart(
 ): Promise<SharedDisk> {
   const disk = await readWithRetries(
     file,
-    (volume) => showVolume(memory, at, STORE_OWNER, volume, memoryPages, make),
+    (volume) => showVolume(memory, at, volume, memoryPages, make),
     emptied,
     needsOf(programs),
   )

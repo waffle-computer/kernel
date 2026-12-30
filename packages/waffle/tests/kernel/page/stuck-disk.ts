@@ -38,7 +38,7 @@ async function serve({ at, isFull, ...tables }: StuckDisk): Promise<void> {
   const side = diskSide(memory, at)
   const file = new StuckFile()
   const owner = DISK_OWNER + 1
-  const disk = side.wakes(openVolume(memory, at, owner, file, undefined, undefined, side.make))
+  const disk = side.wakes(openVolume(memory, at, file, undefined, undefined, side.make))
   // All names in memory, because the page can't wait for them.
   disk.loader.names(ROOT_INO)
   disk.commit()

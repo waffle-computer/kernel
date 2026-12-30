@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all that the page, its Workers and the core have to agree about. Each of them has to say the same one.
-pub const VERSION: i32 = -362567838;
+pub const VERSION: i32 = 940127227;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -456,12 +456,10 @@ pub mod kernel {
     pub const ROOT_UID: i32 = 0;
     pub const SMALL_PIPE_BYTES: i32 = 4096;
     pub const TERMINAL_BASE: i32 = 122798;
-    pub const TERMIOS_WORDS: i32 = 15;
     pub const TEXT_OVER: i32 = -1;
     pub const TEXT_TAG: i32 = 65536;
     pub const THREAD_OVER: i32 = -1;
     pub const USER: i32 = 1000;
-    pub const WANT_END: i32 = 4;
     pub const WORD_BYTES: i32 = 4;
     pub const WORKER_BASE: i32 = 118894;
     pub const WOULD_BLOCK: i32 = -65536;
@@ -543,7 +541,6 @@ pub mod head {
     pub const COMMITTING: u32 = 112;
     pub const COMMITS: u32 = 116;
     pub const CHANGES: u32 = 120;
-    pub const LOCK_US: u32 = 124;
     pub const WRITE_US: u32 = 128;
     pub const FLUSH_US: u32 = 132;
     pub const LOG_BYTES: u32 = 136;
@@ -555,7 +552,6 @@ pub mod head {
     pub const FULL: u32 = 160;
     pub const FULL_AT: u32 = 164;
     pub const DISK_GONE: u32 = 168;
-    pub const LOCK_MAX_US: u32 = 172;
     pub const FAILED: u32 = 176;
     pub const FLUSH_MAX_US: u32 = 180;
     pub const PAGE_AGAIN: u32 = 184;
@@ -831,7 +827,6 @@ pub mod store {
     pub const MAX_VOLUMES: i32 = 16;
     pub const MAX_WORKERS: i32 = 256;
     pub const MEMORY_PAGES: i32 = 131072;
-    pub const MOST_LINK_TEXT: i32 = 16384;
     pub const NAME_LENGTH: i32 = 65535;
     pub const NAME_REMOVED: i32 = 1073741824;
     pub const NO_CUT: i32 = 2147483647;

@@ -14,10 +14,9 @@ interface Beside extends DiskSide {
   readonly wakes: (disk: SharedDisk) => SharedDisk
 }
 export function diskSide(memory: SharedArrayBuffer, at: KernelLayout): Beside {
-  const { kernel, side } = diskWorker(memory, at)
+  const { side } = diskWorker(memory, at)
   const wakes = (disk: SharedDisk): SharedDisk => {
     disk.onAnswered = side.answered
-    disk.lock.onDropped = kernel.mutex.onDropped
     return disk
   }
   return { ...side, wakes }

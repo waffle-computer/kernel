@@ -177,11 +177,10 @@ function formatFor(memory: SharedArrayBuffer, at: KernelLayout, most: number): v
 /** An instance of its own, as the disk Worker of a page has it. */
 function diskIn(core: CoreModules, at: KernelLayout): SharedDisk {
   const memory = wordsOf(core)
-  const { kernel, begin } = diskStart({ memory, at, core })
+  const { begin } = diskStart({ memory, at, core })
   const { make, answered } = begin()
   const file = new MemoryFile()
-  const disk = openVolume(memory, at, DISK_OWNER + 1, file, MEMORY_PAGES, undefined, make)
+  const disk = openVolume(memory, at, file, MEMORY_PAGES, undefined, make)
   disk.onAnswered = answered
-  disk.lock.onDropped = kernel.mutex.onDropped
   return disk
 }

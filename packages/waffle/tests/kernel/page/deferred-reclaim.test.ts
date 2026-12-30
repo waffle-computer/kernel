@@ -92,7 +92,7 @@ function mountedPage() {
   const { memory } = tables
   const file = new MemoryFile()
   const { make } = diskSide(memory, at)
-  const disk = openVolume(memory, at, DISK_OWNER + 1, file, undefined, undefined, make)
+  const disk = openVolume(memory, at, file, undefined, undefined, make)
   expect(disk.loader.names(ROOT_INO)).toBe(0)
   const save = (): void => expect(disk.commit()).toBe(0)
   return { ...pageOn(tables, at, save), disk, file }

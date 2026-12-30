@@ -188,7 +188,7 @@ async function serve(refusing: RefusingDisk): Promise<void> {
     progressTeller(w, () => tell(Told.MOVED)),
   )
   const side = diskSide(memory, at)
-  const disk = side.wakes(openVolume(memory, at, DISK, file, undefined, undefined, side.make))
+  const disk = side.wakes(openVolume(memory, at, file, undefined, undefined, side.make))
   // All names in memory, because the page can't wait for them.
   disk.loader.names(ROOT_INO)
   disk.commit()

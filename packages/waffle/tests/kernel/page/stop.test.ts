@@ -11,7 +11,7 @@ import type { PageOwner } from "../../../kernel/core/page-in-rust.ts"
 import { ActsAs } from "../core.ts"
 import { type KernelLayout, kernelLayout } from "../../../kernel/tables/memory.ts"
 import { Errno, ROOT_INO } from "../../../kernel/tables/files.ts"
-import { HOME, DISK_OWNER } from "../../../kernel/tables/layout.ts"
+import { HOME } from "../../../kernel/tables/layout.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { flushedReader } from "../../store/disk/reopens.ts"
@@ -69,7 +69,7 @@ async function openSystem() {
   const { memory } = tables
   const file = new MemoryFile()
   const { make } = diskSide(memory, at)
-  const disk = openVolume(memory, at, DISK_OWNER + 1, file, undefined, undefined, make)
+  const disk = openVolume(memory, at, file, undefined, undefined, make)
   expect(disk.loader.names(ROOT_INO)).toBe(0)
   const { page, files, beside } = pageOn(tables, at)
   const system = await systemWith(page, files)
@@ -289,7 +289,7 @@ test(
     const at = kernelLayout()
     const tables = memoryFor(at)
     const { make } = diskSide(tables.memory, at)
-    openVolume(tables.memory, at, DISK_OWNER + 1, new MemoryFile(), undefined, undefined, make)
+    openVolume(tables.memory, at, new MemoryFile(), undefined, undefined, make)
     const { page, files } = pageOn(tables, at)
     const asked = Promise.withResolvers<void>()
     const freed = Promise.withResolvers<void>()

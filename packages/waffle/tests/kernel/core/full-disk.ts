@@ -111,7 +111,7 @@ async function serve({ tables, at, told }: Setup): Promise<void> {
   await chooseCore(process.env.LAB_CORE, coreFile)
   memories.set(memory, tables)
   const side = diskSide(memory, at)
-  const disk = side.wakes(openVolume(memory, at, owner, file, undefined, undefined, side.make))
+  const disk = side.wakes(openVolume(memory, at, file, undefined, undefined, side.make))
   disk.loader.names(ROOT_INO)
   disk.commit()
   postMessage("mounted")

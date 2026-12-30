@@ -37,11 +37,7 @@ export type {
   Switch,
 } from "../../../../tools/waffle-sim/threads/lab.ts"
 export { Op } from "../../../../tools/waffle-sim/threads/realm.ts"
-export {
-  judge,
-  ThreadProperty,
-  ThreadRunner,
-} from "../../../../tools/waffle-sim/threads/runner.ts"
+export { judge, ThreadProperty, ThreadRunner } from "../../../../tools/waffle-sim/threads/runner.ts"
 import type { ThreadSuite } from "../../../../tools/waffle-sim/threads/suite.ts"
 export type { ThreadSuite }
 /** What a suite checks, and how it is run. Whoever builds the core adds that, with the faults that are planted in it. */

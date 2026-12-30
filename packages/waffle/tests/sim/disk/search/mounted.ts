@@ -62,7 +62,7 @@ export function useRust(core: BuiltCore, check: Check): void {
     const tables = rustTables(core, check, joinedLayout(sizes))
     const { memory, at } = tables
     const { make, answered } = tables.diskParts(() => {})
-    const disk = openVolume(memory, at, DISK, file, undefined, undefined, make)
+    const disk = openVolume(memory, at, file, undefined, undefined, make)
     disk.onAnswered = answered
     const calls = tables.callsWith({
       save: () => {
