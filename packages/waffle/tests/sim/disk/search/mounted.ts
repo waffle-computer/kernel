@@ -1,4 +1,3 @@
-import { PageFiles } from "../../../../kernel/page/page-files.ts"
 import { DISK_OWNER } from "../../../../kernel/tables/layout.ts"
 import { Errno, ROOT_INO } from "../../../../kernel/tables/files.ts"
 import { Head, layoutOf, PAGE, type Sizes } from "../../../../kernel/tables/store.ts"
@@ -139,7 +138,7 @@ export function useRust(core: BuiltCore, check: Check): void {
       // The page requests a receipt even on a clean volume. A program's save_all may finish without a ticket.
       askSync() {
         const before = this.w[Head.SYNC_WANT]!
-        const ticket = PageFiles.prototype.askSync.call(this)
+        const ticket = calls.pageFiles.askSync()
         if (ticket !== before + 1 || this.w[Head.SYNC_WANT] !== ticket)
           throw new Error("the page did not request a save")
         return ticket
