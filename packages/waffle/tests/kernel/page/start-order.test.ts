@@ -13,7 +13,7 @@ import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-wor
 import { Durable, Head } from "../../../kernel/tables/store.ts"
 import { formatFiles, type Kernel } from "../core.ts"
 import { buildOf, Core } from "../core/builds.ts"
-import { coreFile, isInRust } from "../core/files.ts"
+import { coreFile } from "../core/files.ts"
 import { chooseForFile } from "../scene.ts"
 import { PlayedLocks, PlayedWorker } from "./played.ts"
 import { chosenCore } from "./systems.ts"
@@ -202,9 +202,7 @@ function begin({ isBroken = false, memoryOnly, opening, ...options }: Played = {
     },
   }
 }
-const kernelModule = isInRust()
-  ? await WebAssembly.compile(await buildOf(Core.RUST, coreFile)("kernel.wasm"))
-  : await WebAssembly.compile(EMPTY)
+const kernelModule = await WebAssembly.compile(await buildOf(Core.RUST, coreFile)("kernel.wasm"))
 /** The page has asked for its programs, and none has come. */
 async function askedForPrograms(): Promise<void> {
   await until(() => steps.includes(Step.MANIFEST))
@@ -215,7 +213,7 @@ const givePrograms = (): void => {
   for (const file of FILES) answer(file, new Response(EMPTY))
 }
 
-describe.if(isInRust())("with the core in Rust", () => {
+describe("the kernel in a start", () => {
   test("the page builds its instance while the disk opens", async () => {
     const opening = Promise.withResolvers<void>()
     const { start, giveModule, giveLock, endDisk, words, whenLoaded } = begin({

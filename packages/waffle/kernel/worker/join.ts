@@ -1,6 +1,6 @@
 /** How a Worker that has the tables begins: it proves that it lives, and learns whether it may touch them. */
 import type { KernelLayout } from "../tables/memory.ts"
-import { coreFrom, workerInRust } from "../core.ts"
+import { bindWorker, RustCore } from "../core.ts"
 import { type Binding, type WorkerCalls, comparisonAt } from "./task/binding.ts"
 import type { BellOf } from "../tables/process.ts"
 import { holdLock, isTaken } from "../../store/disk/web-locks.ts"
@@ -37,10 +37,9 @@ export type Bind<C extends WorkerCalls = WorkerCalls> = (
 ) => Binding<C> | undefined
 
 export function bind(setup: WorkerSetup): Binding | undefined {
-  const make = coreFrom(setup.options.core)
-  if (!make) return comparisonAt(setup)
-  if (!workerInRust) throw new Error("missing Rust Worker binding")
-  return workerInRust(setup, make)
+  const { core } = setup.options
+  if (!core) return comparisonAt(setup)
+  return bindWorker(setup, (around) => new RustCore(core, around))
 }
 
 export enum Refusal {

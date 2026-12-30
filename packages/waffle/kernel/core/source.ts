@@ -25,7 +25,7 @@ export type GetModule = (
   onPiece?: () => void,
 ) => Promise<Compiling>
 
-/** The page's side of the core, with its JavaScript. `core-from.ts` has what the Workers need. */
+/** The page's side of the core, with its JavaScript. */
 export interface CoreSource {
   readonly addressOf: (file: string) => string
   readonly getModule: GetModule

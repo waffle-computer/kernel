@@ -1,5 +1,4 @@
 /** Why some of the C programs fail. The list only gets shorter: a run fails when one of these passes. */
-import { isInRust } from "../core/files.ts"
 import { Engine, Kernel } from "../runner/names.ts"
 import type { Plan } from "../runner/plan.ts"
 
@@ -61,14 +60,6 @@ const KNOWN: Readonly<Record<Kernel, Reasons>> = {
     "linux/tty-edge-events": "the other side of a terminal hears of new settings too",
   },
 }
-/** What only the core in TypeScript fails. */
-const IN_TYPESCRIPT: Reasons = {
-  "linux/libc-opath-parity": "`ioctl` on a path-only descriptor says ENOTTY instead of EBADF",
-  "linux/libc-pipe-fstat": "a FIFO as the input ends before its bytes came",
-  "linux/libc-proc-threads": "threads have no names of their own in `/proc`",
-  "linux/libc-pty-parity": "`ttyname` finds no name",
-  "linux/thread-kill-signals": "a signal from `pthread_kill` does not say so",
-}
 /** In Bun the files are only in memory, and there is less of it. */
 const IN_BUN: Reasons = {
   "libc/write": "writes 100 MiB, which is more than there is room for, for ever",
@@ -77,6 +68,5 @@ const IN_BUN: Reasons = {
 export function knownFor({ engine, kernel }: Plan, name: string): string | undefined {
   const known = KNOWN[kernel][name]
   if (known !== undefined || kernel === Kernel.Today) return known
-  const inTypeScript = engine === Engine.Bun && !isInRust() ? IN_TYPESCRIPT[name] : undefined
-  return inTypeScript ?? (engine === Engine.Bun ? IN_BUN[name] : undefined)
+  return engine === Engine.Bun ? IN_BUN[name] : undefined
 }
