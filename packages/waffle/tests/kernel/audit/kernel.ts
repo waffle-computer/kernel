@@ -150,10 +150,15 @@ export async function auditSystem({
 
 /** A Worker may sleep. Settle a previous interrupted update without committing a new one. */
 export function auditNow(kernel: TableOwner): string[] {
+  const { mutex } = kernel
   kernel.take()
+  let wrong: string[]
   try {
-    return auditKernel(kernel, { locked: true })
+    wrong = auditKernel(kernel, { locked: true })
+    if (!mutex.held()) wrong.push(`the audit read without the lock, which ${mutex.holder} has`)
   } finally {
-    kernel.mutex.drop()
+    mutex.drop()
   }
+  if (mutex.held()) wrong.push("the audit keeps the lock")
+  return wrong
 }
