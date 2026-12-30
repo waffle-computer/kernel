@@ -1791,6 +1791,10 @@ jobs:
       - name: Simulate the kernel's lock, pipes and file locks with the core in Rust
         if: matrix.half == 'simulator'
         run: bun run test:sim:rust
+      # Some tests of the page play its tabs in the simulator, which has packages of its own.
+      - name: Install the simulator
+        if: matrix.half == 'programs'
+        run: bun run sim:install
       - name: Get the programs that the kernel's tests start
         if: matrix.half == 'programs'
         run: bun packages/waffle/tests/kernel/fetch-programs.ts >> "$GITHUB_ENV"

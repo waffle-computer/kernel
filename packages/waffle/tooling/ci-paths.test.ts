@@ -2024,6 +2024,30 @@ test("each check of the job for the kernel's core runs in one of its parts, afte
   ])
 })
 
+/** Whether one of these tests runs something in the simulator. Its packages are not among those of the root. */
+function usesSimulator(paths: readonly string[]): boolean {
+  const files = paths.flatMap((path) =>
+    path.endsWith(".ts")
+      ? [`packages/waffle/${path}`]
+      : Array.from(new Glob(`packages/waffle/${path}/**/*.test.ts`).scanSync(repositoryRoot)),
+  )
+  return importClosure(files).includes("tools/waffle-sim/program.ts")
+}
+test("a part of the job for the kernel's core installs the simulator before the tests that use it, and only for them", () => {
+  expect(usesSimulator(["tests/kernel/page"])).toBe(true)
+  for (const part of ["calls", "programs", "simulator"]) {
+    const runs = kernelCoreSteps
+      .filter((step) => isInPart(step, part))
+      .map((step) => stringField(step.run))
+    const first = runs.findIndex((run) =>
+      usesSimulator(Array.from(run.matchAll(/ \.\/(tests\/[\w./-]+)/g), (match) => match[1]!)),
+    )
+    const install = runs.indexOf("bun run sim:install")
+    expect(install >= 0, part).toBe(first >= 0)
+    expect(install, part).toBeLessThanOrEqual(first)
+  }
+})
+
 test("the job for the kernel's core runs the cases of programs in Rust, in Bun and in one browser", () => {
   const isHere = "matrix.half == 'programs'"
   const at = kernelCoreSteps.findIndex(
