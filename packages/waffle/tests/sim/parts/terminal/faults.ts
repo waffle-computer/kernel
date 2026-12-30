@@ -255,6 +255,13 @@ const ofInput = [
     "      return this.kernel.waitOn(slot, rowOf(terminal) + Y.ReadWait)\n",
     "      if (state.until < Infinity) return this.kernel.block(slot)\n      return this.kernel.waitOn(slot, rowOf(terminal) + Y.ReadWait)\n",
   ),
+  fault(
+    "reader-not-told-of-new-keys",
+    GOES_ON,
+    TTY,
+    "    if (line.arrived !== arrived || line.hasInput) this.kernel",
+    "    if (line.arrived !== arrived && false) this.kernel",
+  ),
   // Whoever comes with keys after that finds nobody whom it could tell.
   fault(
     "reader-off-its-list-and-not-told",

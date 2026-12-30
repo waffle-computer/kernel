@@ -150,6 +150,7 @@ class Story {
     this.printer = NOBODY
   }
   private changesHands(before: number): void {
+    this.news.unlocks(before)
     if (this.calls.get(before)?.note.kind === N.READS) {
       this.reader.looked(this.input.isReady)
       if (!this.ends.isStopped(before - FIRST_PROGRAM)) this.news.waits()

@@ -263,6 +263,13 @@ const ofInput = [
     "if until.is_some() { wait_alone(me.slot) } else { wait_if_it_may(locked, me, file, row.read_wait())? }",
   ),
   fault(
+    "reader-not-told-of-new-keys",
+    GOES_ON,
+    NOTES,
+    "    go_on(locked, terminal);\n    if row.asked_end().load() && !row.master().is(Master::Nobody) {\n        hang_up(locked, terminal);\n    }\n",
+    "    if !is_through(locked, terminal) {\n        terminal.note(locked);\n    }\n    show(locked, terminal);\n    if row.asked_end().load() && !row.master().is(Master::Nobody) {\n        hang_up(locked, terminal);\n    }\n",
+  ),
+  fault(
     "reader-off-its-list-and-not-told",
     GOES_ON,
     SESSIONS,
