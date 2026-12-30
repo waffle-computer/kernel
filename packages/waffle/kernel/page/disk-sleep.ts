@@ -1,6 +1,11 @@
 /** What every disk Worker does once its volume is open. */
 import type { SharedDisk } from "../../store/disk/disk.ts"
-import { type DiskSleep, type OpenFile, runDisk } from "../../store/disk/disk-loop.ts"
+import {
+  type DiskMail,
+  type DiskSleep,
+  type OpenFile,
+  runDisk,
+} from "../../store/disk/disk-loop.ts"
 import type { GiveBack } from "../../store/disk/web-locks.ts"
 import { DISK_OWNER, Doing, Head, type Kernel, type KernelLayout, sleep } from "../core.ts"
 
@@ -20,7 +25,7 @@ export interface OpenVolume {
   readonly memory: SharedArrayBuffer
   readonly at: KernelLayout
   readonly kernel: Kernel
-  readonly receiveMessages?: boolean
+  readonly mail?: DiskMail | undefined
   readonly disk: SharedDisk
   readonly file: OpenFile
   /** Gives its lock back to other tabs, and gets it again. */
@@ -39,7 +44,7 @@ export async function keepSaving(open: OpenVolume): Promise<void> {
     disk,
     file,
     sleep: diskSleep(w, kernel),
-    receiveMessages: open.receiveMessages,
+    mail: open.mail,
     takeLock: async (signal) => void (giveBack = await take(signal)),
     giveLockBack: () => giveBack(),
   })

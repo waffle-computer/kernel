@@ -80,6 +80,13 @@ export interface OpenFile extends DiskFile {
   /** How much more the site may store, or `undefined` when nobody knows. */
   bytesLeft?(): Promise<number | undefined>
 }
+/** What the page posts to this Worker beside the store. It is heard only in the event loop, so not during a `DiskSleep`. */
+export interface DiskMail {
+  /** A message is on its way. The page wakes this Worker after each one. */
+  isDue(): boolean
+  /** Settled once that may have changed. */
+  heard(): Promise<void>
+}
 export interface DiskJob {
   readonly w: Int32Array
   readonly at: Layout
@@ -88,8 +95,8 @@ export interface DiskJob {
   readonly disk: SharedDisk
   readonly file: OpenFile
   readonly sleep?: DiskSleep
-  /** A stored volume can receive mapped buffers even while no file request is pending. */
-  readonly receiveMessages?: boolean | undefined
+  /** Only a stored volume with the core in Rust gets any. */
+  readonly mail?: DiskMail | undefined
   /** The volume's lock: take it, which can take as long as another tab lives, or give it back. The signal ends the wait. */
   takeLock(signal: AbortSignal): Promise<void>
   giveLockBack(): Promise<void>
@@ -252,15 +259,19 @@ class DiskLoop {
     if (asideMs <= 0) return this.setAside()
     return this.restInReach(wake, Math.min(leftMs, calmMs, asideMs))
   }
-  /** Sleeps. As long as the browser owes an answer, it does so in a way that lets this Worker hear it. */
+  /** Sleeps. As long as the browser owes an answer or the page a message, it does so in a way that lets this Worker hear it. */
   private async restInReach(wake: number, limitMs: number): Promise<void> {
     const { asking } = this
-    if (!asking && !this.job.file.looking && !this.job.receiveMessages)
-      return this.rest(wake, limitMs)
+    const { file, mail } = this.job
+    // `wake` was read before this. So the page's next message ends the sleep, or keeps it from beginning.
+    const heard = mail?.isDue() ? mail.heard() : undefined
+    if (!asking && !file.looking && !heard) return this.rest(wake, limitMs)
     this.tellUnsaved()
-    const woken = this.wokenOrLate(wake, limitMs)
+    const ends: Promise<unknown>[] = [this.wokenOrLate(wake, limitMs)]
     // `looking` isn't waited for. Where databases always fail it stays open while programs save, and would remember each such wait.
-    await (asking ? Promise.race([asking, woken]) : woken)
+    if (asking) ends.push(asking)
+    if (heard) ends.push(heard)
+    await Promise.race(ends)
   }
 
   /** When a flush can be made that nobody waits for yet, or never. */

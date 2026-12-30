@@ -28,6 +28,7 @@ import type {
 import { foundIn, mountVolume } from "../disk-mount.ts"
 import { lookFirst, openOwn, openThere, type OwnVolume, takeAgain } from "../disk-open.ts"
 import { DiskInbox, type ToDisk as BufferMail } from "../../shared-memory/delivery/disk.ts"
+import { workerBuffers } from "../../shared-memory/delivery/worker.ts"
 import { partsOf } from "../../core/disk/parts.ts"
 import { progressTeller, ToldFile } from "../disk-progress.ts"
 import { diskSleep, keepSaving, STORE_OWNER } from "../disk-sleep.ts"
@@ -148,7 +149,7 @@ async function serveVolume(
       file,
       giveBack,
       take,
-      receiveMessages: Boolean(core),
+      mail: core && workerBuffers(core),
     })
   } finally {
     unmount?.()

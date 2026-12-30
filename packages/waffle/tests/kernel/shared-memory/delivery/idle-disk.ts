@@ -1,0 +1,115 @@
+/// <reference lib="webworker" />
+/** The disk Worker of a stored volume in a thread of its own, as `receive-disk.ts` runs it, over a file in memory. */
+import { type DiskMail, type OpenFile, runDisk } from "../../../../store/disk/disk-loop.ts"
+import { openVolume } from "../../../../store/disk/volume.ts"
+import { DiskCore, inRust } from "../../../../kernel/core/disk/disk.ts"
+import type { Tables } from "../../../../kernel/core/tables.ts"
+import { diskSleep, STORE_OWNER } from "../../../../kernel/page/disk-sleep.ts"
+import { DiskInbox, type ToDisk } from "../../../../kernel/shared-memory/delivery/disk.ts"
+import { workerBuffers } from "../../../../kernel/shared-memory/delivery/worker.ts"
+import { MemoryFile } from "../../../store/memory-file.ts"
+import { DISK_OWNER, Kernel, type KernelLayout, ROOT_INO } from "../../core.ts"
+import { coreFile } from "../../core/files.ts"
+import { chooseCore, diskCore, memories } from "../../core/version.ts"
+
+export const VOLUME = "idle"
+export const MOUNTED = "mounted"
+/** What this Worker and the test tell each other in shared words. */
+export enum Told {
+  /** So many sleeps have begun. */
+  NAPS,
+  /** 1 while it keeps itself awake for a message. */
+  IS_DUE,
+  /** So many messages were heard. */
+  HEARD,
+  /** 1: the next sleep has to wait before it begins. */
+  HOLDS,
+  /** 1 while it does that. By then it has looked for messages. */
+  IS_HELD,
+  WORDS,
+}
+export interface IdleDisk {
+  readonly tables: Tables
+  readonly at: KernelLayout
+  readonly told: Int32Array
+  /** The browser loses every wake-up of `Atomics.waitAsync`. */
+  readonly losesWakes: boolean
+}
+
+class QuietFile extends MemoryFile implements OpenFile {
+  readonly isLost = false
+  async isSiteKept(): Promise<boolean> {
+    return true
+  }
+  async isCurrent(): Promise<boolean> {
+    return true
+  }
+  async reopen(): Promise<boolean> {
+    return true
+  }
+}
+
+const inbox = new DiskInbox()
+function loseWakes(): void {
+  const never = { async: true, value: new Promise<"ok">(() => {}) } as const
+  Object.assign(Atomics, { waitAsync: () => never })
+}
+/** The same answers, which the test sees too. */
+function watched(mail: DiskMail, told: Int32Array): DiskMail {
+  const isDue = (): boolean => {
+    const answer = mail.isDue()
+    Atomics.store(told, Told.IS_DUE, Number(answer))
+    return answer
+  }
+  return { isDue, heard: () => mail.heard() }
+}
+async function serve({ tables, at, told, losesWakes }: IdleDisk): Promise<void> {
+  if (losesWakes) loseWakes()
+  await chooseCore(process.env.LAB_CORE, coreFile)
+  const memory = tables.tables.buffer as unknown as SharedArrayBuffer
+  memories.set(memory, tables)
+  const kernel = new Kernel(memory, at, DISK_OWNER)
+  const core = diskCore(kernel)
+  const parts = new DiskCore(core)
+  const file = new QuietFile()
+  const disk = openVolume(memory, at, STORE_OWNER, file, undefined, undefined, inRust(parts))
+  disk.onAnswered = () => parts.answered()
+  disk.lock.onDropped = kernel.mutex.onDropped
+  disk.loader.names(ROOT_INO)
+  disk.commit()
+  const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
+  const rest = diskSleep(w, kernel)
+  const sleep = (wake: number, limitMs: number): void => {
+    if (Atomics.load(told, Told.HOLDS) !== 0) {
+      Atomics.store(told, Told.IS_HELD, 1)
+      Atomics.wait(told, Told.HOLDS, 1)
+      Atomics.store(told, Told.IS_HELD, 0)
+    }
+    Atomics.add(told, Told.NAPS, 1)
+    rest(wake, limitMs)
+  }
+  inbox.mount(VOLUME, core)
+  postMessage(MOUNTED)
+  await runDisk({
+    w,
+    at,
+    owner: STORE_OWNER,
+    disk,
+    file,
+    sleep,
+    mail: watched(workerBuffers(core), told),
+    takeLock: async () => {},
+    giveLockBack: async () => {},
+  })
+}
+if (!Bun.isMainThread) {
+  let heard: Int32Array
+  addEventListener("message", ({ data }: MessageEvent<IdleDisk | ToDisk>) => {
+    if ("tables" in data) {
+      heard = data.told
+      return void serve(data)
+    }
+    inbox.receive(data)
+    Atomics.add(heard, Told.HEARD, 1)
+  })
+}
