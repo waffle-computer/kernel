@@ -20,14 +20,7 @@ import { LazyExchange } from "./lazy.ts"
 import { NO_ROOM, NoteHeader } from "./notes.ts"
 import { OwnRoom } from "./own-room.ts"
 import { Missing, Running } from "./running.ts"
-import {
-  atomicShim,
-  bounded,
-  type Bounded,
-  MOST_ARGUMENTS,
-  type Ports,
-  whenMapped,
-} from "./shims.ts"
+import { atomicShim, bounded, type Bounded, MOST_ARGUMENTS, type Ports } from "./shims.ts"
 import { finished, finishedAsleep, type Pending, pendingImport } from "./waiting.ts"
 
 /** Those of crates/kernel/abi/src/mappings.rs that may change no mapping. A map without a place only asks how much it takes. */
@@ -58,7 +51,12 @@ const special = (index: Special, signature: string, call: WebAssembly.ImportValu
   signature,
   hasResult: true,
   hasAfter: true,
+  canSkip: false,
   call,
+})
+const futex = (index: Special, signature: string, call: WebAssembly.ImportValue): Bounded => ({
+  ...special(index, signature, call),
+  canSkip: true,
 })
 
 /** A program imports only those that it uses. */
@@ -111,7 +109,7 @@ export class ProgramEntry {
   private written: readonly Range[] = []
   private value = 0n
   private readonly crossings: (Crossing | undefined)[] = []
-  /** For the waits that ask by themselves whether anything is mapped. */
+  /** For the calls, which ask by themselves whether anything is mapped. */
   private readonly mapsAt = new WebAssembly.Global({ value: "i32", mutable: true }, 0)
   private readonly wait: WebAssembly.ImportValue
   private readonly ports: Ports
@@ -141,6 +139,8 @@ export class ProgramEntry {
       before: wrapped(small, before as WebAssembly.ImportValue, broken),
       after: wrapped("i", after, broken),
       wait: this.wait,
+      tables: host.maps.tables,
+      mapsAt: this.mapsAt,
     }
     seat.notes.push({
       putAside: () => {
@@ -184,7 +184,10 @@ export class ProgramEntry {
       if (!crossing || !call) continue
       const { signature, hasResult, isQuiet } = crossing
       const index = Special.COUNT + this.crossings.push(crossing) - 1
-      calls.push({ module, name, index, signature, hasResult, hasAfter: !isQuiet, call })
+      const hasAfter = !isQuiet
+      // That one asks the host first, and changes the bounds of what is mapped.
+      const canSkip = crossing !== this.mapping
+      calls.push({ module, name, index, signature, hasResult, hasAfter, canSkip, call })
     }
     const made = bounded(calls, this.ports)
     for (const [i, { module, name }] of calls.entries()) imports[module]![name] = made[i]!
@@ -204,11 +207,10 @@ export class ProgramEntry {
     wake: WebAssembly.ImportValue,
   ): WebAssembly.ImportValue {
     const waits = DIRECT_WAITS.filter(([name]) => own[name])
-    const calls = [special(Special.Wake, WAKE_TYPE, wake)].concat(
-      waits.map(([name, index, type]) => special(index, type, own[name]!)),
+    const calls = [futex(Special.Wake, WAKE_TYPE, wake)].concat(
+      waits.map(([name, index, type]) => futex(index, type, own[name]!)),
     )
-    const { tables } = this.host.maps
-    const made = whenMapped(calls, bounded(calls, this.ports), { tables, mapsAt: this.mapsAt })
+    const made = bounded(calls, this.ports)
     for (const [i, [name]] of waits.entries()) own[name] = made[i + 1]!
     return made[0]!
   }
@@ -219,9 +221,9 @@ export class ProgramEntry {
   ): WebAssembly.ImportValue {
     const [wait32, wait64, wake] = bounded(
       [
-        special(Special.Wait32, WAIT32_TYPE, one),
-        special(Special.Wait64, WAIT64_TYPE, two),
-        special(Special.Wake, WAKE_TYPE, three),
+        futex(Special.Wait32, WAIT32_TYPE, one),
+        futex(Special.Wait64, WAIT64_TYPE, two),
+        futex(Special.Wake, WAKE_TYPE, three),
       ],
       this.ports,
     ) as [WebAssembly.ImportValue, WebAssembly.ImportValue, WebAssembly.ImportValue]

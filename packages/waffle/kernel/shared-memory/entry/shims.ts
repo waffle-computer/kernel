@@ -53,6 +53,8 @@ export interface Bounded {
   readonly signature: string
   readonly hasResult: boolean
   readonly hasAfter: boolean
+  /** Whether nothing has to be around it while the program has nothing mapped. */
+  readonly canSkip: boolean
   readonly call: WebAssembly.ImportValue
 }
 export interface Ports {
@@ -62,6 +64,10 @@ export interface Ports {
   readonly after: WebAssembly.ImportValue
   /** Has no arguments, answers 0 and may suspend the program. */
   readonly wait: WebAssembly.ImportValue
+  /** The kernel's tables, which say whether a program has mapped anything. */
+  readonly tables: WebAssembly.Memory
+  /** The byte of that word in them, for the program that runs now. */
+  readonly mapsAt: WebAssembly.Global
 }
 
 const constant = (value: number): number[] => [I32_CONST].concat(signed(value))
@@ -129,30 +135,44 @@ const unlessSlow = (wait: number, result: number): number[] =>
     [END],
   )
 
-function boundedBody({ index, signature, hasResult, hasAfter }: Bounded, target: number): number[] {
+/** The kernel's word and nothing in this Worker, because a thread in another one can map the first file. */
+const isMapped = [GLOBAL_GET, 0].concat(ATOMIC_LOAD)
+/**
+ * A program that has mapped nothing pays for two looks and no JavaScript. The second one is for a sibling that has mapped a file
+ * during the call, whose news the thread has to see. A call that began with an exchange ends with one, also when the mapping has
+ * gone by then. Otherwise it would still count as one that has brought its stores out.
+ */
+function boundedBody(
+  { index, signature, hasResult, hasAfter, canSkip }: Bounded,
+  target: number,
+): number[] {
   const letters = Array.from(signature)
   const result = letters.length
   const all = letters.flatMap((_, i) => get(i))
   const small = letters.flatMap((letter, i) => (letter === "i" ? [get(i)] : []))
   const missing = Array.from({ length: MOST_ARGUMENTS - small.length }, () => constant(0))
   const before = constant(index).concat(small.flat(), missing.flat(), call(Port.Before))
-  const after = constant(index).concat(call(Port.After), unlessSlow(Port.Wait, result + 1), DROP)
-  const code = before.concat(
+  const exchange = constant(index).concat(call(Port.After), unlessSlow(Port.Wait, result + 1), DROP)
+  const after = hasAfter ? exchange : []
+  const lateAfter = hasAfter ? isMapped.concat([IF, VOID], exchange, END) : []
+  const calls = all.concat(call(target), hasResult ? [LOCAL_SET].concat(unsigned(result)) : [])
+  const answer = hasResult ? get(result) : []
+  const unmapped = isMapped.concat([EQZ, IF, VOID], calls, lateAfter, answer, [RETURN, END])
+  const code = (canSkip ? unmapped : []).concat(
+    before,
     unlessSlow(Port.Wait, result),
     [LOCAL_TEE],
     unsigned(result),
     [IF, VOID],
-    hasResult ? get(result) : [],
+    answer,
     [RETURN, END],
-    all,
-    call(target),
-    hasResult ? [LOCAL_SET].concat(unsigned(result)) : [],
-    hasAfter ? after : [],
-    hasResult ? get(result) : [],
+    calls,
+    after,
+    answer,
   )
   return functionOf([I32, I32], code)
 }
-/** The same calls, each with an exchange before it and after it. */
+/** The same calls, each with an exchange before it and after it when something is mapped. */
 export function bounded(calls: readonly Bounded[], ports: Ports): WebAssembly.ImportValue[] {
   const small = Array.from({ length: MOST_ARGUMENTS + 1 }, () => I32)
   const types = [typeOf(small, I32), typeOf([I32], I32), typeOf([], I32)].concat(
@@ -162,59 +182,18 @@ export function bounded(calls: readonly Bounded[], ports: Ports): WebAssembly.Im
   const bytes = bytesOf({
     types,
     imports: imports.concat(calls.map((_, i) => imported(`c${i}`, Port.COUNT + i))),
+    others: [importOf("m", MEMORY, ANY_SHARED), importOf("g", GLOBAL, [I32, VARIABLE])],
     functions: calls.map((_, i) => Port.COUNT + i),
     bodies: calls.map((each, i) => boundedBody(each, Port.COUNT + i)),
   })
   const targets = Object.fromEntries(calls.map((each, i) => [`c${i}`, each.call]))
-  const { before: b, after: a, wait: w } = ports
-  const exports = instantiate(bytes, { b, a, w, ...targets })
+  const { before: b, after: a, wait: w, tables: m, mapsAt: g } = ports
+  const exports = instantiate(bytes, { b, a, w, m, g, ...targets })
   return calls.map((_, i) => exports[i] as WebAssembly.ImportValue)
 }
 
 const typeOfCall = ({ signature, hasResult }: Bounded): number[] =>
   hasResult ? typeOf(typesOf(signature), I32) : typeOf(typesOf(signature))
-
-/** Where the kernel says whether a program has mapped anything. */
-export interface MapsWord {
-  readonly tables: WebAssembly.Memory
-  /** Its byte in there, for the program that runs now. */
-  readonly mapsAt: WebAssembly.Global
-}
-/**
- * The same calls again for a program that has mapped nothing, which so pays for one look and no JavaScript. `made` is what
- * `bounded` has made of them. The kernel's word and nothing in this Worker, because a thread in another one can map the first file.
- */
-export function whenMapped(
-  calls: readonly Bounded[],
-  made: readonly WebAssembly.ImportValue[],
-  { tables, mapsAt }: MapsWord,
-): WebAssembly.ImportValue[] {
-  const body = ({ signature }: Bounded, i: number): number[] => {
-    const all = Array.from(signature).flatMap((_, at) => get(at))
-    const isUnmapped = [GLOBAL_GET, 0].concat(ATOMIC_LOAD, EQZ)
-    return functionOf(
-      [],
-      isUnmapped.concat([IF, VOID], all, call(i), [RETURN, END], all, call(calls.length + i)),
-    )
-  }
-  const bytes = bytesOf({
-    types: calls.map(typeOfCall),
-    imports: calls
-      .map((_, i) => imported(`c${i}`, i))
-      .concat(calls.map((_, i) => imported(`b${i}`, i))),
-    others: [importOf("m", MEMORY, ANY_SHARED), importOf("a", GLOBAL, [I32, VARIABLE])],
-    functions: calls.map((_, i) => i),
-    bodies: calls.map(body),
-  })
-  const targets = Object.fromEntries(
-    calls.flatMap((each, i) => [
-      [`c${i}`, each.call],
-      [`b${i}`, made[i]!],
-    ]),
-  )
-  const exports = instantiate(bytes, { m: tables, a: mapsAt, ...targets })
-  return calls.map((_, i) => exports[i] as WebAssembly.ImportValue)
-}
 
 /** What `__waffle_atomic` leads to. */
 export interface AtomicPorts {

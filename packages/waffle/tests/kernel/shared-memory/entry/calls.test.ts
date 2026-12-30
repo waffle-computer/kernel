@@ -556,6 +556,57 @@ inRust(
   },
 )
 
+inRust("such a program asks the kernel in Wasm, before each call and after it", async () => {
+  const rig = await Rig.started({ isMapped: false })
+  const { to } = await rig.pipe()
+  rig.hasMaps = () => {
+    throw new Error("A call needs no JavaScript for this")
+  }
+  expect(await rig.call("getpid")).toBeGreaterThan(0)
+  expect(await rig.call("interrupted")).toBe(0)
+  expect(await rig.call("clock_time_get", Clock.MONOTONIC, 0n, OUT)).toBe(0)
+  expect(await rig.call("sched_yield")).toBe(0)
+  expect(await rig.move("fd_write", to, PRIVATE, 4)).toBe(0)
+  expect(await rig.instruction(WAIT32, PRIVATE, 5n, FOR_EVER)).toBe(BigInt(NOT_EQUAL))
+  expect(await rig.instruction(NOTIFY, PRIVATE, 1n, 0n)).toBe(0n)
+  expect(rig.take()).toEqual([])
+})
+
+inRust(
+  "a read that began with nothing mapped takes the news of what a sibling has mapped meanwhile",
+  async () => {
+    const rig = await Rig.started({ isMapped: false })
+    const { from, to } = await rig.pipe()
+    rig.onSleep = () => {
+      rig.onSleep = undefined
+      rig.map()
+      rig.world.by.write(rig.task, to, Uint8Array.of(7))
+    }
+    expect(await rig.move("fd_read", from, PRIVATE, 1)).toBe(0)
+    const events = rig.take()
+    expect(events).not.toContain("before")
+    expect(events.at(-1)).toBe("after")
+  },
+)
+
+inRust(
+  "a call whose mapping has gone meanwhile is over like any other, so a later sleep brings the stores out",
+  async () => {
+    const rig = await Rig.started()
+    const { from, to } = await rig.pipe()
+    rig.onSleep = () => {
+      rig.onSleep = undefined
+      rig.map(false)
+      rig.world.by.write(rig.task, to, Uint8Array.of(7))
+    }
+    expect(await rig.move("fd_read", from, PRIVATE, 1)).toBe(0)
+    expect(rig.take()[0]).toBe("before")
+    rig.map()
+    expect(await rig.call("__waffle_wait32", PRIVATE + 8, 0, A_WHILE, 0)).toBe(TIMED_OUT)
+    expect(rig.take().slice(0, 2)).toEqual(["before", "leave"])
+  },
+)
+
 inRust("a program that can't map anything has no part in this", async () => {
   const rig = new Rig({ canMap: false })
   expect(rig.place.entry).toBeUndefined()
@@ -652,6 +703,8 @@ inRust(
     const { from } = await rig.pipe()
     const full = new RangeError("the stack is full")
     rig.onBlock = () => (rig.stuck = full)
+    // It never gets to sleep.
+    rig.onSleep = () => void rig.world.kernel.kill(rig.task.pid, Signal.KILL)
     await expect(rig.move("fd_read", from, MAPPED, 1)).rejects.toBe(full)
     expect(rig.task.over).toBeUndefined()
     expect(rig.thread!.isIn).toBe(true)
