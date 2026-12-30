@@ -233,20 +233,31 @@ test("a large volume whose root records are gone is refused without reading it f
   expect(bytes).toBeLessThan(2 * SEGMENT)
 })
 
+type Arrives = (write: Write) => boolean
+/** How a flush can have arrived: whole, not at all, or without its root records. Each way leaves another disk. */
+function waysOf(writes: readonly Write[]): readonly Arrives[] {
+  const ways: Arrives[] = [() => true, () => false]
+  if (writes.some(isRoot) && !writes.every(isRoot)) ways.push((write) => !isRoot(write))
+  return ways
+}
+/** Every choice of one way for each of these flushes. */
+const cutsOf = (flushes: readonly (readonly Write[])[]): readonly (readonly Arrives[])[] =>
+  flushes.reduce<readonly (readonly Arrives[])[]>(
+    (cuts, writes) => cuts.flatMap((cut) => waysOf(writes).map((way) => cut.concat(way))),
+    [[]],
+  )
+
 test("a volume opens after every power cut that undoes some of the last flushes, however young it is", () => {
   for (let count = 0; count <= 2 * APART; count++) {
     const { file, flushOf } = commits(count)
     const flushes = file.steps.length - 1
-    // Each of the last flushes is there, or missing, or there without root records.
-    for (let cut = 0; cut < 3 ** APART; cut++) {
-      const wayOf = (step: number): number => Math.floor(cut / 3 ** (flushes - 1 - step)) % 3
-      const left = file.after((step, write) => {
-        if (step < flushes - APART) return true
-        return step < flushes && [true, false, !isRoot(write)][wayOf(step)]!
-      })
-      const { store } = volume(left)
-      const sure = flushOf.filter((step) => step > 0 && step < flushes - APART).length
-      expect(lookAll(store, sure)).toEqual(Array.from({ length: sure }, (_, i) => i + 1))
+    const unsure = Math.max(0, flushes - APART)
+    const sure = flushOf.filter((step) => step > 0 && step < unsure).length
+    const wanted = Array.from({ length: sure }, (_, i) => i + 1)
+    for (const cut of cutsOf(file.steps.slice(unsure, flushes))) {
+      const left = file.after((step, write) => step < unsure || !!cut[step - unsure]?.(write))
+      // The same tables each time: a Wasm memory for each of so many mounts takes longer than all the rest.
+      expect(lookAll(reopen(readVolume(left)).store, sure)).toEqual(wanted)
     }
   }
 })
