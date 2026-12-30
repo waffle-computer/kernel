@@ -66,6 +66,7 @@ const WANTED = [
   [FS, "path_open_mode"],
   [FS, "path_truncate"],
   [FS, "sync"],
+  [WASI, "fd_allocate"],
   [WASI, "fd_filestat_set_size"],
   [WASI, "fd_filestat_set_times"],
   [WASI, "fd_pread"],
@@ -555,6 +556,8 @@ export const setTimesOpen = (h: Hand, fd: number, which: number = BOTH_TIMES): n
   made(h, WASI, "fd_filestat_set_times", fd, ...TIMES, which)
 export const seek = (h: Hand, fd: number, offset: number, whence: number = Whence.SET): number =>
   made(h, WASI, "fd_seek", fd, BigInt(offset), whence, OUT)
+export const allocate = (h: Hand, fd: number, offset: number, length: number): number =>
+  made(h, WASI, "fd_allocate", fd, BigInt(offset), BigInt(length))
 export const resize = (h: Hand, fd: number, size: number): number =>
   made(h, WASI, "fd_filestat_set_size", fd, BigInt(size))
 export const truncate = (h: Hand, path: string, size: number): number =>

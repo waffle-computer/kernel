@@ -12,11 +12,11 @@ use crate::pages::{
     DIRECT, DOUBLE, Extent, Halt, LARGEST, Spared, first_of_map, give_back, missing_map,
     page_index, page_to_write, pages_of, place_of, small_step, word_of,
 };
-use crate::writes::{clear_past_end, target_of};
+use crate::writes::{Stopped, clear_past_end, target_of, write_edit};
 use abi::Reply;
 use abi::allocation::{ADDED, CONTENTS, NEEDED, NEW_MAPS};
 use abi::layout::{Errno, FileKind, store, told};
-use ground::edit::{Edit, edit};
+use ground::edit::Edit;
 use ground::host;
 use ground::ids::InodeId;
 use ground::tables::store::Place;
@@ -44,7 +44,7 @@ pub extern "C" fn allocate(
     let (me, mut outside) = begin(caller);
     let ms = host::now(&outside);
     let step = Step(how);
-    let result = edit(&mut outside, me.worker, |edit| {
+    let result = write_edit::<false, _>(&mut outside, me.worker, |edit| {
         let file = opened(me, fd, step)?;
         let row = file.row();
         if offset < 0 || length <= 0 {
@@ -80,7 +80,11 @@ pub extern "C" fn allocate(
         Ok(0)
     });
     result
-        .map_err(|halt| stop_of(halt, &mut outside, me, fd, step))
+        .map_err(|stop| match stop {
+            Stopped::Halt(halt) => stop_of(halt, &mut outside, me, fd, step),
+            // Unlike a write, an allocation cannot return a shorter count.
+            Stopped::Room(_) => Errno::ENOSPC.into(),
+        })
         .into()
 }
 

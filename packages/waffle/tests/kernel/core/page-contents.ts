@@ -35,6 +35,7 @@ import { answerAll, type Cases, type Findings, fileRow, runCases } from "./findi
 import { standsFor } from "./image.ts"
 import { leaveNote } from "./page-terminals.ts"
 import { OwnPage } from "./own-page.ts"
+import { allocate, close, open } from "./programs.ts"
 import { Dice } from "./dice.ts"
 import { chooseCore } from "./version.ts"
 
@@ -270,6 +271,22 @@ function compete(f: Findings, pages: number, takeLock: boolean): void {
 }
 
 const cases: Cases = {
+  "allocation reclaims the closed file before refusing a full memory volume"(f) {
+    const pages = 5
+    const size = pages * PAGE
+    const h = mounted(pages)
+    const page = new OwnPage(h.world)
+    const fd = open(h, NAME, Open.CREAT)
+    f.isTrue("open the allocation target", fd >= 0)
+    leaveClosed(f, h, page, pages)
+    f.equal("allocate the reclaimed pages", allocate(h, fd, 0, size), 0)
+    f.equal("the file grew", h.look(NAME).size, size)
+    f.equal("the last close finished", h.head(Head.DYING), 0)
+    f.equal("the mount is full again", allocate(h, fd, size, 1), Errno.NOSPC)
+    f.equal("no extra growth", h.look(NAME).size, size)
+    f.equal("close", close(h, fd), 0)
+    f.isWhole(h)
+  },
   [COMPETING](f) {
     for (const pages of [1, 5]) {
       compete(f, pages, false)
