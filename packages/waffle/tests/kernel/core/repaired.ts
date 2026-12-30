@@ -23,7 +23,7 @@ import {
   THREAD_OVER,
 } from "../../../kernel/tables/layout.ts"
 import { MaskChange } from "../../../kernel/tables/process.ts"
-import { PAGE } from "../../../kernel/tables/store.ts"
+import { HandleField, PAGE } from "../../../kernel/tables/store.ts"
 import { Change, ALL_CHANGES, Bit } from "../../../kernel/tables/watches.ts"
 import { Flag, SIGNAL_RECORD } from "../../../kernel/tables/events.ts"
 import {
@@ -33,7 +33,6 @@ import {
   PtyFlag,
   TermiosWord,
 } from "../../../kernel/tables/termios.ts"
-import { Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { AT_CWD, LONG, stopClock, USERS, WORKER } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
@@ -79,8 +78,9 @@ const FIRST_THREAD = 1
 /** Which of the first processes belong to somebody else than root, and the one that is number 1 where there is one. */
 const [FIRST, OWNER, STRANGER] = [0, 1, 3]
 const EVERYBODY = -1
-/** Two names of one file, and what is said of a name that is gone. */
-const [FIRST_NAME, SECOND_NAME, REMOVED] = ["/open/a", "/open/d/second", "removed"]
+/** Two names of one file, and what is said of a name that is gone. Linux says the name that it had before the last word. */
+const [FIRST_NAME, SECOND_NAME, REMOVED] = ["/open/a", "/open/d/second", "/ (deleted)"]
+const linkOf = (fd: number): string => `/proc/self/fd/${fd}`
 /** Where `waitid` writes the time of the child, in nanoseconds. */
 const TIME_IN_INFO = 24
 const NS_PER_UNIT = 10_000n
@@ -133,11 +133,14 @@ function isAt(
 /** The file `/open/a` with a second name in another directory, and what `/proc/self/fd` says of the files that somebody opens. */
 class Named {
   readonly h: Hand
+  private readonly program: Program
   constructor(
     readonly f: Findings,
     isDurable: boolean,
   ) {
     this.h = new Hand(isDurable)
+    this.h.addProc()
+    this.program = new Program(this.h)
     this.does("link", link(this.h, FIRST_NAME, SECOND_NAME))
   }
   does(what: string, errno: number): void {
@@ -149,12 +152,17 @@ class Named {
     return fd
   }
   has(what: string, fd: number, name: string): void {
-    this.isOf(what, this.h.row(fd, F.Target), name)
+    this.f.equal(what, this.program.readlink(linkOf(fd)), name)
   }
-  isOf(what: string, handle: number, name: string): void {
-    const { files } = this.h.world
-    const said = files.pathOfOpen(files.inoOf(handle), handle)
-    this.f.equal(what, said === -StoreErrno.NOENT ? REMOVED : said, name)
+  /** A start has no descriptor for its file. So its name has to be noted as for a descriptor that was opened by it. */
+  isAs(what: string, handle: number, fd: number): void {
+    this.f.equal(what, this.noteOf(handle), this.noteOf(this.h.row(fd, F.Target)))
+  }
+  private noteOf(handle: number): number {
+    const { store, at } = this.h.world
+    const row = at.handle + handle * HandleField.WORDS
+    if (store[row + HandleField.INODE] === 0) throw new Error(`handle ${handle} is not open`)
+    return store[row + HandleField.DIR_AT]!
   }
 }
 /** A file in a volume in memory that has room for `pages` pages. */
@@ -798,16 +806,25 @@ const cases: Cases = {
     const { calls, kernel } = h.world
     const programs = programsFor(calls)
     h.chmod(FIRST_NAME, 0o755)
+    const [one, two] = [n.open(FIRST_NAME), n.open(SECOND_NAME)]
     const by = new Unfinished(h.task.slot)
     const found = openedProgram(calls, programs.open(h.task, SECOND_NAME, by))
-    n.isOf("the open one", found.handle, SECOND_NAME)
+    n.has("the first name", one, FIRST_NAME)
+    n.has("the second name", two, SECOND_NAME)
+    n.isAs("the open one", found.handle, two)
     n.does("keep", programs.keep(h.task.slot, found.handle))
     const kept = kernel.fileWord(kernel.proc(h.task.slot, P.Uses) - 1, F.Target)
-    n.isOf("the one that is kept", kept, SECOND_NAME)
+    f.isTrue("a handle of its own is kept", kept !== found.handle)
+    n.isAs("the one that is kept", kept, two)
     programs.close(h.task.slot, found.handle, by)
     expectProgramClosed(calls, found.handle)
     n.does("rename", rename(h, SECOND_NAME, "/open/moved"))
-    n.isOf("after a rename", kept, "/open/moved")
+    n.has("after a rename", two, "/open/moved")
+    n.has("the first name still", one, FIRST_NAME)
+    n.isAs("the one that is kept, after a rename", kept, two)
+    n.does("unlink", unlink(h, "/open/moved"))
+    n.has("after unlink", two, REMOVED)
+    n.isAs("the one that is kept, after unlink", kept, two)
     h.world.programs.releaseFiles(h.task.slot)
     f.isWhole(h)
   },
@@ -838,11 +855,9 @@ const cases: Cases = {
   "the links of `/proc` say the name of an open file and pass it on, also while somebody watches"(
     f,
   ) {
-    const linkOf = (fd: number): string => `/proc/self/fd/${fd}`
     for (const isWatched of [false, true]) {
       const n = new Named(f, false)
       const { h } = n
-      h.addProc()
       eventsOf(h.world)
       const program = new WatchProgram(h)
       const says = (what: string, fd: number, name: string): void =>

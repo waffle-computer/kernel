@@ -1,6 +1,6 @@
 /** The cases of `repaired.ts` about files: how much room they take, and what a caller may ask about them. */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Clock, ENXIO, FdFlag, Open } from "../../../kernel/abi/wire.ts"
+import { Clock, ENXIO, FdFlag, FT_CHAR, Open } from "../../../kernel/abi/wire.ts"
 import { NO_STRINGS } from "../../../kernel/abi/exec-request.ts"
 import { NO_ADAPTER } from "../../../kernel/late/adapted.ts"
 import { MemoryBudget } from "../../../kernel/worker/instances/memory-budget.ts"
@@ -42,6 +42,8 @@ const PAGE_BLOCKS = 8
 /** Of the pages of a file so many have their places in the inode, and so many more in the first page of its map. */
 const [DIRECT, MAPPED] = [7, 1024]
 const HOLES = "/open/holes"
+/** The number of a device that nobody knows. */
+const NO_DRIVER = 1 << 20
 /** For `stat` of a link, and not of what it leads to. */
 const ITSELF = 0
 
@@ -156,7 +158,11 @@ export const fileCases: Cases = {
     const h = new Hand(false)
     const program = new Program(h)
     const path = "/open/unknown"
-    f.equal("device", h.world.files.device(path, 1 << 20), 0)
+    const { root } = h.world
+    root.device(path, NO_DRIVER)
+    const { type, rdev } = root.look(path)
+    f.equal("what it is", type, FT_CHAR)
+    f.equal("which device it is", rdev, NO_DRIVER)
     f.equal("open", program.open(path), ENXIO)
     f.equal("only its name", program.open(path, 0, 0, Open.PATH), 0)
     f.isWhole(h)
