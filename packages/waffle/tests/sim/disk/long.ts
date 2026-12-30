@@ -12,8 +12,15 @@ const [VOLUME, ORDER] = [6_000, 2_000] as const
 /** About ten times as many as it takes on average. */
 const FAULT_SEEDS = 2_000
 
-const SWEEP = join(import.meta.dir, "sweep.ts")
-const TORN_PAIRS = join(import.meta.dir, "torn-pairs.ts")
+/** The fixed lists on one core, by the programs in `folder`. No name has a comma, because `--only` takes several. */
+export function fixedLists(folder: string, suffix = ""): readonly Part[] {
+  const [sweep, tornPairs] = [join(folder, "sweep.ts"), join(folder, "torn-pairs.ts")]
+  return [
+    listOf(`pairs of torn root records${suffix}`, tornPairs),
+    listOf(`refused writes and torn root records${suffix}`, tornPairs, "--refused"),
+    listOf(`a stop at every step of every case up to 100 of each${suffix}`, sweep),
+  ]
+}
 
 const seeds = (suites: readonly Suite[], count: number): readonly Part[] =>
   suites.map((suite) => seedsOf(suite, count))
@@ -39,7 +46,5 @@ export const diskParts = searchParts(lateSuites, turnSuites, leftOutSuite).conca
   seedsOf(promptSuite, VOLUME),
   seeds(tornSuites, VOLUME),
   seedsOf(orderSuite, ORDER),
-  listOf("pairs of torn root records", TORN_PAIRS),
-  listOf("refused writes and torn root records", TORN_PAIRS, "--refused"),
-  listOf("a stop at every step of every case, up to 100 of each", SWEEP),
+  fixedLists(import.meta.dir),
 )

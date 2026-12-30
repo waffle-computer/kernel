@@ -4,7 +4,8 @@
  * change that is only half done.
  */
 import { Condemned } from "../../../../kernel/tables/process.ts"
-import { Files, Kernel, SharedLock } from "../../../kernel/core.ts"
+import { WorkerInRust } from "../../../../kernel/core/host/worker-in-rust.ts"
+import { Files, SharedLock } from "../../../kernel/core.ts"
 import { G, PAGE_OWNER, WORD_BYTES } from "../../../../kernel/tables/layout.ts"
 import { onlyWaits, PairInRust } from "../../rust/core.ts"
 import type { Context, Subject, WasmContext } from "../../threads.ts"
@@ -85,7 +86,7 @@ function oneChange(context: Context<TurnsPlan>): () => void {
 /** The same in Rust. It has no pauses in the middle but those of its accesses. */
 function oneInRust(context: Context<TurnsPlan>, wasm: WasmContext): () => void {
   const { me, memories } = context
-  const kernel = new Kernel(memories[0]!, AT, me)
+  const kernel = new WorkerInRust(memories[0]!, AT, me)
   listened(kernel.mutex, context)
   onlyWaits(kernel)
   const pair = new PairInRust(kernel, wasm, FIRST * WORD_BYTES, seenBy(me) * WORD_BYTES)

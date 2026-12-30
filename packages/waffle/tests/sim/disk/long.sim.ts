@@ -1,10 +1,12 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { tally } from "../../../../../tools/waffle-sim/tests/suites/tally.ts"
 import type { Suite } from "../engine.ts"
-import { faultIn } from "../long-run.ts"
+import { faultIn, listOf, type Part, runParts } from "../long-run.ts"
+import { Outcome } from "../outcome.ts"
+import { Ending } from "./ending-program.ts"
 
 const SUITES = join(import.meta.dir, "../../../../../tools/waffle-sim/tests/suites")
 const LONG = join(import.meta.dir, "../long.ts")
@@ -13,14 +15,14 @@ const FAULT = "split-add"
 const HANG_MS = 4_000
 
 test.each([
-  ["main.ts", true],
+  ["main.ts", Outcome.COMPLETE],
   // Each process finds it, and then ends with an error of its own.
-  ["bad-exit.ts", false],
-])("a long run looks for a fault with %s, and the answer is %p", async (program, isRight) => {
+  ["bad-exit.ts", Outcome.FAILED],
+])("a long run looks for a fault with %s, and the answer is %p", async (program, outcome) => {
   const out = await mkdtemp(join(tmpdir(), "waffle-long-"))
   try {
     const part = faultIn(tally as Suite, FAULT, 20, join(SUITES, program))
-    expect(await part.run({ seed: 0n, jobs: 2, seconds: Infinity, out })).toBe(isRight)
+    expect(await part.run({ seed: 0n, jobs: 2, seconds: Infinity, out })).toBe(outcome)
   } finally {
     await rm(out, { recursive: true, force: true })
   }
@@ -43,4 +45,35 @@ test.each([
   })
   expect(await new Response(run.stderr).text()).toContain(value.split(",").at(-1)!)
   expect(await run.exited).toBe(1)
+})
+
+const ENDING_PROGRAM = join(import.meta.dir, "ending-program.ts")
+const [LIMIT, NO_LIMIT] = [60, Infinity] as const
+const runFor = (seconds: number) => ({ seed: 0n, jobs: 2, seconds, out: "" })
+test.each([
+  [[Ending.COMPLETE], NO_LIMIT, Outcome.COMPLETE],
+  [[Ending.COMPLETE], LIMIT, Outcome.COMPLETE],
+  [[Ending.COMPLETE, Ending.CUT_OFF], LIMIT, Outcome.CUT_OFF],
+  // Nobody has asked for a part of it.
+  [[Ending.COMPLETE, Ending.CUT_OFF], NO_LIMIT, Outcome.FAILED],
+  [[Ending.CUT_OFF, Ending.FAILED], LIMIT, Outcome.FAILED],
+  [[Ending.COMPLETE, Ending.SILENT], LIMIT, Outcome.FAILED],
+  [[Ending.COMPLETE, Ending.BREAKS], LIMIT, Outcome.FAILED],
+] as const)("a list whose shares end %j in %p s is %s", async (endings, seconds, outcome) => {
+  expect(await listOf("a list", ENDING_PROGRAM, ...endings).run(runFor(seconds))).toBe(outcome)
+})
+
+const endsAs = (outcome: Outcome): Part => ({ name: outcome, run: async () => outcome })
+test.each([
+  [[Outcome.COMPLETE, Outcome.COMPLETE], Outcome.COMPLETE, "complete, 2 of 2 parts"],
+  [[Outcome.CUT_OFF, Outcome.COMPLETE], Outcome.CUT_OFF, "cut off, 1 of 2 parts"],
+  [[Outcome.FAILED, Outcome.COMPLETE], Outcome.FAILED, "failed has failed, so the rest"],
+] as const)("the last line of a long run with %j says %s", async (parts, outcome, says) => {
+  const log = spyOn(console, "log").mockImplementation(() => {})
+  try {
+    expect(await runParts(parts.map(endsAs), runFor(LIMIT))).toBe(outcome)
+    expect(log.mock.calls.at(-1)![0]).toContain(says)
+  } finally {
+    log.mockRestore()
+  }
 })

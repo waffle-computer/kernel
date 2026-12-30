@@ -283,8 +283,11 @@ The scheduler lets one access happen after the other, in the order of the progra
 engines and processors that move plain reads and writes, and nothing about bugs in an engine.
 
 The simulator rewrites a program so that `a[i]` is a step when `a` is shared memory, also in `a?.[i]`,
-`a[i] += 1` or a default. Some forms can't be rewritten, such as `a[i] ||= 1` and `const { 5: x } = a`, and
-are refused when the program is built. `fill`, `slice` and `set` copy in two steps, so others may find them
+`a?.b[i]`, `a[i] += 1` or a default. Without an `a`, `a?.b[i]` reads neither the field nor `i`, as in the language.
+Some forms can't be rewritten, such as `a[i] ||= 1`, `a?.b.c[i]` and `const { 5: x } = a`, and are refused when
+the program is built. A `DataView` on shared memory offers only `getUint32` of a whole word, at an address
+that is a multiple of four and with `true` for little-endian. That is one step, like a read of an `Int32Array`. Its other
+reads and all its writes are refused when they run. `fill`, `slice` and `set` copy in two steps, so others may find them
 half done. Nobody ends between the two, and nobody's code is cut off there, as in a browser. `copyWithin`,
 and `set` from shared memory to shared memory, first read in two steps and then write in two. Other functions
 that go through a whole array, such as `indexOf` and `Object.values`, are refused when they run. Other ways
@@ -422,12 +425,28 @@ What these suites do not see:
 `bun run sim:long` is for a new version of the volume, of its lock, of the kernel's lock or of a part of the
 kernel that has a suite. It runs many more seeds than the short commands, all lists of orders, pairs of torn root
 records, and the fixed cases of the disk again with one more crash or failure at each of the first 100
-steps. `--list` prints the parts. That is about ten hours of work for one process. It stops at the first
-failure and prints the seed or the case, and the command that repeats it.
+steps. `--list` prints the parts. It stops at the first failure and prints the seed or the case, and the
+command that repeats it.
+
+The pairs of torn root records, the refused writes and that last list of about 950,000 points run on either core.
+`tests/sim/disk/sweep-list.ts` and `disk/torn-pair-list.ts` are the lists, and `sweep.ts` and `torn-pairs.ts` in `disk/`
+and `rust/` run them with one core each. With the core in Rust the parts have `in-rust` behind their names, and
+`--only in-rust` takes them too. In Rust the points take 40 to 100 hours of processor time, depending on the
+computer, and the other two lists about two and a half. Some points fail for faults of the store that are known.
+`disk/known-points.ts` lists each with the exact way it fails. It is a failure too when such a point passes, fails in
+another way, or isn't there any more because its turn has fewer steps. The runs that only count the steps have to pass as well.
+
+To go on past a failure, run the program itself with `--all`:
+
+```sh
+BUN_JSC_useWasmFastMemory=0 bun packages/waffle/tests/sim/rust/sweep.ts --all --part 0/4
+```
 
 The seeds begin at a number from the hash of the commit, so a new commit gets new ones and a repeated
 run gets the same. `--seed` chooses another number, `--only` runs some of the parts, and `--seconds 60`
-shows each for a minute.
+gives each a minute. A part that the clock stops says `cut off after N of M`, and the last line of the run
+says `complete` or `cut off`, with the number of parts that went through all they have. Being cut off is a success
+only with `--seconds`. Without it, a list that ends early has failed.
 
 ### Plant a fault
 

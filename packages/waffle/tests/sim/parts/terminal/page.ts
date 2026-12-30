@@ -3,9 +3,10 @@ import { Notices } from "../../../../kernel/page/own/notices.ts"
 import { type Mortal, Undertaker } from "../../../../kernel/page/burial.ts"
 import { type Screen, Screens } from "../../../../kernel/terminals/screen.ts"
 import { Typed as Keys } from "../../../../kernel/terminals/typed.ts"
-import { type Kernel, KernelRows } from "../../../kernel/core.ts"
+import type { PageOwner } from "../../../../kernel/core/page-in-rust.ts"
+import { Kernel, KernelRows } from "../../../kernel/core.ts"
 import { P, ProcState } from "../../../../kernel/tables/layout.ts"
-import { type Look, lookInRust, terminalsOfPage } from "../../rust/core.ts"
+import { type Look, lookInRust } from "../../rust/core.ts"
 import type { Context } from "../../threads.ts"
 import { type HasWords, PAGES_WORKER, processWord } from "../tables.ts"
 import { keysOf } from "./letters.ts"
@@ -25,7 +26,7 @@ const GIVES_UP_MS = 15_000
 const delay = (ms: number): Promise<void> => new Promise((resolve) => void setTimeout(resolve, ms))
 
 export class Page {
-  private readonly kernel: Kernel
+  private readonly kernel: PageOwner
   /** With the core in Rust. */
   private readonly look: Look | undefined
   private readonly undertaker: Undertaker
@@ -50,7 +51,7 @@ export class Page {
     this.look = wasm && lookInRust(kernel, wasm)
     this.undertaker = new Undertaker(kernel)
     this.notices = new Notices(kernel.words)
-    this.screens = new Screens(terminals ?? terminalsOfPage(kernel), this.notices)
+    this.screens = new Screens(terminals, this.notices)
     this.screen = this.screens.attach(TERMINAL, this.keys, true)
     this.shown = this.later(this.show())
     for (let number = 0; number < workersOf(context.plan); number++) this.settle(number)
@@ -168,8 +169,8 @@ export class Page {
   /** Reads the terminal's row, which begins at `row` in these words, when nobody is in the middle of a change. */
   private async withRow(read: (tables: HasWords, row: number) => void): Promise<void> {
     const { kernel, look } = this
-    if (!look) return void (await kernel.whenTaken(() => read(kernel, ROW)))
-    const words = await kernel.whenFree(() => look(ROW, T.Rules))
+    if (kernel instanceof Kernel) return void (await kernel.whenTaken(() => read(kernel, ROW)))
+    const words = await kernel.whenFree(() => look!(ROW, T.Rules))
     read({ words }, 0)
   }
   /** What the terminal says in the end. With the lock, or somebody may be about to change it. */
