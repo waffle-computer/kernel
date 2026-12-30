@@ -11,8 +11,8 @@ import { holdLife } from "../../../store/disk/disk-watch.ts"
 import { FileInMemory } from "../../../store/disk/memory-file.ts"
 import { openInMemory } from "../../../store/disk/volume.ts"
 import { type GiveBack, isTaken } from "../../../store/disk/web-locks.ts"
-import { DISK_OWNER } from "../../tables/layout.ts"
-import { diskFrom, type DiskParts, Kernel, wordsOf } from "../../core.ts"
+import type { TableOwner } from "../../core/host/table-owner.ts"
+import { type DiskParts, wordsOf } from "../../core.ts"
 import { TABLES_VERSION } from "../../tables-version.ts"
 import { eraseVolume } from "../disk-erase.ts"
 import type {
@@ -28,7 +28,7 @@ import type {
 } from "../disk-messages.ts"
 import { foundIn, mountVolume } from "../disk-mount.ts"
 import { lookFirst, openOwn, openThere, type OwnVolume, takeAgain } from "../disk-open.ts"
-import { partsOf } from "../../core/disk/parts.ts"
+import { type DiskStart, diskStart } from "../../core/disk/parts.ts"
 import { progressTeller, ToldFile } from "../disk-progress.ts"
 import { diskSleep, keepSaving, STORE_OWNER } from "../disk-sleep.ts"
 import { troubleOf } from "../disk-trouble.ts"
@@ -40,16 +40,14 @@ type Setup = OwnDiskSetup | MemorySetup
 const going = Promise.withResolvers<void>()
 /** Until go-ahead, no asynchronous wait may keep a copy of these references. */
 let pending: Setup | undefined
-let first: { readonly kernel: Kernel; readonly begin?: () => DiskParts } | undefined
+let first: DiskStart | undefined
 let taken = false
 
 /** This Worker serves one start. Until go-ahead another Worker may replace it and use the same area. */
 function prepare({ version, prepare: core, at, bell }: PrepareDisk): void {
   if (version !== TABLES_VERSION) return
   try {
-    const kernel = new Kernel(wordsOf(core), at, DISK_OWNER, bell)
-    const begin = diskFrom(core, kernel)
-    if (begin) first = { kernel, begin }
+    first = diskStart({ memory: wordsOf(core), at, core, bell })
   } catch {
     // A failed speculation is retried with the actual setup, where the page can hear the error.
   }
@@ -86,7 +84,6 @@ async function serve(
     if (!pending) return
     if (!(await isTaken(navigator.locks, pageLock))) return post({ otherLocks: true })
     if (!pending) return
-    first ??= { kernel: new Kernel(pending.memory, pending.at, DISK_OWNER, pending.bell) }
     await holdLife(life)
     if (!pending) return
     post({ here: true })
@@ -94,12 +91,12 @@ async function serve(
     const opened = volume && (await openOwn(look)(volume.name, volume.patience, tellStage))
     // A page that has given this Worker up may have another one with the same place in the tables.
     await going.promise
-    if (!pending || !first) return
+    if (!pending) return
     const setup = pending
-    const { kernel, begin } = first
+    const { kernel, begin } = first ?? diskStart(setup)
     pending = undefined
     first = undefined
-    parts = begin ? begin() : partsOf(setup.core, kernel)
+    parts = begin()
     if (setup.name === undefined) await serveMemory(setup, kernel, parts)
     else await serveVolume(setup, kernel, parts, opened!)
   } catch (error) {
@@ -117,7 +114,7 @@ async function tellSign(look: FirstLook): Promise<void> {
 }
 async function serveVolume(
   setup: OwnDiskSetup,
-  kernel: Kernel,
+  kernel: TableOwner,
   { make, answered }: DiskParts,
   { file: opened, giveBack }: OwnVolume,
 ): Promise<void> {
@@ -141,7 +138,7 @@ async function serveVolume(
 /** The same with a file that is only here. */
 async function serveMemory(
   { memory, at, memoryPages }: MemorySetup,
-  kernel: Kernel,
+  kernel: TableOwner,
   { make, answered }: DiskParts,
 ): Promise<void> {
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)

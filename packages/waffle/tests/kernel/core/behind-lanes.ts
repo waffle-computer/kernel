@@ -275,24 +275,31 @@ export function two(lanes = new Lanes()): {
   return { lanes, first, second, reads, writes, disturb }
 }
 /** Each step of this call finds that somebody else has the lock, and is made again when that is over. */
-export function busyAt(lanes: Lanes, call: string): void {
-  const disturb = busyEveryOtherTry(lanes)
+export function busyAt(lanes: Lanes, call: string): () => number {
+  const { disturb, waits } = busyEveryOtherTry(lanes)
   lanes.onCall = (name) => {
     if (name === call) disturb()
   }
+  return waits
 }
-export function busyEveryOtherTry(lanes: Lanes): () => void {
+export function busyEveryOtherTry(lanes: Lanes) {
   const { kernel, words, at } = lanes.h.world
   const lock = at.base + Head.LOCK
-  const update = kernel.update.bind(kernel)
-  // JavaScript waits for the lock there, and meanwhile the other one gives it back.
-  kernel.update = (change) => {
+  const awaitLock = kernel.awaitLock.bind(kernel)
+  // The holder is simulated in this thread. A missing release must fail instead of sleeping on it.
+  kernel.mutex.mayPark = false
+  let count = 0
+  kernel.awaitLock = () => {
     words[lock] = 0
-    return update(change)
+    count++
+    awaitLock()
   }
   let tries = 0
-  return () => {
-    if (tries++ % 2 === 0) words[lock] = OTHER + 1
+  return {
+    disturb() {
+      if (tries++ % 2 === 0) words[lock] = OTHER + 1
+    },
+    waits: () => count,
   }
 }
 export const areOf = (bytes: Uint8Array, byte: number): boolean =>

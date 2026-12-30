@@ -1,7 +1,7 @@
 /** When the parent of a stopped program hears of it: once none of its threads runs, so nothing comes from it afterwards. */
 import { ProgramStarts } from "../program-start.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
-import { KernelError } from "../../../kernel/page/own/kernel-error.ts"
+import { KernelError } from "../../../kernel/tables/kernel-error.ts"
 import { Core } from "../core/builds.ts"
 import { childNews, condemn, signalFrom } from "./children.ts"
 import { createHost, endProcess, forkProcess, ProcessCalls } from "../processes.ts"

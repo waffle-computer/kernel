@@ -1,9 +1,9 @@
 /** Process calls made by the test host. An unfinished Rust call must never run a second time in TypeScript. */
 import { expect } from "bun:test"
-import { Answer, WaitHow } from "../../../kernel/core/shared-numbers.ts"
+import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { required } from "../../../kernel/core/starting-in-rust.ts"
 import type { Kernel } from "../core.ts"
-import { WaitEvent, WaitFor } from "../../../kernel/tables/process.ts"
+import { WaitHow, WaitEvent, WaitFor } from "../../../kernel/tables/process.ts"
 
 export function signalFrom(kernel: Kernel, from: number, pid: number, signal: number): void {
   const { core } = kernel

@@ -4,7 +4,7 @@
  * also when it is ended. A dropped instance counts no more, though the browser frees its memory only when it collects.
  */
 import { ForRoom, type Rounds, type Task } from "../task/task.ts"
-import type { Kernel } from "../../core.ts"
+import type { WorkerKernel as Kernel } from "../binding.ts"
 import type { MemoryLimits, MemoryRoom } from "../../tables/process.ts"
 import { dropLarge, type Image, PAGE, type Program, sizeOf } from "../program.ts"
 import { isExhausted, mayPass, NoRoom, NotHeardYet, reasonOf } from "./refusal.ts"
@@ -279,6 +279,6 @@ export class MemoryBudget {
   private reserveIn(most: number, pages: number): boolean {
     const { kernel } = this
     const has = kernel.memoryHeld() + kernel.sharedHeld()
-    return has + pages <= most && kernel.reserveMemory(pages, most)
+    return has + pages <= most && kernel.changes.reserveMemory(pages, most)
   }
 }

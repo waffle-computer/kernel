@@ -2,7 +2,8 @@
  * How the page ends a Worker without leaving anything half done, for the kernel's tables and the file store
  * alike: mark it, end its processes, stop it, wait for proof that it is gone, then use its number again.
  */
-import { loseDisk, type Files, type Kernel } from "../core.ts"
+import type { TableOwner } from "../core/host/table-owner.ts"
+import { loseDisk } from "../../store/disk/answers.ts"
 
 export interface Mortal {
   readonly worker: Worker
@@ -36,12 +37,7 @@ export class Undertaker {
   /** The whole system was given up, so nobody uses these numbers again, and nobody here waits for the lock any more. */
   isOver = false
   private readonly isPointless = (): boolean => this.isOver
-  constructor(
-    private readonly kernel: Kernel,
-    private readonly files: Files,
-  ) {
-    kernel.handles = files
-  }
+  constructor(private readonly kernel: TableOwner) {}
 
   /** End a Worker that may be alive and well. Nobody has to wait for the browser to stop it. */
   async condemn(target: Mortal): Promise<Burial> {
@@ -97,10 +93,10 @@ export class Undertaker {
   }
   /** The disk Worker is gone. Nothing is saved any more, and whoever waits for it is told so. */
   async loseDisk(owner: number): Promise<void> {
-    const { files, kernel, isPointless } = this
+    const { kernel, isPointless } = this
     const { core } = kernel
     core?.takeOver(owner)
-    loseDisk(files.w, files.at, owner + 1)
+    loseDisk(kernel.words.subarray(kernel.at.base), kernel.at, owner + 1)
     // What it was bringing or taking away. Until this is done, whoever needs it hears that the disk is gone.
     if (core) await kernel.whenFree(() => core.loseDisk(), Infinity, isPointless)
     await this.wakeDiskWaiters()

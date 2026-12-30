@@ -137,7 +137,7 @@ function mortal(
   const cleanUp = async (): Promise<void> => {
     const page = await besideHost(host, PAGE_OWNER)
     const gone = Promise.resolve()
-    await new Undertaker(page.kernel, page.files).find({ number: ENDING, gone })
+    await new Undertaker(page.kernel).find({ number: ENDING, gone })
   }
   return { other, end, cleanUp }
 }

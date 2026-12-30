@@ -1,7 +1,7 @@
 /** What the page does in the files for the system itself. */
 import type { Files, PageFilesInRust, Refused } from "../../core.ts"
 import { newStat, ROOT_INO, type Stat, Errno } from "../../tables/files.ts"
-import { KernelError } from "./kernel-error.ts"
+import { KernelError } from "../../tables/kernel-error.ts"
 
 /** Those of a page can have the core in Rust. */
 type SomeFiles = Files & { readonly inRust?: PageFilesInRust | undefined }

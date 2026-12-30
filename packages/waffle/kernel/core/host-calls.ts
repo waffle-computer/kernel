@@ -7,8 +7,9 @@ import {
   type MemoryNeeds,
   type MemoryRoom,
   WaitResult,
+  PipeEnds,
 } from "../tables/process.ts"
-import type { Kernel } from "../core-ts/combined/kernel/kernel.ts"
+import type { SharedLock } from "../tables/shared-lock.ts"
 import { Errno, FIRST_UMASK, HOME, type Job, NONE } from "../tables/layout.ts"
 import type { BrokenTables } from "./broken-tables.ts"
 import { sharedNow } from "../../store/clock.ts"
@@ -24,7 +25,6 @@ import {
   Claimed,
   OpenHas,
   OpenHow,
-  PipeEnds,
   SocketFacts,
   SpawnHow,
   Step,
@@ -177,6 +177,7 @@ export interface KernelExports {
   close(caller: number, fd: number): number
   close_with_exec(caller: number, fd: number, closes: number): number
   dup(caller: number, fd: number, target: number, exact: number, closesWithExec: number): number
+  pipe(caller: number, flags: number): number
   pipes(caller: number, count: number, deferred: number): number
   input_demand(caller: number, fd: number): number
   open_staged(caller: number, flags: number, how: number, mode: number, bytes: number): number
@@ -871,7 +872,7 @@ export abstract class HostCalls {
     return answer
   }
   /** A hint can give up on a read, but its handle must go back. Burial takes over if the Worker stops. */
-  async forgetAhead(handle: number, lock: Kernel["mutex"]): Promise<void> {
+  async forgetAhead(handle: number, lock: Pick<SharedLock, "again" | "isRetired">): Promise<void> {
     const caller = this.caller(HOME)
     const close = () => this.calls.forget_program(caller, handle)
     const reap = () => this.calls.reap(caller)
@@ -913,7 +914,13 @@ export abstract class HostCalls {
     return this.ask("close_with_exec", this.caller(slot), fd, Number(false))
   }
   /** The new descriptor or a negative errno, or `undefined` when TypeScript has to do it. */
-  dup(...[slot, fd, target, exact, closesWithExec]: Parameters<Kernel["dup"]>): number | undefined {
+  dup(
+    slot: number,
+    fd: number,
+    target: number,
+    exact: boolean,
+    closesWithExec: boolean,
+  ): number | undefined {
     const how = [Number(exact), Number(closesWithExec)] as const
     return this.freeing("dup", this.caller(slot), fd, target, ...how)
   }

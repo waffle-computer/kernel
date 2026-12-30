@@ -344,7 +344,8 @@ class Page {
     }
     this.kernel = kernel
     this.files = files
-    this.undertaker = new Undertaker(kernel, files)
+    kernel.handles = files
+    this.undertaker = new Undertaker(kernel)
   }
   async run(): Promise<void> {
     const { lives, disk, stopMs, throwsMs } = this.context.plan

@@ -18,8 +18,8 @@ async function page(context: Context<Family>): Promise<void> {
   const proof = gone(CHILD)
   await Promise.race([proof, new Promise((resolve) => void setTimeout(resolve, LONG_MS))])
   if (!isGone(CHILD)) return
-  const { kernel, files } = tablesForPage(context)
-  await new Undertaker(kernel, files).find({ number: CHILD, gone: proof })
+  const { kernel } = tablesForPage(context)
+  await new Undertaker(kernel).find({ number: CHILD, gone: proof })
   note(N.BURIED)
 }
 

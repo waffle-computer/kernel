@@ -16,9 +16,10 @@ import { BLOCK } from "../abi/calls.ts"
 import { type Broken, newBroken } from "../abi/gate.ts"
 import { causeOf, ENDLESS } from "../abi/placement.ts"
 import { LockTaken } from "../tables/lock.ts"
-import type { Kernel } from "../core-ts/combined/kernel/kernel.ts"
-import { Errno, PAGE_OWNER, ROOT_UID } from "../tables/layout.ts"
-import { KernelError } from "../page/own/kernel-error.ts"
+import type { TableOwner } from "./host/table-owner.ts"
+import { Kind } from "../tables/kinds.ts"
+import { Errno, F, isStored, PAGE_OWNER, ROOT_UID } from "../tables/layout.ts"
+import { KernelError } from "../tables/kernel-error.ts"
 import { type Stat, Time, OUTSIDE } from "../tables/files.ts"
 import { AREA, ASKED, ROOM } from "./area.ts"
 import type { Filling } from "../worker/task/unfinished.ts"
@@ -297,7 +298,7 @@ export class PageCore {
 
   /** `onError` hears why there is no instance. Each caller handles that failure. `now` is the clock of the pauses. */
   constructor(
-    readonly kernel: Kernel,
+    readonly kernel: TableOwner,
     private readonly modules: CoreModules,
     private readonly onError: (error: unknown) => void,
     private readonly makeCore: () => RustCore = () => new RustCore(modules, kernel),
@@ -453,7 +454,12 @@ export class PageCore {
   /** The open file of the store behind a descriptor of the process, for what TypeScript still does with it. */
   handleOf(slot: number, fd: number): number {
     const { kernel } = this
-    return kernel.handleOf(kernel.file(this.processOf(slot), fd))
+    const file = kernel.file(this.processOf(slot), fd)
+    const kind = kernel.fileWord(file, F.Kind)
+    if (kind === Kind.FIFO) return kernel.fileWord(file, F.Aux)
+    // A folder close awaiting delivery to the host has already given its handle back.
+    if (kind === Kind.FOLDER && kernel.fileWord(file, F.Own) < 0) return 0
+    return kind === Kind.FOLDER || isStored(kind) ? kernel.fileWord(file, F.Target) : 0
   }
   private processOf(slot: number): number {
     return slot === PAGE_ITSELF ? this.itself! : slot
@@ -691,7 +697,7 @@ export class PageCore {
 
 /** The lock and the call that can undo an interrupted change without taking that lock again. */
 export interface PageChange {
-  readonly kernel: Kernel
+  readonly kernel: TableOwner
   readonly forNotes: Pick<RustCore, "abandon"> | undefined
 }
 

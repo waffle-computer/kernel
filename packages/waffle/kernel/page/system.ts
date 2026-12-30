@@ -364,7 +364,8 @@ export class System {
     this.files = new PageFiles(memory, at, lastCalls, this.core?.files)
     // The page changes files that programs watch, and closes what an ended Worker had open.
     watchesFor(this.kernel, this.files)
-    this.undertaker = new Undertaker(this.kernel, this.files)
+    this.kernel.handles = this.files
+    this.undertaker = new Undertaker(this.kernel)
     this.pending = new Pending(
       this.kernel,
       this.files,

@@ -1,6 +1,6 @@
 /** What the files of `/proc` say, byte by byte as Linux's `fs/proc` prints them. Main has the same formats in `vfs/procfs-files.ts`. */
 import { KERNEL_RELEASE } from "../../abi/wire.ts"
-import { parentPid } from "../combined/kernel/first.ts"
+import { parentPid } from "../../tables/apps.ts"
 import { ChildNews, G, LAST_PID, MAX_WORKERS, P, T } from "../../tables/layout.ts"
 import { type Entry as Entries, Entry } from "../../tables/commands.ts"
 import type { Proc } from "./proc.ts"

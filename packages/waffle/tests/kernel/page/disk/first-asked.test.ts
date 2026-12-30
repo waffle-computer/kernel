@@ -4,7 +4,8 @@ import type { DiskSetup, FromDisk } from "../../../../kernel/page/disk-messages.
 import { areaOf } from "../../../../kernel/core/tables.ts"
 import { TABLES_VERSION } from "../../../../kernel/tables-version.ts"
 import { Noted } from "./noting-disk-worker.ts"
-import { DISK_OWNER } from "../../../../kernel/tables/layout.ts"
+import { DISK_OWNER, G } from "../../../../kernel/tables/layout.ts"
+import { diskStart } from "../../../../kernel/core/disk/parts.ts"
 import { Kernel, wordsOf } from "../../core.ts"
 import { kernelLayout } from "../../../../kernel/tables/memory.ts"
 import { Core, modulesFor } from "../../core/builds.ts"
@@ -38,24 +39,34 @@ test.skipIf(!isInRust())(
   async () => {
     const at = kernelLayout()
     const modules = (await modulesFor(Core.RUST, coreFile, at))!
-    const kernel = new Kernel(wordsOf(modules), at, DISK_OWNER)
     let reads = 0
     const area = areaOf(modules, at, DISK_OWNER)
     const previous = 0xa5
     area.fill(previous)
-    const begin = diskFrom(
+    const { kernel, begin } = diskStart(
       {
-        ...modules,
-        get bridge() {
-          reads++
-          return modules.bridge
+        memory: wordsOf(modules),
+        at,
+        core: {
+          ...modules,
+          get bridge() {
+            reads++
+            return modules.bridge
+          },
         },
       },
-      kernel,
-    )!
+      diskFrom,
+    )
+    expect(kernel).not.toBeInstanceOf(Kernel)
     expect(area.every((value) => value === previous)).toBe(true)
     expect(begin().make).toBeFunction()
     expect(area.every((value) => value === 0)).toBe(true)
+    // Simulate a note left while the disk had the lock. Even a terminal closed since then must have its bit cleared.
+    kernel.take()
+    kernel.words[G.Notes] = 1
+    kernel.mutex.drop()
+    expect(kernel.words[G.Notes]).toBe(0)
+    expect(kernel.mutex.holder).toBe(0)
     expect(reads).toBe(0)
   },
 )

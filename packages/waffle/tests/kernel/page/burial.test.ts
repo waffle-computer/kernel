@@ -35,7 +35,7 @@ function burying(lastCalls?: LastCalls) {
     worker,
     beside,
     lock: new LockKeeper(page, OTHER),
-    undertaker: new Undertaker(page, files),
+    undertaker: new Undertaker(page),
   }
 }
 
