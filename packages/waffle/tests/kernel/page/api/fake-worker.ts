@@ -20,7 +20,8 @@ import { isWasm } from "../../../../kernel/worker/program-file.ts"
 import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
 import { Durable } from "../../../../kernel/tables/store.ts"
 import { Errno, exited, NONE, P, PAGE_OWNER, signaled } from "../../../../kernel/tables/layout.ts"
-import { formatFiles, hasBegun, Kernel, ProgramFiles } from "../../core.ts"
+import { programsFor } from "../../../../kernel/worker/starting.ts"
+import { formatFiles, hasBegun, Kernel } from "../../core.ts"
 import { type KernelLayout, kernelLayout } from "../../../../kernel/tables/memory.ts"
 import { notStarted } from "../../../../kernel/abi/child-status.ts"
 import { Unfinished } from "../../../../kernel/worker/task/unfinished.ts"
@@ -72,13 +73,13 @@ class FakeWorker {
   /** Puts the contents into a file that waits for them. A real Worker asks the page for that. */
   bring: Machine["bring"] = () => Promise.resolve(-Errno.IO)
   private readonly kernel: Kernel
-  private readonly files: ProgramFiles
+  private readonly files: ReturnType<typeof programsFor>
   private constructor(
     private readonly world: World,
     private readonly programs: Readonly<Record<string, Behaviour>>,
   ) {
     this.kernel = world.kernel
-    this.files = new ProgramFiles(world.calls)
+    this.files = programsFor(world.calls)
   }
 
   static start(world: World, programs: Readonly<Record<string, Behaviour>>): FakeWorker {
@@ -164,9 +165,11 @@ class FakeWorker {
       const facts = await this.again(() => files.open(this.taskOf(slot), path, by))
       if (typeof facts === "number") return facts
       const { handle, row, source } = facts
-      const head = source ?? (await this.readHead(slot, handle, by))
-      files.close(slot, handle)
-      if (!source) return head as Uint8Array | number
+      try {
+        if (!source) return await this.readHead(slot, handle, by)
+      } finally {
+        files.close(slot, handle, by)
+      }
       const errno = await this.brought(slot, row, source)
       if (errno < 0) return errno
     }
@@ -178,6 +181,7 @@ class FakeWorker {
   ): Promise<Uint8Array | number> {
     const head = new Uint8Array(HEAD_BYTES)
     const length = await this.again(() => this.files.read(slot, handle, head, 0, by))
+    if (!Number.isInteger(length) || length > head.length) throw new Error(`invalid program header length: ${length}`)
     return length < 0 ? length : head.subarray(0, length)
   }
   /** Brings the contents of a file. 0, or why they do not come. */

@@ -6,6 +6,8 @@
 // First, because it takes the place of the browser's clock.
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import "./still-clock.ts"
+import { openedProgram } from "../program-files.ts"
+import { programsFor } from "../../../kernel/worker/starting.ts"
 import { ProgramStarts } from "../program-start.ts"
 import { setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
@@ -31,7 +33,6 @@ import {
   PtyFlag,
   TermiosWord,
 } from "../../../kernel/tables/termios.ts"
-import { ProgramFiles } from "../core.ts"
 import { Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { AT_CWD, LONG, stopClock, USERS, WORKER } from "../world.ts"
@@ -796,15 +797,15 @@ const cases: Cases = {
     const n = new Named(f, false)
     const { h } = n
     const { calls, kernel } = h.world
-    const programs = new ProgramFiles(calls)
+    const programs = programsFor(calls)
     h.chmod(FIRST_NAME, 0o755)
-    const found = programs.open(h.task, SECOND_NAME, new Unfinished(h.task.slot))
-    if (typeof found === "number") throw new Error(`no program: ${found}`)
+    const by = new Unfinished(h.task.slot)
+    const found = openedProgram(calls, programs.open(h.task, SECOND_NAME, by))
     n.isOf("the open one", found.handle, SECOND_NAME)
     n.does("keep", programs.keep(h.task.slot, found.handle))
     const kept = kernel.fileWord(kernel.proc(h.task.slot, P.Uses) - 1, F.Target)
     n.isOf("the one that is kept", kept, SECOND_NAME)
-    programs.close(h.task.slot, found.handle)
+    programs.close(h.task.slot, found.handle, by)
     n.does("rename", rename(h, SECOND_NAME, "/open/moved"))
     n.isOf("after a rename", kept, "/open/moved")
     h.world.programs.releaseFiles(h.task.slot)

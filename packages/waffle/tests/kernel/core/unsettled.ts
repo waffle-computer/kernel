@@ -4,10 +4,11 @@
  * steps of a long read. In a process of its own:
  * `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/unsettled.ts [CASE...]`.
  */
+import { openedProgram } from "../program-files.ts"
+import { programsFor } from "../../../kernel/worker/starting.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open, RIGHT_READ } from "../../../kernel/abi/wire.ts"
 import { DupFlag, Device } from "../../../kernel/abi/file-calls.ts"
-import { ProgramFiles } from "../../../kernel/core-ts/combined/program-files.ts"
 import type { Runs } from "../../../kernel/tables/commands.ts"
 import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { Errno } from "../../../kernel/tables/layout.ts"
@@ -118,22 +119,20 @@ const cases: Cases = {
   "the file of a program": (f) =>
     meets(f, (h) => {
       f.equal("chmod", chmod(h, PATH, 0o755), 0)
-      const core = h.world.kernel.core!
       const { slot } = h.task
-      const programs = new ProgramFiles(h.world.calls)
+      const programs = programsFor(h.world.calls)
       const by = new Unfinished(slot)
       const openIt = (): number => {
-        const facts = programs.open(h.task, PATH, by)
-        if (typeof facts === "number") throw new Error(`no program: ${facts}`)
+        const facts = openedProgram(h.world.calls, programs.open(h.task, PATH, by))
         return facts.handle
       }
       const handles = [openIt(), openIt()]
       return () => {
         const [into, handle] = [new Uint8Array(BYTES + 1), handles.pop()!]
-        const count = core.readProgram(slot, handle, into, 0, by)
-        f.isTrue("it is read in Rust", count !== undefined)
-        programs.close(slot, handle)
-        return into.slice(0, count ?? 0)
+        const count = programs.read(slot, handle, into, 0, by)
+        if (!Number.isInteger(count) || count < 0 || count > into.length) throw new Error(`program read: ${count}`)
+        programs.close(slot, handle, by)
+        return into.slice(0, count)
       }
     }),
   "a device whose descriptor stands for another file": (f) =>
