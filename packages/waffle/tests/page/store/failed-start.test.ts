@@ -1,7 +1,7 @@
 /** What a page can still do with a runtime that did not start. */
 import { tryCreateHost } from "../../kernel/processes.ts"
 import { afterAll, afterEach, expect, test } from "bun:test"
-import type { StartMachine } from "../../../kernel/page/api/page.ts"
+import type { Machine, StartMachine } from "../../../kernel/page/api/page.ts"
 import { createRuntime } from "../../../kernel/page/api/start.ts"
 import { PAGE_OWNER } from "../../../kernel/tables/layout.ts"
 import { type Made, makeRuntime } from "../../kernel/page/api/fake-worker.ts"
@@ -16,7 +16,7 @@ const failing: StartMachine = () => Promise.reject(NOT_THERE)
 
 /** A machine that starts, but has no process left for the page. `stop` ends it. */
 const crowded =
-  (stop: () => Promise<boolean>): StartMachine =>
+  (stop: Machine["stop"]): StartMachine =>
   async () => {
     const machine = machineOf(stop)
     while (tryCreateHost(machine.kernel, PAGE_OWNER) >= 0);

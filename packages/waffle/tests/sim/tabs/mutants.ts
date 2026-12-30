@@ -140,7 +140,7 @@ export const mutants: readonly SuiteMutant[] = [
   {
     name: "closes-the-file-of-a-tab-that-is-seen-again",
     file: storeFile("disk-hold.ts"),
-    find: "  Atomics.load(w, Head.DISK_HOLD) === DiskHold.HEARD || isOnceSaved(w)\n",
+    find: "  Atomics.load(w, Head.DISK_HOLD) === heard\n",
     replace: "  w !== undefined\n",
     caughtBy: Rule.LEADS_WITH_VOLUME,
   },
@@ -347,7 +347,9 @@ export const mutants: readonly SuiteMutant[] = [
   {
     name: "ends-without-its-last-save",
     file: OWN_DISK,
-    find: "    await this.saveAndClose(w, limitMs)\n    const isSavedNow = isAllSaved(store)\n",
+    find: `    if (!returning(state)) await this.saveAndClose(w, limitMs)
+    const isSavedNow = isAllSaved(store)
+`,
     replace: "    const isSavedNow = true\n",
     caughtBy: Rule.SAVES_ALL,
   },
@@ -378,7 +380,7 @@ export const mutants: readonly SuiteMutant[] = [
   {
     name: "reports-a-loss-that-is-none",
     file: OWN_DISK,
-    find: "  if (fileState(store.w) === FileState.CHANGED) return !hasUnsaved(store)\n",
+    find: "  if (state === FileState.CHANGED) return !hasUnsaved(store)\n",
     replace: "",
     caughtBy: Rule.SAVES_ALL,
   },

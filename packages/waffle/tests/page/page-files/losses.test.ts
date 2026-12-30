@@ -87,7 +87,7 @@ test("a disk Worker that ends by itself during the start is a storage failure", 
 })
 test("an end that could not save a volume names it", async () => {
   const { runtime, resolve } = startLater({ filesystem: SAVED })
-  resolve(machineOf(() => Promise.resolve(false)))
+  resolve(machineOf(async () => "The disk Worker ended."))
   await runtime.filesystem.ready()
   expect(String(await reasonOf(runtime.dispose()))).toContain(SAVED.name)
 })
