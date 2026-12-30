@@ -100,7 +100,7 @@ const typeOf = (mode: number): number => mode >>> 16
 /** So many words that begin in a row and go on in others. */
 function longText({ store, at }: Tables, first: number, words: number): number[] {
   const text: number[] = []
-  for (let slot = first; text.length < words; ) {
+  for (let slot = first; text.length < words;) {
     const row = at.dentry + slot * DentryField.WORDS
     const from = row + OverflowField.NAME
     const count = Math.min(OVERFLOW_WORDS, words - text.length)
@@ -160,7 +160,9 @@ function knownIn(tables: Tables): Known {
     const words = Math.ceil((length & NAME_LENGTH) / WORD_BYTES)
     const from = row + DentryField.NAME
     const isShort = words <= INLINE_NAME_WORDS
-    const text = isShort ? store.subarray(from, from + words) : longText(tables, store[from]!, words)
+    const text = isShort
+      ? store.subarray(from, from + words)
+      : longText(tables, store[from]!, words)
     const child = store[row + DentryField.CHILD]!
     const type = typeOf(store[at.inode + child * InodeField.WORDS + InodeField.MODE]!)
     names.set(
@@ -227,7 +229,7 @@ function takeNames({ store, at }: Tables): void {
       continue
     }
     const isLong = (length & NAME_LENGTH) > INLINE_NAME_WORDS * WORD_BYTES
-    for (let slot = isLong ? store[row + DentryField.NAME]! : 0; slot !== 0; ) {
+    for (let slot = isLong ? store[row + DentryField.NAME]! : 0; slot !== 0;) {
       const next = store[rowOf(slot) + OverflowField.NEXT]!
       free(slot)
       slot = next

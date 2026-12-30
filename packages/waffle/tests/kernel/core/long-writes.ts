@@ -814,10 +814,12 @@ const cases: Cases = {
     thread(h, h.task, true)
     team.byOne(long(Way.POSITION, 100, 0, OLD))
     const write = long(Way.POSITION, STEP + 5000)
-    inTheMiddleOf(
+    const isInTheMiddle = inTheMiddleOf(
       () => team.write(one, write),
       () => void h.world.processes.close(h.task.slot, position),
     )
+    f.isTrue("it has a middle", isInTheMiddle)
+    f.isTrue("the descriptor is closed", h.world.kernel.file(h.task.slot, position) < 0)
     team.model.put(100, write.bytes)
     const got = team.contents()
     f.isTrue("the bytes", isSame(got, team.model.bytes))
