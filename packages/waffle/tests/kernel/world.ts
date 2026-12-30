@@ -551,7 +551,8 @@ export const audits: ((world: Audited) => readonly string[])[] = []
 export function broken(world: Audited, own: readonly number[] = []): string[] {
   const { kernel, files } = world
   const more = audits.flatMap((audit) => audit(world))
-  return auditKernel(kernel).concat(auditFiles(kernel, files, own), check(files), more)
+  const table = { memory: kernel.memory, at: files.at, w: files.w, lock: files.lock }
+  return auditKernel(kernel).concat(auditFiles(kernel, table, own), check(table), more)
 }
 /**
  * As on a page without storage: the disk Worker keeps everything itself, a few pages already, and all files together may get so

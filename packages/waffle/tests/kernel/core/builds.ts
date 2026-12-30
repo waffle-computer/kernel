@@ -4,9 +4,9 @@
  */
 import type { CoreModules, BytesOf } from "../core.ts"
 import type { KernelLayout } from "../../../kernel/tables/memory.ts"
-import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
+import { CORE_FILE, LANES_FILE, wordsOf } from "../../../kernel/core/source.ts"
 import { loadModules, modulesFrom } from "../../../kernel/core/load.ts"
-import type { Areas } from "../../../kernel/core/tables.ts"
+import type { Areas, Tables } from "../../../kernel/core/tables.ts"
 
 /**
  * For the libraries a compiled module has no members, so the bytes of a file could stand in its place. This is in every engine, and
@@ -52,13 +52,16 @@ export const FILES: readonly string[] = Object.values(FOLDERS).flatMap((folder) 
 )
 /** No test has a Worker for programs with a higher number than 7. */
 export const AREAS: Areas = { workers: 8, hasDisk: true }
+/** The disk can start on the new tables before the first program or test scene. */
+export const memories = new WeakMap<SharedArrayBuffer, Tables>()
 /** Undefined for TypeScript, which needs nothing. */
 export async function modulesFor(
   core: Core,
   bytesOf: BytesOf,
   at: KernelLayout,
 ): Promise<CoreModules | undefined> {
-  return core === Core.TYPESCRIPT
-    ? undefined
-    : loadModules(modulesFrom(buildOf(core, bytesOf)), at, AREAS)
+  if (core === Core.TYPESCRIPT) return undefined
+  const modules = await loadModules(modulesFrom(buildOf(core, bytesOf)), at, AREAS)
+  memories.set(wordsOf(modules), modules)
+  return modules
 }

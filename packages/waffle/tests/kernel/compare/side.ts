@@ -359,6 +359,7 @@ export class Side {
   /** Whoever gives the lock back looks after the terminals with a note, also when the Worker ended before it could do that. */
   private takeOver(): void {
     const { files, kernel } = this.judge
+    if (kernel.core) return this.version.core.takeOver(this.judge, WORKER)
     const { lock } = files
     if (lock.takeOver(WORKER + 1)) {
       files.mend()
