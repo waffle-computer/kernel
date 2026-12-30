@@ -1,7 +1,7 @@
 /** Terminals of the page on real tables, with programs that are functions here. */
 import { afterAll, expect, test } from "bun:test"
 import { EBUSY } from "../../../../../core/control/errno.ts"
-import { addedTo } from "../../../../../kernel/core-install.ts"
+import { isOpen, terminalWord } from "../../../audit/terminal-rows.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import type {
   RunningCommand,
@@ -242,14 +242,12 @@ test("a size that is set before the terminal is open is the one it gets", async 
     terminal.resize(111, 37)
     type(terminal, "x")
     await new Looking(terminal).until("x")
-    const { terminals } = addedTo(worker)
-    const size = [T.Rows, T.Columns].map((word) => terminals.get(0, word))
+    const size = [T.Rows, T.Columns].map((word) => terminalWord(worker, 0, word))
     expect(size).toEqual([37, 111])
   })
 })
 test("a size or an end that comes while the terminal opens is not forgotten", async () => {
   await withPrograms({}, async ({ runtime, worker }) => {
-    const { terminals } = addedTo(worker)
     await runtime.filesystem.ready()
     for (let steps = 0; steps < OPENING_STEPS; steps++) {
       const closed = runtime.openTerminal()
@@ -261,8 +259,8 @@ test("a size or an end that comes while the terminal opens is not forgotten", as
       await new Looking(resized).until("x")
       await Bun.sleep(1)
       const rows = Array.from({ length: MAX_TERMINALS }, (_, at) => at)
-        .filter((at) => terminals.isOpen(at))
-        .map((at) => terminals.get(at, T.Rows))
+        .filter((at) => isOpen(worker, at))
+        .map((at) => terminalWord(worker, at, T.Rows))
       expect(rows).toEqual([10 + steps])
       resized.close()
       await Bun.sleep(1)
@@ -271,7 +269,6 @@ test("a size or an end that comes while the terminal opens is not forgotten", as
 })
 test("a key that comes at any step of the opening is in the kernel at once", async () => {
   await withPrograms({}, async ({ runtime, worker }) => {
-    const { terminals } = addedTo(worker)
     // This one stays open. The page watches already then, and doesn't look again because of the next one.
     const first = runtime.openTerminal()
     type(first, "x")
@@ -286,7 +283,7 @@ test("a key that comes at any step of the opening is in the kernel at once", asy
       for (let step = 0; step < OPENING_STEPS; step++) await Promise.resolve()
       // Nobody reads on the page, so its echo is still there.
       const [end, begin] = [LineWord.Shown, LineWord.OutTail].map((word) =>
-        terminals.get(1, T.Rules + word),
+        terminalWord(worker, 1, T.Rules + word),
       )
       if (end === begin) late.push(steps)
       terminal.close()
@@ -585,7 +582,5 @@ test("a command with terminal: true that nobody stops has the output of all who 
 })
 
 const openIn = (kernel: Made["worker"]): number => {
-  const { terminals } = addedTo(kernel)
-  return Array.from({ length: MAX_TERMINALS }, (_, at) => terminals.isOpen(at)).filter(Boolean)
-    .length
+  return Array.from({ length: MAX_TERMINALS }, (_, at) => isOpen(kernel, at)).filter(Boolean).length
 }

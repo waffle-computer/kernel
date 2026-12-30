@@ -1,4 +1,5 @@
 /** The servers of programs, as `network()` shows them: a list that says whose they are, news of it, and a way to each. */
+import { socketField } from "../../../audit/sockets.ts"
 import { setProcessWord } from "../../../processes.ts"
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import type {
@@ -292,8 +293,8 @@ test("a listener has the address and the family that reach it, and one without a
   // And in its own family: of two connections with IPv6, both ends have it. The server at port 6 has a socket for IPv6 too.
   const withIpv6 = Array.from({ length: MAX_SOCKETS }, (_, socket) => socket).filter(
     (socket) =>
-      sockets.get(socket, Socket.State) === SocketState.CONNECTED &&
-      sockets.get(socket, Socket.Domain) === Domain.INET6,
+      socketField(worker, socket, Socket.State) === SocketState.CONNECTED &&
+      socketField(worker, socket, Socket.Domain) === Domain.INET6,
   )
   expect(withIpv6.length).toBe(5)
 })

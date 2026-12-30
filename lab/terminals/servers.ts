@@ -8,7 +8,7 @@ import {
   serializeRequest,
 } from "../../packages/waffle/browser/net/http1.ts"
 import { type Kernel, NetErrno, Network, NETWORK_BASE } from "../../packages/waffle/kernel/core.ts"
-import { addedTo } from "../../packages/waffle/kernel/core-install.ts"
+import { listenersOf } from "../../packages/waffle/tests/kernel/audit/sockets.ts"
 import { Lookout } from "../../packages/waffle/kernel/events/lookout.ts"
 import { listeningIn } from "../../packages/waffle/kernel/sockets/listening.ts"
 import { type Outside, SocketError } from "./outside.ts"
@@ -82,7 +82,7 @@ export function watchServers(
 ): () => void {
   let last = ""
   const lookout = new Lookout(kernel.words, NETWORK_BASE + Network.Listeners, () => {
-    const found = addedTo(kernel).sockets.listeners()
+    const found = listenersOf(kernel)
     const text = JSON.stringify(found)
     if (text !== last) onChange(found)
     last = text

@@ -4,7 +4,8 @@ import type { DiskSetup } from "../../../kernel/page/disk-messages.ts"
 import { TABLES_VERSION } from "../../../kernel/tables-version.ts"
 import { DiskNews } from "../../../kernel/tabs/news.ts"
 import type { WorkerSetup } from "../../../kernel/worker/join.ts"
-import { kernelLayout, newMemory } from "../core.ts"
+import { kernelLayout } from "../core.ts"
+import { memoryFor } from "../page/api/memory.ts"
 
 const at = kernelLayout({ pages: 256, processes: 64 })
 const version = TABLES_VERSION + 1
@@ -26,7 +27,7 @@ test.each([
     { news: DiskNews.FAILED, error: expect.stringContaining(MOUNT) },
   ],
 ] as const)("the Worker that %s refuses tables of another build", async (_, path, ask, answer) => {
-  const memory = newMemory(at)
+  const { memory } = memoryFor(at)
   const before = new Uint8Array(memory).slice()
   const made = new Worker(new URL(`../../../kernel/${path}`, import.meta.url))
   worker = made
