@@ -838,13 +838,16 @@ const cases: Cases = {
       cold.gives("cut", () => resize(h, 1, BEFORE), 0)
       const other = secondThread(h)
       prepare(cold)
+      let hasCome = false
       cold.gives(what, call, want, () => {
         cold.serve()
         if (cold.parks > 1) return
         putsAt(f, h, other, 0, 1)
+        hasCome = true
         if (isWatched) hearOf(h, Change.READ | Change.WRITTEN)
       })
       f.isTrue(`${what}: it waited for nothing`, cold.parks > 0)
+      f.isTrue(`${what}: no other thread came`, hasCome)
       f.equal(`${what}: the first file`, cold.look(first).size, size)
       f.equal(`${what}: the second file`, cold.look(second).size, 2 * PAGE_BYTES)
       const wanted = isWatched ? Change.READ | Change.WRITTEN : 0
