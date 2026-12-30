@@ -3,6 +3,7 @@
  * first loads it for all.
  */
 import { memoizeLoad } from "../../../../core/control/memoize-load.ts"
+import { unlessAborted } from "../../../late/aborts.ts"
 import { loadScript } from "../../runtime-files.ts"
 import type { Page } from "../page.ts"
 import type { PixelReads } from "./handles.ts"
@@ -18,16 +19,17 @@ export class PixelRegistry {
     private readonly page: Page,
     get = download,
   ) {
-    const { ending } = page
-    // A download that failed is asked for again.
+    const { ending, started } = page
+    // A download that failed is asked for again. A start that failed says why to each call, as it does to those about files.
     this.open = memoizeLoad(async () => {
+      await unlessAborted(started, ending.signal)
       const { openPixels } = await loadScript(get, import.meta.url, { signal: ending.signal })
       // A reader that comes after the end has nobody to close its files.
       ending.mustGoOn()
       return (this.reads = openPixels(page))
     })
   }
-  /** Undefined until somebody has loaded it. No number can be in use before. */
+  /** Undefined until the page has started and somebody has loaded it. No number can be in use before. */
   get loaded(): PixelReads | undefined {
     return this.reads
   }
