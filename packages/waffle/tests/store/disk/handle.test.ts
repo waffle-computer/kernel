@@ -1532,18 +1532,20 @@ test("a program that writes to a deleted file all the time wakes a tab in line o
 
 test("a tab in line keeps nothing of each look, however long another tab has the volume", async () => {
   const { store, w, free } = await inLine()
-  Bun.gc(true)
-  const before = heapStats().objectCount
-  for (let i = 0; i < MANY; i++) {
-    store.askSync()
-    // It says so in each turn, once it has looked.
-    while (w[Head.DISK_IDLE] !== DiskState.IDLE) await nextTask()
+  const objectsAfterLooks = async (): Promise<number> => {
+    for (let i = 0; i < MANY; i++) {
+      store.askSync()
+      // It says so in each turn, once it has looked.
+      while (w[Head.DISK_IDLE] !== DiskState.IDLE) await nextTask()
+    }
+    // The timers of the last looks end, and before the first count also those of the tests before this one.
+    await Bun.sleep(500)
+    Bun.gc(true)
+    return heapStats().objectCount
   }
-  // The timers of the last looks end.
-  await Bun.sleep(200)
-  Bun.gc(true)
-  // One object for each look would be `MANY`. Some hundred are of the first calls of everything here.
-  expect(heapStats().objectCount - before).toBeLessThan(MANY / 5)
+  const before = await objectsAfterLooks()
+  // One object for each look would be `MANY`.
+  expect((await objectsAfterLooks()) - before).toBeLessThan(MANY / 10)
   expect(await free()).toBe(FINISHED)
 })
 

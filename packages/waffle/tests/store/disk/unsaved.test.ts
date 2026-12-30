@@ -65,24 +65,27 @@ test.each<[string, Later]>([
 test.each<[string, (store: Programs) => number]>([
   ["is removed", (store) => store.unlink("/kept")],
   ["is replaced by another one", (store) => store.rename("/other", "/kept")],
-])("somebody looks for what is unsaved, and in the middle of that the only changed file %s", (_, next) => {
-  const { store } = saved()
-  store.close(put(store, "/other"))
-  expect(store.sync()).toBe(0)
-  expect(store.chmod("/kept", 0o600)).toBe(0)
-  const { w, at } = store
-  let looks = 0
-  // This is asked after the beginning of the list was read, and before anything in it is.
-  const inTheMiddle = {
-    ...at,
-    get inodes(): number {
-      if (looks++ === 0) expect(next(store)).toBe(0)
-      return at.inodes
-    },
-  }
-  expect(hasUnsaved({ w, at: inTheMiddle })).toBe(true)
-  expect(looks).toBeGreaterThan(0)
-})
+])(
+  "somebody looks for what is unsaved, and in the middle of that the only changed file %s",
+  (_, next) => {
+    const { store } = saved()
+    store.close(put(store, "/other"))
+    expect(store.sync()).toBe(0)
+    expect(store.chmod("/kept", 0o600)).toBe(0)
+    const { w, at } = store
+    let looks = 0
+    // This is asked after the beginning of the list was read, and before anything in it is.
+    const inTheMiddle = {
+      ...at,
+      get inodes(): number {
+        if (looks++ === 0) expect(next(store)).toBe(0)
+        return at.inodes
+      },
+    }
+    expect(hasUnsaved({ w, at: inTheMiddle })).toBe(true)
+    expect(looks).toBeGreaterThan(0)
+  },
+)
 test("what the disk has refused is unsaved, though it is in no list any more", () => {
   const { store, file } = saved()
   const { w, at } = store
