@@ -37,5 +37,7 @@ export async function buildOlderApp(folder: string): Promise<void> {
 export async function olderFile(folder: string, path: string): Promise<Response | undefined> {
   if (!path.startsWith(OLDER)) return undefined
   const file = Bun.file(join(appIn(folder), "dist", path.slice(OLDER.length) || "index.html"))
-  return (await file.exists()) ? new Response(file) : undefined
+  if (!(await file.exists())) return undefined
+  // Bun adds the type only when it sends the answer. The server looks for it before that.
+  return new Response(file, { headers: { "content-type": file.type } })
 }
