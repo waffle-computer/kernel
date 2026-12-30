@@ -83,6 +83,15 @@ impl InodeId {
         // SAFETY: the page has looked that a number which is cut with this mask leads to a place in the memory.
         unsafe { row_at(at::inodes(), self.number() & at::inode_mask()) }
     }
+    /// The open file pins this slot between steps. Its next occupant samples
+    /// the counter afresh, so neither reuse nor a disk save resets it.
+    #[inline(always)]
+    pub fn losses(self) -> &'static Word<u32> {
+        const { assert!(store::INODE_LOSS_WORDS == 1) };
+        // SAFETY: addressesOf supplies a nonzero word-aligned base and checks
+        // that even the last masked index fits in the fixed shared memory.
+        unsafe { row_at(at::losses(), self.number() & at::inode_mask()) }
+    }
 }
 /// Where a page of a file is.
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -6,6 +6,7 @@ import {
   MountField,
   MountState,
   FIRST_VOLUME,
+  MAX_VOLUMES,
   fileAt,
   isStaying,
   PAGE,
@@ -75,12 +76,14 @@ function checkLinks(
 function recount(
   store: Tables,
   maps: number,
+  memoryNames: number,
   used: Map<number, number>,
   { dirtyInodes }: Lists,
   say: Say,
 ): void {
   const { w, at } = store
-  const { inodes, slots: slotsUsed } = countOfMemory(store)
+  const { inodes, slots } = countOfMemory(store)
+  const slotsUsed = slots + memoryNames
   if (w[Head.MEMORY_INODES] !== inodes)
     say(`${w[Head.MEMORY_INODES]} inodes of files in memory counted, there are ${inodes}`)
   if (w[Head.MEMORY_SLOTS] !== slotsUsed)
@@ -90,7 +93,9 @@ function recount(
       `${w[mountRow(FIRST_VOLUME) + MountField.MAPS]} maps of files in memory counted, there are ${maps}`,
     )
   // The first row counts the pages of all others, except of those that have their own room.
-  const common = volumesOf(w).filter((volume) => !hasOwnRoom(w, volume))
+  const common = volumesOf(w)
+    .filter((volume) => !hasOwnRoom(w, volume))
+    .concat(MAX_VOLUMES)
   used.set(
     FIRST_VOLUME,
     common.reduce((sum, volume) => sum + (used.get(volume) ?? 0), 0),
@@ -175,6 +180,6 @@ export function checkInodes(store: Tables, lists: Lists, tree: Tree, say: Say) {
     if (isDirectory || w[r + I.MODE]! >>> TYPE_SHIFT === FileType.LINK) continue
     checkMap(ino, r)
   }
-  recount(store, maps, used, lists, say)
+  recount(store, maps, tree.memoryNames, used, lists, say)
   return pagesSeen
 }

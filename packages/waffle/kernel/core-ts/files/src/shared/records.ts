@@ -1,5 +1,5 @@
 import { FileType, SOURCE_WORDS } from "../../../../tables/files.ts"
-import { DentryField as D, fileAt, HAS_SOURCE, INLINE_NAME_WORDS, InodeField as I, type Layout, NAME_LENGTH, NO_CUT, ON_DISK, OVERFLOW_WORDS, OverflowField as O } from "../../../../tables/store.ts"
+import { DentryField as D, fileAt, HAS_SOURCE, INLINE_NAME_WORDS, InodeField as I, type Layout, ModeFlag, NAME_LENGTH, NO_CUT, ON_DISK, OVERFLOW_WORDS, OverflowField as O } from "../../../../tables/store.ts"
 import { savedChild } from "../../../../tables/mounts.ts"
 import { Record, Saved, SavedName, TYPE_SHIFT, INODE_HEAD, ENTRY_HEAD, TEXT_HEAD, Words, TIME_WORDS } from "../../../../../store/log/records.ts"
 const HIGH = 2 ** 32
@@ -18,7 +18,8 @@ export function putInode(out: Words, w: Int32Array, f: Float64Array, at: Layout,
   const r = at.inode + ino * I.WORDS
   const size = f[(r + I.SIZE) >> 1]!
   inode.fill(0)
-  inode[Saved.MODE] = w[r + I.MODE]!
+  const mode = w[r + I.MODE]!
+  inode[Saved.MODE] = mode >>> TYPE_SHIFT === FileType.FILE ? mode & ~ModeFlag.MEMORY_OBJECT : mode
   inode[Saved.NLINK] = w[r + I.NLINK]!
   inode[Saved.SIZE] = size | 0
   for (let i = 0; i < TIMES_WORDS; i++) inode[Saved.ATIME + i] = w[r + I.ATIME + i]!

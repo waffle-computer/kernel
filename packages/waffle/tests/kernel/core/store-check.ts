@@ -5,6 +5,11 @@
  * can name those that no test has come to.
  */
 import {
+  MAX_MEMORY_OBJECTS,
+  MEMORY_OBJECT_BASE,
+  MemoryObject,
+} from "../../../kernel/core/regions.ts"
+import {
   F,
   FILE_BASE,
   G,
@@ -198,6 +203,12 @@ interface Rows {
 }
 /** The tables for `Fresh::of`. Whoever gives a new one `HasState` adds it here. */
 const ROWS: readonly Rows[] = [
+  {
+    first: MEMORY_OBJECT_BASE,
+    words: MemoryObject.WORDS,
+    count: MAX_MEMORY_OBJECTS,
+    state: MemoryObject.Kind,
+  },
   { first: PROC_BASE, words: P.WORDS, count: MOST_PROCS, state: P.State },
   { first: FILE_BASE, words: F.WORDS, count: MAX_FILES, state: F.Kind },
   { first: PIPE_BASE, words: Pipe.WORDS, count: MOST_PIPES, state: Pipe.State },

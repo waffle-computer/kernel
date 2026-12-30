@@ -845,6 +845,7 @@ fn take_what_it_has(edit: Edit, inode: InodeId, ms: f64) -> bool {
 #[inline(always)]
 fn forget(edit: Edit, inode: InodeId) {
     let row = inode.row();
+    crate::memory_files::forget(edit, inode);
     tell_gone(*edit, inode);
     edit.set(row.mode(), Mode::FREE);
     edit.set(head().dying(), row.next_dying().get());

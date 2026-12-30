@@ -27,6 +27,7 @@ import {
 import type { Facts } from "./facts-in-rust.ts"
 import { FactsText } from "./facts.ts"
 import { ActsAs, PageErrno, PathHow } from "./shared-numbers.ts"
+import { Memfd, MEMFD_NAME_MAX } from "./regions.ts"
 
 /** What a program learns about a file. It gets three times, and not the one of the contents. */
 export type FileFacts = Pick<
@@ -204,6 +205,54 @@ export class FilesInRust {
     this.opened.set(handle, own)
     return handle
   }
+  /**
+   * Gives the page a sealed read-only descriptor at offset zero. The caller owns the
+   * bytes until this finishes and supplies the same retry loop as PageFiles.patient.
+   * Each step can be repeated without opening another descriptor or moving the offset.
+   */
+  async createMemfd(
+    bytes: Uint8Array,
+    name: Uint8Array,
+    step: (work: () => number) => Promise<number>,
+  ): Promise<number> {
+    const { core, slot } = this
+    if (name.length > MEMFD_NAME_MAX) return -Errno.INVAL
+    const fd = await step(() => {
+      core.bytes.set(name, core.path)
+      return (
+        this.counted(AS_ITSELF, ({ runtime_fs }) =>
+          runtime_fs.memfd_create(core.path, name.length, Memfd.ALLOW_SEALING, core.answer),
+        ) ?? -Errno.NOSYS
+      )
+    })
+    if (fd < 0) return fd
+    let finished = false
+    try {
+      let offset = 0
+      while (offset < bytes.length) {
+        const count = await step(
+          () => this.populate({ slot, fd }, bytes.subarray(offset), offset) ?? -Errno.NOSYS,
+        )
+        if (count <= 0) return count || -Errno.IO
+        offset += count
+      }
+      const result = await step(
+        () =>
+          core.make(slot, (_, host, process) => host.finishMemfd(process, fd) ?? -Errno.NOSYS) ??
+          -Errno.NOSYS,
+      )
+      if (result < 0) return result
+      finished = true
+      return fd
+    } finally {
+      if (!finished)
+        await step(
+          () =>
+            core.make(slot, (calls) => calls.wasi_snapshot_preview1.fd_close(fd)) ?? -Errno.NOSYS,
+        )
+    }
+  }
+
   /** `undefined` for a file that TypeScript has opened. */
   descriptorOf(handle: number): Descriptor | undefined {
     return this.opened.get(handle)
@@ -316,10 +365,17 @@ export class FilesInRust {
     place: number = AT_POSITION,
     seen?: Stat,
   ): number | undefined {
-    const { core } = this
     const own = this.opened.get(handle)
     if (!own) return undefined
-    const { slot, fd } = own
+    return this.populate(own, from, place, seen)
+  }
+  private populate(
+    { slot, fd }: Descriptor,
+    from: Uint8Array,
+    place: number,
+    seen?: Stat,
+  ): number | undefined {
+    const { core } = this
     const beside = whileAs(seen)
     if (from.length > AREA.STAGE_BYTES) {
       const count = core.writeLong(slot, fd, from, place, beside)

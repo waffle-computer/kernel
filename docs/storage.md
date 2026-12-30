@@ -49,13 +49,13 @@ than four times in its life, those can be the ones with both records. What count
 not how old the volume is or how often it was opened. A start without a record looks at the rest of the
 file:
 
-| The file has                                           | The start                                                       |
-| ------------------------------------------------------ | --------------------------------------------------------------- |
-| No record or a part of the first one, and nothing else | Begins anew                                                     |
-| No record, and only the first four saves of a volume   | Begins anew and tells the page that saved changes were lost     |
-| No record, and any save after the first four           | Fails with `CORRUPT_DISK`, and changes nothing                  |
-| A damaged record, and no whole one                     | Fails with `CORRUPT_DISK`, and changes nothing                  |
-| A record that the device can't read, and no whole one  | Fails with `EIO`, and changes nothing                           |
+| The file has                                           | The start                                                   |
+| ------------------------------------------------------ | ----------------------------------------------------------- |
+| No record or a part of the first one, and nothing else | Begins anew                                                 |
+| No record, and only the first four saves of a volume   | Begins anew and tells the page that saved changes were lost |
+| No record, and any save after the first four           | Fails with `CORRUPT_DISK`, and changes nothing              |
+| A damaged record, and no whole one                     | Fails with `CORRUPT_DISK`, and changes nothing              |
+| A record that the device can't read, and no whole one  | Fails with `EIO`, and changes nothing                       |
 
 When one record is whole, the start goes on with it. If a save was stopped while it wrote the other one,
 the part that is left still says how many saves there were, so the page is told when some are missing.
@@ -116,16 +116,16 @@ const fresh = createRuntime({ filesystem: { storage: "opfs", name: "project" } }
 Holding the lock, it opens the volume the way a start does, without writing to it, and deletes the
 volume's file only if that open fails `CORRUPT_DISK`:
 
-| What it finds                                                     | What it does                                |
-| ----------------------------------------------------------------- | ------------------------------------------- |
-| Damage in the volume's records, or in names that a start needs    | Deletes the volume                          |
-| A volume that opens                                               | Fails `EINVAL`                              |
-| A volume of a newer build, or a file that is no volume            | Fails `UNSUPPORTED_FORMAT`                  |
-| A read that fails, even when the volume is damaged too            | Fails `EIO`                                 |
-| A file that a closing page still holds after 20 seconds           | Fails `STORAGE_HANDOFF_TIMEOUT`             |
-| Storage that the browser denies                                   | Fails `STORAGE_UNAVAILABLE`                 |
-| Another OPFS root than before it took the lock                    | Fails `OWNER_LOST`, and needs a page reload |
-| No volume of that name                                            | Resolves                                    |
+| What it finds                                                  | What it does                                |
+| -------------------------------------------------------------- | ------------------------------------------- |
+| Damage in the volume's records, or in names that a start needs | Deletes the volume                          |
+| A volume that opens                                            | Fails `EINVAL`                              |
+| A volume of a newer build, or a file that is no volume         | Fails `UNSUPPORTED_FORMAT`                  |
+| A read that fails, even when the volume is damaged too         | Fails `EIO`                                 |
+| A file that a closing page still holds after 20 seconds        | Fails `STORAGE_HANDOFF_TIMEOUT`             |
+| Storage that the browser denies                                | Fails `STORAGE_UNAVAILABLE`                 |
+| Another OPFS root than before it took the lock                 | Fails `OWNER_LOST`, and needs a page reload |
+| No volume of that name                                         | Resolves                                    |
 
 Only the first row deletes anything. A start needs the home folder, `/work` and the folders
 that your programs go into. Damage elsewhere, such as in `/etc`, in `/tmp` or in one file's contents, doesn't
@@ -170,8 +170,8 @@ such as a server, needs a time limit of its own:
 
 ```ts
 runtime.onDispose(async () => {
-  await fetch("/session/end", { method: "POST", signal: AbortSignal.timeout(5000) });
-});
+  await fetch("/session/end", { method: "POST", signal: AbortSignal.timeout(5000) })
+})
 ```
 
 One that never ends keeps everything until the tab is closed.
@@ -374,6 +374,28 @@ With `storage: "memory"`, all files of a runtime are in the page's memory and en
   of it.
 - **Nothing is saved.** `sync()` and `fsync` have nothing to wait for and succeed at once. After the
   loss of the Worker they fail with `EIO`. Each tab has files of its own, and a hidden page keeps them.
+
+### Reserving space in a file
+
+The Rust kernel counts missing pages before `posix_fallocate` reserves space, including holes
+inside the current file. If the range cannot fit, the call returns `ENOSPC` without taking any
+pages. A failed call never increases the file size or overwrites existing data.
+
+If a truncate or another allocation's rollback removes pages during the call, Waffle counts
+the whole range again. A successful call can therefore grow the file after a truncate. Repeated
+truncates can keep the call from finishing. Ordinary writes let it continue.
+
+Near capacity, `posix_fallocate` can return `ENOSPC` even when the range fits. This can happen
+if another writer fills holes while the disk Worker saves changes, both during the first count
+and during a recount. Waffle recounts only once so ordinary writes cannot keep it counting
+forever. The refusal leaves the file's size and data as other writers left them. Retrying after
+the writes and saves finish can succeed.
+
+Unlike Linux tmpfs, Waffle can keep some pages charged after a failed call. If another file takes
+the remaining space between batches, Waffle returns the pages it can still identify as untouched
+additions from the last batch. Earlier batches can stay charged. A write to the same file or a
+stopped caller can also leave pages charged. Truncating the file releases pages beyond the new
+end. Removing the file releases the rest once the last reference closes.
 
 ## Park a hidden page
 

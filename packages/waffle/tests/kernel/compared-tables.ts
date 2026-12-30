@@ -1,5 +1,11 @@
 /** Compares the tables of two systems, or of one before and after a call. Only numbers: nothing here belongs to a core. */
 import {
+  MAX_MEMORY_OBJECTS,
+  MEMORY_MAP_BASE,
+  MEMORY_OBJECT_BASE,
+  MemoryObject,
+} from "../../kernel/core/regions.ts"
+import {
   COMPUTED,
   DentryField as D,
   Head,
@@ -150,6 +156,13 @@ const isNeighbourOfNone = (table: Int32Array, row: number, field: number): boole
   table[row + features.Watch.IsReady] === 0
 /** Rows of what programs wait for like files. */
 const FEATURES: readonly Feature[] = [
+  {
+    name: "memory object",
+    first: MEMORY_OBJECT_BASE,
+    words: MemoryObject.WORDS,
+    count: MAX_MEMORY_OBJECTS,
+    state: MemoryObject.Kind,
+  },
   {
     name: "eventfd",
     first: features.EVENT_BASE,
@@ -649,7 +662,14 @@ export function rulesFor(
       of: "kernel",
       from: features.PROCESS_FILES_OPEN,
       rows: 1,
-      words: PROC_BASE - features.PROCESS_FILES_OPEN,
+      words: MEMORY_OBJECT_BASE - features.PROCESS_FILES_OPEN,
+    },
+    {
+      name: "after the memory objects",
+      of: "kernel",
+      from: MEMORY_MAP_BASE,
+      rows: 1,
+      words: PROC_BASE - MEMORY_MAP_BASE,
     },
     {
       name: "watch on a file",

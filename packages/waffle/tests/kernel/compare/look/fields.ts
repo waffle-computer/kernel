@@ -297,6 +297,13 @@ const storeTables = (at: Layout): readonly Table[] => [
     fields: fieldsIn(HandleField),
   },
   {
+    name: "backing losses",
+    first: at.losses,
+    words: 1,
+    count: at.inodes,
+    fields: oneField("Count"),
+  },
+  {
     name: "rows that stay",
     first: at.stays,
     words: at.pageTable - at.stays,

@@ -21,6 +21,7 @@ import { ActsAs, Answer } from "../../../kernel/core/shared-numbers.ts"
 import { FIRST_PROCESS_LOAD, type Sizes } from "../../../kernel/tables/memory.ts"
 import {
   DiskState,
+  LOAD_ROOM,
   WRITE_PAGES,
   END,
   FileState,
@@ -77,6 +78,7 @@ import {
   moved,
   net,
   netWith,
+  newMemfd,
   open,
   Rights,
   parking,
@@ -1162,6 +1164,26 @@ const cases: Cases = {
     cold.gives("a name that is in memory", (h) => stat(h, "/open"), 0)
     f.isWhole(h)
   },
+  "a memfd gets its descriptor only after a free inode arrives"(f) {
+    const cold = new Cold(f)
+    const { h, words, question } = cold
+    const free = words[Head.INODE_FREE]!
+    const high = words[Head.INODE_HIGH]!
+    words[Head.INODE_FREE] = 0
+    words[Head.INODE_HIGH] = h.world.at.inodes
+    const fd = cold.try(newMemfd, () => {
+      f.equal("asking for room", words[question + LoadField.FIRST], LOAD_ROOM)
+      f.equal("no data pages needed", words[question + LoadField.COUNT], 0)
+      words[Head.INODE_FREE] = free
+      words[Head.INODE_HIGH] = high
+      cold.answer()
+    })
+    f.equal("one wait for an inode", cold.parks, 1)
+    f.isTrue("created the memory file", fd >= 0)
+    f.equal("the new file accepts data", fill(h, fd, 1), 0)
+    f.equal("close the file", h.world.by.close(h.task, fd), 0)
+    f.isWhole(h)
+  },
   "names and rows that never come end the call"(f) {
     const cold = new Cold(f)
     cold.near.forget()
@@ -1974,6 +1996,7 @@ const cases: Cases = {
 /** What TypeScript gets wrong. That core is a copy that goes when the last call is in Rust, so it stays as it is. */
 const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "a full disk sees the last close after it saved the unlink",
+  "a memfd gets its descriptor only after a free inode arrives",
   // TypeScript still requests a save after a permanent failure if the volume has changed.
   "a hidden page gets EIO without another save after the store has failed",
   // Only the timed Rust core can pause between the steps of a truncate.

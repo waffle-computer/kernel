@@ -348,6 +348,7 @@ fn set_mode(
     let row = inode.row();
     let old = row.mode().get();
     let new = Rights::of(row).permitting(who, permissions)?;
+    crate::memory_files::seals::allow_mode(edit.quiet(), inode, new)?;
     if old.is(FileType::Dir) && (old.bits() ^ new.bits()) & SEARCH != 0 {
         edit.open_names(Names::Stay, inode, inode);
     } else {
