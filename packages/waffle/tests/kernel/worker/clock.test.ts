@@ -124,22 +124,26 @@ function idleTicks({ by, tasks: [task] }: World): number {
   return Number(idle!.replace(".", ""))
 }
 test("the machine's idle time never goes back, whichever Worker tells it", () => {
-  const here = makeWorld()
-  const { kernel, at, tasks } = here
-  mountProc(here.root)
-  const there = newWorker(kernel.memory, at, OTHER, tasks)
+  const { kernel, at, tasks, root } = makeWorld()
+  mountProc(root)
   const { slot } = tasks[0]!
-  const began = beganIn(kernel.memory)
-  began[0] = sharedNow() - UP_MS
+  // A Worker may look only at its own start when the system began.
+  const startAfter = (upMs: number, worker: number): World => {
+    beganIn(kernel.memory)[0] = sharedNow() - upMs
+    return newWorker(kernel.memory, at, worker, tasks)
+  }
+  const here = startAfter(UP_MS, OTHER)
+  const there = startAfter(UP_MS, OTHER + 1)
   const first = idleTicks(here)
   expect(first).toBeGreaterThanOrEqual(UP_MS / MS_PER_TICK)
   // With more Workers than processors, programs can run for longer than there was time.
   there.kernel.ran(slot, 0, BUSY_MS)
   expect(idleTicks(there)).toBe(first)
-  began[0]! -= BUSY_MS + UP_MS
-  const later = idleTicks(there)
+  const last = startAfter(BUSY_MS + 2 * UP_MS, OTHER + 2)
+  const later = idleTicks(last)
   expect(later).toBeGreaterThan(first)
   kernel.ran(slot, 0, 2 * BUSY_MS)
+  expect(idleTicks(last)).toBe(later)
   expect(idleTicks(here)).toBe(later)
 })
 
