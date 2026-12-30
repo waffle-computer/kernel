@@ -18,7 +18,8 @@ export interface PageMessages {
   send(fd: number, from: Uint8Array, files: readonly number[]): number
   /**
    * What has come, at most `most` bytes, of which it needs at least 1, and `room` files. It never waits. It ends behind the first message
-   * that has files, or when 8,192 bytes of that message have come. What is left of a longer one comes later, without files.
+   * that has files. A message of up to 4,096 bytes goes into the queue in one piece. Of a longer one this brings only what found room
+   * together with the files, and at most 8,192 bytes. The rest comes later, without files.
    */
   receive(fd: number, most: number, room: number): Message | number
 }

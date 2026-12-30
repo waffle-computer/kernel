@@ -6,9 +6,9 @@ import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
 import { Step } from "../../../kernel/core/shared-numbers.ts"
 import type { Message } from "../../../kernel/sockets/messages.ts"
 import { MessagesInRust } from "../../../kernel/sockets/messages-in-rust.ts"
-import { Errno, PAGE_OWNER, WOULD_BLOCK } from "../../../kernel/tables/layout.ts"
+import { Errno, G, PAGE_OWNER, WOULD_BLOCK } from "../../../kernel/tables/layout.ts"
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
-import { LockTaken } from "../../../kernel/tables/lock.ts"
+import { LockTaken, unlessTaken } from "../../../kernel/tables/lock.ts"
 import { Domain, NetErrno, SocketType } from "../../../kernel/tables/sockets.ts"
 import { Head } from "../../../kernel/tables/store.ts"
 import type { Kernel } from "../core.ts"
@@ -91,6 +91,10 @@ class Meeting {
   }
   private get memory(): SharedArrayBuffer {
     return this.made.page.words.buffer as SharedArrayBuffer
+  }
+  /** The next call of the page that gives the lock back looks after the terminals then, in JavaScript and before it goes on. */
+  leaveNote(): void {
+    Atomics.store(new Int32Array(this.memory), G.Notes, 1)
   }
   /** Whether files that nobody has any more still take up room. */
   get isAnyDying(): boolean {
@@ -435,6 +439,47 @@ testInRust("without room nothing goes, and with a little the files go with the f
   expect(meeting.program.close(files[0]!)).toBe(0)
   expect(meeting.read(from)).toBe(0)
 })
+testInRust(
+  "a send that finds the lock taken behind its first part has sent that part, once",
+  () => {
+    const meeting = new Meeting()
+    const { core, fd, messages } = meeting
+    const [from, to] = meeting.pipe()
+    const [part, rest] = [5000, 1000]
+    const before = ROOM - part
+    const all = patterned(before + part + rest)
+    for (let sent = 0; sent < before;)
+      sent += messages.send(fd, all.subarray(sent, Math.min(before, sent + BYTES_AT_ONCE)), [])
+
+    const rust = core.needed
+    const { whole } = rust
+    const keeper = meeting.keeper()
+    const spy = spyOn(rust, "whole").mockImplementationOnce((work) => {
+      keeper.take()
+      return whole.call(rust, work) as ReturnType<typeof work>
+    })
+    meeting.leaveNote()
+    const first = unlessTaken(() => messages.send(fd, all.subarray(before), [to]))
+    expect(spy).toHaveBeenCalledTimes(1)
+    spy.mockRestore()
+    keeper.drop()
+
+    const came: Message[] = [meeting.hear(BYTES_AT_ONCE, 4)]
+    // Whoever hears that the lock was taken makes the whole call again, as the connections of a page do.
+    const gone = first?.answer ?? 0
+    const files = gone === 0 ? [to] : []
+    expect(messages.send(fd, all.subarray(before + gone), files)).toBe(part + rest - gone)
+    meeting.close(to, fd)
+    do came.push(meeting.hear(BYTES_AT_ONCE, 4))
+    while (came.at(-1)!.bytes.length > 0)
+    expect(Buffer.concat(came.map(({ bytes }) => bytes)).equals(all)).toBe(true)
+    const received = came.flatMap((message) => message.files)
+    expect([gone, received.length]).toEqual([part, 1])
+    expect(meeting.read(from)).toBe(WOULD_BLOCK)
+    expect(meeting.program.close(received[0]!)).toBe(0)
+    expect(meeting.read(from)).toBe(0)
+  },
+)
 testInRust("with a descriptor that isn't open nothing goes, and the connection stays good", () => {
   const meeting = new Meeting()
   const { fd, line, messages } = meeting
