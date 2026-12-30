@@ -291,7 +291,8 @@ test(
   async () => {
     const at = kernelLayout()
     const tables = memoryFor(at)
-    openVolume(tables.memory, at, DISK_OWNER + 1, new MemoryFile())
+    const { make } = diskSide(tables.memory, at)
+    openVolume(tables.memory, at, DISK_OWNER + 1, new MemoryFile(), undefined, undefined, make)
     const { page, files } = pageOn(tables, at)
     const asked = Promise.withResolvers<void>()
     const freed = Promise.withResolvers<void>()
