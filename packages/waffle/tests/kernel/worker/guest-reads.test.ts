@@ -658,7 +658,7 @@ inRust("a call answers the same when all that it has read changes at once", () =
   const rows = ROWS.filter(({ name }) => !isList(name))
   expect(rows.flatMap((row) => wrongWith(row, true) ?? [])).toEqual([])
 })
-/** Where the open file is before the call, and still after it. */
+/** Where the open file is before the call. */
 const OFFSET = 5
 /**
  * How far a refused call moves the open file all the same. A short read has already brought its bytes when it finds no place for them, and
