@@ -3,7 +3,6 @@
  * Compare tables every 16 steps and at the end, apart from queue times and disk bookkeeping.
  * For the default seeds, recorded intervals also check dispatch, outputs and sampled table state.
  */
-import { HostSignals } from "../host-signals.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { TOGETHER as recorded } from "./answers/together.ts"
 import {
@@ -345,7 +344,7 @@ export class Side {
     }
     // Its handlers only say that they ran. Those of signals with an odd number let the call go on.
     place.seat.dispatch = () => {
-      const signal = new HostSignals(kernel).claimSignal(task.slot)
+      const signal = worker.signals.claimSignal(task.slot)
       if (signal === 0) return 0
       runner.handled.push(signal)
       return signal % 2 === 1 ? 1 | 2 : 1
@@ -527,8 +526,8 @@ export class Side {
   }
   /** Every other process ends. The first one gets a signal when it is alone. */
   killSome(odd: number): void {
-    const { kernel } = this.workers[0]!
-    if (this.runners.size === 1) return void new HostSignals(kernel).kill(kernel.proc(0, P.Pid), Signal.INT)
+    const { kernel, signals } = this.workers[0]!
+    if (this.runners.size === 1) return void signals.kill(kernel.proc(0, P.Pid), Signal.INT)
     for (let slot = 1; slot < kernel.procHigh; slot++) {
       if (
         slot % 2 !== odd ||
@@ -536,7 +535,7 @@ export class Side {
         kernel.homeOf(slot) !== slot
       )
         continue
-      new HostSignals(kernel).kill(kernel.proc(slot, P.Pid), Signal.KILL)
+      signals.kill(kernel.proc(slot, P.Pid), Signal.KILL)
     }
   }
   /** The descriptors of a process that are open files of this kind. */
@@ -995,8 +994,8 @@ function signalStep(dice: Dice, side: Side, slot: number, call: Call, through: T
   const isSecond = repairs.isSecond(slot, signal)
   const change = dice.of([MaskChange.Block, MaskChange.Unblock])
   if (dice.rarely(3))
-    return through(`mask ${change} ${signal}`, ({ kernel }, { slot }) =>
-      new HostSignals(kernel).changeMask(slot, change, 1 << signal),
+    return through(`mask ${change} ${signal}`, ({ signals }, { slot }) =>
+      signals.changeMask(slot, change, 1 << signal),
     )
   if (dice.rarely(5))
     return call("threadKill", dice.below(5), dice.of([NO_SIGNAL, isSecond ? NO_SIGNAL : signal]))
