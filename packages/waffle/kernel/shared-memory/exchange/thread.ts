@@ -21,6 +21,8 @@ interface Selection extends MappingRange {
 export interface Mapping extends Selection {
   readonly seen: bigint
   readonly alone: boolean
+  /** Every piece, whatever the notes say. Only for a mapping with a twin. */
+  readonly whole: boolean
 }
 
 export type Workspace =

@@ -127,7 +127,7 @@ function bind(module: WebAssembly.Module, guest: Guest, workspace: Workspace) {
   function exchange(map: Mapping, file: HeldPart, op?: FileAtomic) {
     const pieces = check(map, file.buffer)
     const offset = op ? atomicOffset(op, map) : 0
-    const { copy, twin, brought, seen, alone } = map
+    const { copy, twin, brought, seen, alone, whole } = map
     length = map.bytes
     brings = file.brings
     held = file
@@ -135,7 +135,7 @@ function bind(module: WebAssembly.Module, guest: Guest, workspace: Workspace) {
       loops.exchange(
         copy,
         twin,
-        notes,
+        whole ? ABSENT : notes,
         room,
         pieces,
         brought,

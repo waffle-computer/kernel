@@ -3,10 +3,11 @@ import { M, MEMORY_BASE } from "../../core.ts"
 import { Turn } from "../calls.ts"
 import { ATOMIC_FENCE, atomicInstruction } from "../exchange/atomic.ts"
 import type { HeldPart } from "../exchange/exchange.ts"
-import { ABSENT, type MappingRange } from "../exchange/thread.ts"
+import type { MappingRange } from "../exchange/thread.ts"
 import {
   type AtomicInstruction,
   type FilledMap,
+  isFarBehind,
   type MapReference,
   PartExchange,
   STALE,
@@ -16,11 +17,6 @@ import type { Steps, ThreadEnded } from "./steps.ts"
 
 const FIRST = 0
 const NO_RESULT = 0n
-/**
- * Turns are compared by their difference, so Brought may not fall behind by half of all numbers. A mapping without new stores
- * needs no Busy until it is this far behind: what has an older note than Brought has none that is newer than `since` either.
- */
-const MOST_TURNS_BEHIND = 2 ** 30
 
 /** For `ThreadOptions.inside`: how many threads of this memory can store now. Ask it with Busy held. */
 export function threadsIn(words: Int32Array, memory: number): () => number {
@@ -69,8 +65,9 @@ export class ThreadTurns {
     const since = this.parts.turn(Turn.Since)
     this.goIn()
     const { run } = this.options
+    // A mapping without new stores needs no Busy until it is far behind: then no older note than Brought hides one either.
     const isDue = (map: FilledMap): boolean =>
-      hasNews(map) || run.hasStores(map) || isBehind(map, since)
+      hasNews(map) || isFarBehind(map, since) || run.hasStores(map)
     yield* this.exchangeEach(isDue, since)
   }
 
@@ -173,9 +170,4 @@ export class ThreadTurns {
       after = map.id
     }
   }
-}
-
-/** A mapping for reading looks at no notes. */
-function isBehind({ brought, twin }: FilledMap, since: number): boolean {
-  return twin !== ABSENT && (since - brought) >>> 0 >= MOST_TURNS_BEHIND
 }

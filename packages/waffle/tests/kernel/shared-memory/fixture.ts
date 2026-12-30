@@ -51,7 +51,8 @@ export function scene(bytes = page, at = copy, base = first) {
   const thread = StoreNotes.threads - 1
   const room = base + StoreNotes.bytes + thread * StoreNotes.room
   const run = bind(guest, { program, thread })
-  const map: Mapping = { copy: at, twin, bytes, seen: 0n, brought: turn, alone: false }
+  const state = { seen: 0n, brought: turn, alone: false, whole: false }
+  const map: Mapping = { copy: at, twin, bytes, ...state }
   const notes = new Uint32Array(
     memory.buffer,
     base,

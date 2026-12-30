@@ -10,6 +10,11 @@ import { Ending, type Steps, ThreadEnded, type Wait, WaitFor } from "./steps.ts"
 
 const ALONE = 1
 const NOTHING_READ = 0n
+/**
+ * Notes are compared with Brought by the sign of their difference, so beyond half of all numbers a new one can look old. From
+ * here on an exchange trusts no note.
+ */
+const MOST_TURNS_BEHIND = 2 ** 30
 /** Each takes 60 bytes or more in every engine, so these are 16 KB. */
 const FRAMES_AHEAD = 256
 /** Throws at once when the stack is nearly full, and not in the middle of an exchange. */
@@ -46,6 +51,11 @@ export interface FilledMap extends MapReference, MappingRange {
   readonly seen: bigint
   readonly brought: number
   readonly brings: bigint
+}
+
+/** Whether the notes can't tell any more what is new. `since` is from before they were read. A mapping for reading has none. */
+export function isFarBehind({ brought, twin }: FilledMap, since: number): boolean {
+  return twin !== ABSENT && (since - brought) >>> 0 >= MOST_TURNS_BEHIND
 }
 
 /** The row that a walk stood on has gone. */
@@ -177,7 +187,10 @@ export class PartExchange {
   private publish(now: FilledMap, file: HeldPart, since?: number, op?: AtomicInstruction): bigint {
     const { caller, inside, run } = this.options
     // Whoever comes in from now on sees that Brings isn't Seen, and waits for Busy.
-    const map = { ...now, alone: inside() === ALONE }
+    const alone = inside() === ALONE
+    // Asked again here, because Brought can have moved during a wait, and because news or a note can be why this is due.
+    const whole = since !== undefined && isFarBehind(now, since)
+    const map = { ...now, alone, whole }
     const { seen, value } = op
       ? run.exchange(map, file, op.onFile(file.buffer))
       : { seen: run.exchange(map, file), value: NOTHING_READ }

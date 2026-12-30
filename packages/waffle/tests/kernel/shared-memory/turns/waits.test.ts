@@ -14,6 +14,8 @@ const chosen = await chooseForFile(afterAll)
 const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
 const [OLDER, NEWER] = AT
 const ADD32 = 0x1e
+/** From the start of a mapping, behind the stores of both. */
+const WORD = 8
 /** Far more than two threads with two parts need. */
 const MOST_ROUNDS = 20
 type Kind = (typeof WaitFor)[keyof typeof WaitFor]
@@ -38,24 +40,29 @@ function* inOrder(turns: ThreadTurns, maps: readonly MapReference[]): Steps<void
 
 /** What both do at once. The first one comes to the newer part first, and the second one waits at the older part. */
 interface Way {
-  readonly hasStores: boolean
+  readonly name: string
+  /** What is in the word behind the stores afterwards, in each part. */
+  readonly word: number
   begin(turns: ThreadTurns, near: MapReference, far: MapReference): Steps<unknown>
 }
 const WAYS: readonly Way[] = [
-  { hasStores: true, begin: (turns) => turns.barrier() },
-  { hasStores: true, begin: (turns, near, far) => inOrder(turns, [near, far]) },
-  // The walk has nothing to do here, so each one waits for the part of its own word.
-  { hasStores: false, begin: (turns, near) => turns.atomic(ADD32, near.copy, 1n, 0n) },
+  { name: "barrier", word: 0, begin: (turns) => turns.barrier() },
+  { name: "exchanges", word: 0, begin: (turns, near, far) => inOrder(turns, [near, far]) },
+  // Its walk goes to both parts for the stores, and then it takes the part of its own word.
+  { name: "atomic", word: 1, begin: (turns, near) => turns.atomic(ADD32, near.copy + WORD, 1n, 0n) },
 ]
 
-/** Whenever one of them has a part, the other one goes on as far as it can. */
-function finishBoth(system: System, both: readonly Steps<unknown>[], first: number): void {
+/** Whenever one of them has a part, the other one goes on as far as it can. Answers the parts that each one waited for. */
+function finishBoth(system: System, both: readonly Steps<unknown>[], first: number) {
+  const waited: [Set<number>, Set<number>] = [new Set(), new Set()]
   const isRunning = [false, false]
   const isDone = [false, false]
   const step = (which: number): void => {
     if (isRunning[which] || isDone[which]) return
     isRunning[which] = true
-    isDone[which] = both[which]!.next().done === true
+    const result = both[which]!.next()
+    isDone[which] = result.done === true
+    if (!result.done) waited[which]!.add(result.value.part)
     isRunning[which] = false
   }
   system.held = () => {
@@ -68,6 +75,7 @@ function finishBoth(system: System, both: readonly Steps<unknown>[], first: numb
   }
   system.held = undefined
   expect(isDone).toEqual([true, true])
+  return waited
 }
 
 function checkEnd(system: System, a: Thread, b: Thread, maps: readonly MapReference[]): void {
@@ -91,11 +99,11 @@ function beginAt(system: System, thread: Thread, kind: Kind, part: number, steps
   return steps
 }
 
-/** Each of them stands at another part, and has still to go to the one where the other is. */
-function meet(kind: Kind, { hasStores, begin }: Way, first: number): void {
+/** Each of them stands at another part, and has still to go to the one where the other is. Whether one waited there too. */
+function meet(kind: Kind, { word, begin }: Way, first: number): boolean {
   const { system, a, b, older, newer } = siblings()
   const maps = [older, newer]
-  for (const { copy } of hasStores ? maps : []) {
+  for (const { copy } of maps) {
     a.store(copy, 1)
     b.store(copy + 1, 1)
   }
@@ -107,15 +115,24 @@ function meet(kind: Kind, { hasStores, begin }: Way, first: number): void {
   expect(threadsIn(a.of)).toBe(2)
   for (const { part } of maps) expect(system.busyOf(part)).toBe(0)
   for (const { late } of [a, b]) late.clear()
-  finishBoth(system, both, first)
-  for (const { part } of maps)
-    expect(Array.from(system.file(part).subarray(0, 2))).toEqual([1, hasStores ? 1 : 0])
+  const [ofFirst, ofSecond] = finishBoth(system, both, first)
+  for (const { part } of maps) {
+    const file = system.file(part)
+    expect([file[0], file[1], file[WORD]]).toEqual([1, 1, word])
+  }
   checkEnd(system, a, b, maps)
+  return ofFirst.has(older.part) || ofSecond.has(newer.part)
 }
 
 /** In each way, and with each of them the first to go on. */
 function meetInEachWay(kind: Kind): void {
-  for (const way of WAYS) for (const first of [0, 1]) meet(kind, way, first)
+  for (const way of WAYS) {
+    const isWaitedFor = [0, 1].map((first) => meet(kind, way, first))
+    expect({ way: way.name, isWaitedFor: isWaitedFor.includes(true) }).toEqual({
+      way: way.name,
+      isWaitedFor: true,
+    })
+  }
 }
 
 inRust("two threads that wait for each other's part with Busy both finish", () =>
