@@ -166,8 +166,7 @@ const kernelContracts: readonly LinkedImportContract[] = [
     ["libc-spawn-startup-obs"],
     {
       runtime_fs: "cwd_route getcwd",
-      runtime_proc:
-        "claim_signal clock_nanosleep signal signal_mask spawn waitid",
+      runtime_proc: "claim_signal clock_nanosleep signal signal_mask spawn waitid",
       wasi_snapshot_preview1:
         "args_get args_sizes_get environ_get environ_sizes_get fd_write poll_oneoff proc_exit",
     },
@@ -202,8 +201,7 @@ const kernelContracts: readonly LinkedImportContract[] = [
       runtime_fs: "cwd_route getcwd",
       runtime_net:
         "accept4 bind connect getpeername getsockname getsockopt listen recv recvfrom recvmsg send sendmsg sendto setsockopt socket socketpair",
-      runtime_proc:
-        "clock_nanosleep signal spawn waitid",
+      runtime_proc: "clock_nanosleep signal spawn waitid",
       wasi_snapshot_preview1:
         "args_get args_sizes_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_prestat_dir_name fd_prestat_get fd_seek fd_write poll_oneoff proc_exit",
     },
@@ -214,8 +212,7 @@ const kernelContracts: readonly LinkedImportContract[] = [
       runtime_fs: "cwd_route getcwd",
       runtime_net:
         "connect getpeername getsockname getsockopt recv recvfrom send sendto setsockopt socket",
-      runtime_proc:
-        "clock_nanosleep signal spawn waitid",
+      runtime_proc: "clock_nanosleep signal spawn waitid",
       wasi_snapshot_preview1:
         "args_get args_sizes_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_prestat_dir_name fd_prestat_get fd_seek fd_write poll_oneoff proc_exit",
     },
@@ -247,8 +244,7 @@ const kernelContracts: readonly LinkedImportContract[] = [
     ["libc-egress-spawner"],
     {
       runtime_fs: "cwd_route getcwd",
-      runtime_proc:
-        "clock_nanosleep signal spawn waitid",
+      runtime_proc: "clock_nanosleep signal spawn waitid",
       wasi_snapshot_preview1:
         "args_get args_sizes_get environ_get environ_sizes_get fd_fdstat_get fd_seek fd_write poll_oneoff proc_exit",
     },
@@ -434,8 +430,7 @@ const kernelContracts: readonly LinkedImportContract[] = [
     ["thread-signal-mask"],
     {
       runtime_fs: "cwd_route getcwd",
-      runtime_proc:
-        "signal signal_mask spawn thread_exit waitid",
+      runtime_proc: "signal signal_mask spawn thread_exit waitid",
       wasi: "thread-spawn",
       wasi_snapshot_preview1:
         "args_get args_sizes_get clock_time_get environ_get environ_sizes_get fd_fdstat_get fd_seek fd_write proc_exit sched_yield",
@@ -478,8 +473,7 @@ const kernelContracts: readonly LinkedImportContract[] = [
     ["pipe-reads"],
     {
       runtime_fs: "cwd_route fd_add_seals fd_get_seals getcwd path_open_mode",
-      runtime_proc:
-        "fd_cloexec fd_dup pipe2 signal spawn thread_exit thread_id waitid",
+      runtime_proc: "fd_cloexec fd_dup pipe2 signal spawn thread_exit thread_id waitid",
       wasi: "thread-spawn",
       wasi_snapshot_preview1:
         "args_get args_sizes_get clock_time_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_prestat_dir_name fd_prestat_get fd_read fd_seek fd_write path_open poll_oneoff proc_exit sched_yield",
@@ -512,8 +506,7 @@ const kernelContracts: readonly LinkedImportContract[] = [
     {
       runtime_fs:
         "cwd_route fd_add_seals fd_filestat_ext fd_get_seals getcwd path_filestat_ext path_open_mode",
-      runtime_proc:
-        "clock_nanosleep dup exec fd_cloexec fd_dup signal spawn waitid",
+      runtime_proc: "clock_nanosleep dup exec fd_cloexec fd_dup signal spawn waitid",
       wasi_snapshot_preview1:
         "args_get args_sizes_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_filestat_get fd_pread fd_prestat_dir_name fd_prestat_get fd_pwrite fd_seek fd_tell fd_write path_filestat_get path_open poll_oneoff proc_exit",
     },
@@ -523,8 +516,7 @@ const kernelContracts: readonly LinkedImportContract[] = [
     {
       runtime_fs:
         "cwd_route fd_add_seals fd_filestat_ext fd_get_seals getcwd path_filestat_ext path_open_mode",
-      runtime_proc:
-        "dup fd_cloexec fd_dup signal spawn thread_exit waitid",
+      runtime_proc: "dup fd_cloexec fd_dup signal spawn thread_exit waitid",
       wasi: "thread-spawn",
       wasi_snapshot_preview1:
         "args_get args_sizes_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_filestat_get fd_pread fd_prestat_dir_name fd_prestat_get fd_pwrite fd_seek fd_tell fd_write path_filestat_get path_open proc_exit sched_yield",
@@ -600,8 +592,7 @@ const kernelContracts: readonly LinkedImportContract[] = [
     ["libc-pipe-handoff"],
     {
       runtime_fs: "cwd_route fd_add_seals fd_get_seals getcwd",
-      runtime_proc:
-        "clock_nanosleep fd_cloexec fd_dup pipe2 signal spawn tty_ioctl waitid",
+      runtime_proc: "clock_nanosleep fd_cloexec fd_dup pipe2 signal spawn tty_ioctl waitid",
       wasi_snapshot_preview1:
         "args_get args_sizes_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_read fd_write poll_oneoff proc_exit",
     },
@@ -820,8 +811,7 @@ const kernelContracts: readonly LinkedImportContract[] = [
     ["libc-resource-limits"],
     {
       runtime_fs: "cwd_route fd_add_seals fd_get_seals getcwd nprocessors",
-      runtime_proc:
-        "clock_nanosleep dup exec fd_cloexec fd_dup prlimit signal spawn waitid",
+      runtime_proc: "clock_nanosleep dup exec fd_cloexec fd_dup prlimit signal spawn waitid",
       wasi_snapshot_preview1:
         "args_get args_sizes_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_write poll_oneoff proc_exit",
     },
