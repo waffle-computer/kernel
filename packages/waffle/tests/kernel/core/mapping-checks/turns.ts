@@ -1,10 +1,12 @@
 /** Stops of `mapping_turn` and `mapping_busy`. */
 import { strict as assert } from "node:assert"
+import { MemoryPart } from "../../../../kernel/core/regions.ts"
 import { Busy, Turn } from "../../../../kernel/shared-memory/calls.ts"
 import { Errno, M, PAGE_OWNER } from "../../core.ts"
 import { FREE } from "../mapping-fixture.ts"
 import { Between, type Check, eitherWay } from "./harness.ts"
 import { ALREADY, type By, HOLDER, Mapped } from "./scene.ts"
+import { AS_BEFORE } from "./states.ts"
 
 const NOTES = 77 * 65536
 const PAGE_HOLDS = PAGE_OWNER + 1
@@ -78,8 +80,16 @@ export const turns: Readonly<Record<string, Check>> = {
   "give a torn memory up": {
     prepare: (h) => new Mapped(h).running().held(),
     between: Between.STEPS,
-    during: (m) =>
-      m.busy === FREE && m.inMemory(M.Torn) === 0 ? ["others get a part that is half done"] : [],
+    states: (m) => {
+      const torn = [m.wordInMemory(M.Torn), 1] as const
+      return [
+        { name: "torn", words: [torn] },
+        {
+          name: "torn, and the part free",
+          words: [torn, [m.wordOf(MemoryPart.Busy), FREE]],
+        },
+      ]
+    },
     call: (m, by) => {
       turn(by, Turn.Torn)
       assert.equal(m.inMemory(M.Torn), 1)
@@ -120,7 +130,10 @@ export const holders: Readonly<Record<string, Check>> = {
       return m
     },
     between: Between.STEPS,
-    during: (m) => (m.busy === FREE || m.busy === HOLDER ? [] : [`held by ${m.busy}`]),
+    states: (m) => [
+      { name: "with the part held", words: [[m.wordOf(MemoryPart.Busy), HOLDER]] },
+      AS_BEFORE,
+    ],
     call: (m, by) => {
       assert.equal(busy(m, by, Busy.Take), -Errno.INTR)
       assert.equal(m.busy, FREE)

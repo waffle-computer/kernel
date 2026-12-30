@@ -1,12 +1,15 @@
 /** Stops of `mapping_buffer`. */
 import { strict as assert } from "node:assert"
-import { MemoryObjectKind, MemoryPart } from "../../../../kernel/core/regions.ts"
+import { MemoryObject, MemoryObjectKind, MemoryPart } from "../../../../kernel/core/regions.ts"
 import { BufferAction, PartState } from "../../../../kernel/shared-memory/calls.ts"
+import { P } from "../../core.ts"
 import { OTHER, WORKER } from "../../world.ts"
 import { Between, type Check, eitherWay } from "./harness.ts"
 import { ALREADY, Mapped } from "./scene.ts"
 
 const knows = (m: Mapped, owner: number): boolean => (m.of(MemoryPart.Known) & (1 << owner)) !== 0
+const wakes = (m: Mapped): readonly number[] =>
+  m.everybody.map((slot) => m.h.world.kernel.proc(slot, P.Wake))
 
 export const buffers: Readonly<Record<string, Check>> = {
   // A second try alone would say that the buffer was sent, and nobody has. So the page takes the mark back first.
@@ -39,14 +42,21 @@ export const buffers: Readonly<Record<string, Check>> = {
     prepare: (h) => new Mapped(h).asked(false),
     byPage: true,
     between: Between.STEPS,
-    during: (m) => {
-      const state = m.of(MemoryPart.State)
-      const wanted = m.isListed ? PartState.Asked : PartState.Refused
-      return state === wanted ? [] : [`a part in state ${state}, listed: ${m.isListed}`]
-    },
+    states: (m) => [
+      {
+        name: "with the part refused",
+        words: [
+          [m.wordOfFile(MemoryObject.Parts), 0],
+          [m.wordOf(MemoryPart.State), PartState.Refused],
+        ],
+        wakes: m.everybody,
+      },
+    ],
     call: (m, by) => {
+      const before = wakes(m)
       assert.equal(m.buffer(BufferAction.Refuse, 0, by), 0)
-      assert.ok(!m.isListed)
+      const isTold = wakes(m).every((wake, slot) => wake !== before[slot])
+      assert.ok(isTold, "somebody was not woken")
     },
     again: (m, by) => {
       eitherWay(m.buffer(BufferAction.Refuse, 0, by), ALREADY.GONE)

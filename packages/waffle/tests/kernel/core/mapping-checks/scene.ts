@@ -2,6 +2,7 @@
  * afterwards: the program ends by itself or its Worker is buried, and then the page frees everything the mapping had. */
 import { strict as assert } from "node:assert"
 import type { Hand } from "../../../../../../lab/combined/core/cases.ts"
+import { DiskCore } from "../../../../kernel/core/disk/disk.ts"
 import {
   MAX_MEMORY_MAPS,
   MAX_MEMORY_OBJECTS,
@@ -20,31 +21,49 @@ import {
 } from "../../../../kernel/shared-memory/calls.ts"
 import { Fate } from "../../../../../../lab/combined/core/stops.ts"
 import {
+  DISK_OWNER,
   Errno,
+  FIRST_VOLUME,
+  Head,
   InodeField,
   M,
   MEMORY_BASE,
+  MountField,
+  mountRow,
   P,
   PAGE_WORDS,
+  PageField,
+  PageState,
+  PROC_BASE,
   RustCore,
   type Task,
 } from "../../core.ts"
 import { forkProcess, setProcessWord } from "../../processes.ts"
-import { newTask, OTHER, USERS, WORKER, type World } from "../../world.ts"
+import { newTask, newWorker, OTHER, USERS, WORKER, type World } from "../../world.ts"
 import { CREATE, PAGE } from "../disk-volume.ts"
 import { FREE, mapAt, Operation, PAGE as WASM_PAGE, partAt, PROT } from "../mapping-fixture.ts"
 import { File, PATH } from "../mapping-pages/file.ts"
 import { fillText, resize, writeAt } from "../programs.ts"
 
 export const OLD = "o".repeat(PAGE)
-export const NEW = "n".charCodeAt(0)
+const NEW = "n".charCodeAt(0)
 /** The file has one page, then holes, and it ends within a page. */
 export const LIVE_PAGES = 6
-const TAIL = 13
+/** The last page has so few bytes, and these are not like any others. */
+const [OLD_END, NEW_END] = ["an older text", "the last line"] as const
+const TAIL = NEW_END.length
+const SIZE = (LIVE_PAGES - 1) * PAGE + TAIL
 /** Behind the only mapped part. */
 export const BEYOND = WASM_PAGE
 export const AFTER = "after the part"
 export const HOLDER = WORKER + 1
+/** Another file, whose page is in memory too. */
+const NEIGHBOUR = "/open/beside"
+const FOLDER = "/open"
+/** One page of the neighbour and one of the file. */
+const FULL_WITH = 2
+const WORD = Int32Array.BYTES_PER_ELEMENT
+const NO_LISTS = { list: () => {} }
 /** An answer that a second try may give when the first one was over already. */
 export const ALREADY = { GONE: -Errno.AGAIN, LEFT: -Errno.INVAL, FREE: -Errno.PERM } as const
 
@@ -52,6 +71,15 @@ export const ALREADY = { GONE: -Errno.AGAIN, LEFT: -Errno.INVAL, FREE: -Errno.PE
 export interface By {
   readonly calls: MappingCalls
   readonly caller: number
+}
+
+export interface Given {
+  /** What the file has after the part. */
+  readonly behind?: string
+  /** The last page is there already, with other bytes. */
+  readonly hasEnd?: boolean
+  /** Its folder has no room for more pages than these two files begin with. */
+  readonly isCramped?: boolean
 }
 
 export class Mapped {
@@ -64,34 +92,49 @@ export class Mapped {
   private readonly unstopped: World
   /** A process that a fork has made, or -1. */
   child = -1
+  /** What a Worker gets on its stage that nobody stops. */
+  told = new Uint8Array(0)
+  /** Another program with the file, which nobody stops. */
+  private neighbour = -1
+  /** Whose call is stopped. */
+  runner: number
+  /** The page that the file had when the disk began to write it. */
+  private taken = 0
+  private endWrite = (): void => {}
+  private readonly size: number
 
-  /** `behind` is what the file has after the part. */
   constructor(
     readonly h: Hand,
-    behind = "",
+    { behind = "", hasEnd = false, isCramped = false }: Given = {},
   ) {
     this.unstopped = h.world
+    if (isCramped) h.world.root.mount(FOLDER, FULL_WITH, 0o777)
     const { kernel, tasks, words, seat } = h.world
     // Only the program with the mapping goes when its Worker does.
     for (const { slot } of tasks) setProcessWord(kernel, slot, P.Worker, OTHER)
     this.task = newTask(h.world, USERS[0]!)
     seat.proc = this.task
+    this.runner = this.task.slot
     setProcessWord(kernel, this.task.slot, P.Worker, WORKER)
+    const beside = h.open(NEIGHBOUR, CREATE)
+    assert.equal(writeAt(h, beside, 0, fillText(h, "b".repeat(PAGE))), 0)
     const fd = h.open(PATH, CREATE)
     assert.equal(writeAt(h, fd, 0, fillText(h, OLD)), 0)
-    assert.equal(resize(h, fd, (LIVE_PAGES - 1) * PAGE + TAIL), 0)
+    assert.equal(resize(h, fd, SIZE), 0)
+    if (hasEnd) assert.equal(writeAt(h, fd, SIZE - TAIL, fillText(h, OLD_END)), 0)
     if (behind) assert.equal(writeAt(h, fd, BEYOND, fillText(h, behind)), 0)
     this.file = new File(h, fd)
     this.part = this.file.part
     this.words = words
     this.memory = MEMORY_BASE + (kernel.proc(this.task.slot, P.Memory) - 1) * M.WORDS
+    this.size = this.length
   }
 
   /** The Worker under test in this try. Each try has another one. */
   by(world: World): By {
     const { core } = world.kernel
     assert.ok(core instanceof RustCore)
-    return { calls: new MappingCalls(core), caller: core.caller(this.task.slot) }
+    return { calls: new MappingCalls(core), caller: core.caller(this.runner) }
   }
   of(field: MemoryPart): number {
     return this.words[partAt(this.part) + field]!
@@ -163,6 +206,22 @@ export class Mapped {
     setProcessWord(kernel, this.child, P.Worker, WORKER)
     return this
   }
+  /** The program waits until its child gives the memory back, and the child is what runs. */
+  lent(): this {
+    const { core } = this.unstopped.kernel
+    assert.ok(core instanceof RustCore)
+    this.forked()
+    core.passMemory(this.task.slot, this.child)
+    assert.equal(this.unstopped.kernel.proc(this.task.slot, P.Memory), 0)
+    this.runner = this.child
+    return this
+  }
+  addNeighbour(): number {
+    const { slot } = newTask(this.unstopped, USERS[0]!)
+    setProcessWord(this.unstopped.kernel, slot, P.Worker, OTHER)
+    this.neighbour = slot
+    return slot
+  }
   entered(): this {
     const { calls, caller } = this.file.program
     assert.equal(calls.call("mapping_turn", caller, Turn.In, 0), 0)
@@ -173,7 +232,9 @@ export class Mapped {
     return this.full().written()
   }
   written(): this {
+    // Also behind the end of the file, where the program may write and nobody saves it.
     this.file.home.fill(NEW, 0, LIVE_PAGES * PAGE)
+    this.file.home.set(new TextEncoder().encode(NEW_END), SIZE - TAIL)
     this.file.marks.fill(1n)
     this.file.brings[0] = 1n
     return this
@@ -183,6 +244,23 @@ export class Mapped {
     this.changed()
     this.file.run(Pages.Save)
     this.put(MemoryPart.Saved, 0)
+    return this
+  }
+  /** The disk is writing the first page of the file, so nobody may change its bytes. */
+  frozen(): this {
+    const { kernel, at, tasks, files } = this.unstopped
+    const { core } = newWorker(kernel.memory, at, DISK_OWNER, tasks).kernel
+    assert.ok(core instanceof RustCore)
+    const disk = new DiskCore(core)
+    for (let part = 0; !disk.takePart(part, NO_LISTS).isLast; part++);
+    const pages = disk.frozen()
+    this.taken = this.pageOf(0)
+    const row = at.pageTable + this.taken * PageField.WORDS
+    assert.ok(this.h.world.store[row + PageField.STATE]! & PageState.FROZEN)
+    this.endWrite = () => {
+      disk.settle(pages)
+      files.w[Head.COMMITTING] = 0
+    }
     return this
   }
   /** All pieces but one are in the home. */
@@ -198,41 +276,68 @@ export class Mapped {
     const { at, store } = this.h.world
     return store[at.inode + this.inode * InodeField.WORDS + InodeField.DIRECT + index]!
   }
-  bytesAt(index: number): Uint8Array {
-    const { at, store } = this.h.world
-    const first = at.page + this.pageOf(index) * PAGE_WORDS
-    const page = store.subarray(first, first + PAGE_WORDS)
-    return new Uint8Array(page.buffer, page.byteOffset, page.byteLength)
+  /** The bytes of the page at `index` up to the end of the file. */
+  bytesAt(index: number, { at, store }: Pick<World, "at" | "store"> = this.h.world): Uint8Array {
+    return bytesOf({ at, store }, this.pageOf(index)).subarray(0, this.inHome(index).length)
   }
-  /** Each page that the file has whole is as in the home. */
+  /** What a save puts there. */
+  inHome(index: number): Uint8Array {
+    return this.file.home.subarray(index * PAGE, Math.min((index + 1) * PAGE, this.size))
+  }
+  private get length(): number {
+    const { at, store } = this.h.world
+    const word = at.inode + this.inode * InodeField.WORDS + InodeField.SIZE
+    return new Float64Array(store.buffer, store.byteOffset + word * WORD, 1)[0]!
+  }
+  /** The page of the file is as in the home, up to its last byte. */
+  isSavedAt(index: number): void {
+    const [got, want] = [this.bytesAt(index), this.inHome(index)]
+    assert.ok(want.length > 0 && Buffer.compare(got, want) === 0, `page ${index} of the file`)
+  }
   isSaved(): void {
-    for (let index = 0; index < LIVE_PAGES - 1; index++)
-      assert.ok(
-        this.bytesAt(index).every((byte) => byte === NEW),
-        `page ${index} of the file`,
-      )
+    for (let index = 0; index < LIVE_PAGES; index++) this.isSavedAt(index)
+    assert.equal(this.length, this.size, "the length of the file")
+  }
+  /** The disk still writes what was there when it began. */
+  isKept(): readonly string[] {
+    const isSame = new TextDecoder().decode(bytesOf(this.h.world, this.taken)) === OLD
+    return this.taken > 0 && isSame ? [] : ["the page changed while the disk was writing it"]
   }
   ofFile(field: MemoryObject): number {
     return this.words[partAt(this.of(MemoryPart.OfFile)) + field]!
   }
+  /** The words that a state of the tables names. */
+  wordOf(field: MemoryPart): number {
+    return partAt(this.part) + field
+  }
+  wordOfFile(field: MemoryObject): number {
+    return partAt(this.of(MemoryPart.OfFile)) + field
+  }
+  wordInMemory(field: M): number {
+    return this.memory + field
+  }
+  wordOfProcess(slot: number, field: P): number {
+    return PROC_BASE + slot * P.WORDS + field
+  }
+  get everybody(): readonly number[] {
+    return Array.from({ length: this.h.world.at.processes }, (_, slot) => slot)
+  }
   private get inode(): number {
     return this.ofFile(MemoryObject.File)
   }
-  /** Whether a new mapping of the file finds the part. */
-  get isListed(): boolean {
-    return this.ofFile(MemoryObject.Parts) === this.part
-  }
-
   // How it ends
 
   /** Nobody uses the mapping any more, and each row of it is free again. */
   leave(fate: Fate, buried?: (m: this) => void): void {
     const { page } = this.file
+    this.endWrite()
+    this.makeRoom()
     if (this.busy === page.core.worker + 1) this.file.busy(Busy.Release, page)
     if (fate === Fate.ENDS) {
       page.core.bury(WORKER)
       buried?.(this)
     } else this.exit()
+    if (this.neighbour >= 0) this.h.other.kernel.end(this.neighbour, 0)
     assert.equal(this.busy, FREE, "Busy of a program that is over")
     assert.equal(this.inMemory(M.In) | this.inMemory(M.InNext), 0, "a turn that nobody is in")
     assert.equal(this.inMemory(M.Maps) | this.inMemory(M.Torn), 0, "a memory without a program")
@@ -241,6 +346,12 @@ export class Mapped {
       assert.equal(this.words[mapAt(id) + MemoryMap.Part], 0, `map ${id}`)
     for (let id = 1; id <= MAX_MEMORY_OBJECTS; id++)
       assert.equal(this.words[partAt(id) + MemoryObject.Kind], MemoryObjectKind.Free, `row ${id}`)
+  }
+  /** A save that found no room has lost nothing. It is made again now. */
+  private makeRoom(): void {
+    const { at, store } = this.h.world
+    const volume = store[at.inode + this.inode * InodeField.WORDS + InodeField.VOLUME]!
+    if (volume !== FIRST_VOLUME) store[mountRow(volume) + MountField.LIMIT]! += LIVE_PAGES
   }
   private exit(): void {
     assert.equal(this.busy, FREE, "Busy after the call was made again")
@@ -252,25 +363,40 @@ export class Mapped {
     kernel.end(this.task.slot, 0)
   }
   private sweep(): void {
-    if (this.of(MemoryPart.Kind) !== MemoryObjectKind.Part) return
-    if (this.of(MemoryPart.State) !== PartState.Leaving) this.retire()
-    for (const owner of [WORKER, OTHER]) assert.equal(this.buffer(BufferAction.Drop, owner), 0)
-    assert.equal(this.buffer(BufferAction.Free), 0)
+    for (let id = 1; id <= MAX_MEMORY_OBJECTS; id++)
+      if (this.words[partAt(id) + MemoryPart.Kind] === MemoryObjectKind.Part) this.takeDown(id)
   }
-  private retire(): void {
+  private takeDown(part: number): void {
+    const state: PartState = this.words[partAt(part) + MemoryPart.State]!
+    if (state !== PartState.Leaving) this.retire(part, state === PartState.Refused)
+    for (const owner of [WORKER, OTHER])
+      assert.equal(this.buffer(BufferAction.Drop, owner, this.file.page, part), 0)
+    assert.equal(this.buffer(BufferAction.Free, 0, this.file.page, part), 0)
+  }
+  private retire(part: number, isRefused: boolean): void {
     const { file } = this
     const { page } = file
-    const isRefused = this.of(MemoryPart.State) === PartState.Refused
+    const hold = (action: Busy): void =>
+      assert.equal(page.calls.call("mapping_busy", page.caller, part, action), 0)
     // What a stopped save has left undone is still in the home.
-    if (file.brings[0] !== 0n && !isRefused) {
+    if (part === this.part && file.brings[0] !== 0n && !isRefused) {
       file.run(Pages.Save, page)
       this.isSaved()
     }
-    if (!isRefused) file.busy(Busy.Take, page)
-    assert.equal(page.calls.call("mapping_retire", page.caller, this.part, false), 1)
-    if (!isRefused) file.busy(Busy.Release, page)
+    if (!isRefused) hold(Busy.Take)
+    assert.equal(page.calls.call("mapping_retire", page.caller, part, false), 1)
+    if (!isRefused) hold(Busy.Release)
   }
-  buffer(action: BufferAction, owner = 0, { calls, caller }: By = this.file.page): number {
-    return calls.call("mapping_buffer", caller, this.part, action, owner)
+  buffer(
+    action: BufferAction,
+    owner = 0,
+    { calls, caller }: By = this.file.page,
+    part = this.part,
+  ): number {
+    return calls.call("mapping_buffer", caller, part, action, owner)
   }
+}
+function bytesOf({ at, store }: Pick<World, "at" | "store">, page: number): Uint8Array {
+  const words = store.subarray(at.page + page * PAGE_WORDS, at.page + (page + 1) * PAGE_WORDS)
+  return new Uint8Array(words.buffer, words.byteOffset, words.byteLength)
 }

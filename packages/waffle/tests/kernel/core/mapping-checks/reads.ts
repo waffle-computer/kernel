@@ -2,10 +2,11 @@
  * part, and it is in a turn. */
 import { strict as assert } from "node:assert"
 import { PartState, Turn } from "../../../../kernel/shared-memory/calls.ts"
+import { copyOf, differences, tablesOf } from "../../compared-tables.ts"
 import { M } from "../../core.ts"
 import { PAGE } from "../disk-volume.ts"
 import { PAGE as COPY } from "../mapping-fixture.ts"
-import { Between, type Check } from "./harness.ts"
+import { Between, type Check, Scratch } from "./harness.ts"
 import { AFTER, BEYOND, type By, HOLDER, LIVE_PAGES, Mapped, OLD } from "./scene.ts"
 import { giveBack } from "./turns.ts"
 
@@ -23,17 +24,22 @@ interface Asked {
   readonly bytes: number
   readonly answer: (m: Mapped) => number
 }
-/** The answer and the stage are what a Worker gets that nobody stops. */
+/** The answer is right, and the stage has what a Worker gets that nobody stops. */
 function same(m: Mapped, by: By, { ask, bytes, answer }: Asked): void {
-  const { stage } = by.calls
   assert.equal(ask(m, by), answer(m))
-  const got = stage.slice(0, bytes)
-  const { program } = m.file
-  assert.equal(ask(m, program), answer(m))
-  assert.deepEqual(got, program.calls.stage.slice(0, bytes))
+  assert.deepEqual(by.calls.stage.slice(0, bytes), m.told)
 }
 const looks = (asked: Asked, also: (m: Mapped, by: By) => void = () => {}): Check => ({
-  prepare: (h) => new Mapped(h, AFTER).running().held(),
+  prepare: (h) => {
+    const m = new Mapped(h, { behind: AFTER }).running().held()
+    const { program } = m.file
+    const before = copyOf(tablesOf(h.world))
+    program.calls.stage.fill(Scratch.FIRST)
+    assert.equal(asked.ask(m, program), asked.answer(m))
+    assert.deepEqual(differences(tablesOf(h.world), before, true), [], "a look changes nothing")
+    m.told = program.calls.stage.slice(0, asked.bytes)
+    return m
+  },
   between: Between.READS,
   call: (m, by) => {
     same(m, by, asked)
