@@ -132,6 +132,11 @@ impl Small for Named {
         self.bytes << 1 | self.by_programs as u32
     }
 }
+/// Whether the page has said that the path must not leave its directory.
+#[inline(always)]
+pub fn is_rooted(asked: &Asked) -> bool {
+    How(asked.how().get()).has(path_how::IS_ROOTED)
+}
 /// The path of a question that is laid out already, as a name in the directory that it leads to. Answers that directory too.
 #[inline(always)]
 pub fn rooted(
@@ -239,7 +244,7 @@ impl Path {
         is_own_name: bool,
     ) -> Result<Who, Refusal> {
         let Path { area, asked, looks } = self;
-        if !looks || How(asked.how().get()).has(path_how::IS_ROOTED) {
+        if !looks || is_rooted(asked) {
             return Ok(who);
         }
         // The path is still laid out, unless a link says the name.
@@ -387,9 +392,8 @@ impl End {
         let Some(file) = self.found else {
             return self.who;
         };
-        let is_rooted = asked.how().get() & path_how::IS_ROOTED != 0;
         let is_link = file.row().mode().get().is(FileType::Link);
-        if is_link && !is_rooted || is_planted(self.directory, file) {
+        if is_link && !is_rooted(asked) || is_planted(self.directory, file) {
             Who::PROGRAMS
         } else {
             self.who

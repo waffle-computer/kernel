@@ -19,9 +19,10 @@ use crate::pages::{
     lose_place, made_run, may_have_more, page_index, page_offset, pages_left, place_of, small_step,
 };
 use crate::reads::NO_FILE;
+use crate::room::with_room;
 use crate::writes::{
     Spot, Stopped, Target, clear_past_end, fitting, is_appending, start_of, target_of,
-    wait_to_write, write_edit,
+    wait_to_write,
 };
 use abi::layout::{Errno, FileKind, page_state, store, told};
 use abi::{Answer, Refusal, Reply, Stop};
@@ -59,7 +60,7 @@ fn take(
     }
     // An exception, such as a full stack, has ended an earlier write.
     give_back(outside, me.worker)?;
-    let taken = edit(outside, me.worker, |edit| {
+    let taken = with_room::<false, _, _>(outside, me.worker, |edit| {
         let file = opened(me, fd, step)?;
         let Target { handle, inode, .. } = target_of(Some(edit.quiet()), me, fd, step)?;
         let volume = inode.row().volume().get();
@@ -203,7 +204,7 @@ fn write(
     let mut has_moved = false;
     let mut most = u32::MAX;
     let halt = loop {
-        let written = write_edit::<false, _>(outside, me.worker, |edit| {
+        let written = with_room::<false, _, _>(outside, me.worker, |edit| {
             let Some(first) = first_held(*edit, me.worker) else {
                 return Ok(Written::All(0));
             };

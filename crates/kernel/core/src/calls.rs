@@ -5,6 +5,7 @@ use crate::outside::{self, Onward};
 use crate::path::{SLASH, Who, charge_links};
 use crate::pipes::End;
 use crate::rights::settled;
+use crate::rooted::is_rooted;
 use crate::stat::{Head64, Question, stat};
 use crate::threads::NO_THREAD;
 use abi::layout::{Errno, FileKind, FileType, Job, VERSION, area, caller, open_how};
@@ -347,7 +348,7 @@ impl Given {
     #[inline(always)]
     pub fn put_aside(self, area: &Area) -> (u32, Given) {
         let bytes = self.bytes & !ON_STAGE;
-        if self.bytes > REGISTERS {
+        if self.is_on_stage() {
             let text = area.stage().part(area::PATH_BYTES, bytes.min(LONGEST_PATH));
             area.aside().take(text);
         } else {
@@ -388,6 +389,18 @@ impl Given {
             led,
             ..self
         }
+    }
+    /// Whether it is where walks write, and not in registers. Another try finds it there only if nothing has written over it.
+    #[inline(always)]
+    pub fn is_on_stage(self) -> bool {
+        self.bytes > REGISTERS
+    }
+    /// Whether following it leaves only its last name there, as for a path of the page that must not leave a folder.
+    #[inline(always)]
+    pub fn is_used_up(self, me: Caller) -> bool {
+        self.is_on_stage()
+            && me.worker == Owner::PAGE
+            && is_rooted(me.area().asked().at(self.is_aside as u32))
     }
     #[inline(always)]
     fn side(self) -> Side {

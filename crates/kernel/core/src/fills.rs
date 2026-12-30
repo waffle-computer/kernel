@@ -25,7 +25,8 @@ use crate::long_writes::{
 };
 use crate::needs::Need;
 use crate::pages::{Halt, MAPS_OF_A_STEP, Spared, pages_of, pages_of_step, place_of, small_step};
-use crate::writes::{Stopped, forget_source, write_edit};
+use crate::room::with_room;
+use crate::writes::{Stopped, forget_source};
 use abi::layout::Errno;
 use abi::{Answer, Refusal, Small};
 use ground::bytes::Bytes;
@@ -140,7 +141,7 @@ fn take(outside: &mut Outside, me: Caller, filling: Option<Filling>) -> Result<C
 /// As many pages as there are for one step. Answers how many bytes go there.
 #[inline(always)]
 fn take_pages(outside: &mut Outside, worker: Owner, filling: Filling) -> Result<u32, Refusal> {
-    edit(outside, worker, |edit| {
+    with_room::<false, _, _>(outside, worker, |edit| {
         let Some((inode, _)) = filling.waiting() else {
             return Ok(0);
         };
@@ -190,7 +191,8 @@ fn put(outside: &mut Outside, me: Caller, filling: Option<Filling>) -> Result<Co
         return Ok(OVER);
     };
     let area = me.area();
-    let filled = write_edit::<false, _>(outside, me.worker, |edit| put_pages(edit, area, filling));
+    let filled =
+        with_room::<false, _, _>(outside, me.worker, |edit| put_pages(edit, area, filling));
     let refusal = match filled {
         Ok(next) => return Ok(Count(next)),
         // The next try finds the pages where they are.

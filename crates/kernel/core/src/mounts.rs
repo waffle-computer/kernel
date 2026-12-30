@@ -10,6 +10,7 @@ use crate::names::{let_die, lose_name, reap_apart};
 use crate::outside;
 use crate::path::{Miss, Who, above, skip_slashes};
 use crate::rights::expect;
+use crate::room::with_room;
 use crate::rooted::keeps_name;
 use crate::signals::rows_in_use;
 use crate::whole_path::name_in;
@@ -79,7 +80,7 @@ fn mount_on(
     room: Room,
 ) -> Result<Number, Refusal> {
     let ms = host::now(outside);
-    edit(outside, me.worker, |edit| {
+    with_room::<false, _, _>(outside, me.worker, |edit| {
         let covered = directory_at(edit.quiet(), me, bytes)?;
         let volume = hide(edit, covered, mode, room, ms)?;
         Ok(Number(volume.index()))

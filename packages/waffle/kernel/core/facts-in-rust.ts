@@ -3,7 +3,7 @@ import { HAS_SOURCE } from "../tables/store.ts"
 import { Errno, FileType, newStat, type Stat, Time } from "../tables/files.ts"
 import { AREA } from "./area.ts"
 import type { RustCore } from "./core.ts"
-import { FACTS, FactsHave, FactsText } from "./facts.ts"
+import { FACTS, FOUND, FactsHave, FactsText } from "./facts.ts"
 import { Answer } from "./shared-numbers.ts"
 import { areaOf } from "./tables.ts"
 
@@ -49,17 +49,6 @@ export interface Facts {
 
 /** Where the bits are in the word that `stat` answers for the mode. */
 const Shown = { PERMISSIONS: 0xffff, TYPE_SHIFT: 16, TYPE: 0xff } as const
-/** The words of `FACTS.FOUND`. */
-const At = {
-  INO: 0,
-  MODE: 1,
-  UID: 2,
-  GID: 3,
-  LINKS: 4,
-  DEVICE_OR_PAGES: 5,
-  SIZE: 6,
-  TIMES: 8,
-} as const
 const WORD_BYTES = 4
 
 class Look {
@@ -85,19 +74,19 @@ class Look {
   private stat(): Stat | undefined {
     const row = this.word(FACTS.ROW)
     if (row === 0) return undefined
-    const mode = this.word(At.MODE)
+    const mode = this.word(FOUND.MODE)
     const stat = newStat()
-    stat.ino = this.word(At.INO)
+    stat.ino = this.word(FOUND.FILE)
     stat.row = row
     stat.volume = this.word(FACTS.VOLUME)
     stat.type = (mode >>> Shown.TYPE_SHIFT) & Shown.TYPE
     stat.mode = mode & Shown.PERMISSIONS
-    stat.uid = this.word(At.UID)
-    stat.gid = this.word(At.GID)
-    stat.nlink = this.word(At.LINKS)
-    stat.size = Number(this.view.getBigInt64(At.SIZE * WORD_BYTES, true))
-    if (stat.type === FileType.CHAR) stat.aux = this.word(At.DEVICE_OR_PAGES)
-    stat.times.set(this.words.subarray(At.TIMES, At.TIMES + Time.CONTENTS))
+    stat.uid = this.word(FOUND.UID)
+    stat.gid = this.word(FOUND.GID)
+    stat.nlink = this.word(FOUND.LINKS)
+    stat.size = Number(this.view.getBigInt64(FOUND.SIZE * WORD_BYTES, true))
+    if (stat.type === FileType.CHAR) stat.aux = this.word(FOUND.DEVICE_OR_PAGES)
+    stat.times.set(this.words.subarray(FOUND.ACCESSED, FOUND.WORDS))
     stat.times.set(this.words.subarray(FACTS.CONTENTS, FACTS.CONTENTS + 2), Time.CONTENTS)
     if (this.has(FactsHave.SOURCE)) {
       stat.aux = HAS_SOURCE

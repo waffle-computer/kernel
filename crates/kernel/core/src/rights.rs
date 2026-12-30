@@ -9,10 +9,10 @@
 use crate::calls::Caller;
 use crate::leaf::{Last, Leaf, child_with, last_name, without_slashes};
 use crate::path::{Dots, Miss, Name, SLASH, Who, above};
-use crate::rooted::rooted;
+use crate::rooted::{is_rooted, rooted};
 use crate::stat::Question;
 use abi::Refusal;
-use abi::layout::{ActsAs, Errno, FileType, path_how, store};
+use abi::layout::{ActsAs, Errno, FileType, store};
 use ground::Cut;
 use ground::bytes::Bytes;
 use ground::ids::{InodeId, Node, Owner, Slot};
@@ -34,7 +34,7 @@ pub fn settled(
     }
     let area = question.area;
     let asked = area.asked().at(is_aside as u32);
-    let is_rooted = asked.how().get() & path_how::IS_ROOTED != 0;
+    let is_rooted = is_rooted(asked);
     let is_itself = area.acts_as().get() == Some(ActsAs::Itself);
     if is_itself && !is_rooted && asked.file().is(0) {
         return Ok(question);

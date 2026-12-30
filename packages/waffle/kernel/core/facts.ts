@@ -5,12 +5,30 @@
  * The numbers here are for Rust too, see `tooling/kernel-numbers.ts`.
  */
 
+import { Time } from "../tables/files.ts"
+
+/** What stat returns in three pairs of words and four 64-bit values. */
+const TIMES = 8
+export const FOUND = {
+  FILE: 0,
+  MODE: 1,
+  UID: 2,
+  GID: 3,
+  LINKS: 4,
+  DEVICE_OR_PAGES: 5,
+  SIZE: 6,
+  ACCESSED: TIMES + Time.ACCESSED,
+  MODIFIED: TIMES + Time.MODIFIED,
+  CHANGED: TIMES + Time.CHANGED,
+  WORDS: TIMES + Time.CONTENTS,
+} as const
+
 /** Where the core puts it, in words from `AREA.ASIDE` on. */
 export const FACTS = {
   /** What `stat` says, in the order in which the core has it. */
   FOUND: 0,
   /** When the contents changed last, eight bytes. No other change of a volume has the same time. */
-  CONTENTS: 14,
+  CONTENTS: FOUND.WORDS,
   VOLUME: 16,
   /** Its row, or 0 when nothing has the name. It stays the one of this file only while somebody has that open. */
   ROW: 17,

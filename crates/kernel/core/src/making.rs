@@ -21,6 +21,7 @@ use crate::path::{
     size_of_link, walk_by,
 };
 use crate::proc;
+use crate::room::with_room;
 use crate::rooted::rooted;
 use crate::shares::{count_rows, may_have};
 use crate::stat::{Head64, Question};
@@ -31,7 +32,7 @@ use abi::layout::{
 use abi::{Answer, Numbered, Refusal, Reply};
 use ground::Cut;
 use ground::bytes::Bytes;
-use ground::edit::{Edit, Names, edit};
+use ground::edit::{Edit, Names};
 use ground::free::has_free;
 use ground::host;
 use ground::ids::{EntryId, InodeId, Node, ProcId, Slot};
@@ -50,7 +51,7 @@ pub extern "C" fn make_all(caller: u32, from: u32, bytes: u32) -> Reply {
     let next = next_order(me);
     next.put(from as i32);
     let ms = host::now(&outside);
-    let made = edit(&mut outside, me.worker, |edit| {
+    let made = with_room::<false, _, _>(&mut outside, me.worker, |edit| {
         make_orders(edit, caller, ms, bytes).unpack()
     });
     charge_links(&outside, me.area());

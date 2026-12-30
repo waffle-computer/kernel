@@ -25,7 +25,7 @@ import {
   TAKEN_PART,
   WANTED_NAME,
 } from "../kernel/core/area.ts"
-import { FACTS, FactsHave, FactsText } from "../kernel/core/facts.ts"
+import { FACTS, FOUND, FactsHave, FactsText } from "../kernel/core/facts.ts"
 import { LONG_TIME, LongTime } from "../kernel/core/long-times.ts"
 import { Making, MakingHow, ORDER } from "../kernel/core/making.ts"
 import * as groups from "../kernel/core/memory-groups.ts"
@@ -527,6 +527,7 @@ const core: readonly Numbers[] = [
   fields("left", LEFT),
   fields("outside_facts", OUTSIDE_FACTS),
   fields("program", PROGRAM),
+  fields("found", FOUND),
   fields("facts", FACTS),
   unsigned("facts_have", FactsHave),
   states("FactsText", FactsText),
