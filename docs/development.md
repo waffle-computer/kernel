@@ -475,9 +475,11 @@ The pairs of torn root records, the refused writes and that last list of about 9
 `tests/sim/disk/sweep-list.ts` and `disk/torn-pair-list.ts` are the lists, and `sweep.ts` and `torn-pairs.ts` in `disk/`
 and `rust/` run them with one core each. With the core in Rust the parts have `in-rust` behind their names, and
 `--only in-rust` takes them too. In Rust the points take 40 to 100 hours of processor time, depending on the
-computer, and the other two lists about two and a half. Some points fail for faults of the store that are known. `disk/known-points.ts`
-excuses those, but not the 22 of `restart-sounds-like-a-full-disk`, at which this part stops on both cores. To go on past
-them, run the program itself with `--all`:
+computer, and the other two lists about two and a half. Some points fail for faults of the store that are known.
+`disk/known-points.ts` lists each with the exact way it fails. It is a failure too when such a point passes, fails in
+another way, or isn't there any more because its turn has fewer steps. The runs that only count the steps have to pass as well.
+
+To go on past a failure, run the program itself with `--all`:
 
 ```sh
 BUN_JSC_useWasmFastMemory=0 bun packages/waffle/tests/sim/rust/sweep.ts --all --part 0/4
