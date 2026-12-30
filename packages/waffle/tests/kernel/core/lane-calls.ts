@@ -806,7 +806,7 @@ const cases: Cases = {
     const waiting = first.call(PROC, "waitid", WaitId.ALL, 0, WaitOption.EXITED, OUT)
     disturb()
     await lanes.settle()
-    lanes.h.world.kernel.end(second.seat.proc.slot, 0)
+    lanes.h.world.processes.end(second.seat.proc.slot, 0)
     f.equal("waitid", await lanes.through(waiting), 0)
     const words = Array.from({ length: 8 }, (_, i) => first.view.getInt32(OUT + i * 4, true))
     f.isTrue(`the child ${second.pid} in ${words.join()}`, words.includes(second.pid))
@@ -1244,8 +1244,9 @@ const cases: Cases = {
     makeFarApart(lanes.h, LONG)
     f.equal("another open", await first.open("/open/b", RIGHT_READ), 0)
     const before = first.out
-    busyAt(lanes, "truncate")
+    const waitEntries = busyAt(lanes, "truncate")
     f.equal("open", await lanes.through(first.open(LONG, RIGHT_WRITE, Open.TRUNC)), 0)
+    f.isTrue("the open entered the lock wait", waitEntries() > 0)
     f.equal("the descriptor", first.out, before + 1)
     f.equal("the size", lanes.h.look(LONG).size, 0)
     f.equal("calls in TypeScript", lanes.missed.join(), "")
@@ -1262,10 +1263,11 @@ const cases: Cases = {
     // Both cuts get the time before each try. JavaScript cannot wrap truncate_at, which takes vectors.
     const { core } = lanes.h.world.kernel
     if (!(core instanceof TimedCore)) throw new Error("no clock for the cut")
-    const disturb = busyEveryOtherTry(lanes)
+    const { disturb, waitEntries } = busyEveryOtherTry(lanes)
     for (const [name, cut] of Object.entries(calls)) {
       makeFarApart(lanes.h, LONG)
       f.equal("open", await first.open(LONG, RIGHT_WRITE), 0)
+      const before = waitEntries()
       let tries = 0
       core.beforeTime = () => {
         tries++
@@ -1273,6 +1275,7 @@ const cases: Cases = {
       }
       f.equal(name, await lanes.through(cut()), 0)
       core.beforeTime = undefined
+      f.isTrue(`${name} entered the lock wait`, waitEntries() > before)
       f.isTrue(`${name} did not retry both steps`, tries >= 4)
       f.equal(`${name}: the size`, lanes.h.look(LONG).size, PAGE)
     }
@@ -1309,7 +1312,7 @@ const cases: Cases = {
     const { kernel } = lanes.h.world
     const reading = second.read(reads, 100)
     f.equal("a call of the other one", first.now(PROC, "getpid"), first.pid)
-    kernel.kill(second.pid, Signal.KILL)
+    lanes.h.world.signals.kill(second.pid, Signal.KILL)
     const thrown = await lanes.through(reading).catch((error: unknown) => error)
     f.isTrue("the call never returns", thrown === LEAVE)
     f.equal("a kept file", kernel.proc(second.seat.proc.slot, P.Uses), 0)

@@ -1,8 +1,9 @@
 /** Calls on pipes, signals and processes. */
+import { SILENT_CHILD } from "../callers.ts"
 import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { Signal, SignalMode, WaitOption } from "../../../kernel/abi/wire.ts"
 import { Making, type Order } from "../../../kernel/core/making.ts"
-import { type ChildStart, Disposition, MaskChange } from "../../../kernel/tables/process.ts"
+import { type ChildStart, MaskChange } from "../../../kernel/tables/process.ts"
 import { G, Job, P, THREAD_OVER } from "../../../kernel/tables/layout.ts"
 import {
   as,
@@ -10,6 +11,7 @@ import {
   type Cases,
   joined,
   childOf,
+  fillProcessRows,
   close,
   isOwn,
   mask,
@@ -37,19 +39,18 @@ const LAST_NUMBER = 32_767
 const ALL = 0xffff
 const FIRST_TERMINAL = 0
 const NEXT = { path: "/bin/next", args: new Uint8Array(3), name: "next" }
-const end = (p: Program, status = STATUS): void => p.kernel.end(p.task.slot, status)
+const end = (p: Program, status = STATUS): void => p.end(p.task.slot, status)
 /** `task` was told to stop, and its first thread still runs. */
-function isStopping({ kernel, world }: Program, { slot, pid }: Program["task"]): void {
-  world.programs.setRunning(slot, true)
-  kernel.kill(pid, Signal.STOP)
+function isStopping(p: Program, { slot, pid }: Program["task"]): void {
+  p.world.programs.setRunning(slot, true)
+  p.signalProcess(pid, Signal.STOP)
 }
 /** Another thread of the caller has started a program, and has left. The first one has still to leave. */
 function goesOn(p: Program): void {
-  const { kernel } = p
   const slot = thread(p)
   const job = { kind: Job.Exec, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
   p.world.programs.replace(slot, job, NEXT)
-  kernel.end(slot, 0)
+  p.end(slot, 0)
 }
 const forked = (p: Program): unknown => {
   const child = p.fork()
@@ -69,14 +70,14 @@ const inTables = (...some: readonly number[]): number =>
 function hasSignals(p: Program): void {
   isOwn(p, Signal.INT, SignalMode.HANDLE)
   isOwn(p, Signal.PIPE, SignalMode.IGNORE)
-  p.kernel.dispose(p.task.slot, Signal.CHLD, Disposition.Handle, true, true)
+  isOwn(p, Signal.CHLD, SILENT_CHILD)
   mask(p, MaskChange.Block, Signal.INT, Signal.TERM)
 }
 
 const SPAWNS: Cases = {
   "spawn a child that is as its parent": { prepare: hasSignals, call: spawned({}) },
   "spawn a child from a part that no signal cuts short": {
-    prepare: (p) => p.kernel.critical(p.task.slot, 1),
+    prepare: (p) => p.world.signals.critical(p.task.slot, true),
     call: spawned({}),
   },
   "spawn a child without some handlers": {
@@ -118,9 +119,7 @@ const SPAWNS: Cases = {
     call: spawned({ group: 0 }),
   },
   "spawn a child when all numbers have rows": {
-    prepare: (p) => {
-      while (typeof p.fork() !== "number");
-    },
+    prepare: fillProcessRows,
     call: spawned({ beginsSession: true }),
   },
 }
@@ -222,7 +221,7 @@ const SIGNALS: Cases = {
     prepare: (p) => {
       mask(p, MaskChange.Block, Signal.INT)
       isOwn(p, Signal.INT, SignalMode.HANDLE)
-      p.kernel.kill(p.task.pid, Signal.INT)
+      p.signalProcess(p.task.pid, Signal.INT)
     },
     call: (p) => mask(p, MaskChange.Unblock, Signal.INT),
   },
@@ -230,14 +229,14 @@ const SIGNALS: Cases = {
     prepare: (p) => {
       isOwn(p, Signal.INT, SignalMode.IGNORE)
       mask(p, MaskChange.Block, Signal.INT)
-      p.kernel.kill(p.task.pid, Signal.INT)
+      p.signalProcess(p.task.pid, Signal.INT)
     },
     call: (p) => mask(p, MaskChange.Unblock, Signal.INT),
   },
   "uncover a signal that is deadly": {
     prepare: (p) => {
       mask(p, MaskChange.Block, Signal.INT)
-      p.kernel.kill(p.task.pid, Signal.INT)
+      p.signalProcess(p.task.pid, Signal.INT)
     },
     call: (p) => mask(p, MaskChange.Unblock, Signal.INT),
   },
@@ -320,7 +319,7 @@ const KILLS: Cases = {
     call: send(Signal.CHLD),
   },
   "send a signal to one that has ended": {
-    prepare: (p) => p.kernel.end(childOf(p).slot, STATUS),
+    prepare: (p) => p.end(childOf(p).slot, STATUS),
     call: send(Signal.TERM),
   },
   "stop a child": { prepare: childOf, call: send(Signal.STOP) },
@@ -329,11 +328,11 @@ const KILLS: Cases = {
     call: send(Signal.STOP),
   },
   "let a child go on": {
-    prepare: (p) => p.kernel.kill(childOf(p).pid, Signal.STOP),
+    prepare: (p) => p.signalProcess(childOf(p).pid, Signal.STOP),
     call: send(Signal.CONT),
   },
   "end a child that is stopped": {
-    prepare: (p) => p.kernel.kill(childOf(p).pid, Signal.STOP),
+    prepare: (p) => p.signalProcess(childOf(p).pid, Signal.STOP),
     call: send(Signal.KILL),
   },
   "send a signal to a program with threads": {
@@ -390,7 +389,7 @@ const KILLS: Cases = {
     prepare: (p) => {
       p.world.programs.beFirst(p.world.tasks[STRANGER]!.slot)
       for (const user of [1000, 1000, 1001]) ownedBy(p, childOf(p), user)
-      p.kernel.end(childOf(p).slot, STATUS)
+      p.end(childOf(p).slot, STATUS)
     },
     call: child((p) => kill(p, EVERYBODY, Signal.TERM)),
   },
@@ -441,7 +440,7 @@ const KILLS: Cases = {
 /** The caller has held back SIGINT, and one has come. */
 function heldBack(p: Program): void {
   mask(p, MaskChange.Block, Signal.INT)
-  p.kernel.kill(p.task.pid, Signal.INT)
+  p.signalProcess(p.task.pid, Signal.INT)
 }
 /** What each signal does now. */
 const asked = (p: Program): string =>
@@ -542,7 +541,7 @@ const THREADS: Cases = {
   "the last call of a thread that has to end": {
     prepare: (p) => {
       p.world.programs.setRunning(thread(p), true)
-      p.kernel.kill(p.task.pid, Signal.TERM)
+      p.signalProcess(p.task.pid, Signal.TERM)
     },
     // Rust ends the thread at the end of this call, and TypeScript with its next one.
     call: (p) => void retire(p),
@@ -609,7 +608,7 @@ const GROUPS: Cases = {
     prepare: (p) => {
       const one = childOf(p)
       as(p, one, () => childOf(p))
-      p.kernel.end(one.slot, STATUS)
+      p.end(one.slot, STATUS)
     },
     call: (p) => {
       const { task } = p
@@ -694,7 +693,7 @@ const PROCESSES: Cases = {
       as(p, child, () => {
         for (let i = 0; i < 9; i++) open(p, "/etc")
       })
-      p.kernel.end(child.slot, 0)
+      p.end(child.slot, 0)
       wait(p)
     },
     call: forked,
@@ -706,40 +705,38 @@ const PROCESSES: Cases = {
     call: forked,
   },
   "fork when all numbers have rows": {
-    prepare: (p) => {
-      while (typeof p.fork() !== "number");
-    },
+    prepare: fillProcessRows,
     call: forked,
   },
   "fork of one that has to end": {
-    prepare: (p) => p.kernel.kill(p.task.pid, Signal.KILL),
+    prepare: (p) => p.signalProcess(p.task.pid, Signal.KILL),
     call: forked,
   },
   // These children belong to root. TypeScript always writes uid 0 and ignores unknown option bits.
   // `core/repaired-calls.ts` checks both differences against Linux.
   "wait for one that has ended": {
-    prepare: (p) => p.kernel.end(childOf(p).slot, STATUS),
+    prepare: (p) => p.end(childOf(p).slot, STATUS),
     call: (p) => wait(p),
   },
   "wait for one of two by its number": {
     prepare: (p) => {
-      for (const child of [childOf(p), childOf(p)]) p.kernel.end(child.slot, STATUS)
+      for (const child of [childOf(p), childOf(p)]) p.end(child.slot, STATUS)
     },
     call: (p) => wait(p, WaitOption.EXITED, p.children[1]!.pid),
   },
   "wait, and let it be": {
-    prepare: (p) => p.kernel.end(childOf(p).slot, STATUS),
+    prepare: (p) => p.end(childOf(p).slot, STATUS),
     call: (p) => wait(p, WaitOption.EXITED | WaitOption.NOWAIT),
   },
   "wait for one that has stopped": {
-    prepare: (p) => p.kernel.kill(childOf(p).pid, Signal.STOP),
+    prepare: (p) => p.signalProcess(childOf(p).pid, Signal.STOP),
     call: (p) => wait(p, WaitOption.STOPPED),
   },
   "wait for one that still runs after its second stop": {
     prepare: (p) => {
       const child = childOf(p)
-      p.kernel.kill(child.pid, Signal.STOP)
-      p.kernel.kill(child.pid, Signal.CONT)
+      p.signalProcess(child.pid, Signal.STOP)
+      p.signalProcess(child.pid, Signal.CONT)
       isStopping(p, child)
     },
     call: (p) => wait(p, WaitOption.STOPPED | WaitOption.CONTINUED | WaitOption.NOHANG),
@@ -790,8 +787,8 @@ const ENDS: Cases = {
     isLost: true,
     prepare: (p) => {
       const [one, two] = [childOf(p), childOf(p), childOf(p)]
-      p.kernel.end(one!.slot, 0)
-      p.kernel.kill(two!.pid, Signal.STOP)
+      p.end(one!.slot, 0)
+      p.signalProcess(two!.pid, Signal.STOP)
     },
     call: (p) => end(p),
   },
@@ -800,7 +797,7 @@ const ENDS: Cases = {
     prepare: (p) => {
       const [one, two] = [childOf(p), childOf(p)]
       for (const { pid } of [one, two]) p.call("setpgid", pid, one.pid)
-      p.kernel.kill(two.pid, Signal.STOP)
+      p.signalProcess(two.pid, Signal.STOP)
     },
     call: (p) => end(p),
   },
@@ -811,7 +808,7 @@ const ENDS: Cases = {
       p.call("setpgid", child.pid, child.pid)
       as(p, child, () => open(p, "/open/a"))
       unlink(p, "/open/a")
-      p.kernel.kill(child.pid, Signal.STOP)
+      p.signalProcess(child.pid, Signal.STOP)
     },
     call: (p) => end(p),
   },
@@ -853,7 +850,7 @@ const ENDS: Cases = {
     prepare: (p) => {
       const child = childOf(p)
       p.call("setpgid", child.pid, child.pid)
-      p.kernel.kill(child.pid, Signal.STOP)
+      p.signalProcess(child.pid, Signal.STOP)
       as(p, child, () => goesOn(p))
     },
     call: (p) => end(p),

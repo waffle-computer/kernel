@@ -105,7 +105,7 @@ function readOn(wanted: number): Act {
   return {
     wanted,
     prepare: (h) => {
-      const slot = h.world.kernel.fork(h.task.slot)
+      const slot = h.world.processes.fork(h.task.slot)
       return makeTask(slot, h.world.kernel.proc(slot, P.Pid))
     },
     act: (other, child) => {
@@ -561,7 +561,7 @@ function readWhileReplaced(
   const helper = secondThread(h)
   const act = (other: Hand): void => {
     if (other.world.by.dup(helper, theirs, own, true, false) !== own) throw new Error("it stays")
-    if (after === After.Ends) other.world.kernel.end(helper.slot, THREAD_OVER)
+    if (after === After.Ends) other.world.processes.end(helper.slot, THREAD_OVER)
     if (after === After.Reused && other.open(THIRD) < 0) throw new Error("nobody opens it")
   }
   const label = cold ? `${name} with a cold page` : name
@@ -866,7 +866,7 @@ function seekTogether(bad: string[]): string {
   const h = new Hand(false)
   fill(h, PATH, text(Kind.Old))
   h.open(PATH)
-  const slot = h.world.kernel.fork(h.task.slot)
+  const slot = h.world.processes.fork(h.task.slot)
   const child = makeTask(slot, h.world.kernel.proc(slot, P.Pid))
   let moves = 0
   const move = (other: Hand): void => {

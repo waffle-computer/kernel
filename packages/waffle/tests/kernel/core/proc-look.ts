@@ -30,7 +30,7 @@ export class Look {
     return child
   }
   end(child: Task): void {
-    this.h.world.kernel.end(child.slot, 0)
+    this.h.world.processes.end(child.slot, 0)
   }
   collect(child: Task): void {
     this.f.equal("waitid", this.program.waitid(WaitId.PID, child.pid, WaitOption.EXITED), 0)

@@ -12,9 +12,9 @@ import {
   type Suite,
   type World,
 } from "../engine.ts"
-import { diskFile, tableFile } from "./sources.ts"
+import { diskFile, kernelFile, tableFile } from "./sources.ts"
 
-const PROGRAM = join(import.meta.dir, "volume-program.ts")
+const PROGRAM = join(import.meta.dir, "typescript-program.ts")
 
 /**
  * Another way to choose among free blocks. Nothing may depend on which one a write gets, and this one uses blocks again
@@ -54,7 +54,7 @@ const FORGETS_NODES: readonly Mutant[] = [
 /** The checks of how the lock is used, which are only in builds for tests. */
 export const LOCK_CHECKS: Mutant = {
   name: "lock-checks",
-  file: tableFile("lock.ts"),
+  file: kernelFile("tables", "shared-lock.ts"),
   find: 'const isChecked = typeof LOCK_CHECKS !== "undefined" && LOCK_CHECKS\n',
   replace: "const isChecked = true\n",
 }
@@ -155,7 +155,7 @@ export const shortSuite = orderSuiteWith(
   { name: "cuts-soon", file: SPACE, find: "Math.max(8, this.segments >> 1)", replace: "1" },
 )
 /** With more flushes at risk than the format is made for. What it finds is known, see `rates.ts`. */
-export const looseSuites: readonly Suite<DiskInput>[] = [8, 16].map((most) =>
+export const looseSuites: readonly DiskSuite[] = [8, 16].map((most) =>
   orderSuiteWith(`disk-order-${most}`, most),
 )
 

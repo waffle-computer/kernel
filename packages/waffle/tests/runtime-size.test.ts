@@ -85,6 +85,8 @@ const WITHOUT_RUST = new Set(
     "new-files.ts",
     "shared-numbers.ts",
     "source.ts",
+    // Both cores use the same host lock, table readers and retirement checks.
+    "table-owner.ts",
   ].map((file) => `${CORE}${file}`),
 )
 
