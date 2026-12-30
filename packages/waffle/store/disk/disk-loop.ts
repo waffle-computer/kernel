@@ -575,7 +575,7 @@ class DiskLoop {
   /**
    * Like a sleep, but the browser's answers and the page's messages reach this Worker. While the file is away, they do so also when there
    * is nothing to wait for: a program that syncs again right after each error could keep them out for as long as it runs. With an open
-   * file whoever has just woken this Worker would wait for that turn, and the next question to the browser brings one anyway.
+   * file its sleep has no such turns either, and whoever has just woken this Worker would wait for one.
    */
   private async wokenOrLate(wake: number, mostMs = LOOK_FOR_CHANGES_MS): Promise<false> {
     const { w } = this.job
