@@ -22,6 +22,8 @@ export interface PinnedOutputRecord {
   readonly outputId: number
   readonly kind: "video" | "audio"
   readonly resource: VideoFrameLike | AudioDataLike
+  /** Its share of the decoder's limit: 1 for a video frame, bytes for sound. */
+  readonly cost: number
   closed: boolean
   activeCopies: number
   closeOnCopyFinish: boolean
@@ -59,6 +61,22 @@ interface QueuedEncodedOutput {
   readonly releaseCredit: () => void
 }
 
+interface RefusedWork {
+  readonly input?: boolean
+  /** Size of the smallest upload. */
+  readonly uploadBytes?: number
+  /** Size of the smallest `READ_FRAME`. */
+  readonly readBytes?: number
+}
+
+/** Room for the work of a codec outside its own limits. */
+export interface SharedRoom {
+  readonly stagingBytes: number
+  hasDownloadRoom(bytes: number): boolean
+}
+
+const NOTHING_REFUSED: RefusedWork = {}
+
 export interface MediaCodecSlot {
   readonly id: number
   readonly connectionKey: string
@@ -68,11 +86,18 @@ export interface MediaCodecSlot {
   instanceEpoch: number
   instance: NativeCodecLike | undefined
   needsKeyFrame: boolean
+  /**
+   * What got `EAGAIN` since the last notice. Several threads may wait, and the service can't tell
+   * them apart, so only a notice or a reset clears these, never a command that is taken.
+   */
+  refused: RefusedWork
   readonly maxHeldOutputs: number
   readonly maxInFlight: number
   nextOutputId: number
   readonly liveOutputs: Map<number, PinnedOutputRecord>
   readonly pinnedOutputs: Set<PinnedOutputRecord>
+  /** Sum of `cost` over the outputs that aren't closed. */
+  openOutputCost: number
   readonly publishedEncodedRanges: Set<string>
   readonly pendingReads: Map<number, PendingReadRequest>
   pendingFlush: PendingFlushRequest | undefined
@@ -106,12 +131,23 @@ function browserQueueSizeOf(slot: MediaCodecSlot): number {
   return typeof size === "number" && size >= 0 ? size : 0
 }
 
+function hasInputRoom(slot: MediaCodecSlot, availableStagingBytes = 1): boolean {
+  return (
+    slot.pinnedOutputs.size < slot.maxHeldOutputs &&
+    browserQueueSizeOf(slot) < slot.maxInFlight &&
+    availableStagingBytes > 0
+  )
+}
+
 /**
  * Service-side codec slot table enforcing:
  * - codec instance caps (16 per connection / 32 runtime-wide)
  * - pending probe caps (16 per connection / 32 runtime-wide)
- * - hard `maxHeldOutputs` cap (4 bounded / 8 unbounded) counting EVERY pinned output
- *   (`writing` + `reading` + live unclosed) INCLUDING across `RESET` & reconfigure
+ * - no new input while `maxHeldOutputs` (4 bounded / 8 unbounded) or more outputs are pinned
+ *   (`writing` + `reading` + live unclosed), counted across `RESET` and reconfigure. Input the
+ *   decoder already took still delivers every output, so the pinned count can pass the limit.
+ * - `maxNativeOutputs` video frames or `maxNativeAudioBytes` of sound open in one decoder, whatever
+ *   the program and the decoder do
  * - continuous `maxInFlight` admission governed live by `decodeQueueSize`/`encodeQueueSize`
  * - fresh codec instance per `CODEC_CONFIGURE` with `codecEpoch` tagging
  */
@@ -125,6 +161,8 @@ export class MediaSlotTable {
   readonly #slotsByConn = new Map<string, Map<number, MediaCodecSlot>>()
   readonly #nextCodecIdByConn = new Map<string, number>()
   readonly #pendingProbesByConn = new Map<string, number>()
+  /** Connections whose last probe got `EAGAIN` and that don't know yet that there is room again. */
+  readonly #probeRefused = new Set<string>()
   #totalCodecs = 0
   #totalPendingProbes = 0
 
@@ -160,13 +198,25 @@ export class MediaSlotTable {
     return this.connectionCodecCount(connectionKey) < this.maxCodecsPerConnection
   }
 
-  tryBeginProbe(connectionKey: string): boolean {
+  #hasProbeRoom(connectionKey: string): boolean {
     if (this.#totalPendingProbes >= this.maxPendingProbesRuntime) return false
-    const current = this.#pendingProbesByConn.get(connectionKey) ?? 0
-    if (current >= this.maxPendingProbesPerConnection) return false
+    return this.connectionPendingProbes(connectionKey) < this.maxPendingProbesPerConnection
+  }
+
+  tryBeginProbe(connectionKey: string): boolean {
+    if (!this.#hasProbeRoom(connectionKey)) {
+      this.#probeRefused.add(connectionKey)
+      return false
+    }
+    const current = this.connectionPendingProbes(connectionKey)
     this.#pendingProbesByConn.set(connectionKey, current + 1)
     this.#totalPendingProbes++
     return true
+  }
+
+  /** True once after refused probes, as soon as the connection can start one. */
+  takeProbeReady(connectionKey: string): boolean {
+    return this.#hasProbeRoom(connectionKey) && this.#probeRefused.delete(connectionKey)
   }
 
   endProbe(connectionKey: string): void {
@@ -215,11 +265,13 @@ export class MediaSlotTable {
       instanceEpoch: 0,
       instance: undefined,
       needsKeyFrame: kind === MediaCodecKind.VIDEO_DECODER,
+      refused: NOTHING_REFUSED,
       maxHeldOutputs,
       maxInFlight,
       nextOutputId: 1,
       liveOutputs: new Map(),
       pinnedOutputs: new Set(),
+      openOutputCost: 0,
       publishedEncodedRanges: new Set(),
       pendingReads: new Map(),
       pendingFlush: undefined,
@@ -249,7 +301,6 @@ export class MediaSlotTable {
     reapReleasedRanges?: (slot: MediaCodecSlot) => void,
     chunkType?: MediaChunkType,
     availableStagingBytes?: number,
-    minStagingBytes = 1,
   ): CodecAdmissionResult {
     if (reapReleasedRanges) reapReleasedRanges(slot)
     if (slot.state === MediaCodecState.FLUSHING) {
@@ -284,21 +335,8 @@ export class MediaSlotTable {
         retryDisposition: RetryDisposition.NONE,
       }
     }
-    if (slot.pinnedOutputs.size >= slot.maxHeldOutputs) {
-      return {
-        ok: false,
-        errno: MEDIA_ERRNO.again,
-        retryDisposition: RetryDisposition.RETRY_AFTER_DRAIN,
-      }
-    }
-    if (browserQueueSizeOf(slot) >= slot.maxInFlight) {
-      return {
-        ok: false,
-        errno: MEDIA_ERRNO.again,
-        retryDisposition: RetryDisposition.RETRY_AFTER_DRAIN,
-      }
-    }
-    if (availableStagingBytes !== undefined && availableStagingBytes < minStagingBytes) {
+    if (!hasInputRoom(slot, availableStagingBytes)) {
+      slot.refused = { ...slot.refused, input: true }
       return {
         ok: false,
         errno: MEDIA_ERRNO.again,
@@ -308,26 +346,64 @@ export class MediaSlotTable {
     return { ok: true }
   }
 
+  /** Remembers an upload that found the shared memory full. */
+  refuseUpload(slot: MediaCodecSlot, bytes: number): void {
+    const uploadBytes = Math.min(slot.refused.uploadBytes ?? bytes, bytes)
+    slot.refused = { ...slot.refused, uploadBytes }
+  }
+
+  /** Remembers a `READ_FRAME` that found the download arena full. */
+  refuseRead(slot: MediaCodecSlot, bytes: number): void {
+    const readBytes = Math.min(slot.refused.readBytes ?? bytes, bytes)
+    slot.refused = { ...slot.refused, readBytes }
+  }
+
   /**
-   * Admits one newly emitted decoded `VideoFrame` or `AudioData`.
-   * If `heldOutputs >= maxHeldOutputs`, immediately closes the output and returns `undefined`.
+   * True once after refused work, as soon as the codec can take some of it. The service asks this
+   * for every codec in every turn, so nothing that frees room has to report it.
    */
-  admitDecodedOutput(
+  takeReady(slot: MediaCodecSlot, room: SharedRoom): boolean {
+    const { input, uploadBytes, readBytes } = slot.refused
+    const configured = slot.state === MediaCodecState.CONFIGURED
+    const inputReady = configured && input && hasInputRoom(slot, room.stagingBytes)
+    const uploadReady = configured && uploadBytes !== undefined && uploadBytes <= room.stagingBytes
+    const readReady = readBytes !== undefined && room.hasDownloadRoom(readBytes)
+    if (!inputReady && !uploadReady && !readReady) return false
+    slot.refused = {
+      input: input && !inputReady,
+      uploadBytes: uploadReady ? undefined : uploadBytes,
+      readBytes: readReady ? undefined : readBytes,
+    }
+    return true
+  }
+
+  /** Whether the decoder may have one more output of this cost open. */
+  hasNativeOutputRoom(slot: MediaCodecSlot, cost: number): boolean {
+    const limit =
+      slot.kind === MediaCodecKind.VIDEO_DECODER
+        ? MEDIA_LIMITS.maxNativeOutputs
+        : MEDIA_LIMITS.maxNativeAudioBytes
+    return slot.openOutputCost + cost <= limit
+  }
+
+  /**
+   * Pins one newly emitted decoded `VideoFrame` or `AudioData`, also past `maxHeldOutputs`: the
+   * limit only refuses input. Counting input that has no output yet could not replace this. A
+   * decoder that reorders frames may give its next output only after more input, so a program that
+   * keeps a frame until then would wait for ever.
+   */
+  pinDecodedOutput(
     slot: MediaCodecSlot,
     kind: "video" | "audio",
     resource: VideoFrameLike | AudioDataLike,
-    reapReleasedRanges?: (slot: MediaCodecSlot) => void,
-  ): PinnedOutputRecord | undefined {
-    if (reapReleasedRanges) reapReleasedRanges(slot)
-    if (slot.pinnedOutputs.size >= slot.maxHeldOutputs) {
-      safeCloseResource(resource)
-      return undefined
-    }
+    cost: number,
+  ): PinnedOutputRecord {
     const outputId = slot.nextOutputId++
     const record: PinnedOutputRecord = {
       outputId,
       kind,
       resource,
+      cost,
       closed: false,
       activeCopies: 0,
       closeOnCopyFinish: false,
@@ -335,6 +411,7 @@ export class MediaSlotTable {
     }
     slot.liveOutputs.set(outputId, record)
     slot.pinnedOutputs.add(record)
+    slot.openOutputCost += cost
     return record
   }
 
@@ -427,6 +504,7 @@ export class MediaSlotTable {
     this.closeNativeInstance(slot)
     slot.state = MediaCodecState.UNCONFIGURED
     slot.needsKeyFrame = slot.kind === MediaCodecKind.VIDEO_DECODER
+    slot.refused = NOTHING_REFUSED
     this.closeAllUnpinnedOutputs(slot)
     this.dropQueuedEncoded(slot)
 
@@ -484,6 +562,7 @@ export class MediaSlotTable {
   ): void {
     const slots = this.connectionSlots(connectionKey)
     for (const slot of slots) this.closeSlot(slot, invalidateReadyRange)
+    this.#probeRefused.delete(connectionKey)
     const probes = this.#pendingProbesByConn.get(connectionKey) ?? 0
     if (probes > 0) {
       this.#pendingProbesByConn.delete(connectionKey)
@@ -494,6 +573,7 @@ export class MediaSlotTable {
   #closeRecordResource(slot: MediaCodecSlot, record: PinnedOutputRecord): void {
     if (!record.closed) {
       record.closed = true
+      slot.openOutputCost -= record.cost
       safeCloseResource(record.resource)
     }
     this.prunePinnedRecord(slot, record)

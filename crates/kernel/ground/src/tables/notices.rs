@@ -131,7 +131,7 @@ impl FileWatchId {
     pub fn row(self) -> &'static FileWatch {
         let block = watching().blocks().at(self.index() / BLOCK_ROWS).get();
         let Some(block) = block.filter(|block| block.index() < BlockId::count()) else {
-            crate::trap();
+            crate::broken(crate::Place::WatchWithoutBlock, self.index());
         };
         // SAFETY: the block is in the memory by the check, it is aligned as a page is, and it has `BLOCK_ROWS` rows.
         unsafe { row_at(block.bytes().place(), self.index() % BLOCK_ROWS) }

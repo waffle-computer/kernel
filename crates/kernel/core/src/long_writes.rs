@@ -19,9 +19,10 @@ use crate::pages::{
     lose_place, made_run, may_have_more, page_index, page_offset, pages_left, place_of, small_step,
 };
 use crate::reads::NO_FILE;
+use crate::room::with_room;
 use crate::writes::{
     Spot, Stopped, Target, clear_past_end, fitting, is_appending, start_of, target_of,
-    wait_to_write, write_edit,
+    wait_to_write,
 };
 use abi::layout::{Errno, FileKind, page_state, store, told};
 use abi::{Answer, Refusal, Reply, Stop};
@@ -59,9 +60,9 @@ fn take(
     }
     // An exception, such as a full stack, has ended an earlier write.
     give_back(outside, me.worker)?;
-    let taken = edit(outside, me.worker, |edit| {
+    let taken = with_room::<false, _, _>(outside, me.worker, |edit| {
         let file = opened(me, fd, step)?;
-        let Target { handle, inode, .. } = target_of(me, fd, step)?;
+        let Target { handle, inode, .. } = target_of(Some(edit.quiet()), me, fd, step)?;
         let volume = inode.row().volume().get();
         if lacks_room(volume) {
             return Err(no_room(edit, volume, 0));
@@ -107,7 +108,7 @@ fn take(
         let (first, count) = take_empty(edit, volume, wanted)
             .ok_or_else(|| no_room(edit, volume, wanted.left + wanted.least))?;
         let bytes = bytes.min((count - spare) * PAGE_BYTES - from);
-        after(first, spare)?.begin_copy(me.area(), spare * PAGE_BYTES + from);
+        after(first, spare).begin_copy(me.area(), spare * PAGE_BYTES + from);
         keep(*edit, me, file, step);
         Ok(bytes)
     });
@@ -147,14 +148,20 @@ pub fn most_pages() -> u32 {
 const MOVES: u32 = 2;
 /// So many bytes are moved with the lock at once. That takes about as long as putting 4 MiB of pages into a file.
 const MOVED_WITH_LOCK: u32 = 64 * PAGE_BYTES;
-/// The page that comes `count` pages later.
+/// The page that comes `count` pages later. Nobody else changes the pages of this Worker, with the lock or without it, and there are
+/// as many as it took.
 #[inline(always)]
-fn after(first: HeldPage, count: u32) -> Result<HeldPage, Refusal> {
+fn after(first: HeldPage, count: u32) -> HeldPage {
     let mut page = first;
     for _ in 0..count {
-        page = page.next().ok_or(Refusal::NotHere)?;
+        page = page.next().unwrap_or_else(|| too_few_held());
     }
-    Ok(page)
+    page
+}
+#[cold]
+#[inline(never)]
+fn too_few_held() -> ! {
+    ground::broken(ground::Place::HeldPagesMissing, 0)
 }
 /// With a disk Worker, a write spanning up to `small_step()` pages is one change.
 /// Append and shared-position writes use two of those pages for moving the copy,
@@ -197,11 +204,11 @@ fn write(
     let mut has_moved = false;
     let mut most = u32::MAX;
     let halt = loop {
-        let written = write_edit::<false, _>(outside, me.worker, |edit| {
+        let written = with_room::<false, _, _>(outside, me.worker, |edit| {
             let Some(first) = first_held(*edit, me.worker) else {
                 return Ok(Written::All(0));
             };
-            let target = target_of(me, fd, step)?;
+            let target = target_of(Some(edit.quiet()), me, fd, step)?;
             let write = Write {
                 spot,
                 wanted,
@@ -316,7 +323,7 @@ impl Write {
         {
             unused.add(*edit, page);
         }
-        let mut hanging = Hanging::from(after(first, spare)?, unused);
+        let mut hanging = Hanging::from(after(first, spare), unused);
         let part = Part {
             inode,
             volume,
@@ -386,7 +393,7 @@ fn move_to(first: HeldPage, area: &Area, from: u32) -> Result<bool, Refusal> {
         return Ok(false);
     };
     move_left(
-        after(first, start / PAGE_BYTES)?,
+        after(first, start / PAGE_BYTES),
         by,
         from + area.copied().get(),
     );
@@ -528,7 +535,7 @@ impl Hanging {
         if old == Place::Hole && self.room <= self.counted(part.volume) {
             return Err(self.no_page_more(edit, part, index));
         }
-        let held = self.next.ok_or(Refusal::NotHere)?;
+        let held = self.next.unwrap_or_else(|| too_few_held());
         self.next = held.next();
         part.keep_rest(index, held.bytes(), old)?;
         let is_kept = is_kept(part.volume);

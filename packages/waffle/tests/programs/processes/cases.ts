@@ -982,6 +982,12 @@ echo looked`,
     "machine memory",
     "begins with MemTotal: 1, free within the total: 1, available too: 1",
   ),
+  {
+    name: "/proc and sysinfo tell one size of the machine's memory",
+    script: "machine total",
+    out: lines("one size: 1"),
+    fails: { typescript: "/proc tells the size of the kernel's own memory" },
+  },
 ]
 
 const threads: readonly Case[] = [

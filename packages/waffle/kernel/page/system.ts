@@ -950,6 +950,8 @@ export class System {
     const { kernel, bell, options, startLimit, locks, pageLock } = this
     const { core, counted, runners: spare, laneSpins: spins, onError = console.error } = options
     const { adapted } = new SystemImage(this.image)
+    const { signal } = this.ended
+    const how = { signal, startLimit }
     const own = {
       source: options.sources.runner,
       counted,
@@ -957,20 +959,18 @@ export class System {
       pageLock,
       startLimit: options.startLimit,
       onNeedsReload: (error: unknown) => this.tellFailure(error),
-      ended: this.ended.signal,
+      ended: signal,
     }
     try {
       const get = () => import("./lanes.ts")
       const [{ Lanes }, module] = await Promise.all([
-        loadScript(get, import.meta.url, { startLimit }),
-        core &&
-          loading((load) => core.compileForLanes(modulesOf(core, load)), {
-            startLimit,
-          }),
+        loadScript(get, import.meta.url, how),
+        core && loading((load) => core.compileForLanes(modulesOf(core, load)), how),
       ])
       return new Lanes({ ...own, kernel, bell, adapted, module, spare, spins, onError })
     } catch (error) {
-      if (!this.isEnding) this.tellFailure(error)
+      if (this.isEnding) throw this.givenUp
+      this.tellFailure(error)
       throw error
     }
   }

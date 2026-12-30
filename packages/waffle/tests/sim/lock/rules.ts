@@ -2,7 +2,7 @@
 import { LOCK_WAITERS } from "../../../kernel/tables/store.ts"
 import { Happened, type Note, type Rules } from "../threads.ts"
 import { AtWork } from "./at-work.ts"
-import { NOBODY, Owners } from "./owners.ts"
+import { Owners } from "./owners.ts"
 import { LockProperty } from "./properties.ts"
 import { Sleepers } from "./sleepers.ts"
 import { For, MICROSECONDS, Seen } from "./watch.ts"
@@ -65,12 +65,11 @@ export class LockRules {
 
   /**
    * Whether somebody still has the lock when everybody is done. In a system that was given up, it may stay with one that is gone
-   * and was told to stop before it won: whoever wants the lock takes it from there. The same is true of `cutWithLock`, whose call
-   * was cut off with this lock.
+   * or was cut off holding it, provided it was told to stop before it won. Anybody can take the lock from there.
    */
-  end(isGivenUp = false, cutWithLock = NOBODY): void {
-    const { holder, word, isStopped } = this.owners
-    const isLeft = isGivenUp && isStopped && (this.owners.isGone(holder) || holder === cutWithLock)
+  end(isGivenUp = false): void {
+    const { holder, word, isStopped, wasCutOff } = this.owners
+    const isLeft = isGivenUp && isStopped && (this.owners.isGone(holder) || wasCutOff)
     this.rules.always(
       LockProperty.FREE,
       word === 0 || isLeft,

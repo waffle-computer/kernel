@@ -2,7 +2,7 @@
 use super::names::number_in;
 use super::shapes::{LONG, up_to_zero};
 use super::{Subject, shapes, text};
-use crate::calls::{ANOTHER_BY_NOW, Caller, begin};
+use crate::calls::{Caller, begin, changed};
 use crate::commands::{Name, rename};
 use crate::held::{Step, keep, opened};
 use crate::pipes::{free_block, new_block};
@@ -10,11 +10,12 @@ use crate::whole_path::TextBytes;
 use abi::layout::{Errno, FileKind, ProcEntry};
 use abi::times::Moment;
 use abi::{Answer, Refusal, Reply, Stop};
+use ground::Place;
 use ground::bytes::Bytes;
 use ground::free::Listed;
 use ground::host;
 use ground::ids::{BlockId, FileId, HandleId, Node, ProcId};
-use ground::lock::{self, Locked, Outside};
+use ground::lock::{self, Locked, Outside, Quiet};
 use ground::packed::Packed;
 use ground::tables::area::STAGE_BYTES;
 use ground::tables::files::{BlockOwner, File, KeptText};
@@ -25,18 +26,27 @@ use ground::word::Named;
 /// What the open file of a call is about.
 #[inline(always)]
 fn node_in(
+    quiet: Quiet,
     file: FileId,
     may: impl FnOnce(&File) -> bool,
-) -> Result<(&'static Handle, ProcId), Refusal> {
+) -> Result<(HandleId, ProcId), Refusal> {
     let row = file.row();
     if !row.kind().is(FileKind::Computed) {
-        return Err(ANOTHER_BY_NOW);
+        return Err(changed(quiet, row));
     }
     if !may(row) {
         return Err(Errno::EBADF.into());
     }
-    let handle = row.handle().get().ok_or(Refusal::NotHere)?.row();
-    Ok((handle, computed_in(handle).ok_or(Refusal::NotHere)?))
+    let handle = row.open_handle(quiet);
+    let Node::Computed(node) = handle.open_node(quiet) else {
+        ground::broken(Place::HandleWithWrongNode, handle.number());
+    };
+    Ok((handle, node))
+}
+/// Nobody has opened a file whose number means nothing.
+#[inline(always)]
+fn subject_in(_: Quiet, handle: HandleId, node: ProcId) -> Subject {
+    Subject::of(node).unwrap_or_else(|| ground::broken(Place::InvalidProcSubject, handle.number()))
 }
 #[inline(always)]
 fn computed_in(handle: &Handle) -> Option<ProcId> {
@@ -68,7 +78,8 @@ fn read_text(
     let now = host::moment(outside);
     lock::with(outside, me.worker, |locked| {
         let file = opened(me, fd, step)?;
-        let (handle, node) = node_in(file, |row| row.flags().get().may_read())?;
+        let (id, node) = node_in(locked.quiet(), file, |row| row.flags().get().may_read())?;
+        let handle = id.row();
         let moves = place == AT_POSITION;
         let place = if moves {
             handle.position().get()
@@ -78,7 +89,7 @@ fn read_text(
         let from = place as u32;
         let count = match kept_text(file.row(), handle, from) {
             KeptText::Nothing => {
-                let TextBytes(size) = text_on_stage(locked, node, now).unpack()?;
+                let TextBytes(size) = text_on_stage(locked, id, node, now).unpack()?;
                 first_part(locked, me, file, size, from, bytes)
             }
             KeptText::Over => 0,
@@ -180,23 +191,28 @@ pub extern "C" fn whole_text(caller: u32, handle: i32) -> Answer {
     let (me, mut outside) = begin(caller);
     let now = host::moment(&outside);
     lock::with(&mut outside, me.worker, |locked| {
-        let file = HandleId::from_word(handle)
+        let handle = HandleId::from_word(handle)
             .filter(|id| id.number() < HandleId::count())
-            .and_then(|id| computed_in(id.row()))
             .ok_or(Errno::EBADF)?;
-        text_on_stage(locked, file, now).unpack()
+        let node = computed_in(handle.row()).ok_or(Errno::EBADF)?;
+        text_on_stage(locked, handle, node, now).unpack()
     })
     .into()
 }
 /// Writes what a file says, and answers how long that is. One that was open when its process ended may have nothing to say any
 /// more.
 #[inline(never)]
-fn text_on_stage(locked: Locked, file: ProcId, now: Moment) -> Packed<Result<TextBytes, Refusal>> {
-    Packed::new(new_text(locked, file, now))
+fn text_on_stage(
+    locked: Locked,
+    handle: HandleId,
+    node: ProcId,
+    now: Moment,
+) -> Packed<Result<TextBytes, Refusal>> {
+    let subject = subject_in(locked.quiet(), handle, node);
+    Packed::new(new_text(locked, subject, now))
 }
 #[inline(always)]
-fn new_text(locked: Locked, file: ProcId, now: Moment) -> Result<TextBytes, Refusal> {
-    let subject = Subject::of(file).ok_or(Refusal::NotHere)?;
+fn new_text(locked: Locked, subject: Subject, now: Moment) -> Result<TextBytes, Refusal> {
     let text = Text::begin(locked.worker());
     if subject.is_about_machine() {
         text::say_machine(locked, text, subject.entry(), now.0);
@@ -232,8 +248,8 @@ pub fn write(caller: u32, fd: i32, bytes: u32, step: Step) -> Reply {
 #[inline(always)]
 fn write_name(locked: Locked, me: Caller, fd: i32, bytes: u32, step: Step) -> Result<u32, Stop> {
     let file = opened(me, fd, step)?;
-    let (_, node) = node_in(file, |row| row.flags().get().may_write())?;
-    let subject = Subject::of(node).ok_or(Refusal::NotHere)?;
+    let (handle, node) = node_in(locked.quiet(), file, |row| row.flags().get().may_write())?;
+    let subject = subject_in(locked.quiet(), handle, node);
     if subject.entry() == ProcEntry::PidMax {
         return write_most(me, bytes);
     }

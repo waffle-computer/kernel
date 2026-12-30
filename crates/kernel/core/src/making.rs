@@ -15,12 +15,13 @@ use crate::missed::{Missed, missing_here};
 use crate::mounts::{Room, as_directory, hide};
 use crate::needs::Need;
 use crate::notices::tell_found;
-use crate::pages::{Extent, Halt, LARGEST, Spared, give_back, page_to_write, place_of};
+use crate::pages::{LARGEST, give_back, place_of, replace_first};
 use crate::path::{
     Everywhere, Goal, Miss, Name, Rule, Who, charge_links, count_links_anew, is_in_pieces, same,
     size_of_link, walk_by,
 };
 use crate::proc;
+use crate::room::with_room;
 use crate::rooted::rooted;
 use crate::shares::{count_rows, may_have};
 use crate::stat::{Head64, Question};
@@ -31,7 +32,7 @@ use abi::layout::{
 use abi::{Answer, Numbered, Refusal, Reply};
 use ground::Cut;
 use ground::bytes::Bytes;
-use ground::edit::{Edit, Names, edit};
+use ground::edit::{Edit, Names};
 use ground::free::has_free;
 use ground::host;
 use ground::ids::{EntryId, InodeId, Node, ProcId, Slot};
@@ -50,7 +51,7 @@ pub extern "C" fn make_all(caller: u32, from: u32, bytes: u32) -> Reply {
     let next = next_order(me);
     next.put(from as i32);
     let ms = host::now(&outside);
-    let made = edit(&mut outside, me.worker, |edit| {
+    let made = with_room::<false, _, _>(&mut outside, me.worker, |edit| {
         make_orders(edit, caller, ms, bytes).unpack()
     });
     charge_links(&outside, me.area());
@@ -213,8 +214,8 @@ impl Rule for Finding {
         Everywhere.top(is_link)
     }
     #[inline(always)]
-    fn above(self, at: InodeId) -> Result<InodeId, Miss> {
-        Everywhere.above(at)
+    fn above(self, quiet: Option<Quiet>, at: InodeId) -> Result<InodeId, Miss> {
+        Everywhere.above(quiet, at)
     }
     #[inline(always)]
     fn enter(self, child: InodeId) -> Result<(), Errno> {
@@ -430,10 +431,13 @@ impl Work<'_> {
     fn seen(self, order: Order) -> Result<(InodeId, Last, Question), Refusal> {
         let area = self.me.area();
         count_links_anew(area);
-        let question = rooted(area, area.asked().at(0), self.question(order), false)?;
-        let Node::Stored(directory) = question.start else {
-            return Err(Refusal::NotHere);
-        };
+        let (directory, question) = rooted(
+            self.edit.quiet(),
+            area,
+            area.asked().at(0),
+            self.question(order),
+            false,
+        )?;
         let name = area.path(Side::First).part(0, question.bytes);
         Ok((directory, Last::of(name), question))
     }
@@ -596,7 +600,7 @@ impl Work<'_> {
                 self.put_text(file.id(), row.source(), order.text)?;
                 edit.set(row.size(), order.size());
             }
-            Making::Text => self.fill(file.id(), order.text)?,
+            Making::Text => fill(self.edit, file.id(), order.text).unpack()?,
             _ => {}
         }
         Ok(())
@@ -683,7 +687,7 @@ impl Work<'_> {
         let source = row.source().get();
         let is_short = source.is_none() && row.size().get() <= PAGE_BYTES as f64;
         if is_short && !order.text.is_empty() {
-            self.fill(file, order.text)?;
+            fill(self.edit, file, order.text).unpack()?;
             let times = Times::take(edit.quiet(), self.ms);
             touch_file(edit, file, order.text.len() as f64, times, None);
             return Ok(true);
@@ -707,32 +711,6 @@ impl Work<'_> {
             Place::Hole => Ok(false),
             Place::OnDisk => Err(Need::Page(file, 0).note(self.me.area())),
         }
-    }
-    /// Gives a file of at most one page these bytes, which are no more than that either. They get a new page, so whoever is cut off
-    /// leaves the old ones whole. And the old page is free only at the end: one that is taken again at once would be written over.
-    #[inline(always)]
-    fn fill(self, file: InodeId, text: &Bytes) -> Result<(), Refusal> {
-        const WHOLE: Extent = Extent {
-            is_alone: false,
-            keeps_some: false,
-        };
-        if text.is_empty() {
-            return Ok(());
-        }
-        let edit = self.edit;
-        let old = place_of(file.row(), 0);
-        let page = page_to_write(edit, file, 0, WHOLE, Spared::NONE).unpack();
-        let page = page.map_err(|halt| match halt {
-            Halt::Refused(refusal) => refusal,
-            // Nothing of the old page is needed.
-            Halt::Torn | Halt::Cold(_) => Refusal::NotHere,
-        })?;
-        page.bytes().part(0, text.len()).take(text);
-        if let Place::In(old) = old {
-            give_back(edit, old);
-        }
-        edit.set(file.row().size(), text.len() as f64);
-        Ok(())
     }
     /// Puts a text into rows of its own, and lets `link` of this file lead there. Those that had the old one are free then.
     #[inline(always)]
@@ -760,6 +738,22 @@ impl Work<'_> {
         free_pieces(edit, volume, old);
         Ok(())
     }
+}
+/// Gives a file of at most one page these bytes, which are no more than that either. They get a new page, so whoever is cut off
+/// leaves the old ones whole. And the old page is free only at the end: one that is taken again at once would be written over.
+#[inline(never)]
+fn fill(edit: Edit, file: InodeId, text: &'static Bytes) -> Packed<Result<(), Refusal>> {
+    if text.is_empty() {
+        return Packed::new(Ok(()));
+    }
+    let replaced = replace_first(edit, file).map(|(page, old)| {
+        page.bytes().part(0, text.len()).take(text);
+        if let Place::In(old) = old {
+            give_back(edit, old);
+        }
+        edit.set(file.row().size(), text.len() as f64);
+    });
+    Packed::new(replaced)
 }
 /// Those of every link.
 const ALL_MAY: u32 = 0o777;

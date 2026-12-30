@@ -301,8 +301,8 @@ export const diskFaultsInCalls: readonly DiskDefect[] = [
     caughtBy: RustCheck.TELLS,
     foundIn: "empty-file-is-emptied",
     file: kernelFile("core", "facts-in-rust.ts"),
-    find: "    stat.nlink = this.word(At.LINKS)\n",
-    replace: "    stat.nlink = stat.type === FileType.FILE ? 0 : this.word(At.LINKS)\n",
+    find: "    stat.nlink = this.word(FOUND.LINKS)\n",
+    replace: "    stat.nlink = stat.type === FileType.FILE ? 0 : this.word(FOUND.LINKS)\n",
   },
   {
     name: "page-hears-of-another-row",

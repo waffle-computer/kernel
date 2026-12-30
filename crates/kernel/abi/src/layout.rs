@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all that the page, its Workers and the core have to agree about. Each of them has to say the same one.
-pub const VERSION: i32 = -1691016747;
+pub const VERSION: i32 = 1931406008;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -1682,7 +1682,31 @@ pub mod wire {
 }
 crate::numbered! { Place
     EntryWithoutChild = 1,
-    DirtyEntryWithoutParent = 2,
+    EntryWithoutParent = 2,
+    InvalidOpenFileKind = 3,
+    FileWithoutHandle = 4,
+    HandleWithoutNode = 5,
+    InodeOfWrongType = 6,
+    InvalidProcSubject = 7,
+    UnreadableInode = 8,
+    HandleWithWrongNode = 9,
+    InodeWithoutSource = 10,
+    TornPath = 11,
+    DirectoryWithoutParent = 12,
+    DirectoryWithoutName = 13,
+    MountWithoutDirectory = 14,
+    SocketWithoutPipe = 15,
+    EntryOutsideItsChain = 16,
+    TextWithoutPiece = 17,
+    FreeRowsMissing = 18,
+    FreePagesMissing = 19,
+    PageWithoutInode = 20,
+    PageOutsideItsFile = 21,
+    PageNotFrozen = 22,
+    ThreadOutsideItsProcess = 23,
+    WaitListOutsideTables = 24,
+    WatchWithoutBlock = 25,
+    HeldPagesMissing = 26,
 }
 pub mod broken {
     pub const NONE: u32 = 0;
@@ -1987,6 +2011,19 @@ pub mod program {
     pub const IS_ELSEWHERE: u32 = 32;
     pub const SOURCE: u32 = 40;
     pub const WORDS: u32 = 72;
+}
+pub mod found {
+    pub const FILE: u32 = 0;
+    pub const MODE: u32 = 4;
+    pub const UID: u32 = 8;
+    pub const GID: u32 = 12;
+    pub const LINKS: u32 = 16;
+    pub const DEVICE_OR_PAGES: u32 = 20;
+    pub const SIZE: u32 = 24;
+    pub const ACCESSED: u32 = 32;
+    pub const MODIFIED: u32 = 40;
+    pub const CHANGED: u32 = 48;
+    pub const WORDS: u32 = 56;
 }
 pub mod facts {
     pub const FOUND: u32 = 0;

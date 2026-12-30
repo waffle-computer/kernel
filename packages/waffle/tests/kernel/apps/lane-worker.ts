@@ -14,9 +14,11 @@ import { LaneCore } from "../../../kernel/core/lane-core.ts"
 import { type ImageData, SystemImage } from "../../../kernel/late/system-image.ts"
 import { addFeatures } from "../../../kernel/features.ts"
 import { compile } from "../../../kernel/worker/compile.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import type { BellOf } from "../../../kernel/tables/process.ts"
 import { Files, Kernel } from "../core.ts"
 import type { KernelLayout } from "../../../kernel/tables/memory.ts"
+import { Hold } from "./lane-hold.ts"
 import { type AnyRustCore, ownCore } from "./own-core.ts"
 
 export interface LaneStart {
@@ -33,6 +35,8 @@ export interface LaneStart {
   readonly spins?: number | undefined
   /** No byte of a program's file ever comes from the disk. */
   readonly isStuck?: boolean | undefined
+  /** One word, see `Hold`. */
+  readonly hold?: Int32Array | undefined
 }
 export type ToLane =
   | LaneStart
@@ -68,13 +72,34 @@ const stuck =
         return kernel.blockUntil(waiter)
       }
     }
+/** Holds a call that is woken, when the test wants it, until the test lets it go on. */
+const holdsWakes = (hold: Int32Array | undefined): typeof LaneHost =>
+  class extends LaneHost {
+    protected override mayRun(p: Task): boolean {
+      const { WakeWanted, WakeHeld } = Hold
+      const isWanted =
+        hold && Atomics.compareExchange(hold, 0, WakeWanted, WakeHeld) === (WakeWanted as number)
+      if (isWanted) Atomics.wait(hold, 0, WakeHeld)
+      return super.mayRun(p)
+    }
+  }
+/** Ends the turn that is held. */
+let endTurn = (): void => {}
+const turnsWith =
+  (hold: Int32Array | undefined) =>
+  (turn: () => void): void => {
+    const isWanted =
+      hold && Atomics.compareExchange(hold, 0, Hold.Wanted, Hold.Held) === (Hold.Wanted as number)
+    if (isWanted) endTurn = turn
+    else setImmediate(turn)
+  }
 let host: LaneHost | undefined
 function start(given: LaneStart): void {
-  const { memory, at, core, module, bell, image, adapters, spins, isStuck } = given
+  const { memory, at, core, module, bell, image, adapters, spins, isStuck, hold } = given
   addFeatures()
   const kernel = new Kernel(memory, at, LANES, bell)
   const { coreOf } = ownCore(isStuck ? stuck(kernel) : (Usual) => Usual)
-  host = new LaneHost(
+  host = new (holdsWakes(hold))(
     kernel,
     isStuck && !core ? new StuckFiles(kernel, at) : new Files(memory, at, LANES + 1),
     new SystemImage(image),
@@ -85,7 +110,7 @@ function start(given: LaneStart): void {
       core: core && coreOf && ((around) => coreOf(core, around)),
       LaneCore,
       module,
-      askTurn: (turn) => void setImmediate(turn),
+      askTurn: turnsWith(hold),
       compile: async (id, source, checked, signal) => {
         await Bun.sleep(COMPILE_MS)
         // As in a page, the tool that checks a stranger is loaded with the first one.
@@ -107,8 +132,13 @@ function start(given: LaneStart): void {
 }
 const admitter = async () =>
   (await import("../../../interrupt/rewriter-internal.ts")).rewriteInterruptsOwned
+function lose(lost: RunnerLost): void {
+  host!.lose(lost)
+  endTurn()
+  endTurn = () => {}
+}
 onmessage = ({ data }: MessageEvent<ToLane>) => {
-  if ("lost" in data) host!.lose(data)
+  if ("lost" in data) lose(data)
   else if ("compiled" in data) host!.learn(data.compiled)
   else if ("adapter" in data) host!.hearOf(data.adapter)
   else if ("unused" in data) host!.forget(data.unused)
