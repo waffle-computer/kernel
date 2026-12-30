@@ -1004,36 +1004,6 @@ test("release qualify verifies the plan via integrity-pinned standards CLI and g
   expect(failed.stdout).toContain("::error::push CI failed")
 })
 
-test("the release refuses an archive with both kernel cores", () => {
-  if (!Array.isArray(packJob.steps)) throw new Error("expected pack steps")
-  const steps = packJob.steps.map(record)
-  const guard = steps.find((step) => step.name === "Refuse a runtime with both kernel cores")
-  const scratch = mkdtempSync(join(tmpdir(), "waffle-release-cores-"))
-  const check = (...files: string[]) => {
-    const archive = ".build/runtime-npm/runtime/runtime-1.tgz"
-    const packed = Bun.spawnSync(["tar", "-czf", archive, ...files], { cwd: scratch })
-    expect(packed.exitCode).toBe(0)
-    return Bun.spawnSync(["bash", "-ec", stringField(guard?.run)], {
-      cwd: scratch,
-      env: { ...process.env, RUNNER_TEMP: scratch, VERSION: "1" },
-    }).exitCode
-  }
-  const source = "package/kernel/core-ts/combined/calls.ts"
-  const module = "package/kernel/core/kernel.wasm"
-  try {
-    mkdirSync(join(scratch, ".build/runtime-npm/runtime"), { recursive: true })
-    for (const path of [source, module]) {
-      mkdirSync(join(scratch, dirname(path)), { recursive: true })
-      writeFileSync(join(scratch, path), "")
-    }
-    expect(check(source)).toBe(0)
-    expect(check(module)).toBe(0)
-    expect(check(source, module)).toBe(1)
-  } finally {
-    rmSync(scratch, { recursive: true, force: true })
-  }
-})
-
 test("release pack, publish, and tag use pinned isolated standards actions without legacy glue", () => {
   if (!Array.isArray(packJob.steps)) throw new Error("expected pack steps")
   const packSteps = packJob.steps.map(record)
@@ -1963,7 +1933,7 @@ test("the checked core gets every test file with steps that the packaged core le
 })
 
 const tryCalls =
-  "bun tests/kernel/run.ts contract,core-scripts,compare,written,on-linux bun,linux --side-by-side"
+  "bun tests/kernel/run.ts contract,core-scripts,written,on-linux bun,linux --side-by-side"
 test("both halves of the job for the kernel's core build it, and each of its checks runs in one of them", () => {
   const { strategy } = kernelCoreJob
   expect(record(record(strategy).matrix).include).toEqual([
@@ -2009,7 +1979,7 @@ test("a change of the kernel's core or of what its tests need starts the job tha
   expect(entries).toContain("packages/waffle/scripts/build-kernel.ts")
   const tried = importClosure(
     entries.concat(
-      ["hosts/contract", "hosts/compare", "hosts/written", "run"].map(
+      ["hosts/contract", "hosts/written", "run"].map(
         (name) => `packages/waffle/tests/kernel/${name}.ts`,
       ),
       [

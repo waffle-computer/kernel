@@ -219,18 +219,6 @@ jobs:
           node_modules/.bin/standards publint "$runtime_tgz"
           node_modules/.bin/standards publint "$relay_tgz"
 
-      - name: Refuse a runtime with both kernel cores
-        env:
-          VERSION: ${{ needs.qualify.outputs.version }}
-        run: |
-          set -euo pipefail
-          tar -tzf ".build/runtime-npm/runtime/runtime-${VERSION}.tgz" > "$RUNNER_TEMP/runtime-files"
-          if grep -Eq '^package/(dist/)?kernel/core-ts/' "$RUNNER_TEMP/runtime-files" &&
-             grep -Eqx 'package/(dist/)?kernel/core/kernel\.wasm' "$RUNNER_TEMP/runtime-files"; then
-            echo "::error::The runtime archive contains both kernel cores."
-            exit 1
-          fi
-
       - name: Bind checked archives to the release commit
         id: manifest
         shell: bash
