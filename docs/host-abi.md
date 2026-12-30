@@ -116,6 +116,10 @@ is held until it is released and its ranges are read. The limit applies to input
 accepted still delivers its outputs, so more than 8 can be held for a while, most of all during a
 flush. After `-EAGAIN`, release outputs or wait for replies, then send the same chunk again.
 
+`append` waits for room in the command queue. A signal ends that wait with `-EINTR` while nothing of
+the command is written, and the program can send it again. Once part of it is written, `append`
+finishes first.
+
 ## WebGPU presentation
 
 Pass the result of `display.createGraphicsSession(onOpen)` as the `graphics` option to

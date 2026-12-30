@@ -7,7 +7,7 @@ import {
   MediaReplyOpcode,
 } from "../browser/media/protocol.js"
 import type { DecodedMediaReply } from "../browser/media/wire.js"
-import { flushMicrotasks, openConnectedPair } from "./helpers/media-harness.js"
+import { GuestMediaDriver, flushMicrotasks, openConnectedPair } from "./helpers/media-harness.js"
 
 const VIDEO_CONFIG = { codec: "avc1.42001F", codedWidth: 16, codedHeight: 16 }
 const AUDIO_CONFIG = { codec: "opus", sampleRate: 48_000, numberOfChannels: 2 }
@@ -171,5 +171,34 @@ test("a reset after outputs past the limit leaves a decoder that works", async (
     expect(await decoder.submit("key", 1)).toBe(0)
   } finally {
     await decoder.owner.dispose()
+  }
+})
+
+test("a signal while a large command is half written doesn't end the connection", async () => {
+  const { driver, host, owner, grant, connId } = await openConnectedPair({ commandBytes: 4096 })
+  try {
+    // The first word counts the bytes the program has written.
+    const published = new Int32Array(grant.connection.shared.commands, 0, 1)
+    const before = Atomics.load(published, 0)
+    const signalled = new GuestMediaDriver(
+      grant.connection,
+      {
+        interruptPending: () => Atomics.load(published, 0) !== before,
+        signalDispatcher: () => {},
+      },
+      // Every turn of the waiting append lets the service read what is in the ring.
+      () => host.service()?.pumpOnce(),
+    )
+    const sent = signalled.sendCommand(
+      connId,
+      MediaCommandOpcode.SUBMIT_CHUNK,
+      { codecId: 1, chunkType: "key", timestamp: 0 },
+      new Uint8Array(32_768),
+    )
+    expect(sent.status).toBe(0)
+    const { replies } = driver.drainReplies(connId)
+    expect(replies.map((reply) => reply.status)).toEqual([MEDIA_ERRNO.badf])
+  } finally {
+    await owner.dispose()
   }
 })

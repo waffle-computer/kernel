@@ -708,7 +708,7 @@ describe("MediaService codec epochs, continuous admission, strips, reset, and cr
     }
   })
 
-  test("interrupted LogicalAppend delivers clean pre-advance -EINTR, cancels after advance() before signalDispatcher, and releases ReaderLock / posts CANCEL_OPEN before siglongjmp", async () => {
+  test("interrupted LogicalAppend returns a retryable -EINTR while nothing is written, and releases ReaderLock / posts CANCEL_OPEN before siglongjmp", async () => {
     const codecs = createFakeCodecController()
     const host = createInProcessMediaHost({ env: codecs.env, bounded: true })
     const owner = createMediaOwner(() => {}, {
@@ -767,7 +767,7 @@ describe("MediaService codec epochs, continuous admission, strips, reset, and cr
       expect(preRes).toBe(MEDIA_ERRNO.intr)
       expect(cmdRing.terminal()).toBeUndefined()
 
-      // 4. Interrupt AFTER advance() acquires writer on a full ring -> LogicalAppend.cancel() terminalizes BEFORE signalDispatcher!
+      // 4. Interrupt while waiting for room on a full ring: nothing is written, so -EINTR is retryable too.
       pendingSignal = false
       // Fill the 4096-byte ring with a 3500-byte chunked-free record so the next multi-record batch hits "full" mid-batch.
       const filler = encodeMediaCommand(
@@ -786,12 +786,13 @@ describe("MediaService codec epochs, continuous admission, strips, reset, and cr
       expect(driver.appendRaw(1, filler2)).toBe(0)
 
       // Now ring has ~400 bytes free. Submit a 1024-byte command: advance() acquires writer, returns "full",
-      // wait() sleeps 10 ms, and on next loop iteration interruptPending() triggers -> MUST cancel writer BEFORE signalDispatcher!
+      // wait() sleeps 10 ms, and on the next loop iteration interruptPending() triggers.
       let polls = 0
+      let interrupted = true
       const driver2 = new GuestMediaDriver(grant.connection, {
         interruptPending: () => {
           polls++
-          return polls >= 2
+          return interrupted && polls >= 2
         },
         signalDispatcher: () => {
           dispatcherSawTerminal = cmdRing.terminal() !== undefined
@@ -805,8 +806,13 @@ describe("MediaService codec epochs, continuous admission, strips, reset, and cr
       )
       const midRes = driver2.appendRaw(1, blockedCmd)
       expect(midRes).toBe(MEDIA_ERRNO.intr)
-      expect(dispatcherSawTerminal).toBe(true)
-      expect(cmdRing.terminal()?.reason).toBe(GPU_TERMINAL.revoked)
+      expect(dispatcherSawTerminal).toBe(false)
+      expect(cmdRing.terminal()).toBeUndefined()
+
+      // The same command goes in once the service has made room.
+      interrupted = false
+      host.service()!.pumpOnce()
+      expect(driver2.appendRaw(1, blockedCmd)).toBe(0)
     } finally {
       await owner.dispose()
     }
