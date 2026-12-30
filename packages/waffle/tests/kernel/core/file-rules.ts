@@ -728,7 +728,13 @@ const cases: Cases = {
       waits++
       store[Head.SYNC_DONE] = store[Head.SYNC_WANT]!
       store[Head.SYNC_ERRNO] = Errno.IO
-      h.world.kernel.wakeDiskWaiters()
+      const { kernel, tasks } = h.world
+      const other = tasks.find((task) => task.slot !== h.task.slot)!
+      const waiting = kernel.proc(h.task.slot, P.Wake)
+      const idle = kernel.proc(other.slot, P.Wake)
+      h.world.wakes.diskAnswered()
+      f.isTrue("the disk woke its waiter", kernel.proc(h.task.slot, P.Wake) !== waiting)
+      f.equal("the other process did not wait for the disk", kernel.proc(other.slot, P.Wake), idle)
     }
     const saves = (state: string, wantOnDisk: number, wantWaits: number): void => {
       for (const [what, fd, want, times] of [

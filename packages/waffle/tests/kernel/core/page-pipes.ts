@@ -34,9 +34,7 @@ class Ends {
     this.meeting = new Meeting(f)
     const { h, slot } = this.meeting
     this.page = new Interrupted(coreOf(pageBeside(h.world)), slot)
-    const pairs = h.world.kernel.pipes(slot, 1)
-    if (typeof pairs === "number") throw new Error(`no pipe: ${pairs}`)
-    ;[this.from, this.to] = pairs[0]!
+    ;[this.from, this.to] = h.world.processes.pipe(slot)
   }
   writes(bytes: Uint8Array): void {
     this.f.equal(`a write of ${bytes.length}`, this.page.write(this.to, bytes), bytes.length)
@@ -52,13 +50,19 @@ class Ends {
     const { kernel } = h.world
     return kernel.fileWord(kernel.file(slot, this.from), F.Target)
   }
-  /** Another process takes so many bytes out of the pipe. */
-  loses(most: number): Uint8Array {
+  /** A competing reader may receive just one stage while our long read is outstanding. */
+  readElsewhere(expected: Uint8Array): void {
     const { h, slot } = this.meeting
-    const { kernel } = h.other
-    const into = new Uint8Array(most)
-    const count = kernel.update(() => kernel.fromPipe(slot, this.pipe, true, into))
-    return into.subarray(0, count)
+    const reader = new PipesInRust(coreOf(h.other), slot)
+    let at = 0
+    while (at < expected.length) {
+      const part = reader.read(this.from, expected.length - at)
+      if (!(part instanceof Uint8Array) || part.length === 0)
+        throw new Error(`the other reader stopped after ${at} bytes: ${part}`)
+      if (!isSame(part, expected.subarray(at, at + part.length)))
+        throw new Error(`the other reader got different bytes at ${at}`)
+      at += part.length
+    }
   }
   isWhole(): void {
     this.f.isWhole(this.meeting.h)
@@ -77,7 +81,7 @@ export const PAGE_PIPE_CASES: Cases = {
       ends.reads(pattern(size))
     }
     ends.writes(pattern(LONG))
-    f.equal("the end of the writer", meeting.h.world.kernel.close(meeting.slot, to), 0)
+    f.equal("the end of the writer", meeting.h.world.processes.close(meeting.slot, to), 0)
     ends.reads(pattern(LONG))
     f.equal("a read after the last one", page.read(from, TOO_MUCH), 0)
     ends.isWhole()
@@ -119,7 +123,7 @@ export const PAGE_PIPE_CASES: Cases = {
     meeting.wakes("a long read", () => ends.reads(pattern(TOO_MUCH).subarray(0, BLOCK_BYTES)))
     f.equal("the read before the next write", page.read(from, 1), BLOCK)
     meeting.wakes("a write", () => ends.writes(pattern(LONG)))
-    kernel.close(meeting.slot, from)
+    meeting.h.world.processes.close(meeting.slot, from)
     f.equal("a write for nobody", page.write(to, pattern(LONG)), -Errno.PIPE)
     f.equal("signals", kernel.waitingSignals(meeting.slot), 0)
     f.equal("a write into no pipe", page.write(50, pattern(1)), -Errno.BADF)
@@ -132,7 +136,7 @@ export const PAGE_PIPE_CASES: Cases = {
     ends.writes(pattern(LONG))
     page.between = () => {
       page.between = () => {}
-      f.isTrue("what the other one reads", isSame(ends.loses(LITTLE), pattern(LITTLE)))
+      ends.readElsewhere(pattern(LITTLE))
     }
     ends.reads(pattern(LONG).subarray(LITTLE, LITTLE + BYTES_AT_ONCE))
     ends.reads(pattern(LONG).subarray(LITTLE + BYTES_AT_ONCE))
@@ -142,13 +146,13 @@ export const PAGE_PIPE_CASES: Cases = {
     const ends = new Ends(f)
     const { page } = ends
     ends.writes(pattern(LONG))
-    page.between = () => void ends.loses(LONG)
+    page.between = () => ends.readElsewhere(pattern(LONG))
     f.equal("the read", lengthOf(page.read(ends.from, TOO_MUCH)), String(BLOCK))
     // As many have come again, so only their place in the stream is another one.
     ends.writes(pattern(LONG))
     page.between = () => {
       page.between = () => {}
-      ends.loses(LONG)
+      ends.readElsewhere(pattern(LONG))
       ends.writes(pattern(LONG + 1).subarray(1))
     }
     ends.reads(pattern(LONG + 1).subarray(1, 1 + BYTES_AT_ONCE))

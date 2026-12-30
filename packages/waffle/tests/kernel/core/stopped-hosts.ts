@@ -1,4 +1,5 @@
 /** What a Worker asks the kernel for itself, and what the page asks, for `stopped.ts`: no program makes these calls. */
+import { SILENT_CHILD } from "../callers.ts"
 import { closePreparedProgram, openedProgram } from "../program-files.ts"
 import { programsFor } from "../../../kernel/worker/starting.ts"
 import { act as applyAction, LibcOpen } from "../../../kernel/worker/task/spawn.ts"
@@ -6,8 +7,8 @@ import { endApp } from "../apps/trees.ts"
 import { createHost, startFor, setProcessWord } from "../processes.ts"
 import { RebootCommand } from "../../../core/control/boot-types.ts"
 import { type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
-import { Access, FdFlag } from "../../../kernel/abi/wire.ts"
-import { type ChildStart, Disposition, MaskChange } from "../../../kernel/tables/process.ts"
+import { Access, FdFlag, SignalMode } from "../../../kernel/abi/wire.ts"
+import { type ChildStart, MaskChange } from "../../../kernel/tables/process.ts"
 import { App, APP_BASE } from "../../../kernel/tables/rows.ts"
 import type { PipePair } from "../../../kernel/core/host-calls.ts"
 import { InputDemand } from "../../../kernel/core/shared-numbers.ts"
@@ -43,13 +44,13 @@ const RESTING = 20
 const [HELD, OTHERS] = [1 << Signal.INT, 1 << Signal.PIPE] as const
 
 /** The caller handles SIGINT, and one has come. */
-function isSignaled({ task, world: { kernel } }: Hand): void {
-  kernel.dispose(task.slot, Signal.INT, Disposition.Handle, false)
-  kernel.kill(task.pid, Signal.INT)
+function isSignaled({ task, world }: Hand): void {
+  world.by.setSignal(task, Signal.INT, SignalMode.HANDLE)
+  world.signals.kill(task.pid, Signal.INT)
 }
-function spawn({ task, world: { kernel } }: Hand, start: Partial<ChildStart>): void {
-  const same = { beginsSession: false, group: undefined, mask: undefined, defaults: 0 }
-  kernel.spawnChild(task.slot, { ...same, ...start })
+function spawn({ task, world }: Hand, start: Partial<ChildStart>): void {
+  const slot = world.processes.trySpawn(task.slot, start)
+  if (slot < 0) throw new Error(`spawn failed: ${slot}`)
 }
 const SPAWNS: Readonly<Record<string, Stop>> = {
   "spawn a child with a session": {
@@ -58,9 +59,8 @@ const SPAWNS: Readonly<Record<string, Stop>> = {
   },
   "spawn a child with a group, a mask and no handlers": {
     prepare: (h) => {
-      const { kernel } = h.world
-      kernel.dispose(h.task.slot, Signal.CHLD, Disposition.Handle, true, true)
-      kernel.dispose(h.task.slot, Signal.INT, Disposition.Ignore, false)
+      h.world.by.setSignal(h.task, Signal.CHLD, SILENT_CHILD)
+      h.world.by.setSignal(h.task, Signal.INT, SignalMode.IGNORE)
     },
     call: (h) => spawn(h, { group: 0, mask: 1 << Signal.INT, defaults: -1 }),
   },
@@ -130,53 +130,51 @@ const SEARCHES: Readonly<Record<string, Stop>> = {
 const MASKS: Readonly<Record<string, Stop>> = {
   "another mask": {
     prepare: isSignaled,
-    call: (h) => h.world.kernel.changeMask(h.task.slot, MaskChange.Block, HELD),
+    call: (h) => h.world.signals.changeMask(h.task.slot, MaskChange.Block, HELD),
   },
-  "wait with another mask": { call: (h) => h.world.kernel.suspend(h.task.slot, HELD) },
+  "wait with another mask": { call: (h) => h.world.signals.suspend(h.task.slot, HELD) },
   "take the own mask back": {
     prepare: (h) => {
-      h.world.kernel.changeMask(h.task.slot, MaskChange.Set, OTHERS)
-      h.world.kernel.suspend(h.task.slot, HELD)
+      h.world.signals.changeMask(h.task.slot, MaskChange.Set, OTHERS)
+      h.world.signals.suspend(h.task.slot, HELD)
     },
-    call: (h) => h.world.kernel.endSuspend(h.task.slot),
+    call: (h) => h.world.signals.endSuspend(h.task.slot),
   },
   "put a wait aside for a handler": {
-    prepare: (h) => void h.world.kernel.suspend(h.task.slot, HELD),
-    call: (h) => h.world.kernel.setSuspended(h.task.slot, 0, HELD),
+    prepare: (h) => void h.world.signals.suspend(h.task.slot, HELD),
+    call: (h) => h.world.signals.setSuspended(h.task.slot, false, HELD),
   },
   "begin a part that no signal cuts short": {
-    call: (h) => h.world.kernel.critical(h.task.slot, 1),
+    call: (h) => h.world.signals.critical(h.task.slot, true),
   },
   "end a part that no signal cuts short": {
     prepare: (h) => {
       isSignaled(h)
-      h.world.kernel.critical(h.task.slot, 1)
-      h.world.kernel.claimSignal(h.task.slot)
+      h.world.signals.critical(h.task.slot, true)
+      h.world.signals.claimSignal(h.task.slot)
     },
-    call: (h) => h.world.kernel.critical(h.task.slot, -1),
+    call: (h) => h.world.signals.critical(h.task.slot, false),
   },
   "a signal to handle": {
     prepare: isSignaled,
-    call: (h) => h.world.kernel.claimSignal(h.task.slot),
+    call: (h) => h.world.signals.claimSignal(h.task.slot),
   },
   "take a signal that waits": {
     prepare: (h) => {
-      const { kernel } = h.world
-      kernel.changeMask(h.task.slot, MaskChange.Block, HELD)
-      kernel.kill(h.task.pid, Signal.INT)
+      h.world.signals.changeMask(h.task.slot, MaskChange.Block, HELD)
+      h.world.signals.kill(h.task.pid, Signal.INT)
     },
     call: (h) => takeSignal(h, Signal.INT),
   },
-  "say again that a thread was woken": { call: (h) => h.world.kernel.wakeAgain(h.task.slot) },
+  "say again that a thread was woken": { call: (h) => h.world.wakes.wakeAgain(h.task.slot) },
   "the last thread of a stopped program stands still": {
     prepare: (h) => {
-      const { kernel } = h.world
       const { slot, pid } = childOf(h, h.task, OTHER)
       h.world.programs.setRunning(slot, true)
-      kernel.kill(pid, Signal.STOP)
+      h.world.signals.kill(pid, Signal.STOP)
       h.world.programs.setRunning(slot, false)
     },
-    call: (h) => h.world.kernel.stoodStill(theChild(h)),
+    call: (h) => h.world.processes.stoodStill(theChild(h)),
     wakes: true,
   },
 }
@@ -218,7 +216,7 @@ export function setAlarmOf({ world: { kernel } }: Hand, slot: number, every = 0)
 /** The caller handles its alarm, and that should have rung long ago. */
 function isLate(h: Hand, every = 0): void {
   const { kernel } = h.world
-  kernel.dispose(h.task.slot, Signal.ALRM, Disposition.Handle, false)
+  h.world.by.setSignal(h.task, Signal.ALRM, SignalMode.HANDLE)
   setAlarmOf(h, h.task.slot, every)
   for (const half of [P.AlarmAt, P.AlarmAt + 1]) setProcessWord(kernel, h.task.home, half, 0)
 }
@@ -290,19 +288,19 @@ const PAGES: Readonly<Record<string, Stop>> = {
     prepare: ({ world: { words } }) => {
       words[WORKER_BASE + RESTING * W.WORDS + W.State] = WorkerState.Idle
     },
-    call: ({ world: { kernel } }) => kernel.retire(RESTING, kernel.restingSince(RESTING)),
+    call: ({ world }) => world.jobs.retire(RESTING, world.kernel.restingSince(RESTING)),
   },
   "the page signals one process": {
     prepare: (h) => void childOf(h, h.task, OTHER),
-    call: (h) => h.world.kernel.kill(h.world.kernel.proc(theChild(h), P.Pid), Signal.CHLD),
+    call: (h) => h.world.signals.kill(h.world.kernel.proc(theChild(h), P.Pid), Signal.CHLD),
     wakes: true,
   },
   "the page signals a group": {
     prepare: (h) => {
-      const { slot, pid } = childOf(h, h.task, OTHER)
-      h.world.kernel.setpgid(h.task.slot, slot, pid)
+      const { pid } = childOf(h, h.task, OTHER)
+      h.world.by.setGroup(h.task, pid, pid)
     },
-    call: (h) => h.world.kernel.killGroup(h.world.kernel.proc(theChild(h), P.Pid), Signal.INT),
+    call: (h) => h.world.signals.killGroup(h.world.kernel.proc(theChild(h), P.Pid), Signal.INT),
     several: true,
     wakes: true,
   },
@@ -338,19 +336,19 @@ const PAGES: Readonly<Record<string, Stop>> = {
   "be the first process": { call: (h) => h.world.programs.beFirst(h.task.slot) },
   "turn a system off": {
     prepare: system,
-    call: (h) => h.world.kernel.reboot(RebootCommand.POWER_OFF),
+    call: (h) => h.world.processes.reboot(RebootCommand.POWER_OFF),
     several: true,
     wakes: true,
   },
   "stop a system": {
     prepare: system,
-    call: (h) => h.world.kernel.forceStop(),
+    call: (h) => h.world.processes.forceStop(),
     several: true,
     wakes: true,
   },
   "end all programs": {
     prepare: system,
-    call: (h) => h.world.kernel.endEverybody(),
+    call: (h) => h.world.processes.endEverybody(),
     several: true,
     wakes: true,
   },

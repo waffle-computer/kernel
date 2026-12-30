@@ -142,38 +142,38 @@ reserve blocks
   answers 0
   the system: blocks none → 3
   the blocks: of root none → 3
-  no Linux has checked this: `world.kernel.reserve`
+  no Linux has checked this: `world.jobs`
 
 reserve blocks behind each other
   answers 2
   the system: blocks 2 → 4
   the blocks: of root 2 → 4
-  no Linux has checked this: `world.kernel.reserve`
+  no Linux has checked this: `world.jobs`
 
 reserve blocks that empty pipes have
   answers -1
-  no Linux has checked this: `world.kernel.reserve`
+  no Linux has checked this: `world.jobs`
 
 reserve more blocks than there are
   answers -1
-  no Linux has checked this: `world.kernel.reserve`
+  no Linux has checked this: `world.jobs`
 
 reserve blocks that are kept for the page
   answers 88
   the system: blocks 88 → 89
   the blocks: of root 88 → 89
-  no Linux has checked this: `world.kernel.reserve`
+  no Linux has checked this: `world.jobs`
 
 reserve blocks for the first program of the page
   answers 88
   the system: blocks 88 → 89
   the blocks: of child 1 none → 1
-  no Linux has checked this: `world.kernel.reserve`
+  no Linux has checked this: `world.jobs`
 
 give blocks back
   the system: blocks 2 → none
   the blocks: of root 2 → none
-  no Linux has checked this: `world.kernel.reserve`
+  no Linux has checked this: `world.jobs`
 
 how long a program has run
   answers 72000000.02,194400000.09,108000000.03,194400000.09
@@ -236,11 +236,11 @@ hold the other threads
 let the other threads go on
   wakes root and root's thread
   root: still 5 → none
-  no Linux has checked this: `world.kernel.holdThreads`
+  no Linux has checked this: `world.processes`
 
 forget a child
   child 1: parent root → none
-  no Linux has checked this: `world.kernel.forgetChild`
+  no Linux has checked this: `world.processes`
 
 begin a program
   root: caught INT CHLD → none, executed none → 1

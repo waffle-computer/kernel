@@ -4,7 +4,7 @@ import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { KernelError } from "../../../kernel/tables/kernel-error.ts"
 import { Core } from "../core/builds.ts"
 import { childNews, condemn, signalFrom } from "./children.ts"
-import { createHost, endProcess, forkProcess } from "../processes.ts"
+import { createHost, endProcess, forkProcess, ProcessCalls } from "../processes.ts"
 import { giveMemory } from "../given-memory.ts"
 import { afterAll, expect, test } from "bun:test"
 import { bootReleased, bootWith } from "../check.ts"
@@ -64,7 +64,7 @@ function stopScene() {
     new ProgramStarts(thread.kernel).setRunning(thread.slot, true)
   const pauses = (thread: Thread): void => {
     new ProgramStarts(thread.kernel).setRunning(thread.slot, false)
-    thread.kernel.stoodStill(slot)
+    new ProcessCalls(thread.kernel).stoodStill(slot)
   }
   return { page, first, second, third, news, signal, runs, pauses }
 }
@@ -198,7 +198,7 @@ test("a thread that forks sleeps until the others stand still", async () => {
   await Promise.race([isHeld, Bun.sleep(1)])
   expect(looks).toBeGreaterThan(0)
   programs.setRunning(thread, false)
-  other.stoodStill(thread)
+  new ProcessCalls(other).stoodStill(thread)
   await isHeld
   expect(kernel.areHeld(p.slot)).toBe(true)
 })

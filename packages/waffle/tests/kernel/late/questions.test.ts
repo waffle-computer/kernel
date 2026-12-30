@@ -32,7 +32,7 @@ function scene({ isReady = () => true }: Scene = {}) {
   const before = world.kernel.proc(SLOT, P.Wake)
   const kernel = {
     proc: (_slot: number, field: P) => words[field] ?? 0,
-    wakeProcess: (slot: number) => world.kernel.wakeProcess(slot),
+    wakeProcess: (slot: number) => world.wakes.wakeProcess(slot),
   } as unknown as Kernel
   // The process asks in the same way on both cores, and the page answers with its own.
   const inRust = (): QuestionsInRust => {

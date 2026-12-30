@@ -1,6 +1,6 @@
 /** Other processes and threads for the cases. A Worker of a page needs these too, so nothing here asks for Bun or Node. */
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
-import { setProcessWord } from "../processes.ts"
+import { setProcessWord, forkChild } from "../processes.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Job, P } from "../../../kernel/tables/layout.ts"
 
@@ -10,7 +10,7 @@ export const NEXT = { path: "/bin/next", args: new Uint8Array(4), name: "next" }
 
 export const childOf = (h: Hand, task: Task, worker?: number): Task => {
   const { kernel } = h.world
-  const slot = kernel.fork(task.slot)
+  const slot = forkChild(kernel, task.slot)
   if (slot < 0) throw new Error(`fork: ${slot}`)
   if (worker !== undefined) setProcessWord(kernel, slot, P.Worker, worker)
   return makeTask(slot, kernel.proc(slot, P.Pid))

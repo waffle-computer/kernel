@@ -5,8 +5,8 @@
 // First, before anybody keeps the clock.
 import { everyLook } from "./moving-clock.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Clock, FdFlag } from "../../../kernel/abi/wire.ts"
-import { Ready, Disposition } from "../../../kernel/tables/process.ts"
+import { Clock, FdFlag, SignalMode } from "../../../kernel/abi/wire.ts"
+import { MaskChange, Ready } from "../../../kernel/tables/process.ts"
 import { Ctl } from "../../../kernel/tables/events.ts"
 import { Ioctl } from "../../../kernel/tables/termios.ts"
 import { setShared, sharedNow, wallNow } from "../../../store/clock.ts"
@@ -245,9 +245,9 @@ const cases: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     const program = new Program(h)
     const [ours, others] = [signalFile(h, Signal.INT), signalFile(h, Signal.TSTP)]
-    h.world.kernel.changeMask(h.task.slot, 0, 1 << Signal.INT)
+    h.world.signals.changeMask(h.task.slot, MaskChange.Block, 1 << Signal.INT)
     f.equal("no signal: a poll", program.poll(toRead(ours), toRead(others)), undefined)
-    h.world.kernel.kill(h.task.pid, Signal.INT)
+    h.world.signals.kill(h.task.pid, Signal.INT)
     asks(f, program, "one of the two", "1 in", toRead(ours), toRead(others), toWrite(ours))
     isInRust(f, h, "poll_oneoff")
   },
@@ -275,7 +275,6 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "each kind of file ends the wait of a poll"(f) {
     const h = new Hand(false)
-    const { kernel } = h.world
     const [program, writer, timing] = [new Program(h), new Program(h), new Timing(h)]
     const watching = new Watching(h)
     const counter = new EventProgram(h)
@@ -289,7 +288,7 @@ const cases: Readonly<Record<string, Case>> = {
     program.pipe()
     const [watched, watchedEnd] = [9, 10]
     watching.control(epoll, Ctl.ADD, watched, Ready.In)
-    kernel.changeMask(h.task.slot, 0, 1 << Signal.INT)
+    h.world.signals.changeMask(h.task.slot, MaskChange.Block, 1 << Signal.INT)
     const all = [toRead(0), toWrite(3), toRead(empty), toWrite(full)].concat(
       [timer, signals, epoll].map(toRead),
     )
@@ -301,8 +300,11 @@ const cases: Readonly<Record<string, Case>> = {
       "4 out": [() => void counter.take(full), () => void counter.add(full, isFull)],
       "5 in": [() => timing.set(timer, -1), () => timing.set(timer, undefined)],
       "6 in": [
-        () => void kernel.kill(h.task.pid, Signal.INT),
-        () => void kernel.takeSignal(h.task.slot, Signal.INT),
+        () => void h.world.signals.kill(h.task.pid, Signal.INT),
+        () => {
+          f.equal("take the pending signal", program.takeSignal(setOf(Signal.INT), 0n), 0)
+          f.equal("which signal", program.taken[0], Signal.INT)
+        },
       ],
       "7 in": [() => writes(f, writer, watchedEnd), () => reads(f, writer, watched)],
     }
@@ -480,21 +482,20 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "every handler ends a poll"(f) {
     const h = new Hand(false)
-    const { kernel } = h.world
     const program = new Program(h)
     program.pipe()
-    kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
+    h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
     let handled = 0
     program.place.seat.dispatch = () => {
-      if (kernel.claimSignal(h.task.slot) !== Signal.INT) return 0
+      if (h.world.signals.claimSignal(h.task.slot) !== Signal.INT) return 0
       handled++
       return RAN_AND_RESTARTS
     }
-    onWaits(program, () => void kernel.kill(h.task.pid, Signal.INT))
+    onWaits(program, () => void h.world.signals.kill(h.task.pid, Signal.INT))
     f.equal("poll", program.poll(toRead(0)), Errno.INTR)
     f.equal("its count", program.moved, undefined)
     f.equal("handlers that ran", handled, 1)
-    onWaits(program, () => void kernel.kill(h.task.pid, Signal.INT))
+    onWaits(program, () => void h.world.signals.kill(h.task.pid, Signal.INT))
     f.equal("ppoll", program.ppoll(undefined, toRead(0)), -Errno.INTR)
     f.isWhole(h)
     isInRust(f, h, "poll_oneoff")

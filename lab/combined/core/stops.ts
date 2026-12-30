@@ -5,9 +5,8 @@
  * call finds nothing that the one before has noted in it.
  */
 import { orphansOf } from "../../../packages/waffle/tests/kernel/audit/handles.ts"
-import { Open, Signal } from "../../../packages/waffle/kernel/abi/wire.ts"
+import { Open, Signal, SignalMode } from "../../../packages/waffle/kernel/abi/wire.ts"
 import { DiskState, Head } from "../../../packages/waffle/kernel/tables/store.ts"
-import { Disposition } from "../../../packages/waffle/kernel/tables/process.ts"
 import { DupFlag, FOLLOW, STAT_BYTES } from "../../../packages/waffle/kernel/abi/file-calls.ts"
 import { DISK_OWNER, P, W } from "../../../packages/waffle/kernel/tables/layout.ts"
 import { loseDisk } from "../../../packages/waffle/store/disk/answers.ts"
@@ -207,23 +206,23 @@ const stops: Readonly<Record<string, Stop>> = {
   "uncover one that is handled": {
     prepare: (h) => {
       h.mask(0, 2n)
-      h.world.kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
-      h.world.kernel.kill(h.task.pid, Signal.INT)
+      h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
+      h.world.signals.kill(h.task.pid, Signal.INT)
     },
     call: (h) => h.mask(1, 2n),
   },
   "uncover one that is ignored": {
     prepare: (h) => {
       h.mask(0, 2n)
-      h.world.kernel.kill(h.task.pid, Signal.INT)
-      h.world.kernel.dispose(h.task.slot, Signal.INT, Disposition.Ignore, false)
+      h.world.signals.kill(h.task.pid, Signal.INT)
+      h.world.by.setSignal(h.task, Signal.INT, SignalMode.IGNORE)
     },
     call: (h) => h.mask(1, 2n),
   },
   "uncover one that is deadly": {
     prepare: (h) => {
       h.mask(0, 2n)
-      h.world.kernel.kill(h.task.pid, Signal.INT)
+      h.world.signals.kill(h.task.pid, Signal.INT)
     },
     call: (h) => h.mask(1, 2n),
     several: true,
@@ -366,7 +365,7 @@ export function tryAll(
   /** What is wrong once the Worker that goes on has made one more call. */
   const nextCall = (): readonly string[] => {
     left = Infinity
-    doomed.kernel.close(tasks[GROUP]!.slot, next)
+    doomed.processes.close(tasks[GROUP]!.slot, next)
     // The core in Rust makes that change by itself. What TypeScript has noted shows only when it closes something too.
     closeAlone(doomed, handle)
     const wrong = broken(judge, orphansOf(judge.files, OTHER))

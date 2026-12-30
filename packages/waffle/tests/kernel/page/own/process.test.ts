@@ -1,6 +1,5 @@
 /** The page's own process: its programs and pipes, also when somebody else has the lock between two steps of a call. */
-import { inTypeScript } from "../../../../kernel/page/own/page-in-typescript.ts"
-import { createHost, endProcess } from "../../processes.ts"
+import { comparisonKernel, createHost, endProcess } from "../../processes.ts"
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import type { Program, StartPlan } from "../../../../kernel/page/own/process.ts"
 import { PipesInRust } from "../../../../kernel/core/pipes-in-rust.ts"
@@ -57,7 +56,7 @@ class Rival {
 }
 /** Takes the lock when the page has reserved the blocks for a start. In TypeScript the whole start is one step, so never. */
 function afterReserving(): Rival {
-  const kernel = page.core?.needed ?? inTypeScript(page.kernel)
+  const kernel = page.core?.needed ?? comparisonKernel(page.kernel)
   const rival = new Rival()
   const reserve = kernel.reserve.bind(kernel)
   spyOn(kernel, "reserve").mockImplementation((slot, bytes) => {
@@ -187,7 +186,7 @@ test("somebody has the lock between two steps of a start: it goes on, and leaves
   expect(rival.giveBack()).toBe(core !== undefined)
   const program = (await starting)!
   expect(program.pid).toBeGreaterThan(0)
-  expect((page.core?.needed ?? inTypeScript(page.kernel)).reserve).toHaveBeenCalledTimes(core ? 1 : 0)
+  expect((page.core?.needed ?? comparisonKernel(page.kernel)).reserve).toHaveBeenCalledTimes(core ? 1 : 0)
   endedBy(program.pid, KILL)
   expect(await program.over).toBe(KILL)
   await program.left

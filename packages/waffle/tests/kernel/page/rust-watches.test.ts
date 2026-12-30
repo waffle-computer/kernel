@@ -1,14 +1,20 @@
 /** A selected Rust core must never leave an inotify queue or terminal owned by the other core. */
+import { tryCreateHost } from "../processes.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { PathRows } from "../core/path-rows.ts"
 import { holderOf, LockKeeper } from "../lock-keeper.ts"
 import { PageInRust } from "../core.ts"
-import { Errno, G, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
+import { Errno, G, NONE, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
 import { ModeFlag } from "../../../kernel/tables/store.ts"
 import { Core } from "../core/builds.ts"
 import { chooseForFile } from "../scene.ts"
 import { addConsole } from "../../../kernel/devices/console.ts"
 import { CONSOLE } from "../../../kernel/devices/number.ts"
+import { openSync } from "node:fs"
+import { computer } from "../../../kernel/node/folder/computer.ts"
+import { PAGE_TURN } from "../../../kernel/node/folder/for-threads.ts"
+import { Table, TABLE_BYTES } from "../../../kernel/node/folder/table.ts"
+import { Turn } from "../../../kernel/node/folder/turn.ts"
 import { pageFolder } from "../../../kernel/node/folder/install.ts"
 import { PageWatches } from "../../../kernel/page/page-watch.ts"
 import { Notices } from "../../../kernel/page/own/notices.ts"
@@ -54,9 +60,8 @@ inRust("a missing instance cannot open a watch in the other core", async () => {
 })
 
 inRust("a page without a free process reports which watch failed", async () => {
-  const { core, watches } = pageStore()
-  const rust = core!.needed
-  while (rust.createHost() >= 0);
+  const { page, watches } = pageStore()
+  while (tryCreateHost(page, PAGE_OWNER) >= 0);
   try {
     await expect(watches.watch("/", listener)).rejects.toMatchObject({ errno: Vfs.EAGAIN })
   } finally {
@@ -217,7 +222,17 @@ inRust("keys left during a failed start arrive when there is an instance again",
 
 inRust("the page still closes files of mounted folders after releasing the lock", () => {
   const { page, core } = pageStore()
-  const folder = pageFolder(page)
+  const closed: number[] = []
+  const folder = pageFolder(page, {
+    ...computer,
+    close(file) {
+      expect(page.mutex.held()).toBe(false)
+      closed.push(file)
+      return computer.close(file)
+    },
+  })
+  const table = new Table(new SharedArrayBuffer(TABLE_BYTES))
+  folder.share({ table, turn: new Turn(table.turnAt(PAGE_TURN)), thread: PAGE_TURN })
   const rust = core!.ready!
   page.pageCore = new PageInRust(
     page,
@@ -225,12 +240,22 @@ inRust("the page still closes files of mounted folders after releasing the lock"
     () => {},
     () => rust,
   )
-  const closes = spyOn(folder, "closeNow")
+  const file = openSync(import.meta.path, "r")
   try {
+    const seen = computer.look(file)
+    if (typeof seen === "number") throw new Error(`cannot inspect file: ${seen}`)
+    const ticket = folder.open(() => file, seen, (number) => number)
+    expect(ticket).toBeGreaterThan(0)
+    whileHeld(page, () => {
+      folder.closeLater(ticket)
+      expect(closed).toEqual([])
+    })
+    expect(closed).toEqual([file])
+    expect(table.enter(ticket)).toBe(NONE)
     whileHeld(page, () => {})
-    expect(closes).toHaveBeenCalledTimes(1)
+    expect(closed).toEqual([file])
   } finally {
-    closes.mockRestore()
+    if (!closed.length) computer.close(file)
   }
 })
 

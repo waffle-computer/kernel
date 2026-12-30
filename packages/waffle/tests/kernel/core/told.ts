@@ -72,7 +72,7 @@ const childIsInFolder =
 function childIsDoomed(h: Hand): void {
   childIsInFolder(OTHER)(h)
   thread(h, makeTask(child.slot, child.pid), false)
-  h.world.kernel.end(child.slot, THREAD_OVER)
+  h.world.processes.end(child.slot, THREAD_OVER)
 }
 /** `Kernel.recover` makes these steps, and between them somebody else may have the lock. */
 function bury(core: HostCalls, gone: number): void {
@@ -450,7 +450,7 @@ function childHasClosed(h: Hand): void {
 export const TOLD_ENDS = {
   "exit with files in a folder of the computer": {
     prepare: isInFolder,
-    call: heardAnew((h) => h.world.kernel.end(h.task.slot, STATUS)),
+    call: heardAnew((h) => h.world.processes.end(h.task.slot, STATUS)),
     status: STATUS,
     afterwards: allTold,
   },

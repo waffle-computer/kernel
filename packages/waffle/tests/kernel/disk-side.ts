@@ -3,18 +3,15 @@
  * file has chosen, see `chooseForFile` of `scene.ts`.
  */
 import type { SharedDisk } from "../../store/disk/disk.ts"
-import { DISK_OWNER } from "../../kernel/tables/layout.ts"
-import { Kernel } from "./core.ts"
 import type { KernelLayout } from "../../kernel/tables/memory.ts"
-import { answering, type DiskSide } from "./world.ts"
+import { diskWorker, type DiskSide } from "./world.ts"
 
 interface Beside extends DiskSide {
   /** From now on this disk wakes whoever has waited for it. */
   readonly wakes: (disk: SharedDisk) => SharedDisk
 }
 export function diskSide(memory: SharedArrayBuffer, at: KernelLayout): Beside {
-  const kernel = new Kernel(memory, at, DISK_OWNER)
-  const side = answering.disk(kernel)
+  const { kernel, side } = diskWorker(memory, at)
   const wakes = (disk: SharedDisk): SharedDisk => {
     disk.onAnswered = side.answered
     disk.lock.onDropped = kernel.mutex.onDropped

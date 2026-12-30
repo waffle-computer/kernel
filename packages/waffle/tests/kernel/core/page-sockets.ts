@@ -1,5 +1,5 @@
 /** The page's sockets in Rust and a program that talks to them, for `page.ts`. */
-import { setProcessWord } from "../processes.ts"
+import { setProcessWord, endProcess } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { FdFlag } from "../../../kernel/abi/wire.ts"
@@ -137,7 +137,7 @@ export class Meeting {
   }
   closes(fd: number): void {
     const { h, f } = this
-    f.equal("the program's close", h.world.kernel.close(h.task.slot, fd), 0)
+    f.equal("the program's close", h.world.processes.close(h.task.slot, fd), 0)
   }
   /** That `act` wakes the page. */
   wakes(what: string, act: () => void): void {
@@ -231,7 +231,7 @@ export const PAGE_SOCKET_CASES: Cases = {
     meeting.sends(theirs, pattern(BYTES_AT_ONCE))
     meeting.resets(theirs)
     f.isTrue("the part before it", isSame(meeting.reads(mine, TOO_MUCH), pattern(BYTES_AT_ONCE)))
-    h.world.kernel.close(slot, mine)
+    h.world.processes.close(slot, mine)
     f.equal("the next socket", meeting.open(STREAM, false), mine)
     f.equal("its read", meeting.reads(mine, 1), -NetErrno.NOTCONN)
     f.isWhole(h)
@@ -241,7 +241,7 @@ export const PAGE_SOCKET_CASES: Cases = {
     const { h, page, slot, program } = meeting
     const { mine, theirs } = meeting.connected()
     f.equal("the option", page.resets(mine), 0)
-    h.world.kernel.close(slot, mine)
+    h.world.processes.close(slot, mine)
     const errno = program.net("recv", theirs, BUFFER, 1, 0, RESULT)
     f.equal("the program's recv", errno, NetErrno.CONNRESET)
     f.isWhole(h)
@@ -291,7 +291,7 @@ export const PAGE_SOCKET_CASES: Cases = {
     const known = [pid, IMAGE, 1000, 100, GATEWAY].join()
     f.equal("who it is", whoOf(), known)
     f.equal("whether it is gone before", meeting.look(fd).isGone, false)
-    kernel.end(slot, 0)
+    endProcess(kernel, slot, 0)
     const isThere = kernel.find(pid) !== NONE
     f.equal("who it was", whoOf(), isThere ? known : [pid, IMAGE, NOBODY, NOBODY, 0].join())
     f.equal("whether it is gone", meeting.look(fd).isGone, true)
@@ -402,7 +402,7 @@ export const PAGE_SOCKET_CASES: Cases = {
         f.equal("its next connect", program.connect(own, FAR), 0)
         f.equal("the one after that", program.connect(own, FAR), NetErrno.ISCONN)
       }
-      f.equal("the gateway's close", kernel.close(slot, fd), 0)
+      f.equal("the gateway's close", h.world.processes.close(slot, fd), 0)
       // This one gets the row that the gateway's end had, and the first one has nothing to do with that any more.
       const next = program.socket(Domain.INET4, SocketType.STREAM | TypeFlag.NONBLOCK)
       f.equal("another connect", program.connect(next, FAR), NetErrno.INPROGRESS)
@@ -490,7 +490,7 @@ export const PAGE_SOCKET_CASES: Cases = {
   "a descriptor that is none, and one that is no socket"(f) {
     const meeting = new Meeting(f)
     const { h, page, slot } = meeting
-    const [from] = h.world.kernel.pipe(slot, false) as readonly [number, number]
+    const [from] = h.world.processes.pipe(slot)
     for (const [fd, errno] of [
       [50, Errno.BADF],
       [from, NetErrno.NOTSOCK],

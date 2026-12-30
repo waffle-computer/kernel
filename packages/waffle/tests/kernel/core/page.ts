@@ -208,11 +208,11 @@ class Page {
       ),
     )
   }
-  /** The last end of a pipe is for TypeScript. */
   close(fd: number): number {
     const { core, slot } = this
     const errno = core.make(slot, (calls) => (calls as Calls).wasi_snapshot_preview1.fd_close(fd))
-    return errno === undefined ? this.world.kernel.close(slot, fd) : -errno
+    if (errno === undefined) throw new Error("missing page descriptor close reply")
+    return -errno
   }
   pipe(flags = 0): number {
     return this.make(({ runtime_proc }) => runtime_proc.pipe2(this.core.answer, flags))
@@ -1337,7 +1337,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("unopened", page.events.hasEnded(unopened, true), 1)
     f.equal("the wait", page.events.hasEnded(WRITE, false), BLOCK)
     const wakes = kernel.proc(page.slot, P.Wake)
-    h.other.kernel.close(page.slot, READ)
+    h.other.processes.close(page.slot, READ)
     f.isTrue("nobody woke the page", kernel.proc(page.slot, P.Wake) !== wakes)
     f.equal("the wait afterwards", page.events.hasEnded(WRITE, false), 1)
     f.equal("closed reader", page.events.hasEnded(READ, true), 1)
@@ -1595,7 +1595,7 @@ const cases: Readonly<Record<string, Case>> = {
       if (before < 0 || words[PIPE_BASE + Pipe.Head] === before) return
       if (words[at.base + Head.LOCK] !== 0) return
       before = -1
-      h.other.kernel.close(page.slot, 1)
+      h.other.processes.close(page.slot, 1)
     }
     const page = pageOf(h.world, pageProcess(h.world), closeBetween)
     page.pipe()
