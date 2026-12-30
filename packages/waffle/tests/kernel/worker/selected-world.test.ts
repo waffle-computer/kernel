@@ -129,15 +129,26 @@ inRust(
   },
 )
 
+function refusedCount({ kernel }: World): string {
+  try {
+    countPages(kernel, 1)
+  } catch (error) {
+    if (error instanceof Error && error.constructor === Error) return error.message
+    throw error
+  }
+  throw new Error("the missing effect was accepted")
+}
+
 inRust("a missing counter reply, an errno and success without a change all fail", () => {
-  const { kernel } = makeWorld()
+  const world = makeWorld()
+  const { kernel } = world
   const count = spyOn(kernel.core!, "countMemory")
   try {
     count.mockReturnValueOnce(undefined)
-    expect(() => countPages(kernel, 1)).toThrow("the host did not count the pages")
+    expect(refusedCount(world)).toBe("the host did not count the pages")
     for (const answer of [-Errno.IO, 0, 1]) {
       count.mockReturnValueOnce(answer)
-      expect(() => countPages(kernel, 1)).toThrow(`expected 1, received ${answer}, holds 0`)
+      expect(refusedCount(world)).toBe(`Worker ${kernel.worker} expected 1, received ${answer}, holds 0`)
     }
     expect(count).toHaveBeenCalledTimes(4)
     expect(kernel.memoryHeld()).toBe(0)
