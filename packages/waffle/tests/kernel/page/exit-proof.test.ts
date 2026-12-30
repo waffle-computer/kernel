@@ -40,6 +40,8 @@ const PAUSE_MS = 20
 const SECOND_MS = 1000
 /** So many systems one after the other, and tries to collect them. */
 const ABANDONED = 5
+/** A leak keeps each one. The collector also keeps what an old word on the stack happens to name, as the last one or the one before. */
+const STRAY = 2
 const COLLECTIONS = 50
 
 /** What a Worker does with the tables that the page sends it. */
@@ -366,9 +368,11 @@ test("a browser that no longer says whether the Worker is gone has proven nothin
 })
 
 test.each([
-  { when: "is still under way at the end", isRefusedFirst: false },
+  { when: "is still under way at the end" },
   { when: "was refused, and the next one is answered", isRefusedFirst: true },
-])("one proof is enough where the wait for a Worker $when", async ({ isRefusedFirst }) => {
+  { when: "is refused only after the end, and the next one is answered", isRefusedLate: true },
+])("one proof is enough where the wait for a Worker $when", async (row) => {
+  const { isRefusedFirst = false, isRefusedLate = false } = row
   await boot()
   const name = lockOf(SECOND)
   const before = reserved()
@@ -379,6 +383,12 @@ test.each([
   else locks.willAnswerOnly(name)
   await save()
   await othersGone()
+  if (isRefusedLate) {
+    locks.refuse(name)
+    locks.answersAgain(name)
+    locks.willAnswerOnly(name, 1)
+    await heard()
+  }
   expect(reserved()).toBe(before)
   workers[SECOND]!.vanish()
   await allGivenBack()
@@ -857,12 +867,11 @@ test.each(
     for (const worker of workers) worker.onmessage = worker.onerror = null
     for (const worker of disks) worker.onmessage = worker.onerror = null
     const isLeft = (): number => systems.filter((one) => one.deref()).length
-    for (let i = 0; i < COLLECTIONS && isLeft() > 1; i++) {
+    for (let i = 0; i < COLLECTIONS && isLeft() > STRAY; i++) {
       await Bun.sleep(PAUSE_MS)
       Bun.gc(true)
     }
-    // The stack may still name the last one.
-    expect(isLeft()).toBeLessThanOrEqual(1)
+    expect(isLeft()).toBeLessThanOrEqual(STRAY)
   },
 )
 
