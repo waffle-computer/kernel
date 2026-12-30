@@ -36,6 +36,8 @@ const PROGRAM_WORKERS = 2
 const NAME = "exit-proof"
 /** So long nothing happens by itself. */
 const QUIET_MS = 20
+/** The page looks at its disk more often than this. */
+const LONG_MS = 200
 const SECOND_MS = 1000
 /** So many systems one after the other, and tries to collect them. */
 const ABANDONED = 5
@@ -463,12 +465,11 @@ test("a disk that may be there without an answer keeps the memory counted for go
   const before = reserved()
   const names = [HOME, SECOND].map(lockOf)
   const uncaught = await uncaughtIn(async () => {
-    let isOver = false
-    const stopping = system.stop().finally(() => (isOver = true))
+    const stopping = system.stop()
     refuse()
-    await Bun.sleep(QUIET_MS)
+    await Bun.sleep(LONG_MS)
     // The disk still saves, for all that the page knows.
-    expect(isOver).toBe(false)
+    expect(disks[0]!.isEnded).toBe(false)
     finishSave()
     await stopping
     await gone(...names)
