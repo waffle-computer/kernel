@@ -83,6 +83,8 @@ export interface Place {
   /** The memory of the program, and with a core in Wasm the part of the core beside it. */
   readonly memory: WebAssembly.Memory | undefined
   readonly beside: Beside | undefined
+  /** With `beside`: what the program and the copies for its forks call instead of `memory.atomic.notify`. */
+  readonly wakes: WebAssembly.ImportValue | undefined
   /** Only for a program that can map files. */
   readonly entry: ProgramEntry | undefined
 }
@@ -315,12 +317,12 @@ export function makePlace(
       seat.broken,
     )
   // Around what the bridge offers, which reaches the raw imports by itself. So each call has one exchange.
-  if (beside) entry?.surround(imports, program.wanted, beside.wake)
+  const wakes = beside && (entry?.surround(imports, program.wanted, beside.wake) ?? beside.wake)
   const pause = (): WebAssembly.ImportValue => {
     const own = placement.pause(seat)
     return entry?.aroundPause(own) ?? own
   }
-  return { seat, guest, wake, imports, pause, memory, beside, entry }
+  return { seat, guest, wake, imports, pause, memory, beside, wakes, entry }
 }
 
 /** Throws a `RangeError` when the engine has no room for its memory. */
@@ -394,7 +396,7 @@ function connect(
   )
   calls.set(SizeCall.GROW, wrapped("i", more as WebAssembly.ImportValue, broken))
   const own = wrapped("iii", place.wake as WebAssembly.ImportValue, broken)
-  calls.set(SizeCall.WAKE, place.beside?.wake ?? own)
+  calls.set(SizeCall.WAKE, place.wakes ?? own)
   if (long) calls.set(SizeCall.PAUSE, place.pause())
 }
 /** Fill the memory of a program that has a shared one, as the engine would when it makes an instance. The process is about to run it. */

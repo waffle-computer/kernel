@@ -41,6 +41,8 @@ const WAIT32 = "__waffle_wait32"
 const WAIT64 = "__waffle_wait64"
 /** `(address, expected, timeout, offset)`. */
 const [WAIT32_TYPE, WAIT64_TYPE] = ["iiIi", "iIIi"]
+/** `(address, count, offset)`. */
+const WAKE_TYPE = "iii"
 
 /** Calls of a program that are no imports. */
 enum Special {
@@ -58,6 +60,12 @@ const special = (index: Special, signature: string, call: WebAssembly.ImportValu
   hasAfter: true,
   call,
 })
+
+/** A program imports only those that it uses. */
+const DIRECT_WAITS = [
+  [WAIT32, Special.Wait32, WAIT32_TYPE],
+  [WAIT64, Special.Wait64, WAIT64_TYPE],
+] as const
 
 /** Among the i32 arguments of the two waits. */
 const [ADDRESS, OFFSET32, OFFSET64] = [0, 2, 1]
@@ -160,12 +168,15 @@ export class ProgramEntry {
 
   // What the program calls
 
-  /** Puts an exchange around the imports that others can see, and around the mapped atomic instructions. */
+  /**
+   * Puts an exchange around the imports that others can see, and around the mapped atomic instructions. Answers what the program
+   * has to call instead of `memory.atomic.notify`, which is no import: the kernel puts it into the program's table.
+   */
   surround(
     imports: Record<string, Record<string, WebAssembly.ImportValue>>,
     wanted: readonly GuestImport[],
     wake: WebAssembly.ImportValue,
-  ): void {
+  ): WebAssembly.ImportValue {
     const calls: (Bounded & GuestImport)[] = []
     for (const { module, name } of wanted) {
       const crossing = crossingOf({ module, name })
@@ -177,28 +188,29 @@ export class ProgramEntry {
     }
     const made = bounded(calls, this.ports)
     for (const [i, { module, name }] of calls.entries()) imports[module]![name] = made[i]!
-    const own = imports.runtime_proc
-    if (!own) return
-    const [wait32, wait64] = [own[WAIT32], own[WAIT64]]
-    // Its waits in a mapping come through that one, and only those in private memory by themselves.
-    if (wanted.some(({ module, name }) => `${module}.${name}` === ATOMIC))
-      own.__waffle_atomic = this.atomics(wait32!, wait64!, wake)
-    else if (wait32 && wait64) this.surroundWaits(own, wait32, wait64)
+    const own = imports.runtime_proc ?? {}
+    if (!wanted.some(({ module, name }) => `${module}.${name}` === ATOMIC))
+      return this.surroundFutexes(own, wake)
+    // Its waits and wakes in a mapping come through that one, and only those in private memory by themselves.
+    own.__waffle_atomic = this.atomics(own[WAIT32]!, own[WAIT64]!, wake)
+    return wake
   }
-  /** Of a program whose instructions nobody has prepared for mappings, so that each of its waits can be in one. */
-  private surroundWaits(
+  /**
+   * Of a program whose instructions nobody has prepared for mappings, so that each of its waits and wakes can be in one. A waiter
+   * looks at the word in the file, so whoever wakes has to bring its own word there first.
+   */
+  private surroundFutexes(
     own: Record<string, WebAssembly.ImportValue>,
-    one: WebAssembly.ImportValue,
-    two: WebAssembly.ImportValue,
-  ): void {
-    const waits = [
-      special(Special.Wait32, WAIT32_TYPE, one),
-      special(Special.Wait64, WAIT64_TYPE, two),
-    ]
+    wake: WebAssembly.ImportValue,
+  ): WebAssembly.ImportValue {
+    const waits = DIRECT_WAITS.filter(([name]) => own[name])
+    const calls = [special(Special.Wake, WAKE_TYPE, wake)].concat(
+      waits.map(([name, index, type]) => special(index, type, own[name]!)),
+    )
     const { tables } = this.host.maps
-    const made = whenMapped(waits, bounded(waits, this.ports), { tables, mapsAt: this.mapsAt })
-    own[WAIT32] = made[0]!
-    own[WAIT64] = made[1]!
+    const made = whenMapped(calls, bounded(calls, this.ports), { tables, mapsAt: this.mapsAt })
+    for (const [i, [name]] of waits.entries()) own[name] = made[i + 1]!
+    return made[0]!
   }
   private atomics(
     one: WebAssembly.ImportValue,
@@ -209,7 +221,7 @@ export class ProgramEntry {
       [
         special(Special.Wait32, WAIT32_TYPE, one),
         special(Special.Wait64, WAIT64_TYPE, two),
-        special(Special.Wake, "iii", three),
+        special(Special.Wake, WAKE_TYPE, three),
       ],
       this.ports,
     ) as [WebAssembly.ImportValue, WebAssembly.ImportValue, WebAssembly.ImportValue]
@@ -261,7 +273,7 @@ export class ProgramEntry {
       homes: exchange.homes,
       memory,
     })
-    const running = new Running(turns, exchange, caller, memory, host.buffers)
+    const running = new Running(turns, exchange, caller, memory, host)
     this.forget()
     this.running = running
     this.mapsAt.value = host.maps.at(memory)
@@ -279,8 +291,7 @@ export class ProgramEntry {
           await finished(this.host, running.start())
         } catch (error) {
           this.drop(running)
-          // Nobody else knows that it is in. It isn't when that has failed.
-          attempt(() => running.leave())
+          running.abandon()
           throw error
         }
       },
@@ -545,11 +556,6 @@ export class ProgramEntry {
   }
 }
 
-function attempt(work: () => void): void {
-  try {
-    work()
-  } catch {}
-}
 function heldOnlyToRead(buffer: SharedArrayBuffer) {
   return {
     buffer,

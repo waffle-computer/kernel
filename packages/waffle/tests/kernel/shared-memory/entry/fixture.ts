@@ -29,6 +29,7 @@ import { Disposition, M, MEMORY_BASE, P, RustCore, type Task } from "../../core.
 import { giveMemory } from "../../given-memory.ts"
 import { makeWorld } from "../../world.ts"
 import { copy, first, programAt } from "../fixture.ts"
+import { type Wake, wakeOf, wakingProgram } from "./table.ts"
 
 const [WASI, PROC, FS] = ["wasi_snapshot_preview1", "runtime_proc", "runtime_fs"]
 export const PAGE = 65536
@@ -69,6 +70,8 @@ interface More {
   readonly canMap?: boolean
   /** Whether its instructions are prepared for mappings. */
   readonly isPrepared?: boolean
+  /** What it doesn't import. */
+  readonly lacks?: readonly string[]
 }
 
 export class Rig {
@@ -93,6 +96,8 @@ export class Rig {
   hold: Promise<unknown> | undefined
   /** What an exchange throws. */
   fault: Error | undefined
+  /** What leaving throws without leaving. The memory is as good as before. */
+  stuck: Error | undefined
   /** An exchange needs the buffer of what is mapped. When it is not there, it comes with 0 and never with an errno. */
   refusal: number | undefined
   /** Whether the Worker has the buffer of what is mapped. */
@@ -109,7 +114,13 @@ export class Rig {
   private readonly buffer = new SharedArrayBuffer(8)
   private readonly memoryAt: number
 
-  constructor({ isMapped = true, hasNotes = true, canMap = true, isPrepared = true }: More = {}) {
+  constructor({
+    isMapped = true,
+    hasNotes = true,
+    canMap = true,
+    isPrepared = true,
+    lacks = [],
+  }: More = {}) {
     const { world, task, memory } = this
     const { calls, kernel } = world
     const { core } = kernel
@@ -123,7 +134,7 @@ export class Rig {
       this.onBlock?.()
       return this.place.entry?.sleep(p, asleep, isOver) ?? asleep()
     })
-    const own = CALLS.filter(({ name }) => isPrepared || name !== ATOMIC)
+    const own = CALLS.filter(({ name }) => (isPrepared || name !== ATOMIC) && !lacks.includes(name))
     const wanted = canMap ? own.concat(MAP) : own
     this.place = makePlace({ wanted }, calls, this.placement, core, memory, this.mapped(core))
     this.place.guest.bind(memory)
@@ -222,6 +233,9 @@ export class Rig {
         yield* says("enter")
       },
       leave: () => {
+        const { stuck } = this
+        this.stuck = undefined
+        if (stuck) throw stuck
         events.push("leave")
         if (this.fault) throw this.fault
       },
@@ -307,6 +321,12 @@ export class Rig {
     } catch (error) {
       throw causeOf(seat, error)
     }
+  }
+  /** How it wakes with the instruction that the kernel has replaced, itself or as a forked process. */
+  waking(isForked = false): Wake {
+    const { place, memory } = this
+    const words = Int32Array.of(PAGES)
+    return wakeOf(wakingProgram(place, { memory, words, most: PAGES + 1 }), isForked)
   }
   /** An atomic instruction, and what it answers to the program. */
   async instruction(...given: [number, number, bigint, bigint]): Promise<bigint> {

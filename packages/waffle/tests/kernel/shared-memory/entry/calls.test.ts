@@ -361,6 +361,46 @@ inRust(
   },
 )
 
+for (const isForked of [false, true])
+  inRust(
+    `a wake through the table of ${isForked ? "a fork's copies" : "a program"} has an exchange around it, unless nothing is mapped`,
+    async () => {
+      const program = { isPrepared: false, hasNotes: false }
+      const rig = await Rig.started({ ...program, isMapped: false })
+      const wake = rig.waking(isForked)
+      const { hasMaps } = rig
+      rig.hasMaps = () => {
+        throw new Error("A wake needs no JavaScript")
+      }
+      expect(await wake(MAPPED, 1)).toBe(0)
+      rig.hasMaps = hasMaps
+      expect(rig.take()).toEqual([])
+      rig.map()
+      expect(await wake(MAPPED, 1)).toBe(0)
+      expect(rig.take()).toEqual(["before", "after"])
+    },
+  )
+
+inRust(
+  "a program that waits for nothing, or only for short words, has these exchanges too",
+  async () => {
+    const program = { isPrepared: false, hasNotes: false }
+    const [short, long] = ["__waffle_wait32", "__waffle_wait64"]
+    const waker = await Rig.started({ ...program, lacks: [short, long] })
+    expect(await waker.waking()(MAPPED, 1)).toBe(0)
+    expect(waker.take()).toEqual(["before", "after"])
+    const waiter = await Rig.started({ ...program, lacks: [long] })
+    expect(await waiter.call(short, MAPPED, 1, FOR_EVER, 0)).toBe(NOT_EQUAL)
+    expect(waiter.take()).toEqual(["before", "after"])
+  },
+)
+
+inRust("a wake through the table of a prepared program is only for private memory", async () => {
+  const rig = await Rig.started()
+  expect(await rig.waking()(PRIVATE, 1)).toBe(0)
+  expect(rig.take()).toEqual([])
+})
+
 inRust("a wait in private memory never asks for a buffer", async () => {
   const rig = await Rig.started()
   rig.hasBuffer = false
@@ -605,6 +645,23 @@ inRust(
   },
 )
 
+inRust(
+  "a thread that could not leave is still in, and its next call has its exchanges",
+  async () => {
+    const rig = await Rig.started()
+    const { from } = await rig.pipe()
+    const full = new RangeError("the stack is full")
+    rig.onBlock = () => (rig.stuck = full)
+    await expect(rig.move("fd_read", from, MAPPED, 1)).rejects.toBe(full)
+    expect(rig.task.over).toBeUndefined()
+    expect(rig.thread!.isIn).toBe(true)
+    rig.onBlock = undefined
+    rig.take()
+    expect(await rig.call("sched_yield")).toBe(0)
+    expect(rig.take()).toEqual(["before", "after"])
+  },
+)
+
 inRust("a thread that is ended in its sleep is out and stays out", async () => {
   const rig = await Rig.started()
   const { from } = await rig.pipe()
@@ -614,4 +671,7 @@ inRust("a thread that is ended in its sleep is out and stays out", async () => {
   expect(rig.thread!.isIn).toBe(false)
   const events = rig.take()
   expect(events.slice(-2)).toEqual(["leave", "sleep"])
+  rig.stuck = new Error("the thread is not in")
+  expect(() => rig.thread!.leave()).toThrow(rig.stuck)
+  expect(rig.thread!.isIn).toBe(false)
 })

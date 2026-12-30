@@ -23,7 +23,7 @@ export class Running {
     readonly caller: number,
     /** Its memory, by the number in the kernel's table. */
     readonly memory: number,
-    private readonly buffers: EntryHost["buffers"],
+    private readonly host: Pick<EntryHost, "buffers" | "signalOf">,
   ) {}
 
   get isIn(): boolean {
@@ -44,10 +44,23 @@ export class Running {
     this.canStore = true
     return this.waiting(this.turns.enter())
   }
-  /** Before a sleep of its own, and at the end. */
+  /** Before a sleep of its own, and at the end. A throw that ends no program has changed nothing. */
   leave(): void {
+    const wasIn = this.canStore
     this.canStore = false
-    this.turns.leave()
+    try {
+      this.turns.leave()
+    } catch (error) {
+      this.canStore = wasIn && this.host.signalOf(error) === undefined
+      throw error
+    }
+  }
+  /** It could not start. Nobody else knows whether it is in, and it isn't when that has failed. */
+  abandon(): void {
+    this.canStore = false
+    try {
+      this.turns.leave()
+    } catch {}
   }
 
   /**
@@ -84,7 +97,7 @@ export class Running {
   }
   private async buffer(part: number): Promise<void> {
     await this.exchange.ready()
-    const errno = await this.buffers.request(part)
+    const errno = await this.host.buffers.request(part)
     if (errno !== 0 && errno !== EAGAIN) throw new Error(`The page has answered ${errno}`)
   }
 }
