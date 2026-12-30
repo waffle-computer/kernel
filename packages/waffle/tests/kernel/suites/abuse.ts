@@ -6,6 +6,7 @@ import { When } from "../runner/names.ts"
 import { Site } from "../runner/sites.ts"
 import { PAGES, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
+import type { PassedOver } from "../worker/passed-over.ts"
 import { build, call, constant, memoryAt, padded } from "../worker/module.ts"
 import { print } from "./script-cases.ts"
 
@@ -322,21 +323,33 @@ async function crowd(page: KernelPage): Promise<string | undefined> {
   if (isRight) return undefined
   return `not all got on before the first was through: ${JSON.stringify({ out, err })}`
 }
-/** Short commands beside many programs that never stop. Those write a line whenever they have come a bit further. */
+/**
+ * Short commands beside many programs that never stop. Whoever has waited, or has just begun, goes before those that have used up a
+ * slice, but not in every turn: four of the many have a slice in one turn, and in the next one four of the others go on. So no more
+ * than `PER_TURN` slices begin before one that has no more than three such programs ahead of it. Behind all of the many it is 16.
+ *
+ * How far the many come meanwhile says less. On a slow computer a short command can use up a slice too, and stands behind them then.
+ */
 const MANY = 16
+const PER_TURN = 4
 const [LOOPS, COMMANDS_EACH] = [4, 100]
-const MOST_LINES = 300
+/** The first line comes when all of the many compute, and the last one after the commands. */
 const SHORT = `for n in $(seq ${MANY}); do (
 i=0; while :; do i=$((i+1)); [ $((i%1000)) -ne 0 ] || echo >>on; done) & crowd="$crowd $!"; done
-/usr/bin/echo >o; i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done; from=$(wc -l <on)
+/usr/bin/echo >o; i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done; from=$(wc -l <on); echo begins
 for n in $(seq ${LOOPS}); do (
 i=0; while [ $i -lt ${COMMANDS_EACH} ]; do /usr/bin/echo >o; i=$((i+1)); done) & loops="$loops $!"; done
-wait $loops; to=$(wc -l <on); kill -9 $crowd; wait; rm on o; echo $((to-from))`
+wait $loops; to=$(wc -l <on); echo $((to-from)); kill -9 $crowd; wait; rm on o`
 async function shortBesideMany(page: KernelPage, run: TestRun): Promise<string | undefined> {
-  const { out, err } = await page.sh(SHORT)
-  run.note(`the others came ${out.trim()} lines further meanwhile`)
-  const isRight = /^\d+\n$/.test(out) && Number(out) < MOST_LINES
-  return isRight ? undefined : `the others came ${JSON.stringify(out)} lines further ${err}`
+  const ended = await page.call<Ended & PassedOver>("passedOver", SHORT, PER_TURN)
+  const { out, stood, most, slices } = ended
+  const lines = /^begins\n(\d+)\n$/.exec(out)?.[1]
+  run.note(
+    `${stood} times somebody stood in line, at most ${most} of ${slices} slices of the others went first, which came ${lines} lines further`,
+  )
+  const isTried = stood >= LOOPS && slices >= MANY
+  const isRight = lines !== undefined && isTried && most <= PER_TURN
+  return isRight ? undefined : JSON.stringify(ended)
 }
 async function afterwards(page: KernelPage): Promise<string> {
   const { out } = await page.sh("clear >/dev/null; echo alive")
