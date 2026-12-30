@@ -623,6 +623,17 @@ impl Work<'_> {
             _ => Ok(true),
         }
     }
+    /// Installation replaces backing pages directly. A live mapping, including
+    /// one being filled, owns the bytes until its last part is detached.
+    #[inline(always)]
+    fn may_replace(self, file: InodeId) -> Result<(), Refusal> {
+        if let Some(object) = crate::memory_files::object(self.edit.quiet(), file)
+            && !object.parts().is(None)
+        {
+            return Err(Errno::EBUSY.into());
+        }
+        Ok(())
+    }
     /// A program of the system becomes the one of the order. From the first step on its bytes are elsewhere, so nobody takes a part of
     /// the old ones for it. Until the last step they don't fit its size, so the same order goes on here.
     #[inline(always)]
@@ -633,6 +644,7 @@ impl Work<'_> {
         if is_same && row.size().get() == order.size() {
             return Ok(true);
         }
+        self.may_replace(file)?;
         let edit = self.edit;
         edit.open(file);
         self.put_text(file, row.source(), order.text)?;
@@ -675,6 +687,7 @@ impl Work<'_> {
         if mode.is(FileType::Dir) {
             return Err(Errno::EISDIR.into());
         }
+        self.may_replace(file)?;
         if !mode.is(FileType::File) || self.has_bytes(file, order.text)? {
             return Ok(true);
         }
