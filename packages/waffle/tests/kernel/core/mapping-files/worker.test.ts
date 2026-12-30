@@ -2,7 +2,7 @@ import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { EAGAIN, EBADF, EINTR, EIO, ENOMEM } from "../../../../core/control/errno.ts"
 import { BLOCK, FileActionKind } from "../../../../kernel/abi/calls.ts"
-import { Access, Open } from "../../../../kernel/abi/wire.ts"
+import { Access, Open, Resource } from "../../../../kernel/abi/wire.ts"
 import { AREA } from "../../../../kernel/core/area.ts"
 import { answerOf } from "../../../../kernel/core/reply.ts"
 import { Answer, NEEDS_MORE, Step } from "../../../../kernel/core/shared-numbers.ts"
@@ -567,6 +567,7 @@ const EMPTIES = {
 for (const [where, further] of [
   ["the number that it gets", 0],
   ["another number", 3],
+  ["the number of another file, when no other one is left", -1],
 ] as const) {
   inRust(`a child whose output empties a long mapped file waits for it, at ${where}`, async () => {
     const { p, next } = longToEmpty()
@@ -578,6 +579,10 @@ for (const [where, further] of [
     expect(slot).toBeGreaterThan(0)
     const child = new Task(slot, kernel.proc(slot, P.Pid))
     const fd = next + further
+    if (further < 0) {
+      const all = BigInt(next)
+      expect(calls.setLimit(child, Resource.DESCRIPTORS, all, all)).toBe(0)
+    }
     const act = (): number => calls.act(child, { ...EMPTIES, fd }, by)
     expect(act()).toBe(BLOCK)
     expect(h.look(PATH).size).toBeGreaterThan(PART)
@@ -586,7 +591,7 @@ for (const [where, further] of [
     expect(h.look(PATH).size).toBe(0)
     expect(file.home.every((byte) => byte === 0)).toBe(true)
     expect(kernel.file(slot, fd)).toBeGreaterThan(0)
-    if (further > 0) expect(kernel.file(slot, next)).toBeLessThanOrEqual(0)
+    if (further !== 0) expect(kernel.file(slot, next)).toBeLessThanOrEqual(0)
     file.free()
   })
 }

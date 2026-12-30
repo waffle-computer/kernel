@@ -328,7 +328,8 @@ inRust(
     const area = new DataView(core.stage.buffer, core.stage.byteOffset - AREA.STAGE, AREA.BYTES)
     let calls = 0
     const refuse = (answer: bigint) => (): bigint => {
-      calls++
+      // A loop that doesn't hear the answer would never end.
+      if (++calls > 3) throw new Error("another call")
       area.setInt32(AREA.NEED_FIRST, RESIZE, true)
       return answer
     }
