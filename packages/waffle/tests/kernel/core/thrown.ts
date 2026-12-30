@@ -4,7 +4,6 @@
  * Any other, such as that of a full stack, ends the program, and the next one of the Worker finds nothing of it. In a process of
  * its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/thrown.ts [CASE...]`.
  */
-import { HostSignals } from "../host-signals.ts"
 import { handlesOf } from "../audit/handles.ts"
 import { setProcessWord, endProcess } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
@@ -81,11 +80,7 @@ const countOf = (program: Program, byte: number): number =>
     .subarray(BUFFER, BUFFER + LONG)
     .reduce((sum, one) => sum + (one === byte ? 1 : 0), 0)
 /** Runs `handler` for each signal that comes. */
-function handles(
-  h: Hand,
-  program: Program,
-  handler: () => void,
-): void {
+function handles(h: Hand, program: Program, handler: () => void): void {
   const { kernel } = h.world
   const { slot } = h.task
   h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
@@ -187,7 +182,7 @@ function stepsUntilAsleep(f: Findings, isAfterLeft: boolean): number {
     throw JUMP
   })
   if (isAfterLeft) {
-    program.onPark = () => void new HostSignals(kernel).kill(h.task.pid, Signal.INT)
+    program.onPark = () => void h.world.signals.kill(h.task.pid, Signal.INT)
     f.isTrue(
       "the handler jumped",
       isLeft(() => program.read(0)),

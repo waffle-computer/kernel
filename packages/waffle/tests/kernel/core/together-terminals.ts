@@ -327,9 +327,7 @@ const stepOf: Choose = (dice, side, slot, index) => {
     default: {
       const signal = dice.of(SIGNALS)
       const hears = side.habits.hasHandlers ? [SignalMode.HANDLE] : []
-      const how = dice.of(
-        [SignalMode.IGNORE, SignalMode.IGNORE, SignalMode.DEFAULT].concat(hears),
-      )
+      const how = dice.of([SignalMode.IGNORE, SignalMode.IGNORE, SignalMode.DEFAULT].concat(hears))
       return {
         text: `signal(${signal}, ${how})`,
         run: (at) => at.call(slot, "signal", [signal, how]),

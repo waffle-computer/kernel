@@ -4,7 +4,6 @@
  * step is there at once or nothing of it. In a process of its own:
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/long-sends.ts [CASE...]`.
  */
-import { HostSignals } from "../host-signals.ts"
 import { endProcess } from "../processes.ts"
 import { Message } from "../../../kernel/abi/socket-wire.ts"
 import { Signal, SignalMode } from "../../../kernel/abi/wire.ts"
@@ -595,14 +594,13 @@ const cases: Cases = {
     for (const kind of KINDS) {
       const pair = new Pair(f, kind)
       const { h, two } = pair
-      const { kernel } = h.world
-      const { slot, pid } = two.by!
+      const { pid } = two.by!
       h.world.by.setSignal(two.by!, Signal.INT, SignalMode.HANDLE)
       let sent: number | undefined
       whileCopying(
         () => pair.sends(LONG),
         () => {
-          sent = new HostSignals(kernel).kill(pid, Signal.INT)
+          sent = h.world.signals.kill(pid, Signal.INT)
         },
       )
       f.equal(`${kind}: the signal is sent`, sent, 0)

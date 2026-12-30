@@ -1,5 +1,4 @@
 /** One case for each thing the five calls must get right, with the answer written down. */
-import { HostSignals } from "../../../packages/waffle/tests/kernel/host-signals.ts"
 import { countsOf } from "../../../packages/waffle/tests/kernel/audit/counts.ts"
 import { setProcessWord } from "../../../packages/waffle/tests/kernel/processes.ts"
 import { EACCES, EBADF, EFAULT, EINVAL, EISDIR, ENAMETOOLONG, ENOENT, ENOTDIR, ENXIO, FdFlag, FT_CHAR, FT_DIR, Open, Signal, SignalMode } from "../../../packages/waffle/kernel/abi/wire.ts"
@@ -519,7 +518,7 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
     h.equal("old was left alone", h.world.guest.view.getBigUint64(OLD_AT, true), UNTOUCHED)
     // Caught: it waits, and is ready to be delivered once nothing hides it.
     h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
-    new HostSignals(kernel).kill(pid, Signal.INT)
+    h.world.signals.kill(pid, Signal.INT)
     h.equal("hidden", kernel.deliverable(slot), false)
     h.equal("uncover", h.mask(1 | NO_DISPATCH, bit(Signal.INT)), all & ~bit(9) & ~bit(19))
     h.equal("ready", kernel.deliverable(slot), true)
@@ -530,11 +529,11 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
     h.mask(1, bit(Signal.INT))
     h.equal("nothing waits", waits(), false)
     // Harmless by default.
-    new HostSignals(kernel).kill(pid, Signal.CHLD)
+    h.world.signals.kill(pid, Signal.CHLD)
     h.mask(1, bit(Signal.CHLD))
     h.equal("nothing waits", waits(), false)
     // Deadly by default.
-    new HostSignals(kernel).kill(pid, Signal.TERM)
+    h.world.signals.kill(pid, Signal.TERM)
     h.equal("it lives", h.world.calls.gone(h.task), false)
     h.equal("it dies", h.mask(2, 0n), GONE)
     h.equal("it is gone", h.world.calls.gone(tasks[ROOT]!), true)

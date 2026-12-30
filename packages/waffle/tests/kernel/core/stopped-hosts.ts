@@ -1,5 +1,4 @@
 /** What a Worker asks the kernel for itself, and what the page asks, for `stopped.ts`: no program makes these calls. */
-import { HostSignals } from "../host-signals.ts"
 import { SILENT_CHILD } from "../callers.ts"
 import { closePreparedProgram, openedProgram } from "../program-files.ts"
 import { programsFor } from "../../../kernel/worker/starting.ts"
@@ -38,9 +37,8 @@ const [HELD, OTHERS] = [1 << Signal.INT, 1 << Signal.PIPE] as const
 
 /** The caller handles SIGINT, and one has come. */
 function isSignaled({ task, world }: Hand): void {
-  const { kernel } = world
   world.by.setSignal(task, Signal.INT, SignalMode.HANDLE)
-  new HostSignals(kernel).kill(task.pid, Signal.INT)
+  world.signals.kill(task.pid, Signal.INT)
 }
 function spawn({ task, world: { kernel } }: Hand, start: Partial<ChildStart>): void {
   const same = { beginsSession: false, group: undefined, mask: undefined, defaults: 0 }
@@ -155,19 +153,17 @@ const MASKS: Readonly<Record<string, Stop>> = {
   },
   "take a signal that waits": {
     prepare: (h) => {
-      const { kernel } = h.world
-      new HostSignals(kernel).changeMask(h.task.slot, MaskChange.Block, HELD)
-      new HostSignals(kernel).kill(h.task.pid, Signal.INT)
+      h.world.signals.changeMask(h.task.slot, MaskChange.Block, HELD)
+      h.world.signals.kill(h.task.pid, Signal.INT)
     },
     call: (h) => takeSignal(h, Signal.INT),
   },
   "say again that a thread was woken": { call: (h) => h.world.kernel.wakeAgain(h.task.slot) },
   "the last thread of a stopped program stands still": {
     prepare: (h) => {
-      const { kernel } = h.world
       const { slot, pid } = childOf(h, h.task, OTHER)
       h.world.programs.setRunning(slot, true)
-      new HostSignals(kernel).kill(pid, Signal.STOP)
+      h.world.signals.kill(pid, Signal.STOP)
       h.world.programs.setRunning(slot, false)
     },
     call: (h) => h.world.kernel.stoodStill(theChild(h)),

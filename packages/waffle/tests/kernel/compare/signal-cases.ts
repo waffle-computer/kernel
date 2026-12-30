@@ -125,7 +125,9 @@ const WAITS: Cases = {
 }
 
 const PARTS: Cases = {
-  "begin a part that no signal cuts short": { call: (p) => p.world.signals.critical(p.task.slot, true) },
+  "begin a part that no signal cuts short": {
+    call: (p) => p.world.signals.critical(p.task.slot, true),
+  },
   "end a part that no signal cuts short": {
     prepare: (p) => p.world.signals.critical(p.task.slot, true),
     call: (p) => p.world.signals.critical(p.task.slot, false),
@@ -150,7 +152,11 @@ const PARTS: Cases = {
 /** The next signals of the caller, until there is none. */
 function claimed({ kernel, task }: Program): string {
   const said: string[] = []
-  for (let next = new HostSignals(kernel).takeClaim(task.slot); next; next = new HostSignals(kernel).takeClaim(task.slot))
+  for (
+    let next = new HostSignals(kernel).takeClaim(task.slot);
+    next;
+    next = new HostSignals(kernel).takeClaim(task.slot)
+  )
     said.push(`${next.signal}${next.isFromThread ? " from a thread" : ""}`)
   return said.join() || "none"
 }
@@ -168,7 +174,8 @@ function taken(p: Program, signal: number = Signal.INT): void {
   const { kernel, task } = p
   handled(p, signal)
   kernel.tell(task.slot, 1, signal)
-  if (new HostSignals(kernel).claimSignal(task.slot) !== signal) throw new Error("it has taken nothing")
+  if (new HostSignals(kernel).claimSignal(task.slot) !== signal)
+    throw new Error("it has taken nothing")
 }
 const CLAIMS: Cases = {
   "no signal to handle": { call: claimed },

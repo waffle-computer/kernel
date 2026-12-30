@@ -458,8 +458,7 @@ const cases: Cases = {
     for (const kind of KINDS) {
       const pair = new Pair(f, kind)
       const { h, one } = pair
-      const { kernel } = h.world
-      const { slot, pid } = h.task
+      const { pid } = h.task
       h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
       pair.sends(LONG)
       let sent: number | undefined

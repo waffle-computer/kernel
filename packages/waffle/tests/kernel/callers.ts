@@ -3,12 +3,15 @@
  * import, so they do the same whichever core answers. They answer 0 or a number that was asked for, and a negative errno.
  */
 import { SPACE_CHILD_STOP, SPACE_CHILD_WAIT } from "../../kernel/abi/process.ts"
-import { type FdFlag,
+import {
+  type FdFlag,
   FT_DIR,
   RIGHT_READ,
   RIGHT_WRITE,
   SetTime,
-  type Whence, SignalMode } from "../../kernel/abi/wire.ts"
+  type Whence,
+  SignalMode,
+} from "../../kernel/abi/wire.ts"
 import { Making, type Order, type Owner } from "../../kernel/core/making.ts"
 import { failureOf } from "../../kernel/lane/shapes.ts"
 import { type Given, importOf, type InWorld, Program } from "./compare/program.ts"

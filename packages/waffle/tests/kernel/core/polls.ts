@@ -3,7 +3,6 @@
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/polls.ts [CASE...]`.
  */
 // First, before anybody keeps the clock.
-import { HostSignals } from "../host-signals.ts"
 import { everyLook } from "./moving-clock.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Clock, FdFlag, SignalMode } from "../../../kernel/abi/wire.ts"
@@ -290,7 +289,7 @@ const cases: Readonly<Record<string, Case>> = {
     program.pipe()
     const [watched, watchedEnd] = [9, 10]
     watching.control(epoll, Ctl.ADD, watched, Ready.In)
-    new HostSignals(kernel).changeMask(h.task.slot, 0, 1 << Signal.INT)
+    h.world.signals.changeMask(h.task.slot, 0, 1 << Signal.INT)
     const all = [toRead(0), toWrite(3), toRead(empty), toWrite(full)].concat(
       [timer, signals, epoll].map(toRead),
     )
@@ -302,7 +301,7 @@ const cases: Readonly<Record<string, Case>> = {
       "4 out": [() => void counter.take(full), () => void counter.add(full, isFull)],
       "5 in": [() => timing.set(timer, -1), () => timing.set(timer, undefined)],
       "6 in": [
-        () => void new HostSignals(kernel).kill(h.task.pid, Signal.INT),
+        () => void h.world.signals.kill(h.task.pid, Signal.INT),
         () => void kernel.takeSignal(h.task.slot, Signal.INT),
       ],
       "7 in": [() => writes(f, writer, watchedEnd), () => reads(f, writer, watched)],
@@ -481,21 +480,20 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "every handler ends a poll"(f) {
     const h = new Hand(false)
-    const { kernel } = h.world
     const program = new Program(h)
     program.pipe()
     h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
     let handled = 0
     program.place.seat.dispatch = () => {
-      if (new HostSignals(kernel).claimSignal(h.task.slot) !== Signal.INT) return 0
+      if (h.world.signals.claimSignal(h.task.slot) !== Signal.INT) return 0
       handled++
       return RAN_AND_RESTARTS
     }
-    onWaits(program, () => void new HostSignals(kernel).kill(h.task.pid, Signal.INT))
+    onWaits(program, () => void h.world.signals.kill(h.task.pid, Signal.INT))
     f.equal("poll", program.poll(toRead(0)), Errno.INTR)
     f.equal("its count", program.moved, undefined)
     f.equal("handlers that ran", handled, 1)
-    onWaits(program, () => void new HostSignals(kernel).kill(h.task.pid, Signal.INT))
+    onWaits(program, () => void h.world.signals.kill(h.task.pid, Signal.INT))
     f.equal("ppoll", program.ppoll(undefined, toRead(0)), -Errno.INTR)
     f.isWhole(h)
     isInRust(f, h, "poll_oneoff")

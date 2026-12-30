@@ -3,7 +3,6 @@
  * which answers where a program would sleep. In a process of its own:
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/needs.ts [CASE...]`.
  */
-import { HostSignals } from "../host-signals.ts"
 import { programsFor } from "../../../kernel/worker/starting.ts"
 import { act as applyAction, LibcOpen } from "../../../kernel/worker/task/spawn.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
@@ -1617,18 +1616,17 @@ const cases: Cases = {
   "a signal comes while a call waits for names, and the call goes on"(f) {
     const cold = new Cold(f)
     const { h } = cold
-    const { kernel } = h.world
     const program = new Program(h)
     h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
     let handled = 0
     program.place.seat.dispatch = () => {
-      if (new HostSignals(kernel).claimSignal(h.task.slot) !== Signal.INT) return 0
+      if (h.world.signals.claimSignal(h.task.slot) !== Signal.INT) return 0
       handled++
       return RAN
     }
     let parks = 0
     program.onPark = () => {
-      if (++parks === 1) new HostSignals(kernel).kill(h.task.pid, Signal.INT)
+      if (++parks === 1) h.world.signals.kill(h.task.pid, Signal.INT)
       else cold.serve()
     }
     cold.near.forget()

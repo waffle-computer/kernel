@@ -41,7 +41,7 @@ import {
   Job,
   NONE,
   P,
-  Signal as THREAD_OVER,
+  THREAD_OVER,
   W,
   WORKER_BASE,
 } from "../../../kernel/tables/layout.ts"
@@ -160,11 +160,10 @@ const NEXT_PROGRAM = {
 const NEXT_RUNS = { path: "/bin/next", args: new Uint8Array(0), name: "next" }
 /** The handler of `SIGINT` runs `act`. Answers how often it ran. */
 function handles(h: Hand, program: Program, answer: number, act = (): void => {}): () => number {
-  const { kernel } = h.world
   h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
   let handled = 0
   program.place.seat.dispatch = () => {
-    if (new HostSignals(kernel).claimSignal(h.task.slot) !== Signal.INT) return 0
+    if (h.world.signals.claimSignal(h.task.slot) !== Signal.INT) return 0
     handled++
     act()
     return answer
@@ -185,7 +184,8 @@ const bitOf = (signal: number): bigint => 1n << BigInt(signal - 1)
 /** The program's mask, as `sigprocmask` has it. */
 const maskOf = ({ task, world: { kernel } }: Hand): bigint =>
   BigInt(kernel.proc(task.slot, P.Blocked) >>> 1)
-const send = ({ task, world: { kernel } }: Hand): void => void new HostSignals(kernel).kill(task.pid, Signal.INT)
+const send = ({ task, world: { kernel } }: Hand): void =>
+  void new HostSignals(kernel).kill(task.pid, Signal.INT)
 /** A signal comes while `call` waits, and its handler jumps out of the call. No other one runs after that. */
 function jumpsOut(f: Findings, h: Hand, program: Program, call: () => void): void {
   handles(h, program, RAN, () => {
@@ -655,11 +655,11 @@ const cases: Readonly<Record<string, Case>> = {
       const group = kernel.proc(slot, P.Group)
       const handled = handles(h, reader, answer)
       onFirstWait(reader, () => {
-        new HostSignals(kernel).killGroup(group, Signal.STOP)
+        h.world.signals.killGroup(group, Signal.STOP)
         send(h)
         writes(f, writer, 1, OLD)
         f.isTrue("it is not stopped", kernel.isStopped(slot))
-        new HostSignals(kernel).killGroup(group, Signal.CONT)
+        h.world.signals.killGroup(group, Signal.CONT)
       })
       reader.list([BUFFER, LITTLE])
       if (answer === RAN) f.equal("the read that was stopped", reader.read(0), Errno.INTR)
@@ -1212,7 +1212,7 @@ const cases: Readonly<Record<string, Case>> = {
     const { task, world } = h
     const { kernel } = world
     const { core } = kernel
-    new HostSignals(kernel).changeMask(task.slot, MaskChange.Block, 1 << Signal.INT)
+    world.signals.changeMask(task.slot, MaskChange.Block, 1 << Signal.INT)
     kill(h, task.pid, Signal.INT)
     const second = thread(h, task, true)
     h.world.programs.replace(second, START, NEXT)
@@ -1263,12 +1263,12 @@ const cases: Readonly<Record<string, Case>> = {
     const handled = handles(h, program, RAN)
     const { calls, kernel } = h.world
     const { pid, slot } = h.task
-    new HostSignals(kernel).kill(pid, Signal.STOP)
+    h.world.signals.kill(pid, Signal.STOP)
     // Here a Worker rests for as long as its program is stopped.
     calls.spent = () => {
       if (!kernel.isStopped(slot)) return false
       send(h)
-      new HostSignals(kernel).kill(pid, Signal.CONT)
+      h.world.signals.kill(pid, Signal.CONT)
       return false
     }
     let atWait: number | undefined
@@ -1371,12 +1371,12 @@ const cases: Readonly<Record<string, Case>> = {
     setpgid(h, pid, pid)
     program.by = child
     program.mask(MaskChange.Block, bitOf(STOP_FROM_KEYS))
-    new HostSignals(kernel).kill(pid, STOP_FROM_KEYS)
+    h.world.signals.kill(pid, STOP_FROM_KEYS)
     let rests = 0
     calls.spent = () => {
       if (!kernel.isStopped(slot)) return false
       rests++
-      new HostSignals(kernel).kill(pid, Signal.CONT)
+      h.world.signals.kill(pid, Signal.CONT)
       return false
     }
     f.equal("the change of the mask", program.mask(MaskChange.Unblock, bitOf(STOP_FROM_KEYS)), 0)
@@ -1394,12 +1394,12 @@ const cases: Readonly<Record<string, Case>> = {
     calls.spent = () => {
       if (!kernel.isStopped(child.slot)) return false
       rests++
-      new HostSignals(kernel).kill(child.pid, Signal.CONT)
+      h.world.signals.kill(child.pid, Signal.CONT)
       return false
     }
     f.equal("a call", program.pipe(), 0)
     f.equal("rests in it", rests, 0)
-    new HostSignals(kernel).kill(child.pid, Signal.STOP)
+    h.world.signals.kill(child.pid, Signal.STOP)
     f.equal("the next call", program.pipe(), 0)
     f.equal("rests before it came back", rests, 1)
     f.isWhole(h)
@@ -1540,11 +1540,11 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "a program that was told to end doesn't hear that it can't start a thread"(f) {
     const h = new Hand(false)
-    const { kernel, calls } = h.world
+    const { calls } = h.world
     calls.spawnThread = (p, argument) => h.world.programs.spawnThread(p.slot, 0, argument)
     const program = new Program(h, 1, threadsMemory())
     f.isTrue("a thread starts", (program.startThread(1) ?? 0) > 0)
-    new HostSignals(kernel).kill(h.task.pid, Signal.TERM)
+    h.world.signals.kill(h.task.pid, Signal.TERM)
     let heard: unknown
     try {
       heard = program.startThread(2)
@@ -1732,11 +1732,10 @@ const cases: Readonly<Record<string, Case>> = {
   "a thread keeps a wake that came before a signal whose handler doesn't run"(f) {
     const h = new Hand(false)
     const { first, second } = twoThreads(h)
-    const { kernel } = h.world
     handles(h, first, RAN)
     // Another thread takes the signal first.
     first.place.seat.dispatch = () => {
-      f.equal("the signal", new HostSignals(kernel).claimSignal(h.task.slot), Signal.INT)
+      f.equal("the signal", h.world.signals.claimSignal(h.task.slot), Signal.INT)
       return 0
     }
     onFirstWait(first, () => {

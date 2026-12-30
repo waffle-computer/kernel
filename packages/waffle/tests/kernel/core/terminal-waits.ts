@@ -2,7 +2,6 @@
  * How the calls on terminals wait: what ends a wait, time limits, handlers in the middle of a call, and who may print.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/terminal-waits.ts [CASE...]`.
  */
-import { HostSignals } from "../host-signals.ts"
 import { endProcess } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import {
@@ -112,12 +111,11 @@ function handles(
   answer: number,
   act = (): void => {},
 ): () => number {
-  const { kernel } = h.world
   const { slot } = program.by ?? h.task
   h.world.by.setSignal(program.by ?? h.task, signal, SignalMode.HANDLE)
   let handled = 0
   program.place.seat.dispatch = () => {
-    if (new HostSignals(kernel).claimSignal(slot) !== signal) return 0
+    if (h.world.signals.claimSignal(slot) !== signal) return 0
     handled++
     act()
     return answer
@@ -327,14 +325,13 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "a stopped process begins a read without bytes anew, and one with bytes ends"(f) {
     const h = new Hand(false)
-    const { kernel } = h.world
     const [program, other] = [new Program(h), new Program(h)]
     const [master, slave] = other.terminal(PtyFlag.NOCTTY)
     const child = byChild(h, program)
     const stops = (then: () => void) => () => {
-      new HostSignals(kernel).kill(child.pid, Signal.STOP)
+      h.world.signals.kill(child.pid, Signal.STOP)
       then()
-      new HostSignals(kernel).kill(child.pid, Signal.CONT)
+      h.world.signals.kill(child.pid, Signal.CONT)
     }
     other.ioctl(slave, Ioctl.TCSETS, raw(4, 0))
     onWaits(
@@ -760,7 +757,7 @@ const cases: Readonly<Record<string, Case>> = {
     )
     onWaits(one, () => {
       f.equal("who prints while it waits", writer(), h.task.slot + 1)
-      new HostSignals(kernel).kill(h.task.pid, USR1)
+      h.world.signals.kill(h.task.pid, USR1)
     })
     one.list([BUFFER, OUT_RING + 100])
     f.equal("write", one.write(slave), 0)
@@ -774,12 +771,11 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "a stop in the middle of a write lets others print"(f) {
     const h = new Hand(false)
-    const { kernel } = h.world
     const [one, two] = [new Program(h), new Program(h)]
     const [master, slave] = one.terminal(PtyFlag.NOCTTY)
     const child = (one.by = childOf(h, h.task, WORKER))
     onWaits(one, () => {
-      new HostSignals(kernel).kill(child.pid, Signal.STOP)
+      h.world.signals.kill(child.pid, Signal.STOP)
       two.readText(master, 20_000)
       f.equal("the other one", two.writeText(slave, "b"), 0)
       throw new Asleep("it is stopped")
@@ -796,7 +792,7 @@ const cases: Readonly<Record<string, Case>> = {
     onWaits(program, () => {
       f.isTrue("the job is not stopped", kernel.isStopped(job.slot))
       f.equal("tcsetpgrp", shell.ioctl(slave, Ioctl.TIOCSPGRP, word(job.pid)), 0)
-      new HostSignals(kernel).kill(job.pid, Signal.CONT)
+      h.world.signals.kill(job.pid, Signal.CONT)
     })
     f.equal("read", program.readText(slave), "for the job\n")
     f.isWhole(h)
@@ -811,7 +807,7 @@ const cases: Readonly<Record<string, Case>> = {
       onWaits(program, () => {
         f.isTrue("the job is not stopped", kernel.isStopped(job.slot))
         f.equal("tcsetpgrp", shell.ioctl(slave, Ioctl.TIOCSPGRP, word(job.pid)), 0)
-        new HostSignals(kernel).kill(job.pid, Signal.CONT)
+        h.world.signals.kill(job.pid, Signal.CONT)
       })
       if (!restarts) f.equal("read", program.readText(slave), `errno ${Errno.INTR}`)
       f.equal("the next read", program.readText(slave), "for the job\n")
@@ -1005,7 +1001,7 @@ const cases: Readonly<Record<string, Case>> = {
       typesUnseen(kernel, FIRST, keys)
       const arg = request === Ioctl.TCSETSF ? settings() : Flush.INPUT
       f.equal("ioctl", program.ioctl(fd, request, arg), 0)
-      f.equal("the signal", new HostSignals(kernel).claimSignal(h.task.slot), Signal.INT)
+      f.equal("the signal", h.world.signals.claimSignal(h.task.slot), Signal.INT)
       program.ioctl(fd, Ioctl.TCSETS, raw(0, 0))
       f.equal("what is left of the input", program.readText(fd), "")
       f.isWhole(h)

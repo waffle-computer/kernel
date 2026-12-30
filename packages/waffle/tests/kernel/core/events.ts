@@ -2,7 +2,6 @@
  * What `eventfd`, `timerfd`, `signalfd` and `sigtimedwait` answer, and what ends their waits.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/events.ts [CASE...]`.
  */
-import { HostSignals } from "../host-signals.ts"
 import { setProcessWord, endProcess } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { ChildCode, Clock, FdFlag, SignalMode } from "../../../kernel/abi/wire.ts"
@@ -49,7 +48,8 @@ function programOf(): readonly [h: Hand, program: EventProgram] {
 }
 const send = (h: Hand, signal: Signal): void => void h.world.signals.kill(h.task.pid, signal)
 const block = (h: Hand, ...signals: Signal[]): void =>
-  h.world.signals.changeMask(h.task.slot,
+  h.world.signals.changeMask(
+    h.task.slot,
     MaskChange.Block,
     signals.reduce((set, signal) => set | (1 << signal), 0),
   )
@@ -75,11 +75,10 @@ function isSetTo(
 }
 /** Runs a handler of the program for this signal, which has `SA_RESTART`. Answers how often it ran. */
 function handles(h: Hand, program: EventProgram, signal: Signal): () => number {
-  const { kernel } = h.world
   h.world.by.setSignal(h.task, signal, SignalMode.HANDLE)
   let ran = 0
   program.place.seat.dispatch = () => {
-    if (new HostSignals(kernel).claimSignal(h.task.slot) !== signal) return 0
+    if (h.world.signals.claimSignal(h.task.slot) !== signal) return 0
     ran++
     return RAN_AND_RESTARTS
   }
@@ -573,7 +572,7 @@ const cases: Readonly<Record<string, Case>> = {
     second.by = secondThread(h)
     const { slot } = second.by
     for (const each of [slot, h.task.slot])
-      new HostSignals(kernel).changeMask(each, MaskChange.Block, 1 << Signal.INT)
+      h.world.signals.changeMask(each, MaskChange.Block, 1 << Signal.INT)
     const fd = first.signalfd(-1, setOf(Signal.INT), Flag.NONBLOCK)!
     const looksAt = (what: string, program: EventProgram, want: string): void => {
       f.equal(what, program.poll(toRead(fd), inTime(Clock.MONOTONIC, 0)), 0)
@@ -625,9 +624,9 @@ const cases: Readonly<Record<string, Case>> = {
       endProcess(kernel, child.slot, 3 << 8)
       f.equal("the child", program.takeSignals(fd), `17 ${ChildCode.EXITED} ${child.pid} 3`)
       const told = `17 ${ChildCode.SENT} ${sender} 0`
-      f.equal(`${who} sends`, new HostSignals(kernel).kill(pid, Signal.CHLD, from), 0)
+      f.equal(`${who} sends`, h.world.signals.kill(pid, Signal.CHLD, from), 0)
       f.equal(`a read, from ${who}`, program.takeSignals(fd), told)
-      f.equal(`${who} sends again`, new HostSignals(kernel).kill(pid, Signal.CHLD, from), 0)
+      f.equal(`${who} sends again`, h.world.signals.kill(pid, Signal.CHLD, from), 0)
       f.equal("a wait", program.sigtimedwait(signals), 0)
       f.equal(`the wait, from ${who}`, program.sender, `${told} 0 0 0`)
     }
@@ -701,7 +700,7 @@ const cases: Readonly<Record<string, Case>> = {
     const { slot } = program.by
     const signals = setOf(Signal.INT)
     for (const each of [slot, h.task.slot])
-      new HostSignals(kernel).changeMask(each, MaskChange.Block, 1 << Signal.INT)
+      h.world.signals.changeMask(each, MaskChange.Block, 1 << Signal.INT)
     setProcessWord(kernel, slot, P.Pending, 1 << Signal.INT)
     f.equal("to this thread", program.sigtimedwait(signals), 0)
     f.equal("who sent it", program.sender, `2 ${FROM_THREAD} ${h.task.pid} 0 0 0 0`)

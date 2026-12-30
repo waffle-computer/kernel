@@ -42,7 +42,12 @@ test("a process and a group signal each reach the child in its own session", () 
 test("entering and leaving a critical section updates the caller's depth", () => {
   const { kernel, seat, signals } = makeWorld()
   const { slot } = seat.proc
-  for (const [entering, depth] of [[true, 1], [true, 2], [false, 1], [false, 0]] as const) {
+  for (const [entering, depth] of [
+    [true, 1],
+    [true, 2],
+    [false, 1],
+    [false, 0],
+  ] as const) {
     expect(signals.critical(slot, entering)).toBe(true)
     expect(kernel.proc(slot, P.Critical)).toBe(depth)
   }

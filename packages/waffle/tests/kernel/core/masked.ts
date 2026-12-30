@@ -2,7 +2,6 @@
  * Waits that have another signal mask for as long as they last: `ppoll` and `epoll_pwait`.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/masked.ts [CASE...]`.
  */
-import { HostSignals } from "../host-signals.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { Clock, Signal, SignalMode } from "../../../kernel/abi/wire.ts"
@@ -91,11 +90,10 @@ const maskOf = ({ h }: Waiter): number => h.world.kernel.proc(h.task.slot, P.Blo
 const send = ({ h }: Waiter): void => void h.world.signals.kill(h.task.pid, Signal.INT)
 /** Has a handler for SIGINT, which runs `act`. Tells how often it ran. */
 function handles({ h, program }: Waiter, act = (): void => {}): () => number {
-  const { kernel } = h.world
   h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
   let handled = 0
   program.place.seat.dispatch = () => {
-    if (new HostSignals(kernel).claimSignal(h.task.slot) !== Signal.INT) return 0
+    if (h.world.signals.claimSignal(h.task.slot) !== Signal.INT) return 0
     handled++
     act()
     return RAN_AND_RESTARTS

@@ -156,11 +156,10 @@ export function onWakes(
   return onWaits(talker, ...waking)
 }
 export function handles({ h, program }: Talker, signal: Signal, answer: number): () => number {
-  const { kernel } = h.world
   h.world.by.setSignal(h.task, signal, SignalMode.HANDLE)
   let handled = 0
   program.place.seat.dispatch = () => {
-    if (new HostSignals(kernel).claimSignal(h.task.slot) !== signal) return 0
+    if (h.world.signals.claimSignal(h.task.slot) !== signal) return 0
     handled++
     return answer
   }

@@ -3,7 +3,6 @@
  * The order is that of Linux. The core in TypeScript stays as it is, so most of this is only in Rust.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/only-changes.ts [CASE...]`.
  */
-import { HostSignals } from "../host-signals.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Clock, FdFlag } from "../../../kernel/abi/wire.ts"
 import { MaskChange, Ready } from "../../../kernel/tables/process.ts"
@@ -215,7 +214,7 @@ const cases: Readonly<Record<string, Case>> = {
     const [h, program, other] = programOf()
     const { kernel } = h.world
     for (const { slot } of [h.task, other.by!])
-      new HostSignals(kernel).changeMask(slot, MaskChange.Block, (1 << Signal.INT) | (1 << Signal.HUP))
+      h.world.signals.changeMask(slot, MaskChange.Block, (1 << Signal.INT) | (1 << Signal.HUP))
     const fd = program.signalfd(-1, setOf(Signal.INT), Flag.NONBLOCK)!
     const [epoll, outer] = [hearsChanges(f, program, fd), hearsChanges(f, program, fd, true)]
     const sends = (signal: Signal): void => f.equal("send", kill(h, h.task.pid, signal), 0)
@@ -236,14 +235,14 @@ const cases: Readonly<Record<string, Case>> = {
     both("the next", true)
     f.equal("take it", program.takeSignals(fd), "2 0 0 0")
     // The calls of older programs begin in TypeScript.
-    f.equal("send", new HostSignals(kernel).kill(h.task.pid, Signal.INT, h.task.home), 0)
+    f.equal("send", h.world.signals.kill(h.task.pid, Signal.INT, h.task.home), 0)
     both("one of an older program", true)
     f.equal("take it", program.takeSignals(fd), "2 0 0 0")
     // Its threads leave for a program that holds the signal back.
     const row = PROC_BASE + h.task.home * P.WORDS
     kernel.words[row + P.AfterMask] = 1 << Signal.INT
     kernel.words[row + P.After] = Job.Exec
-    f.equal("send", new HostSignals(kernel).kill(h.task.pid, Signal.INT, h.task.home), 0)
+    f.equal("send", h.world.signals.kill(h.task.pid, Signal.INT, h.task.home), 0)
     kernel.words[row + P.After] = Job.None
     both("one for its next program", true)
     f.equal("take it", program.takeSignals(fd), "2 0 0 0")

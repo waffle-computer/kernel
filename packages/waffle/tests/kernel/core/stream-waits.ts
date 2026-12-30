@@ -1,6 +1,5 @@
 /** A transfer that repeatedly fills or drains a ring while its caller stays suspended. */
 import { SignalMode } from "../../../kernel/abi/wire.ts"
-import { HostSignals } from "../host-signals.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { Message, SocketOption } from "../../../kernel/abi/socket-wire.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
@@ -76,17 +75,16 @@ async function promisedWrite(f: Findings, kind: Kind): Promise<void> {
 function interruptedWrite(f: Findings, kind: Kind, blocks: 1 | 2): void {
   const pair = new Pair(f, kind)
   const { two, h, to } = pair
-  const { kernel } = h.world
   const { pid, slot } = two.by!
   h.world.by.setSignal(two.by!, Signal.INT, SignalMode.HANDLE)
   let handled = 0
   two.place.seat.dispatch = () => {
-    if (new HostSignals(kernel).claimSignal(slot) !== Signal.INT) return 0
+    if (h.world.signals.claimSignal(slot) !== Signal.INT) return 0
     handled++
     return RAN_AND_RESTARTS
   }
   prepare(two)
-  const signal = (): void => f.equal("the signal", new HostSignals(kernel).kill(pid, Signal.INT), 0)
+  const signal = (): void => f.equal("the signal", h.world.signals.kill(pid, Signal.INT), 0)
   const waits = blocks === 1 ? onWaits(two, signal) : onWaits(two, () => drain(pair), signal)
   f.equal("partial write", two.write(to), 0)
   f.equal("even with SA_RESTART", handled, 1)
@@ -169,10 +167,10 @@ const cases: Cases = {
     const waits = onWaits(
       two,
       () => {
-        new HostSignals(kernel).kill(pid, Signal.STOP)
+        h.world.signals.kill(pid, Signal.STOP)
         f.isTrue("the writer stopped", kernel.isStopped(slot))
         drain(pair)
-        new HostSignals(kernel).kill(pid, Signal.CONT)
+        h.world.signals.kill(pid, Signal.CONT)
         two.budget.value = 1
       },
       () => {

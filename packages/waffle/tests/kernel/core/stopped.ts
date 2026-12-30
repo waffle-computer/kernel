@@ -667,12 +667,11 @@ const single: Readonly<Record<string, Stop>> = {
   "poll of an epoll that watches a signal": {
     prepare: (h) => {
       const { slot, pid } = h.task
-      const { kernel } = h.world
       const fd = new EventProgram(h).signalfd(-1, setOf(Signal.INT))!
       const watching = new Watching(h)
       watching.control(watching.create(), Ctl.ADD, fd)
-      new HostSignals(kernel).changeMask(slot, 0, 1 << Signal.INT)
-      new HostSignals(kernel).kill(pid, Signal.INT)
+      h.world.signals.changeMask(slot, 0, 1 << Signal.INT)
+      h.world.signals.kill(pid, Signal.INT)
     },
     call: (h) => {
       eventsOf(h.world)
@@ -1462,7 +1461,7 @@ const single: Readonly<Record<string, Stop>> = {
   "kill with SIGCHLD": {
     prepare: (h) => {
       aChild(h)
-      h.world.by.setSignal(new Task(LAST.at, LAST.pid), Signal.CHLD, SignalMode.HANDLE)
+      h.world.by.setSignal(makeTask(LAST.at, LAST.pid), Signal.CHLD, SignalMode.HANDLE)
     },
     call: (h) => kill(h, LAST.pid, Signal.CHLD),
     wakes: true,
@@ -1510,7 +1509,7 @@ const single: Readonly<Record<string, Stop>> = {
       const { kernel } = h.world
       h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
       setProcessWord(kernel, h.task.slot, P.Blocked, 1 << Signal.INT)
-      new HostSignals(kernel).kill(h.task.pid, Signal.INT)
+      h.world.signals.kill(h.task.pid, Signal.INT)
       setProcessWord(kernel, h.task.slot, P.Blocked, 0)
     },
     call: (h) => leaves(() => signal(h, Signal.INT, SignalMode.DEFAULT)),
@@ -1626,10 +1625,9 @@ const single: Readonly<Record<string, Stop>> = {
   // The wait ends for a signal that the C library has put off.
   "wait for a word, and leave": {
     prepare: (h) => {
-      const { kernel } = h.world
       h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
-      new HostSignals(kernel).critical(h.task.slot, true)
-      new HostSignals(kernel).kill(h.task.pid, Signal.INT)
+      h.world.signals.critical(h.task.slot, true)
+      h.world.signals.kill(h.task.pid, Signal.INT)
     },
     call: (h) => waitAt(h, WORD),
     several: true,
@@ -1834,7 +1832,7 @@ function grandchild(h: Hand, signal: Signal, hasThreads = false): number {
   h.world.by.setGroup(h.task, parent.pid, parent.pid)
   h.world.by.setSignal(parent, Signal.CHLD, SignalMode.HANDLE)
   setProcessWord(kernel, parent.slot, P.Blocked, -1)
-  new HostSignals(kernel).kill(parent.pid, signal)
+  h.world.signals.kill(parent.pid, signal)
   setProcessWord(kernel, parent.slot, P.Blocked, 0)
   let slot: number = NONE
   going(h, () => (slot = child(h, WORKER).slot), parent)
@@ -2077,11 +2075,10 @@ const ends: Readonly<Record<string, End>> = {
   },
   "exit of the last that holds a group": {
     prepare: (h) => {
-      const { kernel } = h.world
       const [one, two] = [child(h), child(h)]
       h.world.by.setGroup(h.task, one.pid, one.pid)
       h.world.by.setGroup(h.task, two.pid, one.pid)
-      new HostSignals(kernel).kill(two.pid, Signal.STOP)
+      h.world.signals.kill(two.pid, Signal.STOP)
     },
   },
   "exit of the last of an app": { prepare: (h) => joinApp(h) },
@@ -2183,10 +2180,9 @@ const ends: Readonly<Record<string, End>> = {
   },
   "end of the last thread that runs in a program that has to stop": {
     prepare: (h) => {
-      const { kernel } = h.world
       LAST.at = thread(h, true)
       h.world.programs.setRunning(LAST.at, true)
-      new HostSignals(kernel).kill(h.task.pid, Signal.STOP)
+      h.world.signals.kill(h.task.pid, Signal.STOP)
     },
     slot: () => LAST.at,
     status: THREAD_OVER,
@@ -2216,10 +2212,9 @@ const ends: Readonly<Record<string, End>> = {
   },
   "leave with a signal whose handler has not begun": {
     prepare: (h) => {
-      const { kernel } = h.world
       h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
-      new HostSignals(kernel).kill(h.task.pid, Signal.INT)
-      new HostSignals(kernel).claimSignal(h.task.slot)
+      h.world.signals.kill(h.task.pid, Signal.INT)
+      h.world.signals.claimSignal(h.task.slot)
       goesOn(h, h.task)
     },
   },

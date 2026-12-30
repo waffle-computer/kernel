@@ -2,27 +2,24 @@
  * What went wrong once where the core in Rust ends and something else begins: a program's memory, the JavaScript around it, and
  * the answers between them. In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/borders.ts [CASE...]`.
  */
-import { HostSignals } from "../host-signals.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { act as applyAction, LibcOpen } from "../../../kernel/worker/task/spawn.ts"
 import { setProcessWord, endProcess, forkChild } from "../processes.ts"
 import { Worker } from "node:worker_threads"
 import { type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { SLOW } from "../../../kernel/abi/gate.ts"
-import { ENXIO,
+import {
+  ENXIO,
   FdFlag,
   Open,
   Resource,
   WaitId,
   WaitOption,
-  Whence, SignalMode } from "../../../kernel/abi/wire.ts"
+  Whence,
+  SignalMode,
+} from "../../../kernel/abi/wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
-import {
-  type ChildStart,
-  Ready,
-  MaskChange,
-  WaitResult,
-} from "../../../kernel/tables/process.ts"
+import { type ChildStart, Ready, MaskChange, WaitResult } from "../../../kernel/tables/process.ts"
 import {
   MASK_WORDS,
   LANES,
@@ -800,7 +797,7 @@ const cases: Readonly<Record<string, Case>> = {
         args: new Uint8Array(0),
         name: "next",
       })
-      new HostSignals(kernel).kill(parent.pid, signal)
+      h.world.signals.kill(parent.pid, signal)
       endProcess(kernel, child.slot, 0)
       f.isWhole(h)
     }
@@ -818,7 +815,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the other one in it", h.world.by.call(me, "setpgid", two.pid, one.pid), 0)
     thread(h, one, false)
     endProcess(kernel, one.slot, THREAD_OVER)
-    new HostSignals(kernel).kill(two.pid, Signal.STOP)
+    h.world.signals.kill(two.pid, Signal.STOP)
     f.isWhole(h)
     endProcess(kernel, me.slot, 0)
     f.isWhole(h)
@@ -921,7 +918,7 @@ const cases: Readonly<Record<string, Case>> = {
       const stale = kernel.core.signalProcess(pid, Signal.KILL, slot + 1, true)
       f.equal("a stale port", stale, -Errno.SRCH)
     }
-    f.equal("a runner cannot stop the system", new HostSignals(kernel).kill(pid, Signal.KILL), 0)
+    f.equal("a runner cannot stop the system", h.world.signals.kill(pid, Signal.KILL), 0)
     f.equal("still running", kernel.words[G.Over], Over.NO)
     ports.kill(first)
     f.equal("the page can", kernel.words[G.Over], Over.STOPPED)
@@ -985,7 +982,7 @@ const cases: Readonly<Record<string, Case>> = {
       return parent.moved
     }
     for (const slot of [child.slot, second]) h.world.programs.setRunning(slot, true)
-    new HostSignals(kernel).kill(child.pid, Signal.STOP)
+    h.world.signals.kill(child.pid, Signal.STOP)
     f.equal("while two threads run", heardOf(), 0)
     h.world.programs.setRunning(child.slot, false)
     kernel.stoodStill(child.slot)
@@ -1005,7 +1002,7 @@ const cases: Readonly<Record<string, Case>> = {
       h.world.programs.setRunning(second, true)
       const isHolding = what !== "the program was told to stop"
       if (isHolding) f.isTrue(`${what}: it is the only one`, kernel.holdThreads(child.slot))
-      else new HostSignals(kernel).kill(child.pid, Signal.STOP)
+      else h.world.signals.kill(child.pid, Signal.STOP)
       h.world.programs.setRunning(second, false)
       const before = kernel.proc(child.slot, P.Wake)
       kernel.condemn(GONE)
@@ -1061,7 +1058,7 @@ const cases: Readonly<Record<string, Case>> = {
     h.world.by.setSignal(parent, Signal.CHLD, SignalMode.HANDLE)
     // It has just let in what was held back, and hasn't looked yet.
     setProcessWord(kernel, parent.slot, P.Blocked, -1)
-    new HostSignals(kernel).kill(parent.pid, Signal.TSTP)
+    h.world.signals.kill(parent.pid, Signal.TSTP)
     setProcessWord(kernel, parent.slot, P.Blocked, 0)
     h.world.programs.setRunning(parent.slot, true)
     endProcess(kernel, child.slot, 0)
@@ -1109,20 +1106,19 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "a handler runs while a part of a write is out"(f) {
     const h = new Hand(false)
-    const { kernel } = h.world
     const program = new Program(h)
     program.pipe()
     h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
     let handled = 0
     program.place.seat.dispatch = () => {
-      if (new HostSignals(kernel).claimSignal(h.task.slot) !== Signal.INT) return 0
+      if (h.world.signals.claimSignal(h.task.slot) !== Signal.INT) return 0
       handled++
       return RAN_AND_RESTARTS
     }
     let waits = 0
     program.onPark = () => {
       if (++waits > 1) throw new Asleep("it waits again")
-      new HostSignals(kernel).kill(h.task.pid, Signal.INT)
+      h.world.signals.kill(h.task.pid, Signal.INT)
     }
     program.list([BUFFER, PIPE_BYTES + 5000])
     f.equal("write", program.write(1), 0)
@@ -1804,7 +1800,7 @@ const cases: Readonly<Record<string, Case>> = {
       const { slot, pid } = h.task
       const threads = [slot, thread(h, h.task, true), thread(h, h.task, true)]
       h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
-      if (!isFirst) new HostSignals(kernel).changeMask(slot, MaskChange.Block, 1 << Signal.INT)
+      if (!isFirst) h.world.signals.changeMask(slot, MaskChange.Block, 1 << Signal.INT)
       const wakes = (): readonly number[] => threads.map((at) => kernel.proc(at, P.Wake))
       const woken = (act: () => void): readonly number[] => {
         const before = wakes()
@@ -1812,7 +1808,7 @@ const cases: Readonly<Record<string, Case>> = {
         const after = wakes()
         return threads.filter((_, i) => after[i] !== before[i])
       }
-      const [taker = slot, ...more] = woken(() => void new HostSignals(kernel).kill(pid, Signal.INT))
+      const [taker = slot, ...more] = woken(() => void h.world.signals.kill(pid, Signal.INT))
       f.equal("others that hear of the signal at once", more.length, 0)
       f.equal("the first one takes it", taker === slot, isFirst)
       const heard = woken(() => endProcess(kernel, taker, THREAD_OVER))

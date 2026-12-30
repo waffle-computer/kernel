@@ -6,7 +6,6 @@
 // First, because it takes the place of the browser's clock.
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import "./still-clock.ts"
-import { HostSignals } from "../host-signals.ts"
 import { openedProgram } from "../program-files.ts"
 import { programsFor } from "../../../kernel/worker/starting.ts"
 import { ProgramStarts } from "../program-start.ts"
@@ -221,11 +220,10 @@ function toStop(): Uint8Array {
 const cases: Cases = {
   "a stop holds, although a deadly signal comes free with it"(f) {
     const h = new Hand(false)
-    const { kernel } = h.world
     const both = [Rare.XCPU, Rare.TSTP]
     const child = twoThreads(h, ...both)
     for (const one of both) kill(h, child.pid, one)
-    new HostSignals(kernel).changeMask(child.slot, MaskChange.Unblock, maskOf(...both))
+    h.world.signals.changeMask(child.slot, MaskChange.Unblock, maskOf(...both))
     isAt(f, h, "after both came free", child, 0, Rare.TSTP)
     kill(h, child.pid, Signal.CONT)
     isAt(f, h, "once it goes on", child, Rare.XCPU, 0)
@@ -284,7 +282,7 @@ const cases: Cases = {
     takes("its own signal", Signal.INT, FROM_THREAD, task.pid, 0)
     kill(h, task.pid, Signal.INT)
     takes("a signal to its process", Signal.INT, 0, 0, 0)
-    new HostSignals(kernel).kill(task.pid, Signal.INT)
+    world.signals.kill(task.pid, Signal.INT)
     takes("one that TypeScript sends", Signal.INT, 0, 0, 0)
     kernel.tell(task.slot, FIRST_THREAD, Signal.PIPE)
     takes("the signal for a pipe that nobody reads", Signal.PIPE, 0, 0, 0)
@@ -295,7 +293,7 @@ const cases: Cases = {
     const { task, world } = h
     const { kernel } = world
     const both = [Signal.INT, Signal.TERM]
-    new HostSignals(kernel).changeMask(task.slot, MaskChange.Block, maskOf(...both))
+    world.signals.changeMask(task.slot, MaskChange.Block, maskOf(...both))
     threadKill(h, FIRST_THREAD, Signal.INT)
     const second = thread(h, task, true)
     kill(h, task.pid, Signal.TERM)
@@ -708,7 +706,7 @@ const cases: Cases = {
       // The first thread is there before the caller has looked whether a signal waits for it.
       const gone = calls.gone.bind(calls)
       calls.gone = (proc) => {
-        seen.signal ||= new HostSignals(kernel).claimSignal(job.slot)
+        seen.signal ||= h.world.signals.claimSignal(job.slot)
         return gone(proc)
       }
       program.onPark = () => {
