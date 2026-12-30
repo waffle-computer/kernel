@@ -1,5 +1,6 @@
 /** Page and disk use the same lock even when no TypeScript process or store is installed. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
+import "../../../kernel/core-install.ts"
 import { formatFiles } from "../../../kernel/core/new-files.ts"
 import { DISK_OWNER, G, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
 import { LockTaken } from "../../../kernel/tables/lock.ts"
@@ -26,6 +27,10 @@ import { transparent } from "../core/sim.ts"
 import { diskFrom } from "../hosts/core-from-in-rust.ts"
 import { noteBroken } from "./broken-note.ts"
 import { memoryFor, pageCore } from "./api/memory.ts"
+import { chooseForFile } from "../scene.ts"
+import { newWorker } from "../world.ts"
+
+await chooseForFile(afterAll)
 
 function owners(durable = Durable.NO) {
   const at = kernelLayout({ pages: 512, processes: 64 })
@@ -189,6 +194,31 @@ test.skipIf(!isInRust())("the disk leaves pending keys alone after finding broke
   expect(disk.words[G.ScreenWake]).toBe(before)
 })
 
+test.skipIf(!isInRust())("a broken Worker unlock leaves the installed terminal callback idle", () => {
+  const { page, rust, terminal } = openTerminal()
+  const { kernel, files } = newWorker(page.memory, page.at, WORKER, [])
+  expect(kernel.core).toBeDefined()
+  expect(kernel.mutex.onDropped).toBeFunction()
+  expect(files.lock.onDropped).toBe(kernel.mutex.onDropped)
+  kernel.take()
+  expect(rust.terminals.type(terminal, Uint8Array.of(65))).toBe(1)
+  expect(kernel.words[G.Notes]).not.toBe(0)
+  kernel.awaitLock()
+  expect(kernel.words[G.Notes]).toBe(0)
+  const echo = new Uint8Array(1)
+  expect(rust.terminals.look(terminal, echo)).toBe(1)
+  expect(echo).toEqual(Uint8Array.of(65))
+  kernel.take()
+  expect(rust.terminals.type(terminal, Uint8Array.of(13))).toBe(1)
+  const pending = kernel.words[G.Notes]
+  const wake = kernel.words[G.ScreenWake]
+  expect(pending).not.toBe(0)
+  noteBroken(kernel)
+  expect(() => kernel.awaitLock()).toThrow(Condemned)
+  expect(kernel.mutex.holder).toBe(0)
+  expect([kernel.words[G.Notes], kernel.words[G.ScreenWake]]).toEqual([pending, wake])
+})
+
 /** Use the disk's actual Wasm unlock, including the one in abandon after a failed save. */
 function saveWithKeys(broken: boolean) {
   const { page, disk, rust, host, terminal } = openTerminal(Durable.DISK)
@@ -238,13 +268,14 @@ for (const action of ["take", "commit"] as const) {
     const { words, mutex } = disk
     const before = words[G.ScreenWake]
     const demand = words[G.Demand]
+    const committing = store[Head.COMMITTING]
     const wake = words[G.OverWake]
     const save = () => (action === "take" ? changes.take() : volume.commit())
     expect(save).toThrow(Condemned)
     expect(pending()).not.toBe(0)
     expect(mutex.holder).toBe(0)
     expect(store[Head.UNDO]).toBe(0)
-    expect(store[Head.COMMITTING]).toBe(0)
+    expect(store[Head.COMMITTING]).toBe(committing)
     expect(store[Head.COMMITS]).toBe(0)
     expect(words[G.Over]).toBe(Over.STOPPED)
     expect(words[G.Demand]).not.toBe(demand)
