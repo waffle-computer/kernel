@@ -28,7 +28,7 @@ async function unnamedTypes(
     stdio: ["ignore", "pipe", "inherit"],
     timeout: HANG_CAP_MS,
   })
-  const found = await child.stdout.text()
+  const found = await new Response(child.stdout).text()
   expect(await child.exited).toBe(0)
   return JSON.parse(found) as UnnamedType[]
 }
