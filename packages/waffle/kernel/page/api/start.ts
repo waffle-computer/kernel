@@ -59,7 +59,7 @@ export const startWith =
       const getManifest = manifest === undefined ? undefined : files.begin(fetchJson, manifest)
       if (plan.volume !== undefined) first.begin(disk)
       first.begin(program)
-      const getModule = core && files.begin(fetchModule, core())
+      const getModule = files.begin(fetchModule, core())
       const { startMachine } = await loadScript(get, import.meta.url, { signal, startLimit })
       const begun = { ...life, makeWorker: first.make, getModule, getManifest }
       return await startMachine(options, onError, begun, supplies)

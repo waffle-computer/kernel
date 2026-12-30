@@ -51,7 +51,7 @@ export interface HowToLoad {
 }
 type RequestsTo = (origin: string) => Pick<ScriptRequests, "urls" | "stop">
 const browserRequests: RequestsTo = (origin) => new ScriptRequests(origin)
-const urlOf = (path: string): URL => new URL(path, globalThis.location?.href ?? "file:///")
+export const urlOf = (path: string): URL => new URL(path, globalThis.location?.href ?? "file:///")
 
 /** Rejects with a `RuntimeFileError` that says what the page can do about it, or with the signal's reason. */
 export async function fetchBytes(

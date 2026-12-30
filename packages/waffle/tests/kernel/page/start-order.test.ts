@@ -263,7 +263,12 @@ describe.if(isInRust())("with the core in Rust", () => {
     const { start, module } = begin()
     module.resolve(empty)
     await askedForPrograms()
-    expect(String(await start)).toContain("the kernel's module has no")
+    expect(await start).toMatchObject({
+      name: "RuntimeFileError",
+      reason: "other-version",
+      url: "file:///kernel.wasm",
+      cause: expect.any(WebAssembly.LinkError),
+    })
     expect(steps).toEqual([Step.MANIFEST, ...FILES])
   })
   test("without a list the start ends, and nothing is made for it", async () => {
