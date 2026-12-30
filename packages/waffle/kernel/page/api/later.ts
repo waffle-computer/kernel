@@ -35,7 +35,9 @@ export class Later {
     startLimit?: StartLimit,
   ) {
     this.ending = ending
-    this.code = memoizeLoad(() => loadScript(get, import.meta.url, { startLimit }))
+    this.code = memoizeLoad(() =>
+      loadScript(get, import.meta.url, { signal: this.calls.signal, startLimit }),
+    )
     this.files = memoizeLoad(async () => {
       const [all, { FileCalls }] = await Promise.all([started, this.code()])
       return new FileCalls(all, supplies, life.ownership.lost)

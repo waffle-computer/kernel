@@ -57,6 +57,8 @@ const FAILURES: ReadonlyMap<number, Failure> = new Map<number, Failure>([
   [StoreErrno.NOTDIR, [Errno.ENOTDIR, "Not a directory"]],
   [StoreErrno.NOTEMPTY, [Errno.ENOTEMPTY, "Directory not empty"]],
   [StoreErrno.NOTSUP, [Errno.ENOTSUP, "Not supported"]],
+  // A FIFO, a socket, or a device that isn't there. The page never waits for the other end of a FIFO.
+  [StoreErrno.NXIO, [Errno.ENXIO, "Not a file with contents"]],
   [StoreErrno.PERM, [Errno.EPERM, "Operation not permitted"]],
   [StoreErrno.XDEV, [Errno.EXDEV, "On another file system"]],
   // No page can have such a folder, and in Node and Bun only programs get into it so far. The core in Rust has a number of its own

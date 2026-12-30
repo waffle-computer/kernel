@@ -109,8 +109,6 @@ fn cut(edit: Edit, me: Caller, inode: InodeId, size: f64, ms: f64) -> Result<boo
     resize(edit, me.process, inode, size, ms).map_err(|halt| match halt {
         Halt::Refused(refusal) => refusal,
         Halt::Cold(page) => Need::Page(inode, page).note(me.area()),
-        // Nobody changes a file while this has the lock.
-        Halt::Torn => ground::trap(),
     })
 }
 /// The thread keeps no file for its `truncate` any more. That call is over, or the thread has left in the middle of it. What is cut

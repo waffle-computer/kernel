@@ -50,6 +50,24 @@ export class PlayedClock {
   }
 }
 
+/** The clocks that a page starts from here on, see `StartClock`. */
+export class NotedClocks {
+  private readonly starts = spyOn(globalThis, "setInterval")
+  private readonly stops = spyOn(globalThis, "clearInterval")
+  /** Those that nobody has stopped. */
+  get left(): number {
+    const stopped = new Set(this.stops.mock.calls.map(([clock]) => clock as unknown))
+    return this.starts.mock.results.filter(({ value }) => !stopped.has(value)).length
+  }
+  get made(): number {
+    return this.starts.mock.results.length
+  }
+  end(): void {
+    this.starts.mockRestore()
+    this.stops.mockRestore()
+  }
+}
+
 /** Says nothing, unless a test speaks for it. It has its Web Lock from when it hears its name until it ends. */
 export class PlayedWorker extends EventTarget {
   isEnded = false

@@ -127,9 +127,18 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["times", Core.RUST],
   ["readers", Core.CHECKED],
   ["mid-look", Core.LOADS],
+  ["closed-in-a-look", Core.LOADS],
+  ["swapped", Core.CHECKED],
+  ["swapped", Core.RUST],
   ["unsettled", Core.CHECKED],
   // Only this build stops at each store.
   ["typed-over", Core.CHECKED],
+  ["broken-files", Core.CHECKED],
+  ["broken-files", Core.RUST],
+  ["broken-disk", Core.CHECKED],
+  ["broken-disk", Core.RUST],
+  ["broken-rows", Core.CHECKED],
+  ["broken-rows", Core.RUST],
   ["thrown", Core.CHECKED],
   ["thrown", Core.RUST],
   // Only these two stop at each step.

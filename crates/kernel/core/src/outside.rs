@@ -10,6 +10,7 @@ use abi::layout::{Errno, FileKind, mode_flag, ticket};
 use ground::Cut;
 use ground::bytes::Bytes;
 use ground::ids::{FileId, InodeId, Node};
+use ground::lock::Quiet;
 use ground::tables::area::{Area, LONGEST_PATH, Left, Side};
 
 /// Where a path comes into the folder.
@@ -69,7 +70,10 @@ pub fn add(area: &Area, text: &Bytes) -> Result<(), Errno> {
 }
 /// All of a path is about the folder, because it begins at this open file. No other path of the call has led anywhere yet.
 #[inline(never)]
-pub fn begin(area: &Area, file: FileId, text: &Bytes) -> Refusal {
+pub fn begin(quiet: Option<Quiet>, area: &Area, file: FileId, text: &Bytes) -> Refusal {
+    if let Some(quiet) = quiet {
+        file.row().open_handle(quiet).open_inode(quiet);
+    }
     count_links_anew(area);
     Entrance::Open(file).note(area);
     if left(area, Side::First).directory().get().is_none() {
@@ -117,12 +121,12 @@ impl Onward {
     /// Where it goes on without a slash in front: above the directory that stands for the folder. Somebody may have unmounted that in
     /// this moment.
     #[inline(always)]
-    pub fn start(self) -> Result<Node, Refusal> {
+    pub fn start(self, quiet: Option<Quiet>) -> Result<Node, Refusal> {
         let mount = self.directory.ok_or(Errno::ENOENT)?;
         if !mount.row().mode().get().has(mode_flag::OUTSIDE) {
             return Err(Errno::ENOENT.into());
         }
-        match above(mount, mount.row()) {
+        match above(quiet, mount) {
             Ok(directory) => Ok(Node::Stored(directory)),
             Err(Miss::Refused(refusal)) => Err(refusal),
             Err(Miss::Torn | Miss::UnderLock) => Err(ANOTHER_BY_NOW),

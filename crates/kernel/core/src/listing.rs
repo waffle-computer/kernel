@@ -1,5 +1,5 @@
 //! What a directory has in it, and what a link says. Both go over the stage.
-use crate::attributes::{is_link, node_behind};
+use crate::attributes::is_link;
 use crate::calls::{AT_CWD, Behind, Caller, Given, begin, with_paths};
 use crate::files::find_goal;
 use crate::needs::Need;
@@ -8,12 +8,12 @@ use crate::proc;
 use crate::stat::Head64;
 use crate::terminals::TerminalName;
 use crate::whole_path::TextBytes;
-use abi::layout::{Errno, FileKind, FileType, dentry_flag, store};
+use abi::layout::{Errno, FileKind, FileType, dentry_flag, mode_flag, store};
 use abi::{Answer, LongAnswer, Refusal};
 use core::arch::wasm32::v128;
 use ground::bytes::Bytes;
 use ground::ids::{EntryId, InodeId, Node, ProcId};
-use ground::lock::{self, Locked};
+use ground::lock::{self, Locked, Quiet};
 use ground::tables::area::{STAGE_BYTES, Side};
 use ground::tables::store::{Entry, Handle, Inode, NamePiece};
 use ground::word::Named;
@@ -53,7 +53,7 @@ fn list_from(locked: Locked, me: Caller, fd: i32, cookie: i64, room: u32) -> Res
     if file.flags().get().is_path_only() {
         return Err(Errno::EBADF.into());
     }
-    Behind::of(file.kind().get()).stored_or(Errno::ENOTDIR)?;
+    Behind::of(file.kind().get()).stored_or(Some(locked.quiet()), file, Errno::ENOTDIR)?;
     if !file.kind().is(FileKind::Directory) {
         return Err(Errno::ENOTDIR.into());
     }
@@ -61,18 +61,27 @@ fn list_from(locked: Locked, me: Caller, fd: i32, cookie: i64, room: u32) -> Res
     if !file.flags().get().may_read() {
         return Err(Errno::EBADF.into());
     }
-    let node = node_behind(file)?;
-    if let Some(directory) = proc::listed(node) {
-        return Ok(proc::list(
-            locked.quiet(),
-            me.worker,
-            directory,
-            cookie,
-            room,
-        )?);
-    }
-    let Node::Stored(directory) = node else {
-        return Err(Refusal::NotHere);
+    let handle = file.open_handle(locked.quiet());
+    let directory = match handle.open_node(locked.quiet()) {
+        Node::Stored(root) if root.row().mode().get().has(mode_flag::NAMES_COMPUTED) => {
+            return Ok(proc::list(
+                locked.quiet(),
+                me.worker,
+                ProcId::TOP,
+                cookie,
+                room,
+            )?);
+        }
+        Node::Computed(directory) => {
+            return Ok(proc::list(
+                locked.quiet(),
+                me.worker,
+                directory,
+                cookie,
+                room,
+            )?);
+        }
+        Node::Stored(directory) => directory,
     };
     let row = directory.row();
     if row.is_absent().get() {
@@ -82,7 +91,7 @@ fn list_from(locked: Locked, me: Caller, fd: i32, cookie: i64, room: u32) -> Res
     if row.links().is(0) {
         return Ok(0);
     }
-    let handle = file.handle().get().ok_or(Refusal::NotHere)?.row();
+    let handle = handle.row();
     let mut list = List {
         stage: me.area().stage(),
         aside: me.area().aside(),
@@ -93,7 +102,7 @@ fn list_from(locked: Locked, me: Caller, fd: i32, cookie: i64, room: u32) -> Res
         return Ok(list.bytes as u64);
     }
     if cookie <= ABOVE {
-        let above = above(directory, row).map_err(Miss::when_quiet)?;
+        let above = above(Some(locked.quiet()), directory).map_err(Miss::when_quiet)?;
         if !list.add_dots(b"..", above, OTHERS) {
             return Ok(list.bytes as u64);
         }
@@ -301,7 +310,7 @@ pub extern "C" fn readlink(
     with_paths(caller, |outside, me| {
         let link = lock::with(outside, me.worker, |locked| {
             let link = if bytes == 0 {
-                link_at(me, directory)?
+                link_at(locked.quiet(), me, directory)?
             } else {
                 find_goal(locked.quiet(), given.by(locked.quiet(), me)?)?.named()
             };
@@ -330,13 +339,13 @@ fn say_link(me: Caller, link: InodeId) -> TextBytes {
 }
 /// The link that `O_PATH` opened itself. An empty path means that one. Linux finds nothing there when it is no link.
 #[inline(always)]
-fn link_at(me: Caller, fd: i32) -> Result<Node, Refusal> {
+fn link_at(quiet: Quiet, me: Caller, fd: i32) -> Result<Node, Refusal> {
     if fd == AT_CWD {
         return Err(Errno::ENOENT.into());
     }
     let file = me.descriptor(fd).ok_or(Errno::EBADF)?.file().row();
-    Behind::of(file.kind().get()).stored_or(Errno::ENOENT)?;
-    let node = node_behind(file)?;
+    Behind::of(file.kind().get()).stored_or(Some(quiet), file, Errno::ENOENT)?;
+    let node = file.open_handle(quiet).open_node(quiet);
     if !is_link(node) {
         return Err(Errno::ENOENT.into());
     }

@@ -208,7 +208,7 @@ fn free_own(me: Locked, gone: WorkerId) {
     let owner = HandleOwner::Worker(gone.into());
     for handle in HandleId::open() {
         if handle.row().owner().is(owner) {
-            release_handle(me, Some(handle));
+            release_handle(me, handle);
             me.savepoint();
         }
     }

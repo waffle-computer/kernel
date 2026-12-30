@@ -10,7 +10,7 @@ use crate::waits::wake_waiters;
 use abi::layout::{Errno, FileKind, Master, access, fd_flag, kept_rows, pty_flag};
 use abi::{Answer, Refusal};
 use ground::free::Fresh;
-use ground::ids::{Fd, FileId, TerminalId};
+use ground::ids::{Fd, FileId, Owner, TerminalId};
 use ground::lock::{self, Locked};
 use ground::packed::Packed;
 use ground::tables::files::{File, FileFlags};
@@ -146,7 +146,8 @@ pub fn open_slave(locked: Locked, me: Caller, terminal: TerminalId, how: How) ->
     if !row.had_slave().get() {
         locked.set(row.had_slave(), true);
     }
-    let takes = how.takes && how.flags.may_read();
+    // The page's process leads a session too, but nobody sits there. What the page opens stays free for a program.
+    let takes = how.takes && how.flags.may_read() && me.worker != Owner::PAGE;
     let is_wanted = takes && leads(me.process) && own(me.process).is_none();
     if is_wanted && row.session().is(NOBODY) {
         control(locked, me.process, terminal);

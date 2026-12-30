@@ -732,7 +732,7 @@ const alone: readonly Case[] = [
       "closed: IN OUT HUP, read 3 abc",
       "then: IN OUT HUP, read 0, 0",
     ),
-    fails: { typescript: NOT_READ },
+    fails: { typescript: `${NOT_READ}, and it still resets a unix socket` },
   },
   {
     name: "a unix socket with SO_LINGER is still reset for what nobody read",
