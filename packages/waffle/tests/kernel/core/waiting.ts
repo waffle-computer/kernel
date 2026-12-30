@@ -2,8 +2,9 @@
  * How a call waits: what ends its wait, what becomes of its open file, and the signal handlers that are due when it is over.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/waiting.ts [CASE...]`.
  */
+import { HostSignals } from "../host-signals.ts"
 import { act as applyAction, LibcOpen } from "../../../kernel/worker/task/spawn.ts"
-import { setProcessWord } from "../processes.ts"
+import { setProcessWord, endProcess, forkChild } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { BLOCK, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { newBroken } from "../../../kernel/abi/gate.ts"
@@ -29,7 +30,7 @@ import type { Waits } from "../../../kernel/core/waits.ts"
 import { MAX_FIFOS, MAX_LOCKS } from "../../../kernel/tables/rows.ts"
 import { FROM_THREAD, LIBC_CANCEL } from "../../../kernel/abi/process.ts"
 import { DupFlag, NO_DISPATCH } from "../../../kernel/abi/file-calls.ts"
-import { MaskChange, Ready, Disposition, WaitResult } from "../../../kernel/tables/process.ts"
+import { MaskChange, Ready, WaitResult } from "../../../kernel/tables/process.ts"
 import {
   FD_CLOEXEC,
   FD_FILE,
@@ -40,7 +41,6 @@ import {
   Job,
   NONE,
   P,
-  Signal as KernelSignal,
   THREAD_OVER,
   W,
   WORKER_BASE,
@@ -160,11 +160,10 @@ const NEXT_PROGRAM = {
 const NEXT_RUNS = { path: "/bin/next", args: new Uint8Array(0), name: "next" }
 /** The handler of `SIGINT` runs `act`. Answers how often it ran. */
 function handles(h: Hand, program: Program, answer: number, act = (): void => {}): () => number {
-  const { kernel } = h.world
-  kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
+  h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
   let handled = 0
   program.place.seat.dispatch = () => {
-    if (kernel.claimSignal(h.task.slot) !== Signal.INT) return 0
+    if (h.world.signals.claimSignal(h.task.slot) !== Signal.INT) return 0
     handled++
     act()
     return answer
@@ -185,7 +184,8 @@ const bitOf = (signal: number): bigint => 1n << BigInt(signal - 1)
 /** The program's mask, as `sigprocmask` has it. */
 const maskOf = ({ task, world: { kernel } }: Hand): bigint =>
   BigInt(kernel.proc(task.slot, P.Blocked) >>> 1)
-const send = ({ task, world: { kernel } }: Hand): void => void kernel.kill(task.pid, Signal.INT)
+const send = ({ task, world: { kernel } }: Hand): void =>
+  void new HostSignals(kernel).kill(task.pid, Signal.INT)
 /** A signal comes while `call` waits, and its handler jumps out of the call. No other one runs after that. */
 function jumpsOut(f: Findings, h: Hand, program: Program, call: () => void): void {
   handles(h, program, RAN, () => {
@@ -655,11 +655,11 @@ const cases: Readonly<Record<string, Case>> = {
       const group = kernel.proc(slot, P.Group)
       const handled = handles(h, reader, answer)
       onFirstWait(reader, () => {
-        kernel.killGroup(group, Signal.STOP)
+        h.world.signals.killGroup(group, Signal.STOP)
         send(h)
         writes(f, writer, 1, OLD)
         f.isTrue("it is not stopped", kernel.isStopped(slot))
-        kernel.killGroup(group, Signal.CONT)
+        h.world.signals.killGroup(group, Signal.CONT)
       })
       reader.list([BUFFER, LITTLE])
       if (answer === RAN) f.equal("the read that was stopped", reader.read(0), Errno.INTR)
@@ -1212,14 +1212,14 @@ const cases: Readonly<Record<string, Case>> = {
     const { task, world } = h
     const { kernel } = world
     const { core } = kernel
-    kernel.changeMask(task.slot, MaskChange.Block, 1 << Signal.INT)
+    world.signals.changeMask(task.slot, MaskChange.Block, 1 << Signal.INT)
     kill(h, task.pid, Signal.INT)
     const second = thread(h, task, true)
     h.world.programs.replace(second, START, NEXT)
     // As in the page while it has the lock.
     kernel.pageCore = { ready: undefined }
     kernel.core = undefined
-    for (const slot of [second, task.slot]) kernel.end(slot, kernel.exitOf(slot))
+    for (const slot of [second, task.slot]) endProcess(kernel, slot, kernel.exitOf(slot))
     kernel.core = core
     f.equal("what waits for the thread", kernel.proc(task.slot, P.Pending), 0)
     f.equal("what waits for the process", kernel.proc(task.slot, P.Shared), 1 << Signal.INT)
@@ -1263,12 +1263,12 @@ const cases: Readonly<Record<string, Case>> = {
     const handled = handles(h, program, RAN)
     const { calls, kernel } = h.world
     const { pid, slot } = h.task
-    kernel.kill(pid, Signal.STOP)
+    h.world.signals.kill(pid, Signal.STOP)
     // Here a Worker rests for as long as its program is stopped.
     calls.spent = () => {
       if (!kernel.isStopped(slot)) return false
       send(h)
-      kernel.kill(pid, Signal.CONT)
+      h.world.signals.kill(pid, Signal.CONT)
       return false
     }
     let atWait: number | undefined
@@ -1332,7 +1332,7 @@ const cases: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     const program = new Program(h)
     const INT = bitOf(Signal.INT)
-    h.world.kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
+    h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
     let asked = 0
     program.place.seat.dispatch = () => {
       asked++
@@ -1351,7 +1351,7 @@ const cases: Readonly<Record<string, Case>> = {
     const program = new Program(h)
     const TERM = bitOf(Signal.TERM)
     f.equal("a mask for it", program.mask(MaskChange.Block, TERM), 0)
-    h.world.kernel.kill(h.task.pid, Signal.TERM)
+    h.world.signals.kill(h.task.pid, Signal.TERM)
     let end: unknown
     try {
       program.mask(MaskChange.Set, 0n)
@@ -1371,12 +1371,12 @@ const cases: Readonly<Record<string, Case>> = {
     setpgid(h, pid, pid)
     program.by = child
     program.mask(MaskChange.Block, bitOf(STOP_FROM_KEYS))
-    kernel.kill(pid, STOP_FROM_KEYS)
+    h.world.signals.kill(pid, STOP_FROM_KEYS)
     let rests = 0
     calls.spent = () => {
       if (!kernel.isStopped(slot)) return false
       rests++
-      kernel.kill(pid, Signal.CONT)
+      h.world.signals.kill(pid, Signal.CONT)
       return false
     }
     f.equal("the change of the mask", program.mask(MaskChange.Unblock, bitOf(STOP_FROM_KEYS)), 0)
@@ -1394,12 +1394,12 @@ const cases: Readonly<Record<string, Case>> = {
     calls.spent = () => {
       if (!kernel.isStopped(child.slot)) return false
       rests++
-      kernel.kill(child.pid, Signal.CONT)
+      h.world.signals.kill(child.pid, Signal.CONT)
       return false
     }
     f.equal("a call", program.pipe(), 0)
     f.equal("rests in it", rests, 0)
-    kernel.kill(child.pid, Signal.STOP)
+    h.world.signals.kill(child.pid, Signal.STOP)
     f.equal("the next call", program.pipe(), 0)
     f.equal("rests before it came back", rests, 1)
     f.isWhole(h)
@@ -1426,7 +1426,7 @@ const cases: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     const program = new Program(h)
     program.mask(MaskChange.Block, bitOf(Signal.TERM))
-    h.world.kernel.kill(h.task.pid, Signal.TERM)
+    h.world.signals.kill(h.task.pid, Signal.TERM)
     let end: unknown
     try {
       program.suspend(0n)
@@ -1456,7 +1456,7 @@ const cases: Readonly<Record<string, Case>> = {
     const program = new Program(h)
     program.mask(MaskChange.Block, bitOf(Signal.CHLD))
     const child = childOf(h, h.task)
-    h.world.kernel.end(child.slot, EXITED_WITH_3)
+    h.world.processes.end(child.slot, EXITED_WITH_3)
     f.equal("the wait", program.takeSignal(bitOf(Signal.CHLD)), 0)
     f.equal("the child", program.taken.join(), [Signal.CHLD, ChildCode.EXITED, child.pid, 3].join())
     f.isWhole(h)
@@ -1472,12 +1472,12 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal(what, program.claimSignal(), told[0])
       f.equal(`what ${what} says`, program.taken.join(), told.join())
     }
-    for (const signal of [Signal.INT, Signal.CHLD, KernelSignal.CANCEL])
-      kernel.dispose(task.slot, signal, Disposition.Handle, false)
+    for (const signal of [Signal.INT, Signal.CHLD, LIBC_CANCEL])
+      world.by.setSignal(task, signal, SignalMode.HANDLE)
     takes("nothing", nothing)
     const child = childOf(h, task)
     thread(h, task, true)
-    kernel.end(child.slot, EXITED_WITH_3)
+    endProcess(kernel, child.slot, EXITED_WITH_3)
     kill(h, task.pid, Signal.INT)
     for (const signal of [Signal.INT, LIBC_CANCEL]) threadKill(h, 1, signal)
     const partial = program.bytes.length - 1
@@ -1540,11 +1540,11 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "a program that was told to end doesn't hear that it can't start a thread"(f) {
     const h = new Hand(false)
-    const { kernel, calls } = h.world
+    const { calls } = h.world
     calls.spawnThread = (p, argument) => h.world.programs.spawnThread(p.slot, 0, argument)
     const program = new Program(h, 1, threadsMemory())
     f.isTrue("a thread starts", (program.startThread(1) ?? 0) > 0)
-    kernel.kill(h.task.pid, Signal.TERM)
+    h.world.signals.kill(h.task.pid, Signal.TERM)
     let heard: unknown
     try {
       heard = program.startThread(2)
@@ -1592,7 +1592,7 @@ const cases: Readonly<Record<string, Case>> = {
         const said = call(budget)
         f.isTrue(`${name} with a budget of ${budget}: ${said.join()}`, isEnd(said))
       }
-      h.world.kernel.claimSignal(h.task.slot)
+      h.world.signals.claimSignal(h.task.slot)
     }
     f.isTrue("there are no calls", Object.keys(offered).length > 0)
     send(h)
@@ -1720,7 +1720,7 @@ const cases: Readonly<Record<string, Case>> = {
     const { first } = twoThreads(h)
     const handled = handles(h, first, RAN)
     onFirstWait(first, () => {
-      h.world.kernel.critical(h.task.slot, 1)
+      h.world.signals.critical(h.task.slot, true)
       send(h)
     })
     f.equal("the wait", first.waitAt(OUTER), WaitResult.Woken)
@@ -1732,11 +1732,10 @@ const cases: Readonly<Record<string, Case>> = {
   "a thread keeps a wake that came before a signal whose handler doesn't run"(f) {
     const h = new Hand(false)
     const { first, second } = twoThreads(h)
-    const { kernel } = h.world
     handles(h, first, RAN)
     // Another thread takes the signal first.
     first.place.seat.dispatch = () => {
-      f.equal("the signal", kernel.claimSignal(h.task.slot), Signal.INT)
+      f.equal("the signal", h.world.signals.claimSignal(h.task.slot), Signal.INT)
       return 0
     }
     onFirstWait(first, () => {
@@ -2124,7 +2123,7 @@ const cases: Readonly<Record<string, Case>> = {
     writes(f, program, 1, NEW)
     reads(f, program, 0, NEW)
     f.equal("close", program.close(0), 0)
-    h.world.kernel.dispose(h.task.slot, Signal.PIPE, Disposition.Ignore, false)
+    h.world.by.setSignal(h.task, Signal.PIPE, SignalMode.IGNORE)
     f.equal("write when nobody reads any more", program.write(1), EPIPE)
     f.equal("to write once more", open(Rights.WRITE), ENXIO)
     f.equal("to read once more", open(Rights.READ), 0)
@@ -2215,7 +2214,7 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal("a descriptor to close", by.close(second.by!, 0), -Errno.BADF)
       f.equal("another file", second.open(LOCKED, Rights.READ), 0)
       f.equal("gets the first descriptor", second.opened, 0)
-      child = kernel.fork(second.by!.slot)
+      child = forkChild(kernel, second.by!.slot)
       f.equal("the other end", other.open(FIFO, Rights.WRITE), 0)
     })
     f.equal("open", program.open(FIFO, Rights.READ), 0)
@@ -2263,7 +2262,7 @@ const cases: Readonly<Record<string, Case>> = {
       left = error
     }
     f.isTrue("the thread that waits leaves", left === LEAVE)
-    for (const { slot } of [second.by, h.task]) kernel.end(slot, kernel.exitOf(slot))
+    for (const { slot } of [second.by, h.task]) endProcess(kernel, slot, kernel.exitOf(slot))
     f.equal("the process goes on", kernel.proc(h.task.slot, P.Job), Job.Exec)
     f.equal("a descriptor of the new program", kernel.file(h.task.slot, 0), NONE)
     const written = other.open(FIFO, Rights.WRITE, FdFlag.NONBLOCK)
@@ -2552,7 +2551,7 @@ const cases: Readonly<Record<string, Case>> = {
         f.equal("one of the other", other.lock(0, Command.SET, WRITE, 1, 1), 0)
         const { slot } = (program.by = isFirst ? h.task : second)
         f.equal("a wait", program.lock(0, Command.SET_WAIT, WRITE, 1, 1), undefined)
-        endsWatched(h.world, isWatched, () => h.world.kernel.end(slot, THREAD_OVER))
+        endsWatched(h.world, isWatched, () => h.world.processes.end(slot, THREAD_OVER))
         // Nobody of the process waits any more, so this is no circle.
         const last = other.lock(0, Command.SET_WAIT, WRITE, 0, 1)
         f.equal(`a wait for its byte, ${isFirst}, watched ${isWatched}`, last, undefined)
@@ -2576,7 +2575,7 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal("a byte", program.lock(0, Command.SET, WRITE, 0, 1), 0)
       const waits = waiter.lock(0, Command.SET_WAIT_FILE, WRITE, 0, 1)
       f.equal("the file waits for it", waits, undefined)
-      endsWatched(h.world, isWatched, () => kernel.end(slot, 0))
+      endsWatched(h.world, isWatched, () => endProcess(kernel, slot, 0))
       f.equal("open again", next.open(LOCKED, Rights.BOTH), 0)
       f.equal("in the same row", kernel.file(next.by.slot, 0), file)
       f.equal("another byte", next.lock(0, Command.SET_FILE, WRITE, 1, 1), 0)
@@ -2785,11 +2784,11 @@ const cases: Readonly<Record<string, Case>> = {
     const [program, other, third] = lockers(h, 3) as [Program, Program, Program]
     f.equal("bytes of the other", other.lock(0, Command.SET, WRITE, 0, 10), 0)
     f.equal("its open file", other.lock(0, Command.SET_FILE, WRITE, 20, 10), 0)
-    onFirstWait(program, () => kernel.end(other.by!.slot, 0))
+    onFirstWait(program, () => endProcess(kernel, other.by!.slot, 0))
     f.equal("a wait for both", program.lock(0, Command.SET_WAIT, WRITE), 0)
     // One that waits, and ends there, doesn't count for anybody.
     f.equal("a wait that goes on", third.lock(0, Command.SET_WAIT, WRITE), undefined)
-    kernel.end(third.by!.slot, 0)
+    endProcess(kernel, third.by!.slot, 0)
     f.equal("unlock", program.lock(0, Command.SET, NONE_THERE), 0)
     f.equal("nothing is left", h.world.words[G.Locks], 0)
     f.isWhole(h)
@@ -2839,7 +2838,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("a child closes its copy", child.close(0), 0)
     const tries = (): number | undefined => other.flock(0, Flock.EXCLUSIVE | Flock.NONBLOCK)
     f.equal("the lock is there", tries(), LockErrno.AGAIN)
-    kernel.end(slot, kernel.exitOf(slot))
+    endProcess(kernel, slot, kernel.exitOf(slot))
     f.equal("and goes with the last thread", tries(), 0)
     f.isWhole(h)
   },

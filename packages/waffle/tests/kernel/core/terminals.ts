@@ -1,12 +1,12 @@
 /** The calls on terminals of a program without code, and what stops in the middle of them. */
+import { SignalMode } from "../../../kernel/abi/wire.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
-import { setProcessWord } from "../processes.ts"
+import { setProcessWord, forkChild } from "../processes.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
 import { Signal, F, P } from "../../../kernel/tables/layout.ts"
 import { Flush, Ioctl, Lflag, PtyFlag, TermiosWord } from "../../../kernel/tables/termios.ts"
 import { Y } from "../../../kernel/tables/terminal.ts"
-import { Disposition } from "../../../kernel/tables/process.ts"
 import { OTHER } from "../world.ts"
 import { StillWaits } from "../still-waits.ts"
 import {
@@ -51,7 +51,7 @@ function turn(h: Hand, bits: number, request: Ioctl): number {
 /** What a child of the caller does in a Worker that is not lost. */
 function inChild(h: Hand, act: () => void): Task {
   const { kernel, seat } = h.world
-  const slot = kernel.fork(h.task.slot)
+  const slot = forkChild(kernel, h.task.slot)
   if (slot < 0) throw new Error(`fork: ${slot}`)
   setProcessWord(kernel, slot, P.Worker, OTHER)
   const { task } = h
@@ -93,7 +93,7 @@ function hasAllRoom(h: Hand, writer: Task): readonly string[] {
   }
 }
 const hears = (h: Hand, signal: Signal): void =>
-  void h.world.kernel.dispose(h.task.slot, signal, Disposition.Handle, false)
+  h.world.by.setSignal(h.task, signal, SignalMode.HANDLE)
 
 /** Each is one change, or several that are whole in themselves. */
 export const TERMINAL_STOPS: Readonly<Record<string, Stop>> = {

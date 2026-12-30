@@ -1,5 +1,5 @@
 /** The page's sockets in Rust and a program that talks to them, for `page.ts`. */
-import { setProcessWord } from "../processes.ts"
+import { setProcessWord, endProcess } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { FdFlag } from "../../../kernel/abi/wire.ts"
@@ -291,7 +291,7 @@ export const PAGE_SOCKET_CASES: Cases = {
     const known = [pid, IMAGE, 1000, 100, GATEWAY].join()
     f.equal("who it is", whoOf(), known)
     f.equal("whether it is gone before", meeting.look(fd).isGone, false)
-    kernel.end(slot, 0)
+    endProcess(kernel, slot, 0)
     const isThere = kernel.find(pid) !== NONE
     f.equal("who it was", whoOf(), isThere ? known : [pid, IMAGE, NOBODY, NOBODY, 0].join())
     f.equal("whether it is gone", meeting.look(fd).isGone, true)

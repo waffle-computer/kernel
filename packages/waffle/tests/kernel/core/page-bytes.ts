@@ -5,13 +5,12 @@
 import { expectProgramClosed, openedProgram } from "../program-files.ts"
 import { programsFor } from "../../../kernel/worker/starting.ts"
 import { PageFileRows } from "../../../kernel/core/page-file-rows.ts"
-import { FdFlag, Open, Whence } from "../../../kernel/abi/wire.ts"
+import { FdFlag, Open, Whence, SignalMode } from "../../../kernel/abi/wire.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { truncatePath } from "../../../kernel/core-ts/combined/more-calls.ts"
 import { Unfinished, NO_PROGRAM } from "../../../kernel/worker/task/unfinished.ts"
-import { Disposition } from "../../../kernel/tables/process.ts"
 import { Errno, Signal } from "../../../kernel/tables/layout.ts"
 import { FIRST_VOLUME, Head, InodeField, MountField } from "../../../kernel/tables/store.ts"
 import { mountRow } from "../../../kernel/tables/mounts.ts"
@@ -366,7 +365,7 @@ const cases: Record<string, Case> = {
     ] as const) {
       const page = new System()
       page.promise()
-      page.own.kernel.dispose(page.h.task.slot, signal, Disposition.Handle, false)
+      page.own.by.setSignal(page.h.task, signal, SignalMode.HANDLE)
       page.interrupt(
         () => {},
         (question) => {
