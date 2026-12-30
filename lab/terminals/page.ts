@@ -1,7 +1,7 @@
 /** The page of the prototype, with terminals. */
 import { inTypeScript } from "../../packages/waffle/kernel/page/own/page-in-typescript.ts"
 import { addedTo } from "../../packages/waffle/kernel/core-install.ts"
-import { current, ops, type System } from "../combined/page.ts"
+import { auditCurrent, current, ops, type System } from "../combined/page.ts"
 import type { ExitStatus, Result } from "../combined/driver.ts"
 import { newStat, ROOT_INO } from "../../packages/waffle/kernel/tables/files.ts"
 import { W, WORKER_BASE } from "../../packages/waffle/kernel/tables/layout.ts"
@@ -18,7 +18,6 @@ import type { SessionPlan } from "./session.ts"
 import { PageWatches, WatchBatchKind } from "./page-watch.ts"
 import { commands, frames, hold, type KeyPlan, keys, release } from "./measures.ts"
 import { PROMPT, Talk } from "./talk.ts"
-import { auditSystem } from "../../packages/waffle/tests/kernel/audit/kernel.ts"
 
 const screensOf = new WeakMap<System, Screens>()
 /** Settled when the files about names are there. */
@@ -178,5 +177,5 @@ Object.assign(ops, {
     return (await untilOver(program)).replace("open\r\n", "").replace("outside: right\r\n", "")
   },
   audits: async (): Promise<string[]> =>
-    (await auditSystem(current())).concat(await current().call<string[]>("terminalAudit", [])),
+    (await auditCurrent()).concat(await current().call<string[]>("terminalAudit", [])),
 })

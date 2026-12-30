@@ -52,6 +52,7 @@ import { Callers, Root, type Seen } from "./callers.ts"
 import { comparisonFiles } from "./in-typescript.ts"
 import { WORKER } from "./workers.ts"
 import { auditKernel } from "./audit/kernel.ts"
+import { Core } from "./core/builds.ts"
 import { auditFiles } from "./audit/files.ts"
 
 export {
@@ -176,6 +177,10 @@ export class World implements Parts {
     this.at = kernel.at
     this.store = this.words.subarray(this.at.base)
     this.maker = maker
+  }
+  /** Whose tables these are: the core in TypeScript doesn't count the peers of a socket. */
+  get coreName(): Core {
+    return this.kernel.core ? Core.RUST : Core.TYPESCRIPT
   }
   get binding(): Binding {
     return boundSeat(this.kernel).binding
@@ -561,6 +566,8 @@ export const FURNITURE: readonly Order[] = [
 interface Audited {
   readonly kernel: Kernel
   readonly files: Files
+  /** A world has it. */
+  readonly coreName?: Core
 }
 /** After recovering the lock, the host ends the program that was interrupted between steps of a truncate. */
 export function endInterruptedCut(kernel: Kernel, slot: number): void {
@@ -571,9 +578,13 @@ export function endInterruptedCut(kernel: Kernel, slot: number): void {
 export const audits: ((world: Audited) => readonly string[])[] = []
 /** `own` are the handles that a Worker has for itself. */
 export function broken(world: Audited, own: readonly number[] = []): string[] {
-  const { kernel, files } = world
+  const { kernel, files, coreName: core } = world
   const more = audits.flatMap((audit) => audit(world))
-  return auditKernel(kernel).concat(auditFiles(kernel, files, own), check(files), more)
+  return auditKernel(kernel, { ...(core && { core }) }).concat(
+    auditFiles(kernel, files, own),
+    check(files),
+    more,
+  )
 }
 /**
  * As on a page without storage: the disk Worker keeps everything itself, a few pages already, and all files together may get so

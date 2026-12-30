@@ -1,9 +1,12 @@
 /** Compares the tables of two systems, or of one before and after a call. Only numbers: nothing here belongs to a core. */
 import {
   MAX_MEMORY_OBJECTS,
+  MAX_PASSED_FILES,
   MEMORY_MAP_BASE,
   MEMORY_OBJECT_BASE,
   MemoryObject,
+  PASSED_FILE_BASE,
+  UNUSED_BASE,
 } from "../../kernel/core/regions.ts"
 import {
   COMPUTED,
@@ -43,7 +46,7 @@ import {
   WORKER_BASE,
 } from "../../kernel/tables/layout.ts"
 import { Kind } from "../../kernel/tables/kinds.ts"
-import { MAX_SOCKETS, Socket } from "../../kernel/tables/rows.ts"
+import { MAX_SOCKETS, PassedFile, Socket } from "../../kernel/tables/rows.ts"
 import { SocketState } from "../../kernel/tables/sockets.ts"
 import { Y as TerminalRow } from "../../kernel/tables/terminal.ts"
 import { STARTED_FIELDS } from "../../kernel/tables/commands.ts"
@@ -669,7 +672,23 @@ export function rulesFor(
       of: "kernel",
       from: MEMORY_MAP_BASE,
       rows: 1,
-      words: PROC_BASE - MEMORY_MAP_BASE,
+      words: PASSED_FILE_BASE - MEMORY_MAP_BASE,
+    },
+    {
+      name: "passed file",
+      of: "kernel",
+      from: PASSED_FILE_BASE,
+      rows: MAX_PASSED_FILES,
+      words: PassedFile.WORDS,
+      idle: [PassedFile.Next, PassedFile.From, PassedFile.Until],
+      isFree: (table, row) => table[row + PassedFile.File] === 0,
+    },
+    {
+      name: "after the passed files",
+      of: "kernel",
+      from: UNUSED_BASE,
+      rows: 1,
+      words: PROC_BASE - UNUSED_BASE,
     },
     {
       name: "watch on a file",

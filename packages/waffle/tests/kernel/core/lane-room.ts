@@ -118,8 +118,6 @@ const goesByPath = (call: string): boolean => call.includes(".path_") || call ==
 const THROUGH_PROC = "/proc/self/cwd/a"
 /** Those that may do a part before they wait. */
 const MESSAGES = [`${NET}.send`, `${NET}.recv`]
-/** No open files go with a message yet, so nobody looks where they are. */
-const UNUSED = [`${NET}.recvmsg: argument 6`, `${NET}.sendmsg: argument 6`]
 /** How a call goes that has two pieces. */
 interface Way {
   readonly first: number
@@ -691,6 +689,17 @@ class Room {
       exports[`${NET}.connect`]!(next, LISTENER, INET4_BYTES)
     }
     const onSocket = [datagrams, OptionLevel.SOCKET] as const
+    const files = [THIRD, 2] as const
+    const offer = (): void => {
+      this.view.setUint32(THIRD, this.file, true)
+      this.view.setUint32(THIRD + WORD, this.file, true)
+    }
+    const sendFiles = (): void => {
+      // An invalid receive leaves the previous control message queued.
+      this.receive(end)
+      offer()
+      exports[`${NET}.sendmsg`]!(other, ...bytes, 0, 0, ...files, OUT)
+    }
     return {
       accept4: { args: [listener, ...from, 0, OUT], before: connectOne },
       bind: { args: [next, FREE, INET4_BYTES], before: () => void open() },
@@ -707,12 +716,25 @@ class Room {
         { args: [end, ...bytes, ...from, OUT, NUMBERS], before: hear, told: 0 },
         { args: [shut, ...bytes, ...from, OUT, NUMBERS], told: 0 },
       ],
-      recvmsg: {
-        args: [datagrams, ...bytes, ...from, 0, 0, OUT, NUMBERS, INFO],
-        before: hearDatagram,
-      },
+      recvmsg: [
+        { args: [datagrams, ...bytes, ...from, 0, 0, OUT, NUMBERS, INFO], before: hearDatagram },
+        {
+          args: [end, ...bytes, ...from, ...files, OUT, NUMBERS, INFO],
+          before: sendFiles,
+          told: 0,
+        },
+      ],
       send: [{ args: [end, ...bytes, OUT], before: empty }, { args: [datagrams, ...bytes, OUT] }],
-      sendmsg: { args: [datagrams, ...bytes, PEER, INET4_BYTES, 0, 0, OUT] },
+      sendmsg: [
+        { args: [datagrams, ...bytes, PEER, INET4_BYTES, 0, 0, OUT] },
+        {
+          args: [end, ...bytes, 0, 0, ...files, OUT],
+          before: () => {
+            empty()
+            offer()
+          },
+        },
+      ],
       sendto: { args: [datagrams, ...bytes, PEER, INET4_BYTES, OUT] },
       setsockopt: { args: [...onSocket, SocketOption.REUSEADDR, NUMBERS, WORD] },
       socket: { args: [Domain.INET4, SocketType.STREAM, 0, OUT] },
@@ -1019,11 +1041,7 @@ const isCaught =
   async (f: Findings): Promise<void> => {
     const { strays, addresses } = await seenWith(limit)
     const missed = addresses.filter((address) => !strays.has(address)).toSorted()
-    f.equal(
-      "addresses that nobody has caught",
-      missed.join("; "),
-      but.concat(UNUSED).toSorted().join("; "),
-    )
+    f.equal("addresses that nobody has caught", missed.join("; "), but.toSorted().join("; "))
   }
 const cases: Cases = {
   "no address leads out of the room": async (f) => {

@@ -19,6 +19,8 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["lane-room", Core.RUST],
   ["lane-calls", Core.RUST],
   ["lane-sockets", Core.RUST],
+  ["lane-passing", Core.CHECKED],
+  ["lane-passing", Core.RUST],
   ["borders", Core.CHECKED],
   ["borders", Core.RUST],
   // Only this build stops before a load. The other cases need no such stop.
@@ -42,6 +44,12 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["polls", Core.CHECKED],
   ["polls", Core.RUST],
   ["messages", Core.RUST],
+  ["passing", Core.CHECKED],
+  ["passing", Core.RUST],
+  ["passing-circles", Core.CHECKED],
+  ["passing-circles", Core.RUST],
+  ["circle-closes", Core.CHECKED],
+  ["circle-closes", Core.RUST],
   // Random programs beside a Worker that saves what they change.
   ["hard-tests", Core.CHECKED, "disk"],
   ["disk-parts", Core.CHECKED],
@@ -174,7 +182,7 @@ async function runScript(run: TestRun): Promise<void> {
 }
 const suite: Suite = {
   about:
-    "Borders of the Rust core, calls that wait or are cut off, `poll`, `epoll`, sockets, watched files, those of the page, rules and long writes of files, `/proc`, volumes, names that the disk has, a second module, and what its build refuses",
+    "Borders of the Rust core, calls that wait or are cut off, `poll`, `epoll`, sockets, files in messages, watched files, those of the page, rules and long writes of files, `/proc`, volumes, names that the disk has, a second module, and what its build refuses",
   engines: [Engine.Bun],
   kernels: ONLY_NEW,
   parts: Array.from(PARTS.keys()),

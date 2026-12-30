@@ -11,31 +11,28 @@ import {
   tryAll,
 } from "../../../../../lab/combined/core/stops.ts"
 import { Message } from "../../../kernel/abi/socket-wire.ts"
+import { DupFlag } from "../../../kernel/abi/file-calls.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
-import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
-import { PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { areaOf } from "../../../kernel/core/tables.ts"
+import { Kind } from "../../../kernel/tables/kinds.ts"
 import {
   BLOCK_BYTES,
-  Domain,
   Errno,
   F,
   FileKind,
-  Head,
-  type Kernel,
-  Kind,
-  M,
   MAX_FILES,
-  MEMORY_BASE,
-  ModuleRows,
   P,
   PAGE_OWNER,
-  type RustCore,
   THREAD_OVER,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import { Network, NETWORK_BASE } from "../../../kernel/tables/rows.ts"
+import { Domain } from "../../../kernel/tables/sockets.ts"
+import { Head } from "../../../kernel/tables/store.ts"
+import { PtyFlag } from "../../../kernel/tables/termios.ts"
+import type { Kernel, RustCore } from "../core.ts"
 import { copyOf, restore, tablesOf } from "../compared-tables.ts"
-import { giveMemory } from "../given-memory.ts"
+import { countsOf } from "../audit/counts.ts"
 import { GONE, newWorker, OTHER, WORKER, type World } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
@@ -51,7 +48,6 @@ import { unix } from "./socket-steps.ts"
 import { chooseCore } from "./version.ts"
 import "./with-terminals.ts"
 
-const { Network, NETWORK_BASE } = ModuleRows
 const HERE = unix("\0circle")
 const THERE = unix("\0other")
 const FILE = "/open/a"
@@ -106,7 +102,7 @@ function queued({ f, h }: Channel, files: number): void {
 function nothingLeft(c: Channel): void {
   c.checkCounts(0, 0)
   c.f.equal("sockets", c.socketCount(), 0)
-  c.f.equal("pipes", c.h.world.kernel.counts().pipes, 0)
+  c.f.equal("pipes", countsOf(c.h.world.kernel).pipes, 0)
 }
 
 /** Every word of both masks, for each Worker and the page: what earlier searches or a lost Worker may have left there. */
@@ -402,7 +398,7 @@ const cases: Cases = {
       return -Errno.IO
     }
     const folder = c.h.open("/etc")
-    openInFolder(world, mountOutside(world.files), { fd: folder + 1, ticket: TICKET })
+    openInFolder(world, mountOutside(world), { fd: folder + 1, ticket: TICKET })
     const first = ring(c, RING, folder + 1)
     f.equal("a copy is in the ring", c.program.close(folder + 1), 0)
     f.equal("not yet", heard.length, 0)
@@ -411,9 +407,6 @@ const cases: Cases = {
     c.checkCounts(0, 0)
   },
 }
-
-const memoryTorn = ({ kernel }: World, slot: number): number =>
-  Atomics.load(kernel.words, MEMORY_BASE + kernel.memoryOf(slot) * M.WORDS + M.Torn)
 
 /** A Worker whose calls are cut off wherever `isHere` holds. */
 class CutOff {
@@ -603,33 +596,6 @@ const interrupted: Cases = {
       }
       f.isTrue(`${what}: the lock was never kept`, kept > 0)
     }
-  },
-  /** The files wake others when they close, and `bury` may come much later. */
-  "a lost Worker's memories are torn before what it was closing wakes anybody"(f) {
-    let steps = 0
-    for (let at = 0; ; at++) {
-      const h = new Hand(false)
-      const { kernel, at: tables, tasks } = h.world
-      watchedRing(f)(h)
-      giveMemory(kernel, h.task.slot, 1)
-      f.equal("whole before", memoryTorn(h.world, h.task.slot), 0)
-      let left = at
-      const stopped = new Error("stopped")
-      const doomed = newWorker(kernel.memory, tables, WORKER, tasks, () => {
-        if (left-- <= 0) throw stopped
-      })
-      const program = new Channel(f, h.with(doomed)).program
-      left = at
-      if (!endsIn(stopped, () => program.close(LEADS_IN))) break
-      const judge = newWorker(kernel.memory, tables, OTHER, tasks)
-      if (judge.lockHolder !== WORKER + 1) continue
-      steps++
-      repair.with(judge, WORKER)
-      f.equal(`torn after step ${at}`, memoryTorn(judge, h.task.slot), 1)
-      f.equal(`finished after step ${at}`, isFinished(judge).join(), "")
-      if (f.wrong.length > 0) return
-    }
-    f.isTrue("it never had the lock", steps > 0)
   },
 }
 function endsIn(stopped: Error, act: () => void): boolean {

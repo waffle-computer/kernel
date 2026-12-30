@@ -35,6 +35,7 @@ import {
 import type { Programs } from "./programs.ts"
 import { pythonModules } from "./python.ts"
 import { Talk } from "./talk.ts"
+import { coreNamed } from "../core/builds.ts"
 import { auditKernel } from "../audit/kernel.ts"
 import { auditFiles } from "../audit/files.ts"
 import { auditFeatures } from "../audit/features.ts"
@@ -143,7 +144,10 @@ export class NewInBun implements Machine {
   }
   async audit(): Promise<readonly string[]> {
     const { kernel, files } = this.host
-    return auditFiles(kernel, files).concat(auditKernel(kernel), auditFeatures(kernel)).map(String)
+    const core = coreNamed(process.env.LAB_CORE)
+    return auditFiles(kernel, files)
+      .concat(auditKernel(kernel, { core }), auditFeatures(kernel))
+      .map(String)
   }
   private whereabouts(): string {
     const { host } = this

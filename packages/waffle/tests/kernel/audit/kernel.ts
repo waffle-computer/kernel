@@ -19,7 +19,9 @@ import {
 } from "../../../kernel/tables/layout.ts"
 import { Head, LOCK_NUMBER } from "../../../kernel/tables/store.ts"
 import { MODULE_TAG } from "../../../kernel/tables/process.ts"
+import { Core } from "../core/builds.ts"
 import { auditFiles, auditOpenFiles, type PipeEnds } from "./files.ts"
+import { auditPassedFiles } from "./passed-files.ts"
 import {
   auditApps,
   auditThreads,
@@ -105,9 +107,15 @@ export function auditKernel(
   tables: KernelTables,
   {
     locked = false,
+    core = Core.RUST,
     afterKind,
   }: {
     readonly locked?: boolean
+    /**
+     * Which core has made these tables. The one in TypeScript doesn't count the peers of a socket. Whoever forgets to say that hears
+     * of each connection, and no check is left out without a word.
+     */
+    readonly core?: Core
     /** A test can release a closed folder row just after its kind was read. */
     readonly afterKind?: (file: number) => void
   } = {},
@@ -115,6 +123,7 @@ export function auditKernel(
   const { words, at } = tables
   const wrong: string[] = []
   const refs = fileReferences(tables, wrong)
+  auditPassedFiles(tables, refs, wrong, core)
   auditThreads(tables, wrong)
   auditApps(tables, wrong)
   const ends = auditOpenFiles(tables, refs, wrong, afterKind)
@@ -134,27 +143,24 @@ export function auditKernel(
 }
 
 /** The page must wait asynchronously for the lock. */
-export function auditLive(kernel: TableOwner): Promise<string[]> {
-  return kernel.mutex.whenTaken(() => auditNow(kernel))
+export function auditLive(kernel: TableOwner, core?: Core): Promise<string[]> {
+  return kernel.mutex.whenTaken(() => auditNow(kernel, core))
 }
 
-export async function auditSystem({
-  kernel,
-  files,
-}: {
-  kernel: TableOwner
-  files: Tables
-}): Promise<string[]> {
-  return (await auditLive(kernel)).concat(auditFiles(kernel, files))
+export async function auditSystem(
+  { kernel, files }: { kernel: TableOwner; files: Tables },
+  core?: Core,
+): Promise<string[]> {
+  return (await auditLive(kernel, core)).concat(auditFiles(kernel, files))
 }
 
 /** A Worker may sleep. Settle a previous interrupted update without committing a new one. */
-export function auditNow(kernel: TableOwner): string[] {
+export function auditNow(kernel: TableOwner, core?: Core): string[] {
   const { mutex } = kernel
   kernel.take()
   let wrong: string[]
   try {
-    wrong = auditKernel(kernel, { locked: true })
+    wrong = auditKernel(kernel, { locked: true, ...(core && { core }) })
     if (!mutex.held()) wrong.push(`the audit read without the lock, which ${mutex.holder} has`)
   } finally {
     mutex.drop()

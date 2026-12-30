@@ -165,7 +165,7 @@ class Scene {
   }
   /** Without those about kinds of files that the modules add, which these rules do not know. */
   faults(): string[] {
-    return brokenRules(this.world.kernel, this.world.files).filter(
+    return brokenRules(this.world.kernel, this.world.files, this.world.coreName).filter(
       (fault) => !/is of (kind|type)/.test(fault),
     )
   }

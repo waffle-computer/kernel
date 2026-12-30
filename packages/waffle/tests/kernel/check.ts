@@ -238,7 +238,7 @@ export async function runCases(
     const got = await sh(host, script)
     clearTimeout(hang)
     const wrong = auditFiles(host.kernel, pageFor(host.files).files).concat(
-      auditKernel(host.kernel),
+      auditKernel(host.kernel, { core: coreNamed(process.env.LAB_CORE) }),
     )
     if (out === undefined) console.log(JSON.stringify(got))
     if (wrong.length === 0 && (out === undefined || (got.out === out && got.status === status)))

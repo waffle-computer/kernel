@@ -9,6 +9,7 @@ import { bootReleased } from "../check.ts"
 import { type Result, sh } from "./driver.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { brokenRulesLocked } from "../audit/rules.ts"
+import { coreNamed } from "../core/builds.ts"
 import type { Scheduler } from "../../../kernel/core/host/scheduler.ts"
 import { P, ProcState, ROOT_UID, Signal, USER } from "../../../kernel/tables/layout.ts"
 import type { ProgramHost } from "../../../kernel/worker/suspend-host.ts"
@@ -106,12 +107,8 @@ export class Neighbourhood {
     } = this
     const lock = new LockKeeper(kernel, kernel.worker)
     lock.take()
-    const wrong = brokenRulesLocked(kernel, {
-      memory: kernel.memory,
-      at: kernel.at,
-      w: files.w,
-      lock,
-    })
+    const tables = { memory: kernel.memory, at: kernel.at, w: files.w, lock }
+    const wrong = brokenRulesLocked(kernel, tables, coreNamed(process.env.LAB_CORE))
     for (const [i, bytes] of patterns.entries())
       if (!Buffer.from(this.root.read(`/neighbour/f${i}`)).equals(bytes))
         wrong.push(`the neighbour's file f${i} has changed`)

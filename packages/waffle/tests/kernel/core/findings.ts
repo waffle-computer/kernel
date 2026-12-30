@@ -27,11 +27,11 @@ export class Findings {
   isTrue(what: string, holds: boolean): void {
     if (!holds) this.wrong.push(what)
   }
-  /** Nobody has the lock, the tables agree with each other, and in Rust no file waits to be freed: whoever has left one does that. */
-  isWhole(h: Hand): void {
+  /** Nobody has the lock, the tables agree with each other, and in Rust no file waits to be freed: whoever has left one does that. `own` as in `broken`. */
+  isWhole(h: Hand, own: readonly number[] = []): void {
     if (h.world.kernel.core) this.equal("files to be freed", h.world.store[Head.DYING]!, 0)
     this.equal("the lock", h.world.words[h.world.at.base + Head.LOCK], 0)
-    const wrong = broken(h.world).concat(auditAdded(h.world.kernel))
+    const wrong = broken(h.world, own).concat(auditAdded(h.world.kernel))
     this.equal("the tables", wrong.slice(0, 3).join("; "), "")
   }
 }
