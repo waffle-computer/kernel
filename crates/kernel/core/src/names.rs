@@ -11,11 +11,12 @@ use crate::notices::{By, keep_last_name, tell, tell_gone};
 use crate::outside;
 use crate::path::{Ending, Everywhere, Name, Rule, Who, count_links_from};
 use crate::proc;
+use crate::room::with_room;
 use crate::shares::count_rows;
 use crate::stat::{Head64, Question};
 use crate::writes::empty;
 use abi::layout::{Errno, FileType, may, mode_bit, store, told};
-use abi::{Answer, MAKE_FIFO, Refusal};
+use abi::{Answer, MAKE_FIFO, REGISTERS, Refusal};
 use core::arch::wasm32::v128;
 use ground::edit::{Edit, Names, edit};
 use ground::free::Listed;
@@ -183,10 +184,15 @@ impl Aside {
     }
     /// Puts it where a walk reads it. What the first path named must be found by then.
     #[inline(always)]
-    fn lay_out(self, question: Question) {
+    fn lay_out(self, edit: Edit, first: Given, question: Question) -> Result<(), Refusal> {
+        // A short first path is still in registers on a retry.
+        if first.bytes > REGISTERS {
+            crate::room::before_reuse(edit)?;
+        }
         let text = self.area.aside().part(0, question.bytes);
         self.area.path(Side::First).take(text);
         count_links_from(self.area, question.passed);
+        Ok(())
     }
 }
 /// The first path of a call leads into a folder of the computer. The second one is followed all the same, up to its last name.
@@ -265,7 +271,7 @@ fn make_node(outside: &mut Outside, me: Caller, given: Given, mode: u32) -> Resu
         (FileType::Fifo, OF_FIFO)
     };
     let ms = host::now(outside);
-    edit(outside, me.worker, |edit| {
+    with_room::<false, _, _>(outside, me.worker, |edit| {
         let question = given.by(edit.quiet(), me)?;
         question.lay_out();
         let mode = mode & from_mode & !me.process.umask().get();
@@ -289,7 +295,7 @@ fn make_link(outside: &mut Outside, me: Caller, given: Given, text: Aside) -> Re
     const EVERYTHING: u32 = 0o777;
     can_be_path(text.bytes)?;
     let ms = host::now(outside);
-    edit(outside, me.worker, |edit| {
+    with_room::<false, _, _>(outside, me.worker, |edit| {
         let question = given.by(edit.quiet(), me)?;
         question.lay_out();
         make_named(
@@ -311,7 +317,7 @@ fn make_link(outside: &mut Outside, me: Caller, given: Given, text: Aside) -> Re
 #[inline(always)]
 fn add_name(outside: &mut Outside, me: Caller, given: Given, other: Aside) -> Result<(), Refusal> {
     let ms = host::now(outside);
-    edit(outside, me.worker, |edit| {
+    with_room::<false, _, _>(outside, me.worker, |edit| {
         let quiet = edit.quiet();
         let found = given.by(quiet, me);
         let found = match found.and_then(|first| find_goal(quiet, first)) {
@@ -321,7 +327,7 @@ fn add_name(outside: &mut Outside, me: Caller, given: Given, other: Aside) -> Re
         // What is wrong with the first path is told before anything about the second, as on Linux.
         let of_second = |refusal| outside::of_second(me.area(), refusal);
         let second = other.by(quiet, me).map_err(of_second)?;
-        other.lay_out(second);
+        other.lay_out(edit, given, second)?;
         let (parent, name) = new_name(edit, second, false).map_err(of_second)?;
         let inode = match found.ending() {
             Ending::File(Node::Stored(inode)) if is_same_volume(inode, parent) => inode,
@@ -417,7 +423,7 @@ fn move_name(
     other: Aside,
 ) -> Result<bool, Refusal> {
     let ms = host::now(outside);
-    edit(outside, me.worker, move |edit| {
+    with_room::<false, _, _>(outside, me.worker, move |edit| {
         let quiet = edit.quiet();
         let first = given.by(quiet, me).and_then(move |first| {
             first.lay_out();
@@ -431,7 +437,7 @@ fn move_name(
         let area = me.area();
         let of_second = move |refusal| outside::of_second(area, refusal);
         let second = other.by(quiet, me).map_err(of_second)?;
-        other.lay_out(second);
+        other.lay_out(edit, given, second)?;
         let (from, entry) = match found {
             Source::Stored(from, entry) => (from, entry),
             Source::Computed(file) => return file.rename(quiet, second).map_err(of_second),

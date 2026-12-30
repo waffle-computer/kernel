@@ -9,7 +9,7 @@ import { Access, Open, Whence } from "../../../kernel/abi/wire.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import { ActsAs } from "../../../kernel/core/shared-numbers.ts"
 import { DIRECT_PAGES, Head } from "../../../kernel/tables/store.ts"
-import { DISK_OWNER, Errno } from "../../../kernel/tables/layout.ts"
+import { Errno } from "../../../kernel/tables/layout.ts"
 import {
   FileType,
   OpenFlag,
@@ -17,7 +17,6 @@ import {
   type Stat as StoreStat,
 } from "../../../kernel/tables/files.ts"
 import { NO_PROGRAM } from "../../../kernel/worker/task/unfinished.ts"
-import { TimedCore } from "./checked.ts"
 import {
   answering,
   AT_CWD,
@@ -32,6 +31,7 @@ import { ColdFile } from "./cold-file.ts"
 import { answerAll, type Cases, type Findings, fileRow, runCases } from "./findings.ts"
 import { standsFor } from "./image.ts"
 import { leaveNote } from "./page-terminals.ts"
+import { clockOf, queueClose } from "./queued-close.ts"
 import { OwnPage } from "./own-page.ts"
 import { Dice } from "./dice.ts"
 import { chooseCore } from "./version.ts"
@@ -203,12 +203,6 @@ function untilTaken(f: Findings, call: () => number | undefined): number | undef
   }
 }
 
-function clockOf(page: OwnPage): TimedCore {
-  const clock = page.core.needed
-  if (!(clock instanceof TimedCore)) throw new Error("missing the clock of the page")
-  return clock
-}
-
 function mounted(limit: number): Hand {
   const h = new Hand(true).with(makeWorld(true, PAGES))
   h.world.root.mount("/open", limit)
@@ -217,8 +211,6 @@ function mounted(limit: number): Hand {
 
 /** The failed creation is gone, but its pages still count until somebody finishes the last close. */
 function leaveClosed(f: Findings, h: Hand, page: OwnPage, pages: number): void {
-  const { kernel, at, tasks, store } = h.world
-  const { mutex } = newWorker(kernel.memory, at, DISK_OWNER, tasks).kernel
   const { rust } = page
   const gone = "/open/gone"
   const acts = ActsAs.Itself
@@ -232,13 +224,7 @@ function leaveClosed(f: Findings, h: Hand, page: OwnPage, pages: number): void {
   f.equal("over budget", rust.write(handle, bytesOf(OLD, 1), bytes.length), -Errno.NOSPC)
   f.equal("remove the failed creation", rust.unlink(gone, { acts }), 0)
   f.equal("still open", rust.write(handle, bytesOf(NEW, 1), bytes.length), -Errno.NOSPC)
-  const clock = clockOf(page)
-  // The reaper reads the clock after close commits and before it takes the lock.
-  clock.beforeTime = () => mutex.take()
-  f.equal("last close", rust.close(handle), 0)
-  clock.beforeTime = undefined
-  f.isTrue("the disk interrupted cleanup", mutex.held() && store[Head.DYING] !== 0)
-  mutex.drop()
+  queueClose(page, handle)
 }
 
 /** Try every unlocked step, including the release after rolling the write back. */
@@ -268,6 +254,31 @@ function compete(f: Findings, pages: number, takeLock: boolean): void {
 }
 
 const cases: Cases = {
+  "a long write and a deferred fill reclaim the last cache pages without a disk Worker"(f) {
+    for (const fill of [false, true]) {
+      const h = worldWith(256)
+      const { world } = h
+      const path = "/open/later"
+      const bytes = bytesOf(NEW, 5 * PAGE)
+      const source = standsFor(0)
+      world.make([{ kind: Making.LATER, path, mode: 0o666, size: bytes.length, source }])
+      const file = new OpenFile(f, world)
+      const { page, handle } = file
+      const row = fileRow(h, path)
+      const step = { row, file: page.files.identityOf(row), program: NO_PROGRAM, first: 0 }
+      const gone = new OpenFile(f, world, undefined, "/open/gone")
+      gone.write(bytesOf(OLD, 20 * PAGE), 0)
+      new Filler(f, h).fill()
+      f.equal("the cache is full", h.head(Head.PAGES_LEFT), 0)
+      f.equal("unlink", gone.page.rust.unlink("/open/gone", { acts: ActsAs.Itself }), 0)
+      queueClose(gone.page, gone.handle)
+      if (fill) f.equal("fill", page.rust.fill(step, { source, bytes }), 0)
+      else f.equal("write", page.rust.write(handle, bytes, 0), bytes.length)
+      f.equal("nothing left to free", h.head(Head.DYING), 0)
+      f.isTrue("all bytes arrived", isSame(world.root.read(fill ? path : NAME), bytes))
+      f.isWhole(h)
+    }
+  },
   [COMPETING](f) {
     for (const pages of [1, 5]) {
       compete(f, pages, false)

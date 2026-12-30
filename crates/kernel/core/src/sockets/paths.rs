@@ -9,11 +9,12 @@ use crate::making::Finding;
 use crate::names::new_name_by;
 use crate::outside::not_there;
 use crate::path::{Ending, Who};
+use crate::room::with_room;
 use crate::stat::{Head64, Question};
 use abi::Refusal;
 use abi::layout::{Domain, Errno, FileType, may, store};
 use ground::bytes::Bytes;
-use ground::edit::{Edit, edit};
+use ground::edit::Edit;
 use ground::host;
 use ground::ids::{InodeId, Node, SocketId};
 use ground::lock::{Outside, Quiet};
@@ -98,9 +99,9 @@ pub fn bind_to_path(
 ) -> Result<(), Refusal> {
     const EVERYTHING: u32 = 0o777;
     let ms = host::now(outside);
-    edit(outside, me.worker, |edit| {
+    let name = put_aside(me, bytes);
+    with_room::<false, _, _>(outside, me.worker, |edit| {
         let socket = local_at(me, fd)?;
-        let name = put_aside(me, bytes);
         let question = path_of(me, start, name).by(edit.quiet(), me)?;
         let made = make_named(
             edit,
@@ -133,9 +134,9 @@ pub fn bind_for(
     /// No descriptor.
     const AS_THE_PAGE_SAYS: i32 = -1;
     let ms = host::now(outside);
-    edit(outside, me.worker, |edit| {
+    let name = put_aside_from(me, 0, bytes);
+    with_room::<false, _, _>(outside, me.worker, |edit| {
         let socket = local_at(me, fd)?;
-        let name = put_aside_from(me, 0, bytes);
         let question = path_of(me, AS_THE_PAGE_SAYS, name).by(edit.quiet(), me)?;
         let question = Question {
             who: owner,

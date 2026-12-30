@@ -71,6 +71,7 @@ mod reads;
 mod ready;
 mod reopen;
 mod rights;
+mod room;
 mod rooted;
 mod saves;
 mod shares;
