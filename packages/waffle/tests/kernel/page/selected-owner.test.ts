@@ -4,11 +4,11 @@ import { TableOwner } from "../../../kernel/core/host/table-owner.ts"
 import { Bell } from "../../../kernel/lane/layout.ts"
 import { System } from "../../../kernel/page/system.ts"
 import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
-import { G, HOME, LANES, NO_BIRTH, PAGE_OWNER, W, WORKER_BASE } from "../../../kernel/tables/layout.ts"
+import { G, HOME, LANES, NO_BIRTH, NONE, PAGE_OWNER, W, WORKER_BASE, WorkerState } from "../../../kernel/tables/layout.ts"
 import { Condemned } from "../../../kernel/tables/process.ts"
 import { defaultSharedMemoryPlatform } from "../../../memory/platform.ts"
 import { SharedMemoryLedger } from "../../../memory/reservations.ts"
-import { BrokenTable, type CoreModules, Files, Kernel, PageInRust } from "../core.ts"
+import { BrokenTable, type CoreModules, Files, Kernel, PageInRust, RustCore } from "../core.ts"
 import { Core, buildOf, coreNamed } from "../core/builds.ts"
 import { CheckedCore } from "../core/checked.ts"
 import { coreFile } from "../core/files.ts"
@@ -158,3 +158,33 @@ test("a broken table with no wake ends the page and reports the same error once"
     await released(run)
   }
 })
+
+test.skipIf(selected === Core.TYPESCRIPT)(
+  "retiring an idle Worker depends on the Rust decision and changes its state",
+  async () => {
+    const run = await start()
+    const { kernel, core, memory, at } = run.system
+    const rust = core!.needed
+    const retire = spyOn(rust, "endResting")
+    try {
+      const worker = new TableOwner(memory, at, HOME)
+      const Implementation = selected === Core.RUST ? RustCore : CheckedCore
+      const host = new Implementation(rust.modules, worker)
+      host.beReady()
+      const stamp = kernel.restingSince(HOME)
+      expect(stamp).not.toBe(NONE)
+      const slot = host.createHost()
+      expect(slot).toBeGreaterThanOrEqual(0)
+      expect(kernel.retire(HOME, stamp)).toBe(false)
+      expect(host.end(slot, 0)).toBe(false)
+      expect(kernel.retire(HOME, stamp + 1)).toBe(false)
+      expect(kernel.retire(HOME, stamp)).toBe(true)
+      expect(kernel.words[WORKER_BASE + HOME * W.WORDS + W.State]).toBe(WorkerState.Dead)
+      expect(retire.mock.calls).toEqual([[HOME, stamp], [HOME, stamp + 1], [HOME, stamp]])
+    } finally {
+      retire.mockRestore()
+      await run.system.stop()
+      await released(run)
+    }
+  },
+)

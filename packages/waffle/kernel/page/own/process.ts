@@ -139,7 +139,8 @@ export class PageProcess {
     core?: PageInRust,
   ): Promise<PageProcess> {
     const made = await kernel.whenFree(
-      () => (core ? core.openProcess() : inTypeScript(kernel).createHost(kernel.worker, USER, USER)),
+      () =>
+        core ? core.openProcess() : inTypeScript(kernel).createHost(kernel.worker, USER, USER),
       undefined,
       () => signal.aborted,
     )
@@ -260,7 +261,9 @@ export class PageProcess {
           return inTypeScript(kernel).killGroup(pid, number)
         }),
       endTree: (number) =>
-        this.tell(pid, () => (rust ? rust.endApp(pid, number) : endApp(inTypeScript(kernel), pid, number))),
+        this.tell(pid, () =>
+          rust ? rust.endApp(pid, number) : endApp(inTypeScript(kernel), pid, number),
+        ),
     }
   }
   /** Its number may belong to another program when nobody of its tree is left. */
@@ -314,7 +317,9 @@ export class PageProcess {
     const { kernel, rust } = this
     const taken = await this.until(() => {
       const isLast = isEnough()
-      const next = rust ? rust.read(fd, most) : inTypeScript(kernel).update(() => this.takeHere(fd, most))
+      const next = rust
+        ? rust.read(fd, most)
+        : inTypeScript(kernel).update(() => this.takeHere(fd, most))
       return isLast && next === WOULD_BLOCK ? 0 : next
     })
     this.hasSpoken()
@@ -343,7 +348,9 @@ export class PageProcess {
   }
   private giveHere(fd: number, bytes: Uint8Array): number {
     const pipe = this.pipeOf(fd)
-    return pipe === NONE ? -Errno.BADF : inTypeScript(this.kernel).intoPipe(this.slot, pipe, false, bytes)
+    return pipe === NONE
+      ? -Errno.BADF
+      : inTypeScript(this.kernel).intoPipe(this.slot, pipe, false, bytes)
   }
   /**
    * Settled once nobody can read from a pipe that the page writes to, or at the next wake when `isEnough`. It may wait while
@@ -516,7 +523,12 @@ export class PageProcess {
   }
 }
 
-function startInTypeScript(owner: PageOwner, slot: number, request: Uint8Array, start: typeof startLocked): number {
+function startInTypeScript(
+  owner: PageOwner,
+  slot: number,
+  request: Uint8Array,
+  start: typeof startLocked,
+): number {
   const kernel = inTypeScript(owner)
   return kernel.update(() => start(kernel, slot, request))
 }
