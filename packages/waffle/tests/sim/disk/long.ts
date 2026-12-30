@@ -19,7 +19,11 @@ const seeds = (suites: readonly Suite[], count: number): readonly Part[] =>
   suites.map((suite) => seedsOf(suite, count))
 
 /** The same histories, including the two faults too rare for the short seed ranges. */
-export function searchParts(late: readonly [Suite, Suite, Suite, Suite, Suite], turns: readonly Suite[], leftOut: Suite): readonly Part[] {
+export function searchParts(
+  late: readonly [Suite, Suite, Suite, Suite, Suite],
+  turns: readonly Suite[],
+  leftOut: Suite,
+): readonly Part[] {
   return seeds(late, LATE).concat(
     seeds(turns, TURNS),
     seedsOf(leftOut, LEFT_OUT),

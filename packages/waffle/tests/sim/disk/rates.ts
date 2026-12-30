@@ -17,7 +17,9 @@ const { values, positionals } = parseArgs({
     suite: { type: "string", default: diskSuite.name },
   },
 })
-const suite = diskSuites.concat(beyondSuites, diskSuitesInRust, beyondInRust).find(({ name }) => name === values.suite)
+const suite = diskSuites
+  .concat(beyondSuites, diskSuitesInRust, beyondInRust)
+  .find(({ name }) => name === values.suite)
 if (!suite) throw new Error(`No suite ${values.suite}`)
 const [seconds = "10", ...chosen] = positionals
 const first = BigInt(values.first)

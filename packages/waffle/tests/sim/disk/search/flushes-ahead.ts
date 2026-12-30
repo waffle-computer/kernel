@@ -106,7 +106,8 @@ function afterLargeDeletion(): Recorder {
     const handle = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
     for (let i = 0; i < LARGE.PIECES; i++) {
       const piece = new Uint8Array(LARGE.PAGES * PAGE).fill(1)
-      if (store.write(handle, piece, i * piece.length) !== piece.length) throw new Error(`incomplete write of ${path}`)
+      if (store.write(handle, piece, i * piece.length) !== piece.length)
+        throw new Error(`incomplete write of ${path}`)
       // Memory has room for one of them.
       if (store.sync() !== 0) throw new Error(`${path} is not saved`)
     }

@@ -6,7 +6,7 @@ import { testLeftOut } from "../disk/left-out-tests.ts"
 import { testOrder } from "../disk/order-tests.ts"
 import { testPagesToCome } from "../disk/pages-to-come-tests.ts"
 import { diskSuiteWith, shortSuite } from "../disk/suite.ts"
-import {diskInRust, inRust, orderInRust, tornInRust} from "./disk-suites.ts"
+import { diskInRust, inRust, orderInRust, tornInRust } from "./disk-suites.ts"
 
 testNewVolume(diskInRust, orderInRust, tornInRust)
 testOldTree((change) => inRust(diskSuiteWith("disk-old-tree", change)))

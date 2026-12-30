@@ -28,6 +28,5 @@ export const volumeLayout = (size: number | Sizes, base = 0): KernelLayout => ({
 /** Behind the tables of a kernel. */
 export const joinedLayout = (size: number | Sizes): KernelLayout => volumeLayout(size, KERNEL.base)
 
-
 /** A simulated program writes at most this much in one call, on either core. */
 export const pagesPerWrite = ({ pages }: Sizes): number => Math.min(WRITE_PAGES, pages >> 4)

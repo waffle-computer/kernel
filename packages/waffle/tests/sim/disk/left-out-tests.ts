@@ -24,36 +24,36 @@ async function play({ suite, input, arrives, fault }: FirstSave, name?: string) 
 }
 
 export function testLeftOut(orderSuite: DiskSuite, shortSuite: DiskSuite): void {
-const saves: readonly FirstSave[] = [
-  {
-    name: "new contents arrive without the piece of the log behind them",
-    suite: orderSuite,
-    input: leftOutOnLooseDisk,
-    arrives: [Survival.ONLY, 1],
-    fault: doubtfulCommitSettles,
-  },
-  {
-    name: "new contents arrive one flush before the root record is safe",
-    suite: orderSuite,
-    input: leftOutOnLooseDisk,
-    arrives: [Survival.ONLY, 1],
-    fault: savesTooEarly,
-  },
-  {
-    name: "the file is shorter, and nothing else arrives",
-    suite: shortSuite,
-    input: leftOutAtTheEndOnLooseDisk,
-    arrives: [Survival.FIRST, 0],
-    fault: shorterBeforeRecord,
-  },
-]
-test.each(saves)(
-  "a saved file is still there when $name",
-  async (save) => {
-    expect(await play(save)).toBeUndefined()
-    const { name, caughtBy } = save.fault
-    expect((await play(save, name))?.property).toBe(caughtBy)
-  },
-  HANG_MS,
-)
+  const saves: readonly FirstSave[] = [
+    {
+      name: "new contents arrive without the piece of the log behind them",
+      suite: orderSuite,
+      input: leftOutOnLooseDisk,
+      arrives: [Survival.ONLY, 1],
+      fault: doubtfulCommitSettles,
+    },
+    {
+      name: "new contents arrive one flush before the root record is safe",
+      suite: orderSuite,
+      input: leftOutOnLooseDisk,
+      arrives: [Survival.ONLY, 1],
+      fault: savesTooEarly,
+    },
+    {
+      name: "the file is shorter, and nothing else arrives",
+      suite: shortSuite,
+      input: leftOutAtTheEndOnLooseDisk,
+      arrives: [Survival.FIRST, 0],
+      fault: shorterBeforeRecord,
+    },
+  ]
+  test.each(saves)(
+    "a saved file is still there when $name",
+    async (save) => {
+      expect(await play(save)).toBeUndefined()
+      const { name, caughtBy } = save.fault
+      expect((await play(save, name))?.property).toBe(caughtBy)
+    },
+    HANG_MS,
+  )
 }

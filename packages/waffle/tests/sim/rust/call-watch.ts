@@ -30,7 +30,10 @@ const MAPS_AT_ONCE = 2
  * the same sum, but for the last part.
  */
 const pagesForLongWrite = (at: KernelLayout): number =>
-  Math.max(4, at.pages >> 6) + (at.pages >> 4) + 2 * (pagesPerWrite(at) + MAPS_OF_STEP) + MAPS_AT_ONCE
+  Math.max(4, at.pages >> 6) +
+  (at.pages >> 4) +
+  2 * (pagesPerWrite(at) + MAPS_OF_STEP) +
+  MAPS_AT_ONCE
 
 /** What the tables say that a call can change. */
 interface Seen {

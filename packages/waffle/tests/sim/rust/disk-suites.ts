@@ -74,7 +74,7 @@ export const diskInRust: DiskSuite = {
 export const promptInRust = { ...inRust(promptSuite), mutants: diskInRust.mutants }
 export const orderInRust = inRust(orderSuite)
 export const beyondInRust = looseSuites.map(inRust)
-export const tornInRust = [inRust(tornSuites[0]),inRust(tornSuites[1])] as const
+export const tornInRust = [inRust(tornSuites[0]), inRust(tornSuites[1])] as const
 const volumes: readonly Suite[] = [diskInRust, promptInRust, orderInRust]
 export const diskSuitesInRust = volumes.concat(tornInRust, searchesInRust)
 

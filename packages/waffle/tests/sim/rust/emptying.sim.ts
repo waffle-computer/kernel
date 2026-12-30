@@ -19,9 +19,13 @@ function unexpected(): never {
 }
 const noDisk = { serve: unexpected, save: unexpected }
 function callsFor(length: number) {
-  const tables = rustTables(core, (rule, holds, cause, detail) => {
-    if (!holds) throw new Error(`${rule}: ${cause} (${detail})`)
-  }, at)
+  const tables = rustTables(
+    core,
+    (rule, holds, cause, detail) => {
+      if (!holds) throw new Error(`${rule}: ${cause} (${detail})`)
+    },
+    at,
+  )
   const { memory } = tables
   formatFiles(memory, at, Durable.NO)
   const reads = tables.callsWith(noDisk)
@@ -91,7 +95,9 @@ function world(there: number): World {
   first = 0
   return {
     empties: {
-      set afterStep(step: () => void) { empties.afterStep = step },
+      set afterStep(step: () => void) {
+        empties.afterStep = step
+      },
       empty,
       shorten: (size) => shorten(empties, size),
     },
@@ -112,7 +118,7 @@ test("a file of the longest size with few pages is emptied at once", () => {
   empties.afterStep = () => void steps++
   empty()
   expect(steps).toBeLessThanOrEqual(Math.ceil(PAGES / STEP_PAGES))
-  const {size, aux} = facts()
+  const { size, aux } = facts()
   expect([size, aux]).toEqual([0, 0])
   audit()
 })

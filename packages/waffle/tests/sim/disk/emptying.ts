@@ -14,10 +14,10 @@ export const PATH = "/late"
 export const LONGEST = 4 * 2 ** 30
 
 export interface World {
- readonly empties: { afterStep?: () => void; empty(): void; shorten(size: number): void }
- fill(steps: number): void
- shorten(size: number): void
- look(): Uint8Array | undefined
+  readonly empties: { afterStep?: () => void; empty(): void; shorten(size: number): void }
+  fill(steps: number): void
+  shorten(size: number): void
+  look(): Uint8Array | undefined
 }
 type MakeWorld = (there: number) => World
 function expectNoHole(bytes: Uint8Array | undefined): void {
@@ -31,7 +31,11 @@ const LEADS = [0, 1, 4, 8, FILL_STEPS - 1]
 /** With more steps than that, neither gets done. */
 const STEPS_MOST = 200
 
-function each(world: MakeWorld, there: number, use: (world: World, pace: number, name: string) => void): void {
+function each(
+  world: MakeWorld,
+  there: number,
+  use: (world: World, pace: number, name: string) => void,
+): void {
   for (const lead of LEADS) {
     for (const pace of PACES) {
       const made = world(there)
@@ -67,30 +71,42 @@ function interruptEmptying(world: MakeWorld, there: number, last: number): void 
 }
 
 function finishes(world: MakeWorld, there: number): void {
-  test(`both come to an end, and the file is empty, with ${there} steps from before`, () => {
-    each(world, there, ({ empties, fill, look }, pace, name) => {
-      let steps = 0
-      empties.afterStep = () => {
-        if (steps++ > STEPS_MOST) throw new Error(`neither gets done: ${name}`)
-        fill(pace)
-        expectNoHole(look())
-      }
-      empties.empty()
-      fill(FILL_STEPS + 1)
-      expect(look()).toEqual(new Uint8Array(0))
-    })
-  }, HANG_MS)
+  test(
+    `both come to an end, and the file is empty, with ${there} steps from before`,
+    () => {
+      each(world, there, ({ empties, fill, look }, pace, name) => {
+        let steps = 0
+        empties.afterStep = () => {
+          if (steps++ > STEPS_MOST) throw new Error(`neither gets done: ${name}`)
+          fill(pace)
+          expectNoHole(look())
+        }
+        empties.empty()
+        fill(FILL_STEPS + 1)
+        expect(look()).toEqual(new Uint8Array(0))
+      })
+    },
+    HANG_MS,
+  )
 
   for (const last of [1, 2]) {
-    test(`emptying ends after step ${last}, with ${there} steps from before`, () => {
-      interruptEmptying(world, there, last)
-    }, HANG_MS)
+    test(
+      `emptying ends after step ${last}, with ${there} steps from before`,
+      () => {
+        interruptEmptying(world, there, last)
+      },
+      HANG_MS,
+    )
   }
 }
 
 export function testEmptying(world: MakeWorld): void {
-for (const there of [0, FILL_STEPS - 1]) finishes(world, there)
-test("one that shortens the file to a part meets one that empties it, and one that fills it", () => shortenWhileFilling(world), HANG_MS)
+  for (const there of [0, FILL_STEPS - 1]) finishes(world, there)
+  test(
+    "one that shortens the file to a part meets one that empties it, and one that fills it",
+    () => shortenWhileFilling(world),
+    HANG_MS,
+  )
 }
 function shortenWhileFilling(world: MakeWorld): void {
   const PART = 3 * PAGE + 100

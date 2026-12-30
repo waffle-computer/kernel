@@ -79,7 +79,13 @@ function inTypeScript(file: DiskFile, sizes: Sizes): Mounted {
 }
 
 /** One write in a history can need several trips through the page's staging area. */
-function writeAll(calls: Calls, handle: number, bytes: Uint8Array, at: number, most: number): number {
+function writeAll(
+  calls: Calls,
+  handle: number,
+  bytes: Uint8Array,
+  at: number,
+  most: number,
+): number {
   let written = 0
   do {
     const left = bytes.subarray(written, written + most)

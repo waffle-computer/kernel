@@ -30,7 +30,8 @@ export function write(store: SearchStore, path: string, value: number): void {
   if (!(h > 0)) throw new Error(`cannot open ${path}: ${h}`)
   const count = store.write(h, new Uint8Array(PAGE).fill(value), 0)
   const closed = store.close(h)
-  if (count !== PAGE || closed !== 0) throw new Error(`${path} wrote ${count} bytes and closed with ${closed}`)
+  if (count !== PAGE || closed !== 0)
+    throw new Error(`${path} wrote ${count} bytes and closed with ${closed}`)
 }
 export function save(store: SearchStore, path: string, value: number): void {
   write(store, path, value)

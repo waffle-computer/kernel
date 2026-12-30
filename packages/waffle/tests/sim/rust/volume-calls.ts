@@ -323,11 +323,7 @@ class CallsInRust implements Calls {
     return this.made("fill", () => this.files.fill(filling, { bytes, source }), true)
   }
   /** Each step has to know how long the contents are. Only the last one hears that some are missing. */
-  private fillStep(
-    waiting: Stat,
-    given: Uint8Array,
-    { first }: Bringing,
-  ): number {
+  private fillStep(waiting: Stat, given: Uint8Array, { first }: Bringing): number {
     const most = this.tables.at.pages / PARTS_OF_A_STEP
     const canBeLast = (first + most) * PAGE >= given.length
     const bytes = canBeLast ? given : lengthened(given, waiting.size)

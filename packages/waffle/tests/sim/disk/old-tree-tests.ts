@@ -15,28 +15,28 @@ const ONE_BY_ONE: Mutant = {
   replace: "",
 }
 export function testOldTree(make: (change: Mutant) => DiskSuite): void {
-const suite = { ...make(ONE_BY_ONE), mutants: [OLD_TREE_READ] }
+  const suite = { ...make(ONE_BY_ONE), mutants: [OLD_TREE_READ] }
 
-test(
-  "a program reads what it has written when the file ended before the tree had the new places",
-  async () => {
-    const report = await runInput(await prepareSubject(suite), treeLacksPlaces)
-    expect(report.violation).toBeUndefined()
-    expect(report.verdict).toBe(Verdict.PASSED)
-    expect(turnsOf(report).filter(({ missed }) => missed > 0)).toEqual([])
-  },
-  HANG_MS,
-)
+  test(
+    "a program reads what it has written when the file ended before the tree had the new places",
+    async () => {
+      const report = await runInput(await prepareSubject(suite), treeLacksPlaces)
+      expect(report.violation).toBeUndefined()
+      expect(report.verdict).toBe(Verdict.PASSED)
+      expect(turnsOf(report).filter(({ missed }) => missed > 0)).toEqual([])
+    },
+    HANG_MS,
+  )
 
-test(
-  "there it is found when the tree is read as it is",
-  async () => {
-    const { violation } = await runInput(
-      await prepareSubject(suite, OLD_TREE_READ.name),
-      treeLacksPlaces,
-    )
-    expect(violation?.property).toBe(OLD_TREE_READ.caughtBy)
-  },
-  HANG_MS,
-)
+  test(
+    "there it is found when the tree is read as it is",
+    async () => {
+      const { violation } = await runInput(
+        await prepareSubject(suite, OLD_TREE_READ.name),
+        treeLacksPlaces,
+      )
+      expect(violation?.property).toBe(OLD_TREE_READ.caughtBy)
+    },
+    HANG_MS,
+  )
 }

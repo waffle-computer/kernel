@@ -15,8 +15,6 @@ import { newStat, OpenFlag, ROOT_INO } from "../../../kernel/tables/files.ts"
 const at = kernelLayout({ processes: 32, pipes: 16, blocks: 32, rows: 64, pages: 2048 })
 const Row = { EMPTIES: 2, FILLS: 3, LOOKS: 4 } as const
 
-
-
 /** Fills the file with as many steps as it may, and then waits, as when the disk has to make room. */
 class Filler extends Files {
   private budget = Infinity
@@ -60,7 +58,9 @@ function world(there: number): World {
   const fills = new Filler(memory, at, Row.FILLS)
   return {
     empties: {
-      set afterStep(step: () => void) { empties.afterStep = step },
+      set afterStep(step: () => void) {
+        empties.afterStep = step
+      },
       empty: () => empty(empties),
       shorten: (size) => shorten(empties, row, size),
     },
