@@ -7,6 +7,7 @@ import type { WorkerInRust } from "./worker-in-rust.ts"
 
 export class WorkerFiles {
   private readonly queue = new DiskQueue()
+  readonly memory
   readonly at
   readonly w
   readonly questions
@@ -16,6 +17,7 @@ export class WorkerFiles {
     private readonly kernel: WorkerInRust,
     private readonly core: RustCore,
   ) {
+    this.memory = kernel.memory
     this.at = kernel.at
     this.w = kernel.words.subarray(this.at.base)
     this.lock = kernel.mutex

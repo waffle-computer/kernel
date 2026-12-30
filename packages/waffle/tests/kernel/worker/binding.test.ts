@@ -55,6 +55,7 @@ for (const number of [NUMBER, LANES]) {
       const { kernel, files } = join(BIRTH)!
       expect(area.every((byte) => byte === 0)).toBe(true)
       expect(files.lock).toBe(kernel.mutex)
+      expect(files.memory).toBe(kernel.memory)
       expect(files.at).toBe(at)
       expect(files.w.buffer).toBe(kernel.words.buffer)
       expect(files.w.byteOffset).toBe(at.base * Int32Array.BYTES_PER_ELEMENT)
