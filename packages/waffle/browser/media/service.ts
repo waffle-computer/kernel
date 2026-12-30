@@ -30,7 +30,7 @@ import {
 } from "./protocol.js"
 import { MediaSlotTable, rangeKeyOf, type MediaCodecSlot } from "./slots.js"
 import {
-  announceInputRoom,
+  announceRoom,
   announceProbeRoom,
   handleCodecClose,
   handleCodecConfigure,
@@ -389,7 +389,7 @@ export class MediaService {
     announceProbeRoom(opsCtx)
     for (const slot of this.#slots.connectionSlots(conn.key)) {
       pumpSlotEncodedOutputs(opsCtx, slot)
-      announceInputRoom(opsCtx, slot)
+      announceRoom(opsCtx, slot)
     }
   }
 
