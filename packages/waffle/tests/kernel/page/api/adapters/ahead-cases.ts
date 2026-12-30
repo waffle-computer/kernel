@@ -70,6 +70,23 @@ async function untilAsked(adapter: string): Promise<void> {
 const say = async ({ runtime }: Place): Promise<string> =>
   textOf((await runtime.run(JS, SAYS)).stdout.bytes)
 
+/** From here on the browser's hashes come only once they are let go. */
+function holdHashes() {
+  const { subtle } = crypto
+  const digest = subtle.digest.bind(subtle)
+  const [asked, held] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+  subtle.digest = async (...given) => {
+    asked.resolve()
+    await held.promise
+    return digest(...given)
+  }
+  const letGo = (): void => {
+    subtle.digest = digest
+    held.resolve()
+  }
+  return { asked: asked.promise, letGo }
+}
+
 export const aheadCases: readonly PageCase[] = [
   {
     name: "a program with an adapter that is loaded ahead has its Workers before its first start, and starts again and again",
@@ -198,10 +215,10 @@ export const aheadCases: readonly PageCase[] = [
   },
   {
     name: "a runtime that ends while such a program is loaded ahead leaves no Worker and no timer",
-    right: MOMENTS_MS.map(() => [0, 0]),
+    right: MOMENTS_MS.map(() => [0, []]),
     async got(place) {
       await place.runtime.dispose()
-      const left: (readonly number[])[] = []
+      const left: unknown[] = []
       for (const ms of MOMENTS_MS) {
         const watch = new Watch()
         try {
@@ -210,12 +227,31 @@ export const aheadCases: readonly PageCase[] = [
           await sleep(ms)
           await own.runtime.dispose()
           await sleep(LAST_LOOK_MS)
-          left.push([watch.workers.size, watch.timers.size])
+          left.push([watch.workers.size, Array.from(watch.timers.values())])
         } finally {
           watch.stop()
         }
       }
       return left
+    },
+  },
+  {
+    name: "a runtime that ends while the browser hashes its programs leaves no Worker and no timer",
+    right: [0, []],
+    async got(place) {
+      await place.runtime.dispose()
+      const watch = new Watch()
+      const hashes = holdHashes()
+      try {
+        const own = new Place()
+        await hashes.asked
+        await own.runtime.dispose()
+        await sleep(LAST_LOOK_MS)
+        return [watch.workers.size, Array.from(watch.timers.values())]
+      } finally {
+        hashes.letGo()
+        watch.stop()
+      }
     },
   },
 ]
