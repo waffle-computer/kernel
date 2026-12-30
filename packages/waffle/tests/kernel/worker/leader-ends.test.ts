@@ -243,22 +243,32 @@ function boundLooks({ kernel }: Thread): () => number {
   }
   return () => looks
 }
+/** What JavaScriptCore says when a module stops itself. */
+const TRAP = "Unreachable code should not be executed"
+/** What `work` throws. */
+function thrownBy(work: () => void): unknown {
+  try {
+    work()
+  } catch (error) {
+    return error
+  }
+  throw new Error("it threw nothing")
+}
 test("a thread that has left can't leave again, and that doesn't keep the lock", () => {
   const all = scene()
   const { page, first, second } = all
   const again = (): void => endProcess(second.kernel, second.slot, THREAD_OVER)
   again()
-  if (second.kernel.core) {
-    // It reads the list in Rust, which has no hook and no text of its own.
-    const trap = /^Unreachable code should not be executed(?: \(evaluating .*\))?$/
-    expect(again).toThrow(WebAssembly.RuntimeError)
-    expect(again).toThrow(trap)
-  } else {
-    const looks = boundLooks(second)
-    expect(again).toThrow(`thread ${second.slot} is not in the list of process ${first.slot}`)
-    expect(looks()).toBeGreaterThan(0)
-  }
+  // It reads the list in Rust, which has no hook and no text of its own.
+  const looks = second.kernel.core ? undefined : boundLooks(second)
+  // Only once: another try would give back a lock that this one has kept.
+  const error = thrownBy(again)
   expect(page.mutex.holder).toBe(0)
+  expect(error).toBeInstanceOf(looks ? Error : WebAssembly.RuntimeError)
+  expect((error as Error).message).toBe(
+    looks ? `thread ${second.slot} is not in the list of process ${first.slot}` : TRAP,
+  )
+  if (looks) expect(looks()).toBeGreaterThan(0)
   expect(auditKernel(page)).toEqual([])
   sendFromPage(all, KILL)
   for (const thread of [first, all.third]) leave(thread)
