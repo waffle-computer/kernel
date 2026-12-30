@@ -240,6 +240,7 @@
     "@vitest/browser": "5.1.2",
     "@vitest/browser-webdriverio": "5.0.0",
     "github-slugger": "2.0.0",
+    "older-runtime": "https://registry.npmjs.org/@waffle-os/runtime/-/runtime-0.0.212.tgz",
     "oxc-parser": "0.163.0",
     "playwright": "^1.66.1",
     "playwright-core": "1.66.1",
