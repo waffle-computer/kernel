@@ -64,7 +64,10 @@ function lifecycle(calls: GroupCalls): asserts calls is Calls {
     "mapping_next" in calls &&
     "mapping_busy" in calls &&
     "mapping_fill" in calls &&
-    "mapping_split" in calls &&
+    "mapping_split" in calls
+  ))
+    throw new Error("missing mapping exports")
+  if (!(
     "pass_memory" in calls &&
     "pass_kept" in calls &&
     "prepare_exec" in calls &&
