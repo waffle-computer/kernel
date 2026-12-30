@@ -12,17 +12,17 @@ import { joinApp, leaveApp } from "./apps.ts"
 import { CONTINUED, SENT, stoppedBy } from "../../../abi/child-status.ts"
 import { afterEnd, beFirst, endEverybody, forceStop, heirOf, isSpared, reboot, signalEverybody } from "./first.ts"
 import { leaveGroups, release, resume, STOPS, setpgid, setsid, signalGroup, standsStill, stop } from "./jobs.ts"
-import { Access, asleepAt, BLOCK_BASE, BLOCK_BYTES, ChildNews, descriptorsIn, Doing, Errno, exited, F, FD_CLOEXEC, FD_FILE, FD_PREOPEN, FILE_ACCESS, FILE_BASE, FIRST_PID, FIRST_UMASK, FileKind, FIRST_ADDED_KIND, Futex, G, I, isStored, Kept, Job, KEPT_BLOCKS, KNOWN_BASE, KNOWN_WORDS, LEAVING, M, MAIN_THREAD, MASK_WORDS, MAX_FILES, MAX_MEMORIES, MAX_SIGNAL, LAST_PID, MAX_TERMINALS, MAX_THREADS, MAX_WORKERS, MEMORY_BASE, MemoryState, NO_BIRTH, NONE, P, PIPE_BASE, PIPE_BUF, PROC_BASE, ProcState, QUEUE_BASE, ROOT_UID, Signal, signalIn, signaled, SMALL_PIPE_BYTES, T, TERMINAL_BASE, TERMIOS_WORDS, THREAD_OVER, W, WORKER_BASE, WorkerState, WOULD_BLOCK, WORD_BYTES } from "../../../tables/layout.ts"
+import { Access, asleepAt, BLOCK_BASE, BLOCK_BYTES, ChildNews, descriptorsIn, Errno, exited, F, FD_CLOEXEC, FD_FILE, FD_PREOPEN, FILE_ACCESS, FILE_BASE, FIRST_PID, FIRST_UMASK, FileKind, FIRST_ADDED_KIND, Futex, G, I, isStored, Kept, Job, KEPT_BLOCKS, KNOWN_BASE, KNOWN_WORDS, LEAVING, M, MAIN_THREAD, MASK_WORDS, MAX_FILES, MAX_MEMORIES, MAX_SIGNAL, LAST_PID, MAX_TERMINALS, MAX_THREADS, MAX_WORKERS, MEMORY_BASE, MemoryState, NO_BIRTH, NONE, P, PIPE_BASE, PIPE_BUF, PROC_BASE, ProcState, QUEUE_BASE, ROOT_UID, Signal, signalIn, signaled, SMALL_PIPE_BYTES, T, TERMINAL_BASE, TERMIOS_WORDS, THREAD_OVER, W, WORKER_BASE, WorkerState, WOULD_BLOCK, WORD_BYTES } from "../../../tables/layout.ts"
 import { beganIn, type KernelLayout } from "../../../tables/memory.ts"
 import { tellOfLife } from "./process-files.ts"
 import { Life } from "../../../tables/rows.ts"
 import type { HostCalls, PipePair } from "../../../core/host-calls.ts"
-import { LongTime, longTime, stepsOf, TIME_UNITS } from "../../../core/long-times.ts"
+import { LongTime, stepsOf, TIME_UNITS } from "../../../core/long-times.ts"
 import { Answer, JobFor, WaitHow } from "../../../core/shared-numbers.ts"
 import type { Runs } from "../../../tables/commands.ts"
 import { ring } from "../../../lane/layout.ts"
 import { PIPE_TAG, QUARANTINE_TAG, MaskChange, Disposition, WaitEvent, WaitFor, Ready, WaitResult, type MemoryNeeds, type MemoryLimits, type MemoryRoom, type JobRequest, type ChildStart, type BellOf } from "../../../tables/process.ts"
-import { knownAt, queueClock, Scheduler } from "../../../core/scheduler.ts"
+import { byteOf, knownAt, queueClock, Scheduler } from "../../../core/scheduler.ts"
 const WORD_BITS = 32
 
 /** Blocks from `first` up to `end`. */
@@ -41,9 +41,6 @@ const lowest = (mask: number) => 31 - Math.clz32(mask & -mask)
 function eachOf(mask: number, base: number, on: (index: number) => void): void {
   for (let left = mask; left !== 0; left &= left - 1) on(base + lowest(left))
 }
-
-/** The byte beside the word of one of its times. */
-const byteOf = (slot: number, which: LongTime): number => (rowOf(slot) + P.LongTimes) * WORD_BYTES + which
 
 const bitOf = (signal: number) => 1 << signal
 
@@ -156,8 +153,6 @@ export class Kernel extends Scheduler {
   readonly commands: Commands
   private readonly log: number
   private readonly count: number
-  /** Milliseconds for which programs have run in this Worker, or `NONE` before the first. */
-  private ranMs = NONE
   /** Words that change by one after the unlock, and wake who sleeps on them. */
   readonly wakes: number[] = []
   /** When the system began, as `sharedNow` counts. */
@@ -296,8 +291,6 @@ export class Kernel extends Scheduler {
     Atomics.or(words, WORKER_BASE + worker * W.WORDS + W.Woken + (slot >>> 5), 1 << (slot % WORD_BITS))
     this.wakeWorker(worker)
   }
-  /** The process that was told first when `takeWoken` last had several. */
-  private firstWoken = 0
   /**
    * Calls `on` for each process here that another Worker has woken since the last time, however many wait. Whoever goes on first
    * may take all that the others were woken for too, so it begins behind the one that was first the last time.
@@ -324,19 +317,6 @@ export class Kernel extends Scheduler {
     }
     if (first !== last) this.firstWoken = first
   }
-  private takeFrom(core: HostCalls, on: (slot: number) => void): void {
-    let [first, last] = [NONE, this.firstWoken]
-    // Others may keep waking processes here. They move this Worker's wake word again, so it comes back for those.
-    for (let left = this.at.maskWords * WORD_BITS; left > 0; left--) {
-      const slot = core.takeWoken(last)
-      if (slot === NONE) break
-      if (first === NONE) first = slot
-      last = slot
-      on(slot)
-    }
-    if (first !== NONE && first !== last) this.firstWoken = first
-  }
-
   wakeWorker(worker: number): void {
     const at = WORKER_BASE + worker * W.WORDS + W.Wake
     Atomics.add(this.words, at, 1)
@@ -399,21 +379,6 @@ export class Kernel extends Scheduler {
       this.mutex.drop()
     }
     this.flush()
-  }
-
-  /** One line per process and Worker, for a hang. */
-  describe(): string[] {
-    const lines: string[] = [`lock ${this.mutex.holder}`]
-    for (let slot = 0, end = this.procHigh; slot < end; slot++) {
-      if (this.proc(slot, P.State) === ProcState.Free) continue
-      lines.push(`${slot}: State ${this.proc(slot, P.State)}, Status ${this.proc(slot, P.Status)}, Pid ${this.proc(slot, P.Pid)}, Parent ${this.proc(slot, P.Parent)}, Home ${this.proc(slot, P.Home)}, Worker ${this.proc(slot, P.Worker)}, Kill ${this.proc(slot, P.Kill)}, Pending ${this.proc(slot, P.Pending)}, Blocked ${this.proc(slot, P.Blocked)}, Caught ${this.proc(slot, P.Caught)}, Job ${this.proc(slot, P.Job)}, Wake ${this.proc(slot, P.Wake)}, Suspended ${this.proc(slot, P.Suspended)}, Critical ${this.proc(slot, P.Critical)}, Threads ${this.proc(slot, P.Threads)}, Futex ${this.proc(slot, P.Futex)}, Exit ${this.proc(slot, P.Exit)}, Still ${this.proc(slot, P.Still)}, Active ${this.proc(slot, P.Active)}`)
-    }
-    for (let worker = 0; worker < MAX_WORKERS; worker++) {
-      const row = WORKER_BASE + worker * W.WORDS
-      if (this.words[row + W.State]) lines.push(`worker ${worker}: state ${this.words[row + W.State]}, wake ${this.words[row + W.Wake]}, doing ${Doing[this.words[row + W.Doing]!]}`)
-    }
-    lines.push(`disk Worker: doing ${Doing[this.words[G.DiskDoing]!]}`)
-    return lines
   }
 
   // Memory that belongs to a Worker, not to a process
@@ -1861,9 +1826,7 @@ export class Kernel extends Scheduler {
    * unless it has none here. No lock: only the thread's own Worker says this, and not after it has handed the process over.
    */
   ran(slot: number, units: number, moreMs = 0, pages = NONE): void {
-    this.ranMs = (this.ranMs === NONE ? this.ranIn(this.worker) : this.ranMs) + moreMs
-    // Rounded up, so that no process has run for longer than all Workers together.
-    const allMs = Math.ceil(this.ranMs)
+    const allMs = this.elapsed(moreMs)
     if (this.core?.ran(slot, allMs, units, pages)) return
     this.words[WORKER_BASE + this.worker * W.WORDS + W.Ran] = allMs
     this.setTime(slot, units)
@@ -1879,25 +1842,6 @@ export class Kernel extends Scheduler {
   /** The same in milliseconds, for a program that asks. */
   runTime(slot: number, all: boolean): number {
     return this.core?.runTime(slot, all) ?? this.timeOf(slot, all) / TIME_UNITS
-  }
-  /** The time that a thread has run, or with `all` every thread of its process, in units of 0.01 ms. */
-  timeOf(slot: number, all: boolean): number {
-    if (!all) return this.longTime(slot, P.Cpu, LongTime.Cpu)
-    const home = this.proc(slot, P.Home)
-    let sum = this.longTime(home, P.CpuPast, LongTime.Past)
-    for (let at = home; at !== NONE; at = this.nextThread(at)) sum += this.longTime(at, P.Cpu, LongTime.Cpu)
-    return sum
-  }
-  /** The time of the children that the process of a thread has waited for, with that of their own children. */
-  childrenTime(slot: number): number {
-    return this.longTime(this.proc(slot, P.Home), P.CpuChildren, LongTime.Children)
-  }
-  private longTime(slot: number, field: P, which: LongTime): number {
-    return longTime(this.proc(slot, field), this.bytes[byteOf(slot, which)]!)
-  }
-  /** Milliseconds for which programs have run in a Worker. */
-  ranIn(worker: number): number {
-    return this.words[WORKER_BASE + worker * W.WORDS + W.Ran]!
   }
   /**
    * What to tell as the machine's idle time, in ticks. Programs run by the clock on the wall, so with more Workers than
@@ -2181,22 +2125,6 @@ export class Kernel extends Scheduler {
   setMemoryPages(memory: number, pages: number): void {
     if (!this.core?.setMemoryPages(memory, pages)) Atomics.store(this.words, MEMORY_BASE + memory * M.WORDS + M.Pages, pages)
   }
-  /** Makes the program in a memory larger. `reserve` makes room for that many pages, or throws. Answers the old size, or -1. */
-  growMemory(memory: number, delta: number, reserve: (pages: number) => void): number {
-    const at = MEMORY_BASE + memory * M.WORDS
-    for (;;) {
-      const pages = this.memoryPages(memory)
-      const wanted = pages + (delta >>> 0)
-      if (wanted > this.words[at + M.Maximum]!) return -1
-      try {
-        reserve(wanted)
-      } catch {
-        return -1
-      }
-      if (this.core?.growMemory(memory, pages, wanted) ?? Atomics.compareExchange(this.words, at + M.Pages, pages, wanted) === pages) return pages
-    }
-  }
-
   // Waiting
 
   /** `slot` waits until the disk Worker has answered somebody. */

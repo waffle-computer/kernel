@@ -1,9 +1,14 @@
 /** Scheduling decisions see the same table rows on either core. Only the chosen core may claim the job. */
+import type { HostCalls } from "./host-calls.ts"
+import { longTime, LongTime } from "./long-times.ts"
 import { sharedNow } from "../../store/clock.ts"
 import { rowOf } from "../tables/apps.ts"
-import { G, Kept, Job, KNOWN_BASE, KNOWN_WORDS, Knows, LANES, M, MAX_WORKERS, MEMORY_BASE, NO_BIRTH, NONE, P, PROC_BASE, ProcState, PROGRAM_WORDS, QUEUE_BASE, Signal, T, W, WORKER_BASE, WorkerState, WOULD_BLOCK } from "../tables/layout.ts"
+import { Doing, WORD_BYTES, G, Kept, Job, KNOWN_BASE, KNOWN_WORDS, Knows, LANES, M, MAX_WORKERS, MEMORY_BASE, NO_BIRTH, NONE, P, PROC_BASE, ProcState, PROGRAM_WORDS, QUEUE_BASE, Signal, T, W, WORKER_BASE, WorkerState, WOULD_BLOCK } from "../tables/layout.ts"
 import type { JobRequest } from "../tables/process.ts"
 import { TableOwner } from "./table-owner.ts"
+
+/** The byte beside the word of one of its times. */
+export const byteOf = (slot: number, which: LongTime): number => (rowOf(slot) + P.LongTimes) * WORD_BYTES + which
 
 const WORD_BITS = 32
 /** What a Worker has to know about a program for a job of `kind`. */
@@ -25,6 +30,10 @@ const START_PATIENCE_MS = 1000
 export const queueClock = (): number => sharedNow() | 0
 
 export class Scheduler extends TableOwner {
+  /** First slot visited the last time more than one process woke up. */
+  protected firstWoken = 0
+  /** Milliseconds for which programs have run in this Worker, or `NONE` before the first. */
+  private ranMs = NONE
   /** Runs when another Worker has no memory for a program. `isExhausted` when it was the engine that had none. */
   onStarving: ((isExhausted: boolean) => void) | undefined
   /** What `G.Starving` and `G.Exhausted` were when this Worker last gave up its own. */
@@ -336,5 +345,73 @@ export class Scheduler extends TableOwner {
       from: words[row + P.JobFrom]!,
     }
     return job
+  }
+  protected takeFrom(core: HostCalls, on: (slot: number) => void): void {
+    let [first, last] = [NONE, this.firstWoken]
+    // Others may keep waking processes here. They move this Worker's wake word again, so it comes back for those.
+    for (let left = this.at.maskWords * WORD_BITS; left > 0; left--) {
+      const slot = core.takeWoken(last)
+      if (slot === NONE) break
+      if (first === NONE) first = slot
+      last = slot
+      on(slot)
+    }
+    if (first !== NONE && first !== last) this.firstWoken = first
+  }
+
+  /** Makes the program in a memory larger. `reserve` makes room for that many pages, or throws. Answers the old size, or -1. */
+  growMemory(memory: number, delta: number, reserve: (pages: number) => void): number {
+    const at = MEMORY_BASE + memory * M.WORDS
+    for (;;) {
+      const pages = this.memoryPages(memory)
+      const wanted = pages + (delta >>> 0)
+      if (wanted > this.words[at + M.Maximum]!) return -1
+      try {
+        reserve(wanted)
+      } catch {
+        return -1
+      }
+      if (this.core?.growMemory(memory, pages, wanted) ?? Atomics.compareExchange(this.words, at + M.Pages, pages, wanted) === pages) return pages
+    }
+  }
+
+  /** The time that a thread has run, or with `all` every thread of its process, in units of 0.01 ms. */
+  timeOf(slot: number, all: boolean): number {
+    if (!all) return this.longTime(slot, P.Cpu, LongTime.Cpu)
+    const home = this.proc(slot, P.Home)
+    let sum = this.longTime(home, P.CpuPast, LongTime.Past)
+    for (let at = home; at !== NONE; at = this.nextThread(at)) sum += this.longTime(at, P.Cpu, LongTime.Cpu)
+    return sum
+  }
+  /** The time of the children that the process of a thread has waited for, with that of their own children. */
+  childrenTime(slot: number): number {
+    return this.longTime(this.proc(slot, P.Home), P.CpuChildren, LongTime.Children)
+  }
+  private longTime(slot: number, field: P, which: LongTime): number {
+    return longTime(this.proc(slot, field), this.bytes[byteOf(slot, which)]!)
+  }
+  /** Milliseconds for which programs have run in a Worker. */
+  ranIn(worker: number): number {
+    return this.words[WORKER_BASE + worker * W.WORDS + W.Ran]!
+  }
+  protected elapsed(moreMs: number): number {
+    this.ranMs = (this.ranMs === NONE ? this.ranIn(this.worker) : this.ranMs) + moreMs
+    // Rounded up, so that no process has run for longer than all Workers together.
+    return Math.ceil(this.ranMs)
+  }
+
+  /** One line per process and Worker, for a hang. */
+  describe(): string[] {
+    const lines: string[] = [`lock ${this.mutex.holder}`]
+    for (let slot = 0, end = this.procHigh; slot < end; slot++) {
+      if (this.proc(slot, P.State) === ProcState.Free) continue
+      lines.push(`${slot}: State ${this.proc(slot, P.State)}, Status ${this.proc(slot, P.Status)}, Pid ${this.proc(slot, P.Pid)}, Parent ${this.proc(slot, P.Parent)}, Home ${this.proc(slot, P.Home)}, Worker ${this.proc(slot, P.Worker)}, Kill ${this.proc(slot, P.Kill)}, Pending ${this.proc(slot, P.Pending)}, Blocked ${this.proc(slot, P.Blocked)}, Caught ${this.proc(slot, P.Caught)}, Job ${this.proc(slot, P.Job)}, Wake ${this.proc(slot, P.Wake)}, Suspended ${this.proc(slot, P.Suspended)}, Critical ${this.proc(slot, P.Critical)}, Threads ${this.proc(slot, P.Threads)}, Futex ${this.proc(slot, P.Futex)}, Exit ${this.proc(slot, P.Exit)}, Still ${this.proc(slot, P.Still)}, Active ${this.proc(slot, P.Active)}`)
+    }
+    for (let worker = 0; worker < MAX_WORKERS; worker++) {
+      const row = WORKER_BASE + worker * W.WORDS
+      if (this.words[row + W.State]) lines.push(`worker ${worker}: state ${this.words[row + W.State]}, wake ${this.words[row + W.Wake]}, doing ${Doing[this.words[row + W.Doing]!]}`)
+    }
+    lines.push(`disk Worker: doing ${Doing[this.words[G.DiskDoing]!]}`)
+    return lines
   }
 }
