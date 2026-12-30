@@ -13,7 +13,8 @@ import { type InWorld, Program } from "../kernel/compare/program.ts"
 import { Access, F } from "../../kernel/tables/layout.ts"
 import { FIRST_PROCESS_LOAD, type KernelLayout } from "../../kernel/tables/memory.ts"
 import { FOLLOW } from "../../kernel/abi/file-calls.ts"
-import { HandleField, type PageLoader } from "../kernel/core.ts"
+import type { PageLoader } from "../../store/disk/disk-loads.ts"
+import { HandleField } from "../kernel/core.ts"
 import { Head, LOAD_NAMES, LOAD_ROOM, LoadField, LoadState } from "../../kernel/tables/store.ts"
 import {
   OpenFlag,

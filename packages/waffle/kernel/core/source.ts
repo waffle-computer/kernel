@@ -4,6 +4,7 @@
  */
 import type { CoreModules } from "./core.ts"
 import type { loadModules } from "./load.ts"
+import type { PageInRust } from "./page-in-rust.ts"
 
 /** The file that a page loads, which `scripts/build-kernel.ts` makes. */
 export const CORE_FILE = "kernel.wasm"
@@ -25,11 +26,12 @@ export type GetModule = (
   cache?: RequestCache,
 ) => Promise<Compiling>
 
-/** Where the page gets the core's files, and how it makes the core's modules of them. A page, a process and a test each have their own. */
+/** Where the page gets the core's files, and what it makes of them. A page, a process and a test each have their own. */
 export interface CoreSource {
   readonly addressOf: (file: string) => string
   readonly getModule: GetModule
   readonly loadModules: typeof loadModules
+  readonly PageInRust: typeof PageInRust
 }
 /** The bytes that everybody else works on. */
 export const wordsOf = ({ tables }: CoreModules): SharedArrayBuffer =>

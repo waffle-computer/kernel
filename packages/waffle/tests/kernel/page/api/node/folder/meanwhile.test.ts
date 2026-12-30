@@ -25,7 +25,6 @@ import type { WorkerCalls } from "../../../../../../kernel/worker/task/binding.t
 import { RustCalls } from "../../../../../../kernel/core/host/rust-calls.ts"
 import type { Tables } from "../../../../../../kernel/tables/readers.ts"
 import type { Task } from "../../../../../../kernel/worker/task/task.ts"
-import { Kind } from "../../../../../../kernel/tables/kinds.ts"
 import { MountField } from "../../../../../../kernel/tables/store.ts"
 import { mountRow, volumesOf } from "../../../../../../kernel/tables/mounts.ts"
 import { chooseForFile } from "../../../../scene.ts"
@@ -116,23 +115,13 @@ interface OnFile {
 }
 /** Calls on an open file, as the kernel goes on with them once it has seen of which kind that file is. */
 function callsOn(calls: WorkerCalls, proc: Task, fd: number): OnFile {
-  const { kernel } = calls
-  if (calls instanceof RustCalls) {
-    const inRust = new CoreInRust(calls.core)
-    const files = new HeldFiles(folderOf(kernel), inRust)
-    const { held, where } = inRust.heldAt(proc.slot, fd)!
-    return {
-      read: (into) => files.read(held, into),
-      readAt: (into) => files.readAt(held, into, 0),
-      name: () => files.shownName(held.ticket, where),
-    }
-  }
-  const row = kernel.file(proc.home, fd)
-  const { read, readAt, name } = calls.added[Kind.FOLDER]!
+  const inRust = new CoreInRust(calls.core)
+  const files = new HeldFiles(folderOf(calls.kernel), inRust)
+  const { held, where } = inRust.heldAt(proc.slot, fd)!
   return {
-    read: (into) => read(proc, row, into, false),
-    readAt: (into) => readAt!(proc, row, into, 0),
-    name: () => name!(row),
+    read: (into) => files.read(held, into),
+    readAt: (into) => files.readAt(held, into, 0),
+    name: () => files.shownName(held.ticket, where),
   }
 }
 

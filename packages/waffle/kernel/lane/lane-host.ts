@@ -21,7 +21,7 @@ import {
 import type { Binding } from "../worker/task/binding.ts"
 import type { LanesInRust } from "../core.ts"
 import { Doing, exited, NONE, P, signaled } from "../tables/layout.ts"
-import { isBeginning } from "../tables/apps.ts"
+import { isBeginning, parentPid } from "../tables/apps.ts"
 import { notStarted } from "../abi/child-status.ts"
 import { sleep } from "../tables/sleep.ts"
 import { ofShared } from "../../store/clock.ts"
@@ -876,7 +876,7 @@ export class LaneHost extends Host {
     runner.start(start)
   }
   private askForPort({ number: runner, adapter }: Runner, p: Task): void {
-    this.own.onStarting({ runner, adapter, pid: p.pid, parentPid: this.calls.ppid(p) })
+    this.own.onStarting({ runner, adapter, pid: p.pid, parentPid: parentPid(this.kernel, p.home) })
   }
   protected await(p: Task, program: Program, bytes: () => Uint8Array): number {
     this.load(program, bytes())

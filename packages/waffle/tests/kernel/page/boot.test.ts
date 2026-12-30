@@ -53,7 +53,7 @@ const PAGES = 512
 const ENDED = "the disk Worker has ended"
 
 /** A start that waits for its first program Worker, which says nothing. */
-async function waitingStart(options: SystemOptions = {}, durable = Durable.NO) {
+async function waitingStart(options: Partial<SystemOptions> = {}, durable = Durable.NO) {
   const locks = new PlayedLocks()
   const life = Promise.withResolvers<void>()
   let words: Int32Array = new Int32Array()

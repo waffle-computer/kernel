@@ -112,7 +112,7 @@ afterEach(async () => {
   await system?.stop()
   restore()
 })
-async function boot(options: Pick<SystemOptions, "core" | "onError"> = {}) {
+async function boot(options: Partial<Pick<SystemOptions, "core" | "onError">> = {}) {
   const platform = declareSharedMemoryPlatform({ kind: "unbounded" })
   const ledger = new SharedMemoryLedger(platform)
   const errors: string[] = []

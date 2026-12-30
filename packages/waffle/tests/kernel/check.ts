@@ -8,14 +8,14 @@ import { loadWafflifyCompanion } from "../../interrupt/wafflify.ts"
 import { type Around, type CoreModules, RustCore, formatFiles } from "./core.ts"
 import type { BellOf } from "../../kernel/tables/process.ts"
 import { type KernelLayout, kernelLayout } from "../../kernel/tables/memory.ts"
-import { newStat, ROOT_INO } from "../../kernel/tables/files.ts"
+import { newStat } from "../../kernel/tables/files.ts"
 import { Durable } from "../../kernel/tables/store.ts"
 import { coreNamed, Core } from "./core/builds.ts"
 import { CheckedCore } from "./core/checked.ts"
 import { BIRTH, fixtureBinding } from "./apps/own-core.ts"
 import { type TestMemory, memoryFor } from "./page/api/memory.ts"
 import { pageTables } from "./page/page-store.ts"
-import type { Binding, WorkerCalls } from "../../kernel/worker/task/binding.ts"
+import type { Binding } from "../../kernel/worker/task/binding.ts"
 import { CASES } from "./cases/shell-cases.ts"
 import type { Admit } from "../../kernel/worker/admission/admitted.ts"
 import { admit } from "../../kernel/worker/admission/admit.ts"
@@ -40,7 +40,7 @@ import { auditFiles } from "./audit/files.ts"
 /** A disk may be slow, and that is no hang. */
 const HANG_MS = 60_000
 type Options = Partial<
-  Omit<HostOptions, "core"> &
+  HostOptions &
     Pick<Admission, "away"> & {
       readonly bell: BellOf
       /** How many pages of 4 KiB the files may take. */
@@ -131,9 +131,9 @@ export function adapt(
   adapter = 1,
 ): void {
   const { files } = pageFor(worker)
-  const places = files.inRust!.placesOf(files)
+  const places = files.inRust.placesOf(files)
   const stat = newStat()
-  if (places.stat(ROOT_INO, path, true, stat) !== 0 || !adapted.add(stat, adapter))
+  if (places.stat(path, true, stat) !== 0 || !adapted.add(stat, adapter))
     throw new Error(path)
 }
 /** The same with these programs only. `fileOf` names the file of each, or is what would be in it. Its copies for `fork` are beside the file. With `LAB_DISK` there is a disk, which forgets as much as it can all the time. */

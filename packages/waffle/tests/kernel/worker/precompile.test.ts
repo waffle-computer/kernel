@@ -118,7 +118,7 @@ test("a hint never asks the page for contents replaced after the open", async ()
   const by = new Unfinished(NO_THREAD)
   const open = () => core.openProgram(NO_THREAD, PATH, by)
   expect(open()).toBe(-Errno.ACCES)
-  expect(await fillWaiting(kernel, files, scene.rowOf(PATH), standsFor(0), PROGRAM)).toBe(0)
+  expect(await fillWaiting(core, files, scene.rowOf(PATH), standsFor(0), PROGRAM)).toBe(0)
   const file = open()
   if (typeof file !== "object") throw new Error(`open failed: ${file}`)
   try {

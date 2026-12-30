@@ -204,8 +204,7 @@ export class Program<In extends InWorld = World> {
   /** Wakes up to `count` threads that wait there. */
   wakeAt(address: number, count: number): number {
     const place = this.enter(PROC, WAIT)
-    const { beside, wake } = place
-    return this.withCause(place, () => (beside?.wake ?? wake)(address, count, 0))
+    return this.withCause(place, () => place.beside.wake(address, count, 0))
   }
   read(fd: number, ...lengths: readonly number[]): Answer {
     return this.move("fd_read", fd, lengths)

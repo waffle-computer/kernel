@@ -5,7 +5,6 @@
 import { HostSignals } from "../host-signals.ts"
 import { endProcess } from "../processes.ts"
 import { afterAll, expect, test } from "bun:test"
-import { SLOW } from "../../../kernel/abi/gate.ts"
 import { SignalMode } from "../../../kernel/abi/wire.ts"
 import { processRow } from "../audit/processes.ts"
 import { watch } from "../core/version.ts"
@@ -253,9 +252,8 @@ testSteps("a signal that comes in the middle of that change is not lost either",
     const quick = quickly(all, taker, step, () => void send(all, USR1))
     isInside = quick.isInside
     if (!isInside) break
-    // Either this thread runs the handler before it blocks the signal, or the other one was woken.
-    const isHere = quick.result === SLOW && deliverable(taker)
-    expect(isHere || wakesOf(all, sleeper) !== before).toBe(true)
+    // This thread has blocked the signal, so the other one has to be woken for it.
+    expect(wakesOf(all, sleeper)).not.toBe(before)
   }
   expect(step).toBeGreaterThan(2)
 })

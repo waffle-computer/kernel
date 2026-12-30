@@ -11,7 +11,6 @@ import { brokenRulesLocked } from "../audit/rules.ts"
 import type { Scheduler } from "../../../kernel/core/host/scheduler.ts"
 import { P, ProcState, ROOT_UID, Signal, USER } from "../../../kernel/tables/layout.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
-import type { WorkerCalls } from "../../../kernel/worker/task/binding.ts"
 import { sceneOf } from "../scene.ts"
 import type { World } from "../world.ts"
 

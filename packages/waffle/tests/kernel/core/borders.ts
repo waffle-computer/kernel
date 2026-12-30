@@ -10,7 +10,6 @@ import { LockKeeper } from "../lock-keeper.ts"
 import { RustCore } from "../../../kernel/core/core.ts"
 import { Worker } from "node:worker_threads"
 import { type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
-import { SLOW } from "../../../kernel/abi/gate.ts"
 import {
   ENXIO,
   FdFlag,
@@ -241,11 +240,11 @@ function sleeping(
   sleep()
   return { program, readers, sleep }
 }
-/** Has the caller block a signal without anything else that JavaScript would do for it. `SLOW` when there is something to do. */
+/** Has the caller block a signal without anything else that JavaScript would do for it. */
 function blockAtOnce({ world: { five, guest } }: Hand, signal: number): number {
   // A program's masks begin with signal 1.
   guest.view.setBigUint64(BUFFER, 1n << BigInt(signal - 1), true)
-  return five.quickMask(MaskChange.Block, BUFFER, 0)
+  return five.mask(MaskChange.Block, BUFFER, 0)
 }
 /** Long after the test. */
 const LATER: AlarmSetting = { left: 60_000, every: 0 }
@@ -1925,11 +1924,11 @@ const cases: Readonly<Record<string, Case>> = {
     for (let begin = 1; begin <= steps; begin++)
       for (let end = begin; end <= steps + 1; end++) {
         const before = kernel.proc(other, P.Wake)
-        const answer = blockWith(begin, end)
+        blockWith(begin, end)
         if (!isChosen) continue
         tries++
         // With the lock the signal is found, and then it is for the other thread.
-        const isHeard = answer === SLOW || kernel.proc(other, P.Wake) !== before
+        const isHeard = kernel.proc(other, P.Wake) !== before
         f.isTrue(`nobody hears of it: chosen at step ${begin}, sent at step ${end}`, isHeard)
       }
     f.isTrue(`only ${tries} tries at ${steps} steps`, tries > steps)

@@ -29,7 +29,6 @@ export function machineOf(
     core,
     beside,
     image: new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) }),
-    watches: () => undefined,
     bring: () => Promise.resolve(-StoreErrno.IO),
     serveGraphics: () => {},
     dropGraphics: () => {},

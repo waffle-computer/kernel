@@ -88,24 +88,21 @@ export class World {
     inspect,
     install,
   }: { inspect?: () => void; install?: () => void } = {}): PlaceFiles {
-    const files: PlaceFiles = this.files.inRust
-      ? this.files.inRust.placesOf(this.files)
-      : this.files
+    const files = this.files.inRust.placesOf(this.files)
     return {
-      actFor: (uid, gid) => files.actFor(uid, gid),
       makeDirs: (path) => files.makeDirs(path),
       patient: (work) => files.patient(work),
       stat(...given) {
         inspect?.()
         return files.stat(...given)
       },
-      isImageFile(path) {
+      isImageFile() {
         inspect?.()
-        return files.isImageFile(path)
+        return files.isImageFile()
       },
-      unlink(...given) {
+      unlink(path) {
         inspect?.()
-        return files.unlink(...given)
+        return files.unlink(path)
       },
       imageFile(...given) {
         install?.()

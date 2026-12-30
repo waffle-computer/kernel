@@ -8,7 +8,6 @@ import { Wakes } from "./wakes.ts"
 import { WorkerJobs } from "./worker-jobs.ts"
 import { endProcess, ProcessCalls, programTask, setProcessWord } from "./processes.ts"
 import { GONE as HAS_LEFT } from "../../kernel/abi/calls.ts"
-import { SLOW } from "../../kernel/abi/gate.ts"
 import { newSeat, type Seat } from "../../kernel/abi/placement.ts"
 import { Guest } from "../../kernel/abi/wire.ts"
 import type { Binding } from "../../kernel/worker/task/binding.ts"
@@ -458,20 +457,16 @@ export function runsFile(world: World, slot: number): void {
   setProcessWord(kernel, slot, P.Program, kernel.proc(slot, P.Uses))
   setProcessWord(kernel, slot, P.Uses, 0)
 }
-/**
- * The mask as a program gets it: the quick way first. It makes the whole change, and leaves what the host does at the end of every
- * call.
- */
+/** The mask as a program gets it, with what the host does at the end of every call. */
 export function maskIn(
   { five, calls, seat }: World,
   how: number,
   set: number,
   old: number,
 ): number {
-  const first = five.quickMask(how, set, old)
-  if (first === SLOW) return five.mask(how, set, old)
+  const answer = five.mask(how, set, old)
   const isGone = calls.gone(seat.proc)
-  return isGone && first === 0 && set !== 0 ? HAS_LEFT : first
+  return isGone && answer === 0 && set !== 0 ? HAS_LEFT : answer
 }
 
 const [SYSTEM, U, V] = USERS

@@ -204,7 +204,6 @@ test("retiring an idle Worker depends on the Rust decision and changes its state
 
 test("a page that fails during a disk open keeps the charge until the Worker drops its tables", async () => {
   const { core } = choice()
-  if (!core) throw new Error("no core selected")
   const url = "https://example.test/runtime/kernel.wasm"
   const failure = new WebAssembly.LinkError("incompatible kernel")
   const locks = new PlayedLocks()

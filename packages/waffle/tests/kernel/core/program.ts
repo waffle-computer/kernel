@@ -579,10 +579,10 @@ export class Program {
   }
   /** Wakes up to `count` threads that wait there, and answers how many. */
   wakeAt(address: number, count: number): number {
-    const { beside, seat, wake } = this.place
+    const { beside, seat } = this.place
     seat.proc = this.task
-    beside?.enter(this.task.slot)
-    return (beside?.wake ?? wake)(address, count, 0)
+    beside.enter(this.task.slot)
+    return beside.wake(address, count, 0)
   }
   /** Milliseconds that the last sleep did not get, or `undefined` when it did not say. */
   get left(): number | undefined {

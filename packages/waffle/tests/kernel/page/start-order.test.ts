@@ -134,7 +134,7 @@ interface Played extends Pick<SystemOptions, "counted" | "signal"> {
 }
 /** One start. Its module and its lock come when the test says so. */
 function begin({ isBroken = false, memoryOnly, opening, ...options }: Played = {}) {
-  const core = chosenCore.core!
+  const { core } = chosenCore
   const module = Promise.withResolvers<WebAssembly.Module>()
   const lock = Promise.withResolvers<void>()
   /** The disk Worker lives until this is resolved. */

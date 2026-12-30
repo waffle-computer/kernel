@@ -52,7 +52,7 @@ async function ready(count: number): Promise<void> {
   await until(() => workers.length >= count)
   workers[count - 1]!.onmessage!(READY)
 }
-interface Start extends SystemOptions {
+interface Start extends Partial<SystemOptions> {
   /** The last Worker is the one that answers lanes. */
   readonly withLanes?: boolean
 }
@@ -582,7 +582,7 @@ test("a file for a replacement Worker waits for welcome and reaches it once", as
     const { source, bytes } = LATE
     expect(op).toBe("fillPending")
     expect(sent.mock.calls).toEqual([[{ id, op, args: [row, source, bytes] }]])
-    const value = await fillWaiting(world.kernel, world.files, row, source, bytes)
+    const value = await fillWaiting(world.kernel.core!, world.files, row, source, bytes)
     next.onmessage!({ data: { id, value } })
     expect(await brought).toBe(0)
     expect(beside.root.read("/late")).toEqual(bytes)

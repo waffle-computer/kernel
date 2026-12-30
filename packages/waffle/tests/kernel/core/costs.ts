@@ -3,7 +3,6 @@
  * engine can put aside where there is one, as in a page. `suites/costs.ts` times them in any browser, and `two-builds.ts` puts two
  * builds of the core beside each other.
  */
-import { selectedCore } from "../host-reply.ts"
 import { ProgramStarts } from "../program-start.ts"
 import { WorkerJobs } from "../worker-jobs.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
@@ -164,8 +163,7 @@ export class Program {
   }
   /** Wakes one thread that waits for a word, as `memory.atomic.notify` does. */
   wakes(word: number, into?: number): Made {
-    const { beside, wake } = this.place
-    const call = (beside?.wake ?? wake) as WebAssembly.ImportValue
+    const call = this.place.beside.wake as WebAssembly.ImportValue
     return { call, args: [word, 1, 0], ...(into === undefined ? {} : { into }) }
   }
   /** What runs when a signal has a handler. */

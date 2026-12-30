@@ -85,7 +85,7 @@ afterEach(() => {
   errors.mockRestore()
 })
 
-const boot = (options: SystemOptions = {}): Promise<System> =>
+const boot = (options: Partial<SystemOptions> = {}): Promise<System> =>
   System.boot({
     ...chosenCore,
     locks,

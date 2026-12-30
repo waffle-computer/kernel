@@ -22,7 +22,12 @@ function tablesOf(looks: readonly boolean[]) {
         field === P.State && looks[seen.looks++] ? ProcState.Running : ProcState.Free,
       commands: { of: () => ({ path: PATH, args: PATH, name: PATH, started: 0 }) },
     },
-    files: { actFor: never, inRust: undefined, pathNow: never, patient: never, stat: never },
+    files: {
+      patient: never,
+      get inRust() {
+        return never()
+      },
+    },
   }
   return { tables, seen }
 }

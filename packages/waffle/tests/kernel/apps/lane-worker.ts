@@ -23,7 +23,7 @@ export interface LaneStart {
   /** The core that the page has. */
   readonly core: CoreModules
   /** What makes the calls of lanes in it. */
-  readonly module?: WebAssembly.Module | undefined
+  readonly module: WebAssembly.Module
   readonly bell: BellOf
   readonly image: ImageData
   /** What the page had told of before this Worker started. */

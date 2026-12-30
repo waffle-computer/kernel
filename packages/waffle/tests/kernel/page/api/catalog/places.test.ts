@@ -52,10 +52,10 @@ async function leaveDuring(change: (beside: Beside, attempt: number) => void) {
   const places = new Places(
     {
       ...files,
-      unlink(from, path) {
+      unlink(path) {
         if (++attempts > 3) throw new Error("unlink keeps retrying")
         change(world.beside, attempts)
-        return files.unlink(from, path)
+        return files.unlink(path)
       },
     },
     new SystemImage(NO_PROGRAMS),

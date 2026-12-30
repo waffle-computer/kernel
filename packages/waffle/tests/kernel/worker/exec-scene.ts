@@ -28,7 +28,6 @@ import { begin as beginSystem, kernelLayout } from "../../../kernel/tables/memor
 import { valueOf } from "../../../kernel/abi/child-status.ts"
 import { Durable } from "../../../kernel/tables/store.ts"
 import { newWorker, tablesFor, type World } from "../world.ts"
-import { SLOW } from "../../../kernel/abi/gate.ts"
 import type { SignalMode } from "../../../kernel/abi/wire.ts"
 import { type Answer, type Given, Program } from "../compare/program.ts"
 import { auditKernel } from "../audit/kernel.ts"
@@ -185,21 +184,19 @@ export function leave({ slot, kernel }: Thread): void {
 /** Where the program has a mask. */
 const SET_AT = 8
 export interface Changed {
-  /** `SLOW` when it needs the lock for it. */
   readonly result: number
   /** False when the change has fewer steps. */
   readonly isInside: boolean
 }
 /**
- * A thread changes its mask as programs do: without the lock where that goes, and else `withLock`. `happens` comes at the given
- * step of that at which nobody has the lock.
+ * A thread changes its mask as programs do. `happens` comes at the given step of that at which nobody has the lock.
  */
 export function changeMask(
   { page: { memory, at, mutex }, slot: home, pid }: Scene,
   { slot, kernel: { worker } }: Thread,
   how: MaskChange,
   signals: number,
-  { step, happens, withLock = false, waits }: Interruption,
+  { step, happens, waits }: Interruption,
 ): Changed {
   let left = step
   const interrupt = (): void => {
@@ -214,15 +211,13 @@ export function changeMask(
   }
   // A program's masks begin with signal 1.
   guest.view.setBigUint64(SET_AT, BigInt(signals >>> 1), true)
-  const result = five.quickMask(how, SET_AT, 0)
-  if (result === SLOW && withLock) five.mask(how, SET_AT, 0)
+  const result = five.mask(how, SET_AT, 0)
   return { result, isInside: left <= 0 }
 }
 interface Interruption {
   readonly step: number
   readonly happens: () => void
-  readonly withLock?: boolean
-  /** Comes before the change waits for somebody who has the lock. Only Rust does that in the quick way. */
+  /** Comes before the change waits for somebody who has the lock. */
   readonly waits?: () => void
 }
 

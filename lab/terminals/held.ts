@@ -11,7 +11,7 @@ export interface Held {
 const gateways = new Map<string, Promise<number>>()
 
 /** The number of a gateway that leaves through this relay. There is one for each relay. */
-export function gatewayThrough(kernel: PageOwner, { endpoint, token }: Held, core?: PageInRust): Promise<number> {
+export function gatewayThrough(kernel: PageOwner, { endpoint, token }: Held, core: PageInRust): Promise<number> {
   const known = gateways.get(endpoint)
   if (known) return known
   const relay = createRelayConnect({ endpoint, getToken: () => token, carriers: ["websocket"] })

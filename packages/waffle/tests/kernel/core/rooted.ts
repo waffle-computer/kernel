@@ -39,6 +39,7 @@ import { howOf, mountIn, startAt } from "./rooted-starts.ts"
 import { PathRows } from "./path-rows.ts"
 import { OwnPage } from "./own-page.ts"
 import { Dice } from "./dice.ts"
+import { Walk } from "./expected-walk.ts"
 import { chooseCore } from "./version.ts"
 
 const IS_THERE = 0

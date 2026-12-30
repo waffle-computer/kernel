@@ -1,4 +1,5 @@
 /** What the page does before mounting a volume, and on either side of unmounting one. */
+import { selectedCore } from "../host-reply.ts"
 import type { HostCalls } from "../../../kernel/core/host-calls.ts"
 import { FIRST_VOLUME, ModeFlag, MountField, MountState } from "../../../kernel/tables/store.ts"
 import {
@@ -30,7 +31,7 @@ export function unmount(core: HostCalls, path: string): number {
 
 /** Keep the host's mount options and sweep order, but insist that the selected core answers. */
 export function volumesFor({ files, kernel }: Owner): Mounts {
-  const { core } = kernel
+  const core = selectedCore(kernel)
   return {
     mount(path, { pages, mode = 0o755, computed, outside, hasOwnRoom } = {}) {
       sweep(core)

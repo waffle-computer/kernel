@@ -97,13 +97,11 @@ export function fiveInRust(calls: RustCalls, seat: Seat<Task>, guest: Guest): Fi
     const call = imports[module]?.[name]
     return throughBridge(calls, seat, beside, key, initial.has(call) ? undefined : call)
   }
-  const mask = through("mask")
   return {
     open: through("open"),
     dup: through("dup"),
     close: through("close"),
     stat: through("stat"),
-    quickMask: mask,
-    mask,
+    mask: through("mask"),
   }
 }

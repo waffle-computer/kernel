@@ -1,7 +1,7 @@
 /** The processes whose programs have a port to the page. The page holds on to the process itself and not to its number, as a pidfd does on Linux. */
 import { NONE, P, ProcState, Signal } from "../tables/layout.ts"
 import { LockTaken } from "../tables/lock.ts"
-import type { PageOwner } from "../core/page-in-rust.ts"
+import type { TableOwner } from "../core/host/table-owner.ts"
 import { unlessTold } from "../core.ts"
 
 /** One process, whatever it goes on as with `exec`. A later one with the same number is another one. */
@@ -20,7 +20,7 @@ export interface Process {
 export class Processes {
   private readonly known = new Map<number, Process>()
   constructor(
-    private readonly kernel: PageOwner,
+    private readonly kernel: TableOwner,
     /** The whole system has ended. */
     private readonly ended: AbortSignal,
   ) {}

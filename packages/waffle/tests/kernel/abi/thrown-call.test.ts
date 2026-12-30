@@ -4,9 +4,7 @@
  */
 import { expect, test } from "bun:test"
 import { BLOCK, type Calls } from "../../../kernel/abi/calls.ts"
-import { SLOW } from "../../../kernel/abi/gate.ts"
 import {
-  type BlockingImport,
   causeOf,
   Jspi,
   jspiPlacement,

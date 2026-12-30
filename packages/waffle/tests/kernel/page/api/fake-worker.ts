@@ -382,7 +382,6 @@ export function makeRuntime(
     files,
     core,
     image,
-    watches: () => undefined,
     bring,
     serveGraphics: () => {},
     dropGraphics: () => {},

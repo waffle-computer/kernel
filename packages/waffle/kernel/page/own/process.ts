@@ -12,7 +12,7 @@ import {
   unlessTold,
 } from "../../core.ts"
 import { Errno, P, PROC_BASE, USER, WOULD_BLOCK } from "../../tables/layout.ts"
-import type { Scheduler } from "../../core/host/scheduler.ts"
+import type { TableOwner } from "../../core/host/table-owner.ts"
 import type { UnderLock } from "../../tables/lock.ts"
 import { KernelError } from "../../tables/kernel-error.ts"
 import { LOCK_LIMIT_MS } from "./lock-limit.ts"
@@ -56,7 +56,7 @@ class Child {
 }
 
 export class PageProcess {
-  private readonly kernel: Scheduler
+  private readonly kernel: TableOwner
   private readonly words: Int32Array
   private readonly wakeAt: number
   private readonly leave: () => void

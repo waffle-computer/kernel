@@ -90,7 +90,7 @@ for (const [name, change] of Object.entries(CHANGES))
 
 /** The first thread changes its mask, and `happens` comes at the given step of that. False when there are fewer. */
 const changeWithout = (all: Scene, how: MaskChange, step: number, happens: () => void): boolean =>
-  changeMask(all, all.first, how, bits(INT), { step, happens, withLock: true }).isInside
+  changeMask(all, all.first, how, bits(INT), { step, happens }).isInside
 /** One that was told to stop gets the lock no more, so a change that needs it is over there. */
 function untilStopped(change: () => void): void {
   try {

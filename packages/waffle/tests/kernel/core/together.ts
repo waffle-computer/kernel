@@ -311,12 +311,12 @@ export class Side {
       { wanted },
       calls,
       placement,
-      kernel.core as RustCore | undefined,
+      kernel.core as RustCore,
       this.lend(),
     )
-    place.guest.bind(place.memory!)
+    place.guest.bind(place.memory)
     place.seat.proc = task
-    place.beside?.enter(task.slot)
+    place.beside.enter(task.slot)
     const runner: Runner = {
       task,
       place,
@@ -560,7 +560,7 @@ export class Side {
     const lengths = Array.from(this.runners.values())
       .filter(({ busy, doing }) => busy && doing === "write")
       .filter(({ task, args }) => targetOf(task.slot, args[0]!) === target)
-      .map(({ place }) => new DataView(place.memory!.buffer).getUint32(IOVS + 4, true))
+      .map(({ place }) => new DataView(place.memory.buffer).getUint32(IOVS + 4, true))
     return Math.max(0, ...lengths)
   }
   startThread(slot: number): number {
@@ -571,8 +571,7 @@ export class Side {
   }
   /** A program wakes threads with an instruction, which is no call. */
   wakeAt(slot: number, address: number, count: number): number {
-    const { beside, wake } = this.runners.get(slot)!.place
-    return (beside?.wake ?? wake)(address, count, 0)
+    return this.runners.get(slot)!.place.beside.wake(address, count, 0)
   }
   /** What a call must know is also on the tasks. */
   private countThreads(kernel: World["kernel"]): void {
@@ -1054,7 +1053,7 @@ export function stepOf(dice: Dice, side: Side, slot: number, index: number): Ste
   const given: Given = (name, text, args, put = () => {}) => ({
     text: `${name}(${text})`,
     run: (at) => {
-      put(new DataView(at.runners.get(slot)!.place.memory!.buffer))
+      put(new DataView(at.runners.get(slot)!.place.memory.buffer))
       return at.call(slot, name, args, text)
     },
   })
@@ -1147,7 +1146,7 @@ export function stepOf(dice: Dice, side: Side, slot: number, index: number): Ste
       return {
         text: `open(${path})`,
         run: (at) => {
-          const bytes = new Uint8Array(at.runners.get(slot)!.place.memory!.buffer)
+          const bytes = new Uint8Array(at.runners.get(slot)!.place.memory.buffer)
           for (let i = 0; i < path.length; i++) bytes[PATH + i] = path.charCodeAt(i)
           return at.call(
             slot,
@@ -1195,7 +1194,7 @@ export function stepOf(dice: Dice, side: Side, slot: number, index: number): Ste
       return {
         text: `sleep(${seconds})`,
         run: (at) => {
-          const view = new DataView(at.runners.get(slot)!.place.memory!.buffer)
+          const view = new DataView(at.runners.get(slot)!.place.memory.buffer)
           view.setBigInt64(TIME, BigInt(seconds), true)
           view.setInt32(TIME + 8, 0, true)
           // The rest would be another one on each side.
@@ -1210,7 +1209,7 @@ export function stepOf(dice: Dice, side: Side, slot: number, index: number): Ste
       return {
         text: `poll(${asked.map(({ tag, about, ms }) => `${Sub[tag]} ${ms ?? about}`).join(", ")})`,
         run: (at) => {
-          putQuestions(new DataView(at.runners.get(slot)!.place.memory!.buffer), QUESTIONS, asked)
+          putQuestions(new DataView(at.runners.get(slot)!.place.memory.buffer), QUESTIONS, asked)
           return at.call(slot, "poll", [QUESTIONS, ANSWERS, asked.length, OUT])
         },
       }

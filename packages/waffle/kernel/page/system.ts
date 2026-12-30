@@ -71,7 +71,7 @@ import { excuse, NeedsReload, OtherBuild } from "./needs-reload.ts"
 import { type StartLimit, TookTooLong, within, withSecond } from "./start-limit.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
 import { WorkerStarts } from "../worker-starts.ts"
-import type { SentOptions } from "../worker/options.ts"
+import type { HostOptions, SentOptions } from "../worker/options.ts"
 import { tellClock } from "../worker/page-clock.ts"
 import { Pending, type Supplier } from "../late/pending.ts"
 import { oneInEach, type ProgramRow } from "../late/start-names.ts"
@@ -140,7 +140,7 @@ export interface SystemOptions extends Sizes {
    * disk Worker before one is needed.
    */
   readonly memoryPages?: number
-  readonly host?: SentOptions
+  readonly host?: Partial<HostOptions>
   /** Workers for programs with an adapter that are started before one is wanted. */
   readonly runners?: number
   /** Tries before an end of a lane goes to sleep. */
@@ -163,6 +163,10 @@ export interface SystemOptions extends Sizes {
 /** With an address or a function for each file. */
 interface FullOptions extends SystemOptions {
   readonly sources: Sources
+}
+/** Once the core has come. All Workers make theirs of the same modules, also the one for the disk. */
+interface LoadedOptions extends FullOptions {
+  readonly host: SentOptions
 }
 interface Remote {
   readonly worker: Worker
@@ -234,6 +238,7 @@ export function coreIn(
     addressOf: (file) => (file === CORE_FILE ? core() : laneCore()),
     getModule,
     loadModules,
+    PageInRust,
   }
 }
 function loadFailure(source: CoreSource, cause: unknown, file = CORE_FILE): unknown {
@@ -282,7 +287,7 @@ async function whileProgramsCome(
     wordsOf(modules),
     at,
     bell,
-    (owner) => new PageInRust(owner, modules, onError),
+    (owner) => new source.PageInRust(owner, modules, onError),
   )
   kernel.broken.errorOf = brokenTable
   const { page: core } = kernel
@@ -404,7 +409,7 @@ export class System {
     { kernel, core }: PageSide,
     readonly at: KernelLayout,
     readonly image: ImageData,
-    readonly options: FullOptions,
+    readonly options: LoadedOptions,
     private readonly pageLock: KeptLock,
     /** Without a volume there is none until the shared pages run low. */
     private own: OwnDisk | undefined,
@@ -616,7 +621,7 @@ export class System {
       pageLock: life,
       memoryPages,
       bell,
-      core: diskCore(options),
+      core: options.host.core,
     }
     let hasBegun = false
     const onGoAhead = (): void => void (hasBegun = true)
@@ -717,7 +722,7 @@ export class System {
       birth,
       pageLock: pageLock.name,
       admission,
-      options: this.options.host ?? {},
+      options: this.options.host,
       known: this.compiled,
       knownFiles: this.compiledFiles.all(),
       memories: this.memories,
@@ -1357,17 +1362,12 @@ interface OpenFiles {
   readonly own?: OwnDisk
   readonly brought?: Worker
 }
-/** The disk Worker changes the tables with the modules that the page has compiled for them. */
-function diskCore({ host }: FullOptions): CoreModules {
-  if (!host?.core) throw new Error("A disk Worker needs the kernel's modules")
-  return host.core
-}
 /** Mounts the volume, or makes an empty file system in memory. Before that nobody may use the store. */
 async function openFiles(
   memory: SharedArrayBuffer,
   at: KernelLayout,
   { entries }: ImageData,
-  options: FullOptions,
+  options: LoadedOptions,
   pageLock: KeptLock,
   bell: BellOf,
 ): Promise<OpenFiles> {
@@ -1387,7 +1387,7 @@ async function openFiles(
     checkpointAt,
     memoryPages,
     bell,
-    core: diskCore(options),
+    core: options.host.core,
     programs: oneInEach(entries.flatMap(({ paths }) => paths)),
   }
   if (options.startDisk) return { brought: await options.startDisk(setup) }

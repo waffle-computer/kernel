@@ -144,7 +144,7 @@ export function placeOf(world: World): Place {
     { wanted: WANTED.map(([module, name]) => ({ module, name })) },
     world.calls,
     placementOf(world, () => place.seat),
-    world.kernel.core as RustCore | undefined,
+    world.kernel.core as RustCore,
     memory,
   )
   place.guest.bind(memory)
@@ -161,7 +161,7 @@ function threadsPlaceOf(world: World): Place {
     { wanted: [{ module: PROC, name: WAIT }] },
     world.calls,
     placementOf(world, () => place.seat),
-    world.kernel.core as RustCore | undefined,
+    world.kernel.core as RustCore,
     threadsMemory,
   )
   place.guest.bind(threadsMemory)
@@ -196,10 +196,10 @@ export const waitAt = (h: Hand, address: number, timeout = FOR_EVER): number =>
   madeIn(threadsPlaceOf(h.world), h, PROC, WAIT, address, 0, timeout, 0)
 export function wakeAt(h: Hand, address: number, count: number): number {
   const place = threadsPlaceOf(h.world)
-  const { seat, beside, wake } = place
+  const { seat, beside } = place
   seat.proc = h.task
-  beside?.enter(h.task.slot)
-  return withCause(place, () => (beside?.wake ?? wake)(address, count, 0))
+  beside.enter(h.task.slot)
+  return withCause(place, () => beside.wake(address, count, 0))
 }
 function put(h: Hand, lengths: readonly number[]): void {
   const {

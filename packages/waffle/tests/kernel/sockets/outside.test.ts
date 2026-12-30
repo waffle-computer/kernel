@@ -335,7 +335,7 @@ test("a gateway whose name server could not be loaded fails, and the next one lo
 })
 
 const namesOnly = { resolve: () => Promise.reject(new Error("nobody asks")) }
-async function anotherServer(kernel: PageOwner, core?: PageInRust): Promise<() => Promise<void>> {
+async function anotherServer(kernel: PageOwner, core: PageInRust): Promise<() => Promise<void>> {
   const other = await Outside.start(kernel, { core })
   await other.gateway(namesOnly)
   return () => other.stop()

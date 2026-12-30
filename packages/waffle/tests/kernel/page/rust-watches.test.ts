@@ -110,7 +110,6 @@ test("terminal creation cannot switch cores on a missing instance", async () => 
   const notices = new Notices(page.words)
   const terminals = new PageTerminals({
     core,
-    kernel: page,
     slot: 0,
     notices,
     call: async (work) => work(),

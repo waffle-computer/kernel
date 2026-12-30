@@ -129,7 +129,6 @@ export async function fileRuntime({
     files,
     core,
     image,
-    watches: () => undefined,
     bring: (...file) => pending.bringContents(...file),
     serveGraphics: () => {},
     dropGraphics: () => {},

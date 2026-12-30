@@ -9,7 +9,7 @@ import { ZONES, Zones } from "../../../../../kernel/page/own/zones.ts"
 import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import { FIRST_VOLUME, MountField, PAGE } from "../../../../../kernel/tables/store.ts"
 import { mountRow } from "../../../../../kernel/tables/mounts.ts"
-import { newStat, ROOT_INO } from "../../../../../kernel/tables/files.ts"
+import { newStat } from "../../../../../kernel/tables/files.ts"
 import { chooseForFile } from "../../../scene.ts"
 import { Disk, errnoOf, type FileRuntime } from "../files/file-runtime.ts"
 import { endAll, start } from "../rooted/product.ts"
@@ -39,8 +39,8 @@ async function wrongWith(
     await zones.name(`${ZONES}/${folders.slice(0, depth).join("/")}`)
   await zones.name(path)
   const stat = newStat()
-  const places = files.inRust!.placesOf(files)
-  const errno = await places.patient(() => places.stat(ROOT_INO, path, true, stat))
+  const places = files.inRust.placesOf(files)
+  const errno = await places.patient(() => places.stat(path, true, stat))
   if (errno !== 0) return `${id}: stat ${errno}`
   const source = stat.source.slice()
   const bytes = await supplies.bringOf(source)!(source, new AbortController().signal)

@@ -1009,10 +1009,6 @@ const LINK = "/open/link"
 const STRANGER = 3
 /** How the page opens a file to empty it. */
 const EMPTIES = OpenFlag.WRITE | OpenFlag.TRUNC
-/** In the place of what the page does in TypeScript. */
-const onlyInRust = (): never => {
-  throw new Error("this page has the core in Rust")
-}
 
 /** The page is about to empty a file, as root. A program puts a link to a file of the system in the place of that one. */
 class Swapped {
@@ -1176,7 +1172,7 @@ const cases: Readonly<Record<string, Case>> = {
       core.beforeTime = undefined
       all.swap()
     }
-    const errno = await all.steps.changeFile(NAME, onlyInRust, (rust, acts) =>
+    const errno = await all.steps.changeFile((rust, acts) =>
       rust.open(NAME, EMPTIES, 0, { acts }),
     )
     f.equal("the page's open", errno, -Errno.ACCES)
@@ -1195,7 +1191,7 @@ const cases: Readonly<Record<string, Case>> = {
       if (all.swaps === 0) all.swap()
       return facts.user
     }
-    const errno = await all.steps.lookAndChange(look, onlyInRust, (rust) => {
+    const errno = await all.steps.lookAndChange(look, (rust) => {
       const reply = rust.open(NAME, EMPTIES, 0, { acts: ActsAs.File, expected: seen.at(-1) })
       replies.push(reply)
       return reply
@@ -1209,7 +1205,7 @@ const cases: Readonly<Record<string, Case>> = {
   async "a file that nobody swaps is empty after that"(f) {
     const all = new Swapped(f)
     const { page, steps } = all
-    const handle = await steps.changeFile(NAME, onlyInRust, (rust, acts) =>
+    const handle = await steps.changeFile((rust, acts) =>
       rust.open(NAME, EMPTIES, 0, { acts }),
     )
     works(handle)
