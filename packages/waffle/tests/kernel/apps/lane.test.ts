@@ -8,21 +8,21 @@ import type { NumberedAdapter } from "../../../kernel/lane/adapters.ts"
 import { Caller } from "../../../kernel/lane/caller.ts"
 import type { RunnerStart, ToWaiting } from "../../../kernel/lane/lane-host.ts"
 import { L, REASON_BYTES, ring, Special, Turn } from "../../../kernel/lane/layout.ts"
-import { LANES, type RustCore } from "../../../kernel/core.ts"
-import { adapt } from "../check.ts"
 import {
+  LANES,
   Errno,
-  Files,
   exited,
   Job,
-  type Kernel,
   NONE,
-  OpenFlag,
   P,
   Signal,
   signaled,
-  startErrnoOf,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import type { RustCore } from "../../../kernel/core.ts"
+import { adapt } from "../check.ts"
+import { Files, type Kernel } from "../core.ts"
+import { OpenFlag } from "../../../kernel/tables/files.ts"
+import { startErrnoOf } from "../../../kernel/abi/child-status.ts"
 import { sceneOf } from "../scene.ts"
 import type { World } from "../world.ts"
 import { build } from "../worker/module.ts"

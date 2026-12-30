@@ -8,22 +8,16 @@ import { installImage, loadImage, SystemImage } from "../../../../../kernel/late
 import { formatInMemory } from "../../../../../kernel/page/memory-files.ts"
 import { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import type { Life } from "../../../../../kernel/page/api/page.ts"
+import { brokenTable } from "../../../../../kernel/page/own/broken-table.ts"
 import { fillOnPage } from "../../../../../kernel/page/own/fill-on-page.ts"
 import { FileInMemory } from "../../../../../store/disk/memory-file.ts"
 import { openInMemory } from "../../../../../store/disk/volume.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
-import {
-  DISK_OWNER,
-  type Files,
-  Head,
-  isDirty,
-  Kernel,
-  type KernelLayout,
-  kernelLayout,
-  PAGE,
-  PAGE_OWNER,
-  type PageInRust,
-} from "../../../core.ts"
+import { DISK_OWNER, PAGE_OWNER } from "../../../../../kernel/tables/layout.ts"
+import { Head, PAGE } from "../../../../../kernel/tables/store.ts"
+import { isDirty } from "../../../../../kernel/tables/disk.ts"
+import { Kernel, type PageInRust } from "../../../core.ts"
+import { type KernelLayout, kernelLayout } from "../../../../../kernel/tables/memory.ts"
 import type { MemoryFile } from "../../../../store/memory-file.ts"
 import { diskSide } from "../../../disk-side.ts"
 import { NearDisk } from "../../../late/near-disk.ts"
@@ -132,7 +126,9 @@ export async function fileRuntime({
   const core = pageCore(kernel, modules)
   const files = new PageFiles(memory, at, lastCalls, core?.files)
   const watches = watchesFor(kernel, files)
+  // As in `System`: a page may not sleep, and it says which table is broken.
   kernel.mutex.mayPark = false
+  kernel.broken.errorOf = brokenTable
   const image = await toolImage(tool)
   await installImage(files, image)
   const beside = new Beside(memory, at)
@@ -153,9 +149,11 @@ export async function fileRuntime({
     openLanes: () => Promise.reject(new Error("no program can start here")),
     // As the disk's Worker, it goes on until everything is saved.
     stop: async () => {
-      const isSaved = disk === Disk.NONE || (await saved(files))
-      endDisk()
-      return isSaved
+      try {
+        return disk === Disk.NONE || (await saved(files))
+      } finally {
+        endDisk()
+      }
     },
   })
   return {
@@ -174,9 +172,12 @@ export async function fileRuntime({
   }
 }
 /** As the disk Worker does at the end. */
-async function saved(files: Files): Promise<boolean> {
+async function saved(files: PageFiles): Promise<boolean> {
   files.askSync()
-  while (isDirty(files.w) && !diskLost(files)) await Bun.sleep(1)
+  while (isDirty(files.w) && !diskLost(files)) {
+    files.mustBeWhole()
+    await Bun.sleep(1)
+  }
   return !isDirty(files.w)
 }
 /** The Linux number of the error that `work` ends with, or what it is instead. */

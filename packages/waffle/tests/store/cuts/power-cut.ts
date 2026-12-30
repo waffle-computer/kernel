@@ -1,5 +1,5 @@
 /** What a power cut leaves of the last flushes. */
-import { PAGE } from "../../kernel/core.ts"
+import { PAGE } from "../../../kernel/tables/store.ts"
 import { APART } from "../../../store/disk/flushes.ts"
 import { MemoryFile, SECTOR } from "../memory-file.ts"
 import type { Random } from "../random.ts"

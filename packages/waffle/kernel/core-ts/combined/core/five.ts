@@ -1,61 +1,14 @@
-/**
- * The five calls that programs make most, as programs import them, and what they must answer. Addresses are in the
- * program's memory. Results are what the imports return: 0 or an errno for files, 0 or more or a negative errno for the
- * others.
- *
- * Which error comes first, where several are due:
- * 1. an address outside the program's memory: `EFAULT`;
- * 2. an empty path: `ENOENT`, or one above `LONGEST_PATH` bytes: `ENAMETOOLONG`;
- * 3. a relative path from a descriptor that is not open, `EBADF`, or not a file of the store, `ENOTDIR`;
- * 4. `open`: no free descriptor, `EMFILE`, then no free row or handle, `ENFILE`. Nothing was made yet;
- * 5. the path, name by name: not a directory, no permission to search it, a name above 255 bytes, no such name;
- * 6. `open`: a link, not a directory, a directory opened for writing, no permission.
- */
-import { AT_CWD, GONE } from "../../abi/calls.ts"
-import { resultOf } from "../../abi/imports.ts"
-import type { Seat } from "../../abi/placement.ts"
-import { Access, accessOf, type Guest, Open } from "../../abi/wire.ts"
+import { AT_CWD, GONE } from "../../../abi/calls.ts"
+import { resultOf } from "../../../abi/results.ts"
+import type { Seat } from "../../../abi/placement.ts"
+import { Access, accessOf, type Guest, Open } from "../../../abi/wire.ts"
 import { isUnfinished } from "../../files/src/shared/shared-store.ts"
 import type { CombinedCalls } from "../calls.ts"
-import type { Task } from "../task.ts"
+import type { Task } from "../../../worker/task/task.ts"
 import { isElsewhere } from "./fast.ts"
-
-export interface FiveCalls {
-  /** `runtime_fs.path_open_mode`. The descriptor goes to `out`. `open` and `stat` answer `BLOCK` when they have to be made again after a wait. */
-  open(dirfd: number, dirflags: number, path: number, length: number, oflags: number, rights: number, fdflags: number, mode: number, out: number): number
-  /** `runtime_proc.fd_dup`. */
-  dup(fd: number, target: number, flags: number): number
-  /** `fd_close`. */
-  close(fd: number): number
-  /** `runtime_fs.path_filestat_ext`. */
-  stat(dirfd: number, flags: number, path: number, length: number, out: number, size: number): number
-  /** `runtime_proc.signal_mask`. `set` and `old` are addresses of 64-bit masks, or 0. It may answer `GONE`. */
-  mask(how: number, set: number, old: number): number
-  /** `mask` where that is all there is to it: no handler is due and the process lives on. Otherwise it does nothing and answers `SLOW`. */
-  quickMask(how: number, set: number, old: number): number
-}
-/** Argument types, see `gate.ts`. Of the rights only the low half says something, and what a directory hands on nothing. */
-export const SIGNATURES = { open: "iiiiinxiii", dup: "iii", close: "i", stat: "iiiiii", mask: "iii" } as const satisfies Record<Exclude<keyof FiveCalls, "quickMask">, string>
-
-export const FOLLOW = 1
-export const STAT_BYTES = 96
-export const MASK_BYTES = 8
+import { type FiveCalls, FOLLOW, STAT_BYTES, MASK_BYTES } from "../../../abi/file-calls.ts"
 const FD_BYTES = 4
-/** `signal_mask` was called by libc itself, which does not want handlers to run in it. */
-export const NO_DISPATCH = 0x100
-export enum DupFlag {
-  CLOEXEC = 1,
-  /** `target` itself, as `dup2`. Otherwise the first free one from there on. */
-  EXACT = 2,
-}
-/** Bits of the word that says which fields of the longer record hold something. */
-export enum StatHas {
-  MODE = 1,
-  OWNER = 2,
-  BLOCKS = 4,
-  FIFO = 8,
-  RDEV = 16,
-}
+
 
 /** The calls for the process on this seat, with this memory. A few functions for each program, and none for a call. */
 export function fiveCalls(calls: CombinedCalls, seat: Seat<Task>, guest: Guest): FiveCalls {

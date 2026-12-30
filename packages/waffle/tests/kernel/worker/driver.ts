@@ -1,11 +1,11 @@
 /** Start programs from outside, feed them and collect what they print. It is a process like any other. */
+import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { createHost, endProcess, forkProcess, setProcessWord } from "../processes.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
+import { ROOT_INO } from "../../../kernel/tables/files.ts"
+import type { CombinedCalls, Kernel } from "../core.ts"
+import { WaitFor } from "../../../kernel/tables/process.ts"
 import {
-  ROOT_INO,
-  type CombinedCalls,
-  type Kernel,
-  WaitFor,
   Access,
   FD_PREOPEN,
   F,
@@ -14,8 +14,7 @@ import {
   P,
   T,
   USER,
-  Task,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
 import { block, environment } from "../../../kernel/worker/hand-over.ts"
 
 export type Sink = (bytes: Uint8Array) => void
@@ -126,7 +125,7 @@ export async function run(runner: Runner, launch: Launch): Promise<ExitStatus> {
     user = USER,
   } = launch
   const slot = createHost(kernel, kernel.worker, user, user)
-  const me = new Task(slot, kernel.proc(slot, P.Pid))
+  const me = makeTask(slot, kernel.proc(slot, P.Pid))
   me.outside = true
   try {
     const failed = await files.patient(() => calls.enter(slot, ROOT_INO, cwd))

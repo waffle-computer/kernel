@@ -6,16 +6,11 @@ import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
-import {
-  DIRECT_PAGES,
-  DISK_OWNER,
-  Head,
-  InodeField,
-  Kernel,
-  type KernelLayout,
-  LockTaken,
-  PAGE_WORDS,
-} from "../core.ts"
+import { DIRECT_PAGES, Head, InodeField, PAGE_WORDS } from "../../../kernel/tables/store.ts"
+import { DISK_OWNER } from "../../../kernel/tables/layout.ts"
+import { Kernel } from "../core.ts"
+import type { KernelLayout } from "../../../kernel/tables/memory.ts"
+import { LockTaken } from "../../../kernel/tables/lock.ts"
 import { StillWaits } from "../still-waits.ts"
 import { type Tables, tablesOf } from "../compared-tables.ts"
 import { LONG, newProgramMemory, newWorkerWith, OTHER, worldOn } from "../world.ts"
@@ -43,6 +38,8 @@ export class Interrupted extends DiskCore {
   /** Whether the lock is still this Worker's when a part is done. */
   readonly kept: boolean[] = []
   between: ((parts: number) => void) | undefined
+  /** After the last part of a save. */
+  after: (() => void) | undefined
   /** The pages that the last save had to write. */
   written: readonly number[] = []
   constructor(private readonly own: RustCore) {
@@ -53,7 +50,8 @@ export class Interrupted extends DiskCore {
     this.parts++
     const isKept = this.own.around.mutex.holder === this.own.worker + 1
     this.kept.push(isKept)
-    if (!part.isLast && !isKept) this.between?.(this.parts)
+    if (part.isLast) this.after?.()
+    else if (!isKept) this.between?.(this.parts)
     return part
   }
   override frozen(): ReturnType<DiskCore["frozen"]> {

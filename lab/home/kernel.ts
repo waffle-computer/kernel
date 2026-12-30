@@ -3,22 +3,13 @@
  * Every call is a function call. A program that has to wait suspends its stack, and the Worker runs
  * another one.
  */
-import {
-  BLOCK, type Calls, type ChildEvent, type DirEntry, type ExecRequest, type FdStat, type FileAction, FileActionKind, GONE, type PollEntry, type SignalInfo, type SpawnRequest, type Stat, type StringBlock,
-} from "../../packages/waffle/kernel/core-ts/abi/calls.ts"
+import { BLOCK, type Calls, type ChildEvent, type DirEntry, type ExecRequest, type FdStat, type FileAction, FileActionKind, GONE, type PollEntry, type SignalInfo, type SpawnRequest, type Stat, type StringBlock } from "../../packages/waffle/kernel/abi/calls.ts"
 import { candidates, interpreterArguments, interpreterOf } from "../abi/exec-request.ts"
 import { PollBit } from "../../packages/waffle/kernel/abi/poll-wire.ts"
 import { clearSeat, type Entrance, jspiEntrance, jspiPlacement, type Placement } from "../../packages/waffle/kernel/abi/placement.ts"
-import {
-  Access, ChildCode, EACCES, EAGAIN, EBADF, ECHILD, EEXIST, EINTR, EINVAL, EISDIR, ELOOP, ENOENT, ENOEXEC, ENOSPC, ENOSYS, ENOTDIR, ENOTTY, EPERM, EPIPE,
-  ESPIPE, ESRCH, FdFlag, FT_CHAR, FT_DIR, FT_FILE, FT_SYMLINK, FT_UNKNOWN, Open, Signal, SignalMode, WaitId, WaitOption, Whence,
-} from "../../packages/waffle/kernel/core-ts/abi/wire.ts"
-import {
-  canRead, canWrite, type ExitStatus, Life, OpenFile, Pipe, PIPE_ATOMIC, Proc, Queue, type Sink, SIGNAL_BIT, Tty,
-} from "./proc.ts"
-import {
-  compile, forget, host, type Image, instantiate, isCaptured, makeForkable, makePlace, PAGE, type Place, Program, restore, rewind, save, type Snapshot, type Synthesize,
-} from "./program.ts"
+import { Access, ChildCode, EACCES, EAGAIN, EBADF, ECHILD, EEXIST, EINTR, EINVAL, EISDIR, ELOOP, ENOENT, ENOEXEC, ENOSPC, ENOSYS, ENOTDIR, ENOTTY, EPERM, EPIPE, ESPIPE, ESRCH, FdFlag, FT_CHAR, FT_DIR, FT_FILE, FT_SYMLINK, FT_UNKNOWN, Open, Signal, SignalMode, WaitId, WaitOption, Whence } from "../../packages/waffle/kernel/abi/wire.ts"
+import { canRead, canWrite, type ExitStatus, Life, OpenFile, Pipe, PIPE_ATOMIC, Proc, Queue, type Sink, SIGNAL_BIT, Tty } from "./proc.ts"
+import { compile, forget, host, type Image, instantiate, isCaptured, makeForkable, makePlace, PAGE, type Place, Program, restore, rewind, save, type Snapshot, type Synthesize } from "./program.ts"
 import { MemoryPool } from "./memories.ts"
 import { Phase, Phases } from "./phases.ts"
 import { nsOf, putNs, TIME_NOW } from "../../packages/waffle/store/time.ts"

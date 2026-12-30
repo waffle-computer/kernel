@@ -1,5 +1,6 @@
 /** Read the stable paths before the shell starts changing the directory below busy. */
-import { Errno, FileType } from "../../packages/waffle/tests/kernel/core.ts"
+import { Errno } from "../../packages/waffle/kernel/tables/layout.ts"
+import { FileType } from "../../packages/waffle/kernel/tables/files.ts"
 import type { Tables } from "../../packages/waffle/tests/kernel/audit/tables.ts"
 import { ownFacts, storedFacts, storedFile } from "../../packages/waffle/tests/kernel/core/page-facts.ts"
 import { FileRows } from "../../packages/waffle/tests/kernel/core/file-rows.ts"

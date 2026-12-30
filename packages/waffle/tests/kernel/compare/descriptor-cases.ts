@@ -1,6 +1,8 @@
 /** Calls that ask about descriptors and change them, and `umask`. */
 import { FdFlag, Open } from "../../../kernel/abi/wire.ts"
-import { Durable, DupFlag, FD_PREOPEN, Head, P, PROC_BASE } from "../core.ts"
+import { Durable, Head } from "../../../kernel/tables/store.ts"
+import { DupFlag } from "../../../kernel/abi/file-calls.ts"
+import { FD_PREOPEN, P, PROC_BASE } from "../../../kernel/tables/layout.ts"
 import { forgetName } from "../world.ts"
 import {
   allSaved,

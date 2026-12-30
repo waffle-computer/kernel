@@ -1,17 +1,9 @@
 /** The alarm belongs to the process: every thread can set, read and stop it, and it outlives the thread that has set it. As on Linux. */
 import { endProcess, forkProcess } from "../processes.ts"
 import { afterAll, expect, test } from "bun:test"
-import {
-  type AlarmSetting,
-  P,
-  ProcState,
-  Signal,
-  THREAD_OVER,
-  alarmOf,
-  readAlarm,
-  ringAlarm,
-  setAlarm,
-} from "../core.ts"
+import { type AlarmSetting, alarmOf } from "../../../kernel/tables/alarms.ts"
+import { P, ProcState, Signal, THREAD_OVER } from "../../../kernel/tables/layout.ts"
+import { readAlarm, ringAlarm, setAlarm } from "../core.ts"
 import { chooseForFile } from "../scene.ts"
 import { auditKernel } from "../audit/kernel.ts"
 import {

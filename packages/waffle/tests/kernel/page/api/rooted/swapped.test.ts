@@ -5,7 +5,7 @@
 import { afterAll, afterEach, expect, test } from "bun:test"
 import type { EntryVersion, RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
 import { Errno, isVfsErrnoError } from "../../../../../vfs/errno.ts"
-import { FileType, StoreErrno } from "../../../core.ts"
+import { FileType, Errno as StoreErrno } from "../../../../../kernel/tables/files.ts"
 import type { FileRuntime } from "../files/file-runtime.ts"
 import {
   bytesOf,

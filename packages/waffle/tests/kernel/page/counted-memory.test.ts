@@ -1,5 +1,5 @@
 /** The new kernel's shared memory in the page's ledger. */
-import { afterAll, expect, test } from "bun:test"
+import { afterAll, expect, spyOn, test } from "bun:test"
 import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
 import { PageAllowance } from "../../../kernel/page/memory/page-allowance.ts"
 import { ALL_ROOM, needs, memoryCalls } from "../given-memory.ts"
@@ -10,9 +10,11 @@ import {
   type SharedMemoryPlatform,
 } from "../../../memory/platform.ts"
 import { SharedMemoryAdmissionError, SharedMemoryLedger } from "../../../memory/reservations.ts"
-import { kernelLayout, NONE } from "../core.ts"
+import { kernelLayout } from "../../../kernel/tables/memory.ts"
+import { G, NONE } from "../../../kernel/tables/layout.ts"
 import { chooseForFile } from "../scene.ts"
 import { PlayedWorker } from "./played.ts"
+import { pageStore } from "./page-store.ts"
 import { makeWorld } from "../world.ts"
 
 await chooseForFile(afterAll)
@@ -166,6 +168,38 @@ function workers() {
     },
   }
 }
+test("the page publishes the memory limit immediately, even while it holds the lock", () => {
+  const { page, core } = pageStore()
+  const { counted } = countedOn(atMost(100 * PAGE))
+  const owner = core ?? page
+  const publish = core && spyOn(core.needed, "limitMemories")
+  const word = () => Atomics.load(page.words, G.MemoryLimit)
+  const limit = (pages: number, expected: number) => {
+    owner.limitMemories(pages)
+    expect(word()).toBe(expected + 1)
+    expect(page.memoryLeft(0)).toBe(expected)
+  }
+  expect(word()).toBe(0)
+  page.mutex.take()
+  try {
+    new PageAllowance(counted, owner)
+    expect(word()).toBe(101)
+    const release = counted.add(PAGE + 1)
+    expect(word()).toBe(99)
+    release()
+    expect(word()).toBe(101)
+    limit(-1, 0)
+    limit(Infinity, 0x7fff_fffe)
+    limit(32, 32)
+    expect(page.mutex.held()).toBe(true)
+    if (publish) expect(publish.mock.calls).toEqual([[100], [98], [100], [-1], [Infinity], [32]])
+  } finally {
+    page.mutex.drop()
+    publish?.mockRestore()
+    counted.end()
+  }
+})
+
 test("Workers may take what is left of the page's limit, and it counts once", () => {
   const { ledger, counted } = countedOn(atMost(100 * PAGE))
   const { kernel, left, makes } = workers()

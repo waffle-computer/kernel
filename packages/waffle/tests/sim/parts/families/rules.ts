@@ -1,4 +1,6 @@
-import { KernelRows as K, LOCK_OWNER, P, WOULD_BLOCK } from "../../../kernel/core.ts"
+import { KernelRows as K } from "../../../kernel/core.ts"
+import { LOCK_OWNER } from "../../../../kernel/tables/store.ts"
+import { P, WOULD_BLOCK } from "../../../../kernel/tables/layout.ts"
 import { Seen } from "../../lock/watch.ts"
 import { Happened, type Note, type Rules } from "../../threads.ts"
 import { Called } from "../calls.ts"

@@ -1,14 +1,9 @@
 /** What the folder asks of the core in TypeScript. */
 import { ENOENT, ENOTSUP, FT_DIR, FT_FILE } from "../../../abi/wire.ts"
-import {
-  type CombinedCalls,
-  F,
-  FD_CLOEXEC,
-  FileSystem,
-  FROM_ELSEWHERE,
-  OUTSIDE,
-  P,
-} from "../../../core.ts"
+import { type CombinedCalls, FROM_ELSEWHERE } from "../../../core.ts"
+import { F, FD_CLOEXEC, P } from "../../../tables/layout.ts"
+import { FileSystem } from "../../../abi/file-calls.ts"
+import { OUTSIDE } from "../../../tables/files.ts"
 import { NO_TICKET } from "../../../core/shared-numbers.ts"
 import { Arrived, type Core, type Held, type Reserved, type Wanted, type Where } from "../core.ts"
 import { handleFor, handleOf, KIND, note, noteNumber, typeIn } from "./rows.ts"

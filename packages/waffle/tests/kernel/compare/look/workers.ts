@@ -1,15 +1,15 @@
 /** The Workers of a system, the memories that they have, and what they have asked the disk and the page for. */
 import {
   AskField,
-  DISK_OWNER,
-  FIRST_PROCESS_LOAD,
   Head,
   IS_RETIRED,
-  KernelRows,
   LOAD_NAMES,
   LOAD_ROOM,
   LoadField,
   LoadState,
+} from "../../../../kernel/tables/store.ts"
+import {
+  DISK_OWNER,
   M,
   MAX_MEMORIES,
   MAX_WORKERS,
@@ -17,7 +17,9 @@ import {
   PAGE_OWNER,
   W,
   WORKER_BASE,
-} from "../../core.ts"
+} from "../../../../kernel/tables/layout.ts"
+import { FIRST_PROCESS_LOAD } from "../../../../kernel/tables/memory.ts"
+import { KernelRows } from "../../core.ts"
 import type { Part, Seen } from "./seen.ts"
 import { fieldsOf, named, rowOf } from "./words.ts"
 

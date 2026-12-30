@@ -10,7 +10,7 @@ import {
   ProgramRollbackError,
 } from "../../../../kernel/page/types/programs.ts"
 import { Errno } from "../../../../vfs/errno.ts"
-import { exited, NONE } from "../../core.ts"
+import { exited, NONE } from "../../../../kernel/tables/layout.ts"
 import { workerOn } from "../beside.ts"
 import { failureOf, one, until } from "./catalog/world.ts"
 import { atOnce, begin, endPages, failOnce, NOT_LOADED, settled, source } from "./later-page.ts"

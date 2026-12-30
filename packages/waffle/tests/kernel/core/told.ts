@@ -3,26 +3,24 @@
  * the lock is given back, however the file is closed, and also when the Worker that closes it ends at any step. Until then its row is not
  * free, and nobody takes that for a mistake.
  */
+import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { countsOf } from "../audit/counts.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
 import { EBADF, EDQUOT, EIO } from "../../../kernel/abi/wire.ts"
-import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
+import { DupFlag } from "../../../kernel/abi/file-calls.ts"
 import type { HostCalls } from "../../../kernel/core/host-calls.ts"
 import { CoreInRust } from "../../../kernel/node/folder/in-rust/core.ts"
 import {
   F,
   FD_CLOEXEC,
   FILE_BASE,
-  type Kernel,
-  Kind,
-  MAX_FILES,
   PAGE_OWNER,
-  type RustCore,
   Signal,
-  Task,
   THREAD_OVER,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import { type Kernel, MAX_FILES, type RustCore } from "../core.ts"
+import { Kind } from "../../../kernel/tables/kinds.ts"
 import { GONE, newWorker, OTHER, USERS, type World, WORKER } from "../world.ts"
 import type { Case, Findings } from "./findings.ts"
 import { addKind, mountOutside, openInFolder, told, withKind } from "./outside.ts"
@@ -73,7 +71,7 @@ const childIsInFolder =
 /** A signal ends it right where somebody sends it: its first thread has left, and the other one has not begun. */
 function childIsDoomed(h: Hand): void {
   childIsInFolder(OTHER)(h)
-  thread(h, new Task(child.slot, child.pid), false)
+  thread(h, makeTask(child.slot, child.pid), false)
   h.world.kernel.end(child.slot, THREAD_OVER)
 }
 /** `Kernel.recover` makes these steps, and between them somebody else may have the lock. */

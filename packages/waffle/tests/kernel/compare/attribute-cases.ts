@@ -8,7 +8,8 @@ import {
   SetTime,
   Whence,
 } from "../../../kernel/abi/wire.ts"
-import { FOLLOW, Head, InodeField, ON_DISK, PAGE, STAT_BYTES, STEP_PAGES } from "../core.ts"
+import { FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
+import { Head, InodeField, ON_DISK, PAGE, STEP_PAGES } from "../../../kernel/tables/store.ts"
 import { telling } from "../core/eventful.ts"
 import { keepInMemory, LONG } from "../world.ts"
 import {

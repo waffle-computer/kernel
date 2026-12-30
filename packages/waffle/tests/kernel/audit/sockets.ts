@@ -1,5 +1,8 @@
 /** Inspect a socket by row even when no program has a descriptor for it. */
-import { F, type Kernel, MAX_SOCKETS, Socket, SocketState } from "../core.ts"
+import { F } from "../../../kernel/tables/layout.ts"
+import type { Kernel } from "../core.ts"
+import { MAX_SOCKETS, Socket } from "../../../kernel/tables/rows.ts"
+import { SocketState } from "../../../kernel/tables/sockets.ts"
 import { SOCKET_BASE } from "../core/row-layout.ts"
 
 type Tables = Pick<Kernel, "words">

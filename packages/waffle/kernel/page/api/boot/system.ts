@@ -1,5 +1,7 @@
 /** A booted system: its process number 1, its terminals and its end. */
-import { G, type Kernel, NONE, Over } from "../../../core.ts"
+import { G, NONE } from "../../../tables/layout.ts"
+import type { Kernel } from "../../../core.ts"
+import { Over } from "../../../tables/apps.ts"
 import { unlessAborted } from "../../../late/aborts.ts"
 import { AsRoot } from "../../own/as-root.ts"
 import { makeConsole } from "../../own/console.ts"
@@ -132,7 +134,8 @@ class Booted {
     })
   }
   private get isOver(): boolean {
-    return Atomics.load(this.kernel.words, G.Over) !== Over.NO
+    const { words, broken } = this.kernel
+    return broken.found() !== undefined || Atomics.load(words, G.Over) !== Over.NO
   }
   private async stop(): Promise<BootOutcome> {
     if (!this.isOver) await stopByForce(this.kernel)

@@ -1,7 +1,13 @@
 /** An open file below a folder: bytes at a position that its duplicates share, as with `dup`. */
 import { Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
 import { Whence } from "../../../abi/wire.ts"
-import { ActsAs, FileType, OpenFlag, StoreErrno, type StoreStat } from "../../../core.ts"
+import { ActsAs } from "../../../core.ts"
+import {
+  FileType,
+  OpenFlag,
+  Errno as StoreErrno,
+  type Stat as StoreStat,
+} from "../../../tables/files.ts"
 import type { PageFiles } from "../../page-files.ts"
 import type { Saving } from "../files/saving.ts"
 import { failure, type Steps } from "../files/steps.ts"

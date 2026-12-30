@@ -4,12 +4,16 @@
  */
 import { isFailedAllocation } from "../../../proc/intrinsics/allocation.ts"
 import type { Given, Helpers } from "../../../store/disk/helpers.ts"
-import { FIRST_VOLUME, Head, InodeField, MemoryPlaces, PAGE } from "../../core.ts"
 import {
+  FIRST_VOLUME,
+  Head,
+  InodeField,
+  PAGE,
   PageField,
   PLACES_LOST_LEAST,
   PLACES_LOST_SHARE,
-} from "../../core-ts/files/src/shared/layout.ts"
+} from "../../tables/store.ts"
+import { MemoryPlaces } from "../../../store/cache/memory-places.ts"
 import type { DiskCore, Kept } from "./disk.ts"
 
 /** Places that one step looks at. */

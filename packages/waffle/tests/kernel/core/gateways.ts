@@ -1,6 +1,7 @@
 /** The way to other computers, which the page holds, and the rows of sockets. In the core that this kernel has. */
 export { socketWord } from "../audit/sockets.ts"
-import { type Kernel, P } from "../core.ts"
+import type { Kernel } from "../core.ts"
+import { P } from "../../../kernel/tables/layout.ts"
 import { setProcessWord } from "../processes.ts"
 import { socketsOf } from "./sockets.ts"
 

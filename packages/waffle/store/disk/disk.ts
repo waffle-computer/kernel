@@ -1,20 +1,16 @@
+import { Errno } from "../../kernel/tables/files.ts"
+import { type Copy, isDirty } from "../../kernel/tables/disk.ts"
+import { checksum } from "../log/checksum.ts"
+import { failForGood, SharedLock, type PageLoader } from "../../kernel/core.ts"
 import {
-  StoreErrno as Errno,
-  type Copy,
-  checksum,
-  failForGood,
-  isDirty,
   Head,
   type Layout,
   LossState,
   PAGE,
   PAGE_WORDS,
-  SharedLock,
-  PlacedRun,
-  Words,
-  type PageLoader,
   fileAt,
-} from "../../kernel/core.ts"
+} from "../../kernel/tables/store.ts"
+import { PlacedRun, Words } from "../log/records.ts"
 import { putNs } from "../time.ts"
 import { Aside } from "./aside.ts"
 import { Answers } from "./answers.ts"

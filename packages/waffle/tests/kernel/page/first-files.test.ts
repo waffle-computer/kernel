@@ -8,19 +8,11 @@ import { installImage, SystemImage } from "../../../kernel/late/system-image.ts"
 import { PageFiles } from "../../../kernel/page/page-files.ts"
 import { Errno, isVfsErrnoError } from "../../../vfs/errno.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
-import {
-  Access,
-  Durable,
-  formatFiles,
-  Head,
-  Kernel,
-  kernelLayout,
-  PAGE_OWNER,
-  type PageLoader,
-  PageInRust,
-  SOURCE_WORDS,
-  StoreErrno,
-} from "../core.ts"
+import { Access, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
+import { Durable, Head } from "../../../kernel/tables/store.ts"
+import { formatFiles, Kernel, type PageLoader, PageInRust } from "../core.ts"
+import { kernelLayout } from "../../../kernel/tables/memory.ts"
+import { SOURCE_WORDS, Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import { check } from "../audit/store.ts"
 import { isInRust } from "../core/files.ts"
 import { treeOf, unlike } from "../core/whole-tree.ts"

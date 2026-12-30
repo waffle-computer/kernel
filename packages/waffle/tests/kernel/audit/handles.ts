@@ -1,5 +1,5 @@
 /** The handles of the file store, including those a Worker holds before it has a descriptor. */
-import { Head } from "../core.ts"
+import { Head } from "../../../kernel/tables/store.ts"
 import { HandleField as H, MAX_FILES } from "../core/row-layout.ts"
 import type { Tables as FileTables } from "./tables.ts"
 

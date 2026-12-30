@@ -1,15 +1,9 @@
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { ROOT_BLOCKS, SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
-import {
-  Head,
-  InodeField as I,
-  fileAt,
-  volumeIn,
-  FIRST_VOLUME,
-  FileType,
-  PAGE,
-  TYPE_SHIFT,
-} from "../core.ts"
+import { Head, InodeField as I, fileAt, FIRST_VOLUME, PAGE } from "../../../kernel/tables/store.ts"
+import { volumeIn } from "../../../kernel/tables/mounts.ts"
+import { FileType } from "../../../kernel/tables/files.ts"
+import { TYPE_SHIFT } from "../../../store/log/records.ts"
 import { pageAt } from "./map.ts"
 import { MOST_PROBLEMS, type Tables } from "./tables.ts"
 

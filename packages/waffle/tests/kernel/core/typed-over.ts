@@ -8,14 +8,15 @@
  *
  * `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/typed-over.ts`
  */
+import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { L, RINGS } from "../../../kernel/core-ts/terminals/kernel/line.ts"
-import { Ioctl } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
-import { Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
+import { L, RINGS, Y } from "../../../kernel/tables/terminal.ts"
+import { Ioctl } from "../../../kernel/tables/termios.ts"
 import { Screens } from "../../../kernel/terminals/screen.ts"
 import { Typed } from "../../../kernel/terminals/typed.ts"
-import { BLOCK_BYTES, G, P, T, Task, TERMINAL_BASE } from "../core.ts"
+import { BLOCK_BYTES, G, P, T } from "../../../kernel/tables/layout.ts"
+import { TERMINAL_BASE } from "../core.ts"
 import { StillWaits } from "../still-waits.ts"
 import { copyOf, restore, tablesOf } from "../compared-tables.ts"
 import { broken, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
@@ -118,7 +119,7 @@ const reader = hand.task
 const slot = kernel.fork(reader.slot)
 if (slot < 0) throw new Error(`fork: ${slot}`)
 setProcessWord(kernel, slot, P.Worker, WORKER)
-const lost = new Task(slot, kernel.proc(slot, P.Pid))
+const lost = makeTask(slot, kernel.proc(slot, P.Pid))
 tasks.push(lost)
 
 const early = new Page(paste.subarray(0, FULL))

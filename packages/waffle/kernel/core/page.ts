@@ -15,14 +15,13 @@ import { ofShared, ofWall } from "../../store/clock.ts"
 import { BLOCK } from "../abi/calls.ts"
 import { type Broken, newBroken } from "../abi/gate.ts"
 import { causeOf, ENDLESS } from "../abi/placement.ts"
-import { LockTaken } from "../core-ts/files/src/shared/lock.ts"
+import { LockTaken } from "../tables/lock.ts"
 import type { Kernel } from "../core-ts/combined/kernel/kernel.ts"
-import { Errno, PAGE_OWNER, ROOT_UID } from "../core-ts/combined/kernel/layout.ts"
+import { Errno, PAGE_OWNER, ROOT_UID } from "../tables/layout.ts"
 import { KernelError } from "../page/own/kernel-error.ts"
-import { type Stat, Time } from "../core-ts/files/src/store.ts"
+import { type Stat, Time, OUTSIDE } from "../tables/files.ts"
 import { AREA, ASKED, ROOM } from "./area.ts"
-import { OUTSIDE } from "../core-ts/files/src/shared/lookup.ts"
-import type { Filling } from "../core-ts/combined/unfinished.ts"
+import type { Filling } from "../worker/task/unfinished.ts"
 import { Errno as VfsErrno, VfsErrnoError } from "../../vfs/errno.ts"
 import { type CoreModules, type Imports, RustCore } from "./core.ts"
 import { type Facts, factsAt, factsOfOpen } from "./facts-in-rust.ts"
@@ -548,11 +547,17 @@ export class PageCore {
   }
   /** A change has committed. Without an instance, the next holder or the next screen look with one serves the note. */
   afterDrop(): void {
-    this.instance?.core.lookAfter()
+    if (!this.kernel.broken.found()) this.instance?.core.lookAfter()
   }
   /** Terminal rings and notes need no lock. They can be used even while the page has it. */
   get forNotes(): RustCore | undefined {
     return (this.instance ?? this.start())?.core
+  }
+  /** The ledger publishes synchronously, even when this page already holds the lock. */
+  limitMemories(pages: number): void {
+    const host = this.forNotes
+    if (!host) throw noCore(this.trouble)
+    host.limitMemories(pages)
   }
   /** Makes what the first call would have to wait for. That uses nothing of the store, so there need not be one yet. */
   makeReady(): void {
@@ -562,7 +567,9 @@ export class PageCore {
       // Nobody needs it yet, and a start that ends before never does. The first call tries again, and says why it fails.
     }
   }
+  /** Every call that takes the lock comes through here, and none is made with broken tables. */
   private current(): Instance | undefined {
+    this.kernel.broken.mustBeWhole()
     if (this.kernel.mutex.held()) return undefined
     return this.instance ?? this.start()
   }
@@ -695,7 +702,8 @@ export function retryIfHeld(page: PageChange, what: string): void {
   const rust = page.forNotes
   if (!rust) throw new KernelError(Errno.NOMEM, `no instance to ${what}`)
   queueMicrotask(() => {
-    if (mutex.held()) rust.abandon()
+    // With broken tables nobody needs the lock any more.
+    if (mutex.held() && !page.kernel.broken.found()) rust.abandon()
   })
   throw new LockTaken(what)
 }

@@ -7,7 +7,7 @@ import {
   MOST_TIMES,
   UNIT_BYTES,
 } from "../../../../kernel/core/memory-groups.ts"
-import { MAX_MEMORIES } from "../../core.ts"
+import { MAX_MEMORIES } from "../../../../kernel/tables/layout.ts"
 import { Play } from "./play.ts"
 import { PROCESSES, rowWord, slots } from "./table.ts"
 import { BOTH, ROWS, Workers } from "./workers.ts"

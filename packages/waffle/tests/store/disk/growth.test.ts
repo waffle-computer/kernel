@@ -1,5 +1,6 @@
 import { afterAll, expect, spyOn, test } from "bun:test"
-import { Head, OpenFlag, PAGE, StoreErrno } from "../../kernel/core.ts"
+import { Head, PAGE } from "../../../kernel/tables/store.ts"
+import { OpenFlag, Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"

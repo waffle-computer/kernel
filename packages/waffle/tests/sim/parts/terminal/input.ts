@@ -1,5 +1,5 @@
 /** What was typed, on its way to whoever reads. */
-import { Lflag, TermiosWord } from "../../../kernel/core.ts"
+import { Lflag, TermiosWord } from "../../../../kernel/tables/termios.ts"
 import type { Rules } from "../../threads.ts"
 import type { Run } from "../runs.ts"
 import type { Changed } from "./changed.ts"

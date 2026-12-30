@@ -13,7 +13,9 @@ import {
 import { Making, type Order, type Owner } from "../../kernel/core/making.ts"
 import { failureOf } from "../../kernel/lane/shapes.ts"
 import { type Given, importOf, type InWorld, Program } from "./compare/program.ts"
-import { Access, DupFlag, Errno, FOLLOW, STAT_BYTES, type Task } from "./core.ts"
+import { Access, Errno } from "../../kernel/tables/layout.ts"
+import { DupFlag, FOLLOW, STAT_BYTES } from "../../kernel/abi/file-calls.ts"
+import type { Task } from "../../kernel/worker/task/task.ts"
 import type { World } from "./world.ts"
 
 /** From the working directory, or from everything's root when a path begins with a slash. */

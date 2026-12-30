@@ -1,6 +1,6 @@
 /** A second child can wake a parent that the first one forgot. Look as soon as exit
  * has finished, and also when a parent finally gets around to sleeping. */
-import { WaitEvent, WaitFor } from "../../../kernel/core.ts"
+import { WaitEvent, WaitFor } from "../../../../kernel/tables/process.ts"
 import type { Note, Rules } from "../../threads.ts"
 import { Called } from "../calls.ts"
 import { CHILD, extra, type Family, INIT, N, News, PARENT, Saw } from "./plan.ts"

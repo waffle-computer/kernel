@@ -3,7 +3,8 @@ import { condemn } from "../worker/children.ts"
 import { afterEach, expect, test } from "bun:test"
 import { SignalMode } from "../../../kernel/abi/wire.ts"
 import { Reply } from "../../../kernel/lane/layout.ts"
-import { asleepAt, Head, LANES, LOCK_WAITERS, P, PROC_BASE } from "../core.ts"
+import { asleepAt, LANES, P, PROC_BASE } from "../../../kernel/tables/layout.ts"
+import { Head, LOCK_WAITERS } from "../../../kernel/tables/store.ts"
 import { comes, openPrograms, type Programs, SIGNAL, SUSPEND } from "./lane-programs.ts"
 
 const HANG_MS = 30_000

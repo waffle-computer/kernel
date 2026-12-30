@@ -1,5 +1,5 @@
 /** Which locks a program has, byte by byte, by what the manual pages say of the calls that it has made. */
-import { LockKind, LockMode } from "../../../kernel/core.ts"
+import { LockKind, LockMode } from "../../../../kernel/tables/file-locks.ts"
 import { FILES, LAST_BYTE, type Request } from "./plan.ts"
 
 type Modes = readonly (readonly LockMode[])[]

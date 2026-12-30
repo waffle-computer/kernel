@@ -2,6 +2,7 @@
  * Programs that share a Worker. One that has to wait suspends its stack (JSPI), and the Worker runs
  * another one, so any number of them can wait here.
  */
+import { deadlineOf, ForRoom, type Task, type ThreadEntry } from "./task/task.ts"
 import { BLOCK, GONE, type StringBlock } from "../abi/calls.ts"
 import { EAGAIN, ENOMEM } from "../abi/wire.ts"
 import type { StartedAs } from "./start-request.ts"
@@ -12,25 +13,13 @@ import {
   jspiPlacement,
   type Placement,
 } from "../abi/placement.ts"
-import {
-  alarmOf,
-  type Files,
-  ForRoom,
-  G,
-  type Kernel,
-  HOME,
-  Job,
-  NONE,
-  P,
-  Signal,
-  signaled,
-  type Task,
-  type ThreadEntry,
-  Unfinished,
-} from "../core.ts"
+import { alarmOf } from "../tables/alarms.ts"
+import type { Files, Kernel } from "../core.ts"
+import { G, HOME, Job, NONE, P, Signal, signaled } from "../tables/layout.ts"
+import { Unfinished } from "./task/unfinished.ts"
 import { copyGlobals, endSaving, goOnInHandler, modeOf } from "./handler-fork.ts"
 import { Host, mapOf, resumeJob } from "./host.ts"
-import { host } from "./host-calls.ts"
+import { host } from "./task/host-calls.ts"
 import type { Waiting } from "./instances/memory-budget.ts"
 import { type HostOptions, Spread } from "./options.ts"
 import type { ProgramFile } from "./program-file.ts"
@@ -147,6 +136,7 @@ export class SuspendHost extends Host {
     this.listener.close()
     this.turns.close()
     clearTimeout(this.restTimer)
+    this.stopObserving(this.kernel.mutex.isRetired)
   }
 
   override describe(): string {
@@ -376,12 +366,12 @@ export class SuspendHost extends Host {
       if (!p.outside) this.suspended(p)
       this.waiting.set(p.slot, p)
       // A timer drops the part of a millisecond. The program would find itself too early, and Chromium lets the timer after that take 4 ms.
-      if (p.until !== Infinity)
+      if (deadlineOf(p) !== Infinity)
         p.timer = setTimeout(
           () => this.wake(p),
-          Math.min(LONGEST_TIMER_MS, Math.max(0, Math.ceil(p.until - performance.now()))),
+          Math.min(LONGEST_TIMER_MS, Math.max(0, Math.ceil(deadlineOf(p) - performance.now()))),
         )
-      p.goesOnAt = p.until
+      p.goesOnAt = deadlineOf(p)
       p.deadline = Infinity
       if (this.kernel.proc(p.slot, P.Wake) !== seen) this.wake(p)
       // What this may start and wake would run on the rest of this program's stack.

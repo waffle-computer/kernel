@@ -6,9 +6,9 @@ import {
   FILE_ACCESS,
   FileKind,
   NONE,
-  OpenFlag,
-  type UnderLock,
-} from "../../../core.ts"
+} from "../../../tables/layout.ts"
+import { OpenFlag } from "../../../tables/files.ts"
+import type { UnderLock } from "../../../tables/lock.ts"
 import { addedTo } from "../../../core-install.ts"
 import { canceled } from "../last-calls.ts"
 import {

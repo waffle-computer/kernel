@@ -1,6 +1,7 @@
 /** The comparison finds a version that does something else. Here both are in TypeScript, and the second one has a fault. */
 import { afterAll, expect, test } from "bun:test"
-import { type CombinedCalls, P } from "../core.ts"
+import type { CombinedCalls } from "../core.ts"
+import { P } from "../../../kernel/tables/layout.ts"
 import { answering, stopClock } from "../world.ts"
 import { Core } from "../core/builds.ts"
 import { chooseForFile } from "../scene.ts"

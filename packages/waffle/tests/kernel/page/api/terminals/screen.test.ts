@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test"
 import { Screens, type Tables, type Watching } from "../../../../../kernel/terminals/screen.ts"
 import { Typed } from "../../../../../kernel/terminals/typed.ts"
-import { G } from "../../../core.ts"
+import { G } from "../../../../../kernel/tables/layout.ts"
 
 const [FIRST, SECOND] = [3, 5]
 const PIECE = 32_768

@@ -1,13 +1,7 @@
 /** Which files go when one folder of the top directory goes. */
-import {
-  DentryField,
-  DentryFlag,
-  FileType,
-  InodeField,
-  NAME_LENGTH,
-  ROOT_INO,
-  TYPE_SHIFT,
-} from "../../kernel/core.ts"
+import { DentryField, DentryFlag, InodeField, NAME_LENGTH } from "../../kernel/tables/store.ts"
+import { FileType, ROOT_INO } from "../../kernel/tables/files.ts"
+import { TYPE_SHIFT } from "../log/records.ts"
 import type { StoreWords } from "./unsaved.ts"
 
 interface Name {

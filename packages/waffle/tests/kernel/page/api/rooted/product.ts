@@ -1,7 +1,7 @@
 /** What the tests of folders have in common: a runtime, and short words for what a product does with it. */
 import { expect } from "bun:test"
 import type { FileStage, RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
-import { P, ProcState } from "../../../core.ts"
+import { P, ProcState } from "../../../../../kernel/tables/layout.ts"
 import { MemoryFile } from "../../../../store/memory-file.ts"
 import { Disk, fileRuntime, type FileRuntime, type Wanted } from "../files/file-runtime.ts"
 

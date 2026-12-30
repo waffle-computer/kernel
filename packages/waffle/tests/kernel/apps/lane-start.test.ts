@@ -1,7 +1,7 @@
 /** Programs behind a lane start others that nobody has compiled. Their Worker does that, and must not sleep meanwhile. */
 import { afterEach, expect, test } from "bun:test"
 import { sourceOf } from "../../../kernel/late/source.ts"
-import { exited } from "../core.ts"
+import { exited } from "../../../kernel/tables/layout.ts"
 import { sceneOf } from "../scene.ts"
 import { givesWorkers, type Lanes, openLanes } from "./lane-page.ts"
 import { ending, execs, spawns } from "./one-file/programs.ts"

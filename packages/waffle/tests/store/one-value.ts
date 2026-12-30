@@ -1,5 +1,6 @@
 /** Files with one value in every byte. */
-import { newStat, OpenFlag, PAGE } from "../kernel/core.ts"
+import { newStat, OpenFlag } from "../../kernel/tables/files.ts"
+import { PAGE } from "../../kernel/tables/store.ts"
 import type { Programs } from "./programs.ts"
 
 const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ

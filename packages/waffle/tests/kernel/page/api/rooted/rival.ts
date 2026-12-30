@@ -1,6 +1,7 @@
 /** A program that changes the tree while the page works in it. It runs in the page's own thread, so nothing is left to chance. */
 import { expect } from "bun:test"
-import { type Files, StoreErrno } from "../../../core.ts"
+import type { Files } from "../../../core.ts"
+import { Errno as StoreErrno } from "../../../../../kernel/tables/files.ts"
 import type { Someone } from "../../beside.ts"
 
 /** Calls `act` whenever the lock is free for others: before every step of the page, and each time that a step takes it. */

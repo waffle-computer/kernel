@@ -16,16 +16,10 @@ import { Flag } from "../../../../store/disk/head-values.ts"
 import { isAllKept } from "../../../../store/disk/unsaved.ts"
 import { Making } from "../../../../kernel/core/making.ts"
 import { STORE_OWNER } from "../../../../kernel/page/disk-sleep.ts"
-import {
-  FileState,
-  Head,
-  isDirty,
-  loseDisk,
-  newStat,
-  OpenFlag,
-  PAGE,
-  ROOT_INO,
-} from "../../core.ts"
+import { FileState, Head, PAGE } from "../../../../kernel/tables/store.ts"
+import { isDirty } from "../../../../kernel/tables/disk.ts"
+import { loseDisk } from "../../core.ts"
+import { newStat, OpenFlag, ROOT_INO } from "../../../../kernel/tables/files.ts"
 import { type DayProgram, liveDayOf, type LoopFile } from "../../../store/disk-day.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { mounted, type Sizes } from "../../../store/mounted.ts"

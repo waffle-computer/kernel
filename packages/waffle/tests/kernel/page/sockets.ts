@@ -7,16 +7,10 @@ import {
   TypeFlag,
 } from "../../../kernel/abi/socket-wire.ts"
 import { socketField } from "../audit/sockets.ts"
-import {
-  type Domain,
-  type Kernel,
-  MAX_SOCKETS,
-  Shut,
-  Socket,
-  SocketState,
-  SocketType,
-  type Task,
-} from "../core.ts"
+import { type Domain, Shut, SocketState, SocketType } from "../../../kernel/tables/sockets.ts"
+import type { Kernel } from "../core.ts"
+import { MAX_SOCKETS, Socket } from "../../../kernel/tables/rows.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import type { World } from "../world.ts"
 import { ProgramCalls } from "./program-calls.ts"
 

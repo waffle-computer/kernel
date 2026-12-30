@@ -3,12 +3,10 @@
  * table stays free for what is saved. In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/shares.ts`.
  */
 import { Open } from "../../../kernel/abi/wire.ts"
-import {
-  INLINE_NAME_WORDS,
-  OVERFLOW_WORDS,
-} from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { INLINE_NAME_WORDS, OVERFLOW_WORDS, Durable, Head } from "../../../kernel/tables/store.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Durable, Errno, formatFiles, Head } from "../core.ts"
+import { Errno } from "../../../kernel/tables/layout.ts"
+import { formatFiles } from "../core.ts"
 import { LONG, stopClock, worldOn } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"

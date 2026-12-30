@@ -9,9 +9,9 @@ import {
   type Layout,
   ModeFlag,
   OverflowField,
-} from "../core-ts/files/src/shared/layout.ts"
-import { TYPE_SHIFT } from "../core-ts/files/src/shared/records.ts"
-import { Errno, FileType, SOURCE_WORDS } from "../core-ts/files/src/store.ts"
+} from "../tables/store.ts"
+import { TYPE_SHIFT } from "../../store/log/records.ts"
+import { Errno, FileType, SOURCE_WORDS } from "../tables/files.ts"
 import type { Kernel } from "../core-ts/combined/kernel/kernel.ts"
 
 export class PageFileRows {

@@ -12,29 +12,29 @@ import { type Facts, factsAt, factsOfOpen } from "../../../kernel/core/facts-in-
 import { FactsText } from "../../../kernel/core/facts.ts"
 import { type AskedPath, PAGE_ITSELF } from "../../../kernel/core/page.ts"
 import { ActsAs, Answer, PathHow } from "../../../kernel/core/shared-numbers.ts"
-import { ModeFlag } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
+import {
+  ModeFlag,
+  DIRECT_PAGES,
+  fileAt,
+  Head,
+  InodeField,
+  PAGE,
+} from "../../../kernel/tables/store.ts"
+import { PtyFlag } from "../../../kernel/tables/termios.ts"
 import { CONSOLE } from "../../../kernel/devices/number.ts"
 import { devices } from "../../../kernel/core/install/image-in-rust.ts"
 import { Rights } from "../../../kernel/page/own/files/rights.ts"
 import { End, Links, type Start, Walk } from "../../../kernel/page/own/rooted/walk.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import { NearDisk } from "../late/near-disk.ts"
+import { Errno, P, USER } from "../../../kernel/tables/layout.ts"
 import {
-  DIRECT_PAGES,
-  Errno,
-  fileAt,
   FileType,
-  Head,
-  InodeField,
   newStat,
-  P,
-  PAGE,
   ROOT_INO,
-  StoreErrno,
-  type StoreStat,
-  USER,
-} from "../core.ts"
+  Errno as StoreErrno,
+  type Stat as StoreStat,
+} from "../../../kernel/tables/files.ts"
 import { copyOf, differences, tablesOf } from "../compared-tables.ts"
 import { AT_CWD, LONG, newWorker, OTHER, WORKER, type World, worldOn } from "../world.ts"
 import { Dice } from "./dice.ts"

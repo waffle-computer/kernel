@@ -14,7 +14,7 @@ import {
 } from "../../../memory/shared-memory-limits.ts"
 import { bootReleased } from "../check.ts"
 import { brokenRules } from "../audit/rules.ts"
-import { MemoryState } from "../core.ts"
+import { MemoryState } from "../../../kernel/tables/layout.ts"
 import { packed } from "../packed.ts"
 import { testReleased } from "../program-tests.ts"
 import { sceneOf } from "../scene.ts"

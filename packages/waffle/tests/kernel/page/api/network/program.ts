@@ -1,7 +1,9 @@
 /** A program's end of a socket, on the same tables as the page. This thread plays it, so a test decides when it does something. */
 import { setProcessWord } from "../../../processes.ts"
 import { unix } from "../../../core/socket-steps.ts"
-import { Domain, P, type Task } from "../../../core.ts"
+import { Domain } from "../../../../../kernel/tables/sockets.ts"
+import { P } from "../../../../../kernel/tables/layout.ts"
+import type { Task } from "../../../../../kernel/worker/task/task.ts"
 import type { Beside } from "../../beside.ts"
 import { Sockets } from "../../sockets.ts"
 import type { FileRuntime } from "../files/file-runtime.ts"

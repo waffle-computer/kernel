@@ -8,18 +8,13 @@ import type { Arrived } from "../../../kernel/node/folder/core.ts"
 import { copyOf, differences, tablesOf } from "../compared-tables.ts"
 import { pipe } from "../compare/case.ts"
 import { Ended, Program } from "../compare/program.ts"
-import {
-  Access,
-  FOLLOW,
-  FROM_ELSEWHERE,
-  Kind,
-  LockMode,
-  OUTSIDE,
-  P,
-  ROOT_INO,
-  StoreErrno,
-  type Task,
-} from "../core.ts"
+import { Access, P } from "../../../kernel/tables/layout.ts"
+import { FOLLOW } from "../../../kernel/abi/file-calls.ts"
+import { FROM_ELSEWHERE } from "../core.ts"
+import { Kind } from "../../../kernel/tables/kinds.ts"
+import { LockMode } from "../../../kernel/tables/file-locks.ts"
+import { OUTSIDE, ROOT_INO, Errno as StoreErrno } from "../../../kernel/tables/files.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import { chooseForFile } from "../scene.ts"
 import { AT_CWD, makeWorld, type World } from "../world.ts"
 import { Core } from "./builds.ts"

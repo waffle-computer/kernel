@@ -1,17 +1,10 @@
 import { afterAll, expect, test } from "bun:test"
 import { check } from "../../kernel/audit/store.ts"
 import { checkDisk } from "../../kernel/audit/disk.ts"
-import {
-  FileType,
-  Head,
-  kernelLayout,
-  DISK_OWNER,
-  LossState,
-  PAGE,
-  StoreErrno as Errno,
-  newStat,
-  OpenFlag,
-} from "../../kernel/core.ts"
+import { FileType, Errno, newStat, OpenFlag } from "../../../kernel/tables/files.ts"
+import { Head, LossState, PAGE } from "../../../kernel/tables/store.ts"
+import { kernelLayout } from "../../../kernel/tables/memory.ts"
+import { DISK_OWNER } from "../../../kernel/tables/layout.ts"
 import { HandleLost } from "../../../store/disk/disk-file.ts"
 import { forgetLoss, lostSince } from "../../../store/disk/disk-hold.ts"
 import { readVolume } from "../../../store/disk/volume.ts"

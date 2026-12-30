@@ -5,7 +5,7 @@ import { MountOver } from "../../store/disk/disk-loop.ts"
 import { Errno } from "../../vfs/errno.ts"
 import type { StorageErrorDetail } from "../../vfs/runtime-error.ts"
 import { VfsErrorCode as Code } from "../../vfs/shared/error-code.ts"
-import { FileState } from "../core.ts"
+import { FileState } from "../tables/store.ts"
 import type { DiskTrouble } from "./disk-messages.ts"
 import { siteCleared } from "./site-cleared.ts"
 

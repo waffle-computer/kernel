@@ -1,5 +1,6 @@
 import { afterAll, expect, test } from "bun:test"
-import { OpenFlag, PAGE, StoreErrno } from "../../kernel/core.ts"
+import { OpenFlag, Errno as StoreErrno } from "../../../kernel/tables/files.ts"
+import { PAGE } from "../../../kernel/tables/store.ts"
 import { SEGMENT, SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { chooseForFile } from "../../kernel/scene.ts"

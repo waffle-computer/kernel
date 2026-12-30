@@ -13,16 +13,9 @@ import { SharedMemoryLedger } from "../../../memory/reservations.ts"
 import { Errno, type VfsErrnoError } from "../../../vfs/errno.ts"
 import { OwnerLossReason } from "../../../vfs/runtime-error.ts"
 import { lifeLock } from "../../../store/disk/disk-watch.ts"
-import {
-  DISK_OWNER,
-  Durable,
-  formatFiles,
-  Head,
-  HOME,
-  LOCK_OWNER,
-  loseDisk,
-  PAGE,
-} from "../core.ts"
+import { DISK_OWNER, HOME } from "../../../kernel/tables/layout.ts"
+import { Durable, Head, LOCK_OWNER, PAGE } from "../../../kernel/tables/store.ts"
+import { formatFiles, loseDisk } from "../core.ts"
 import { sourceOf } from "../core/source.ts"
 import { PlayedLocks, PlayedWorker } from "./played.ts"
 import { besideOf, chosenCore, workerOf } from "./systems.ts"

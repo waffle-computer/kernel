@@ -12,7 +12,7 @@ import {
   FT_FILE,
   Open,
 } from "../../abi/wire.ts"
-import { FILE_ACCESS, FILE_FLAGS, FILE_PATH_ONLY, NONE } from "../../core.ts"
+import { FILE_ACCESS, FILE_FLAGS, FILE_PATH_ONLY, NONE } from "../../tables/layout.ts"
 import { makeExact } from "./attributes.ts"
 import { type Computer, For, Type, typeOf } from "./computer.ts"
 import type { Core, Wanted, Where } from "./core.ts"

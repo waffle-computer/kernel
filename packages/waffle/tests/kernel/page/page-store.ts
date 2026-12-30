@@ -1,5 +1,8 @@
 /** A store without a disk, what a page has of it, programs beside it, and somebody who can keep the lock. */
-import { Kernel, PAGE_OWNER, kernelLayout, Durable, formatFiles } from "../core.ts"
+import { Kernel, formatFiles } from "../core.ts"
+import { PAGE_OWNER } from "../../../kernel/tables/layout.ts"
+import { kernelLayout } from "../../../kernel/tables/memory.ts"
+import { Durable } from "../../../kernel/tables/store.ts"
 import { watchesFor } from "../../../kernel/core-install.ts"
 import { PageFiles } from "../../../kernel/page/page-files.ts"
 import { PageWatches } from "../../../kernel/page/page-watch.ts"

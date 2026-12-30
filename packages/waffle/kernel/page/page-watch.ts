@@ -1,18 +1,8 @@
 /** Watching files from the page, for `runtime.filesystem.watch`. All watches of a page share one queue. */
-import {
-  type Kernel,
-  Change,
-  ROOT_INO,
-  Inotify,
-  INOTIFY_BASE,
-  Bit,
-  Event,
-  EVENT_BYTES,
-  type FileWatches,
-  InotifyState,
-  watchPath,
-  type WatchesInRust,
-} from "../core.ts"
+import { type Kernel, type FileWatches, watchPath, type WatchesInRust } from "../core.ts"
+import { Change, Bit, Event, EVENT_BYTES, InotifyState } from "../tables/watches.ts"
+import { ROOT_INO } from "../tables/files.ts"
+import { Inotify, INOTIFY_BASE } from "../tables/rows.ts"
 import { Lookout } from "../events/lookout.ts"
 import { reportLater, tell } from "./own/callbacks.ts"
 import { canceled } from "./own/last-calls.ts"

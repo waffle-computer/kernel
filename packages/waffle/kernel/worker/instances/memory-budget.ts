@@ -3,18 +3,13 @@
  * it. Each Worker counts its own in the tables, so the count is right when a Worker lives longer than its programs, and
  * also when it is ended. A dropped instance counts no more, though the browser frees its memory only when it collects.
  */
-import {
-  ForRoom,
-  type Kernel,
-  type MemoryLimits,
-  type MemoryRoom,
-  type Rounds,
-  type Task,
-} from "../../core.ts"
+import { ForRoom, type Rounds, type Task } from "../task/task.ts"
+import type { Kernel } from "../../core.ts"
+import type { MemoryLimits, MemoryRoom } from "../../tables/process.ts"
 import { dropLarge, type Image, PAGE, type Program, sizeOf } from "../program.ts"
 import { isExhausted, mayPass, NoRoom, NotHeardYet, reasonOf } from "./refusal.ts"
 
-export type { MemoryLimits } from "../../core.ts"
+export type { MemoryLimits } from "../../tables/process.ts"
 
 /** 8 GiB, and 256 MiB of it for programs of up to 16 MiB. */
 export const MEMORY: MemoryLimits = {

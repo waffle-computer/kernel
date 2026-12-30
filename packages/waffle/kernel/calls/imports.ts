@@ -3,6 +3,7 @@
  * pipe in several pieces is one write, directories are listed straight into the guest, and files can be synced.
  * Five calls come from `core/`.
  */
+import { writeEnds, type Task } from "../worker/task/task.ts"
 import { BLOCK, type Calls, FdStat, GONE } from "../abi/calls.ts"
 import { follow, SLOW } from "../abi/gate.ts"
 import { GOES_ON, type GuestImport, isQuietMask, makeImports } from "../abi/imports.ts"
@@ -28,18 +29,11 @@ import {
   writeU64,
 } from "../abi/wire.ts"
 import { threadImports } from "../threads/imports.ts"
-import {
-  movesAtPlace,
-  type CombinedCalls,
-  fiveCalls,
-  SIGNATURES,
-  holding,
-  PIPE_BUF,
-  type AddedImport,
-  FINISH_OPEN,
-  modules,
-  type Task,
-} from "../core.ts"
+import { movesAtPlace, type CombinedCalls, fiveCalls } from "../core.ts"
+import { SIGNATURES } from "../abi/file-calls.ts"
+import { holding } from "../worker/task/holding.ts"
+import { PIPE_BUF } from "../tables/layout.ts"
+import { type AddedImport, FINISH_OPEN, modules } from "../modules.ts"
 import { MORE, moreImports } from "./more-imports.ts"
 
 /** What the modules beside the kernel add. */
@@ -177,7 +171,7 @@ export function makeGuestImports(
     const saved = calls.saveWritten(seat.proc, total)
     if (saved === BLOCK) return BLOCK
     seat.progress = 0
-    seat.proc.writeEnds()
+    writeEnds(seat.proc)
     if (saved < 0) return code(saved)
     if (errno !== 0 && total === 0) return errno
     guest.view.setUint32(out >>> 0, total, true)

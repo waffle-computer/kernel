@@ -1,19 +1,18 @@
 /** The page's calls to the file store in Rust, as root unless they are for another process of the page. */
 import { BLOCK } from "../abi/calls.ts"
 import { Access, FdFlag, rightsOfAccess, SetTime, Whence } from "../abi/wire.ts"
-import { FileSystem } from "../core-ts/combined/devices.ts"
-import { FOLLOW, STAT_BYTES, StatHas } from "../core-ts/combined/core/five.ts"
-import { Errno, USER } from "../core-ts/combined/kernel/layout.ts"
+import { FileSystem, FOLLOW, STAT_BYTES, StatHas } from "../abi/file-calls.ts"
+import { Errno, USER } from "../tables/layout.ts"
+import type { DirSink } from "../core-ts/files/src/store.ts"
 import {
-  type DirSink,
   Errno as StoreErrno,
   FileType,
   newStat,
   OpenFlag,
   ROOT_INO,
   type Stat,
-} from "../core-ts/files/src/store.ts"
-import type { Filling } from "../core-ts/combined/unfinished.ts"
+} from "../tables/files.ts"
+import type { Filling } from "../worker/task/unfinished.ts"
 import { AREA } from "./area.ts"
 import type { Contents } from "./host-calls.ts"
 import {
@@ -227,6 +226,9 @@ export class FilesInRust {
   }
   over(): void {
     this.core.over()
+  }
+  mustBeWhole(): void {
+    this.core.kernel.broken.mustBeWhole()
   }
   /** `undefined` for a file that TypeScript has opened. */
   close(handle: number): number | undefined {

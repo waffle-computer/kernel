@@ -1,4 +1,4 @@
-import { PAGE } from "../kernel/core.ts"
+import { PAGE } from "../../kernel/tables/store.ts"
 import { Recorder } from "./recorder.ts"
 
 const fails = (): never => {

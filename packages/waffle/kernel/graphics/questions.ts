@@ -1,5 +1,8 @@
 /** A Worker's questions to the page about the graphics card. A process that waits for an answer makes its call again when it is there. */
-import { appOf, type Kernel, P, type Task } from "../core.ts"
+import { appOf } from "../tables/apps.ts"
+import type { Kernel } from "../core.ts"
+import { P } from "../tables/layout.ts"
+import type { Task } from "../worker/task/task.ts"
 import type { Connection } from "./connection.ts"
 import {
   type Answer,
