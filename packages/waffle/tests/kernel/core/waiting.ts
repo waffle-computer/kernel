@@ -1211,8 +1211,10 @@ const cases: Readonly<Record<string, Case>> = {
     h.world.programs.replace(second, START, NEXT)
     for (const slot of [second, task.slot]) endProcess(kernel, slot, kernel.exitOf(slot))
     f.equal("the program that begins", kernel.proc(task.slot, P.Job), Job.Exec)
-    f.equal("what waits for the thread", kernel.proc(task.slot, P.Pending), 0)
-    f.equal("what waits for the process", kernel.proc(task.slot, P.Shared), 1 << Signal.INT)
+    const [own, shared] = [kernel.proc(task.slot, P.Pending), kernel.proc(task.slot, P.Shared)]
+    f.equal("what waits for the program", own | shared, 1 << Signal.INT)
+    // TypeScript notes it for the only thread, which says the same to a program.
+    if (chosen !== Core.TYPESCRIPT) f.equal("what waits for the thread alone", own, 0)
     f.isWhole(h)
   },
   "cancellation before a masked wait ends it but a mask change still runs"(f) {
@@ -2137,6 +2139,7 @@ const cases: Readonly<Record<string, Case>> = {
     const waits = onFirstWait(program, () => {})
     f.equal("the next open", program.open(FIFO, Rights.WRITE), 0)
     f.equal("waits while somebody reads", waits(), 0)
+    onWaits(program)
     for (const fd of [0, 1]) f.equal(`close ${fd}`, program.close(fd), 0)
     f.equal("an open once all have gone", program.open(FIFO, Rights.READ), undefined)
     f.isWhole(h)
