@@ -19,6 +19,7 @@ crate::numbered! { Work
     Exchange = 2,
     Sync = 3,
     Sweep = 4,
+    Wait = 5,
 }
 crate::numbered! { PartState
     None = 0,
