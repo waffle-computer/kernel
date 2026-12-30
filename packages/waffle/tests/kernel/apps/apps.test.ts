@@ -338,11 +338,16 @@ testSteps.each(Object.entries(COUNTED))(
 test("a Worker that ends takes its processes out of their trees", async () => {
   const { app, slot } = begin()
   processes.fork(slot)
-  const before = wakes()
+  /** Nobody gets the row of a process while the Worker that ran it may still write there. */
+  const held = (): number =>
+    tasks.filter((_, row) => page.proc(row, P.HeldBy) === RUNNER + 1).length
+  const [before, deaths] = [wakes(), words[G.Deaths]!]
   page.condemn(RUNNER)
+  expect([held(), words[G.Deaths]]).toEqual([2, deaths])
   expect(appCount(page, app)).toBe(0)
   expect(wakes()).toBeGreaterThan(before)
   await other.recover(RUNNER)
+  expect([held(), words[G.Deaths]]).toEqual([0, deaths + 1])
   expect(auditKernel(page)).toEqual([])
 })
 

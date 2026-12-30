@@ -1,10 +1,18 @@
 /** The Worker for lanes is told to stop just when the wait of a program there is over, and its call wants the lock again. */
 import { wakeProcess } from "../wakes.ts"
-import { condemn } from "../worker/children.ts"
+import { pageFor } from "../check.ts"
 import { afterEach, expect, test } from "bun:test"
 import { SignalMode } from "../../../kernel/abi/wire.ts"
 import { Reply } from "../../../kernel/lane/layout.ts"
-import { asleepAt, LANES, P, PROC_BASE } from "../../../kernel/tables/layout.ts"
+import {
+  asleepAt,
+  LANES,
+  P,
+  PROC_BASE,
+  W,
+  WORKER_BASE,
+  WorkerState,
+} from "../../../kernel/tables/layout.ts"
 import { Head, IS_RETIRED, LOCK_WAITERS } from "../../../kernel/tables/store.ts"
 import { comes, openPrograms, type Programs, SIGNAL, SUSPEND } from "./lane-programs.ts"
 
@@ -67,7 +75,9 @@ test(
         kernel.mutex.drop()
       }
     })
-    condemn(kernel, LANES)
+    pageFor(host.files).page.condemn(LANES)
+    // The mark alone already stops the Worker. This is what only the page does.
+    expect(kernel.words[WORKER_BASE + LANES * W.WORDS + W.State]).toBe(WorkerState.Dead)
     // It is awake, and still in the same wait.
     expect({ isWaiting, isRetired, ...waitThen }).toEqual({
       isWaiting: true,
