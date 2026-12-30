@@ -250,13 +250,21 @@ test("a mount says where it is also when others have the lock just then", async 
   const { mounts } = runtime
   beside.root.mkdir("/real")
   beside.root.symlink("/real", "/link")
-  const pathOf = files.pathOf.bind(files)
-  files.pathOf = (row) => {
-    if (files.lock.held()) return pathOf(row)
+  let busy = 0
+  const blocked = (): never => {
+    busy++
     throw new LockTaken()
   }
+  if (files.inRust) files.inRust.mounts.pathOf = blocked
+  else {
+    const pathOf = files.pathOf.bind(files)
+    files.pathOf = (row) => (files.lock.held() ? pathOf(row) : blocked())
+  }
   expect(placeOf(await mounts.mount({ at: "/link", type: "tmpfs" }))).toBe("/real")
+  expect(busy).toBeGreaterThan(0)
+  const before = busy
   expect(mounts.list().map(placeOf)).toContain("/real")
+  expect(busy).toBeGreaterThan(before)
 })
 test("the system's own come back as they were", async () => {
   const { runtime, filesystem, beside } = await start()
