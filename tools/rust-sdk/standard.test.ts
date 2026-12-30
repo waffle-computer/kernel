@@ -5,6 +5,8 @@ import { afterAll, beforeAll, expect, test } from "bun:test"
 import type { CommandResult } from "../../packages/waffle/index.ts"
 import { MAX_THREADS } from "../../packages/waffle/kernel/tables/layout.ts"
 import { ProcessExitKind, Signal } from "../../packages/waffle/proc/types.ts"
+import { RrType } from "../../packages/waffle/tests/dns-lab.ts"
+import { Names } from "../../packages/waffle/tests/kernel/page/api/network/names.ts"
 import { PROGRAM_MAX_MEMORY_BYTES } from "../program-build-tools.ts"
 import {
   DEFAULT_WASI_TARGET,
@@ -69,6 +71,32 @@ workload(
     expect(panic.exit).toMatchObject({ kind: ProcessExitKind.SIGNALED, code: Signal.SIGABRT })
     expect(decoder.decode(panic.stdout.bytes)).toBe("waffle panic\n")
     expect(decoder.decode(panic.stderr.bytes)).toContain("waffle intentional panic")
+  },
+)
+
+workload(
+  "Unix sockets resolve names without granting access to the returned addresses",
+  DEFAULT_WASI_TARGET,
+  async (build, profile) => {
+    const bytes = await build({ project: "unix", bin: "sockets", profile })
+    const path = "/bin/sockets"
+    const host = "both.test"
+    const missing = "missing.test"
+    const names = new Names({ [host]: { A: ["192.0.2.10"], AAAA: ["2001:db8::10"] } })
+    const lookup = { ...options, networkEgress: names.way }
+    const { found, absent, local } = await withCommand(path, bytes, async (runtime) => ({
+      found: await runtime.run(path, [host], lookup),
+      absent: await runtime.run(path, [missing], lookup),
+      local: await runtime.run(path, [], options),
+    }))
+    expectSuccess(found, "[2001:db8::10]:80\n192.0.2.10:80\n")
+    expectSuccess(absent, "failed to lookup address information: Name does not resolve\n")
+    expectSuccess(local, "sockets ok\n")
+    for (const name of [host, missing]) {
+      expect(new Set(names.about(name).map(({ type }) => type))).toEqual(
+        new Set([RrType.A, RrType.AAAA]),
+      )
+    }
   },
 )
 
