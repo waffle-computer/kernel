@@ -942,7 +942,6 @@ echo looked`,
     name: "/proc and sysinfo tell one size of the machine's memory",
     script: "machine total",
     out: lines("one size: 1"),
-    fails: { typescript: "/proc tells the size of the kernel's own memory" },
   },
 ]
 
