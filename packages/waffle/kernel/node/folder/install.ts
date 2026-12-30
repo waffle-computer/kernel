@@ -22,6 +22,12 @@ function install(kernel: Scheduler, find: () => Shared, computer?: Computer): Op
   const open = new OpenFiles(find, computer)
   known.set(kernel, open)
   kernel.onClosedInFolder = (ticket) => open.close(ticket)
+  const { mutex } = kernel
+  const before = mutex.onDropped
+  mutex.onDropped = () => {
+    before?.()
+    open.closeNow()
+  }
   return open
 }
 const tablesWith =
