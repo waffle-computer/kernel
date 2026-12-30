@@ -10,6 +10,7 @@ import { GONE as HAS_LEFT } from "../../kernel/abi/calls.ts"
 import { SLOW } from "../../kernel/abi/gate.ts"
 import { newSeat, type Seat } from "../../kernel/abi/placement.ts"
 import { Guest } from "../../kernel/abi/wire.ts"
+import type { Binding } from "../../kernel/worker/task/binding.ts"
 import { Stops } from "./selected-world.ts"
 import {
   answering,
@@ -22,14 +23,7 @@ import {
 import { check } from "./audit/store.ts"
 import { beganIn, type KernelLayout, type Sizes, kernelLayout } from "../../kernel/tables/memory.ts"
 import { bucketOf } from "../../kernel/tables/name-hash.ts"
-import {
-  type CombinedCalls,
-  type Files,
-  type Kernel,
-  freeSlot,
-  leftInMemory,
-  formatFiles,
-} from "./core.ts"
+import { type CombinedCalls, type Files, type Kernel, formatFiles } from "./core.ts"
 import {
   DentryField as D,
   DentryFlag,
@@ -111,6 +105,19 @@ interface Parts {
   /** Makes one thing of a list. Answers 0 or a negative errno. */
   readonly maker: Maker
 }
+/** A host may take over this seat without relinking its core or opening a second disk queue. */
+interface BoundSeat {
+  readonly binding: Binding
+  readonly calls: CombinedCalls
+  readonly stops: Stops
+}
+const seats = new WeakMap<Kernel, BoundSeat>()
+function boundSeat(kernel: Kernel): BoundSeat {
+  const found = seats.get(kernel)
+  if (!found) throw new Error("this Worker has no fixture seat")
+  return found
+}
+
 /** One Worker of a system, and a program in it that calls. */
 export class World implements Parts {
   readonly seat: Seat<Task>
@@ -168,9 +175,14 @@ export class World implements Parts {
     this.store = this.words.subarray(this.at.base)
     this.maker = maker
   }
+  get binding(): Binding {
+    return boundSeat(this.kernel).binding
+  }
   /** The same Worker with something else in place of what it has. */
   with(more: Partial<Parts>): World {
-    const parts = { ...this, ...more }
+    const owner = more.kernel ?? more.calls?.kernel ?? this.kernel
+    const replacement = owner === this.kernel ? undefined : boundSeat(owner)
+    const parts = { ...this, ...replacement, ...more }
     const { calls, seat, guest } = parts
     const { kernel, files } = calls
     if ((more.kernel && more.kernel !== kernel) || (more.files && more.files !== files))
@@ -328,12 +340,12 @@ export function newWorkerWith(
   selected = choiceFor(memory),
 ): World {
   const stops = new Stops()
+  const binding = workerFor({ memory, at, worker, bell, step, stops }, selected)
   // Temporary while fixture callers still declare the comparison types. Remove when all use the selected Worker.
-  const calls = workerFor(
-    { memory, at, worker, bell, step, stops, image, lifecycle },
-    selected,
-  ) as CombinedCalls
+  const calls = binding.calls(image, lifecycle, step) as CombinedCalls
+  binding.core?.readFrom(image)
   const { kernel, files } = calls
+  seats.set(kernel, { binding, calls, stops })
   const guest = new Guest()
   guest.bind(own)
   const seat = newSeat(tasks[0]!)
@@ -563,7 +575,17 @@ export function keepInMemory({ files }: World, pages: number): void {
   if (w[Head.DURABLE] === Durable.NO) return
   w[Head.DURABLE] = Durable.WORKER
   w[Head.DISK_BLOCKS] = w[Head.DISK_FREE]! + KEPT
-  w[mountRow(FIRST_VOLUME) + MountField.LIMIT]! += pages - leftInMemory(w)
+  const mount = mountRow(FIRST_VOLUME)
+  w[mount + MountField.LIMIT] =
+    pages + KEPT + w[Head.DIRTY_PAGE_COUNT]! + w[mount + MountField.PAGES]!
+}
+
+/** Stage a saved, detached directory entry on the free list while all Workers are idle. */
+function releaseName(w: Int32Array, at: KernelLayout, name: number): void {
+  const row = at.dentry + name * D.WORDS
+  w[row + D.PARENT] = 0
+  w[row + D.NEXT] = w[Head.DENTRY_FREE]!
+  w[Head.DENTRY_FREE] = name
 }
 /**
  * As right after a commit: nothing is on the lists of what the disk lacks, and the slot of a name that was removed is free. Only
@@ -590,7 +612,7 @@ export function allWritten({ words, at }: World): void {
   empty(Head.DIRTY_INODES, at.inode, I.WORDS, I.DIRTY)
   empty(Head.DIRTY_DENTRIES, at.dentry, D.WORDS, D.DIRTY, (name) => {
     const isGone = (w[at.dentry + name * D.WORDS + D.LENGTH]! & DentryFlag.GONE) !== 0
-    if (isGone) freeSlot(w, at, name)
+    if (isGone) releaseName(w, at, name)
   })
 }
 /** The only name in `directory` leaves memory, as when the disk Worker needs its place. */
@@ -606,5 +628,5 @@ export function forgetName(world: World, directory: string): void {
   w[at.inode + w[entry + D.CHILD]! * I.WORDS + I.NAMED]!--
   w[row + I.FIRST] = w[row + I.LAST] = 0
   w[row + I.ABSENT] = 1
-  freeSlot(w, at, name)
+  releaseName(w, at, name)
 }

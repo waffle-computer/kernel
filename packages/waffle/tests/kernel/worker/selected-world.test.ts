@@ -3,13 +3,13 @@ import { FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
 import { WorkerInRust } from "../../../kernel/core/host/worker-in-rust.ts"
 import { wordsOf } from "../../../kernel/core/source.ts"
 import { DISK_OWNER, Errno, P, W, WORKER_BASE } from "../../../kernel/tables/layout.ts"
-import { TableOwner } from "../../../kernel/core/host/table-owner.ts"
-import { Core } from "../core/builds.ts"
+import { DiskCore } from "../../../kernel/core/disk/disk.ts"
+import { Core, modulesFor } from "../core/builds.ts"
 import { CheckedCore } from "../core/checked.ts"
 import { coreFile } from "../core/files.ts"
-import { chooseCore, diskCore, forgetCore, prepareCore } from "../core/version.ts"
+import { chooseCore, diskCore, diskWorker, forgetCore, prepareCore } from "../core/version.ts"
 import { countPages } from "../given-memory.ts"
-import { chooseForFile } from "../scene.ts"
+import { besideHost, chooseForFile } from "../scene.ts"
 import { AT_CWD, makeWorld, newProgramMemory, newWorkerWith, OTHER, type World } from "../world.ts"
 
 const chosen = await chooseForFile(afterAll)
@@ -61,11 +61,14 @@ test("replacing the Worker changes the owner of setup, calls and program actions
   const first = makeWorld()
   const second = makeWorld()
   const { seat, guest } = first
-  const moved = first.with({ calls: second.calls, stops: second.stops })
+  const moved = first.with({ kernel: second.kernel })
   expect(moved.guest).toBe(guest)
   expect(moved.seat).toBe(seat)
   expect(moved.kernel).toBe(second.kernel)
   expect(moved.files).toBe(second.files)
+  expect(moved.stops).toBe(second.stops)
+  expect(moved.binding).toBe(second.binding)
+  expect(moved.calls).toBe(second.calls)
   moved.root.put("/open/moved", Uint8Array.of(6, 7))
   expect(first.root.isThere("/open/moved")).toBe(false)
   expect(stat(moved, "/open/moved")).toBe(2)
@@ -87,9 +90,21 @@ function checkBuild(world: World, isChecked: boolean): void {
   expect(next.kernel.core instanceof CheckedCore).toBe(isChecked)
   expect(next.files.lock).toBe(next.kernel.mutex)
   expect(stat(next, "/open/a")).toBe(4096)
-  const disk = diskCore(new TableOwner(kernel.memory, at, DISK_OWNER))
-  expect(disk instanceof CheckedCore).toBe(isChecked)
-  expect(wordsOf(disk.modules)).toBe(kernel.memory)
+  const owner = diskWorker(kernel.memory, at, (table) => {
+    const disk = diskCore(table)
+    expect(disk instanceof CheckedCore).toBe(isChecked)
+    expect(wordsOf(disk.modules)).toBe(kernel.memory)
+    return new DiskCore(disk)
+  })
+  expect(owner.kernel.worker).toBe(DISK_OWNER)
+  const replies = spyOn(owner.side, "answered")
+  try {
+    next.wakes.diskAnswered()
+    world.wakes.diskAnswered()
+    expect(replies).toHaveBeenCalledTimes(2)
+  } finally {
+    replies.mockRestore()
+  }
 }
 
 inRust(
@@ -114,19 +129,82 @@ inRust(
   },
 )
 
+inRust("a scene rejects a missing or foreign host before opening the seat", async () => {
+  const { binding } = makeWorld()
+  const { kernel } = binding
+  const foreign = makeWorld().binding
+  await expect(besideHost({ kernel, core: undefined })).rejects.toThrow(
+    "another build owns these tables",
+  )
+  await expect(besideHost({ kernel, core: foreign.core })).rejects.toThrow(
+    "wrong tables for the host core",
+  )
+  const other = await besideHost(binding, OTHER)
+  expect(other.kernel.memory).toBe(kernel.memory)
+  expect(other.kernel.core).not.toBe(binding.core)
+  expect(other.kernel.core instanceof CheckedCore).toBe(checked)
+})
+
+inRust("a missing host cannot replace the modules registered before the first seat", async () => {
+  const { at, kernel: owner } = makeWorld()
+  const modules = await modulesFor(chosen, coreFile, at)
+  if (!modules) throw new Error("expected Rust modules")
+  const memory = wordsOf(modules)
+  const kernel = new WorkerInRust(memory, at, owner.worker)
+  await expect(besideHost({ kernel, core: undefined })).rejects.toThrow(
+    "another build owns these tables",
+  )
+  const next = newWorkerWith(newProgramMemory(), memory, at, OTHER, [])
+  expect(next.kernel.core?.modules.kernel).toBe(modules.kernel)
+  expect(next.kernel.core instanceof CheckedCore).toBe(checked)
+})
+
+function refusedCount({ kernel }: World): string {
+  try {
+    countPages(kernel, 1)
+  } catch (error) {
+    if (error instanceof Error && error.constructor === Error) return error.message
+    throw error
+  }
+  throw new Error("the missing effect was accepted")
+}
+
 inRust("a missing counter reply, an errno and success without a change all fail", () => {
-  const { kernel } = makeWorld()
+  const world = makeWorld()
+  const { kernel } = world
   const count = spyOn(kernel.core!, "countMemory")
   try {
     count.mockReturnValueOnce(undefined)
-    expect(() => countPages(kernel, 1)).toThrow("the host did not count the pages")
+    expect(refusedCount(world)).toBe("the host did not count the pages")
     for (const answer of [-Errno.IO, 0, 1]) {
       count.mockReturnValueOnce(answer)
-      expect(() => countPages(kernel, 1)).toThrow(`expected 1, received ${answer}, holds 0`)
+      expect(refusedCount(world)).toBe(
+        `Worker ${kernel.worker} expected 1, received ${answer}, holds 0`,
+      )
     }
     expect(count).toHaveBeenCalledTimes(4)
     expect(kernel.memoryHeld()).toBe(0)
   } finally {
     count.mockRestore()
+  }
+  expect(countPages(kernel, 1)).toBe(1)
+  expect(kernel.memoryHeld()).toBe(1)
+  expect(countPages(kernel, -1)).toBe(0)
+  expect(kernel.memoryHeld()).toBe(0)
+})
+
+inRust("the selected host decides whether an idle Worker can retire", () => {
+  const { kernel, at, jobs, tasks } = makeWorld()
+  const other = newWorkerWith(newProgramMemory(), kernel.memory, at, OTHER, tasks)
+  other.jobs.begin()
+  const stamp = kernel.restingSince(OTHER)
+  const retire = spyOn(kernel.core!, "endResting").mockReturnValueOnce(false)
+  try {
+    expect(jobs.retire(OTHER, stamp)).toBe(false)
+    expect(kernel.restingSince(OTHER)).toBe(stamp)
+    expect(jobs.retire(OTHER, stamp)).toBe(true)
+    expect(retire).toHaveBeenCalledTimes(2)
+  } finally {
+    retire.mockRestore()
   }
 })

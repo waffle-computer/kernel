@@ -2,15 +2,16 @@
 import { orphansOf } from "./audit/handles.ts"
 import type { Order } from "../../kernel/core/making.ts"
 import { InTypeScript } from "./core/made-in-typescript.ts"
-import { CombinedCalls, Files, HandleField, Kernel, Locks, Volumes } from "./core.ts"
+import { type CombinedCalls, Files, HandleField, Kernel, Locks, Volumes } from "./core.ts"
 import { LockKind, LockMode, NO_END } from "../../kernel/tables/file-locks.ts"
 import { OpenFlag, ROOT_INO } from "../../kernel/tables/files.ts"
 import type { World } from "./world.ts"
 import { comparisonKernel } from "./processes.ts"
+import { comparison, type Binding, type WorkerCalls } from "../../kernel/worker/task/binding.ts"
 import type { WorkerSeat, Stops } from "./selected-world.ts"
 
 type Store = Pick<World, "files">
-export function comparisonFiles(files: World["files"]): Files {
+export function comparisonFiles(files: WorkerCalls["files"]): Files {
   if (files instanceof Files) return files
   throw new Error("no TypeScript file store in this Worker")
 }
@@ -117,10 +118,10 @@ class SteppedFiles extends Files {
   }
 }
 
-export function workerInTypeScript(setup: WorkerSeat): CombinedCalls {
-  const { memory, at, worker, bell, step, image, lifecycle } = setup
+export function workerInTypeScript(setup: WorkerSeat): Binding<CombinedCalls> {
+  const { memory, at, worker, bell, step } = setup
   const kernel = new Kernel(memory, at, worker, bell)
   kernel.locks = new Locks(kernel)
   if (step) kernel.chaos = step
-  return new CombinedCalls(kernel, new SteppedFiles(setup), image, lifecycle, step)
+  return comparison(kernel, new SteppedFiles(setup))
 }

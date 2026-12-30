@@ -151,7 +151,9 @@ const cases: Readonly<Record<string, Case>> = {
     const isDue = (): boolean => {
       // It looks at the clock once for each time that somebody asks.
       h.world.kernel.asking++
-      return eventsOf(h.world).timers.readiness(file, Access.Read) === (Ready.In as number)
+      const tables = eventsOf(h.world)
+      if (!tables) throw new Error("no comparison timers")
+      return tables.timers.readiness(file, Access.Read) === (Ready.In as number)
     }
     f.equal("set", program.setTime(timer, inMs(LONG_MS, LONG_MS)), 0)
     comesDue(h, timer, sharedNow())

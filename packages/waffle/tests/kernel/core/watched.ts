@@ -83,7 +83,8 @@ function watchReads(world: World) {
     const into = new Uint8Array(BYTES_AT_ONCE)
     return { inotify, added: page.add("/open", Change.READ), take: () => page.take(into) }
   }
-  const { files } = eventsOf(world)
+  const files = eventsOf(world)?.files
+  if (!files) throw new Error("no comparison watches")
   const inotify = kernel.update(() => files.open(InotifyState.PAGE))
   const add = () => watchPath(names, files, inotify, ROOT_INO, "/open", Change.READ)
   const added = names.withNames(() => kernel.update(add))

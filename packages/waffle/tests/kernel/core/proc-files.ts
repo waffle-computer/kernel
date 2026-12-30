@@ -17,6 +17,7 @@ import {
   PROC_BASE,
   WORD_BYTES,
 } from "../../../kernel/tables/layout.ts"
+import { beganIn } from "../../../kernel/tables/memory.ts"
 import { COMPUTED } from "../../../kernel/tables/store.ts"
 import { HandleField as H } from "../core.ts"
 import { copyOf, differences, tablesOf } from "../compared-tables.ts"
@@ -119,7 +120,7 @@ class Files extends Scene {
     const what = `${Entry[entry]} of ${pid}, whole`
     this.goTo(COMPUTED + pid * ENTRIES + entry, 0)
     const row = this.rowOf(pid)
-    const up = Math.max(0, still.now() - kernel.began)
+    const up = Math.max(0, still.now() - beganIn(kernel.memory)[0]!)
     const machine = pid === 0 ? machineAnswer(kernel, this.rows(), entry, up, this.boot) : undefined
     const idle = machine?.idle ?? kernel.words[G.Idle]!
     const expected = row === NONE ? machine?.text : processText(kernel, this.rows(), row, entry)

@@ -3,11 +3,10 @@ import { type FiveCalls, SIGNATURES } from "../../kernel/abi/file-calls.ts"
 import { causeOf, parkPlacement, type Seat } from "../../kernel/abi/placement.ts"
 import type { Guest } from "../../kernel/abi/wire.ts"
 import { makeGuestImports } from "../../kernel/calls/imports.ts"
+import type { Beside } from "../../kernel/core/core.ts"
 import type { RustCalls } from "../../kernel/core/host/rust-calls.ts"
 import type { KernelLayout } from "../../kernel/tables/memory.ts"
 import type { BellOf } from "../../kernel/tables/process.ts"
-import type { SystemImage } from "../../kernel/late/system-image.ts"
-import type { Lifecycle } from "../../kernel/worker/task/spawn.ts"
 import type { Task } from "../../kernel/worker/task/task.ts"
 
 export interface WorkerSeat {
@@ -15,8 +14,6 @@ export interface WorkerSeat {
   readonly at: KernelLayout
   readonly worker: number
   readonly bell: BellOf | undefined
-  readonly image: SystemImage
-  readonly lifecycle: Lifecycle
   readonly step: (() => void) | undefined
   readonly stops: Stops
 }
@@ -53,6 +50,27 @@ const never = (): never => {
   throw new Error("nothing here waits")
 }
 
+/** Only the bridge may answer these five imports. Preserve the original thrown cause. */
+function throughBridge(
+  seat: Seat<Task>,
+  beside: Beside,
+  key: Name,
+  call: WebAssembly.ImportValue | undefined,
+) {
+  const { module, name } = IMPORTS[key]
+  if (typeof call !== "function") throw new Error(`no Rust import for ${module}.${name}`)
+  return (...args: number[]): number => {
+    beside.enter(seat.proc.slot)
+    try {
+      const answer: unknown = call(...asProgram(SIGNATURES[key], args))
+      if (typeof answer !== "number") throw new Error(`no answer for ${name}`)
+      return answer
+    } catch (error) {
+      throw causeOf(seat, error)
+    }
+  }
+}
+
 export function fiveInRust(calls: RustCalls, seat: Seat<Task>, guest: Guest): FiveCalls {
   const { core } = calls
   const placement = parkPlacement(calls, never)
@@ -69,18 +87,7 @@ export function fiveInRust(calls: RustCalls, seat: Seat<Task>, guest: Guest): Fi
   const through = (key: Name) => {
     const { module, name } = IMPORTS[key]
     const call = imports[module]?.[name]
-    if (typeof call !== "function" || initial.has(call))
-      throw new Error(`no Rust import for ${module}.${name}`)
-    return (...args: number[]): number => {
-      beside.enter(seat.proc.slot)
-      try {
-        const answer: unknown = call(...asProgram(SIGNATURES[key], args))
-        if (typeof answer !== "number") throw new Error(`no answer for ${name}`)
-        return answer
-      } catch (error) {
-        throw causeOf(seat, error)
-      }
-    }
+    return throughBridge(seat, beside, key, initial.has(call) ? undefined : call)
   }
   const mask = through("mask")
   return {
