@@ -15,7 +15,7 @@ import {
 } from "../world.ts"
 import type { AllocationDisk } from "./allocation-disk.ts"
 import { firstBatch, leavePending } from "./allocation-peer.ts"
-import { afterSave, besideDisk, resizeSaved } from "./allocation-saved.ts"
+import { afterSave, besideDisk, resizeSaved, Save } from "./allocation-saved.ts"
 import { TimedCore } from "./checked.ts"
 import type { Cases, Findings } from "./findings.ts"
 import {
@@ -233,6 +233,7 @@ const LONG_CACHE = Math.ceil(LONG_LIMIT / MEMORY_SHARE) + STEP_PAGES
 
 enum Reclaim {
   None,
+  Restart,
   Allocator,
   Peer,
 }
@@ -250,9 +251,13 @@ function tightBudget(
   if (!(core instanceof TimedCore)) throw new Error("missing allocation clock")
   let steps = 0
   const filled: number[] = []
-  if (reclaim !== Reclaim.None) leavePending(f, h)
+  if (reclaim === Reclaim.Allocator || reclaim === Reclaim.Peer) leavePending(f, h)
   core.beforeTime = () => {
     if (steps === WRITE_LIMIT) throw new Error("allocation stalled while filling holes")
+    if (reclaim === Reclaim.Restart && steps === 1) {
+      f.equal("lose the last page", resize(h, fd, LONG - 1), 0)
+      leavePending(f, h)
+    }
     if (!writes.includes(steps++)) return
     if (reclaim === Reclaim.Peer) h.world.kernel.core!.reap()
     // Stay below the first few batches, within the part already counted.
@@ -275,6 +280,8 @@ function tightBudget(
 }
 
 export function allocationCases(make: (world: World) => Page): Cases {
+  const saveDuringCount = (f: Findings, save: Save): void =>
+    besideDisk((disk) => afterSave(f, disk, LONG, LONG_LIMIT, LONG_CACHE, save), LONG_LIMIT + 64)
   return {
     "page memfd allocation returns a dirty batch before a disk Worker saves and reopens"(f) {
       besideDisk((disk) => onDisk(f, make, disk, false))
@@ -293,13 +300,22 @@ export function allocationCases(make: (world: World) => Page): Cases {
       besideDisk((disk) => resizeSaved(f, make, disk, start, SIZE, 0))
     },
     "page memfd allocation fits after a save frees room and a writer fills a counted hole"(f) {
-      besideDisk((disk) => afterSave(f, disk, LONG, LONG_LIMIT, LONG_CACHE), LONG_LIMIT + 64)
+      saveDuringCount(f, Save.WhenAsked)
     },
     "page memfd allocation fits with a pending last close and a counted hole filled"(f) {
       tightBudget(f, make, [1], Reclaim.Allocator)
     },
     "page memfd allocation fits when a peer reaps the last close and fills a counted hole"(f) {
       tightBudget(f, make, [1], Reclaim.Peer)
+    },
+    "page memfd allocation reclaims a pending close on a count restarted by a loss"(f) {
+      tightBudget(f, make, [2], Reclaim.Restart)
+    },
+    "page memfd allocation refuses a range still one page short after saving"(f) {
+      saveDuringCount(f, Save.OneShort)
+    },
+    "page memfd allocation fits when the disk frees space between count steps"(f) {
+      saveDuringCount(f, Save.DuringCount)
     },
     "page memfd allocation refuses 80 holes with 70 pages left"(f) {
       const a = new Allocation(f, make, 70)

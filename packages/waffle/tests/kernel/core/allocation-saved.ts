@@ -2,7 +2,7 @@
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import { ActsAs } from "../../../kernel/core/shared-numbers.ts"
-import { COLD_MAP, Head, InodeField, OpenFlag, PAGE, PAGE_WORDS } from "../core.ts"
+import { COLD_MAP, Errno, Head, InodeField, OpenFlag, PAGE, PAGE_WORDS } from "../core.ts"
 import { type World, worldOn } from "../world.ts"
 import { AllocationDisk } from "./allocation-disk.ts"
 import { TimedCore } from "./checked.ts"
@@ -82,6 +82,12 @@ export function resizeSaved(
   f.isWhole(h)
 }
 
+export enum Save {
+  WhenAsked,
+  DuringCount,
+  OneShort,
+}
+
 /** A pending truncate only returns its pages to the shared budget at commit.
  * A program can wait for that save while the page fills a counted hole. */
 export function afterSave(
@@ -90,30 +96,35 @@ export function afterSave(
   length: number,
   limit: number,
   cache: number,
+  save: Save,
 ): void {
   const world = worldOn(disk.mount, { pages: cache })
   const h = new Hand(false).with(world)
   const released = 4
+  const short = save === Save.OneShort ? 1 : 0
   world.root.mount("/open", limit + released, 0o777)
   const fd = open(h, FILE, Open.CREAT)
   const saved = open(h, SAVED, Open.CREAT)
   f.isTrue("open the two files", fd >= 0 && saved >= 0)
   makeFarApart(h, FILE)
   disk.save()
-  const keep = h.head(Head.DISK_FREE) - limit
+  const keep = h.head(Head.DISK_FREE) - limit + short
   f.isTrue("room for the saved file", keep > 0)
   f.equal("charge the shared budget", allocate(h, saved, 0, (keep + released) * PAGE), 0)
   disk.save()
-  f.equal("four pages short", h.head(Head.DISK_FREE), limit - released)
+  f.equal("budget before the truncate", h.head(Head.DISK_FREE), limit - released - short)
   f.equal("truncate before the count", resize(h, saved, keep * PAGE), 0)
   const { rust } = new OwnPage(world)
   const writer = rust.open(FILE, OpenFlag.WRITE, 0o644, { acts: ActsAs.Itself })!
   f.isTrue("open the writer", writer > 0)
   const { core } = world.kernel
   if (!(core instanceof TimedCore)) throw new Error("missing allocation clock")
+  f.equal("stat before the write", fstat(h, fd), 0)
+  const before = blocksOf(h)
   const offset = length - 2
   core.afterFirstStep(() => {
     f.equal("fill a counted hole", rust.write(writer, new Uint8Array([42]), offset), 1)
+    if (save === Save.DuringCount) disk.save()
   })
   let saves = 0
   parking.park = () => {
@@ -121,15 +132,15 @@ export function afterSave(
     disk.save()
     saves++
   }
-  f.equal("fits on the first call after saving", allocate(h, fd, 0, length), 0)
-  f.equal("the program waited for a save", saves, 1)
-  f.equal("the save returned the truncated pages", h.head(Head.DISK_FREE), limit)
+  const errno = allocate(h, fd, 0, length)
+  f.equal("allocation after saving", errno, save === Save.OneShort ? Errno.NOSPC : 0)
+  f.equal("saves requested by the program", saves, save === Save.DuringCount ? 0 : 1)
+  f.equal("the save returned the truncated pages", h.head(Head.DISK_FREE), limit - short)
   f.equal("stat the allocation", fstat(h, fd), 0)
-  f.equal(
-    "the entire range is backed",
-    blocksOf(h),
-    Math.ceil(length / PAGE) * (PAGE / BLOCK_BYTES),
-  )
+  const pages = Math.ceil(length / PAGE)
+  if (save === Save.OneShort)
+    f.equal("only the writer took a page", blocksOf(h), before + PAGE / BLOCK_BYTES)
+  else f.equal("the entire range is backed", blocksOf(h), pages * (PAGE / BLOCK_BYTES))
   f.equal("read the counted hole", readAt(h, fd, offset, 1), 0)
   f.equal("the writer's byte survived", bytesOf(h)[0], 42)
   f.equal("close writer", rust.close(writer), 0)
