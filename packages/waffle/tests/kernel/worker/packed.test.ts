@@ -168,7 +168,7 @@ for (const most of [MOST, undefined])
   })
 testReleased("the engine gets the file of a packed program as it is", async () => {
   for (const id of ["cat", "bash"]) {
-    const { bytes } = await packed(id, await released(id))
+    const bytes = await released(id)
     const before = sha256Of(bytes)
     const { module, outside, first } = await compile(NUMBER, bytes, admission)
     expect(sha256Of(bytes)).toBe(before)
@@ -291,7 +291,7 @@ testReleased(
 testReleased(
   "a refused stranger that a build has packed says what a person can do, in words of its own",
   async () => {
-    const { bytes } = await packed("dash", await released("dash"))
+    const bytes = await released("dash")
     const old = markedAs(bytes, "version", PACK_VERSION + 1)
     expect(strangerProblem(old)).toContain("another version")
     expect(strangerProblem(bytes)).toContain("no receipt")
