@@ -181,7 +181,8 @@ class FakeWorker {
   ): Promise<Uint8Array | number> {
     const head = new Uint8Array(HEAD_BYTES)
     const length = await this.again(() => this.files.read(slot, handle, head, 0, by))
-    if (!Number.isInteger(length) || length > head.length) throw new Error(`invalid program header length: ${length}`)
+    if (!Number.isInteger(length) || length > head.length)
+      throw new Error(`invalid program header length: ${length}`)
     return length < 0 ? length : head.subarray(0, length)
   }
   /** Brings the contents of a file. 0, or why they do not come. */

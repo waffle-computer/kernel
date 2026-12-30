@@ -6,7 +6,11 @@ import { NO_ADAPTER } from "../../../kernel/late/adapted.ts"
 import { MemoryBudget } from "../../../kernel/worker/instances/memory-budget.ts"
 import { openedProgram } from "../program-files.ts"
 import { programsFor, Starting } from "../../../kernel/worker/starting.ts"
-import { type OpenPrograms, ProgramFile, StoredContents } from "../../../kernel/worker/program-file.ts"
+import {
+  type OpenPrograms,
+  ProgramFile,
+  StoredContents,
+} from "../../../kernel/worker/program-file.ts"
 import { Errno } from "../../../kernel/tables/layout.ts"
 import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { BUFFER, Program } from "./program.ts"
@@ -120,7 +124,12 @@ export const fileCases: Cases = {
     const files = programsFor(world.calls)
     const interruption = new Error("interrupted after close")
     const opened = openedProgram(world.calls, files.open(task, executable, by))
-    const contents = new StoredContents(interruptedClose(files, interruption), task.slot, opened, by)
+    const contents = new StoredContents(
+      interruptedClose(files, interruption),
+      task.slot,
+      opened,
+      by,
+    )
     const budget = new MemoryBudget(world.kernel, () => {})
     start.opens(new ProgramFile(contents, NO_ADAPTER, budget))
     try {

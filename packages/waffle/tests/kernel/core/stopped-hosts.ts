@@ -91,7 +91,8 @@ const programFiles = (h: Hand) => programsFor(h.world.calls)
 function putProgram(h: Hand): void {
   h.world.root.put(PROGRAM, new Uint8Array(100), 0o755)
   const fd = h.open(PROGRAM)
-  if (fd < 0 || h.world.by.close(h.task, fd) !== 0) throw new Error("cannot prepare a closed handle")
+  if (fd < 0 || h.world.by.close(h.task, fd) !== 0)
+    throw new Error("cannot prepare a closed handle")
 }
 const openProgram = (h: Hand): ProgramFacts | number =>
   programFiles(h).open(h.task, PROGRAM, new Unfinished(h.task.slot))

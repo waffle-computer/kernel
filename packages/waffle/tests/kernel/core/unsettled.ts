@@ -130,7 +130,8 @@ const cases: Cases = {
       return () => {
         const [into, handle] = [new Uint8Array(BYTES + 1), handles.pop()!]
         const count = programs.read(slot, handle, into, 0, by)
-        if (!Number.isInteger(count) || count < 0 || count > into.length) throw new Error(`program read: ${count}`)
+        if (!Number.isInteger(count) || count < 0 || count > into.length)
+          throw new Error(`program read: ${count}`)
         programs.close(slot, handle, by)
         return into.slice(0, count)
       }

@@ -1782,7 +1782,8 @@ const cases: Cases = {
       let at = 0
       for (let n = 1; n > 0; at += n) {
         n = untilDone(f, h, () => programs.read(task.slot, handle, into.subarray(at), at, by))
-        if (!Number.isInteger(n) || n > into.length - at) throw new Error(`invalid read count: ${n}`)
+        if (!Number.isInteger(n) || n > into.length - at)
+          throw new Error(`invalid read count: ${n}`)
         if (n < 0) return n
       }
       return at
