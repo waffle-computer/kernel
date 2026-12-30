@@ -1,4 +1,5 @@
 /** A small kernel without programs, on which the five calls can be tried. */
+import { ProgramStarts } from "./program-start.ts"
 import { WorkerJobs } from "./worker-jobs.ts"
 import { endProcess, programTask, setProcessWord } from "./processes.ts"
 import { GONE as HAS_LEFT } from "../../kernel/abi/calls.ts"
@@ -118,6 +119,7 @@ export class World implements Parts {
   /** What any process does, by the name of the call. */
   readonly by = new Callers(this)
   readonly jobs: WorkerJobs
+  readonly programs: ProgramStarts
   /** What root does, and what was there before a test begins. */
   readonly root = new Root(this)
   readonly maker: Maker
@@ -138,6 +140,7 @@ export class World implements Parts {
     this.calls = calls
     this.kernel = kernel
     this.jobs = new WorkerJobs(kernel)
+    this.programs = new ProgramStarts(kernel)
     this.files = files
     this.tasks = tasks
     this.five = five

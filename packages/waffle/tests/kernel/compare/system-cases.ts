@@ -111,13 +111,13 @@ const GROUPS: Cases = {
   },
 }
 
-const first = (p: Program): number => p.kernel.beFirst(p.task.slot)
+const first = (p: Program): number => p.world.programs.tryBeFirst(p.task.slot)
 const off = (p: Program): number => p.kernel.reboot(RebootCommand.POWER_OFF)
 const stop = ({ kernel }: Program): void => kernel.forceStop()
 const endAll = ({ kernel }: Program): void => kernel.endEverybody()
 /** The first process and some children, one of which holds all back. */
 function system(p: Program): void {
-  first(p)
+  p.world.programs.beFirst(p.task.slot)
   childOf(p)
   as(p, childOf(p), () => mask(p, MaskChange.Block, Signal.TERM, Signal.INT))
   p.kernel.end(childOf(p).slot, STATUS)
@@ -125,7 +125,7 @@ function system(p: Program): void {
 const SYSTEMS: Cases = {
   "be the first process": { call: first },
   "be the first process when there is one": {
-    prepare: (p) => p.kernel.beFirst(childOf(p).slot),
+    prepare: (p) => p.world.programs.beFirst(childOf(p).slot),
     call: first,
   },
   "restart a system": {

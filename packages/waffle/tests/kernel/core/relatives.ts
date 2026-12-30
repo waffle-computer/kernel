@@ -21,9 +21,9 @@ export function thread(h: Hand, task: Task, runs: boolean): number {
   h.world.jobs.addModule(0, Job.Thread)
   h.world.jobs.begin()
   h.world.jobs.setIdle(false)
-  if (kernel.spawnThread(task.slot, 0, 0) < 0) throw new Error("no thread")
+  if (h.world.programs.spawnThread(task.slot, 0, 0) < 0) throw new Error("no thread")
   if (runs) h.world.jobs.finishJob(h.world.jobs.nextJob())
-  return (kernel as unknown as { nextThread(slot: number): number }).nextThread(task.slot)
+  return kernel.nextThread(task.slot)
 }
 /** Another thread of a process, of the one that calls or of `first`, as somebody who can make calls too. From now on both keep the files that they use. */
 export function secondThread(h: Hand, first = h.task): Task {

@@ -308,17 +308,17 @@ const THREADS: Cases = {
         .flatMap((slot) => [p.kernel.runTime(slot, false), p.kernel.runTime(slot, true)])
         .join(),
   },
-  "another thread": { call: (p) => p.kernel.spawnThread(p.task.slot, SECOND_PROGRAM, 1234) },
+  "another thread": { call: (p) => p.world.programs.spawnThread(p.task.slot, SECOND_PROGRAM, 1234) },
   "another thread of a program that is a file": {
     prepare: (p) => runsFile(p.world, p.task.slot),
-    call: (p) => p.kernel.spawnThread(p.task.slot, FOREIGN, 1234, VERSION),
+    call: (p) => p.world.programs.spawnThread(p.task.slot, FOREIGN, 1234, VERSION),
   },
   "another thread for a Worker that has nothing to do": {
     prepare: (p) => {
       const other = comes(p, Job.Thread)
       other.kernel.learnMemory(giveMemory(p.kernel, p.task.slot, SOME_PAGES))
     },
-    call: (p) => p.kernel.spawnThread(p.task.slot, PROGRAM, 0),
+    call: (p) => p.world.programs.spawnThread(p.task.slot, PROGRAM, 0),
   },
   "another thread, made by the second": {
     prepare: (p) => {
@@ -327,30 +327,30 @@ const THREADS: Cases = {
         mask(p, MaskChange.Block, Signal.INT, Signal.TERM),
       )
     },
-    call: (p) => p.kernel.spawnThread(p.kernel.threadOf(p.task.slot, 2), PROGRAM, 0),
+    call: (p) => p.world.programs.spawnThread(p.kernel.threadOf(p.task.slot, 2), PROGRAM, 0),
   },
   "a thread for a process that holds back a signal": {
     prepare: (p) => {
       mask(p, MaskChange.Block, Signal.INT)
       p.kernel.kill(p.task.pid, Signal.INT)
     },
-    call: (p) => p.kernel.spawnThread(p.task.slot, PROGRAM, 0),
+    call: (p) => p.world.programs.spawnThread(p.task.slot, PROGRAM, 0),
   },
   "a thread for a process that has to end": {
     prepare: (p) => p.kernel.kill(p.task.pid, Signal.TERM),
-    call: (p) => p.kernel.spawnThread(p.task.slot, PROGRAM, 0),
+    call: (p) => p.world.programs.spawnThread(p.task.slot, PROGRAM, 0),
   },
   "one thread too many": {
     prepare: (p) => {
       while (p.kernel.proc(p.task.slot, P.Threads) < MAX_THREADS) thread(p, false)
     },
-    call: (p) => p.kernel.spawnThread(p.task.slot, PROGRAM, 0),
+    call: (p) => p.world.programs.spawnThread(p.task.slot, PROGRAM, 0),
   },
   "a thread when all rows are used": {
     prepare: (p) => {
       while (typeof p.fork() !== "number");
     },
-    call: (p) => p.kernel.spawnThread(p.task.slot, PROGRAM, 0),
+    call: (p) => p.world.programs.spawnThread(p.task.slot, PROGRAM, 0),
   },
   "hold the other threads": {
     prepare: second,
@@ -383,7 +383,7 @@ function replaced(p: Program, more: () => void = () => {}, only = NONE): void {
   const { slot } = second(p)
   files(p)
   more()
-  p.kernel.replace(slot, START, NEXT, only)
+  p.world.programs.replace(slot, START, NEXT, only)
   p.kernel.end(slot, p.kernel.exitOf(slot))
 }
 const goesOn = (p: Program): void => p.kernel.end(p.task.slot, p.kernel.exitOf(p.task.slot))
@@ -395,21 +395,21 @@ const EXEC: Cases = {
       for (const signal of [Signal.INT, Signal.CHLD]) isOwn(p, signal, SignalMode.HANDLE)
       isOwn(p, Signal.TERM, SignalMode.IGNORE)
     },
-    call: (p) => p.kernel.prepareExec(p.task.slot),
+    call: (p) => p.world.programs.prepareExec(p.task.slot),
   },
   // The row counts them, and tells the page which one has made a connection.
   "begin a third program": {
     prepare: (p) => {
-      for (let i = 0; i < 2; i++) p.kernel.prepareExec(p.task.slot)
+      for (let i = 0; i < 2; i++) p.world.programs.prepareExec(p.task.slot)
     },
-    call: (p) => p.kernel.prepareExec(p.task.slot),
+    call: (p) => p.world.programs.prepareExec(p.task.slot),
   },
   "begin a program with a signal that waited for a handler": {
     prepare: (p) => {
       isOwn(p, Signal.INT, SignalMode.HANDLE)
       p.kernel.kill(p.task.pid, Signal.INT)
     },
-    call: (p) => p.kernel.prepareExec(p.task.slot),
+    call: (p) => p.world.programs.prepareExec(p.task.slot),
   },
   "begin a program in a system that has file locks": {
     isInPieces: true,
@@ -418,14 +418,14 @@ const EXEC: Cases = {
       open(p, "/open/a")
       p.call("fd_cloexec", 0, 1)
     },
-    call: (p) => p.kernel.prepareExec(p.task.slot),
+    call: (p) => p.world.programs.prepareExec(p.task.slot),
   },
   // Readers take no lock for this. TypeScript writes it down between two of its steps, and Rust can be stopped within it.
-  "say what runs": { isInPieces: true, call: (p) => p.kernel.runs(p.task.slot, NEXT) },
+  "say what runs": { isInPieces: true, call: (p) => p.world.programs.runs(p.task.slot, NEXT) },
   "say what runs with a long name and many arguments": {
     isInPieces: true,
     call: (p) =>
-      p.kernel.runs(p.task.slot, {
+      p.world.programs.runs(p.task.slot, {
         path: `/${"directory/".repeat(3)}a-program-with-a-name`,
         args: new Uint8Array(9000).fill(65),
         name: "/scripts/a-script-with-a-long-name",
@@ -433,7 +433,7 @@ const EXEC: Cases = {
   },
   "say what runs with a path that is too long": {
     isInPieces: true,
-    call: (p) => p.kernel.runs(p.task.slot, { ...NEXT, path: `/${"p".repeat(300)}` }),
+    call: (p) => p.world.programs.runs(p.task.slot, { ...NEXT, path: `/${"p".repeat(300)}` }),
   },
   "begin a program as one of several threads": {
     // It says what runs too.
@@ -444,14 +444,14 @@ const EXEC: Cases = {
       as(p, makeTask(slot, pid, home), () => mask(p, MaskChange.Block, Signal.INT))
       p.kernel.tell(p.task.slot, 2, Signal.INT)
     },
-    call: (p) => p.kernel.replace(p.kernel.threadOf(p.task.slot, 2), START, NEXT, OTHER),
+    call: (p) => p.world.programs.replace(p.kernel.threadOf(p.task.slot, 2), START, NEXT, OTHER),
   },
   "begin a program in a thread that has to end": {
     prepare: (p) => {
       second(p)
       p.kernel.kill(p.task.pid, Signal.TERM)
     },
-    call: (p) => p.kernel.replace(p.task.slot, START, NEXT),
+    call: (p) => p.world.programs.replace(p.task.slot, START, NEXT),
   },
   "the last thread leaves for the next program": {
     isInPieces: true,
@@ -482,7 +482,7 @@ const EXEC: Cases = {
       runsFile(p.world, p.task.slot)
       second(p)
     },
-    call: (p) => p.kernel.replace(p.kernel.threadOf(p.task.slot, 2), START, NEXT),
+    call: (p) => p.world.programs.replace(p.kernel.threadOf(p.task.slot, 2), START, NEXT),
   },
   "the last thread leaves for a program that gets signals": {
     isInPieces: true,
@@ -507,7 +507,7 @@ const EXEC: Cases = {
   "a thread that is not the first leaves last for the next program": {
     prepare: (p) => {
       const { slot } = second(p)
-      p.kernel.replace(p.task.slot, START, NEXT)
+      p.world.programs.replace(p.task.slot, START, NEXT)
       p.kernel.end(p.task.slot, 0)
       p.setProcessWord(slot, P.Cpu, 11)
     },
@@ -515,13 +515,13 @@ const EXEC: Cases = {
   },
   "close the program that was read": {
     prepare: (p) => runsFile(p.world, p.task.slot),
-    call: (p) => p.kernel.closeProgram(p.task.slot),
+    call: (p) => p.world.programs.closeProgram(p.task.slot),
   },
   "one of several threads leaves for the next program": {
     prepare: (p) => {
       const { slot } = second(p)
       second(p)
-      p.kernel.replace(slot, START, NEXT)
+      p.world.programs.replace(slot, START, NEXT)
     },
     call: (p) => p.kernel.end(p.kernel.nextThread(p.task.slot), THREAD_OVER),
   },
@@ -611,12 +611,12 @@ const PAGES: Cases = {
   "what a Worker says about itself": {
     isInPieces: true,
     prepare: comes,
-    call: ({ kernel, task, world: { jobs } }) => {
+    call: ({ kernel, task, world: { jobs, programs } }) => {
       jobs.begin()
       jobs.setLoad(3)
       jobs.setActive(2)
       jobs.setSpare(true)
-      kernel.setRunning(task.slot, true)
+      programs.setRunning(task.slot, true)
       jobs.demandWorker()
       return [kernel.spareWorkers, kernel.missingWorkers(0)].join()
     },

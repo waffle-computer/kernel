@@ -272,7 +272,7 @@ export class Side {
     const { kernel } = first
     const slots = first.tasks.map(({ slot }) => slot)
     // The first one gets another number by that.
-    kernel.beFirst(0)
+    first.programs.beFirst(0)
     for (const slot of slots) this.add(makeTask(slot, kernel.proc(slot, P.Pid)), first)
   }
   private addWorker(memory: SharedArrayBuffer, at: World["at"], worker: number): World {
@@ -364,12 +364,12 @@ export class Side {
     return new Promise((resolve) => void this.waiting.set(slot, resolve))
   }
   begin(slot: number): void {
-    this.runners.get(slot)!.worker.kernel.setRunning(slot, true)
+    this.runners.get(slot)!.worker.programs.setRunning(slot, true)
   }
   /** Its thread runs no more. Its parent may be waiting to hear that all of the program has stopped. */
   standStill(slot: number): void {
-    const { kernel } = this.runners.get(slot)!.worker
-    kernel.setRunning(slot, false)
+    const { kernel, programs } = this.runners.get(slot)!.worker
+    programs.setRunning(slot, false)
     kernel.stoodStill(kernel.homeOf(slot))
   }
   /** Those that were told to stop and haven't looked yet. */
@@ -567,8 +567,8 @@ export class Side {
     return Math.max(0, ...lengths)
   }
   startThread(slot: number): number {
-    const { kernel } = this.runners.get(slot)!.worker
-    const number = kernel.spawnThread(slot, 0, 0)
+    const { kernel, programs } = this.runners.get(slot)!.worker
+    const number = programs.spawnThread(slot, 0, 0)
     this.countThreads(kernel)
     return number
   }

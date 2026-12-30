@@ -161,9 +161,9 @@ const MASKS: Readonly<Record<string, Stop>> = {
     prepare: (h) => {
       const { kernel } = h.world
       const { slot, pid } = childOf(h, h.task, OTHER)
-      kernel.setRunning(slot, true)
+      h.world.programs.setRunning(slot, true)
       kernel.kill(pid, Signal.STOP)
-      kernel.setRunning(slot, false)
+      h.world.programs.setRunning(slot, false)
     },
     call: (h) => h.world.kernel.stoodStill(theChild(h)),
     wakes: true,
@@ -190,7 +190,7 @@ const TOOL: StartRequest = {
 const REQUEST = packStart(TOOL)
 const WITH_TERMINAL = packStart({ ...TOOL, terminal: 0 })
 const system = (h: Hand): void => {
-  h.world.kernel.beFirst(h.task.slot)
+  h.world.programs.beFirst(h.task.slot)
   childOf(h, h.task, OTHER)
 }
 /** An app of the caller and of one that lives in another Worker. */
@@ -290,7 +290,7 @@ const PAGES: Readonly<Record<string, Stop>> = {
     prepare: app,
     call: (h) => hasBegun(h.world.kernel, h.task.slot),
   },
-  "be the first process": { call: (h) => h.world.kernel.beFirst(h.task.slot) },
+  "be the first process": { call: (h) => h.world.programs.beFirst(h.task.slot) },
   "turn a system off": {
     prepare: system,
     call: (h) => h.world.kernel.reboot(RebootCommand.POWER_OFF),

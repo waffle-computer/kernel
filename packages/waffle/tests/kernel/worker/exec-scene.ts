@@ -2,6 +2,7 @@
  * A process with three threads, of which one runs another program while all of them leave the old one. One thread plays the page and
  * all Workers, so each case has exactly one order.
  */
+import { ProgramStarts } from "../program-start.ts"
 import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { signalFrom } from "./children.ts"
 import { createHost, endProcess, forkProcess } from "../processes.ts"
@@ -88,7 +89,7 @@ export function scene() {
   const parent = createHost(starter, STARTER)
   const slot = forkProcess(starter, parent)
   expect(slot).toBeGreaterThanOrEqual(0)
-  const { kernel: home, jobs: homeJobs } = begin(FIRST, Job.Exec)
+  const { kernel: home, jobs: homeJobs, programs } = begin(FIRST, Job.Exec)
   // Else it gets the next program too.
   homeJobs.setIdle(false)
   const job = start(Job.Exec)
@@ -100,7 +101,7 @@ export function scene() {
   const addThread = (worker: number): Thread => {
     const { kernel, jobs } = begin(worker, Job.Thread)
     kernel.learnMemory(shared)
-    const tid = home.spawnThread(slot, PROGRAM, 0)
+    const tid = programs.spawnThread(slot, PROGRAM, 0)
     expect(tid).toBeGreaterThan(0)
     const thread = { slot: jobs.nextJob(), kernel }
     expect(thread.slot).toBeGreaterThanOrEqual(0)
@@ -122,7 +123,7 @@ function start(kind: Job): JobRequest {
   return { kind, module: PROGRAM, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
 }
 export const exec = ({ slot, kernel }: Thread): void =>
-  kernel.replace(slot, start(Job.Exec), {
+  new ProgramStarts(kernel).replace(slot, start(Job.Exec), {
     path: "/bin/next",
     args: new Uint8Array(0),
     name: "next",

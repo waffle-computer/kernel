@@ -1,4 +1,5 @@
 /** The alarm belongs to the process: every thread can set, read and stop it, and it outlives the thread that has set it. As on Linux. */
+import { ProgramStarts } from "../program-start.ts"
 import { WorkerJobs } from "../worker-jobs.ts"
 import { endProcess, forkProcess } from "../processes.ts"
 import { afterAll, expect, test } from "bun:test"
@@ -158,7 +159,7 @@ test("when threads end by themselves, one of those that go on sees to it, and wa
 /** A new thread, which one Worker takes or which waits for one. */
 function spawn({ first, second, page }: Scene, state: ProcState): number {
   new WorkerJobs(second.kernel).setIdle(state === ProcState.Running)
-  const tid = first.kernel.spawnThread(first.slot, PROGRAM, 0)
+  const tid = new ProgramStarts(first.kernel).spawnThread(first.slot, PROGRAM, 0)
   expect(tid).toBeGreaterThan(0)
   const slot = first.kernel.nextThread(first.slot)
   expect(slot).toBeGreaterThanOrEqual(0)

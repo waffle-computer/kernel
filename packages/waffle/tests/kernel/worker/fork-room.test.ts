@@ -2,6 +2,7 @@
  * What a program with threads hears when it forks. Its child has its memory, and as soon as that waits the parent needs another one.
  * It can hear that there is none only before, so what it needs is kept until then.
  */
+import { ProgramStarts } from "../program-start.ts"
 import { WorkerJobs } from "../worker-jobs.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { afterAll, expect, test } from "bun:test"
@@ -118,7 +119,7 @@ test("a thread that exits leaves the memory kept for another thread's fork", () 
   jobs.begin()
   const program = 0
   jobs.addModule(program, Job.Thread)
-  const id = kernel.spawnThread(parent.slot, program, 0)
+  const id = new ProgramStarts(kernel).spawnThread(parent.slot, program, 0)
   expect(id).toBeGreaterThan(0)
   const thread = makeTask(jobs.nextJob(), parent.pid, parent.home, id)
   jobs.finishJob(thread.slot)

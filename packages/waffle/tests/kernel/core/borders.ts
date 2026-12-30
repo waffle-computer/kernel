@@ -739,7 +739,7 @@ const cases: Readonly<Record<string, Case>> = {
     const process = childOf(h, h.task)
     const second = thread(h, process, true)
     setProcessWord(kernel, second, P.Worker, OTHER)
-    kernel.replace(second, START, NEXT)
+    h.world.programs.replace(second, START, NEXT)
     kernel.end(process.slot, 0)
     f.equal("while the other thread runs", kernel.proc(process.slot, P.State), ProcState.Running)
     const demand = words[G.Demand]!
@@ -776,7 +776,7 @@ const cases: Readonly<Record<string, Case>> = {
     const child = childOf(h, h.task)
     program.by = child
     look("after fork", true)
-    kernel.prepareExec(child.slot)
+    h.world.programs.prepareExec(child.slot)
     look("after exec", false)
     program.by = h.task
     look("in the parent", true)
@@ -797,7 +797,7 @@ const cases: Readonly<Record<string, Case>> = {
       thread(h, parent, true)
       kernel.dispose(parent.slot, Signal.CHLD, Disposition.Handle, false)
       const job = { kind: Job.Exec, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
-      kernel.replace(parent.slot, job, { path: "/bin/next", args: new Uint8Array(0), name: "next" })
+      h.world.programs.replace(parent.slot, job, { path: "/bin/next", args: new Uint8Array(0), name: "next" })
       kernel.kill(parent.pid, signal)
       kernel.end(child.slot, 0)
       f.isWhole(h)
@@ -911,7 +911,7 @@ const cases: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     const { kernel } = h.world
     const { slot } = h.task
-    f.equal("be first", kernel.beFirst(slot), 0)
+    f.equal("be first", h.world.programs.beFirst(slot), 0)
     const pid = kernel.proc(slot, P.Pid)
     const ports = new Processes(kernel, new AbortController().signal)
     const first = ports.of(pid)
@@ -982,10 +982,10 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal("waitid", parent.waitid(WaitId.ALL, 0, options), 0)
       return parent.moved
     }
-    for (const slot of [child.slot, second]) kernel.setRunning(slot, true)
+    for (const slot of [child.slot, second]) h.world.programs.setRunning(slot, true)
     kernel.kill(child.pid, Signal.STOP)
     f.equal("while two threads run", heardOf(), 0)
-    kernel.setRunning(child.slot, false)
+    h.world.programs.setRunning(child.slot, false)
     kernel.stoodStill(child.slot)
     f.equal("while one runs", heardOf(), 0)
     kernel.end(second, THREAD_OVER)
@@ -1000,11 +1000,11 @@ const cases: Readonly<Record<string, Case>> = {
       const [parent, child] = [new Program(h), childOf(h, h.task)]
       const second = thread(h, child, true)
       setProcessWord(kernel, second, P.Worker, GONE)
-      kernel.setRunning(second, true)
+      h.world.programs.setRunning(second, true)
       const isHolding = what !== "the program was told to stop"
       if (isHolding) f.isTrue(`${what}: it is the only one`, kernel.holdThreads(child.slot))
       else kernel.kill(child.pid, Signal.STOP)
-      kernel.setRunning(second, false)
+      h.world.programs.setRunning(second, false)
       const before = kernel.proc(child.slot, P.Wake)
       kernel.condemn(GONE)
       f.isTrue(`${what}: the first thread wakes`, kernel.proc(child.slot, P.Wake) !== before)
@@ -1061,11 +1061,11 @@ const cases: Readonly<Record<string, Case>> = {
     setProcessWord(kernel, parent.slot, P.Blocked, -1)
     kernel.kill(parent.pid, Signal.TSTP)
     setProcessWord(kernel, parent.slot, P.Blocked, 0)
-    kernel.setRunning(parent.slot, true)
+    h.world.programs.setRunning(parent.slot, true)
     kernel.end(child.slot, 0)
     f.equal("what stops it", kernel.proc(parent.slot, P.Stopped), Signal.TSTP)
     f.equal("while it runs", heardOf(), 0)
-    kernel.setRunning(parent.slot, false)
+    h.world.programs.setRunning(parent.slot, false)
     kernel.stoodStill(parent.slot)
     f.equal("when it stands still", heardOf(), parent.pid)
     f.isWhole(h)

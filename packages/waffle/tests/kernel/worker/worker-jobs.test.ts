@@ -55,7 +55,7 @@ test("a request for a spare Worker leaves the other Worker rows alone", () => {
 })
 
 test("a busy Worker takes its registered thread job and clears the job on completion", () => {
-  const { kernel, jobs, seat } = makeWorld()
+  const { kernel, jobs, seat, programs } = makeWorld()
   const { worker, words } = kernel
   const row = WORKER_BASE + worker * W.WORDS
   const program = 7
@@ -65,7 +65,7 @@ test("a busy Worker takes its registered thread job and clears the job on comple
   jobs.setIdle(false)
   expect(words[row + W.State]).toBe(WorkerState.Busy)
   const home = seat.proc.slot
-  const thread = (kernel.core ?? kernel).spawnThread(home, program, argument, 0n)
+  const thread = programs.spawnThread(home, program, argument)
   expect(thread).toBeGreaterThan(0)
   const slot = jobs.nextJob()
   expect(slot).toBeGreaterThanOrEqual(0)

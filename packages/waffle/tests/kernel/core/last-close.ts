@@ -86,7 +86,7 @@ export const LAST_CLOSES: Readonly<Record<string, Stop>> = {
   },
   "begin a program that a deleted file is closed for": {
     prepare: (h) => hasDeleted(h, FILE, Open.CLOEXEC),
-    call: (h) => h.world.kernel.prepareExec(h.task.slot),
+    call: (h) => h.world.programs.prepareExec(h.task.slot),
     several: true,
   },
   "chdir out of a directory that is gone": {

@@ -6,6 +6,7 @@
 // First, because it takes the place of the browser's clock.
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import "./still-clock.ts"
+import { ProgramStarts } from "../program-start.ts"
 import { setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open, Resource, Signal, SignalMode, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
@@ -296,7 +297,7 @@ const cases: Cases = {
     threadKill(h, FIRST_THREAD, Signal.INT)
     const second = thread(h, task, true)
     kill(h, task.pid, Signal.TERM)
-    kernel.replace(second, START, NEXT)
+    new ProgramStarts(kernel).replace(second, START, NEXT)
     for (const slot of [second, task.slot]) kernel.end(slot, kernel.exitOf(slot))
     f.equal("what waits for the next program", waitsFor(h, task), maskOf(Signal.TERM))
     f.isWhole(h)
@@ -333,7 +334,7 @@ const cases: Cases = {
     const { task, world } = h
     let last = NONE
     for (let i = 0; i < MAX_THREADS; i++) last = thread(h, task, true)
-    const start = (): number => world.kernel.spawnThread(task.slot, 0, 0)
+    const start = (): number => world.programs.spawnThread(task.slot, 0, 0)
     f.equal("one more", start(), -Errno.AGAIN)
     as(h, makeTask(last, task.pid, task.slot), () => f.equal("its last call", threadExit(h), 0))
     f.isTrue("another one starts", start() > 0)
@@ -375,7 +376,7 @@ const cases: Cases = {
     const second = thread(h, task, true)
     kernel.ran(task.slot, 600)
     kernel.ran(second, 100)
-    kernel.replace(second, START, NEXT)
+    new ProgramStarts(kernel).replace(second, START, NEXT)
     // What follows until it has left is no longer its program's.
     kernel.ran(second, 101)
     for (const slot of [task.slot, second]) kernel.end(slot, kernel.exitOf(slot))
@@ -396,7 +397,7 @@ const cases: Cases = {
     const second = thread(h, child, true)
     kernel.ran(child.slot, 20 * HOUR + 2)
     kernel.ran(second, 30 * HOUR + 3)
-    kernel.replace(second, START, NEXT)
+    new ProgramStarts(kernel).replace(second, START, NEXT)
     for (const slot of [child.slot, second]) kernel.end(slot, kernel.exitOf(slot))
     f.equal("the thread that goes on", kernel.timeOf(child.slot, false), 30 * HOUR + 3)
     f.equal("the process", kernel.timeOf(child.slot, true), 50 * HOUR + 5)
@@ -608,7 +609,7 @@ const cases: Cases = {
       setLimits(h, Resource.PROCESSES, [soft, hard])
     const refused = (what: string): void => {
       f.equal(`a child ${what}`, kernel.fork(task.slot), -Errno.AGAIN)
-      f.equal(`a thread ${what}`, kernel.spawnThread(task.slot, 0, 0), -Errno.AGAIN)
+      f.equal(`a thread ${what}`, new ProgramStarts(kernel).spawnThread(task.slot, 0, 0), -Errno.AGAIN)
     }
     f.equal("a limit", limits(3n, 4n), 0)
     const child = childOf(h, task)
@@ -735,7 +736,7 @@ const cases: Cases = {
     const { kernel, tasks } = h.world
     const sent = (): number => kill(h, EVERYBODY, Signal.TERM)
     const others = tasks.filter((_, at) => at !== FIRST && at !== OWNER)
-    kernel.beFirst(tasks[FIRST]!.slot)
+    new ProgramStarts(kernel).beFirst(tasks[FIRST]!.slot)
     f.equal("to others, none of which it may signal", sent(), 0)
     for (const { slot } of others) {
       f.equal(`a signal of ${slot}`, kernel.proc(slot, P.Kill), 0)
@@ -802,7 +803,7 @@ const cases: Cases = {
     programs.close(h.task.slot, found.handle)
     n.does("rename", rename(h, SECOND_NAME, "/open/moved"))
     n.isOf("after a rename", kept, "/open/moved")
-    kernel.releaseFiles(h.task.slot)
+    h.world.programs.releaseFiles(h.task.slot)
     f.isWhole(h)
   },
   "a move passes the name of an open file on, and a removal or another file takes it away"(f) {
