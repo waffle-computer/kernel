@@ -404,6 +404,11 @@ function askDisk(h: Hand): void {
   awaitDisk(h)
   h.world.wakes.diskAnswered()
 }
+/** Whether this process or thread is on the list of those who wait for the disk. */
+const waitsForDisk = ({ world: { words } }: Hand, slot: number): boolean =>
+  (words[G.DiskWait + (slot >>> 5)]! & (1 << (slot % 32))) !== 0
+/** It changes when somebody wakes this process. */
+const wakeWord = ({ world: { kernel } }: Hand, slot: number): number => kernel.proc(slot, P.Wake)
 /** One of its two threads makes the next call, in a directory whose names the page brings. */
 function worksWhereNamesCome(h: Hand): void {
   mkdir(h, NAMES_COME)
@@ -544,7 +549,12 @@ const SECOND_MAPPED = (7 + 1024) * 4096
 const NEXT = { path: "/bin/next", args: new Uint8Array(3), name: "next" }
 const START = { kind: Job.Exec, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
 /** The thread or the process that a case has made. */
-const LAST: { at: number; pid: number; files: readonly number[] } = { at: NONE, pid: 0, files: [] }
+const LAST: { at: number; pid: number; files: readonly number[]; wake: number } = {
+  at: NONE,
+  pid: 0,
+  files: [],
+  wake: 0,
+}
 function aChild(h: Hand): void {
   const { slot, pid } = child(h)
   LAST.at = slot
@@ -1964,6 +1974,8 @@ interface End {
   /** Which thread leaves, or the process itself. */
   readonly slot?: (h: Hand) => number
   readonly status?: number
+  /** What the call has not done when nobody stops it. */
+  notDone?(h: Hand): readonly string[]
   /** What somebody else still has to get done after each stop, and what is wrong with it. */
   afterwards?(h: Hand): readonly string[]
 }
@@ -2079,8 +2091,17 @@ const ends: Readonly<Record<string, End>> = {
       askDisk(h)
       const reader = makeTask(thread(h, true), h.task.pid, h.task.slot)
       going(h, () => waits(() => read(h, 0, 100)), reader)
+      if (!waitsForDisk(h, reader.slot)) throw new Error("the reader does not wait for the disk")
+      LAST.at = reader.slot
+      LAST.wake = wakeWord(h, reader.slot)
     },
     call: (h) => h.world.kernel.endDiskWaits(),
+    notDone: (h) => {
+      const bad: string[] = []
+      if (waitsForDisk(h, LAST.at)) bad.push("the reader still waits for the disk")
+      if (wakeWord(h, LAST.at) === LAST.wake) bad.push("nobody has woken the reader")
+      return bad
+    },
   },
   "copy a file onto the last end of a pipe, and be lost": {
     prepare: (h) => {
@@ -2428,7 +2449,7 @@ function comparable(live: Tables): Tables {
  */
 async function tryEnd(
   name: string,
-  { prepare, call, gone, slot = (h) => h.task.slot, status = STATUS, afterwards }: End,
+  { prepare, call, gone, slot = (h) => h.task.slot, status = STATUS, notDone, afterwards }: End,
   fate: Fate,
 ): Promise<{ steps: number; bad: string[]; each: string }> {
   clock.now = 1_700_000_000_000
@@ -2495,6 +2516,7 @@ async function tryEnd(
   const killed = kernel.core ? [old, withOwnEnd(old, pid, status)] : [old]
   const bad: string[] = []
   if (await run(Infinity)) bad.push(`${name}: stopped too early`)
+  for (const text of notDone?.(hand.with(judge)) ?? []) bad.push(`${name}: ${text}`)
   const done = await lost()
   const count = { old: 0, done: 0 }
   let steps = 0
