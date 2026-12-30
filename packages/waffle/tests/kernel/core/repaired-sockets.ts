@@ -30,7 +30,8 @@ import {
   VALUE,
 } from "./socket-steps.ts"
 import { locksAll } from "./programs.ts"
-import { capacity, crowded, polling } from "./socket-pollers.ts"
+import { socketState } from "./socket-state.ts"
+import { capacity, crowded, polling, resetDuringRead } from "./socket-pollers.ts"
 import { handles, interrupt, onWaits, onWakes, Talker, two } from "./talker.ts"
 
 const PORT = 5000
@@ -140,7 +141,8 @@ function endCrowded(f: Findings, finish: (server: Talker, listener: number) => v
   const last = fds.at(-1)!
   watcher.watch(last, Ready.In | EDGE)
   watcher.tells("before close", "")
-  finish(server, listener)
+  // By the penultimate socket the eager clears are exhausted. Leave the final reset for epoll.
+  resetDuringRead(client, fds.at(-2)!, () => finish(server, listener))
   const { program } = awake()
   f.equal("poll the same socket again", program.poll(toRead(last)), 0)
   f.equal("the reset is visible", program.heard, "1 in+err+hup")
@@ -151,6 +153,43 @@ function endCrowded(f: Findings, finish: (server: Talker, listener: number) => v
 }
 
 export const socketCases: Cases = {
+  ...socketState,
+  "socket state signals an edge only after TCP gets backlog space"(f) {
+    const h = new Hand(false)
+    const client = new Talker(f, h)
+    const watcher = new Watcher(client)
+    const listener = client.listener(HERE, 0)
+    f.equal("fill", client.connect(client.socket(), HERE), 0)
+    const fd = client.socket(Domain.INET4, SocketType.STREAM | TypeFlag.NONBLOCK)
+    watcher.watch(fd, Ready.Out | EDGE)
+    watcher.look()
+    f.equal("pending", client.connect(fd, HERE), NetErrno.INPROGRESS)
+    watcher.tells("before admission", "")
+    f.equal("room", client.accept(listener), 0)
+    watcher.tells("on admission", `${fd} out`)
+    watcher.tells("only once", "")
+    f.isWhole(h)
+  },
+  "waiting connect wakes epoll once on shutdown and still reports a later admission"(f) {
+    const h = new Hand(false)
+    const client = new Talker(f, h)
+    const watcher = new Watcher(client)
+    const listener = client.listener(HERE, 0)
+    f.equal("fill", client.connect(client.socket(), HERE), 0)
+    const fd = client.socket(Domain.INET4, SocketType.STREAM | TypeFlag.NONBLOCK)
+    f.equal("pending", client.connect(fd, HERE), NetErrno.INPROGRESS)
+    watcher.watch(fd, Ready.Out | EDGE)
+    watcher.tells("before cancellation", "")
+    client.must("shutdown", fd, Shut.BOTH)
+    watcher.tells("after cancellation", `${fd} out+err+hup`)
+    watcher.tells("no second edge", "")
+    f.equal("retry", client.connect(fd, HERE), NetErrno.INPROGRESS)
+    f.equal("the new attempt has no old reset", client.option(fd, SocketOption.ERROR), 0)
+    watcher.tells("while waiting again", "")
+    f.equal("room", client.accept(listener), 0)
+    watcher.tells("after the retry", `${fd} out`)
+    f.isWhole(h)
+  },
   "close wakes all pollers of a crowded listener"(f) {
     endCrowded(f, (server, listener) => f.equal("close", server.program.close(listener), 0))
   },

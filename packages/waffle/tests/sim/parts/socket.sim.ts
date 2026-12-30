@@ -5,8 +5,10 @@ import { Comes, End, Listener, type Result, Shut } from "./socket/model.ts"
 import { Call } from "./socket/party.ts"
 import { N } from "./socket/plan.ts"
 
+/** For a step of the setup, which has to go well at once. A connection joins the queue of its listener. */
 function apply(result: Result): void {
-  if (result.comes !== Comes.ANSWERS || result.answer !== 0) throw new Error("socket setup failed")
+  const isDone = result.comes === Comes.ANSWERS || result.comes === Comes.JOINS
+  if (!isDone || result.answer !== 0) throw new Error("socket setup failed")
   result.change()
 }
 

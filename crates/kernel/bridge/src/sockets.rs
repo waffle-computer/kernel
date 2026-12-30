@@ -165,7 +165,7 @@ impl NamePlace {
     #[inline(always)]
     pub fn of(at: u32, length_at: u32) -> Option<NamePlace> {
         /// The domain, and the longest name of a Unix socket.
-        const LONGEST: u32 = 1 + socket::WORDS - socket::NAME;
+        const LONGEST: u32 = 1 + socket::PENDING_FIRST - socket::NAME;
         let length = Span::of(length_at, WORD)?;
         let room = if at == 0 && length_at == 0 {
             0
