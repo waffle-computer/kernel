@@ -1,5 +1,6 @@
 /** Programs that fault, overflow, grow and never stop, and what others notice of it. */
 import type { BrokenCall, Fault } from "../../../../../lab/combined/broken-call.ts"
+import type { MemoryLimits } from "../../../kernel/tables/process.ts"
 import { HEADER_BYTES, I32, Section, sections, u32 } from "../../../kernel/worker/wasm-code.ts"
 import { isInRust } from "../core/files.ts"
 import { kernelGuests, USUAL } from "../runner/kernel-guests.ts"
@@ -13,8 +14,10 @@ import { print } from "./script-cases.ts"
 
 const FOUR = { workers: 4, warm: 4 }
 const TWO_WORKERS = "two Workers"
+const ONE = "one"
 const WAYS: Readonly<Record<string, BootOptions>> = {
-  one: { host: { spread: "none" } },
+  /** Everything is in the Worker that is asked to start it. */
+  [ONE]: { workers: 1, warm: 1, host: { spread: "none" } },
   usual: {},
   busy: { ...FOUR, host: { spread: "busy" } },
   /** As `busy`, but a busy program goes on to the end of its slice. */
@@ -35,7 +38,7 @@ const RUNS = 30
 /** Whoever has grown by so many pages keeps no instance for the next one, so each needs new memory. */
 const NEVER_KEPT = 40
 /** Room for one program of so many pages, but not for two, and some for small ones. */
-const LITTLE = { pages: 4096, spare: 512, small: 256 }
+const LITTLE: MemoryLimits = { pages: 4096, spare: 512, small: 256, shared: 4096 }
 const HALF = 2000
 /** Whoever is refused has waited for 25 ms before. When its Worker stops for that, everybody else in there stands still too. */
 const STANDSTILL_MS = 20
@@ -139,6 +142,14 @@ async function insists(
   if (isRight && wrong.length === 0) return undefined
   return JSON.stringify({ out, err, status, neighbour, wrong })
 }
+/** What all Workers have said about their programs. Any of them can have the one that asks. */
+async function saidByAll(page: KernelPage): Promise<string> {
+  const count = await page.call<number>("workers")
+  const asked = Array.from({ length: count }, (_, number) =>
+    page.call<string>("on", number, "diagnostics"),
+  )
+  return (await Promise.all(asked)).join("")
+}
 /**
  * Asks again and again for a program that is larger than any may be. Small commands of others go on beside it, and a kill ends it.
  * It asks without a rest, so the page may not hear of each refusal.
@@ -156,7 +167,7 @@ async function repeats(page: KernelPage, way: string, how: string): Promise<stri
   // Without a program that has to begin, so that the loop ends also when others get no memory.
   await page.sh("read pid <pid; kill -9 $pid")
   const { status } = await asking
-  const told = (await page.call<string>("diagnostics")).match(/no instance of/g)?.length
+  const told = (await saidByAll(page)).match(/no instance of/g)?.length
   const wrong = await page.call<readonly string[]>("pageAudit")
   await page.boot(WAYS[way])
   const isRight = out === "Out of memory\n" && status === KILLED && told === 1
@@ -418,12 +429,12 @@ async function abuse(run: TestRun): Promise<void> {
     "a shell beside a loop of refused execs": (page) => repeats(page, part, ""),
     "a shell beside a loop of refused spawns": (page) => repeats(page, part, "spawn"),
     "a fork in a signal handler leaves no memory behind": (page) => forksInHandler(page, part),
-    ...(WAYS[part]!.workers === undefined
+    ...((WAYS[part]!.workers ?? 0) < JOBS
       ? {}
       : { "jobs keep their Workers after somebody was refused": (page) => spreads(page, part) }),
     "programs that no compiler made": outside,
     // With more Workers it would also be up to the computer.
-    ...(part === "one" && {
+    ...(part === ONE && {
       "many programs that compute": crowd,
       "short commands beside many programs that compute": (page) => shortBesideMany(page, run),
     }),
