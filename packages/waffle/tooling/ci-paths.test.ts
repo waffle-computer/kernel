@@ -808,6 +808,7 @@ test("shared workflow inputs select the gates that consume them", () => {
   for (const runner of [
     "tools/program-wasi-kernel.ts",
     "tools/program-wasi-kernel.test.ts",
+    "tools/program-wasi-links.ts",
     "tools/program-wasi-paths.ts",
   ])
     expect(selected("program_sdk", runner), runner).toBe(true)
@@ -1664,7 +1665,9 @@ test("program-smoke runs for SDK and runtime inputs", () => {
     "tools/program-wafflify.test.ts",
     "packages/waffle/tests/kernel/guests/forks/two-ways.c",
     "tools/wasi-artifact-fixture.ts",
+    "tools/fixtures/linked-paths.c",
     "tools/fixtures/stock-locks.c",
+    "tools/fixtures/working-directory.c",
     "tools/tsconfig.kernel-tools.json",
     ".github/workflows/release.yml",
     "tools/stage-wafflify-release.ts",

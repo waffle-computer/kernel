@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs"
 import { resolve } from "node:path"
 import { test } from "node:test"
 import { EFAULT, ENOENT, ENOMEM, ENOTDIR } from "../packages/waffle/core/control/errno.ts"
@@ -8,6 +8,7 @@ import { wasiBuildConfiguration, wasiSysrootCommand } from "./program-build-tool
 import { type Preview1Call, StockPaths } from "./program-wasi-paths.ts"
 
 const AT_FDCWD = -2
+const ENOTCAPABLE = 76
 const PAGE = 65_536
 const DIRECTORY = 3
 const REGULAR = 4
@@ -23,6 +24,10 @@ function host(answers: Readonly<Record<string, Preview1Call>> = {}) {
   const calls: Record<string, Preview1Call> = {
     path_unlink_file: (fd, at, length) => {
       seen.push(`unlink ${fd} ${text(Number(at), Number(length))}`)
+      return 0
+    },
+    path_filestat_get: (_fd, _flags, _at, _length, output) => {
+      bytes()[Number(output) + FILETYPE] = DIRECTORY
       return 0
     },
     path_rename: (from, old, oldLength, to, name, length) => {
@@ -53,7 +58,7 @@ test("a path goes to the deepest folder that has it, and the memory stays as it 
     folders,
   )
   bytes().fill(0x41)
-  const names = ["file", "/work/deep/file", "/worker", "../deep", "/other/a/", "/work", "ü"]
+  const names = ["file", "/work/deep/file", "/worker", "../deep", "/other/./a", "/work", "ü"]
   for (const name of names) {
     const place = put(bytes(), 5000, name)
     const before = bytes().slice()
@@ -64,8 +69,8 @@ test("a path goes to the deepest folder that has it, and the memory stays as it 
     "unlink 4 here/file",
     "unlink 5 file",
     "unlink 3 worker",
-    "unlink 4 here/../deep",
-    "unlink 6 a/",
+    "unlink 5 .",
+    "unlink 6 a",
     "unlink 4 .",
     "unlink 4 here/ü",
   ])
@@ -83,6 +88,19 @@ test("both names of a call are found, and a real descriptor is left alone", () =
   assert.equal(paths.calls.path_rename!(AT_FDCWD, ...old, AT_FDCWD, ...next), 0)
   assert.equal(paths.calls.path_rename!(9, ...old, AT_FDCWD, ...next), 0)
   assert.deepEqual(seen, ["rename 3 old 3 new", "rename 9 old 3 new"])
+})
+
+test("a path cannot leave the directory of its descriptor", () => {
+  const { memory, bytes, seen, calls } = host()
+  const paths = new StockPaths(
+    () => calls,
+    () => memory,
+    "/",
+    ["/"],
+  )
+  assert.equal(paths.calls.path_unlink_file!(9, ...put(bytes(), 0, "a/../b")), 0)
+  assert.equal(paths.calls.path_unlink_file!(9, ...put(bytes(), 0, "a/../../b")), ENOTCAPABLE)
+  assert.deepEqual(seen, ["unlink 9 b"])
 })
 
 test("the answer of a call is not lost with the memory that was lent", () => {
@@ -181,43 +199,10 @@ test("chdir goes only to a folder", () => {
   assert.equal(present(), "/work/other")
 })
 
-const PROGRAM = `#include <dirent.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <stdio.h>
-#include <string.h>
-#include <sys/stat.h>
-#include <unistd.h>
-#define TRY(call) printf("%s: %s\\n", #call, (call) == 0 ? "ok" : strerror(errno))
-int main(void) {
-  char name[64], target[64] = "";
-  struct stat found;
-  printf("%s\\n", getcwd(name, sizeof name));
-  TRY(mkdir("dir", 0755));
-  TRY(close(open("dir/file", O_WRONLY | O_CREAT, 0644)));
-  TRY(symlink("dir/file", "link"));
-  printf("%zd %s\\n", readlink("link", target, sizeof target - 1), target);
-  TRY(stat("/work/link", &found));
-  TRY(access("dir/file", R_OK));
-  TRY(rename("dir/file", "/work/dir/moved"));
-  TRY(chdir("dir"));
-  printf("%s\\n", getcwd(name, sizeof name));
-  TRY(link("moved", "again"));
-  TRY(unlink("moved"));
-  TRY(chdir("again"));
-  TRY(chdir("missing"));
-  TRY(unlink("../link"));
-  int entries = 0;
-  DIR *dir = opendir(".");
-  for (struct dirent *entry; dir && (entry = readdir(dir));) entries += entry->d_name[0] != '.';
-  printf("entries: %d\\n", entries);
-  TRY(rmdir("../dir"));
-  TRY(open("/elsewhere", O_RDONLY) < 0);
-  return 0;
-}
-`
+const fixture = (name: string): string => resolve(import.meta.dirname, "fixtures", name)
 
-test("a program finds its files from the working directory that it goes to", () => {
+/** Links a C program with `waffle-process.o` and the sysroot, and runs it in a folder that is `/work` there. */
+function ran<T>(source: string, run: (program: string, work: string) => T): T {
   const root = resolve(import.meta.dirname, "..")
   const recipe = { root, waffle: resolve(root, "packages/waffle") }
   const [command, args] = wasiSysrootCommand(recipe)
@@ -225,48 +210,91 @@ test("a program finds its files from the working directory that it goes to", () 
   const config = wasiBuildConfiguration(recipe, { profile: true })
   const scratch = mkdtempSync(resolve(root, ".build/wasi-command-paths-"))
   try {
-    const [main, program, work] = ["main.c", "main.wasm", "work"].map((name) =>
-      resolve(scratch, name),
-    ) as [string, string, string]
-    writeFileSync(main, PROGRAM)
+    const [program, work] = [resolve(scratch, "main.wasm"), resolve(scratch, "work")]
     mkdirSync(work)
     execFileSync(config.linker, [
       `--target=${config.target}`,
       `--sysroot=${config.sysroot}`,
-      main,
+      "-xc",
+      source,
+      "-xnone",
       config.processObject,
       "-o",
       program,
     ])
-    // The runner needs Node's WASI, which Bun's test runner does not provide.
-    const flags = ["--disable-warning=ExperimentalWarning"]
-    const runner = resolve(import.meta.dirname, "program-wasi-command.ts")
-    const said = execFileSync(
-      "node",
-      flags.concat(runner, "--cwd", "/work", "--dir", `/work=${work}`, "--", program),
-      { encoding: "utf8" },
-    )
-    assert.deepEqual(said.trim().split("\n"), [
-      "/work",
-      'mkdir("dir", 0755): ok',
-      'close(open("dir/file", O_WRONLY | O_CREAT, 0644)): ok',
-      'symlink("dir/file", "link"): ok',
-      "8 dir/file",
-      'stat("/work/link", &found): ok',
-      'access("dir/file", R_OK): ok',
-      'rename("dir/file", "/work/dir/moved"): ok',
-      'chdir("dir"): ok',
-      "/work/dir",
-      'link("moved", "again"): ok',
-      'unlink("moved"): ok',
-      'chdir("again"): Not a directory',
-      'chdir("missing"): No such file or directory',
-      'unlink("../link"): ok',
-      "entries: 1",
-      'rmdir("../dir"): Directory not empty',
-      'open("/elsewhere", O_RDONLY) < 0: No such file or directory',
-    ])
+    return run(program, work)
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }
+}
+/** The runner needs Node's WASI, which Bun's test runner does not provide. */
+function inNode(work: string, cwd: string, program: string, ...args: string[]): string {
+  const runner = resolve(import.meta.dirname, "program-wasi-command.ts")
+  const options = ["--disable-warning=ExperimentalWarning", runner, "--cwd", cwd]
+  return execFileSync("node", options.concat("--dir", `/work=${work}`, "--", program, args), {
+    encoding: "latin1",
+  })
+}
+
+test("a program finds its files from the working directory that it goes to", () => {
+  const said = ran(fixture("working-directory.c"), (program, work) =>
+    inNode(work, "/work", program),
+  )
+  assert.deepEqual(said.trim().split("\n"), [
+    "/work",
+    'mkdir("dir", 0755): ok',
+    'close(open("dir/file", O_WRONLY | O_CREAT, 0644)): ok',
+    'symlink("dir/file", "link"): ok',
+    "8 dir/file",
+    'stat("/work/link", &found): ok',
+    'access("dir/file", R_OK): ok',
+    'rename("dir/file", "/work/dir/moved"): ok',
+    'chdir("dir"): ok',
+    "/work/dir",
+    'link("moved", "again"): ok',
+    'unlink("moved"): ok',
+    'chdir("again"): Not a directory',
+    'chdir("missing"): No such file or directory',
+    'unlink("../link"): ok',
+    "entries: 1",
+    'rmdir("../dir"): Directory not empty',
+    'open("/elsewhere", O_RDONLY) < 0: No such file or directory',
+  ])
+})
+
+test("a command that starts behind a link is in the folder that the link leads to", () => {
+  const said = ran(fixture("working-directory.c"), (program, work) => {
+    mkdirSync(`${work}/real/folder`, { recursive: true })
+    symlinkSync("/work/real/folder", `${work}/link`)
+    return inNode(work, "/work/link", program)
+  })
+  assert.equal(said.split("\n")[0], "/work/real/folder")
+})
+
+/** Folders, and links that Node lets no program make: absolute ones, and some that begin with `..`. */
+function linkedFolders(folder: string, inside: string): void {
+  mkdirSync(`${folder}/a/b/c`, { recursive: true })
+  const links = {
+    far: `${inside}/a/b/c`,
+    absolute: `${inside}/a/file`,
+    "a/up": "../a/b",
+    "a/b/chain": "../../far",
+  }
+  for (const [name, text] of Object.entries(links)) symlinkSync(text, `${folder}/${name}`)
+}
+
+test("paths through links lead where they lead on Linux", () => {
+  const source = fixture("linked-paths.c")
+  const { ours, linux } = ran(source, (program, work) => {
+    const native = `${program}.native`
+    execFileSync("cc", ["-D_GNU_SOURCE", source, "-o", native])
+    linkedFolders(`${work}/ours`, "/work/ours")
+    linkedFolders(`${work}/linux`, `${work}/linux`)
+    return {
+      ours: inNode(work, "/", program, "/work/ours"),
+      linux: execFileSync(native, [`${work}/linux`], { encoding: "latin1" }),
+    }
+  })
+  assert.deepEqual(ours.split("\n"), linux.split("\n"))
+  assert.match(ours, /^near\/\.\.\/file: a\/b\/file$/m)
 })

@@ -92,6 +92,10 @@ Both hosts share the rest of the contract:
   (`--dir /src=/src`) keeps absolute host paths valid inside the guest.
 - Without `--cwd`, the guest starts in the guest path of the host working directory when a `--dir`
   with an absolute guest path covers it, and at `/` otherwise. Relative arguments then resolve as they would natively.
+- Links lead to a path of the guest, so an absolute link starts at the guest's `/`, and `..` behind a
+  link is the directory above the one that the link leads to. Only a path that a program gives
+  relative to an open directory cannot leave that directory with `..` on the stock host. Node also
+  lets no program make a link whose text is an absolute path, or some that begin with `..`.
 - The guest sees only the `--env` variables. Standard input, output and error are the runner's own.
 - The runner returns the guest's exit code or `128 + signal` after a fatal signal.
 

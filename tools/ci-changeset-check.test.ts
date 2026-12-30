@@ -268,6 +268,7 @@ const runnerSources = [
   "program-wasi-locks.ts",
   "program-wasi-lock-table.ts",
   "program-wasi-kernel.ts",
+  "program-wasi-links.ts",
   "program-wasi-paths.ts",
   "wasm-function-imports.ts",
 ]
