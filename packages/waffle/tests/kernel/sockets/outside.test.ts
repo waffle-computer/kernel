@@ -236,9 +236,10 @@ test("a Worker that holds connections and runs nothing is not sent away", async 
   const core = coreOf(one)
   new WorkerJobs(one).begin()
   const outside = await Outside.start(one, { core })
-  expect(page.retire(0, page.restingSince(0))).toBe(false)
+  const jobs = new WorkerJobs(page)
+  expect(jobs.retire(0, page.restingSince(0))).toBe(false)
   await outside.stop()
-  expect(page.retire(0, page.restingSince(0))).toBe(true)
+  expect(jobs.retire(0, page.restingSince(0))).toBe(true)
 })
 
 test("a closed connection leaves the next one with its number alone", async () => {
