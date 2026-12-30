@@ -71,9 +71,13 @@ test("replacing the Worker changes the owner of setup, calls and program actions
   const first = makeWorld()
   const second = makeWorld()
   const { seat, guest } = first
+  const cleanups = seat.notes.length
   const moved = first.with({ kernel: second.kernel })
   expect(moved.guest).toBe(guest)
-  expect(moved.seat).toBe(seat)
+  expect(moved.seat).not.toBe(seat)
+  expect(moved.seat.proc).toBe(seat.proc)
+  expect(seat.notes).toHaveLength(cleanups)
+  expect(moved.seat.notes).toHaveLength(cleanups)
   expect(moved.kernel).toBe(second.kernel)
   expect(moved.files).toBe(second.files)
   expect(moved.stops).toBe(second.stops)

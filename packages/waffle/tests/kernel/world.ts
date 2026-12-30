@@ -183,13 +183,16 @@ export class World implements Parts {
     const owner = more.kernel ?? more.calls?.kernel ?? this.kernel
     const replacement = owner === this.kernel ? undefined : boundSeat(owner)
     const parts = { ...this, ...replacement, ...more }
-    const { calls, seat, guest } = parts
+    const { calls, guest } = parts
     const { kernel, files } = calls
     if ((more.kernel && more.kernel !== kernel) || (more.files && more.files !== files))
       throw new Error("the replacement Worker needs its own calls")
-    if (calls === this.calls && seat === this.seat && guest === this.guest) return new World(parts)
+    if (calls === this.calls && parts.seat === this.seat && guest === this.guest)
+      return new World(parts)
+    // Guest imports register cleanup on their seat. Another binding must never run this one's notes.
+    const seat = more.seat ?? { ...newSeat(this.seat.proc), dispatch: this.seat.dispatch }
     const five = more.five ?? choiceFor(kernel.memory).five(calls, seat, guest)
-    return new World({ ...parts, kernel, files, five, maker: makeOrders(calls) })
+    return new World({ ...parts, kernel, files, seat, five, maker: makeOrders(calls) })
   }
   /** The row of the file at this path, or of one that `stat` has told about. Programs only see its number. */
   rowOf(file: string | Pick<Seen, "dev" | "ino">): number {
