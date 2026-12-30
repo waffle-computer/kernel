@@ -10,7 +10,7 @@ import {
 import type { DecodedMediaReply } from "../browser/media/wire.js"
 import { GuestMediaDriver, flushMicrotasks, openConnectedPair } from "./helpers/media-harness.js"
 
-/** WebKit gives decoded sound in pieces of at most this many samples, as 32-bit floats. */
+/** WebKit on Apple systems gives mono sound in pieces of this many samples, as 32-bit floats. */
 const PIECE = 2048
 const MIB = 1024 * 1024
 
@@ -159,7 +159,7 @@ test("a decoder can have all the sound open that input can give before EAGAIN", 
 })
 
 test("outputs of one sample don't fill the memory with objects", async () => {
-  const program = await openSoundDecoders("flac")
+  const program = await openSoundDecoders("opus")
   try {
     program.emit(0, 8721, 1)
     expect((await program.drainAll()).filter(isError)).toEqual([])
@@ -169,4 +169,103 @@ test("outputs of one sample don't fill the memory with objects", async () => {
     await program.owner.dispose()
   }
   expect(program.codecs.closedAudioData).toBe(program.codecs.allocatedAudioData)
+})
+
+const HEX = {
+  /** STREAMINFO of a FLAC stream with 16 kHz, 8 channels and blocks of 32768 samples. */
+  flac16kHz:
+    "664c614380000022" + "8000800000002000002203e80ef0000426801a5d51f6ea135e92b099f29cd97db8e1",
+  flac96kHz:
+    "664c614380000022" + "8000800000002000002217700ef0000426801a5d51f6ea135e92b099f29cd97db8e1",
+  /** The rate is 0, which no sound has. */
+  flacNoRate:
+    "664c614380000022" + "8000800000002000002200000ef0000426801a5d51f6ea135e92b099f29cd97db8e1",
+  /** Identification header of a Vorbis stream with 8 kHz and 8 channels, and the start of the next. */
+  vorbis8kHz:
+    "021e01" +
+    "01766f7262697300000000" +
+    "08" +
+    "401f0000" +
+    "0000000000bc020000000000" +
+    "9901" +
+    "0305",
+} as const
+const base64 = (hex: string) => Buffer.from(hex, "hex").toString("base64")
+
+/** Opens a decoder with 8 channels at 96 kHz, whatever its stream has. */
+async function openStream(codec: string, description: string | undefined) {
+  const program = await openSoundDecoders("pcm-s16")
+  const { answer } = await program.call(MediaCommandOpcode.CODEC_OPEN, {
+    kind: MediaCodecKind.AUDIO_DECODER,
+    config: { codec, sampleRate: 96_000, numberOfChannels: 8, descriptionBase64: description },
+  })
+  const native = program.codecs.audioDecoders[2]
+  return { ...program, answer, native }
+}
+
+for (const [name, header, rate] of [
+  ["16 kHz", HEX.flac16kHz, 16_000],
+  ["96 kHz", HEX.flac96kHz, 96_000],
+] as const) {
+  test(`a FLAC stream of ${name} configured as 96 kHz gives a program that didn't read every sample`, async () => {
+    const { answer, native, codecs, submit, drainAll, owner } = await openStream(
+      "flac",
+      base64(header),
+    )
+    const chunks = 8
+    try {
+      expect(answer.status).toBe(0)
+      const codecId = Number(answer.meta.codecId)
+      for (let i = 0; i < chunks; i++) expect(await submit(codecId, 32)).toBe(0)
+      // WebKit converts from the stream's rate to the configured one, and cuts 8 channels like this.
+      const { sampleRate, numberOfChannels } = native!.configuredConfig as Record<string, number>
+      expect([sampleRate, numberOfChannels]).toEqual([rate, 8])
+      const outputs = ((sampleRate! / rate) * chunks * 32_768) / 16_384
+      for (let i = 0; i < outputs; i++) {
+        native!.emitOutput(codecs.makeAudioData({ frames: 16_384, channels: numberOfChannels }))
+      }
+      const replies = await drainAll()
+      expect(replies.filter(isError)).toEqual([])
+      expect(soundOf(replies).length).toBe(16)
+      expect(await submit(codecId, 32)).toBe(MEDIA_ERRNO.again)
+    } finally {
+      await owner.dispose()
+    }
+  })
+}
+
+test("a Vorbis stream uses the rate and channels of its header", async () => {
+  const { answer, native, owner } = await openStream("vorbis", base64(HEX.vorbis8kHz))
+  expect(answer.status).toBe(0)
+  expect(native!.configuredConfig).toMatchObject({ sampleRate: 8000, numberOfChannels: 8 })
+  await owner.dispose()
+})
+
+for (const [name, codec, description] of [
+  ["FLAC without a description", "flac", undefined],
+  ["FLAC with half a header", "flac", base64(HEX.flac16kHz.slice(0, 60))],
+  ["FLAC without the marker", "flac", base64(HEX.flac16kHz.slice(16))],
+  ["FLAC with a rate of 0", "flac", base64(HEX.flacNoRate)],
+  ["Vorbis with half a header", "vorbis", base64(HEX.vorbis8kHz.slice(0, 40))],
+] as const) {
+  test(`${name} is refused like any configuration that doesn't work`, async () => {
+    const { answer, native, owner } = await openStream(codec, description)
+    expect(answer.status).toBe(MEDIA_ERRNO.notsup)
+    expect(native).toBeUndefined()
+    await owner.dispose()
+  })
+}
+
+test("an AAC configuration that no stream can have is refused, and the largest real one works", async () => {
+  const program = await openSoundDecoders("pcm-s16")
+  const open = async (sampleRate: number, numberOfChannels: number) =>
+    (
+      await program.call(MediaCommandOpcode.CODEC_OPEN, {
+        kind: MediaCodecKind.AUDIO_DECODER,
+        config: { codec: "mp4a.40.2", sampleRate, numberOfChannels },
+      })
+    ).answer.status
+  expect(await open(768_000, 8)).toBe(MEDIA_ERRNO.notsup)
+  expect(await open(96_000, 32)).toBe(0)
+  await program.owner.dispose()
 })

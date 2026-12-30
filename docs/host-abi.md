@@ -120,8 +120,12 @@ gave no output. Encoders do the same for `SUBMIT_FRAME`. `CODEC_READY` only says
 admits input again after a refused chunk or frame. It doesn't follow other commands that return
 `-EAGAIN`.
 
-One chunk of sound can give many outputs: WebKit cuts decoded sound into pieces of 2048 samples, so
-256 KiB of 16-bit mono PCM becomes 64 outputs. All of them are delivered.
+One chunk of sound can give many outputs: WebKit on Apple systems cuts mono sound into pieces of
+2048 samples, so 256 KiB of 16-bit mono PCM becomes 64 outputs. All of them are delivered.
+
+A FLAC or Vorbis decoder uses the sample rate and channels in `description`, whatever the
+configuration says. A `description` that is missing, short or wrong gives `-ENOTSUP`, and so does an
+AAC configuration with more samples per second than 32 channels at 96 kHz.
 
 One video decoder can have at most 48 frames open, and one sound decoder about 34 MiB of decoded
 sound, where an output counts as at least 4 KiB. A program that stops at `-EAGAIN` and sends the
