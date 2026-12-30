@@ -19,18 +19,32 @@ export interface StoreWords {
  * files are freed in steps after the save that has the deletion, and each step is a change too. So a file without a name doesn't
  * count, because it is gone with its programs.
  *
- * It takes no lock. While programs or a save go on, the answer is that of one moment or of the next.
+ * It takes no lock. While programs or a save go on, the answer is that of one moment or of the next. What is unsaved stays so at each
+ * step of the changes that follow: a change that takes a file's last name puts the directory into the list first.
  */
-export function hasUnsaved({ w, at }: StoreWords): boolean {
-  let ino = Atomics.load(w, Head.DIRTY_INODES)
-  for (let left = at.inodes; ino !== END; left--) {
-    const inode = at.inode + ino * InodeField.WORDS
-    // A list with more than there are is being changed just now.
-    if (left === 0 || w[inode + InodeField.NLINK] !== 0) return true
-    ino = Atomics.load(w, inode + InodeField.DIRTY)
+export function hasUnsaved(store: StoreWords): boolean {
+  const { w } = store
+  let first = Atomics.load(w, Head.DIRTY_INODES)
+  for (;;) {
+    if (isAnyNamed(store, first)) return true
+    // Once more if the list has got another one in front meanwhile. It can be the directory of a file that has just lost its name.
+    const now = Atomics.load(w, Head.DIRTY_INODES)
+    if (now === first) break
+    first = now
   }
   // Last, because a save says that it goes on before it empties the list. One that was refused still says so when the mount is over.
   return isOnItsWay(w) || isCommitInDoubt(w)
+}
+/** Whether any file in the list from `first` on has a name. */
+function isAnyNamed({ w, at }: StoreWords, first: number): boolean {
+  let ino = first
+  for (let left = at.inodes; ino !== END; left--) {
+    const inode = at.inode + ino * InodeField.WORDS
+    // A list with more than there are is being changed just now.
+    if (left === 0 || Atomics.load(w, inode + InodeField.NLINK) !== 0) return true
+    ino = Atomics.load(w, inode + InodeField.DIRTY)
+  }
+  return false
 }
 /** A save goes on, or the disk has refused it. */
 const isOnItsWay = (w: Int32Array): boolean => Atomics.load(w, Head.COMMITTING) !== Flag.DOWN
