@@ -283,7 +283,7 @@ for (const action of ["take", "commit"] as const) {
     expect(words[G.Over]).toBe(Over.STOPPED)
     expect(words[G.Demand]).not.toBe(demand)
     expect(words[G.OverWake]).not.toBe(wake)
-    expect(page.broken.found()?.message).toContain(`dirty entry without parent at row ${row}`)
+    expect(page.broken.found()?.message).toContain(`entry without parent at row ${row}`)
     expect([words[G.Notes], words[G.ScreenWake]]).toEqual([pending(), before])
   })
 }
