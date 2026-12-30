@@ -104,6 +104,58 @@ test("events of one watch are numbered in their order", async () => {
   expect(more.length).toBeGreaterThan(0)
 })
 
+/** Every watch that the end of the runtime would still close. */
+function keptForTheEnd() {
+  const kept = new Set<unknown>()
+  const { addEventListener, removeEventListener } = AbortSignal.prototype
+  const adds = spyOn(AbortSignal.prototype, "addEventListener")
+  adds.mockImplementation(function (
+    this: AbortSignal,
+    ...given: Parameters<typeof addEventListener>
+  ) {
+    kept.add(given[1])
+    addEventListener.apply(this, given)
+  })
+  const removes = spyOn(AbortSignal.prototype, "removeEventListener")
+  removes.mockImplementation(function (
+    this: AbortSignal,
+    ...given: Parameters<typeof removeEventListener>
+  ) {
+    kept.delete(given[1])
+    removeEventListener.apply(this, given)
+  })
+  const restore = (): void => {
+    adds.mockRestore()
+    removes.mockRestore()
+  }
+  return { has: ({ close }: FilesystemWatchHandle): boolean => kept.has(close), restore }
+}
+test("a watch that is closed is not kept until the runtime ends, whoever has closed it", async () => {
+  const { filesystem } = await start()
+  await filesystem.mkdirp("/work/short")
+  const kept = keptForTheEnd()
+  try {
+    const early = filesystem.watch("/work")
+    expect(kept.has(early)).toBe(true)
+    early.close()
+    const failed = filesystem.watch("/none")
+    await failed.closed
+    const { handle: open } = await listen(filesystem, "/work")
+    const { handle: gone } = await listen(filesystem, "/work/short")
+    expect([open, gone].map(kept.has)).toEqual([true, true])
+    await filesystem.remove("/work/short/probe")
+    await filesystem.remove("/work/short")
+    await filesystem.sync()
+    await gone.closed
+    expect([early, failed, open, gone].map(kept.has)).toEqual([false, false, true, false])
+    open.close()
+    open.close()
+    expect(kept.has(open)).toBe(false)
+  } finally {
+    kept.restore()
+  }
+})
+
 test("a watch says that it is closed when its directory is gone", async () => {
   const { filesystem } = await start()
   await filesystem.mkdirp("/work/short")

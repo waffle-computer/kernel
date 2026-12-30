@@ -10,7 +10,7 @@ import { Errno, isVfsErrnoError } from "../../../vfs/errno.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import { Access, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
 import { Durable, Head } from "../../../kernel/tables/store.ts"
-import { formatFiles, Kernel, type PageLoader, PageInRust } from "../core.ts"
+import { formatFiles, type PageLoader, PageInRust } from "../core.ts"
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
 import { SOURCE_WORDS, Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import { check } from "../audit/store.ts"
@@ -59,9 +59,8 @@ function pageOn(volume?: MemoryFile) {
     near = new NearDisk(memory, AT, true, volume)
     ends.push(() => near!.end())
   } else formatFiles(memory, AT, Durable.NO)
-  const kernel = new Kernel(memory, AT, PAGE_OWNER)
-  kernel.mutex.mayPark = false
-  const files = pageFiles(memory, AT, NO_END, pageCore(kernel, core).files)
+  const kernel = new PageInRust.Owner(memory, AT, undefined, (owner) => pageCore(owner, core))
+  const files = pageFiles(memory, AT, NO_END, kernel.page.files)
   /** Saves all and ends the disk Worker, as a page that is closed. */
   const close = (): void => {
     near!.forget()
@@ -294,18 +293,18 @@ test.each([
 ])("a start without its core fails: %s", async (cause, errno) => {
   const { memory, core } = memoryFor(AT)
   formatFiles(memory, AT, Durable.NO)
-  const kernel = new Kernel(memory, AT, PAGE_OWNER)
-  kernel.mutex.mayPark = false
   const heard: unknown[] = []
-  const inRust = new PageInRust(
-    kernel,
-    core!,
-    (error) => heard.push(error),
-    () => {
-      throw cause
-    },
+  const hear = (error: unknown): void => void heard.push(error)
+  const fails = (): never => {
+    throw cause
+  }
+  const { page } = new PageInRust.Owner(
+    memory,
+    AT,
+    undefined,
+    (owner) => new PageInRust(owner, core, hear, fails),
   )
-  const files = pageFiles(memory, AT, NO_END, inRust.files)
+  const files = pageFiles(memory, AT, NO_END, page.files)
   const error: unknown = await installImage(files, FIRST).catch((thrown: unknown) => thrown)
   expect(isVfsErrnoError(error) && error.errno).toBe(errno)
   expect(error).toMatchObject({ cause })

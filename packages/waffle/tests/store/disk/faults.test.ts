@@ -5,12 +5,14 @@ import { Trouble } from "../../../store/disk/damage.ts"
 import { APART } from "../../../store/disk/flushes.ts"
 import { R, readRoot } from "../../../store/disk/root.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
+import { readVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { makeNewer } from "../newer-record.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { mounted } from "../mounted.ts"
 import type { Programs } from "../programs.ts"
 import { expectRemoved, expectSync, expectTrouble, putPages } from "./checked.ts"
+import { reopens } from "./reopens.ts"
 
 await chooseForFile(afterAll)
 
@@ -18,6 +20,7 @@ const SIZES = { inodes: 256, pages: 256 }
 function volume(file: MemoryFile) {
   return mounted(file, SIZES)
 }
+const reopen = reopens(SIZES)
 function put(store: Programs, path: string, value: number, pages = 3): void {
   putPages(store, path, value, pages)
 }
@@ -173,7 +176,8 @@ test("a volume that was never finished is begun again, wherever that stopped", (
   const file = new MemoryFile()
   const states: MemoryFile[] = []
   file.flush = () => {
-    for (let i = 0; i < 40; i++)
+    // From 30 on these choices of sectors would begin again.
+    for (let i = 0; i < 5 * 6; i++)
       states.push(file.crashed((sector) => (sector * 7 + i * 13) % 5 < i % 6))
     MemoryFile.prototype.flush.call(file)
   }
@@ -185,11 +189,11 @@ test("a volume that was never finished is begun again, wherever that stopped", (
   expectSync(store)
   const seen = new Set<string>()
   for (const state of states) {
-    const again = volume(state)
+    const again = reopen(readVolume(state))
     seen.add(String(valueOf(again.store, "/a")))
     put(again.store, "/b", 3)
     expectSync(again.store)
-    expect(valueOf(volume(state.crashed(() => false)).store, "/b")).toBe(3)
+    expect(valueOf(reopen(readVolume(state.crashed(() => false))).store, "/b")).toBe(3)
   }
   expect(Array.from(seen).toSorted()).toEqual(["1", "2", "none"])
 })

@@ -75,15 +75,18 @@ export class Catalog {
       throw failureOf(failure, more)
     }
   }
-  /** The programs are over by then. What a package releases may be files, which are still there. */
-  async close(): Promise<void> {
+  /** For the end, when the programs are over. What a package releases may be files, which are still there. */
+  async removeAll(): Promise<void> {
     // Without their code they fail now, and their packages release what they have.
     await Promise.allSettled(this.coming)
     if (!this.loaded) return
     const { installer, collection } = this.loaded
     await installer.endWaiting()
     await collection.close()
-    await installer.close()
+  }
+  /** After `removeAll`, also when a package could not release what it has. */
+  async endLoads(): Promise<void> {
+    await this.loaded?.installer.close()
   }
 
   private makeView({ ending }: Page, ready: Promise<void>): RuntimePrograms {
