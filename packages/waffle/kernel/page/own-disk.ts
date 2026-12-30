@@ -246,16 +246,20 @@ export class OwnDisk {
     await this.whileIn(w, isOpen, () => Math.max(untilQuiet(), closeEnd))
   }
   /** Read before the page ends the Worker itself. Only the Worker knows which storage call has not returned. */
-  failure(w: Int32Array, words: Int32Array): string {
+  failure(store: StoreWords, words: Int32Array): string {
+    const { w } = store
     if (this.trouble) return this.trouble.message
     if (this.isGone) return "The disk Worker ended before it confirmed the save."
     if (Atomics.load(w, Head.FAILED) === Failed.IN_DOUBT) return "The final flush failed."
     if (Atomics.load(w, Head.SYNC_ERRNO) !== NO_ERROR) return "The disk refused the last save."
     const state = fileState(w)
-    if (state === FileState.CLOSING)
-      return "The page could not confirm the file while it was closing."
-    if (isComingBack(w, state)) return "The page was waiting to get the volume back."
-    if (state !== FileState.OPEN) return "The volume closed with unsaved changes."
+    if (state !== FileState.OPEN) {
+      // The close can finish while the page is still checking that the file exists.
+      if (state === FileState.CLOSING || !hasUnsaved(store))
+        return "The page could not confirm the file while it was closing."
+      if (isComingBack(w, state)) return "The page was waiting to get the volume back."
+      return "The volume closed with unsaved changes."
+    }
     const doing = Atomics.load(words, G.DiskDoing)
     if (doing === Doing.Flush) return "The page was waiting for a disk flush."
     if (doing === Doing.Write) return "The disk Worker was writing the volume."

@@ -1171,7 +1171,7 @@ export class System {
     if (!own) return isAllSaved(files)
     await this.finishReaping()
     const saved = await own.close(files, saveLimitMs, this.diskGone)
-    if (!saved) this.diskFailure = own.failure(files.w, this.kernel.words)
+    if (!saved) this.diskFailure = own.failure(files, this.kernel.words)
     return saved
   }
   /**

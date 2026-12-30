@@ -10,6 +10,7 @@ import { OTHER_LOCKS } from "../../../../kernel/page/own-disk.ts"
 import type { StuckVolume } from "../../../../kernel/page/stuck-volume.ts"
 import { Trouble, VolumeError } from "../../../../store/disk/damage.ts"
 import { SiteCleared } from "../../../../store/disk/disk-file.ts"
+import { hasUnsaved } from "../../../../store/disk/unsaved.ts"
 import { isComingBack, letGo, setFileState, takeBack } from "../../../../store/disk/disk-hold.ts"
 import { MountOver, type OpenFile } from "../../../../store/disk/disk-loop.ts"
 import { Errno as PageErrno, VfsErrnoError } from "../../../../vfs/errno.ts"
@@ -235,7 +236,24 @@ test.each([
   const disk = await startMounted({ stuck: { ...FREE, isThere } })
   setFileState(w, FileState.CLOSING)
   expect(await disk.close({ w, at }, 20)).toBe(false)
-  expect(disk.failure(w, new Int32Array(w.buffer))).toContain("closing")
+  expect(disk.failure({ w, at }, new Int32Array(w.buffer))).toContain("closing")
+})
+test("a close finishing during the final file check does not imply unsaved changes", async () => {
+  const w = words()
+  const store = { w, at }
+  const isThere = async (): Promise<boolean> => {
+    setFileState(w, FileState.CLOSED)
+    return false
+  }
+  const disk = await startMounted({ stuck: { ...FREE, isThere } })
+  letGo(w)
+  setFileState(w, FileState.CLOSING)
+  expect(await disk.close(store, 0)).toBe(false)
+  expect(w[Head.FILE_STATE]).toBe(FileState.CLOSED)
+  expect(hasUnsaved(store)).toBe(false)
+  expect(disk.failure(store, new Int32Array(w.buffer))).toContain(
+    "confirm the file while it was closing",
+  )
 })
 /** Notes each time that a page wants to let others have the volume whether its Worker was told to end by then. */
 function noteFree(worker: QuietWorker) {
@@ -484,7 +502,8 @@ test.each([
     setFileState(w, last)
     gone.resolve()
     expect(await closing).toBe(isSaved)
-    if (!isSaved) expect(disk.failure(w, new Int32Array(w.buffer))).toContain("disk Worker ended")
+    if (!isSaved)
+      expect(disk.failure({ w, at }, new Int32Array(w.buffer))).toContain("disk Worker ended")
   },
 )
 test.each([0, Errno.NOSPC])(

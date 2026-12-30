@@ -3,6 +3,7 @@ import {
   isDirty,
   isInDoubt,
   loseDisk,
+  DiskHold,
   DiskState,
   FileState,
   Head,
@@ -192,8 +193,9 @@ class DiskLoop {
    */
   private async waitStopped(wake: number): Promise<void> {
     const { w } = this.job
-    if (!isLetGo(w) || isOnceSaved(w)) return void (await this.wokenOrLate(wake))
+    // A shutdown requested after a resume needs its own save. This stopped file cannot have made it.
     const heard = hearLetGo(w)
+    if (heard !== DiskHold.HEARD) return void (await this.wokenOrLate(wake))
     await this.stayAway(heard)
   }
 
@@ -436,6 +438,7 @@ class DiskLoop {
   private async letGo(wake: number): Promise<void> {
     const { w, disk, file } = this.job
     const heard = hearLetGo(w)
+    if (heard === undefined) return
     const began = performance.now()
     await this.commit(true)
     if (file.isLost) return
