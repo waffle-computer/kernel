@@ -59,8 +59,10 @@ function takerOf(all: Scene, sends: () => void): { taker: Thread; sleeper: Threa
 }
 
 const HOLDS: Readonly<Record<string, (thread: Thread, all: Scene) => void>> = {
-  "blocks it": ({ kernel, slot }) => new HostSignals(kernel).changeMask(slot, MaskChange.Block, bits(USR1)),
-  "waits with another mask": ({ kernel, slot }) => void new HostSignals(kernel).suspend(slot, bits(USR1)),
+  "blocks it": ({ kernel, slot }) =>
+    new HostSignals(kernel).changeMask(slot, MaskChange.Block, bits(USR1)),
+  "waits with another mask": ({ kernel, slot }) =>
+    void new HostSignals(kernel).suspend(slot, bits(USR1)),
   // The thread is still there after that call. Its end wakes somebody too, so that would hide what the call forgets.
   "makes its last call": (thread, all) => expect(retire(all, thread)).toBe(0),
   "puts its signals off and is gone": endByItself,

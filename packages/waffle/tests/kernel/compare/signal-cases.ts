@@ -152,11 +152,7 @@ const PARTS: Cases = {
 /** The next signals of the caller, until there is none. */
 function claimed({ world: { signals }, task }: Program): string {
   const said: string[] = []
-  for (
-    let next = signals.takeClaim(task.slot);
-    next;
-    next = signals.takeClaim(task.slot)
-  )
+  for (let next = signals.takeClaim(task.slot); next; next = signals.takeClaim(task.slot))
     said.push(`${next.signal}${next.isFromThread ? " from a thread" : ""}`)
   return said.join() || "none"
 }
@@ -171,11 +167,13 @@ function goesOn(p: Program): void {
 }
 /** It has taken a signal that was sent to its process, and its handler has not begun. */
 function taken(p: Program, signal: number = Signal.INT): void {
-  const { world: { signals }, task } = p
+  const {
+    world: { signals },
+    task,
+  } = p
   handled(p, fromTables(signal))
   signals.tell(task.slot, 1, signal)
-  if (signals.claimSignal(task.slot) !== signal)
-    throw new Error("it has taken nothing")
+  if (signals.claimSignal(task.slot) !== signal) throw new Error("it has taken nothing")
 }
 const CLAIMS: Cases = {
   "no signal to handle": { call: claimed },

@@ -44,8 +44,10 @@ function masked(): Scene {
 
 /** What the first thread may still do with its mask until it sees that it has to go. */
 const CHANGES: Readonly<Record<string, (first: Thread) => void>> = {
-  "blocks more": ({ kernel, slot }) => new HostSignals(kernel).changeMask(slot, MaskChange.Block, bits(USR1)),
-  "blocks nothing": ({ kernel, slot }) => new HostSignals(kernel).changeMask(slot, MaskChange.Set, 0),
+  "blocks more": ({ kernel, slot }) =>
+    new HostSignals(kernel).changeMask(slot, MaskChange.Block, bits(USR1)),
+  "blocks nothing": ({ kernel, slot }) =>
+    new HostSignals(kernel).changeMask(slot, MaskChange.Set, 0),
   "waits with another mask": ({ kernel, slot }) => void new HostSignals(kernel).suspend(slot, 0),
   "waits with another mask, and has its own again": ({ kernel, slot }) => {
     const signals = new HostSignals(kernel)
