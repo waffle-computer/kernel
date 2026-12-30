@@ -1,15 +1,15 @@
 /** Random programs that work with files and names, for `together.ts`. */
 import { FILES as recorded } from "./answers/together.ts"
-import { BLOCK, Stat } from "../../../kernel/abi/calls.ts"
-import { FdFlag, Open, SetTime, Whence } from "../../../kernel/abi/wire.ts"
-import { type Room, RoomKind } from "../../../kernel/tables/disk.ts"
-import { roomOf } from "../../../kernel/core-ts/files/src/shared/disk-state.ts"
+import { BLOCK } from "../../../kernel/abi/calls.ts"
+import { STATFS_BYTES } from "../../../kernel/abi/room.ts"
+import { FdFlag, FT_DIR, Open, SetTime, Whence } from "../../../kernel/abi/wire.ts"
 import { FIRST_VOLUME } from "../../../kernel/tables/store.ts"
-import { FileType } from "../../../kernel/tables/files.ts"
 import { FILE_PATH_ONLY, isStored, F, P } from "../../../kernel/tables/layout.ts"
-import { FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
-import type { Task } from "../../../kernel/worker/task/task.ts"
-import { AT_CWD, LONG, type World } from "../world.ts"
+import { FileSystem, FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
+import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
+import { Callers, type Seen } from "../callers.ts"
+import { Ended, Program } from "../compare/program.ts"
+import { AT_CWD, idle, LONG, newProgramMemory, newWorkerWith, type World } from "../world.ts"
 import type { Dice } from "./dice.ts"
 import {
   BUFFER,
@@ -24,6 +24,7 @@ import {
   type Step,
   type Subject,
 } from "./together.ts"
+import { type Answering, choiceFor } from "./version.ts"
 
 /** Rights of a descriptor. */
 const [READS, WRITES] = [0x2, 0x40] as const
@@ -174,51 +175,100 @@ function call(
 /** Of a text that is empty and a descriptor that is not open, Rust tells the first, as Linux does, and TypeScript the second. */
 const directoryFor = ({ directory }: Now, ...texts: readonly string[]): number =>
   texts.includes("") ? AT_CWD : directory
+/** What a program would be told now. */
+interface Look {
+  readonly by: Callers
+  readonly task: Task
+  /** Pages that are free in the volume of an open file. */
+  roomOf(fd: number): number
+}
 /**
- * Which of two calls both systems make. What the first of them sees says it for the other one too, because the names that it takes to
- * see that may be on disk in only one of them. The other one looks as well, because that may bring names.
+ * The same Worker on a copy of the tables. A program that looks can ask the disk for a name or take an answer that another call
+ * waits for. Nothing of that may come into the system, because then its next steps would be others.
+ */
+class CopiedWorker {
+  private readonly memory: SharedArrayBuffer
+  private readonly own = newProgramMemory()
+  private program: Program | undefined
+  constructor(
+    private readonly choice: Answering,
+    private readonly at: World["at"],
+  ) {
+    this.memory = choice.tables(at)
+  }
+  look({ kernel }: World, { slot, pid, home, thread, threaded }: Task): Look {
+    const { base, bytes } = this.at
+    const end = base * Int32Array.BYTES_PER_ELEMENT + bytes
+    new Uint8Array(this.memory, 0, end).set(new Uint8Array(kernel.memory, 0, end))
+    const task = makeTask(slot, pid, home, thread)
+    task.threaded = threaded
+    const program = this.programFor(task)
+    const by = new Callers(program.world, program)
+    const roomOf = (fd: number): number => {
+      const errno = by.call(task, "fd_statfs", fd, STATFS_BYTES)
+      if (errno !== 0) throw new Error(`no room of descriptor ${fd}: ${errno}`)
+      const FREE = 16
+      return Number(new DataView(program.memory.buffer).getBigUint64(program.out + FREE, true))
+    }
+    return { by, task, roomOf }
+  }
+  private programFor(task: Task): Program {
+    if (this.program) return this.program
+    const { choice, memory, at, own } = this
+    const given = [undefined, idle, undefined, choice] as const
+    const program = new Program(newWorkerWith(own, memory, at, 1, [task], ...given), false)
+    program.around = (_name, make) => {
+      const answer = make()
+      if (answer !== Ended.WAITS) return answer
+      // The Worker remembers what this one has asked for, so the next one gets another Worker.
+      this.program = undefined
+      return -BLOCK
+    }
+    this.program = program
+    return program
+  }
+}
+/** By the modules, because tables take much memory and a run has many systems. */
+const copies = new WeakMap<object, CopiedWorker>()
+function lookFrom({ runners }: Side, { slot }: Now): Look {
+  const { worker, task } = runners.get(slot)!
+  const choice = choiceFor(worker.kernel.memory)
+  if (!choice.modules) throw new Error("these programs need the Rust core")
+  const known = copies.get(choice.modules)
+  const copy = known ?? new CopiedWorker(choice, worker.at)
+  if (!known) copies.set(choice.modules, copy)
+  return copy.look(worker, task)
+}
+/**
+ * Which of two calls both systems make. What the first of them sees says it for the other one too, which has to see the same.
  */
 function either(step: Step, other: Step, may: (at: Side) => boolean): Step {
   let isFirst: boolean | undefined
   const run = (at: Side): ReturnType<Step["run"]> => {
     const says = may(at)
     isFirst ??= says
+    if (says !== isFirst) at.wrong.push(`before ${step.text} it sees something else`)
     return (isFirst ? step : other).run(at)
   }
   return { ...step, run }
 }
-/** Where only one side has names on disk, a look that no program makes doesn't ask for them. It is over with `BLOCK` like one that does. */
-const ASKS_NOTHING = { load: () => BLOCK, names: () => BLOCK, room: () => BLOCK } as const
-function look(
-  { runners, habits }: Side,
-  { slot }: Now,
-  see: (calls: World["calls"], task: Task) => number,
-): number {
-  const { worker, task } = runners.get(slot)!
-  const { calls, files } = worker
-  const { loader } = files
-  if (habits.namesAreAway) files.loader = ASKS_NOTHING
-  const said = see(calls, task)
-  files.loader = loader
-  calls.letGo(task, 0)
-  return said
-}
 const isEmpty = (side: Side, now: Now, follows: boolean): boolean => {
-  const { directory, path } = now
-  const found = new Stat()
-  const errno = look(side, now, (calls, task) => calls.stat(task, directory, path, follows, found))
+  const { by, task } = lookFrom(side, now)
+  const found = by.stat(task, now.directory, now.path, follows)
   // A cache miss says nothing about the size. Let open fetch the name with its original flags.
-  return errno === 0 && found.size === 0
+  return typeof found !== "number" && found.size === 0
 }
 /** Rust gives a directory another one above it only for somebody who may write to it, as Linux does. TypeScript doesn't ask. */
 const mayMove = (side: Side, now: Now, directory: number, path: string): boolean => {
   const { worker, task } = side.runners.get(now.slot)!
   const uid = worker.kernel.proc(task.home, P.Uid)
-  const found = new Stat()
-  const errno = look(side, now, (calls) => calls.stat(task, directory, path, false, found))
+  if (uid === 0) return true
+  const { by, task: copied } = lookFrom(side, now)
+  const found = by.stat(copied, directory, path, false)
   // A name may have left the cache. Let the rename itself bring it back.
+  if (typeof found === "number" || found.type !== FT_DIR) return true
   const needed = found.uid === uid ? 0o200 : 0o022
-  return errno !== 0 || uid === 0 || found.type !== FileType.DIR || (found.mode & needed) === needed
+  return (found.mode & needed) === needed
 }
 const LONG_WITH_SLASH = /[^/]{256}\/+$/
 /**
@@ -269,28 +319,27 @@ function pieceFrom({ dice, index }: Now, isWritten: boolean): readonly [length: 
 }
 /** A write here goes to three pages at most, and may have to clear the end of the one where the file ended. Behind the first ones are maps. */
 const [MOST_PAGES, MOST_MAPS] = [4, 3] as const
-const room: Room = {
-  kind: RoomKind.MEMORY,
-  blocks: 0,
-  free: 0,
-  available: 0,
-  files: 0,
-  freeFiles: 0,
+/** An open file, whose descriptor is known to be there. */
+function seenAt({ by, task }: Look, fd: number): Seen {
+  const seen = by.fstat(task, fd)
+  if (typeof seen === "number") throw new Error(`no look at descriptor ${fd}: ${seen}`)
+  return seen
 }
-const hasRoom = ({ runners }: Side, { slot, fd }: Now, place = 0): boolean => {
-  const { worker, task } = runners.get(slot)!
-  const { kernel, files } = worker
+const hasRoom = (side: Side, now: Now, place = 0): boolean => {
+  const { fd, slot } = now
+  // Nobody is short of room in the first volume in these programs.
+  if (!side.habits.volume) return true
+  const { worker, task } = side.runners.get(slot)!
+  const { kernel } = worker
   const file = kernel.file(task.home, fd)
   if (file < 0 || !isStored(kernel.fileWord(file, F.Kind))) return true
-  const handle = kernel.fileWord(file, F.Target)
-  const volume = files.volumeOf(files.inoOf(handle))
-  // Nobody is short of room there in these programs.
-  if (volume === FIRST_VOLUME) return true
-  const found = new Stat()
-  worker.calls.letGo(task, worker.calls.fstat(task, fd, found))
-  const furthest = Math.max(place, files.position(handle), found.size) + FILE_WRITE
-  roomOf(files.w, files.at, volume, room)
-  return room.free >= MOST_PAGES + (furthest > FIRST_MAP ? MOST_MAPS : 0)
+  const look = lookFrom(side, now)
+  const { dev, size } = seenAt(look, fd)
+  if (dev === FileSystem.FILES + FIRST_VOLUME) return true
+  // One that is open only as a name has no position, and the write fails.
+  const position = look.by.seek(look.task, fd, 0, Whence.CUR)
+  const furthest = Math.max(place, position, size) + FILE_WRITE
+  return look.roomOf(fd) >= MOST_PAGES + (furthest > FIRST_MAP ? MOST_MAPS : 0)
 }
 /**
  * Where there is no room for all of a write, Rust writes the part that fits, as Linux does, and TypeScript nothing. In TypeScript a page
@@ -348,12 +397,12 @@ const truncate: Make = (now) => {
  */
 const mayList = (side: Side, now: Now): boolean => {
   if (!hasFile(side, now)) return false
-  const found = new Stat()
-  const errno = look(side, now, (calls, task) => calls.fstat(task, now.fd, found))
-  if (errno !== 0 || found.type !== FileType.DIR) return true
-  if (found.nlink === 0) return false
-  const said = look(side, now, (calls, task) => calls.stat(task, now.fd, "tty", false, found))
-  return said !== 0 && said !== BLOCK
+  const look = lookFrom(side, now)
+  const { type, nlink } = seenAt(look, now.fd)
+  if (type !== FT_DIR) return true
+  if (nlink === 0) return false
+  const terminal = look.by.stat(look.task, now.fd, "tty", false)
+  return typeof terminal === "number" && terminal !== BLOCK
 }
 /** From some name on, into some room. */
 const readdir: Make = (now) => {
