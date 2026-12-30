@@ -2,14 +2,8 @@ import { join } from "node:path"
 import { parseArgs } from "node:util"
 import type { RunReport } from "./engine.ts"
 import type { Search } from "./lock/scripted.ts"
-import { lockSearches } from "./lock/searches.ts"
-import { partSearches } from "./parts/searches.ts"
 import { conclude, Outcome, outcomeOf, parseSeconds, togetherOf } from "./outcome.ts"
 import { rustSearches } from "./rust/suites.ts"
-
-const searches: Readonly<Record<string, Search>> = { ...lockSearches, ...partSearches }
-/** They need Rust's compiler, so they only run when somebody names them. */
-const byName: Readonly<Record<string, Search>> = { ...searches, ...rustSearches }
 
 /**
  * `bun try-orders.ts [--part I/N] [--seconds S] [--mutant NAME] [NAME …]`: all orders of these searches, or of all but
@@ -27,14 +21,14 @@ const { values, positionals } = parseArgs({
 })
 type Named = readonly [name: string, search: Search]
 function named(name: string): Named {
-  const search = byName[name]
+  const search = rustSearches[name]
   if (search) return [name, search]
-  throw new Error(`No search ${name}, only: ${Object.keys(byName).join(", ")}`)
+  throw new Error(`No search ${name}, only: ${Object.keys(rustSearches).join(", ")}`)
 }
 function share(): readonly Named[] {
   const [part = NaN, parts = NaN] = values.part.split("/").map(Number)
   if (!(part >= 0 && part < parts)) throw new Error(`Not a part like 0/4: ${values.part}`)
-  const chosen = positionals.length > 0 ? positionals.map(named) : Object.entries(searches)
+  const chosen = positionals.length > 0 ? positionals.map(named) : Object.entries(rustSearches)
   return chosen.filter((_, i) => i % parts === part)
 }
 async function show([name, { suite }]: Named, { violation, lines }: RunReport): Promise<void> {

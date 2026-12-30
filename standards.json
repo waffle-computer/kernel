@@ -287,7 +287,9 @@
           "tests/sim/try-orders.ts",
           "tests/sim/{disk,lock,parts,rust,tabs}/**/*{.sim,-program}.ts",
           // For work on what the suites of the disk try.
-          "tests/sim/disk/{case,rates,sweep,torn-pairs}.ts",
+          "tests/sim/disk/{case,rates}.ts",
+          // Lists of the disk that several processes share.
+          "tests/sim/rust/{sweep,torn-pairs}.ts",
           // The kernel's Workers are started by path.
           "kernel/worker/{worker,admission/worker}.ts",
           "kernel/lane/{runner,worker}.ts",

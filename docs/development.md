@@ -308,7 +308,7 @@ in a build that stops before each access to shared memory:
 bun run sim --suite lock-lives-in-rust --seed 0x40
 bun packages/waffle/tests/sim/try-orders.ts last-win-in-rust
 bun run test:sim:rust                       # what the CI job of the core runs
-bun run sim:long --only in-rust --jobs 4    # many more seeds, and all lists
+bun run sim:long --only in-rust --jobs 4    # many more seeds, and all lists, of the suites with the core
 ```
 
 In `socket-in-rust` up to two servers share a listener with a short queue, at a name
@@ -428,11 +428,9 @@ records, and the fixed cases of the disk again with one more crash or failure at
 steps. `--list` prints the parts. It stops at the first failure and prints the seed or the case, and the
 command that repeats it.
 
-The pairs of torn root records, the refused writes and that last list of about 950,000 points run on either core.
-`tests/sim/disk/sweep-list.ts` and `disk/torn-pair-list.ts` are the lists, and `sweep.ts` and `torn-pairs.ts` in `disk/`
-and `rust/` run them with one core each. With the core in Rust the parts have `in-rust` behind their names, and
-`--only in-rust` takes them too. In Rust the points take 40 to 100 hours of processor time, depending on the
-computer, and the other two lists about two and a half. Some points fail for faults of the store that are known.
+`tests/sim/disk/sweep-list.ts` has that last list of about 950,000 points, and `disk/torn-pair-list.ts` the pairs of torn root
+records and the refused writes. `sweep.ts` and `torn-pairs.ts` in `rust/` run them. The points take 40 to 100 hours of
+processor time, depending on the computer, and the other two lists about two and a half. Some points fail for faults of the store that are known.
 `disk/known-points.ts` lists each with the exact way it fails. It is a failure too when such a point passes, fails in
 another way, or isn't there any more because its turn has fewer steps. The runs that only count the steps have to pass as well.
 
@@ -453,7 +451,7 @@ only with `--seconds`. Without it, a list that ends early has failed.
 Every suite lists faults that it has to find, as a piece of the code and what replaces it. When a
 change touches such a line, the suite says that it cannot find the text. Write the new line into the
 list in the same commit. The two short commands plant all of them but two of the disk that show in too few seeds.
-`sim:long` plants those, see `disk/long.ts`.
+`sim:long` plants those, see `rust/long.ts`.
 
 ## Run the browser suites
 

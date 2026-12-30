@@ -186,7 +186,7 @@ jobs:
               - "lab/files/src/shared/**"
               - "lab/{abi,combined/core,isolation}/**"
               - "packages/waffle/tests/{kernel,sim,store}/**"
-              # `bun run sim` also has suites for the core in Rust, which it builds.
+              # `bun run sim` builds the core.
               - "packages/waffle/scripts/{build-kernel,kernel-module}.ts"
               - "package.json"
               - "bun.lock"
