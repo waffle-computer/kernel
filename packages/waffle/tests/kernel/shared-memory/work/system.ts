@@ -380,9 +380,8 @@ export class Program {
     }
   }
   private *thread(): Steps<MappedThread> {
-    this.loads++
     this.hooks.load?.()
-    yield { turn: true }
+    if (this.loads++ === 0) yield { turn: true }
     const run = bind(this.guest, { room: ROOM })
     return {
       before: () => this.before(),

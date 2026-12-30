@@ -1,7 +1,7 @@
 /** The part of `mmap`, `mprotect`, `mremap`, `munmap` and `msync` that touches bytes. The bridge
  * has claimed the mappings in the kernel before, and settles or takes back the change after it. */
 import { EAGAIN, EINVAL } from "../../../core/control/errno.ts"
-import type { BlockingImport, Placement, Seat } from "../../abi/placement.ts"
+import { type BlockingImport, NO_DEADLINE, type Placement, type Seat } from "../../abi/placement.ts"
 import type { Task } from "../../core.ts"
 import { isOutOfStack } from "../../core/host-calls.ts"
 import { MAX_MEMORY_OBJECTS } from "../../core/regions.ts"
@@ -36,16 +36,6 @@ const heldBuffer = (buffer: SharedArrayBuffer, brings: bigint): HeldPart => ({
   },
 })
 
-/** Runs an operation, and answers whether it had to wait. */
-function* waited(operation: Steps<void>): Steps<boolean> {
-  let hasWaited = false
-  for (let step = operation.next(); !step.done; step = operation.next()) {
-    hasWaited = true
-    yield step.value
-  }
-  return hasWaited
-}
-
 class MappingWork {
   private readonly calls: MappingCalls
   private readonly pages: PartPages
@@ -60,7 +50,7 @@ class MappingWork {
       case Work.Prepare:
         return yield* this.prepare(caller, first, bytes, (prot & WRITE) !== 0)
       case Work.Exchange:
-        return yield* this.publishLast()
+        return yield* this.publish()
       case Work.Sync:
         return yield* this.sync(caller, first, bytes)
       case Work.Wait:
@@ -191,16 +181,6 @@ class MappingWork {
     return 0
   }
 
-  /** The program loses the mapping or its right to write there next, and siblings store on during a
-   * wait. So this ends with an exchange that has not waited. */
-  private *publishLast(): Steps<number> {
-    const thread = yield* this.host.thread()
-    if (typeof thread === "number") return thread
-    let hasWaited = true
-    while (hasWaited) hasWaited = yield* waited(thread.before())
-    return 0
-  }
-
   private *sync(caller: number, first: number, bytes: number): Steps<number> {
     const published = yield* this.publish()
     if (published !== 0) return published
@@ -258,6 +238,12 @@ export function mappingWork(
     ...steps,
     // The bridge ends the change right after an exchange, and siblings could store in between.
     keepsTurn: true,
+    /** An exchange that has slept answers EAGAIN: siblings can have stored behind it. */
+    call(caller, kind, first, bytes, prot) {
+      const hasSlept = seat.deadline !== NO_DEADLINE
+      const answer = steps.call(caller, kind, first, bytes, prot)
+      return kind === Work.Exchange && hasSlept && answer === Answer.DONE ? EAGAIN : answer
+    },
   }
   return {
     mapping_work: placement.blocking(seat, spec),

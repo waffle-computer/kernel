@@ -23,6 +23,12 @@ const LAST = 7 * PAGE
 const AT = 3000
 const MARK = 0xa5
 const LATER = 0x5a
+/** Where the other program stores. */
+const OTHERS = 5000
+/** So many exchanges a call makes at most. */
+const MOST_EXCHANGES = 8
+/** A call that has made so many never ends. */
+const MOST_STEPS = 50
 const { Filled, Write, MayWrite, Last } = MapFlag
 
 const old = { old: BASE, oldLength: PAGE }
@@ -217,6 +223,40 @@ for (const [name, taking] of Object.entries(TAKING)) {
     expect(inSleep).toEqual([taking.copy === BASE ? taking.flags : undefined])
     arrives(threads, taking, MARK)
   })
+
+  for (const place of ["its exchange", "its exchange and its end by turns"])
+    inRust(`${name} ends although others always keep ${place} waiting`, async () => {
+      const threads = begin()
+      const { a, peer } = threads
+      const { program } = a
+      await mapped(threads, PATH)
+      const part = program.field(program.maps[0]!, MemoryMap.Part)
+      let exchanges = 0
+      let isHeld = false
+      const hold = (): void => {
+        peer.program.busy(part, Busy.Take)
+        isHeld = true
+      }
+      program.before = function* () {
+        if (++exchanges > MOST_STEPS) throw new Error("It exchanges for ever")
+        const isAtEnd = place !== "its exchange" && exchanges % 2 === 0
+        if (!isAtEnd) hold()
+        yield* a.turns.before()
+        if (isAtEnd) hold()
+      }
+      // The other program lets go when this one sleeps, and has something new in its next call.
+      program.hooks.sleep = () => {
+        if (!isHeld) return
+        peer.program.busy(part, Busy.Release)
+        isHeld = false
+        peer.program.bytes[BASE + OTHERS]!++
+        call(peer)
+      }
+      store(threads, MARK)
+      expect(await program.request(taking.request)).toBe(0)
+      expect(exchanges).toBe(MOST_EXCHANGES)
+      arrives(threads, taking, MARK)
+    })
 }
 
 /** Only this one can wait for the disk. The others change parts that are full already. */
