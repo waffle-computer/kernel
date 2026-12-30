@@ -17,7 +17,7 @@ import { FIRST_PROCESS_LOAD } from "../../../kernel/tables/memory.ts"
 import { formatFiles } from "../core.ts"
 import { newStat, OpenFlag, ROOT_INO } from "../../../kernel/tables/files.ts"
 import { NearDisk } from "../late/near-disk.ts"
-import { AT_CWD, newWorker, OTHER, stopClock, type World, worldOn } from "../world.ts"
+import { AT_CWD, newWorker, OTHER, stopClock, type World, WORKER, worldOn } from "../world.ts"
 import { coreFile } from "./files.ts"
 import { answerAll, type Case, type Findings, runCases } from "./findings.ts"
 import { programOf, standsFor } from "./image.ts"
@@ -107,7 +107,7 @@ class Waiting {
     return store[at.inode + row * InodeField.WORDS + InodeField.MODE]!
   }
   /** Where the first page of the file is, in memory or on the disk. 0 when nobody has put one there. */
-  private get firstPage(): number {
+  get firstPage(): number {
     const { store, at } = this.other
     return store[at.inode + this.row * InodeField.WORDS + InodeField.DIRECT]!
   }
@@ -116,10 +116,7 @@ class Waiting {
     const { kernel, files } = this.world
     return fillWaiting(kernel, files, this.row, standsFor(number), bytes)
   }
-  /**
-   * The same, but `act` comes in between as soon as the Worker waits for the disk. It has to give the file other contents, so that the
-   * part of the copy that was there is gone.
-   */
+  /** The same, but `act` comes in between as soon as the Worker waits for the disk. */
   async filledAround(f: Findings, act: () => Promise<void>): Promise<number> {
     const { world, row, bytes } = this
     const by = new Unfinished(NO_THREAD)
@@ -132,9 +129,16 @@ class Waiting {
     f.equal("the file still waits", this.isWaiting, true)
     f.isTrue("the first page is there", this.firstPage !== 0)
     await act()
-    f.equal("the first page after that", this.firstPage, 0)
     f.equal("the call still has its copy", by.filling, filling)
     return goOn(world, attempt, by)
+  }
+  /** Another Worker says that the file is this program from now on. */
+  async becomes(f: Findings, number: number): Promise<void> {
+    const { other, bytes } = this
+    const order = orderFor(number, bytes.length, From.IMAGE)
+    f.equal(`program ${number}`, await other.files.patient(() => other.tryMaking(order)), 0)
+    const { source } = this.page.factsOf(PATH)
+    f.equal(`it waits for program ${number}`, source.join(), standsFor(number).join())
   }
   /** One step of the page. */
   step(first: number, bytes = this.bytes, file = this.page.rust.rows.identityOf(this.row)): number {
@@ -279,18 +283,35 @@ const cases: Record<string, Case> = {
   },
   // Whoever goes on where it was leaves zeros at the start of the file.
   async "a Worker begins again when the program is replaced while it waits for the disk"(f) {
-    for (const replaced of [[FIRST], [OTHERS, FIRST]]) {
-      const it = new Waiting(LONGER_THAN_MEMORY, Kept.ON_DISK, From.IMAGE)
-      const { other } = it
-      const fill = it.filledAround(f, async () => {
-        for (const number of replaced) {
-          const order = orderFor(number, LONGER_THAN_MEMORY, From.IMAGE)
-          f.equal(`program ${number}`, await other.files.patient(() => other.tryMaking(order)), 0)
-        }
-      })
-      f.equal("the fill", await fill, 0)
-      await it.isRight(f)
-    }
+    const it = new Waiting(LONGER_THAN_MEMORY, Kept.ON_DISK, From.IMAGE)
+    const fill = it.filledAround(f, async () => {
+      await it.becomes(f, OTHERS)
+      f.equal("the first page after that", it.firstPage, 0)
+      await it.becomes(f, FIRST)
+    })
+    f.equal("the fill", await fill, 0)
+    await it.isRight(f)
+  },
+  async "a Worker goes on when the same program is installed again while it waits for the disk"(f) {
+    const it = new Waiting(LONGER_THAN_MEMORY, Kept.ON_DISK, From.IMAGE)
+    const fill = it.filledAround(f, async () => {
+      await it.becomes(f, FIRST)
+      f.isTrue("the first page is still there", it.firstPage !== 0)
+    })
+    f.equal("the fill", await fill, 0)
+    await it.isRight(f)
+  },
+  async "a Worker that has waited for the disk leaves a file alone that waits for others by then"(
+    f,
+  ) {
+    const it = new Waiting(LONGER_THAN_MEMORY, Kept.ON_DISK, From.IMAGE)
+    f.equal("the fill", await it.filledAround(f, () => it.becomes(f, OTHERS)), 0)
+    f.equal("it waits", it.isWaiting, true)
+    f.equal("the first page", it.firstPage, 0)
+    f.equal("pages held by the Worker", it.other.store[Head.HELD + WORKER], 0)
+    f.isWhole(it.h)
+    f.equal("the fill with the others", await it.filled(it.bytes, OTHERS), 0)
+    await it.isRight(f)
   },
   async "the page waits until the disk has made room"(f) {
     const it = new Waiting(LONGER_THAN_MEMORY, Kept.ON_DISK)
