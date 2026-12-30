@@ -351,7 +351,7 @@ a thread that is not the first leaves last for the next program
   root: state has to leave → is ready, threads 1 → none, last thread 2 → none, exit status 0 → none, no longer first left, after exec → none, its threads 2 → none, job none → exec, cpu past none → 11, executed none → 1
   thread 2 of root is gone
   the system: queued none → 1
-  may stop with: root: worker -1 → 1, threads 1 → none, no longer first left, its threads 2 → none, cpu past none → 11; thread 2 of root is gone
+  may stop with: root: threads 1 → none, now first left and all others, its threads 2 → none, cpu past none → 11; thread 2 of root is gone
   no Linux has checked this: `world.jobs`
 
 close the program that was read

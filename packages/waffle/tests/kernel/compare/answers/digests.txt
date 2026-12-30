@@ -1948,7 +1948,7 @@ the last thread leaves for a program that was ended before
 a thread that is not the first leaves last for the next program
   before: processes #4382da7f, rest #84354369
   after: calls #74df5a58, processes #872ac390, woken #60f3fdb3, rest #cbe4d67c
-  stopped between 1: processes #793ea18e, rest #b923596d
+  stopped between 1: processes #5780c976, rest #b923596d
 
 close the program that was read
   before: files #69025cee, processes #119420f8, rest #13ad6913
