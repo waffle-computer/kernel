@@ -21,7 +21,16 @@ function reference(world: World): World {
   const known = references.get(world)
   if (known) return known
   const { kernel, at, tasks } = world
-  const made = newWorker(kernel.memory, at, kernel.worker, tasks, undefined, undefined, undefined, comparison)
+  const made = newWorker(
+    kernel.memory,
+    at,
+    kernel.worker,
+    tasks,
+    undefined,
+    undefined,
+    undefined,
+    comparison,
+  )
   references.set(world, made)
   return made
 }

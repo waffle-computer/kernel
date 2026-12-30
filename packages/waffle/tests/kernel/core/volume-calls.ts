@@ -32,8 +32,10 @@ export function volumesFor({ files, kernel }: Owner): Mounts {
   return {
     mount(path, { pages, mode = 0o755, computed, outside, hasOwnRoom } = {}) {
       sweep(core)
-      const limit = computed || outside ? 0 : (pages ?? files.w[mountRow(FIRST_VOLUME) + MountField.LIMIT]!)
-      const flags = mode | (computed ? ModeFlag.NAMES_COMPUTED : 0) | (outside ? ModeFlag.OUTSIDE : 0)
+      const limit =
+        computed || outside ? 0 : (pages ?? files.w[mountRow(FIRST_VOLUME) + MountField.LIMIT]!)
+      const flags =
+        mode | (computed ? ModeFlag.NAMES_COMPUTED : 0) | (outside ? ModeFlag.OUTSIDE : 0)
       const answer = core.mount(path, flags, limit, hasOwnRoom)
       if (answer === undefined) throw new Error(`the core did not mount ${path}`)
       return answer

@@ -133,8 +133,12 @@ inRust("a scene rejects a missing or foreign host before opening the seat", asyn
   const { binding } = makeWorld()
   const { kernel } = binding
   const foreign = makeWorld().binding
-  await expect(besideHost({ kernel, core: undefined })).rejects.toThrow("another build owns these tables")
-  await expect(besideHost({ kernel, core: foreign.core })).rejects.toThrow("wrong tables for the host core")
+  await expect(besideHost({ kernel, core: undefined })).rejects.toThrow(
+    "another build owns these tables",
+  )
+  await expect(besideHost({ kernel, core: foreign.core })).rejects.toThrow(
+    "wrong tables for the host core",
+  )
   const other = await besideHost(binding, OTHER)
   expect(other.kernel.memory).toBe(kernel.memory)
   expect(other.kernel.core).not.toBe(binding.core)
@@ -160,7 +164,9 @@ inRust("a missing counter reply, an errno and success without a change all fail"
     expect(refusedCount(world)).toBe("the host did not count the pages")
     for (const answer of [-Errno.IO, 0, 1]) {
       count.mockReturnValueOnce(answer)
-      expect(refusedCount(world)).toBe(`Worker ${kernel.worker} expected 1, received ${answer}, holds 0`)
+      expect(refusedCount(world)).toBe(
+        `Worker ${kernel.worker} expected 1, received ${answer}, holds 0`,
+      )
     }
     expect(count).toHaveBeenCalledTimes(4)
     expect(kernel.memoryHeld()).toBe(0)

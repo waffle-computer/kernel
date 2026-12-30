@@ -23,12 +23,7 @@ import {
 import { check } from "./audit/store.ts"
 import { beganIn, type KernelLayout, type Sizes, kernelLayout } from "../../kernel/tables/memory.ts"
 import { bucketOf } from "../../kernel/tables/name-hash.ts"
-import {
-  type CombinedCalls,
-  type Files,
-  type Kernel,
-  formatFiles,
-} from "./core.ts"
+import { type CombinedCalls, type Files, type Kernel, formatFiles } from "./core.ts"
 import {
   DentryField as D,
   DentryFlag,
@@ -582,7 +577,8 @@ export function keepInMemory({ files }: World, pages: number): void {
   w[Head.DURABLE] = Durable.WORKER
   w[Head.DISK_BLOCKS] = w[Head.DISK_FREE]! + KEPT
   const mount = mountRow(FIRST_VOLUME)
-  w[mount + MountField.LIMIT] = pages + KEPT + w[Head.DIRTY_PAGE_COUNT]! + w[mount + MountField.PAGES]!
+  w[mount + MountField.LIMIT] =
+    pages + KEPT + w[Head.DIRTY_PAGE_COUNT]! + w[mount + MountField.PAGES]!
 }
 
 /** Stage a saved, detached directory entry on the free list while all Workers are idle. */

@@ -82,7 +82,10 @@ function facts({ by, seat }: World, fd: number) {
 
 /** What another program does, one after the other. */
 type Moves = readonly ((world: World) => number)[]
-const rename = (from: string, to: string) => ({ root }: World) => root.rename(from, to)
+const rename =
+  (from: string, to: string) =>
+  ({ root }: World) =>
+    root.rename(from, to)
 const remove = ({ root }: World): number => root.unlink(LOG)
 const write = (world: World): number => {
   const fd = opened(world, LOG)
@@ -146,7 +149,11 @@ function prepareComparison(files: Files): readonly [Known, Known] {
   files.putNow(LOG, new Uint8Array(0), MODE)
   const known = [LOG, NEXT].map((path) => files.open(ROOT_INO, path, OpenFlag.WRITE, 0))
   fillMaps(files, known[0]!)
-  const held = (handle: number) => ({ handle, ino: files.inodeOf(handle), size: files.size(handle) })
+  const held = (handle: number) => ({
+    handle,
+    ino: files.inodeOf(handle),
+    size: files.size(handle),
+  })
   return [held(known[0]!), held(known[1]!)]
 }
 function prepare(world: World): readonly Known[] {
@@ -416,7 +423,9 @@ const always = (after: Installed): Installed[] =>
 testInTypeScript(
   "a program of the system that moves while a new version replaces it is one of the two as a whole",
   () => {
-    const met = installedMeanwhile((others) => expect(others.rename(ROOT_INO, LOG, ROOT_INO, MOVED)).toBe(0))
+    const met = installedMeanwhile((others) =>
+      expect(others.rename(ROOT_INO, LOG, ROOT_INO, MOVED)).toBe(0),
+    )
     expect(met).toEqual([IS_OLD].concat(always(IS_NEW)))
   },
 )

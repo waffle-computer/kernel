@@ -101,9 +101,12 @@ export function choiceFor(memory: SharedArrayBuffer): Answering {
 
 function hasModules(tables: Tables): tables is CoreModules {
   return (
-    "kernel" in tables && tables.kernel instanceof WebAssembly.Module &&
-    "bridge" in tables && tables.bridge instanceof WebAssembly.Module &&
-    "sharedBridge" in tables && tables.sharedBridge instanceof WebAssembly.Module
+    "kernel" in tables &&
+    tables.kernel instanceof WebAssembly.Module &&
+    "bridge" in tables &&
+    tables.bridge instanceof WebAssembly.Module &&
+    "sharedBridge" in tables &&
+    tables.sharedBridge instanceof WebAssembly.Module
   )
 }
 
@@ -263,11 +266,15 @@ interface RustNames {
 }
 /** A test may ask one page or every possible name to leave. */
 function eviction(at: KernelLayout, inRust: boolean): Pick<DiskSide, "letGo" | "namesGo"> {
-  if (inRust) return {
-    letGo: (disk, page) => void cacheOf<PagesInRust>(disk).letGo(page - 1, 1, at.pages),
-    namesGo: (disk) =>
-      void (disk.names as unknown as RustNames).makeRoom({ inodes: MOST_ROWS, entries: MOST_ROWS }),
-  }
+  if (inRust)
+    return {
+      letGo: (disk, page) => void cacheOf<PagesInRust>(disk).letGo(page - 1, 1, at.pages),
+      namesGo: (disk) =>
+        void (disk.names as unknown as RustNames).makeRoom({
+          inodes: MOST_ROWS,
+          entries: MOST_ROWS,
+        }),
+    }
   return {
     letGo: (disk, page) => disk.locked(() => cacheOf<Evicting>(disk).evict(page)),
     namesGo: (disk) =>
