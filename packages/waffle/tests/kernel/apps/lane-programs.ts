@@ -14,25 +14,20 @@ import {
 } from "../../../kernel/lane/layout.ts"
 import { ALWAYS } from "../../../kernel/lane/shapes.ts"
 import { LANES } from "../../../kernel/tables/layout.ts"
-import { sceneOf } from "../scene.ts"
 import { build } from "../worker/module.ts"
 import { type Lanes, type LanesOptions, openLanes, type Plan, type Told } from "./lane-page.ts"
 import { Hold } from "./lane-hold.ts"
-import { execs } from "./one-file/programs.ts"
 
 /** Longer than any answer takes. */
 const NEVER_MS = 10_000
 /** Longer than the Worker looks for something to do before it sleeps. */
 export const REST_MS = 50
 const LANE = "/usr/bin/lane"
-/** Has no adapter, and goes on as `LANE`. */
-const GOES_ON = "/goes-on"
 const NOTHING = build({ imports: [], functions: [{ code: [], export: "_start" }] })
 const indexOf = (name: string): number => ALWAYS.findIndex((each) => each.name === name)
 export const SIGNAL = indexOf("signal")
 export const SUSPEND = indexOf("sigsuspend")
 export const EXIT = indexOf("proc_exit")
-export const WRITE = indexOf("fd_write")
 /** What a handler does first: it takes the signal, or that would still be there afterwards. */
 export const CLAIM = indexOf("claim_signal")
 /** Has nothing to do with signals, so it doesn't ask by itself whether its program is stopped. */
@@ -49,18 +44,12 @@ export interface Programs extends Lanes {
   /** The runners that the Worker has asked for. */
   readonly runners: LaneBuffers[]
   readonly told: Told
-  /** Starts a program, which gets this runner and has not said a word yet. */
-  assign(runner: number, as?: StartedAs): Promise<Program>
+  /** Starts a program, which gets this runner and has not said a word yet. `isFirst`: as process number 1 of a system. */
+  assign(runner: number, isFirst?: boolean): Promise<Program>
   /** The same, and its adapter works. */
-  begin(runner: number, as?: StartedAs): Promise<Program>
+  begin(runner: number, isFirst?: boolean): Promise<Program>
   /** The Worker takes a turn, which ends when it hears of a lost Worker. It looks at no lane before that. */
   holdTurn(): Promise<void>
-}
-export interface StartedAs {
-  /** Process number 1 of a system. */
-  readonly isFirst?: boolean
-  /** The program of a process that ran another one before. */
-  readonly afterExec?: boolean
 }
 /** What else the page does. */
 export interface ProgramsOptions extends Pick<LanesOptions, "spins" | "between"> {
@@ -81,19 +70,14 @@ export async function openPrograms(options: ProgramsOptions = {}): Promise<Progr
   }
   const hold = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
   const page = await openLanes({ lane: NOTHING }, ["lane"], plan, { ...rest, hold })
-  const { root } = await sceneOf(page.host)
-  root.put(GOES_ON, execs(LANE), 0o755)
-  const assign = async (
-    runner: number,
-    { isFirst, afterExec }: StartedAs = {},
-  ): Promise<Program> => {
-    const pid = page.start(afterExec ? GOES_ON : LANE, {}, isFirst)
+  const assign = async (runner: number, isFirst?: boolean): Promise<Program> => {
+    const pid = page.start(LANE, {}, isFirst)
     // Once it has its runner, another spare one is wanted.
     while (runners.length < runner + 2) await Bun.sleep(1)
     return new Program(runner, pid, runners[runner]!)
   }
-  const begin = async (runner: number, as?: StartedAs): Promise<Program> => {
-    const program = await assign(runner, as)
+  const begin = async (runner: number, isFirst?: boolean): Promise<Program> => {
+    const program = await assign(runner, isFirst)
     await program.call(Special.Begins)
     return program
   }
@@ -120,18 +104,14 @@ export class Program {
     this.bell = new Int32Array(bell)
   }
   ask(index: number, ...args: readonly number[]): void {
-    this.askSilently(index, ...args)
-    ring(this.bell)
-  }
-  /** Its Worker is gone before it rings. */
-  askSilently(index: number, ...args: readonly number[]): void {
     const { words } = this
     words[L.Import] = index
     words[L.Depth] = this.depth
     for (const [i, value] of args.entries()) words[L.Args + i * WORDS_PER_ARGUMENT] = value
     Atomics.store(words, L.Turn, Turn.Kernel)
+    ring(this.bell)
   }
-  get isAnswered(): boolean {
+  private get isAnswered(): boolean {
     return Atomics.load(this.words, L.Turn) === Turn.Program
   }
   /** Its next loop check has to make a call. */
