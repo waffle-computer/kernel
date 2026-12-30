@@ -1,3 +1,4 @@
+import { checkLimits } from "./external-limits.ts"
 import { checkCache } from "./external-cache.ts"
 import assert from "node:assert/strict"
 import { afterAll, beforeAll, beforeEach, test } from "bun:test"
@@ -490,3 +491,9 @@ test("option forwarding stops at the Cargo separator and keeps the order of repe
   for (const flag of ["--example=check", "--examples", "--tests", "--benches", "--all-targets"])
     assert.ok(selection([flag]).development)
 })
+
+test(
+  "private limits relink, survive fresh hits and reject stale commands and competing flags",
+  () => checkLimits(input("limits")),
+  TEST_CAP_MS,
+)

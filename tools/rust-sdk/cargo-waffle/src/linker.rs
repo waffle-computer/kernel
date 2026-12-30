@@ -88,7 +88,42 @@ fn required(key: &str) -> Result<String, String> {
     env::var(key).map_err(|e| format!("{key}: {e}"))
 }
 
+fn link_flags(arg: &str) -> impl Iterator<Item = &str> {
+    let (list, single) = match arg.strip_prefix(DRIVER) {
+        Some(list) => (Some(list), None),
+        None => (None, Some(arg.strip_prefix("-Xlinker=").unwrap_or(arg))),
+    };
+    list.into_iter().flat_map(|s| s.split(',')).chain(single)
+}
+
+// Both targets supply exactly one maximum and one main stack, including at the defaults.
+fn check_memory(args: &[OsString]) -> Result<(), String> {
+    let mut maximum = 0;
+    let mut stack = 0;
+    let flags = args
+        .iter()
+        .filter_map(|arg| arg.to_str())
+        .flat_map(link_flags);
+    for flag in flags {
+        match flag.split('=').next().unwrap() {
+            "--max-memory" => maximum += 1,
+            "stack-size" | "-zstack-size" => stack += 1,
+            "--no-growable-memory"
+            | "--initial-memory"
+            | "--initial-heap"
+            | "--no-stack-first"
+            | "--stack-size" => return Err(format!("Waffle owns the memory layout: {flag}")),
+            _ => {}
+        }
+    }
+    if maximum != 1 || stack != 1 {
+        return Err("Waffle requires exactly one --max-memory and one -z stack-size. Remove competing link arguments.".into());
+    }
+    Ok(())
+}
+
 pub fn link(args: &[OsString]) -> Result<ExitCode, String> {
+    check_memory(args)?;
     let clang = required("WAFFLE_CLANG")?;
     let root = required("WAFFLE_C_SYSROOT")?;
     let lib = library(Path::new(&root), &required("WAFFLE_C_TARGET")?)?;
@@ -112,6 +147,39 @@ pub fn link(args: &[OsString]) -> Result<ExitCode, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_competing_memory_arguments() {
+        let private = ["-Wl,--max-memory=1073741824,-z,stack-size=8388608"].map(OsString::from);
+        let shared = [
+            "-Wl,-z",
+            "-Wl,stack-size=1048576",
+            "-Wl,--max-memory=33554432",
+        ]
+        .map(OsString::from);
+        assert!(check_memory(&private).is_ok());
+        assert!(check_memory(&shared).is_ok());
+        for extra in [
+            "--max-memory=1073741824",
+            "-Wl,--export=f,--max-memory=1",
+            "-Xlinker=--max-memory=1",
+            "-Xlinker --max-memory 1",
+            "-Wl,-z,stack-size=8388608",
+            "-Wl,-z -Wl,stack-size=1",
+            "-z stack-size=1",
+            "-zstack-size=1",
+            "-Wl,-zstack-size=1",
+            "-Xlinker -z -Xlinker stack-size=1",
+            "-Wl,--no-growable-memory",
+            "-Wl,--initial-memory=1073741824",
+            "-Wl,--initial-heap=1",
+            "-Wl,--no-stack-first",
+        ] {
+            let mut args = private.to_vec();
+            args.extend(extra.split_whitespace().map(OsString::from));
+            assert!(check_memory(&args).is_err(), "{extra}");
+        }
+    }
 
     #[test]
     fn keeps_names_and_unrelated_flags() {

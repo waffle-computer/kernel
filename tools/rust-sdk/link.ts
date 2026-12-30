@@ -79,9 +79,13 @@ function escapeFlag(flag: string) {
 
 export async function linkEnvironment(project: Project, link: Link) {
   const { config, installed, files } = await sysroot(project)
-  const { target, stem } = project.options
+  const { target, stem, privateMemory } = project.options
   const physical = (s: string) => s.replace(config.sysroot, () => installed.path)
   const args = [`--sysroot=${installed.path}`, "-Wl,--fatal-warnings"].concat(config.cLinkFlags)
+  if (privateMemory)
+    args.push(
+      `-Wl,--max-memory=${privateMemory.maxBytes},-z,stack-size=${privateMemory.stackBytes}`,
+    )
   if (target !== WASI_THREADS_TARGET)
     args.push(join(installed.path, "lib", target, "waffle-continuation-fork.o"))
   const rustflags = args

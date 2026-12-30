@@ -1,6 +1,8 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
+import { PAGE_BYTES } from "../../packages/waffle/memory/wasm-pages.ts"
+import { verifyPrivateStack } from "../program-fork-wasm.ts"
 import { THREAD_DEFAULT_MEMORY_PAGES } from "../shared-memory-limits.ts"
 import { VerificationMode, verifyWasiGuest } from "../program-build-tools.ts"
 import { WASI_THREADS_TARGET } from "../wasi-libc-install.ts"
@@ -17,18 +19,21 @@ interface Message {
 }
 
 function verify(path: string, project: Project, requiredImports?: readonly string[]) {
-  const module = new WebAssembly.Module(readFileSync(path))
+  const bytes = readFileSync(path)
+  const module = new WebAssembly.Module(bytes)
   assert.ok(
     WebAssembly.Module.customSections(module, "name").length,
     `Missing Wasm name section: ${path}`,
   )
-  const { target } = project.options
+  const { target, privateMemory } = project.options
+  if (privateMemory) verifyPrivateStack(path, bytes, module, privateMemory.stackBytes)
   const write = process.stdout.write
   try {
     process.stdout.write = process.stderr.write.bind(process.stderr)
     verifyWasiGuest(path, {
       target,
       profile: VerificationMode.Shared,
+      privateMaximumPages: privateMemory ? privateMemory.maxBytes / PAGE_BYTES : undefined,
       threadMaximumPages: target === WASI_THREADS_TARGET ? THREAD_DEFAULT_MEMORY_PAGES : undefined,
       requiredImports,
     })
