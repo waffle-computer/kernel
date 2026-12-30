@@ -3,7 +3,9 @@ import { Answer } from "../../core/shared-numbers.ts"
 import { type MappingCalls, Pages, PartState } from "../calls.ts"
 import { PageProgress, PageTransfer } from "../pages/transfer.ts"
 import type { Steps, WorkHost } from "./contract.ts"
-import { askDisk, brought, locked, settled } from "./waiting.ts"
+import { askDisk, brought, locked } from "./waiting.ts"
+
+const FROM_THE_FIRST = 0
 
 type Host = Pick<WorkHost, "core" | "buffers" | "tryStack">
 
@@ -32,10 +34,14 @@ export class PartPages {
       if (lost !== undefined) return lost
       const buffer = buffers.get(part)
       if (buffer && state === PartState.Full) return buffer
-      const errno =
-        buffer && state === PartState.Ready
-          ? yield* this.transfer(caller, part, Pages.Load, buffer)
-          : yield* settled(buffers.request(part))
+      if (!buffer || state !== PartState.Ready) {
+        // The state of a part doesn't say whether the memory is torn.
+        const first = locked(host.core, () => calls.call("mapping_copy", caller, FROM_THE_FIRST))
+        if (first < 0) return -first
+        yield { part }
+        continue
+      }
+      const errno = yield* this.transfer(caller, part, Pages.Load, buffer)
       if (errno !== 0 && errno !== EAGAIN) return errno
     }
   }

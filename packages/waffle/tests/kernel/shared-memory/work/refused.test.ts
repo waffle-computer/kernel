@@ -27,6 +27,8 @@ const LOOKS = 3
 const MANY_LOOKS = 5
 /** Another request would mean that it waits for ever. */
 const MOST_REQUESTS = 20
+const OTHER = "/open/other"
+const second = { copy: 5 * PAGE, twin: 13 * PAGE, capacity: PAGE }
 const fresh = { copy: BASE, twin: TWIN, capacity: PAGE }
 const TOUCHES = {
   unmap: { op: Operation.Unmap, length: 0, prot: 0, old: BASE, oldLength: PAGE },
@@ -133,6 +135,28 @@ inRust("a memory that is torn ends the wait for a page that never answers", asyn
   Atomics.store(words, a.memoryWord(M.Torn), TORN)
   expect(await asked).toBe(torn)
   expect(kernel.proc(slot, P.Wake)).toBe(wakes)
+})
+
+inRust("the same for a new mapping, which is not made", async () => {
+  const scene = await begin()
+  const { a, map } = scene
+  const { kernel, words } = a.world
+  const { slot } = a.seat.proc
+  const requests: number[] = []
+  a.hooks.request = (part) => {
+    requests.push(part)
+    return never()
+  }
+  a.world.root.put(OTHER, new Uint8Array(PAGE).fill(2), 0o666)
+  const { sleeps } = a
+  const asked = a.request({ ...second, fd: a.open(OTHER) })
+  await until(() => a.sleeps > sleeps + MANY_LOOKS)
+  expect(requests).toHaveLength(1)
+  const wakes = kernel.proc(slot, P.Wake)
+  Atomics.store(words, a.memoryWord(M.Torn), TORN)
+  expect(await asked).toBe(Errno.INTR)
+  expect(kernel.proc(slot, P.Wake)).toBe(wakes)
+  expect(a.field(map, MemoryMap.Flags) & MapFlag.Filled).toBe(MapFlag.Filled)
 })
 
 for (const isLost of [false, true])
