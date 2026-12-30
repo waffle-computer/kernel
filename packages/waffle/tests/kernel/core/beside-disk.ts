@@ -7,7 +7,11 @@ import { DISK as recorded } from "./answers/together.ts"
 import { FileType, newStat, OpenFlag, ROOT_INO, type Stat } from "../../../kernel/tables/files.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
-import { FIRST_PROCESS_LOAD, type KernelLayout, kernelLayout } from "../../../kernel/tables/memory.ts"
+import {
+  FIRST_PROCESS_LOAD,
+  type KernelLayout,
+  kernelLayout,
+} from "../../../kernel/tables/memory.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import {
   AskField,
@@ -184,7 +188,7 @@ class SavedFiles {
     throw new Error(`${what}: it always waits`)
   }
   private count(what: string, call: () => number | undefined): number {
-    const answer = this.made(what, call)
+    const answer = this.made<number>(what, call)
     if (!Number.isSafeInteger(answer)) throw new Error(`${what}: ${answer} is no count`)
     return answer
   }
