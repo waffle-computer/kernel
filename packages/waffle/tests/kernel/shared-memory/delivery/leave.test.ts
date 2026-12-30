@@ -89,7 +89,7 @@ async function afterFree(watched: Watched): Promise<Settle> {
     this: MappingCalls,
     ...args
   ) {
-    const answer = call.apply(this, args)
+    const answer: number = Reflect.apply(call, this, args)
     const isFreed = args[0] === "mapping_buffer" && args[3] === BufferAction.Free
     if (isFreed && answer === Answer.DONE) resolve(watched.scene.page.leave())
     return answer

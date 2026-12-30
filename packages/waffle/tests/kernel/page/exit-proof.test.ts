@@ -343,8 +343,11 @@ test.each([
     const refuse = locks.willRefuse(lockName)
     const uncaught = await uncaughtIn(async () => {
       begin()
-      Atomics.notify(system.kernel.words, G.Demand)
-      await until(() => target.isEnded)
+      await until(() => {
+        // The page looks at its Workers at once instead of after its pause.
+        Atomics.notify(system.kernel.words, G.Demand)
+        return target.isEnded
+      })
       const stopping = system.stop()
       // The page still waits for its next look.
       refuse()
