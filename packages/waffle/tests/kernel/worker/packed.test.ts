@@ -105,7 +105,7 @@ testReleased("copies that a page makes of a packed program are those of the buil
     const all = companionOf(source, (from) => synthesize(from).bytes)
     expect(numbersIn(all)).toEqual(files.flatMap(numbersIn).toSorted((a, b) => a - b))
     const again = await packed(id, source, { ...APART, usual: numbersIn(files[0]!) })
-    expect(again.copies.map(numbersIn)).toEqual(files.map(numbersIn))
+    expect(packedIn(again.bytes).fork?.copies).toEqual(known)
     expect(sha256Of(undone(again.bytes))).toBe(sha256Of(source))
   }
 })

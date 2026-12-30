@@ -94,9 +94,9 @@ export class ForkPage {
     const files = this.whatOf(program) === Files.Whole ? 1 : 2
     return programCopySuffixes.slice(0, files).map((suffix) => `${program}${suffix}`)
   }
-  /** A new page that gets these files. */
+  /** A new page that gets these files of `bash`. The other programs have their usual ones. */
   async begin(
-    files: Partial<Record<Program, string>>,
+    files: Partial<Record<typeof Program.Bash, string>>,
     { isLate = false, isNamed = true, ...options }: BeginOptions = {},
   ): Promise<void> {
     this.serving.clear()
