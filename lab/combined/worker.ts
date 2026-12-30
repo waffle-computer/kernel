@@ -2,7 +2,8 @@
 /** The Worker of the browser runners: the kernel's own, and what only tests ask of it. */
 import { countsOf } from "../../packages/waffle/tests/kernel/audit/counts.ts"
 import { type Launch, type Result, sh } from "./driver.ts"
-import { ops, receive, running, serve } from "../../packages/waffle/kernel/worker/receive.ts"
+// Remove this fixture binding when the lab and its driver start programs through the page.
+import { ops, receive, running, serve } from "../../packages/waffle/tests/kernel/hosts/fixture-worker.ts"
 import type { ToWorker } from "../../packages/waffle/kernel/worker/messages.ts"
 import { CASES } from "../../packages/waffle/tests/kernel/cases/shell-cases.ts"
 import { shInBytes } from "../../packages/waffle/tests/kernel/foreign/in-bytes.ts"

@@ -100,6 +100,7 @@ function add({ kernel, calls }: Pick<World, "kernel" | "calls">, feature: Featur
 export function programsOf(tree: Tree): NonNullable<HostOptions["elsewhere"]> {
   const { inThread } = folderOf(tree)
   return (own) => {
+    if (!("fast" in own)) throw new Error("expected a comparison fixture")
     add({ kernel: own.kernel, calls: own }, inThread(own.kernel))
     return programsIn(own)
   }

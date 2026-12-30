@@ -1,6 +1,7 @@
 /** Adds the folder to the kernel. The page and each thread have the same tables, and only threads make calls for programs. */
 import type { CombinedCalls, Kernel, RustCore } from "../../core.ts"
 import type { Scheduler } from "../../core/host/scheduler.ts"
+import type { WorkerCalls } from "../../worker/binding.ts"
 import type { Feature } from "../../feature.ts"
 import type { ProgramsElsewhere } from "../../worker/program-file.ts"
 import type { Computer } from "./computer.ts"
@@ -35,6 +36,15 @@ const tablesWith =
   (kernel) =>
     addTables(kernel, install(kernel, find, computer))
 
+/** The Rust Worker has no comparison features to register. */
+export function inThread(find: () => Shared, computer?: Computer) {
+  return (calls: WorkerCalls): ProgramsElsewhere => {
+    if ("fast" in calls) return programsIn(calls)
+    const open = install(calls.kernel, find, computer)
+    addCallsInRust(calls.core, open)
+    return programsBy(new Paths(open, new CoreInRust(calls.core)))
+  }
+}
 const notYet = (): never => {
   throw new Error("no folder of the computer was mounted")
 }

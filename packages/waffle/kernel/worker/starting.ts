@@ -2,7 +2,8 @@
 import { BLOCK, type ExecRequest } from "../abi/calls.ts"
 import { HEAD_BYTES, interpreterArguments, interpreterOf } from "../abi/exec-request.ts"
 import { EACCES, ELOOP, ENOENT, ENOEXEC, ENOTDIR } from "../abi/wire.ts"
-import { type CombinedCalls, ProgramFiles } from "../core.ts"
+import type { WorkerCalls } from "./binding.ts"
+import { ProgramFiles } from "../core.ts"
 import { F, NONE, P } from "../tables/layout.ts"
 import type { ProgramFacts } from "./task/program-facts.ts"
 import type { Rounds, Task } from "./task/task.ts"
@@ -116,9 +117,12 @@ const NO_BYTES = new Uint8Array(0)
 type ProgramStore = OpenPrograms & Pick<ProgramFiles, "find" | "open" | "bring">
 
 /** A Worker chooses once. A missing answer halfway through a start cannot reopen a file by name. */
-function programsFor(calls: CombinedCalls): ProgramStore {
+function programsFor(calls: WorkerCalls): ProgramStore {
   const { core } = calls.kernel
-  if (!core) return new ProgramFiles(calls)
+  if (!core) {
+    if ("fast" in calls) return new ProgramFiles(calls)
+    throw new Error("missing program core")
+  }
   return {
     find: (p, path, by) => core.findProgram(p.slot, path, by),
     open: (p, path, by) => core.openProgram(p.slot, path, by),
@@ -140,7 +144,7 @@ export class ProgramFinder {
 
   /** `needsFile` tells whether another Worker will read a program from its file, although it is known here. */
   constructor(
-    private readonly calls: CombinedCalls,
+    private readonly calls: WorkerCalls,
     private readonly programs: KnownPrograms,
     private readonly budget: MemoryBudget,
     private readonly elsewhere: ProgramsElsewhere | undefined,
@@ -249,6 +253,7 @@ export class ProgramFinder {
   /** `BLOCK` while the contents of an open file are still to come. 0 when they are there. */
   private whole(p: Task, row: number): number {
     const { calls } = this
+    if (!("fast" in calls)) throw new Error("missing program contents")
     const { files } = calls
     if (!files.isElsewhere(row)) return 0
     calls.mayWait(p)

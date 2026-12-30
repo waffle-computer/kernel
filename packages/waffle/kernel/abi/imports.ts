@@ -188,18 +188,40 @@ const UNMETERED = new Set(["fd_get_seals", "fd_add_seals", "start_status", "rele
 /** Both `path_open` and `path_open_mode` carry more arguments than a waiting call may have. */
 export type AnyImport = (...args: never[]) => unknown
 
-/**
- * The imports a program asks for, bound to `seat` and `guest`. Nothing here keeps state of its own,
- * so one import object serves every instance that uses the seat, one after the other.
- */
-export function makeImports<P>(
-  wanted: readonly GuestImport[],
+const negativeIntr = (): number => -EINTR
+const waits = (
+  arity: number,
+  call: SystemCall,
+  restart: Restart,
+  interrupted: SystemCall = negativeIntr,
+): BlockingImport => ({ arity, call, restart, interrupted })
+
+type HostCalls<P> = Pick<
+  Calls<P>,
+  | "tick"
+  | "exit"
+  | "exec"
+  | "spawn"
+  | "leaveSpawn"
+  | "signal"
+  | "wouldHoldBack"
+  | "preopen"
+  | "argv"
+  | "environ"
+  | "forkReserve"
+  | "forkResume"
+>
+
+type Store = (ptr: number, result: number) => number
+
+function comparisonImports<P>(
   seat: Seat<P>,
   guest: GuestMemory,
   calls: Calls<P>,
-  placement: Placement<P>,
-  jobs?: () => ReturnType<typeof releasedImports>,
-): WebAssembly.Imports {
+  store: Store,
+  storeLong: Store,
+  isHeld: () => boolean,
+) {
   const stat = new Stat()
   const entry = new DirEntry()
   const child = new ChildEvent()
@@ -222,19 +244,6 @@ export function makeImports<P>(
     const path = guest.path(ptr, len)
     const other = guest.path(otherPtr, otherLen)
     return path === undefined || other === undefined ? EFAULT : code(call(path, other))
-  }
-  const store = (ptr: number, result: number): number => {
-    if (result < 0) return -result
-    if (!guest.holds(ptr >>> 0, 4)) return EFAULT
-    guest.view.setUint32(ptr >>> 0, result, true)
-    return 0
-  }
-  /** The same for a result of 8 bytes. */
-  const storeLong = (ptr: number, result: number): number => {
-    if (result < 0) return -result
-    if (!guest.holds(ptr >>> 0, LONG_BYTES)) return EFAULT
-    writeU64(guest.view, ptr >>> 0, result)
-    return 0
   }
   /** Leave the guest if the call ended the process. */
   const alive = (result: number): number => {
@@ -343,21 +352,6 @@ export function makeImports<P>(
     const total = seat.progress
     seat.progress = 0
     return errno === 0 || total > 0 ? store(out, total) : errno
-  }
-  function random(ptr: number, len: number): number {
-    ptr >>>= 0
-    len >>>= 0
-    if (!guest.holds(ptr, len)) return EFAULT
-    while (seat.progress < len) {
-      const chunk = RANDOM.subarray(0, len - seat.progress)
-      guest.bytes.set(crypto.getRandomValues(chunk), ptr + seat.progress)
-      seat.progress += chunk.length
-      // Making one chunk takes an engine about as long as moving a megabyte.
-      const turn = chunk.length === RANDOM_CHUNK ? calls.tick(seat.proc) : 0
-      if (turn !== 0) return turn
-    }
-    seat.progress = 0
-    return 0
   }
 
   function open(
@@ -614,39 +608,12 @@ export function makeImports<P>(
     if (extended) writeU64(view, out + 24, 0)
     return 0
   }
-  /** Read the request when the call is first made. Later calls find it on the seat. */
-  function starting<R extends ExecRequest>(
-    read: (guest: GuestMemory, ptr: number, len: number) => R | number,
-    call: (proc: P, request: R) => number,
-  ): SystemCall {
-    return (ptr, len) => {
-      const request = (seat.request as R | undefined) ?? read(guest, ptr >>> 0, len >>> 0)
-      if (typeof request === "number") return request
-      const result = call(seat.proc, request)
-      seat.request = result === BLOCK ? request : undefined
-      return result
-    }
-  }
-  /** Whether something comes before a call that holds back all signals. */
-  const isHeld = (): boolean => calls.wouldHoldBack?.(seat.proc) === true
   /** The same for a wait with the mask at `mask`. Most calls find that nothing has come. */
   function holdsBack(mask: number): boolean {
     if (!mask || !isHeld()) return false
     const set = guest.take(mask >>> 0, LONG_BYTES)
     return set !== undefined && calls.wouldHoldBack?.(seat.proc, set.getBigUint64(0, true)) === true
   }
-  /** From here on the C library puts signals off, also for good when its thread is about to end. */
-  const putsOff = (signal: number, mode: number): boolean =>
-    signal === 0 && (mode & SignalMode.MASK) === (SignalMode.CRITICAL_ENTER as number) && isHeld()
-  /**
-   * An engine asks whether to stop where a prepared program has a loop check. So this is one too, or an engine that computes
-   * would keep everybody else in its Worker waiting.
-   */
-  const signalCall = (signal: number, mode: number): number =>
-    signal === 0 && mode === (SignalMode.CHECK_FATAL as number)
-      ? calls.tick(seat.proc)
-      : calls.signal(seat.proc, signal, mode)
-  const isPreopen = (fd: number): boolean => calls.preopen(seat.proc, fd) !== undefined
   function signalMask(how: number, set: number, old: number): number {
     const { proc } = seat
     const next = guest.take(set >>> 0, LONG_BYTES)
@@ -692,19 +659,11 @@ export function makeImports<P>(
 
   const movedIntr = (_fd: number, _iovs: number, _count: number, out: number): number =>
     endMove(out, seat.progress > 0 ? 0 : EINTR)
-  const negativeIntr = (): number => -EINTR
-  const waits = (
-    arity: number,
-    call: SystemCall,
-    restart: Restart,
-    interrupted: SystemCall = negativeIntr,
-  ): BlockingImport => ({ arity, call, restart, interrupted })
   const pid = (): number => calls.pid(seat.proc)
 
   const blocking: Record<string, BlockingImport> = {
     "wasi_snapshot_preview1.fd_read": waits(4, read, Restart.SYS, movedIntr),
     "wasi_snapshot_preview1.fd_write": waits(4, write, Restart.SYS, movedIntr),
-    "wasi_snapshot_preview1.random_get": waits(2, random, Restart.NOINTR),
     "wasi_snapshot_preview1.poll_oneoff": waits(4, poll, Restart.NOHAND, () => {
       seat.deadline = NO_DEADLINE
       return EINTR
@@ -716,37 +675,7 @@ export function makeImports<P>(
       }),
       holdsBack: (_in, _out, _count, _events, mask) => holdsBack(mask),
     },
-    "wasi_snapshot_preview1.sched_yield": waits(0, () => calls.tick(seat.proc), Restart.NOINTR),
-    "runtime_proc.__waffle_fatal": {
-      ...waits(0, () => calls.tick(seat.proc), Restart.NOINTR),
-      fromHost: true,
-    },
-    "wasi_snapshot_preview1.proc_exit": {
-      ...waits(1, (status) => calls.exit(seat.proc, status), Restart.NOINTR),
-      holdsBack: isHeld,
-      isVoid: true,
-    },
     "runtime_proc.waitid": waits(4, waitid, Restart.SYS),
-    "runtime_proc.exec": {
-      ...waits(
-        2,
-        starting(readAnyExec, (proc, request) => calls.exec(proc, request)),
-        Restart.DOWNLOAD,
-      ),
-      holdsBack: isHeld,
-    },
-    "runtime_proc.spawn": waits(
-      2,
-      starting(
-        (from, ptr, len) => readAnySpawn(from, ptr, len, isPreopen),
-        (proc, request) => calls.spawn(proc, request),
-      ),
-      Restart.NOINTR,
-      () => {
-        calls.leaveSpawn?.(seat.proc)
-        return -EINTR
-      },
-    ),
     "runtime_proc.clock_nanosleep": waits(4, sleep, Restart.NOHAND, sleepInterrupted),
     "runtime_proc.kill": waits(
       2,
@@ -763,14 +692,6 @@ export function makeImports<P>(
       (command) => calls.reboot?.(seat.proc, command) ?? -ENOSYS,
       Restart.NOINTR,
     ),
-    "runtime_proc.signal": {
-      ...waits(2, signalCall, Restart.NOINTR),
-      holdsBack: putsOff,
-      settled: (result, restarts, signal, mode) =>
-        signal === 0 && mode === (SignalMode.CRITICAL_EXIT_DISPATCH as number) && !restarts
-          ? 0
-          : result,
-    },
     "runtime_proc.signal_mask": {
       ...waits(3, signalMask, Restart.NOINTR),
       isQuiet: isQuietMask,
@@ -792,14 +713,6 @@ export function makeImports<P>(
   }
 
   const plain: Record<string, AnyImport> = {
-    "wasi_snapshot_preview1.args_sizes_get": (count: number, size: number) =>
-      sizes(calls.argv(seat.proc), count, size),
-    "wasi_snapshot_preview1.args_get": (pointers: number, at: number) =>
-      writeStrings(guest, calls.argv(seat.proc), pointers >>> 0, at >>> 0),
-    "wasi_snapshot_preview1.environ_sizes_get": (count: number, size: number) =>
-      sizes(calls.environ(seat.proc), count, size),
-    "wasi_snapshot_preview1.environ_get": (pointers: number, at: number) =>
-      writeStrings(guest, calls.environ(seat.proc), pointers >>> 0, at >>> 0),
     "wasi_snapshot_preview1.clock_time_get": (clock: number, _precision: bigint, out: number) => {
       const errno = clockErrno(guest, clock, out)
       if (errno !== 0) return errno
@@ -934,7 +847,6 @@ export function makeImports<P>(
     "wasi_snapshot_preview1.path_unlink_file": (fd: number, ptr: number, len: number) =>
       onPath(ptr, len, (path) => calls.unlink(seat.proc, fd, path)),
 
-    "runtime_fs.cwd_route": () => KERNEL_CWD,
     "runtime_fs.chdir": (ptr: number, len: number) =>
       onPath(ptr, len, (path) => calls.chdir(seat.proc, path)),
     "runtime_fs.getcwd": (buf: number, capacity: number, used: number) => {
@@ -949,7 +861,6 @@ export function makeImports<P>(
     },
     "runtime_fs.umask": (mask: number, out: number) =>
       guest.holds(out >>> 0, 4) ? store(out, calls.umask(seat.proc, mask & 0o777)) : EFAULT,
-    "runtime_fs.nprocessors": (out: number) => store(out, processors()),
     "runtime_fs.fd_filestat_ext": (fd: number, out: number, len: number) =>
       len === FILESTAT_EXT_BYTES ? fdStat(fd, out, true) : EINVAL,
     "runtime_fs.path_filestat_ext": (
@@ -983,9 +894,6 @@ export function makeImports<P>(
       mode: number,
       out: number,
     ) => open(fd, dirflags, ptr, len, oflags, rights, fdflags, mode, out),
-    "runtime_fs.fd_get_seals": () => EINVAL,
-    "runtime_fs.fd_add_seals": () => EINVAL,
-
     "runtime_proc.process_id": pid,
     "runtime_proc.getpid": pid,
     "runtime_proc.parent_process_id": () => calls.ppid(seat.proc),
@@ -995,11 +903,7 @@ export function makeImports<P>(
     "runtime_proc.setsid": () => calls.setsid?.(seat.proc) ?? -ENOSYS,
     "runtime_proc.getsid": (target: number) => calls.getsid?.(seat.proc, target) ?? -ENOSYS,
     "runtime_proc.probe_process": (target: number) => calls.kill(seat.proc, target, 0),
-    "runtime_proc.fork_reserve": () => calls.forkReserve(seat.proc),
-    "runtime_proc.fork_resume": () => calls.forkResume(seat.proc),
     "runtime_proc.claim_signal": claim,
-    "runtime_proc.start_status": () => 0,
-    "runtime_proc.release_start_status": () => 0,
     "runtime_proc.fd_cloexec": (fd: number, mode: number) => calls.cloexec(seat.proc, fd, mode),
     "runtime_proc.fd_dup": (fd: number, target: number, flags: number) =>
       calls.dup(seat.proc, fd, target, (flags & 2) !== 0, (flags & 1) !== 0),
@@ -1016,6 +920,139 @@ export function makeImports<P>(
       guest.follow()
       return calls.ioctl(seat.proc, fd, request >>> 0, arg >>> 0, guest.view)
     },
+  }
+
+  return { blocking, plain }
+}
+
+/**
+ * The imports a program asks for, bound to `seat` and `guest`. Nothing here keeps state of its own,
+ * so one import object serves every instance that uses the seat, one after the other.
+ */
+export function makeImports<P>(
+  wanted: readonly GuestImport[],
+  seat: Seat<P>,
+  guest: GuestMemory,
+  calls: Calls<P> | HostCalls<P>,
+  placement: Placement<P>,
+  jobs?: () => ReturnType<typeof releasedImports>,
+): WebAssembly.Imports {
+  const store = (ptr: number, result: number): number => {
+    if (result < 0) return -result
+    if (!guest.holds(ptr >>> 0, 4)) return EFAULT
+    guest.view.setUint32(ptr >>> 0, result, true)
+    return 0
+  }
+  /** The same for a result of 8 bytes. */
+  const storeLong = (ptr: number, result: number): number => {
+    if (result < 0) return -result
+    if (!guest.holds(ptr >>> 0, LONG_BYTES)) return EFAULT
+    writeU64(guest.view, ptr >>> 0, result)
+    return 0
+  }
+  function random(ptr: number, len: number): number {
+    ptr >>>= 0
+    len >>>= 0
+    if (!guest.holds(ptr, len)) return EFAULT
+    while (seat.progress < len) {
+      const chunk = RANDOM.subarray(0, len - seat.progress)
+      guest.bytes.set(crypto.getRandomValues(chunk), ptr + seat.progress)
+      seat.progress += chunk.length
+      // Making one chunk takes an engine about as long as moving a megabyte.
+      const turn = chunk.length === RANDOM_CHUNK ? calls.tick(seat.proc) : 0
+      if (turn !== 0) return turn
+    }
+    seat.progress = 0
+    return 0
+  }
+  /** Read the request when the call is first made. Later calls find it on the seat. */
+  function starting<R extends ExecRequest>(
+    read: (guest: GuestMemory, ptr: number, len: number) => R | number,
+    call: (proc: P, request: R) => number,
+  ): SystemCall {
+    return (ptr, len) => {
+      const request = (seat.request as R | undefined) ?? read(guest, ptr >>> 0, len >>> 0)
+      if (typeof request === "number") return request
+      const result = call(seat.proc, request)
+      seat.request = result === BLOCK ? request : undefined
+      return result
+    }
+  }
+  /** Whether something comes before a call that holds back all signals. */
+  const isHeld = (): boolean => calls.wouldHoldBack?.(seat.proc) === true
+  /** From here on the C library puts signals off, also for good when its thread is about to end. */
+  const putsOff = (signal: number, mode: number): boolean =>
+    signal === 0 && (mode & SignalMode.MASK) === (SignalMode.CRITICAL_ENTER as number) && isHeld()
+  /**
+   * An engine asks whether to stop where a prepared program has a loop check. So this is one too, or an engine that computes
+   * would keep everybody else in its Worker waiting.
+   */
+  const signalCall = (signal: number, mode: number): number =>
+    signal === 0 && mode === (SignalMode.CHECK_FATAL as number)
+      ? calls.tick(seat.proc)
+      : calls.signal(seat.proc, signal, mode)
+  const isPreopen = (fd: number): boolean => calls.preopen(seat.proc, fd) !== undefined
+  const comparison =
+    "read" in calls ? comparisonImports(seat, guest, calls, store, storeLong, isHeld) : undefined
+  const blocking: Record<string, BlockingImport> = {
+    "wasi_snapshot_preview1.random_get": waits(2, random, Restart.NOINTR),
+    "wasi_snapshot_preview1.sched_yield": waits(0, () => calls.tick(seat.proc), Restart.NOINTR),
+    "runtime_proc.__waffle_fatal": {
+      ...waits(0, () => calls.tick(seat.proc), Restart.NOINTR),
+      fromHost: true,
+    },
+    "wasi_snapshot_preview1.proc_exit": {
+      ...waits(1, (status) => calls.exit(seat.proc, status), Restart.NOINTR),
+      holdsBack: isHeld,
+      isVoid: true,
+    },
+    "runtime_proc.exec": {
+      ...waits(
+        2,
+        starting(readAnyExec, (proc, request) => calls.exec(proc, request)),
+        Restart.DOWNLOAD,
+      ),
+      holdsBack: isHeld,
+    },
+    "runtime_proc.spawn": waits(
+      2,
+      starting(
+        (from, ptr, len) => readAnySpawn(from, ptr, len, isPreopen),
+        (proc, request) => calls.spawn(proc, request),
+      ),
+      Restart.NOINTR,
+      () => {
+        calls.leaveSpawn?.(seat.proc)
+        return -EINTR
+      },
+    ),
+    "runtime_proc.signal": {
+      ...waits(2, signalCall, Restart.NOINTR),
+      holdsBack: putsOff,
+      settled: (result, restarts, signal, mode) =>
+        signal === 0 && mode === (SignalMode.CRITICAL_EXIT_DISPATCH as number) && !restarts
+          ? 0
+          : result,
+    },
+  }
+
+  const plain: Record<string, AnyImport> = {
+    "wasi_snapshot_preview1.args_sizes_get": (count: number, size: number) =>
+      sizes(calls.argv(seat.proc), count, size),
+    "wasi_snapshot_preview1.args_get": (pointers: number, at: number) =>
+      writeStrings(guest, calls.argv(seat.proc), pointers >>> 0, at >>> 0),
+    "wasi_snapshot_preview1.environ_sizes_get": (count: number, size: number) =>
+      sizes(calls.environ(seat.proc), count, size),
+    "wasi_snapshot_preview1.environ_get": (pointers: number, at: number) =>
+      writeStrings(guest, calls.environ(seat.proc), pointers >>> 0, at >>> 0),
+    "runtime_fs.cwd_route": () => KERNEL_CWD,
+    "runtime_fs.nprocessors": (out: number) => store(out, processors()),
+    "runtime_fs.fd_get_seals": () => EINVAL,
+    "runtime_fs.fd_add_seals": () => EINVAL,
+    "runtime_proc.fork_reserve": () => calls.forkReserve(seat.proc),
+    "runtime_proc.fork_resume": () => calls.forkResume(seat.proc),
+    "runtime_proc.start_status": () => 0,
+    "runtime_proc.release_start_status": () => 0,
   }
 
   function sizes(block: StringBlock, count: number, size: number): number {
@@ -1037,10 +1074,13 @@ export function makeImports<P>(
       string,
       WebAssembly.ImportValue
     >)
-    const known = blocking[key] ?? plain[key]
-    if (!known && module === "runtime_proc") old ??= jobs?.() ?? releasedImports(seat, guest, calls)
-    const spec = blocking[key] ?? old?.blocking[key]
-    const direct = plain[key] ?? old?.plain[key]
+    const wait = blocking[key] ?? comparison?.blocking[key]
+    const call = plain[key] ?? comparison?.plain[key]
+    const known = wait ?? call
+    if (!known && module === "runtime_proc")
+      old ??= jobs?.() ?? ("read" in calls ? releasedImports(seat, guest, calls) : undefined)
+    const spec = wait ?? old?.blocking[key]
+    const direct = call ?? old?.plain[key]
     if (spec) space[name] = blockingImport(placement, seat, spec)
     else if (direct) space[name] = metered(name, direct as WebAssembly.ImportValue)
     else if (module === "runtime_proc") space[name] = () => -ENOSYS

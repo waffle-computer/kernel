@@ -1,5 +1,4 @@
 import {
-  AT_CWD,
   type ExecRequest,
   type FileAction,
   FileActionKind,
@@ -9,7 +8,8 @@ import { Access, EBADF, Open } from "../../abi/wire.ts"
 import type { Task } from "./task.ts"
 import type { Unfinished } from "./unfinished.ts"
 import { CANCEL_BIT, toBits } from "../../abi/process.ts"
-import type { CombinedCalls } from "../../core.ts"
+import type { WorkerCalls } from "../binding.ts"
+import type { Kernel } from "../../core.ts"
 /** libc's flags for `open`: those of Preview 1's descriptors, its other ones from bit 12 on, and libc's own above them. */
 export enum LibcOpen {
   FDFLAGS = 0x1f,
@@ -62,18 +62,18 @@ export interface Lifecycle {
 
 /** The row of the child, or why there is none. */
 export function spawnChild(
-  calls: { readonly kernel: Pick<CombinedCalls["kernel"], "spawnChild"> },
+  calls: { readonly kernel: { readonly changes: Pick<Kernel, "spawnChild"> } },
   p: Task,
   { beginsSession, group, signalMask, signalDefault }: SpawnRequest,
 ): number {
   const mask = signalMask === undefined ? undefined : toBits(signalMask)
   // The signal of `pthread_cancel` has no handler that a child could have.
   const defaults = toBits(signalDefault & ~CANCEL_BIT)
-  return calls.kernel.spawnChild(p.slot, { beginsSession, group, mask, defaults })
+  return calls.kernel.changes.spawnChild(p.slot, { beginsSession, group, mask, defaults })
 }
 
 /** One `posix_spawn` file action, in the child. */
-export function act(calls: CombinedCalls, p: Task, action: FileAction, by: Unfinished): number {
+export function act(calls: WorkerCalls, p: Task, action: FileAction, by: Unfinished): number {
   switch (action.kind) {
     case FileActionKind.OPEN:
       return openAt(calls, p, action, by)
@@ -86,20 +86,21 @@ export function act(calls: CombinedCalls, p: Task, action: FileAction, by: Unfin
       for (let fd = action.fd; fd < calls.kernel.fdHigh(p.home); fd++) calls.close(p, fd)
       return 0
     case FileActionKind.DUP2:
-      if (action.source === action.fd)
-        return (
-          calls.kernel.core?.clearCloseOnExec(p.slot, action.fd) ?? calls.cloexec(p, action.fd, 0)
-        )
-      return calls.dup(p, action.source, action.fd, true, false)
+      if (action.source !== action.fd) return calls.dup(p, action.source, action.fd, true, false)
+      if ("core" in calls) return calls.core.clearCloseOnExec(p.slot, action.fd)
+      return (
+        calls.kernel.core?.clearCloseOnExec(p.slot, action.fd) ?? calls.cloexec(p, action.fd, 0)
+      )
     case FileActionKind.CHDIR:
       return calls.workIn(p, action.path, by)
     case FileActionKind.FCHDIR:
+      if ("core" in calls) return calls.changeDirectory(p, action.fd)
       return calls.kernel.core?.fchdir(p.slot, action.fd) ?? calls.changeDirectory(p, action.fd)
   }
 }
 
 function openAt(
-  calls: CombinedCalls,
+  calls: WorkerCalls,
   p: Task,
   { fd, path, oflags, mode }: FileAction & { kind: FileActionKind.OPEN },
   by: Unfinished,
@@ -111,15 +112,8 @@ function openAt(
   const access = accessOfFlags(oflags)
   const fdFlags = oflags & LibcOpen.FDFLAGS
   const permissions = mode & 0o7777
-  const opened =
-    calls.kernel.core?.open(
-      p.slot,
-      path,
-      { flags, access, follow, fdFlags, mode: permissions },
-      by,
-    ) ?? calls.open(p, AT_CWD, path, follow, flags, access, fdFlags, permissions)
-  // The child does not wait for the other end of a FIFO, and nobody else may do it for this one.
-  calls.halfOpen = 0
+  const how = { flags, access, follow, fdFlags, mode: permissions }
+  const opened = calls.openForChild(p, path, how, by)
   if (opened < 0 || opened === fd) return opened
   const moved = calls.dup(p, opened, fd, true, false)
   calls.close(p, opened)

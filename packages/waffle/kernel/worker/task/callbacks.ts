@@ -19,8 +19,10 @@ import type { PendingQuestions } from "./questions.ts"
 import { type Lifecycle, spawnChild } from "./spawn.ts"
 import { ForRoom, type Task } from "./task.ts"
 
-type TaskKernel = Scheduler &
-  Pick<Kernel, "endWaitAt" | "wakeAgain" | "tell" | "spawnChild" | "setSuspended">
+type TaskKernel = Scheduler & {
+  releaseFiles(slot: number): void
+  readonly changes: Pick<Kernel, "endWaitAt" | "wakeAgain" | "tell" | "spawnChild" | "setSuspended">
+}
 
 interface TaskFiles {
   readonly questions: PendingQuestions
@@ -100,7 +102,7 @@ export class TaskCalls<K extends TaskKernel, S extends TaskFiles> {
       putAside: () => {
         const { proc } = seat
         const { ticket, saves, slot, callers, rounds } = proc
-        const wasWoken = this.kernel.endWaitAt(slot)
+        const wasWoken = this.kernel.changes.endWaitAt(slot)
         const { questions } = this.files
         questions.putAside(slot)
         proc.startsAside.push(proc.starting)
@@ -114,7 +116,7 @@ export class TaskCalls<K extends TaskKernel, S extends TaskFiles> {
           proc.saves = saves
           proc.callers = callers
           proc.rounds = rounds
-          if (wasWoken) this.kernel.wakeAgain(slot)
+          if (wasWoken) this.kernel.changes.wakeAgain(slot)
         }
       },
       forget: () => {
@@ -126,10 +128,35 @@ export class TaskCalls<K extends TaskKernel, S extends TaskFiles> {
     }
   }
 
+  /**
+   * A call in Rust still keeps its file while it waits when the other threads have ended since it began. A handler that runs
+   * meanwhile needs the room for its own calls, and it may jump away.
+   */
+  letGoOfKept(slot: number): void {
+    if (this.kernel.proc(slot, P.Uses) !== 0) this.kernel.releaseFiles(slot)
+  }
+  /** A call that has begun in Rust goes on here, in the open file that it keeps. What `fd` means by now doesn't matter. */
+  goOnWith(p: Task, fd: number): void {
+    const file = this.kernel.proc(p.slot, P.Uses) - 1
+    if (file >= 0) p.uses.push({ fd, file })
+  }
+  /** The same for a call with paths, which keeps the directories where they start. */
+  goOnFrom(p: Task, from: number, to: number): void {
+    this.goOnWith(p, from)
+    const file = this.kernel.proc(p.slot, P.UsesToo) - 1
+    if (file >= 0) p.uses.push({ fd: to, file })
+  }
+  /** What an import answers. Unless it has to wait, its open files are not used any more. */
+  letGo<Result>(p: Task, result: Result): Result {
+    if (p.uses.length === 0 || result === BLOCK) return result
+    p.uses.length = 0
+    this.kernel.releaseFiles(p.slot)
+    return result
+  }
   /** Nobody can read what a program writes. */
   brokenPipe(p: Task): number {
     // As on Linux, it is for the thread that wrote.
-    this.kernel.tell(p.slot, this.kernel.proc(p.slot, P.Thread), Signal.PIPE)
+    this.kernel.changes.tell(p.slot, this.kernel.proc(p.slot, P.Thread), Signal.PIPE)
     return this.gone(p) ? GONE : -EPIPE
   }
   preopen(p: Task, fd: number): string | undefined {
@@ -184,8 +211,8 @@ export class TaskCalls<K extends TaskKernel, S extends TaskFiles> {
     const { kernel } = this
     if (!kernel.proc(slot, P.Suspended)) return undefined
     const saved = kernel.proc(slot, P.SavedMask)
-    kernel.setSuspended(slot, 0, saved)
-    return () => kernel.setSuspended(slot, 1, saved)
+    kernel.changes.setSuspended(slot, 0, saved)
+    return () => kernel.changes.setSuspended(slot, 1, saved)
   }
   handling(p: Task): () => boolean {
     return handling(p)
