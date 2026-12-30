@@ -196,6 +196,8 @@ test("a signal while a large command is half written doesn't end the connection"
       new Uint8Array(32_768),
     )
     expect(sent.status).toBe(0)
+    // The last part went out after the service's last turn.
+    host.service()?.pumpOnce()
     const { replies } = driver.drainReplies(connId)
     expect(replies.map((reply) => reply.status)).toEqual([MEDIA_ERRNO.badf])
   } finally {
