@@ -5,7 +5,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { notStarted } from "../../../kernel/abi/child-status.ts"
 import { ENOEXEC, ENOMEM, SignalMode } from "../../../kernel/abi/wire.ts"
-import { FAULT, Reply, Special } from "../../../kernel/lane/layout.ts"
+import { FAULT, Reply, Special, WINDOW_START } from "../../../kernel/lane/layout.ts"
 import { INIT_PID, Over } from "../../../kernel/tables/apps.ts"
 import {
   asleepAt,
@@ -22,6 +22,7 @@ import {
 } from "../../../kernel/tables/layout.ts"
 import { auditKernel } from "../audit/kernel.ts"
 import {
+  CLAIM,
   comes,
   EXIT,
   GROUP,
@@ -35,7 +36,8 @@ import {
 import { PageRunners } from "./page-runners.ts"
 
 const HANG_MS = 30_000
-const USR1 = 10
+/** One for which a program has a handler. */
+const HANDLED = Signal.HUP
 const STATUS = 3
 const CANNOT_START = 126
 const KILLED = signaled(Signal.KILL)
@@ -93,9 +95,12 @@ const waits: Prepare = async ({ isAsleep, until }, program) => {
   await until("it waits", () => isAsleep(program))
 }
 const handles: Prepare = async (_, program) => {
-  await program.call(SIGNAL, USR1, SignalMode.HANDLE)
-  expect(await program.call(SIGNAL, USR1, SignalMode.RAISE)).toBe(Reply.Handle)
+  await program.call(SIGNAL, HANDLED, SignalMode.HANDLE)
+  expect(await program.call(SIGNAL, HANDLED, SignalMode.RAISE)).toBe(Reply.Handle)
+  await claims(program)
 }
+const claims = async (program: Program): Promise<void> =>
+  void expect(await program.call(CLAIM, WINDOW_START)).toBe(Reply.Done)
 /** It has said only that it runs, unless that is still to come. */
 const LOST: Readonly<Record<string, Prepare>> = {
   "has a Worker and has not said a word": () => {},
@@ -148,13 +153,14 @@ const begins = async (program: Program): Promise<void> =>
   void expect(await program.call(Special.Begins)).toBe(Reply.Done)
 /** A signal with a handler has come, so that runs before the program ends. */
 const isDue: Prepare = async ({ kill, until }, program) => {
-  await program.call(SIGNAL, USR1, SignalMode.HANDLE)
-  kill(program.pid, USR1)
+  await program.call(SIGNAL, HANDLED, SignalMode.HANDLE)
+  kill(program.pid, HANDLED)
   await until("it is to handle a signal", () => program.isWanted)
 }
 const exitsInHandler: Prepare = async (scene, program) => {
   await isDue(scene, program)
   expect(await program.call(EXIT, STATUS)).toBe(Reply.Handle)
+  await claims(program)
 }
 
 test(
@@ -371,7 +377,6 @@ const BEFORE_ITS_END: Readonly<Record<string, Omit<LastWord, "says"> & { prepare
     async prepare(scene, program) {
       await begins(program)
       await exitsInHandler(scene, program)
-      expect(await program.call(GROUP, 0)).toBe(Reply.Done)
     },
     status: exited(STATUS),
   },
