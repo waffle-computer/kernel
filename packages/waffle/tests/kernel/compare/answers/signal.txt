@@ -190,7 +190,7 @@ the last thread stands still, and its parent hears of it
   root: shared none → CHLD, last child none → 6 was stopped by STOP
   child 1: active 1 → none, news stopping → stopped, news signal none → STOP
   may stop with: child 1: active 1 → none
-  no Linux has checked this: `world.kernel.setRunning`
+  no Linux has checked this: `world.programs`
 
 a thread stands still for one that wants to copy their memory
   answers false,true,true

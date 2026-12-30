@@ -184,7 +184,7 @@ another thread
   root: threads none → 1, last thread none → 2, its threads none → 2
   the system: next pid 6 → 7, queued none → 1
   thread 2 of root is new: state is ready, pid 6, group 6, worker -1, umask 022, job thread, job module 77, job value 1234, thread 2, session 6, began now, arena 2, in memory -1
-  no Linux has checked this: `world.kernel.spawnThread`
+  no Linux has checked this: `world.programs`
 
 another thread of a program that is a file
   answers 2
@@ -214,11 +214,11 @@ a thread for a process that holds back a signal
   root: threads none → 1, last thread none → 2, its threads none → 2
   the system: next pid 6 → 7, queued none → 1
   thread 2 of root is new: state is ready, pid 6, group 6, worker -1, blocked INT, umask 022, job thread, thread 2, session 6, began now, arena 2, in memory -1
-  no Linux has checked this: `world.kernel.spawnThread`
+  no Linux has checked this: `world.programs`
 
 a thread for a process that has to end
   answers -6
-  no Linux has checked this: `world.kernel.spawnThread`
+  no Linux has checked this: `world.programs`
 
 one thread too many
   answers -6
@@ -247,15 +247,15 @@ begin a program
   root fd 0 is gone
   root fd 2 is gone
   pipe 0: readers 1 → 0
-  no Linux has checked this: `world.kernel.prepareExec`
+  no Linux has checked this: `world.programs`
 
 begin a third program
   root: executed 2 → 3
-  no Linux has checked this: `world.kernel.prepareExec`
+  no Linux has checked this: `world.programs`
 
 begin a program with a signal that waited for a handler
   root: state runs → is killed by INT, caught INT → none, shared INT → none, executed none → 1
-  no Linux has checked this: `world.kernel.prepareExec`
+  no Linux has checked this: `world.programs`
 
 begin a program in a system that has file locks
   root: executed none → 1
@@ -264,15 +264,15 @@ begin a program in a system that has file locks
 
 say what runs
   root: runs none → ["next","/bin/next","next\u0000now\u0000"]
-  no Linux has checked this: `world.kernel.runs`
+  no Linux has checked this: `world.programs`
 
 say what runs with a long name and many arguments
   root: runs none → ["a-script-with-a","/directory/directory/directory/a-program-with-a-name","AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"]
-  no Linux has checked this: `world.kernel.runs`
+  no Linux has checked this: `world.programs`
 
 say what runs with a path that is too long
   root: runs none → ["next","/ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",""]
-  no Linux has checked this: `world.kernel.runs`
+  no Linux has checked this: `world.programs`
 
 begin a program as one of several threads
   wakes root and root's thread

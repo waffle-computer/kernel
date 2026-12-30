@@ -61,7 +61,7 @@ spawn a child that has the name of its parent
   the system: next pid 6 → 7
   process 6 is new: state runs, pid 6, group 2, worker 2, umask 022, thread 1, session 2, parent root, user 0:0, began now, runs ["next","/bin/next","\u0000\u0000\u0000"], works in /open
   may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 1, umask 022, thread 1, session 2, parent root, user 0:0, began now, runs ["next","/bin/next","\u0000\u0000\u0000"], works in /open
-  no Linux has checked this: `world.kernel.runs`
+  no Linux has checked this: `world.programs`
 
 spawn a child with a group
   answers 4 with number 6
@@ -254,7 +254,7 @@ stop a child that runs
   wakes child 1 and Worker 2
   child 1: stopped none → STOP, news none → stopping, stops none → 1
   the system: stopped none → 1
-  no Linux has checked this: `world.kernel.setRunning`
+  no Linux has checked this: `world.programs`
 
 let a child go on
   kill → 0
@@ -337,7 +337,7 @@ send everybody a signal
   owner: state runs → is killed by TERM
   group: state runs → is killed by TERM
   may stop with: owner: state runs → is killed by TERM
-  no Linux has checked this: `world.kernel.beFirst`
+  no Linux has checked this: `world.programs`
 
 send everybody that one may a signal
   kill → 0
@@ -345,7 +345,7 @@ send everybody that one may a signal
   owner: state runs → is killed by TERM
   child 2: state runs → is killed by TERM
   may stop with: owner: state runs → is killed by TERM
-  no Linux has checked this: `world.kernel.beFirst`
+  no Linux has checked this: `world.programs`
 
 send a group a signal
   kill_group → 0
@@ -546,7 +546,7 @@ the last call of a thread
 
 the last call of a thread that has to end
   thread_exit → left
-  no Linux has checked this: `world.kernel.setRunning`
+  no Linux has checked this: `world.programs`
 
 the last call of a thread, made by the first
   thread_exit → -71
@@ -612,7 +612,7 @@ the number of a parent that has ended
 
 the number of the parent of number 1
   parent_process_id → 0
-  no Linux has checked this: `world.kernel.beFirst`
+  no Linux has checked this: `world.programs`
 
 the own group and session
   getpgid → 2
@@ -687,7 +687,7 @@ fork in a process that has begun a program
   the system: next pid 6 → 7
   process 6 is new: state runs, pid 6, group 2, worker 2, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
   may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 1, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
-  no Linux has checked this: `world.kernel.prepareExec`
+  no Linux has checked this: `world.programs`
 
 fork with open files
   answers 4 with number 6
@@ -738,7 +738,7 @@ wait for one that has stopped
 
 wait for one that still runs after its second stop
   waitid → 0, [0 0 0 0 0] (20 of 32 bytes)
-  no Linux has checked this: `world.kernel.setRunning`
+  no Linux has checked this: `world.programs`
 
 wait for one that goes on
   waitid → 0, [0 0 0 0 0] (20 of 32 bytes)
