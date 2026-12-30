@@ -38,7 +38,7 @@ function check<Plan>(
   }
 }
 /** The checks of a run that is over. */
-function judge<Plan>(
+export function judge<Plan>(
   lab: Lab<Plan>,
   outcome: Outcome<Plan>,
 ): Pick<RunReport, "violation" | "coverage"> {

@@ -143,8 +143,13 @@ Two places return `-EAGAIN` without a `CODEC_READY`. `arena_write` does when the
 full: the reply to each command that used a range names the range it freed. `READ_FRAME` does when
 the download arena is full: the program frees that itself with `arena_read`.
 
-One chunk of sound can give many outputs: WebKit cuts decoded sound into pieces of 2048 samples, so
-256 KiB of 16-bit mono PCM becomes 64 outputs. All of them are delivered.
+One chunk of sound can give many outputs: WebKit on Apple systems cuts mono sound into pieces of
+2048 samples, so 256 KiB of 16-bit mono PCM becomes 64 outputs. All of them are delivered.
+
+A FLAC or Vorbis decoder uses the sample rate and channels in `description`, whatever the
+configuration says. A `description` that is missing, short or wrong gives `-ENOTSUP`. An AAC decoder
+keeps its configuration, because HE-AAC may double the rate and the channels. It gives `-ENOTSUP` if
+the configured rate times the channels is more than 128 times the rate in `description`.
 
 One video decoder can have at most 48 frames open, and one sound decoder about 34 MiB of decoded
 sound, where an output counts as at least 4 KiB. A program that stops at `-EAGAIN` and sends the
