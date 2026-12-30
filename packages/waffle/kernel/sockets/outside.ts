@@ -14,7 +14,7 @@ import { Errno, P, PAGE_OWNER, PROC_BASE, WOULD_BLOCK } from "../tables/layout.t
 import type { Settled, UnderLock } from "../tables/lock.ts"
 import { Ctl, EpollBit } from "../tables/events.ts"
 import { Domain, NetErrno, Shut, SocketType } from "../tables/sockets.ts"
-import { ECANCELED } from "../../core/control/errno.ts"
+import { ECANCELED, ENOTSUP } from "../../core/control/errno.ts"
 import { memoizeLoad } from "../../core/control/memoize-load.ts"
 import { IpFamily, IPV4_BYTES } from "../../browser/net/net-constants.ts"
 import { unmapped } from "../../browser/net/own-address.ts"
@@ -24,6 +24,8 @@ import { type SocketRows, socketRows } from "./listening.ts"
 import { Lookout } from "../events/lookout.ts"
 import { letGo, MOST_STALL_MS, opened, relay } from "./far-side.ts"
 import { SocketsInTypeScript } from "./in-typescript.ts"
+import type { Message, PageMessages } from "./messages.ts"
+import { MessagesInRust } from "./messages-in-rust.ts"
 import { type Arrived, type Here, MOST_NEWS, type PageSockets, type Server } from "./tables.ts"
 
 function comparison(kernel: PageOwner): Kernel {
@@ -97,9 +99,25 @@ export class Connection {
   async write(bytes: Uint8Array): Promise<void> {
     for (let sent = 0; sent < bytes.length;) sent += await this.send(bytes.subarray(sent))
   }
-  /** Until some of it has found room. Answers how many bytes that were. */
-  send(bytes: Uint8Array): Promise<number> {
-    return this.outside.write(this, bytes)
+  /**
+   * Until some of it has found room. Answers how many bytes that were. The files have gone with the first of them, or none has when this
+   * rejects. They are descriptors of the page's process for sockets, and have to stay open until then.
+   */
+  send(bytes: Uint8Array, files: readonly number[] = []): Promise<number> {
+    if (files.length === 0) return this.outside.write(this, bytes)
+    return this.outside.sendMessage(this, bytes, files)
+  }
+  /**
+   * The next bytes with the files that come with them, at most so many of each, and `most` is at least 1. Whoever gets the files has to
+   * close them. One call at a time, as with `read`: of two that wait only the later one hears of news, and the other never ends.
+   */
+  async receive(most: number, room: number): Promise<Message> {
+    for (;;) {
+      const came = await this.outside.receiveMessage(this, Math.min(most, CHUNK), room)
+      if (typeof came !== "number") return came
+      if (came !== -Errno.AGAIN) throw new SocketError(-came)
+      await this.news()
+    }
   }
   /** The other side finds the end after what was written. */
   async finish(): Promise<void> {
@@ -194,6 +212,8 @@ export class Outside {
     /** For a look at the tables without their lock. */
     readonly sockets: SocketRows,
     private readonly calls: PageSockets,
+    /** Open files beside the bytes. Only the core in Rust passes them. */
+    private readonly messages: PageMessages | undefined,
     readonly slot: number,
     load: NamesLoader,
     private readonly patience: Patience,
@@ -228,7 +248,8 @@ export class Outside {
       await whenFree(kernel, patience, () => kernel.end(slot, 0))
       throw error
     }
-    return new Outside(kernel, sockets, calls, slot, load, patience, mostStall)
+    const messages = core && new MessagesInRust(core, slot)
+    return new Outside(kernel, sockets, calls, messages, slot, load, patience, mostStall)
   }
   /** Every connection that it holds is lost. */
   async stop(): Promise<void> {
@@ -376,6 +397,30 @@ export class Outside {
   /** Until some of it has found room. */
   write(connection: Connection, bytes: Uint8Array): Promise<number> {
     return this.wait(connection, (calls, fd) => calls.write(fd, bytes))
+  }
+  /** The same with files. */
+  sendMessage(
+    connection: Connection,
+    bytes: Uint8Array,
+    files: readonly number[],
+  ): Promise<number> {
+    return this.wait(connection, (_calls, fd) => this.messages?.send(fd, bytes, files) ?? -ENOTSUP)
+  }
+  /** What is there, as `read`, with its files. */
+  receiveMessage(connection: Connection, most: number, room: number): Promise<Message | number> {
+    return this.on<Message | number>(
+      connection,
+      (calls, fd) => this.messages?.receive(fd, most, room) ?? onlyBytes(calls, fd, most),
+    )
+  }
+  /** Closes files that came in a message. After `stop` they are closed already, and another process may have their numbers. */
+  async closeFiles(files: readonly number[]): Promise<void> {
+    const { kernel, patience, slot } = this
+    for (const fd of files)
+      // One at a time: whatever finds the lock taken is made again, and a number that is free may belong to the next file.
+      await whenFree(kernel, patience, () => {
+        if (!this.isStopped) kernel.close(slot, fd)
+      })
   }
   finish(connection: Connection): Promise<number> {
     return this.on(connection, (calls, fd) => calls.shutdown(fd, Shut.WRITE))
@@ -595,6 +640,13 @@ export class Outside {
   }
 }
 
+/** What `read` says, as a message. */
+function onlyBytes(calls: PageSockets, fd: number, most: number): Message | number {
+  if (most < 1) return -Errno.INVAL
+  const came = calls.read(fd, most)
+  if (typeof came === "number" && came !== 0) return came
+  return { bytes: came === 0 ? new Uint8Array(0) : came, files: [], isTruncated: false }
+}
 /** Whether `work` is over after this time, in whichever way. The answer comes as soon as it is. */
 function endsWithin(work: Promise<unknown>, ms: number): Promise<boolean> {
   const { promise, resolve } = Promise.withResolvers<boolean>()

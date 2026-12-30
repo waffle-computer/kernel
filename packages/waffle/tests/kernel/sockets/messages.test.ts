@@ -11,12 +11,12 @@ import { kernelLayout } from "../../../kernel/tables/memory.ts"
 import { LockTaken, unlessTaken } from "../../../kernel/tables/lock.ts"
 import { Domain, NetErrno, SocketType } from "../../../kernel/tables/sockets.ts"
 import { Head } from "../../../kernel/tables/store.ts"
-import type { Kernel } from "../core.ts"
+import type { Scheduler } from "../../../kernel/core/host/scheduler.ts"
 import { isInRust } from "../core/files.ts"
 import { unix } from "../core/socket-steps.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import type { Someone } from "../page/beside.ts"
-import { createHost } from "../processes.ts"
+import { createHost, ProcessCalls } from "../processes.ts"
 import { chooseForFile } from "../scene.ts"
 import { Client, newPage } from "./clients.ts"
 
@@ -49,11 +49,7 @@ type FlagCalls = PageCalls & {
 /** The mode of `fd_cloexec` that only asks. */
 const ASK = 2
 
-function pipeOf(kernel: Kernel, slot: number): Pipe {
-  const made = kernel.pipe(slot, false)
-  if (typeof made === "number") throw new Error(`no pipe: ${made}`)
-  return made
-}
+const pipeOf = (kernel: Scheduler, slot: number): Pipe => new ProcessCalls(kernel).pipe(slot)
 
 /** Both ends of one connection. */
 class Meeting {
