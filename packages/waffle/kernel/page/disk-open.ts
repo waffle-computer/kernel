@@ -10,6 +10,7 @@ import {
 } from "../../store/disk/disk-file.ts"
 import { MountOver } from "../../store/disk/disk-loop.ts"
 import { holdVolume, isVolumeTaken } from "../../store/disk/disk-watch.ts"
+import type { Folder } from "../../store/disk/older-workspace.ts"
 import { SiteSign } from "../../store/disk/site-sign.ts"
 import { answered, type GiveBack } from "../../store/disk/web-locks.ts"
 import { patiently } from "../../store/patience.ts"
@@ -211,6 +212,9 @@ class HandoffDirectory implements Directory {
       createSyncAccessHandle: () => this.storage.open(entry, name, isNew),
       getFile: () => entry.getFile(),
     }
+  }
+  getDirectoryHandle(name: string): Promise<Folder> {
+    return this.directory.getDirectoryHandle(name)
   }
   removeEntry(name: string): Promise<void> {
     return this.directory.removeEntry(name)

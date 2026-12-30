@@ -1,4 +1,5 @@
 import { Damaged } from "./damage.ts"
+import { type Folder, isOlderPlace, refuseOlder } from "./older-workspace.ts"
 import { SITE_CLEARED, type SiteSign } from "./site-sign.ts"
 
 /**
@@ -60,9 +61,8 @@ const ENDED = "InvalidStateError"
 const NOT_THERE = "NotFoundError"
 
 /** The part of the browser's storage that this needs. */
-export interface Directory {
+export interface Directory extends Folder {
   isSameEntry(other: Directory): Promise<boolean>
-  keys(): AsyncIterable<string>
   getFileHandle(name: string, options?: { create?: boolean }): Promise<unknown>
   removeEntry(name: string): Promise<void>
 }
@@ -238,7 +238,7 @@ export class VolumeFile implements DiskFile {
     const file = new VolumeFile(storage, root, path, await openHandle(entry, { sign }), sign)
     try {
       // Chromium 161 also makes a file for a folder from before a clear, beside the one of a new tab. Nobody removes it, because the new
-      // tab may have found it and saved its files there. While it is empty, `findPath` passes over it.
+      // tab may have found it and saved its files there. While it is empty, `choosePath` passes over it.
       if (file.getSize() === 0) await stopIfMoved(storage, root, sign)
       return file
     } catch (error) {
@@ -439,7 +439,7 @@ export class VolumeFile implements DiskFile {
 
 /** Whether the site has a file for this volume now. Nobody else may be making one, so ask only with the volume's lock. */
 export const isVolumeThere = async (volume: string, storage = siteStorage()): Promise<boolean> =>
-  (await namesOf(volume, await storage.getDirectory())).length > 0
+  (await namesOf(volume, await storage.getDirectory())).own.length > 0
 
 /** Before an empty file counts. No start waits here for a sign that is late. The folder tells then, and beside a sign that is young. */
 async function stopIfMoved(storage: SiteStorage, root: Directory, sign?: SiteSign): Promise<void> {
@@ -447,7 +447,10 @@ async function stopIfMoved(storage: SiteStorage, root: Directory, sign?: SiteSig
   await stopIfCleared(found)
   if (!found?.isOld && !(await isSameRoot(storage, root))) throw new SiteCleared()
 }
-/** Whoever waited for the lock through a clear may hold another lock than a new tab does. */
+/**
+ * Whoever waited for the lock through a clear may hold another lock than a new tab does. Rejects when an older version has saved a
+ * workspace of this name and there is no volume.
+ */
 async function pathIn(
   volume: string,
   root: Directory,
@@ -458,15 +461,27 @@ async function pathIn(
   // A clear can come after that answer, and again while the folder is being listed. No start waits here for a sign that is late.
   const found = sign?.isFound ? sign : undefined
   await stopIfCleared(found)
-  const path = await findPath(volume, root)
+  const { own, older } = await namesOf(volume, root)
+  const path = await choosePath(own, root)
   await stopIfCleared(found)
+  if (path === undefined)
+    await refuseOlder(volume, root, older, () => stopIfMoved(storage, root, sign))
   return path
 }
-async function namesOf(volume: string, root: Directory): Promise<string[]> {
-  const mine = `${volume}.`
-  const names: string[] = []
-  for await (const name of root.keys()) if (name.startsWith(mine)) names.push(name)
-  return names
+interface Names {
+  /** Files of this volume. */
+  readonly own: readonly string[]
+  /** Folders in which an older version has saved workspaces. */
+  readonly older: readonly string[]
+}
+async function namesOf(volume: string, root: Directory): Promise<Names> {
+  const own: string[] = []
+  const older: string[] = []
+  for await (const name of root.keys()) {
+    if (name.startsWith(`${volume}.`)) own.push(name)
+    if (isOlderPlace(name)) older.push(name)
+  }
+  return { own, older }
 }
 async function sizeOf(name: string, root: Directory): Promise<number> {
   const entry = (await root.getFileHandle(name)) as Openable
@@ -476,8 +491,7 @@ async function sizeOf(name: string, root: Directory): Promise<number> {
  * A start that went on after a clear can have left an empty file beside the volume's own. Two that have something in them can both be
  * somebody's work, so this says so and chooses none.
  */
-async function findPath(volume: string, root: Directory): Promise<string | undefined> {
-  const names = await namesOf(volume, root)
+async function choosePath(names: readonly string[], root: Directory): Promise<string | undefined> {
   if (names.length < 2) return names[0]
   const sizes = await Promise.all(names.map((name) => sizeOf(name, root)))
   const filled = names.filter((_, i) => sizes[i]! > 0)

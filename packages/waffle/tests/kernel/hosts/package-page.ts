@@ -7,6 +7,7 @@ import {
   type RuntimeOptions,
   VfsError,
 } from "../../../index.ts"
+import { workspaces } from "../../../workspaces.ts"
 
 /** The two files of a program with JavaScript of its own, and what its build says, which one of the system's programs doesn't need. */
 interface Printing {
@@ -97,6 +98,9 @@ const ops = {
   },
   write: (path: string, text: string): Promise<void> => current().filesystem.writeFile(path, text),
   read: (path: string): Promise<string | undefined> => current().filesystem.readText(path),
+  /** Answers why nothing was erased. */
+  erase: (name: string): Promise<string | undefined> =>
+    workspaces.eraseCorrupt(name).then(() => undefined, String),
   heard: (): readonly string[] => heard,
   /** Answers what the app hears when not everything went well. */
   stop: (): Promise<string | undefined> =>
