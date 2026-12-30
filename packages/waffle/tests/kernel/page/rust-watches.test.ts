@@ -244,7 +244,11 @@ inRust("the page still closes files of mounted folders after releasing the lock"
   try {
     const seen = computer.look(file)
     if (typeof seen === "number") throw new Error(`cannot inspect file: ${seen}`)
-    const ticket = folder.open(() => file, seen, (number) => number)
+    const ticket = folder.open(
+      () => file,
+      seen,
+      (number) => number,
+    )
     expect(ticket).toBeGreaterThan(0)
     whileHeld(page, () => {
       folder.closeLater(ticket)

@@ -259,6 +259,37 @@ async function whileProgramsCome(
     )
   return { kernel, core, modules }
 }
+/** Downloads and memory admission happen before the page takes a lock or starts a disk. */
+function loadPage(ground: Ground): Promise<[Programs, RustPage | undefined]> {
+  const { options, bell } = ground
+  const { counted, core: source, firstPrograms } = options
+  const asked = Promise.withResolvers<void>()
+  if (firstPrograms) asked.resolve()
+  const admit = (bytes: number, over: AbortSignal): void => {
+    over.throwIfAborted()
+    counted?.addWasm(bytes / PAGE_BYTES)
+    counted?.add(bell.words.byteLength)
+  }
+  // Side by side: after the programs, the page would wait for the core for as long as it takes to fetch and compile it.
+  return loading(
+    (load, over) =>
+      Promise.all([
+        firstPrograms?.() ?? loadPrograms(load, options, asked.resolve),
+        source &&
+          whileProgramsCome(
+            source,
+            modulesOf(source, load, options.getModule),
+            ground,
+            { asked: asked.promise, admit: (bytes) => admit(bytes, over) },
+          ),
+      ]),
+    options,
+  ).catch((error: unknown) => {
+    // The first disk may still hold the tables. Its release is independent of this failure.
+    counted?.end()
+    throw error
+  })
+}
 /** One that a Worker has made itself has all copies, so it is worth more than a file of the build. */
 const copiesOf = ({ companions = [], fork }: Compiled): number =>
   companions.length === fork?.files ? Infinity : companions.length
@@ -392,7 +423,7 @@ export class System {
     }
   }
   private static async begin(options: FullOptions): Promise<System> {
-    const { signal, counted, core: source, firstPrograms, volume } = options
+    const { signal, counted, core: source, volume } = options
     signal?.throwIfAborted()
     const at = kernelLayout(options)
     // Asked once, because developer tools can change what the browser says. A Worker above that number would have no area.
@@ -401,32 +432,7 @@ export class System {
     const areas = { workers: Math.max(workers, options.warm ?? FEWEST), hasDisk: true }
     // The Workers get the bell before there is a program with an adapter: a later message could miss one that computes or sleeps.
     const bell = { worker: LANES, words: new Int32Array(makeBell()) }
-    const asked = Promise.withResolvers<void>()
-    if (firstPrograms) asked.resolve()
-    const admit = (bytes: number, over: AbortSignal): void => {
-      over.throwIfAborted()
-      counted?.addWasm(bytes / PAGE_BYTES)
-      counted?.add(bell.words.byteLength)
-    }
-    // Side by side: after the programs, the page would wait for the core for as long as it takes to fetch and compile it.
-    const [{ rows, image }, inRust] = await loading(
-      (load, over) =>
-        Promise.all([
-          firstPrograms?.() ?? loadPrograms(load, options, asked.resolve),
-          source &&
-            whileProgramsCome(
-              source,
-              modulesOf(source, load, options.getModule),
-              { at, areas, bell, options },
-              { asked: asked.promise, admit: (bytes) => admit(bytes, over) },
-            ),
-        ]),
-      options,
-    ).catch((error: unknown) => {
-      // The first disk may still hold the tables. Its release is independent of this failure.
-      counted?.end()
-      throw error
-    })
+    const [{ rows, image }, inRust] = await loadPage({ at, areas, bell, options })
     const page: PageSide = inRust ?? {
       kernel: pageInTypeScript(counted?.makeTables(at) ?? newMemory(at), at, bell),
     }
@@ -465,7 +471,12 @@ export class System {
       else {
         cancel?.abort()
         // The disk may already have opened. An externally supplied Worker stays with its owner.
-        void opening?.then(({ own }) => own?.end(), () => {}).catch(options.onError ?? console.error)
+        void opening
+          ?.then(
+            ({ own }) => own?.end(),
+            () => {},
+          )
+          .catch(options.onError ?? console.error)
         void endMemory(options, [lifeLock(pageLock.name)])
       }
       pageLock.release()
