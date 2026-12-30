@@ -45,7 +45,6 @@ import { CheckedCore } from "./checked.ts"
 import type { Dice } from "./dice.ts"
 import { FileRows } from "./file-rows.ts"
 import { OwnPage } from "./own-page.ts"
-import { MAX_FILES } from "./row-layout.ts"
 import { FILES } from "./together-files.ts"
 import type { Neighbour, Side, Step, Subject } from "./together.ts"
 
@@ -89,8 +88,6 @@ const hasContents = ({ type, aux }: Stat): boolean => type === FileType.FILE && 
  */
 class LiveFiles {
   readonly lines: string[] = []
-  /** How the last file or directory that was read is opened, see `leaveClosed`. */
-  opened: number = OpenFlag.READ
   private readonly rows: FileRows
   constructor(
     private readonly tables: LiveTables,
@@ -103,7 +100,6 @@ class LiveFiles {
     this.rows.fill(row, stat)
     this.lines.push(lineOf(path, stat, this.says(path, stat)))
     if (stat.type !== FileType.DIR) return
-    this.opened = OpenFlag.READ | OpenFlag.DIRECTORY
     const { names } = this.disk
     const listed = this.namesIn(path, row)
     const before = names.evicted
@@ -116,7 +112,6 @@ class LiveFiles {
   private says(path: string, stat: Stat): string {
     if (stat.type === FileType.LINK) return ` ${this.rows.linkText(stat.row)}`
     if (!hasContents(stat)) return ""
-    this.opened = OpenFlag.READ
     return contentsOf(this.bytesOf(path, stat))
   }
   private bytesOf(path: string, { row, size }: Stat): Uint8Array {
@@ -171,27 +166,6 @@ export function linesOf(tables: LiveTables, disk: SharedDisk): string[] {
   const live = new LiveFiles(tables, disk)
   live.look("/", ROOT_INO)
   return live.lines
-}
-
-/** Whom a handle belongs to that the first Worker has opened for itself. */
-const FIRST_WORKER = MAX_FILES + WORKER + 1
-/**
- * Leaves a handle in the live tables as a Worker does that has opened one file after another for itself, and closed each. The recorded
- * runs have looked at the volume like that, so the next file that a program opens gets its handle from there. No call of the Rust core
- * opens a file to read it for a Worker, and the rows are read without one, so this says it.
- */
-function leaveClosed({ w, at }: LiveTables, flags: number): void {
-  const free = w[Head.HANDLE_FREE]!
-  const handle = free === 0 ? w[Head.HANDLE_HIGH]! : free
-  if (handle >= at.handles) throw new Error("no handle is free")
-  if (free === 0) w[Head.HANDLE_HIGH] = handle + 1
-  const row = at.handle + handle * HandleField.WORDS
-  const next = w[row + HandleField.NEXT]!
-  w.fill(0, row, row + HandleField.WORDS)
-  w[row + HandleField.FLAGS] = flags
-  w[row + HandleField.OWNER] = FIRST_WORKER
-  w[row + HandleField.NEXT] = free === 0 ? 0 : next
-  w[Head.HANDLE_FREE] = handle
 }
 
 /** So often a call may need the disk. Each time it gets something, so a file of any test here needs fewer. */
@@ -590,7 +564,6 @@ class Disk implements Neighbour {
     const { files } = live
     const look = new LiveFiles(files, this.disk)
     this.bringing(() => look.look("/", ROOT_INO))
-    leaveClosed(files, look.opened)
     const here = this.savedOnes(look.lines)
     const crashed = this.file.crashed(() => false)
     const saved = this.savedOnes(foundIn(crashed, live))
