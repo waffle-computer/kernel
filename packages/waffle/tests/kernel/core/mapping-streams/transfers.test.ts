@@ -1,5 +1,6 @@
 import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
+import { Hand } from "../../../../../../lab/combined/core/cases.ts"
 import { EBADF, EINTR, EIO } from "../../../../core/control/errno.ts"
 import { FdFlag, Open } from "../../../../kernel/abi/wire.ts"
 import { COLD_MAP, InodeField } from "../../../../kernel/core-ts/files/src/shared/layout.ts"
@@ -7,6 +8,7 @@ import { MemoryPart } from "../../../../kernel/core/regions.ts"
 import { Answer, Step } from "../../../../kernel/core/shared-numbers.ts"
 import { Busy, Pages, PartState } from "../../../../kernel/shared-memory/calls.ts"
 import { FileTransfer } from "../../../../kernel/shared-memory/transfer.ts"
+import { Head } from "../../core.ts"
 import { chooseForFile } from "../../scene.ts"
 import { Core } from "../builds.ts"
 import { CREATE } from "../disk-volume.ts"
@@ -153,6 +155,39 @@ inRust("the disk brings what a held call misses, after the part went back", () =
   expect(sizeOf(homes)).toBe(PART)
   expect(file.home.slice(at - 1, at + 5)).toEqual(Uint8Array.of(HOME, NEW, NEW, NEW, NEW, HOME))
   homes.over()
+})
+
+inRust("a write that has to be saved waits for the disk once, after the part went back", () => {
+  for (const [count, isLong] of [
+    [4, false],
+    [LONG, true],
+  ] as const)
+    for (const errno of [0, EIO]) {
+      const homes = mapped(PART, 0, new Hand(true))
+      const { program, file } = homes
+      const { w } = file.h.world.files
+      expect(program.open(PATH, BOTH, FdFlag.SYNC)).toBe(0)
+      const fd = program.opened!
+      toWrite(homes, count)
+      let parks = 0
+      program.onPark = () => {
+        parks++
+        expect(homes.log).toContain("finish")
+        homes.over()
+        const wanted = Atomics.load(w, Head.SYNC_WANT)
+        expect(wanted).not.toBe(Atomics.load(w, Head.SYNC_DONE))
+        Atomics.store(w, Head.SYNC_ERRNO, errno)
+        Atomics.store(w, Head.SYNC_DONE, wanted)
+      }
+      homes.told()
+      expect(program.writeAt(fd, 8)).toBe(errno)
+      expect(parks).toBe(1)
+      expect(homes.log.includes("write_pages")).toBe(isLong)
+      if (errno === 0) expect(program.moved).toBe(count)
+      expect(file.home.slice(8, 8 + count)).toEqual(filled(count, NEW))
+      expect([file.home[7], file.home[8 + count]]).toEqual([HOME, HOME])
+      homes.over()
+    }
 })
 
 inRust(

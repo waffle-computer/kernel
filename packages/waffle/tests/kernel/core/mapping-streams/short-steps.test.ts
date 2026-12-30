@@ -168,32 +168,35 @@ inRust("a read lets go of its file when its list has become too short", () => {
   }
 })
 
-inRust("a read goes on in its file after a handler, also when its pages displace each other", () => {
-  const { homes, program, h, fd, put, changeAfter } = scene()
-  put(fd, FIRST, 2 * STORE_PAGE, 0)
-  const [first, last] = [new ColdFile(h, PATH, 0), new ColdFile(h, PATH, 1)]
-  const core = h.world.kernel.core as RustCore
-  const { let_go } = core.kernel as unknown as Record<"let_go", (caller: number) => number>
-  const waits = onWaits(
-    program,
-    () => first.answer(),
-    () => {
-      first.leave()
-      last.answer()
-    },
-    () => {
-      last.leave()
-      first.answer()
-      // As before a handler. From then on the descriptor counts again.
-      let_go(core.caller(h.task.slot))
-      changeAfter("read_at", Change.DUP)
-    },
-    () => last.answer(),
-  )
-  toRead(homes, 2 * AHEAD)
-  expect(program.readAt(fd, STORE_PAGE - AHEAD)).toBe(0)
-  expect(waits()).toBe(4)
-  expect(program.moved).toBe(2 * AHEAD)
-  expect(firstOther(homes.bytes(2 * AHEAD), FIRST)).toBe(-1)
-  homes.over()
-})
+inRust(
+  "a read goes on in its file after a handler, also when its pages displace each other",
+  () => {
+    const { homes, program, h, fd, put, changeAfter } = scene()
+    put(fd, FIRST, 2 * STORE_PAGE, 0)
+    const [first, last] = [new ColdFile(h, PATH, 0), new ColdFile(h, PATH, 1)]
+    const core = h.world.kernel.core as RustCore
+    const { let_go } = core.kernel as unknown as Record<"let_go", (caller: number) => number>
+    const waits = onWaits(
+      program,
+      () => first.answer(),
+      () => {
+        first.leave()
+        last.answer()
+      },
+      () => {
+        last.leave()
+        first.answer()
+        // As before a handler. From then on the descriptor counts again.
+        let_go(core.caller(h.task.slot))
+        changeAfter("read_at", Change.DUP)
+      },
+      () => last.answer(),
+    )
+    toRead(homes, 2 * AHEAD)
+    expect(program.readAt(fd, STORE_PAGE - AHEAD)).toBe(0)
+    expect(waits()).toBe(4)
+    expect(program.moved).toBe(2 * AHEAD)
+    expect(firstOther(homes.bytes(2 * AHEAD), FIRST)).toBe(-1)
+    homes.over()
+  },
+)
