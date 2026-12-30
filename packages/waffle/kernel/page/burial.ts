@@ -6,7 +6,7 @@ import { pause } from "../../store/disk/web-locks.ts"
 import { loseDisk, type Files, type Kernel } from "../core.ts"
 
 export interface Mortal {
-  readonly worker: Worker
+  readonly worker: Pick<Worker, "terminate">
   /** Its number in the kernel. In the lock it is one more. */
   readonly number: number
   /** Proof that it is gone: its Web Lock was free. */

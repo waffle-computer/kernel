@@ -37,7 +37,7 @@ import {
 } from "../lane/messages.ts"
 import { reservedFor } from "../worker/settled.ts"
 import type { KnownMemory } from "../worker/shared-images.ts"
-import { KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
+import { KeptLock, type Locks } from "../../store/disk/web-locks.ts"
 import { brokenTable } from "./own/broken-table.ts"
 import { type Burial, Undertaker } from "./burial.ts"
 import { EBADF, ENODEV } from "../abi/wire.ts"
@@ -392,7 +392,7 @@ export class System {
     )
     this.locks = options.locks ?? navigator.locks
     this.holders = new TableHolders(this.locks)
-    if (this.disk) this.holdsTables(lifeLock(pageLock.name))
+    if (this.disk) this.diskJoined()
   }
 
   get disk(): Worker | undefined {
@@ -612,13 +612,17 @@ export class System {
       core: options.host?.core,
     }
     let hasBegun = false
-    const onGoAhead = (): void => void (hasBegun = true)
+    const onGoAhead = (): void => {
+      hasBegun = true
+      this.holders.joined(lifeLock(life))
+    }
     const onSent = (): void => this.holdsTables(lifeLock(life))
     try {
       const source = options.sources.disk
       const quiet = { ...options, source, tellStage: undefined, signal, onSent, onGoAhead }
       return await startOwnDisk(setup, pageLock, quiet)
     } catch (error) {
+      this.holders.ended(lifeLock(life))
       if (hasBegun || this.stopped) throw error
       const news = error instanceof NeedsReload ? error : this.keeperStarts.failed(error)
       if (news !== undefined) this.tellFailure(news)
@@ -743,8 +747,19 @@ export class System {
     counted.sentToWorker()
     this.holders.add(lockName)
   }
+  /** It has opened the volume with its lock. */
+  private diskJoined(): void {
+    const life = lifeLock(this.pageLock.name)
+    this.holdsTables(life)
+    this.holders.joined(life)
+  }
+  private endWorker({ worker, lockName }: Remote): void {
+    worker.terminate()
+    this.holders.ended(lockName)
+  }
   private welcome(remote: Remote): void {
     remote.works = true
+    this.holders.joined(remote.lockName)
     this.buffers?.welcome(remote)
     this.starts.succeeded()
     this.sayRoom()
@@ -797,7 +812,7 @@ export class System {
   }
   /** It runs nothing and never will. */
   private drop(remote: Remote): void {
-    remote.worker.terminate()
+    this.endWorker(remote)
     this.forkFiles.forget(remote.worker)
     if (this.remotes.get(remote.number) !== remote) return
     this.remotes.delete(remote.number)
@@ -869,16 +884,18 @@ export class System {
       return await this.bury(remote, mark)
     } catch (error) {
       // As when a table is broken. The end of the system ends only the Workers in the list, and this one has left that.
-      worker.terminate()
+      this.endWorker(remote)
       throw error
     }
   }
   /** What needs the tables, and the lock. */
-  private async bury({ worker, number, lockName }: Remote, mark: boolean): Promise<Burial> {
+  private async bury(remote: Remote, mark: boolean): Promise<Burial> {
+    const { number, lockName } = remote
     this.sayRoom()
     // A Worker looks at this once it has its lock. So whoever finds the lock free from here on has the proof: the Worker
     // is gone, or it never began and won't.
     this.kernel.allow(number, NO_BIRTH)
+    const worker = { terminate: () => this.endWorker(remote) }
     if (!mark) worker.terminate()
     const target = { worker, number, gone: this.holders.whenGone(lockName) }
     const burial = await (mark ? this.undertaker.condemn(target) : this.undertaker.find(target))
@@ -894,7 +911,7 @@ export class System {
   private async watchOver(remote: Remote): Promise<void> {
     const { number, lockName } = remote
     try {
-      await whenReleased(this.locks, lockName, this.ended.signal)
+      await this.holders.watch(lockName, this.ended.signal)
       if (this.isEnding || this.remotes.get(number) !== remote) return
       if (number === HOME || number === LANES) this.lost.add(number)
       const error = new Error(`Worker ${number} has ended by itself, and its programs with it`)
@@ -1221,8 +1238,9 @@ export class System {
     this.endWorkers()
   }
   private endWorkers(): void {
-    for (const { worker, number, settle } of this.remotes.values()) {
-      worker.terminate()
+    for (const remote of this.remotes.values()) {
+      const { worker, number, settle } = remote
+      this.endWorker(remote)
       settle(true)
       this.forkFiles.forget(worker)
       this.fail(this.givenUp, number)
@@ -1283,7 +1301,10 @@ function holdersOf(
   { name }: KeptLock,
 ): TableHolders {
   const holders = new TableHolders(locks)
-  if (volume) holders.add(lifeLock(name))
+  if (!volume) return holders
+  // A disk Worker that failed to start was ended before anybody heard of that.
+  holders.add(lifeLock(name))
+  holders.ended(lifeLock(name))
   return holders
 }
 interface OpenFiles {
