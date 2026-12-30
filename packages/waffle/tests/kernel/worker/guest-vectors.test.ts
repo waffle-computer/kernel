@@ -560,6 +560,8 @@ inRust("reads and writes in pieces read their list and their bytes once, at a pl
       expect(by.seek(seat.proc, fd, 0, Whence.SET)).toBe(0)
       const into = [args.output("into one", short), args.output("into two", long)]
       const wanted = args.list("wanted", [into[0]!, short], [into[1]!, long])
+      // The write has left the same number there.
+      new DataView(io.memory.buffer).setInt32(count, NO_COUNT, true)
       const read = io.call(isAtPlace ? PREAD : READ, [fd, wanted, 2, ...place, count])
       expect([read.answer, args.word(count), read.readOutputs]).toEqual([0, all.length, []])
       expect(read.reached.filter((name) => name.startsWith("slow."))).toEqual([])
@@ -568,6 +570,25 @@ inRust("reads and writes in pieces read their list and their bytes once, at a pl
       expect(by.seek(seat.proc, fd, 0, Whence.CUR)).toBe(isAtPlace ? 0 : all.length)
       expect(broken(world)).toEqual([])
     }
+})
+inRust("a write to a pipe goes on behind an empty piece", () => {
+  const world = makeWorld()
+  const [reads, writes] = world.by.pipe(world.seat.proc)
+  const io = new GuestReads(world, [WRITE], { changes: false })
+  const { args } = io
+  const texts = ["one ", "", "two ", "three"]
+  const parts = texts.map((one, i) => args.payload(`${i}`, new TextEncoder().encode(one)))
+  const pieces = parts.map((at, i) => [at, texts[i]!.length] as const)
+  const [list, count] = [args.list("list", ...pieces), args.output("count", 4)]
+  const write = io.look(WRITE, [writes, list, pieces.length, count], { through: parts })
+  expect([write.answer, args.word(count)]).toEqual([0, texts.join("").length])
+  // Nobody needs the address of a piece that is empty.
+  expect([write.repeated, write.unread]).toEqual([[], ["list"]])
+  expect(write.reached.filter((name) => name.startsWith("slow."))).toEqual([])
+  const into = new Uint8Array(100)
+  const came = world.by.read(world.seat.proc, reads, into)
+  expect(text(into.subarray(0, came))).toBe(texts.join(""))
+  expect(broken(world)).toEqual([])
 })
 inRust("nothing goes into a pipe or comes out of it when a piece is outside the memory", () => {
   const s = new Changing()
