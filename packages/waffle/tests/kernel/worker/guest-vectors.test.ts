@@ -590,6 +590,32 @@ inRust("a write to a pipe goes on behind an empty piece", () => {
   expect(text(into.subarray(0, came))).toBe(texts.join(""))
   expect(broken(world)).toEqual([])
 })
+/** Each of the four calls, the ones with a place at the start of the file. */
+const MOVES = [
+  [READ, []],
+  [PREAD, [0n]],
+  [WRITE, []],
+  [PWRITE, [0n]],
+] as const
+inRust("nothing moves when only the place for the count is outside the memory", () => {
+  const POSITION = 3
+  for (const [name, place] of MOVES)
+    for (const outside of OUTSIDE) {
+      const s = new Changing()
+      const pipe = s.pipe()
+      const fd = s.file()
+      expect(s.world.by.seek(s.task, fd, POSITION, Whence.SET)).toBe(POSITION)
+      const { list } = listOf(s, [[s.args.payload("bytes", payload(4)), 4]])
+      const [memory, file] = [s.own.slice(), s.world.root.read(ON_FILE).slice()]
+      const what = `${name}, the count at ${outside}`
+      const answer = s.call(name, fd, list, 1, ...place, outside)
+      expect([what, answer, s.isLeftToOthers]).toEqual([what, EFAULT, false])
+      expectBytes(what, s.own, memory)
+      expectBytes(what, s.world.root.read(ON_FILE), file)
+      expect([what, s.position(fd)]).toEqual([what, POSITION])
+      s.expectNextIsNew(what, pipe)
+    }
+})
 inRust("nothing goes into a pipe or comes out of it when a piece is outside the memory", () => {
   const s = new Changing()
   const pipe = s.pipe()
