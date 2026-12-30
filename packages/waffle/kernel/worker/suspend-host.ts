@@ -147,6 +147,7 @@ export class SuspendHost extends Host {
     this.listener.close()
     this.turns.close()
     clearTimeout(this.restTimer)
+    this.stopObserving(this.kernel.mutex.isRetired)
   }
 
   override describe(): string {
