@@ -9,6 +9,9 @@ import { LOCKED, replaceLocked, requireRanges } from "./locked-file.ts"
 import { requiredVolumes } from "./volume-calls.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { PageFileRows } from "../../../kernel/core/page-file-rows.ts"
+import { comparisonKernel, completed } from "../host-reply.ts"
+import type { HostCalls } from "../../../kernel/core/host-calls.ts"
+import type { Scheduler } from "../../../kernel/core/host/scheduler.ts"
 import { setProcessWord, endProcess, forkChild } from "../processes.ts"
 import { ALL_ROOM, giveMemory, GROWTH_LIMITS, needs, memoryCalls } from "../given-memory.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
@@ -39,6 +42,8 @@ import {
   G,
   Job,
   KEPT_BLOCKS,
+  M,
+  MEMORY_BASE,
   MOST_PROCS,
   NONE,
   P,
@@ -74,7 +79,7 @@ import {
   STOPS,
   tryAll,
 } from "../../../../../lab/combined/core/stops.ts"
-import { BLOCK_BASE, Proc } from "../core.ts"
+import { BLOCK_BASE, type Kernel, Proc } from "../core.ts"
 import {
   copyInto,
   copyOf,
@@ -97,7 +102,7 @@ import {
   WORKER,
   type World,
 } from "../world.ts"
-import { lockFifoInTypeScript } from "../in-typescript.ts"
+import { comparisonFiles, lockFifoInTypeScript } from "../in-typescript.ts"
 import { toRead, toWrite } from "./polling.ts"
 import { auditAdded, Command, dropOldNotes, FIFO, Flock, makeFifo } from "./added.ts"
 import {
@@ -113,6 +118,7 @@ import {
   handles,
   joinApp,
   fillAt,
+  fillText,
   fstat,
   kill,
   killGroup,
@@ -125,6 +131,7 @@ import {
   mkfifo,
   moved,
   openAs,
+  parking,
   pipe,
   poll,
   read,
@@ -277,7 +284,10 @@ function dropRanges({ task, world: { kernel } }: Hand, inode: number): void {
   requireRanges(kernel, task.slot, inode, 2)
   if (kernel.core) {
     if (!kernel.core.unlockRanges(task.slot, inode)) throw new Error("no unlock reply")
-  } else kernel.update(() => addedTo(kernel).locks.descriptorClosed(task.slot, NONE, inode))
+  } else {
+    const own = comparisonKernel(kernel)
+    own.update(() => addedTo(own).locks.descriptorClosed(task.slot, NONE, inode))
+  }
   requireRanges(kernel, task.slot, inode, 0)
 }
 /** A signal waits for the caller, and the call that it makes next ends with that. */
@@ -399,6 +409,101 @@ function worksWhereNamesCome(h: Hand): void {
   chdir(h, NAMES_COME)
   thread(h, true)
 }
+const DOOR = "door"
+/** Where a call in a program with threads keeps its files. */
+const KEPT = [P.Uses, P.UsesToo] as const
+/** The page brings a FIFO when a call first wants it, and the call goes on. */
+function bringsDoor(h: Hand): void {
+  const { files, wakes } = h.world
+  files.questions.tell = (question) => {
+    parking.park = () => {
+      parking.park = undefined
+      makeFifo(h.other, `${NAMES_COME}/${DOOR}`)
+      if (!h.other.files.questions.answer(question, 0)) throw new Error("nobody asks any more")
+      wakes.wakeProcess(h.task.slot)
+    }
+  }
+}
+/**
+ * A thread opens a FIFO by a name that the page has to bring, and then waits for the other end. By then its call has the directory in
+ * which the path begins, and the FIFO. Another thread has left the directory, and a program that writes waits for room. So nobody else
+ * has either file. Answers their rows.
+ */
+function keepsTwo(h: Hand): readonly number[] {
+  const { kernel, files } = h.world
+  const { slot, pid } = h.task
+  worksWhereNamesCome(h)
+  const works = (): void => {
+    const errno = chdir(h, "/open")
+    if (errno !== 0) throw new Error(`chdir: ${errno}`)
+  }
+  const writer = child(h)
+  going(h, works, writer)
+  bringsDoor(h)
+  try {
+    waits(() => openAs(h, DOOR, Rights.READ))
+  } finally {
+    parking.park = undefined
+    files.questions.tell = undefined
+  }
+  going(h, works, makeTask(kernel.nextThread(slot), pid, slot))
+  going(h, () => fillsDoor(h), writer)
+  const kept = KEPT.map((word) => kernel.proc(slot, word) - 1)
+  for (const file of kept)
+    if (file === NONE || kernel.fileWord(file, F.Refs) !== 1)
+      throw new Error(`the call alone should keep two files, and not ${kept.join()}`)
+  return kept
+}
+function fillsDoor(h: Hand): void {
+  const fd = openAs(h, `${NAMES_COME}/${DOOR}`, Rights.WRITE)
+  if (fd !== 0) throw new Error(`the FIFO has no reader: ${fd}`)
+  waits(() => {
+    while (fill(h, fd, PAGE) === 0);
+    return NONE
+  })
+}
+function letsGoOfBoth(h: Hand): void {
+  const { kernel, programs } = h.world
+  programs.releaseFiles(h.task.slot)
+  if (KEPT.some((word) => kernel.proc(h.task.slot, word) !== 0))
+    throw new Error("the call still keeps a file")
+  if (LAST.files.some((file) => kernel.fileWord(file, F.Refs) !== 0))
+    throw new Error("a file is still open")
+}
+const OLD_NAME = "its-old-name"
+function givesName(h: Hand, name: string): void {
+  const length = fillText(h, name)
+  const errno = write(h, 0, length)
+  if (errno !== 0 || moved(h) !== length) throw new Error(`the name was not written: ${errno}`)
+  const now = h.world.kernel.commands.of(h.task.slot).name
+  if (now !== name) throw new Error(`the process is called "${now}" and not "${name}"`)
+}
+/** The caller has a name of its own, and the file open that says it. */
+function isNamed(h: Hand): void {
+  h.addProc()
+  const opens = (): void => {
+    const fd = h.open("/proc/self/comm", { write: true })
+    if (fd !== 0) throw new Error(`expected the first descriptor for the name, got ${fd}`)
+  }
+  opens()
+  givesName(h, OLD_NAME)
+  if (h.world.five.close(0) !== 0) throw new Error("the name did not close")
+  opens()
+}
+/** What the page reads of a file of `/proc`, without a program. */
+function readForPage(h: Hand): void {
+  const { kernel, files } = h.world
+  const handle = h.row(0, F.Target)
+  const core = kernel.core as RustCore | undefined
+  if (core) {
+    const text = core.textOf(handle)
+    if (!(text instanceof Uint8Array) || text.length === 0) throw new Error(`no text: ${text}`)
+    return
+  }
+  const into = new Uint8Array(100)
+  const length = new Proc(comparisonKernel(kernel), comparisonFiles(files)).readAt(handle, into, 0)
+  if (!(length > 0)) throw new Error(`no text: ${length}`)
+}
 /** A file of `/proc` that is the same at every try. */
 function aText(h: Hand): void {
   h.addProc()
@@ -422,11 +527,54 @@ const SECOND_MAPPED = (7 + 1024) * 4096
 const NEXT = { path: "/bin/next", args: new Uint8Array(3), name: "next" }
 const START = { kind: Job.Exec, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
 /** The thread or the process that a case has made. */
-const LAST: { at: number; pid: number } = { at: NONE, pid: 0 }
+const LAST: { at: number; pid: number; files: readonly number[] } = { at: NONE, pid: 0, files: [] }
 function aChild(h: Hand): void {
   const { slot, pid } = child(h)
   LAST.at = slot
   LAST.pid = pid
+}
+/** Only a memory of the caller is there in these cases, and it is the first one. */
+const MEMORY = 0
+/** Rust says when it is done. */
+function changeMemory(
+  kernel: Scheduler,
+  what: string,
+  change: (host: HostCalls | Kernel) => boolean | void,
+): void {
+  const { core } = kernel
+  if (core) completed(change(core), what)
+  else change(comparisonKernel(kernel))
+}
+function expectSize(kernel: Scheduler, expected: number): void {
+  const { size, counts } = kernel.memoryAt(MEMORY)
+  if (size !== expected || counts !== expected)
+    throw new Error(`the memory has ${size} pages and counts ${counts} instead of ${expected}`)
+}
+function grows({ world: { kernel } }: Hand, pages: number): void {
+  const { size } = kernel.memoryAt(MEMORY)
+  const host = kernel.core ?? comparisonKernel(kernel)
+  completed(host.countGrowth(MEMORY, pages, GROWTH_LIMITS), "count the pages")
+  expectSize(kernel, size + pages)
+}
+function didNotGrow({ world: { kernel } }: Hand, pages: number): void {
+  const { size } = kernel.memoryAt(MEMORY)
+  changeMemory(kernel, "take the pages back", (host) => host.undoGrowth(MEMORY, pages))
+  expectSize(kernel, size - pages)
+}
+function learns({ world: { kernel } }: Hand): void {
+  const { worker, words } = kernel
+  const known = MEMORY_BASE + MEMORY * M.WORDS + M.Known + (worker >>> 5)
+  const own = 1 << (worker & 31)
+  if (words[known]! & own) throw new Error("this Worker knows the memory already")
+  changeMemory(kernel, "learn the memory", (host) => host.learnMemory(MEMORY))
+  if (!(words[known]! & own)) throw new Error("this Worker does not know the memory")
+}
+function lends({ task: { slot }, world: { kernel } }: Hand, child: number): void {
+  const memory = kernel.memoryOf(slot)
+  if (memory === NONE) throw new Error("there is nothing to lend")
+  changeMemory(kernel, "lend the memory", (host) => host.passMemory(slot, child))
+  if (kernel.memoryOf(slot) !== NONE || kernel.memoryOf(child) !== memory)
+    throw new Error(`process ${child} did not get the memory`)
 }
 /** Room for a memory that nobody has made. */
 function keepsOne({ world: { kernel }, task }: Hand): void {
@@ -1135,32 +1283,11 @@ const single: Readonly<Record<string, Stop>> = {
   },
   "read it for the page": {
     prepare: theLoad,
-    call: (h) => {
-      const { kernel, files } = h.world
-      const handle = h.row(0, F.Target)
-      const core = kernel.core as RustCore | undefined
-      return core
-        ? core.textOf(handle)
-        : new Proc(kernel, files).readAt(handle, new Uint8Array(100), 0)
-    },
+    call: readForPage,
     several: true,
   },
-  "give a process a name": {
-    prepare: (h) => {
-      h.addProc()
-      h.world.kernel.commands.rename(h.task.slot, "its-old-name")
-      h.open("/proc/self/comm", { write: true })
-    },
-    call: (h) => write(h, 0, 5),
-  },
-  "take the name of a process away": {
-    prepare: (h) => {
-      h.addProc()
-      h.world.kernel.commands.rename(h.task.slot, "its-old-name")
-      h.open("/proc/self/comm", { write: true })
-    },
-    call: (h) => write(h, 0, 0),
-  },
+  "give a process a name": { prepare: isNamed, call: (h) => givesName(h, "fresh") },
+  "take the name of a process away": { prepare: isNamed, call: (h) => givesName(h, "") },
   mkdir: { call: (h) => mkdir(h, "/open/more") },
   "mkdir with a long name, where others were": {
     prepare: (h) => {
@@ -1540,16 +1667,11 @@ const single: Readonly<Record<string, Stop>> = {
     },
     call: (h) => going(h, () => threadExit(h), makeTask(LAST.at, h.task.pid, h.task.slot)),
   },
-  // One is the last end of a pipe, which has to tell the other end.
+  // One is the last reader of a FIFO, which has to tell the writer.
   "let go of the two files of a call": {
-    prepare: (h) => {
-      const { by, kernel } = h.world
-      pipe(h)
-      const files = [0, h.open("/etc/passwd")]
-      for (const fd of files) kernel.useFile(h.task.slot, fd)
-      for (const fd of files) by.close(h.task, fd)
-    },
-    call: (h) => h.world.programs.releaseFiles(h.task.slot),
+    prepare: (h) => void (LAST.files = keepsTwo(h)),
+    call: letsGoOfBoth,
+    wakes: true,
   },
   "close the program that was read": {
     prepare: (h) => runsFile(h.world, h.task.slot),
@@ -1781,11 +1903,11 @@ const single: Readonly<Record<string, Stop>> = {
   },
   "count a memory before it grows": {
     prepare: (h) => void giveMemory(h.world.kernel, h.task.slot, 100),
-    call: (h) => h.world.kernel.countGrowth(0, 6, GROWTH_LIMITS),
+    call: (h) => grows(h, 6),
   },
   "a memory did not grow": {
     prepare: (h) => void giveMemory(h.world.kernel, h.task.slot, 100, 7),
-    call: (h) => h.world.kernel.undoGrowth(0, 2),
+    call: (h) => didNotGrow(h, 2),
   },
   "give a memory back": {
     prepare: (h) => void giveMemory(h.world.kernel, h.task.slot, 100),
@@ -1795,14 +1917,14 @@ const single: Readonly<Record<string, Stop>> = {
     prepare: ({ task, world: { at, kernel, tasks } }) => {
       giveMemory(newWorker(kernel.memory, at, OTHER, tasks).kernel, task.slot, 100)
     },
-    call: (h) => h.world.kernel.learnMemory(0),
+    call: learns,
   },
   "lend a memory to a child": {
     prepare: (h) => {
       aChild(h)
       giveMemory(h.world.kernel, h.task.slot, 100)
     },
-    call: (h) => h.world.kernel.passMemory(h.task.slot, LAST.at),
+    call: (h) => lends(h, LAST.at),
   },
   setpgid: { prepare: aChild, call: (h) => setpgid(h, LAST.pid, LAST.pid) },
   setsid: {
@@ -1960,7 +2082,7 @@ const ends: Readonly<Record<string, End>> = {
       h.open("/etc")
       const { kernel } = h.world
       if (kernel.core) locksAll(h, 0)
-      else lockFifoInTypeScript(h.world, addedTo(kernel).locks, 0)
+      else lockFifoInTypeScript(h.world, addedTo(comparisonKernel(kernel)).locks, 0)
       const watching = new Watching(h)
       watching.control(watching.create(), Ctl.ADD, 0)
       // It keeps the epoll, and not the file that is watched.
@@ -2347,7 +2469,7 @@ async function tryEnd(
     if (gone !== undefined) await judge.kernel.revive(gone)
     // Once the first process has ended, the page ends whoever hasn't been told, again and again. From the second time on nothing changes.
     const times = live.kernel[G.Over] === 0 ? 0 : 2
-    for (let time = 0; time < times; time++) judge.kernel.endEverybody()
+    for (let time = 0; time < times; time++) judge.processes.endEverybody()
     return comparable(live)
   }
   restore(live, before)
@@ -2485,12 +2607,12 @@ const ONLY_IN_RUST = new Set([
 interface Finishing {
   finishClosed(): void
 }
-/** After the undo comes what a Worker does whose neighbour is lost: it closes the files that were closed halfway. */
+/** After the undo comes what a Worker does whose neighbour is lost. In TypeScript it closes the files that were closed halfway. */
 const undo = repair.with
 repair.with = (judge, gone) => {
   undo(judge, gone)
   eventsOf(judge)
-  finishClosed(judge)
+  if (!judge.kernel.core) finishClosed(judge)
   takeBlockBack(judge)
 }
 /** How the kernel names a Worker that has a block, behind the processes and the pipes. */
@@ -2516,8 +2638,10 @@ const CLOSES_LATER = new Set([
   "close a socket that is watched, while somebody has a lock on a file",
   "close a FIFO that is watched from both ends",
 ])
-const finishClosed = ({ kernel }: World): void =>
-  kernel.update(() => (kernel as unknown as Finishing).finishClosed())
+function finishClosed({ kernel }: World): void {
+  const own = comparisonKernel(kernel)
+  own.update(() => (own as unknown as Finishing).finishClosed())
+}
 
 /** Every `of`-th case, or the one that is named. */
 export async function stopped(
