@@ -28,7 +28,7 @@ pub extern "C" fn undo_allocation(
     let (me, mut outside) = begin(caller);
     let ms = host::now(&outside);
     edit(&mut outside, me.worker, |edit| {
-        let inode = target_of(me, fd, Step(step::LATER))?.inode;
+        let inode = target_of(Some(edit.quiet()), me, fd, Step(step::LATER))?.inode;
         let row = inode.row();
         if !row.contents().is(contents) {
             return Ok::<_, Refusal>(());

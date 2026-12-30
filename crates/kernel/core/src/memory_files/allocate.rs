@@ -67,7 +67,7 @@ pub extern "C" fn allocate(
         if end > LARGEST {
             return Err(Errno::EFBIG.into());
         }
-        let target = target_of(me, fd, step)?;
+        let target = target_of(Some(edit.quiet()), me, fd, step)?;
         let inode = target.inode;
         let request = Request {
             inode,

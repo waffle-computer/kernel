@@ -1,7 +1,6 @@
 //! A seal belongs to the inode. Each mutation checks it under the lock that
 //! publishes the change, including after a wait for pages.
 use super::object;
-use crate::attributes::node_behind;
 use crate::calls::{Caller, begin};
 use abi::layout::{Errno, FileKind, store};
 use abi::{Answer, Refusal, Small};
@@ -62,12 +61,12 @@ pub extern "C" fn add_seals(caller: u32, fd: i32, bits: u32) -> Answer {
 }
 
 #[inline(never)]
-fn sealable(_: Quiet, caller: u32, fd: i32, adding: bool) -> Packed<Result<InodeId, Refusal>> {
-    Packed::new(inode_of(Caller::of(caller), fd, adding))
+fn sealable(quiet: Quiet, caller: u32, fd: i32, adding: bool) -> Packed<Result<InodeId, Refusal>> {
+    Packed::new(inode_of(quiet, Caller::of(caller), fd, adding))
 }
 
 #[inline(always)]
-fn inode_of(me: Caller, fd: i32, adding: bool) -> Result<InodeId, Refusal> {
+fn inode_of(quiet: Quiet, me: Caller, fd: i32, adding: bool) -> Result<InodeId, Refusal> {
     let file = me.file(fd)?;
     if !file.kind().is(FileKind::Regular) {
         return Err(Errno::EINVAL.into());
@@ -75,7 +74,7 @@ fn inode_of(me: Caller, fd: i32, adding: bool) -> Result<InodeId, Refusal> {
     if adding && !file.flags().get().may_write() {
         return Err(Errno::EPERM.into());
     }
-    let Node::Stored(inode) = node_behind(file)? else {
+    let Node::Stored(inode) = file.open_handle(quiet).open_node(quiet) else {
         return Err(Errno::EINVAL.into());
     };
     if inode.row().volume().is(store::FIRST_VOLUME) {
@@ -152,7 +151,8 @@ pub extern "C" fn finish_memfd(caller: u32, fd: i32) -> Answer {
         if !file.kind().is(FileKind::Regular) || !file.flags().get().may_write() {
             return Err(Errno::EBADF.into());
         }
-        let Node::Stored(inode) = node_behind(file)? else {
+        let handle = file.open_handle(locked.quiet());
+        let Node::Stored(inode) = handle.open_node(locked.quiet()) else {
             return Err(Errno::EINVAL.into());
         };
         let row = object(locked.quiet(), inode)
@@ -161,7 +161,7 @@ pub extern "C" fn finish_memfd(caller: u32, fd: i32) -> Answer {
         if !file.refs().is(1) || !inode.row().opens().is(1) {
             return Err(Errno::EBUSY.into());
         }
-        let handle = file.handle().get().ok_or(Errno::EBADF)?.row();
+        let handle = handle.row();
         add_to(
             locked,
             row,
