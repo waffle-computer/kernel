@@ -1,6 +1,6 @@
 //! `fsync`, `fdatasync` and `sync`. The disk Worker saves everything together, so each of these waits until it has saved what there was
 //! when the call began, whatever file that is in. A file that is only in memory has nothing to wait for, as on Linux.
-use crate::calls::{Behind, Caller, begin};
+use crate::calls::{ANOTHER_BY_NOW, Behind, Caller, begin, handle_of, node_at};
 use crate::waits::wait_on;
 use abi::layout::{DiskState, Durable, Errno, store};
 use abi::{LongAnswer, Numbered, Refusal, Reply, Stop};
@@ -15,10 +15,9 @@ use ground::tables::store::head;
 #[unsafe(no_mangle)]
 pub extern "C" fn save(caller: u32, fd: i32) -> LongAnswer {
     let me = Caller::of(caller);
-    let is_for_disk = if me.is_alone() {
-        is_open_for_disk(me, fd)
-    } else {
-        look_locked(caller, fd).unpack()
+    let is_for_disk = match me.is_alone().then(|| is_open_for_disk(None, me, fd)) {
+        None | Some(Err(ANOTHER_BY_NOW)) => look_locked(caller, fd).unpack(),
+        Some(told) => told,
     };
     match is_for_disk {
         Ok(true) => ask(caller),
@@ -44,17 +43,16 @@ const NOTHING: u64 = 0;
 #[inline(never)]
 fn look_locked(caller: u32, fd: i32) -> Packed<Result<bool, Refusal>> {
     let (me, mut outside) = begin(caller);
-    Packed::new(lock::with(&mut outside, me.worker, |_| {
-        is_open_for_disk(me, fd)
+    Packed::new(lock::with(&mut outside, me.worker, |locked| {
+        is_open_for_disk(Some(locked.quiet()), me, fd)
     }))
 }
 /// Whether the file is in the volume that a disk can have. The others are only in memory, and nobody can save what is in `/proc`.
 #[inline(always)]
-fn is_open_for_disk(me: Caller, fd: i32) -> Result<bool, Refusal> {
+fn is_open_for_disk(quiet: Option<Quiet>, me: Caller, fd: i32) -> Result<bool, Refusal> {
     let file = me.file(fd)?;
-    Behind::of(file.kind().get()).stored_or(Errno::EINVAL)?;
-    let handle = file.handle().get().ok_or(Refusal::NotHere)?;
-    match handle.row().node().get().ok_or(Refusal::NotHere)? {
+    Behind::of(file.kind().get()).stored_or(quiet, file, Errno::EINVAL)?;
+    match node_at(quiet, handle_of(quiet, file)?)? {
         Node::Stored(inode) => Ok(inode.row().volume().is(store::FIRST_VOLUME)),
         Node::Computed(_) => Err(Errno::EINVAL.into()),
     }

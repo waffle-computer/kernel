@@ -42,7 +42,7 @@ function openUploads() {
   slot.instance = new env.VideoEncoder!({ output: () => {}, error: () => {} })
   slot.state = MediaCodecState.CONFIGURED
   const write = () => arena.guestAllocateAndWrite(new Uint8Array(FRAME_BYTES), () => undefined)
-  const seen: { status: number; roomAtReply: boolean }[] = []
+  const seen: { opcode: number; status: number; roomAtReply: boolean }[] = []
   const ctx: UploadDispatchContext = {
     connectionKey: "program",
     uploadArena: arena,
@@ -54,7 +54,7 @@ function openUploads() {
     emit: (reply: EncodeMediaReplyInput) => {
       const claimed = write()
       if (claimed.ok) arena.serviceConsumeUpload(claimed.handle.slotId, claimed.handle.generation)
-      seen.push({ status: reply.status, roomAtReply: claimed.ok })
+      seen.push({ opcode: reply.opcode, status: reply.status, roomAtReply: claimed.ok })
       return true
     },
     reapReleasedRanges: () => {},
@@ -82,7 +82,7 @@ for (const [name, meta, status] of [
   test(`the space of ${name} is free when the reply to SUBMIT_FRAME comes`, () => {
     const { ctx, seen, command, fill } = openUploads()
     handleSubmitFrame(ctx, command(MediaCommandOpcode.SUBMIT_FRAME, { ...fill(), ...meta }))
-    expect(seen).toEqual([{ status, roomAtReply: true }])
+    expect(seen).toEqual([{ opcode: MediaReplyOpcode.SUBMIT_ACK, status, roomAtReply: true }])
   })
 }
 
@@ -96,7 +96,10 @@ for (const [name, dstOffset, final, status] of [
     handleBeginFrameUpload(ctx, command(MediaCommandOpcode.BEGIN_FRAME_UPLOAD, {}))
     const strip = { ...fill(), dstOffset, final }
     handleUploadFrameStrip(ctx, command(MediaCommandOpcode.UPLOAD_FRAME_STRIP, strip))
-    expect(seen.at(-1)).toEqual({ status, roomAtReply: true })
+    expect(seen).toEqual([
+      { opcode: MediaReplyOpcode.UPLOAD_READY, status: 0, roomAtReply: true },
+      { opcode: MediaReplyOpcode.STRIP_ACK, status, roomAtReply: true },
+    ])
   })
 }
 
@@ -194,8 +197,9 @@ for (const [name, opcode] of [
       program.codecs.pendingCopies[0]!.resolve()
       expect(await program.notices()).toEqual([second!])
       program.codecs.deferCopyTo = false
-      await program.send([MediaCommandOpcode.READ_FRAME, readB])
-      expect(program.codecs.pendingCopies.length).toBe(1)
+      const [read] = await program.send([MediaCommandOpcode.READ_FRAME, readB])
+      expect(read).toMatchObject({ opcode: MediaReplyOpcode.READ_DONE, status: 0 })
+      expect(read!.meta).toMatchObject({ codecId: second, outputId: frameB })
       expect(await program.notices()).toEqual([])
     } finally {
       await program.owner.dispose()

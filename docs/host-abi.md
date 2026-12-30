@@ -127,8 +127,15 @@ is held until it is released and its ranges are read. The limit applies to input
 accepted still delivers its outputs, so more than 8 can be held for a while, most of all during a
 flush. After `-EAGAIN`, release outputs or wait for replies, then send the same chunk again. When
 there is room for it, the reply `CODEC_READY` (5118) with the codec's ID comes, also if the decoder
-gave no output. Encoders do the same for `SUBMIT_FRAME`, which they also refuse while the 30 MiB
-below are full.
+gave no output. Encoders do the same for `SUBMIT_FRAME`. All codecs, also decoders, refuse input while
+the 30 MiB below are full.
+
+A refused chunk is sent again as it is. A refused frame has lost its place, so its bytes have to be
+sent again too:
+
+- After a refused `SUBMIT_FRAME`, write the frame with `arena_write` again and submit the new range.
+- When the last `UPLOAD_FRAME_STRIP` is refused, the whole upload is dropped. Start with
+  `BEGIN_FRAME_UPLOAD` again and send every strip.
 
 `CODEC_READY` is a hint that some of the work refused with `-EAGAIN` fits now. It doesn't belong to a
 command, so its request ID is 0, and it doesn't say which work it means. When it comes, send all

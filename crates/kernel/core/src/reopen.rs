@@ -74,9 +74,9 @@ fn open_anew(
         | Behind::Socket
         | Behind::Watching
         | Behind::Process => return Err(Errno::ENXIO.into()),
-        // The walk goes on to the file of these.
+        // The walk has gone on to the file of these, with the same lock.
         Behind::Store | Behind::Fifo | Behind::Folder | Behind::Elsewhere => {
-            return Err(Refusal::NotHere);
+            row.broken(ground::Place::InvalidOpenFileKind)
         }
     };
     Ok(open_named(locked, me.number(), name, flags, closes, takes).unpack()?)
