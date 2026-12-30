@@ -19,7 +19,7 @@ import { CheckedCore } from "./checked.ts"
 import { eventsOf } from "./eventful.ts"
 import { coreFile } from "./files.ts"
 import { ColdFile } from "./cold-file.ts"
-import { type Cases, type Findings, hearOf, isInRust, runCases } from "./findings.ts"
+import { type Cases, type Findings, hearOf, isInRust, runCases, setFileWord } from "./findings.ts"
 import { Image, programOf } from "./image.ts"
 import { BUFFER, Program } from "./program.ts"
 import {
@@ -86,6 +86,11 @@ function longFile(): { h: Hand; reader: Program; child: Program; fd: number } {
   reader.seekTo(fd, 0)
   child.by = childOf(h, h.task, WORKER)
   return { h, reader, child, fd }
+}
+/** What `child` hears while the other program is in the middle of a call. */
+function sizeOf({ world }: Hand, { by }: Program, fd: number): number {
+  const seen = world.by.fstat(by!, fd)
+  return typeof seen === "number" ? seen : seen.size
 }
 /** The three times of a file that a change of its bytes sets. */
 function timesOf(h: Hand, path: string): { modified: bigint; changed: bigint; contents: bigint } {
@@ -792,6 +797,7 @@ const cases: Cases = {
     const h = new Hand(false)
     hearOf(h, Change.READ)
     showsNamesToReaders(f, h)
+    f.equal("what the page still wants to hear", h.world.store[Head.WATCHED], Change.READ)
   },
   "a directory that is gone has nothing in it, not even itself"(f) {
     const h = new Hand(false)
@@ -900,7 +906,8 @@ const cases: Cases = {
     const fd = h.open("/open", { flags: Open.DIRECTORY })
     f.equal("a list of it", list(h, fd), 0)
     const file = kernel.file(h.task.slot, fd)
-    kernel.markFile(file)
+    // A handler that runs in the middle of a call leaves this.
+    setFileWord(h, file, F.Mark, 1)
     const old = rowsOf(file)
     f.isTrue("it has a place and a mark", old.place !== 0 && old.mark !== 0)
     h.world.five.close(fd)
@@ -979,9 +986,8 @@ const cases: Cases = {
       reader.onPark = () => {
         pages[parks++]!.answer()
         if (parks < waits.length) return
-        const { by, calls } = h.world
-        const errno = calls.letGo(child.by!, by.truncate(child.by!, fd, left))
-        f.equal("the child cuts the file", errno, 0)
+        f.equal("the child cuts the file", h.world.by.truncate(child.by!, fd, left), 0)
+        f.equal("its size then", sizeOf(h, child, fd), left)
       }
       reader.list([BUFFER, 3 * STEP])
       f.equal("read", reader.read(fd), 0)
@@ -1001,9 +1007,8 @@ const cases: Cases = {
     const page = new ColdFile(h, "/open/long", 2)
     reader.onPark = () => {
       page.answer()
-      const { by, calls } = h.world
-      const cut = calls.letGo(child.by!, by.truncate(child.by!, fd, STEP))
-      f.equal("the child cuts the file", cut, 0)
+      f.equal("the child cuts the file", h.world.by.truncate(child.by!, fd, STEP), 0)
+      f.equal("its size then", sizeOf(h, child, fd), STEP)
       f.equal("and moves the position", child.seekTo(fd, THEIRS), 0)
     }
     reader.list([BUFFER, 3 * STEP])
