@@ -683,7 +683,7 @@ impl Work<'_> {
         let edit = self.edit;
         let is_short = row.source().get().is_none() && row.size().get() <= PAGE_BYTES as f64;
         if !is_short || order.text.is_empty() {
-            empty_far(edit, file, self.ms);
+            empty_far(edit, file, self.ms, None);
             // The pages that are free now can be taken again only after this change.
             edit.savepoint();
         }

@@ -6,11 +6,14 @@
  */
 import { PageFileRows } from "../../../kernel/core/page-file-rows.ts"
 import { ListsInRust } from "../../../kernel/core/lists-in-rust.ts"
+import { AS_ITSELF } from "../../../kernel/core/page.ts"
 import { Making, type Order } from "../../../kernel/core/making.ts"
 import { ModeFlag, Head, InodeField, PAGE, STEP_PAGES } from "../../../kernel/tables/store.ts"
+import { LockTaken } from "../../../kernel/tables/lock.ts"
 import { Access, Errno, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
 import { OpenFlag } from "../../../kernel/tables/files.ts"
 import { copyInto, copyOf, restore, tablesOf } from "../compared-tables.ts"
+import { LockKeeper } from "../lock-keeper.ts"
 import {
   answering,
   AT_CWD,
@@ -170,13 +173,13 @@ function betweenSteps(
   f: Findings,
   order: Order,
   act: (scene: Scene) => void,
-  look: (scene: Scene, when: string, isAfter: boolean) => void,
+  look: (scene: Scene, when: string, isAfter: boolean, isBefore: boolean) => void,
 ): void {
   for (let at = 0, steps = 1; at <= steps; at++) {
     const scene = new Scene()
     steps = make(f, scene, order, at, () => act(scene))
     const when = `before step ${at} of ${steps}`
-    look(scene, when, at >= steps)
+    look(scene, when, at >= steps, at === 0)
     scene.isWhole(f, when)
   }
 }
@@ -200,6 +203,15 @@ const MOVES: Readonly<
     },
     stays: "text",
   },
+}
+/** What the page's call answers, or nothing when it found the lock taken. */
+function unlessTaken(call: () => number | undefined): number | undefined {
+  try {
+    return call()
+  } catch (error) {
+    if (error instanceof LockTaken) return undefined
+    throw error
+  }
 }
 function ok(errno: number): void {
   if (errno !== 0) throw new Error(`errno ${errno}`)
@@ -307,6 +319,38 @@ const cases: Cases = {
     betweenSteps(f, later(NEW), act, (scene, when, isAfter) => {
       f.equal(`${when}, at the path`, scene.whoseAt(TOOL), isAfter ? "none" : String(NEW))
     })
+  },
+  "somebody installs a third version while the page brings it up to date"(f) {
+    const act = ({ other }: Scene): void => image.install(other, TOOL, THIRD)
+    betweenSteps(f, later(NEW), act, (scene, when, _, isBefore) => {
+      // Whoever begins last has the file.
+      const version = isBefore ? NEW : THIRD
+      f.equal(`${when}, the file`, scene.facts, `${version}, elsewhere`)
+      f.equal(`${when}, its bytes`, scene.whoseAt(TOOL), String(version))
+    })
+  },
+  "the page empties a long file with an open, or leaves it as it is when somebody has the lock"(f) {
+    const flags = OpenFlag.WRITE | OpenFlag.TRUNC
+    // Its only look on the clock comes before it takes the lock.
+    for (const [busy, expected] of [
+      [1, OLD],
+      [2, EMPTY],
+    ] as const) {
+      const scene = new Scene()
+      const { page, world, clock: time } = scene
+      const lock = new LockKeeper({ memory: world.kernel.memory, at: world.at }, OTHER)
+      let looks = 0
+      time.beforeTime = () => {
+        if (++looks === busy) lock.take()
+      }
+      const handle = unlessTaken(() => page.rust.open(TOOL, flags, 0, AS_ITSELF))
+      time.beforeTime = undefined
+      if (looks >= busy) lock.drop()
+      f.equal(`busy at look ${busy}: the file`, scene.facts, `${expected}, here`)
+      f.equal(`busy at look ${busy}: it is open`, handle !== undefined, expected === EMPTY)
+      if (handle !== undefined) ok(page.rust.close(handle))
+      scene.isWhole(f, `busy at look ${busy}`)
+    }
   },
   "somebody renames a long file while the page writes a text there"(f) {
     const act = ({ other }: Scene): void => ok(other.root.rename(TOOL, MOVED))

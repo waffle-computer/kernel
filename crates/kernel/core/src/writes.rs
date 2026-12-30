@@ -757,8 +757,8 @@ pub fn empty(edit: Edit, inode: InodeId, ms: f64, by: Option<&Process>) -> u32 {
 }
 /// Takes all of them away in this hold of the lock, for the page, as [`resize_far`].
 #[inline(never)]
-pub fn empty_far(edit: Edit, inode: InodeId, ms: f64) {
-    while empty(edit, inode, ms, None) > 0 {
+pub fn empty_far(edit: Edit, inode: InodeId, ms: f64, by: Option<&Process>) {
+    while empty(edit, inode, ms, by) > 0 {
         edit.savepoint();
     }
 }
