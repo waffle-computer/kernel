@@ -106,7 +106,7 @@ Serve the output with the [isolation headers](#production-isolation-headers). So
 
 ### When a file is missing
 
-If `kernel.wasm` is missing or comes from another version of the package, the start fails with a `RuntimeFileError` that has the file's address in `url`. After you put the right file there, call `createRuntime()` again. A missing `kernel-lanes.wasm` shows only when a program with an adapter starts: that program can't run, [`onError`](../runtime-startup.md#files-that-fail-to-load-later) gets the same kind of error, and other programs go on.
+If `kernel.wasm` is missing or comes from another version of the package, the start fails with a `RuntimeFileError` that has the file's address in `url`. After you put the right file there, the page can start again without a reload: `await runtime.dispose()` on the runtime that failed, then call `createRuntime()`. A `kernel-lanes.wasm` that is missing or doesn't fit the kernel shows only when a program with an adapter starts. That program can't run, [`onError`](../runtime-startup.md#a-file-for-programs-with-an-adapter) gets the same kind of error, and other programs go on. The next program with an adapter asks the server for the file again, in the same runtime.
 
 If the program Worker's or the disk Worker's file is missing, the start fails: `filesystem.ready()` and every other call reject with `cannot load`, and the address. Many servers answer an unknown address with the app's page, and the browser refuses to run that as a Worker. The error is the same. [Troubleshooting](../troubleshooting.md#cannot-load-and-the-address-of-a-worker) says what to do. A missing `wafflify.wasm` shows only when [a program forks](../troubleshooting.md#cannot-fork-or-fork-fails-with-eio).
 
