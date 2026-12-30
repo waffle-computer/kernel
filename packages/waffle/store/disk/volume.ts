@@ -100,7 +100,7 @@ export function showVolume(
   owner: number,
   volume: Volume,
   memoryPages = inCache(at),
-  make?: MakeHelpers,
+  make: MakeHelpers,
 ): SharedDisk {
   formatFiles(memory, at, Durable.DISK)
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
@@ -131,9 +131,9 @@ export const openVolume = (
   at: Layout,
   owner: number,
   file: DiskFile,
-  memoryPages?: number,
-  emptied?: Emptied,
-  make?: MakeHelpers,
+  memoryPages: number | undefined,
+  emptied: Emptied | undefined,
+  make: MakeHelpers,
   needs?: Needs,
 ): SharedDisk => showVolume(memory, at, owner, readVolume(file, emptied, needs), memoryPages, make)
 
@@ -158,7 +158,7 @@ export function openInMemory(
   owner: number,
   file: DiskFile,
   places: number,
-  make?: MakeHelpers,
+  make: MakeHelpers,
 ): SharedDisk {
   const space = new Space(file, places)
   const found = { ...create(file, space), held: new Held(space, 0) }

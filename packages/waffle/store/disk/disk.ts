@@ -1,7 +1,7 @@
 import { Errno } from "../../kernel/tables/files.ts"
 import { type Copy, isDirty } from "../../kernel/tables/disk.ts"
 import { checksum } from "../log/checksum.ts"
-import { SharedLock, type PageLoader } from "../../kernel/core.ts"
+import { SharedLock } from "../../kernel/tables/shared-lock.ts"
 import {
   Head,
   type Layout,
@@ -15,11 +15,11 @@ import { putNs } from "../time.ts"
 import { Aside } from "./aside.ts"
 import { Answers, failForGood } from "./answers.ts"
 import { HandleLost, isMissing } from "./disk-file.ts"
-import { DiskLoads } from "./disk-loads.ts"
+import { DiskLoads, type PageLoader } from "./disk-loads.ts"
 import { APART, isThereFrom } from "./flushes.ts"
 import { Failed, Flag } from "./head-values.ts"
 import type { Held } from "./held.ts"
-import { type Helpers, inTypeScript } from "./helpers.ts"
+import type { Helpers, MakeHelpers } from "./helpers.ts"
 import { type BlockChanges, type Index, isAbout } from "./index.ts"
 import { Clear, type Kept, type Loss, type Recovery, writeLoss } from "./loss.ts"
 import { Retries } from "./retries.ts"
@@ -124,8 +124,8 @@ export class SharedDisk {
     readonly at: Layout,
     owner: number,
     readonly volume: Volume,
-    places = 0,
-    make = inTypeScript,
+    places: number,
+    make: MakeHelpers,
   ) {
     const base = at.base * Int32Array.BYTES_PER_ELEMENT
     this.w = new Int32Array(memory, base)

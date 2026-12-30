@@ -1,6 +1,6 @@
 /** Pages that are saved leave memory and come back, with the core in Rust. Which ones, and what the disk has of them, is said here. */
 import { HandleLost } from "../../../store/disk/disk-file.ts"
-import type { Given, Helpers } from "../../../store/disk/helpers.ts"
+import type { Given, PageCache } from "../../../store/disk/helpers.ts"
 import { checksum } from "../../../store/log/checksum.ts"
 import { Errno } from "../../tables/files.ts"
 import { Head, PAGE, PAGE_WORDS, COLD_MAP, MapPage } from "../../tables/store.ts"
@@ -15,8 +15,7 @@ const [FEW, ENOUGH] = [4, 2] as const
 /** One load may bring as many as one of so many. */
 const MOST_OF_ALL = 8
 
-/** `PageCache` with the core in Rust. */
-export class PagesInRust implements Readonly<Helpers["cache"]> {
+export class PagesInRust implements PageCache {
   evicted = 0
   loaded = 0
   private hand = 1

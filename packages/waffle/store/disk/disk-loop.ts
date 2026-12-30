@@ -1,6 +1,5 @@
 import { Errno } from "../../kernel/tables/files.ts"
 import { isDirty, isInDoubt } from "../../kernel/tables/disk.ts"
-import type { PageLoader } from "../../kernel/core.ts"
 import { loseDisk } from "./answers.ts"
 import {
   DiskHold,
@@ -29,6 +28,7 @@ import {
   isStopped,
   setFileState,
 } from "./disk-hold.ts"
+import type { PageLoader } from "./disk-loads.ts"
 import { Flag } from "./head-values.ts"
 import { hasUnsaved, isAllKept } from "./unsaved.ts"
 

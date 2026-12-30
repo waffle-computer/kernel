@@ -1,5 +1,5 @@
 /** Names that are saved leave memory and come back, with the core in Rust. Which directory goes is said here. */
-import type { Given, Helpers } from "../../../store/disk/helpers.ts"
+import type { Given, NameCache } from "../../../store/disk/helpers.ts"
 import { namesIn, type SavedEntry } from "../../../store/disk/saved-names.ts"
 import { Errno } from "../../tables/files.ts"
 import { Head, InodeField, fileAt, INLINE_NAME_WORDS, OVERFLOW_WORDS } from "../../tables/store.ts"
@@ -21,8 +21,7 @@ export interface FreeRows {
   entries: number
 }
 
-/** `NameCache` with the core in Rust. */
-export class NamesInRust implements Readonly<Helpers["names"]> {
+export class NamesInRust implements NameCache {
   brought = 0
   evicted = 0
   /** Directories with names in memory: their rows by number. Those that came first are first, and leave first. */

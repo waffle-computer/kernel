@@ -3,7 +3,6 @@
  * The one Worker that touches OPFS. It mounts the volume, then saves changes and brings pages in for everybody. Without a
  * volume it does the same with a file in its own memory, and nothing is saved.
  */
-import "../../core-install.ts"
 import type { FirstLook } from "../../../store/disk/disk-file.ts"
 import { isStopped, lostSince } from "../../../store/disk/disk-hold.ts"
 import { runDisk } from "../../../store/disk/disk-loop.ts"

@@ -3,7 +3,7 @@
  * and the core says which ones go there and come back.
  */
 import { isFailedAllocation } from "../../../proc/intrinsics/allocation.ts"
-import type { Given, Helpers } from "../../../store/disk/helpers.ts"
+import type { Given, MemoryPages } from "../../../store/disk/helpers.ts"
 import {
   FIRST_VOLUME,
   Head,
@@ -23,8 +23,7 @@ const AT_REST = 0
 /** A browser without memory is not asked for more before this. It looks for some each time, and that can take longer than a save. */
 const ASK_AGAIN_MS = 1000
 
-/** `MemoryPages` with the core in Rust. */
-export class MemoryInRust implements Readonly<Helpers["memory"]> {
+export class MemoryInRust implements MemoryPages {
   readonly places: MemoryPlaces
   private readonly bytes: Uint8Array
   /** The place to look at next. */

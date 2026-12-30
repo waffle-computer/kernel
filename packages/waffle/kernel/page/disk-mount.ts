@@ -42,7 +42,7 @@ interface Ways {
   /** The folder that it gives away. */
   readonly emptied?: Emptied
   /** Who works on the tables. */
-  readonly make?: MakeHelpers | undefined
+  readonly make: MakeHelpers
 }
 /**
  * Rejects with a `VolumeError` when the volume is damaged where a start needs it. Damage elsewhere comes up only when somebody looks
@@ -51,7 +51,7 @@ interface Ways {
 export async function openForStart(
   { memory, at, programs, memoryPages }: Start,
   file: OpenFile,
-  { emptied, make }: Ways = {},
+  { emptied, make }: Ways,
 ): Promise<SharedDisk> {
   const disk = await readWithRetries(
     file,
@@ -69,8 +69,8 @@ export function mountVolume(
   at: KernelLayout,
   file: ToldFile,
   programs: readonly string[],
-  memoryPages?: number,
-  make?: MakeHelpers,
+  memoryPages: number | undefined,
+  make: MakeHelpers,
 ): Promise<SharedDisk> {
   const start = { memory, at, programs, memoryPages }
   return withOwnError(file, openForStart(start, file, { emptied: EMPTIED, make }))

@@ -1,9 +1,11 @@
 /** What the disk Worker does in the tables that programs use too, in four parts that need each other. */
-import { Changes, MemoryPages, NameCache, PageCache, type SharedLock } from "../../kernel/core.ts"
+import type { Copy } from "../../kernel/tables/disk.ts"
+import type { SharedLock } from "../../kernel/tables/shared-lock.ts"
 import type { Layout } from "../../kernel/tables/store.ts"
-import { MemoryPlaces } from "../cache/memory-places.ts"
+import type { MemoryPlaces } from "../cache/memory-places.ts"
 import type { DiskFile } from "./disk-file.ts"
 import type { Index } from "./index.ts"
+import type { NamesInMemory } from "./sweep.ts"
 
 /** What they get from the disk that they belong to. */
 export interface Given {
@@ -19,33 +21,47 @@ export interface Given {
   /** The tree has everything that was taken from memory. */
   readonly isTreeCurrent: () => boolean
 }
+/** What programs have changed since the last save. */
+export interface Changes {
+  /** Takes everything that changed off the lists, as records and pages. The pages stay as they are until they are copied. */
+  take(): { records: Int32Array[]; copies: Copy[] }
+  /** The copies are written: programs may change these pages in place again, and they may leave memory. */
+  thaw(copies: readonly Copy[], blocks: Int32Array): void
+  /** The copies could not be written: these pages count as changed again. */
+  putBack(copies: readonly Copy[]): void
+}
+/** Names that are saved can leave memory too, a directory at a time. */
+export interface NameCache extends NamesInMemory {
+  /** Directories that came from disk, and that left memory. */
+  readonly brought: number
+  readonly evicted: number
+  /** Brings the names of the directory in `row` into memory, with the files they lead to. 0, or -errno. */
+  bring(row: number): number
+  /** After a commit: lets directories leave when little of the tables is free. */
+  tidy(): void
+}
+/** Pages that are saved can leave memory, and come back when a program needs them. */
+export interface PageCache {
+  /** Pages that left memory, and that came from disk. */
+  readonly evicted: number
+  readonly loaded: number
+  /** Lets saved pages and those of files in memory go when few are free, or fewer than `wanted`. */
+  makeRoom(wanted?: number): void
+  /** Whether that many pages are free, after some have left. */
+  hasRoom(pages: number): boolean
+  /** Brings a page in, with those after it that lie behind it on disk. 0, or -errno. */
+  load(ino: number, first: number, wanted: number): number
+}
+/** The pages of volumes in memory that are not in the cache. */
+export interface MemoryPages {
+  readonly places: MemoryPlaces
+  /** Looks through some places for lost ones, if there are enough of them. False when there is nothing to do. */
+  step(): boolean
+}
 export interface Helpers {
-  /** What programs have changed since the last save. */
-  readonly changes: Pick<Changes, "take" | "thaw" | "putBack">
-  /** Names that are saved can leave memory too, a directory at a time. */
-  readonly names: Readonly<Pick<NameCache, "bring" | "tidy" | "loseName" | "brought" | "evicted">>
-  /** Pages that are saved can leave memory, and come back when a program needs them. */
-  readonly cache: Readonly<Pick<PageCache, "makeRoom" | "hasRoom" | "load" | "evicted" | "loaded">>
-  /** The pages of volumes in memory that are not in the cache. */
-  readonly memory: Readonly<Pick<MemoryPages, "step" | "places">>
+  readonly changes: Changes
+  readonly names: NameCache
+  readonly cache: PageCache
+  readonly memory: MemoryPages
 }
 export type MakeHelpers = (given: Given) => Helpers
-
-export const inTypeScript: MakeHelpers = ({
-  w,
-  at,
-  locked,
-  index,
-  file,
-  places,
-  isTreeCurrent,
-}) => {
-  const names = new NameCache(w, at, locked, index, isTreeCurrent)
-  const memory = new MemoryPages(w, at, locked, new MemoryPlaces(places))
-  return {
-    changes: new Changes(w, at, locked, names),
-    names,
-    memory,
-    cache: new PageCache(w, at, locked, file, index, memory),
-  }
-}
