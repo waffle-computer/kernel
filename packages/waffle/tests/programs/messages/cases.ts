@@ -1,7 +1,7 @@
 /** Files, names and datagrams that programs send each other over sockets. What a case expects is what Linux printed. */
 import { lines, type ScriptCase } from "../case.ts"
 
-const NO_FILES = { new: "files in messages aren't there yet" }
+const NO_FILES = { typescript: "files in messages aren't there yet" }
 const NO_DATAGRAMS = { new: "Unix datagrams aren't there yet" }
 const ONE_FAMILY = {
   typescript: "both families share their ports, and nobody knows which one a caller used",
@@ -22,7 +22,6 @@ const cases: readonly ScriptCase[] = [
       "a timer: works",
       "an epoll set: works",
       "a Unix stream: works",
-      "a Unix datagram socket: works",
       "a Unix listener: works",
       "a TCP listener: works",
       "a TCP connection: works",
@@ -231,6 +230,12 @@ const cases: readonly ScriptCase[] = [
   },
   // Unix datagrams.
   {
+    name: "a Unix datagram socket goes through a stream",
+    script: "passing datagram",
+    out: lines("a Unix datagram socket: works"),
+    fails: NO_DATAGRAMS,
+  },
+  {
     name: "a pair of datagram sockets",
     script: "datagrams pairs",
     out: lines(
@@ -374,7 +379,9 @@ const cases: readonly ScriptCase[] = [
       "after it has left: @hidden",
       "left before accept: short",
     ),
-    fails: { new: "the name of a client isn't kept yet, and a client isn't told the listener's" },
+    fails: {
+      typescript: "the name of a client isn't kept yet, and a client isn't told the listener's",
+    },
   },
   {
     name: "a client without a name",

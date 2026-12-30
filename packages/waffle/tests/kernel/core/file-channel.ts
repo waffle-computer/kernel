@@ -1,0 +1,88 @@
+import {
+  MAX_SOCKETS,
+  Network,
+  NETWORK_BASE,
+  Socket,
+  SOCKET_BASE,
+} from "../../../kernel/tables/rows.ts"
+import { SocketState } from "../../../kernel/tables/sockets.ts"
+import { BUFFER } from "./program.ts"
+import { COUNT, FLAGS, RESULT } from "./socket-steps.ts"
+import { Talker } from "./talker.ts"
+
+const FDS = 1024
+const WORD = Uint32Array.BYTES_PER_ELEMENT
+const UNTOUCHED = 0xffffffff
+
+export class Channel extends Talker {
+  sendFiles(fd: number, files: readonly number[], length = 1): number | undefined {
+    new Uint32Array(this.program.bytes.buffer, FDS, files.length).set(files)
+    return this.net("sendmsg", fd, BUFFER, length, 0, 0, 0, FDS, files.length, RESULT)
+  }
+  take(fd: number, room: number, length = 1, flags = 0): number[] {
+    const { errno, files } = this.tryTake(fd, room, length, flags)
+    this.f.equal(`recvmsg of ${fd}`, errno, 0)
+    return files
+  }
+  /** The files are those that came with it, and none when the call failed. */
+  tryTake(
+    fd: number,
+    room: number,
+    length: number,
+    flags: number,
+  ): { readonly errno: number | undefined; readonly files: number[] } {
+    const { view } = this.program
+    for (const at of [COUNT, FLAGS, RESULT]) view.setUint32(at, UNTOUCHED, true)
+    const errno = this.net(
+      "recvmsg",
+      fd,
+      BUFFER,
+      length,
+      flags,
+      0,
+      0,
+      FDS,
+      room,
+      RESULT,
+      FLAGS,
+      COUNT,
+    )
+    if (errno !== 0) return { errno, files: [] }
+    const count = view.getUint32(COUNT, true)
+    this.f.isTrue("missing byte count", this.told <= length)
+    this.f.isTrue("missing flags", view.getUint32(FLAGS, true) !== UNTOUCHED)
+    this.f.isTrue("received more than would fit", count <= room)
+    const files = Array.from({ length: Math.min(count, room) }, (_, i) =>
+      view.getUint32(FDS + i * WORD, true),
+    )
+    return { errno, files }
+  }
+  one(fd: number, flags = 0): number {
+    const [got] = this.take(fd, 1, 1, flags)
+    if (got === undefined) throw new Error("missing descriptor")
+    this.f.equal("one byte", this.told, 1)
+    this.f.equal("whole batch", this.program.view.getUint32(FLAGS, true), 0)
+    return got
+  }
+  checkCounts(passed: number, sockets: number): void {
+    const { words } = this.h.world.kernel
+    this.f.equal("queued", words[NETWORK_BASE + Network.Passed], passed)
+    this.f.equal("sockets queued", words[NETWORK_BASE + Network.SocketsPassed], sockets)
+    this.f.equal("nothing dropped", words[NETWORK_BASE + Network.FirstDropped], 0)
+    this.f.equal("no tail on the dropped list", words[NETWORK_BASE + Network.LastDropped], 0)
+    this.f.equal("nothing left to search", words[NETWORK_BASE + Network.SearchDue], 0)
+    this.f.isWhole(this.h)
+  }
+  socketCount(): number {
+    const { words } = this.h.world.kernel
+    let count = 0
+    for (let i = 0; i < MAX_SOCKETS; i++) {
+      const row = SOCKET_BASE + i * Socket.WORDS
+      if (words[row + Socket.State] !== SocketState.FREE) count++
+    }
+    return count
+  }
+  close(fd: number): void {
+    this.f.equal("close", this.program.close(fd), 0)
+  }
+}
