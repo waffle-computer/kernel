@@ -6,7 +6,6 @@ import { DISK_OWNER, USER } from "../../../kernel/tables/layout.ts"
 import { DiskHold, END, FileState, Head } from "../../../kernel/tables/store.ts"
 import { eachRecord, Saved, SavedName, TYPE_SHIFT } from "../../../store/log/records.ts"
 import { FileType } from "../../../kernel/tables/files.ts"
-import { SharedLock } from "../../kernel/core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { HandleLost } from "../../../store/disk/disk-file.ts"
 import { fileState, forgetLoss, letGo, lostSince, takeBack } from "../../../store/disk/disk-hold.ts"
@@ -64,14 +63,6 @@ export interface MountOptions {
   readonly isLater?: boolean
 }
 
-/** What happens when a Worker gives the store's lock back. Between two such stretches others can change everything. */
-let onUnlocked = (): void => {}
-const { drop } = SharedLock.prototype
-SharedLock.prototype.drop = function dropAndPause(): void {
-  drop.call(this)
-  onUnlocked()
-}
-
 interface Opened {
   readonly disk: SharedDisk
   /** Only a rescue can miss something. This one says that it has every part of the tree and of the log. */
@@ -123,6 +114,7 @@ export class DiskSide implements Answering {
   onDoubt = (): void => {}
   /** True while the disk Worker is at work, so that a call cannot wait for it. */
   private isBusy = false
+  private onUnlocked = (): void => {}
   protected readonly disk: SharedDisk
   /** Whoever waits for the disk looks again. */
   protected readonly wakeWaiters: () => void
@@ -138,7 +130,7 @@ export class DiskSide implements Answering {
     this.file = file
     performance.now = () => clock.now + waited()
     Date.now = () => dateOf(clock)
-    const { make, answered } = tables.diskParts(() => onUnlocked())
+    const { make, answered } = tables.diskParts(() => this.onUnlocked())
     const { disk, saysAllIsThere } = open(tables, make, options)
     this.disk = disk
     this.wakeWaiters = answered
@@ -248,7 +240,7 @@ export class DiskSide implements Answering {
   /** The disk Worker's whole life. `sleep` runs the program's calls. */
   run({ sleep, pause, takeLock }: DiskWaits): Promise<never> {
     this.isBusy = true
-    onUnlocked = () => {
+    this.onUnlocked = () => {
       if (this.isBusy) pause()
     }
     const { w, disk, file } = this
