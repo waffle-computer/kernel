@@ -1696,14 +1696,15 @@ jobs:
   kernel-core:
     name: Kernel core in Rust (${{ matrix.name }})
     needs: artifacts
-    # The halves run side by side, because one after the other they would be the slowest job. The first one has all that `listed.ts`
-    # asks about, so nothing goes from one to the other.
+    # The parts run side by side, because one after the other they would be the slowest job. The first one has all that `listed.ts`
+    # asks about, so nothing goes from one to the other. The simulator makes its own builds of the core.
     strategy:
       fail-fast: false
       matrix:
         include:
           - { half: calls, name: calls }
           - { half: programs, name: programs }
+          - { half: simulator, name: simulator }
     runs-on: ubuntu-24.04
     # This limit and the 55 minutes of `run.ts` below are only for a hang. A slow computer may take 45 minutes for the calls.
     timeout-minutes: 60
@@ -1713,8 +1714,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Cache Rust toolchain, Cargo registry and the core's builds
+        if: matrix.half != 'simulator'
         uses: actions/cache@v4
-        with:
+        with: &core-cache
           path: |
             ~/.rustup/toolchains
             ~/.cargo/registry
@@ -1722,6 +1724,11 @@ jobs:
             crates/kernel/pauses/target
           key: ${{ runner.os }}-${{ runner.arch }}-kernel-core-rust-${{ hashFiles('crates/kernel/Cargo.lock', 'crates/kernel/pauses/Cargo.lock', 'rust-toolchain.toml') }}-${{ hashFiles('crates/kernel/**') }}
           restore-keys: ${{ runner.os }}-${{ runner.arch }}-kernel-core-rust-${{ hashFiles('crates/kernel/Cargo.lock', 'crates/kernel/pauses/Cargo.lock', 'rust-toolchain.toml') }}-
+      # It may be the first to end, and has none of the core's builds to save.
+      - name: Restore Rust toolchain, Cargo registry and the core's builds
+        if: matrix.half == 'simulator'
+        uses: actions/cache/restore@v4
+        with: *core-cache
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.98.1
@@ -1748,6 +1755,7 @@ jobs:
           cargo fmt --manifest-path crates/kernel/pauses/Cargo.toml -- --check
           cargo clippy --locked --manifest-path crates/kernel/pauses/Cargo.toml -- -D warnings
       - name: Build the core and look at what came out
+        if: matrix.half != 'simulator'
         run: bun packages/waffle/scripts/build-kernel.ts "$LAB_CORE_MODULES"
       - uses: ./.github/actions/ubuntu-main-archive
         if: matrix.half == 'calls'
@@ -1774,7 +1782,7 @@ jobs:
           bun packages/waffle/tests/kernel/core/listed.ts
       # The Core job has the same suites with the core in TypeScript.
       - name: Simulate the kernel's lock, pipes and file locks with the core in Rust
-        if: matrix.half == 'programs'
+        if: matrix.half == 'simulator'
         run: bun run test:sim:rust
       - name: Get the programs that the kernel's tests start
         if: matrix.half == 'programs'
