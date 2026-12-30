@@ -42,6 +42,21 @@ interface BridgeExports {
   readonly resume_transfer: ResumeTransfer
 }
 export type Imports = Record<string, Record<string, WebAssembly.ImportValue>>
+/**
+ * An instance of one of the core's modules. Its failure is a `LinkError` whenever the module is from another build. The engine throws
+ * a `TypeError` for one that wants something from a whole module of imports that nobody offers.
+ */
+export function linked(
+  module: WebAssembly.Module,
+  imports: WebAssembly.Imports,
+): WebAssembly.Exports {
+  try {
+    return new WebAssembly.Instance(module, imports).exports
+  } catch (cause) {
+    if (!(cause instanceof TypeError)) throw cause
+    throw Object.assign(new WebAssembly.LinkError(cause.message), { cause })
+  }
+}
 
 /** The part beside one instance of a program. */
 export class Beside {

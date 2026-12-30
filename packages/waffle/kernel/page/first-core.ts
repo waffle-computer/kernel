@@ -17,8 +17,8 @@ async function compiled(address: string, bytes: BufferSource): Promise<WebAssemb
     throw new RuntimeFileError(urlOf(address), Failure.OTHER_VERSION, { cause })
   }
 }
-export const fetchModule: GetModule = async (address, signal, onPiece) => {
-  const bytes = await fetchBytes(address, signal, onPiece)
+export const fetchModule: GetModule = async (address, signal, onPiece, cache) => {
+  const bytes = await fetchBytes(address, signal, onPiece, cache)
   const module = compiled(address, bytes as Uint8Array<ArrayBuffer>)
   // Whoever takes it hears of that. Maybe nobody does.
   module.catch(() => {})
