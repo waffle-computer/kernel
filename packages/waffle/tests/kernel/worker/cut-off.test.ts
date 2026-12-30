@@ -12,21 +12,10 @@ import { Spread } from "../../../kernel/worker/options.ts"
 import { whenStepped } from "../../../kernel/worker/stepped.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { bootReleased } from "../check.ts"
-import {
-  afterSteps,
-  Files,
-  Job,
-  type Kernel,
-  Mishap,
-  NONE,
-  P,
-  PAGE,
-  ProcState,
-  STEP_PAGES,
-  W,
-  Waiter,
-  WORKER_BASE,
-} from "../core.ts"
+import { afterSteps, Files, type Kernel, Mishap } from "../core.ts"
+import { Job, NONE, P, ProcState, W, WORKER_BASE } from "../../../kernel/tables/layout.ts"
+import { PAGE, STEP_PAGES } from "../../../kernel/tables/store.ts"
+import { Waiter } from "../../../kernel/worker/task/unfinished.ts"
 import { Core, coreNamed } from "../core/builds.ts"
 import { testReleased as test } from "../program-tests.ts"
 import { ALL_STEPS_HANG_MS, besideHost, sceneOf } from "../scene.ts"

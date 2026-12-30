@@ -12,7 +12,8 @@ import {
   Whence,
 } from "../../../../kernel/abi/wire.ts"
 import { failureOf } from "../../../../kernel/lane/shapes.ts"
-import { DupFlag, FOLLOW, Ioctl } from "../../core.ts"
+import { DupFlag, FOLLOW } from "../../../../kernel/abi/file-calls.ts"
+import { Ioctl } from "../../../../kernel/tables/termios.ts"
 import { type Answer, importOf } from "../program.ts"
 import { Call, Failed, NotOnLinux, Unanswered } from "./call.ts"
 import { At, EXIT_CODE_AT, Fcntl, O, Stat, Sys, Utime } from "./numbers.ts"

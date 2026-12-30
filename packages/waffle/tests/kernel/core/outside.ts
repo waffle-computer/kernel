@@ -4,7 +4,7 @@
  */
 import { requiredVolumes } from "./volume-calls.ts"
 import { ENOTSUP, FT_DIR } from "../../../kernel/abi/wire.ts"
-import { Ready } from "../../../kernel/core.ts"
+import { Ready } from "../../../kernel/tables/process.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import type { Arrived } from "../../../kernel/node/folder/core.ts"
 import { CoreInRust, FIRST, SECOND, SINGLE } from "../../../kernel/node/folder/in-rust/core.ts"
@@ -15,18 +15,13 @@ import {
   lockOf,
   note,
 } from "../../../kernel/node/folder/in-typescript/rows.ts"
-import {
-  Access,
-  F,
-  FILE_ACCESS,
-  MountField,
-  mountRow,
-  type Kernel,
-  Kind,
-  modules,
-  OpenFlag,
-  type RustCore,
-} from "../core.ts"
+import { Access, F, FILE_ACCESS } from "../../../kernel/tables/layout.ts"
+import type { Kernel, RustCore } from "../core.ts"
+import { Kind } from "../../../kernel/tables/kinds.ts"
+import { modules } from "../../../kernel/modules.ts"
+import { OpenFlag } from "../../../kernel/tables/files.ts"
+import { MountField } from "../../../kernel/tables/store.ts"
+import { mountRow } from "../../../kernel/tables/mounts.ts"
 import type { Root } from "../callers.ts"
 import type { World } from "../world.ts"
 

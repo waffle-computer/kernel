@@ -1,25 +1,22 @@
 /** What a case is, and the calls that many of them make. */
 import { addProgram, beginWorker, finishJob, nextJob, setIdle } from "../worker-jobs.ts"
 import { FdFlag, Open, type SignalMode, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
+import { DupFlag, FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
 import {
-  DupFlag,
   END,
-  FOLLOW,
-  freePage,
   Head,
-  Job,
-  LIBC_CANCEL,
-  type MaskChange,
-  NONE,
   PAGE,
   PAGE_WORDS,
   PageField,
   PageState,
-  STAT_BYTES,
   STEP_LOOKS,
-  type Task,
-  LockKind,
-} from "../core.ts"
+} from "../../../kernel/tables/store.ts"
+import { freePage } from "../core.ts"
+import { Job, NONE } from "../../../kernel/tables/layout.ts"
+import { LIBC_CANCEL } from "../../../kernel/abi/process.ts"
+import type { MaskChange } from "../../../kernel/tables/process.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
+import { LockKind } from "../../../kernel/tables/file-locks.ts"
 import { observe as observeFor } from "../core/eventful.ts"
 import { lockAll as lockFor } from "../core/programs.ts"
 import { allWritten, AT_CWD } from "../world.ts"

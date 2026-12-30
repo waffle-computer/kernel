@@ -1,5 +1,6 @@
 /** What the page is told of connections that it holds. */
 import { beginWorker } from "../worker-jobs.ts"
+import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { socketWord } from "../audit/sockets.ts"
 import { countsOf } from "../audit/counts.ts"
 import { createHost, setProcessWord } from "../processes.ts"
@@ -7,22 +8,13 @@ import { afterAll, expect, spyOn, test } from "bun:test"
 import { DnsRcode, DnsType, nameQuery, responseRcode } from "../../../browser/net/dns-message.ts"
 import { NetConnectError } from "../../../browser/net/outbound.ts"
 import { inet, inet6 } from "../core/socket-steps.ts"
-import {
-  Kernel,
-  Ready,
-  P,
-  PAGE_OWNER,
-  WOULD_BLOCK,
-  kernelLayout,
-  Ctl,
-  EpollBit,
-  Errno,
-  Domain,
-  NetErrno,
-  Socket,
-  SocketType,
-  Task,
-} from "../core.ts"
+import { Kernel } from "../core.ts"
+import { Ready } from "../../../kernel/tables/process.ts"
+import { P, PAGE_OWNER, WOULD_BLOCK, Errno } from "../../../kernel/tables/layout.ts"
+import { kernelLayout } from "../../../kernel/tables/memory.ts"
+import { Ctl, EpollBit } from "../../../kernel/tables/events.ts"
+import { Domain, NetErrno, SocketType } from "../../../kernel/tables/sockets.ts"
+import { Socket } from "../../../kernel/tables/rows.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
 import { DNS_PORT, IpFamily } from "../../../browser/net/net-constants.ts"
 import { isInRust } from "../core/files.ts"
@@ -68,7 +60,7 @@ test("whoever waits all the time is woken by what comes after the news it was gi
   const epoll = epolls.create(reader, true)
   const [from, to] = page.pipe(reader, false) as readonly [number, number]
   epolls.control(reader, epoll, Ctl.ADD, from, Ready.In | EpollBit.ET, from, 0)
-  const writer = beside.fork(new Task(reader, page.proc(reader, P.Pid)))
+  const writer = beside.fork(makeTask(reader, page.proc(reader, P.Pid)))
   const send = (): number => beside.world.by.write(writer, to, byte)
   const wait = (isLasting: boolean): number =>
     epolls.wait(reader, epoll, 8, false, ignore, isLasting)

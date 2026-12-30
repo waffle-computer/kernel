@@ -4,13 +4,11 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Clock, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
-import { FD_CLOEXEC, THREAD_OVER } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
-import {
-  MAX_PROCESS_FILES,
-  PROCESS_FILES_OPEN,
-} from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import { Disposition, Errno, G, P, Signal, type Task } from "../core.ts"
+import { FD_CLOEXEC, THREAD_OVER, Errno, G, P, Signal } from "../../../kernel/tables/layout.ts"
+import { Flag } from "../../../kernel/tables/events.ts"
+import { MAX_PROCESS_FILES, PROCESS_FILES_OPEN } from "../../../kernel/tables/rows.ts"
+import { Disposition } from "../../../kernel/tables/process.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import { stopClock } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"

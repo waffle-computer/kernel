@@ -1,7 +1,7 @@
-import { Errno, FileType } from "../store.ts"
+import { Errno, FileType } from "../../../../tables/files.ts"
 import { freePage, type Locked } from "./changes.ts"
-import { FIRST_VOLUME, Head, InodeField as I, type Layout, PAGE, PAGE_WORDS, PageField as P, PLACES_LOST_LEAST, PLACES_LOST_SHARE } from "./layout.ts"
-import type { MemoryPlaces } from "./memory-places.ts"
+import { FIRST_VOLUME, Head, InodeField as I, type Layout, PAGE, PAGE_WORDS, PageField as P, PLACES_LOST_LEAST, PLACES_LOST_SHARE } from "../../../../tables/store.ts"
+import type { MemoryPlaces } from "../../../../../store/cache/memory-places.ts"
 import { fillPage, repoint, slotOf, takePage } from "./page-cache.ts"
 
 /** Places that one step looks at. */

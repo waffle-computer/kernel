@@ -7,21 +7,21 @@
 import { beginWorker, setIdle } from "../worker-jobs.ts"
 import { Message } from "../../../kernel/abi/socket-wire.ts"
 import { Signal } from "../../../kernel/abi/wire.ts"
-import { Disposition } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { NetErrno } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
+import { Disposition } from "../../../kernel/tables/process.ts"
+import { NetErrno } from "../../../kernel/tables/sockets.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { Answer, Shown, Step } from "../../../kernel/core/shared-numbers.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import {
   BLOCK_BYTES,
-  DupFlag,
   Errno,
   G,
   KEPT_BLOCKS,
   NONE,
   SMALL_PIPE_BYTES,
   THREAD_OVER,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import { DupFlag } from "../../../kernel/abi/file-calls.ts"
 import { newWorker, OTHER, stopClock } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"

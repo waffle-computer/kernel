@@ -1,7 +1,6 @@
 /** What the random programs of `together.ts` do with `inotify`. What they read, open, write and close is told then. */
-import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
-import { ALL_CHANGES, Bit } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
-import { Change } from "../../../kernel/core-ts/files/src/shared/witness.ts"
+import { Flag } from "../../../kernel/tables/events.ts"
+import { ALL_CHANGES, Bit, Change } from "../../../kernel/tables/watches.ts"
 import type { Dice } from "./dice.ts"
 import type { Given, Step } from "./together.ts"
 

@@ -9,16 +9,10 @@ import type {
 import { Notices } from "../../../../../kernel/page/own/notices.ts"
 import { listeningIn } from "../../../../../kernel/sockets/listening.ts"
 import { addedTo } from "../../../../../kernel/core-install.ts"
-import {
-  APP_BASE,
-  App,
-  Domain,
-  Kernel,
-  MAX_SOCKETS,
-  P,
-  Socket,
-  SocketState,
-} from "../../../core.ts"
+import { APP_BASE, App, MAX_SOCKETS, Socket } from "../../../../../kernel/tables/rows.ts"
+import { Domain, SocketState } from "../../../../../kernel/tables/sockets.ts"
+import { Kernel } from "../../../core.ts"
+import { P } from "../../../../../kernel/tables/layout.ts"
 import { bytesOf, Process, textOf, until } from "../../../preview/place.ts"
 import { inet, inet6, unix } from "../../../core/socket-steps.ts"
 import type { FileRuntime } from "../files/file-runtime.ts"

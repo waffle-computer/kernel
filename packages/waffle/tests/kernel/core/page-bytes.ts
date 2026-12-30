@@ -9,19 +9,12 @@ import { Making } from "../../../kernel/core/making.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { truncatePath } from "../../../kernel/core-ts/combined/more-calls.ts"
 import { ProgramFiles } from "../../../kernel/core-ts/combined/program-files.ts"
-import { Unfinished } from "../../../kernel/core-ts/combined/unfinished.ts"
-import {
-  Disposition,
-  Errno,
-  FIRST_VOLUME,
-  Head,
-  InodeField,
-  MountField,
-  mountRow,
-  newStat,
-  NO_PROGRAM,
-  Signal,
-} from "../core.ts"
+import { Unfinished, NO_PROGRAM } from "../../../kernel/worker/task/unfinished.ts"
+import { Disposition } from "../../../kernel/tables/process.ts"
+import { Errno, Signal } from "../../../kernel/tables/layout.ts"
+import { FIRST_VOLUME, Head, InodeField, MountField } from "../../../kernel/tables/store.ts"
+import { mountRow } from "../../../kernel/tables/mounts.ts"
+import { newStat } from "../../../kernel/tables/files.ts"
 import { AT_CWD, stopClock } from "../world.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, runCases } from "./findings.ts"

@@ -2,7 +2,8 @@
  * What happened at the terminal, by its own row. The simulator sees each change of it, and at which position it puts or takes
  * bytes. From that follows which bytes the page and the reader have to get.
  */
-import { IS_RETIRED, Master } from "../../../kernel/core.ts"
+import { IS_RETIRED } from "../../../../kernel/tables/store.ts"
+import { Master } from "../../../../kernel/tables/terminal.ts"
 import { NOBODY } from "../../lock/owners.ts"
 import { Seen } from "../../lock/watch.ts"
 import { Happened, type Note, type Rules } from "../../threads.ts"

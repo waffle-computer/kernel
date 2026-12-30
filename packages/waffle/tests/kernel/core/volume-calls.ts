@@ -1,14 +1,8 @@
 /** What the page does before mounting a volume, and on either side of unmounting one. */
 import type { HostCalls } from "../../../kernel/core/host-calls.ts"
-import {
-  FIRST_VOLUME,
-  MountField,
-  mountRow,
-  MountState,
-  Volumes,
-  volumeIn,
-  volumesOf,
-} from "../core.ts"
+import { FIRST_VOLUME, MountField, MountState } from "../../../kernel/tables/store.ts"
+import { mountRow, volumeIn, volumesOf } from "../../../kernel/tables/mounts.ts"
+import { Volumes } from "../core.ts"
 import type { World } from "../world.ts"
 
 export function sweep(core: HostCalls): number {

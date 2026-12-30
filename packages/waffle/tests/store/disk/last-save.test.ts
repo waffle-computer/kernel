@@ -1,12 +1,6 @@
 import { afterAll, expect, test } from "bun:test"
-import {
-  FileState,
-  Head,
-  OpenFlag,
-  PAGE,
-  ROOT_INO,
-  StoreErrno as Errno,
-} from "../../kernel/core.ts"
+import { FileState, Head, PAGE } from "../../../kernel/tables/store.ts"
+import { OpenFlag, ROOT_INO, Errno } from "../../../kernel/tables/files.ts"
 import { fileState, isLetGo, letGo, takeBack } from "../../../store/disk/disk-hold.ts"
 import { runDisk } from "../../../store/disk/disk-loop.ts"
 import { MemoryFile } from "../memory-file.ts"

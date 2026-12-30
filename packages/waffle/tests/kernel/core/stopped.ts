@@ -6,6 +6,7 @@
 import { giveJob, addProgram, beginWorker, finishJob, nextJob, setIdle } from "../worker-jobs.ts"
 import { LOCKED, replaceLocked, requireRanges } from "./locked-file.ts"
 import { requiredVolumes } from "./volume-calls.ts"
+import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { PageFileRows } from "../../../kernel/core/page-file-rows.ts"
 import { setProcessWord } from "../processes.ts"
 import { ALL_ROOM, giveMemory, GROWTH_LIMITS, needs, memoryCalls } from "../given-memory.ts"
@@ -24,7 +25,7 @@ import { answerOf, valueOf } from "../../../kernel/core/reply.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { areaOf } from "../../../kernel/core/tables.ts"
-import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
+import { DupFlag, Device } from "../../../kernel/abi/file-calls.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import {
   FILE_ACCESS,
@@ -32,7 +33,23 @@ import {
   MAX_WORKERS,
   MOST_BLOCKS,
   MOST_PIPES,
-} from "../../../kernel/core-ts/combined/kernel/layout.ts"
+  BLOCK_BYTES,
+  DISK_OWNER,
+  F,
+  G,
+  Job,
+  KEPT_BLOCKS,
+  MOST_PROCS,
+  NONE,
+  P,
+  PROC_BASE,
+  ProcState,
+  QUEUE_BASE,
+  Signal,
+  THREAD_OVER,
+  W,
+  WORKER_BASE,
+} from "../../../kernel/tables/layout.ts"
 import {
   DiskState,
   IS_RETIRED,
@@ -40,11 +57,12 @@ import {
   PAGE,
   PAGE_WORDS,
   STEP_LOOKS,
-} from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
-import { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
-import { Network, NETWORK_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
+  Head,
+} from "../../../kernel/tables/store.ts"
+import { MaskChange, Ready, Disposition } from "../../../kernel/tables/process.ts"
+import { Ctl } from "../../../kernel/tables/events.ts"
+import { LockMode } from "../../../kernel/tables/file-locks.ts"
+import { Network, NETWORK_BASE } from "../../../kernel/tables/rows.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import {
@@ -56,30 +74,7 @@ import {
   STOPS,
   tryAll,
 } from "../../../../../lab/combined/core/stops.ts"
-import {
-  BLOCK_BASE,
-  BLOCK_BYTES,
-  Device,
-  DISK_OWNER,
-  Disposition,
-  F,
-  G,
-  Head,
-  Job,
-  KEPT_BLOCKS,
-  MOST_PROCS,
-  NONE,
-  P,
-  Proc,
-  PROC_BASE,
-  ProcState,
-  QUEUE_BASE,
-  Signal,
-  Task,
-  THREAD_OVER,
-  W,
-  WORKER_BASE,
-} from "../core.ts"
+import { BLOCK_BASE, Proc } from "../core.ts"
 import {
   copyInto,
   copyOf,
@@ -209,7 +204,7 @@ function child(h: Hand, worker: number = OTHER): Task {
   const { kernel } = h.world
   const slot = kernel.fork(h.task.slot)
   if (slot < 0) throw new Error(`fork: ${slot}`)
-  const task = new Task(slot, kernel.proc(slot, P.Pid))
+  const task = makeTask(slot, kernel.proc(slot, P.Pid))
   setProcessWord(kernel, slot, P.Worker, worker)
   return task
 }
@@ -242,7 +237,7 @@ function going(h: Hand, act: (task: Task) => void, task: Task): void {
 /** A thread waits for what comes through a pipe, which is empty. */
 function readsInVain(h: Hand): void {
   pipe(h)
-  const reader = new Task(thread(h, true), h.task.pid, h.task.slot)
+  const reader = makeTask(thread(h, true), h.task.pid, h.task.slot)
   going(h, () => waits(() => read(h, 0, 100)), reader)
 }
 
@@ -719,7 +714,7 @@ const single: Readonly<Record<string, Stop>> = {
       going(h, () => lock(h, 0, Command.SET, LockMode.WRITE, [0, 0]), opened(h))
       LAST.at = thread(h, true)
       const { pid, home } = h.task
-      const second = new Task(LAST.at, pid, home, h.world.kernel.proc(LAST.at, P.Thread))
+      const second = makeTask(LAST.at, pid, home, h.world.kernel.proc(LAST.at, P.Thread))
       going(h, () => waits(() => lock(h, 0, Command.SET_WAIT, LockMode.WRITE, [0, 1])), second)
     },
     call: (h) => h.world.kernel.end(LAST.at, THREAD_OVER),
@@ -1530,7 +1525,7 @@ const single: Readonly<Record<string, Stop>> = {
     prepare: (h) => {
       LAST.at = thread(h, true)
     },
-    call: (h) => going(h, () => threadExit(h), new Task(LAST.at, h.task.pid, h.task.slot)),
+    call: (h) => going(h, () => threadExit(h), makeTask(LAST.at, h.task.pid, h.task.slot)),
   },
   // One is the last end of a pipe, which has to tell the other end.
   "let go of the two files of a call": {
@@ -1640,7 +1635,7 @@ const single: Readonly<Record<string, Stop>> = {
   "wake two of three threads": {
     prepare: (h) => {
       for (const slot of [thread(h, true), thread(h, true), thread(h, true)])
-        going(h, () => waits(() => waitAt(h, WORD)), new Task(slot, h.task.pid, h.task.slot))
+        going(h, () => waits(() => waitAt(h, WORD)), makeTask(slot, h.task.pid, h.task.slot))
     },
     call: (h) => wakeAt(h, WORD, 2),
     wakes: true,
@@ -1802,7 +1797,7 @@ const single: Readonly<Record<string, Stop>> = {
   setpgid: { prepare: aChild, call: (h) => setpgid(h, LAST.pid, LAST.pid) },
   setsid: {
     prepare: aChild,
-    call: (h) => going(h, () => setsid(h), new Task(LAST.at, LAST.pid)),
+    call: (h) => going(h, () => setsid(h), makeTask(LAST.at, LAST.pid)),
   },
   ...eventStops,
   ...watchStops,
@@ -1932,7 +1927,7 @@ const ends: Readonly<Record<string, End>> = {
   "say that the disk Worker is gone, and be lost": {
     prepare(h) {
       askDisk(h)
-      const reader = new Task(thread(h, true), h.task.pid, h.task.slot)
+      const reader = makeTask(thread(h, true), h.task.pid, h.task.slot)
       going(h, () => waits(() => read(h, 0, 100)), reader)
     },
     call: (h) => h.world.kernel.endDiskWaits(),

@@ -1,6 +1,8 @@
 /** A Worker whose page brings files late. */
 import { volumesFor } from "../../packages/waffle/tests/kernel/core/volume-calls.ts"
-import { HOME, type MountOptions, type RustCore, USER } from "../../packages/waffle/kernel/core.ts"
+import { HOME, USER } from "../../packages/waffle/kernel/tables/layout.ts"
+import type { MountOptions } from "../../packages/waffle/kernel/tables/mounts.ts"
+import type { RustCore } from "../../packages/waffle/kernel/core.ts"
 import { BLOCK } from "../../packages/waffle/kernel/abi/calls.ts"
 import { Making, type Order, partsOf } from "../../packages/waffle/kernel/core/making.ts"
 import { makePart } from "../../packages/waffle/kernel/core/making-in-rust.ts"

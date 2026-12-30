@@ -1,11 +1,6 @@
 import { afterAll, expect, test } from "bun:test"
-import {
-  loseDisk,
-  newStat,
-  OpenFlag,
-  SOURCE_WORDS,
-  StoreErrno as Errno,
-} from "../../kernel/core.ts"
+import { loseDisk } from "../../kernel/core.ts"
+import { newStat, OpenFlag, SOURCE_WORDS, Errno } from "../../../kernel/tables/files.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import { imageFile } from "../elsewhere.ts"

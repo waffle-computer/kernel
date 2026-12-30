@@ -7,15 +7,8 @@ import { AREAS, Core, coreNamed, modulesFor } from "../../core/builds.ts"
 import { CheckedCore } from "../../core/checked.ts"
 import { coreFile } from "../../core/files.ts"
 import { memories } from "../../core/version.ts"
-import {
-  type CoreModules,
-  type Kernel,
-  type KernelLayout,
-  kernelLayout,
-  newMemory,
-  PageInRust,
-  wordsOf,
-} from "../../core.ts"
+import { type CoreModules, type Kernel, newMemory, PageInRust, wordsOf } from "../../core.ts"
+import { type KernelLayout, kernelLayout } from "../../../../kernel/tables/memory.ts"
 
 const selected = coreNamed(process.env.LAB_CORE)
 const compiled = await modulesFor(selected, coreFile, kernelLayout({}))

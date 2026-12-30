@@ -1,6 +1,6 @@
 /** Making an instance on a shared memory that another Worker makes larger at the same moment. */
 import { expect, test } from "bun:test"
-import { MAX_WORKERS } from "../../../kernel/core.ts"
+import { MAX_WORKERS } from "../../../kernel/tables/layout.ts"
 import { onSharedMemory } from "../../../kernel/worker/settled.ts"
 import { makeMemory } from "../../../kernel/worker/shared-images.ts"
 

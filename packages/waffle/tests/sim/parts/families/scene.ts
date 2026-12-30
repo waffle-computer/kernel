@@ -1,4 +1,4 @@
-import { BLOCK_BYTES, NONE, Signal } from "../../../kernel/core.ts"
+import { BLOCK_BYTES, NONE, Signal } from "../../../../kernel/tables/layout.ts"
 import { beginInMemory } from "../../../kernel/given-memory.ts"
 import { SceneInRust } from "../../rust/scene.ts"
 import type { WasmAlone } from "../../threads.ts"

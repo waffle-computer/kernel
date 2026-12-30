@@ -4,10 +4,10 @@
  */
 import { handlesOf } from "../../../packages/waffle/tests/kernel/audit/handles.ts"
 import { countsOf } from "../../../packages/waffle/tests/kernel/audit/counts.ts"
-import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, ON_DISK, OVERFLOW_WORDS, OverflowField as O, PageField, PageState } from "../../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
-import { FileType, ROOT_INO, SOURCE_WORDS } from "../../../packages/waffle/kernel/core-ts/files/src/store.ts"
-import { F, FD_CLOEXEC, FD_FILE, FILE_ACCESS, FILE_FLAGS, FILE_PATH_ONLY, isStored, MAX_FDS, P } from "../../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
-import { FdFlag } from "../../../packages/waffle/kernel/core-ts/abi/wire.ts"
+import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, ON_DISK, OVERFLOW_WORDS, OverflowField as O, PageField, PageState } from "../../../packages/waffle/kernel/tables/store.ts"
+import { FileType, ROOT_INO, SOURCE_WORDS } from "../../../packages/waffle/kernel/tables/files.ts"
+import { F, FD_CLOEXEC, FD_FILE, FILE_ACCESS, FILE_FLAGS, FILE_PATH_ONLY, isStored, MAX_FDS, P } from "../../../packages/waffle/kernel/tables/layout.ts"
+import { FdFlag } from "../../../packages/waffle/kernel/abi/wire.ts"
 import { type Description, type Model, type Node, NS_PER_MS, type Process } from "./model.ts"
 import type { World } from "./world.ts"
 

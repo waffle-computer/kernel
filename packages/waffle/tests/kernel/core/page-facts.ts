@@ -1,16 +1,15 @@
 /** Compare the file identity, permissions, size, links and three timestamps visible to a program. */
 import type { Seen } from "../callers.ts"
 import type { FileRows } from "./file-rows.ts"
+import { DentryField } from "../../../kernel/tables/store.ts"
+import { Device, FileSystem } from "../../../kernel/abi/file-calls.ts"
 import {
-  DentryField,
-  Device,
-  FileSystem,
   FileType,
-  MAX_FILES,
   newStat,
   ROOT_INO,
-  type StoreStat,
-} from "../core.ts"
+  type Stat as StoreStat,
+} from "../../../kernel/tables/files.ts"
+import { MAX_FILES } from "../core.ts"
 
 const FACTS = ["ino", "mode", "uid", "gid", "nlink", "size"] as const
 type Facts = Pick<StoreStat, (typeof FACTS)[number]>

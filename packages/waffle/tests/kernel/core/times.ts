@@ -5,7 +5,7 @@
 import { JS_TAG, newBroken } from "../../../kernel/abi/gate.ts"
 import { THROWN } from "../../../kernel/abi/module-shape.ts"
 import { Clock, EAGAIN, TIMER_ABSTIME } from "../../../kernel/abi/wire.ts"
-import { WaitResult } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import { WaitResult } from "../../../kernel/tables/process.ts"
 import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
 import { bridgesAlone, withTheRest } from "./files.ts"
 

@@ -15,31 +15,33 @@ import {
   setRoom,
   setSpare,
 } from "../worker-jobs.ts"
+import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { Signal, SignalMode } from "../../../kernel/abi/wire.ts"
 import { FOREIGN } from "../../../kernel/late/vouched.ts"
 import {
   asleepAt,
   BLOCK_BYTES,
   Job,
-  type JobRequest,
-  Kernel,
   M,
-  MaskChange,
   MAX_MEMORIES,
   MAX_THREADS,
   MEMORY_BASE,
-  type MemoryNeeds,
-  type MemoryRoom,
   MemoryState,
   NONE,
   P,
   QUEUE_BASE,
-  Task,
   THREAD_OVER,
   W,
   WORKER_BASE,
   WorkerState,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import {
+  type JobRequest,
+  MaskChange,
+  type MemoryNeeds,
+  type MemoryRoom,
+} from "../../../kernel/tables/process.ts"
+import { Kernel } from "../core.ts"
 import { keepProgram, newWorker, OTHER, runsFile, WORKER, type World } from "../world.ts"
 import {
   as,
@@ -307,7 +309,7 @@ function takeBlocks(p: Program): void {
 }
 
 /** The caller has another thread, which runs here. */
-const second = (p: Program): Task => new Task(thread(p), p.task.pid, p.task.slot)
+const second = (p: Program): Task => makeTask(thread(p), p.task.pid, p.task.slot)
 const THREADS: Cases = {
   "how long a program has run": {
     prepare: (p) => {
@@ -337,7 +339,7 @@ const THREADS: Cases = {
   "another thread, made by the second": {
     prepare: (p) => {
       const { slot } = second(p)
-      as(p, new Task(slot, p.task.pid, p.task.slot), () =>
+      as(p, makeTask(slot, p.task.pid, p.task.slot), () =>
         mask(p, MaskChange.Block, Signal.INT, Signal.TERM),
       )
     },
@@ -455,7 +457,7 @@ const EXEC: Cases = {
     prepare: (p) => {
       const { slot, pid, home } = second(p)
       thread(p, false)
-      as(p, new Task(slot, pid, home), () => mask(p, MaskChange.Block, Signal.INT))
+      as(p, makeTask(slot, pid, home), () => mask(p, MaskChange.Block, Signal.INT))
       p.kernel.tell(p.task.slot, 2, Signal.INT)
     },
     call: (p) => p.kernel.replace(p.kernel.threadOf(p.task.slot, 2), START, NEXT, OTHER),

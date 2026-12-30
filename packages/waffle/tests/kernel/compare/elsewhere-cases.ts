@@ -4,7 +4,11 @@
  */
 import { endProcess } from "../processes.ts"
 import { ENOTSUP, SetTime, Whence } from "../../../kernel/abi/wire.ts"
-import { Access, Ctl, Ioctl, LockMode, STAT_BYTES } from "../core.ts"
+import { Access } from "../../../kernel/tables/layout.ts"
+import { Ctl } from "../../../kernel/tables/events.ts"
+import { Ioctl } from "../../../kernel/tables/termios.ts"
+import { LockMode } from "../../../kernel/tables/file-locks.ts"
+import { STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
 import {
   FOLDER,
   mountOutside,

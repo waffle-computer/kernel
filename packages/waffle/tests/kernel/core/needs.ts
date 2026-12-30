@@ -3,6 +3,8 @@
  * which answers where a program would sleep. In a process of its own:
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/needs.ts [CASE...]`.
  */
+import { act as applyAction, LibcOpen } from "../../../kernel/worker/task/spawn.ts"
+import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { handleOf as handleOfRow } from "../audit/files.ts"
 import { BLOCK, type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { HEAD_BYTES } from "../../../kernel/abi/exec-request.ts"
@@ -14,38 +16,34 @@ import { ProgramFile, StoredContents } from "../../../kernel/worker/program-file
 import { ending } from "../apps/one-file/programs.ts"
 import { HostCalls } from "../../../kernel/core/host-calls.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
-import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
-import { DiskState, WRITE_PAGES } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
-import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { MemoryFile } from "../../store/memory-file.ts"
+import { FIRST_PROCESS_LOAD, type Sizes } from "../../../kernel/tables/memory.ts"
 import {
-  Change,
-  DISK_OWNER,
-  Disposition,
+  DiskState,
+  WRITE_PAGES,
   END,
-  Errno,
-  failForGood,
   FileState,
-  HandleField,
   Head,
   InodeField as Inode,
-  leftInMemory,
-  LibcOpen,
   LoadField,
   LoadState,
-  loseDisk,
+  STEP_PAGES,
+} from "../../../kernel/tables/store.ts"
+import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
+import { Hand } from "../../../../../lab/combined/core/cases.ts"
+import { MemoryFile } from "../../store/memory-file.ts"
+import { Change } from "../../../kernel/tables/watches.ts"
+import {
+  DISK_OWNER,
+  Errno,
   P,
   PROC_BASE,
   Signal,
-  STEP_PAGES,
-  type Sizes,
-  Task,
-  type ProgramFacts,
-  ProgramFiles,
   THREAD_OVER,
-  Unfinished,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import { Disposition } from "../../../kernel/tables/process.ts"
+import { failForGood, HandleField, leftInMemory, loseDisk, ProgramFiles } from "../core.ts"
+import type { ProgramFacts } from "../../../kernel/worker/task/program-facts.ts"
+import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { NearDisk } from "../late/near-disk.ts"
 import { AT_CWD, newWorker, stopClock, WORKER, worldOn } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
@@ -371,7 +369,7 @@ const forChild =
     calls.caller = task
     try {
       for (;;) {
-        const answer = calls.act(child, action, unfinished)
+        const answer = applyAction(calls, child, action, unfinished)
         if (answer !== BLOCK) return answer
         f.equal("the wake word that the parent has to see", kernel.parkedAt, wakes())
         parking.park!()
@@ -416,11 +414,15 @@ function thrownBy(act: () => unknown): string {
  */
 function anotherThread(f: Findings, h: Hand): (fd: number, ends?: boolean) => void {
   const { calls } = h.world
-  const other = new Task(thread(h, h.task, true), h.task.pid, h.task.slot)
+  const other = makeTask(thread(h, h.task, true), h.task.pid, h.task.slot)
   other.threaded = h.task.threaded = true
   return (fd, ends = false) => {
     const goes: FileAction = { kind: FileActionKind.FCHDIR, fd }
-    f.equal("fchdir by another thread", calls.act(other, goes, new Unfinished(other.slot)), 0)
+    f.equal(
+      "fchdir by another thread",
+      applyAction(calls, other, goes, new Unfinished(other.slot)),
+      0,
+    )
     calls.letGo(other, 0)
     if (ends) h.world.kernel.end(other.slot, THREAD_OVER)
   }

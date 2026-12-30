@@ -1,7 +1,9 @@
 /** The number a program sees can outlive the row where the kernel keeps the file's locks. */
 import { requiredVolumes } from "./volume-calls.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { type Kernel, LockKind, ModuleRows, P } from "../core.ts"
+import { type Kernel, ModuleRows } from "../core.ts"
+import { LockKind } from "../../../kernel/tables/file-locks.ts"
+import { P } from "../../../kernel/tables/layout.ts"
 
 export const LOCKED = "/open/a"
 

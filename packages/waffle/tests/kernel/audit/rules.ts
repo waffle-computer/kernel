@@ -1,4 +1,4 @@
-import type { KernelLayout } from "../core.ts"
+import type { KernelLayout } from "../../../kernel/tables/memory.ts"
 import { isolationRules } from "./isolation.ts"
 import type { KernelTables } from "./processes.ts"
 import type { Tables } from "./tables.ts"

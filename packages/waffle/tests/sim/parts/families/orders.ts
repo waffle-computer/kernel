@@ -1,5 +1,5 @@
 /** Each list has to reach its moment again when a call changes. */
-import { WaitFor } from "../../../kernel/core.ts"
+import { WaitFor } from "../../../../kernel/tables/process.ts"
 import {
   type Case,
   Policy,

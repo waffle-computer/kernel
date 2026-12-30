@@ -8,18 +8,15 @@
  * change it.
  */
 import { Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
+import { ActsAs, type AskedPath, type PageFilesInRust, type SaidBeside } from "../../../core.ts"
 import {
-  ActsAs,
-  type AskedPath,
   FileType,
   newStat,
   OpenFlag,
-  type PageFilesInRust,
   ROOT_INO,
-  type SaidBeside,
-  StoreErrno,
-  type StoreStat,
-} from "../../../core.ts"
+  Errno as StoreErrno,
+  type Stat as StoreStat,
+} from "../../../tables/files.ts"
 import type { PageFiles } from "../../page-files.ts"
 import type { EntryVersion } from "../../types/rooted.ts"
 import { ROOT } from "../files/rights.ts"

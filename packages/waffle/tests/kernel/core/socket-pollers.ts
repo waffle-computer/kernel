@@ -1,6 +1,7 @@
 /** Processes in different words of each wait mask, polling the same open files. */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { KernelRows, P } from "../core.ts"
+import { KernelRows } from "../core.ts"
+import { P } from "../../../kernel/tables/layout.ts"
 import { makeWorld } from "../world.ts"
 import type { Findings } from "./findings.ts"
 import type { Asked } from "./polling.ts"

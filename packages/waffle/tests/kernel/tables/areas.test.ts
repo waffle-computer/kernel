@@ -10,7 +10,8 @@ import {
   roomOf,
 } from "../../../kernel/core/tables.ts"
 import { WINDOW_BYTES } from "../../../kernel/lane/layout.ts"
-import { DISK_OWNER, kernelLayout, LANES, PAGE_OWNER } from "../core.ts"
+import { DISK_OWNER, LANES, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
+import { kernelLayout } from "../../../kernel/tables/memory.ts"
 
 const at = kernelLayout({ pages: 256, processes: 64 })
 const WASM_PAGE = 65_536

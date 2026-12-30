@@ -1,5 +1,5 @@
 /** What system calls of Linux write, in the form that programs of Waffle get. */
-import { STAT_BYTES } from "../../core.ts"
+import { STAT_BYTES } from "../../../../kernel/abi/file-calls.ts"
 import { type Call, NotOnLinux } from "./call.ts"
 import { Stat, Sys } from "./numbers.ts"
 

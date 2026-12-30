@@ -1,5 +1,6 @@
 import { afterAll, expect, test } from "bun:test"
-import { OpenFlag, PAGE } from "../../kernel/core.ts"
+import { OpenFlag } from "../../../kernel/tables/files.ts"
+import { PAGE } from "../../../kernel/tables/store.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { Unreadable } from "../../../store/disk/disk-file.ts"
 import { R, readRoots } from "../../../store/disk/root.ts"

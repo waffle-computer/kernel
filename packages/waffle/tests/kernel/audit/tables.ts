@@ -1,4 +1,4 @@
-import type { Layout } from "../core.ts"
+import type { Layout } from "../../../kernel/tables/store.ts"
 
 export interface Tables {
   readonly memory: SharedArrayBuffer

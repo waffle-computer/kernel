@@ -1,18 +1,11 @@
 /** A Worker that is ended while its program prints: what counts of the output can also be seen. */
 import { afterAll, expect, test } from "bun:test"
 import { Core } from "../core/builds.ts"
-import {
-  Access,
-  FILE_ACCESS,
-  Kernel,
-  Master,
-  newMemory,
-  PAGE_OWNER,
-  Terminals,
-  kernelLayout,
-  Durable,
-  formatFiles,
-} from "../core.ts"
+import { Access, FILE_ACCESS, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
+import { Kernel, newMemory, Terminals, formatFiles } from "../core.ts"
+import { Master } from "../../../kernel/tables/terminal.ts"
+import { kernelLayout } from "../../../kernel/tables/memory.ts"
+import { Durable } from "../../../kernel/tables/store.ts"
 import { EndingKernel } from "../ending-kernel.ts"
 import { chooseForFile } from "../scene.ts"
 import { auditTerminals } from "../audit/terminals.ts"

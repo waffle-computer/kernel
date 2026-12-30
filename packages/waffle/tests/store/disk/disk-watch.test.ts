@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { Head, layoutOf } from "../../kernel/core.ts"
+import { Head, layoutOf } from "../../../kernel/tables/store.ts"
 import { freeVolume, isVolumeWith, watchSite } from "../../../store/disk/disk-watch.ts"
 import { oldSign, PlayedDatabases } from "./played-databases.ts"
 import { playTime } from "./played-time.ts"

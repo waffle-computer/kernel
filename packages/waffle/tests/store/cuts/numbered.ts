@@ -1,5 +1,6 @@
 /** Files of one page with a number of their own in it, so that a test knows which write it finds. */
-import { OpenFlag, PAGE } from "../../kernel/core.ts"
+import { OpenFlag } from "../../../kernel/tables/files.ts"
+import { PAGE } from "../../../kernel/tables/store.ts"
 import type { Mounted } from "../mounted.ts"
 import type { Programs } from "../programs.ts"
 

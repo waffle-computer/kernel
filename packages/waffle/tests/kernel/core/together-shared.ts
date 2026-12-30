@@ -1,9 +1,9 @@
 /** Random programs that share FIFOs, and files with locks on them, for `together.ts`. */
 import { SHARED as recorded } from "./answers/together.ts"
 import { FdFlag, Whence } from "../../../kernel/abi/wire.ts"
-import { F, isStored } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { LockMode, NO_END } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
-import { FOLLOW } from "../core.ts"
+import { F, isStored } from "../../../kernel/tables/layout.ts"
+import { LockMode, NO_END } from "../../../kernel/tables/file-locks.ts"
+import { FOLLOW } from "../../../kernel/abi/file-calls.ts"
 import { AT_CWD } from "../world.ts"
 import { Command, FIFO, Flock } from "./added.ts"
 import type { Dice } from "./dice.ts"

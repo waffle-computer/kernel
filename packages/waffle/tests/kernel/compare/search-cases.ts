@@ -1,5 +1,8 @@
 /** How a start finds the file of a program, and how its Worker reads that. JavaScript makes these calls, and no program does. */
-import { P, type ProgramFacts, ProgramFiles, Unfinished } from "../core.ts"
+import { P } from "../../../kernel/tables/layout.ts"
+import type { ProgramFacts } from "../../../kernel/worker/task/program-facts.ts"
+import { ProgramFiles } from "../core.ts"
+import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { type Cases, OWNER, STRANGER, unlink } from "./case.ts"
 import type { Program } from "./program.ts"
 

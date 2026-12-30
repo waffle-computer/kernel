@@ -1,7 +1,8 @@
 /** The device can refuse a read without losing the directory or its room in the cache. */
 import { afterAll, expect, test } from "bun:test"
 import { listsOf } from "../../kernel/audit/lists.ts"
-import { Head, OpenFlag, StoreErrno } from "../../kernel/core.ts"
+import { Head } from "../../../kernel/tables/store.ts"
+import { OpenFlag, Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import { diskSide } from "../../kernel/disk-side.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { MemoryFile } from "../memory-file.ts"

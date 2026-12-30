@@ -1,7 +1,8 @@
 /** Whether each list of who waits has room in its row. One that is too long changes the next rows. */
 import { expect, test } from "bun:test"
 import { join } from "node:path"
-import { KernelRows, ModuleRows, TerminalRow } from "../core.ts"
+import { KernelRows, ModuleRows } from "../core.ts"
+import { Y as TerminalRow } from "../../../kernel/tables/terminal.ts"
 
 const CORE = join(import.meta.dir, "../../../kernel/core-ts")
 const { LIST_WORDS } = KernelRows

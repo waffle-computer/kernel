@@ -2,7 +2,7 @@
 import type { Programs, RustCore } from "../../../kernel/core/core.ts"
 import { Making, partsOf } from "../../../kernel/core/making.ts"
 import { makePart } from "../../../kernel/core/making-in-rust.ts"
-import { newStat } from "../core.ts"
+import { newStat } from "../../../kernel/tables/files.ts"
 import type { World } from "../world.ts"
 
 /** No two pages of a program are alike. */

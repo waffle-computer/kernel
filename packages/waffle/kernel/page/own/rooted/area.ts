@@ -6,20 +6,17 @@
  * link that nobody follows, because a link and its text are made in one change too. So the directory tells after a crash how
  * far the page came: when a record's file still waits here, nothing has happened, and when it is gone, all has.
  */
+import { ActsAs, type Files, type PageFilesInRust } from "../../../core.ts"
+import { FIRST_VOLUME, MountField } from "../../../tables/store.ts"
 import {
-  ActsAs,
-  FIRST_VOLUME,
-  type Files,
   FileType,
-  MountField,
-  mountRow,
   newStat,
   OpenFlag,
-  type PageFilesInRust,
   ROOT_INO,
-  StoreErrno,
-  type StoreStat,
-} from "../../../core.ts"
+  Errno as StoreErrno,
+  type Stat as StoreStat,
+} from "../../../tables/files.ts"
+import { mountRow } from "../../../tables/mounts.ts"
 import type { EntryVersion } from "../../types/rooted.ts"
 import { ROOT } from "../files/rights.ts"
 import { failure, must, type Steps } from "../files/steps.ts"

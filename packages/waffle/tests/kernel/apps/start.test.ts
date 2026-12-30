@@ -17,7 +17,8 @@ import {
   VOID,
 } from "../../../kernel/worker/wasm-code.ts"
 import { bootWith } from "../check.ts"
-import { Errno, exited, Signal, startErrnoOf } from "../core.ts"
+import { Errno, exited, Signal } from "../../../kernel/tables/layout.ts"
+import { startErrnoOf } from "../../../kernel/abi/child-status.ts"
 import { SCRATCH } from "../places.ts"
 import { resize, sceneOf } from "../scene.ts"
 import { type Page, pageOn } from "./page.ts"

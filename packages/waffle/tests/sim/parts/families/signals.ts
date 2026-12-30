@@ -1,4 +1,4 @@
-import { Signal } from "../../../kernel/core.ts"
+import { Signal } from "../../../../kernel/tables/layout.ts"
 import type { Note, Rules } from "../../threads.ts"
 import {
   CAUGHT,

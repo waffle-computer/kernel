@@ -1,5 +1,6 @@
 /** What the page asks for: its own process, the programs that it starts, the first process of a system, and the end of it all. */
 import { addProgram, beginWorker } from "../worker-jobs.ts"
+import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { appCount, endApp } from "../apps/trees.ts"
 import { tryCreateHost, startFor } from "../processes.ts"
 import { RebootCommand } from "../../../core/control/boot-types.ts"
@@ -8,19 +9,18 @@ import { packStart, type StartRequest } from "../../../kernel/worker/start-reque
 import {
   FD_PREOPEN,
   G,
-  hasBegun,
   Job,
-  MaskChange,
   MAX_TERMINALS,
   NONE,
   P,
   PROC_BASE,
   Signal as KernelSignal,
-  Task,
   W,
   WORKER_BASE,
   WorkerState,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import { hasBegun } from "../core.ts"
+import { MaskChange } from "../../../kernel/tables/process.ts"
 import { makeTerminal } from "../core/page-terminals.ts"
 import { newWorker, OTHER, WORKER } from "../world.ts"
 import { as, type Cases, joined, childOf, mask, open, pipe } from "./case.ts"
@@ -210,7 +210,7 @@ const startsFirst = (p: Program): number => startFirstWith(p)
 function app(p: Program): number {
   page(p)
   const pid = start(p)
-  p.as(new Task(p.kernel.find(pid), pid))
+  p.as(makeTask(p.kernel.find(pid), pid))
   for (let i = 0; i < 2; i++) childOf(p)
   p.as(0)
   return pid

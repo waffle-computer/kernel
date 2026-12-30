@@ -20,18 +20,12 @@ import { open } from "../../../../compare/case.ts"
 import { Program } from "../../../../compare/program.ts"
 import { FOLDER } from "../../../../core/outside.ts"
 import { Core } from "../../../../core/builds.ts"
-import {
-  Access,
-  F,
-  FOLLOW,
-  type Kernel,
-  Kind,
-  P,
-  volumesOf,
-  MountField,
-  mountRow,
-  type RustCore,
-} from "../../../../core.ts"
+import { Access, F, P } from "../../../../../../kernel/tables/layout.ts"
+import { FOLLOW } from "../../../../../../kernel/abi/file-calls.ts"
+import type { Kernel, RustCore } from "../../../../core.ts"
+import { Kind } from "../../../../../../kernel/tables/kinds.ts"
+import { MountField } from "../../../../../../kernel/tables/store.ts"
+import { mountRow, volumesOf } from "../../../../../../kernel/tables/mounts.ts"
 import { chooseForFile } from "../../../../scene.ts"
 import { AT_CWD, broken, makeWorld, newWorker, OTHER, type World } from "../../../../world.ts"
 import { mountIn } from "./in-world.ts"

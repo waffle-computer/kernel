@@ -8,15 +8,14 @@ import { afterAll, expect, test } from "bun:test"
 import {
   Access,
   F,
-  Ioctl,
   P,
-  PTY_MAJOR,
   ProcState,
-  PtyFlag,
   Signal,
   THREAD_OVER,
   exited,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import { Ioctl, PtyFlag } from "../../../kernel/tables/termios.ts"
+import { PTY_MAJOR } from "../../../kernel/tables/terminal.ts"
 import { SignalMode } from "../../../kernel/abi/wire.ts"
 import { ALL_STEPS_HANG_MS, chooseForFile, testSteps } from "../scene.ts"
 import { AT_CWD } from "../world.ts"

@@ -1,5 +1,6 @@
 /** Nobody has a lock beside one that excludes it, and nobody is refused without a reason. */
-import { LockErrno, LockKind, NO_END, P } from "../../../kernel/core.ts"
+import { LockErrno, LockKind, NO_END } from "../../../../kernel/tables/file-locks.ts"
+import { P } from "../../../../kernel/tables/layout.ts"
 import { NOBODY } from "../../lock/owners.ts"
 import { Seen } from "../../lock/watch.ts"
 import { Happened, type Note, type Rules } from "../../threads.ts"

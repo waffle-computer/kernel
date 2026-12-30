@@ -1,6 +1,8 @@
 /** The servers in here that have a port, for a page that shows them. It never takes the lock, because a page may ask at any time. */
 import { IpFamily } from "../../browser/net/net-constants.ts"
-import { Domain, MAX_SOCKETS, Option, Socket, type Sockets, SocketState } from "../core.ts"
+import { Domain, Option, SocketState } from "../tables/sockets.ts"
+import { MAX_SOCKETS, Socket } from "../tables/rows.ts"
+import type { Sockets } from "../core.ts"
 
 export interface Listening {
   readonly port: number

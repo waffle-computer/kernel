@@ -10,7 +10,7 @@ import {
   parkPlacement,
 } from "../../../kernel/abi/placement.ts"
 import { EINVAL, EIO, ENODEV, Guest } from "../../../kernel/abi/wire.ts"
-import type { Task } from "../../../kernel/core.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import * as calls from "../../../kernel/graphics/calls.ts"
 import { gpuImports, loadGraphicsWith } from "../../../kernel/graphics/imports.ts"
 import type { GraphicsRequest } from "../../../kernel/graphics/messages.ts"

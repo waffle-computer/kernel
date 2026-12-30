@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test"
-import { PAGE } from "../../kernel/core.ts"
+import { PAGE } from "../../../kernel/tables/store.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import type { Loss } from "../../../store/disk/loss.ts"
 import { R, readRoots } from "../../../store/disk/root.ts"

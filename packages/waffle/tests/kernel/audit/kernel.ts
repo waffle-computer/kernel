@@ -1,16 +1,11 @@
+import { BLOCK_BASE, type Kernel, KernelRows } from "../core.ts"
 import {
-  BLOCK_BASE,
   BLOCK_BYTES,
   F,
   FILE_BASE,
   FileKind,
   G,
-  Head,
   I,
-  type Kernel,
-  KernelRows,
-  LOCK_NUMBER,
-  MODULE_TAG,
   MOST_PROCS,
   NONE,
   P,
@@ -20,7 +15,9 @@ import {
   W,
   WORKER_BASE,
   WorkerState,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import { Head, LOCK_NUMBER } from "../../../kernel/tables/store.ts"
+import { MODULE_TAG } from "../../../kernel/tables/process.ts"
 import { auditFiles, auditOpenFiles, type PipeEnds } from "./files.ts"
 import {
   auditApps,

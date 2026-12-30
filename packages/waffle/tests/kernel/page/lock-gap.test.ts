@@ -4,17 +4,9 @@
  */
 import { afterAll, expect, test } from "bun:test"
 import { FileRows } from "../core/file-rows.ts"
-import {
-  DentryField,
-  FileType,
-  G,
-  Head,
-  IS_RETIRED,
-  newStat,
-  P,
-  ProcState,
-  ROOT_INO,
-} from "../core.ts"
+import { DentryField, Head, IS_RETIRED } from "../../../kernel/tables/store.ts"
+import { FileType, newStat, ROOT_INO } from "../../../kernel/tables/files.ts"
+import { G, P, ProcState } from "../../../kernel/tables/layout.ts"
 import { Undertaker } from "../../../kernel/page/burial.ts"
 import { stopByForce } from "../../../kernel/page/over.ts"
 import { System } from "../../../kernel/page/system.ts"

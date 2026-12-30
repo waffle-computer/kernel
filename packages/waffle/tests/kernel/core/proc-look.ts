@@ -1,7 +1,7 @@
 /** A process that looks into `/proc`, and others for it to look at. For the scripts of this folder. */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
-import type { Task } from "../core.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import { OTHER } from "../world.ts"
 import type { Findings } from "./findings.ts"
 import { asText } from "./proc-scene.ts"

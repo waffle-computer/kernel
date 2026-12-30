@@ -4,24 +4,15 @@ import { chooseForFile } from "../scene.ts"
 import { makeWorld } from "../world.ts"
 import { isOpen, terminalWord } from "../audit/terminal-rows.ts"
 import { listenersOf } from "../audit/sockets.ts"
-import {
-  COMPUTED,
-  FileType,
-  FIRST_VOLUME,
-  InodeField as I,
-  kernelLayout,
-  MAX_SOCKETS,
-  ON_DISK,
-  Socket,
-  SOCKET_BASE,
-  SocketState,
-  TYPE_SHIFT,
-  stepPages,
-  MAX_TERMINALS,
-  T,
-  TERMINAL_BASE,
-  TerminalRow,
-} from "../core.ts"
+import { COMPUTED, FIRST_VOLUME, InodeField as I, ON_DISK } from "../../../kernel/tables/store.ts"
+import { FileType } from "../../../kernel/tables/files.ts"
+import { kernelLayout } from "../../../kernel/tables/memory.ts"
+import { MAX_SOCKETS, Socket } from "../../../kernel/tables/rows.ts"
+import { SOCKET_BASE, stepPages, TERMINAL_BASE } from "../core.ts"
+import { SocketState } from "../../../kernel/tables/sockets.ts"
+import { TYPE_SHIFT } from "../../../store/log/records.ts"
+import { MAX_TERMINALS, T } from "../../../kernel/tables/layout.ts"
+import { Y as TerminalRow } from "../../../kernel/tables/terminal.ts"
 import { socketsAtWork, socketsInUse } from "../page/sockets.ts"
 
 await chooseForFile(afterAll)

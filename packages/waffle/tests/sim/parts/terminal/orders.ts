@@ -1,5 +1,7 @@
 /** Somebody at the terminal ends before each of its accesses or stands still with the lock, while others print or the page types. */
-import { Flush, RINGS, Signal } from "../../../kernel/core.ts"
+import { Flush } from "../../../../kernel/tables/termios.ts"
+import { RINGS } from "../../../../kernel/tables/terminal.ts"
+import { Signal } from "../../../../kernel/tables/layout.ts"
 import type { Access, Case, Pause, ThreadSuite } from "../../engine.ts"
 import { LockOrders } from "../../lock/lock-orders.ts"
 import { type Search, searchOf } from "../../lock/scripted.ts"

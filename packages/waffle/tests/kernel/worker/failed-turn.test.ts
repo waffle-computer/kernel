@@ -1,4 +1,5 @@
 /** Something in a Worker's own loop throws. No program is to blame, and all of them go on. */
+import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { condemn } from "./children.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { createHost } from "../processes.ts"
@@ -10,17 +11,11 @@ import type { HostOptions } from "../../../kernel/worker/options.ts"
 import type { Image, Snapshot } from "../../../kernel/worker/program.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { bootReleased, usualCore } from "../check.ts"
-import {
-  Condemned,
-  Files,
-  Head,
-  Kernel,
-  PAGE_OWNER,
-  Task,
-  kernelLayout,
-  Durable,
-  formatFiles,
-} from "../core.ts"
+import { Condemned } from "../../../kernel/tables/process.ts"
+import { Files, Kernel, formatFiles } from "../core.ts"
+import { Head, Durable } from "../../../kernel/tables/store.ts"
+import { PAGE_OWNER } from "../../../kernel/tables/layout.ts"
+import { kernelLayout } from "../../../kernel/tables/memory.ts"
 import { memoryFor } from "../page/api/memory.ts"
 import { testReleased } from "../program-tests.ts"
 import { besideHost } from "../scene.ts"
@@ -190,7 +185,7 @@ test.each([
     const host = emptyHost(Told, { diagnostic: (text) => void said.push(text) })
     const { kernel, files } = host
     const tellToStop = await pageOf(host)
-    const seat = newSeat(new Task(0, 1))
+    const seat = newSeat(makeTask(0, 1))
     // The function around the call ends the program with a trap, and the host gets only that.
     seat.broken.value = cause
     const image = { place: { seat } } as unknown as Image

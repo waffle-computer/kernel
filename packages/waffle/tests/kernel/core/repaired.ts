@@ -4,38 +4,35 @@
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/repaired.ts [CASE...]`.
  */
 // First, because it takes the place of the browser's clock.
+import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import "./still-clock.ts"
 import { setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open, Resource, Signal, SignalMode, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
-import { FROM_THREAD } from "../../../kernel/core-ts/combined/calls.ts"
-import { MAX_FDS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { MaskChange, WaitFor } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { PAGE } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Change } from "../../../kernel/core-ts/files/src/shared/witness.ts"
-import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
-import { SIGNAL_RECORD } from "../../../kernel/core-ts/terminals/kernel/events.ts"
+import { FROM_THREAD } from "../../../kernel/abi/process.ts"
+import {
+  MAX_FDS,
+  Errno,
+  F,
+  MAX_THREADS,
+  NONE,
+  P,
+  THREAD_OVER,
+} from "../../../kernel/tables/layout.ts"
+import { MaskChange, WaitFor, Disposition } from "../../../kernel/tables/process.ts"
+import { PAGE } from "../../../kernel/tables/store.ts"
+import { Change, ALL_CHANGES, Bit } from "../../../kernel/tables/watches.ts"
+import { Flag, SIGNAL_RECORD } from "../../../kernel/tables/events.ts"
 import {
   defaultTermios,
   Ioctl,
   Lflag,
   PtyFlag,
   TermiosWord,
-} from "../../../kernel/core-ts/terminals/kernel/termios.ts"
-import { ALL_CHANGES, Bit } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
-import {
-  Disposition,
-  Errno,
-  F,
-  MAX_THREADS,
-  NONE,
-  P,
-  ProgramFiles,
-  StoreErrno,
-  Task,
-  THREAD_OVER,
-  Unfinished,
-} from "../core.ts"
+} from "../../../kernel/tables/termios.ts"
+import { ProgramFiles } from "../core.ts"
+import { Errno as StoreErrno } from "../../../kernel/tables/files.ts"
+import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { AT_CWD, LONG, stopClock, USERS, WORKER } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { Core, coreNamed } from "./builds.ts"
@@ -277,7 +274,7 @@ const cases: Cases = {
     }
     for (const one of [Signal.INT, Signal.PIPE]) signal(h, one, SignalMode.HANDLE)
     const second = thread(h, task, true)
-    as(h, new Task(second, task.pid, task.slot), () => threadKill(h, FIRST_THREAD, Signal.INT))
+    as(h, makeTask(second, task.pid, task.slot), () => threadKill(h, FIRST_THREAD, Signal.INT))
     kernel.end(second, THREAD_OVER)
     takes("the signal of the other thread", Signal.INT, FROM_THREAD, task.pid, 0)
     signal(h, Signal.INT, SignalMode.RAISE)
@@ -338,7 +335,7 @@ const cases: Cases = {
     for (let i = 0; i < MAX_THREADS; i++) last = thread(h, task, true)
     const start = (): number => world.kernel.spawnThread(task.slot, 0, 0)
     f.equal("one more", start(), -Errno.AGAIN)
-    as(h, new Task(last, task.pid, task.slot), () => f.equal("its last call", threadExit(h), 0))
+    as(h, makeTask(last, task.pid, task.slot), () => f.equal("its last call", threadExit(h), 0))
     f.isTrue("another one starts", start() > 0)
     f.equal("one more than that", start(), -Errno.AGAIN)
     f.isWhole(h)
@@ -567,7 +564,7 @@ const cases: Cases = {
     const h = new Hand(false)
     const { task, world } = h
     const { kernel } = world
-    const second = new Task(thread(h, task, true), task.pid, task.slot)
+    const second = makeTask(thread(h, task, true), task.pid, task.slot)
     const isLimit = (what: string, resource: number, limits: readonly bigint[]): void =>
       f.equal(`the limit ${what}`, String(limitsOf(h, resource)), limits.join())
     isLimit("before anybody sets one", CORE, [INFINITE, INFINITE])
@@ -626,7 +623,7 @@ const cases: Cases = {
     refused("while one that has ended is still there")
     f.equal("the parent asks", new Program(h).waitid(WaitId.ALL, 0, WaitOption.EXITED), 0)
     f.isTrue("another child", kernel.fork(task.slot) > 0)
-    as(h, new Task(last, task.pid, task.slot), () => f.equal("its last call", threadExit(h), 0))
+    as(h, makeTask(last, task.pid, task.slot), () => f.equal("its last call", threadExit(h), 0))
     f.isTrue("a child in place of a thread", kernel.fork(task.slot) > 0)
     h.as(STRANGER)
     f.isTrue("a child of another user", kernel.fork(h.task.slot) > 0)

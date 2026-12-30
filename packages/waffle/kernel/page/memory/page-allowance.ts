@@ -5,7 +5,7 @@
  */
 import { reservationUpdates, sharedWasmBudgetBytes } from "../../../memory/runtime-budget.ts"
 import { PAGE_BYTES } from "../../../memory/wasm-pages.ts"
-import type { Kernel } from "../../core.ts"
+import type { HostCalls } from "../../core/host-calls.ts"
 import type { CountedMemory } from "./counted-memory.ts"
 
 export class PageAllowance {
@@ -14,13 +14,13 @@ export class PageAllowance {
 
   constructor(
     private readonly counted: CountedMemory | undefined,
-    kernel: Pick<Kernel, "limitMemories">,
+    owner: Pick<HostCalls, "limitMemories">,
   ) {
     const limit = counted ? sharedWasmBudgetBytes(counted.ledger) : null
     if (!counted || limit === null) return
     const listen = reservationUpdates(counted.ledger)
     listen?.((reserved) =>
-      kernel.limitMemories(this.told + Math.floor((limit - reserved) / PAGE_BYTES)),
+      owner.limitMemories(this.told + Math.floor((limit - reserved) / PAGE_BYTES)),
     )
   }
   /** A Worker has made a memory that may become so large. Throws when something else has taken the room meanwhile. */
