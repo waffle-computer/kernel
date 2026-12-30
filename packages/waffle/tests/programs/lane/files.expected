@@ -22,4 +22,4 @@ open, with a signal: EINTR
 openpty: 0
 7 rows, 70 columns, a terminal: 1
 read: 5
-session of its own: 0
+session of its own: 1
