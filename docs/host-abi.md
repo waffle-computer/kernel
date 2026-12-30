@@ -3882,7 +3882,8 @@ for `EBADF` or `ENOTDIR` and checks its `RIGHT_PATH_FILESTAT_GET`. The stock hos
   It returns `EINVAL` for non-sealable files or unknown bits, `EPERM` when the descriptor is not
   writable or `F_SEAL_SEAL` is already set, and `EBUSY` when adding `F_SEAL_WRITE` (explicitly or
   via `F_SEAL_EXEC` on an executable inode) while a `MAP_SHARED` mapping
-  can be made writable, even if it is read-only now, or a process has the file open as a [named semaphore](#named-semaphores).
+  can be made writable, even if it is read-only now, or a process has the file open as a
+  [named semaphore](#named-semaphores).
   `F_SEAL_SHRINK` blocks shrinking truncates, `F_SEAL_GROW` blocks writes and truncates that
   increase file size. Both `F_SEAL_WRITE` and `F_SEAL_FUTURE_WRITE` block writes and new writable
   `MAP_SHARED` mappings. Neither seal alone prevents `ftruncate` or `posix_fallocate`.
@@ -3909,13 +3910,13 @@ is a nonnegative multiple of 64 KiB. Protection bits are read (`1`) and write (`
 Zero and other bits are invalid. A mapping needs a readable regular file. A writable
 mapping also needs write access and must respect the file's seals.
 
-| `op` | Request |
-| --- | --- |
-| `1` Map | `fd`, `offset`, `length` and `prot` describe the new mapping. Both old fields are zero. |
-| `2` Remap | `length` is the new size. `prot` keeps the current access. A failure leaves the old mapping intact. |
-| `3` Protect | `length` equals `old_length`. The new `prot` applies to all aliases of the allocation. |
-| `4` Unmap | Release one reference. Libc tracks partial unmaps until no part of the request remains. |
-| `5` Sync | Exchange changes and flush the covered parts of the file. Libc checks the `msync` flags. |
+| `op`        | Request                                                                                             |
+| ----------- | --------------------------------------------------------------------------------------------------- |
+| `1` Map     | `fd`, `offset`, `length` and `prot` describe the new mapping. Both old fields are zero.             |
+| `2` Remap   | `length` is the new size. `prot` keeps the current access. A failure leaves the old mapping intact. |
+| `3` Protect | `length` equals `old_length`. The new `prot` applies to all aliases of the allocation.              |
+| `4` Unmap   | Release one reference. Libc tracks partial unmaps until no part of the request remains.             |
+| `5` Sync    | Exchange changes and flush the covered parts of the file. Libc checks the `msync` flags.            |
 
 After Map, calls identify the request by its returned address in `old` and its
 original rounded size in `old_length`. They pass `fd = -1` and `offset = 0`.
