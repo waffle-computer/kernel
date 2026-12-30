@@ -118,7 +118,7 @@ class Sweep {
     private readonly say: (line: string) => void,
   ) {}
 
-  /** How many steps a turn has when nothing disturbs it. */
+  /** How many steps a turn has when nothing disturbs it. A run that goes wrong says nothing about that, also when it has notes. */
   private async stepsOf(
     findings: Findings,
     place: string,
@@ -126,8 +126,9 @@ class Sweep {
   ): Promise<TurnNote | undefined> {
     const report = await runInput(this.healthy, whole)
     const note = turnsOf(report)[turnsBefore(whole) + index]
-    if (note) return note
-    findings.addOther(place, `the run that counts the steps, ${whatIsWrong(report)}`)
+    if (report.verdict === Verdict.PASSED && note) return note
+    const what = report.verdict === Verdict.PASSED ? "the turn never ended" : whatIsWrong(report)
+    findings.addOther(place, `the run that counts the steps, ${what}`)
     return undefined
   }
   /** Every step of one event, or up to the first that is wrong. True when it has come to the last one. */

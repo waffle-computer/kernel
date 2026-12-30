@@ -109,11 +109,12 @@ class Findings {
     return this.runs > 0 && this.plans.size === 0
   }
 
-  /** How much a visit writes. */
+  /** A run that goes wrong says nothing about how much a visit writes, also when it has notes. */
   counted(plan: Plan, report: RunReport): TurnNote | undefined {
     const note = turnsOf(report)[FIRST]
-    if (note) return note
-    this.wrong(`the run that counts what a visit writes, ${whatIsWrong(report)}`, plan)
+    if (report.verdict === Verdict.PASSED && note) return note
+    const what = report.verdict === Verdict.PASSED ? "a visit never ended" : whatIsWrong(report)
+    this.wrong(`the run that counts what a visit writes, ${what}`, plan)
     return undefined
   }
   add(plan: Plan, report: RunReport): Turns {

@@ -36,6 +36,19 @@ const within = (subject: Subject, { after }: Around): Subject => ({
     },
   },
 })
+/** The lists ask first for the code whose runs only count. */
+function whereCounting(diskWith: DiskWith, around: Around): DiskWith {
+  let asked = 0
+  return async (names) => {
+    const subject = await diskWith(names)
+    return asked++ === 0 ? within(subject, around) : subject
+  }
+}
+
+/** By then every note is there. */
+const FAILS_LATE: Around = {
+  after: (world) => world.always("test.end", false, "the run fails after its last note", ""),
+}
 /** One second goes by with each run of the list, and none while it counts. */
 function eachTakesASecond(diskWith: DiskWith): readonly [DiskWith, Clock] {
   let [asked, runs] = [0, 0]
@@ -64,6 +77,17 @@ const LISTS: readonly (readonly [
 
 /** How the lists end on one core. */
 export function testListEnds(core: string, diskWith: DiskWith): void {
+  test.each(LISTS)(
+    `${core}: %s fails with the run that counts, although that has all its notes`,
+    async (_, list, args) => {
+      const { outcome, said } = await heard(list, whereCounting(diskWith, FAILS_LATE), args)
+      expect(said).toMatch(/the run that counts .*test\.end: the run fails after its last note/)
+      expect(said).toContain("--show ")
+      expect(outcome).toBe(Outcome.FAILED)
+    },
+    HANG_MS,
+  )
+
   test.each(LISTS)(
     `${core}: %s says that the clock has cut it off`,
     async (_, list, args, runs, parts) => {
