@@ -349,7 +349,7 @@ function breakDown(f: Findings, { call, keeps, after }: Broken): void {
     isThrown(() => call(h, doomed)),
   )
   if (keeps !== undefined)
-    f.isTrue("the call has kept its file", kernel.proc(victim.slot, keeps) !== 0)
+    f.isTrue("the call has not kept its file", kernel.proc(victim.slot, keeps) !== 0)
   bury(f, h, victim.slot, other)
   if (keeps !== undefined)
     f.equal("what the call still keeps", kernel.proc(victim.slot, keeps), 0)
