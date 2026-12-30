@@ -20,7 +20,9 @@ export function catalogOf(page: Page, isInPage: boolean): CatalogApi {
   const adapters = new Adapters(page.ending, isInPage)
   page.installed = catalog.installed
   catalogs.set(catalog.view, catalog)
-  page.ending.onClose(() => catalog.close())
+  // The last one is done first, and each is done whatever went wrong before it.
+  page.ending.onClose(() => catalog.endLoads())
+  page.ending.onClose(() => catalog.removeAll())
   return {
     programs: catalog.view,
     registerProgram: registering(page, catalog, adapters),
