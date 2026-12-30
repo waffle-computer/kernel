@@ -63,11 +63,7 @@ test("the command harness answers every kernel import libc.a and waffle-process.
     writeFileSync(main, "int main(void) { return 0; }\n")
     // Link separately: libc.a includes alternative stock definitions of dup and pipe.
     const archive = resolve(config.sysroot, "lib", config.target, "libc.a")
-    const groups = [
-      [config.processObject],
-      ["-Wl,--whole-archive", archive, "-Wl,--no-whole-archive"],
-    ]
-    const linked = groups.flatMap((objects) => {
+    const importsWith = (objects: readonly string[]) => {
       execFileSync(
         config.linker,
         [
@@ -78,7 +74,11 @@ test("the command harness answers every kernel import libc.a and waffle-process.
         ].concat(objects, "-o", output),
       )
       return WebAssembly.Module.imports(new WebAssembly.Module(readFileSync(output)))
-    })
+    }
+    const profile = importsWith([config.processObject])
+    const linked = profile.concat(
+      importsWith(["-Wl,--whole-archive", archive, "-Wl,--no-whole-archive"]),
+    )
     const importsOf = (module: string) =>
       Array.from(
         new Set(linked.filter((entry) => entry.module === module).map((entry) => entry.name)),
@@ -101,7 +101,9 @@ test("the command harness answers every kernel import libc.a and waffle-process.
       "runtime_fs imports a command can link but the harness does not answer",
     )
     assert.deepEqual(
-      importsOf(RUNTIME_FS).filter((name) => !waffleLibcProfileImports.has(name)),
+      profile
+        .filter(({ module, name }) => module === RUNTIME_FS && !waffleLibcProfileImports.has(name))
+        .map(({ name }) => name),
       [],
       "runtime_fs imports of Waffle's libc profile that the check of stock programs does not know",
     )
