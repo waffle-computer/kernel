@@ -151,6 +151,13 @@ export const faults = [
     "  if (seen !== 0) Atomics.notify(w, Head.LOCK, 1)\n",
     "",
   ),
+  fault(
+    "freed-for-a-stopped-one-and-nobody-woken",
+    WOKEN,
+    LOCK,
+    "  if (seen !== 0) Atomics.notify(w, Head.LOCK, 1)\n",
+    "  if (seen !== 0) Atomics.notify(w, Head.LOCK, 0)\n",
+  ),
   // One that was told to stop looks at its mark wherever it gets the lock: in a promise, after a broken call, and when it still has it.
   fault(
     "told-to-stop-and-takes-the-lock-to-free-files",
@@ -208,7 +215,7 @@ export const faults = [
     "names-stay-closed",
     CLEARED,
     DISK_STATE,
-    "  for (const seq of [Head.NAMES, Head.MOVED]) if ((w[seq]! & 1) !== 0) Atomics.store(w, seq, w[seq]! + 1)\n",
+    "  for (const seq of [Head.NAMES, Head.MOVED])\n    if ((w[seq]! & 1) !== 0) Atomics.store(w, seq, w[seq]! + 1)\n",
     "",
   ),
   // Beside the exception for a system that was given up, whose tables nobody looks at any more.
@@ -222,7 +229,7 @@ export const faults = [
   fault(
     "asks-and-goes-on",
     STOPPED,
-    KERNEL,
+    Source.OWNER,
     "  heed(): void {\n    if (this.mutex.isRetired) this.mutex.onRetired()\n",
     "  heed(): void {\n    if (this.mutex.isRetired) return\n",
   ),

@@ -1537,7 +1537,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             .build/cargo-waffle
-          key: ${{ runner.os }}-${{ runner.arch }}-rust-sdk-v1-${{ hashFiles('rust-toolchain.toml', 'tools/rust-sdk/target.ts', 'tools/rust-sdk/cargo-waffle/**', 'tools/rust-sdk/mixed/*.lock', 'tools/rust-sdk/libc-source/Cargo.lock') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-sdk-v1-${{ hashFiles('rust-toolchain.toml', 'tools/rust-sdk/target.ts', 'tools/rust-sdk/cargo-waffle/**', 'tools/rust-sdk/**/*.lock') }}
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-rust-sdk-v1-${{ hashFiles('rust-toolchain.toml', 'tools/rust-sdk/target.ts') }}-
             ${{ runner.os }}-${{ runner.arch }}-rust-sdk-v1-

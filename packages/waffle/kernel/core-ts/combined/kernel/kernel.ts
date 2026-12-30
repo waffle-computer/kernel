@@ -2,9 +2,8 @@ import { AT_CWD } from "../../../abi/calls.ts"
 import { sharedNow } from "../../../../store/clock.ts"
 import { putNs } from "../../../../store/time.ts"
 import { Head, UNDO_PAIRS } from "../../../tables/store.ts"
-import { SharedLock } from "../../files/src/shared/lock.ts"
 import type { UnderLock } from "../../../tables/lock.ts"
-import { settle } from "../../files/src/shared/undo.ts"
+import { settle } from "../../../tables/undo.ts"
 import { Commands } from "../../late/commands.ts"
 import { modules } from "../../../modules.ts"
 import { passAlarmOn } from "./alarms.ts"
@@ -18,13 +17,12 @@ import { beganIn, type KernelLayout } from "../../../tables/memory.ts"
 import { tellOfLife } from "./process-files.ts"
 import { Life } from "../../../tables/rows.ts"
 import type { HostCalls, PipePair } from "../../../core/host-calls.ts"
-import { BrokenTables } from "../../../core/broken-tables.ts"
 import { LongTime, longTime, stepsOf, TIME_UNITS } from "../../../core/long-times.ts"
-import { Answer, BrokenWord, JobFor, WaitHow } from "../../../core/shared-numbers.ts"
+import { Answer, JobFor, WaitHow } from "../../../core/shared-numbers.ts"
 import type { Runs } from "../../../tables/commands.ts"
 import { ring } from "../../../lane/layout.ts"
-import { PIPE_TAG, QUARANTINE_TAG, MaskChange, Disposition, WaitEvent, WaitFor, Ready, WaitResult, Condemned, type MemoryNeeds, type MemoryLimits, type MemoryRoom, type JobRequest, type ChildStart, type BellOf } from "../../../tables/process.ts"
-import { Tables } from "../../../tables/readers.ts"
+import { PIPE_TAG, QUARANTINE_TAG, MaskChange, Disposition, WaitEvent, WaitFor, Ready, WaitResult, type MemoryNeeds, type MemoryLimits, type MemoryRoom, type JobRequest, type ChildStart, type BellOf } from "../../../tables/process.ts"
+import { TableOwner } from "../../../core/table-owner.ts"
 const WORD_BITS = 32
 
 /** Blocks from `first` up to `end`. */
@@ -151,11 +149,7 @@ export interface DescriptorLocks {
 
 type UpToSeven = readonly [unknown?, unknown?, unknown?, unknown?, unknown?, unknown?, unknown?]
 
-export class Kernel extends Tables {
-  /** The caller's wake word as it was when an operation answered WOULD_BLOCK. */
-  parkedAt = 0
-  /** A process of this Worker may go on. */
-  onWake: ((slot: number) => void) | undefined
+export class Kernel extends TableOwner {
   /** The file store, for a kernel that has one. */
   handles: Handles | undefined
   locks: DescriptorLocks | undefined
@@ -178,20 +172,6 @@ export class Kernel extends Tables {
   onAway: ((slot: number) => void) | undefined
   /** The first process of a session ends. The lock is held. */
   onLeaderEnd: ((slot: number) => void) | undefined
-  /** The core in Rust: it makes these changes, or answers `undefined` when TypeScript has to. The page has it only from call to call. */
-  get core(): HostCalls | undefined {
-    return this.ownCore ?? this.pageCore?.ready
-  }
-  set core(core: HostCalls | undefined) {
-    this.ownCore = core
-  }
-  private ownCore: HostCalls | undefined
-  /** In the page: what makes its core with the first call, and has none while the page has the lock. */
-  pageCore: { readonly ready: HostCalls | undefined; afterDrop?(): void } | undefined
-  /** Whether Rust makes changes here too. It takes a signal that waits for a thread for one that another thread has sent. */
-  private get isBesideRust(): boolean {
-    return (this.ownCore ?? this.pageCore) !== undefined
-  }
   /** Why a session that begins can't have this terminal, or 0. The lock is held. */
   refusesTerminal: ((terminal: number) => number) | undefined
   /** Gives it to the leader of the session. */
@@ -203,10 +183,6 @@ export class Kernel extends Tables {
   /** What `G.Starving` and `G.Exhausted` were when this Worker last gave up its own. */
   private starved = 0
   private exhausted = 0
-  /** Blocks a new pipe gets, a power of two. */
-  readonly mutex: SharedLock
-  /** Whether the core in Rust has found the tables broken. */
-  readonly broken: BrokenTables
   /** What each process runs, for `/proc`. */
   readonly commands: Commands
   private readonly log: number
@@ -222,18 +198,13 @@ export class Kernel extends Tables {
     memory: SharedArrayBuffer,
     /** Of the store, which has the lock and the undo log. */
     at: KernelLayout,
-    readonly worker: number,
+    worker: number,
     /** What one Worker sleeps on instead of its wake word, because programs without the tables wake it too. */
-    readonly bell?: BellOf,
+    bell?: BellOf,
   ) {
-    super(memory, at)
+    super(memory, at, worker, bell)
     this.commands = new Commands(this.words, at.processes)
     this.began = beganIn(memory)[0]!
-    this.mutex = new SharedLock(new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT), worker + 1)
-    this.mutex.onRetired = () => {
-      throw new Condemned("this Worker was told to stop")
-    }
-    this.broken = new BrokenTables(this.words, () => new Condemned("the kernel's tables are broken"))
     this.log = at.base + at.undo
     this.count = at.base + Head.UNDO
     for (const add of modules.kernel) add(this)
@@ -246,20 +217,9 @@ export class Kernel extends Tables {
     this.chaos?.()
   }
 
-  /** Take the lock and settle any interrupted update before reading the tables. */
-  take(): void {
-    if (!this.mutex.take()) return
-    // An update of ours threw and even its undo ran out of stack, or this is the page, which took the lock ahead.
-    // The update may have been over but for the wakes, so they stay for the end of the next one. To wake somebody for nothing does no harm.
-    this.words[G.WordsUndone]! += Math.abs(this.mend())
-    if (this.words[G.Broken] === BrokenWord.NONE) return
-    // The call that was cut off has found a broken table. Nothing is changed after that.
-    this.mutex.drop()
-    this.broken.mustBeWhole()
-  }
   /** Undoes or finishes what the holder of the lock left half done, and says how many words that were. The lock is ours. */
-  private mend(): number {
-    return this.handles ? this.handles.mend() : settle(this.words, this.at)
+  protected override mend(): number {
+    return this.handles ? this.handles.mend() : super.mend()
   }
 
   /**
@@ -275,12 +235,7 @@ export class Kernel extends Tables {
       return this.whole(change)
     }, limitMs, isPointless)
   }
-  /** The same for a change that takes the lock by itself, see `SharedLock.whenFree`. Rust makes it, if it can. */
-  whenFree<T>(change: UnderLock<T>): Promise<T>
-  whenFree<T>(change: UnderLock<T>, limitMs?: number, isPointless?: () => boolean): Promise<T | undefined>
-  whenFree<T>(change: UnderLock<T>, limitMs?: number, isPointless?: () => boolean): Promise<T | undefined> {
-    return this.mutex.whenFree(change, limitMs, isPointless)
-  }
+
   /** The lock is ours. */
   private whole<T>(change: () => T): T {
     try {
@@ -430,9 +385,10 @@ export class Kernel extends Tables {
     settle(this.words, this.at)
   }
 
-  /** Wait for a busy lock and settle any earlier update that this Worker left open. */
-  awaitLock(): void {
-    this.update(() => {})
+  /** A comparison update may also have handles to settle and notifications to deliver. */
+  protected override finishWait(): void {
+    this.chaos?.()
+    this.finish(() => {})
   }
   /** Runs one update. A throw inside, such as a guest's exhausted stack, changes nothing. */
   update<T>(change: () => T): T {
@@ -476,18 +432,6 @@ export class Kernel extends Tables {
     this.flush()
   }
 
-  /** Throws `Condemned` when this Worker was told to stop, as the next change would. */
-  heed(): void {
-    if (this.mutex.isRetired) this.mutex.onRetired()
-  }
-
-  /** Says what this Worker does now, and answers what it did before. */
-  doing(what: Doing): Doing {
-    const at = this.worker < MAX_WORKERS ? WORKER_BASE + this.worker * W.WORDS + W.Doing : G.DiskDoing
-    const before = this.words[at] as Doing
-    this.words[at] = what
-    return before
-  }
   /** One line per process and Worker, for a hang. */
   describe(): string[] {
     const lines: string[] = [`lock ${this.mutex.holder}`]
@@ -1012,13 +956,6 @@ export class Kernel extends Tables {
     return this.idleWorker(module, kind) !== NONE
   }
 
-  /** The page keeps an eye on this word, and then starts `missingWorkers` up to its limit. */
-  demandWorker(): void {
-    if (this.core?.demandWorker()) return
-    Atomics.add(this.words, G.Demand, 1)
-    Atomics.notify(this.words, G.Demand)
-  }
-
   /**
    * Moves a process of this Worker to an idle one. With none idle it stays, unless `queue` is set: then a Worker
    * that has nothing to do takes it, or one that the page starts.
@@ -1222,10 +1159,6 @@ export class Kernel extends Tables {
   /** The page: only this start of the Worker may touch the tables from now on, or none with `NO_BIRTH`. */
   allow(worker: number, birth: number): void {
     if (!this.core?.allow(worker, birth)) Atomics.store(this.words, WORKER_BASE + worker * W.WORDS + W.Birth, birth)
-  }
-  /** The Worker asks this once it has its Web Lock. If the page says no later, it sees that lock taken and waits for it. */
-  isAllowed(birth: number): boolean {
-    return Atomics.load(this.words, WORKER_BASE + this.worker * W.WORDS + W.Birth) === birth
   }
   /** This Worker is ready for programs, unless it was told to stop while it started. */
   begin(): void {

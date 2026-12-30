@@ -9,7 +9,7 @@ import { Open, Signal, SignalMode } from "../../../packages/waffle/kernel/abi/wi
 import { DiskState, Head } from "../../../packages/waffle/kernel/tables/store.ts"
 import { DupFlag, FOLLOW, STAT_BYTES } from "../../../packages/waffle/kernel/abi/file-calls.ts"
 import { DISK_OWNER, P, W } from "../../../packages/waffle/kernel/tables/layout.ts"
-import { loseDisk } from "../../../packages/waffle/kernel/core-ts/files/src/shared/disk-state.ts"
+import { loseDisk } from "../../../packages/waffle/store/disk/answers.ts"
 import { Network } from "../../../packages/waffle/kernel/tables/rows.ts"
 import type { RustCore } from "../../../packages/waffle/kernel/core/core.ts"
 import { Hand } from "./cases.ts"
