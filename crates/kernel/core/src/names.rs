@@ -752,8 +752,10 @@ fn pass_to_handles(edit: Edit, inode: InodeId, from: EntryId, to: OpenedBy) {
 pub fn lose_name(edit: Edit, parent: InodeId, inode: InodeId, times: Times) -> bool {
     let row = inode.row();
     edit.open(inode);
-    // Whoever sees without the lock that the name is gone also sees that the directory is in the list, on ARM too.
-    edit.settle(head().dirty_inodes());
+    // Whoever sees without the lock that the name is gone also sees that the directory is in the list. On ARM the plain store of the
+    // link count may move above the atomic one, but not above the atomic load behind it.
+    edit.confirm(head().dirty_inodes());
+    head().dirty_inodes().load();
     if is_directory(inode) {
         edit.set(row.links(), 0);
         edit.set(row.above(), parent.row().file().get() & !store::ON_DISK);
