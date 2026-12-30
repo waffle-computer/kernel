@@ -1,5 +1,6 @@
 /** Adds the folder to the kernel. The page and each thread have the same tables, and only threads make calls for programs. */
 import type { CombinedCalls, Kernel, RustCore } from "../../core.ts"
+import type { Scheduler } from "../../core/host/scheduler.ts"
 import type { Feature } from "../../feature.ts"
 import type { ProgramsElsewhere } from "../../worker/program-file.ts"
 import type { Computer } from "./computer.ts"
@@ -11,24 +12,31 @@ import { OpenFiles, type Shared } from "./open-files.ts"
 import { Paths } from "./paths.ts"
 import { programsBy } from "./programs.ts"
 
-const known = new WeakMap<Kernel, OpenFiles>()
+const known = new WeakMap<Scheduler, OpenFiles>()
 /** The folder as the page or this thread has it. */
-export const folderOf = (kernel: Kernel): OpenFiles => known.get(kernel)!
+export const folderOf = (kernel: Scheduler): OpenFiles => known.get(kernel)!
 /** The one of this thread, if the kernel's core is in Rust. */
 const coreInRust = (kernel: Kernel): RustCore | undefined => kernel.core as RustCore | undefined
 
+function install(kernel: Scheduler, find: () => Shared, computer?: Computer): OpenFiles {
+  const open = new OpenFiles(find, computer)
+  known.set(kernel, open)
+  kernel.onClosedInFolder = (ticket) => open.close(ticket)
+  return open
+}
 const tablesWith =
   (find: () => Shared, computer?: Computer): NonNullable<Feature["tables"]> =>
-  (kernel) => {
-    const open = new OpenFiles(find, computer)
-    known.set(kernel, open)
-    // The core in Rust says it after the lock, and the one in TypeScript under it.
-    kernel.onClosedInFolder = (ticket) => open.close(ticket)
-    addTables(kernel, open)
-  }
+  (kernel) =>
+    addTables(kernel, install(kernel, find, computer))
+
 const notYet = (): never => {
   throw new Error("no folder of the computer was mounted")
 }
+/** A Rust page owns only the host callback. A comparison page has already attached its folder. */
+export function pageFolder(kernel: Scheduler, computer?: Computer): OpenFiles {
+  return known.get(kernel) ?? install(kernel, notYet, computer)
+}
+
 /** The page says itself what is shared, once it has mounted a folder. */
 export const folderOnPage: Feature = { tables: tablesWith(notYet) }
 /** `find` answers that when a program has come to the folder. */
