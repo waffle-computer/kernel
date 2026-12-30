@@ -222,7 +222,8 @@ export function atEachStep(
       // A look at everything takes long, and the first time nothing of it can have happened before.
       const unchanged = done === 1 ? copyOf(live) : undefined
       act(other, hadLock)
-      if (unchanged && areAlike(live, unchanged)) throw new Error(`${name}: nothing came in between`)
+      if (unchanged && areAlike(live, unchanged))
+        throw new Error(`${name}: nothing came in between`)
       pending = next
     })
     hand.with(world).as(user)
@@ -476,7 +477,8 @@ interface Closing {
 }
 const isAtBoth = ({ task, world: { kernel } }: Hand): boolean =>
   kernel.file(task.home, OWN) >= 0 && kernel.file(task.home, OWN) === kernel.file(task.home, NEXT)
-const isClosed = ({ task, world: { kernel } }: Hand): boolean => kernel.file(task.home, OWN) === NONE
+const isClosed = ({ task, world: { kernel } }: Hand): boolean =>
+  kernel.file(task.home, OWN) === NONE
 /** Each number is closed once, and nothing of the file stays. */
 const RACES: Readonly<Record<string, Race>> = {
   "close while another thread closes the file": {
@@ -513,7 +515,8 @@ function closeTogether(bad: string[]): string[] {
     }
     return atEachStep(name, h, OWN, act, (step) => {
       const answer = call(h)
-      if (!isRight(answer, theirs, h)) bad.push(`${name}, at step ${step}: ${answer} and ${theirs.answer}`)
+      if (!isRight(answer, theirs, h))
+        bad.push(`${name}, at step ${step}: ${answer} and ${theirs.answer}`)
       if (h.world.store[Head.DYING] !== 0) bad.push(`${name}, at step ${step}: the file stays`)
       theirs = { isLate: false }
     })
