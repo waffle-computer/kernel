@@ -17,6 +17,15 @@ function reject(key: string): never {
   )
 }
 
+export function cppVariables(target: string) {
+  return {
+    cxx: `CXX_${target}`,
+    flags: `CXXFLAGS_${target}`,
+    stdlib: `CXXSTDLIB_${target}`,
+    ranlib: `RANLIB_${target}`,
+  }
+}
+
 function checkEnvironment(
   stem: string,
   env: Settings["env"] | NodeJS.ProcessEnv,
@@ -40,12 +49,18 @@ function checkEnvironment(
     "CARGO_UNSTABLE_BUILD_STD",
     "CARGO_UNSTABLE_BUILD_STD_FEATURES",
   ])
+  for (const target of [stem, stem.replaceAll("-", "_")]) {
+    for (const name of Object.values(cppVariables(target))) tools.add(name)
+    tools.add(`ARFLAGS_${target}`)
+    tools.add(`RANLIBFLAGS_${target}`)
+  }
   if (configured) {
     for (const key of toolKeys.concat(
       "WAFFLE_CLANG",
       "WAFFLE_C_SYSROOT",
       "WAFFLE_LINK_PROFILE",
       "WAFFLE_C_TARGET",
+      "WAFFLE_CPP",
       "CC_SHELL_ESCAPED_FLAGS",
       "WAFFLE_LIBC_SOURCE",
       "WASI_SDK_PATH",

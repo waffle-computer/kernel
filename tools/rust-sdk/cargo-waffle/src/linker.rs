@@ -46,7 +46,28 @@ fn input(line: &str) -> Option<&str> {
     Some(rest)
 }
 
-fn verify(map: &str, lib: &Path, mode: &str) -> Result<(), String> {
+fn verify_archive(item: &str, prefix: &str, cpp: bool) -> Result<(), String> {
+    let input = item.split_once(":(").map_or(item, |(path, _)| path);
+    let Some((archive, _)) = input.rsplit_once('(') else {
+        return Ok(());
+    };
+    let name = archive.rsplit('/').next().unwrap();
+    let local = archive.strip_prefix(prefix);
+    let valid = match name {
+        "libc.a" | "libwasi-emulated-process-clocks.a" => local == Some(name),
+        "libc++.a" | "libc++abi.a" => {
+            cpp && local.and_then(|p| p.strip_prefix("noeh/")) == Some(name)
+        }
+        "libstdc++.a" | "libsupc++.a" | "libunwind.a" => false,
+        _ => true,
+    };
+    if !valid {
+        return Err(format!("foreign {name}: {item}"));
+    }
+    Ok(())
+}
+
+fn verify(map: &str, lib: &Path, mode: &str, cpp: bool) -> Result<(), String> {
     let prefix = format!("{}/", lib.display());
     let mut starts = 0;
     let mut main = false;
@@ -60,10 +81,7 @@ fn verify(map: &str, lib: &Path, mode: &str) -> Result<(), String> {
             return Err(format!("wrong CRT: {item}"));
         }
         starts += usize::from(start);
-        let archive = item.starts_with("libc.a(") || item.contains("/libc.a(");
-        if archive && !local.is_some_and(|s| s.starts_with("libc.a(")) {
-            return Err(format!("foreign libc: {item}"));
-        }
+        verify_archive(item, &prefix, cpp)?;
         main |= local == Some("libc.a(__main_void.c.obj):(__main_void)");
         entry |= item.ends_with(":(__main_argc_argv)");
         process |= local == Some("waffle-process.o:(__waffle_fill_stdio)");
@@ -140,6 +158,9 @@ pub fn link(args: &[OsString]) -> Result<ExitCode, String> {
         &String::from_utf8_lossy(&output.stdout),
         &lib,
         &required("WAFFLE_LINK_PROFILE")?,
+        required("WAFFLE_CPP")?
+            .parse()
+            .map_err(|_| "invalid WAFFLE_CPP")?,
     )?;
     Ok(ExitCode::SUCCESS)
 }
@@ -200,7 +221,31 @@ mod tests {
     }
 
     #[test]
+    fn checks_cpp_and_clock_archive_origins() {
+        let prefix = "/a b/";
+        let check = |archive: &str, cpp| {
+            verify_archive(&format!("{archive}(member.o):(symbol)"), prefix, cpp)
+        };
+        for name in ["libc++.a", "libc++abi.a"] {
+            let expected = format!("{prefix}noeh/{name}");
+            assert!(check(&expected, true).is_ok());
+            assert!(check(&expected, false).is_err());
+            assert!(check(&format!("{prefix}eh/{name}"), true).is_err());
+            assert!(check(&format!("/other{expected}"), true).is_err());
+            assert!(check(name, true).is_err());
+        }
+        for name in ["libstdc++.a", "libsupc++.a", "libunwind.a"] {
+            assert!(check(name, true).is_err());
+        }
+        let clocks = "libwasi-emulated-process-clocks.a";
+        assert!(check(&format!("{prefix}{clocks}"), true).is_ok());
+        assert!(check(&format!("/other/{clocks}"), true).is_err());
+        assert!(check("/other/mylibc++.a", true).is_ok());
+    }
+
+    #[test]
     fn checks_physical_inputs_and_profile() {
+        let verify = |map: &str, root: &Path, mode: &str| super::verify(map, root, mode, false);
         let lib = library(Path::new("/proc/self/cwd"), "test").unwrap();
         assert_eq!(lib, env::current_dir().unwrap().join("lib/test"));
         let root = Path::new("/a b");

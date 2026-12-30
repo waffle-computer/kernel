@@ -15,6 +15,7 @@ import {
 import { readWasiLibcPin, WASI_THREADS_TARGET } from "../wasi-libc-install.ts"
 import { fingerprint, inventory, publish, root } from "./cache.ts"
 import type { Project } from "./cargo.ts"
+import { cppVariables } from "./config.ts"
 
 export const Profile = { Std: "std", Core: "core", Mixed: "mixed" } as const
 export type Profile = (typeof Profile)[keyof typeof Profile]
@@ -26,22 +27,24 @@ export interface Link {
 
 const waffle = join(root, "packages/waffle")
 async function sysroot({ options, signal }: Project) {
-  const { target, offline } = options
+  const { target, offline, cpp } = options
   const pin = readWasiLibcPin(waffle)
   try {
-    const local = developmentSysroot(target)
+    const local = developmentSysroot(target, cpp)
     const config = wasiBuildConfiguration(
-      { root, waffle, target, sysroot: local?.path },
-      { profile: true, sockets: true, locks: true },
+      { root, waffle, target, sysroot: local?.path, cpp },
+      { profile: true, sockets: true, locks: true, exceptions: false },
     )
     if (!local && offline && !existsSync(join(config.directory, "recipe.sha256")))
       throw new Error(`Missing offline sysroot ${config.sysroot}`)
-    const installed = local ?? (await pinnedFixtureSysroot(target, signal))
+    const installed = local ?? (await pinnedFixtureSysroot(target, signal, cpp))
     assert.equal(installed.path, await realpath(config.sysroot))
     return { config, installed, files: local ? inventory(local.path) : [] }
   } catch (error) {
+    const assets = [pin.sysroots[target].asset]
+    if (cpp) assets.push(pin.cxxSysroots[target].asset)
     throw new Error(
-      `${target} needs WASI SDK ${pin.wasiSdkVersion} (libc ${pin.wasiSdkLibcRevision}) and ${pin.sysroots[target].asset}. Check WASI_SDK_PATH and WAFFLE_DEV_SYSROOT. ${error}`,
+      `${target} needs WASI SDK ${pin.wasiSdkVersion} (libc ${pin.wasiSdkLibcRevision}) and ${assets.join(" and ")}. Check WASI_SDK_PATH and WAFFLE_DEV_SYSROOT. ${error}`,
     )
   }
 }
@@ -79,15 +82,33 @@ function escapeFlag(flag: string) {
 
 export async function linkEnvironment(project: Project, link: Link) {
   const { config, installed, files } = await sysroot(project)
-  const { target, stem, privateMemory } = project.options
+  const { target, stem, cpp, privateMemory } = project.options
   const physical = (s: string) => s.replace(config.sysroot, () => installed.path)
-  const args = [`--sysroot=${installed.path}`, "-Wl,--fatal-warnings"].concat(config.cLinkFlags)
+  const sysrootFlag = `--sysroot=${installed.path}`
+  const args = [sysrootFlag, "-Wl,--fatal-warnings"].concat(config.cLinkFlags)
   if (privateMemory)
     args.push(
       `-Wl,--max-memory=${privateMemory.maxBytes},-z,stack-size=${privateMemory.stackBytes}`,
     )
-  if (target !== WASI_THREADS_TARGET)
-    args.push(join(installed.path, "lib", target, "waffle-continuation-fork.o"))
+  const lib = join(config.sysroot, "lib", target)
+  const common = [`--target=${target}`, sysrootFlag]
+  const tools = [config.linker]
+  const companion: Record<string, string> = {}
+  if (target !== WASI_THREADS_TARGET) args.push(join(lib, "waffle-continuation-fork.o"))
+  if (cpp) {
+    const keys = cppVariables(stem.replaceAll("-", "_"))
+    common.push("-D_WASI_EMULATED_PROCESS_CLOCKS")
+    companion[keys.cxx] = config.cxx
+    companion[keys.flags] = common.concat(config.cxxFlags).map(escapeFlag).join(" ")
+    companion[keys.stdlib] = ""
+    companion[keys.ranlib] = join(config.sdk, "bin/llvm-ranlib")
+    tools.push(config.cxx, companion[keys.ranlib])
+    args.push(
+      join(lib, "noeh/libc++.a"),
+      join(lib, "noeh/libc++abi.a"),
+      join(lib, "libwasi-emulated-process-clocks.a"),
+    )
+  }
   const rustflags = args
     .filter((arg) => !link.omitSockets || arg !== config.socketsObject)
     .map((arg) => `-Clink-arg=${arg === config.processObject ? rustProcessLink : physical(arg)}`)
@@ -95,20 +116,26 @@ export async function linkEnvironment(project: Project, link: Link) {
   if (project.env.CARGO_TARGET_DIR === undefined) delete env.CARGO_TARGET_DIR
   else env.CARGO_TARGET_DIR = project.env.CARGO_TARGET_DIR
   const names = cargoTargetVariables(stem)
-  const cflags = [`--target=${target}`, args[0]].concat(config.cFlags).map(escapeFlag).join(" ")
+  const archiver = env[names.ar]
+  assert.ok(archiver, `Missing ${names.ar}`)
+  tools.push(archiver)
+  const cflags = common.concat(config.cFlags).map(escapeFlag).join(" ")
   env[names.cflags] = cflags
   env.CC_SHELL_ESCAPED_FLAGS = "1"
   const identity = {
     sysroot: installed.identity,
     recipe: config.identity,
-    clang: config.linker,
+    tools,
+    companion,
     rustflags,
     cflags,
     files,
   }
-  env[names.linker] = await linker(project, link, identity, files.concat(config.linker))
+  env[names.linker] = await linker(project, link, identity, files.concat(tools))
   return {
     ...env,
+    ...companion,
+    WAFFLE_CPP: String(cpp),
     WAFFLE_C_SYSROOT: installed.path,
     WAFFLE_CLANG: config.linker,
     WAFFLE_C_TARGET: target,

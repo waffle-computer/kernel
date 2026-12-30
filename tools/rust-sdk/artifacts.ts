@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { join } from "node:path"
+import { basename, join, resolve } from "node:path"
 import { PAGE_BYTES } from "../../packages/waffle/memory/wasm-pages.ts"
 import { verifyPrivateStack } from "../program-fork-wasm.ts"
 import { THREAD_DEFAULT_MEMORY_PAGES } from "../shared-memory-limits.ts"
@@ -8,14 +8,58 @@ import { VerificationMode, verifyWasiGuest } from "../program-build-tools.ts"
 import { WASI_THREADS_TARGET } from "../wasi-libc-install.ts"
 import { cargo, type Project } from "./cargo.ts"
 
-const event = { artifact: "compiler-artifact", finished: "build-finished" } as const
 const buildScriptTrace = /^\[\S+ \d+\.\d+\.\d+(?:[-+][\w.+-]+)?\] /
-interface Message {
-  reason: string
+const event = {
+  artifact: "compiler-artifact",
+  diagnostic: "compiler-message",
+  script: "build-script-executed",
+  finished: "build-finished",
+} as const
+interface Artifact {
+  reason: typeof event.artifact
   executable?: string | null
-  success?: boolean
+  filenames: string[]
   target: { name: string; kind: string[] }
   manifest_path: string
+}
+interface Script {
+  reason: typeof event.script
+  package_id: string
+  linked_libs: string[]
+  out_dir: string
+}
+type Message =
+  | Artifact
+  | Script
+  | { reason: typeof event.diagnostic }
+  | { reason: typeof event.finished; success: boolean }
+
+const runtimes = new Set([
+  "c++",
+  "c++abi",
+  "stdc++",
+  "supc++",
+  "unwind",
+  "wasi-emulated-process-clocks",
+])
+
+function runtimeRequest(directive: string) {
+  // rustc accepts [kind[:modifiers]=]name[:rename], including verbatim archive names.
+  const names = directive.slice(directive.indexOf("=") + 1).split(":")
+  return names.some((name) => runtimes.has(basename(name).replace(/^lib(.+)\.a$/, "$1")))
+}
+
+function checkScripts(scripts: readonly Script[], hostBuilds: ReadonlySet<string>) {
+  // Cargo puts the script executable and host OUT_DIR under the same profile/build.
+  // A guest execution of that same script gets its own target-specific OUT_DIR.
+  for (const script of scripts) {
+    if (hostBuilds.has(resolve(script.out_dir, "../.."))) continue
+    const request = script.linked_libs.find(runtimeRequest)
+    if (request)
+      throw new Error(
+        `${script.package_id} requests rustc-link-lib=${request}. Waffle selects the guest runtime.`,
+      )
+  }
 }
 
 function verify(path: string, project: Project, requiredImports?: readonly string[]) {
@@ -50,6 +94,8 @@ export async function compile(
   const { json } = project.options.diagnostics
   const report = project.diagnostics ?? process.stderr.write.bind(process.stderr)
   const paths = new Set<string>()
+  const scripts: Script[] = []
+  const hostBuilds = new Set<string>()
   const decoder = new TextDecoder()
   let partial = ""
   let success = ""
@@ -65,7 +111,10 @@ export async function compile(
       return
     }
     if (json) process.stdout.write(line + "\n")
+    if (message.reason === event.script && message.linked_libs.length) scripts.push(message)
     if (message.reason !== event.artifact) return
+    if (message.target.kind.includes("custom-build"))
+      hostBuilds.add(resolve(message.filenames[0], "../.."))
     if (message.target.name === "libc" && message.target.kind.includes("lib")) {
       assert.equal(
         message.manifest_path,
@@ -85,6 +134,7 @@ export async function compile(
   }
   await cargo(project, args, { onStdout })
   assert.ok(success && !partial && !decoder.decode(), "Incomplete Cargo events")
+  checkScripts(scripts, hostBuilds)
   for (const path of paths) verify(path, project, requiredImports)
   if (json) process.stdout.write(success + "\n")
   return Array.from(paths)
