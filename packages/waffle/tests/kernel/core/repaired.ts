@@ -156,13 +156,16 @@ class Named {
   }
   /** A start has no descriptor for its file. So its name has to be noted as for a descriptor that was opened by it. */
   isAs(what: string, handle: number, fd: number): void {
-    this.f.equal(what, this.noteOf(handle), this.noteOf(this.h.row(fd, F.Target)))
+    const [seen, right] = [this.noteOf(handle), this.noteOf(this.h.row(fd, F.Target))]
+    this.f.equal(`${what}: its file`, seen.inode, right.inode)
+    this.f.equal(`${what}: its name`, seen.name, right.name)
   }
-  private noteOf(handle: number): number {
+  private noteOf(handle: number): { readonly inode: number; readonly name: number } {
     const { store, at } = this.h.world
     const row = at.handle + handle * HandleField.WORDS
-    if (store[row + HandleField.INODE] === 0) throw new Error(`handle ${handle} is not open`)
-    return store[row + HandleField.DIR_AT]!
+    const inode = store[row + HandleField.INODE]!
+    if (inode === 0) throw new Error(`handle ${handle} is not open`)
+    return { inode, name: store[row + HandleField.DIR_AT]! }
   }
 }
 /** A file in a volume in memory that has room for `pages` pages. */
@@ -826,6 +829,8 @@ const cases: Cases = {
     n.has("after unlink", two, REMOVED)
     n.isAs("the one that is kept, after unlink", kept, two)
     h.world.programs.releaseFiles(h.task.slot)
+    f.equal("what the process keeps after that", kernel.proc(h.task.slot, P.Uses), 0)
+    expectProgramClosed(calls, kept)
     f.isWhole(h)
   },
   "a move passes the name of an open file on, and a removal or another file takes it away"(f) {
