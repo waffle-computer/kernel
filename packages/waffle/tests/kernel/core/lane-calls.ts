@@ -1304,7 +1304,7 @@ const cases: Cases = {
     const fd = first.out
     const pages = new Set<string>()
     lanes.onCall = (name) => {
-      if (name.endsWith("_pages")) pages.add(name)
+      if (name !== "reap") pages.add(name)
     }
     first.bytes.set(all.subarray(0, one), BUFFER + 1)
     first.bytes.set(all.subarray(one), BUFFER + PIPE_BYTES)

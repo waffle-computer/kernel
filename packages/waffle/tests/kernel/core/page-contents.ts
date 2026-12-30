@@ -28,7 +28,7 @@ import { standsFor } from "./image.ts"
 import { leaveNote } from "./page-terminals.ts"
 import { clockOf, queueClose } from "./queued-close.ts"
 import { OwnPage } from "./own-page.ts"
-import { allocate, close, open } from "./programs.ts"
+import { allocate, close, mkdir, newMemfd, open } from "./programs.ts"
 import { Dice } from "./dice.ts"
 import { chooseCore } from "./version.ts"
 
@@ -50,6 +50,8 @@ const [OLD, NEW, THEIRS] = [0x4f, 0x4e, 0x54] as const
 const PLACE = 5
 const RW = OpenFlag.CREAT | OpenFlag.READ | OpenFlag.WRITE
 const ENTRIES = 300
+/** Soon taken, each by a directory. */
+const FEW_ROWS = 1024
 
 /** Between two steps of a call something happens, which only the build for tests lets us do. */
 const COMPETING =
@@ -288,6 +290,22 @@ const cases: Cases = {
     f.equal("the last close finished", h.head(Head.DYING), 0)
     f.equal("the mount is full again", allocate(h, fd, size, 1), Errno.NOSPC)
     f.equal("no extra growth", h.look(NAME).size, size)
+    f.equal("close", close(h, fd), 0)
+    f.isWhole(h)
+  },
+  "a memfd takes the row of a closed file before it says that there is none"(f) {
+    const h = new Hand(false).with(makeWorld(false, PAGES, undefined, FEW_ROWS))
+    const gone = new OpenFile(f, h.world, undefined, "/open/gone")
+    const removed = gone.page.rust.unlink("/open/gone", { acts: ActsAs.Itself })
+    f.equal("remove the file", removed, 0)
+    let made = 0
+    while (mkdir(h, `/open/${made}`) === 0) made++
+    f.isTrue(`all rows are taken, after ${made} directories`, made > 0)
+    f.equal("no row for a memfd", newMemfd(h), -Errno.NOSPC)
+    queueClose(gone.page, gone.handle)
+    const fd = newMemfd(h)
+    f.isTrue(`it takes the last one: ${fd}`, fd >= 0)
+    f.equal("the last close finished", h.head(Head.DYING), 0)
     f.equal("close", close(h, fd), 0)
     f.isWhole(h)
   },
