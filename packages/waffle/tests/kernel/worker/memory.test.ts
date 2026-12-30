@@ -491,7 +491,8 @@ testReleased("an instance whose first bytes find no room gives its memory back",
   )
   const { firstBytes } = host.instances
   host.instances.firstBytes = (image) => {
-    if (refusals === 0) return firstBytes(image)
+    // The shell that starts it is packed as well.
+    if (refusals === 0 || image.program.name !== "seven") return firstBytes(image)
     refusals--
     throw new RangeError("Out of memory")
   }
