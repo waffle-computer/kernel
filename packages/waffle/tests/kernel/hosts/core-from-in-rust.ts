@@ -17,6 +17,8 @@ export const diskFrom: typeof shippedForDisks = (modules, around) => {
   return () => {
     // The previous Worker may have ended halfway through a call.
     area.fill(0)
+    // A host-side unlock must serve the same terminal notes as an unlock inside Rust.
+    around.mutex.onDropped = () => instance.lookAfter()
     const core = new DiskCore(instance)
     return { make: inRust(core), answered: () => core.answered() }
   }
