@@ -3,6 +3,7 @@ import { lifeLock } from "../../store/disk/disk-watch.ts"
 import { type KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
 import type { EraseSetup, MemorySetup, OwnDiskSetup, TellStage } from "./disk-messages.ts"
 import type { MakeWorker } from "./first-workers.ts"
+import { unlessAborted } from "../late/aborts.ts"
 import { excuse } from "./needs-reload.ts"
 import { type DiskHooks, OTHER_LOCKS, OwnDisk } from "./own-disk.ts"
 import { type StartLimit, withSecond } from "./start-limit.ts"
@@ -14,6 +15,8 @@ export interface DiskStart extends Pick<DiskHooks, "source" | "onSent" | "onGoAh
   readonly onError?: (error: unknown) => void
   readonly signal?: AbortSignal
   readonly locks?: Locks
+  /** For somebody who has a request about the Worker's lock already. */
+  readonly whenGone?: DiskHooks["whenGone"] | undefined
 }
 /** Resolves when the volume is mounted, or erased, or when a Worker keeps files in its memory. */
 export async function startOwnDisk(
@@ -37,10 +40,11 @@ async function tryStart(
   startLimit: StartLimit,
 ): Promise<OwnDisk | undefined> {
   const { changes } = pageLock
-  const whenGone = (over: AbortSignal): Promise<void> =>
+  const { signal } = options
+  const ask = (over: AbortSignal): Promise<void> =>
     whenReleased(locks ?? navigator.locks, lifeLock(setup.life), over)
   try {
-    const { source, makeWorker, signal, onSent, onGoAhead } = options
+    const { source, makeWorker, onSent, onGoAhead, whenGone = ask } = options
     const hooks = {
       source,
       makeWorker,
@@ -56,7 +60,8 @@ async function tryStart(
     return await OwnDisk.start(setup, hooks)
   } catch (error) {
     if (error !== OTHER_LOCKS) throw error
-    await excuse(pageLock, changes)
+    // The Worker was ended before, so whoever gives this start up needs no answer about the page's own lock.
+    await unlessAborted(excuse(pageLock, changes), signal)
     return undefined
   }
 }

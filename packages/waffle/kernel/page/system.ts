@@ -546,8 +546,9 @@ export class System {
   }
   /** Resolves when the disk Worker has ended, or has said that it does nothing any more. Also when this system is over. */
   private whenGone(own: OwnDisk | undefined): Promise<void> {
-    const wait = this.holders.whenGone(lifeLock(this.pageLock.name))
-    const isReleased = whileNeeded(wait, this.ended.signal, this.watchEnd.signal)
+    const over = this.watchEnd.signal
+    const wait = this.holders.whenGone(lifeLock(this.pageLock.name), over)
+    const isReleased = whileNeeded(wait, this.ended.signal, over)
     return own ? Promise.race([isReleased, own.whenLost]) : isReleased
   }
   /** Starts the disk Worker of a page without a volume, once one is needed. Settled when that one has ended. */
@@ -596,9 +597,12 @@ export class System {
       this.holders.joined(lifeLock(life))
     }
     const onSent = (): void => this.holdsTables(lifeLock(life))
+    const whenGone = (over: AbortSignal): Promise<void> =>
+      this.holders.whenGone(lifeLock(life), over)
     try {
       const source = options.sources.disk
-      const quiet = { ...options, source, tellStage: undefined, signal, onSent, onGoAhead }
+      const hooks = { source, tellStage: undefined, signal, onSent, onGoAhead, whenGone }
+      const quiet = { ...options, ...hooks }
       return await startOwnDisk(setup, pageLock, quiet)
     } catch (error) {
       this.holders.ended(lifeLock(life))
@@ -708,10 +712,18 @@ export class System {
       this.holdsTables(lockName)
       isReady = await this.whenReady(remote, limit)
       if (isReady) return true
-      await excuse(pageLock, changes)
+      await this.excuse(changes)
       return this.remotes.get(number) !== remote
     } finally {
       if (!isReady) this.drop(remote)
+    }
+  }
+  /** As the function of that name. Once the system stops nobody waits for the browser's word about the page's lock. */
+  private async excuse(changes: number): Promise<void> {
+    try {
+      await unlessAborted(excuse(this.pageLock, changes), this.ended.signal)
+    } catch (error) {
+      if (!this.stopped) throw error
     }
   }
   /** From now on they count until this lock is free. */
@@ -873,7 +885,7 @@ export class System {
     const worker = { terminate: () => this.endWorker(remote) }
     if (!mark) worker.terminate()
     // The last save may still need this burial, and after that nobody does.
-    const gone = unlessAborted(this.holders.whenGone(lockName), this.watchEnd.signal)
+    const gone = this.holders.whenGone(lockName, this.watchEnd.signal)
     const target = { worker, number, gone }
     const burial = await (mark ? this.undertaker.condemn(target) : this.undertaker.find(target))
     // Not when something failed: then nobody knows what the Worker still does, and its number stays out of use.
@@ -888,7 +900,7 @@ export class System {
   private async watchOver(remote: Remote): Promise<void> {
     const { number, lockName } = remote
     try {
-      await this.holders.watch(lockName, this.ended.signal)
+      await this.holders.whenGone(lockName, this.ended.signal)
       if (this.isEnding || this.remotes.get(number) !== remote) return
       if (number === HOME || number === LANES) this.lost.add(number)
       const error = new Error(`Worker ${number} has ended by itself, and its programs with it`)
@@ -1316,9 +1328,9 @@ function holdersOf(
   return holders
 }
 /**
- * What the system hears of its disk's lock. A refused answer is no end, but once the system stops nobody is told of it either. After the
- * last save, at `over`, nobody needs an answer that the browser may never give, so whoever waits goes on. That is no proof: `endMemory`
- * has its own wait.
+ * What the system hears of its disk's lock. A refused answer is no end, but once the system stops nobody is told of it either. `gone`
+ * ends after the last save, at `over`: nobody needs an answer then that the browser may never give, so whoever waits goes on. That is no
+ * proof: `endMemory` looks at the request itself.
  */
 async function whileNeeded(
   gone: Promise<void>,
@@ -1326,7 +1338,7 @@ async function whileNeeded(
   over: AbortSignal,
 ): Promise<void> {
   try {
-    await unlessAborted(gone, over)
+    await gone
   } catch (error) {
     if (!ended.aborted) throw error
     const never = new Promise<never>(() => {})
