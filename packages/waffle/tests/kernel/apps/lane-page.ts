@@ -61,6 +61,8 @@ export interface LanesOptions extends OwnCore {
   readonly isStuck?: boolean
   /** Those of the page. */
   readonly Files?: typeof Files
+  /** What the Worker for all other programs tells. */
+  readonly diagnostic?: (text: string) => void
 }
 
 /** Each program gets a Worker, which is kept in `workers` so that the test can end it. */

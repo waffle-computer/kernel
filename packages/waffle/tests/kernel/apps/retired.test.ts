@@ -20,6 +20,8 @@ import { bytesOf, LARGE } from "./one-file/programs.ts"
 const TARGET = "/usr/bin/old"
 const CALLER = "/usr/bin/caller"
 const HANG_MS = 30000
+/** What the console has to say, once for each file. */
+const NAMED = expect.stringContaining("unsupported import runtime_proc.poll")
 
 /** Pack a module with an ordinary import, then restore its former name without changing its size. */
 async function oldProgram(note = "note"): Promise<Uint8Array<ArrayBuffer>> {
@@ -53,16 +55,11 @@ const COMMON = `
   (import "runtime_proc" "waitid" (func $wait (param i32 i32 i32 i32) (result i32)))
   (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))`
 
-for (const [name, size] of [
-  ["spawn", 36],
-  ["exec", 12],
-] as const) {
-  test(
-    `${name} of a lane with a retired import returns ENOEXEC and leaves no child`,
-    async () => {
-      const caller = await compileWat(
-        "caller.wat",
-        `(module ${COMMON}
+/** Its status is why the other program can't start. */
+const starting = (name: string, size: number) =>
+  compileWat(
+    "caller.wat",
+    `(module ${COMMON}
       (import "runtime_proc" "${name}" (func $start (param i32 i32) (result i32)))
       (memory (export "memory") 1) ${REQUEST}
       (func (export "_start") (local $result i32)
@@ -70,9 +67,44 @@ for (const [name, size] of [
         (if (i32.ne (call $wait (i32.const 0) (i32.const 0) (i32.const 5) (i32.const 128))
                     (i32.const ${-Errno.CHILD})) (then unreachable))
         (call $exit (i32.sub (i32.const 0) (local.get $result)))))`,
-      )
+  )
+/** One Worker with both programs, and what it tells. */
+async function booted(caller: Uint8Array, old: Uint8Array) {
+  const told: string[] = []
+  const host = await bootWith(
+    [
+      { id: "caller", path: CALLER, aliases: [] },
+      { id: "old", path: TARGET, aliases: [] },
+    ],
+    (id) => (id === "old" ? old : caller),
+    undefined,
+    { spread: Spread.NONE, sliceMs: Infinity, diagnostic: (text) => told.push(text) },
+  )
+  return { host, told }
+}
+
+for (const [name, size] of [
+  ["spawn", 36],
+  ["exec", 12],
+] as const) {
+  test(
+    `${name} of a program that is compiled first returns ENOEXEC and names the retired import`,
+    async () => {
+      const { host, told } = await booted(await starting(name, size), await oldProgram())
+      expect((await sh(host, "", { argv: [CALLER] })).status).toBe(Errno.NOEXEC)
+      expect(told).toEqual([NAMED])
+      expect(auditKernel(host.kernel)).toEqual([])
+    },
+    HANG_MS,
+  )
+  test(
+    `${name} of a lane with a retired import returns ENOEXEC and leaves no child`,
+    async () => {
+      const caller = await starting(name, size)
       const old = await oldProgram()
-      const lanes = await openLanes({ caller, old }, ["old"], { wanted: () => {} })
+      const told: string[] = []
+      const diagnostic = (text: string) => void told.push(text)
+      const lanes = await openLanes({ caller, old }, ["old"], { wanted: () => {} }, { diagnostic })
       try {
         const { host, kernel } = lanes
         const first = lanes.start(CALLER)
@@ -87,6 +119,7 @@ for (const [name, size] of [
           [first, exited(Errno.NOEXEC)],
           [second, exited(Errno.NOEXEC)],
         ])
+        expect(told).toEqual([NAMED, NAMED])
         expect(auditKernel(kernel)).toEqual([])
       } finally {
         lanes.close()
@@ -120,17 +153,10 @@ test(
     const caller = prepare(source, InterruptProfile.Ordinary).bytes
     const old = await oldProgram()
     expect(old.length).toBeGreaterThan(LARGE)
-    const host = await bootWith(
-      [
-        { id: "caller", path: CALLER, aliases: [] },
-        { id: "old", path: TARGET, aliases: [] },
-      ],
-      (id) => (id === "old" ? old : caller),
-      undefined,
-      { spread: Spread.NONE, sliceMs: Infinity, diagnostic: () => {} },
-    )
+    const { host, told } = await booted(caller, old)
     const attempt = async () => (await sh(host, "", { argv: [CALLER] })).status
     expect([await attempt(), await attempt()]).toEqual([Errno.NOEXEC, Errno.NOEXEC])
+    expect(told).toEqual([NAMED])
     expect(auditKernel(host.kernel)).toEqual([])
   },
   HANG_MS,

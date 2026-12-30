@@ -2771,8 +2771,8 @@ when the notify landed before the helper registered its wait.
 
 `covered` is conservative. Process registration with `registerPoll(subscriptions,
 "shared")` owns no guest-local release callbacks and covers only sources already
-publishing to the process common word. Independent streams, terminal/resize
-sources and CHILD_START remain uncovered. Their presence caps each wait at the
+publishing to the process common word. Independent streams and terminal/resize
+sources remain uncovered. Their presence caps each wait at the
 existing 10 ms fallback. Changing subscriptions recomputes coverage.
 
 The broker installs external ownership before launch and revocation registration.
@@ -2893,13 +2893,13 @@ any caller other than the publishing incarnation. Publication tokens and region 
 unsigned 32-bit values read from output records. See
 [Publications](memory-groups.md#publications).
 
-Poll subscription **kind 7, FUTEX**, uses a watch ID. It is ready while `*addr != expected`, and
-from the first `futex_wake` that hits the watch until `futex_unwatch`. Readiness consumes nothing.
+A watch is ready while `*addr != expected`, and from the first `futex_wake` that hits it until
+`futex_unwatch`. Readiness consumes nothing, and no poll call reports it yet.
 Each watch is hit once: a wake selects only pending watches, so successive or concurrent partial
 wakes reach distinct watches. Output records are validated before any owner state changes; an
 invalid span returns `-EINVAL` with nothing created, held, pinned or consumed.
 A hit increments the process directory's common wake word, so a member polling on that word parks
-until it. Kind 7 is `-EINVAL` in a process that is not a group member.
+until it.
 
 ## Network and preview
 

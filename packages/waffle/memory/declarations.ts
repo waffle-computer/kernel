@@ -131,45 +131,47 @@ const PREAMBLE_BYTES = 8
 /** A section id and at most five bytes for its u32 length. */
 const SECTION_HEADER_BYTES = 6
 
-/** Check a prefix before compilation. A number asks for that many bytes of the file, including the prefix. */
-export function acceptsImports(
+/**
+ * Shows `check` each function import before compilation, for which a prefix of the file can do. Answers 0 when it has seen all
+ * of them, or how many bytes of the file that needs, including the prefix. Throws for a section that is broken.
+ */
+export function checkImportSection(
   prefix: Uint8Array,
   size: number,
-  accepts: (module: string, name: string) => boolean,
-): boolean | number {
+  check: (module: string, name: string) => void,
+): number {
   const reader = new Reader(prefix)
   reader.take(PREAMBLE_BYTES)
   while (reader.position < size) {
     const next = reader.position + SECTION_HEADER_BYTES
     if (next > prefix.length && prefix.length < size) return Math.min(next, size)
     const id = reader.byte()
-    if (id > WasmSection.Import) return true
+    if (id > WasmSection.Import) return 0
     const length = reader.u32()
     const end = reader.position + length
-    if (end > size) return false
+    if (end > size) throw new WebAssembly.CompileError("Truncated declaration section")
     if (id === WasmSection.Import) {
       if (end > prefix.length) return end
       // Some browsers cannot decode names from a shared system image. Copy just the import section once.
       const imports = reader.take(length)
       const local = imports.buffer instanceof ArrayBuffer ? imports : new Uint8Array(imports)
-      return acceptsSection(new Reader(local), accepts)
+      checkEach(new Reader(local), check)
+      return 0
     }
     reader.position = end
   }
-  return true
+  return 0
 }
-function acceptsSection(
-  reader: Reader,
-  accepts: (module: string, name: string) => boolean,
-): boolean {
+function checkEach(reader: Reader, check: (module: string, name: string) => void): void {
   for (let remaining = reader.u32(); remaining > 0; remaining--) {
     const module = text(reader)
     const name = text(reader)
     const kind = reader.byte()
-    if (kind === WasmImportKind.Function && !accepts(module, name)) return false
+    if (kind === WasmImportKind.Function) check(module, name)
     descriptor(reader, kind)
   }
-  return reader.position === reader.data.length
+  if (reader.position !== reader.data.length)
+    throw new WebAssembly.CompileError("Trailing import declaration bytes")
 }
 
 export function parseModuleMemory(data: Uint8Array): readonly MemoryDeclaration[] {

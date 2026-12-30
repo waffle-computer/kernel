@@ -72,7 +72,7 @@ import {
 import { pack, packState, unpack, unpackState } from "./hand-over.ts"
 import { compileAhead, type Lent, type ProgramFile, worked } from "./program-file.ts"
 import { KnownPrograms } from "./known-programs.ts"
-import { checkImports, ProgramFinder, Starting } from "./starting.ts"
+import { ProgramFinder, Starting } from "./starting.ts"
 import { Instances } from "./instances/instances.ts"
 import type { MemoryBudget, Waiting } from "./instances/memory-budget.ts"
 import { reasonOf } from "./instances/refusal.ts"
@@ -183,6 +183,7 @@ export abstract class Host implements Lifecycle {
       options.elsewhere?.(this.calls),
       // It has no number by which another Worker could know it.
       (p, program) => program.id === NONE && this.startsApart(p, program),
+      (program, why) => this.tellRefused(program, why),
     )
     const measure = (slot: number): void => {
       const p = this.tasks.get(slot)
@@ -359,9 +360,12 @@ export abstract class Host implements Lifecycle {
     const number = index === NONE ? await image.vouched.numberOf(source) : index
     return number === NONE ? program : this.programs.of(number)
   }
+  private tellRefused({ name }: Program, why: unknown): void {
+    this.options.diagnostic?.(`cannot compile ${name}: ${String(why)}\n`)
+  }
   /** Not when the program is wrong but when there was no memory or no Worker for it, it may work the next time. */
   private refuse(program: Program, error: unknown): void {
-    this.options.diagnostic?.(`cannot compile ${program.name}: ${String(error)}\n`)
+    this.tellRefused(program, error)
     if (error instanceof PackedError) this.options.complain?.(error.message)
     program.failure = reasonOf(error)
   }
@@ -1007,10 +1011,7 @@ export abstract class Host implements Lifecycle {
     // The Worker that answers lanes compiles it.
     if (start.hasAdapter) return this.startApart(p, start, program)
     const early = this.earlyImage(p, program)
-    if (early) {
-      program.importsAllowed ??= checkImports(early) === 0
-      return program.importsAllowed ? this.become(p, start, program) : -ENOEXEC
-    }
+    if (early) return this.finder.checkWhole(program, early) || this.become(p, start, program)
     const waits = this.prepared(p, start, program)
     if (waits !== 0) return waits
     const next = start.program!

@@ -1,7 +1,7 @@
 /** From the name of a program to its file, and to what is in there. */
-import { acceptsImports } from "../../memory/declarations.ts"
+import { checkImportSection } from "../../memory/declarations.ts"
 import { SharedMemoryAdmissionError } from "../../memory/shared-memory-refusal.js"
-import { allowedImport } from "../abi/wanted.ts"
+import { checkImport } from "../abi/wanted.ts"
 import { BLOCK, type ExecRequest } from "../abi/calls.ts"
 import { HEAD_BYTES, interpreterArguments, interpreterOf } from "../abi/exec-request.ts"
 import { EACCES, ELOOP, ENOENT, ENOEXEC, ENOTDIR } from "../abi/wire.ts"
@@ -26,19 +26,20 @@ import {
 /** How often one script may name another as its interpreter, as on Linux. */
 const MAX_SCRIPTS = 5
 
-/** Before a caller gives up its instance, even when another Worker compiles the program. */
-export function checkImports(bytes: Uint8Array, size = bytes.length): number {
+/**
+ * Before a caller gives up its instance, even when another Worker compiles the program. Answers 0, how many bytes of the file it
+ * needs, or why the program can't run.
+ */
+export function checkImports(bytes: Uint8Array, size = bytes.length): number | Error {
   try {
-    const result = acceptsImports(bytes, size, allowedImport)
-    if (typeof result === "number") return result
-    return result ? 0 : -ENOEXEC
+    return checkImportSection(bytes, size, checkImport)
   } catch (error) {
     if (
       error instanceof WebAssembly.CompileError ||
       error instanceof SharedMemoryAdmissionError ||
       error instanceof TypeError
     )
-      return -ENOEXEC
+      return error
     throw error
   }
 }
@@ -48,25 +49,6 @@ function checkedImports(program: Program): boolean | undefined {
   if (program.module) return true
   if (program.failure === ENOEXEC) return false
   return program.importsAllowed
-}
-
-/** An adapter belongs to this open file version. Read through the imports, leaving the code to the lane. */
-function checkAdapter(program: Program, file: ProgramFile, head: Uint8Array, waiter: Task): number {
-  const { size } = file.contents
-  let bytes = head
-  for (;;) {
-    const need = checkImports(bytes, size)
-    if (need <= 0) {
-      const errno = file.contents.check()
-      if (errno !== 0) return errno
-      program.importsAllowed = need === 0
-      return need
-    }
-    const more = file.read(Math.max(need, bytes.length * 2), waiter)
-    if (typeof more === "number") return more
-    if (more.length < need) return file.contents.check() || -ENOEXEC
-    bytes = more
-  }
 }
 
 /** What a call that starts a program has found out. When it has to wait it is made again, and goes on from here. */
@@ -191,6 +173,8 @@ export class ProgramFinder {
     private readonly budget: MemoryBudget,
     private readonly elsewhere: ProgramsElsewhere | undefined,
     private readonly needsFile: (p: Task, program: Program) => boolean,
+    /** Tells why a program can't run. */
+    private readonly tell: (program: Program, why: Error) => void,
   ) {
     this.files = programsFor(calls)
   }
@@ -263,7 +247,33 @@ export class ProgramFinder {
     if (typeof head === "number") return head
     if (!isWasm(head)) return start.interpret(head)
     if (!adapted) return start.finds(this.programs.in(file.key))
-    return checkAdapter(adapted, file, head, waiter) || start.finds(adapted)
+    return this.checkFile(adapted, file, head, waiter) || start.finds(adapted)
+  }
+  /** An adapter belongs to this open file version. Read through the imports, leaving the code to the lane. */
+  private checkFile(program: Program, file: ProgramFile, head: Uint8Array, waiter: Task): number {
+    const { size } = file.contents
+    let bytes = head
+    for (;;) {
+      const result = checkImports(bytes, size)
+      if (typeof result !== "number" || result === 0)
+        return file.contents.check() || this.settle(program, result)
+      const more = file.read(Math.max(result, bytes.length * 2), waiter)
+      if (typeof more === "number") return more
+      if (more.length < result) return file.contents.check() || -ENOEXEC
+      bytes = more
+    }
+  }
+  /** Whether this program, of which all bytes are here, may start: 0 or `-ENOEXEC`. They are looked at once. */
+  checkWhole(program: Program, bytes: Uint8Array): number {
+    const allowed = checkedImports(program)
+    if (allowed === undefined) return this.settle(program, checkImports(bytes))
+    return allowed ? 0 : -ENOEXEC
+  }
+  /** Keeps what `checkImports` has found out about a program, and tells of a refusal. */
+  private settle(program: Program, result: number | Error): number {
+    program.importsAllowed = result === 0
+    if (typeof result !== "number") this.tell(program, result)
+    return program.importsAllowed ? 0 : -ENOEXEC
   }
   /** Looks at the open file again, until its contents are there or it is one of the image. */
   private arrived(p: Task, start: Starting, contents: StoredContents): number {
@@ -273,11 +283,7 @@ export class ProgramFinder {
     if (known !== NONE) {
       const program = this.programs.of(known)
       if (!start.hasAdapter) return start.finds(program)
-      const allowed = checkedImports(program)
-      if (allowed !== undefined) return allowed ? start.finds(program) : -ENOEXEC
-      program.importsAllowed = checkImports(this.calls.image.bytesOf(known)) === 0
-      if (!program.importsAllowed) return -ENOEXEC
-      return start.finds(program)
+      return this.checkWhole(program, this.calls.image.bytesOf(known)) || start.finds(program)
     }
     if (now.source) return this.files.bring(now.handle, start.by) ?? this.whole(p, now.row)
     return start.opens(this.stored(p, now, start.by))

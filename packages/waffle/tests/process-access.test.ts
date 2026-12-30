@@ -7,7 +7,6 @@ import { wantedBy } from "../kernel/abi/wanted.ts"
 import { compileCore, compileForLanes, modulesFrom } from "../kernel/core/load.ts"
 import { buildOf, Core, coreNamed } from "./kernel/core/builds.ts"
 import { coreFile } from "./kernel/core/files.ts"
-import { ENOEXEC } from "../kernel/abi/wire.ts"
 import { checkImports } from "../kernel/worker/starting.ts"
 import { I32 } from "../kernel/worker/wasm-code.ts"
 import { build } from "./kernel/worker/module.ts"
@@ -35,7 +34,8 @@ const retired = {
 for (const [name, arity] of Object.entries(retired)) {
   test(`source and prepared programs cannot import runtime_proc.${name}`, () => {
     const bytes = program(name, arity)
-    expect(checkImports(bytes)).toBe(-ENOEXEC)
+    const refused = new WebAssembly.CompileError(`unsupported import runtime_proc.${name}`)
+    expect(checkImports(bytes)).toEqual(refused)
     const module = new WebAssembly.Module(bytes)
     expect(inspectDefaultLauncherAbi(bytes, { rewritten: false })).toMatchObject({
       valid: false,
@@ -95,8 +95,10 @@ test("the prefix check accepts an adapter's own poll and detects a truncated imp
   const offset = Buffer.from(bytes).indexOf("poll")
   expect(offset).toBeGreaterThan(0)
   const head = bytes.subarray(0, offset)
-  expect(checkImports(head)).toBe(-ENOEXEC)
-  const need = checkImports(head, bytes.length)
+  expect(checkImports(head)).toEqual(
+    new WebAssembly.CompileError("Truncated declaration section"),
+  )
+  const need = checkImports(head, bytes.length) as number
   expect(need).toBeGreaterThan(offset)
   expect(need).toBeLessThan(bytes.length)
   expect(checkImports(bytes.subarray(0, need), bytes.length)).toBe(0)
