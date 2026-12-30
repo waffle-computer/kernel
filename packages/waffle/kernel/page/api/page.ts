@@ -40,7 +40,7 @@ export interface Machine {
   readonly kernel: PageOwner
   readonly files: PageFiles
   /** The page's calls in Rust. Nothing in a system whose core is in TypeScript. */
-  readonly core?: PageInRust | undefined
+  readonly core: PageInRust | undefined
   readonly image: SystemImage
   readonly watches: () => FileWatches | undefined
   /**

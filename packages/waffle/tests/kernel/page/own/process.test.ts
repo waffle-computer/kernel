@@ -186,7 +186,9 @@ test("somebody has the lock between two steps of a start: it goes on, and leaves
   expect(rival.giveBack()).toBe(core !== undefined)
   const program = (await starting)!
   expect(program.pid).toBeGreaterThan(0)
-  expect((page.core?.needed ?? comparisonKernel(page.kernel)).reserve).toHaveBeenCalledTimes(core ? 1 : 0)
+  expect((page.core?.needed ?? comparisonKernel(page.kernel)).reserve).toHaveBeenCalledTimes(
+    core ? 1 : 0,
+  )
   endedBy(program.pid, KILL)
   expect(await program.over).toBe(KILL)
   await program.left

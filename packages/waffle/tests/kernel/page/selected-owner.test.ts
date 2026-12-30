@@ -4,7 +4,17 @@ import { TableOwner } from "../../../kernel/core/host/table-owner.ts"
 import { Bell } from "../../../kernel/lane/layout.ts"
 import { System } from "../../../kernel/page/system.ts"
 import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
-import { G, HOME, LANES, NO_BIRTH, NONE, PAGE_OWNER, W, WORKER_BASE, WorkerState } from "../../../kernel/tables/layout.ts"
+import {
+  G,
+  HOME,
+  LANES,
+  NO_BIRTH,
+  NONE,
+  PAGE_OWNER,
+  W,
+  WORKER_BASE,
+  WorkerState,
+} from "../../../kernel/tables/layout.ts"
 import { Condemned } from "../../../kernel/tables/process.ts"
 import { defaultSharedMemoryPlatform } from "../../../memory/platform.ts"
 import { SharedMemoryLedger } from "../../../memory/reservations.ts"
@@ -43,7 +53,10 @@ async function start() {
     workers: 1,
     locks,
     counted,
-    firstPrograms: async () => ({ rows: [], image: { entries: [], bytes: new SharedArrayBuffer(0) } }),
+    firstPrograms: async () => ({
+      rows: [],
+      image: { entries: [], bytes: new SharedArrayBuffer(0) },
+    }),
     makeWorker() {
       const worker = new PlayedWorker()
       workers.push(worker)
@@ -56,7 +69,11 @@ async function start() {
   return { system, workers, locks, ledger, errors, broken }
 }
 
-async function released({ workers, locks, ledger }: Awaited<ReturnType<typeof start>>): Promise<void> {
+async function released({
+  workers,
+  locks,
+  ledger,
+}: Awaited<ReturnType<typeof start>>): Promise<void> {
   while (ledger.snapshot().reservedBytes || locks.held.size) await Bun.sleep(1)
   expect(workers.every((worker) => worker.isEnded)).toBe(true)
   expect(ledger.snapshot().reservedBytes).toBe(0)
@@ -180,11 +197,64 @@ test.skipIf(selected === Core.TYPESCRIPT)(
       expect(kernel.retire(HOME, stamp + 1)).toBe(false)
       expect(kernel.retire(HOME, stamp)).toBe(true)
       expect(kernel.words[WORKER_BASE + HOME * W.WORDS + W.State]).toBe(WorkerState.Dead)
-      expect(retire.mock.calls).toEqual([[HOME, stamp], [HOME, stamp + 1], [HOME, stamp]])
+      expect(retire.mock.calls).toEqual([
+        [HOME, stamp],
+        [HOME, stamp + 1],
+        [HOME, stamp],
+      ])
     } finally {
       retire.mockRestore()
       await run.system.stop()
       await released(run)
+    }
+  },
+)
+
+test.skipIf(selected === Core.TYPESCRIPT)(
+  "a page that fails during a disk open keeps the charge until the Worker drops its tables",
+  async () => {
+    const { core } = choice()
+    if (!core) throw new Error("no core selected")
+    const failure = new WebAssembly.LinkError("incompatible kernel")
+    const locks = new PlayedLocks()
+    const ledger = new SharedMemoryLedger(defaultSharedMemoryPlatform)
+    const counted = new CountedMemory(ledger.openRuntime(defaultSharedMemoryPlatform))
+    const disk = new PlayedWorker()
+    const dropped = Promise.withResolvers<void>()
+    const failures: unknown[] = []
+    const messages = spyOn(disk, "postMessage").mockImplementation((message) => {
+      if (typeof message === "object" && message && "drop" in message) dropped.resolve()
+    })
+    class WrongBuild extends PageInRust {
+      override makeReady(): never {
+        throw failure
+      }
+    }
+    try {
+      const opening = System.boot({
+        core: { ...core, PageInRust: WrongBuild },
+        firstPrograms: async () => ({
+          rows: [],
+          image: { entries: [], bytes: new SharedArrayBuffer(0) },
+        }),
+        workers: 1,
+        volume: "wrong-build",
+        locks,
+        counted,
+        makeWorker: () => disk as unknown as Worker,
+        onError: (error) => failures.push(error),
+      })
+      await expect(opening).rejects.toBe(failure)
+      await dropped.promise
+      expect(messages).toHaveBeenCalledTimes(2)
+      expect(ledger.snapshot().reservedBytes).toBeGreaterThan(0)
+      disk.onmessage?.({ data: { dropped: true } })
+      while (ledger.snapshot().reservedBytes || locks.held.size) await Bun.sleep(1)
+      expect(disk.isEnded).toBe(true)
+      expect(failures).toEqual([])
+    } finally {
+      messages.mockRestore()
+      disk.terminate()
     }
   },
 )

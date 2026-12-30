@@ -259,6 +259,37 @@ async function whileProgramsCome(
     )
   return { kernel, core, modules }
 }
+/** Downloads and memory admission happen before the page takes a lock or starts a disk. */
+function loadPage(ground: Ground): Promise<[Programs, RustPage | undefined]> {
+  const { options, bell } = ground
+  const { counted, core: source, firstPrograms } = options
+  const asked = Promise.withResolvers<void>()
+  if (firstPrograms) asked.resolve()
+  const admit = (bytes: number, over: AbortSignal): void => {
+    over.throwIfAborted()
+    counted?.addWasm(bytes / PAGE_BYTES)
+    counted?.add(bell.words.byteLength)
+  }
+  // Side by side: after the programs, the page would wait for the core for as long as it takes to fetch and compile it.
+  return loading(
+    (load, over) =>
+      Promise.all([
+        firstPrograms?.() ?? loadPrograms(load, options, asked.resolve),
+        source &&
+          whileProgramsCome(
+            source,
+            modulesOf(source, load, options.getModule),
+            ground,
+            { asked: asked.promise, admit: (bytes) => admit(bytes, over) },
+          ),
+      ]),
+    options,
+  ).catch((error: unknown) => {
+    // The first disk may still hold the tables. Its release is independent of this failure.
+    counted?.end()
+    throw error
+  })
+}
 /** One that a Worker has made itself has all copies, so it is worth more than a file of the build. */
 const copiesOf = ({ companions = [], fork }: Compiled): number =>
   companions.length === fork?.files ? Infinity : companions.length
@@ -392,7 +423,7 @@ export class System {
     }
   }
   private static async begin(options: FullOptions): Promise<System> {
-    const { signal, counted, core: source, firstPrograms, volume } = options
+    const { signal, counted, core: source, volume } = options
     signal?.throwIfAborted()
     const at = kernelLayout(options)
     // Asked once, because developer tools can change what the browser says. A Worker above that number would have no area.
@@ -401,32 +432,7 @@ export class System {
     const areas = { workers: Math.max(workers, options.warm ?? FEWEST), hasDisk: true }
     // The Workers get the bell before there is a program with an adapter: a later message could miss one that computes or sleeps.
     const bell = { worker: LANES, words: new Int32Array(makeBell()) }
-    const asked = Promise.withResolvers<void>()
-    if (firstPrograms) asked.resolve()
-    const admit = (bytes: number, over: AbortSignal): void => {
-      over.throwIfAborted()
-      counted?.addWasm(bytes / PAGE_BYTES)
-      counted?.add(bell.words.byteLength)
-    }
-    // Side by side: after the programs, the page would wait for the core for as long as it takes to fetch and compile it.
-    const [{ rows, image }, inRust] = await loading(
-      (load, over) =>
-        Promise.all([
-          firstPrograms?.() ?? loadPrograms(load, options, asked.resolve),
-          source &&
-            whileProgramsCome(
-              source,
-              modulesOf(source, load, options.getModule),
-              { at, areas, bell, options },
-              { asked: asked.promise, admit: (bytes) => admit(bytes, over) },
-            ),
-        ]),
-      options,
-    ).catch((error: unknown) => {
-      // The first disk may still hold the tables. Its release is independent of this failure.
-      counted?.end()
-      throw error
-    })
+    const [{ rows, image }, inRust] = await loadPage({ at, areas, bell, options })
     const page: PageSide = inRust ?? {
       kernel: pageInTypeScript(counted?.makeTables(at) ?? newMemory(at), at, bell),
     }
@@ -434,6 +440,8 @@ export class System {
     const { name = `page-${Math.random()}` } = options
     const pageLock = new KeptLock(options.locks ?? navigator.locks, name)
     let system: System | undefined
+    let opening: Promise<OpenFiles> | undefined
+    const cancel = volume && source && !options.startDisk ? new AbortController() : undefined
     try {
       const { bytes, vouched, adapted } = image
       counted?.add(
@@ -442,11 +450,12 @@ export class System {
           (adapted?.byteLength ?? 0) +
           (inRust ? 0 : bell.words.byteLength),
       )
-      const allowance = new PageAllowance(counted, page.core === undefined ? page.kernel : page.core)
+      const allowance = new PageAllowance(counted, "modules" in page ? page.core : page.kernel)
       await unlessAborted(pageLock.held, signal)
       const host = inRust ? { ...options.host, core: inRust.modules } : options.host
       const withCore = { ...options, ...(host && { host }) }
-      const opening = openFiles(memory, at, image, withCore, pageLock, bell)
+      const disk = cancel ? { ...withCore, signal: duringOpen(cancel, signal) } : withCore
+      opening = openFiles(memory, at, image, disk, pageLock, bell)
       // While the disk Worker opens the volume, the page thread is free of program downloads.
       if (volume) page.core?.makeReady()
       const { own, brought } = await opening
@@ -459,7 +468,17 @@ export class System {
     } catch (error) {
       const broken = page.kernel.broken.found()
       if (system) await system.stopFailedStart()
-      else void endMemory(options, [lifeLock(pageLock.name)])
+      else {
+        cancel?.abort()
+        // The disk may already have opened. An externally supplied Worker stays with its owner.
+        void opening
+          ?.then(
+            ({ own }) => own?.end(),
+            () => {},
+          )
+          .catch(options.onError ?? console.error)
+        void endMemory(options, [lifeLock(pageLock.name)])
+      }
       pageLock.release()
       throw broken ?? error
     }
@@ -1280,6 +1299,10 @@ async function endMemory(
   const exits = await Promise.allSettled(Array.from(names, (name) => whenReleased(locks, name)))
   counted.end(exits.every(({ status }) => status === "fulfilled"))
 }
+function duringOpen(cancel: AbortController, signal?: AbortSignal): AbortSignal {
+  return signal ? AbortSignal.any([signal, cancel.signal]) : cancel.signal
+}
+
 interface OpenFiles {
   /** Only a page's own one is ended by its system. */
   readonly own?: OwnDisk

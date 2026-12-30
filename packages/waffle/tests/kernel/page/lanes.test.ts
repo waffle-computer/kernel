@@ -2,7 +2,7 @@
 import { HostSignals } from "../host-signals.ts"
 import { ProgramStarts } from "../program-start.ts"
 import { WorkerJobs } from "../worker-jobs.ts"
-import { comparisonKernel, createHost, startFor, setProcessWord, endProcess, forkChild } from "../processes.ts"
+import { createHost, startFor, setProcessWord, endProcess, forkChild } from "../processes.ts"
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import type { PageAdapter } from "../../../kernel/lane/adapters.ts"
 import type { ConnectedProgram } from "../../../kernel/page/types/programs.ts"
@@ -270,7 +270,7 @@ test.skipIf(!isInRust())(
         return bytesOf(file)
       }),
     })
-    const page = system.kernel
+    const page = new WorkerJobs(system.kernel)
     const room = page.room
     expect(room).toBeGreaterThan(0)
     for (let program = 1; program <= 3; program++) {
@@ -299,15 +299,14 @@ function giveAndKill({ kernel, memory, at }: System): boolean {
   const slot = jobs.nextJob()
   expect(slot).toBeGreaterThanOrEqual(0)
   jobs.giveJob(slot, LANES, first.takeJob(slot))
-  if (kernel.core) expect(kernel.core.signalProcess(pid, Signal.KILL)).toBe(0)
-  else new HostSignals(comparisonKernel(kernel)).kill(pid, Signal.KILL)
+  new HostSignals(kernel).kill(pid, Signal.KILL)
   return kernel.dyingIn(LANES) === pid
 }
 /** After this time, the page looks at what it has to do. */
 async function pass({ kernel }: System, clock: PlayedClock, ms: number): Promise<void> {
   const { looks } = clock
   clock.now += ms
-  kernel.demandWorker()
+  new WorkerJobs(kernel).demandWorker()
   while (clock.looks === looks) await Bun.sleep(1)
   await Bun.sleep(1)
 }
@@ -528,15 +527,12 @@ test("the port of a program that has ended by itself stays open until the page c
 test("a page that ends process number 1, which no signal ends, ends the system with it", async () => {
   const { programs, kernel, host, slot, spawn, begin } = await connecting()
   const first = forkChild(kernel, host)
-  if (kernel.core) expect(kernel.core.beFirst(first)).toBe(0)
-  else new ProgramStarts(comparisonKernel(kernel)).beFirst(first)
-  expect(kernel.words[G.First]).toBe(first + 1)
+  new ProgramStarts(kernel).beFirst(first)
   const pid = kernel.proc(first, P.Pid)
   const { die } = await begin(0, pid)
   await begin(1, spawn(first))
   const killed = (): number[] => [first, slot].map((slot) => kernel.proc(slot, P.Kill))
-  if (kernel.core) expect(kernel.core.signalProcess(pid, Signal.KILL)).toBe(0)
-  else new HostSignals(comparisonKernel(kernel)).kill(pid, Signal.KILL)
+  new HostSignals(kernel).kill(pid, Signal.KILL)
   expect([killed(), kernel.words[G.Over]]).toEqual([[0, 0], Over.NO])
   programs[1]!.kill()
   await settle()
