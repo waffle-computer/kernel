@@ -527,7 +527,7 @@ jobs:
               - ".github/actions/ubuntu-main-archive/**"
               # What the suites are made of. The browsers' jobs build the C programs and try them.
               - "packages/waffle/tests/programs/**/*.ts"
-              # The core in TypeScript, which has to do the same, and what the tests of both need.
+              # What the runtime does around the core, and what the tests need.
               - "packages/waffle/{core,interrupt,kernel,link,memory,proc,store,vfs}/**"
               - "packages/waffle/tests/{kernel,sim}/**"
               - "lab/**"
@@ -1758,17 +1758,16 @@ jobs:
           fi
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       # Every part is a process with tables of its own that keeps one processor busy. Bun has the engine of Safari, and every
-      # browser has `contract`, `compare` and `written` too, for whoever changes the core. Each part leaves in a folder which lines
+      # browser has `contract` and `written` too, for whoever changes the core. Each part leaves in a folder which lines
       # of the core it came to. The last script names every line that changes the tables and that none of them came to.
-      - name: Try the core alone, beside the one in TypeScript and against written answers, and name the stores without a test
+      - name: Try the core alone, against written answers and Linux, and name the stores without a test
         if: matrix.half == 'calls'
         env:
           LAB_REACHED: ${{ runner.temp }}/reached
         run: |
           mkdir "$LAB_REACHED"
-          (cd packages/waffle && bun tests/kernel/run.ts contract,core-scripts,compare,written,on-linux bun,linux --side-by-side "$(nproc)" --minutes 55)
+          (cd packages/waffle && bun tests/kernel/run.ts contract,core-scripts,written,on-linux bun,linux --side-by-side "$(nproc)" --minutes 55)
           bun packages/waffle/tests/kernel/core/listed.ts
-      # The Core job has the same suites with the core in TypeScript.
       - name: Simulate the kernel's lock, pipes and file locks with the core in Rust
         if: matrix.half == 'programs'
         run: bun run test:sim:rust
