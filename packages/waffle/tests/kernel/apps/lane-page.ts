@@ -39,7 +39,7 @@ export interface Lanes extends Page, Told {
   newsUntil(runner: number): Promise<readonly (Starting | number)[]>
   /** Rejects when the Worker that answers has given up, and says why. */
   readonly broken: Promise<never>
-  /** Ends that Worker. */
+  /** Ends that Worker and the one in this thread. */
   close(): void
 }
 /** The one that `bootImage` gives to a program behind a lane. */
@@ -61,6 +61,8 @@ export interface LanesOptions extends OwnCore {
   readonly isStuck?: boolean
   /** Those of the page. */
   readonly Files?: typeof Files
+  /** Lets the test hold a turn of this Worker, see `Hold`. */
+  readonly hold?: Int32Array
 }
 
 /** Each program gets a Worker, which is kept in `workers` so that the test can end it. */
@@ -87,7 +89,7 @@ export async function openLanes(
   programs: Readonly<Record<string, Uint8Array>>,
   lanes: readonly string[],
   plan: Plan,
-  { early, between, adapters = [ADAPTER], spins, isStuck, ...own }: LanesOptions = {},
+  { early, between, adapters = [ADAPTER], spins, isStuck, hold, ...own }: LanesOptions = {},
 ): Promise<Lanes> {
   const rows = Object.keys(programs).map((id) => ({ id, path: `/usr/bin/${id}`, aliases: [] }))
   const image = await loadImage(rows, async (id) => programs[id]!)
@@ -140,6 +142,7 @@ export async function openLanes(
     adapters,
     spins,
     isStuck,
+    hold,
   } satisfies ToLane)
   await Promise.race([up.promise, broken.promise])
   return {
@@ -154,6 +157,9 @@ export async function openLanes(
       return news.splice(0)
     },
     ended: () => Promise.race([page.ended(), broken.promise]),
-    close: () => worker.terminate(),
+    close() {
+      worker.terminate()
+      host.stop()
+    },
   }
 }

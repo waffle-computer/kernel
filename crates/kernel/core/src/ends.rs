@@ -245,13 +245,19 @@ pub fn leave(me: Locked, slot: Slot, status: Status, now: Moment) {
     stop_waiting(me, row);
     me.set(row.active(), false);
     pass_on(me, home, SignalSet::ALL.without(row.blocked().get()));
+    let still = process.still();
+    // A `fork` may be waiting until this one runs no more, or until it lets the others go on.
+    let is_held = !still.is(None);
+    // Its Worker may have ended while it held the others. Nobody else would let them go, nor those of a program that follows.
+    if still.is(Some(slot)) {
+        me.set(still, None);
+    }
     if slot == home {
         leave_first(me, row, status);
     } else {
         drop_thread(me, slot);
     }
-    // A `fork` may be waiting until this one runs no more.
-    if !process.still().is(None) {
+    if is_held {
         wake_threads(me, home);
     }
     finish_or_go_on(me, home, now);
@@ -491,14 +497,17 @@ fn tell_parent_of_end(me: Locked, slot: Slot) {
     me.set(above.child_pid(), row.pid().get());
     me.set(above.child_status(), row.status().get());
     me.set(row.worker(), Lives::Nowhere);
-    let is_unwanted = above.no_child_wait().get() || above.ignored().get().has(Signal::CHLD);
-    if is_unwanted {
+    let is_ignored = above.ignored().get().has(Signal::CHLD);
+    if is_ignored || above.no_child_wait().get() {
         vacate(me, slot);
     } else {
         me.set(row.state(), ProcessState::Zombie);
         tell_of_life(me, row.pid().get(), Life::Ended);
     }
-    send(me, parent, Signal::CHLD);
+    // As on Linux, not even one that blocks it finds it waiting then.
+    if !is_ignored {
+        send(me, parent, Signal::CHLD);
+    }
     wake_threads(me, parent);
 }
 /// Who gets the children of `slot`, which is over: process number 1, if it still runs.

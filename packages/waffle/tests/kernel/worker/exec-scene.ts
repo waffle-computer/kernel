@@ -352,3 +352,43 @@ export function endedAt(
   return isEnded
 }
 export const WORKERS = { [Who.First]: FIRST, [Who.Second]: SECOND, [Who.Third]: THIRD } as const
+
+type Leaves = (all: Scene, who: Who) => void
+const leaves: Leaves = (all, who) => leave(all[who])
+/** The threads leave in `order`, each as `go` does it, and the Worker of `gone` is ended at one step. */
+async function endedLeaving(
+  all: Scene,
+  order: readonly Who[],
+  gone: Who,
+  step: number,
+  go: Leaves,
+): Promise<boolean> {
+  let isInside = true
+  for (const who of order) {
+    if (who !== gone) {
+      go(all, who)
+      continue
+    }
+    isInside = endedAt(all.page, all[who].kernel, step, () => go(all, who))
+    if (isInside) await all.page.recover(WORKERS[who])
+  }
+  return isInside
+}
+/** What comes of it when that Worker is ended at each of its steps, one after the other, and when it is through before. */
+export async function atAnyStep<T>(
+  begin: () => Scene,
+  look: (all: Scene) => T,
+  order: readonly Who[],
+  gone: Who,
+  go = leaves,
+): Promise<T[]> {
+  const seen = new Set<T>()
+  let step = 1
+  for (let isInside = true; isInside; step++) {
+    const all = begin()
+    isInside = await endedLeaving(all, order, gone, step, go)
+    seen.add(look(all))
+  }
+  expect(step).toBeGreaterThan(5)
+  return Array.from(seen)
+}
