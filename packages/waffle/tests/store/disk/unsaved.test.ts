@@ -96,34 +96,39 @@ function momentsOfTwoSaves() {
   for (const path of ["/first", "/second", "/third"]) store.close(put(store, path))
   expect(store.sync()).toBe(0)
   const moments: Int32Array[] = []
-  const add = Atomics.add.bind(Atomics)
   const change = (path: string): void => {
     expect(store.chmod(path, 0o600)).toBe(0)
     expect(store.write(nameless, ONE, 0)).toBe(1)
   }
-  const saveWhile = (path: string): void => {
+  const next = (path?: string): void => {
+    moments.push(w.slice())
+    if (path === undefined) return
+    change(path)
+    moments.push(w.slice())
+  }
+  /** Changes `early` once the save has taken everything, and `late` when it is about to say that it is over. */
+  const saveWhile = (early?: string, late?: string): void => {
     const write = file.write.bind(file)
     file.write = (from, to) => {
       file.write = write
-      // The save has taken everything.
       expect(isDirty(w)).toBe(false)
-      moments.push(w.slice())
-      change(path)
-      moments.push(w.slice())
+      next(early)
       return write(from, to)
     }
-    const counts = spyOn(Atomics, "add").mockImplementation(((words: Int32Array, index, more) => {
+    const add = Atomics.add.bind(Atomics)
+    const addThen = (words: Int32Array, index: number, more: number): number => {
       const before = add(words, index, more)
-      // The save is about to say that it is over.
-      if (words.buffer === w.buffer && index === Head.COMMITS) moments.push(w.slice())
+      if (words.buffer !== w.buffer || index !== Head.COMMITS) return before
+      spy.mockRestore()
+      next(late)
       return before
-    }) as typeof Atomics.add)
+    }
+    const spy = spyOn(Atomics, "add").mockImplementation(addThen as typeof Atomics.add)
     expect(disk.commit()).toBe(0)
-    counts.mockRestore()
     moments.push(w.slice())
   }
   change("/first")
-  saveWhile("/second")
+  saveWhile(undefined, "/second")
   expect(store.unlink("/second")).toBe(0)
   moments.push(w.slice())
   saveWhile("/third")
