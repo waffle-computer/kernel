@@ -116,6 +116,10 @@ export function requireChoice(): void {
 /** A host has already selected and compiled the modules for this memory. */
 export function besideCore(memory: SharedArrayBuffer, core: RustCore | undefined): void {
   if (core && wordsOf(core.modules) !== memory) throw new Error("wrong tables for the host core")
+  const known = choices.get(memory)
+  if (known && known.modules?.kernel !== core?.modules.kernel)
+    throw new Error("another build owns these tables")
+  if (known) return
   if (core) memories.set(memory, core.modules)
   const choice = core
     ? rust(core.modules, core instanceof CheckedCore)

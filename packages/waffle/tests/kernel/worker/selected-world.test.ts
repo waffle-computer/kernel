@@ -9,7 +9,7 @@ import { CheckedCore } from "../core/checked.ts"
 import { coreFile } from "../core/files.ts"
 import { chooseCore, diskCore, diskWorker, forgetCore, prepareCore } from "../core/version.ts"
 import { countPages } from "../given-memory.ts"
-import { chooseForFile } from "../scene.ts"
+import { besideHost, chooseForFile } from "../scene.ts"
 import { AT_CWD, makeWorld, newProgramMemory, newWorkerWith, OTHER, type World } from "../world.ts"
 
 const chosen = await chooseForFile(afterAll)
@@ -128,6 +128,18 @@ inRust(
     }
   },
 )
+
+inRust("a scene rejects a missing or foreign host before opening the seat", async () => {
+  const { binding } = makeWorld()
+  const { kernel } = binding
+  const foreign = makeWorld().binding
+  await expect(besideHost({ kernel, core: undefined })).rejects.toThrow("another build owns these tables")
+  await expect(besideHost({ kernel, core: foreign.core })).rejects.toThrow("wrong tables for the host core")
+  const other = await besideHost(binding, OTHER)
+  expect(other.kernel.memory).toBe(kernel.memory)
+  expect(other.kernel.core).not.toBe(binding.core)
+  expect(other.kernel.core instanceof CheckedCore).toBe(checked)
+})
 
 function refusedCount({ kernel }: World): string {
   try {
