@@ -74,7 +74,7 @@ export async function gitBaseProbes(workspace: ProbeWorkspace): Promise<void> {
   fixtureGit(directory, ["update-ref", "refs/remotes/origin/main", base])
   const defaultBaseOverrides = { ...env, GITHUB_BASE_REF: "", GITHUB_ACTIONS: "" }
   const recorded = await seededMap(workspace, {
-    "Known violations": `| \`core/rights.ts imports kernel/calls/more-imports.ts\` | \`${PROBE_CHANGE}\` |`,
+    "Known violations": `| \`core/rights.ts imports kernel/abi/imports.ts\` | \`${PROBE_CHANGE}\` |`,
   })
 
   // Both CLI probes and the in-process probes only read the finished fixture repository above.
@@ -123,7 +123,7 @@ export async function gitBaseProbes(workspace: ProbeWorkspace): Promise<void> {
       await ownersMustFail(
         "a known violation added against the Git comparison base",
         { mapPath: recorded, baseRef: base, env: processEnv },
-        "known violations may only shrink; added: core/rights.ts imports kernel/calls/more-imports.ts",
+        "known violations may only shrink; added: core/rights.ts imports kernel/abi/imports.ts",
         signal,
       )
     },
