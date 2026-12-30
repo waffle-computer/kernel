@@ -670,7 +670,7 @@ const single: Readonly<Record<string, Stop>> = {
       const fd = new EventProgram(h).signalfd(-1, setOf(Signal.INT))!
       const watching = new Watching(h)
       watching.control(watching.create(), Ctl.ADD, fd)
-      h.world.signals.changeMask(slot, 0, 1 << Signal.INT)
+      h.world.signals.changeMask(slot, MaskChange.Block, 1 << Signal.INT)
       h.world.signals.kill(pid, Signal.INT)
     },
     call: (h) => {
