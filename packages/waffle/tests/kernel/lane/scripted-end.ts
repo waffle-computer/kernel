@@ -16,7 +16,13 @@ export interface ScriptedAnswer {
   /** So many bytes of 7 where this argument points to. */
   readonly bytes?: { readonly argument: number; readonly count: number }
   /** A number where this argument points to. */
-  readonly number?: { readonly argument: number; readonly value: number }
+  readonly number?: ScriptedNumber
+  /** More of them. */
+  readonly others?: readonly ScriptedNumber[]
+}
+export interface ScriptedNumber {
+  readonly argument: number
+  readonly value: number
 }
 export interface Scripted {
   readonly lane: LaneBuffers
@@ -39,7 +45,7 @@ self.onmessage = ({ data: { lane, asked, answers } }: MessageEvent<Scripted>) =>
     Atomics.notify(words, L.Turn)
   }
   postMessage("ready")
-  for (const [call, { result, afterHandlers, bytes, number }] of answers.entries()) {
+  for (const [call, { result, afterHandlers, bytes, number, others = [] }] of answers.entries()) {
     asks()
     const row = call * ASKED_WORDS
     asked[row] = words[L.Import]!
@@ -48,7 +54,8 @@ self.onmessage = ({ data: { lane, asked, answers } }: MessageEvent<Scripted>) =>
       const at = argument(bytes.argument)
       new Uint8Array(lane.window).fill(FILL, at, at + bytes.count)
     }
-    if (number) view.setUint32(argument(number.argument), number.value, true)
+    for (const told of others.concat(number ?? []))
+      view.setUint32(argument(told.argument), told.value, true)
     if (afterHandlers) {
       reply(Reply.Handle)
       asks()
