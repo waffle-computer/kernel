@@ -1,6 +1,6 @@
 import { afterAll, expect, spyOn, test } from "bun:test"
-import { forkChild } from "../processes.ts"
-import { Errno, P, ProcState } from "../../../kernel/tables/layout.ts"
+import { forkChild, tryCreateHost } from "../processes.ts"
+import { Errno, Kept, P, ProcState } from "../../../kernel/tables/layout.ts"
 import { isInRust } from "../core/files.ts"
 import { chooseForFile } from "../scene.ts"
 import { makeWorld } from "../world.ts"
@@ -76,11 +76,12 @@ test("a real child leaves the running state when its program ends", () => {
 
 inRust("a premature EAGAIN does not count as filling the process table", () => {
   const program = new Program(makeWorld(), false)
+  const firstFree = program.kernel.procHigh
   const refused = spyOn(program.kernel.core!, "fork").mockReturnValueOnce(-Errno.AGAIN)
   try {
     failsWith(
       () => fillProcessRows(program),
-      `fork stopped before the table was full: ${-Errno.AGAIN}`,
+      `fork stopped with an unused process slot: ${firstFree}`,
     )
     expect(program.children).toHaveLength(0)
   } finally {
@@ -88,12 +89,19 @@ inRust("a premature EAGAIN does not count as filling the process table", () => {
   }
 })
 
-test("every process slot is taken before a full-table case begins", () => {
+test("a full process table leaves only the rows reserved for the page", () => {
   const program = new Program(makeWorld(), false)
   const { kernel } = program
-  const free = kernel.at.processes - kernel.procHigh
+  const firstReserved = kernel.at.processes - Kept.Procs
+  const free = firstReserved - kernel.procHigh
   expect(free).toBeGreaterThan(0)
   fillProcessRows(program)
   expect(program.children).toHaveLength(free)
   expect(new Set(program.children.map((child) => child.pid)).size).toBe(free)
+  expect(kernel.procHigh).toBe(firstReserved)
+  for (let slot = firstReserved; slot < kernel.at.processes; slot++) {
+    expect(tryCreateHost(kernel)).toBe(slot)
+    expect(kernel.proc(slot, P.IsPage)).toBe(1)
+  }
+  expect(tryCreateHost(kernel)).toBe(-Errno.AGAIN)
 })

@@ -16,7 +16,8 @@ import { Errno } from "../../../kernel/tables/layout.ts"
 import { mountRow } from "../../../kernel/tables/mounts.ts"
 import { telling } from "../core/eventful.ts"
 import { keepInMemory, LONG } from "../world.ts"
-import { childOf,
+import {
+  childOf,
   allSaved,
   type Cases,
   close,

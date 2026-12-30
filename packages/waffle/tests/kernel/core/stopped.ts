@@ -472,7 +472,10 @@ const single: Readonly<Record<string, Stop>> = {
     },
     call: (h) => h.world.processes.fork(h.task.slot),
   },
-  "fork in an app": { prepare: (h) => joinApp(h), call: (h) => h.world.processes.fork(h.task.slot) },
+  "fork in an app": {
+    prepare: (h) => joinApp(h),
+    call: (h) => h.world.processes.fork(h.task.slot),
+  },
   "fork with the last number": {
     prepare: (h) => {
       h.world.words[G.NextPid] = LAST_PID

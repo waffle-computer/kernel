@@ -71,11 +71,14 @@ export function forkChild(kernel: Kernel, caller: number): number {
 }
 
 export function childSlot(kernel: Kernel, caller: number, slot: number): number {
-  if (!Number.isInteger(slot) || slot >= kernel.at.processes)
-    throw new Error(`no child: ${slot}`)
+  if (!Number.isInteger(slot) || slot >= kernel.at.processes) throw new Error(`no child: ${slot}`)
   if (slot < 0) return slot
   const parent = kernel.proc(caller, P.Home)
-  if (slot === parent || kernel.proc(slot, P.Parent) !== parent || kernel.proc(slot, P.State) !== ProcState.Running)
+  if (
+    slot === parent ||
+    kernel.proc(slot, P.Parent) !== parent ||
+    kernel.proc(slot, P.State) !== ProcState.Running
+  )
     throw new Error(`no child of ${parent} at slot ${slot}`)
   return slot
 }
