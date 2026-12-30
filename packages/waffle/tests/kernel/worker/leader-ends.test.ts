@@ -226,30 +226,31 @@ for (const [what, leaveAlone] of Object.entries(LEFT_ALONE))
     expect(endOf(all)).toBe(HUP)
   })
 
+/** Without an answer the core in TypeScript would look for the thread for ever. Answers how often it has looked. */
+function boundLooks({ kernel }: Thread): () => number {
+  const { nextThread } = kernel
+  let looks = 0
+  kernel.nextThread = (slot) => {
+    if (++looks > kernel.at.processes) throw new Error("it looks for ever")
+    return nextThread.call(kernel, slot)
+  }
+  return () => looks
+}
 test("a thread that has left can't leave again, and that doesn't keep the lock", () => {
   const all = scene()
   const { page, first, second } = all
-  endProcess(second.kernel, second.slot, THREAD_OVER)
-  // Without an answer the core in TypeScript would look for the thread for ever.
-  const { nextThread } = second.kernel
-  let looks = 0
-  second.kernel.nextThread = (slot) => {
-    if (++looks > page.at.processes) throw new Error("it looks for ever")
-    return nextThread.call(second.kernel, slot)
+  const again = (): void => endProcess(second.kernel, second.slot, THREAD_OVER)
+  again()
+  if (second.kernel.core) {
+    // It reads the list in Rust, which has no hook and no text of its own.
+    const trap = /^Unreachable code should not be executed(?: \(evaluating .*\))?$/
+    expect(again).toThrow(WebAssembly.RuntimeError)
+    expect(again).toThrow(trap)
+  } else {
+    const looks = boundLooks(second)
+    expect(again).toThrow(`thread ${second.slot} is not in the list of process ${first.slot}`)
+    expect(looks()).toBeGreaterThan(0)
   }
-  const again = () => endProcess(second.kernel, second.slot, THREAD_OVER)
-  const rust = second.kernel.core
-  try {
-    again()
-    throw new Error("The thread left twice")
-  } catch (error) {
-    expect(error).toBeInstanceOf(rust ? WebAssembly.RuntimeError : Error)
-    const reason = rust
-      ? expect.stringMatching(/^Unreachable code should not be executed(?: \(evaluating .*\))?$/)
-      : `thread ${second.slot} is not in the list of process ${first.slot}`
-    expect(error).toMatchObject({ message: reason })
-  }
-  expect(looks).toBeLessThanOrEqual(page.at.processes)
   expect(page.mutex.holder).toBe(0)
   expect(auditKernel(page)).toEqual([])
   sendFromPage(all, KILL)
