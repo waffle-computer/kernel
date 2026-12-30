@@ -32,9 +32,9 @@ import {
   PageState,
   PERMISSIONS,
 } from "../../../kernel/tables/store.ts"
-import { DISK_OWNER, G } from "../../../kernel/tables/layout.ts"
+import { DISK_OWNER, G, NONE } from "../../../kernel/tables/layout.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
-import { AS_ITSELF } from "../../../kernel/core/page.ts"
+import { AS_ITSELF, PAGE_ITSELF } from "../../../kernel/core/page.ts"
 import type { PageFilesInRust } from "../../../kernel/core/page-files-in-rust.ts"
 import { pageAt } from "../audit/map.ts"
 import { diskSide } from "../disk-side.ts"
@@ -197,10 +197,22 @@ const MOST_ANSWERS = 1000
 /** What the page's calls say of a volume that was opened anew. None of them may fail, and none may say less than there is. */
 class SavedFiles {
   readonly lines: string[] = []
+  private readonly files: PageFilesInRust
+  /** The process as which the page opens files. */
+  private readonly slot: number
   constructor(
-    private readonly files: PageFilesInRust,
+    private readonly page: OwnPage,
     private readonly disk: SharedDisk,
-  ) {}
+  ) {
+    this.files = page.rust
+    let slot: number = NONE
+    page.core.make(PAGE_ITSELF, (_, __, process) => {
+      slot = process
+      return 0
+    })
+    if (slot === NONE) throw new Error("the page has no process")
+    this.slot = slot
+  }
   /** Makes the call until it needs nothing more of the disk. */
   private made<T>(what: string, call: () => T | number | undefined): T | number {
     for (let time = 0; time < MOST_ANSWERS; time++) {
@@ -241,10 +253,24 @@ class SavedFiles {
   private whileOpen<T>(path: string, flags: number, use: (handle: number) => T): T {
     const handle = this.count(`open ${path}`, () => this.files.open(path, flags, 0, AS_ITSELF))
     if (handle === 0) throw new Error(`open ${path}: no handle`)
+    const own = this.files.descriptorOf(handle)
+    if (!own) throw new Error(`open ${path}: no descriptor`)
+    const { fd } = own
+    if (!this.hasDescriptor(fd) || !this.hasHandle(handle)) throw new Error(`${path} isn't open`)
     const answer = use(handle)
     const closed = this.count(`close ${path}`, () => this.files.close(handle))
     if (closed !== 0 || this.files.descriptorOf(handle)) throw new Error(`${path} stays open`)
+    // The page forgets a file as soon as the call says 0. Only the tables tell whether it was closed.
+    if (this.hasDescriptor(fd)) throw new Error(`${path} keeps descriptor ${fd}`)
+    if (this.hasHandle(handle)) throw new Error(`${path} keeps handle ${handle}`)
     return answer
+  }
+  private hasDescriptor(fd: number): boolean {
+    return this.page.world.kernel.file(this.slot, fd) !== NONE
+  }
+  private hasHandle(handle: number): boolean {
+    const { w, at } = this.page.world.files
+    return w[at.handle + handle * HandleField.WORDS + HandleField.INODE] !== 0
   }
   private bytesOf(path: string, { size }: Stat): Uint8Array {
     const bytes = new Uint8Array(size)
@@ -288,7 +314,7 @@ export function foundIn(file: MemoryFile): string[] {
   const disk = side.wakes(
     openVolume(memory, at, DISK_OWNER + 1, file, undefined, undefined, side.make),
   )
-  const saved = new SavedFiles(new OwnPage(newWorker(memory, at, WORKER, [])).rust, disk)
+  const saved = new SavedFiles(new OwnPage(newWorker(memory, at, WORKER, [])), disk)
   saved.look("/")
   return saved.lines
 }
