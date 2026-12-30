@@ -5,13 +5,7 @@ import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { programCopySuffixes } from "../../../../tools/program-pack.ts"
 import { loadWafflifyCompanion } from "../../interrupt/wafflify.ts"
-import {
-  type Around,
-  type CoreModules,
-  RustCore,
-  Files,
-  formatFiles,
-} from "./core.ts"
+import { type Around, type CoreModules, RustCore, Files, formatFiles } from "./core.ts"
 import type { BellOf } from "../../kernel/tables/process.ts"
 import { type KernelLayout, kernelLayout } from "../../kernel/tables/memory.ts"
 import { newStat, ROOT_INO } from "../../kernel/tables/files.ts"
@@ -137,7 +131,12 @@ export function joinHost(
 }
 
 /** From now on the program at `path` has the adapter with this number. */
-export function adapt(worker: Binding["files"], { adapted }: SystemImage, path: string, adapter = 1): void {
+export function adapt(
+  worker: Binding["files"],
+  { adapted }: SystemImage,
+  path: string,
+  adapter = 1,
+): void {
   const { files } = pageFor(worker)
   const places = files.inRust ? files.inRust.placesOf(files) : files
   const stat = newStat()
@@ -238,7 +237,9 @@ export async function runCases(
     lines.length = 0
     const got = await sh(host, script)
     clearTimeout(hang)
-    const wrong = auditFiles(host.kernel, host.files).concat(auditKernel(host.kernel))
+    const wrong = auditFiles(host.kernel, pageFor(host.files).files).concat(
+      auditKernel(host.kernel),
+    )
     if (out === undefined) console.log(JSON.stringify(got))
     if (wrong.length === 0 && (out === undefined || (got.out === out && got.status === status)))
       continue

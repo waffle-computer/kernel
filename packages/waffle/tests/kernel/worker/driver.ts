@@ -2,7 +2,12 @@
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { codeOf, startErrnoOf, valueOf } from "../../../kernel/abi/child-status.ts"
 import { ChildCode } from "../../../kernel/abi/wire.ts"
-import { CombinedCalls, type PipePair, type RustCore, type Terminals } from "../../../kernel/core.ts"
+import {
+  CombinedCalls,
+  type PipePair,
+  type RustCore,
+  type Terminals,
+} from "../../../kernel/core.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
 import { required } from "../../../kernel/core/host/worker-in-rust.ts"
 import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
@@ -11,7 +16,16 @@ import { TerminalsInRust } from "../../../kernel/core/terminals-in-rust.ts"
 import { Notices } from "../../../kernel/page/own/notices.ts"
 import { ROOT_INO } from "../../../kernel/tables/files.ts"
 import { KernelError } from "../../../kernel/tables/kernel-error.ts"
-import { Access, Errno, F, FD_CLOEXEC, FD_PREOPEN, FILE_ACCESS, P, USER } from "../../../kernel/tables/layout.ts"
+import {
+  Access,
+  Errno,
+  F,
+  FD_CLOEXEC,
+  FD_PREOPEN,
+  FILE_ACCESS,
+  P,
+  USER,
+} from "../../../kernel/tables/layout.ts"
 import { WaitEvent, WaitFor, WaitHow } from "../../../kernel/tables/process.ts"
 import { type Screen, Screens } from "../../../kernel/terminals/screen.ts"
 import { Typed } from "../../../kernel/terminals/typed.ts"
@@ -76,7 +90,9 @@ const READ_AND_WRITE = (Access.Read | Access.Write) << FILE_ACCESS
 const WAIT_FOR_EXIT = WaitEvent.Ended << WaitHow.EVENTS_SHIFT
 const READ_ONLY = { flags: 0, access: Access.Read, follow: true, fdFlags: 0, mode: 0 }
 
-type Command = Pick<Launch, "argv" | "env" | "cwd" | "user" | "isFirst"> & { readonly gateway?: number }
+type Command = Pick<Launch, "argv" | "env" | "cwd" | "user" | "isFirst"> & {
+  readonly gateway?: number
+}
 type Descriptors = StartRequest["descriptors"]
 
 function checked(n: number, what: string): number {
@@ -93,15 +109,25 @@ export class Driver {
   private readonly pipes
   private readonly processes
 
-  constructor(private readonly runner: Runner, user = USER) {
-    const { calls: { kernel }, core } = runner
+  constructor(
+    private readonly runner: Runner,
+    user = USER,
+  ) {
+    const {
+      calls: { kernel },
+      core,
+    } = runner
     this.kernel = kernel
     this.processes = new ProcessCalls(kernel)
     const slot = createHost(kernel, kernel.worker, user, user)
     this.slot = slot
     this.task = makeTask(slot, kernel.proc(slot, P.Pid))
     this.task.outside = true
-    if (core) this.pipes = new PipesInRust({ ready: core, view: new DataView(kernel.memory), bytes: kernel.bytes }, slot)
+    if (core)
+      this.pipes = new PipesInRust(
+        { ready: core, view: new DataView(kernel.memory), bytes: kernel.bytes },
+        slot,
+      )
   }
 
   async settle(): Promise<void> {
@@ -113,15 +139,28 @@ export class Driver {
     checked(await files.patient(() => calls.enter(slot, ROOT_INO, "/")), "/")
     for (let fd = 0; fd <= ROOT_FD; fd++) {
       const flags = fd === ROOT_FD ? FD_PREOPEN : 0
-      const opened = await files.patient(() => calls.openIn(this.task, ROOT_INO, "/", true, 0, Access.Read, 0, 0, flags))
+      const opened = await files.patient(() =>
+        calls.openIn(this.task, ROOT_INO, "/", true, 0, Access.Read, 0, 0, flags),
+      )
       if (checked(opened, "/") !== fd) throw new Error("wrong root descriptor")
     }
     for (let fd = 0; fd < ROOT_FD; fd++) this.close(fd)
   }
 
-  start({ argv, env, cwd = "/", user = USER, gateway = 0, isFirst = false }: Command, descriptors: Descriptors, terminal?: number): number {
+  start(
+    { argv, env, cwd = "/", user = USER, gateway = 0, isFirst = false }: Command,
+    descriptors: Descriptors,
+    terminal?: number,
+  ): number {
     const request = packStart({
-      path: argv[0]!, argv, env, cwd, uid: user, gid: user, descriptors, gateway,
+      path: argv[0]!,
+      argv,
+      env,
+      cwd,
+      uid: user,
+      gid: user,
+      descriptors,
+      gateway,
       ...(terminal !== undefined && { terminal }),
     })
     const pid = checked(startFor(this.kernel, this.slot, request, isFirst), argv[0]!)
@@ -134,7 +173,9 @@ export class Driver {
   terminal(rows: number, columns: number, comparison?: Terminals) {
     const { core } = this.runner
     const { kernel, slot } = this
-    const tables = core ? new TerminalsInRust({ kernel, forNotes: core }) : comparison ?? addedTo(comparisonKernel(kernel)).terminals
+    const tables = core
+      ? new TerminalsInRust({ kernel, forNotes: core })
+      : (comparison ?? addedTo(comparisonKernel(kernel)).terminals)
     const terminal = checked(makeTerminal(tables, rows, columns), "no terminal")
     try {
       const fd = checked(openSide(tables, slot, terminal), "no terminal descriptor")
@@ -220,7 +261,9 @@ export class Driver {
     return () => {
       if (fed < bytes.length) {
         const left = bytes.subarray(fed)
-        const n = pipes ? required(pipes.write(fd, left)) : comparisonKernel(kernel).writePipe(slot, pipe, false, left)
+        const n = pipes
+          ? required(pipes.write(fd, left))
+          : comparisonKernel(kernel).writePipe(slot, pipe, false, left)
         if (n === BLOCK) return false
         if (n > 0) fed += n
         if (n > 0 && fed < bytes.length) return false
@@ -281,7 +324,9 @@ function exit(wanted: number, pid: number, status: number): ExitStatus {
   const errno = startErrnoOf(status)
   if (errno) throw new KernelError(errno, "program could not start")
   const value = valueOf(status)
-  return codeOf(status) === ChildCode.KILLED ? { code: 0, signal: value } : { code: value, signal: 0 }
+  return codeOf(status) === ChildCode.KILLED
+    ? { code: 0, signal: value }
+    : { code: value, signal: 0 }
 }
 
 type TerminalTables = Terminals | TerminalsInRust
@@ -295,7 +340,10 @@ function openSide(tables: TerminalTables, slot: number, terminal: number): numbe
 }
 
 export class Terminal {
-  constructor(private readonly screen: Screen, private readonly input: Typed) {}
+  constructor(
+    private readonly screen: Screen,
+    private readonly input: Typed,
+  ) {}
   get terminal(): number {
     return this.screen.terminal
   }

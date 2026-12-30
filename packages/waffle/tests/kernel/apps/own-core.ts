@@ -1,8 +1,9 @@
 /** Puts something in front of calls that the core in Rust makes, as a class of `Files` does for the one in TypeScript. */
 import { type Around, type CoreModules, RustCore } from "../../../kernel/core/core.ts"
 import { bindWorker } from "../../../kernel/core/host/bind.ts"
+import { Condemned } from "../../../kernel/tables/process.ts"
 import { addFeatures } from "../../../kernel/features.ts"
-import { Files, Kernel } from "../../../kernel/core.ts"
+import { type Files, Kernel } from "../../../kernel/core.ts"
 import { type Binding, comparison } from "../../../kernel/worker/task/binding.ts"
 import type { WorkerSetup } from "../../../kernel/worker/join.ts"
 import { Core, coreNamed } from "../core/builds.ts"
@@ -34,11 +35,11 @@ export function fixtureBinding(
   if (modules) {
     if (!coreOf) throw new Error("no core for the Worker")
     const binding = bindWorker(setup, (around) => coreOf(modules, around))
-    if (!binding) throw new Error("the Worker lost its start")
+    if (!binding) throw new Condemned("the Worker lost its start")
     return binding
   }
   addFeatures()
   const kernel = new Kernel(memory, at, number, bell)
-  if (!kernel.isAllowed(birth)) throw new Error("the Worker lost its start")
+  if (!kernel.isAllowed(birth)) throw new Condemned("the Worker lost its start")
   return comparison(kernel, files(kernel))
 }

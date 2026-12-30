@@ -15,7 +15,7 @@ import { LaneCore } from "../../../kernel/core/lane-core.ts"
 import { type ImageData, SystemImage } from "../../../kernel/late/system-image.ts"
 import { compile } from "../../../kernel/worker/compile.ts"
 import type { BellOf } from "../../../kernel/tables/process.ts"
-import { Files, Kernel } from "../core.ts"
+import { Files, type Kernel } from "../core.ts"
 import type { KernelLayout } from "../../../kernel/tables/memory.ts"
 import { type AnyRustCore, BIRTH, fixtureBinding, ownCore } from "./own-core.ts"
 
@@ -59,15 +59,14 @@ class StuckFiles extends Files {
   }
 }
 /** The same with the core in Rust, which reads a program's file by itself. */
-const stuck =
-  (OfBuild: AnyRustCore): AnyRustCore =>
-    class extends OfBuild {
-      override readProgram(...given: Parameters<RustCore["readProgram"]>): number {
-        const [, , , , { waiter }] = given
-        if (!(this.around instanceof WorkerInRust)) throw new Error("no lane owner")
-        return this.around.blockUntil(waiter)
-      }
+const stuck = (OfBuild: AnyRustCore): AnyRustCore =>
+  class extends OfBuild {
+    override readProgram(...given: Parameters<RustCore["readProgram"]>): number {
+      const [, , , , { waiter }] = given
+      if (!(this.around instanceof WorkerInRust)) throw new Error("no lane owner")
+      return this.around.blockUntil(waiter)
     }
+  }
 let host: LaneHost | undefined
 function start(given: LaneStart): void {
   const { memory, at, core, module, bell, image, adapters, spins, isStuck } = given
@@ -76,33 +75,29 @@ function start(given: LaneStart): void {
     { memory, at, number: LANES, bell, birth: BIRTH },
     core,
     coreOf,
-    (kernel) => isStuck ? new StuckFiles(kernel, at) : new Files(memory, at, LANES + 1),
+    (kernel) => (isStuck ? new StuckFiles(kernel, at) : new Files(memory, at, LANES + 1)),
   )
-  host = new LaneHost(
-    binding,
-    new SystemImage(image),
-    {
-      spare: 1,
-      awaitsFirst: adapters.length === 0,
-      spins,
-      LaneCore,
-      module,
-      askTurn: (turn) => void setImmediate(turn),
-      compile: async (id, source, checked, signal) => {
-        await Bun.sleep(COMPILE_MS)
-        // As in a page, the tool that checks a stranger is loaded with the first one.
-        return compile(id, source, { admitter }, checked, signal)
-      },
-      companion: () => Promise.reject(new Error("no program forks here")),
-      share: (compiled) => post({ compiled }),
-      onWanted: (wanted, init) => post({ wanted, init }, [init.port]),
-      onStarting: (starting) => post({ starting }),
-      onSpent: (spent) => post({ spent }),
-      onRefused: (refused) => post({ refused }),
-      onUnneeded: (unneeded) => post({ unneeded }),
-      diagnostic: (text) => console.error(text),
+  host = new LaneHost(binding, new SystemImage(image), {
+    spare: 1,
+    awaitsFirst: adapters.length === 0,
+    spins,
+    LaneCore,
+    module,
+    askTurn: (turn) => void setImmediate(turn),
+    compile: async (id, source, checked, signal) => {
+      await Bun.sleep(COMPILE_MS)
+      // As in a page, the tool that checks a stranger is loaded with the first one.
+      return compile(id, source, { admitter }, checked, signal)
     },
-  )
+    companion: () => Promise.reject(new Error("no program forks here")),
+    share: (compiled) => post({ compiled }),
+    onWanted: (wanted, init) => post({ wanted, init }, [init.port]),
+    onStarting: (starting) => post({ starting }),
+    onSpent: (spent) => post({ spent }),
+    onRefused: (refused) => post({ refused }),
+    onUnneeded: (unneeded) => post({ unneeded }),
+    diagnostic: (text) => console.error(text),
+  })
   for (const adapter of adapters) host.hearOf(adapter)
   // Bun tells nobody of a rejection here, and the test would wait for ever.
   host.open().catch((error: unknown) => post({ failed: String(error) }))
