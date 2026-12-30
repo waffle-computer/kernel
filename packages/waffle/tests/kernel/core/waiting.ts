@@ -1204,6 +1204,7 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal(`the mask after ${bytes} bytes`, mask(), own)
     }
     f.equal("handlers that ran", handled(), 0)
+    f.equal("signals that wait", program.pending(), bitOf(Signal.INT))
     f.isWhole(h)
     isInRust(f, h, "sigsuspend")
   },
