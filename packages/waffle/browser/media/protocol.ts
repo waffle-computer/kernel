@@ -54,6 +54,19 @@ export const MEDIA_LIMITS = objectFreeze({
    * (H.264 and HEVC) and 16 that it decodes at the same time (FFmpeg and Chromium). That makes 47.
    */
   maxNativeOutputs: 48,
+  /**
+   * Decoded sound one decoder may have open. It counts bytes, because one chunk can give hundreds
+   * of outputs: WebKit cuts sound into pieces of 2048 samples. A program that stops at `EAGAIN`
+   * can't reach it. An accepted chunk gives at most 2 MiB: a chunk has less than 512 KiB
+   * (`bulkAssemblyCapBytes`), and PCM grows at most four times, from 8-bit samples to 32-bit
+   * floats. The other codecs have one packet in a chunk, and the largest is a FLAC frame with
+   * 65535 samples in 8 channels, also 2 MiB. The program holds at most 7 outputs and sends at most
+   * 8 more chunks, and browsers decode one chunk while the outputs of the one before are on their
+   * way. That makes 17 chunks. Each has room for one more output of the smallest size that counts.
+   */
+  maxNativeAudioBytes: 17 * (2 * 1024 * 1024 + 4096),
+  /** What a sound output counts at least, so that a decoder can't open very many tiny ones. */
+  minNativeAudioOutputBytes: 4096,
   /** Replies that wait for room in the reply ring before a connection's commands wait too. */
   maxUnsentReplyBytes: 256 * 1024,
   defaultFlushDrainTimeoutMs: 5000,

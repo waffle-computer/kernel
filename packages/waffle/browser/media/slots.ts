@@ -22,6 +22,8 @@ export interface PinnedOutputRecord {
   readonly outputId: number
   readonly kind: "video" | "audio"
   readonly resource: VideoFrameLike | AudioDataLike
+  /** Its share of the decoder's limit: 1 for a video frame, bytes for sound. */
+  readonly cost: number
   closed: boolean
   activeCopies: number
   closeOnCopyFinish: boolean
@@ -75,6 +77,8 @@ export interface MediaCodecSlot {
   nextOutputId: number
   readonly liveOutputs: Map<number, PinnedOutputRecord>
   readonly pinnedOutputs: Set<PinnedOutputRecord>
+  /** Sum of `cost` over the outputs that aren't closed. */
+  openOutputCost: number
   readonly publishedEncodedRanges: Set<string>
   readonly pendingReads: Map<number, PendingReadRequest>
   pendingFlush: PendingFlushRequest | undefined
@@ -123,7 +127,8 @@ function hasInputRoom(slot: MediaCodecSlot, availableStagingBytes = 1): boolean 
  * - no new input while `maxHeldOutputs` (4 bounded / 8 unbounded) or more outputs are pinned
  *   (`writing` + `reading` + live unclosed), counted across `RESET` and reconfigure. Input the
  *   decoder already took still delivers every output, so the pinned count can pass the limit.
- * - `maxNativeOutputs` decoded frames open in one decoder, whatever the program and the decoder do
+ * - `maxNativeOutputs` video frames or `maxNativeAudioBytes` of sound open in one decoder, whatever
+ *   the program and the decoder do
  * - continuous `maxInFlight` admission governed live by `decodeQueueSize`/`encodeQueueSize`
  * - fresh codec instance per `CODEC_CONFIGURE` with `codecEpoch` tagging
  */
@@ -233,6 +238,7 @@ export class MediaSlotTable {
       nextOutputId: 1,
       liveOutputs: new Map(),
       pinnedOutputs: new Set(),
+      openOutputCost: 0,
       publishedEncodedRanges: new Set(),
       pendingReads: new Map(),
       pendingFlush: undefined,
@@ -314,13 +320,13 @@ export class MediaSlotTable {
     return !slot.inputRefused
   }
 
-  /** Whether the decoder may have one more decoded frame open. */
-  hasNativeOutputRoom(slot: MediaCodecSlot): boolean {
-    let open = 0
-    for (const record of slot.pinnedOutputs) {
-      if (!record.closed) open++
-    }
-    return open < MEDIA_LIMITS.maxNativeOutputs
+  /** Whether the decoder may have one more output of this cost open. */
+  hasNativeOutputRoom(slot: MediaCodecSlot, cost: number): boolean {
+    const limit =
+      slot.kind === MediaCodecKind.VIDEO_DECODER
+        ? MEDIA_LIMITS.maxNativeOutputs
+        : MEDIA_LIMITS.maxNativeAudioBytes
+    return slot.openOutputCost + cost <= limit
   }
 
   /**
@@ -333,12 +339,14 @@ export class MediaSlotTable {
     slot: MediaCodecSlot,
     kind: "video" | "audio",
     resource: VideoFrameLike | AudioDataLike,
+    cost: number,
   ): PinnedOutputRecord {
     const outputId = slot.nextOutputId++
     const record: PinnedOutputRecord = {
       outputId,
       kind,
       resource,
+      cost,
       closed: false,
       activeCopies: 0,
       closeOnCopyFinish: false,
@@ -346,6 +354,7 @@ export class MediaSlotTable {
     }
     slot.liveOutputs.set(outputId, record)
     slot.pinnedOutputs.add(record)
+    slot.openOutputCost += cost
     return record
   }
 
@@ -506,6 +515,7 @@ export class MediaSlotTable {
   #closeRecordResource(slot: MediaCodecSlot, record: PinnedOutputRecord): void {
     if (!record.closed) {
       record.closed = true
+      slot.openOutputCost -= record.cost
       safeCloseResource(record.resource)
     }
     this.prunePinnedRecord(slot, record)
