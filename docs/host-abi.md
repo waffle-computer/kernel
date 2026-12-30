@@ -146,7 +146,7 @@ result has the null handle and length 0, and there is nothing to copy. Each conn
 reply. Going over one of these limits ends the connection, and its calls then return `-ENOMEM`. One
 mapping over 1,046,464 bytes already does that, so cut a larger read into ranges: map one, copy its
 bytes, unmap the buffer, then map the next. The program must also copy results of maps it has
-canceled, if their reply has a handle.
+canceled, if their reply has a handle. Error texts in a reply are cut after 16 KiB.
 
 The page calls `await bind(surface, resizeGeneration)` with a positive generation and gives
 the client the returned binding ID for `surface_source_waffle`. The binding belongs to that

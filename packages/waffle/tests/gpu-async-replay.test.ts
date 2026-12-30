@@ -538,12 +538,22 @@ test("compilation translates UTF-16 ranges to UTF-8 C byte positions in one boun
       { message: "bad", type: "error", lineNum: 1, linePos: 2, offset: 1, length: 1 },
     ]),
   ).toThrow("surrogate")
-  expect(() =>
-    compilationMessages("x", [
-      { message: "bad", type: "error", lineNum: 2, linePos: 1, offset: 0, length: 1 },
-    ]),
-  ).toThrow("Inconsistent")
 })
+for (const lineBreak of ["\n", "\r\n", "\r", "\v", "\f", "\u0085", "\u2028", "\u2029"])
+  test(`compilation counts lines as WGSL does after ${JSON.stringify(lineBreak)}`, () => {
+    const start = `// λ${lineBreak}`
+    const message = { message: "bad", type: "error", offset: start.length + 1, length: 1 }
+    const bytes = BigInt(new TextEncoder().encode(start).length)
+    const expected = [{ line_num: 2n, line_pos: 2n, offset: bytes + 1n, length: 1n }]
+    // Chromium counts every WGSL line break, Firefox only line feeds.
+    for (const [lineNum, linePos] of [
+      [2, 2],
+      [1, message.offset + 1],
+    ] as const)
+      expect(
+        compilationMessages(`${start}ab`, [{ ...message, lineNum, linePos }]),
+      ).toMatchObject(expected)
+  })
 for (const mode of ["release", "close", "reject", "oversize"] as const)
   test(`compilation source lifetime and ${mode} settlement`, async () => {
     const rig = await opened()
