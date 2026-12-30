@@ -59,7 +59,8 @@ const CALLS: Readonly<Record<string, Call>> = {
 const TAKES: Readonly<Record<string, (scene: FileRuntime, path: string) => ProgramCalls>> = {
   "by opening it": ({ beside }, path) => {
     const leader = beside.newProcess()
-    expect(beside.programIn(leader.slot).open(path, { access: BOTH_WAYS })).toBeGreaterThanOrEqual(0)
+    const fd = beside.programIn(leader.slot).open(path, { access: BOTH_WAYS })
+    expect(fd).toBeGreaterThanOrEqual(0)
     return new ProgramCalls(beside.world, leader)
   },
   "by asking for it": ({ beside }, path) => {
